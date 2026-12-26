@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Mega Drive serial I²C cartridge saves — X24C01/X24C02, AT24C01C–16C and 24C65 device profiles and PCB wirings.
+//! Serial I²C cartridge saves and Mega Drive PCB wirings.
 //!
 //! # Used in
 //!
 //! Mega Drive / Genesis cartridges with RA $E8/$A8 $40 header declarations (see `crate::board` for loader defaults).
 //!
+//! The NES Bandai boards and the `ColecoVision` Activision board use the
+//! serial protocol with their own line decode.
+//!
 //! # Overview
 //!
 //! A profile chooses both the chip and the PCB decode. The generic RA E8 40 declaration distinguishes neither
 //! chip families nor wiring without a board profile.
+//! Boards with their own decode can drive [`Eeprom24c`] directly. Both
+//! interfaces use the same serial engine and page programming rules.
 //!
 //! # Register / port map
 //!
@@ -29,6 +34,7 @@
 //! AT24C01C / AT24C02C | 128 / 256 | `1010`, three select bits, R/W | 1 (7 / 8 significant bits) | 8-byte page | 5 ms max (\[4\]).
 //! AT24C04C / AT24C08C / AT24C16C | 512 / 1024 / 2048 | `1010`, then device pins/high address bits, then R/W. Low 1 / 2 / 3 bits of the three-bit field carry A8 / A9–A8 / A10–A8. | 1 | 16-byte page | 5 ms max (\[4\]).
 //! Microchip 24C65 | 8192 | `1010`, three select bits, R/W | 2, high byte first, 13 significant bits | 64-byte circular input cache, eight 8-byte pages | 2 ms typical per programmed byte or page, with up to eight page programs per cache flush (\[5\]).
+//! Microchip 24LC256 | 32768 | `1010`, three select bits, R/W | 2, high byte first, 15 significant bits | 64-byte page | 5 ms max (\[6\]).
 //!```
 //!
 //! # Behaviour and quirks
@@ -73,6 +79,7 @@
 //! AT24C01C / AT24C02C | 128 / 256 | `1010`, three select bits, R/W | 1 (7 / 8 significant bits) | 8-byte page | 5 ms max (\[4\]).
 //! AT24C04C / AT24C08C / AT24C16C | 512 / 1024 / 2048 | `1010`, then device pins/high address bits, then R/W. Low 1 / 2 / 3 bits of the three-bit field carry A8 / A9–A8 / A10–A8. | 1 | 16-byte page | 5 ms max (\[4\]).
 //! Microchip 24C65 | 8192 | `1010`, three select bits, R/W | 2, high byte first, 13 significant bits | 64-byte circular input cache, eight 8-byte pages | 2 ms typical per programmed byte or page, with up to eight page programs per cache flush (\[5\]).
+//! Microchip 24LC256 | 32768 | `1010`, three select bits, R/W | 2, high byte first, 15 significant bits | 64-byte page | 5 ms max (\[6\]).
 //!```
 //!
 //! For ordinary page devices, transmission is MSB first. SDA is open drain
@@ -107,6 +114,11 @@
 //! is an emulator convention where reset evidence is absent (\[1\], \[3\]–\[5\]).
 //!
 //!
+//! 2. **24LC256.** The device address selects three strapped pins. The
+//!    two address bytes supply A14–A0, high byte first. A write wraps
+//!    within a 64-byte page and programs the page as one operation after
+//!    STOP (5 ms maximum). Sequential reads wrap at 32 KiB. \[6] (`official`)
+//!
 //! # Known unknowns
 //!
 //! - [U-0162] — EEPROM part, straps, PCB decode disputes and behaviour on reset during a write.
@@ -123,11 +135,15 @@
 //!
 //! 5. 24C65 cache, pointer and programming times | [Microchip DS21073J](https://ww1.microchip.com/downloads/en/DeviceDoc/21073j.pdf), §§1, 3–5, 7–8 | `official`
 //!
+//! 6. Microchip, [24AA256/24LC256/24FC256](https://ww1.microchip.com/downloads/aemDocuments/documents/MPD/ProductDocuments/DataSheets/24AA256-24LC256-24FC256-256K-I2C-Serial-EEPROM-DS20001203.pdf), Table 1-2, §§5–8.
+//!
 //! [U-0162]: archived source
 
-use top_state::{MemBlock, pod_enum, pod_struct};
+use top_state::{MemBlock, StateError, pod_enum, pod_struct};
 
 pub(crate) mod parallel;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -140,6 +156,7 @@ pub enum Part {
     At24c08 = 5,
     At24c16 = 6,
     C24c65 = 7,
+    C24c256 = 8,
 }
 
 impl Part {
@@ -152,6 +169,7 @@ impl Part {
             Self::At24c08 => 1024,
             Self::At24c16 => 2048,
             Self::C24c65 => 8192,
+            Self::C24c256 => 32768,
         }
     }
 
@@ -160,7 +178,7 @@ impl Part {
             Self::X24c01 | Self::X24c02 => 4,
             Self::At24c01 | Self::At24c02 => 8,
             Self::At24c04 | Self::At24c08 | Self::At24c16 => 16,
-            Self::C24c65 => 64,
+            Self::C24c65 | Self::C24c256 => 64,
         }
     }
 
@@ -208,6 +226,107 @@ impl Eeprom {
     }
 }
 
+/// Device properties shared by the cartridge bus and the two-line interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SerialConfig {
+    part: Part,
+    straps: u8,
+    page_ticks: u32,
+}
+
+impl From<Eeprom> for SerialConfig {
+    fn from(board: Eeprom) -> Self {
+        Self {
+            part: board.part,
+            straps: board.straps,
+            page_ticks: board.page_ticks,
+        }
+    }
+}
+
+/// A 24C device independent of the board's address and data bus wiring.
+/// The board owns the persistent [`MemBlock`] and supplies the same block
+/// on every call. A copy of the device holds the complete serial transaction,
+/// including any page still being programmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Eeprom24c {
+    config: SerialConfig,
+    serial: Serial,
+}
+
+impl Eeprom24c {
+    /// Power on with both lines released. `straps` holds A2..A0 (the part
+    /// ignores pins used as address bits). `page_ticks` is the duration of
+    /// one page program in the board's time unit, per dirty page on 24C65.
+    /// Returns `None` for more than three pin bits or a zero duration.
+    #[must_use]
+    pub const fn new(part: Part, straps: u8, page_ticks: u32) -> Option<Self> {
+        if straps > 7 || page_ticks == 0 {
+            return None;
+        }
+        Some(Self {
+            config: SerialConfig {
+                part,
+                straps,
+                page_ticks,
+            },
+            serial: Serial::cold(),
+        })
+    }
+
+    /// Transaction and page buffer. The board saves the memory separately.
+    #[must_use]
+    pub const fn snapshot(&self) -> Serial {
+        self.serial
+    }
+
+    /// Restore a transaction without changing the configured part or timing.
+    ///
+    /// # Errors
+    /// Rejects impossible states for this part or a switched ROM mux on
+    /// the two-line interface. The board checks its own latches and clock.
+    pub fn restore(&mut self, state: Serial) -> Result<(), StateError> {
+        if !state.mux_rom || !state.valid(self.config.part) {
+            return Err(StateError::InvalidScalar);
+        }
+        self.serial = state;
+        Ok(())
+    }
+
+    /// Resolved SDA. The line is high only when both sides release it.
+    #[must_use]
+    pub const fn sda(&self) -> bool {
+        self.serial.line()
+    }
+
+    /// The next page completion in board ticks, if programming.
+    #[must_use]
+    pub const fn deadline(&self) -> Option<u64> {
+        self.serial.deadline
+    }
+
+    /// Complete programming through `at` even if neither line changes.
+    /// Supply ticks in nondecreasing order across both entry points.
+    ///
+    /// # Panics
+    /// If the block length differs from [`Part::capacity`].
+    pub fn advance(&mut self, at: u64, memory: &mut MemBlock) {
+        assert_eq!(memory.len(), usize::from(self.config.part.capacity()));
+        self.serial.advance(self.config, at, memory);
+    }
+
+    /// Apply the host's SCL and SDA levels (`true` releases SDA) after
+    /// completing any programming due at this tick. Returns resolved SDA.
+    ///
+    /// # Panics
+    /// If the block length differs from [`Part::capacity`].
+    pub fn drive(&mut self, scl: bool, sda: bool, at: u64, memory: &mut MemBlock) -> bool {
+        self.advance(at, memory);
+        self.serial.lines(self.config, scl, sda, at, memory);
+        self.sda()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 enum Phase {
@@ -225,13 +344,14 @@ enum Phase {
 pod_enum!(Phase: u8 { Idle = 0, Control = 1, High = 2, Low = 3, Receive = 4,
     AckWait = 5, Ack = 6, Send = 7, HostAck = 8, HostAckDone = 9 });
 
+/// Scalar state of the shared serial engine, exposed as `Eeprom24cState`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // Independent pin drives and latches.
-pub(crate) struct Serial {
-    pub scl: bool,
-    pub sda: bool,
+pub struct Serial {
+    pub(crate) scl: bool,
+    pub(crate) sda: bool,
     pull_low: bool,
-    pub mux_rom: bool,
+    pub(crate) mux_rom: bool,
     phase: Phase,
     after_ack: Phase,
     ack: bool,
@@ -243,7 +363,7 @@ pub(crate) struct Serial {
     slot: u8,
     staged: [u8; 64],
     dirty: u64,
-    pub deadline: Option<u64>,
+    pub(crate) deadline: Option<u64>,
 }
 pod_struct!(Serial { 1 => scl: bool, 2 => sda: bool, 3 => pull_low: bool, 4 => mux_rom: bool,
     5 => phase: Phase, 6 => after_ack: Phase, 7 => ack: bool, 8 => bits: u8 => 0..9,
@@ -251,7 +371,8 @@ pod_struct!(Serial { 1 => scl: bool, 2 => sda: bool, 3 => pull_low: bool, 4 => m
     13 => slot: u8 => 0..64, 14 => staged: [u8; 64], 15 => dirty: u64, 16 => deadline: Option<u64> });
 
 impl Serial {
-    pub(crate) const fn cold() -> Self {
+    #[must_use]
+    pub const fn cold() -> Self {
         Self {
             scl: true,
             sda: true,
@@ -276,7 +397,10 @@ impl Serial {
         self.bits <= 8
             && self.ptr < part.capacity()
             && self.base < part.capacity()
-            && self.high <= 0x1f00
+            && self.high < part.capacity()
+            && self.high.trailing_zeros() >= 8
+            && (matches!(part, Part::C24c65 | Part::C24c256)
+                || (self.phase != Phase::High && self.after_ack != Phase::High))
             && self.slot < part.grouping()
             && (part.grouping() == 64 || self.dirty >> part.grouping() == 0)
             && (!matches!(
@@ -290,11 +414,24 @@ impl Serial {
             && (self.deadline.is_none() || self.dirty != 0)
     }
 
+    /// Clock and data as driven by the host, before the device pulls low.
+    #[must_use]
+    pub const fn pins(&self) -> (bool, bool) {
+        (self.scl, self.sda)
+    }
+
+    /// Next programming completion, in the caller's ticks.
+    #[must_use]
+    pub const fn deadline(&self) -> Option<u64> {
+        self.deadline
+    }
+
     pub(crate) const fn line(&self) -> bool {
         self.sda && !self.pull_low
     }
 
-    pub(crate) fn advance(&mut self, cfg: Eeprom, to: u64, mem: &mut MemBlock) {
+    pub(crate) fn advance(&mut self, cfg: impl Into<SerialConfig>, to: u64, mem: &mut MemBlock) {
+        let cfg = cfg.into();
         while let Some(edge) = self.deadline.filter(|&edge| edge <= to) {
             let dirty = if cfg.part == Part::C24c65 {
                 // Flush populated cache pages in increasing order from the
@@ -317,7 +454,15 @@ impl Serial {
         }
     }
 
-    pub(crate) fn lines(&mut self, cfg: Eeprom, scl: bool, sda: bool, now: u64, mem: &MemBlock) {
+    pub(crate) fn lines(
+        &mut self,
+        cfg: impl Into<SerialConfig>,
+        scl: bool,
+        sda: bool,
+        now: u64,
+        mem: &MemBlock,
+    ) {
+        let cfg = cfg.into();
         let before = self.line();
         let old_scl = self.scl;
         self.scl = scl;
@@ -340,7 +485,7 @@ impl Serial {
         }
     }
 
-    fn stop(&mut self, cfg: Eeprom, now: u64) {
+    fn stop(&mut self, cfg: SerialConfig, now: u64) {
         self.phase = Phase::Idle;
         self.pull_low = false;
         if self.dirty != 0 && self.deadline.is_none() {
@@ -348,7 +493,7 @@ impl Serial {
         }
     }
 
-    fn rise(&mut self, cfg: Eeprom) {
+    fn rise(&mut self, cfg: SerialConfig) {
         match self.phase {
             Phase::Control | Phase::High | Phase::Low | Phase::Receive => {
                 self.shift = (self.shift << 1) | u8::from(self.sda);
@@ -408,7 +553,7 @@ impl Serial {
         self.pull_low = byte & (0x80 >> self.bits) == 0;
     }
 
-    fn receive(&mut self, cfg: Eeprom, byte: u8) -> Phase {
+    fn receive(&mut self, cfg: SerialConfig, byte: u8) -> Phase {
         let part = cfg.part;
         match self.phase {
             Phase::Control => {
@@ -431,14 +576,14 @@ impl Serial {
                         self.ptr = self.high | (self.ptr & 0xff);
                     }
                     Phase::Send
-                } else if part == Part::C24c65 {
+                } else if matches!(part, Part::C24c65 | Part::C24c256) {
                     Phase::High
                 } else {
                     Phase::Low
                 }
             }
             Phase::High => {
-                self.high = u16::from(byte & 31) << 8;
+                self.high = (u16::from(byte) << 8) & (part.capacity() - 1);
                 Phase::Low
             }
             Phase::Low => {

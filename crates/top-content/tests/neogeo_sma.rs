@@ -2,8 +2,8 @@
 //! Integration tests for NEO-SMA `SmaP` load-time transforms during content preparation (#914).
 //!
 //! Every archive here is synthetic. No test reads a ROM, BIOS or corpus file.
-//! Oracle per-region hashes against real CORPUS0 revisions are deferred to the
-//! final general check (BOOT1 #886 waived).
+//! Real CORPUS0 per-region hashes are verified against MAME 0.289 in
+//! `I-NG-QUAL` (`docs/process/neogeo-qual-matrix.tsv`, #1331/#1554).
 
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;

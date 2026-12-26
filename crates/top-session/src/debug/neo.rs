@@ -4,7 +4,7 @@
 //! The family shares one 68000 main CPU and one Z80 sound CPU, so the facet is
 //! written once and each board plugs in through [`NeoBoard`]. The Neo Geo CD
 //! (`System<Ngcd>`) is the first board. The cartridge board (`System<NeoGeo>`)
-//! implements the same trait when it exists, and inherits the rules, steps,
+//! implements the same trait and inherits the rules, steps,
 //! read views and gate below without a second copy.
 //!
 //! # Catalog

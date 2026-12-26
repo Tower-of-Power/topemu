@@ -271,16 +271,32 @@ fn a_european_console_shows_more_lines() {
     assert_eq!(fps.numerator * 1_000 / fps.denominator.get(), 49_761);
 }
 
-/// 480 lines: each field brings half of them, and the other half stays.
 #[test]
-fn interlaced_fields_are_woven() {
+fn interlaced_fields_keep_their_own_rows_and_timing() {
+    use top_host_api::Parity;
+
     let mut session = session(0x25);
-    second(&mut session);
-    for _ in 0..3 {
+    run(&mut session);
+    let mut previous = *session.retained_picture().unwrap().field.unwrap();
+    assert_eq!(previous.parity, Parity::Progressive);
+    for (parity, first) in [
+        (Parity::Odd, GREEN),
+        (Parity::Even, RED),
+        (Parity::Odd, GREEN),
+    ] {
         let (shown, _) = run(&mut session);
-        assert_eq!((shown.width, shown.height), (320, 480));
-        assert_eq!(shown.left(), [RED, GREEN, 0, 0]);
+        assert_eq!((shown.width, shown.height), (320, 240));
+        assert_eq!(shown.left(), [first, 0, 0]);
+        let info = *session.retained_picture().unwrap().field.unwrap();
+        assert_eq!(info.parity, parity);
+        assert_eq!(info.index, previous.index + 1);
+        assert_eq!(info.start, previous.end);
+        assert_eq!(info.end, session.cut());
+        assert!(info.aligned && info.complete);
+        assert!(session.digests().is_some());
+        previous = info;
     }
+    assert_eq!(session.av_info().max_height, 576);
 }
 
 #[test]

@@ -81,6 +81,8 @@ pub enum Command {
         bytes: Vec<u8>,
         compressed: bool,
     },
+    /// Save a copy of the development cartridge files through the host's dialog.
+    SaveJagFiles(Vec<(String, Vec<u8>)>),
     /// Save a SNES audio export through the host's file dialog.
     SaveSnesAudio {
         name: String,
@@ -194,6 +196,8 @@ pub struct Debugger {
     storage: Option<AddressSpace>,
     memory_windows: memory::Windows,
     tools: tools::Tools,
+    jag_input: String,
+    jag_export: bool,
     pce_print_input: String,
     pce_print_invalid: bool,
     console_open: bool,
@@ -578,6 +582,7 @@ impl Debugger {
             Command::Clear(id) => probe.clear_rule(*id).map(|()| None),
             Command::Continue
             | Command::SavePng { .. }
+            | Command::SaveJagFiles(_)
             | Command::SaveVgm { .. }
             | Command::SaveSnesAudio { .. } => Ok(None),
             Command::Pause => probe.pause().map(Some),
@@ -602,6 +607,14 @@ impl Debugger {
     ) {
         let entered = std::mem::take(&mut self.entered);
         match (&result, command) {
+            (
+                Ok(_),
+                Command::Workspace(top_host_api::WorkspaceCommand::Family(
+                    top_host_api::FamilyCommand::Jag(top_host_api::JagCommand::SkunkboardLine(
+                        line,
+                    )),
+                )),
+            ) if self.jag_input == *line => self.jag_input.clear(),
             (Ok(_), Command::Continue | Command::Step(_)) => self.leave_stop(view),
             (Ok(Some(cut)), Command::Pause) => {
                 self.running = false;
@@ -654,7 +667,11 @@ impl Debugger {
             listing_at: self.listing_at,
             vdp: None,
             windows: self.memory_windows.requests(),
-            console: true,
+            console: if self.console_open && self.jag_export {
+                view::ConsoleRequest::TextAndJagFiles
+            } else {
+                view::ConsoleRequest::Text
+            },
             watches: self.tools.watched_bytes(cpus),
         }
     }
@@ -721,6 +738,8 @@ impl Debugger {
     }
 
     pub fn clear_symbols(&mut self) {
+        self.jag_input.clear();
+        self.jag_export = false;
         self.pce_print_input.clear();
         self.pce_print_invalid = false;
         self.symbols = symbols::Browser::default();

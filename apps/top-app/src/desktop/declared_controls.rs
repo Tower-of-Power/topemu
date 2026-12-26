@@ -152,9 +152,24 @@ impl Section {
         self.device().controls.is_some() || self.device().keys.is_some()
     }
 
-    /// A port of the console, which a player has.
+    /// A dedicated light probe uses the pointer. Its rows can be rebound,
+    /// but the accessory jack is not another player to assign or swap.
     fn seat(&self) -> bool {
         is_port(self.port.path)
+            && !(self.port.devices.len() == 1
+                && self.device().controls.is_some_and(has_light_probe))
+    }
+
+    fn localized_title(&self) -> Option<String> {
+        match self.device().controls?.key {
+            "odyssey-control" => Some(t!(
+                "controls-player-title",
+                number = self.port.path.port + 1
+            )),
+            "odyssey-console" => Some(t!("settings-console-heading")),
+            "odyssey-rifle" => Some(t!("settings-odyssey-accessory")),
+            _ => None,
+        }
     }
 }
 
@@ -667,6 +682,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     System::Atari5200 => crate::launch::a5200::profiles(config, game.unwrap_or(""))
                         .map(|unit| unit as u32)
                         .to_vec(),
+                    System::Coleco => top_runtime::launch::coleco::Hardware::from_options(|name| {
+                        self.port_setting(game, name)
+                    })
+                    .ports()
+                    .to_vec(),
                     System::Jaguar | System::JaguarCd => {
                         crate::launch::jag::ports(config, game.unwrap_or("")).to_vec()
                     }
@@ -1153,7 +1173,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     keys.push(key_section);
                 }
                 PortBindings {
-                    title: section.port.label.into(),
+                    title: section
+                        .localized_title()
+                        .unwrap_or_else(|| section.port.label.into()),
                     device: port_keys.get(index).map(ToString::to_string),
                     rows,
                 }

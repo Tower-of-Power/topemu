@@ -388,6 +388,15 @@ impl NesExt for System<Nes> {
         self.machine().cart.internal_battery_ram()
     }
 
+    fn nes_datach_scan(&mut self, levels: &[bool], m2_per_level: u16) -> bool {
+        self.access(&owner::KEY).drive(|machine| {
+            let NesBoard::Tier2(board) = &mut machine.cart else {
+                return false;
+            };
+            board.datach_scan(levels, m2_per_level)
+        })
+    }
+
     fn nes_reset(&mut self) {
         let reset = self
             .access(&owner::KEY)

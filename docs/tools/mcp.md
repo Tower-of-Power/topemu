@@ -167,6 +167,11 @@ Advance list also has `BIOS`, `Palette RAM`, `VRAM`, `OAM`, `Cartridge ROM` and
   debugger switched the point off. A point that stays on ends a run again each
   time its condition fails, so delete it to run on.
 - `break_after_hits` passes that many hits before the first stop.
+- On Mega Drive, Mega CD, Neo Geo, Neo Geo CD and PC-FX, a breakpoint can
+  land just after the instruction starts. A `memory.write` that changes
+  its opcode in RAM takes effect on the first continue or fails without
+  changing any bytes. If the CPU has already committed part of the
+  instruction, stop earlier to patch it.
 - `watchpoint.create` stops and logs. `watch.create` only logs. `watch.list`
   returns the newest 2048 logged hits.
 

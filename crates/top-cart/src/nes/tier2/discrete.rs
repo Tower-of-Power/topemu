@@ -143,7 +143,7 @@ impl Tier2Board {
         let len = self.prg.len();
         let prg16 = 16 * KIB;
         let (bank, bytes) = match self.config.mapper {
-            16 | 70 | 78 | 93 | 94 | 152 | 159 => {
+            16 | 70 | 78 | 93 | 94 | 152 | 157 | 159 => {
                 (if upper { len / prg16 - 1 } else { bank }, prg16)
             }
             153 => (

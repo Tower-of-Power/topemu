@@ -220,6 +220,63 @@ fn declared_row(app: &Desktop, port: usize, row: usize) -> top_ui::settings::Bin
 }
 
 #[test]
+fn odyssey_controls_show_two_players_and_a_localized_accessory_jack() {
+    use top_session::odyssey::{CONSOLE_CONTROLS, PLAYER_CONTROLS, RIFLE_CONTROLS};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("odyssey-port-labels");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_system_controls(&mut app, System::Odyssey);
+    for language in top_i18n::installed() {
+        let locale = top_i18n::LocaleSnapshot::for_tag(language.tag);
+        app.bridge.set_locale(locale.clone());
+        let page = app.controls_page();
+        let players: Vec<_> = page
+            .players
+            .iter()
+            .map(|card| (card.port, card.slot))
+            .collect();
+        assert_eq!(players, [(0, Some(0)), (1, Some(1))]);
+        assert_eq!(page.ports.len(), 4);
+        for number in [1_usize, 2] {
+            let title = top_i18n::t!(locale => "controls-player-title", number = number);
+            assert_eq!(page.ports[number - 1].title, title);
+        }
+        assert_eq!(page.ports[2].title, locale.t("settings-odyssey-accessory"));
+        assert_eq!(page.ports[3].title, locale.t("settings-console-heading"));
+        let devices = [
+            PLAYER_CONTROLS,
+            PLAYER_CONTROLS,
+            RIFLE_CONTROLS,
+            CONSOLE_CONTROLS,
+        ];
+        for (port, device) in page.ports.iter().zip(devices) {
+            for control in device.controls {
+                let id = format!("control-{}-{}", device.key, control.key);
+                assert!(locale.has_message(&id), "{id}");
+                let label = locale.t(&id);
+                assert!(port.rows.iter().any(|row| row.action.contains(&label)), "{id}");
+            }
+        }
+    }
+
+    // The rifle's pump has a pad binding of its own. It stays put even
+    // when the two players exchange their controllers.
+    let pump = declared_row(&app, 2, 1).controller;
+    assert!(pump.is_some());
+    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
+    let page = app.controls_page();
+    assert_eq!(page.players[0].slot, Some(1));
+    assert_eq!(page.players[1].slot, Some(0));
+    assert_eq!(page.ports[2].rows[1].controller, pump);
+    app.assign_pad(0, 0);
+    let page = app.controls_page();
+    assert_eq!(page.players[0].slot, Some(0));
+    assert_eq!(page.players[1].slot, Some(1));
+    assert_eq!(page.ports[2].rows[1].controller, pump);
+}
+
+#[test]
 fn a_declared_page_opens_without_a_game_and_other_pages_stay() {
     use top_ui::game_list::System;
     let scratch = Scratch::new("declared-page");
@@ -1000,6 +1057,56 @@ fn a_pak_with_a_motor_has_its_strength_on_the_page_of_its_controller() {
     app.binding_edit(BindingEdit::Reset(1));
     assert_eq!(rows(&app), every);
     assert!(!app.config.settings.options.contains_key(key));
+}
+
+#[test]
+fn coleco_roller_shows_both_axes_before_launch_and_enables_mouse_when_plugged() {
+    use std::num::NonZeroU64;
+    use top_core::coleco::{Cartridge, Config as ConsoleConfig, ControllerBay, Roller};
+    use top_runtime::{MonotonicClock, Runtime, launch::coleco::CONTROLLERS_KEY};
+    use top_session::{ColecoSession, coleco::ColecoBoot};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("coleco-roller");
+    let mut app = flow_running(&scratch, b'R');
+    app.config
+        .settings
+        .options
+        .insert(CONTROLLERS_KEY.into(), "roller".into());
+    open_system_controls(&mut app, System::Coleco);
+    let page = app.controls_page();
+    assert_eq!(page.ports[0].rows.len(), 10);
+    assert!(
+        page.ports[0].rows[6..]
+            .iter()
+            .all(|row| row.analog && row.keyboard.is_some())
+    );
+    assert_eq!(page.ports[1].rows.len(), 6);
+    assert_eq!(page.keys.len(), 2);
+
+    // Capture follows the live ports even if the next launch uses a different device.
+    for (controllers, captures) in [
+        (ControllerBay::default(), false),
+        (ControllerBay::Roller(Roller::RELEASED), true),
+    ] {
+        let runtime = Runtime::spawn(MonotonicClock::default(), None, move |_| {
+            let boot = ColecoBoot {
+                config: ConsoleConfig {
+                    controllers,
+                    ..ConsoleConfig::default()
+                },
+                firmware: Some(vec![0; 8192].into()),
+                cartridge: Cartridge::Empty,
+            };
+            Ok(ColecoSession::boot(boot, NonZeroU64::MIN).unwrap())
+        })
+        .unwrap();
+        let running = game(&mut app);
+        running.family = top_content::Family::Coleco;
+        running.hardware_family = running.family;
+        running.core = crate::GameRuntime::new(runtime);
+        assert_eq!(app.relative_mouse(), captures);
+    }
 }
 
 #[test]

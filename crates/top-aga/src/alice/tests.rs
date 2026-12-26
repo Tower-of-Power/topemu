@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Tests of the chip as a whole. Its parts have their own.
 
+extern crate std;
+
+use std::vec::Vec;
+
 use super::*;
 use crate::copper::Instruction;
 use crate::counter::LOF;
+use crate::interrupts::INT_VERTB;
 use crate::slot::{BLTEN, COPEN, SPREN};
 
 const CLOCKS: u16 = 227;
@@ -18,7 +23,7 @@ fn go(alice: &mut Alice, line: u16, clock: u8) {
         if (alice.counter.line, alice.counter.clock) == (line, clock) {
             return;
         }
-        alice.begin();
+        alice.begin(true);
     }
     panic!("the beam does not come to {line}, {clock}");
 }
@@ -32,16 +37,16 @@ fn the_window_opens_and_closes_between_its_lines() {
     // The line number changes at clock 2.
     go(&mut alice, 0x2B, 1);
     assert!(!alice.window.open);
-    alice.begin();
+    alice.begin(true);
     assert!(alice.window.open);
     go(&mut alice, 0x12B, 1);
     assert!(alice.window.open);
-    alice.begin();
+    alice.begin(true);
     assert!(!alice.window.open);
 
     alice.write(Reg::DIWHIGH, 0x0201);
     assert_eq!(alice.window.lines(), (0x12C, 0x22C));
-    alice.begin();
+    alice.begin(true);
     assert!(alice.window.open);
     // The stop is below the last line, which closes the window by itself.
     go(&mut alice, 311, 3);
@@ -58,7 +63,7 @@ fn writes_reach_the_sequencer_and_the_counters_late() {
     alice.write(Reg::DDFSTRT, 0x38);
     alice.write(Reg::VPOSW, LOF | 1);
     let seen: [_; 3] = core::array::from_fn(|_| {
-        alice.begin();
+        alice.begin(true);
         (
             alice.bplcon0[3],
             alice.fetch_start[2],
@@ -141,8 +146,8 @@ fn a_line_has_the_owners_of_its_channels() {
     let (mut planes, mut sprites, mut copper) = (0, 0, 0);
     let first = alice.planes.pointer[0];
     for _ in 0..CLOCKS {
-        alice.begin();
-        let decision = alice.decide(0, 0);
+        alice.begin(true);
+        let decision = alice.decide();
         match decision.owner {
             Owner::Plane(plane) => {
                 let (address, words) = alice.plane(plane, decision.modulo);
@@ -160,4 +165,32 @@ fn a_line_has_the_owners_of_its_channels() {
     assert_eq!(planes, 20);
     assert_eq!(sprites, 0);
     assert!(copper > 0);
+}
+
+/// A programmed line ends before the slots of a fixed one, but still has its
+/// strobe at the end, so every field raises the interrupt once. Single
+/// source for the strobe edge, as in the header of `crate::interrupts`.
+#[test]
+fn a_programmed_beam_raises_vertical_blank_in_every_field() {
+    let mut alice = alice();
+    for (reg, value) in [
+        (Reg::HTOTAL, 0x71),
+        (Reg::VTOTAL, 99),
+        (Reg::BEAMCON0, PAL | VARBEAMEN),
+    ] {
+        alice.write(reg, value);
+    }
+    let field = 0x72 * 100;
+    let mut raised = Vec::new();
+    for clock in 0..4 * field {
+        alice.begin(true);
+        let decision = alice.decide();
+        if alice.interrupts(decision, false) & INT_VERTB != 0 {
+            raised.push(clock);
+        }
+    }
+    // Reset starts on line zero at clock zero. The first increment comes
+    // on the second step, and there are 99 more increments before wrap.
+    let first = 1 + 99 * 0x72;
+    assert_eq!(raised, [0, 1, 2, 3].map(|n| first + n * field));
 }

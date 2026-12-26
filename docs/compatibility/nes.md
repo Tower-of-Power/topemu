@@ -109,15 +109,16 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 117 tier-2 mapper IDs. Together with the
+The staged loader and core implement 118 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-141 cartridge mapper IDs.
+142 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
 | Board family | Mapper IDs and submappers |
 | --- | --- |
 | Bandai FCG and LZ93D50 | 16.0/4/5, 153.0, 159.0 |
+| Bandai Datach Joint ROM System | 157.0 |
 | MMC3 TxSROM and TQROM | 118.0, 119.0 |
 | MMC3 multi-game boards | 37.0, 47.0 |
 | Nintendo UNROMA and UN1ROM | 180.0/1/2, 94.0/1/2 |
@@ -163,9 +164,9 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
 ## Accepted mappers and submappers
 
-As of commit `7e1f158d5`, the loader (`crates/top-cart/src/nes/loader.rs`) and
-tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 141
-mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 117 Tier 2
+The loader (`crates/top-cart/src/nes/loader.rs`) and
+tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 142
+mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 118 Tier 2
 IDs. Mapper 148.0 (reported in [#2131](https://github.com/Tower-of-Power/topemu/issues/2131))
 uses the [tier-2 latch](../../crates/top-cart/src/nes/tier2.rs) added by
 [#2142](https://github.com/Tower-of-Power/topemu/pull/2142). The public
@@ -199,13 +200,23 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 | 105 (0), 107 (0), 112 (0), 113 (0), 114 (0–1), 115 (0), 118 (0), 119 (0) |
 | 121 (0), 126 (0), 132 (0), 133 (0), 136 (0), 137 (0), 138 (0), 139 (0) |
 | 140 (0), 141 (0), 143 (0), 144 (0), 145 (0), 147 (0), 148 (0), 149 (0) |
-| 150 (0), 152 (0), 153 (0), 154 (0), 156 (0), 159 (0), 162 (0), 163 (0) |
+| 150 (0), 152 (0), 153 (0), 154 (0), 156 (0), 157 (0), 159 (0), 162 (0), 163 (0) |
 | 165 (0), 167 (0), 172 (0), 173 (0), 176 (0–5), 177 (0), 178 (0), 180 (0–2) |
 | 184 (0), 185 (4–7), 187 (0), 189 (0), 190 (0), 191 (0–1), 192 (0), 193 (0) |
 | 194 (0), 195 (0), 199 (0), 207 (0), 210 (0–2), 215 (0–1), 216 (0), 224 (0) |
 | 227 (0), 228 (0), 232 (0–1), 234 (0), 240 (0), 241 (0), 242 (0), 243 (0) |
 | 245 (0), 246 (0), 250 (0), 252 (0), 253 (0), 264 (0), 268 (0–3), 422 (0–1) |
 | 518 (0), 519 (0), 534 (0–1), 551 (0), 552 (0) |
+
+[Datach 157.0](../../crates/top-cart/src/nes/tier2/datach.rs) covers seven
+licensed entries. The reader has 8 KiB of unbanked CHR-RAM and a shared
+256-byte EEPROM. NES 2.0 byte 10 describes only the optional 128-byte
+cartridge EEPROM. The core exposes both save regions and accepts timed
+scanner levels through `NesExt::nes_datach_scan`. Desktop barcode entry
+and automatic persistence of the shared reader save remain outstanding.
+[U-3903](../unknowns/U-3903-nes-datach-reader.md) records the sensor and
+reset assumptions. These are synthetic board tests, with no retail play
+claim.
 
 Submapper `185.0` is intentionally refused because iNES 1.0 headers do not
 state which value enables CHR-ROM.
@@ -236,14 +247,13 @@ These counts measure header coverage only.
 
 | Category | Total entries | `console type="0"` entries | Missing mappers (`type="0"`) | Missing entries (`type="0"`) |
 | --- | ---: | ---: | ---: | ---: |
-| Licensed | 3281 | 3212 | 5 | 17 |
+| Licensed | 3281 | 3212 | 4 | 10 |
 | Unlicensed | 1091 | 1083 | 46 | 92 |
 
 ### Missing licensed mappers (`console type="0"`)
 
 | Mapper | Entries | Dumps | Board family | Blocker |
 | ---: | ---: | ---: | --- | --- |
-| 157 | 7 | 7 | Bandai Datach Joint ROM System | Barcode reader; second serial EEPROM |
 | 547 | 4 | 4 | Konami QTa adapter | Kanji ROM, IRQ |
 | 188 | 3 | 3 | Bandai Karaoke Studio | Microphone peripheral |
 | 96 | 2 | 2 | Bandai Oeka Kids tablet board | Tablet peripheral, PPU-address CHR latch |
@@ -291,9 +301,9 @@ has landed through licensed tranche H. Tranche I still lacks 555. Of U1–U11,
 U9 (J.Y. Company) remains. The other groups have profiles for their mapper
 numbers, with variant and peripheral gaps listed above.
 
-Work down the licensed table first, **one PR per board**. Start 157 with
-the second EEPROM and barcode input, then 547 with the VRC5 and Kanji ROM,
-188 with microphone input, and 96 with tablet input and the PPU latch.
+Work down the licensed table first, **one PR per board**. Next is 547
+with the VRC5 and Kanji ROM, then 188 with microphone input and 96 with
+tablet input and the PPU latch.
 Keep 555 refused until the [retroUSB wiring](https://www.nesdev.org/wiki/NES_2.0_Mapper_555)
 is documented. The patched 1.8 header alone does not establish a new board.
 

@@ -38,6 +38,23 @@ jaguar-state-requires-older-play = Slot { $slot } requires the earlier Jaguar Pl
 
 ## CD BIOS call trace
 
+# Context: CD BIOS debugger heading for the current hardware used by the CD player and Virtual Light Machine.
+debug-jag-player-live = CD player and VLM hardware · live
+# Context: CD BIOS debugger heading for a snapshot taken when the named function began. $call is its name.
+debug-jag-player-entry = Hardware on entry to { $call }
+# Context: The CD mechanism reset line is asserted while the console continues to run.
+debug-jag-player-reset = Drive held in reset
+# Context: The CD drive is starting the disc motor.
+debug-jag-player-spin-up = Spinning up
+# Context: The CD drive is moving to a requested position.
+debug-jag-player-seeking = Seeking
+# Context: CD drive volume. $volume is the raw level, from 0 to 255.
+debug-jag-player-volume = Volume { $volume }/255
+# Context: Position from CD subchannel Q. $track and $index are numbers, $kind is audio or data, $relative and $absolute are times in minutes, seconds and frames.
+debug-jag-player-position = Q · Track { $track } ({ $kind }) · Index { $index } · Track time { $relative } · Disc time { $absolute }
+# Context: No trustworthy position frame in the staged Q subchannel during playback or pause.
+debug-jag-player-no-position = No valid Q position
+
 # Context: Title and menu item of the debugger panel that lists CD BIOS calls.
 debug-jag-bios = CD BIOS calls
 # Context: CD BIOS calls panel, explanation above the list. $3000 is a memory address.
@@ -79,7 +96,7 @@ debug-jag-bios-seek = seek only
 
 # Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
 option-jag-cartridge-board = Cartridge board
-    .help = Skunkboard and GameDrive are for homebrew. Skunkboard needs its firmware in Settings → BIOS: on its green screen, press Up to start the game, or A and Up when it is larger than 4 MB. GameDrive takes images up to 16 MB and has no memory card. Text from the program appears in the debugger's text console: always with GameDrive, and with Skunkboard when you choose its text console, which has no files and no keyboard. Not available in Hardcore mode.
+    .help = Skunkboard needs firmware in Settings → BIOS. On the green screen press Up, or A and Up above 4 MB. GameDrive takes images up to 16 MB. Both boards can print to the debugger’s text console. The files and memory card choices load an optional .jag.zip named after the game’s save from the Saves folder. Use the text console to export changes or send Skunkboard input. Unavailable in Hardcore mode.
 # Context: Cartridge board choice: the board games were sold on.
 option-jag-cartridge-board-standard = Standard
 # Context: Cartridge board choice: Skunkboard is a product name.
@@ -88,6 +105,18 @@ option-jag-cartridge-board-skunkboard = Skunkboard
 option-jag-cartridge-board-skunkboard-console = Skunkboard with text console
 # Context: Cartridge board choice: GameDrive is a product name.
 option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Cartridge board choice with file and keyboard services enabled.
+option-jag-cartridge-board-skunkboard-files = Skunkboard with files and input
+# Context: Cartridge board choice with a virtual memory card inserted.
+option-jag-cartridge-board-gamedrive-card = GameDrive with memory card
+# Context: Text console button that saves a snapshot of all virtual files.
+debug-jag-export = Export files as ZIP…
+# Context: Skunkboard text field label with maximum line length.
+debug-jag-input = Input (255 bytes)
+# Context: Button to queue one line for the next Skunkboard input request.
+debug-jag-send = Send line
+# Context: Launch error for an invalid development cartridge ZIP at $path.
+jaguar-host-invalid = Could not load { $path }. Use a ZIP with up to 32 files and 512 KiB of data. Names must be relative paths of up to 64 bytes.
 # Context: Debugger button and window title: text a program sends through its development cartridge. Room: ~24 characters.
 debug-jag-console = Text console
 # Context: Debugger text console, checkbox that turns the console on.

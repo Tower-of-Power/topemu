@@ -9,7 +9,7 @@ use top_core::{Play, RunOutcome};
 use top_state::file::Directory;
 
 use super::*;
-use crate::{BoardProfile, Firmware, IntellivisionExt, Model, VideoStandard};
+use crate::{BoardProfile, Firmware, FirmwareImage, IntellivisionExt, Model, VideoStandard};
 
 const PROFILE: BoardProfile = BoardProfile {
     model: Model::MasterComponent,
@@ -139,6 +139,83 @@ fn code(colour: u32) -> PixelCode {
 }
 
 const WHOLE: u64 = u64::MAX / 2;
+
+/// Synthetic files tagged with the published identities at the machine
+/// boundary. Hashing real inputs belongs to the host.
+fn model_executive(colour: u16, combined: bool) -> Vec<u8> {
+    let program = [
+        0x02b8, colour, 0x0240, 0x002c, // MVII #colour, R0 / MVO R0, $2C
+        0x0001, 0x02bc, 0x00, 0x04,   // SDBD / MVII #$0400, R4
+        0x02a1, // MVI@ R4, R1
+        0x0001, 0x02bc, 0xff, 0x04,   // SDBD / MVII #$04FF, R4
+        0x02a2, // MVI@ R4, R2
+        0x02a3, // MVI@ R4, R3 ($0500)
+        0x0001, 0x02bc, 0x00, 0x30,   // SDBD / MVII #$3000, R4
+        0x02a5, // MVI@ R4, R5 (GROM)
+        0x0220, 0x0001, // B to itself
+    ];
+    let mut words = vec![0; 4096];
+    words[..program.len()].copy_from_slice(&program);
+    if combined {
+        let mut extension = [0; 256];
+        extension[0] = 0x155;
+        extension[255] = 0x2aa;
+        extension
+            .into_iter()
+            .chain(words)
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    } else {
+        words.into_iter().flat_map(u16::to_be_bytes).collect()
+    }
+}
+
+#[test]
+fn cp1610_boots_each_executive_with_its_own_border_and_extension_map() {
+    let master = model_executive(2, false);
+    let sears = model_executive(5, false);
+    let second = model_executive(7, true);
+    let images = [
+        FirmwareImage {
+            sha1: "834339de056d42a35571cae7fd5b04d1344001e9",
+            bytes: &sears,
+        },
+        FirmwareImage {
+            sha1: "fb821a643b7714ed4c812553cd3f668766fd44ab",
+            bytes: &second,
+        },
+        FirmwareImage {
+            sha1: "5a65b922b562cb1f57dab51b73151283f0e20c7a",
+            bytes: &master,
+        },
+        FirmwareImage {
+            sha1: "f9608bb4ad1cfe3640d02844c7ad8e0bcd974917",
+            bytes: &[CARD; 2048],
+        },
+    ];
+    for (model, colour, extension) in [
+        (Model::MasterComponent, 2, [0xffff; 2]),
+        (Model::Sears, 5, [0xffff; 2]),
+        (Model::IntellivisionII, 7, [0x155, 0x2aa]),
+    ] {
+        let profile = BoardProfile { model, ..PROFILE };
+        let firmware = Firmware::from_images(profile, &images).unwrap();
+        let mut system = Intellivision::power_on(profile, firmware, None, NonZeroU64::MIN).unwrap();
+        let mut pcm = Vec::new();
+        field(&mut system, WHOLE, &mut pcm);
+        let picture = field(&mut system, WHOLE, &mut pcm);
+        let r = system.machine().cpu().registers().r;
+        assert_eq!([r[1], r[2]], extension, "{model:?}");
+        assert_eq!((r[3], r[5]), (0xffff, u16::from(CARD)));
+        assert_eq!(picture.lines.len(), 240);
+        let border = code(BORDER | colour);
+        assert_eq!(picture.line(0), &[border; 189]);
+        let active = picture.line(24);
+        assert_eq!(&active[..13], &[border; 13]);
+        assert_eq!(&active[13..172], &[code(colour); 159]);
+        assert_eq!(&active[172..], &[border; 17]);
+    }
+}
 
 #[test]
 fn a_known_picture_has_its_pixels_and_its_border() {

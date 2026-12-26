@@ -51,6 +51,12 @@
 //!    II.4.2. An image normally holds data unscrambled. Data read as audio,
 //!    such as that in the pause of a CD-i Ready disc, is still scrambled,
 //!    and [`scramble`] converts both ways.
+//! 7. **Data in an audio track.** A rip can also exchange the bytes of
+//!    each sample. The sync pattern identifies the word order. The three
+//!    bytes of the expected BCD address distinguish a plain sector from
+//!    a scrambled one (the first mask byte is nonzero). This is an image
+//!    interpretation rule, single source \[3]. The caller checks the mode
+//!    and any label it needs.
 //!
 //! ## Known unknowns
 //!
@@ -62,6 +68,8 @@
 //!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap2>
 //! - \[2] psx-spx, "CDROM Sector Encoding" and "CDROM Scrambling".
 //!   <https://psx-spx.consoledev.net/cdromformat/>
+//! - \[3] MAME, `src/mame/philips/cdicdic.cpp:752-810` at
+//!   `043dda967f580d5d926117ce2c0d01320e5379f`, reading data as audio.
 //!
 //! [U-4696]: ../../../docs/unknowns/U-4696-cdi-subheader-copies.md
 
@@ -375,4 +383,28 @@ pub fn scramble(raw: &mut [u8; SECTOR_BYTES]) {
         }
         *byte ^= mask;
     }
+}
+
+/// Recover a data sector stored as samples (quirk 7). The address is
+/// absolute MSF in BCD. On a sync or address mismatch, leave the input
+/// untouched and return false.
+#[must_use]
+pub fn recover_data(raw: &mut [u8; SECTOR_BYTES], address: [u8; 3]) -> bool {
+    let mut sector = *raw;
+    if !sector.starts_with(&SYNC) {
+        for word in sector.chunks_exact_mut(2) {
+            word.reverse();
+        }
+        if !sector.starts_with(&SYNC) {
+            return false;
+        }
+    }
+    if sector[12..15] != address {
+        scramble(&mut sector);
+        if sector[12..15] != address {
+            return false;
+        }
+    }
+    *raw = sector;
+    true
 }

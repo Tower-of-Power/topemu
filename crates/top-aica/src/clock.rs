@@ -7,8 +7,8 @@
 //! own at 32.768 kHz. A battery keeps it going while the console is off. Only
 //! the main processor can access it. Official \[5] §4.2.3.
 //!
-//! The counter has no date by itself. The console's software counts from
-//! 1950-01-01 00:00:00. Consensus \[2].
+//! The counter has no date by itself. `KallistiOS` counts from 1950-01-01
+//! 00:00:00. Single-source \[2].
 //!
 //! ## Register map
 //!

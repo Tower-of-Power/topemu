@@ -12,3 +12,5 @@
 434c494e 1 a646fc26fc935b16
 # Reset button, its line and what the processor took from it.
 434c5253 1 3549bfb5ccd60c1d
+# Activision EEPROM transaction, staged page and programming deadline.
+434c4545 1 dc13300b7c0d094e

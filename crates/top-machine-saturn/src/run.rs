@@ -198,8 +198,8 @@ pub trait SaturnExt {
         recovery: &mut Slot<Machine>,
     ) -> Result<Field<'a>, RunOutcome<Infallible>>;
 
-    /// Sets the closed switches of the pad in `port`, 0 or 1. See
-    /// `top_saturn::controller::switch`.
+    /// Set the held switches of the pad in `port`, 0 or 1, preserving
+    /// debugger history. See [`crate::switch`].
     ///
     /// # Errors
     /// Refuses a provisional machine.
@@ -269,10 +269,10 @@ impl SaturnExt for System<Saturn> {
     }
 
     fn saturn_set_pad(&mut self, port: usize, pressed: u16) -> Result<(), StateError> {
-        self.access(&owner::KEY).admit(|machine| {
-            machine.set_pad(port, pressed);
-            Ok(())
-        })
+        let mut access = self.access(&owner::KEY);
+        access.canonical()?;
+        access.drive(|machine| machine.set_pad(port, pressed));
+        Ok(())
     }
 
     fn saturn_set_reset_button(&mut self, pressed: bool) -> Result<(), StateError> {

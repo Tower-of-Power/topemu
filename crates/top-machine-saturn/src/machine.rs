@@ -326,14 +326,28 @@ impl Machine {
         self.board().clock.origin().time_of(next)
     }
 
-    /// Set the closed switches of the pad in `port`, 0 or 1. See
-    /// `top_saturn::controller::switch`.
+    /// The switches held on port 0 or 1, in [`crate::switch`] bits.
+    #[must_use]
+    pub fn pad(&self, port: usize) -> Option<u16> {
+        self.devices.hw.board.pads.get(port).copied()
+    }
+
+    /// Set the closed switches of the pad in `port`, 0 or 1. See [`crate::switch`].
     pub fn set_pad(&mut self, port: usize, pressed: u16) {
         let mut pad = top_saturn::controller::ControlPad::default();
         pad.set_pressed(pressed);
-        if let Some(switches) = self.devices.hw.board.pads.as_mut_slice().get_mut(port) {
+        if let Some(switches) = self.devices.hw.board.pads.get_mut(port)
+            && *switches != pad.pressed()
+        {
             *switches = pad.pressed();
+            self.devices.hw.refresh_pads();
         }
+    }
+
+    /// Whether the physical reset switch is held, even between SMPC samples.
+    #[must_use]
+    pub const fn reset_button(&self) -> bool {
+        self.devices.hw.board.reset_button
     }
 
     /// Close or open the reset switch without changing the last SMPC sample.

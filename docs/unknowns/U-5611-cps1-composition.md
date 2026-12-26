@@ -21,8 +21,14 @@ Dense scenes can lose the wrong objects or flicker differently after restoring a
 
 See the [CPS-1 source key](../research/cps1/README.md#references).
 Section 8, [B 1250–1258, 1610–1617] and [V 2690–2908, 2910–2973] (single-source). A 256-record
-list does not resolve a claimed 256-tile budget, block overflow, bit 7, sprite overlap or star
-precedence and phase.
+list leaves the claimed 256-tile budget, block overflow, bit 7 and star precedence and phase
+unresolved.
+
+On the standard boards [V 1780, 1821, 1889, 2015, 2718–2799, 2902] the countdown bounds
+the number of records, while the address advances from record zero. Only certain bootlegs
+reverse that address progression. At the same MAME revision, [R 877–888, 910–937] and
+`src/emu/drawgfxt.ipp:166–172,216–226` show that an opaque dot excludes subsequent OBJ
+pixels at that position. This is single-source evidence for overlap, pending a board capture.
 
 ## How it could be settled
 
@@ -31,5 +37,6 @@ records, toggle bit 7 and align distinct star colours at the same dot. Count fra
 
 ## Current implementation choice
 
-No driver yet. Keep list length separate from a tile budget. Use the cited star model for
-provisional tests.
+The standard board keeps the first opaque OBJ pixel in ascending record order, including
+expanded groups. The 256-record latch has no separate expanded-tile limit. Star planes
+remain unimplemented.

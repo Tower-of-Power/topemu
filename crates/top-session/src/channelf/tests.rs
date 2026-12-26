@@ -277,3 +277,248 @@ fn the_reset_button_keeps_the_registers_and_the_power_switch_does_not() {
     run(&mut session);
     assert_eq!(register(&session, 3), count);
 }
+
+mod debugger {
+    use top_core::cartridge::channelf::Board;
+    use top_host_api::{
+        CHANNELF_BUS, CHANNELF_CPU as CPU, CHANNELF_PORTS, CHANNELF_RAM, CHANNELF_ROMC,
+        CHANNELF_SCRATCH, ChannelFCommand, ChannelFDriver, ChannelFProbeExt, DebugError,
+        FamilyCommand, Rule, RuleSelector, StepUnit, StopDetail, StopReason, WorkspaceCommand,
+        channelf_watch,
+    };
+
+    use super::*;
+
+    fn boot(program: &[u8], cartridge: Option<Image>) -> ChannelFSession {
+        ChannelFSession::boot(
+            ChannelFBoot {
+                model: Model::FirstNtsc,
+                firmware: Firmware::authored(program),
+                cartridge,
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    }
+
+    fn stop(session: &mut ChannelFSession) -> StopReason {
+        let mut sound = Sound {
+            first: 0,
+            frames: Vec::new(),
+        };
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut sound,
+            effects: &mut NoEffects,
+        };
+        let RunOutcome::Stopped(reason) = session.run_frame(RETAIN, &mut out) else {
+            panic!("expected debugger stop");
+        };
+        assert!(!reason.stops.is_empty());
+        assert_eq!(session.cut(), reason.cut);
+        reason
+    }
+
+    fn breakpoint(pc: u32) -> Rule {
+        Rule {
+            source: CPU,
+            selector: RuleSelector::Instruction { pc },
+        }
+    }
+
+    fn trace(session: &mut ChannelFSession, command: ChannelFCommand) {
+        WorkspaceCommand::Family(FamilyCommand::ChannelF(command))
+            .apply(session.probe().unwrap())
+            .unwrap();
+    }
+
+    #[test]
+    fn channelf_fetch_breakpoints_and_steps_follow_the_cartridge_pc() {
+        // JMP 0800. The cartridge loads A, saves HU and loops to 0800.
+        let cart = Image {
+            board: Board::Standard,
+            rom: vec![0x20, 0x42, 0x5a, 0x90, 0xfc],
+        };
+        let mut s = boot(&[0x29, 0x08, 0], Some(cart));
+        assert!(s.caps().probe);
+        assert_eq!(s.location(CPU), Err(DebugError::Unavailable));
+        trace(&mut s, ChannelFCommand::Record(true));
+        let id = s.set_rule(breakpoint(0x800)).unwrap();
+        assert_eq!(
+            s.replace_rule(id, breakpoint(0x10000)),
+            Err(DebugError::InvalidTarget)
+        );
+        let reason = stop(&mut s);
+        assert_eq!(reason.stops[0].rule_id, id);
+        assert_eq!(
+            reason.stops[0].location.as_ref().unwrap().bytes,
+            [0x20, 0x42]
+        );
+        let view = s
+            .probe()
+            .unwrap()
+            .channelf_ext()
+            .unwrap()
+            .channelf_processor();
+        assert_eq!(view.fetch, Some((ChannelFDriver::Psu(2), 0x800)));
+        // JMP left its high byte in A. The fetched LI has not executed yet.
+        assert_eq!(view.a, 0x08);
+        assert_eq!(view.devices.len(), 3);
+        assert!(!view.divergent());
+        assert!(
+            view.devices
+                .iter()
+                .all(|d| d.pc0 == 0x801 && d.dc1.is_none())
+        );
+        let rows = s.listing(CPU, 0x800, 3).unwrap();
+        assert_eq!(rows[0].text, "LI H'42'");
+        assert_eq!(rows[2].text, "BR H'0800'");
+        assert_eq!(
+            s.disassemble(CPU, 0xffff, &[0x90, 0x02]).unwrap(),
+            "BR H'0002'"
+        );
+        assert_eq!(s.disassemble(CPU, 0, &[0x29, 0]), None);
+        let unit = StepUnit::Instruction { master: CPU };
+        s.step(unit).unwrap();
+        assert_eq!(stop(&mut s).stops[0].detail, StopDetail::Step(unit));
+        assert_eq!(s.location(CPU).unwrap().pc, 0x802);
+        assert_eq!(s.channelf_processor().a, 0x42);
+        assert_eq!(stop(&mut s).stops[0].rule_id, id);
+        assert_eq!(s.rule_status(id).unwrap().matches, 2);
+        let registers = s.registers(CPU).unwrap();
+        let value = |name| registers.iter().find(|r| r.name == name).unwrap().value;
+        assert_eq!((value("H"), value("HU"), value("HL")), (0x4200, 0x42, 0));
+        assert_eq!(value("PC0"), 0x800);
+        assert_eq!(s.register_flags(CPU, "W").len(), 5);
+        let log = s.channelf_trace();
+        let last = log.cycles.last().unwrap();
+        assert_eq!((last.romc, last.data, last.pc0), (0, 0x20, Some(0x800)));
+        assert_eq!(last.driver, ChannelFDriver::Psu(2));
+        s.clear_rule(id).unwrap();
+    }
+
+    #[test]
+    fn channelf_smi_step_over_and_out_use_the_hardware_return_pc() {
+        // PI 0800, then wait. The subroutine swaps the data counters and returns.
+        let cart = Image {
+            board: Board::Multi,
+            rom: vec![0x2a, 0x28, 0, 0x2c, 0x1c],
+        };
+        let mut s = boot(&[0x28, 8, 0, 0x90, 0xff], Some(cart));
+        let step = |s: &mut ChannelFSession, unit, pc| {
+            let id = s.step(unit).unwrap();
+            assert_eq!(stop(s).stops[0].rule_id, id);
+            assert_eq!(s.location(CPU).unwrap().pc, pc);
+        };
+        step(&mut s, StepUnit::Instruction { master: CPU }, 0);
+        let bytes = s.save_bytes(StateContext::File).unwrap();
+        step(&mut s, StepUnit::Over { master: CPU }, 3);
+        s.load_bytes(StateContext::File, &bytes).unwrap();
+        assert_eq!(s.location(CPU).unwrap().pc, 0);
+        step(
+            &mut s,
+            StepUnit::RunTo {
+                master: CPU,
+                pc: 0x804,
+            },
+            0x804,
+        );
+        let view = s.channelf_processor();
+        assert_eq!(view.fetch, Some((ChannelFDriver::Smi, 0x804)));
+        assert_eq!(view.devices[0].dc0, 0x2800);
+        assert_eq!(view.devices[2].dc1, Some(0x2800));
+        assert_eq!(view.devices[2].pc1, 3);
+        assert_eq!(s.memory_len(CHANNELF_RAM), Some(2048));
+        step(&mut s, StepUnit::Out { master: CPU }, 3);
+    }
+
+    #[test]
+    fn channelf_cycle_rules_watch_unchanged_writes_and_port_gating() {
+        // ISAR = 3F, write zero through I, disable buffers, select low tone.
+        let mut s = boot(
+            &[
+                0x67, 0x6f, 0x70, 0x5d, 0x20, 0x40, 0xb0, 0x20, 0xc0, 0xb5, 0x90, 0xff,
+            ],
+            None,
+        );
+        event(&mut s, device(RIGHT, 1 << 7)).unwrap();
+        event(&mut s, device(LEFT, 1 << 18)).unwrap();
+        event(&mut s, device(DevicePath::CONSOLE, 1 << 1)).unwrap();
+        let watch = s.set_rule(channelf_watch(CHANNELF_SCRATCH, 63)).unwrap();
+        assert_eq!(stop(&mut s).stops[0].rule_id, watch);
+        assert_eq!(s.channelf_processor().isar, 56);
+        let mut scratch = [0xff; 64];
+        s.peek(CHANNELF_SCRATCH, 0, &mut scratch).unwrap();
+        assert_eq!(scratch, [0; 64]);
+        s.set_rule(channelf_watch(CHANNELF_PORTS, 0)).unwrap();
+        assert!(matches!(
+            stop(&mut s).stops[0].detail,
+            StopDetail::Access {
+                address: 0,
+                value: Some(0x40),
+                ..
+            }
+        ));
+        let ports = s.channelf_ports();
+        assert!(ports.gated);
+        assert_eq!(
+            (ports.buttons, ports.right, ports.left),
+            (button::TIME, switch::RIGHT, switch::PULL)
+        );
+        assert_eq!(ports.reads, [0x4e, 0x3e, 0, 0]);
+        let bus = s.set_rule(channelf_watch(CHANNELF_ROMC, 0x1a)).unwrap();
+        assert_eq!(stop(&mut s).stops[0].rule_id, bus);
+        assert_eq!(s.channelf_ports().select, 3);
+        assert_eq!(s.channelf_ports().charge, 0xffff_0000);
+        let mut refused = [0x55; 2];
+        assert_eq!(
+            s.peek(CHANNELF_BUS, 0xffff, &mut refused),
+            Err(DebugError::InvalidTarget)
+        );
+        assert_eq!(refused, [0x55; 2]);
+    }
+
+    #[test]
+    fn channelf_trace_and_resumed_field_preserve_state_picture_and_sound() {
+        let mut plain = session();
+        let mut observed = session();
+        trace(&mut observed, ChannelFCommand::Record(true));
+        let id = observed.set_rule(breakpoint(17)).unwrap();
+        let reason = stop(&mut observed);
+        assert!(!reason.field_finalized);
+        let video = observed.channelf_video();
+        assert_eq!(video.write, (126, 5, 1));
+        assert!(video.pending && !video.strobe);
+        observed.clear_rule(id).unwrap();
+        let (_, expected, sound) = run(&mut plain);
+        let (_, actual, audio) = run(&mut observed);
+        assert!(actual == expected && audio.frames == sound.frames);
+        assert_eq!(observed.digests(), plain.digests());
+        assert_eq!(observed.state_hash().unwrap(), plain.state_hash().unwrap());
+        let bytes = observed.save_bytes(StateContext::File).unwrap();
+        assert_eq!(bytes, plain.save_bytes(StateContext::File).unwrap());
+        let view = observed.channelf_video();
+        assert_eq!((view.columns, view.rows), (4..106, 4..62));
+        assert_eq!(view.cells.len(), 128 * 64);
+        assert_eq!(view.cells[5 * 128 + 126], 1);
+        assert_eq!(view.palette[5], [1, 0]);
+        assert_eq!(view.rgb[5 * 128 + 4], [0xe0; 3]);
+        assert!(observed.channelf_ports().charge < 0xffff_0000);
+        let cycles = observed.channelf_trace().cycles;
+        assert_eq!(cycles.len(), 256);
+        assert!(
+            cycles
+                .windows(2)
+                .all(|pair| pair[0].end_phi + u64::from(pair[1].length) == pair[1].end_phi)
+        );
+        trace(&mut observed, ChannelFCommand::Record(false));
+        trace(&mut observed, ChannelFCommand::Clear);
+        assert!(observed.channelf_trace().cycles.is_empty());
+        trace(&mut observed, ChannelFCommand::Record(true));
+        observed.step(StepUnit::Field).unwrap();
+        assert!(stop(&mut observed).field_finalized);
+        observed.load_bytes(StateContext::File, &bytes).unwrap();
+        assert!(observed.rule_hits().is_empty() && observed.channelf_trace().cycles.is_empty());
+        assert!(!observed.armed());
+    }
+}

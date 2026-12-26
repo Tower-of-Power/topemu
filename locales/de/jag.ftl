@@ -38,6 +38,23 @@ jaguar-state-requires-older-play = Speicherplatz { $slot } braucht die frühere 
 
 ## CD BIOS call trace
 
+# Context: CD BIOS debugger heading for the current hardware used by the CD player and Virtual Light Machine.
+debug-jag-player-live = CD-Player und VLM · aktuelle Hardwarewerte
+# Context: CD BIOS debugger heading for a snapshot taken when the named function began. $call is its name.
+debug-jag-player-entry = Hardware beim Eintritt in { $call }
+# Context: The CD mechanism reset line is asserted while the console continues to run.
+debug-jag-player-reset = Laufwerk im Reset
+# Context: The CD drive is starting the disc motor.
+debug-jag-player-spin-up = Läuft an
+# Context: The CD drive is moving to a requested position.
+debug-jag-player-seeking = Sucht Position
+# Context: CD drive volume. $volume is the raw level, from 0 to 255.
+debug-jag-player-volume = Lautstärke { $volume }/255
+# Context: Position from CD subchannel Q. $track and $index are numbers, $kind is audio or data, $relative and $absolute are times in minutes, seconds and frames.
+debug-jag-player-position = Q · Spur { $track } ({ $kind }) · Index { $index } · Spurzeit { $relative } · Disc-Zeit { $absolute }
+# Context: No trustworthy position frame in the staged Q subchannel during playback or pause.
+debug-jag-player-no-position = Keine gültige Q-Position
+
 # Context: Title and menu item of the debugger panel that lists CD BIOS calls.
 debug-jag-bios = CD-BIOS-Aufrufe
 # Context: CD BIOS calls panel, explanation above the list. $3000 is a memory address.
@@ -79,7 +96,7 @@ debug-jag-bios-seek = nur Suche
 
 # Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
 option-jag-cartridge-board = Modulplatine
-    .help = Skunkboard und GameDrive sind für Homebrew. Das Skunkboard braucht seine Firmware unter Einstellungen → BIOS: Drücke auf dem grünen Bildschirm Oben, um das Spiel zu starten, oder A und Oben, wenn es größer als 4 MB ist. GameDrive nimmt Abbilder bis 16 MB und hat keine Speicherkarte. Text des Programms erscheint in der Textkonsole des Debuggers: mit GameDrive immer, mit dem Skunkboard, wenn du seine Textkonsole wählst, die keine Dateien und keine Tastatur hat. Im Hardcore-Modus nicht verfügbar.
+    .help = Skunkboard benötigt Firmware unter Einstellungen → BIOS. Drücke auf dem grünen Bildschirm Oben, bei Spielen über 4 MB A und Oben. GameDrive unterstützt Abbilder bis 16 MB. Beide Platinen können Text in der Debugger-Konsole ausgeben. Die Optionen mit Dateien oder Speicherkarte laden eine optionale .jag.zip mit dem Namen des Spielstands aus dem Spielstandordner. In der Textkonsole kannst du Änderungen exportieren oder Eingaben an Skunkboard senden. Im Hardcore-Modus nicht verfügbar.
 # Context: Cartridge board choice: the board games were sold on.
 option-jag-cartridge-board-standard = Standard
 # Context: Cartridge board choice: Skunkboard is a product name.
@@ -88,6 +105,18 @@ option-jag-cartridge-board-skunkboard = Skunkboard
 option-jag-cartridge-board-skunkboard-console = Skunkboard mit Textkonsole
 # Context: Cartridge board choice: GameDrive is a product name.
 option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Cartridge board choice with file and keyboard services enabled.
+option-jag-cartridge-board-skunkboard-files = Skunkboard mit Dateien und Eingabe
+# Context: Cartridge board choice with a virtual memory card inserted.
+option-jag-cartridge-board-gamedrive-card = GameDrive mit Speicherkarte
+# Context: Text console button that saves a snapshot of all virtual files.
+debug-jag-export = Dateien als ZIP exportieren…
+# Context: Skunkboard text field label with maximum line length.
+debug-jag-input = Eingabe (255 Byte)
+# Context: Button to queue one line for the next Skunkboard input request.
+debug-jag-send = Zeile senden
+# Context: Launch error for an invalid development cartridge ZIP at $path.
+jaguar-host-invalid = { $path } konnte nicht geladen werden. Verwende ein ZIP mit bis zu 32 Dateien und 512 KiB Daten. Die Namen müssen relative Pfade mit höchstens 64 Byte sein.
 # Context: Debugger button and window title: text a program sends through its development cartridge. Room: ~24 characters.
 debug-jag-console = Textkonsole
 # Context: Debugger text console, checkbox that turns the console on.

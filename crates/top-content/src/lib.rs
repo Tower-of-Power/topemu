@@ -39,10 +39,12 @@ pub mod a5200 {
     };
 }
 
+pub mod facts;
 pub mod floppy;
 pub mod gba;
 pub mod gsf;
 pub mod intv;
+pub mod jag_host;
 mod locator;
 
 /// The Atari Lynx cartridge resolver, for hosts that may not depend on

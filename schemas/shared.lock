@@ -118,3 +118,5 @@
 49383235 1 abdce3ed03c1a35e
 # SH7604 local request times, NMI reception and accepted interrupt edges.
 53483220 8 7a4724cc43d78a72
+# CD32 Alice programmed beam, Paula DMA, strobe history and light pen (ADR-0057).
+414c4943 2 4a4fba598f9bc843

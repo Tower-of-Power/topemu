@@ -184,9 +184,9 @@ where
     RunOutcome::Reached(target)
 }
 
-mod owner {
+pub(crate) mod owner {
     pub struct Key(());
-    pub(super) const KEY: Key = Key(());
+    pub(crate) const KEY: Key = Key(());
 }
 
 impl MachineOwner for ChannelF {

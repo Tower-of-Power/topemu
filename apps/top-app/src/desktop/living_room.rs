@@ -202,6 +202,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return;
         }
         let selected = self.shell.library.selection();
+        self.settings_window.close();
         self.presentation = Presentation::LivingRoom;
         self.tv_window.enter();
         let living_room = &mut self.shell.living_room;

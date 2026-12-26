@@ -717,6 +717,27 @@ mod tests {
     }
 
     #[test]
+    fn gamedrive_append_can_fill_the_card_without_losing_accepted_bytes() {
+        let large = alloc::vec![0x42; DATA_LEN - 4];
+        let mut drive = board_with_files(&[("a", &large), ("b", b"!")]);
+        let handle = call_fn(&mut drive, 10, 0x32, 0, Some(b"a"));
+        assert_eq!(handle, 0);
+        assert_eq!(call_fn(&mut drive, 14, handle, 4, None), u32::MAX);
+        assert_eq!(call_fn(&mut drive, 14, handle, 3, None), 0);
+        for &byte in b"END" {
+            drive.write_register(DATA_BYTE, u16::from(byte), 0);
+        }
+        assert_eq!(
+            call_fn(&mut drive, 15, handle, 0, None) as usize,
+            DATA_LEN - 1
+        );
+        let files = drive.export_files().unwrap();
+        assert_eq!(&files[0].1[..large.len()], &large);
+        assert_eq!(&files[0].1[large.len()..], b"END");
+        assert_eq!(files[1].1, b"!");
+    }
+
+    #[test]
     fn every_entry_branches_to_its_own_function() {
         let block = block();
         let word = |at: usize| u16::from_be_bytes([block[at], block[at + 1]]);

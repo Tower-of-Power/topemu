@@ -2,10 +2,12 @@
 //! Slot registers.
 //!
 //! Each of the 64 slots has 18 registers, four bytes apart, from offset
-//! `00` to `44` of its `80`-byte block. Official \[5] of the crate header,
-//! except the two bypass bits of `28`: \[5] does not list them, and lets a
-//! program open the filter with resonance 4 and filter levels `1FF8`. They
-//! are from memory of the driver \[3] (confidence low).
+//! `00` to `44` of its `80`-byte block. Official \[5] §8.4.5 except for
+//! bits 6 and 5 of `28`. Neither \[1] nor \[5] lists those bits. For
+//! filter pass-through \[5] specifies resonance 4 and levels `1FF8`.
+//! The driver \[3] sets bit 5 with resonance 4 to disable the filter.
+//! The bit 6 label follows \[6] (single-source, U-5253), which bypasses
+//! total level, amplitude envelope and amplitude modulation together.
 //!
 //! | Offset | Bits | Field |
 //! |---|---|---|
@@ -24,15 +26,16 @@
 //! | `1C` | 15, 14..10, 9..8, 7..5, 4..3, 2..0 | Oscillator reset, frequency, pitch wave, pitch depth, amplitude wave, amplitude depth |
 //! | `20` | 7..4, 3..0 | DSP input level, DSP input select |
 //! | `24` | 11..8, 4..0 | Direct send level, direct pan |
-//! | `28` | 15..8, 6, 5, 4..0 | Total level, envelope bypass, filter bypass, resonance |
+//! | `28` | 15..8, 6, 5, 4..0 | Total level, attenuation bypass, filter bypass, resonance |
 //! | `2C..=3C` | 12..0 | Filter levels 0 to 4 |
 //! | `40` | 12..8, 4..0 | Filter attack rate, filter decay 1 rate |
 //! | `44` | 12..8, 4..0 | Filter decay 2 rate, filter release rate |
 //!
 //! The playback step is `2^octave * (1 + frequency / 1024)` samples per output
-//! sample, so the frequency number has ten bits. Consensus \[3] of the crate
-//! header (the sound driver masks the value to ten bits). Bit 10 of `18` has
-//! no documented meaning; [`SlotRegs::raw`] keeps it.
+//! sample. The ten-bit fraction is official \[5] §8.4.5 (FNS). Bit 10 of
+//! `18` has no documented meaning. [`SlotRegs::raw`] keeps it.
+//!
+//! References are those of the crate header.
 
 use top_state::pod_struct;
 

@@ -20,7 +20,7 @@ Without the level, mip-mapped surfaces far away flicker, and a two-pass trilinea
 ## What the references say
 
 - Sega, *Dreamcast / Dev.Box System Architecture*, §3.4.7.1 and §3.4.7.3.1: give both sets of equations, but as pictures that the text copy used here does not contain (official). The level adjustment multiplies D; D of 1 means the full resolution and 2 half of it (§3.7.9.2).
-- `refsw-offline` (<https://github.com/skmp/refsw-offline>) always uses the largest level and has neither trilinear filtering nor bump maps.
+- [R-03](../research/dc/pvr2.md#texture-levels-and-filtering) pins the evidence (`single-source` each). `refsw-offline` always uses the largest level and has neither trilinear filtering nor bump maps. Flycast's GL path can delegate selection to the host and weights the passes from the adjustment field. Neither settles the hardware equations.
 
 ## How it could be settled
 

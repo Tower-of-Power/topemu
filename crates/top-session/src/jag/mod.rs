@@ -10,7 +10,7 @@ use alloc::{
 };
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
-    CdMedia, Play, Slot, System,
+    CdMedia, Play, Slot, System, Tapped,
     jag::{
         Board, Cartridge, CartridgeFormat, ClockScale, Controller, Firmware, Jag, JagBootError,
         JagMachine, JagOptions, JagStandard, SaveImage, SaveKind, Sideload,
@@ -51,7 +51,8 @@ pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE, TIMING_DEBUGGER_REQUIRES_EXACT};
 pub use options::{
     CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,
     DEVELOPMENT_BOARD_CLAIM_REFUSAL, EXECUTION_PROFILE_KEY, IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY,
-    JagReplayIdentity, OPEN_BOOT_CLAIM_REFUSAL, PLAY_CLAIM_REFUSAL, SIDELOAD_CLAIM_REFUSAL,
+    JagReplayIdentity, OBJECT_RESOLUTION_CLAIM_REFUSAL, OBJECT_RESOLUTION_KEY,
+    OPEN_BOOT_CLAIM_REFUSAL, ObjectResolution, PLAY_CLAIM_REFUSAL, SIDELOAD_CLAIM_REFUSAL,
     UNQUALIFIED_CLAIM_REFUSAL, option_schema,
 };
 
@@ -86,7 +87,7 @@ const CAPS: SessionCaps = SessionCaps {
     preserves_state_on_load_failure: true,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Input {
     Reset,
     Pad {
@@ -126,6 +127,15 @@ enum Input {
     },
     Tray(bool),
     Disc(Option<u16>),
+    SkunkboardLine(Arc<[u8]>),
+}
+
+impl Input {
+    fn skunkboard_line(bytes: &[u8]) -> Option<Self> {
+        (bytes.len() <= top_core::jag::HOST_FILES_MAX_LINE_LEN
+            && !bytes.iter().any(|b| matches!(b, 0 | b'\r' | b'\n')))
+        .then(|| Self::SkunkboardLine(bytes.into()))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -161,6 +171,8 @@ pub struct JagSession {
     next_slot: u64,
     history: Option<timeline::Timeline>,
     run_ahead: Option<NonZeroU8>,
+    object_resolution: ObjectResolution,
+    draws: presentation::objects::Journal,
     prediction: Option<timeline::Prediction>,
     debug: stops::Debug,
     /// Text from the program, while someone wants it.
@@ -343,6 +355,8 @@ impl JagSession {
             next_slot: 0,
             history: None,
             run_ahead: None,
+            object_resolution: ObjectResolution::default(),
+            draws: presentation::objects::Journal::default(),
             prediction: None,
             console: system.jag_sends_text().then(ByteConsole::default),
             system,
@@ -466,7 +480,7 @@ impl JagSession {
     fn next_input(&self) -> Option<(Time, Input)> {
         self.playback
             .as_ref()
-            .map_or_else(|| self.events.front().copied(), movie::Playback::next)
+            .map_or_else(|| self.events.front().cloned(), movie::Playback::next)
     }
 
     fn apply_inputs(&mut self) {
@@ -480,10 +494,15 @@ impl JagSession {
             } else {
                 self.events.pop_front();
                 if let Some(movie) = &mut self.recording {
-                    movie.events.push((at, input));
+                    movie.events.push((at, input.clone()));
                 }
             }
             match input {
+                Input::SkunkboardLine(line) => {
+                    // Space was reserved at submission. A malformed recording
+                    // cannot displace a pending line on the board.
+                    let _ = self.system.jag_skunkboard_queue_input(&line);
+                }
                 Input::Pad { port, buttons } => self.apply_buttons(port, 0, buttons),
                 Input::Keypad { port, keys } => self.apply_keypad(port, 0, keys),
                 Input::SocketPad {
@@ -553,7 +572,7 @@ impl JagSession {
         let cut = self.cut();
         self.events.iter().take_while(|(at, _)| *at == cut).fold(
             self.system.jag_controller(port),
-            |held, &(_, input)| match input {
+            |held, (_, input)| match *input {
                 Input::Attach { port: at, device } if at == port => device,
                 _ => held,
             },
@@ -566,8 +585,8 @@ impl JagSession {
         let cut = self.cut();
         let mut device = self.system.jag_controller(port);
         let mut sockets = self.system.jag_sockets(port);
-        for &(_, input) in self.events.iter().take_while(|(at, _)| *at == cut) {
-            match input {
+        for (_, input) in self.events.iter().take_while(|(at, _)| *at == cut) {
+            match *input {
                 Input::Attach {
                     port: at,
                     device: next,
@@ -599,8 +618,8 @@ impl JagSession {
         let mut device = self.system.jag_controller(port);
         let mut connected_now = (self.system.jag_sockets(port) & (1 << socket)) != 0;
         let mut keys = input::keypad_mask(self.system.jag_socket_pad(port, socket));
-        for &(_, input) in self.events.iter().take_while(|(at, _)| *at == cut) {
-            match input {
+        for (_, input) in self.events.iter().take_while(|(at, _)| *at == cut) {
+            match *input {
                 Input::Attach {
                     port: at,
                     device: next,
@@ -670,11 +689,11 @@ impl JagSession {
 
     fn requested_tray(&self) -> (bool, Option<u16>) {
         let mut tray = self.system.jag_cd_tray().unwrap_or_default();
-        for &(at, input) in &self.events {
-            if at != self.cut() {
+        for (at, input) in &self.events {
+            if *at != self.cut() {
                 break;
             }
-            match input {
+            match *input {
                 Input::Tray(open) => tray.0 = open,
                 Input::Disc(disc) => tray.1 = disc,
                 _ => {}
@@ -718,7 +737,7 @@ impl JagSession {
 
     fn advance(&mut self, ctl: RunControl, audio: &mut dyn top_host_api::AudioSink) -> RunOutcome {
         self.debug.retain_faults = ctl.phase == ExecutionPhase::Retained;
-        self.advance_field(ctl, audio, false)
+        self.advance_field(ctl, audio, false, self.run_ahead.is_none())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -727,6 +746,7 @@ impl JagSession {
         ctl: RunControl,
         audio: &mut dyn top_host_api::AudioSink,
         predicting: bool,
+        displayed: bool,
     ) -> RunOutcome {
         let start = self.cut();
         let movie_end = self.playback.as_ref().map(|playback| playback.movie.end());
@@ -742,6 +762,15 @@ impl JagSession {
             .saturating_add(2 * self.system.jag_nominal_field_ticks())
             .min(u64::MAX - 1);
         let cap = movie_end.map_or(cap, |end| cap.min(end.edge));
+        let visible =
+            ctl.video && displayed && (predicting || ctl.phase == ExecutionPhase::Retained);
+        let scale = self.object_resolution.scale().filter(|_| visible);
+        if self.field.is_none() && self.draws.scale != scale {
+            self.draws.begin(scale);
+        }
+        if !visible || self.profiling.is_some() || self.debug.active() || self.integrity_mode() {
+            self.draws.scale = None;
+        }
         let field = *self.field.get_or_insert(FieldRun {
             start,
             count: initial_count,
@@ -783,7 +812,19 @@ impl JagSession {
                 if !predicting {
                     self.debug.idle();
                 }
-                let result = if let Some(hooks) = self.profiling {
+                let result = if self.draws.scale.is_some() {
+                    let mut exec = Tapped {
+                        obs: presentation::objects::Tap(&mut self.draws),
+                        hooks: (),
+                    };
+                    self.system.jag_run_until_av(
+                        &mut exec,
+                        end,
+                        &mut self.recovery,
+                        &mut self.video,
+                        &mut audio,
+                    )
+                } else if let Some(hooks) = self.profiling {
                     self.system.jag_run_profiled_until_av(
                         hooks,
                         end,
@@ -809,8 +850,14 @@ impl JagSession {
             self.locate_stops(&mut stops);
             let complete = self.system.jag_fields_completed() > field.count;
             if complete || end.edge >= field.cap {
-                self.video
-                    .finish(field, end, complete, self.system.jag_profile().region);
+                self.video.finish(
+                    field,
+                    end,
+                    complete,
+                    self.system.jag_profile().region,
+                    &self.draws,
+                );
+                self.draws.finish(predicting);
                 if !predicting {
                     let _ = self.pause.take_field_pause();
                 }
@@ -850,6 +897,21 @@ impl JagSession {
             let byte = if byte == 0x0c { b'\n' } else { byte };
             console.byte(Time::jag(edge), byte);
         }
+    }
+
+    fn enqueue_input(&mut self, at: Time, input: Input) -> Result<(), EventError> {
+        if self.events.len() == INPUT_LIMIT {
+            return Err(EventError::Full);
+        }
+        let insert = self
+            .events
+            .partition_point(|(previous, _)| previous.edge <= at.edge);
+        if matches!(input, Input::Reset) {
+            self.debug.search = None;
+        }
+        self.events.insert(insert, (at, input));
+        self.debug.invalidate_resume();
+        Ok(())
     }
 
     fn event_cut(&self, requested: Option<Time>) -> Result<Time, EventError> {
@@ -898,11 +960,17 @@ impl CoreSession for JagSession {
             .video
             .size()
             .unwrap_or((320, if pal { 288 } else { 240 }));
+        let maximum = presentation::MAX
+            * match self.object_resolution {
+                ObjectResolution::Native => 1,
+                ObjectResolution::Two => 2,
+                ObjectResolution::Four => 4,
+            };
         AvInfo {
             width,
             height,
-            max_width: presentation::MAX,
-            max_height: presentation::MAX,
+            max_width: maximum.max(width),
+            max_height: maximum.max(height),
             aspect: presentation::ASPECT,
             fps,
             sample_rate: presentation::PCM_RATE,
@@ -936,6 +1004,14 @@ impl CoreSession for JagSession {
         let at = self.event_cut(event.at)?;
         let kind = event.kind;
         let input = match kind {
+            HostEventKind::Option { key, value }
+                if key == OBJECT_RESOLUTION_KEY && at == self.cut() =>
+            {
+                let resolution = ObjectResolution::parse(&value).ok_or(EventError::Unsupported)?;
+                return self
+                    .set_object_resolution(resolution)
+                    .map_err(|_| EventError::Refused);
+            }
             HostEventKind::Option { key, value } if key == RUN_AHEAD_KEY && at == self.cut() => {
                 let depth = match value.as_str() {
                     "0" => None,
@@ -1013,18 +1089,7 @@ impl CoreSession for JagSession {
             }
             _ => return Err(EventError::Unsupported),
         };
-        if self.events.len() == INPUT_LIMIT {
-            return Err(EventError::Full);
-        }
-        let insert = self
-            .events
-            .partition_point(|(previous, _)| previous.edge <= at.edge);
-        if matches!(input, Input::Reset) {
-            self.debug.search = None;
-        }
-        self.events.insert(insert, (at, input));
-        self.debug.invalidate_resume();
-        Ok(())
+        self.enqueue_input(at, input)
     }
 
     fn run_frame<'frame>(
@@ -1114,6 +1179,25 @@ impl CoreSession for JagSession {
                 .push((CARTRIDGE_BOARD_KEY.into(), board.into()));
             report.enhancements.push(EnhancementClass::MachineAltering);
         }
+        if self.system.jag_uses_dev_host() {
+            let service = if self.system.jag_host_files_generation().is_some() {
+                "files"
+            } else {
+                "console"
+            };
+            report
+                .options
+                .push(("jag_development_host".into(), service.into()));
+        }
+        if self.object_resolution != ObjectResolution::Native {
+            report
+                .enhancements
+                .push(EnhancementClass::InformedPresentation);
+            report.options.push((
+                OBJECT_RESOLUTION_KEY.into(),
+                self.object_resolution.key().into(),
+            ));
+        }
         if let Some(depth) = self.run_ahead {
             report
                 .enhancements
@@ -1183,6 +1267,9 @@ impl OptionSet for JagSession {
         &self.options
     }
     fn value(&self, key: &str) -> Option<&str> {
+        if key == OBJECT_RESOLUTION_KEY {
+            return Some(self.object_resolution.key());
+        }
         if key == RUN_AHEAD_KEY {
             return match self.run_ahead.map(NonZeroU8::get) {
                 None => Some("0"),

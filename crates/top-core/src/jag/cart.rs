@@ -356,6 +356,18 @@ impl System<Jag> {
             })
     }
 
+    /// Remaining capacity of a fitted Skunkboard input queue.
+    #[must_use]
+    pub fn jag_skunkboard_input_space(&self) -> Option<usize> {
+        self.machine
+            .sys
+            .board
+            .cart
+            .skunkboard
+            .as_ref()?
+            .input_space()
+    }
+
     /// Queue a typed input line for an attached Skunkboard host console.
     ///
     /// # Errors

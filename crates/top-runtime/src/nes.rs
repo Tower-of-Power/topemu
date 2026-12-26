@@ -410,6 +410,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (206, 1) => "Namcot 3407/3417/3451",
         (206, _) => "DxROM",
         (16, 4) => "Bandai FCG",
+        (157, _) => "Bandai Datach Joint ROM System",
         (16 | 153 | 159, _) => "Bandai LZ93D50",
         (18, _) => "Jaleco SS 88006",
         (28, _) => "Action 53",

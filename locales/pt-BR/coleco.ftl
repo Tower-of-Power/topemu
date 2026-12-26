@@ -13,6 +13,35 @@ option-coleco-video = Perfil do console
 option-coleco-video-ntsc = 60 Hz (NTSC)
 # Context: Console profile choice, European 50 Hz console. Room: ~24 characters.
 option-coleco-video-pal = 50 Hz (PAL)
+# Context: ColecoVision expansion fitted at power-on. Room: ~24 characters.
+option-coleco-sgm = Super Game Module
+    .help = Adiciona 32 KB de RAM e um chip de som AY-3-8910.
+# Context: Start without the expansion. Room: ~24 characters.
+option-coleco-sgm-off = Desligado
+# Context: Start with the expansion. Room: ~24 characters.
+option-coleco-sgm-on = Ligado
+# Context: Controller setup at power-on. Room: ~24 characters.
+option-coleco-controllers = Controles
+    .help = O Roller Controller usa as duas portas e permite usar os dois controles de mão.
+# Context: The two controllers supplied with the console. Room: ~24 characters.
+option-coleco-controllers-hands = Controles de mão
+# Context: The trackball unit that connects to both ports. Room: ~24 characters.
+option-coleco-controllers-roller = Controle de esfera
+# Context: Cartridge hardware override, including the save chip. Room: ~28 characters.
+option-coleco-board = Placa do cartucho
+    .help = O modo automático identifica a placa. Para salvar em cartuchos Activision de 64 KB, escolha a EEPROM.
+# Context: Determine the board from size and header. Room: ~28 characters.
+option-coleco-board-auto = Automática
+# Context: Activision board without a save chip. Room: ~28 characters.
+option-coleco-board-activision = Activision sem EEPROM
+# Context: Activision board and 24C02 save chip. Room: ~28 characters.
+option-coleco-board-24c02 = Activision + 24C02
+# Context: Activision board and 24C08 save chip. Room: ~28 characters.
+option-coleco-board-24c08 = Activision + 24C08
+# Context: Activision board and 24C16 save chip. Room: ~28 characters.
+option-coleco-board-24c16 = Activision + 24C16
+# Context: Activision board and 24C256 save chip. Room: ~28 characters.
+option-coleco-board-24c256 = Activision + 24C256
 # Context: BIOS settings row and launch-failure text, original console. Room: ~32 characters.
 settings-bios-slot-coleco-bios = BIOS do ColecoVision (60 Hz)
 # Context: BIOS settings row and launch-failure text, European console. Room: ~32 characters.

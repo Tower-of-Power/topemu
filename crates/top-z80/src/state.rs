@@ -471,6 +471,97 @@ pub struct Z80 {
 }
 
 impl Z80 {
+    /// Addresses already sampled by the active instruction, including
+    /// prefixes, displacements and immediates. A pending first M1 read
+    /// still sees a RAM edit. A sampled byte counts even before PC advances.
+    pub fn debug_consumed_bytes(&self) -> impl Iterator<Item = u16> {
+        self.debug_consumed_span()
+            .into_iter()
+            .flat_map(|(start, last)| {
+                (0..=last.wrapping_sub(start)).map(move |i| start.wrapping_add(i))
+            })
+    }
+
+    fn debug_consumed_span(&self) -> Option<(u16, u16)> {
+        use crate::actions::{Action, Phase};
+
+        let s = &self.st;
+        if !s.instruction_active
+            || (s.decode == Decode::M1 && s.space == Space::Base && s.result.is_none())
+        {
+            return None;
+        }
+        let start = u16::try_from(s.instruction_pc).ok()?;
+        let uop = &MICRO_OPS[usize::from(s.upc)];
+        // These final internal cycles redirect PC in prepare(), before
+        // retirement. Recover the sequential PC without following a jump.
+        let pc = s.regs.pc;
+        let next = if s.pos == Pos::InCycle && s.decode == Decode::None {
+            match Action::from(uop.act).1 {
+                Phase::RelativeTarget => pc.wrapping_add_signed(-crate::operands::signed(s.byte)),
+                Phase::Rewind => pc.wrapping_add(2),
+                Phase::AluHigh
+                | Phase::AluLow
+                | Phase::Assert
+                | Phase::BlockDestination
+                | Phase::BlockSource
+                | Phase::Compare
+                | Phase::Data
+                | Phase::DataHigh
+                | Phase::DataLow
+                | Phase::Displacement
+                | Phase::DummyOpcode
+                | Phase::ExchangeWriteFirst
+                | Phase::ExchangeWriteSecond
+                | Phase::IgnoreVector
+                | Phase::Immediate
+                | Phase::ImmediateHigh
+                | Phase::ImmediateLow
+                | Phase::IndexAddress
+                | Phase::IndexedOpcode
+                | Phase::Opcode
+                | Phase::PortData
+                | Phase::PortStore
+                | Phase::PrefixByte
+                | Phase::PushHigh
+                | Phase::PushLow
+                | Phase::RelativeOffset
+                | Phase::RotateDigits
+                | Phase::StackHigh
+                | Phase::StackLow
+                | Phase::Store
+                | Phase::StoreHigh
+                | Phase::StoreLow
+                | Phase::VectorByte
+                | Phase::VectorHigh
+                | Phase::VectorLow
+                | Phase::StackPointerLow
+                | Phase::StackPointerHigh
+                | Phase::SelectCall
+                | Phase::SelectReturn
+                | Phase::SelectRelative
+                | Phase::SelectCompare
+                | Phase::SelectTransfer
+                | Phase::SelectInput
+                | Phase::SelectOutput => pc,
+            }
+        } else {
+            pc
+        };
+        // During an active instruction the PC-addressed cycles are its
+        // opcode and operand reads. HALT refresh and IACK are outside it.
+        let sampled = s.result.is_some()
+            && (matches!(s.decode, Decode::M1 | Decode::Indexed)
+                || (s.decode == Decode::None && uop.kind.uses_pc()));
+        // Special reset can suppress the first opcode's PC increment.
+        let last = if sampled || (next == start && s.special_reset_pending) {
+            next
+        } else {
+            next.wrapping_sub(1)
+        };
+        Some((start, last))
+    }
+
     #[must_use]
     pub fn debug_location(&self, retirement_owed: bool) -> Option<u16> {
         if self.st.instruction_active || retirement_owed {

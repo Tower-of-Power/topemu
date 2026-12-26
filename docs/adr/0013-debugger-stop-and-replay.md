@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0013 — Debugger stops, replay and grant receipts at a cut (r2)
 
-- Status: accepted (2026-12-01, revision 2), decided by the orchestrator under the owner's delegation after review by fable-5.2 (R1–R5, prior discussion comments).
+- Status: accepted (2026-12-01, revision 2), decided by the orchestrator under the owner's delegation after review by fable-5.2 (R1–R5, prior discussion comments). See the 2026-12-26 clarification in §3 on instruction edits.
 - Date: 2026-12-01
 - Deciders: orchestrator under owner delegation. Revision 2 records R1–R5 from the review of revision 1.
 - Inputs: debugger stop and replay (reference 102), grant receipt at a cut (reference 138), project vision, serial driver (reference 221).
@@ -173,6 +173,18 @@ because every 68000 bus cycle has effect = end.
    reference 264.
    Both land before frontend step F4b (`DebugSession`) and before any
    debugger command is exposed to users or MCP. [ADR-0002 §§7–7.1][sched], [ADR-0007 §3 (commit at effect)][amend].
+
+#### Clarification (2026-12-26) — editing the stopped instruction
+
+The architecture owner approved the following rule for #2343. Keep the
+cut, `pending`, the retained trace, issued cycles and committed effects.
+A debugger RAM edit that changes the opcode at a stopped PC must take
+effect on the first continue. Validate the CPU's queued bytes, decode and
+any outstanding request before changing storage. If replacement would
+require undoing an effect or changing an issued cycle, refuse the whole
+edit with `Unavailable`. A cleared `pending` flag alone cannot decide
+this. See [debug mutation §4.1.2](../debug-mutation.md#412-memory-pokes-that-alias-the-prefetch-window)
+for the 68000, Z80 and V810. Timed bus events retain their usual semantics.
 
 **Bound first for execution, inclusive at equality for discovery of ties.** For a nonempty armed command from S to H, find the least candidate T in [S,H]. Discovery must examine every eligible probe at T, even at H. It may inspect T on disposable state. Retained execution always checks the exclusive bound **before** announcing or executing a phase at T. In particular it cannot set `announced` or `before_probed` just to answer the debugger. Probes belong to real phases that would occur with the accepted inputs. Enumerating all masters whose saved PCs happen to match would also include a master reset or still blocked at T. [ADR-0002 §§3.2–3.6, 7.1][sched], [ADR-0004 §9.1][cpu], [ADR-0007 §§5, 7.1][amend], [ADR-0009 §§4.1, 8–9][start].
 
