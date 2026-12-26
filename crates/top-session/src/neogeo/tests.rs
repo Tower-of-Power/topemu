@@ -1349,6 +1349,9 @@ fn ym2610_cartridge_mute_and_solo_leave_canonical_digests_unchanged() {
             "{board:?}"
         );
 
+        assert!(!plain_pcm.0.is_empty(), "{board:?}");
+        assert_eq!(muted_pcm.0.len(), plain_pcm.0.len(), "{board:?}");
+        assert_eq!(solo_pcm.0.len(), plain_pcm.0.len(), "{board:?}");
         assert!(plain_pcm.0.iter().any(|&f| f != [0; 2]), "{board:?}");
         assert!(muted_pcm.0.iter().all(|&f| f == [0; 2]), "{board:?}");
         assert!(solo_pcm.0.iter().any(|&f| f != [0; 2]), "{board:?}");
