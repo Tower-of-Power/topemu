@@ -330,7 +330,6 @@ impl Cpu {
         let mut bytes = [0; 5];
         let count = window.span.min(4);
         match self.sequencer.mode_field {
-            EXECUTE if mnemonic == Mnemonic::Bfins && window.whole_bytes() => {}
             EXECUTE => {
                 self.sequencer.mode_field = READ_OPERAND;
                 self.bus.open(window.request(space, None));

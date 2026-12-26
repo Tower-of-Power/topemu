@@ -143,7 +143,8 @@ fn whole_byte_insert_and_extract_use_only_the_field_bytes() {
             let cycles = program(&mut cpu, &mut memory, &code, port);
             let mut expected = Vec::new();
             let end = 0x300 + u32::from(width / 8);
-            for write in [true, false] {
+            // BFINS reads and writes even whole bytes. BFEXTU only reads.
+            for write in [false, true, false] {
                 let mut address = 0x300;
                 while address < end {
                     let moved = u32::from(port.bytes()).min(end - address);
