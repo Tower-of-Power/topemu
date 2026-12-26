@@ -32,11 +32,13 @@
 //!    before modification; `BFINS` sets `N`/`Z` from the inserted bits.
 //!    All eight bit-field instructions clear `V` and `C` and leave `X`
 //!    unchanged. (Official \[2], pp. 4-33 to 4-52.)
+//! 4. Inserting a field that covers complete bytes needs no destination
+//!    read. Partial bytes must keep their other bits. (Official \[1],
+//!    section 8.2.14.)
 //!
 //! # Known unknowns
 //!
-//! None for the operand semantics; bus-cycle optimisation for
-//! whole-byte `BFINS` writes belongs to C-20/C-21.
+//! See `U-4908` for instruction timing against the chip bus.
 //!
 //! # References
 //!
@@ -174,6 +176,65 @@ pub const fn memory_span_bytes(start_bit: u8, width: u8) -> usize {
     total.div_ceil(8) as usize
 }
 
+/// Consecutive bytes touched by a memory field, in address order.
+#[derive(Clone, Copy)]
+pub(crate) struct MemoryField {
+    pub(crate) address: u32,
+    pub(crate) span: usize,
+    start_bit: u8,
+    width: u8,
+    offset: u32,
+    register: usize,
+}
+
+impl MemoryField {
+    pub(crate) fn whole_bytes(self) -> bool {
+        self.start_bit == 0 && self.width & 7 == 0
+    }
+
+    pub(crate) fn new(base: u32, field: BitField, registers: &Registers) -> Self {
+        let (offset, width) = resolve_field_spec(field, registers);
+        let (displacement, start_bit) =
+            bitfield::memory_offset(i32::from_be_bytes(offset.to_be_bytes()));
+        Self {
+            address: base.wrapping_add_signed(displacement),
+            span: memory_span_bytes(start_bit, width),
+            start_bit,
+            width,
+            offset,
+            register: usize::from(field.register & 7),
+        }
+    }
+
+    /// Run once, after all input bytes have arrived. A read-only
+    /// operation has no replacement bytes.
+    pub(crate) fn apply(
+        self,
+        mnemonic: Mnemonic,
+        bytes: &[u8; 5],
+        registers: &mut Registers,
+    ) -> Result<Option<[u8; 5]>, BitExecError> {
+        let bytes = &bytes[..self.span];
+        let extracted = bitfield::memory_field(bytes, self.start_bit, self.width)
+            .ok_or(BitExecError::InvalidTarget)?;
+        let (write_back, ccr) = apply_field_op(
+            mnemonic,
+            extracted,
+            self.offset,
+            self.width,
+            self.register,
+            registers,
+        )?;
+        registers.set_ccr(ccr);
+        write_back
+            .map(|value| {
+                bitfield::replace_memory_field(bytes, self.start_bit, self.width, value)
+                    .ok_or(BitExecError::InvalidTarget)
+            })
+            .transpose()
+    }
+}
+
 fn apply_field_op(
     mnemonic: Mnemonic,
     extracted: u32,
@@ -225,8 +286,9 @@ fn apply_field_op(
 ///
 /// For [`Effective::Memory`], the signed 32-bit offset is split with
 /// [`bitfield::memory_offset`], the base address is adjusted with
-/// wrapping arithmetic, and between 1 and 5 consecutive bytes are read
-/// (and written back for `BFCHG`, `BFCLR`, `BFSET` and `BFINS`).
+/// wrapping arithmetic, and the field spans 1 to 5 consecutive bytes.
+/// Whole-byte `BFINS` skips the read. Only `BFCHG`, `BFCLR`, `BFSET` and
+/// `BFINS` write back.
 ///
 /// # Errors
 ///
@@ -243,10 +305,10 @@ pub fn execute_bitfield<F>(
 where
     F: FnMut(u32, Option<u8>) -> u8,
 {
-    let (offset, width) = resolve_field_spec(field, registers);
-    let data_reg = usize::from(field.register & 7);
     match target {
         Effective::DataRegister(reg) => {
+            let (offset, width) = resolve_field_spec(field, registers);
+            let data_reg = usize::from(field.register & 7);
             let target_reg = usize::from(reg);
             let extracted = bitfield::register_field(registers.d[target_reg], offset, width);
             let (write_back, new_ccr) =
@@ -259,29 +321,20 @@ where
             Ok(())
         }
         Effective::Memory(base) => {
-            let signed_offset = i32::from_be_bytes(offset.to_be_bytes());
-            let (byte_disp, start_bit) = bitfield::memory_offset(signed_offset);
-            let start_addr = base.wrapping_add(u32::from_be_bytes(byte_disp.to_be_bytes()));
-            let span = memory_span_bytes(start_bit, width);
+            let window = MemoryField::new(base, field, registers);
             let mut bytes = [0u8; 5];
-            for (idx, slot) in bytes.iter_mut().take(span).enumerate() {
-                let delta = u32::try_from(idx).unwrap_or(0);
-                *slot = access(start_addr.wrapping_add(delta), None);
-            }
-            let extracted = bitfield::memory_field(&bytes[..span], start_bit, width)
-                .ok_or(BitExecError::InvalidTarget)?;
-            let (write_back, new_ccr) =
-                apply_field_op(mnemonic, extracted, offset, width, data_reg, registers)?;
-            if let Some(value) = write_back {
-                let replaced =
-                    bitfield::replace_memory_field(&bytes[..span], start_bit, width, value)
-                        .ok_or(BitExecError::InvalidTarget)?;
-                for (idx, &byte) in replaced.iter().take(span).enumerate() {
+            if mnemonic != Mnemonic::Bfins || !window.whole_bytes() {
+                for (idx, slot) in bytes.iter_mut().take(window.span).enumerate() {
                     let delta = u32::try_from(idx).unwrap_or(0);
-                    let _ = access(start_addr.wrapping_add(delta), Some(byte));
+                    *slot = access(window.address.wrapping_add(delta), None);
                 }
             }
-            registers.set_ccr(new_ccr);
+            if let Some(replaced) = window.apply(mnemonic, &bytes, registers)? {
+                for (idx, &byte) in replaced.iter().take(window.span).enumerate() {
+                    let delta = u32::try_from(idx).unwrap_or(0);
+                    let _ = access(window.address.wrapping_add(delta), Some(byte));
+                }
+            }
             Ok(())
         }
         Effective::AddressRegister(_) | Effective::Immediate(_) => Err(BitExecError::InvalidTarget),
