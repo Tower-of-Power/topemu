@@ -47,7 +47,6 @@ pub struct Pins {
     direction: u8,
     address: [u8; 2],
     received: Option<u8>,
-    pub(crate) comm: [u8; 2],
 }
 
 pod_struct!(Pins {
@@ -56,7 +55,6 @@ pod_struct!(Pins {
     3 => direction: u8,
     4 => address: [u8; 2],
     5 => received: Option<u8>,
-    6 => comm: [u8; 2],
 });
 
 impl Pins {
@@ -69,12 +67,12 @@ impl Pins {
         direction: 0,
         address: [0; 2],
         received: None,
-        comm: [0; 2],
     };
 }
 
 pub(crate) struct Io {
     pub pins: Pins,
+    pub comm: [u8; 2],
     pub ram: MemBlock,
     pub mailbox: MemBlock,
     pub eeprom: Eeprom93c46,
@@ -85,6 +83,7 @@ impl Io {
     pub fn new(rom: &Regions, timing: Timing) -> Self {
         Self {
             pins: Pins::RESET,
+            comm: [0; 2],
             ram: ram(4, 1, 0x2000),
             mailbox: ram(4, 2, 0x800),
             eeprom: Eeprom93c46::new(
@@ -105,6 +104,7 @@ impl Io {
     }
 
     pub fn reset(&mut self, tick: u64) {
+        self.comm = [0; 2];
         self.pins = Pins {
             inputs: self.pins.inputs,
             ..Pins::RESET

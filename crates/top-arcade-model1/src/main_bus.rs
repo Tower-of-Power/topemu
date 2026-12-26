@@ -204,9 +204,9 @@ impl Fabric {
             0xb0_1000 | 0xb0_1002 if low && self.io.link.is_some() => {
                 let i = (offset >> 1) & 1;
                 if write.is_some() {
-                    self.io.pins.comm[i] = a & 1;
+                    self.io.comm[i] = a & 1;
                 }
-                0xff00 | u16::from(self.io.pins.comm[i]) | if i == 1 { 0x80 } else { 0 }
+                0xff00 | u16::from(self.io.comm[i]) | if i == 1 { 0x80 } else { 0 }
             }
             0xc0_0000..=0xc0_0fff if low => {
                 let index = (offset >> 1) & 0x7ff;

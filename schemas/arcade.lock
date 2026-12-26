@@ -9,3 +9,10 @@
 41433346 1 a8361ae0cc065f34
 # CPS-1 registers and bus transactions.
 41433142 1 5bac71a14804d675
+# Model 1 board, TGP ports, video, audio, panel and optional local link.
+414d3142 1 4550f812f53b8d82
+414d3154 1 59ba490d65ca58d7
+414d3156 1 7cf3345f6c695a7e
+414d3141 1 14353c8e617947d0
+414d3149 1 afbfc749e91355a4
+414d314c 1 4298a1b36d8e9ab9

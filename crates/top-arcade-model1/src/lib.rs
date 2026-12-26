@@ -176,6 +176,11 @@ impl Board {
         self.bus.io.eeprom.bytes()
     }
 
+    #[must_use]
+    pub const fn inputs(&self) -> Inputs {
+        self.bus.io.pins.inputs
+    }
+
     /// Apply a timestamped panel sample at the current cut, before the next edge.
     pub fn set_inputs(&mut self, inputs: Inputs) {
         self.bus.io.pins.inputs = inputs;

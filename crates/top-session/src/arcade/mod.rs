@@ -14,7 +14,7 @@ use top_core::{
     Slot, System,
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, PlayerInput,
-        test_board::RATE,
+        drivers::model1::DrivingInputs, test_board::RATE,
     },
 };
 use top_host_api::{
@@ -36,6 +36,18 @@ pub const NVRAM: SaveId = SaveId {
     decl: 0,
     at: DevicePath::CONSOLE,
 };
+pub const EEPROM: SaveId = SaveId { decl: 1, ..NVRAM };
+
+fn save_images(machine: &ArcadeMachine) -> impl Iterator<Item = (SaveId, &[u8])> {
+    let battery = machine.nvram();
+    [
+        (!battery.is_empty()).then_some((NVRAM, battery)),
+        machine.eeprom().map(|bytes| (EEPROM, bytes)),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 pub const JOYSTICK: u32 = 1;
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
@@ -84,10 +96,25 @@ impl ArcadeSession {
         kept: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, top_state::StateError> {
-        let system = Arcade::from_game(game, regions, dips, kept, instance)?;
+        Self::boot_with_eeprom(game, regions, dips, kept, None, instance)
+    }
+
+    /// Mount retained serial memory independently of the main battery.
+    ///
+    /// # Errors
+    /// The board rejects an incompatible cabinet, region, DIP bank or image.
+    pub fn boot_with_eeprom(
+        game: &'static GameDef,
+        regions: &LoadedRegions,
+        dips: &[u8],
+        kept: Option<&[u8]>,
+        eeprom: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, top_state::StateError> {
+        let system = Arcade::from_game_with_eeprom(game, regions, dips, kept, eeprom, instance)?;
         let mut saves = SaveSet::new();
-        if !game.driver.nvram.is_empty() {
-            saves.add(NVRAM, system.machine().nvram());
+        for (id, bytes) in save_images(system.machine()) {
+            saves.add(id, bytes);
         }
         let screen = game.driver.screen;
         let width = screen.visible.width;
@@ -95,14 +122,18 @@ impl ArcadeSession {
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
         let frame_ticks = clock.get() * refresh.denominator.get() / refresh.numerator.get();
-        let cps = game.driver.board_id == BoardId::Cps1;
+        let aspect = match game.driver.board_id {
+            BoardId::TestBoard => ASPECT,
+            BoardId::Cps1 => ratio(4, 3),
+            BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
+        };
         Ok(Self {
             recovery: system.slot(),
             system,
             video: Output {
                 width,
                 height,
-                aspect: if cps { ratio(4, 3) } else { ASPECT },
+                aspect,
                 pixels: vec![0; usize::from(width) * usize::from(height) * 4].into(),
                 samples: Vec::new(),
             },
@@ -147,6 +178,14 @@ impl ArcadeSession {
     pub const fn saves(&mut self) -> &mut SaveSet {
         &mut self.saves
     }
+    /// Apply a raw wheel and pedal sample at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or a panel without those channels.
+    pub fn set_driving_inputs(&mut self, axes: DrivingInputs) -> Result<(), top_state::StateError> {
+        self.system.arcade_set_driving_inputs(axes)
+    }
+
     fn restored(&mut self, picture: Option<&crate::HostedRewindPicture>, lineage: Lineage) {
         self.video.samples.clear();
         if let Some(rgb) = self.system.machine().frame_rgb() {
@@ -154,11 +193,9 @@ impl ArcadeSession {
         } else {
             self.video.restore(picture);
         }
-        if self.system.machine().nvram().is_empty() {
-            return;
+        for (id, bytes) in save_images(self.system.machine()) {
+            self.saves.restored(id, bytes, lineage);
         }
-        self.saves
-            .restored(NVRAM, self.system.machine().nvram(), lineage);
     }
 
     fn advance(&mut self) -> Result<(), StopReason> {
@@ -279,8 +316,10 @@ impl CoreSession for ArcadeSession {
                 frames: pcm,
             });
         }
-        if ctl.phase != ExecutionPhase::Speculative && !self.system.machine().nvram().is_empty() {
-            self.saves.confirm(NVRAM, self.system.machine().nvram());
+        if ctl.phase != ExecutionPhase::Speculative {
+            for (id, bytes) in save_images(self.system.machine()) {
+                self.saves.confirm(id, bytes);
+            }
         }
         if let Err(stop) = result {
             return RunOutcome::Stopped(stop);
@@ -351,7 +390,7 @@ impl CoreSession for ArcadeSession {
 pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
-        BoardId::Cps1 => dip_options(),
+        BoardId::Cps1 | BoardId::Model1 => dip_options(),
     }
 }
 
@@ -427,7 +466,10 @@ impl OptionSet for ArcadeSession {
         &self.options
     }
     fn value(&self, key: &str) -> Option<&str> {
-        if self.system.machine().game().driver.board_id == BoardId::Cps1 {
+        if matches!(
+            self.system.machine().game().driver.board_id,
+            BoardId::Cps1 | BoardId::Model1
+        ) {
             let index = self.options.iter().position(|row| row.key == key)?;
             return Some(if self.dips[index / 8] & (1 << (index % 8)) == 0 {
                 "on"

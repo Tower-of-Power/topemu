@@ -4,7 +4,7 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
-    test_board,
+    drivers::model1, state::Hardware, test_board,
 };
 use core::num::NonZeroU64;
 use top_core::{
@@ -38,6 +38,24 @@ impl Arcade {
         kept: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
+        Self::from_game_with_eeprom(game, regions, dips, kept, None, instance)
+    }
+
+    /// Start with independent retained battery and serial memory images.
+    ///
+    /// # Errors
+    /// Rejects incompatible storage, switches, media or state layout.
+    pub fn from_game_with_eeprom(
+        game: &'static crate::GameDef,
+        regions: &LoadedRegions,
+        dips: &[u8],
+        kept: Option<&[u8]>,
+        eeprom: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        if eeprom.is_some() && game.driver.board_id != BoardId::Model1 {
+            return Err(StateError::InvalidScalar);
+        }
         let banks = game.driver.dips;
         if banks.len() != dips.len()
             || !banks
@@ -59,6 +77,16 @@ impl Arcade {
                 )?),
                 instance,
             ),
+            (BoardId::Model1, [a, b, c]) => Self::start(
+                Machine::Model1(model1::Cabinet::new(
+                    game,
+                    regions,
+                    [*a, *b, *c],
+                    kept,
+                    eeprom,
+                )?),
+                instance,
+            ),
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -74,9 +102,8 @@ impl Arcade {
         kept: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        let params = Parameters::new(test_board::GAME.driver, &[dips], regions, None);
         let machine = match board {
-            BoardId::Cps1 => return Err(StateError::InvalidScalar),
+            BoardId::Cps1 | BoardId::Model1 => return Err(StateError::InvalidScalar),
             BoardId::TestBoard => {
                 if !test_board::DIPS.accepts(dips) {
                     return Err(StateError::InvalidScalar);
@@ -85,6 +112,8 @@ impl Arcade {
                     Some(bytes) => bytes.try_into().map_err(|_| StateError::InvalidScalar)?,
                     None => [0; test_board::NVRAM_LEN],
                 };
+                let params =
+                    Parameters::new(test_board::GAME.driver, &[dips], regions, Hardware::Test);
                 Machine::TestBoard(test_board::TestBoard::new(params, nvram))
             }
         };
@@ -133,6 +162,12 @@ pub trait ArcadeExt {
     /// # Errors
     /// Refuses a provisional machine or undefined player bits.
     fn arcade_set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError>;
+
+    /// Sample the wheel and pedals at the current published cut.
+    ///
+    /// # Errors
+    /// Rejects provisional machines and cabinets without the driving panel.
+    fn arcade_set_driving_inputs(&mut self, axes: model1::DrivingInputs) -> Result<(), StateError>;
 
     /// Presses the reset button.
     ///
@@ -217,6 +252,13 @@ impl ArcadeExt for System<Arcade> {
     fn arcade_set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
         self.access(&owner::KEY)
             .admit(|machine| machine.set_inputs(inputs))
+    }
+
+    fn arcade_set_driving_inputs(&mut self, axes: model1::DrivingInputs) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| match machine {
+            Machine::Model1(c) => c.set_driving_inputs(axes),
+            _ => Err(StateError::InvalidScalar),
+        })
     }
 
     fn arcade_reset(&mut self) -> Result<(), StateError> {

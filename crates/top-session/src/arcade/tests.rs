@@ -116,3 +116,53 @@ fn arcade_state_and_rewind_restore_picture_time_and_battery() {
     assert_eq!(replay.first, vec![800]);
     assert_eq!(sound.frames, replay.frames);
 }
+
+#[test]
+fn model1_session_keeps_independent_battery_eeprom_and_sample_phase() {
+    use top_core::arcade::drivers::model1::RACING;
+    let regions = assemble_regions(&REGISTRY.resolve(RACING.set).unwrap(), &[][..]).unwrap();
+    let start = |eeprom: Option<&[u8]>| {
+        ArcadeSession::boot_with_eeprom(
+            &RACING,
+            &regions,
+            &[0xfe, 0xfd, 0xfb],
+            None,
+            eeprom,
+            NonZeroU64::MIN,
+        )
+    };
+    let mut cabinet = start(Some(&[0x52; 128])).unwrap();
+    assert_eq!(cabinet.value("arcade_dip_a_sw1"), Some("on"));
+    assert_eq!(cabinet.value("arcade_dip_b_sw2"), Some("on"));
+    assert_eq!(cabinet.value("arcade_dip_c_sw3"), Some("on"));
+    let av = cabinet.av_info();
+    assert_eq!((av.width, av.height), (496, 384));
+    assert_eq!(av.sample_rate, ratio(48_000, 1));
+    cabinet.set_driving_inputs([0x7d, 0x39, 0x31]).unwrap();
+    let pcm = run(&mut cabinet, 2);
+    assert_eq!(pcm.first, [0, 834]);
+    assert_eq!(pcm.frames.len(), 1668);
+    assert_eq!(cabinet.cut(), Time::arcade(2 * 1_390_720));
+    cabinet.reset(ResetKind::Soft).unwrap();
+    let slot = cabinet.save_named_slot("panel").unwrap();
+    let mut fresh = start(None).unwrap();
+    assert_eq!(fresh.saves().image(EEPROM).unwrap(), &[0; 128]);
+    fresh
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    assert_eq!(fresh.saves().image(EEPROM).unwrap(), &[0x52; 128]);
+    assert!(fresh.saves().detached(EEPROM).is_some());
+    assert!(fresh.saves().detached(NVRAM).is_none());
+    assert!(
+        fresh
+            .saves()
+            .image(NVRAM)
+            .unwrap()
+            .iter()
+            .all(|&b| b == 0xff)
+    );
+    let ArcadeMachine::Model1(c) = fresh.system.machine() else {
+        panic!("wrong driver")
+    };
+    assert_eq!(c.driving_inputs(), Some([0x7d, 0x39, 0x31]));
+}

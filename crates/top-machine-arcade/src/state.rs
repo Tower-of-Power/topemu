@@ -5,6 +5,7 @@
 use crate::{ArcadeMachine, BoardId, DriverInfo, LoadedRegions, MACHINE_TAG, test_board};
 use sha2::{Digest, Sha256};
 use top_arcade_cps1::{Board, Config, Scalars as CpsState};
+use top_arcade_model1::{Board as Model1, Config as Model1Config, Scalars as Model1State};
 use top_state::Get;
 use top_state::{
     MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
@@ -15,11 +16,18 @@ use top_state::{
 use top_time::Time;
 
 #[derive(Clone, Copy)]
+pub(crate) enum Hardware {
+    Test,
+    Cps1(Config, u8),
+    Model1(Model1Config, u8),
+}
+
+#[derive(Clone, Copy)]
 pub struct Parameters {
     board: BoardId,
     pub(crate) dips: u8,
     banks: [u8; 3],
-    cps: Option<(Config, u8)>,
+    hardware: Hardware,
     continuations: [u64; 2],
     digest: [u8; 32],
     length: u64,
@@ -32,7 +40,7 @@ impl Parameters {
         driver: &DriverInfo,
         switches: &[u8],
         regions: &LoadedRegions,
-        cps: Option<(Config, u8)>,
+        hardware: Hardware,
     ) -> Self {
         let board = driver.board_id;
         let mut banks = [0; 3];
@@ -46,7 +54,7 @@ impl Parameters {
         hash.update(driver.clock.denominator.get().to_be_bytes());
         hash.update(ArcadeMachine::resource_table().fingerprint().to_be_bytes());
         hash.update(switches);
-        if let Some((_, profile)) = cps {
+        if let Hardware::Cps1(_, profile) | Hardware::Model1(_, profile) = hardware {
             hash.update([profile]);
         }
         hash.update(regions.digest);
@@ -56,11 +64,12 @@ impl Parameters {
             board,
             dips,
             banks,
-            cps,
-            continuations: if cps.is_some() {
-                top_core::cpu_identity::continuation_identity()
-            } else {
-                [0; 2]
+            hardware,
+            continuations: match hardware {
+                Hardware::Test => [0; 2],
+                Hardware::Cps1(..) | Hardware::Model1(..) => {
+                    top_core::cpu_identity::continuation_identity()
+                }
             },
             digest: regions.digest,
             length: regions.byte_len(),
@@ -88,10 +97,9 @@ impl Parameters {
                 },
                 IdentityField {
                     name: "dips",
-                    bytes: if self.cps.is_some() {
-                        &self.banks
-                    } else {
-                        &self.banks[..1]
+                    bytes: match self.hardware {
+                        Hardware::Test => &self.banks[..1],
+                        Hardware::Cps1(..) | Hardware::Model1(..) => &self.banks,
                     },
                 },
             ],
@@ -126,6 +134,7 @@ pub struct Scalars {
 enum Driver {
     Test(test_board::State),
     Cps1(CpsState),
+    Model1(Model1State),
 }
 
 impl Scalars {
@@ -134,6 +143,7 @@ impl Scalars {
         match &self.driver {
             Driver::Test(s) => s.put(w),
             Driver::Cps1(s) => s.put(w),
+            Driver::Model1(s) => s.put(w),
         }
     }
     fn get_active<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
@@ -141,6 +151,7 @@ impl Scalars {
         match &mut self.driver {
             Driver::Test(s) => s.get(r),
             Driver::Cps1(s) => s.get(r),
+            Driver::Model1(s) => s.get(r),
         }
     }
     fn len(&self) -> usize {
@@ -148,6 +159,7 @@ impl Scalars {
             + match self.driver {
                 Driver::Test(_) => test_board::State::WIRE_LEN,
                 Driver::Cps1(_) => CpsState::WIRE_LEN,
+                Driver::Model1(_) => Model1State::WIRE_LEN,
             }
     }
 }
@@ -155,7 +167,12 @@ impl Scalars {
 // Pod also requires a fixed-width form. Pad only this form, never the
 // configuration-specific positional codec or a stable file.
 impl Pod for Scalars {
-    const WIRE_LEN: usize = Header::WIRE_LEN + CpsState::WIRE_LEN;
+    const WIRE_LEN: usize = Header::WIRE_LEN
+        + if Model1State::WIRE_LEN > CpsState::WIRE_LEN {
+            Model1State::WIRE_LEN
+        } else {
+            CpsState::WIRE_LEN
+        };
     fn put<W: Put>(&self, w: &mut W) {
         self.put_active(w);
         for _ in self.len()..Self::WIRE_LEN {
@@ -175,6 +192,7 @@ impl Pod for Scalars {
         Header::describe(w);
         test_board::State::describe(w);
         CpsState::describe(w);
+        Model1State::describe(w);
     }
 }
 
@@ -192,10 +210,9 @@ impl Parameters {
             fingerprint: p.fingerprint,
             behaviour_epoch: p.epoch,
             tables: ArcadeMachine::resource_table().fingerprint(),
-            continuations: if p.cps.is_some() {
-                &p.continuations
-            } else {
-                &[]
+            continuations: match p.hardware {
+                Hardware::Test => &[],
+                Hardware::Cps1(..) | Hardware::Model1(..) => &p.continuations,
             },
             host_event_capacity: 0,
         }
@@ -216,6 +233,7 @@ impl ArcadeMachine {
             driver: match self {
                 Self::TestBoard(b) => Driver::Test(b.state),
                 Self::Cps1(b) => Driver::Cps1(b.board.scalars()),
+                Self::Model1(b) => Driver::Model1(b.board.scalars()),
             },
         }
     }
@@ -239,6 +257,7 @@ impl Stateful for ArcadeMachine {
                 b.state = *state;
             }
             (Self::Cps1(b), Driver::Cps1(state)) => b.board.load_scalars(state),
+            (Self::Model1(b), Driver::Model1(state)) => b.board.load_scalars(state),
             _ => unreachable!("validated board"),
         }
     }
@@ -246,10 +265,13 @@ impl Stateful for ArcadeMachine {
         if s.header.board != p.board as u16 || s.header.dips != p.dips {
             return Err(StateError::InvalidScalar);
         }
-        match (&s.driver, &p.cps) {
-            (Driver::Test(t), None) if t.valid() => Ok(()),
-            (Driver::Cps1(c), Some((cfg, _))) => {
+        match (&s.driver, &p.hardware) {
+            (Driver::Test(t), Hardware::Test) if t.valid() => Ok(()),
+            (Driver::Cps1(c), Hardware::Cps1(cfg, _)) => {
                 Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
+            }
+            (Driver::Model1(c), Hardware::Model1(cfg, _)) => {
+                Model1::validate_cut(c, cfg, Time::arcade(s.header.tick))
             }
             _ => Err(StateError::InvalidScalar),
         }
@@ -261,13 +283,17 @@ impl Stateful for ArcadeMachine {
         Self::validate(s, p)
     }
     fn blocks<F: FnMut(&MemBlock)>(&self, f: F) {
-        if let Self::Cps1(b) = self {
-            b.board.blocks(f);
+        match self {
+            Self::TestBoard(_) => {}
+            Self::Cps1(b) => b.board.blocks(f),
+            Self::Model1(b) => b.board.blocks(f),
         }
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
-        if let Self::Cps1(b) = self {
-            b.board.blocks_mut(f);
+        match self {
+            Self::TestBoard(_) => {}
+            Self::Cps1(b) => b.board.blocks_mut(f),
+            Self::Model1(b) => b.board.blocks_mut(f),
         }
     }
     // This static hook describes the original test board only. The positional
@@ -285,6 +311,10 @@ impl Stateful for ArcadeMachine {
                 describe::<Header>(w, 0, Self::CHUNK);
                 describe::<CpsState>(w, 1, Board::CHUNK);
             }
+            Self::Model1(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                top_state::describe_instance::<Model1, W>([1, 0, 0, 0], w);
+            }
         }
     }
     fn positional_scalar_len(&self) -> usize {
@@ -292,6 +322,7 @@ impl Stateful for ArcadeMachine {
             + match self {
                 Self::TestBoard(_) => test_board::State::WIRE_LEN,
                 Self::Cps1(_) => CpsState::WIRE_LEN,
+                Self::Model1(_) => Model1State::WIRE_LEN,
             }
     }
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -312,6 +343,7 @@ impl Stateful for ArcadeMachine {
                 f(path, *b"ARCT", top_state::scalar_hash(path, *b"ARCT", t));
             }
             Driver::Cps1(c) => c.hashes(Board::CHUNK, f),
+            Driver::Model1(c) => c.hashes(f),
         }
     }
 }
@@ -338,6 +370,7 @@ impl FileMachine for ArcadeMachine {
                 t,
             ),
             Driver::Cps1(c) => c.visit_file(Board::CHUNK, v),
+            Driver::Model1(c) => c.visit_file(v),
         }
     }
 }
