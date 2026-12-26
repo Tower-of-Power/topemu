@@ -21,7 +21,7 @@ use top_host_api::{
     EventError, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, KeySet,
     LayerTap, Level, MediaControl, MemoryMap, OptionCategory, OptionDef, OptionSet, PortDevice,
     PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError,
-    StateSink, StateSource, StateToken, StopReason, Time, VideoOut, admit_keys,
+    StateSink, StateSource, StateToken, StopReason, Time, VideoOut, keys::admit_keys,
 };
 
 use crate::{
