@@ -525,23 +525,34 @@ fn declared_keys_refuse_unknown_paths_codes_and_times_and_read_back_after_load()
     run(&mut session);
     let before = session.state_hash().unwrap();
 
-    // Wrong path, unwired matrix positions (10, 11), and past-RESET codes.
-    for (path, down) in [
-        (DevicePath::port(0), KeySet::EMPTY.with(Key::Digit1.code())),
-        (DevicePath::CONSOLE, KeySet::EMPTY.with(10)),
-        (DevicePath::CONSOLE, KeySet::EMPTY.with(11)),
-        (DevicePath::CONSOLE, KeySet::EMPTY.with(49)),
-        (DevicePath::CONSOLE, KeySet::EMPTY.with(63)),
-    ] {
+    // Wrong path is `Unsupported`; unwired matrix positions (10, 11) and
+    // past-RESET codes are `Refused` (ADR-0067 N2 / `admit_keys`).
+    assert_eq!(
+        event(
+            &mut session,
+            HostEventKind::Keys {
+                path: DevicePath::port(0),
+                down: KeySet::EMPTY.with(Key::Digit1.code()),
+            }
+        ),
+        Err(EventError::Unsupported)
+    );
+    for code in [10, 11, 49, 63] {
         assert_eq!(
-            event(&mut session, HostEventKind::Keys { path, down }),
-            Err(EventError::Unsupported)
+            event(
+                &mut session,
+                HostEventKind::Keys {
+                    path: DevicePath::CONSOLE,
+                    down: KeySet::EMPTY.with(code),
+                }
+            ),
+            Err(EventError::Refused)
         );
     }
     let cut = session.cut();
     for (edge, err) in [
         (cut.edge - 1, EventError::Past),
-        (cut.edge + 1, EventError::Unsupported),
+        (cut.edge + 1, EventError::Refused),
     ] {
         assert_eq!(
             session.push_event(HostEvent {

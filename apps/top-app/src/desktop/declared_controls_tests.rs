@@ -1366,6 +1366,8 @@ fn every_declared_device_keys_passes_k7_and_k8() {
             .filter_map(|port| Some((port.path, port.devices.first()?)))
             .collect();
         let mut system_control_keys = BTreeSet::new();
+        // Mixed families keep their pad defaults in the legacy layout table,
+        // so include those host keys in the K8 quick-key collision check too.
         if runtime.keeps_older_controls() {
             let layout = super::controls::input_layout_or_default(Some(family));
             for binding in layout.defaults() {

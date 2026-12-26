@@ -418,6 +418,11 @@ impl CoreSession for Odyssey2Session {
     }
 
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        // `Keys` runs its own `admit_keys` checks (ADR-0067 N2: future timestamps
+        // and undeclared codes are `Refused`, paths without keys are `Unsupported`).
+        if let HostEventKind::Keys { path, down } = event.kind {
+            return self.keys_event(event.at, path, down);
+        }
         let cut = self.cut();
         match event.at {
             Some(at) if at.domain == cut.domain && at.edge < cut.edge => {
@@ -428,7 +433,6 @@ impl CoreSession for Odyssey2Session {
         }
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
-            HostEventKind::Keys { path, down } => self.keys_event(event.at, path, down),
             kind => self.control_event(&kind),
         }
     }
