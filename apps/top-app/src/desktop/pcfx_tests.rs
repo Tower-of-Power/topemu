@@ -65,10 +65,8 @@ fn bios_refusals_preserve_the_running_game_and_follow_the_interface_language() {
         for locale in &locales {
             let (_, lines) = top_i18n::with_locale(locale, || dialog.text());
             if let Some(path) = path {
-                let reason = top_i18n::with_locale(locale, || {
-                    console::inspect(path, PcfxBoard::Console).unwrap_err()
-                });
-                assert_eq!(lines[0], reason.to_string());
+                let reason = console::inspect(path, PcfxBoard::Console).unwrap_err();
+                assert_eq!(lines[0], reason.text(locale));
             } else {
                 assert_eq!(lines[0], locale.t(expected));
             }

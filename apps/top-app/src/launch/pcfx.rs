@@ -308,10 +308,10 @@ fn chosen(config: &Config, folder: &Path, board: PcfxBoard) -> Option<PathBuf> {
 
 /// # Errors
 /// Rejects a file that is not the recognised BIOS of `board`.
-pub(crate) fn inspect(path: &Path, board: PcfxBoard) -> io::Result<()> {
+pub(crate) fn inspect(path: &Path, board: PcfxBoard) -> Result<(), LaunchMessage> {
     admit(path, board)
         .map(|_| ())
-        .map_err(|fault| io::Error::other(fault.message(board).text(&top_i18n::active())))
+        .map_err(|fault| fault.message(board))
 }
 
 fn row(config: &Config, folder: &Path, board: PcfxBoard) -> BiosRow {

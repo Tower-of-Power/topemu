@@ -568,6 +568,9 @@ pub(crate) struct Settings {
     pub page: BiosPage,
     default_folder: PathBuf,
     ngcd_status: Option<NgcdStatus>,
+    /// Keep a refused selection separate from the configured image. Switching
+    /// language must not depend on the rejected file still being there.
+    pcfx_rejection: Option<(String, crate::load_error::LaunchMessage)>,
     send: Sender<Choice>,
     receive: Receiver<Choice>,
     pending: Option<Picker>,
@@ -581,6 +584,7 @@ impl Settings {
             page,
             default_folder,
             ngcd_status: None,
+            pcfx_rejection: None,
             send,
             receive,
             pending: None,
@@ -589,7 +593,12 @@ impl Settings {
 
     pub fn refresh(&mut self, config: &Config, default_folder: PathBuf) {
         self.default_folder = default_folder;
+        self.rescan(config);
+    }
+
+    fn rescan(&mut self, config: &Config) {
         self.ngcd_status = None;
+        self.pcfx_rejection = None;
         self.page = snapshot(config, &self.default_folder);
     }
 
@@ -601,6 +610,17 @@ impl Settings {
     pub(crate) fn refresh_pcfx(&mut self, config: &Config) {
         let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
         self.replace_rows(pcfx::bios_rows(config, directory));
+        self.localize_pcfx_rejection();
+    }
+
+    fn localize_pcfx_rejection(&mut self) {
+        if let Some((file, reason)) = &self.pcfx_rejection {
+            self.page.note = Some(top_i18n::t!(
+                "pcfx-bios-rejected",
+                file = file.as_str(),
+                reason = reason.text(&top_i18n::active())
+            ));
+        }
     }
 
     fn replace_rows(&mut self, rows: impl IntoIterator<Item = BiosRow>) {
@@ -654,10 +674,7 @@ impl Settings {
                 let choice = toml::Table::from_iter([("builtin".into(), true.into())]);
                 self.store(config, Slot::Tmss.key(), Some(choice.into()))?;
             }
-            BiosEdit::Rescan => {
-                self.ngcd_status = None;
-                self.page = snapshot(&config.settings, &self.default_folder);
-            }
+            BiosEdit::Rescan => self.rescan(&config.settings),
             BiosEdit::BrowseFile(key) => {
                 self.pending = slot(key)
                     .map(Picker::Slot)
@@ -766,7 +783,14 @@ impl Settings {
             Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
             Picker::Tdo(slot) => slot.inspect(path),
             Picker::Jag(slot) => slot.inspect(path),
-            Picker::Pcfx(board) => pcfx::inspect(path, board),
+            Picker::Pcfx(board) => {
+                if let Err(reason) = pcfx::inspect(path, board) {
+                    self.pcfx_rejection = Some((images::label(path), reason));
+                    self.localize_pcfx_rejection();
+                    return Ok(());
+                }
+                Ok(())
+            }
             Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
             Picker::Supercharger => a2600::inspect_bios(path),
             Picker::GameBoy(role) => gb::inspect_bios(role, path),
@@ -782,15 +806,8 @@ impl Settings {
         match value {
             Ok(value) => self.store(config, key, Some(value.into())),
             Err(error) => {
-                self.page.note = Some(if matches!(picker, Picker::Pcfx(_)) {
-                    top_i18n::t!(
-                        "pcfx-bios-rejected",
-                        file = images::label(path),
-                        reason = error.to_string()
-                    )
-                } else {
-                    format!("Could not use {}. {error}", path.display())
-                });
+                self.pcfx_rejection = None;
+                self.page.note = Some(format!("Could not use {}. {error}", path.display()));
                 Ok(())
             }
         }
@@ -823,8 +840,7 @@ impl Settings {
             || jag::Slot::from_key(key).is_some()
             || pcfx_board(key).is_some()
         {
-            self.ngcd_status = None;
-            self.page = snapshot(&config.settings, &self.default_folder);
+            self.rescan(&config.settings);
         } else if let Some(slot) = PacSlot::from_key(key) {
             let folder =
                 Folder::scan(path(&config.settings, FOLDER).unwrap_or(&self.default_folder))
@@ -840,6 +856,7 @@ impl Settings {
                 *row = sms_row(board, &config.settings, &self.default_folder);
             }
         } else {
+            self.pcfx_rejection = None;
             let cached_sms_rows = self.page.rows.split_off(Slot::ALL.len());
             self.page = page_with_sms_rows(&config.settings, &self.default_folder, cached_sms_rows);
         }
@@ -1444,7 +1461,6 @@ mod tests {
         let scratch = launch::tests::Scratch::new("pcfx-picker");
         let mut config = ConfigFile::open(scratch.0.join("config.toml")).unwrap();
         let file = scratch.0.join("short.rom");
-        fs::write(&file, [0; 16]).unwrap();
         let slots = [
             (pcfx::BIOS, "console.rom", "pcfx-bios-size"),
             (pcfx::FXGA_BIOS, "card.rom", "pcfx-fxga-size"),
@@ -1454,7 +1470,9 @@ mod tests {
         }
         let mut settings = Settings::new(&config.settings, scratch.0.join("BIOS"));
         let locale = top_i18n::LocaleSnapshot::for_tag("ja");
+        let german = top_i18n::LocaleSnapshot::for_tag("de");
         for (key, previous, message) in slots {
+            fs::write(&file, [0; 16]).unwrap();
             assert!(bios_row_belongs_to(top_ui::game_list::System::Pcfx, key));
             settings
                 .edit(BiosEdit::BrowseFile(key), &mut config)
@@ -1470,7 +1488,14 @@ mod tests {
             let reason = locale.format(message, Some(&args));
             let note = settings.page.note.as_ref().unwrap();
             assert!(note.contains("short.rom") && note.contains(&reason));
+            fs::write(&file, [0; 32]).unwrap();
+            let () = top_i18n::with_locale(&german, || settings.refresh_pcfx(&config.settings));
+            let reason = german.format(message, Some(&args));
+            let note = settings.page.note.as_ref().unwrap();
+            assert!(note.contains("short.rom") && note.contains(&reason));
             assert_eq!(path(&config.settings, key), Some(Path::new(previous)));
+            settings.edit(BiosEdit::Rescan, &mut config).unwrap();
+            assert!(settings.pcfx_rejection.is_none());
         }
     }
 
