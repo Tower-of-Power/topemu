@@ -281,6 +281,19 @@ class BuildPlan(unittest.TestCase):
             self.assertEqual((plan["needs_sdk"], plan["needs_programs"]), ("true", "false"))
 
 
+class TrustedBase(unittest.TestCase):
+    def test_only_push_uses_before_for_action_and_schema_history(self):
+        workflow = (CI.parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        step = workflow.split("- name: CPU action revisions and savestate schemas against the trusted base\n")[1]
+        step = step.split("\n      - ", 1)[0]
+        # On pull_request synchronize, before is the previous unmerged PR tip.
+        self.assertEqual(
+            [line.strip() for line in step.splitlines() if line.strip().startswith("EVENT_BASE:")],
+            ["EVENT_BASE: ${{ github.event.merge_group.base_sha || (github.event_name == 'push' && github.event.before) || '' }}"],
+        )
+        self.assertIn("base=$(tools/ci/base-commit.sh)", step)
+
+
 @unittest.skipUnless(shutil.which("jq"), "the Linux gate uses jq")
 class Gate(unittest.TestCase):
     def setUp(self):
