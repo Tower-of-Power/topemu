@@ -96,7 +96,7 @@ fn the_video_cut_precedes_the_interrupt_and_preserves_machine_state() {
             RunOutcome::Reached(cut)
         );
     }
-    assert!(hash(&mut system) == hash(&mut plain));
+    assert_eq!(hash(&mut system), hash(&mut plain));
 }
 
 #[test]
