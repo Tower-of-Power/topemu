@@ -1700,12 +1700,14 @@ fn play_op_leaves_a_phrase_tied_to_wrapped_hdb_for_the_timed_bus() {
     assert!(board.dram.write(0x2000, &branch.to_be_bytes()));
     assert!(board.dram.write(0x2008, &0x0c_u64.to_be_bytes()));
     let mut signals = Signals::default();
+    let mut play = Play;
+    let mut run = Execution::new_reference(&mut play, Time::jag(137), Jag::table(TableKind::Fast));
     for at in 129..=136 {
         board.tom.raster.tick(at, 1, &mut ());
         board
             .op
             .sample_video(at, &board.tom.raster, &mut bus, &mut ());
-        super::play::video::handoff(&mut board, &mut bus, at, &mut signals, ());
+        super::play::video::handoff(&mut board, &mut bus, at, &mut signals, &mut run);
         if at == 129 {
             assert_eq!(board.tom.raster.clocks_to_next_hdb(), Some(7));
             assert_eq!(board.op.engine.transfer().unwrap().address, 0x2008);

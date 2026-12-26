@@ -144,18 +144,22 @@ impl ObjectProcessor {
         self.engine.pass().is_some_and(|pass| ready >= pass.start)
     }
 
-    pub fn finish_bus<D: Capture>(
+    pub fn finish_bus<O: top_bus::Observer, D: Capture>(
         &mut self,
         bus: &mut Arbiter,
         raster: &Raster,
         signals: &mut Signals,
         debug: &mut D,
-    ) {
+    ) -> Option<Stage> {
+        let mut latch = None;
         if let Some(ready) = self.posted_at {
             if let Some(data) = bus.take_dma_result(OP, self.seq) {
                 self.posted_at = None;
                 self.seq = self.seq.wrapping_add(1);
                 if self.accepts_beat(ready) {
+                    if O::DRAW_LIST {
+                        latch = self.engine.draw_latch(data);
+                    }
                     let beat = D::ENABLED
                         .then(|| self.engine.stage().zip(self.engine.transfer()))
                         .flatten();
@@ -199,6 +203,7 @@ impl ObjectProcessor {
                 }
             }
         }
+        latch
     }
 
     fn request(&self, ready: u64) -> Option<Request> {

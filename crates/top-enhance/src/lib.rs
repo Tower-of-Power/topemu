@@ -54,6 +54,7 @@ extern crate alloc;
 
 mod compose;
 pub mod draw;
+pub mod jag;
 mod journal;
 pub mod stamp;
 mod vram;
