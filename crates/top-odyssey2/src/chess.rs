@@ -9,10 +9,12 @@
 //!
 //! The C7010 houses an independent computer inside a cartridge-shaped shell:
 //! a National Semiconductor NSC800 (CMOS, Z80 instruction-set compatible)
-//! clocked from a 4.433619 MHz crystal, 8 KiB of module ROM, 2 KiB of static
-//! RAM, and two unidirectional 8-bit communication latches linking the
-//! console's 8048 `MOVX` bus to the NSC800's I/O space. The console's 2 KiB
-//! program ROM uses the standard single-bank mapping (`Board::Standard`).
+//! run at 4.433619 MHz (MAME's CPU clock; whether the real board divides a
+//! 4.433619 MHz crystal by 2 is open in U-4197), 8 KiB of module ROM,
+//! 2 KiB of static RAM, and two unidirectional 8-bit communication latches
+//! linking the console's 8048 `MOVX` bus to the NSC800's I/O space. The
+//! console's 2 KiB program ROM uses the standard single-bank mapping
+//! (`Board::Standard`).
 //!
 //! ## Register / latch and memory map
 //!
@@ -26,7 +28,7 @@
 //!
 //! Module side (NSC800):
 //!   MEM $0000-$1FFF    8 KiB module ROM (read-only)
-//!   MEM $2000-$DFFF    unmapped ($FF on read, writes ignored)
+//!   MEM $2000-$DFFF    unmapped ($FF on read assumed, writes ignored)
 //!   MEM $E000-$E7FF    2 KiB static RAM, mirrored across $E000-$FFFF
 //!   I/O $00-$FF read   to_chess latch (mirrored across every port)
 //!   I/O $00-$FF write  to_console latch (mirrored across every port)
@@ -49,8 +51,9 @@
 //!    `OUT` writes `to_console` (`single-source` \[1], U-4197).
 //! 4. **RAM mirroring.** The 2 KiB static RAM at `$E000-$E7FF` repeats four
 //!    times across `$E000-$FFFF` (`address & 0x07FF`). Writes outside
-//!    `$E000-$FFFF` are ignored and unmapped reads return `$FF`
-//!    (`single-source` \[1], U-4197).
+//!    `$E000-$FFFF` are ignored (`single-source` \[1], U-4197). Unmapped
+//!    reads at `$2000-$DFFF` return `$FF` as an open-bus assumption
+//!    (MAME leaves that range unmapped without specifying `$FF`; U-4197).
 //! 5. **Console ROM.** Because the 2 KiB console ROM has only one bank,
 //!    `Board::Standard` ignores port 1 bits 0 and 1 for instruction fetches
 //!    while those pins drive the latches and NSC800 reset (`single-source`
@@ -67,7 +70,7 @@
 //! ## References
 //!
 //! 1. MAME at commit `43299ee947b34307404b8c726a19cefd1357d1ad`:
-//!    `src/devices/bus/odyssey2/chess.cpp:1-143` (NSC800 clock, ROM/RAM
+//!    `src/devices/bus/odyssey2/chess.cpp:80-134` (NSC800 clock, ROM/RAM
 //!    sizes and maps, port 1 reset and latch decode);
 //!    `hash/videopac.xml` (`chess` set: dump lengths and SHA-1 digests).
 //!    Read for behaviour; no code was taken.
@@ -86,9 +89,9 @@ pub const CHESS_CONSOLE_ROM_LEN: usize = 0x800;
 pub const CHESS_ROM_LEN: usize = 0x2000;
 /// Bytes of static RAM inside the module.
 pub const CHESS_RAM_LEN: usize = 0x800;
-/// Crystal frequency of the NSC800 processor in hertz (reference \[1],
-/// U-4197).
-pub const CHESS_CRYSTAL_HZ: u32 = 4_433_619;
+/// NSC800 T-state clock rate in hertz used from reference \[1]. Whether
+/// the real board divides a 4.433619 MHz crystal by 2 is open (U-4197).
+pub const CHESS_CLOCK_HZ: u32 = 4_433_619;
 
 /// SHA-1 of the console-side 2 KiB ROM (`vp_c7010.bin`, CRC-32 `77066338`,
 /// from reference \[1] `hash/videopac.xml`, `chess` set; not yet confirmed
@@ -100,9 +103,9 @@ pub const CHESS_CONSOLE_ROM_SHA1: &str = "7162359313f66fe759bdd8a34755a5f62f3cad
 pub const CHESS_ROM_SHA1: &str = "fff3e6449a0e82e8e4ff45e5830c98fc38a8848e";
 
 /// First NSC800 address mapped to the module's 2 KiB static RAM.
-const RAM_BASE: u16 = 0xe000;
+pub const CHESS_RAM_BASE: u16 = 0xe000;
 /// Offset mask within the 2 KiB static RAM (mirrored across `$E000-$FFFF`).
-const RAM_MASK: usize = CHESS_RAM_LEN - 1;
+pub const CHESS_RAM_MASK: usize = CHESS_RAM_LEN - 1;
 /// Console address mask required to read `to_console`.
 const READ_MASK: u8 = 0xa0;
 /// Console address bit required to write `to_chess`.
@@ -200,8 +203,8 @@ impl ChessBoard {
     pub fn mem_read(rom: &[u8], ram: &[u8], address: u16) -> u8 {
         if usize::from(address) < CHESS_ROM_LEN {
             rom.get(usize::from(address)).copied().unwrap_or(0xff)
-        } else if address >= RAM_BASE {
-            ram.get(usize::from(address) & RAM_MASK)
+        } else if address >= CHESS_RAM_BASE {
+            ram.get(usize::from(address) & CHESS_RAM_MASK)
                 .copied()
                 .unwrap_or(0xff)
         } else {
@@ -212,8 +215,8 @@ impl ChessBoard {
     /// NSC800 memory write: only the mirrored 2 KiB RAM at `$E000-$FFFF`
     /// is writable (note 4).
     pub fn mem_write(ram: &mut [u8], address: u16, data: u8) -> bool {
-        if address >= RAM_BASE {
-            if let Some(cell) = ram.get_mut(usize::from(address) & RAM_MASK) {
+        if address >= CHESS_RAM_BASE {
+            if let Some(cell) = ram.get_mut(usize::from(address) & CHESS_RAM_MASK) {
                 *cell = data;
                 return true;
             }

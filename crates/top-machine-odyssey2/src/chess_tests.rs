@@ -7,12 +7,12 @@ use core::num::NonZeroU64;
 
 use top_core::{Play, RunOutcome};
 use top_i8244::CHARACTER_ROM_LEN;
-use top_state::file::Directory;
+use top_state::{Stateful, file::Directory};
 use top_time::Time;
 
 use crate::{
-    CHESS_CONSOLE_ROM_LEN, CHESS_CRYSTAL_HZ, CHESS_RAM_LEN, CHESS_ROM_LEN, Cartridge, CharacterRom,
-    Firmware, Machine, Model, Odyssey2, Odyssey2Ext, Sink,
+    CHESS_CLOCK_HZ, CHESS_CONSOLE_ROM_LEN, CHESS_RAM_LEN, CHESS_ROM_LEN, Cartridge, CartridgePort,
+    CharacterRom, Firmware, Machine, Model, Odyssey2, Odyssey2Ext, Sink, VoiceModule,
     chess::{chess_t_due, expected_chess_clock},
 };
 
@@ -23,13 +23,13 @@ impl Sink for Quiet {
 }
 
 /// Synthetic 8048 firmware:
-/// - `$00`: enable chess latches (`P1 = $EE`, `BANK1 = 1` running)
+/// - `$00`: enable chess latches (`P1 = $AE`, `BANK0/RAM_N/COPY = 0`, `BANK1 = 1` running)
 /// - `$03`: write `$42` to `$80` (`to_chess` latch)
 /// - `$0A`: poll `$A0` (`to_console` latch), copy to R5, loop until `$84`
-/// - `$10`: assert NSC800 `/RESET` (`P1 = $EC`, `BANK1 = 0`) and spin
+/// - `$10`: assert NSC800 `/RESET` (`P1 = $AC`, `BANK1 = 0`) and spin
 fn handshake_firmware() -> Box<Firmware> {
     let program: &[u8] = &[
-        0x23, 0xee, 0x39, // $00: MOV A,#$EE; OUTL P1,A
+        0x23, 0xae, 0x39, // $00: MOV A,#$AE; OUTL P1,A
         0x23, 0x42, // $03: MOV A,#$42
         0xb8, 0x80, 0x90, // $05: MOV R0,#$80; MOVX @R0,A
         0xb8, 0xa0, // $08: MOV R0,#$A0
@@ -37,7 +37,7 @@ fn handshake_firmware() -> Box<Firmware> {
         0xad, // $0B: MOV R5,A
         0xd3, 0x84, // $0C: XRL A,#$84
         0x96, 0x0a, // $0E: JNZ $0A
-        0x23, 0xec, 0x39, // $10: MOV A,#$EC; OUTL P1,A (assert /RESET)
+        0x23, 0xac, 0x39, // $10: MOV A,#$AC; OUTL P1,A (assert /RESET)
         0x04, 0x13, // $13: JMP $13
     ];
     let mut image = Box::new([0; 1024]);
@@ -73,7 +73,7 @@ fn chess_cartridge() -> Cartridge {
 }
 
 #[test]
-fn chess_clock_tracks_crystal_rate_across_models() {
+fn chess_clock_tracks_rate_across_models() {
     for model in [
         Model::Odyssey2,
         Model::VideopacG7000,
@@ -98,11 +98,11 @@ fn chess_clock_tracks_crystal_rate_across_models() {
             assert!(chess_t_due(grid, n - 1) < cut, "{model:?} cut={cut} n={n}");
             assert!(chess_t_due(grid, n) >= cut, "{model:?} cut={cut} n={n}");
         }
-        // One full second of family ticks holds CHESS_CRYSTAL_HZ edges.
+        // One full second of family ticks holds CHESS_CLOCK_HZ edges.
         let (rate, parts) = grid.rate();
         let one_second = rate.div_ceil(parts);
         let edges = expected_chess_clock(grid, one_second);
-        let expected = u64::from(CHESS_CRYSTAL_HZ);
+        let expected = u64::from(CHESS_CLOCK_HZ);
         assert!(
             edges.abs_diff(expected) <= 1,
             "{model:?}: edges={edges} expected={expected}"
@@ -140,10 +140,143 @@ fn chess_synthetic_handshake_between_8048_and_nsc800() {
     assert_eq!(board.to_console(), 0x84);
     assert_eq!(machine.chess_ram().unwrap()[0x10], 0x42);
 
-    // Advance past the reset release so the NSC800 resumes execution from $0000.
-    machine.run_until(180_000, &mut Quiet);
+    // Run two PAL cycles (180 ticks): the 8048 is still executing MOV A,#$AE
+    // (has not written P1 yet), while the NSC800 has sampled reset release.
+    let after_reset = machine.now();
+    machine.run_until(after_reset + 180, &mut Quiet);
+    assert!(!machine.chess_board().unwrap().reset_held());
     assert!(!machine.chess_cpu().unwrap().state().held_in_reset());
     assert_eq!(machine.chess_board().unwrap().to_console(), 0x84);
+}
+
+#[test]
+fn chess_cut_sweep_across_reset_assertion_validates_and_reloads() {
+    let instance = NonZeroU64::new(1).unwrap();
+    let boot = || {
+        Odyssey2::power_on(
+            Model::VideopacG7000,
+            handshake_firmware(),
+            CharacterRom([0; CHARACTER_ROM_LEN]),
+            Some(chess_cartridge()),
+            instance,
+        )
+        .unwrap()
+    };
+
+    let mut system = boot();
+    let mut recovery = system.slot();
+    let mut scratch = system.state_scratch();
+    let (bytes, entries) = system.odyssey2_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let mut saw_reset = false;
+
+    for cycle in 1..=120_u64 {
+        let cut = Time::odyssey2(cycle * 90);
+        assert!(matches!(
+            system.run_until(&mut Play, cut, &mut recovery),
+            RunOutcome::Reached(reached) if reached == cut
+        ));
+        let scalars = system.machine().scalars();
+        assert_eq!(
+            Machine::validate_cut(&scalars, &system.machine().params, cut),
+            Ok(()),
+            "cut {cycle} failed validate_cut"
+        );
+        if system.machine().chess_board().unwrap().reset_held() {
+            saw_reset = true;
+        }
+        let len = system.odyssey2_save_file(&mut file, &mut scratch).unwrap();
+        let mut reloaded = boot();
+        let mut dir = Directory::new(entries);
+        reloaded
+            .odyssey2_load_file(&file[..len], &mut scratch, &mut dir)
+            .unwrap();
+        assert_eq!(reloaded.machine().scalars(), scalars, "cut {cycle}");
+    }
+    assert!(saw_reset, "sweep must cross the /RESET assertion");
+}
+
+#[test]
+fn chess_copy_and_address_mask_gating_on_machine() {
+    let mut module_rom = Box::new([0; CHESS_ROM_LEN]);
+    let z80_program: &[u8] = &[
+        0x3e, 0xa5, // $0000: LD A,$A5
+        0xd3, 0x00, // $0002: OUT ($00),A
+        0x18, 0xfe, // $0004: JR $0004
+    ];
+    module_rom[..z80_program.len()].copy_from_slice(z80_program);
+    let cart = Cartridge::chess(Box::new([0; CHESS_CONSOLE_ROM_LEN]), module_rom);
+
+    let mut firmware = Box::new([0; 1024]);
+    let program: &[u8] = &[
+        0x23, 0xae, 0x39, // $00: P1=$AE (BANK0=0, RAM_N=0, COPY=0, BANK1=1)
+        0x23, 0x55, // $03: A=$55
+        0xb8, 0x80, 0x90, // $05: MOVX @$80,A -> to_chess = $55
+        0x23, 0xee, 0x39, // $08: P1=$EE (COPY=1 blocks writes)
+        0x23, 0x99, // $0B: A=$99
+        0xb8, 0x80, 0x90, // $0D: MOVX @$80,A -> ignored
+        0xbf, 0x20, // $10: MOV R7,#$20 (wait for NSC800 OUT)
+        0xef, 0x12, // $12: DJNZ R7,$12
+        0xb8, 0xa0, 0x80, 0xad, // $14: MOVX A,@$A0 -> R5 (COPY=1 still allows read)
+        0xb8, 0x80, 0x80, 0xae, // $18: MOVX A,@$80 -> R6 (A5=0 returns $FF)
+        0x04, 0x1c, // $1C: JMP $1C
+    ];
+    firmware[..program.len()].copy_from_slice(program);
+
+    let mut machine = Machine::new(
+        Model::VideopacG7000,
+        firmware,
+        CharacterRom([0; CHARACTER_ROM_LEN]),
+        Some(cart),
+    );
+    machine.run_until(60_000, &mut Quiet);
+
+    assert_eq!(machine.chess_board().unwrap().to_chess(), 0x55);
+    assert_eq!(machine.chess_board().unwrap().to_console(), 0xa5);
+    assert_eq!(machine.cpu().registers().ram[5], 0xa5);
+    assert_eq!(machine.cpu().registers().ram[6], 0xff);
+}
+
+#[test]
+fn voice_blocks_external_chess_latch_accesses() {
+    let mut module_rom = Box::new([0; CHESS_ROM_LEN]);
+    let z80_program: &[u8] = &[
+        0x3e, 0xa5, // $0000: LD A,$A5
+        0xd3, 0x00, // $0002: OUT ($00),A
+        0x18, 0xfe, // $0004: JR $0004
+    ];
+    module_rom[..z80_program.len()].copy_from_slice(z80_program);
+    let cart = Cartridge::chess(Box::new([0; CHESS_CONSOLE_ROM_LEN]), module_rom);
+
+    let mut firmware = Box::new([0; 1024]);
+    let program: &[u8] = &[
+        0x23, 0xae, 0x39, // $00: P1=$AE
+        0x23, 0x55, // $03: A=$55
+        0xb8, 0x80, 0x90, // $05: MOVX @$80,A (goes to Voice, not chess)
+        0xbf, 0x20, // $08: MOV R7,#$20
+        0xef, 0x0a, // $0A: DJNZ R7,$0A
+        0xb8, 0xa0, 0x80, 0xad, // $0C: MOVX A,@$A0 -> R5 (Voice blocks read -> $FF)
+        0x04, 0x10, // $10: JMP $10
+    ];
+    firmware[..program.len()].copy_from_slice(program);
+
+    let port = CartridgePort {
+        voice: Some(VoiceModule {
+            internal: Box::new([0; 0x800]),
+            rom: Box::new([0; 0x4000]),
+        }),
+        cartridge: Some(cart),
+    };
+    let mut machine = Machine::new(
+        Model::VideopacG7000,
+        firmware,
+        CharacterRom([0; CHARACTER_ROM_LEN]),
+        port,
+    );
+    machine.run_until(60_000, &mut Quiet);
+
+    assert_eq!(machine.chess_board().unwrap().to_chess(), 0);
+    assert_eq!(machine.cpu().registers().ram[5], 0xff);
 }
 
 #[test]

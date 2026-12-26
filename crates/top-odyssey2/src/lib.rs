@@ -130,11 +130,12 @@
 //!     work there. The crystal is 3.12 MHz. (Reference \[4], U-4196.)
 //! 12. **The C7010 chess module** sits in the cartridge slot with a 2 KiB
 //!     console ROM (`Board::Standard`), an 8 KiB ROM and 2 KiB of RAM for
-//!     its own NSC800 processor clocked at 4.433619 MHz, and two 8-bit
-//!     communication latches. Port 1 b1 low holds the NSC800 in reset.
-//!     With port 1 b0 and b4 low, a console read with address bits 7 and 5
-//!     set reads the module-to-console latch, and a write with address bit
-//!     7 set (and port 1 b6 low) writes the console-to-module latch.
+//!     its own NSC800 processor run at 4.433619 MHz (MAME's CPU clock;
+//!     divider open in U-4197), and two 8-bit communication latches. Port 1
+//!     b1 low holds the NSC800 in reset. With port 1 b0 and b4 low, a
+//!     console read with address bits 7 and 5 set reads the
+//!     module-to-console latch, and a write with address bit 7 set (and
+//!     port 1 b6 low) writes the console-to-module latch.
 //!     (Reference \[4], U-4197.)
 //!
 //! ## Known unknowns

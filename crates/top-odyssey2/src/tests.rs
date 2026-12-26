@@ -2,7 +2,7 @@
 use crate::{
     cartridge::Board,
     chess::{
-        CHESS_CONSOLE_ROM_LEN, CHESS_CONSOLE_ROM_SHA1, CHESS_CRYSTAL_HZ, CHESS_RAM_LEN,
+        CHESS_CLOCK_HZ, CHESS_CONSOLE_ROM_LEN, CHESS_CONSOLE_ROM_SHA1, CHESS_RAM_LEN,
         CHESS_ROM_LEN, CHESS_ROM_SHA1, ChessBoard,
     },
     controls::{ExternalRam, Joysticks, Key, Keyboard, stick},
@@ -410,7 +410,7 @@ fn chess_constants_and_digests_are_well_formed() {
     assert_eq!(CHESS_CONSOLE_ROM_LEN, 0x800);
     assert_eq!(CHESS_ROM_LEN, 0x2000);
     assert_eq!(CHESS_RAM_LEN, 0x800);
-    assert_eq!(CHESS_CRYSTAL_HZ, 4_433_619);
+    assert_eq!(CHESS_CLOCK_HZ, 4_433_619);
     let is_sha1 = |s: &str| {
         s.len() == 40
             && s.bytes()

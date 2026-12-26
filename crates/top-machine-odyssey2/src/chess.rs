@@ -10,7 +10,9 @@ use top_bus::{
     Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master,
     RecordPhase, SampleAt, Stop, Timing, Transaction,
 };
-use top_odyssey2::chess::{CHESS_CRYSTAL_HZ, CHESS_RAM_LEN, CHESS_ROM_LEN, ChessBoard};
+use top_odyssey2::chess::{
+    CHESS_CLOCK_HZ, CHESS_RAM_BASE, CHESS_RAM_LEN, CHESS_RAM_MASK, CHESS_ROM_LEN, ChessBoard,
+};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
 use top_time::{DomainId, Odyssey2Timebase};
 use top_z80::{Registers, Silicon, Z80, Z80Config, Z80Inputs, Z80State};
@@ -28,7 +30,9 @@ const CHESS_RAM_ID: MemId = MemId {
 };
 
 /// Processor configuration for the C7010's NSC800 (CMOS Z80-compatible,
-/// uncontended local bus).
+/// uncontended local bus). `Silicon::Cmos` is chosen provisionally because
+/// the NSC800 is CMOS; MAME's NSC800 shares Z80 flag behaviour and the
+/// NSC800's extra interrupt lines are unused by the C7010 (U-4197).
 pub(crate) const fn cpu_config() -> Z80Config {
     Z80Config {
         master: CHESS_MASTER,
@@ -64,20 +68,34 @@ fn timing(req: &CycleReq) -> (Timing, u32) {
 }
 
 /// Checks that the local bus transaction matches the deterministic timing
-/// schedule at `clock`.
-fn valid_bus(record: &Transaction, clock: u64) -> bool {
+/// schedule at `clock`, including a granted cycle cut short by `/RESET`.
+fn valid_bus(record: &Transaction, cpu: &Z80State, now: u64, clock: u64) -> bool {
     if record.phase() == RecordPhase::Idle {
         return *record == Transaction::default();
     }
     let req = record.req();
     let (schedule, cost) = timing(req);
     let mut expected = Transaction::posted(*req);
-    req.master == CHESS_MASTER
-        && req.request.domain == DomainId::Odyssey2
-        && req.request.edge < clock
-        && record.pending_effect().is_some_and(|at| at >= clock)
-        && expected.grant(0, schedule, cost)
-        && *record == expected
+    if !record.is_valid()
+        || req.master != CHESS_MASTER
+        || req.request.domain != DomainId::Odyssey2
+        || req.request.edge >= clock
+        || !record.pending_effect().is_some_and(|at| at >= clock)
+        || !expected.grant(0, schedule, cost)
+    {
+        return false;
+    }
+    if record.is_abandoned() {
+        // A cycle cut short by /RESET still ends on the bus, and the
+        // processor cannot leave reset before that edge.
+        cpu.in_reset()
+            && record.phase() == RecordPhase::Granted
+            && record.timing() == schedule
+            && record.charged() == cost
+            && record.timing().end == Some(now)
+    } else {
+        *record == expected
+    }
 }
 
 struct Local<'a> {
@@ -178,14 +196,18 @@ impl ChessScalars {
         }
     }
 
-    pub(crate) fn validate(&self, clock: u64) -> Result<(), StateError> {
+    pub(crate) fn validate(&self) -> Result<(), StateError> {
+        let clock = self.board.clock;
         self.board.board.validate()?;
         let pin = self.board.reset;
-        if pin.level > 1
-            || self.board.board.reset_held() != (pin.level != 0)
-            || pin.released.is_some_and(|at| at < pin.since)
-            || !valid_bus(&self.board.bus, clock)
-        {
+        let pin_ok = pin.level <= 1
+            && self.board.board.reset_held() == (pin.level != 0)
+            && pin.since <= clock
+            && pin.released.is_none_or(|at| at >= pin.since && at <= clock)
+            && (pin.level == 0 || pin.released.is_none())
+            && (pin.edge_id == 0 || pin.level != 0 || pin.released.is_some())
+            && (pin.edge_id != 0 || pin == AsyncIn::default());
+        if !pin_ok {
             return Err(StateError::InvalidScalar);
         }
         Z80::validate(&self.cpu, &cpu_config())?;
@@ -198,7 +220,10 @@ impl ChessScalars {
             }
             result => result?,
         };
-        if now < clock || now > clock.saturating_add(u64::from(u8::MAX)) {
+        if !valid_bus(&self.board.bus, &self.cpu, now, clock)
+            || now < clock
+            || now > clock.saturating_add(u64::from(u8::MAX))
+        {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
@@ -294,10 +319,8 @@ impl Chess {
         let data = req.data.to_le_bytes()[0];
         let value = match req.kind {
             CycleKind::Write => {
-                if address >= 0xe000 {
-                    let _ = self
-                        .ram
-                        .set(usize::from(address) & (CHESS_RAM_LEN - 1), data);
+                if address >= CHESS_RAM_BASE {
+                    let _ = self.ram.set(usize::from(address) & CHESS_RAM_MASK, data);
                 }
                 data
             }
@@ -358,7 +381,7 @@ pub(crate) fn chess_t_due(grid: Odyssey2Timebase, edge: u64) -> u64 {
     let (rate, parts) = grid.rate();
     let (rate, den) = (
         u128::from(rate),
-        u128::from(parts * u64::from(CHESS_CRYSTAL_HZ)),
+        u128::from(parts * u64::from(CHESS_CLOCK_HZ)),
     );
     u64::try_from((u128::from(edge) * rate).div_ceil(den)).unwrap_or(NEVER)
 }
@@ -371,7 +394,7 @@ pub(crate) fn expected_chess_clock(grid: Odyssey2Timebase, tick: u64) -> u64 {
     let (rate, parts) = grid.rate();
     let (rate, den) = (
         u128::from(rate),
-        u128::from(parts * u64::from(CHESS_CRYSTAL_HZ)),
+        u128::from(parts * u64::from(CHESS_CLOCK_HZ)),
     );
     u64::try_from(u128::from(before) * den / rate + 1).unwrap_or(u64::MAX)
 }

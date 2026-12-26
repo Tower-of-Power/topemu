@@ -10,6 +10,7 @@ use top_odyssey2::{
     MACHINE_TAG,
     cartridge::Board,
     controls::{ExternalRam, Joysticks, Keyboard},
+    ports::p1,
     profile::Model,
 };
 use top_sp0256::Sp0256;
@@ -74,7 +75,7 @@ const CARTRIDGE_SPEECH_WIRING: &[u8] = b"Cartridge serial speech ROM at $8000";
 /// Joins the identity only when the C7010 chess module is present, whose
 /// absence keeps older identities unchanged.
 const CHESS_WIRING: &[u8] =
-    b"C7010 chess module; NSC800 at 4.433619 MHz, 8 KiB ROM, 2 KiB RAM, two latches";
+    b"C7010 chess module; NSC800 CMOS at 4.433619 MHz, 8 KiB ROM, 2 KiB RAM, two latches";
 
 /// Both RAMs start at zero (note 5), whatever the host's fill choice.
 const POWER: PowerOn = PowerOn {
@@ -485,7 +486,10 @@ impl Stateful for Machine {
             voice.validate()?;
         }
         if let Some(chess) = &s.chess {
-            chess.validate(chess.board.clock)?;
+            chess.validate()?;
+            if chess.board.board.reset_held() != (s.cpu.p1 & p1::BANK1 == 0) {
+                return Err(StateError::InvalidScalar);
+            }
         }
         // The Voice does not pass the write to the latch on.
         let latched = matches!(params.board, Some(Board::Latched)) && !params.voice;
