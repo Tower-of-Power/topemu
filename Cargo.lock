@@ -5494,6 +5494,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-v60"
+version = "0.1.0"
+dependencies = [
+ "top-softfloat",
+ "top-state",
+]
+
+[[package]]
 name = "top-v810"
 version = "0.1.0"
 dependencies = [
