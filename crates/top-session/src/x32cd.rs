@@ -1940,7 +1940,7 @@ mod tests {
         use top_core::{HackId, MdOptions};
         use top_host_api::{DebugError, IntegrityClaim, entry_list};
 
-        for (mut live, profile) in [(exact(&[0x60, 0xfe]), "exact"), (session(), "play")] {
+        fn check_boot(live: &mut NativeSession<S32xCd>, profile: &str) {
             let report = live.integrity();
             let entries = entry_list(live.options().schema(), &report);
             assert!(entries.iter().any(|e| e.id == "HACK-0010" && e.default));
@@ -1950,6 +1950,9 @@ mod tests {
                     .any(|e| e.id == crate::X32CD_PROFILE_KEY && e.value == profile)
             );
         }
+
+        check_boot(&mut exact(&[0x60, 0xfe]), "exact");
+        check_boot(&mut session(), "play");
 
         // An actual non-default video option must still refuse an Exact seat.
         let defaults = MdOptions::DEFAULT_HACKS;
