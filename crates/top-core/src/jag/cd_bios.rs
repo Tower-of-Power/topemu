@@ -292,7 +292,8 @@
 //! (`$3078`, `$3310`, `$3506`, `$3544`, `$35BE`–`$3740`, interrupt code from `$30EA` and `$3382`) and
 //! `jaguar/cdrom/cd_bios.20/CDBIOS20.TX` (`$3218`).
 //!
-//! \[11\] Butch, `crates/top-butch/src/lib.rs:374-387`, note 12 and its sources.
+//! \[11\] Butch, note 12 and its sources,
+//! `ref: topemu@ceccd05b734f1a2aec6645d6e11cb12e920cf563:crates/top-butch/src/lib.rs:381-395`.
 //!
 //! \[12\] ECMA-130, clause 22, Q format and check code, as documented in
 //! `crates/top-disc/src/subchannel.rs:12-32`.
@@ -648,15 +649,20 @@ mod tests {
         };
         assert!(run(Firmware::synthetic(&console)).is_empty());
 
-        let calls = run(Firmware::synthetic_cd(&console, &[]));
-        assert_eq!(calls.len(), 2);
-        let (slot, player) = calls[0].entry.unwrap();
+        let samples = run(Firmware::synthetic_cd(&console, &[]));
+        let (entry, returns) = samples.split_first().unwrap();
+        let (slot, player) = entry.entry.unwrap();
         assert_eq!((slot, player.transport), (1, Transport::NoDisc));
-        assert!(calls[1].entry.is_none());
-        assert_eq!(calls[0].pc, 0x3006);
-        assert_eq!(calls[0].sp, 0x1f_fffc);
-        assert_eq!(calls[0].stack, Some(0xe0_0016));
-        assert_eq!(calls[1].pc, 0xe0_0016);
-        assert_eq!(calls[1].sp, 0x20_0000);
+        assert_eq!(entry.pc, 0x3006);
+        assert_eq!(entry.sp, 0x1f_fffc);
+        assert_eq!(entry.stack, Some(0xe0_0016));
+        // BRA.S loops at the return PC, which stays watched for this pass.
+        // Only the first instruction at the table has an entry snapshot.
+        assert!(!returns.is_empty());
+        for sample in returns {
+            assert!(sample.entry.is_none());
+            assert_eq!(sample.pc, 0xe0_0016);
+            assert_eq!(sample.sp, 0x20_0000);
+        }
     }
 }
