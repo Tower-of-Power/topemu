@@ -88,6 +88,18 @@ pub trait FamilyStart: Send + Sync {
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)>;
 
+    /// Supply the frontend's one clock choice at launch (ADR-0069 S7).
+    /// Tools that do not supply one get a deterministic start.
+    fn set_clock(&mut self, _choice: top_host_api::clock::ClockChoice) {}
+
+    /// All fixed-size memories to check before replacing a running game.
+    ///
+    /// # Errors
+    /// Reports an error computing a file name.
+    fn expected_saves(&self) -> io::Result<Vec<(String, usize)>> {
+        Ok(self.expected_save()?.into_iter().collect())
+    }
+
     /// A fixed-size save file in the saves folder whose length should be
     /// checked before starting (ADR-0070 B4).
     ///

@@ -128,6 +128,15 @@ impl Board {
     /// the state the boot ROM leaves ([`crate::boot`]).
     #[must_use]
     pub fn new(model: Model, cartridge: Cartridge, boot_rom: Option<Box<[u8]>>) -> Self {
+        Self::with_eeprom(model, cartridge, boot_rom, None)
+    }
+
+    pub(crate) fn with_eeprom(
+        model: Model,
+        cartridge: Cartridge,
+        boot_rom: Option<Box<[u8]>>,
+        kept: Option<&[u8]>,
+    ) -> Self {
         let mut ports = [0; SOC_PORTS];
         // 158, the default of every model (U-4364).
         ports[usize::from(port::LAST_LINE)] = timing::LINES_PER_FRAME as u8 - 1;
@@ -136,7 +145,10 @@ impl Board {
         }
         let bytes = model.internal_eeprom_bytes() as usize;
         let mut owner = MemBlock::new(memory_id(EEPROM_PATH), MemClass::Durable, bytes);
-        let stored = owner.update(0, bytes, |owner| eeprom::default_owner(model, owner));
+        let stored = owner.update(0, bytes, |owner| match kept {
+            Some(image) => owner.copy_from_slice(image),
+            None => eeprom::default_owner(model, owner),
+        });
         debug_assert!(stored);
         let mut picture = MemBlock::new(
             memory_id(VIDEO_PATH),

@@ -196,6 +196,7 @@ pub mod sms;
 pub mod snes;
 mod transport;
 pub mod vb;
+pub mod wswan;
 pub mod x32;
 pub mod x32cd;
 mod xband;

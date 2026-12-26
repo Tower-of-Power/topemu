@@ -2,7 +2,7 @@
 //! Serial port of the Bandai 2003 in front of the shared Seiko S-3511A clock
 //! ([`top_s3511a::S3511a`]).
 //!
-//! Staged here until integration, like [`crate::cart`]. All calendar, register,
+//! All calendar, register,
 //! voltage-detector and interrupt behaviour lives in `top-s3511a`, following
 //! the Seiko datasheet. This module owns only the Bandai 2003 serial transport
 //! (ports `0xCA`/`0xCB`, byte timing, busy/ready bits) and its observed

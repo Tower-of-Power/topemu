@@ -15,10 +15,7 @@
 //! with the time, the identity and the order of events of ADR-0051. One tick
 //! is a crystal period, a quarter of a processor clock.
 //!
-//! Not here yet: the picture and the sound for the host (the picture so far is
-//! part of the state, and the samples of a run are dropped by the next one),
-//! the other end of the serial cable, and the KARNAK ports, which read as open
-//! bus.
+//! The serial cable is disconnected and the KARNAK ports read as open bus.
 //!
 //! ## Behaviour and quirks
 //!
@@ -70,8 +67,8 @@
 //!    `top_wswan::eeprom`. An operation completes at the control write
 //!    (U-4375). A colour chip in mono mode takes the short commands of the
 //!    mono chip's part. The internal part starts with a default owner, and
-//!    without a boot ROM enabled for writes; nothing persists it yet (kernel
-//!    gap 4). `single-source (Mesen2)`.
+//!    without a boot ROM enabled for writes. Kept bytes precede the boot
+//!    writes that record this cartridge. `single-source (Mesen2)`.
 //! 8. **Serial port.** A byte takes ten bits of the selected speed, counted
 //!    at the end of each processor step. The send interrupt holds while the
 //!    port is on and its buffer is empty (`top_wswan::serial`, U-4378).
@@ -148,9 +145,12 @@ pub use run::{PowerOnError, Wswan, WswanExt};
 pub use state::{Parameters, Scalars};
 pub use top_wswan::{
     MACHINE_TAG,
-    cart::{Mapper, SaveType},
+    cart::{Footer, Mapper, SaveType},
+    eeprom::default_owner,
     keys::{Button, Held},
     model::Model,
+    rtc::{S3511a, new_clock},
+    timing::MASTER_HZ,
 };
 
 /// Behaviour profile of the console (ADR-0051 §3). Bumped to 2 when the

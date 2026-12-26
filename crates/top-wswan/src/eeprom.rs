@@ -13,53 +13,7 @@ use top_state::Pod;
 
 use crate::model::Model;
 
-/// EEPROM part. All are used in 16-bit word organisation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-#[repr(u8)]
-pub enum Part {
-    /// 1 kbit: internal on ASWAN, and on cartridges.
-    #[default]
-    C46 = 0,
-    /// 2 kbit: not on any production board.
-    C56 = 1,
-    /// 4 kbit: not on any production board.
-    C66 = 2,
-    /// 8 kbit: on cartridges.
-    C76 = 3,
-    /// 16 kbit: internal on the colour chips, and on cartridges.
-    C86 = 4,
-}
-
-impl Part {
-    /// 16-bit words in the part.
-    #[must_use]
-    pub const fn words(self) -> u16 {
-        match self {
-            Self::C46 => 64,
-            Self::C56 => 128,
-            Self::C66 => 256,
-            Self::C76 => 512,
-            Self::C86 => 1024,
-        }
-    }
-
-    /// Bytes in the part.
-    #[must_use]
-    pub const fn bytes(self) -> u32 {
-        self.words() as u32 * 2
-    }
-
-    /// Address bits in the command word: 6, 8 or 10. The start bit sits two
-    /// bits above them, after the 2-bit opcode.
-    #[must_use]
-    pub const fn address_bits(self) -> u8 {
-        match self {
-            Self::C46 => 6,
-            Self::C56 | Self::C66 => 8,
-            Self::C76 | Self::C86 => 10,
-        }
-    }
-}
+pub use top_cart::wswan::Part;
 
 /// A decoded command word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
