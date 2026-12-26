@@ -303,17 +303,11 @@ Commands (doc \[SMPC]): MSHON 00h, SSHON 02h, SSHOFF 03h, SNDON 06h, SNDOFF
 
 ## 9. Cartridge slot
 
-One slot on the A-bus (CS0, CS1, and interrupts). The boot ROM identifies the
-cartridge by one byte (community \[CMD]; the boot ROM manual does not mention
-it):
-
-| Part | Identification | Mapping | Confidence |
-|---|---|---|---|
-| Backup RAM cartridge, 512 KiB / 1 / 2 / 4 MiB | 21h / 22h / 23h / 24h | CS1, odd bytes | community |
-| Extended RAM cartridge, 1 MiB | 5Ah | Two 512 KiB blocks in CS0 (at 0240_0000h and 0260_0000h) | community |
-| Extended RAM cartridge, 4 MiB | 5Ch | 0240_0000h..027F_FFFFh in CS0 | community |
-| ROM cartridge (two fighting titles) | per title | CS0 from 0200_0000h | community |
-| Modem cartridges (Japan and North America) | per part | Out of scope at first | community |
+The [cartridge census (R-12)](cartridges.md) gives the CS0 and CS1
+maps, identification bytes, access timing and save formats for CART-01
+through CART-05. Read the byte at `24FF_FFFFh` (cache-through). Both an
+empty slot and a data ROM return `FFh`, so the byte alone cannot identify
+the installed part (consensus, census references M1 and Y1–Y2).
 
 The Video CD (MPEG) card uses a separate internal connector and the CD block
 MPEG commands: out of scope at first; `top-mpeg1` exists for later.
