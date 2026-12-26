@@ -5,7 +5,7 @@ use sha1::{Digest, Sha1};
 
 pub use top_families::Family;
 
-use crate::{Image, ImageError, a2600, a7800, cart_envelope, jaguar, lynx, ngp, sms};
+use crate::{Image, ImageError, a2600, a7800, cart_envelope, jaguar, lynx, nes, ngp, sms};
 
 /// A file this build recognises and does not run, named by its contents
 /// (or, for a disc's text files, its extension).
@@ -130,6 +130,9 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     }
     if hints.header || hints.role.is_some() || name.has_extension("a78") {
         return Err(Foreign::OtherSystem(Family::Atari7800.label()));
+    }
+    if nes::corrections::known_headerless(head, len) {
+        return Err(Foreign::OtherSystem("NES"));
     }
     if known_board(head, len) {
         return Ok(None);
@@ -394,7 +397,7 @@ impl core::fmt::Display for FamilyError {
                 )
             }
             Self::AmbiguousAtari => {
-                out.write_str("Choose a cartridge system for this possible Atari image.")
+                out.write_str("Choose a cartridge system for this possible Atari image. Automatic Atari 7800 detection needs an A78 header or a known hash.")
             }
             Self::Foreign(reason) => write!(out, "Unidentified cartridge: {reason:?}"),
         }
@@ -433,8 +436,8 @@ pub struct FamilyCandidates {
     /// A recognised Game Boy cartridge header (`$0104` logo prefix and `$0143`
     /// CGB flag, ADR-0025 §7). The file name never overrides it.
     gb_header: Option<Family>,
-    /// A recognised iNES (`NES\x1a`) or UNIF (`UNIF`) header (ADR-0029 §6.2).
-    nes_header: bool,
+    /// An iNES or UNIF header, or a verified raw PRG + CHR layout (ADR-0029 §6.2).
+    nes: Option<FamilyProvenance>,
     /// A recognised fwNES (`FDS\x1a`) or Quick Disk (`\x01*NINTENDO-HVC*`) header (ADR-0029 §6.2).
     fds_header: bool,
     atari: AtariEvidence,
@@ -522,7 +525,7 @@ impl FamilyCandidates {
                 self.known_md_board.then_some(Family::MegaDrive),
                 self.ngp.map(|_| Family::NeoGeoPocket),
                 self.gb_header,
-                self.nes_header.then_some(Family::Nes),
+                self.nes.map(|_| Family::Nes),
                 self.fds_header.then_some(Family::Fds),
             ];
             if let Some(family) = foreign.into_iter().flatten().next() {
@@ -773,7 +776,7 @@ impl FamilyCandidates {
                     Family::NeoGeoPocket
                 }
             }),
-            self.nes_header.then_some(Family::Nes),
+            self.nes.map(|_| Family::Nes),
             self.fds_header.then_some(Family::Fds),
             self.has_lynx_header().then_some(Family::Lynx),
             self.declared_marked,
@@ -1236,7 +1239,7 @@ impl FamilyCandidates {
     }
 
     /// NES / Famicom cartridges routed by iNES / NES 2.0 (`NES\x1a`) or UNIF
-    /// (`UNIF`) header, `.nes` / `.unf` / `.unif` extension, explicit choice,
+    /// (`UNIF`) header, exact raw payload, `.nes` / `.unf` / `.unif` extension, explicit choice,
     /// or launcher declaration. Detailed container, timing, console, and board
     /// validation belong to `top_cart::nes::loader` (ADR-0029 §6.2).
     fn resolve_nes(self, choice: FamilyChoice) -> Result<Option<FamilyResolution>, FamilyError> {
@@ -1261,7 +1264,7 @@ impl FamilyCandidates {
         let provenance = match choice {
             FamilyChoice::Explicit(Family::Nes) => FamilyProvenance::Explicit,
             FamilyChoice::Auto => {
-                if self.nes_header {
+                if let Some(source) = self.nes {
                     if let Some(competing) = other {
                         return Err(FamilyError::Ambiguous {
                             first: Family::Nes,
@@ -1276,7 +1279,7 @@ impl FamilyCandidates {
                             second: Family::Nes,
                         });
                     }
-                    FamilyProvenance::Header
+                    source
                 } else if self.extension == Some(Family::Nes) {
                     if let Some(competing) = other {
                         return Err(FamilyError::Ambiguous {
@@ -1888,13 +1891,17 @@ pub fn identify_family(
     let atari_catalogue = a2600::catalogue_match(head, len);
     let atari_suggestion = name.extension.and_then(a2600::mapper_extension).is_some()
         || a2600::suggests_family(head, len);
+    let nes = if len >= 16 && (head.starts_with(b"NES\x1a") || head.starts_with(b"UNIF")) {
+        Some(FamilyProvenance::Header)
+    } else {
+        nes::corrections::known_headerless(head, len).then_some(FamilyProvenance::Catalogue)
+    };
     let known_md_board = known_board(head, len);
     let intv = intv_evidence(head, len);
     let count = usize::try_from(len).unwrap_or(usize::MAX).min(HEAD);
     let head = &head[..head.len().min(count)];
     let legacy = identify_md(name, head, len);
     let gb_header = gb_header_family(head, len, name.extension);
-    let nes_header = len >= 16 && (head.starts_with(b"NES\x1a") || head.starts_with(b"UNIF"));
     let fds_header =
         len >= 16 && (head.starts_with(b"FDS\x1a") || head.starts_with(b"\x01*NINTENDO-HVC*"));
     // Keep the existing MD recognition of verified copier formats. Sega
@@ -1952,7 +1959,7 @@ pub fn identify_family(
         known_md_board,
         ngp: pocket,
         gb_header,
-        nes_header,
+        nes,
         fds_header,
         // A non-constant prefix may prompt a choice. It never selects Atari.
         atari: if atari_catalogue {
@@ -2225,6 +2232,34 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn raw_nes_and_atari7800_bin_require_a_complete_catalogue_match() {
+        let mut nes = vec![0xab; 32 * 1024];
+        nes.resize(40 * 1024, 0x87);
+        let mut atari = vec![0x56; 131_072];
+        atari[131_071] = 0xab;
+        for (mut bytes, family) in [(nes, Family::Nes), (atari, Family::Atari7800)] {
+            let name = FileName {
+                base: None,
+                extension: Some("bin"),
+            };
+            let len = bytes.len() as u64;
+            let probe = |data: &[u8]| {
+                identify_family(name, data, len, None).and_then(|c| c.resolve(FamilyChoice::Auto))
+            };
+            let hit = probe(&bytes).unwrap();
+            assert_eq!(hit.family, family);
+            assert_eq!(hit.provenance, FamilyProvenance::Catalogue);
+            assert!(matches!(
+                identify(name, &bytes, len),
+                Err(Foreign::OtherSystem(_))
+            ));
+            assert_ne!(probe(&bytes[..HEAD]), Ok(hit));
+            *bytes.last_mut().unwrap() ^= 1;
+            assert_ne!(probe(&bytes), Ok(hit));
+        }
+    }
+
     #[test]
     fn a78_extension_routes_even_a_malformed_envelope() {
         let name = FileName {

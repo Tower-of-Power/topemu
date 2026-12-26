@@ -237,8 +237,6 @@ error-a7800-firmware-image = Diese Datei ist ein Konsolen-BIOS oder das ROM des 
 error-a7800-header = Der Modul-Header ist beschädigt oder nennt Hardware, die { -product-name } nicht kennt.
 # Context: Launch-failure reason: an Atari 7800 cartridge uses hardware that is not emulated yet. Room: a paragraph.
 error-a7800-unsupported = Dieses Modul nutzt Hardware, die { -product-name } noch nicht unterstützt.
-# Context: Launch-failure reason: nothing says which cartridge board an Atari 7800 file uses. Room: a paragraph.
-error-a7800-board-needed = Nichts in dieser Datei sagt, welche Modulplatine sie nutzt. Wähle eine im Abschnitt Modul der Spieleinstellungen.
 # Context: Launch-failure reason: an Atari 7800 file has a size no supported cartridge board can hold. Room: a paragraph.
 error-a7800-no-layout = Keine von { -product-name } unterstützte Modulplatine passt zu einer Datei dieser Größe.
 # Context: Launch-failure reason: an Atari 7800 file's header and the cartridge database name different boards. Room: a paragraph.

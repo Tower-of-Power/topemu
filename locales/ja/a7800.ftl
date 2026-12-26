@@ -19,3 +19,6 @@ debug-a7800-bupchip-instrument = 音色
 debug-a7800-bupchip-level = レベル
 # Context: Atari 7800 debugger, audio panel, BupChip (a music chip on the cartridge): column header for the place in the sample that a voice has reached. Room: ~10 characters.
 debug-a7800-bupchip-position = 位置
+
+# Context: Launch failure for a raw Atari 7800 image. The player can choose the board. Room: a paragraph.
+error-a7800-board-needed = 基板の自動選択には、A78ヘッダーまたは既知のSHA-1ハッシュが必要です。ゲーム設定のカートリッジ欄で基板を選択してください。

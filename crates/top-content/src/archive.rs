@@ -654,6 +654,7 @@ pub fn read_prefix(reader: &mut dyn Read, size: u64) -> io::Result<Vec<u8>> {
     let mut prefix = Vec::new();
     reader.take(count).read_to_end(&mut prefix)?;
     let required = if top_cart::identify::needs_board_digest(&prefix, size)
+        || top_cart::nes::corrections::needs_headerless_digest(size)
         || top_cart::a2600::needs_catalogue_digest(size)
         || top_cart::a5200::needs_full_digest(size)
     {
@@ -959,6 +960,25 @@ mod tests {
         io::{Cursor, Write},
     };
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn nes_scan_reads_whole_catalogue_sizes_without_claiming_unknown_payloads() {
+        let size = 384 * 1024;
+        let bytes = vec![0x92; size];
+        let len = size as u64;
+        assert!(top_cart::nes::corrections::needs_headerless_digest(len));
+        assert!(!top_cart::nes::corrections::needs_headerless_digest(
+            len - 1
+        ));
+        let read = read_prefix(&mut bytes.as_slice(), len).unwrap();
+        assert_eq!(read, bytes);
+        let candidates = identify_family(Some(Path::new("test.bin")), &read, len, None).unwrap();
+        assert!(
+            !candidates
+                .resolve(FamilyChoice::Auto)
+                .is_ok_and(|found| found.family == crate::Family::Nes)
+        );
+    }
 
     #[test]
     fn a7800_scan_reads_large_payloads_without_reading_envelope_trailers() {

@@ -8,3 +8,6 @@ option-nes-sprite-limit-removal = Mostrar más de 8 sprites por línea
 option-nes-sprite-limit-removal-off = Desactivado
 # Context: NES / Famicom sprite limit switch, extra sprites shown. Room: ~16 characters.
 option-nes-sprite-limit-removal-on = Activado
+
+# Context: Launch failure for a raw NES image without a matching board record. Room: a paragraph.
+error-nes-headerless = Este cartucho de NES necesita una cabecera iNES, NES 2.0 o UNIF o un hash SHA-256 conocido de los datos del cartucho.

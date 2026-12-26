@@ -20,6 +20,7 @@ use top_content::{
         loader::{Load, LoadError, Provenance, ResolvedCartridge, UnsupportedConsole},
     },
 };
+use top_i18n::t;
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
@@ -250,10 +251,9 @@ fn load_problem(error: &LoadError) -> Problem {
             format!("UNIF board '{board}' is not supported in this build."),
             format!("{error:?}"),
         ),
-        LoadError::ForeignUnidentified => Problem::new(
-            "This file is not a recognized NES / Famicom cartridge image.",
-            format!("{error:?}"),
-        ),
+        LoadError::ForeignUnidentified => {
+            Problem::new(t!("error-nes-headerless"), format!("{error:?}"))
+        }
         other => Problem::new(other.to_string(), format!("{other:?}")),
     }
 }
@@ -261,7 +261,7 @@ fn load_problem(error: &LoadError) -> Problem {
 const fn board_source_from_provenance(provenance: Provenance) -> BoardSource {
     match provenance {
         Provenance::Explicit => BoardSource::Explicit,
-        Provenance::HashVerified { .. } => BoardSource::Header,
+        Provenance::HashVerified { .. } => BoardSource::Catalogue,
         Provenance::CompatibilityException { .. } => BoardSource::Exception,
         Provenance::Nes2Header | Provenance::UnifBoard | Provenance::Ines1Header => {
             BoardSource::Header

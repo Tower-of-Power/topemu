@@ -237,8 +237,6 @@ error-a7800-firmware-image = このファイルは本体の BIOS か High Score 
 error-a7800-header = カートリッジのヘッダーが壊れているか、{ -product-name } が知らないハードウェアを指定しています。
 # Context: Launch-failure reason: an Atari 7800 cartridge uses hardware that is not emulated yet. Room: a paragraph.
 error-a7800-unsupported = このカートリッジは { -product-name } がまだ対応していないハードウェアを使っています。
-# Context: Launch-failure reason: nothing says which cartridge board an Atari 7800 file uses. Room: a paragraph.
-error-a7800-board-needed = このファイルにはカートリッジ基板の情報がありません。ゲーム設定のカートリッジ欄で選んでください。
 # Context: Launch-failure reason: an Atari 7800 file has a size no supported cartridge board can hold. Room: a paragraph.
 error-a7800-no-layout = このサイズのファイルに合う対応カートリッジ基板はありません。
 # Context: Launch-failure reason: an Atari 7800 file's header and the cartridge database name different boards. Room: a paragraph.
