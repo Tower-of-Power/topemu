@@ -13,7 +13,7 @@ name: Checks
 #   macOS and Windows are checked for a release tag.
 # - A draft runs only the lints and clippy. Its last job has another name, so
 #   a draft never has a `gate`, not even a skipped one, which would count as passed.
-# - Only runs of `main` save a cache. A pull request reads them.
+# - Full runs on main and tags save build caches. A pull request only reads them.
 on:
   pull_request:
     branches: [main]
@@ -21,17 +21,24 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, closed]
   merge_group:
   push:
-    branches: [main]
-    tags:
-      - "v*"
+    tags: ["v*"]
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_call:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Check the workspace or select packages from the last commit
+        type: choice
+        options: [full, targeted]
+        default: full
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  # On main a run in progress finishes and saves its cache; the newest push waits.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # On main a run in progress finishes and saves its cache; the newest run waits.
   # The `closed` event of a merged pull request has main as its ref.
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
@@ -40,13 +47,9 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_DEV_STRIP: debuginfo
-  # Every test runs from one build. These features only add counters that some
-  # tests read, so the build carries all of them. A cargo call with other
-  # features or packages would compile the shared crates again.
-  TEST_BUILD: >-
-    --config tools/ci/test-build.toml --locked --workspace --features
-    top-core/span-coverage,top-core/m68000-fold-coverage,top-core/psg-coverage,top-core/opn2-coverage,top-sh7604/fold-coverage
-  SAVE_CACHE: ${{ github.ref == 'refs/heads/main' }}
+  SAVE_CACHE: >-
+    ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push') &&
+        (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && inputs.mode != 'targeted' }}
   # Unpacked size of the test build. A new build is about 9.
   CACHE_LIMIT_GB: 15
 
@@ -59,9 +62,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
-      code: ${{ steps.changes.outputs.code }}
+      code: ${{ steps.changes.outputs.code == 'true' && steps.selection.outputs.selection != 'none()' }}
       week: ${{ steps.changes.outputs.week }}
+      scope: ${{ steps.selection.outputs.scope }}
       selection: ${{ steps.selection.outputs.selection }}
+      packages: ${{ steps.selection.outputs.packages }}
+      features: ${{ steps.selection.outputs.features }}
+      needs_sdk: ${{ steps.selection.outputs.needs_sdk }}
+      needs_programs: ${{ steps.selection.outputs.needs_programs }}
+      needs_sdl_tests: ${{ steps.selection.outputs.needs_sdl_tests }}
+      needs_doc_tests: ${{ steps.selection.outputs.needs_doc_tests }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -71,37 +81,37 @@ jobs:
         id: changes
         env:
           EVENT_BASE: ${{ github.event.merge_group.base_sha }}
+          MODE: ${{ inputs.mode }}
         run: |
           code=true
-          if [[ $GITHUB_EVENT_NAME == pull_request || $GITHUB_EVENT_NAME == merge_group ]]; then
+          base=--full
+          if [[ $GITHUB_EVENT_NAME == pull_request || $GITHUB_EVENT_NAME == merge_group || $MODE == targeted ]]; then
             base=$(tools/ci/base-commit.sh)
             code=$(tools/ci/needs-code.sh "$base")
           fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           echo "code=$code" | tee -a "$GITHUB_OUTPUT"
           # A build cache grows with each dependency update. A new week starts a new one.
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
 
-      # A pull request runs the tests of the crates it can break. Every other run has all tests.
-      - name: Select the tests
+      # Drafts use the same package selection for Clippy.
+      - name: Select packages and tests
         id: selection
-        if: steps.changes.outputs.code == 'true' && !github.event.pull_request.draft
-        run: |
-          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
-            tools/ci/affected.py "$(tools/ci/base-commit.sh)"
-          else
-            echo "selection=all()" >> "$GITHUB_OUTPUT"
-          fi
+        if: steps.changes.outputs.code == 'true'
+        env:
+          BASE: ${{ steps.changes.outputs.base }}
+        run: tools/ci/affected.py "$BASE"
 
       - name: Cache the assemblers and linkers
         id: x32-sdk
-        if: steps.changes.outputs.code == 'true'
+        if: steps.selection.outputs.needs_sdk == 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/x32-sdk
           key: x32-binutils-2.44-rgbds-1.0.4-v1-${{ runner.os }}-${{ runner.arch }}
 
       - name: Build pinned diagnostic tools
-        if: steps.changes.outputs.code == 'true' && steps.x32-sdk.outputs.cache-hit != 'true'
+        if: steps.selection.outputs.needs_sdk == 'true' && steps.x32-sdk.outputs.cache-hit != 'true'
         run: |
           cd "$RUNNER_TEMP"
           curl --fail --location --retry 3 https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz -o binutils.tar.xz
@@ -118,7 +128,7 @@ jobs:
           "$GITHUB_WORKSPACE/tools/build-rgbds.sh" "$RUNNER_TEMP/x32-sdk/rgbds"
 
       - name: Assemble the open TMSS and TopSound firmware
-        if: steps.changes.outputs.code == 'true'
+        if: steps.selection.outputs.needs_sdk == 'true'
         env:
           TOP_X32_SDK: ${{ runner.temp }}/x32-sdk
         run: |
@@ -128,7 +138,7 @@ jobs:
           tar --zstd -cf "$RUNNER_TEMP/x32-sdk.tar.zst" -C "$RUNNER_TEMP" x32-sdk
 
       - uses: actions/upload-artifact@v4
-        if: steps.changes.outputs.code == 'true'
+        if: steps.selection.outputs.needs_sdk == 'true'
         with:
           name: md-firmware
           retention-days: 3
@@ -137,7 +147,7 @@ jobs:
             ${{ runner.temp }}/md-sound/*.bin
 
       - uses: actions/upload-artifact@v4
-        if: steps.changes.outputs.code == 'true'
+        if: steps.selection.outputs.needs_sdk == 'true'
         with:
           name: x32-sdk
           retention-days: 3
@@ -189,14 +199,18 @@ jobs:
         run: python3 -B -m unittest discover -s tools/tests
 
   clippy:
-    name: clippy, workspace (Linux)
+    name: clippy (Linux)
     needs: prepare
     if: needs.prepare.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      PACKAGES: ${{ needs.prepare.outputs.scope == 'full' && '--workspace' || needs.prepare.outputs.packages }}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
+        with:
+          firmware: ${{ needs.prepare.outputs.needs_sdk }}
       - name: Restore the build
         uses: actions/cache/restore@v4
         with:
@@ -213,9 +227,9 @@ jobs:
       - name: Clippy
         run: |
           set -o pipefail
-          cargo clippy --locked --workspace --all-targets -- -D warnings 2>&1 | tee "$RUNNER_TEMP/build.log"
+          cargo clippy --locked ${PACKAGES:?} --all-targets -- -D warnings 2>&1 | tee "$RUNNER_TEMP/build.log"
       - name: What had to compile did compile
-        run: tools/ci/target_times.py check "$RUNNER_TEMP/build.log"
+        run: tools/ci/target_times.py check "$RUNNER_TEMP/build.log" ${PACKAGES:?}
       - name: Measure the build
         if: always()
         run: |
@@ -240,6 +254,9 @@ jobs:
     if: needs.prepare.outputs.code == 'true' && !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      PACKAGES: ${{ needs.prepare.outputs.scope == 'full' && '--workspace' || needs.prepare.outputs.packages }}
+      FEATURES: ${{ needs.prepare.outputs.features }}
     outputs:
       shards: ${{ steps.shards.outputs.shards }}
     steps:
@@ -247,6 +264,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           nextest: "true"
+          firmware: ${{ needs.prepare.outputs.needs_sdk }}
       - name: Restore the build
         uses: actions/cache/restore@v4
         with:
@@ -274,10 +292,10 @@ jobs:
       # The build script of top-app and top-libretro watches this file. While it is
       # missing, each cargo call compiles the two again.
       - run: git pack-refs
-      - name: Build every test once
+      - name: Build the selected tests once
         run: |
           set -o pipefail
-          cargo nextest archive $TEST_BUILD --archive-file "$RUNNER_TEMP/tests.tar.zst" 2>&1 | tee "$RUNNER_TEMP/build.log"
+          cargo nextest archive --config tools/ci/test-build.toml --locked ${PACKAGES:?} $FEATURES --archive-file "$RUNNER_TEMP/tests.tar.zst" 2>&1 | tee "$RUNNER_TEMP/build.log"
       - run: ls -lh "$RUNNER_TEMP/tests.tar.zst"
       - uses: actions/upload-artifact@v4
         with:
@@ -290,20 +308,26 @@ jobs:
         env:
           SELECTION: ${{ needs.prepare.outputs.selection }}
         run: |
-          cargo nextest list $TEST_BUILD --message-format json \
+          cargo nextest list --config tools/ci/test-build.toml --locked ${PACKAGES:?} $FEATURES --message-format json \
             -E "($SELECTION) and $(tools/ci/tests.py filter blocking)" > "$RUNNER_TEMP/list.json"
           shards=$(tools/ci/tests.py shards "$RUNNER_TEMP/list.json" 2> "$RUNNER_TEMP/counts.md")
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/counts.md"
           echo "shards=$shards" >> "$GITHUB_OUTPUT"
       # These have their own `main`, which cargo-nextest cannot list.
       - name: SDL surface conformance and compiled drivers
-        run: cargo test $TEST_BUILD --test conformance --test dummy -- --release-drivers
+        if: needs.prepare.outputs.needs_sdl_tests == 'true'
+        run: |
+          tests=()
+          if [[ $PACKAGES == --workspace || " $PACKAGES " == *" -p top-gfx-sdl "* ]]; then tests+=(--test conformance); fi
+          if [[ $PACKAGES == --workspace || " $PACKAGES " == *" -p top-platform-sdl "* ]]; then tests+=(--test dummy); fi
+          cargo test --config tools/ci/test-build.toml --locked ${PACKAGES:?} $FEATURES "${tests[@]}" -- --release-drivers
       # The only crate with a documentation test that compiles.
       - name: Documentation tests
+        if: needs.prepare.outputs.needs_doc_tests == 'true'
         run: cargo test --locked -p top-state --doc
       # After the last cargo call, so that it sees every build script that ran.
       - name: What had to compile did compile
-        run: tools/ci/target_times.py check "$RUNNER_TEMP/build.log"
+        run: tools/ci/target_times.py check "$RUNNER_TEMP/build.log" ${PACKAGES:?}
       - name: Measure the build
         if: always()
         run: |
@@ -336,7 +360,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           nextest: "true"
-          sdk: "true"
+          firmware: ${{ needs.prepare.outputs.needs_sdk }}
+          sdk: ${{ needs.prepare.outputs.needs_sdk }}
       - uses: actions/download-artifact@v4
         with:
           name: tests
@@ -431,6 +456,8 @@ jobs:
 
   quarantine:
     name: tests, quarantine (does not block)
+    if: needs.prepare.outputs.scope == 'full'
+    continue-on-error: true
     needs: [prepare, build-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -442,6 +469,7 @@ jobs:
 
   programs:
     name: tests with assembled programs
+    if: needs.prepare.outputs.needs_programs == 'true'
     needs: [prepare, build-tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -505,7 +533,6 @@ jobs:
     steps:
       - name: Every blocking job passed, or had nothing to check
         env:
-          CODE: ${{ needs.prepare.outputs.code }}
           DRAFT: ${{ github.event.pull_request.draft || false }}
           RESULTS: ${{ toJSON(needs) }}
         run: |
@@ -513,13 +540,17 @@ jobs:
           if [[ $DRAFT == true ]]; then
             echo "Draft: the tests did not run. Mark the pull request as ready to run them." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-          # A shard above the number that the selected tests need is skipped too.
-          jq -e --arg code "$CODE" --arg draft "$DRAFT" '
-            (."build-tests".outputs.shards // "" | tonumber? // 6) as $shards |
+          jq -e --arg draft "$DRAFT" '
+            .prepare.outputs as $plan |
+            (."build-tests".outputs.shards // "" | tonumber? // 0) as $shards |
             .prepare.result == "success" and .fast.result == "success" and
+            ($plan.code == "false" or $draft == "true" or
+              ($plan.code == "true" and $shards >= 1 and $shards <= 6 and $shards == ($shards | floor))) and
             all(to_entries[]; .value.result == "success" or (.value.result == "skipped" and
-              ($code == "false" or $draft == "true" or
-                (.key | startswith("tests-") and (ltrimstr("tests-") | tonumber) > $shards))))
+              ($plan.code == "false" or
+               ($draft == "true" and .key != "clippy") or
+               (.key == "programs" and $plan.needs_programs == "false") or
+               (.key | startswith("tests-") and (ltrimstr("tests-") | tonumber) > $shards))))
           ' <<<"$RESULTS"
 
   # Releases only: the owner's rule is one platform, Linux x86-64, for a pull request.
