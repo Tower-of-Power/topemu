@@ -57,7 +57,7 @@ impl From<Option<Cartridge>> for CartridgePort {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(crate) struct ModuleScalars {
     #[id(1)]
-    board: VoiceBoard,
+    pub(crate) board: VoiceBoard,
     /// Converter level since the last sample.
     #[id(2)]
     pub(crate) level: i8,
@@ -89,6 +89,11 @@ impl VoiceScalars {
 
     pub(crate) fn validate(&self) -> Result<(), StateError> {
         self.module.board.validate()?;
+        // Reset clears the processor at the strobe. The last converter
+        // level can still be audible until the next sample.
+        if self.module.board.held() && self.speech != Sp0256::COLD {
+            return Err(StateError::InvalidScalar);
+        }
         self.speech.validate()
     }
 

@@ -165,6 +165,24 @@ fn a_state_with_another_slot_module_is_refused() {
 }
 
 #[test]
+fn a_voice_held_in_reset_cannot_restore_a_pending_command() {
+    let fitted = with_voice(None, 0);
+    let mut scalars = fitted.scalars();
+    let voice = scalars.voice.as_mut().unwrap();
+    voice.module.board.write(&mut voice.speech, 0xaf, 0x85, 0);
+    assert!(voice.module.board.held());
+    assert_eq!(voice.validate(), Ok(()));
+    // Both chunks are valid in isolation, but a reset SP0256 cannot
+    // have a command waiting for the next sample.
+    assert!(voice.speech.command(5));
+    assert_eq!(voice.speech.validate(), Ok(()));
+    assert_eq!(
+        Machine::validate(&scalars, &fitted.params),
+        Err(StateError::InvalidScalar)
+    );
+}
+
+#[test]
 fn controls_without_a_contact_are_refused() {
     let mut machine = machine(Model::Odyssey2, None, 0);
     machine.set_key(Key::Digit9, true);

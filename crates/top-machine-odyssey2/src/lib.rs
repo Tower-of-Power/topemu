@@ -66,13 +66,8 @@
 //!    not reach the module. Its state, its ROMs and its wiring are in a
 //!    state only when the module is there.
 //!
-//! ## Not here yet
-//!
-//! Input between two cuts and the launch from the front end. The table from
-//! colour index to RGB is a profile of the host session. [`Cartridge`] accepts
-//! a cartridge's own speech ROM for The Voice and includes it in the launch
-//! identity; the catalogue entry and two-file launch (`top-content`,
-//! `top-runtime`) wait for ADR-0066 wiring (issue #4195).
+//!    A cartridge's optional serial ROM is a separate medium in the launch
+//!    identity. Only the module can read it, on the speech bus at `$8000`.
 //!
 //! ## Known unknowns
 //!
@@ -123,7 +118,7 @@ pub use top_odyssey2::{
     profile::{CHARACTER_ROM_SHA1, Model, VideoStandard},
     voice::{
         CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1,
-        VOICE_ROM_LEN, VOICE_ROM_SHA1,
+        VOICE_ROM_LEN, VOICE_ROM_SHA1, VoiceBoard,
     },
 };
 pub use voice::{CartridgePort, VoiceModule};

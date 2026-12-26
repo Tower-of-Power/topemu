@@ -58,7 +58,7 @@ const MODELS: [(Model, &str, &str); 4] = [
     (
         Model::OdysseyBrazil,
         "brazil",
-        "Philips Odyssey (NTSC, Brazil)",
+        "Philips Odyssey (PAL-M, Brazil)",
     ),
 ];
 
@@ -186,7 +186,7 @@ impl FamilyRuntime for Odyssey2 {
         let mut rows = vec![OptionDef {
             key: ODYSSEY2_MODEL_KEY.into(),
             label: "Console".into(),
-            description: "The console that runs the cartridge. The C52 has its own firmware."
+            description: "The library prefers titles from the console's region. The Brazilian Odyssey uses Odyssey² timing and firmware. The C52 has its own firmware."
                 .into(),
             category: None,
             values: MODELS
@@ -676,6 +676,35 @@ mod tests {
         );
         assert!(rows[1].takes_effect_on_load);
         assert_eq!(rows[2].key, ODYSSEY2_SWAP_JOYSTICKS_KEY);
+    }
+
+    #[test]
+    fn brazil_selects_a_distinct_console_with_8244_line_timing() {
+        use top_core::odyssey2::{CharacterRom, Machine, Sink, VideoStandard};
+
+        struct Quiet;
+        impl Sink for Quiet {
+            fn half_dot(&mut self, _: u64, _: u16, _: u16, _: Option<u8>) {}
+        }
+
+        // STRT CNT counts falling edges of T1. Copy the count to R6
+        // throughout the field, including the long vertical blank.
+        let run = |key| {
+            let mut firmware = Box::new([0; 1024]);
+            firmware[..5].copy_from_slice(&[0x45, 0x42, 0xae, 0x04, 0x01]);
+            let mut machine = Machine::new(model(key), firmware, CharacterRom([0; 512]), None);
+            machine.run_until(358_995, &mut Quiet);
+            machine
+        };
+        let brazil = run(Some("brazil"));
+        let us = run(None);
+        assert_eq!(brazil.model(), Model::OdysseyBrazil);
+        assert_eq!(brazil.model().video_standard(), VideoStandard::PalM);
+        assert_eq!(brazil.timebase().field(), 358_995);
+        assert_eq!(brazil.cpu().registers().ram[6], 242);
+        // U-4180 shares the board and firmware, but saves keep the model.
+        assert_eq!(brazil.scalars(), us.scalars());
+        assert_ne!(brazil.identity().fingerprint, us.identity().fingerprint);
     }
 
     #[test]

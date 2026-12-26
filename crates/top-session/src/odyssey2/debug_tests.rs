@@ -179,6 +179,54 @@ fn a_watchpoint_reports_the_access_after_it() {
 }
 
 #[test]
+fn voice_reset_release_and_request_are_visible_at_guest_instruction_boundaries() {
+    use top_core::odyssey2::VoiceModule;
+
+    assert!(session().odyssey2_processor().unwrap().voice.is_none());
+    let program = [
+        0x23, 0xaf, 0x39, // select RAM, copy off
+        0xb8, 0x85, 0x27, 0x90, // reset via MOVX
+        0x23, 0x20, 0x90, // $07: release without sending a command
+        0x90, // $0A: send phrase 5
+        0x36, 0x0b, // $0B: wait for the speech processor
+        0x04, 0x0d, // $0D: stop
+    ];
+    let mut firmware = Box::new([0; FIRMWARE_LEN]);
+    firmware[..program.len()].copy_from_slice(&program);
+    let mut fitted = Odyssey2Session::boot(
+        Odyssey2Boot {
+            model: Model::OdysseyBrazil,
+            firmware,
+            characters: CharacterRom([0; CHARACTER_ROM_LEN]),
+            voice: Some(VoiceModule {
+                internal: Box::new([0; 0x800]),
+                rom: Box::new([0; 0x4000]),
+            }),
+            cartridge: None,
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    // The first sample consumes the halt at $100A. Reading the panel
+    // before then must leave both the stream and the pending command alone.
+    for (at, reset, t0, address) in [
+        (7, true, false, 0),
+        (10, false, false, 0),
+        (11, false, true, 0),
+        (13, false, false, 0x100b),
+    ] {
+        let id = fitted.set_rule(breakpoint(at)).unwrap();
+        assert_eq!(stop(&mut fitted).stops[0].rule_id, id);
+        let before = fitted.state_hash().unwrap();
+        let voice = fitted.odyssey2_processor().unwrap().voice.unwrap();
+        assert_eq!((voice.reset, voice.t0), (reset, t0));
+        assert_eq!((voice.address, voice.bit), (address, 0));
+        assert_eq!(fitted.state_hash().unwrap(), before);
+        fitted.clear_rule(id).unwrap();
+    }
+}
+
+#[test]
 fn a_rule_can_act_once() {
     let mut session = session();
     let once = RuleOptions {

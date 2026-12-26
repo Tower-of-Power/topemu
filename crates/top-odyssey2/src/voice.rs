@@ -5,9 +5,8 @@
 //! The machine owns the ROM contents, runs the processor once per sample and
 //! mixes the result.
 //!
-//! Known gap: no front-end loader passes a cartridge's own speech ROM yet.
-//! That needs two files for one cartridge in `top-content` and `top-runtime`
-//! (ADR-0066, issue #4195).
+//! The SP0256B-019 and SPR128-003 belong to the module. A cartridge can
+//! supply a third ROM through the `speech` role of ADR-0066.
 
 use top_sp0256::{RomPosition, Sp0256, SpeechMemory};
 use top_state::{Pod, StateError};

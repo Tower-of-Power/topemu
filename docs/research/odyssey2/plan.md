@@ -91,13 +91,13 @@ code is copied or transliterated.
 | 18 | INT: integration with numbers from the guardian: time domain, workspace members, core and facade registration, schema lock, standalone identities | M | 17 |
 | 19 | SESSION: session, save states, input mapping, joystick swap, cheats and achievement memory map. Done | M | 18 |
 | 20 | DESK: desktop entry, models, keyboard panel on screen, locale strings. The entry exists, for the four consoles and with one keyboard layout; **no original firmware has run in it (ticket FW)** | M | 19 |
-| 21 | DB: game database with one row per regional release (North America, Europe by Videopac number, Brazil with Portuguese names), board type per title. The boards are in: a table by hash for the dumps whose length does not tell. **Regional names wait for step 11 of ADR-0066** (KERNEL-GAP 3) | M | 15 |
+| 21 | DB: game database with one row per regional release (North America, Europe by Videopac number, Brazil with Portuguese names), board type per title. The board table and ADR-0066 step 11 are in. Regional names come from records in the separate games database (KERNEL-GAP 3). | M | 15 |
 | 22 | DBG: debugger family extension (section 7) and MCS-48 disassembler. In: disassembly, breakpoints, watchpoints, steps, edits, breakpoints per cartridge bank, registers, memories, the processor page (register banks, stack as return addresses, timer, interrupts, ports, bank), the video chip page, the register write log and the picture of its objects | M | 19 |
 | 23 | PAL: G7000 and C52 profiles, 8245 raster, palette. In: both PAL consoles match MAME instruction by instruction on the board programs and dot by dot on whole pictures (README section 8). The colour values stay open in U-4185 | M | 17 |
-| 24 | BR: Brazilian model tag, product text, library view; U-4180 follow-up when a board is measured | S | 20, 21 |
+| 24 | BR: the Brazilian model has its own tag, localized PAL-M label and library view. North American timing and firmware remain provisional (U-4180). | S | 20, 21 |
 | 25 | CART2: data-readable, latched 12/16 KiB and homebrew boards (U-4194). All are in: the homebrew board is the A10-decoding one with 4 KiB banks | M | 15 |
 | 26 | VOICE1: The Voice on `top-sp0256`: strobe, reset, T0 and the map of the speech ROMs are in `top-odyssey2` | S | 1 |
-| 27 | VOICE2: the Voice as a part: bus decode, bank select, T0, cartridge speech ROM, mix (U-4196). The module in the slot, its sound and its state are in `top-machine-odyssey2`, its ROMs and its option in the front end; to do: a cartridge's own speech ROM (issue #4195, after ADR-0066) | M | 17, 26 |
+| 27 | VOICE2: the slot module, SP0256, mix and state are in. The front end checks the two module ROMs and accepts the cartridge's own speech ROM as a separate attachment (#4195). The debugger shows reset, T0 and the serial ROM position. Crystal and level await hardware confirmation (U-4196). | M | 17, 26 |
 | 28 | CHESS: chess module part with `top-z80` (U-4197, service manual first) | M | 17 |
 | 29 | PLUS1: `top-ef934x` from the data sheet | L | 1 |
 | 30 | PLUS2: G7400 and Jopac board variant: chip select, transparency mask, extra RAM, keyboard, firmware (U-4198) | M | 23, 29 |

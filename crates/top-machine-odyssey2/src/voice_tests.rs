@@ -107,6 +107,73 @@ fn a_program_hears_that_the_phrase_was_taken() {
     assert!(sound.iter().all(|&level| level == 0));
 }
 
+/// Single-source wiring (board note 11). The 8048 enters the high bank at
+/// $400 and switches banks in the middle of the program. Only the speech
+/// processor can reach the cartridge's second ROM.
+fn talking_cartridge() -> Cartridge {
+    let mut dump = vec![0; 0x1000];
+    let high = [
+        0x23, 0xb7, 0x39, // $400: select video, keep bank 1
+        0x23, 0xff, 0xb8, 0xa7, 0x90, // fill the three shift bytes
+        0x18, 0x90, 0x18, 0x90, // INC R0 and MOVX twice
+        0x18, 0x23, 0xaf, 0x90, // $40C: sound on, volume 15
+        0x23, 0xae, 0x39, // $410: select RAM and bank 0
+    ];
+    let low = [
+        0xbc, 0x6a, // $413: bank marker in R4
+        0xba, 0x00, 0xea, 0x17, // wait for the sound output to rise
+        0xb8, 0x87, 0x23, 0x20, 0x90, // $419: request phrase 7
+        0x26, 0x21, 0x1d, // $41E: count a pending command in R5
+        0x36, 0x21, 0x1e, // $421: wait for T0 low, then increment R6
+        0x84, 0x24, // $424: stop
+    ];
+    dump[0x800..0x800 + high.len()].copy_from_slice(&high);
+    dump[high.len()..high.len() + low.len()].copy_from_slice(&low);
+    let mut speech = vec![0; CARTRIDGE_SPEECH_LEN];
+    // Load amplitude and period for one pitch period, then halt.
+    speech[..3].copy_from_slice(&[0x71, 0xff, 0x0f]);
+    Cartridge::from_dump(dump)
+        .unwrap()
+        .with_speech(speech)
+        .unwrap()
+}
+
+#[test]
+fn brazilian_cartridge_runs_through_the_voice_and_mixes_both_chips() {
+    let mut voice = module();
+    // SETPAGE and JMP: phrase 7 at $100E goes to $4000, then to $8000.
+    voice.internal[14..17].copy_from_slice(&[0x02, 0xe0, 0]);
+    voice.rom[..3].copy_from_slice(&[0x01, 0xe0, 0]);
+    let run = |voice| {
+        let port = CartridgePort {
+            voice,
+            cartridge: Some(talking_cartridge()),
+        };
+        let mut firmware = Box::new([0; 1024]);
+        firmware[..2].copy_from_slice(&[0x84, 0x00]); // JMP $400
+        let mut machine = Machine::new(Model::OdysseyBrazil, firmware, characters(), port);
+        let mut sound = Sound::default();
+        machine.run_until(machine.timebase().field(), &mut sound);
+        assert_eq!(machine.cartridge_bank(), 0);
+        assert_eq!(machine.cpu().registers().pc & !1, 0x424);
+        (machine, sound.0)
+    };
+
+    let (bare, chip) = run(None);
+    assert_eq!(bare.cpu().registers().ram[4..7], [0x6a, 0, 1]);
+    assert!(bare.voice_board().is_none() && !bare.t0());
+    assert_eq!(chip.iter().max(), Some(&15_360));
+
+    let (fitted, mix) = run(Some(voice));
+    assert_eq!(fitted.cpu().registers().ram[4..7], [0x6a, 1, 1]);
+    assert!(fitted.speech().unwrap().standby());
+    let address = fitted.voice_board().unwrap().position().address;
+    assert!((0x8000..0x8004).contains(&address));
+    assert_eq!(mix.len(), chip.len());
+    assert!(mix.iter().any(|&value| value > 15_360 + CENTRE + 1_000));
+    assert_eq!(mix.last(), Some(&(15_360 + CENTRE)));
+}
+
 fn power_on(model: Model) -> System<Odyssey2> {
     let port = CartridgePort {
         voice: Some(module()),
