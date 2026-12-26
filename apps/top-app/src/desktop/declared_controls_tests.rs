@@ -1428,3 +1428,198 @@ fn every_declared_device_keys_passes_k7_and_k8() {
         }
     }
 }
+
+/// Step 8 (ADR-0067 C1, C2, §5.3, §7): printed-card key names from
+/// `FamilyRuntime::key_names` appear beside keys on that game's Controls page
+/// (and not on the global page), and the key picker row defaults to R3 unless
+/// used, captures as `Option<Control>` JSON, clears to `null`, and resets.
+#[test]
+fn key_picker_row_and_game_key_names_on_controls_page() {
+    use top_content::{ContentId, Family, Source};
+    use top_host_api::{
+        DeviceKeys, DevicePath,
+        controls::Hint,
+        keys::{Cap, KeySize, KeySpec},
+    };
+    use top_runtime::family::{DeviceDecl, FamilyRuntime, KeyNames, PortDecl};
+    use top_ui::game_list::System;
+
+    const KEYS: DeviceKeys = DeviceKeys {
+        key: "card-pad",
+        size: KeySize::Pad,
+        rows: &[&[
+            Cap::Key {
+                mark: "1",
+                code: 1,
+                width: 4,
+            },
+            Cap::Key {
+                mark: "2",
+                code: 2,
+                width: 4,
+            },
+        ]],
+        keys: &[
+            KeySpec {
+                code: 1,
+                key: "digit-1",
+                label: "1",
+                usage: [0x1e, 0x59],
+                hint: Hint::None,
+                quick: true,
+                modifier: false,
+            },
+            KeySpec {
+                code: 2,
+                key: "digit-2",
+                label: "2",
+                usage: [0x1f, 0x5a],
+                hint: Hint::None,
+                quick: true,
+                modifier: false,
+            },
+        ],
+        characters: &[],
+        serial: false,
+        tap: 1,
+    };
+    const PORTS: &[PortDecl] = &[
+        PortDecl {
+            path: DevicePath::port(0),
+            label: "Port 1",
+            devices: &[DeviceDecl {
+                id: 0,
+                label: "Card pad",
+                controls: None,
+                keys: Some(&KEYS),
+            }],
+        },
+        PortDecl {
+            path: DevicePath::port(1),
+            label: "Port 2",
+            devices: &[DeviceDecl {
+                id: 0,
+                label: "Card pad",
+                controls: None,
+                keys: Some(&KEYS),
+            }],
+        },
+    ];
+    struct CardFamily;
+    impl FamilyRuntime for CardFamily {
+        fn ports(&self) -> &'static [PortDecl] {
+            PORTS
+        }
+        fn key_names(&self, content: &ContentId) -> Vec<KeyNames> {
+            let Some(medium) = content.media.first() else {
+                return Vec::new();
+            };
+            if medium.size == 4 {
+                vec![
+                    KeyNames {
+                        device: "card-pad",
+                        port: None,
+                        names: &[("digit-1", "Fire"), ("digit-2", "Shield")],
+                    },
+                    KeyNames {
+                        device: "card-pad",
+                        port: Some(1),
+                        names: &[("digit-1", "Pass")],
+                    },
+                ]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+    static CARD_FAMILY: CardFamily = CardFamily;
+    static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[(Family::Coleco, &CARD_FAMILY)];
+
+    let scratch = Scratch::new("key-picker-and-names");
+    let rom_path = scratch.0.join("card.col");
+    std::fs::write(&rom_path, b"TEST").unwrap();
+    let game_key = crate::game_key(b"TEST");
+
+    let mut app = desktop(&scratch.0.join("config"));
+    app.families = FAMILIES;
+    app.known.insert(game_key.clone(), Source::file(&rom_path));
+
+    // Global Controls page: no game card names, and both ports default their
+    // picker button to R3 on their controller.
+    open_system_controls(&mut app, System::ColecoVision);
+    let global = app.controls_page();
+    assert_eq!(global.keys.len(), 2);
+    assert_eq!(global.keys[0].rows[0].action, "1");
+    assert_eq!(global.keys[0].rows[1].action, "2");
+    let p0_picker = global.keys[0].picker.as_ref().expect("port 1 picker row");
+    assert_eq!(p0_picker.action, "Key picker");
+    assert!(p0_picker.controller.is_some());
+    let p1_picker = global.keys[1].picker.as_ref().expect("port 2 picker row");
+    assert!(p1_picker.controller.is_some());
+    assert_ne!(p0_picker.controller, p1_picker.controller);
+
+    // Binding a key on port 1 to R3 drops port 1's default R3 picker to None.
+    let key0_row = global.keys[0].row_offset;
+    app.capture(
+        BindingTarget {
+            port: 0,
+            row: key0_row,
+        },
+        Control::Gamepad(0, Button::R3),
+    );
+    let after_r3 = app.controls_page();
+    assert!(
+        after_r3.keys[0]
+            .picker
+            .as_ref()
+            .unwrap()
+            .controller
+            .is_none()
+    );
+    app.binding_edit(BindingEdit::Reset(0));
+
+    // Capturing the picker row stores `Option<Control>` JSON, Delete stores `null`,
+    // and Reset drops the stored option.
+    let picker_row = global.keys[0].row_offset + global.keys[0].rows.len();
+    app.capture(
+        BindingTarget {
+            port: 0,
+            row: picker_row,
+        },
+        Control::Gamepad(0, Button::L3),
+    );
+    assert_eq!(
+        app.config.settings.options["input.card-pad.0.picker"],
+        r#"{"Gamepad":[0,"L3"]}"#
+    );
+    app.capture(
+        BindingTarget {
+            port: 0,
+            row: picker_row,
+        },
+        Control::Key(0x4c),
+    );
+    assert_eq!(
+        app.config.settings.options["input.card-pad.0.picker"],
+        "null"
+    );
+    app.binding_edit(BindingEdit::Reset(0));
+    assert!(
+        !app.config
+            .settings
+            .options
+            .contains_key("input.card-pad.0.picker")
+    );
+
+    // Game's Controls page: C2 card names appear beside keys, with port 2
+    // overriding `digit-1` ("Pass") and falling back to shared `digit-2` ("Shield").
+    let id = app
+        .library
+        .insert(listed_row(System::ColecoVision).unwrap());
+    open_listed_settings(&mut app, id, &game_key);
+    let game_page = app.controls_page();
+    assert_eq!(game_page.keys[0].rows[0].action, "1 · Fire");
+    assert_eq!(game_page.keys[0].rows[1].action, "2 · Shield");
+    assert_eq!(game_page.keys[1].rows[0].action, "1 · Pass");
+    assert_eq!(game_page.keys[1].rows[1].action, "2 · Shield");
+}

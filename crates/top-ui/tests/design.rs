@@ -5918,6 +5918,7 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
             (DevicePath::port(1), &top_session::A5200_KEYPAD),
         ],
         labels: Some("*=Level|0=Joystick/Keypad|#=1-2 Players"),
+        key_names: &[],
         picture: None,
         picture_problem: None,
         card_area: None,
@@ -5966,6 +5967,7 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
     let model = KeypadModel {
         devices: &[(DevicePath::port(0), &top_session::A5200_KEYPAD)],
         labels: None,
+        key_names: &[],
         picture: None,
         picture_problem: None,
         card_area: None,
@@ -7121,6 +7123,7 @@ impl Panel {
                 &top_ui::keypad::KeypadModel {
                     devices,
                     labels: None,
+                    key_names: &[],
                     picture: None,
                     picture_problem: None,
                     card_area: None,
@@ -7288,6 +7291,7 @@ fn a_device_that_leaves_lets_its_keys_go() {
             &KeypadModel {
                 devices: &[],
                 labels: None,
+                key_names: &[],
                 picture: None,
                 picture_problem: None,
                 card_area: None,
@@ -7316,6 +7320,7 @@ fn the_window_offers_the_keys_of_the_chosen_device() {
             (DevicePath::CONSOLE, &top_session::jag::KEYPAD),
         ],
         labels: None,
+        key_names: &[],
         picture: None,
         picture_problem: None,
         card_area: None,
@@ -7386,6 +7391,7 @@ fn the_jaguar_keypad_is_neutral_or_carries_the_players_picture() {
                 &KeypadModel {
                     devices: &[(top_host_api::DevicePath::port(0), &top_session::jag::KEYPAD)],
                     labels: None,
+                    key_names: &[],
                     picture: picture.as_ref(),
                     picture_problem: problem,
                     card_area: None,
@@ -7434,6 +7440,7 @@ fn keys_on_the_picture_places_clickable_outlines_on_the_card() {
                 &KeypadModel {
                     devices: &[(DevicePath::port(0), &top_session::jag::KEYPAD)],
                     labels: Some("5=Jump"),
+                    key_names: &[],
                     picture: picture.as_ref(),
                     picture_problem: None,
                     card_area: area,
@@ -7521,6 +7528,7 @@ fn the_controls_page_shows_a_clickable_key_panel_above_the_key_list() {
             row_offset: 0,
             typing_start: None,
             layout: None,
+            picker: None,
         }],
         ..ControlsPage::default()
     };
@@ -7773,4 +7781,89 @@ fn atari_xegs_console_bar_and_on_screen_keyboard() {
         assert_eq!(state.find(Role::Button, "Plug in").is_some(), !attached);
         state.dump(scene);
     }
+}
+
+/// Declared printed-card key names appear under marks on the panel (with
+/// port-specific cards overriding shared ones) and inside borderless key
+/// pickers drawn at each player's side of the screen (ADR-0067 C1, C2, §5.3).
+#[test]
+fn declared_card_names_appear_on_panel_and_borderless_key_picker_overlay() {
+    use top_host_api::DevicePath;
+    use top_ui::keypad::{KeyCardNames, KeyPickerModel, Keypad, KeypadModel, show_key_pickers};
+
+    let cards = [
+        KeyCardNames {
+            device: top_session::intv::KEYS.key,
+            port: None,
+            names: &[("digit-1", "Fire"), ("digit-2", "Shield")],
+        },
+        KeyCardNames {
+            device: top_session::intv::KEYS.key,
+            port: Some(1),
+            names: &[("digit-1", "Pass")],
+        },
+    ];
+    let mut gallery = gallery();
+    let mut keypad = Keypad::default();
+    keypad.open(false);
+    let model = KeypadModel {
+        devices: &[
+            (DevicePath::port(0), &top_session::intv::KEYS),
+            (DevicePath::port(1), &top_session::intv::KEYS),
+        ],
+        labels: None,
+        key_names: &cards,
+        picture: None,
+        picture_problem: None,
+        card_area: None,
+        calibrate: false,
+        typing: None,
+    };
+    let mut draw = |ui: &mut egui::Ui| {
+        let _ = keypad.show(ui.ctx(), &model);
+    };
+    gallery.page([], &mut draw);
+    let shown = gallery.page([], &mut draw);
+    shown.node(Role::Button, "1: Fire");
+    shown.node(Role::Button, "2: Shield");
+
+    // Switch to Port 2: port-specific card overrides `digit-1` ("Pass") while
+    // `digit-2` falls back to the shared card ("Shield").
+    gallery.page([shown.click(Role::Button, "Player 2")], &mut draw);
+    let shown = gallery.page([], &mut draw);
+    shown.node(Role::Button, "1: Pass");
+    shown.node(Role::Button, "2: Shield");
+
+    // Two players' borderless key pickers render side by side without any Window.
+    let pickers = [
+        KeyPickerModel {
+            player: 0,
+            path: DevicePath::port(0),
+            keys: &top_session::intv::KEYS,
+            selected: 0,
+            pressed: true,
+            key_names: &cards,
+            labels: None,
+        },
+        KeyPickerModel {
+            player: 1,
+            path: DevicePath::port(1),
+            keys: &top_session::intv::KEYS,
+            selected: 4,
+            pressed: false,
+            key_names: &cards,
+            labels: None,
+        },
+    ];
+    let rect = Some(top_gfx::Rect {
+        x: 0,
+        y: 0,
+        width: 1152,
+        height: 720,
+    });
+    let mut picker_gallery = gallery();
+    let shown = picker_gallery.page([], |ui| {
+        show_key_pickers(ui.ctx(), rect, &pickers);
+    });
+    assert!(shown.find(Role::Window, "Keypad").is_none());
 }

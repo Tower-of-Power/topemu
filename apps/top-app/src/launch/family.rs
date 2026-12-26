@@ -122,6 +122,7 @@ pub(super) fn stage(
             ..board
         };
     }
+    let content_id = content.id.clone();
     let files = state_files(folders, config, &stem(family, &key, content.id.media));
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
@@ -138,7 +139,11 @@ pub(super) fn stage(
         family,
         disc_targets: Vec::new(),
         machine_key: None,
-        launch: Launch::Family(Box::new(FamilyLaunch { start, unfit })),
+        launch: Launch::Family(Box::new(FamilyLaunch {
+            start,
+            content_id,
+            unfit,
+        })),
         save_enabled: !runtime.saves().is_empty(),
         bytes,
     })

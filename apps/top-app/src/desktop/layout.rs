@@ -532,6 +532,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(model) = &a5200_model {
                 a5200_actions = Some(self.a5200.show(ui, model));
             }
+            self.show_key_pickers(ui, output.game_rect, status.as_ref());
             screen_overlay_action = self.screen_overlay.show(ui, screen_overlay_model.as_ref());
             if let Some(model) = a8_model {
                 a8_actions = Some(self.a8.keyboard.show(ui.ctx(), model));

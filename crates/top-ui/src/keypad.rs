@@ -45,8 +45,8 @@
 //! * `docs/adr/0036-atari-5200-family.md` sections 6 and 8.
 
 use egui::{
-    Align2, Color32, Context, Frame, Id, Key, Modifiers, Rect, Response, ScrollArea, Sense, Slider,
-    Stroke, StrokeKind, TextureHandle, Ui, Window, pos2, vec2,
+    Align2, Area, Color32, Context, Frame, Id, Key, Modifiers, Order, Rect, Response, ScrollArea,
+    Sense, Slider, Stroke, StrokeKind, TextureHandle, Ui, Window, pos2, vec2,
 };
 use top_host_api::{
     DeviceKeys, DevicePath, KeySet,
@@ -61,6 +61,8 @@ use crate::pad::{PadAction, pad_actions};
 const PAD_KEY: egui::Vec2 = vec2(92., 52.);
 /// A key of a [`KeySize::Wide`] panel, where the window has room for it.
 const WIDE_KEY: egui::Vec2 = vec2(56., 40.);
+/// A compact key inside the borderless in-play key picker (ADR-0067 §5.3).
+const PICKER_KEY: egui::Vec2 = vec2(60., 38.);
 /// The narrowest a normal key gets before the panel scrolls: the target for a
 /// finger of WCAG 2.2 §2.5.5.
 const LEAST_WIDTH: f32 = 44.;
@@ -200,6 +202,47 @@ fn without(one: KeySet, other: KeySet) -> KeySet {
     KeySet(std::array::from_fn(|word| one.0[word] & !other.0[word]))
 }
 
+/// A game's printed-card key names for one device (and optionally one port),
+/// keyed by [`KeySpec::key`] (ADR-0067 C1, C2). Names are not translated.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyCardNames {
+    pub device: &'static str,
+    pub port: Option<u32>,
+    pub names: &'static [(&'static str, &'static str)],
+}
+
+/// Look up the printed-card name of `code` on `keys` at `path`, preferring a
+/// port-specific card over a shared one (ADR-0067 C1, C2).
+#[must_use]
+pub fn card_name(
+    cards: &[KeyCardNames],
+    keys: &DeviceKeys,
+    path: DevicePath,
+    code: u8,
+) -> Option<&'static str> {
+    let key = keys
+        .keys
+        .iter()
+        .find(|spec| spec.code == code)
+        .map(|spec| spec.key)?;
+    let find = |port| {
+        cards
+            .iter()
+            .filter(|card| card.device == keys.key && card.port == port)
+            .find_map(|card| {
+                card.names
+                    .iter()
+                    .find_map(|&(k, name)| (k == key).then_some(name))
+            })
+    };
+    if path != DevicePath::CONSOLE
+        && let Some(name) = find(Some(path.port))
+    {
+        return Some(name);
+    }
+    find(None)
+}
+
 /// The game's name for a key, from the catalogue's `mark=name|mark=name`
 /// text. The names are the manual's own and are not translated.
 fn name_of<'a>(labels: &'a str, mark: &str) -> Option<&'a str> {
@@ -207,6 +250,17 @@ fn name_of<'a>(labels: &'a str, mark: &str) -> Option<&'a str> {
         .split('|')
         .filter_map(|entry| entry.split_once('='))
         .find_map(|(key, name)| (key == mark).then_some(name))
+}
+
+fn cap_card_name<'a>(
+    cards: &'a [KeyCardNames],
+    labels: Option<&'a str>,
+    keys: &'static DeviceKeys,
+    path: DevicePath,
+    place: Place,
+) -> Option<&'a str> {
+    card_name(cards, keys, path, place.code)
+        .or_else(|| labels.and_then(|labels| name_of(labels, place.mark)))
 }
 
 /// Four insets from the edges of a card picture to its key area, in
@@ -344,6 +398,8 @@ pub struct KeypadModel<'a> {
     pub devices: &'a [(DevicePath, &'static DeviceKeys)],
     /// The catalogue's key names for this game.
     pub labels: Option<&'a str>,
+    /// Declared printed-card key names for this game (ADR-0067 C1, C2).
+    pub key_names: &'a [KeyCardNames],
     /// The player's own picture for this game.
     pub picture: Option<&'a TextureHandle>,
     /// Why the chosen picture cannot be shown.
@@ -577,18 +633,26 @@ impl Keypad {
         }
         if let Some(picture) = model.picture {
             if let Some(area) = *edited_area {
-                self.caps_on_picture(ui, keys, picture, area, model.labels, pointer);
+                self.caps_on_picture(
+                    ui,
+                    keys,
+                    picture,
+                    area,
+                    model.labels,
+                    model.key_names,
+                    pointer,
+                );
             } else {
                 ui.add(
                     egui::Image::new(picture)
                         .max_size(PICTURE)
                         .alt_text(t!("keypad-picture-alt")),
                 );
-                self.keys(ui, keys, model.labels, pointer);
+                self.keys(ui, keys, model.labels, model.key_names, pointer);
             }
             self.area_controls(ui, edited_area, dragged);
         } else {
-            self.keys(ui, keys, model.labels, pointer);
+            self.keys(ui, keys, model.labels, model.key_names, pointer);
         }
         if let Some(problem) = model.picture_problem {
             ui.label(text::help(problem));
@@ -675,11 +739,12 @@ impl Keypad {
         ui: &mut Ui,
         keys: &'static DeviceKeys,
         labels: Option<&str>,
+        key_names: &[KeyCardNames],
         presses: &mut KeyPresses,
     ) {
         match keys.size {
             KeySize::Pad => {
-                self.caps(ui, keys, PAD_KEY, labels, presses);
+                self.caps(ui, keys, PAD_KEY, labels, key_names, presses);
             }
             KeySize::Wide => {
                 let frame = Frame::window(ui.style()).total_margin().sum().x;
@@ -690,12 +755,12 @@ impl Keypad {
                 if fits < LEAST_WIDTH {
                     ScrollArea::horizontal().max_width(room).show(ui, |ui| {
                         // The controller's selection stays in sight.
-                        if let Some(at) = self.caps(ui, keys, key, labels, presses) {
+                        if let Some(at) = self.caps(ui, keys, key, labels, key_names, presses) {
                             ui.scroll_to_rect(at, None);
                         }
                     });
                 } else {
-                    self.caps(ui, keys, key, labels, presses);
+                    self.caps(ui, keys, key, labels, key_names, presses);
                 }
             }
         }
@@ -708,6 +773,7 @@ impl Keypad {
         keys: &'static DeviceKeys,
         key: egui::Vec2,
         labels: Option<&str>,
+        key_names: &[KeyCardNames],
         presses: &mut KeyPresses,
     ) -> Option<Rect> {
         #[allow(clippy::cast_precision_loss)] // A handful of rows.
@@ -722,7 +788,7 @@ impl Keypad {
             );
             let at = (place.row, place.column);
             let response = ui.interact(rect, ui.scope_id().with(at), Sense::CLICK);
-            let name = labels.and_then(|labels| name_of(labels, place.mark));
+            let name = cap_card_name(key_names, labels, keys, self.path, place);
             let latched = self.latched.contains(place.code);
             let response = key_button(ui, response, &legend(keys, place), name, latched);
             if self.takes_pad && self.selected == at {
@@ -741,6 +807,7 @@ impl Keypad {
 
     /// Draw the player's card picture with the caps as outlines inside `area`
     /// (ADR-0067 C5).
+    #[allow(clippy::too_many_arguments)]
     fn caps_on_picture(
         &self,
         ui: &mut Ui,
@@ -748,6 +815,7 @@ impl Keypad {
         picture: &TextureHandle,
         area: CardArea,
         labels: Option<&str>,
+        key_names: &[KeyCardNames],
         presses: &mut KeyPresses,
     ) {
         let size = card_picture_size(ui, keys, picture.size_vec2());
@@ -780,7 +848,7 @@ impl Keypad {
             let rect = cell.shrink(inset);
             let at = (place.row, place.column);
             let response = ui.interact(rect, ui.scope_id().with(at), Sense::CLICK);
-            let name = labels.and_then(|labels| name_of(labels, place.mark));
+            let name = cap_card_name(key_names, labels, keys, self.path, place);
             let latched = self.latched.contains(place.code);
             let response = key_outline(ui, response, &legend(keys, place), name, latched);
             if self.takes_pad && self.selected == at {
@@ -1081,6 +1149,214 @@ fn key_button(
         // The key may be too narrow for the whole name.
         Some(name) => response.on_hover_text(name),
         None => response,
+    }
+}
+
+/// One open in-play key picker to draw without a window at the player's side
+/// of the screen (ADR-0067 §5.3, C2).
+#[derive(Clone, Copy)]
+pub struct KeyPickerModel<'a> {
+    /// Host player index (0 = left side, 1 = right side, …).
+    pub player: u8,
+    pub path: DevicePath,
+    pub keys: &'static DeviceKeys,
+    /// Selected index into the device's quick caps (row-major order).
+    pub selected: u16,
+    /// Whether the selected key is currently held down.
+    pub pressed: bool,
+    /// Declared printed-card key names for this game (ADR-0067 C1, C2).
+    pub key_names: &'a [KeyCardNames],
+    /// Legacy Atari 5200 `mark=name|...` catalogue labels.
+    pub labels: Option<&'a str>,
+}
+
+/// Compact row-major layout of only the `quick` caps of `keys`.
+///
+/// Order matches `quick_caps` in `top-runtime` so `KeyPickerModel::selected`
+/// indexes the exact same cap.
+fn quick_places(keys: &'static DeviceKeys) -> (Vec<Place>, usize, u16) {
+    let raw: Vec<Place> = places(keys)
+        .filter(|place| spec(keys, place.code).is_some_and(|spec| spec.quick))
+        .collect();
+    if raw.is_empty() {
+        return (Vec::new(), 0, 0);
+    }
+    let min_left = raw.iter().map(|place| place.left).min().unwrap_or(0);
+    let mut compact_rows: Vec<usize> = raw.iter().map(|place| place.row).collect();
+    compact_rows.dedup();
+    let mut max_right = 0u16;
+    let packed: Vec<Place> = raw
+        .into_iter()
+        .map(|place| {
+            let row = compact_rows
+                .iter()
+                .position(|&orig| orig == place.row)
+                .unwrap_or(0);
+            let left = place.left - min_left;
+            max_right = max_right.max(left + place.width);
+            Place { row, left, ..place }
+        })
+        .collect();
+    (packed, compact_rows.len(), max_right)
+}
+
+/// Draw every open in-play key picker without a window, at each picking
+/// player's side of `game_rect` (in physical pixels, falling back to the full
+/// viewport) (ADR-0067 §5.3, C2).
+pub fn show_key_pickers(
+    ctx: &Context,
+    game_rect: Option<top_gfx::Rect>,
+    pickers: &[KeyPickerModel<'_>],
+) {
+    if pickers.is_empty() {
+        return;
+    }
+    let scale = ctx.pixels_per_point().max(1.0);
+    let bounds = game_rect
+        .filter(|rect| rect.width > 0 && rect.height > 0)
+        .map_or_else(
+            || ctx.content_rect(),
+            |rect| {
+                #[allow(clippy::cast_precision_loss)] // Viewport coordinates fit in f32.
+                Rect::from_min_size(
+                    pos2(rect.x as f32 / scale, rect.y as f32 / scale),
+                    vec2(rect.width as f32 / scale, rect.height as f32 / scale),
+                )
+            },
+        );
+    let max_width = (bounds.width() * 0.42).max(120.);
+    for picker in pickers {
+        let (caps, row_count, span_quarters) = quick_places(picker.keys);
+        if caps.is_empty() || row_count == 0 {
+            continue;
+        }
+        let across = f32::from(span_quarters.max(4)) / 4.;
+        let fit_w = ((max_width - 2. * space::SM + GAP) / across - GAP).clamp(28., PICKER_KEY.x);
+        let key = vec2(fit_w, PICKER_KEY.y);
+        #[allow(clippy::cast_precision_loss)] // A handful of rows.
+        let top = |row: usize| row as f32 * (key.y + GAP);
+        let grid_size = vec2(
+            width(span_quarters.max(4), key.x).max(key.x),
+            (top(row_count) - GAP).max(key.y),
+        );
+        let plate_size = grid_size + vec2(2. * space::SM, 2. * space::SM);
+        let right_side = !picker.player.is_multiple_of(2);
+        let x = if right_side {
+            (bounds.right() - space::MD - plate_size.x).max(bounds.left() + space::XS)
+        } else {
+            bounds.left() + space::MD
+        };
+        let band = picker.player / 2;
+        let y = if band == 0 {
+            bounds.center().y - plate_size.y * 0.5
+        } else {
+            bounds.bottom() - space::MD - plate_size.y
+        }
+        .clamp(
+            bounds.top() + space::XS,
+            (bounds.bottom() - plate_size.y - space::XS).max(bounds.top() + space::XS),
+        );
+        Area::new(Id::new(("key_picker", picker.player, picker.path)))
+            .interactable(false)
+            .order(Order::Foreground)
+            .fixed_pos(pos2(x, y))
+            .show(ctx, |ui| {
+                paint_picker_plate(ui, picker, &caps, key, plate_size);
+            });
+    }
+}
+
+fn paint_picker_plate(
+    ui: &mut Ui,
+    picker: &KeyPickerModel<'_>,
+    caps: &[Place],
+    key: egui::Vec2,
+    plate_size: egui::Vec2,
+) {
+    let (_, plate) = ui.allocate_space(plate_size);
+    let painter = ui.painter();
+    painter.rect(
+        plate,
+        radius::MD,
+        Color32::from_black_alpha(205),
+        Stroke::new(1., Color32::from_white_alpha(64)),
+        StrokeKind::Inside,
+    );
+    let origin = plate.min + vec2(space::SM, space::SM);
+    #[allow(clippy::cast_precision_loss)] // A handful of rows.
+    let top = |row: usize| row as f32 * (key.y + GAP);
+    let selected = usize::from(picker.selected);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    for (index, &place) in caps.iter().enumerate() {
+        let cap_rect = Rect::from_min_size(
+            origin + vec2(f32::from(place.left) / 4. * (key.x + GAP), top(place.row)),
+            vec2(width(place.width, key.x), key.y),
+        );
+        let is_selected = index == selected;
+        let is_pressed = is_selected && picker.pressed;
+        let (fill, stroke, ink) = if is_pressed {
+            (
+                design::DARK.accent,
+                Stroke::new(2., Color32::WHITE),
+                Color32::BLACK,
+            )
+        } else if is_selected {
+            (
+                design::DARK.accent.gamma_multiply(0.35),
+                Stroke::new(2., design::DARK.accent),
+                Color32::WHITE,
+            )
+        } else {
+            (
+                Color32::from_white_alpha(20),
+                Stroke::new(1., Color32::from_white_alpha(70)),
+                Color32::from_gray(235),
+            )
+        };
+        painter.rect(cap_rect, radius::SM, fill, stroke, StrokeKind::Inside);
+        let mark = legend(picker.keys, place);
+        let name = cap_card_name(
+            picker.key_names,
+            picker.labels,
+            picker.keys,
+            picker.path,
+            place,
+        );
+        if let Some(name) = name {
+            painter.text(
+                cap_rect.center_top() + vec2(0., space::XXS),
+                Align2::CENTER_TOP,
+                mark,
+                font.clone(),
+                ink,
+            );
+            let mut job = egui::text::LayoutJob::simple(
+                name.to_owned(),
+                small.clone(),
+                ink,
+                (cap_rect.width() - space::XS).max(8.),
+            );
+            job.wrap.max_rows = 1;
+            job.halign = egui::Align::Center;
+            let galley = painter.layout_job(job);
+            painter.galley(
+                pos2(
+                    cap_rect.center().x,
+                    cap_rect.bottom() - galley.size().y - space::XXS,
+                ),
+                galley,
+                ink,
+            );
+        } else {
+            painter.text(
+                cap_rect.center(),
+                Align2::CENTER_CENTER,
+                mark,
+                font.clone(),
+                ink,
+            );
+        }
     }
 }
 

@@ -26,17 +26,273 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use top_host_api::{DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, KeySet, Time};
 use top_host_api::{
-    controls::Hint,
-    keys::{KeySpec, Stroke},
+    DeviceKeys, DevicePath, EventError, HostEvent, HostEventKind, KeySet, Time,
+    controls::{Hint, Side},
+    keys::{Cap, KeySpec, Stroke},
 };
 
-use super::super::{Control, ControlChange, HOST_BUTTONS, Input, TypedKey, apply_change};
-use super::{Declared, DeclaredBindings, HostSource, KeyLayout, players, row_key};
+use super::super::{
+    Button, Control, ControlChange, HOST_BUTTONS, Input, STICK_DEAD_ZONE, Sticks, TypedKey,
+    apply_change,
+};
+use super::{
+    Calibrations, Controllers, Declared, DeclaredBindings, HostSource, KeyLayout, players, row_key,
+};
 
 /// Transitions that wait for one serial device.
 const WAITING: usize = 64;
+/// Left-stick threshold to engage a picker direction.
+const STICK_ENGAGE: f32 = 0.55;
+/// Left-stick threshold below which a latched picker direction releases.
+const STICK_RELEASE: f32 = 0.35;
+/// Fields a held picker direction waits before repeating.
+const REPEAT_DELAY: u8 = 24;
+/// Fields between subsequent picker direction repeats while held.
+const REPEAT_EVERY: u8 = 8;
+
+/// One open in-play key picker (ADR-0067 §5.3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeyPickerState {
+    /// Host player index (0 = left side, 1 = right side, …).
+    pub player: u8,
+    /// The guest device whose quick keys are shown.
+    pub path: DevicePath,
+    /// The declared keys of that device.
+    pub keys: &'static DeviceKeys,
+    /// Selected index into the device's quick caps (row-major order).
+    pub selected: u16,
+    /// Whether the player is currently pressing the selected key.
+    pub pressed: bool,
+}
+
+/// Open in-play key pickers published in [`crate::Status`] (ADR-0067 §5.3).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct KeyPickers(pub [Option<KeyPickerState>; Self::SLOTS]);
+
+impl KeyPickers {
+    /// Maximum simultaneous open pickers (matches `HostRumble::SLOTS`).
+    pub const SLOTS: usize = 8;
+
+    /// Iterate over currently open pickers.
+    pub fn iter(&self) -> impl Iterator<Item = &KeyPickerState> {
+        self.0.iter().flatten()
+    }
+
+    /// Whether no player currently has a key picker open.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(Option::is_none)
+    }
+}
+
+/// Bitmask of host controller slots (`0..8`) whose key picker is open.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PickingSlots(u8);
+
+impl PickingSlots {
+    pub(crate) const fn insert(&mut self, slot: u8) {
+        if slot < 8 {
+            self.0 |= 1 << slot;
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn contains(self, slot: u8) -> bool {
+        slot < 8 && (self.0 & (1 << slot)) != 0
+    }
+
+    #[must_use]
+    pub(crate) const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PickerDir {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl PickerDir {
+    const fn from_button(button: Button) -> Option<Self> {
+        match button {
+            Button::Up => Some(Self::Up),
+            Button::Down => Some(Self::Down),
+            Button::Left => Some(Self::Left),
+            Button::Right => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    const fn button(self) -> Button {
+        match self {
+            Self::Up => Button::Up,
+            Self::Down => Button::Down,
+            Self::Left => Button::Left,
+            Self::Right => Button::Right,
+        }
+    }
+}
+
+/// One quick cap of a [`DeviceKeys`] in row-major order, matching the spatial
+/// layout of `top-ui`'s keypad grid.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct QuickCap {
+    row: usize,
+    column: usize,
+    left: u16,
+    width: u16,
+    code: u8,
+}
+
+impl QuickCap {
+    const fn middle(self) -> u16 {
+        2 * self.left + self.width
+    }
+}
+
+/// Quick caps of `keys` in row-major order (only caps whose `KeySpec::quick` is true).
+fn quick_caps(keys: &DeviceKeys) -> Vec<QuickCap> {
+    let mut caps = Vec::new();
+    for (row, row_caps) in keys.rows.iter().enumerate() {
+        let mut left = 0u16;
+        let mut column = 0usize;
+        for cap in *row_caps {
+            let (Cap::Key { width, .. } | Cap::Gap { width }) = *cap;
+            let start = left;
+            left += u16::from(width);
+            let Cap::Key { code, width, .. } = *cap else {
+                continue;
+            };
+            if keys.keys.iter().any(|spec| spec.code == code && spec.quick) {
+                caps.push(QuickCap {
+                    row,
+                    column,
+                    left: start,
+                    width: u16::from(width),
+                    code,
+                });
+                column += 1;
+            }
+        }
+    }
+    caps
+}
+
+/// Move picker selection in `dir`, matching `keypad.rs`'s `beside` rule.
+fn move_selection(caps: &[QuickCap], index: usize, dir: PickerDir) -> usize {
+    let Some(&from) = caps.get(index) else {
+        return 0;
+    };
+    let next = match dir {
+        PickerDir::Left => caps
+            .iter()
+            .enumerate()
+            .filter(|(_, cap)| cap.row == from.row && cap.column < from.column)
+            .next_back()
+            .map(|(i, _)| i),
+        PickerDir::Right => caps
+            .iter()
+            .enumerate()
+            .find(|(_, cap)| cap.row == from.row && cap.column > from.column)
+            .map(|(i, _)| i),
+        PickerDir::Up => caps
+            .iter()
+            .filter(|cap| cap.row < from.row)
+            .next_back()
+            .map(|cap| cap.row)
+            .and_then(|target_row| {
+                caps.iter()
+                    .enumerate()
+                    .filter(|(_, cap)| cap.row == target_row)
+                    .min_by_key(|(_, cap)| cap.middle().abs_diff(from.middle()))
+                    .map(|(i, _)| i)
+            }),
+        PickerDir::Down => caps
+            .iter()
+            .find(|cap| cap.row > from.row)
+            .map(|cap| cap.row)
+            .and_then(|target_row| {
+                caps.iter()
+                    .enumerate()
+                    .filter(|(_, cap)| cap.row == target_row)
+                    .min_by_key(|(_, cap)| cap.middle().abs_diff(from.middle()))
+                    .map(|(i, _)| i)
+            }),
+    };
+    next.unwrap_or(index)
+}
+
+/// Hysteretic 4-way direction from a shaped left-stick reading.
+fn stick_direction(previous: Option<PickerDir>, [x, y]: [f32; 2]) -> Option<PickerDir> {
+    if let Some(prev) = previous {
+        let along = match prev {
+            PickerDir::Left => -x,
+            PickerDir::Right => x,
+            PickerDir::Up => -y,
+            PickerDir::Down => y,
+        };
+        let cross = match prev {
+            PickerDir::Left | PickerDir::Right => y.abs(),
+            PickerDir::Up | PickerDir::Down => x.abs(),
+        };
+        if along >= STICK_RELEASE && cross < STICK_ENGAGE {
+            return Some(prev);
+        }
+    }
+    if x.abs() >= y.abs() {
+        if x >= STICK_ENGAGE {
+            Some(PickerDir::Right)
+        } else if x <= -STICK_ENGAGE {
+            Some(PickerDir::Left)
+        } else {
+            None
+        }
+    } else if y >= STICK_ENGAGE {
+        Some(PickerDir::Down)
+    } else if y <= -STICK_ENGAGE {
+        Some(PickerDir::Up)
+    } else {
+        None
+    }
+}
+
+fn picker_down(held: &BTreeSet<Control>, control: Control, typing_active: bool) -> bool {
+    !(typing_active && control.is_key()) && held.contains(&control)
+}
+
+/// Live in-play key-picker state for one declared device (ADR-0067 §5.3).
+#[derive(Clone, Debug, Default)]
+struct Picker {
+    open: bool,
+    selected: u16,
+    held_code: Option<u8>,
+    south_armed: bool,
+    dir_held: Option<(PickerDir, u8)>,
+    stick_dir: Option<PickerDir>,
+    moved_this_field: bool,
+}
+
+impl Picker {
+    fn close(&mut self) {
+        self.open = false;
+        self.held_code = None;
+        self.south_armed = false;
+        self.dir_held = None;
+        self.stick_dir = None;
+        self.moved_this_field = false;
+    }
+
+    const fn held_set(&self) -> KeySet {
+        match self.held_code {
+            Some(code) => KeySet::EMPTY.with(code),
+            None => KeySet::EMPTY,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Device {
@@ -52,6 +308,14 @@ struct Device {
     /// Active character strokes held in `KeyLayout::Character` mode, in press
     /// order so the last stroke owns the guest's modifiers (H13, H14).
     strokes: Vec<(u16, Stroke)>,
+    /// Effective picker button (`None` if no quick keys or unbound).
+    picker_control: Option<Control>,
+    /// Controller slot that navigates and presses inside this picker.
+    picker_slot: u8,
+    /// In-play key picker state (ADR-0067 §5.3).
+    picker: Picker,
+    /// Key currently held by the open key picker.
+    picker_keys: KeySet,
     host: KeySet,
     panel: KeySet,
     /// The keys held by either.
@@ -76,6 +340,10 @@ impl Device {
             lines: Vec::new(),
             layout: KeyLayout::Position,
             strokes: Vec::new(),
+            picker_control: None,
+            picker_slot: 0,
+            picker: Picker::default(),
+            picker_keys: KeySet::EMPTY,
             host: KeySet::EMPTY,
             panel: KeySet::EMPTY,
             level: KeySet::EMPTY,
@@ -131,6 +399,175 @@ impl Device {
         layout_changed
     }
 
+    fn has_quick(&self) -> bool {
+        self.keys.keys.iter().any(|key| key.quick)
+    }
+
+    /// Resolve this device's picker button: stored setting if present, else
+    /// `R3` on `slot` when no control of that player uses `R3` (ADR-0067 §5.3).
+    fn bind_picker(&mut self, bindings: &DeclaredBindings, slot: u8, r3_used: bool) {
+        let next = if self.has_quick() {
+            let default = (!r3_used).then_some(Control::Gamepad(slot, Button::R3));
+            bindings.picker(self.path, self.keys.key).unwrap_or(default)
+        } else {
+            None
+        };
+        if self.picker_control != next {
+            self.picker.close();
+            self.picker_keys = KeySet::EMPTY;
+            self.settle();
+        }
+        self.picker_control = next;
+        self.picker_slot = next.and_then(Control::slot).unwrap_or(slot);
+    }
+
+    fn picker_active(&self, held: &BTreeSet<Control>, typing_active: bool) -> Option<u8> {
+        let control = self.picker_control?;
+        picker_down(held, control, typing_active).then_some(self.picker_slot)
+    }
+
+    /// Open or close the picker to match `held`.
+    fn sync_picker(&mut self, held: &BTreeSet<Control>, typing_active: bool) {
+        let active = self.picker_active(held, typing_active).is_some();
+        let south = Control::Gamepad(self.picker_slot, Button::B);
+        if active && !self.picker.open {
+            self.picker.open = true;
+            self.picker.selected = 0;
+            self.picker.held_code = None;
+            self.picker.south_armed = !held.contains(&south);
+            self.picker.dir_held = None;
+            self.picker.stick_dir = None;
+            self.picker.moved_this_field = false;
+        } else if !active && self.picker.open {
+            self.picker.close();
+            self.picker_keys = KeySet::EMPTY;
+            self.settle();
+        }
+    }
+
+    /// Apply one host button transition to the key picker (ADR-0067 §5.3).
+    fn step_picker_edge(
+        &mut self,
+        held: &BTreeSet<Control>,
+        change: ControlChange,
+        typing_active: bool,
+    ) {
+        self.sync_picker(held, typing_active);
+        if !self.picker.open {
+            return;
+        }
+        let Control::Gamepad(slot, button) = change.control else {
+            return;
+        };
+        if slot != self.picker_slot {
+            return;
+        }
+        if let Some(dir) = PickerDir::from_button(button) {
+            if change.pressed {
+                let caps = quick_caps(self.keys);
+                let next = move_selection(&caps, usize::from(self.picker.selected), dir);
+                self.picker.selected = u16::try_from(next).unwrap_or(0);
+                self.picker.dir_held = Some((dir, 0));
+                self.picker.moved_this_field = true;
+            }
+            return;
+        }
+        if button == Button::B {
+            if change.pressed {
+                if self.picker.south_armed {
+                    let caps = quick_caps(self.keys);
+                    self.picker.held_code = caps
+                        .get(usize::from(self.picker.selected))
+                        .map(|cap| cap.code);
+                }
+            } else {
+                self.picker.south_armed = true;
+                self.picker.held_code = None;
+            }
+            self.picker_keys = self.picker.held_set();
+            self.settle();
+        }
+    }
+
+    /// Once per field at the cut: sample left stick, apply directional repeat,
+    /// and sync the picker's held key set.
+    fn step_picker_field(
+        &mut self,
+        held: &BTreeSet<Control>,
+        sticks: &Sticks,
+        calibrations: &Calibrations,
+        controllers: Controllers,
+    ) {
+        if !self.picker.open {
+            return;
+        }
+        let slot = self.picker_slot;
+        let south = Control::Gamepad(slot, Button::B);
+        if !held.contains(&south) {
+            self.picker.south_armed = true;
+            self.picker.held_code = None;
+        }
+        let [lx, ly, _, _] = sticks.get(usize::from(slot)).copied().unwrap_or_default();
+        let shaped = calibrations
+            .of(controllers.of(slot), Side::Left)
+            .shape([lx, ly], STICK_DEAD_ZONE);
+        let prev_stick = self.picker.stick_dir;
+        let next_stick = stick_direction(prev_stick, shaped);
+        self.picker.stick_dir = next_stick;
+
+        let caps = quick_caps(self.keys);
+        if let Some(dir) = next_stick
+            && prev_stick != Some(dir)
+            && !self.picker.moved_this_field
+        {
+            let next = move_selection(&caps, usize::from(self.picker.selected), dir);
+            self.picker.selected = u16::try_from(next).unwrap_or(0);
+            self.picker.dir_held = Some((dir, 0));
+            self.picker.moved_this_field = true;
+        }
+
+        let dpad_dir = [
+            PickerDir::Up,
+            PickerDir::Down,
+            PickerDir::Left,
+            PickerDir::Right,
+        ]
+        .into_iter()
+        .find(|dir| held.contains(&Control::Gamepad(slot, dir.button())));
+        let current_dir = dpad_dir.or(next_stick);
+        match (current_dir, self.picker.dir_held) {
+            (None, _) => self.picker.dir_held = None,
+            (Some(dir), Some((held_dir, count))) if dir == held_dir => {
+                if !self.picker.moved_this_field {
+                    let next_count = count.saturating_add(1);
+                    if next_count >= REPEAT_DELAY {
+                        let next = move_selection(&caps, usize::from(self.picker.selected), dir);
+                        self.picker.selected = u16::try_from(next).unwrap_or(0);
+                        self.picker.dir_held = Some((dir, REPEAT_DELAY - REPEAT_EVERY));
+                    } else {
+                        self.picker.dir_held = Some((dir, next_count));
+                    }
+                }
+            }
+            (Some(dir), _) => {
+                self.picker.dir_held = Some((dir, 0));
+            }
+        }
+        self.picker.moved_this_field = false;
+        self.picker_keys = self.picker.held_set();
+        self.settle();
+    }
+
+    fn picker_state(&self) -> Option<KeyPickerState> {
+        self.picker.open.then_some(KeyPickerState {
+            player: self.player,
+            path: self.path,
+            keys: self.keys,
+            selected: self.picker.selected,
+            pressed: self.picker.held_code.is_some(),
+        })
+    }
+
     /// Take the host controls that are held, plus one optional typed key event
     /// for layout-by-character stroke latching (ADR-0067 §4.4, H13–H15).
     fn hear(
@@ -139,6 +576,7 @@ impl Device {
         typing_held: &BTreeSet<Control>,
         typing: Option<DevicePath>,
         typed: Option<TypedKey>,
+        picking: PickingSlots,
     ) {
         let is_target = typing == Some(self.path);
         let any_typing = typing.is_some();
@@ -202,6 +640,8 @@ impl Device {
                         } else {
                             false
                         }
+                    } else if control.slot().is_some_and(|slot| picking.contains(slot)) {
+                        false
                     } else {
                         held.contains(control)
                     }
@@ -224,7 +664,7 @@ impl Device {
 
     /// Note what went up and down since the last call.
     fn settle(&mut self) {
-        let level = union(self.host, self.panel);
+        let level = union(union(self.host, self.panel), self.picker_keys);
         // Releases first, then presses, both in declaration order.
         for down in [false, true] {
             for key in self.keys.keys {
@@ -243,6 +683,9 @@ impl Device {
 
     /// Send the keys that are held now, and forget what is over.
     fn restart(&mut self) {
+        self.picker.close();
+        self.picker_keys = KeySet::EMPTY;
+        self.level = union(self.host, self.panel);
         self.accepted = false;
         self.left.clear();
         self.waiting.clear();
@@ -370,12 +813,60 @@ fn columns(devices: &[(&'static DeviceKeys, u8)]) -> Vec<[bool; 2]> {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
-    devices: Vec<Device>,
+    pub(super) devices: Vec<Device>,
 }
 
 impl State {
     pub(super) fn is_empty(&self) -> bool {
         self.devices.is_empty()
+    }
+
+    pub(super) fn picking_slots(
+        &self,
+        held: &BTreeSet<Control>,
+        typing_active: bool,
+    ) -> PickingSlots {
+        let mut slots = PickingSlots::default();
+        for device in &self.devices {
+            if let Some(slot) = device.picker_active(held, typing_active) {
+                slots.insert(slot);
+            }
+        }
+        slots
+    }
+
+    pub(super) fn key_pickers(&self) -> KeyPickers {
+        let mut out = KeyPickers::default();
+        let mut next = 0;
+        for device in &self.devices {
+            if let Some(state) = device.picker_state()
+                && next < KeyPickers::SLOTS
+            {
+                out.0[next] = Some(state);
+                next += 1;
+            }
+        }
+        out
+    }
+
+    pub(super) fn bind_pickers(&mut self, bindings: &DeclaredBindings, slots: &[(u8, bool)]) {
+        for (device, &(slot, r3_used)) in self.devices.iter_mut().zip(slots) {
+            device.bind_picker(bindings, slot, r3_used);
+        }
+    }
+
+    pub(super) fn uses_control(&self, target: Control) -> bool {
+        self.devices
+            .iter()
+            .flat_map(|device| device.lines.iter().flatten())
+            .any(|&control| control == target)
+    }
+
+    pub(super) fn device_players(&self) -> Vec<(DevicePath, u8)> {
+        self.devices
+            .iter()
+            .map(|device| (device.path, device.player))
+            .collect()
     }
 
     pub(super) fn bind(&mut self, bindings: &DeclaredBindings) -> bool {
@@ -483,28 +974,52 @@ impl Input {
             self.provider
                 .keyboard_typed(256, &mut |change| typing_changes.push(change));
         }
+        let typing_active = typing.is_some();
+        let prev_typing_active = previous_typing.is_some();
+        let pre_picking = self.declared.keys.picking_slots(&held, prev_typing_active);
+        let sticks = self.provider.sticks();
         let mut result = Ok(());
         // Sample the pre-change held level under `previous_typing` so a key
         // silenced during typing mode and released on the exit field never
         // registers a phantom press on another device.
         for device in &mut self.declared.keys.devices {
-            device.hear(&held, &self.typing_pressed, previous_typing, None);
+            device.hear(
+                &held,
+                &self.typing_pressed,
+                previous_typing,
+                None,
+                pre_picking,
+            );
         }
         for &change in changes {
             apply_change(&mut held, change);
+            let picking = self.declared.keys.picking_slots(&held, typing_active);
             for device in &mut self.declared.keys.devices {
-                device.hear(&held, &self.typing_pressed, typing, None);
+                device.step_picker_edge(&held, change, typing_active);
+                device.hear(&held, &self.typing_pressed, typing, None, picking);
             }
         }
-        if previous_typing != typing && changes.is_empty() {
+        let picking = self.declared.keys.picking_slots(&held, typing_active);
+        if changes.is_empty() {
             for device in &mut self.declared.keys.devices {
-                device.hear(&held, &self.typing_pressed, typing, None);
+                device.sync_picker(&held, typing_active);
+                if previous_typing != typing || device.picker.open {
+                    device.hear(&held, &self.typing_pressed, typing, None, picking);
+                }
             }
+        }
+        for device in &mut self.declared.keys.devices {
+            device.step_picker_field(
+                &held,
+                &sticks,
+                &self.declared.bindings.calibrations,
+                self.declared.controllers,
+            );
         }
         for &change in &typing_changes {
             apply_change(&mut self.typing_pressed, change.edge());
             for device in &mut self.declared.keys.devices {
-                device.hear(&held, &self.typing_pressed, typing, Some(change));
+                device.hear(&held, &self.typing_pressed, typing, Some(change), picking);
             }
         }
         for device in &mut self.declared.keys.devices {

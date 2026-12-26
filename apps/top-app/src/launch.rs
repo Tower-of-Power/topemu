@@ -461,6 +461,7 @@ enum Launch {
 
 struct FamilyLaunch {
     start: Box<dyn top_runtime::start::FamilyStart>,
+    content_id: top_content::ContentId,
     unfit: Option<unfit_save::UnfitSave>,
 }
 
@@ -2783,6 +2784,31 @@ impl Staged {
         } else {
             self.family
         }
+    }
+
+    /// The content identity of this staged title for `FamilyRuntime::key_names`
+    /// (ADR-0066, ADR-0067 C1).
+    pub(crate) fn content_id(
+        &self,
+        built_in: Option<&crate::library::built_in::Entry>,
+    ) -> Option<top_content::ContentId> {
+        if let Launch::Family(family) = &self.launch {
+            return Some(family.content_id.clone());
+        }
+        if let Some(entry) = built_in {
+            return Some(entry.content.clone());
+        }
+        if !self.bytes.is_empty() {
+            let profile = top_content::Profile::from_key(self.family.system().info().key)?;
+            return Some(top_content::ContentId {
+                profile,
+                media: vec![top_runtime::attachment::image_medium(
+                    "cartridge",
+                    &self.bytes,
+                )],
+            });
+        }
+        None
     }
 
     pub(crate) fn a7800_stores(&self) -> Vec<std::path::PathBuf> {
