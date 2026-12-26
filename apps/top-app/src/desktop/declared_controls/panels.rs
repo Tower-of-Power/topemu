@@ -296,7 +296,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 t!(
                     "controls-row-name",
                     action = control_name(open.controls, control),
-                    port = section.title().to_lowercase()
+                    port = section
+                        .localized_title()
+                        .unwrap_or_else(|| section.port.label.to_lowercase())
                 )
             }),
             kind: control.kind,

@@ -259,6 +259,21 @@ fn odyssey_controls_show_two_players_and_a_localized_accessory_jack() {
             }
         }
     }
+
+    // The rifle's pump has a pad binding of its own. It stays put even
+    // when the two players exchange their controllers.
+    let pump = declared_row(&app, 2, 1).controller;
+    assert!(pump.is_some());
+    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
+    let page = app.controls_page();
+    assert_eq!(page.players[0].slot, Some(1));
+    assert_eq!(page.players[1].slot, Some(0));
+    assert_eq!(page.ports[2].rows[1].controller, pump);
+    app.assign_pad(0, 0);
+    let page = app.controls_page();
+    assert_eq!(page.players[0].slot, Some(0));
+    assert_eq!(page.players[1].slot, Some(1));
+    assert_eq!(page.ports[2].rows[1].controller, pump);
 }
 
 #[test]

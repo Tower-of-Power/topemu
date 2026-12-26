@@ -932,11 +932,12 @@ fn odyssey_pads_drive_six_knobs_and_two_resets_across_a_load() {
     reset(1, true);
     {
         let mut host = desk.0.lock().unwrap();
-        host.sticks[0] = [0, i16::MAX, 0, i16::MAX];
-        host.sticks[1] = [0, i16::MIN, 0, i16::MIN];
+        host.sticks[0][1] = i16::MAX;
+        host.sticks[1][1] = i16::MIN;
     }
     let down = sample(&mut input, &mut session, 2);
     assert_eq!(down.map(|unit| unit.actions), [0, 1]);
+    assert_eq!(down.map(|unit| unit.axes[0]), [0, 65_535]);
     assert_eq!(down.map(|unit| unit.axes[1]), [65_535, 0]);
     assert_eq!(down.map(|unit| unit.axes[2]), [65_535, 0]);
     let saved = session.save_bytes(StateContext::File).unwrap();

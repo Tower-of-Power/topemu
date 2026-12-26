@@ -1845,6 +1845,11 @@ fn the_settings_of_a_card_open_from_the_library() {
     let (frame, _) = pass(&mut app, Vec::new());
     let title = app.bridge.locale().t(card.name);
     assert!(shows(&frame, &format!("{title} · Odyssey")));
+    app.set_language(top_i18n::LanguageSetting::from_config("de"));
+    let (frame, _) = pass(&mut app, Vec::new());
+    let translated = app.bridge.locale().t(card.name);
+    assert_eq!(app.settings_window.game(), Some(key.as_str()));
+    assert!(shows(&frame, &format!("{translated} · Odyssey")));
 }
 
 /// ADR-0066 step 11: one dump with three names shows the one of the console it

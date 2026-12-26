@@ -204,6 +204,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     game.title = self.bridge.locale().t(entry.name);
                 }
             }
+            if let Some(key) = self.settings_window.game()
+                && let Some((_, entry)) = self
+                    .library
+                    .built_in()
+                    .iter()
+                    .find(|(_, entry)| entry.key == key)
+            {
+                self.settings_window
+                    .set_game_title(self.bridge.locale().t(entry.name));
+            }
             self.publish_library();
         }
     }

@@ -160,14 +160,15 @@ impl Section {
                 && self.device().controls.is_some_and(has_light_probe))
     }
 
-    fn title(&self) -> String {
-        match self.device().controls.map(|controls| controls.key) {
-            Some("odyssey-control") => {
-                t!("controls-player-title", number = self.port.path.port + 1)
-            }
-            Some("odyssey-console") => t!("settings-console-heading"),
-            Some("odyssey-rifle") => t!("settings-odyssey-accessory"),
-            _ => self.port.label.into(),
+    fn localized_title(&self) -> Option<String> {
+        match self.device().controls?.key {
+            "odyssey-control" => Some(t!(
+                "controls-player-title",
+                number = self.port.path.port + 1
+            )),
+            "odyssey-console" => Some(t!("settings-console-heading")),
+            "odyssey-rifle" => Some(t!("settings-odyssey-accessory")),
+            _ => None,
         }
     }
 }
@@ -1167,7 +1168,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     keys.push(key_section);
                 }
                 PortBindings {
-                    title: section.title(),
+                    title: section
+                        .localized_title()
+                        .unwrap_or_else(|| section.port.label.into()),
                     device: port_keys.get(index).map(ToString::to_string),
                     rows,
                 }
