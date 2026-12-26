@@ -201,7 +201,7 @@ impl Voice {
         match self.instrument(song)? {
             Instrument::Fm(fm) => Some(&fm.macros),
             Instrument::Psg(psg) => Some(&psg.macros),
-            Instrument::Tia(tia) => Some(&tia.macros),
+            Instrument::Tia(tia) | Instrument::Pokey(tia) => Some(&tia.macros),
             Instrument::Gb(gb) => Some(&gb.macros),
             Instrument::Lynx(lynx) => Some(&lynx.macros),
             Instrument::Dac(_)
@@ -355,7 +355,7 @@ impl Voice {
         if self.patch != Some(id) || self.volume.is_none() {
             self.volume = Some(match &song.instruments[&id] {
                 Instrument::Psg(psg) => psg.volume,
-                Instrument::Tia(tia) => tia.volume,
+                Instrument::Tia(tia) | Instrument::Pokey(tia) => tia.volume,
                 Instrument::Gb(gb) => gb.volume,
                 Instrument::Lynx(lynx) => lynx.volume,
                 Instrument::Ym2413(opll) => opll.volume,
