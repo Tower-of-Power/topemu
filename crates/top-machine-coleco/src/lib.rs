@@ -15,8 +15,7 @@
 //! cycles. [`Machine`] adds the processor, the outstanding cycle and the two
 //! interrupt lines, and [`Coleco`] runs it on the kernel. One Exact profile,
 //! with saved states, a native raster, 48 kHz sound and timed host input.
-//! **Not written yet:** the module's sound in the mix (plan ticket
-//! SGM2). No firmware image has been run on it.
+//! The Activision board can carry a serial EEPROM.
 //!
 //! ## Behaviour and quirks
 //!
@@ -53,8 +52,10 @@
 //!    SG-1000. Fields start at whole multiples of the field length from
 //!    power on, because nothing resets the video chip while it runs.
 //! 9. **Sound.** The SN76489AN on both sides, averaged over each interval of
-//!    the 48 kHz grid by the same front end and levels as the SG-1000. The
-//!    module's AY-3-8910 runs but is not heard: its level is U-4002.
+//!    the 48 kHz grid. The AY-3-8910 clocks on every second PSG input
+//!    edge. Its three unipolar outputs join the mono sum before integration.
+//!    A peak channel contributes 1000 milli-units on either chip. The clock
+//!    and gain are project choices (ADR-0045 §2, U-4002), not measurements.
 //!
 //! 10. **Controller input.** Each change is queued with its tick and is part
 //!     of the state until it is made. A set speed turns an encoder one
@@ -71,12 +72,16 @@
 //!     power-on mapping and its sound chip is reset; its RAM stays (as the
 //!     reference emulator maps it, U-4005).
 //!
-//! 12. **Debugger.** Module [`debug`] has the events and the stops.
+//! 12. **Cartridge EEPROM.** The line latches drive the serial memory at
+//!     the write effect tick. Completed pages survive power loss. A state
+//!     also retains the shift register, staged page and deadline (U-4006).
+//! 13. **Debugger.** Module [`debug`] has the events and the stops.
 //!
 //! ## Known unknowns
 //!
 //! - U-4001 — exact length of the sound chip stall.
 //! - U-4002 — Super Game Module sound chip clock and mix level.
+//! - U-4006 — Activision board pin assignment and fitted part.
 //! - U-4008 — hardware check of undriven reads and the latch at power-on.
 //! - U-4009 — encoder interrupt pulse lengths.
 //! - U-4014 — time the processor stays in reset after the button is released.
@@ -85,6 +90,8 @@
 //!
 //! 0. `docs/research/coleco/README.md` and `docs/research/coleco/plan.md`.
 //! 1. The headers of `top-coleco` and of the chip crates named above.
+//! 2. `crates/top-ay/src/chip.rs:9-24` (channel levels),
+//!    `crates/top-audio/src/psg.rs:17-106` (PCM integration).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -121,7 +128,7 @@ pub use run::{Coleco, FETCH_CLOCKS, PowerOnError, SOUND_HOLD_CLOCKS};
 pub use state::{Parameters, Scalars};
 pub use top_coleco::{
     MACHINE_TAG,
-    cart::{BoardKind, Cartridge, CartridgeError, EepromPart},
+    cart::{BoardChoice, BoardKind, Cartridge, CartridgeError, EepromPart},
     controller::{
         ControllerBay, Direction, DrivingModule, HandController, Key, PortDevice, Roller,
         RollerSwitch, SuperAction,
@@ -130,5 +137,5 @@ pub use top_coleco::{
     profile::{BoardProfile, LaunchError, Model, VideoStandard},
 };
 
-/// First `ColecoVision` board behaviour profile (ADR-0045 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Epoch 2 mixes module sound and clocks cartridge EEPROM writes.
+pub const BEHAVIOUR_EPOCH: u16 = 2;

@@ -13,6 +13,35 @@ option-coleco-video = 本体の種類
 option-coleco-video-ntsc = 60 Hz（NTSC）
 # Context: Console profile choice, European 50 Hz console. Room: ~24 characters.
 option-coleco-video-pal = 50 Hz（PAL）
+# Context: ColecoVision expansion fitted at power-on. Room: ~24 characters.
+option-coleco-sgm = Super Game Module
+    .help = 32 KB の RAM と AY-3-8910 音源を追加します。
+# Context: Start without the expansion. Room: ~24 characters.
+option-coleco-sgm-off = オフ
+# Context: Start with the expansion. Room: ~24 characters.
+option-coleco-sgm-on = オン
+# Context: Controller setup at power-on. Room: ~24 characters.
+option-coleco-controllers = コントローラー
+    .help = ローラーコントローラーは両方の端子を使います。ハンドコントローラーも2台とも使えます。
+# Context: The two controllers supplied with the console. Room: ~24 characters.
+option-coleco-controllers-hands = ハンドコントローラー
+# Context: The trackball unit that connects to both ports. Room: ~24 characters.
+option-coleco-controllers-roller = ローラーコントローラー
+# Context: Cartridge hardware override, including the save chip. Room: ~28 characters.
+option-coleco-board = カートリッジ基板
+    .help = 自動設定では基板を判別します。Activision の 64 KB カートリッジでセーブするには EEPROM を選んでください。
+# Context: Determine the board from size and header. Room: ~28 characters.
+option-coleco-board-auto = 自動
+# Context: Activision board without a save chip. Room: ~28 characters.
+option-coleco-board-activision = Activision（EEPROM なし）
+# Context: Activision board and 24C02 save chip. Room: ~28 characters.
+option-coleco-board-24c02 = Activision + 24C02
+# Context: Activision board and 24C08 save chip. Room: ~28 characters.
+option-coleco-board-24c08 = Activision + 24C08
+# Context: Activision board and 24C16 save chip. Room: ~28 characters.
+option-coleco-board-24c16 = Activision + 24C16
+# Context: Activision board and 24C256 save chip. Room: ~28 characters.
+option-coleco-board-24c256 = Activision + 24C256
 # Context: BIOS settings row and launch-failure text, original console. Room: ~32 characters.
 settings-bios-slot-coleco-bios = ColecoVision BIOS（60 Hz）
 # Context: BIOS settings row and launch-failure text, European console. Room: ~32 characters.

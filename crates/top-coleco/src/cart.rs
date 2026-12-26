@@ -62,23 +62,27 @@
 //!    of the `MegaCart`. Writes to `$FF90`, `$FFA0` and `$FFB0` put banks 1,
 //!    2 and 3 at `$C000–FFFF`. \[4] (`single-source`.)
 //! 5. **Activision EEPROM.** Four write addresses set the clock and data
-//!    lines of a 24C-series serial EEPROM, and a read of `$FF80` returns the
-//!    level of the data line. The board holds only the two line latches; the
-//!    EEPROM protocol engine is the shared one of the cartridge crate and is
-//!    joined at integration (plan ticket CART3). \[4] (`single-source`;
-//!    U-4006 covers the data bit of the read, the part fitted per title and
-//!    whether `$FF80` also selects bank 0.)
+//!    lines of a 24C-series serial EEPROM. A read of `$FF80` returns the
+//!    data line \[4] (`single-source`). We put the wired-AND on D0 and
+//!    preserve D7–D1 of ROM (project choice, U-4006). The part fitted per
+//!    title and whether `$FF80` also selects bank 0 are open.
 //! 6. **Reset.** The cartridge connector carries no reset line to these
 //!    latches in the documents read, so a console reset leaves the selected
 //!    bank alone and software selects its bank again at start-up. \[3]
 //!    (`single-source`.)
 //!
-//! 6. **Board selection.** Nothing in an image names its board, so a
+//! 7. **Board selection.** Nothing in an image names its board, so a
 //!    catalogue row decides. Without one, up to 32 KiB is a standard board;
 //!    64 KiB with a header at the start is the Activision board, without an
 //!    EEPROM; 128 KiB and more with a header in the last bank is a
 //!    `MegaCart`. Anything else is refused. (Project rule, plan D6.) The
 //!    header test keeps images of the boards of U-4012 off the `MegaCart`.
+//!
+//! 8. **Programming.** The part uses the shared two-wire engine. Select
+//!    pins are low and a page takes the data sheet maximum of 5 ms, rounded
+//!    up to a board tick. Only completed writes survive a power cycle.
+//!    Erased bytes start at `$FF`. These are project choices (U-4006).
+//!    See \[5] for the chip protocols (`official`).
 //!
 //! # Known unknowns
 //!
@@ -98,13 +102,17 @@
 //!    last 64 bytes, selecting the bank again at start-up).
 //! 4. `AtariAge` forum, "Activision PCB bank switching and EEPROM" (topic
 //!    327053) and topic 276616 (four-page set, 24C08 on one title).
+//! 5. Microchip DS20006141A, DS20006051 and DS20001203, cited in
+//!    `crates/top-cart/src/eeprom.rs:120-137`.
 
 extern crate alloc;
 
 use alloc::sync::Arc;
 use core::fmt;
 
-use top_state::{pod_enum, pod_struct};
+pub use top_cart::Serial as EepromState;
+use top_cart::{Part, SerialConfig};
+use top_state::{MemBlock, MemClass, MemId, pod_enum, pod_struct};
 
 /// First address of the cartridge window.
 pub const WINDOW_BASE: u16 = 0x8000;
@@ -148,6 +156,8 @@ pub enum CartridgeError {
     Empty,
     /// A standard board holds at most 32 KiB.
     TooLargeForStandard { len: usize },
+    /// The save does not match the part fitted to the board.
+    SaveSize { actual: usize, expected: usize },
     /// A banked image is not a whole number of 16 KiB banks.
     PartialBank { len: usize },
     /// The bank count is not one the board can address.
@@ -163,6 +173,9 @@ impl fmt::Display for CartridgeError {
             Self::Empty => out.write_str("the cartridge image is empty"),
             Self::TooLargeForStandard { len } => {
                 write!(out, "{len} bytes do not fit a standard 32 KiB cartridge")
+            }
+            Self::SaveSize { actual, expected } => {
+                write!(out, "EEPROM image has {actual} bytes, expected {expected}")
             }
             Self::PartialBank { len } => {
                 write!(out, "{len} bytes are not a whole number of 16 KiB banks")
@@ -418,15 +431,65 @@ pub enum EepromPart {
 pod_enum!(EepromPart: u8 { C24c02 = 0, C24c08 = 1, C24c16 = 2, C24c256 = 3 });
 
 impl EepromPart {
+    const fn chip(self) -> Part {
+        match self {
+            Self::C24c02 => Part::At24c02,
+            Self::C24c08 => Part::At24c08,
+            Self::C24c16 => Part::At24c16,
+            Self::C24c256 => Part::C24c256,
+        }
+    }
+
     /// Bytes of storage.
     #[must_use]
     pub const fn capacity(self) -> usize {
-        match self {
-            Self::C24c02 => 0x100,
-            Self::C24c08 => 0x400,
-            Self::C24c16 => 0x800,
-            Self::C24c256 => 0x8000,
+        self.chip().capacity() as usize
+    }
+
+    /// A saved transaction must agree with the board's output latches.
+    #[must_use]
+    pub fn valid(self, state: &EepromState, lines: EepromLines) -> bool {
+        state.valid(self.chip()) && state.pins() == (lines.scl, lines.sda)
+    }
+}
+
+/// One 5 ms page write in board ticks (note 8).
+pub const PROGRAM_TICKS: u32 = crate::timing::TICKS_PER_SECOND.div_ceil(200) as u32;
+
+/// The chip that the Activision board drives through its two latches.
+pub struct Eeprom {
+    config: SerialConfig,
+    pub state: EepromState,
+    pub memory: MemBlock,
+}
+
+impl Eeprom {
+    #[must_use]
+    pub fn new(part: EepromPart, id: MemId) -> Self {
+        let mut memory = MemBlock::new(id, MemClass::Durable, part.capacity());
+        let filled = memory.fill(0, part.capacity(), 0xff);
+        debug_assert!(filled);
+        Self {
+            config: SerialConfig {
+                part: part.chip(),
+                straps: 0,
+                page_ticks: PROGRAM_TICKS,
+            },
+            state: EepromState::cold(),
+            memory,
         }
+    }
+
+    /// A write to a latch, at the bus effect edge.
+    pub fn drive(&mut self, at: u64, lines: EepromLines) {
+        self.advance(at);
+        self.state
+            .lines(self.config, lines.scl, lines.sda, at, &self.memory);
+    }
+
+    /// Finish programming even when the processor no longer touches the bus.
+    pub fn advance(&mut self, through: u64) {
+        self.state.advance(self.config, through, &mut self.memory);
     }
 }
 
@@ -500,15 +563,7 @@ impl Activision {
     /// position and the other seven bits are not documented (U-4006).
     pub fn access(&mut self, address: u16, access: Access, sda_in: bool) -> Option<u8> {
         match access {
-            Access::Read => {
-                let rom = self.peek(address)?;
-                if address == Self::EEPROM_READ && self.eeprom.is_some() {
-                    let level = self.state.sda && sda_in;
-                    Some((rom & 0xfe) | u8::from(level))
-                } else {
-                    Some(rom)
-                }
-            }
+            Access::Read => self.read(address, sda_in),
             Access::Write(_) => {
                 match address {
                     Self::SELECT_BANK_1 => self.state.bank = 1,
@@ -522,6 +577,18 @@ impl Activision {
                 }
                 None
             }
+        }
+    }
+
+    /// Byte on the bus, including the EEPROM line on D0 at `$FF80`.
+    #[must_use]
+    pub fn read(&self, address: u16, sda_in: bool) -> Option<u8> {
+        let rom = self.peek(address)?;
+        if address == Self::EEPROM_READ && self.eeprom.is_some() {
+            let level = self.state.sda && sda_in;
+            Some((rom & 0xfe) | u8::from(level))
+        } else {
+            Some(rom)
         }
     }
 
@@ -569,7 +636,7 @@ pub enum Cartridge {
 
 impl Cartridge {
     /// Mount an image on the board a catalogue row names or, without a row,
-    /// on the board its size and header position point to (note 6).
+    /// on the board its size and header position point to (note 7).
     ///
     /// # Errors
     ///
@@ -598,6 +665,15 @@ impl Cartridge {
             Self::Standard(_) => Some(BoardKind::Standard),
             Self::MegaCart(_) => Some(BoardKind::MegaCart),
             Self::Activision(_) => Some(BoardKind::Activision),
+        }
+    }
+
+    /// Serial memory selected by the board profile, if fitted.
+    #[must_use]
+    pub const fn eeprom(&self) -> Option<EepromPart> {
+        match self {
+            Self::Activision(board) => board.eeprom(),
+            _ => None,
         }
     }
 

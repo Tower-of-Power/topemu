@@ -9,10 +9,10 @@ extern crate alloc;
 use alloc::sync::Arc;
 use core::num::NonZeroU32;
 
-use top_audio::{PsgMixer, sms::SmsAudioFrontEnd};
+use top_audio::PsgMixer;
 use top_ay::{AyChip, AyOutput, AySnapshot, AyVariant};
 use top_coleco::{
-    cart::{Access, Cartridge},
+    cart::{Access, Cartridge, CartridgeError, Eeprom},
     controller::{ControllerBay, Pin9Edge},
     io::{self, ControllerMode, ControllerPort, PortRead, PortWrite},
     memory::{self, Memory, Region},
@@ -37,6 +37,11 @@ pub(crate) const VIDEO_PATH: [u8; 4] = [2, 0, 0, 0];
 pub(crate) const MODULE_PATH: [u8; 4] = [5, 1, 0, 0];
 const RAM: MemId = MemId {
     path: BOARD_PATH,
+    key: 1,
+};
+pub(crate) const EEPROM_PATH: [u8; 4] = [4, 1, 0, 0];
+const EEPROM: MemId = MemId {
+    path: EEPROM_PATH,
     key: 1,
 };
 const MODULE_RAM: MemId = MemId {
@@ -74,8 +79,8 @@ pub(crate) const SOUND_CONFIG: PsgConfig = PsgConfig {
     variant: Variant::Sn76489A,
 };
 
-/// The four channels of the sound chip reach both sides of the output.
-const SOUND_ROUTES: [u8; 2] = [0x0f; 2];
+// Every AY edge is also a PSG input edge (ADR-0045 §2).
+const _: () = assert!(AY_TICKS == 2 * top_psg::MASTER_TICKS_PER_INPUT);
 
 fn dots(output: &mut impl BoardSink) -> impl FnMut(ti::Event) {
     |ti::Event::Video(sample)| output.dot(sample)
@@ -103,6 +108,7 @@ pub struct Board {
     profile: BoardProfile,
     memory: Memory,
     cartridge: Cartridge,
+    pub(crate) eeprom: Option<Eeprom>,
     bay: ControllerBay,
     mode: ControllerMode,
     module: Option<SuperGameModule>,
@@ -150,6 +156,7 @@ impl Board {
         Ok(Self {
             profile: config.profile,
             memory,
+            eeprom: cartridge.eeprom().map(|part| Eeprom::new(part, EEPROM)),
             cartridge,
             bay: config.controllers,
             mode: ControllerMode::default(),
@@ -175,6 +182,33 @@ impl Board {
     #[must_use]
     pub const fn cartridge(&self) -> &Cartridge {
         &self.cartridge
+    }
+
+    /// Completed page writes only, including the image imported at power-on.
+    #[must_use]
+    pub fn eeprom_bytes(&self) -> Option<&[u8]> {
+        self.eeprom.as_ref().map(|chip| chip.memory.bytes())
+    }
+
+    pub(crate) fn import_eeprom(&mut self, bytes: &[u8]) -> Result<(), CartridgeError> {
+        let expected = self.eeprom_bytes().map_or(0, <[u8]>::len);
+        if let Some(chip) = &mut self.eeprom
+            && bytes.len() == expected
+        {
+            let written = chip.memory.write(0, bytes);
+            debug_assert!(written);
+            return Ok(());
+        }
+        Err(CartridgeError::SaveSize {
+            actual: bytes.len(),
+            expected,
+        })
+    }
+
+    /// Level on the cartridge data wire after both drivers.
+    #[must_use]
+    pub(crate) fn eeprom_line(&self) -> bool {
+        self.eeprom.as_ref().is_none_or(|chip| chip.state.line())
     }
 
     #[must_use]
@@ -288,6 +322,9 @@ impl Board {
     pub(crate) fn blocks(&self, f: &mut impl FnMut(&MemBlock)) {
         f(self.memory.ram());
         self.vdp.blocks(&mut *f);
+        if let Some(chip) = &self.eeprom {
+            f(&chip.memory);
+        }
         if let Some(module) = &self.module {
             f(module.ram());
         }
@@ -296,6 +333,9 @@ impl Board {
     pub(crate) fn blocks_mut(&mut self, f: &mut impl FnMut(&mut MemBlock)) {
         f(self.memory.ram_mut());
         self.vdp.blocks_mut(&mut *f);
+        if let Some(chip) = &mut self.eeprom {
+            f(&mut chip.memory);
+        }
         if let Some(module) = &mut self.module {
             f(module.ram_mut());
         }
@@ -316,12 +356,19 @@ impl Board {
             Region::ModuleRam(address) => {
                 self.module.as_ref().map(|module| module.read_ram(address))
             }
-            Region::Cartridge(address) => self.cartridge.access(address, Access::Read, true),
+            Region::Cartridge(address) => {
+                let sda = self.eeprom_line();
+                self.cartridge.access(address, Access::Read, sda)
+            }
         }
     }
 
     /// Memory write cycle at an address.
     pub fn write_memory(&mut self, address: u16, value: u8) {
+        self.write_memory_at(self.psg.state().reached(), address, value);
+    }
+
+    pub(crate) fn write_memory_at(&mut self, tick: u64, address: u16, value: u8) {
         let state = self.module.as_ref().map(SuperGameModule::state);
         match memory::decode(address, state) {
             Region::Firmware(_) | Region::Expansion(_) => {}
@@ -333,6 +380,11 @@ impl Board {
             }
             Region::Cartridge(address) => {
                 let _ = self.cartridge.access(address, Access::Write(value), true);
+                if let (Some(chip), Cartridge::Activision(board)) =
+                    (&mut self.eeprom, &self.cartridge)
+                {
+                    chip.drive(tick, board.state().lines());
+                }
             }
         }
     }
@@ -453,27 +505,33 @@ impl Board {
         self.vdp.advance_through(tick, dots(output))
     }
 
-    /// Run both sound chips up to a tick and deliver the frames that end by
-    /// then. The module's chip runs but is not in the mix yet (U-4002).
-    pub fn advance_sound(&mut self, tick: u64, output: &mut impl BoardSink) {
-        let reached = self.psg.state().reached();
-        if tick <= reached {
-            return;
-        }
-        SmsAudioFrontEnd {
-            psg: &mut self.psg,
-            fm: None,
-            fm_solo: None,
-            mixer: &mut self.mixer,
-            effects: None::<&mut ()>,
-            hz: timing::TICKS_PER_SECOND,
-        }
-        .advance_through(tick, SOUND_ROUTES, false, 0, |index, frame| {
-            output.frame(index, frame);
+    fn mono_level(&self) -> i16 {
+        // One full AY channel has the peak of one PSG channel (U-4002).
+        let extra = self.ay.as_ref().map_or(0, |chip| {
+            i32::try_from(chip.output().mix * 1000 / 32_767).expect("three channels")
         });
-        if let Some(chip) = self.ay.as_mut() {
-            // The clock is a grid from tick zero, so no remainder is kept.
-            chip.tick_clock(tick / AY_TICKS - reached / AY_TICKS);
+        i16::try_from(self.psg.output_milli() + extra).expect("seven channels")
+    }
+
+    /// Integrate both chips before advancing them at each input edge.
+    /// A frame ending at the write tick contains the old level (note 9).
+    pub fn advance_sound(&mut self, tick: u64, output: &mut impl BoardSink) {
+        let hz = timing::TICKS_PER_SECOND;
+        while self.mixer.at() < tick {
+            let sample = self.mixer.next_tick(hz);
+            let at = self.mixer.at();
+            let elapsed = (sample.min(tick) - at).min(self.psg.ticks_until_input());
+            let end = at + elapsed;
+            self.mixer.hold_until(end, [self.mono_level(); 2]);
+            self.psg.advance_master_ticks(elapsed);
+            if let Some(chip) = &mut self.ay
+                && end / AY_TICKS != at / AY_TICKS
+            {
+                chip.tick_clock(1);
+            }
+            if end == sample {
+                output.frame(self.mixer.index(), self.mixer.sample(hz));
+            }
         }
     }
 

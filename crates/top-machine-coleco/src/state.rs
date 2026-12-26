@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use top_audio::PsgMixer;
 use top_ay::{AyChip, AySnapshot, AyVariant};
 use top_coleco::{
-    cart::{ActivisionState, BoardKind, MegaCart, MegaCartState},
+    cart::{ActivisionState, BoardKind, EepromState, MegaCart, MegaCartState, PROGRAM_TICKS},
     controller::{DrivingModule, HandController, Roller, SuperAction},
     sgm::{SgmState, SuperGameModule},
     timing,
@@ -23,7 +23,9 @@ use top_z80::{Z80, Z80State};
 use crate::{
     BEHAVIOUR_EPOCH, Cartridge, Config, ControllerBay, ControllerMode, EepromPart, Expansion,
     MACHINE_TAG, PortDevice, VideoStandard,
-    board::{BOARD_PATH, Board, CPU_CONFIG, Latches, MODULE_PATH, SOUND_CONFIG, VIDEO_PATH},
+    board::{
+        BOARD_PATH, Board, CPU_CONFIG, EEPROM_PATH, Latches, MODULE_PATH, SOUND_CONFIG, VIDEO_PATH,
+    },
     input::Inputs,
     machine::Machine,
     reset::ResetLine,
@@ -41,8 +43,8 @@ const RESET_PATH: [u8; 4] = [9, 0, 0, 0];
 
 const BOARD_CHUNK: [u8; 4] = *b"CLBD";
 const BOARD_VERSION: u16 = 1;
-/// 2: the reset line.
-const POSITIONAL_REVISION: u16 = 2;
+/// 3: cartridge serial memory on path 4.1.
+const POSITIONAL_REVISION: u16 = 3;
 const WIRING: &[u8] = b"ColecoVision Z80A/TMS99x8A/SN76489AN; 1 KiB RAM, two controller connectors, cartridge slot, expansion connector";
 
 /// Launch inputs a state must agree with.
@@ -52,6 +54,7 @@ pub struct Parameters {
     /// Video standard, expansion unit, cartridge board and EEPROM part.
     geometry: [u8; 4],
     cartridge: Option<BoardKind>,
+    eeprom: Option<EepromPart>,
     /// Banks of a `MegaCart`, zero on every other board.
     banks: u8,
     tables: u64,
@@ -83,10 +86,7 @@ impl Parameters {
         };
         let kind = cartridge.kind();
         let slot = kind.map_or(0, |kind| 1 + kind as u8);
-        let eeprom = match cartridge {
-            Cartridge::Activision(board) => board.eeprom(),
-            _ => None,
-        };
+        let eeprom = cartridge.eeprom();
         let part = eeprom.map_or(0, |part: EepromPart| 1 + part as u8);
         let geometry = [standard, expansion, slot, part];
         let medium = [medium(firmware), medium(cartridge.rom())];
@@ -112,6 +112,7 @@ impl Parameters {
             medium,
             geometry,
             cartridge: kind,
+            eeprom,
             banks: match cartridge {
                 Cartridge::MegaCart(board) => MegaCart::banks(board),
                 _ => 0,
@@ -312,6 +313,8 @@ pub struct Scalars {
     inputs: Inputs,
     #[id(11)]
     reset: ResetLine,
+    #[id(12)]
+    eeprom: EepromState,
 }
 
 macro_rules! instances {
@@ -321,6 +324,7 @@ macro_rules! instances {
         $visit!(video, ti::Scalars, VIDEO_PATH, TiVdp::CHUNK, TiVdp::VERSION);
         $visit!(sound, PsgState, SOUND_PATH, Psg::CHUNK, Psg::VERSION);
         $visit!(cartridge, CartridgeScalars, CARTRIDGE_PATH, *b"CLCT", 1_u16);
+        $visit!(eeprom, EepromState, EEPROM_PATH, *b"CLEE", 1_u16);
         $visit!(module, ModuleScalars, MODULE_PATH, *b"CLSG", 1_u16);
         $visit!(module_sound, AySnapshot, MODULE_SOUND_PATH, *b"CLAY", 1_u16);
         $visit!(
@@ -381,6 +385,11 @@ impl Machine {
             audio: latches.mixer,
             inputs: self.inputs,
             reset: self.reset,
+            eeprom: self
+                .board
+                .eeprom
+                .as_ref()
+                .map_or_else(EepromState::cold, |chip| chip.state),
         }
     }
 }
@@ -414,6 +423,9 @@ impl Stateful for Machine {
             bay: s.controllers.bay().expect("validated controllers"),
         });
         s.cartridge.restore(self.board.cartridge_mut());
+        if let Some(chip) = &mut self.board.eeprom {
+            chip.state = s.eeprom;
+        }
         if let Some(latches) = s.module.latches {
             self.board.restore_module(latches, &s.module_sound);
         }
@@ -424,7 +436,15 @@ impl Stateful for Machine {
         TiVdp::validate(&s.video, &Board::video_config(params.config.profile))?;
         Psg::validate(&s.sound, &SOUND_CONFIG)?;
         AyChip::cold(AyVariant::Ay38910).restore(&s.module_sound)?;
-        if !s.cartridge.valid(params)
+        let valid_eeprom = match params.eeprom {
+            Some(part) => s
+                .cartridge
+                .activision
+                .is_some_and(|board| part.valid(&s.eeprom, board.lines())),
+            None => s.eeprom == EepromState::cold(),
+        };
+        if !valid_eeprom
+            || !s.cartridge.valid(params)
             || s.controllers.bay().is_none()
             || s.module.latches.is_some() != params.module()
             || (!params.module() && s.module_sound != no_module_sound())
@@ -449,7 +469,13 @@ impl Stateful for Machine {
             || s.sound.reached() != at
             || s.audio.at() != at
             || (s.audio.index() == 0) != (at == 0)
-            || !s.audio.valid(timing::TICKS_PER_SECOND)
+            || !s.audio.valid_with_level_limit(
+                timing::TICKS_PER_SECOND,
+                if params.module() { 7000 } else { 4000 },
+            )
+            || s.eeprom
+                .deadline()
+                .is_some_and(|end| end < at || end - at >= u64::from(PROGRAM_TICKS))
             || sound.ticks_until_input() != clock - at % clock
             || s.board.fired.into_iter().flatten().any(|fired| fired > at)
             || !s

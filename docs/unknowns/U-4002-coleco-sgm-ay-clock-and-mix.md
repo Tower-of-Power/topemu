@@ -13,4 +13,4 @@ filed_from: "[top-coleco](../../crates/top-coleco/src/sgm.rs) (ColecoVision skel
 - **Why it matters** — The clock sets the pitch of every note; the level sets the balance against the console's own sound.
 - **What the references say** — The ports are documented. Neither the clock nor the mix was found in the documents read. Half the processor clock (1.7897725 MHz) is the usual choice for this chip.
 - **How it could be settled** — The vendor's technical notes, the reference emulators, or a recording of a known tone.
-- **Current implementation choice** — `AY_INPUT_TICKS` is two processor clocks. The mix is left to the machine assembly.
+- **Current implementation choice** — `AY_INPUT_TICKS` is two processor clocks. A full-scale AY channel contributes the same peak level as a full-scale console PSG channel. The machine integrates the mono sum on the 48 kHz grid.

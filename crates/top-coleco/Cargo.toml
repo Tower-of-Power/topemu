@@ -11,6 +11,7 @@ description = "ColecoVision hardware modules for TopEmu"
 workspace = true
 
 [dependencies]
+top-cart = { path = "../top-cart", default-features = false }
 top-state = { path = "../top-state" }
 
 [package.metadata.top-arch]

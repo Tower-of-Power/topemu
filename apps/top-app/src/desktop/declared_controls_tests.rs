@@ -1003,6 +1003,56 @@ fn a_pak_with_a_motor_has_its_strength_on_the_page_of_its_controller() {
 }
 
 #[test]
+fn coleco_roller_shows_both_axes_before_launch_and_enables_mouse_when_plugged() {
+    use std::num::NonZeroU64;
+    use top_core::coleco::{Cartridge, Config as ConsoleConfig, ControllerBay, Roller};
+    use top_runtime::{MonotonicClock, Runtime, launch::coleco::CONTROLLERS_KEY};
+    use top_session::{ColecoSession, coleco::ColecoBoot};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("coleco-roller");
+    let mut app = flow_running(&scratch, b'R');
+    app.config
+        .settings
+        .options
+        .insert(CONTROLLERS_KEY.into(), "roller".into());
+    open_system_controls(&mut app, System::Coleco);
+    let page = app.controls_page();
+    assert_eq!(page.ports[0].rows.len(), 10);
+    assert!(
+        page.ports[0].rows[6..]
+            .iter()
+            .all(|row| row.analog && row.keyboard.is_some())
+    );
+    assert_eq!(page.ports[1].rows.len(), 6);
+    assert_eq!(page.keys.len(), 2);
+
+    // Capture follows the live ports even if the next launch uses a different device.
+    for (controllers, captures) in [
+        (ControllerBay::default(), false),
+        (ControllerBay::Roller(Roller::RELEASED), true),
+    ] {
+        let runtime = Runtime::spawn(MonotonicClock::default(), None, move |_| {
+            let boot = ColecoBoot {
+                config: ConsoleConfig {
+                    controllers,
+                    ..ConsoleConfig::default()
+                },
+                firmware: Some(vec![0; 8192].into()),
+                cartridge: Cartridge::Empty,
+            };
+            Ok(ColecoSession::boot(boot, NonZeroU64::MIN).unwrap())
+        })
+        .unwrap();
+        let running = game(&mut app);
+        running.family = top_content::Family::Coleco;
+        running.hardware_family = running.family;
+        running.core = crate::GameRuntime::new(runtime);
+        assert_eq!(app.relative_mouse(), captures);
+    }
+}
+
+#[test]
 fn declared_keys_appear_on_the_page_without_a_session() {
     use top_ui::game_list::System;
 

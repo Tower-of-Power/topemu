@@ -87,18 +87,18 @@ reach the machine through `top-systems`).
 | B2 | S | M0, R0 | Board behaviour and its tests: RAM mirrors, undriven reads, mode latch, firmware socket. **Done in pull request #2538.** |
 | C1 | S | B1 | Hand controller and keypad: port read in both modes, two-key AND, tests from the code table. **Done in pull request #2538.** |
 | C2 | M | C1 | Spinner pulse and INT: Super Action Controller, driving module (U-4009). **Done in pull request #2538.** |
-| C3 | S | C2, gap 5 | Roller Controller (U-4011). |
+| C3 | S | C2, gap 5 | Roller Controller (U-4011). **#4707** connects the desktop choice to both ports and tests both axes and the second hand controller. |
 | CART1 | S | B1 | Standard board, header classification, loader and identification. **Done in pull request #2538.** |
 | CART2 | S | CART1 | MegaCart (U-4004). **Done in pull request #2538.** |
-| CART3 | M | CART1, gap 3 | Activision board with the shared EEPROM engine and its save file (U-4006). |
+| CART3 | M | CART1, gap 3 | Activision board with the shared EEPROM engine and its save file (U-4006). **#4707** adds the four part overrides, serial state and persistence. |
 | M1 | L | M0, B2, C1, CART1, K1, K2 | `top-machine-coleco`: assembly, NMI from the video chip, wait states, runs the firmware to its title screen. **Kernel side in #3364**, with the state of M3; the title screen waits for a firmware image. |
-| M2 | S | M1 | Picture and sound path: fields of the `DiscreteTiVdp` source, PSG into `top-audio`. **Done in #3512**; the module's AY is silent until SGM2. |
+| M2 | S | M1 | Picture and sound path: fields of the `DiscreteTiVdp` source, PSG into `top-audio`. **Done in #3512**. See SGM2 for the module's AY. |
 | M3 | M | M1 | State. Chunks, schema lock rows and restore at any cut are done in #3364; the pinned identity and rewind over several fields in #3516. |
 | M4 | M | M1 | Session and input: family session, controller selection, keypad and spinner events (gap 7). **Done in #3522** with the host events that exist. The reset button followed in #3651. |
-| SGM1 | S | M1 | Super Game Module RAM and firmware switch (U-4005). |
-| SGM2 | S | SGM1, gap 8 | AY wiring and mix (U-4002). |
+| SGM1 | S | M1 | Super Game Module RAM and firmware switch (U-4005). **#4707** adds the launch option and tests both mappings from a cartridge. |
+| SGM2 | S | SGM1, gap 8 | AY wiring and mix (U-4002). **#4707** integrates the AY and console PSG on the same 48 kHz grid. |
 | PAL1 | S | M1 | 50 Hz console profile and European firmware (U-4000). |
-| DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. **Done in #3713**: the sticks, buttons, keys, mapping page and keypad panel come from the declarations (ADR-0065, ADR-0067). The page of the keys and the overlays come with later steps of those ADRs. The expansion picker waits for SGM1. |
+| DESK1 | M | M4, gap 6 | Desktop: system entry, firmware prompt, keypad, overlays, controller and expansion pickers, strings in `locales/<lang>/coleco.ftl`. **Done in #3713**: the sticks, buttons, keys, mapping page and keypad panel come from the declarations (ADR-0065, ADR-0067). The page of the keys and the overlays come with later steps of those ADRs. See SGM1 for the expansion picker. |
 | DBG1 | S | M1 | `debug/family/coleco.rs`: board latches, cartridge bank, Super Game Module state, controller lines. |
 | T1 | M | M1 | Project-authored test cartridges (decode, mirrors, latch, spinner pulse, bank latches, module detection) and their expectations. **Done in #3525**: `testroms/coleco`. |
 | CAT1 | S | CART3, SGM1 | Catalogue rows: board, EEPROM part, required controller and module per hash. |

@@ -27,6 +27,7 @@ use top_state::file::{self, Directory};
 
 use crate::{
     Capture, FrameDigests, Surface, TI_COMPONENT,
+    save_set::{Lineage, SaveSet},
     state::{file_error, positional_error},
     system::{SAMPLE_RATE, stopped},
 };
@@ -44,6 +45,13 @@ pub use input::{
     MAX_STEPS_PER_FIELD,
 };
 pub use keys::{HAND_KEYS, ROLLER_KEYS, SUPER_ACTION_KEYS};
+
+/// The first (and only) save medium of this family, owned by the cartridge.
+pub const EEPROM_SAVE: top_host_api::SaveId = top_host_api::SaveId {
+    console: 0,
+    decl: 0,
+    at: top_host_api::DevicePath::CONSOLE,
+};
 
 const MAGIC: &[u8; 8] = b"TOPCLCO\x01";
 const LINE_TICKS: u16 = 10_260;
@@ -85,6 +93,7 @@ pub struct ColecoSession {
     system: System<Coleco>,
     recovery: Box<Slot<Machine>>,
     boot: ColecoBoot,
+    saves: SaveSet,
     instance: NonZeroU64,
     capture: Capture,
     surface: Surface,
@@ -104,7 +113,23 @@ impl ColecoSession {
     /// # Errors
     /// Refuses a missing firmware image or one of the wrong size.
     pub fn boot(boot: ColecoBoot, instance: NonZeroU64) -> Result<Self, PowerOnError> {
-        let system = power_on(&boot, instance)?;
+        Self::boot_with_save(boot, instance, None)
+    }
+
+    /// Start with the cartridge's raw EEPROM image, or erased memory.
+    ///
+    /// # Errors
+    /// As for [`Self::boot`], also refusing a save of the wrong size.
+    pub fn boot_with_save(
+        boot: ColecoBoot,
+        instance: NonZeroU64,
+        saved: Option<&[u8]>,
+    ) -> Result<Self, PowerOnError> {
+        let system = power_on(&boot, instance, saved)?;
+        let mut saves = SaveSet::new();
+        if let Some(bytes) = system.machine().board().eeprom_bytes() {
+            saves.add(EEPROM_SAVE, bytes);
+        }
         let mut surface = Surface::new(
             PICTURE[0],
             PICTURE[1],
@@ -119,6 +144,7 @@ impl ColecoSession {
         Ok(Self {
             recovery: Box::new(system.slot()),
             system,
+            saves,
             boot,
             instance,
             // A field entered at a restored cut can split one line.
@@ -137,6 +163,12 @@ impl ColecoSession {
                 content_types: vec!["col".into(), "rom".into()],
             },
         })
+    }
+
+    /// The runtime writes confirmed images through this set (ADR-0070).
+    #[must_use]
+    pub const fn saves(&mut self) -> &mut SaveSet {
+        &mut self.saves
     }
 
     #[must_use]
@@ -302,6 +334,13 @@ impl ColecoSession {
             .coleco_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
         self.after_restore();
+        if let Some(bytes) = self.system.machine().board().eeprom_bytes() {
+            let lineage = match context {
+                StateContext::SameInstance => Lineage::Retained,
+                _ => Lineage::Foreign,
+            };
+            self.saves.restored(EEPROM_SAVE, bytes, lineage);
+        }
         Ok(())
     }
 
@@ -324,11 +363,16 @@ const fn check_context(context: StateContext) -> Result<(), StateError> {
     }
 }
 
-fn power_on(boot: &ColecoBoot, instance: NonZeroU64) -> Result<System<Coleco>, PowerOnError> {
-    Coleco::power_on(
+fn power_on(
+    boot: &ColecoBoot,
+    instance: NonZeroU64,
+    saved: Option<&[u8]>,
+) -> Result<System<Coleco>, PowerOnError> {
+    Coleco::power_on_with_save(
         boot.config,
         boot.firmware.clone(),
         boot.cartridge.clone(),
+        saved,
         instance,
     )
 }
@@ -404,6 +448,9 @@ impl CoreSession for ColecoSession {
             Err(stop) => return RunOutcome::Stopped(stop),
         };
         let shown = ctl.phase != ExecutionPhase::Speculative;
+        if shown && let Some(bytes) = self.system.machine().board().eeprom_bytes() {
+            self.saves.confirm(EEPROM_SAVE, bytes);
+        }
         if ctl.video
             && shown
             && let Some(field) = self.capture.field()
@@ -450,7 +497,8 @@ impl CoreSession for ColecoSession {
         // The units stay plugged in, released.
         let mut boot = self.boot.clone();
         boot.config.controllers = input::released(&self.system);
-        self.system = power_on(&boot, self.instance).map_err(|_| EventError::Refused)?;
+        let saved = self.system.machine().board().eeprom_bytes();
+        self.system = power_on(&boot, self.instance, saved).map_err(|_| EventError::Refused)?;
         self.boot = boot;
         *self.recovery = self.system.slot();
         self.after_restore();

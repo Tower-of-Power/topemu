@@ -45,6 +45,7 @@ use crate::{
 
 include!(concat!(env!("OUT_DIR"), "/family.rs"));
 
+pub(crate) use coleco::SAVES as COLECO_SAVES;
 pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES, SLOTS as PSX_SLOTS};
 pub(crate) use virtual_boy::SAVES as VB_SAVES;
 /// The answers of a family, if it has any.

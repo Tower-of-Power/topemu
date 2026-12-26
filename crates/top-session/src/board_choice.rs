@@ -388,6 +388,7 @@ const fn part(part: Part) -> &'static str {
         Part::At24c08 => "24C08",
         Part::At24c16 => "24C16",
         Part::C24c65 => "24C65",
+        Part::C24c256 => "24C256",
     }
 }
 

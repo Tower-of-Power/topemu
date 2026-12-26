@@ -3,8 +3,8 @@ use top_state::{Stateful, file::Directory, xxh64};
 use top_systems::{
     Play, RunOutcome, Time,
     coleco::{
-        BEHAVIOUR_EPOCH, BoardProfile, Cartridge, Coleco, ColecoExt, Config, Expansion,
-        MACHINE_TAG, Machine, Model, VideoStandard,
+        BEHAVIOUR_EPOCH, BoardChoice, BoardKind, BoardProfile, Cartridge, Coleco, ColecoExt,
+        Config, EepromPart, Expansion, MACHINE_TAG, Machine, Model, VideoStandard,
     },
 };
 
@@ -24,7 +24,7 @@ const PROGRAM: [u8; 12] = [
 fn coleco_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"CLCO");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"CLBD", 1));
-    assert_eq!(BEHAVIOUR_EPOCH, 1);
+    assert_eq!(BEHAVIOUR_EPOCH, 2);
     let ids = [
         (VideoStandard::Ntsc, Expansion::None, false),
         (VideoStandard::Ntsc, Expansion::SuperGameModule, true),
@@ -40,7 +40,11 @@ fn coleco_tables_identities_and_files() {
                 ..Config::default()
             };
             let cartridge = if game {
-                Cartridge::from_image(vec![0x5a; 0x4000].into(), None).unwrap()
+                let board = BoardChoice {
+                    kind: BoardKind::Activision,
+                    eeprom: Some(EepromPart::C24c08),
+                };
+                Cartridge::from_image(vec![0x5a; 0x1_0000].into(), Some(board)).unwrap()
             } else {
                 Cartridge::Empty
             };
