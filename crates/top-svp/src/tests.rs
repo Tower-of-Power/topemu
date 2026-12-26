@@ -1457,7 +1457,7 @@ fn split_rom_fetches_match_clock() {
                 top_state::scalar_hash(PATH, Svp::CHUNK, &one.s),
                 "split {split}"
             );
-            assert!(many.dram.bytes() == one.dram.bytes());
+            assert_eq!(many.dram.bytes(), one.dram.bytes(), "split {split}");
             if before == start + split {
                 one.interrupt(1);
                 many.interrupt(1);
