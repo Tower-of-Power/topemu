@@ -1,5 +1,5 @@
 ---
-system: arcade
+system: arcade / cps_changer
 component: "CPS-1 CPS-A and CPS-B"
 question: "Which enable combinations, palette base bits and intensity levels work on each ASIC revision?"
 impact: medium

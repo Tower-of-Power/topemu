@@ -1,5 +1,5 @@
 ---
-system: arcade
+system: arcade / cps_changer
 component: "CPS-1 OBJ and stars"
 question: "How do expanded objects and colliding stars compete for display?"
 impact: medium

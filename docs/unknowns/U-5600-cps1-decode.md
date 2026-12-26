@@ -1,5 +1,5 @@
 ---
-system: arcade
+system: arcade / cps_changer
 component: "CPS-1 Bus decode"
 question: "Which mirrors, reset values and undriven bus values occur on original boards?"
 impact: medium

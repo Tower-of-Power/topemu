@@ -1,5 +1,5 @@
 ---
-system: arcade
+system: cps_changer
 component: "CPS-1 Changer media"
 question: "Which home program revisions and graphics decoders were shipped?"
 impact: medium

@@ -1,5 +1,5 @@
 ---
-system: arcade
+system: cps_changer
 component: "CPS-1 Changer controls"
 question: "How do both controller connectors map to home inputs and cabinet straps?"
 impact: high

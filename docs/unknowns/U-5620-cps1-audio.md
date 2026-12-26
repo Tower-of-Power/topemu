@@ -1,5 +1,5 @@
 ---
-system: arcade
+system: arcade / cps_changer
 component: "CPS-1 Audio timing"
 question: "What are the measured latch, SS, analogue mix and Dash handshake timings?"
 impact: medium

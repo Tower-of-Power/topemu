@@ -1,5 +1,5 @@
 ---
-system: arcade
+system: arcade / cps_changer
 component: "CPS-1 Raster timing"
 question: "When do IRQ, OBJ capture and palette writes take effect against CPU cycles?"
 impact: high

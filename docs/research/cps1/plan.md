@@ -2,7 +2,9 @@
 # Capcom CP System and CPS Changer implementation plan
 
 - Date: 2026-12-26
-- Family: `arcade`, driver `cps1`
+- Cabinet family: `arcade`, driver `cps1`
+- Home console: `cps_changer` (`Family::CpsChanger`), library label **Capcom - CPS Changer**
+- Shared hardware: `crates/top-arcade-cps1`
 - Input: [hardware research](README.md), especially §§3–9 for the board contract
 - Unknown range: U-5600..U-5639 in [RANGES.md](../../unknowns/RANGES.md)
 - Status: proposal. ADR-0075 and the Arcade skeleton are prerequisites for integration.
@@ -13,14 +15,14 @@
 
 | # | Decision | Reason |
 |---|---|---|
-| D1 | Keep a single Arcade entry, state family and runtime. Register CPS-1 beneath it. | A driver supplies a board and set catalogue to the common host. |
+| D1 | List CPS-1 cabinets under **Arcade** and home sets exclusively under **Capcom - CPS Changer**. | The owner chose a separate home console with its own defaults, bindings and saves. |
 | D2 | Select cabinet or `Cps1Variant::Changer`, clock, sound board, CPS-B layout, graphics PAL and input wiring independently. | `sfzch` and `wofch` have different audio. `wof` and `wofch` have different CPS-B registers. |
 | D3 | Use immutable validated ROM regions and one reviewed recipe per revision. | Region size, title and parent alone cannot identify wiring. |
 | D4 | Use the 16 MHz video crystal as the board time base. Save independent phase accumulators. | 1,024 ticks per line and 268,288 per frame are exact. FM and Z80 must carry fractional cycles. |
 | D5 | Implement one deterministic path first. Trace bus accesses, IRQs, sampling and output before optimising. | One driver must replay identically with or without observers and after state restore. |
 | D6 | Admit only profiles with the required devices. Return a specific unsupported-board or missing-media error otherwise. | A boot with the wrong audio board or invented DIP settings is misleading. |
 
-These are proposed implementation choices. Evidence for the distinctions is in the
+D1 is the product decision. D2–D6 are proposed implementation choices. Evidence for the distinctions is in the
 [research note](README.md) §§1–4, 6, 7 and 9. Use the [contribution rules](../../../CONTRIBUTING.md)
 and [clean-room policy](../../process/CLEAN-ROOM.md). Write each device's contract,
 numbered quirks, open questions and pinned references into its module header before
@@ -35,15 +37,38 @@ coding from that contract and tests. Label tests for reference-only behaviour
 | `top-msm6295` | chip, M1 | Four ADPCM voices, command parsing, sample bus and SS divider. Reuse the shared chip when available. |
 | `crates/top-arcade-cps1` | `layer = "family"`, M1 | Both buses, scheduling, video ASICs, PAL selection, peripherals, chip composition, mono routing and board state. |
 | `top-arcade::romset` | Arcade skeleton | MAME-compatible set, parent, device and region descriptions. Keep archive I/O in the host. |
-| `crates/top-machine-arcade/src/drivers/cps1.rs` | machine, M1 | Bind the catalogue to validated board profiles and construct the driver. Adapt output, input, reset and state to Arcade. |
+| `crates/top-machine-arcade/src/drivers/cps1.rs` | machine, M1 | Construct cabinet profiles only. Adapt JAMMA, kick harness, DIP switches, coin hardware and state to Arcade. |
+| `crates/top-machine-cps-changer` | proposed machine, M1 | Thin console assembly selecting `Cps1Variant::Changer` and home I/O on the same board. |
 | `top-qsound` | chip, M2 | DSP16A-based QSound device, stereo stream and host handshake, reusable by CPS-2. |
-| `crates/top-host-api/src/debug/family/arcade.rs` | host, M3 | Board-specific debugger extension. Use shared CPU, trace and CDL services. |
+| `crates/top-host-api/src/debug/family/` | host, M3 | Expose the common board inspection data through `arcade.rs` and `cps_changer.rs`. |
 
-The machine depends on the board. The family depends only on permitted foundation,
+Both machines depend directly on `top-arcade-cps1`. Implement every board feature
+once there, including the PPU, sound routing and timing. Neither machine depends
+on the other. The board depends only on permitted foundation,
 library, chip and audio crates. Pass typed regions and settings down from the machine.
-Keep the family independent of the Arcade registry, kernel and host. If DSP16A becomes
+Keep the board independent of the Arcade registry, kernel and host. If DSP16A becomes
 a separate chip, compose the two chips in the family. No chip-to-chip dependency.
-Use the Arcade runtime for archive selection, saved media and controller bindings.
+Both runtimes use the same ROM-set resolver. Each owns its bindings and save namespace.
+
+### 2.1. Home console declaration (M1)
+
+Follow [ADR-0064 §§2.1–2.5](../../adr/0064-family-declaration.md) and
+[ADR-0065](../../adr/0065-controls-pointers-and-vibration.md).
+
+1. Declare `crates/top-families/src/family/cps_changer.rs` with key `cps_changer`
+   and label **Capcom - CPS Changer**. The file stem yields `Family::CpsChanger`
+   and `System::CpsChanger`. Keep console-specific text in
+   `locales/<lang>/cps_changer.ftl`. A console research entry under
+   `docs/research/cps_changer/` can link to the shared board specification.
+2. Build the home session in `crates/top-runtime/src/family/cps_changer.rs`.
+   Default to two Super Famicom / CPS Fighter pads with Start, Select and six
+   bindable actions each. Omit coin chutes, operator controls, kick-harness
+   options and cabinet DIP presets. Preserve the program's home start behaviour.
+   Add a desktop module only for console-specific UI.
+3. Classify the validated set before listing or launching. Keep one catalogue
+   with explicit family ownership per recipe. A parent relationship determines
+   where to look for missing members, never which family owns the selected set.
+   Reject a family mismatch at launch. Never list a Changer set twice.
 
 ## 3. Milestone 1 — standard audio and home controls
 
@@ -65,13 +90,15 @@ These are target profiles, with the PAL windows in §7 of the research note.
 | M2 | `captcomm`, `knights` | 10 | 21 configured, CC63B and KR63B respectively | Extra players and retained configuration |
 | M2 | `wof`, `wofch` | 12 | 21 configured and default respectively, TK263B | Compare cabinet and home using QSound |
 
+Route `sfzch` in M1 and `wofch` in M2 to `cps_changer`. Keep `wof` in Arcade.
+Validate the publicity releases independently before assigning a library entry.
 The pinned inventory identifies `ffight`, `captcomm` and `knights` as arcade sets.
 A title sold for Changer does not establish that its home program or PAL matches
 an arcade dump. No distinct home recipes for those three were found in [D 15183–15188].
 Keep them separate pending [U-5603](../../unknowns/U-5603-cps1-changer-boards.md).
 
 1. Pin the source revision on each inventory row. Identify members by size, CRC32
-   and SHA-1. Let Arcade resolve merged, split and non-merged sets, including explicit
+   and SHA-1. Use `top-arcade::romset` for merged, split and non-merged sets with
    clone selection, parent lookup and device dependencies. Use the host's supported
    archives and loose directories. These profiles require no CHD.
 2. Review these proposed layer-2 recipes against each member’s pinned size, CRC32
@@ -113,8 +140,11 @@ Keep them separate pending [U-5603](../../unknowns/U-5603-cps1-changer-boards.md
 
 ### 3.3. Exit criteria
 
-- The Arcade machine starts synthetic standard and Changer sets through the shared
-  loader. Have an optional owner-media run for each admitted profile. With the
+- Scan a mixed synthetic collection. Assert one **Arcade** row and one
+  **Capcom - CPS Changer** row. Each set appears once in its own family. Launch
+  both from the library and headless through the shared loader. Check that the
+  home session has pad bindings and no coin actions, including after relaunch.
+- Have an optional owner-media run for each admitted profile. With the
   media present, reach self-test or attract, start play and record video, audio and
   input checkpoints. Report skipped sets explicitly. Never mark them verified.
 - Restore between two sound-command bytes, midway through a scanline and across
@@ -123,9 +153,10 @@ Keep them separate pending [U-5603](../../unknowns/U-5603-cps1-changer-boards.md
   bank and latch values, both RAMs, video registers, palette, display and pending
   OBJ data, inputs and outputs. Rebuild derived caches. Reject a mismatched set,
   region hash, wiring profile or chip identity.
-- Follow the Arcade state contract. Append identities in `schemas/arcade.lock`
-  and shared chip layouts in `schemas/shared.lock`, bump changed chunk versions
-  or epoch and refresh the applicable standalone identity tests. No host paths,
+- Reject cross-family state loads and isolate persistent media. Append cabinet
+  identities in `schemas/arcade.lock`, console identities in `schemas/cps_changer.lock`
+  and shared chip layouts in `schemas/shared.lock`. Bump changed chunk versions
+  or epoch and refresh the applicable standalone identity tests for both families. No host paths,
   wall clock or thread timing in core state.
 
 ## 4. Milestone 2 — extended boards
@@ -153,7 +184,7 @@ Keep them separate pending [U-5603](../../unknowns/U-5603-cps1-changer-boards.md
   Test execute breakpoints, read/write watchpoints, byte lanes, bank-aware traces,
   single-step and code/data logging (CDL). Debugger reads must leave counters,
   interrupt acknowledge, latches and EEPROM pins untouched.
-- Add Arcade-specific views through the family extension for beam position,
+- Expose the same board views through both family extensions for beam position,
   CPS-A/B registers, selected PAL bank, OBJ list and palette pages. Confirm that
   enabling inspection leaves replay hashes unchanged. Keep commands off the common
   `WorkspaceCommand` enum per [CONTRIBUTING.md](../../../CONTRIBUTING.md).

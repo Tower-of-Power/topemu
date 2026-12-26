@@ -2,12 +2,27 @@
 # Capcom CP System and CPS Changer hardware research
 
 - Date: 2026-12-26
-- Family: `arcade`, driver `cps1`
+- Cabinet family: `arcade`, driver `cps1`
+- Home console: `cps_changer` (`Family::CpsChanger`), library label **Capcom - CPS Changer**
+- Shared hardware: `crates/top-arcade-cps1`
 - Unknown range: U-5600..U-5639
 - Scope: original Capcom boards, home adapter and the boundary with CP System Dash (CPS-1.5).
 - Recommendation: start with *Final Fight*, then *Street Fighter II* and *Street Fighter Zero*
   for Changer. These exercise three different video decoders with the same sound subsystem.
   See the [implementation plan](plan.md).
+
+## Library and hardware boundary
+
+**Product decision.** List CPS-1 cabinets under **Arcade**. Give **Capcom - CPS Changer**
+its own [ADR-0064](../../adr/0064-family-declaration.md) console entry. A home set
+such as `sfzch` or `wofch` appears only there, even when its archive uses the same
+format as an arcade set. The home runtime selects `Cps1Variant::Changer`, two
+Super Famicom / CPS Fighter controller ports and home defaults with no coin chutes.
+Section 4 distinguishes the known input bits from the unresolved button legends.
+
+Both entries use the same board, PPU, sound and scheduling code. The home console
+has its own library identity, bindings and saves. The name `cps1` in this research
+directory identifies the shared hardware.
 
 ## Confidence and scope of evidence
 
