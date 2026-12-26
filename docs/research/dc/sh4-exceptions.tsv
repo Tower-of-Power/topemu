@@ -1,0 +1,69 @@
+event	class	level	order	register	code	target	irq_priority	tie	source	confidence	tie_confidence
+PowerOnReset	reset	1	1	EXPEVT	0x000	0xA0000000	-	-	H 5.2 p152	official	-
+HudiReset	reset	1	1	EXPEVT	0x000	0xA0000000	-	-	H 5.2 p152	official	-
+ManualReset	reset	1	2	EXPEVT	0x020	0xA0000000	-	-	H 5.2 p152	official	-
+InstructionTlbMultipleHit	reset	1	3	EXPEVT	0x140	0xA0000000	-	-	H 5.2 p152	official	-
+DataTlbMultipleHit	reset	1	4	EXPEVT	0x140	0xA0000000	-	-	H 5.2 p152	official	-
+UserBreakBefore	general	2	0	EXPEVT	0x1E0	VBR+0x100|DBR	-	-	H 5.2 p152	official	-
+InstructionAddressError	general	2	1	EXPEVT	0x0E0	VBR+0x100	-	-	H 5.2 p152	official	-
+InstructionTlbMiss	general	2	2	EXPEVT	0x040	VBR+0x400	-	-	H 5.2 p152	official	-
+InstructionTlbProtection	general	2	3	EXPEVT	0x0A0	VBR+0x100	-	-	H 5.2 p152	official	-
+IllegalInstruction	general	2	4	EXPEVT	0x180	VBR+0x100	-	-	H 5.2 p152	official	-
+SlotIllegalInstruction	general	2	4	EXPEVT	0x1A0	VBR+0x100	-	-	H 5.2 p152	official	-
+FpuDisable	general	2	4	EXPEVT	0x800	VBR+0x100	-	-	H 5.2 p152	official	-
+SlotFpuDisable	general	2	4	EXPEVT	0x820	VBR+0x100	-	-	H 5.2 p152	official	-
+Trapa	general	2	4	EXPEVT	0x160	VBR+0x100	-	-	H 5.2 p152	official	-
+DataAddressErrorRead	general	2	5	EXPEVT	0x0E0	VBR+0x100	-	-	H 5.2 p152	official	-
+DataAddressErrorWrite	general	2	5	EXPEVT	0x100	VBR+0x100	-	-	H 5.2 p152	official	-
+DataTlbMissRead	general	2	6	EXPEVT	0x040	VBR+0x400	-	-	H 5.2 p152	official	-
+DataTlbMissWrite	general	2	6	EXPEVT	0x060	VBR+0x400	-	-	H 5.2 p152	official	-
+DataTlbProtectionRead	general	2	7	EXPEVT	0x0A0	VBR+0x100	-	-	H 5.2 p152	official	-
+DataTlbProtectionWrite	general	2	7	EXPEVT	0x0C0	VBR+0x100	-	-	H 5.2 p152	official	-
+FpuException	general	2	8	EXPEVT	0x120	VBR+0x100	-	-	H 5.2 p152	official	-
+InitialPageWrite	general	2	9	EXPEVT	0x080	VBR+0x100	-	-	H 5.2 p152	official	-
+UserBreakAfter	general	2	10	EXPEVT	0x1E0	VBR+0x100|DBR	-	-	H 5.2 p152	official	-
+NMI	interrupt	3	-	INTEVT	0x1C0	VBR+0x600	16	-	H 5.2 p153, 19.5 p833	official	-
+IRL=0	interrupt	4	-	INTEVT	0x200	VBR+0x600	15	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=1	interrupt	4	-	INTEVT	0x220	VBR+0x600	14	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=2	interrupt	4	-	INTEVT	0x240	VBR+0x600	13	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=3	interrupt	4	-	INTEVT	0x260	VBR+0x600	12	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=4	interrupt	4	-	INTEVT	0x280	VBR+0x600	11	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=5	interrupt	4	-	INTEVT	0x2A0	VBR+0x600	10	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=6	interrupt	4	-	INTEVT	0x2C0	VBR+0x600	9	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=7	interrupt	4	-	INTEVT	0x2E0	VBR+0x600	8	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=8	interrupt	4	-	INTEVT	0x300	VBR+0x600	7	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=9	interrupt	4	-	INTEVT	0x320	VBR+0x600	6	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=A	interrupt	4	-	INTEVT	0x340	VBR+0x600	5	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=B	interrupt	4	-	INTEVT	0x360	VBR+0x600	4	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=C	interrupt	4	-	INTEVT	0x380	VBR+0x600	3	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=D	interrupt	4	-	INTEVT	0x3A0	VBR+0x600	2	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL=E	interrupt	4	-	INTEVT	0x3C0	VBR+0x600	1	1	H 5.2 p153, 19.5 p833	official	inferred-high
+IRL0	interrupt	4	-	INTEVT	0x240	VBR+0x600	13	1	H 5.2 p153, 19.4 p831, 19.5 p833	official	inferred-high
+IRL1	interrupt	4	-	INTEVT	0x2A0	VBR+0x600	10	1	H 5.2 p153, 19.4 p831, 19.5 p833	official	inferred-high
+IRL2	interrupt	4	-	INTEVT	0x300	VBR+0x600	7	1	H 5.2 p153, 19.4 p831, 19.5 p833	official	inferred-high
+IRL3	interrupt	4	-	INTEVT	0x360	VBR+0x600	4	1	H 5.2 p153, 19.4 p831, 19.5 p833	official	inferred-high
+H-UDI	interrupt	4	-	INTEVT	0x600	VBR+0x600	IPRC.0	20	H 5.2 p153, 19.5 p833	official	inferred-high
+GPIO.GPIOI	interrupt	4	-	INTEVT	0x620	VBR+0x600	IPRC.12	30	H 5.2 p153, 19.5 p833	official	inferred-high
+DMAC.DMTE0	interrupt	4	-	INTEVT	0x640	VBR+0x600	IPRC.8	40	H 5.2 p154, 19.5 p833	official	inferred-high
+DMAC.DMTE1	interrupt	4	-	INTEVT	0x660	VBR+0x600	IPRC.8	41	H 5.2 p154, 19.5 p833	official	inferred-high
+DMAC.DMTE2	interrupt	4	-	INTEVT	0x680	VBR+0x600	IPRC.8	42	H 5.2 p154, 19.5 p833	official	inferred-high
+DMAC.DMTE3	interrupt	4	-	INTEVT	0x6A0	VBR+0x600	IPRC.8	43	H 5.2 p154, 19.5 p833	official	inferred-high
+DMAC.DMAE	interrupt	4	-	INTEVT	0x6C0	VBR+0x600	IPRC.8	44	H 5.2 p154, 19.5 p833	official	inferred-high
+TMU0.TUNI0	interrupt	4	-	INTEVT	0x400	VBR+0x600	IPRA.12	50	H 5.2 p153, 19.5 p834	official	inferred-high
+TMU1.TUNI1	interrupt	4	-	INTEVT	0x420	VBR+0x600	IPRA.8	60	H 5.2 p153, 19.5 p834	official	inferred-high
+TMU2.TUNI2	interrupt	4	-	INTEVT	0x440	VBR+0x600	IPRA.4	70	H 5.2 p153, 19.5 p834	official	inferred-high
+TMU2.TICPI2	interrupt	4	-	INTEVT	0x460	VBR+0x600	IPRA.4	71	H 5.2 p153, 19.5 p834	official	inferred-high
+RTC.ATI	interrupt	4	-	INTEVT	0x480	VBR+0x600	IPRA.0	80	H 5.2 p153, 19.5 p834	official	inferred-high
+RTC.PRI	interrupt	4	-	INTEVT	0x4A0	VBR+0x600	IPRA.0	81	H 5.2 p153, 19.5 p834	official	inferred-high
+RTC.CUI	interrupt	4	-	INTEVT	0x4C0	VBR+0x600	IPRA.0	82	H 5.2 p153, 19.5 p834	official	inferred-high
+SCI.ERI	interrupt	4	-	INTEVT	0x4E0	VBR+0x600	IPRB.4	90	H 5.2 p153, 19.5 p834	official	inferred-high
+SCI.RXI	interrupt	4	-	INTEVT	0x500	VBR+0x600	IPRB.4	91	H 5.2 p153, 19.5 p834	official	inferred-high
+SCI.TXI	interrupt	4	-	INTEVT	0x520	VBR+0x600	IPRB.4	92	H 5.2 p153, 19.5 p834	official	inferred-high
+SCI.TEI	interrupt	4	-	INTEVT	0x540	VBR+0x600	IPRB.4	93	H 5.2 p153, 19.5 p834	official	inferred-high
+SCIF.ERI	interrupt	4	-	INTEVT	0x700	VBR+0x600	IPRC.4	100	H 5.2 p154, 19.5 p834	official	inferred-high
+SCIF.RXI	interrupt	4	-	INTEVT	0x720	VBR+0x600	IPRC.4	101	H 5.2 p154, 19.5 p834	official	inferred-high
+SCIF.BRI	interrupt	4	-	INTEVT	0x740	VBR+0x600	IPRC.4	102	H 5.2 p154, 19.5 p834	official	inferred-high
+SCIF.TXI	interrupt	4	-	INTEVT	0x760	VBR+0x600	IPRC.4	103	H 5.2 p154, 19.5 p834	official	inferred-high
+WDT.ITI	interrupt	4	-	INTEVT	0x560	VBR+0x600	IPRB.12	110	H 5.2 p153, 19.5 p834	official	inferred-high
+REF.RCMI	interrupt	4	-	INTEVT	0x580	VBR+0x600	IPRB.8	120	H 5.2 p153, 19.5 p834	official	inferred-high
+REF.ROVI	interrupt	4	-	INTEVT	0x5A0	VBR+0x600	IPRB.8	121	H 5.2 p153, 19.5 p834	official	inferred-high

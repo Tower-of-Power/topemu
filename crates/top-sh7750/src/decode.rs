@@ -75,7 +75,7 @@
 //! | Fnm4 Fnm5 | FCMP/EQ, FCMP/GT |
 //! | FnmE | FMAC FR0,FRm,FRn |
 //! | Fn2D Fm3D | FLOAT FPUL,FRn / FTRC FRm,FPUL |
-//! | Fn(nnn0)AD Fm(mmm0)BD | FCNVSD FPUL,DRn / FCNVDS DRm,FPUL |
+//! | F(nnn0)AD F(mmm0)BD | FCNVSD FPUL,DRn / FCNVDS DRm,FPUL |
 //! | F(nnmm)ED | FIPR FVm,FVn |
 //! | F(nn01)FD | FTRV XMTRX,FVn |
 //! | F(nnn0)FD | FSCA FPUL,DRn |
@@ -93,12 +93,14 @@
 //!    forms are not privileged. Flag [`flag::PRIVILEGED`].
 //! 2. **Slot-illegal forms.** JMP, JSR, BRA, BRAF, BSR, BSRF, RTS, RTE, BT,
 //!    BF, BT/S, BF/S, TRAPA, LDC and LDC.L to SR, MOV.W and MOV.L
-//!    @(disp,PC), and MOVA. Flag [`flag::SLOT_ILLEGAL`]. (**high** for the
-//!    branch and SR forms; **medium** for the PC-relative forms being
-//!    exceptions on this part rather than merely unsupported use.)
-//! 3. **FPU forms** raise FPU disable when SR.FD is set: every defined `F`
-//!    word and the FPSCR/FPUL forms of LDS/STS. Flag [`flag::FPU`]. What an
-//!    undefined `F` word does with FD set is U-5202.
+//!    @(disp,PC), and MOVA. Flag [`flag::SLOT_ILLEGAL`]. All are listed
+//!    in \[2] §5.6.2 p173 (official).
+//! 3. **FPU disable.** With SR.FD set, \[2] §5.6.2 pp174–175 includes all
+//!    F-prefix words except `0xFFFD`. It also includes the FPSCR/FPUL forms
+//!    of LDS/STS (official). This predicts disable (0x800/0x820) for the 305
+//!    other unmatched F-prefix words. The CPU rejects failed lookups as
+//!    illegal (0x180/0x1A0) before checking [`flag::FPU`]. The caveat on
+//!    undefined words in pp172–173 leaves this discrepancy open (U-5202).
 //! 4. **Delayed branches.** BRA, BSR, BRAF, BSRF, JMP, JSR, RTS and RTE
 //!    always execute the following instruction first; BT/S and BF/S do so
 //!    when taken, and also execute it (as the ordinary next instruction)
@@ -107,11 +109,11 @@
 //!    defines the arithmetic forms only for even register numbers; FMOV with
 //!    FPSCR.SZ set uses the low bit of the field to choose XD over DR. The
 //!    table accepts every register number for those shared encodings and the
-//!    execution engine must apply the rule. FCNVSD, FCNVDS and FSCA are
-//!    listed with the even-register mask the manual gives; the odd forms are
-//!    undefined (U-5202).
-//! 6. **FSCA and FSRRA** are taken from later SH-4 documentation
-//!    (**medium**, crate root quirk 9, U-5201).
+//!    execution engine must apply the rule. FCNVSD and FCNVDS require
+//!    even fields. Odd fields in `FnFD` can select FTRV, FSCHG or FRCHG.
+//! 6. **FSCA and FSRRA** add 24 words beyond the 234 forms of \[1]
+//!    appendix A (207 entries after merging mode variants). Neither
+//!    edition below lists these two instructions (U-5201, U-5203).
 //! 7. **Cycle counts** are in [`crate::timing`].
 //!
 //! # Known unknowns
@@ -120,10 +122,9 @@
 //!
 //! # References
 //!
-//! See the crate root header: \[1] SH-4 Software Manual, instruction set
-//! summary (tables by function and by instruction code), individual
-//! instruction descriptions, and the notes on slot illegal instructions in
-//! the exception handling chapter.
+//! Crate references \[1] REJ09B0318-0600, tables A.2–A.23 pp410–422,
+//! and \[2] R01UH0456EJ0702, §5.6.2 pp172–175. The per-form comparison
+//! and timings are in `docs/research/dc/sh4.md` and `sh4-timing.tsv`.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
