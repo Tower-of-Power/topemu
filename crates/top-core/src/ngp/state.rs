@@ -90,6 +90,9 @@ impl Stateful for Machine {
         self.board = s.board;
         self.rtc = s.rtc;
         self.mcu = s.mcu;
+        if let Some(link) = &mut self.link {
+            link.rewind();
+        }
         self.cpu.load_scalars(&s.cpu);
         self.sound.load_scalars(&s.sound);
         self.audio.psg.load_scalars(&s.psg);
@@ -506,6 +509,7 @@ impl NgpStateExt for System<Ngp> {
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
+        self.ensure_state_supported()?;
         top_state::encode(self.state(), Form::Positional, out, scratch)
     }
 
@@ -514,6 +518,7 @@ impl NgpStateExt for System<Ngp> {
         bytes: &[u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<(), StateError> {
+        self.ensure_state_supported()?;
         if bytes.len() != self.ngp_positional_size() {
             return Err(StateError::Envelope);
         }
@@ -532,6 +537,7 @@ impl NgpStateExt for System<Ngp> {
         &self,
         scratch: &mut Scratch<Machine>,
     ) -> Result<(usize, usize), Error> {
+        self.ensure_state_supported()?;
         Media::new(&self.machine().config)
             .with(|id| file::buffer_requirements(self.state(), id, scratch))
     }
@@ -541,6 +547,7 @@ impl NgpStateExt for System<Ngp> {
         out: &mut [u8],
         scratch: &mut Scratch<Machine>,
     ) -> Result<usize, Error> {
+        self.ensure_state_supported()?;
         Media::new(&self.machine().config).with(|id| file::encode(self.state(), id, out, scratch))
     }
 
@@ -550,6 +557,7 @@ impl NgpStateExt for System<Ngp> {
         scratch: &mut Scratch<Machine>,
         chunks: &[file::SessionChunk<'_>],
     ) -> Result<usize, Error> {
+        self.ensure_state_supported()?;
         Media::new(&self.machine().config)
             .with(|id| file::encode_with_session(self.state(), id, out, scratch, chunks))
     }
@@ -560,6 +568,7 @@ impl NgpStateExt for System<Ngp> {
         scratch: &mut Scratch<Machine>,
         dir: &mut Directory,
     ) -> Result<LoadReport, Error> {
+        self.ensure_state_supported()?;
         let media = Media::new(&self.machine().config);
         self.access(&KEY).replace_state(|machine| {
             media.with(|id| file::decode(machine, id, bytes, scratch, dir, MediaPolicy::Require))
