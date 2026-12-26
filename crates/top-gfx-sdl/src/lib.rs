@@ -24,6 +24,8 @@
 //!   few thousandths of, a texel edge may take the neighbouring texel.
 #![deny(unsafe_code)]
 mod device;
+mod hdr;
+pub use hdr::HdrStatus;
 
 use device::{Device, Texture};
 use sdl3::render::WindowCanvas;
@@ -143,6 +145,8 @@ pub struct SdlBackend {
     device: Option<Rc<Device>>,
     /// Set by `attach_window`, for good.
     windowed: bool,
+    /// Also suppresses repeated claims after a device loss on this output.
+    hdr_attempt: Option<(u32, top_gfx::hdr::HdrSettings)>,
     composed: Option<Texture>,
     /// One texture for each source of a frame, in drawing order, so the two
     /// pictures of a compare view do not evict each other.
@@ -309,7 +313,7 @@ impl SdlBackend {
         let window = self
             .device
             .as_ref()
-            .filter(|d| matches!(d.as_ref(), Device::Window(_)))
+            .filter(|d| !matches!(d.as_ref(), Device::Surface(_)))
             .cloned();
         self.retire_surface();
         self.device = window;
@@ -368,7 +372,7 @@ impl GfxBackend for SdlBackend {
             low_latency_swap: false,
             gpu_sync: false,
             timing: false,
-            hdr: false,
+            hdr: matches!(self.device.as_deref(), Some(Device::Hdr(_))),
         }
     }
     fn configure_surface(&mut self, cfg: &SurfaceConfig) -> Result<(), GfxError> {
@@ -380,7 +384,7 @@ impl GfxBackend for SdlBackend {
             if let Some(device) = self
                 .device
                 .as_ref()
-                .filter(|d| matches!(d.as_ref(), Device::Window(_)))
+                .filter(|d| !matches!(d.as_ref(), Device::Surface(_)))
             {
                 let composed =
                     device.texture(size, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET)?;
@@ -536,6 +540,7 @@ impl GfxBackend for SdlBackend {
             .texture;
         texture.filter(Filter::Nearest)?;
         texture.blend(SDL_BLENDMODE_NONE)?;
+        texture.mark_game()?;
         #[allow(clippy::cast_precision_loss)]
         texture.copy(Some(SDL_FRect {
             x: dst.x as f32,
@@ -677,7 +682,17 @@ impl GfxBackend for SdlBackend {
         }
         let mut timing = self.timing_enabled.then(top_gfx::PresentTiming::default);
         let mut drawable_available = true;
-        if let Some(tex) = &self.composed {
+        if let (Device::Hdr(hdr), Some(tex)) = (device.as_ref(), &self.composed) {
+            let start = self.timing_enabled.then(std::time::Instant::now);
+            let presented = hdr.present(tex, swaps)?;
+            if let Some(start) = start {
+                timing.as_mut().unwrap().submit += start.elapsed();
+            }
+            if !presented {
+                self.timing = timing;
+                return Ok(PresentFeedback::default());
+            }
+        } else if let Some(tex) = &self.composed {
             let start = self.timing_enabled.then(std::time::Instant::now);
             device.backbuffer().map_err(|_| SurfaceEvent::Lost)?;
             if let Some(start) = start {

@@ -2,6 +2,8 @@
 //! SDL handles stay on the creating thread. Every texture retains its renderer.
 //! All pointers passed to SDL borrow checked slices for the duration of a call.
 #![allow(unsafe_code)]
+mod hdr;
+pub(crate) use hdr::mapping;
 use sdl3::{
     pixels::PixelFormat,
     render::{Canvas, WindowCanvas},
@@ -25,6 +27,7 @@ use top_gfx::{Filter, GfxError, Rect, Wrap};
 pub(crate) enum Device {
     Surface(Canvas<Surface<'static>>),
     Window(WindowCanvas),
+    Hdr(Box<hdr::HdrDevice>),
 }
 type Result<T> = std::result::Result<T, GfxError>;
 fn success(ok: bool) -> Result<()> {
@@ -43,10 +46,17 @@ fn rect(r: Rect) -> Result<SDL_Rect> {
 }
 impl Device {
     pub fn window_vsync(&self) -> bool {
-        matches!(self, Self::Window(canvas) if canvas.window().subsystem().current_video_driver() != "dummy")
+        match self {
+            Self::Window(canvas) => canvas.window().subsystem().current_video_driver() != "dummy",
+            Self::Hdr(_) => true,
+            Self::Surface(_) => false,
+        }
     }
 
     pub fn set_vsync(&self, interval: i32) -> bool {
+        if let Self::Hdr(hdr) = self {
+            return hdr.set_vsync(interval);
+        }
         // The live renderer belongs to this main thread.
         unsafe { sdl3::sys::render::SDL_SetRenderVSync(self.raw(), interval) }
     }
@@ -55,12 +65,14 @@ impl Device {
         match self {
             Self::Surface(c) => c.raw(),
             Self::Window(c) => c.raw(),
+            Self::Hdr(hdr) => hdr.renderer(),
         }
     }
     pub fn name(&self) -> &str {
         match self {
             Self::Surface(c) => &c.renderer_name,
             Self::Window(c) => &c.renderer_name,
+            Self::Hdr(_) => "gpu",
         }
     }
     /// SDL's CPU rasteriser, which works in whole pixels and whole texels.
@@ -117,6 +129,7 @@ impl Device {
             success(match self {
                 Self::Window(_) => SDL_RenderPresent(self.raw()),
                 Self::Surface(_) => sdl3::sys::render::SDL_FlushRenderer(self.raw()),
+                Self::Hdr(_) => false, // Needs the composed texture and a swapchain pass.
             })
         }
     }
@@ -144,6 +157,12 @@ impl Device {
                 dest.copy_from_slice(&src[..row]);
             }
         });
+        if matches!(self, Self::Hdr(_)) {
+            // UI coverage is internal. Read-backs remain opaque SDR.
+            for pixel in dst.chunks_exact_mut(4) {
+                pixel[3] = 255;
+            }
+        }
         Ok(())
     }
 }
@@ -160,6 +179,21 @@ impl Drop for Texture {
     }
 }
 impl Texture {
+    /// The offscreen target stores UI coverage in alpha. The unblended
+    /// game copy resets it without touching RGB, including in compare views.
+    pub fn mark_game(&self) -> Result<()> {
+        if matches!(self.device.as_ref(), Device::Hdr(_)) {
+            // SAFETY: this live texture retains its renderer on this thread.
+            unsafe {
+                success(sdl3_sys::render::SDL_SetTextureAlphaMod(
+                    self.handle.as_ptr(),
+                    0,
+                ))?
+            }
+        }
+        Ok(())
+    }
+
     pub fn target(&self) -> Result<()> {
         unsafe { success(SDL_SetRenderTarget(self.device.raw(), self.handle.as_ptr())) }
     }
