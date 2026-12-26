@@ -49,7 +49,9 @@ const CLEAR: usize = 0xfff;
 
 #[derive(Clone, Copy, Pod)]
 pub(crate) struct Control {
+    #[id(1)]
     pub a: [u16; 32],
+    #[id(2)]
     pub b: [u16; 32],
 }
 
@@ -248,15 +250,15 @@ impl Video {
         let tx = flip(sx, 32);
         let ty = flip(sy, 64);
         let group = if layer == 1 { column & 1 } else { tx / 8 };
-        let p = pen(rom, start + ty * (size / 2).max(8) + group * 4, tx);
-        if p == 15 {
+        let tile_pen = pen(rom, start + ty * (size / 2).max(8) + group * 4, tx);
+        if tile_pen == 15 {
             return None;
         }
         let priority = self
             .ports
             .priority
-            .is_some_and(|ports| b[ports[(attr >> 7) & 3] / 2] & (1 << p) != 0);
-        Some((layer * 512 + (attr & 31) * 16 + p, priority))
+            .is_some_and(|ports| b[ports[(attr >> 7) & 3] / 2] & (1 << tile_pen) != 0);
+        Some((layer * 512 + (attr & 31) * 16 + tile_pen, priority))
     }
 
     fn compose(&mut self, rom: &[u8], x: usize, y: usize) -> usize {
