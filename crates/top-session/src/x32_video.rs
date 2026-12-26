@@ -640,10 +640,12 @@ mod tests {
             (0xc0_0004, 0),
             (0xc0_0000, 0), // MD CRAM[$11] = black
             (0xc0_0004, 0x8711),
+            // Seed word $100 before autofill occupies the draw page in Play.
+            // The line table fills only words $00 through $df.
+            (0x84_0200, 0x0100),
             (0xa1_5184, 223),
             (0xa1_5186, 0),
             (0xa1_5188, 0x100), // every active row points to word $100
-            (0x84_0200, 0x0100),
             (0xa1_5200, mars_colour | 0x8000),
             (0xa1_5202, mars_colour),
             (0xa1_518a, 1),
