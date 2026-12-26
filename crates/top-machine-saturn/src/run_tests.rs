@@ -10,11 +10,12 @@ use top_saturn::map::{BACKUP_RAM_BYTES, BOOT_ROM_BYTES};
 use top_saturn::profile::Profile;
 use top_smpc::Area;
 use top_smpc::rtc::Start;
-use top_state::{StateHash, file::Directory};
+use top_state::{StateError, StateHash, file::Directory};
 use top_time::Time;
 
 use crate::machine::{BootRomSize, ROOM};
 use crate::machine_tests::{START, nmi_count, reset_button_rom, rom, transfer_rom};
+use crate::run::owner;
 use crate::{FirmwareError, FirmwareGroup, Launch, Model, PowerOnError, Saturn, SaturnExt};
 
 const fn launch(rom: &[u8]) -> Launch<'_> {
@@ -55,6 +56,25 @@ fn line(system: &System<Saturn>) -> u64 {
 fn sample_button(system: &mut System<Saturn>) {
     let end = system.saturn_next_field_cut().edge + line(system);
     run_to(system, end);
+}
+
+#[test]
+fn the_reset_switch_preserves_history_and_requires_a_published_cut() {
+    let mut system = power_on(&reset_button_rom(true));
+    let before = system.history_stamp();
+    for pressed in [false, true, true, false] {
+        system.saturn_set_reset_button(pressed).unwrap();
+        assert_eq!(system.machine().devices.hw.board.reset_button, pressed);
+        assert!(system.history_stamp() == before);
+    }
+
+    let _ = system.access(&owner::KEY).begin_pass();
+    assert_eq!(
+        system.saturn_set_reset_button(true),
+        Err(StateError::Provisional)
+    );
+    assert!(!system.machine().devices.hw.board.reset_button);
+    assert!(system.history_stamp() == before);
 }
 
 #[test]
