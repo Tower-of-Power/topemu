@@ -25,7 +25,7 @@ use top_state::{HashCache, Scratch, StateHash, xxh64};
 use crate::{
     IntegrityClaim, IntegrityGate, LynxInitialSaves, LynxLaunchError, LynxManifestData,
     LynxPresentation, LynxSaveStore, SaveWrite, VerifyGate, VerifyHold, WriteAck,
-    lynx::{LYNX_FRAME_CUT, parse_rotation},
+    lynx::{CLAIM_HLE, LYNX_FRAME_CUT, LYNX_HLE_BOOT_KEY, parse_rotation},
     persistence::SaveRam,
     state::positional_error,
     system::stopped,
@@ -428,11 +428,15 @@ impl LynxLinkSession {
         }
         if let Some(claim) = claim {
             for (&seat, boot) in LynxSeat::ALL.iter().zip(&boots) {
-                check_lynx_claim(
-                    core_claim(claim),
-                    matches!(boot.cart.boot_mode(), BootMode::BllDirectLoad { .. }),
-                )
-                .map_err(|error| seat_error(seat, LynxLaunchError::Machine(error)))?;
+                let is_bll = matches!(boot.cart.boot_mode(), BootMode::BllDirectLoad { .. });
+                check_lynx_claim(core_claim(claim), is_bll)
+                    .map_err(|error| seat_error(seat, LynxLaunchError::Machine(error)))?;
+                if !is_bll && boot.boot.is_none() && boot.config.hle_boot {
+                    return Err(seat_error(
+                        seat,
+                        LynxLaunchError::Integrity(DebugError::IntegrityOption(CLAIM_HLE)),
+                    ));
+                }
             }
         }
         let mut machines = Vec::with_capacity(count);
@@ -1116,6 +1120,7 @@ fn boot_seat(
         .is_none_or(|required| required == model);
     let stock = verified
         && !machine.lynx_bll_active()
+        && !machine.lynx_hle_active()
         && machine.lynx_stock_boot()
         && model_compatible
         && boot.config.seed == LynxConfig::default().seed;
@@ -1414,7 +1419,15 @@ impl CoreSession for LynxLinkSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport::default()
+        if self.seats.iter().any(|seat| seat.manifest.hle_boot) {
+            IntegrityReport {
+                options: vec![(LYNX_HLE_BOOT_KEY.into(), "on".into())],
+                hacks: Vec::new(),
+                enhancements: vec![EnhancementClass::MachineAltering],
+            }
+        } else {
+            IntegrityReport::default()
+        }
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {

@@ -129,10 +129,16 @@ pub trait LynxExt: Sized {
     #[must_use]
     fn lynx_bll_active(&self) -> bool;
 
+    /// True when this machine booted via the optional clean-room HLE boot
+    /// alternative (`lynx.hle_boot`, ADR-0005 §8.2, ADR-0027 §9.1).
+    #[must_use]
+    fn lynx_hle_active(&self) -> bool;
+
     /// Check whether this machine's boot mode is admitted under `claim`.
     ///
     /// # Errors
-    /// Refuses BLL `.o` direct load unconditionally under `Hardcore`, `Ranked`, and `Verify`.
+    /// Refuses BLL `.o` direct load and optional HLE boot unconditionally under
+    /// `Hardcore`, `Ranked`, and `Verify`.
     fn lynx_check_claim(&self, claim: LynxClaim) -> Result<(), LynxError>;
 
     /// True when EEPROM or persistent RAM has unconfirmed durable changes.

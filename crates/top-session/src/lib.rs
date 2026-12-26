@@ -160,8 +160,8 @@ pub use top_core::tdo::{
 pub mod jag;
 pub mod lynx;
 pub use lynx::{
-    LYNX_FRAME_CUT, LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxManifestData,
-    LynxPresentation, LynxSession,
+    LYNX_FRAME_CUT, LYNX_HLE_BOOT_KEY, LynxCheckpoint, LynxInitialSaves, LynxLaunchError,
+    LynxManifestData, LynxPresentation, LynxSession,
 };
 mod lynx_link;
 pub use lynx_link::{

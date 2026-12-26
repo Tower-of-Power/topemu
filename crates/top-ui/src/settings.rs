@@ -3458,6 +3458,7 @@ fn is_advanced_option(key: &str) -> bool {
             | "ngcd_copy_protection"
             | "ngp.model"
             | "ngp.hle_bios"
+            | "lynx.hle_boot"
             | "a2600_power_on"
             | "a2600_fast_load"
             | "a2600_elf_fast"

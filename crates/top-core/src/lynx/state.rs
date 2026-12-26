@@ -49,6 +49,7 @@ pub struct Parameters {
     pub(super) config: LynxConfig,
     pub(super) eeprom: Eeprom,
     pub(super) bll_active: bool,
+    pub(super) hle_active: bool,
     media: [Medium; 2],
     geometry: [u8; 45],
 }
@@ -59,6 +60,7 @@ impl Clone for Parameters {
             config: self.config,
             eeprom: self.eeprom,
             bll_active: self.bll_active,
+            hle_active: self.hle_active,
             media: self.media(),
             geometry: self.geometry,
         }
@@ -74,7 +76,12 @@ pub(super) const fn seat_path(path: [u8; 4], seat: u8) -> [u8; 4] {
 }
 
 impl Parameters {
-    pub(super) fn new(config: LynxConfig, boot: Option<&LynxBoot>, cart: &Resolved<'_>) -> Self {
+    pub(super) fn new(
+        config: LynxConfig,
+        boot: Option<&LynxBoot>,
+        hle_active: bool,
+        cart: &Resolved<'_>,
+    ) -> Self {
         let profile = cart.board();
         let (boot_kind, bll_active, bll_load_addr, bll_payload_len, boot_medium) =
             match cart.boot_mode() {
@@ -92,17 +99,30 @@ impl Parameters {
                     },
                 ),
                 BootMode::StockBootRom => {
-                    let boot = boot.expect("stock Lynx boot requires firmware");
-                    (
-                        u8::from(boot.stock),
-                        false,
-                        0,
-                        0,
-                        Medium {
-                            hash: Sha256::digest(boot.bytes).into(),
-                            len: 512,
-                        },
-                    )
+                    if let Some(boot) = boot {
+                        (
+                            u8::from(boot.stock),
+                            false,
+                            0,
+                            0,
+                            Medium {
+                                hash: Sha256::digest(boot.bytes).into(),
+                                len: 512,
+                            },
+                        )
+                    } else {
+                        assert!(hle_active, "stock Lynx boot requires firmware or HLE boot");
+                        (
+                            3u8,
+                            false,
+                            0,
+                            0,
+                            Medium {
+                                hash: [0; 32],
+                                len: 0,
+                            },
+                        )
+                    }
                 }
             };
         let mut geometry = [0; 45];
@@ -131,6 +151,7 @@ impl Parameters {
             config,
             eeprom: profile.eeprom,
             bll_active,
+            hle_active,
             media: [
                 boot_medium,
                 Medium {

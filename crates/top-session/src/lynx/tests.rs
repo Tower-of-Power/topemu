@@ -1607,3 +1607,135 @@ fn every_session_option_has_a_class() {
         assert!(def.enhancement.is_some(), "{} has no class", def.key);
     }
 }
+
+fn cc65_hle_cart(code: &[u8]) -> Vec<u8> {
+    let mut header = [0u8; 64];
+    header[0..4].copy_from_slice(b"LYNX");
+    header[4..6].copy_from_slice(&1024u16.to_le_bytes());
+    header[8..10].copy_from_slice(&1u16.to_le_bytes());
+    let mut bank0 = vec![0u8; 1024];
+    bank0[0] = 0xff;
+    bank0[0x00cb] = 0;
+    bank0[0x00cc..0x00ce].copy_from_slice(&0x00d3u16.to_le_bytes());
+    bank0[0x00ce] = 0x88;
+    bank0[0x00cf..0x00d1].copy_from_slice(&0x0200u16.to_le_bytes());
+    let len = u16::try_from(code.len()).unwrap();
+    bank0[0x00d1..0x00d3].copy_from_slice(&len.to_le_bytes());
+    bank0[0x00d3..0x00d3 + code.len()].copy_from_slice(code);
+    let mut image = header.to_vec();
+    image.extend_from_slice(&bank0);
+    image
+}
+
+#[test]
+fn lynx_hle_boot_session_reports_enhancement_and_refuses_every_claim() {
+    let image = cc65_hle_cart(&[0xa9, 0x42, 0x85, 0x80, 0x80, 0xfe]);
+    let resolved = resolve(&image, ResolveOptions::default()).unwrap();
+    let hle_config = LynxConfig {
+        hle_boot: true,
+        ..LynxConfig::default()
+    };
+
+    // Booting with a claim is refused immediately for Hardcore, Ranked, and Verify.
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert!(matches!(
+            LynxSession::boot(
+                &resolved,
+                hle_config,
+                None,
+                LynxInitialSaves::default(),
+                Some(claim),
+                NonZeroU64::MIN,
+            ),
+            Err(LynxLaunchError::Integrity(DebugError::IntegrityOption(_)))
+        ));
+    }
+
+    let mut session = LynxSession::boot(
+        &resolved,
+        hle_config,
+        None,
+        LynxInitialSaves::default(),
+        None,
+        NonZeroU64::MIN,
+    )
+    .expect("HLE boot starts a LynxSession without a stock boot ROM");
+
+    assert_eq!(session.options().value(LYNX_HLE_BOOT_KEY), Some("on"));
+    assert!(session.manifest_data().hle_boot);
+    assert!(!session.manifest_data().stock_boot);
+    assert_eq!(session.manifest_data().boot_rom_sha256, None);
+
+    let row = session
+        .options()
+        .schema()
+        .iter()
+        .find(|row| row.key == LYNX_HLE_BOOT_KEY)
+        .expect("lynx.hle_boot is in the session option schema");
+    assert_eq!(row.default, "off");
+    assert!(row.takes_effect_on_load);
+    assert_eq!(row.enhancement, Some(EnhancementClass::MachineAltering));
+
+    let report = session.integrity();
+    assert!(
+        report
+            .enhancements
+            .contains(&EnhancementClass::MachineAltering)
+    );
+    assert!(report.hacks.is_empty(), "HLE boot is not a HACK-NNNN entry");
+    assert_eq!(
+        report
+            .options
+            .iter()
+            .find(|(k, _)| k == LYNX_HLE_BOOT_KEY)
+            .map(|(_, v)| v.as_str()),
+        Some("on")
+    );
+
+    // Boot-time option refuses live changes.
+    assert_eq!(
+        session.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: LYNX_HLE_BOOT_KEY.into(),
+                value: "off".into(),
+            },
+        }),
+        Err(EventError::Unsupported)
+    );
+
+    // Entering any integrity claim on an HLE-booted session is refused.
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert_eq!(
+            session.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(CLAIM_HLE))
+        );
+    }
+
+    // Running a field executes the loaded cartridge code cleanly.
+    field(&mut session, &mut Output::default());
+    assert_eq!(session.system.lynx_ram()[0x80], 0x42);
+}
+
+#[test]
+fn lynx_non_hle_session_reports_hle_boot_off() {
+    let mut non_hle = self::session(&[0x80, 0xfe]);
+    assert_eq!(non_hle.options().value(LYNX_HLE_BOOT_KEY), Some("off"));
+    assert_eq!(
+        non_hle
+            .integrity()
+            .options
+            .iter()
+            .find(|(k, _)| k == LYNX_HLE_BOOT_KEY)
+            .map(|(_, v)| v.as_str()),
+        Some("off")
+    );
+}

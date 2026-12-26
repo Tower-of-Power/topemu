@@ -1141,13 +1141,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 "{label}: BLL direct load (HACK-0029) is disabled in Settings → Atari Lynx."
             )));
         }
-        let boot_bytes = if bll_active {
-            None
+        let hle_boot = rt::hle_boot_enabled(crate::launch::lynx::option(
+            &self.config.settings,
+            &key,
+            rt::LYNX_HLE_BOOT_KEY,
+        ));
+        let (boot_bytes, hle_active) = if bll_active {
+            (None, false)
+        } else if hle_boot {
+            (None, true)
         } else {
             let explicit = setup.boot_override.as_deref().or(explicit_bios);
             let boot = rt::resolve_firmware(explicit, bios_dir)
                 .map_err(|error| io::Error::other(format!("{label}: {error}")))?;
-            Some(boot.bytes)
+            (Some(boot.bytes), false)
         };
 
         let model_choice = setup.model.option_value().or_else(|| {
@@ -1167,6 +1174,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 params: LynxLaunchParams {
                     model,
                     bll_direct_load,
+                    hle_boot: hle_active,
                     boot_bytes,
                     geometry,
                     presentation,
