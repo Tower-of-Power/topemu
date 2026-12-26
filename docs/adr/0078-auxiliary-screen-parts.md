@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0078 — Auxiliary-screen parts: docked screen, speaker, buttons and undocked handoff
 
-- Status: Proposed
+- Status: Accepted, 2026-12-26, by the architecture guardian under the owner's delegation
 - Date: 2026-12-26
 - Deciders: the owner, with acceptance delegated to the architecture guardian
 - Inputs: #3302, epic #3062; Dreamcast plan decision D14 and gap G5
