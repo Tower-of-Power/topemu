@@ -127,15 +127,6 @@ fn cmp_flags(dst: u32, src: u32, size: Size, ccr: u16) -> u16 {
     flags
 }
 
-pub(crate) fn read_general(registers: &Registers, reg: GeneralRegister) -> u32 {
-    let idx = usize::from(reg.number & 7);
-    if reg.address {
-        registers.a[idx]
-    } else {
-        registers.d[idx]
-    }
-}
-
 pub(crate) const fn chk_size(opcode: u16) -> Size {
     if opcode & 0x0080 == 0 {
         Size::Long
@@ -249,8 +240,8 @@ where
     if size == Size::Byte {
         return Err(RmwCheckError::InvalidSize);
     }
-    let addr1 = read_general(registers, pair1.0);
-    let addr2 = read_general(registers, pair2.0);
+    let addr1 = registers.read_general(pair1.0);
+    let addr2 = registers.read_general(pair2.0);
     let mem1 = read_sized(addr1, size, &mut access);
     let mem2 = read_sized(addr2, size, &mut access);
     let success = compare_values(size, (pair1.1, mem1), Some((pair2.1, mem2)), registers);
@@ -353,7 +344,7 @@ pub(crate) fn check_pair(
 ) -> CheckOutcome {
     let (value, lower, upper, cmp_mask) = if spec.register.address {
         (
-            read_general(registers, spec.register),
+            registers.read_general(spec.register),
             sign_extend(raw_lower, size),
             sign_extend(raw_upper, size),
             0xFFFF_FFFF,
@@ -361,7 +352,7 @@ pub(crate) fn check_pair(
     } else {
         let mask = size.mask();
         (
-            read_general(registers, spec.register) & mask,
+            registers.read_general(spec.register) & mask,
             raw_lower & mask,
             raw_upper & mask,
             mask,

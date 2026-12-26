@@ -115,11 +115,13 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     write(&exact.slots[slot.index()], &before, 10);
 
     config.options.insert(EXECUTION_PROFILE_KEY.into(), "play".into());
-    let play = files(&config);
+    let play = exact.clone().with_slot_profile(
+        exact.slots[0].parent().unwrap(), &key, Some("jag-play"),
+    ).unwrap();
     let play_bytes = save(ExecutionProfile::Play, "Play checkpoint");
     write(&play.slots[slot.index()], &play_bytes, 20);
     write(&play.slots[later.index()], &play_bytes, 30);
-    assert_eq!(latest(&config), later);
+    assert_eq!(latest(&config), slot);
 
     config.options.insert(EXECUTION_PROFILE_KEY.into(), "exact".into());
     assert_eq!(latest(&config), slot);
@@ -171,22 +173,19 @@ fn tdo_thumbnail_and_continue_use_the_selected_profile_and_ignore_the_other() {
     let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
     let profile_key = top_session::TDO_EXECUTION_KEY;
 
-    // Default profile is Play: an Exact slot alone shows neither thumbnail nor Continue.
-    config.options.insert(profile_key.into(), "exact".into());
+    // A legacy Play preference still opens the Exact slots.
     let exact = files(&config);
     write(&exact.slots[slot.index()], &exact_bytes, 10);
     assert_eq!(latest(&config).unwrap().slot, slot);
     assert_eq!(latest(&config).unwrap().thumbnail.size, [width, height]);
     config.options.insert(profile_key.into(), "play".into());
-    assert!(latest(&config).is_none());
+    assert_eq!(latest(&config).unwrap().slot, slot);
 
-    // A Play slot appears under Play, while Exact still sees only its own slot.
-    let play = files(&config);
-    assert_eq!(play.slots[later.index()].parent().unwrap().file_name().unwrap(), "tdo-play");
-    write(&play.slots[later.index()], &play_bytes, 30);
-    let play_latest = latest(&config).unwrap();
-    assert_eq!((play_latest.slot, play_latest.unix_seconds), (later, Some(30)));
-    assert_eq!(play_latest.thumbnail.size, [width, height]);
+    // Keep an old Play file out of Continue even when it is newer.
+    let path = &exact.slots[later.index()];
+    let legacy = path.parent().unwrap().join("tdo-play").join(path.file_name().unwrap());
+    write(&legacy, &play_bytes, 30);
+    assert_eq!(latest(&config).unwrap().slot, slot);
 
     config.options.insert(profile_key.into(), "exact".into());
     assert_eq!(latest(&config).unwrap().slot, slot);

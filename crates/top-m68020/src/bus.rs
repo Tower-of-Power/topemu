@@ -42,7 +42,7 @@ pub const FC_USER_PROGRAM: u8 = 2;
 pub const FC_SUPERVISOR_DATA: u8 = 5;
 /// Supervisor program space.
 pub const FC_SUPERVISOR_PROGRAM: u8 = 6;
-/// CPU space: interrupt acknowledge and breakpoint acknowledge.
+/// CPU space: acknowledgements, module access control and coprocessor registers.
 pub const FC_CPU: u8 = 7;
 
 /// Stages of the instruction pipe. (Official \[1] section 1.6.)

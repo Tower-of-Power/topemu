@@ -64,6 +64,7 @@ mod pce_saves;
 mod performance;
 mod playback;
 mod presentation;
+mod profiles;
 mod recent_saves;
 mod redraw;
 mod rumble;
@@ -313,7 +314,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
     crate::diagnostic_log::runtime_console();
     let legacy = config_directory()?;
     let (folders, config, mut warnings) = crate::folders::startup(legacy)?;
-    warnings.extend(config.warnings().iter().map(ToString::to_string));
+    warnings.extend(profiles::warnings(&config));
     let (hotkeys, unreadable) = library::load_hotkeys(&config.settings.hotkeys);
     warnings.extend(unreadable);
 
@@ -654,7 +655,9 @@ fn event_loop(
         }
         let (changed, ticket) = app.refresh_game();
         let changed = app.refresh_compare() || changed;
-        app.sync_presenter(window);
+        if app.sync_display(window)? {
+            redraw_state.request_immediate();
+        }
         let title = app
             .game
             .as_ref()

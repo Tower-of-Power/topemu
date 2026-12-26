@@ -38,6 +38,12 @@ impl Arcade {
         kept: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
+        if crate::REGISTRY
+            .game(game.set.set_name)
+            .is_some_and(|known| known.driver.board_id != game.driver.board_id)
+        {
+            return Err(StateError::Identity);
+        }
         let banks = game.driver.dips;
         if banks.len() != dips.len()
             || !banks
@@ -51,12 +57,22 @@ impl Arcade {
             (BoardId::TestBoard, [bank]) => {
                 Self::power_on(BoardId::TestBoard, regions, *bank, kept, instance)
             }
+            (BoardId::System32, [bank]) => Self::start(
+                Machine::System32(crate::drivers::system32::Cabinet::new(
+                    game, regions, *bank, kept,
+                )?),
+                instance,
+            ),
             (BoardId::Cps1, [a, b, c]) if kept.is_none() => Self::start(
                 Machine::Cps1(crate::drivers::cps1::Cabinet::new(
                     game,
                     regions,
                     [*a, *b, *c],
                 )?),
+                instance,
+            ),
+            (BoardId::Cps2, []) => Self::start(
+                Machine::Cps2(crate::drivers::cps2::Cabinet::new(game, regions, kept)?),
                 instance,
             ),
             (BoardId::Frogger, [bank]) if kept.is_none() => Self::start(
@@ -79,7 +95,9 @@ impl Arcade {
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         let machine = match board {
-            BoardId::Cps1 => return Err(StateError::InvalidScalar),
+            BoardId::Cps1 | BoardId::Cps2 | BoardId::System32 => {
+                return Err(StateError::InvalidScalar);
+            }
             BoardId::Frogger => {
                 return Self::from_game(&frogger::GAME, regions, &[dips], kept, instance);
             }
@@ -145,6 +163,15 @@ pub trait ArcadeExt {
     /// # Errors
     /// Refuses a provisional machine or undefined player bits.
     fn arcade_set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError>;
+
+    /// Sample the System 32 board test contact and driving axes at this cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or a different board.
+    fn arcade_set_system32_panel(
+        &mut self,
+        panel: crate::drivers::system32::Panel,
+    ) -> Result<(), StateError>;
 
     /// Presses the reset button.
     ///
@@ -226,6 +253,19 @@ pub trait ArcadeExt {
 }
 
 impl ArcadeExt for System<Arcade> {
+    fn arcade_set_system32_panel(
+        &mut self,
+        panel: crate::drivers::system32::Panel,
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::System32(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            c.set_panel(panel);
+            Ok(())
+        })
+    }
+
     fn arcade_set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
         self.access(&owner::KEY)
             .admit(|machine| machine.set_inputs(inputs))

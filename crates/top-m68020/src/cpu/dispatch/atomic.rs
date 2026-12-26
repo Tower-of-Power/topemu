@@ -41,7 +41,8 @@ impl Cpu {
             EXECUTE => {
                 if double {
                     let address = |word| {
-                        exec_atomic::read_general(&self.registers, GeneralRegister::from_word(word))
+                        self.registers
+                            .read_general(GeneralRegister::from_word(word))
                     };
                     self.sequencer.address = address(first);
                     self.pending.cas2_address = address(second);

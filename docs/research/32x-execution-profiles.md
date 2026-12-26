@@ -32,30 +32,66 @@ palette accesses force service independently. CD uses **10 Main clocks**
 and binds its own profile before execution. Strict CD Play is refused.
 Cartridge qualification cannot establish CD timing.
 
-**Qualification gap.** The same authored cartridge records the following
-guest results. The difference is observable even without a debugger.
+## What blocks Play qualification
 
-| Observation | Serial | Cooperative |
+The [guest tests](../../crates/top-core/tests/support/x32_qualification.rs)
+run the same synthetic programs under serial Exact and legacy cooperative
+Play on cartridge, disc boot and cartridge boot with CD. Each cold start
+checks the active board. No external firmware or assembled images are needed.
+
+| Guest observation | Serial | Legacy cooperative |
 | --- | --- | --- |
-| Successful simultaneous SH-2 `TAS.B` attempts | Two | One |
-| Free-running counter deltas for hot / direct SDRAM reads | 23 / 67 | 23 / 23 |
+| Extra FRC ticks for 32 through-alias reads versus 32 warmed cache hits | More than one | Within one tick of the hot loop |
+| Two SHs attempt `TAS.B` on an initially clear byte | Both publish success | One publishes success |
+| Main rewrites pixel word `$100` while filling words `$00–$DF` | Reads the new `$2468` | Reads the old `$1357` |
 
-These are emulator results. The lock on hardware remains
+Both SH loops must read the seeded word. The divide-by-eight free-running
+counter (FRC) can round equal intervals a tick apart. The historical
+[peer cartridge](../../testroms/x32/peer/README.md) recorded hot/direct
+deltas of 23/67 on the arbitrated board and 23/23 on the epoch-26 peer
+board. That development board and today's demand interpreter are separate
+implementations. The assembled test is ignored in ordinary CI. Its absolute
+counts are specific to its program and schedule.
+
+Both TAS contenders publish a completion bit in COMM and the lock byte
+must end at `$80`. This tests emulator ordering. The hardware lock remains
 [U-0599](../unknowns/U-0599-32x-sh-pair-tas-bus-lock.md).
-The Accepted decision covers the cadence. The differing lock and memory
-rules are Approximate relative to the serial model. Preserve the legacy
-board for replay. Before declaring Play under ADR-0076, resolve those
-differences or reserve the differing rules for Fast and describe them in
-its help. Neither system has a selectable Fast profile here.
+Main checks busy on both sides of the pixel write and reads back the
+last filled word after busy clears. The same disjoint write exposed the
+missing MARS pixels in the original CD video fixture. Hardware collisions
+remain [U-0050](../unknowns/U-0050-x32-framebuffer-access-fen-pen.md) and
+[U-0055](../unknowns/U-0055-x32-vdp-internals-framebuffer-timing.md).
 
-**Draw-page contention.** Both cooperative boards also drop a Main
-draw-page write while autofill is busy. The serial model accepts the
-write with MD ownership and reports `VdpTiming`. This is Approximate.
-In the original video fixture, filling line-table words `$00–$DF` before
-writing pixel word `$100` left only MD winners on CD Play. The mux tests
-now seed that disjoint word first so both sources contribute. Hardware
-collisions remain [U-0050](../unknowns/U-0050-x32-framebuffer-access-fen-pen.md)
-and [U-0055](../unknowns/U-0055-x32-vdp-internals-framebuffer-timing.md).
+## What cooperative parity requires
+
+The Accepted decision covers cadence. These three rules are Approximate.
+Keep both systems at the Exact-only declaration under ADR-0076 and retain
+the old cooperative identity for replay.
+
+* **SDRAM.** `PlayState::immediate_sdram` and `Sh7604::play_memory` bypass
+  `PlayPort::admit`. A direct read samples immediately, a write changes
+  memory immediately and a miss captures a whole line before paying 12 SH
+  clocks. Serial `pair_timing` charges a direct read 12 clocks, a write
+  2 per word and a rotated fill 3 per longword beat. Serial FRT register
+  accesses also cost 11 clocks. Charging after a callback cannot move a
+  sample or undo a write already visible to the peer.
+* **TAS.** The demand interpreter can complete both operands without a
+  peer offer. Serial `grant_frontier` arbitrates the read and write
+  separately, so a competing read can precede the first write. The
+  development peer board's explicit lock cannot reproduce this ordering.
+* **Autofill.** With MD ownership, `Video::access` accepts the write and
+  reports `VdpTiming`. `Video::cooperative_access` commits the fill at
+  trigger and drops the busy write. Accepting the write alone would still
+  reverse the order for overlapping words. Preserve the model's pending
+  fill, latched page and completion edge across cuts.
+
+After [#4633](https://github.com/Tower-of-Power/topemu/pull/4633), the
+shared SH interpreter needs resumable admission **before** the effect.
+Order competing CPU and DMA requests, preserve cache and timer state and
+resume paid work exactly once across a cut. Compare the guest results
+again, verify File and port-movie replay and measure the revised cooperative
+board against the legacy one on Shiki before qualifying Play. The cost of
+that arbitration is still unknown.
 
 ## Proved Play path on both boards
 
@@ -134,3 +170,9 @@ single-source for the reference-emulator cadence).
   with `crates/top-session/src/x32_video.rs:633-653` and the
   [CD Play fixture result](https://github.com/Tower-of-Power/topemu/actions/runs/51932952506/job/160572661995).
   High confidence for the emulator behaviour only.
+- At `4e15c7e65`, high confidence for the implementation. See
+  `crates/top-sh7604/src/play.rs:188-201,437-504,678-765,824-857`,
+  `crates/top-sh7604/src/peripherals.rs:1084-1108,1166-1183`,
+  `crates/top-core/src/x32/pair/direct.rs:191-211`,
+  `x32/pair.rs:2723-2745,3308-3332`, `x32/pair/peer.rs:66-109` and
+  `x32/video.rs:889-930,1219-1293`.

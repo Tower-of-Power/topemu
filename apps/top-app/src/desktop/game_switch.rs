@@ -109,17 +109,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         &self,
         game: impl Into<Locator>,
     ) -> Result<launch::Staged, launch::Refusal> {
-        let locator = game.into();
+        self.stage_with_config(&game.into(), &self.config.settings)
+    }
+
+    pub(super) fn stage_with_config(
+        &self,
+        locator: &Locator,
+        config: &top_runtime::config::Config,
+    ) -> Result<launch::Staged, launch::Refusal> {
         let fallback = self
             .game
             .as_ref()
             .filter(|game| game.files.notice.is_some())
             .map(|game| (game.key.as_str(), &game.files));
         launch::stage_located(
-            &self.config.settings,
+            config,
             &self.folders,
-            &locator,
-            self.library.declared(&locator),
+            locator,
+            self.library.declared(locator),
             fallback,
             &self.load_trace,
         )

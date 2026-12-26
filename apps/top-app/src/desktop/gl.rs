@@ -230,6 +230,11 @@ impl<T: Send + 'static> Builds<T> {
         self.current.as_ref().map(|compile| compile.preset)
     }
 
+    /// SDL GPU must not claim the window while a worker still owns GL.
+    pub fn retains_context(&self) -> bool {
+        self.current.is_some() || !self.superseded.is_empty() || self.held
+    }
+
     pub fn start(&mut self, compile: Compile<T>) {
         self.supersede();
         self.current = Some(compile);

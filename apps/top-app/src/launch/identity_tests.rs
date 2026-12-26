@@ -297,7 +297,7 @@ fn a_cartridge_without_its_firmware_keeps_its_key_and_its_state_file() {
     assert_eq!(player.slot(&files), format!("fds-{key}.slot1.state"));
 }
 
-/// A state of the fast profile has a folder of its own.
+/// Legacy Play preferences resolve to the original Exact files.
 #[test]
 fn a_jaguar_cartridge_keeps_its_state_files() {
     let mut player = Player::new();
@@ -311,7 +311,7 @@ fn a_jaguar_cartridge_keeps_its_state_files() {
     fs::write(&named.slots[0], b"state").unwrap();
     for (profile, slot) in [
         ("exact", "one.slot1.state".to_owned()),
-        ("play", format!("jag-play/{key}.slot1.state")),
+        ("play", "one.slot1.state".to_owned()),
     ] {
         player.config.options.insert(
             top_session::jag::EXECUTION_PROFILE_KEY.into(),
@@ -492,7 +492,7 @@ fn a_sega_disc_set_keeps_its_keys_and_its_state_files() {
     );
     assert_eq!(
         player.slot(&staged.files),
-        "32x-cd-f98aae06c369a8fef4d34bdb140997701d1e80d278fd79d54b9f5c46255ff52e.slot1.state"
+        "exact/32x-cd-f98aae06c369a8fef4d34bdb140997701d1e80d278fd79d54b9f5c46255ff52e.slot1.state"
     );
 }
 

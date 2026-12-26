@@ -27,7 +27,9 @@ use top_runtime::{
         TdoRuntimeSession,
     },
 };
-use top_session::{TDO_EXECUTION_KEY as EXECUTION, TdoExecutionProfile};
+#[cfg(test)]
+use top_session::TDO_EXECUTION_KEY as EXECUTION;
+use top_session::TdoExecutionProfile;
 use top_ui::{
     game_list::System,
     settings::{BiosRow, DataFolder},
@@ -46,9 +48,6 @@ pub(crate) const MODEL: &str = "tdo.model";
 pub(crate) const CLOCK: &str = "tdo.clock";
 pub(crate) const FIRMWARE: &str = "tdo.firmware";
 const FAULTS: &str = "tdo.guest_faults";
-/// The profile of a game with no choice of its own (ADR-0026, "Becoming the
-/// default"). Changing this constant is all it takes to change the default.
-const DEFAULT_EXECUTION: TdoExecutionProfile = TdoExecutionProfile::Play;
 pub(crate) const PORTS: [&str; 2] = ["tdo.port1", "tdo.port2"];
 const PAGE: &str = "general";
 const PROFILES: [(&str, TdoModel, TdoProfile); 8] = {
@@ -86,8 +85,6 @@ const CLOCKS: [(&str, &str, TdoClockMultiplier); 8] = {
         ("4", "4×", C::X4),
     ]
 };
-const EXECUTIONS: [TdoExecutionProfile; 2] =
-    [TdoExecutionProfile::Exact, TdoExecutionProfile::Play];
 const DEVICES: [(&str, &str, u32); 7] = [
     ("none", "tdo-device-none", 0),
     ("pad", "tdo-device-pad", 1),
@@ -130,16 +127,12 @@ fn state_key(game: &str, machine: &TdoConfig, system: [u8; 32], kanji: Option<[u
     format!("tdo-{:x}", hash.finalize())
 }
 
-/// The game's choice, then the global one, then the default. A value that is
-/// not a profile counts as no choice, as the settings page shows it.
 fn execution(config: &Config, game: &str) -> TdoExecutionProfile {
-    let game = config.game_options.get(game);
-    [game, Some(&config.options)]
-        .into_iter()
-        .flatten()
-        .filter_map(|options| options.get(EXECUTION))
-        .find_map(|value| EXECUTIONS.into_iter().find(|it| it.key() == value))
-        .unwrap_or(DEFAULT_EXECUTION)
+    use top_host_api::ExecutionProfile;
+    match config.execution_profile(System::Tdo, Some(game), ExecutionProfile::Play) {
+        ExecutionProfile::Play => TdoExecutionProfile::Play,
+        ExecutionProfile::Exact | ExecutionProfile::Fast => TdoExecutionProfile::Exact,
+    }
 }
 
 fn execution_label(execution: TdoExecutionProfile) -> String {
@@ -413,25 +406,6 @@ pub(crate) fn ports(config: &Config, game: &str) -> [u32; 2] {
     })
 }
 
-fn execution_option() -> OptionDef {
-    OptionDef {
-        key: EXECUTION.into(),
-        label: t!("option-tdo-execution"),
-        description: t!("option-tdo-execution.help"),
-        category: Some(PAGE.into()),
-        values: EXECUTIONS
-            .into_iter()
-            .map(|execution| OptionValue {
-                key: execution.key().into(),
-                label: execution_label(execution),
-            })
-            .collect(),
-        default: DEFAULT_EXECUTION.key().into(),
-        takes_effect_on_load: true,
-        enhancement: Some(EnhancementClass::MachineAltering),
-    }
-}
-
 pub(crate) fn options() -> Vec<OptionDef> {
     let row =
         |key: &str, label: String, description: String, values, default: &str, class| OptionDef {
@@ -486,7 +460,6 @@ pub(crate) fn options() -> Vec<OptionDef> {
             "configured",
             configuration,
         ),
-        execution_option(),
         row(
             CLOCK,
             t!("tdo-clock"),
@@ -957,31 +930,19 @@ mod tests {
     }
 
     #[test]
-    fn execution_profile_follows_the_game_then_the_global_choice_then_the_default() {
+    fn tdo_defaults_to_exact_and_keeps_legacy_play_out_of_settings() {
         let game = "tdo-disc-fixture";
         let mut config = Config::default();
-        let row = options()
-            .into_iter()
-            .find(|row| row.key == EXECUTION)
-            .unwrap();
-        assert_eq!(row.default, DEFAULT_EXECUTION.key());
-        assert_eq!(execution(&config, game), DEFAULT_EXECUTION);
-        for (global, own, expected) in [
-            ("play", None, TdoExecutionProfile::Play),
-            ("exact", None, TdoExecutionProfile::Exact),
-            ("exact", Some("play"), TdoExecutionProfile::Play),
-            ("play", Some("exact"), TdoExecutionProfile::Exact),
-            ("exact", Some("fast"), TdoExecutionProfile::Exact),
-            ("fast", None, DEFAULT_EXECUTION),
-        ] {
-            config.options.insert(EXECUTION.into(), global.into());
-            let options = config.game_options.entry(game.into()).or_default();
-            options.clear();
-            if let Some(own) = own {
-                options.insert(EXECUTION.into(), own.into());
-            }
-            assert_eq!(execution(&config, game), expected, "{global} {own:?}");
-        }
+        assert!(options().iter().all(|row| row.key != EXECUTION));
+        assert_eq!(execution(&config, game), TdoExecutionProfile::Exact);
+        config.options.insert(EXECUTION.into(), "play".into());
+        assert_eq!(execution(&config, game), TdoExecutionProfile::Exact);
+        config
+            .game_options
+            .entry(game.into())
+            .or_default()
+            .insert(EXECUTION.into(), "play".into());
+        assert_eq!(execution(&config, game), TdoExecutionProfile::Exact);
     }
 
     /// Slot N of each profile is a file of its own, so a save under Play
@@ -1004,11 +965,10 @@ mod tests {
         let state = |execution| boot(execution).save_bytes(StateContext::File).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::legacy(dir.path().to_owned());
-        let mut config = Config::default();
-        let mut files = |choice: &str| {
-            config.options.insert(EXECUTION.into(), choice.into());
-            let machine = machine_config(&config, "tdo-empty", TdoProfile::Fz1Usa);
-            assert_eq!(machine.execution.key(), choice);
+        let config = Config::default();
+        let files = |choice| {
+            let machine =
+                machine_config(&config, "tdo-empty", TdoProfile::Fz1Usa).with_execution(choice);
             let key = state_key("tdo-empty", &machine, [0x11; 32], None);
             game_files(&folders, &config, &machine, &key).unwrap()
         };
@@ -1017,10 +977,10 @@ mod tests {
             std::fs::write(path, bytes).unwrap();
         };
 
-        let exact = files("exact");
+        let exact = files(TdoExecutionProfile::Exact);
         let before = state(TdoExecutionProfile::Exact);
         write(&exact.slots[2], &before);
-        let play = files("play");
+        let play = files(TdoExecutionProfile::Play);
         assert_eq!(play.save, exact.save);
         assert_eq!(
             play.slots[2].parent().unwrap().file_name().unwrap(),
@@ -1030,7 +990,7 @@ mod tests {
         assert_ne!(saved, before);
         write(&play.slots[2], &saved);
 
-        let again = files("exact");
+        let again = files(TdoExecutionProfile::Exact);
         assert_eq!(again.slots, exact.slots);
         let loaded = std::fs::read(&again.slots[2]).unwrap();
         assert_eq!(loaded, before);
@@ -1106,7 +1066,7 @@ mod tests {
             .get_mut(&key)
             .unwrap()
             .insert(EXECUTION.into(), "play".into());
-        assert!(!lookup.has_slot(&folders, &config, &key));
+        assert!(lookup.has_slot(&folders, &config, &key));
     }
 
     #[test]

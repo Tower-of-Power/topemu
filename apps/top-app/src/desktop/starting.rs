@@ -52,6 +52,17 @@ pub(super) struct Built {
 }
 
 impl Built {
+    fn execution_matches(&self, choice: top_host_api::ExecutionProfile) -> bool {
+        let Ok((core, _)) = &self.session else {
+            // Preserve the launcher's own error if construction failed.
+            return true;
+        };
+        core.0
+            .as_ref()
+            .and_then(|game| game.execution.as_ref())
+            .is_some_and(|report| report.valid() && report.selected == choice)
+    }
+
     pub(super) fn into_parts(
         self,
     ) -> (
@@ -104,14 +115,18 @@ impl NewCore {
         if performance {
             core.send(Command::Performance(true))?;
         }
-        let entries = core.runtime.inspect(|_, inspected| inspected.entries)?;
-        entries.recv().map_err(|_| {
+        let entries = core
+            .runtime
+            .inspect(|_, inspected| (inspected.execution, inspected.entries))?;
+        let (execution, entries) = entries.recv().map_err(|_| {
             // The core thread dropped the question: it has gone.
             io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "The core stopped while the game was starting.",
             )
-        })
+        })?;
+        core.execution = execution;
+        Ok(entries)
     }
 
     /// Put the movie in, before anything else reaches the machine.
@@ -165,6 +180,8 @@ pub(super) struct Queued {
 pub(super) enum After {
     #[default]
     Nothing,
+    /// Commit the per-game preference only once its cold boot succeeds.
+    Profile(super::profiles::Selection),
     /// The rest of a move between locked and unlocked time.
     Rejoin(Box<Rejoin>),
     /// Continue screen 1's game from this state.
@@ -282,8 +299,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.start_refused(&locator, Problem::worker_stopped(None), resume);
                 Ok(())
             }
-            Some(built) if restage => {
-                // The game was prepared with the old settings.
+            Some(built)
+                if restage
+                    || matches!(&then, After::Profile(selection)
+                if self.profile_locked() || !built.execution_matches(selection.choice)) =>
+            {
+                // The prepared game must still match the requested unlocked session.
                 drop(built);
                 self.start_refused(&locator, Problem::settings_changed(), resume);
                 Ok(())
@@ -438,6 +459,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn after_start(&mut self, then: After, started: bool) {
         match then {
             After::Nothing => {}
+            After::Profile(selection) => {
+                if started {
+                    self.remember_profile(&selection);
+                }
+            }
             After::Rejoin(rejoin) => self.rejoin(*rejoin, started),
             After::PutBack { image, running } => {
                 if started {

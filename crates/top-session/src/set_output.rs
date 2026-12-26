@@ -13,6 +13,10 @@ pub(crate) struct Output {
     pub(crate) samples: Vec<[i16; 2]>,
 }
 impl Sink for Output {
+    fn frame_with_width(&mut self, tick: u64, pixels: &[u32], width: u16) {
+        self.width = width;
+        Sink::frame(self, tick, pixels);
+    }
     fn frame(&mut self, _: u64, pixels: &[u32]) {
         self.paint(pixels.iter().copied());
     }
@@ -21,12 +25,17 @@ impl Sink for Output {
     }
 }
 impl Output {
+    // A narrow active area retains the full backing stride.
+    pub(crate) fn pitch(&self) -> u32 {
+        u32::try_from(self.pixels.len() / usize::from(self.height)).unwrap()
+    }
+
     pub(crate) fn frame(&self) -> FrameRef<'_> {
         FrameRef {
             pixels: &self.pixels,
             width: self.width.into(),
             height: self.height.into(),
-            pitch: u32::from(self.width) * 4,
+            pitch: self.pitch(),
             format: top_host_api::PixelFormat::Xrgb8888,
             aspect: self.aspect,
             field: None,
@@ -42,17 +51,18 @@ impl Output {
         );
     }
 
-    // Live and restored rasters are both in scan order. Width and height
-    // are the final cabinet dimensions after rotation.
+    // Live and restored rasters are both in scan order. Reflect or rotate
+    // the complete backing surface before exposing the current crop.
     fn paint(&mut self, pixels: impl Iterator<Item = u32>) {
-        let width = usize::from(self.width);
         let height = usize::from(self.height);
+        let width = self.pixels.len() / (4 * height);
         for (i, pixel) in pixels.enumerate() {
             let dest = match self.orientation {
                 ScreenOrientation::Rot0 => i,
                 ScreenOrientation::Rot90 => (height - 1 - i % height) * width + i / height,
                 ScreenOrientation::Rot180 => width * height - 1 - i,
                 ScreenOrientation::Rot270 => (i % height) * width + width - 1 - i / height,
+                ScreenOrientation::FlipY => (height - 1 - i / width) * width + i % width,
             };
             self.pixels[dest * 4..dest * 4 + 4].copy_from_slice(&pixel.to_ne_bytes());
         }

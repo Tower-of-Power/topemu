@@ -313,3 +313,129 @@ fn frogger_file_and_rewind_resume_both_cpus_mid_scanline() {
     assert!(wrong.arcade_decode(&rewind, &mut scratch).is_err());
     assert_eq!(wrong.cut(), Time::arcade(0));
 }
+
+#[test]
+fn cps2_boot_signatures_kick_harness_and_stereo_scanout() {
+    use crate::{ArcadeMachine, NvramKind, romset::cps2};
+    use top_arcade_cps2::FRAME_TICKS;
+    let game = REGISTRY.game("cps2_test").unwrap();
+    assert_eq!(game.driver.board_id, BoardId::Cps2);
+    assert_eq!(game.driver.nvram[0].kind, NvramKind::Eeprom93c46);
+    let regions = cps2::diagnostic_regions(&REGISTRY).unwrap();
+    let mut system = Arcade::from_game(game, &regions, &[], None, NonZeroU64::MIN).unwrap();
+    assert_eq!(system.machine().nvram(), &[0xff; 128]);
+    let mut held = CabinetInput::IDLE;
+    held.players[0].bits = Player::LEFT | Player::START | 0x80;
+    held.players[1].bits = Player::UP | 0x200;
+    held.switches.bits = Switch::COIN2 | Switch::SERVICE1 | Switch::TEST;
+    system.arcade_set_inputs(held).unwrap();
+    assert_eq!(system.machine().inputs(), held);
+    let prefix = run(&mut system, 5000);
+    assert_eq!(prefix.samples, [(0, [0; 2])]);
+    assert!(prefix.frames.is_empty());
+    let tail = run(&mut system, FRAME_TICKS * 2);
+    assert_eq!(tail.samples.len(), 1609);
+    for (i, event) in tail.samples.iter().enumerate() {
+        assert_eq!(*event, ((i as u64 + 1) * 5000, [0x1234, -292]));
+    }
+    assert_eq!(tail.frames.len(), 2);
+    let pixels = [0xff11_2233, 0xff44_5566].repeat(384 * 224 / 2);
+    for (i, (at, frame)) in tail.frames.iter().enumerate() {
+        assert_eq!(*at, (i as u64 + 1) * FRAME_TICKS - 1);
+        assert_eq!(frame, &pixels);
+    }
+    let ArcadeMachine::Cps2(c) = system.machine() else {
+        panic!("wrong driver")
+    };
+    assert!(!c.board.dsp_stopped());
+    assert_eq!(c.board.peek_word(0xff_0000), 0x600d);
+    assert_eq!(c.board.peek_word(0xff_0002), 2);
+    assert_eq!(
+        [0, 2, 4, 6, 8].map(|i| c.board.peek_word(0x61_8000 + i)),
+        [0xff41, 0xff42, 0xff11, 0xff77, 0xff08]
+    );
+    assert_eq!(!c.board.peek_word(0x80_4000), 0x0802);
+    assert_eq!(!c.board.peek_word(0x80_4010), 1);
+    assert_eq!(!c.board.peek_word(0x80_4020) & 0xfffe, 0x6106);
+}
+
+#[test]
+fn cps2_file_and_rewind_resume_serial_and_visible_line_cuts() {
+    use crate::romset::cps2;
+    use top_arcade_cps2::{FRAME_TICKS, LINE_TICKS};
+    let game = REGISTRY.game("cps2_test").unwrap();
+    let regions = cps2::diagnostic_regions(&REGISTRY).unwrap();
+    let retained = [0x37; 128];
+    let start = |bytes: Option<&[u8]>| {
+        Arcade::from_game(game, &regions, &[], bytes, NonZeroU64::MIN).unwrap()
+    };
+    let mut live = start(Some(&retained));
+    let mut restored = start(None);
+    assert_eq!(live.arcade_fingerprint(), restored.arcade_fingerprint());
+    let mut scratch = live.state_scratch();
+    let mut rewind = vec![0; live.arcade_positional_len()];
+    let (size, count) = live.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let mut directory = Directory::new(count);
+    for (cut, target) in [
+        (511, 20_001),
+        (120 * LINE_TICKS + 3053, 240 * LINE_TICKS - 1),
+        (240 * LINE_TICKS, FRAME_TICKS + 1),
+    ] {
+        run(&mut live, cut);
+        live.arcade_encode(&mut rewind, &mut scratch).unwrap();
+        let used = live.arcade_save_file(&mut file, &mut scratch, &[]).unwrap();
+        let expected = run(&mut live, target);
+        restored
+            .arcade_load_file(&file[..used], &mut scratch, &mut directory)
+            .unwrap();
+        assert_eq!(restored.cut(), Time::arcade(cut));
+        assert_eq!(restored.machine().nvram(), &retained);
+        assert_eq!(run(&mut restored, target), expected);
+        let mut final_state = vec![0; rewind.len()];
+        restored
+            .arcade_encode(&mut final_state, &mut scratch)
+            .unwrap();
+        live.arcade_decode(&rewind, &mut scratch).unwrap();
+        let mut split = run(&mut live, cut + 1);
+        let tail = run(&mut live, target);
+        split.samples.extend(tail.samples);
+        split.frames.extend(tail.frames);
+        assert_eq!(split, expected);
+        live.arcade_encode(&mut rewind, &mut scratch).unwrap();
+        assert_eq!(rewind, final_state);
+    }
+    live.arcade_reset().unwrap();
+    assert_eq!(live.machine().nvram(), &retained);
+    let mut foreign = boot(0, None).unwrap();
+    let mut other_scratch = foreign.state_scratch();
+    assert!(foreign.arcade_decode(&rewind, &mut other_scratch).is_err());
+    assert_eq!(foreign.cut(), Time::arcade(0));
+}
+
+#[test]
+fn cps2_refuses_wrong_board_media_dips_and_battery_before_execution() {
+    use crate::{GameDef, drivers::cps2::GAME, romset::cps2};
+    static MISMATCH: GameDef = GameDef {
+        driver: test_board::GAME.driver,
+        ..GAME
+    };
+    static FOREIGN: GameDef = GameDef {
+        set: test_board::GAME.set,
+        ..GAME
+    };
+    let mut regions = cps2::diagnostic_regions(&REGISTRY).unwrap();
+    let id = NonZeroU64::MIN;
+    assert!(Arcade::power_on(BoardId::Cps2, &regions, 0, None, id).is_err());
+    assert!(Arcade::from_game(&MISMATCH, &regions, &[0], None, id).is_err());
+    assert!(Arcade::from_game(&FOREIGN, &regions, &[], None, id).is_err());
+    assert!(Arcade::from_game(&GAME, &regions, &[0], None, id).is_err());
+    assert!(Arcade::from_game(&GAME, &regions, &[], Some(&[0; 127]), id).is_err());
+    regions.digest[0] ^= 1;
+    assert!(Arcade::from_game(&GAME, &regions, &[], None, id).is_err());
+    for name in ["ssf2", "ssf2t", "sfa", "sfa2", "mvsc", "progear", "qsound"] {
+        assert!(REGISTRY.game(name).is_none());
+    }
+}
+
+mod system32;

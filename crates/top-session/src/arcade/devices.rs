@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! JAMMA controls. Cabinet actions 0..7 match the switch byte, then P1/P2 Start.
-use top_host_api::controls::{ControlKind, ControlSpec, DeviceControls, Hint};
+//! JAMMA controls. Cabinet actions 0..7 match the switch byte, followed
+//! by the start contacts. The board test key is separate from JAMMA test.
+use top_host_api::controls::{Axis, ControlKind, ControlSpec, DeviceControls, Hint, Rest, Side};
 
 const fn action(key: &'static str, label: &'static str, bit: u8, hint: Hint) -> ControlSpec {
     ControlSpec {
@@ -34,6 +35,56 @@ const fn player(key: &'static str) -> DeviceControls {
 }
 pub static ARCADE_P1: DeviceControls = player("arcade-p1");
 pub static ARCADE_P2: DeviceControls = player("arcade-p2");
+pub static ARCADE_P3: DeviceControls = player("arcade-p3");
+pub static ARCADE_P4: DeviceControls = player("arcade-p4");
+pub const BOARD_TEST: u8 = 16;
+
+const fn axis(
+    key: &'static str,
+    label: &'static str,
+    slot: u8,
+    rest: i32,
+    hint: Hint,
+) -> ControlSpec {
+    ControlSpec {
+        key,
+        label,
+        kind: ControlKind::Absolute {
+            slot,
+            low: 0,
+            high: 255,
+            rest: Rest::Springs(rest),
+        },
+        hint,
+    }
+}
+
+pub static DRIVING: DeviceControls = DeviceControls {
+    key: "arcade-driving",
+    controls: &[
+        axis(
+            "steering",
+            "Steering",
+            0,
+            128,
+            Hint::Stick {
+                index: 0,
+                axis: Axis::X,
+            },
+        ),
+        axis(
+            "accelerator",
+            "Accelerator",
+            1,
+            0,
+            Hint::Trigger(Side::Right),
+        ),
+        axis("brake", "Brake", 2, 0, Hint::Trigger(Side::Left)),
+        action("lights", "Lights", 4, Hint::Pad(0)),
+        action("wiper", "Wiper", 5, Hint::Pad(8)),
+    ],
+    motors: &[],
+};
 pub static ARCADE_CABINET: DeviceControls = DeviceControls {
     key: "arcade-cabinet",
     controls: &[
@@ -47,6 +98,9 @@ pub static ARCADE_CABINET: DeviceControls = DeviceControls {
         action("tilt", "Tilt", 7, Hint::None),
         action("start1", "Start 1", 8, Hint::Starts(3)),
         action("start2", "Start 2", 9, Hint::None),
+        action("start3", "Start 3", 10, Hint::None),
+        action("start4", "Start 4", 11, Hint::None),
+        action("board-test", "Board test", BOARD_TEST, Hint::None),
     ],
     motors: &[],
 };
