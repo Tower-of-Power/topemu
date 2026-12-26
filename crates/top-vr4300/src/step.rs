@@ -364,7 +364,11 @@ impl Cpu {
     /// most one request.
     pub fn part(&mut self, bus: &mut impl Bus) -> Part {
         let mut port = Port::new(bus);
-        if !self.pending.fetched {
+        if self.pending.fetched {
+            // A timer match during a fetch cannot preempt the instruction
+            // that made it. Its CP0 access must nevertheless see that time.
+            self.cp0.advance(self.pending.waited);
+        } else {
             if self.cp0.interrupt_pending() {
                 return Part::End(self.enter(Exception::Interrupt.into()));
             }
@@ -380,10 +384,6 @@ impl Cpu {
             if port.used {
                 return self.wait(port.clocks);
             }
-        } else {
-            // A timer match during a fetch cannot preempt the instruction
-            // that made it. Its CP0 access must nevertheless see that time.
-            self.cp0.advance(self.pending.waited);
         }
         let word = self.pending.word;
         let op = decode(word);
