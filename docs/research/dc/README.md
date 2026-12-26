@@ -137,7 +137,7 @@ and appendix A identify as PDTRA.
 | Block | Address | Notes | Confidence |
 | --- | --- | --- | --- |
 | Boot ROM | 0x00000000, 2 MiB | Mask ROM. | `consensus` R3, R9 |
-| Flash ROM | 0x00200000, 128 KiB | Five partitions, including an 8 KiB protected area. See [layout](#boot-rom-and-flash-rom). | `official` R3 table 2-1 and §4.1.3 for sizes, R11 for partitions |
+| Flash ROM | 0x00200000, 128 KiB | Five partitions, including an 8 KiB protected area. See [layout](#boot-rom-and-flash-rom). | `official` R3 table 2-1 and §4.1.3 for sizes, `consensus` R11 and U-5282 for partitions |
 | System bus registers | 0x005F6800 | Channel-2 DMA and sort DMA; interrupt status at +0x100 (normal, external, error) and three mask sets for SH-4 interrupt levels 2, 4 and 6. | `official` R3 ch. 2 |
 | Maple | 0x005F6C00 | DMA command table address, trigger select (software or V-blank), enable, start, system control (timeout, clock). | `official` R3 ch. 2 |
 | G1: GD-ROM | 0x005F7000 | ATA task file at +0x80..+0x9C, alternate status at +0x18; G1 DMA registers and the ROM / flash access timing at +0x400. | `official` R3, R5 |
@@ -169,7 +169,8 @@ apply to that follow-up, separately from the original survey above.
 | --- | --- | --- |
 | Yamaha AICA: 64 channels, each 16-bit PCM, 8-bit PCM or 4-bit Yamaha ADPCM (also a long-stream ADPCM mode), with loop, pitch (octave and 10-bit fraction), a four-phase envelope, a low-pass filter envelope, LFO for pitch and amplitude, pan and two send levels; output at 44 100 Hz. | R6 | `official` |
 | The DSP runs 128 steps per sample. It has 128 coefficients, 64 address entries, 16 mix inputs, two external inputs, 16 effect outputs and a ring buffer in wave RAM. The AICA manual identifies the SCSP as the predecessor. | R6 overview, DSP register map and revision history, R3 §§8.1.1.8, 8.4.5 | `official` |
-| Sound processor: an ARM7DI core (`ARMv3` instruction set: no Thumb, no long multiply; 32-bit address space; little-endian here) with 2 MiB of wave memory as its whole address space plus the AICA registers at 0x00800000 of its own map. Held in reset by a register bit the SH-4 controls. | R6, R7 | `consensus`; the core variant is `official` in R7 |
+| The SH-4 can hold the ARM7DI sound processor in reset through `ARMRST`. The core uses `ARMv3` with a 32-bit address space, no Thumb and no long multiply. | R3 §§4.2.2, 8.4.5, R6 ARMRST, R7 | `official` |
+| The ARM sees the console’s 2 MiB of wave RAM at 0x00000000 and the AICA register window at 0x00800000. Only the SH-4 map includes the RTC. | R3 §4.2.2.1 table 4-8, R6 register map | `official` |
 | The 33.8688 MHz input gives 768 periods per output sample. The ARM comparison budget is 512 cycles per sample. | [R-04 clocks](aica.md#arm-clock-and-address-decode) | Input `official`, ARM budget `single-source (F)`, physical rate `unknown` (U-5250) |
 | Three timers, independent ARM and SH-4 interrupts, digital CD-DA input and MIDI pins. The ARM takes FIQ and reads a three-bit level. | R6, [R-04 interrupts](aica.md#interrupt-service) | `official` for registers, `consensus` for FIQ |
 | Only the SH-4 can access the battery-backed AICA seconds counter. Use 32-bit accesses at 0x00710000 (upper 16 bits), +4 (lower 16) and +8 (write enable, bit 0). Enable writes, write low to clear the subsecond count, then high to restore protection. | R3 §4.2.3 p. 232 | `official` |
@@ -210,7 +211,7 @@ software. [U-5282](../../unknowns/U-5282-dc-flash-factory-partition.md)
 records the upper-half mapping of a 256 KiB part and the layout check
 against one image. In address order the partitions are as follows
 (R11 for IDs and sizes, [flash image layout](../../../crates/top-dc/src/flash_image.rs)
-and U-5282 for offsets, high confidence).
+and U-5282 for offsets, `consensus`).
 
 | Offset | ID | KiB | Use |
 | --- | ---: | ---: | --- |

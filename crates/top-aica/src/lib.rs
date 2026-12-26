@@ -52,7 +52,7 @@
 //!    main processor. Sources 7 to 10 share the level of bit 7. Official
 //!    \[5].
 //! 4. The ARM sees sound memory at address zero and the register block at
-//!    `0080_0000` of its own address space. Consensus \[2]\[3].
+//!    `0080_0000` of its own address space. Official \[5] table 4-8.
 //! 5. The clock counts seconds from the start of 1950 and is written
 //!    only after the write-enable register is set. The low half is written
 //!    first, because a write to the high half locks the clock again.
@@ -79,7 +79,8 @@
 //! 3. Same revision, `kernel/arch/dreamcast/sound/arm/aica.c:132–160`.
 //! 4. ARM Ltd, *ARM7DI Data Sheet* (ARM DDI 0027).
 //! 5. Sega, *Dreamcast / Dev.Box System Architecture*, 2 September 1999,
-//!    §8.1.1 (sound functions) and §8.4.5 (AICA registers).
+//!    §§4.2.2–3 (memory map and RTC), 8.1.1 (sound functions) and
+//!    8.4.5 (AICA registers).
 //! 6. Flycast at `6c97987589022eb883dcdc02c02ed69f1c44d247`, under
 //!    `core/hw/aica/`: `sgc_if.cpp:326–331,664–670,893–919` (bypass),
 //!    `dsp.cpp:67–96` (step fields), `dsp_interp.cpp:33–87,163–187`
