@@ -661,6 +661,12 @@ impl XIsland {
             &mut AdapterWindow<'_, true>,
         ) -> u64,
     ) -> u64 {
+        if !X::OBSERVED
+            && !X::STEPPED
+            && let Some(out) = &mut self.video.capture
+        {
+            out.batch_lines = self.video.batch_lines;
+        }
         deliver_play_irqs(&mut link.irq_edges, &mut link.map, at);
         let irq = next_irq(&link.irq_edges);
         let mut window = self.play_window(&mut link.map, overlay, service);
@@ -1014,6 +1020,40 @@ mod tests {
             assert_eq!(machine.machine.sys.slot.island.cooperative.active, !strict);
             assert_eq!(signature(&machine), expected);
         }
+    }
+
+    #[test]
+    fn line_batching_requires_a_cooperative_play_capture() {
+        let capture = |system: &mut System<S32x>, play: bool, cut| {
+            let start = system.cut().edge;
+            system.machine.sys.slot.island.begin_capture(start);
+            if play {
+                run(system, &mut Play, cut);
+            } else {
+                run(system, &mut Inspect::trace(Silent, TableKind::Exact), cut);
+            }
+            system
+                .machine
+                .sys
+                .slot
+                .island
+                .replace_capture(None)
+                .unwrap()
+                .batch_lines
+        };
+        let mut serial = comm_round_trip(false);
+        assert!(!capture(&mut serial, false, 1_009));
+        assert!(!capture(&mut serial, true, 2_087));
+        let mut cooperative = comm_round_trip(false);
+        assert!(capture(&mut cooperative, true, 1_009));
+        assert!(!capture(&mut cooperative, false, 2_087));
+        let mut anchor = cooperative.slot();
+        cooperative.save(&mut anchor).unwrap();
+        cooperative.set_32x_line_batching(false);
+        cooperative.load(&mut anchor).unwrap();
+        assert!(!capture(&mut cooperative, true, 3_013));
+        cooperative.set_32x_line_batching(true);
+        assert!(capture(&mut cooperative, true, 4_109));
     }
 
     #[test]

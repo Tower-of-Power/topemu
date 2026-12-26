@@ -48,11 +48,46 @@ board for replay. Before declaring Play under ADR-0076, resolve those
 differences or reserve the differing rules for Fast and describe them in
 its help. Neither system has a selectable Fast profile here.
 
+**Draw-page contention.** Both cooperative boards also drop a Main
+draw-page write while autofill is busy. The serial model accepts the
+write with MD ownership and reports `VdpTiming`. This is Approximate.
+In the original video fixture, filling line-table words `$00–$DF` before
+writing pixel word `$100` left only MD winners on CD Play. The mux tests
+now seed that disjoint word first so both sources contribute. Hardware
+collisions remain [U-0050](../unknowns/U-0050-x32-framebuffer-access-fen-pen.md)
+and [U-0055](../unknowns/U-0055-x32-vdp-internals-framebuffer-timing.md).
+
+## Proved Play path on both boards
+
+The existing decoder already renders a full 320-dot MARS row. The
+remaining work in `Capture::compose_into` is to match each MD dot to a
+MARS timestamp. On cooperative Play, `Rows::blend_line` can match the
+entire row once. A single captured MARS span must contain all 320 dots
+inside one MD span on the same aligned H40 grid. The MD span may include
+border dots but cannot overlap another MARS span. The two paths apply
+the same transparency rule and `mars_wins` decision.
+
+Visible changes flush capture before mutation. A split row, a grid
+change or missing source data keeps the timestamp walk. Serial Exact
+always walks. `System::set_32x_line_batching(false)` forces the walk on
+the same Play board at the next cut. This switch affects only delivery
+of already captured video. It has no saved representation.
+
+The core differentials `whole_line_mux_matches_dots_in_every_bitmap_mode`
+and `split_rows_and_grid_changes_resume_the_dot_walk` cover priority,
+through, MD transparency, bitmap modes, shift, wrap, a mid-row palette
+write and transitions back to whole rows. The session tests
+`cartridge_line_batching_replays_port_movies_both_ways` and
+`cd_line_batching_replays_port_movies_both_ways` reverse the switch on
+File restore and replay a recorded port change. They compare cuts,
+state bytes, native layer spans and pixels, composite and stereo PCM.
+This proof holds the board fixed. It cannot qualify the differing
+schedules above.
+
 ## Candidates and proof obligations
 
 | Target | Guard and fallback | Evidence required |
 | --- | --- | --- |
-| Proved Play, MARS video | Capture already decodes a native row per span. Batch a complete 320-dot row only when one stable interval covers it. Flush before any visible write, latch, page swap or rephase. Keep the span path for partial rows and missing source data. | Compare native codes, dot times, priority, through, MD transparency and mux output in every bitmap mode, including shift and page wrap. Exercise splits and replay. |
 | Proved Play, polling | Advance only complete iterations whose reads and effects can be reproduced. Bound COMM and SDRAM by every writer including aliases and DMA, blank status by the next raster edge. Stop at the earliest possible wake, interrupt, timer, reset, observer or cut. Run the ordinary steps on uncertainty or a tie. | Compare registers, flags, retirements, bus events, time and pending work at cuts before, on and after a wake. Sleeping CPUs can still have active DMA. |
 | Proved Play, SH-2 decode | Reuse only decoding. Validate PC, instruction bytes, delay-slot context and cache mapping. Preserve fetches, tag updates, fills, waits and exceptions. Invalidate on writes, remaps or restore. Fall back to the interpreter on any mismatch. | Compare self-modifying code, cache-through aliases, IRQ entry, eviction, DMA and split instructions. Keep derived entries out of saves. |
 | Approximate Fast, wider turns | At most one scanline between checks could delay peer visibility. Bound the window before COMM, RV, DREQ, IRQ, DMA, ownership or an unresolved shared request. Resume model arbitration before that effect. | Measure the gain and maximum delay. Exercise simultaneous contenders and every forced exit. |
@@ -95,3 +130,7 @@ single-source for the reference-emulator cadence).
   and `x32cd/mod.rs:1135-1147,1237-1256,1716-1724`. Session dispatch in
   `crates/top-session/src/mars.rs:629-651` and `x32cd.rs:254-279`.
 - Raster capture and decode in `crates/top-core/src/x32/video/scanout.rs:217-247,294-357`.
+- At `3924b762e`, compare `crates/top-core/src/x32/video.rs:1193-1229,1251-1264`
+  with `crates/top-session/src/x32_video.rs:633-653` and the
+  [CD Play fixture result](https://github.com/Tower-of-Power/topemu/actions/runs/51932952506/job/160572661995).
+  High confidence for the emulator behaviour only.
