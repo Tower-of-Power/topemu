@@ -595,6 +595,10 @@ impl<B: GfxBackend> Runner<'_, B> {
             }
             return self.open_disc(config.unwrap_or(&defaults), path, symbols);
         }
+        if let Some(start) = crate::launch::family::headless_set(config.unwrap_or(&defaults), path)
+        {
+            return self.open_family(start?.as_ref());
+        }
         let (rom, source) = crate::launch::read(&top_content::Source::file(path))?;
         let key = crate::game_key(&rom);
         let resolution = crate::launch::resolve(&source, &rom, config.unwrap_or(&defaults), &key)

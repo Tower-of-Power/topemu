@@ -480,6 +480,24 @@ fn sample(family: top_content::Family) -> (String, Vec<u8>) {
 }
 
 #[test]
+fn arcade_folder_settings_use_the_whole_set() {
+    let scratch = Scratch::new("arcade-folder-settings");
+    let mut app = desktop(&scratch.0.join("config"));
+    let folder = scratch.0.join("test_board");
+    fs::create_dir(&folder).unwrap();
+    let marker = top_content::arcade::MARKER;
+    fs::write(folder.join("board.arc"), marker).unwrap();
+    let key = game_key(marker);
+    app.known
+        .insert(key.clone(), top_content::Source::file(&folder));
+    open_sms_game_settings(&mut app, &key);
+    app.refresh_cartridge_page();
+    let (_, _, page, found) = app.cartridge_page.as_ref().unwrap();
+    assert_eq!(*found, Some(top_content::Family::Arcade));
+    assert!(!page.problem && !page.in_use.is_empty());
+}
+
+#[test]
 fn a_healthy_cartridge_of_any_family_shows_no_problem_in_its_settings() {
     let scratch = Scratch::new("healthy-cartridge-pages");
     let mut app = desktop(&scratch.0.join("config"));

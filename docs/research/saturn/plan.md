@@ -399,5 +399,6 @@ cartridge choice by title.
 5. Research was written from recalled documentation in this run: R-01 must
    finish before any chip ticket treats a number as settled.
 6. Savestates are large (about 5 MiB of memories): rewind cost (MCH-10).
-7. No boot ROM image is in the BIOS pool: nothing can be run until the owner
-   supplies files (R-02).
+7. The [boot ROM census](README.md#boot-rom-manifest-r-02) covers eight images.
+   The Samsung revision still needs an owner-supplied image. Reaching the
+   shell with a real boot ROM is the separate MCH-05 milestone.

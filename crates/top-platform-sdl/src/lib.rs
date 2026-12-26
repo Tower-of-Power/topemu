@@ -61,9 +61,20 @@ pub fn attach_parent_console() {
 
 /// The operating system's configured Documents folder (including Windows redirection).
 #[must_use]
+#[allow(unsafe_code)]
 pub fn documents_folder() -> Option<PathBuf> {
-    use sdl3::filesystem::{Folder, get_user_folder};
-    get_user_folder(Folder::DOCUMENTS).ok().map(PathBuf::from)
+    use sdl3_sys::filesystem::{SDL_FOLDER_DOCUMENTS, SDL_GetUserFolder};
+    // SAFETY: SDL accepts this folder on any thread. It can return null on
+    // hosts without an XDG Documents directory.
+    let path = unsafe { SDL_GetUserFolder(SDL_FOLDER_DOCUMENTS) };
+    if path.is_null() {
+        return None;
+    }
+    // SAFETY: SDL owns the non-null, NUL-terminated string. Copy it immediately.
+    unsafe { CStr::from_ptr(path) }
+        .to_str()
+        .ok()
+        .map(PathBuf::from)
 }
 
 /// Local calendar time for a screenshot filename.

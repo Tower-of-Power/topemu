@@ -346,17 +346,46 @@ keyboards with 4 (pp. 76 to 78).
 - The boot ROM (512 KiB) is **required**. It holds the start-up animation,
   the CD player and backup manager shell, the disc check and a small set of
   services that games call through vectors in work RAM (doc \[BOOT]).
-- Versions differ by region group and revision (Japan 1.00, 1.003 and 1.01;
-  North America / Europe 1.00a and 1.01a; licensee units by Victor and
-  Hitachi have their own images) (community). **No image of this family is in
-  the project's BIOS pool today**, so no SHA-1 is written here: a hash is
-  never typed from memory. Ticket R-02 adds the manifest rows from files the
-  owner supplies.
 - A free replacement boot ROM is not known to exist. Some emulators offer a
   high-level boot that skips the ROM; that is not hardware and stays out of
   the Exact profile (community).
 - The CD block mask ROM is a second firmware; it is needed only if the block
   is emulated at low level (section 8, decision D7 of the plan).
+
+### Boot ROM manifest (R-02)
+
+Measured on 2026-12-26 from the owner's Saturn firmware pool. The nine
+loose 512 KiB files contain eight distinct images. Hashing the eight archive
+members individually gave the same set. The two 2 MiB files are outside the
+boot ROM size. Each SHA-1 covers the entire image in file order.
+
+| Firmware group | Version | Bytes | SHA-1 |
+|---|---|---:|---|
+| Japan | 1.00 | 524288 | `2b8cb4f87580683eb4d760e4ed210813d667f0a2` |
+| Japan | 1.003 | 524288 | `7b23b53d62de0f29a23e423d0fe751dfb469c2fa` |
+| Japan | 1.01 | 524288 | `df94c5b4d47eb3cc404d88b33a8fda237eaf4720` |
+| Overseas | 1.00a | 524288 | `3bb41feb82838ab9a35601ac666de5aacfd17a58` |
+| Overseas | 1.01a | 524288 | `faa8ea183a6d7bbe5d4e03bb1332519800d3fbc3` |
+| V-Saturn | 1.01 | 524288 | `4154e11959f3d5639b11d7902b3a393a99fb5776` |
+| Hi-Saturn | 1.01 | 524288 | `49d8493008fa715ca0c94d99817a5439d6f2c796` |
+| Hi-Saturn | 1.02 | 524288 | `8a22710e09ce75f39625894366cafe503ed1942d` |
+
+Version labels and manufacturers agree with the digest records in
+[MAME, sat_console.cpp:988–1045](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/sega/sat_console.cpp#L988-L1045)
+(community). For Victor, the image identified there has version 1.01 at
+offset `0x804`. The two overseas revisions share the same short version at
+that offset, so a version string alone cannot identify an image.
+
+For Sega boards the firmware selection rule follows Mednafen 1.32.1,
+`src/ss/ss.cpp:1431–1461,1476–1479` (single source, plan D1). Japan and
+Asia NTSC use Japan. All other jumper settings, including Korea, use
+Overseas. The five Sega images also match its SHA-256 records.
+[Ymir, ipl_db.cpp:9–18](https://github.com/StrikerX3/Ymir/blob/e12c8689a1fb8d85d679315abc815a6add9fd310/libs/ymir-core/src/ymir/db/ipl_db.cpp#L9-L18)
+classifies 1.003 as a development revision. We keep it in the Japanese group
+as Mednafen does. Ymir lists a distinct Korean 1.02a. Selecting a Samsung
+console requires that separate group, for which the owner has supplied no
+image. Changing the area jumpers of a Sega board to Korea is a separate choice.
+Victor and Hitachi use Japan's area and timing with their own firmware.
 
 ## 12. Models, regions, library
 

@@ -7,7 +7,8 @@
 use alloc::{string::String, vec::Vec};
 
 use top_host_api::{
-    AudioSink, EffectSink, EventError, HostEvent, Ratio, StateError, StopReason, VideoOut,
+    AudioSink, EffectSink, EventError, HostEvent, HostEventKind, Ratio, StateError, StopReason,
+    VideoOut,
 };
 use top_time::Time;
 
@@ -135,6 +136,33 @@ pub trait Seat {
     /// # Errors
     /// Returns the first refusal. The seat then accepted none of `events`.
     fn admit(&mut self, events: &[HostEvent]) -> Result<(), EventError>;
+    /// Release controls on `port` after a change of route takes that port away
+    /// (ADR-0040 H3, ADR-0067 B5). Runs even when the seat is held, and runs
+    /// identically during replay.
+    ///
+    /// The default sends an empty [`HostEventKind::Pad`] on `port`, matching
+    /// older seats. A seat with declared keys releases them to an empty key set.
+    ///
+    /// # Errors
+    /// Returns the first refusal from the seat.
+    fn release_port(&mut self, port: u8) -> Result<(), EventError> {
+        self.admit(&[HostEvent {
+            at: None,
+            kind: HostEventKind::Pad {
+                port: u32::from(port),
+                buttons: 0,
+            },
+        }])
+    }
+    /// Release console-level keys after a change of route takes host player 1
+    /// (or the last route) away from this seat (ADR-0040 H3, ADR-0067 B5).
+    /// Runs even when the seat is held, and runs identically during replay.
+    ///
+    /// # Errors
+    /// Returns the first refusal from the seat.
+    fn release_console(&mut self) -> Result<(), EventError> {
+        Ok(())
+    }
     /// Advance to `bound` or to an earlier stop. Under [`TurnBound::Until`] a
     /// seat may yield at the first legal cut after it drove a connector.
     fn turn(&mut self, bound: TurnBound, out: &mut dyn SeatSink) -> TurnOutcome;

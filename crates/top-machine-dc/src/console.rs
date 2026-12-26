@@ -16,7 +16,7 @@ use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
 use top_holly::render::Duration;
 use top_maple::Controller;
 use top_pvr2::scene::Snapshot;
-use top_pvr2::series::{Canvas, Series, collect_with};
+use top_pvr2::series::{Canvas, Series};
 use top_sh7750::chip::{BURST, External, Owed};
 use top_state::MemBlock;
 use top_time::DcTimebase;
@@ -213,7 +213,7 @@ impl Console {
                 break;
             }
             draw(&input, tiles, workers);
-            collect_with(&input, tiles, &mut |at, bytes| {
+            series.collect_with(&input, tiles, &mut |at, bytes| {
                 let _ = self.memory.texture.write(at, bytes);
             });
         }

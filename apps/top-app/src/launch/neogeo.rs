@@ -37,8 +37,6 @@ use top_content::{
 use top_host_api::clock::ClockChoice;
 use top_runtime::{
     Clock, NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
-    NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
-    NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_FREEZE_KEY, NEOGEO_DIP_LINK_KEY, NEOGEO_DIP_SETTING_KEY,
     NEOGEO_FIXED_CLOCK, NEOGEO_REGION_KEY, NEOGEO_RTC_KEY, NEOGEO_RUN_AHEAD_KEY, NeoGeoBoard,
     NeoGeoBoardVariant, NeoGeoControllerKind, NeoGeoDesktop, NeoGeoFirmware, NeoGeoFirmwareClass,
     NeoGeoSession, NeoGeoStore, ResolvedNeoGeoSettings, Runtime, RuntimeOptions, config::Config,
@@ -289,46 +287,7 @@ pub(crate) fn dip_byte_for_controller(
     game_key: &str,
     controller: NeoGeoControllerKind,
 ) -> u8 {
-    use top_session::{
-        NEOGEO_DIP_CABINET, NEOGEO_DIP_FREE_PLAY, NEOGEO_DIP_FREEZE, NEOGEO_DIP_LINK_ENABLE,
-        NEOGEO_DIP_LINK_ID, NEOGEO_DIP_MAHJONG, NEOGEO_DIP_SETTING_MODE,
-    };
-    let mut byte = 0xFFu8;
-    let on = |name| option(config, game_key, name) == Some("on");
-    if on(NEOGEO_DIP_SETTING_KEY) {
-        byte &= !NEOGEO_DIP_SETTING_MODE;
-    }
-    let chutes_on = match option(config, game_key, NEOGEO_DIP_CHUTES_KEY) {
-        Some(v) => v == "on",
-        None => controller == NeoGeoControllerKind::Kizuna4p,
-    };
-    if chutes_on {
-        byte &= !NEOGEO_DIP_CABINET;
-    }
-    let mahjong_on = match option(config, game_key, NEOGEO_DIP_CONTROLLER_KEY) {
-        Some(v) => v == "on",
-        None => controller == NeoGeoControllerKind::Mahjong,
-    };
-    if mahjong_on {
-        byte &= !NEOGEO_DIP_MAHJONG;
-    }
-    let comm_id = option(config, game_key, NEOGEO_DIP_COMM_ID_KEY)
-        .and_then(|s| s.parse::<u8>().ok())
-        .unwrap_or(0)
-        & 0x03;
-    // Active-low 2-bit ID in bits 3..=4.
-    let inv_id = (!comm_id & 0x03) << 3;
-    byte = (byte & !NEOGEO_DIP_LINK_ID) | inv_id;
-    if on(NEOGEO_DIP_LINK_KEY) {
-        byte &= !NEOGEO_DIP_LINK_ENABLE;
-    }
-    if on(NEOGEO_DIP_FREE_PLAY_KEY) {
-        byte &= !NEOGEO_DIP_FREE_PLAY;
-    }
-    if on(NEOGEO_DIP_FREEZE_KEY) {
-        byte &= !NEOGEO_DIP_FREEZE;
-    }
-    byte
+    top_runtime::neogeo_desktop::dip_byte(controller, |name| option(config, game_key, name))
 }
 
 fn filename(path: &Path) -> String {
@@ -1547,6 +1506,7 @@ pub(crate) fn stage_cabinet(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use top_runtime::{NEOGEO_DIP_FREE_PLAY_KEY, NEOGEO_DIP_SETTING_KEY};
 
     #[test]
     fn board_auto_selects_mv1_or_aes_for_aes_only_and_refuses_unavailable() {

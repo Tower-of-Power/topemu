@@ -20,8 +20,10 @@ in the library. Existing MAME libraries must work in place as drivers arrive.
 One declaration at each layer of ADR-0064 gives the player **Arcade** in the
 menu, library, pickers and settings. The variants are `Family::Arcade` and
 `System::Arcade`, the mark is `ARC`, and the saved key and slug are `arcade`.
-Family text belongs in `locales/<lang>/arcade.ftl`. A game selects a board by
-a stable driver key. A clone is another game on a driver.
+Family text belongs in `locales/<lang>/arcade.ftl`. Only arcade cabinets belong here. A home
+derivative such as the CPS Changer
+has its own console entry and can share hardware and the registry-driven
+loader. A game selects a board by a stable driver key. A clone is another game on a driver.
 
 - `crates/top-arcade` (family) owns the kernel-free set declarations,
   dependency resolution, region assembly, cabinet, DIP, video and NVRAM data.
@@ -85,6 +87,18 @@ but incomplete set returns a typed error. Library scans also recognize the
 set before listing individual members. This keeps `Medium::Bytes` and
 `Launch::Family` as the existing handoff to `prepare`.
 
+An explicit Arcade launch of a Neo Geo MAME set uses the existing Neo Geo
+importer, session and runtime in MVS mode with cabinet firmware and controls.
+The ordinary Neo Geo entry retains its own detection, board settings and saves.
+Neither Arcade core crate acquires a Neo Geo dependency. The Arcade entry
+uses an MV-1F with the fixed RTC seed and a separate cabinet and card under
+`saves/arcade/mvs/`. It loads a verified MVS BIOS, SM1, S-FIX and zoom
+table from `neogeo.zip` beside the game or in the BIOS folder. Stock BIOS
+images take priority in catalogue order. The existing Neo Geo importer
+determines which sets can run. Arcade MVS games share that cabinet and
+card. JAMMA buttons 1–4 drive its four action lines. Buttons 5–6 and
+Tilt have no equivalent in the MVS session and are ignored.
+
 For each declared disk search the ROM root in order, first
 `<set>/<name>.chd`, then `<parent>/<name>.chd` for a clone, then
 `<name>.chd`. Check the CHD header SHA-1 with the host reader used in
@@ -105,8 +119,12 @@ and coinage. A 256-byte battery stores coin counters across reset. The
 specification in `crates/top-machine-arcade/src/drivers/test_board.rs`
 defines the controls. This device makes no claims about physical hardware.
 
-The initial machine change establishes the core contract. Host discovery,
-desktop, session and MCP integration follow separately. Real boards,
+To run the synthetic board, write the exact ASCII line
+`TopEmu Arcade test_board` followed by one LF to a file ending in `.arc`.
+Open it directly, inside a ZIP or 7z archive, or in a folder named
+`test_board`. Its bytes are the primary medium in each case.
+
+New hardware drivers,
 sample playback, disk I/O and commercial library compatibility remain
 **UNVERIFIED**. Each hardware driver needs its own cited specification and
 tests under the clean-room policy.

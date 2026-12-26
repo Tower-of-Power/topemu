@@ -2,6 +2,7 @@
 # ADR-0026 — 3DO as a native family
 
 - Status: Accepted as implemented, 2026-12-24, by the architecture guardian under the owner's delegation. See "Review at acceptance" below. The Play profile keeps its own status in its section.
+  [ADR-0076](0076-execution-profiles-and-downgrade.md) amends the Play classification, default and claims.
 - Date: 2026-12-20
 - Decider: project owner or delegated orchestrator, after review
 - Amended in place on 2026-12-23 — "Open firmware": the project ROM loads media

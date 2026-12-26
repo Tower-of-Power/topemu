@@ -6,15 +6,13 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use top_host_api::{HostEvent, HostEventKind};
 
 use crate::{
     Result, Server, ToolError,
     args::Args,
     audio,
     inspect::{hex, write_file},
-    io_tools,
-    server::{Output, Session},
+    server::{Backend, FrameRemainder, Output, Session},
     visual::{self, CompareOptions, Rect},
 };
 
@@ -76,11 +74,11 @@ pub(crate) fn preflight_output_path(path: &str) -> Result<()> {
 #[derive(Clone, Debug)]
 struct StepInput {
     port: u32,
-    mask: u16,
+    mask: u64,
     hold_frames: Option<u64>,
 }
 
-fn parse_step_input(value: &Value, arg_name: &str) -> Result<StepInput> {
+fn parse_step_input(session: &Session, value: &Value, arg_name: &str) -> Result<StepInput> {
     let obj = value.as_object().ok_or_else(|| {
         ToolError(format!(
             "`{arg_name}` must be an object with `buttons`, `md_buttons` or `neogeo_buttons`."
@@ -113,7 +111,7 @@ fn parse_step_input(value: &Value, arg_name: &str) -> Result<StepInput> {
                 .ok_or_else(|| ToolError(format!("`{arg_name}.hold_frames` must be >= 1.")))?,
         ),
     };
-    let mask = io_tools::parse_pad_from_object(
+    let mask = session.parse_pad(
         obj.get("buttons"),
         obj.get("md_buttons"),
         obj.get("neogeo_buttons"),
@@ -145,14 +143,7 @@ fn step_already_applied(
             halt = out.halt;
         }
         if halt.is_none() {
-            session.machine.input(HostEvent {
-                at: None,
-                kind: HostEventKind::Pad {
-                    port: input.port,
-                    buttons: 0,
-                },
-            })?;
-            session.pads.insert(input.port, 0);
+            session.set_pad(input.port, 0)?;
             let rest = frames.saturating_sub(first);
             if rest > 0 {
                 let out = session.run(rest, None)?;
@@ -192,10 +183,23 @@ fn step_already_applied(
     clippy::cast_precision_loss
 )]
 fn compute_frames_for_ms(session: &mut Session, duration_ms: u64) -> u64 {
+    if matches!(session.machine, Backend::Native(_)) {
+        let av = session.machine.av_info().unwrap();
+        let denominator = 1000 * u128::from(av.fps_den);
+        let mut ticks = u128::from(duration_ms) * u128::from(av.fps_num);
+        if let FrameRemainder::Native(remainder) = session.time_remainder_frames {
+            ticks += remainder;
+        }
+        session.time_remainder_frames = FrameRemainder::Native(ticks % denominator);
+        return u64::try_from(ticks / denominator).unwrap();
+    }
     let fps = session.fps_hz().unwrap_or(60.0);
-    let exact = (duration_ms as f64) * fps / 1000.0 + session.time_remainder_frames;
+    let mut exact = (duration_ms as f64) * fps / 1000.0;
+    if let FrameRemainder::Host(remainder) = session.time_remainder_frames {
+        exact += remainder;
+    }
     let whole = exact.floor().max(0.0) as u64;
-    session.time_remainder_frames = exact - (whole as f64);
+    session.time_remainder_frames = FrameRemainder::Host(exact - (whole as f64));
     whole
 }
 
@@ -212,11 +216,11 @@ pub(crate) fn step(server: &mut Server, args: &Args) -> Result<Output> {
     let clear_audio = args.flag("clear_audio", false);
     let input_a = args
         .any("input_a")
-        .map(|v| parse_step_input(v, "input_a"))
+        .map(|v| parse_step_input(server.session_mut(&ha)?, v, "input_a"))
         .transpose()?;
     let input_b = args
         .any("input_b")
-        .map(|v| parse_step_input(v, "input_b"))
+        .map(|v| parse_step_input(server.session_mut(&hb)?, v, "input_b"))
         .transpose()?;
 
     // Pre-validate counts before touching either session.
@@ -235,52 +239,27 @@ pub(crate) fn step(server: &mut Server, args: &Args) -> Result<Output> {
     let prev_pad_a = if let Some(ref inp) = input_a {
         let sa = server.session_mut(&ha)?;
         let prev = sa.pads.get(&inp.port).copied();
-        sa.machine.input(HostEvent {
-            at: None,
-            kind: HostEventKind::Pad {
-                port: inp.port,
-                buttons: inp.mask,
-            },
-        })?;
-        sa.pads.insert(inp.port, inp.mask);
+        sa.set_pad(inp.port, inp.mask)?;
         Some((inp.port, prev))
     } else {
         None
     };
 
-    if let Some(ref inp) = input_b {
-        let res = {
-            let sb = server.session_mut(&hb)?;
-            sb.machine
-                .input(HostEvent {
-                    at: None,
-                    kind: HostEventKind::Pad {
-                        port: inp.port,
-                        buttons: inp.mask,
-                    },
-                })
-                .map(|()| {
-                    sb.pads.insert(inp.port, inp.mask);
-                })
-        };
-        if let Err(err) = res {
-            // Roll back A's pad state so neither session is mutated on error.
-            if let Some((port, prev)) = prev_pad_a
-                && let Ok(sa) = server.session_mut(&ha)
-            {
-                let buttons = prev.unwrap_or(0);
-                let _ = sa.machine.input(HostEvent {
-                    at: None,
-                    kind: HostEventKind::Pad { port, buttons },
-                });
-                if let Some(old) = prev {
-                    sa.pads.insert(port, old);
-                } else {
-                    sa.pads.remove(&port);
-                }
+    if let Some(ref inp) = input_b
+        && let Err(err) = server.session_mut(&hb)?.set_pad(inp.port, inp.mask)
+    {
+        if let Some((port, prev)) = prev_pad_a {
+            let sa = server.session_mut(&ha)?;
+            if let Err(rollback) = sa.set_pad(port, prev.unwrap_or(0)) {
+                return Err(ToolError(format!(
+                    "{err} Restoring input_a also failed: {rollback}"
+                )));
             }
-            return Err(err);
+            if prev.is_none() {
+                sa.pads.remove(&port);
+            }
         }
+        return Err(err);
     }
 
     let (frames_a, frames_b) = if let Some(ms) = duration_ms {
@@ -335,6 +314,42 @@ pub(crate) fn step(server: &mut Server, args: &Args) -> Result<Output> {
         "session_time_diff_ms": session_time_diff_ms,
     })
     .into())
+}
+
+pub(crate) fn pixel(server: &mut Server, args: &Args) -> Result<Output> {
+    let (ha, hb) = pair_handles(server, args)?;
+    let x = args.int("x").unwrap();
+    let y = args.int("y").unwrap();
+    let sample = |s: &mut Session| -> Result<[u8; 3]> {
+        let pic = s.current_picture()?;
+        if x >= u64::from(pic.width) || y >= u64::from(pic.height) {
+            return Err(ToolError(format!(
+                "Pixel is outside the {}x{} picture.",
+                pic.width, pic.height
+            )));
+        }
+        let i = usize::try_from((y * u64::from(pic.width) + x) * 3).unwrap();
+        Ok(pic.rgb[i..i + 3].try_into().unwrap())
+    };
+    let a = sample(server.session_mut(&ha)?)?;
+    let b = sample(server.session_mut(&hb)?)?;
+    let delta = [0, 1, 2].map(|i| i16::from(b[i]) - i16::from(a[i]));
+    Ok(json!({"x":x,"y":y,"a":a,"b":b,"delta_rgb":delta,"equal":a==b}).into())
+}
+
+pub(crate) fn palette(server: &mut Server, args: &Args) -> Result<Output> {
+    let (ha, hb) = pair_handles(server, args)?;
+    let mut analyze = |handle: &str, crop: &str| -> Result<_> {
+        let mut pic = server.session_mut(handle)?.current_picture()?;
+        if let Some(rect) = args.any(crop) {
+            pic = visual::crop(&pic, Rect::from_value(rect)?)?;
+        }
+        Ok(visual::analyze_with_colors(&pic))
+    };
+    let (a, ca) = analyze(&ha, "crop_a")?;
+    let (b, cb) = analyze(&hb, "crop_b")?;
+    let shared = ca.keys().filter(|key| cb.contains_key(*key)).count();
+    Ok(json!({"a":a,"b":b,"shared_colors":shared,"only_a":ca.len()-shared,"only_b":cb.len()-shared}).into())
 }
 
 pub(crate) fn frames(server: &mut Server, args: &Args) -> Result<Output> {
@@ -680,12 +695,15 @@ fn restore_find_snapshot(
     server: &mut Server,
     search_handle: &str,
     best_frame: u64,
-    saved_remainder: f64,
+    saved_remainder: FrameRemainder,
     state: Vec<u8>,
     pic: crate::Picture,
 ) -> Result<()> {
     let ss = server.session_mut(search_handle)?;
-    ss.machine.load_state(state)?;
+    match &mut ss.machine {
+        Backend::Native(port) => port.restore(state, Some((best_frame, Some(&pic))))?,
+        Backend::Host(machine) => machine.load_state(state)?,
+    }
     ss.frame = best_frame;
     ss.time_remainder_frames = saved_remainder;
     ss.restored_picture = Some(pic);
@@ -693,6 +711,11 @@ fn restore_find_snapshot(
     ss.stopped = None;
     ss.forget_condition_faults();
     ss.seen.clear();
+    if matches!(ss.machine, Backend::Native(_)) {
+        for (port, mask) in ss.pads.clone() {
+            ss.send_pad(port, mask)?;
+        }
+    }
     Ok(())
 }
 
@@ -718,6 +741,9 @@ pub(crate) fn find_frame(server: &mut Server, args: &Args) -> Result<Output> {
     let threshold = u8::try_from(args.int("threshold").unwrap_or(8))
         .map_err(|_| ToolError::new("`threshold` must be from 0 to 255."))?;
     let restore_best = args.flag("restore_best", true);
+    if restore_best && let Backend::Native(port) = &server.session_mut(&search_handle)?.machine {
+        port.require("state")?;
+    }
     let crop_a = args.any("crop_a").map(Rect::from_value).transpose()?;
     let crop_b = args.any("crop_b").map(Rect::from_value).transpose()?;
     let exclude: Vec<Rect> = match args.any("exclude_regions") {
@@ -811,8 +837,11 @@ pub(crate) fn find_frame(server: &mut Server, args: &Args) -> Result<Output> {
         };
         if is_better && restore_best {
             let ss = server.session_mut(&search_handle)?;
-            if let Ok(state) = ss.machine.save_state() {
-                best_snapshot = Some((mae, diff_pct, frame, state, native_pic));
+            match ss.machine.save_state() {
+                Ok(state) => best_snapshot = Some((mae, diff_pct, frame, state, native_pic)),
+                // Emulated sessions can refuse checkpoints at some cuts.
+                Err(_) if matches!(ss.machine, Backend::Host(_)) => {}
+                Err(error) => return Err(error),
             }
         }
         if ran >= max_frames {

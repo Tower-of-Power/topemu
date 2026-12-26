@@ -10,7 +10,9 @@ use crate::{Result, Server, args, server::Output, tools};
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "Open a game with session.load_rom (pass `name` to hold multiple \
+const INSTRUCTIONS: &str = "Open a trusted local TPB1 executable with session.open and system native, \
+inspect declared features with session.info, native.inspect and mem.spaces, and close it with \
+session.close. Open a game with session.load_rom (pass `name` to hold multiple \
 sessions open side by side for port comparisons), advance it with run.step_frames / run.step_until \
 / run.step / compare.step, align scrolling scenes with compare.find_frame, and read video, audio \
 and memory state between runs. Time moves only inside run, input.tap, input.console, and \

@@ -124,7 +124,7 @@ impl ArchiveFormat {
         mode: ScanMode,
     ) -> io::Result<ArchiveScan> {
         let mut members = Vec::new();
-        let errors = self.visit(file, None, &cancelled, mode, |id, size, reader| {
+        let errors = self.visit(file, None, &cancelled, mode, None, |id, size, reader| {
             let prefix = read_prefix(reader, size)?;
             let legacy = identify(id.path(), &prefix, size);
             let family = if mode == ScanMode::Legacy {
@@ -166,18 +166,47 @@ impl ArchiveFormat {
         Ok(ArchiveScan { members, errors })
     }
 
+    /// A set can contain arbitrary filenames, including ROMs without suffixes.
+    pub(crate) fn visit_set(
+        self,
+        file: File,
+        candidate: &dyn Fn(&str, u64) -> bool,
+        mut member: impl FnMut(&str, u64, &mut dyn Read) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let errors = self.visit(
+            file,
+            None,
+            &|| false,
+            ScanMode::Library,
+            Some(candidate),
+            |id, size, reader| {
+                member(id.name(), size, reader)?;
+                Ok(Inspection {
+                    found: true,
+                    stop: false,
+                })
+            },
+        )?;
+        match errors.into_iter().next() {
+            Some(error) => Err(archive_error(error)),
+            None => Ok(()),
+        }
+    }
+
     fn visit(
         self,
         file: File,
         selected: Option<&MemberId>,
         cancelled: &impl Fn() -> bool,
         mode: ScanMode,
+        set: Option<&Candidate<'_>>,
         mut inspect: impl FnMut(MemberId, u64, &mut dyn Read) -> io::Result<Inspection>,
     ) -> io::Result<Vec<String>> {
         let mut visitor = Visitor {
             inspect: &mut inspect,
             selected: selected.is_some(),
             mode,
+            set,
             attempts: 0,
             found: false,
             finished: false,
@@ -200,7 +229,10 @@ struct Inspection {
 
 type Inspect<'a> = dyn FnMut(MemberId, u64, &mut dyn Read) -> io::Result<Inspection> + 'a;
 
+type Candidate<'a> = dyn Fn(&str, u64) -> bool + 'a;
+
 struct Visitor<'a> {
+    set: Option<&'a Candidate<'a>>,
     inspect: &'a mut Inspect<'a>,
     selected: bool,
     mode: ScanMode,
@@ -227,9 +259,12 @@ impl Visitor<'_> {
                 false
             }
         };
+        if self.set.is_some() && self.attempts > MAX_ROM_CANDIDATES {
+            self.errors.push(String::from("Too many set members"));
+        }
         self.finished = stop
             || (!self.selected
-                && (self.attempts >= MAX_ROM_CANDIDATES
+                && (self.attempts >= MAX_ROM_CANDIDATES + usize::from(self.set.is_some())
                     || (!self.found && self.attempts >= MAX_INITIAL_MISSES)));
         self.finished
     }
@@ -591,6 +626,7 @@ impl Source {
             self.member.as_ref(),
             &|| false,
             mode,
+            None,
             |id, size, reader| {
                 let mut bytes = read_prefix(reader, size)?;
                 if !kind.accepts(&id, &bytes, size) {
@@ -735,7 +771,10 @@ fn visit_zip(
         if !entry.is_file() {
             continue;
         }
-        if !rom_member(&name) {
+        if !visitor
+            .set
+            .map_or_else(|| rom_member(&name), |accept| accept(&name, entry.size()))
+        {
             continue;
         }
         let size = entry.size();
@@ -885,7 +924,7 @@ fn visit_7z(
     }
     // Check names before creating any decoder. No ROM-like names means no
     // payload work, including solid installer archives.
-    let candidates = candidate_indices(&archive, selected);
+    let candidates = candidate_indices(&archive, selected, visitor.set);
     if candidates.is_empty() {
         return Ok(());
     }
@@ -958,7 +997,11 @@ fn visit_7z(
     Ok(())
 }
 
-fn candidate_indices(archive: &sevenz_rust2::Archive, selected: Option<&MemberId>) -> Vec<usize> {
+fn candidate_indices(
+    archive: &sevenz_rust2::Archive,
+    selected: Option<&MemberId>,
+    set: Option<&Candidate<'_>>,
+) -> Vec<usize> {
     archive
         .files
         .iter()
@@ -966,7 +1009,10 @@ fn candidate_indices(archive: &sevenz_rust2::Archive, selected: Option<&MemberId
         .enumerate()
         .filter_map(|(i, entry)| {
             (has_data(entry)
-                && rom_member(entry.name())
+                && set.map_or_else(
+                    || rom_member(entry.name()),
+                    |accept| accept(entry.name(), entry.size()),
+                )
                 && selected.is_none_or(|wanted| wanted.index == i))
             .then_some(i)
         })
@@ -1356,6 +1402,7 @@ mod tests {
                     Some(&selected),
                     &|| false,
                     ScanMode::Legacy,
+                    None,
                     |id, size, reader| {
                         decoded.push(id);
                         assert_eq!(read_prefix(reader, size)?, wanted);
@@ -1380,6 +1427,7 @@ mod tests {
             inspect: &mut inspect,
             selected: false,
             mode: ScanMode::Legacy,
+            set: None,
             attempts: 0,
             found: false,
             finished: false,
@@ -1433,6 +1481,7 @@ mod tests {
             inspect: &mut inspect,
             selected: false,
             mode: ScanMode::Legacy,
+            set: None,
             attempts: 0,
             found: false,
             finished: false,

@@ -50,6 +50,12 @@ impl ArcadeMachine {
             Self::TestBoard(board) => &board.state.nvram,
         }
     }
+    #[must_use]
+    pub const fn inputs(&self) -> CabinetInput {
+        match self {
+            Self::TestBoard(board) => board.state.input,
+        }
+    }
     pub(crate) const fn params(&self) -> &Parameters {
         match self {
             Self::TestBoard(board) => &board.params,

@@ -98,3 +98,13 @@
 53483220 7 1dc865632d15bd61
 # OKI MSM6295 four-channel ADPCM synthesizer.
 4d363239 1 c32a0a55c91bb85e
+# Yamaha YMW-258-F MultiPCM (Sega 315-5560).
+4d50434d 1 8bd43c3ca59791df
+# Fujitsu MB86233 geometry DSP, including local data RAM and pending transfers.
+4d423836 1 fa4de1ec1444dfbd
+# AT&T WE DSP16A.
+44533136 1 1a3e4c9e4b4d221b
+# DL-1425 QSound external logic.
+51534e44 1 cfb50bf672f013b1
+# Microwire 93C46.
+45393343 1 7c3e4344c7b25fcc
