@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Full-payload NES metadata corrections under ADR-0015 A-SG and ADR-0029 §6.2.
+//!
+//! The raw-only [HEADERLESS] table pairs SHA-256 of PRG followed by CHR
+//! with measured chip lengths and the board fields from the project's
+//! matching NES 2.0 envelopes. See `corrections/headerless.rs` for the measurements.
+//! Only [TABLE] can correct an image that already has an envelope.
 
 #![deny(clippy::float_arithmetic)]
+
+mod headerless;
+pub use headerless::HEADERLESS;
 
 use sha2::{Digest, Sha256};
 
@@ -44,9 +52,28 @@ pub struct Correction {
     pub headerless: Option<HeaderlessLayout>,
 }
 
-/// No corpus entry supplies both a verified canonical payload hash and the
-/// evidence needed for a correction. The corpus manifest lists whole files.
+/// Corrections to images that already carry a header.
 pub static TABLE: &[Correction] = &[];
+
+/// Size can request a complete read. Only a full digest can select a board.
+#[must_use]
+pub fn needs_headerless_digest(len: u64) -> bool {
+    HEADERLESS.iter().any(|row| {
+        row.headerless
+            .is_some_and(|layout| (layout.prg_bytes + layout.chr_bytes) as u64 == len)
+    })
+}
+
+#[cfg(feature = "identify")]
+pub(crate) fn known_headerless(bytes: &[u8], len: u64) -> bool {
+    bytes.len() as u64 == len
+        && needs_headerless_digest(len)
+        && lookup(HEADERLESS, Sha256::digest(bytes).into()).is_ok_and(|rows| {
+            rows.board
+                .and_then(|row| row.headerless)
+                .is_some_and(|layout| layout.prg_bytes + layout.chr_bytes == bytes.len())
+        })
+}
 
 /// Required UI/log label for provisional choices.
 pub const COMPATIBILITY_LABEL: &str = "chosen by compatibility exception";
