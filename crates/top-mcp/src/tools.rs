@@ -4,7 +4,7 @@
 use crate::{
     Result, Server,
     args::{Args, Kind, Param},
-    audio, breakpoints, compare, coverage, inspect, io_tools, run, script,
+    audio, breakpoints, compare, coverage, inspect, io_tools, native, run, script,
     server::Output,
     trace,
 };
@@ -94,15 +94,23 @@ const POINT: &[Param] = &[
     ),
 ];
 
+const REGION: Param = Param::new(
+    "region",
+    Kind::Any,
+    "Native region id, name or handle from mem.spaces.",
+);
+
 const RANGE: &[Param] = &[
     CPU,
     MEMORY,
-    ADDRESS,
+    REGION,
+    ADDRESS.or(&["offset"]),
     Param::new(
         "length",
         Kind::Integer,
         "Bytes to read. Defaults to 16. At most 65536 without `path`.",
-    ),
+    )
+    .or(&["len"]),
     Param::new(
         "path",
         Kind::Text,
@@ -113,7 +121,8 @@ const RANGE: &[Param] = &[
 const WRITE: &[Param] = &[
     CPU,
     MEMORY,
-    ADDRESS.required(),
+    REGION,
+    ADDRESS.or(&["offset"]).required(),
     Param::new(
         "bytes",
         Kind::Bytes,
@@ -144,54 +153,128 @@ const CDL_START: &[Param] = &[
     Param::new("clear", Kind::Boolean, "Drop what is already logged."),
 ];
 
+const BIOS: Param = Param::new(
+    "bios",
+    Kind::Text,
+    "A firmware image. Its folder is searched for what the game needs.",
+);
+const XEGS: Param = Param::new(
+    "a8",
+    Kind::Any,
+    "Atari XEGS options with system a8: cart_type, video, port1, port2, boot, boot_keys, seed, bios, bios_dir, basic, game, testboot, frames, input_script, state_in, state_out, ram_cheats and rom_cheats.",
+);
+const BASE_DIR: Param = Param::new(
+    "base_dir",
+    Kind::Text,
+    "Folder that keeps this session's saves.",
+);
+const SESSION_NAME: Param = Param::new(
+    "name",
+    Kind::Text,
+    "Optional alias for this session (e.g. `neogeo`, `32x`). Implies `keep_open: true` so multiple games stay open side by side.",
+);
+const OPTIONS: Param = Param::new(
+    "options",
+    Kind::Any,
+    "Object of core option keys to values applied before starting the game (e.g. {\"neogeo_board\": \"aes\"}).",
+);
+
+const ROM_PARAMS: &[Param] = &[
+    Param::new(
+        "path",
+        Kind::Text,
+        "The game file. Set to - for an Atari XEGS launch without a cartridge.",
+    )
+    .or(&["rom"])
+    .required(),
+    Param::new(
+        "system",
+        Kind::Text,
+        "System to run it as, when the file does not say. For example md, 32x, mcd, 32xcd, gba, snes, nes, pce, gb, sms, gg.",
+    ),
+    BIOS,
+    XEGS,
+    BASE_DIR,
+    SESSION_NAME,
+    Param::new(
+        "keep_open",
+        Kind::Boolean,
+        "Keep existing sessions open alongside this one. Defaults to true when `name` is set, false otherwise.",
+    ),
+    OPTIONS,
+];
+
+const OPEN_PARAMS: &[Param] = &[
+    Param::new(
+        "path",
+        Kind::Text,
+        "Local executable for native, otherwise a game file.",
+    )
+    .required(),
+    Param::new(
+        "system",
+        Kind::Text,
+        "Use native to run a trusted executable, or a console system key.",
+    ),
+    BIOS,
+    XEGS,
+    BASE_DIR,
+    SESSION_NAME,
+    Param::new(
+        "keep_open",
+        Kind::Boolean,
+        "Keep other sessions open. Defaults to true.",
+    ),
+    OPTIONS,
+    Param::new(
+        "args",
+        Kind::Strings,
+        "Native argument vector replacing the default [\"--topemu-bridge\"].",
+    ),
+    Param::new("cwd", Kind::Text, "Native working directory."),
+    Param::new(
+        "env",
+        Kind::StringMap,
+        "Native environment overrides. Inherits the server environment.",
+    ),
+    Param::new(
+        "timeout_ms",
+        Kind::Integer,
+        "Native per-request timeout in milliseconds (1..600000, default 30000).",
+    ),
+];
+
 pub(crate) const TOOLS: &[Tool] = &[
+    tool(
+        "session.open",
+        "Open a game alongside existing sessions. With system native, execute a trusted local TPB1 port with the server's privileges.",
+        OPEN_PARAMS,
+        io_tools::open_session,
+    ),
+    tool(
+        "session.close",
+        "Close the selected session or all sessions.",
+        &[Param::new(
+            "all",
+            Kind::Boolean,
+            "Close every open session.",
+        )],
+        io_tools::shutdown,
+    ),
+    tool(
+        "native.inspect",
+        "Read semantic state at the current native frame.",
+        &[Param::new(
+            "query",
+            Kind::Any,
+            "Optional port-specific string or object.",
+        )],
+        native::inspect,
+    ),
     tool(
         "session.load_rom",
         "Open a cartridge or disc image, stopped before its first frame unless initial fields are requested. Give `name` or `keep_open: true` to hold multiple sessions side by side; otherwise replaces the active session. Saves are discarded unless base_dir is given.",
-        &[
-            Param::new(
-                "path",
-                Kind::Text,
-                "The game file. Set to - for an Atari XEGS launch without a cartridge.",
-            )
-            .or(&["rom"])
-            .required(),
-            Param::new(
-                "system",
-                Kind::Text,
-                "System to run it as, when the file does not say. For example md, 32x, mcd, 32xcd, gba, snes, nes, pce, gb, sms, gg.",
-            ),
-            Param::new(
-                "bios",
-                Kind::Text,
-                "A firmware image. Its folder is searched for what the game needs.",
-            ),
-            Param::new(
-                "a8",
-                Kind::Any,
-                "Atari XEGS options with system a8: cart_type, video, port1, port2, boot, boot_keys, seed, bios, bios_dir, basic, game, testboot, frames, input_script, state_in, state_out, ram_cheats and rom_cheats.",
-            ),
-            Param::new(
-                "base_dir",
-                Kind::Text,
-                "Folder that keeps this session's saves.",
-            ),
-            Param::new(
-                "name",
-                Kind::Text,
-                "Optional alias for this session (e.g. `neogeo`, `32x`). Implies `keep_open: true` so multiple games stay open side by side.",
-            ),
-            Param::new(
-                "keep_open",
-                Kind::Boolean,
-                "Keep existing sessions open alongside this one. Defaults to true when `name` is set, false otherwise.",
-            ),
-            Param::new(
-                "options",
-                Kind::Any,
-                "Object of core option keys to values applied before starting the game (e.g. {\"neogeo_board\": \"aes\"}).",
-            ),
-        ],
+        ROM_PARAMS,
         io_tools::load_rom,
     ),
     tool(
@@ -361,6 +444,24 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new("count", Kind::Integer, "Instructions. Defaults to 16."),
         ],
         inspect::disassemble,
+    ),
+    tool(
+        "mem.spaces",
+        "List memory spaces, including native regions.",
+        &[],
+        inspect::list_memories,
+    ),
+    tool(
+        "mem.read",
+        "Read bytes from a memory or native region.",
+        RANGE,
+        inspect::read_tool,
+    ),
+    tool(
+        "mem.write",
+        "Write and verify bytes in a memory or native region.",
+        WRITE,
+        inspect::write_tool,
     ),
     tool(
         "memory.list",
@@ -624,7 +725,7 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "buttons",
                 Kind::Any,
-                "RetroPad names (b, y, select, start, up, down, left, right, a, x, l, r, l2, r2, l3, r3) as an array, an object of name to true or false, or a mask.",
+                "Native names from session.info, or RetroPad names (b, y, select, start, up, down, left, right, a, x, l, r, l2, r2, l3, r3) as an array, an object of name to true or false, or a mask.",
             ),
             Param::new(
                 "md_buttons",
@@ -644,7 +745,11 @@ pub(crate) const TOOLS: &[Tool] = &[
         "Press and hold buttons for `hold_frames`, release them, and optionally wait `wait_frames`.",
         &[
             Param::new("port", Kind::Integer, "Port, from 0."),
-            Param::new("buttons", Kind::Any, "RetroPad button names, map or mask."),
+            Param::new(
+                "buttons",
+                Kind::Any,
+                "Native or RetroPad button names, map or mask.",
+            ),
             Param::new(
                 "md_buttons",
                 Kind::Any,
@@ -841,6 +946,28 @@ pub(crate) const TOOLS: &[Tool] = &[
             ),
         ],
         compare::step,
+    ),
+    tool(
+        "compare.pixel",
+        "Compare one native RGB pixel at the same coordinates on both pictures.",
+        &[
+            Param::new("a", Kind::Text, "First session.").required(),
+            Param::new("b", Kind::Text, "Second session.").required(),
+            Param::new("x", Kind::Integer, "Column from zero.").required(),
+            Param::new("y", Kind::Integer, "Row from zero.").required(),
+        ],
+        compare::pixel,
+    ),
+    tool(
+        "compare.palette",
+        "Compare exact RGB color sets and dominant colors of both pictures.",
+        &[
+            Param::new("a", Kind::Text, "First session.").required(),
+            Param::new("b", Kind::Text, "Second session.").required(),
+            Param::new("crop_a", Kind::Any, "Optional rectangle in A."),
+            Param::new("crop_b", Kind::Any, "Optional rectangle in B."),
+        ],
+        compare::palette,
     ),
     tool(
         "compare.frames",
