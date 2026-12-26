@@ -30,7 +30,10 @@
 //! [`cpu::Cpu::run`] and completes a waiting cycle with
 //! [`cpu::Cpu::complete_waiting_transfer`] or [`cpu::Cpu::reject_breakpoint`].
 //! It never receives a read or write callback. Dispatch currently covers
-//! [`exec_bit`], [`exec_bcd`], [`exec_control`], [`exec_atomic`] and [`exec_sys`].
+//! [`exec_bit`], [`exec_bcd`], [`exec_control`], [`exec_atomic`], [`exec_sys`],
+//! module calls and returns, and the F-line path without a coprocessor.
+//! [`cpu::Cpu::unanswered_cpu_cycle`] exposes the CPU-space pins during
+//! the failed access to an absent peripheral.
 //! The published timing tables are a
 //! later ticket. There is no shared bus
 //! trait (ADR-0057 section 5).

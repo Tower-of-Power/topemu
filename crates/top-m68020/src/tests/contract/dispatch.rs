@@ -11,6 +11,8 @@ use crate::tests::std::vec::Vec;
 
 mod atomic;
 mod control;
+mod coprocessor;
+mod modules;
 mod system;
 
 // Address, direction, number of bytes granted and function code.
