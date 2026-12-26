@@ -4,7 +4,7 @@
 use alloc::{vec, vec::Vec};
 
 use crate::{
-    board::{Board, FirmwareError, Unsupported},
+    board::{Board, FirmwareError, SerialPins, Unsupported},
     cartridge::{
         Cartridge, CartridgeError, HEADER_ADDRESS, HEADER_LEN, HEADER_MARK, Header, MAX_ROM_LEN,
         PARTIAL_ROM_LEN,
@@ -366,6 +366,38 @@ fn keys_through_the_ports() {
     steps(&mut board, 1);
     assert_eq!(read(&mut board, 0x14), 0xfb);
     assert_eq!(read(&mut board, 0x15), 0xfe);
+}
+
+/// Quirk 13: the receive line belongs to the external device. Neither a
+/// transmitter write nor a reset changes what it drives.
+#[test]
+fn serial_reset_releases_only_the_transmitter() {
+    let program = [set(0x2e, 0x14), set(0x2b, 0x55)].concat();
+    let mut board = console(&program, &[]);
+    let idle = SerialPins { rx: true, tx: true };
+    assert_eq!(board.serial_pins(), idle);
+    steps(&mut board, 2);
+    assert_eq!(board.serial_pins(), SerialPins { tx: false, ..idle });
+    board.set_serial_rx(Some(false));
+    board.reset();
+    assert_eq!(board.serial_pins(), SerialPins { rx: false, ..idle });
+    board.set_serial_rx(None);
+    assert_eq!(board.serial_pins(), idle);
+}
+
+/// Quirk 13: a stopped timer holds the start bit low until the program
+/// switches off the transmitter.
+#[test]
+fn serial_control_changes_drive_the_connector_without_timer_matches() {
+    let program = [set(0x2e, 0x14), set(0x2b, 0), set(0x2e, 0)].concat();
+    let mut board = console(&program, &[]);
+    let mut edges = Vec::new();
+    for instruction in 0..3 {
+        board
+            .step_with_serial(1_000, |at, high| edges.push((instruction, at, high)))
+            .unwrap();
+    }
+    assert_eq!(edges, [(1, 0, false), (2, 0, true)]);
 }
 
 /// Quirk 9: HALT waits for timer 0 for its exact time, and the handler

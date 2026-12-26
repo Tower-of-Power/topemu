@@ -312,6 +312,12 @@ impl RegisterFile {
     ///
     /// Callers keep `ticks` at or below [`MAX_TICKS`].
     pub fn run(&mut self, ticks: u32, main: bool) {
+        self.run_with_serial(ticks, main, |_, _| {});
+    }
+
+    /// Like [`Self::run`], reporting each timer-driven transition of
+    /// `TxDB` with its offset in main-oscillator periods, 1..=`ticks`.
+    pub fn run_with_serial(&mut self, ticks: u32, main: bool, mut tx: impl FnMut(u32, bool)) {
         let elapsed = self.sub_phase + 2 * ticks;
         self.sub_phase = elapsed % HALF_TICKS_PER_SUB_PERIOD;
         let periods = elapsed / HALF_TICKS_PER_SUB_PERIOD;
@@ -320,11 +326,15 @@ impl RegisterFile {
         }
         let ticks = if main { ticks } else { 0 };
         self.watchdog.advance(ticks, periods);
+        let timer = self.timers[0];
         let matches = self.timers[0].advance(ticks);
         if matches != 0 {
             self.interrupts.raise(Source::Timer0);
         }
-        if self.uart.advance(matches) {
+        if self
+            .uart
+            .advance_with_tx(matches, |index, high| tx(timer.match_offset(index), high))
+        {
             self.interrupts.raise(Source::Uart);
         }
         if self.timers[1].advance(ticks) != 0 {
