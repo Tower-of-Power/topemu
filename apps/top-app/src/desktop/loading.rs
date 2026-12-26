@@ -507,13 +507,24 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let source = rom
             .clone()
             .unwrap_or_else(|| Source::file(core_path.clone()));
-        self.request_disc(source, move |config, folders, _, trace| {
-            let mut staged = launch::libretro::stage_explicit(
+        self.request_disc(source, move |config, folders, source, trace| {
+            let lookup = launch::libretro::CoreLookup::scan(folders, config);
+            let path = lookup.resolve(&core_path).map_err(|error| {
+                let error = top_libretro_host::LoadError::Path(error);
+                launch::Refusal::of(
+                    source.into(),
+                    None,
+                    crate::load_error::libretro_load_error(&error),
+                )
+            })?;
+            let mut staged = launch::libretro::stage_with_catalog(
                 config,
                 folders,
-                &core_path,
+                &path,
                 rom.as_ref(),
                 preloaded,
+                &lookup.catalog,
+                &std::collections::BTreeMap::new(),
             )?;
             staged.trace = trace.clone();
             Ok(staged)
@@ -1356,6 +1367,22 @@ mod desktop_tests {
             Err("no audio in tests".into()),
             SdlInput::default(),
         )
+    }
+
+    #[test]
+    fn unknown_libretro_core_shows_available_ids_in_launch_dialog() {
+        let scratch = Scratch::new("libretro-core-dialog");
+        let dir = scratch.0.join("Libretro");
+        std::fs::create_dir(&dir).unwrap();
+        let ext = top_libretro_host::CoreCatalog::platform_core_extension();
+        std::fs::write(dir.join(format!("installed_libretro{ext}")), []).unwrap();
+        let mut app = desktop(&scratch);
+        app.request_open_libretro("missing_core_id".into(), None, None);
+        finish(&mut app);
+        let dialog = app.dialog.take().expect("a persistent launch error");
+        let detail = dialog.detail.unwrap();
+        assert!(detail.contains("missing_core_id") && detail.contains("installed_libretro"));
+        assert!(app.game.is_none());
     }
 
     #[test]

@@ -39,11 +39,11 @@ use std::{
 use top_runtime::{Event, FrameReceiver, Runtime, config::Config};
 use top_session::{DebugSession, Format, MdLoadError, MdSettings};
 
-const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH]\n       \
+const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core ID-OR-PATH]\n       \
 topemu --mcp [--config PATH] [--bios-dir DIR]\n       \
 topemu --mcp-script FILE [--config PATH] [--bios-dir DIR]\n       \
 topemu --headless --script FILE\n       \
-topemu --headless-libretro CORE [ROM] [--fields N]\n       \
+topemu --headless-libretro ID-OR-PATH [ROM] [--fields N]\n       \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS]\n       \
 topemu --headless-disc DISC BIOS [FIELDS] [--region usa|europe|japan] [--overlay PACK]...\n       \
@@ -55,11 +55,11 @@ topemu --headless ROM --movie-out FILE [--fields N]\n       \
 topemu --headless ROM --movie-in FILE [--verify]\n       \
 topemu pack check FOLDER|ZIP [--base ROM|DISC]";
 
-const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH], \
+const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core ID-OR-PATH], \
 topemu --mcp [--config PATH] [--bios-dir DIR], \
 topemu --mcp-script FILE [--config PATH] [--bios-dir DIR], \
 topemu --headless --script FILE, \
-topemu --headless-libretro CORE [ROM] [--fields N], \
+topemu --headless-libretro ID-OR-PATH [ROM] [--fields N], \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS], \
 topemu --headless-disc DISC BIOS [FIELDS] [--region usa|europe|japan] [--overlay PACK]..., \
@@ -153,10 +153,10 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
                     return Err(io::Error::other("core: --core may only be specified once"));
                 }
                 let Some(next) = args.get(index) else {
-                    return Err(io::Error::other("core: --core requires a path"));
+                    return Err(io::Error::other("core: --core requires an ID or path"));
                 };
                 if next.to_string_lossy().starts_with('-') {
-                    return Err(io::Error::other("core: --core requires a path"));
+                    return Err(io::Error::other("core: --core requires an ID or path"));
                 }
                 core = Some(PathBuf::from(next));
                 index += 1;
@@ -167,7 +167,7 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
                     return Err(io::Error::other("core: --core may only be specified once"));
                 }
                 if path_text.is_empty() {
-                    return Err(io::Error::other("core: --core requires a path"));
+                    return Err(io::Error::other("core: --core requires an ID or path"));
                 }
                 core = Some(PathBuf::from(path_text));
                 continue;
@@ -308,7 +308,7 @@ pub(crate) fn parse_headless_libretro_args(
                 continue;
             }
             if text.starts_with('-') {
-                return Err(io::Error::other("Expected CORE [ROM] [--fields N]"));
+                return Err(io::Error::other("Expected ID-OR-PATH [ROM] [--fields N]"));
             }
         }
         if core.is_none() {
@@ -316,10 +316,10 @@ pub(crate) fn parse_headless_libretro_args(
         } else if rom.is_none() {
             rom = Some(PathBuf::from(arg));
         } else {
-            return Err(io::Error::other("Expected CORE [ROM] [--fields N]"));
+            return Err(io::Error::other("Expected ID-OR-PATH [ROM] [--fields N]"));
         }
     }
-    let core = core.ok_or_else(|| io::Error::other("Expected CORE [ROM] [--fields N]"))?;
+    let core = core.ok_or_else(|| io::Error::other("Expected ID-OR-PATH [ROM] [--fields N]"))?;
     Ok((
         core,
         rom,
@@ -918,10 +918,10 @@ mod cli_tests {
         assert!(USAGE_HELP.contains("topemu [ROM] [--gdb [ADDR]] [--gdb-read-only]"));
         assert!(USAGE_INLINE.contains("--gdb [ADDR]"));
         assert!(USAGE_INLINE.contains("--gdb-read-only"));
-        assert!(USAGE_HELP.contains("[--core PATH]"));
-        assert!(USAGE_INLINE.contains("[--core PATH]"));
-        assert!(USAGE_HELP.contains("--headless-libretro CORE [ROM] [--fields N]"));
-        assert!(USAGE_INLINE.contains("--headless-libretro CORE [ROM] [--fields N]"));
+        assert!(USAGE_HELP.contains("[--core ID-OR-PATH]"));
+        assert!(USAGE_INLINE.contains("[--core ID-OR-PATH]"));
+        assert!(USAGE_HELP.contains("--headless-libretro ID-OR-PATH [ROM] [--fields N]"));
+        assert!(USAGE_INLINE.contains("--headless-libretro ID-OR-PATH [ROM] [--fields N]"));
     }
 
     #[test]

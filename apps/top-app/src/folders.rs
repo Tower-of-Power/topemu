@@ -70,6 +70,10 @@ impl Folders {
     }
 
     pub fn default_cores(&self) -> PathBuf {
+        self.root().join("Libretro")
+    }
+
+    pub fn legacy_cores(&self) -> PathBuf {
         self.root().join("Cores")
     }
 
@@ -109,12 +113,16 @@ impl Folders {
         ))
     }
 
-    fn create(&self, config: &Config, notes: &mut Vec<String>) {
-        for which in DataFolder::ALL
+    fn startup_dirs<'a>(&'a self, config: &'a Config) -> impl Iterator<Item = PathBuf> + 'a {
+        DataFolder::ALL
             .into_iter()
             .filter(|which| *which != DataFolder::Logs)
-        {
-            let path = self.path(which, config);
+            .map(|which| self.path(which, config))
+            .chain([self.default_cores()])
+    }
+
+    fn create(&self, config: &Config, notes: &mut Vec<String>) {
+        for path in self.startup_dirs(config) {
             if let Err(error) = fs::create_dir_all(&path) {
                 notes.push(format!("Could not prepare {}. {error}", path.display()));
             }
@@ -221,11 +229,8 @@ impl Folders {
         fs::create_dir_all(&dest)?;
         if which == DataFolder::Root {
             next.install_bios_readme()?;
-            for location in DataFolder::ALL
-                .into_iter()
-                .filter(|which| *which != DataFolder::Logs)
-            {
-                fs::create_dir_all(next.path(location, &settings))?;
+            for path in next.startup_dirs(&settings) {
+                fs::create_dir_all(path)?;
             }
         }
         let old_config = self.path(DataFolder::Config, &config.settings);

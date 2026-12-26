@@ -61,10 +61,16 @@ notarized: open the app the first time with right-click > Open.
 
 ## Libretro cores
 
-Put compatible libretro libraries in TopEmu's `Cores` folder, or add a core
-folder and rescan in **Settings → Libretro cores**. Use **Open with libretro
-core…** to open a game, or run `topemu --core PATH [ROM]`. For headless use,
-run `topemu --headless-libretro CORE [ROM] [--fields N]`.
+TopEmu creates an empty `Documents/TopEmu/Libretro` folder. Place your own
+trusted libraries there. **Settings → Libretro cores** shows the active path,
+lets you add folders and rescans them on request. Existing `Cores` folders
+under the data root are still scanned.
+
+Use **Open with libretro core…** or run `topemu --core ID-OR-PATH [ROM]`.
+The same selection works with `topemu --headless-libretro ID-OR-PATH [ROM] [--fields N]`.
+For example, `genesis_plus_gx` selects `genesis_plus_gx_libretro`.
+The [MCP server](docs/tools/mcp.md#hosted-libretro-cores) can run a hosted
+core alongside a built-in system.
 
 TopEmu hosts software-rendered cores. GPU hardware rendering (Tier H2) is
 deferred. See the [libretro host spec](docs/specs/libretro-host.md) for

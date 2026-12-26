@@ -1007,6 +1007,9 @@ impl Driver<'_> {
                 Ok(Message::HostedSnapshot(reply)) => {
                     let _ = reply.send(self.session.hosted_snapshot());
                 }
+                Ok(Message::HostedMemory(read)) => {
+                    read(self.session.hosted_achievement_memory());
+                }
                 Ok(Message::Inspect(read)) => {
                     let inspected = crate::Inspected::of(&mut *self.session, &self.io.content);
                     read(self.session.core().probe().map(|probe| &*probe), inspected);
