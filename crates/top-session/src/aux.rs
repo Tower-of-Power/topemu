@@ -467,6 +467,53 @@ mod tests {
         [red, green, blue]
     }
 
+    fn render_rotated_grid(
+        raw: &[u8],
+        aspect: AuxAspect,
+        mounting: AuxRotation,
+    ) -> (u32, u32, Ratio, Vec<Vec<[u8; 3]>>) {
+        let desc = AuxScreenDesc {
+            width: 3,
+            height: 2,
+            format: AuxPixelFormat::Rgb888,
+            aspect,
+            mounting,
+            icon_count: 0,
+        };
+        let info = AuxSurfaceInfo {
+            path: PATH_0_1,
+            key: "test-panel",
+            label: "Test panel",
+            screen: desc,
+            has_speaker: false,
+        };
+        let mut presenter = AuxSurfacePresenter::new(info, AuxMonoPalette::default()).unwrap();
+        let snap = AuxScreenRef {
+            path: PATH_0_1,
+            desc,
+            powered: true,
+            icons: 0,
+            pixels: raw,
+        };
+        assert!(presenter.commit(snap));
+        let view = presenter.view();
+        assert!(!view.unchanged);
+        let AuxPicture::Software(frame) = view.picture else {
+            panic!("expected Software frame");
+        };
+        let width = usize::try_from(frame.width).unwrap();
+        let height = usize::try_from(frame.height).unwrap();
+        let mut grid = Vec::new();
+        for row in 0..height {
+            let mut line = Vec::new();
+            for col in 0..width {
+                line.push(pixel_rgb(&frame, col, row));
+            }
+            grid.push(line);
+        }
+        (frame.width, frame.height, frame.aspect, grid)
+    }
+
     #[test]
     fn mounting_rotations_map_coordinates_and_aspect_exactly() {
         // Asymmetric 3 × 2 RGB888 image with six distinct pixels:
@@ -486,92 +533,29 @@ mod tests {
             width: NonZeroU16::new(3).unwrap(),
             height: NonZeroU16::new(2).unwrap(),
         };
-
-        let run = |mounting: AuxRotation| {
-            let desc = AuxScreenDesc {
-                width: 3,
-                height: 2,
-                format: AuxPixelFormat::Rgb888,
-                aspect,
-                mounting,
-                icon_count: 0,
-            };
-            let info = AuxSurfaceInfo {
-                path: PATH_0_1,
-                key: "test-panel",
-                label: "Test panel",
-                screen: desc,
-                has_speaker: false,
-            };
-            let mut presenter = AuxSurfacePresenter::new(info, AuxMonoPalette::default()).unwrap();
-            let snap = AuxScreenRef {
-                path: PATH_0_1,
-                desc,
-                powered: true,
-                icons: 0,
-                pixels: &raw,
-            };
-            assert!(presenter.commit(snap));
-            let view = presenter.view();
-            assert!(!view.unchanged);
-            let AuxPicture::Software(frame) = view.picture else {
-                panic!("expected Software frame");
-            };
-            let width = usize::try_from(frame.width).unwrap();
-            let height = usize::try_from(frame.height).unwrap();
-            let mut grid = Vec::new();
-            for row in 0..height {
-                let mut line = Vec::new();
-                for col in 0..width {
-                    line.push(pixel_rgb(&frame, col, row));
-                }
-                grid.push(line);
-            }
-            (frame.width, frame.height, frame.aspect, grid)
+        let landscape = Ratio {
+            numerator: 9,
+            denominator: NonZeroU64::new(4).unwrap(),
+        };
+        let portrait = Ratio {
+            numerator: 4,
+            denominator: NonZeroU64::new(9).unwrap(),
         };
 
-        let (w0, h0, a0, g0) = run(AuxRotation::R0);
-        assert_eq!((w0, h0), (3, 2));
-        assert_eq!(
-            a0,
-            Ratio {
-                numerator: 9,
-                denominator: NonZeroU64::new(4).unwrap(),
-            }
-        );
+        let (w0, h0, a0, g0) = render_rotated_grid(&raw, aspect, AuxRotation::R0);
+        assert_eq!((w0, h0, a0), (3, 2, landscape));
         assert_eq!(g0, vec![vec![p00, p10, p20], vec![p01, p11, p21]]);
 
-        let (w90, h90, a90, g90) = run(AuxRotation::R90);
-        assert_eq!((w90, h90), (2, 3));
-        assert_eq!(
-            a90,
-            Ratio {
-                numerator: 4,
-                denominator: NonZeroU64::new(9).unwrap(),
-            }
-        );
+        let (w90, h90, a90, g90) = render_rotated_grid(&raw, aspect, AuxRotation::R90);
+        assert_eq!((w90, h90, a90), (2, 3, portrait));
         assert_eq!(g90, vec![vec![p01, p00], vec![p11, p10], vec![p21, p20]]);
 
-        let (w180, h180, a180, g180) = run(AuxRotation::R180);
-        assert_eq!((w180, h180), (3, 2));
-        assert_eq!(
-            a180,
-            Ratio {
-                numerator: 9,
-                denominator: NonZeroU64::new(4).unwrap(),
-            }
-        );
+        let (w180, h180, a180, g180) = render_rotated_grid(&raw, aspect, AuxRotation::R180);
+        assert_eq!((w180, h180, a180), (3, 2, landscape));
         assert_eq!(g180, vec![vec![p21, p11, p01], vec![p20, p10, p00]]);
 
-        let (w270, h270, a270, g270) = run(AuxRotation::R270);
-        assert_eq!((w270, h270), (2, 3));
-        assert_eq!(
-            a270,
-            Ratio {
-                numerator: 4,
-                denominator: NonZeroU64::new(9).unwrap(),
-            }
-        );
+        let (w270, h270, a270, g270) = render_rotated_grid(&raw, aspect, AuxRotation::R270);
+        assert_eq!((w270, h270, a270), (2, 3, portrait));
         assert_eq!(g270, vec![vec![p20, p21], vec![p10, p11], vec![p00, p01]]);
     }
 
@@ -738,36 +722,37 @@ mod tests {
         assert!(!on_again.unchanged);
     }
 
-    #[test]
-    fn bank_orders_parts_by_device_path_and_drains_audio() {
-        struct Collect(Vec<(DevicePath, u64, Vec<i16>)>);
-        impl AuxAudioSink for Collect {
-            fn push(&mut self, batch: AuxAudioBatch<'_>) {
-                self.0
-                    .push((batch.path, batch.first, batch.samples.to_vec()));
-            }
+    struct AudioCollect(Vec<(DevicePath, u64, Vec<i16>)>);
+    impl AuxAudioSink for AudioCollect {
+        fn push(&mut self, batch: AuxAudioBatch<'_>) {
+            self.0
+                .push((batch.path, batch.first, batch.samples.to_vec()));
         }
+    }
 
-        let desc = AuxScreenDesc {
-            width: 32,
-            height: 32,
-            format: AuxPixelFormat::Mono,
-            aspect: AuxAspect::SQUARE,
-            mounting: AuxRotation::R0,
-            icon_count: 0,
-        };
-        let info_a = AuxSurfaceInfo {
-            path: PATH_0_1,
+    const POCKET_DESC: AuxScreenDesc = AuxScreenDesc {
+        width: 32,
+        height: 32,
+        format: AuxPixelFormat::Mono,
+        aspect: AuxAspect::SQUARE,
+        mounting: AuxRotation::R0,
+        icon_count: 0,
+    };
+
+    const fn pocket_info(path: DevicePath) -> AuxSurfaceInfo {
+        AuxSurfaceInfo {
+            path,
             key: "pocketstation",
             label: "PocketStation",
-            screen: desc,
+            screen: POCKET_DESC,
             has_speaker: true,
-        };
-        let info_b = AuxSurfaceInfo {
-            path: PATH_1_1,
-            ..info_a
-        };
+        }
+    }
 
+    #[test]
+    fn bank_orders_parts_by_device_path_and_drains_audio() {
+        let info_a = pocket_info(PATH_0_1);
+        let info_b = pocket_info(PATH_1_1);
         let mut bank = AuxBank::new();
         // Attach out of order; AuxTap::surfaces must remain sorted by DevicePath.
         assert_eq!(bank.attach(info_b, AuxMonoPalette::default()), Ok(()));
@@ -794,7 +779,7 @@ mod tests {
             samples: &[300],
         });
 
-        let mut collected = Collect(Vec::new());
+        let mut collected = AudioCollect(Vec::new());
         let tap: &mut dyn AuxTap = &mut bank;
         assert!(tap.drain_audio(&mut collected));
         assert_eq!(
@@ -804,6 +789,15 @@ mod tests {
                 (PATH_1_1, 0, vec![100, 200, 300]),
             ]
         );
+    }
+
+    #[test]
+    fn bank_detach_and_replace_discard_pending_audio() {
+        let info_a = pocket_info(PATH_0_1);
+        let info_b = pocket_info(PATH_1_1);
+        let mut bank = AuxBank::new();
+        assert_eq!(bank.attach(info_a, AuxMonoPalette::default()), Ok(()));
+        assert_eq!(bank.attach(info_b, AuxMonoPalette::default()), Ok(()));
 
         // Hot-unplugging part A discards any pending audio for part A while keeping part B.
         bank.audio_buffer().push(AuxAudioBatch {
@@ -824,7 +818,7 @@ mod tests {
         assert!(bank.view(PATH_0_1).is_none());
         assert!(bank.view(PATH_1_1).is_some());
 
-        collected.0.clear();
+        let mut collected = AudioCollect(Vec::new());
         assert!(bank.drain_audio(&mut collected));
         assert_eq!(collected.0, vec![(PATH_1_1, 3, vec![88])]);
 

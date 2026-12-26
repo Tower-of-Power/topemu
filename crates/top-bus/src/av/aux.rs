@@ -775,7 +775,7 @@ mod tests {
     }
 
     #[test]
-    fn screen_ref_validation_and_aux1_golden_stream() {
+    fn aux1_golden_stream_ignores_presentation_metadata() {
         let desc = AuxScreenDesc {
             width: 2,
             height: 2,
@@ -820,78 +820,73 @@ mod tests {
             ..screen
         };
         assert_eq!(rotated_screen.digest(), Some(golden));
+    }
 
-        // Canonical fields each change AUX1.
-        assert_ne!(
+    #[test]
+    fn screen_ref_rejects_invalid_fields_and_detects_canonical_changes() {
+        let desc = AuxScreenDesc {
+            width: 2,
+            height: 2,
+            format: AuxPixelFormat::Mono,
+            aspect: AuxAspect::SQUARE,
+            mounting: AuxRotation::R180,
+            icon_count: 4,
+        };
+        let pixels = [1, 0, 0, 1];
+        let screen = AuxScreenRef {
+            path: VMU_PATH_A,
+            desc,
+            powered: true,
+            icons: 0b0101,
+            pixels: &pixels,
+        };
+        let golden = screen.digest().unwrap();
+
+        for changed in [
             AuxScreenRef {
                 path: VMU_PATH_B,
                 ..screen
-            }
-            .digest(),
-            Some(golden)
-        );
-        assert_ne!(
+            },
             AuxScreenRef {
                 powered: false,
                 ..screen
-            }
-            .digest(),
-            Some(golden)
-        );
-        assert_ne!(
+            },
             AuxScreenRef {
                 icons: 0b0100,
                 ..screen
-            }
-            .digest(),
-            Some(golden)
-        );
-        assert_ne!(
+            },
             AuxScreenRef {
                 pixels: &[1, 1, 0, 1],
                 ..screen
-            }
-            .digest(),
-            Some(golden)
-        );
+            },
+        ] {
+            assert_ne!(changed.digest(), Some(golden));
+        }
 
-        // Invalid snapshots yield None.
         let bad_path = DevicePath {
             port: 0,
             sockets: [0, 1, 0],
         };
-        assert_eq!(
+        for invalid in [
             AuxScreenRef {
                 path: bad_path,
                 ..screen
-            }
-            .digest(),
-            None
-        );
-        assert_eq!(
+            },
             AuxScreenRef {
                 icons: 0b1_0000,
                 ..screen
-            }
-            .digest(),
-            None
-        );
-        assert_eq!(
+            },
             AuxScreenRef {
                 pixels: &[1, 0, 0],
                 ..screen
-            }
-            .digest(),
-            None
-        );
-        assert_eq!(
+            },
             AuxScreenRef {
                 pixels: &[1, 2, 0, 1],
                 ..screen
-            }
-            .digest(),
-            None
-        );
+            },
+        ] {
+            assert_eq!(invalid.digest(), None);
+        }
     }
 
     #[test]
@@ -1115,7 +1110,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_buffer_keeps_gaps_separate_and_tracks_completeness() {
+    fn audio_buffer_keeps_gaps_separate_and_rejects_invalid_or_overlapping() {
         let mut buf = AuxAudioBuffer::new();
         buf.push(AuxAudioBatch {
             path: VMU_PATH_A,
@@ -1135,8 +1130,7 @@ mod tests {
         assert!(buf.drain_ordered(|batch| parts.push((batch.first, batch.samples.to_vec()))));
         assert_eq!(parts, vec![(0, vec![1, 2]), (10, vec![3, 4])]);
 
-        // An invalid batch flips completeness to false until rolled back or drained.
-        let mark = buf.mark();
+        // An invalid batch flips completeness to false; draining emits nothing and returns false.
         buf.push(AuxAudioBatch {
             path: VMU_PATH_A,
             first: 0,
@@ -1150,7 +1144,6 @@ mod tests {
             samples: &[1],
         });
         assert!(!buf.is_complete());
-        // Draining an incomplete buffer emits nothing and returns false.
         let mut emitted = Vec::new();
         assert!(!buf.drain_ordered(|batch| emitted.push(batch.first)));
         assert!(emitted.is_empty());
@@ -1182,7 +1175,12 @@ mod tests {
         assert!(!buf.is_complete());
         assert!(!buf.drain_ordered(|batch| emitted.push(batch.first)));
         assert!(emitted.is_empty());
+    }
 
+    #[test]
+    fn audio_buffer_discard_path_compacts_and_resume_checks_bounds() {
+        let mut buf = AuxAudioBuffer::new();
+        let empty_mark = buf.mark();
         // discard_path compacts remaining samples so subsequent contiguous pushes
         // coalesce with the right PCM rather than reading discarded bytes.
         buf.push(AuxAudioBatch {
@@ -1208,7 +1206,7 @@ mod tests {
         assert!(buf.drain_ordered(|batch| kept.push((batch.path, batch.samples.to_vec()))));
         assert_eq!(kept, vec![(VMU_PATH_B, vec![10, 11, 12])]);
 
-        buf.resume(mark);
+        buf.resume(empty_mark);
         assert!(buf.is_complete());
         // Resuming past the buffer marks it incomplete.
         buf.resume(AuxAudioMark {
