@@ -264,6 +264,7 @@ pub(crate) struct DesktopOptions {
     lynx: VideoOptions,
     /// The families that start through `top_runtime::family`.
     declared: Vec<(System, VideoOptions)>,
+    cabinet: Option<(String, VideoOptions)>,
     odyssey: VideoOptions,
     intv: VideoOptions,
     psx: VideoOptions,
@@ -440,6 +441,7 @@ impl Default for DesktopOptions {
             gba,
             lynx,
             declared,
+            cabinet: None,
             odyssey,
             intv,
             psx,
@@ -890,6 +892,41 @@ impl DesktopOptions {
         self.resolve(system).0
     }
 
+    /// Cache one selected cabinet's switches alongside the global Arcade page.
+    /// Both the library and a running game use the same primary medium key.
+    pub fn set_cabinet(&mut self, key: &str) {
+        if self.cabinet.as_ref().is_some_and(|(old, _)| old == key) {
+            return;
+        }
+        let (mut categories, mut rows) =
+            crate::family::arcade::DESKTOP.arrange(top_runtime::family::arcade::game_options(key));
+        categories.extend_from_slice(&self.plain.categories);
+        rows.extend_from_slice(&self.plain.rows);
+        self.cabinet = Some((
+            key.to_owned(),
+            VideoOptions {
+                rows,
+                categories,
+                shader_context: None,
+            },
+        ));
+    }
+
+    pub fn resolve_game(
+        &self,
+        system: System,
+        key: Option<&str>,
+    ) -> (&dyn OptionSet, SettingsSystem) {
+        let (options, meta) = self.resolve(system);
+        if system == System::Arcade
+            && let Some((selected, page)) = &self.cabinet
+            && key == Some(selected.as_str())
+        {
+            return (page, meta);
+        }
+        (options, meta)
+    }
+
     #[allow(
         clippy::too_many_lines,
         clippy::match_wildcard_for_single_variants,
@@ -1213,6 +1250,34 @@ mod tests {
         game_list::System,
         settings::{ApplySetting, SettingsChange},
     };
+
+    #[test]
+    fn arcade_game_settings_only_show_the_selected_boards_switches() {
+        let mut desktop = DesktopOptions::default();
+        let test = crate::game_key(top_content::arcade::MARKER);
+        let cps = crate::game_key(b"sf2ee");
+        let mvs = format!("arcade-set-{}", "0".repeat(64));
+        for (key, prefix, count) in [
+            (&cps, "arcade_dip_", 24),
+            (&test, "arcade_", 2),
+            (&mvs, "neogeo_dip_", 7),
+        ] {
+            desktop.set_cabinet(key);
+            let rows = desktop.resolve_game(System::Arcade, Some(key)).0.schema();
+            assert_eq!(rows.len(), count + 1);
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.key.starts_with(prefix))
+                    .count(),
+                count
+            );
+            assert!(rows.iter().any(|row| row.key == SHADER_KEY));
+        }
+        let global = desktop.resolve_game(System::Arcade, None).0;
+        assert!(global.value("arcade_dip_c_sw8").is_some());
+        assert!(global.value("arcade_coinage").is_some());
+        assert!(global.value("neogeo_dip_freeze").is_some());
+    }
 
     /// A page that wraps the options of a session answers as the session does.
     #[test]

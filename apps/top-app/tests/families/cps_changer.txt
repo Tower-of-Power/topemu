@@ -1,0 +1,7 @@
+family cps_changer cps_changer layout=Declared recording=cps_changer disc=cps_changer
+files cps_changer data/Saves/cps_changer-<key>.sav data/States/cps_changer-<key>.slot1.state
+system cps_changer "Capcom - CPS Changer" "CPS Changer" CPSC 316dc0 catalog
+page cps_changer shader.cps_changer layout=Declared console=- controls=- enhanced-psg=false
+options cps_changer shader=off
+bios cps_changer
+play cps_changer cheats=None advance=field

@@ -2,18 +2,19 @@
 //! Arcade cabinet host (ADR-0075). `TestBoard` publishes one sample per tick,
 //! one full raster per frame. DIP selections are part of the boot identity.
 use crate::{
-    HostedRewindPicture, PauseHandle,
+    PauseHandle,
     md::NoMemory,
     save_set::{Lineage, SaveSet},
+    set_output::Output,
     system::stopped,
 };
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{
     Slot, System,
     arcade::{
-        Arcade, ArcadeExt, ArcadeMachine, GameDef, LoadedRegions, PlayerInput, Sink,
-        test_board::{FRAME_TICKS, HEIGHT, RATE, WIDTH},
+        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, PlayerInput,
+        test_board::RATE,
     },
 };
 use top_host_api::{
@@ -56,52 +57,6 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
     }
 }
 
-struct Output {
-    pixels: Box<[u8]>,
-    samples: Vec<[i16; 2]>,
-}
-impl Sink for Output {
-    fn frame(&mut self, _: u64, pixels: &[u32]) {
-        for (out, pixel) in self.pixels.chunks_exact_mut(4).zip(pixels) {
-            out.copy_from_slice(&pixel.to_ne_bytes());
-        }
-    }
-    fn audio(&mut self, _: u64, sample: [i16; 2]) {
-        self.samples.push(sample);
-    }
-}
-impl Output {
-    fn frame(&self) -> FrameRef<'_> {
-        FrameRef {
-            pixels: &self.pixels,
-            width: WIDTH.into(),
-            height: HEIGHT.into(),
-            pitch: u32::from(WIDTH) * 4,
-            format: top_host_api::PixelFormat::Xrgb8888,
-            aspect: ASPECT,
-            field: None,
-        }
-    }
-    fn store(&self) -> HostedRewindPicture {
-        let frame = self.frame();
-        HostedRewindPicture {
-            width: frame.width,
-            height: frame.height,
-            pitch: frame.pitch,
-            format: frame.format,
-            aspect: frame.aspect,
-            pixels: self.pixels.clone(),
-        }
-    }
-    fn restore(&mut self, picture: Option<&HostedRewindPicture>) {
-        if let Some(p) = picture.filter(|p| p.pixels.len() == self.pixels.len()) {
-            self.pixels.copy_from_slice(&p.pixels);
-        } else {
-            self.pixels.fill(0);
-        }
-    }
-}
-
 pub struct ArcadeSession {
     system: System<Arcade>,
     recovery: Slot<ArcadeMachine>,
@@ -113,6 +68,9 @@ pub struct ArcadeSession {
     saves: SaveSet,
     history: Option<state::Timeline>,
     dips: Vec<u8>,
+    frame_ticks: u64,
+    clock: NonZeroU64,
+    fps: Ratio,
 }
 impl ArcadeSession {
     /// Start a cabinet with verified media and a bank byte per DIP declaration.
@@ -128,12 +86,24 @@ impl ArcadeSession {
     ) -> Result<Self, top_state::StateError> {
         let system = Arcade::from_game(game, regions, dips, kept, instance)?;
         let mut saves = SaveSet::new();
-        saves.add(NVRAM, system.machine().nvram());
+        if !game.driver.nvram.is_empty() {
+            saves.add(NVRAM, system.machine().nvram());
+        }
+        let screen = game.driver.screen;
+        let width = screen.visible.width;
+        let height = screen.visible.height;
+        let clock = game.driver.clock.numerator;
+        let refresh = screen.refresh;
+        let frame_ticks = clock.get() * refresh.denominator.get() / refresh.numerator.get();
+        let cps = game.driver.board_id == BoardId::Cps1;
         Ok(Self {
             recovery: system.slot(),
             system,
             video: Output {
-                pixels: vec![0; usize::from(WIDTH) * usize::from(HEIGHT) * 4].into(),
+                width,
+                height,
+                aspect: if cps { ratio(4, 3) } else { ASPECT },
+                pixels: vec![0; usize::from(width) * usize::from(height) * 4].into(),
                 samples: Vec::new(),
             },
             info: CoreInfo {
@@ -143,7 +113,10 @@ impl ArcadeSession {
                 systems: vec!["Arcade".into()],
                 content_types: vec!["arc".into(), "zip".into(), "7z".into()],
             },
-            options: option_schema(),
+            frame_ticks,
+            clock,
+            fps: ratio(refresh.numerator.get(), refresh.denominator.get()),
+            options: board_options(game.driver.board_id),
             ports: [PortDevice {
                 id: JOYSTICK,
                 label: "JAMMA".into(),
@@ -159,8 +132,8 @@ impl ArcadeSession {
         self.system.cut()
     }
     #[must_use]
-    pub const fn ticks_per_second() -> NonZeroU64 {
-        const { NonZeroU64::new(RATE).unwrap() }
+    pub const fn ticks_per_second(&self) -> NonZeroU64 {
+        self.clock
     }
     #[must_use]
     pub fn pause_handle(&self) -> PauseHandle {
@@ -174,7 +147,16 @@ impl ArcadeSession {
     pub const fn saves(&mut self) -> &mut SaveSet {
         &mut self.saves
     }
-    fn restored_nvram(&mut self, lineage: Lineage) {
+    fn restored(&mut self, picture: Option<&crate::HostedRewindPicture>, lineage: Lineage) {
+        self.video.samples.clear();
+        if let Some(rgb) = self.system.machine().frame_rgb() {
+            self.video.restore_rgb(rgb);
+        } else {
+            self.video.restore(picture);
+        }
+        if self.system.machine().nvram().is_empty() {
+            return;
+        }
         self.saves
             .restored(NVRAM, self.system.machine().nvram(), lineage);
     }
@@ -183,7 +165,7 @@ impl ArcadeSession {
         let from = self.cut();
         let next = from
             .edge
-            .checked_add(FRAME_TICKS - from.edge % FRAME_TICKS)
+            .checked_add(self.frame_ticks - from.edge % self.frame_ticks)
             .ok_or_else(|| stopped(from, from))?;
         let target = Time::arcade(next);
         self.video.samples.clear();
@@ -207,12 +189,12 @@ impl CoreSession for ArcadeSession {
     }
     fn av_info(&self) -> AvInfo {
         AvInfo {
-            width: WIDTH.into(),
-            height: HEIGHT.into(),
-            max_width: WIDTH.into(),
-            max_height: HEIGHT.into(),
-            aspect: ASPECT,
-            fps: ratio(60, 1),
+            width: self.video.width.into(),
+            height: self.video.height.into(),
+            max_width: self.video.width.into(),
+            max_height: self.video.height.into(),
+            aspect: self.video.aspect,
+            fps: self.fps,
             sample_rate: PCM_RATE,
         }
     }
@@ -289,12 +271,15 @@ impl CoreSession for ArcadeSession {
         let pcm = &self.video.samples;
         if ctl.audio && !pcm.is_empty() {
             out.audio.push(PcmBatch {
-                first: cut.edge,
+                first: u64::try_from(
+                    u128::from(cut.edge) * u128::from(RATE) / u128::from(self.clock.get()),
+                )
+                .unwrap_or(u64::MAX),
                 rate: PCM_RATE,
                 frames: pcm,
             });
         }
-        if ctl.phase != ExecutionPhase::Speculative {
+        if ctl.phase != ExecutionPhase::Speculative && !self.system.machine().nvram().is_empty() {
             self.saves.confirm(NVRAM, self.system.machine().nvram());
         }
         if let Err(stop) = result {
@@ -342,8 +327,10 @@ impl CoreSession for ArcadeSession {
 
     fn integrity(&self) -> IntegrityReport {
         IntegrityReport {
-            options: [TEST_MODE, COINAGE]
-                .into_iter()
+            options: self
+                .options
+                .iter()
+                .map(|o| o.key.as_str())
                 .filter_map(|key| Some((key.into(), self.value(key)?.into())))
                 .collect(),
 
@@ -359,7 +346,16 @@ impl CoreSession for ArcadeSession {
     }
 }
 
-/// The options of this console, with labels in English.
+/// The switches presented by a session and by its per-game settings page.
+#[must_use]
+pub fn board_options(board: BoardId) -> Vec<OptionDef> {
+    match board {
+        BoardId::TestBoard => option_schema(),
+        BoardId::Cps1 => dip_options(),
+    }
+}
+
+/// The options of the test board, with labels in English.
 #[must_use]
 pub fn option_schema() -> Vec<OptionDef> {
     let option = |key: &str, label: &str, values: &[(&str, &str)], on_load, class| OptionDef {
@@ -396,6 +392,33 @@ pub fn option_schema() -> Vec<OptionDef> {
     ]
 }
 
+pub const BANK_KEYS: [&str; 3] = ["dip_a", "dip_b", "dip_c"];
+
+#[must_use]
+pub fn dip_options() -> Vec<OptionDef> {
+    let mut rows = Vec::new();
+    for (bank, label) in BANK_KEYS.into_iter().zip(["A", "B", "C"]) {
+        for n in 1..=8 {
+            rows.push(OptionDef {
+                key: format!("arcade_{bank}_sw{n}"),
+                label: format!("DIP {label}{n}"),
+                description: String::new(),
+                category: None,
+                values: [("off", "Off"), ("on", "On")]
+                    .map(|(key, label)| OptionValue {
+                        key: key.into(),
+                        label: label.into(),
+                    })
+                    .into(),
+                default: "off".into(),
+                takes_effect_on_load: true,
+                enhancement: Some(EnhancementClass::Configuration),
+            });
+        }
+    }
+    rows
+}
+
 impl OptionSet for ArcadeSession {
     fn categories(&self) -> &[OptionCategory] {
         &[]
@@ -404,6 +427,14 @@ impl OptionSet for ArcadeSession {
         &self.options
     }
     fn value(&self, key: &str) -> Option<&str> {
+        if self.system.machine().game().driver.board_id == BoardId::Cps1 {
+            let index = self.options.iter().position(|row| row.key == key)?;
+            return Some(if self.dips[index / 8] & (1 << (index % 8)) == 0 {
+                "on"
+            } else {
+                "off"
+            });
+        }
         let switch_key = match key {
             TEST_MODE => "test_mode",
             COINAGE => "coinage",

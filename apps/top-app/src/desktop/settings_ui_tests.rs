@@ -452,6 +452,7 @@ fn healthy_cartridge(family: top_content::Family) -> Option<(String, Vec<u8>)> {
         | Family::Dc
         | Family::Atari8Bit
         | Family::Fds
+        | Family::CpsChanger
         | Family::Odyssey => {
             return None;
         }

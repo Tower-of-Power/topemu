@@ -158,3 +158,57 @@ fn arcade_refuses_foreign_cuts_bad_dips_inputs_and_batteries() {
     );
     assert_eq!(system.cut(), Time::arcade(0));
 }
+
+#[test]
+fn cps1_socket_lanes_fill_every_bank_exactly_once() {
+    use crate::{LoadOp, RegionId, romset::cps1};
+    use top_arcade_cps1::Profile;
+    // Single-source (MAME) inventory. A bit per destination byte detects
+    // overlaps, off-by-one lane changes and holes without any game media.
+    for (set, profile, expected) in [
+        (&cps1::FFIGHT, Profile::Ffight, 12),
+        (&cps1::SF2, Profile::Sf2, 23),
+        (&cps1::SF2EE, Profile::Sf2ee, 23),
+        (&cps1::SF2UE, Profile::Sf2ue, 23),
+        (&cps1::SF2CE, Profile::Sf2ce, 18),
+        (&cps1::SFZCH, Profile::Sfzch, 23),
+    ] {
+        let layout = REGISTRY.resolve(set).unwrap();
+        assert_eq!(layout.loads().len(), expected);
+        if matches!(profile, Profile::Sf2ee | Profile::Sf2ue) {
+            assert_eq!(layout.sets[0].set_name, "sf2");
+            assert_eq!(set.entries.len(), 6);
+        }
+        let ids = [
+            RegionId::MainCpu,
+            RegionId::Graphics,
+            RegionId::AudioCpu,
+            RegionId::Samples,
+        ];
+        for (region, len) in ids.into_iter().zip(profile.lengths()) {
+            let mut covered = vec![0_u8; len / 8];
+            for load in layout.loads().iter().filter(|l| l.entry.region == region) {
+                let entry = load.entry;
+                let (lane, width, stride) = match (region, entry.op) {
+                    (RegionId::MainCpu, LoadOp::Byte16Low) => (0, 1, 2),
+                    (RegionId::MainCpu, LoadOp::Byte16High) => (1, 1, 2),
+                    (RegionId::MainCpu, LoadOp::Word16Swap) => (0, 2, 2),
+                    (RegionId::Graphics, LoadOp::Group { width: 2, skip: 6 }) => (0, 2, 8),
+                    (RegionId::AudioCpu | RegionId::Samples, LoadOp::Raw) => (0, 1, 1),
+                    _ => panic!("unexpected socket type"),
+                };
+                for i in 0..load.signature.unwrap().length {
+                    let at = entry.offset + lane + (i / width) * stride + (i % width);
+                    let mask = 1 << (at % 8);
+                    assert_eq!(covered[at / 8] & mask, 0, "overlap in {}", entry.name);
+                    covered[at / 8] |= mask;
+                }
+            }
+            assert!(
+                covered.iter().all(|&bits| bits == 255),
+                "{} {region:?}",
+                set.set_name
+            );
+        }
+    }
+}

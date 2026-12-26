@@ -312,3 +312,66 @@ impl Stateful for Board {
         visit(&mut self.video.frame);
     }
 }
+
+impl Scalars {
+    /// CPUs use stable form addresses in files. The board chunk has a
+    /// separate name for each product, the chip schemas are shared.
+    ///
+    /// # Errors
+    /// Propagates incompatible layouts and continuation addresses.
+    pub fn visit_file<V: top_state::file::Visitor>(
+        &mut self,
+        tag: [u8; 4],
+        v: &mut V,
+    ) -> Result<(), top_state::file::Error> {
+        use top_state::file::Schema;
+        v.instance(
+            [1, 0, 0, 0],
+            &Schema {
+                tag,
+                version: Board::VERSION,
+                previous: None,
+            },
+            &mut self.board,
+        )?;
+        self.main.visit_file([2, 0, 0, 0], v)?;
+        self.z80.visit_file([3, 0, 0, 0], v)?;
+        v.instance(
+            [4, 0, 0, 0],
+            &Schema {
+                tag: *b"YM21",
+                version: 1,
+                previous: None,
+            },
+            &mut self.fm,
+        )?;
+        v.instance(
+            [5, 0, 0, 0],
+            &Schema {
+                tag: Msm6295::CHUNK,
+                version: Msm6295::VERSION,
+                previous: None,
+            },
+            &mut self.oki,
+        )
+    }
+
+    pub fn hashes(&self, tag: [u8; 4], mut f: impl FnMut([u8; 4], [u8; 4], u64)) {
+        macro_rules! hash {
+            ($index:literal,$tag:expr,$field:ident) => {{
+                let path = [$index, 0, 0, 0];
+                f(path, $tag, top_state::scalar_hash(path, $tag, &self.$field));
+            }};
+        }
+        hash!(1, tag, board);
+        hash!(2, M68000::CHUNK, main);
+        hash!(3, Z80::CHUNK, z80);
+        hash!(4, *b"YM21", fm);
+        hash!(5, Msm6295::CHUNK, oki);
+    }
+}
+
+#[test]
+fn ym2151_layout_is_locked() {
+    top_state::file::assert_locked_layout(*b"YM21", 1, top_state::file::layout::<Ym2151>());
+}
