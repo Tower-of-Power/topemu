@@ -9,7 +9,7 @@ use top_runtime::{
     gba_sensors::{GbaSensorSample, HostMotion},
     input::{
         Button, Control, ControlChange, DevicePath, InputChange, InputProvider, InputStamp, Sticks,
-        TrackballInput, Triggers, TypingTarget,
+        TrackballInput, Triggers, TypedKey, TypingTarget,
     },
 };
 
@@ -42,7 +42,7 @@ struct Levels {
     held: BTreeSet<Control>,
     pad_presses: BTreeSet<Control>,
     typing: Option<DevicePath>,
-    keyboard: Vec<ControlChange>,
+    keyboard: Vec<TypedKey>,
     keyboard_held: BTreeSet<Control>,
     keyboard_sent: BTreeSet<Control>,
     suspended: bool,
@@ -61,16 +61,18 @@ impl Levels {
         let releases = self
             .keyboard_sent
             .difference(&self.keyboard_held)
-            .map(|&control| ControlChange {
+            .map(|&control| TypedKey {
                 control,
                 pressed: false,
+                character: None,
             });
         let makes = self
             .keyboard_held
             .difference(&self.keyboard_sent)
-            .map(|&control| ControlChange {
+            .map(|&control| TypedKey {
                 control,
                 pressed: true,
+                character: None,
             });
         let sync: Vec<_> = releases.chain(makes).collect();
         self.keyboard = sync;
@@ -146,6 +148,9 @@ impl InputProvider for SdlInput {
         self.sampled
     }
     fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
+        self.keyboard_typed(capacity, &mut |edge| change(edge.edge()));
+    }
+    fn keyboard_typed(&mut self, capacity: usize, change: &mut dyn FnMut(TypedKey)) {
         let keys: Vec<_> = {
             let mut levels = self
                 .shared
@@ -465,6 +470,19 @@ impl Controls {
         pressed: bool,
         repeat: bool,
     ) -> CaptureKey {
+        self.capture_key_char(scan, modifiers, pressed, repeat, None)
+    }
+
+    /// One host-keyboard rule for every guest keyboard, carrying the printable
+    /// host character on press for layout by character (ADR-0067 §4.2, §4.4).
+    pub fn capture_key_char(
+        &mut self,
+        scan: Scancode,
+        modifiers: Mod,
+        pressed: bool,
+        repeat: bool,
+        character: Option<char>,
+    ) -> CaptureKey {
         if self.ui_captures_keyboard {
             return CaptureKey::Host;
         }
@@ -493,21 +511,23 @@ impl Controls {
             // not held by the guest belongs to the host (e.g. a hotkey held
             // before typing mode started).
             if self.keyboard_held.remove(&control) {
-                self.queue_key(ControlChange {
+                self.queue_key(TypedKey {
                     control,
                     pressed: false,
+                    character: None,
                 });
                 return CaptureKey::Guest;
             }
             return CaptureKey::Host;
         }
-        if !target.keys.takes(usage, ctrl, alt, gui) {
+        if !target.takes(usage, ctrl, alt, gui, character) {
             return CaptureKey::Host;
         }
         if !repeat && self.keyboard_held.insert(control) {
-            self.queue_key(ControlChange {
+            self.queue_key(TypedKey {
                 control,
                 pressed: true,
+                character,
             });
         }
         CaptureKey::Guest
@@ -538,7 +558,7 @@ impl Controls {
             .retain(keep);
     }
 
-    fn queue_key(&self, change: ControlChange) {
+    fn queue_key(&self, change: TypedKey) {
         let mut levels = self
             .shared
             .lock()
@@ -574,9 +594,10 @@ impl Controls {
 
     pub fn release_keys(&mut self) {
         for control in std::mem::take(&mut self.keyboard_held) {
-            self.queue_key(ControlChange {
+            self.queue_key(TypedKey {
                 control,
                 pressed: false,
+                character: None,
             });
         }
         self.release_controls(|control| !control.is_key());
@@ -1010,6 +1031,7 @@ mod sc_tests {
         TypingTarget {
             path: DevicePath::CONSOLE,
             keys: TypingKeys::for_sc_keyboard(&ProfileBindings::default()),
+            characters: &[],
         }
     }
 
@@ -1187,6 +1209,7 @@ mod sc_tests {
         let target = TypingTarget {
             path: DevicePath::CONSOLE,
             keys: TypingKeys::for_compumate(),
+            characters: &[],
         };
         controls.set_typing(Some(target));
         // F11 (Fullscreen) and Alt+F4 stay with the desktop (H6, H7).
@@ -1220,6 +1243,7 @@ mod sc_tests {
                 Profile::SaturnKeyboard,
                 &ProfileBindings::default(),
             ),
+            characters: &[],
         };
         controls.set_typing(Some(target));
         // System keys and Cmd+Q / Alt+F4 stay with the desktop (H7, Q4).
@@ -1258,10 +1282,12 @@ mod sc_tests {
                 Profile::SaturnKeyboard,
                 &ProfileBindings::default(),
             ),
+            characters: &[],
         };
         let port1 = TypingTarget {
             path: DevicePath::port(1),
             keys: port0.keys,
+            characters: &[],
         };
         controls.set_typing(Some(port0));
         // Space was pressed before typing started, so its release returns to the host.
@@ -1279,6 +1305,52 @@ mod sc_tests {
         provider.keyboard(16, &mut |change| events.push(change));
         assert!(events.is_empty());
     }
+
+    #[test]
+    fn character_layout_captures_iso_key_and_delivers_character_via_keyboard_typed() {
+        const STROKES: &[top_host_api::keys::Stroke] = &[top_host_api::keys::Stroke {
+            character: '<',
+            code: 54,
+            with: Some(9),
+        }];
+        let mut controls = Controls::default();
+        let mut provider = controls.provider();
+        controls.set_typing(Some(TypingTarget {
+            path: DevicePath::CONSOLE,
+            keys: TypingKeys::EMPTY,
+            characters: STROKES,
+        }));
+        assert_eq!(
+            controls.capture_key_char(Scancode::NonUsBackslash, Mod::NOMOD, true, false, Some('<')),
+            CaptureKey::Guest
+        );
+        assert_eq!(
+            controls.capture_key_char(Scancode::NonUsBackslash, Mod::NOMOD, false, false, None),
+            CaptureKey::Guest
+        );
+        // A key whose character is not in the table and whose usage is unbound stays with desktop.
+        assert_eq!(
+            controls.capture_key_char(Scancode::F11, Mod::NOMOD, true, false, None),
+            CaptureKey::Host
+        );
+        let mut typed = Vec::new();
+        provider.keyboard_typed(16, &mut |edge| typed.push(edge));
+        assert_eq!(
+            typed,
+            [
+                TypedKey {
+                    control: Control::Key(0x64),
+                    pressed: true,
+                    character: Some('<'),
+                },
+                TypedKey {
+                    control: Control::Key(0x64),
+                    pressed: false,
+                    character: None,
+                },
+            ]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1294,6 +1366,7 @@ mod md_keyboard_tests {
                 Profile::SaturnKeyboard,
                 &ProfileBindings::default(),
             ),
+            characters: &[],
         }
     }
 
@@ -1508,6 +1581,7 @@ mod adapter_test {
                 Profile::SaturnKeyboard,
                 &ProfileBindings::default(),
             ),
+            characters: &[],
         }));
         let (runtime, _frames) = Runtime::spawn_with(
             MonotonicClock::default(),

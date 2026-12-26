@@ -7520,6 +7520,7 @@ fn the_controls_page_shows_a_clickable_key_panel_above_the_key_list() {
             rows: key_rows,
             row_offset: 0,
             typing_start: None,
+            layout: None,
         }],
         ..ControlsPage::default()
     };

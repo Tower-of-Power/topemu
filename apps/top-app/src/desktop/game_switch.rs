@@ -947,12 +947,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         self.game = Some(running);
         // ADR-0067 §4.2 H11: start in typing mode when opted in for a device.
-        if let Some((dev, ..)) = self
-            .typing_devices()
-            .into_iter()
-            .find(|(_, _, start)| *start)
-        {
-            self.set_typing(Some(dev.path));
+        if let Some(entry) = self.typing_devices().into_iter().find(|entry| entry.start) {
+            self.set_typing(Some(entry.device.path));
         }
         self.read_watch_list();
         if tdo {

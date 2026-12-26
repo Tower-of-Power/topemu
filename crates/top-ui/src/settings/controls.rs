@@ -70,6 +70,15 @@ pub struct BindingRow {
     pub adjust: bool,
 }
 
+/// Whether a declared keyboard maps host keys by physical position or by the
+/// character the host layout produces (ADR-0067 §4.4, H12–H15).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum KeyLayoutChoice {
+    #[default]
+    Position,
+    Character,
+}
+
 /// One device's declared keys on the Controls page: a clickable panel above a
 /// list of all its keys for screen readers and search (ADR-0067 §7).
 #[derive(Clone, Debug)]
@@ -86,6 +95,9 @@ pub struct KeySection {
     /// When the device has non-quick keys (ADR-0067 §4.2 H11), whether typing
     /// mode starts automatically when the game starts. `None` for pure keypads.
     pub typing_start: Option<bool>,
+    /// When the device declares a character table (ADR-0067 §4.4 H13), whether
+    /// host keys are mapped by position or by character. `None` otherwise.
+    pub layout: Option<KeyLayoutChoice>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -151,6 +163,12 @@ pub enum BindingEdit {
     /// Toggle **Type when the game starts** (ADR-0067 §4.2 H11) for the keyed
     /// device at `port`.
     SetTypingStart { port: usize, start: bool },
+    /// Choose **By position** or **By character** (ADR-0067 §4.4 H12–H15) for
+    /// the keyed device at `port`.
+    SetKeyLayout {
+        port: usize,
+        layout: KeyLayoutChoice,
+    },
 }
 
 /// The note while a row waits for its key or controller button.
@@ -669,6 +687,35 @@ impl State {
                     edits.push(SettingsEdit::Binding(BindingEdit::SetTypingStart {
                         port: section.port,
                         start,
+                    }));
+                }
+                ui.add_space(space::XS);
+            }
+            if let Some(layout) = section.layout {
+                let mut selected = layout;
+                let label = top_i18n::t!("controls-key-layout");
+                let text_for = |choice| match choice {
+                    KeyLayoutChoice::Position => top_i18n::t!("controls-key-layout-position"),
+                    KeyLayoutChoice::Character => top_i18n::t!("controls-key-layout-character"),
+                };
+                ui.horizontal(|ui| {
+                    ui.label(text::label(&label));
+                    let response = egui::ComboBox::from_id_salt(("key-layout", section.port))
+                        .selected_text(text_for(selected))
+                        .show_ui(ui, |ui| {
+                            for choice in [KeyLayoutChoice::Position, KeyLayoutChoice::Character] {
+                                ui.selectable_value(&mut selected, choice, text_for(choice));
+                            }
+                        })
+                        .response;
+                    ui.ctx()
+                        .accesskit_node_builder(response.id, |node| node.set_label(label.as_str()));
+                    focus_ring(ui, &response);
+                });
+                if selected != layout {
+                    edits.push(SettingsEdit::Binding(BindingEdit::SetKeyLayout {
+                        port: section.port,
+                        layout: selected,
                     }));
                 }
                 ui.add_space(space::XS);

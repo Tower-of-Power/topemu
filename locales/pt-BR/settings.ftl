@@ -688,6 +688,12 @@ controls-row-name = { $action } em { $port }
 controls-key-cap = Tecla { $key } em { $port }
 # Context: Checkbox on the Controls page for a declared keyboard (ADR-0067 H11). Room: ~32 characters.
 controls-type-on-start = Digitar ao iniciar o jogo
+# Context: Label for the keyboard layout selector on the Controls page (ADR-0067 H12–H13). Room: ~20 characters.
+controls-key-layout = Layout do teclado
+# Context: Choice in the keyboard layout selector: physical key position (ADR-0067 H12). Room: ~18 characters.
+controls-key-layout-position = Por posição
+# Context: Choice in the keyboard layout selector: character produced by host layout (ADR-0067 H13). Room: ~18 characters.
+controls-key-layout-character = Por caractere
 # Context: Controls tab and Hotkeys page: no key or button is bound. Room: ~10 characters.
 controls-binding-none = Nenhum
 # Context: Controls tab, a binding row's accessible description. $keyboard and $controller are bindings or "None". Read by screen readers only.
