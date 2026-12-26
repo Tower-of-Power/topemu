@@ -40,7 +40,7 @@ const SPACES: &[(AddressSpace, &str)] = &[
     (CELLS, "VRAM"),
     (PORTS, "I/O"),
     (ROMC, "ROMC"),
-    (RAM, "Cartridge RAM"),
+    (RAM, "2102 / 3853 RAM"),
 ];
 
 fn cpu(source: SourceId) -> Result<(), DebugError> {
@@ -473,6 +473,14 @@ impl Probe for ChannelFSession {
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
         Vec::new()
+    }
+
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        let mut spaces = vec![SCRATCH, CELLS];
+        if self.system.machine().slot().ram().is_some() {
+            spaces.push(RAM);
+        }
+        spaces
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {

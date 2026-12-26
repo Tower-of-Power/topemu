@@ -224,27 +224,17 @@ impl F3850 {
         self.state.phase == PHASE_RUN && self.state.row == 0
     }
 
-    /// Distance from a device's PC0 back to the opcode, for a debugger
-    /// attaching between cycles. Once a jump or taken branch has replaced
-    /// PC0 the fetch can only be known from an observation of that cycle.
-    #[must_use]
-    pub fn fetch_distance(&self) -> Option<u16> {
-        self.opcode()?;
-        let mut bytes = 1;
-        for step in self.steps().iter().take(usize::from(self.state.row)) {
-            match step.romc {
-                Romc::FetchOperand => bytes += 1,
-                Romc::BranchRelative if !self.state.taken => bytes += 1,
-                Romc::BranchRelative
-                | Romc::ReturnAddress
-                | Romc::FetchPc0Low
-                | Romc::CallLow
-                | Romc::LoadPc0High
-                | Romc::LoadPc0Low => return None,
-                _ => {}
-            }
-        }
-        Some(bytes)
+    /// ROMC lines of the cycles already completed in this instruction.
+    /// A failed branch fetched the operand instead of adding it to PC0.
+    /// A board attaching a debugger can undo reversible counter changes
+    /// on each device, without putting an address inside the CPU.
+    pub fn completed_romc(&self) -> impl Iterator<Item = Romc> + '_ {
+        let count = if self.opcode().is_some() {
+            self.state.row
+        } else {
+            0
+        };
+        (0..count).filter_map(|row| self.step_at(row).map(|step| step.romc))
     }
 
     /// Scratchpad destination of the pending cycle, including a write that
@@ -306,7 +296,11 @@ impl F3850 {
 
     /// The pending step, or `None` for the closing cycle.
     fn step(&self) -> Option<Step> {
-        let step = *self.steps().get(usize::from(self.state.row))?;
+        self.step_at(self.state.row)
+    }
+
+    fn step_at(&self, row: u8) -> Option<Step> {
+        let step = *self.steps().get(usize::from(row))?;
         if step.romc == Romc::BranchRelative && !self.state.taken {
             return Some(sequence::BRANCH_NOT_TAKEN);
         }

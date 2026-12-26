@@ -24,6 +24,8 @@ pub(super) struct Viewer {
     x: u8,
     y: u8,
     picture: Option<TextureHandle>,
+    shown: Box<[u8]>,
+    shown_raw: bool,
 }
 
 fn driver(source: ChannelFDriver) -> String {
@@ -222,11 +224,14 @@ impl Viewer {
         rule
     }
 
-    pub(super) fn video(&mut self, ui: &mut Ui, view: &ChannelFVideo) {
-        ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.raw, false, t!("debug-channelf-colour"));
-            ui.selectable_value(&mut self.raw, true, t!("debug-channelf-raw"));
-        });
+    fn update_picture(&mut self, ui: &Ui, view: &ChannelFVideo) {
+        // The palette cells are part of the stored picture. A change to
+        // either column also invalidates the resolved colours.
+        if self.shown_raw == self.raw && self.shown == view.cells {
+            return;
+        }
+        self.shown.clone_from(&view.cells);
+        self.shown_raw = self.raw;
         let pixels = if self.raw {
             view.cells
                 .iter()
@@ -245,6 +250,14 @@ impl Viewer {
         } else {
             self.picture = Some(ui.ctx().load_texture("Channel F", image, options));
         }
+    }
+
+    pub(super) fn video(&mut self, ui: &mut Ui, view: &ChannelFVideo) {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut self.raw, false, t!("debug-channelf-colour"));
+            ui.selectable_value(&mut self.raw, true, t!("debug-channelf-raw"));
+        });
+        self.update_picture(ui, view);
         if let Some(texture) = &self.picture {
             let scale = (ui.available_width() / 128.).clamp(1., 6.);
             let size = vec2(128., 64.) * scale;

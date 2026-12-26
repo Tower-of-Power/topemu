@@ -133,27 +133,48 @@ impl Machine {
         }
     }
 
-    /// Reconstruct the most recent fetch when attaching or loading at a
-    /// cut whose PC0 still carries the address. Each device is considered
-    /// independently, even at a page crossing.
+    /// Recover a fetch after ordinary play or a load. An outstanding branch
+    /// still has its displacement on the bus. A call saves the return PC in
+    /// PC1. After an absolute jump or return overwrites PC0 there need not be
+    /// enough evidence, so leave the location unknown until the next fetch.
     #[must_use]
     pub fn current_fetch(&self) -> Option<Source> {
-        let distance = self.board.cpu().fetch_distance()?;
-        Some(self.select(Romc::FetchOpcode, distance))
+        let cpu = self.board.cpu();
+        let op = decode(cpu.opcode()?);
+        let mut saved = false;
+        let mut distance = 1_u16;
+        for romc in cpu.completed_romc() {
+            match romc {
+                Romc::FetchOperand => distance += 1,
+                Romc::BranchRelative => {
+                    let delta = i8::from_ne_bytes([self.board.state().bus]);
+                    distance = distance.wrapping_add_signed(i16::from(delta));
+                }
+                Romc::SaveNextAddress | Romc::CallLow => {
+                    saved = true;
+                    distance = u16::from(op.length());
+                }
+                Romc::ReturnAddress | Romc::FetchPc0Low | Romc::LoadPc0High | Romc::LoadPc0Low
+                    if !saved =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+        }
+        Some(self.select(Romc::FetchOpcode, |r| {
+            let pc = if saved { r.pc1 } else { r.pc0 };
+            pc.wrapping_sub(distance)
+        }))
     }
 
-    fn select(&self, romc: Romc, distance: u16) -> Source {
-        let first = self.board.firmware()[0]
-            .state()
-            .address
-            .pc0
-            .wrapping_sub(distance);
+    fn select(&self, romc: Romc, counter: impl Fn(AddressRegisters) -> u16) -> Source {
+        let first = counter(self.board.firmware()[0].state().address);
         let mut selection = Selection {
             common: Some(first),
             answer: None,
         };
         let mut device = |driver, pc: u16, drives| {
-            let pc = pc.wrapping_sub(distance);
             if pc != first {
                 selection.common = None;
             }
@@ -176,9 +197,9 @@ impl Machine {
             .flat_map(top_channelf::slot::PsuSet::devices);
         for (psu, rom) in firmware.chain(cart) {
             let page = psu.mask().page;
-            let pc = psu.state().address.pc0;
+            let pc = counter(psu.state().address);
             let drives = if romc == Romc::FetchOpcode {
-                psu.selects(pc.wrapping_sub(distance))
+                psu.selects(pc)
             } else {
                 let pins = PsuPins {
                     priority_in: page >= 2 && priority,
@@ -192,9 +213,9 @@ impl Machine {
             }
         }
         if let Some(board) = self.slot.smi() {
-            let pc = board.smi().state().address.pc0;
+            let pc = counter(board.smi().state().address);
             let drives = if romc == Romc::FetchOpcode {
-                board.read(pc.wrapping_sub(distance)).is_some()
+                board.read(pc).is_some()
             } else {
                 board.drive(romc).is_some()
             };
@@ -209,7 +230,7 @@ impl Machine {
         let state = self.board.state();
         let cycle = cpu.request();
         let end_phi = state.phi - u64::from(state.cycle_phi) + u64::from(cycle.length.phi());
-        let mut source = self.select(cycle.romc, 0);
+        let mut source = self.select(cycle.romc, |r| r.pc0);
         if cycle.drive.is_some() {
             source.driver = if source.driver == Driver::Undriven {
                 Driver::Cpu
@@ -332,6 +353,27 @@ mod tests {
                     driver: Driver::Conflict,
                     pc0: None
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn channelf_attach_recovers_taken_branches_and_saved_call_addresses() {
+        for (program, cut, next) in [
+            ([0x90, 0x7f, 0], 25, 0x80),     // BR +127
+            ([0x90, 0xfe, 0], 25, 0xffff),   // BR -2 wraps
+            ([0x28, 0x04, 0x20], 37, 0x420), // PI 0420
+        ] {
+            let mut machine =
+                Machine::power_on(Model::FirstNtsc, Firmware::authored(&program), None).unwrap();
+            machine.run_until(cut * TICKS_PER_PHI, &mut ());
+            assert_eq!(machine.board.firmware()[0].state().address.pc0, next);
+            assert_eq!(
+                machine.current_fetch(),
+                Some(Source {
+                    driver: Driver::Psu(0),
+                    pc0: Some(0),
+                })
             );
         }
     }
