@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-arcade-frogger"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Konami Frogger dual-Z80 arcade hardware"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-ay = { path = "../top-ay" }
+top-bus = { path = "../top-bus" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+top-z80 = { path = "../top-z80" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-ay", "top-z80"]

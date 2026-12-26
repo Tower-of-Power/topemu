@@ -3404,6 +3404,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-frogger"
+version = "0.1.0"
+dependencies = [
+ "top-ay",
+ "top-bus",
+ "top-state",
+ "top-time",
+ "top-z80",
+]
+
+[[package]]
 name = "top-arm"
 version = "0.1.0"
 dependencies = [

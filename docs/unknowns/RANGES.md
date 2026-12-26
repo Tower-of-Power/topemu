@@ -53,6 +53,7 @@ one plan take numbers from the sub-range of their own component.
 | U-5680..U-5719 | [Capcom CP System III (CPS-3)](../research/cps3/plan.md) | — | arcade | Board, SH-2, security, SIMM and CD U-5680..U-5689; video and PPU U-5690..U-5699; audio and PCM U-5700..U-5709; inputs and expansion U-5710..U-5719 |
 | U-5720..U-5759 | [Sega System 32 and Multi 32](../research/system32/plan.md) | — | arcade | Board, V60 and I/O U-5720..U-5729; video, sprites and mixer U-5730..U-5739; audio, MultiPCM and YM3438 U-5740..U-5749; Multi 32 and expansion U-5750..U-5759 |
 | U-5760..U-5799 | [Sega Model 1](../research/model1/plan.md) | — | arcade | Board, V60, comm and I/O U-5760..U-5769; TGP MB86233 U-5770..U-5779; 3D rasterizer and 2D tilegen U-5780..U-5789; sound board, 68000 and MultiPCM U-5790..U-5799 |
+| U-5800..U-5819 | [Konami Frogger arcade board](../research/frogger/README.md) | — | arcade | Board, Z80s and 8255 I/O U-5800..U-5806; video, scroll, sprites and color PROM U-5807..U-5813; sound Z80, AY-3-8910 and filters U-5814..U-5819 |
 | U-6295 | OKI MSM6295 shared chip | — | msm6295 | |
 
 ## Notes
