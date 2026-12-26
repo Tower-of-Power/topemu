@@ -541,6 +541,8 @@ pub(super) struct Video {
     pub cram: MemBlock,
     pal: bool,
     pub capture: Option<alloc::boxed::Box<Capture>>,
+    // Host-only mux choice. Survives restores and never enters Registers.
+    pub(super) batch_lines: bool,
     raster_calendar: core::cell::Cell<Option<(u64, u64, u64, u64)>>,
     latch_calendar: core::cell::Cell<Option<(u64, u64, u64)>>,
     switch_calendar: core::cell::Cell<Option<(u64, u64, u64, u64)>>,
@@ -739,6 +741,7 @@ impl Video {
             cram: memory(4, 512),
             pal,
             capture: None,
+            batch_lines: true,
             raster_calendar: core::cell::Cell::new(None),
             latch_calendar: core::cell::Cell::new(None),
             switch_calendar: core::cell::Cell::new(None),

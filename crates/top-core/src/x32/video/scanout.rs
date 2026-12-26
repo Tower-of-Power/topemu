@@ -7,6 +7,23 @@
 //! bitmap decode, page switching and raster timing are in the parent
 //! `video` module header, whose references \[1]–\[13] the claims below cite.
 //!
+//! #### Whole-line mux (Proved, cooperative Play)
+//!
+//! `Rows::blend_line` replaces the timestamp walk in `Capture::compose_into`
+//! for one complete MARS row. Capture flushes before a visible change, so a
+//! single 320-dot span has one set of display inputs. An equal period and an
+//! aligned start inside one MD span pair every dot with the same MD sample
+//! as the walk. No second MARS span may reach that MD span. Both paths use
+//! `mars_wins` after MD transparency and layer delivery. A split, missing
+//! source or grid mismatch keeps the walk. Nothing predicts a future write.
+//!
+//! Only unobserved, unstepped `XIsland::play_step` opts a capture in.
+//! `set_32x_line_batching(false)` forces the walk on the same board.
+//! Serial Exact always walks. Neither the switch nor the output cursors
+//! enter a state or movie. See `line_batching_requires_a_cooperative_play_capture`,
+//! `whole_line_mux_matches_dots_in_every_bitmap_mode` and
+//! `split_rows_and_grid_changes_resume_the_dot_walk`.
+//!
 //! #### Which source is visible?
 //!
 //! For each point in the active picture, the MD first resolves its scroll planes, window
@@ -128,12 +145,16 @@ use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
 
 use super::{super::XIsland, Video};
 
+const DOT: u64 = 8 * top_time::MCLK_TICKS as u64;
+const WIDTH: usize = 320;
+
 pub(crate) struct Capture {
     start: u64,
     cursor: u64,
     spans: Vec<(Span, usize)>,
     codes: Vec<PixelCode>,
     missing: Option<AdapterObservation>,
+    pub(in crate::x32) batch_lines: bool,
 }
 
 impl Capture {
@@ -144,6 +165,7 @@ impl Capture {
             spans: Vec::new(),
             codes: Vec::new(),
             missing: None,
+            batch_lines: false,
         }
     }
 
@@ -179,11 +201,11 @@ impl Capture {
         composite: &mut impl FrameSink,
         md_layer: &mut (impl FrameSink + ?Sized),
     ) {
-        let mars_times = self
-            .spans
-            .iter()
-            .flat_map(|(span, count)| (0..*count).map(|i| span.start + i as u64 * span.period));
-        let mut mars = mars_times.zip(&self.codes).peekable();
+        let mut rows = Rows {
+            spans: &self.spans,
+            codes: &self.codes,
+        };
+        let mut mars = rows.dots().peekable();
         let mut offset = 0;
         for (span, count) in md.spans {
             let row = &mut md.codes[offset..offset + count];
@@ -196,16 +218,20 @@ impl Capture {
                 }
             }
             md_layer.span(span, row);
-            for (i, code) in row.iter_mut().enumerate() {
-                let t = span.start + i as u64 * span.period;
-                while mars.peek().is_some_and(|(start, _)| *start < t) {
-                    mars.next();
-                }
-                if let Some(&(start, &x)) = mars.peek()
-                    && start == t
-                    && mars_wins(*code, x)
-                {
-                    *code = x;
+            if self.batch_lines && self.missing.is_none() && rows.blend_line(span, row) {
+                mars = rows.dots().peekable();
+            } else {
+                for (i, code) in row.iter_mut().enumerate() {
+                    let t = span.start + i as u64 * span.period;
+                    while mars.peek().is_some_and(|(start, _)| *start < t) {
+                        mars.next();
+                    }
+                    if let Some(&(start, &x)) = mars.peek()
+                        && start == t
+                        && mars_wins(*code, x)
+                    {
+                        *code = x;
+                    }
                 }
             }
             composite.span(span, row);
@@ -215,8 +241,7 @@ impl Capture {
 
     /// The caller flushes the half-open interval before mutating a visible input.
     fn advance(&mut self, video: &Video, end: u64) {
-        let dot = 8 * top_time::MCLK_TICKS;
-        let period = u64::from(dot);
+        let period = DOT;
         while self.cursor < end {
             let field = video.phase(self.cursor);
             let line = u16::try_from(field / Video::LINE).expect("progressive raster");
@@ -241,6 +266,58 @@ impl Capture {
             }
             self.cursor += ticks;
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Rows<'a> {
+    spans: &'a [(Span, usize)],
+    codes: &'a [PixelCode],
+}
+
+impl<'a> Rows<'a> {
+    fn dots(self) -> impl Iterator<Item = (u64, &'a PixelCode)> {
+        self.spans
+            .iter()
+            .flat_map(|(span, count)| (0..*count).map(|i| span.start + i as u64 * span.period))
+            .zip(self.codes)
+    }
+
+    fn blend_line(&mut self, md: Span, row: &mut [PixelCode]) -> bool {
+        if row.len() < WIDTH || md.period != DOT {
+            return false;
+        }
+        // The dot walk may have covered earlier spans. Retire only those
+        // strictly before this MD span, retaining any overlapping fragment.
+        while let Some((&(source, count), rest)) = self.spans.split_first() {
+            let (codes, tail) = self.codes.split_at(count);
+            if source.start + (count as u64 - 1) * source.period < md.start {
+                self.spans = rest;
+                self.codes = tail;
+                continue;
+            }
+            if count != WIDTH || source.period != DOT || source.start < md.start {
+                return false;
+            }
+            let delta = source.start - md.start;
+            let last = md.start + (row.len() as u64 - 1) * DOT;
+            if delta > (row.len() - WIDTH) as u64 * DOT
+                || delta % DOT != 0
+                || rest.first().is_some_and(|(next, _)| next.start <= last)
+            {
+                return false;
+            }
+            let first = usize::try_from(delta / DOT).expect("start inside MD span");
+            for (pixel, &x) in row[first..first + WIDTH].iter_mut().zip(codes) {
+                if mars_wins(*pixel, x) {
+                    *pixel = x;
+                }
+            }
+            self.spans = rest;
+            self.codes = tail;
+            return true;
+        }
+        false
     }
 }
 
@@ -361,3 +438,6 @@ fn mars_wins(md: PixelCode, mars: PixelCode) -> bool {
     let priority = mars.0 & PixelCode::MARS_PRIORITY != 0;
     !blank && (md.0 & PixelCode::MD_TRANSPARENT != 0 || priority ^ through)
 }
+
+#[cfg(test)]
+mod tests;
