@@ -22,6 +22,7 @@ pub(crate) struct Log {
     pub(crate) columns: Vec<(u64, usize, u8)>,
     pub(crate) pictures: Vec<u64>,
     pub(crate) sounds: Vec<(u64, u16)>,
+    pub(crate) serial: Vec<(u64, bool)>,
 }
 
 impl Sink for Log {
@@ -35,6 +36,10 @@ impl Sink for Log {
 
     fn sound(&mut self, tick: u64, level: u16) {
         self.sounds.push((tick, level));
+    }
+
+    fn serial_tx(&mut self, tick: u64, high: bool) {
+        self.serial.push((tick, high));
     }
 }
 

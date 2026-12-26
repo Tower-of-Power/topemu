@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The console on the kernel: runs, faults, saved states and host access.
 
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_core::{Play, RunOutcome, System};
@@ -211,6 +211,100 @@ fn inputs_and_reset_at_a_cut() {
     let machine = system.machine();
     assert_eq!(machine.board().memory.inputs, inputs);
     assert_eq!(machine.board().cpu.registers().pc, 0x1020);
+}
+
+/// Note 9: a six-cycle MOV spans three whole bits at main/32 with
+/// timer 0 matching every two periods. The start bit and all three
+/// transitions belong to that same step, even across a kernel cut.
+#[test]
+fn serial_transmit_keeps_every_edge_inside_the_instruction() {
+    let program = [
+        set(0x2e, 0x1c), // Transmit and receive, no parity.
+        set(0x51, 1),
+        set(0x50, 0x80),
+        set(0x2b, 0x55),
+        WAIT,
+    ]
+    .concat();
+    let images = media(&program, &[]);
+    let start = WARM_UP + 3 * 6 * 64;
+    let bit = 32 * 2 * TICKS_PER_PERIOD;
+    let end = start + 12 * bit;
+    let expected: Vec<_> = (0..10).map(|i| (start + i * bit, i % 2 == 1)).collect();
+    let mut system = power_on(images.clone());
+    assert_eq!(run_to(&mut system, end).serial, expected);
+    // Nothing loops back from the output to the idle receiver.
+    assert_eq!(system.machine().board().memory.registers.peek(0x2d), 0x02);
+    let final_hash = hash(&mut system);
+    let cut = start + 1;
+    check_cut(&images, cut, end, final_hash);
+
+    let mut split = power_on(images);
+    assert_eq!(run_to(&mut split, cut).serial, expected[..4]);
+    assert_eq!(run_to(&mut split, end).serial, expected[4..]);
+    assert_eq!(hash(&mut split), final_hash);
+}
+
+/// Note 9: drive 52h, least significant bit first. Save halfway through
+/// the low start bit, then repeat the same input after a reset and load.
+#[test]
+fn serial_receive_wakes_halt_and_resumes_mid_frame_on_both_models() {
+    let program = [
+        set(0x1d, 0xf0),
+        set(0x51, 16),
+        set(0x50, 0x80),
+        set(0x2e, 0x0c), // Receive, no parity.
+        set(0x10, 0x08), // UART interrupt only.
+        set(0x1f, 1),
+        WAIT,
+    ]
+    .concat();
+    // UART vector to MOV R1, URTR and IRET.
+    let images = media(
+        &program,
+        &[(0x1008, &[0x10, 0x80]), (0x1080, &[0xb1, 0x2c, 0xf9])],
+    );
+    let start = WARM_UP + 4_096;
+    let bit = 32 * 16 * 2 * TICKS_PER_PERIOD;
+    for model in [Model::Original, Model::PocketPro] {
+        let mut system = Gamecom::power_on(model, images.clone(), NonZeroU64::MIN).unwrap();
+        run_to(&mut system, start);
+        assert_eq!(system.machine().now(), Time::gamecom(start));
+        system.gamecom_set_serial_rx(Some(false)).unwrap();
+        run_to(&mut system, start + bit / 2);
+        let mut slot = system.slot();
+        system.save(&mut slot).unwrap();
+
+        let finish = |system: &mut System<Gamecom>| {
+            assert!(!system.machine().serial_pins().rx);
+            // Data bit 0 is also low, leaving the saved drive in place.
+            for i in 1..8 {
+                run_to(system, start + (i + 1) * bit);
+                system
+                    .gamecom_set_serial_rx(Some(0x52 & (1 << i) != 0))
+                    .unwrap();
+            }
+            let stop = start + 9 * bit;
+            run_to(system, stop);
+            system.gamecom_set_serial_rx(None).unwrap();
+            assert_eq!(system.machine().board().memory.registers.peek(0x12) & 8, 0);
+            run_to(system, stop + bit / 2);
+            let registers = &system.machine().board().memory.registers;
+            assert_eq!(registers.peek(0x12) & 8, 8);
+            assert_eq!(registers.peek(0x2d), 0x03);
+            assert_eq!(registers.peek(0x2c), 0x52);
+            run_to(system, stop + 2 * bit);
+            let memory = &system.machine().board().memory;
+            assert_eq!(memory.ram.bytes()[1], 0x52);
+            assert_eq!(memory.registers.peek(0x2d), 0x02);
+            assert_eq!(memory.registers.peek(0x12) & 8, 0);
+            hash(system)
+        };
+        let expected = finish(&mut system);
+        system.gamecom_reset().unwrap();
+        system.load(&mut slot).unwrap();
+        assert_eq!(finish(&mut system), expected);
+    }
 }
 
 /// Saving between the MMU0 write and the following one-byte instruction
