@@ -1,0 +1,6 @@
+family marty "FM Towns Marty" frame-cut=1
+detect game.bin auto marty | plain varied small | marty Declaration
+detect game.bin auto marty | zip | refused Foreign(Archive("ZIP"))
+detect game.bin marty - | plain varied small | marty Explicit
+detect game.bin marty - | gb gbc | refused Foreign(OtherSystem("Game Boy"))
+detect game.bin marty - | fds quick-disk | refused Foreign(OtherSystem("Famicom Disk System"))

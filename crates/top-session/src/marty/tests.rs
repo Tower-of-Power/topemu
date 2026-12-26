@@ -220,8 +220,7 @@ fn marty_only_offers_retained_saves_and_preserves_a_pending_clock_on_detach() {
     assert_eq!(session.confirmed_clock(), written);
 }
 
-#[test]
-fn marty_a_guest_date_write_alone_marks_settings_due_but_ticking_does_not() {
+fn write_date() -> Vec<u8> {
     // IN AL, DX / TEST AL, 80h / JZ back to IN. Select digit 12 (year
     // tens), load 9 and release the clock. RAM stays at its power-on fill.
     let mut program = vec![0xba, 0x70, 0, 0xec, 0xa8, 0x80, 0x74, 0xfb];
@@ -236,7 +235,13 @@ fn marty_a_guest_date_write_alone_marks_settings_due_but_ticking_does_not() {
     ] {
         program.extend([0xba, port, 0, 0xb0, value, 0xee]);
     }
-    let mut session = boot_program(&program, None);
+    program
+}
+
+#[test]
+fn marty_a_guest_date_write_alone_marks_settings_due_but_ticking_does_not() {
+    let mut session = boot_program(&write_date(), None);
+    let before = session.save_bytes(StateContext::SameInstance).unwrap();
     run(&mut session, ExecutionPhase::Retained);
     let clock = session.confirmed_clock();
     assert_eq!(clock.chip.digits[12], 9);
@@ -248,6 +253,46 @@ fn marty_a_guest_date_write_alone_marks_settings_due_but_ticking_does_not() {
         .acknowledge(offer.key, offer.write, crate::WriteAck::Complete);
     run(&mut session, ExecutionPhase::Retained);
     assert_eq!(session.confirmed_clock().revision, clock.revision);
+    assert!(session.saves().waiting().next().is_none());
+
+    session
+        .load_bytes(StateContext::SameInstance, &before)
+        .unwrap();
+    assert!(session.saves().waiting().next().is_none());
+    run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(session.confirmed_clock().revision, clock.revision + 1);
+    assert!(session.saves().offer(SETTINGS).is_some());
+}
+
+#[test]
+fn marty_power_cycle_keeps_elapsed_time_without_another_date_write() {
+    use top_host_api::clock::ClockBase;
+
+    // Check setting zero. On the first boot set it and write the date.
+    // On subsequent boots halt immediately.
+    let mut program = vec![
+        0xba, 0, 0x30, 0xec, 0x84, 0xc0, 0x74, 2, 0xfa, 0xf4, 0xb0, 1, 0xee,
+    ];
+    program.extend(write_date());
+    let mut session = boot_program(&program, None);
+    run(&mut session, ExecutionPhase::Retained);
+    let first = session.confirmed_clock();
+    assert_eq!(first.revision, 1);
+    let mut base = ClockBase::new(100, first.cut, first.revision);
+    let offer = session.saves().offer(SETTINGS).unwrap();
+    session
+        .saves()
+        .acknowledge(offer.key, offer.write, crate::WriteAck::Complete);
+    run(&mut session, ExecutionPhase::Retained);
+    let before = session.confirmed_clock();
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.confirmed_clock(), before);
+    run(&mut session, ExecutionPhase::Retained);
+    let after = session.confirmed_clock();
+    assert_eq!(after.cut.edge, 3 * Grid::FIELD);
+    assert_eq!(after.chip.digits[12], 9);
+    assert!(!base.follow(200, after.cut, after.revision));
+    assert_eq!(base.stamp(200, after.cut, HZ), 100);
     assert!(session.saves().waiting().next().is_none());
 }
 

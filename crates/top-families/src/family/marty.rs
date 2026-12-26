@@ -9,7 +9,6 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "FM Towns Marty",
     mark: "MRTY",
     colour: Colour::Rgb(78, 157, 181),
-    settings: false,
     ..SystemDecl::BASE
 };
 

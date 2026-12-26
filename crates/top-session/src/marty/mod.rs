@@ -79,6 +79,10 @@ pub struct MartySession {
     devices: Vec<PortDevice>,
     saves: SaveSet,
     clock: ConfirmedClock,
+    /// Elapsed clock ticks in earlier power cycles of this session.
+    clock_offset: u64,
+    /// None after stepping back across a date write.
+    date_writes: Option<u64>,
     detached_clock: Option<ConfirmedClock>,
     info: CoreInfo,
 }
@@ -102,6 +106,8 @@ impl MartySession {
             recovery: Box::new(system.slot()),
             picture: Picture::new(),
             clock: ConfirmedClock::at(&system),
+            clock_offset: 0,
+            date_writes: Some(system.machine().clock().date_writes()),
             detached_clock: None,
             saves,
             system,
@@ -390,10 +396,18 @@ impl CoreSession for MartySession {
             .machine()
             .power_cycle()
             .map_err(|_| EventError::Refused)?;
-        self.system = Marty::power_on(launch, self.instance).map_err(|_| EventError::Refused)?;
+        let next = Marty::power_on(launch, self.instance).map_err(|_| EventError::Refused)?;
+        // The machine restarts at tick zero with a fresh write counter. The
+        // battery kept running, so retain the elapsed ticks and stamp base.
+        self.clock_offset = self.clock_offset.saturating_add(self.cut().edge);
+        if self.date_writes == Some(self.system.machine().clock().date_writes()) {
+            self.date_writes = Some(next.machine().clock().date_writes());
+        } else {
+            self.date_writes = None;
+        }
+        self.system = next;
         *self.recovery = self.system.slot();
         self.after_restore();
-        self.saves_restored(StateContext::SameInstance);
         Ok(())
     }
 

@@ -26,10 +26,10 @@ pub const BACKUP: SaveId = SaveId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConfirmedClock {
     pub chip: Kept,
+    /// Emulated time for the stamp, including earlier power cycles.
     pub cut: Time,
     /// Changes at a date write or when another timeline supplies a clock.
     pub revision: u64,
-    writes: u64,
 }
 
 impl ConfirmedClock {
@@ -39,7 +39,6 @@ impl ConfirmedClock {
             chip: clock.kept(),
             cut: system.cut(),
             revision: 0,
-            writes: clock.date_writes(),
         }
     }
 }
@@ -64,21 +63,29 @@ impl MartySession {
             self.saves.confirm(id, block.bytes());
         }
         let mut clock = ConfirmedClock::at(&self.system);
-        let changed = clock.writes != self.clock.writes;
+        let writes = self.system.machine().clock().date_writes();
+        let changed = self.date_writes != Some(writes);
+        self.date_writes = Some(writes);
         if changed {
             self.saves.touch(SETTINGS);
         }
-        clock.revision = self
-            .clock
-            .revision
-            .wrapping_add(u64::from(changed || clock.cut.edge < self.clock.cut.edge));
+        clock.cut.edge = self.clock_offset.saturating_add(clock.cut.edge);
+        clock.revision = self.clock.revision.wrapping_add(u64::from(changed));
         self.clock = clock;
     }
 
     pub(super) fn saves_restored(&mut self, context: StateContext) {
+        let writes = self.system.machine().clock().date_writes();
         if context == StateContext::SameInstance {
+            // A replay can reach the same count with a different date. Wait
+            // for a retained cut before telling the store about the change.
+            if self.date_writes != Some(writes) {
+                self.date_writes = None;
+            }
             return;
         }
+        self.date_writes = Some(writes);
+        self.clock_offset = 0;
         let attached = self.saves.detached(SETTINGS).is_none();
         let memory = self.system.machine().memory().battery_backed();
         for (id, block) in [SETTINGS, BACKUP].into_iter().zip(memory) {
