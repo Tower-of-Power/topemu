@@ -49,27 +49,30 @@ fn topemu(root: &Path) -> Command {
 fn headless_libretro_resolves_configured_core_and_reports_unknown_ids() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let (_, rom) = fixture(root, "extra");
+    let (core, rom) = fixture(root, "extra");
     fs::create_dir(root.join("Config")).unwrap();
     fs::write(
         root.join("Config/config.toml"),
-        "[libretro]\ncores_dirs = ['extra']\n",
+        "[libretro]\ncores_dirs = ['extra']\n[libretro.core_options.counter_libretro]\ncounter_mode = 'on'\n",
     )
     .unwrap();
-    let output = topemu(root)
-        .args(["--headless-libretro", "counter_libretro"])
-        .arg(rom)
-        .args(["--fields", "2"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["frames"].as_array().unwrap().len(), 2);
-    assert_eq!(report["window_attempts"], 0);
+    for selection in [Path::new("counter_libretro"), &core] {
+        let output = topemu(root)
+            .arg("--headless-libretro")
+            .arg(selection)
+            .arg(&rom)
+            .args(["--fields", "2"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["frames"].as_array().unwrap().len(), 2);
+        assert_eq!(report["window_attempts"], 0);
+    }
     let output = topemu(root)
         .args(["--headless-libretro", "missing"])
         .output()
@@ -120,7 +123,10 @@ fn mcp_libretro_runs_beside_native_with_input_video_audio_and_read_only_ram() {
     .unwrap();
     let hosted = call(
         "session.open",
-        json!({"name":"ref","system":"libretro","core":"counter","rom":rom}),
+        json!({
+            "name":"ref","system":"libretro","core":"counter","rom":rom,
+            "options":{"counter_mode":"on"}
+        }),
     )
     .unwrap();
     assert_eq!(hosted["system"], "libretro");
@@ -169,7 +175,10 @@ fn mcp_libretro_runs_beside_native_with_input_video_audio_and_read_only_ram() {
     call("session.close", json!({"session":"ref"})).unwrap();
     call(
         "session.open",
-        json!({"name":"again","system":"libretro","core":core,"path":rom}),
+        json!({
+            "name":"again","system":"libretro","core":core,"path":rom,
+            "options":{"counter_mode":"on"}
+        }),
     )
     .unwrap();
     call("session.close", json!({"session":"again"})).unwrap();

@@ -2404,20 +2404,7 @@ mod mdcd_tests {
 /// Hosted libretro headless entry using the same scripted runner (zero SDL
 /// windows or audio devices).
 pub(crate) fn run_libretro(core: &Path, rom: Option<&Path>, fields: u32) -> io::Result<()> {
-    let (core, options) = if core.is_file() {
-        (std::path::absolute(core)?, BTreeMap::new())
-    } else {
-        let folders = crate::folders::headless_folders()?;
-        let config = crate::launch::libretro::desktop_config(&folders)?;
-        let core = crate::launch::libretro::CoreLookup::scan(&folders, &config).resolve(core)?;
-        let options = core
-            .file_stem()
-            .and_then(std::ffi::OsStr::to_str)
-            .and_then(|id| config.libretro.core_options.get(id))
-            .cloned()
-            .unwrap_or_default();
-        (core, options)
-    };
+    let (core, options) = crate::launch::libretro::headless_core(core)?;
     run_on(
         Path::new("."),
         Script {

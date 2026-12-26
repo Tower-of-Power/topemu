@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 struct system_info {
     const char *name, *version, *extensions;
@@ -25,6 +26,7 @@ struct descriptor {
     size_t offset, start, select, disconnect, len;
     const char *addrspace;
 };
+struct variable { const char *key, *value; };
 struct memory_map { const struct descriptor *regions; unsigned count; };
 
 static bool (*environment)(unsigned, void *);
@@ -53,6 +55,10 @@ void retro_reset(void) { ram[0] = ram[1] = 0; }
 void retro_init(void) { retro_reset(); }
 bool retro_load_game(const struct game_info *game) {
     if (!game || !game->data || !game->size) return false;
+    /* Require the option from the CLI config or the explicit MCP request. */
+    struct variable option = {"counter_mode", NULL};
+    if (!environment(15, &option) || !option.value || strcmp(option.value, "on"))
+        return false; /* GET_VARIABLE */
     ram[2] = *(const uint8_t *)game->data;
     /* The descriptor starts one byte into RAM to exercise the map offset. */
     static const struct descriptor region = {.ptr=ram, .offset=1, .len=2, .addrspace="PAD"};

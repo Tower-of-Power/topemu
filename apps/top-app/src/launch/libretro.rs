@@ -139,6 +139,33 @@ pub(crate) fn desktop_config(folders: &Folders) -> io::Result<Config> {
     })
 }
 
+/// A direct file can still run on a machine without a desktop installation.
+pub(crate) fn headless_core(requested: &Path) -> io::Result<(PathBuf, BTreeMap<String, String>)> {
+    let settings = crate::folders::headless_folders().and_then(|folders| {
+        let config = desktop_config(&folders)?;
+        Ok((folders, config))
+    });
+    let (folders, config) = match settings {
+        Ok(settings) => settings,
+        Err(_) if requested.is_file() => {
+            return Ok((std::path::absolute(requested)?, BTreeMap::new()));
+        }
+        Err(error) => return Err(error),
+    };
+    let path = if requested.is_file() {
+        std::path::absolute(requested)?
+    } else {
+        CoreLookup::scan(&folders, &config).resolve(requested)?
+    };
+    let options = path
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(|id| config.libretro.core_options.get(id))
+        .cloned()
+        .unwrap_or_default();
+    Ok((path, options))
+}
+
 /// Keep the search order alongside the display-sorted catalog.
 pub(crate) struct CoreLookup {
     dirs: Vec<PathBuf>,
