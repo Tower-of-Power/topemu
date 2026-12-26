@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Board variants, cold-entry options, DRAM at power-on and address decode
 //! (notes 1, 2, 4 and 11 of the `top_core::a5200` header).
+//!
+//! The CPU and ANTIC see the same chip selects. All boundaries in `select`
+//! fall on page boundaries, so `select_page` tabulates just the upper byte.
+//! Register mirrors, cartridge hotspots and open bus still use the full address.
 
 use top_state::file::{FillProfile, PowerOn};
 
@@ -98,5 +102,27 @@ pub const fn select(address: u16) -> Select {
         0xe800..=0xefff => Select::Pokey,
         0xf000..=0xffff => Select::Bios,
         _ => Select::Undriven,
+    }
+}
+
+#[inline]
+#[must_use]
+pub fn select_page(address: u16) -> Select {
+    static PAGES: [Select; 256] = {
+        let mut pages = [Select::Undriven; 256];
+        let mut page = 0_u16;
+        while page < 256 {
+            pages[page as usize] = select(page << 8);
+            page += 1;
+        }
+        pages
+    };
+    PAGES[usize::from(address >> 8)]
+}
+
+#[test]
+fn page_select_matches_board_decode_at_every_address() {
+    for address in 0..=u16::MAX {
+        assert!(select_page(address) == select(address), "${address:04X}");
     }
 }

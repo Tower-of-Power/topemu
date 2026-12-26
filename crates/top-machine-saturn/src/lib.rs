@@ -19,11 +19,11 @@
 //!
 //! # Behaviour and quirks
 //!
-//! The headers of [`processor`] and [`machine`] have the rules.
+//! The headers of [`processor`], [`machine`] and [`video`] have the rules.
 //!
 //! # Not here yet
 //!
-//! - Picture and sound output, and the reset button of the console.
+//! - Sound output and the reset button of the console.
 //! - Answers to CD block commands, discs and cartridges.
 //! - The drawing time of a VDP1 command. A table takes the time to read it.
 //! - The board level that tells the master from the slave in a bus register of
@@ -65,8 +65,10 @@ pub mod processor;
 mod run;
 pub mod sound;
 pub mod state;
+mod video;
 
 pub use run::{Launch, PowerOnError, Saturn, SaturnExt};
+pub use video::Video;
 
 #[cfg(test)]
 mod machine_tests;

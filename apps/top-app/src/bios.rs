@@ -1088,7 +1088,8 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Atari XEGS combined firmware",
             "Verified 32 KiB ROM containing the game, BASIC and OS.",
         ),
-        Slot::ColecoBios => ("ColecoVision BIOS", "Needed to run ColecoVision games."),
+        Slot::ColecoBios => ("ColecoVision BIOS (60 Hz)", "For the 60 Hz console (NTSC)."),
+        Slot::ColecoPalBios => ("ColecoVision BIOS (50 Hz)", "For the 50 Hz console (PAL)."),
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
@@ -1252,6 +1253,10 @@ fn page_with_sms_rows(
         .map(|slot| {
             let (label, detail) = slot_label(slot);
             let detail = match slot {
+                Slot::ColecoBios => Cow::Owned(top_i18n::t!("settings-bios-detail-coleco-bios")),
+                Slot::ColecoPalBios => {
+                    Cow::Owned(top_i18n::t!("settings-bios-detail-coleco-pal-bios"))
+                }
                 Slot::A5200Stock => {
                     Cow::Owned(top_i18n::t!("settings-bios-detail-a5200-stock-bios"))
                 }

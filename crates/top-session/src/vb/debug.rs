@@ -925,21 +925,16 @@ impl Probe for VbSession {
         v810::decode_as::<Nvc>(pc, peek).map(|row| row.text)
     }
 
-    /// The last whole frame. [`Probe::field`] has room for one picture, and a
-    /// frame has two, so it stays empty.
-    fn field_info(&self) -> Option<top_host_api::FieldInfo> {
-        let info = self.picture.info()?;
-        Some(top_host_api::FieldInfo {
-            index: info.index,
-            start: Time::pcfx(info.start),
-            end: Time::pcfx(info.end),
-            parity: info.parity,
-            aligned: info.aligned,
-            start_cut: info.start_cut,
-            complete: info.complete,
-            standard: info.standard,
-            aperture: info.aperture,
-        })
+    fn view_set(&self) -> av::ViewSet {
+        VirtualBoy::VIEWS
+    }
+
+    fn field_for_view(&self, view: av::ViewId) -> Option<top_host_api::Field<'_>> {
+        self.picture.field(view)
+    }
+
+    fn field(&self) -> Option<top_host_api::Field<'_>> {
+        self.field_for_view(av::ViewId::FIRST)
     }
 
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<top_host_api::LastWriter, DebugError> {

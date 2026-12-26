@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The console on the kernel: composition, power on and host access at a cut.
 
-use core::{fmt, num::NonZeroU64};
+use core::{convert::Infallible, fmt, num::NonZeroU64};
 
+use top_bus::av::Field;
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, RunFault, System,
-    TableKind,
+    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, RunFault, RunOutcome,
+    System, TableKind,
 };
 use top_saturn::profile::{FirmwareError, Model, Profile};
 use top_smpc::rtc::{Battery, Start};
 use top_state::file::{self, Directory, LoadReport, MediaPolicy};
-use top_state::{Scratch, StateError, Stateful, Synced, xxh64};
+use top_state::{Scratch, Slot, StateError, Stateful, Synced, xxh64};
 use top_time::{DomainId, Time};
 
 use crate::machine::{BootRomSize, Machine, ROOM};
 use crate::state::{Scalars, power_on};
+use crate::video::{self, Video};
 
 /// Two SH7604 and the 68EC000.
 const MASTERS: usize = 3;
@@ -181,6 +183,21 @@ impl Machine {
 
 /// Host access to a Saturn system at its published cut.
 pub trait SaturnExt {
+    /// The next V-blank-in cut if timing registers stay as they are.
+    fn saturn_next_field_cut(&self) -> Time;
+
+    /// Run to the predicted cut and return the native field. The session
+    /// supplies its frame number and the arenas it reuses across calls.
+    ///
+    /// # Errors
+    /// Returns the kernel outcome if the run cannot reach the cut.
+    fn run_saturn_field<'a>(
+        &mut self,
+        index: u64,
+        video: &'a mut Video,
+        recovery: &mut Slot<Machine>,
+    ) -> Result<Field<'a>, RunOutcome<Infallible>>;
+
     /// Sets the closed switches of the pad in `port`, 0 or 1. See
     /// `top_saturn::controller::switch`.
     ///
@@ -230,6 +247,19 @@ pub trait SaturnExt {
 }
 
 impl SaturnExt for System<Saturn> {
+    fn saturn_next_field_cut(&self) -> Time {
+        video::next_cut(self)
+    }
+
+    fn run_saturn_field<'a>(
+        &mut self,
+        index: u64,
+        video: &'a mut Video,
+        recovery: &mut Slot<Machine>,
+    ) -> Result<Field<'a>, RunOutcome<Infallible>> {
+        video::run(self, index, video, recovery)
+    }
+
     fn saturn_set_pad(&mut self, port: usize, pressed: u16) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.set_pad(port, pressed);

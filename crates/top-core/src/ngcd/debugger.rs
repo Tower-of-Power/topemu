@@ -210,36 +210,21 @@ impl NgcdDebugExt for System<Ngcd> {
         }
         // A byte of the 68000's four-byte instruction window needs the window
         // image after the edit, read before anything moves.
-        let mut refill = None;
-        if let Some(pc) = self.machine().main.debug_boundary_running_pc() {
-            let sys = self.machine();
-            let mut window = [0u8; 4];
-            let mut touched = false;
-            for (i, slot) in (0..4u32).zip(window.iter_mut()) {
-                let address = pc.wrapping_add(i) & 0xff_ffff;
-                let ram = board::Memory::debug_main_ram(&sys.controls, address as usize);
-                let edited = ram.and_then(|(block, offset)| {
+        let sys = self.machine();
+        let refill = sys
+            .main
+            .debug_prefetch_edit(
+                |address| {
+                    let (block, offset) =
+                        board::Memory::debug_main_ram(&sys.controls, address as usize)?;
                     moved
                         .iter()
                         .find(|&&(b, o, _)| b == block && o == offset)
                         .map(|&(.., after)| after)
-                });
-                touched |= edited.is_some();
-                *slot = match edited {
-                    Some(byte) => byte,
-                    None => sys
-                        .memory
-                        .debug_main_byte(&sys.controls, address as usize)
-                        .ok_or(DebugWriteMemoryError::Unavailable)?,
-                };
-            }
-            if touched {
-                refill = Some((
-                    u16::from_be_bytes([window[0], window[1]]),
-                    u16::from_be_bytes([window[2], window[3]]),
-                ));
-            }
-        }
+                },
+                |address| sys.memory.debug_main_byte(&sys.controls, address as usize),
+            )
+            .map_err(|_| DebugWriteMemoryError::Unavailable)?;
         self.access(&owner::KEY).edit_with(
             |_| DebugWriteMemoryError::Provisional,
             |machine| {
@@ -248,7 +233,7 @@ impl NgcdDebugExt for System<Ngcd> {
                     assert!(ok, "a validated debugger write stays inside its block");
                 }
                 if let Some((ir_ird, irc)) = refill {
-                    machine.main.debug_refill_prefetch(ir_ird, irc);
+                    machine.main.debug_apply_prefetch_edit(ir_ird, irc);
                 }
                 let edited = !changes.is_empty();
                 Ok((changes, edited))

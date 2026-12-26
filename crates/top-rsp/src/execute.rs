@@ -8,11 +8,18 @@ use crate::{decode_vector, element, vd, vs, vt};
 /// Executes one vector computation: a row-18 word with bit 25 set. Every
 /// value of the opcode field is defined.
 pub fn execute_vector(unit: &mut VectorUnit, word: u32) {
+    decoded(unit, decode_vector(word), word, false);
+}
+
+pub(crate) fn decoded(unit: &mut VectorUnit, op: V, word: u32, fast_multiplies: bool) {
     let (vs_field, selector) = (vs(word), element(word));
     let destination = vd(word) as usize;
     let source = unit.registers[vt(word) as usize];
     let a = unit.registers[vs_field as usize];
     let b = select(source, selector);
+    if fast_multiplies && crate::fast_multiply::run(unit, op, destination, a, b) {
+        return;
+    }
     let input = source[(selector & 7) as usize];
 
     // The multiplies differ in the product and in the slice they return.
@@ -22,7 +29,7 @@ pub fn execute_vector(unit: &mut VectorUnit, word: u32) {
             multiply::accumulate(unit, a, b, $next, $slice)
         };
     }
-    let result = match decode_vector(word) {
+    let result = match op {
         V::Vmulf => mul!(
             |a, b, _| multiply::fraction(a, b) + 0x8000,
             Acc::clamp_signed,

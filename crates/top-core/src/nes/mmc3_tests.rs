@@ -463,7 +463,7 @@ fn four_screen_uses_four_independent_nametables() {
     }
 }
 
-fn boot() -> System<Nes> {
+pub(super) fn boot() -> System<Nes> {
     let mut rom = image(4, 4, false, 8);
     rom[10] = 7; // 8 KiB of volatile PRG-RAM.
     System::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE).unwrap()

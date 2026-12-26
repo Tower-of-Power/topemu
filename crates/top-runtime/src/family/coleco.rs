@@ -4,13 +4,16 @@
 //! The Roller Controller fills both ports. Port 1 then has the ball and the
 //! first of its hand controllers, and port 2 the second one.
 
-use top_host_api::{DeviceControls, DeviceKeys, DevicePath};
+use top_host_api::{
+    DeviceControls, DeviceKeys, DevicePath, EnhancementClass, OptionDef, OptionValue,
+};
 use top_session::coleco::{
     COLECO_DRIVING, COLECO_HAND, COLECO_NONE, COLECO_ROLLER, COLECO_SUPER_ACTION, DRIVING, HAND,
     HAND_KEYS, ROLLER, ROLLER_KEYS, SUPER_ACTION, SUPER_ACTION_KEYS,
 };
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
+use crate::launch::coleco::VIDEO_KEY;
 
 pub static RUNTIME: &dyn FamilyRuntime = &ColecoVision;
 
@@ -19,6 +22,24 @@ struct ColecoVision;
 impl FamilyRuntime for ColecoVision {
     fn ports(&self) -> &'static [PortDecl] {
         PORTS
+    }
+
+    fn options(&self) -> Vec<OptionDef> {
+        vec![OptionDef {
+            key: VIDEO_KEY.into(),
+            label: "Console profile".into(),
+            description: "Choose the video standard. Each console needs its own BIOS.".into(),
+            category: None,
+            values: [("ntsc", "60 Hz (NTSC)"), ("pal", "50 Hz (PAL)")]
+                .map(|(key, label)| OptionValue {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .into(),
+            default: "ntsc".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        }]
     }
 }
 
@@ -88,16 +109,23 @@ const fn roller(controls: &'static DeviceControls, keys: &'static DeviceKeys) ->
 mod tests {
     use std::num::NonZeroU64;
 
+    use top_core::coleco::{Cartridge, Config};
     use top_host_api::CoreSession;
+    use top_session::{ColecoSession, coleco::ColecoBoot};
 
     use super::{super::check_ports, *};
-    use crate::launch::coleco::boot_session;
 
     #[test]
     fn the_list_is_what_the_session_answers_with_every_unit() {
-        let mut image = vec![0; 0x2000];
-        image[..2].copy_from_slice(&[0xaa, 0x55]);
-        let mut session = boot_session(&image, vec![0; 0x2000].into(), NonZeroU64::MIN).unwrap();
+        let mut session = ColecoSession::boot(
+            ColecoBoot {
+                config: Config::default(),
+                firmware: Some(vec![0; 0x2000].into()),
+                cartridge: Cartridge::Empty,
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap();
         let session = session.ports();
         check_ports(PORTS, session).unwrap();
         for port in PORTS {

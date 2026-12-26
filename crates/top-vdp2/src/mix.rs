@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Which layer shows at each dot. The rules and their sources are in the
-//! crate header, quirks 18 and 19. Colour calculation, shadow and the back
+//! crate header, quirks 18 to 20. Colour calculation, shadow and the back
 //! screen table are later tickets of the plan.
 
 use super::{Colour, Layer, PlaneDot, Registers, SpriteDot, SpriteKind, Vdp2, reg};
@@ -38,6 +38,13 @@ pub fn front(dots: &[(Layer, u8)]) -> Layer {
 }
 
 impl Registers {
+    /// Any requested colour calculation, including extended calculation
+    /// and gradation (quirk 20). Independent of which layer wins a dot.
+    #[must_use]
+    pub const fn colour_calculation_enabled(&self) -> bool {
+        self.get(reg::CCCTL) & 0x847F != 0
+    }
+
     /// The priority number of a dot of normal plane `plane`, with the special
     /// priority function applied; 0 for a transparent dot.
     #[must_use]

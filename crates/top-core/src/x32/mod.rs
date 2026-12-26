@@ -1381,7 +1381,23 @@ pub struct BootFixture {
     pub payload: [Box<[u8]>; 2],
 }
 
+impl System<crate::S32xCd> {
+    /// Allow whole-line composition on the next 32X CD Play interval.
+    /// Disable to compare the dot mux without changing the saved board.
+    pub fn set_32x_line_batching(&mut self, enabled: bool) {
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.slot.island.video.batch_lines = enabled);
+    }
+}
+
 impl<const LINK: bool, const GRID: bool, const PEER: bool> System<S32xProfile<LINK, GRID, PEER>> {
+    /// Allow whole-line composition on the next cartridge Play interval.
+    /// Disable to compare the dot mux without changing the saved board.
+    pub fn set_32x_line_batching(&mut self, enabled: bool) {
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| m.slot.island.video.batch_lines = enabled);
+    }
+
     /// Read-only view of the 64 KiB Main 68000 work RAM in native big-endian byte order.
     #[must_use]
     pub fn work_ram(&self) -> &[u8] {

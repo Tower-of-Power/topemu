@@ -949,3 +949,139 @@ fn transfer_pak_writes_survive_power_and_reinsertion_and_replay() {
     run(&mut session);
     assert_eq!(session.state_hash().unwrap(), after);
 }
+
+#[test]
+fn debugger_reports_the_unanswered_request_and_its_instruction() {
+    use top_host_api::{N64Request, N64Stop, N64StopCause};
+
+    let mut program = Program(Vec::new());
+    program.load(T1, 0xa490_1234);
+    program.0.push(0x8d28_0000); // LW t0, 0(t1)
+    let mut session =
+        N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
+    assert!(session.caps().probe);
+    assert_eq!(session.probe().unwrap().n64_ext().unwrap().n64_stop(), None);
+    session.run_field(false).unwrap();
+    let expected = N64Stop {
+        program_counter: 0xffff_ffff_a400_0048,
+        cause: N64StopCause::Request {
+            kind: N64Request::Read,
+            address: 0x0490_1234,
+        },
+    };
+    let probe = session.probe().unwrap();
+    assert_eq!(probe.n64_ext_mut().unwrap().n64_stop(), Some(expected));
+    let source = probe.cpus()[0].source;
+    assert_eq!(probe.location(source).unwrap().pc, 0xa400_0048);
+    let registers = probe.registers(source).unwrap();
+    assert!(
+        registers
+            .iter()
+            .any(|r| r.name == "STOP_READ" && r.value == 0x0490_1234)
+    );
+    assert!(
+        registers
+            .iter()
+            .any(|r| r.name == "PC" && r.value == expected.program_counter)
+    );
+
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.probe().unwrap().n64_ext().unwrap().n64_stop(), None);
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(
+        session.probe().unwrap().n64_ext().unwrap().n64_stop(),
+        Some(expected)
+    );
+}
+
+#[test]
+fn debugger_reports_the_unsupported_word_at_its_pc() {
+    use top_host_api::{N64Stop, N64StopCause};
+
+    let mut program = Program(Vec::new());
+    program.load(T0, 0x7400_0000); // Enable coprocessor 2.
+    program.0.extend([0x4088_6000, 0x4808_0000]); // MTC0 t0, Status; MFC2 t0, $0
+    let mut session =
+        N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
+    session.run_field(false).unwrap();
+    let probe = session.probe().unwrap();
+    assert_eq!(
+        probe.n64_ext().unwrap().n64_stop(),
+        Some(N64Stop {
+            program_counter: 0xffff_ffff_a400_004c,
+            cause: N64StopCause::Instruction(0x4808_0000),
+        })
+    );
+    let location = probe.location(probe.cpus()[0].source).unwrap();
+    assert!(location.complete);
+    assert_eq!(location.bytes, [0x48, 8, 0, 0]);
+}
+
+#[test]
+fn debugger_reports_the_pif_failure_at_the_frozen_pc() {
+    use top_host_api::{N64Stop, N64StopCause};
+
+    // Ask the PIF to compare a blank checksum. Fetching the next word
+    // from the boot ROM waits for that write to finish.
+    let mut program = Program(Vec::new());
+    program.store(0x1fc0_07fc, 0x70);
+    let mut rom = Box::new([0; 1984]);
+    for (bytes, word) in rom.chunks_exact_mut(4).zip(program.0) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    let mut start = boot(Program(Vec::new()).cartridge());
+    start.launch.boot = Boot::Rom(rom);
+    let mut session = N64Session::boot(start, NonZeroU64::MIN, &Serial).unwrap();
+    session.run_field(false).unwrap();
+    assert_eq!(
+        session.probe().unwrap().n64_ext().unwrap().n64_stop(),
+        Some(N64Stop {
+            program_counter: 0xffff_ffff_bfc0_0014,
+            cause: N64StopCause::PifWrongBootCode,
+        })
+    );
+}
+
+#[test]
+fn debugger_reads_all_rcp_interfaces_without_changing_the_machine() {
+    let mut program = Program(Vec::new());
+    program.store(0x0430_000c, 2);
+    program.store(0x0440_0008, 320);
+    program.store(0x0450_0010, 0x1234);
+    program.store(0x0460_0000, 0x4243);
+    program.store(0x0470_000c, 0x14);
+    program.store(0x0480_0000, 0x123f);
+    program.store(0x0408_0000, 0x580);
+    program.store(0x0410_0000, 0x9876);
+    let mut session =
+        N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
+    session.run_field(false).unwrap();
+    let before = session.state_hash().unwrap();
+    let cut = session.cut();
+    let cycles = cut.edge / timebase(session.standard()).rcp_clock();
+    let probe = session.probe().unwrap();
+    let ext = probe.n64_ext().unwrap();
+    assert_eq!(ext.n64_stop(), None);
+    let registers = ext.n64_rcp_registers();
+    assert_eq!(registers, ext.n64_rcp_registers());
+    for (name, value) in [
+        ("MI_INTR_MASK", 1),
+        ("VI_WIDTH", 320),
+        ("AI_DACRATE", 0x1234),
+        ("PI_DRAM_ADDR", 0x4242),
+        ("RI_SELECT", 0x14),
+        ("SI_DRAM_ADDR", 0x1238),
+        ("SP_PC", 0x580),
+        ("SP_SEMAPHORE", 0),
+        ("DP_START", 0x9870),
+        ("DP_CLOCK", cycles & 0x00ff_ffff),
+    ] {
+        let reg = registers.iter().find(|r| r.name == name).unwrap();
+        assert_eq!((reg.value, reg.bits), (value, 32), "{name}");
+    }
+    let panel = probe.registers(probe.cpus()[0].source).unwrap();
+    assert!(panel.ends_with(&registers));
+    assert_eq!(session.cut(), cut);
+    assert_eq!(session.state_hash().unwrap(), before);
+}

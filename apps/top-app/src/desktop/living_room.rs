@@ -533,10 +533,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let shader = if preset == Some(shading::CUSTOM) {
             top_i18n::t!("option-shader-custom")
         } else {
-            shading::preset_label(preset).map_or_else(
-                || top_i18n::t!("living-room-quick-value-off"),
-                str::to_owned,
-            )
+            shading::preset_label(preset)
+                .unwrap_or_else(|| top_i18n::t!("living-room-quick-value-off"))
         };
         (self.integer_scaling, shader)
     }

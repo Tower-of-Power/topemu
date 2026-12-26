@@ -221,6 +221,71 @@ fn a_file_keeps_the_wait_for_a_fetch_or_a_dirty_eviction() {
     }
 }
 
+#[test]
+fn rsp_multiply_files_and_output_match_across_both_paths() {
+    let program = crate::testing::busy_with_signal(&[
+        0x3401_4000, // ORI r1, r0, 0x4000
+        0x4881_0800, // MTC2 r1, v1[0]
+        0x4b01_0880, // VMULF v2, v1, v1[0]
+        0x4b01_08c8, // VMACF v3, v1, v1[0]
+        0x4802_1800, // MFC2 r2, v3[0]
+        0xac02_0000, // SW r2, 0(r0)
+        0x0800_0002, // J 8
+        0,
+    ]);
+    let start = |enabled| {
+        let mut machine = program.machine();
+        machine.board.signal.program.fast_multiplies = enabled;
+        N64::start(machine, NonZeroU64::MIN).unwrap()
+    };
+    let cut = MILLISECOND / 3 + 17;
+    let end = 3 * MILLISECOND + 1;
+    let mut exact = start(false);
+    let mut fast = start(true);
+    assert_eq!(run_to(&mut exact, cut), run_to(&mut fast, cut));
+    assert_eq!(&exact.machine().board.signal.data[..4], &[0, 0, 0x40, 0]);
+
+    let mut scratch = exact.state_scratch();
+    let (bound, entries) = exact.n64_file_requirements(&mut scratch).unwrap();
+    let mut save = |system: &System<N64>| {
+        let mut bytes = vec![0; bound];
+        let len = system.n64_save_file(&mut bytes, &mut scratch).unwrap();
+        bytes.truncate(len);
+        bytes
+    };
+    let original = save(&exact);
+    let candidate = save(&fast);
+    assert_eq!(original.len(), candidate.len());
+    let mismatch = original.iter().zip(&candidate).position(|(a, b)| a != b);
+    assert_eq!(mismatch, None, "first differing byte at the cut");
+
+    let output = run_to(&mut exact, end);
+    let expected = hash(&mut exact);
+    assert_eq!(run_to(&mut fast, end), output);
+    assert_eq!(hash(&mut fast), expected);
+    for (enabled, image) in [(true, original), (false, candidate)] {
+        let paths = FastPaths {
+            rsp_multiplies: enabled,
+        };
+        let mut fresh =
+            N64::power_on_with_paths(program.launch(), [1; 4], paths, NonZeroU64::MIN).unwrap();
+        fresh
+            .n64_load_file(&image, &mut scratch, &mut Directory::new(entries))
+            .unwrap();
+        assert_eq!(
+            fresh.machine().board.signal.program.fast_multiplies,
+            enabled
+        );
+        assert_eq!(run_to(&mut fresh, end), output);
+        assert_eq!(hash(&mut fresh), expected);
+        let reset = N64::power_cycle(&fresh, NonZeroU64::MIN).unwrap();
+        assert_eq!(
+            reset.machine().board.signal.program.fast_multiplies,
+            enabled
+        );
+    }
+}
+
 /// The turns of an idle loop that a run leaves out change nothing: runs that
 /// are too short to leave one out come to the same state.
 #[test]

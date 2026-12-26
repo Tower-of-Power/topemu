@@ -170,11 +170,10 @@ impl System<MdCd> {
     /// Word RAM view, backup RAM, ROM and device ports are refused. The PRG RAM
     /// write protection does not apply. Returns whether a byte changed.
     ///
-    /// A 68000 that rests between two instructions gets the new word even if it
-    /// has prefetched the old one. An instruction that has already started runs
-    /// to its end as it was fetched. This includes a stop at an instruction
-    /// whose [`crate::StopRequest::pending`] is false: the previous one ended
-    /// with a bus cycle on the same edge, so the cut falls after the start.
+    /// Between instructions the 68000 gets the edited prefetch window. At a
+    /// shared-edge stop the first fetch may already be in flight. A compatible
+    /// staged opcode can reuse it (debug-mutation §4.1.2). Other instructions
+    /// finish as started, including any register changes already made.
     ///
     /// # Errors
     /// Returns the refusal; nothing is applied on error.
@@ -226,33 +225,28 @@ impl System<MdCd> {
             writes.push((target, value));
         }
 
-        // Check both prefetch windows before anything moves.
-        let main = self.machine().md.debug_boundary_pc();
+        // Resolve both CPUs' aliases before either CPU or any page changes.
+        let changed_byte = |master, at| {
+            let target = self.debug_ram_byte(master, at)?;
+            let &(_, value) = writes.iter().find(|(byte, _)| *byte == target)?;
+            (self.debug_cpu_byte(master, at) != Some(value)).then_some(value)
+        };
+        let main = self
+            .machine()
+            .md
+            .debug_main_prefetch_edit(|at| changed_byte(0, at), |at| self.debug_cpu_byte(0, at))
+            .map_err(|_| DebugWriteMemoryError::Unavailable)?;
         let sub = self
             .machine()
             .expansion
             .island
             .c
             .cpu
-            .debug_boundary_running_pc();
-        let mut refill = [None; 2];
-        for (slot, master, pc) in [(0, 0, main), (1, SUB, sub)] {
-            let Some(pc) = pc else { continue };
-            let window = [0, 1, 2, 3].map(|i| pc.wrapping_add(i) & 0xff_ffff);
-            let aliased = window.iter().any(|&at| {
-                self.debug_ram_byte(master, at)
-                    .is_some_and(|(id, offset)| seen.contains(&(id.path, id.key, offset)))
-            });
-            if aliased {
-                if window
-                    .iter()
-                    .any(|&at| self.debug_cpu_byte(master, at).is_none())
-                {
-                    return Err(DebugWriteMemoryError::Unavailable);
-                }
-                refill[slot] = Some((master, window));
-            }
-        }
+            .debug_prefetch_edit(
+                |at| changed_byte(SUB, at),
+                |at| self.debug_cpu_byte(SUB, at),
+            )
+            .map_err(|_| DebugWriteMemoryError::Unavailable)?;
 
         // The write barrier takes whole pages, so merge each page once.
         let mut pages: Vec<(MemId, usize)> = Vec::new();
@@ -285,22 +279,14 @@ impl System<MdCd> {
         if !changed {
             return Ok(false);
         }
-        let refill = refill.map(|slot| {
-            slot.map(|(master, window)| {
-                let [a, b, c, d] =
-                    window.map(|at| self.debug_cpu_byte(master, at).expect("validated window"));
-                (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]))
-            })
-        });
         self.access(&crate::md::OWNER_KEY).edit_with(
             |_| DebugWriteMemoryError::Provisional,
             |m| {
-                let [main, sub] = refill;
                 if let Some((ir, irc)) = main {
                     m.md.debug_refill_main(ir, irc);
                 }
                 if let Some((ir, irc)) = sub {
-                    m.expansion.island.c.cpu.debug_refill_prefetch(ir, irc);
+                    m.expansion.island.c.cpu.debug_apply_prefetch_edit(ir, irc);
                 }
                 Ok((true, true))
             },
@@ -767,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_under_a_started_instruction_acts_the_next_time() {
+    fn shared_edge_patch_replaces_the_staged_multiply_on_first_continue() {
         let mut system = machine(1);
         let mut exec = armed(Stops {
             at: Some((SUB, LOOP)),
@@ -782,12 +768,9 @@ mod tests {
             system.debug_write_ram(Some(SUB), LOOP, &[0x76, 0x05]),
             Ok(true)
         );
-        for expected in [0, 5] {
-            exec.obs.at = Some((SUB, LOOP + 2));
-            let (_, stops) = run(&mut system, &mut exec, horizon);
-            assert_eq!(system.debug_68k(true).0.d[3], expected);
-            system.replace_debug_resume(&mut exec.resume, &stops);
-        }
+        exec.obs.at = Some((SUB, LOOP + 2));
+        run(&mut system, &mut exec, horizon);
+        assert_eq!(system.debug_68k(true).0.d[3], 5);
     }
 
     #[test]

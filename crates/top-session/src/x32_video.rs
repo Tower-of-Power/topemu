@@ -612,6 +612,8 @@ mod tests {
     use alloc::{boxed::Box, vec};
     use core::num::NonZeroU64;
 
+    mod batching;
+
     #[test]
     fn mux_and_relay_forward_views() {
         av::assert_forwards_views(|sink, produce| {
@@ -638,10 +640,12 @@ mod tests {
             (0xc0_0004, 0),
             (0xc0_0000, 0), // MD CRAM[$11] = black
             (0xc0_0004, 0x8711),
+            // Seed word $100 before autofill occupies the draw page in Play.
+            // The line table fills only words $00 through $df.
+            (0x84_0200, 0x0100),
             (0xa1_5184, 223),
             (0xa1_5186, 0),
             (0xa1_5188, 0x100), // every active row points to word $100
-            (0x84_0200, 0x0100),
             (0xa1_5200, mars_colour | 0x8000),
             (0xa1_5202, mars_colour),
             (0xa1_518a, 1),
@@ -674,10 +678,21 @@ mod tests {
         rom.into()
     }
 
-    fn cd_layer_fixture(priority: bool, mars_colour: u16) -> System<S32xCd> {
+    fn adapter_firmware() -> top_core::S32xFirmware {
+        top_core::S32xFirmware {
+            overlay: Box::new([0; 256]),
+            master: Box::new([0; 2048]),
+            slave: Box::new([0; 1024]),
+        }
+    }
+
+    fn cd_system(
+        priority: bool,
+        mars_colour: u16,
+        profile: top_core::S32xCdProfile,
+    ) -> System<S32xCd> {
         use top_core::{
             Board, CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, MdOptions, S32xCdFirmware,
-            S32xFirmware,
         };
         let mut bios = vec![0; CD_BIOS_LEN];
         bios[..8].copy_from_slice(&[0, 0xff, 0xff, 0xf0, 0, 0, 4, 0]);
@@ -687,9 +702,10 @@ mod tests {
         {
             bytes.copy_from_slice(&word.to_be_bytes());
         }
-        let mut cd = System::power_on_32xcd_disc(
+        System::power_on_32xcd_disc_with_profile(
             Board::EARLY_NTSC,
             MdOptions::default(),
+            profile,
             S32xCdFirmware {
                 cd: CdBios::new(
                     bios.into(),
@@ -698,17 +714,17 @@ mod tests {
                     CdBiosStatus::Candidate,
                 )
                 .unwrap(),
-                adapter: S32xFirmware {
-                    overlay: Box::new([0; 256]),
-                    master: Box::new([0; 2048]),
-                    slave: Box::new([0; 1024]),
-                },
+                adapter: adapter_firmware(),
             },
             Vec::new(),
             None,
             NonZeroU64::MIN,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn cd_layer_fixture(priority: bool, mars_colour: u16) -> System<S32xCd> {
+        let mut cd = cd_system(priority, mars_colour, top_core::S32xCdProfile::Exact);
         let mut exec = top_core::Inspect::trace(top_core::Silent, top_core::TableKind::Exact);
         let mut recovery = cd.slot();
         // The startup H32 to H40 write moves the original predicted cut.

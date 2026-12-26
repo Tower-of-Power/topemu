@@ -459,7 +459,7 @@ fn vrc7_audio_rational_clocks_cooldown_and_sound_reset() {
     assert_eq!(unit.held_sample(), 0);
 }
 
-fn audio_irq_rom(submapper: u8) -> Vec<u8> {
+pub(super) fn audio_irq_rom(submapper: u8) -> Vec<u8> {
     let mut rom = image(submapper, 4, 8, 0x70, true); // 32 KiB PRG, 8 KiB CHR, 8 KiB PRG-NVRAM.
     let fixed = HEADER + 3 * PRG_BANK;
     let sel = if submapper == 1 { 0x08u8 } else { 0x10u8 };
