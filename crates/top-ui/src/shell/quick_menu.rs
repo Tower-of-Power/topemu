@@ -262,19 +262,7 @@ impl QuickMenu {
                     continue;
                 }
                 let selected = index == self.selected;
-                let label = if item == QuickMenuItem::Keypad && self.screen_keyboard {
-                    t!("a8-console-screen-keyboard")
-                } else if item == QuickMenuItem::TypeInGame
-                    && let Some(label) = &self.typing_labels[0]
-                {
-                    label.clone()
-                } else if item == QuickMenuItem::TypeInGameSecond
-                    && let Some(label) = &self.typing_labels[1]
-                {
-                    label.clone()
-                } else {
-                    item.label()
-                };
+                let label = self.item_label(item);
                 let button = egui::Button::selectable(selected, label)
                     .min_size(vec2(ui.available_width(), size::CONTROL))
                     .sense(Sense::CLICK);
@@ -319,6 +307,19 @@ impl QuickMenu {
                 .find_map(|(drawn, response)| (drawn == item).then_some(response))
         });
         Some(QuickMenuChoice { item, response })
+    }
+
+    fn item_label(&self, item: QuickMenuItem) -> String {
+        match item {
+            QuickMenuItem::Keypad if self.screen_keyboard => t!("a8-console-screen-keyboard"),
+            QuickMenuItem::TypeInGame => self.typing_labels[0]
+                .clone()
+                .unwrap_or_else(|| item.label()),
+            QuickMenuItem::TypeInGameSecond => self.typing_labels[1]
+                .clone()
+                .unwrap_or_else(|| item.label()),
+            _ => item.label(),
+        }
     }
 
     /// Move the selection one enabled item up or down, stopping at the ends.

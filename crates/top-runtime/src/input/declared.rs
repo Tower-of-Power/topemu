@@ -1626,21 +1626,13 @@ impl Input {
         let probe = self.declared.probe.take();
         // While typing mode is active on any keyboard, pad bindings on the
         // host keyboard stay silent; controllers and mouse keep working (H5).
-        let typing = self.provider.typing_target().is_some();
-        let filtered_pressed;
-        let filtered_edges;
-        let (pressed, edges) = if typing {
-            filtered_pressed = self
-                .pressed
-                .iter()
-                .copied()
-                .filter(|control| !control.is_key())
-                .collect();
-            filtered_edges = edges
-                .iter()
-                .copied()
-                .filter(|control| !control.is_key())
-                .collect();
+        let (filtered_pressed, filtered_edges);
+        let (pressed, edges) = if self.provider.typing_target().is_some() {
+            let non_key = |set: &BTreeSet<Control>| -> BTreeSet<Control> {
+                set.iter().copied().filter(|c| !c.is_key()).collect()
+            };
+            filtered_pressed = non_key(&self.pressed);
+            filtered_edges = non_key(edges);
             (&filtered_pressed, &filtered_edges)
         } else {
             (&self.pressed, edges)

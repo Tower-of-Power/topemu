@@ -457,37 +457,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             family,
             top_content::Family::MegaDrive | top_content::Family::S32x
         ) {
-            let attached: Vec<_> = [status.port_one_device, status.port_two_device]
-                .into_iter()
-                .enumerate()
-                .filter_map(|(port, device)| {
-                    let profile = match device? {
-                        top_session::MD_SATURN_KEYBOARD => input::Profile::SaturnKeyboard,
-                        top_session::MD_PS2_LOW | top_session::MD_PS2_HIGH => {
-                            input::Profile::Ps2Keyboard
-                        }
-                        top_session::MD_XBAND_KEYBOARD => input::Profile::XbandKeyboard,
-                        _ => return None,
-                    };
-                    Some((port, profile))
-                })
-                .collect();
-            let both = attached.len() > 1;
-            for (port, profile) in attached {
-                let path = DevicePath::port(u8::try_from(port).unwrap_or(0));
-                let table = input::TypingKeys::for_md_keyboard(port, profile, profiles);
-                let name = match profile {
-                    input::Profile::SaturnKeyboard => "Saturn keyboard",
-                    input::Profile::Ps2Keyboard => "PS/2 keyboard",
-                    _ => "XBAND keyboard",
-                };
-                let label = if both {
-                    format!("Port {} · {name}", port + 1)
-                } else {
-                    name.into()
-                };
-                push(path, label, table);
-            }
+            Self::push_md_typing_devices(status, profiles, &mut push);
         }
         if family == top_content::Family::Snes
             && status.port_two_device == Some(top_session::SNES_XBAND_KEYBOARD)
@@ -497,6 +467,44 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 "XBAND keyboard".into(),
                 input::TypingKeys::for_md_keyboard(1, input::Profile::XbandKeyboard, profiles),
             );
+        }
+    }
+
+    fn push_md_typing_devices(
+        status: &top_runtime::Status,
+        profiles: &input::ProfileBindings,
+        push: &mut impl FnMut(top_host_api::DevicePath, String, input::TypingKeys),
+    ) {
+        let attached: Vec<_> = [status.port_one_device, status.port_two_device]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(port, device)| {
+                let profile = match device? {
+                    top_session::MD_SATURN_KEYBOARD => input::Profile::SaturnKeyboard,
+                    top_session::MD_PS2_LOW | top_session::MD_PS2_HIGH => {
+                        input::Profile::Ps2Keyboard
+                    }
+                    top_session::MD_XBAND_KEYBOARD => input::Profile::XbandKeyboard,
+                    _ => return None,
+                };
+                Some((port, profile))
+            })
+            .collect();
+        let both = attached.len() > 1;
+        for (port, profile) in attached {
+            let path = top_host_api::DevicePath::port(u8::try_from(port).unwrap_or(0));
+            let table = input::TypingKeys::for_md_keyboard(port, profile, profiles);
+            let name = match profile {
+                input::Profile::SaturnKeyboard => "Saturn keyboard",
+                input::Profile::Ps2Keyboard => "PS/2 keyboard",
+                _ => "XBAND keyboard",
+            };
+            let label = if both {
+                format!("Port {} · {name}", port + 1)
+            } else {
+                name.into()
+            };
+            push(path, label, table);
         }
     }
 
