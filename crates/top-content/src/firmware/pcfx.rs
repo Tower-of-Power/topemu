@@ -113,29 +113,37 @@ pub fn load(path: Option<&Path>) -> Result<PcfxBios, PcfxLoadError> {
 /// # Errors
 /// Reports an unreadable file or a firmware refusal for the selected board.
 pub fn load_for_board(board: PcfxBoard, path: Option<&Path>) -> Result<PcfxBios, PcfxLoadError> {
-    let bytes = match path {
-        None => None,
-        Some(path) => {
-            let unreadable = |error: std::io::Error| PcfxLoadError::Unreadable(error.to_string());
-            let found = images::size(path).map_err(unreadable)?;
-            // Bound the read: a wrong size is refused before reading.
-            if found != PCFX_BIOS_SIZE as u64 {
-                let found = usize::try_from(found).unwrap_or(usize::MAX);
-                return Err(PcfxLoadError::Refused(PcfxBiosError::Size(found)));
-            }
-            let file = images::open(path).map_err(unreadable)?;
-            Some(
-                images::read_exact(file, found)
-                    .map_err(unreadable)?
-                    .into_boxed_slice(),
-            )
-        }
-    };
-    match board {
-        PcfxBoard::Console => PcfxBios::resolve(bytes),
-        PcfxBoard::Fxga => PcfxBios::resolve_fxga(bytes),
+    let bytes = read_bios(path.ok_or(PcfxLoadError::Refused(PcfxBiosError::Missing))?)?;
+    resolve_for_board(board, bytes).map_err(PcfxLoadError::Refused)
+}
+
+/// Read one exact-size image for a host that retains the bytes for restarts.
+/// The caller must pass the same bytes to [`resolve_for_board`] before use.
+///
+/// # Errors
+/// Refuses a wrong length before reading, or reports an unreadable image.
+pub fn read_bios(path: &Path) -> Result<Box<[u8]>, PcfxLoadError> {
+    let unreadable = |error: std::io::Error| PcfxLoadError::Unreadable(error.to_string());
+    let found = images::size(path).map_err(unreadable)?;
+    if found != PCFX_BIOS_SIZE as u64 {
+        let found = usize::try_from(found).unwrap_or(usize::MAX);
+        return Err(PcfxLoadError::Refused(PcfxBiosError::Size(found)));
     }
-    .map_err(PcfxLoadError::Refused)
+    let file = images::open(path).map_err(unreadable)?;
+    Ok(images::read_exact(file, found)
+        .map_err(unreadable)?
+        .into_boxed_slice())
+}
+
+/// Admit a retained image with the same board checks as [`load_for_board`].
+///
+/// # Errors
+/// Reports the selected board's firmware refusal.
+pub fn resolve_for_board(board: PcfxBoard, bytes: Box<[u8]>) -> Result<PcfxBios, PcfxBiosError> {
+    match board {
+        PcfxBoard::Console => PcfxBios::resolve(Some(bytes)),
+        PcfxBoard::Fxga => PcfxBios::resolve_fxga(Some(bytes)),
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +163,30 @@ mod tests {
         assert!(matches!(
             load(None),
             Err(PcfxLoadError::Refused(PcfxBiosError::Missing))
+        ));
+    }
+
+    #[test]
+    fn retained_bytes_and_file_launch_share_board_admission() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selected.rom");
+        std::fs::write(&path, [0; 16]).unwrap();
+        assert_eq!(
+            read_bios(&path).unwrap_err(),
+            PcfxLoadError::Refused(PcfxBiosError::Size(16))
+        );
+        std::fs::write(&path, vec![0; PCFX_BIOS_SIZE]).unwrap();
+        let retained = read_bios(&path).unwrap();
+        for board in [PcfxBoard::Console, PcfxBoard::Fxga] {
+            assert!(matches!(
+                load_for_board(board, Some(&path)),
+                Err(PcfxLoadError::Refused(PcfxBiosError::Unknown))
+            ));
+        }
+        std::fs::write(&path, [0; 16]).unwrap();
+        assert!(matches!(
+            resolve_for_board(PcfxBoard::Console, retained),
+            Err(PcfxBiosError::Unknown)
         ));
     }
 }

@@ -15,7 +15,7 @@ use top_runtime::{
 };
 use top_session::{
     OdysseySession,
-    odyssey::{ODYSSEY_RUN_KEY, ODYSSEY_VERTICAL_KEY, odyssey_option_schema, odyssey_select},
+    odyssey::{ODYSSEY_RUN_KEY, odyssey_option_schema},
 };
 use top_ui::{settings::DataFolder, shell::BoardSource};
 
@@ -23,7 +23,7 @@ use super::{BoardStatus, Launch, Refusal, Staged};
 use crate::{
     folders::{Folders, GameFiles},
     library::built_in::Entry,
-    load_error::Problem,
+    load_error::{Problem, ProblemKind},
 };
 
 const GENERAL: &str = "general";
@@ -144,28 +144,6 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
 pub(crate) struct OdysseyStart(Console);
 
 impl OdysseyStart {
-    /// The game's own value of a setting comes before the one for all games.
-    fn new(config: &Config, key: &str, card: Card) -> Self {
-        let links = card.links();
-        let mut console = Console {
-            // The rifle came in a box of its own, with the games that use it.
-            rifle: links.powers_rifle(),
-            links,
-            ..Console::default()
-        };
-        for option in [ODYSSEY_RUN_KEY, ODYSSEY_VERTICAL_KEY] {
-            let own = config
-                .game_options
-                .get(key)
-                .and_then(|game| game.get(option));
-            if let Some(value) = own.or_else(|| config.options.get(option)) {
-                // A value this build does not know leaves the default.
-                odyssey_select(&mut console, option, value);
-            }
-        }
-        Self(console)
-    }
-
     /// The board run, in the words of its option.
     pub(super) fn board_label(&self) -> &'static str {
         static LABELS: LazyLock<Vec<OptionDef>> = LazyLock::new(odyssey_option_schema);
@@ -198,23 +176,17 @@ impl OdysseyStart {
 fn stage(config: &Config, folders: &Folders, entry: &Entry) -> Result<Staged, Refusal> {
     let refuse = |key, problem| Refusal::of(entry.id.into(), key, problem);
     let Some(card) = card(entry) else {
-        let problem = Problem::new("This version does not have this card.", entry.id.as_str());
+        let problem = Problem::typed(ProblemKind::NotInLibrary, "", entry.id.as_str());
         return Err(refuse(None, problem));
     };
     let key = entry.key.clone();
-    let start = OdysseyStart::new(config, &key, card);
+    let start = OdysseyStart(rt::for_card(card, config));
     // A trial start, so that a refusal leaves the running game alone.
     start.boot().map_err(|error| {
-        let problem = Problem::new("The Odyssey could not start.", error.to_string());
+        let problem = Problem::typed(ProblemKind::CouldNotStart, "", error.to_string());
         refuse(Some(key.clone()), problem)
     })?;
     let label = start.board_label();
-    let mut full = label.to_owned();
-    if start.0.rifle {
-        full.push_str(
-            "\nThe rifle is plugged in. Aim and fire with the mouse, and slide the pump after a hit.",
-        );
-    }
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
         discovery: None,
@@ -228,8 +200,11 @@ fn stage(config: &Config, folders: &Folders, entry: &Entry) -> Result<Staged, Re
         key,
         board: BoardStatus {
             short: label.into(),
-            full,
-            source: BoardSource::Catalogue,
+            full: label.into(),
+            source: BoardSource::Odyssey {
+                run: top_session::odyssey::odyssey_run_key(start.0.run),
+                rifle: start.0.rifle,
+            },
             sms_profile: None,
         },
         svp_cartridge_boot: false,
@@ -291,7 +266,7 @@ mod tests {
     fn a_card_starts_with_no_file_and_no_folder_of_games() {
         let dir = tempfile::tempdir().unwrap();
         let folders = Folders::legacy(dir.path().to_path_buf());
-        for entry in entries() {
+        for (card, entry) in Card::ALL.into_iter().zip(entries()) {
             let staged = stage(&Config::default(), &folders, &entry)
                 .unwrap_or_else(|refusal| panic!("{}", refusal.problem.summary));
             assert_eq!(staged.locator, Locator::BuiltIn(entry.id));
@@ -303,9 +278,18 @@ mod tests {
             let Launch::Odyssey(start) = &staged.launch else {
                 panic!("another machine");
             };
+            let session = start.boot().unwrap();
+            assert_eq!(session.config().links, card.links().canonical());
+            assert_eq!(staged.key, rt::card_key(card));
             let shooting = ["odyssey/card-9", "odyssey/card-10"].contains(&entry.id.as_str());
             assert_eq!(start.0.rifle, shooting, "{}", entry.id.as_str());
-            assert_eq!(staged.board.full.contains("rifle"), shooting);
+            assert_eq!(
+                staged.board.source,
+                BoardSource::Odyssey {
+                    run: "blak-2",
+                    rifle: shooting,
+                }
+            );
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
@@ -315,7 +299,7 @@ mod tests {
         let mut config = Config::default();
         let key = rt::card_key(Card::Card3);
         let board = |config: &Config| {
-            OdysseyStart::new(config, &key, Card::Card3)
+            OdysseyStart(rt::for_card(Card::Card3, config))
                 .board_label()
                 .to_owned()
         };

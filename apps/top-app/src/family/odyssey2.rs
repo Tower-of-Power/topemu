@@ -34,6 +34,57 @@ const SLOTS: &[Slot] = &[Slot {
 
 struct Odyssey2;
 
+fn setting<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
+    config
+        .game_options
+        .get(key)
+        .and_then(|game| game.get(name))
+        .or_else(|| config.options.get(name))
+        .map(String::as_str)
+}
+
+/// The console shown in Details and the order for release names belong to
+/// the same model, regardless of the interface language (ADR-0066 §2.14).
+fn product(config: &Config, key: &str) -> (&'static str, &'static [NameRegion]) {
+    use NameRegion::{Brazil, Europe, France, Usa};
+    match model(setting(config, key, ODYSSEY2_MODEL_KEY)) {
+        Model::Odyssey2 => ("option-odyssey2-model-odyssey2", &[Usa, Europe]),
+        Model::VideopacG7000 => ("option-odyssey2-model-g7000", &[Europe, Usa]),
+        Model::PhilipsC52 => ("option-odyssey2-model-c52", &[France, Europe, Usa]),
+        Model::OdysseyBrazil => ("option-odyssey2-model-brazil", &[Brazil, Usa, Europe]),
+    }
+}
+
+/// Show the configured slot order even without firmware or a database record.
+pub(crate) fn library_board(config: &Config, key: &str, dump: &[u8]) -> String {
+    let (board, problem) = board_line(dump);
+    if problem {
+        return board;
+    }
+    let console = t!(product(config, key).0);
+    if setting(config, key, ODYSSEY2_VOICE_KEY) == Some("on") {
+        let voice = t!("option-odyssey2-voice");
+        format!("{console} · {voice} · {board}")
+    } else {
+        format!("{console} · {board}")
+    }
+}
+
+fn board_line(dump: &[u8]) -> (String, bool) {
+    match cartridge(dump) {
+        Ok(cartridge) => {
+            let board = match cartridge.board() {
+                Board::Standard => t!("odyssey2-board-standard"),
+                Board::DecodesA10 | Board::DecodesA10Padded => t!("odyssey2-board-a10"),
+                Board::DataReadable => t!("odyssey2-board-data"),
+                Board::Latched => t!("odyssey2-board-latched"),
+            };
+            (format!("{board} · {} KiB", dump.len() / 1024), false)
+        }
+        Err(error) => (error.to_string(), true),
+    }
+}
+
 impl FamilyDesktop for Odyssey2 {
     fn slots(&self) -> &'static [Slot] {
         SLOTS
@@ -46,18 +97,7 @@ impl FamilyDesktop for Odyssey2 {
         content: &Content,
     ) -> Option<(String, bool)> {
         let Medium::Bytes(dump) = content.medium("cartridge")?;
-        Some(match cartridge(dump) {
-            Ok(cartridge) => {
-                let board = match cartridge.board() {
-                    Board::Standard => "Standard cartridge",
-                    Board::DecodesA10 | Board::DecodesA10Padded => "3 KiB bank cartridge",
-                    Board::DataReadable => "Data-readable cartridge",
-                    Board::Latched => "Latched cartridge",
-                };
-                (format!("{board} · {} KiB", dump.len() / 1024), false)
-            }
-            Err(error) => (error.to_string(), true),
-        })
+        Some(board_line(dump))
     }
 
     /// The ROMs of The Voice, unless it is plugged in for every game or for one.
@@ -79,19 +119,7 @@ impl FamilyDesktop for Odyssey2 {
     }
 
     fn name_regions(&self, config: &Config, key: &str) -> &'static [NameRegion] {
-        use NameRegion::{Brazil, Europe, France, Usa};
-        let chosen = config
-            .game_options
-            .get(key)
-            .and_then(|game| game.get(ODYSSEY2_MODEL_KEY))
-            .or_else(|| config.options.get(ODYSSEY2_MODEL_KEY))
-            .map(String::as_str);
-        match model(chosen) {
-            Model::Odyssey2 => &[Usa, Europe],
-            Model::VideopacG7000 => &[Europe, Usa],
-            Model::PhilipsC52 => &[France, Europe, Usa],
-            Model::OdysseyBrazil => &[Brazil, Usa, Europe],
-        }
+        product(config, key).1
     }
 
     fn problem(&self, error: &StartError, locale: &LocaleSnapshot) -> Option<String> {
@@ -167,4 +195,43 @@ fn firmware_text(locale: &LocaleSnapshot, fault: &FirmwareFault) -> Option<Strin
             detail = detail.as_str()
         ),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brazilian_library_uses_the_games_console_and_voice_in_every_locale() {
+        use NameRegion::{Brazil, Europe, Usa};
+        let mut config = Config::default();
+        config
+            .options
+            .insert(ODYSSEY2_MODEL_KEY.into(), "g7000".into());
+        let game = config.game_options.entry("game".into()).or_default();
+        game.insert(ODYSSEY2_MODEL_KEY.into(), "brazil".into());
+        game.insert(ODYSSEY2_VOICE_KEY.into(), "on".into());
+        assert_eq!(
+            DESKTOP.name_regions(&config, "game"),
+            &[Brazil, Usa, Europe]
+        );
+        assert_eq!(DESKTOP.name_regions(&config, "other"), &[Europe, Usa]);
+        let (error, problem) = board_line(&[0; 1]);
+        assert!(problem);
+        assert_eq!(library_board(&config, "game", &[0; 1]), error);
+
+        for tag in ["en-US", "pt-BR", "es", "de", "ja"] {
+            let locale = LocaleSnapshot::for_tag(tag);
+            let () = top_i18n::with_locale(&locale, || {
+                let line = library_board(&config, "game", &[0; 2048]);
+                let console = t!("option-odyssey2-model-brazil");
+                assert!(console.starts_with("Philips Odyssey (PAL-M"), "{tag}");
+                let board = t!("odyssey2-board-standard");
+                assert_eq!(line, format!("{console} · The Voice · {board} · 2 KiB"));
+                let other = library_board(&config, "other", &[0; 2048]);
+                assert!(other.starts_with("Philips Videopac G7000"));
+                assert!(!other.contains("The Voice"));
+            });
+        }
+    }
 }

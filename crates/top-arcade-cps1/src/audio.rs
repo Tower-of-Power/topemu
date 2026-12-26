@@ -19,7 +19,12 @@
 //! 1. Memory reads leave the latches intact. The driver interprets fade,
 //!    and OPM timers, not a command, drive INT. Single-source \[1].
 //! 2. SS powers up high. Changing the program bank leaves sample addresses
-//!    alone. Single-source \[2]. Mono uses an equal mean as a model.
+//!    alone. Single-source \[2].
+//! 3. The reference routes each FM side at 35% and ADPCM at 30% after
+//!    normalising by 32768 and 2048 respectively. Single-source \[1]\[3].
+//!    Keep the raw 16-bit FM and 12-bit ADPCM latches \[4]. Scale ADPCM
+//!    by 16 in the mixer, then sum with weights 7:7:6 and divide once by
+//!    20 towards zero. These weights fit coincident full-scale peaks.
 //!
 //! ## Known unknowns
 //! - U-5620: analogue gains and simultaneous bus strobes.
@@ -30,6 +35,10 @@
 //!   src/mame/capcom/cps1.cpp:290-312,651-662,3966-3979.
 //! - \[2] Same revision, src/devices/sound/okim6295.cpp:115-122,164-170,
 //!   docs/research/cps1/README.md:412-423.
+//! - \[3] Same revision, src/devices/sound/okim6295.cpp:56-69,338-353,
+//!   src/devices/sound/ymopm.h:13-19 and src/devices/sound/ymfm_mame.h:265-275.
+//! - \[4] crates/top-msm6295/src/lib.rs:320-330 and
+//!   crates/top-ym2151/src/lib.rs:355-361.
 
 use crate::{Regions, state::ram};
 use top_msm6295::Msm6295;
@@ -60,8 +69,11 @@ impl Latches {
     };
 
     pub fn mono(self) -> i16 {
-        let sum = i32::from(self.fm[0]) + i32::from(self.fm[1]) + i32::from(self.adpcm);
-        i16::try_from(sum / 3).unwrap_or_default()
+        let fm = i32::from(self.fm[0]) + i32::from(self.fm[1]);
+        let adpcm = i32::from(self.adpcm) * 16;
+        let sample = (7 * fm + 6 * adpcm) / 20;
+        i16::try_from(sample.clamp(i32::from(i16::MIN), i32::from(i16::MAX)))
+            .expect("clamped mono sample")
     }
 }
 
