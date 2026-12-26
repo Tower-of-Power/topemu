@@ -3748,12 +3748,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-dsp16"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-dspp"
 version = "0.1.0"
 dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-eeprom-93c46"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -4973,6 +4987,13 @@ dependencies = [
 
 [[package]]
 name = "top-pvr2-format"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-qsound"
 version = "0.1.0"
 dependencies = [
  "top-state",
