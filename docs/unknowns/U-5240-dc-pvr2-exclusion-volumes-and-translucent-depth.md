@@ -20,7 +20,7 @@ The first decides which part of a spotlight or shadow an exclusion volume remove
 ## What the references say
 
 - Sega, *Dreamcast / Dev.Box System Architecture*, §3.4.5.1 (official): the text says that an exclusion volume makes the surface inside it area 0. The formula says that the new flag is the current flag AND the result of the volume, which is 1 inside. The two contradict each other.
-- `refsw-offline` (<https://github.com/skmp/refsw-offline>) follows the formula. Its depth buffer changes during the translucent passes.
+- [R-03](../research/dc/pvr2.md#which-fragments-contribute) traces `refsw-offline` (`single-source`). It uses AND for exclusion but retains parity after inclusion. Its last empty translucent pass leaves the working depth at the largest finite float. Neither behaviour settles what the chip retains.
 
 ## How it could be settled
 
