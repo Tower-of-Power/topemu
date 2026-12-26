@@ -31,7 +31,11 @@ const fn key(code: u8, key: &'static str, label: &'static str, usage: [u16; 2]) 
         key,
         label,
         usage,
-        hint: Hint::None,
+        // The usual skill menu takes 1 to 8 (ADR-0067, Context).
+        hint: match code {
+            1..=8 => Hint::StartKey,
+            _ => Hint::None,
+        },
         quick: true,
         modifier: false,
     }

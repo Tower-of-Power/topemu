@@ -232,6 +232,44 @@ fn a_sound_declaration_passes() {
 }
 
 #[test]
+fn only_momentary_play_keys_can_start_a_game_with_or_without_a_pad_button() {
+    const START: KeySpec = KeySpec {
+        hint: Hint::StartKey,
+        ..key(1, "a", [4, 0])
+    };
+    const WITH_PAD: KeySpec = KeySpec {
+        hint: Hint::Starts(15),
+        ..START
+    };
+    const VALID: &[&[KeySpec]] = &[&[START], &[WITH_PAD]];
+    const INVALID: &[&[KeySpec]] = &[
+        &[KeySpec {
+            hint: Hint::Starts(16),
+            ..START
+        }],
+        &[KeySpec {
+            modifier: true,
+            ..START
+        }],
+        &[KeySpec {
+            quick: false,
+            ..WITH_PAD
+        }],
+    ];
+    assert_eq!(START.hint.pad(), None);
+    assert_eq!(WITH_PAD.hint.pad(), Some(15));
+    for &keys in VALID {
+        assert_eq!(DeviceKeys { keys, ..ONE }.validate(), Ok(()));
+    }
+    for &keys in INVALID {
+        assert_eq!(
+            DeviceKeys { keys, ..ONE }.validate(),
+            Err(KeysError::Hint("a"))
+        );
+    }
+}
+
+#[test]
 fn a_faulty_declaration_names_its_fault() {
     for (keys, error) in FAULTS {
         assert_eq!(keys.validate(), Err(*error));

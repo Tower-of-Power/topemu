@@ -591,6 +591,8 @@ pub struct Status {
     /// Open in-play key pickers (ADR-0067 §5.3), published without a window at
     /// each picking player's side of the screen.
     pub key_pickers: input::KeyPickers,
+    /// A live start key reached the machine and a controller moved afterwards.
+    pub played_after_start_key: bool,
     /// The console switches of an Atari 2600 at the published cut.
     pub console: Option<top_session::ConsoleSwitches>,
     /// The console switches of an Atari 7800 at the published cut.

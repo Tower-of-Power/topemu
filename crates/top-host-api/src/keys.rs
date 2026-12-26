@@ -104,8 +104,8 @@ pub struct KeySpec {
     /// Default host keys by position, as USB keyboard usages; 0 is none. The
     /// second one plays a second keypad.
     pub usage: [u16; 2],
-    /// A pad button that is a default as well: [`Hint::Pad`] or
-    /// [`Hint::None`].
+    /// A default pad button, if any, and whether this key starts a game.
+    /// [`Hint::StartKey`] and [`Hint::Starts`] require a quick, momentary key.
     pub hint: Hint,
     /// Games ask for this key in play. It works while the host's keyboard
     /// also runs shortcuts and pad bindings.
@@ -137,7 +137,7 @@ pub enum KeysError {
     Width,
     /// A host key that is a default of two keys.
     Usage(u16),
-    /// A hint other than a pad id up to 15.
+    /// An invalid key hint, pad id or start key.
     Hint(&'static str),
     /// A modifier after an ordinary key.
     ModifierOrder(&'static str),
@@ -228,7 +228,11 @@ impl DeviceKeys {
                     return Err(KeysError::Usage(usage));
                 }
             }
-            if !matches!(key.hint, Hint::Pad(0..=15) | Hint::None) {
+            if !matches!(
+                key.hint,
+                Hint::Pad(0..=15) | Hint::Starts(0..=15) | Hint::StartKey | Hint::None
+            ) || (key.hint.starts() && (!key.quick || key.modifier))
+            {
                 return Err(KeysError::Hint(key.key));
             }
         }

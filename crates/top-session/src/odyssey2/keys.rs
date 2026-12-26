@@ -19,7 +19,7 @@ pub(super) const ODYSSEY2_RESET: u8 = 48;
 
 /// The keys as printed on the console. A code is `row × 8 + column` of the
 /// matrix, as [`Key::code`] has it. Y and YES are one contact, and so are N
-/// and NO. Every game starts with a digit.
+/// and NO. The digits choose a game at the SELECT GAME prompt.
 pub const KEYBOARD: DeviceKeys = DeviceKeys {
     key: "odyssey2-keyboard",
     size: KeySize::Wide,
@@ -168,6 +168,7 @@ const fn key(key: Key, name: &'static str, label: &'static str, usage: u16) -> K
 
 const fn digit(place: Key, name: &'static str, label: &'static str, usage: u16) -> KeySpec {
     KeySpec {
+        hint: Hint::StartKey,
         quick: true,
         ..key(place, name, label, usage)
     }
