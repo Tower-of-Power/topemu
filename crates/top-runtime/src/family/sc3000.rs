@@ -188,15 +188,26 @@ mod tests {
                 self.script.poll(0, change);
             }
         }
-        fn typed_keyboard(
+        fn keyboard_typed(
             &mut self,
-            _capacity: usize,
+            capacity: usize,
             change: &mut dyn FnMut(crate::input::TypedKey),
         ) {
-            if self.typing {
+            if !self.typing {
+                return;
+            }
+            if !self.typed.is_empty() {
                 for (_, ev) in std::mem::take(&mut self.typed) {
                     change(ev);
                 }
+            } else {
+                self.keyboard(capacity, &mut |edge| {
+                    change(crate::input::TypedKey {
+                        control: edge.control,
+                        pressed: edge.pressed,
+                        character: None,
+                    });
+                });
             }
         }
     }

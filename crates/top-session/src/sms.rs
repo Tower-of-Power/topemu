@@ -2441,148 +2441,6 @@ mod tests {
             Err(DebugError::Unavailable)
         );
     }
-}
-
-#[cfg(test)]
-mod enhanced_psg_tests {
-    use core::num::NonZeroU64;
-
-    use crate::{IntegrityClaim, SmsBoard, SmsSettings};
-    use top_host_api::{DebugError, ENHANCED_PSG_COLD_BOOT};
-
-    fn boot(enabled: bool) -> crate::SmsSession {
-        SmsSettings::new(SmsBoard::Sms2ExportNtsc)
-            .with_enhanced_psg(enabled)
-            .load(
-                alloc::vec![0x76].into_boxed_slice(),
-                None,
-                None,
-                NonZeroU64::MIN,
-            )
-            .unwrap()
-    }
-
-    #[test]
-    fn enhanced_psg_is_part_of_session_identity() {
-        let enhanced_id = boot(true).session_identity();
-        let accurate_id = boot(false).session_identity();
-        assert_eq!(enhanced_id.enhanced_psg, Some(1));
-        assert_eq!(accurate_id.enhanced_psg, None);
-        assert_eq!(enhanced_id.check(accurate_id), Err("Enhanced PSG"));
-        assert_eq!(enhanced_id.check(boot(true).session_identity()), Ok(()));
-    }
-
-    fn check_integrity_claim(claim: IntegrityClaim) {
-        let mut enhanced = boot(true);
-        let mut accurate = boot(false);
-        assert_eq!(
-            enhanced.enter_integrity_claim(claim),
-            Err(DebugError::IntegrityOption(ENHANCED_PSG_COLD_BOOT)),
-        );
-        assert!(!enhanced.integrity_mode());
-        assert_eq!(accurate.enter_integrity_claim(claim), Ok(()));
-        accurate.set_integrity_mode(false).unwrap();
-        assert_eq!(
-            accurate.enter_integrity_claim(claim),
-            Err(DebugError::IntegrityRequiresColdBoot)
-        );
-    }
-
-    #[test]
-    fn enhanced_psg_blocks_hardcore() {
-        check_integrity_claim(IntegrityClaim::Hardcore);
-    }
-
-    #[test]
-    fn enhanced_psg_blocks_ranked_netplay() {
-        check_integrity_claim(IntegrityClaim::Ranked);
-    }
-
-    #[test]
-    fn enhanced_psg_blocks_verified_replay() {
-        check_integrity_claim(IntegrityClaim::Verify);
-    }
-
-    #[test]
-    fn gate_p_conformance_sms() {
-        use crate::PaletteEdit;
-        use top_host_api::{
-            CoreSession, StateContext, StateError, StateSink, StateSource, StateToken,
-        };
-
-        struct Bytes(alloc::vec::Vec<u8>);
-        impl StateSink for Bytes {
-            fn write(&mut self, data: &[u8]) -> Result<(), StateError> {
-                self.0.extend_from_slice(data);
-                Ok(())
-            }
-        }
-
-        for claim in [
-            IntegrityClaim::Hardcore,
-            IntegrityClaim::Ranked,
-            IntegrityClaim::Verify,
-        ] {
-            let mut s = boot(false);
-            s.enter_integrity_claim(claim).unwrap();
-            assert_eq!(s.active_integrity_claim(), Some(claim));
-            assert!(s.probe().is_none());
-            let mut saved = Bytes(alloc::vec::Vec::new());
-            assert_eq!(
-                s.save_state(StateContext::File, &mut saved),
-                Ok(StateToken::Unmanaged)
-            );
-            assert_eq!(
-                s.load_state(StateContext::File, StateSource::Bytes(&saved.0)),
-                Err(StateError::Refused)
-            );
-            assert_eq!(
-                s.import_work_page(0, &[1; top_state::PAGE]),
-                Err(top_state::PageImportError::MissingBlock)
-            );
-            assert_eq!(
-                s.edit_palette(PaletteEdit::Set {
-                    index: 0,
-                    word: 0,
-                    locked: false,
-                }),
-                Err(DebugError::Refused)
-            );
-            assert_eq!(
-                s.set_cheats(top_cheats::Patches::from_patches([
-                    top_cheats::Patch::RamByte {
-                        address: 0xc000,
-                        value: 1,
-                    },
-                ])),
-                top_cheats::Support {
-                    rom: false,
-                    ram: false,
-                }
-            );
-            assert_eq!(s.active_integrity_claim(), Some(claim));
-
-            s.leave_integrity_claim();
-            assert_eq!(s.active_integrity_claim(), None);
-            assert_eq!(
-                s.enter_integrity_claim(claim),
-                Err(DebugError::IntegrityRequiresColdBoot)
-            );
-            s.load_state(StateContext::File, StateSource::Bytes(&saved.0))
-                .unwrap();
-            assert_eq!(s.active_integrity_claim(), None);
-        }
-
-        let mut tainted = boot(false);
-        tainted.import_work_page(0, &[1; top_state::PAGE]).unwrap();
-        assert_eq!(
-            tainted.enter_integrity_claim(IntegrityClaim::Hardcore),
-            Err(DebugError::IntegrityRequiresColdBoot)
-        );
-        tainted.set_integrity_mode(true).unwrap();
-        assert!(tainted.integrity_mode());
-        assert_eq!(tainted.active_integrity_claim(), None);
-    }
 
     fn boot_sc_probe() -> SmsSession {
         let mut rom = vec![0; 0x100];
@@ -2762,5 +2620,147 @@ mod enhanced_psg_tests {
             .load_state(StateContext::File, StateSource::Bytes(&saved))
             .unwrap();
         assert_eq!(declared.key_state(DevicePath::CONSOLE), Some(held));
+    }
+}
+
+#[cfg(test)]
+mod enhanced_psg_tests {
+    use core::num::NonZeroU64;
+
+    use crate::{IntegrityClaim, SmsBoard, SmsSettings};
+    use top_host_api::{DebugError, ENHANCED_PSG_COLD_BOOT};
+
+    fn boot(enabled: bool) -> crate::SmsSession {
+        SmsSettings::new(SmsBoard::Sms2ExportNtsc)
+            .with_enhanced_psg(enabled)
+            .load(
+                alloc::vec![0x76].into_boxed_slice(),
+                None,
+                None,
+                NonZeroU64::MIN,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn enhanced_psg_is_part_of_session_identity() {
+        let enhanced_id = boot(true).session_identity();
+        let accurate_id = boot(false).session_identity();
+        assert_eq!(enhanced_id.enhanced_psg, Some(1));
+        assert_eq!(accurate_id.enhanced_psg, None);
+        assert_eq!(enhanced_id.check(accurate_id), Err("Enhanced PSG"));
+        assert_eq!(enhanced_id.check(boot(true).session_identity()), Ok(()));
+    }
+
+    fn check_integrity_claim(claim: IntegrityClaim) {
+        let mut enhanced = boot(true);
+        let mut accurate = boot(false);
+        assert_eq!(
+            enhanced.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(ENHANCED_PSG_COLD_BOOT)),
+        );
+        assert!(!enhanced.integrity_mode());
+        assert_eq!(accurate.enter_integrity_claim(claim), Ok(()));
+        accurate.set_integrity_mode(false).unwrap();
+        assert_eq!(
+            accurate.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+    }
+
+    #[test]
+    fn enhanced_psg_blocks_hardcore() {
+        check_integrity_claim(IntegrityClaim::Hardcore);
+    }
+
+    #[test]
+    fn enhanced_psg_blocks_ranked_netplay() {
+        check_integrity_claim(IntegrityClaim::Ranked);
+    }
+
+    #[test]
+    fn enhanced_psg_blocks_verified_replay() {
+        check_integrity_claim(IntegrityClaim::Verify);
+    }
+
+    #[test]
+    fn gate_p_conformance_sms() {
+        use crate::PaletteEdit;
+        use top_host_api::{
+            CoreSession, StateContext, StateError, StateSink, StateSource, StateToken,
+        };
+
+        struct Bytes(alloc::vec::Vec<u8>);
+        impl StateSink for Bytes {
+            fn write(&mut self, data: &[u8]) -> Result<(), StateError> {
+                self.0.extend_from_slice(data);
+                Ok(())
+            }
+        }
+
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            let mut s = boot(false);
+            s.enter_integrity_claim(claim).unwrap();
+            assert_eq!(s.active_integrity_claim(), Some(claim));
+            assert!(s.probe().is_none());
+            let mut saved = Bytes(alloc::vec::Vec::new());
+            assert_eq!(
+                s.save_state(StateContext::File, &mut saved),
+                Ok(StateToken::Unmanaged)
+            );
+            assert_eq!(
+                s.load_state(StateContext::File, StateSource::Bytes(&saved.0)),
+                Err(StateError::Refused)
+            );
+            assert_eq!(
+                s.import_work_page(0, &[1; top_state::PAGE]),
+                Err(top_state::PageImportError::MissingBlock)
+            );
+            assert_eq!(
+                s.edit_palette(PaletteEdit::Set {
+                    index: 0,
+                    word: 0,
+                    locked: false,
+                }),
+                Err(DebugError::Refused)
+            );
+            assert_eq!(
+                s.set_cheats(top_cheats::Patches::from_patches([
+                    top_cheats::Patch::RamByte {
+                        address: 0xc000,
+                        value: 1,
+                    },
+                ])),
+                top_cheats::Support {
+                    rom: false,
+                    ram: false,
+                }
+            );
+            assert_eq!(s.active_integrity_claim(), Some(claim));
+
+            s.leave_integrity_claim();
+            assert_eq!(s.active_integrity_claim(), None);
+            assert_eq!(
+                s.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityRequiresColdBoot)
+            );
+            s.load_state(StateContext::File, StateSource::Bytes(&saved.0))
+                .unwrap();
+            assert_eq!(s.active_integrity_claim(), None);
+        }
+
+        let mut tainted = boot(false);
+        tainted.import_work_page(0, &[1; top_state::PAGE]).unwrap();
+        assert_eq!(
+            tainted.enter_integrity_claim(IntegrityClaim::Hardcore),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+        tainted.set_integrity_mode(true).unwrap();
+        assert!(tainted.integrity_mode());
+        assert_eq!(tainted.active_integrity_claim(), None);
     }
 }

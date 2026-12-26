@@ -1292,7 +1292,7 @@ fn legacy_sc_bindings_read_and_dual_usage_non_quick_keys_both_bind() {
     // SC-3000 Shift declares [0xe1, 0xe5] (Left & Right Shift) as a non-quick key:
     // both host keys bind by default in typing mode.
     let mut rig = Rig::new(&[(DevicePath::CONSOLE, &top_session::SC_KEYBOARD)]);
-    rig.desk.typing(Some(DevicePath::CONSOLE));
+    rig.set_typing(Some(DevicePath::CONSOLE));
     rig.type_key(0xe5, true);
     assert_eq!(rig.field(), [(DevicePath::CONSOLE, vec![0x6b])]);
     rig.type_key(0xe5, false);
