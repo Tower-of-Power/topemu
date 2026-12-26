@@ -76,7 +76,7 @@ const CEL_ROM_PROGRAM: [u32; 39] = [
 
 const CEL_ROM_CONSTS: [u32; 8] = [
     0x0020_0000, // r0: framebuffer start
-    0x0022_5800, // r1: framebuffer end (320 x 240 x 2)
+    0x0020_1400, // r1: top 8 rows (320 x 4 pairs x 4 bytes) so init finishes in field 0
     0x801F_801F, // r2: bypass blue
     0x0025_0000, // r3: VDL destination
     0x0000_0200, // r4: CCB destination
