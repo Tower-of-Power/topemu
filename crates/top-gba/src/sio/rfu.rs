@@ -194,16 +194,16 @@ impl Port {
         matches!(self.phase, Phase::Event | Phase::EventAck)
     }
 
+    fn drives_clock(&self, sio: &Sio) -> bool {
+        self.inverted() && sio.mode() == Mode::Normal32 && !sio.internal() && sio.remaining != 0
+    }
+
     fn valid(&self, sio: &Sio) -> bool {
         usize::from(self.pair) < LOGIN.len()
             && usize::from(self.body.len) <= CAPACITY
             && (self.timeout.is_none() || self.phase == Phase::Waiting)
             && (!self.low || self.clock.is_some())
-            && (self.clock.is_none()
-                || (self.inverted()
-                    && sio.mode() == Mode::Normal32
-                    && !sio.internal()
-                    && sio.remaining != 0))
+            && self.clock.is_some() == self.drives_clock(sio)
             && match self.phase {
                 Phase::Arguments => {
                     self.cursor < self.count
@@ -316,7 +316,7 @@ impl Port {
         false
     }
 
-    fn advance(&mut self, station: &mut Station, edge: u64) {
+    fn latch_event(&mut self, station: &mut Station, edge: u64) {
         if self.phase == Phase::Waiting && (station.notice != 0 || self.timeout == Some(edge)) {
             self.opcode = if station.notice == 0 {
                 0x27
@@ -325,10 +325,6 @@ impl Port {
             };
             self.timeout = None;
             self.phase = Phase::Event;
-        }
-        if self.clock == Some(edge) {
-            self.low = !self.low;
-            self.clock = Some(edge.saturating_add(HALF_BIT));
         }
     }
 
@@ -346,27 +342,13 @@ impl Port {
 
     /// Both shifters sample the same rising SC edge. A cancelled Normal
     /// transfer never reaches the packet decoder.
-    fn pins(
-        &mut self,
-        sio: &mut Sio,
-        tick: MasterCycle,
-        edge: u64,
-        shift: bool,
-    ) -> (SioSignals, Option<u32>) {
+    fn pins(&mut self, sio: &mut Sio, tick: MasterCycle, shift: bool) -> (SioSignals, Option<u32>) {
         let active = sio.mode() == Mode::Normal32 && sio.remaining != 0;
-        let reverse = active && !sio.internal() && self.inverted();
-        if reverse {
-            self.clock
-                .get_or_insert_with(|| edge.saturating_add(HALF_BIT));
-        } else {
-            self.low = false;
-            self.clock = None;
-        }
         if sio.mode() != Mode::Normal32 {
             self.shift = 0;
             return (sio.resolve_detached(tick, shift), None);
         }
-        let sc_low = sio.detached_low() & 1 != 0 || self.low;
+        let sc_low = sio.detached_low() & 1 != 0 || (self.low && self.drives_clock(sio));
         if shift {
             sio.present(sc_low);
         }
@@ -442,7 +424,27 @@ impl WirelessPair {
         a.advance(b, 0, edge);
         b.advance(a, 1, edge);
         for (port, station) in self.ports.iter_mut().zip(&mut self.radios) {
-            port.advance(station, edge);
+            port.latch_event(station, edge);
+            if port.clock == Some(edge) {
+                port.low = !port.low;
+                port.clock = Some(edge.saturating_add(HALF_BIT));
+            }
+        }
+    }
+
+    /// Both sockets have now seen their bus writes. A peer can have
+    /// disconnected on this edge, even if its socket was visited last.
+    /// Arm SC here so an idle stretch cannot defer the first event bit.
+    pub fn settle(&mut self, edge: u64, seats: [&Sio; 2]) {
+        for ((port, station), sio) in self.ports.iter_mut().zip(&mut self.radios).zip(seats) {
+            port.latch_event(station, edge);
+            if port.drives_clock(sio) {
+                port.clock
+                    .get_or_insert_with(|| edge.saturating_add(HALF_BIT));
+            } else {
+                port.low = false;
+                port.clock = None;
+            }
         }
     }
 
@@ -460,7 +462,7 @@ impl WirelessPair {
             self.reset(seat);
         }
         let port = &mut self.ports[seat];
-        let (signal, word) = port.pins(sio, tick, edge, shift);
+        let (signal, word) = port.pins(sio, tick, shift);
         if let Some(word) = word {
             let [a, b] = &mut self.radios;
             let (station, peer) = if seat == 0 { (a, b) } else { (b, a) };
@@ -472,9 +474,6 @@ impl WirelessPair {
                 };
                 port.respond(reply);
             }
-            // A transfer can finish before the console clocks its wait
-            // reply. Do not defer an already latched event to a later cut.
-            port.advance(station, edge);
         }
         signal
     }

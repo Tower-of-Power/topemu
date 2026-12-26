@@ -322,6 +322,12 @@ impl GbaLinkMachine {
                     running,
                 );
             }
+            if !shift {
+                pair.settle(
+                    edge,
+                    [&self.seats[0].devices.sio, &self.seats[1].devices.sio],
+                );
+            }
             return signals;
         }
         if shift {

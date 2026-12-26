@@ -224,7 +224,17 @@ fn rfu_discovery_client_staging_partial_packets_and_disconnect() {
     for i in 0..2 {
         assert!(p.command(i, 0x26, &[]).is_empty());
     }
-    p.ack(1, 0x30, &[1]);
+    // The later socket disconnects the earlier one. The final parameter
+    // starts SC on that edge. Two cycles have gone to the ready handshake.
+    p.ack(0, 0x27, &[]);
+    p.start(0, LISTEN, SLAVE);
+    p.request(1, 0x30, &[1]);
+    p.wait(253);
+    assert_eq!(p.lines(0) & 0x80, 0x80);
+    p.wait(1);
+    assert_eq!(p.result(0), 0x9966_0029);
+    assert_eq!(p.word(1, LISTEN), 0x9966_00b0);
+    p.event(0, 0x29);
     assert_eq!(p.command(0, 0x13, &[]), [0]);
     assert_eq!(p.command(1, 0x11, &[]), [0]);
 }
