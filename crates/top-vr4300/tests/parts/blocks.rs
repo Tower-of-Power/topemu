@@ -36,9 +36,10 @@ fn generated_blocks_match_every_part_and_bus_request() {
             let target = 4 + (seed >> 20 & 7);
             let base = 2 + (seed >> 24 & 1);
             let value = u16::try_from(seed & 0xffff).unwrap();
+            let ram_offset = value & 0b1100;
             match seed >> 28 {
-                0..=3 => imm(35, base, target, value & 12), // LW
-                4..=6 => imm(43, base, target, value & 12), // SW
+                0..=3 => imm(35, base, target, ram_offset), // LW
+                4..=6 => imm(43, base, target, ram_offset), // SW
                 7 => source << 21 | target << 16 | 0x19,    // MULTU
                 8 => source << 21 | target << 16 | 0x1b,    // DIVU
                 9 => 0x4600_0002,                           // MUL.S f0, f0, f0
