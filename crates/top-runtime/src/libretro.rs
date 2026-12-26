@@ -131,6 +131,12 @@ mod native {
     }
 
     impl HostedRuntimeSession {
+        pub(crate) fn for_comparison(launch: &HostedLaunch) -> io::Result<Self> {
+            let mut hosted = Self::open(launch, None)?;
+            hosted.session.require_video();
+            Ok(hosted)
+        }
+
         /// Open a trusted native core on the calling thread. The caller must
         /// select a library they trust to run in process and honor the libretro ABI.
         ///

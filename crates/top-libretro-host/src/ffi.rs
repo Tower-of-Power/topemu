@@ -232,6 +232,7 @@ struct Callbacks {
     control: Option<RunControl>,
     state: StateContext,
     video_calls: usize,
+    require_video: bool,
     picture: Picture,
     pixels: Vec<u8>,
     pcm: Vec<[i16; 2]>,
@@ -287,6 +288,7 @@ impl Callbacks {
             control: None,
             state: StateContext::File,
             video_calls: 0,
+            require_video: false,
             picture: Picture::Absent,
             pixels: Vec::new(),
             pcm: Vec::new(),
@@ -388,6 +390,10 @@ impl Callbacks {
     }
 
     fn frame(&self) -> VideoOut<'_> {
+        if self.require_video && (self.video_calls != 1 || matches!(self.picture, Picture::Absent))
+        {
+            return VideoOut::None;
+        }
         match self.picture {
             Picture::Absent | Picture::Duplicate => VideoOut::Duplicate,
             Picture::Software {
@@ -996,9 +1002,11 @@ unsafe extern "C" fn video(data: *const c_void, width: u32, height: u32, pitch: 
         if !control.video {
             return;
         }
-        ctx.picture = Picture::Duplicate;
+        ctx.picture = Picture::Absent;
         if data.is_null() {
-            if !ctx.can_dupe {
+            if ctx.can_dupe {
+                ctx.picture = Picture::Duplicate;
+            } else {
                 ctx.note(Diagnostic::UnexpectedDuplicate);
             }
             return;
@@ -1658,6 +1666,13 @@ impl LibretroSession {
     #[must_use]
     pub fn video_calls(&self) -> usize {
         self.callbacks.borrow().video_calls
+    }
+
+    /// For comparisons, return [`VideoOut::None`] unless a run delivered
+    /// exactly one valid software picture or a negotiated duplicate. Normal
+    /// playback can keep showing the previous picture after a bad callback.
+    pub fn require_video(&mut self) {
+        self.callbacks.get_mut().require_video = true;
     }
 
     #[must_use]

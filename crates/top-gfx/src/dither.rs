@@ -170,7 +170,7 @@ impl Filter {
         if settings.mode == Mode::Off || !settings.fits(source.width) {
             return Ok(source);
         }
-        convert(&mut self.words, source)?;
+        crate::copy_xrgb8888(&mut self.words, source)?;
         let size = [source.width as usize, source.height as usize];
         self.output.clone_from(&self.words);
         if settings.mode == Mode::Smart {
@@ -208,46 +208,6 @@ impl Filter {
             ..source
         })
     }
-}
-
-fn convert(words: &mut Vec<u32>, source: FrameRef<'_>) -> Result<(), GfxError> {
-    let bpp = if source.format == PixelFormat::Xrgb8888 {
-        4
-    } else {
-        2
-    };
-    let row = (source.width as usize)
-        .checked_mul(bpp)
-        .ok_or(GfxError::InvalidFrame)?;
-    let pitch = source.pitch as usize;
-    let height = source.height as usize;
-    if row == 0
-        || height == 0
-        || pitch < row
-        || source.width.checked_mul(4).is_none()
-        || (height - 1)
-            .checked_mul(pitch)
-            .and_then(|n| n.checked_add(row))
-            .is_none_or(|n| n > source.pixels.len())
-    {
-        return Err(GfxError::InvalidFrame);
-    }
-    words.clear();
-    for y in 0..height {
-        let data = &source.pixels[y * pitch..y * pitch + row];
-        if source.format == PixelFormat::Xrgb8888 {
-            words.extend(
-                data.chunks_exact(4)
-                    .map(|p| u32::from_ne_bytes([p[0], p[1], p[2], p[3]]) & 0x00ff_ffff),
-            );
-        } else {
-            words.extend(data.chunks_exact(2).map(|p| {
-                let [r, g, b, _] = super::reference::unpack(source.format, p);
-                u32::from_be_bytes([0, r, g, b])
-            }));
-        }
-    }
-    Ok(())
 }
 
 fn blend_row(output: &mut [u32], input: &[u32], step: usize) {
