@@ -516,21 +516,40 @@ fn identity_rows_and_the_epoch_4_file() {
     assert_eq!((Machine::CHUNK, Machine::VERSION, EPOCH), (*b"NGP ", 5, 10));
 
     // Older files keep their bytes but have no reader. Each is refused whole.
-    let olds: [&[u8]; 5] = [
-        include_bytes!("../../../tests/fixtures/ngp-hello-epoch-4.topstate"),
-        include_bytes!("../../../tests/fixtures/ngp-hello-epoch-5.topstate"),
-        include_bytes!("../../../tests/fixtures/ngp-hello-epoch-6.topstate"),
-        include_bytes!("../../../tests/fixtures/ngp-hello-epoch-7.topstate"),
-        include_bytes!("../../../tests/fixtures/ngp-hello-epoch-8.topstate"),
+    let olds: [(u32, &[u8]); 5] = [
+        (
+            4,
+            include_bytes!("../../../tests/fixtures/ngp-hello-epoch-4.topstate"),
+        ),
+        (
+            5,
+            include_bytes!("../../../tests/fixtures/ngp-hello-epoch-5.topstate"),
+        ),
+        (
+            6,
+            include_bytes!("../../../tests/fixtures/ngp-hello-epoch-6.topstate"),
+        ),
+        (
+            7,
+            include_bytes!("../../../tests/fixtures/ngp-hello-epoch-7.topstate"),
+        ),
+        (
+            8,
+            include_bytes!("../../../tests/fixtures/ngp-hello-epoch-8.topstate"),
+        ),
     ];
-    for old in olds {
+    for (epoch, old) in olds {
+        assert_eq!(top_state::file::image_epoch(old), Ok(epoch));
         let mut s = hello(Model::Ngpc);
         let before = hash(&mut s);
         let mut scratch = s.state_scratch();
         let (_, chunks) = s.ngp_file_requirements(&mut scratch).unwrap();
-        assert!(
-            s.load_ngp_file(old, &mut scratch, &mut Directory::new(chunks))
-                .is_err()
+        assert_eq!(
+            s.load_ngp_file(old, &mut scratch, &mut Directory::new(chunks)),
+            Err(top_state::file::Error::Identity(
+                "configuration field count"
+            )),
+            "epoch {epoch}"
         );
         assert_eq!(s.cut(), Time::ngp(0));
         assert_eq!(hash(&mut s), before);

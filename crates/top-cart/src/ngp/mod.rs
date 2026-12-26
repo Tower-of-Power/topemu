@@ -98,9 +98,8 @@
 //!    - A non-canonical image below 2 MiB (for example a 32 KiB homebrew
 //!      build or a 600 KiB trim) rounds up to the smallest profile that
 //!      holds it (4, 8 or 16 Mbit). The bytes above the file length count
-//!      as confirmed omitted erased bytes and read as $FF, which is what
-//!      MAME and RACE effectively do. The cartridge stays writable, and
-//!      saves bind to the rounded geometry \[3]\[5].
+//!      as confirmed omitted erased bytes and read as $FF. The cartridge
+//!      stays writable, and saves bind to the rounded geometry.
 //!    - For an image at or above 2 MiB with a verified absent second chip,
 //!      map only the first chip. If the file contains bytes above 2 MiB,
 //!      accept them as unmapped padding only when normalization establishes

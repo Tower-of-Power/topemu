@@ -804,6 +804,7 @@ fn ngp_mcu_and_tlcs_chunk_identity() {
     assert_eq!(file::layout::<Mcu>(), 0xa4f8_b1cb_9371_107c);
     // NRTC v1 (0x2f36_fb00_35fa_d4ce) and v2 (0xd7d0_9115_f936_9aee) kept their rows in
     // schemas/ngp.lock. v3 adds the count of date writes.
+    assert_eq!(file::layout::<top_ngp::rtc::RtcV2>(), 0xd7d0_9115_f936_9aee);
     assert_eq!((Rtc::CHUNK, Rtc::VERSION), (*b"NRTC", 3));
     assert_eq!(file::layout::<Rtc>(), 0x6c7c_ba7f_0e88_d907);
 }
@@ -832,6 +833,14 @@ fn ngp_board_identity() {
             top_state::file::layout::<top_cart::ngp::Flash>()
         ),
         (*b"NFLA", 1, 0x65de_a99d_5c8c_27cf)
+    );
+    assert_eq!(
+        (
+            top_ngp::shutdown::Off::CHUNK,
+            top_ngp::shutdown::Off::VERSION,
+            top_state::file::layout::<top_ngp::shutdown::OffState>()
+        ),
+        (*b"NSDN", 1, 0x2fd6_28e8_e281_b868)
     );
     assert_eq!(
         (
