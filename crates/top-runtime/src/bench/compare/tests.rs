@@ -132,16 +132,25 @@ fn with_ram() -> Comparison {
 
 #[test]
 fn libretro_bench_mirrors_both_pads_and_captures_each_field_once() {
-    // At 20 and 120 Hz one seat would lap its peer without a hold.
-    for rate in [20, 60, 120] {
-        let (mut bench, received) = rig(rate);
+    // At 120 Hz the hosted seat catches up exactly as the native seat is
+    // due. At 180 Hz it would get another turn before the native seat.
+    for fps in [20, 50, 60, 90, 120, 180] {
+        let (mut bench, received) = rig(fps);
         let rules = with_ram();
         for field in 0..12 {
             let pads = [
                 if field % 2 == 0 { A } else { 0 },
                 if field % 3 == 0 { A } else { 0 },
             ];
+            let last_sample = bench
+                .instant(NATIVE)
+                .unwrap()
+                .max(bench.instant(HOSTED).unwrap());
             let pair = bench.step(&pads, &rules).unwrap();
+            assert!(
+                bench.bench.next_turn().unwrap().1 > last_sample,
+                "reused a sample after field {field} at {fps} Hz"
+            );
             assert_eq!((pair.field, pair.turn), (field, 2 * field + 1));
             assert_eq!(pair.difference, None);
             assert_eq!(pair.native.picture, pair.hosted.picture);
@@ -152,7 +161,11 @@ fn libretro_bench_mirrors_both_pads_and_captures_each_field_once() {
             let (rate, frames) = audio.next().unwrap();
             assert_eq!(rate.numerator, 48_000);
             assert_eq!(frames.len(), 800);
-            assert_eq!(frames[0], pads.map(|p| if p == A { -4096 } else { 4096 }));
+            assert_eq!(
+                frames[0],
+                pads.map(|p| if p == A { -4096 } else { 4096 }),
+                "hosted input at field {field}, {fps} Hz"
+            );
             assert!(audio.next().is_none());
             assert_eq!(pair.native.audio().next().unwrap().1.len(), 800);
             assert_eq!(received.try_recv().unwrap(), (field, pad(0, pads[0])));

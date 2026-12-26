@@ -24,8 +24,8 @@ use sha2::{Digest, Sha256};
 use top_host_api::{HostEvent, HostEventKind};
 use top_session::SealedFieldResolver;
 use top_workbench::{
-    Bench, BenchError, BenchEvent, BenchMovie, InputRouter, Manifest, MovieStart, Record, Refusal,
-    Route, Seat, SeatIndex, StepError, TurnEnd,
+    Bench, BenchError, BenchEvent, BenchMovie, InputRouter, Instant, Manifest, MovieStart, Record,
+    Refusal, Route, Seat, SeatIndex, StepError, TurnEnd,
 };
 
 use super::FieldSeat;
@@ -189,10 +189,10 @@ impl LibretroBench {
         self.interrupted = true;
         let field = self.bench.turns() / 2;
         let (first, a) = self.turn(pads)?;
-        let wait = self
-            .bench
-            .next_turn()
-            .is_some_and(|(next, _)| next == first);
+        let other = if first == NATIVE { HOSTED } else { NATIVE };
+        // Hold on a tie too. Even if the other seat wins the tie by index,
+        // S3 would reuse its pad sample for the first seat's next field.
+        let wait = self.instant(first)? <= self.instant(other)?;
         if wait {
             self.bench
                 .apply(BenchEvent::Hold { seats: vec![first] })
@@ -220,6 +220,14 @@ impl LibretroBench {
             hosted,
             difference,
         })
+    }
+
+    fn instant(&self, index: SeatIndex) -> Result<Instant, CompareError> {
+        let seat = self.bench.seat(index).ok_or(CompareError::Interrupted)?;
+        let clock = self.bench.clock(index).ok_or(CompareError::Interrupted)?;
+        clock
+            .instant(seat.cut())
+            .map_err(|_| CompareError::Interrupted)
     }
 
     fn turn(&mut self, pads: &[u16]) -> Result<(SeatIndex, Output), CompareError> {
