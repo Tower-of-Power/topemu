@@ -149,7 +149,7 @@ fn stage_content(
     let runtime = top_runtime::family::starting(family).expect("a declared start");
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let failed = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
-    let start = runtime
+    let mut start = runtime
         .prepare(&StartRequest {
             config,
             key: &key,
@@ -160,19 +160,25 @@ fn stage_content(
             StartError::Start(error) => failed(error),
             error => refuse(Problem::family(family, error)),
         })?;
+    if !runtime.clocks().is_empty() {
+        let name = format!("{}.rtc", family.key());
+        let fixed = super::clock::fixed(config, &key, &name, family);
+        start.set_clock(super::clock::start(fixed).map_err(&failed)?);
+    }
     // A trial start, so that a refusal leaves the running game alone.
     start.session().map_err(&failed)?;
     folders
         .game(config, &key, Some(&source.title()))
         .map_err(&failed)?;
 
-    let unfit = match start.expected_save().map_err(&failed)? {
-        Some((name, expected)) => {
-            let dir = folders.path(DataFolder::Saves, config);
-            UnfitSave::find(&dir.join(name), expected).map_err(&failed)?
+    let mut unfit = None;
+    for (name, expected) in start.expected_saves().map_err(&failed)? {
+        let dir = folders.path(DataFolder::Saves, config);
+        unfit = UnfitSave::find(&dir.join(name), expected).map_err(&failed)?;
+        if unfit.is_some() {
+            break;
         }
-        None => None,
-    };
+    }
 
     let mut board = super::system_status(resolution);
     let facts = start.facts();

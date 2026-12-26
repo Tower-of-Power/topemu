@@ -132,6 +132,12 @@ pub trait FamilyRuntime: Sync {
         ""
     }
 
+    /// A board selected by a footer can have console memory even when the
+    /// model is unknown until the file is opened. Close it before a switch.
+    fn has_console_memory(&self, config: &Config, key: &str) -> bool {
+        !self.console(config, key).is_empty()
+    }
+
     /// Every place that takes a unit of [`Self::saves`], such as the slot for a
     /// memory card. The page of memory cards has one row for each.
     fn unit_slots(&self) -> &'static [UnitSlot] {
