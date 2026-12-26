@@ -469,9 +469,17 @@ impl NmiLine {
     /// The delivery clock remains local even when the board changes speed.
     #[must_use]
     pub fn is_valid(&self, time: SaturnTimebase, origin: &ClockOrigin) -> bool {
+        let changed = LocalTime::from_units(self.pin.since);
+        // Each completed low pulse takes at least NMI_LOW_CLOCKS and can
+        // count both transitions if ICR changes during the pulse. A pulse
+        // still low can add only its fall, even at clock zero. This bound
+        // keeps the receiver far from exhaustion for the entire timeline.
+        let pulses = changed.clocks() / NMI_LOW_CLOCKS;
+        let transitions = 2 * pulses + u64::from(!self.is_high());
         self.pin.level <= 1
             && self.pin.since % UNITS == 0
-            && origin.time_of(LocalTime::from_units(self.pin.since)).edge < time.horizon()
+            && self.pin.edge_id <= transitions
+            && origin.time_of(changed).edge < time.horizon()
     }
 }
 

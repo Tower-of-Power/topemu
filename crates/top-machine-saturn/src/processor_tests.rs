@@ -670,11 +670,7 @@ fn the_shortest_nmi_pulse_is_taken_exactly_once() {
     }
 }
 
-#[test]
-fn nmi_receiver_counts_only_the_transition_selected_by_icr() {
-    let mut pair = nmi_rig();
-    pair.master_until(clocks(1_000));
-    let cpu = &mut pair.cpus[0];
+fn select_rising_nmi(cpu: &mut Sh7604) {
     let now = cpu.state().now;
     cpu.io_effect(
         top_sh7604::ProcessorRequest {
@@ -689,6 +685,13 @@ fn nmi_receiver_counts_only_the_transition_selected_by_icr() {
         now,
     );
     assert!(cpu.nmi_rising());
+}
+
+#[test]
+fn nmi_receiver_counts_only_the_transition_selected_by_icr() {
+    let mut pair = nmi_rig();
+    pair.master_until(clocks(1_000));
+    select_rising_nmi(&mut pair.cpus[0]);
     pair.drive(false, clocks(1_000));
     pair.master_until(clocks(1_100));
     assert_eq!(pair.cpus[0].state().nmi_seen(), 0);
@@ -699,6 +702,17 @@ fn nmi_receiver_counts_only_the_transition_selected_by_icr() {
     assert_eq!(pair.cpus[0].state().nmi_seen(), 1);
     pair.master_until(clocks(2_000));
     assert_eq!(pair.nmi_count(), 1);
+}
+
+#[test]
+fn a_saved_pulse_can_count_both_edges_when_icr_changes() {
+    let mut pair = nmi_rig();
+    pair.drive(false, clocks(0));
+    select_rising_nmi(&mut pair.cpus[0]);
+    pair.drive(true, clocks(3));
+    let pair = pair.restored(NTSC);
+    assert_eq!(pair.pins[0].nmi.edge_id(), 2);
+    assert_eq!(pair.cpus[0].state().nmi_seen(), 2);
 }
 
 #[test]
