@@ -795,6 +795,8 @@ mod tests {
             snes_export: None,
             snes_hold: false,
             early_starts: false,
+            family: None,
+            firmware: None,
         }
     }
 

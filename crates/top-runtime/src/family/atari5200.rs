@@ -7,7 +7,9 @@ use top_session::{A5200_KEYPAD, A5200_MASTERPLAY, A5200_STICK, A5200_TRAKBALL};
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 use crate::input::{Binding, HostSource, a5200};
 
-pub(super) struct Atari5200;
+pub static RUNTIME: &dyn FamilyRuntime = &Atari5200;
+
+struct Atari5200;
 
 const fn device(
     unit: Profile,

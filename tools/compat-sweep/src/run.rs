@@ -20,6 +20,7 @@ use top_core::{
 };
 use top_session::{MEASURED, Surface};
 
+pub mod declared;
 pub mod s32x;
 mod sms;
 pub use sms::{SgHints, SmsProfile, sms_sweep};
@@ -74,6 +75,10 @@ pub struct Settings {
     /// SSP1601 internal ROM for the Mega Drive boards that carry an SVP.
     #[serde(skip)]
     pub svp_irom: Option<Box<[u8]>>,
+    /// Folder of the firmware files of declared families. The images in use
+    /// are in the identity of their runs.
+    #[serde(skip)]
+    pub firmware: std::path::PathBuf,
 }
 
 #[derive(Clone, Copy, Default, Serialize)]
@@ -314,6 +319,9 @@ pub struct Report {
     unsupported_peripheral: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     required_override: Option<&'static str>,
+    /// The firmware slots without an image.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    needs_firmware: Vec<&'static str>,
 }
 
 impl Report {

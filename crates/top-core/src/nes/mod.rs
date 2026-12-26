@@ -592,6 +592,8 @@ mod tier2_ing022_tests;
 #[cfg(test)]
 mod tier2_mapper165_tests;
 #[cfg(test)]
+mod tier2_mapper167_tests;
+#[cfg(test)]
 mod tier2_mapper216_tests;
 #[cfg(test)]
 mod tier2_mapper519_tests;

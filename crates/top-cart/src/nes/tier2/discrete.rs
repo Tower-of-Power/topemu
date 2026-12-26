@@ -156,6 +156,7 @@ impl Tier2Board {
             67 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             73 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             180 => (if upper { bank } else { 0 }, prg16),
+            167 => (self.mapper167_prg_bank(upper), prg16),
             519 => (self.mapper519_prg_bank(upper), prg16),
             232 => (
                 usize::from(regs.outer) * 4 + if upper { 3 } else { bank },

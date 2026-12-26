@@ -1,4 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::{env, fs};
+
+#[path = "../../crates/top-families/build/files.rs"]
+mod files;
+
 mod identity {
     include!("../../build.rs");
 
@@ -9,6 +16,7 @@ mod identity {
 
 fn main() {
     identity::set();
+    collect_families();
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=topemu.rc");
@@ -51,4 +59,26 @@ fn link_clang_runtime() {
             darwin.display()
         );
     }
+}
+
+/// Collect the families of `src/family/` (ADR-0064 §2.1). A family without a
+/// file there has the defaults.
+fn collect_families() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../crates/top-families/build/files.rs");
+    let source = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
+    let directory = source.join("src/family");
+    let families = files::stems(&directory);
+
+    let mut out = String::new();
+    files::modules(&mut out, &directory, &families);
+    out.push_str("static FAMILIES: &[(Family, &dyn FamilyDesktop)] = &[\n");
+    for stem in &families {
+        let family = files::camel(stem);
+        writeln!(out, "    (Family::{family}, {stem}::DESKTOP),").unwrap();
+    }
+    out.push_str("];\n");
+
+    let path = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets it")).join("family.rs");
+    fs::write(path, out).expect("write the table of families");
 }

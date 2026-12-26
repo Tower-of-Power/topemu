@@ -10,7 +10,9 @@ use top_session::n64::{
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
-pub(super) struct N64;
+pub static RUNTIME: &dyn FamilyRuntime = &N64;
+
+struct N64;
 
 const DEVICES: &[DeviceDecl] = &[
     DeviceDecl {

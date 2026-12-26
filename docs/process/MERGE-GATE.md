@@ -158,10 +158,12 @@ the folder is the same. These are the folders:
 
 | Crate | Folder |
 |---|---|
+| `top-app` | `apps/top-app/src/family` |
 | `top-families` | `crates/top-families/src/family`, `crates/top-families/src/listed` |
 | `top-i18n` | `locales` |
 | `top-music` | `firmware/md-sound`, `firmware/ngcd-sound`, `firmware/sms-sound` |
 | `top-rcheevos` | `crates/top-rcheevos/vendor/rcheevos` |
+| `top-runtime` | `crates/top-runtime/src/family` |
 | `top-state` | `schemas` |
 
 If a build script starts to watch another folder (`cargo:rerun-if-changed`), add

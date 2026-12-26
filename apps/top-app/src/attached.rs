@@ -15,7 +15,7 @@ use top_runtime::{
 };
 
 use crate::{
-    launch::{Refusal, odyssey2},
+    launch::Refusal,
     load_error::{Problem, ProblemKind},
 };
 
@@ -34,9 +34,6 @@ impl Slot {
     /// Whether the slot takes this image.
     #[allow(clippy::result_large_err)] // Cold launch-error path.
     pub(crate) fn check(&self, image: &[u8]) -> Result<(), Problem> {
-        if self.family == Family::Odyssey2 {
-            return odyssey2::check_speech(image);
-        }
         let Some(runtime) = top_runtime::family::of(self.family) else {
             return Ok(());
         };
@@ -48,9 +45,6 @@ impl Slot {
 
 /// The slots of a family, in the order of the machine.
 pub(crate) fn slots(family: Option<Family>) -> &'static [Slot] {
-    if family == Some(Family::Odyssey2) {
-        return odyssey2::SLOTS;
-    }
     family.map_or(&[], |family| crate::family::of(family).slots())
 }
 

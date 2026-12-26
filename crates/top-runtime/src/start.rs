@@ -105,9 +105,15 @@ pub trait FamilyStart: Send + Sync {
 pub struct StartFacts {
     /// The console the player chose, when the family has more than one.
     pub model: Option<&'static str>,
-    /// The firmware in use, with the file of each slot.
-    pub firmware: Vec<(Slot, PathBuf)>,
+    /// What is plugged in beside the content, such as a speech module.
+    pub modules: Vec<&'static str>,
+    /// The firmware in use, with its file. Without a file a log names the
+    /// image by its digest.
+    pub firmware: Vec<ImageInUse>,
 }
+
+/// An image a console runs with, and the file it came from.
+pub type ImageInUse = (Image, Option<PathBuf>);
 
 /// Why a family does not start its content.
 #[derive(Debug)]
@@ -163,6 +169,12 @@ pub struct FirmwareError {
 pub enum FirmwareFault {
     /// These images were not found.
     Missing(Vec<Image>),
+    /// The file for a slot is another image, of this length and SHA-1.
+    Wrong {
+        image: Image,
+        found: u64,
+        sha1: String,
+    },
     /// The file chosen for a slot is not its image, or cannot be read.
     Unusable { image: Image, detail: String },
 }
@@ -172,9 +184,15 @@ impl fmt::Display for FirmwareError {
         let family = self.family.label();
         match &self.fault {
             FirmwareFault::Missing(images) => {
-                write!(f, "Missing {family} firmware:")?;
-                images.iter().try_for_each(|image| write!(f, " {image}"))
+                write!(f, "{family} needs firmware:")?;
+                images.iter().enumerate().try_for_each(|(place, image)| {
+                    write!(f, "{} {image}", if place == 0 { "" } else { "," })
+                })
             }
+            FirmwareFault::Wrong { image, found, sha1 } => write!(
+                f,
+                "Wrong {family} firmware: {image}: the image has {found} bytes, SHA-1 {sha1}"
+            ),
             FirmwareFault::Unusable { image, detail } => {
                 write!(f, "Unusable {family} firmware: {image}: {detail}")
             }
@@ -202,6 +220,13 @@ impl StartRequest<'_> {
             .map(String::as_str)
     }
 
+    /// The file the player chose for a slot.
+    #[must_use]
+    pub fn chosen_firmware(&self, slot: Slot) -> Option<PathBuf> {
+        let path = self.config.bios.get(slot.key())?.as_str()?;
+        (!path.is_empty()).then(|| path.into())
+    }
+
     /// Read the images a console needs, in their order: the file the player
     /// chose for a slot, or else the one in the firmware folder.
     ///
@@ -217,7 +242,8 @@ impl StartRequest<'_> {
         let mut missing = Vec::new();
         let mut found = Vec::new();
         for &image in images {
-            let Some(path) = chosen(self.config, image.slot)
+            let Some(path) = self
+                .chosen_firmware(image.slot)
                 .or_else(|| folder.detected(image.slot).map(|dump| dump.path.clone()))
             else {
                 missing.push(image);
@@ -237,10 +263,4 @@ impl StartRequest<'_> {
             Err(refuse(FirmwareFault::Missing(missing)))
         }
     }
-}
-
-/// The file the player chose for a slot.
-fn chosen(config: &Config, slot: Slot) -> Option<PathBuf> {
-    let path = config.bios.get(slot.key())?.as_str()?;
-    (!path.is_empty()).then(|| path.into())
 }

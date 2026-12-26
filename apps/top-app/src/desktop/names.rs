@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Which regional name the library shows for a game (ADR-0066 §2.14).
 
-use top_runtime::{config::Config, launch::odyssey2::ODYSSEY2_MODEL_KEY};
+use top_runtime::{config::Config, family::odyssey2::ODYSSEY2_MODEL_KEY};
 use top_ui::game_list::{GameId, GameList, NameRegion, System};
 
 use super::library_data::LocalGame;
@@ -25,10 +25,9 @@ pub(super) fn set_enabled(config: &mut Config, enabled: bool) {
 /// family reads them from the settings stored under `key`. A family that gives
 /// none keeps the titles it has.
 pub(super) fn regions(system: System, config: &Config, key: &str) -> &'static [NameRegion] {
-    match system {
-        System::Odyssey2 => crate::launch::odyssey2::name_regions(config, key),
-        _ => &[],
-    }
+    system.family().map_or(&[], |family| {
+        crate::family::of(family).name_regions(config, key)
+    })
 }
 
 /// Whether [`regions`] reads this setting.

@@ -65,6 +65,7 @@ pub mod snes;
 pub mod start;
 pub mod tdo;
 pub mod thread_priority;
+pub mod tool;
 mod video;
 pub mod x32cd;
 

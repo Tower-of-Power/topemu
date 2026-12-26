@@ -509,6 +509,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (95, _) => "Namcot 3425",
         (162, _) => "Waixing FS304",
         (165, _) => "Waixing MMC3 latch",
+        (167, _) => "Subor (167)",
         (163, _) => "Nanjing FC-001",
         (178, _) => "Waixing FS305 / NJ0430",
         (551, _) => "Jncota FS305 variant (551)",

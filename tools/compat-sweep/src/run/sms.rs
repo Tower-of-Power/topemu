@@ -635,6 +635,7 @@ mod tests {
                         japan: false,
                         s32x_bios: None,
                         svp_irom: None,
+                        firmware: std::path::PathBuf::new(),
                     },
                     &SgHints::default(),
                 )

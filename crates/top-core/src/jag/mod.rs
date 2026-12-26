@@ -348,6 +348,11 @@ pub use state::{
     AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools, STATE_REQUIRES_EXACT, STATE_REQUIRES_OLDER_PLAY,
     STATE_REQUIRES_PLAY, STATE_SETTINGS,
 };
+pub use top_cart::host_files::{
+    DATA_LEN as HOST_FILES_DATA_LEN, HostFileError, HostFileImage,
+    MAX_FILES as HOST_FILES_MAX_FILES, MAX_INPUT_LINES as HOST_FILES_MAX_INPUT_LINES,
+    MAX_LINE_LEN as HOST_FILES_MAX_LINE_LEN, MAX_NAME_LEN as HOST_FILES_MAX_NAME_LEN,
+};
 pub use top_time::{JagStandard, JagTimebase};
 pub use top_tom::colour as present;
 
