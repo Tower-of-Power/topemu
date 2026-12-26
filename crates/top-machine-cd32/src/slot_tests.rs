@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use top_aga::copper::Instruction;
+use top_aga::lisa::{BPAGEM, BPL32, SPAGEM, SPR32};
 use top_aga::slot::{AUD0EN, BLTEN, BLTPRI, BPLEN, COPEN, DMAEN, DSKEN, SPREN};
 use top_bus::DevicePath;
 use top_cd32::pad::Buttons;
@@ -403,4 +404,185 @@ fn the_fire_button_of_port_two_freezes_the_beam_position() {
     let frozen = read_register(machine, Reg::VHPOSR);
     steps(machine, 300);
     assert_eq!(read_register(machine, Reg::VHPOSR), frozen);
+}
+
+/// Runs one active PAL display line (line `$81`) for plane 0 and returns the
+/// 64-bit data values Lisa received together with the post-line pointer.
+fn run_plane_line(fmode: u16, ddfstop: u16, start_ptr: u16, modulo: u16) -> (Vec<u64>, u32) {
+    let machine = &mut console(Standard::Pal);
+    store(
+        machine,
+        PICTURE,
+        &[
+            0x1111, 0x2222, 0x3333, 0x4444, 0x5555, 0x6666, 0x7777, 0x8888, 0x9999, 0xAAAA, 0xBBBB,
+            0xCCCC,
+        ],
+    );
+    for (reg, value) in [
+        (Reg::DIWSTRT, 0x8181),
+        (Reg::DIWSTOP, 0x82C1),
+        (Reg::DDFSTRT, 0x38),
+        (Reg::DDFSTOP, ddfstop),
+        (Reg::BPLCON0, 0x1000),
+        (Reg::FMODE, fmode),
+        (Reg::bitplane_pointer_high(0), 0),
+        (Reg::bitplane_pointer_low(0), start_ptr),
+        (Reg::BPL1MOD, modulo),
+        (Reg::DMACON, SET_CLR | DMAEN | BPLEN),
+    ] {
+        write_register(machine, reg, value);
+    }
+    let mut fetched = Vec::new();
+    until(machine, |machine, owner| {
+        if owner == Owner::Plane(0) {
+            fetched.push(machine.lisa.shifters.data[0]);
+        }
+        position(machine) == (0x82, 0x10)
+    });
+    (fetched, machine.alice.planes.pointer[0])
+}
+
+#[test]
+fn wide_bitplane_fetches_deliver_aligned_and_unaligned_words_to_lisa() {
+    // FMODE = BPL32: 2 fetches of 32 bits (DDFSTRT=$38, DDFSTOP=$48).
+    let (aligned, ptr) = run_plane_line(BPL32, 0x48, 0x3000, 4);
+    assert_eq!(aligned, [0x1111_2222_0000_0000, 0x3333_4444_0000_0000]);
+    assert_eq!(ptr, 0x300C);
+
+    // Unaligned +2 duplicates the low word of each long word and suppresses carry on modulo +2.
+    let (unaligned, ptr) = run_plane_line(BPL32, 0x48, 0x3002, 2);
+    assert_eq!(unaligned, [0x2222_2222_0000_0000, 0x4444_4444_0000_0000]);
+    assert_eq!(ptr, 0x3008);
+
+    // FMODE = BPAGEM (mode 2): duplicates the selected 16-bit word at every alignment.
+    let (mode2, ptr) = run_plane_line(BPAGEM, 0x48, 0x3000, 0);
+    assert_eq!(mode2, [0x1111_1111_0000_0000, 0x3333_3333_0000_0000]);
+    assert_eq!(ptr, 0x3008);
+
+    // FMODE = BPL32 | BPAGEM (64-bit): 2 fetches of 64 bits (DDFSTRT=$38, DDFSTOP=$58).
+    let wide = BPL32 | BPAGEM;
+    let (aligned64, ptr) = run_plane_line(wide, 0x58, 0x3000, 0);
+    assert_eq!(aligned64, [0x1111_2222_3333_4444, 0x5555_6666_7777_8888]);
+    assert_eq!(ptr, 0x3010);
+
+    // Unaligned +4 repeats the upper long word twice per 64-bit fetch.
+    let (unaligned4, ptr) = run_plane_line(wide, 0x58, 0x3004, 0xFFFC);
+    assert_eq!(unaligned4, [0x3333_4444_3333_4444, 0x7777_8888_7777_8888]);
+    // Second fetch at 0x300C + 8 - 4 drops the carry out of bits 2-0 -> 0x3008.
+    assert_eq!(ptr, 0x3008);
+
+    // Unaligned +6 duplicates the upper long word's low word across all 4 words.
+    let (unaligned6, ptr) = run_plane_line(wide, 0x58, 0x3006, 2);
+    assert_eq!(unaligned6, [0x4444_4444_4444_4444, 0x8888_8888_8888_8888]);
+    // Second fetch at 0x300E + 8 + 2 drops the carry out of bits 2-0 -> 0x3010.
+    assert_eq!(ptr, 0x3010);
+}
+
+#[test]
+fn wide_sprite_fetches_load_32_and_64_pixel_sprites_and_control_words() {
+    // 32-pixel sprite (SPR32): 8-byte header, 2 image lines, 8-byte terminator.
+    let machine = &mut console(Standard::Pal);
+    store(
+        machine,
+        SPRITE,
+        &[
+            0x3C40, 0xDEAD, 0x3E00, 0xBEEF, // POS + pad, CTL + pad
+            0x1111, 0x2222, 0x3333, 0x4444, // line $3C DATA, DATB
+            0x5555, 0x6666, 0x7777, 0x8888, // line $3D DATA, DATB
+            0x0000, 0xCAFE, 0x0000, 0xF00D, // line $3E terminator
+        ],
+    );
+    for (reg, value) in [
+        (Reg::FMODE, SPR32),
+        (Reg::sprite_pointer_high(0), 0),
+        (Reg::sprite_pointer_low(0), 0x2000),
+        (Reg::DMACON, SET_CLR | DMAEN | SPREN),
+    ] {
+        write_register(machine, reg, value);
+    }
+    until(machine, |machine, _| position(machine) == (0x3C, 0x50));
+    assert_eq!(machine.alice.sprites.position[0], 0x3C40);
+    assert_eq!(machine.alice.sprites.control[0], 0x3E00);
+    assert_eq!(machine.lisa.sprites.data_a[0], 0x1111_2222_0000_0000);
+    assert_eq!(machine.lisa.sprites.data_b[0], 0x3333_4444_0000_0000);
+    assert_eq!(machine.lisa.sprites.armed, 1);
+
+    until(machine, |machine, _| position(machine) == (0x3E, 0x50));
+    assert_eq!(machine.lisa.sprites.data_a[0], 0x5555_6666_0000_0000);
+    assert_eq!(machine.lisa.sprites.data_b[0], 0x7777_8888_0000_0000);
+    assert_eq!(machine.lisa.sprites.armed, 0);
+    assert_eq!(machine.alice.sprites.pointer[0], 0x2020);
+}
+
+#[test]
+fn sixty_four_pixel_and_double_cas_sprites_follow_fmode_alignment() {
+    // 64-pixel sprite (SPR32 | SPAGEM), aligned at 0x2000 and unaligned (+4) at 0x2104.
+    let machine = &mut console(Standard::Pal);
+    store(
+        machine,
+        SPRITE,
+        &[
+            0x3C40, 0xAAAA, 0xBBBB, 0xCCCC, // POS + 3 pad words
+            0x3D00, 0xDDDD, 0xEEEE, 0xFFFF, // CTL + 3 pad words
+            0x0123, 0x4567, 0x89AB, 0xCDEF, // line $3C DATA (64 bits)
+            0xFEDC, 0xBA98, 0x7654, 0x3210, // line $3C DATB (64 bits)
+            0x0000, 0x1111, 0x2222, 0x3333, // terminator POS
+            0x0000, 0x4444, 0x5555, 0x6666, // terminator CTL
+        ],
+    );
+    store(
+        machine,
+        0x2104,
+        &[
+            0x3C50, 0x1010, 0x2020, 0x3030, // POS at +4
+            0x3D00, 0x4040, 0x5050, 0x6060, // CTL at +C
+            0xA1A2, 0xB1B2, 0xC1C2, 0xD1D2, // DATA at +14 (upper long word repeats)
+            0xE1E2, 0xF1F2, 0x0102, 0x0304, // DATB at +1C (upper long word repeats)
+            0x0000, 0x0000, 0x0000, 0x0000, // terminator POS
+            0x0000, 0x0000, 0x0000, 0x0000, // terminator CTL
+        ],
+    );
+    for (reg, value) in [
+        (Reg::FMODE, SPR32 | SPAGEM),
+        (Reg::sprite_pointer_high(0), 0),
+        (Reg::sprite_pointer_low(0), 0x2000),
+        (Reg::sprite_pointer_high(1), 0),
+        (Reg::sprite_pointer_low(1), 0x2104),
+        (Reg::DMACON, SET_CLR | DMAEN | SPREN),
+    ] {
+        write_register(machine, reg, value);
+    }
+    until(machine, |machine, _| position(machine) == (0x3C, 0x50));
+    assert_eq!(machine.lisa.sprites.data_a[0], 0x0123_4567_89AB_CDEF);
+    assert_eq!(machine.lisa.sprites.data_b[0], 0xFEDC_BA98_7654_3210);
+    assert_eq!(machine.lisa.sprites.data_a[1], 0xA1A2_B1B2_A1A2_B1B2);
+    assert_eq!(machine.lisa.sprites.data_b[1], 0xE1E2_F1F2_E1E2_F1F2);
+    assert_eq!(machine.lisa.sprites.armed, 0b11);
+    until(machine, |machine, _| position(machine) == (0x3D, 0x50));
+    assert_eq!(machine.lisa.sprites.armed, 0);
+    assert_eq!(machine.alice.sprites.pointer[0], 0x2030);
+    assert_eq!(machine.alice.sprites.pointer[1], 0x2134);
+
+    // SPAGEM (mode 2): duplicates the selected word of each long word.
+    let machine = &mut console(Standard::Pal);
+    store(
+        machine,
+        SPRITE,
+        &[
+            0x3C40, 0x9999, 0x3D00, 0x8888, // POS, CTL
+            0x1357, 0x2468, 0xACE0, 0xBDF1, // line $3C DATA, DATB
+            0x0000, 0x0000, 0x0000, 0x0000,
+        ],
+    );
+    for (reg, value) in [
+        (Reg::FMODE, SPAGEM),
+        (Reg::sprite_pointer_high(0), 0),
+        (Reg::sprite_pointer_low(0), 0x2000),
+        (Reg::DMACON, SET_CLR | DMAEN | SPREN),
+    ] {
+        write_register(machine, reg, value);
+    }
+    until(machine, |machine, _| position(machine) == (0x3C, 0x50));
+    assert_eq!(machine.lisa.sprites.data_a[0], 0x1357_1357_0000_0000);
+    assert_eq!(machine.lisa.sprites.data_b[0], 0xACE0_ACE0_0000_0000);
 }

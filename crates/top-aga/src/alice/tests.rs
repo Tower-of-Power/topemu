@@ -9,7 +9,8 @@ use super::*;
 use crate::copper::Instruction;
 use crate::counter::LOF;
 use crate::interrupts::INT_VERTB;
-use crate::slot::{BLTEN, COPEN, SPREN};
+use crate::lisa::{BPAGEM, BPL32, SPAGEM, SPR32};
+use crate::slot::{BLTEN, COPEN, FetchMode, SPREN};
 
 const CLOCKS: u16 = 227;
 
@@ -150,8 +151,8 @@ fn a_line_has_the_owners_of_its_channels() {
         let decision = alice.decide();
         match decision.owner {
             Owner::Plane(plane) => {
-                let (address, words) = alice.plane(plane, decision.modulo);
-                assert_eq!((address, words), (first + 2 * planes, 1));
+                let (address, mode) = alice.plane(plane, decision.modulo);
+                assert_eq!((address, mode), (first + 2 * planes, FetchMode::Normal));
                 planes += 1;
             }
             Owner::Sprite(..) => sprites += 1,
@@ -193,4 +194,33 @@ fn a_programmed_beam_raises_vertical_blank_in_every_field() {
     // on the second step, and there are 99 more increments before wrap.
     let first = 1 + 99 * 0x72;
     assert_eq!(raised, [0, 1, 2, 3].map(|n| first + n * field));
+}
+
+#[test]
+fn alice_routes_independent_bitplane_and_sprite_fetch_modes() {
+    let mut alice = alice();
+    alice.write(Reg::FMODE, BPL32 | BPAGEM | SPR32);
+    alice.write(Reg::bitplane_pointer_low(0), 0x3006);
+    alice.write(Reg::BPL1MOD, 2);
+    alice.write(Reg::sprite_pointer_low(0), 0x2002);
+    // Clear late-write windows before direct fetches.
+    alice.planes.late.step();
+    alice.sprites.late.step();
+
+    assert_eq!(alice.plane(0, true), (0x3006, FetchMode::Wide64));
+    assert_eq!(alice.planes.pointer[0], 0x3008);
+    assert_eq!(
+        alice.sprite(0, false),
+        (0x2002, Reg::SPR0DATA, FetchMode::Wide32)
+    );
+    assert_eq!(alice.sprites.pointer[0], 0x2006);
+
+    alice.write(Reg::FMODE, BPAGEM | SPR32 | SPAGEM);
+    assert_eq!(alice.plane(0, false), (0x3008, FetchMode::DoubleCas16));
+    assert_eq!(alice.planes.pointer[0], 0x300C);
+    assert_eq!(
+        alice.sprite(0, true),
+        (0x2006, Reg::SPR0DATB, FetchMode::Wide64)
+    );
+    assert_eq!(alice.sprites.pointer[0], 0x200E);
 }

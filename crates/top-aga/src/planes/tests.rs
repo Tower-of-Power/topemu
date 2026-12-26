@@ -8,7 +8,7 @@ use std::vec::Vec;
 
 use super::*;
 use crate::lisa::{BPAGEM, BPL32, HIRES, SHRES};
-use crate::slot::words_per_slot;
+use crate::slot::{FetchMode, words_per_slot};
 
 const LORES: u16 = 0;
 const LINE: u8 = 227;
@@ -166,6 +166,7 @@ fn closing_the_window_or_the_dma_ends_the_fetch() {
 
 /// Runs a line and makes every access. Returns the addresses of plane 1.
 fn run(dma: &mut PlaneDma, control: Control, fmode: u16, line: u16) -> Vec<u32> {
+    let mode = FetchMode::bitplanes(fmode);
     let mut addresses = Vec::new();
     for clock in 0..LINE {
         let step = dma.advance(Slot::short(clock), control);
@@ -173,7 +174,7 @@ fn run(dma: &mut PlaneDma, control: Control, fmode: u16, line: u16) -> Vec<u32> 
             let modulo = step
                 .modulo
                 .then(|| modulo_register(plane, fmode, 0x2C81, line));
-            let address = dma.fetch(plane, 1, modulo);
+            let address = dma.fetch(plane, mode, modulo);
             if plane == 0 {
                 addresses.push(address);
             }
@@ -223,10 +224,10 @@ fn pointers_stay_in_chip_ram() {
     let mut dma = PlaneDma::default();
     dma.write_pointer_high(7, 0xFFFF);
     dma.write_pointer_low(7, 0xFFFF);
-    assert_eq!(dma.fetch(7, 1, None), 0x1F_FFFE);
+    assert_eq!(dma.fetch(7, FetchMode::Normal, None), 0x1F_FFFE);
     assert_eq!(dma.pointer[7], 0);
     dma.modulo = [0, 0x8001];
-    dma.fetch(7, 1, Some(1));
+    dma.fetch(7, FetchMode::Normal, Some(1));
     assert_eq!(dma.pointer[7], 0x1F_8002);
 }
 
@@ -244,7 +245,7 @@ fn write_at(modulo: bool, write: impl Fn(u8, &mut PlaneDma)) -> (u32, u32) {
     for clock in 0x30..0x42 {
         if dma.advance(Slot::short(clock), control).fetch == Fetch::Plane(0) {
             assert_eq!(clock, 0x3F);
-            address = dma.fetch(0, 1, modulo.then_some(0));
+            address = dma.fetch(0, FetchMode::Normal, modulo.then_some(0));
         }
         write(clock, &mut dma);
     }
@@ -294,4 +295,55 @@ fn a_modulo_write_in_the_slot_before_the_fetch_works_from_the_next() {
     assert_eq!(pointer(0x3D, 0), 0x1_2342 + 0x800);
     assert_eq!(pointer(0x3E, 0), 0x1_2342 + 0x100);
     assert_eq!(pointer(0x3D, 1), 0x1_2342 + 0x100);
+}
+
+#[test]
+fn wide_fetch_modes_suppress_pointer_and_modulo_carries() {
+    // 32-bit fetch modes (BPL32 and BPAGEM): 10 fetches of 4 bytes across a line.
+    for fmode in [BPL32, BPAGEM] {
+        let mut dma = PlaneDma {
+            pointer: [0x2_0002, 0x2_1002, 0, 0, 0, 0, 0, 0],
+            modulo: [2, 0xFFFE],
+            ..PlaneDma::default()
+        };
+        let cfg = control(LORES, fmode, 2, 0x38, 0xC8);
+        let addresses = run(&mut dma, cfg, fmode, 0x2C);
+        let expected: Vec<u32> = (0..10).map(|step| 0x2_0002 + 4 * step).collect();
+        assert_eq!(addresses, expected);
+        // Final fetch at 0x2_0026 + 4 + 2 drops the carry from bit 1 -> 0x2_0028.
+        assert_eq!(dma.pointer[0], 0x2_0028);
+        // Final fetch at 0x2_1026 + 4 - 2 drops the carry from bit 1 -> 0x2_1024.
+        assert_eq!(dma.pointer[1], 0x2_1024);
+    }
+
+    // 64-bit fetch mode (BPL32 | BPAGEM): 5 fetches of 8 bytes across a line.
+    let wide = BPL32 | BPAGEM;
+    let mut dma = PlaneDma {
+        pointer: [0x3_0006, 0x3_1004, 0, 0, 0, 0, 0, 0],
+        modulo: [2, 0xFFFC],
+        ..PlaneDma::default()
+    };
+    let cfg = control(LORES, wide, 2, 0x38, 0xB8);
+    let addresses = run(&mut dma, cfg, wide, 0x2C);
+    let expected: Vec<u32> = (0..5).map(|step| 0x3_0006 + 8 * step).collect();
+    assert_eq!(addresses, expected);
+    // Final fetch at 0x3_0026 + 8 + 2 drops the carry from bit 2 -> 0x3_0028.
+    assert_eq!(dma.pointer[0], 0x3_0028);
+    // Final fetch at 0x3_1024 + 8 - 4 drops the carry from bit 2 -> 0x3_1020.
+    assert_eq!(dma.pointer[1], 0x3_1020);
+
+    // A late modulo write in 64-bit mode still uses the previous modulo with
+    // carry suppression.
+    let mut dma = PlaneDma {
+        pointer: [0x4_0006; 8],
+        modulo: [2, 0],
+        ..PlaneDma::default()
+    };
+    dma.write_modulo(0, 0x0010);
+    assert_eq!(dma.fetch(0, FetchMode::Wide64, Some(0)), 0x4_0006);
+    assert_eq!(dma.pointer[0], 0x4_0008);
+    // The next fetch sees the written modulo.
+    dma.late.step();
+    assert_eq!(dma.fetch(0, FetchMode::Wide64, Some(0)), 0x4_0008);
+    assert_eq!(dma.pointer[0], 0x4_0020);
 }

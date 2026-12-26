@@ -59,14 +59,20 @@
 //!    source \[11]. In \[9] a write between the two slots that reaches the
 //!    stop cancels the second one, and \[10] decides each slot by itself,
 //!    `U-4968`.)
-//!
-//! The width of the fetch belongs to `FMODE` bits 3-2. The control words are
-//! the first word of each fetch at every width. The addresses of 32 and
-//! 64-bit fetches are correct only when the pointer is a multiple of the
-//! width; ticket A-11 has the rest.
+//! 9. `FMODE` bits 3-2 select 16, 32 or 64-pixel sprites through
+//!    [`crate::slot::FetchMode::sprites`]. Each granted slot advances `SPRxPT`
+//!    by 2, 4 or 8 bytes with low-bit carry suppression (quirk 10 of
+//!    [`crate::slot`]), so 32-pixel and 64-pixel control headers occupy 8 and
+//!    16 bytes respectively, with `SPRxPOS` and `SPRxCTL` in the first word of
+//!    each slot and the remaining words ignored. Unaligned reads follow
+//!    [`crate::slot::FetchMode::read`]. (Official \[2] for widths and control
+//!    word placement; single source \[9] `custom.cpp:9159-9217, 12159-12174,
+//!    12270-12315` for unaligned reads and `FMODE` 2; \[11]
+//!    `agnus_spritedma.v:159-176` uses flat addition. `U-4901`.)
 //!
 //! # Known unknowns
 //!
+//! - `U-4901`: unaligned 32 and 64-pixel sprite fetches and `FMODE` 2.
 //! - `U-4968`: a write to a pointer, `SPRxPOS` or `SPRxCTL` next to the slot
 //!   that uses it.
 //!
@@ -82,6 +88,7 @@ use crate::blit::ADDRESS_MASK;
 use crate::counter::Blank;
 use crate::late::{LateWrite, with_high, with_low};
 use crate::regs::{Reg, SpriteField};
+use crate::slot::FetchMode;
 
 /// `FMODE`: sprite scan doubling (quirk 7).
 pub const SSCAN2: u16 = 0x8000;
@@ -211,12 +218,12 @@ impl SpriteDma {
 
     /// The access of a slot the allocator has granted to `sprite`: returns
     /// its address and the register that gets the data, and moves the pointer
-    /// past the `words` read.
-    pub fn fetch(&mut self, sprite: u8, second: bool, words: u8) -> (u32, Reg) {
+    /// past one fetch in `mode` (quirk 9).
+    pub fn fetch(&mut self, sprite: u8, second: bool, mode: FetchMode) -> (u32, Reg) {
         let index = sprite & 7;
         let pointer = &mut self.pointer[usize::from(index)];
         let address = self.late.overrides(index).unwrap_or(*pointer);
-        *pointer = address.wrapping_add(2 * u32::from(words)) & ADDRESS_MASK;
+        *pointer = mode.advance_pointer(address, 0);
         let field = match (self.turn == CONTROL, second) {
             (true, false) => SpriteField::Position,
             (true, true) => SpriteField::Control,

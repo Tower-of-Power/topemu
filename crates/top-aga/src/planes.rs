@@ -55,13 +55,17 @@
 //!    `custom.cpp:9770-9785`.) A fetch that starts again in the same line
 //!    runs to its own stop; \[9] ends it after two units, and \[11] starts it
 //!    only at every second clock. `U-4967`.
+//! 9. In `FMODE` 1 to 3, wide pointer increments and modulo additions suppress
+//!    carries out of the low address bits below the fetch width, and unaligned
+//!    fetches steer or duplicate words according to [`crate::slot::FetchMode`]
+//!    (quirk 10 of [`crate::slot`]). (Single source \[9]
+//!    `custom.cpp:9134-9217, 12159-12174, 12355`; \[11]
+//!    `agnus_bitplanedma.v:507-516` uses flat addition. `U-4901`.)
 //!
 //! A write to a pointer or a modulo one slot before the fetch that uses it
 //! comes too late, see [`crate::late`]. The caller applies the delays of the
 //! other registers: two clocks for `DDFSTRT` and `DDFSTOP` and three for
-//! `BPLCON0`. For `FMODE` 1 to 3 the sequence is complete, but the pointers are correct only when
-//! they and the modulos are multiples of the fetch width; ticket A-8 has the
-//! rest.
+//! `BPLCON0`.
 //!
 //! # Known unknowns
 //!
@@ -80,7 +84,7 @@ use crate::beam::{FETCH_HARD_START, FETCH_HARD_STOP, Slot};
 use crate::blit::ADDRESS_MASK;
 use crate::late::{LateWrite, with_high, with_low};
 use crate::lisa::{SHRES, UHRES};
-use crate::slot::{FINAL_UNIT, Fetch, Pattern};
+use crate::slot::{FINAL_UNIT, Fetch, FetchMode, Pattern};
 
 /// `BEAMCON0`: no hardware limits.
 pub const HARDDIS: u16 = 0x4000;
@@ -260,10 +264,10 @@ impl PlaneDma {
     }
 
     /// The access of a slot the allocator has granted to `plane` (0 to 7):
-    /// returns its address and moves the pointer past the `words` read.
-    /// `modulo` is the register to add, from [`modulo_register`], when
-    /// [`Step::modulo`] is set.
-    pub fn fetch(&mut self, plane: u8, words: u8, modulo: Option<usize>) -> u32 {
+    /// returns its address and moves the pointer past one fetch in `mode`
+    /// (quirk 9). `modulo` is the register to add, from [`modulo_register`],
+    /// when [`Step::modulo`] is set.
+    pub fn fetch(&mut self, plane: u8, mode: FetchMode, modulo: Option<usize>) -> u32 {
         let plane = plane & 7;
         let modulo = modulo.map_or(0, |index| {
             let late = self.late.overrides(LATE_MODULO + u8::from(index & 1 != 0));
@@ -273,10 +277,7 @@ impl PlaneDma {
         });
         let pointer = &mut self.pointer[usize::from(plane)];
         let address = self.late.overrides(plane).unwrap_or(*pointer);
-        *pointer = address
-            .wrapping_add(2 * u32::from(words))
-            .wrapping_add_signed(i32::from(modulo))
-            & ADDRESS_MASK;
+        *pointer = mode.advance_pointer(address, modulo);
         address
     }
 
