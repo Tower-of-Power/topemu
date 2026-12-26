@@ -81,8 +81,13 @@ use crate::reg::{
 /// Bytes a reservation covers \[1] p. 2-37.
 pub(crate) const RESERVATION: u32 = 32;
 
-/// Latched interrupt requests, sampled at instruction boundaries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+/// Input levels and pending requests sampled at instruction boundaries
+/// (crate header, note 7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent pins and latches"
+)]
 pub struct Lines {
     /// Level of the external interrupt input.
     #[id(1)]
@@ -94,6 +99,19 @@ pub struct Lines {
     /// the exception is taken.
     #[id(3)]
     pub decrementer: bool,
+    #[id(4)]
+    soft_reset_asserted: bool,
+    #[id(5)]
+    soft_reset_pending: bool,
+}
+
+impl Lines {
+    /// Drive `SRESET` (`true` pulls the pin low). A falling edge stays
+    /// pending even if the pin is released before the instruction ends.
+    pub fn set_soft_reset(&mut self, asserted: bool) {
+        self.soft_reset_pending |= asserted && !self.soft_reset_asserted;
+        self.soft_reset_asserted = asserted;
+    }
 }
 
 /// An instruction that moves data, between two of its parts (note 11). All
@@ -339,6 +357,8 @@ impl Cpu {
                 external: false,
                 system_management: false,
                 decrementer: false,
+                soft_reset_asserted: false,
+                soft_reset_pending: false,
             },
             transfer: Transfer::IDLE,
             revision,
@@ -500,9 +520,12 @@ impl Cpu {
         }
     }
 
-    /// Highest-priority enabled asynchronous exception, if any. The
-    /// decrementer request is consumed when returned.
+    /// Take one pending edge or sample an enabled level (crate note 7).
     fn pending(&mut self) -> Option<Exception> {
+        if self.lines.soft_reset_pending {
+            self.lines.soft_reset_pending = false;
+            return Some(Exception::SystemReset);
+        }
         if self.reg.msr & msr::EE == 0 {
             return None;
         }

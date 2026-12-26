@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Savestate of the processor between two parts of an instruction: the
 //! registers, both TLBs, the interrupt requests and the open instruction
-//! ([`Transfer`]). Version 1 had no open instruction.
+//! ([`Transfer`]). Version 1 had no open instruction. Version 3 saves both
+//! the `SRESET` level and the pending edge so a held input cannot fire twice.
 //!
 //! [`Stateful::validate`] refuses what no sequence of instructions leaves
 //! behind, so that a damaged file cannot put the core in a state its own
@@ -59,7 +60,7 @@ impl Stateful for Cpu {
     /// The revision of the part.
     type Config = u16;
     const CHUNK: [u8; 4] = *b"P603";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
 
     fn config(&self) -> &u16 {
         &self.revision

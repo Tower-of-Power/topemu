@@ -184,6 +184,38 @@ fn an_interrupt_waits_for_the_last_part() {
 }
 
 #[test]
+fn soft_reset_survives_a_save_during_a_load_multiple() {
+    let mut m = ready(&[(4, 0x1000)], d(46, 30, 4, 0));
+    assert_eq!(part(&mut m), Step::Continues(Op::Lmw));
+    assert_eq!(part(&mut m), Step::Continues(Op::Lmw));
+    m.cpu.lines.set_soft_reset(true);
+    let state = save(&m.cpu);
+    assert_eq!(Cpu::validate(&state, &0), Ok(()));
+    m.cpu.reset();
+    m.cpu.load_scalars(&state);
+    assert_eq!(part(&mut m), Step::Executed(Op::Lmw));
+    assert_eq!(m.gpr(31), m.word(0x1004));
+    let mut bus = Counting(&mut m.ram, 0);
+    let step = m.cpu.step(&mut bus);
+    assert_eq!((step, bus.1), (Step::Exception(Exception::SystemReset), 0));
+    assert_eq!(m.cpu.reg.srr0, CODE + 4);
+    // The restored input is still asserted, but its edge has been consumed.
+    m.cpu.lines.set_soft_reset(true);
+    m.run(0x6000_0000);
+}
+
+#[test]
+fn a_machine_check_during_a_load_precedes_soft_reset() {
+    let mut m = ready(&[(4, END)], d(32, 3, 4, 0));
+    assert_eq!(part(&mut m), Step::Continues(Op::Lwz));
+    m.cpu.lines.set_soft_reset(true);
+    assert_eq!(part(&mut m), Step::Exception(Exception::MachineCheck));
+    assert_eq!(m.cpu.reg.srr0, CODE);
+    assert_eq!(part(&mut m), Step::Exception(Exception::SystemReset));
+    assert_eq!(m.cpu.reg.srr0, 0x200);
+}
+
+#[test]
 fn a_reservation_lost_after_the_fetch_stops_the_store() {
     let word = 31 << 26 | 3 << 21 | 4 << 11 | STWCX;
     let mut m = ready(&[(3, 0xCAFE), (4, 0x1000)], word);
@@ -201,6 +233,7 @@ fn a_reset_drops_the_open_instruction() {
     let mut m = ready(&[(4, 0x1000)], d(46, 3, 4, 0));
     part(&mut m);
     part(&mut m);
+    m.cpu.lines.set_soft_reset(true);
     m.cpu.reset();
     assert_eq!(m.cpu, Cpu::new(0));
 }

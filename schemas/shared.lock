@@ -100,3 +100,5 @@
 4d363239 1 c32a0a55c91bb85e
 # Yamaha YMW-258-F MultiPCM (Sega 315-5560).
 4d50434d 1 8bd43c3ca59791df
+# PowerPC 603 soft reset input and pending edge (#3125).
+50363033 3 f3bb005d99934b77
