@@ -1,7 +1,7 @@
 ---
 system: saturn
 component: "VDP1 rasteriser"
-question: "Which pixels does VDP1 plot, and how often, when it draws lines, scaled and distorted sprites and polygons?"
+question: "Which dot order, RGB and solid-colour transparency tests and overflow rules match silicon?"
 impact: high
 impact_note: "every 3D title; half transparency and mesh artefacts"
 filed_from: "[VDP1](../../crates/top-vdp1/src/lib.rs)"
@@ -9,9 +9,25 @@ filed_from: "[VDP1](../../crates/top-vdp1/src/lib.rs)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4810 — VDP1 edge stepping and plotting rule
 
-- **Question** — For a line, which pixels are plotted (which end is the start, how ties are broken)? For a shape drawn between two edges, how are the edge points stepped, how many texture lines are drawn, where is the extra anti-aliasing pixel placed, and how are texture coordinates stepped along a line, with high-speed shrink and with end codes? How many bits of a coordinate take part, and do undefined command codes mirror defined ones?
-- **Why it matters** — The output must match pixel for pixel: holes, doubly plotted half-transparent pixels and mesh patterns are visible and software is tuned to them.
-- **What the references say** — The VDP1 User's Manual describes the principle (lines between two edges, an anti-aliasing pixel on diagonal steps, pixels possibly written twice) and not the arithmetic (official for the principle, unknown for the rule).
-- **What the reference emulators do** — Both use the same steps: a line per step of the longest distance between the ends of the two edges, one pixel per step of a line, ties to the later step in shapes, and the extra pixel in the corner of the old line or of the old column by the direction. Both take 13-bit coordinates. They differ in RGB patterns: one takes 4000h to 7FFFh as end codes, the other only 7FFFh. They also differ for lines and polygons with SPD clear: one looks at the last VRAM word to decide whether the colour is transparent, the other always draws (high for the steps, medium for the rest).
-- **How it could be settled** — The hardware test programs that publish frame buffer dumps; then our own vectors compared on a console through the frame buffer read window.
-- **Current implementation choice** — The rules 3 to 14 in the header of `crates/top-vdp1/src/draw.rs`. The end codes are 4000h to 7FFFh, and lines and polygons always draw.
+- **Question** — Which visit wins at a clipped diagonal, how do extreme
+  coordinates wrap, and how do RGB markers, high-speed shrink and solid
+  colours interact with ECD and SPD on hardware?
+- **Why it matters** — Repeated writes change half transparency. A missed
+  end code can expose the rest of a texture row.
+- **What the references say** — [R-05, ordered pixel visits](../research/saturn/vdp1.md#u-4810-ordered-pixel-visits)
+  gives the two-stage edge rounding, directed line ties, extra corner and
+  texture samples (consensus M1–M5, Y1–Y3 for ordinary coverage). Mednafen
+  visits the extra dot first, accepts 4000h–7FFFh as RGB markers and tests
+  the final VRAM word for solid parts (single-source). Ymir reverses the
+  visits, recognises only 7FFFh and draws the supplied solid colour.
+  Sega specifies 7FFFh and requires SPD on solids. Its HSS guidance
+  differs between pp. 81 and 86 (official S pp. 81, 86–88).
+- **How it could be settled** — Read back a clipped diagonal in both
+  directions and a half-transparent polygon with a repeated corner.
+  Sweep coordinates across 2048, test 3FFFh, 4000h, 7FFEh and 7FFFh with
+  both ECD settings and EOS parities, then vary only the last VRAM word
+  for a solid line with SPD clear.
+- **Current implementation choice** — The extra dot goes first and RGB
+  follows Mednafen. Solid parts use the supplied colour regardless of the
+  final VRAM word (`crates/top-vdp1/src/shape.rs:313–340`,
+  `pattern.rs:60–83`, `draw.rs:217–244`).
