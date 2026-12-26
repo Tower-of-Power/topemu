@@ -1429,20 +1429,14 @@ fn every_declared_device_keys_passes_k7_and_k8() {
     }
 }
 
-/// Step 8 (ADR-0067 C1, C2, §5.3, §7): printed-card key names from
-/// `FamilyRuntime::key_names` appear beside keys on that game's Controls page
-/// (and not on the global page), and the key picker row defaults to R3 unless
-/// used, captures as `Option<Control>` JSON, clears to `null`, and resets.
-#[test]
-fn key_picker_row_and_game_key_names_on_controls_page() {
-    use top_content::{ContentId, Family, Source};
+mod card_double {
+    use top_content::{ContentId, Family};
     use top_host_api::{
         DeviceKeys, DevicePath,
         controls::Hint,
         keys::{Cap, KeySize, KeySpec},
     };
     use top_runtime::family::{DeviceDecl, FamilyRuntime, KeyNames, PortDecl};
-    use top_ui::game_list::System;
 
     const KEYS: DeviceKeys = DeviceKeys {
         key: "card-pad",
@@ -1533,7 +1527,17 @@ fn key_picker_row_and_game_key_names_on_controls_page() {
         }
     }
     static CARD_FAMILY: CardFamily = CardFamily;
-    static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[(Family::Coleco, &CARD_FAMILY)];
+    pub(super) static FAMILIES: &[(Family, &dyn FamilyRuntime)] = &[(Family::Coleco, &CARD_FAMILY)];
+}
+
+/// Step 8 (ADR-0067 C1, C2, §5.3, §7): printed-card key names from
+/// `FamilyRuntime::key_names` appear beside keys on that game's Controls page
+/// (and not on the global page), and the key picker row defaults to R3 unless
+/// used, captures as `Option<Control>` JSON, clears to `null`, and resets.
+#[test]
+fn key_picker_row_and_game_key_names_on_controls_page() {
+    use top_content::Source;
+    use top_ui::game_list::System;
 
     let scratch = Scratch::new("key-picker-and-names");
     let rom_path = scratch.0.join("card.col");
@@ -1541,7 +1545,7 @@ fn key_picker_row_and_game_key_names_on_controls_page() {
     let game_key = crate::game_key(b"TEST");
 
     let mut app = desktop(&scratch.0.join("config"));
-    app.families = FAMILIES;
+    app.families = card_double::FAMILIES;
     app.known.insert(game_key.clone(), Source::file(&rom_path));
 
     // Global Controls page: no game card names, and both ports default their
