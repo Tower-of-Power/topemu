@@ -341,18 +341,31 @@ const QUAD_CLOCKS: u32 = 65 + QUAD_WIDTH * QUAD_HEIGHT / 2;
 fn a_list_waits_for_drawing_before_fetching_a_rewritten_link() {
     const READY: u32 = 1 << 28 | 1 << 26 | 1 << 25;
     let mut program = screen_list(&[], 0x3000);
+    let start_dma = program.0.len();
     // Initially this link reads zero. Reading that too early leads to an
     // endless chain of empty nodes at address zero (issue #4301).
     program.store(0x8000_3004, 0x6800_ff00);
     program.store(0x8000_3008, 0);
     program.store(0x8000_3000, 0x0200_0000 | LIST_END);
-    let mut machine = program.run();
+    let (mut machine, length) = program.build(ConsoleRegion::NorthAmerica);
+    for _ in 0..start_dma {
+        machine.step().unwrap();
+    }
+    // The last vertex just arrived. The CPU still has to fetch the code
+    // for the second node's stores at the firmware socket's reset speed.
+    let draw_end = machine.board().clock() + u64::from(QUAD_CLOCKS);
+    assert_eq!(machine.board().gpu().wait(), Some(QUAD_CLOCKS));
+    assert_eq!(ram_word(&machine, 0x3000), 0);
+    for _ in start_dma..length {
+        machine.step().unwrap();
+    }
+    assert_eq!(ram_word(&machine, 0x3000), 0x0200_0000 | LIST_END);
     let board = machine.board_mut();
     let channel = top_psx::Device::Gpu;
     assert!(board.dma.channel(channel).busy());
     assert_eq!(board.dma.channel(channel).madr(), 0x3000);
     let left = board.gpu.wait().unwrap();
-    assert!(left > QUAD_CLOCKS - 1000 && left < QUAD_CLOCKS);
+    assert_eq!(board.clock() + u64::from(left), draw_end);
     board.run(left - 1);
     board.serve_transfer();
     assert_eq!(board.stopped, 0);
