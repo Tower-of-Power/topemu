@@ -174,6 +174,33 @@ fn the_standard_display_area_has_240_lines_on_ntsc_and_288_on_pal() {
 }
 
 #[test]
+fn vblank_prediction_matches_the_live_counter_in_both_fields() {
+    for pal in [false, true] {
+        for mode in [0x8000, 0x8011, 0x80A2, 0x80C3] {
+            let mut chip = vdp2(pal);
+            chip.write(reg::TVMD, mode);
+            for _ in 0..3 {
+                let [first, second] = chip.vblank_in_dots();
+                let mut elapsed = 0;
+                loop {
+                    let blank = chip.vblank_out();
+                    elapsed += chip.dots_to_edge();
+                    edge(&mut chip);
+                    if !blank && chip.vblank_out() {
+                        break;
+                    }
+                }
+                assert_eq!(elapsed, first);
+                assert_eq!(chip.vblank_in_age(), Some(0));
+                assert_eq!(chip.advance(&mut 7), None);
+                assert_eq!(chip.vblank_in_age(), Some(7));
+                assert_eq!(elapsed + 7 + chip.vblank_in_dots()[0], second);
+            }
+        }
+    }
+}
+
+#[test]
 fn interlaced_fields_alternate_and_the_odd_one_is_a_line_shorter() {
     for (pal, odd_lines, even_lines) in [(false, 262, 263), (true, 312, 313)] {
         for density in [2, 3] {

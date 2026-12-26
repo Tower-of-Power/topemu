@@ -36,6 +36,7 @@ use crate::machine::dma_start;
 use crate::processor::{LocalTime, SystemClock};
 use crate::sound;
 use crate::state::{BACKUP_PATH, BOARD_PATH, BoardScalars};
+use crate::video::Capture;
 
 /// Order of the units inside one tick, and of the owners of the bus on a tie
 /// (ADR-0056 §4). Part of the machine identity: a change of
@@ -95,6 +96,8 @@ pub struct Hardware {
     /// An input capture pulse for the master and the slave.
     pub pulses: [Option<LocalTime>; 2],
     pub action: Option<Action>,
+    /// Session storage attached only for a field run.
+    pub capture: Option<Capture>,
     /// What the processors were granted, with the start of each access.
     #[cfg(test)]
     pub log: alloc::vec::Vec<(crate::processor::Request, LocalTime)>,
@@ -284,7 +287,15 @@ impl Hardware {
                 }
             }
             Region::Vdp2ColourRam(at) => stored(self.vdp2.write_colour_ram(at, value)),
-            Region::Vdp2Registers(at) => self.vdp2.write(at & !1, value),
+            Region::Vdp2Registers(at) => {
+                self.vdp2.write(at & !1, value);
+                if at & !1 == top_vdp2::reg::TVMD
+                    && !self.vdp2.state().registers.display()
+                    && let Some(capture) = &mut self.capture
+                {
+                    capture.display_off(self.board.clock.origin().time_of(self.board.now).edge);
+                }
+            }
             _ => {}
         }
     }
@@ -359,6 +370,7 @@ impl Devices {
                 boot_rom,
                 pulses: [None; 2],
                 action: None,
+                capture: None,
                 #[cfg(test)]
                 log: alloc::vec::Vec::new(),
             },
@@ -474,7 +486,13 @@ impl Devices {
     fn raster(&mut self, edge: Edge) {
         let hw = &mut self.hw;
         match edge {
-            Edge::LineStart => {}
+            Edge::LineStart => {
+                if let Some(capture) = &mut hw.capture {
+                    let clock = hw.board.clock.origin();
+                    let start = clock.time_of(hw.board.now).edge;
+                    capture.line(start, clock.ticks_per_clock(), &hw.vdp1, &hw.vdp2);
+                }
+            }
             Edge::HBlankStart => {
                 self.scu.h_blank_in();
                 if hw.smpc.state().blank {
@@ -487,6 +505,9 @@ impl Devices {
                 }
             }
             Edge::LineStep => {
+                if let Some(capture) = &mut hw.capture {
+                    capture.sync(hw.board.clock.origin().time_of(hw.board.now).edge);
+                }
                 let blank = hw.vdp2.vblank_out();
                 // The SMPC has the level of the last change.
                 if blank == hw.smpc.state().blank {
@@ -756,6 +777,9 @@ impl Devices {
     pub fn reset_chips(&mut self) {
         self.scu.reset();
         let hw = &mut self.hw;
+        if let Some(capture) = &mut hw.capture {
+            capture.interrupt();
+        }
         hw.vdp1 = Vdp1::new(top_vdp1::Config);
         hw.vdp2.reset();
         for at in (0..map::ADDRESS_MASK).step_by(PAGE.len()).take(VRAM_PAGES) {
