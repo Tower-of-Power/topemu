@@ -126,7 +126,7 @@ fn holly_restores_the_latch_live_beam_and_maple_grant() {
     advance(&mut dc, line + 400);
     assert_eq!(dc.board().maple.light_gun(), Some(3));
     dc.console.board.light_gun_pulse(3);
-    assert_eq!(dc.board().core.read(SPG_TRIGGER_POS), (1 << 16) | 400);
+    assert_eq!(dc.board().core.read(SPG_TRIGGER_POS), 0x0001_0190);
     let cut = advance(&mut dc, 2 * line + 500);
     let saved = dc.scalars();
     Machine::validate_cut(&saved, dc.config(), cut).unwrap();
@@ -138,11 +138,11 @@ fn holly_restores_the_latch_live_beam_and_maple_grant() {
     assert_eq!(dc.board().maple.light_gun(), None);
     dc.load_scalars(&saved);
     assert_eq!(dc.board().maple.light_gun(), Some(3));
-    assert_eq!(dc.board().core.read(SPG_TRIGGER_POS), (1 << 16) | 400);
+    assert_eq!(dc.board().core.read(SPG_TRIGGER_POS), 0x0001_0190);
     assert_eq!(dc.board().spg.line(), 2);
     assert_eq!(dc.board().spg.clock(), 500);
     dc.console.board.light_gun_pulse(3);
-    assert_eq!(dc.board().core.read(SPG_TRIGGER_POS), (2 << 16) | 500);
+    assert_eq!(dc.board().core.read(SPG_TRIGGER_POS), 0x0002_01F4);
 }
 
 #[test]

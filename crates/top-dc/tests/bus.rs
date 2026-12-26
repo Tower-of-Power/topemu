@@ -362,9 +362,9 @@ fn only_the_selected_maple_port_can_latch_the_beam() {
     const POSITION: u32 = CORE + 0xC4;
     let mut rig = Rig::new();
     rig.set(&[
-        (CORE + 0xC8, 1023), // No HBlank interrupt on these lines.
-        (CORE + 0xD8, (524 << 16) | 857),
-        (MAIN, 0x8002_0200), // Last entry, port 2, give the gun the line.
+        (CORE + 0xC8, 1023),        // No HBlank interrupt on these lines.
+        (CORE + 0xD8, 0x020C_0359), // 525 lines of 858 clocks.
+        (MAIN, 0x8002_0200),        // Last entry, port 2, give the gun the line.
         (MAPLE + 0x04, MAIN),
         (MAPLE + 0x14, 1),
         (MAPLE + 0x18, 1),
