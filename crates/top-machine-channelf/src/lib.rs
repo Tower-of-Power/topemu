@@ -55,6 +55,7 @@
 
 extern crate alloc;
 
+pub mod debug;
 mod firmware;
 mod machine;
 mod output;

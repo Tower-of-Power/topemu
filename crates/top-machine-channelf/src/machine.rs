@@ -110,23 +110,6 @@ impl Machine {
         self.cartridge.as_ref()
     }
 
-    /// Read the program bus without issuing a ROMC cycle. Unoccupied
-    /// addresses and the tail of a partially populated PSU read high.
-    #[must_use]
-    pub fn program_byte(&self, address: u16) -> u8 {
-        let index = usize::from(address);
-        if index < 0x800 {
-            return self.firmware.chips[index / 0x400][index % 0x400];
-        }
-        if let Some(board) = self.slot.smi() {
-            return board.read(address).unwrap_or(0xff);
-        }
-        self.cartridge()
-            .and_then(|image| image.rom.get(index - 0x800))
-            .copied()
-            .unwrap_or(0xff)
-    }
-
     /// The tick the machine stands at.
     #[must_use]
     pub const fn now(&self) -> u64 {

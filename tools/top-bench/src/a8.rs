@@ -193,6 +193,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn xegs_bench_reports_only_the_measured_ntsc_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = VideoStandard::Ntsc;
+        for name in ["a8-blank", "a8-spin", "a8-wide"] {
+            let path = dir.path().join(name);
+            let options = Options {
+                workload: name.into(),
+                warmup: 1,
+                fields: 2,
+                json: Some(path.clone()),
+                baseline: None,
+                threshold: 0.0,
+                wall_only: true,
+                exhaustive: false,
+                snes_export: None,
+                snes_hold: false,
+                early_starts: false,
+                family: None,
+                firmware: None,
+            };
+            let workload = Workload::parse(name).unwrap();
+            run(workload, &options, None).unwrap();
+            let report: Report = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(report.hz, video.ticks_per_second());
+            assert_eq!(
+                report.ticks,
+                u64::from(options.fields) * video.field_ticks()
+            );
+            assert_eq!(report.stages["Play"].work, report.ticks);
+
+            // Timing varies on a shared runner. Compare the final state with
+            // one continuous run through both warmup and measured fields.
+            let mut reference = boot(workload.os()).unwrap();
+            fields(&mut reference, options.warmup + options.fields).unwrap();
+            assert_eq!(report.state, reference.state_hash().unwrap(), "{name}");
+        }
+    }
+
+    #[test]
     fn wide_fixture_fetches_bitmap_and_blank_fixture_does_not() {
         let mut blank = boot(Workload::Blank.os()).unwrap();
         let mut wide = boot(Workload::Wide.os()).unwrap();

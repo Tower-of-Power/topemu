@@ -63,7 +63,7 @@ fn read(machine: &Machine, address: u32) -> Option<u8> {
             .cells()
             .get((address - VIDEO) as usize)
             .map(|cell| cell ^ 3),
-        BUS..BITS => Some(machine.program_byte(u16::try_from(address - BUS).ok()?)),
+        BUS..BITS => Some(machine.debug_byte(u16::try_from(address - BUS).ok()?)),
         BITS..END if machine.slot().smi().is_none() => {
             machine.slot().ram()?.get((address - BITS) as usize)
         }
