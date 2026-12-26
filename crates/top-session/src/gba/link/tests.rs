@@ -450,10 +450,21 @@ fn rfu_session_movie_and_file_require_the_same_pair() {
             cable.start_playback(decoded),
             Err(GbaLinkSessionError::IncompatibleMovie)
         );
+        let cable_file = cable.save_bytes(StateContext::File).unwrap();
+        let cable_hash = cable.state_hash().unwrap();
+        let wireless_hash = session.state_hash().unwrap();
         assert_eq!(
             cable.load_bytes(StateContext::File, &file),
             Err(StateError::Incompatible)
         );
+        assert_eq!(cable.state_hash().unwrap(), cable_hash);
+        assert_eq!(
+            session.load_bytes(StateContext::File, &cable_file),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(session.state_hash().unwrap(), wireless_hash);
+        cable.load_bytes(StateContext::File, &cable_file).unwrap();
+        session.load_bytes(StateContext::File, &file).unwrap();
         let mut invalid = movie;
         invalid.manifest.cold.push(boot(3).cold);
         assert_eq!(invalid.encode(), Err(GbaLinkSessionError::InvalidMovie));

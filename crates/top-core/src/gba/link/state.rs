@@ -388,10 +388,16 @@ impl GbaLinkStateExt for System<GbaLink> {
         let mut scratch = self.gba_link_scratch();
         let (bound, chunks) =
             header.with(|id| file::buffer_requirements(self.state(), id, &mut scratch))?;
+        // The reader indexes the entire file before comparing identities.
+        // Leave room for GRFU on cable links so a wireless file reaches
+        // the topology check. The writer still uses its own exact bound.
+        let entries = chunks
+            .checked_add(usize::from(self.machine().wireless.is_none()))
+            .ok_or(Error::Capacity)?;
         Ok(GbaLinkFileTools {
             header,
             scratch,
-            directory: Directory::try_new(chunks)?,
+            directory: Directory::try_new(entries)?,
             bound,
         })
     }
