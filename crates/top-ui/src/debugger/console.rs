@@ -17,6 +17,7 @@ impl Debugger {
     /// Close the `KDebug` console window, as leaving the Developer view does.
     pub const fn close_console(&mut self) {
         self.console_open = false;
+        self.jag_export = false;
     }
 
     #[must_use]
@@ -28,7 +29,9 @@ impl Debugger {
             .cpus()
             .iter()
             .any(|cpu| cpu.name == top_host_api::PCE_CPU_NAME);
-        let is_jag = is_jag(view.cpus());
+        let is_jag = view.jag_host.is_some() || is_jag(view.cpus());
+        let jag_input = &mut self.jag_input;
+        let jag_export = &mut self.jag_export;
         let print_input = &mut self.pce_print_input;
         let print_invalid = &mut self.pce_print_invalid;
         let label = capture_label(is_gb, is_gba, is_jag);
@@ -50,6 +53,11 @@ impl Debugger {
                 command = pce_controls(ui, view.pce_print_address, print_input, print_invalid);
             }
             if let Some(action) = console_buttons(ui, console, is_pce, label) {
+                command = Some(action);
+            }
+            if let Some(host) = &view.jag_host
+                && let Some(action) = jag_controls(ui, host, jag_input, jag_export)
+            {
                 command = Some(action);
             }
             if console.dropped != 0 {
@@ -110,6 +118,9 @@ impl Debugger {
                     );
             });
         });
+        if !self.console_open {
+            self.jag_export = false;
+        }
         command
     }
 }
@@ -166,6 +177,46 @@ fn console_buttons(
             return Some(Command::ClearKDebugConsole);
         }
         command
+    })
+    .inner
+}
+
+fn jag_controls(
+    ui: &mut Ui,
+    host: &top_host_api::JagHostView,
+    input: &mut String,
+    export: &mut bool,
+) -> Option<Command> {
+    if *export && let Some(files) = &host.files {
+        *export = false;
+        return Some(Command::SaveJagFiles(files.clone()));
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(!*export, egui::Button::new(t!("debug-jag-export")))
+            .clicked()
+        {
+            *export = true;
+        }
+        let space = host.input_space?;
+        let label = ui.label(t!("debug-jag-input"));
+        let field = ui
+            .add(egui::TextEdit::singleline(input).desired_width(160.))
+            .labelled_by(label.id);
+        let enter = field.lost_focus() && ui.input(|keys| keys.key_pressed(egui::Key::Enter));
+        let valid = space > 0 && input.len() <= 255 && !input.contains(['\0', '\r', '\n']);
+        if ui
+            .add_enabled(valid, egui::Button::new(t!("debug-jag-send")))
+            .clicked()
+            || (enter && valid)
+        {
+            return Some(Command::Workspace(WorkspaceCommand::Family(
+                top_host_api::FamilyCommand::Jag(top_host_api::JagCommand::SkunkboardLine(
+                    input.clone(),
+                )),
+            )));
+        }
+        None
     })
     .inner
 }

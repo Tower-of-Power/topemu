@@ -782,6 +782,26 @@ fn pm_program_space_overlay_writes_and_reads() {
 }
 
 #[test]
+fn host_rom_requires_a_complete_word_inside_the_window() {
+    let irom = media(&[]);
+    let mut rom = std::vec![0; 0x20_0002];
+    rom[0x1f_fffe..].copy_from_slice(&[0x91, 0x5d, 0x33, 0x44]);
+    let s = start(&irom, &rom, Config::BASELINE);
+    for address in [0x1f_fffe, 0x1f_ffff] {
+        let bytes = s.host_rom(address).unwrap();
+        let sample = s.host_peek(&req(address, CycleKind::Read, Size::Byte, 0));
+        assert_eq!(sample.data, u16::from(bytes[address as usize]));
+    }
+    assert!(s.host_rom(0x20_0000).is_none());
+    let short = start(&irom, &rom[..0x1f_ffff], Config::BASELINE);
+    for address in [0x1f_fffe, 0x1f_ffff] {
+        assert!(short.host_rom(address).is_none());
+        let sample = short.host_peek(&req(address, CycleKind::Read, Size::Byte, 0));
+        assert_eq!((sample.data, sample.mask), (0xff, 0xff));
+    }
+}
+
+#[test]
 fn host_decode_lanes_cells_and_halt_models() {
     let irom = media(&[0x0000]);
     let mut s = start(&irom, &[0x91, 0x5d], Config::BASELINE);

@@ -64,6 +64,7 @@ mod pce_saves;
 mod performance;
 mod playback;
 mod presentation;
+mod pro;
 mod profiles;
 mod recent_saves;
 mod redraw;
@@ -363,7 +364,6 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
         wanted.driver.clear();
         app.audio.configure(wanted);
     }
-    platform.set_clock(app.clock.clone());
     let waker: std::sync::Arc<dyn Fn() + Send + Sync> =
         std::sync::Arc::new(top_platform_sdl::repaint_waker(&sdl)?);
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
@@ -527,6 +527,12 @@ fn event_loop(
         let mut seat_windows = app.lynx_link.window_ids();
         seat_windows.extend(app.gba_link.window_ids());
         platform.set_aux_windows(&seat_windows);
+        let trace_input = app.recording.is_some()
+            || app
+                .game
+                .as_ref()
+                .is_some_and(|game| game.core.diagnostic_log.is_some());
+        platform.set_clock(trace_input.then(|| app.clock.clone()));
         let (batch, music_events) = platform.pump_with_tool(
             window,
             &app.bridge,
@@ -659,6 +665,10 @@ fn event_loop(
             app.report(error);
         }
         let (changed, ticket) = app.refresh_game();
+        if !drawable {
+            app.presenter.field_timing = None;
+            app.presenter.field_input = None;
+        }
         let changed = app.refresh_compare() || changed;
         if app.sync_display(window)? {
             redraw_state.request_immediate();
@@ -942,7 +952,7 @@ struct Desktop<I = SdlInput> {
     libretro: libretro::DesktopLibretro,
     performance: Option<performance::History>,
     recording: Option<top_runtime::performance::recording::Recorder>,
-    last_present: Option<Instant>,
+    last_present: Option<Duration>,
     recording_underruns: u64,
     paint_started: Option<Instant>,
     frontend_sleep: Duration,
@@ -992,6 +1002,9 @@ struct Desktop<I = SdlInput> {
     move_watch: Option<input::edit::MoveWatch>,
     /// The open adjustments of a declared control.
     declared_adjust: Option<declared_controls::Adjusting>,
+    /// Movie editing for a single game and field history for a locked bench.
+    input_roll: top_ui::input_roll::Panel,
+    bench_fields: top_ui::input_roll::Fields,
     /// The switches and knobs of the running machine.
     console_panel: top_ui::console_panel::ConsolePanel,
     start_hint: declared_controls::StartHint,
@@ -1078,6 +1091,7 @@ struct Desktop<I = SdlInput> {
     mdplus_import: Option<mdplus::Import>,
     mdplus_picker: (Sender<mdplus::Choice>, Receiver<mdplus::Choice>),
     mdplus_browse: Option<mdplus::Pick>,
+    pro_picker: pro::Picker,
     report_logs: diagnostics::ReportLogs,
     disc_reports: HashMap<top_content::Source, top_ui::game_list::DiscBadge>,
     disc_picker: (Sender<disc::Choice>, Receiver<disc::Choice>),
@@ -1117,8 +1131,6 @@ struct Desktop<I = SdlInput> {
         launch::a8::TypeChoice,
         crate::load_error::Problem,
     )>,
-    /// The Atari XEGS on-screen keyboard.
-    a8: a8::A8Desk,
     nes_board_prompt: Option<(
         top_content::Source,
         launch::nes::BoardChoicePrompt,
@@ -1163,6 +1175,7 @@ struct Desktop<I = SdlInput> {
     detached_saves: detached_saves::DetachedSaves,
     screenshot_file: Option<PathBuf>,
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
+    jag_export_errors: (Sender<io::Error>, Receiver<io::Error>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
     pce_save_choices: (Sender<pce_saves::Choice>, Receiver<pce_saves::Choice>),
     card_choices: (Sender<ereader::Choice>, Receiver<ereader::Choice>),
@@ -1335,6 +1348,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             declared_choice: None,
             move_watch: None,
             declared_adjust: None,
+            input_roll: top_ui::input_roll::Panel::default(),
+            bench_fields: top_ui::input_roll::Fields::default(),
             console_panel: top_ui::console_panel::ConsolePanel::default(),
             start_hint: declared_controls::StartHint::default(),
             families: top_runtime::family::FAMILIES,
@@ -1389,6 +1404,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             mdplus_import: None,
             mdplus_picker: mpsc::channel(),
             mdplus_browse: None,
+            pro_picker: pro::Picker::default(),
             disc_picker: mpsc::channel(),
             folder_note: None,
             folder_chooser,
@@ -1400,7 +1416,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             lynx_geometry_prompt: None,
             a5200_scheme_prompt: None,
             a8_type_prompt: None,
-            a8: a8::A8Desk::default(),
             a5200: a5200::A5200Desk::default(),
             screen_overlay: screen_overlay::ScreenOverlayDesk::default(),
             nes_board_prompt: None,
@@ -1427,6 +1442,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             detached_saves: detached_saves::DetachedSaves::default(),
             screenshot_file: None,
             vdp_exports: mpsc::channel(),
+            jag_export_errors: mpsc::channel(),
             bram_choices: mpsc::channel(),
             pce_save_choices: mpsc::channel(),
             card_choices: mpsc::channel(),
@@ -1622,6 +1638,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             changed = true;
         }
+        while let Ok(error) = self.jag_export_errors.1.try_recv() {
+            self.report(error);
+            changed = true;
+        }
         if let Ok(choice) = self.chosen.try_recv() {
             if let Err(error) = self.game_picker_choice(choice) {
                 self.report(error);
@@ -1713,6 +1733,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_disc();
         changed |= self.poll_disc_search();
         changed |= self.poll_mdplus();
+        changed |= self.poll_pro_picker();
         changed |= self.poll_xband_file();
         changed |= self.poll_tape_picker();
         changed |= self.poll_music_file();
@@ -1876,6 +1897,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         self.report(error);
                     }
                 }
+                top_ui::debugger::Command::SaveJagFiles(files) => {
+                    let errors = self.jag_export_errors.0.clone();
+                    let save = move |choice: FileChoice| {
+                        let result = choice.and_then(|path| {
+                            let Some(path) = path else { return Ok(()) };
+                            top_runtime::atomic_replace(
+                                &path,
+                                &top_content::jag_host::encode(&files)?,
+                            )
+                        });
+                        if let Err(error) = result {
+                            let _ = errors.send(error);
+                        }
+                    };
+                    if let Err(error) =
+                        top_platform_sdl::choose_export(window, "Jaguar.jag.zip", "zip", save)
+                    {
+                        self.report(error);
+                    }
+                }
                 top_ui::debugger::Command::SaveSnesAudio {
                     name,
                     bytes,
@@ -1926,6 +1967,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.report(error);
         }
         self.show_libretro_pickers(window);
+        self.show_pro_picker(window);
         if let Some(source) = self.mdplus_browse.take() {
             let sender = self.mdplus_picker.0.clone();
             if let Err(error) = top_platform_sdl::choose_cue(window, move |result| {
@@ -2053,6 +2095,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
             ShellCommand::ApplyPatchFile(id) => self.choose_patch_file(id, window)?,
             ShellCommand::ExportPatchedRom => self.export_patched_rom(window)?,
+            ShellCommand::InputRoll => self.open_input_roll()?,
             ShellCommand::ToggleMovie => self.toggle_movie()?,
             ShellCommand::PlayMovie => self.choose_movie(window)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
@@ -2101,7 +2144,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::OpenPcfx => self.request_pcfx(),
             ShellCommand::OpenXegs { basic } => self.request_xegs(basic),
             ShellCommand::XegsKeyboard(attached) => self.set_xegs_keyboard(attached),
-            ShellCommand::ShowXegsKeyboard => self.a8.keyboard.open(false),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();

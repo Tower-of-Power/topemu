@@ -378,7 +378,12 @@ pub fn summarize(input: impl io::Read, out: &mut impl Write) -> io::Result<()> {
             return Err(io::Error::other("row after end"));
         }
         match row {
-            Row::Frame(frame) => frames.push(*frame),
+            Row::Frame(mut frame) => {
+                frame.latency = frame
+                    .latency
+                    .intervals(frame.present_submitted_ns, Some(frame.host_ns));
+                frames.push(*frame);
+            }
             Row::Sample(sample) => samples.push(sample),
             Row::Field(field) => fields.push(field),
             Row::End { dropped_rows } => {
@@ -424,7 +429,20 @@ fn input_latency(frames: &[Frame], out: &mut impl Write) -> io::Result<()> {
         out,
         "Input latency: {changes} control changes shown, {missed} read before a latch that missed them; \
          {fields} pictures of a new field, {submitted} with a submit time"
-    )
+    )?;
+    let counts = rows().filter_map(|row| row.missed_latches);
+    let known = counts.clone().count();
+    if known > 0 {
+        writeln!(
+            out,
+            "Missed eligible latches: {} (n={known}, {} unavailable)",
+            counts.sum::<usize>(),
+            changes.saturating_sub(known)
+        )?;
+    } else {
+        writeln!(out, "Missed eligible latches: unavailable")?;
+    }
+    writeln!(out, "Events pending during swap: unavailable")
 }
 
 fn distributions(
@@ -437,16 +455,13 @@ fn distributions(
     for frame in frames {
         if let serde_json::Value::Object(fields) = serde_json::to_value(frame)? {
             for (name, value) in fields {
-                // Sequence numbers have no distribution, and neither have
-                // points on the host clock: those two are set against the
-                // next presentation below.
-                if [
-                    "input_publication",
-                    "input_change",
-                    "present_submitted_ns",
-                    "vblank_estimate_ns",
-                ]
-                .contains(&name.as_str())
+                // Sequence numbers and absolute clock readings have no
+                // distribution. Misses are summed across shown changes.
+                if name.ends_with("_ns")
+                    || matches!(
+                        name.as_str(),
+                        "input_publication" | "input_change" | "missed_latches"
+                    )
                 {
                     continue;
                 }
@@ -517,6 +532,29 @@ fn distributions(
                 .push(field.rewind_ms);
         }
     }
+    let traced = frames
+        .iter()
+        .any(|frame| frame.latency.input_publication.is_some());
+    print_distributions(columns, traced, out)
+}
+
+fn print_distributions(
+    columns: std::collections::BTreeMap<String, Vec<f64>>,
+    traced: bool,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    if traced {
+        for name in [
+            "dequeue_to_latch_ms",
+            "latch_to_submit_ms",
+            "dequeue_to_return_ms",
+            "publish_to_return_ms",
+        ] {
+            if !columns.contains_key(name) {
+                writeln!(out, "{name}: unavailable (n=0)")?;
+            }
+        }
+    }
     for (name, mut values) in columns {
         values.retain(|v| v.is_finite());
         values.sort_by(f64::total_cmp);
@@ -527,11 +565,12 @@ fn distributions(
             |percent: usize| values[(values.len() * percent).div_ceil(100).saturating_sub(1)];
         writeln!(
             out,
-            "{name}: p50={:.3} p95={:.3} p99={:.3} max={:.3}",
+            "{name}: p50={:.3} p95={:.3} p99={:.3} max={:.3} (n={})",
             quantile(50),
             quantile(95),
             quantile(99),
-            values[values.len() - 1]
+            values[values.len() - 1],
+            values.len()
         )?;
     }
     Ok(())

@@ -14,6 +14,7 @@
 extern crate alloc;
 
 pub mod a2600;
+pub mod a7800;
 pub mod expansion;
 pub mod gb;
 pub mod lynx;
@@ -387,11 +388,13 @@ pub enum BoardRig<
     C = EventLog<neogeo::NeoGeoWrite>,
     L = EventLog<lynx::LynxWrite>,
     G = EventLog<gb::GbWrite>,
+    A = EventLog<a7800::A7800Write>,
 > {
     Md(Box<SoundRig<M>>),
     Sms(Box<sms::SmsRig<S>>),
     Ngcd(Box<ngcd::NgcdRig<N>>),
     A2600(Box<a2600::TiaRig<T>>),
+    A7800(Box<a7800::A7800Rig<A>>),
     Ngp(Box<ngp::NgpRig<P>>),
     NeoGeo(Box<neogeo::NeoGeoRig<C>>),
     Lynx(Box<lynx::LynxRig<L>>),
@@ -407,7 +410,8 @@ impl<
     C: Borrow<EventLog<neogeo::NeoGeoWrite>>,
     L: Borrow<EventLog<lynx::LynxWrite>>,
     G: Borrow<EventLog<gb::GbWrite>>,
-> BoardRig<M, S, N, T, P, C, L, G>
+    A: Borrow<EventLog<a7800::A7800Write>>,
+> BoardRig<M, S, N, T, P, C, L, G, A>
 {
     /// Replay a half-open source window on the current board.
     ///
@@ -419,6 +423,7 @@ impl<
             Self::Sms(rig) => rig.replay_window(ticks, emit),
             Self::Ngcd(rig) => rig.replay_window(ticks, emit),
             Self::A2600(rig) => rig.replay_window(ticks, emit),
+            Self::A7800(rig) => rig.replay_window(ticks, emit),
             Self::Ngp(rig) => rig.replay_window(ticks, emit),
             Self::NeoGeo(rig) => rig.replay_window(ticks, emit),
             Self::Lynx(rig) => rig.replay_window(ticks, emit),
@@ -436,6 +441,7 @@ impl<
             Self::Sms(rig) => rig.render_tail(ticks, emit),
             Self::Ngcd(rig) => rig.render_tail(ticks, emit),
             Self::A2600(rig) => rig.render_tail(ticks, emit),
+            Self::A7800(rig) => rig.render_tail(ticks, emit),
             Self::Ngp(rig) => rig.render_tail(ticks, emit),
             Self::NeoGeo(rig) => rig.render_tail(ticks, emit),
             Self::Lynx(rig) => rig.render_tail(ticks, emit),

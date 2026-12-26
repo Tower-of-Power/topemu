@@ -5,12 +5,9 @@
 use alloc::vec::Vec;
 
 use top_core::jag::cd_bios::{Instruction, slot};
-use top_host_api::{
-    JagCdBiosCall, JagCdBiosEnd, JagCdBiosResult, JagCdBiosRow, JagCdBiosView, JagHistory,
-    JagProbeExt,
-};
+use top_host_api::{JagCdBiosCall, JagCdBiosEnd, JagCdBiosResult, JagCdBiosRow, JagHistory};
 
-use super::{JagSession, device_debug::History};
+use super::device_debug::History;
 
 const LIMIT: usize = 512;
 
@@ -104,12 +101,6 @@ fn result(call: JagCdBiosCall, now: Instruction) -> JagCdBiosResult {
             .map_or(JagCdBiosResult::None, JagCdBiosResult::ErrFlag)
     } else {
         JagCdBiosResult::None
-    }
-}
-
-impl JagProbeExt for JagSession {
-    fn jag_cd_bios_view(&self) -> Option<JagCdBiosView> {
-        self.debug.devices.as_ref()?.1.cd_bios_view()
     }
 }
 

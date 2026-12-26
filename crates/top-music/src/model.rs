@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CHANNELS: usize = 10;
-pub const SCHEMA: u32 = 9;
+pub const SCHEMA: u32 = 10;
 pub const ENGINE: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -27,6 +27,8 @@ pub enum System {
     /// Atari 2600: the two TIA audio channels.
     #[serde(rename = "a2600")]
     A2600,
+    /// Atari 7800 with the console TIA and one cartridge POKEY.
+    A7800,
     /// Neo Geo Pocket and Pocket Color: T6W28 and two direct DACs.
     #[serde(rename = "ngp")]
     Ngp,
@@ -138,6 +140,7 @@ impl System {
             Self::Ngcd => NGCD_NAMES,
             Self::NeoGeo => NEOGEO_NAMES,
             Self::A2600 => A2600_NAMES,
+            Self::A7800 => &["TIA0", "TIA1", "POKEY1", "POKEY2", "POKEY3", "POKEY4"],
             Self::Ngp => NGP_NAMES,
             Self::Lynx => LYNX_NAMES,
             Self::Gb => GB_NAMES,
@@ -183,10 +186,12 @@ impl System {
                 } else if matches!(self, Self::Ngp) {
                     channel < 4
                 } else {
-                    !matches!(self, Self::A2600 | Self::Lynx | Self::Gb) && channel < 4
+                    !matches!(self, Self::A2600 | Self::A7800 | Self::Lynx | Self::Gb)
+                        && channel < 4
                 }
             }
-            Instrument::Tia(_) => matches!(self, Self::A2600),
+            Instrument::Tia(_) => matches!(self, Self::A2600 | Self::A7800) && channel < 2,
+            Instrument::Pokey(_) => matches!(self, Self::A7800) && channel >= 2,
             Instrument::Lynx(_) => matches!(self, Self::Lynx),
             Instrument::Gb(_) => matches!(self, Self::Gb),
             Instrument::AdpcmA(_) => {
@@ -234,6 +239,10 @@ pub enum RenderProfile {
     A2600Ntsc,
     #[serde(rename = "a2600-pal-v1")]
     A2600Pal,
+    #[serde(rename = "a7800-ntsc-v1")]
+    A7800Ntsc,
+    #[serde(rename = "a7800-pal-v1")]
+    A7800Pal,
     #[serde(rename = "ngp-v1")]
     NgpV1,
     #[serde(rename = "lynx1-v1")]
@@ -272,6 +281,8 @@ impl RenderProfile {
             Self::NeoGeoAes => "neogeo-aes-v1",
             Self::A2600Ntsc => "a2600-ntsc-v1",
             Self::A2600Pal => "a2600-pal-v1",
+            Self::A7800Ntsc => "a7800-ntsc-v1",
+            Self::A7800Pal => "a7800-pal-v1",
             Self::NgpV1 => "ngp-v1",
             Self::Lynx1V1 => "lynx1-v1",
             Self::Lynx2V1 => "lynx2-v1",
@@ -283,6 +294,11 @@ impl RenderProfile {
     #[must_use]
     pub const fn is_a2600(self) -> bool {
         matches!(self, Self::A2600Ntsc | Self::A2600Pal)
+    }
+
+    #[must_use]
+    pub const fn is_a7800(self) -> bool {
+        matches!(self, Self::A7800Ntsc | Self::A7800Pal)
     }
 
     #[must_use]
@@ -339,6 +355,7 @@ impl RenderProfile {
         !matches!(self, Self::NgcdV1 | Self::NgpV1)
             && !self.is_neogeo()
             && !self.is_a2600()
+            && !self.is_a7800()
             && !self.is_lynx()
             && !self.is_gb()
     }
@@ -356,7 +373,10 @@ impl RenderProfile {
 
     #[must_use]
     pub const fn is_pal(self) -> bool {
-        matches!(self, Self::Pal | Self::SmsPal | Self::A2600Pal)
+        matches!(
+            self,
+            Self::Pal | Self::SmsPal | Self::A2600Pal | Self::A7800Pal
+        )
     }
 
     #[must_use]
@@ -371,6 +391,7 @@ impl RenderProfile {
                 | (Self::NgcdV1, System::Ngcd)
                 | (Self::NeoGeoMvs | Self::NeoGeoAes, System::NeoGeo)
                 | (Self::A2600Ntsc | Self::A2600Pal, System::A2600)
+                | (Self::A7800Ntsc | Self::A7800Pal, System::A7800)
                 | (Self::NgpV1, System::Ngp)
                 | (Self::Lynx1V1 | Self::Lynx2V1, System::Lynx)
                 | (Self::GbDmg | Self::GbCgb, System::Gb)
@@ -388,6 +409,8 @@ impl RenderProfile {
             | Self::NeoGeoAes
             | Self::A2600Ntsc
             | Self::A2600Pal
+            | Self::A7800Ntsc
+            | Self::A7800Pal
             | Self::NgpV1
             | Self::Lynx1V1
             | Self::Lynx2V1
@@ -409,6 +432,9 @@ impl RenderProfile {
             Self::NeoGeoAes => top_sound_rig::neogeo::Board::Aes.field_ticks(),
             Self::A2600Ntsc => A2600_NTSC_LINES * top_sound_rig::a2600::LINE_TICKS,
             Self::A2600Pal => A2600_PAL_LINES * top_sound_rig::a2600::LINE_TICKS,
+            Self::A7800Ntsc | Self::A7800Pal => {
+                top_sound_rig::a7800::timebase(self.is_pal()).maria_field()
+            }
             Self::NgpV1 => top_sound_rig::ngp::FIELD_TICKS,
             Self::Lynx1V1 | Self::Lynx2V1 => top_sound_rig::lynx::FIELD_TICKS,
             Self::GbDmg | Self::GbCgb => GB_FIELD_TICKS,
@@ -424,6 +450,9 @@ impl RenderProfile {
             Self::NeoGeoAes => top_sound_rig::neogeo::Board::Aes.ticks_per_second(),
             Self::A2600Ntsc | Self::A2600Pal => {
                 top_sound_rig::a2600::ticks_per_second(matches!(self, Self::A2600Pal))
+            }
+            Self::A7800Ntsc | Self::A7800Pal => {
+                top_sound_rig::a7800::timebase(self.is_pal()).ticks_per_second()
             }
             Self::NgpV1 => top_sound_rig::ngp::TICKS_PER_SECOND,
             Self::Lynx1V1 | Self::Lynx2V1 => top_sound_rig::lynx::TICKS_PER_SECOND,
@@ -619,6 +648,7 @@ pub enum Instrument {
     Ym2413(Ym2413Instrument),
     Rhythm(RhythmInstrument),
     Tia(TiaInstrument),
+    Pokey(PokeyInstrument),
     Lynx(LynxInstrument),
     Gb(GbInstrument),
 }
@@ -708,6 +738,10 @@ pub struct GbInstrument {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub macros: BTreeMap<MacroTarget, Macro>,
 }
+
+/// POKEY uses the same four-bit waveform and volume lanes as TIA.
+/// Waveform selects AUDC bits 7–4 (10 for a pure tone), volume bits 3–0.
+pub type PokeyInstrument = TiaInstrument;
 
 /// One TIA voice: a waveform (the AUDC value), the volume (AUDV) and macros.
 ///

@@ -202,11 +202,15 @@ change.
 
 ### Fixture-only variant
 
-`same_line_fixture_only` runs the `same` disc on fixed cuts and needs only
-the built fixtures, not the interpreter capture:
+`same_line_fixture_only` runs the `same` disc on fixed cuts in the normal
+CI shards. It runs `build.sh "$out" --same-only` in a temporary directory
+to assemble just the disc and its four firmware doubles with `TOP_X32_SDK`
+(default `~/.local/opt/top-x32-binutils-2.44`). Missing assemblers fail CI
+and print a skip locally. To reuse an existing build, set
+`TOP_32XCD_FIXTURE_DIR` as below.
 
 ```sh
-TOP_32XCD_FIXTURE_DIR="$out" cargo test -p top-core --lib same_line_fixture_only -- --ignored --nocapture
+TOP_32XCD_FIXTURE_DIR="$out" cargo test -p top-core --lib same_line_fixture_only -- --nocapture
 ```
 
 It checks the work attributed to each stage and that the same cuts with the
@@ -240,5 +244,6 @@ checkout's MCP client, installs the adapter doubles before guest
 execution, and leaves a live SH breakpoint outside the fixture to force
 the interpreter. The test verifies the hash of each local trace before
 using its cuts and comparing all five word streams. Keep generated
-media and traces out of Git. See the run report
-for clock units, first differences and attribution.
+media and traces out of Git. See the
+[differential notes](../../docs/research/32xcd-differential.md) for the
+line-end tie, clock units and attribution checks.

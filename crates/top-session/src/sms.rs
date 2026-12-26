@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{boxed::Box, sync::Arc, vec};
 use core::num::{NonZeroU16, NonZeroU64};
+use top_core::cartridge::sms::{Board, SgWiring, tablet::Pen};
 use top_core::{
     Play, Slot, System, av,
     sms::{
         DOT_PERIOD, LINE_TICKS, SOURCE_WIDTH, ScContact, ShutterEye, Sms, SmsDebugExt, SmsExt,
         SmsInput, SmsMachine, SmsOutput, SmsPort, SmsPortInput, SmsStateExt, VideoAperture,
     },
+};
+use top_host_api::controls::{
+    ControlKind, ControlSpec, DeviceControls, Hint, PointerRole, Surface as PointerSurface,
 };
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, DeviceKeys, DevicePath, EventError, FrameOutputs,
@@ -31,6 +35,28 @@ mod rewind;
 pub use keys::{SC_KEYBOARD, SC_RESET};
 pub(crate) use rewind::SmsHistory;
 
+/// The cartridge connector follows the two pad ports in the host API.
+pub const SG_TABLET_PORT: u32 = 2;
+/// Libretro pointer device class.
+pub const SG_TABLET_ID: u32 = 6;
+pub static SG_TABLET: DeviceControls = DeviceControls {
+    key: "sg-tablet",
+    controls: &[ControlSpec {
+        key: "pen",
+        label: "Pen",
+        kind: ControlKind::Pointer {
+            index: 0,
+            role: PointerRole::Position,
+            surface: PointerSurface::Own {
+                width: 256,
+                height: 192,
+            },
+        },
+        hint: Hint::None,
+    }],
+    motors: &[],
+};
+
 /// Native Master System or Game Gear session.
 ///
 /// [`ResetKind::Soft`] reapplies the selected boot mode while retaining the
@@ -39,6 +65,7 @@ pub(crate) use rewind::SmsHistory;
 pub type SmsSession = NativeSession<Sms>;
 
 pub struct SmsStaging {
+    tablet_port: Option<PortDevice>,
     recovery: Slot<SmsMachine>,
     ceiling: Slot<SmsMachine>,
     pub(crate) debug: SmsDebugger,
@@ -119,6 +146,14 @@ impl SessionSystem for System<Sms> {
 
     fn staging(&self, (): ()) -> SmsStaging {
         SmsStaging {
+            tablet_port: self
+                .sms_session_identity()
+                .discrete
+                .filter(|id| id.wiring == Board::sg(SgWiring::Tablet))
+                .map(|_| PortDevice {
+                    id: SG_TABLET_ID,
+                    label: "Sega Graphic Board (GB-800)".into(),
+                }),
             recovery: self.slot(),
             ceiling: self.slot(),
             debug: SmsDebugger::default(),
@@ -380,6 +415,9 @@ impl SmsSession {
     #[must_use]
     pub fn port_device(&self, port: u32) -> Option<u32> {
         use top_core::sms::SmsDevice;
+        if port == SG_TABLET_PORT {
+            return self.staging.tablet_port.as_ref().map(|device| device.id);
+        }
         let port = match port {
             0 => SmsPort::One,
             1 if !self.board().is_gg() => SmsPort::Two,
@@ -591,6 +629,18 @@ impl CoreSession for SmsSession {
                     .map_err(event_error)
             }
             HostEventKind::Gun {
+                port: SG_TABLET_PORT,
+                secondary: false,
+                input,
+            } if at == self.cut() && self.port_device(SG_TABLET_PORT).is_some() => {
+                let pen = if input.offscreen {
+                    Pen::AWAY
+                } else {
+                    Pen::at_pixel(input.x, input.y, input.buttons & 1 != 0)
+                };
+                self.system.sample_sg_pen(pen).map_err(event_error)
+            }
+            HostEventKind::Gun {
                 port,
                 secondary: false,
                 input,
@@ -703,6 +753,9 @@ impl CoreSession for SmsSession {
 
 impl PortSet for SmsSession {
     fn devices(&self, port: u32) -> &[PortDevice] {
+        if port == SG_TABLET_PORT {
+            return self.staging.tablet_port.as_slice();
+        }
         self.settings.devices(port)
     }
 
@@ -711,6 +764,14 @@ impl PortSet for SmsSession {
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        // The cartridge fixes the device. It cannot be hot-swapped.
+        if port == SG_TABLET_PORT {
+            return if self.port_device(port) == Some(device) {
+                Ok(())
+            } else {
+                Err(ControlError::Unsupported)
+            };
+        }
         if self.port_device(port) == Some(device) {
             return self.settings.set_device(port, device);
         }
@@ -726,6 +787,11 @@ impl PortSet for SmsSession {
         self.settings.set_device(port, device)?;
         self.record_port_change(port, device);
         Ok(())
+    }
+
+    fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        (path == DevicePath::port(SG_TABLET_PORT) && self.port_device(path.port).is_some())
+            .then_some(&SG_TABLET)
     }
 
     fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
@@ -2444,6 +2510,62 @@ mod tests {
             session.memory_search_page(0, 1),
             Err(DebugError::Unavailable)
         );
+    }
+
+    #[test]
+    fn sg_tablet_pointer_tracks_hover_pressure_and_lift_at_the_cut() {
+        use top_host_api::GunInput;
+
+        let path = DevicePath::port(SG_TABLET_PORT);
+        let mut session = SmsSettings::new(crate::SmsBoard::Sg1000Ntsc)
+            .with_cartridge_board(crate::SmsBoardChoice::from_key("sg-tablet"))
+            .load(Box::from([0x76]), None, None, NonZeroU64::MIN)
+            .unwrap();
+        assert_eq!(session.controls(path), Some(&SG_TABLET));
+        assert_eq!(session.controls(DevicePath::port(0)), None);
+        let event = |port, secondary, offscreen, buttons| HostEvent {
+            at: None,
+            kind: HostEventKind::Gun {
+                port,
+                secondary,
+                input: GunInput {
+                    x: 90,
+                    y: 120,
+                    offscreen,
+                    buttons,
+                },
+            },
+        };
+        let mut linear = boot(crate::SmsBoard::Sg1000Ntsc, &[0x76], 2);
+        assert_eq!(linear.controls(path), None);
+        assert!(linear.devices(path.port).is_empty());
+        assert_eq!(linear.device(path.port), None);
+        assert_eq!(session.devices(path.port)[0].id, SG_TABLET_ID);
+        assert_eq!(
+            linear.push_event(event(path.port, false, false, 1)),
+            Err(EventError::Unsupported)
+        );
+        for (port, secondary) in [(0, false), (1, false), (path.port, true)] {
+            assert_eq!(
+                session.push_event(event(port, secondary, false, 1)),
+                Err(EventError::Unsupported)
+            );
+        }
+        let mut future = event(path.port, false, false, 1);
+        future.at = Some(Time::md(1));
+        assert_eq!(session.push_event(future), Err(EventError::Unsupported));
+        for (offscreen, buttons, status, data) in [
+            (false, 0, 1, 90),
+            (false, 1, 0, 90),
+            (false, 2, 1, 90),
+            (true, 1, 1, 0),
+        ] {
+            session
+                .push_event(event(path.port, false, offscreen, buttons))
+                .unwrap();
+            assert_eq!(session.system.sms_debug_byte(0x8000), status);
+            assert_eq!(session.system.sms_debug_byte(0xa000), data);
+        }
     }
 
     fn boot_sc_probe() -> SmsSession {

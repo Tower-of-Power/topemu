@@ -37,7 +37,6 @@ default jag_bindings 32 {"control":{"Gamepad":[1,"Select"]},"port":"Two","button
 default jag_bindings 33 {"control":{"Key":28},"port":"Two","button":"Select"}
 default jag_bindings 34 {"control":{"Gamepad":[1,"Start"]},"port":"Two","button":"Start"}
 default jag_bindings 35 {"control":{"Key":24},"port":"Two","button":"Start"}
-profile jag-keypad "Jaguar keypad" 16:Keypad_1:30 17:Keypad_2:31 18:Keypad_3:32 19:Keypad_4:33 20:Keypad_5:34 21:Keypad_6:35 22:Keypad_7:36 23:Keypad_8:37 24:Keypad_9:38 25:Keypad_*:47 26:Keypad_0:39 27:Keypad_#:48
 mark jag 32768 1024:0404040400802000
 mark jag-program 32768 0:601b00000040 22:00004000
 detect game.j64 auto - | plain varied small vectors sms gg tmr gb gbc nes unif fds quick-disk cart-a52 cart-a8 gba ngp ngpc jag jag-program zip | jag Extension

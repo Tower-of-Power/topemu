@@ -17,7 +17,8 @@
 //! 3. **Text** ends at its first 0, although the length counts it.
 //!    `official` \[1\]\[2\].
 //! 4. **Asking for file data.** The state of command 6 is not the length of the
-//!    block but the number of bytes the program wants. `official` \[1\]\[2\].
+//!    block but the number of bytes the program wants. Even a one-byte
+//!    request has the full four-byte command in controller RAM. `official` \[1\]\[2\].
 //! 5. **Replying.** The reply goes into the other buffer, with its length as
 //!    the state. The program takes it and writes 0. Only then does the host
 //!    write `$FFFF` and look for blocks again. `official` \[1\]\[2\]. The board's
@@ -328,7 +329,12 @@ impl Skunkboard {
             .find(|&buffer| self.status(buffer) != FREE)?;
         let len = usize::from(self.status(buffer)).min(BLOCK_LEN);
         let start = BUFFERS[buffer];
-        let block = Block::parse(&self.ram.bytes()[start..start + len]);
+        let data = &self.ram.bytes()[start..start + BLOCK_LEN];
+        let block = if len < 4 && data.starts_with(&[0xff, 0xff, 0, 6]) {
+            Block::Read(len)
+        } else {
+            Block::parse(&data[..len])
+        };
         if block.wants_reply() {
             *session = [Session::AskedFirst, Session::AskedSecond][buffer];
         }
@@ -532,6 +538,39 @@ mod tests {
             );
             board.set_status(1, 0);
             board.advance(step + 1000);
+        }
+    }
+
+    #[test]
+    fn skunkboard_short_reads_use_the_full_command_and_replace_the_open_file() {
+        let (mut board, _) = started();
+        let initial = HostFileImage::from_entries(&[("a", b"first"), ("b", b"other")]).unwrap();
+        board.attach_host_files(
+            MemId {
+                path: [6, 1, 0, 0],
+                key: 18,
+            },
+            &initial,
+        );
+        for (step, name) in [(1000, b'a'), (2000, b'b')] {
+            send(&mut board, 1, &[0xff, 0xff, 0, 4, name, 0]);
+            board.advance(step);
+        }
+        for (step, want, expected) in [
+            (3000, 1, b"o".as_slice()),
+            (5000, 2, b"th"),
+            (7000, 3, b"er"),
+            (9000, 1, b""),
+        ] {
+            send(&mut board, 1, &[0xff, 0xff, 0, 6]);
+            board.set_status(1, want);
+            board.advance(step);
+            assert_eq!(board.status(1), FREE);
+            assert_eq!(usize::from(board.status(0)), expected.len());
+            assert_eq!(&board.ram.bytes()[BUFFERS[0]..][..expected.len()], expected);
+            board.set_status(0, 0);
+            board.advance(step + 1000);
+            assert_eq!([board.status(0), board.status(1)], [FREE; 2]);
         }
     }
 

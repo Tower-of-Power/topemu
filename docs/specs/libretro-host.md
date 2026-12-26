@@ -129,16 +129,25 @@ See [9].
 
 ### Desktop and headless launch
 
-Place compatible libraries in the data root's `Cores` folder, or add a
-directory in **Settings → Libretro cores** and rescan. Use **Open with
-libretro core…** to select a core for a game. **Open ROM…** on a core's
-settings card lets you choose content for that core.
+Startup creates an empty `Libretro` directory under the active data root.
+For a default installation this is `Documents/TopEmu/Libretro`. An installation
+using the older Documents root scans `Documents/Tower of Power/Libretro`.
+The scanner then checks the sibling `Cores` directory if present, followed
+by `[libretro].cores_dirs` in order. Canonically identical directories count
+once. **Settings → Libretro cores** shows the default folder and lets you
+add directories, rescan or choose a library and content.
+
+Supply a trusted library yourself. An existing file wins over an ID. Otherwise
+pass the library stem with or without its final `_libretro`. The first
+matching directory wins, with an exact stem preferred within that directory.
+Discovery reads filenames and optional `.info` files without loading code.
 
 | Entry point | Invocation |
 |---|---|
-| Desktop override | `topemu --core PATH [ROM]` |
-| Headless runner | `topemu --headless-libretro CORE [ROM] [--fields N]` |
-| Headless script | `open_libretro` operation |
+| Desktop override | `topemu --core ID-OR-PATH [ROM]` |
+| Headless runner | `topemu --headless-libretro ID-OR-PATH [ROM] [--fields N]` |
+| Headless script | `open_libretro` operation with a library path |
+| [MCP](../tools/mcp.md#hosted-libretro-cores) | `libretro.cores`, then `session.open` with `system` set to `libretro`, a `core` and a `rom` |
 
 Omit the ROM only for a core that supports contentless loading. Headless
 launch runs without opening an SDL window or audio device. See [10].

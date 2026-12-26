@@ -10,7 +10,7 @@ use top_core::{
 use top_host_api::{
     A8FaultKind, A8Storage, A5200EventDetail, A5200SlotOwner, AddressSpace, AudioSink, BeamTarget,
     CoreSession, DebugError, DeviceInput, DevicePath, Effect, EffectSink, EventError,
-    ExecutionPhase, FrameOutputs, GtiaRenderOptions, GunInput, HostEvent, HostEventKind,
+    ExecutionPhase, FrameOutputs, GtiaRenderOptions, GunInput, HostEvent, HostEventKind, KeySet,
     LastWriter, PcmBatch, PokeyMix, PortSet, Probe, ResetKind, Rule, RuleOptions, RuleSelector,
     RuleTrigger, RunControl, RunOutcome, SourceId, StateContext, StateError, StepUnit, StopDetail,
     StopReason, Time, VideoOut, WriterOrigin, a8,
@@ -596,6 +596,95 @@ fn declared_levels_act_at_the_cut_and_play_back_with_the_pointer() {
         replay.save_bytes(FILE).unwrap(),
         machine.save_bytes(FILE).unwrap()
     );
+}
+
+#[test]
+fn xegs_keyboard_levels_validate_restore_and_replay_like_individual_switches() {
+    let path = DevicePath::CONSOLE;
+    let keys = |down| HostEvent {
+        at: None,
+        kind: HostEventKind::Keys { path, down },
+    };
+    let chord = KeySet::EMPTY.with(0x42).with(0x40).with(0x3f);
+    let mut machine = session(VideoStandard::Ntsc);
+    assert_eq!(machine.keys(path), None);
+    assert_eq!(
+        machine.push_event(keys(chord)),
+        Err(EventError::Unsupported)
+    );
+
+    let mut old = session(VideoStandard::Ntsc);
+    machine.begin_movie().unwrap();
+    old.begin_movie().unwrap();
+    for target in [&mut machine, &mut old] {
+        target
+            .push_event(event(0, a8::Input::KeyboardConnected(true)))
+            .unwrap();
+        frame(target);
+        assert_eq!(target.keys(path), Some(&top_session::a8::KEYBOARD));
+        assert_eq!(target.key_state(path), Some(KeySet::EMPTY));
+    }
+    let before = machine.save_bytes(FILE).unwrap();
+    let wrong = HostEventKind::Keys {
+        path: DevicePath::port(0),
+        down: chord,
+    };
+    assert_eq!(
+        machine.push_event(HostEvent {
+            at: None,
+            kind: wrong
+        }),
+        Err(EventError::Unsupported)
+    );
+    let future = HostEvent {
+        at: Some(Time::md(machine.cut().edge + 1)),
+        ..keys(chord)
+    };
+    assert_eq!(machine.push_event(future), Err(EventError::Refused));
+    assert_eq!(
+        machine.push_events(&[keys(chord), keys(chord.with(3))]),
+        Err(A8EventError::Declared(EventError::Refused))
+    );
+    assert_eq!(machine.save_bytes(FILE).unwrap(), before);
+
+    machine.push_event(keys(chord)).unwrap();
+    assert_eq!(machine.key_state(path), Some(chord));
+    for position in [
+        a8::keyboard::Position::Shift,
+        a8::keyboard::Position::Control,
+        a8::keyboard::Position::HomeRow(0),
+    ] {
+        old.push_event(event(
+            old.cut().edge,
+            a8::keyboard::by_position(position, true).unwrap(),
+        ))
+        .unwrap();
+    }
+    frame(&mut machine);
+    frame(&mut old);
+    let saved = machine.save_bytes(FILE).unwrap();
+    assert_eq!(old.save_bytes(FILE).unwrap(), saved);
+    for source in [&mut machine, &mut old] {
+        let movie = source.finish_movie().unwrap().unwrap();
+        let mut replay = session(VideoStandard::Ntsc);
+        replay.start_movie(movie, false).unwrap();
+        frame(&mut replay);
+        frame(&mut replay);
+        assert!(replay.movie_finished());
+        assert_eq!(replay.save_bytes(FILE).unwrap(), saved);
+    }
+    machine.push_event(keys(KeySet::EMPTY)).unwrap();
+    assert_eq!(machine.key_state(path), Some(KeySet::EMPTY));
+    machine.load_bytes(FILE, &saved).unwrap();
+    assert_eq!(machine.key_state(path), Some(chord));
+    machine
+        .push_event(event(
+            machine.cut().edge,
+            a8::Input::KeyboardConnected(false),
+        ))
+        .unwrap();
+    frame(&mut machine);
+    assert_eq!(machine.key_state(path), None);
 }
 
 fn aim(tick: u64, x: u8, y: u8) -> HostEvent {

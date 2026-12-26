@@ -106,6 +106,17 @@ fn relabelled(
 }
 
 #[test]
+fn a_verify_claim_refuses_the_input_roll_without_releasing_the_gate() {
+    let clock = VirtualClock::default();
+    let mut player = rig(&clock, reader(), None);
+    player.verify(&recorded()).unwrap();
+    let open = MovieCommand::Roll(crate::movie::RollCommand::Open);
+    assert_eq!(refusal(player.movie(open)), MovieRefusal::Claim);
+    assert!(player.claimed());
+    assert_eq!(player.paused_by(), REPRODUCED);
+}
+
+#[test]
 fn a_clean_movie_is_verified_and_the_claim_ends_with_it() {
     let movie = recorded();
     let clock = VirtualClock::default();

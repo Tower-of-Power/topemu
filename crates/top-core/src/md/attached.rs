@@ -442,13 +442,13 @@ impl<SW: SlotHooks, EW: ExpansionHooks> Devices<3> for Attached<'_, SW, EW> {
             self.expansion.play_rom()
         }
     }
-    fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
-        if SW::RAW_STROBES || !Self::PLAY {
+    fn linear_rom(&self, route: Route) -> Option<top_cart::LinearRom<'_>> {
+        if SW::RAW_STROBES || !Self::PLAY || route.target == Target::Svp {
             None
-        } else if self.slot_supplies_rom(addr) {
-            self.chips.linear_rom(addr)
+        } else if self.slot_supplies_rom(route.address) {
+            self.chips.linear_rom(route)
         } else {
-            self.expansion.linear_rom(addr)
+            self.expansion.linear_rom(route.address)
         }
     }
     fn inline_cart(&self, route: Route, req: &CycleReq) -> bool {

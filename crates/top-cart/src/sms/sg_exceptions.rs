@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Provisional SG/SC compatibility exceptions under ADR-0015 A-SG. U-0530
-//! tracks physical board identity for every entry. Each observation compares the
+//! SG/SC board evidence and compatibility exceptions under ADR-0015 A-SG.
+//! GB-800 identification is documented in `tablet.rs`. U-0530 tracks physical
+//! board identity for the provisional entries. Each observation compares the
 //! default board with the selected wiring unless it also names a family override.
 //! prior discussion (reviewed revision 2ba9da31) reports the headless comparisons.
 //! The build identifies the original failure sweep. The issue follow-ups
@@ -320,6 +321,18 @@ pub(super) const SG: &[Exception] = &[
             build: SWEEP_BUILD,
             driver_reference: None,
         }),
+    },
+    // Board evidence, not a recovery observation. See tablet.rs references 1, 4–6.
+    Exception {
+        sha256: [
+            0xfd, 0x29, 0x91, 0xf6, 0xc0, 0xfd, 0x3e, 0x4c, 0xa4, 0x78, 0xed, 0x16, 0xb7, 0x3a,
+            0xef, 0x25, 0x74, 0x6c, 0x94, 0x82, 0xc8, 0x89, 0x6f, 0xd3, 0xbc, 0x3a, 0xe7, 0x12,
+            0xdc, 0x16, 0x6e, 0xe0,
+        ],
+        board: BoardRequest::Supported(Board::sg(SgWiring::Tablet)),
+        reference: "GB-800",
+        wiring: "8 KiB ROM and cartridge-connected Graphic Board",
+        sweep: None,
     },
     // The Othello driver documents the original layout. Aliases on this Taiwanese board are open.
     Exception {

@@ -238,6 +238,12 @@ pub trait SmsExt: Sized {
     #[must_use]
     fn sc_keyboard_state(&self) -> Option<([u16; 7], bool)>;
 
+    /// Update the cartridge pen at the current cut, before the next CPU effect.
+    ///
+    /// # Errors
+    /// Refuses a cartridge without a tablet.
+    fn sample_sg_pen(&mut self, pen: cart::tablet::Pen) -> Result<(), SubmitError>;
+
     /// Number of timestamped host changes that can be admitted immediately.
     #[must_use]
     fn sms_input_slots_remaining(&self) -> usize;

@@ -97,7 +97,7 @@ const POINT: &[Param] = &[
 const REGION: Param = Param::new(
     "region",
     Kind::Any,
-    "Native region id, name or handle from mem.spaces.",
+    "Native or libretro region id, name or handle from mem.spaces.",
 );
 
 const RANGE: &[Param] = &[
@@ -210,11 +210,17 @@ const OPEN_PARAMS: &[Param] = &[
         Kind::Text,
         "Local executable for native, otherwise a game file.",
     )
+    .or(&["rom"])
     .required(),
     Param::new(
         "system",
         Kind::Text,
-        "Use native to run a trusted executable, or a console system key.",
+        "A console key, native for a trusted executable, or libretro for a trusted core.",
+    ),
+    Param::new(
+        "core",
+        Kind::Text,
+        "Required with system libretro. A library path or ID from libretro.cores.",
     ),
     BIOS,
     XEGS,
@@ -247,9 +253,15 @@ const OPEN_PARAMS: &[Param] = &[
 pub(crate) const TOOLS: &[Tool] = &[
     tool(
         "session.open",
-        "Open a game alongside existing sessions. With system native, execute a trusted local TPB1 port with the server's privileges.",
+        "Open a game alongside existing sessions. Native ports and in-process libretro cores run with the server's privileges.",
         OPEN_PARAMS,
         io_tools::open_session,
+    ),
+    tool(
+        "libretro.cores",
+        "List local libretro core IDs, paths and metadata without loading any library.",
+        &[],
+        io_tools::libretro_cores,
     ),
     tool(
         "session.close",
@@ -447,13 +459,13 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "mem.spaces",
-        "List memory spaces, including native regions.",
+        "List memory spaces, including native and libretro regions.",
         &[],
         inspect::list_memories,
     ),
     tool(
         "mem.read",
-        "Read bytes from a memory or native region.",
+        "Read bytes from a memory, native region or read-only libretro region.",
         RANGE,
         inspect::read_tool,
     ),

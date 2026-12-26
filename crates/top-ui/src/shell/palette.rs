@@ -330,15 +330,12 @@ impl Shell {
                 .status
                 .console()
                 .is_some_and(super::ConsoleReading::is_xegs);
-            let (name, command) = if xegs {
-                (
-                    t!("a8-console-screen-keyboard"),
-                    ShellCommand::ShowXegsKeyboard,
-                )
+            let name = if xegs {
+                t!("a8-console-screen-keyboard")
             } else {
-                (t!("shell-menu-keypad"), ShellCommand::ToggleKeypad)
+                t!("shell-menu-keypad")
             };
-            list.player(Game, name, true, command);
+            list.player(Game, name, true, ShellCommand::ToggleKeypad);
         }
         if !self.typing.devices.is_empty() {
             let multiple = self.typing.devices.len() > 1;
@@ -568,6 +565,14 @@ impl Shell {
         }
         if let Some(label) = model.status.movie_label() {
             list.player(Tools, label, true, ShellCommand::ToggleMovie);
+        }
+        if model.status.movie.is_some()
+            || self
+                .compare
+                .as_ref()
+                .is_some_and(|view| view.locked.is_some())
+        {
+            list.player(Tools, t!("shell-roll-title"), true, ShellCommand::InputRoll);
         }
         if model.status.can_record_movie {
             list.player(

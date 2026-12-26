@@ -73,6 +73,77 @@ shell-menu-stop-playback = ムービーの再生を停止
 # Context: Tools menu item. Asks for a movie file and plays it on the running game. Room: ~28 characters.
 shell-menu-play-movie = ムービーを再生…
 
+## Input roll
+
+# Context: Tools menu and title of the movie input editor.
+shell-roll-title = 入力一覧
+# Context: Short label in the movie input editor.
+shell-roll-current = 現在のターン { $turn }
+# Context: The edit invalidated the displayed machine state.
+shell-roll-stale = ターンに移動してプレビューを更新
+# Context: Movie end turn and number of timeline edits.
+shell-roll-counts = 終了 { $end } · 再記録 { $count } 回
+# Context: Writes the entire edited movie and ends the paused preview.
+shell-roll-finish = ムービーを保存して閉じる
+# Context: Short label in the movie input editor.
+shell-roll-turn = ターン
+# Context: Short label in the movie input editor.
+shell-roll-show = 行を表示
+# Context: Short label in the movie input editor.
+shell-roll-seek = 移動
+# Context: Short label in the movie input editor.
+shell-roll-markers = マーカー
+# Context: Short label in the movie input editor.
+shell-roll-hold = 押したまま挿入
+# Context: Short label in the movie input editor.
+shell-roll-insert = 行を挿入
+# Context: Short label in the movie input editor.
+shell-roll-delete = 行を削除
+# Context: Short label in the movie input editor.
+shell-roll-marker = マーカー
+# Context: Short label in the movie input editor.
+shell-roll-set = マーカーを設定
+# Context: Short label in the movie input editor.
+shell-roll-remove = マーカーを削除
+# Context: The input roll is waiting for a movie command to finish.
+shell-roll-busy = ムービーを更新中…
+# Context: Help above the editable grid. Keep the two symbols.
+shell-roll-hint = ターンを選び、ボタンをクリックまたはドラッグして変更します。→ 現在のターン   ◆ キーフレーム
+# Context: Column counting records other than gamepad samples.
+shell-roll-others = その他のイベント
+# Context: Heading above one group of gamepad buttons. Both numbers start at one.
+shell-roll-pad = 本体 { $seat } · ポート { $port }
+# Context: Short label in the movie input editor.
+shell-roll-end = 終了
+# Context: Short label in the movie input editor.
+shell-roll-apply = 入力を適用
+# Context: Short label in the movie input editor.
+shell-roll-mouse = マウス
+# Context: Short label in the movie input editor.
+shell-roll-gun = 光線銃
+# Context: Short label in the movie input editor.
+shell-roll-paddle = パドル
+# Context: Short label in the movie input editor.
+shell-roll-device = コントローラー
+# Context: Short label in the movie input editor.
+shell-roll-keyboard = キーボード
+# Context: Short label in the movie input editor.
+shell-roll-buttons = ボタン
+# Context: Short label in the movie input editor.
+shell-roll-offscreen = 画面外
+# Context: Short label in the movie input editor.
+shell-roll-fire = 発射
+# Context: Short label in the movie input editor.
+shell-roll-held = 押下
+# Context: Short label in the movie input editor.
+shell-roll-reset = リセット
+# Context: Short label in the movie input editor.
+shell-roll-seat = 本体 { $seat }
+# Context: Short label in the movie input editor.
+shell-roll-field = フィールド
+# Context: Help in the read-only field view of linked machines.
+shell-roll-live = 最新のフィールドから順に入力を表示します。実行またはコマ送りで入力を確認できます。
+
 ## Status line chips (UX-A2).
 
 # Context: Status line chip shown when one emulator approximation (HACK-00xx) was used. Not fan ROM hacks. Room: ~24 characters.

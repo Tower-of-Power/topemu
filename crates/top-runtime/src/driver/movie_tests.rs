@@ -31,6 +31,7 @@ mod md_compositions;
 mod mixed;
 mod odyssey;
 mod pce;
+mod roll;
 mod verify;
 
 struct Rig<'a> {

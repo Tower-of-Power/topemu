@@ -321,7 +321,9 @@ fn host_files_medium(
     input: &[Vec<u8>],
 ) -> Medium {
     let mut hash = Sha256::new();
-    hash.update(b"jag-devcart-host-files-v1");
+    // v2 supports sub-word Skunkboard reads and growth up to the full
+    // virtual card capacity. Only attached hosts need a new replay identity.
+    hash.update(b"jag-devcart-host-files-v2");
     hash.update([board as u8]);
     hash.update((files.entries().len() as u64).to_be_bytes());
     let mut total_bytes = 0u64;

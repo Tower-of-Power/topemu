@@ -18,10 +18,10 @@
 //! The program selects an axis, waits for the conversion and reads one
 //! coordinate at a time.
 //!
-//! This module models the three registers and the pen. It holds no clock:
-//! the caller passes the time of each access in its own ticks. The cartridge
-//! board that decodes these registers and the host input that moves the pen
-//! are separate work.
+//! The cartridge samples the bus at the memory effect edge. Time is in
+//! machine ticks, including across a save during a conversion. Both pad
+//! connectors remain independent of the pen. Reset clears the converter
+//! and keeps the physical pen position (project policy).
 //!
 //! # Register / port map
 //!
@@ -51,7 +51,7 @@
 //!    [`Axis::from_select`]).
 //! 3. **Pen away.** The data register reads zero while the pen is not on the
 //!    board \[1]. A pen on the board therefore never reads zero here: the
-//!    host mapping keeps positions in 1–255 ([`Pen::at_fraction`]).
+//!    host mapping reserves zero ([`Pen::at_pixel`]).
 //! 4. **Pressure.** Status bit 0 is the pen pressure with reverse logic \[1]:
 //!    0 while pressed. Project policy reports no pressure with the pen away.
 //! 5. **Conversion.** The board does not fill the axis data immediately, and
@@ -62,8 +62,23 @@
 //!    documented: [`conversion_ticks`] is a project placeholder.
 //! 6. **Other status bits.** Bits 6–1 are not documented. They read 0 here.
 //! 7. **Coordinates.** Range, origin and the usable part of the window are
-//!    not documented. Project policy uses the full 1–255 span with the origin
-//!    at the top left, growing right and down.
+//!    not measured. On the 256 × 192 pointer surface the top left is (0,0).
+//!    Both references add about 32 vertically (consensus) but differ at the
+//!    edges. Use Y + 32 and limit X to 4–251 as in \[2] (single-source for
+//!    exact limits, `U-0559`). Hover has coordinates with no pressure.
+//! 8. **ROM.** Only the first 8 KiB are program space \[1] (single-source).
+//!    Unclaimed reads return $FF, including the write-only select block
+//!    (project policy, `U-0561`).
+//!
+//! # Cartridge identification
+//!
+//! The Japanese program's full SHA-256 in \[4] and \[5] refers to SHA-1
+//! `12296f2bb57d80d1774749d3002a039e0940c6fa`. The latter identifies the
+//! 8192-byte GB-800 cartridge with the wired tablet in \[6]. \[5] also
+//! identifies the Graphic Board directly. Together with the physical
+//! connection described in \[1] this establishes board identity (consensus),
+//! independently of the unmeasured ADC timing and decode below. Only this
+//! SG payload selects the board automatically. See `sg_exceptions.rs`.
 //!
 //! # Known unknowns
 //!
@@ -81,8 +96,11 @@
 //! 1. SMS Power!, "Terebi Oekaki" article, sections on the hardware and
 //!    "Technical facts", <https://www.smspower.org/Articles/TerebiOekaki>
 //!    (read 2026-12-23).
-//! 2. `ref: mame@01736f8a33935e622a89fa073b455311a28a3340:src/devices/bus/sega8/rom.cpp:613-627`.
-//! 3. `ref: meka@4c00b68ed08f2745d5ad3eeb05f5e1f258b198be:meka/srcs/tvoekaki.cpp:67-98`.
+//! 2. `ref: mame@01736f8a33935e622a89fa073b455311a28a3340:src/devices/bus/sega8/rom.cpp:593-630`.
+//! 3. `ref: meka@4c00b68ed08f2745d5ad3eeb05f5e1f258b198be:meka/srcs/tvoekaki.cpp:35-48,67-98`.
+//! 4. `ref: frederic-mahe/Hardware-Target-Game-Database@bd6c9f7637c480d18b593e8f77f29e774d5e33d0:EverDrive Pack SMDBs/Sega SG-1000 SMDB.txt:316`.
+//! 5. `ref: PigSaint/GameDataBase@771e409849f4b47f06561b3891d9b4a7b8466fc7:console_sega_sg1000_sc3000_othellomultivision.csv:121`.
+//! 6. `ref: mame@01736f8a33935e622a89fa073b455311a28a3340:hash/sg1000.xml:2678-2690`.
 
 /// The register a cartridge access reaches (quirk 1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -110,11 +128,14 @@ impl Register {
 
 /// The axis the next conversion measures.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
 pub enum Axis {
     #[default]
     Horizontal,
     Vertical,
 }
+
+top_state::pod_enum!(Axis: u8 { Horizontal = 0, Vertical = 1 });
 
 impl Axis {
     /// Bit 0 of a select write: 1 is horizontal (quirk 2).
@@ -145,23 +166,26 @@ impl Pen {
         pressed: false,
     };
 
-    /// A pen on the window at a pointer or touch position. Each coordinate is
-    /// a 16-bit fraction of the window: 0 is the left or top edge and `$FFFF`
-    /// the right or bottom edge (quirk 7). The result never reads zero, which
-    /// the program takes as "pen away" (quirk 3).
+    /// Map the declared surface to ADC counts (quirk 7). The caller
+    /// reports points outside the surface as [`Self::AWAY`].
     #[must_use]
-    pub fn at_fraction(x: u16, y: u16, pressed: bool) -> Self {
+    pub fn at_pixel(x: u16, y: u16, pressed: bool) -> Self {
+        let (Ok(x), Ok(y @ 0..=191)) = (u8::try_from(x), u8::try_from(y)) else {
+            return Self::AWAY;
+        };
+        // The last row is 191, so the vertical bias fits in one ADC byte.
         Self {
-            position: Some((reading(x), reading(y))),
+            position: Some((x.clamp(4, 251), y + 32)),
             pressed,
         }
     }
-}
 
-/// Scale a 16-bit fraction to the 1–255 span of one axis.
-fn reading(fraction: u16) -> u8 {
-    let scaled = 1 + u32::from(fraction) * 254 / 0xffff;
-    u8::try_from(scaled).unwrap_or(u8::MAX)
+    /// Convert unsigned 16-bit window fractions into the same pixel bins.
+    #[must_use]
+    pub fn at_fraction(x: u16, y: u16, pressed: bool) -> Self {
+        let row = (u32::from(y) * 192) >> 16;
+        Self::at_pixel(x >> 8, u16::try_from(row).unwrap_or(191), pressed)
+    }
 }
 
 /// Placeholder conversion time in the caller's ticks: one ten-thousandth of
@@ -179,7 +203,9 @@ pub const STATUS_BUSY: u8 = 1 << 7;
 /// The three registers of the tablet interface and the pen they read.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GraphicBoard {
-    pen: Pen,
+    x: u8,
+    y: u8,
+    pressed: bool,
     axis: Axis,
     /// What the data register shows while a conversion runs.
     held: u8,
@@ -187,12 +213,29 @@ pub struct GraphicBoard {
     ready_at: u64,
 }
 
+top_state::pod_struct!(GraphicBoard {
+    1 => x: u8, 2 => y: u8, 3 => pressed: bool, 4 => axis: Axis,
+    5 => held: u8, 6 => ready_at: u64,
+});
+
 impl GraphicBoard {
+    /// Reject a half-present pen and deadlines beyond a fresh conversion.
+    #[must_use]
+    pub fn valid(&self, at: u64, ticks_per_second: u64) -> bool {
+        (if self.x == 0 {
+            self.y == 0 && !self.pressed
+        } else {
+            self.y != 0
+        }) && self.ready_at <= at.saturating_add(conversion_ticks(ticks_per_second))
+    }
+
     /// The interface at power-on: horizontal axis, no conversion, pen away.
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            pen: Pen::AWAY,
+            x: 0,
+            y: 0,
+            pressed: false,
             axis: Axis::Horizontal,
             held: 0,
             ready_at: 0,
@@ -202,7 +245,14 @@ impl GraphicBoard {
     /// The pen the host last reported.
     #[must_use]
     pub const fn pen(&self) -> Pen {
-        self.pen
+        Pen {
+            position: if self.x == 0 {
+                None
+            } else {
+                Some((self.x, self.y))
+            },
+            pressed: self.pressed,
+        }
     }
 
     /// The axis selected by the last write.
@@ -213,7 +263,11 @@ impl GraphicBoard {
 
     /// Accept a host report of the pen.
     pub const fn set_pen(&mut self, pen: Pen) {
-        self.pen = pen;
+        (self.x, self.y) = match pen.position {
+            Some((x, y)) if x != 0 && y != 0 => (x, y),
+            _ => (0, 0),
+        };
+        self.pressed = self.x != 0 && pen.pressed;
     }
 
     /// A write to the axis-select register at `at`. The conversion it starts
@@ -227,8 +281,7 @@ impl GraphicBoard {
     /// A read of the status register at `at` (quirks 4 to 6).
     #[must_use]
     pub const fn status(&self, at: u64) -> u8 {
-        let pressed = self.pen.pressed && self.pen.position.is_some();
-        let pen = if pressed { 0 } else { STATUS_PEN_UP };
+        let pen = if self.pressed { 0 } else { STATUS_PEN_UP };
         let busy = if at < self.ready_at { STATUS_BUSY } else { 0 };
         pen | busy
     }
@@ -239,10 +292,9 @@ impl GraphicBoard {
         if at < self.ready_at {
             return self.held;
         }
-        match (self.pen.position, self.axis) {
-            (Some((x, _)), Axis::Horizontal) => x,
-            (Some((_, y)), Axis::Vertical) => y,
-            (None, _) => 0,
+        match self.axis {
+            Axis::Horizontal => self.x,
+            Axis::Vertical => self.y,
         }
     }
 }
@@ -328,9 +380,16 @@ mod tests {
     }
 
     #[test]
-    fn pointer_fractions_cover_the_span_and_never_read_as_pen_away() {
-        assert_eq!(Pen::at_fraction(0, 0xffff, false).position, Some((1, 255)));
-        assert_eq!(Pen::at_fraction(0x8000, 0, true).position, Some((128, 1)));
+    fn tablet_pointer_fractions_cover_the_span_and_never_read_as_pen_away() {
+        // Single-source edge calibration (U-0559).
+        assert_eq!(
+            Pen::at_fraction(0xffff, 0x8000, true).position,
+            Some((251, 128))
+        );
+        assert_eq!(Pen::at_pixel(256, 0, true), Pen::AWAY);
+        assert_eq!(Pen::at_pixel(0, 192, true), Pen::AWAY);
+        assert_eq!(Pen::at_fraction(0, 0xffff, false).position, Some((4, 223)));
+        assert_eq!(Pen::at_fraction(0x8000, 0, true).position, Some((128, 32)));
         let mut last = 0;
         for fraction in (0..=u16::MAX).step_by(251) {
             let (x, _) = Pen::at_fraction(fraction, 0, false).position.unwrap();

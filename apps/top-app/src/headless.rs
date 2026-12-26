@@ -2404,6 +2404,7 @@ mod mdcd_tests {
 /// Hosted libretro headless entry using the same scripted runner (zero SDL
 /// windows or audio devices).
 pub(crate) fn run_libretro(core: &Path, rom: Option<&Path>, fields: u32) -> io::Result<()> {
+    let (core, options) = crate::launch::libretro::headless_core(core)?;
     run_on(
         Path::new("."),
         Script {
@@ -2413,9 +2414,9 @@ pub(crate) fn run_libretro(core: &Path, rom: Option<&Path>, fields: u32) -> io::
             opengl: None,
             commands: vec![
                 Action::OpenLibretro {
-                    core: core.into(),
+                    core,
                     rom: rom.map(Path::to_owned),
-                    options: BTreeMap::new(),
+                    options,
                 },
                 Action::Play {
                     fields,

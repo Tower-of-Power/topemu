@@ -19,7 +19,8 @@
 //! | Light Phaser, Paddle Control and Sports Pad | `top_sms::io::{PeripheralState, Device}` | No |
 //! | `SegaScope` 3-D glasses and card-slot adaptor / built-in shutter jack | `top_io::ShutterEye`, latch dispatch in `bus` | Eye type no; scheduled latch dispatch yes |
 //! | SC-3000 keyboard, 8255A, cassette and printer pins | `top_sms::io::{ScIo, ScContact}` models the keyboard and unconnected pins | No |
-//! | SG keyboard expansion, external Rapid Fire and Terebi Oekaki tablet | Documented in `top_sms::decode`, `top_sms::io` and `top_cart::sms` respectively | No implemented units |
+//! | SG keyboard expansion and external Rapid Fire | Documented in `top_sms::decode` and `top_sms::io` | No implemented units |
+//! | Terebi Oekaki tablet | `top_cart::sms::tablet` | Memory strobes and pen at the cut |
 //! | Enhanced PSG (optional software model) | `top_sms::enhanced_psg` | No |
 //! | Built-in Japanese SMS FM and Mark III expansion connector | `top_sms::{audio, decode}`, `top_audio::sms`; external FM Sound Unit documented only | No |
 //! | Game Gear EXT ports and Gear-to-Gear cable | `top_sms::{io::GgIo, link}`, `bus::LinkPort` | Cable and endpoint no; scheduled dispatch yes |
@@ -254,6 +255,7 @@ use core::num::NonZeroU32;
 
 use sha2::{Digest, Sha256};
 use top_bus::{Filter, Master, Receiving, RecordPhase, Transaction};
+use top_cart::sms::tablet::GraphicBoard;
 use top_cart::sms::{self as cart, BatterySave, Cartridge, Latches, PayloadIdentity};
 use top_state::{Get, MemBlock, MemClass, MemId, Pod, Put, StateError, Stateful, pod_struct};
 use top_time::{DomainId, DomainTimebase, Epoch, Time};
@@ -378,6 +380,7 @@ pod_struct!(BaseScalars {
 pub struct SmsScalars {
     base: BaseScalars,
     enhanced: Option<EnhancedPsg>,
+    tablet: Option<GraphicBoard>,
     ti: Option<ti::Scalars>,
     sc: Option<ScIo>,
 }
@@ -398,6 +401,8 @@ pod_struct!(SgScalars {
 });
 
 const SG_STATE_TAG: [u8; 4] = *b"SGSC";
+const TABLET_TAG: [u8; 4] = *b"SGBT";
+const TABLET_VERSION: u16 = 1;
 
 impl SmsScalars {
     fn sg(&self) -> Option<SgScalars> {
@@ -507,6 +512,7 @@ impl Stateful for SmsMachine {
             BoardVideo::Ti(vdp) => out.ti = Some(vdp.scalars()),
         }
         out.sc = self.sc;
+        out.tablet = self.cartridge.tablet();
         out.base.audio = self.audio.scalars();
         out.base.fm = self.audio.fm;
         out.enhanced = self.audio.enhanced.as_deref().copied();
@@ -521,6 +527,9 @@ impl Stateful for SmsMachine {
             BoardVideo::Ti(vdp) => vdp.load_scalars(&src.ti.expect("validated TI state")),
         }
         self.sc = src.sc;
+        if let (Some(board), Some(saved)) = (self.cartridge.tablet_mut(), src.tablet) {
+            *board = saved;
+        }
         self.audio.load_scalars(&src.base.audio);
         self.audio.fm = src.base.fm;
         if let (Some(target), Some(saved)) = (&mut self.audio.enhanced, &src.enhanced) {
@@ -536,6 +545,11 @@ impl Stateful for SmsMachine {
             w.put(&SG_STATE_TAG);
             1u16.put(w);
             SgScalars::describe(w);
+            if self.cartridge.tablet().is_some() {
+                w.put(&TABLET_TAG);
+                TABLET_VERSION.put(w);
+                GraphicBoard::describe(w);
+            }
             return;
         }
         Self::describe_instances(w);
@@ -549,6 +563,7 @@ impl Stateful for SmsMachine {
     fn positional_scalar_len(&self) -> usize {
         if self.config.3.is_some() {
             SgScalars::WIRE_LEN
+                + usize::from(self.cartridge.tablet().is_some()) * GraphicBoard::WIRE_LEN
         } else {
             Self::Scalars::WIRE_LEN + usize::from(self.config.2) * EnhancedPsg::WIRE_LEN
         }
@@ -557,6 +572,9 @@ impl Stateful for SmsMachine {
     fn put_positional<W: Put>(&self, scalars: &SmsScalars, w: &mut W) {
         if let Some(sg) = scalars.sg() {
             sg.put(w);
+            if let Some(tablet) = &scalars.tablet {
+                tablet.put(w);
+            }
             return;
         }
         scalars.put(w);
@@ -573,6 +591,9 @@ impl Stateful for SmsMachine {
         if let Some(mut sg) = scalars.sg() {
             sg.get(r)?;
             scalars.set_sg(&sg);
+            if let Some(tablet) = &mut scalars.tablet {
+                tablet.get(r)?;
+            }
             return Ok(());
         }
         scalars.get(r)?;
@@ -591,7 +612,12 @@ impl Stateful for SmsMachine {
         s: &SmsScalars,
         (board, cart, enhanced, ti): &Self::Config,
     ) -> Result<(), StateError> {
-        if s.enhanced.is_some() != *enhanced
+        // finish_cut advances audio through the last bus tick before the
+        // exclusive cut. Both the ADC deadline and audio use absolute MD ticks.
+        if s.tablet.is_some() != (*cart == cart::Board::sg(cart::SgWiring::Tablet))
+            || s.tablet
+                .is_some_and(|tablet| !tablet.valid(s.base.audio.at(), board.ticks_per_second()))
+            || s.enhanced.is_some() != *enhanced
             || s.enhanced.as_ref().is_some_and(|effects| {
                 !effects.valid()
                     || !s
@@ -707,6 +733,7 @@ impl Composition for Sms {
                 fm: m.audio.fm,
             },
             enhanced: m.audio.enhanced.as_deref().copied(),
+            tablet: m.cartridge.tablet(),
             ti: if let BoardVideo::Ti(vdp) = &m.vdp {
                 Some(vdp.scalars())
             } else {
@@ -744,6 +771,13 @@ impl SmsScalars {
                 SG_STATE_TAG,
                 top_state::scalar_hash(path, SG_STATE_TAG, &sg),
             );
+            if let Some(tablet) = &self.tablet {
+                f(
+                    path,
+                    TABLET_TAG,
+                    top_state::scalar_hash(path, TABLET_TAG, tablet),
+                );
+            }
             return;
         }
         let tag = SmsMachine::CHUNK;

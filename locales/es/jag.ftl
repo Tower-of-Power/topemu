@@ -79,7 +79,7 @@ debug-jag-bios-seek = solo búsqueda
 
 # Context: Jaguar General tab, the circuit board the cartridge image is put on. Room: ~24 characters.
 option-jag-cartridge-board = Placa del cartucho
-    .help = Skunkboard y GameDrive son para homebrew. Skunkboard necesita su firmware en Ajustes → BIOS: en su pantalla verde, pulsa Arriba para iniciar el juego, o A y Arriba si ocupa más de 4 MB. GameDrive admite imágenes de hasta 16 MB y no tiene tarjeta de memoria. El texto del programa aparece en la consola de texto del depurador: siempre con GameDrive, y con Skunkboard si eliges su consola de texto, que no tiene archivos ni teclado. No disponible en el modo Hardcore.
+    .help = Skunkboard necesita firmware en Ajustes → BIOS. En la pantalla verde, pulsa Arriba, o A y Arriba si el juego supera los 4 MB. GameDrive admite imágenes de hasta 16 MB. Ambas placas pueden mostrar texto en la consola del depurador. Las opciones con archivos o tarjeta cargan un .jag.zip opcional con el nombre de la partida en la carpeta de partidas guardadas. Usa la consola para exportar cambios o enviar texto a Skunkboard. No disponible en el modo Hardcore.
 # Context: Cartridge board choice: the board games were sold on.
 option-jag-cartridge-board-standard = Estándar
 # Context: Cartridge board choice: Skunkboard is a product name.
@@ -88,6 +88,18 @@ option-jag-cartridge-board-skunkboard = Skunkboard
 option-jag-cartridge-board-skunkboard-console = Skunkboard con consola de texto
 # Context: Cartridge board choice: GameDrive is a product name.
 option-jag-cartridge-board-gamedrive = GameDrive
+# Context: Cartridge board choice with file and keyboard services enabled.
+option-jag-cartridge-board-skunkboard-files = Skunkboard con archivos y entrada
+# Context: Cartridge board choice with a virtual memory card inserted.
+option-jag-cartridge-board-gamedrive-card = GameDrive con tarjeta de memoria
+# Context: Text console button that saves a snapshot of all virtual files.
+debug-jag-export = Exportar archivos en ZIP…
+# Context: Skunkboard text field label with maximum line length.
+debug-jag-input = Entrada (255 bytes)
+# Context: Button to queue one line for the next Skunkboard input request.
+debug-jag-send = Enviar línea
+# Context: Launch error for an invalid development cartridge ZIP at $path.
+jaguar-host-invalid = No se pudo cargar { $path }. Usa un ZIP con hasta 32 archivos y 512 KiB de datos. Los nombres deben ser rutas relativas de hasta 64 bytes.
 # Context: Debugger button and window title: text a program sends through its development cartridge. Room: ~24 characters.
 debug-jag-console = Consola de texto
 # Context: Debugger text console, checkbox that turns the console on.

@@ -100,22 +100,27 @@ fn fixture() -> Power<'static> {
 }
 
 pub(super) fn disc_fixture(disc: &str, sh: [&str; 2]) -> Power<'static> {
+    disc_fixture_in(&fixture_dir(), disc, sh)
+}
+
+pub(super) fn disc_fixture_in(dir: &std::path::Path, disc: &str, sh: [&str; 2]) -> Power<'static> {
+    let image = |name| fixture_image(dir, name);
     let mut p = power(Boot::Disc, Profile::Exact);
     p.firmware = S32xCdFirmware {
         cd: CdBios::new(
-            fixture_image("doubles/cd-bios.bin"),
+            image("doubles/cd-bios.bin"),
             CdRegion::Usa,
             CdModel::Model1,
             CdBiosStatus::Candidate,
         )
         .unwrap(),
         adapter: S32xFirmware {
-            overlay: fixture_image("doubles/x32-vectors.bin").try_into().unwrap(),
-            master: fixture_image(sh[0]).try_into().unwrap(),
-            slave: fixture_image(sh[1]).try_into().unwrap(),
+            overlay: image("doubles/x32-vectors.bin").try_into().unwrap(),
+            master: image(sh[0]).try_into().unwrap(),
+            slave: image(sh[1]).try_into().unwrap(),
         },
     };
-    let bin = fixture_image(disc);
+    let bin = image(disc);
     let mut sectors = vec![
         CdSector {
             raw: [0; 2352],
@@ -142,10 +147,13 @@ pub(super) fn disc_fixture(disc: &str, sh: [&str; 2]) -> Power<'static> {
     p
 }
 
-fn fixture_image(name: &str) -> Box<[u8]> {
-    let dir = std::path::PathBuf::from(
+fn fixture_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(
         std::env::var_os("TOP_32XCD_FIXTURE_DIR").expect("build testroms/32xcd first"),
-    );
+    )
+}
+
+fn fixture_image(dir: &std::path::Path, name: &str) -> Box<[u8]> {
     let bytes = std::fs::read(dir.join(name)).unwrap();
     let line = alloc::format!("{:x}  {name}", sha1::Sha1::digest(&bytes));
     assert!(
@@ -397,7 +405,7 @@ fn mode1_cart_handoff_and_checksum() {
         let p = fixture();
         let mut system = System::power_on_32xcd_mode1(
             S32xCdMode1Config::new(p.board, p.options, profile, p.firmware, p.discs, p.inserted),
-            top_cart::Image::from_raw(fixture_image("mode1.32x")),
+            top_cart::Image::from_raw(fixture_image(&fixture_dir(), "mode1.32x")),
             Box::default(),
             &[],
             None,

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 out=${1:?pass an empty output directory}
+mode=${2:-}
+[[ -z $mode || $mode == --same-only ]] || { echo "unknown option: $mode" >&2; exit 1; }
 [[ $out == /* ]] || out=$PWD/$out
 cd "$(dirname "$0")"
 mkdir -p "$out"
@@ -38,22 +40,24 @@ assemble_sh() {
     "${sh}objcopy" -O binary -j .text "$work/sh.elf" "$output"
 }
 
-assemble_sh sh-payload.s "$work/sh-payload.bin" 0x06000000
 assemble_sh firmware/sh-boot.s "$out/doubles/sh-master.bin" 0
 assemble_sh firmware/sh-boot.s "$out/doubles/sh-slave.bin" 0 --defsym SLAVE=1
 assemble_md firmware/x32-vectors.s "$out/doubles/x32-vectors.bin"
 assemble_md firmware/cd-sub.s "$work/cd-sub.bin"
 assemble_md firmware/cd-main.s "$out/doubles/cd-bios.bin"
-assemble_md sub.s "$work/sp.bin"
-assemble_md main.s "$work/ip.bin"
-assemble_md pcb-main.s "$work/pcb-ip.bin"
-assemble_sh firmware/pcb-sh.s "$out/doubles/pcb-master.bin" 0
-assemble_sh firmware/pcb-sh.s "$out/doubles/pcb-slave.bin" 0 --defsym SLAVE=1
-assemble_md main.s "$work/mode1-main.bin" --defsym MODE1=1
-assemble_md cart.s "$out/mode1.32x"
-python3 -B disc.py "$work" "$out"
+if [[ -z $mode ]]; then
+    assemble_sh sh-payload.s "$work/sh-payload.bin" 0x06000000
+    assemble_md sub.s "$work/sp.bin"
+    assemble_md main.s "$work/ip.bin"
+    assemble_md pcb-main.s "$work/pcb-ip.bin"
+    assemble_sh firmware/pcb-sh.s "$out/doubles/pcb-master.bin" 0
+    assemble_sh firmware/pcb-sh.s "$out/doubles/pcb-slave.bin" 0 --defsym SLAVE=1
+    assemble_md main.s "$work/mode1-main.bin" --defsym MODE1=1
+    assemble_md cart.s "$out/mode1.32x"
+    python3 -B disc.py "$work" "$out"
 
-python3 -B check.py "$out"
+    python3 -B check.py "$out"
+fi
 
 # Same firmware and track geometry as C2. Only the IP, SP and SH program vary.
 assemble_sh sh-payload.s "$work/sh-payload.bin" 0x06000000 --defsym DIFFERENTIAL=1
@@ -66,6 +70,11 @@ variant() {
     python3 -B disc.py "$work" "$dir" --pure-only
 }
 variant same
+if [[ $mode == --same-only ]]; then
+    # The fixture reader also requires all five inputs by name and digest.
+    (cd "$out" && sha1sum --check --ignore-missing -) < SHA1SUMS
+    exit 0
+fi
 variant blocked --defsym BLOCKED=1
 variant hold --defsym VDP_HOLD=1
 # Choose the command phase, then the first poll. The test checks the

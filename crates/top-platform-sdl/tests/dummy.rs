@@ -32,7 +32,7 @@ fn cocoa_drawable() {
         assert!(metal.isHidden());
         assert!(content.window().is_none());
         gl.make_current().unwrap();
-        drawable.update().unwrap();
+        assert_eq!(drawable.update().unwrap(), [12, 12]);
         gl.swap().unwrap();
         drop(drawable);
         assert_eq!(metal.isHidden(), hidden);

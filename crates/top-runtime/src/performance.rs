@@ -565,6 +565,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn batches_recover_a_read_cost_when_the_single_read_median_is_zero() {
+        // An 8 ns read on a 42 ns clock. A batch spans a non-integral
+        // number of ticks, so the endpoints depend on the starting phase.
+        let start = Instant::now();
+        let mut elapsed = 0;
+        let mut now = || {
+            elapsed += 8;
+            start + Duration::from_nanos(elapsed / 42 * 42)
+        };
+        let mut last = now();
+        let mut single = [Duration::ZERO; 255];
+        for delta in &mut single {
+            let next = now();
+            *delta = next - last;
+            last = next;
+        }
+        single.sort_unstable();
+        assert_eq!(single[single.len() / 2], Duration::ZERO);
+
+        let cost = clock_read_cost(now);
+        assert_eq!(cost.cost(1), Duration::from_nanos(8));
+        assert!(cost.batch_ns.abs_diff(8 * u128::from(ClockReadCost::READS)) < 42);
+    }
+
+    #[test]
     fn fine_clock_calibration_rejects_an_interrupted_batch() {
         let start = Instant::now();
         let mut elapsed = 0;

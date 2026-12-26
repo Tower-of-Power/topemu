@@ -406,8 +406,6 @@ pub enum ShellCommand {
     },
     /// Plug the Atari XEGS keyboard in or out.
     XegsKeyboard(bool),
-    /// Open the Atari XEGS on-screen keyboard.
-    ShowXegsKeyboard,
     OpenMegaLd {
         japan: bool,
     },
@@ -419,6 +417,7 @@ pub enum ShellCommand {
     /// Start a movie recording from here, or end the movie that records or
     /// plays.
     ToggleMovie,
+    InputRoll,
     /// Choose a movie of the running game and play it.
     PlayMovie,
     FindLibraryHack(GameId, usize),
@@ -2833,6 +2832,20 @@ impl Shell {
                     }
                     if let Some(label) = model.status.movie_label() {
                         menu_item(ui, &label, true, ShellCommand::ToggleMovie, out);
+                    }
+                    if model.status.movie.is_some()
+                        || self
+                            .compare
+                            .as_ref()
+                            .is_some_and(|view| view.locked.is_some())
+                    {
+                        menu_item(
+                            ui,
+                            &t!("shell-roll-title"),
+                            true,
+                            ShellCommand::InputRoll,
+                            out,
+                        );
                     }
                     if model.status.can_record_movie {
                         menu_item(

@@ -82,6 +82,8 @@ const TAP_PAD_PORT: u8 = 16;
 const TAP_KEYPAD_PORT: u8 = 24;
 /// Motion, four mouse button states per port; `dx` is the low level byte.
 const MOTION_PORT: u8 = 32;
+/// Same header as a controller event, then the declared number of line bytes.
+const SKUNKBOARD_LINE: u8 = 40;
 
 fn file(context: StateContext) -> Result<bool, StateError> {
     match context {
@@ -233,7 +235,7 @@ impl JagSession {
                 (2, 0) => MAGIC,
                 _ => return Err(StateError::Incompatible),
             };
-            let (journal, tail) = self.read_journal(chunk.payload, *magic)?;
+            let (journal, tail) = self.read_journal(chunk.payload, *magic, 0)?;
             if !tail.is_empty() {
                 return Err(StateError::Invalid);
             }
@@ -243,7 +245,7 @@ impl JagSession {
             if top_state::xxh64(0, body) != u64::from_le_bytes(*checksum) {
                 return Err(StateError::Invalid);
             }
-            self.read_journal(body, *MAGIC)?
+            self.read_journal(body, *MAGIC, self.system.jag_positional_len())?
         };
 
         let max_field = 2 * self.system.jag_nominal_field_ticks();
@@ -345,6 +347,7 @@ impl JagSession {
         &self,
         bytes: &'a [u8],
         magic: [u8; 4],
+        core_len: usize,
     ) -> Result<(Journal, &'a [u8]), StateError> {
         let mut bytes = bytes.strip_prefix(&magic).ok_or(StateError::Incompatible)?;
         for expected in self.initial_save_digests() {
@@ -381,10 +384,32 @@ impl JagSession {
         if count > INPUT_LIMIT {
             return Err(StateError::Invalid);
         }
-        let (events, tail) = bytes
-            .split_at_checked(count * EVENT_SIZE)
+        let len = bytes
+            .len()
+            .checked_sub(core_len)
             .ok_or(StateError::Invalid)?;
-        let events = decode_events(events, self.system.jag_cd_tray().is_some(), self.disc_count)?;
+        let (events, tail) = bytes.split_at(len);
+        let skunk = magic == *MAGIC && self.system.jag_skunkboard_input_space().is_some();
+        let max_extra =
+            top_core::jag::HOST_FILES_MAX_INPUT_LINES * top_core::jag::HOST_FILES_MAX_LINE_LEN;
+        if events.len() > count * EVENT_SIZE + max_extra {
+            return Err(StateError::Invalid);
+        }
+        let events = decode_events(
+            events,
+            self.system.jag_cd_tray().is_some(),
+            self.disc_count,
+            skunk,
+        )?;
+        if events.len() != count
+            || events
+                .iter()
+                .filter(|(_, event)| matches!(event, Input::SkunkboardLine(_)))
+                .count()
+                > top_core::jag::HOST_FILES_MAX_INPUT_LINES
+        {
+            return Err(StateError::Invalid);
+        }
         Ok((
             Journal {
                 events,
@@ -491,6 +516,10 @@ pub(super) fn encode_events<'a>(
 ) {
     for (at, event) in events {
         let (port, buttons) = match *event {
+            Input::SkunkboardLine(ref line) => (
+                SKUNKBOARD_LINE,
+                u16::try_from(line.len()).expect("validated Skunkboard line length"),
+            ),
             Input::Pad { port, buttons } => (port, buttons),
             Input::Reset => (2, 0),
             Input::Keypad { port, keys } => (KEYPAD_PORT + port, keys),
@@ -526,19 +555,24 @@ pub(super) fn encode_events<'a>(
         bytes.extend_from_slice(&at.edge.to_le_bytes());
         bytes.push(port);
         bytes.extend_from_slice(&buttons.to_le_bytes());
+        if let Input::SkunkboardLine(line) = event {
+            bytes.extend_from_slice(line);
+        }
     }
 }
 
 pub(super) fn decode_events(
-    bytes: &[u8],
+    mut bytes: &[u8],
     cd: bool,
     disc_count: u32,
+    skunk: bool,
 ) -> Result<InputQueue, StateError> {
-    if bytes.len() % EVENT_SIZE != 0 {
-        return Err(StateError::Invalid);
-    }
     let mut pending = VecDeque::new();
-    for record in bytes.chunks_exact(EVENT_SIZE) {
+    while !bytes.is_empty() {
+        let (record, rest) = bytes
+            .split_at_checked(EVENT_SIZE)
+            .ok_or(StateError::Invalid)?;
+        bytes = rest;
         let (edge, rest) = record.split_first_chunk().ok_or(StateError::Invalid)?;
         let (&port, buttons) = rest.split_first().ok_or(StateError::Invalid)?;
         let edge = u64::from_le_bytes(*edge);
@@ -551,6 +585,16 @@ pub(super) fn decode_events(
             return Err(StateError::Invalid);
         }
         let event = match port {
+            SKUNKBOARD_LINE => {
+                if !skunk {
+                    return Err(StateError::Incompatible);
+                }
+                let (line, tail) = bytes
+                    .split_at_checked(usize::from(buttons))
+                    .ok_or(StateError::Invalid)?;
+                bytes = tail;
+                Input::skunkboard_line(line).ok_or(StateError::Invalid)?
+            }
             0 | 1 => Input::Pad { port, buttons },
             2 if buttons == 0 => Input::Reset,
             3 if cd && buttons <= 1 => Input::Tray(buttons == 1),
@@ -615,6 +659,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn skunkboard_journal_rejects_bad_lines_and_other_boards() {
+        let mut bytes = 0_u64.to_le_bytes().to_vec();
+        bytes.extend([SKUNKBOARD_LINE, 2, 0, b'A']);
+        assert_eq!(
+            decode_events(&bytes, false, 0, true),
+            Err(StateError::Invalid)
+        );
+        bytes.push(0);
+        assert_eq!(
+            decode_events(&bytes, false, 0, true),
+            Err(StateError::Invalid)
+        );
+        *bytes.last_mut().unwrap() = b'B';
+        assert_eq!(
+            decode_events(&bytes, false, 0, false),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(decode_events(&bytes, false, 0, true).unwrap().len(), 1);
+        bytes[9..11].copy_from_slice(&256_u16.to_le_bytes());
+        bytes.resize(EVENT_SIZE + 256, b'C');
+        assert_eq!(
+            decode_events(&bytes, false, 0, true),
+            Err(StateError::Invalid)
+        );
+    }
+
+    #[test]
     fn a_recorded_journal_replays_the_same_port_state() {
         // Tick, journal port byte and levels: buttons on both pads, keypad
         // keys on both, then a release that leaves the other group held.
@@ -632,7 +703,7 @@ mod tests {
             journal.push(port);
             journal.extend_from_slice(&levels.to_le_bytes());
         }
-        let events = decode_events(&journal, false, 0).unwrap();
+        let events = decode_events(&journal, false, 0, false).unwrap();
         let mut encoded = Vec::new();
         encode_events(&events, &mut encoded);
         assert_eq!(encoded, journal);
@@ -691,11 +762,14 @@ mod tests {
         .collect();
         let mut journal = Vec::new();
         encode_events(&events, &mut journal);
-        assert_eq!(decode_events(&journal, false, 0).unwrap(), events);
+        assert_eq!(decode_events(&journal, false, 0, false).unwrap(), events);
         // A mouse does not fit the first port.
         let mut refused = 8_u64.to_le_bytes().to_vec();
         refused.extend_from_slice(&[ATTACH_PORT, Controller::MouseSt as u8, 0]);
-        assert_eq!(decode_events(&refused, false, 0), Err(StateError::Invalid));
+        assert_eq!(
+            decode_events(&refused, false, 0, false),
+            Err(StateError::Invalid)
+        );
     }
 
     #[test]
@@ -703,6 +777,9 @@ mod tests {
         let mut journal = 8_u64.to_le_bytes().to_vec();
         journal.push(KEYPAD_PORT);
         journal.extend_from_slice(&0x1000_u16.to_le_bytes());
-        assert_eq!(decode_events(&journal, false, 0), Err(StateError::Invalid));
+        assert_eq!(
+            decode_events(&journal, false, 0, false),
+            Err(StateError::Invalid)
+        );
     }
 }

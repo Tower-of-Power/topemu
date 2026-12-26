@@ -83,3 +83,26 @@ md-find-disc-found = Disco de Mega CD encontrado: { $files }
 md-disc-x32-detected = Este disco busca un 32X. A partir de ahora se inicia en el 32X CD.
 # Context: Notice well into a game on the Mega CD. The quoted names are library-disc-system and library-disc-use-32x-cd. Room: two lines.
 md-disc-x32-late = Este disco también busca un 32X. Para jugar con él, elige “Usar 32X CD” en “Sistema del disco”, en los detalles del juego.
+
+## Mega EverDrive PRO.
+
+# Context: Game settings, disc-first 32X CD. Label for a shared battery slot.
+md-pro-battery = Batería compartida (16 MiB)
+# Context: Why the battery is shared and what write protection covers.
+md-pro-battery-help = Los juegos de la misma ranura comparten partidas. La protección impide que este juego las modifique.
+# Context: Game settings, heading above the virtual card folder.
+md-pro-sd = Tarjeta SD virtual de Mega EverDrive PRO
+# Context: Button to open the system folder picker.
+md-pro-sd-choose = Elegir carpeta…
+# Context: Button to remove this game’s override without deleting files.
+md-pro-sd-clear = Quitar selección
+# Context: TOP_PRO_SD is the literal name of an environment variable.
+md-pro-sd-fallback = Si el juego no tiene una carpeta asignada, se usará TOP_PRO_SD si está definida.
+# Context: Virtual card limits and saved state compatibility.
+md-pro-sd-help = Elige una carpeta con un máximo de 64 archivos y 16 MiB en total. Los estados guardados requieren que los nombres y el contenido de los archivos sean los mismos.
+# Context: Dialog title above the path and technical error.
+md-pro-sd-error = No se pudo asignar la carpeta de la SD virtual
+# Context: Saved state refused. $slot is the saved state slot number.
+md-pro-state-mismatch = La ranura { $slot } requiere la misma tarjeta SD virtual de Mega EverDrive PRO. Restaura el contenido original de la carpeta, comprueba la carpeta en los ajustes del juego y vuelve a iniciar el juego.
+# Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
+md-pro-slot-invalid = Ranura de batería no válida. Elige una del 1 al 9.

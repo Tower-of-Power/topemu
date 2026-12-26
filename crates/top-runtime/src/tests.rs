@@ -57,6 +57,8 @@ pub(crate) struct ScriptedPattern {
     pub(crate) samples: u64,
     pub(crate) fixture: TestPatternSession,
     pub(crate) mark_audio: bool,
+    /// Optional one-pixel display driven solely by port one's pad events.
+    pub(crate) pad_color: Option<[u8; 4]>,
     pub(crate) pad_events: mpsc::Sender<(u64, HostEvent)>,
     pub(crate) clock: VirtualClock,
     pub(crate) started: mpsc::Sender<u64>,
@@ -254,6 +256,11 @@ impl CoreSession for ScriptedPattern {
         if matches!(ev.kind, HostEventKind::Clock { .. }) {
             return Err(EventError::Unsupported);
         }
+        if let Some(color) = &mut self.pad_color
+            && let HostEventKind::Pad { port: 0, buttons } = &ev.kind
+        {
+            *color = if *buttons == 0 { [0; 4] } else { [255; 4] };
+        }
         let _ = self.pad_events.send((self.fields(), ev.clone()));
         self.fixture.push_event(ev)
     }
@@ -305,7 +312,16 @@ impl CoreSession for ScriptedPattern {
             effects: out.effects,
         };
         let result = self.fixture.run_frame(ctl, &mut fixture_out);
-        out.video = fixture_out.video;
+        out.video = match (self.pad_color.as_ref(), fixture_out.video) {
+            (Some(pixels), VideoOut::Software(frame)) => VideoOut::Software(FrameRef {
+                pixels,
+                width: 1,
+                height: 1,
+                pitch: 4,
+                ..frame
+            }),
+            (_, video) => video,
+        };
         field.hash(&mut audio.hash);
         if let VideoOut::Software(frame) = &out.video {
             frame.pixels.hash(&mut audio.hash);
@@ -374,16 +390,22 @@ impl Rig {
     }
 
     fn at_rate(options: RuntimeOptions, mark_audio: bool, fps: u64) -> Self {
-        Self::build(options, mark_audio, fps, false)
+        Self::build(options, mark_audio, fps, false, None)
     }
 
     /// A 60 fps session of variable field length: it reports the length of
     /// every field and declares `FIELD` ticks, `FIELD / 2` tolerance.
     fn fixed_vsync() -> Self {
-        Self::build(RuntimeOptions::default(), false, 60, true)
+        Self::build(RuntimeOptions::default(), false, 60, true, None)
     }
 
-    fn build(options: RuntimeOptions, mark_audio: bool, fps: u64, fixed_vsync: bool) -> Self {
+    fn build(
+        options: RuntimeOptions,
+        mark_audio: bool,
+        fps: u64,
+        fixed_vsync: bool,
+        pad_color: Option<[u8; 4]>,
+    ) -> Self {
         let cadence = Arc::new(Mutex::new(FieldCadence {
             ticks: FIELD,
             aligned: true,
@@ -403,6 +425,7 @@ impl Rig {
                 samples: FIELD,
                 fixture: TestPatternSession::new(),
                 mark_audio,
+                pad_color,
                 clock: fixture_clock,
                 started,
                 pad_events: tx,
@@ -703,7 +726,7 @@ pub(crate) fn native_running(program: &[u8]) -> top_session::DebugSession {
     native_from_image(&rom, None)
 }
 
-fn native_from_image(rom: &[u8], initial: Option<&[u8]>) -> top_session::DebugSession {
+pub(crate) fn native_from_image(rom: &[u8], initial: Option<&[u8]>) -> top_session::DebugSession {
     use top_core::{Board, MdOptions, System, cartridge::Format};
     use top_session::DebugSession;
 

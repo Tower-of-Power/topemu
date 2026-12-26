@@ -484,7 +484,7 @@ fn vgm_export_midi_round_trip_and_schema_9_migration_work() {
     let downgraded = text.replace("version = 9", "version = 8");
     assert!(format::read_song(&downgraded).is_err());
 
-    // Older fixtures (including v8 Lynx and v6 NGP) still migrate cleanly to schema 9.
+    // Older fixtures (including v8 Lynx and v6 NGP) still migrate cleanly to the current schema.
     let migrated_lynx = format::read_song(include_str!("fixtures/lynx.topsong")).unwrap();
     assert_eq!(migrated_lynx.version, SCHEMA);
     let migrated = format::read_song(include_str!("fixtures/ngp.topsong")).unwrap();

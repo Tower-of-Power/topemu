@@ -8,6 +8,14 @@ use top_host_api::{
     SourceId, SourceView, StepUnit, Time, TraceCpuMask, WriterOrigin,
 };
 
+/// Only an explicit export needs a copy of the cartridge's virtual files.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum ConsoleRequest {
+    Off,
+    Text,
+    TextAndJagFiles,
+}
+
 /// An owned request for the debugger's visible data. Capture it on the core
 /// thread, then paint from the resulting view on the UI thread.
 #[derive(Clone, Eq, PartialEq)]
@@ -20,7 +28,7 @@ pub struct ViewRequest {
     pub(super) interleaved_source: bool,
     pub(super) vdp: Option<crate::vdp::Capture>,
     pub(super) windows: Vec<Option<memory::Request>>,
-    pub(super) console: bool,
+    pub(super) console: ConsoleRequest,
     /// The storage, address and length of each RAM watch, while the list is
     /// on screen.
     pub(super) watches: Option<Vec<(AddressSpace, u64, usize)>>,
@@ -134,7 +142,7 @@ impl ViewRequest {
             interleaved_source: false,
             vdp: Some(capture),
             windows: Vec::new(),
-            console: false,
+            console: ConsoleRequest::Off,
             watches: None,
         }
     }
@@ -150,11 +158,19 @@ impl ViewRequest {
         if let Some(capture) = self.vdp {
             capture.sample(probe);
         }
-        let console = self.console.then(|| probe.kdebug_console()).flatten();
+        let console = match self.console {
+            ConsoleRequest::Off => None,
+            ConsoleRequest::Text | ConsoleRequest::TextAndJagFiles => probe.kdebug_console(),
+        };
+        let export = self.console == ConsoleRequest::TextAndJagFiles;
+        let jag_host = console
+            .as_ref()
+            .and_then(|_| probe.jag_ext()?.jag_host_view(export));
         let pce_print_address = probe.pce_print_address();
         if !self.cpus && self.windows.is_empty() && self.watches.is_none() {
             return View {
                 console,
+                jag_host,
                 pce_print_address,
                 ..View::default()
             };
@@ -234,6 +250,7 @@ impl ViewRequest {
             searchable: probe.searchable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
+            jag_host,
             pce_print_address,
             data,
             memory,
@@ -383,6 +400,7 @@ pub struct View {
     /// The physical views that the memory search and the watch list read.
     searchable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
+    pub(super) jag_host: Option<top_host_api::JagHostView>,
     pub(super) pce_print_address: Option<top_host_api::PceCodeAddress>,
     cpus: Vec<DebugCpu>,
     /// The session's names for its sources and spaces. Without them a

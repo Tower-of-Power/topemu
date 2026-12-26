@@ -172,6 +172,7 @@ impl Session {
         let cut = self.machine.cut();
         let domain = match self.machine {
             Backend::Native(_) => "native_frame".into(),
+            Backend::Host(_) if self.info.system == "libretro" => "libretro_frame".into(),
             Backend::Host(_) => format!("{:?}", cut.domain),
         };
         let mut value = json!({

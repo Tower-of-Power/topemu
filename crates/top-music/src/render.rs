@@ -20,6 +20,7 @@ pub use top_sound_rig::sms::{OutputSource, SmsChannel};
 use top_sound_rig::{
     BoardRig, EventLog, SoundRig,
     a2600::{BOOT_LINES, TiaRig, TiaWrite},
+    a7800::{A7800Rig, A7800Write},
     gb::{self, GbRig, GbVariant, GbWrite},
     lynx::{Board as LynxBoard, LynxRig, LynxWrite},
     neogeo::{Board as NeoGeoBoard, NeoGeoRig, NeoGeoWrite},
@@ -91,6 +92,7 @@ enum Events {
     Ngcd(EventLog<NgcdWrite>, Vec<u8>),
     NeoGeo(EventLog<NeoGeoWrite>, NeoGeoBoard, Vec<u8>, Option<Vec<u8>>),
     Tia(EventLog<TiaWrite>),
+    A7800(EventLog<A7800Write>),
     Ngp(EventLog<NgpWrite>),
     Lynx(EventLog<LynxWrite>, LynxBoard),
     Gb(EventLog<GbWrite>, GbVariant),
@@ -105,6 +107,7 @@ pub enum Channel {
     Ngcd(NgcdChannel),
     NeoGeo(NeoGeoChannel),
     Tia(TiaChannel),
+    A7800(u8),
     Lynx(LynxChannel),
     Gb(GbChannel),
 }
@@ -119,6 +122,7 @@ type EventRig<'a> = BoardRig<
     &'a EventLog<NeoGeoWrite>,
     &'a EventLog<LynxWrite>,
     &'a EventLog<GbWrite>,
+    &'a EventLog<A7800Write>,
 >;
 
 impl Renderer {
@@ -290,6 +294,15 @@ impl Renderer {
                 });
                 BoardRig::A2600(Box::new(rig))
             }
+            Events::A7800(events) => {
+                let mut rig = A7800Rig::new(events, self.profile.is_pal());
+                match channel {
+                    Some(Channel::A7800(column)) if rig.solo(column) => (),
+                    Some(_) => return Err(Error::Stem),
+                    None => (),
+                }
+                BoardRig::A7800(Box::new(rig))
+            }
             Events::Ngp(events) => {
                 if channel.is_some() {
                     return Err(Error::Stem);
@@ -346,6 +359,10 @@ fn compile_events(song: &Song, subsong: usize) -> Result<(Events, u64, Option<u6
         let compiled = compiler::tia::compile(song, subsong, opts).map_err(Error::Compile)?;
         let (end, start) = (compiled.end_time(), compiled.loop_time());
         Ok((Events::Tia(compiled.events), end, start))
+    } else if song.target == System::A7800 {
+        let compiled = compiler::a7800::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let (end, start) = (compiled.end_time(), compiled.loop_time());
+        Ok((Events::A7800(compiled.events), end, start))
     } else if song.target == System::Ngp {
         let compiled = compiler::ngp::compile(song, subsong, opts).map_err(Error::Compile)?;
         let (end, start) = (compiled.end_time(), compiled.loop_time());

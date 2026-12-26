@@ -37,14 +37,19 @@ Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official
 
 ## Processor
 
+[R-02](sh4.md) pairs the [234 instruction forms and timings](sh4-timing.tsv)
+with the decoder and records [exception priorities](sh4-exceptions.tsv).
+The notes identify the manual editions, the two extra decoder entries and
+the limits of the guarantees for undefined FPU words.
+
 | Fact | Evidence | Confidence |
 | --- | --- | --- |
 | Hitachi SH7091 (HD6417091), an SH-4 of the SH7750 group in a Sega-specific package. Little-endian on this board. | R3 ch. 1, R10 | `consensus` |
 | Clocks, as printed: CPU core 200 MHz, bus 100 MHz, peripheral module clock 50 MHz (the manual's frequency mode with ratios 1 : 1/2 : 1/4). | R1 s. 10, R3 ch. 2 | `official` |
 | The CPU core runs at 199.5 MHz ([ADR-0060](../../adr/0060-dreamcast-family.md) §2): a clock generator makes its input clock from a 13.5 MHz crystal, and the processor multiplies it by 6. | service manual (crystal), two measurements on consoles (rate) | `inferred`; U-5280 |
-| Two-way superscalar, five-stage pipeline; instructions are 16 bits; issue rate and latency per instruction are tabulated. | R2 s. 8 | `official` |
+| Two-way issue with five or six basic stages and 16-bit instructions. | R2 §7.1 p143, [R-02](sh4.md) H §8.1 pp231–232 | `official` |
 | Register model: R0..R15 with R0..R7 banked twice (SR.RB), SR, SSR, SPC, GBR, VBR, SGR, DBR, MACH, MACL, PR, PC; FPU with FPSCR, FPUL and two banks of 16 single registers (FR / XF) that pair into 8 doubles (DR / XD) each; FPSCR.FR swaps the banks, FPSCR.SZ selects 64-bit FMOV, FPSCR.PR selects precision. | R1 s. 2, R2 s. 2 | `official` |
-| Vector instructions FIPR (4-element inner product) and FTRV (4x4 matrix by vector), and the approximations FSCA and FSRRA. The manual gives error bounds for the approximations, not bit patterns. | R2 s. 9 | `official`; exact results are unknown U-5201 (FSCA, FSRRA) and U-5205 (FIPR, FTRV, denormals) |
+| FIPR computes a four-element inner product and FTRV multiplies a 4×4 matrix by a vector. FSCA and FSRRA are absent from the editions checked in R-02. | R2 §§9.31, 9.47 pp270, 306, [R-02](sh4.md) | `official` for FIPR and FTRV, exact results open in U-5205. FSCA and FSRRA remain U-5201 and U-5203. |
 | MMU: 64-entry fully associative unified TLB and 4-entry instruction TLB, page sizes 1 KiB, 4 KiB, 64 KiB, 1 MiB, address-space identifier of 8 bits, single and multiple virtual memory modes. | R1 s. 3 | `official` |
 | Caches: 8 KiB instruction, 16 KiB operand, direct mapped, 32-byte lines; operand cache index mode and RAM mode; two 32-byte store queues at 0xE0000000..0xE3FFFFFF written back by PREF, with the target area taken from QACR0 / QACR1. | R1 s. 4 | `official` |
 | Exceptions: reset vector 0xA0000000; general exceptions at VBR + 0x100, TLB misses at VBR + 0x400, interrupts at VBR + 0x600; cause codes in EXPEVT and INTEVT; TRAPA code in TRA. | R1 s. 5 | `official` |

@@ -524,7 +524,7 @@ mod tests {
     #[test]
     fn projects_catalog_and_associations_into_settings_page() {
         let dir = tempfile::tempdir().unwrap();
-        let cores_dir = dir.path().join("Cores");
+        let cores_dir = crate::folders::Folders::legacy(dir.path().to_owned()).default_cores();
         fs::create_dir_all(&cores_dir).unwrap();
         let ext = CoreCatalog::platform_core_extension();
         let core_a = cores_dir.join(format!("alpha_libretro{ext}"));
@@ -558,7 +558,7 @@ mod tests {
             .insert("custom".into(), core_b.clone());
 
         let page = project_settings_page(&catalog, &cores_dir, &config, Some("warning"));
-        assert_eq!(page.default_cores_dir, cores_dir);
+        assert_eq!(page.default_cores_dir, dir.path().join("Libretro"));
         assert_eq!(page.cores_dirs, vec![dir.path().join("extra")]);
         assert_eq!(page.last_error.as_deref(), Some("warning"));
         assert!(!page.scanning);

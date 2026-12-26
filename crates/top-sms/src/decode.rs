@@ -248,13 +248,15 @@ pub fn store_and_strobe(
     cart: Option<&mut Cartridge>,
     address: u16,
     value: u8,
+    at: u64,
+    ticks_per_second: u64,
 ) {
     if let Some(wram) = wram {
         assert!(wram.set(usize::from(address) & (wram.len() - 1), value));
     }
     if let Some(cart) = cart {
         cart.store(address, value);
-        cart.strobe(address, value);
+        cart.strobe_at(address, value, at, ticks_per_second);
     }
 }
 
@@ -301,8 +303,10 @@ pub fn read_media(
     cartridge: &Cartridge,
     io: &Io,
     addr: u16,
+    at: u64,
 ) -> u8 {
-    let cart = (board.is_gg() || io.memory_control & 0x40 == 0).then(|| cartridge.read(addr));
+    let cart =
+        (board.is_gg() || io.memory_control & 0x40 == 0).then(|| cartridge.read_at(addr, at));
     let bios = bios
         .filter(|_| io.memory_control & 8 == 0)
         .and_then(|bios| bios.read(addr, io.bios_pages));

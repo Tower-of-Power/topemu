@@ -31,4 +31,7 @@ On the board, record both values at a grid of measured positions, on more than o
 
 ## Current implementation choice
 
-Both axes use 1 to 255 over the whole window, with the origin at the top left (`crates/top-cart/src/sms/tablet.rs:153-166`). The vertical offset of the two emulators is not applied.
+The declared surface has 256 columns and 192 rows. `Pen::at_pixel` in
+`crates/top-cart/src/sms/tablet.rs:172-181` limits X to 4–251 and adds 32 to Y.
+This preserves the common vertical bias and uses the single-source MAME
+limits pending a measurement. Zero remains reserved for a missing pen.

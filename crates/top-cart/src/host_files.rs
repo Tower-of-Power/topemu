@@ -24,7 +24,6 @@
 use alloc::{
     boxed::Box,
     string::{String, ToString},
-    vec,
     vec::Vec,
 };
 use core::fmt;
@@ -120,6 +119,12 @@ pub fn normalize_dir_path(raw: &[u8]) -> Option<String> {
     normalize_file_path(raw)
 }
 
+/// Directories are implicit. A file cannot also contain another file.
+fn is_parent(parent: &str, path: &str) -> bool {
+    path.strip_prefix(parent)
+        .is_some_and(|tail| tail.starts_with('/'))
+}
+
 /// Validate a Skunkboard typed-input line (no NUL or line breaks, bounded by
 /// [`MAX_LINE_LEN`]).
 #[must_use]
@@ -169,9 +174,15 @@ impl HostFileImage {
             sorted.push((path, bytes.to_vec().into_boxed_slice()));
         }
         sorted.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
-        for pair in sorted.windows(2) {
-            if pair[0].0 == pair[1].0 {
+        for (index, (path, _)) in sorted.iter().enumerate() {
+            if index > 0 && sorted[index - 1].0 == *path {
                 return Err(HostFileError::DuplicatePath);
+            }
+            if sorted[..index]
+                .iter()
+                .any(|(name, _)| is_parent(name, path))
+            {
+                return Err(HostFileError::InvalidPath);
             }
         }
         Ok(Self {
@@ -323,8 +334,14 @@ impl HostFiles {
     /// Create a brand-new empty file; returns `None` if it already exists or
     /// the table is full.
     pub(crate) fn create_new(&mut self, state: &mut HostFilesState, path: &str) -> Option<u8> {
-        if self.find(state, path).is_some() || usize::from(state.file_count) >= MAX_FILES {
+        if usize::from(state.file_count) >= MAX_FILES {
             return None;
+        }
+        for slot in 0..state.file_count {
+            let name = self.entry(slot)?.name;
+            if name == path || is_parent(&name, path) || is_parent(path, &name) {
+                return None;
+            }
         }
         let slot = state.file_count;
         self.write_entry(slot, path, state.used_bytes, 0, 0);
@@ -341,7 +358,10 @@ impl HostFiles {
     ) -> Option<u8> {
         if let Some(slot) = self.find(state, path) {
             let entry = self.entry(slot)?;
-            self.write_entry(slot, &entry.name, entry.offset, 0, entry.cap);
+            if entry.offset + entry.cap == state.used_bytes {
+                state.used_bytes = entry.offset;
+            }
+            self.write_entry(slot, &entry.name, state.used_bytes, 0, 0);
             state.generation = state.generation.wrapping_add(1);
             return Some(slot);
         }
@@ -372,28 +392,34 @@ impl HostFiles {
         (self.read_at(slot, pos, &mut buf) == 1).then_some(buf[0])
     }
 
-    /// Pack all active files contiguously from arena offset 0 to reclaim dead
-    /// space from relocated or truncated files.
-    fn compact(&mut self, state: &mut HostFilesState) {
-        let mut cursor = 0u32;
-        let mut entries = Vec::with_capacity(usize::from(state.file_count));
-        for slot in 0..state.file_count {
-            if let Some(entry) = self.entry(slot) {
-                let start = HEADER_LEN + entry.offset as usize;
-                let end = start + entry.len as usize;
-                let data = self.memory.bytes()[start..end].to_vec();
-                entries.push((slot, entry.name, data));
+    /// Move the growing file to the end. Count its new size only once, even
+    /// when there is no space for a second copy in the arena. Stage all reads
+    /// before moving any bytes, so a failed allocation leaves the card intact.
+    fn move_to_end(&mut self, count: u8, slot: u8, growing: &Entry, need: u32) -> Option<u32> {
+        let mut entries = Vec::new();
+        let mut total = need as usize;
+        for other in (0..count).filter(|&other| other != slot) {
+            let entry = self.entry(other)?;
+            total += entry.len as usize;
+            if total > DATA_LEN {
+                return None;
             }
+            let start = HEADER_LEN + entry.offset as usize;
+            let data = self.memory.bytes()[start..start + entry.len as usize].to_vec();
+            entries.push((other, entry, data));
         }
-        for (slot, name, data) in entries {
-            let len = u32::try_from(data.len()).expect("validated against DATA_LEN");
-            let dst = HEADER_LEN + cursor as usize;
-            let written = self.memory.write(dst, &data);
+        let start = HEADER_LEN + growing.offset as usize;
+        let prefix = self.memory.bytes()[start..start + growing.len as usize].to_vec();
+        let mut offset = 0;
+        for (other, entry, data) in entries {
+            let written = self.memory.write(HEADER_LEN + offset as usize, &data);
             debug_assert!(written);
-            self.write_entry(slot, &name, cursor, len, len);
-            cursor += len;
+            self.write_entry(other, &entry.name, offset, entry.len, entry.len);
+            offset += entry.len;
         }
-        state.used_bytes = cursor;
+        let written = self.memory.write(HEADER_LEN + offset as usize, &prefix);
+        debug_assert!(written);
+        Some(offset)
     }
 
     /// Write `data` at `pos` inside `slot`, extending or relocating the file
@@ -419,56 +445,32 @@ impl HostFiles {
         if (new_len as usize) > DATA_LEN {
             return false;
         }
-        if new_len <= entry.cap {
-            if pos > entry.len {
-                let gap_start = HEADER_LEN + entry.offset as usize + entry.len as usize;
-                let gap_len = (pos - entry.len) as usize;
-                let filled = self.memory.fill(gap_start, gap_len, 0);
-                debug_assert!(filled);
+        let mut offset = entry.offset;
+        if new_len > entry.cap {
+            // GameDrive streams one byte per port access. Once a file is at
+            // the tail, extending it in place costs no more copies.
+            if entry.offset + entry.cap != state.used_bytes
+                || offset as usize + new_len as usize > DATA_LEN
+            {
+                let Some(tail) = self.move_to_end(state.file_count, slot, &entry, new_len) else {
+                    return false;
+                };
+                offset = tail;
             }
-            if !data.is_empty() {
-                let dst = HEADER_LEN + entry.offset as usize + pos as usize;
-                let written = self.memory.write(dst, data);
-                debug_assert!(written);
-            }
-            self.write_entry(slot, &entry.name, entry.offset, new_len, entry.cap);
-            state.generation = state.generation.wrapping_add(1);
-            return true;
+            state.used_bytes = offset + new_len;
         }
-
-        // Relocate to the tail of the arena; compact first if tail room is tight.
-        let need = new_len as usize;
-        if (state.used_bytes as usize)
-            .checked_add(need)
-            .is_none_or(|sum| sum > DATA_LEN)
-        {
-            self.compact(state);
+        let start = HEADER_LEN + offset as usize;
+        if pos > entry.len {
+            let filled =
+                self.memory
+                    .fill(start + entry.len as usize, (pos - entry.len) as usize, 0);
+            debug_assert!(filled);
         }
-        let Some(entry) = self.entry(slot) else {
-            return false;
-        };
-        if (state.used_bytes as usize)
-            .checked_add(need)
-            .is_none_or(|sum| sum > DATA_LEN)
-        {
-            return false;
-        }
-
-        let old_start = HEADER_LEN + entry.offset as usize;
-        let old_end = old_start + entry.len as usize;
-        let Some(old_bytes) = self.memory.bytes().get(old_start..old_end) else {
-            return false;
-        };
-        let mut relocated = vec![0u8; need];
-        relocated[..entry.len as usize].copy_from_slice(old_bytes);
-        relocated[pos as usize..end_pos as usize].copy_from_slice(data);
-
-        let new_offset = state.used_bytes;
-        let dst = HEADER_LEN + new_offset as usize;
-        let written = self.memory.write(dst, &relocated);
+        let written = self.memory.write(start + pos as usize, data);
         debug_assert!(written);
-        self.write_entry(slot, &entry.name, new_offset, new_len, new_len);
-        state.used_bytes = new_offset + new_len;
+        if new_len != entry.len {
+            self.write_entry(slot, &entry.name, offset, new_len, new_len.max(entry.cap));
+        }
         state.generation = state.generation.wrapping_add(1);
         true
     }
@@ -542,6 +544,7 @@ impl HostFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     fn test_id() -> MemId {
         MemId {
@@ -614,6 +617,76 @@ mod tests {
             HostFileImage::from_entries(&[("big.bin", too_big.as_slice())]),
             Err(HostFileError::StoreFull)
         );
+    }
+
+    #[test]
+    fn gamedrive_relocating_a_non_tail_file_preserves_both_patterns() {
+        let initial =
+            HostFileImage::from_entries(&[("a", b"0123456789"), ("b", b"abcdefghij")]).unwrap();
+        let (mut store, mut state) = HostFiles::new(test_id(), &initial);
+        assert!(store.write_at(&mut state, 0, 10, b"XYZ"));
+        assert_eq!(
+            store.export_files(&state),
+            vec![
+                ("a".into(), b"0123456789XYZ".to_vec()),
+                ("b".into(), b"abcdefghij".to_vec())
+            ]
+        );
+    }
+
+    #[test]
+    fn skunkboard_regrowth_after_truncation_cannot_alias_a_relocated_file() {
+        let initial = HostFileImage::from_entries(&[
+            ("a", b"old head".as_slice()),
+            ("b", b"middle"),
+            ("c", b"tail"),
+        ])
+        .unwrap();
+        let (mut store, mut state) = HostFiles::new(test_id(), &initial);
+        assert_eq!(store.create_or_truncate(&mut state, "a"), Some(0));
+        assert!(store.write_at(&mut state, 2, 4, b"!"));
+        assert!(store.write_at(&mut state, 1, 6, b"?"));
+        assert!(store.write_at(&mut state, 0, 2, b"new"));
+        assert_eq!(
+            store.export_files(&state),
+            vec![
+                ("a".into(), b"\0\0new".to_vec()),
+                ("b".into(), b"middle?".to_vec()),
+                ("c".into(), b"tail!".to_vec())
+            ]
+        );
+    }
+
+    #[test]
+    fn gamedrive_rejects_file_directory_collisions_at_launch_and_on_create() {
+        assert_eq!(
+            HostFileImage::from_entries(&[("a", b"x"), ("a-1", b"y"), ("a/b", b"z")]),
+            Err(HostFileError::InvalidPath),
+        );
+        let initial = HostFileImage::from_entries(&[("a/b", b"x"), ("c", b"y")]).unwrap();
+        let (mut store, mut state) = HostFiles::new(test_id(), &initial);
+        let before = state;
+        assert_eq!(store.create_new(&mut state, "a"), None);
+        assert_eq!(store.create_or_truncate(&mut state, "c/d"), None);
+        assert_eq!(state, before);
+        assert_eq!(store.create_new(&mut state, "a/bb"), Some(2));
+    }
+
+    #[test]
+    fn skunkboard_growth_reclaims_truncated_space_and_refuses_overflow_atomically() {
+        let initial =
+            HostFileImage::from_entries(&[("a", vec![1; DATA_LEN - 3]), ("b", vec![2; 3])])
+                .unwrap();
+        let (mut store, mut state) = HostFiles::new(test_id(), &initial);
+        let before = store.memory.bytes().to_vec();
+        let old = state;
+        assert!(!store.write_at(&mut state, 0, old.used_bytes - 3, b"z"));
+        assert_eq!(store.memory.bytes(), before);
+        assert_eq!(state, old);
+        store.create_or_truncate(&mut state, "b").unwrap();
+        assert!(store.write_at(&mut state, 0, old.used_bytes - 3, b"xyz"));
+        assert_eq!(store.read_byte(0, old.used_bytes - 1), Some(b'z'));
+        assert_eq!(store.read_byte(1, 0), None);
     }
 
     #[test]

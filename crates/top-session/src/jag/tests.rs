@@ -851,3 +851,357 @@ fn memory_search_reads_dram_and_ends_with_the_timeline() {
         Err(DebugError::Unavailable)
     );
 }
+
+#[test]
+fn jag_declared_keys_match_legacy_events_on_port_and_team_tap() {
+    let mut old = boot(JagOptions::default());
+    let mut new = boot(JagOptions::default());
+    frame(&mut old);
+    frame(&mut new);
+    old.begin_movie().unwrap();
+    new.begin_movie().unwrap();
+
+    // Direct pad on port 0 (`1` + `#`), rotary on port 1 (`*` + `0`).
+    for session in [&mut old, &mut new] {
+        session
+            .set_device(1, u32::from(Controller::Rotary as u8))
+            .unwrap();
+    }
+    assert!(new.keys(DevicePath::port(0)).is_some() && new.keys(DevicePath::port(1)).is_some());
+    push(
+        &mut old,
+        HostEventKind::AtariKeypad {
+            port: 0,
+            rows: [0b001, 0, 0, 0b100],
+        },
+    );
+    push(
+        &mut old,
+        HostEventKind::AtariKeypad {
+            port: 1,
+            rows: [0, 0, 0, 0b011],
+        },
+    );
+    push(
+        &mut new,
+        HostEventKind::Keys {
+            path: DevicePath::port(0),
+            down: KeySet::EMPTY.with(0).with(11),
+        },
+    );
+    push(
+        &mut new,
+        HostEventKind::Keys {
+            path: DevicePath::port(1),
+            down: KeySet::EMPTY.with(9).with(10),
+        },
+    );
+    assert_eq!(
+        new.key_state(DevicePath::port(0)),
+        Some(KeySet::EMPTY.with(0).with(11))
+    );
+    frame(&mut old);
+    frame(&mut new);
+    assert_eq!(native(&old), native(&new));
+    assert_eq!(
+        new.key_state(DevicePath::port(1)),
+        Some(KeySet::EMPTY.with(9).with(10))
+    );
+
+    // Team Tap on port 0: tap itself has no keys; sockets 1..=4 each have KEYPAD.
+    for session in [&mut old, &mut new] {
+        session
+            .set_device(0, u32::from(Controller::TeamTap as u8))
+            .unwrap();
+    }
+    assert!(new.keys(DevicePath::port(0)).is_none());
+    let sock = |s| DevicePath {
+        port: 0,
+        sockets: [s, 0, 0],
+    };
+    for s in 1..=4 {
+        assert!(new.keys(sock(s)).is_some());
+        assert_eq!(new.socket_device(sock(s)), Some(1));
+    }
+    for (socket, rows) in [(0, [0b010, 0, 0, 0]), (2, [0, 0b100, 0, 0])] {
+        push(
+            &mut old,
+            HostEventKind::JagTapKeypad {
+                port: 0,
+                socket,
+                rows,
+            },
+        );
+    }
+    for (socket, code) in [(1, 1), (3, 5)] {
+        push(
+            &mut new,
+            HostEventKind::Keys {
+                path: sock(socket),
+                down: KeySet::EMPTY.with(code),
+            },
+        );
+    }
+    frame(&mut old);
+    frame(&mut new);
+    assert_eq!(native(&old), native(&new));
+    assert_eq!(new.key_state(sock(1)), Some(KeySet::EMPTY.with(1)));
+    assert_eq!(new.key_state(sock(3)), Some(KeySet::EMPTY.with(5)));
+    assert_eq!(
+        old.finish_movie().unwrap().encode().unwrap(),
+        new.finish_movie().unwrap().encode().unwrap()
+    );
+}
+
+#[test]
+fn jag_declared_keys_refuse_invalid_events_and_restore_on_load() {
+    let mut session = boot(JagOptions::default());
+    frame(&mut session);
+    let cut = session.cut();
+    let send = |s: &mut JagSession, at, path, down| {
+        s.push_event(HostEvent {
+            at: Some(at),
+            kind: HostEventKind::Keys { path, down },
+        })
+    };
+    // Past -> Past; future, wrong domain, or undeclared code -> Refused.
+    assert_eq!(
+        send(
+            &mut session,
+            Time::jag(cut.edge - 1),
+            DevicePath::port(0),
+            KeySet::EMPTY
+        ),
+        Err(EventError::Past)
+    );
+    for (at, down) in [
+        (Time::jag(cut.edge + 1), KeySet::EMPTY),
+        (Time::md(cut.edge), KeySet::EMPTY),
+        (cut, KeySet::EMPTY.with(12)),
+        (cut, KeySet::EMPTY.with(63)),
+    ] {
+        assert_eq!(
+            send(&mut session, at, DevicePath::port(0), down),
+            Err(EventError::Refused)
+        );
+    }
+    // Paths without keys -> Unsupported.
+    session
+        .set_device(1, u32::from(Controller::MouseSt as u8))
+        .unwrap();
+    session
+        .set_device(0, u32::from(Controller::TeamTap as u8))
+        .unwrap();
+    push(
+        &mut session,
+        HostEventKind::JagTapSocket {
+            port: 0,
+            socket: 3,
+            connected: false,
+        },
+    );
+    for path in [
+        DevicePath::CONSOLE,
+        DevicePath::port(0),
+        DevicePath::port(1),
+        DevicePath {
+            port: 0,
+            sockets: [4, 0, 0],
+        },
+    ] {
+        assert!(session.keys(path).is_none(), "{path:?}");
+        assert_eq!(
+            send(&mut session, cut, path, KeySet::EMPTY),
+            Err(EventError::Unsupported),
+            "{path:?}"
+        );
+    }
+    // Savestate round-trip preserves keypad state on a Team Tap socket.
+    let sock2 = DevicePath {
+        port: 0,
+        sockets: [2, 0, 0],
+    };
+    let held = KeySet::EMPTY.with(4).with(11);
+    push(
+        &mut session,
+        HostEventKind::Keys {
+            path: sock2,
+            down: held,
+        },
+    );
+    frame(&mut session);
+    // Queueing an unchanged `connected: true` socket event must preserve held keys.
+    push(
+        &mut session,
+        HostEventKind::JagTapSocket {
+            port: 0,
+            socket: 1,
+            connected: true,
+        },
+    );
+    assert_eq!(session.key_state(sock2), Some(held));
+    frame(&mut session);
+    assert_eq!(session.key_state(sock2), Some(held));
+    let saved = image(&mut session, StateContext::File);
+    push(
+        &mut session,
+        HostEventKind::Keys {
+            path: sock2,
+            down: KeySet::EMPTY,
+        },
+    );
+    frame(&mut session);
+    assert_eq!(session.key_state(sock2), Some(KeySet::EMPTY));
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&saved))
+        .unwrap();
+    assert_eq!(session.key_state(sock2), Some(held));
+}
+
+/// Send blocks from the second buffer, read replies from the first. The
+/// program writes the first word of the typed line to "x", reopens it,
+/// requests just two bytes, then prints the word it actually got back.
+fn skunkboard_echo() -> Firmware {
+    const ADDRESS: u32 = 0xc0_0000;
+    const DATA: u32 = 0x80_0000;
+    fn store(code: &mut Vec<u8>, port: u32, word: u16) {
+        code.extend([0x33, 0xfc]); // MOVE.W #word,(port).L
+        code.extend(word.to_be_bytes());
+        code.extend(port.to_be_bytes());
+    }
+    fn wait(code: &mut Vec<u8>, at: u16, expected: u16) {
+        store(code, ADDRESS, at);
+        code.extend([0x0c, 0x79]); // CMPI.W #expected,(DATA).L
+        code.extend(expected.to_be_bytes());
+        code.extend(DATA.to_be_bytes());
+        code.extend([0x66, 0xee]); // BNE.S back to setting the address
+    }
+    fn send(code: &mut Vec<u8>, words: &[u16], from_d0: bool, len: u16) {
+        wait(code, 0x37ea, 0xffff);
+        store(code, ADDRESS, 0x2800);
+        if from_d0 && words.is_empty() {
+            code.extend([0x33, 0xc0]); // MOVE.W D0,(DATA).L
+            code.extend(DATA.to_be_bytes());
+            store(code, DATA, 0x0a00);
+        } else {
+            for &word in words {
+                store(code, DATA, word);
+            }
+            if from_d0 {
+                code.extend([0x33, 0xc0]);
+                code.extend(DATA.to_be_bytes());
+            }
+        }
+        store(code, ADDRESS, 0x37ea);
+        store(code, DATA, len);
+    }
+    fn receive(code: &mut Vec<u8>, len: u16) {
+        wait(code, 0x27ea, len);
+        store(code, ADDRESS, 0x1800);
+        code.extend([0x30, 0x39]); // MOVE.W (DATA).L,D0
+        code.extend(DATA.to_be_bytes());
+        store(code, ADDRESS, 0x27ea);
+        store(code, DATA, 0);
+        wait(code, 0x27ea, 0xffff);
+    }
+
+    let mut code = Vec::from([0, 0x20, 0, 0, 0, 0xe0, 0, 8]);
+    store(&mut code, 0xf0_0000, 0x001b);
+    store(&mut code, 0xf0_0002, 0x100c);
+    store(&mut code, ADDRESS, 0x7bad);
+    store(&mut code, ADDRESS, 0x4004);
+    send(&mut code, &[0xffff, 2], false, 4);
+    receive(&mut code, 3);
+    send(&mut code, &[0xffff, 3, 0x7800], false, 6);
+    send(&mut code, &[0xffff, 5], true, 6);
+    send(&mut code, &[0xffff, 7], false, 4);
+    send(&mut code, &[0xffff, 4, 0x7800], false, 6);
+    send(&mut code, &[0xffff, 6], false, 2);
+    receive(&mut code, 2);
+    send(&mut code, &[], true, 4);
+    code.extend([0x60, 0xfe]);
+    Firmware::synthetic(&code)
+}
+
+#[test]
+fn skunkboard_typed_line_file_and_console_survive_state_and_movie() {
+    use top_core::jag::{ExecutionProfile, HostFileImage};
+    use top_host_api::{DebugError, FamilyCommand, JagCommand, JagProbeExt, WorkspaceCommand};
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let start = || {
+            let cart = Cartridge::skunkboard(&[0; 0x2000])
+                .unwrap()
+                .with_host_files(HostFileImage::empty());
+            JagSession::boot_with_options(
+                skunkboard_echo(),
+                Some(cart),
+                Arc::from([]),
+                0,
+                NonZeroU64::MIN,
+                ("Jaguar", &Default::default()),
+                JagOptions {
+                    execution,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let mut live = start();
+        live.set_kdebug_console(false).unwrap();
+        assert!(!live.kdebug_console().unwrap().enabled);
+        assert_eq!(live.jag_host_view(true).unwrap().input_space, Some(4));
+        live.set_kdebug_console(true).unwrap();
+        live.begin_movie().unwrap();
+        assert_eq!(
+            live.jag_skunkboard_line("bad\n"),
+            Err(DebugError::InvalidTarget)
+        );
+        WorkspaceCommand::Family(FamilyCommand::Jag(JagCommand::SkunkboardLine("OK".into())))
+            .apply(&mut live)
+            .unwrap();
+        assert_eq!(live.jag_host_view(false).unwrap().input_space, Some(3));
+        assert!(live.jag_host_view(false).unwrap().files.is_none());
+        let pending = image(&mut live, StateContext::File);
+        let positional = image(&mut live, StateContext::SameBinary);
+        frame(&mut live);
+        let movie = live.finish_movie().unwrap().encode().unwrap();
+        let expected = native(&live);
+        let check = |session: &JagSession| {
+            assert_eq!(
+                session.jag_host_view(true).unwrap().files.unwrap(),
+                alloc::vec![(String::from("x"), b"OK".to_vec())]
+            );
+            let console = session.kdebug_console().unwrap();
+            assert_eq!(console.lines.len(), 1);
+            assert_eq!(console.lines[0].text.as_ref(), "OK");
+            assert_eq!(native(session), expected);
+        };
+        check(&live);
+        let mut replay = start();
+        let decoded = replay.decode_movie(&movie).unwrap();
+        replay.play_movie(Arc::new(decoded)).unwrap();
+        assert_eq!(replay.jag_skunkboard_line("NO"), Err(DebugError::Refused));
+        frame(&mut replay);
+        assert!(replay.movie_finished());
+        check(&replay);
+        for (context, bytes) in [
+            (StateContext::File, pending),
+            (StateContext::SameBinary, positional),
+        ] {
+            let mut restored = start();
+            restored
+                .load_state(context, StateSource::Bytes(&bytes))
+                .unwrap();
+            frame(&mut restored);
+            check(&restored);
+        }
+        for _ in 0..4 {
+            live.jag_skunkboard_line("").unwrap();
+        }
+        assert_eq!(
+            live.jag_skunkboard_line("extra"),
+            Err(DebugError::QueueFull)
+        );
+    }
+}
