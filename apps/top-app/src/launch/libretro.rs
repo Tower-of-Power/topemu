@@ -96,32 +96,105 @@ impl LibretroLaunch {
     }
 }
 
-/// Deduplicated scan directories: `<DataRoot>/Cores` first, followed by any
-/// user-configured `config.libretro.cores_dirs`.
+/// Search the active root first. Existing installations can keep using
+/// `Cores` without creating that folder on a fresh install.
 #[must_use]
 pub(crate) fn catalog_dirs(folders: &Folders, config: &Config) -> Vec<PathBuf> {
-    let mut dirs = Vec::with_capacity(1 + config.libretro.cores_dirs.len());
+    let legacy = folders.legacy_cores();
     let mut seen = HashSet::new();
-    for dir in std::iter::once(folders.default_cores()).chain(config.libretro.cores_dirs.clone()) {
-        let canonical = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
-        if seen.insert(canonical) {
-            dirs.push(dir);
-        }
-    }
-    dirs
+    std::iter::once(folders.default_cores())
+        .chain(legacy.is_dir().then_some(legacy))
+        .chain(config.libretro.cores_dirs.iter().cloned())
+        .filter(|dir| seen.insert(fs::canonicalize(dir).unwrap_or_else(|_| dir.clone())))
+        .collect()
 }
 
-/// Cheap check for whether `<DataRoot>/Cores` or any configured core directory
-/// exists on disk before paying for catalog scanning.
 #[must_use]
 pub(crate) fn has_existing_catalog_dir(folders: &Folders, config: &Config) -> bool {
-    folders.default_cores().is_dir() || config.libretro.cores_dirs.iter().any(|dir| dir.is_dir())
+    folders.default_cores().is_dir()
+        || folders.legacy_cores().is_dir()
+        || config.libretro.cores_dirs.iter().any(|dir| dir.is_dir())
 }
 
-/// Scan `<DataRoot>/Cores` and all configured `cores_dirs` for libretro cores.
 #[must_use]
 pub(crate) fn scan_catalog(folders: &Folders, config: &Config) -> CoreCatalog {
     CoreCatalog::scan(&catalog_dirs(folders, config))
+}
+
+/// Read just the desktop's hosted settings. An unattended run must not
+/// migrate preferences or change native launch defaults.
+pub(crate) fn desktop_config(folders: &Folders) -> io::Result<Config> {
+    #[derive(Default, serde::Deserialize)]
+    struct Settings {
+        #[serde(default)]
+        libretro: top_runtime::config::LibretroConfig,
+    }
+    let path = folders
+        .path(DataFolder::Config, &Config::default())
+        .join("config.toml");
+    let settings: Settings = crate::folders::read_toml(&path)?;
+    Ok(Config {
+        libretro: settings.libretro,
+        ..Config::default()
+    })
+}
+
+/// Keep the search order alongside the display-sorted catalog.
+pub(crate) struct CoreLookup {
+    dirs: Vec<PathBuf>,
+    pub catalog: CoreCatalog,
+}
+
+impl CoreLookup {
+    pub fn scan(folders: &Folders, config: &Config) -> Self {
+        let dirs = catalog_dirs(folders, config);
+        let catalog = CoreCatalog::scan(&dirs);
+        Self { dirs, catalog }
+    }
+
+    /// Use an absolute path even for a bare filename so the dynamic loader
+    /// cannot substitute a library on its search path.
+    pub fn resolve(&self, requested: &Path) -> io::Result<PathBuf> {
+        if requested.is_file() {
+            return std::path::absolute(requested);
+        }
+        let id = requested.to_string_lossy();
+        // The catalog is sorted for display. Resolve collisions in search order.
+        let short = format!("{id}_libretro");
+        if let Some(core) = self
+            .catalog
+            .cores()
+            .iter()
+            .filter(|core| core.id == id || core.id == short)
+            .min_by_key(|core| {
+                let rank = self
+                    .dirs
+                    .iter()
+                    .position(|dir| core.path.parent() == Some(dir.as_path()))
+                    .unwrap_or(usize::MAX);
+                (rank, core.id != id)
+            })
+        {
+            return std::path::absolute(&core.path);
+        }
+        let mut ids: Vec<_> = self
+            .catalog
+            .cores()
+            .iter()
+            .map(|core| core.id.as_str())
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let available = if ids.is_empty() {
+            format!("none. Place a trusted core in {}", self.dirs[0].display())
+        } else {
+            ids.join(", ")
+        };
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("Libretro core `{id}` not found. Available cores: {available}."),
+        ))
+    }
 }
 
 /// Normalized lowercase extension without a leading dot, or empty when absent.
@@ -242,7 +315,6 @@ pub(crate) fn hosted_files(
 }
 
 /// Stage an explicit hosted libretro core launch, with or without content.
-#[allow(clippy::too_many_lines)] // Resolves catalog metadata, content contract and save paths in one pass.
 pub(crate) fn stage_explicit(
     config: &Config,
     folders: &Folders,
@@ -251,8 +323,31 @@ pub(crate) fn stage_explicit(
     preloaded: Option<(String, Vec<u8>)>,
 ) -> Result<Staged, Refusal> {
     let catalog = scan_catalog(folders, config);
-    let descriptor = catalog.core_by_path(core_path).cloned();
-    let core_id = descriptor.as_ref().map_or_else(
+    stage_with_catalog(
+        config,
+        folders,
+        core_path,
+        rom,
+        preloaded,
+        &catalog,
+        &BTreeMap::new(),
+    )
+}
+
+/// MCP discovers libraries in the desktop catalog but keeps session files
+/// under its own root. Explicit call options take precedence over settings.
+#[allow(clippy::too_many_lines)] // Resolves catalog metadata, content contract and save paths in one pass.
+pub(crate) fn stage_with_catalog(
+    config: &Config,
+    folders: &Folders,
+    core_path: &Path,
+    rom: Option<&Source>,
+    preloaded: Option<(String, Vec<u8>)>,
+    catalog: &CoreCatalog,
+    overrides: &BTreeMap<String, String>,
+) -> Result<Staged, Refusal> {
+    let descriptor = catalog.core_by_path(core_path);
+    let core_id = descriptor.map_or_else(
         || {
             core_path.file_stem().map_or_else(
                 || "libretro".to_owned(),
@@ -261,16 +356,10 @@ pub(crate) fn stage_explicit(
         },
         |desc| desc.id.clone(),
     );
-    let core_name = descriptor
-        .as_ref()
-        .map_or_else(|| core_id.clone(), |desc| desc.display_name.clone());
-    let core_version = descriptor
-        .as_ref()
-        .map_or_else(String::new, |desc| desc.version.clone());
-    let system_name = descriptor
-        .as_ref()
-        .map_or_else(String::new, |desc| desc.system_name.clone());
-    let needs_fullpath = descriptor.as_ref().is_some_and(|desc| desc.needs_fullpath);
+    let core_name = descriptor.map_or_else(|| core_id.clone(), |desc| desc.display_name.clone());
+    let core_version = descriptor.map_or_else(String::new, |desc| desc.version.clone());
+    let system_name = descriptor.map_or_else(String::new, |desc| desc.system_name.clone());
+    let needs_fullpath = descriptor.is_some_and(|desc| desc.needs_fullpath);
 
     let (source, extension, is_disc, key, content, rom_bytes, rom_path) = if let Some(rom_source) =
         rom
@@ -379,7 +468,8 @@ pub(crate) fn stage_explicit(
     };
 
     let files = hosted_files(folders, config, &core_id, &key, rom_path.is_some());
-    let variables = merged_variables(config, &core_id, &key);
+    let mut variables = merged_variables(config, &core_id, &key);
+    variables.extend(overrides.clone());
     let core_options: Vec<(String, String)> = variables
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
@@ -602,6 +692,64 @@ mod tests {
             .err()
             .expect("non-preloaded archive member must not fall back to raw outer archive bytes");
         assert_eq!(unextractable.locator.file(), Some(&source));
+    }
+
+    #[test]
+    fn catalog_scans_libretro_then_existing_legacy_and_extra_folders_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_owned());
+        let mut config = Config::default();
+        let default = folders.default_cores();
+        let legacy = dir.path().join("Cores");
+        let extra = dir.path().join("extra");
+        assert_eq!(catalog_dirs(&folders, &config), [default.clone()]);
+
+        fs::create_dir(&legacy).unwrap();
+        assert!(has_existing_catalog_dir(&folders, &config));
+        fs::create_dir(&default).unwrap();
+        fs::create_dir(&extra).unwrap();
+        config.libretro.cores_dirs = vec![extra.clone(), extra.join("../Cores"), default.clone()];
+        let ext = CoreCatalog::platform_core_extension();
+        for (folder, id) in [(&default, "new"), (&legacy, "old"), (&extra, "custom")] {
+            fs::write(folder.join(format!("{id}_libretro{ext}")), []).unwrap();
+        }
+        let lookup = CoreLookup::scan(&folders, &config);
+        assert_eq!(lookup.dirs, [default, legacy, extra]);
+        assert_eq!(lookup.catalog.cores().len(), 3);
+        for id in ["new", "old", "custom"] {
+            assert!(lookup.resolve(Path::new(id)).unwrap().is_file());
+        }
+    }
+
+    #[test]
+    fn cli_core_lookup_accepts_path_stem_and_short_id_in_search_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_owned());
+        let config = Config::default();
+        let name = format!("demo_libretro{}", CoreCatalog::platform_core_extension());
+        let preferred = folders.default_cores().join(&name);
+        let old = folders.legacy_cores().join(&name);
+        for folder in [folders.default_cores(), folders.legacy_cores()] {
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join(&name), []).unwrap();
+        }
+        // Display sorting puts the legacy entry first.
+        fs::write(old.with_extension("info"), r#"display_name = "AAA""#).unwrap();
+        let lookup = CoreLookup::scan(&folders, &config);
+        let desktop = crate::parse_desktop_args(&["--core=demo".into()]).unwrap();
+        let (headless, _, _) =
+            crate::parse_headless_libretro_args(&["demo_libretro".into()]).unwrap();
+        assert_eq!(
+            lookup.resolve(desktop.core.as_deref().unwrap()).unwrap(),
+            preferred
+        );
+        assert_eq!(lookup.resolve(&headless).unwrap(), preferred);
+        assert_eq!(lookup.resolve(&old).unwrap(), old);
+        let error = lookup
+            .resolve(Path::new("missing"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("missing") && error.contains("demo_libretro"));
     }
 
     #[test]

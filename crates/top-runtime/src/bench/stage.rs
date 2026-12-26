@@ -1377,6 +1377,10 @@ impl<'a> Stage<'a> {
                 });
                 let _ = reply.send(packet);
             }
+            Message::HostedMemory(read) => {
+                let machine = self.machines.get(seat);
+                read(machine.and_then(|m| m.session.hosted_achievement_memory()));
+            }
             Message::HostedSnapshot(reply) => {
                 let machine = self.machines.get(seat);
                 let _ = reply.send(machine.and_then(|m| m.session.hosted_snapshot()));

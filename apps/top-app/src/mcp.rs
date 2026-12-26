@@ -2,6 +2,8 @@
 //! The `topemu --mcp` host: games opened like the desktop opens them, on a
 //! core thread that only advances when a tool asks.
 
+mod libretro;
+
 use std::{
     ffi::OsString,
     io,
@@ -64,6 +66,7 @@ pub(crate) fn run_script(path: &Path, options: &[OsString]) -> io::Result<()> {
 
 struct Host {
     config: Config,
+    explicit_config: bool,
     bios_dir: Option<PathBuf>,
 }
 
@@ -71,6 +74,7 @@ impl Host {
     fn parse(options: &[OsString]) -> io::Result<Self> {
         let mut host = Self {
             config: Config::default(),
+            explicit_config: false,
             bios_dir: None,
         };
         for pair in options.chunks(2) {
@@ -84,6 +88,7 @@ impl Host {
                         )));
                     }
                     host.config = folders::read_toml(path)?;
+                    host.explicit_config = true;
                 }
                 [key, path] if key == "--bios-dir" => host.bios_dir = Some(path.into()),
                 _ => {
@@ -329,13 +334,7 @@ impl Opener for Host {
         if request.a8.is_some() {
             return Err(ToolError::new(top_i18n::t!("a8-mcp-options")));
         }
-        let (root, scratch) = if let Some(root) = &request.base_dir {
-            std::fs::create_dir_all(root).map_err(failed)?;
-            (root.clone(), None)
-        } else {
-            let scratch = tempfile::tempdir().map_err(failed)?;
-            (scratch.path().to_owned(), Some(scratch))
-        };
+        let (folders, scratch) = session_folders(request).map_err(failed)?;
         let mut config = self.config.clone();
         crate::bios::set_path(
             &mut config,
@@ -344,7 +343,6 @@ impl Opener for Host {
         );
         let source = Source::file(&request.path);
         apply_launch_options(&mut config, &source, request, asked)?;
-        let folders = Folders::legacy(root);
         let forced = match asked {
             Some(System::Arcade) => Some(Family::Arcade),
             Some(System::CpsChanger) => Some(Family::CpsChanger),
@@ -358,41 +356,71 @@ impl Opener for Host {
         }
         .map_err(format_refusal)?;
         check_system(asked, &staged)?;
-        let (pcm_buf, pcm_tap) = make_pcm_tap();
-        let game = staged
-            .spawn(
-                MonotonicClock::default(),
-                RuntimeOptions {
-                    pcm_tap: Some(pcm_tap),
-                    playback: PlaybackConfig {
-                        rewind_enabled: Some(false),
-                        ..PlaybackConfig::default()
-                    },
-                    ..RuntimeOptions::default()
-                },
-            )
-            .map_err(format_refusal)?;
-        Ok(Box::new(Session {
-            changer: staged.family == Family::CpsChanger,
-            cabinet: 0,
-            info: MachineInfo {
-                system: staged.system_label(),
-                game: request
-                    .path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-            },
-            xegs_initial_fields: None,
-            composite: staged.family == Family::S32x || staged.is_x32cd(),
-            game,
-            presenter: Presenter::new(Reference::default()),
-            last_composed: None,
-            pcm_buf,
-            _scratch: scratch,
-        }))
+        start(request, &staged, scratch)
     }
+
+    fn libretro_cores(&self) -> Result<Vec<top_mcp::LibretroCore>> {
+        self.list_cores()
+    }
+
+    fn open_libretro(&mut self, core: &Path, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        self.start_libretro(core, request)
+    }
+}
+
+fn session_folders(request: &LoadRequest) -> io::Result<(Folders, Option<TempDir>)> {
+    if let Some(root) = &request.base_dir {
+        std::fs::create_dir_all(root)?;
+        Ok((Folders::legacy(root.clone()), None))
+    } else {
+        let scratch = tempfile::tempdir()?;
+        Ok((Folders::legacy(scratch.path().to_owned()), Some(scratch)))
+    }
+}
+
+fn start(
+    request: &LoadRequest,
+    staged: &Staged,
+    scratch: Option<TempDir>,
+) -> Result<Box<dyn Machine>> {
+    let (pcm_buf, pcm_tap) = make_pcm_tap();
+    let game = staged
+        .spawn(
+            MonotonicClock::default(),
+            RuntimeOptions {
+                pcm_tap: Some(pcm_tap),
+                playback: PlaybackConfig {
+                    rewind_enabled: Some(false),
+                    ..PlaybackConfig::default()
+                },
+                ..RuntimeOptions::default()
+            },
+        )
+        .map_err(format_refusal)?;
+    Ok(Box::new(Session {
+        changer: staged.family == Family::CpsChanger,
+        cabinet: 0,
+        info: MachineInfo {
+            system: if staged.libretro().is_some() {
+                "libretro".into()
+            } else {
+                staged.system_label()
+            },
+            game: request
+                .path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        },
+        xegs_initial_fields: None,
+        composite: staged.family == Family::S32x || staged.is_x32cd(),
+        game,
+        presenter: Presenter::new(Reference::default()),
+        last_composed: None,
+        pcm_buf,
+        _scratch: scratch,
+    }))
 }
 
 type PcmQueue = Arc<Mutex<Vec<AudioChunk>>>;
@@ -515,6 +543,11 @@ impl Session {
 }
 
 impl Machine for Session {
+    fn region_memory(&mut self) -> Option<&mut dyn top_mcp::RegionMemory> {
+        self.game.hosted_snapshot.as_ref()?;
+        Some(self)
+    }
+
     fn info(&self) -> MachineInfo {
         self.info.clone()
     }

@@ -315,6 +315,11 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
     crate::diagnostic_log::runtime_console();
     let legacy = config_directory()?;
     let (folders, config, mut warnings) = crate::folders::startup(legacy)?;
+    let core = launch
+        .core
+        .as_deref()
+        .map(|core| launch::libretro::CoreLookup::scan(&folders, &config.settings).resolve(core))
+        .transpose()?;
     warnings.extend(profiles::warnings(&config));
     let (hotkeys, unreadable) = library::load_hotkeys(&config.settings.hotkeys);
     warnings.extend(unreadable);
@@ -385,7 +390,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
             Ok(staged) => app.switch(staged, None, None)?,
             Err(error) => app.report(error),
         }
-    } else if let Some(core_path) = launch.core {
+    } else if let Some(core_path) = core {
         app.request_open_libretro(core_path, launch.rom.map(top_content::Source::file), None);
     } else if let Some(path) = launch.rom {
         app.request_open(&path);

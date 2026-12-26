@@ -1348,3 +1348,30 @@ fn audio_capture_ignores_non_finite_sample_rates() {
 }
 
 pub(crate) mod native;
+
+#[test]
+fn libretro_requires_explicit_session_open_and_host_support() {
+    let mut server = open();
+    for args in [
+        json!({"rom":"game","system":"libretro"}),
+        json!({"rom":"game","system":"libretro","core":" "}),
+        json!({"rom":"game","system":"libretro","core":"demo","args":[]}),
+        json!({"rom":"game","system":"libretro","core":"demo","a8":{}}),
+        json!({"rom":"game","system":"md","core":"demo"}),
+        json!({"rom":"game","path":"other","system":"libretro","core":"demo"}),
+    ] {
+        assert!(call(&mut server, "session.open", args).is_err());
+    }
+    let args = json!({"rom":"game","system":"libretro","core":"demo"});
+    assert!(call(&mut server, "session.load_rom", args.clone()).is_err());
+    assert!(
+        call(&mut server, "session.open", args)
+            .unwrap_err()
+            .contains("unavailable")
+    );
+    assert!(call(&mut server, "libretro.cores", json!({})).is_err());
+    assert_eq!(
+        call(&mut server, "session.list", json!({})).unwrap()["count"],
+        1
+    );
+}
