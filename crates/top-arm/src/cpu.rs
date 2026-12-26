@@ -443,17 +443,20 @@ impl<L: Level> ArmCore<L> {
     }
 
     /// Whether data accesses use big-endian byte order (`ARMv6` `CPSR.E`, set by `SETEND`).
+    #[inline]
     pub(crate) const fn big_endian(&self) -> bool {
         L::ARCH >= Arch::V6 && self.state.cpsr & psr::E != 0
     }
 
     /// Whether single-register word and halfword accesses support unaligned addresses
     /// (`ARMv6` `CP15 c1` bit `U`).
+    #[inline]
     pub(crate) fn unaligned_data(&self) -> bool {
         L::ARCH >= Arch::V6 && L::unaligned(&self.extra)
     }
 
     /// Read a word respecting `ARMv6` data endianness (`CPSR.E`).
+    #[inline]
     pub(crate) fn read_word_data<B: Bus>(&self, bus: &mut B, kind: Kind, address: u32) -> u32 {
         let value = self.read(bus, kind, address, Size::Word, false);
         if self.big_endian() {
@@ -464,6 +467,7 @@ impl<L: Level> ArmCore<L> {
     }
 
     /// Write a word respecting `ARMv6` data endianness (`CPSR.E`).
+    #[inline]
     pub(crate) fn write_word_data<B: Bus>(
         &self,
         bus: &mut B,
@@ -482,6 +486,7 @@ impl<L: Level> ArmCore<L> {
     /// Load a word for `LDR`: uses byte accesses when `ARMv6` unaligned support (`U`) is
     /// enabled and `address` is misaligned; otherwise rotates the aligned word (`BE-8`
     /// byte-swapped when `CPSR.E` is set).
+    #[inline]
     pub(crate) fn load_single_word<B: Bus>(&self, bus: &mut B, kind: Kind, address: u32) -> u32 {
         if self.unaligned_data() && address & 3 != 0 {
             let bytes = [
@@ -504,6 +509,7 @@ impl<L: Level> ArmCore<L> {
     /// Store a word for `STR`: uses byte accesses when `ARMv6` unaligned support (`U`) is
     /// enabled and `address` is misaligned; otherwise writes the aligned word (`BE-8`
     /// byte-swapped when `CPSR.E` is set).
+    #[inline]
     pub(crate) fn store_single_word<B: Bus>(
         &self,
         bus: &mut B,
@@ -548,6 +554,7 @@ impl<L: Level> ArmCore<L> {
     }
 
     /// Load a halfword for `LDRH` / `LDRSH`, respecting `ARMv6` `U` and `CPSR.E`.
+    #[inline]
     pub(crate) fn load_single_half<B: Bus>(
         &self,
         bus: &mut B,
@@ -594,6 +601,7 @@ impl<L: Level> ArmCore<L> {
     }
 
     /// Store a halfword for `STRH`, respecting `ARMv6` `U` and `CPSR.E`.
+    #[inline]
     pub(crate) fn store_single_half<B: Bus>(
         &self,
         bus: &mut B,

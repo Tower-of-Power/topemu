@@ -749,6 +749,14 @@ fn armv6_thumb_additions() {
     cpu.step(&mut ram, NO_LINES);
     assert_eq!(cpu.state.cpsr & (psr::A | BIT_I | BIT_F), psr::A);
 
+    // Thumb CPS is a NOP in User mode.
+    let mut ram = Ram::new();
+    ram.thumb(0x100, &[0xB677]);
+    let mut cpu = boot(&mut ram, true);
+    cpu.state.cpsr = Mode::User as u32 | BIT_T;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.cpsr, Mode::User as u32 | BIT_T);
+
     // Thumb ARMv6 instructions stay undefined on ARMv4T.
     for op in [0xB208_u16, 0xBA08, 0xB658, 0xB677] {
         let mut ram = Ram::new();
@@ -763,7 +771,7 @@ fn armv6_thumb_additions() {
 }
 
 #[test]
-fn armv6_unaligned_and_big_endian_data() {
+fn armv6_legacy_aligned_and_unaligned_le_data() {
     assert_eq!(
         core::mem::size_of::<crate::Cpu>(),
         core::mem::size_of::<crate::State>()
@@ -831,8 +839,11 @@ fn armv6_unaligned_and_big_endian_data() {
         false,
     );
     assert_eq!(cpu.state.r[0], 0xFFFF_8580);
+}
 
-    // U = 0, E = 1: BE-8 aligned LDR/STR/LDRH/STRH/LDRSH, SWP, STM/LDM, STRD/LDRD.
+#[test]
+fn armv6_big_endian_aligned_and_legacy_data() {
+    // U = 0, E = 1: BE-8 aligned LDR/STR/LDRH/STRH/LDRSH, SWP.
     // Instruction fetch stays little-endian.
     let mut ram = Ram::new();
     ram.arm(
@@ -863,16 +874,21 @@ fn armv6_unaligned_and_big_endian_data() {
     assert_eq!(cpu.state.r[5], 0xAABB_CCDD);
     assert_eq!(ram.mem[0x400..0x404], [0x80, 0x12, 0x34, 0x56]);
 
-    // U = 0, E = 1 misaligned LDRSH returns the sign-extended byte at address (low byte after swap).
+    // U = 0, E = 1 misaligned LDR rotates BE-8 word; LDRSH returns byte at address.
     let mut ram = Ram::new();
-    ram.arm(0x100, &[0xE1D1_00F0]);
-    ram.mem[0x400..0x402].copy_from_slice(&[0x11, 0x82]);
+    ram.arm(0x100, &[0xE591_0000, 0xE1D1_20F0]);
+    ram.mem[0x400..0x404].copy_from_slice(&[0x11, 0x82, 0x33, 0x44]);
     let mut cpu = boot(&mut ram, false);
     cpu.state.cpsr |= psr::E;
     cpu.state.r[1] = 0x401;
     cpu.step(&mut ram, NO_LINES);
-    assert_eq!(cpu.state.r[0], 0xFFFF_FF82);
+    assert_eq!(cpu.state.r[0], 0x4411_8233);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[2], 0xFFFF_FF82);
+}
 
+#[test]
+fn armv6_big_endian_multi_and_unaligned_data() {
     // BE-8 STM/LDM and STRD/LDRD swap bytes within each word.
     let mut ram = Ram::new();
     ram.arm(0x100, &[0xE881_000C, 0xE891_0030, 0xE1C1_20F0, 0xE1C1_40D0]);
@@ -895,6 +911,24 @@ fn armv6_unaligned_and_big_endian_data() {
     cpu.step(&mut ram, NO_LINES);
     assert_eq!((cpu.state.r[4], cpu.state.r[5]), (0x1122_3344, 0x5566_7788));
 
+    // BE-8 SRSDB and RFEIA swap bytes within LR/SPSR words.
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xF96D_0513, 0xF8B3_0A00]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.switch_mode(Mode::Irq as u32);
+    cpu.state.cpsr |= psr::E;
+    cpu.set_reg_in(Mode::Supervisor, 13, 0x500);
+    cpu.state.r[14] = 0x0000_0200;
+    let saved_cpsr = Mode::User as u32 | psr::E;
+    cpu.set_spsr(saved_cpsr);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(ram.mem[0x4F8..0x4FC], [0x00, 0x00, 0x02, 0x00]);
+    assert_eq!(ram.mem[0x4FC..0x500], saved_cpsr.to_be_bytes());
+    cpu.state.r[3] = 0x4F8;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!((cpu.mode(), cpu.next_address()), (Some(Mode::User), 0x200));
+    assert_ne!(cpu.state.cpsr & psr::E, 0);
+
     // U = 1, E = 1: unaligned big-endian word and halfword load/store.
     let mut ram = Ram::new();
     ram.arm(0x100, &[0xE581_0000, 0xE591_2000, 0xE1C1_30B0, 0xE1D1_40B0]);
@@ -912,7 +946,7 @@ fn armv6_unaligned_and_big_endian_data() {
     cpu.step(&mut ram, NO_LINES);
     assert_eq!(cpu.state.r[4], 0x0000_9ABC);
 
-    // U = 1, E = 1 in Thumb state.
+    // U = 1, E = 1 in Thumb state, and address wrapping past 0xFFFF_FFFF.
     let (cpu, _) = run_thumb_unaligned(
         0x6808,
         &[(1, 0x401)],
@@ -920,6 +954,17 @@ fn armv6_unaligned_and_big_endian_data() {
         true,
     );
     assert_eq!(cpu.state.r[0], 0x2233_4455);
+
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xE591_0000]);
+    ram.mem[0xFFFF] = 0xAA;
+    ram.mem[0] = 0xBB;
+    ram.mem[1] = 0xCC;
+    ram.mem[2] = 0xDD;
+    let mut cpu = boot(&mut ram, false).with_unaligned(true);
+    cpu.state.r[1] = 0xFFFF_FFFF;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[0], 0xDDCC_BBAA);
 }
 
 fn run_thumb_unaligned(
