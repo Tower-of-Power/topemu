@@ -366,6 +366,11 @@ pub(crate) mod video;
 pub(crate) fn md_stream_port(req: &CycleReq) -> bool {
     dreq::Fifo::md(req) || pwm::Pwm::md(req) || video::selects(req.addr, false)
 }
+/// MD-side 32X ports that a non-68000 master (Z80 bank read or VDP DMA read)
+/// crosses to the adapter to read.
+pub(crate) fn md_non_main_read_port(address: u32) -> bool {
+    video::selects(address, false) || (0xa1_5130..=0xa1_5139).contains(&address)
+}
 fn sh_stream_port(req: &CycleReq) -> bool {
     dreq::Fifo::sh(req) || pwm::Pwm::sh(req) || video::selects(req.addr, true)
 }
@@ -2142,15 +2147,15 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
         };
         let identity = machine.config.fingerprint();
         let behaviour_epoch = if machine.config.pro.is_some() {
-            51
+            56
         } else if machine.config.cooperative {
-            50
+            55
         } else if PEER {
-            49
+            54
         } else if GRID {
-            48
+            53
         } else {
-            47
+            52
         };
         Synced::new(
             machine,

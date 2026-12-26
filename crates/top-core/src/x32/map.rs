@@ -720,8 +720,9 @@ impl Comm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    // The PWM aperture selects the adapter but is not COMM storage. A banked
-    // Z80 or VDP DMA read of $A15130–$A15139 never returns a COMM byte.
+    // The PWM aperture selects the adapter but is not COMM storage. `Map::read`
+    // never returns a COMM byte for $A15130–$A15139; live MD, Z80 and VDP DMA
+    // reads cross to the PWM device instead.
     #[test]
     fn pwm_aperture_does_not_alias_comm() {
         let mut map = Map::POWER;

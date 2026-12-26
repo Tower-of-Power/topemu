@@ -175,7 +175,7 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
                 && !req.kind.is_write()
                 && route.target == Target::Float
                 && self.map.aden
-                && crate::x32::video::selects(route.address, false))
+                && crate::x32::md_non_main_read_port(route.address))
     }
     pub(super) fn post_adapter(&mut self, req: CycleReq, route: Route) -> Option<Access> {
         if DIRECT {
@@ -1327,6 +1327,32 @@ mod tests {
             (Some(48), Some(48), 18, Some(48))
         );
         assert_eq!(adapter.response(aperture, &read, 30), None);
+    }
+
+    #[test]
+    fn non_main_pwm_reads_cross_only_when_enabled_and_keep_dreq_separate() {
+        for aden in [false, true] {
+            let mut map = Map::POWER;
+            map.aden = aden;
+            let port = test_window(&mut map);
+            for (master, size) in [(super::super::SOUND, Size::Byte), (DMA, Size::Word)] {
+                for addr in [0xa1_5130, 0xa1_5134, 0xa1_5138, 0xa1_5139] {
+                    if size == Size::Word && addr & 1 != 0 {
+                        continue;
+                    }
+                    let (req, mut route) = physical_request(addr, master, size, CycleKind::Read);
+                    route.target = Target::Float;
+                    assert_eq!(port.crossing_route(route, &req), aden);
+                }
+                let (write, mut route) =
+                    physical_request(0xa1_5134, master, size, CycleKind::Write);
+                route.target = Target::Float;
+                assert!(!port.crossing_route(route, &write));
+                let (dreq, mut route) = physical_request(0xa1_5106, master, size, CycleKind::Read);
+                route.target = Target::Float;
+                assert!(!port.crossing_route(route, &dreq));
+            }
+        }
     }
 
     // Single-source (PicoDrive), emulator-only board. Check that the normal
