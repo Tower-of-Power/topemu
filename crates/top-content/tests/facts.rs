@@ -173,7 +173,7 @@ fn byte_order_and_homebrew_header_follow_the_existing_cartridge_reader() {
     assert_eq!(facts.expansion.unwrap().value, Expansion::Required);
     assert_eq!(facts.save.unwrap().value, SaveKind::Eeprom16k);
     assert!(facts.hardware(None, None).is_none());
-    for pair in image.chunks_exact_mut(2) {
+    for pair in image.as_chunks_mut::<2>().0 {
         pair.reverse();
     }
     assert_eq!(catalogue.n64(&n64::in_console_order(&image)), facts);
@@ -301,7 +301,7 @@ fn subchannel_changes_the_mounted_identity_but_preserves_the_disc_facts() {
     let lsd = cue(path, "two.cue");
     let chd = path.join("three.chd");
     let mut units = Vec::new();
-    for sector in raw.chunks_exact(2352) {
+    for sector in raw.as_chunks::<2352>().0 {
         units.extend_from_slice(sector);
         units.extend([1; 96]);
     }
