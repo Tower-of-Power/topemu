@@ -157,21 +157,26 @@ impl Detector {
             .unwrap_or_else(|| now.saturating_sub(cost));
         let delta = now.saturating_sub(previous);
         let before = std::mem::replace(&mut self.audio, audio);
-        let warming = WARMUP - self.warm;
+        let warming = WARMUP.saturating_sub(self.warm);
         self.warm += warming.min(delta);
         if !warming.is_zero() && delta <= warming {
             return false;
         }
-        self.elapsed += delta - warming;
+        self.elapsed += delta.saturating_sub(warming);
         if self.elapsed > WINDOW {
             if self.close() {
                 return true;
             }
-            self.elapsed -= WINDOW;
+            self.elapsed = self.elapsed.saturating_sub(WINDOW);
             if self.elapsed > WINDOW {
                 self.streak = 0;
-                self.elapsed -=
-                    Duration::from_secs((self.elapsed - Duration::from_nanos(1)).as_secs());
+                // At a whole second the field closes that second's window.
+                let fraction = self.elapsed.subsec_nanos();
+                self.elapsed = if fraction == 0 {
+                    WINDOW
+                } else {
+                    Duration::from_nanos(u64::from(fraction))
+                };
             }
         }
         self.counts.fields += 1;

@@ -84,6 +84,12 @@ fn a_single_stall_spanning_many_windows_counts_once() {
     assert_eq!(detector.streak, 1);
     assert!(!window(&mut detector, 32, 0, Some(900)));
     assert_eq!(detector.streak, 0);
+    let stall = Duration::from_millis(20_250);
+    assert!(!detector.sample(Duration::from_secs(32) + stall, stall, BUDGET, None));
+    assert_eq!(detector.elapsed, Duration::from_millis(250));
+    assert_eq!(detector.counts.fields, 1);
+    assert!(!detector.sample(Duration::from_secs(53), BUDGET, BUDGET, None));
+    assert_eq!(detector.streak, 1);
 }
 
 #[test]
@@ -159,42 +165,19 @@ fn requested_rate_pause_rewind_debugger_claim_and_movie_exclusions() {
         }
         .profile_play()
     );
-    for off in [
-        Status {
-            paused: true,
-            ..play
-        },
-        Status {
-            rewinding: true,
-            ..play
-        },
-        Status {
-            fast_forward: Some(FastForwardSpeed::Double),
-            ..play
-        },
-        Status {
-            pacing: PacingMode::Unpaced,
-            ..play
-        },
-        Status {
-            debugger_armed: true,
-            ..play
-        },
-        Status {
-            gdb_addr: Some(([127, 0, 0, 1], 1234).into()),
-            ..play
-        },
-        Status {
-            integrity: true,
-            ..play
-        },
-        Status {
-            content_rate: None,
-            ..play
-        },
-    ] {
-        assert!(!off.profile_play());
-    }
+    let excluded = |change: fn(&mut Status)| {
+        let mut status = play;
+        change(&mut status);
+        assert!(!status.profile_play());
+    };
+    excluded(|s| s.paused = true);
+    excluded(|s| s.rewinding = true);
+    excluded(|s| s.fast_forward = Some(FastForwardSpeed::Double));
+    excluded(|s| s.pacing = PacingMode::Unpaced);
+    excluded(|s| s.debugger_armed = true);
+    excluded(|s| s.gdb_addr = Some(([127, 0, 0, 1], 1234).into()));
+    excluded(|s| s.integrity = true);
+    excluded(|s| s.content_rate = None);
     for mode in [MovieMode::Recording, MovieMode::Playing, MovieMode::Ended] {
         let movie = MovieStatus {
             mode,
