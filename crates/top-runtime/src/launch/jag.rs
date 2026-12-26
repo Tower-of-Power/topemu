@@ -498,7 +498,7 @@ mod tests {
             device_labels: Default::default(),
             ports: [1, 1],
             run_ahead: 0,
-            object_resolution: Default::default(),
+            object_resolution: top_session::jag::ObjectResolution::Native,
         }
     }
 

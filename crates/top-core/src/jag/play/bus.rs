@@ -169,7 +169,7 @@ impl<X: Exec> PlayMemory for Risc<'_, '_, X> {
         // words without introducing a new synchronization point in Play.
         if X::Obs::DRAW_LIST && target == Target::Asic && kind.is_write() {
             self.run.present(|obs| {
-                super::super::draw::external(obs, &self.board.tom.raster, req.addr, width)
+                super::super::draw::external(obs, &self.board.tom.raster, req.addr, width);
             });
         }
         self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
@@ -281,7 +281,7 @@ impl<H: Hooks, X: Exec, const QUIET: bool> Bus for Main<'_, '_, H, X, QUIET> {
                         &self.board.tom.raster,
                         request.addr,
                         request.width,
-                    )
+                    );
                 });
             }
             self.bus.play_transfer(request, self.board, at, None)

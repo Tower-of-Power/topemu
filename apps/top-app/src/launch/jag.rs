@@ -1670,7 +1670,7 @@ impl Args {
                     device_labels: device_labels(),
                     ports: [1, 1],
                     run_ahead: 0,
-                    object_resolution: Default::default(),
+                    object_resolution: top_session::jag::ObjectResolution::Native,
                 },
                 discs: Arc::from([]),
                 boot: None,

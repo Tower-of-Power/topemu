@@ -13,6 +13,7 @@ use crate::{
 
 use super::super::board::{Board, DRAM_MASK, undriven};
 use super::super::debug::{Capture, DebugAccess, DebugEvent};
+use super::super::draw;
 use super::super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
 
 mod play_dram;
@@ -635,21 +636,14 @@ impl Arbiter {
         if D::ENABLED && debug.faults_enabled() && !expired {
             observe_fault(board, req, grant.beat, at, debug);
         }
+        let beat = grant.beat;
         let (data, status) = if expired {
             (0, CycleStatus::OpenBus)
         } else {
-            board.effect(grant.beat, req.owner, req.kind, at, self)
+            board.effect(beat, req.owner, req.kind, at, self)
         };
-        if X::Obs::DRAW_LIST && !expired && req.kind.is_write() && grant.beat.target == Target::Asic
-        {
-            run.present(|obs| {
-                super::super::draw::external(
-                    obs,
-                    &board.tom.raster,
-                    grant.beat.addr,
-                    grant.beat.len,
-                )
-            });
+        if X::Obs::DRAW_LIST && !expired && req.kind.is_write() && beat.target == Target::Asic {
+            run.present(|obs| draw::external(obs, &board.tom.raster, beat.addr, beat.len));
         }
         if D::ENABLED {
             observe_dram_beat(board, grant, status, debug);

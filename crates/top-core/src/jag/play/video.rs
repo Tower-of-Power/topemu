@@ -88,8 +88,8 @@ pub(in crate::jag) fn handoff<X: Exec>(
     let adapter = Inline {
         board,
         bus,
-        at,
         run,
+        at,
         hooks,
         #[cfg(feature = "jag-play-stats")]
         device_target: &mut device_target,
@@ -138,7 +138,7 @@ impl<H: Hooks, X: Exec> LineBus for Inline<'_, '_, H, X> {
                 engine,
                 raster,
                 stage,
-            )
+            );
         });
     }
 

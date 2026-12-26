@@ -473,7 +473,7 @@ impl JagMachine {
                         &board.op.engine,
                         &board.tom.raster,
                         stage,
-                    )
+                    );
                 });
             }
             if !hooks.is_noop() && phrases != 0 {
