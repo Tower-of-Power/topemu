@@ -224,6 +224,48 @@ impl F3850 {
         self.state.phase == PHASE_RUN && self.state.row == 0
     }
 
+    /// Distance from a device's PC0 back to the opcode, for a debugger
+    /// attaching between cycles. Once a jump or taken branch has replaced
+    /// PC0 the fetch can only be known from an observation of that cycle.
+    #[must_use]
+    pub fn fetch_distance(&self) -> Option<u16> {
+        self.opcode()?;
+        let mut bytes = 1;
+        for step in self.steps().iter().take(usize::from(self.state.row)) {
+            match step.romc {
+                Romc::FetchOperand => bytes += 1,
+                Romc::BranchRelative if !self.state.taken => bytes += 1,
+                Romc::BranchRelative
+                | Romc::ReturnAddress
+                | Romc::FetchPc0Low
+                | Romc::CallLow
+                | Romc::LoadPc0High
+                | Romc::LoadPc0Low => return None,
+                _ => {}
+            }
+        }
+        Some(bytes)
+    }
+
+    /// Scratchpad destination of the pending cycle, including a write that
+    /// leaves the byte unchanged. Resolve ISAR before any auto-increment.
+    #[must_use]
+    pub fn scratch_write(&self) -> Option<u8> {
+        if let Some(step) = self.step() {
+            return match step.latch {
+                Latch::Scratch(index) => Some(index),
+                _ => None,
+            };
+        }
+        self.opcode()?;
+        match self.op() {
+            Op::StoreA(Reg::Direct(index)) | Op::Ds(Reg::Direct(index)) => Some(index),
+            Op::StoreA(_) | Op::Ds(_) => Some(self.registers().isar & ISAR_MASK),
+            Op::LrJW => Some(9),
+            _ => None,
+        }
+    }
+
     /// True when the instruction in progress has no documented behaviour
     /// (U-4060). It runs as a one-cycle no-operation.
     #[must_use]
