@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod channelf;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The first machine that mixes dot periods uses it."
-    )
-)]
-mod grid;
+pub(crate) mod grid;
 mod mars;
 mod odyssey2;
 pub(crate) mod rgb888;
