@@ -222,7 +222,7 @@ mod tests {
 
         for tag in ["en-US", "pt-BR", "es", "de", "ja"] {
             let locale = LocaleSnapshot::for_tag(tag);
-            top_i18n::with_locale(&locale, || {
+            let () = top_i18n::with_locale(&locale, || {
                 let line = library_board(&config, "game", &[0; 2048]);
                 let console = t!("option-odyssey2-model-brazil");
                 assert!(console.starts_with("Philips Odyssey (PAL-M"), "{tag}");
