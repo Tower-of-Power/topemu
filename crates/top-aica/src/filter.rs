@@ -29,7 +29,10 @@
 //!    filtering and cutoff-envelope motion (`consensus` \[3]\[6]). Setting
 //!    `Q = 4` with all five levels `FLV0..=FLV4 >= 0x1FF8` is the documented
 //!    pass-through setting (official \[5] §8.4.5) and likewise skips filtering
-//!    and cutoff motion (`single-source` \[6]).
+//!    and cutoff motion (`single-source` \[6]). While bypassed, filter history
+//!    and carry stay as they were; lifting bypass mid-note resumes from the
+//!    retained history and frozen cutoff until key-on or voice end resets
+//!    them.
 //! 2. **Difference equation.** Let `x` be the signed 20-bit input (`sample << 4`)
 //!    and `p`, `r` the last two signed 20-bit outputs, newest first. With
 //!    coefficients `A` and `D` scaled by `2^30`, the unrounded response is
@@ -164,16 +167,19 @@ impl LowPass {
     /// 20-bit output (quirks 2–4).
     pub fn step(&mut self, input: i32, cutoff: u16, resonance: u16) -> i32 {
         let cutoff = cutoff & 0x1FFF;
-        let (a, d) = coefficients(cutoff, resonance);
-        let x = i64::from(input);
-        let p = i64::from(self.y1);
-        let r = i64::from(self.y2);
+        let (coeff_a, coeff_d) = coefficients(cutoff, resonance);
+        let sample = i64::from(input);
+        let prev = i64::from(self.y1);
+        let prev2 = i64::from(self.y2);
         let incoming = if cutoff < (1 << 9) {
             0
         } else {
             i64::from(self.carry)
         };
-        let raw = ((2 * p - r) << FRACTION_BITS) - a * (x + p) - d * (p - r) + incoming;
+        let raw = ((2 * prev - prev2) << FRACTION_BITS)
+            - coeff_a * (sample + prev)
+            - coeff_d * (prev - prev2)
+            + incoming;
         let floored = raw >> FRACTION_BITS;
         let carry = u32::try_from(raw & FRACTION_MASK).unwrap_or(0);
         let clamped = i32::try_from(floored.clamp(i64::from(MIN_SAMPLE), i64::from(MAX_SAMPLE)))

@@ -83,7 +83,8 @@
 //!    §§4.2.2–3 (memory map and RTC), 8.1.1 (sound functions) and
 //!    8.4.5 (AICA registers).
 //! 6. Flycast at `6c97987589022eb883dcdc02c02ed69f1c44d247`, under
-//!    `core/hw/aica/`: `sgc_if.cpp:108–117,326–331,488–505,617–684,890–931,1309–1355`
+//!    `core/hw/aica/`:
+//!    `sgc_if.cpp:108–117,326–331,488–505,617–684,730–740,890–931,1309–1355,1444–1453`
 //!    (filter, bypass and cutoff motion), `dsp.cpp:67–96` (step fields),
 //!    `dsp_interp.cpp:33–87,163–187` (memory read timing).
 

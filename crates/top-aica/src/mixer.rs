@@ -52,7 +52,8 @@
 //!
 //! ## Known unknowns
 //!
-//! U-5256.
+//! U-5252 (filter arithmetic), U-5253 (register `28` bit 6 attenuation
+//! bypass), U-5256 (mixer precision).
 //!
 //! References are those of the crate header.
 

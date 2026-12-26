@@ -285,6 +285,33 @@ fn attenuation_bypass_ignores_envelope_total_level_and_lfo_but_keeps_sends_and_p
     let muted = mix(&mut voices, &slots, &memory, false);
     assert_eq!(muted.direct, [0, 0]);
     assert_eq!(muted.inputs[2], 0);
+
+    // Isolate LFO attenuation bypass: zero TL and settled amplitude envelope
+    // (0 attenuation), square amplitude LFO at max rate/depth stepped past
+    // phase 128 where it contributes ~24 dB of attenuation.
+    let mut lfo_slot = active_slot_base();
+    lfo_slot.raw[7] = (31 << 10) | (1 << 3) | 7;
+    lfo_slot.raw[8] = 0xF2;
+    lfo_slot.raw[9] = 0xF << 8;
+    lfo_slot.raw[10] = ATTENUATION_OFF | FILTER_OFF;
+    slots[0] = lfo_slot;
+    voices[0] = Voice::SILENT;
+    execute_keys(&mut voices, &slots, &memory);
+    for _ in 0..130 {
+        mix(&mut voices, &slots, &memory, false);
+    }
+    assert!(voices[0].lfo.attenuation(&slots[0]) > 0);
+    let bypassed = mix(&mut voices, &slots, &memory, false);
+    assert_eq!(bypassed.direct, [i32::from(sample); 2]);
+    assert_eq!(bypassed.inputs[2], i32::from(sample) << SAMPLE_SHIFT);
+
+    slots[0].raw[10] &= !ATTENUATION_OFF;
+    let modulated = mix(&mut voices, &slots, &memory, false);
+    assert!(
+        modulated.direct[0] < i32::from(sample) / 8,
+        "expected ~24 dB LFO attenuation when bit 6 is clear, got {}",
+        modulated.direct[0]
+    );
 }
 
 /// Verifies that the 4 extra sub-sample bits of the 20-bit filtered output
