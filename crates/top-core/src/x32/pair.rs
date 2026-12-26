@@ -219,6 +219,19 @@ pod_struct!(BoardState {
 });
 
 impl PairState {
+    fn validate_cpu(&self, chip: usize) -> Result<(), StateError> {
+        let cpu = &self.cpu[chip];
+        // Both 32X NMI pins stay high from power-on. Only reset and IRL
+        // can change on this board, including in a queued input update.
+        if cpu.nmi_seen() != 0
+            || self.lines[chip].nmi != Inputs::NMI_HIGH
+            || self.inputs[chip].is_some_and(|change| change.lines.nmi != Inputs::NMI_HIGH)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Sh7604::validate(cpu, &config(chip))
+    }
+
     /// Direct 32X CD turns sample the board pins inline. No serial
     /// request, receiver update or sleep dependency can survive a cut.
     pub(super) fn idle_serial_links(&self) -> bool {
@@ -1254,24 +1267,8 @@ impl Sh2Pair {
         }
         let mut occupied = false;
         for (chip, cpu) in s.cpu.iter().enumerate() {
-            Sh7604::validate(cpu, &config(chip))?;
+            s.validate_cpu(chip)?;
             let private_cut = peer.map_or(s.edge, |p| p.clocks[chip]);
-            let nmi = s.lines[chip].nmi;
-            if nmi.level > 1
-                || nmi.since % TICK != 0
-                || nmi.since > private_cut
-                || nmi.edge_id != cpu.nmi_seen()
-                || s.inputs[chip].is_some_and(|change| {
-                    let next = change.lines.nmi;
-                    next.level > 1
-                        || next.since % TICK != 0
-                        || next.since < nmi.since
-                        || next.since > change.at
-                        || next.edge_id < nmi.edge_id
-                })
-            {
-                return Err(StateError::InvalidScalar);
-            }
             if let Some(turns) = peer {
                 if let Some(captured) = turns.fills[chip] {
                     let record = &s.records[chip];

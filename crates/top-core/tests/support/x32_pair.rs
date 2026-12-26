@@ -2791,16 +2791,11 @@ fn pair_image_checks_queued_and_received_nmi_times() {
     let at = 1000 * TICK;
     run_pair(&mut system, &mut Play, at);
     let pair = &mut system.machine.sys.slot.island.pair;
-    let mut lines = pair.lines[1];
-    lines.nmi = Received {
-        level: 0,
-        since: at,
-        edge_id: 1,
-    };
-    pair.schedule_lines(1, at, lines);
+    // A real IRQ can change at this clock. NMI must still be high since zero.
+    pair.drive_irq_at([0, 1], at).unwrap();
     let queued = pair.state();
     assert_eq!(Sh2Pair::validate(&queued), Ok(()));
-    for since in [at - 1, at + TICK] {
+    for since in [at - 1, at, at + TICK] {
         let mut bad = queued;
         bad.inputs[1].as_mut().unwrap().lines.nmi.since = since;
         assert_eq!(Sh2Pair::validate(&bad), Err(StateError::InvalidScalar));
@@ -2809,7 +2804,7 @@ fn pair_image_checks_queued_and_received_nmi_times() {
     run_pair(&mut system, &mut Play, at + 1);
     let delivered = system.machine.sys.slot.island.pair.state();
     assert_eq!(Sh2Pair::validate(&delivered), Ok(()));
-    for since in [at - 1, at + TICK] {
+    for since in [at - 1, at, at + TICK] {
         let mut bad = delivered;
         bad.lines[1].nmi.since = since;
         assert_eq!(Sh2Pair::validate(&bad), Err(StateError::InvalidScalar));
@@ -2817,7 +2812,60 @@ fn pair_image_checks_queued_and_received_nmi_times() {
 }
 
 #[test]
+fn both_32x_restore_paths_reject_nmi_even_when_the_cpu_agrees() {
+    let turns = crate::x32::turn::Turns::default();
+    let reject = |image: &PairState| {
+        assert_eq!(Sh2Pair::validate(image), Err(StateError::InvalidScalar));
+        assert_eq!(
+            image.validate_direct(&turns),
+            Err(StateError::InvalidScalar)
+        );
+    };
+    for chip in 0..CHIP {
+        let mut pair = Sh2Pair::new(false, CartridgeSlot::Inserted);
+        let clean = pair.state();
+        assert_eq!(Sh2Pair::validate(&clean), Ok(()));
+        assert_eq!(clean.validate_direct(&turns), Ok(()));
+        for nmi in [
+            Received {
+                level: 0,
+                ..Inputs::NMI_HIGH
+            },
+            Received {
+                edge_id: 1,
+                ..Inputs::NMI_HIGH
+            },
+        ] {
+            let lines = Lines {
+                nmi,
+                ..Lines::QUIET
+            };
+            let mut image = clean;
+            image.inputs[chip] = Some(InputChange { at: TICK, lines });
+            reject(&image);
+            image.inputs[chip] = None;
+            image.lines[chip] = lines;
+            reject(&image);
+        }
+
+        // A completed pulse would leave the pin high but the edge pending.
+        // Neither the CPU alone nor a matching board record can supply it.
+        for edge_id in [1, u64::MAX] {
+            let mut pins = QUIET;
+            pins.nmi.edge_id = edge_id;
+            pair.cpu[chip].observe_pins_at(&pins, 0);
+            let mut image = pair.state();
+            assert_eq!(image.cpu[chip].nmi_seen(), edge_id);
+            reject(&image);
+            image.lines[chip].nmi = pins.nmi;
+            reject(&image);
+        }
+    }
+}
+
+#[test]
 fn external_input_frontier_times_a_sleeping_nmi_from_delivery() {
+    // Inject an edge only to exercise the scheduler. No 32X source drives it.
     let mut system = seed([sleep_program(), sleep_program()]);
     let at = 7000;
     run_pair(&mut system, &mut Play, at);
