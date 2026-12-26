@@ -35,6 +35,20 @@ pub(super) struct Details {
 }
 
 impl Details {
+    /// Board descriptions include translated names and the modules selected
+    /// for the next start. Discard outstanding reads with the old settings.
+    /// Returns whether the visible description also needs clearing.
+    fn invalidate_boards(&mut self) -> bool {
+        self.cache
+            .retain(|((_, tab), _)| *tab != SidebarData::Board);
+        if matches!(self.pending, Some(((_, SidebarData::Board), _))) {
+            self.pending = None;
+        }
+        self.shown
+            .take_if(|(_, tab)| *tab == SidebarData::Board)
+            .is_some()
+    }
+
     /// The packs of a listed variant, in the order they apply.
     pub fn variant(&self, id: GameId, index: usize) -> Option<Vec<PathBuf>> {
         let key = (id, SidebarData::Variants);
@@ -52,6 +66,12 @@ impl Details {
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
+    pub(super) fn invalidate_library_boards(&mut self) {
+        if self.library_data.details.invalidate_boards() {
+            self.shell.library.clear_sidebar_facts();
+        }
+    }
+
     pub(super) fn invalidate_library_details(&mut self) {
         self.library_data.details = Details::default();
         self.shell.library.clear_sidebar_facts();
@@ -127,6 +147,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .map(|running| running.files.clone());
         let folders = self.folders.clone();
         let config = self.config.settings.clone();
+        let locale = self.bridge.locale().clone();
         let wake = self.library_data.repaint.clone();
         let (send, results) = mpsc::channel();
         if thread::Builder::new()
@@ -135,7 +156,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 let key = &local.save_key;
                 let facts = match tab {
                     SidebarData::Board => SidebarFacts {
-                        board: family.and_then(|family| read_board(&config, key, family, &source)),
+                        board: top_i18n::with_locale(&locale, || {
+                            read_board(&config, key, family?, &source)
+                        }),
                         ..SidebarFacts::default()
                     },
                     SidebarData::Saves => running_files
@@ -296,9 +319,7 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
         }
         Family::Coleco => Some(crate::launch::coleco::cartridge_status(&bytes).0),
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
-        Family::Odyssey2 => {
-            Some(crate::launch::family::medium_line(config, key, family, &bytes)?.0)
-        }
+        Family::Odyssey2 => Some(crate::family::odyssey2::library_board(config, key, &bytes)),
         Family::Jaguar => Some(crate::launch::jag::cartridge_status(config, key, &bytes, source).0),
         Family::Atari7800 => crate::launch::a7800::describe_board_short(config, key, &bytes),
         Family::GameBoyAdvance => {
@@ -375,5 +396,30 @@ fn z80_files(
         save,
         slots,
         notice: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_the_console_discards_old_board_reads_and_keeps_other_tabs() {
+        let board = (GameId(1), SidebarData::Board);
+        let saves = (GameId(1), SidebarData::Saves);
+        let (send, receive) = mpsc::channel();
+        let mut details = Details {
+            shown: Some(board),
+            pending: Some(((GameId(2), SidebarData::Board), receive)),
+            cache: [(board, Arc::default()), (saves, Arc::default())].into(),
+        };
+        assert!(details.invalidate_boards());
+        assert!(send.send(SidebarFacts::default()).is_err());
+        assert_eq!(details.cache.len(), 1);
+        assert_eq!(details.cache[0].0, saves);
+        assert!(details.shown.is_none());
+        details.shown = Some(saves);
+        assert!(!details.invalidate_boards());
+        assert_eq!(details.shown, Some(saves));
     }
 }
