@@ -6,8 +6,8 @@
 //! [`Series`] walks the region array and gives one tile after the other to a
 //! [`Canvas`]. Drawing a tile reads the snapshot and writes the canvas, nothing
 //! else, so the canvases that one call of [`Series::deal`] filled can be drawn
-//! in any order and on any thread (ADR-0068 §3). [`collect`] then writes their
-//! pictures to the memory, in the order of the region array.
+//! in any order and on any thread (ADR-0068 §3). [`Series::collect`] writes
+//! their pictures in region order, preserving the Y filter between batches.
 //!
 //! The caller decides how many canvases there are and may stop between two
 //! calls. The result does not depend on either.
@@ -30,14 +30,21 @@
 
 use top_pvr2_format::region::{RegionControl, RegionEntry};
 
-use crate::frame::{into, store_tile};
+use crate::frame::into;
 use crate::isp::{PIXELS, Tile};
+use crate::scale::Scaler;
 use crate::scene::{Regions, Registers, Snapshot};
 use crate::shade::Accumulators;
 
-/// The part of the region array that is not dealt yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The part of the region array that is not dealt yet and the line buffers
+/// of the pictures collected so far.
 pub struct Series {
+    remaining: Cursor,
+    scaler: Scaler,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Cursor {
     next: u32,
     left: u32,
 }
@@ -45,9 +52,12 @@ pub struct Series {
 impl Series {
     /// All tiles of a render.
     #[must_use]
-    pub const fn new(registers: &Registers) -> Self {
+    pub fn new(registers: &Registers) -> Self {
         let (next, left) = Regions::start(registers);
-        Self { next, left }
+        Self {
+            remaining: Cursor { next, left },
+            scaler: Scaler::default(),
+        }
     }
 
     /// Gives the next tiles to `canvases`, one each. Returns the canvases that
@@ -63,8 +73,8 @@ impl Series {
     ) -> &'c mut [Canvas] {
         let mut used = 0;
         for canvas in &mut *canvases {
-            let start = *self;
-            let entries = self.skip_tile(snapshot);
+            let start = self.remaining;
+            let entries = self.remaining.skip_tile(snapshot);
             if entries == 0 {
                 break;
             }
@@ -74,6 +84,42 @@ impl Series {
         &mut canvases[..used]
     }
 
+    /// Writes the pictures of the last [`Self::deal`] to `memory`, in the
+    /// layout of [`Snapshot::memory`]. Call once per batch in deal order.
+    ///
+    /// # Panics
+    ///
+    /// When a memory is shorter than 8 MiB.
+    pub fn collect(&mut self, snapshot: &Snapshot<'_>, canvases: &mut [Canvas], memory: &mut [u8]) {
+        self.collect_with(snapshot, canvases, &mut into(memory));
+    }
+
+    /// Like [`Self::collect`], for a memory that keeps track of its changes.
+    /// A tile that writes out more than once finishes drawing here.
+    ///
+    /// # Panics
+    ///
+    /// When the memory of the snapshot is shorter than 8 MiB.
+    pub fn collect_with(
+        &mut self,
+        snapshot: &Snapshot<'_>,
+        canvases: &mut [Canvas],
+        store: &mut impl FnMut(usize, &[u8]),
+    ) {
+        for canvas in canvases {
+            while let Some(control) = canvas.picture.take() {
+                self.scaler
+                    .tile(&snapshot.registers, control, &canvas.buffers, store);
+                canvas.draw(snapshot);
+            }
+        }
+        if self.remaining.left == 0 {
+            self.scaler.finish(&snapshot.registers, store);
+        }
+    }
+}
+
+impl Cursor {
     /// Goes to the start of the next tile (quirk 2). Returns the number of
     /// entries on the way.
     fn skip_tile(&mut self, snapshot: &Snapshot<'_>) -> u32 {
@@ -89,7 +135,12 @@ impl Series {
                     entry = next;
                     entries += 1;
                 }
-                _ => return entries,
+                Some(_) => return entries,
+                None => {
+                    // Also covers the walk limit ending in a partial entry.
+                    self.left = 0;
+                    return entries;
+                }
             }
         }
     }
@@ -105,7 +156,7 @@ impl Series {
 /// The buffers of one tile and the work that is left for it.
 #[derive(Clone, Debug)]
 pub struct Canvas {
-    series: Series,
+    cursor: Cursor,
     /// Entries of the region array that are not drawn yet.
     entries: u32,
     tile: Tile,
@@ -117,7 +168,7 @@ pub struct Canvas {
 impl Default for Canvas {
     fn default() -> Self {
         Self {
-            series: Series { next: 0, left: 0 },
+            cursor: Cursor::default(),
             entries: 0,
             tile: Tile::default(),
             buffers: [Accumulators::default(); PIXELS],
@@ -127,8 +178,8 @@ impl Default for Canvas {
 }
 
 impl Canvas {
-    fn start(&mut self, series: Series, entries: u32) {
-        self.series = series;
+    fn start(&mut self, cursor: Cursor, entries: u32) {
+        self.cursor = cursor;
         self.entries = entries;
         self.tile = Tile::default();
         self.buffers.fill(Accumulators::default());
@@ -145,7 +196,7 @@ impl Canvas {
         self.picture = None;
         while self.entries > 0 && self.picture.is_none() {
             self.entries -= 1;
-            if let Some(region) = self.series.entry(snapshot) {
+            if let Some(region) = self.cursor.entry(snapshot) {
                 self.entry(snapshot, &region);
                 if !region.control.no_flush() {
                     self.picture = Some(region.control);
@@ -174,38 +225,6 @@ impl Canvas {
             tile.translucent_in_order(snapshot, translucent, buffers);
         } else {
             tile.translucent_sorted(snapshot, [translucent, translucent_volumes], buffers);
-        }
-    }
-}
-
-/// Writes the pictures of drawn canvases to `memory`, which has the layout of
-/// [`Snapshot::memory`]. `canvases` is what [`Series::deal`] returned.
-///
-/// A tile that is written out more than once is rare. The rest of such a tile
-/// is drawn here.
-///
-/// # Panics
-///
-/// When a memory is shorter than 8 MiB.
-pub fn collect(snapshot: &Snapshot<'_>, canvases: &mut [Canvas], memory: &mut [u8]) {
-    collect_with(snapshot, canvases, &mut into(memory));
-}
-
-/// Like [`collect`], for a memory that keeps track of its changes: `store`
-/// gets the place of some bytes in the memory, and the bytes.
-///
-/// # Panics
-///
-/// When the memory of the snapshot is shorter than 8 MiB.
-pub fn collect_with(
-    snapshot: &Snapshot<'_>,
-    canvases: &mut [Canvas],
-    store: &mut impl FnMut(usize, &[u8]),
-) {
-    for canvas in canvases {
-        while let Some(control) = canvas.picture.take() {
-            store_tile(&snapshot.registers, control, &canvas.buffers, store);
-            canvas.draw(snapshot);
         }
     }
 }

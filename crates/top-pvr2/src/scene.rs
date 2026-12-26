@@ -89,6 +89,8 @@ pub struct Registers {
     pub clip_y: u32,
     /// `SCALER_CTL`.
     pub scaler: u32,
+    /// `Y_COEFF`.
+    pub y_coeff: u32,
 }
 
 impl Registers {
