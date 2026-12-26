@@ -163,9 +163,9 @@ tags against both locks before use. Existing CPU tags come from
 | 1 | `AC2B` v1 | CPS-2 scheduler, waits, banks, RAM, input/output latches and mixer phase |
 | 2 | `AC2V` v1 | Beam, pending IRQs, counters, registers, palette, GFX RAM, both OBJ banks, display copy and partial frame |
 | 3, 4 | `M68K`, `Z80 ` | Existing shared CPU chunks including continuations |
-| 5 | `D16A` v1 | DSP registers, RAM, pipeline, loops and serial/parallel execution state |
+| 5 | `DS16` v1 | DSP registers, RAM, pipeline, loops and serial/parallel execution state |
 | 6 | `QSND` v1 | Staged and submitted commands, ready, sample address pipeline, partial serial words and last pair |
-| 7 | `E946` v1 | EEPROM array, write enable, pins, shift state and busy time |
+| 7 | `E93C` v1 | EEPROM array, write enable, pins, shift state and busy time |
 
 Replace the test-only enumeration in [state.rs](../../../crates/top-machine-arcade/src/state.rs#L80-L105)
 with active-driver visitation. Keep the synthetic machine's `ARCT` layout and

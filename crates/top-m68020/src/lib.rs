@@ -28,8 +28,9 @@
 //! the saved continuation in [`cpu`] and the fields later steps save in
 //! [`pending`]. The machine calls
 //! [`cpu::Cpu::run`] and [`cpu::Cpu::complete_waiting_transfer`]; it
-//! never receives a read or write callback. Instruction families and the
-//! published timing tables are later tickets. There is no shared bus
+//! never receives a read or write callback. Dispatch currently covers
+//! [`exec_bit`] and [`exec_bcd`]. The published timing tables are a
+//! later ticket. There is no shared bus
 //! trait (ADR-0057 section 5).
 //!
 //! # Register model

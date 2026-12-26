@@ -17,8 +17,7 @@
 //!    B. (official \[1] §8.4.2 for the bits of `SCALER_CTL`; \[2], confidence
 //!    medium)
 //! 3. The clip limits are inside the window. (official \[1] §3.4.9.2, confidence
-//!    high) They count pixels of the frame buffer here, after the horizontal
-//!    scaler. (confidence low)
+//!    high) They count pixels after both scalers (see `scale`, quirk 5).
 //! 4. The horizontal scaler stores the average of two pixels as one. (official
 //!    \[1] §3.4.11.1, confidence high) Its fraction is cut off here. (confidence
 //!    low, U-5223)
@@ -36,11 +35,11 @@
 //!    ([`PATTERN`]). (the bit: official \[1] §8.4.2, confidence high; the pattern
 //!    and the size of the number: \[3], confidence medium, U-5227) Alpha is not
 //!    dithered. (\[3], confidence medium) The pattern counts pixels of the frame
-//!    buffer, after the horizontal scaler. (confidence low)
+//!    buffer, after both scalers. (confidence low)
 //!
-//! ## Not implemented
+//! ## Known unknowns
 //!
-//! The vertical scaler (U-5227). The picture is written as if it were off.
+//! U-5227 and U-5223. See `scale` for the Y filter and interlace.
 //!
 //! ## References
 //!
@@ -55,8 +54,9 @@ use top_pvr2_format::region::{RegionControl, TILE_PIXELS};
 use top_pvr2_format::texture::{SIZE, view32_to_view64};
 use top_pvr2_format::{bit, bits};
 
+use crate::scale::{Line, Scaler};
 use crate::scene::{Registers, Snapshot};
-use crate::series::{Canvas, Series, collect};
+use crate::series::{Canvas, Series};
 use crate::shade::Accumulators;
 use crate::texture::Colour;
 
@@ -75,11 +75,12 @@ pub fn render(snapshot: &Snapshot<'_>, memory: &mut [u8]) {
     let mut canvas = Canvas::default();
     while !series.deal(snapshot, from_mut(&mut canvas)).is_empty() {
         canvas.draw(snapshot);
-        collect(snapshot, from_mut(&mut canvas), memory);
+        series.collect(snapshot, from_mut(&mut canvas), memory);
     }
 }
 
-/// Writes the primary buffers of the tile that `control` names, row by row.
+/// Writes one isolated tile. Its top and bottom are filtering boundaries.
+/// Use [`Series`] to filter across tiles.
 ///
 /// # Panics
 ///
@@ -90,7 +91,10 @@ pub fn write_tile(
     buffers: &[Accumulators],
     memory: &mut [u8],
 ) {
-    store_tile(registers, control, buffers, &mut into(memory));
+    let mut scaler = Scaler::default();
+    let mut store = into(memory);
+    scaler.tile(registers, control, buffers, &mut store);
+    scaler.finish(registers, &mut store);
 }
 
 /// Stores bytes at their place in `memory`.
@@ -98,46 +102,37 @@ pub(crate) fn into(memory: &mut [u8]) -> impl FnMut(usize, &[u8]) {
     move |at, bytes| memory[at..at + bytes.len()].copy_from_slice(bytes)
 }
 
-/// Gives `store` each pixel of a tile. The four bytes of a word are together
-/// in the memory, whatever the path.
-pub(crate) fn store_tile(
+/// Packs a scaled line. The four bytes of a word are together in the memory,
+/// whatever the path.
+pub(crate) fn store_line(
     registers: &Registers,
-    control: RegionControl,
-    buffers: &[Accumulators],
+    tile_x: u32,
+    y: u32,
+    line: &Line,
     store: &mut impl FnMut(usize, &[u8]),
 ) {
+    if !inside(y, registers.clip_y, 10) {
+        return;
+    }
     let start = registers.write_address();
     let stride = 8 * bits(registers.write_stride, 0, 9);
-    let half = bit(registers.scaler, 16);
-    let columns = if half { TILE_PIXELS / 2 } else { TILE_PIXELS };
-    for row in 0..TILE_PIXELS {
-        let y = control.tile_y() * TILE_PIXELS + row;
-        if !inside(y, registers.clip_y, 10) {
+    let width = TILE_PIXELS >> bits(registers.scaler, 16, 1);
+    let left = tile_x * width;
+    for (x, &colour) in (left..left + width).zip(line) {
+        if !inside(x, registers.clip_x, 11) {
             continue;
         }
-        for column in 0..columns {
-            let x = control.tile_x() * columns + column;
-            if !inside(x, registers.clip_x, 11) {
-                continue;
+        let Some((word, bytes)) = registers.packed(colour, [x, y]) else {
+            return;
+        };
+        let address = start.wrapping_add(y * stride + x * bytes);
+        let word = word.to_le_bytes();
+        if bytes == 3 {
+            for (n, byte) in (0..bytes).zip(word) {
+                store(place(address.wrapping_add(n)), &[byte]);
             }
-            let at = |column: u32| buffers[(row * TILE_PIXELS + column) as usize][0];
-            let colour = if half {
-                average(at(2 * column), at(2 * column + 1))
-            } else {
-                at(column)
-            };
-            let Some((word, bytes)) = registers.packed(colour, [x, y]) else {
-                return;
-            };
-            let address = start.wrapping_add(y * stride + x * bytes);
-            let word = word.to_le_bytes();
-            if bytes == 3 {
-                for (n, byte) in (0..bytes).zip(word) {
-                    store(place(address.wrapping_add(n)), &[byte]);
-                }
-            } else {
-                store(place(address), &word[..bytes as usize]);
-            }
+        } else {
+            store(place(address), &word[..bytes as usize]);
         }
     }
 }
@@ -156,10 +151,6 @@ const fn place(address: u32) -> usize {
 /// the low half, largest in the high half.
 const fn inside(position: u32, limits: u32, width: u32) -> bool {
     bits(limits, 0, width) <= position && position <= bits(limits, 16, width)
-}
-
-fn average(left: Colour, right: Colour) -> Colour {
-    core::array::from_fn(|n| left[n].midpoint(right[n]))
 }
 
 impl Registers {

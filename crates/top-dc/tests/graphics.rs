@@ -11,7 +11,7 @@ use top_holly::sb::{Interrupts, SB_ISTERR};
 use top_holly::ta_bin::TileAccelerator;
 use top_holly::vo::Picture;
 use top_holly::vram::{self, Path};
-use top_pvr2::frame::render;
+use top_pvr2::frame::{render, write_tile};
 use top_pvr2::readout::Output;
 
 const PARAMETERS: u32 = 0x10_0000;
@@ -122,6 +122,55 @@ fn a_polygon_goes_all_the_way_to_the_screen() {
     }
 }
 
+/// Type A reads alternate lines from one render. Type B reads consecutive
+/// lines from each field's own render (§3.4.12, figs. 3-34 and 3-35).
+#[test]
+fn both_interlace_modes_filter_once_on_the_way_to_memory() {
+    let mut regs = setup();
+    let mut memory = vec![0; vram::SIZE as usize];
+    put(
+        &mut memory,
+        REGIONS,
+        &[1 << 31, NO_LIST, NO_LIST, NO_LIST, NO_LIST],
+    );
+    let tile = snapshot(&regs, &memory).regions().next().unwrap().control;
+    let mut buffers = vec![[[0_u8; 4]; 2]; 1024];
+    // A red pulse on line two. The three filtered lines are 60,120,60.
+    buffers[2 * 32][0][1] = 240;
+    regs.write(reg::Y_COEFF, 0x8040);
+    regs.write(reg::VO_STARTY, 0x0015_0014); // Fields start on lines 20 and 21.
+    regs.write(reg::FB_W_CTRL, 5);
+    regs.write(reg::FB_W_LINESTRIDE, 16);
+    regs.write(reg::FB_R_CTRL, 3 << 2 | 1);
+    regs.write(reg::FB_R_SOF2, FRAME + 128);
+    regs.write(reg::FB_R_SIZE, 33 << 20 | 14 << 10 | 31);
+    regs.write(reg::SCALER_CTL, 0x401);
+    write_tile(&registers(&regs), tile, &buffers, &mut memory);
+
+    let red = |regs: &CoreRegs, memory: &[u8], second: bool| {
+        let picture = Picture::new(regs, second);
+        let mut pixel = [Output::default()];
+        [0, 1, 2].map(|row| {
+            let line = 20 + u32::from(second) + row;
+            assert!(read_line(regs, memory, &picture, line, &mut pixel));
+            pixel[0].colour[0]
+        })
+    };
+    // Type A advances a little beyond each line before truncation.
+    assert_eq!(red(&regs, &memory, false), [0, 119, 0]);
+    assert_eq!(red(&regs, &memory, true), [60, 59, 0]);
+
+    regs.write(reg::FB_R_SIZE, 1 << 20 | 15 << 10 | 31);
+    regs.write(reg::FB_R_SOF2, FRAME + 0x1000);
+    regs.write(reg::FB_W_SOF2, FRAME + 0x1000);
+    for field in [0, 1] {
+        regs.write(reg::SCALER_CTL, field << 18 | 1 << 17 | 0x800);
+        write_tile(&registers(&regs), tile, &buffers, &mut memory);
+    }
+    assert_eq!(red(&regs, &memory, false), [0, 120, 0]);
+    assert_eq!(red(&regs, &memory, true), [60, 60, 0]);
+}
+
 /// Every field of the snapshot comes from a register of its own.
 #[test]
 fn no_register_is_used_twice() {
@@ -136,8 +185,9 @@ fn no_register_is_used_twice() {
         .filter_map(|word| word.parse().ok())
         .filter(|&value| value >= 0x1000)
         .collect();
-    assert_eq!(values.len(), 24);
-    assert_eq!(values.iter().collect::<HashSet<_>>().len(), 24);
+    assert_eq!(values.len(), 25);
+    assert_eq!(values.iter().collect::<HashSet<_>>().len(), 25);
+    assert_eq!(found.y_coeff, 0x1000 | reg::Y_COEFF);
     assert_eq!(found.param_base, 0x1000 | reg::PARAM_BASE);
     assert_eq!(found.write_start[1], 0x1000 | reg::FB_W_SOF2);
 }

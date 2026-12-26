@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-mb86233"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Fujitsu MB86233 floating-point geometry DSP for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-softfloat = { path = "../top-softfloat" }
+top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "chip"
+deps = ["top-softfloat"]
