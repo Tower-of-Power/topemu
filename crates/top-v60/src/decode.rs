@@ -303,7 +303,7 @@ impl State {
             0xe0..=0xef if !indexed => self.immediate(u64::from(reg)),
             0xf3 => self.fetch(Phase::Disp, 4),
             0xf4 if !indexed && spec.access != Access::Field && spec.bytes <= 4 => {
-                self.fetch(Phase::Literal, spec.bytes)
+                self.fetch(Phase::Literal, spec.bytes);
             }
             0xf8..=0xfb => self.fetch(Phase::Indirect, 1 << (reg - 24).min(2)),
             0xfc..=0xfe if !indexed => self.fetch(Phase::Double, 1 << (reg - 28)),

@@ -3,7 +3,7 @@
 
 use core::cmp::Ordering;
 
-use top_softfloat::{Env, F32, Rounding, ToInt};
+use top_softfloat::{Class, Env, F32, Float, Rounding, ToInt};
 
 use crate::{AP, CY, OV, Phase, State, alu::mask, decode::signed};
 
@@ -51,7 +51,7 @@ impl State {
                 self.write_result(a.value);
             }
             0x21 | 0x23 | 0x25 => {
-                self.request(Phase::Output, dest, crate::decode::size(op), a.value)
+                self.request(Phase::Output, dest, crate::decode::size(op), a.value);
             }
             0x2c => self.write_result(u64::from(source.swap_bytes())),
             0x38 | 0x3a | 0x3c => {
@@ -111,7 +111,7 @@ impl State {
         let result: F32 = match (op, sub) {
             (0x5f, 0) => env.from_signed(i64::from(source as i32)).0,
             (0x5f, _) => {
-                let Some(value) = self.to_word(right) else {
+                let Some(value) = self.round_to_word(right) else {
                     return self.stop();
                 };
                 self.flags(value, 4, self.regs.psw & CY != 0, false);
@@ -144,7 +144,7 @@ impl State {
             _ => return self.stop(),
         };
         let unary = sub < 24;
-        let zero = result.0 & 0x7fff_ffff == 0;
+        let zero = result.classify() == Class::Zero;
         let negative = result.0 >> 31 != 0;
         self.flags(result.0, 4, unary && negative && !zero, false);
         if unary && zero {
@@ -153,7 +153,7 @@ impl State {
         self.write_result(u64::from(result.0));
     }
 
-    fn to_word(&self, input: F32) -> Option<u32> {
+    fn round_to_word(&self, input: F32) -> Option<u32> {
         let mode = self.regs.pr[8] & 7;
         let direction = match mode {
             0 => Rounding::Nearest,

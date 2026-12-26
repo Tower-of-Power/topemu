@@ -15,9 +15,10 @@ How do the three packages fetch instruction fields, split unaligned operands,
 sample NMI during long instructions and sequence stack accesses? Does the V70
 retain a narrow I/O port? What are the reserved PIR bits and power-on contents
 of unspecified registers? Which flags, results and exceptions occur for integer
-overflow, large shift counts, floating-point special values, out-of-range
-conversions and cross-word bit fields? What do the string work registers hold
-at stop and at the end of unequal-length strings?
+overflow, integer division or remainder by zero, large shift counts,
+floating-point special values, out-of-range conversions and cross-word bit
+fields? What do the string work registers hold at stop and at the end of
+unequal-length strings?
 
 ## Why it matters
 
@@ -32,8 +33,12 @@ Single-source, using the [chip reference list](../../crates/top-v60/src/lib.rs).
 [3] distinguishes the packages and uses a separate 16-bit I/O space. Its
 instruction budget is an average. [5]–[9] describe addressing, execution and
 frames but provide no pin traces. [7] leaves HALT and BRK unsettled. [8]
-reports a disagreement on the search Z flag. [9] gives finite binary32
-examples without establishing exception delivery on silicon.
+reports a disagreement on the search Z flag. [6] (`op12.hxx:524-685,1222-1323`)
+leaves the dividend in place for narrow zero-divisor operations without
+establishing a silicon result or exception frame. [7] (`op5.hxx:25-40`)
+uses vector 21 for BRKV. This does not establish a divide fault vector.
+[9] gives finite binary32 examples without establishing exception delivery
+on silicon.
 
 ## How it could be settled
 
@@ -50,7 +55,9 @@ from the module spec. Expose ordered transfers at the requested field width,
 split at each external word, and sample interrupts between instructions.
 HALT waits for an eligible interrupt. Treat arithmetic shifts as repeated
 one-bit shifts. Use signed fit for product overflow and the software IEEE
-library for binary32 results. Stop on unsupported encodings, field spans and
-unrepresentable conversions. No internal clock counts, prefetch, paging,
-protection checks, task switching, simulation or redundant execution modes
-are claimed.
+library for binary32 results. Stop before writeback on integer DIV or REM
+by zero at every width, unsupported field spans and unrepresentable
+conversions. Stop on unsupported encodings including fill-compare, reverse
+character search and skip, and binary32 scale. No internal clock counts,
+prefetch, paging, protection checks, task switching, simulation or redundant
+execution modes are claimed.

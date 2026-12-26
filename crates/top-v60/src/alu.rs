@@ -77,7 +77,7 @@ impl State {
         value
     }
 
-    fn product_or_quotient(&mut self, group: u8, lhs: u32, rhs: u32, bytes: u8) -> u32 {
+    fn product_or_quotient(&mut self, group: u8, lhs: u32, rhs: u32, bytes: u8) {
         let unsigned = matches!(group, 0x51 | 0x91 | 0xb1);
         let extend = |v| {
             if unsigned {
@@ -95,7 +95,7 @@ impl State {
             overflow = extend(low) != product;
             low
         } else if right == 0 {
-            lhs
+            return self.stop();
         } else if group < 0x80 {
             (left % right) as u32 & mask(bytes)
         } else {
@@ -105,7 +105,7 @@ impl State {
             low
         };
         self.flags(result, bytes, self.regs.psw & CY != 0, overflow);
-        result
+        self.write_result(u64::from(result));
     }
 
     pub(super) fn integer(&mut self, op: u8, lhs: u32, rhs: u32, bytes: u8) {
@@ -129,7 +129,7 @@ impl State {
                 bits
             }
             0x89 | 0x99 | 0xa9 | 0xb9 => self.shift(group, lhs, rhs as i8, bytes),
-            _ => self.product_or_quotient(group, lhs, rhs, bytes),
+            _ => return self.product_or_quotient(group, lhs, rhs, bytes),
         };
         self.write_result(u64::from(result));
     }
@@ -162,7 +162,7 @@ impl State {
         let (negative, zero) = if op < 0xa0 {
             (value >> 63 != 0, value == 0)
         } else {
-            ((value as i32) < 0, value as u32 == 0)
+            (value & (1 << 31) != 0, value as u32 == 0)
         };
         self.regs.psw = (self.regs.psw & !(S | Z)) | (u32::from(negative) * S) | u32::from(zero);
         self.write_result(value);

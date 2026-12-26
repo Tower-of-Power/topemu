@@ -101,7 +101,7 @@ impl State {
         if bits == 0 {
             self.finish();
         } else if self.flight.op & !1 == 0xec {
-            let reg = 31 - bits.leading_zeros();
+            let reg = bits.ilog2();
             let value = if reg == 31 {
                 self.regs.psw
             } else {

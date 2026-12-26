@@ -361,6 +361,85 @@ fn wide_product_division_and_doubleword_round_trip() {
     assert_eq!(&cpu.registers().r[4..6], &[0xffff_fffd, 2]);
     retire(&mut cpu, &mut bus);
     assert_eq!(&cpu.registers().r[4..6], &[0xbfff_ffff, 1]);
+    // The quotient sets S even though the remainder is positive.
+    assert_eq!(cpu.registers().psw, IS | S);
+}
+
+#[test]
+fn zero_divisors_stop_without_changing_flags_or_writing_back() {
+    for opcode in [
+        0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0xa1, 0xa3, 0xa5, 0xa6, 0xb1, 0xb3, 0xb5, 0xb6,
+    ] {
+        let (mut cpu, mut bus) = program(SMALL, &[opcode, 0x80, 0xe0, 0x61]);
+        cpu.state.regs.r[1] = 0x200;
+        cpu.state.regs.psw |= CY | OV;
+        bus.put(0x200, &[7, 6, 5, 4, 3, 2, 1, 0]);
+        let before = *cpu.registers();
+        let stopped = Step::Unsupported {
+            opcode,
+            format: 0x80,
+        };
+        assert_eq!(run(&mut cpu, &mut bus), stopped);
+        assert_eq!(*cpu.registers(), before);
+        assert!(bus.trace(Kind::Write).is_empty());
+        assert!(bus.trace(Kind::Acknowledge).is_empty());
+        assert!(restore(&cpu).pending().is_none());
+    }
+}
+
+#[test]
+fn nonzero_signed_division_and_remainder_keep_the_dividend_sign_for_remainder() {
+    let (mut cpu, mut bus) = program(SMALL, &[0xa3, 0x21, 0xe3, 0x52, 0x22, 0xe3]);
+    cpu.state.regs.r[1..3].fill(0x1234_fff9);
+    retire(&mut cpu, &mut bus);
+    assert_eq!(cpu.registers().r[1], 0x1234_fffe);
+    assert_eq!(cpu.registers().psw, IS | S);
+    retire(&mut cpu, &mut bus);
+    assert_eq!(cpu.registers().r[2], 0x1234_ffff);
+    assert_eq!(cpu.registers().psw, IS | S);
+}
+
+#[test]
+fn psw2_is_readable_and_writable_at_privileged_register_fifteen() {
+    let (mut cpu, mut bus) = program(
+        LARGE,
+        &[
+            0x02, 0x22, 0xef, // STPR 15,r2
+            0x12, 0x01, 0xef, // LDPR r1,15
+            0x02, 0x23, 0xef, // STPR 15,r3
+        ],
+    );
+    cpu.state.regs.r[1] = 0xf001;
+    retire(&mut cpu, &mut bus);
+    assert_eq!(cpu.registers().r[2], 0xf002);
+    retire(&mut cpu, &mut bus);
+    retire(&mut cpu, &mut bus);
+    assert_eq!(cpu.registers().r[3], 0xf001);
+}
+
+#[test]
+fn negative_float_conversion_respects_integer_rounding_control() {
+    for (mode, expected) in [(0, -3_i32), (1, -3), (2, -2), (3, -2)] {
+        let (mut cpu, mut bus) = program(LARGE, &[0x5f, 0x61, 0x61, 0x62]);
+        cpu.state.regs.pr[8] |= mode;
+        cpu.state.regs.r[1] = 0xc020_0000; // -2.5
+        retire(&mut cpu, &mut bus);
+        assert_eq!(cpu.registers().r[2], expected as u32);
+        assert_eq!(cpu.registers().psw, IS | S);
+    }
+}
+
+#[test]
+fn unsupported_extended_forms_stop_before_operand_access() {
+    for (opcode, format) in [(0x58, 1), (0x58, 25), (0x5a, 27), (0x5c, 16)] {
+        let (mut cpu, mut bus) = program(LARGE, &[opcode, format]);
+        assert_eq!(
+            run(&mut cpu, &mut bus),
+            Step::Unsupported { opcode, format }
+        );
+        assert_eq!(bus.accepted.len(), 2);
+        assert_eq!(cpu.registers().pc, 0x100);
+    }
 }
 
 #[test]
@@ -449,6 +528,48 @@ fn branch_loop_and_subroutine_links_are_relative_to_opcode_pc() {
 }
 
 #[test]
+fn test_and_branch_does_not_decrement_on_either_path() {
+    for (value, target) in [(0, 0xfe), (1, 0x104)] {
+        let (mut cpu, mut bus) = program(SMALL, &[0xc7, 0xa1, 0xfe, 0xff]);
+        cpu.state.regs.r[1] = value;
+        retire(&mut cpu, &mut bus);
+        assert_eq!(cpu.registers().pc, target);
+        assert_eq!(cpu.registers().r[1], value);
+    }
+}
+
+#[test]
+fn setf_handles_all_conditions_for_signed_and_unsigned_order() {
+    // Test against comparisons of the original bytes, independent of the PSW decoder.
+    for (left, right) in [(0_u8, 0_u8), (0, 1), (128, 1), (127, 255), (1, 0)] {
+        let signed_left = left as i8;
+        let signed_right = right as i8;
+        let (delta, overflow) = signed_left.overflowing_sub(signed_right);
+        let positive = [
+            overflow,
+            left < right,
+            left == right,
+            left <= right,
+            delta < 0,
+            true,
+            signed_left < signed_right,
+            signed_left <= signed_right,
+        ];
+        for code in 0..16_u8 {
+            let (mut cpu, mut bus) = program(LARGE, &[0xb8, 0x61, 0x62, 0x47, 0x23, 0xe0 | code]);
+            cpu.state.regs.r[1] = u32::from(left);
+            cpu.state.regs.r[2] = u32::from(right);
+            retire(&mut cpu, &mut bus);
+            let flags = cpu.registers().psw;
+            retire(&mut cpu, &mut bus);
+            let expected = positive[usize::from(code >> 1)] ^ (code & 1 != 0);
+            assert_eq!(cpu.registers().r[3], u32::from(expected));
+            assert_eq!(cpu.registers().psw, flags);
+        }
+    }
+}
+
+#[test]
 fn call_prepare_dispose_and_ret_restore_frame_and_argument_pointer() {
     let (mut cpu, mut bus) = program(SMALL, &[0x49, 0x80, 0x61, 0x62]);
     cpu.state.regs.r[1..3].copy_from_slice(&[0x200, 0x300]);
@@ -482,6 +603,8 @@ fn stack_mask_orders_registers_and_only_restores_low_psw() {
     retire(&mut cpu, &mut bus);
     assert_eq!(&cpu.registers().r[..2], &[5, 6]);
     assert_eq!(cpu.registers().psw, IS | IE | S);
+    assert_eq!(bus.trace(Kind::Read).last(), Some(&(0x8fc, 3, 0)));
+    assert_eq!(cpu.registers().r[SP], 0x900);
 }
 
 #[test]

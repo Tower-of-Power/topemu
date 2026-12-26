@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! NEC V60 (µPD70615, µPD70616) and V70 (µPD70632).
+//! NEC V60 (`µPD70615`, `µPD70616`) and V70 (`µPD70632`).
 //!
 //! # Used in
 //!
@@ -68,6 +68,9 @@
 //!    Z. Doublewords use the low register first. UPDPSW merges selected
 //!    bits in the low 24 (word) or 16 (half) bits. LDPR takes the first
 //!    effective address or register contents, STPR reads by register ID.
+//!    Both access PSW2 at ID 15. IDs 10–14 are reserved. Integer DIV and
+//!    REM with a zero divisor stop before writeback pending evidence for
+//!    the fault frame (U-5724). Vector 21 here belongs to BRKV (C9) \[7].
 //! 4. **Control** \[6]\[7]. Relative targets use the opcode PC. Conditions
 //!    in even/odd pairs test OV, CY, Z, CY|Z, S, true, S xor OV, and
 //!    (S xor OV)|Z, then their inverses. DB decrements before testing.
@@ -89,8 +92,14 @@
 //!    moves. Fill uses r26. Searches report address and index and set Z
 //!    on exhaustion. Bit-field displacement or index counts bits, low bit
 //!    first. The pointer displacement still counts bytes.
+//!    Opcodes 58/5A implement compare (00/02), move (08–0C), forward
+//!    search and skip (18/1A). Fill-compare and reverse search/skip
+//!    are unsupported pending work-register and access-order evidence.
 //! 7. **Floating point** \[9]. 5C operates on binary32, 5F converts to and
 //!    from signed words. Compare orders destination against source. Use
+//!    5C subcodes 00 for compare, 08–0A for move/negate/absolute and
+//!    18–1B for add/subtract/multiply/divide. Scale (10) is unsupported
+//!    pending evidence for large exponents and exceptional results. Use
 //!    integer IEEE arithmetic via `top-softfloat`. TKCW bits 2:0 select
 //!    nearest (ties away), floor, ceiling, otherwise truncation for CVT.SW.
 //!    Exceptional results and timing remain open. Unsupported instructions
