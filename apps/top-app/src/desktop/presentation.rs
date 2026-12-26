@@ -368,6 +368,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         std::mem::swap(&mut screen.presenter.compare, &mut self.presenter.compare);
         screen.presenter.profiling = None;
         match drawn {
+            gl::Drawn::Retry => {
+                // Release the field ticket without reporting a presentation.
+                self.hold_present(ticket, PresentFeedback::default());
+                false
+            }
             gl::Drawn::Shown { feedback, notice } => {
                 self.presenter.timing = screen.presenter.timing;
                 self.presenter.swap = screen.presenter.swap.take();

@@ -2682,7 +2682,7 @@ fn atari_xegs_console_bar_has_the_console_keys_and_the_keyboard() {
         ("Start", ShellCommand::Console(ConsoleSwitch::Start)),
         ("Select", ShellCommand::Console(ConsoleSwitch::Select)),
         ("Option", ShellCommand::Console(ConsoleSwitch::Option)),
-        ("On-screen keyboard", ShellCommand::ShowXegsKeyboard),
+        ("On-screen keyboard", ShellCommand::ToggleKeypad),
     ] {
         let shown = script.frame(model, []);
         let clicked = script.frame(model, [shown.click(label)]);

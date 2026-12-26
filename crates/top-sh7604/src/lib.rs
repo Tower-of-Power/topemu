@@ -10,11 +10,18 @@
 //!
 //! # Overview
 //!
-//! The board selects the request domain at construction. Each CPU clock
-//! spans seven local ticks, including on the 175 MHz Arcade grid for a
-//! 25 MHz SH-2 \[14]. The default constructor preserves the MD label used by
-//! the 32X and the Saturn adapter \[15]. Pin edges, deadlines and probes
-//! use the same local tick counts. The board owns the conversion to time.
+//! One processor clock spans seven local ticks. CPU and DMAC requests use
+//! [`ProcessorTime`] on that same grid as pin edges, deadlines and probes.
+//! The 32X and the 175 MHz Arcade grid for a 25 MHz SH-2 \[14] count one
+//! board tick per local tick. The Saturn changes the conversion at clock
+//! switches \[15]. Only the board maps a request to its time domain.
+//!
+//! **Edge inputs** (\[2] §§5.2.1, 5.7 fig. 5.10, ADR-0004 §2.3). The
+//! receiver counts transitions into the NMI level selected by ICR.NMIE
+//! and assertions of external break. NMI stops DMA on receipt. A second
+//! edge before acceptance shares the pending request and its original
+//! deadline. At acceptance the core saves the count, independently of
+//! later bus grants. Reset consumes the current counts.
 //!
 //! Evidence convention: \[1] is the Hitachi SH-1/SH-2 Programming Manual (P),
 //! \[2] the SH7604 Hardware Manual (H), \[3] the Sega 32X Hardware Manual

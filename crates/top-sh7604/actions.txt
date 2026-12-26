@@ -1,7 +1,8 @@
 # DIVU result aliases and mirror change architectural state (S-SH2 / U-0536).
 # Rev 10: the DMAC reads DS from CHCR bit 6 and DL from bit 5 (#203).
 # Rev 11: SH2 v7 records power-on reset exit for warm-restart vector selection (#280).
-behaviour_rev 11 0f120bbe97a7b513 The board selects the request domain outside saved state. Existing boards keep MD tags and seven ticks per clock, including FRT accesses. BCR2 and WCR views only read existing words. All saved fields and execution phases keep their meaning.
+# Rev 12: SH2 v8 saves CPU and DMA local stamps and accepted pin identities (#3684).
+behaviour_rev 12 37468b9d81d00a34 The derived interrupt horizon now checks the saved receiver latches directly and expires when the IRL filter changes. The phase loop sees the same samples. Boards without a break pin supply BREAK_LOW with id zero and reject any other accepted id. The SH2 v8 latches and valid continuations are unchanged.
 Instruction 1 Next 9b95a9142d912661 store, branch and Load::decode became const fn, so the Play class table is built from them at compile time. Before that, isa.rs wrote out the blank Operand that Default derived, with the same values (#1919), and earlier gained an #[inline] hint on Load::decode (#114); the expanded forms, interlocks and continuation layout are unchanged.
-Transfer 8 Next dce8659fd3ccc684 The default constructor retains the MD tag on initial requests and all fill beats. Resuming a fill advances only its edge. No request layout, clock or retry identity changes.
-Dma 4 Next 35fdb94e39a44e96 The board supplies the time domain with the existing start floor. Default MD requests carry the same tag, edge, master and sequence through retries.
+Transfer 9 Next f064a17b7f056fbd The phase loop borrows the parked StampedCycle<ProcessorTime> on a retry. The pin guard only controls reuse of the derived interrupt horizon. The disconnected break pin stays at id zero across reset. No pending transfer changes its stamp, retry token, grant or next phase.
+Dma 5 Next

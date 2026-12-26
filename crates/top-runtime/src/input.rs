@@ -1202,6 +1202,8 @@ struct Host {
     provider: Box<dyn InputProvider>,
     changes: Vec<ControlChange>,
     sampled: Option<InputStamp>,
+    typed: Vec<TypedKey>,
+    typing_capacity: usize,
     shared: Option<Shared>,
 }
 
@@ -1224,6 +1226,8 @@ impl Host {
             provider: Box::new(provider),
             changes: Vec::new(),
             sampled: None,
+            typed: Vec::new(),
+            typing_capacity: 0,
             shared: None,
         }
     }
@@ -1283,6 +1287,13 @@ impl Host {
             change(next);
         });
         self.sampled = self.provider.stamp();
+        // The poll selects the field and its typing target. Both the console
+        // and the keyboard must see the same captured transitions from it.
+        self.typed.clear();
+        if self.typing_capacity > 0 && self.provider.typing_target().is_some() {
+            self.provider
+                .keyboard_typed(self.typing_capacity, &mut |key| self.typed.push(key));
+        }
     }
 }
 
@@ -1419,7 +1430,7 @@ impl Input {
 
     /// Whether the session reads keyboard events from the host typing queue.
     pub(crate) fn reads_matrix(&self) -> bool {
-        self.layout == Layout::Atari2600 || self.has_a8_keyboard() || self.declared.has_keyboard()
+        self.layout == Layout::Atari2600 || self.declared.has_keyboard()
     }
 
     /// Resolve a host typing target to a declared keyboard path on this seat.
@@ -1577,6 +1588,11 @@ impl Input {
         self.last_field = Some(field);
         let held = self.declared.has_keys().then(|| self.pressed.clone());
         self.provider.changes.clear();
+        self.provider.typing_capacity = if held.is_some() {
+            self.typing_capacity()
+        } else {
+            0
+        };
         // A keyboard can share a machine with older pads or declared
         // controllers. Count only a move the machine accepted after the key.
         let mut start = self.start_keys;
@@ -1616,8 +1632,9 @@ impl Input {
             return self.latch_mixed(field, cut, devices, push);
         }
         if !self.declared.is_empty() {
-            let console = self.sample_a8_keyboard(cut, &mut push)?;
-            return self.latch_declared(field, cut, push, |path, sample, changed| {
+            let edges = self.poll_declared(field);
+            let console = self.sample_a8_console(cut, &mut push)?;
+            return self.sample_declared(&edges, cut, push, |path, sample, changed| {
                 console
                     .filter(|_| path == top_host_api::DevicePath::CONSOLE)
                     .map_or(changed, |console| console.sample(sample))

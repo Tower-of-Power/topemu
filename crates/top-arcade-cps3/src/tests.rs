@@ -387,6 +387,27 @@ fn timer_compare_and_interval_watchdog_are_visible_to_firmware() {
 }
 
 #[test]
+fn restore_rejects_an_edge_on_the_tied_high_nmi_pin() {
+    let mut board = Program::new().board(vec![]);
+    silent(&mut board, CLOCK);
+    assert!(Board::validate(&board.scalars(), board.config()).is_ok());
+    let pins = top_sh7604::Inputs {
+        reset: top_bus::AsyncIn::default(),
+        irl: top_bus::Received {
+            level: 15,
+            ..top_bus::Received::default()
+        },
+        nmi: top_bus::Received {
+            edge_id: 1,
+            ..top_sh7604::Inputs::NMI_HIGH
+        },
+        external_break: top_sh7604::Inputs::BREAK_LOW,
+    };
+    board.cpu.observe_pins_at(&pins, CLOCK);
+    assert!(Board::validate(&board.scalars(), board.config()).is_err());
+}
+
+#[test]
 fn cps3_v1_file_keeps_a_partial_bus_grant_without_inventing_a_reset() {
     let mut m = synced(Program::new().board(vec![]));
     silent(&mut m.sys, 8);

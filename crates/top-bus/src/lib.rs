@@ -203,14 +203,20 @@ pub enum CycleStatus {
 
 pod_enum!(CycleStatus: u8 { Ok = 0, BusError = 1, OpenBus = 2 });
 
+/// A request on the board clock, as held by a [`Transaction`].
+pub type CycleReq = StampedCycle<Time>;
+
 /// One bus cycle as its master issues it (ADR-0002 §4.2). The record
 /// latches it at grant, and a reissue must be equal field for field.
 ///
 /// The last three fields are what a master drives beyond address and data.
 /// They ride on the request so that a posted cycle keeps them, decode can
 /// read them, and an observer sees what the pins showed.
+///
+/// A master on an independent clock uses its own stamp until the board
+/// converts the request to a [`CycleReq`] with [`Self::map_time`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CycleReq {
+pub struct StampedCycle<T> {
     pub master: MasterId,
     /// One per cycle: the retry token. Only equality matters.
     pub seq: u32,
@@ -223,7 +229,7 @@ pub struct CycleReq {
     /// it. `Cycle::data` returns a read the same way.
     pub data: u32,
     /// The edge of the request, on the master's own clock.
-    pub request: Time,
+    pub request: T,
     /// Function code `FC2–0` of a 68000. Zero for a master that has none.
     pub fc: u8,
     /// The address a Z80 drives in the refresh half of an opcode fetch.
@@ -234,11 +240,32 @@ pub struct CycleReq {
     pub extra_clocks: u16,
 }
 
-pod_struct!(CycleReq {
+pod_struct!([T: top_state::Pod] StampedCycle<T> {
     1 => master: u8, 2 => seq: u32, 3 => kind: CycleKind, 4 => addr: u32,
-    5 => size: Size, 6 => data: u32, 7 => request: Time, 8 => fc: u8 => 0..8,
+    5 => size: Size, 6 => data: u32, 7 => request: T, 8 => fc: u8 => 0..8,
     9 => refresh: Option<u16>, 10 => extra_clocks: u16,
 });
+
+impl<T> StampedCycle<T> {
+    /// Translate the issue edge at a clock boundary. All pins and the retry
+    /// token stay as the master drove them.
+    #[must_use]
+    #[inline]
+    pub fn map_time<U>(self, stamp: impl FnOnce(T) -> U) -> StampedCycle<U> {
+        StampedCycle {
+            master: self.master,
+            seq: self.seq,
+            kind: self.kind,
+            addr: self.addr,
+            size: self.size,
+            data: self.data,
+            request: stamp(self.request),
+            fc: self.fc,
+            refresh: self.refresh,
+            extra_clocks: self.extra_clocks,
+        }
+    }
+}
 
 impl CycleReq {
     /// The data strobes of a 16-bit bus, `(upper, lower)`: `/UDS` and
@@ -373,7 +400,7 @@ pub enum Finish {
 /// tick on the Mega Drive side), always on that master's own clock grid.
 /// `charge` counts clocks: a core advances by the clocks it returns times
 /// its `ClockDef::period`.
-pub trait Bus {
+pub trait Bus<T = Time> {
     /// Enable richer ARM7TDMI observations on the shared GBA debug path.
     fn wants_arm_debug(&self) -> bool {
         false
@@ -443,9 +470,9 @@ pub trait Bus {
     /// again with the same `seq` never starts a second cycle. The result
     /// is inline if the grant and effect are legal at the call, even if
     /// occupancy continues beyond the bound.
-    fn cycle(&mut self, req: &CycleReq) -> Access;
+    fn cycle(&mut self, req: &StampedCycle<T>) -> Access;
     /// SH cache-line reads can capture all four longs on the initial beat.
-    fn fill_cycle(&mut self, req: &CycleReq, _beat: Option<u8>) -> Access {
+    fn fill_cycle(&mut self, req: &StampedCycle<T>, _beat: Option<u8>) -> Access {
         self.cycle(req)
     }
     /// Retires the record and returns the result as soon as the effect
@@ -572,7 +599,7 @@ pub enum Stop {
 }
 
 /// A CPU core, or any other source of bus cycles (ADR-0002 §5).
-pub trait Master {
+pub trait Master<T = Time> {
     /// One `Received` per input line: what a sample reads at any edge
     /// before the bound.
     /// Asynchronous lines use an `AsyncIn` read as a start.
@@ -582,7 +609,7 @@ pub trait Master {
     /// Runs to the limit, stopping before every phase it may not execute.
     /// A refused early result returns `Bound` without spending a phase.
     /// Every return is a legal savestate point.
-    fn run<B: Bus>(&mut self, bus: &mut B, inputs: &Self::Inputs, limit: Limit) -> Stop;
+    fn run<B: Bus<T>>(&mut self, bus: &mut B, inputs: &Self::Inputs, limit: Limit) -> Stop;
     /// Dormant states only: the closed form of `edge - now` idle clocks.
     fn skip_to(&mut self, edge: u64);
 }

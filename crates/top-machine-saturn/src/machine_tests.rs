@@ -440,6 +440,47 @@ fn a_forged_clock_or_nmi_line_is_refused() {
 }
 
 #[test]
+fn restore_checks_nmi_history_even_when_the_board_and_master_agree() {
+    let rom = rom(false, |_| {});
+    let mut live = machine(&rom);
+    steps(&mut live, 100);
+    let before = live.save();
+
+    // At clock zero only the first fall is possible. Present the same
+    // received edge to the CPU so agreement alone cannot reject the image.
+    for previous in [1, u64::MAX - 2, u64::MAX - 1, 0] {
+        let mut source = machine(&rom);
+        let mut pins = source.pins(0);
+        let mut bytes = Bytes(Vec::new());
+        top_bus::Received {
+            edge_id: previous,
+            ..top_sh7604::Inputs::NMI_HIGH
+        }
+        .put(&mut bytes);
+        pins.nmi.get(&mut bytes.0.as_slice()).unwrap();
+        crate::processor::drive_nmi(
+            &mut source.processors[0],
+            &mut pins,
+            false,
+            LocalTime::from_clocks(0),
+        );
+        source.devices.hw.board.nmi = pins.nmi;
+        assert_eq!(pins.nmi.edge_id(), previous + 1);
+        assert_eq!(source.processors[0].state().nmi_seen(), pins.nmi.edge_id());
+        let result = live.load(&source.save());
+        if previous == 0 {
+            assert_eq!(result, Ok(()));
+        } else {
+            assert_eq!(result, Err(StateError::InvalidScalar));
+            assert!(
+                live.save() == before,
+                "rejected NMI history changed the running machine"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_state_of_another_length_or_with_a_forged_board_is_refused() {
     let rom = rom(true, |_| {});
     let mut machine = machine(&rom);

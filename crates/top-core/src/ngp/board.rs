@@ -2,6 +2,7 @@
 //! SYS §§1–5, 12. One main-bus receipt serves the TLCS and its DMA substitute.
 use super::{
     Audio, CAPACITY, Config, Exec, Execution, Input, Mcu, Model, Off, Resource, Rtc, Source, Z80,
+    link::Link,
     trace::{self, Tracing},
 };
 use crate::profile::Hooks;
@@ -271,6 +272,7 @@ impl Board {
         c: &Config,
         m: &Memory,
         mcu: &Mcu,
+        link: Option<&Link>,
         rtc: &Rtc,
         flash: &Flash,
         a: u32,
@@ -278,10 +280,13 @@ impl Board {
     ) -> u8 {
         match a {
             0x3c..=0x3f | 0x5c..=0x5f => self.selects.base_mask[Selects::index(a.to_le_bytes()[0])],
-            0..=0x80 => mcu.read(a.to_le_bytes()[0]),
+            0..=0x80 => mcu.read_link(a.to_le_bytes()[0], link),
             0x90..=0x97 => rtc.read(a.to_le_bytes()[0]),
             0xb0 => self.pad,
-            0xb1 => 6 | u8::from(!self.power),
+            0xb1 => {
+                let sense = link.is_none_or(|l| l.inputs.sense_high);
+                (u8::from(sense) << 2) | 2 | u8::from(!self.power)
+            }
             0xb2..=0xb7 => self.io[a as usize - 0xb2],
             0xbc => self.mailbox,
             0x81..=0xff => 0,
@@ -303,24 +308,25 @@ impl Board {
             }
         }
     }
-    pub(super) fn sample_main(
-        &self,
-        c: &Config,
-        m: &Memory,
-        mcu: &Mcu,
-        rtc: &Rtc,
-        flash: &Flash,
-        at: u64,
-    ) -> Data {
+    pub(super) fn sample_main(&self, machine: &super::Machine, at: u64) -> Data {
         let mut data = Data::default();
         if let Some(Beat { req, .. }) = self.beat.filter(|b| b.end == at && !b.req.write) {
             // The flash sees the bytes of a wide read as successive strobes.
-            let mut strobes = *flash;
+            let mut strobes = machine.flash;
             for i in 0..req.bytes {
                 let a = (req.address + u32::from(i)) & 0xff_ffff;
-                data.value |= u16::from(self.read(c, m, mcu, rtc, &strobes, a, at)) << (8 * i);
-                if let Some(select) = self.flash_select(c, a) {
-                    strobes.commit_read(&c.profile, select);
+                data.value |= u16::from(self.read(
+                    &machine.config,
+                    &machine.memory,
+                    &machine.mcu,
+                    machine.link.as_deref(),
+                    &machine.rtc,
+                    &strobes,
+                    a,
+                    at,
+                )) << (8 * i);
+                if let Some(select) = self.flash_select(&machine.config, a) {
+                    strobes.commit_read(&machine.config.profile, select);
                 }
             }
         }
@@ -335,6 +341,7 @@ pub(super) struct MainPort<'a, 'e, X: Exec, P> {
     pub board: &'a mut Board,
     pub memory: &'a mut Memory,
     pub mcu: &'a mut Mcu,
+    pub link: Option<&'a mut Link>,
     pub rtc: &'a mut Rtc,
     pub off: &'a mut Off,
     pub flash: &'a mut Flash,
@@ -352,14 +359,23 @@ impl<X: Exec, P> MainPort<'_, '_, X, P> {
         let b = &mut *self.board;
         match a {
             0x3c..=0x3f | 0x5c..=0x5f | 0x68..=0x6c => b.selects.write(a.to_le_bytes()[0], v),
-            0..=0x80 => self.mcu.write(a.to_le_bytes()[0], v),
+            0..=0x80 => self
+                .mcu
+                .write_link(a.to_le_bytes()[0], v, self.link.as_deref_mut()),
             0x90..=0x9b => {
                 self.rtc.write(a.to_le_bytes()[0], v);
                 // The alarm line is INT0 itself (MCU §21, U-1322).
                 self.mcu.pin(Source::Int0, self.rtc.line());
             }
             0xa0..=0xa3 | 0xb8 => self.audio.main_write(a, v, at, self.exec.policy().hooks()),
-            0xb2 => b.io[0] = v & 1,
+            0xb2 => {
+                if b.io[0] != v & 1
+                    && let Some(link) = &mut self.link
+                {
+                    link.rts(at, v & 1 != 0);
+                }
+                b.io[0] = v & 1;
+            }
             0xb3 => b.io[1] = v & 4,
             0xb6 => {
                 b.io[4] = v;
@@ -433,6 +449,7 @@ impl<X: Exec, P> MainPort<'_, '_, X, P> {
             config,
             self.memory,
             self.mcu,
+            self.link.as_deref(),
             self.rtc,
             self.flash,
             a & 0xff_ffff,
@@ -463,6 +480,11 @@ impl<X: Exec, P> MainPort<'_, '_, X, P> {
             if r.write {
                 self.write(addr, r.value.to_le_bytes()[usize::from(i)], end);
             } else if let Ok(reg) = u8::try_from(addr) {
+                if reg == 0x50
+                    && let Some(link) = &mut self.link
+                {
+                    link.wire.unread = false;
+                }
                 self.mcu.commit_read(reg);
             } else if cart_window(addr) {
                 self.cart_read(addr);
