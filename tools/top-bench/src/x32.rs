@@ -43,10 +43,45 @@ fn movie() -> Option<BTreeMap<u32, u16>> {
             .collect(),
     )
 }
+
+// Each loop fits in one fetch line. The ALU control and the exit loop differ
+// only at the two MOVs. The latter leave the run for a store and a load in
+// the delay slot, both to cache-through SDRAM.
+fn quiet_loop(row: &str) -> Option<[u16; 8]> {
+    match row {
+        "quiet-mul" => Some([
+            0x234f, // MULS.W R4,R3
+            0x051a, // STS MACL,R5
+            0x7301, // ADD #1,R3
+            0x345c, // ADD R5,R4
+            0x234f, // MULS.W R4,R3
+            0x7401, // ADD #1,R4
+            0xaff8, // BRA loop
+            0x051a, // STS MACL,R5 (slot)
+        ]),
+        "quiet-alu" | "quiet-exit" => {
+            let exit = row == "quiet-exit";
+            Some([
+                0x7301,                             // ADD #1,R3
+                0x343c,                             // ADD R3,R4
+                0x7501,                             // ADD #1,R5
+                if exit { 0x2242 } else { 0x6643 }, // MOV.L R4,@R2 or MOV R4,R6
+                0x245a,                             // XOR R5,R4
+                0x7301,                             // ADD #1,R3
+                0xaff8,                             // BRA loop
+                if exit { 0x6622 } else { 0x6643 }, // MOV.L @R2,R6 or MOV R4,R6 (slot)
+            ])
+        }
+        _ => None,
+    }
+}
+
 fn load(row: &str) -> (Session, Value) {
     let corpus_hash = env::var("TOP_X32_CART").unwrap_or_default();
     let (cart, firmware) = if row == "synthetic" {
         (fixture::cartridge(), fixture::firmware())
+    } else if let Some(body) = quiet_loop(row) {
+        (fixture::cartridge(), fixture::quiet_firmware(body))
     } else {
         let hash = match row {
             "after-burner" => "9cf575feb036e2f26e78350154d5eb2fd3825325",
@@ -287,7 +322,7 @@ fn run() {
     let args: Vec<_> = env::args().collect();
     assert!(
         args.len() == 4 && args[1] == "hold",
-        "usage: x32-bench hold synthetic|after-burner|virtua-racing|chaotix|brutal|mode1|mode1-active FIELDS"
+        "usage: x32-bench hold synthetic|quiet-mul|quiet-alu|quiet-exit|after-burner|virtua-racing|chaotix|brutal|mode1|mode1-active FIELDS"
     );
     let fields: u32 = args[3].parse().unwrap();
     assert!(fields > 0);
