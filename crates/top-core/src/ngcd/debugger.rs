@@ -211,6 +211,14 @@ impl NgcdDebugExt for System<Ngcd> {
         // A byte of the 68000's four-byte instruction window needs the window
         // image after the edit, read before anything moves.
         let sys = self.machine();
+        if let Some(pc) = sys.sound.debug_consumed_opcode_pc()
+            && let Ok(target) = resolve_write(self, NgcdWriteSpace::Sound, u64::from(pc))
+            && moved
+                .iter()
+                .any(|&(block, offset, _)| (block, offset) == target)
+        {
+            return Err(DebugWriteMemoryError::Unavailable);
+        }
         let refill = sys
             .main
             .debug_prefetch_edit(
@@ -232,8 +240,8 @@ impl NgcdDebugExt for System<Ngcd> {
                     let ok = machine.memory.ram[block].write(offset, &[after]);
                     assert!(ok, "a validated debugger write stays inside its block");
                 }
-                if let Some((ir_ird, irc)) = refill {
-                    machine.main.debug_apply_prefetch_edit(ir_ird, irc);
+                if let Some(edit) = refill {
+                    machine.main.debug_apply_prefetch_edit(edit);
                 }
                 let edited = !changes.is_empty();
                 Ok((changes, edited))

@@ -511,14 +511,14 @@ fn debugger_fetch_replacement_matches_the_original_grant_and_saved_cpu() {
             let (mut edited, request) = start(old);
             let (reference, expected) = start(new);
             assert_eq!(request, expected);
-            let (ir, irc) = edited
+            let edit = edited
                 .debug_prefetch_edit(
                     |at| new.to_be_bytes().get((at - 0x1000) as usize).copied(),
                     |_| panic!("do not reread latched bytes"),
                 )
                 .unwrap()
                 .unwrap();
-            edited.debug_apply_prefetch_edit(ir, irc);
+            edited.debug_apply_prefetch_edit(edit);
             assert!(
                 snapshot(&edited) == snapshot(&reference),
                 "{old:x} -> {new:x}"

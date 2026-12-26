@@ -174,8 +174,8 @@ impl System<MdCd> {
     ///
     /// Between instructions the 68000 gets the edited prefetch window. At a
     /// shared-edge stop the first fetch may already be in flight. A compatible
-    /// staged opcode can reuse it (debug-mutation §4.1.2). Other instructions
-    /// finish as started, including any register changes already made.
+    /// staged opcode can reuse it (debug-mutation §4.1.2). An incompatible
+    /// opcode edit refuses the entire write on both CPUs.
     ///
     /// # Errors
     /// Returns the refusal; nothing is applied on error.
@@ -227,12 +227,17 @@ impl System<MdCd> {
             writes.push((target, value));
         }
 
-        // Resolve both CPUs' aliases before either CPU or any page changes.
+        // Resolve all three CPUs' aliases before any CPU or page changes.
         let changed_byte = |master, at| {
             let target = self.debug_ram_byte(master, at)?;
             let &(_, value) = writes.iter().find(|(byte, _)| *byte == target)?;
             (self.debug_cpu_byte(master, at) != Some(value)).then_some(value)
         };
+        if let Some(pc) = self.machine().md.debug_consumed_z80_pc()
+            && changed_byte(MasterSlot::Z80 as u8, pc).is_some()
+        {
+            return Err(DebugWriteMemoryError::Unavailable);
+        }
         let main = self
             .machine()
             .md
@@ -284,11 +289,11 @@ impl System<MdCd> {
         self.access(&crate::md::OWNER_KEY).edit_with(
             |_| DebugWriteMemoryError::Provisional,
             |m| {
-                if let Some((ir, irc)) = main {
-                    m.md.debug_refill_main(ir, irc);
+                if let Some(edit) = main {
+                    m.md.debug_refill_main(edit);
                 }
-                if let Some((ir, irc)) = sub {
-                    m.expansion.island.c.cpu.debug_apply_prefetch_edit(ir, irc);
+                if let Some(edit) = sub {
+                    m.expansion.island.c.cpu.debug_apply_prefetch_edit(edit);
                 }
                 Ok((true, true))
             },
@@ -766,6 +771,38 @@ mod tests {
         // MOVEQ #5,D3 in place of the MULU.
         assert_eq!(
             system.debug_write_ram(Some(SUB), LOOP, &[0x76, 0x05]),
+            Ok(true)
+        );
+        exec.obs.at = Some((SUB, LOOP + 2));
+        run(&mut system, &mut exec, horizon);
+        assert_eq!(system.debug_68k(true).0.d[3], 5);
+    }
+
+    #[test]
+    fn shared_edge_incompatible_patch_preserves_the_sub_cpu_and_ram() {
+        let mut system = machine(1);
+        let mut exec = armed(Stops {
+            at: Some((SUB, LOOP)),
+            step: None,
+        });
+        let horizon = Time::md(system.cut().edge + 100_000);
+        let (cut, stops) = run(&mut system, &mut exec, horizon);
+        assert!(!stops[0].pending);
+        let (mut scratch, mut cache) = system.hash_tools();
+        let hash = system.state_hash(&mut scratch, &mut cache).unwrap();
+        let epoch = system.debug_epoch();
+        // Replacing MULU with a predecrement cannot reuse its fetch.
+        // The byte preceding the opcode must also stay untouched.
+        assert_eq!(
+            system.debug_write_ram(Some(SUB), LOOP - 1, &[0xab, 0x12, 0x20]),
+            Err(DebugWriteMemoryError::Unavailable)
+        );
+        assert_eq!(system.cut(), cut);
+        assert_eq!(system.debug_epoch(), epoch);
+        assert_eq!(system.state_hash(&mut scratch, &mut cache).unwrap(), hash);
+        // A refusal leaves the same stop usable for a compatible edit.
+        assert_eq!(
+            system.debug_write_ram(Some(SUB), LOOP, &[0x76, 5]),
             Ok(true)
         );
         exec.obs.at = Some((SUB, LOOP + 2));

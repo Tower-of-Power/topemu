@@ -111,8 +111,8 @@ pub enum DebugWriteMemoryError {
     Provisional,
     /// Policy refusal: ROM/TMSS and device ports are never byte pokes.
     Refused,
-    /// Absent SRAM, an unmapped target, or an unreadable byte of an
-    /// aliased prefetch window (§4.1.2).
+    /// Absent SRAM, an unmapped target, an unreadable prefetch window
+    /// or an instruction that has already consumed the edited opcode.
     Unavailable,
     /// An out-of-range address or overlapping writes in one batch.
     InvalidTarget,
@@ -239,12 +239,16 @@ impl MdMachine {
         &self,
         changed: impl FnMut(u32) -> Option<u8>,
         peek: impl FnMut(u32) -> Option<u8>,
-    ) -> Result<Option<(u16, u16)>, top_m68000::DebugPokeError> {
+    ) -> Result<Option<top_m68000::DebugPrefetchEdit>, top_m68000::DebugPokeError> {
         self.island.main.debug_prefetch_edit(changed, peek)
     }
 
-    pub(crate) fn debug_refill_main(&mut self, ir_ird: u16, irc: u16) {
-        self.island.main.debug_apply_prefetch_edit(ir_ird, irc);
+    pub(crate) fn debug_refill_main(&mut self, edit: top_m68000::DebugPrefetchEdit) {
+        self.island.main.debug_apply_prefetch_edit(edit);
+    }
+
+    pub(crate) fn debug_consumed_z80_pc(&self) -> Option<u32> {
+        self.island.sound.debug_consumed_opcode_pc().map(u32::from)
     }
 
     pub(crate) fn debug_md_pc(&self, master: crate::MasterSlot, owed: bool) -> Option<u32> {
@@ -286,6 +290,26 @@ impl System<Md> {
     #[must_use]
     pub fn debug_cart_sram(&self) -> Option<&[u8]> {
         self.machine().chips.slot.cart.native()?.debug_sram()
+    }
+
+    fn debug_sram_offset(&self, master: crate::MasterSlot, address: u32) -> Option<usize> {
+        use super::{decode::Target, scheduler::Devices};
+        let sys = self.machine();
+        let req = top_bus::CycleReq {
+            master: master as u8,
+            addr: address,
+            size: top_bus::Size::Byte,
+            ..Default::default()
+        };
+        let route = sys.chips.route(sys.island.board.route(&req), &req);
+        if route.target != Target::Cartridge {
+            return None;
+        }
+        sys.chips
+            .slot
+            .cart
+            .native()?
+            .debug_sram_offset(route.address)
     }
 
     /// Resolve a CPU memory view to its physical RAM byte at the current cut.
@@ -401,7 +425,7 @@ impl System<Md> {
     /// byte refuses the batch with `Unavailable`. After the writes,
     /// `ir`/`ird`/`irc` are refilled from the prevalidated image.
     /// A compatible edit of an opcode whose first fetch is still outstanding
-    /// reuses that fetch (see §4.1.2). Other started instructions finish unchanged.
+    /// reuses that fetch (§4.1.2). An incompatible opcode edit refuses the batch.
     /// Writes in one batch must not overlap the same stored byte.
     ///
     /// # Errors
@@ -672,19 +696,25 @@ impl System<Md> {
         }
 
         // Aliased-prefetch prevalidation (§4.1.2), before any write.
+        let changed_byte = |master, address| {
+            let (phys, offset) = match self.debug_ram_offset(master, address) {
+                Some((MdRam::Work, offset)) => (Phys::Work, usize::from(offset)),
+                Some((MdRam::Sound, offset)) => (Phys::Sound, usize::from(offset)),
+                None => (Phys::Sram, self.debug_sram_offset(master, address)?),
+            };
+            raw.iter()
+                .find(|byte| byte.phys == phys && byte.offset == offset)
+                .map(|byte| byte.after)
+        };
+        if let Some(pc) = self.machine().debug_consumed_z80_pc()
+            && changed_byte(MasterSlot::Z80, pc).is_some()
+        {
+            return Err(DebugWriteMemoryError::Unavailable);
+        }
         let refill = self
             .machine()
             .debug_main_prefetch_edit(
-                |address| {
-                    let (ram, offset) = self.debug_ram_offset(MasterSlot::M68000, address)?;
-                    let phys = match ram {
-                        MdRam::Work => Phys::Work,
-                        MdRam::Sound => Phys::Sound,
-                    };
-                    raw.iter()
-                        .find(|byte| byte.phys == phys && byte.offset == usize::from(offset))
-                        .map(|byte| byte.after)
-                },
+                |address| changed_byte(MasterSlot::M68000, address),
                 |address| self.debug_storage_byte(MasterSlot::M68000, address).ok(),
             )
             .map_err(|_| DebugWriteMemoryError::Unavailable)?;
@@ -752,8 +782,8 @@ impl System<Md> {
                         _ => {}
                     }
                 }
-                if let Some((ir_ird, irc)) = refill {
-                    m.debug_refill_main(ir_ird, irc);
+                if let Some(edit) = refill {
+                    m.debug_refill_main(edit);
                 }
                 let edited = !changes.is_empty();
                 Ok((changes, edited))

@@ -471,6 +471,21 @@ pub struct Z80 {
 }
 
 impl Z80 {
+    /// Origin of an active instruction whose first opcode has already
+    /// been sampled. An instruction probe precedes the first M1 read:
+    /// until its result arrives a RAM edit needs no CPU change. A later
+    /// M1 in a prefix chain has already consumed the first byte.
+    #[must_use]
+    pub fn debug_consumed_opcode_pc(&self) -> Option<u16> {
+        let s = &self.st;
+        if !s.instruction_active
+            || (s.decode == Decode::M1 && s.space == Space::Base && s.result.is_none())
+        {
+            return None;
+        }
+        u16::try_from(s.instruction_pc).ok()
+    }
+
     #[must_use]
     pub fn debug_location(&self, retirement_owed: bool) -> Option<u16> {
         if self.st.instruction_active || retirement_owed {

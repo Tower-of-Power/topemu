@@ -676,6 +676,17 @@ impl System<Pcfx> {
             return false;
         }
         let bus = &mut self.machine.sys.bus;
+        let cpu = &mut self.machine.sys.cpu;
+        // Resolve fetch lanes, including the byte-wide backup memories.
+        // Only changed cells may override bytes already in the I-cache.
+        let window = [0, 1, 2, 3].map(|i| {
+            let address = cpu.pc().wrapping_add(i);
+            let (storage, offset, width) =
+                bus.debug_backing(Space::Fetch, address & !1, Width::Half, false)?;
+            let lane = address & 1;
+            (lane < width.bytes()).then_some((storage, (offset + lane) as usize))
+        });
+        let mut edits = [None; 4];
         let mut ends = [0; 3];
         let mut changed = [false; 3];
         for &(storage, start, bytes) in writes {
@@ -698,6 +709,18 @@ impl System<Pcfx> {
             }
             ends[index] = end;
             changed[index] |= old != bytes;
+            for (edit, target) in edits.iter_mut().zip(window) {
+                if let Some((block, offset)) = target
+                    && storage == block
+                    && (start..end).contains(&offset)
+                    && old[offset - start] != bytes[offset - start]
+                {
+                    *edit = Some(bytes[offset - start]);
+                }
+            }
+        }
+        if edits.iter().any(Option::is_some) && !cpu.debug_edit_instruction(bus, edits) {
+            return false;
         }
         for &(storage, start, bytes) in writes {
             let cells = match storage {

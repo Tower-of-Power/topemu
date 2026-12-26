@@ -51,6 +51,18 @@ impl Cache {
             .then(|| halfword(entry.words[slot], address))
     }
 
+    /// Overlay one debugger byte on a hit without allocating a line or
+    /// changing the valid bits or neighbouring latched bytes.
+    pub(crate) fn debug_edit_byte(&mut self, address: u32, byte: u8) {
+        let (index, tag, slot) = Self::split(address);
+        let entry = &mut self.entries[index];
+        if entry.tag == tag && entry.valid & (1 << slot) != 0 {
+            let mut bytes = entry.words[slot].to_le_bytes();
+            bytes[(address & 3) as usize] = byte;
+            entry.words[slot] = u32::from_le_bytes(bytes);
+        }
+    }
+
     pub(crate) fn occupancy(&self) -> (u16, u16) {
         self.entries
             .iter()

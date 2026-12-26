@@ -110,6 +110,70 @@ pub type Cpu = Core<PcFx>;
 /// The core of the Nintendo Virtual Boy.
 pub type NvcCpu = Core<Nvc>;
 
+impl Cpu {
+    /// Apply changed bytes at PC..PC+4 to the stopped instruction. An
+    /// outstanding fetch will see storage at its effect. A cache hit may
+    /// already have prepared operands, so rebuild those from the edited
+    /// decode without revisiting the instruction boundary.
+    ///
+    /// Returns false without changes if an issued beat or partial execution
+    /// prevents replacement. The board must validate before writing storage.
+    pub fn debug_edit_instruction(&mut self, bus: &impl Bus, edits: [Option<u8>; 4]) -> bool {
+        let overlay = |word: u16, start: usize| {
+            let [lo, hi] = word.to_le_bytes();
+            u16::from_le_bytes([edits[start].unwrap_or(lo), edits[start + 1].unwrap_or(hi)])
+        };
+        let Frame { first, tail, .. } = self.s.frame;
+        let patched = overlay(first, 0);
+        let opcode = edits[0].is_some() || edits[1].is_some();
+        let extension = edits[2].is_some() || edits[3].is_some();
+        if opcode || (extension && instruction_len(first) == 4) {
+            match self.s.phase {
+                Phase::Boundary => {}
+                Phase::First | Phase::Tail => {
+                    // A split fill may already hold its low half. Never
+                    // change a delivered result or cancel an issued tail.
+                    let shorten = self.s.phase == Phase::Tail && instruction_len(patched) == 2;
+                    if self.s.transfer.is_some_and(|t| {
+                        t.high || t.delivered.is_some() || (shorten && t.announced)
+                    }) {
+                        return false;
+                    }
+                    if self.s.phase == Phase::Tail {
+                        if shorten {
+                            self.s.transfer = None;
+                        }
+                        self.fetched(true, patched);
+                    }
+                }
+                _ => {
+                    if !self.accept_edit() {
+                        return false;
+                    }
+                    self.s.frame = Frame::EMPTY;
+                    self.fetched(true, patched);
+                    if self.s.phase == Phase::Tail && instruction_len(first) == 4 {
+                        self.fetched(false, overlay(tail, 2));
+                    }
+                }
+            }
+        }
+        for (offset, edit) in (0_u32..).zip(edits) {
+            if let Some(byte) = edit {
+                self.s
+                    .cache
+                    .debug_edit_byte(self.s.pc.wrapping_add(offset), byte);
+            }
+        }
+        // A longer replacement needs its own extension. Resolve a hit or
+        // prepare the transfer now, leaving a valid continuation at the cut.
+        if self.s.phase == Phase::Tail && self.s.transfer.is_none() {
+            self.fetch(bus);
+        }
+        true
+    }
+}
+
 impl NvcCpu {
     /// The registers a [`Snapshot`] does not hold. Save them beside it.
     #[must_use]

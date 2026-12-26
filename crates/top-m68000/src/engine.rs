@@ -433,6 +433,10 @@ pub struct Cpu<P: Profile> {
 /// One MC68000.
 pub type M68000 = Cpu<Mc68000>;
 
+/// A debugger edit validated against this CPU at the current cut.
+/// Keep the candidate private until the board has validated all aliases.
+pub struct DebugPrefetchEdit(Scalars);
+
 impl M68000 {
     // These execute directly, without an EA phase. Their first action only
     // stages count, result_reg and result_flags. An outstanding fetch alone
@@ -455,9 +459,9 @@ impl M68000 {
         Mc68000::uop(pc).kind.is_fetch().then_some((index, pc))
     }
 
-    fn staged_fetch_pc(&self) -> Option<u32> {
+    fn has_staged_fetch(&self) -> bool {
         let s = &self.st;
-        (s.run_state == RunState::Running
+        s.run_state == RunState::Running
             && s.retiring
             && !s.exception
             && s.accesses == 0
@@ -467,8 +471,7 @@ impl M68000 {
                 Position::Start | Position::InCycle | Position::Finish
             )
             && s.ir == s.ird
-            && Self::staged_fetch(s.ir) == Some((s.entry, s.upc)))
-        .then_some(s.instr_pc & 0xff_ffff)
+            && Self::staged_fetch(s.ir) == Some((s.entry, s.upc))
     }
 
     /// Plan a debugger memory edit before the board writes any storage.
@@ -476,22 +479,34 @@ impl M68000 {
     /// through `peek`. During a first fetch keep untouched bytes as latched.
     ///
     /// # Errors
-    /// Returns `Unavailable` for an unreadable aliased boundary window.
+    /// Returns `Unavailable` for an unreadable boundary window or an
+    /// active opcode that cannot reuse the issued cycle.
     pub fn debug_prefetch_edit(
         &self,
         mut changed: impl FnMut(u32) -> Option<u8>,
         mut peek: impl FnMut(u32) -> Option<u8>,
-    ) -> Result<Option<(u16, u16)>, DebugPokeError> {
+    ) -> Result<Option<DebugPrefetchEdit>, DebugPokeError> {
         let boundary = self.debug_boundary_running_pc();
-        let Some(pc) = boundary.or_else(|| self.staged_fetch_pc()) else {
+        // Resolve the opcode even for a non-replaceable instruction. Filtering
+        // by eligibility here would let a write silently miss this execution.
+        let Some(pc) = boundary.or_else(|| self.debug_instruction_pc()) else {
             return Ok(None);
         };
         let window = [0, 1, 2, 3].map(|i| pc.wrapping_add(i) & 0xff_ffff);
         let edits = window.map(&mut changed);
-        if edits.iter().all(Option::is_none)
-            || (boundary.is_none() && edits[..2].iter().all(Option::is_none))
-        {
+        if edits.iter().all(Option::is_none) {
             return Ok(None);
+        }
+        if boundary.is_none() && !self.has_staged_fetch() {
+            // The first extension may have been used by the initial
+            // action even when neither byte of the opcode changed.
+            return if edits[..2].iter().any(Option::is_some)
+                || (self.st.accesses == 0 && self.st.au == self.st.instr_pc.wrapping_add(4))
+            {
+                Err(DebugPokeError::Unavailable)
+            } else {
+                Ok(None)
+            };
         }
         let [op_hi, op_lo] = self.st.ir.to_be_bytes();
         let [next_hi, next_lo] = self.st.irc.to_be_bytes();
@@ -504,39 +519,41 @@ impl M68000 {
             }
         }
         let [a, b, c, d] = bytes;
-        Ok(Some((
-            u16::from_be_bytes([a, b]),
-            u16::from_be_bytes([c, d]),
-        )))
+        let opcode = u16::from_be_bytes([a, b]);
+        let mut next = Self { ..*self };
+        next.debug_refill_prefetch(opcode, u16::from_be_bytes([c, d]));
+        if boundary.is_none() {
+            next.restage_fetch(opcode)?;
+        }
+        Ok(Some(DebugPrefetchEdit(next.st)))
     }
 
-    /// Apply a planned edit at the same cut. A compatible first fetch keeps
-    /// its bus receipt, phase and IPL sample. Never issue the request again.
-    pub fn debug_apply_prefetch_edit(&mut self, opcode: u16, irc: u16) {
+    // Work on a private candidate. Even the request comparison must finish
+    // before the board writes a byte or updates a peer CPU.
+    fn restage_fetch(&mut self, opcode: u16) -> Result<(), DebugPokeError> {
         use crate::profile::Tables;
-        if self.debug_boundary_running_pc().is_some() {
-            self.debug_refill_prefetch(opcode, irc);
-            return;
-        }
-        let Some((index, pc)) = Self::staged_fetch(opcode) else {
-            return;
-        };
+        let (index, pc) = Self::staged_fetch(opcode).ok_or(DebugPokeError::Unavailable)?;
         let op = *Mc68000::uop(pc);
-        if self.staged_fetch_pc().is_none() || op.flags != Mc68000::uop(self.st.upc).flags {
-            return;
+        if op.flags != Mc68000::uop(self.st.upc).flags {
+            return Err(DebugPokeError::Unavailable);
         }
-        let request = self.request();
-        let old = self.st;
-        self.debug_refill_prefetch(opcode, irc);
+        let request = self.request().ok_or(DebugPokeError::Unavailable)?;
         self.st.entry = index;
         self.st.upc = pc;
         self.st.count = 0;
         self.st.result_reg = None;
         self.st.result_flags = None;
         self.st.cond = self.st.dispatch(op.act, Mc68000::entry(index), op).raw();
-        if request.is_none() || self.request() != request {
-            self.st = old;
+        if self.request() != Some(request) {
+            return Err(DebugPokeError::Unavailable);
         }
+        Ok(())
+    }
+
+    /// Install this CPU's validated edit at the same cut, without reissuing
+    /// a request or resampling IPL.
+    pub fn debug_apply_prefetch_edit(&mut self, edit: DebugPrefetchEdit) {
+        self.st = edit.0;
     }
 }
 
