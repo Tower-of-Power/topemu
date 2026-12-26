@@ -1275,3 +1275,28 @@ option-jag-port-2-mouse-st = Atari ST mouse
 option-jag-port-2-mouse-amiga = Amiga mouse
 # Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
 option-jag-port-2-mouse-amiga-st = Amiga mouse on ST adapter
+
+# Context: System settings, profile selector. Room: ~28 characters.
+execution-profile = Execution profile
+# Context: Reference model. Room: ~12 characters.
+execution-exact = Exact
+# Context: Qualified lighter profile. Room: ~12 characters.
+execution-play = Play
+# Context: Lightest profile. Room: ~12 characters.
+execution-fast = Fast
+# Context: System settings, below the profile selector.
+execution-help = Exact runs the reference model. Lighter profiles use less processing time. Changes apply at the next start.
+# Context: Disabled selector or stale request during a locked session.
+execution-locked = Exit Hardcore, movie recording or playback, and linked play before changing profiles.
+# Context: Warning before a cold restart. Only durable in-game saves survive.
+execution-restart-help = Only in-game saves survive a restart. Unsaved progress and rewind history will be lost.
+# Context: Button that flushes save media before a cold restart.
+execution-restart = Save battery & restart now
+# Context: Button that stores a game preference without restarting.
+execution-next = Apply on next launch
+# Context: System-wide checkbox. $system is the console name.
+execution-mute = Do not suggest lighter profiles for { $system }
+# Context: Explicit launch refusal. $profile is the requested profile.
+execution-unavailable = The { $profile } profile is unavailable for this hardware in this build. Choose Exact or use a compatible build.
+# Context: Config warning. $profile is the stored value and $key is the setting key.
+execution-fallback = The saved profile “{ $profile }” for { $key } is unavailable. The preference was kept. Exact will be used.

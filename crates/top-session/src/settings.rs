@@ -595,19 +595,19 @@ impl MdSettings {
                 description: "Exact enables the debugger. Changing the profile takes effect when the disc is opened again.".into(),
                 ..option(
                     X32CD_PROFILE_KEY, "Execution profile", "general",
-                    &[("play", "Play"), ("exact", "Exact")], 0,
+                    &[("play", "Play"), ("exact", "Exact")], 1,
                 )
             });
-            self.selected.push(0);
-            self.active.push(0);
+            self.selected.push(1);
+            self.active.push(1);
         }
     }
 
     #[must_use]
     pub fn x32cd_profile(&self) -> top_core::S32xCdProfile {
         match self.value(X32CD_PROFILE_KEY) {
-            Some("exact") => top_core::S32xCdProfile::Exact,
-            _ => top_core::S32xCdProfile::Play,
+            Some("play") => top_core::S32xCdProfile::Play,
+            _ => top_core::S32xCdProfile::Exact,
         }
     }
 
@@ -1288,6 +1288,21 @@ impl MdSettings {
         pro: top_core::ProMount,
         save: Option<&[u8]>,
     ) -> Result<NativeSession<top_core::S32x>, MdLoadError> {
+        self.load_s32x_pro_profile::<false>(bytes, tmss, firmware, pro, save)
+    }
+
+    /// Start the PRO with the same serial timing choice as a plain cartridge.
+    ///
+    /// # Errors
+    /// Returns image, board, media or port configuration errors.
+    pub fn load_s32x_pro_profile<const PEER: bool>(
+        &self,
+        bytes: &[u8],
+        tmss: Box<[u8]>,
+        firmware: top_core::S32xFirmware,
+        pro: top_core::ProMount,
+        save: Option<&[u8]>,
+    ) -> Result<NativeSession<top_core::S32xProfile<false, true, PEER>>, MdLoadError> {
         let mut settings = self.clone();
         let mut board = self.load_board();
         let tmss = board.select_tmss(self.value(TMSS_KEY) == Some("on"), tmss);

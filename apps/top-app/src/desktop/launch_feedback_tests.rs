@@ -83,7 +83,7 @@ fn mdplus_setup_failures_are_launch_dialogs() {
 }
 
 #[test]
-fn m92_play_only_refusal_explains_strict_video() {
+fn m92_play_only_refusal_explains_unavailable_profile() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = desktop(dir.path());
     app.config.settings.save_diagnostic_logs = true;
@@ -94,9 +94,9 @@ fn m92_play_only_refusal_explains_strict_video() {
 
     let dialog = app.dialog.take().unwrap();
     assert!(dialog.lines[0].contains("Play profile"));
-    assert!(dialog.detail.unwrap().contains("Strict video"));
+    assert!(dialog.detail.unwrap().contains("Exact"));
     assert!(launches(&app).lines().any(|line| {
-        line.contains("Launch failed: ") && line.contains("kit.32x") && line.contains("Strict video")
+        line.contains("Launch failed: ") && line.contains("kit.32x") && line.contains("Exact")
     }));
 }
 

@@ -2,7 +2,7 @@ family jag atari.jaguar layout=Jaguar recording=jag disc=jag
 files jag old/games/<key>/save.ram old/games/<key>/slot-1.topstate
 system atari.jaguar "Atari - Jaguar" "Jaguar" JAG d6625c catalog
 page atari.jaguar shader.atari.jaguar layout=Jaguar console=Shared_with_Jaguar_and_Jaguar_CD. controls=Shared_with_Jaguar_and_Jaguar_CD. enhanced-psg=false
-options atari.jaguar jag_region=ntsc jag_boot_rom=auto jag_cartridge_board=standard jag_execution_profile=exact jag_clock_scale=1/1 jag_idle_loop_skip=off jag_run_ahead=0 jag_port_1=pad jag_port_2=pad shader=off
+options atari.jaguar jag_region=ntsc jag_boot_rom=auto jag_cartridge_board=standard jag_clock_scale=1/1 jag_idle_loop_skip=off jag_run_ahead=0 jag_port_1=pad jag_port_2=pad shader=off
 bios atari.jaguar jag_boot jag_wave jag_skunkboard
 bios-row jag_boot "Jaguar boot ROM"
 bios-row jag_memory_track "Jaguar Memory Track cartridge"

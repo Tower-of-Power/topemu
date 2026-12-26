@@ -64,6 +64,7 @@ mod pce_saves;
 mod performance;
 mod playback;
 mod presentation;
+mod profiles;
 mod recent_saves;
 mod redraw;
 mod rumble;
@@ -313,7 +314,7 @@ fn run_desktop(launch: crate::DesktopArgs, jaguar: Option<launch::jag::Args>) ->
     crate::diagnostic_log::runtime_console();
     let legacy = config_directory()?;
     let (folders, config, mut warnings) = crate::folders::startup(legacy)?;
-    warnings.extend(config.warnings().iter().map(ToString::to_string));
+    warnings.extend(profiles::warnings(&config));
     let (hotkeys, unreadable) = library::load_hotkeys(&config.settings.hotkeys);
     warnings.extend(unreadable);
 

@@ -10,6 +10,7 @@ mod layout;
 mod living_room_tests;
 #[cfg(test)]
 mod preserve_tests;
+mod profiles;
 mod region;
 
 use crate::{
@@ -253,6 +254,9 @@ pub struct Config {
     pub bios: toml::Table,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, String>,
+    /// Permanent system keys, independent of the selected game or profile.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub do_not_ask_profile_downgrade: BTreeMap<String, bool>,
     /// Keys identify content, including its patch stack if applicable.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_options: BTreeMap<String, BTreeMap<String, String>>,
@@ -356,6 +360,7 @@ impl Default for Config {
             bios: toml::Table::new(),
             options: BTreeMap::new(),
             game_options: BTreeMap::new(),
+            do_not_ask_profile_downgrade: BTreeMap::new(),
             game_boards: BTreeMap::new(),
             game_bindings: BTreeMap::new(),
             game_sms_bindings: BTreeMap::new(),
@@ -563,6 +568,10 @@ struct Kept {
 #[derive(Debug)]
 pub enum ConfigWarning {
     NewerVersion(u64),
+    UnsupportedProfile {
+        key: String,
+        value: String,
+    },
     /// The host audio target was invalid and the default is in use.
     AudioBufferTarget,
     /// A one-based row number and the reason it could not be used.
@@ -598,6 +607,10 @@ pub enum ConfigWarning {
 impl std::fmt::Display for ConfigWarning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::UnsupportedProfile { key, value } => write!(
+                f,
+                "Unsupported execution profile {value:?} for {key}. Kept the preference and will use Exact."
+            ),
             Self::NewerVersion(version) => write!(
                 f,
                 "Config version {version} is newer than supported version {}.",
@@ -719,6 +732,7 @@ impl ConfigFile {
                 file.read_bindings(layout, bindings, game_bindings)?;
             }
             region::migrate(&mut file.settings);
+            profiles::warn(&file.settings, &mut file.warnings);
             if bytes.is_some() {
                 file.saved = Some(file.settings.clone());
             }

@@ -1265,3 +1265,28 @@ option-jag-run-ahead-0 = Desligado
 option-jag-run-ahead-1 = 1 campo
 # Context: Value of Run-ahead: two fields.
 option-jag-run-ahead-2 = 2 campos
+
+# Context: System settings, profile selector. Room: ~28 characters.
+execution-profile = Perfil de execução
+# Context: Reference model. Room: ~12 characters.
+execution-exact = Exato
+# Context: Qualified lighter profile. Room: ~12 characters.
+execution-play = Jogar
+# Context: Lightest profile. Room: ~12 characters.
+execution-fast = Rápido
+# Context: System settings, below the profile selector.
+execution-help = Exato usa o modelo de referência. Perfis mais leves exigem menos tempo de processamento. As alterações valem na próxima inicialização.
+# Context: Disabled selector or stale request during a locked session.
+execution-locked = Antes de mudar de perfil, saia do modo Hardcore, pare a gravação ou reprodução e encerre a partida em rede.
+# Context: Warning before a cold restart. Only durable in-game saves survive.
+execution-restart-help = Só os dados salvos no jogo serão mantidos. O progresso não salvo e o histórico de retrocesso serão perdidos.
+# Context: Button that flushes save media before a cold restart.
+execution-restart = Salvar bateria e reiniciar agora
+# Context: Button that stores a game preference without restarting.
+execution-next = Aplicar ao iniciar de novo
+# Context: System-wide checkbox. $system is the console name.
+execution-mute = Não sugerir perfis mais leves para { $system }
+# Context: Explicit launch refusal. $profile is the requested profile.
+execution-unavailable = O perfil “{ $profile }” não está disponível para este hardware nesta versão. Escolha Exato ou use uma versão compatível.
+# Context: Config warning. $profile is the stored value and $key is the setting key.
+execution-fallback = O perfil “{ $profile }” salvo para { $key } não está disponível. A preferência foi mantida. Será usado o perfil Exato.

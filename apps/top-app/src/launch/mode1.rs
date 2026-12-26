@@ -415,6 +415,12 @@ pub(super) fn stage(
     let model = board_model(config, source, &cart_key, &bytes, &tray)
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let discs = load_discs(source, tray, &streaming)?;
+    if model == Some(ProFpgaModel::CartFxHur) {
+        return Err(refuse(Problem::new(
+            top_i18n::t!("execution-unavailable", profile = "Play"),
+            "CartFX-HUR requires the legacy Play schedule.",
+        )));
+    }
     let (firmware, dump) = crate::bios::attached_x32cd_firmware(
         config,
         &cart_key,

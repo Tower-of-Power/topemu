@@ -768,10 +768,7 @@ fn pce_options(shader: &OptionDef) -> VideoOptions {
 }
 
 fn x32cd_options(shader: &OptionDef) -> MdDesktopOptions {
-    let mut md = MdSettings::default();
-    md.add_x32cd_options();
-    // Keep shared `md_strict_video` visible so 32X CD always has a route to both
-    // Exact and the shared Strict video setting that can refuse Play mode.
+    let md = MdSettings::default();
     let mut schema: Vec<_> = md
         .schema()
         .iter()
@@ -821,28 +818,6 @@ impl DesktopOptions {
         for page in [&mut self.md, &mut self.mars, &mut self.x32cd] {
             page.md.detect_region(region);
         }
-    }
-
-    /// Offer the 32X CD execution profile on the 32X page while it shows a
-    /// cartridge paired with a Mega CD disc. That cartridge starts as 32X CD,
-    /// so the choice has to be reachable before its first start.
-    pub fn set_paired_profile(&mut self, paired: bool) {
-        let is_profile = |option: &OptionDef| option.key == top_session::X32CD_PROFILE_KEY;
-        let schema = &mut self.mars.schema;
-        if schema.iter().any(is_profile) == paired {
-            return;
-        }
-        if !paired {
-            schema.retain(|option| !is_profile(option));
-            return;
-        }
-        let row = self.x32cd.schema.iter().find(|option| is_profile(option));
-        let row = row.expect("32X CD has an execution profile").clone();
-        let at = schema
-            .iter()
-            .rposition(|option| option.category == row.category)
-            .map_or(schema.len(), |last| last + 1);
-        schema.insert(at, row);
     }
 
     pub fn region_option(&self) -> &OptionDef {
@@ -1410,14 +1385,13 @@ mod tests {
                 "{system:?}"
             );
         }
-        // 32X CD keeps its execution profile, MARS defaults and shared Strict video.
         let x32cd = desktop.for_system(System::X32Cd);
-        for key in [top_session::X32CD_PROFILE_KEY, "md_strict_video"] {
-            assert!(
-                x32cd.schema().iter().any(|row| row.key == key),
-                "32X CD keeps {key}"
-            );
-        }
+        assert!(
+            x32cd
+                .schema()
+                .iter()
+                .any(|row| row.key == "md_strict_video")
+        );
         // Neo Geo CD keeps scoped firmware description on categories[0] ("general")
         // and its own shader row on "video" (#1223).
         let ngcd = desktop.for_system(System::NeoGeoCd);
@@ -1442,30 +1416,28 @@ mod tests {
     }
 
     #[test]
-    fn the_32x_page_offers_the_execution_profile_only_for_a_paired_cartridge() {
-        let mut desktop = DesktopOptions::default();
-        let rows = |desktop: &DesktopOptions| {
-            let schema = desktop.for_system(System::S32x).schema();
-            schema.iter().map(|row| row.key.clone()).collect::<Vec<_>>()
-        };
-        let plain = rows(&desktop);
-        assert!(
-            !plain
-                .iter()
-                .any(|key| key == top_session::X32CD_PROFILE_KEY)
-        );
-        for _ in 0..2 {
-            desktop.set_paired_profile(true);
+    fn no_legacy_profile_rows_bypass_the_qualified_selector() {
+        let desktop = DesktopOptions::default();
+        for system in [
+            System::S32x,
+            System::X32Cd,
+            System::Tdo,
+            System::Jaguar,
+            System::JaguarCd,
+        ] {
+            assert!(
+                desktop
+                    .for_system(system)
+                    .schema()
+                    .iter()
+                    .all(|row| !matches!(
+                        row.key.as_str(),
+                        top_session::X32CD_PROFILE_KEY
+                            | top_session::TDO_EXECUTION_KEY
+                            | top_host_api::JAG_EXECUTION_PROFILE_KEY
+                    ))
+            );
         }
-        let paired = rows(&desktop);
-        assert_eq!(paired.len(), plain.len() + 1);
-        assert!(
-            paired
-                .iter()
-                .any(|key| key == top_session::X32CD_PROFILE_KEY)
-        );
-        desktop.set_paired_profile(false);
-        assert_eq!(rows(&desktop), plain);
     }
 
     #[test]

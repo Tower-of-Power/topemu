@@ -114,6 +114,16 @@ fn a_save_that_cannot_be_written_keeps_the_game_it_belongs_to() {
         return;
     }
     let before = settle(&mut app);
+    let key = game(&mut app).key.clone();
+    app.edit_profile(top_ui::settings::ExecutionEdit::Choose {
+        system: top_ui::game_list::System::MegaDrive,
+        game: Some(key.clone()),
+        choice: Some(top_host_api::ExecutionProfile::Exact),
+        restart: true,
+    }).unwrap();
+    assert!(app.dialog.take().is_some(), "the failed profile restart is shown");
+    assert_kept(&mut app, id, &before);
+    assert!(!app.config.settings.has_game_profile(top_ui::game_list::System::MegaDrive, &key));
     app.open(&second).unwrap();
     let dialog = app.dialog.take().expect("the failed save is shown");
     assert!(

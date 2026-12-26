@@ -287,7 +287,8 @@ pub use top_core::ngcd::{
     is_speed_available, native_only_reason, qualified_speeds,
 };
 pub use top_core::{
-    CD_BRAM_LEN, PcbCapacity, PcbConfig, PcbSlot, S32x, S32xCdFirmware, S32xCdProfile, S32xFirmware,
+    CD_BRAM_LEN, PcbCapacity, PcbConfig, PcbSlot, S32x, S32xCdFirmware, S32xCdProfile,
+    S32xFirmware, S32xPeer,
 };
 mod x32_video;
 pub use x32_video::{S32X_VIDEO_VIEW_KEY, S32xLayers, run_s32x_field, run_s32xcd_field};

@@ -1598,7 +1598,10 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
             top_session::ProLoadError::UnsupportedFpga(_) => "Use a standard SSF configuration.",
             top_session::ProLoadError::RendererPlayOnly
             | top_session::ProLoadError::LiveM92PlayOnly => {
-                "Turn off Strict video before opening the cartridge."
+                return Problem::new(
+                    pro.to_string(),
+                    top_i18n::t!("execution-unavailable", profile = "Play"),
+                );
             }
             top_session::ProLoadError::ProgramTooLarge => {
                 "Select a cartridge image of 16 MiB or less."
@@ -1818,11 +1821,11 @@ pub(crate) mod tests {
     use top_session::StateError;
 
     #[test]
-    fn m92_play_only_refusal_explains_strict_video() {
+    fn m92_play_only_refusal_explains_unavailable_profile() {
         let error = io::Error::other(top_session::ProLoadError::LiveM92PlayOnly);
         let problem = from_start(&error, Path::new(""));
         assert!(problem.summary.contains("Play profile"));
-        assert!(problem.detail.contains("Strict video"));
+        assert!(problem.detail.contains("Exact"));
     }
 
     #[cfg(any(unix, windows))]

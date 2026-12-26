@@ -128,10 +128,10 @@ fn mode1_pairing_relaunches_after_relocation_and_keeps_three_batteries_independe
         .game_options
         .get_mut(&edit.key)
         .unwrap()
-        .insert(top_session::X32CD_PROFILE_KEY.into(), "exact".into());
+        .insert(top_session::X32CD_PROFILE_KEY.into(), "play".into());
     let exact = super::super::stage_game(&config, &folders, &moved_cart, None).unwrap();
     assert!(!exact.x32cd_play());
-    assert_ne!(exact.mode1_slot_dir(), repaired.mode1_slot_dir());
+    assert_eq!(exact.mode1_slot_dir(), repaired.mode1_slot_dir());
 }
 
 #[test]
@@ -462,7 +462,10 @@ fn mode1_saved_pairing_keeps_the_board_the_cartridge_declares() {
     };
     assert_eq!(label(), "32X CD Mode 1");
     fs::write(top_runtime::pro::model_path(&rom), "cartfx-hur").unwrap();
-    assert_eq!(label(), "32X CD Mode 1 · CartFX-HUR");
+    let refusal = super::super::stage(&config, root.path(), &rom)
+        .err()
+        .unwrap();
+    assert!(refusal.problem.summary.contains("Play"));
 }
 
 #[test]
@@ -479,9 +482,10 @@ fn mode1_cartfx_hur_finds_its_data_disc_in_cd() {
     let dir = root.path().join("CD");
     fs::create_dir(&dir).unwrap();
     cue(&dir, "demo", false);
-    let game = super::super::stage(&config, root.path(), &path).unwrap();
-    assert!(game.board.short.contains("CartFX-HUR"));
-    assert!(game.mode1_slot_dir().is_some());
+    let refusal = super::super::stage(&config, root.path(), &path)
+        .err()
+        .unwrap();
+    assert!(refusal.problem.summary.contains("Play"));
 }
 
 // Optional end-to-end smoke test with owner media. Samples native frames
