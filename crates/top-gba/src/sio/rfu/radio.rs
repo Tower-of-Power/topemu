@@ -364,6 +364,6 @@ fn data_length(body: &Body, host: bool) -> u32 {
 fn valid_data(body: &Body, host: bool) -> bool {
     let bytes = data_length(body, host);
     (1..=if host { 87 } else { 16 }).contains(&bytes)
-        && (host || body.words[0] & 255 == 0)
+        && (host || body.words[0].to_le_bytes()[0] == 0)
         && u32::from(body.len) == 1 + bytes.div_ceil(4)
 }
