@@ -59,21 +59,34 @@ fn one_cpu_stretch_crosses_sound_edges() {
     // Between two raster strobes, cross the first two area closes and
     // publications as well as the first PWM latch at clock 512.
     step_to(&mut quiet, cut(300), &mut fast);
-    let to = cut(900);
-    {
+    let limit = cut(900);
+    let to = {
         let mut access = quiet.access(&OWNER);
         let mut pass = access.begin_pass();
         let machine = pass.machine_mut();
-        machine.run_quiet(to.edge(), &mut fast);
-        assert_eq!(machine.board.tick, 900);
+        machine.run_quiet(limit.edge(), &mut fast);
+        // A ROM fetch spanning the limit can leave a PWM latch for the
+        // board to step. Commit only the stretch that actually ran.
+        let to = GbaCut::new(machine.next());
+        assert!(to <= limit);
         pass.commit(to.into());
-    }
+        to
+    };
     step_to(&mut single, to, &mut slow);
     assert_eq!(fast.pcm.len(), 2);
     assert!(fast == slow);
     assert!(
         state(&mut quiet) == state(&mut single),
         "positional state differs after one CPU stretch to {to:?}"
+    );
+
+    let field = quiet.gba_field();
+    quiet.run_gba_field_prefix(field, limit, &mut fast).unwrap();
+    step_to(&mut single, limit, &mut slow);
+    assert!(fast == slow);
+    assert!(
+        state(&mut quiet) == state(&mut single),
+        "positional state differs after resuming to {limit:?}"
     );
 }
 
