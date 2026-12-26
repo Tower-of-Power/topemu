@@ -169,7 +169,8 @@ impl Outputs {
 
 impl Board {
     pub(super) fn write_io(&mut self, data: u16, mask: u16) {
-        if mask & 0xff00 != 0 {
+        let [upper, lower] = mask.to_be_bytes();
+        if upper != 0 {
             self.eeprom.drive(
                 self.tick(),
                 data & 0x4000 != 0,
@@ -177,7 +178,7 @@ impl Board {
                 data & 0x1000 != 0,
             );
         }
-        if mask & 0xff == 0 {
+        if lower == 0 {
             return;
         }
         let edge = self.tick().div_ceil(crate::DOT_TICKS);

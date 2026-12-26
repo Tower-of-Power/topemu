@@ -168,7 +168,7 @@ fn all_layer_orders_use_only_the_frontmost_opaque_threshold() {
             continue;
         }
         permutations += 1;
-        v.control.b[LAYERS] = (order << 6) | 14;
+        v.control.b[LAYERS] = (order << 6) | 0x0e;
         let front = usize::from(*layers.iter().rev().find(|&&id| id != 0).unwrap());
         for priority in 0..8 {
             record(&mut v, 0, [priority << 13, 0, 0, 1]);

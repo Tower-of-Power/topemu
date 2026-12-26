@@ -61,7 +61,7 @@ fn board() -> Board {
 
 fn advance(b: &mut Board, ticks: u64) {
     b.advance(ticks, |_, event| {
-        assert!(!matches!(event, Event::DspFault(_)))
+        assert!(!matches!(event, Event::DspFault(_)));
     });
 }
 

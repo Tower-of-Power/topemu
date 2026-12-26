@@ -334,7 +334,7 @@ impl Video {
                     continue;
                 }
                 let sx = if attr & 32 == 0 { dx } else { width - 1 - dx };
-                let code = if attr & 96 == 0 {
+                let code = if attr & 0x60 == 0 {
                     (line & !15) | ((line + sx / 16) & 15)
                 } else {
                     line + sx / 16
