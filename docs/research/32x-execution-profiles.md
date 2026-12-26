@@ -48,6 +48,15 @@ board for replay. Before declaring Play under ADR-0076, resolve those
 differences or reserve the differing rules for Fast and describe them in
 its help. Neither system has a selectable Fast profile here.
 
+**Draw-page contention.** Both cooperative boards also drop a Main
+draw-page write while autofill is busy. The serial model accepts the
+write with MD ownership and reports `VdpTiming`. This is Approximate.
+In the original video fixture, filling line-table words `$00–$DF` before
+writing pixel word `$100` left only MD winners on CD Play. The mux tests
+now seed that disjoint word first so both sources contribute. Hardware
+collisions remain [U-0050](../unknowns/U-0050-x32-framebuffer-access-fen-pen.md)
+and [U-0055](../unknowns/U-0055-x32-vdp-internals-framebuffer-timing.md).
+
 ## Proved Play path on both boards
 
 The existing decoder already renders a full 320-dot MARS row. The
@@ -121,3 +130,7 @@ single-source for the reference-emulator cadence).
   and `x32cd/mod.rs:1135-1147,1237-1256,1716-1724`. Session dispatch in
   `crates/top-session/src/mars.rs:629-651` and `x32cd.rs:254-279`.
 - Raster capture and decode in `crates/top-core/src/x32/video/scanout.rs:217-247,294-357`.
+- At `3924b762e`, compare `crates/top-core/src/x32/video.rs:1193-1229,1251-1264`
+  with `crates/top-session/src/x32_video.rs:633-653` and the
+  [CD Play fixture result](https://github.com/Tower-of-Power/topemu/actions/runs/51932952506/job/160572661995).
+  High confidence for the emulator behaviour only.

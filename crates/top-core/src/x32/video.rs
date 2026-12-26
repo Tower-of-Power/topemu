@@ -167,6 +167,13 @@
 //! \[12] VDP.sv:141–151,195–204 for count minus one, `consensus`; A and J for
 //! the cycle-unit interpretation, `consensus`.)
 //!
+//! **Legacy cooperative board (Approximate).** With MD ownership, a Main
+//! draw-page write during autofill reaches `page_write` from `Video::access`
+//! on the serial board and reports `VdpTiming`. `Video::cooperative_access`
+//! drops it even outside the fill range. This can change the displayed
+//! pixels before either mux path runs. Hardware behaviour remains open
+//! under U-0050 and U-0055. Use serial Exact to reproduce the model.
+//!
 //! **Signal path.** The independent video mux spec defines the
 //! source flags, pixel selection and per-mode tests. In the active aperture, pass
 //! MD for bitmap blank. Otherwise pass 32X if MD signals transparency or PRI
