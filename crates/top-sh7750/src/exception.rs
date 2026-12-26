@@ -56,6 +56,11 @@
 //! | 640 660 680 6A0 6C0 | DMAC: DMTE0–DMTE3, DMAE | 4 | next instruction |
 //! | 700 720 740 760 | SCIF: ERI, RXI, BRI, TXI | 4 | next instruction |
 //!
+//! For simultaneous requests the lowest level wins, then the lowest
+//! order. General exceptions from different instructions follow program
+//! order. The five events at 2-4 are mutually exclusive at decode
+//! (official, \[2] §5.5.2 pp156–157).
+//!
 //! # Behaviour and quirks
 //!
 //! 1. **Entry.** SSR ← SR, SPC ← the saved PC of the table, SGR ← R15, the
@@ -99,6 +104,10 @@
 //!   response-time formulas; not transcribed).
 //!
 //! # References
+//!
+//! See `docs/research/dc/sh4-exceptions.tsv` for the individual sources
+//! and tie order (official, \[2] R01UH0456EJ0702, table 5.2 pp152–154
+//! and table 19.5 pp833–835).
 //!
 //! See the crate root header: \[1] SH-4 Software Manual, exception handling
 //! chapter (exception types and priorities table, exception flow,
