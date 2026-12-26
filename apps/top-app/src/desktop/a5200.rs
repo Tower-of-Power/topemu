@@ -548,39 +548,41 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             typing,
         })
     }
+}
 
-    /// Draw any open in-play key pickers without a window at each picking
-    /// player's side of the game rectangle (ADR-0067 §5.3, C2).
-    pub(super) fn show_key_pickers(
-        &self,
-        ui: &Ui,
-        game_rect: Option<top_gfx::Rect>,
-        status: Option<&top_runtime::Status>,
-    ) {
-        let Some(status) = status.filter(|status| !status.key_pickers.is_empty()) else {
-            return;
-        };
-        let Some(game) = self.game.as_ref() else {
-            return;
-        };
-        let key_names = ui_key_names(&game.key_names);
-        let labels = game.a5200.and_then(|running| running.labels);
-        let models: Vec<_> = status
-            .key_pickers
-            .iter()
-            .map(|picker| KeyPickerModel {
-                player: picker.player,
-                path: picker.path,
-                keys: picker.keys,
-                selected: picker.selected,
-                pressed: picker.pressed,
-                key_names: &key_names,
-                labels,
-            })
-            .collect();
-        top_ui::keypad::show_key_pickers(ui.ctx(), game_rect, &models);
-    }
+/// Draw any open in-play key pickers without a window at each picking
+/// player's side of the game rectangle (ADR-0067 §5.3, C2).
+pub(super) fn show_key_pickers(
+    ui: &Ui,
+    game_rect: Option<top_gfx::Rect>,
+    status: Option<&top_runtime::Status>,
+    game: Option<&super::Running>,
+) {
+    let Some(status) = status.filter(|status| !status.key_pickers.is_empty()) else {
+        return;
+    };
+    let Some(game) = game else {
+        return;
+    };
+    let key_names = ui_key_names(&game.key_names);
+    let labels = game.a5200.and_then(|running| running.labels);
+    let models: Vec<_> = status
+        .key_pickers
+        .iter()
+        .map(|picker| KeyPickerModel {
+            player: picker.player,
+            path: picker.path,
+            keys: picker.keys,
+            selected: picker.selected,
+            pressed: picker.pressed,
+            key_names: &key_names,
+            labels,
+        })
+        .collect();
+    top_ui::keypad::show_key_pickers(ui.ctx(), game_rect, &models);
+}
 
+impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Act on what the screens asked for.
     pub(super) fn handle_a5200(&mut self, actions: A5200Actions) {
         for action in actions.keypad {

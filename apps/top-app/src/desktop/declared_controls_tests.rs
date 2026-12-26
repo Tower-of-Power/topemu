@@ -1546,7 +1546,7 @@ fn key_picker_row_and_game_key_names_on_controls_page() {
 
     // Global Controls page: no game card names, and both ports default their
     // picker button to R3 on their controller.
-    open_system_controls(&mut app, System::ColecoVision);
+    open_system_controls(&mut app, System::Coleco);
     let global = app.controls_page();
     assert_eq!(global.keys.len(), 2);
     assert_eq!(global.keys[0].rows[0].action, "1");
@@ -1613,9 +1613,7 @@ fn key_picker_row_and_game_key_names_on_controls_page() {
 
     // Game's Controls page: C2 card names appear beside keys, with port 2
     // overriding `digit-1` ("Pass") and falling back to shared `digit-2` ("Shield").
-    let id = app
-        .library
-        .insert(listed_row(System::ColecoVision).unwrap());
+    let id = app.library.insert(listed_row(System::Coleco).unwrap());
     open_listed_settings(&mut app, id, &game_key);
     let game_page = app.controls_page();
     assert_eq!(game_page.keys[0].rows[0].action, "1 · Fire");
