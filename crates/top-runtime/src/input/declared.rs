@@ -1624,8 +1624,21 @@ impl Input {
         mut sample: impl FnMut(DevicePath, &mut DeviceInput, bool) -> bool,
     ) -> Result<(), EventError> {
         let probe = self.declared.probe.take();
+        // While typing mode is active on any keyboard, pad bindings on the
+        // host keyboard stay silent; controllers and mouse keep working (H5).
+        let (filtered_pressed, filtered_edges);
+        let (pressed, edges) = if self.provider.typing_target().is_some() {
+            let non_key = |set: &BTreeSet<Control>| -> BTreeSet<Control> {
+                set.iter().copied().filter(|c| !c.is_key()).collect()
+            };
+            filtered_pressed = non_key(&self.pressed);
+            filtered_edges = non_key(edges);
+            (&filtered_pressed, &filtered_edges)
+        } else {
+            (&self.pressed, edges)
+        };
         let host = Host {
-            pressed: &self.pressed,
+            pressed,
             edges,
             sticks: self.provider.sticks(),
             triggers: self.provider.triggers(),

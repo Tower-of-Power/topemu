@@ -605,6 +605,26 @@ shell-capture-mouse-capture-hint = Strg+Umschalt+M fängt die Maus
 shell-capture-keyboard-captured = Tastatur gefangen
 # Context: Hint above the Keyboard captured chip. Ctrl+Alt+Esc is a key name and stays as it is. Room: one line.
 shell-capture-keyboard-release-hint = Strg+Alt+Esc gibt die Tastatur frei
+# Context: Hotkey name on the Hotkeys page and command palette for toggling typing mode. Room: ~24 characters.
+shell-hotkey-type-in-game = Im Spiel tippen
+# Context: Menu bar, quick menu, palette and panel button to start typing on a guest keyboard. Room: ~24 characters.
+shell-menu-type-in-game = Im Spiel tippen
+# Context: Menu, quick menu and palette item to start typing on one of two guest keyboards. Room: ~40 characters.
+shell-menu-type-in-game-device = Im Spiel tippen — { $device }
+# Context: Menu bar item to leave typing mode; $keys is the release shortcut. Room: ~40 characters.
+shell-menu-stop-typing = Tippen beenden ({ $keys })
+# Context: Palette, quick menu and panel button to leave typing mode. Room: ~28 characters.
+shell-menu-stop-typing-plain = Tippen im Spiel beenden
+# Context: Palette and quick menu item to stop typing on one of two keyboards. Room: ~40 characters.
+shell-menu-stop-typing-device = Tippen beenden — { $device }
+# Context: Menu bar item to stop typing on one of two keyboards; $keys is the release shortcut. Room: ~48 characters.
+shell-menu-stop-typing-device-keys = Tippen beenden — { $device } ({ $keys })
+# Context: Status chip over the game while typing mode is active; $device names the guest keyboard. Room: ~32 characters.
+shell-typing-active = Tippen: { $device }
+# Context: Help line under the typing-mode chip; $keys names the release chord or Esc. Room: ~56 characters.
+shell-typing-release-hint = { $keys } oder Tastatur-Menü beendet Tippen
+# Context: Combined release keys when plain Esc also leaves typing mode; $chord is Ctrl+Alt+Esc or Control+Option+Esc. Room: ~32 characters.
+shell-typing-keys-escape = Esc oder { $chord }
 
 ## Disc menu and Achievements item (UX-B1).
 

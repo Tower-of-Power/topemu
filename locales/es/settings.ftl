@@ -437,8 +437,8 @@ settings-controls-reset-game = Restablecer este juego a global
 settings-howto-sega-mouse = Ctrl+Shift+M captura o libera el ratón. Usa los botones izquierdo y derecho para jugar.
 # Context: How to use card for the Mega Mouse. Ctrl+Shift+M is a shortcut; Start is a pad button. Room: two lines.
 settings-howto-mega-mouse = Ctrl+Shift+M captura o libera el ratón. Usa los botones izquierdo, derecho y central; Intro pulsa Start cuando ningún mando usa esa tecla.
-# Context: How to use card for keyboards. "Input → Capture keyboard" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
-settings-howto-keyboard = Teclado: Entrada → Capturar teclado envía las teclas físicas al juego. Ctrl+Alt+Esc lo libera. Los atajos de la app se pausan mientras escribes.
+# Context: How to use card for keyboards. "Keyboard → Type in the game" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
+settings-howto-keyboard = Teclado → Escribir en el juego envía las teclas asignadas al juego. Ctrl+Alt+Esc lo libera. Los atajos libres siguen activos.
 # Context: How to use card for light guns. Room: one line.
 settings-howto-gun-aim = Apunta con el ratón.
 # Context: How to use card for the Menacer light gun. A, B, C and Start are gun buttons. Room: two lines.
@@ -686,6 +686,8 @@ controls-column-from = Origen
 controls-row-name = { $action } en { $port }
 # Context: Controls tab, accessible name of a cap on a device's clickable key panel. $key is the key legend, $port the port's name in lower case. Read by screen readers only.
 controls-key-cap = Tecla { $key } en { $port }
+# Context: Checkbox on the Controls page for a declared keyboard (ADR-0067 H11). Room: ~32 characters.
+controls-type-on-start = Escribir al iniciar el juego
 # Context: Controls tab and Hotkeys page: no key or button is bound. Room: ~10 characters.
 controls-binding-none = Ninguno
 # Context: Controls tab, a binding row's accessible description. $keyboard and $controller are bindings or "None". Read by screen readers only.

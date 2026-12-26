@@ -139,6 +139,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             match action {
                 A8KeyboardAction::Input(key) => self.send_a8(a8_input::event(None, key)),
                 A8KeyboardAction::Attach => self.set_xegs_keyboard(true),
+                A8KeyboardAction::SetTyping(active) => {
+                    self.set_typing(active.then_some(top_host_api::DevicePath::CONSOLE));
+                }
                 A8KeyboardAction::Close => {}
             }
         }
@@ -149,7 +152,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if !self.a8.keyboard.is_open() || !self.xegs_game() {
             return None;
         }
-        let attached = self.game.as_ref()?.core.runtime.status().a8_keyboard?;
-        Some(A8KeyboardModel { attached })
+        let game = self.game.as_ref()?;
+        let attached = game.core.runtime.status().a8_keyboard?;
+        let typing = game.typing == Some(top_host_api::DevicePath::CONSOLE);
+        Some(A8KeyboardModel { attached, typing })
     }
 }

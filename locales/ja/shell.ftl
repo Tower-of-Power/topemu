@@ -600,6 +600,26 @@ shell-capture-mouse-capture-hint = Ctrl+Shift+M でマウスを取り込む
 shell-capture-keyboard-captured = キーボード取り込み中
 # Context: Hint above the Keyboard captured chip. Ctrl+Alt+Esc is a key name and stays as it is. Room: one line.
 shell-capture-keyboard-release-hint = Ctrl+Alt+Esc でキーボードを解放
+# Context: Hotkey name on the Hotkeys page and command palette for toggling typing mode. Room: ~24 characters.
+shell-hotkey-type-in-game = ゲーム内で入力
+# Context: Menu bar, quick menu, palette and panel button to start typing on a guest keyboard. Room: ~24 characters.
+shell-menu-type-in-game = ゲーム内で入力
+# Context: Menu, quick menu and palette item to start typing on one of two guest keyboards. Room: ~40 characters.
+shell-menu-type-in-game-device = ゲーム内で入力 — { $device }
+# Context: Menu bar item to leave typing mode; $keys is the release shortcut. Room: ~40 characters.
+shell-menu-stop-typing = 入力を終了 ({ $keys })
+# Context: Palette, quick menu and panel button to leave typing mode. Room: ~28 characters.
+shell-menu-stop-typing-plain = ゲーム内入力を終了
+# Context: Palette and quick menu item to stop typing on one of two keyboards. Room: ~40 characters.
+shell-menu-stop-typing-device = 入力を終了 — { $device }
+# Context: Menu bar item to stop typing on one of two keyboards; $keys is the release shortcut. Room: ~48 characters.
+shell-menu-stop-typing-device-keys = 入力を終了 — { $device } ({ $keys })
+# Context: Status chip over the game while typing mode is active; $device names the guest keyboard. Room: ~32 characters.
+shell-typing-active = 入力中: { $device }
+# Context: Help line under the typing-mode chip; $keys names the release chord or Esc. Room: ~56 characters.
+shell-typing-release-hint = { $keys } またはキーボードメニューで入力終了
+# Context: Combined release keys when plain Esc also leaves typing mode; $chord is Ctrl+Alt+Esc or Control+Option+Esc. Room: ~32 characters.
+shell-typing-keys-escape = Esc または { $chord }
 
 ## Disc menu and Achievements item (UX-B1).
 

@@ -127,13 +127,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 sounds: self.config.settings.living_room_sounds,
             }));
         let (mut output, mut changes) = Default::default();
-        self.shell.set_sc_capture(self.sc_capture());
-        self.shell.set_console_keyboard(
-            self.game
-                .as_ref()
-                .is_some_and(|game| game.family == top_content::Family::Odyssey2),
-        );
-        self.shell.set_md_keyboard(self.md_keyboard());
+        self.shell.set_typing(self.typing_state());
         self.refresh_cartridge_page();
         let game_system = self
             .settings_window

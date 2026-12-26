@@ -615,3 +615,102 @@ fn snes_xband_keyboard_emits_atomic_set_two_events_on_port_two() {
         ]
     );
 }
+
+#[test]
+fn two_md_keyboards_deliver_only_to_the_chosen_typing_target() {
+    use std::sync::{Arc, Mutex};
+    use top_host_api::DevicePath;
+
+    #[derive(Clone, Default)]
+    struct Targeted {
+        target: Arc<Mutex<Option<DevicePath>>>,
+        keys: Arc<Mutex<Vec<ControlChange>>>,
+    }
+    impl InputProvider for Targeted {
+        fn poll(&mut self, _: u64, _: &mut dyn FnMut(ControlChange)) {}
+        fn typing_target(&self) -> Option<DevicePath> {
+            *self.target.lock().unwrap()
+        }
+        fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
+            let mut keys = self.keys.lock().unwrap();
+            let count = keys.len().min(capacity);
+            let drained: Vec<_> = keys.drain(..count).collect();
+            drop(keys);
+            drained.into_iter().for_each(change);
+        }
+    }
+
+    let provider = Targeted::default();
+    let mut input = Input::for_layout(provider.clone(), vec![], Layout::MegaDrive);
+    let devices = [
+        Some(top_session::MD_SATURN_KEYBOARD),
+        Some(top_session::MD_SATURN_KEYBOARD),
+    ];
+
+    // Typing on port 1 (index 1) sends A only to port 1, never port 0 (H5).
+    *provider.target.lock().unwrap() = Some(DevicePath::port(1));
+    provider.keys.lock().unwrap().push(ControlChange {
+        control: Control::Key(0x04),
+        pressed: true,
+    });
+    let mut seen = Vec::new();
+    input
+        .latch(0, Time::md(1), devices, |event| {
+            if let HostEventKind::SaturnKey { port, code, down } = event.kind {
+                seen.push((port, code, down));
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, [(1, 0x1c, true)]);
+
+    // Leaving typing mode still delivers the queued release to port 1.
+    *provider.target.lock().unwrap() = None;
+    provider.keys.lock().unwrap().push(ControlChange {
+        control: Control::Key(0x04),
+        pressed: false,
+    });
+    seen.clear();
+    input
+        .latch(1, Time::md(2), devices, |event| {
+            if let HostEventKind::SaturnKey { port, code, down } = event.kind {
+                seen.push((port, code, down));
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, [(1, 0x1c, false)]);
+
+    // Switching targets mid-press releases only the previous port, never the new one.
+    *provider.target.lock().unwrap() = Some(DevicePath::port(0));
+    provider.keys.lock().unwrap().push(ControlChange {
+        control: Control::Key(0x04),
+        pressed: true,
+    });
+    seen.clear();
+    input
+        .latch(2, Time::md(3), devices, |event| {
+            if let HostEventKind::SaturnKey { port, code, down } = event.kind {
+                seen.push((port, code, down));
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, [(0, 0x1c, true)]);
+
+    *provider.target.lock().unwrap() = Some(DevicePath::port(1));
+    provider.keys.lock().unwrap().push(ControlChange {
+        control: Control::Key(0x04),
+        pressed: false,
+    });
+    seen.clear();
+    input
+        .latch(3, Time::md(4), devices, |event| {
+            if let HostEventKind::SaturnKey { port, code, down } = event.kind {
+                seen.push((port, code, down));
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, [(0, 0x1c, false)]);
+}

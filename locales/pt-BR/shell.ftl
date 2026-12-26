@@ -605,6 +605,26 @@ shell-capture-mouse-capture-hint = Ctrl+Shift+M captura o mouse
 shell-capture-keyboard-captured = Teclado capturado
 # Context: Hint above the Keyboard captured chip. Ctrl+Alt+Esc is a key name and stays as it is. Room: one line.
 shell-capture-keyboard-release-hint = Ctrl+Alt+Esc libera o teclado
+# Context: Hotkey name on the Hotkeys page and command palette for toggling typing mode. Room: ~24 characters.
+shell-hotkey-type-in-game = Digitar no jogo
+# Context: Menu bar, quick menu, palette and panel button to start typing on a guest keyboard. Room: ~24 characters.
+shell-menu-type-in-game = Digitar no jogo
+# Context: Menu, quick menu and palette item to start typing on one of two guest keyboards. Room: ~40 characters.
+shell-menu-type-in-game-device = Digitar no jogo — { $device }
+# Context: Menu bar item to leave typing mode; $keys is the release shortcut. Room: ~40 characters.
+shell-menu-stop-typing = Parar de digitar ({ $keys })
+# Context: Palette, quick menu and panel button to leave typing mode. Room: ~28 characters.
+shell-menu-stop-typing-plain = Parar de digitar no jogo
+# Context: Palette and quick menu item to stop typing on one of two keyboards. Room: ~40 characters.
+shell-menu-stop-typing-device = Parar de digitar — { $device }
+# Context: Menu bar item to stop typing on one of two keyboards; $keys is the release shortcut. Room: ~48 characters.
+shell-menu-stop-typing-device-keys = Parar de digitar — { $device } ({ $keys })
+# Context: Status chip over the game while typing mode is active; $device names the guest keyboard. Room: ~32 characters.
+shell-typing-active = Digitando: { $device }
+# Context: Help line under the typing-mode chip; $keys names the release chord or Esc. Room: ~56 characters.
+shell-typing-release-hint = { $keys } ou menu Teclado encerra a digitação
+# Context: Combined release keys when plain Esc also leaves typing mode; $chord is Ctrl+Alt+Esc or Control+Option+Esc. Room: ~32 characters.
+shell-typing-keys-escape = Esc ou { $chord }
 
 ## Disc menu and Achievements item (UX-B1).
 

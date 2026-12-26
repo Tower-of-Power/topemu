@@ -604,6 +604,26 @@ shell-capture-mouse-capture-hint = Ctrl+Shift+M captures the mouse
 shell-capture-keyboard-captured = Keyboard captured
 # Context: Hint above the Keyboard captured chip. Ctrl+Alt+Esc is a key name and stays as it is. Room: one line.
 shell-capture-keyboard-release-hint = Ctrl+Alt+Esc releases the keyboard
+# Context: Hotkey name on the Hotkeys page and command palette for toggling typing mode. Room: ~24 characters.
+shell-hotkey-type-in-game = Type in the game
+# Context: Menu bar, quick menu, palette and panel button to start typing on a guest keyboard. Room: ~24 characters.
+shell-menu-type-in-game = Type in the game
+# Context: Menu, quick menu and palette item to start typing on one of two guest keyboards. Room: ~40 characters.
+shell-menu-type-in-game-device = Type in the game — { $device }
+# Context: Menu bar item to leave typing mode; $keys is the release shortcut. Room: ~40 characters.
+shell-menu-stop-typing = Stop typing ({ $keys })
+# Context: Palette, quick menu and panel button to leave typing mode. Room: ~28 characters.
+shell-menu-stop-typing-plain = Stop typing in the game
+# Context: Palette and quick menu item to stop typing on one of two keyboards. Room: ~40 characters.
+shell-menu-stop-typing-device = Stop typing — { $device }
+# Context: Menu bar item to stop typing on one of two keyboards; $keys is the release shortcut. Room: ~48 characters.
+shell-menu-stop-typing-device-keys = Stop typing — { $device } ({ $keys })
+# Context: Status chip over the game while typing mode is active; $device names the guest keyboard. Room: ~32 characters.
+shell-typing-active = Typing: { $device }
+# Context: Help line under the typing-mode chip; $keys names the release chord or Esc. Room: ~56 characters.
+shell-typing-release-hint = { $keys } or Keyboard menu leaves typing mode
+# Context: Combined release keys when plain Esc also leaves typing mode; $chord is Ctrl+Alt+Esc or Control+Option+Esc. Room: ~32 characters.
+shell-typing-keys-escape = Esc or { $chord }
 
 ## Disc menu and Achievements item (UX-B1).
 

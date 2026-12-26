@@ -25,9 +25,9 @@ use top_runtime::{
     config::Config,
     family::{DeviceDecl, FamilyRuntime, PortDecl},
     input::{
-        Binding, Button, Control, DeclaredBindings, HostSource, InputProvider,
+        Binding, Button, Control, DeclaredBindings, HostSource, InputProvider, TypingStart,
         edit::{self, HostMove, MoveWatch, Way},
-        has_light_probe, layout_key, option_key, picker_key, typing_key,
+        has_light_probe, has_non_quick_keys, layout_key, option_key, picker_key, typing_key,
     },
 };
 use top_ui::{
@@ -673,11 +673,18 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         raw_lines.extend(section.key_lines());
         let mut all = self.rows_for_lines(scope, sections, section, raw_lines);
         let key_rows = all.split_off(control_count);
-        let key_section = section.device().keys.map(|device| KeySection {
-            port,
-            device,
-            rows: key_rows,
-            row_offset: control_count,
+        let key_section = section.device().keys.map(|device| {
+            let typing_start = has_non_quick_keys(device).then(|| {
+                let rows = stored(&self.config.settings, scope.game.as_deref());
+                rows.typing_start(section.port.path, device.key) == TypingStart::Start
+            });
+            KeySection {
+                port,
+                device,
+                rows: key_rows,
+                row_offset: control_count,
+                typing_start,
+            }
         });
         (all, key_section)
     }
@@ -1096,7 +1103,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if scope.mixed {
             let port = match *edit {
                 BindingEdit::Adjust(target) | BindingEdit::UseGlobal(target) => Some(target.port),
-                BindingEdit::Reset(port) => Some(port),
+                BindingEdit::Reset(port) | BindingEdit::SetTypingStart { port, .. } => Some(port),
                 BindingEdit::Vibration(..) => None,
                 // The picker, the players and a conflict are of the page from
                 // before.
@@ -1129,9 +1136,50 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             }
             BindingEdit::ResolveConflict(_) => {}
             BindingEdit::Vibration(index, edit) => self.edit_vibration(&scope, index, edit),
+            BindingEdit::SetTypingStart { port, start } => {
+                self.set_declared_typing_start(&scope, port, start);
+            }
             BindingEdit::ResetGame => return false,
         }
         true
+    }
+
+    /// Store **Type when the game starts** (ADR-0067 §4.2 H11) and apply at
+    /// once without restarting the game (H16).
+    fn set_declared_typing_start(&mut self, scope: &Scope, port: usize, start: bool) {
+        let Some(section) = self.declared_section(scope, port) else {
+            return;
+        };
+        let Some(device) = section.device().keys else {
+            return;
+        };
+        let key = typing_key(section.port.path, device.key);
+        let value = if start { "start" } else { "menu" };
+        if let Some(game) = &scope.game {
+            let global_default = stored(&self.config.settings, None)
+                .typing_start(section.port.path, device.key)
+                == TypingStart::Start;
+            if start == global_default {
+                if let Some(options) = self.config.settings.game_options.get_mut(game) {
+                    options.remove(&key);
+                    if options.is_empty() {
+                        self.config.settings.game_options.remove(game);
+                    }
+                }
+            } else {
+                self.config
+                    .settings
+                    .game_options
+                    .entry(game.clone())
+                    .or_default()
+                    .insert(key, value.into());
+            }
+        } else if start {
+            self.config.settings.options.insert(key, value.into());
+        } else {
+            self.config.settings.options.remove(&key);
+        }
+        self.bindings_changed();
     }
 
     /// Drop the stored rows of a section, or the one of a row.

@@ -340,6 +340,31 @@ impl Shell {
             };
             list.player(Game, name, true, command);
         }
+        if !self.typing.devices.is_empty() {
+            let multiple = self.typing.devices.len() > 1;
+            for device in &self.typing.devices {
+                let active = self.typing.active == Some(device.path);
+                let label = if active {
+                    if multiple {
+                        t!(
+                            "shell-menu-stop-typing-device",
+                            device = device.label.as_str()
+                        )
+                    } else {
+                        t!("shell-menu-stop-typing-plain")
+                    }
+                } else if multiple {
+                    t!(
+                        "shell-menu-type-in-game-device",
+                        device = device.label.as_str()
+                    )
+                } else {
+                    t!("shell-menu-type-in-game")
+                };
+                let next = (!active).then_some(device.path);
+                list.player(Game, label, true, ShellCommand::SetTyping(next));
+            }
+        }
         if model.status.console_panel {
             list.player(
                 Game,
@@ -926,8 +951,6 @@ impl Shell {
     /// Ctrl+K or ⌘K, when the palette may open (module notes, item 1).
     /// The key is consumed.
     pub(super) fn palette_pressed(&self, ui: &Ui, model: &ShellModel<'_>) -> bool {
-        let guest_keyboard =
-            self.md_keyboard && self.sc_capture == Some(true) && model.game_in_front().is_some();
         let bound = Hotkey::ALL.into_iter().any(|action| {
             self.hotkeys.binding(action).is_some_and(|binding| {
                 binding.logical_key == PALETTE_SHORTCUT.logical_key
@@ -935,7 +958,6 @@ impl Shell {
             })
         });
         if bound
-            || guest_keyboard
             || model.host_overlay
             || model.quick_menu.is_some()
             || self.game_only

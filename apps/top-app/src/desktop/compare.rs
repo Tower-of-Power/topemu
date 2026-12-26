@@ -297,18 +297,11 @@ impl<P: InputProvider> InputProvider for Gated<P> {
         }
         self.reconcile(change);
     }
-    fn poll_with_sc_capture(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) -> bool {
-        let capture = self.open() && {
-            let sets = (&mut self.held, &mut self.sent);
-            self.inner.poll_with_sc_capture(field, &mut |inner| {
-                Self::pass((&mut *sets.0, &mut *sets.1), inner, change);
-            })
-        };
-        self.reconcile(change);
-        capture
+    fn typing_target(&self) -> Option<top_host_api::DevicePath> {
+        self.open().then(|| self.inner.typing_target()).flatten()
     }
-    fn release_sc_capture(&self) {
-        self.inner.release_sc_capture();
+    fn release_typing(&self) {
+        self.inner.release_typing();
     }
 }
 

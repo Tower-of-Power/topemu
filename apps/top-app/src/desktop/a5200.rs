@@ -300,6 +300,17 @@ impl super::Running {
     }
 }
 
+/// Normalize a keypad panel path to its canonical typing-mode target path.
+/// Odyssey²'s panel uses `DevicePath::port(0)` for its card, while typing mode
+/// registers its console keyboard at `DevicePath::CONSOLE`.
+const fn typing_path(family: top_content::Family, path: DevicePath) -> DevicePath {
+    if matches!(family, top_content::Family::Odyssey2) {
+        DevicePath::CONSOLE
+    } else {
+        path
+    }
+}
+
 /// The device and game waiting for the picture file chooser.
 struct PictureChoice {
     game_key: String,
@@ -328,6 +339,8 @@ pub(super) struct A5200Model {
     card_area: Option<CardArea>,
     /// The raw position of the stick being calibrated.
     position: [i16; 2],
+    /// Whether typing mode is available and active on the shown device (H4).
+    typing: Option<bool>,
 }
 
 /// What the screens asked for in a pass.
@@ -414,6 +427,7 @@ impl A5200Desk {
                     picture_problem: problem,
                     card_area: model.card_area,
                     calibrate: model.calibrate,
+                    typing: model.typing,
                 },
             );
         }
@@ -498,16 +512,18 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let position = self.a5200.calibration.as_ref().map_or([0; 2], |(port, _)| {
             self.raw_stick(self.port_stick(DevicePath::port((*port).into())))
         });
-        let (picture, card_area) = active_device(&devices, self.a5200.keypad.path()).map_or(
-            (None, None),
-            |(path, keys)| {
+        let (picture, card_area, typing) = active_device(&devices, self.a5200.keypad.path())
+            .map_or((None, None, None), |(path, keys)| {
+                let target = typing_path(game.family, path);
+                let typing = top_runtime::input::has_non_quick_keys(keys)
+                    .then(|| game.typing == Some(target));
                 (
                     card_picture_option(&self.config.settings, &game.key, keys.key, path)
                         .map(PathBuf::from),
                     card_area_option(&self.config.settings, &game.key, keys.key, path),
+                    typing,
                 )
-            },
-        );
+            });
         Some(A5200Model {
             devices,
             calibrate: kind == KeypadKind::Atari5200,
@@ -515,6 +531,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             picture,
             card_area,
             position,
+            typing,
         })
     }
 
@@ -523,6 +540,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         for action in actions.keypad {
             match action {
                 KeypadAction::Keys { path, keys } => self.send_keys(path, keys),
+                KeypadAction::SetTyping { path, active } => {
+                    let target = self
+                        .game
+                        .as_ref()
+                        .map_or(path, |game| typing_path(game.family, path));
+                    self.set_typing(active.then_some(target));
+                }
                 KeypadAction::ChoosePicture => self.a5200.choose_picture = true,
                 KeypadAction::RemovePicture => {
                     if let Some((game_key, path, keys)) = self.active_keypad_device() {

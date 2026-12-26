@@ -53,7 +53,8 @@ pub struct PumpEvents {
     /// or not the UI captured the keyboard. Repeats are left out. A binding
     /// page captures from here: SDL's key codes are USB HID usages.
     pub pressed: Vec<Control>,
-    pub sc_capture_exited: bool,
+    /// Typing mode was left by Escape / Ctrl+Alt+Escape or focus loss.
+    pub typing_exited: bool,
     /// SDL ids of playback devices removed in this pump: a physical device,
     /// or a logical device opened on one that went away.
     pub audio_removed: Vec<u32>,
@@ -289,13 +290,9 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         self.controls.stop_all_rumble();
     }
 
-    /// Request SC capture whenever the UI does not own the keyboard.
-    pub fn set_sc_capture(&mut self, on: bool) {
-        self.controls.set_sc_capture(on);
-    }
-
-    pub fn set_md_keyboard(&mut self, on: bool) {
-        self.controls.set_md_keyboard(on);
+    /// Set the active typing-mode device and its bound key table (ADR-0067 §4.2).
+    pub fn set_typing(&mut self, target: Option<top_runtime::input::TypingTarget>) {
+        self.controls.set_typing(target);
     }
 
     pub fn set_mouse_enabled(&mut self, window: &Window, enabled: bool) {
@@ -520,7 +517,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 win_event: WindowEvent::FocusLost,
                 ..
             } => {
-                batch.sc_capture_exited = self.controls.focus_lost();
+                batch.typing_exited = self.controls.focus_lost();
                 self.reset_pad_neutral();
                 self.capture_mouse(window, false);
                 self.shortcuts.clear();
@@ -558,7 +555,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 start,
                 length,
                 ..
-            } if !self.controls.sc_capture() => {
+            } if !self.controls.typing_active() => {
                 let active_range_chars = usize::try_from(start)
                     .ok()
                     .zip(usize::try_from(length).ok())
@@ -573,7 +570,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                     }
                 });
             }
-            TextInput { text, .. } if !self.controls.sc_capture() => {
+            TextInput { text, .. } if !self.controls.typing_active() => {
                 batch.ui.push(UiEvent::Commit(text));
             }
             MouseMotion {
@@ -731,7 +728,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         }
         if self.mouse_captured
             && self.mouse_start.enabled
-            && !self.controls.sc_capture()
+            && !self.controls.typing_active()
             && scancode == Some(Scancode::Return)
             && claims_mouse_start(
                 pressed,
@@ -783,14 +780,13 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             self.controls.capture_key(scan, keymod, pressed, repeat)
         }) {
             CaptureKey::Exit => {
-                batch.sc_capture_exited = true;
+                batch.typing_exited = true;
                 if !captures {
                     return;
                 }
             }
-            CaptureKey::Keyboard => return,
-            CaptureKey::Matrix if pressed => return,
-            _ => {}
+            CaptureKey::Guest => return,
+            CaptureKey::Host => {}
         }
         let consumed = match (key, scancode, pressed) {
             (_, Some(scan), false) => self.shortcuts.remove(&scan),
@@ -818,8 +814,8 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let control = Control::Key(scan as u16);
                 let host_only = captures
-                    || batch.sc_capture_exited
-                    || self.controls.sc_capture()
+                    || batch.typing_exited
+                    || self.controls.typing_active()
                     || (pressed
                         && keycode == Some(Keycode::Escape)
                         && crate::is_fullscreen(window));
@@ -830,11 +826,10 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                     batch.pressed.push(control);
                 }
             }
-            // OS media keys go to the host's soundtrack player (UX-C4),
-            // never while the emulated keyboard holds the keys.
+            // OS media keys always stay with the host soundtrack player (UX-C4,
+            // ADR-0067 §4.2 H7), even in typing mode.
             if pressed
                 && !repeat
-                && !self.controls.sc_capture()
                 && let Some(media) = keycode.and_then(media_key)
             {
                 batch.ui.push(UiEvent::MediaKey(media));

@@ -185,6 +185,19 @@ fn position(usage: u16) -> Option<Position> {
     })
 }
 
+/// Every USB HID keyboard usage bound to the Atari XEGS keyboard (position
+/// keys, Control, Shift, and console F2–F5).
+pub(super) fn keyboard_usages() -> Vec<u16> {
+    let mut usages: Vec<u16> = (1..256_u16)
+        .filter(|&usage| position(usage).is_some())
+        .collect();
+    usages.extend(CONTROL);
+    usages.extend(SHIFT);
+    usages.extend(CONSOLE.into_iter().map(|(usage, _)| usage));
+    usages.push(F5);
+    usages
+}
+
 /// Convert a physical host key to a timestamped XEGS contact.
 #[must_use]
 pub fn key(position: Position, pressed: bool, at: Option<Time>) -> Option<HostEvent> {
@@ -210,6 +223,10 @@ impl Input {
     /// The peripheral and console contacts at the cut about to be sampled.
     pub(crate) fn observe_a8(&mut self, observed: Option<Observed>) {
         self.a8.observed = observed;
+    }
+
+    pub(super) fn has_a8_keyboard(&self) -> bool {
+        self.a8.observed.is_some_and(|observed| observed.keyboard)
     }
 
     pub(super) fn sample_a8_keyboard(

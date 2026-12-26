@@ -434,8 +434,8 @@ settings-controls-reset-game = Reset this game to global
 settings-howto-sega-mouse = Ctrl+Shift+M captures or releases the mouse. Use the left and right buttons to play.
 # Context: How to use card for the Mega Mouse. Ctrl+Shift+M is a shortcut; Start is a pad button. Room: two lines.
 settings-howto-mega-mouse = Ctrl+Shift+M captures or releases the mouse. Use the left, right and middle buttons; Enter presses Start when no pad uses that key.
-# Context: How to use card for keyboards. "Input → Capture keyboard" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
-settings-howto-keyboard = Keyboard Input → Capture keyboard sends physical keys to the game. Ctrl+Alt+Esc releases it. App shortcuts pause while typing.
+# Context: How to use card for keyboards. "Keyboard → Type in the game" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
+settings-howto-keyboard = Keyboard → Type in the game sends bound keys to the game. Ctrl+Alt+Esc releases it. Unbound app shortcuts stay live.
 # Context: How to use card for light guns. Room: one line.
 settings-howto-gun-aim = Aim with the mouse.
 # Context: How to use card for the Menacer light gun. A, B, C and Start are gun buttons. Room: two lines.
@@ -683,6 +683,8 @@ controls-column-from = From
 controls-row-name = { $action } on { $port }
 # Context: Controls tab, accessible name of a cap on a device's clickable key panel. $key is the key legend, $port the port's name in lower case. Read by screen readers only.
 controls-key-cap = Key { $key } on { $port }
+# Context: Checkbox on the Controls page for a declared keyboard (ADR-0067 H11). Room: ~32 characters.
+controls-type-on-start = Type when the game starts
 # Context: Controls tab and Hotkeys page: no key or button is bound. Room: ~10 characters.
 controls-binding-none = None
 # Context: Controls tab, a binding row's accessible description. $keyboard and $controller are bindings or "None". Read by screen readers only.

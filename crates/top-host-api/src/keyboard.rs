@@ -211,19 +211,25 @@ pub const SATURN_KEYS: &[(u16, u32, u8)] = &[
     (0xe0, 306, 0x14),
     (0xe1, 304, 0x12),
     (0xe2, 308, 0x11),
-    (0xe3, 311, 0x1f),
+    // System keys have no host default (ADR-0067 §4.2 H7, §11 Q4); the player
+    // may bind another key to them.
+    (0, 311, 0x1f),
     (0xe4, 305, 0x18),
     (0xe5, 303, 0x59),
     (0xe6, 307, 0x17),
-    (0xe7, 312, 0x27),
+    (0, 312, 0x27),
 ];
 
 #[must_use]
 pub fn saturn_code(usage: u16) -> Option<u8> {
-    SATURN_KEYS
-        .iter()
-        .find(|&&(hid, _, _)| hid == usage)
-        .map(|&(_, _, code)| code)
+    (usage != 0)
+        .then(|| {
+            SATURN_KEYS
+                .iter()
+                .find(|&&(hid, _, _)| hid == usage)
+                .map(|&(_, _, code)| code)
+        })
+        .flatten()
 }
 
 #[must_use]
@@ -342,14 +348,21 @@ mod tests {
     #[test]
     fn documented_positions_are_unique_and_both_hosts_agree() {
         for (i, &(hid, retro, code)) in SATURN_KEYS.iter().enumerate() {
-            assert_eq!(saturn_code(hid), Some(code));
+            if hid != 0 {
+                assert_eq!(saturn_code(hid), Some(code));
+            }
             assert_eq!(saturn_retro_code(retro), Some(code));
             assert!(
                 !SATURN_KEYS[..i]
                     .iter()
-                    .any(|&(h, r, c)| h == hid || r == retro || c == code)
+                    .any(|&(h, r, c)| (hid != 0 && h == hid) || r == retro || c == code)
             );
         }
+        assert_eq!(saturn_code(0), None);
+        assert_eq!(saturn_code(0xe3), None);
+        assert_eq!(saturn_code(0xe7), None);
+        assert_eq!(saturn_retro_code(311), Some(0x1f));
+        assert_eq!(saturn_retro_code(312), Some(0x27));
         assert_eq!(saturn_code(0x04), Some(0x1c));
         assert_eq!(saturn_code(0x52), Some(0x89));
         assert_eq!(saturn_code(0xff), None);

@@ -148,10 +148,28 @@ impl Input {
         cut: Time,
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<(), EventError> {
-        let captured = self.provider.poll_with_sc_capture(field, &mut |change| {
+        self.provider.poll(field, &mut |change| {
             apply_change(&mut self.pressed, change);
         });
-        let keys = self.odyssey2_keys(&self.pressed, captured) | self.odyssey2.take();
+        let captured = self.provider.typing_target() == Some(top_host_api::DevicePath::CONSOLE);
+        if captured {
+            let mut changes = Vec::new();
+            self.provider
+                .keyboard(256, &mut |change| changes.push(change));
+            for change in changes {
+                apply_change(&mut self.typing_pressed, change);
+            }
+        } else {
+            self.provider.keyboard(256, &mut |_| {});
+            self.typing_pressed.clear();
+        }
+        let keys = if captured {
+            let mut all = self.pressed.clone();
+            all.extend(&self.typing_pressed);
+            self.odyssey2_keys(&all, true)
+        } else {
+            self.odyssey2_keys(&self.pressed, false)
+        } | self.odyssey2.take();
         let mut push = |kind| {
             push(HostEvent {
                 at: Some(cut),
@@ -179,16 +197,19 @@ mod tests {
 
     impl InputProvider for Desk {
         fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
-            self.script.poll(field, change);
+            if !self.captured {
+                self.script.poll(field, change);
+            }
         }
 
-        fn poll_with_sc_capture(
-            &mut self,
-            field: u64,
-            change: &mut dyn FnMut(ControlChange),
-        ) -> bool {
-            self.poll(field, change);
-            self.captured
+        fn typing_target(&self) -> Option<top_host_api::DevicePath> {
+            self.captured.then_some(top_host_api::DevicePath::CONSOLE)
+        }
+
+        fn keyboard(&mut self, _capacity: usize, change: &mut dyn FnMut(ControlChange)) {
+            if self.captured {
+                self.script.poll(0, change);
+            }
         }
     }
 
