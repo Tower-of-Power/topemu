@@ -137,21 +137,28 @@ fn a_target_without_room_before_the_horizon_is_refused() {
 
 #[test]
 fn console_launch_checks_the_model_before_power_on() {
-    let start =
-        |model, image| Saturn::power_on_console(model, image, START, None, NonZeroU64::MIN).err();
-    assert_eq!(
-        start(Model::Victor, None),
-        Some(PowerOnError::Firmware(FirmwareError::Missing(
-            FirmwareGroup::VSaturn
-        )))
-    );
     let rom = transfer_rom();
-    assert_eq!(
-        start(Model::Sega(Area::EuropePal), Some(&rom)),
-        Some(PowerOnError::Firmware(FirmwareError::Unknown(
-            FirmwareGroup::Overseas
-        )))
-    );
+    let short = &rom[1..];
+    for (model, image, error) in [
+        (
+            Model::Victor,
+            None,
+            FirmwareError::Missing(FirmwareGroup::VSaturn),
+        ),
+        (
+            Model::Sega(Area::Japan),
+            Some(short),
+            FirmwareError::Size(short.len()),
+        ),
+        (
+            Model::Sega(Area::EuropePal),
+            Some(rom.as_slice()),
+            FirmwareError::Unknown(FirmwareGroup::Overseas),
+        ),
+    ] {
+        let result = Saturn::power_on_console(model, image, START, None, NonZeroU64::MIN);
+        assert_eq!(result.err(), Some(PowerOnError::Firmware(error)));
+    }
 }
 
 #[test]

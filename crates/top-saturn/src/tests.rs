@@ -186,6 +186,17 @@ fn missing_wrong_size_and_unknown_boot_roms_are_distinct() {
         "missing Saturn boot ROM for Samsung"
     );
     assert_eq!(
+        FirmwareGroup::Samsung
+            .verify(Some(&blank[..len]))
+            .unwrap_err()
+            .to_string(),
+        "no verified Saturn boot ROM is catalogued for Samsung"
+    );
+    assert_eq!(
+        FirmwareError::Unknown(group).to_string(),
+        "unknown Saturn boot ROM SHA-1, expected Japan"
+    );
+    assert_eq!(
         group
             .select("faa8ea183a6d7bbe5d4e03bb1332519800d3fbc3")
             .unwrap_err()

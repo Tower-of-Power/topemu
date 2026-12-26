@@ -37,7 +37,8 @@ pub enum Model {
     Victor,
     /// Hitachi's Japanese Hi-Saturn.
     Hitachi,
-    /// Korean Samsung Saturn with its own 1.02a ROM.
+    /// Korean Samsung Saturn. Ymir lists 1.02a (\[9] of the crate header,
+    /// single source). No owner-supplied image confirms it yet.
     Samsung,
 }
 
@@ -169,6 +170,9 @@ impl fmt::Display for FirmwareError {
                 f,
                 "Saturn boot ROM has {len} bytes, expected {BOOT_ROM_BYTES}"
             ),
+            Self::Unknown(group) if !BOOT_ROMS.iter().any(|rom| rom.group == *group) => {
+                write!(f, "no verified Saturn boot ROM is catalogued for {group}")
+            }
             Self::Unknown(group) => write!(f, "unknown Saturn boot ROM SHA-1, expected {group}"),
             Self::WrongGroup { expected, found } => {
                 write!(f, "Saturn boot ROM is for {found}, expected {expected}")
@@ -216,7 +220,9 @@ fn image_sha1(bytes: &[u8]) -> alloc::string::String {
     alloc::format!("{:x}", Sha1::digest(bytes))
 }
 
-/// Area wiring of a running console.
+/// Area wiring of a running console. Keep the [`Model`] to select firmware
+/// with [`Model::firmware`]. Only a known Sega board can be reconstructed
+/// from the area alone via [`Model::Sega`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Profile {
     pub area: Area,
