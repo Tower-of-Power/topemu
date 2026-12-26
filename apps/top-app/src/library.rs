@@ -107,6 +107,7 @@ pub(crate) enum ListedDisc {
     PcFx,
     Psx,
     Dc,
+    Pippin,
     MegaLd,
     PceLd,
     PceCd,
@@ -156,8 +157,10 @@ impl Listed {
     }
 
     pub fn title(&self) -> String {
-        if (matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::PceLd))
-            || is_music_path(&self.source.path))
+        if (matches!(
+            self.disc,
+            Some(ListedDisc::MegaLd | ListedDisc::PceLd | ListedDisc::Pippin)
+        ) || is_music_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
             return title.clone();
@@ -390,6 +393,9 @@ fn inspect_disc(
         if game.disc == Some(ListedDisc::Tdo) {
             game.details.header_name = crate::launch::tdo::opera_volume_name(evidence);
         }
+        if game.disc == Some(ListedDisc::Pippin) {
+            game.details.header_name = pippin_title(evidence);
+        }
         if game.disc != Some(ListedDisc::MegaCd) {
             return Ok(game.disc.map(|_| game));
         }
@@ -440,6 +446,10 @@ fn inspect_disc(
                 DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
                 DiscIdentification::Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
                 DiscIdentification::Identified(DiscFamily::Dreamcast) => Some(ListedDisc::Dc),
+                DiscIdentification::Identified(DiscFamily::Pippin) => {
+                    game.details.header_name = pippin_title(&evidence);
+                    Some(ListedDisc::Pippin)
+                }
                 _ => None,
             };
         }
@@ -466,6 +476,16 @@ fn inspect_disc(
     Ok(Some(game))
 }
 
+/// Classic HFS does not store a script in the volume name. Use the
+/// printable ASCII subset common to the Roman and Japanese discs and
+/// fall back to the file title for names that need a script choice.
+fn pippin_title(evidence: &top_content::DiscEvidence) -> Option<String> {
+    let name = &evidence.pippin.as_ref()?.name;
+    let text = std::str::from_utf8(name).ok()?.trim();
+    (text.is_ascii() && !text.is_empty() && !text.chars().any(char::is_control))
+        .then(|| text.to_owned())
+}
+
 fn listed_disc(identification: top_content::DiscIdentification) -> Option<ListedDisc> {
     use top_content::DiscIdentification::{Ambiguous, AudioOnly, Empty, Identified, Unidentified};
 
@@ -478,6 +498,7 @@ fn listed_disc(identification: top_content::DiscIdentification) -> Option<Listed
         Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
         Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
         Identified(DiscFamily::Dreamcast) => Some(ListedDisc::Dc),
+        Identified(DiscFamily::Pippin) => Some(ListedDisc::Pippin),
         Ambiguous { .. } => Some(ListedDisc::Ambiguous),
         Identified(DiscFamily::Cdi | DiscFamily::Saturn) | Unidentified | AudioOnly | Empty => None,
     }
@@ -697,6 +718,7 @@ const fn disc_system(family: DiscFamily) -> Option<System> {
         DiscFamily::PcFx => System::Pcfx,
         DiscFamily::PlayStation => System::Psx,
         DiscFamily::Dreamcast => System::Dc,
+        DiscFamily::Pippin => System::Pippin,
         DiscFamily::Cdi | DiscFamily::Saturn => return None,
     })
 }
@@ -2239,6 +2261,54 @@ pub(crate) mod tests {
         assert_ne!(family(&scan(Some(&described))), Some(Family::Intellivision));
         fs::remove_file(&description).unwrap();
         assert_eq!(scan(Some(&described)), alone);
+    }
+
+    #[test]
+    fn pippin_library_uses_the_volume_title_and_first_disc_fingerprint() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("one.iso");
+        let playlist = dir.path().join("set.m3u");
+        let mut bytes = vec![0; 32 * 2048];
+        bytes[..8].copy_from_slice(b"ER\x02\0\0\0\0\x80");
+        bytes[512..514].copy_from_slice(b"PM");
+        for (at, value) in [(516, 1_u32), (520, 3), (524, 125), (3064, 4), (3068, 512)] {
+            bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        bytes[560..569].copy_from_slice(b"Apple_HFS");
+        bytes[1536..1538].copy_from_slice(b"LK");
+        bytes[2560..2562].copy_from_slice(b"BD");
+        bytes[2596..2602].copy_from_slice(b"\x05Orbit");
+        fs::write(&image, &bytes).unwrap();
+        fs::write(&playlist, "one.iso\n").unwrap();
+        let stop = AtomicBool::new(false);
+        let options = ScanOptions::default();
+        let folders =
+            crate::folders::Folders::load(dir.path().join("data"), dir.path().join("old")).unwrap();
+        let config = Config::default();
+        let key = |path: &Path| {
+            let row = inspect(path, &stop, &open, &options, None);
+            let game = &row.games[0];
+            assert_eq!(game.disc, Some(ListedDisc::Pippin));
+            assert_eq!(game.title(), "Orbit");
+            assert!(game.is_listed());
+            crate::launch::settings_key(&config, &folders, game.source.clone(), game.disc)
+                .unwrap()
+                .0
+                .key
+        };
+        let first = key(&image);
+        assert!(first.starts_with("pippin-disc-"));
+        assert_eq!(key(&playlist), first);
+        bytes[4096] = 1;
+        fs::write(&image, &bytes).unwrap();
+        assert_ne!(key(&image), first);
+        assert_eq!(disc_system(DiscFamily::Pippin), Some(System::Pippin));
+        assert_eq!(
+            top_content::Profile::from_key("apple.pippin")
+                .unwrap()
+                .key(),
+            "apple.pippin"
+        );
     }
 
     #[test]

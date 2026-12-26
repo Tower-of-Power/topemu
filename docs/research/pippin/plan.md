@@ -4,13 +4,13 @@
 - **Date:** 2026-12-23
 - **Slug:** `pippin`. Unknown range: U-5000..U-5099.
 - **Input:** the [research note](README.md). Read its provenance paragraph first: most board facts are still `recalled`.
-- **Status:** paused; see the next section. Epic #2815 has the list of tickets.
+- **Status:** Session and library integration. Epic #2815 has the list of tickets.
 
-## Status (2026-12-24)
+## Status (2026-12-26)
 
-Work on this console is paused. The machine runs on the kernel with small test
-programs. No console ROM and no disc of a title has been run on it, and it does
-not start from the desktop.
+Synthetic programs run through the host session. The desktop lists Pippin
+discs. Firmware selection and desktop launch remain open. No console ROM
+or commercial disc has been run.
 
 | Crate | What is on main |
 |---|---|
@@ -19,21 +19,20 @@ not start from the desktop.
 | `top-pippin` | Memory map, host bridge, interrupt controller, DMA channels, clock generator, video controller |
 | `top-via6522`, `top-cuda`, `top-adb`, `top-mesh`, `top-scsi`, `top-scsi-cdrom`, `top-awacs`, `top-am29f010`, `top-scc8530` | The chips, with no Pippin in them |
 | `top-machine-pippin` | The console: VGA picture with the vertical-blank interrupt, sound with the audio tracks of a disc, two controller ports with the AppleJack, serial controller with nothing plugged in, flash storage, CD-ROM drive with a tray and a set of discs, saved states |
+| `top-session`, `top-runtime` | Atmark session with AppleJack input, disc swaps through `MediaControl`, VGA output, audio, saved states and console-owned flash, parameter RAM and clock files (P-1, P-12) |
+| `top-disc`, `top-content`, `top-app` | Read-only Apple partition map and HFS identification (S-8), system and profile key `apple.pippin`, library rows for disc images and playlists (P-1) |
 
-What comes next, in order:
+What comes next:
 
-1. The session and the desktop entry (P-1, P-2), with `MediaControl` for the
-   discs. A change of the controller in play waits for the `Attach` event
-   (ADR-0065 step 9), and the save file of the flash for ADR-0070 step 4. A new
-   row in `System::ROWS` needs its key in `Profile::ALL` in the same change.
+1. Firmware rows (M-3) and desktop launch and options (P-2). The first run
+   of a ROM (M-4) needs an image from the user.
+2. Controller changes in play wait for the `Attach` event (ADR-0065 step 9).
    Rewind is off until a row is measured (ADR-0071 §2.2).
-2. The firmware rows (M-3), then the first run of a ROM (M-4), which needs an
-   image from the user.
 3. The soft reset input (#3125), which needs a new field in the saved state of
    the processor.
 
 Open research: R-DOCS, R-CLK, R-DISC, R-TESTS and R-LIB. Not started: the
-television output (B-21), the disc reader (S-8), the commands of the drive's
+television output (B-21), the commands of the drive's
 maker (S-5, no source yet: U-5056) and the debugger pages (P-6 to P-9).
 
 ## Summary

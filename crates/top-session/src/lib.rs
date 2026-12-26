@@ -124,6 +124,8 @@ pub use intv::IntvSession;
 mod hd;
 pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
+pub mod pippin;
+pub use pippin::PippinSession;
 pub mod psx;
 pub use psx::PsxSession;
 pub mod saturn;

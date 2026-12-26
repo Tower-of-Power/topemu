@@ -279,6 +279,7 @@ pub enum DiscFamily {
     PlayStation,
     Saturn,
     Dreamcast,
+    Pippin,
 }
 
 impl DiscFamily {
@@ -293,6 +294,7 @@ impl DiscFamily {
         Self::PlayStation,
         Self::Saturn,
         Self::Dreamcast,
+        Self::Pippin,
     ];
 
     const fn bit(self) -> u128 {
@@ -313,13 +315,14 @@ impl DiscFamily {
             Self::PlayStation => "PlayStation",
             Self::Saturn => "Saturn",
             Self::Dreamcast => "Dreamcast",
+            Self::Pippin => "Apple Pippin",
         }
     }
 
     /// Families with disc evidence here and no disc launch path in the hosts.
     #[must_use]
     pub const fn is_import_only(self) -> bool {
-        matches!(self, Self::Cdi | Self::Saturn)
+        matches!(self, Self::Cdi | Self::Saturn | Self::Pippin)
     }
 }
 
@@ -544,6 +547,9 @@ pub struct DiscEvidence {
     pub pcfx: Option<PcfxDisc>,
     /// CD-i format evidence, retained with any other matching family.
     pub cdi: CdiEvidence,
+    /// Bootable HFS volume with an in-bounds Pippin trailer. This says
+    /// nothing about whether the selected firmware will accept the disc.
+    pub pippin: Option<top_disc::hfs::Volume>,
     /// Why an audio CHD may lack a proven session timeline.
     pub session_diagnostic: super::SessionDiagnostic,
     later_data: bool,
@@ -749,6 +755,7 @@ pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
         pce_cd: PceCdEvidence::default(),
         pcfx: None,
         cdi: CdiEvidence::default(),
+        pippin: None,
         session_diagnostic: super::SessionDiagnostic::None,
         later_data: false,
     }
@@ -809,8 +816,22 @@ pub(super) fn identify_tracks(
     let mut bits = 0;
     for track in std::iter::once(first).chain(tracks) {
         let mut read = |lba| read(track.number, lba);
-        if boot::saturn_boot_sector(&read(0)?) {
+        let first = read(0)?;
+        if boot::saturn_boot_sector(&first) {
             bits |= DiscFamily::Saturn.bit();
+        }
+        // A bootable Macintosh CD alone is insufficient. The Pippin
+        // extension at the end of the MDB is the distinguishing evidence
+        // (docs/research/pippin/disc-layout.md §4.3, single source).
+        if track.number == 1 {
+            match top_disc::hfs::volume(track.blocks, &first, &mut read) {
+                Ok(Some(volume)) if volume.bootable && volume.trailer.is_some() => {
+                    evidence.pippin = Some(volume);
+                    bits |= DiscFamily::Pippin.bit();
+                }
+                Err(ProbeError::Read(error)) => return Err(error),
+                Ok(_) | Err(ProbeError::Malformed) => {}
+            }
         }
         boot::cdi_plain(track.blocks, &mut read, &mut evidence.cdi)?;
         match boot::probe_iso(

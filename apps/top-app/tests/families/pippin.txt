@@ -1,0 +1,7 @@
+family pippin apple.pippin layout=Declared recording=pippin disc=pippin
+files pippin data/Saves/pippin-<key>.sav data/States/pippin-<key>.slot1.state
+system apple.pippin "Apple - Pippin" "Pippin" PIP 80a4c4 hidden
+page apple.pippin shader.apple.pippin layout=Declared console=- controls=- enhanced-psg=false
+options apple.pippin shader=off
+bios apple.pippin
+play pippin cheats=None advance=field

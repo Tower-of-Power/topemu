@@ -74,12 +74,12 @@ impl Pippin {
 }
 
 /// Runs the machine to the exclusive target of the pass.
-fn execute<X: Exec>(
+fn execute<X: Exec, const FIELD: bool>(
     machine: &mut Machine,
     exec: &mut Execution<'_, X>,
     sink: &mut impl FrameSink,
-) -> Result<(), (Time, RunFault)> {
-    let target = exec.target();
+) -> Result<Time, (Time, RunFault)> {
+    let mut target = exec.target();
     machine.board.picture.wanted = sink.wants_pixels();
     let mut result = Ok(());
     // Start of the last part that has run, up to which every device has come:
@@ -104,6 +104,17 @@ fn execute<X: Exec>(
         exec.note_commit(CPU, machine.now().edge);
         machine.board.picture.deliver(sink);
         machine.board.sound.deliver(sink, false);
+        // The guest can start or retime the raster in this very part.
+        // Cut before the next part runs the devices across a frame end.
+        let board = &machine.board;
+        if FIELD
+            && board.beam.line_ends_by(machine.now().edge)
+            && let Some(end) = board.beam.frame_end(board.generator.clock())
+            && end <= machine.now().edge
+        {
+            let edge = end.next_multiple_of(PippinTimebase::CORE_CLOCK);
+            target = target.min(edge);
+        }
     }
     if result.is_ok() {
         if let Err(fault) = machine.settle(target) {
@@ -116,7 +127,7 @@ fn execute<X: Exec>(
     machine.board.picture.deliver(sink);
     machine.board.sound.deliver(sink, true);
     machine.board.picture.wanted = false;
-    result
+    result.map(|()| Time::pippin(target))
 }
 
 impl Composition for Pippin {
@@ -154,7 +165,7 @@ impl Composition for Pippin {
         _: u64,
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
-        execute(machine, exec, &mut ())
+        execute::<_, false>(machine, exec, &mut ()).map(|_| ())
     }
 
     fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
@@ -200,6 +211,16 @@ pub trait PippinExt {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Runs as [`Self::run_pippin_with_output`], stopping earlier at the
+    /// first frame end even if the guest turned on or changed the raster.
+    /// The limit also bounds a run without a video signal.
+    fn run_pippin_field(
+        &mut self,
+        limit: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<core::convert::Infallible>;
 
     /// The cut at which the present frame ends if the program leaves the
     /// video controller alone. `None` while the output is off and at the end
@@ -310,47 +331,16 @@ impl PippinExt for System<Pippin> {
     where
         X::Obs: Rewind,
     {
-        let from = self.cut();
-        let Some(target) = Pippin::normalize_target(self.machine(), target)
-            .filter(|target| PippinTimebase.reference_bounds(from, *target).is_some())
-        else {
-            return RunOutcome::InvalidTarget;
-        };
-        if exec.stopping() {
-            return RunOutcome::InvalidPolicy;
-        }
-        if let Err(error) = self
-            .state()
-            .canonical()
-            .and_then(|()| recovery.check(self.state()))
-        {
-            return RunOutcome::StateError(error);
-        }
-        if from == target {
-            return RunOutcome::Reached(from);
-        }
-        if let Err(error) = self.save(recovery) {
-            return RunOutcome::StateError(error);
-        }
-        let entry = RunMark::take(exec);
-        let mut access = self.access(&owner::KEY);
-        let mut pass = access.begin_pass();
-        let mut run = Execution::new_reference(exec, target, &TABLE);
-        match execute(pass.machine_mut(), &mut run, output) {
-            Ok(()) => {
-                pass.commit(target);
-                RunOutcome::Reached(target)
-            }
-            Err(fault) => {
-                match access.retain_fault_prefix(exec, &TABLE, recovery, &entry, from, fault) {
-                    Ok((cut, RunFault::UnknownHardware(evidence))) => {
-                        RunOutcome::UnknownHardware { cut, evidence }
-                    }
-                    Ok((cut, RunFault::Media(fault))) => RunOutcome::MediaFault { cut, fault },
-                    Err(error) => RunOutcome::StateError(error),
-                }
-            }
-        }
+        run_output::<_, false>(self, exec, target, recovery, output)
+    }
+
+    fn run_pippin_field(
+        &mut self,
+        limit: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+    ) -> RunOutcome<core::convert::Infallible> {
+        run_output::<_, true>(self, &mut top_core::Play, limit, recovery, output)
     }
 
     fn pippin_field_candidate(&self) -> Option<Time> {
@@ -435,5 +425,58 @@ impl PippinExt for System<Pippin> {
                 file::decode(state, id, input, scratch, directory, MediaPolicy::Require)
             })
         })
+    }
+}
+
+fn run_output<X: Exec, const FIELD: bool>(
+    system: &mut System<Pippin>,
+    exec: &mut X,
+    target: Time,
+    recovery: &mut Slot<Machine>,
+    output: &mut impl FrameSink,
+) -> RunOutcome<<X::Obs as Observer>::Reason>
+where
+    X::Obs: Rewind,
+{
+    let from = system.cut();
+    let Some(target) = Pippin::normalize_target(system.machine(), target)
+        .filter(|target| PippinTimebase.reference_bounds(from, *target).is_some())
+    else {
+        return RunOutcome::InvalidTarget;
+    };
+    if exec.stopping() {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = system
+        .state()
+        .canonical()
+        .and_then(|()| recovery.check(system.state()))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    if let Err(error) = system.save(recovery) {
+        return RunOutcome::StateError(error);
+    }
+    let entry = RunMark::take(exec);
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let mut run = Execution::new_reference(exec, target, &TABLE);
+    match execute::<_, FIELD>(pass.machine_mut(), &mut run, output) {
+        Ok(target) => {
+            pass.commit(target);
+            RunOutcome::Reached(target)
+        }
+        Err(fault) => {
+            match access.retain_fault_prefix(exec, &TABLE, recovery, &entry, from, fault) {
+                Ok((cut, RunFault::UnknownHardware(evidence))) => {
+                    RunOutcome::UnknownHardware { cut, evidence }
+                }
+                Ok((cut, RunFault::Media(fault))) => RunOutcome::MediaFault { cut, fault },
+                Err(error) => RunOutcome::StateError(error),
+            }
+        }
     }
 }
