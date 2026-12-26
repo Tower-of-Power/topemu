@@ -123,6 +123,11 @@ impl PsuSet {
         self.chips.get(index).map(|chip| &chip.psu)
     }
 
+    /// Each device with the ROM behind it, in priority order.
+    pub fn devices(&self) -> impl Iterator<Item = (&Psu3851, &[u8; ROM_LEN])> {
+        self.chips.iter().map(|chip| (&chip.psu, &*chip.rom))
+    }
+
     /// Savestate and debugger access.
     pub fn chip_mut(&mut self, index: usize) -> Option<&mut Psu3851> {
         self.chips.get_mut(index).map(|chip| &mut chip.psu)
