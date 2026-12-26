@@ -155,8 +155,7 @@ pub struct SdlBackend {
     device: Option<Rc<Device>>,
     /// Set by `attach_window`, for good.
     windowed: bool,
-    /// Also suppresses repeated claims after a device loss on this output.
-    hdr_attempt: Option<(u32, top_gfx::hdr::HdrSettings)>,
+    hdr_claims: hdr::Claims,
     composed: Option<Texture>,
     /// One texture for each source of a frame, in drawing order, so the two
     /// pictures of a compare view do not evict each other.
@@ -692,16 +691,13 @@ impl GfxBackend for SdlBackend {
         }
         let mut timing = self.timing_enabled.then(top_gfx::PresentTiming::default);
         let mut drawable_available = true;
-        if let (Device::Hdr(hdr), Some(tex)) = (device.as_ref(), &self.composed) {
-            let start = self.timing_enabled.then(std::time::Instant::now);
-            let presented = hdr.present(tex, swaps)?;
-            if let Some(start) = start {
-                timing.as_mut().unwrap().submit += start.elapsed();
-            }
-            if !presented {
+        if let Device::Hdr(hdr) = device.as_ref() {
+            let tex = self.composed.as_ref().ok_or(SurfaceEvent::Lost)?;
+            if !hdr.present(tex, swaps, timing.as_mut())? {
                 self.timing = timing;
                 return Ok(PresentFeedback::default());
             }
+            self.hdr_claims.clear();
         } else if let Some(tex) = &self.composed {
             let start = self.timing_enabled.then(std::time::Instant::now);
             device.backbuffer().map_err(|_| SurfaceEvent::Lost)?;

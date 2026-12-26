@@ -17,9 +17,13 @@ use sdl3_sys::everything::{
     SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, SDL_ReleaseWindowFromGPUDevice, SDL_RenderPresent,
     SDL_Renderer, SDL_WindowSupportsGPUPresentMode, SDL_WindowSupportsGPUSwapchainComposition,
 };
-use std::{cell::Cell, ptr::NonNull};
+use std::{
+    cell::Cell,
+    ptr::NonNull,
+    time::{Duration, Instant},
+};
 use top_gfx::{
-    GfxError, SurfaceEvent,
+    GfxError, PresentTiming, SurfaceEvent,
     hdr::{HdrOutputSpace, HdrSettings},
 };
 
@@ -201,6 +205,16 @@ impl Device {
     }
 }
 
+fn timed<T>(total: Option<&mut Duration>, work: impl FnOnce() -> T) -> T {
+    let Some(total) = total else {
+        return work();
+    };
+    let start = Instant::now();
+    let result = work();
+    *total += start.elapsed();
+    result
+}
+
 impl HdrDevice {
     pub fn window(&self) -> &Window {
         &self.claim.window
@@ -235,18 +249,26 @@ impl HdrDevice {
         &self,
         texture: &Texture,
         swaps: u32,
+        mut timing: Option<&mut PresentTiming>,
     ) -> std::result::Result<bool, SurfaceEvent> {
-        let source = self.renderer.submit(texture.handle)?;
+        let source = timed(timing.as_mut().map(|t| &mut t.submit), || {
+            self.renderer.submit(texture.handle)
+        })?;
         let uniforms = self.mapping().uniforms(self.output());
         let gpu = &self.claim.gpu;
         for _ in 0..swaps {
-            let mut cmd = gpu
-                .acquire_command_buffer()
-                .map_err(|_| SurfaceEvent::DeviceLost)?;
-            let target = match cmd.wait_and_acquire_swapchain_texture(self.window()) {
+            let mut cmd = timed(timing.as_mut().map(|t| &mut t.encode), || {
+                gpu.acquire_command_buffer()
+            })
+            .map_err(|_| SurfaceEvent::DeviceLost)?;
+            let drawable = timing.as_mut().map(|t| t.drawable.get_or_insert_default());
+            let target = match timed(drawable, || {
+                cmd.wait_and_acquire_swapchain_texture(self.window())
+            }) {
                 Ok(Some(target)) => target,
                 Ok(None) => {
-                    cmd.submit().map_err(|_| SurfaceEvent::DeviceLost)?;
+                    timed(timing.as_mut().map(|t| &mut t.submit), || cmd.submit())
+                        .map_err(|_| SurfaceEvent::DeviceLost)?;
                     return Ok(false);
                 }
                 Err(_) => {
@@ -254,10 +276,13 @@ impl HdrDevice {
                     return Err(SurfaceEvent::DeviceLost);
                 }
             };
-            let drawn = self.pass.draw(gpu, &cmd, source, &target, &uniforms);
+            let drawn = timed(timing.as_mut().map(|t| &mut t.encode), || {
+                self.pass.draw(gpu, &cmd, source, &target, &uniforms)
+            });
             // SDL requires submission once a drawable has been acquired,
             // even if recording a render pass failed.
-            cmd.submit().map_err(|_| SurfaceEvent::DeviceLost)?;
+            timed(timing.as_mut().map(|t| &mut t.submit), || cmd.submit())
+                .map_err(|_| SurfaceEvent::DeviceLost)?;
             drawn.map_err(|_| SurfaceEvent::DeviceLost)?;
         }
         Ok(true)

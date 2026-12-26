@@ -29,6 +29,24 @@ impl Default for HdrStatus {
     }
 }
 
+/// Keep a failed claim or first presentation from replacing a working SDR
+/// canvas on every frame. A successful HDR frame permits recovery after a
+/// later device loss. Brightness changes alone do not repair a failed claim.
+#[derive(Default)]
+pub(crate) struct Claims(Option<(u32, u32, HdrSettings)>);
+
+impl Claims {
+    fn begin(&mut self, window: u32, display: Option<u32>, settings: HdrSettings) -> bool {
+        let next = display.map(|id| (window, id, settings));
+        let previous = std::mem::replace(&mut self.0, next);
+        next.is_some() && next != previous
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Mapping {
     pub display: u32,
@@ -104,28 +122,26 @@ impl SdlBackend {
             }
             Some(Device::Hdr(hdr)) => (hdr.window(), Some(hdr)),
             _ => {
-                self.hdr_attempt = None;
+                self.hdr_claims.clear();
                 return Ok(false);
             }
         };
         let next = device::mapping(window, settings);
-        let key = next.map(|mapping| (mapping.display, settings));
         if let (Some(hdr), Some(mapping)) = (current, next) {
             if hdr.mapping().display == mapping.display {
-                self.hdr_attempt = key;
                 return Ok(hdr.update(mapping));
             }
-        } else if current.is_none() && (next.is_none() || self.hdr_attempt == key) {
-            // Remember a failed claim until a different request, display or
-            // SDR transition. Do not keep tearing down a healthy canvas.
-            self.hdr_attempt = key;
+        }
+        let claim =
+            self.hdr_claims
+                .begin(window.id(), next.map(|mapping| mapping.display), settings);
+        if current.is_none() && !claim {
             return Ok(false);
         }
 
         let window = window.clone();
         let size = self.size;
         self.retire_surface();
-        self.hdr_attempt = key;
         if let Some(mapping) = next {
             if self.start_hdr(&window, mapping, size).is_ok() {
                 return Ok(true);
@@ -176,6 +192,25 @@ mod tests {
         paper_white_nits: None,
         peak_nits: None,
     };
+
+    #[test]
+    fn retry_after_a_working_hdr_frame_but_never_loop_on_a_failed_claim() {
+        let mut claims = Claims::default();
+        assert!(claims.begin(1, Some(2), VIVID));
+        claims.clear(); // A frame reached the swapchain before device loss.
+        assert!(claims.begin(1, Some(2), VIVID));
+        assert!(!claims.begin(1, Some(2), VIVID));
+        assert!(!claims.begin(1, None, VIVID));
+        assert!(claims.begin(1, Some(2), VIVID));
+        assert!(claims.begin(1, Some(3), VIVID));
+        assert!(claims.begin(4, Some(3), VIVID));
+        let limited = HdrSettings {
+            peak_nits: Some(600),
+            ..VIVID
+        };
+        assert!(claims.begin(4, Some(3), limited));
+        assert!(!claims.begin(4, Some(3), limited));
+    }
 
     #[test]
     fn no_boost_without_valid_display_light_and_a_request() {
