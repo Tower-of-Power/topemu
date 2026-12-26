@@ -76,6 +76,18 @@ impl Slot {
         self.0.as_ref().and_then(|pak| pak.plain_read(halfword))
     }
 
+    /// Whether every complete halfword inside the image is a plain read.
+    /// The probe rejects global overlays, mappers, readers and pending
+    /// cartridge work. GPIO can decode individual addresses and EEPROM
+    /// decodes a suffix of the window. Mirroring starts beyond the image.
+    pub(super) fn plain_image(&self) -> bool {
+        self.0.as_ref().is_some_and(|pak| {
+            pak.wiring().gpio.is_none()
+                && !pak.eeprom_selected(0x01ff_fffe)
+                && pak.plain_read(0).is_some()
+        })
+    }
+
     pub(super) fn rom_beat(&mut self, at: GbaCut, beat: PakBeat, op: RomOp) -> CartAccess<u16> {
         let Self(cart, rtc) = self;
         let Some(pak) = cart else {
