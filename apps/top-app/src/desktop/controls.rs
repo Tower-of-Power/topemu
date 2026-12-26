@@ -343,7 +343,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.game.is_none()
             || self.ui_owns_input()
             || self.a5200.takes_pad()
-            || self.a8.keyboard.takes_pad()
             || self.console_panel.takes_pad()
     }
 
@@ -378,7 +377,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let Some(keys) = device.keys else {
                     continue;
                 };
-                if !input::has_non_quick_keys(keys) {
+                if status.a8_keyboard == Some(false) || !input::has_non_quick_keys(keys) {
                     continue;
                 }
                 let table =
@@ -445,13 +444,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 DevicePath::CONSOLE,
                 "CompuMate keyboard".into(),
                 input::TypingKeys::for_compumate(),
-            );
-        }
-        if family == top_content::Family::Atari8Bit && status.a8_keyboard == Some(true) {
-            push(
-                DevicePath::CONSOLE,
-                "XEGS keyboard".into(),
-                input::TypingKeys::for_a8_keyboard(),
             );
         }
         if matches!(
@@ -715,7 +707,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.lynx_geometry_prompt.is_some()
             || self.a5200_scheme_prompt.is_some()
             || self.a8_type_prompt.is_some()
-            || self.a8.keyboard.is_open()
             || self.a5200.is_open()
             || self.screen_overlay.is_open()
             || self.input_roll.is_open()

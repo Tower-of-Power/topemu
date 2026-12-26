@@ -39,7 +39,7 @@ const SOUND_CPU_PATH: [u8; 4] = [6, 1, 0, 0];
 pub(crate) const BACKUP_PATH: [u8; 4] = [9, 0, 0, 0];
 
 pub const BOARD_CHUNK: [u8; 4] = *b"SABD";
-pub const BOARD_VERSION: u16 = 4;
+pub const BOARD_VERSION: u16 = 5;
 
 /// The scalars of the board itself. The two entries of a pair are the master
 /// and the slave.
@@ -409,6 +409,9 @@ impl Stateful for Machine {
             if !whole(cpu.now) || !waits.all(|wait| !wait.granted && whole(wait.req.request.edge)) {
                 return Err(StateError::InvalidScalar);
             }
+        }
+        if s.master.nmi_seen() != s.board.nmi.edge_id() || s.slave.nmi_seen() != 0 {
+            return Err(StateError::InvalidScalar);
         }
         let time = params.time();
         Scu::validate(&s.scu, &SCU_CONFIG)?;

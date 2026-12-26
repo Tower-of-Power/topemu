@@ -69,3 +69,5 @@
 53455258 24 e97fc1db9c2259c4
 # CD-DA and MegaSD canonical expansion filter history
 4d414348 10 b593cce4666e9e33
+# 32X bus with active and queued SH7604 NMI receivers.
+58425553 2 4fdcb153f6f7243d

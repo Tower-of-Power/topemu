@@ -29,7 +29,8 @@
 //! 2. Controller: only while the window owns the pads
 //!    ([`Keypad::takes_pad`]), which it does when opened from the quick menu.
 //!    The D-pad moves, South presses the key and closes the window, East or
-//!    Guide closes it. South on a modifier holds it and leaves the window
+//!    Guide closes it. A detachable keyboard stays open to type words.
+//!    South on a modifier holds it and leaves the window
 //!    open. The first pointer press on the window gives the pads back to the
 //!    game.
 //! 3. Escape closes the window. A screen reader's activation taps a key.
@@ -412,6 +413,9 @@ pub struct KeypadModel<'a> {
     /// When the active device has non-quick keys (H4), whether typing mode is
     /// currently on (`Some(true)` / `Some(false)`). `None` for pure keypads.
     pub typing: Option<bool>,
+    /// Connection state of a detachable keyboard. These panels stay open for
+    /// typing and hold each chord long enough for a firmware scan.
+    pub attached: Option<bool>,
 }
 
 /// What the player asked for.
@@ -427,6 +431,8 @@ pub enum KeypadAction {
         path: DevicePath,
         active: bool,
     },
+    /// Connect the detachable keyboard shown in this window.
+    Attach,
     ChoosePicture,
     RemovePicture,
     /// Change **Keys on the picture** for the active device. `None` puts the
@@ -443,10 +449,19 @@ pub enum KeypadAction {
 }
 
 /// Pointer presses gathered in one pass of drawing the keys.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct KeyPresses {
     down: KeySet,
     tapped: KeySet,
+}
+
+/// Short pointer, controller and accessibility taps wait their turn so
+/// successive letters never shorten or overlap an earlier chord.
+#[derive(Debug, Default)]
+struct Typing {
+    pointer: KeySet,
+    pending: std::collections::VecDeque<KeySet>,
+    release_at: f64,
 }
 
 /// State of the **Keys on the picture** controls in the open window.
@@ -467,6 +482,7 @@ pub struct Keypad {
     held: KeySet,
     /// Modifiers held by a click, for the next key.
     latched: KeySet,
+    typing: Typing,
     /// The controller's selection, as `(row, column)`.
     selected: (usize, usize),
     /// State of the **Keys on the picture** editor.
@@ -481,6 +497,7 @@ impl Default for Keypad {
             path: DevicePath::port(0),
             held: KeySet::EMPTY,
             latched: KeySet::EMPTY,
+            typing: Typing::default(),
             selected: (0, 0),
             area: AreaEdit::default(),
         }
@@ -588,13 +605,18 @@ impl Keypad {
             self.takes_pad = false;
         }
         if let Some(code) = pressed {
-            pointer.tapped = pointer.tapped.with(code);
-            close |= !spec(keys, code).is_some_and(|key| key.modifier);
+            if model.attached == Some(false) {
+                actions.push(KeypadAction::Attach);
+            } else {
+                pointer.tapped = pointer.tapped.with(code);
+                close |=
+                    model.attached.is_none() && !spec(keys, code).is_some_and(|key| key.modifier);
+            }
         }
         let closing = close || !open;
         // Another device was selected in this pass: its keys start up.
         if self.path == path {
-            self.report(keys, pointer.down, pointer.tapped, &mut actions);
+            self.report_panel(ctx, model, keys, pointer, &mut actions);
             if model.picture.is_some() {
                 let dragged = dragged && !closing;
                 let settling = std::mem::replace(&mut self.area.moving, dragged) && !dragged;
@@ -631,6 +653,19 @@ impl Keypad {
         if model.devices.len() > 1 {
             self.device_row(ui, model.devices, actions);
         }
+        if model.attached == Some(false) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(tr(&format!("{}-detached", keys.key)));
+                let label = tr(&format!("{}-attach", keys.key));
+                if ui.add(Button::primary(&label)).clicked() {
+                    actions.push(KeypadAction::Attach);
+                }
+            });
+            ui.add_enabled_ui(false, |ui| {
+                self.keys(ui, keys, model.labels, model.key_names, pointer);
+            });
+            return;
+        }
         if let Some(picture) = model.picture {
             if let Some(area) = *edited_area {
                 self.caps_on_picture(
@@ -658,7 +693,9 @@ impl Keypad {
             ui.label(text::help(problem));
         }
         self.footer(ui, model, actions);
-        if self.takes_pad {
+        if model.attached.is_some() {
+            ui.label(text::help(tr(&format!("{}-hint", keys.key))));
+        } else if self.takes_pad {
             ui.label(text::help(t!("keypad-pad-hint")));
         }
     }
@@ -666,23 +703,74 @@ impl Keypad {
     /// Let go of every key.
     fn release(&mut self) -> Option<KeypadAction> {
         self.latched = KeySet::EMPTY;
+        self.typing = Typing::default();
         (std::mem::take(&mut self.held) != KeySet::EMPTY).then_some(KeypadAction::Keys {
             path: self.path,
             keys: KeySet::EMPTY,
         })
     }
 
-    /// Report the held keys when they change, and a tap the host would miss
-    /// because the key went down and up within one pass. `down` is what the
-    /// pointer holds and `tapped` what a click ended on.
-    fn report(
+    fn report_panel(
         &mut self,
+        ctx: &Context,
+        model: &KeypadModel<'_>,
         keys: &DeviceKeys,
-        down: KeySet,
-        tapped: KeySet,
+        pointer: KeyPresses,
         actions: &mut Vec<KeypadAction>,
     ) {
-        let path = self.path;
+        match model.attached {
+            None => self.report(keys, pointer.down, pointer.tapped, actions),
+            Some(false) => actions.extend(self.release()),
+            Some(true) => {
+                let now = ctx.input(|input| input.time);
+                self.type_chord(keys, now, pointer, actions);
+                if self.held != KeySet::EMPTY || !self.typing.pending.is_empty() {
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+
+    /// Keep a modifier local until a letter arrives. A pointer click on
+    /// release belongs to the press we already saw, even if it is queued.
+    fn type_chord(
+        &mut self,
+        keys: &DeviceKeys,
+        now: f64,
+        pointer: KeyPresses,
+        actions: &mut Vec<KeypadAction>,
+    ) {
+        const MIN_HOLD: f64 = 0.1;
+        let modifiers = self.latch_modifiers(keys, pointer.tapped);
+        let down = without(pointer.down, modifiers);
+        let pressed = without(
+            joined(down, without(pointer.tapped, modifiers)),
+            self.typing.pointer,
+        );
+        self.typing.pointer = down;
+        if pressed != KeySet::EMPTY {
+            self.typing
+                .pending
+                .push_back(joined(pressed, std::mem::take(&mut self.latched)));
+        }
+        if self.held != KeySet::EMPTY {
+            if now < self.typing.release_at || without(self.held, modifiers) == down {
+                return;
+            }
+            self.held = KeySet::EMPTY;
+        } else if let Some(chord) = self.typing.pending.pop_front() {
+            self.held = chord;
+            self.typing.release_at = now + MIN_HOLD;
+        } else {
+            return;
+        }
+        actions.push(KeypadAction::Keys {
+            path: self.path,
+            keys: self.held,
+        });
+    }
+
+    fn latch_modifiers(&mut self, keys: &DeviceKeys, tapped: KeySet) -> KeySet {
         let modifiers = keys
             .keys
             .iter()
@@ -694,6 +782,20 @@ impl Keypad {
             without(self.latched, clicked),
             without(clicked, self.latched),
         );
+        modifiers
+    }
+
+    /// Report held keys when they change, including a tap that began and
+    /// ended within one pass.
+    fn report(
+        &mut self,
+        keys: &DeviceKeys,
+        down: KeySet,
+        tapped: KeySet,
+        actions: &mut Vec<KeypadAction>,
+    ) {
+        let path = self.path;
+        let modifiers = self.latch_modifiers(keys, tapped);
         let tapped = without(tapped, modifiers);
         let missed = without(tapped, joined(self.held, down));
         if missed != KeySet::EMPTY {
@@ -1485,6 +1587,41 @@ mod tests {
         assert_eq!(name_of(labels, "0"), Some("Joystick/Keypad"));
         assert_eq!(name_of(labels, "1"), None);
         assert_eq!(name_of(labels, "Start"), None);
+    }
+
+    #[test]
+    fn typing_holds_quick_clicks_for_a_tenth_of_a_second_and_queues_the_next_letter() {
+        let mut keypad = opened();
+        let mut actions = Vec::new();
+        let mut pass = |now, down: &[u8], tapped: &[u8]| {
+            keypad.type_chord(
+                &KEYBOARD,
+                now,
+                KeyPresses {
+                    down: set(down),
+                    tapped: set(tapped),
+                },
+                &mut actions,
+            );
+            std::mem::take(&mut actions)
+        };
+        let held = |codes: &[u8]| KeypadAction::Keys {
+            path: DevicePath::port(0),
+            keys: set(codes),
+        };
+        assert!(pass(0., &[], &[SHIFT]).is_empty());
+        assert_eq!(pass(1., &[A], &[]), [held(&[SHIFT, A])]);
+        assert!(pass(1.01, &[], &[A]).is_empty());
+        assert!(pass(1.02, &[], &[1]).is_empty());
+        assert!(pass(1.099, &[], &[]).is_empty());
+        assert_eq!(pass(1.1, &[], &[]), [held(&[])]);
+        assert_eq!(pass(1.11, &[], &[]), [held(&[1])]);
+        assert!(pass(1.20, &[], &[]).is_empty());
+        assert_eq!(pass(1.22, &[], &[]), [held(&[])]);
+        assert_eq!(pass(2., &[A], &[]), [held(&[A])]);
+        assert!(pass(3., &[A], &[]).is_empty());
+        assert_eq!(pass(4., &[], &[A]), [held(&[])]);
+        assert!(pass(5., &[], &[]).is_empty());
     }
 
     #[test]

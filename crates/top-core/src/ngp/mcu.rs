@@ -566,10 +566,12 @@ mod tests;
 mod timers;
 pub mod view;
 
+use super::link::Link;
 use crate::profile::{Hooks, Stage};
 use dma::Unit;
 use interrupt::Interrupts;
 pub use interrupt::Source;
+pub(super) use serial::Receive;
 use timers::Timers;
 use top_state::{MemBlock, Pod, StateError, Stateful};
 use top_tlcs900::{Bus, Cpu, Offer, Stop};
@@ -664,8 +666,13 @@ impl Mcu {
     }
     #[must_use]
     pub fn read(&self, addr: u8) -> u8 {
+        self.read_link(addr, None)
+    }
+    pub(super) fn read_link(&self, addr: u8, link: Option<&Link>) -> u8 {
         match addr {
-            0x50..=0x57 => self.serial[usize::from(addr >= 0x54)].read(addr),
+            0x18 => u8::from(link.is_none_or(|peer| peer.inputs.cts_high)) << 2,
+            0x50 => link.map_or(0, |peer| peer.wire.buffer),
+            0x51..=0x57 => self.serial[usize::from(addr >= 0x54)].read(addr),
             0x58 => self.ode,
             0x60..=0x67 | 0x6d => self.adc.read(addr),
             0x6e => self.wdmod,
@@ -685,8 +692,12 @@ impl Mcu {
     /// One committed main-bus byte. The CPU wrapper applies gear before
     /// another transition can issue. DMA applies it at unit completion.
     pub fn write(&mut self, addr: u8, value: u8) {
+        self.write_link(addr, value, None);
+    }
+    pub(super) fn write_link(&mut self, addr: u8, value: u8, link: Option<&mut Link>) {
         match addr {
-            0x50..=0x57 => self.serial[usize::from(addr >= 0x54)].write(addr, value),
+            0x50..=0x53 => self.serial[0].write(addr, value, link),
+            0x54..=0x57 => self.serial[1].write(addr, value, None),
             0x58 => self.ode = value & 3,
             0x6d => self.adc.write(value),
             0x6e => {
@@ -792,7 +803,17 @@ impl Mcu {
     fn period(&self) -> u32 {
         1 << (17 + 2 * (self.wdmod >> 5 & 3))
     }
-    fn delta(&self) -> u64 {
+    pub(super) fn poll_link(&mut self, link: &mut Link, rts_high: bool) {
+        link.wire.poll = None;
+        if !self.gated {
+            self.serial[0].start(Some(link));
+            if !rts_high {
+                self.serial[0].begin_receive(link);
+            }
+        }
+    }
+
+    fn delta(&self, link: Option<&Link>) -> u64 {
         let watchdog = if self.watchdog {
             u64::from(self.period() - self.elapsed)
         } else {
@@ -805,13 +826,20 @@ impl Mcu {
             .min(self.adc.next())
             .min(self.serial[0].next(running))
             .min(self.serial[1].next(running))
+            .min(
+                link.and_then(|l| l.wire.receiving)
+                    .map_or(u64::MAX, |rx| rx.next(running)),
+            )
     }
     #[must_use]
     pub fn next_deadline(&self) -> Option<u64> {
+        self.link_deadline(None)
+    }
+    pub(super) fn link_deadline(&self, link: Option<&Link>) -> Option<u64> {
         if self.gated {
             return (self.restart != 0).then_some(self.restart);
         }
-        let delta = self.delta();
+        let delta = self.delta(link);
         if delta == u64::MAX {
             None
         } else {
@@ -821,8 +849,11 @@ impl Mcu {
     /// Process the clocked MCU change phase through tick t inclusive.
     /// For an exclusive cut T, stop at T−1. Never step through a board
     /// interaction (in particular a watchdog reset) without settling it.
-    #[allow(clippy::cast_possible_truncation)] // Enabled watchdog bounds delta to at most 2^23 ticks.
     pub fn advance_to(&mut self, t: u64) {
+        self.advance_link(t, None);
+    }
+    #[allow(clippy::cast_possible_truncation)] // Enabled watchdog bounds delta to at most 2^23 ticks.
+    pub(super) fn advance_link(&mut self, t: u64, mut link: Option<&mut Link>) {
         if self.gated {
             if self.restart == 0 || t < self.restart {
                 self.now = self.now.max(t);
@@ -833,11 +864,21 @@ impl Mcu {
             self.restart = 0;
         }
         while self.now < t {
-            let delta = self.delta().min(t - self.now);
+            let delta = self.delta(link.as_deref()).min(t - self.now);
             self.now += delta;
             let t2 = self.timers.elapse(&mut self.irq, delta);
-            for (port, tx) in self.serial.iter_mut().zip([Source::Tx0, Source::Tx1]) {
-                port.elapse(&mut self.irq, tx, delta, self.timers.prescaler(), t2);
+            let running = self.timers.prescaler();
+            if self.serial[0].elapse(&mut self.irq, Source::Tx0, delta, running, t2) {
+                if let Some(peer) = link.as_deref_mut() {
+                    peer.transmitted(self.now);
+                }
+                self.serial[0].start(link.as_deref_mut());
+            }
+            if let Some(peer) = link.as_deref_mut() {
+                self.serial[0].receive(peer, &mut self.irq, delta, running, t2);
+            }
+            if self.serial[1].elapse(&mut self.irq, Source::Tx1, delta, running, t2) {
+                self.serial[1].start(None);
             }
             self.adc.elapse(&mut self.irq, delta);
             if self.watchdog {

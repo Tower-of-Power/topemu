@@ -992,9 +992,10 @@ struct Desktop<I = SdlInput> {
     move_watch: Option<input::edit::MoveWatch>,
     /// The open adjustments of a declared control.
     declared_adjust: Option<declared_controls::Adjusting>,
-    /// The switches and knobs of the running machine.
+    /// Movie editing for a single game and field history for a locked bench.
     input_roll: top_ui::input_roll::Panel,
     bench_fields: top_ui::input_roll::Fields,
+    /// The switches and knobs of the running machine.
     console_panel: top_ui::console_panel::ConsolePanel,
     start_hint: declared_controls::StartHint,
     /// The families that declare their ports and saves.
@@ -1119,8 +1120,6 @@ struct Desktop<I = SdlInput> {
         launch::a8::TypeChoice,
         crate::load_error::Problem,
     )>,
-    /// The Atari XEGS on-screen keyboard.
-    a8: a8::A8Desk,
     nes_board_prompt: Option<(
         top_content::Source,
         launch::nes::BoardChoicePrompt,
@@ -1404,7 +1403,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             lynx_geometry_prompt: None,
             a5200_scheme_prompt: None,
             a8_type_prompt: None,
-            a8: a8::A8Desk::default(),
             a5200: a5200::A5200Desk::default(),
             screen_overlay: screen_overlay::ScreenOverlayDesk::default(),
             nes_board_prompt: None,
@@ -2106,7 +2104,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::OpenPcfx => self.request_pcfx(),
             ShellCommand::OpenXegs { basic } => self.request_xegs(basic),
             ShellCommand::XegsKeyboard(attached) => self.set_xegs_keyboard(attached),
-            ShellCommand::ShowXegsKeyboard => self.a8.keyboard.open(false),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();

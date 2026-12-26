@@ -254,9 +254,9 @@ impl super::PairState {
         &self,
         turns: &crate::x32::turn::Turns,
     ) -> Result<(), top_state::StateError> {
-        use top_state::{StateError, Stateful};
+        use top_state::StateError;
         for (chip, cpu) in self.cpu.iter().enumerate() {
-            top_sh7604::Sh7604::validate(cpu, &super::config(chip))?;
+            self.validate_cpu(chip)?;
             if !turns.cpu[chip].matches_cpu(cpu, self.edge)
                 || cpu.pending_transfers().iter().any(Option::is_some)
                 || [chip, chip + 2]

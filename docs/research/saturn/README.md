@@ -303,17 +303,11 @@ Commands (doc \[SMPC]): MSHON 00h, SSHON 02h, SSHOFF 03h, SNDON 06h, SNDOFF
 
 ## 9. Cartridge slot
 
-One slot on the A-bus (CS0, CS1, and interrupts). The boot ROM identifies the
-cartridge by one byte (community \[CMD]; the boot ROM manual does not mention
-it):
-
-| Part | Identification | Mapping | Confidence |
-|---|---|---|---|
-| Backup RAM cartridge, 512 KiB / 1 / 2 / 4 MiB | 21h / 22h / 23h / 24h | CS1, odd bytes | community |
-| Extended RAM cartridge, 1 MiB | 5Ah | Two 512 KiB blocks in CS0 (at 0240_0000h and 0260_0000h) | community |
-| Extended RAM cartridge, 4 MiB | 5Ch | 0240_0000h..027F_FFFFh in CS0 | community |
-| ROM cartridge (two fighting titles) | per title | CS0 from 0200_0000h | community |
-| Modem cartridges (Japan and North America) | per part | Out of scope at first | community |
+The [cartridge census (R-12)](cartridges.md) gives the CS0 and CS1
+maps, identification bytes, access timing and save formats for CART-01
+through CART-05. Read the byte at `24FF_FFFFh` (cache-through). Both an
+empty slot and a data ROM return `FFh`, so the byte alone cannot identify
+the installed part (consensus, census references M1 and Y1–Y2).
 
 The Video CD (MPEG) card uses a separate internal connector and the CD block
 MPEG commands: out of scope at first; `top-mpeg1` exists for later.
@@ -457,18 +451,14 @@ What the Saturn needs from `top-sh7604` that the 32X did not exercise:
 
 ## 14. Test programs
 
-| Suite | Licence | Covers | Confidence |
-|---|---|---|---|
-| Yabause unit test (`yabauseut`) | GPL-2.0 | SCU interrupts, timers, DMA and DSP; SMPC commands; VDP1 and VDP2 registers; SCSP timers; CD block commands | community |
-| The hardware test programs published with the Saturn FPGA core work (SCU, VDP1 drawing, SCSP) | to verify | Chip-level behaviour measured on consoles | community, licence unverified |
-| Test programs published by the author of the most accurate software emulator (CD block, SCSP, 68000, VDP2 timing) | to verify | Timing-sensitive behaviour, with console results | community, licence unverified |
-| 240p Test Suite, Saturn port | GPL-2.0-or-later | Video output, resolutions, interlace, audio sync | community |
-| SH-4 single-step vectors filtered to the SH-2 subset | already used by `top-sh7604` | Instruction results | project |
-| 68000 single-step vectors | already used by `top-m68000` | Instruction results | project |
-| Open development kits (libyaul, MIT; Jo Engine, MIT; SGL-free samples) | per kit | Smoke programs that we can build and whose source we can read | community |
+The [test program census (R-11)](test-programs.md) lists the console
+suites, their licences, how to read each result and how to fetch and
+build the permitted programs outside the repository. It also records
+which reported probes lack a verified public release.
 
-No public single-step set exists for the SCU DSP or the SCSP DSP; the plan
-includes writing them from the manuals.
+The SH-4 vectors filtered to the SH-2 subset in `top-sh7604` and the
+68000 vectors in `top-m68000` check instructions separately. The plan
+calls for our own SCU DSP and SCSP DSP vectors from the manuals (D18).
 
 ## 15. Reference emulator candidates
 

@@ -406,8 +406,6 @@ pub enum ShellCommand {
     },
     /// Plug the Atari XEGS keyboard in or out.
     XegsKeyboard(bool),
-    /// Open the Atari XEGS on-screen keyboard.
-    ShowXegsKeyboard,
     OpenMegaLd {
         japan: bool,
     },

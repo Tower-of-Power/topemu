@@ -338,9 +338,7 @@ impl Sh2Pair {
             }
         }
         for (chip, changed) in due.into_iter().enumerate() {
-            if changed
-                && !resets[chip]
-                && self.cpu[chip].external_reset_pending(&self.lines[chip].inputs())
+            if changed && !resets[chip] && self.cpu[chip].external_reset_pending(&self.lines[chip])
             {
                 self.run_slot(chip, None, at, at + 1, exec);
             }

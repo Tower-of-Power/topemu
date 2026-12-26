@@ -1078,11 +1078,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Command::NeoGeoCabinet(top_runtime::NeoGeoCabinetAction::Service),
                 None,
             ),
-            // The XEGS opens its keyboard where other consoles have a keypad.
-            ShellCommand::OpenKeypadForPad if game.family == top_content::Family::Atari8Bit => {
-                self.a8.keyboard.open(true);
-                return Ok(());
-            }
             ShellCommand::ToggleKeypad
             | ShellCommand::OpenKeypadForPad
             | ShellCommand::CalibrateStick => {
