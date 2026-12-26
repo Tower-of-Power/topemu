@@ -20,3 +20,5 @@
 4e484c45 1 3ab18893eaeae787
 # Neo Geo Pocket battery calendar with a count of date writes (ADR-0069 K3)
 4e525443 3 6c7cba7f0e88d907
+# Two linked Pockets, live SIO0 endpoints (issue #310)
+4e475052 1 99ca25081e0cfbf5

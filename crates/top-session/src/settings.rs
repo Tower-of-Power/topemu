@@ -23,6 +23,25 @@ use crate::{
     video::stereo::{Anaglyph, Colour, EyeOrder},
 };
 
+/// Shared presentation option for a pair of linked handhelds.
+pub(crate) fn pair_audio_focus(key: &str) -> OptionDef {
+    OptionDef {
+        key: key.into(),
+        label: "Audio focus".into(),
+        description: "Choose the seat heard through the stereo output.".into(),
+        category: None,
+        values: [("a", "Seat A"), ("b", "Seat B")]
+            .map(|(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .into(),
+        default: "a".into(),
+        takes_effect_on_load: false,
+        enhancement: Some(EnhancementClass::FinalPresentation),
+    }
+}
+
 // The settings labels are short; the status bar uses the registry titles.
 const HACKS: [(HackId, &str, &str, &str); 15] = [
     (HackId::H32Phase, "HACK-0001", "H32 phase", "H32 slot phase"),
