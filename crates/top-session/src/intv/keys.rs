@@ -66,8 +66,8 @@ pub const KEYS: DeviceKeys = DeviceKeys {
         key(Key::Seven, "digit-7", "7", [0x24, 0x5f]),
         key(Key::Eight, "digit-8", "8", [0x25, 0x60]),
         key(Key::Nine, "digit-9", "9", [0x26, 0x61]),
-        // `[` and the numeric point.
-        key(Key::Clear, "clear", "Clear", [0x2f, 0x63]),
+        // `[` and the numeric `*`.
+        key(Key::Clear, "clear", "Clear", [0x2f, 0x55]),
         key(Key::Zero, "digit-0", "0", [0x27, 0x62]),
         // `]` and the numeric Enter.
         key(Key::Enter, "enter", "Enter", [0x30, 0x58]),

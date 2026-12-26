@@ -3294,6 +3294,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
             overrides: None,
             testable: true,
         }],
+        keys: vec![],
         ports: vec![PortBindings {
             title: "Pocket pad".into(),
             device: None,
@@ -5644,6 +5645,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         players: vec![],
         conflict: None,
         vibration: vec![],
+        keys: vec![],
         ports: vec![PortBindings {
             title: "Game Boy pad".into(),
             device: None,
@@ -6886,6 +6888,7 @@ fn jaguar_bios_settings_and_controls_screens() {
         players: vec![],
         conflict: None,
         vibration: vec![],
+        keys: vec![],
         ports: vec![PortBindings {
             title: "Port 1".into(),
             device: None,
@@ -7474,6 +7477,97 @@ fn keys_on_the_picture_places_clickable_outlines_on_the_card() {
             },
         ]
     );
+}
+
+/// A device with declared keys on the Controls page draws a clickable key panel
+/// above the accessible list of keys (ADR-0067 §7, step 5).
+#[test]
+fn the_controls_page_shows_a_clickable_key_panel_above_the_key_list() {
+    use top_ui::game_list::System;
+    use top_ui::settings::{
+        BindingRow, BindingTarget, ControlsPage, KeySection, PortBindings, SettingsModel,
+        SettingsWindow,
+    };
+
+    let options = GalleryOptions(Vec::new(), Vec::new());
+    let global = BTreeMap::new();
+    let per_game = BTreeMap::new();
+    let key_rows: Vec<_> = top_session::intv::KEYS
+        .keys
+        .iter()
+        .map(|key| BindingRow {
+            action: key.label.into(),
+            keyboard: Some(key.label.into()),
+            ..BindingRow::default()
+        })
+        .collect();
+    let controls = ControlsPage {
+        ports: vec![PortBindings {
+            title: "Left controller".into(),
+            device: None,
+            rows: vec![],
+        }],
+        keys: vec![KeySection {
+            port: 0,
+            device: &top_session::intv::KEYS,
+            rows: key_rows,
+            row_offset: 0,
+        }],
+        ..ControlsPage::default()
+    };
+    let mut gallery = gallery();
+    let mut window = SettingsWindow::default();
+    let model = SettingsModel {
+        options: &options,
+        running_options: None,
+        systems: &[System::Intellivision],
+        game_system: Some(System::Intellivision),
+        video: None,
+        audio_output: None,
+        guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode: false,
+        cartridge: None,
+        folders: None,
+        library: None,
+        bios: None,
+        controls: Some(&controls),
+        hotkeys: None,
+        playback: None,
+        solar_light: None,
+        master_volume: None,
+        audio_latency: None,
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+        ngcd_card_prep: None,
+        achievements: None,
+        libretro: None,
+    };
+    let mut pass = |events: Option<UiEvent>| {
+        gallery.page(events, |ui| {
+            let button = ui.button("Settings");
+            if !window.is_open() {
+                window.open_controls_for(&button, System::Intellivision);
+            }
+            let _ = window.show(ui, &model);
+        })
+    };
+    pass(None);
+    let shown = pass(None);
+    // Both the clickable panel cap and the accessible list row are present.
+    shown.node(Role::Button, "Key 1 on left controller");
+    shown.node(Role::Button, "1 on left controller");
+    shown.node(Role::Button, "Clear on left controller");
+    let click = shown.click(Role::Button, "Key 1 on left controller");
+    pass(Some(click));
+    assert_eq!(window.capturing(), Some(BindingTarget { port: 0, row: 0 }));
 }
 
 /// The save manager with no game, a cartridge save, the CD unit's saves held

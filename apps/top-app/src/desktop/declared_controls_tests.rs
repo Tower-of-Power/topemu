@@ -1001,3 +1001,393 @@ fn a_pak_with_a_motor_has_its_strength_on_the_page_of_its_controller() {
     assert_eq!(rows(&app), every);
     assert!(!app.config.settings.options.contains_key(key));
 }
+
+#[test]
+fn declared_keys_appear_on_the_page_without_a_session() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("declared-keys-page");
+    let mut app = desktop(&scratch.0.join("config"));
+    assert!(app.game.is_none());
+
+    // Intellivision opens without a session and offers both 12-key pads.
+    open_system_controls(&mut app, System::Intellivision);
+    let page = app.controls_page();
+    assert_eq!(page.keys.len(), 2);
+    assert_eq!(page.keys[0].port, 0);
+    assert_eq!(page.keys[0].rows.len(), 12);
+    assert_eq!(page.keys[0].row_offset, page.ports[0].rows.len());
+    assert_eq!(page.keys[1].port, 1);
+    assert_eq!(page.keys[1].rows.len(), 12);
+    assert!(page.keys[0].rows[0].keyboard.is_some());
+    assert!(page.keys[1].rows[0].keyboard.is_some());
+    assert_ne!(page.keys[0].rows[0].keyboard, page.keys[1].rows[0].keyboard);
+    assert!(!page.keys[0].rows[0].analog);
+
+    // ColecoVision opens without a session and offers both 12-key pads.
+    open_system_controls(&mut app, System::Coleco);
+    let page = app.controls_page();
+    assert_eq!(page.keys.len(), 2);
+    assert_eq!(page.keys[0].rows.len(), 12);
+    assert_eq!(page.keys[1].rows.len(), 12);
+
+    // Atari 5200 skips Disconnected jacks and exposes 15 keys for plugged jacks.
+    app.config
+        .settings
+        .options
+        .insert(crate::launch::a5200::PORT_KEYS[2].into(), "none".into());
+    open_system_controls(&mut app, System::Atari5200);
+    let page = app.controls_page();
+    let keyed_ports: Vec<_> = page.keys.iter().map(|section| section.port).collect();
+    assert_eq!(keyed_ports, [0, 1, 3]);
+    assert!(page.keys.iter().all(|section| section.rows.len() == 15));
+}
+
+#[test]
+fn declared_key_bindings_and_key_settings_round_trip_to_disk() {
+    use top_host_api::DevicePath;
+    use top_runtime::config::ConfigFile;
+    use top_runtime::input::{Button, KeyLayout, TypingStart, layout_key, picker_key, typing_key};
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("declared-keys-disk");
+    let config_path = scratch.0.join("config");
+    let mut app = desktop(&config_path);
+    open_system_controls(&mut app, System::Intellivision);
+    let row_offset = app.controls_page().keys[1].row_offset;
+    let target = BindingTarget {
+        port: 1,
+        row: row_offset,
+    };
+    let legacy_key = input::Profile::JagKeypad.option_key(0, input::JAG_KEYPAD_FIRST);
+    let md_before = app.config.settings.bindings(Layout::MegaDrive).to_vec();
+    app.config
+        .settings
+        .options
+        .insert(legacy_key.clone(), r#"{"Key":30}"#.into());
+    app.config
+        .settings
+        .options
+        .insert("input.future-pad.9.unknown-key".into(), "nonsense".into());
+    app.config.settings.options.insert(
+        layout_key(DevicePath::port(1), "intv-hand"),
+        "character".into(),
+    );
+    app.config
+        .settings
+        .options
+        .insert(typing_key(DevicePath::port(1), "intv-hand"), "start".into());
+    app.config.settings.options.insert(
+        picker_key(DevicePath::port(1), "intv-hand"),
+        r#"{"Gamepad":[1,"R3"]}"#.into(),
+    );
+    app.capture(target, Control::Key(0x04));
+    assert!(
+        app.config
+            .settings
+            .options
+            .contains_key("input.intv-hand.1.digit-1")
+    );
+    app.config.save().unwrap();
+
+    let reloaded = ConfigFile::open(config_path.join("config.toml")).unwrap();
+    assert_eq!(reloaded.settings.bindings(Layout::MegaDrive), md_before);
+    assert_eq!(
+        reloaded
+            .settings
+            .options
+            .get(&legacy_key)
+            .map(String::as_str),
+        Some(r#"{"Key":30}"#)
+    );
+    let runtime = crate::desktop::input_profiles::bindings(&reloaded.settings, "any");
+    assert_eq!(
+        runtime
+            .declared
+            .row(DevicePath::port(1), "intv-hand", "digit-1"),
+        Some(&[top_runtime::input::HostSource::Control(Control::Key(0x04))][..])
+    );
+    assert_eq!(
+        runtime
+            .declared
+            .key_layout(DevicePath::port(1), "intv-hand"),
+        KeyLayout::Character
+    );
+    assert_eq!(
+        runtime
+            .declared
+            .typing_start(DevicePath::port(1), "intv-hand"),
+        TypingStart::Start
+    );
+    assert_eq!(
+        runtime.declared.picker(DevicePath::port(1), "intv-hand"),
+        Some(Some(Control::Gamepad(1, Button::R3)))
+    );
+
+    // Reset clears both the rebound key and the layout/typing/picker metadata.
+    app.binding_edit(BindingEdit::Reset(1));
+    for key in [
+        "input.intv-hand.1.digit-1",
+        "input.intv-hand.1.layout",
+        "input.intv-hand.1.typing",
+        "input.intv-hand.1.picker",
+    ] {
+        assert!(
+            !app.config.settings.options.contains_key(key),
+            "Reset should clear {key}"
+        );
+    }
+
+    // Per-game override and UseGlobal work on declared key rows.
+    let id = app
+        .library
+        .insert(listed_row(System::Intellivision).unwrap());
+    let game_key = "1".repeat(64);
+    open_listed_settings(&mut app, id, &game_key);
+    app.capture(target, Control::Key(0x05));
+    assert!(app.controls_page().keys[1].rows[0].overrides.is_some());
+    app.binding_edit(BindingEdit::UseGlobal(target));
+    assert!(app.controls_page().keys[1].rows[0].overrides.is_none());
+    assert!(!app.config.settings.game_options.contains_key(&game_key));
+}
+
+mod keys_only_double {
+    use top_host_api::{
+        DeviceKeys, DevicePath,
+        controls::Hint,
+        keys::{Cap, KeySize, KeySpec},
+    };
+    use top_runtime::family::{DeviceDecl, FamilyRuntime, PortDecl};
+
+    const TEST_KBD: DeviceKeys = DeviceKeys {
+        key: "test-kbd",
+        size: KeySize::Wide,
+        rows: &[&[
+            Cap::Key {
+                mark: "1",
+                code: 0,
+                width: 4,
+            },
+            Cap::Key {
+                mark: "A",
+                code: 1,
+                width: 4,
+            },
+        ]],
+        keys: &[
+            KeySpec {
+                code: 0,
+                key: "digit-1",
+                label: "1",
+                usage: [0x1e, 0],
+                hint: Hint::None,
+                quick: true,
+                modifier: false,
+            },
+            KeySpec {
+                code: 1,
+                key: "a",
+                label: "A",
+                usage: [0x04, 0],
+                hint: Hint::None,
+                quick: false,
+                modifier: false,
+            },
+        ],
+        characters: &[],
+        serial: false,
+        tap: 1,
+    };
+
+    const PORTS: &[PortDecl] = &[
+        PortDecl {
+            path: DevicePath::CONSOLE,
+            label: "Console",
+            devices: &[DeviceDecl {
+                id: 0,
+                label: "Console keyboard",
+                controls: None,
+                keys: Some(&TEST_KBD),
+            }],
+        },
+        PortDecl {
+            path: DevicePath::port(0),
+            label: "Port 1",
+            devices: &[
+                DeviceDecl {
+                    id: 0,
+                    label: "Disconnected",
+                    controls: None,
+                    keys: None,
+                },
+                DeviceDecl {
+                    id: 1,
+                    label: "External keyboard",
+                    controls: None,
+                    keys: Some(&TEST_KBD),
+                },
+            ],
+        },
+    ];
+
+    struct KeysOnly;
+    impl FamilyRuntime for KeysOnly {
+        fn ports(&self) -> &'static [PortDecl] {
+            PORTS
+        }
+    }
+
+    pub static FAMILIES: &[(top_content::Family, &dyn FamilyRuntime)] =
+        &[(top_content::Family::Odyssey2, &KeysOnly)];
+}
+
+#[test]
+fn a_keys_only_console_device_gets_a_section_without_a_session() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("keys-only-page");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_system_controls(&mut app, System::Odyssey2);
+    app.families = keys_only_double::FAMILIES;
+
+    let page = app.controls_page();
+    let titles: Vec<_> = page.ports.iter().map(|port| port.title.as_str()).collect();
+    assert_eq!(titles, ["Port 1", "Console"]);
+    assert!(page.ports[1].rows.is_empty());
+    // Console gets its own KeySection with both quick and non-quick default keys.
+    let console = page.keys.iter().find(|section| section.port == 1).unwrap();
+    assert_eq!(console.rows.len(), 2);
+    assert!(console.rows[0].keyboard.is_some());
+    assert!(console.rows[1].keyboard.is_some());
+
+    // Capturing the non-quick key on Console stores `input.test-kbd.console.a`.
+    app.capture(BindingTarget { port: 1, row: 1 }, Control::Key(0x05));
+    assert!(
+        app.config
+            .settings
+            .options
+            .contains_key("input.test-kbd.console.a")
+    );
+    app.capture(BindingTarget { port: 1, row: 1 }, Control::Key(0x4c));
+    assert_eq!(
+        app.config.settings.options["input.test-kbd.console.a"],
+        "null"
+    );
+    app.binding_edit(BindingEdit::Reset(1));
+    assert!(
+        !app.config
+            .settings
+            .options
+            .contains_key("input.test-kbd.console.a")
+    );
+
+    // Keys-only peripheral on Port 1 appears in the peripheral picker.
+    assert_eq!(page.catalog.choices.len(), 1);
+    assert_eq!(page.catalog.choices[0].name, "External keyboard");
+    app.binding_edit(BindingEdit::SelectPeripheral {
+        port: 0,
+        choice: Some(0),
+    });
+    let page = app.controls_page();
+    let picked = page
+        .keys
+        .iter()
+        .find(|section| section.port == top_ui::settings::PROFILE_BINDINGS)
+        .unwrap();
+    assert_eq!(picked.rows.len(), 2);
+}
+
+#[test]
+fn non_declared_and_keyless_systems_have_no_key_sections() {
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("keyless-pages");
+    let mut app = desktop(&scratch.0.join("config"));
+    for system in [System::MegaDrive, System::N64, System::Channelf] {
+        open_system_controls(&mut app, system);
+        assert!(
+            app.controls_page().keys.is_empty(),
+            "{system:?} should have no declared key sections"
+        );
+    }
+}
+
+/// Every declared `DeviceKeys` satisfies K7 and K8 (ADR-0067 §1): valid table,
+/// no quick key collides with a default shortcut or with a default control key
+/// of the same system.
+#[test]
+fn every_declared_device_keys_passes_k7_and_k8() {
+    use std::collections::BTreeSet;
+    use top_runtime::family::FAMILIES;
+    use top_ui::{Modifiers, shell::KeyboardShortcut};
+
+    let shortcuts = top_ui::shell::Hotkeys::default();
+
+    for &(family, runtime) in FAMILIES {
+        let ports = runtime.ports();
+        let default_plugged: Vec<_> = ports
+            .iter()
+            .filter_map(|port| Some((port.path, port.devices.first()?)))
+            .collect();
+        let mut system_control_keys = BTreeSet::new();
+        for &(path, _) in &default_plugged {
+            for sources in top_runtime::input::edit::default_sources(&default_plugged, path, &[]) {
+                for by in
+                    top_runtime::input::edit::moves(&sources, top_runtime::input::edit::Way::High)
+                        .into_iter()
+                        .chain(top_runtime::input::edit::moves(
+                            &sources,
+                            top_runtime::input::edit::Way::Low,
+                        ))
+                {
+                    if let top_runtime::input::edit::HostMove::Control(Control::Key(usage)) = by {
+                        system_control_keys.insert(usage);
+                    }
+                }
+            }
+        }
+        for port in ports {
+            for device in port.devices {
+                let Some(keys) = device.keys else {
+                    continue;
+                };
+                assert_eq!(keys.validate(), Ok(()), "{family:?} {} failed K7", keys.key);
+                for key in keys.keys.iter().filter(|key| key.quick) {
+                    for usage in key.usage.into_iter().filter(|&usage| usage != 0) {
+                        assert!(
+                            !system_control_keys.contains(&usage),
+                            "K8: {family:?} {}.{} quick default {usage:#04x} collides with a control key",
+                            keys.key,
+                            key.key
+                        );
+                        if let Some(ui_key) = top_platform_sdl::ui_key_for_usage(usage) {
+                            assert_eq!(
+                                shortcuts.action(KeyboardShortcut::new(Modifiers::NONE, ui_key)),
+                                None,
+                                "K8: {family:?} {}.{} quick default {usage:#04x} collides with a hotkey",
+                                keys.key,
+                                key.key
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Standalone key tables not yet wired through `FamilyRuntime::ports`.
+    for keys in [&top_session::jag::KEYPAD, &top_session::odyssey2::KEYBOARD] {
+        assert_eq!(keys.validate(), Ok(()), "{} failed K7", keys.key);
+        for key in keys.keys.iter().filter(|key| key.quick) {
+            for usage in key.usage.into_iter().filter(|&usage| usage != 0) {
+                if let Some(ui_key) = top_platform_sdl::ui_key_for_usage(usage) {
+                    assert_eq!(
+                        shortcuts.action(KeyboardShortcut::new(Modifiers::NONE, ui_key)),
+                        None,
+                        "K8: {}.{} quick default {usage:#04x} collides with a hotkey",
+                        keys.key,
+                        key.key
+                    );
+                }
+            }
+        }
+    }
+}

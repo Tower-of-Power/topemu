@@ -21,7 +21,7 @@ pub use achievements::{
 pub use bios::{AlternativeBoot, BiosEdit, BiosImage, BiosImages, BiosPage, BiosRow};
 pub(crate) use controls::State as ControlsState;
 pub use controls::{
-    BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow,
+    BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow, KeySection,
     PROFILE_BINDINGS, PortBindings,
 };
 pub use controls_model::{
@@ -2001,7 +2001,10 @@ impl OpenSettings {
                         .device
                         .as_ref()
                         .is_some_and(|device| devices.is_some_and(|d| d.contains_key(device)))
-            });
+            }) || page
+                .keys
+                .iter()
+                .any(|section| section.rows.iter().any(|row| row.overrides.is_some()));
             let reset = ui.add_enabled(own, Button::new(t!("settings-controls-reset-game")));
             focus_ring(ui, &reset);
             if reset.clicked() {
@@ -2068,14 +2071,30 @@ impl OpenSettings {
                 edits,
             );
             if let Some(selected) = peripheral {
-                controls::how_to_use(
-                    ui,
-                    &HowToUse::from_rows(&selected.title, &selected.rows, Vec::new()),
-                );
-                self.controls
-                    .guided_panel(ui, PROFILE_BINDINGS, &selected.rows);
-                self.controls
-                    .port(ui, PROFILE_BINDINGS, selected, game, edits);
+                let has_controls = !selected.rows.is_empty();
+                if has_controls {
+                    controls::how_to_use(
+                        ui,
+                        &HowToUse::from_rows(&selected.title, &selected.rows, Vec::new()),
+                    );
+                    self.controls
+                        .guided_panel(ui, PROFILE_BINDINGS, &selected.rows);
+                    self.controls
+                        .port(ui, PROFILE_BINDINGS, selected, game, edits);
+                }
+                if let Some(keys) = page
+                    .keys
+                    .iter()
+                    .find(|section| section.port == PROFILE_BINDINGS)
+                {
+                    self.controls.keys_section(
+                        ui,
+                        &selected.title,
+                        keys,
+                        (game, has_controls),
+                        edits,
+                    );
+                }
                 continue;
             }
             let custom = self
@@ -2137,8 +2156,9 @@ impl OpenSettings {
                     _ => {}
                 }
             }
-            let rows_shown =
-                !gun && !matches!(key, Some("phaser" | "paddle")) && !port.rows.is_empty();
+            let port_keys = page.keys.iter().find(|section| section.port == index);
+            let can_bind = !gun && !matches!(key, Some("phaser" | "paddle"));
+            let rows_shown = can_bind && !port.rows.is_empty();
             if !notes.is_empty() {
                 let name = selected.map_or(port.title.as_str(), |value| value.label.as_str());
                 let rows: &[BindingRow] = if rows_shown { &port.rows } else { &[] };
@@ -2147,6 +2167,10 @@ impl OpenSettings {
             if rows_shown {
                 self.controls.guided_panel(ui, index, &port.rows);
                 self.controls.port(ui, index, port, game, edits);
+            }
+            if can_bind && let Some(keys) = port_keys {
+                self.controls
+                    .keys_section(ui, &port.title, keys, (game, rows_shown), edits);
             }
         }
     }

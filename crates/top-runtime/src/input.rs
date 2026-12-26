@@ -27,8 +27,9 @@ pub use a7800::{
 pub use atari::ConsoleAction;
 pub use calibration::{STICK_DEAD_ZONE, StickCalibration, Sticks, Triggers};
 pub use declared::{
-    AxisBinding, AxisSource, DeclaredBindings, FULL_VIBRATION, HostSource, SECOND_PAD_KEYS,
-    calibration_key, edit, has_light_probe, option_key, stays, vibration_key,
+    AxisBinding, AxisSource, DeclaredBindings, FULL_VIBRATION, HostSource, KeyLayout,
+    SECOND_PAD_KEYS, TypingStart, calibration_key, edit, has_light_probe, layout_key, option_key,
+    picker_key, stays, typing_key, vibration_key,
 };
 pub(crate) use declared::{Declared, declared_devices, older_controls, older_pairs, sees_picture};
 pub use jaguar::{JAG_KEYPAD_FIRST, JAG_KEYPAD_LEGENDS, jag_keypad_button, jag_keypad_key};
