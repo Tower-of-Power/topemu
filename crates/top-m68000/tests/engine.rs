@@ -478,6 +478,56 @@ impl Bus for OpenWait {
 }
 
 #[test]
+fn debugger_fetch_replacement_matches_the_original_grant_and_saved_cpu() {
+    use top_state::Stateful;
+
+    let start = |opcode| {
+        let mut regs = cpu(opcode, 0x4e71, 0x2000).registers();
+        regs.d[0] = 0xfffd;
+        let mut chip = cpu_with(regs);
+        let mut bus = OpenWait {
+            granted_seq: None,
+            requests: vec![],
+            bound: 1,
+            release: false,
+            posted: false,
+            sample_consumed: false,
+        };
+        assert_eq!(
+            run(&mut chip, &mut bus, &Inputs::default(), 10),
+            Stop::Bound
+        );
+        assert_eq!(bus.requests.len(), 1);
+        (chip, bus.requests[0])
+    };
+    let snapshot = |chip: &M68000| {
+        let mut state = M68000::scalar_seed(chip.registers(), 0);
+        chip.save_scalars(&mut state);
+        state
+    };
+    let opcodes = [0x4e71_u16, 0x76fa, 0xc0c0, 0xc1c0];
+    for old in opcodes {
+        for new in opcodes {
+            let (mut edited, request) = start(old);
+            let (reference, expected) = start(new);
+            assert_eq!(request, expected);
+            let (ir, irc) = edited
+                .debug_prefetch_edit(
+                    |at| new.to_be_bytes().get((at - 0x1000) as usize).copied(),
+                    |_| panic!("do not reread latched bytes"),
+                )
+                .unwrap()
+                .unwrap();
+            edited.debug_apply_prefetch_edit(ir, irc);
+            assert!(
+                snapshot(&edited) == snapshot(&reference),
+                "{old:x} -> {new:x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn grant_anchored_sample_stays_taken_when_the_open_wait_is_resolved() {
     let mut cpu = cpu(0x4e71, 0x4e71, 0x2000);
     let mut bus = OpenWait {

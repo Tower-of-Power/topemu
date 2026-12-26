@@ -433,6 +433,113 @@ pub struct Cpu<P: Profile> {
 /// One MC68000.
 pub type M68000 = Cpu<Mc68000>;
 
+impl M68000 {
+    // These execute directly, without an EA phase. Their first action only
+    // stages count, result_reg and result_flags. An outstanding fetch alone
+    // is insufficient proof: other actions may already have changed An.
+    fn staged_fetch(opcode: u16) -> Option<(u16, u16)> {
+        use crate::profile::Tables;
+        // Compare decoded forms so register fields and MOVEQ immediates
+        // can vary. Only the Dn source forms of MULU and MULS qualify.
+        let forms = [0x4e71, 0x7000, 0xc0c0, 0xc1c0].map(Mc68000::decode);
+        let index = Mc68000::decode(opcode);
+        if !forms.contains(&index) {
+            return None;
+        }
+        let entry = Mc68000::entry(index);
+        let [source, destination, execute] = entry.segments;
+        if source.len != 0 || destination.len != 0 || entry.select.is_some() || entry.privileged {
+            return None;
+        }
+        let pc = execute.pc(0)?;
+        Mc68000::uop(pc).kind.is_fetch().then_some((index, pc))
+    }
+
+    fn staged_fetch_pc(&self) -> Option<u32> {
+        let s = &self.st;
+        (s.run_state == RunState::Running
+            && s.retiring
+            && !s.exception
+            && s.accesses == 0
+            && s.completed.is_none()
+            && matches!(
+                s.pos,
+                Position::Start | Position::InCycle | Position::Finish
+            )
+            && s.ir == s.ird
+            && Self::staged_fetch(s.ir) == Some((s.entry, s.upc)))
+        .then_some(s.instr_pc & 0xff_ffff)
+    }
+
+    /// Plan a debugger memory edit before the board writes any storage.
+    /// Resolve aliases through `changed` and read untouched boundary bytes
+    /// through `peek`. During a first fetch keep untouched bytes as latched.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` for an unreadable aliased boundary window.
+    pub fn debug_prefetch_edit(
+        &self,
+        mut changed: impl FnMut(u32) -> Option<u8>,
+        mut peek: impl FnMut(u32) -> Option<u8>,
+    ) -> Result<Option<(u16, u16)>, DebugPokeError> {
+        let boundary = self.debug_boundary_running_pc();
+        let Some(pc) = boundary.or_else(|| self.staged_fetch_pc()) else {
+            return Ok(None);
+        };
+        let window = [0, 1, 2, 3].map(|i| pc.wrapping_add(i) & 0xff_ffff);
+        let edits = window.map(&mut changed);
+        if edits.iter().all(Option::is_none)
+            || (boundary.is_none() && edits[..2].iter().all(Option::is_none))
+        {
+            return Ok(None);
+        }
+        let [op_hi, op_lo] = self.st.ir.to_be_bytes();
+        let [next_hi, next_lo] = self.st.irc.to_be_bytes();
+        let mut bytes = [op_hi, op_lo, next_hi, next_lo];
+        for (i, edit) in edits.into_iter().enumerate() {
+            if let Some(value) = edit {
+                bytes[i] = value;
+            } else if boundary.is_some() {
+                bytes[i] = peek(window[i]).ok_or(DebugPokeError::Unavailable)?;
+            }
+        }
+        let [a, b, c, d] = bytes;
+        Ok(Some((
+            u16::from_be_bytes([a, b]),
+            u16::from_be_bytes([c, d]),
+        )))
+    }
+
+    /// Apply a planned edit at the same cut. A compatible first fetch keeps
+    /// its bus receipt, phase and IPL sample. Never issue the request again.
+    pub fn debug_apply_prefetch_edit(&mut self, opcode: u16, irc: u16) {
+        use crate::profile::Tables;
+        if self.debug_boundary_running_pc().is_some() {
+            self.debug_refill_prefetch(opcode, irc);
+            return;
+        }
+        let Some((index, pc)) = Self::staged_fetch(opcode) else {
+            return;
+        };
+        let op = *Mc68000::uop(pc);
+        if self.staged_fetch_pc().is_none() || op.flags != Mc68000::uop(self.st.upc).flags {
+            return;
+        }
+        let request = self.request();
+        let old = self.st;
+        self.debug_refill_prefetch(opcode, irc);
+        self.st.entry = index;
+        self.st.upc = pc;
+        self.st.count = 0;
+        self.st.result_reg = None;
+        self.st.result_flags = None;
+        self.st.cond = self.st.dispatch(op.act, Mc68000::entry(index), op).raw();
+        if request.is_none() || self.request() != request {
+            self.st = old;
+        }
+    }
+}
+
 // tablegen: selector
 #[derive(Clone, Copy)]
 pub enum ResetPulseAction {

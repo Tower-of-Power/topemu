@@ -532,9 +532,11 @@ pub enum SourceId {
     /// Bandai `WonderSwan` panel: a 12-bit colour, or a grey level of the
     /// monochrome chip in all three components (ADR-0051 §3).
     WswanLcd = 38,
+    /// Sega Saturn VDP2 mixer output, RGB888 (ADR-0056 §5).
+    SaturnVdp2 = 39,
 }
 
-const _: () = assert!(SourceId::WswanLcd as u8 <= 0x7f);
+const _: () = assert!(SourceId::SaturnVdp2 as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for blanking.
@@ -558,7 +560,8 @@ impl SourceId {
             | Self::N64Vi
             | Self::PippinVideo
             | Self::DcHolly
-            | Self::MartyVideo => PixelLayout::Rgb888,
+            | Self::MartyVideo
+            | Self::SaturnVdp2 => PixelLayout::Rgb888,
             Self::VbVip | Self::OdysseySummer => PixelLayout::Light,
             Self::MegaDrive
             | Self::MasterSystem
@@ -1625,7 +1628,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 37] = [
+        const SOURCES: [SourceId; 38] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1663,6 +1666,7 @@ mod tests {
             SourceId::DcHolly,
             SourceId::MartyVideo,
             SourceId::WswanLcd,
+            SourceId::SaturnVdp2,
         ];
         const {
             let mut i = 0;
@@ -1675,14 +1679,14 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 38
+                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 38, 39
             ]
         );
     }
 
     /// The encodings and `VID2` bytes of the sources that predate the
     /// Jaguar tags, of the `PlayStation`, of the CD-i, of the Nintendo 64, of the
-    /// Pippin, of the Dreamcast and of the Marty, written out by hand (ADR-0005 §6).
+    /// Pippin, of the Dreamcast, of the Marty and of the Saturn (ADR-0005 §6).
     #[test]
     fn existing_source_encodings_hash_unchanged() {
         let cases = [
@@ -1717,6 +1721,8 @@ mod tests {
             (SourceId::MartyVideo, 0x2412_3456),
             (SourceId::MartyVideo, 0xa400_0000),
             (SourceId::WswanLcd, 0x2600_0fff),
+            (SourceId::SaturnVdp2, 0x2712_3456),
+            (SourceId::SaturnVdp2, 0xa700_0000),
         ];
         for (source, word) in cases {
             let [tag, ..] = word.to_be_bytes();

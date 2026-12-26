@@ -31,6 +31,15 @@ static TABLE: ResourceTable =
 /// The static Nintendo 64 composition.
 pub struct N64;
 
+/// Opt-in Proved paths for comparing runs of the same machine. The default
+/// keeps the reference implementations. These switches are outside the
+/// saved state and do not select a desktop profile.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FastPaths {
+    /// Use the RSP's 32-bit lanes for the supported vector multiplies.
+    pub rsp_multiplies: bool,
+}
+
 /// Why the machine did not take what the host asked for. Nothing changed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HostError {
@@ -76,7 +85,22 @@ impl N64 {
         pak_banks: [u8; 4],
         instance: NonZeroU64,
     ) -> Result<System<Self>, LaunchError> {
-        Self::start(Machine::new_with_pak_banks(launch, pak_banks)?, instance)
+        Self::power_on_with_paths(launch, pak_banks, FastPaths::default(), instance)
+    }
+
+    /// As [`N64::power_on_with_pak_banks`], choosing the paths at power-on.
+    ///
+    /// # Errors
+    /// Returns why the console does not start with this cartridge.
+    pub fn power_on_with_paths(
+        launch: Launch,
+        pak_banks: [u8; 4],
+        paths: FastPaths,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, LaunchError> {
+        let mut machine = Machine::new_with_pak_banks(launch, pak_banks)?;
+        machine.board.signal.program.fast_multiplies = paths.rsp_multiplies;
+        Self::start(machine, instance)
     }
 
     /// Switches the console off and on, with everything left plugged in.
@@ -89,6 +113,7 @@ impl N64 {
     ) -> Result<System<Self>, LaunchError> {
         let before = system.machine();
         let mut machine = Machine::new_with_pak_banks(before.launch(), before.pak_banks())?;
+        machine.board.signal.program.fast_multiplies = before.board.signal.program.fast_multiplies;
         machine.keep_plugs(before).map_err(LaunchError::State)?;
         Self::start(machine, instance)
     }

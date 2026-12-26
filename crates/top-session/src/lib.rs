@@ -126,6 +126,7 @@ pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
 pub mod psx;
 pub use psx::PsxSession;
+pub mod saturn;
 pub mod vb;
 pub use vb::VbSession;
 mod history;

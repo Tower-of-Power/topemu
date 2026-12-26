@@ -145,6 +145,8 @@ pub const EAR_IMPLEMENTED: u32 = 0x8000_000F;
 
 /// Bits of `HID0` that this core reads.
 pub mod hid0 {
+    /// Instruction cache enable, cleared by soft reset \[8] tables 2-2 and 4-10.
+    pub const ICE: u32 = 0x0000_8000;
     /// Data cache lock \[1] table 2-2.
     pub const DLOCK: u32 = 0x0000_1000;
 }

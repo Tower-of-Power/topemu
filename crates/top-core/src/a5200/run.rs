@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use top_6502::{AccessKind, Cpu, Direction, Lines, Proposal, Sally};
+use top_a5200::board::select_page;
 use top_antic::{Antic, Beam, DmaKind};
 #[cfg(test)]
 use top_antic::{PmDelivery, SlotStart};
@@ -19,7 +20,7 @@ use top_pokey::Pokey;
 use top_state::Slot;
 use top_time::Time;
 
-use super::board::{Select, select};
+use super::board::Select;
 use super::controller::since_input_clock;
 use super::debug::{A5200Observe, ProbePhase, owner};
 use super::output::A5200ArmedOutput;
@@ -64,6 +65,7 @@ impl Composition for A5200 {
 }
 
 impl Board for Machine {
+    const COALESCE_DMA: bool = true;
     const COLOUR_TICKS: u64 = COLOUR_TICKS;
     const PCM_RATE: u32 = top_audio::a5200::RATE;
     const CPU_MASTER: u8 = SALLY;
@@ -195,11 +197,11 @@ impl Board for Machine {
 
     #[inline]
     fn cpu_select(&self, address: u16, _direction: Direction) -> Select {
-        select(address)
+        select_page(address)
     }
 
     fn antic_select(&self, address: u16) -> Select {
-        select(address)
+        select_page(address)
     }
 
     #[inline]

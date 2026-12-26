@@ -5,7 +5,7 @@
 use super::{CLOCK, CdPlayView, cd, gate::Unknown};
 use crate::{Composition, Exec, Execution};
 use core::num::NonZeroU64;
-use top_bus::{CycleReq, Observer as _, Size};
+use top_bus::{CycleReq, Observer, Size};
 use top_mcd::graphics::Effect;
 pub(super) use top_mcd::graphics::Graphics;
 use top_state::MemBlock;
@@ -13,15 +13,33 @@ use top_time::{DomainTimebase, Time, Timebase};
 
 pub(super) const MASTER: u8 = 5;
 
-pub(super) fn effect_diagnostic(
+/// Both schedulers must publish the same two observations. The final store
+/// retires the job, so keep its registers but sample RAM after the write.
+pub(super) fn effect_diagnostic<O: Observer>(
     graphics: &mut Graphics,
     ram: &mut MemBlock,
     pm: u8,
     strict: bool,
     diagnostics: &mut crate::diagnostics::Ring,
+    observer: Option<&mut O>,
 ) -> Result<Effect, Unknown> {
     let first = diagnostics.enabled() && graphics.boundary() == Some(false);
+    let finish = if O::MCD_STAMPS {
+        match (graphics.boundary(), observer) {
+            (Some(false), Some(obs)) => {
+                obs.mcd_stamp(graphics.observed_job(false, pm, ram.bytes()));
+                None
+            }
+            (Some(true), Some(obs)) => Some((*graphics, obs)),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let effect = graphics.effect(ram, pm, strict)?;
+    if let Some((before, obs)) = finish {
+        obs.mcd_stamp(before.observed_job(true, pm, ram.bytes()));
+    }
     if first {
         diagnostics.push(crate::DiagnosticEvent::Stamp { active: true });
     }
@@ -89,29 +107,14 @@ impl CdPlayView<'_> {
         edge: u64,
     ) -> Result<(), Unknown> {
         let priority = self.c.gate.word.stamp_priority();
-        let before = self.c.gate.graphics;
-        let boundary = if X::Obs::MCD_STAMPS {
-            before.boundary()
-        } else {
-            None
-        };
-        if boundary == Some(false)
-            && let Some(obs) = exec.exec.observer()
-        {
-            obs.mcd_stamp(before.observed_job(false, priority, self.c.word.bytes()));
-        }
         let result = effect_diagnostic(
             &mut self.c.gate.graphics,
             &mut self.c.word,
             priority,
             self.config.strict,
             &mut self.c.diagnostics,
+            exec.exec.observer(),
         )?;
-        if boundary == Some(true)
-            && let Some(obs) = exec.exec.observer()
-        {
-            obs.mcd_stamp(before.observed_job(true, priority, self.c.word.bytes()));
-        }
         if result.finished {
             self.c.gate.stamp_done();
         }

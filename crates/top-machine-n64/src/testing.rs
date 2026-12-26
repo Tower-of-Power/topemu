@@ -157,12 +157,14 @@ pub(crate) fn video(program: &mut Program) {
 
 /// Keeps every unit busy.
 pub(crate) fn busy() -> Program {
-    let mut program = Program::default();
     // The signal processor: ADDIU r1, r1, 1; SW r1, 0(r0); J 0; NOP
-    for (offset, word) in (0..)
-        .step_by(4)
-        .zip([0x2421_0001, 0xac01_0000, 0x0800_0000, 0])
-    {
+    busy_with_signal(&[0x2421_0001, 0xac01_0000, 0x0800_0000, 0])
+}
+
+/// Same work on the rest of the board with a different RSP program.
+pub(crate) fn busy_with_signal(instructions: &[u32]) -> Program {
+    let mut program = Program::default();
+    for (offset, &word) in (0..).step_by(4).zip(instructions) {
         program.store(0x0400_1000 + offset, word);
     }
     program.store(0x0408_0000, 0);

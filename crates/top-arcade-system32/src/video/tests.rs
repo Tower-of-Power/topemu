@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Synthetic dots and object commands for the single-source contracts.
+
+use super::*;
+use alloc::vec;
+
+fn put(mem: &mut MemBlock, at: usize, value: u16) {
+    assert!(mem.write(at, &value.to_le_bytes()));
+}
+
+fn mix(v: &mut Video, at: usize, value: u16) {
+    v.control.mixer[at..at + 2].copy_from_slice(&value.to_le_bytes());
+}
+
+fn reg(v: &mut Video, at: usize, value: u16) {
+    put(&mut v.ram, REG + at, value);
+}
+
+fn list(v: &mut Video, entry: usize, words: [u16; 8]) {
+    for (i, value) in words.into_iter().enumerate() {
+        put(&mut v.list, entry * 16 + i * 2, value);
+    }
+}
+
+#[test]
+fn byte_permutation_opaque_zero_page_seams_and_fractional_zoom() {
+    let mut v = Video::new();
+    let mut tiles = [0; 512];
+    tiles[..4].copy_from_slice(&[0x12, 0x56, 0x34, 0x78]);
+    for i in 1..4 {
+        tiles[i * 128] = (u8::try_from(i).unwrap() + 8) << 4;
+        put(&mut v.ram, i * 1024, u16::try_from(i).unwrap());
+    }
+    reg(&mut v, 0x40, 0x0100);
+    reg(&mut v, 0x42, 0x0302);
+    reg(&mut v, 0x50, 512);
+    for x in 0..8 {
+        assert_eq!(
+            v.background(&tiles, 0, 0, x, 0),
+            Some(u16::try_from(x).unwrap() + 1)
+        );
+    }
+    for (x, y, pen) in [(512, 0, 9), (0, 256, 10), (512, 256, 11), (1024, 512, 1)] {
+        reg(&mut v, 0x12, x);
+        reg(&mut v, 0x16, y);
+        assert_eq!(v.background(&tiles, 0, 0, 0, 0), Some(pen));
+    }
+    put(&mut v.ram, 0, 0x2000);
+    assert_eq!(v.background(&tiles, 0, 0, 8, 0), None);
+    reg(&mut v, 0x8e, 256);
+    assert_eq!(v.background(&tiles, 0, 0, 8, 0), Some(0));
+    reg(&mut v, 0x50, 1024);
+    assert_eq!(v.scroll(0, 1, 0), (0, 0));
+    reg(&mut v, 0x10, 0x8000);
+    assert_eq!(v.scroll(0, 1, 0), (1, 0));
+    reg(&mut v, 0x30, 0x3ff);
+    assert_eq!(v.scroll(0, 0, 0), (1, 0));
+}
+
+#[test]
+fn row_tables_as_coordinates_and_line_windows() {
+    let mut v = Video::new();
+    reg(&mut v, 4, 0x405);
+    reg(&mut v, 0x22, 4);
+    reg(&mut v, 0x26, 5);
+    reg(&mut v, 0x38, 1);
+    put(&mut v.ram, 0x806, 10);
+    put(&mut v.ram, 0xc06, 20);
+    assert_eq!(v.scroll(2, 1, 3), (14, 25));
+    reg(&mut v, 4, 0x415);
+    reg(&mut v, 6, 4);
+    reg(&mut v, 2, 0x800);
+    assert_eq!(v.scroll(2, 1, 3), (4, 8));
+    for x in [9, 10, 20, 21] {
+        assert_eq!(v.window(0, x, 3), (10..=20).contains(&x));
+    }
+    put(&mut v.ram, 0xc06, 0xffff);
+    assert!(!v.window(0, 15, 3));
+    reg(&mut v, 2, 0x840);
+    assert!(v.window(0, 15, 3));
+    reg(&mut v, 0, 0x8104);
+    assert_eq!(v.scroll(2, 1, 3), (417, 8));
+}
+
+#[test]
+fn mutable_text_bitmap_depth_backdrop_orientation_and_crop() {
+    let mut v = Video::new();
+    reg(&mut v, 0x5c, 16);
+    put(&mut v.ram, 4096, 0x200);
+    assert!(v.ram.set(0, 0x84));
+    assert_eq!(v.text(0, 0), Some(0x18));
+    assert_eq!(v.bitmap(0, 0), Some(4));
+    assert!(v.ram.set(0, 0x30));
+    assert_eq!(v.text(0, 0), Some(0x13));
+    assert_eq!(v.bitmap(0, 0), None);
+    reg(&mut v, 0, 0xa00);
+    reg(&mut v, 0x8c, 0x17);
+    assert_eq!(v.bitmap(0, 0), Some(0x130));
+    reg(&mut v, 0x5e, 0x8001);
+    put(&mut v.palette, 448, 0x7c00);
+    v.dot(&[], true, 0, 320, 0);
+    assert_eq!(&v.frame.bytes()[960..963], &[0; 3]);
+    reg(&mut v, 2, 63);
+    v.dot(&[], true, 0, 0, 0);
+    assert_eq!(&v.frame.bytes()[..3], &[0, 0, 248]);
+    reg(&mut v, 0, 0x8200);
+    v.dot(&[], true, 0, 320, 0);
+    assert_eq!(&v.frame.bytes()[960..963], &[0, 0, 248]);
+}
+
+#[test]
+fn palette_aliases_independent_byte_merges_and_priority_ties() {
+    let mut v = Video::new();
+    v.write_colour(2, 1);
+    assert_eq!(v.colour(0x8003), 0x10);
+    v.write_colour(0x4003, 0x80);
+    mix(&mut v, 0x4e, 128);
+    v.write_colour(0x8002, 15);
+    assert_eq!(v.colour(2), 31);
+    assert_eq!(v.colour(0x4002), 30);
+    assert_eq!(v.colour(0x4003), 128);
+    put(&mut v.palette, 4, 31 << 5);
+    put(&mut v.palette, 16, 31 << 10);
+    for at in [0, 0x20, 0x22] {
+        mix(&mut v, at, 4);
+    }
+    let planes = [Some(8), Some(2), None, None, None, None];
+    assert_eq!(v.compose(planes, 0, (1, 0)), [248, 0, 0]);
+    mix(&mut v, 0x4e, 0x1000);
+    assert_eq!(v.compose(planes, 0, (1, 0)), [0, 0, 248]);
+    mix(&mut v, 0x20, 0);
+    assert_eq!(v.compose(planes, 0, (0xffff, 0)), [0, 248, 0]);
+}
+
+#[test]
+fn all_alpha_factors_reverse_priority_signed_fade_and_shadow() {
+    let mut v = Video::new();
+    put(&mut v.palette, 2, 24);
+    put(&mut v.palette, 4, 24 << 5);
+    mix(&mut v, 0x20, 4);
+    mix(&mut v, 0x22, 3);
+    mix(&mut v, 0x30, 128);
+    let planes = [Some(1), Some(2), None, None, None, None];
+    for f in 0..8_u8 {
+        mix(&mut v, 0x4e, 0x800 | u16::from(f) << 8);
+        assert_eq!(
+            v.compose(planes, 0, (0xffff, 0)),
+            [24 * (7 - f), 24 * (f + 1), 0]
+        );
+    }
+    mix(&mut v, 0, 6);
+    mix(&mut v, 0x30, 0x1006);
+    mix(&mut v, 0x4e, 0xb00);
+    assert_eq!(v.compose(planes, 0, (2, 0)), [96, 96, 0]);
+    assert_eq!(v.compose(planes, 0, (2, 128)), [0, 192, 0]);
+    mix(&mut v, 0x30, 0x1036);
+    assert_eq!(v.compose(planes, 0, (2, 0)), [0, 192, 0]);
+    mix(&mut v, 0x46, 60);
+    assert_eq!(v.compose(planes, 0, (0x3ffe, 0)), [80, 0, 0]);
+}
+
+#[test]
+fn inline_skip_jump_displacement_clip_scaled_history_and_erase() {
+    let mut v = Video::new();
+    let rom = vec![0; 0x40_0000];
+    v.control.ports[3] = 2;
+    v.control.ports[0] = 3;
+    list(&mut v, 0, [0x3000, 0, 0, 0, 0, 0, 0, 0]);
+    list(&mut v, 1, [0xc000; 8]);
+    list(&mut v, 3, [0xa005, 3, 10, 0, 0, 0, 0, 0]);
+    list(&mut v, 5, [0x7003, 3, 11, 23, 3, 3, 14, 14]);
+    list(&mut v, 6, [0x043a, 0x102, 1, 16, 0, 0, 0x200, 0x120]);
+    list(&mut v, 7, [0xc000; 8]);
+    assert!(v.list.write(0x800, &[0x12, 0x34, 0x56, 0x78]));
+    assert_eq!(v.service(&rom), Some(false));
+    assert_eq!(v.object(11, 3).0, 0xffff);
+    list(&mut v, 0, [0xc000; 8]);
+    v.control.ports[0] = 1;
+    assert_eq!(v.service(&rom), Some(false));
+    for (x, pixel) in [
+        (10, 0xffff),
+        (11, 0x121),
+        (12, 0x122),
+        (14, 0xffff),
+        (23, 0x127),
+        (24, 0xffff),
+    ] {
+        assert_eq!(v.object(x, 3).0, pixel);
+    }
+    v.control.ports[0] = 2;
+    assert_eq!(v.service(&rom), None);
+    assert_eq!(v.object(11, 3).0, 0xffff);
+}
+
+#[test]
+fn alternate_exchange_indirect_table_end_codes_and_loop_limit() {
+    let mut v = Video::new();
+    let mut rom = vec![0; 0x40_0000];
+    rom[..8].copy_from_slice(&[0xf1, 0x2f, 0x45, 0x6f, 0x12, 0x34, 0x56, 0x78]);
+    v.control.ports[3] = 1;
+    list(&mut v, 0, [0x300a, 0x104, 1, 16, 0, 0, 0, 0]);
+    list(&mut v, 3, [0xc000; 8]);
+    for pen in 0..16_u16 {
+        put(&mut v.list, 16 + usize::from(pen) * 2, 0x40 | pen);
+    }
+    assert_eq!(v.service(&rom), Some(false));
+    assert_eq!(v.service(&rom), None);
+    assert_eq!(v.service(&rom), Some(false));
+    assert_eq!(v.object(0, 0).0, 0xffff);
+    assert_eq!(v.object(1, 0).0, 0x41);
+    assert_eq!(v.object(3, 0).0, 0x4f);
+    assert_eq!(v.object(8, 0).0, 0xffff);
+    list(&mut v, 0, [0x8000, 0, 0, 0, 0, 0, 0, 0]);
+    v.control.ports[3] = 0;
+    assert_eq!(v.service(&rom), Some(true));
+}
+
+#[test]
+fn eight_bit_ram_objects_keep_original_pitch_and_shadow_existing_colour() {
+    let mut v = Video::new();
+    let rom = vec![0; 0x40_0000];
+    v.control.ports[3] = 2;
+    v.control.ports[5] = 1;
+    v.control.ports[0] = 3;
+    // The last pen of the first fetch ends row zero. Row one starts
+    // two fetches later, and is horizontally reversed at readout.
+    list(&mut v, 0, [0x060a, 0x202, 2, 8, 0, 0, 0x200, 0x8100]);
+    list(&mut v, 1, [0x0e0a, 0x101, 1, 4, 0, 0, 0x204, 0]);
+    list(&mut v, 2, [0xc000; 8]);
+    assert!(v.list.write(0x800, &[4, 5, 6, 255, 7, 8, 9, 10]));
+    assert!(v.list.write(0x808, &[3, 5, 7, 9, 11, 13, 15, 17]));
+    assert!(v.list.write(0x810, &[0, 1, 0, 0]));
+    assert_eq!(v.service(&rom), Some(false));
+    v.control.ports[2] = 1;
+    v.control.ports[0] = 1;
+    assert_eq!(v.service(&rom), Some(false));
+    assert_eq!(v.object(319, 0), (0x8104, 0x81));
+    assert_eq!(v.object(318, 0), (0x0105, 0x81));
+    assert_eq!(v.object(315, 0).0, 0xffff);
+    assert_eq!(v.object(319, 1).0, 0x8103);
+    assert_eq!(v.object(312, 1).0, 0x8111);
+}
+
+#[test]
+fn scanout_observes_writes_between_neighbouring_dots() {
+    let mut v = Video::new();
+    let mut tiles = [0; 128];
+    tiles[0] = 0x11;
+    reg(&mut v, 2, 0x3e);
+    reg(&mut v, 0x50, 512);
+    mix(&mut v, 0x22, 1);
+    put(&mut v.palette, 2, 31);
+    v.dot(&tiles, true, 0, 0, 0);
+    put(&mut v.palette, 2, 31 << 5);
+    v.dot(&tiles, true, 0, 1, 0);
+    assert_eq!(&v.frame.bytes()[..6], &[248, 0, 0, 0, 248, 0]);
+    v.dot(&tiles, false, 0, 0, 0);
+    assert_eq!(&v.frame.bytes()[..3], &[0; 3]);
+}

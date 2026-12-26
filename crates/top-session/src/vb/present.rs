@@ -6,10 +6,12 @@
 use alloc::{vec, vec::Vec};
 
 use top_core::av::{
-    Field, FieldInfo, FieldWriter, FrameSet, PixelCode, SourceId, SourceLine, SourceSpan,
+    Field, FieldInfo, FieldWriter, FrameSet, PixelCode, SourceId, SourceLine, SourceSpan, ViewId,
     ViewWriter,
 };
-use top_host_api::{EnhancementClass, FrameRef, OptionDef, OptionValue, PixelFormat, Ratio};
+use top_host_api::{
+    EnhancementClass, FrameRef, Line, OptionDef, OptionValue, PixelFormat, Ratio, Time,
+};
 
 use super::{
     HEIGHT, WIDTH,
@@ -206,6 +208,7 @@ const ROWS: usize = HEIGHT as usize;
 /// Room for the rows of one eye.
 struct Eye {
     lines: Vec<SourceLine>,
+    projected: Vec<Line>,
     spans: Vec<SourceSpan>,
     codes: Vec<PixelCode>,
 }
@@ -214,6 +217,7 @@ impl Eye {
     fn new() -> Self {
         Self {
             lines: vec![SourceLine::default(); ROWS],
+            projected: Vec::with_capacity(ROWS),
             spans: vec![SourceSpan::default(); ROWS],
             codes: vec![PixelCode(0); DOTS * ROWS],
         }
@@ -305,13 +309,42 @@ impl Picture {
 
     /// Keep what the writer took, as [`measure`] gives it.
     pub(super) fn keep(&mut self, frame: &Taken) {
+        for (eye, used) in self.eyes.iter_mut().zip(frame.used) {
+            eye.projected.clear();
+            eye.projected
+                .extend(eye.lines[..used.lines].iter().map(|line| Line {
+                    source: top_host_api::SourceId(SourceId::VbVip as u32),
+                    raster: line.raster,
+                    origin: Time::pcfx(line.origin),
+                    spans: line.first_span..line.first_span + line.span_count,
+                }));
+        }
         self.frame = Some((frame.info, frame.used));
         self.colours.survey();
     }
 
-    /// What is known of the kept frame.
-    pub(super) fn info(&self) -> Option<FieldInfo> {
-        self.frame.as_ref().map(|(info, _)| *info)
+    /// One eye of the kept frame, before composition or colour correction.
+    pub(super) fn field(&self, view: ViewId) -> Option<top_host_api::Field<'_>> {
+        let (info, used) = self.frame?;
+        let index = usize::from(view.0);
+        let eye = self.eyes.get(index)?;
+        Some(top_host_api::Field {
+            info: top_host_api::FieldInfo {
+                index: info.index,
+                start: Time::pcfx(info.start),
+                end: Time::pcfx(info.end),
+                parity: info.parity,
+                aligned: info.aligned,
+                start_cut: info.start_cut,
+                complete: info.complete,
+                standard: info.standard,
+                aperture: info.aperture,
+            },
+            lines: &eye.projected,
+            spans: &eye.spans[..used[index].spans],
+            codes: &eye.codes[..used[index].codes],
+            select: &[],
+        })
     }
 
     /// Compose the kept frame.

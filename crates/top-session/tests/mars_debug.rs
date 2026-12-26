@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Exercise the same SH-2 rules on a cartridge and the Exact 32X CD driver.
+use std::num::NonZeroU64;
+use top_core::{CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, S32xCdFirmware};
+use top_host_api::{
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, AudioSink, CoreSession, DebugError, Effect,
+    EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, Rule, RuleAction, RuleSelector, RunControl,
+    RunOutcome, SourceId, StopDetail, Time, TraceConfig, VideoOut,
+};
+use top_session::{
+    Format, MdSettings, S32xFirmware, SH_MASTER, SH_MASTER_SPACE, SH_SLAVE, SH_SLAVE_SPACE,
+    X32CD_PROFILE_KEY,
+};
+
+#[path = "support/mars_cartridge.rs"]
+mod fixture;
+
+struct Discard;
+impl AudioSink for Discard {
+    fn push(&mut self, _: PcmBatch<'_>) {}
+}
+impl EffectSink for Discard {
+    fn stage(&mut self, _: Effect) {}
+}
+
+fn run(session: &mut dyn CoreSession) -> RunOutcome {
+    session.run_frame(
+        RunControl {
+            video: true,
+            audio: false,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Discard,
+            effects: &mut Discard,
+        },
+    )
+}
+
+const VALUE: u32 = 0x1234_005a;
+
+// Each CPU has its own two longs. Warm the cached line before entering the
+// loop. A byte read on that line must report just the byte, even on 32X CD
+// where a line fill would instead report longword bus transfers.
+fn firmware() -> S32xFirmware {
+    let mut adapter = fixture::firmware();
+    for (rom, offset) in [
+        (&mut adapter.master[..], 0x1000_u32),
+        (&mut adapter.slave[..], 0x2000),
+    ] {
+        rom[..4].copy_from_slice(&16_u32.to_be_bytes());
+        rom[8..16].copy_from_slice(&[0, 0, 0, 16, 6, 3, 0xff, 0]);
+        let code = [
+            0x910e_u16, 0xe011, 0x2100, // $10 enable and purge the cache via CCR
+            0xd107, 0xd307, // $16 load R1 and R3 from $34 and $38
+            0x6212, 0xd407, // $1a warm @R1 and load R4 from $3c
+            0x2142, 0x8413, // $1e MOV.L R4,@R1; MOV.B @(3,R1),R0
+            0x2342, 0x6232, // $22 MOV.L R4,@R3; MOV.L @R3,R2
+            0xaffa, 0x0009, // $26 BRA $1e; NOP
+        ];
+        for (pair, word) in rom[16..].chunks_exact_mut(2).zip(code) {
+            pair.copy_from_slice(&word.to_be_bytes());
+        }
+        rom[0x30..0x32].copy_from_slice(&0xfe92_u16.to_be_bytes());
+        rom[0x34..0x38].copy_from_slice(&(0x0600_0000 + offset).to_be_bytes());
+        rom[0x38..0x3c].copy_from_slice(&(0x2600_0010 + offset).to_be_bytes());
+        rom[0x3c..0x40].copy_from_slice(&VALUE.to_be_bytes());
+    }
+    adapter
+}
+
+fn check_trace(session: &mut dyn CoreSession) {
+    let probe = session.probe().unwrap();
+    let cpus = probe.trace_cpus();
+    probe
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 32,
+            ..TraceConfig::for_cpus(cpus)
+        }))
+        .unwrap();
+    assert_eq!(run(session), RunOutcome::FrameDone);
+    let probe = session.probe().unwrap();
+    let log = probe.trace_log().unwrap();
+    assert_eq!(log.entries.len(), 32);
+    assert!(log.dropped > 0);
+    assert_eq!(log.total_recorded, log.dropped + 32);
+    for source in [SH_MASTER, SH_SLAVE] {
+        assert!(log.entries.iter().any(|entry| entry.source == source));
+    }
+    for pair in log.entries.windows(2) {
+        assert!(pair[0].cut.edge <= pair[1].cut.edge);
+        assert_eq!(pair[0].seq + 1, pair[1].seq);
+    }
+    for entry in &log.entries {
+        assert!(matches!(entry.source, SH_MASTER | SH_SLAVE));
+        assert!((0x1e..=0x28).contains(&entry.pc));
+        assert_eq!(entry.instruction_bytes().len(), 2);
+    }
+    probe.set_trace_logging(None).unwrap();
+}
+
+fn check_watches(session: &mut dyn CoreSession) -> Time {
+    for (source, space, offset) in [
+        (SH_MASTER, SH_MASTER_SPACE, 0x1000_u64),
+        (SH_SLAVE, SH_SLAVE_SPACE, 0x2000),
+    ] {
+        for base in [0x0600_0000 + offset, 0x2600_0010 + offset] {
+            for kind in [AccessKind::Write, AccessKind::Read] {
+                check_access(session, source, space, base, kind);
+            }
+        }
+    }
+    let probe = session.probe().unwrap();
+    assert!(!probe.armed());
+    probe.pause().unwrap()
+}
+
+fn check_access(
+    session: &mut dyn CoreSession,
+    source: SourceId,
+    space: AddressSpace,
+    base: u64,
+    kind: AccessKind,
+) {
+    let space = AccessSpace::Architectural(space);
+    let watch = |addresses, lanes, value| Rule {
+        source,
+        selector: RuleSelector::Access {
+            space,
+            addresses,
+            kind,
+            lanes,
+            phase: AccessPhase::Post,
+            value: Some(value),
+            status: None,
+            action: RuleAction::Stop,
+        },
+    };
+    // Only the last lane is selected. Longword filters compare all four bytes.
+    let byte = kind == AccessKind::Read && base < 0x2000_0000;
+    let value = if byte { 0x5a } else { u64::from(VALUE) };
+    let probe = session.probe().unwrap();
+    let range = base + 2..=base + 3;
+    let hit = probe.set_rule(watch(range.clone(), 1, value)).unwrap();
+    let wrong_value = probe.set_rule(watch(range.clone(), 1, value ^ 1)).unwrap();
+    let wrong_lane = probe.set_rule(watch(range, 8, value)).unwrap();
+    let outside = probe
+        .set_rule(watch(base + 4..=base + 7, 0xf, value))
+        .unwrap();
+    let RunOutcome::Stopped(reason) = run(session) else {
+        panic!("no {kind:?} stop for {source:?} at {base:#x}");
+    };
+    assert_eq!(reason.stops.len(), 1, "{reason:?}");
+    let stop = &reason.stops[0];
+    assert_eq!((stop.source, stop.rule_id), (source, hit));
+    assert_eq!(
+        stop.detail,
+        StopDetail::Access {
+            space,
+            address: if byte { base + 3 } else { base },
+            kind,
+            lanes: if byte { 1 } else { 0xf },
+            phase: AccessPhase::Post,
+            value: Some(value),
+            status: None,
+        }
+    );
+    for id in [hit, wrong_value, wrong_lane, outside] {
+        session.probe().unwrap().clear_rule(id).unwrap();
+    }
+}
+
+#[test]
+fn cartridge_traces_and_watches_both_sh2s_and_writes_at_the_stop() {
+    let mut session = MdSettings::default()
+        .load_s32x(
+            &fixture::cartridge(),
+            Format::Raw,
+            Box::default(),
+            firmware(),
+            NonZeroU64::MIN,
+            None,
+        )
+        .unwrap();
+    check_trace(&mut session);
+    let cut = check_watches(&mut session);
+    let probe = session.probe().unwrap();
+    for address in [0x2600_3000, 0x2400_0010] {
+        let write = |probe: &mut dyn top_host_api::Probe, at| {
+            probe.write_bytes(SH_SLAVE_SPACE, address, &[0xab, 0xcd], at)
+        };
+        assert_eq!(
+            write(probe, Time::md(cut.edge - 1)),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(
+            write(probe, Time::md(cut.edge + 1)),
+            Err(DebugError::InvalidTarget)
+        );
+        write(probe, cut).unwrap();
+        let mut bytes = [0; 2];
+        probe.peek(SH_MASTER_SPACE, address, &mut bytes).unwrap();
+        assert_eq!(bytes, [0xab, 0xcd]);
+    }
+}
+
+#[test]
+fn exact_cd_traces_and_watches_both_sh2s() {
+    let mut bios = vec![0; CD_BIOS_LEN];
+    bios[..8].copy_from_slice(&0xff_ff00_0000_0200_u64.to_be_bytes());
+    // Enable MARS, release both processors, then spin.
+    let main = [0x33fc_u16, 1, 0xa1, 0x5100, 0x33fc, 3, 0xa1, 0x5100, 0x60fe];
+    for (pair, word) in bios[0x200..].chunks_exact_mut(2).zip(main) {
+        pair.copy_from_slice(&word.to_be_bytes());
+    }
+    let cd = CdBios::new(
+        bios.into(),
+        CdRegion::Usa,
+        CdModel::Model1,
+        CdBiosStatus::Candidate,
+    )
+    .unwrap();
+    let mut settings = MdSettings::default();
+    settings.add_x32cd_options();
+    settings.select(X32CD_PROFILE_KEY, "exact").unwrap();
+    let mut session = settings
+        .load_x32cd_disc(
+            S32xCdFirmware {
+                cd,
+                adapter: firmware(),
+            },
+            Vec::new(),
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+    check_trace(&mut session);
+    check_watches(&mut session);
+}

@@ -151,8 +151,8 @@ The repository LICENSE contains the full MPL-2.0 text.
 smartstring 1.0.1 is used under MPL-2.0 under its MPL-2.0-or-later grant.
 Source is available at https://docs.rs/crate/smartstring/1.0.1/source/.
 
-The built-in scanlines, scale2x, and scale4x presets are original Tower of
-Power code licensed under MPL-2.0. Scale2x and Scale4x use the algorithm
+The built-in scanlines, crt-beam, scale2x, and scale4x presets are original
+Tower of Power code licensed under MPL-2.0. Scale2x and Scale4x use the algorithm
 described at https://www.scale2x.it/algorithm.
 
 glslang-sys 0.8.1+275822a statically links the native glslang compiler at

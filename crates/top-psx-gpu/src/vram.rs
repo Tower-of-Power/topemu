@@ -85,29 +85,42 @@ pub(crate) fn write(memory: &mut VideoMemory, at: usize, value: u16, rule: MaskR
     memory.set(at, if rule.set { value | MASK } else { value });
 }
 
-/// Fills an area (note 5). The arguments are the three command words.
-pub(crate) fn fill(memory: &mut VideoMemory, colour: u32, corner: u32, size: u32) {
+/// Fills an area (note 5) and returns the half clocks it took (note 26).
+pub(crate) fn fill(
+    memory: &mut VideoMemory,
+    colour: u32,
+    corner: u32,
+    size: u32,
+    skip: Option<u32>,
+) -> u32 {
     let value = colour15(colour);
     let left = corner & 0x3f0;
     let top = corner >> 16 & 0x1ff;
     let width = ((size & 0x3ff) + 0xf) & !0xf;
     let height = size >> 16 & 0x1ff;
+    let mut work = 46;
     for y in top..top + height {
+        if skip == Some(y & 1) {
+            continue;
+        }
+        work += 9 + width / 8;
         for x in left..left + width {
             memory.set(index(x, y), value);
         }
     }
+    work
 }
 
 /// Copies an area inside video memory (notes 6 to 8). The arguments are
 /// the three parameter words.
-pub(crate) fn copy(memory: &mut VideoMemory, from: u32, to: u32, size: u32, rule: MaskRule) {
+pub(crate) fn copy(memory: &mut VideoMemory, from: u32, to: u32, size: u32, rule: MaskRule) -> u32 {
     let mut source = Transfer::new(from, size);
     let mut target = Transfer::new(to, size);
     while let (Some(read), Some(at)) = (source.advance(), target.advance()) {
         let value = memory.get(read);
         write(memory, at, value, rule);
     }
+    2 * u32::from(source.width) * u32::from(source.height)
 }
 
 /// An area being copied, with the position of the next pixel.

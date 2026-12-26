@@ -77,6 +77,8 @@
 //!         bits 5..0 display on for R1, R0, N3, N2, N1, N0
 //! SPCTL   bits 13..12 SPCCCS, bits 10..8 SPCCN, bit 5 SPCLMD, bit 4 SPWINEN,
 //!         bits 3..0 SPTYPE
+//! CCCTL   bit 15 BOKEN, bits 14..12 BOKN, bit 10 EXCCEN, bit 9 CCRTMD,
+//!         bit 8 CCMD, bits 6..0 colour calculation enables
 //! ```
 //!
 //! ## Behaviour and quirks
@@ -190,6 +192,12 @@
 //!     code together (mode 2). Official \[1] pp. 227 to 229. In the settings that
 //!     \[1] forbids, a direct colour in mode 2 acts as in mode 1, and mode 3
 //!     clears the bit. Reading of \[3].
+//! 20. **Colour calculation enables.** CCCTL bits 0 to 6 request calculation
+//!     for NBG0 (or RBG1), NBG1 (or the external screen), NBG2, NBG3, RBG0,
+//!     line colour and sprites respectively. Bit 10 enables extended
+//!     calculation and bit 15 gradation. Selecting a mode or a gradation
+//!     screen alone enables neither. Official \[1] pp. 240 to 242. The
+//!     front-layer mixer cannot yet resolve a line using these effects.
 //!
 //! ## Known unknowns
 //!

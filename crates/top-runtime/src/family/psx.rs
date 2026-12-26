@@ -199,6 +199,80 @@ mod tests {
         launch::psx::CARD_LEN,
     };
 
+    /// Issue #4301. The 3.0 North American firmware submits a long list
+    /// while drawing the logo. A broken link leaves channel 2 busy at zero.
+    /// Observe the list through completion with and without a disc.
+    #[test]
+    #[ignore = "set PSX_BIOS to North American firmware 3.0 and optionally PSX_DISC to a disc"]
+    fn retail_logo_list_completes() {
+        use crate::launch::psx::{ConsoleRegion, resolve_firmware};
+        use std::{env, path::Path};
+        use top_content::{ImportOptions, StreamOptions, playstation_lead_in, stream_disc};
+        use top_core::psx::{DiscSet, Machine};
+
+        const SECOND: u64 = 33_868_800;
+        let path = env::var_os("PSX_BIOS").expect("PSX_BIOS");
+        let firmware = resolve_firmware(
+            ConsoleRegion::NorthAmerica,
+            Some(Path::new(&path)),
+            Path::new(""),
+        )
+        .unwrap();
+        let discs = env::var_os("PSX_DISC").map_or_else(DiscSet::default, |path| {
+            let disc = stream_disc(
+                Path::new(&path),
+                &ImportOptions::new(),
+                &StreamOptions::default(),
+            )
+            .unwrap();
+            let lead = playstation_lead_in(disc.toc()).unwrap();
+            DiscSet::new([disc.toc().clone().with_lead_in(lead)].into()).unwrap()
+        });
+        let mut machine = Machine::new(firmware.profile, firmware.bytes[..].into(), discs).unwrap();
+        let mut previous = None;
+        let mut nodes = 0;
+        let mut longest = 0;
+        let mut last_progress = 0;
+        for half in 1..=24 {
+            while machine.board().clock() < half * SECOND / 2 {
+                machine.step().unwrap();
+                let board = machine.board();
+                let dma = board.gpu_dma();
+                let address = (dma.busy() && dma.chcr() & 0x600 == 0x400).then(|| dma.madr());
+                if address != previous {
+                    if address.is_some() {
+                        nodes += 1;
+                    } else {
+                        longest = longest.max(nodes);
+                        nodes = 0;
+                    }
+                    last_progress = board.clock();
+                    previous = address;
+                }
+                assert!(
+                    address != Some(0) || board.clock() - last_progress < SECOND / 4,
+                    "DMA2 stuck at zero after {nodes} links at clock {}",
+                    board.clock()
+                );
+            }
+            let board = machine.board();
+            let display = board.gpu().display();
+            let light: u64 = board
+                .video_memory()
+                .iter()
+                .map(|p| u64::from(p & 0x7fff))
+                .sum();
+            eprintln!(
+                "clock {} PC {:08x} display {:02x} off {} VRAM sum {light} longest list {longest}",
+                board.clock(),
+                machine.cpu().pc(),
+                display.mode,
+                display.off
+            );
+        }
+        assert!(longest >= 500, "longest completed list had {longest} links");
+    }
+
     #[test]
     fn the_lists_are_what_the_session_answers() {
         let session = crate::launch::psx::tests::session();

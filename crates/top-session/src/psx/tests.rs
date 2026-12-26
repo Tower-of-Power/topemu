@@ -204,6 +204,42 @@ fn every_dot_width_fills_the_same_window() {
     }
 }
 
+/// A red vertical stripe, 16 dots wide. Keep writing the initial display
+/// mode long enough to reach the visible lines, then change it just once.
+#[test]
+fn a_mode_change_inside_a_field_gives_whole_cells_then_native_dots() {
+    const GP0: u32 = 0x1f80_1810;
+    const GP1: u32 = 0x1f80_1814;
+    let mut stores = vec![
+        (GP0, 0x0200_00f8),
+        (GP0, 0),
+        (GP0, 0x00f0_0010),
+        (GP0, 0x0200_f800),
+        (GP0, 16),
+        (GP0, 0x00f0_0010),
+        (GP1, COLUMNS),
+        (GP1, NTSC_LINES),
+        (GP1, 0x0300_0000),
+    ];
+    stores.extend(core::iter::repeat_n((GP1, 0x0800_0000), 512));
+    stores.push((GP1, 0x0800_0001));
+    let mut session = with(NTSC, firmware(&stores), DiscSet::default());
+
+    let mixed = run(&mut session).0;
+    let info = session.av_info();
+    assert_eq!((info.width, info.max_width), (1_280, 1_280));
+    assert_eq!((mixed.width, mixed.height), (1_280, 240));
+    // Ten clocks per dot at the top, eight at the bottom. Each cell is two.
+    for (row, cells) in [(0, 5), (239, 4)] {
+        assert!((0..16 * cells).all(|x| mixed.at(x, row) == RED));
+        assert_eq!(mixed.at(16 * cells, row), GREEN);
+    }
+
+    let native = run(&mut session).0;
+    assert_eq!(native.width, 320);
+    assert_eq!([15, 16].map(|x| native.at(x, 0)), [RED, GREEN]);
+}
+
 /// The program moves its picture 16 dots to the right and 3 lines down.
 #[test]
 fn a_moved_picture_moves() {

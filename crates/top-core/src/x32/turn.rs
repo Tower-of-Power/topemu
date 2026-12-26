@@ -4,13 +4,28 @@
 use top_sh7604::PlayState;
 use top_state::pod_struct;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(crate) struct Turns {
     now: u64,
     pub cpu: [PlayState; 2],
 }
 pod_struct!(Turns {1=>now:u64,2=>cpu:[PlayState;2]});
+
+impl Default for Turns {
+    fn default() -> Self {
+        Self::power_on()
+    }
+}
+
 impl Turns {
+    fn power_on() -> Self {
+        // At tick zero both SHs still have to fetch their reset vectors.
+        Self {
+            now: 0,
+            cpu: [PlayState::default(); 2],
+        }
+    }
+
     pub fn valid(&self, cut: u64) -> bool {
         self.now == cut && self.cpu.iter().all(PlayState::valid)
     }

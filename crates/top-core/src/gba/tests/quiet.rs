@@ -199,6 +199,84 @@ fn quiet_stretches_match_single_steps() {
     }
 }
 
+#[test]
+fn plain_image_excludes_device_reads_and_overlays() {
+    use super::{GbaCartConfig, SaveHardware, mounted};
+    use crate::gba::cart::{GpioReadback, GpioWiring};
+    use top_cheats::{Kind, gba::decode_raw};
+
+    let rom = [0x46c0; 128];
+    let gpio = GbaCartConfig {
+        gpio: Some(GpioWiring {
+            rtc: true,
+            solar: false,
+            gyro: false,
+            rumble: false,
+            readback: GpioReadback::Device,
+        }),
+        ..GbaCartConfig::default()
+    };
+    for (save, config) in [
+        (SaveHardware::None, gpio),
+        (SaveHardware::EepromUnresolved, GbaCartConfig::default()),
+    ] {
+        let mut system = mounted(&rom, save, config).unwrap();
+        setup(&mut system, |m| assert!(!m.devices.cart.plain_image()));
+    }
+
+    let mut system = rom_cpu(&rom, true, true);
+    setup(&mut system, |m| {
+        let slot = &mut m.devices.cart;
+        assert!(slot.plain_image());
+        let patch = decode_raw(Kind::Rom, "08000004:4321").unwrap();
+        let pak = slot.0.as_mut().unwrap();
+        assert!(pak.install_overlay([patch].into_iter()));
+        assert!(!slot.plain_image());
+    });
+}
+
+#[test]
+fn prefetch_bursts_match_single_steps() {
+    // Load and store in EWRAM, multiply, read a ROM literal and branch back.
+    // The internal cycles let the stream run, the literal stops it.
+    let arm = [
+        0x2402, 0xe3a0, 0x3000, 0xe592, 0x4004, 0xe592, 0x0090, 0xe003, 0x3000, 0xe582, 0x1008,
+        0xe59f, 0xfff9, 0xeaff, 0, 0, 0, 0, 0x4321, 0x8765,
+    ];
+    let thumb = [
+        0x2202, 0x0612, 0x6813, 0x4343, 0x6013, 0x4c02, 0xe7fa, 0, 0, 0, 0x4321, 0x8765,
+    ];
+    for (code, thumb) in [(arm.as_slice(), false), (thumb.as_slice(), true)] {
+        for wait in [0, 0x4000, 0x400c, 0x4010, 0x4317] {
+            let mounted = || {
+                let mut system = rom_cpu(code, thumb, true);
+                setup(&mut system, |m| {
+                    m.board.waitcnt = wait;
+                    assert!(m.devices.cart.plain_image());
+                });
+                system
+            };
+            let (mut quiet, mut single) = (mounted(), mounted());
+            let (mut fast, mut slow) = (Output::default(), Output::default());
+            let mut cycle = 0;
+            for span in (1..=35).chain([127, 512, 2048, 1024]) {
+                cycle += span;
+                let to = cut(cycle);
+                while quiet.gba_cut() < to {
+                    let field = quiet.gba_field();
+                    quiet.run_gba_field_prefix(field, to, &mut fast).unwrap();
+                }
+                step_to(&mut single, to, &mut slow);
+                assert!(
+                    state(&mut quiet) == state(&mut single),
+                    "thumb={thumb} wait={wait:#x} cycle={cycle}"
+                );
+                assert!(fast == slow);
+            }
+        }
+    }
+}
+
 /// Keeps the first diagnostic of each kind, as a session does.
 struct Collector {
     output: Output,

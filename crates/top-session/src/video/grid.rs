@@ -6,7 +6,7 @@
 //! passes the width the session declared, dots are sampled at cell centres.
 
 use core::ops::Range;
-use top_host_api::{Field, PixelCode, Span};
+use top_core::av::{PixelCode, SourceSpan};
 
 /// The columns of one host picture over a window of line ticks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,33 +17,27 @@ pub(crate) struct CellGrid {
 }
 
 impl CellGrid {
-    /// The grid for the spans of `field` inside the window, which is a tick
-    /// range of each line and a range of raster numbers. A field with nothing
-    /// there gets one dot per `idle` ticks. The width is from 1 to `max_width`.
+    /// The caller selects the rasters and removes blank borders. Only dots
+    /// inside the horizontal window choose the cell. Without any, keep the
+    /// caller's idle width. The result is always in `1..=max_width`.
     pub(crate) fn new(
-        field: &Field<'_>,
+        spans: impl IntoIterator<Item = SourceSpan>,
         window: &Range<u64>,
-        rasters: &Range<u16>,
-        idle: u64,
+        idle_width: u32,
         max_width: u32,
     ) -> Self {
         let ticks = window.end.saturating_sub(window.start).max(1);
+        let max_width = max_width.max(1);
         let mut periods: Option<(u64, bool)> = None;
         let mut cell = ticks;
-        let visible = field
-            .lines
-            .iter()
-            .filter(|line| rasters.contains(&line.raster))
-            .filter_map(|line| {
-                field
-                    .spans
-                    .get(line.spans.start as usize..line.spans.end as usize)
-            })
-            .flatten()
-            .filter(|span| {
-                span.period != 0 && span.start < window.end && span_end(span) > window.start
-            });
-        for span in visible {
+        for span in spans {
+            if span.count == 0
+                || span.period == 0
+                || span.start >= window.end
+                || span_end(&span) <= window.start
+            {
+                continue;
+            }
             periods = Some(match periods {
                 None => (span.period, true),
                 Some((period, one)) => (period, one && period == span.period),
@@ -51,11 +45,16 @@ impl CellGrid {
             cell = gcd(cell, gcd(span.period, span.start.abs_diff(window.start)));
         }
         let cell = match periods {
-            None => idle.max(1),
+            None => {
+                return Self {
+                    start: window.start,
+                    ticks,
+                    width: idle_width.clamp(1, max_width),
+                };
+            }
             Some((period, true)) => period,
             Some((_, false)) => cell,
         };
-        let max_width = max_width.max(1);
         match u32::try_from(ticks.div_ceil(cell)) {
             // A last dot cut by the window keeps its full width.
             Ok(width) if width <= max_width => Self {
@@ -78,7 +77,7 @@ impl CellGrid {
     /// Write one line's dots over `row`, which holds `width` blank cells.
     pub(crate) fn paint<T: Copy>(
         self,
-        spans: &[Span],
+        spans: impl IntoIterator<Item = SourceSpan>,
         codes: &[PixelCode],
         row: &mut [T],
         colour: impl Fn(PixelCode) -> T,
@@ -115,7 +114,7 @@ impl CellGrid {
     }
 }
 
-fn span_end(span: &Span) -> u64 {
+fn span_end(span: &SourceSpan) -> u64 {
     span.period
         .saturating_mul(u64::from(span.count))
         .saturating_add(span.start)
@@ -131,14 +130,11 @@ const fn gcd(mut a: u64, mut b: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use alloc::{vec, vec::Vec};
-    use top_host_api::{Aperture, FieldInfo, Line, Parity, SourceId, Time, VideoStandard};
 
     use super::*;
 
-    const RASTERS: Range<u16> = 0..8;
-
-    fn span(start: u64, period: u64, count: u16, first: u32) -> Span {
-        Span {
+    fn span(start: u64, period: u64, count: u16, first: u32) -> SourceSpan {
+        SourceSpan {
             start,
             period,
             count,
@@ -146,41 +142,14 @@ mod tests {
         }
     }
 
-    /// One line per span, on rasters from zero.
-    fn grid(spans: &[Span], window: &Range<u64>, max_width: u32) -> CellGrid {
-        let lines: Vec<_> = (0..)
-            .zip(spans)
-            .map(|(index, _)| Line {
-                raster: index,
-                source: SourceId(0),
-                origin: Time::default(),
-                spans: u32::from(index)..u32::from(index) + 1,
-            })
-            .collect();
-        let field = Field {
-            info: FieldInfo {
-                index: 0,
-                aperture: Aperture::FullRaster,
-                start: Time::default(),
-                end: Time::default(),
-                standard: VideoStandard::Ntsc,
-                parity: Parity::Progressive,
-                aligned: true,
-                complete: true,
-                start_cut: None,
-            },
-            lines: &lines,
-            spans,
-            codes: &[],
-            select: &[],
-        };
-        CellGrid::new(&field, window, &RASTERS, 4, max_width)
+    fn grid(spans: &[SourceSpan], window: &Range<u64>, max_width: u32) -> CellGrid {
+        CellGrid::new(spans.iter().copied(), window, 15, max_width)
     }
 
-    fn row(grid: CellGrid, span: Span, codes: u32) -> Vec<u32> {
+    fn row(grid: CellGrid, span: SourceSpan, codes: u32) -> Vec<u32> {
         let codes: Vec<_> = (1..=codes).map(PixelCode).collect();
         let mut row = vec![0; grid.width() as usize];
-        grid.paint(&[span], &codes, &mut row, |code| code.0);
+        grid.paint([span], &codes, &mut row, |code| code.0);
         row
     }
 
@@ -226,7 +195,8 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_field_uses_the_idle_period() {
+    fn an_empty_field_uses_the_bounded_idle_width() {
         assert_eq!(grid(&[], &(100..160), 640).width(), 15);
+        assert_eq!(grid(&[], &(100..160), 5).width(), 5);
     }
 }

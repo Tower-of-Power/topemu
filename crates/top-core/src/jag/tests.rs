@@ -2,6 +2,7 @@
 use alloc::{string::String, vec, vec::Vec};
 use core::num::NonZeroU64;
 
+use top_bus::av::{FrameSink, PixelCode, Span};
 use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent};
 use top_time::Time;
 
@@ -1392,19 +1393,31 @@ fn assert_round_trips(sys: &mut System<Jag>, advance: impl Fn(&mut System<Jag>))
     sys.load(&mut slot).unwrap();
 }
 
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Video(Vec<(Span, Vec<PixelCode>)>);
+
+impl FrameSink for Video {
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        self.0.push((span, codes.to_vec()));
+    }
+}
+
+fn capture<X: Exec>(sys: &mut System<Jag>, exec: &mut X, at: u64) -> (Video, JerryPcm)
+where
+    X::Obs: Rewind,
+{
+    let mut slot = sys.slot();
+    let cut = Time::jag(at);
+    let (mut video, mut audio) = (Video::default(), JerryPcm::default());
+    assert!(matches!(
+        sys.jag_run_until_av(exec, cut, &mut slot, &mut video, &mut audio),
+        RunOutcome::Reached(t) if t == cut
+    ));
+    (video, audio)
+}
+
 #[test]
 fn idle_spans_match_plain_ticks_across_cuts_and_restores() {
-    use top_bus::av::{FrameSink, PixelCode, Span};
-
-    #[derive(Debug, Default, PartialEq, Eq)]
-    struct Video(Vec<(Span, Vec<PixelCode>)>);
-
-    impl FrameSink for Video {
-        fn span(&mut self, span: Span, codes: &[PixelCode]) {
-            self.0.push((span, codes.to_vec()));
-        }
-    }
-
     fn make(video: bool) -> System<Jag> {
         let mut fitted = firmware(Profile::default());
         let writes = [
@@ -1426,20 +1439,6 @@ fn idle_spans_match_plain_ticks_across_cuts_and_restores() {
         fitted.console.bytes[0x100..0x100 + program.len()].copy_from_slice(&program);
         fitted.console = Image::new(&fitted.console.bytes);
         System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap()
-    }
-
-    fn capture<X: Exec>(sys: &mut System<Jag>, exec: &mut X, at: u64) -> (Video, JerryPcm)
-    where
-        X::Obs: Rewind,
-    {
-        let mut slot = sys.slot();
-        let cut = Time::jag(at);
-        let (mut video, mut audio) = (Video::default(), JerryPcm::default());
-        assert!(matches!(
-            sys.jag_run_until_av(exec, cut, &mut slot, &mut video, &mut audio),
-            RunOutcome::Reached(t) if t == cut
-        ));
-        (video, audio)
     }
 
     fn file(sys: &mut System<Jag>) -> Vec<u8> {
@@ -2173,15 +2172,15 @@ fn guest_starts_gpu_op_and_blitter_from_cold_reset() {
     }
 }
 
-/// Work counted for each stage, and whether the stage was entered.
+/// Work and number of entries for each stage.
 #[derive(Clone, Copy)]
-struct Stages<'a>(&'a [core::cell::Cell<(u64, bool)>; Stage::ALL.len()]);
+struct Stages<'a>(&'a [core::cell::Cell<(u64, u64)>; Stage::ALL.len()]);
 
 impl Hooks for Stages<'_> {
     type Guard = ();
     fn scope(self, stage: Stage) {
         let cell = &self.0[stage as usize];
-        cell.set((cell.get().0, true));
+        cell.set((cell.get().0, cell.get().1 + 1));
     }
     fn work(self, stage: Stage, count: u64) {
         let cell = &self.0[stage as usize];
@@ -2224,9 +2223,94 @@ fn measured_stages_change_nothing_and_count_the_work_of_each_component() {
             assert_eq!(position(&measured), position(&plain), "{execution:?}");
             for &stage in expected {
                 let (work, entered) = cells[stage as usize].get();
-                assert!(work > 0 && entered, "{execution:?} {}", stage.label());
+                assert!(work > 0 && entered > 0, "{execution:?} {}", stage.label());
             }
         }
+    }
+}
+
+#[test]
+fn sampled_jaguar_stages_preserve_output_and_count_every_component_with_sparse_callbacks() {
+    use super::ExecutionProfile;
+    use crate::profile::{Callbacks, SampleCallbacks};
+    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static PENDING: AtomicBool = AtomicBool::new(false);
+    static TIMED: [AtomicBool; Stage::ALL.len()] =
+        [const { AtomicBool::new(false) }; Stage::ALL.len()];
+    static SEGMENTS: [AtomicU64; Stage::ALL.len()] =
+        [const { AtomicU64::new(0) }; Stage::ALL.len()];
+    static WORK: [AtomicU64; Stage::ALL.len()] = [const { AtomicU64::new(0) }; Stage::ALL.len()];
+
+    let hooks = Callbacks {
+        enter: |stage| assert_eq!(stage, Stage::Scheduler),
+        exit: |stage| assert_eq!(stage, Stage::Scheduler),
+        work: |_, _| panic!("sampled work must be batched"),
+        sampling: Some(SampleCallbacks {
+            boundary: |previous, next| {
+                CALLS.fetch_add(1, Relaxed);
+                if PENDING.swap(next, Relaxed) {
+                    TIMED[previous as usize].store(true, Relaxed);
+                }
+            },
+            totals: |stage, segments, work| {
+                SEGMENTS[stage as usize].fetch_add(segments, Relaxed);
+                WORK[stage as usize].fetch_add(work, Relaxed);
+            },
+        }),
+        inclusive_regions: false,
+    };
+
+    for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+        let boot = || power_on_with_profile(startup_firmware(), None, execution);
+        let mut plain = boot();
+        let end = 8192 * plain.jag_timebase().system_period().get();
+        let expected = capture(&mut plain, &mut Play, end);
+        let cells = core::array::from_fn(|_| core::cell::Cell::default());
+        let mut full = boot();
+        assert_eq!(
+            capture(&mut full, &mut ProfiledPlay(Stages(&cells)), end),
+            expected
+        );
+
+        let mut sampled = boot();
+        let mut slot = sampled.slot();
+        let (mut video, mut audio) = (Video::default(), JerryPcm::default());
+        let cut = Time::jag(end);
+        assert_eq!(
+            sampled.jag_run_profiled_until_av(hooks, cut, &mut slot, &mut video, &mut audio),
+            RunOutcome::Reached(cut)
+        );
+        assert_eq!((video, audio), expected);
+        assert_eq!(position(&sampled), position(&plain));
+        assert!(!PENDING.load(Relaxed));
+        for stage in [
+            Stage::M68000,
+            Stage::JagGpu,
+            Stage::JagBlitter,
+            Stage::JagObjects,
+        ] {
+            assert!(WORK[stage as usize].load(Relaxed) > 0, "{stage:?}");
+        }
+        let visits: u64 = cells.iter().map(|cell| cell.get().1).sum();
+        for stage in Stage::ALL {
+            let i = stage as usize;
+            let (work, entries) = cells[i].get();
+            let segments = if stage == Stage::Scheduler {
+                visits + 1
+            } else {
+                entries
+            };
+            assert_eq!(SEGMENTS[i].swap(0, Relaxed), segments, "{stage:?}");
+            assert_eq!(WORK[i].swap(0, Relaxed), work, "{stage:?}");
+            assert_eq!(TIMED[i].swap(false, Relaxed), segments > 0, "{stage:?}");
+        }
+        let callbacks = CALLS.swap(0, Relaxed);
+        assert!(
+            callbacks * 16 < visits,
+            "{callbacks} callbacks for {visits} visits"
+        );
     }
 }
 

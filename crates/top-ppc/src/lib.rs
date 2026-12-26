@@ -92,8 +92,18 @@
 //!    address. `stwcx.` stores if any reservation exists, whatever its own
 //!    address, and clears it. A write into the block by another device
 //!    clears it too ([`Cpu::snoop_write`]) \[1] p. 2-37, 2-38.
-//! 7. **Reset state.** `MSR` = `0x00000040` (`IP` set), execution starts at
-//!    `0xFFF00100` \[1] p. 4-19.
+//! 7. **Reset and interrupt inputs.** Hard reset sets `MSR` to
+//!    `0x00000040` and starts execution at `0xFFF00100` \[1] p. 4-19.
+//!    A falling edge on `SRESET` requests a recoverable system reset. The
+//!    current instruction can complete or fault first. At the boundary the
+//!    reset takes precedence over `SMI`, `INT` and the decrementer even with
+//!    `MSR[EE]` clear. Those three need `EE` and rank in that order. `SMI`
+//!    and `INT` are levels \[8] table 4-3, §§4.1.2, 7.2.9.1–2 and 7.2.9.6.2.
+//!    Soft reset saves the next PC and machine state as in note 4 and
+//!    disables the instruction cache (`HID0[ICE]` clears). The reset-specific
+//!    table 4-10 and §§4.5.1 and 8.7.3 of \[8] preserve `IP` for soft reset.
+//!    The generic table 4-8 shows the high prefix for all resets. Confidence
+//!    is `official` for the 603e, inferred for the 603 as described below.
 //! 8. **Alignment.** Integer loads and stores accept any address. `lmw`,
 //!    `stmw`, `lwarx`, `stwcx.` and the floating-point loads and stores need
 //!    a word-aligned one, and `dcbz` needs memory that the unlocked data
@@ -181,6 +191,10 @@
 //!   (`cpu/ppc/ppcopcodes.cpp:489-557`, `cpu/ppc/ppcfpopcodes.cpp:604-632`,
 //!   `958-1013`, `1227-1234`) and its instruction vectors (`cpu/ppc/test`),
 //!   whose origin is not stated.
+//! - \[8] Motorola / Freescale, [*`MPC603e` RISC Microprocessor User's
+//!   Manual*](https://www.nxp.com/docs/en/reference-manual/MPC603EUM.pdf)
+//!   (MPC603EUM/AD, Rev. 3, 2002). `HID0` table 2-2, priority pp. 4-7 to
+//!   4-9, reset pp. 4-17 to 4-19 and 8-41, inputs pp. 7-23 to 7-26.
 //!
 //! `tests/corpus.rs` runs \[6] and the vectors of \[7]. It lists the rows
 //! whose result depends on the model, with the value this core gives.

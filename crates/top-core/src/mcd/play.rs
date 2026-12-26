@@ -17,8 +17,8 @@ pub(super) use pac::{PacCache, join_pac_raster, pac_access};
 
 use core::cmp::Ordering;
 use top_bus::{
-    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, RecordPhase,
-    SampleAt, Size, Stop, Timing, Transaction,
+    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Observer,
+    RecordPhase, SampleAt, Size, Stop, Timing, Transaction,
 };
 use top_m68000::Inputs;
 use top_state::{MemBlock, Stateful};
@@ -264,7 +264,10 @@ impl CdPlayView<'_> {
 
 /// Split-borrow view of all CD peripherals excluding `Island::cpu`, allowing
 /// `SubPlayBus` to catch up CD devices directly inside `M68000::run`.
-struct SubPeripherals<'a, const PAC: bool> {
+struct SubPeripherals<'a, const PAC: bool, O> {
+    // Stamp beats may also retire inside an inline Sub access. Keep the
+    // observer with the borrowed peripherals for the duration of this run.
+    observer: Option<&'a mut O>,
     diagnostics: &'a mut crate::diagnostics::Ring,
     pac: &'a mut Option<crate::mld::Bridge>,
     pac_cache: &'a mut Option<Box<PacCache>>,
@@ -287,7 +290,7 @@ struct SubPeripherals<'a, const PAC: bool> {
     cycle: &'a mut Transaction,
 }
 
-impl<const PAC: bool> SubPeripherals<'_, PAC> {
+impl<const PAC: bool, O: Observer> SubPeripherals<'_, PAC, O> {
     #[inline]
     fn access_prg(&mut self, req: &CycleReq) -> u32 {
         let word = self
@@ -458,6 +461,7 @@ impl<const PAC: bool> SubPeripherals<'_, PAC> {
                     self.gate.word.stamp_priority(),
                     false,
                     self.diagnostics,
+                    self.observer.as_deref_mut(),
                 )
                 .map_err(|why| (cd(edge), why.into()))?;
                 if result.finished {
@@ -868,7 +872,7 @@ impl CdPlayView<'_> {
         }
 
         if exec.device_stop.is_none() {
-            self.finish_play::<PAC>(md, hooks, &t, target)?;
+            self.finish_play::<PAC, _>(md, hooks, &t, target, exec.exec.observer())?;
             if PAC {
                 self.join_raster(md, &t, target);
             }
@@ -906,15 +910,16 @@ impl CdPlayView<'_> {
         );
     }
 
-    pub(crate) fn finish_play<const PAC: bool>(
+    pub(crate) fn finish_play<const PAC: bool, O: Observer>(
         &mut self,
         md: &mut MdMachine,
         hooks: impl Hooks,
         t: &DomainTimebase,
         target: Time,
+        observer: Option<&mut O>,
     ) -> Result<(), (Time, crate::RunFault)> {
         // Reconcile any drive or stamp deadlines strictly before `target`.
-        let (_, mut periph) = self.split_sub::<PAC>(md);
+        let (_, mut periph) = self.split_sub::<PAC, _>(md, observer);
         {
             let _drive = hooks.scope(Stage::CdDrive);
             periph.drive_before_play(t, target)?;
@@ -931,10 +936,11 @@ impl CdPlayView<'_> {
         Ok(())
     }
 
-    fn split_sub<'a, const PAC: bool>(
+    fn split_sub<'a, const PAC: bool, O>(
         &'a mut self,
         md: &'a mut MdMachine,
-    ) -> (&'a mut top_m68000::M68000, SubPeripherals<'a, PAC>) {
+        observer: Option<&'a mut O>,
+    ) -> (&'a mut top_m68000::M68000, SubPeripherals<'a, PAC, O>) {
         let Island {
             diagnostics,
             cpu,
@@ -958,6 +964,7 @@ impl CdPlayView<'_> {
         (
             cpu,
             SubPeripherals {
+                observer,
                 diagnostics,
                 md,
                 pac,
@@ -1196,7 +1203,7 @@ impl CdPlayView<'_> {
             ipl: lines.ipl.sample(t, &IPL, cur),
         };
         let saved = c.cpu_image();
-        let (cpu, mut periph) = self.split_sub::<false>(md);
+        let (cpu, mut periph) = self.split_sub::<false, crate::Silent>(md, None);
         if let Some(effect) = cycle.pending_effect() {
             if effect >= bound {
                 return (t.align_up(&MD, cd(bound)).min(end_md), None);
@@ -1204,7 +1211,7 @@ impl CdPlayView<'_> {
             let data = periph.access_prg(cycle.req());
             assert!(periph.cycle.apply_effect(data, CycleStatus::Ok));
         }
-        let mut port = SubPlayBus::<false, true, _> {
+        let mut port = SubPlayBus::<false, true, _, _> {
             hooks,
             retired: 0,
             periph,
@@ -1283,7 +1290,7 @@ impl CdPlayView<'_> {
             // Deliver any drive IRQ events strictly before `cur`.
             if self.next_drive_irq_cd::<PAC>(t).is_some_and(|e| e <= cur) {
                 let _drive = hooks.scope(Stage::CdDrive);
-                let (_, mut periph) = self.split_sub::<PAC>(md);
+                let (_, mut periph) = self.split_sub::<PAC, crate::Silent>(md, None);
                 periph.drive_before_play(t, cd(cur))?;
             }
 
@@ -1292,14 +1299,14 @@ impl CdPlayView<'_> {
             if self.c.gate.graphics.active() {
                 let step_osc = cur.saturating_add(1).min(osc_limit);
                 let step_cd = cur.saturating_add(4).min(target_cd);
-                let (_, mut periph) = self.split_sub::<PAC>(md);
+                let (_, mut periph) = self.split_sub::<PAC, _>(md, exec.exec.observer());
                 periph.advance_cdc_and_stamp_play(hooks, t, step_cd, step_osc)?;
             }
 
             // Commit any CDC DMA beat due at or before `cur` if DTEI could fire now.
             if self.c.cdc.dtei_irq_edge().is_some_and(|e| e <= cur) {
                 let step_cd = cur.saturating_add(4).min(target_cd);
-                let (_, mut periph) = self.split_sub::<PAC>(md);
+                let (_, mut periph) = self.split_sub::<PAC, crate::Silent>(md, None);
                 if periph.cdc.destination() == 4 {
                     let _pcm = hooks.scope(Stage::Mix);
                     periph.advance_pcm_and_cdc_wave_play(t, step_cd, step_cd)?;
@@ -1311,7 +1318,7 @@ impl CdPlayView<'_> {
 
             // Resolve a pending Sub bus cycle whose effect is due at `cur`.
             if self.c.cycle.pending_effect() == Some(cur) {
-                self.catch_up_for_sub_cycle_effect::<PAC>(md, t, cur)?;
+                self.catch_up_for_sub_cycle_effect::<PAC, _>(md, t, cur, exec.exec.observer())?;
                 let req = *self.c.cycle.req();
                 let cdda_before = self.c.stream.held;
                 let pcm_before = self.c.pcm.held;
@@ -1449,8 +1456,8 @@ impl CdPlayView<'_> {
                 let held = wants_bus && self.c.gate.granted;
                 let step_end = cur.saturating_add(4);
                 let (stop, err) = {
-                    let (cpu, periph) = self.split_sub::<PAC>(md);
-                    let mut port = SubPlayBus::<PAC, false, _> {
+                    let (cpu, periph) = self.split_sub::<PAC, _>(md, exec.exec.observer());
+                    let mut port = SubPlayBus::<PAC, false, _, _> {
                         hooks,
                         retired: 0,
                         periph,
@@ -1491,8 +1498,8 @@ impl CdPlayView<'_> {
                 ipl: self.c.lines.ipl.sample(t, &IPL, cur),
             };
             let (stop, final_bound, err) = {
-                let (cpu, periph) = self.split_sub::<PAC>(md);
-                let mut port = SubPlayBus::<PAC, false, _> {
+                let (cpu, periph) = self.split_sub::<PAC, _>(md, exec.exec.observer());
+                let mut port = SubPlayBus::<PAC, false, _, _> {
                     hooks,
                     retired: 0,
                     periph,
@@ -1547,7 +1554,7 @@ impl CdPlayView<'_> {
         }
 
         // End-of-slice catch-up for all CD devices to `(target_cd, target_cut)`.
-        let (_, mut periph) = self.split_sub::<PAC>(md);
+        let (_, mut periph) = self.split_sub::<PAC, _>(md, exec.exec.observer());
         periph.catch_up_devices_play(hooks, t, target_cd, target_cd, osc_limit, target_cut)?;
         Ok(())
     }
@@ -1630,17 +1637,18 @@ impl CdPlayView<'_> {
             .map(|edge| t.align_up(&CLOCK, Time::drive(edge)))
     }
 
-    fn catch_up_for_sub_cycle_effect<const PAC: bool>(
+    fn catch_up_for_sub_cycle_effect<const PAC: bool, O: Observer>(
         &mut self,
         md: &mut MdMachine,
         t: &DomainTimebase,
         edge: u64,
+        observer: Option<&mut O>,
     ) -> Result<(), (Time, crate::RunFault)> {
         let req = *self.c.cycle.req();
         if matches!(req.kind, CycleKind::Iack | CycleKind::Pin) {
             return Ok(());
         }
-        let (_, mut periph) = self.split_sub::<PAC>(md);
+        let (_, mut periph) = self.split_sub::<PAC, _>(md, observer);
         let address = crate::mld::sub_address::<PAC>(req.addr);
         match address {
             address if PAC && crate::mld::WINDOW.contains(&address) => {
@@ -1722,10 +1730,10 @@ fn count_host_read<const PAC: bool>(hooks: impl Hooks, req: &CycleReq) {
 /// Fast Sub 68000 bus port for Play line slices. Completes eligible cycles
 /// strictly before `bound` inline via `Access::Done`, and parks straddling or
 /// stalled cycles in `periph.cycle` so state invariants hold at every cut.
-struct SubPlayBus<'a, const PAC: bool, const LOOKAHEAD: bool, H> {
+struct SubPlayBus<'a, const PAC: bool, const LOOKAHEAD: bool, H, O> {
     hooks: H,
     retired: u64,
-    periph: SubPeripherals<'a, PAC>,
+    periph: SubPeripherals<'a, PAC, O>,
     t: DomainTimebase,
     floor: u64,
     bound: u64,
@@ -1733,7 +1741,9 @@ struct SubPlayBus<'a, const PAC: bool, const LOOKAHEAD: bool, H> {
     error: Option<(Time, crate::RunFault)>,
 }
 
-impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> SubPlayBus<'_, PAC, LOOKAHEAD, H> {
+impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
+    SubPlayBus<'_, PAC, LOOKAHEAD, H, O>
+{
     fn grant_deferred(
         &mut self,
         req: &CycleReq,
@@ -1782,7 +1792,9 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> SubPlayBus<'_, PAC, LOOKA
     }
 }
 
-impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> SubPlayBus<'_, PAC, LOOKAHEAD, H> {
+impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer>
+    SubPlayBus<'_, PAC, LOOKAHEAD, H, O>
+{
     // Keep peripheral arbitration out of the instruction-fetch path.
     #[inline(never)]
     #[allow(clippy::too_many_lines)] // Exhaustive non-PRG address-space dispatch.
@@ -2198,7 +2210,9 @@ impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> SubPlayBus<'_, PAC, LOOKA
     }
 }
 
-impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks> Bus for SubPlayBus<'_, PAC, LOOKAHEAD, H> {
+impl<const PAC: bool, const LOOKAHEAD: bool, H: Hooks, O: Observer> Bus
+    for SubPlayBus<'_, PAC, LOOKAHEAD, H, O>
+{
     const OBSERVED: bool = false;
     const COUNT_STEPS: bool = false;
 

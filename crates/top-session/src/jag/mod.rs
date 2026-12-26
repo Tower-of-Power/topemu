@@ -26,7 +26,6 @@ use top_host_api::{
 
 use crate::{
     PauseHandle, WriteAck, debug::byte_console::ByteConsole, md::NoMemory, profile::Callbacks,
-    system::profiled_play,
 };
 
 mod blit_debug;
@@ -665,13 +664,13 @@ impl JagSession {
                     self.debug.idle();
                 }
                 let result = if let Some(hooks) = self.profiling {
-                    profiled_play!(hooks, |exec| self.system.jag_run_until_av(
-                        exec,
+                    self.system.jag_run_profiled_until_av(
+                        hooks,
                         end,
                         &mut self.recovery,
                         &mut self.video,
                         &mut audio,
-                    ))
+                    )
                 } else {
                     self.system.jag_run_until_av(
                         &mut Play,

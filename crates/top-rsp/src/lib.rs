@@ -118,6 +118,7 @@ mod compute;
 mod decode;
 mod disassemble;
 mod execute;
+mod fast_multiply;
 mod multiply;
 mod reciprocal;
 mod scalar;
