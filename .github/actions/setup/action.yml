@@ -10,6 +10,9 @@ inputs:
   nextest:
     description: Install the pinned cargo-nextest (Linux only).
     default: "false"
+  firmware:
+    description: Download the assembled TMSS and TopSound images.
+    default: "true"
   sdk:
     description: Unpack the assemblers and linkers of the test programs (Linux only).
     default: "false"
@@ -49,11 +52,13 @@ runs:
         tar -xzf "$RUNNER_TEMP/$file" -C "$HOME/.cargo/bin"
 
     - uses: actions/download-artifact@v4
+      if: inputs.firmware == 'true'
       with:
         name: md-firmware
         path: ${{ runner.temp }}/firmware
 
     - name: Use the assembled firmware
+      if: inputs.firmware == 'true'
       shell: bash
       run: |
         # The build scripts check the digests. A fixed time keeps a restored build fresh.
