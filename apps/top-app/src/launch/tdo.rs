@@ -129,7 +129,7 @@ fn state_key(game: &str, machine: &TdoConfig, system: [u8; 32], kanji: Option<[u
 
 fn execution(config: &Config, game: &str) -> TdoExecutionProfile {
     use top_host_api::ExecutionProfile;
-    match config.execution_profile(System::Tdo, Some(game), ExecutionProfile::Play) {
+    match config.launch_profile(System::Tdo, game) {
         ExecutionProfile::Play => TdoExecutionProfile::Play,
         ExecutionProfile::Exact | ExecutionProfile::Fast => TdoExecutionProfile::Exact,
     }

@@ -453,6 +453,14 @@ impl Pacer {
         self
     }
 
+    /// Requested guest time per host second, independent of achieved speed.
+    pub(crate) fn requested_rate(&self) -> Ratio {
+        Ratio {
+            numerator: u64::from(self.multiplier),
+            denominator: NonZeroU64::MIN,
+        }
+    }
+
     pub(crate) fn due(&self, edge: u64) -> Duration {
         self.host.saturating_add(elapsed_scaled(
             edge.saturating_sub(self.edge),

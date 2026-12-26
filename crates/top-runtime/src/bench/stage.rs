@@ -1418,6 +1418,8 @@ impl<'a> Stage<'a> {
             // The bench has its own pacing and no achievements. `Shutdown` was
             // taken before.
             Message::Diagnostics(_)
+            | Message::WatchProfile(_)
+            | Message::AnswerProfile(..)
             | Message::SetVsync(_)
             | Message::Presented(..)
             | Message::DeserializeAchievementProgress(_)

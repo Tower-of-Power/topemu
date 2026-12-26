@@ -46,11 +46,7 @@ impl ExecutionPage {
             ui.add_enabled_ui(!self.locked, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for &profile in &self.choices {
-                        let label = match profile {
-                            ExecutionProfile::Exact => t!("execution-exact"),
-                            ExecutionProfile::Play => t!("execution-play"),
-                            ExecutionProfile::Fast => t!("execution-fast"),
-                        };
+                        let label = profile_label(profile);
                         if self.running && profile != self.selected {
                             ui.menu_button(label, |ui| {
                                 ui.label(t!("execution-restart-help"));
@@ -98,5 +94,211 @@ impl ExecutionPage {
                 muted,
             )));
         }
+    }
+}
+
+fn profile_label(profile: ExecutionProfile) -> String {
+    match profile {
+        ExecutionProfile::Exact => t!("execution-exact"),
+        ExecutionProfile::Play => t!("execution-play"),
+        ExecutionProfile::Fast => t!("execution-fast"),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProfileAction {
+    SwitchLive,
+    Restart,
+    NextLaunch,
+    NotNow,
+    Mute,
+}
+
+pub struct ProfileBanner {
+    /// Each offer gets its own widgets. A press on an old offer cannot
+    /// activate a new one when the button is released.
+    pub id: (u64, u64),
+    pub next: ExecutionProfile,
+    pub live: bool,
+    pub saving: &'static str,
+    pub differences: &'static [&'static str],
+}
+
+impl ProfileBanner {
+    /// A floating area leaves the game and its keyboard focus alone. Do
+    /// not offer a tradeoff if any part of the explanation is missing.
+    #[must_use]
+    pub fn show(&self, ui: &Ui) -> Option<ProfileAction> {
+        let locale = top_i18n::active();
+        if !locale.has_message(self.saving)
+            || self.differences.iter().any(|id| !locale.has_message(id))
+        {
+            return None;
+        }
+        let id = egui::Id::unique(("execution offer", self.id));
+        let room = ui.ctx().content_rect().size();
+        let mut action = None;
+        egui::Area::new(id)
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_BOTTOM, [0., -16.])
+            .movable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width((room.x - 56.).clamp(96., 480.));
+                    egui::ScrollArea::vertical()
+                        .max_height((room.y - 56.).max(60.))
+                        .show(ui, |ui| {
+                            ui.label(text::label(t!("execution-slowdown")));
+                            ui.label(locale.t(self.saving));
+                            for difference in self.differences {
+                                ui.label(format!("• {}", locale.t(difference)));
+                            }
+                            ui.add_space(super::space::SM);
+                            action = self.buttons(ui, id);
+                        });
+                });
+            });
+        action
+    }
+
+    fn buttons(&self, ui: &mut Ui, id: egui::Id) -> Option<ProfileAction> {
+        use crate::design::Button;
+        let choosing = ui.data(|data| data.get_temp::<bool>(id).unwrap_or_default());
+        if choosing {
+            ui.label(t!("execution-restart-help"));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if choosing {
+                if ui
+                    .add(Button::primary(&t!("execution-restart")).small())
+                    .clicked()
+                {
+                    return Some(ProfileAction::Restart);
+                }
+                if ui
+                    .add(Button::secondary(&t!("execution-next")).small())
+                    .clicked()
+                {
+                    return Some(ProfileAction::NextLaunch);
+                }
+                if ui
+                    .add(Button::ghost(&t!("execution-back")).small())
+                    .clicked()
+                {
+                    ui.data_mut(|data| data.insert_temp(id, false));
+                }
+            } else {
+                let switch = t!("execution-switch", profile = profile_label(self.next));
+                if ui.add(Button::primary(&switch).small()).clicked() {
+                    if self.live {
+                        return Some(ProfileAction::SwitchLive);
+                    }
+                    ui.data_mut(|data| data.insert_temp(id, true));
+                }
+                if ui
+                    .add(Button::secondary(&t!("execution-not-now")).small())
+                    .clicked()
+                {
+                    return Some(ProfileAction::NotNow);
+                }
+                if ui
+                    .add(Button::ghost(&t!("execution-do-not-ask")).small())
+                    .clicked()
+                {
+                    return Some(ProfileAction::Mute);
+                }
+            }
+            None
+        })
+        .inner
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{UiBridge, UiEvent, UiInput, accesskit};
+
+    fn frame(
+        bridge: &mut UiBridge,
+        banner: &ProfileBanner,
+        click: Option<accesskit::NodeId>,
+    ) -> (accesskit::TreeUpdate, Option<ProfileAction>) {
+        let input = UiInput {
+            size: [720, 480],
+            scale: 1.,
+            time: 1.,
+            focused: true,
+        };
+        let event = click.map(|target_node| {
+            UiEvent::Accessibility(accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_node,
+                target_tree: accesskit::TreeId::ROOT,
+                data: None,
+            })
+        });
+        let mut action = None;
+        let output = bridge.run(input, event, |ui| {
+            action = action.or_else(|| banner.show(ui));
+        });
+        assert!(output.text_input.is_none());
+        (output.accessibility.unwrap(), action)
+    }
+
+    fn click(bridge: &mut UiBridge, banner: &ProfileBanner, label: &str) -> Option<ProfileAction> {
+        let (tree, action) = frame(bridge, banner, None);
+        assert_eq!(action, None);
+        let id = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing button {label}"))
+            .0;
+        frame(bridge, banner, Some(id)).1
+    }
+
+    #[test]
+    fn banner_buttons_require_an_explicit_restart_or_deferral_only_for_a_cold_switch() {
+        let mut bridge = UiBridge::default();
+        bridge.set_locale(top_i18n::LocaleSnapshot::source());
+        let mut banner = ProfileBanner {
+            id: (1, 1),
+            next: ExecutionProfile::Play,
+            live: true,
+            saving: "execution-help",
+            differences: &[],
+        };
+        // First pass measures the floating area.
+        assert_eq!(frame(&mut bridge, &banner, None).1, None);
+        for (button, action) in [
+            ("Not now", ProfileAction::NotNow),
+            ("Do not ask me again", ProfileAction::Mute),
+            ("Switch to Play", ProfileAction::SwitchLive),
+        ] {
+            assert_eq!(click(&mut bridge, &banner, button), Some(action));
+        }
+        banner.live = false;
+        banner.id.1 += 1;
+        banner.next = ExecutionProfile::Fast;
+        banner.differences = &["execution-play", "execution-exact"];
+        frame(&mut bridge, &banner, None);
+        let (tree, _) = frame(&mut bridge, &banner, None);
+        for difference in ["• Play", "• Exact"] {
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, n)| n.label().or(n.value()) == Some(difference))
+            );
+        }
+        assert_eq!(click(&mut bridge, &banner, "Switch to Fast"), None);
+        assert_eq!(
+            click(&mut bridge, &banner, "Apply on next launch"),
+            Some(ProfileAction::NextLaunch)
+        );
+        assert_eq!(
+            click(&mut bridge, &banner, "Save battery & restart now"),
+            Some(ProfileAction::Restart)
+        );
     }
 }

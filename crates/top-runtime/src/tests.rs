@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 mod a2600_pacing;
 mod save_rewind;
+mod slowdown;
 mod vsync;
 
 use super::*;
@@ -103,6 +104,11 @@ impl RuntimeSession for ScriptedPattern {
         self.clock_reading.into_iter().collect()
     }
 
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.locked = enabled;
+        Ok(())
+    }
+
     fn debugger_status(&mut self) -> (bool, bool) {
         (self.locked, false)
     }
@@ -170,7 +176,39 @@ impl session::RuntimeRewind for ScriptedPattern {
 
 impl CoreSession for ScriptedPattern {
     fn execution(&self) -> Option<top_host_api::ExecutionReport> {
-        Some(top_host_api::ExecutionReport::EXACT)
+        self.fixture.execution()
+    }
+
+    fn lighter_execution(&self) -> Option<ExecutionAlternative> {
+        let (selected, identity, differences): (_, _, &'static [&'static str]) =
+            match self.execution()?.selected {
+                ExecutionProfile::Exact => (ExecutionProfile::Play, ExecutionIdentity::Exact, &[]),
+                ExecutionProfile::Play => (
+                    ExecutionProfile::Fast,
+                    ExecutionIdentity::Scheduled {
+                        tag: "pattern-fast",
+                        version: 1,
+                        parameters: vec![4],
+                        data: Vec::new(),
+                    },
+                    &["pattern-difference"],
+                ),
+                ExecutionProfile::Fast => return None,
+            };
+        Some(ExecutionAlternative {
+            report: ExecutionReport { selected, identity },
+            saving: "pattern-saving",
+            differences,
+        })
+    }
+
+    fn switch_proved(&mut self, choice: ExecutionProfile) -> Result<(), EventError> {
+        let next = self.lighter_execution().ok_or(EventError::Unsupported)?;
+        if self.locked || choice != ExecutionProfile::Play || next.report.selected != choice {
+            return Err(EventError::Refused);
+        }
+        self.fixture = std::mem::take(&mut self.fixture).with_execution(Some(next.report));
+        Ok(())
     }
 
     fn info(&self) -> &CoreInfo {

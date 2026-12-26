@@ -96,7 +96,7 @@ pub(super) struct Buttons {
 }
 
 impl Buttons {
-    fn effective(&self) -> Holds {
+    pub(super) fn effective(&self) -> Holds {
         Holds {
             rewind: self.shell.rewind || self.pad_rewind,
             fast_forward: self.shell.fast_forward || self.fast_forward_latched,

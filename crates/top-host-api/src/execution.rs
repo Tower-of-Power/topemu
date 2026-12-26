@@ -91,3 +91,13 @@ impl ExecutionReport {
         }
     }
 }
+
+/// Evidence for the immediate lighter choice on this board (ADR-0076 §6).
+/// The messages are parameterless Fluent IDs in the family's catalogue.
+/// Name the expected saving and every observable approximation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExecutionAlternative {
+    pub report: ExecutionReport,
+    pub saving: &'static str,
+    pub differences: &'static [&'static str],
+}

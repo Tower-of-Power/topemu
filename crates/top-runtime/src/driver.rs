@@ -34,6 +34,7 @@ use crate::{
 };
 
 mod movie;
+pub(crate) mod slowdown;
 use self::movie::Source;
 
 const RETRY_DELAY: Duration = Duration::from_secs(1);
@@ -548,6 +549,7 @@ fn setup<S: RuntimeSession + 'static>(
     let video_accuracy_label = session.video_accuracy_label();
     let meganet = setup_meganet(&mut session, endpoints.meganet_server.as_deref());
     let mut driver = Driver {
+        slowdown: slowdown::Observer::default(),
         clock,
         performance: None,
         sample_guard: crate::performance::SampleGuard::default(),
@@ -659,6 +661,7 @@ enum Cheats {
 }
 
 struct Driver<'a> {
+    slowdown: slowdown::Observer,
     recording: Option<crate::performance::recording::Sink>,
     performance: Option<crate::performance::Live>,
     /// Outlives the panel, so that opening it again does not slow the game again.
@@ -952,6 +955,15 @@ impl Driver<'_> {
                         let _ = self.close_saves(false);
                         return true;
                     }
+                }
+                Ok(Message::WatchProfile(watch)) => {
+                    self.slowdown.watch(watch);
+                    self.publish_status();
+                }
+                Ok(Message::AnswerProfile(offer, live, reply)) => {
+                    let result = self.answer_profile(offer, live);
+                    self.publish_status();
+                    let _ = reply.send(result);
                 }
                 Ok(Message::Diagnostics(sink)) => {
                     if let Some(machine) = self.session.diagnostic_machine() {
@@ -2041,6 +2053,7 @@ impl Driver<'_> {
             self.anchor(Discontinuity::PacingChanged);
             self.configure_rewind();
         } else if old_fixed != self.fixed {
+            self.slowdown.interrupt();
             self.cadence.clear();
             self.cadence_locked = false;
             self.update_cadence_pacing(self.clock.now());
@@ -2064,6 +2077,7 @@ impl Driver<'_> {
             PacingMode::Timer
         };
         if self.status.pacing != desired {
+            self.slowdown.interrupt();
             // The field that locks has no present to wait for. The timer still
             // paces the next one, which is the first to be presented in sync.
             self.status.deadline =
@@ -2078,6 +2092,7 @@ impl Driver<'_> {
     }
 
     fn anchor(&mut self, reason: Discontinuity) {
+        self.slowdown.interrupt();
         let now = self.clock.now();
         let cut = self.session.cut();
         let fast_forward = self.status.fast_forward;
@@ -2357,6 +2372,9 @@ impl Driver<'_> {
                 }
             }
             self.report_audio();
+            if !av_changed && !pacing_changed {
+                self.observe_field();
+            }
             self.publish_status();
             let cost = self.clock.now().saturating_sub(self.field_start.0);
             self.vsync.ran(cost);
@@ -2947,6 +2965,7 @@ impl Driver<'_> {
 
     fn publish_status(&mut self) {
         self.status.movie = self.movie.status();
+        self.refresh_offer();
         self.status.video_rotation = self.session.video_rotation();
         if self.status.event_version.is_some() {
             self.status.event_version = self

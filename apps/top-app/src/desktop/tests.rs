@@ -41,6 +41,8 @@ mod mld;
 mod nes;
 #[path = "ngcd_tests.rs"]
 mod ngcd;
+#[path = "slowdown_tests.rs"]
+mod slowdown_tests;
 #[path = "snes_tests.rs"]
 mod snes;
 include!("guest_tests.rs");

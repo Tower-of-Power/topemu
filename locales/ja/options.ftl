@@ -1327,3 +1327,15 @@ execution-mute = { $system } で軽量なプロファイルを提案しない
 execution-unavailable = このバージョンでは、このハードウェアで「{ $profile }」を使用できません。「正確」を選ぶか、対応するバージョンを使用してください。
 # Context: Config warning. $profile is the stored value and $key is the setting key.
 execution-fallback = { $key } に保存された「{ $profile }」は使用できません。設定を保持したまま「正確」で実行します。
+# Context: Banner during play after sustained slowdown or audio underruns.
+execution-slowdown = ゲームの処理が追いついていません。
+# Context: Button proposing the next lighter profile. $profile is its localized name.
+execution-switch = 「{ $profile }」に切り替える
+# Context: Dismiss suggestions until the game closes.
+execution-not-now = 今はしない
+# Context: Disable suggestions for this system across games.
+execution-do-not-ask = 今後は確認しない
+# Context: Return from the restart choices to the suggestion.
+execution-back = 戻る
+# Context: The running session refused a live switch.
+execution-switch-failed = プロファイルを切り替えられませんでした。設定で現在のセッションを確認してください。

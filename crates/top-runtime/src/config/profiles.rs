@@ -26,6 +26,25 @@ fn stored<'a>(layer: &'a BTreeMap<String, String>, system: System, key: &str) ->
 }
 
 impl Config {
+    /// The same hardware bound for launch, Settings and the desktop banner.
+    #[must_use]
+    pub fn profile_ceiling(&self, system: System, game: Option<&str>) -> ExecutionProfile {
+        let strict = game
+            .and_then(|key| self.game_options.get(key))
+            .and_then(|layer| layer.get("md_strict_video"))
+            .or_else(|| self.options.get("md_strict_video"));
+        if matches!(system, System::S32x | System::X32Cd) && strict.is_some_and(|s| s == "on") {
+            ExecutionProfile::Exact
+        } else {
+            crate::execution::launch_limit(system)
+        }
+    }
+
+    #[must_use]
+    pub fn launch_profile(&self, system: System, game: &str) -> ExecutionProfile {
+        self.execution_profile(system, Some(game), self.profile_ceiling(system, Some(game)))
+    }
+
     /// Resolve the game before the system. An unsupported winner means
     /// Exact even when a lower layer has a usable lighter choice.
     #[must_use]
@@ -146,6 +165,25 @@ mod tests {
     use crate::config::ConfigFile;
     use ExecutionProfile::{Exact, Fast, Play};
     use System::{Jaguar, JaguarCd, S32x, Tdo, X32Cd};
+
+    #[test]
+    fn launch_settings_and_suggestions_share_constructor_and_strict_hardware_limits() {
+        let mut config = Config::default();
+        for system in [Jaguar, JaguarCd, Tdo, X32Cd] {
+            assert_eq!(config.profile_ceiling(system, None), Play);
+            assert_eq!(config.launch_profile(system, "g"), Exact);
+        }
+        config.options.insert("md_strict_video".into(), "on".into());
+        config
+            .game_options
+            .entry("g".into())
+            .or_default()
+            .insert("md_strict_video".into(), "off".into());
+        assert_eq!(config.profile_ceiling(S32x, None), Exact);
+        assert_eq!(config.profile_ceiling(X32Cd, None), Exact);
+        assert_eq!(config.profile_ceiling(X32Cd, Some("g")), Play);
+        assert_eq!(config.profile_ceiling(Tdo, None), Play);
+    }
 
     #[test]
     fn fresh_files_default_to_exact_and_reject_unavailable_explicit_requests() {

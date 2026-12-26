@@ -8,7 +8,7 @@ mod achievements;
 mod bios;
 mod controls;
 mod execution;
-pub use execution::{ExecutionEdit, ExecutionPage};
+pub use execution::{ExecutionEdit, ExecutionPage, ProfileAction, ProfileBanner};
 pub mod controls_model;
 pub(crate) mod hdr;
 mod library;
