@@ -36,7 +36,8 @@ pub enum AuxSide {
 /// Where the host displays a docked part's auxiliary screen (ADR-0078 §7).
 ///
 /// Final presentation only: never part of machine state, savestates, movies
-/// or canonical digests.
+/// or canonical digests. Placement preferences are stored in host settings,
+/// not on [`AuxTap`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum AuxPlacement {
     #[default]
@@ -123,7 +124,7 @@ impl AuxSurfaceInfo {
         if !is_key(self.key) {
             return Err(AuxDeclarationError::Key);
         }
-        if self.label.is_empty() {
+        if self.label.trim().is_empty() {
             return Err(AuxDeclarationError::Label);
         }
         if !self.screen.is_valid() {
@@ -133,21 +134,17 @@ impl AuxSurfaceInfo {
     }
 }
 
-/// Presentation state of one auxiliary screen at the current cut (ADR-0078 §6).
+/// Presentation picture of one auxiliary screen at the current cut
+/// (ADR-0078 §6).
 ///
-/// Follows the by-construction rule of ADR-0063 §12.4:
-/// - [`Self::Unchanged`] may be returned only when the presented picture is
-///   identical by construction to the last [`Self::Software`] picture handed
-///   out for this path on the present timeline (never by pixel comparison).
-/// - After power-on, reset, state load, rewind, hot-plug attach/detach, a
-///   presentation option change, or a speculative run-ahead mutation, the next
-///   delivered picture is [`Self::Software`] or [`Self::Off`].
+/// When powered, [`Self::Software`] always carries the retained [`FrameRef`]
+/// so captures, debuggers and presenters can all inspect pixels without
+/// consuming each other's view. Use [`AuxView::unchanged`] as the
+/// by-construction skip-upload hint (ADR-0063 §12.4).
 #[derive(Debug, Eq, PartialEq)]
 pub enum AuxPicture<'a> {
     /// The part's display is powered off or has not produced a picture yet.
     Off,
-    /// Identical by construction to the last picture handed out for this path.
-    Unchanged,
     /// Resolved host-ready software picture (after mounting rotation and
     /// presentation palette/contrast).
     Software(FrameRef<'a>),
@@ -159,8 +156,17 @@ pub struct AuxView<'a> {
     pub info: AuxSurfaceInfo,
     /// Active annunciator icon bitmask (`icons & !info.screen.valid_icons_mask() == 0`).
     pub icons: u32,
-    /// Resolved host picture for inset/side presentation.
+    /// Resolved host picture for inset/side presentation or per-part capture.
     pub picture: AuxPicture<'a>,
+    /// `true` only when [`Self::picture`] is [`AuxPicture::Software`] and
+    /// identical by construction to the view last acknowledged via
+    /// [`AuxTap::mark_presented`] on this timeline (ADR-0063 §12.4).
+    ///
+    /// Never computed by pixel comparison. Cleared to `false` on any display
+    /// commit (pixels, power or icons), power-on, reset, state load, rewind,
+    /// presentation option change, speculative run-ahead mutation, or hot-plug
+    /// attach/replace of this path.
+    pub unchanged: bool,
     /// Canonical hardware screen snapshot for evidence or per-part native
     /// capture (never contains host tint, mounting rotation or overlays).
     pub canonical: Option<AuxScreenRef<'a>>,
@@ -176,20 +182,33 @@ impl AuxAudioSink for () {
 }
 
 /// Optional host boundary for docked parts with their own screen and/or
-/// speaker (ADR-0078 §6).
+/// speaker (ADR-0078 §6). Placement preferences live in host settings rather
+/// than on this trait.
 pub trait AuxTap {
     /// Currently attached auxiliary-screen parts, ordered canonically by
     /// [`DevicePath`].
     fn surfaces(&self) -> &[AuxSurfaceInfo];
 
-    /// Borrow the presentation view for the attached part at `path` at the
-    /// current cut, or `None` if no auxiliary-screen part is attached there.
-    fn view(&mut self, path: DevicePath) -> Option<AuxView<'_>>;
+    /// Read-only view of the attached part at `path` at the current cut, or
+    /// `None` if no auxiliary-screen part is attached there.
+    ///
+    /// Calling `view` never mutates presentation tracking, so captures,
+    /// debuggers and presenters can inspect the same cut in any order.
+    fn view(&self, path: DevicePath) -> Option<AuxView<'_>>;
+
+    /// Record that the host presenter has displayed or uploaded the current
+    /// view for `path`, allowing subsequent unchanged cuts to report
+    /// [`AuxView::unchanged`] as `true`.
+    fn mark_presented(&mut self, path: DevicePath);
 
     /// Drain completed canonical auxiliary speaker PCM batches produced since
     /// the last drain, ordered by `(path, first)`, on the host machine's
     /// power-on audio grid.
-    fn drain_audio(&mut self, sink: &mut dyn AuxAudioSink);
+    ///
+    /// Returns `true` if the drained interval was complete. If any batch in
+    /// the interval was invalid or non-monotonic, emits nothing, clears the
+    /// buffer for the next interval and returns `false`.
+    fn drain_audio(&mut self, sink: &mut dyn AuxAudioSink) -> bool;
 }
 
 #[cfg(test)]
@@ -263,14 +282,16 @@ mod tests {
                 "{bad_key}"
             );
         }
-        assert_eq!(
-            AuxSurfaceInfo {
-                label: "",
-                ..VMU_INFO
-            }
-            .validate(),
-            Err(AuxDeclarationError::Label)
-        );
+        for bad_label in ["", "   ", "\t\n"] {
+            assert_eq!(
+                AuxSurfaceInfo {
+                    label: bad_label,
+                    ..VMU_INFO
+                }
+                .validate(),
+                Err(AuxDeclarationError::Label)
+            );
+        }
         assert_eq!(
             AuxSurfaceInfo {
                 screen: AuxScreenDesc {

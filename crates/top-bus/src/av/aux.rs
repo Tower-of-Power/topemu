@@ -429,8 +429,18 @@ impl AuxAudioBuffer {
         }
     }
 
+    /// Discard all buffered batches for `path` (for example on hot-unplug or
+    /// unit replacement). Other paths keep their buffered samples.
+    pub fn discard_path(&mut self, path: DevicePath) {
+        self.chunks.retain(|chunk| chunk.path != path);
+        if self.chunks.is_empty() {
+            self.samples.clear();
+        }
+    }
+
     /// Append one auxiliary speaker batch, coalescing contiguous samples for
-    /// the same `(path, rate)`. An invalid batch marks the buffer incomplete.
+    /// the same `(path, rate)`. An invalid, overlapping or backwards batch
+    /// marks the buffer incomplete.
     pub fn push(&mut self, batch: AuxAudioBatch<'_>) {
         if batch.samples.is_empty() {
             if !batch.is_valid() {
@@ -441,6 +451,20 @@ impl AuxAudioBuffer {
         if !self.complete || !batch.is_valid() {
             self.complete = false;
             return;
+        }
+        if let Some(prev) = self
+            .chunks
+            .iter()
+            .rev()
+            .find(|chunk| chunk.path == batch.path)
+        {
+            let prev_end = u64::try_from(prev.len)
+                .ok()
+                .and_then(|len| prev.first.checked_add(len));
+            if prev_end.is_none_or(|end| batch.first < end) {
+                self.complete = false;
+                return;
+            }
         }
         let merged = self.chunks.last_mut().is_some_and(|last| {
             let Ok(last_len_u64) = u64::try_from(last.len) else {
@@ -478,12 +502,26 @@ impl AuxAudioBuffer {
 
     /// Drain all buffered batches in canonical `(path, first)` order,
     /// coalescing contiguous intervals for the same `(path, rate)`.
-    pub fn drain_ordered(&mut self, mut sink: impl FnMut(AuxAudioBatch<'_>)) {
+    ///
+    /// Returns `true` if the drained interval was complete. If any pushed
+    /// batch was invalid, overlapping or backwards, emits nothing, clears the
+    /// buffer, resets completeness to `true` for the next interval and returns
+    /// `false`.
+    #[must_use]
+    pub fn drain_ordered(&mut self, mut sink: impl FnMut(AuxAudioBatch<'_>)) -> bool {
+        let was_complete = self.complete;
+        if !was_complete {
+            self.clear();
+            return false;
+        }
         if self.chunks.is_empty() {
-            self.complete = true;
-            return;
+            return true;
         }
         self.chunks.sort_by_key(|chunk| (chunk.path, chunk.first));
+        if !self.sorted_chunks_valid() {
+            self.clear();
+            return false;
+        }
         let mut scratch = Vec::new();
         let mut i = 0;
         while i < self.chunks.len() {
@@ -520,19 +558,29 @@ impl AuxAudioBuffer {
                 j += 1;
             }
             if j == i + 1 {
-                let slice = &self.samples[head.offset..head.offset + head.len];
-                sink(AuxAudioBatch {
-                    path: head.path,
-                    first: head.first,
-                    rate: head.rate,
-                    samples: slice,
-                });
+                if let Some(slice) = head
+                    .offset
+                    .checked_add(head.len)
+                    .and_then(|slice_end| self.samples.get(head.offset..slice_end))
+                {
+                    sink(AuxAudioBatch {
+                        path: head.path,
+                        first: head.first,
+                        rate: head.rate,
+                        samples: slice,
+                    });
+                }
             } else {
                 scratch.clear();
                 scratch.reserve(total_len);
                 for chunk in &self.chunks[i..j] {
-                    scratch
-                        .extend_from_slice(&self.samples[chunk.offset..chunk.offset + chunk.len]);
+                    if let Some(slice) = chunk
+                        .offset
+                        .checked_add(chunk.len)
+                        .and_then(|slice_end| self.samples.get(chunk.offset..slice_end))
+                    {
+                        scratch.extend_from_slice(slice);
+                    }
                 }
                 sink(AuxAudioBatch {
                     path: head.path,
@@ -543,9 +591,33 @@ impl AuxAudioBuffer {
             }
             i = j;
         }
-        self.chunks.clear();
-        self.samples.clear();
-        self.complete = true;
+        self.clear();
+        true
+    }
+
+    fn sorted_chunks_valid(&self) -> bool {
+        let mut prev_for_path: Option<(DevicePath, u64)> = None;
+        for chunk in &self.chunks {
+            let Some(slice_end) = chunk.offset.checked_add(chunk.len) else {
+                return false;
+            };
+            if slice_end > self.samples.len() {
+                return false;
+            }
+            let Some(chunk_end) = u64::try_from(chunk.len)
+                .ok()
+                .and_then(|len| chunk.first.checked_add(len))
+            else {
+                return false;
+            };
+            if prev_for_path.is_some_and(|(prev_path, prev_end)| {
+                prev_path == chunk.path && chunk.first < prev_end
+            }) {
+                return false;
+            }
+            prev_for_path = Some((chunk.path, chunk_end));
+        }
+        true
     }
 }
 
@@ -940,9 +1012,9 @@ mod tests {
         straight.advance_to(VMU_PATH_A, end_tick, &mut straight_audio);
         let straight_screen = straight.screen(VMU_PATH_A).digest().unwrap();
         let mut straight_batches = Vec::new();
-        straight_audio.drain_ordered(|batch| {
+        assert!(straight_audio.drain_ordered(|batch| {
             straight_batches.push((batch.path, batch.first, batch.digest().unwrap()));
-        });
+        }));
         assert_eq!(straight_batches.len(), 1);
 
         // Split run with a debugger stop, discarded tentative suffix and resume.
@@ -963,9 +1035,9 @@ mod tests {
         assert!(split_audio.is_complete());
         assert_eq!(split.screen(VMU_PATH_A).digest(), Some(straight_screen));
         let mut split_batches = Vec::new();
-        split_audio.drain_ordered(|batch| {
+        assert!(split_audio.drain_ordered(|batch| {
             split_batches.push((batch.path, batch.first, batch.digest().unwrap()));
-        });
+        }));
         assert_eq!(split_batches, straight_batches);
 
         // Unit sink discards at zero cost without wanting screen pixels.
@@ -985,9 +1057,9 @@ mod tests {
             a.advance_to(VMU_PATH_A, tick, &mut buf);
         }
         let mut drained = Vec::new();
-        buf.drain_ordered(|batch| {
+        assert!(buf.drain_ordered(|batch| {
             drained.push((batch.path, batch.first, batch.samples.to_vec()));
-        });
+        }));
         assert_eq!(drained.len(), 2);
         assert_eq!(drained[0].0, VMU_PATH_A);
         assert_eq!(drained[1].0, VMU_PATH_B);
@@ -1003,9 +1075,9 @@ mod tests {
         ref_a.advance_to(VMU_PATH_A, 1_400, &mut ref_buf);
         ref_b.advance_to(VMU_PATH_B, 1_400, &mut ref_buf);
         let mut expected = Vec::new();
-        ref_buf.drain_ordered(|batch| {
+        assert!(ref_buf.drain_ordered(|batch| {
             expected.push((batch.path, batch.first, batch.samples.to_vec()));
-        });
+        }));
         assert_eq!(drained, expected);
     }
 
@@ -1027,18 +1099,75 @@ mod tests {
         });
         assert!(buf.is_complete());
         let mut parts = Vec::new();
-        buf.drain_ordered(|batch| parts.push((batch.first, batch.samples.to_vec())));
+        assert!(buf.drain_ordered(|batch| parts.push((batch.first, batch.samples.to_vec()))));
         assert_eq!(parts, vec![(0, vec![1, 2]), (10, vec![3, 4])]);
 
-        // An invalid batch flips completeness to false until rolled back or cleared.
+        // An invalid batch flips completeness to false until rolled back or drained.
         let mark = buf.mark();
         buf.push(AuxAudioBatch {
             path: VMU_PATH_A,
             first: 0,
+            rate: 48_000,
+            samples: &[7],
+        });
+        buf.push(AuxAudioBatch {
+            path: VMU_PATH_A,
+            first: 1,
             rate: 0,
             samples: &[1],
         });
         assert!(!buf.is_complete());
+        // Draining an incomplete buffer emits nothing and returns false.
+        let mut emitted = Vec::new();
+        assert!(!buf.drain_ordered(|batch| emitted.push(batch.first)));
+        assert!(emitted.is_empty());
+        assert!(buf.is_complete());
+
+        // Overlapping or backwards timestamps for one path mark incomplete.
+        buf.push(AuxAudioBatch {
+            path: VMU_PATH_A,
+            first: 10,
+            rate: 48_000,
+            samples: &[1, 2, 3, 4],
+        });
+        let before_overlap = buf.mark();
+        buf.push(AuxAudioBatch {
+            path: VMU_PATH_A,
+            first: 12,
+            rate: 48_000,
+            samples: &[5],
+        });
+        assert!(!buf.is_complete());
+        buf.resume(before_overlap);
+        assert!(buf.is_complete());
+        buf.push(AuxAudioBatch {
+            path: VMU_PATH_A,
+            first: 5,
+            rate: 48_000,
+            samples: &[5],
+        });
+        assert!(!buf.is_complete());
+        assert!(!buf.drain_ordered(|batch| emitted.push(batch.first)));
+        assert!(emitted.is_empty());
+
+        // discard_path drops only the targeted path's buffered audio.
+        buf.push(AuxAudioBatch {
+            path: VMU_PATH_A,
+            first: 0,
+            rate: 48_000,
+            samples: &[1, 2],
+        });
+        buf.push(AuxAudioBatch {
+            path: VMU_PATH_B,
+            first: 0,
+            rate: 48_000,
+            samples: &[3, 4],
+        });
+        buf.discard_path(VMU_PATH_A);
+        let mut kept = Vec::new();
+        assert!(buf.drain_ordered(|batch| kept.push((batch.path, batch.samples.to_vec()))));
+        assert_eq!(kept, vec![(VMU_PATH_B, vec![3, 4])]);
+
         buf.resume(mark);
         assert!(buf.is_complete());
         // Resuming past the buffer marks it incomplete.

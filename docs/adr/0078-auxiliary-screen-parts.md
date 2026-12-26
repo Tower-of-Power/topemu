@@ -5,8 +5,9 @@
 - Date: 2026-12-26
 - Deciders: the owner, with acceptance delegated to the architecture guardian
 - Inputs: #3302, epic #3062; Dreamcast plan decision D14 and gap G5
-  (`docs/research/dc/plan.md`), `docs/research/dc/maple.md`,
-  `docs/research/psx/README.md`; [ADR-0002](0002-timebase-and-scheduling.md),
+  (`docs/research/dc/plan.md`), `docs/research/dc/README.md`,
+  `docs/research/dc/maple.md`, `docs/research/psx/README.md`,
+  `docs/research/psx/plan.md`; [ADR-0002](0002-timebase-and-scheduling.md),
   [ADR-0003](0003-state-model.md), [ADR-0005](0005-presentation-enhancement-integrity.md),
   [ADR-0006](0006-frontend-core-contract-and-video-backends.md),
   [ADR-0040](0040-multi-machine-bench.md),
@@ -19,6 +20,9 @@
   [ADR-0069](0069-session-clock.md),
   [ADR-0070](0070-save-media.md),
   [ADR-0074](0074-screen-overlay.md)
+- Amends: [ADR-0006](0006-frontend-core-contract-and-video-backends.md) §1.2
+  (optional `CoreSession::aux` host boundary for docked auxiliary-screen parts)
+- Number: 0077 is reserved by open PR #4732 (#3379).
 
 Code references are repository-relative and were read at `fd4f35754`. Nothing
 here was compiled or run locally on macOS; compilation and tests are verified
@@ -33,12 +37,18 @@ when undocked:
 - **Dreamcast Visual Memory Unit (VMU):** plugs into a controller's expansion
   socket (`DevicePath { port, sockets: [1..=2, 0, 0] }`), owns a 48 × 32
   monochrome LCD with 4 annunciator icons, a mono piezo sounder, 8 buttons, a
-  clock, 128 KiB of flash and a Sanyo LC86K87 processor (`docs/research/dc/README.md:185`,
+  clock, 128 KiB of flash and a Sanyo LC86K87 processor (`consensus`,
+  `docs/research/dc/README.md:185`; Maple LCD/timer/buzzer details `consensus`
+  for field layout and `single-source` for US v1.05 firmware behaviour,
   `docs/research/dc/maple.md:184-255`). Up to eight expansion sockets can hold
   units on one console.
-- **`PlayStation` `PocketStation`:** plugs into a memory-card slot, owns a
-  32 × 32 monochrome LCD, a piezo speaker, 5 buttons, an infrared link and
-  128 KiB of flash (`docs/research/psx/README.md:333`, `plan.md` D1).
+- **`PlayStation` `PocketStation`:** a second consumer motivating a
+  family-neutral contract. The current `PlayStation` plan scopes docked
+  `PocketStation` units to memory-card behaviour only
+  (`docs/research/psx/README.md:333`) and defers standalone emulation
+  (`docs/research/psx/plan.md:16`, D1). The hardware itself pairs a 32 × 32
+  monochrome LCD, piezo speaker, 5 buttons, infrared link and 128 KiB flash
+  (`secondary`, not yet researched in `docs/research/psx/`).
 
 Today the kernel has no shared contract for such a part:
 
@@ -68,6 +78,11 @@ Maple bus timing.
 1. A docked auxiliary-screen part is addressed by its existing
    [`DevicePath`](../../crates/top-bus/src/path.rs) (ADR-0065 §1), never by a
    `ViewId` (ADR-0063 §2) and never by a bench `SeatIndex` (ADR-0040).
+   - Example paths: a Dreamcast VMU in controller port `p` (0–3), expansion
+     socket `s` (1–2) is `DevicePath { port: p, sockets: [s, 0, 0] }`; a
+     `PlayStation` `PocketStation` in memory-card slot `slot` uses that slot's
+     `DevicePath` (e.g. `DevicePath::port(slot)` or its family's memory-card
+     socket path under #3296).
 2. A console may have several auxiliary-screen parts attached at once. Every
    list or drain exposed by a session orders them canonically by `DevicePath`
    (ascending `(port, sockets)`).
@@ -119,7 +134,7 @@ Maple bus timing.
    - `AuxRotation`: `R0`, `R90`, `R180`, `R270` clockwise mounting rotation for
      docked presentation (for example, Dreamcast VMU raw KOS orientation mounts
      upside-down in the controller and needs `R180` at the display boundary,
-     `docs/research/dc/maple.md:237-238`).
+     `consensus`, `docs/research/dc/maple.md:237-238`).
    - `AuxAspect`: exact non-zero integer pixel aspect ratio (`NonZeroU16` width
      and height; `AuxAspect::SQUARE` is `1:1`).
    - `AuxScreenDesc`: static `width`, `height`, `format`, `aspect`, `mounting`
@@ -128,7 +143,13 @@ Maple bus timing.
    - `AuxScreenRef<'a>`: borrowed canonical screen snapshot at a cut carrying
      `path`, `desc`, `powered: bool`, `icons: u32`, and row-major `pixels` in
      hardware panel order.
-2. **Canonical digest (`AUX1`).** `AuxScreenRef::digest()` computes a
+2. **Independent update rate.** A docked part updates its panel asynchronously
+   at its own bus or internal-clock rate (for example, only on Maple `FT2` LCD
+   writes or on its own LCD refresh cycle), independent of the console's raster
+   rate. At each host console frame cut, the session exposes the part's latest
+   held panel state; cuts on which the part made no display update carry
+   `AuxView::unchanged == true` by construction once presented.
+3. **Canonical digest (`AUX1`).** `AuxScreenRef::digest()` computes a
    deterministic `Xxh64` hash over valid snapshots and returns `None` if any
    invariant fails (invalid path, zero dimensions, wrong byte length, `Mono`
    dot > 1, icon bit outside `icon_count`):
@@ -142,7 +163,7 @@ Maple bus timing.
    All multi-byte integers are big-endian (`top_state::Pod`). `mounting` and
    `aspect` are presentation metadata and are intentionally excluded from
    `AUX1`.
-3. **Zero cost when absent.** A machine with no auxiliary-screen part never
+4. **Zero cost when absent.** A machine with no auxiliary-screen part never
    calls `AuxSink`, allocates no auxiliary buffers, and returns `None` from
    `CoreSession::aux`. `Span`, `SourceSpan`, `SourceLine`, `FieldInfo`,
    `FieldPrefix`, `VID2`, `VID3`, `VMV1`, `AUD1` and all `schemas/*.lock` files
@@ -157,8 +178,12 @@ Maple bus timing.
    host machine's power-on anchored audio grid (normally 48,000 Hz) and emits
    `AuxAudioBatch<'a> { path, first, rate, samples }` via `AuxSink::aux_audio`.
 3. `AuxAudioBuffer` provides `mark()` / `resume()` rollback across debugger
-   stops and coalesces contiguous batches for the same `(path, rate)` on
-   ordered drain (`(path, first)`), preserving ADR-0002 split invariance.
+   stops, rejects overlapping or backwards sample indices per path, drops
+   buffered audio for detached or replaced paths, and coalesces contiguous
+   batches for the same `(path, rate)` on ordered drain (`(path, first)`),
+   preserving ADR-0002 split invariance. If any batch in the interval was
+   invalid or non-monotonic, `drain_ordered` emits nothing and returns `false`
+   so no consumer ever observes a truncated `AXA1` stream.
 4. Canonical digest (`AXA1`):
 
    ```text
@@ -183,19 +208,29 @@ Maple bus timing.
 
 ### 6. Host presentation boundary (`top-host-api` and `top-session`)
 
-1. `CoreSession` gains one optional method with a default body:
+1. `CoreSession` (ADR-0006 §1.2) gains one optional method with a default body:
    `fn aux(&mut self) -> Option<&mut dyn AuxTap> { None }`. No existing
    session or `FrameOutputs` call site changes.
 2. `AuxTap` exposes:
    - `surfaces(&self) -> &[AuxSurfaceInfo]` (sorted by `DevicePath`),
-   - `view(&mut self, path: DevicePath) -> Option<AuxView<'_>>`,
-   - `drain_audio(&mut self, sink: &mut dyn AuxAudioSink)`.
-3. `AuxPicture<'a>` has three variants: `Off`, `Unchanged`, and
-   `Software(FrameRef<'a>)`. `Unchanged` obeys ADR-0063 §12.4 **by
-   construction** (never by pixel comparison): the session tracks what it last
-   handed out in non-saved session state and invalidates it on power-on, reset,
-   state load, rewind, hot-plug attach/detach, presentation option change, or
-   any speculative run-ahead mutation.
+   - `view(&self, path: DevicePath) -> Option<AuxView<'_>>` (strictly read-only
+     so captures, debuggers and presenters can inspect a view without stealing
+     pixels from each other),
+   - `mark_presented(&mut self, path: DevicePath)` (called only by the host
+     presenter after uploading/displaying the view),
+   - `drain_audio(&mut self, sink: &mut dyn AuxAudioSink) -> bool` (returns
+     whether the drained interval was complete; an incomplete interval is
+     discarded and returns `false`).
+3. `AuxPicture<'a>` has two variants: `Off` and `Software(FrameRef<'a>)`. When
+   powered, `AuxView::picture` always carries the retained `FrameRef<'a>` so
+   captures and debuggers always have pixels. `AuxView::unchanged` is a
+   by-construction skip-upload hint obeying ADR-0063 §12.4 (never pixel
+   comparison): it is `true` only when `picture` is `Software` and matches the
+   revision last acknowledged by `mark_presented(path)` on the present
+   timeline. Any display commit (pixels, power or icons), power-on, reset,
+   state load, rewind, presentation option change, speculative run-ahead
+   mutation, or hot-plug attach/replace of that path clears its handout tracker
+   so `unchanged` becomes `false`.
 4. `top-session::aux` provides reusable, integer-only (`no_std`, no float)
    presentation helpers: `AuxMonoPalette`, `AuxSurfacePresenter` (applying
    `AuxRotation` and mapping `Mono`/`Gray8`/`Rgb888` to `PixelFormat::Xrgb8888`),
@@ -205,9 +240,10 @@ Maple bus timing.
 
 1. **Placement (`AuxPlacement`).** `Hidden` (default), `Inset(AuxCorner)`
    (`TopLeft`, `TopRight`, `BottomLeft`, `BottomRight`), or `Side(AuxSide)`
-   (`Left`, `Right`). Placement, LCD tint, icon chrome and auxiliary speaker
-   gain are `FinalPresentation` (ADR-0005 §8): never in savestates, never in
-   digests, never binding in movies or claims.
+   (`Left`, `Right`). Placement preference storage lives in host/desktop
+   settings (step 3), not on `AuxTap`. Placement, LCD tint, icon chrome and
+   auxiliary speaker gain are `FinalPresentation` (ADR-0005 §8): never in
+   savestates, never in digests, never binding in movies or claims.
 2. **Captures / screenshots.** Native screenshots, evidence captures, save-slot
    thumbnails, compare frames and light-gun sampling read **only the main
    console picture** (as ADR-0074 §3). Per-part auxiliary captures read
@@ -246,8 +282,8 @@ Maple bus timing.
   resampling and digest hashing are integer-only `no_std` code; `AuxAudioBuffer`
   rollback preserves split invariance across debugger stops.
 - **Speed:** zero cost when no auxiliary-screen part is attached. When attached,
-  unchanged frames return `AuxPicture::Unchanged` without re-rendering or
-  copying pixels.
+  unchanged cuts report `AuxView::unchanged == true` so the presenter can skip
+  texture uploads while captures still borrow the retained frame.
 
 ## Alternatives considered
 
@@ -269,6 +305,10 @@ Maple bus timing.
 - **Adding new `HostEventKind` wire tags for part buttons or hot-plug.**
   Rejected: ADR-0065 (`Device`, `Attach`), ADR-0069 (`Clock`) and ADR-0070
   (`Insert`) already address nested controller sockets by `DevicePath`.
+- **Consumable `AuxTap::view(&mut self)` returning a pixel-less `Unchanged`.**
+  Rejected: a capture or debugger reading `view()` would steal the only
+  `Software` frame from the presenter. Keeping `view(&self)` read-only with an
+  explicit `mark_presented(&mut self, path)` avoids hidden read side effects.
 
 ## Acceptance tests
 
@@ -284,16 +324,19 @@ Maple bus timing.
    buzzer) run uninterrupted vs split with mid-frame debugger-stop rollbacks
    through `AuxAudioBuffer::mark`/`resume` produces identical `AUX1` and `AXA1`
    digests; interleaved multi-part audio drains in canonical `(path, first)`
-   order with contiguous chunks coalesced.
-5. `AuxSurfaceInfo::validate()` enforces path, key, label and screen rules;
-   `AuxPlacement` keys round-trip cleanly; default `CoreSession::aux()` returns
-   `None`.
+   order with contiguous chunks coalesced; overlapping, backwards or invalid
+   batches make `drain_ordered` return `false` and emit nothing; `discard_path`
+   drops only the targeted path.
+5. `AuxSurfaceInfo::validate()` enforces path, key, non-blank label and screen
+   rules; `AuxPlacement` keys round-trip cleanly; default `CoreSession::aux()`
+   returns `None`.
 6. `AuxSurfacePresenter` and `AuxBank` verify all four clockwise mounting
    rotations (`R0`, `R90`, `R180`, `R270`), aspect swap on 90°/270°, integer
-   `Mono`/`Gray8`/`Rgb888` to `Xrgb8888` conversion, by-construction
-   `Unchanged` delivery, invalidation on load/reset/rewind/speculative
-   mutation/palette change without altering `AUX1`, and canonical `DevicePath`
-   ordering across hot-plug attach/detach.
+   `Mono`/`Gray8`/`Rgb888` to `Xrgb8888` conversion, read-only `view(&self)`
+   preserving pixels across multiple readers until `mark_presented`,
+   invalidation on commit/load/reset/rewind/speculative mutation/palette change
+   without altering `AUX1`, canonical `DevicePath` ordering across hot-plug
+   attach/detach, and audio discard on detach/replace.
 
 ## Unverified and open questions
 
@@ -306,6 +349,6 @@ Maple bus timing.
   ([U-5275](../unknowns/U-5275-dc-maple-flash-busy.md)), and auxiliary Maple
   function details
   ([U-5276](../unknowns/U-5276-dc-maple-auxiliary-functions.md)).
-- **Deferred to step 3 (Desktop UI):** exact default inset scale factor and
-  per-game settings key spelling for auxiliary audio gain; no desktop UI files
-  are modified in step 1.
+- **Deferred to steps 2–4:** Dreamcast VMU protocol integration, desktop
+  inset/side presenter and settings keys (after #4708), and standalone
+  `top-lc86k` / `PocketStation` hardware specifications.

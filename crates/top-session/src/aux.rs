@@ -71,7 +71,7 @@ fn aspect_ratio(aspect: AuxAspect) -> Ratio {
 
 /// Retains one docked part's latest canonical screen, renders its rotated
 /// `Xrgb8888` presentation buffer, and enforces the by-construction
-/// [`AuxPicture::Unchanged`] rule (ADR-0063 §12.4, ADR-0078 §6).
+/// [`AuxView::unchanged`] rule (ADR-0063 §12.4, ADR-0078 §6).
 pub struct AuxSurfacePresenter {
     info: AuxSurfaceInfo,
     palette: AuxMonoPalette,
@@ -137,9 +137,9 @@ impl AuxSurfacePresenter {
         self.handed_out = None;
     }
 
-    /// Forget what was last handed out to the host. Call after power-on,
-    /// reset, state load, rewind, or a hot-plug change so the next
-    /// [`Self::view`] never returns [`AuxPicture::Unchanged`].
+    /// Forget what was last acknowledged by the presenter. Call after
+    /// power-on, reset, state load, rewind, or a hot-plug change so
+    /// [`AuxView::unchanged`] becomes `false`.
     pub const fn invalidate_handout(&mut self) {
         self.handed_out = None;
     }
@@ -151,22 +151,21 @@ impl AuxSurfacePresenter {
         self.handed_out = None;
     }
 
-    /// Commit a canonical snapshot from the machine at the current cut.
+    /// Commit a new canonical snapshot from the machine at the current cut.
     ///
-    /// Pass `changed = true` whenever the part updated its pixels, power state
-    /// or icons since the last commit (or after a load/reset). Passing
-    /// `changed = false` on a populated presenter avoids re-rendering and lets
-    /// [`Self::view`] return [`AuxPicture::Unchanged`] by construction without
-    /// comparing pixels.
+    /// Always ingests the validated pixels, power state and icon bitmask,
+    /// re-renders the presentation buffer when powered, advances the revision
+    /// counter and clears the handout tracker. If the machine proved by
+    /// construction that nothing on this part's display changed on a cut, omit
+    /// calling `commit` so [`AuxView::unchanged`] remains `true` after
+    /// [`Self::mark_presented`].
     ///
     /// Returns `false` and leaves the presenter unchanged if `screen` does not
     /// match `self.info` or fails canonical validation.
-    pub fn commit(&mut self, screen: AuxScreenRef<'_>, changed: bool) -> bool {
+    #[must_use]
+    pub fn commit(&mut self, screen: AuxScreenRef<'_>) -> bool {
         if screen.path != self.info.path || screen.desc != self.info.screen || !screen.is_valid() {
             return false;
-        }
-        if self.has_snapshot && !changed {
-            return true;
         }
         self.canonical_pixels.copy_from_slice(screen.pixels);
         self.powered = screen.powered;
@@ -180,10 +179,20 @@ impl AuxSurfacePresenter {
         true
     }
 
-    /// Borrow the current presentation view and update the non-saved handout
-    /// tracker.
+    /// Record that the host presenter has uploaded or displayed the current
+    /// powered view.
+    pub const fn mark_presented(&mut self) {
+        self.handed_out = if self.has_snapshot && self.powered {
+            Some(self.revision)
+        } else {
+            None
+        };
+    }
+
+    /// Borrow a read-only view of the current cut without mutating the
+    /// presentation tracker.
     #[must_use]
-    pub fn view(&mut self) -> AuxView<'_> {
+    pub fn view(&self) -> AuxView<'_> {
         let canonical = self.has_snapshot.then_some(AuxScreenRef {
             path: self.info.path,
             desc: self.info.screen,
@@ -191,17 +200,13 @@ impl AuxSurfacePresenter {
             icons: self.icons,
             pixels: &self.canonical_pixels,
         });
-        let picture = if !self.has_snapshot || !self.powered {
-            self.handed_out = None;
-            AuxPicture::Off
-        } else if self.handed_out == Some(self.revision) {
-            AuxPicture::Unchanged
+        let (picture, unchanged) = if !self.has_snapshot || !self.powered {
+            (AuxPicture::Off, false)
         } else {
-            self.handed_out = Some(self.revision);
             let (width_u16, height_u16) = self.info.screen.rotated_size();
             let width = u32::from(width_u16);
             let height = u32::from(height_u16);
-            AuxPicture::Software(FrameRef {
+            let frame = FrameRef {
                 pixels: &self.xrgb,
                 width,
                 height,
@@ -209,12 +214,17 @@ impl AuxSurfacePresenter {
                 format: PixelFormat::Xrgb8888,
                 aspect: aspect_ratio(self.info.screen.rotated_aspect()),
                 field: None,
-            })
+            };
+            (
+                AuxPicture::Software(frame),
+                self.handed_out == Some(self.revision),
+            )
         };
         AuxView {
             info: self.info,
             icons: self.icons,
             picture,
+            unchanged,
             canonical,
         }
     }
@@ -282,7 +292,8 @@ impl AuxBank {
     }
 
     /// Attach or replace the auxiliary-screen part at `info.path`, preserving
-    /// canonical [`DevicePath`] ordering.
+    /// canonical [`DevicePath`] ordering and dropping any buffered speaker
+    /// audio from a replaced unit at that path.
     ///
     /// # Errors
     /// Returns an [`AuxDeclarationError`] if `info` is invalid.
@@ -292,6 +303,7 @@ impl AuxBank {
         palette: AuxMonoPalette,
     ) -> Result<(), AuxDeclarationError> {
         let presenter = AuxSurfacePresenter::new(info, palette)?;
+        self.audio.discard_path(info.path);
         match self
             .surfaces
             .binary_search_by(|existing| existing.path.cmp(&info.path))
@@ -308,9 +320,11 @@ impl AuxBank {
         Ok(())
     }
 
-    /// Detach the auxiliary-screen part at `path`. Returns `true` if one was
-    /// present.
+    /// Detach the auxiliary-screen part at `path` and drop any buffered
+    /// speaker audio for it. Returns `true` if a part was present.
+    #[must_use]
     pub fn detach(&mut self, path: DevicePath) -> bool {
+        self.audio.discard_path(path);
         if let Ok(index) = self
             .surfaces
             .binary_search_by(|existing| existing.path.cmp(&path))
@@ -349,6 +363,7 @@ impl AuxBank {
     }
 
     /// Update the final-presentation palette for the part at `path`.
+    #[must_use]
     pub fn set_palette(&mut self, path: DevicePath, palette: AuxMonoPalette) -> bool {
         if let Ok(index) = self
             .surfaces
@@ -361,17 +376,18 @@ impl AuxBank {
         }
     }
 
-    /// Commit a canonical screen snapshot for the attached part at
+    /// Commit a new canonical screen snapshot for the attached part at
     /// `screen.path`. Returns `false` if no part is attached there or `screen`
     /// is invalid.
-    pub fn commit_screen(&mut self, screen: AuxScreenRef<'_>, changed: bool) -> bool {
+    #[must_use]
+    pub fn commit_screen(&mut self, screen: AuxScreenRef<'_>) -> bool {
         let Ok(index) = self
             .surfaces
             .binary_search_by(|existing| existing.path.cmp(&screen.path))
         else {
             return false;
         };
-        self.presenters[index].commit(screen, changed)
+        self.presenters[index].commit(screen)
     }
 
     /// Access the rollback-capable auxiliary speaker PCM buffer.
@@ -386,7 +402,7 @@ impl AuxTap for AuxBank {
         &self.surfaces
     }
 
-    fn view(&mut self, path: DevicePath) -> Option<AuxView<'_>> {
+    fn view(&self, path: DevicePath) -> Option<AuxView<'_>> {
         let index = self
             .surfaces
             .binary_search_by(|existing| existing.path.cmp(&path))
@@ -394,8 +410,17 @@ impl AuxTap for AuxBank {
         Some(self.presenters[index].view())
     }
 
-    fn drain_audio(&mut self, sink: &mut dyn AuxAudioSink) {
-        self.audio.drain_ordered(|batch| sink.push(batch));
+    fn mark_presented(&mut self, path: DevicePath) {
+        if let Ok(index) = self
+            .surfaces
+            .binary_search_by(|existing| existing.path.cmp(&path))
+        {
+            self.presenters[index].mark_presented();
+        }
+    }
+
+    fn drain_audio(&mut self, sink: &mut dyn AuxAudioSink) -> bool {
+        self.audio.drain_ordered(|batch| sink.push(batch))
     }
 }
 
@@ -426,22 +451,25 @@ mod tests {
             frame.pixels[base + 2],
             frame.pixels[base + 3],
         ]);
-        let [_, r, g, b] = word.to_be_bytes();
-        [r, g, b]
+        let [_, red, green, blue] = word.to_be_bytes();
+        [red, green, blue]
     }
 
     #[test]
     fn mounting_rotations_map_coordinates_and_aspect_exactly() {
         // Asymmetric 3 × 2 RGB888 image with six distinct pixels:
-        //   (0,0)=A  (1,0)=B  (2,0)=C
-        //   (0,1)=D  (1,1)=E  (2,1)=F
-        let a = [10, 0, 0];
-        let b = [20, 0, 0];
-        let c = [30, 0, 0];
-        let d = [40, 0, 0];
-        let e = [50, 0, 0];
-        let f = [60, 0, 0];
-        let raw: Vec<u8> = [a, b, c, d, e, f].into_iter().flatten().collect();
+        //   (0,0)=p00  (1,0)=p10  (2,0)=p20
+        //   (0,1)=p01  (1,1)=p11  (2,1)=p21
+        let p00 = [10, 0, 0];
+        let p10 = [20, 0, 0];
+        let p20 = [30, 0, 0];
+        let p01 = [40, 0, 0];
+        let p11 = [50, 0, 0];
+        let p21 = [60, 0, 0];
+        let raw: Vec<u8> = [p00, p10, p20, p01, p11, p21]
+            .into_iter()
+            .flatten()
+            .collect();
         let aspect = AuxAspect {
             width: NonZeroU16::new(3).unwrap(),
             height: NonZeroU16::new(2).unwrap(),
@@ -471,20 +499,21 @@ mod tests {
                 icons: 0,
                 pixels: &raw,
             };
-            assert!(presenter.commit(snap, true));
+            assert!(presenter.commit(snap));
             let view = presenter.view();
+            assert!(!view.unchanged);
             let AuxPicture::Software(frame) = view.picture else {
                 panic!("expected Software frame");
             };
-            let w = usize::try_from(frame.width).unwrap();
-            let h = usize::try_from(frame.height).unwrap();
+            let width = usize::try_from(frame.width).unwrap();
+            let height = usize::try_from(frame.height).unwrap();
             let mut grid = Vec::new();
-            for y in 0..h {
-                let mut row = Vec::new();
-                for x in 0..w {
-                    row.push(pixel_rgb(&frame, x, y));
+            for row in 0..height {
+                let mut line = Vec::new();
+                for col in 0..width {
+                    line.push(pixel_rgb(&frame, col, row));
                 }
-                grid.push(row);
+                grid.push(line);
             }
             (frame.width, frame.height, frame.aspect, grid)
         };
@@ -492,7 +521,7 @@ mod tests {
         let (w0, h0, a0, g0) = run(AuxRotation::R0);
         assert_eq!((w0, h0), (3, 2));
         assert_eq!(a0, aspect_ratio(aspect));
-        assert_eq!(g0, vec![vec![a, b, c], vec![d, e, f]]);
+        assert_eq!(g0, vec![vec![p00, p10, p20], vec![p01, p11, p21]]);
 
         let (w90, h90, a90, g90) = run(AuxRotation::R90);
         assert_eq!((w90, h90), (2, 3));
@@ -503,12 +532,12 @@ mod tests {
                 denominator: NonZeroU64::new(3).unwrap(),
             }
         );
-        assert_eq!(g90, vec![vec![d, a], vec![e, b], vec![f, c]]);
+        assert_eq!(g90, vec![vec![p01, p00], vec![p11, p10], vec![p21, p20]]);
 
         let (w180, h180, a180, g180) = run(AuxRotation::R180);
         assert_eq!((w180, h180), (3, 2));
         assert_eq!(a180, aspect_ratio(aspect));
-        assert_eq!(g180, vec![vec![f, e, d], vec![c, b, a]]);
+        assert_eq!(g180, vec![vec![p21, p11, p01], vec![p20, p10, p00]]);
 
         let (w270, h270, a270, g270) = run(AuxRotation::R270);
         assert_eq!((w270, h270), (2, 3));
@@ -519,7 +548,7 @@ mod tests {
                 denominator: NonZeroU64::new(3).unwrap(),
             }
         );
-        assert_eq!(g270, vec![vec![c, f], vec![b, e], vec![a, d]]);
+        assert_eq!(g270, vec![vec![p20, p21], vec![p10, p11], vec![p00, p01]]);
     }
 
     #[test]
@@ -548,9 +577,13 @@ mod tests {
             pixels: &[0, 128, 255],
         };
         let expected_digest = snap.digest().unwrap();
-        assert!(presenter.commit(snap, true));
+        assert!(presenter.commit(snap));
 
+        // Read-only view can be inspected multiple times (e.g. capture then presenter)
+        // without consuming pixels or flipping `unchanged`.
+        let capture = presenter.view();
         let view1 = presenter.view();
+        assert!(!capture.unchanged && !view1.unchanged);
         assert_eq!(view1.icons, 0b1001);
         assert_eq!(
             view1.canonical.and_then(|c| c.digest()),
@@ -563,14 +596,17 @@ mod tests {
         assert_eq!(pixel_rgb(&frame1, 1, 0), [127, 127, 127]);
         assert_eq!(pixel_rgb(&frame1, 2, 0), [0, 0, 0]);
 
-        // Subsequent unchanged frame returns Unchanged by construction.
-        assert!(presenter.commit(snap, false));
+        // Only after the presenter acknowledges presentation does `unchanged` become true,
+        // while pixels remain readable for captures.
+        presenter.mark_presented();
         let view2 = presenter.view();
-        assert_eq!(view2.picture, AuxPicture::Unchanged);
+        assert!(view2.unchanged);
+        assert!(matches!(view2.picture, AuxPicture::Software(_)));
 
         // Live palette edit repaints without changing canonical AUX1 digest.
         presenter.set_palette(AuxMonoPalette::LCD_PAPER);
         let view3 = presenter.view();
+        assert!(!view3.unchanged);
         assert_eq!(
             view3.canonical.and_then(|c| c.digest()),
             Some(expected_digest)
@@ -603,7 +639,9 @@ mod tests {
         assert_eq!(bank.attach(info, AuxMonoPalette::HIGH_CONTRAST), Ok(()));
 
         // Before first commit: powered off.
-        assert_eq!(bank.view(PATH_0_1).unwrap().picture, AuxPicture::Off);
+        let initial = bank.view(PATH_0_1).unwrap();
+        assert_eq!(initial.picture, AuxPicture::Off);
+        assert!(!initial.unchanged);
 
         let mut pixels = vec![0_u8; 48 * 32];
         // Bottom-right hardware dot becomes top-left after R180 mounting rotation.
@@ -615,9 +653,10 @@ mod tests {
             icons: 0b0001,
             pixels: &pixels,
         };
-        assert!(bank.commit_screen(on_snap, true));
+        assert!(bank.commit_screen(on_snap));
         {
             let view = bank.view(PATH_0_1).unwrap();
+            assert!(!view.unchanged);
             let AuxPicture::Software(frame) = view.picture else {
                 panic!("expected Software frame");
             };
@@ -625,37 +664,47 @@ mod tests {
             assert_eq!(pixel_rgb(&frame, 47, 31), [255, 255, 255]);
         }
 
-        // No change -> Unchanged.
-        assert!(bank.commit_screen(on_snap, false));
-        assert_eq!(bank.view(PATH_0_1).unwrap().picture, AuxPicture::Unchanged);
+        // Presenter marks displayed; no new commit -> unchanged == true, pixels still available.
+        bank.mark_presented(PATH_0_1);
+        let held = bank.view(PATH_0_1).unwrap();
+        assert!(held.unchanged);
+        assert!(matches!(held.picture, AuxPicture::Software(_)));
 
-        // Invalidate after state load / reset / rewind -> Software again.
+        // Invalidate after state load / reset / rewind -> unchanged == false.
         bank.invalidate_all();
-        assert!(matches!(
-            bank.view(PATH_0_1).unwrap().picture,
-            AuxPicture::Software(_)
-        ));
-        assert_eq!(bank.view(PATH_0_1).unwrap().picture, AuxPicture::Unchanged);
+        assert!(!bank.view(PATH_0_1).unwrap().unchanged);
+        bank.mark_presented(PATH_0_1);
+        assert!(bank.view(PATH_0_1).unwrap().unchanged);
 
-        // Speculative run-ahead mutation -> Software again.
+        // Speculative run-ahead mutation -> unchanged == false.
         bank.note_speculative_mutation(PATH_0_1);
-        assert!(matches!(
-            bank.view(PATH_0_1).unwrap().picture,
-            AuxPicture::Software(_)
-        ));
+        assert!(!bank.view(PATH_0_1).unwrap().unchanged);
+        bank.mark_presented(PATH_0_1);
 
-        // Power off -> Off; power back on -> Software.
+        // Icon-only change via commit invalidates `unchanged`.
+        let icon_snap = AuxScreenRef {
+            icons: 0b0010,
+            ..on_snap
+        };
+        assert!(bank.commit_screen(icon_snap));
+        let icon_view = bank.view(PATH_0_1).unwrap();
+        assert!(!icon_view.unchanged);
+        assert_eq!(icon_view.icons, 0b0010);
+        bank.mark_presented(PATH_0_1);
+
+        // Power off -> Off (`unchanged == false`); power back on -> Software (`unchanged == false`).
         let off_snap = AuxScreenRef {
             powered: false,
             ..on_snap
         };
-        assert!(bank.commit_screen(off_snap, true));
-        assert_eq!(bank.view(PATH_0_1).unwrap().picture, AuxPicture::Off);
-        assert!(bank.commit_screen(on_snap, true));
-        assert!(matches!(
-            bank.view(PATH_0_1).unwrap().picture,
-            AuxPicture::Software(_)
-        ));
+        assert!(bank.commit_screen(off_snap));
+        let off_view = bank.view(PATH_0_1).unwrap();
+        assert_eq!(off_view.picture, AuxPicture::Off);
+        assert!(!off_view.unchanged);
+        assert!(bank.commit_screen(on_snap));
+        let on_again = bank.view(PATH_0_1).unwrap();
+        assert!(matches!(on_again.picture, AuxPicture::Software(_)));
+        assert!(!on_again.unchanged);
     }
 
     #[test]
@@ -715,7 +764,7 @@ mod tests {
         }
         let mut collected = Collect(Vec::new());
         let tap: &mut dyn AuxTap = &mut bank;
-        tap.drain_audio(&mut collected);
+        assert!(tap.drain_audio(&mut collected));
         assert_eq!(
             collected.0,
             vec![
@@ -724,11 +773,27 @@ mod tests {
             ]
         );
 
-        // Hot-unplug part A.
+        // Hot-unplugging part A discards any pending audio for part A while keeping part B.
+        bank.audio_buffer().push(AuxAudioBatch {
+            path: PATH_0_1,
+            first: 2,
+            rate: 48_000,
+            samples: &[77],
+        });
+        bank.audio_buffer().push(AuxAudioBatch {
+            path: PATH_1_1,
+            first: 3,
+            rate: 48_000,
+            samples: &[88],
+        });
         assert!(bank.detach(PATH_0_1));
         assert!(!bank.detach(PATH_0_1));
         assert_eq!(bank.surfaces(), &[info_b]);
         assert!(bank.view(PATH_0_1).is_none());
         assert!(bank.view(PATH_1_1).is_some());
+
+        collected.0.clear();
+        assert!(bank.drain_audio(&mut collected));
+        assert_eq!(collected.0, vec![(PATH_1_1, 3, vec![88])]);
     }
 }
