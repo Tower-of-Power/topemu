@@ -457,18 +457,14 @@ What the Saturn needs from `top-sh7604` that the 32X did not exercise:
 
 ## 14. Test programs
 
-| Suite | Licence | Covers | Confidence |
-|---|---|---|---|
-| Yabause unit test (`yabauseut`) | GPL-2.0 | SCU interrupts, timers, DMA and DSP; SMPC commands; VDP1 and VDP2 registers; SCSP timers; CD block commands | community |
-| The hardware test programs published with the Saturn FPGA core work (SCU, VDP1 drawing, SCSP) | to verify | Chip-level behaviour measured on consoles | community, licence unverified |
-| Test programs published by the author of the most accurate software emulator (CD block, SCSP, 68000, VDP2 timing) | to verify | Timing-sensitive behaviour, with console results | community, licence unverified |
-| 240p Test Suite, Saturn port | GPL-2.0-or-later | Video output, resolutions, interlace, audio sync | community |
-| SH-4 single-step vectors filtered to the SH-2 subset | already used by `top-sh7604` | Instruction results | project |
-| 68000 single-step vectors | already used by `top-m68000` | Instruction results | project |
-| Open development kits (libyaul, MIT; Jo Engine, MIT; SGL-free samples) | per kit | Smoke programs that we can build and whose source we can read | community |
+The [test program census (R-11)](test-programs.md) lists the console
+suites, their licences, how to read each result and how to fetch and
+build the permitted programs outside the repository. It also records
+which reported probes lack a verified public release.
 
-No public single-step set exists for the SCU DSP or the SCSP DSP; the plan
-includes writing them from the manuals.
+The SH-4 vectors filtered to the SH-2 subset in `top-sh7604` and the
+68000 vectors in `top-m68000` check instructions separately. The plan
+calls for our own SCU DSP and SCSP DSP vectors from the manuals (D18).
 
 ## 15. Reference emulator candidates
 
