@@ -377,6 +377,13 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         Ok(self.latest_capture())
     }
 
+    /// Sample immediately after a capture and its packing job, before any
+    /// further movement. Count the record itself separately from its leaps.
+    pub(crate) fn capture_cost(&self) -> Option<(usize, usize, usize)> {
+        let way = &self.steps.back()?.way;
+        Some((self.mirror.compared_pages(), way.record.pages(), way.len()))
+    }
+
     /// The worker's job for the newest cut, also when the session kept that cut
     /// itself and the host asks for it later. `None` when its bytes are packed.
     pub(crate) fn latest_capture(&self) -> Option<RewindCapture> {

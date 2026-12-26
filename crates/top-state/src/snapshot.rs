@@ -305,6 +305,8 @@ pub struct Slot<S: Stateful> {
     wire: Vec<u8>,
     /// Bytes of the last undo record. The next one is often as long.
     record_len: usize,
+    /// Page comparisons in the last undo capture, including equal pages.
+    compared_pages: usize,
     blocks: Vec<Image>,
     /// What the slot held at the cut that [`Self::hold`] keeps.
     held: Option<undo::Held<S>>,
@@ -333,6 +335,7 @@ impl<S: Stateful> Slot<S> {
             scalars: seed,
             wire: Vec::new(),
             record_len: 0,
+            compared_pages: 0,
             blocks,
             held: None,
             cursor: Cursor::default(),
@@ -350,6 +353,14 @@ impl<S: Stateful> Slot<S> {
     pub fn committed_pages(&self) -> usize {
         let origins = self.blocks.iter().flat_map(|image| &image.origin);
         origins.filter(|&&origin| !origin).count()
+    }
+
+    /// Distinct pages examined by the last successful [`save_with_undo`].
+    /// This includes writes saved at intermediate recovery points. A rebase
+    /// or undo may also force comparisons independently of write stamps.
+    #[must_use]
+    pub const fn compared_pages(&self) -> usize {
+        self.compared_pages
     }
 
     /// # Errors
@@ -1518,12 +1529,14 @@ mod tests {
         assert!(live.sys.ram.set(PAGE, 0));
         live.set_cut(Time::md(1));
         let same = save_with_undo(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.compared_pages(), 1);
         assert_eq!((same.pages(), mirror.committed_pages()), (0, 0));
 
         // The last page is short.
         assert!(live.sys.ram.write(9 * PAGE - 1, &[1, 2]));
         live.set_cut(Time::md(2));
         let there = save_with_undo(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.compared_pages(), 2);
         assert_eq!((there.from(), there.to()), (Time::md(2), Time::md(1)));
         assert_eq!((there.pages(), mirror.committed_pages()), (2, 2));
         assert_eq!(there.bytes.len() - there.scalars, PAGE + 77);

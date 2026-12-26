@@ -25,13 +25,14 @@ mod gb;
 mod gba;
 mod jag;
 mod lynx;
+mod n64;
 mod nes;
 mod ngp;
 mod snes;
 mod tdo;
 mod vb;
 
-const USAGE: &str = "top-bench [idle|dual|gb|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-spin|a8-wide|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|vb-idle|vb-typical|vb-heavy|vb-heavy-colour|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nA cartridge SHA1 of a declared family takes --family KEY and --bios-dir DIR\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|gb|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-spin|a8-wide|ngp|ngpc|n64-rewind|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|vb-idle|vb-typical|vb-heavy|vb-heavy-colour|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nA cartridge SHA1 of a declared family takes --family KEY and --bios-dir DIR\nSNES options: --snes-export FILE, --snes-hold";
 #[allow(clippy::struct_excessive_bools)] // Independent switches of the command line.
 struct Options {
     workload: String,
@@ -70,6 +71,10 @@ impl Options {
         let mut args = env::args().skip(1).peekable();
         if args.peek().is_some_and(|s| !s.starts_with('-')) {
             result.workload = args.next().unwrap();
+        }
+        if result.workload == "n64-rewind" {
+            result.warmup = 4;
+            result.fields = 1_200;
         }
         while let Some(key) = args.next() {
             if key == "--wall-only" {
@@ -383,6 +388,9 @@ fn run() -> Result<(), String> {
     let cpu = pin()?;
     #[cfg(not(target_os = "linux"))]
     let cpu = None;
+    if opts.workload == "n64-rewind" {
+        return n64::run(&opts, cpu);
+    }
     if let Some(family) = opts.family {
         return family::run(family, &opts, cpu);
     }

@@ -48,7 +48,7 @@ use crate::{
     save_media::{FileSize, SaveStore},
     save_names::{Holder, SaveFiles, default_unit, save_files, unit_tag},
     save_units::Unit,
-    session::RuntimeSession,
+    session::{RuntimeRewind, RuntimeSession, no_integrity_gate, runtime_rewind},
 };
 
 /// The beginning of the names of files, which is the family's key.
@@ -391,6 +391,12 @@ impl N64Game {
     }
 }
 
+runtime_rewind!(
+    N64Session,
+    no_integrity_gate,
+    default = N64Session::rewind_by_default
+);
+
 impl RuntimeSession for N64Game {
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.session
@@ -422,6 +428,10 @@ impl RuntimeSession for N64Game {
 
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
         self.session.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.session)
     }
 
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
@@ -474,6 +484,21 @@ pub(crate) mod tests {
         let cartridge = own([]);
         let game = N64Game::start(cartridge, own_rom(), None, []);
         game.unwrap_or_else(|error| panic!("{error}")).session
+    }
+
+    #[test]
+    fn n64_rewind_is_available_only_by_choice() {
+        let mut game = N64Game::start(own([]), Boot::Direct, None, []).unwrap();
+        let rewind = game.rewind_session().unwrap();
+        assert!(!rewind.rewind_by_default());
+        assert_eq!(rewind.rewind_storage(), (0, 0, false));
+        assert!(!rewind.configure_rewind(8 * 1024 * 1024, 600));
+        assert!(rewind.configure_rewind(512 * 1024 * 1024, 600));
+        let first = rewind.capture_rewind().unwrap().unwrap();
+        assert_eq!(first.counters().full, 1);
+        assert!(rewind.rewind_storage().1 >= 9 * 1024 * 1024);
+        rewind.disable_rewind();
+        assert_eq!(rewind.rewind_storage(), (0, 0, false));
     }
 
     #[test]

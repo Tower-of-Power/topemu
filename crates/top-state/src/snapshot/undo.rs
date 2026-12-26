@@ -264,6 +264,7 @@ pub fn save_with_undo<S: Stateful>(
     };
     let incremental = slot.cursor.matches(machine.lineage);
     let synced = slot.cursor.synced;
+    let mut compared = 0;
     let mut images = slot.blocks.iter_mut().enumerate();
     machine.sys.blocks(|b| {
         let (block, image) = images.next().expect("slot layout checked");
@@ -274,6 +275,7 @@ pub fn save_with_undo<S: Stateful>(
             if kept.is_none() && !back && incremental && stamp < synced {
                 continue;
             }
+            compared += 1;
             let new = b.page(page);
             let old = match &kept {
                 Some((_, old)) => old.as_deref(),
@@ -294,6 +296,7 @@ pub fn save_with_undo<S: Stateful>(
         }
     });
     slot.record_len = record.bytes.len();
+    slot.compared_pages = compared;
     slot.cut = machine.cut;
     slot.cursor = machine.advance();
     Ok(record)
