@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-arcade-cps3"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Capcom CP System III cartridge, SIMMs, video and sound"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
+top-sh7604 = { path = "../top-sh7604" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-audio", "top-sh7604"]

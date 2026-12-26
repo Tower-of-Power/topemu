@@ -1,0 +1,514 @@
+// SPDX-License-Identifier: MPL-2.0
+//! DL-2829 / DL-3429 bus interface, 25 MHz SH-2.
+//!
+//! # Register / port map
+//! See the crate map. The through window adds 20000000. BCR2/WCR at
+//! FFFFFFE4/E8 supply width and wait selectors for 32 MiB areas.
+//!
+//! # Behaviour and quirks
+//! 1. One shared external port. Grant the DMAC before the video engine
+//!    and CPU. Let a posted CPU access through after a video grant.
+//!    Keep a unit or TAS pair together. Internal accesses use their own
+//!    port. Complete each physical beat high byte first.
+//! 2. BCR2 limits area 1–3 widths. The board limits all four. WCR indexes
+//!    the supplied ordinary and inter-area wait tables. The two-clock
+//!    minimum excludes WAIT. Register cycles use the SH7604 baseline.
+//! 3. Cartridge reads retain the request class, including line fills.
+//!    Array reads and flash command responses take distinct paths.
+//!
+//! # Known unknowns
+//! U-5680/5681/5682/5691. Priority, idle insertion, IO latency and
+//! pull levels on unconnected lines are provisional board model choices.
+//!
+//! # References
+//! - `docs/research/cps3/README.md:119–175,294–321` (single-source),
+//!   MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
+//!   src/mame/capcom/cps3.cpp:1319–1382,1684–1787,2109–2177.
+//! - Hitachi SH7604 manual ADE-602-085C §7.2–7.3 (official baseline),
+//!   `crates/top-sh7604/src/lib.rs:83–102`, `src/master.rs:1796–1822`.
+//! - `docs/research/cps3/plan.md:67–99` (proposed clock and arbitration).
+
+use crate::{Board, CLOCK, Event, state::Registers};
+use top_bus::{
+    Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
+    SampleAt, Size,
+};
+use top_sh7604::{Inputs, Scalars};
+use top_state::Pod;
+use top_time::DomainId;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AccessClass {
+    Reset,
+    Instruction,
+    Operand,
+    Dma,
+}
+
+/// The profile identifies the implementation and revision of this pure
+/// cartridge read function. Key words stay outside the snapshot stream.
+pub struct Cartridge {
+    pub profile: [u8; 16],
+    pub key: [u32; 2],
+    pub decode: fn([u32; 2], AccessClass, u32, u8) -> u8,
+}
+
+#[derive(Clone, Copy, Pod)]
+pub struct Port {
+    /// Physical bytes per beat, including the area 0 strap.
+    #[id(1)]
+    pub width: u8,
+    /// Extra clocks per beat indexed by WCR.Wn.
+    #[id(2)]
+    pub waits: [u8; 4],
+    /// Clocks between areas indexed by WCR.In.
+    #[id(3)]
+    pub idle: [u8; 4],
+    /// Level of undriven pins by big-endian byte lane.
+    #[id(4)]
+    pub undriven: [u8; 4],
+}
+
+#[derive(Clone, Copy, Pod)]
+pub struct Timing {
+    #[id(1)]
+    pub ports: [Port; 4],
+    /// Program, sector erase and whole chip erase durations in CPU clocks.
+    #[id(2)]
+    pub flash_cycles: [u32; 3],
+    #[id(3)]
+    pub dma_cycles: u16,
+    #[id(4)]
+    pub list_cycles: u16,
+}
+
+impl Timing {
+    pub(super) fn valid(self) -> bool {
+        self.ports.iter().all(|p| matches!(p.width, 1 | 2 | 4))
+            && !self.flash_cycles.contains(&0)
+            && self.dma_cycles != 0
+            && self.list_cycles != 0
+    }
+}
+
+fn internal(kind: CycleKind) -> bool {
+    matches!(kind, CycleKind::IoRead | CycleKind::IoWrite)
+}
+
+fn io_clocks(addr: u32, data: u32, kind: CycleKind) -> u16 {
+    match addr {
+        0xffff_fe00..=0xffff_fe19 | 0xffff_fe80..=0xffff_fe83 => 11,
+        0xffff_fe92 if kind.is_write() && data & 16 != 0 => 5,
+        0xffff_fe60..=0xffff_fe68 | 0xffff_fe91..=0xffff_fe92 | 0xffff_fee0..=0xffff_fee4 => 4,
+        _ => 3,
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Pod)]
+pub(super) struct Slot {
+    #[id(1)]
+    start: u64,
+    #[id(2)]
+    seq: u32,
+    #[id(3)]
+    clocks: u16,
+    #[id(4)]
+    width: u8,
+    #[id(5)]
+    size: u8,
+    #[id(6)]
+    data: u32,
+    #[id(7)]
+    local: bool,
+}
+
+impl Slot {
+    pub(super) const EMPTY: Self = Self {
+        start: 0,
+        seq: 0,
+        clocks: 0,
+        width: 0,
+        size: 0,
+        data: 0,
+        local: false,
+    };
+
+    fn end(self) -> u64 {
+        self.start + u64::from(self.size / self.width) * self.period()
+    }
+
+    fn period(self) -> u64 {
+        u64::from(self.clocks) * CLOCK
+    }
+
+    fn timing(self) -> Access {
+        Access::Granted(top_bus::Timing {
+            grant: self.start,
+            effect: Some(self.end()),
+            end: Some(self.end()),
+            sample: SampleAt::None,
+        })
+    }
+}
+
+impl Registers {
+    pub(super) fn valid_bus(&self, cpu: &Scalars, video: bool, timing: Timing) -> bool {
+        let mut occupied = video;
+        for (i, pending) in cpu.pending_transfers().into_iter().enumerate() {
+            let slot = self.slots[i];
+            if let Some(p) = pending {
+                let r = p.req;
+                if usize::from(r.master) != i
+                    || r.request.domain != DomainId::Arcade
+                    || r.request.edge > self.tick
+                    || r.request.edge % CLOCK != 0
+                    || (i == 1 && !matches!(r.kind, CycleKind::Read | CycleKind::Write))
+                    || r.addr & (r.size as u32 - 1) != 0
+                    || !matches!(
+                        r.kind,
+                        CycleKind::Read
+                            | CycleKind::Write
+                            | CycleKind::RmwRead
+                            | CycleKind::RmwWrite
+                            | CycleKind::Fetch
+                            | CycleKind::IoRead
+                            | CycleKind::IoWrite
+                    )
+                {
+                    return false;
+                }
+                if p.granted {
+                    if !matches!(slot.width, 1 | 2 | 4)
+                        || slot.width > slot.size
+                        || slot.size != r.size as u8
+                        || slot.seq != r.seq
+                        || slot.local != internal(r.kind)
+                        || slot.start < r.request.edge
+                        || slot.start > self.tick + CLOCK * 255
+                        || slot.start % CLOCK != 0
+                        || !(2..=257).contains(&slot.clocks)
+                        || slot.end() < self.tick
+                        || slot.end() != p.next
+                    {
+                        return false;
+                    }
+                    // The partially assembled data can contain only the bytes
+                    // that have already crossed the external pins before this cut.
+                    let elapsed = self.tick.saturating_sub(slot.start).saturating_sub(1);
+                    let bytes = elapsed / slot.period() * u64::from(slot.width);
+                    if u64::from(slot.data) >> (bytes * 8) != 0 {
+                        return false;
+                    }
+                    if !slot.local {
+                        let port = timing.ports[area(r.addr)];
+                        if occupied
+                            || self.free != slot.end()
+                            || usize::from(self.area) != area(r.addr)
+                            || slot.width > port.width
+                            || !port.waits.contains(&(slot.clocks - 2).to_le_bytes()[0])
+                        {
+                            return false;
+                        }
+                        occupied = true;
+                    } else if i != 0
+                        || slot.clocks != io_clocks(r.addr, r.data, r.kind)
+                        || slot.width != slot.size
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+            }
+            if slot != Slot::EMPTY {
+                return false;
+            }
+        }
+        self.area <= 4 && self.free <= self.tick + CLOCK * 1283 && self.free % CLOCK == 0
+    }
+
+    fn pins(&self) -> Inputs {
+        Inputs {
+            external_break: false,
+            reset: AsyncIn {
+                level: 0,
+                edge_id: 0,
+                since: 0,
+                released: None,
+            },
+            nmi: true,
+            irl: Received {
+                level: 15 ^ self.level(),
+                since: self.irl_since,
+                edge_id: self.irl_id,
+            },
+        }
+    }
+}
+
+fn area(addr: u32) -> usize {
+    ((addr >> 25) & 3) as usize
+}
+
+struct Pins<'a> {
+    regs: &'a mut Registers,
+    timing: Timing,
+    bcr2: u16,
+    wcr: u16,
+    held: bool,
+}
+
+impl Bus for Pins<'_> {
+    fn cycle(&mut self, r: &CycleReq) -> Access {
+        debug_assert_eq!(r.request.domain, DomainId::Arcade);
+        let at = self.regs.tick;
+        let slot = &mut self.regs.slots[usize::from(r.master)];
+        if slot.width != 0 {
+            debug_assert_eq!(slot.seq, r.seq);
+            return slot.timing();
+        }
+        let size = r.size as u8;
+        let local = internal(r.kind);
+        let mut start = at;
+        let mut width = size;
+        let clocks = if local {
+            io_clocks(r.addr, r.data, r.kind)
+        } else {
+            if self.held || self.regs.free > at {
+                return Access::Posted;
+            }
+            let n = area(r.addr);
+            let port = self.timing.ports[n];
+            width = size.min(port.width);
+            if n != 0 {
+                width = width.min(match (self.bcr2 >> (n * 2)) & 3 {
+                    1 => 1,
+                    2 => 2,
+                    _ => 4,
+                });
+            }
+            if self.regs.area != 4 && usize::from(self.regs.area) != n {
+                let idle = port.idle[usize::from((self.wcr >> (8 + 2 * n)) & 3)];
+                start = at.max(self.regs.free + CLOCK * u64::from(idle));
+            }
+            self.regs.area = n.to_le_bytes()[0];
+            2 + u16::from(port.waits[usize::from((self.wcr >> (2 * n)) & 3)])
+        };
+        *slot = Slot {
+            start,
+            seq: r.seq,
+            clocks,
+            width,
+            size,
+            data: 0,
+            local,
+        };
+        if !local {
+            self.regs.free = slot.end();
+        }
+        slot.timing()
+    }
+
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        let s = &mut self.regs.slots[usize::from(master)];
+        if s.width == 0 || s.seq != seq || s.end() > self.regs.tick {
+            return Finish::Pending;
+        }
+        let cycle = Cycle {
+            grant: s.start,
+            effect: s.end(),
+            end: s.end(),
+            sample: SampleAt::None,
+            data: s.data,
+            status: CycleStatus::Ok,
+        };
+        *s = Slot::EMPTY;
+        Finish::Done(cycle)
+    }
+
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        let s = self.regs.slots[usize::from(master)];
+        s.width != 0 && s.seq == seq
+    }
+
+    fn abandon(&mut self, master: u8, at: u64) -> u64 {
+        self.regs.slots[usize::from(master)] = Slot::EMPTY;
+        at.max(self.regs.free)
+    }
+    fn dismiss(&mut self, _: u8, _: u64) {}
+    fn until(&self) -> u64 {
+        self.regs.tick + 1
+    }
+    fn charge(&mut self, nominal: u16) -> u32 {
+        u32::from(nominal)
+    }
+}
+
+impl Board {
+    pub(super) fn bus_edge(&mut self, emit: &mut impl FnMut(u64, Event)) {
+        let at = self.tick();
+        self.flash.settle(at);
+        let mut tas = self.cpu.state().tas_between_transfers();
+        let transfers = self.cpu.state().pending_transfers();
+        let waiting = transfers[0].is_some_and(|p| !p.granted && !internal(p.req.kind));
+        let servicing_video = self.video.busy();
+        for pending in transfers.into_iter().flatten() {
+            if pending.granted {
+                tas |= pending.req.kind == CycleKind::RmwRead;
+                self.strobe(pending.req, emit);
+            }
+        }
+        for kind in self
+            .video
+            .complete(at, &self.flash, emit)
+            .into_iter()
+            .flatten()
+        {
+            emit(at, Event::DmaComplete(kind));
+            if kind != crate::Transfer::List {
+                self.set_irq(self.regs.irqs | 1, emit);
+            }
+        }
+        let timing = self.config.timing;
+        let limit = Limit {
+            until: at + 1,
+            steps: u32::MAX,
+        };
+        let inputs = self.regs.pins();
+        let mut bus = Pins {
+            regs: &mut self.regs,
+            timing,
+            bcr2: self.cpu.state().peripherals.bcr2(),
+            wcr: self.cpu.state().peripherals.wcr(),
+            held: self.video.busy() || tas,
+        };
+        if self.cpu.service_watchdog(&mut bus, &inputs, at) {
+            bus.regs.reset_words = 0;
+        }
+        self.cpu.run_dma_at(&mut bus, 1, limit, at);
+        let retained = self.cpu.dma_retains_bus();
+        if !bus.held && !retained && bus.regs.free <= at && !(servicing_video && waiting) {
+            self.video.grant(at, timing.dma_cycles);
+        }
+        bus.held = self.video.busy() || (retained && !tas);
+        self.cpu.skip_to(at);
+        self.cpu.run(&mut bus, &inputs, limit);
+    }
+
+    fn strobe(&mut self, req: CycleReq, emit: &mut impl FnMut(u64, Event)) {
+        let at = self.tick();
+        let index = usize::from(req.master);
+        let s = self.regs.slots[index];
+        if s.local || at <= s.start || at > s.end() || (at - s.start) % s.period() != 0 {
+            return;
+        }
+        let offset = ((at - s.start) / s.period() - 1).to_le_bytes()[0] * s.width;
+        let address = req.addr.wrapping_add(u32::from(offset));
+        let class = if req.master == 1 {
+            AccessClass::Dma
+        } else if req.kind == CycleKind::Fetch {
+            AccessClass::Instruction
+        } else if self.regs.reset_words < 2 && req.addr == u32::from(self.regs.reset_words) * 4 {
+            AccessClass::Reset
+        } else {
+            AccessClass::Operand
+        };
+        let mut value = 0;
+        for i in offset..offset + s.width {
+            let a = req.addr.wrapping_add(u32::from(i)) & !0x2000_0000;
+            let byte = if req.kind.is_write() {
+                let b = req.data.to_be_bytes()[usize::from(4 - s.size + i)];
+                self.write(a, b, emit);
+                b
+            } else {
+                self.read(a, class)
+            };
+            value = (value << 8) | u32::from(byte);
+            self.regs.slots[index].data = (self.regs.slots[index].data << 8) | u32::from(byte);
+        }
+        if class == AccessClass::Reset && at == s.end() {
+            self.regs.reset_words += 1;
+        }
+        let size = match s.width {
+            1 => Size::Byte,
+            2 => Size::Word,
+            _ => Size::Long,
+        };
+        emit(
+            at,
+            Event::Strobe {
+                master: req.master,
+                kind: req.kind,
+                address,
+                size,
+                data: value,
+            },
+        );
+    }
+
+    fn read(&mut self, a: u32, class: AccessClass) -> u8 {
+        let index = a as usize;
+        let floating = self.config.timing.ports[area(a)].undriven[index & 3];
+        let decode = |byte| (self.cartridge.decode)(self.cartridge.key, class, a, byte);
+        match a {
+            0..=0x0007_ffff => decode(self.boot[index]),
+            0x0200_0000..=0x0207_ffff => self.work.bytes()[index & 0x7_ffff],
+            0x0300_0000..=0x0300_03ff if a & 1 != 0 => self
+                .flash
+                .fram
+                .as_ref()
+                .map_or(floating, |mem| mem.bytes()[(index >> 1) & 511]),
+            0x0400_0000..=0x040c_00af | 0x0410_0000..=0x041f_ffff | 0x0504_0000..=0x0504_ffff => {
+                self.video.read(index, floating)
+            }
+            0x040e_0000..=0x040e_0201 => self.audio.read(index & 0xfff, floating),
+            0x0420_0000..=0x043f_ffff | 0x0600_0000..=0x06ff_ffff => {
+                let (v, array) = self.flash.read(a, self.video.bank());
+                if array && a >= 0x0600_0000 {
+                    decode(v)
+                } else {
+                    v
+                }
+            }
+            0x0500_0000..=0x0500_0007 => {
+                self.regs.inputs.ports(self.regs.outputs)[(index >> 2) & 1].to_be_bytes()[index & 3]
+            }
+            0x0500_1100..=0x0500_117f => {
+                let i = index & 126;
+                let image = self.flash.eeprom.bytes();
+                self.flash.regs.latch = u16::from_be_bytes([image[i], image[i + 1]]);
+                0
+            }
+            0x0500_1200..=0x0500_1201 => 0,
+            0x0500_1202..=0x0500_1203 => self.flash.regs.latch.to_be_bytes()[index & 1],
+            0x0500_0a00..=0x0500_0a1f => 255,
+            _ => floating,
+        }
+    }
+
+    fn write(&mut self, a: u32, b: u8, emit: &mut impl FnMut(u64, Event)) {
+        let at = self.tick();
+        let index = a as usize;
+        let timing = self.config.timing;
+        match a {
+            0x0200_0000..=0x0207_ffff => assert!(self.work.set(index & 0x7_ffff, b)),
+            0x0300_0000..=0x0300_03ff if a & 1 != 0 => {
+                if let Some(fram) = &mut self.flash.fram {
+                    assert!(fram.set((index >> 1) & 511, b));
+                }
+            }
+            0x0400_0000..=0x040c_00af | 0x0410_0000..=0x041f_ffff | 0x0504_0000..=0x0505_002b => {
+                self.video.write(index, b, at, timing.list_cycles)
+            }
+            0x040e_0000..=0x040e_02ff => self.audio.write(index & 0xfff, b),
+            0x0420_0000..=0x043f_ffff | 0x0600_0000..=0x06ff_ffff => {
+                self.flash
+                    .write(a, self.video.bank(), b, at, timing.flash_cycles)
+            }
+            0x0500_0009 => self.coin_outputs(b),
+            0x0500_1080..=0x0500_10ff => assert!(self.flash.eeprom.set(index & 127, b)),
+            0x0510_0000..=0x0510_0003 => self.set_irq(self.regs.irqs & !2, emit),
+            0x0511_0000..=0x0511_0003 => self.set_irq(self.regs.irqs & !1, emit),
+            _ => (),
+        }
+    }
+}

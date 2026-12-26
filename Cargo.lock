@@ -3404,6 +3404,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-cps3"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-sh7604",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-arcade-frogger"
 version = "0.1.0"
 dependencies = [
