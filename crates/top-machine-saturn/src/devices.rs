@@ -289,10 +289,8 @@ impl Hardware {
             Region::Vdp2ColourRam(at) => stored(self.vdp2.write_colour_ram(at, value)),
             Region::Vdp2Registers(at) => {
                 self.vdp2.write(at & !1, value);
-                if at & !1 == top_vdp2::reg::TVMD
-                    && !self.vdp2.state().registers.display()
-                    && let Some(capture) = &mut self.capture
-                {
+                let off = at & !1 == top_vdp2::reg::TVMD && !self.vdp2.state().registers.display();
+                if let Some(capture) = self.capture.as_mut().filter(|_| off) {
                     capture.display_off(self.board.clock.origin().time_of(self.board.now).edge);
                 }
             }

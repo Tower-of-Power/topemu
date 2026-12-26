@@ -63,11 +63,13 @@ impl Screen {
             if count > MAX_WIDTH {
                 return None;
             }
-            if width.is_multiple_of(count) || count.is_multiple_of(width) {
-                width = width.max(count);
+            let narrow = width.min(count);
+            let wide = width.max(count);
+            width = if narrow == 0 || wide % narrow == 0 {
+                wide
             } else {
-                width = MAX_WIDTH;
-            }
+                MAX_WIDTH
+            };
         }
         if width == 0 {
             return None;
@@ -138,6 +140,48 @@ mod tests {
     const BLANK: PixelCode = PixelCode::rgb888(SOURCE, None);
     const BLACK: PixelCode = PixelCode::rgb888(SOURCE, Some([0; 3]));
     const RED: PixelCode = PixelCode::rgb888(SOURCE, Some([248, 0, 0]));
+
+    #[test]
+    fn blank_rows_do_not_change_the_grid_of_mixed_widths() {
+        let mut screen = Screen::default();
+        for (second, width) in [(640, 640), (352, 704)] {
+            let mut lines = [SourceLine::default(); 3];
+            let mut spans = [SourceSpan::default(); 3];
+            let mut codes = [BLANK; 1024];
+            let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+            let mut dots = [BLACK; 640];
+            dots[0] = RED;
+            for (raster, row) in [(0, &dots[..320]), (1, &[BLANK][..]), (2, &dots[..second])] {
+                let start = u64::from(raster) * 4000;
+                let span = Span {
+                    raster,
+                    start,
+                    period: if row.len() == 640 { 2 } else { 4 },
+                };
+                writer.raster_span(start, span, row);
+            }
+            let mut field = writer.finish(FieldInfo {
+                index: 1,
+                complete: true,
+                aperture: Aperture::FullRaster,
+                standard: VideoStandard::Ntsc,
+                start: 0,
+                end: 12_000,
+                parity: Parity::Progressive,
+                aligned: true,
+                start_cut: None,
+            });
+            field.source = SOURCE;
+            let frame = screen.show(&field).unwrap();
+            assert_eq!(frame.width, width);
+            let red = 0x00F8_0000_u32.to_ne_bytes();
+            assert_eq!(&frame.pixels[..4], &red);
+            assert_eq!(&frame.pixels[4..8], &red);
+            assert_eq!(&frame.pixels[8..12], &[0; 4]);
+            let pitch = frame.pitch as usize;
+            assert!(frame.pixels[pitch..2 * pitch].iter().all(|&b| b == 0));
+        }
+    }
 
     #[test]
     fn native_widths_keep_the_television_window_and_field_parity() {

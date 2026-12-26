@@ -226,7 +226,7 @@ impl Capture {
         let width = registers.width() as usize;
         let prefix = usize::try_from(before / period).unwrap_or(usize::MAX);
         let storage = &mut self.storage;
-        if !before.is_multiple_of(period) || prefix > DOTS - width || storage.lines.len() == LINES {
+        if before % period != 0 || prefix > DOTS - width || storage.lines.len() == LINES {
             self.interrupt();
             return;
         }
