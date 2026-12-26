@@ -1468,6 +1468,9 @@ impl Antic {
     #[must_use]
     pub fn memory_slot(&self) -> Option<(SlotStart, Option<u16>)> {
         let s = &self.s;
+        // Only refresh in LINE_EDGES falls between NMI and WSYNC. Unlike
+        // open_plain_slot, advance_memory_slot runs enter_slot, so it also
+        // applies those strobes and any due comparator capture.
         if !(10..=104).contains(&s.cycle)
             || self.dirty
             || s.active.phase != Phase::Closed

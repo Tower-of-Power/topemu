@@ -990,10 +990,14 @@ fn a5200_granted_slots_and_deferred_audio_match_inspection_at_odd_cuts() {
 
     assert!(expected.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
     assert!(!expected.pixels.is_empty());
-    assert_eq!(short_output.pcm, expected.pcm);
-    assert_eq!(short_output.pixels, expected.pixels);
+    // Each cut flushes the sink. Compare all samples and pixels across
+    // different cuts, and the exact callback sequence for matching cuts.
+    for split_output in [&short_output, &inspected_prefix] {
+        assert_eq!(split_output.pcm, expected.pcm);
+        assert_eq!(split_output.pixels, expected.pixels);
+    }
     assert_eq!(observed_output, expected);
-    assert_eq!(inspected_prefix, short_output);
+    assert_eq!(inspected_prefix.calls, short_output.calls);
     let expected_state = saved(&long);
     assert_eq!(saved(&split), expected_state);
     assert_eq!(saved(&observed), expected_state);

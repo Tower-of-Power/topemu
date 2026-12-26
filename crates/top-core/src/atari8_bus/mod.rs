@@ -238,6 +238,7 @@ pub trait Board {
     fn cpu_select(&self, address: u16, direction: Direction) -> Self::Select;
     fn antic_select(&self, address: u16) -> Self::Select;
     /// Return a select only for ordinary memory on a board with memory runs.
+    #[must_use]
     fn memory_select(_address: u16) -> Option<Self::Select> {
         None
     }
@@ -389,6 +390,8 @@ impl Arbiter {
             if at >= run.stop_at() {
                 break;
             }
+            // External inputs (including reset) and pin changes bound the
+            // board. POKEY has its own, often earlier, deadline in remaining.
             let deadline = run.stop_at().min(input).min(pins);
             let try_granted = !X::OBSERVED
                 && at + B::COLOUR_TICKS < deadline
@@ -483,6 +486,10 @@ impl Arbiter {
         // The opening is due even if its transfer turns out to need the
         // regular path. That path will then find no outstanding receipt.
         Self::complete_cpu(board, run, first, beam);
+        // A span starts only on steady POT drive. constant_half_clocks
+        // excludes every timer or input tap that can change the IRQ or DAC.
+        // A chip access that could invalidate that bound ends the run.
+        debug_assert!(board.can_defer_audio());
         let lines = board.lines();
         let mut at = first;
         let mut clocks = 0;
@@ -522,7 +529,10 @@ impl Arbiter {
             let codes = board.antic().advance_memory_slot(bus);
             pair.copy_from_slice(&codes);
             board.capture_an(codes[1]);
+            debug_assert_eq!(board.lines(), lines);
             if let Some((id, data)) = grant {
+                // Low RDY can reach this point only for a write, which
+                // SALLY grants regardless of RDY.
                 board
                     .cpu()
                     .complete_uninterrupted(id, data, lines, GrantPins::RELEASED)

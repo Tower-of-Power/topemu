@@ -837,13 +837,14 @@ fn refresh_holds_cpu_writes_through_the_whole_slot() {
 
 #[test]
 fn memory_slots_match_split_dma_in_every_mode() {
-    let mut real = 0;
+    let mut real_fetches = 0;
     let mut virtual_fetches = 0;
     let mut refreshes = 0;
     for mode in 0..16 {
-        let read = |address: u16| match address {
-            0x4000..=0x43ff => mode | 0xd0,
-            _ => {
+        let read = |address: u16| {
+            if (0x4000..=0x43ff).contains(&address) {
+                mode | 0xd0
+            } else {
                 let [lo, hi] = address.to_le_bytes();
                 lo.wrapping_mul(37) ^ hi
             }
@@ -876,7 +877,7 @@ fn memory_slots_match_split_dma_in_every_mode() {
                     assert_eq!(address, expected.playfield);
                     assert_eq!(expected.pm, None);
                     let plan = fast.slots[usize::from(cycle)];
-                    real += usize::from(address.is_some());
+                    real_fetches += usize::from(address.is_some());
                     virtual_fetches += usize::from(
                         address.is_none() && plan & (NAME | GLYPH | dma::BITMAP | REPLAY) != 0,
                     );
@@ -895,7 +896,7 @@ fn memory_slots_match_split_dma_in_every_mode() {
             }
         }
     }
-    assert!(real > 0 && virtual_fetches > 0 && refreshes > 0);
+    assert!(real_fetches > 0 && virtual_fetches > 0 && refreshes > 0);
 }
 
 #[test]
