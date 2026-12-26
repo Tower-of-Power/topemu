@@ -94,6 +94,19 @@ struct Target {
     size: [i32; 2],
 }
 
+/// SDL's pixel size determines the layout and the source framebuffer.
+/// A separately measured drawable can change size before SDL catches up.
+fn window_destination(
+    source: [i32; 2],
+    drawable: Option<[i32; 2]>,
+) -> Result<[i32; 2], SurfaceEvent> {
+    let destination = drawable.unwrap_or(source);
+    if destination.iter().any(|&n| n <= 0) {
+        return Err(SurfaceEvent::Occluded);
+    }
+    Ok(destination)
+}
+
 struct Texture {
     name: glow::Texture,
     size: [u32; 2],
@@ -266,20 +279,25 @@ impl Device {
 
     /// Copy the finished frame to the window's back buffer. `absent` is the
     /// error without a target.
-    fn copy_to_window(&self, absent: SurfaceEvent) -> Result<(), SurfaceEvent> {
+    fn copy_to_window(
+        &self,
+        absent: SurfaceEvent,
+        drawable: Option<[i32; 2]>,
+    ) -> Result<(), SurfaceEvent> {
         let target = self.target.as_ref().ok_or(absent)?;
         let [w, h] = target.size;
+        let [width, height] = window_destination(target.size, drawable)?;
         // SAFETY: The window's context is current; the target is its own
         // framebuffer object, and framebuffer 0 is the window's. Both
         // keep GL's bottom-up rows, so the copy needs no flip.
-        let error = unsafe {
+        let (complete, error) = unsafe {
             let gl = &self.gl;
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(target.fbo));
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None);
             gl.disable(glow::SCISSOR_TEST);
-            // Without its window the context has no framebuffer 0; the
-            // swap that follows then fails and says so.
-            if gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE {
+            let complete =
+                gl.check_framebuffer_status(glow::DRAW_FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+            if complete {
                 gl.blit_framebuffer(
                     0,
                     0,
@@ -287,22 +305,26 @@ impl Device {
                     h,
                     0,
                     0,
-                    w,
-                    h,
+                    width,
+                    height,
                     glow::COLOR_BUFFER_BIT,
                     glow::NEAREST,
                 );
             }
-            gl.get_error()
+            (complete, gl.get_error())
         };
         if self.is_lost(error) {
             return Err(SurfaceEvent::DeviceLost);
         }
-        if error == glow::NO_ERROR {
-            Ok(())
-        } else {
-            Err(SurfaceEvent::Lost)
+        if error != glow::NO_ERROR {
+            return Err(SurfaceEvent::Lost);
         }
+        // A measured drawable can disappear between update and blit.
+        // Other window systems report an absent surface through swap.
+        if drawable.is_some() && !complete {
+            return Err(SurfaceEvent::Occluded);
+        }
+        Ok(())
     }
 
     /// Read finished timer queries without waiting; keep the newest time.
@@ -888,6 +910,7 @@ pub struct GlBackend {
     surface_event: SurfaceEvent,
     next_id: u64,
     swap_error: Option<String>,
+    drawable_size: Option<[i32; 2]>,
     /// Refreshes per picture that the shell asked for; zero is none.
     vsync_request: u32,
     /// What serves that request: the swap interval, and the swaps per
@@ -913,6 +936,7 @@ impl GlBackend {
             surface_event: SurfaceEvent::Lost,
             next_id: 0,
             swap_error: None,
+            drawable_size: None,
             vsync_request: 0,
             vsync: None,
             active_interval: None,
@@ -933,11 +957,19 @@ impl GlBackend {
             surface_event: SurfaceEvent::Lost,
             next_id: 0,
             swap_error: None,
+            drawable_size: None,
             vsync_request: 0,
             vsync: None,
             active_interval: None,
             synced: None,
         })
+    }
+
+    /// Set the window's backing pixels for the next presentation only.
+    /// An empty drawable still accepts composition and UI texture updates,
+    /// but ends the frame with [`SurfaceEvent::Occluded`] before swapping.
+    pub fn set_drawable_size(&mut self, size: [i32; 2]) {
+        self.drawable_size = Some(size);
     }
 
     /// Why the last window swap failed, once.
@@ -1408,6 +1440,7 @@ impl GfxBackend for GlBackend {
         let absent = self.surface_event;
         // Said again only by a presentation that ends synchronized.
         self.synced = None;
+        let drawable = self.drawable_size.take();
         let synchronized = self.vsync.filter(|_| request.vsync == Vsync::On);
         let (interval, swaps) = synchronized.unwrap_or((0, 1));
         let device = self.activate()?;
@@ -1434,7 +1467,8 @@ impl GfxBackend for GlBackend {
             // The back buffer is undefined after a swap, so each one gets
             // its own copy.
             for _ in 0..swaps {
-                if let Err(error) = device.copy_to_window(absent) {
+                if let Err(error) = device.copy_to_window(absent, drawable) {
+                    device.stop_timer();
                     if error == SurfaceEvent::DeviceLost {
                         self.lose_device();
                     }
@@ -1541,6 +1575,21 @@ impl GlBackend {
     }
 }
 
+#[test]
+fn window_blit_covers_the_drawable_across_scale_and_space_changes() {
+    let sdl = [1440, 900];
+    assert_eq!(window_destination(sdl, None), Ok(sdl));
+    for pixels in [sdl, [2880, 1800], [720, 450], [2560, 1440]] {
+        assert_eq!(window_destination(sdl, Some(pixels)), Ok(pixels));
+    }
+    for empty in [[0, 900], [1440, 0], [0, 0]] {
+        assert_eq!(
+            window_destination(sdl, Some(empty)),
+            Err(SurfaceEvent::Occluded)
+        );
+    }
+}
+
 #[cfg(all(test, target_os = "linux"))]
 mod window_tests {
     use super::{Context, Display, GlBackend, WindowContext};
@@ -1621,6 +1670,37 @@ mod window_tests {
         let ctx = backend.begin_frame()?;
         backend.end_frame(ctx, PresentRequest { vsync })?;
         Ok(())
+    }
+
+    #[test]
+    fn an_empty_drawable_skips_swap_and_retries_the_next_frame() {
+        let window = fake().expect("surfaceless EGL");
+        let mut backend = GlBackend::on_window(window.clone()).unwrap();
+        backend
+            .configure_surface(&SurfaceConfig { size: [16, 16] })
+            .unwrap();
+        assert!(backend.prepare_vsync(1));
+        frame_with(&mut backend, Vsync::On).unwrap();
+        assert!(backend.synced_present().is_some());
+
+        window.refuse.store(true, Ordering::Relaxed);
+        // The fake has no framebuffer zero, so a positive measurement
+        // also exercises losing the drawable after the size was read.
+        for size in [[0, 16], [16, 16]] {
+            backend.set_drawable_size(size);
+            assert_eq!(
+                frame_with(&mut backend, Vsync::On),
+                Err(SurfaceEvent::Occluded)
+            );
+            assert_eq!(backend.synced_present(), None);
+            assert_eq!(backend.take_swap_error(), None);
+            assert_eq!(window.swaps.load(Ordering::Relaxed), 1);
+        }
+
+        window.refuse.store(false, Ordering::Relaxed);
+        frame_with(&mut backend, Vsync::On).unwrap();
+        assert!(backend.synced_present().is_some());
+        assert_eq!(window.swaps.load(Ordering::Relaxed), 2);
     }
 
     /// Presentation is checked apart from composition: a frame swaps once,

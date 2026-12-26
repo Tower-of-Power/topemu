@@ -259,7 +259,12 @@ fn scanlines_on_the_window(window: &Window, size: [u32; 2]) {
         width: size[0],
         height: size[1],
     };
-    for _ in 0..3 {
+    // Lose the drawable on the first frame (including the font atlas)
+    // and again after a successful swap. Keep the same preset throughout.
+    for empty in [true, false, true, false, false] {
+        if empty {
+            screen.presenter.backend.set_drawable_size([0, 0]);
+        }
         let frame = empty_ui(&mut bridge, size);
         match screen.draw(
             size,
@@ -269,9 +274,14 @@ fn scanlines_on_the_window(window: &Window, size: [u32; 2]) {
             Some(picture(&pixels)),
             Duration::from_micros(16_683),
         ) {
-            Drawn::Shown { notice, .. } => assert_eq!(notice, None),
+            Drawn::Retry => assert!(empty),
+            Drawn::Shown { notice, .. } => {
+                assert!(!empty);
+                assert_eq!(notice, None);
+            }
             Drawn::Stop(message) => panic!("{message}"),
         }
+        assert_eq!(screen.missing, u32::from(empty));
     }
     let ppm = screen.presenter.screenshot().unwrap();
     let rgb = &ppm[ppm.len() - (size[0] * size[1] * 3) as usize..];
@@ -286,6 +296,17 @@ fn scanlines_on_the_window(window: &Window, size: [u32; 2]) {
         "no scanlines: {rows:?}"
     );
     eprintln!("gl presenter on {}", screen.driver);
+
+    screen.missing = super::MISSING_DRAWABLE_PASSES - 2;
+    for last in [false, true] {
+        screen.presenter.backend.set_drawable_size([0, 0]);
+        let frame = empty_ui(&mut bridge, size);
+        match screen.draw(size, None, frame, None, None, Duration::ZERO) {
+            Drawn::Retry => assert!(!last),
+            Drawn::Stop(reason) => assert!(last && reason.contains("no OpenGL drawable")),
+            Drawn::Shown { .. } => panic!("an empty drawable counted as shown"),
+        }
+    }
 }
 
 fn the_window_goes_from_sdl_to_gl_and_back(window: &Window, size: [u32; 2]) {
@@ -374,6 +395,7 @@ fn a_refused_swap_stops_the_presenter(window: &Window, size: [u32; 2]) {
             assert!(message.contains("did not show"), "{message}");
             assert!(message.contains("not been made current"), "{message}");
         }
+        Drawn::Retry => panic!("a refused swap counted as an empty drawable"),
         Drawn::Shown { .. } => panic!("a refused swap counted as shown"),
     }
 }
