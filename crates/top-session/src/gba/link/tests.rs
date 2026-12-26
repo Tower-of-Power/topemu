@@ -427,10 +427,19 @@ fn rfu_session_movie_and_file_require_the_same_pair() {
         };
         let mut session = wireless();
         session.start_recording().unwrap();
+        session
+            .push_input(SeatId(1), GbaCut::new(3750), GbaInput::Reset)
+            .unwrap();
         session.run_slice().unwrap().unwrap();
         let movie = session.finish_recording().unwrap();
         let decoded = GbaLinkMovie::decode(&movie.encode().unwrap()).unwrap();
         assert_eq!(decoded, movie);
+        let mut old = movie.encode().unwrap();
+        old[7] = 1;
+        assert_eq!(
+            GbaLinkMovie::decode(&old),
+            Err(GbaLinkSessionError::InvalidMovie)
+        );
         let file = session.save_bytes(StateContext::File).unwrap();
         let mut replay = wireless();
         replay.start_playback(decoded.clone()).unwrap();

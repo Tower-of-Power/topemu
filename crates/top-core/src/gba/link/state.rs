@@ -139,8 +139,9 @@ impl Stateful for GbaLinkMachine {
             return Err(StateError::InvalidScalar);
         }
         if let Some(pair) = &s.wireless {
+            let sockets = [0_usize, 1].map(|i| (&s.seats[i].sio, s.seats[i].serial_paused()));
             if s.cable.round.is_some()
-                || !pair.valid([&s.seats[0].sio, &s.seats[1].sio])
+                || !pair.valid(sockets)
                 || s.seats[..count].iter().any(|seat| seat.sio.multi_busy())
             {
                 return Err(StateError::InvalidScalar);

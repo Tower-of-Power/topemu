@@ -14,8 +14,11 @@ struct Pair(System<GbaLink>);
 
 impl Pair {
     fn new() -> Self {
-        let (boot, bios) =
-            resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+        Self::boot(GbaEntry::DirectCart)
+    }
+
+    fn boot(entry: GbaEntry) -> Self {
+        let (boot, bios) = resolve_gba_firmware(GbaFirmwareSource::Open, entry, None).unwrap();
         Self(
             System::new_gba_link(GbaLinkConfig {
                 instance: NonZeroU64::MIN,
@@ -35,6 +38,15 @@ impl Pair {
     fn wait(&mut self, cycles: u64) {
         let target = cut(self.cycle() + cycles);
         run(&mut self.0, target);
+    }
+
+    /// Begin just after a radio boundary so both sends can be staged
+    /// before the next transmission, regardless of earlier test traffic.
+    fn next_slot(&mut self) -> u64 {
+        let period = top_time::GbaTimebase::TICKS_PER_SECOND / 360;
+        let boundary = self.0.gba_link_cut().edge().div_ceil(period) * period;
+        run(&mut self.0, GbaCut::new(boundary + 1));
+        boundary + period
     }
 
     fn store(&mut self, i: usize, offset: u32, size: Size, value: u32) {
@@ -180,7 +192,7 @@ fn rfu_detection_reset_sleep_and_independent_pins() {
     assert_eq!(read(&p.0, 1, 0x202, Size::Word) & 0x80, 0);
     p.identify(0);
     assert_eq!(read(&p.0, 0, 0x202, Size::Word) & 0x80, 0x80);
-    assert_eq!(p.command(0, 0x12, &[]), [8_585_495]);
+    assert_eq!(p.command(0, 0x12, &[]), [0x0083_0117]);
     p.ack(0, 0x19, &[]);
     p.ack(0, 0x10, &[]);
     assert_eq!(p.command(0, 0x13, &[]), [0]);
@@ -198,6 +210,7 @@ fn rfu_rejects_bad_state_bad_opcode_and_oversize_packets() {
     p.identify(1);
     for (cmd, args, code) in [
         (0x1d, &[][..], 1),
+        (0x30, &[0], 1),
         (0x7f, &[], 2),
         (0x16, &[1, 2], 0),
         (0x17, &[0x0080_0000], 0),
@@ -260,11 +273,14 @@ fn rfu_wait_times_out_on_the_adapter_clock() {
 fn rfu_savestates_replay_in_flight_data_and_reverse_clock() {
     let mut p = Pair::new();
     p.connect(0);
+    let tx = p.next_slot();
     p.ack(1, 0x25, &[0x400, 0x9988_7766]);
     p.start(1, LISTEN, SLAVE);
     p.ack(0, 0x25, &[4, 0x1122_3344]);
     p.start(0, LISTEN, SLAVE);
-    let at = p.0.machine().wireless.as_ref().unwrap().next();
+    run(&mut p.0, GbaCut::new(tx + 1));
+    let at = tx + 334 * top_time::GbaTimebase::TICKS_PER_SECOND / 1_000_000;
+    assert_eq!(p.0.machine().wireless.as_ref().unwrap().next(), at);
     run(&mut p.0, GbaCut::new(at + board::reference(90)));
     assert_eq!(p.lines(1) & 0x80, 0x80);
     let mid = positional(&p.0);
@@ -278,18 +294,18 @@ fn rfu_savestates_replay_in_flight_data_and_reverse_clock() {
     run(&mut p.0, end);
     let expected = positional(&p.0);
     p.0.load_gba_link_slot(&mut slot).unwrap();
-    assert_eq!(positional(&p.0), mid);
+    assert!(positional(&p.0) == mid);
     step_to::<true>(&mut p.0, end, &mut ());
-    assert_eq!(positional(&p.0), expected);
+    assert!(positional(&p.0) == expected);
     p.0.load_gba_link_file(&bytes[..len], &mut file_tools)
         .unwrap();
-    assert_eq!(positional(&p.0), mid);
+    assert!(positional(&p.0) == mid);
     run(&mut p.0, end);
-    assert_eq!(positional(&p.0), expected);
+    assert!(positional(&p.0) == expected);
     let mut scratch = p.0.gba_link_scratch();
     p.0.load_gba_link_positional(&mid, &mut scratch).unwrap();
     run(&mut p.0, end);
-    assert_eq!(positional(&p.0), expected);
+    assert!(positional(&p.0) == expected);
     p.event(0, 0x28);
     p.event(1, 0x28);
     assert_eq!(p.command(0, 0x26, &[]), [0x400, 0x9988_7766]);
@@ -348,4 +364,156 @@ fn rfu_maximum_sends_retransmit_and_disconnect_wake() {
     p.wait(500);
     p.event(1, 0x29);
     assert_eq!(p.command(1, 0x13, &[]), [0]);
+}
+
+#[test]
+fn rfu_immediate_client_rearm_keeps_consecutive_rounds_separate() {
+    let mut p = Pair::new();
+    p.connect(0);
+    let tx = p.next_slot();
+    p.ack(1, 0x25, &[0x400, 11]);
+    p.start(1, LISTEN, SLAVE);
+    p.ack(0, 0x24, &[4, 21]);
+    run(&mut p.0, GbaCut::new(tx + board::reference(300)));
+    // No early notification that would let the client's IRQ handler
+    // replace its staged response while slot zero is still pending.
+    assert_eq!(p.lines(1) & 0x80, 0x80);
+    p.wait(5600);
+    p.event(1, 0x28);
+    assert_eq!(p.command(1, 0x26, &[]), [4, 21]);
+    p.ack(1, 0x25, &[0x400, 12]);
+    p.start(1, LISTEN, SLAVE);
+    assert_eq!(p.command(0, 0x26, &[]), [0x400, 11]);
+    p.ack(0, 0x24, &[4, 22]);
+    p.wait(55_000);
+    p.event(1, 0x28);
+    assert_eq!(p.command(1, 0x26, &[]), [4, 22]);
+    assert_eq!(p.command(0, 0x26, &[]), [0x400, 12]);
+}
+
+#[test]
+fn rfu_client_departure_reserves_slot_without_spurious_local_wake() {
+    let mut p = Pair::new();
+    p.connect(0);
+    p.ack(0, 0x19, &[]);
+    let status = p.command(0, 0x14, &[]);
+    p.ack(1, 0x30, &[1]);
+    assert_eq!(p.command(0, 0x14, &[]), status);
+    assert_eq!(status[0], 0xff);
+    assert_eq!(p.command(0, 0x11, &[]), [0]);
+    p.ack(0, 0x30, &[1]);
+    assert_eq!(p.command(0, 0x14, &[]), [0]);
+    p.ack(1, 0x19, &[]);
+    p.ack(1, 0x27, &[]);
+    p.start(1, LISTEN, SLAVE);
+    p.wait(500);
+    assert_eq!(p.lines(1) & 0x80, 0x80);
+}
+
+#[test]
+fn rfu_waiting_peer_observes_disconnect_and_reset_at_lockstep_cut() {
+    let mut p = Pair::new();
+    p.connect(1);
+    p.ack(0, 0x27, &[]);
+    p.start(0, LISTEN, SLAVE);
+    let mut slot = p.0.gba_link_slot();
+    p.0.save_gba_link_slot(&mut slot).unwrap();
+    // Assert SD, issue reset, or terminate slot zero. In the last two
+    // cases stage the command up to the start write for its final word.
+    for cause in [0x80a2, 0x10, 0x30] {
+        let mut expected = Vec::new();
+        for exact in [false, true] {
+            p.0.load_gba_link_slot(&mut slot).unwrap();
+            let (offset, value, delay) = if cause == 0x80a2 {
+                (0x134, cause, 0)
+            } else {
+                let last = if cause == 0x30 {
+                    assert_eq!(p.word(1, 0x9966_0130), LISTEN);
+                    1
+                } else {
+                    0x9966_0010
+                };
+                p.store(1, 0x120, Size::Long, last);
+                (0x128, u32::from(FAST | 0x80), 262)
+            };
+            let cycle = p.cycle();
+            write(&mut p.0, 1, cycle, offset, Size::Word, value);
+            let end = after(cycle + delay + 256);
+            if exact {
+                step_to::<false>(&mut p.0, end, &mut ());
+                assert!(positional(&p.0) == expected, "cause {cause:x}");
+            } else {
+                run(&mut p.0, end);
+                expected = positional(&p.0);
+            }
+            assert_eq!(p.result(0), 0x9966_0029);
+        }
+    }
+}
+
+#[test]
+fn rfu_quiet_stop_on_anchor_does_not_gate_other_sockets_clock() {
+    let mut source = Pair::new();
+    source.identify(1);
+    source.ack(1, 0x17, &[1]);
+    source.ack(1, 0x27, &[]);
+    source.wait(300_000);
+    // The timeout is pending in the adapter until the guest arms SIO.
+    let primed = source.0.machine().wireless;
+    let mount = || {
+        let mut p = Pair::boot(GbaEntry::Intro);
+        setup(&mut p.0, |machine| {
+            machine.wireless = primed;
+            // Two identical instruction streams with different literals.
+            // BIOS execution permits the HALTCNT write. The simultaneous
+            // SIOCNT write arms the other socket with external SC.
+            let stores = [(0x0400_0300, 0x8000), (0x0400_0128, 0x5080)];
+            for (seat, (address, value)) in machine.seats.iter_mut().zip(stores) {
+                let words = [
+                    0xe59f_0008, // ldr r0, [pc, #8]
+                    0xe59f_1008, // ldr r1, [pc, #8]
+                    0xe1c0_10b0, // strh r1, [r0]
+                    SPIN,
+                    address,
+                    value,
+                ];
+                for (dest, word) in seat.bios.chunks_exact_mut(4).zip(words) {
+                    dest.copy_from_slice(&word.to_le_bytes());
+                }
+            }
+            machine.seats[1].seed_firmware_io(0x128, Size::Word, u32::from(SLAVE));
+            machine.seats[1].seed_firmware_io(0x120, Size::Long, LISTEN);
+        });
+        p
+    };
+    let (mut quiet, mut exact) = (mount(), mount());
+    let end = cut(500);
+    run(&mut quiet.0, end);
+    step_to::<false>(&mut exact.0, end, &mut ());
+    assert!(quiet.0.machine().seats[0].firmware.power.stopped);
+    assert_eq!(quiet.result(1), 0x9966_0027);
+    assert!(positional(&quiet.0) == positional(&exact.0));
+}
+
+#[test]
+fn rfu_stop_holds_a_partial_reverse_word_until_keypad_wake() {
+    let mut p = Pair::boot(GbaEntry::Intro);
+    setup(&mut p.0, |machine| {
+        for seat in &mut machine.seats {
+            seat.bios[..4].copy_from_slice(&SPIN.to_le_bytes());
+        }
+    });
+    p.identify(1);
+    p.ack(1, 0x17, &[1]);
+    p.ack(1, 0x27, &[]);
+    p.wait(300_000);
+    p.start(1, LISTEN, SLAVE);
+    let at = p.cycle() + 34;
+    keypad_stop(&mut p.0, at);
+    assert_eq!(p.0.machine().wireless.as_ref().unwrap().next(), u64::MAX);
+    p.wait(500);
+    assert_eq!(p.lines(1) & 0x80, 0x80);
+    wake_keypad(&mut p.0, at + 600);
+    p.wait(300);
+    p.event(1, 0x27);
 }

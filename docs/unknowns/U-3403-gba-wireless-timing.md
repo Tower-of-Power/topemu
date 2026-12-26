@@ -39,6 +39,8 @@ one console resets. Repeat with host and client swapped.
 
 Use the GBA reference grid, a fixed 60 Hz device frame with six opportunities,
 a beacon every fourth frame and a slot-zero response after 334 microseconds.
-Use a fast reverse clock and settle ready lines on pin writes. Model an
+Publish both receive buffers and events together at the slot-zero response.
+Use a fast reverse clock and settle ready lines on pin writes. Freeze a
+stopped console's reverse clock until its oscillator resumes. Model an
 isolated pair with deterministic IDs and no interference. Out-of-range
 loss, signal decay, RF retries and sub-bit ready delays remain unmeasured.

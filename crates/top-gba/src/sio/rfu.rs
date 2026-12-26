@@ -73,7 +73,10 @@
 //!    timeout. Single-source \[2]\[3].
 //! 6. The lossless local pair uses the six radio opportunities per device
 //!    frame and 24-opportunity beacon cadence observed in \[4]. Slot zero
-//!    responds about 334 us after a host transmission. Use a fixed phase,
+//!    responds about 334 us after a host transmission. Publish both packets
+//!    and completion events together at this boundary. A stopped console
+//!    holds the reverse clock at its current level until it resumes. The
+//!    radio and the other socket continue independently. Use a fixed phase,
 //!    monotonic seat-specific IDs instead of RF entropy, full signal for
 //!    live links and a single client in slot zero. A failed finish reports
 //!    the failure bit and an invalid slot \[3]. These are deterministic
@@ -198,12 +201,12 @@ impl Port {
         self.inverted() && sio.mode() == Mode::Normal32 && !sio.internal() && sio.remaining != 0
     }
 
-    fn valid(&self, sio: &Sio) -> bool {
+    fn valid(&self, sio: &Sio, paused: bool) -> bool {
         usize::from(self.pair) < LOGIN.len()
             && usize::from(self.body.len) <= CAPACITY
             && (self.timeout.is_none() || self.phase == Phase::Waiting)
-            && (!self.low || self.clock.is_some())
-            && self.clock.is_some() == self.drives_clock(sio)
+            && (!self.low || self.drives_clock(sio))
+            && self.clock.is_some() == (!paused && self.drives_clock(sio))
             && match self.phase {
                 Phase::Arguments => {
                     self.cursor < self.count
@@ -400,12 +403,13 @@ impl WirelessPair {
             .unwrap_or(u64::MAX)
     }
 
-    pub fn valid(&self, seats: [&Sio; 2]) -> bool {
+    pub fn valid(&self, seats: [(&Sio, bool); 2]) -> bool {
         self.ports
             .iter()
             .zip(seats)
-            .all(|(port, sio)| port.valid(sio))
-            && self.radios.iter().all(Station::valid)
+            .all(|(port, (sio, paused))| port.valid(sio, paused))
+            && self.radios[0].valid(&self.radios[1], 0)
+            && self.radios[1].valid(&self.radios[0], 1)
     }
 
     pub fn reset(&mut self, seat: usize) {
@@ -435,15 +439,19 @@ impl WirelessPair {
     /// Both sockets have now seen their bus writes. A peer can have
     /// disconnected on this edge, even if its socket was visited last.
     /// Arm SC here so an idle stretch cannot defer the first event bit.
-    pub fn settle(&mut self, edge: u64, seats: [&Sio; 2]) {
-        for ((port, station), sio) in self.ports.iter_mut().zip(&mut self.radios).zip(seats) {
+    pub fn settle(&mut self, edge: u64, seats: [(&Sio, bool); 2]) {
+        for ((port, station), (sio, paused)) in
+            self.ports.iter_mut().zip(&mut self.radios).zip(seats)
+        {
             port.latch_event(station, edge);
-            if port.drives_clock(sio) {
-                port.clock
-                    .get_or_insert_with(|| edge.saturating_add(HALF_BIT));
-            } else {
+            if !port.drives_clock(sio) {
                 port.low = false;
                 port.clock = None;
+            } else if paused {
+                port.clock = None;
+            } else {
+                port.clock
+                    .get_or_insert_with(|| edge.saturating_add(HALF_BIT));
             }
         }
     }
@@ -476,5 +484,31 @@ impl WirelessPair {
             }
         }
         signal
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfu_invalid_saved_continuations_are_rejected() {
+        let sio = Sio::COLD;
+        let sockets = [(&sio, false); 2];
+        let mut pair = WirelessPair::default();
+        assert!(pair.valid(sockets));
+        pair.ports[0].pair = 5;
+        assert!(!pair.valid(sockets));
+        pair.reset(0);
+        pair.ports[0].phase = Phase::Payload;
+        pair.ports[0].body.len = 23;
+        pair.ports[0].cursor = 23;
+        assert!(!pair.valid(sockets));
+        pair.reset(0);
+        pair.ports[1].clock = Some(19);
+        assert!(!pair.valid(sockets));
+        pair.reset(1);
+        pair.radios[0].notice = 0xff;
+        assert!(!pair.valid(sockets));
     }
 }

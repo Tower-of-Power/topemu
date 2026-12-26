@@ -72,7 +72,7 @@ impl Station {
 
     pub(super) fn reset(&mut self, other: &mut Self) {
         if self.host() && self.linked(other) {
-            other.leave();
+            other.disconnected();
         }
         *self = Self {
             sequence: self.sequence,
@@ -86,6 +86,11 @@ impl Station {
         self.peer = 0;
         self.incoming = Body::default();
         self.outgoing = Body::default();
+        self.notice = 0;
+    }
+
+    fn disconnected(&mut self) {
+        self.leave();
         self.notice = 0x29;
     }
 
@@ -102,10 +107,10 @@ impl Station {
     }
 
     fn free_slot(&self) -> u32 {
-        let next = u32::from(self.peer != 0);
-        let slots = 4 - ((self.setup >> 16) & 3);
-        if self.role == Role::Open && next < slots {
-            next
+        // All setup sizes include slot zero. No other slot is wired to
+        // this local pair, even while a departed client holds a reservation.
+        if self.role == Role::Open && self.peer == 0 {
+            0
         } else {
             0xff
         }
@@ -119,7 +124,7 @@ impl Station {
                 room.len = 7;
                 other.discovered = room;
             }
-            Role::Joining if other.peer == self.id && self.peer == 0 => {
+            Role::Joining if other.peer == self.id && self.free_slot() == 0 => {
                 other.assign(seat ^ 1);
                 self.peer = other.id;
             }
@@ -127,7 +132,8 @@ impl Station {
         }
     }
 
-    /// The client may replace its staged packet right up to slot zero.
+    /// Stage the host packet at transmit. Both sides see the exchange
+    /// complete only once slot zero has consumed the client's reply.
     pub(super) fn advance(&mut self, other: &mut Self, seat: usize, edge: u64) {
         if self.beacon == Some(edge) {
             self.beacon = Some(edge.saturating_add(BEACON));
@@ -137,35 +143,48 @@ impl Station {
             self.transmit = None;
             if self.linked(other) {
                 other.incoming = self.outgoing;
-                other.notice = 0x28;
             }
             self.response = Some(edge.saturating_add(SLOT_ZERO));
         }
         if self.response == Some(edge) {
             self.response = None;
-            if self.linked(other) && other.outgoing.len != 0 {
-                self.incoming = core::mem::take(&mut other.outgoing);
+            if self.linked(other) {
+                if other.outgoing.len != 0 {
+                    self.incoming = core::mem::take(&mut other.outgoing);
+                }
+                other.notice = 0x28;
             }
-            self.notice = 0x28;
+            // A new send-and-wait can already own the next radio slot.
+            if self.transmit.is_none() {
+                self.notice = 0x28;
+            }
         }
     }
 
-    pub(super) fn valid(&self) -> bool {
+    pub(super) fn valid(&self, other: &Self, seat: usize) -> bool {
         let host = self.host();
         let data =
             |packet: &Body, from_host: bool| packet.len == 0 || valid_data(packet, from_host);
         self.sequence <= 0x7fff
+            && (self.id == 0
+                || (self.id & 0x7fff == self.sequence && usize::from(self.id >> 15) == seat))
+            && (self.setup >> 22) & 3 != 2
             && self.beacon.is_some() == (self.role == Role::Open)
             && (host || (self.transmit.is_none() && self.response.is_none()))
-            && (self.transmit.is_none() || self.outgoing.len > 0)
+            && ((self.transmit.is_none() && self.response.is_none()) || self.outgoing.len > 0)
             && matches!(self.notice, 0 | 0x28 | 0x29)
             && matches!(self.discovered.len, 0 | 7)
             && data(&self.outgoing, host)
             && data(&self.incoming, !host)
             && match self.role {
-                Role::Idle | Role::Scan => self.id == 0 && self.peer == 0,
-                Role::Joining => self.peer != 0,
-                Role::Client => self.peer != 0 && self.id != 0,
+                Role::Idle | Role::Scan => {
+                    self.id == 0
+                        && self.peer == 0
+                        && self.outgoing.len == 0
+                        && self.incoming.len == 0
+                }
+                Role::Joining if self.id == 0 => self.peer != 0,
+                Role::Client | Role::Joining => other.host() && self.linked(other),
                 Role::Open | Role::Closed => self.id != 0,
             }
     }
@@ -173,7 +192,7 @@ impl Station {
     fn status(&self, other: &Self, cmd: u8) -> Body {
         match cmd {
             0x11 => Body::one(if self.linked(other) { 0xff } else { 0 }),
-            0x12 => Body::one(8_585_495),
+            0x12 => Body::one(0x0083_0117),
             0x13 => Body::one(
                 (self.role as u32) << 24
                     | (u32::from(self.role == Role::Client) << 16)
@@ -211,6 +230,7 @@ impl Station {
                     self.assign(seat);
                 }
                 self.role = Role::Open;
+                self.notice = 0;
                 self.beacon = Some(next_slot(edge));
             }
             (0x1a | 0x1b, Role::Open) => {
@@ -305,18 +325,23 @@ impl Station {
             0x17 if (arg >> 22) & 3 != 2 => self.setup = arg,
             0x17 => return Err(0),
             0x19..=0x21 => return self.discover(cmd, seat, edge, arg),
+            0x26 if self.linked(other) && other.response.is_some() => {
+                return Ok(Body::default());
+            }
             0x26 => {
                 self.notice = 0;
                 return Ok(core::mem::take(&mut self.incoming));
             }
             0x27 => {}
+            0x30 if !self.host() && self.role != Role::Client => return Err(1),
             0x30 if arg & 1 == 0 => {}
             0x30 if self.host() => {
                 if self.linked(other) {
-                    other.leave();
+                    other.disconnected();
                 }
                 self.peer = 0;
                 self.incoming = Body::default();
+                self.notice = 0;
             }
             0x30 if self.role == Role::Client => self.leave(),
             0x37 if self.host() && self.outgoing.len > 0 => {

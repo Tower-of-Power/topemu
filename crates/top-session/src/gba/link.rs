@@ -140,7 +140,7 @@ impl GbaLinkSession {
     /// or incompatible state layouts.
     pub fn from_config(config: GbaLinkConfig) -> Result<Self, GbaLinkSessionError> {
         let topology = config.topology;
-        if !(2..=MAX_SEATS).contains(&config.seats.len()) {
+        if !topology.accepts(config.seats.len()) {
             return Err(GbaLinkSessionError::Launch(GbaLinkError::Topology));
         }
         let mut clocks = Vec::new();

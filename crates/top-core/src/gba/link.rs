@@ -323,10 +323,11 @@ impl GbaLinkMachine {
                 );
             }
             if !shift {
-                pair.settle(
-                    edge,
-                    [&self.seats[0].devices.sio, &self.seats[1].devices.sio],
-                );
+                let sockets = [0_usize, 1].map(|i| {
+                    let seat = &self.seats[i];
+                    (&seat.devices.sio, seat.firmware.power.waiting())
+                });
+                pair.settle(edge, sockets);
             }
             return signals;
         }
@@ -563,6 +564,10 @@ impl GbaLinkMachine {
 
     /// One bus edge of every seat, with the wires but no other device.
     fn quiet_edge(&mut self, out: &mut dyn GbaLinkOutput) {
+        // Sample before HALTCNT can gate the anchor's oscillator. Other
+        // sockets can arm a reverse clock on this very same edge.
+        let anchor = &self.seats[0];
+        let edge = anchor.firmware.power.edge(anchor.board.tick);
         let mut phases = [const { None }; MAX_SEATS];
         for (i, seat) in self.seats.iter_mut().enumerate() {
             let mut out = SeatOutput {
@@ -571,8 +576,6 @@ impl GbaLinkMachine {
             };
             phases[i] = Some(seat.quiet_bus(&mut out).0);
         }
-        let seat = &self.seats[0];
-        let edge = seat.firmware.power.next(seat.board.tick);
         let round = self.bus_wires(edge);
         let writes = self.resolve::<false>(edge, false);
         for (i, seat) in self.seats.iter_mut().enumerate() {
