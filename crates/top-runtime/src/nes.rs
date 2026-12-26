@@ -528,6 +528,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (232, 1) => "Camerica BF9096A",
         (232, _) => "Camerica BF9096",
         (234, _) => "AVE Maxi 15",
+        (252 | 253, _) => "Waixing VRC4e",
         _ => "NES Board",
     }
 }

@@ -1354,6 +1354,7 @@ mod txc;
 mod unlicensed;
 mod vrc3;
 mod waixing;
+mod waixing_vrc4;
 mod x1_017;
 mod yoko;
 
@@ -1562,6 +1563,7 @@ impl Registers {
             }
             232 => simple && bank <= 3 && self.outer <= 3 && self.chr[0] == 0,
             234 => simple && maxi15::registers_valid(&self),
+            252 | 253 => waixing_vrc4::registers_valid(&self, mapper),
             _ => simple && self.valid_latch_board(mapper),
         }
     }
@@ -1994,6 +1996,7 @@ impl Tier2Board {
             16 | 33 | 48 | 68 | 70 | 78 | 88 | 93 | 94 | 152 | 153 | 154 | 159 | 232 => {
                 [false, false, true, true]
             }
+            252 | 253 => [false, false, true, true],
             67 => [false, false, true, true],
             28 => {
                 if regs.ram_control != 0 {
@@ -2147,7 +2150,7 @@ impl Tier2Board {
             73 => true,
             80 | 207 => addr >= 0x7f00 && control == 0xa3,
             552 => self.x1_017_ram_enabled(addr),
-            126 | 162 | 163 | 167 | 178 | 422 | 534 | 551 => true,
+            126 | 162 | 163 | 167 | 178 | 252 | 253 | 422 | 534 | 551 => true,
             156 | 518 => true,
             177 | 227 | 240 | 241 | 242 => true,
             190 => true,
@@ -2248,6 +2251,7 @@ impl Tier2Board {
             185 if regs.chr[0] + 4 != self.config.submapper => return None,
             185 => slot,
             234 => self.maxi15_chr_bank(slot),
+            252 | 253 => return self.waixing_vrc4_chr_location(slot),
             _ => usize::from(regs.chr[0]) * 8 + slot,
         };
         let ram = self.chr.is_empty()
@@ -2284,7 +2288,7 @@ impl Tier2Board {
     pub const fn chr_bank_size(&self) -> usize {
         match self.config.mapper {
             16 | 18 | 32 | 33 | 48 | 64 | 65 | 80 | 88 | 118 | 119 | 126 | 154 | 159 | 207
-            | 210 | 422 | 534 => KIB,
+            | 210 | 252 | 253 | 422 | 534 => KIB,
             37 | 47 | 95 => KIB,
             112 => KIB,
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => KIB,
@@ -2390,6 +2394,7 @@ impl NesBoardTrait for Tier2Board {
             167 => self.write_mapper167(addr, value),
             216 => self.write_mapper216(addr),
             234 => self.latch_maxi15(addr, value),
+            252 | 253 => self.write_waixing_vrc4(addr, value),
             519 => self.write_mapper519(addr, value),
             _ => self.write_discrete(addr, value),
         }
@@ -2468,8 +2473,9 @@ impl NesBoardTrait for Tier2Board {
         // Banking latches and the EEPROM retain their state.
         self.state.irq = Irq::cold();
         self.state.mmc3.reset_irq();
-        if !matches!(self.config.mapper, 83 | 264) {
-            // The Yoko boards keep their RAM in this field.
+        if !matches!(self.config.mapper, 83 | 252 | 253 | 264) {
+            // The Yoko boards keep their RAM and Waixing VRC4 clones keep
+            // high CHR nibbles in this field.
             self.state.regs.rom_timer = 0;
         }
         if self.config.mapper == 37 {
