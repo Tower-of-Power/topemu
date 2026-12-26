@@ -495,7 +495,7 @@ mod debugger {
         assert_eq!(observed.digests(), plain.digests());
         assert_eq!(observed.state_hash().unwrap(), plain.state_hash().unwrap());
         let bytes = observed.save_bytes(StateContext::File).unwrap();
-        assert!(bytes == plain.save_bytes(StateContext::File).unwrap());
+        assert_eq!(bytes, plain.save_bytes(StateContext::File).unwrap());
         let view = observed.channelf_video();
         assert_eq!((view.columns, view.rows), (4..106, 4..62));
         assert_eq!(view.cells.len(), 128 * 64);
