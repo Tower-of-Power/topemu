@@ -32,11 +32,18 @@
 //!    when the STIC asks for them (`top-stic` notes 1 and 4).
 //! 5. **Vectors.** The board answers IAB with the reset address after a
 //!    reset and with the interrupt address otherwise (`top-intv` note 1).
-//! 6. **Cartridges.** A mapped cartridge answers from RAM first and then
-//!    from its ROM runs, the later entry first. A write of `$xA5p` to `$xFFF`
-//!    selects page `p` of segment `x`; a segment without that page does not
-//!    answer. An Intellicart image answers through its own windows
-//!    (`top-cart`, module `intv::rom`). A console reset changes neither.
+//! 6. **Cartridges and JLP.** A mapped cartridge answers from active JLP RAM
+//!    and JLP registers first (when configured via `.cfg` `[vars]` `jlp`,
+//!    `jlp_accel`, `jlp_flash`), then from mapped RAM, then from its ROM runs,
+//!    the later entry first. A write of `$xA5p` to `$xFFF` selects page `p` of
+//!    segment `x`; a segment without that page does not answer. JLP hardware
+//!    semantics live in `top_intv::jlp`; its scalar state is saved as `IVJL`
+//!    v1 at `[4, 1, 0, 0]` only when a JLP board is present, alongside its
+//!    volatile RAM (`[4, 1, 0, 0]:1`) and durable flash (`[4, 1, 0, 0]:2`)
+//!    blocks. A console soft reset resets JLP registers while preserving
+//!    non-volatile flash (U-4315); power-cycling preserves flash as well. An
+//!    Intellicart image answers through its own windows (`top-cart`, module
+//!    `intv::rom`).
 //! 7. **Kernel and saved state.** [`Intellivision`] composes the machine for
 //!    `top-core`. Ticks are those of `DomainId::Md`, 180 to a machine cycle.
 //!    A cut is the start of any machine cycle, and a host target is rounded
@@ -113,7 +120,13 @@ pub use run::{Intellivision, IntellivisionExt, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_intv::{
     MACHINE_TAG,
+    cartridge::{
+        JLP_FLASH_ROW_WORDS, JLP_FLASH_ROWS_PER_SECTOR, JLP_FLASH_SECTOR_BYTES,
+        JLP_FLASH_SECTOR_WORDS, JLP_MAX_FLASH_BYTES, JLP_MAX_FLASH_SECTORS, JlpConfig, JlpMode,
+        MapDescription,
+    },
     controller::{Action, Contacts, Key},
+    jlp,
     profile::{
         BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
     },

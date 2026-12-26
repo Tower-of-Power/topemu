@@ -31,7 +31,6 @@ error-intv-cart-description = このカートリッジと同じ場所にある .
 # Context: Launch-failure reason: the memory layout of the cartridge asks for more than the file has or uses addresses of the console. Room: a paragraph.
 error-intv-cart-map = このカートリッジのメモリ配置は、ファイルまたは本体に合いません。
 # Context: Launch-failure reason: the cartridge is made for JLP, a modern cartridge board with extra memory. JLP is its name. Room: a paragraph.
-error-intv-cart-jlp = このカートリッジには JLP 基板が必要ですが、まだエミュレートされていません。
 # Context: Intellivision setting: which console runs the game. The Executive ROM is the console's system ROM. Room: ~28 characters.
 option-intv-model = 本体
     .help = ゲームを動かす本体です。それぞれ専用のエグゼクティブ ROM が必要です。次にゲームを起動したときに変わります。

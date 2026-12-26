@@ -42,9 +42,9 @@
 //! No document found so far gives the signature of the encrypted,
 //! device-bound files of a later flash cartridge. They are refused as an
 //! unknown format ([`rom::RomError::NotThisFormat`]), without an error of
-//! their own. The `[vars]` section of a `.cfg` file is returned
-//! as text: no document found so far fixes the names of its peripheral
-//! flags.
+//! their own. The `[vars]` section of a `.cfg` file is returned as text, and
+//! its JLP board variables (`jlp`, `jlp_accel`, `jlp_flash`) populate
+//! [`Features::jlp`].
 //!
 //! # References
 //!
@@ -121,13 +121,116 @@ pub enum Use {
     Required,
 }
 
+/// Words in one JLP flash row (consensus \[3]).
+pub const JLP_FLASH_ROW_WORDS: usize = 96;
+/// Flash rows in one erasable JLP flash sector.
+pub const JLP_FLASH_ROWS_PER_SECTOR: usize = 8;
+/// Words in one erasable JLP flash sector (`8 * 96 = 768`).
+pub const JLP_FLASH_SECTOR_WORDS: usize = JLP_FLASH_ROW_WORDS * JLP_FLASH_ROWS_PER_SECTOR;
+/// Bytes in one erasable JLP flash sector (`768 * 2 = 1,536`, big-endian words).
+pub const JLP_FLASH_SECTOR_BYTES: usize = JLP_FLASH_SECTOR_WORDS * 2;
+/// Maximum number of JLP flash sectors accepted (`1,024` sectors = `1,572,864` bytes).
+pub const JLP_MAX_FLASH_SECTORS: u16 = 1024;
+/// Maximum size in bytes of a JLP flash save image.
+pub const JLP_MAX_FLASH_BYTES: usize = JLP_MAX_FLASH_SECTORS as usize * JLP_FLASH_SECTOR_BYTES;
+
+/// How a JLP board's 16-bit RAM (`$8040..=$9F7F`) and hardware accelerators
+/// (`$9F80..=$9FFF`) start at power-on and whether software may toggle them via
+/// `$8033` (`$4A5A`) and `$8034` (`$6A7A`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum JlpMode {
+    /// No JLP RAM or accelerators (`jlp = 0` / `jlp_accel = 0`).
+    #[default]
+    Disabled,
+    /// JLP RAM and accelerators enabled at power-on; `$8033`/`$8034` ignored (`1`).
+    Enabled,
+    /// JLP RAM and accelerators disabled at power-on; switchable via `$8033`/`$8034` (`2`).
+    SwitchableOff,
+    /// JLP RAM and accelerators enabled at power-on; switchable via `$8033`/`$8034` (`3`).
+    SwitchableOn,
+}
+
+impl JlpMode {
+    /// Decodes the numeric `.cfg` `[vars]` value (`0..=3`) for `jlp` / `jlp_accel`.
+    #[must_use]
+    pub const fn from_var(value: u16) -> Option<Self> {
+        match value {
+            0 => Some(Self::Disabled),
+            1 => Some(Self::Enabled),
+            2 => Some(Self::SwitchableOff),
+            3 => Some(Self::SwitchableOn),
+            _ => None,
+        }
+    }
+
+    /// Canonical tag byte used in launch geometry hashes.
+    #[must_use]
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::Disabled => 0,
+            Self::Enabled => 1,
+            Self::SwitchableOff => 2,
+            Self::SwitchableOn => 3,
+        }
+    }
+
+    /// Whether JLP RAM and hardware accelerators start active at power-on/reset.
+    #[must_use]
+    pub const fn active_at_power_on(self) -> bool {
+        matches!(self, Self::Enabled | Self::SwitchableOn)
+    }
+
+    /// Whether writes to `$8033` (`$4A5A`) and `$8034` (`$6A7A`) toggle JLP RAM
+    /// and hardware accelerators.
+    #[must_use]
+    pub const fn switchable(self) -> bool {
+        matches!(self, Self::SwitchableOff | Self::SwitchableOn)
+    }
+}
+
+/// JLP board configuration declared for a cartridge (plan ticket I1).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub struct JlpConfig {
+    pub mode: JlpMode,
+    /// Number of 768-word (8-row) non-volatile flash sectors allocated to save data.
+    pub flash_sectors: u16,
+}
+
+impl JlpConfig {
+    /// Cartridge without JLP hardware.
+    pub const NONE: Self = Self {
+        mode: JlpMode::Disabled,
+        flash_sectors: 0,
+    };
+
+    /// Whether the cartridge carries a JLP board (RAM/accelerators and/or flash).
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        !matches!(self.mode, JlpMode::Disabled) || self.flash_sectors > 0
+    }
+
+    /// Total number of 96-word flash rows (`0` when no flash is allocated).
+    #[must_use]
+    pub const fn flash_rows(self) -> u16 {
+        const ROWS_PER_SECTOR: u16 = 8;
+        const _: () = assert!(ROWS_PER_SECTOR as usize == JLP_FLASH_ROWS_PER_SECTOR);
+        self.flash_sectors.saturating_mul(ROWS_PER_SECTOR)
+    }
+
+    /// Total size in bytes of the raw JLP flash save image (`0` when no flash).
+    #[must_use]
+    pub const fn flash_bytes(self) -> usize {
+        self.flash_sectors as usize * JLP_FLASH_SECTOR_BYTES
+    }
+}
+
 /// Peripherals and board features a cartridge asks for.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct Features {
     pub voice: Use,
     pub ecs: Use,
-    /// The cartridge is a JLP board (plan ticket I1).
-    pub jlp: bool,
+    /// JLP board configuration (plan ticket I1).
+    pub jlp: JlpConfig,
 }
 
 /// Why a map description is refused.
@@ -141,6 +244,8 @@ pub enum MapError {
     ConsoleConflict,
     /// A paged run is not a whole 4K segment or its page is above 15.
     BadPage,
+    /// The declared JLP flash sector count exceeds [`JLP_MAX_FLASH_SECTORS`].
+    BadJlpFlash,
 }
 
 /// The address map of one cartridge.
@@ -243,6 +348,9 @@ impl MapDescription {
             if console_owned(range.start, range.end) {
                 return Err(MapError::ConsoleConflict);
             }
+        }
+        if self.features.jlp.flash_sectors > JLP_MAX_FLASH_SECTORS {
+            return Err(MapError::BadJlpFlash);
         }
         Ok(())
     }

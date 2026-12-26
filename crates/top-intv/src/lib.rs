@@ -106,6 +106,7 @@ extern crate alloc;
 pub mod bus;
 pub mod cartridge;
 pub mod controller;
+pub mod jlp;
 pub mod memory;
 pub mod profile;
 pub mod psg;

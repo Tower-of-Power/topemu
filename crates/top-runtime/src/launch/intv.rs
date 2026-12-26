@@ -4,18 +4,30 @@
 //! Intellivoice resident ROM are common to all three consoles.
 
 use std::{
-    fmt,
+    fmt, io,
+    num::NonZeroU64,
     path::{Path, PathBuf},
 };
 
+use sha2::{Digest as _, Sha256};
 use top_content::{
     firmware::{
         Folder, Slot,
         intv::{image, slots},
     },
-    intv::{BoardProfile, Firmware, firmware},
+    intv::{BoardProfile, Firmware, cartridge, firmware},
 };
-use top_core::intv::FirmwareIdentity;
+use top_core::intv::{FirmwareIdentity, Units};
+use top_session::{
+    IntvSession,
+    intv::{IntvBoot, JLP_FLASH_SAVE, SAVES},
+};
+
+use crate::{
+    content_key,
+    save_media::{Attached, FileSize, SaveFolder, SaveStore},
+    save_names::{Holder, save_files},
+};
 
 /// Why the firmware could not be read. The text names an image by its length
 /// and digest and never by a file path.
@@ -120,6 +132,71 @@ pub fn resolve_firmware<'a>(
         speech_rom,
         paths,
     })
+}
+
+/// Name of the JLP flash save file of a cartridge in the saves folder
+/// (ADR-0070 §2.3). Derived from the cartridge bytes, never from its filename.
+#[must_use]
+pub fn jlp_save_filename(rom: &[u8]) -> String {
+    format!("intv-{}.jlp", content_key::image(rom))
+}
+
+/// A running Intellivision session and its ADR-0070 save store (when the
+/// cartridge has JLP flash storage and a saves folder was supplied).
+pub struct Console {
+    pub session: IntvSession,
+    pub(crate) files: Option<SaveStore>,
+}
+
+/// Powers an Intellivision on with a cartridge and optional `.cfg` description,
+/// attaching the ADR-0070 JLP flash save file when the cartridge allocates JLP
+/// flash and `saves` is provided.
+///
+/// # Errors
+/// Returns cartridge parsing, save-file validation, or console power-on errors.
+pub fn open(
+    profile: BoardProfile,
+    firmware: Firmware,
+    speech_rom: Option<Box<[u8]>>,
+    rom: &[u8],
+    description: Option<&[u8]>,
+    saves: Option<SaveFolder>,
+) -> io::Result<Console> {
+    let mut content = cartridge(rom, description).map_err(io::Error::other)?;
+    let flash_bytes = content.cartridge.flash_bytes();
+    let mut files = None;
+    let mut attached = Attached::default();
+    if flash_bytes > 0
+        && let Some(folder) = saves
+    {
+        let mut store = SaveStore::open(folder)?;
+        let holder = Holder::Content(Sha256::digest(rom).into());
+        let names = save_files("intv", &SAVES, JLP_FLASH_SAVE.decl.into(), holder)
+            .map_err(|error| io::Error::other(format!("Save file name: {error:?}")))?;
+        let size = FileSize::Exactly(u64::try_from(flash_bytes).unwrap_or(u64::MAX));
+        attached = store.attach(JLP_FLASH_SAVE, &names, size)?;
+        if let Some(bytes) = attached.memory.as_deref() {
+            let loaded = content.cartridge.load_flash(bytes);
+            debug_assert!(loaded, "attached save matches JLP flash length");
+        }
+        files = Some(store);
+    }
+    let mut session = IntvSession::boot(
+        IntvBoot {
+            profile,
+            firmware,
+            units: Units {
+                cartridge: Some(content.cartridge),
+                speech_rom,
+            },
+        },
+        NonZeroU64::MIN,
+    )
+    .map_err(|error| io::Error::other(format!("Intellivision: {error:?}")))?;
+    if let Some(why) = attached.detached {
+        session.saves().detach(JLP_FLASH_SAVE, why);
+    }
+    Ok(Console { session, files })
 }
 
 #[cfg(test)]
@@ -277,5 +354,97 @@ pub(crate) mod tests {
                 assert_eq!(held, expected, "{usage:#x}");
             }
         }
+    }
+
+    #[test]
+    fn jlp_flash_persists_through_adr_0070_save_media() {
+        use std::{fs, time::Duration};
+
+        use top_content::intv::JLP_FLASH_SECTOR_BYTES;
+        use top_session::save_set::DetachReason;
+
+        use crate::save_media::SaveMedia;
+
+        let dir = tempfile::tempdir().unwrap();
+        let rom = [0x01, 0x23].repeat(0x100);
+        let cfg = b"[mapping]\n$0000 - $00FF = $5000\n[vars]\njlp = 1\njlp_flash = 1\n";
+        let path = dir.path().join(jlp_save_filename(&rom));
+        let fw = || Firmware {
+            executive: vec![0; 0x1000].into(),
+            grom: vec![0; 0x800].into(),
+            extension: None,
+        };
+        let start = |saves| {
+            open(
+                BoardProfile::default(),
+                fw(),
+                None,
+                &rom,
+                Some(cfg.as_slice()),
+                saves,
+            )
+        };
+
+        // Non-JLP cartridge opens no save store.
+        let plain = open(
+            BoardProfile::default(),
+            fw(),
+            None,
+            &rom,
+            None,
+            Some(dir.path().to_owned().into()),
+        )
+        .unwrap();
+        assert!(plain.files.is_none());
+        assert!(plain.session.jlp_flash().is_none());
+
+        // New JLP flash cartridge creates no file until confirmed writes occur.
+        let mut console = start(Some(dir.path().to_owned().into())).unwrap();
+        let mut media = SaveMedia::take(&mut console).unwrap().unwrap();
+        media.commit(Duration::ZERO, &mut console).unwrap();
+        assert!(!path.exists(), "a new JLP flash save makes no file");
+
+        let mut written = vec![0xff; JLP_FLASH_SECTOR_BYTES];
+        written[0..4].copy_from_slice(&[0x12, 0x34, 0xab, 0xcd]);
+        console.session.saves().confirm(JLP_FLASH_SAVE, &written);
+        media.commit(Duration::ZERO, &mut console).unwrap();
+
+        // A second concurrent console starts detached because the file is locked.
+        let mut second = start(Some(dir.path().to_owned().into())).unwrap();
+        assert_eq!(
+            second.session.saves().detached(JLP_FLASH_SAVE),
+            Some(DetachReason::Locked)
+        );
+        drop(second);
+
+        media.close(&mut console).unwrap();
+        drop(console);
+        assert_eq!(fs::read(&path).unwrap(), written);
+
+        // Next start loads the persisted JLP flash back into the cartridge.
+        let mut next = start(Some(dir.path().to_owned().into())).unwrap();
+        assert_eq!(next.session.jlp_flash().unwrap(), written.as_slice());
+        assert_eq!(next.session.saves().detached(JLP_FLASH_SAVE), None);
+        drop(next);
+
+        // Unfit save file size is refused by default and left untouched when leave_unfit=true.
+        fs::write(&path, [0xaa; 17]).unwrap();
+        let error = start(Some(dir.path().to_owned().into())).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let folder = SaveFolder {
+            path: dir.path().to_owned(),
+            leave_unfit: true,
+        };
+        let mut without = start(Some(folder)).unwrap();
+        assert_eq!(
+            without.session.jlp_flash().unwrap(),
+            vec![0xff; JLP_FLASH_SECTOR_BYTES].as_slice()
+        );
+        assert_eq!(
+            without.session.saves().detached(JLP_FLASH_SAVE),
+            Some(DetachReason::Unfit)
+        );
+        assert_eq!(fs::read(&path).unwrap(), [0xaa; 17]);
+        assert!(start(None).unwrap().files.is_none());
     }
 }

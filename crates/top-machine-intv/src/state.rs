@@ -7,7 +7,9 @@ use top_audio::PsgMixer;
 use top_ay::{AySnapshot, AyVariant};
 use top_cp1610::{Activity, Snapshot};
 use top_intv::{
+    cartridge::JlpConfig,
     controller::Contacts,
+    jlp::JlpScalars,
     profile::{BoardProfile, Model, NTSC_TICKS_PER_CYCLE, VideoStandard},
 };
 use top_sp0256::Sp0256;
@@ -23,7 +25,7 @@ use top_time::Time;
 use crate::{
     BEHAVIOUR_EPOCH, Cartridge, Firmware, LEFT, MACHINE_TAG, Machine, RIGHT,
     board::BoardScalars,
-    cartridge::{LatchKind, Latches, SLOT_PATH},
+    cartridge::{JLP_PATH, JLP_SCHEMA, JLP_WIRING, LatchKind, Latches, SLOT_PATH},
     output::mixer_valid,
     run::valid_cut,
     voice::{
@@ -72,6 +74,7 @@ pub struct Parameters {
     media: [([u8; 32], u64); 5],
     media_len: usize,
     voice: bool,
+    jlp: JlpConfig,
     /// Model, attached units, cartridge form, then the digest of the
     /// cartridge's memory map.
     geometry: [u8; 35],
@@ -112,6 +115,7 @@ impl Parameters {
             media_len += 1;
         }
         let latches = cartridge.map_or(LatchKind::None, Cartridge::latch_kind);
+        let jlp = cartridge.map_or(JlpConfig::NONE, Cartridge::jlp_config);
         let mut geometry = [0; 35];
         geometry[0] = match profile.model {
             Model::MasterComponent => 0,
@@ -145,6 +149,9 @@ impl Parameters {
         if voice {
             hash.update(VOICE_WIRING);
         }
+        if jlp.enabled() {
+            hash.update(JLP_WIRING);
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
@@ -152,6 +159,7 @@ impl Parameters {
             media,
             media_len,
             voice,
+            jlp,
             geometry,
             tables,
             fingerprint,
@@ -178,8 +186,19 @@ impl Parameters {
                 name: "",
                 bytes: &[],
             },
+            IdentityField {
+                name: "",
+                bytes: &[],
+            },
         ];
         let mut field_len = 3;
+        if self.jlp.enabled() {
+            fields[field_len] = IdentityField {
+                name: "jlp board",
+                bytes: JLP_WIRING,
+            };
+            field_len += 1;
+        }
         if self.voice {
             fields[field_len] = IdentityField {
                 name: "slot module",
@@ -229,16 +248,20 @@ pub struct Scalars {
     /// Present exactly when the Intellivoice is attached.
     #[id(9)]
     voice: Option<VoiceScalars>,
+    /// Present exactly when the cartridge carries a JLP board.
+    #[id(10)]
+    jlp: Option<JlpScalars>,
 }
 
 /// Visits every instance in ADR-0050 §3 path order.
 macro_rules! instances {
-    ($visit:ident, $voice:block) => {
+    ($visit:ident, $jlp:block, $voice:block) => {
         $visit!(board, BoardScalars, BOARD_PATH, BOARD_CHUNK, BOARD_VERSION);
         $visit!(cpu, Snapshot, CPU_PATH, *b"IVCP", 1_u16);
         $visit!(video, VideoScalars, VIDEO_PATH, *b"IVST", 1_u16);
         $visit!(sound, AySnapshot, SOUND_PATH, *b"AY38", 1_u16);
         $visit!(slot, Latches, SLOT_PATH, *b"IVSL", 1_u16);
+        $jlp
         $voice
         $visit!(left, Contacts, LEFT_PATH, *b"IVHC", 1_u16);
         $visit!(right, Contacts, RIGHT_PATH, *b"IVHC", 1_u16);
@@ -246,7 +269,7 @@ macro_rules! instances {
     };
 }
 
-/// Every field of [`Scalars`] except optional pass-through modules.
+/// Every field of [`Scalars`] except optional pass-through modules and JLP.
 macro_rules! always_present {
     ($action:ident, $s:ident, $io:ident) => {
         always_present!(@$action $s $io board cpu video sound slot left right audio)
@@ -255,8 +278,8 @@ macro_rules! always_present {
     (@get $s:ident $io:ident $($field:ident)*) => { $($s.$field.get($io)?;)* };
 }
 
-/// Describes every instance in path order, with or without the Intellivoice.
-fn describe<W: Put>(w: &mut W, voice: bool) {
+/// Describes every instance in path order, with optional JLP and Intellivoice.
+fn describe<W: Put>(w: &mut W, jlp: bool, voice: bool) {
     fn instance<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
         w.put(&path);
         w.put(&tag);
@@ -268,14 +291,23 @@ fn describe<W: Put>(w: &mut W, voice: bool) {
             instance::<$ty, W>(w, $path, $tag, $version);
         };
     }
-    instances!(describe, {
-        if voice {
-            let Schema { tag, version, .. } = VOICE_SCHEMA;
-            instance::<VoiceModuleScalars, W>(w, VOICE_PATH, tag, version);
-            let Schema { tag, version, .. } = SPEECH_SCHEMA;
-            instance::<Sp0256, W>(w, SPEECH_PATH, tag, version);
+    instances!(
+        describe,
+        {
+            if jlp {
+                let Schema { tag, version, .. } = JLP_SCHEMA;
+                instance::<JlpScalars, W>(w, JLP_PATH, tag, version);
+            }
+        },
+        {
+            if voice {
+                let Schema { tag, version, .. } = VOICE_SCHEMA;
+                instance::<VoiceModuleScalars, W>(w, VOICE_PATH, tag, version);
+                let Schema { tag, version, .. } = SPEECH_SCHEMA;
+                instance::<Sp0256, W>(w, SPEECH_PATH, tag, version);
+            }
         }
-    });
+    );
 }
 
 impl Machine {
@@ -308,6 +340,7 @@ impl Machine {
             right: board.controllers[RIGHT],
             audio: board.mixer(),
             voice: board.voice().map(Voice::scalars),
+            jlp: board.cartridge().and_then(Cartridge::jlp),
         }
     }
 }
@@ -344,6 +377,7 @@ impl Stateful for Machine {
         board.controllers[RIGHT] = s.right;
         if let Some(cartridge) = board.cartridge_mut() {
             cartridge.set_latches(s.slot);
+            cartridge.set_jlp(s.jlp);
         }
     }
 
@@ -355,11 +389,15 @@ impl Stateful for Machine {
         if let Some(voice) = &s.voice {
             voice.validate()?;
         }
+        if let Some(jlp) = &s.jlp {
+            jlp.validate(params.jlp)?;
+        }
         // The board waits for the reset address up to the second cycle of the
         // reset sequence, and at no other time.
         let micro = s.cpu.micro;
         let vector_due = micro.activity == Activity::Reset && micro.step <= 1;
         if s.voice.is_some() != params.voice
+            || s.jlp.is_some() != params.jlp.enabled()
             || s.board.reset_vector != vector_due
             || !params.latches.allows(&s.slot)
             || !s.left.is_valid()
@@ -389,42 +427,48 @@ impl Stateful for Machine {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, f: F) {
-        self.board()
-            .cartridge()
-            .and_then(Cartridge::ram)
-            .into_iter()
-            .for_each(f);
+        if let Some(cartridge) = self.board().cartridge() {
+            cartridge.visit_blocks(f);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
-        self.board_mut()
-            .cartridge_mut()
-            .and_then(Cartridge::ram_mut)
-            .into_iter()
-            .for_each(f);
+        if let Some(cartridge) = self.board_mut().cartridge_mut() {
+            cartridge.visit_blocks_mut(f);
+        }
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe(w, false);
+        describe(w, false, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(&MACHINE_TAG);
         POSITIONAL_REVISION.put(w);
-        describe(w, self.params().voice);
+        describe(w, self.params().jlp.enabled(), self.params().voice);
     }
 
     fn positional_scalar_len(&self) -> usize {
-        let fitted = if self.params().voice {
+        let fitted_voice = if self.params().voice {
             VoiceScalars::WIRE_LEN
         } else {
             0
         };
-        Scalars::WIRE_LEN - <Option<VoiceScalars>>::WIRE_LEN + fitted
+        let fitted_jlp = if self.params().jlp.enabled() {
+            JlpScalars::WIRE_LEN
+        } else {
+            0
+        };
+        Scalars::WIRE_LEN - <Option<VoiceScalars>>::WIRE_LEN - <Option<JlpScalars>>::WIRE_LEN
+            + fitted_voice
+            + fitted_jlp
     }
 
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
         always_present!(put, s, w);
+        if let Some(jlp) = &s.jlp {
+            jlp.put(w);
+        }
         if let Some(voice) = &s.voice {
             voice.put(w);
         }
@@ -432,6 +476,10 @@ impl Stateful for Machine {
 
     fn get_positional<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
         always_present!(get, s, r);
+        s.jlp = self.board().cartridge().and_then(Cartridge::jlp);
+        if let Some(jlp) = &mut s.jlp {
+            jlp.get(r)?;
+        }
         s.voice = self.board().voice().map(Voice::scalars);
         if let Some(voice) = &mut s.voice {
             voice.get(r)?;
@@ -445,14 +493,23 @@ impl Stateful for Machine {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
-        instances!(hash, {
-            if let Some(voice) = &s.voice {
-                let (path, tag) = (VOICE_PATH, VOICE_SCHEMA.tag);
-                f(path, tag, top_state::scalar_hash(path, tag, &voice.module));
-                let (path, tag) = (SPEECH_PATH, SPEECH_SCHEMA.tag);
-                f(path, tag, top_state::scalar_hash(path, tag, &voice.speech));
+        instances!(
+            hash,
+            {
+                if let Some(jlp) = &s.jlp {
+                    let (path, tag) = (JLP_PATH, JLP_SCHEMA.tag);
+                    f(path, tag, top_state::scalar_hash(path, tag, jlp));
+                }
+            },
+            {
+                if let Some(voice) = &s.voice {
+                    let (path, tag) = (VOICE_PATH, VOICE_SCHEMA.tag);
+                    f(path, tag, top_state::scalar_hash(path, tag, &voice.module));
+                    let (path, tag) = (SPEECH_PATH, SPEECH_SCHEMA.tag);
+                    f(path, tag, top_state::scalar_hash(path, tag, &voice.speech));
+                }
             }
-        });
+        );
     }
 }
 
@@ -471,12 +528,20 @@ impl FileMachine for Machine {
                 )?;
             };
         }
-        instances!(visit, {
-            if let Some(voice) = &mut s.voice {
-                visitor.instance(VOICE_PATH, &VOICE_SCHEMA, &mut voice.module)?;
-                visitor.instance(SPEECH_PATH, &SPEECH_SCHEMA, &mut voice.speech)?;
+        instances!(
+            visit,
+            {
+                if let Some(jlp) = &mut s.jlp {
+                    visitor.instance(JLP_PATH, &JLP_SCHEMA, jlp)?;
+                }
+            },
+            {
+                if let Some(voice) = &mut s.voice {
+                    visitor.instance(VOICE_PATH, &VOICE_SCHEMA, &mut voice.module)?;
+                    visitor.instance(SPEECH_PATH, &SPEECH_SCHEMA, &mut voice.speech)?;
+                }
             }
-        });
+        );
         Ok(())
     }
 }

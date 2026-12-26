@@ -4,7 +4,8 @@
 use alloc::{string::String, vec, vec::Vec};
 
 use super::{
-    MapDescription, MapError, RamRange, RomSegment, Width,
+    JLP_FLASH_SECTOR_BYTES, JLP_MAX_FLASH_SECTORS, JlpConfig, JlpMode, MapDescription, MapError,
+    RamRange, RomSegment, Width,
     cfg::{self, CfgError},
     image_words,
     rom::{
@@ -269,4 +270,64 @@ fn damaged_containers_are_refused() {
         Intellicart::parse(&reversed),
         Err(RomError::BadSegment { segment: 0 })
     );
+}
+
+#[test]
+fn jlp_vars_populate_board_config_and_reject_bad_values() {
+    let read = cfg::parse(b"[vars]\njlp = 1\njlp_flash = 10\n").unwrap();
+    assert_eq!(
+        read.map.features.jlp,
+        JlpConfig {
+            mode: JlpMode::Enabled,
+            flash_sectors: 10,
+        }
+    );
+    assert!(read.map.features.jlp.enabled());
+    assert_eq!(read.map.features.jlp.flash_rows(), 80);
+    assert_eq!(
+        read.map.features.jlp.flash_bytes(),
+        10 * JLP_FLASH_SECTOR_BYTES
+    );
+
+    // Decimal vs hex prefix in `[vars]`, and `jlp_accel` alias.
+    let read = cfg::parse(b"[vars]\njlp_accel = 2\njlp_flash = $10\n").unwrap();
+    assert_eq!(
+        read.map.features.jlp,
+        JlpConfig {
+            mode: JlpMode::SwitchableOff,
+            flash_sectors: 16,
+        }
+    );
+
+    // `jlp_flash` alone implies switchable-on JLP RAM and accelerators.
+    let read = cfg::parse(b"[vars]\njlp_flash = 0x04\n").unwrap();
+    assert_eq!(
+        read.map.features.jlp,
+        JlpConfig {
+            mode: JlpMode::SwitchableOn,
+            flash_sectors: 4,
+        }
+    );
+
+    // Explicit `jlp = 0` disables RAM/accel when no flash is requested.
+    let read = cfg::parse(b"[vars]\njlp = 0\n").unwrap();
+    assert_eq!(read.map.features.jlp, JlpConfig::NONE);
+    assert!(!read.map.features.jlp.enabled());
+
+    assert_eq!(
+        cfg::parse(b"[vars]\njlp = 4\n"),
+        Err(CfgError::Malformed { line: 2 })
+    );
+    assert_eq!(
+        cfg::parse(b"[vars]\njlp = yes\n"),
+        Err(CfgError::Malformed { line: 2 })
+    );
+    assert_eq!(
+        cfg::parse(b"[vars]\njlp_flash = 1025\n"),
+        Err(CfgError::BadRange { line: 2 })
+    );
+
+    let mut invalid = MapDescription::default();
+    invalid.features.jlp.flash_sectors = JLP_MAX_FLASH_SECTORS + 1;
+    assert_eq!(invalid.validate(0), Err(MapError::BadJlpFlash));
 }
