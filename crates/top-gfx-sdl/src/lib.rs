@@ -9,6 +9,16 @@
 //! else: once that window's surface is retired, the backend refuses to
 //! configure a surface until it is given a canvas again.
 //!
+//! For Auto HDR call [`SdlBackend::sync_hdr`] on the main thread between
+//! frames, before [`SdlBackend::prepare_vsync`]. The HDR device claims the
+//! same window after releasing its canvas. An offscreen renderer preserves
+//! encoded SDR blending, using target alpha for UI coverage. Opaque shell
+//! pixels stay at paper white. Translucent edges attenuate expansion of the
+//! blended colour. Only the final GPU pass writes extended linear or PQ.
+//! [`SdlBackend::hdr_status`] reports what was negotiated. Software surfaces
+//! and unsupported displays stay SDR. The separate GL presenter owns its
+//! Slang presets and must be given the window with the HDR device retired.
+//!
 //! What SDL's `software` renderer does differently from the reference
 //! rasteriser (frontend plan 8.1, Q36):
 //!

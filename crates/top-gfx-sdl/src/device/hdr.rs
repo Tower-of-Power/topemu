@@ -269,6 +269,19 @@ struct Pass {
     sampler: gpu::Sampler,
 }
 
+// Vulkan takes a pointer to u32 words. include_bytes! alone only guarantees
+// byte alignment (SDL 3.4.22 SDL_gpu_vulkan.c:6867).
+#[repr(C, align(4))]
+struct Spirv<const N: usize>([u8; N]);
+
+macro_rules! spirv {
+    ($name:literal) => {{
+        const LEN: usize = include_bytes!(concat!(env!("OUT_DIR"), $name)).len();
+        static CODE: Spirv<LEN> = Spirv(*include_bytes!(concat!(env!("OUT_DIR"), $name)));
+        &CODE.0
+    }};
+}
+
 impl Pass {
     fn new(gpu: &gpu::Device, format: TextureFormat) -> std::result::Result<Self, sdl3::Error> {
         let (language, entry, vertex, fragment): (_, _, &[u8], &[u8]) =
@@ -283,8 +296,8 @@ impl Pass {
                 (
                     ShaderFormat::SPIRV,
                     c"main",
-                    include_bytes!(concat!(env!("OUT_DIR"), "/vert.spv")),
-                    include_bytes!(concat!(env!("OUT_DIR"), "/frag.spv")),
+                    spirv!("/vert.spv"),
+                    spirv!("/frag.spv"),
                 )
             };
         let vertex = gpu
