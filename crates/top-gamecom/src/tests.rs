@@ -385,6 +385,31 @@ fn serial_reset_releases_only_the_transmitter() {
     assert_eq!(board.serial_pins(), idle);
 }
 
+/// Quirks 11 and 13: a watchdog reset during HALT ends the start bit at
+/// the beginning of warm-up. Timer 0 stays off throughout.
+#[test]
+fn serial_watchdog_reset_reports_idle_at_the_start_of_warm_up() {
+    let program = [
+        set(0x5f, 0x80).as_slice(),
+        &set(0x2e, 0x14),
+        &set(0x2b, 0),
+        &[0xf1],
+    ]
+    .concat();
+    let mut board = console(&program, &[]);
+    board.set_serial_rx(Some(false));
+    steps(&mut board, 4);
+    board.step(4_000_000).unwrap(); // Wait in HALT until expiry.
+    assert!(!board.serial_pins().tx);
+    let mut edges = Vec::new();
+    let elapsed = board
+        .step_with_serial(WARM_UP, |at, high| edges.push((at, high)))
+        .unwrap();
+    assert_eq!(elapsed.periods, WARM_UP);
+    assert_eq!(edges, [(0, true)]);
+    assert!(!board.serial_pins().rx);
+}
+
 /// Quirk 13: a stopped timer holds the start bit low until the program
 /// switches off the transmitter.
 #[test]

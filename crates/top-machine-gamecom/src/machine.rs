@@ -61,6 +61,8 @@ pub trait Sink {
     }
 
     /// The console changed its transmit level during a run (note 9).
+    /// A timer edge at the end of one step can share a tick with a write
+    /// at the start of the next. The last call gives that tick's level.
     /// Sample [`Machine::serial_pins`] on power-on, reset or state load.
     fn serial_tx(&mut self, tick: u64, high: bool) {
         let _ = (tick, high);
