@@ -106,11 +106,11 @@ fn n64_tables_identities_and_files() {
         assert_eq!(report.compatibility, Compatibility::Exact);
         let fingerprint = u128::from_be_bytes(system.machine().identity().fingerprint);
         let digest = xxh64(0, &file[..length]);
-        eprintln!("{standard:?} epoch 2 {fingerprint:032x} {digest:016x}");
-        epoch_one(standard, &file[..length])
+        (epoch_one(standard, &file[..length]), (fingerprint, digest))
     });
+    let original = ids.map(|(old, _)| old);
     assert_eq!(
-        (Machine::resource_table().fingerprint(), ids),
+        (Machine::resource_table().fingerprint(), original),
         (
             0x4071_6356_b400_102f,
             [
@@ -128,5 +128,22 @@ fn n64_tables_identities_and_files() {
                 ),
             ]
         )
+    );
+    assert_eq!(
+        ids.map(|(_, current)| current),
+        [
+            (
+                0x1aac_1eb6_d398_5317_5f34_044b_4c87_e7df,
+                0x2e28_94de_1410_2db0
+            ),
+            (
+                0x4a43_5bb4_e0fe_0d41_9d06_7ea4_6bb8_1261,
+                0x8e5a_b9b8_7b66_040c
+            ),
+            (
+                0x055a_54ca_9c21_8892_6c2d_c2bb_611f_c30c,
+                0x724a_c428_54b4_a9b4
+            ),
+        ]
     );
 }
