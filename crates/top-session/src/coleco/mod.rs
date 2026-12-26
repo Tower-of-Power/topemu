@@ -123,9 +123,9 @@ impl ColecoSession {
     pub fn boot_with_save(
         boot: ColecoBoot,
         instance: NonZeroU64,
-        saved: Option<&[u8]>,
+        eeprom: Option<&[u8]>,
     ) -> Result<Self, PowerOnError> {
-        let system = power_on(&boot, instance, saved)?;
+        let system = power_on(&boot, instance, eeprom)?;
         let mut saves = SaveSet::new();
         if let Some(bytes) = system.machine().board().eeprom_bytes() {
             saves.add(EEPROM_SAVE, bytes);
