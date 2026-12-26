@@ -5,7 +5,8 @@ use super::*;
 use top_core::saturn::{Area, FirmwareError, FirmwareGroup, Launch, Profile};
 use top_host_api::{
     ControlError, DeviceInput, DevicePath, EventError, HostEvent, HostEventKind, PortSet,
-    controls::ControlKind, wire,
+    controls::{ControlKind, Hint},
+    wire,
 };
 use top_time::civil::CivilTime;
 
@@ -95,14 +96,26 @@ fn both_ports_map_each_host_action_to_its_physical_switch() {
         Err(ControlError::Invalid)
     );
 
-    // SMPC report order, bit 15 down to bit 3.
+    // Host action bits in SMPC report order, bit 15 down to bit 3.
     let keys = [
-        "right", "left", "down", "up", "start", "a", "c", "b", "r", "x", "y", "z", "l",
+        ("right", 7),
+        ("left", 6),
+        ("down", 5),
+        ("up", 4),
+        ("start", 3),
+        ("a", 1),
+        ("c", 8),
+        ("b", 0),
+        ("r", 13),
+        ("x", 10),
+        ("y", 9),
+        ("z", 11),
+        ("l", 12),
     ];
     assert_eq!(PAD_CONTROLS.controls.len(), keys.len());
-    for (index, key) in keys.into_iter().enumerate() {
+    for (index, (key, bit)) in keys.into_iter().enumerate() {
         let control = PAD_CONTROLS.controls.iter().find(|c| c.key == key).unwrap();
-        let bit = control.hint.pad().unwrap();
+        assert_eq!(control.hint, Hint::Pad(bit), "{key}");
         assert_eq!(
             control.kind,
             ControlKind::Action {
@@ -112,16 +125,16 @@ fn both_ports_map_each_host_action_to_its_physical_switch() {
         );
         for (port, path) in [FIRST, SECOND].into_iter().enumerate() {
             let event = sample(path, 1 << bit);
-            session.push_event(event.clone()).unwrap();
-            session.push_event(event).unwrap();
+            session.accept_event(&event).unwrap();
+            session.accept_event(&event).unwrap();
             assert_eq!(session.system.machine().pad(port), Some(0x8000 >> index));
             assert_eq!(session.system.machine().pad(1 - port), Some(0));
             assert_eq!(session.device_state(path).unwrap().actions, 1 << bit);
-            session.push_event(sample(path, 0)).unwrap();
+            session.accept_event(&sample(path, 0)).unwrap();
         }
     }
     // Both axes oppose themselves. Only B can close.
-    session.push_event(sample(SECOND, 0xF1)).unwrap();
+    session.accept_event(&sample(SECOND, 0xF1)).unwrap();
     assert_eq!(session.device_state(SECOND).unwrap().actions, 1);
     assert_eq!(session.cut(), Time::saturn(0));
 }
@@ -132,7 +145,7 @@ fn refused_samples_leave_the_cut_switches_and_history_unchanged() {
 
     let mut session = session(Area::Japan);
     assert!(session.run_field(0).unwrap().is_some());
-    session.push_event(sample(FIRST, 1)).unwrap();
+    session.accept_event(&sample(FIRST, 1)).unwrap();
     let cut = session.cut();
     let before = hash(&mut session);
     let history = session.system.history_stamp();
@@ -171,7 +184,7 @@ fn refused_samples_leave_the_cut_switches_and_history_unchanged() {
         (axis, Refused),
         (legacy, Unsupported),
     ] {
-        assert_eq!(session.push_event(event), Err(reason));
+        assert_eq!(session.accept_event(&event), Err(reason));
     }
     assert_eq!(session.cut(), cut);
     assert_eq!(session.device_state(FIRST).unwrap().actions, 1);
@@ -182,9 +195,9 @@ fn refused_samples_leave_the_cut_switches_and_history_unchanged() {
 #[test]
 fn a_guest_reads_live_pad_levels_after_file_and_event_replay() {
     let mut live = session(Area::EuropePal);
-    live.push_event(sample(FIRST, 1)).unwrap(); // B
-    live.push_event(sample(SECOND, 1 << 12)).unwrap(); // L
-    live.push_event(sample(CONSOLE, 1 << 16)).unwrap();
+    live.accept_event(&sample(FIRST, 1)).unwrap(); // B
+    live.accept_event(&sample(SECOND, 1 << 12)).unwrap(); // L
+    live.accept_event(&sample(CONSOLE, 1 << 16)).unwrap();
     assert!(live.run_field(0).unwrap().is_some());
     assert_eq!(live.system.saturn_backup()[0], 0x5E);
     let cut = live.cut();
@@ -203,10 +216,9 @@ fn a_guest_reads_live_pad_levels_after_file_and_event_replay() {
     change.at = Some(cut);
     let mut wire = Vec::new();
     wire::encode_event(&change, &mut wire);
-    live.push_event(change).unwrap();
-    replay
-        .push_event(wire::decode_event(&mut wire.as_slice()).unwrap())
-        .unwrap();
+    live.accept_event(&change).unwrap();
+    let decoded = wire::decode_event(&mut wire.as_slice()).unwrap();
+    replay.accept_event(&decoded).unwrap();
     for running in [&mut live, &mut replay] {
         let frame = running.run_field(1).unwrap().unwrap();
         assert_eq!((frame.width, frame.height), (320, 288));
@@ -214,7 +226,7 @@ fn a_guest_reads_live_pad_levels_after_file_and_event_replay() {
         assert_eq!((field.index, field.start), (1, cut));
         assert_eq!(field.end, running.cut());
         assert_eq!(running.system.saturn_backup()[0], 0x5B);
-        running.push_event(sample(CONSOLE, 0)).unwrap();
+        running.accept_event(&sample(CONSOLE, 0)).unwrap();
         assert!(!running.system.machine().reset_button());
         assert_eq!(running.device_state(SECOND).unwrap().actions, 1 << 12);
     }

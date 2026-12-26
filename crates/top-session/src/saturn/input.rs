@@ -49,7 +49,7 @@ pub const PAD_CONTROLS: DeviceControls = DeviceControls {
         pad("z", "Z", 11),
         pad("l", "L", 12),
         pad("r", "R", 13),
-        button("start", "Start", 3, Hint::Starts(3)),
+        pad("start", "Start", 3),
     ],
     motors: &[],
 };
@@ -112,7 +112,7 @@ impl SaturnSession {
     /// # Errors
     /// Rejects other events, devices, timestamps and undeclared controls
     /// before touching the board. A provisional machine refuses input.
-    pub fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+    pub fn accept_event(&mut self, event: &HostEvent) -> Result<(), EventError> {
         let HostEventKind::Device { path, input } = event.kind else {
             return Err(EventError::Unsupported);
         };

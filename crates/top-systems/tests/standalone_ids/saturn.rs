@@ -86,13 +86,13 @@ fn saturn_tables_identities_and_files() {
             [
                 (
                     0x5bbb_9edc_24c1_763d_8270_019d_e0fb_c4db,
-                    0x5bbb_9edc_24c1_763d_8270_019d_e0fb_c4db,
-                    0x74b2_290c_f34b_eaac
+                    0xf87b_46a4_31c9_1831_864f_267f_6979_30aa,
+                    0xd3f9_307c_87d4_5ac8
                 ),
                 (
                     0xce78_7e84_c504_5592_84fc_4655_e2a8_ca22,
-                    0xce78_7e84_c504_5592_84fc_4655_e2a8_ca22,
-                    0xa35e_8db3_b2ab_84ba
+                    0x9b68_6edc_f971_54e8_63e7_d111_edef_c3f6,
+                    0xd1d3_13c1_ba10_7363
                 )
             ]
         )
