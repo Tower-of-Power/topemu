@@ -10,6 +10,9 @@ description = "POD state traits, dirty-page memory blocks, snapshots and state h
 [lints]
 workspace = true
 
+[features]
+rewind-bench = []
+
 [dependencies]
 top-time = { path = "../top-time" }
 top-state-derive = { path = "../top-state-derive" }

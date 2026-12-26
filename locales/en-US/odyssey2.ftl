@@ -5,7 +5,7 @@
 
 # Context: Odyssey² General tab, which console to emulate. Room: ~24 characters.
 option-odyssey2-model = Console
-    .help = The console that runs the cartridge. The C52 has its own firmware.
+    .help = The library prefers titles from the console's region. The Brazilian Odyssey uses Odyssey² timing and firmware. The C52 has its own firmware.
 # Context: Odyssey² console choice: the North American console. A product name, never translated. Room: ~32 characters.
 option-odyssey2-model-odyssey2 = Magnavox Odyssey² (NTSC)
 # Context: Odyssey² console choice: the European console. A product name, never translated. Room: ~32 characters.
@@ -13,13 +13,24 @@ option-odyssey2-model-g7000 = Philips Videopac G7000 (PAL)
 # Context: Odyssey² console choice: the French console. A product name, never translated. Room: ~32 characters.
 option-odyssey2-model-c52 = Philips C52 (PAL)
 # Context: Odyssey² console choice: the Brazilian console, sold as Philips Odyssey. Only the country is translated. Room: ~32 characters.
-option-odyssey2-model-brazil = Philips Odyssey (NTSC, Brazil)
+option-odyssey2-model-brazil = Philips Odyssey (PAL-M, Brazil)
 # Context: Odyssey² General tab, switch: whether the speech module is plugged in. "The Voice" is a product name, never translated. Room: ~24 characters.
 option-odyssey2-voice = The Voice
-    .help = The speech module between the console and the cartridge. A change needs a new power-on. The module needs its two ROMs from the BIOS page.
+    .help = The Voice plugs in between the console and the cartridge. Select both module ROMs on the BIOS page. If a cartridge has its own speech ROM, attach it to the game.
 # Context: Odyssey² Joystick group, switch. Room: ~24 characters.
 option-odyssey2-swap-joysticks = Swap joysticks
     .help = Exchange the left and the right joystick.
+
+## Cartridge boards in the library and game settings.
+
+# Context: Odyssey² cartridge board, followed by the dump size. Room: one line.
+odyssey2-board-standard = Standard cartridge
+# Context: Odyssey² cartridge with 3 KiB program banks. Room: one line.
+odyssey2-board-a10 = 3 KiB bank cartridge
+# Context: Odyssey² cartridge also readable over the external data bus. Room: one line.
+odyssey2-board-data = Data-readable cartridge
+# Context: Odyssey² cartridge with a bank select latch. Room: one line.
+odyssey2-board-latched = Bank-latched cartridge
 
 ## The family's console ROMs on the BIOS page.
 
@@ -50,6 +61,8 @@ odyssey2-keyboard-title = Console keyboard
 
 ## The debugger.
 
+# Context: Processor panel with The Voice installed. $reset is On or Off, $t0 is the pin level (0 or 1), $position is the next speech ROM address and bit. Room: one line.
+debug-odyssey2-voice = The Voice · Reset { $reset } · T0 { $t0 } · Speech ROM { $position }
 # Context: Odyssey² debugger, tab for the video and sound chip. Room: ~16 characters.
 debug-odyssey2-video = Video chip
 # Context: Odyssey² debugger, video chip page, shown when there is no data yet. Room: a line.

@@ -5,7 +5,8 @@ use top_core::odyssey2::video::{Registers, colour, control, sound, sprite};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, DebugError, Odyssey2BankView, Odyssey2CharacterView,
     Odyssey2ProbeExt, Odyssey2ProcessorView, Odyssey2SoundView, Odyssey2SpriteView,
-    Odyssey2VideoLogView, Odyssey2VideoSwitches, Odyssey2VideoView, Rule, RuleAction, RuleSelector,
+    Odyssey2VideoLogView, Odyssey2VideoSwitches, Odyssey2VideoView, Odyssey2VoiceView, Rule,
+    RuleAction, RuleSelector,
 };
 
 use super::{
@@ -126,6 +127,12 @@ impl Odyssey2ProbeExt for Odyssey2Session {
         Ok(Odyssey2ProcessorView {
             external_request: machine.video().registers().interrupt,
             port2_pins: machine.port2_pins(),
+            voice: machine.voice_board().map(|board| Odyssey2VoiceView {
+                reset: board.held(),
+                t0: machine.t0(),
+                address: board.position().address,
+                bit: board.position().bit,
+            }),
             cartridge: machine.cartridge().map(|(board, image)| Odyssey2BankView {
                 bank: machine.cartridge_bank(),
                 banks: (image.len() / board.bank_len()).to_le_bytes()[0],
