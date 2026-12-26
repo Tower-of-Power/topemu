@@ -1052,14 +1052,14 @@ mod tests {
             buttons: 1,
         }));
 
-        // 2. Typing mode with legacy binding `input.odyssey2-keyboard.0.20` (Key::T -> B).
+        // 2. Typing mode with legacy binding `input.odyssey2-keyboard.0.20` (Key::T -> `[` = 0x2f).
         let mut profiles = ProfileBindings::default();
         assert!(
             profiles
                 .declared
-                .read("input.odyssey2-keyboard.0.20", r#"{"Key":5}"#)
+                .read("input.odyssey2-keyboard.0.20", r#"{"Key":47}"#)
         );
-        let mut typing_input = make_input(&[0x05], true, Some(profiles));
+        let mut typing_input = make_input(&[0x2f], true, Some(profiles));
         typing_input.observe_declared(&declared_devices(session.ports()));
         let mut typing_events = Vec::new();
         typing_input
