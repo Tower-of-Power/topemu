@@ -3,8 +3,9 @@
 //! preparation (#919).
 //!
 //! Every archive here is synthetic. No test reads a ROM, BIOS or corpus file.
-//! Oracle P hashes and gameplay on real CORPUS0 revisions are deferred to the
-//! final general check.
+//! Real CORPUS0 `P` hashes are verified against MAME 0.289 in `I-NG-QUAL`
+//! (`docs/process/neogeo-qual-matrix.tsv`, #1331/#1554); interactive gameplay
+//! past title screen remains in the owner demo checklist (#1263).
 
 use sha1::{Digest as _, Sha1};
 use sha2::Sha256;

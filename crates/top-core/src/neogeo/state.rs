@@ -187,11 +187,11 @@ const CARD_FILE: Schema<CardFile> = Schema {
 };
 const RTC_PATH: [u8; 4] = *b"NCRT";
 
-/// Version 6 (behaviour epoch 9): combines `z80_m1_override` (S-NG-MVS slots
-/// quirk 4, I-NG-SLOTS1 #927) with the `$380001` controller-select mux and
-/// special peripherals (`Peripherals`, I-NG-PAD2 #931, v5). Earlier versions
-/// belong to earlier epochs and are not read (no migration: the epoch bump
-/// already refuses earlier Files).
+/// Version 6 (added in behaviour epoch 9; current epoch 10): combines
+/// `z80_m1_override` (S-NG-MVS slots quirk 4, I-NG-SLOTS1 #927) with the
+/// `$380001` controller-select mux and special peripherals (`Peripherals`,
+/// I-NG-PAD2 #931, v5). Earlier versions belong to earlier epochs and are not
+/// read (no migration: the epoch bump already refuses earlier Files).
 const BOARD_FILE: Schema<BoardFile> = Schema {
     tag: *b"NGCT",
     version: 6,

@@ -1191,3 +1191,254 @@ fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
     assert_eq!(ntsc_av.sample_rate, ratio(48_000, 1));
     assert_eq!(ntsc.grid().output_pair(), pal.grid().output_pair());
 }
+
+struct CollectAudio(Vec<[i16; 2]>);
+
+impl AudioSink for CollectAudio {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        self.0.extend_from_slice(batch.frames);
+    }
+}
+
+fn run_one_field_audio(session: &mut NeoGeoSession, audio: &mut CollectAudio) -> RunOutcome {
+    let ctl = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    let mut effects = CaptureEffects(Vec::new());
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio,
+        effects: &mut effects,
+    };
+    session.run_frame(ctl, &mut out)
+}
+
+/// Z80 program for cartridge YM2610 DBG5 regression tests: enables NMI
+/// (`OUT ($08), A`), starts SSG tone A and ADPCM-A voice 0 (block 0..0), and
+/// in the NMI handler at `$0066` reads port `$00`, writes `cmd ^ 0x55` to
+/// reply port `$0C`, and returns.
+fn ym2610_cart_z80() -> Vec<u8> {
+    let mut code = vec![0u8; 0x1_0000];
+    let init: &[u8] = &[
+        0x31, 0xfe, 0xff, // LD SP, $FFFE
+        0xd3, 0x08, // OUT ($08), A (enable NMI)
+        // SSG channel A: period = 4, mixer = $3E (tone A on), vol = 15.
+        0x3e, 0x00, 0xd3, 0x04, 0x3e, 0x04, 0xd3, 0x05, // A:$00 = 4
+        0x3e, 0x07, 0xd3, 0x04, 0x3e, 0x3e, 0xd3, 0x05, // A:$07 = $3E
+        0x3e, 0x08, 0xd3, 0x04, 0x3e, 0x0f, 0xd3, 0x05, // A:$08 = $0F
+        // ADPCM-A master = $3F, voice 0 pan/level = $DF, start = 0, end = 0, key on.
+        0x3e, 0x01, 0xd3, 0x06, 0x3e, 0x3f, 0xd3, 0x07, // B:$01 = $3F
+        0x3e, 0x08, 0xd3, 0x06, 0x3e, 0xdf, 0xd3, 0x07, // B:$08 = $DF
+        0x3e, 0x10, 0xd3, 0x06, 0x3e, 0x00, 0xd3, 0x07, // B:$10 = 0
+        0x3e, 0x18, 0xd3, 0x06, 0x3e, 0x00, 0xd3, 0x07, // B:$18 = 0
+        0x3e, 0x20, 0xd3, 0x06, 0x3e, 0x00, 0xd3, 0x07, // B:$20 = 0
+        0x3e, 0x28, 0xd3, 0x06, 0x3e, 0x00, 0xd3, 0x07, // B:$28 = 0
+        0x3e, 0x00, 0xd3, 0x06, 0x3e, 0x01, 0xd3, 0x07, // B:$00 = $01
+        0x18, 0xfe, // JR -2
+    ];
+    code[..init.len()].copy_from_slice(init);
+    let nmi: &[u8] = &[
+        0xdb, 0x00, // IN A, ($00)
+        0xee, 0x55, // XOR $55
+        0xd3, 0x0c, // OUT ($0C), A
+        0xed, 0x45, // RETN
+    ];
+    code[0x66..0x66 + nmi.len()].copy_from_slice(nmi);
+    code
+}
+
+fn boot_ym2610_cart_session(board: Board) -> NeoGeoSession {
+    let mut bios = vec![0; 0x2_0000];
+    bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    words(
+        &mut bios,
+        0x100,
+        &[
+            0x5279, 0x0010, 0x0004, // ADDQ.W #1,$100004.l
+            0x13fc, 0x0000, 0x003a, 0x0013, // MOVE.B #0,$3A0013.l (cartridge vectors)
+            0x4ef9, 0x0000, 0x0120, // JMP $000120.l
+        ],
+    );
+    let z80 = ym2610_cart_z80();
+    let (sm1, sfix) = if board.has_system_pair() {
+        (
+            Some(z80.clone().into_boxed_slice()),
+            Some(vec![0; 0x2_0000].into_boxed_slice()),
+        )
+    } else {
+        (None, None)
+    };
+    let fw = Firmware::new(
+        board,
+        bios.into_boxed_slice(),
+        sm1,
+        sfix,
+        vec![0; 0x1_0000].into_boxed_slice(),
+    )
+    .unwrap();
+    let mut cart = synthetic_cartridge();
+    cart.m1 = z80.into_boxed_slice();
+    let mut va = vec![0u8; 0x100];
+    va[..64].fill(0x35);
+    let mut vb = vec![0u8; 0x100];
+    vb[..32].fill(0x73);
+    cart.va = va.into_boxed_slice();
+    cart.vb = Some(vb.into_boxed_slice());
+
+    NeoGeoSession::boot(board, fw, Some(cart)).unwrap()
+}
+
+#[test]
+fn ym2610_cartridge_mute_and_solo_leave_canonical_digests_unchanged() {
+    for board in [Board::Mvs, Board::Aes] {
+        let mut plain = boot_ym2610_cart_session(board);
+        let mut muted = boot_ym2610_cart_session(board);
+        let mut soloed = boot_ym2610_cart_session(board);
+
+        muted
+            .probe()
+            .unwrap()
+            .set_ym2610_mix(
+                Ym2610MixControl::default()
+                    .with_muted(Ym2610MixSource::Ssg(0), true)
+                    .with_muted(Ym2610MixSource::AdpcmA(0), true),
+            )
+            .unwrap();
+        soloed
+            .probe()
+            .unwrap()
+            .set_ym2610_mix(Ym2610MixControl::default().with_solo(Ym2610MixSource::Ssg(0), true))
+            .unwrap();
+
+        let (mut plain_pcm, mut muted_pcm, mut solo_pcm) = (
+            CollectAudio(Vec::new()),
+            CollectAudio(Vec::new()),
+            CollectAudio(Vec::new()),
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                run_one_field_audio(&mut plain, &mut plain_pcm),
+                RunOutcome::FrameDone,
+                "{board:?}"
+            );
+            assert_eq!(
+                run_one_field_audio(&mut muted, &mut muted_pcm),
+                RunOutcome::FrameDone,
+                "{board:?}"
+            );
+            assert_eq!(
+                run_one_field_audio(&mut soloed, &mut solo_pcm),
+                RunOutcome::FrameDone,
+                "{board:?}"
+            );
+        }
+
+        assert_eq!(plain.digests(), muted.digests(), "{board:?}");
+        assert_eq!(plain.digests(), soloed.digests(), "{board:?}");
+        assert_eq!(
+            plain.state_hash().unwrap(),
+            muted.state_hash().unwrap(),
+            "{board:?}"
+        );
+        assert_eq!(
+            plain.state_hash().unwrap(),
+            soloed.state_hash().unwrap(),
+            "{board:?}"
+        );
+
+        assert!(plain_pcm.0.iter().any(|&f| f != [0; 2]), "{board:?}");
+        assert!(muted_pcm.0.iter().all(|&f| f == [0; 2]), "{board:?}");
+        assert!(solo_pcm.0.iter().any(|&f| f != [0; 2]), "{board:?}");
+        assert_ne!(solo_pcm.0, plain_pcm.0, "{board:?}");
+
+        let view = plain.probe().unwrap().ym2610_view().unwrap();
+        assert!(view.adpcm_b.is_some(), "{board:?}");
+        assert_eq!(view.ssg.channels[0].period, 4, "{board:?}");
+        assert_eq!(view.ssg.channels[0].volume, 15, "{board:?}");
+        assert_eq!(view.adpcm_a.master_level, 0x3f, "{board:?}");
+        assert_eq!(view.adpcm_a.voices[0].start_addr, 0, "{board:?}");
+        assert_eq!(view.adpcm_a.voices[0].end_addr, 0xff, "{board:?}");
+    }
+}
+
+#[test]
+fn ym2610_cartridge_vgm_capture_records_writes_and_adpcm_blocks_on_mvs_and_aes() {
+    for (board, expected_hz) in [
+        (Board::Mvs, crate::debug::ym2610::MVS_YM2610_HZ),
+        (Board::Aes, crate::debug::ym2610::AES_YM2610_HZ),
+    ] {
+        let mut s = boot_ym2610_cart_session(board);
+        {
+            let probe = s.probe().unwrap();
+            assert_eq!(
+                probe.ym2610_vgm_capture_take(),
+                Err(DebugError::Unavailable),
+                "{board:?}"
+            );
+            probe.set_ym2610_vgm_capture(true).unwrap();
+            assert!(probe.armed(), "{board:?}");
+        }
+        let mut pcm = CollectAudio(Vec::new());
+        assert_eq!(run_one_field_audio(&mut s, &mut pcm), RunOutcome::FrameDone);
+
+        let capture = {
+            let probe = s.probe().unwrap();
+            probe.set_ym2610_vgm_capture(false).unwrap();
+            assert!(!probe.armed(), "{board:?}");
+            probe.ym2610_vgm_capture_take().unwrap()
+        };
+        assert_eq!(capture.chip_hz, expected_hz, "{board:?}");
+        assert!(capture.duration_ticks > 0, "{board:?}");
+        assert_eq!(capture.adpcm_a.len(), 256, "{board:?}");
+        assert_eq!(&capture.adpcm_a[..64], &[0x35u8; 64], "{board:?}");
+        assert_eq!(capture.adpcm_b.len(), 256, "{board:?}");
+        assert_eq!(&capture.adpcm_b[..32], &[0x73u8; 32], "{board:?}");
+        assert!(
+            capture
+                .writes
+                .iter()
+                .any(|w| w.bank == 0 && w.reg == 0x08 && w.value == 0x0f),
+            "{board:?}"
+        );
+        assert!(
+            capture
+                .writes
+                .iter()
+                .any(|w| w.bank == 1 && w.reg == 0x00 && w.value == 0x01),
+            "{board:?}"
+        );
+
+        s.probe().unwrap().clear_ym2610_vgm_capture().unwrap();
+        assert_eq!(
+            s.probe().unwrap().ym2610_vgm_capture_take(),
+            Err(DebugError::Unavailable),
+            "{board:?}"
+        );
+
+        // Hold the 68000, send a sound command, and verify the Z80 echoes cmd ^ 0x55.
+        let m68k_before = {
+            let probe = s.probe().unwrap();
+            probe.ym2610_set_hold_68000(true).unwrap();
+            probe.ym2610_send_sound_command(0x2a).unwrap();
+            probe.registers(crate::debug::neo::NEO_M68K).unwrap()
+        };
+        assert_eq!(run_one_field_audio(&mut s, &mut pcm), RunOutcome::FrameDone);
+        let probe = s.probe().unwrap();
+        assert_eq!(
+            probe.registers(crate::debug::neo::NEO_M68K).unwrap(),
+            m68k_before,
+            "{board:?}"
+        );
+        let view = probe.ym2610_view().unwrap();
+        assert!(view.player.hold_68000, "{board:?}");
+        assert!(view.player.nmi_enabled, "{board:?}");
+        assert_eq!(view.player.command, 0x2a, "{board:?}");
+        assert_eq!(view.player.reply, 0x2a ^ 0x55, "{board:?}");
+        assert_eq!(view.player.recent_commands.len(), 1, "{board:?}");
+        assert_eq!(view.player.recent_commands[0].command, 0x2a, "{board:?}");
+        assert!(s.cold_boot_invalidated, "{board:?}");
+    }
+}

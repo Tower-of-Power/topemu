@@ -3,11 +3,9 @@
 //! protection-chip view builder (T-NEO-DBG6, #944).
 //!
 //! Matches the extension pattern of [`crate::cartridge_lspc_view`] and
-//! [`crate::cartridge_ym2610_view`] while `System<NeoGeo>` awaits its full
-//! session wrapper (`F-NG-SESSION`, #897). When `NeoGeoSession` lands, its
-//! `Probe` methods return [`cartridge_system_view`], gate
-//! `neogeo_write_debug_dips` through `admit_debug()`, set
-//! `cold_boot_invalidated = true`, and delegate to
+//! [`crate::cartridge_ym2610_view`]. `NeoGeoSession`'s `Probe` methods return
+//! [`cartridge_system_view`], gate `neogeo_write_debug_dips` through
+//! `admit_debug()`, set `cold_boot_invalidated = true`, and delegate to
 //! `System::neogeo_debug_write_debug_dips`.
 
 use alloc::{format, string::String, vec, vec::Vec};
