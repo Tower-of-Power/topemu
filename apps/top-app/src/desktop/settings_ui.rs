@@ -1060,7 +1060,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &mut self.config.settings.options
         };
         // `shader`, a system's `shader.<system id>` (#1223), the dither rows
-        // and the 3DO and SNES interlace rows are the desktop's own presentation choices.
+        // and these interlace rows are the desktop's own presentation choices.
         let shader = shading::is_shader_key(&change.key)
             || matches!(
                 change.key.as_str(),
@@ -1070,6 +1070,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     | shading::DITHER_GG
                     | shading::INTERLACE_TDO
                     | shading::INTERLACE_SNES
+                    | shading::INTERLACE_PSX
             );
         let ngcd_run_ahead = change.key == top_session::NGCD_RUN_AHEAD_KEY;
         let neogeo_crop = change.key == top_session::NEOGEO_CROP_304_KEY;

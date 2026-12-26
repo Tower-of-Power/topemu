@@ -3278,6 +3278,7 @@ fn is_advanced_option(key: &str) -> bool {
             | "md_interlace"
             | "tdo.interlace"
             | "snes.interlace"
+            | "psx.interlace"
             | "32x_video_view"
             // Audio: per-channel mutes.
             | "md_fm_1"
