@@ -736,6 +736,14 @@
 //!   outputs already emitted and any unresolved transfers at a split cut.
 //!   Restore resumes at the next method for that cut, with no reread.
 //!
+//! [`Antic::memory_slot`] and [`Antic::advance_memory_slot`] combine
+//! `begin_slot`, `complete_pre_cpu`, `odd_an` and `finish_slot` for a board
+//! that can supply the final bus byte without touching chip registers. From
+//! C10 through C104 the only line strobes are refresh requests. With a clean
+//! schedule and no pending font writes, neither those requests nor comparator
+//! captures change the current address. Both AN clocks precede consumption of
+//! the byte, and the slot closes without exposing intermediate latches.
+//!
 //! AN values follow ADR-0036 §4. In order, they are backdrop (0), vertical
 //! sync (1), low/high resolution horizontal or vertical blank (2/3),
 //! low-resolution PF0–PF3 (4–7), and hires pairs (4 + 2 × left + right).
@@ -1323,8 +1331,7 @@ impl Antic {
         let playfield = self.slots[usize::from(c)];
         let refresh = playfield & REFRESH != 0;
         if refresh {
-            s.refresh_pending = false;
-            s.refresh_row = s.refresh_row.wrapping_add(1);
+            s.refresh();
         }
         let special = s.special();
         let special_address = if special == Special::None {
@@ -1451,12 +1458,57 @@ impl Antic {
         if s.active.special != Special::None && s.cycle != 7 {
             return None;
         }
-        // A bitmap or name-only transfer drives the scan counter directly.
-        Some(if plan & GLYPH == 0 {
-            s.scan
-        } else {
-            s.playfield_mask(plan, s.cycle < 7)
-        })
+        Some(s.fetch_address(plan))
+    }
+
+    /// Preview the opening pins and optional phi2 read without changing any
+    /// latch. Fall back to the split interface if the board needs a register
+    /// access, an intermediate edge, or this returns `None`.
+    #[inline]
+    #[must_use]
+    pub fn memory_slot(&self) -> Option<(SlotStart, Option<u16>)> {
+        let s = &self.s;
+        if !(10..=104).contains(&s.cycle)
+            || self.dirty
+            || s.active.phase != Phase::Closed
+            || s.font_writes != [None; 2]
+        {
+            return None;
+        }
+        let plan = self.slots[usize::from(s.cycle)];
+        let refresh = plan & REFRESH != 0;
+        let start = SlotStart {
+            halt: refresh || dma::is_real(plan),
+            rdy: s.wsync_line.is_none() || s.wsync_grace,
+            refresh,
+            nmi: false,
+            special_address: None,
+        };
+        Some((start, dma::is_real(plan).then(|| s.fetch_address(plan))))
+    }
+
+    /// Emit both AN codes and consume the resolved bus sample, including
+    /// virtual DMA. No register or pin change may intervene after preview.
+    ///
+    /// # Panics
+    /// Requires a successful [`Self::memory_slot`] at the current position.
+    #[inline]
+    pub fn advance_memory_slot(&mut self, bus_sample: u8) -> [u8; 2] {
+        debug_assert!(self.memory_slot().is_some());
+        self.enter_slot();
+        let cycle = usize::from(self.s.cycle);
+        let plan = self.slots[cycle];
+        if plan & REFRESH != 0 {
+            self.s.refresh();
+        }
+        self.s.wsync_grace = false;
+        let codes = [self.an(false), self.an(true)];
+        if plan & (NAME | GLYPH | dma::BITMAP | dma::REPLAY) != 0 {
+            self.s
+                .consume_playfield(plan, self.slots[cycle + 1], bus_sample);
+        }
+        self.s.cycle += 1;
+        codes
     }
 
     /// Close an ordinary slot without consuming DMA or rebuilding the line.

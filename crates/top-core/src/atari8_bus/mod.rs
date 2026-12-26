@@ -17,12 +17,23 @@
 //! DMA strobes and mixer edges still run in order. Inspect and partial slots
 //! always dispatch the edges separately.
 //!
+//! On the 5200, `memory_run` also combines consecutive `open_slot` and
+//! `transfer` calls inside ANTIC's C10–104 window. Each transfer and its
+//! completion must precede the next cut or input. Only memory strobes and
+//! already latched RDY reads qualify. No chip register can change, so the
+//! existing constant POKEY span bounds the run and its IRQ level. ANTIC
+//! cannot raise NMI here. SALLY can consume each grant without retaining a
+//! receipt, and two identical HALT samples have the effect of one hold.
+//! Neither AN clock can end a raster or publish the previous one. Stage the
+//! codes and charge the deferred clocks together, then resume normal dispatch
+//! at the first unconsumed slot. Inspect disables all three batches.
+//!
 //! The board owns the address maps, pin wiring, resource table, fingerprint,
 //! and observation vocabulary. See ADR-0036 and ADR-0039 for the tie orders.
 
 use {
     crate::{Exec, Execution},
-    top_6502::{AccessKind, Cpu, Direction, Lines, Proposal, Sally, Timing},
+    top_6502::{AccessKind, Cpu, Direction, GrantPins, Lines, Proposal, Sally, Timing},
     top_antic::{Antic, Beam, DmaKind, PmDelivery, PmTarget, PreCpu, SLOTS_PER_LINE, SlotStart},
     top_bus::av::{FrameSink, PcmBatch, PixelCode, Span},
     top_gtia::{ColourClock, DmaSlot, Gtia, Resolved, Signals},
@@ -159,6 +170,10 @@ pub trait Board {
     /// The opening cannot schedule an intervening pin edge or input, and
     /// `begin_edge` has no work at the second edge of a coalescible DMA slot.
     const COALESCE_DMA: bool = false;
+    /// Memory strobes and refresh cannot change pins, input deadlines or
+    /// chip registers. The edge hooks are idle and both masters use the
+    /// same memory map. SALLY's only interrupt inputs are ANTIC and POKEY.
+    const MEMORY_RUNS: bool = false;
     const COLOUR_TICKS: u64;
     const SLOT_TICKS: u64 = 2 * Self::COLOUR_TICKS;
     const PCM_RATE: u32;
@@ -222,6 +237,10 @@ pub trait Board {
 
     fn cpu_select(&self, address: u16, direction: Direction) -> Self::Select;
     fn antic_select(&self, address: u16) -> Self::Select;
+    /// Return a select only for ordinary memory on a board with memory runs.
+    fn memory_select(_address: u16) -> Option<Self::Select> {
+        None
+    }
     fn is_gtia(selected: Self::Select) -> bool;
     fn is_pokey(selected: Self::Select) -> bool;
     fn needs_eager_audio(selected: Self::Select, address: u16, direction: Direction) -> bool;
@@ -287,6 +306,8 @@ pub trait Board {
 
     fn capture_opening(&mut self, _start: SlotStart, _pm: Option<PmDelivery>) {}
     fn capture_an(&mut self, _an: u8) {}
+    #[cfg(test)]
+    fn capture_memory_dma(&mut self) {}
 
     fn before_cpu_complete(&self) -> Self::Completion;
     fn after_cpu_complete<X: Exec>(
@@ -368,10 +389,19 @@ impl Arbiter {
             if at >= run.stop_at() {
                 break;
             }
+            let deadline = run.stop_at().min(input).min(pins);
             let try_granted = !X::OBSERVED
-                && at + B::COLOUR_TICKS < run.stop_at().min(input).min(pins)
+                && at + B::COLOUR_TICKS < deadline
                 && board.phase() == Phase::Closed
                 && board.can_coalesce();
+            if B::MEMORY_RUNS
+                && try_granted
+                && self.audio.remaining >= 2
+                && at + B::SLOT_TICKS < deadline
+                && self.memory_run(board, run, at, deadline)
+            {
+                continue;
+            }
             let bus = board.shared_bus();
             if try_granted && let Some(an) = board.antic().open_ready_slot(bus) {
                 self.granted_slot(board, at, an, &mut output);
@@ -437,6 +467,94 @@ impl Arbiter {
         self.settle_audio(board, &mut output);
         board.finish_output(run.stop_at(), &mut output);
         output.finish();
+    }
+
+    fn memory_run<B: Board, X: Exec>(
+        &mut self,
+        board: &mut B,
+        run: &mut Execution<'_, X>,
+        first: u64,
+        deadline: u64,
+    ) -> bool {
+        let beam = board.antic().beam();
+        let Some(mut slot) = board.antic().memory_slot() else {
+            return false;
+        };
+        // The opening is due even if its transfer turns out to need the
+        // regular path. That path will then find no outstanding receipt.
+        Self::complete_cpu(board, run, first, beam);
+        let lines = board.lines();
+        let mut at = first;
+        let mut clocks = 0;
+        for pair in self.video.codes[self.video.len..].chunks_exact_mut(2) {
+            let (start, address) = slot;
+            let phi2 = at + B::COLOUR_TICKS;
+            let grant = if let Some(address) = address {
+                let Some(selected) = B::memory_select(address) else {
+                    break;
+                };
+                board.dma_read(run, phi2, selected, address, None);
+                #[cfg(test)]
+                board.capture_memory_dma();
+                None
+            } else if start.refresh {
+                board.refresh(at);
+                None
+            } else if !start.rdy && board.has_held_read() {
+                board.drive_held_read();
+                None
+            } else {
+                let Some(request) = board.cpu().proposal() else {
+                    break;
+                };
+                if !start.rdy && request.would_read_now() {
+                    break;
+                }
+                let Some(selected) = B::memory_select(request.pin_address) else {
+                    break;
+                };
+                board.clear_held_read();
+                let data = board.cpu_bus(phi2, selected, request.pin_address, request.direction);
+                Some((request.id, data))
+            };
+            board.capture_opening(start, None);
+            let bus = board.shared_bus();
+            let codes = board.antic().advance_memory_slot(bus);
+            pair.copy_from_slice(&codes);
+            board.capture_an(codes[1]);
+            if let Some((id, data)) = grant {
+                board
+                    .cpu()
+                    .complete_uninterrupted(id, data, lines, GrantPins::RELEASED)
+                    .expect("memory grant is due before the next deadline");
+            } else {
+                board.cpu().hold_offered_cycle(lines);
+            }
+            at += B::SLOT_TICKS;
+            clocks += 2;
+            if clocks + 2 > self.audio.remaining || at + B::SLOT_TICKS >= deadline {
+                break;
+            }
+            let Some(next) = board.antic().memory_slot() else {
+                break;
+            };
+            slot = next;
+        }
+        if clocks == 0 {
+            return false;
+        }
+        if self.video.len == 0 {
+            self.video.x = 2 * beam.cycle;
+            self.video.origin = first - u64::from(self.video.x) * B::COLOUR_TICKS;
+            self.video.raster = beam.line;
+        }
+        self.video.len += usize::from(clocks);
+        // A nonempty remaining span always has its first clock queued.
+        debug_assert!(self.audio.owed != 0 && self.audio.deferred_current);
+        self.audio.owed += clocks;
+        self.audio.remaining -= clocks;
+        board.set_next_half(at);
+        true
     }
 
     #[inline]
