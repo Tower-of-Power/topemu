@@ -167,8 +167,9 @@ fn brazilian_cartridge_runs_through_the_voice_and_mixes_both_chips() {
     let (fitted, mix) = run(Some(voice));
     assert_eq!(fitted.cpu().registers().ram[4..7], [0x6a, 1, 1]);
     assert!(fitted.speech().unwrap().standby());
-    let address = fitted.voice_board().unwrap().position().address;
-    assert!((0x8000..0x8004).contains(&address));
+    // Two opcodes, six amplitude bits and eight period bits.
+    let position = fitted.voice_board().unwrap().position();
+    assert_eq!((position.address, position.bit), (0x8003, 6));
     assert_eq!(mix.len(), chip.len());
     assert!(mix.iter().any(|&value| value > 15_360 + CENTRE + 1_000));
     assert_eq!(mix.last(), Some(&(15_360 + CENTRE)));

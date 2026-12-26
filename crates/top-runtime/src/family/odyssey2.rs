@@ -203,7 +203,7 @@ impl FamilyRuntime for Odyssey2 {
         rows.push(OptionDef {
             key: ODYSSEY2_VOICE_KEY.into(),
             label: "The Voice".into(),
-            description: "The speech module between the console and the cartridge. A change needs a new power-on. The module needs its two ROMs.".into(),
+            description: "The Voice plugs in between the console and the cartridge. Select both module ROMs on the BIOS page. If a cartridge has its own speech ROM, attach it to the game.".into(),
             category: None,
             values: [("off", "Off"), ("on", "On")]
                 .map(|(key, label)| OptionValue {

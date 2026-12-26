@@ -57,8 +57,11 @@ fn product(config: &Config, key: &str) -> (&'static str, &'static [NameRegion]) 
 
 /// Show the configured slot order even without firmware or a database record.
 pub(crate) fn library_board(config: &Config, key: &str, dump: &[u8]) -> String {
+    let (board, problem) = board_line(dump);
+    if problem {
+        return board;
+    }
     let console = t!(product(config, key).0);
-    let (board, _) = board_line(dump);
     if setting(config, key, ODYSSEY2_VOICE_KEY) == Some("on") {
         let voice = t!("option-odyssey2-voice");
         format!("{console} · {voice} · {board}")
@@ -213,6 +216,9 @@ mod tests {
             &[Brazil, Usa, Europe]
         );
         assert_eq!(DESKTOP.name_regions(&config, "other"), &[Europe, Usa]);
+        let (error, problem) = board_line(&[0; 1]);
+        assert!(problem);
+        assert_eq!(library_board(&config, "game", &[0; 1]), error);
 
         for tag in ["en-US", "pt-BR", "es", "de", "ja"] {
             let locale = LocaleSnapshot::for_tag(tag);
