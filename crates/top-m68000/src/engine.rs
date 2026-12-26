@@ -558,7 +558,7 @@ impl M68000 {
 
     /// Install this CPU's validated edit at the same cut, without reissuing
     /// a request or resampling IPL.
-    pub fn debug_apply_prefetch_edit(&mut self, edit: DebugPrefetchEdit) {
+    pub fn debug_apply_prefetch_edit(&mut self, edit: &DebugPrefetchEdit) {
         self.st = edit.0;
     }
 }

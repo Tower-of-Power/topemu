@@ -241,7 +241,7 @@ impl NgcdDebugExt for System<Ngcd> {
                     let ok = machine.memory.ram[block].write(offset, &[after]);
                     assert!(ok, "a validated debugger write stays inside its block");
                 }
-                if let Some(edit) = refill {
+                if let Some(edit) = &refill {
                     machine.main.debug_apply_prefetch_edit(edit);
                 }
                 let edited = !changes.is_empty();

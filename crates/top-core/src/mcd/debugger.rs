@@ -292,10 +292,10 @@ impl System<MdCd> {
         self.access(&crate::md::OWNER_KEY).edit_with(
             |_| DebugWriteMemoryError::Provisional,
             |m| {
-                if let Some(edit) = main {
+                if let Some(edit) = &main {
                     m.md.debug_refill_main(edit);
                 }
-                if let Some(edit) = sub {
+                if let Some(edit) = &sub {
                     m.expansion.island.c.cpu.debug_apply_prefetch_edit(edit);
                 }
                 Ok((true, true))

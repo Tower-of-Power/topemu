@@ -518,7 +518,7 @@ fn debugger_fetch_replacement_matches_the_original_grant_and_saved_cpu() {
                 )
                 .unwrap()
                 .unwrap();
-            edited.debug_apply_prefetch_edit(edit);
+            edited.debug_apply_prefetch_edit(&edit);
             assert!(
                 snapshot(&edited) == snapshot(&reference),
                 "{old:x} -> {new:x}"
@@ -542,9 +542,12 @@ fn debugger_rejects_latched_words_after_the_first_bus_cycle() {
         run(&mut chip, &mut pins, &Inputs::default(), 5);
         assert!(pins.requests.len() >= 2);
         assert_eq!(chip.debug_instruction_pc(), Some(0x1000));
-        for at in [0x1002, 0x1003] {
+        // The immediate MOVE also consumed the high address word in
+        // its first sequential refill.
+        let last = if opcode == 0x33fc { 0x1005 } else { 0x1003 };
+        for at in 0x1002..=last {
             assert!(matches!(
-                chip.debug_prefetch_edit(|addr| (addr == at).then_some(0), |_| unreachable!()),
+                chip.debug_prefetch_edit(|addr| (addr == at).then_some(0xab), |_| unreachable!()),
                 Err(DebugPokeError::Unavailable)
             ));
         }

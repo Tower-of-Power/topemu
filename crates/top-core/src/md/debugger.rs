@@ -243,7 +243,7 @@ impl MdMachine {
         self.island.main.debug_prefetch_edit(changed, peek)
     }
 
-    pub(crate) fn debug_refill_main(&mut self, edit: top_m68000::DebugPrefetchEdit) {
+    pub(crate) fn debug_refill_main(&mut self, edit: &top_m68000::DebugPrefetchEdit) {
         self.island.main.debug_apply_prefetch_edit(edit);
     }
 
@@ -784,7 +784,7 @@ impl System<Md> {
                         _ => {}
                     }
                 }
-                if let Some(edit) = refill {
+                if let Some(edit) = &refill {
                     m.debug_refill_main(edit);
                 }
                 let edited = !changes.is_empty();

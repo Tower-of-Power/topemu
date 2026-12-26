@@ -514,7 +514,7 @@ from the edit.
 
 **Already started at a breakpoint (#2343).** When a bus commit and an
 instruction start share an edge, ADR-0013 §3 keeps the commit visible.
-The stop has `pending = false`. On Mega Drive, Mega CD (both CPUs),
+The stop has `pending = false`. On Mega Drive, Mega CD (both 68000s),
 Neo Geo and Neo Geo CD, a debugger RAM write changing an opcode byte can
 still replace the instruction on the first continue if both instructions
 are `NOP`, `MOVEQ`, or register-source `MULU.W` or `MULS.W`. Their first
