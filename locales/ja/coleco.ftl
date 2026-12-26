@@ -6,8 +6,21 @@ coleco-board-standard = { $size } KB カートリッジ
 coleco-board-megacart = { $size } KB MegaCart
 # Context: Game details and settings, cartridge line: the bank-switched board Activision made; $size is in kilobytes. Room: ~40 characters.
 coleco-board-activision = { $size } KB Activision カートリッジ
-# Context: BIOS settings row and launch-failure text: the console ROM of the ColecoVision. Room: ~32 characters.
-settings-bios-slot-coleco-bios = ColecoVision BIOS
+# Context: ColecoVision General tab, which console to emulate. Room: ~24 characters.
+option-coleco-video = 本体の種類
+    .help = 映像方式を選びます。本体ごとに専用の BIOS が必要です。
+# Context: Console profile choice, original 60 Hz console. Room: ~24 characters.
+option-coleco-video-ntsc = 60 Hz（NTSC）
+# Context: Console profile choice, European 50 Hz console. Room: ~24 characters.
+option-coleco-video-pal = 50 Hz（PAL）
+# Context: BIOS settings row and launch-failure text, original console. Room: ~32 characters.
+settings-bios-slot-coleco-bios = ColecoVision BIOS（60 Hz）
+# Context: BIOS settings row and launch-failure text, European console. Room: ~32 characters.
+settings-bios-slot-coleco-pal-bios = ColecoVision BIOS（50 Hz）
+# Context: BIOS row detail for the original console. Room: one sentence.
+settings-bios-detail-coleco-bios = 60 Hz（NTSC）本体用です。
+# Context: BIOS row detail for the European console. Room: one sentence.
+settings-bios-detail-coleco-pal-bios = 50 Hz（PAL）本体用です。
 # Context: Launch-failure reason: a ColecoVision game opened without the console ROM; $slot names it. Room: a paragraph.
 error-coleco-bios-missing = { $slot } が見つかりません。「設定」→「BIOS」でお持ちのファイルを選んでください。
 # Context: Launch-failure reason: the chosen ColecoVision console ROM cannot be used; $slot names it, $detail is the program's error. Room: a paragraph.

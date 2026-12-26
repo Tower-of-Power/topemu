@@ -488,6 +488,55 @@ fn scheduler_profiler_counts_reference_ticks_without_changing_digests() {
 }
 
 #[test]
+fn sampled_3do_field_splits_arm_scheduler_and_video_without_changing_digests() {
+    use crate::profile::SampleCallbacks;
+    use core::sync::atomic::Ordering::Relaxed;
+
+    static ARM: AtomicU64 = AtomicU64::new(0);
+    static GAPS: AtomicU64 = AtomicU64::new(0);
+    static DOTS: AtomicU64 = AtomicU64::new(0);
+    static SCHEDULER: AtomicU64 = AtomicU64::new(0);
+    let mut measured = boot(0, None, None, 1);
+    let mut plain = boot(0, None, None, 2);
+    measured.set_profiling(Some(Callbacks {
+        enter: |stage| {
+            if stage == Stage::Scheduler {
+                SCHEDULER.fetch_add(1, Relaxed);
+            }
+        },
+        exit: |_| {},
+        work: |stage, work| {
+            if stage == Stage::Video {
+                DOTS.fetch_add(work, Relaxed);
+            }
+        },
+        sampling: Some(SampleCallbacks {
+            boundary: |_, _| {},
+            totals: |stage, segments, work| match stage {
+                Stage::TdoArm if segments > 0 => {
+                    ARM.fetch_add(work, Relaxed);
+                }
+                Stage::Scheduler => {
+                    GAPS.fetch_add(segments, Relaxed);
+                }
+                _ => {}
+            },
+        }),
+        inclusive_regions: false,
+    }));
+    let (expected, pcm) = run(&mut plain, ExecutionPhase::Retained);
+    let (actual, measured_pcm) = run(&mut measured, ExecutionPhase::Retained);
+    assert!(expected.is_some());
+    assert_eq!(actual, expected);
+    assert_eq!(measured_pcm.pcm, pcm.pcm);
+    assert_eq!(measured.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(SCHEDULER.load(Relaxed), 1);
+    assert!(ARM.load(Relaxed) > 0);
+    assert!(GAPS.load(Relaxed) > 1);
+    assert_eq!(DOTS.load(Relaxed), 640 * 240);
+}
+
+#[test]
 fn stock_claims_refuse_synthetic_firmware_and_foreign_input_times() {
     let mut session = boot(0, None, None, 1);
     assert_eq!(

@@ -17,7 +17,7 @@ pub(super) struct Fill {
 }
 pod_struct!(Fill {1 => base: u32, 2 => data: [u32; 4], 3 => ready: u64});
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(super) struct Turns {
     /// Exclusive position through which this SH's private phases were serviced.
     pub clocks: [u64; 2],
@@ -36,7 +36,24 @@ pod_struct!(Turns {
     4 => catch_up: Option<u64>, 5 => fills: [Option<Fill>; 2], 6 => tas_owner: Option<u8>, 7 => vres_due: Option<u64>,
 });
 
+impl Default for Turns {
+    fn default() -> Self {
+        Self::POWER_ON
+    }
+}
+
 impl Turns {
+    // Both SHs start at tick zero, master first, with no suspended work.
+    const POWER_ON: Self = Self {
+        clocks: [0; 2],
+        remaining: [0; 2],
+        active: 0,
+        catch_up: None,
+        fills: [None; 2],
+        tas_owner: None,
+        vres_due: None,
+    };
+
     pub fn valid(&self, cut: u64) -> bool {
         let grid = cut
             .div_ceil(super::input::QUANTUM)

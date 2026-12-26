@@ -49,7 +49,15 @@
 //!    burst, a window of a chopped burst, a block, or a list node. While the
 //!    processor window of a chopped burst is open no channel runs
 //!    (`choice`).
-//! 9. **Drawing takes no time** (U-4521).
+//! 9. **Drawing.** Each GP0 word of a DMA write arrives after its bus
+//!    clocks, including the header for the first word of a list node.
+//!    Within the node the FIFO takes words while the chip draws. Between
+//!    nodes the CPU runs and selection waits for a new request. Thus a list
+//!    can finish before its last draw, but a mode 2 transfer cannot fetch
+//!    the next header during that draw (GPU notes 9, 26–28, DMA note 9).
+//!    On the later chip a CPU or DMA write refused by a full queue waits
+//!    for drawing to make room. Without a running command (a readback
+//!    blocking the queue) the word is lost (`choice`, U-4521).
 //! 10. **Unused addresses** of the I/O page read zero and ignore stores
 //!     (`single-source (Mednafen)` \[2], U-4582).
 //! 11. **CD controller version.** Each main board gets one of the versions
@@ -63,8 +71,8 @@
 //!     kernel can fall anywhere: the state then holds the end of the part that
 //!     crosses it, and the next run starts there. No cut can separate two
 //!     devices inside a round, because the round has no point where the
-//!     machine gives control back. The words of a transfer move when it
-//!     begins (U-4587).
+//!     machine gives control back. Except for GP0 writes (note 9), the
+//!     words of a transfer move when it begins (U-4587).
 //! 13. **Picture.** The graphics chip's registers count from the start of a
 //!     line (`single-source (Mednafen)` \[3]) and its video memory is read when
 //!     the horizontal blank begins (`choice`: the real chip reads during the
@@ -170,5 +178,5 @@ pub use top_psx::{
 
 /// Machine tag in saved states (ADR-0053 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PSX1";
-/// First behaviour profile of the console (ADR-0053 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Epoch 2 times GPU drawing and channel 2 writes (ADR-0003 §6.3, note 9).
+pub const BEHAVIOUR_EPOCH: u16 = 2;

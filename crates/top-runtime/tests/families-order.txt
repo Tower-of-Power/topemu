@@ -94,4 +94,3 @@ profile pcfx-pad
 profile pcfx-mouse
 profile jag-keypad
 profile activator
-profile odyssey2-keyboard

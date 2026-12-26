@@ -43,6 +43,7 @@ use crate::{
     system::{SAMPLE_RATE, stopped},
 };
 
+mod debug;
 mod input;
 mod options;
 mod present;
@@ -81,7 +82,7 @@ const PCM_RATE: Ratio = Ratio {
 };
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -585,7 +586,7 @@ impl CoreSession for N64Session {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

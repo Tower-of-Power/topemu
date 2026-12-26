@@ -167,6 +167,13 @@
 //! \[12] VDP.sv:141–151,195–204 for count minus one, `consensus`; A and J for
 //! the cycle-unit interpretation, `consensus`.)
 //!
+//! **Legacy cooperative board (Approximate).** With MD ownership, a Main
+//! draw-page write during autofill reaches `page_write` from `Video::access`
+//! on the serial board and reports `VdpTiming`. `Video::cooperative_access`
+//! drops it even outside the fill range. This can change the displayed
+//! pixels before either mux path runs. Hardware behaviour remains open
+//! under U-0050 and U-0055. Use serial Exact to reproduce the model.
+//!
 //! **Signal path.** The independent video mux spec defines the
 //! source flags, pixel selection and per-mode tests. In the active aperture, pass
 //! MD for bitmap blank. Otherwise pass 32X if MD signals transparency or PRI
@@ -541,6 +548,8 @@ pub(super) struct Video {
     pub cram: MemBlock,
     pal: bool,
     pub capture: Option<alloc::boxed::Box<Capture>>,
+    // Host-only mux choice. Survives restores and never enters Registers.
+    pub(super) batch_lines: bool,
     raster_calendar: core::cell::Cell<Option<(u64, u64, u64, u64)>>,
     latch_calendar: core::cell::Cell<Option<(u64, u64, u64)>>,
     switch_calendar: core::cell::Cell<Option<(u64, u64, u64, u64)>>,
@@ -606,7 +615,7 @@ pub(super) fn sh_clocks(req: &CycleReq) -> u64 {
 }
 
 /// SH-facing raster programming, independent of immediate scanout writes.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct IrqRaster {
     origin: u64,
     mode: u8,
@@ -615,12 +624,34 @@ pub(super) struct IrqRaster {
 pod_struct!(IrqRaster {1 => origin: u64, 2 => mode: u8, 3 => pal: bool});
 
 /// Device phase adopted from the MD raster, independent of exact VDP data.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct RasterPhase {
     origin: u64,
     synced: bool,
 }
 pod_struct!(RasterPhase {1 => origin: u64, 2 => synced: bool});
+
+impl Default for IrqRaster {
+    fn default() -> Self {
+        // The default view is NTSC. Video::irq_raster supplies the board region.
+        Self {
+            origin: Registers::POWER.origin,
+            mode: Registers::POWER.mode,
+            pal: false,
+        }
+    }
+}
+
+impl Default for RasterPhase {
+    fn default() -> Self {
+        // Before the first MD sync, the raster runs from the power-on origin.
+        Self {
+            origin: Registers::POWER.origin,
+            synced: Registers::POWER.synced,
+        }
+    }
+}
+
 impl RasterPhase {
     pub fn valid(self) -> bool {
         self.origin < 313 * Video::LINE
@@ -739,6 +770,7 @@ impl Video {
             cram: memory(4, 512),
             pal,
             capture: None,
+            batch_lines: true,
             raster_calendar: core::cell::Cell::new(None),
             latch_calendar: core::cell::Cell::new(None),
             switch_calendar: core::cell::Cell::new(None),

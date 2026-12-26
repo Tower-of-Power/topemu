@@ -530,7 +530,11 @@ impl TdoSession {
         record: bool,
         debug: bool,
     ) -> Result<Vec<Stop>, StateError> {
-        let _scope = self.profiling.map(|hooks| hooks.scope(Stage::Scheduler));
+        // Plain intervals already open a scheduler scope in profiled_play!.
+        let _scope = self
+            .profiling
+            .filter(|_| debug)
+            .map(|hooks| hooks.scope(Stage::Scheduler));
         while self.cut().edge < target.edge {
             let queued = self
                 .playback
@@ -682,6 +686,9 @@ impl TdoSession {
                 info: None,
             });
             picture.render(&video, dot);
+            if let Some(hooks) = self.profiling {
+                hooks.work(Stage::Video, u64::from(width) * u64::from(height));
+            }
         } else {
             self.picture = None;
         }

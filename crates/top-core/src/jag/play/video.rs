@@ -74,6 +74,7 @@ pub(in crate::jag) fn handoff(
         }
         return;
     };
+    let _objects = hooks.scope(Stage::JagObjects);
     let mut engine = core::mem::take(&mut board.op.engine);
     let mut raster = core::mem::replace(&mut board.tom.raster, Raster::new(false));
     // Leave the next HDB free for arbitration even if every pass overruns.
@@ -115,7 +116,9 @@ pub(in crate::jag) fn handoff(
             return None;
         }
         let reply = bus.play_op_transfer(req, board, at, remaining);
-        hooks.work(Stage::JagObjects, u64::from(reply.is_some()));
+        if reply.is_some() {
+            hooks.work(Stage::JagObjects, 1);
+        }
         reply
     });
     #[cfg(feature = "jag-play-stats")]

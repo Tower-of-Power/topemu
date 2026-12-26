@@ -1,6 +1,7 @@
 family coleco "ColecoVision" frame-cut=1
 picker coleco "ColecoVision"
 firmware coleco-bios 8192
+firmware coleco-pal-bios 8192
 mark coleco 32768 0:aa55
 detect game.col auto - | plain varied small vectors tmr cart-a52 cart-a8 jag jag-program coleco | coleco Extension
 detect game.col auto - | md | refused Ambiguous { first: Coleco, second: MegaDrive }

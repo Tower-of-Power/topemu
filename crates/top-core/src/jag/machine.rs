@@ -210,8 +210,8 @@ impl Board {
             });
             let was = self.blitter.sequence();
             self.blitter.finish_bus(bus, signals);
-            if !hooks.is_noop() {
-                let transfers = self.blitter.sequence().wrapping_sub(was);
+            let transfers = self.blitter.sequence().wrapping_sub(was);
+            if !hooks.is_noop() && transfers != 0 {
                 hooks.work(Stage::JagBlitter, u64::from(transfers));
             }
             return;
@@ -409,9 +409,6 @@ impl JagMachine {
                 .op
                 .sample_video(at, &board.tom.raster, &mut self.bus, debug);
             if PLAY {
-                let _objects = enter(hooks, Stage::JagObjects, || {
-                    board.op.can_draw_inline(at) && self.bus.can_inline_op(at)
-                });
                 play::video::handoff(board, &mut self.bus, at, &mut signals, hooks);
             }
         }
@@ -448,8 +445,8 @@ impl JagMachine {
             board
                 .op
                 .finish_bus(&mut self.bus, &board.tom.raster, &mut signals, debug);
-            if !hooks.is_noop() {
-                let phrases = board.op.sequence().wrapping_sub(was);
+            let phrases = board.op.sequence().wrapping_sub(was);
+            if !hooks.is_noop() && phrases != 0 {
                 hooks.work(Stage::JagObjects, u64::from(phrases));
             }
         }
@@ -477,11 +474,15 @@ impl JagMachine {
             } else {
                 {
                     let gpu = enter_risc(hooks, &board.gpu);
-                    hooks.work(Stage::JagGpu, u64::from(gpu.is_some()));
+                    if gpu.is_some() {
+                        hooks.work(Stage::JagGpu, 1);
+                    }
                     board.tick_gpu::<D, false>(at, &mut self.bus, &mut signals, debug);
                 }
                 let dsp = enter_risc(hooks, &board.jerry.dsp);
-                hooks.work(Stage::JagDsp, u64::from(dsp.is_some()));
+                if dsp.is_some() {
+                    hooks.work(Stage::JagDsp, 1);
+                }
                 board
                     .jerry
                     .tick::<D, false>(at, &mut self.bus, &board.wave, debug)
@@ -681,7 +682,6 @@ impl JagMachine {
         let hooks = run.exec.hooks();
         let board = &mut self.board;
         if PLAY {
-            let _blitter = enter(hooks, Stage::JagBlitter, || board.blitter.can_burst());
             play::blit::launch(board, &mut self.bus, at, hooks);
         }
         for channel in CHANNELS {

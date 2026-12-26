@@ -172,11 +172,13 @@ impl CdPlayView<'_> {
         t: &DomainTimebase,
         cut: Time,
     ) -> Result<(), (Time, RunFault)> {
-        self.split_sub::<true>(md).1.drive_pac(t, cut)
+        self.split_sub::<true, crate::Silent>(md, None)
+            .1
+            .drive_pac(t, cut)
     }
 }
 
-impl<const PAC: bool> SubPeripherals<'_, PAC> {
+impl<const PAC: bool, O: top_bus::Observer> SubPeripherals<'_, PAC, O> {
     pub(super) fn access_pac(&mut self, req: &CycleReq, edge: u64, when: Time) -> u16 {
         pac_access(
             self.pac.as_mut().unwrap(),

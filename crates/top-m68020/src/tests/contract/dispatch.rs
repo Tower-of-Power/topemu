@@ -9,6 +9,9 @@ use crate::cpu::Sequencer;
 use crate::state::{CCR_C as C, CCR_N as N, CCR_V as V, CCR_X as X, CCR_Z as Z};
 use crate::tests::std::vec::Vec;
 
+mod atomic;
+mod control;
+
 // Address, direction, number of bytes granted and function code.
 type Cycle = (u32, bool, u8, u8);
 
@@ -19,14 +22,33 @@ fn cut(cpu: &mut Cpu) {
 }
 
 fn program(cpu: &mut Cpu, memory: &mut Memory, words: &[u16], port: Port) -> Vec<Cycle> {
+    run_to(cpu, memory, words, port, None, None)
+}
+
+/// Stop at a chosen instruction boundary, defaulting to fall-through.
+/// For a locked instruction check RMC at each grant and between cycles.
+fn run_to(
+    cpu: &mut Cpu,
+    memory: &mut Memory,
+    words: &[u16],
+    port: Port,
+    target: Option<u32>,
+    locked_writes: Option<u8>,
+) -> Vec<Cycle> {
+    let mut remaining = locked_writes.unwrap_or(0);
     let mut end = cpu.registers.pc;
     for &word in words {
         memory.write_word(end, word);
         end = end.wrapping_add(2);
     }
+    let end = target.unwrap_or(end);
     let mut cycles = Vec::new();
     for _ in 0..1024 {
         cut(cpu);
+        if let Some(transfer) = cpu.bus.transfer {
+            let locked = locked_writes.is_some() && transfer.purpose == PURPOSE_DATA;
+            assert_eq!(cpu.rmw_locked(), locked);
+        }
         if let Some(transfer) = cpu.waiting_transfer() {
             // Withhold the grant. An address or a write must not advance.
             let delay = cpu.run(2);
@@ -53,10 +75,19 @@ fn program(cpu: &mut Cpu, memory: &mut Memory, words: &[u16], port: Port) -> Vec
                 memory.read_cycle(transfer, port)
             };
             cpu.complete_waiting_transfer(data, port);
+            if locked_writes.is_some() && transfer.purpose == PURPOSE_DATA {
+                if transfer.write && transfer.bytes_left == count {
+                    remaining -= 1;
+                }
+                assert_eq!(cpu.rmw_locked(), !transfer.write || remaining > 0);
+            }
         } else if cpu.registers.pc == end
             && cpu.sequencer == Sequencer::idle()
+            && cpu.pending.exception_step == crate::pending::EXCEPTION_IDLE
             && cpu.bus.transfer.is_none()
         {
+            assert!(!cpu.rmw_locked());
+            assert_eq!(remaining, 0);
             return cycles;
         } else {
             cpu.run(1);
@@ -143,7 +174,8 @@ fn whole_byte_insert_and_extract_use_only_the_field_bytes() {
             let cycles = program(&mut cpu, &mut memory, &code, port);
             let mut expected = Vec::new();
             let end = 0x300 + u32::from(width / 8);
-            for write in [true, false] {
+            // BFINS reads and writes even whole bytes. BFEXTU only reads.
+            for write in [false, true, false] {
                 let mut address = 0x300;
                 while address < end {
                     let moved = u32::from(port.bytes()).min(end - address);

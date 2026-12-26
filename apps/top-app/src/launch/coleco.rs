@@ -4,7 +4,7 @@
 //! The board follows from the image's size and header position. The console's
 //! ROM is always needed.
 
-use std::{io, num::NonZeroU64, path::Path, sync::Arc};
+use std::{io, num::NonZeroU64, path::Path};
 
 use top_content::{Family, FamilyResolution, Source, firmware::Slot};
 use top_i18n::t;
@@ -23,8 +23,10 @@ use crate::{
 };
 
 #[allow(clippy::result_large_err)] // Cold launch-error path.
-fn firmware(config: &Config, bios_dir: &Path) -> Result<SelectedFirmware, Problem> {
-    rt::firmware(crate::bios::path(config, Slot::ColecoBios.key()), bios_dir)
+fn firmware(config: &Config, key: &str, bios_dir: &Path) -> Result<SelectedFirmware, Problem> {
+    let profile = rt::profile(super::pbc_option(config, key, rt::VIDEO_KEY));
+    let slot = Slot::for_coleco(profile.video());
+    rt::firmware(profile, crate::bios::path(config, slot.key()), bios_dir)
         .map_err(Problem::coleco_firmware)
 }
 
@@ -60,7 +62,7 @@ impl ColecoStart {
     }
 
     fn boot(&self, image: &[u8]) -> io::Result<ColecoSession> {
-        rt::boot_session(image, Arc::clone(&self.firmware.bytes), NonZeroU64::MIN)
+        rt::boot_session(image, &self.firmware, NonZeroU64::MIN)
     }
 
     pub(super) fn spawn(
@@ -86,7 +88,8 @@ pub(super) fn stage(
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let label = board_label(&bytes).map_err(refuse)?;
     let start = ColecoStart {
-        firmware: firmware(config, &folders.path(DataFolder::Bios, config)).map_err(refuse)?,
+        firmware: firmware(config, &key, &folders.path(DataFolder::Bios, config))
+            .map_err(refuse)?,
     };
     // A trial boot, so that a refusal leaves the running game alone.
     start
@@ -128,8 +131,8 @@ pub(super) fn stage(
 /// Returns cartridge, firmware or boot errors.
 pub(crate) fn headless(config: &Config, image: &[u8]) -> io::Result<ColecoSession> {
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
-    let firmware =
-        firmware(config, bios_dir).map_err(|problem| io::Error::other(problem.summary))?;
+    let firmware = firmware(config, &crate::game_key(image), bios_dir)
+        .map_err(|problem| io::Error::other(problem.summary))?;
     ColecoStart { firmware }.boot(image)
 }
 
@@ -169,7 +172,30 @@ mod tests {
         assert_eq!(refusal.problem.firmware_system, Some(System::Coleco));
         assert!(matches!(
             refusal.problem.kind,
-            ProblemKind::ColecoFirmware(rt::FirmwareError::Missing)
+            ProblemKind::ColecoFirmware(rt::FirmwareError::Missing(Slot::ColecoBios))
+        ));
+    }
+
+    #[test]
+    fn game_profile_selects_its_own_bios_before_the_console_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wrong.bin");
+        std::fs::write(&path, [0; 8192]).unwrap();
+        let mut config = Config::default();
+        config.options.insert(rt::VIDEO_KEY.into(), "pal".into());
+        crate::bios::set_path(&mut config, Slot::ColecoPalBios.key(), path.to_str());
+        config
+            .game_options
+            .entry("game".into())
+            .or_default()
+            .insert(rt::VIDEO_KEY.into(), "ntsc".into());
+        assert!(matches!(
+            firmware(&config, "other", dir.path()).unwrap_err().kind,
+            ProblemKind::ColecoFirmware(rt::FirmwareError::Unusable(Slot::ColecoPalBios, _))
+        ));
+        assert!(matches!(
+            firmware(&config, "game", dir.path()).unwrap_err().kind,
+            ProblemKind::ColecoFirmware(rt::FirmwareError::Missing(Slot::ColecoBios))
         ));
     }
 

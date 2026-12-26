@@ -131,7 +131,7 @@ Views (ADR-0063 section 2):
 State and selector rules (ADR-0007 sections 9 and 12.2):
   * Resolve scalar types through workspace declarations and reject a
     derived Default on the structs of the bound state graph, plus struct
-    updates in power_on. DERIVED_POWER_ON lists the known debt (#1919).
+    updates in power_on.
   * Exhaustive selector dispatches and classified Act arms. Reject
     comparison traits, selector comparisons, aliases and raw dispatch.
     Generated selector definitions are indexed, and their bodies and

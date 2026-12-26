@@ -125,6 +125,8 @@ impl Hd {
 
 #[cfg(test)]
 mod tests {
+    mod scaling;
+
     use crate::{FrameDigests, MCD_RESOLUTION_KEY, SurfaceDigest, cd_rewind::tests::session_with};
     use alloc::vec::Vec;
     use core::sync::atomic::{AtomicUsize, Ordering};

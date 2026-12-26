@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+mod crt_beam;
+
 use super::{EglDevice, GlBackend};
 use top_gfx::{
     Filter, FrameParams, FrameRef, GfxBackend, GfxError, PresentRequest, ReadTarget, Rect,
@@ -163,19 +165,22 @@ fn shader_corpus() {
         backend.end_frame(frame, OFFSCREEN).unwrap();
         let image = read(&mut backend, size);
         assert_eq!(&image[..4], &[0, 0, 0, 255]);
+        // The beam redistributes light even in the top-left red texel.
+        // Allow one code of rounding for its float intermediate and sRGB encode.
+        let (corner, x, y, expected, tolerance) = match preset {
+            BuiltIn::CrtBeam => (96, 2, 4, [235, 0, 4, 255], 1),
+            BuiltIn::Scanlines => (100, 2, 4, [100, 0, 0, 255], 0),
+            BuiltIn::Scale2x => (100, 6, 6, [200, 0, 0, 255], 0),
+            BuiltIn::Scale4x => (100, 8, 6, [200, 0, 0, 255], 0),
+        };
         compare(
             &image[pixel(2, 2)..][..4],
-            &[100, 64, 0, 255],
+            &[corner, 64, 0, 255],
             1,
             preset.name(),
         );
-        let (x, y, expected) = match preset {
-            BuiltIn::Scanlines => (2, 4, [100, 0, 0, 255]),
-            BuiltIn::Scale2x => (6, 6, [200, 0, 0, 255]),
-            BuiltIn::Scale4x => (8, 6, [200, 0, 0, 255]),
-        };
         let filtered = pixel(x, y);
-        assert_eq!(&image[filtered..][..4], &expected, "{}", preset.name());
+        compare(&image[filtered..][..4], &expected, tolerance, preset.name());
         assert_ne!(
             &image[filtered..][..4],
             &baseline[filtered..][..4],

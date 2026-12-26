@@ -1,7 +1,7 @@
 # Actions that only the SCC68070 has: name, continuation revision, comma-separated Cond values
 # The rest are the MC68000's, with the revisions of actions.txt.
 # behaviour_rev <revision> [<new digest> <same-continuation reason>]
-behaviour_rev 4
+behaviour_rev 4 0fac3a510691989c The shared source adds debugger methods only to the MC68000. SCC68070 execution and saved continuations are unchanged.
 ChkShortFrameIr 1 Next
 ChkShortFramePcLow 1 Next
 ClrAddressFetch 1 Next

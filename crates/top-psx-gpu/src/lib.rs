@@ -19,10 +19,9 @@
 //! registers, the status word, the fill, the three copies and the
 //! rasteriser. A drawing command comes out of [`Gpu::step`] as a
 //! [`Packet`]. [`Gpu::primitive`] turns it into vertices and pixel rules,
-//! and [`Gpu::draw`] draws those into video memory. The chip has no clock here: the owner calls
-//! [`Gpu::step`], and holds the chip with [`Gpu::set_busy`] for the time
-//! a command takes (U-4521). Video memory belongs to the owner and is
-//! passed in.
+//! and [`Gpu::draw`] draws those into video memory. [`Gpu::advance`] runs
+//! both ends of this interface on the system clock. Video memory belongs
+//! to the owner and is passed in.
 //!
 //! Evidence labels: `doc (psx-spx)` is the community hardware
 //! specification \[1]. Everything below carries that label unless a line
@@ -101,8 +100,8 @@
 //!    `e0`, `e7`..`ef`) and `e3`..`e5` take no place in the queue. They act
 //!    when written, before older commands that still wait. `03` takes a
 //!    place on the later chip.
-//! 2. **Queue full.** A word written to a full queue is lost (`choice`:
-//!    \[1] reports lost data on the early chip only).
+//! 2. **Queue full.** A full queue refuses a word. The early chip loses
+//!    such writes \[1]. The board decides when to retry on the later chip.
 //! 3. **Polyline end.** A word that matches `0x5000_5000` under the mask
 //!    `0xf000_f000` ends the list. It is tested on the first word of each
 //!    vertex, from the third vertex on (`choice`: \[1] says at least two
@@ -173,7 +172,7 @@
 //! 18. **Texture.** Coordinates pass the texture window, then address the
 //!     page. Four- and eight-bit texels are an index into the palette. The
 //!     value zero is not drawn at all. Reads wrap at the edges of video
-//!     memory. The texture cache is not modelled (U-4524).
+//!     memory. See note 28 for the cache.
 //! 19. **Modulation.** The later chip computes `colour * texel / 16`, the
 //!     early one `(colour / 8) * texel / 2`, both on an 8-bit scale, with
 //!     colour `0x80` as one. The texel keeps its bit 15.
@@ -187,8 +186,10 @@
 //!     applies to shaded or modulated polygons and to all lines, never to
 //!     rectangles. A pixel without a texture is written with bit 15 clear
 //!     before the mask setting acts.
-//! 22. Lines of the shown field are drawn too: leaving them out in
-//!     interlaced modes (draw mode bit 10) belongs to the display timing.
+//! 22. **Draw to display.** In interlaced 480-line mode, unless draw mode
+//!     bit 10 is set, drawing and fills skip rows of the field being read
+//!     out, including the parity of the display start (`single-source
+//!     (Mednafen)` \[4]). A copy still moves every pixel.
 //! 23. **Shown lines.** Rows are counted from the end of the vertical blank
 //!     and added to the start line, modulo 512. With 480 lines and interlace
 //!     on, a field shows every second line, and the field bit selects which
@@ -199,6 +200,40 @@
 //!     are zero (`single-source (Mednafen)`, U-4526). A 24-bit dot is three
 //!     bytes, red first, and a line of memory wraps after 2,048. The lowest
 //!     bit of the start column is ignored (`single-source (Mednafen)`).
+//!
+//! ## Drawing time
+//!
+//! 26. **Command duration.** The unit below is half a system clock
+//!     (`single-source (Mednafen)` \[4]–\[6], D6, U-4521). Each command
+//!     through the queue costs two units. Neither a continuation vertex
+//!     nor a data word is a new command. Add the following costs.
+//!
+//!     | Operation | Setup | Work |
+//!     |---|---|---|
+//!     | Triangle | 82, or 46 for the second half of a quad. Add 180 for texture, 288 for shading or 450 for both, per triangle | One per covered pixel, two if shaded or textured. A flat untextured span that blends or checks mask adds one per pair, rounding up. A row walked towards the clip area costs two. |
+//!     | Line | 16 per segment | Two per step on the longer axis, before clipping |
+//!     | Rectangle | 16 | One per covered pixel plus one per aligned pair touched if blending or testing mask |
+//!     | Fill | 46 | Nine per row plus one per eight pixels of the rounded width |
+//!     | Video memory copy | 0 | Two per pixel |
+//!
+//!     Charge the actual raster spans, before transparency and mask rejection.
+//!     Size rejection still costs setup. A packet acts on video memory at
+//!     issue. Both triangles of a quad issue together (`choice`). Half clocks
+//!     carry into queued work. Idle clocks give no credit against a future
+//!     command (`choice`, unlike the bounded credit of \[4]).
+//! 27. **Waiting.** Follow the ready-bit rules of \[1] over the reference's
+//!     FIFO thresholds \[4]. A busy chip keeps bits 26 and 28 low and thus
+//!     withdraws the mode 2 request. Mode 1 still reports space. Commands
+//!     queued behind a draw wait, including interrupt requests. GP1 reset
+//!     and queue clear cancel outstanding time \[4].
+//! 28. **Texture reads.** 256 direct-mapped entries of four video words.
+//!     In each indexed mode four entries span a cache row, in direct mode
+//!     eight (\[1], "GPU Texture Caching", including 8-bit where \[6] uses
+//!     eight). A miss costs four units. A change of palette address or
+//!     indexed depth fetches 16 or 256 colours at one unit each. GP0(01)
+//!     flushes both caches. A page change, switch between four-bit and
+//!     wider texels, or copy flushes only texture lines. Drawing and fills
+//!     leave cached data intact (`single-source (Mednafen)` \[6], U-4524).
 //!
 //! # Known unknowns
 //!
@@ -221,6 +256,13 @@
 //!    `gpu_polygon.c`, `gpu_line.c`, `gpu_sprite.c`, `gpu_common.h` and
 //!    `gpu_uv_phase.h`. Read for behaviour. Confidence: medium, one source.
 //! 3. The same, `gpu.c:2251-2284,2539-2660` and `gpu_update.h:300-420`.
+//! 4. Same revision, `gpu.c:466-484,1510-1524,1782-1849,2225-2232,2455-2470`,
+//!    `gpu_update.h:33-51`, `gpu_common.h:915-922` and `gpu_raster.h:841-974`.
+//! 5. Same revision, `gpu_polygon.c:1208-1226,1578-1655,1921-1931`,
+//!    `gpu_line.c:144-151,253-265`, `gpu_sprite.c:272-289,601-627` and
+//!    `gpu_raster.h:412-440,475-499`. Setup figures are estimates.
+//! 6. Same revision, `gpu_common.h:506-529,603-639` and
+//!    `gpu_raster.h:162-183,222-265,497,576,630`. Confidence: medium.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -233,6 +275,7 @@
 )]
 #![allow(clippy::doc_markdown, reason = "product and signal names in prose")]
 
+mod cache;
 mod display;
 mod framing;
 mod gpu;

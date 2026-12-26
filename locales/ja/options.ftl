@@ -236,6 +236,8 @@ option-shader = シェーダー
 option-shader-off = オフ
 # Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
 option-shader-scanlines = スキャンライン
+# Context: Shader preset simulating a CRT electron beam and phosphor stripes. Room: ~32 characters.
+option-shader-crt-beam = ブラウン管のビーム
 # Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
 option-shader-scale2x = Scale2x
 # Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.

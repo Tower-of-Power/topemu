@@ -253,7 +253,6 @@ pub(crate) const fn door(command: &Command) -> Door {
         | Command::RewindHold(false)
         | Command::Console(_)
         | Command::JagKeypad { .. }
-        | Command::Odyssey2Keyboard(_)
         | Command::PanelKeys { .. }
         | Command::SetControl { .. }
         | Command::SetBindings(_)

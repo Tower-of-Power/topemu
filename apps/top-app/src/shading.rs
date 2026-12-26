@@ -191,9 +191,10 @@ pub(crate) fn scope_shader_changes(changes: &mut [SettingsChange], shader_key: &
 }
 
 /// The built-in presets of F18, by `top_shader::BuiltIn::name`.
-const PRESETS: [(&str, &str); 4] = [
+const PRESETS: [(&str, &str); 5] = [
     ("off", "Off"),
     ("scanlines", "Scanlines"),
+    ("crt-beam", "CRT Beam"),
     ("scale2x", "Scale2x"),
     ("scale4x", "Scale4x"),
 ];
@@ -216,12 +217,12 @@ pub(crate) fn step_preset(current: Option<&str>, forward: bool, custom_file: boo
 
 /// A built-in preset's name, or `None` for Off, for [`CUSTOM`] and for a
 /// name this build does not know.
-pub(crate) fn preset_label(preset: Option<&str>) -> Option<&'static str> {
+pub(crate) fn preset_label(preset: Option<&str>) -> Option<String> {
     let value = preset?;
     PRESETS[1..]
         .iter()
         .find(|(key, _)| *key == value)
-        .map(|(_, label)| *label)
+        .map(|(key, label)| top_ui::settings::option_text::keyed("option-shader", key, label))
 }
 
 /// Resolved settings metadata for one library system id.
@@ -263,6 +264,7 @@ pub(crate) struct DesktopOptions {
     lynx: VideoOptions,
     /// The families that start through `top_runtime::family`.
     declared: Vec<(System, VideoOptions)>,
+    cabinet: Option<(String, VideoOptions)>,
     odyssey: VideoOptions,
     intv: VideoOptions,
     psx: VideoOptions,
@@ -439,6 +441,7 @@ impl Default for DesktopOptions {
             gba,
             lynx,
             declared,
+            cabinet: None,
             odyssey,
             intv,
             psx,
@@ -889,6 +892,41 @@ impl DesktopOptions {
         self.resolve(system).0
     }
 
+    /// Cache one selected cabinet's switches alongside the global Arcade page.
+    /// Both the library and a running game use the same primary medium key.
+    pub fn set_cabinet(&mut self, key: &str) {
+        if self.cabinet.as_ref().is_some_and(|(old, _)| old == key) {
+            return;
+        }
+        let (mut categories, mut rows) =
+            crate::family::arcade::DESKTOP.arrange(top_runtime::family::arcade::game_options(key));
+        categories.extend_from_slice(&self.plain.categories);
+        rows.extend_from_slice(&self.plain.rows);
+        self.cabinet = Some((
+            key.to_owned(),
+            VideoOptions {
+                rows,
+                categories,
+                shader_context: None,
+            },
+        ));
+    }
+
+    pub fn resolve_game(
+        &self,
+        system: System,
+        key: Option<&str>,
+    ) -> (&dyn OptionSet, SettingsSystem) {
+        let (options, meta) = self.resolve(system);
+        if system == System::Arcade
+            && let Some((selected, page)) = &self.cabinet
+            && key == Some(selected.as_str())
+        {
+            return (page, meta);
+        }
+        (options, meta)
+    }
+
     #[allow(
         clippy::too_many_lines,
         clippy::match_wildcard_for_single_variants,
@@ -913,7 +951,6 @@ impl DesktopOptions {
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
             // The page declares its ports, so the layout has no table.
             System::Atari5200 => (&self.a5200, Layout::Declared, None, None, false),
-            System::Coleco => (&self.plain, Layout::Declared, None, None, false),
             System::Jaguar | System::JaguarCd => (
                 if system == System::JaguarCd {
                     &self.jaguar_cd
@@ -1213,6 +1250,34 @@ mod tests {
         game_list::System,
         settings::{ApplySetting, SettingsChange},
     };
+
+    #[test]
+    fn arcade_game_settings_only_show_the_selected_boards_switches() {
+        let mut desktop = DesktopOptions::default();
+        let test = crate::game_key(top_content::arcade::MARKER);
+        let cps = crate::game_key(b"sf2ee");
+        let mvs = format!("arcade-set-{}", "0".repeat(64));
+        for (key, prefix, count) in [
+            (&cps, "arcade_dip_", 24),
+            (&test, "arcade_", 2),
+            (&mvs, "neogeo_dip_", 7),
+        ] {
+            desktop.set_cabinet(key);
+            let rows = desktop.resolve_game(System::Arcade, Some(key)).0.schema();
+            assert_eq!(rows.len(), count + 1);
+            assert_eq!(
+                rows.iter()
+                    .filter(|row| row.key.starts_with(prefix))
+                    .count(),
+                count
+            );
+            assert!(rows.iter().any(|row| row.key == SHADER_KEY));
+        }
+        let global = desktop.resolve_game(System::Arcade, None).0;
+        assert!(global.value("arcade_dip_c_sw8").is_some());
+        assert!(global.value("arcade_coinage").is_some());
+        assert!(global.value("neogeo_dip_freeze").is_some());
+    }
 
     /// A page that wraps the options of a session answers as the session does.
     #[test]
@@ -1558,7 +1623,14 @@ mod tests {
         let labels: Vec<_> = row.values.iter().map(|v| v.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["Off", "Scanlines", "Scale2x", "Scale4x", "Custom preset"]
+            [
+                "Off",
+                "Scanlines",
+                "CRT Beam",
+                "Scale2x",
+                "Scale4x",
+                "Custom preset"
+            ]
         );
         assert_eq!(options.value(SHADER_KEY), Some("off"));
         assert_eq!(
@@ -1840,6 +1912,28 @@ mod tests {
                 edit(None, DITHER_MD, Some("blend")),
             ]
         );
+    }
+
+    #[test]
+    fn coleco_offers_both_console_profiles_at_next_start() {
+        use top_runtime::launch::coleco::{VIDEO_KEY, profile};
+
+        let desktop = DesktopOptions::default();
+        let row = desktop
+            .for_system(System::Coleco)
+            .schema()
+            .iter()
+            .find(|row| row.key == VIDEO_KEY)
+            .unwrap();
+        assert_eq!(row.category.as_deref(), Some("general"));
+        assert!(row.takes_effect_on_load);
+        assert_eq!(row.default, "ntsc");
+        let lines: Vec<_> = row
+            .values
+            .iter()
+            .map(|value| profile(Some(&value.key)).video().lines_per_field())
+            .collect();
+        assert_eq!(lines, [262, 313]);
     }
 
     #[test]

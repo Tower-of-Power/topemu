@@ -5,6 +5,7 @@ use alloc::{string::String, vec::Vec};
 use core::ops::RangeInclusive;
 
 use crate::{Field, FieldInfo, SourceId, Time};
+pub use top_bus::av::{ViewId, ViewSet};
 
 mod family;
 pub use family::*;
@@ -2430,6 +2431,24 @@ pub trait Probe {
         &[]
     }
 
+    /// The views in each frame, independent of capture and presentation (ADR-0063 §2).
+    fn view_set(&self) -> ViewSet {
+        ViewSet::Single
+    }
+
+    /// Borrow the canonical picture for one view, or `None` if the view is
+    /// outside the set or no field is available. The eyes of a stereo pair
+    /// share one [`FieldInfo`] and keep their order even when the display swaps them.
+    fn field_for_view(&self, view: ViewId) -> Option<Field<'_>> {
+        if view == ViewId::FIRST {
+            self.field()
+        } else {
+            None
+        }
+    }
+
+    /// The first view (the left eye for stereo). Single-view probes need
+    /// only implement this method.
     fn field(&self) -> Option<Field<'_>> {
         None
     }

@@ -31,6 +31,17 @@ static TABLE: ResourceTable =
 /// The static Nintendo 64 composition.
 pub struct N64;
 
+/// Opt-in Proved paths for comparing runs of the same machine. The default
+/// keeps the reference implementations. These switches are outside the
+/// saved state and do not select a desktop profile.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FastPaths {
+    /// Use the RSP's 32-bit lanes for the supported vector multiplies.
+    pub rsp_multiplies: bool,
+    /// Group consecutive parts of the same processor up to its next peer.
+    pub processor_turns: bool,
+}
+
 /// Why the machine did not take what the host asked for. Nothing changed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HostError {
@@ -76,7 +87,22 @@ impl N64 {
         pak_banks: [u8; 4],
         instance: NonZeroU64,
     ) -> Result<System<Self>, LaunchError> {
-        Self::start(Machine::new_with_pak_banks(launch, pak_banks)?, instance)
+        Self::power_on_with_paths(launch, pak_banks, FastPaths::default(), instance)
+    }
+
+    /// As [`N64::power_on_with_pak_banks`], choosing the paths at power-on.
+    ///
+    /// # Errors
+    /// Returns why the console does not start with this cartridge.
+    pub fn power_on_with_paths(
+        launch: Launch,
+        pak_banks: [u8; 4],
+        paths: FastPaths,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, LaunchError> {
+        let mut machine = Machine::new_with_pak_banks(launch, pak_banks)?;
+        machine.set_fast_paths(paths);
+        Self::start(machine, instance)
     }
 
     /// Switches the console off and on, with everything left plugged in.
@@ -89,6 +115,7 @@ impl N64 {
     ) -> Result<System<Self>, LaunchError> {
         let before = system.machine();
         let mut machine = Machine::new_with_pak_banks(before.launch(), before.pak_banks())?;
+        machine.set_fast_paths(before.fast_paths());
         machine.keep_plugs(before).map_err(LaunchError::State)?;
         Self::start(machine, instance)
     }
@@ -108,6 +135,8 @@ struct Pass<'a, 'x, X: Exec, S> {
 }
 
 impl<X: Exec, S: FrameSink> Caller for Pass<'_, '_, X, S> {
+    const GROUP_PARTS: bool = !X::OBSERVED && !X::STEPPED;
+
     fn each(&mut self, machine: &mut Machine, unit: Unit, tick: u64, parts: u64) {
         match unit {
             Unit::Processor => {
@@ -177,6 +206,20 @@ impl MachineOwner for N64 {
 }
 
 impl Machine {
+    fn set_fast_paths(&mut self, paths: FastPaths) {
+        self.board.signal.program.fast_multiplies = paths.rsp_multiplies;
+        self.processor_turns = paths.processor_turns;
+    }
+
+    /// The paths selected at power-on, independent of the loaded state.
+    #[must_use]
+    pub const fn fast_paths(&self) -> FastPaths {
+        FastPaths {
+            rsp_multiplies: self.board.signal.program.fast_multiplies,
+            processor_turns: self.processor_turns,
+        }
+    }
+
     /// The one static table of this board.
     #[must_use]
     pub const fn resource_table() -> &'static ResourceTable {

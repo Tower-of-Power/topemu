@@ -17,6 +17,7 @@ pub(in crate::jag) fn launch(board: &mut Board, bus: &mut Arbiter, at: u64, hook
     if !board.blitter.can_burst() {
         return;
     }
+    let _blitter = hooks.scope(Stage::JagBlitter);
     let mut blitter = core::mem::take(&mut board.blitter);
     blitter.burst(at, bus.period, |slot| {
         let kind = if slot.write.is_some() {

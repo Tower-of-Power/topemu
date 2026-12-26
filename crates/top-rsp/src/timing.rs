@@ -352,6 +352,9 @@ impl Decoded {
 /// drop it when that memory or the machine changes.
 #[derive(Clone, Debug)]
 pub struct Program {
+    /// Opt in to the Proved multiply path in `Core::step_timed`. The default
+    /// uses the scalar model. This switch changes no decoded word or timing.
+    pub fast_multiplies: bool,
     entries: Box<[Decoded]>,
     /// Where the instruction that ran last is, if its entry still has it.
     last: usize,
@@ -363,6 +366,7 @@ impl Default for Program {
     fn default() -> Self {
         let empty = Decoded::new(0);
         Self {
+            fast_multiplies: false,
             entries: vec![empty; MEMORY_BYTES / 4].into(),
             last: 0,
             lost: empty,

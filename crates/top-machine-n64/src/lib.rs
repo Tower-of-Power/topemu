@@ -92,6 +92,7 @@
 
 extern crate alloc;
 
+mod debug;
 mod machine;
 mod output;
 mod plugs;
@@ -101,9 +102,10 @@ mod state;
 #[cfg(test)]
 mod testing;
 
+pub use debug::rcp_registers;
 pub use machine::{Boot, Launch, LaunchError, Machine, Stopped};
 pub use plugs::{CONNECTOR, Pak};
-pub use run::{HostError, N64, N64Ext};
+pub use run::{FastPaths, HostError, N64, N64Ext};
 pub use state::{OTHER_TRANSFER, Parameters, Scalars};
 pub use top_joybus::{
     CLOCK_BLOCK_BYTES, CLOCK_BLOCKS, CONTROLLER_PAK_BYTES, CartridgeSlot, Clock, Controller,
@@ -114,7 +116,8 @@ pub use top_n64::boot::Refusal;
 pub use top_n64::cartridge::SaveKind;
 pub use top_n64::clock::Standard;
 pub use top_n64::flash::Model as FlashModel;
-pub use top_n64::pif::Cic;
+pub use top_n64::map::Request;
+pub use top_n64::pif::{Cic, Failure as PifFailure};
 pub use top_n64::save_table;
 pub use top_time::civil::CivilTime;
 

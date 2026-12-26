@@ -28,7 +28,8 @@ use top_runtime::{
         Binding, Button, Control, DeclaredBindings, HostSource, InputProvider, KeyLayout,
         TypingStart,
         edit::{self, HostMove, MoveWatch, Way},
-        has_light_probe, has_non_quick_keys, layout_key, option_key, picker_key, typing_key,
+        has_light_probe, has_non_quick_keys, layout_key, legacy_key_option, option_key, picker_key,
+        typing_key,
     },
 };
 use top_ui::{
@@ -183,6 +184,13 @@ impl Line {
         }
     }
 
+    fn legacy_option(self, path: DevicePath) -> Option<String> {
+        match self {
+            Self::Key { device, key, .. } => legacy_key_option(device.key, path, key.code),
+            Self::Control { .. } | Self::Picker { .. } => None,
+        }
+    }
+
     fn name(self) -> String {
         match self {
             Self::Control {
@@ -331,9 +339,15 @@ fn with(sections: &[Section], section: Section) -> Vec<(DevicePath, &'static Dev
 /// The stored rows, of a game over those of every game.
 fn stored(config: &Config, game: Option<&str>) -> DeclaredBindings {
     let mut rows = DeclaredBindings::default();
-    let own = game.and_then(|game| config.game_options.get(game));
-    for (key, value) in config.options.iter().chain(own.into_iter().flatten()) {
+    for (key, value) in &config.options {
         rows.read(key, value);
+    }
+    if let Some(own) = game.and_then(|game| config.game_options.get(game)) {
+        let mut game_rows = DeclaredBindings::default();
+        for (key, value) in own {
+            game_rows.read(key, value);
+        }
+        rows.overlay(game_rows);
     }
     rows
 }
@@ -853,11 +867,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     }
                 }
                 let (key, way) = (of.option(path), of.way());
+                let legacy = of.legacy_option(path);
                 let overridden = own.as_ref().is_some_and(|(game, _)| {
-                    config
-                        .game_options
-                        .get(*game)
-                        .is_some_and(|options| options.contains_key(&key))
+                    config.game_options.get(*game).is_some_and(|options| {
+                        options.contains_key(&key)
+                            || legacy.as_deref().is_some_and(|k| options.contains_key(k))
+                    })
                 });
                 BindingRow {
                     action: action.clone(),
@@ -959,28 +974,37 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }))
     }
 
-    /// Give the ports with a declared device their rows, on the page from
-    /// before of a family that has some.
+    /// Give the ports with a declared device their rows, and append any
+    /// declared console device (such as a keyboard), on the page from before
+    /// of a mixed family.
     pub(super) fn add_declared(&self, page: &mut ControlsPage) {
         let Some(scope) = self.declared_scope().filter(|scope| scope.mixed) else {
             return;
         };
         let () = top_i18n::with_locale(self.bridge.locale(), || {
             let sections = self.declared_sections(&scope);
-            for (index, (shown, &section)) in (0..).zip(page.ports.iter_mut().zip(&sections)) {
-                debug_assert_eq!(section.port.path.port, index, "a section is at its port");
-                if section.declared() {
-                    shown.title = section.port.label.into();
-                    let (rows, keys) = self.declared_section_rows(
-                        &scope,
-                        &sections,
-                        section,
-                        usize::try_from(index).unwrap_or(0),
+            for (index, &section) in sections.iter().enumerate() {
+                if !section.declared() {
+                    continue;
+                }
+                let (rows, keys) = self.declared_section_rows(&scope, &sections, section, index);
+                if let Some(shown) = page.ports.get_mut(index) {
+                    debug_assert_eq!(
+                        section.port.path.port,
+                        u32::try_from(index).unwrap_or(u32::MAX),
+                        "a section is at its port"
                     );
+                    shown.title = section.port.label.into();
                     shown.rows = rows;
-                    if let Some(keys) = keys {
-                        page.keys.push(keys);
-                    }
+                } else {
+                    page.ports.push(PortBindings {
+                        title: section.port.label.into(),
+                        device: None,
+                        rows,
+                    });
+                }
+                if let Some(keys) = keys {
+                    page.keys.push(keys);
                 }
             }
             for mut card in self.declared_cards(&scope, &sections) {
@@ -1373,8 +1397,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let keys: Vec<_> = if let Some(row) = row {
             section
                 .line_at(row)
-                .map(|line| line.option(path))
                 .into_iter()
+                .flat_map(|line| std::iter::once(line.option(path)).chain(line.legacy_option(path)))
                 .collect()
         } else {
             let key_meta = section.device().keys.into_iter().flat_map(|device| {
@@ -1388,7 +1412,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 .lines()
                 .into_iter()
                 .chain(section.key_lines())
-                .map(|line| line.option(path))
+                .flat_map(|line| std::iter::once(line.option(path)).chain(line.legacy_option(path)))
                 .chain(key_meta)
                 .chain(vibration::keys(scope, section))
                 .collect()

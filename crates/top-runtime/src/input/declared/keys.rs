@@ -367,9 +367,7 @@ impl Device {
             .keys
             .iter()
             .map(|key| {
-                let stored = bindings
-                    .rows
-                    .get(&row_key(self.path, self.keys.key, key.key));
+                let stored = bindings.get_row(&row_key(self.path, self.keys.key, key.key));
                 if let Some(row) = stored {
                     row.iter()
                         .filter_map(|source| match source {

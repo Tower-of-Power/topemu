@@ -10,6 +10,15 @@
 //!
 //! The stretch ends early when a bus effect can move that edge: an I/O write,
 //! an interrupt request or a new cartridge deadline.
+//!
+//! **Proved.** During a CPU run only internal and work RAM cycles can
+//! postpone [`Machine::prefetch_edge`]. They neither change nor observe
+//! the Game Pak. Catch up before a ROM fetch, before any full board grant
+//! (including a data read that can stop the stream), and at the final cut.
+//! [`Slot::plain_image`] permits direct in-image reads for that run only:
+//! no cartridge write, overlay change or deadline can intervene. Otherwise
+//! keep the timed beats of [`prefetch_beat`]. Stepping or tracing the board
+//! bypasses the memory port altogether.
 
 use alloc::vec::Vec;
 
@@ -328,6 +337,7 @@ impl Machine {
             iwram: &mut self.iwram,
             bios: &self.bios,
             protected: &mut self.firmware.protected_word,
+            plain: self.devices.cart.plain_image(),
             cart: &mut self.devices.cart,
         };
         let step = Limit {
@@ -432,12 +442,32 @@ struct MemoryPort<'a> {
     iwram: &'a mut MemBlock,
     bios: &'a [u8],
     protected: &'a mut u32,
+    plain: bool,
     cart: &'a mut Slot,
 }
 
 impl MemoryPort<'_> {
     fn prefetch_to(&mut self, cycle: u64) {
+        if self.prefetched >= cycle {
+            return;
+        }
         let enabled = self.board.waitcnt & WAIT_PREFETCH != 0;
+        if self.board.prefetch.width == 0
+            || enabled
+                && self.plain
+                && self.board.prefetch.advance_rom(
+                    cycle - self.prefetched,
+                    self.cart.bytes(),
+                    &mut self.board.pak_latch,
+                )
+        {
+            self.prefetched = cycle;
+            return;
+        }
+        self.prefetch_beats(cycle, enabled);
+    }
+
+    fn prefetch_beats(&mut self, cycle: u64, enabled: bool) {
         while self.prefetched < cycle {
             let stream = &mut self.board.prefetch;
             let idle = stream.countdown();
@@ -506,10 +536,31 @@ impl MemoryPort<'_> {
             && matches!(req.kind, CycleKind::Read | CycleKind::Write)
     }
 
+    /// Read from the image if all beats fit, otherwise let
+    /// the cartridge decide whether they are plain (including mirrors).
+    fn read_rom(&self, first: u32, count: u8) -> Option<u32> {
+        if self.plain {
+            let start = (first as usize) * 2;
+            if let Some(bytes) = self.cart.bytes().get(start..start + 2 * usize::from(count)) {
+                return Some(match *bytes {
+                    [a, b, c, d] => u32::from_le_bytes([a, b, c, d]),
+                    [a, b] => u32::from(u16::from_le_bytes([a, b])),
+                    _ => return None,
+                });
+            }
+        }
+        let mut data = u32::from(self.cart.plain_read(first)?);
+        if count == 2 {
+            let second = self.cart.plain_read((first + 1) & 0x00ff_ffff)?;
+            data |= u32::from(second) << 16;
+        }
+        Some(data)
+    }
+
     /// An opcode fetch that the prefetch unit does not have, as in
     /// [`Board::begin`] and [`Self::complete`]. Returns its clocks and data.
     fn fetch_rom(&mut self, req: &CycleReq, window: PakWindow, at: u64) -> Option<(u8, u32)> {
-        let board = &mut *self.board;
+        let board = &*self.board;
         let addr = aligned(req.addr, req.size);
         if board.prefetch.force_n {
             return None;
@@ -530,11 +581,8 @@ impl MemoryPort<'_> {
         } else {
             board.pak_latch
         };
-        let mut data = u32::from(self.cart.plain_read(first)?);
-        if count == 2 {
-            let second = self.cart.plain_read((first + 1) & 0x00ff_ffff)?;
-            data |= u32::from(second) << 16;
-        }
+        let data = self.read_rom(first, count)?;
+        let board = &mut *self.board;
         board.pak_latch = (first + u32::from(count)) & 0x00ff_ffff;
         if board.waitcnt & WAIT_PREFETCH != 0 {
             board.prefetch.arm(
@@ -555,6 +603,7 @@ impl MemoryPort<'_> {
         let (size, addr) = (req.size, aligned(req.addr, req.size));
         let (clocks, data) = match Region::at(req.addr, self.board.wram) {
             Region::Rom(window) if req.kind == CycleKind::Fetch => 'fetch: {
+                self.prefetch_to(at);
                 let Some(clocks) = self.board.prefetch.wait(addr, size) else {
                     break 'fetch self.fetch_rom(req, window, at)?;
                 };
@@ -661,11 +710,8 @@ impl MemoryPort<'_> {
                 } else {
                     self.board.pak_latch
                 };
-                let mut data = u32::from(self.cart.plain_read(first)?);
-                if tx.count == 2 {
-                    let second = self.cart.plain_read((first + 1) & 0x00ff_ffff)?;
-                    data |= u32::from(second) << 16;
-                } else if size == Size::Byte {
+                let mut data = self.read_rom(first, tx.count)?;
+                if size == Size::Byte {
                     data = (data >> (8 * (addr & 1))) & 0xff;
                 }
                 self.board.pak_latch = (first + u32::from(tx.count)) & 0x00ff_ffff;
@@ -688,7 +734,6 @@ impl MemoryPort<'_> {
 impl Bus for MemoryPort<'_> {
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let at = req.request.edge;
-        self.prefetch_to(at);
         if self.direct {
             if let Some(cycle) = self.shortcut(req, at) {
                 return Access::Done(cycle);
@@ -696,6 +741,7 @@ impl Bus for MemoryPort<'_> {
             self.direct = false;
             return Access::Posted;
         }
+        self.prefetch_to(at);
         let context = self.board.context;
         let tx = self
             .board

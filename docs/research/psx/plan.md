@@ -263,6 +263,29 @@ on `top-state` only, so no ticket of one chip waits for another chip.
 5. The rest of the GPU, SPU, MDEC and peripherals in parallel.
 6. Debugger and desktop, then speed.
 
+### 5.1 Firmware drawing list (V11, #4301)
+
+North American firmware 3.0 (SHA-1
+`0555c6fae8906f3f09baf5988f00e55f88e9f30b`) reached the diamond logo
+and sound on 2026-12-25. With or without a disc, channel 2 then stayed
+busy at address zero. The firmware rewrites the tail of a long drawing
+list while the chip draws the background. Instant drawing allowed DMA
+to read an unfinished link.
+
+The regression `a_list_waits_for_drawing_before_fetching_a_rewritten_link`
+uses a synthetic list. It checks both sides of the last drawing clock and
+the distinction between the last word arriving and its draw finishing.
+The timing contract is in `top-psx-gpu`, notes 26–28, and
+`top-machine-psx`, note 9. The costs follow D6. Measurements on the two
+GPU generations are still open (U-4521, U-4524).
+
+For the retail check, set `PSX_BIOS` to that firmware and run the ignored
+`retail_logo_list_completes` test of `top-runtime` with output enabled.
+Repeat with `PSX_DISC` set to a North American disc. The test observes
+the DMA address and completed list lengths for twelve emulated seconds.
+It checks the specific hang. Confirming the shell (A3) and game entry
+(A4) needs separate evidence.
+
 ## 6. Execution profiles
 
 - **Exact.** One instruction at a time; the bus waits of §1.1; devices advance

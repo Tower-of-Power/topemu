@@ -21,6 +21,10 @@ pub use a8::{
     a8_pal_colour,
 };
 mod achievements;
+pub mod cps_changer;
+mod set_output;
+mod set_state;
+pub use cps_changer::CpsChangerSession;
 pub mod arcade;
 pub use arcade::ArcadeSession;
 mod atari_picture;
@@ -122,6 +126,7 @@ pub mod odyssey2;
 pub use odyssey2::Odyssey2Session;
 pub mod psx;
 pub use psx::PsxSession;
+pub mod saturn;
 pub mod vb;
 pub use vb::VbSession;
 mod history;

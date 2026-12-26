@@ -15,7 +15,8 @@
 //! (Official \[1] sections 5.2.1 and 5.2.2.)
 //!
 //! A read-modify-write sequence holds [`BusUnit::rmw_lock`] from the first
-//! cycle of the read until the last cycle of the write. The lock stays
+//! cycle of the read until the last cycle of the write or the failed
+//! comparison (official \[1] §5.3.3, p. 5-39). The lock stays
 //! set when no transfer is open, between the read and the write. The
 //! processor does not open a prefetch while the lock is held.
 //! (Official \[1] sections 5.1.1 and 5.3.3; ADR-0057 section 5.)

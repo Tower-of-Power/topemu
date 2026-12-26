@@ -12,9 +12,9 @@ const FRACTION: u32 = 12;
 const HALF: i32 = 1 << (FRACTION - 1);
 
 /// Draws one shape.
-pub(crate) fn draw(canvas: &mut Canvas<'_>, shape: &Shape) {
+pub(crate) fn draw(canvas: &mut Canvas<'_>, shape: &Shape, shaded: bool) {
     match shape {
-        Shape::Triangle(corners) => triangle(canvas, corners),
+        Shape::Triangle(corners) => triangle(canvas, corners, shaded),
         Shape::Line(ends) => line(canvas, *ends),
         Shape::Rectangle { corner, size, flip } => rectangle(canvas, corner, *size, *flip),
     }
@@ -102,7 +102,7 @@ const fn edge(a: &Vertex, b: &Vertex, y: i32) -> i32 {
     a.x + ceil_div((b.x - a.x) * (y - a.y), b.y - a.y)
 }
 
-fn triangle(canvas: &mut Canvas<'_>, corners: &[Vertex; 3]) {
+fn triangle(canvas: &mut Canvas<'_>, corners: &[Vertex; 3], shaded: bool) {
     let Some(plane) = Plane::new(corners) else {
         return;
     };
@@ -112,6 +112,7 @@ fn triangle(canvas: &mut Canvas<'_>, corners: &[Vertex; 3]) {
     for y in top.y..bottom.y {
         let line = signed11(y as u32);
         if !canvas.has_line(line) {
+            canvas.clipped_row(line, y < plane.origin.y);
             continue;
         }
         let long = edge(&top, &bottom, y);
@@ -124,6 +125,7 @@ fn triangle(canvas: &mut Canvas<'_>, corners: &[Vertex; 3]) {
         // The span is placed by its first column (note 15).
         let shift = signed11(left as u32) - left;
         let columns = canvas.columns(left + shift, long.max(short) + shift);
+        canvas.span(&columns, false, shaded);
         let mut sample = plane.at(columns.start - shift, y);
         for x in columns {
             let (colour, texel) = sample.parts();
@@ -140,6 +142,7 @@ fn line(canvas: &mut Canvas<'_>, [mut start, mut end]: [Vertex; 2]) {
     }
     let (dx, dy) = (end.x - start.x, end.y - start.y);
     let steps = dx.max(dy.abs());
+    canvas.work += 2 * steps as u32;
     let mut sample = Sample::of(&start);
     let mut slope = [0; 5];
     if steps > 0 {
@@ -184,7 +187,9 @@ fn rectangle(
             continue;
         }
         let v = texel(first_v, y - corner.y, flip.1);
-        for x in canvas.columns(corner.x, corner.x + width) {
+        let columns = canvas.columns(corner.x, corner.x + width);
+        canvas.span(&columns, true, false);
+        for x in columns {
             let u = texel(first_u, x - corner.x, flip.0);
             canvas.plot(x, y, corner.colour, [u, v]);
         }
