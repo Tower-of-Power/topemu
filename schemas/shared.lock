@@ -114,3 +114,5 @@
 50363033 3 f3bb005d99934b77
 # YM2151 OPM.
 594d3231 1 039f1302af07d5e7
+# SH7604 local request times, NMI reception and accepted interrupt edges.
+53483220 8 7a4724cc43d78a72
