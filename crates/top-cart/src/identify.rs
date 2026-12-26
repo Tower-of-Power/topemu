@@ -1891,11 +1891,7 @@ pub fn identify_family(
     let atari_catalogue = a2600::catalogue_match(head, len);
     let atari_suggestion = name.extension.and_then(a2600::mapper_extension).is_some()
         || a2600::suggests_family(head, len);
-    let nes = if len >= 16 && (head.starts_with(b"NES\x1a") || head.starts_with(b"UNIF")) {
-        Some(FamilyProvenance::Header)
-    } else {
-        nes::corrections::known_headerless(head, len).then_some(FamilyProvenance::Catalogue)
-    };
+    let nes = nes_evidence(head, len);
     let known_md_board = known_board(head, len);
     let intv = intv_evidence(head, len);
     let count = usize::try_from(len).unwrap_or(usize::MAX).min(HEAD);
@@ -1983,6 +1979,14 @@ pub fn identify_family(
         a7800_footer: a7800.footer && (name.extension.is_none() || name.has_extension("bin")),
         md_error: if known_md_board { None } else { legacy.err() },
     })
+}
+
+fn nes_evidence(head: &[u8], len: u64) -> Option<FamilyProvenance> {
+    if len >= 16 && (head.starts_with(b"NES\x1a") || head.starts_with(b"UNIF")) {
+        Some(FamilyProvenance::Header)
+    } else {
+        nes::corrections::known_headerless(head, len).then_some(FamilyProvenance::Catalogue)
+    }
 }
 
 fn gb_header_family(head: &[u8], len: u64, extension: Option<&str>) -> Option<Family> {
