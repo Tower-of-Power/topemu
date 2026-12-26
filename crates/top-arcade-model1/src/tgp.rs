@@ -263,7 +263,7 @@ impl Bus for Copro<'_> {
     }
 
     fn write(&mut self, port: Port, value: u32) -> bool {
-        let p = &mut self.ports;
+        let p = &mut *self.ports;
         match port {
             Port::Data(0x400) => return p.replies.push(value),
             Port::Io(i @ 0..=0x19) if i & 7 <= 1 => {

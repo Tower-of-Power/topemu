@@ -4,8 +4,8 @@
 //! Keep the grant in the board snapshot until the owning CPU retires it.
 
 use top_bus::{
-    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, SampleAt, Size,
-    Stop, Timing, Transaction,
+    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, SampleAt, Stop,
+    Timing, Transaction,
 };
 
 pub(crate) fn schedule(req: &CycleReq) -> (Timing, u32) {

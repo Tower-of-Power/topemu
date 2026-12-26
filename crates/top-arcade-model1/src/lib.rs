@@ -7,7 +7,7 @@
 //! Geometry interconnect evidence is incomplete. This board is for bring-up.
 //!
 //! ## Register / port map
-//! See `main_bus.rs` for the µPD70615 map, `tgp.rs` for the coprocessor's
+//! See `main_bus.rs` for the `µPD70615` map, `tgp.rs` for the coprocessor's
 //! word spaces, `audio.rs` for the 68000, `io.rs` for the Z80 and `video.rs`
 //! for display storage. Only the V60 can issue 315-5465 acknowledges.
 //!

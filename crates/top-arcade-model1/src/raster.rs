@@ -152,11 +152,11 @@ impl Face {
         {
             return;
         }
-        for y in top..=bottom {
+        for scanline in top..=bottom {
             let mut first = i64::MAX;
             let mut last = i64::MIN;
             for ([x0, y0], [x1, y1]) in [(a, b), (b, c), (c, d), (d, a)] {
-                if !(y0.min(y1)..=y0.max(y1)).contains(&y) {
+                if !(y0.min(y1)..=y0.max(y1)).contains(&scanline) {
                     continue;
                 }
                 if y0 == y1 {
@@ -165,21 +165,21 @@ impl Face {
                 } else {
                     let rise = i64::from(y1) - i64::from(y0);
                     let run = (i64::from(x1) - i64::from(x0)) << 16;
-                    let delta = i64::from(y) - i64::from(y0);
-                    let x = i64::from(x0) + ((run * delta / rise) >> 16);
-                    first = first.min(x);
-                    last = last.max(x);
+                    let delta = i64::from(scanline) - i64::from(y0);
+                    let crossing = i64::from(x0) + ((run * delta / rise) >> 16);
+                    first = first.min(crossing);
+                    last = last.max(crossing);
                 }
             }
             let start = first.max(left);
             let end = last.min(right);
             if start <= end {
-                let row = usize::from(y.unsigned_abs());
-                let x = usize::try_from(start).expect("clipped column");
+                let row = usize::from(scanline.unsigned_abs());
+                let column = usize::try_from(start).expect("clipped column");
                 let width = usize::try_from(end - start + 1).expect("clipped span");
-                assert!(plane.update((row * WIDTH + x) * 3, width * 3, |span| {
+                assert!(plane.update((row * WIDTH + column) * 3, width * 3, |span| {
                     for (n, pixel) in span.chunks_exact_mut(3).enumerate() {
-                        if !self.stipple || ((x + n) ^ row) & 1 == 0 {
+                        if !self.stipple || ((column + n) ^ row) & 1 == 0 {
                             pixel.copy_from_slice(&colour);
                         }
                     }

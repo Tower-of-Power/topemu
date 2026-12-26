@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # µPD70615 and 315-5465
+//! # `µPD70615` and 315-5465
 //!
 //! ## Overview and register map
 //! Little-endian, 24 address pins. ROM 00..2f and f8..ff, battery 40,
