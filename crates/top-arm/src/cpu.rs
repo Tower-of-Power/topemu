@@ -445,7 +445,7 @@ impl<L: Level> ArmCore<L> {
     /// Whether data accesses use big-endian byte order (`ARMv6` `CPSR.E`, set by `SETEND`).
     #[inline]
     pub(crate) const fn big_endian(&self) -> bool {
-        L::ARCH >= Arch::V6 && self.state.cpsr & psr::E != 0
+        matches!(L::ARCH, Arch::V6 | Arch::V6K) && self.state.cpsr & psr::E != 0
     }
 
     /// Whether single-register word and halfword accesses support unaligned addresses
