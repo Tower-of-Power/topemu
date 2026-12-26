@@ -386,7 +386,9 @@ impl Board {
         }
         self.cpu.run_dma_at(&mut bus, 1, limit, at);
         let retained = self.cpu.dma_retains_bus();
-        if !bus.held && !retained && bus.regs.free <= at && !(servicing_video && waiting) {
+        let video_blocked =
+            bus.held || retained || bus.regs.free > at || (servicing_video && waiting);
+        if !video_blocked {
             self.video.grant(at, timing.dma_cycles);
         }
         bus.held = self.video.busy() || (retained && !tas);
@@ -473,7 +475,7 @@ impl Board {
                 self.regs.inputs.ports(self.regs.outputs)[(index >> 2) & 1].to_be_bytes()[index & 3]
             }
             0x0500_1100..=0x0500_117f => {
-                let i = index & 126;
+                let i = index & 0x7e;
                 let image = self.flash.eeprom.bytes();
                 self.flash.regs.latch = u16::from_be_bytes([image[i], image[i + 1]]);
                 0
@@ -497,12 +499,12 @@ impl Board {
                 }
             }
             0x0400_0000..=0x040c_00af | 0x0410_0000..=0x041f_ffff | 0x0504_0000..=0x0505_002b => {
-                self.video.write(index, b, at, timing.list_cycles)
+                self.video.write(index, b, at, timing.list_cycles);
             }
             0x040e_0000..=0x040e_02ff => self.audio.write(index & 0xfff, b),
             0x0420_0000..=0x043f_ffff | 0x0600_0000..=0x06ff_ffff => {
                 self.flash
-                    .write(a, self.video.bank(), b, at, timing.flash_cycles)
+                    .write(a, self.video.bank(), b, at, timing.flash_cycles);
             }
             0x0500_0009 => self.coin_outputs(b),
             0x0500_1080..=0x0500_10ff => assert!(self.flash.eeprom.set(index & 127, b)),

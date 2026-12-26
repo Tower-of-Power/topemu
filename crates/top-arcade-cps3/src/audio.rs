@@ -21,7 +21,7 @@
 //! # References
 //! - `docs/research/cps3/README.md:70–91,481–519` (single-source),
 //!   MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
-//!   src/mame/capcom/cps3_a.cpp:39–50,58–134,137–185 and
+//!   `src/mame/capcom/cps3_a.cpp:39–50,58–134,137–185` and
 //!   src/mame/capcom/cps3.cpp:2350–2379,2507–2512.
 //! - `crates/top-audio/src/pcm.rs:179–256` (box projection).
 

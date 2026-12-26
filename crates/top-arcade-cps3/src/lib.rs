@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Capcom CP System III — DL-3229 cartridge and NoCD motherboard.
+//! Capcom CP System III — DL-3229 cartridge and `NoCD` motherboard.
 //!
 //! # Used in
 //! Preinstalled cabinets. The machine supplies validated chips, cabinet

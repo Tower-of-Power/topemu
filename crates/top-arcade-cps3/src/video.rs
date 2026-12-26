@@ -301,8 +301,8 @@ impl Video {
         [0, 5, 10].map(|shift| (((colour >> shift) & 31) << 3).to_le_bytes()[0])
     }
 
-    fn map(&self, n: usize, x: usize, y: usize, index: &mut usize) {
-        let io = &self.regs.io[0x20 + 16 * n..];
+    fn map(&self, layer: usize, x: usize, y: usize, index: &mut usize) {
+        let io = &self.regs.io[0x20 + 16 * layer..];
         let flags = word(io, 6);
         if flags & 0x8000 == 0 {
             return;
