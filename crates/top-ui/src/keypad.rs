@@ -1244,7 +1244,7 @@ pub fn show_key_pickers_for(
     for right_side in [false, true] {
         let mut side: Vec<_> = pickers
             .iter()
-            .filter(|picker| !picker.player.is_multiple_of(2) == right_side)
+            .filter(|picker| picker.player.is_multiple_of(2) != right_side)
             .filter_map(|picker| {
                 let (caps, row_count, span_quarters) = quick_places(picker.keys);
                 (!caps.is_empty() && row_count > 0).then_some((
