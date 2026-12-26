@@ -885,6 +885,72 @@ fn a_digital_stick_only_has_the_ends() {
     }
 }
 
+#[test]
+fn odyssey_pads_drive_six_knobs_and_two_resets_across_a_load() {
+    use std::num::NonZeroU64;
+
+    use crate::launch::odyssey::{Card, for_card};
+    use top_host_api::{CoreSession as _, StateContext};
+    use top_session::OdysseySession;
+
+    let console = for_card(Card::Card1, &crate::config::Config::default());
+    let mut session = OdysseySession::boot(console, NonZeroU64::MIN).unwrap();
+    let desk = Desk::default();
+    let mut input = Input::for_layout(desk.clone(), Vec::new(), Layout::Declared);
+    let sample = |input: &mut Input, session: &mut OdysseySession, field| {
+        input.observe_declared(&declared_devices(session));
+        input
+            .latch(field, session.cut(), [None; 2], |event| {
+                session.push_event(event)
+            })
+            .unwrap();
+        [0, 1].map(|port| session.device_state(DevicePath::port(port)).unwrap())
+    };
+    let reset = |slot, pressed| {
+        desk.0.lock().unwrap().changes.push(ControlChange {
+            control: Control::Gamepad(slot, Button::B),
+            pressed,
+        });
+    };
+    let middle = sample(&mut input, &mut session, 0);
+    reset(0, true);
+    {
+        let mut host = desk.0.lock().unwrap();
+        host.sticks[0] = [i16::MIN, 0, 0, i16::MAX];
+        host.sticks[1] = [i16::MAX, 0, 0, i16::MIN];
+    }
+    let across = sample(&mut input, &mut session, 1);
+    assert_eq!(across.map(|unit| unit.actions), [1, 0]);
+    assert_eq!(across.map(|unit| unit.axes[0]), [0, 65_535]);
+    assert_eq!(
+        across.map(|unit| unit.axes[1]),
+        middle.map(|unit| unit.axes[1])
+    );
+    assert_eq!(across.map(|unit| unit.axes[2]), [65_535, 0]);
+
+    reset(0, false);
+    reset(1, true);
+    {
+        let mut host = desk.0.lock().unwrap();
+        host.sticks[0][1] = i16::MAX;
+        host.sticks[1][1] = i16::MIN;
+    }
+    let down = sample(&mut input, &mut session, 2);
+    assert_eq!(down.map(|unit| unit.actions), [0, 1]);
+    assert_eq!(down.map(|unit| unit.axes[0]), [0, 65_535]);
+    assert_eq!(down.map(|unit| unit.axes[1]), [65_535, 0]);
+    assert_eq!(down.map(|unit| unit.axes[2]), [65_535, 0]);
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    let hash = session.state_hash().unwrap();
+    desk.0.lock().unwrap().sticks = Sticks::default();
+    assert_ne!(sample(&mut input, &mut session, 3), down);
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    input.loaded();
+    // The host sticks are still centred. Restoring is not a turn of a dial.
+    assert_eq!(sample(&mut input, &mut session, 3), down);
+    assert_eq!(session.state_hash().unwrap(), hash);
+}
+
 /// The first two ports of a console with two knobs and one button.
 #[test]
 fn a_knob_controller_works_without_sticks() {

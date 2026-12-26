@@ -142,3 +142,32 @@ option-odyssey-vertical = 垂直同期
 option-odyssey-vertical-locked = 安定
 # Context: Magnavox Odyssey vertical hold choice: the picture may drift slowly. Room: ~28 characters.
 option-odyssey-vertical-free = フリーラン
+
+# Context: Controls, Odyssey player knob that positions the player from left to right. Room: ~20 characters.
+control-odyssey-control-horizontal = 左右位置
+# Context: Controls, Odyssey player knob that positions the player from top to bottom. Room: ~20 characters.
+control-odyssey-control-vertical = 上下位置
+# Context: Controls, Odyssey knob marked ENGLISH, which sets ball height. Keep the printed name. Room: ~20 characters.
+control-odyssey-control-english = English
+# Context: Controls, RESET on the Odyssey player unit serves the ball. Room: ~16 characters.
+control-odyssey-control-reset = リセット
+# Context: Controls and Console controls, Odyssey ball speed knob. Room: ~20 characters.
+control-odyssey-console-speed = 速度
+# Context: Controls and Console controls, Odyssey knob that positions the wall. Room: ~20 characters.
+control-odyssey-console-center = 中央位置
+# Context: Controls, trigger on the Odyssey light rifle. Room: ~18 characters.
+control-odyssey-rifle-trigger = 引き金
+# Context: Controls, pump action on the Odyssey light rifle to bring back the target. Room: ~18 characters.
+control-odyssey-rifle-pump = 再装填
+# Context: Controls, light seen by the Odyssey rifle at the mouse pointer. Room: ~18 characters.
+control-odyssey-rifle-light = 光量
+# Context: Controls, heading for the Odyssey jack that takes the rifle. Room: ~24 characters.
+settings-odyssey-accessory = アクセサリー端子
+# Context: Odyssey Controls page, default gamepad layout and the purpose of the ENGLISH knob and RESET button. Room: three lines.
+settings-odyssey-controls = 各プレイヤーはゲームパッドを1台ずつ使えます。初期設定では左スティックで自分の位置を、右スティックでボールの高さ（English）を調整します。リセットを押すとサーブします。
+# Context: Odyssey status bar, after the name of the console board. The game card is part of the build. Room: ~18 characters.
+shell-board-source-odyssey = 内蔵カード
+# Context: Odyssey status bar tooltip, how to use a personal image of a screen sheet. Use the Screen overlay menu name. Room: two lines.
+shell-board-source-odyssey-description = 「画面オーバーレイ」で自分の画像をゲーム画面に重ねられます。
+# Context: Odyssey status bar tooltip for a card that powers the light rifle. Pump is the name of the control. Room: two lines.
+shell-odyssey-rifle = 光線銃が接続されています。マウスで狙って撃ち、命中したら「再装填」で標的を元に戻します。

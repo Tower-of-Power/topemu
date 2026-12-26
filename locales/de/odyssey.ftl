@@ -142,3 +142,32 @@ option-odyssey-vertical = Bildfang
 option-odyssey-vertical-locked = Ruhig
 # Context: Magnavox Odyssey vertical hold choice: the picture may drift slowly. Room: ~28 characters.
 option-odyssey-vertical-free = Freilaufend
+
+# Context: Controls, Odyssey player knob that positions the player from left to right. Room: ~20 characters.
+control-odyssey-control-horizontal = Waagerecht
+# Context: Controls, Odyssey player knob that positions the player from top to bottom. Room: ~20 characters.
+control-odyssey-control-vertical = Senkrecht
+# Context: Controls, Odyssey knob marked ENGLISH, which sets ball height. Keep the printed name. Room: ~20 characters.
+control-odyssey-control-english = English
+# Context: Controls, RESET on the Odyssey player unit serves the ball. Room: ~16 characters.
+control-odyssey-control-reset = Reset
+# Context: Controls and Console controls, Odyssey ball speed knob. Room: ~20 characters.
+control-odyssey-console-speed = Geschwindigkeit
+# Context: Controls and Console controls, Odyssey knob that positions the wall. Room: ~20 characters.
+control-odyssey-console-center = Mitte
+# Context: Controls, trigger on the Odyssey light rifle. Room: ~18 characters.
+control-odyssey-rifle-trigger = Abzug
+# Context: Controls, pump action on the Odyssey light rifle to bring back the target. Room: ~18 characters.
+control-odyssey-rifle-pump = Nachladen
+# Context: Controls, light seen by the Odyssey rifle at the mouse pointer. Room: ~18 characters.
+control-odyssey-rifle-light = Licht
+# Context: Controls, heading for the Odyssey jack that takes the rifle. Room: ~24 characters.
+settings-odyssey-accessory = Zubehöranschluss
+# Context: Odyssey Controls page, default gamepad layout and the purpose of the ENGLISH knob and RESET button. Room: three lines.
+settings-odyssey-controls = Jeder Spieler kann ein Gamepad verwenden. Standardmäßig bewegst du deine Figur mit dem linken Stick und steuerst die Ballhöhe (English) mit dem rechten. Drücke zum Aufschlag Reset.
+# Context: Odyssey status bar, after the name of the console board. The game card is part of the build. Room: ~18 characters.
+shell-board-source-odyssey = Integrierte Karte
+# Context: Odyssey status bar tooltip, how to use a personal image of a screen sheet. Use the Screen overlay menu name. Room: two lines.
+shell-board-source-odyssey-description = Mit Bildschirmfolie kannst du ein eigenes Bild über das Spiel legen.
+# Context: Odyssey status bar tooltip for a card that powers the light rifle. Pump is the name of the control. Room: two lines.
+shell-odyssey-rifle = Das Lichtgewehr ist angeschlossen. Ziele und schieße mit der Maus. Nach einem Treffer holst du das Ziel mit Nachladen zurück.

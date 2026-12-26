@@ -195,6 +195,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.refresh_font_fallbacks();
         // The rows of the build are named by catalogue messages.
         if !self.library.built_in().is_empty() {
+            let second = self
+                .compare
+                .as_mut()
+                .map(super::compare::Compare::running_mut);
+            for game in self.game.iter_mut().chain(second) {
+                if let Some(entry) = self.library.declared(&game.locator) {
+                    game.title = self.bridge.locale().t(entry.name);
+                }
+            }
+            if let Some(key) = self.settings_window.game()
+                && let Some((_, entry)) = self
+                    .library
+                    .built_in()
+                    .iter()
+                    .find(|(_, entry)| entry.key == key)
+            {
+                self.settings_window
+                    .set_game_title(self.bridge.locale().t(entry.name));
+            }
             self.publish_library();
         }
     }
