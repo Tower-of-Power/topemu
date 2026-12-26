@@ -2461,6 +2461,7 @@ mod tests {
         };
         let (mut desktop, mut explicit, mut replay) = (make(), make(), make());
         input.observe_declared(&declared_devices(desktop.ports()));
+        let mut prev_p2_left = false;
         for (field, step) in STEPS.iter().enumerate() {
             let cut = desktop.cut();
             assert_eq!(cut.edge, field as u64 * SmsBoard::Sc3000Ntsc.field_ticks());
@@ -2469,7 +2470,14 @@ mod tests {
                     desktop.push_event(event)
                 })
                 .unwrap();
-            for (port, buttons) in [(0, 0), (1, u16::from(step.p2_left) << Button::Left as u8)] {
+            let p2 = u16::from(step.p2_left) << Button::Left as u8;
+            let pads = if step.p2_left != prev_p2_left {
+                [(1, p2), (0, 0)]
+            } else {
+                [(0, 0), (1, p2)]
+            };
+            prev_p2_left = step.p2_left;
+            for (port, buttons) in pads {
                 explicit
                     .push_event(HostEvent {
                         at: Some(cut),
