@@ -869,6 +869,8 @@ fn a5200_scrolled_text_matches_exact_across_delayed_pm_dma_and_dli() {
             assert!(play.machine().antic.nmi());
         }
     }
+    assert!(play.machine().probe.memory_dma > 0, "scrolled text");
+    assert_eq!(model.machine().probe.memory_dma, 0);
     assert!(trace.obs.events.iter().any(|event| matches!(
         event,
         ProbeEvent::After { addr: 0xfffa, at, .. } if *at >= g(15, 8)
