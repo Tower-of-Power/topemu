@@ -923,8 +923,10 @@ fn mapper_148_conflict_samples_the_selected_bank_across_reset() {
         assert_eq!(&*cart.board_identity_bytes(), &[b'T', 148, 0, 0, 0, 1, 0]);
         assert_prg(cart, 0x8001, 0);
         assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
+        // The last address below the ROM window must leave both banks alone.
         write(cart, 0x7fff, 0xff);
         assert_eq!(cart.peek_cpu(0xffff, 0), CpuReadResult::Driven(0x0b));
+        assert_eq!(cart.peek_ppu(0, &CIRAM), 0);
         write(cart, 0xffff, 0xff);
         assert_prg(cart, 0x8001, 4);
         assert_eq!(cart.peek_ppu(0x1fff, &CIRAM), 31);
