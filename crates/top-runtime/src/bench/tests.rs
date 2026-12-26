@@ -1493,6 +1493,46 @@ mod keyed_bench_fixture {
             &mut self.sinks[usize::from(seat.0)]
         }
     }
+
+    pub(super) fn spawn_seat(
+        bench: &BenchRuntime,
+        clock: &VirtualClock,
+        name: &str,
+        decl: &'static DeviceKeys,
+        seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>,
+    ) -> (Runtime, FrameReceiver) {
+        let input = Input::for_layout(
+            ScriptedInput::default(),
+            default_bindings(),
+            crate::input::Layout::Declared,
+        );
+        let options = RuntimeOptions {
+            input: Some(input),
+            bench: bench.place(name.into(), [1; 32], [2; 32]),
+            ..RuntimeOptions::default()
+        };
+        Runtime::spawn_with(clock.clone(), None, options, move |_| {
+            Ok(KeyedSession::new(decl, seen))
+        })
+        .unwrap()
+    }
+
+    pub(super) fn make_seat(
+        name: &str,
+        decl: &'static DeviceKeys,
+        seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>,
+    ) -> FieldSeat {
+        let opened = driver::Opened {
+            session: Box::new(KeyedSession::new(decl, seen)),
+            saves: Vec::new(),
+            pce_save_dir: None,
+            refused: Vec::new(),
+            content: Vec::new(),
+        };
+        FieldSeat::open(opened, name.into(), [1; 32], [2; 32])
+            .unwrap()
+            .0
+    }
 }
 
 /// Full-bench proof for ADR-0067 step 9 (§8 B2, B3, B5 + acceptance test 9):
@@ -1501,26 +1541,21 @@ mod keyed_bench_fixture {
 /// a bench event); and the recorded bench log replays without a keyboard.
 #[test]
 fn two_keypads_one_keyboard_held_route_release_and_log_replay() {
-    use keyed_bench_fixture::{KeyedSession, ReplayHost};
-    use top_host_api::{DeviceKeys, KeySet};
+    use keyed_bench_fixture::{ReplayHost, make_seat, spawn_seat};
+    use top_host_api::KeySet;
     use top_session::{coleco::HAND_KEYS, intv::KEYS as INTV_KEYS};
     use top_workbench::{Bench, Replay};
 
     let mut script = ScriptedInput::default();
-    script.push(
-        1,
-        ControlChange {
-            control: Control::Key(0x1e),
-            pressed: true,
-        },
-    );
-    script.push(
-        1,
-        ControlChange {
-            control: Control::Key(0x59),
-            pressed: true,
-        },
-    );
+    for usage in [0x1e, 0x59] {
+        script.push(
+            1,
+            ControlChange {
+                control: Control::Key(usage),
+                pressed: true,
+            },
+        );
+    }
 
     let clock = VirtualClock::default();
     let bench = BenchRuntime::start(
@@ -1535,25 +1570,10 @@ fn two_keypads_one_keyboard_held_route_release_and_log_replay() {
 
     let seen_left = Arc::new(Mutex::new(Vec::new()));
     let seen_right = Arc::new(Mutex::new(Vec::new()));
-    let spawn_seat =
-        |name: &str, decl: &'static DeviceKeys, seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>| {
-            let input = Input::for_layout(
-                ScriptedInput::default(),
-                default_bindings(),
-                crate::input::Layout::Declared,
-            );
-            let options = RuntimeOptions {
-                input: Some(input),
-                bench: bench.place(name.into(), [1; 32], [2; 32]),
-                ..RuntimeOptions::default()
-            };
-            Runtime::spawn_with(clock.clone(), None, options, move |_| {
-                Ok(KeyedSession::new(decl, seen))
-            })
-            .unwrap()
-        };
-    let (left_rt, _left_frames) = spawn_seat("coleco", &HAND_KEYS, Arc::clone(&seen_left));
-    let (right_rt, _right_frames) = spawn_seat("intv", &INTV_KEYS, Arc::clone(&seen_right));
+    let (left_rt, _left_frames) =
+        spawn_seat(&bench, &clock, "coleco", &HAND_KEYS, Arc::clone(&seen_left));
+    let (right_rt, _right_frames) =
+        spawn_seat(&bench, &clock, "intv", &INTV_KEYS, Arc::clone(&seen_right));
 
     let router = InputRouter::new(vec![
         Route::Seat {
@@ -1613,19 +1633,6 @@ fn two_keypads_one_keyboard_held_route_release_and_log_replay() {
     };
     let replay_left = Arc::new(Mutex::new(Vec::new()));
     let replay_right = Arc::new(Mutex::new(Vec::new()));
-    let make_seat =
-        |name: &str, decl: &'static DeviceKeys, seen: Arc<Mutex<Vec<(DevicePath, KeySet)>>>| {
-            let opened = driver::Opened {
-                session: Box::new(KeyedSession::new(decl, seen)),
-                saves: Vec::new(),
-                pce_save_dir: None,
-                refused: Vec::new(),
-                content: Vec::new(),
-            };
-            FieldSeat::open(opened, name.into(), [1; 32], [2; 32])
-                .unwrap()
-                .0
-        };
     let mut replay_bench = Bench::power_on(
         vec![
             (make_seat("coleco", &HAND_KEYS, Arc::clone(&replay_left)), 0),

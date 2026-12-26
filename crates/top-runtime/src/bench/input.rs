@@ -1322,7 +1322,7 @@ mod tests {
         }
 
         /// ADR-0067 §8 B3: two different keypad machines, two host players, one
-        /// host keyboard — number row plays player 1's ColecoVision, numeric
+        /// host keyboard — number row plays player 1's Coleco keypad, numeric
         /// keypad plays player 2's Intellivision, and keyboard pad controls
         /// stay on player 1 only.
         #[test]
