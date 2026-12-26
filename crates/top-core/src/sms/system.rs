@@ -524,6 +524,14 @@ impl SmsExt for System<Sms> {
         Ok(())
     }
 
+    fn sample_sg_pen(&mut self, pen: cart::tablet::Pen) -> Result<(), SubmitError> {
+        self.access(&KEY).drive(|machine| {
+            let tablet = machine.cartridge.tablet_mut().ok_or(SubmitError::Invalid)?;
+            tablet.set_pen(pen);
+            Ok(())
+        })
+    }
+
     fn sms_input_slots_remaining(&self) -> usize {
         self.machine().bus.input_slots_remaining()
     }
@@ -647,6 +655,7 @@ impl SmsDebugExt for System<Sms> {
                 &m.cartridge,
                 &m.bus.io,
                 address,
+                self.cut().edge,
             )
         }
     }

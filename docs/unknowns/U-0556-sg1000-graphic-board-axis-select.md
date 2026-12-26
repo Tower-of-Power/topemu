@@ -30,4 +30,4 @@ Run the drawing cartridge with its board, or read how its program uses the two v
 
 ## Current implementation choice
 
-1 is horizontal and 0 is vertical (`crates/top-cart/src/sms/tablet.rs:120-128`), as in the code of both emulators. No cartridge uses the model yet, and no hardware observation confirms the level.
+1 is horizontal and 0 is vertical (`crates/top-cart/src/sms/tablet.rs:143-149`), as in the code of both emulators. No hardware observation confirms the level.

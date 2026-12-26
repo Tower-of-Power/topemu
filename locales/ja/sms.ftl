@@ -39,3 +39,6 @@ debug-sms-fault-palette-text = 画面のライン { $line }、ピクセル { $co
 debug-sms-fault-port = 応答のないポートを読み取りました
 # Context: Master System Guest faults panel, description (also in the copied prompt): $port is a hexadecimal port number such as $DE. $DC and $DD are port numbers, keep them. Room: a paragraph.
 debug-sms-fault-port-text = Z80 が I/O ポート { $port } を読みましたが、この本体ではどのデバイスも応答しません。値は本体のモデルによって変わるため、実機では動作が変わる可能性があります。コントローラーは $DC と $DD で読んでください。
+
+# Context: Input for the SG-1000 Graphic Board, shown after its name in the cartridge menu. Room: ~26 characters.
+control-sg-tablet-pen = ペン（マウスまたはタッチ）

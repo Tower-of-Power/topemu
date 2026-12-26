@@ -23,26 +23,9 @@ const PORTS: &[PortDecl] = &[
             keys: Some(&SC_KEYBOARD),
         }],
     },
-    PortDecl {
-        path: DevicePath::port(0),
-        label: "Port 1",
-        devices: &[DeviceDecl {
-            id: 1,
-            label: "SG/SC pad",
-            controls: None,
-            keys: None,
-        }],
-    },
-    PortDecl {
-        path: DevicePath::port(1),
-        label: "Port 2",
-        devices: &[DeviceDecl {
-            id: 1,
-            label: "SG/SC pad",
-            controls: None,
-            keys: None,
-        }],
-    },
+    super::sg1000::PAD_ONE,
+    super::sg1000::PAD_TWO,
+    super::sg1000::TABLET,
 ];
 
 impl FamilyRuntime for Sc3000 {
@@ -78,7 +61,13 @@ mod tests {
     fn the_port_list_matches_the_session() {
         for board in [SmsBoard::Sc3000Ntsc, SmsBoard::Sc3000Pal] {
             let mut session = boot_sc(board);
-            super::super::check_ports(PORTS, session.ports()).unwrap();
+            // The keyboard and pads are present without the optional cartridge.
+            super::super::check_ports(&PORTS[..3], session.ports()).unwrap();
+            let mut tablet = SmsSettings::new(board)
+                .with_cartridge_board(top_session::SmsBoardChoice::from_key("sg-tablet"))
+                .load(sc::probe(), None, None, NonZeroU64::MIN)
+                .unwrap();
+            super::super::check_ports(PORTS, tablet.ports()).unwrap();
         }
     }
 

@@ -2656,6 +2656,11 @@ impl SmsSettings {
             sms::Provenance::Default => String::from("Inferred from the cartridge size."),
             sms::Provenance::Override => String::from("You chose this board."),
             sms::Provenance::Manifest => String::from("Selected by cartridge manifest."),
+            sms::Provenance::Exception {
+                compatibility: false,
+                reference,
+                ..
+            } => alloc::format!("SHA-256 → {reference}."),
             sms::Provenance::Exception { reference, .. } => {
                 alloc::format!("Board chosen by a compatibility exception ({reference}).")
             }

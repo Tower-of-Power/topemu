@@ -2771,7 +2771,11 @@ fn cartridge_page(
             .iter()
             .map(|(key, label)| OptionValue {
                 key: key.clone(),
-                label: label.clone(),
+                label: if key == "sg-tablet" {
+                    format!("{label} · {}", t!("control-sg-tablet-pen"))
+                } else {
+                    label.clone()
+                },
             })
             .collect(),
         default: page
