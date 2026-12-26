@@ -7,70 +7,76 @@ Nobody has to build or test the workspace on their own machine for the gate.
 
 ## What runs
 
-| Check | What it proves |
-| --- | --- |
-| `prepare` | Finds out whether the change needs the jobs that compile, and assembles the open Mega Drive firmware for them. |
-| `format, lints and locks` | `cargo fmt`, the architecture and hack-registry lint, translations, the unknowns ledger, spec extracts, generated tables, CPU action revisions and savestate schemas against `main`, and the tests of the tools. |
-| `clippy, workspace (Linux)` | `cargo clippy --workspace --all-targets`, warnings denied. |
-| `build the tests` | Compiles every test once, with the counters that some tests read. Every test job below runs from this build. It also runs the tests that cargo-nextest cannot list and the documentation tests. |
-| `tests n` | The other tests that the change can break, split over one to six shards. `main` and tags run every test. |
-| `tests with assembled programs` | The tests that need a program built from `testroms/`: 32X boot, the desktop app without a display, the OpenGL shaders in software. |
-| `tests, quarantine (does not block)` | The tests of `tools/ci/quarantine.txt`. |
-| `gate` | Fails unless every check above, except the quarantine, passed or had nothing to do. |
+Pull requests and merge groups check affected packages on Linux x86-64.
+A merge to `main` does not start a second run. The full workspace runs daily
+at 04:00 UTC on the default branch and on `v*` tags. To check a branch by hand,
+choose **Actions → Checks → Run workflow**. The default `full` checks the
+workspace. `targeted` compares the chosen commit with its first parent.
 
-`gate` is the check to look at, and the only one to require in a branch rule.
-GitHub counts a skipped job as a success, also when it was skipped because the
-job before it failed. `gate` tells the two apart.
-
-A pull request is checked on one platform, Linux x86-64. A `v*` tag also runs
-the type-check of the other targets, the measurement build of the core and the
+Release runs the full checks before building the desktop app. Pre-release
+does the same unless the owner clears `run_checks`. A `v*` tag also runs the
+type-check of the other targets, the measurement build of the core and the
 tests on Windows and macOS.
 
-The libretro scripts (`tools/libretro-*`) are not part of the gate while that
-port is on hold. The unit tests of its crates still run.
+| Check | What it proves |
+| --- | --- |
+| `prepare` | Selects packages and assembles the open Mega Drive firmware and diagnostic tools when needed. |
+| `format, lints and locks` | `cargo fmt`, architecture and hack-registry lint, translation checks and `top-i18n` tests, unknowns ledger, spec extracts, generated tables, CPU action revisions and savestate schemas against the base, and tests of the tools. |
+| `clippy (Linux)` | Checks all targets of the selected packages with warnings denied. |
+| `build the tests` | Builds the selected packages' tests once with their coverage counters. Runs the selected SDL tests that nextest cannot list and the documentation tests of `top-state` when selected. |
+| `tests n` | Runs the blocking tests from the archive, split over one to six shards. |
+| `tests with assembled programs` | Runs when the selection includes `top-core`, `top-app`, `compat-sweep`, `top-gfx-gl` or `top-probe`. Checks 32X boot, the headless app, software OpenGL shaders and compressed debug symbols. |
+| `tests, quarantine (does not block)` | Runs the tests in `tools/ci/quarantine.txt` on full runs only. |
+| `gate` | Requires successful preparation, fast checks and all jobs the plan calls for. |
+
+`gate` is the only check to require in a branch rule. GitHub counts a skipped
+job as a success, even when it was skipped because a dependency failed. The
+gate checks each dependency. It allows unused shards and an explicitly
+unneeded programs job, and always rejects failures.
+
+The libretro scripts (`tools/libretro-*`) are outside the gate while that port
+is on hold. The unit tests of its crates still run when selected.
 
 ## Drafts
 
-A draft runs only `prepare`, `format, lints and locks` and
-`clippy, workspace (Linux)`. It has no `gate`: its last check is called
-`draft, tests not run`. Open the pull request as a draft, and mark it as ready
-when those checks are green. That starts a full run. Going back to a draft does
-not stop a run; the next push does.
-
-If a job of a draft fails, that last check is skipped, because it has nothing to
-add. The last check of a cancelled run does not start, so the run ends at once
-and the next run of the pull request can begin.
-
-Closing or merging a pull request cancels its run.
+A draft runs `prepare`, `format, lints and locks` and, for code changes,
+`clippy (Linux)`. Its last check is called `draft, tests not run`. A draft
+never produces a `gate` check. Marking it ready starts the checks again with
+the selected tests. Going back to draft does not stop a run. The next push
+does. Closing or merging a pull request cancels its run.
 
 ## Changes to text only
 
 A pull request that changes only Markdown, files under `docs/` or translations
-skips the jobs that compile. Their names still report. A text file that Rust
-code reads counts as code, and so does `locales/en-US/`: see
-`tools/ci/needs-code.sh`.
+usually needs only preparation and the fast checks. A text file that code
+reads counts as code, and so does `locales/en-US/`. See `tools/ci/needs-code.sh`.
 
-## Which tests a pull request runs
+## Which packages a pull request checks
 
-`tools/ci/affected.py` finds the crate of each changed file. It selects that
-crate, every crate built with it, directly or through others, and every crate
-that has one of those as a dev-dependency or whose sources name a file in one of
-their folders. All of them are compiled; only the selected tests run. The summary
-of the run names the crates, what each changed file selected, and how many
-tests of each crate ran.
+Run `tools/ci/affected.py <base commit>` to see the plan for HEAD. Clippy and
+the nextest archive use the same Cargo package list. Cargo also builds the
+dependencies those packages need. The run summary explains the selection and
+reports the number of blocking tests per crate.
 
-Every test runs when the change touches:
+- A crate change, including its manifest or build script, selects the crate,
+  its direct and transitive dependents, and crates that test with them or
+  read their files. Markdown outside a crate selects its readers and their
+  dependents. An unowned reader requires a full check.
+- Changes confined to `workspace.members` select the affected members still
+  present. If none remain and nothing else needs checking, only fast checks
+  run after preparation. The lockfile may change entries for selected workspace packages
+  and add new dependencies used only by edited manifests. Changes to existing
+  dependency versions, removals and other workspace settings require a full run.
+- A family schema selects its standalone identity tests in `top-systems` if
+  the family has a file there, otherwise in `top-core`. The shared schema
+  selects both. The file format also selects `top-state`.
+- Translation files select `top-i18n`. The English sources and
+  `locales/sources.lock` also select `top-ui` when the change needs code jobs.
+- Changes outside these rules, including toolchain or CI configuration,
+  firmware and test programs, select the whole workspace.
 
-- a `Cargo.toml` or `Cargo.lock`, or a `build.rs`, in any folder;
-- any file outside the folders of the crates: `.cargo/`, `.config/`, `.github/`,
-  `tools/ci/`, `schemas/`, `locales/`, `testroms/`, `corpus/`, `firmware/` and
-  the rest.
-
-A Markdown file outside the crates that no source names selects nothing.
-
-Every 3000 tests get a shard, up to six. The other shards are skipped.
-`main` runs every test after the merge, so a test that a pull request did not
-select can fail there. Fix the selection as well as the test.
+Every 3000 tests get a shard, up to six. If a full run finds a regression
+missed by a pull request, fix the selection as well as the test.
 
 ## A picture test that fails only on GitHub
 
@@ -101,8 +107,9 @@ green run proves the merge with the `main` of that time.
 ## Proof that a test ran
 
 The log of a test job names only the slow and the failed tests. Each `tests n`
-job and the quarantine job upload a JUnit file, `results-<job>`, that names every
-test that ran, with its result, time and output. To find a test in a run:
+job uploads JUnit XML as `results-tests-<n>`, and the quarantine job uploads
+`results-quarantine`. Each names every test that ran, with its result, time and
+output. To find a test in a run:
 
 ```sh
 gh run download <run id> --pattern 'results-*' --dir results
@@ -119,8 +126,8 @@ Fix the cause in the pull request. Do not run a failed job again until it
 passes. If `main` itself is red, say so in the pull request and link the issue.
 
 A test that fails for a reason outside the change can go in
-`tools/ci/quarantine.txt`, with an open issue. It then runs in the job that
-does not block. The pull request that fixes the test removes the line. Do not
+`tools/ci/quarantine.txt`, with an open issue. It then runs in the non-blocking
+job on full runs. The pull request that fixes the test removes the line. Do not
 delete such a test or mark it `#[ignore]`.
 
 ## Tests that need external media
@@ -135,11 +142,12 @@ test, run it where the media is and give the result in the pull request.
 
 ## Caches and artifacts
 
-Only a run of `main` saves a build cache. A pull request reads it and cannot
-change it. The jobs use no secret and a read-only token.
+Full scheduled, manual and tag runs on `main` or a tag save the Clippy and test
+build caches. A pull request reads the caches and cannot change them.
+The jobs use no secret and a read-only token.
 
 The cache of the test build grows, because each run adds what it compiled and
-nothing removes the older crates. A run of `main` deletes a build above 15 GB
+nothing removes the older crates. A cache writer discards a build above 15 GB
 unpacked, compiles everything and says so in its summary: `cache dropped at N GB,
 cold build`. A new build is 9 GB unpacked and 2.2 GB packed. One run adds up to
 6 GB unpacked. So a saved build has at most about 21 GB, which is below 5 GB
@@ -170,5 +178,6 @@ If a build script starts to watch another folder (`cargo:rerun-if-changed`), add
 the folder to `WATCHED` in that script and to this table. If there is no record of
 the cached build, or it is from another compiler, everything compiles.
 
-After the build, the job fails in two cases: a folder of the table changed and its
-crate did not compile, or a build script watches a folder that is not in `WATCHED`.
+After the build, the job fails if a selected crate did not recompile after one
+of its watched folders changed. Every new build script output is also checked
+for watched folders missing from `WATCHED`, including on targeted runs.
