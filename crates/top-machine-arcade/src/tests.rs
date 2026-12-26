@@ -212,3 +212,104 @@ fn cps1_socket_lanes_fill_every_bank_exactly_once() {
         }
     }
 }
+
+#[test]
+fn frogger_clone_sockets_and_signature_checks() {
+    use crate::{RegionId, ScreenOrientation, frogger};
+    for (name, main) in [
+        ("frogger", &[0x5976_96d6, 0xb6e6_fcc3, 0xaca2_2ae0][..]),
+        ("froggers1", &[0x5976_96d6, 0xb6e6_fcc3, 0xed86_6bab][..]),
+        (
+            "froggers2",
+            &[0xefab_0c79, 0xaeca_9c13, 0xdd25_1066, 0xbf29_3a02][..],
+        ),
+    ] {
+        let game = REGISTRY.game(name).unwrap();
+        assert_eq!(game.driver.board_id, BoardId::Frogger);
+        assert_eq!(game.driver.screen.orientation, ScreenOrientation::Rot270);
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        assert_eq!(layout.loads().len(), main.len() + 6);
+        for load in layout.loads() {
+            let e = load.entry;
+            let (length, crc) = match e.region {
+                RegionId::MainCpu => (4096, main[e.offset / 4096]),
+                RegionId::AudioCpu => (
+                    2048,
+                    [0xe8ab_0256, 0x7380_a48f, 0x31d7_eb27][e.offset / 2048],
+                ),
+                RegionId::Graphics => (2048, [0x05f7_d883, 0xf524_ee30][e.offset / 2048]),
+                RegionId::Other(0) => (32, 0x4137_03bf),
+                _ => panic!("unexpected socket"),
+            };
+            assert_eq!((e.length, e.crc32), (length, crc));
+            assert_ne!(e.sha1, [0; 20]);
+        }
+        assert!(assemble_regions(&layout, &[][..]).is_err());
+    }
+    let empty =
+        assemble_regions(&REGISTRY.resolve(test_board::GAME.set).unwrap(), &[][..]).unwrap();
+    assert!(Arcade::from_game(&frogger::GAME, &empty, &[0], None, NonZeroU64::MIN).is_err());
+    let layout = REGISTRY.resolve(frogger::DIAGNOSTIC.set).unwrap();
+    let [mut main, sound] = frogger::diagnostic_programs();
+    main[1] ^= 1;
+    assert!(matches!(
+        assemble_regions(
+            &layout,
+            &[("6ae1aecf", main.as_slice()), ("sound", sound.as_slice())][..]
+        ),
+        Err(crate::RomError::WrongHash(_))
+    ));
+}
+
+#[test]
+fn frogger_file_and_rewind_resume_both_cpus_mid_scanline() {
+    use crate::frogger;
+    let game = REGISTRY.game("frogger_diag").unwrap();
+    let [main, sound] = frogger::diagnostic_programs();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(game.set).unwrap(),
+        &[("main", main.as_slice()), ("sound", sound.as_slice())][..],
+    )
+    .unwrap();
+    let boot = |dips| Arcade::from_game(game, &regions, &[dips], None, NonZeroU64::MIN).unwrap();
+    assert!(Arcade::from_game(game, &regions, &[0], Some(&[]), NonZeroU64::MIN).is_err());
+    let mut system = boot(0xff);
+    let mut input = CabinetInput::IDLE;
+    input.players[0].bits = Player::UP | Player::START;
+    input.players[1].bits = Player::LEFT;
+    input.switches.bits = Switch::COIN2 | Switch::SERVICE1;
+    system.arcade_set_inputs(input).unwrap();
+    run(&mut system, 51_239);
+    let mut scratch = system.state_scratch();
+    let mut rewind = vec![0; system.arcade_positional_len()];
+    system.arcade_encode(&mut rewind, &mut scratch).unwrap();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut directory = Directory::new(count);
+    let expected = run(&mut system, frogger::FRAME_TICKS * 2);
+    assert_eq!(expected.frames.len(), 2);
+    assert_eq!(expected.frames[0].0, 240 * 384 - 1);
+    assert_eq!(expected.frames[0].1[0], 0xff00_0047);
+    assert_eq!(expected.frames[0].1[128], 0xff00_0000);
+    assert!(expected.samples.iter().any(|(_, s)| s[0] != 0));
+    system.arcade_reset().unwrap();
+    system.arcade_decode(&rewind, &mut scratch).unwrap();
+    assert_eq!(run(&mut system, frogger::FRAME_TICKS * 2), expected);
+    let mut other = boot(0xff);
+    other
+        .arcade_load_file(&file[..len], &mut scratch, &mut directory)
+        .unwrap();
+    assert_eq!(other.machine().inputs(), input);
+    assert_eq!(run(&mut other, frogger::FRAME_TICKS * 2), expected);
+    let mut wrong = boot(0xfe);
+    assert!(
+        wrong
+            .arcade_load_file(&file[..len], &mut scratch, &mut directory)
+            .is_err()
+    );
+    assert!(wrong.arcade_decode(&rewind, &mut scratch).is_err());
+    assert_eq!(wrong.cut(), Time::arcade(0));
+}

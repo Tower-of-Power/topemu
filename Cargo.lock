@@ -4258,6 +4258,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-arcade",
  "top-arcade-cps1",
+ "top-arcade-frogger",
  "top-core",
  "top-state",
  "top-time",

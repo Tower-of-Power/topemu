@@ -9,7 +9,7 @@ pub use top_arcade::*;
 pub mod drivers;
 mod run;
 mod state;
-pub use drivers::{ArcadeMachine, MACHINE_TAG, REGISTRY, Sink, test_board};
+pub use drivers::{ArcadeMachine, MACHINE_TAG, REGISTRY, Sink, frogger, test_board};
 pub use run::{Arcade, ArcadeExt};
 pub use state::{Parameters, Scalars};
 

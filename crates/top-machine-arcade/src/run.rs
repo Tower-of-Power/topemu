@@ -4,7 +4,7 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
-    test_board,
+    frogger, test_board,
 };
 use core::num::NonZeroU64;
 use top_core::{
@@ -59,6 +59,10 @@ impl Arcade {
                 )?),
                 instance,
             ),
+            (BoardId::Frogger, [bank]) if kept.is_none() => Self::start(
+                Machine::Frogger(frogger::Frogger::new(game, regions, *bank)?),
+                instance,
+            ),
             _ => Err(StateError::InvalidScalar),
         }
     }
@@ -74,9 +78,11 @@ impl Arcade {
         kept: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
-        let params = Parameters::new(test_board::GAME.driver, &[dips], regions, None);
         let machine = match board {
             BoardId::Cps1 => return Err(StateError::InvalidScalar),
+            BoardId::Frogger => {
+                return Self::from_game(&frogger::GAME, regions, &[dips], kept, instance);
+            }
             BoardId::TestBoard => {
                 if !test_board::DIPS.accepts(dips) {
                     return Err(StateError::InvalidScalar);
@@ -85,6 +91,12 @@ impl Arcade {
                     Some(bytes) => bytes.try_into().map_err(|_| StateError::InvalidScalar)?,
                     None => [0; test_board::NVRAM_LEN],
                 };
+                let params = Parameters::new(
+                    test_board::GAME.driver,
+                    &[dips],
+                    regions,
+                    crate::state::DriverConfig::Test,
+                );
                 Machine::TestBoard(test_board::TestBoard::new(params, nvram))
             }
         };

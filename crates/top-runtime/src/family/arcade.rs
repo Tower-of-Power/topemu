@@ -216,6 +216,7 @@ impl FamilyRuntime for Cabinets {
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
         rows.extend(dip_options());
+        rows.extend(board_options(top_core::arcade::BoardId::Frogger));
         rows.extend(mvs_options());
         rows
     }
@@ -486,5 +487,49 @@ mod tests {
                 .check_medium("cartridge", &Medium::Bytes(b"invalid".as_slice().into()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn frogger_verified_folder_boots_without_a_battery() {
+        let scratch = Scratch::new();
+        let options = game_options(&crate::content_key::image(b"frogger"));
+        assert_eq!(options.len(), 8);
+        assert!(
+            options
+                .iter()
+                .all(|row| row.key.starts_with("arcade_frogger_dip_"))
+        );
+        let folder = scratch.0.join("frogger_diag");
+        std::fs::create_dir(&folder).unwrap();
+        let [main, sound] = top_core::arcade::frogger::diagnostic_programs();
+        std::fs::write(folder.join("renamed-a"), main).unwrap();
+        let sound_path = folder.join("renamed-b");
+        std::fs::write(&sound_path, &sound).unwrap();
+        let mut config = Config::default();
+        config
+            .options
+            .insert("arcade_frogger_dip_3".into(), "1".into());
+        let load = || {
+            RUNTIME
+                .whole_set(&folder, &scratch.0, &config, false)
+                .unwrap()
+        };
+        let content = load().unwrap();
+        let start = RUNTIME
+            .prepare(&StartRequest {
+                config: &config,
+                content: &content,
+                firmware: &scratch.0,
+                key: "game",
+            })
+            .unwrap();
+        assert!(start.expected_save().unwrap().is_none());
+        let mut session = start.session().unwrap();
+        assert_eq!(session.options().value("arcade_frogger_dip_3"), Some("1"));
+        let frame = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
+        assert_eq!((frame.width, frame.height), (224, 256));
+        assert!(frame.visible && frame.peak > 0);
+        std::fs::write(sound_path, vec![0; sound.len()]).unwrap();
+        assert!(load().is_err());
     }
 }
