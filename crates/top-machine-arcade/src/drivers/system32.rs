@@ -238,8 +238,8 @@ impl Cabinet {
             } else {
                 pad & 7
             };
-            p.bits = (pad >> 5 & 5)
-                | (pad >> 3 & 10)
+            p.bits = (pad >> 5 & 0b0101)
+                | (pad >> 3 & 0b1010)
                 | (actions << 4)
                 | (u16::from(pins.starts >> seat & 1) << 10);
         }
@@ -273,7 +273,7 @@ impl Cabinet {
                     } else {
                         3
                     };
-                    ((bits & 5) << 5) | ((bits & 10) << 3) | (bits >> 4 & mask)
+                    ((bits & 0b0101) << 5) | ((bits & 0b1010) << 3) | (bits >> 4 & mask)
                 }
             };
         }
