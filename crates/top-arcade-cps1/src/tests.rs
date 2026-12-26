@@ -187,6 +187,68 @@ fn four_voices_stop_masks_inclusive_end_and_pin_seven() {
 }
 
 #[test]
+fn mono_routes_match_peak_and_rms_at_equal_input_levels() {
+    fn peak_and_rms(samples: [i16; 4]) -> (u16, i64) {
+        let peak = samples.into_iter().map(i16::unsigned_abs).max().unwrap();
+        let energy: i64 = samples.into_iter().map(|s| i64::from(s).pow(2)).sum();
+        (peak, (energy / 4).isqrt())
+    }
+
+    let reset = Sound::new().levels;
+    let mix = |fm, adpcm| audio::Latches { fm, adpcm, ..reset }.mono();
+    // The same waveform at both DAC widths, peak 28000 and RMS 20000 in i16.
+    let pcm = [-1750, -250, 250, 1750];
+    let left = pcm.map(|s| mix([s * 16, 0], 0));
+    let right = pcm.map(|s| mix([0, s * 16], 0));
+    let oki = pcm.map(|s| mix([0, 0], s));
+    let together = pcm.map(|s| mix([s * 16; 2], s));
+    assert_eq!(peak_and_rms(left), (9800, 7000));
+    assert_eq!(right, left);
+    assert_eq!(peak_and_rms(oki), (8400, 6000));
+    assert_eq!(together, pcm.map(|s| s * 16));
+    assert_eq!(mix([i16::MIN; 2], -2048), i16::MIN);
+    assert_eq!(mix([i16::MAX; 2], 2047), 32762);
+    assert_eq!(mix([i16::MAX; 2], i16::MAX), i16::MAX);
+    assert_eq!(mix([i16::MIN; 2], i16::MIN), i16::MIN);
+}
+
+#[test]
+fn active_fm_and_adpcm_latches_round_trip_before_next_mono_sample() {
+    let mut b = board(Profile::Ffight);
+    for (reg, value) in [(0x20, 0xc7), (0x80, 31), (0x08, 8)] {
+        b.sound.write(&b.regions, 0xf000, reg);
+        b.sound.write(&b.regions, 0xf001, value);
+    }
+    b.sound.write(&b.regions, 0xf002, 0x81);
+    b.sound.write(&b.regions, 0xf002, 0x10);
+    b.advance(2300, |_, _| {});
+    let levels = b.sound.levels;
+    assert_ne!(levels.fm[0], 0);
+    assert_eq!(levels.fm[0], levels.fm[1]);
+    assert_eq!(levels.adpcm, 30);
+    let mut live = synced(b);
+    let bytes = snapshot(&mut live);
+    let mut copy = synced(board(Profile::Ffight));
+    let mut scratch = Scratch::new(copy.sys.scalars());
+    decode(&mut copy, Form::Positional, &bytes, &mut scratch).unwrap();
+    assert_eq!(copy.sys.sound.levels.fm, levels.fm);
+    assert_eq!(copy.sys.sound.levels.adpcm, 30);
+    let replay = |b: &mut Board| {
+        let mut samples = Vec::new();
+        b.advance(9000, |_, e| {
+            if let Event::Mono(sample) = e {
+                samples.push(sample);
+            }
+        });
+        samples
+    };
+    let expected = replay(&mut live.sys);
+    assert_eq!(expected[0], levels.mono());
+    assert_eq!(replay(&mut copy.sys), expected);
+    assert_eq!(snapshot(&mut live), snapshot(&mut copy));
+}
+
+#[test]
 fn cabinet_and_home_wiring_for_each_switch() {
     for profile in [Profile::Sf2, Profile::Sfzch] {
         let home = profile == Profile::Sfzch;

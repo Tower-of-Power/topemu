@@ -311,6 +311,30 @@ fn uart_through_the_registers() {
     assert_eq!(file.read(0x2d), 0x02);
 }
 
+/// Quirk 20: keep the current timer phase and report transitions only.
+#[test]
+fn serial_edges_follow_timer_matches_across_a_split_bit() {
+    let mut file = RegisterFile::reset();
+    file.write(0x51, 3);
+    file.write(0x50, TIMER_RUN);
+    file.run(5, true); // One period left until the first match.
+    file.write(0x2e, TRANSMIT | NO_PARITY);
+    file.write(0x2b, 0x03);
+    let mut whole = file;
+    let mut edges = Vec::new();
+    whole.run_with_serial(2_000, true, |at, high| edges.push((at, high)));
+    // At 192 periods per bit, 03h changes level at data bits 0 and 2
+    // and at the stop bit. Five periods of timer 0 had already elapsed.
+    assert_eq!(edges, [(187, true), (571, false), (1_723, true)]);
+
+    let mut split = Vec::new();
+    for (from, to) in [(0, 186), (186, 187), (187, 403), (403, 2_000)] {
+        file.run_with_serial(to - from, true, |at, high| split.push((from + at, high)));
+    }
+    assert_eq!(split, edges);
+    assert_eq!(file, whole);
+}
+
 fn video_ram() -> Box<[u8; VIDEO_RAM_LEN]> {
     vec![0; VIDEO_RAM_LEN]
         .into_boxed_slice()

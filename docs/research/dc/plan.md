@@ -26,7 +26,7 @@ development units.
 
 | # | Decision | Alternative rejected, and why |
 |---|---|---|
-| D1 | The contract reference is Flycast, including its exact software renderer for pictures (corrected 2026-12-24: Flycast's current tree has no software renderer, so the reference for pictures is `refsw-offline`, read only; where it contradicts the Sega document the document wins, and [U-5223](../../unknowns/U-5223-dc-isp-tsp-internal-precision.md) says where); MAME's console driver is the second opinion for the drive and the AICA; WashingtonDC is the divergence arbiter where it runs the title. To be read in later sessions; whoever reads them may also implement. | redream or Demul: closed. MAME as the contract: incomplete and far from real time, so behaviour of whole titles cannot be compared. |
+| D1 | Flycast is the contract reference except for pictures. For pictures, read `refsw-offline` and give Sega's specification precedence where they differ ([R-03](pvr2.md), [ADR-0060](../../adr/0060-dreamcast-family.md)). MAME's console driver is the second opinion for the drive and the AICA. WashingtonDC arbitrates disagreements where it runs the title. | redream or Demul: closed. MAME as the contract: incomplete and far from real time, so behaviour of whole titles cannot be compared. |
 | D2 | The SH-4 is a new chip crate, `top-sh7750`, named after the manual's part group as `top-sh7604` is. It carries its own decode table and semantics written from the SH-4 manual. Sharing the integer subset with `top-sh7604` is a later ticket (SH4-26) that lands only if it changes neither the behaviour nor the speed of the SH-2. | A generic `top-superh` that both processors instantiate now: it would rewrite a crate that is under active speed work for the 32X, for about 140 small functions of saving. Extending `top-sh7604`: the pipeline, exceptions, FPU, MMU and on-chip modules are all different. |
 | D3 | Exact executes one instruction at a time with the manual's issue-rate and latency figures summed into a cycle count per instruction (no pipeline simulation, no cache model at first). The cache is modelled only where programs can see it: the store queues, the operand-cache RAM mode, MOVCA.L and the cache-block instructions as functional operations. | A pipeline- and cache-exact SH-4: no public test shows a title needs it; it would cost the reference its usability. Left open by unknown U-5204. |
 | D4 | The MMU is complete in Exact from the first cut: UTLB, ITLB, ASID, the four page sizes, the miss, protection and initial-write exceptions, LDTLB, and the store-queue translation. | Adding it when a title needs it: Windows CE titles and several others need it, and the fast engines must be designed around translation from the start. |
@@ -491,10 +491,10 @@ user setting, and later a part with its own screen.
    Until then the system is correct but slow. Mitigation: block time and the
    cached interpreter are processor-local and come first; the recompiler
    contract is an ADR before any back-end.
-2. **Renderer exactness.** The specification leaves rounding, sorting ties
-   and render timing open (U-5220..U-5228); the contract becomes the
-   reference's software renderer, which a research ticket must describe in our
-   words before the TSP tickets. The GPU renderer must equal it pixel for
+2. **Renderer exactness.** [R-03](pvr2.md) records the sort order and
+   the reference arithmetic. Hardware rounding, level selection and render
+   timing still need tests (U-5223, U-5227, U-5239, U-5228).
+   The GPU renderer must equal the software renderer pixel for
    pixel (D8), so per-pixel sorting, modifier volumes and rounding probably
    have to be computed in shaders instead of by fixed-function hardware.
 3. **Size and the number of kernel gaps.** 188 tickets and twelve gaps, three

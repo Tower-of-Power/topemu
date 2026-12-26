@@ -38,7 +38,7 @@ mod run;
 pub use run::{CpsChanger, CpsChangerExt};
 
 pub const MACHINE_TAG: [u8; 4] = *b"CPSC";
-pub const EPOCH: u32 = 1;
+pub const EPOCH: u32 = 2;
 pub static REGISTRY: DriverRegistry = DriverRegistry {
     games: &[GameDef {
         title: "Street Fighter Zero",

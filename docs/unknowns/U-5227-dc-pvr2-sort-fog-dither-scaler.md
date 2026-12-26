@@ -1,7 +1,7 @@
 ---
 system: dc
 component: "PowerVR2 renderer"
-question: "What is the order of the per-pixel translucent sort for equal depths, how is the fog table interpolated, what is the dither pattern, and what filter does the scaler apply?"
+question: "How does the chip round fog and scaler results, and what dither pattern and phase does it use?"
 impact: high
 impact_note: "the exact software renderer is the picture reference"
 filed_from: "[hardware research](../research/dc/README.md)"
@@ -9,8 +9,36 @@ filed_from: "[hardware research](../research/dc/README.md)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5227 — PowerVR2: sort ties, fog interpolation, dither and scaler
 
-- **Question** — For automatic sorting, which of two translucent fragments with equal depth is blended first; how the 128-entry fog table is indexed and interpolated from depth and the density register; the ordered-dither matrix used for 16-bit frame-buffer writes; the vertical scaler's and the flicker filter's weights; the weights of bilinear and trilinear filtering.
-- **Why it matters** — The plan (decision D7) makes the software renderer exact and the reference for the GPU renderer.
-- **What the references say** — The system architecture document gives formulas for fog and filtering in outline and names the dither and scaler controls; it does not give matrices or weights. Flycast adds a number from a pattern of four by four pixels before it cuts a component to its 16-bit form. It does settle the ties (§3.4.2.1 and §3.4.3): of two fragments with the same depth, the one that comes first in the list is behind the other.
-- **How it could be settled** — A research agent describing the reference renderer's rules in our own words (plan ticket R-03); frame captures of synthetic scenes from a console.
-- **Current implementation choice** — The fog table is interpolated with the eight bits of the mantissa below the index (`crates/top-pvr2/src/shade.rs`, quirk 10) and the bilinear weights are 1/256 of a texel (`texture.rs`, quirk 7). The frame buffer write (`frame.rs`, quirk 9) dithers with Flycast's pattern, which no console has confirmed, and does not scale vertically. The sort follows the document (`passes.rs`, quirk 4).
+## Settled
+
+- Sega, *Dreamcast / Dev.Box System Architecture* §§3.4.2.1 and 3.4.3
+  (`official`), places the earlier fragment behind the later one at equal
+  depths. [R-03](../research/dc/pvr2.md#which-fragments-contribute) explains
+  why the offline renderer loses one. Depth after sorting remains U-5240.
+- [PVR-22](../research/dc/README.md#frame-buffer-scaling-pvr-22) settles the
+  programmable filter weights and field selection (§§3.4.11–12, 8.4.2,
+  `official`). The 0x401 height follows figure 3-34 where the prose differs.
+
+## Question and impact
+
+Which fog fraction bits and rounding stages does the chip retain? Which
+dither pattern, phase and alpha treatment apply, and where does the scaler
+truncate? How does the last tile differ (§9, CORE bug 24)? These change
+frame-buffer bytes visible to software and to later texture reads. Bilinear
+precision is tracked in U-5223 and trilinear weights in U-5239.
+
+## Evidence and current choice
+
+[R-03](../research/dc/pvr2.md#fog) compares the pinned sources
+(`single-source` each). TopEmu interpolates fog with eight fraction bits
+and preserves both endpoints. It truncates after horizontal averaging,
+vertical filtering and ten-bit interpolation. It applies the 4×4 RGB
+dither in destination coordinates and leaves alpha alone. Flycast's GL
+path applies the pattern before resizing and increments alpha. The offline
+writer has neither filter nor dither. TopEmu omits the last-tile artefact.
+
+## How it could be settled
+
+Read back a texture with contrasting fog endpoints, flat colour ramps over
+a 4×4 block and a single bright line crossing a tile boundary. Vary the
+vertical step, field, write origin and dither enable separately.

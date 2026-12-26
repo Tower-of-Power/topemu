@@ -6,7 +6,7 @@
 - **Scope:** the Dreamcast console only. The arcade boards built from the same chips (NAOMI, NAOMI 2, Atomiswave and the others) are out of scope by owner decision; the chip crates do not prevent them.
 - **Unknown range:** U-5200..U-5299. Sub-ranges: 5200..5219 SH-4, 5220..5249 Holly and PowerVR2, 5250..5259 AICA, 5260..5269 GD-ROM, 5270..5279 Maple and its devices, 5280..5289 boot ROM, flash and board, 5290..5299 network and link.
 
-**Provenance.** Written from documentation-class sources only: the Hitachi / Renesas SH7750 manuals, Sega's developer documentation for the console, the ARM and Sanyo datasheets, public hardware wikis and reverse-engineering write-ups, and the documentation of test programs. The author did not open the source code of any emulator, any vendor source, or a disassembly of any firmware. The run that produced this note was one hour long: most of it was written from the author's recollection of those documents and was not re-read against them in the session. Such claims are marked `recalled`; a later research ticket (group R of the plan) re-reads each table against its document before code depends on it.
+**Provenance of the original survey.** Written from documentation-class sources only: the Hitachi / Renesas SH7750 manuals, Sega's developer documentation for the console, the ARM and Sanyo datasheets, public hardware wikis and reverse-engineering write-ups, and the documentation of test programs. The author did not open the source code of any emulator, any vendor source, or a disassembly of any firmware. The run that produced this note was one hour long: most of it was written from the author's recollection of those documents and was not re-read against them in the session. Such claims are marked `recalled`; a later research ticket (group R of the plan) re-reads each table against its document before code depends on it.
 
 **Checked against R3 (2026-12-24).** The full text of R3 was read for the memory map, the CORE, tile accelerator, Maple, GD-ROM and AICA registers and the control pad. The rows marked `official` for R3 agree with it. Corrected in the crates: the boot and flash ROM have no image in the upper half of area 0; the reset values of `SPG_CONTROL`, `Y_COEFF`, `FB_BURSTCTRL` and the three `SDRAM` registers; `SPG_TRIGGER_POS` is read only; the bank bit field of `TEXT_CONTROL` has five bits.
 
@@ -64,6 +64,10 @@ the limits of the guarantees for undefined FPU words.
 
 ## Holly: PowerVR2 CORE and tile accelerator
 
+[R-03](pvr2.md) compares the pinned offline renderer with Sega's rules and
+TopEmu's software renderer. It also covers Flycast's render timer and GL
+write path. Its source reading is separate from the original survey.
+
 | Fact | Evidence | Confidence |
 | --- | --- | --- |
 | Holly is the system ASIC: the NEC / VideoLogic PowerVR2 (CLX2) core, the tile accelerator, the sync generator, and the system bus logic (interrupt controller, DMA controllers, Maple, G1, G2). | R3 ch. 1 | `official` |
@@ -74,7 +78,7 @@ the limits of the guarantees for undefined FPU words.
 | Textures: 8 to 1024 texels per side, formats ARGB1555, RGB565, ARGB4444, YUV422, bump map, 4-bit and 8-bit palette (palette RAM of 1024 entries with a global format), twiddled (Morton order) or not, optional vector quantisation (a 256-entry code book of 2x2 texel blocks), optional mip maps, "stride" rectangles. A YUV converter at 0x10800000 turns macroblocks into YUV422 textures. | R3 ch. 3 | `official` |
 | Shading: flat or Gouraud, base and offset (specular) colour, four texture-shading modes (decal, modulate, decal alpha, modulate alpha), eight source and eight destination blend factors, two accumulation buffers, colour clamp, fog by table (128 entries indexed by depth through FOG_DENSITY), by vertex, or none; point, bilinear and two-pass trilinear filtering; punch-through alpha reference in PT_ALPHA_REF. | R3 ch. 3 | `official` |
 | The frame buffer is written in RGB555, RGB565, ARGB4444, ARGB1555, RGB888 or ARGB8888 with optional dithering; the display reads RGB555, RGB565, RGB888 or RGB0888. Render-to-texture is a frame-buffer write address inside texture memory. | R3 ch. 3 | `official` |
-| The documents give formulas for the pipeline but not every rounding step: texel address rounding, filter weights, the precision of colour interpolation and of 1/w, the order of the per-pixel translucent sort for equal depths, and the fog table interpolation are not fully specified. | R3 ch. 3 | `unknown`: U-5222, U-5223, U-5227; the reference renderer is the contract (owner rule) |
+| In automatic translucent sorting and punch-through, the first of two equal-depth fragments is behind the second. Mip levels start at the offsets in U-5222. Internal precision, level selection and some output rounding remain open. | R3 §§3.4.2–3, 3.6.2.4, [R-03](pvr2.md) | `official` for ties and layout, `unknown` for U-5223, U-5227, U-5239 |
 | The register block is at 0x005F8000 (documented offsets: identification, reset, start render, parameter and region bases, frame-buffer read and write control, clipping, culling and perpendicular thresholds, background plane, fog, sync generator, video output, scaler, palette control, tile accelerator bases, limits, allocation control and list initialisation), the fog table at +0x200, the object-list pointer table at +0x600 and the palette RAM at +0x1000. | R3 ch. 3 | `official` |
 
 ### Frame-buffer scaling (PVR-22)
@@ -117,16 +121,24 @@ Interrupts: Holly presents three encoded levels to the SH-4's IRL pins. A normal
 
 ## AICA
 
+[AICA sound and ARM7DI interface](aica.md) (R-04, #2869) compares the
+register tables with pinned sources and specifies a frame of sound,
+including the mixer and DSP. Its source review and confidence levels
+apply to that follow-up, separately from the original survey above.
+
 | Fact | Evidence | Confidence |
 | --- | --- | --- |
 | Yamaha AICA: 64 channels, each 16-bit PCM, 8-bit PCM or 4-bit Yamaha ADPCM (also a long-stream ADPCM mode), with loop, pitch (octave and 10-bit fraction), a four-phase envelope, a low-pass filter envelope, LFO for pitch and amplitude, pan and two send levels; output at 44 100 Hz. | R6 | `official` |
 | A DSP with a 128-step microprogram, coefficient and address tables, 16 mix inputs and 16 effect outputs, working on a ring buffer in wave memory. It descends from the Saturn sound chip's DSP with differences in the tables. | R6 | `official` for the sizes; the descent `recalled` |
 | Sound processor: an ARM7DI core (`ARMv3` instruction set: no Thumb, no long multiply; 32-bit address space; little-endian here) with 2 MiB of wave memory as its whole address space plus the AICA registers at 0x00800000 of its own map. Held in reset by a register bit the SH-4 controls. | R6, R7 | `consensus`; the core variant is `official` in R7 |
-| Clock: the audio master clock is 33.8688 MHz (768 x 44 100 Hz). The ARM clock derived from it is not stated in the documents read. | R6, R10 | 33.8688 MHz `consensus`; ARM rate `unknown`, U-5250 |
-| Three timers, interrupt registers for the ARM (level-encoded FIQ with a cause code) and for the SH-4 (the external interrupt above), the CD-DA input mix from the GD-ROM drive (digital), and the MIDI pins. | R6 | `official` |
+| The 33.8688 MHz input gives 768 periods per output sample. The ARM comparison budget is 512 cycles per sample. | [R-04 clocks](aica.md#arm-clock-and-address-decode) | Input `official`, ARM budget `single-source (F)`, physical rate `unknown` (U-5250) |
+| Three timers, independent ARM and SH-4 interrupts, digital CD-DA input and MIDI pins. The ARM takes FIQ and reads a three-bit level. | R6, [R-04 interrupts](aica.md#interrupt-service) | `official` for registers, `consensus` for FIQ |
 | Real-time clock: a 32-bit seconds counter (two 16-bit halves and a write-enable register) at 0x00710000, battery-backed, counting from 1950-01-01. | R9 | `consensus` |
 
-`top-arm` today holds the ARM7TDMI-S (`ARMv4T`) and the `armv3` module of the 3DO's ARM60 (big-endian). The ARM7DI is `ARMv3` and little-endian, the same shape as the little-endian `ARMv3` variant that module already reserves for another user. So the sound processor is a variant of the existing `armv3` module, not a new core. To check when implementing: the ARM7DI has the debug and ICE extensions (D, I) that no program can see; data-abort and address-exception behaviour on this board (no MMU, nothing aborts) is unknown U-5251.
+The [ARM7DI configuration](../../../crates/top-arm/src/arm7di.rs) uses
+the little-endian ARMv3 core. Its 32-bit configuration excludes 26-bit
+address exceptions. Whether the board asserts abort on an out-of-range
+access remains open (U-5251).
 
 ## GD-ROM
 
@@ -209,11 +221,11 @@ built-in checks and demonstrations that need a console capture.
 
 ## Reference emulator candidates
 
-Named from their documentation; no source was read for this note. Anyone may read them, implementers included; no code is copied or transliterated.
+The original survey used documentation. [R-03](pvr2.md) records the source revisions used for pictures and timing under [ADR-0060](../../adr/0060-dreamcast-family.md).
 
 | Emulator | Licence | Trusted for |
 | --- | --- | --- |
-| Flycast | GPL-2.0 | Compatibility across the whole library; its documentation describes an exact software renderer kept as the picture reference beside the GPU renderers; Windows CE titles; the peripherals. The contract candidate. |
+| Flycast | GPL-2.0 | Compatibility, Windows CE titles, peripherals and timing. The picture reference is `refsw-offline` with precedence given to R3. |
 | MAME (console driver) | BSD-3-Clause / GPL-2.0+ per file | Low-level modelling of the drive and the AICA; slow; the second opinion. |
 | WashingtonDC | GPL-3.0 | Written for low-level accuracy with hardware tests; development stopped; divergence arbiter where it runs the title. |
 | Deecy | MIT (to verify) | Recent, with an SH-4 recompiler and a modern GPU renderer; a design reference for the fast engines. |
@@ -225,7 +237,7 @@ Each has an unknown file in U-5200..U-5299 unless the item says otherwise.
 
 1. Bit results of FSCA and FSRRA (U-5201); of FIPR, FTRV and denormal handling (U-5205); undefined FPU encodings (U-5202); the state after an exception raised while exceptions are blocked (U-5200); the SH7091's version register and its differences from the SH7750 (U-5203).
 2. SH-4 timing detail a game can observe: cache-miss and store-queue timing, the bus cost of each area as configured by the boot ROM (U-5204).
-3. PowerVR2 arithmetic: the internal precision of depth and colour (U-5223); mip-map level offsets (U-5222); the order of the per-pixel sort for equal depths, fog interpolation, the dither pattern, scaler rounding and the last-tile artefact (U-5227); reset values and reserved bits of the register block (U-5220).
+3. Open PowerVR2 questions include the internal precision of depth and colour (U-5223), mip level selection and bump maps (U-5239), exclusion volumes and depth after sorting (U-5240), fog interpolation, the dither pattern, scaler rounding and the last-tile artefact (U-5227), and reset values and reserved bits of the register block (U-5220).
 4. Tile accelerator limits: illegal parameters and object-list overflow (U-5224), an undocumented object-list entry code (U-5225), the timing of the channel-2 and sort DMA (U-5226).
 5. Render time: how long a render takes, which decides when the end-of-render interrupts arrive (U-5228).
 6. The ARM7DI clock and the instruction timing as seen through the AICA (U-5250).

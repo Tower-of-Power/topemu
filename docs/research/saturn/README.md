@@ -210,24 +210,23 @@ and are checked in R-01.
   level 3, sprite draw end 4Dh level 2, and sixteen external (A-bus)
   interrupts 50h..5Fh at levels 7, 4 and 1. Mask register IMS, status IST,
   A-bus acknowledge AIACK.
-- **DMA.** Three levels (0 highest). Direct and indirect (table) modes, read
+- **DMA.** Three levels (2 highest, \[SCU] pp. 41, 47–48). Direct and indirect (table) modes, read
   and write address increments, start factors: V-blank-in, V-blank-out,
-  H-blank-in, timer 0, timer 1, sound request, sprite draw end, or the enable
-  bit. Level 0 moves up to 1 MiB, levels 1 and 2 up to 4 KiB per start
-  (doc \[SCU]). The legal source / destination combinations, the write-add
-  rule on each bus and what an illegal setup does are partly in \[SCU] and
-  \[TB] and partly community: unknown U-4830. The CPU is held while a
-  transfer owns the CPU bus; the exact stall is unknown U-4831.
+  H-blank-in, timer 0, timer 1, sound request, sprite draw end, or a software
+  start. All require enable (ST-210 item 21). Direct counts reach 1 MiB
+  at level 0 and 4 KiB at levels 1 and 2 (doc \[SCU] p. 42). See the
+  [legality and indirect transfer tables](scu.md#dma-legality) for U-4830
+  and [duration and bus ownership](scu.md#duration-and-bus-ownership)
+  for U-4831.
 - **Timers.** Timer 0 counts H-blank-in and compares with T0C; timer 1 counts
   down from T1S at the dot clock from H-blank-in, on every line or only on
   the timer-0 line (doc \[SCU]).
 - **DSP.** 256 words of 32-bit program RAM, four pages of 64 words of data
   RAM, 48-bit accumulator and multiplier result, 8-bit program counter,
   12-bit loop counter, four 6-bit data pointers, a DMA instruction that moves
-  between data RAM and the buses (doc \[SCU]). The instruction set (operation,
-  load immediate, DMA, jump, loop, end) is fully tabulated in \[SCU]; the
-  behaviour of the flags on each ALU operation and of a program-control write
-  while running has documented errata in \[TB] and gaps: unknown U-4832.
+  between data RAM and the buses (doc \[SCU] pp. 77–79, 87–88). See the
+  [operation flags, RAM conflicts and control-port errata](scu.md#dsp-flags)
+  for U-4832.
 - **A-bus and B-bus.** The SCU bridges the CPU bus to the A-bus (cartridge,
   CD block) and the B-bus (VDP1, VDP2, SCSP). A-bus timing is set through
   ASR0 / ASR1 / AREF (doc \[SCU]).

@@ -168,13 +168,21 @@ pub trait GamecomExt {
     /// Refuses a provisional machine.
     fn gamecom_set_inputs(&mut self, inputs: Inputs) -> Result<(), StateError>;
 
+    /// Drive the serial receive line or release it with `None`. A step
+    /// that crossed this cut has already sampled its input (note 9).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn gamecom_set_serial_rx(&mut self, drive: Option<bool>) -> Result<(), StateError>;
+
     /// Presses the reset button.
     ///
     /// # Errors
     /// Refuses a provisional machine.
     fn gamecom_reset(&mut self) -> Result<(), StateError>;
 
-    /// Runs to the exclusive target and gives picture and sound to `sink`.
+    /// Runs to the exclusive target and gives picture, sound and serial
+    /// output to `sink`.
     /// What an instruction that crosses the target puts out comes with it,
     /// so its tick can be after the target.
     fn run_gamecom_with_output<X: Exec>(
@@ -253,6 +261,13 @@ impl GamecomExt for System<Gamecom> {
     fn gamecom_set_inputs(&mut self, inputs: Inputs) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.set_inputs(inputs);
+            Ok(())
+        })
+    }
+
+    fn gamecom_set_serial_rx(&mut self, drive: Option<bool>) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.set_serial_rx(drive);
             Ok(())
         })
     }

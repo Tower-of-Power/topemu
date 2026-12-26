@@ -369,7 +369,9 @@ fn each_source_reaches_both_sides_when_enabled() {
             chip.write(reg::SCIPD, 0xFFFF);
             chip.write(reg::MCIPD, 0xFFFF);
         }
-        interrupt::SAMPLE => chip.run_sample(),
+        interrupt::SAMPLE => {
+            chip.run_sample();
+        }
         _ => chip.state.raise(source),
     };
     for bit in 0..11 {
