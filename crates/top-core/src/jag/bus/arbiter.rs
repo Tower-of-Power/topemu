@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_bus::{
-    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, ProbeEvent, SampleAt,
-    Timing, observe::RegisterSample,
+    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, Observer, ProbeEvent,
+    SampleAt, Timing, observe::RegisterSample,
 };
 use top_state::Pod;
 use top_time::Time;
@@ -640,6 +640,17 @@ impl Arbiter {
         } else {
             board.effect(grant.beat, req.owner, req.kind, at, self)
         };
+        if X::Obs::DRAW_LIST && !expired && req.kind.is_write() && grant.beat.target == Target::Asic
+        {
+            run.present(|obs| {
+                super::super::draw::external(
+                    obs,
+                    &board.tom.raster,
+                    grant.beat.addr,
+                    grant.beat.len,
+                )
+            });
+        }
         if D::ENABLED {
             observe_dram_beat(board, grant, status, debug);
         }

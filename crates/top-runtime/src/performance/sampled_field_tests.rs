@@ -641,6 +641,7 @@ fn a_sampled_jaguar_field_runs_the_play_loop_with_few_boundaries() {
                     device_labels: Default::default(),
                     ports: [1, 1],
                     run_ahead: 0,
+                    object_resolution: Default::default(),
                 };
                 Box::new(launch.open_with_discs(Arc::from([])).unwrap())
             };

@@ -40,9 +40,10 @@
 //! | --- | --- |
 //! | 1 | `Target`, `Quad`, `Dot`, `Clear` |
 //! | 2 | `Scan` and `Observer::scan` |
+//! | 3 | `Background` and `BitmapSpan` for line compositors, including texels between native dots |
 
 /// Version of the record set below.
-pub const DRAW_LIST_VERSION: u16 = 2;
+pub const DRAW_LIST_VERSION: u16 = 3;
 
 /// The surface the following records draw into.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,6 +83,29 @@ pub struct Dot {
     pub code: u32,
 }
 
+/// Up to sixteen source texels of a projected bitmap row (ADR-0044).
+/// The producer resolves the palette and transparency before emitting the
+/// span. Bit i of `opaque` admits codes[i]. Unused entries are transparent.
+/// The line compositor replays these in order, independently of the actual
+/// stores (`Dot`). A framebuffer-only consumer must discard the target.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BitmapSpan {
+    /// Origin in destination dots. Source order starts here in either direction.
+    pub x: i16,
+    /// Source column of codes[0], after the initial skip.
+    pub first: u16,
+    /// Width of one texel in 1/32 of a destination dot.
+    pub step: u8,
+    /// Source row and number of source rows advanced by this output line.
+    pub row: u8,
+    pub advance: u8,
+    pub reflect: bool,
+    /// Add signed component deltas to the underlying code (family format).
+    pub additive: bool,
+    pub opaque: u16,
+    pub codes: [u16; 16],
+}
+
 /// A rectangle of a surface written by something the list does not
 /// describe. Both ranges are half-open, in dots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,6 +137,9 @@ pub struct Scan {
 pub enum DrawRecord {
     Target(Target),
     Quad(Quad),
+    /// The line buffer starts uniformly filled with this native code.
+    Background(u16),
+    Bitmap(BitmapSpan),
     Dot(Dot),
     Clear(Clear),
 }

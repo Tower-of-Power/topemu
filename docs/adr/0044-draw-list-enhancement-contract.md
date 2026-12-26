@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0044 — The draw list: how an enhanced renderer sees what the machine drew
 
-- Status: Accepted, with the amendment of 2026-12-23 below (list version 2)
+- Status: Accepted, with the 2026-12-23 and 2026-12-26 amendments below (list version 3)
 - Date: 2026-12-23
 - Deciders: owner, delegated to the architecture guardian, who set the
   direction of §2 when it launched this work; accepted under the code-rush
@@ -18,6 +18,41 @@
   parameter; no new kind of type parameter), ADR-0005 §7 (the layer tap is
   for tile systems; this is its sibling for systems that draw primitives
   into a framebuffer)
+
+## Amendment (2026-12-26) — list version 3, bitmap spans
+
+This resolves the scaled-bitmap question in #809 under rule 12. A shrinking
+object can step over a source texel without storing its code anywhere. A
+quad coloured by a store cannot describe that texel. The existing
+`DRAW_LIST` subscription now also carries two line-compositor records in
+`crates/top-bus/src/av/draw.rs`. Both are values. The 3DO producer and the
+meaning of its records are unchanged.
+
+22. A line target identifies one physical bank. `Background` gives its
+    uniform initial code. `Bitmap` carries a span of up to 16 source codes,
+    an opacity mask, position, scale and row advance. Resolve indexed
+    transparency before palette lookup. Repeat spans in object order.
+    `Dot` still reports only an accepted store. A quad-only consumer drops
+    a target when it sees a line-compositor record.
+23. The Jaguar samples the bank at the handoff to display. The scan is a
+    candidate for the visible prefix. Check it against the actual 16-bit
+    codes retained by the canonical raster. A later write invalidates a
+    range even when it stores the same code. A second segment, a missing
+    clear, a lost prefix or an unsupported object keeps the line native.
+24. The CPU compositor independently checks the replayed top-left samples
+    against the stored and displayed words. A disagreement or a full arena
+    discards the enhanced field. Rule 20 applies to all extra samples.
+    The host-only vertical phase is documented in
+    `crates/top-enhance/src/jag.rs` and U-3821.
+25. `Tapped` has both `OBSERVED` and `STEPPED` clear. It preserves the
+    selected Jaguar schedule, including inline Play passes. An active
+    timing debugger or profiler gets the native picture.
+
+The Jaguar producer, compositor and session are in
+`crates/top-core/src/jag/draw.rs`, `crates/top-enhance/src/jag.rs` and
+`crates/top-session/src/jag/presentation/objects.rs`. Cost and software
+coverage are **UNVERIFIED**. Transform blits still require the survey in
+U-3820.
 
 ## Amendment (2026-12-23) — list version 2: the scanned line
 

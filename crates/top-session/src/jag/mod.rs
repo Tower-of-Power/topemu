@@ -10,7 +10,7 @@ use alloc::{
 };
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
-    CdMedia, Play, Slot, System,
+    CdMedia, Play, Slot, System, Tapped,
     jag::{
         Board, Cartridge, CartridgeFormat, ClockScale, Controller, Firmware, Jag, JagBootError,
         JagMachine, JagOptions, JagStandard, SaveImage, SaveKind, Sideload,
@@ -51,7 +51,8 @@ pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE, TIMING_DEBUGGER_REQUIRES_EXACT};
 pub use options::{
     CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,
     DEVELOPMENT_BOARD_CLAIM_REFUSAL, EXECUTION_PROFILE_KEY, IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY,
-    JagReplayIdentity, OPEN_BOOT_CLAIM_REFUSAL, PLAY_CLAIM_REFUSAL, SIDELOAD_CLAIM_REFUSAL,
+    JagReplayIdentity, OBJECT_RESOLUTION_CLAIM_REFUSAL, OBJECT_RESOLUTION_KEY,
+    OPEN_BOOT_CLAIM_REFUSAL, ObjectResolution, PLAY_CLAIM_REFUSAL, SIDELOAD_CLAIM_REFUSAL,
     UNQUALIFIED_CLAIM_REFUSAL, option_schema,
 };
 
@@ -170,6 +171,8 @@ pub struct JagSession {
     next_slot: u64,
     history: Option<timeline::Timeline>,
     run_ahead: Option<NonZeroU8>,
+    object_resolution: ObjectResolution,
+    draws: presentation::objects::Journal,
     prediction: Option<timeline::Prediction>,
     debug: stops::Debug,
     /// Text from the program, while someone wants it.
@@ -352,6 +355,8 @@ impl JagSession {
             next_slot: 0,
             history: None,
             run_ahead: None,
+            object_resolution: ObjectResolution::default(),
+            draws: presentation::objects::Journal::default(),
             prediction: None,
             console: system.jag_sends_text().then(ByteConsole::default),
             system,
@@ -732,7 +737,7 @@ impl JagSession {
 
     fn advance(&mut self, ctl: RunControl, audio: &mut dyn top_host_api::AudioSink) -> RunOutcome {
         self.debug.retain_faults = ctl.phase == ExecutionPhase::Retained;
-        self.advance_field(ctl, audio, false)
+        self.advance_field(ctl, audio, false, self.run_ahead.is_none())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -741,6 +746,7 @@ impl JagSession {
         ctl: RunControl,
         audio: &mut dyn top_host_api::AudioSink,
         predicting: bool,
+        displayed: bool,
     ) -> RunOutcome {
         let start = self.cut();
         let movie_end = self.playback.as_ref().map(|playback| playback.movie.end());
@@ -756,6 +762,18 @@ impl JagSession {
             .saturating_add(2 * self.system.jag_nominal_field_ticks())
             .min(u64::MAX - 1);
         let cap = movie_end.map_or(cap, |end| cap.min(end.edge));
+        let visible =
+            ctl.video && displayed && (predicting || ctl.phase == ExecutionPhase::Retained);
+        if self.field.is_none() {
+            self.draws.begin(if visible {
+                self.object_resolution.scale()
+            } else {
+                None
+            });
+        }
+        if !visible || self.profiling.is_some() || self.debug.active() || self.integrity_mode() {
+            self.draws.scale = None;
+        }
         let field = *self.field.get_or_insert(FieldRun {
             start,
             count: initial_count,
@@ -797,7 +815,19 @@ impl JagSession {
                 if !predicting {
                     self.debug.idle();
                 }
-                let result = if let Some(hooks) = self.profiling {
+                let result = if self.draws.scale.is_some() {
+                    let mut exec = Tapped {
+                        obs: presentation::objects::Tap(&mut self.draws),
+                        hooks: (),
+                    };
+                    self.system.jag_run_until_av(
+                        &mut exec,
+                        end,
+                        &mut self.recovery,
+                        &mut self.video,
+                        &mut audio,
+                    )
+                } else if let Some(hooks) = self.profiling {
                     self.system.jag_run_profiled_until_av(
                         hooks,
                         end,
@@ -823,8 +853,14 @@ impl JagSession {
             self.locate_stops(&mut stops);
             let complete = self.system.jag_fields_completed() > field.count;
             if complete || end.edge >= field.cap {
-                self.video
-                    .finish(field, end, complete, self.system.jag_profile().region);
+                self.video.finish(
+                    field,
+                    end,
+                    complete,
+                    self.system.jag_profile().region,
+                    &self.draws,
+                );
+                self.draws.begin(None);
                 if !predicting {
                     let _ = self.pause.take_field_pause();
                 }
@@ -927,11 +963,17 @@ impl CoreSession for JagSession {
             .video
             .size()
             .unwrap_or((320, if pal { 288 } else { 240 }));
+        let maximum = presentation::MAX
+            * match self.object_resolution {
+                ObjectResolution::Native => 1,
+                ObjectResolution::Two => 2,
+                ObjectResolution::Four => 4,
+            };
         AvInfo {
             width,
             height,
-            max_width: presentation::MAX,
-            max_height: presentation::MAX,
+            max_width: maximum.max(width),
+            max_height: maximum.max(height),
             aspect: presentation::ASPECT,
             fps,
             sample_rate: presentation::PCM_RATE,
@@ -965,6 +1007,14 @@ impl CoreSession for JagSession {
         let at = self.event_cut(event.at)?;
         let kind = event.kind;
         let input = match kind {
+            HostEventKind::Option { key, value }
+                if key == OBJECT_RESOLUTION_KEY && at == self.cut() =>
+            {
+                let resolution = ObjectResolution::parse(&value).ok_or(EventError::Unsupported)?;
+                return self
+                    .set_object_resolution(resolution)
+                    .map_err(|_| EventError::Refused);
+            }
             HostEventKind::Option { key, value } if key == RUN_AHEAD_KEY && at == self.cut() => {
                 let depth = match value.as_str() {
                     "0" => None,
@@ -1142,6 +1192,15 @@ impl CoreSession for JagSession {
                 .options
                 .push(("jag_development_host".into(), service.into()));
         }
+        if self.object_resolution != ObjectResolution::Native {
+            report
+                .enhancements
+                .push(EnhancementClass::InformedPresentation);
+            report.options.push((
+                OBJECT_RESOLUTION_KEY.into(),
+                self.object_resolution.key().into(),
+            ));
+        }
         if let Some(depth) = self.run_ahead {
             report
                 .enhancements
@@ -1211,6 +1270,9 @@ impl OptionSet for JagSession {
         &self.options
     }
     fn value(&self, key: &str) -> Option<&str> {
+        if key == OBJECT_RESOLUTION_KEY {
+            return Some(self.object_resolution.key());
+        }
         if key == RUN_AHEAD_KEY {
             return match self.run_ahead.map(NonZeroU8::get) {
                 None => Some("0"),

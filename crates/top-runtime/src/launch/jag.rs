@@ -39,6 +39,7 @@ pub struct JagLaunch {
     pub ports: [u32; 2],
     /// Predicted fields shown at start: 0, 1 or 2.
     pub run_ahead: u8,
+    pub object_resolution: top_session::jag::ObjectResolution,
 }
 
 impl JagLaunch {
@@ -97,6 +98,9 @@ impl JagLaunch {
         session
             .set_run_ahead(core::num::NonZeroU8::new(self.run_ahead))
             .map_err(|error| io::Error::other(format!("Jaguar run-ahead: {error:?}")))?;
+        session
+            .set_object_resolution(self.object_resolution)
+            .map_err(|error| io::Error::other(format!("Jaguar object resolution: {error:?}")))?;
         let mut stores = Vec::new();
         for (kind, path) in SaveKind::ALL.into_iter().zip(self.save_paths) {
             if let Some(len) = session.save_len(kind) {
@@ -494,6 +498,7 @@ mod tests {
             device_labels: Default::default(),
             ports: [1, 1],
             run_ahead: 0,
+            object_resolution: Default::default(),
         }
     }
 

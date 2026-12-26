@@ -268,6 +268,7 @@ use top_state::Pod;
 use crate::raster::{Pass, Raster};
 
 mod play;
+pub use play::LineBus;
 
 const ADDRESS_MASK: u32 = 0xff_ffff;
 const OBJECT_LIMIT: u16 = 30_000;
@@ -560,6 +561,29 @@ fn add_cry(dst: u16, src: u16) -> u16 {
     u16::from_be_bytes([c << 4 | r, y])
 }
 
+/// Passive view of one bitmap (notes 2–4). Addresses and strides are bytes,
+/// width is phrases and skip is in texels. `next` includes clipped and
+/// transparent positions consumed before a pass lost its bank.
+#[derive(Clone, Copy, Debug)]
+pub struct Bitmap {
+    pub address: u32,
+    pub width: u16,
+    pub pitch: u32,
+    pub stride: u32,
+    pub depth: u8,
+    pub skip: u16,
+    pub x: i16,
+    pub next: i32,
+    pub step: u8,
+    pub vertical: u8,
+    pub advance: u8,
+    pub height: u16,
+    pub reflect: bool,
+    pub transparent: bool,
+    pub additive: bool,
+    pub palette: u8,
+}
+
 /// One display-start pass. The board supplies arbiter receipts and system
 /// ticks. A buffered phrase lets plotting overlap the next image fetch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -622,6 +646,39 @@ impl ObjectProcessor {
     #[must_use]
     pub const fn pass(&self) -> Option<Pass> {
         self.pass
+    }
+
+    /// The active bitmap's latched geometry, independent of fetch progress.
+    #[must_use]
+    pub fn bitmap(&self) -> Option<Bitmap> {
+        if !matches!(
+            self.phase,
+            Phase::Pixels | Phase::Writeback | Phase::ScaleWriteback
+        ) {
+            return None;
+        }
+        let row = self.row;
+        let initial = Row::new(row.attributes);
+        let [step, vertical, ..] = row.scale.unwrap_or(0x2020).to_le_bytes();
+        let height = ((self.header >> 14) & 0x3ff) as u16;
+        Some(Bitmap {
+            address: ((self.header >> 40) as u32) & !7,
+            width: ((row.attributes >> 28) & 0x3ff) as u16,
+            pitch: row.pitch() * 8,
+            stride: ((row.attributes >> 18) & 0x3ff) as u32 * 8,
+            depth: row.depth(),
+            skip: u16::from(initial.bit.to_le_bytes()[0]) >> row.depth(),
+            x: i16::try_from(initial.x).unwrap_or_default(),
+            next: row.x,
+            step,
+            vertical,
+            advance: row.vertical().0.to_le_bytes()[0],
+            height,
+            reflect: row.attributes & FLAG_REFLECT != 0,
+            transparent: row.attributes & FLAG_TRANS != 0,
+            additive: row.rmw(),
+            palette: (row.attributes >> 38).to_le_bytes()[0] << 1,
+        })
     }
 
     /// The programmed list start.

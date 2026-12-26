@@ -150,6 +150,7 @@ impl DrawList {
                 }
                 self.quad = Some(quad);
             }
+            DrawRecord::Bitmap(_) | DrawRecord::Background(_) => self.quad = None,
             DrawRecord::Dot(_) | DrawRecord::Clear(_) => {}
         }
         self.records.push(record);
@@ -216,6 +217,13 @@ impl Canvas {
                 DrawRecord::Target(next) => {
                     target = self.surface(&next).map(|index| (index, next));
                     quad = None;
+                }
+                DrawRecord::Bitmap(_) | DrawRecord::Background(_) => {
+                    // Line compositors have their own replay rules. Never
+                    // carry an older framebuffer across an unsupported draw.
+                    if let Some((index, _)) = target.take() {
+                        self.surfaces.remove(index);
+                    }
                 }
                 DrawRecord::Quad(next) => {
                     quad = Some(next);

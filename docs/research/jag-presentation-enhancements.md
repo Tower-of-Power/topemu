@@ -3,8 +3,27 @@
 
 - **Date:** 2026-12-23
 - **Tracking:** GitHub [#809](https://github.com/Tower-of-Power/topemu/issues/809). Policy: [ADR-0005](../adr/0005-presentation-enhancement-integrity.md).
-- **Status:** design note. No implementation. The work itself waits for the family demo and the speed work.
+- **Status:** the original design is below. The 2026-12-26 [ADR-0044 amendment](../adr/0044-draw-list-enhancement-contract.md) implements the Object Processor path at 2× and 4×. The software survey and any blitter work remain open.
 - **Method:** the hardware specifications and code in this repository. No commercial software was run, read or traced. The colour figures were computed from the table in `crates/top-tom/src/colour.rs`. No performance was measured.
+
+**Implementation notes (2026-12-26)**
+
+The live option `jag_object_resolution` defaults to `off`. The current
+`Tapped` policy keeps both observation flags clear, which resolves the
+schedule concern below. Each display-start handoff identifies a physical
+line buffer. The tap decodes source spans from passive DRAM at the bitmap
+latch and records only native stores that actually committed. It falls
+back for non-DRAM sources, more than 32,768 source texels per object line,
+and ambiguous palette or raster changes. The field limits are 262,144
+records, 2,048 scans and 16,777,216 output pixels. Nothing carries over
+from the previous field. Only a colour witnessed on the same line can
+replace a native sample.
+
+The synthetic scenes exercise both schedules and contain scaled objects.
+They cannot establish use in released software. No recorded software
+survey was available in the repository. U-3820 remains open, including
+the decision on multi-row transform blits. Frame cost and release assembly
+parity are **UNVERIFIED**.
 
 **Recommendation**
 

@@ -1205,3 +1205,204 @@ fn skunkboard_typed_line_file_and_console_survive_state_and_movie() {
         );
     }
 }
+
+mod objects {
+    use super::*;
+    use top_core::jag::ExecutionProfile;
+
+    // Two rows of four RGB16 texels. The native samples are red and
+    // green, so both of the skipped colours have a witness on that line.
+    fn scene(profile: ExecutionProfile, scale: u16, mode: u16) -> JagSession {
+        let mut code = Vec::from([0, 0x20, 0, 0, 0, 0xe0, 0, 8]);
+        let mut store = |address: u32, value: u16| {
+            code.extend([0x33, 0xfc]);
+            code.extend(value.to_be_bytes());
+            code.extend(address.to_be_bytes());
+        };
+        store(0xf0_0000, 0x001b);
+        store(0xf0_0002, 0x100c);
+        let header = (0x1200_u64 << 40) | ((0x1120 / 8) << 24) | (2 << 14) | 1;
+        let attributes = (1_u64 << 28) | (1 << 18) | (1 << 15) | (4 << 12);
+        for (addr, phrase) in [
+            (0x1100, header),
+            (0x1108, attributes),
+            (0x1110, u64::from(scale)),
+            (0x1120, 4),
+            (0x1200, 0xf800_003f_003f_f800),
+            (0x1208, 0x003f_f800_f800_003f),
+        ] {
+            for (offset, pair) in (0..8).step_by(2).zip(phrase.to_be_bytes().chunks_exact(2)) {
+                store(addr + offset, u16::from_be_bytes([pair[0], pair[1]]));
+            }
+        }
+        store(0xf0_0020, 0x1100);
+        store(0xf0_002e, 255);
+        store(0xf0_003c, 48);
+        store(0xf0_003e, 63);
+        store(0xf0_0048, 8);
+        store(0xf0_0028, mode);
+        code.extend([0x60, 0xfe]);
+        JagSession::boot_with_options(
+            Firmware::synthetic(&code),
+            None,
+            Arc::from([]),
+            0,
+            NonZeroU64::MIN,
+            ("Jaguar", &Default::default()),
+            JagOptions {
+                execution: profile,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn set(session: &mut JagSession, value: &str) -> Result<(), EventError> {
+        session.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: OBJECT_RESOLUTION_KEY.into(),
+                value: value.into(),
+            },
+        })
+    }
+
+    #[test]
+    fn object_resolution_is_live_default_off_and_refused_for_all_claims() {
+        let mut session = boot(JagOptions::default());
+        let schema = session
+            .schema()
+            .iter()
+            .find(|row| row.key == OBJECT_RESOLUTION_KEY)
+            .unwrap();
+        assert_eq!(schema.default, "off");
+        assert!(!schema.takes_effect_on_load);
+        assert_eq!(
+            schema.enhancement,
+            Some(EnhancementClass::InformedPresentation)
+        );
+        assert_eq!(session.value(OBJECT_RESOLUTION_KEY), Some("off"));
+        let original = session.integrity();
+        assert!(
+            !original
+                .options
+                .iter()
+                .any(|(key, _)| key == OBJECT_RESOLUTION_KEY)
+        );
+        let peer = session.netplay_identity().unwrap();
+        let initial = image(&mut session, StateContext::File);
+        assert_eq!(set(&mut session, "3x"), Err(EventError::Unsupported));
+        for value in ["2x", "4x"] {
+            set(&mut session, value).unwrap();
+            assert_eq!(session.value(OBJECT_RESOLUTION_KEY), Some(value));
+            assert_eq!(session.check_peer(&peer), Ok(()));
+            assert_eq!(initial, image(&mut session, StateContext::File));
+            let report = session.integrity();
+            assert!(
+                report
+                    .enhancements
+                    .contains(&EnhancementClass::InformedPresentation)
+            );
+            assert!(
+                report
+                    .options
+                    .iter()
+                    .any(|(key, v)| key == OBJECT_RESOLUTION_KEY && v == value)
+            );
+            for claim in [
+                IntegrityClaim::Hardcore,
+                IntegrityClaim::Ranked,
+                IntegrityClaim::Verify,
+            ] {
+                assert_eq!(
+                    session.enter_integrity_claim(claim),
+                    Err(top_host_api::DebugError::IntegrityOption(
+                        OBJECT_RESOLUTION_CLAIM_REFUSAL
+                    ))
+                );
+            }
+        }
+        set(&mut session, "off").unwrap();
+        assert_eq!(session.integrity().options, original.options);
+        assert_eq!(session.integrity().enhancements, original.enhancements);
+    }
+
+    struct Effects;
+    impl top_host_api::EffectSink for Effects {
+        fn stage(&mut self, _: top_host_api::Effect) {}
+    }
+
+    fn display(session: &mut JagSession) -> crate::HostedRewindPicture {
+        let mut output = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Discard,
+            effects: &mut Effects,
+        };
+        assert_eq!(
+            session.run_frame(
+                RunControl {
+                    video: true,
+                    ..CONTROL
+                },
+                &mut output
+            ),
+            RunOutcome::FrameDone
+        );
+        let VideoOut::Software(frame) = output.video else {
+            panic!("expected Jaguar picture")
+        };
+        crate::HostedRewindPicture::copy_of(&frame)
+    }
+
+    #[test]
+    fn scaled_object_frame_recovers_skipped_texels_in_both_profiles() {
+        for profile in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+            let mut plain = scene(profile, 0x1010, 0x87);
+            let normal = display(&mut plain);
+            let pitch = normal.pitch as usize;
+            let red = &normal.pixels[pitch..pitch + 4];
+            let green = &normal.pixels[pitch + 4..pitch + 8];
+            assert_ne!(red, green);
+            for (value, n) in [("2x", 2_u32), ("4x", 4)] {
+                let mut session = scene(profile, 0x1010, 0x87);
+                set(&mut session, value).unwrap();
+                let picture = display(&mut session);
+                assert_eq!(session.execution(), plain.execution());
+                assert_eq!(native(&plain), native(&session));
+                assert_eq!(picture.width, normal.width * n);
+                assert_eq!(picture.height, normal.height * n);
+                assert_eq!(picture.aspect, normal.aspect);
+                let pitch = picture.pitch as usize;
+                let side = n as usize;
+                let first = side * pitch;
+                assert_eq!(&picture.pixels[first..first + 4], red);
+                let right = first + side * 2;
+                let below = first + side / 2 * pitch;
+                assert_eq!(&picture.pixels[right..right + 4], green);
+                assert_eq!(&picture.pixels[below..below + 4], green);
+                assert_eq!(
+                    session.video.native_frame().unwrap().pixels,
+                    normal.pixels.as_ref()
+                );
+                let mut checkpoint = session.checkpoint().unwrap();
+                session.restore_checkpoint(&mut checkpoint).unwrap();
+                assert_eq!(session.retained_picture().unwrap().width, normal.width);
+                assert_eq!(session.value(OBJECT_RESOLUTION_KEY), Some(value));
+            }
+        }
+    }
+
+    #[test]
+    fn object_resolution_leaves_unsupported_and_unscaled_fields_native() {
+        for (scale, mode) in [(0x2020, 0x87), (0x1010, 7), (0x2000, 0x87), (16, 0x87)] {
+            let mut plain = scene(ExecutionProfile::Exact, scale, mode);
+            let mut enabled = scene(ExecutionProfile::Exact, scale, mode);
+            set(&mut enabled, "4x").unwrap();
+            let a = display(&mut plain);
+            let b = display(&mut enabled);
+            assert_eq!((a.width, a.height), (b.width, b.height));
+            assert_eq!(a.pixels, b.pixels);
+            assert_eq!(native(&plain), native(&enabled));
+        }
+    }
+}

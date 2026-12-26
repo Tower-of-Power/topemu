@@ -27,10 +27,14 @@ fn attributes(x: i16, depth: u8, pitch: u8, width: u16) -> u64 {
 }
 
 fn fixture() -> System<Jag> {
+    fixture_with(crate::jag::ExecutionProfile::Exact)
+}
+
+fn fixture_with(profile: crate::jag::ExecutionProfile) -> System<Jag> {
     let mut fitted = firmware(Profile::default());
     fitted.console.bytes[0x100..0x102].copy_from_slice(&[0x60, 0xfe]);
     fitted.console = Image::new(&fitted.console.bytes);
-    let mut sys = System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap();
+    let mut sys = power_on_with_profile(fitted, None, profile);
     let machine = &mut sys.machine.sys;
     machine.bus.state.memcon1 = 1;
     machine.bus.state.memcon2 = 0x100c;
@@ -878,7 +882,7 @@ fn isolated_op_edges(sys: &mut System<Jag>, inline: bool, edges: core::ops::Rang
             .op
             .sample_video(at, &board.tom.raster, &mut m.bus, &mut ());
         if inline {
-            crate::jag::play::video::handoff(board, &mut m.bus, at, &mut signals, ());
+            crate::jag::play::video::handoff(board, &mut m.bus, at, &mut signals, &mut run);
         }
         m.bus.effect(at, board, &mut run);
         board.op.engine.tick_pixels(&mut board.tom.raster, at);
@@ -943,4 +947,139 @@ fn inline_op_overrun_uses_timed_expiry_at_the_next_hdb() {
             ..Default::default()
         }
     );
+}
+
+mod draw_list {
+    use super::*;
+    use crate::{Tapped, jag::ExecutionProfile};
+    use top_bus::av::draw::{DrawRecord, Scan};
+
+    #[derive(Default)]
+    struct List {
+        records: Vec<DrawRecord>,
+        scans: Vec<(Scan, Vec<u8>)>,
+    }
+
+    impl Observer for List {
+        type Reason = core::convert::Infallible;
+        const ENABLED: bool = true;
+        const BUS_STREAMS: bool = false;
+        const DRAW_LIST: bool = true;
+
+        fn draw(&mut self, record: DrawRecord) {
+            self.records.push(record);
+        }
+
+        fn scan(&mut self, scan: Scan, codes: &[u8]) {
+            self.scans.push((scan, codes.to_vec()));
+        }
+
+        fn event(&mut self, _: u8, _: &Event) {}
+        fn apply(&mut self, _: u16, _: &Apply) {}
+        fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+            Flow::Continue
+        }
+    }
+
+    impl Rewind for List {
+        type Mark = (usize, usize);
+        fn mark(&mut self) -> Self::Mark {
+            (self.records.len(), self.scans.len())
+        }
+        fn rewind(&mut self, &(records, scans): &Self::Mark) {
+            self.records.truncate(records);
+            self.scans.truncate(scans);
+        }
+    }
+
+    fn scene(profile: ExecutionProfile) -> System<Jag> {
+        let mut sys = fixture_with(profile);
+        sys.machine.sys.board.tom.raster.write(0x28, 0x87, u16::MAX);
+        scaled(&mut sys, attributes(0, 4, 1, 1), 2, 0x1010);
+        phrase(&mut sys, DATA, 0xf800_003f_003f_f800);
+        phrase(&mut sys, DATA + 24, 0x003f_f800_f800_003f);
+        sys
+    }
+
+    #[test]
+    fn object_list_preserves_both_schedules_state_video_and_pcm() {
+        for profile in [ExecutionProfile::Exact, ExecutionProfile::Play] {
+            let mut plain = scene(profile);
+            let mut tapped = scene(profile);
+            let mut exec = Tapped {
+                obs: List::default(),
+                hooks: (),
+            };
+            for clock in [64, 512, 1024, 2048] {
+                let edge = clock * plain.jag_timebase().system_period().get();
+                assert_eq!(
+                    capture(&mut plain, &mut Play, edge),
+                    capture(&mut tapped, &mut exec, edge)
+                );
+                assert_eq!(position(&plain), position(&tapped));
+            }
+            let (mut scratch, mut cache) = plain.hash_tools();
+            let hash = plain.state_hash(&mut scratch, &mut cache).unwrap();
+            let (mut scratch, mut cache) = tapped.hash_tools();
+            assert_eq!(hash, tapped.state_hash(&mut scratch, &mut cache).unwrap());
+            let mut spans = Vec::new();
+            let mut stores = Vec::new();
+            for record in &exec.obs.records {
+                match record {
+                    DrawRecord::Bitmap(span) => spans.push((span.row, span.codes[..4].to_vec())),
+                    DrawRecord::Dot(dot) => stores.push((dot.x, dot.code)),
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                spans,
+                [
+                    (0, vec![0xf800, 0x003f, 0x003f, 0xf800]),
+                    (1, vec![0x003f, 0xf800, 0xf800, 0x003f]),
+                ]
+            );
+            assert_eq!(stores, [(0, 0xf800), (1, 0x003f)]);
+            let (scan, codes) = &exec.obs.scans[1];
+            assert_eq!((scan.address, scan.line), (0xf0_0800, 1));
+            assert_eq!(&codes[..4], &[0xf8, 0, 0, 0x3f]);
+        }
+    }
+
+    #[test]
+    fn object_list_keeps_indexed_transparency_firstpix_and_remaining_height() {
+        let mut sys = fixture();
+        let raster = &mut sys.machine.sys.board.tom.raster;
+        raster.write(0x28, 0x87, u16::MAX);
+        raster.write(0x402, 0x1234, u16::MAX);
+        raster.write(0x404, 0x5678, u16::MAX);
+        let attrs = attributes(3, 3, 1, 1) | REFLECT | TRANS | (16 << 49);
+        scaled(&mut sys, attrs, 1, 0x0810);
+        phrase(&mut sys, DATA, 0xffff_0100_0201_0002);
+        let edge = 1024 * sys.jag_timebase().system_period().get();
+        let mut exec = Tapped {
+            obs: List::default(),
+            hooks: (),
+        };
+        let _ = capture(&mut sys, &mut exec, edge);
+        let spans: Vec<_> = exec
+            .obs
+            .records
+            .iter()
+            .filter_map(|record| {
+                if let DrawRecord::Bitmap(span) = record {
+                    Some(span)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(spans.len(), 1);
+        assert!(spans[0].reflect);
+        assert_eq!(spans[0].advance, 4);
+        assert_eq!(spans[0].opaque, 0b10_1101);
+        assert_eq!(
+            &spans[0].codes[..6],
+            &[0x1234, 0, 0x5678, 0x1234, 0, 0x5678]
+        );
+    }
 }

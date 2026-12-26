@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Inline Play transfers through the exact board's decode and byte lanes.
 
-use top_bus::{Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, SampleAt};
+use top_bus::{Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Observer, SampleAt};
 use top_jrisc::{Cpu, Kind, PlayAccess, PlayMemory, PlayReply, Variant, Width};
 
 use super::video;
 
 use crate::{
+    exec::{Exec, Execution},
     jag::{
         av::VideoCapture,
         board::Board,
@@ -21,7 +22,8 @@ use crate::{
     profile::{Hooks, Stage},
 };
 
-pub(super) struct Risc<'a> {
+pub(super) struct Risc<'a, 'b, X: Exec> {
+    pub run: &'a mut Execution<'b, X>,
     pub board: &'a mut Board,
     pub bus: &'a mut Arbiter,
     pub at: u64,
@@ -30,7 +32,7 @@ pub(super) struct Risc<'a> {
     pub reschedule: bool,
 }
 
-impl Risc<'_> {
+impl<X: Exec> Risc<'_, '_, X> {
     /// DRAM in the current map. Its data needs no device callback.
     fn quiet_dram(&self, address: u32, width: Width, kind: Kind) -> bool {
         let high = self.bus.state.memcon1 & 1 != 0;
@@ -71,7 +73,7 @@ impl Risc<'_> {
     }
 }
 
-impl PlayMemory for Risc<'_> {
+impl<X: Exec> PlayMemory for Risc<'_, '_, X> {
     fn peek_code(&self, address: u32) -> Option<u16> {
         if !self.quiet_dram(address, Width::Word, Kind::Fetch) {
             return None;
@@ -162,6 +164,11 @@ impl PlayMemory for Risc<'_> {
             .decode(req.addr, req.owner, req.kind, 0, self.bus.state.memcon1);
         if video_access(target, req.addr) {
             sync_video(self.board, self.bus, self.at, self.video);
+            if X::Obs::DRAW_LIST && kind.is_write() {
+                self.run.present(|obs| {
+                    super::super::draw::external(obs, &self.board.tom.raster, req.addr, width)
+                });
+            }
         }
         self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
         let (data, _, clocks) = self.bus.play_transfer(req, self.board, at, Some(source));
@@ -179,7 +186,8 @@ impl PlayMemory for Risc<'_> {
     }
 }
 
-pub(super) struct Main<'a, H, const QUIET: bool> {
+pub(super) struct Main<'a, 'b, H, X: Exec, const QUIET: bool> {
+    pub run: &'a mut Execution<'b, X>,
     pub board: &'a mut Board,
     pub bus: &'a mut Arbiter,
     pub at: u64,
@@ -190,7 +198,7 @@ pub(super) struct Main<'a, H, const QUIET: bool> {
     pub hooks: H,
 }
 
-impl<H> Main<'_, H, true> {
+impl<H, X: Exec> Main<'_, '_, H, X, true> {
     pub fn repeat_stamp(&self, at: u64) -> Option<([Option<u32>; 2], u64)> {
         if at < self.at {
             return None;
@@ -211,7 +219,7 @@ fn sync_video(board: &mut Board, bus: &Arbiter, at: u64, video: &mut VideoCaptur
     video::advance(board, bus.period, deadline(at, 1, bus.period), video);
 }
 
-impl<H: Hooks, const QUIET: bool> Bus for Main<'_, H, QUIET> {
+impl<H: Hooks, X: Exec, const QUIET: bool> Bus for Main<'_, '_, H, X, QUIET> {
     fn instruction_retired(&mut self, _: u64) {
         self.hooks.work(Stage::M68000, 1);
     }
@@ -263,6 +271,16 @@ impl<H: Hooks, const QUIET: bool> Bus for Main<'_, H, QUIET> {
             self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
             if video_access(target, request.addr) {
                 sync_video(self.board, self.bus, at, self.video);
+                if X::Obs::DRAW_LIST && request.kind.is_write() {
+                    self.run.present(|obs| {
+                        super::super::draw::external(
+                            obs,
+                            &self.board.tom.raster,
+                            request.addr,
+                            request.width,
+                        )
+                    });
+                }
             }
             self.bus.play_transfer(request, self.board, at, None)
         };
