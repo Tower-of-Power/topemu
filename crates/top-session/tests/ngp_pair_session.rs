@@ -14,7 +14,7 @@ use top_host_api::{
     StateSource, VideoOut,
 };
 use top_session::{
-    NgpPairSession,
+    NGP_AUDIO_FOCUS_KEY, NgpPairSession,
     NgpSeat::{A, B},
 };
 
@@ -145,7 +145,17 @@ fn both_z80s_receive_peer_data_through_the_tlcs_and_joint_file() {
 fn pocket_audio_focus_selects_one_mixer_without_changing_the_timeline() {
     let mut a = pair();
     let mut b = pair();
-    b.set_audio_focus(B);
+    assert_eq!(b.options().schema()[0].key, NGP_AUDIO_FOCUS_KEY);
+    b.push_event(HostEvent {
+        at: None,
+        kind: HostEventKind::Option {
+            key: NGP_AUDIO_FOCUS_KEY.into(),
+            value: "b".into(),
+        },
+    })
+    .unwrap();
+    assert_eq!(b.options().value(NGP_AUDIO_FOCUS_KEY), Some("b"));
+    assert_eq!(b.audio_focus(), B);
     let left = frame(&mut a);
     let right = frame(&mut b);
     assert_eq!(left.0.len(), 801);

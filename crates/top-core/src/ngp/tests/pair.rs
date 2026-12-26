@@ -157,3 +157,60 @@ fn cable_does_not_queue_bytes_for_a_disabled_receiver() {
     assert_eq!(s.ngp_pair_peek(B, 0x50), 0);
     assert_eq!(s.ngp_pair_peek(B, 0x77) & 8, 0);
 }
+
+#[test]
+fn stopped_generator_holds_tx_and_misses_rx_until_restart() {
+    // A queues its byte with TRUN.7 clear. B sends at the same tick.
+    let mut a = program(&[0x41]);
+    a[2] = 0;
+    a.truncate(a.len() - 2);
+    for _ in 0..48 {
+        a.extend([0xf1, 0, 0x40, 0, 0]);
+    }
+    a.extend([0x08, 0x20, 0x80, 0x68, 0xfe]);
+    let b = program(&[0x42]);
+    let release = last_write(&a, 0x20);
+    assert!(release > last_write(&b, 0x50) + 10 * BIT);
+    let mut s = pair(&a, &b);
+    advance(&mut s, release);
+    assert_eq!(s.ngp_pair_peek(B, 0x77), 0x80);
+    assert_eq!(s.ngp_pair_peek(B, 0x50), 0);
+    let saved = s.save_ngp_pair().unwrap();
+    let mut fresh = pair(&a, &b);
+    fresh.load_ngp_pair(&saved).unwrap();
+    advance(&mut fresh, release + SAMPLE);
+    assert_eq!(fresh.ngp_pair_peek(B, 0x50), 0);
+    advance(&mut fresh, release + SAMPLE + 1);
+    assert_eq!(fresh.ngp_pair_peek(B, 0x50), 0x41);
+    assert_eq!(fresh.ngp_pair_peek(A, 0x50), 0);
+    assert_eq!(fresh.ngp_pair_peek(A, 0x77), 0x80);
+}
+
+#[test]
+fn t2_needs_both_run_and_a_clock_tap_to_start_a_transfer() {
+    // T2 matches on every 256-tick tap. A enables the missing clock
+    // input after B has already sent a start, which A must miss.
+    for (run, mode, reg, enable) in [(0x80, 1, 0x20, 0x84), (0x84, 0, 0x28, 1)] {
+        let setup = |run, mode, byte| {
+            vec![
+                0x08, 0x26, 1, 0x08, 0x28, mode, 0x08, 0x20, run, 0x08, 0x52, 0x68, 0x08, 0x50,
+                byte,
+            ]
+        };
+        let mut a = setup(run, mode, 0x59);
+        let mut b = setup(0x84, 1, 0x64);
+        b.extend([0x68, 0xfe]);
+        for _ in 0..24 {
+            a.extend([0xf1, 0, 0x40, 0, 0]);
+        }
+        a.extend([0x08, reg, enable, 0x68, 0xfe]);
+        let release = last_write(&a, u32::from(reg));
+        let mut s = pair(&a, &b);
+        // Before even the earliest of 152 receiver matches after release.
+        advance(&mut s, release + 151 * 256);
+        assert_eq!(s.ngp_pair_peek(B, 0x50), 0);
+        advance(&mut s, release + 160 * 256);
+        assert_eq!(s.ngp_pair_peek(B, 0x50), 0x59);
+        assert_eq!(s.ngp_pair_peek(A, 0x50), 0);
+    }
+}

@@ -12,7 +12,9 @@
 //!    before crossing starts and RTS. A changed CTS is polled on the next
 //!    tick. A start clocks the peer's existing 8N1 receiver immediately,
 //!    so the stop sample is 9.5 bits after launch, not after TX completion.
-//!    No host FIFO retries missed starts. This is a matched-clock byte
+//!    With the selected generator or T2 stopped, TX waits and RX misses
+//!    starts. After the stop sample the next start can resynchronize the
+//!    receiver even if its final T2 tap lags. This is a matched-clock byte
 //!    model. Propagation, mismatched rates, gear changes and interrupted
 //!    frames need measurements (U-1320, U-1357).
 //! 3. SNK lists both Japanese editions of Dive Alert (Barn and Rebecca)
@@ -441,7 +443,7 @@ impl System<NgpPair> {
                     id,
                     bytes,
                     &mut scratch,
-                    &mut Directory::try_new(entries)?,
+                    &mut Directory::try_new(entries + 2)?,
                     MediaPolicy::Require,
                 )
             })

@@ -20,12 +20,16 @@ use top_core::{
     ngp::pair::{NgpPair, NgpPairMachine},
 };
 
+/// Select the audible seat at the current cut (`a` or `b`).
+pub const NGP_AUDIO_FOCUS_KEY: &str = "ngp.link.audio";
+
 const SEATS: [NgpSeat; 2] = [NgpSeat::A, NgpSeat::B];
 
 pub struct NgpPairSession {
     system: Box<System<NgpPair>>,
     recovery: Box<Slot<NgpPairMachine>>,
     focus: NgpSeat,
+    schema: [OptionDef; 1],
     panel: Vec<u32>,
     pixels: Vec<[u8; 4]>,
     info: CoreInfo,
@@ -61,6 +65,7 @@ impl NgpPairSession {
             recovery: Box::new(system.slot()),
             system,
             focus: NgpSeat::A,
+            schema: [crate::settings::pair_audio_focus(NGP_AUDIO_FOCUS_KEY)],
             panel: vec![0; PIXELS],
             pixels: vec![[0; 4]; 2 * PIXELS],
             info: CoreInfo {
@@ -239,19 +244,28 @@ impl CoreSession for NgpPairSession {
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
-        let HostEventKind::Pad { port, buttons } = ev.kind else {
-            return Err(EventError::Unsupported);
-        };
-        let seat = match port {
-            0 => NgpSeat::A,
-            1 => NgpSeat::B,
-            _ => return Err(EventError::Unsupported),
-        };
-        self.submit_input(
-            seat,
-            ev.at.unwrap_or_else(|| self.cut()),
-            Input::Pad(pad_bits(buttons)),
-        )
+        let at = ev.at.unwrap_or_else(|| self.cut());
+        match ev.kind {
+            HostEventKind::Pad { port, buttons } => {
+                let seat = match port {
+                    0 => NgpSeat::A,
+                    1 => NgpSeat::B,
+                    _ => return Err(EventError::Unsupported),
+                };
+                self.submit_input(seat, at, Input::Pad(pad_bits(buttons)))
+            }
+            HostEventKind::Option { key, value }
+                if at == self.cut() && key == NGP_AUDIO_FOCUS_KEY =>
+            {
+                self.set_audio_focus(match value.as_str() {
+                    "a" => NgpSeat::A,
+                    "b" => NgpSeat::B,
+                    _ => return Err(EventError::Unsupported),
+                });
+                Ok(())
+            }
+            _ => Err(EventError::Unsupported),
+        }
     }
 
     fn run_frame<'frame>(
@@ -322,11 +336,14 @@ impl OptionSet for NgpPairSession {
     }
 
     fn schema(&self) -> &[OptionDef] {
-        &[]
+        &self.schema
     }
 
-    fn value(&self, _: &str) -> Option<&str> {
-        None
+    fn value(&self, key: &str) -> Option<&str> {
+        (key == NGP_AUDIO_FOCUS_KEY).then_some(match self.focus {
+            NgpSeat::A => "a",
+            NgpSeat::B => "b",
+        })
     }
 }
 

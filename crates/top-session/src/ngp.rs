@@ -125,7 +125,7 @@ use crate::{
 
 mod achievements;
 mod pair;
-pub use pair::{NgpPairSession, NgpSeat};
+pub use pair::{NGP_AUDIO_FOCUS_KEY, NgpPairSession, NgpSeat};
 mod present;
 pub use achievements::{
     NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, ngp_achievement_guest, ngp_achievement_offset,

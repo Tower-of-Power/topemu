@@ -34,6 +34,8 @@ Compare an NGP and an NGPC at each end.
 **Current implementation choice.** A fitted pair holds sense low and
 crosses RTS to CTS. Both machines see the old pins on a tie. Matching
 8N1 receivers begin on the same tick as TX and finish on their own
-clocks. A disabled or busy receiver misses the start. Once accepted,
+clocks. TX waits for a running clock. A disabled, unclocked or busy
+receiver misses the start. Once the stop bit is sampled, the next start
+can arrive before the receiver's last local timer tap. Once accepted,
 a byte is not corrupted by a later sender reset. The model does not
 simulate mismatched baud, framing errors or synchronous pins.

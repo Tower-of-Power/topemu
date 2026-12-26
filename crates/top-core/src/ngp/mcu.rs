@@ -696,8 +696,8 @@ impl Mcu {
     }
     pub(super) fn write_link(&mut self, addr: u8, value: u8, link: Option<&mut Link>) {
         match addr {
-            0x50..=0x53 => self.serial[0].write(addr, value, link),
-            0x54..=0x57 => self.serial[1].write(addr, value, None),
+            0x50..=0x53 => self.serial[0].write(addr, value, link, &self.timers),
+            0x54..=0x57 => self.serial[1].write(addr, value, None, &self.timers),
             0x58 => self.ode = value & 3,
             0x6d => self.adc.write(value),
             0x6e => {
@@ -806,9 +806,9 @@ impl Mcu {
     pub(super) fn poll_link(&mut self, link: &mut Link, rts_high: bool) {
         link.wire.poll = None;
         if !self.gated {
-            self.serial[0].start(Some(link));
+            self.serial[0].start(Some(link), &self.timers);
             if !link.paired && !rts_high {
-                self.serial[0].begin_receive(link, None);
+                self.serial[0].begin_receive(link, None, &self.timers);
             }
         }
     }
@@ -818,7 +818,7 @@ impl Mcu {
     pub(super) fn cable_start(&mut self, at: u64, link: &mut Link, byte: u8) {
         self.advance_link(at, Some(link));
         if !self.gated {
-            self.serial[0].begin_receive(link, Some(byte));
+            self.serial[0].begin_receive(link, Some(byte), &self.timers);
         }
     }
 
@@ -881,13 +881,13 @@ impl Mcu {
                 if let Some(peer) = link.as_deref_mut() {
                     peer.transmitted(self.now);
                 }
-                self.serial[0].start(link.as_deref_mut());
+                self.serial[0].start(link.as_deref_mut(), &self.timers);
             }
             if let Some(peer) = link.as_deref_mut() {
                 self.serial[0].receive(peer, &mut self.irq, delta, running, t2);
             }
             if self.serial[1].elapse(&mut self.irq, Source::Tx1, delta, running, t2) {
-                self.serial[1].start(None);
+                self.serial[1].start(None, &self.timers);
             }
             self.adc.elapse(&mut self.irq, delta);
             if self.watchdog {
