@@ -432,7 +432,13 @@ impl Controls {
 
     pub fn set_typing(&mut self, target: Option<TypingTarget>) {
         if self.typing != target {
-            self.release_keys();
+            if let (Some(prev), Some(next)) = (self.typing, target)
+                && prev.path != next.path
+            {
+                self.drop_unconsumed_keys();
+            } else {
+                self.release_keys();
+            }
             self.typing = target;
         }
     }
@@ -567,6 +573,16 @@ impl Controls {
     }
 
     pub fn release_keys(&mut self) {
+        for control in std::mem::take(&mut self.keyboard_held) {
+            self.queue_key(ControlChange {
+                control,
+                pressed: false,
+            });
+        }
+        self.release_controls(|control| !control.is_key());
+    }
+
+    fn drop_unconsumed_keys(&mut self) {
         self.keyboard_held.clear();
         let mut levels = self
             .shared
@@ -1041,6 +1057,7 @@ mod sc_tests {
             }
         };
         let mut readback = build().unwrap();
+        let mut previous = [false; 4];
         for (field, step) in STEPS.iter().enumerate() {
             if field == STEPS.len() - 1 {
                 // Both S and RESET were still held when Escape returned to the menu.
@@ -1049,16 +1066,22 @@ mod sc_tests {
                     CaptureKey::Exit,
                 );
             } else {
-                for (scan, held) in [
+                for (index, (scan, held)) in [
                     (Scancode::A, step.a),
                     (Scancode::S, step.s),
                     (Scancode::RShift, step.shift),
                     (Scancode::Delete, step.reset),
-                ] {
-                    assert_eq!(
-                        controls.capture_key(scan, Mod::NOMOD, held, false),
-                        CaptureKey::Guest
-                    );
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if held != previous[index] {
+                        assert_eq!(
+                            controls.capture_key(scan, Mod::NOMOD, held, false),
+                            CaptureKey::Guest
+                        );
+                        previous[index] = held;
+                    }
                 }
             }
             controls.set(Control::Gamepad(1, Button::Left), step.p2_left);

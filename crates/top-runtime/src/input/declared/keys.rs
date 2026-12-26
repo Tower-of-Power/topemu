@@ -379,6 +379,7 @@ impl Input {
         cut: Time,
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<(), EventError> {
+        let previous_typing = self.typing_path;
         let typing = self.provider.typing_target();
         if self.typing_path != typing {
             self.typing_pressed.clear();
@@ -393,11 +394,19 @@ impl Input {
                 .keyboard(256, &mut |change| typing_changes.push(change));
         }
         let mut result = Ok(());
+        // Sample the pre-change held level under `previous_typing` so a key
+        // silenced during typing mode and released on the exit field never
+        // registers a phantom press on another device.
         for device in &mut self.declared.keys.devices {
-            device.hear(&held, &self.typing_pressed, typing);
+            device.hear(&held, &self.typing_pressed, previous_typing);
         }
         for &change in changes {
             apply_change(&mut held, change);
+            for device in &mut self.declared.keys.devices {
+                device.hear(&held, &self.typing_pressed, typing);
+            }
+        }
+        if previous_typing != typing && changes.is_empty() {
             for device in &mut self.declared.keys.devices {
                 device.hear(&held, &self.typing_pressed, typing);
             }
