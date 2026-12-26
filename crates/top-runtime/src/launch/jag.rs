@@ -585,7 +585,14 @@ mod tests {
                     ]
                 );
             };
+            let check_text_and_close = |runtime: JagRuntime| {
+                let text = runtime.session.kdebug_console().unwrap();
+                assert_eq!(text.lines.len(), 1);
+                assert_eq!(text.lines[0].text.as_ref(), "GD");
+                runtime.close_stores();
+            };
             exported(&live);
+            check_text_and_close(live);
             let mut other = open(b"NO\n\0");
             assert!(other.session.decode_movie(&movie).is_err());
             assert!(
@@ -606,12 +613,7 @@ mod tests {
             run_field(&mut replay);
             assert!(replay.session.movie_finished());
             exported(&replay);
-            for runtime in [live, replay] {
-                let text = runtime.session.kdebug_console().unwrap();
-                assert_eq!(text.lines.len(), 1);
-                assert_eq!(text.lines[0].text.as_ref(), "GD");
-                runtime.close_stores();
-            }
+            check_text_and_close(replay);
         }
     }
 
