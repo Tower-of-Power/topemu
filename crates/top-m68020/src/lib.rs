@@ -29,7 +29,8 @@
 //! [`pending`]. The machine calls
 //! [`cpu::Cpu::run`] and [`cpu::Cpu::complete_waiting_transfer`]; it
 //! never receives a read or write callback. Dispatch currently covers
-//! [`exec_bit`] and [`exec_bcd`]. The published timing tables are a
+//! [`exec_bit`], [`exec_bcd`], [`exec_control`] and [`exec_atomic`].
+//! The published timing tables are a
 //! later ticket. There is no shared bus
 //! trait (ADR-0057 section 5).
 //!

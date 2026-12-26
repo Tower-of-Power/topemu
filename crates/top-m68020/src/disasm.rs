@@ -420,7 +420,7 @@ impl Input<'_> {
             Mnemonic::Stop => format!("stop {}", self.immediate(Word)?),
             Mnemonic::Rtd => format!("rtd #{}", self.signed_word()?),
             Mnemonic::Chk => {
-                let size = if op & 0x0080 == 0 { Long } else { Word };
+                let size = crate::exec_atomic::chk_size(op);
                 binary("chk", size, self.operand(op, size)?, data(dest))
             }
             Mnemonic::Lea => format!("lea {},a{dest}", self.operand(op, Long)?),

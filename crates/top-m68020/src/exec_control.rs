@@ -52,7 +52,7 @@
 
 use crate::cond;
 use crate::decode::Mnemonic;
-use crate::ea::{self, Effective};
+use crate::ea::Effective;
 use crate::state::Registers;
 
 /// Displacement of `BRA`, `BSR` or `Bcc`.
@@ -161,7 +161,7 @@ fn pop_word<F: FnMut(u32, Option<u8>) -> u8>(registers: &mut Registers, access: 
     value
 }
 
-fn set_pc_checked(registers: &mut Registers, target: u32, op_pc: u32) -> ControlOutcome {
+pub(crate) fn set_pc_checked(registers: &mut Registers, target: u32, op_pc: u32) -> ControlOutcome {
     if target & 1 != 0 {
         ControlOutcome::AddressError {
             target,
@@ -206,6 +206,23 @@ pub const fn decode_branch_displacement(
     }
 }
 
+/// Keep a taken branch distinguishable from fall-through even when
+/// both lead to the same address. Only the former refills the pipe.
+pub(crate) fn branch_target(
+    mnemonic: Mnemonic,
+    opcode: u16,
+    op_pc: u32,
+    displacement: BranchDisplacement,
+    sr: u16,
+) -> Result<Option<u32>, ControlExecError> {
+    let take = match mnemonic {
+        Mnemonic::Bra | Mnemonic::Bsr => true,
+        Mnemonic::Bcc => cond::test((opcode >> 8) & 0xF, sr),
+        _ => return Err(ControlExecError::WrongMnemonic),
+    };
+    Ok(take.then_some(op_pc.wrapping_add(2).wrapping_add(displacement.offset())))
+}
+
 /// Executes `BRA`, `BSR` or `Bcc`.
 ///
 /// # Errors
@@ -220,19 +237,11 @@ pub fn execute_branch<F: FnMut(u32, Option<u8>) -> u8>(
     registers: &mut Registers,
     mut access: F,
 ) -> Result<ControlOutcome, ControlExecError> {
-    let base = op_pc.wrapping_add(2);
     let next_pc = op_pc.wrapping_add(displacement.instruction_len());
-    let target = base.wrapping_add(displacement.offset());
-    let ccr = registers.sr & 0x001F;
-    let take = match mnemonic {
-        Mnemonic::Bra | Mnemonic::Bsr => true,
-        Mnemonic::Bcc => cond::test((opcode >> 8) & 0xF, ccr),
-        _ => return Err(ControlExecError::WrongMnemonic),
-    };
-    if !take {
+    let Some(target) = branch_target(mnemonic, opcode, op_pc, displacement, registers.sr)? else {
         registers.pc = next_pc;
         return Ok(ControlOutcome::Ok);
-    }
+    };
     if mnemonic == Mnemonic::Bsr {
         push_long(registers, next_pc, &mut access);
     }
@@ -247,27 +256,28 @@ pub fn execute_dbcc(
     disp16: i16,
     registers: &mut Registers,
 ) -> ControlOutcome {
-    let ccr = registers.sr & 0x001F;
-    let fallthrough = op_pc.wrapping_add(4);
-    if cond::test((opcode >> 8) & 0xF, ccr) {
-        registers.pc = fallthrough;
-        return ControlOutcome::Ok;
+    if let Some(target) = dbcc_target(opcode, op_pc, disp16, registers) {
+        set_pc_checked(registers, target, op_pc)
+    } else {
+        registers.pc = op_pc.wrapping_add(4);
+        ControlOutcome::Ok
+    }
+}
+
+pub(crate) fn dbcc_target(
+    opcode: u16,
+    op_pc: u32,
+    disp16: i16,
+    registers: &mut Registers,
+) -> Option<u32> {
+    if cond::test((opcode >> 8) & 0xF, registers.sr) {
+        return None;
     }
     let reg = usize::from(opcode & 7);
     let [_, _, hi, lo] = registers.d[reg].to_be_bytes();
     let count = u16::from_be_bytes([hi, lo]).wrapping_sub(1);
     registers.d[reg] = (registers.d[reg] & 0xFFFF_0000) | u32::from(count);
-    if count == 0xFFFF {
-        registers.pc = fallthrough;
-        ControlOutcome::Ok
-    } else {
-        let target = op_pc
-            .wrapping_add(2)
-            .wrapping_add(ea::sign_extend_word(u16::from_be_bytes(
-                disp16.to_be_bytes(),
-            )));
-        set_pc_checked(registers, target, op_pc)
-    }
+    (count != 0xFFFF).then_some(op_pc.wrapping_add(2).wrapping_add_signed(i32::from(disp16)))
 }
 
 /// Executes `Scc <ea>` and advances `registers.pc` to `next_pc`.
@@ -316,6 +326,23 @@ pub struct ControlContext {
     pub next_pc: u32,
     /// Sign-extended displacement for `RTD`, `LINK` or `LINK.L`.
     pub displacement: Option<i32>,
+}
+
+/// Compute the stack transfer and the two register writes of `LINK`.
+/// Sample the source before updating either register, including for A7.
+pub(crate) fn link_frame(registers: &mut Registers, opcode: u16, disp: i32) -> (u32, u32) {
+    let reg = usize::from(opcode & 7);
+    let pushed = registers.a[reg];
+    let new_sp = registers.a[7].wrapping_sub(4);
+    registers.a[reg] = new_sp;
+    registers.a[7] = new_sp.wrapping_add_signed(disp);
+    (new_sp, pushed)
+}
+
+pub(crate) fn unlink_frame(registers: &mut Registers, opcode: u16, saved: u32) {
+    let reg = usize::from(opcode & 7);
+    registers.a[7] = registers.a[reg].wrapping_add(4);
+    registers.a[reg] = saved;
 }
 
 /// Executes `JMP`, `JSR`, `RTS`, `RTR`, `RTD`, `LINK`, `LINK.L` or `UNLK`.
@@ -371,12 +398,8 @@ where
         }
         Mnemonic::Link | Mnemonic::LinkLong => {
             let disp = displacement.ok_or(ControlExecError::MissingDisplacement)?;
-            let reg = usize::from(opcode & 7);
-            let pushed = registers.a[reg];
-            let new_sp = registers.a[7].wrapping_sub(4);
+            let (new_sp, pushed) = link_frame(registers, opcode, disp);
             write_long(new_sp, pushed, &mut access);
-            registers.a[reg] = new_sp;
-            registers.a[7] = new_sp.wrapping_add(u32::from_be_bytes(disp.to_be_bytes()));
             registers.pc = next_pc;
             Ok(ControlOutcome::Ok)
         }
@@ -384,8 +407,7 @@ where
             let reg = usize::from(opcode & 7);
             let frame_sp = registers.a[reg];
             let saved = read_long(frame_sp, &mut access);
-            registers.a[7] = frame_sp.wrapping_add(4);
-            registers.a[reg] = saved;
+            unlink_frame(registers, opcode, saved);
             registers.pc = next_pc;
             Ok(ControlOutcome::Ok)
         }
