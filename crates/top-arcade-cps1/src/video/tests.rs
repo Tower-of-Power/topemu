@@ -130,6 +130,129 @@ fn object_buffer_terminator_low_nibble_wrap_and_screen_flip() {
     assert_eq!(v.compose(&rom, 64, 16), 0xbff);
 }
 
+const PRIORITY_PROFILES: [Profile; 6] = [
+    Profile::Ffight,
+    Profile::Sf2,
+    Profile::Sf2ee,
+    Profile::Sf2ue,
+    Profile::Sf2ce,
+    Profile::Sfzch,
+];
+
+#[test]
+fn first_opaque_object_wins_across_flipped_groups() {
+    let mut rom = vec![0; 0x40 * 128];
+    // Two holes at the start of cell 2f, one at the end of cell 1.
+    rom[0x2f * 128..0x2f * 128 + 4].fill(0xc0);
+    rom[252..256].fill(1);
+    for profile in PRIORITY_PROFILES {
+        let mut v = Video::new(profile);
+        object(&mut v, 0, [64, 16, 0x2f, 0x1161]); // 2 × 2, both axes flipped
+        object(&mut v, 1, [80, 32, 1, 2]);
+        object(&mut v, 2, [64, 16, 0, 0x1103]);
+        object(&mut v, 3, [64, 16, 0, 0x1104]);
+        object(&mut v, 4, [0, 0, 0, 0xff00]);
+        v.latch();
+        for (x, y) in [(64, 16), (95, 16), (64, 47), (93, 47)] {
+            assert_eq!(v.compose(&rom, x, y), 16, "{profile:?} at {x},{y}");
+        }
+        assert_eq!(v.compose(&rom, 94, 47), 32);
+        assert_eq!(v.compose(&rom, 95, 47), 48);
+        v.control.a[17] = 0x8000;
+        assert_eq!(v.compose(&rom, 418, 208), 16);
+        assert_eq!(v.compose(&rom, 417, 208), 32);
+        assert_eq!(v.compose(&rom, 416, 208), 48);
+    }
+}
+
+#[test]
+fn scroll_masks_select_individual_pens_on_each_board() {
+    let regular = [0x28, 0x2a, 0x2c, 0x2e];
+    let early = crate::Layout::B01.ports();
+    assert_eq!((early.layer, early.priority), (0x26, Some(regular)));
+    assert_eq!((early.palette, early.enables), (0x30, [2, 4, 8]));
+
+    for profile in PRIORITY_PROFILES {
+        let mut v = Video::new(profile);
+        let mut rom = vec![0; profile.lengths()[1]];
+        let (control, masks, enables) = match profile {
+            Profile::Ffight => (0x2e, [0x26, 0x30, 0x28, 0x32], [2, 4, 8]),
+            Profile::Sf2 => (0x26, regular, [8, 16, 32]),
+            Profile::Sf2ee | Profile::Sf2ue => (0x1c, [0x1a, 0x18, 0x16, 0x14], [16, 8, 2]),
+            _ => (0x26, regular, [2, 4, 8]),
+        };
+        let codes = if profile == Profile::Ffight {
+            [0x4400, 0x3000, 0x0980]
+        } else {
+            [0x4000, 0x2800, 0x0400]
+        };
+        assert_eq!((v.ports.layer, v.ports.priority), (control, Some(masks)));
+        assert_eq!(v.ports.enables, enables);
+        v.control.a[17] = 12;
+        object(&mut v, 0, [64, 32, 0, 3]);
+        object(&mut v, 1, [0, 0, 0, 0xff00]);
+        v.latch();
+
+        // Rotate the maps behind OBJ. Enable just its immediate neighbour.
+        for (i, (source, order)) in [
+            (Source::Scroll1, 0x0780_u16),
+            (Source::Scroll2, 0x09c0),
+            (Source::Scroll3, 0x0e40),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let size = 8 << i;
+            let entry = tile_index(64 / size, 32 / size, size) * 4;
+            assert!(v.gfx.set16(entry, codes[i]));
+            let start = v.pal.address(source, codes[i]).unwrap();
+            // Pens 5, 2 and 15 at three adjacent dots in palette 9.
+            rom[start..start + 4].copy_from_slice(&[0xa0, 0x60, 0xa0, 0x20]);
+            let page = (i + 1) * 512 + 9 * 16;
+            v.control.b[control / 2] = order | enables[i];
+            for (group, port) in masks.into_iter().enumerate() {
+                let attr = u16::try_from(group << 7).unwrap() | 9;
+                assert!(v.gfx.set16(entry + 2, attr));
+                v.control.b[port / 2] = 1 << 5;
+                assert_eq!(v.compose(&rom, 64, 32), page + 5);
+                assert_eq!(v.compose(&rom, 65, 32), 48);
+                assert_eq!(v.compose(&rom, 66, 32), 48);
+                v.control.b[port / 2] = 0x8004;
+                assert_eq!(v.compose(&rom, 64, 32), 48);
+                assert_eq!(v.compose(&rom, 65, 32), page + 2);
+                assert_eq!(v.compose(&rom, 66, 32), 0xbff);
+                v.control.b[port / 2] = 0;
+            }
+        }
+    }
+}
+
+#[test]
+fn only_the_slot_immediately_behind_obj_can_mask_it() {
+    let mut v = Video::new(Profile::Ffight);
+    object(&mut v, 0, [64, 32, 0, 1]);
+    object(&mut v, 1, [0, 0, 0, 0xff00]);
+    v.latch();
+    let rom = vec![0; Profile::Ffight.lengths()[1]];
+    assert!(v.gfx.set16(tile_index(8, 4, 8) * 4, 0x4400));
+    v.control.a[17] = 4;
+    v.control.b[0x26 / 2] = 1;
+    v.control.b[0x2e / 2] = 0x3242; // Scroll 1, disabled Scroll 2, OBJ, disabled Scroll 3
+    assert_eq!(v.compose(&rom, 64, 32), 16);
+    v.control.b[0x2e / 2] = 0x3842; // Scroll 1, OBJ, Scroll 2, Scroll 3
+    assert_eq!(v.compose(&rom, 64, 32), 512);
+    v.control.b[0x26 / 2] = 0;
+    assert_eq!(v.compose(&rom, 64, 32), 16);
+    v.control.b[0x2e / 2] = 0x3902; // OBJ, Scroll 1, Scroll 2, Scroll 3
+    assert_eq!(v.compose(&rom, 64, 32), 512);
+
+    // Scroll 2 code zero has no socket. Its pen 15 can expose Scroll 1.
+    v.control.b[0x2e / 2] = 0x3246;
+    assert_eq!(v.compose(&rom, 64, 32), 16);
+    v.control.b[0x26 / 2] = 0x8000;
+    assert_eq!(v.compose(&rom, 64, 32), 512);
+}
+
 #[test]
 fn all_orders_and_each_priority_group() {
     let mut v = Video::new(Profile::Sfzch);
