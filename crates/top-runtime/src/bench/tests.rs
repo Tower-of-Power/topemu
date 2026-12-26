@@ -1638,7 +1638,7 @@ fn two_keypads_one_keyboard_held_route_release_and_log_replay() {
     use top_session::{coleco::HAND_KEYS, intv::KEYS as INTV_KEYS};
 
     let mut script = ScriptedInput::default();
-    for usage in [0x1e, 0x1d, 0x59] {
+    for usage in [0x1e, 0x16, 0x59] {
         script.push(
             1,
             ControlChange {

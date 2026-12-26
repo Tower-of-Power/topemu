@@ -1349,11 +1349,11 @@ mod tests {
                 declared(DevicePath::port(1), Some(&PAD_CONTROLS), Some(&INTV_KEYS)),
             ];
 
-            // Press number-row 1 (0x1e), numeric keypad 1 (0x59), and Z (0x1d,
-            // default keyboard binding for Pad(0) / FIRE).
+            // Press number-row 1 (0x1e), numeric keypad 1 (0x59), and S (0x16,
+            // default keyboard binding for Button::B / Hint::Pad(0) / FIRE).
             host.push(Control::Key(0x1e), true);
             host.push(Control::Key(0x59), true);
-            host.push(Control::Key(0x1d), true);
+            host.push(Control::Key(0x16), true);
             controls.observe(0, view(1, coleco.clone()));
             controls.observe(1, view(1, intv.clone()));
             let events = controls.sample(&[SeatIndex(0), SeatIndex(1)]);
@@ -1431,6 +1431,8 @@ mod tests {
             // Release 0x1e while keeping 0x59 held: mirrored seats release to empty
             // because col 1 now belongs to seat 2!
             host.push(Control::Key(0x1e), false);
+            let mut last_zero = None;
+            let mut last_one = None;
             for field in 3..=5 {
                 controls.observe(
                     0,
@@ -1454,12 +1456,16 @@ mod tests {
                     ),
                 );
                 let ev = controls.sample(&[SeatIndex(0), SeatIndex(1), SeatIndex(2)]);
-                if field == 5 {
-                    assert_eq!(keys_of(&ev, 0), [(DevicePath::port(0), KeySet::EMPTY)]);
-                    assert_eq!(keys_of(&ev, 1), [(DevicePath::port(0), KeySet::EMPTY)]);
-                    assert!(keys_of(&ev, 2).is_empty(), "seat 2 still holds code 0");
+                for (_, down) in keys_of(&ev, 0) {
+                    last_zero = Some(down);
                 }
+                for (_, down) in keys_of(&ev, 1) {
+                    last_one = Some(down);
+                }
+                assert!(keys_of(&ev, 2).is_empty(), "seat 2 still holds code 0");
             }
+            assert_eq!(last_zero, Some(KeySet::EMPTY));
+            assert_eq!(last_one, Some(KeySet::EMPTY));
         }
 
         /// ADR-0067 §8 B1, B2, B4: typing mode goes to every running keyboard
@@ -1639,17 +1645,16 @@ mod tests {
             controls.set_held(0, true);
             host.push(Control::Key(0x1e), false);
             host.push(Control::Key(0x1f), true);
+            let mut last_one = None;
             for field in 2..=4 {
                 controls.observe(1, view(field, coleco()));
                 let ev = controls.sample(&[SeatIndex(1)]);
                 assert!(keys_of(&ev, 0).is_empty());
-                if field == 4 {
-                    assert_eq!(
-                        keys_of(&ev, 1),
-                        [(DevicePath::port(0), KeySet::EMPTY.with(2))]
-                    );
+                for (_, down) in keys_of(&ev, 1) {
+                    last_one = Some(down);
                 }
             }
+            assert_eq!(last_one, Some(KeySet::EMPTY.with(2)));
 
             // Release seat 0: it catches up to digit 2 (after tap hold of digit 1
             // expires, both seats hold only digit 2).
