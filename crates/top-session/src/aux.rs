@@ -740,6 +740,14 @@ mod tests {
 
     #[test]
     fn bank_orders_parts_by_device_path_and_drains_audio() {
+        struct Collect(Vec<(DevicePath, u64, Vec<i16>)>);
+        impl AuxAudioSink for Collect {
+            fn push(&mut self, batch: AuxAudioBatch<'_>) {
+                self.0
+                    .push((batch.path, batch.first, batch.samples.to_vec()));
+            }
+        }
+
         let desc = AuxScreenDesc {
             width: 32,
             height: 32,
@@ -786,13 +794,6 @@ mod tests {
             samples: &[300],
         });
 
-        struct Collect(Vec<(DevicePath, u64, Vec<i16>)>);
-        impl AuxAudioSink for Collect {
-            fn push(&mut self, batch: AuxAudioBatch<'_>) {
-                self.0
-                    .push((batch.path, batch.first, batch.samples.to_vec()));
-            }
-        }
         let mut collected = Collect(Vec::new());
         let tap: &mut dyn AuxTap = &mut bank;
         assert!(tap.drain_audio(&mut collected));
