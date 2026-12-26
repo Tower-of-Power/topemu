@@ -95,6 +95,9 @@
 //!    `Copper.cpp:244-252`. In \[10] an internal step of the Copper also
 //!    takes slot `$E0`, and one that comes to slot `$E1` of a long line
 //!    takes that; here neither does, as in \[9].)
+//!    The same parity rule applies to the programmed last slot in the
+//!    model. The observed fixed counts are the evidence for that choice
+//!    (`U-4983`).
 //!
 //! # Known unknowns
 //!
@@ -331,11 +334,13 @@ pub fn copper_turn(slot: Slot, dmacon: u16, requests: Requests) -> CopperTurn {
     if !enabled(dmacon, COPEN) || above_the_copper(slot, dmacon, requests).is_some() {
         return CopperTurn::None;
     }
-    if !slot.long_line && slot.clock == 0xE0 {
+    // At an even terminal count the beam wraps from even to even. The
+    // decision three clocks ahead of slot zero then loses a Copper access.
+    let wraps_even = slot.last & 1 == 0;
+    if wraps_even && slot.last.checked_sub(2) == Some(slot.clock) {
         return CopperTurn::Lost;
     }
-    // After the lost slot a short line has one odd slot for the Copper.
-    let open_parity = u8::from(!slot.long_line && slot.clock > 0xE0);
+    let open_parity = u8::from(wraps_even && slot.last.checked_sub(1) == Some(slot.clock));
     if slot.clock & 1 == open_parity {
         CopperTurn::Open
     } else {

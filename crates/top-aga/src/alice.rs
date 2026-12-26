@@ -6,11 +6,15 @@
 //!
 //! ```text
 //! Alice::begin     the beam moves; what a new line or field starts
+//! Dma::latch_line  once in a line, the requests of Paula
 //! Alice::decide    who has the slot, from the state as it is now
-//! Alice::plane, Alice::sprite, Alice::copper
+//! Alice::plane, Alice::sprite, Alice::copper,
+//! Dma::fetch_audio, Dma::disk_address
 //!                  the address of a granted access; the machine moves the data
 //! Alice::write     a register write of this slot
 //! Blitter::clock   the Blitter's part of the slot
+//! Alice::interrupts
+//!                  her requests to Paula
 //! ```
 //!
 //! No part calls another chip: words read for Lisa and register writes of the
@@ -34,10 +38,12 @@
 //! 4. A read of `VPOSR` or `VHPOSR` gives the counters one colour clock ahead,
 //!    quirk 7 of [`crate::counter`].
 //! 5. `BLTCON0L` writes the low byte of `BLTCON0`. (Official \[2].)
-//!
-//! Not here: programmed totals (ticket A-4), the light pen (A-21), and the
-//! pointers and slots of sound and disk (A-17). Writes to their registers are
-//! dropped.
+//! 6. The pin of the light pen is sampled in every colour clock, after the
+//!    counters have moved. (Choice, `U-4982`.)
+//! 7. The machine starts on line zero, already in vertical blank. Seed
+//!    the strobe history accordingly so the line-one strobe cannot create
+//!    a second start of blank. (Model initial condition, \[1] chapter 7
+//!    for the line-zero request.)
 //!
 //! # Known unknowns
 //!
@@ -51,11 +57,14 @@ mod tests;
 use top_state::pod_struct;
 
 use crate::access::ProcessorAccess;
-use crate::beam::{Slot, Standard};
+use crate::beam::{BeamRegisters, Slot, Standard, refresh_register};
 use crate::blit::{ADDRESS_MASK, Blitter};
 use crate::copper::{Compare, CopperState};
 use crate::counter::{Counter, Edge, PAL, Totals};
+use crate::dma::Dma;
+use crate::interrupts::Interrupts;
 use crate::late::{with_high, with_low};
+use crate::light_pen::LightPen;
 use crate::lisa::{LACE, plane_count};
 use crate::planes::{self, HARDDIS, PlaneDma, VARBEAMEN};
 use crate::regs::{Reg, Revision};
@@ -179,8 +188,8 @@ pub struct Alice {
     pub ntsc: bool,
     /// `DMACON`.
     pub dmacon: u16,
-    /// `BEAMCON0`.
-    pub beamcon0: u16,
+    /// `BEAMCON0` and the programmed positions.
+    pub beam: BeamRegisters,
     /// `FMODE`.
     pub fmode: u16,
     /// `BPLCON0`, the newest first and the one the sequencer sees last.
@@ -207,13 +216,19 @@ pub struct Alice {
     pub sprites: SpriteDma,
     /// The Blitter.
     pub blitter: Blitter,
+    /// Pointers and requests of sound and disk.
+    pub dma: Dma,
+    /// Interrupt sources.
+    pub interrupts: Interrupts,
+    /// The light pen.
+    pub pen: LightPen,
 }
 
 pod_struct!(Alice {
     1 => revision: u8 => 2..3,
     2 => ntsc: bool,
     3 => dmacon: u16 => 0..0x0800,
-    4 => beamcon0: u16,
+    4 => beam: BeamRegisters,
     5 => fmode: u16,
     6 => bplcon0: [u16; 4],
     7 => fetch_start: [u16; 3],
@@ -227,6 +242,9 @@ pod_struct!(Alice {
     15 => planes: PlaneDma,
     16 => sprites: SpriteDma,
     17 => blitter: Blitter,
+    18 => dma: Dma,
+    19 => interrupts: Interrupts,
+    20 => pen: LightPen,
 });
 
 /// The result of [`Alice::decide`].
@@ -253,7 +271,10 @@ impl Alice {
             revision: 2,
             ntsc,
             dmacon: 0,
-            beamcon0: if ntsc { 0 } else { PAL },
+            beam: BeamRegisters {
+                beamcon0: if ntsc { 0 } else { PAL },
+                ..BeamRegisters::RESET
+            },
             fmode: 0,
             bplcon0: [0; 4],
             fetch_start: [0; 3],
@@ -267,6 +288,9 @@ impl Alice {
             planes: PlaneDma::default(),
             sprites: SpriteDma::default(),
             blitter: Blitter::default(),
+            dma: Dma::RESET,
+            interrupts: Interrupts { in_blank: true },
+            pen: LightPen::RESET,
         }
     }
 
@@ -281,18 +305,19 @@ impl Alice {
     /// The totals the beam runs with.
     #[must_use]
     pub const fn totals(&self) -> Totals {
-        Totals::fixed(self.beamcon0)
+        self.beam.totals()
     }
 
     const fn line(&self) -> Line {
         Line {
             number: self.counter.line,
-            blank: self.counter.blank(self.totals()),
+            blank: self.beam.blank(&self.counter),
         }
     }
 
-    /// Moves the beam to the next colour clock.
-    pub fn begin(&mut self) -> Edge {
+    /// Moves the beam to the next colour clock. `pen_pin` is the level of the
+    /// light-pen pin.
+    pub fn begin(&mut self, pen_pin: bool) -> Edge {
         for stages in [&mut self.fetch_start, &mut self.fetch_stop] {
             stages.copy_within(..2, 1);
         }
@@ -313,20 +338,23 @@ impl Alice {
             }
         }
         if edge.vertical || self.window.changed {
-            let last = totals.last_line + u16::from(self.counter.long_field);
-            let closes = self.counter.line == last && self.beamcon0 & (HARDDIS | VARBEAMEN) == 0;
+            let last = totals.last_line(self.counter.long_field);
+            let closes =
+                self.counter.line == last && self.beam.beamcon0 & (HARDDIS | VARBEAMEN) == 0;
             self.window.compare(self.counter.line, closes);
         }
         if edge.field {
             self.copper.start_field();
         }
         self.copper.tick();
+        let blank = self.beam.blank(&self.counter);
+        self.pen
+            .step(&self.counter, self.bplcon0[0], pen_pin, blank);
         edge
     }
 
-    /// Decides who has the slot. `disk` and `audio` are the requests of
-    /// [`Requests`] for Paula's channels. Call it once after [`Self::begin`].
-    pub fn decide(&mut self, disk: u8, audio: u8) -> Decision {
+    /// Decides who has the slot. Call it once after [`Self::begin`].
+    pub fn decide(&mut self) -> Decision {
         let slot = Slot::decided(&self.counter, self.totals());
         let bplcon0 = self.bplcon0[3];
         let step = self.planes.advance(
@@ -338,19 +366,18 @@ impl Alice {
                 stop: self.fetch_stop[2],
                 dma: self.dmacon & (DMAEN | BPLEN) == DMAEN | BPLEN,
                 window: self.window.open,
-                unlimited: planes::unlimited(self.beamcon0, bplcon0),
+                unlimited: planes::unlimited(self.beam.beamcon0, bplcon0),
             },
         );
         let line = self.line();
-        let requests = Requests {
-            disk,
-            audio,
+        let requests = self.dma.requests(Requests {
             fetch: step.fetch,
             sprites: self.sprites.request(slot, line, self.fmode),
             copper: self.copper.wants_bus(),
             blitter: self.blitter.request(),
             processor: self.access.asks(),
-        };
+            ..Requests::default()
+        });
         let copper = slot::copper_turn(slot, self.dmacon, requests);
         let (owner, blitter) = self
             .allocator
@@ -395,6 +422,18 @@ impl Alice {
         self.copper.load(read(address), Revision::Aga)
     }
 
+    /// The requests to Paula of the slot last decided, in the positions of
+    /// `INTREQ`. `finished` is the pulse of [`Blitter::clock`]. The Copper's
+    /// own writes to `INTREQ` go to Paula as every register write does.
+    pub fn interrupts(&mut self, decision: Decision, finished: bool) -> u16 {
+        let strobe = if decision.owner == Owner::Refresh {
+            refresh_register(decision.slot, &self.counter, self.totals())
+        } else {
+            None
+        };
+        self.interrupts.clock(strobe, None, finished).hardware
+    }
+
     /// A register read, or `None` when Alice does not drive the bus.
     #[must_use]
     pub fn read(&self, reg: Reg) -> Option<u16> {
@@ -405,8 +444,15 @@ impl Alice {
         };
         Some(match reg {
             Reg::DMACONR => self.blitter.dmaconr(self.dmacon),
-            Reg::VPOSR => ahead().vposr(self.standard()),
-            Reg::VHPOSR => ahead().vhposr(),
+            Reg::VPOSR => self.pen.vposr(
+                &ahead(),
+                self.standard(),
+                self.bplcon0[0],
+                self.beam.beamcon0,
+            ),
+            Reg::VHPOSR => self
+                .pen
+                .vhposr(&ahead(), self.bplcon0[0], self.beam.beamcon0),
             _ => return None,
         })
     }
@@ -414,7 +460,11 @@ impl Alice {
     /// A register write in the slot last decided, by the processor, the Copper
     /// or DMA. Registers of the other chips are ignored.
     pub fn write(&mut self, reg: Reg, value: u16) {
-        if self.copper.write(reg, value) || self.blitter.write_size_register(reg, value) {
+        if self.copper.write(reg, value)
+            || self.blitter.write_size_register(reg, value)
+            || self.beam.write(reg, value)
+            || self.dma.write(reg, value)
+        {
             return;
         }
         match reg {
@@ -432,7 +482,6 @@ impl Alice {
                     self.dmacon | (value & DMACON_MASK)
                 };
             }
-            Reg::BEAMCON0 => self.beamcon0 = value,
             Reg::FMODE => self.fmode = value & FMODE_MASK,
             Reg::BPLCON0 => self.bplcon0[0] = value,
             Reg::DDFSTRT => self.fetch_start[0] = value,

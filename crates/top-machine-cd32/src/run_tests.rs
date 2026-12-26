@@ -12,7 +12,9 @@ use top_time::Cd32Timebase;
 
 use super::*;
 use crate::slot;
-use crate::testing::{console, launch, open_read, open_write, store, write_register};
+use crate::testing::{
+    STACK, START, console, launch, open_read, open_write, program, store, write_register,
+};
 use crate::{Buttons, Standard};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -35,6 +37,92 @@ fn hashes(machine: &Machine) -> Vec<u64> {
     hashes.push(xxh64(0, machine.chip_ram()));
     hashes.push(xxh64(0, machine.save_bytes()));
     hashes
+}
+
+/// The test program enables interrupts, sleeps, then marks its return in D0.
+/// The handler records its mask in D1 and clears VERTB with a byte write
+/// (both lanes see $20, crate notes 3 and 4). No host-injected bus cycles.
+fn vertical_blank_system(standard: Standard) -> System<Cd32> {
+    let mut image = launch(standard);
+    program(
+        &mut image,
+        0x100,
+        &[
+            0x50F9, 0x00DF, 0xF09A, // ST INTENA
+            0x4E72, 0x2000, // STOP #$2000
+            0x50C0, // ST D0
+            0x4E72, 0x2700, // STOP #$2700
+        ],
+    );
+    program(&mut image, 27 * 4, &[0x00F8, 0x0200]);
+    program(
+        &mut image,
+        0x200,
+        &[
+            0x40C1, // MOVE SR,D1
+            0x08F9, 5, 0x00DF, 0xF09C, // BSET #5,INTREQ
+            0x4E73, // RTE
+        ],
+    );
+    Cd32::power_on(image, INSTANCE).unwrap()
+}
+
+/// ADR-0057 §4. The first line-zero strobe wakes STOP. Cut with one
+/// clock of the acknowledge left, before the first stack write.
+#[test]
+fn vertical_blank_autovectors_and_returns_across_a_saved_acknowledge() {
+    for (standard, preceding) in [
+        (Standard::Pal, 311 * 227),
+        (Standard::Ntsc, 130 * 455 + 227),
+    ] {
+        let mut first = vertical_blank_system(standard);
+        let clock = first.machine().time().colour_clock();
+        let at = |step: u64| Time::cd32(step * clock);
+        run(&mut first, at(preceding + 1));
+        let cpu = first.machine().cpu();
+        assert!(cpu.registers.stopped);
+        assert_eq!(cpu.registers.pc, START + 10);
+        assert_eq!(first.machine().interrupt_level(), 0);
+
+        run(&mut first, at(preceding + 2));
+        let machine = first.machine();
+        let cpu = machine.cpu();
+        assert_eq!(machine.interrupt_level(), 3);
+        assert!(!cpu.registers.stopped);
+        assert_eq!(cpu.registers.a[7], STACK);
+        let ack = cpu.bus.transfer.unwrap();
+        assert_eq!(ack.function_code, top_m68020::bus::FC_CPU);
+        assert_eq!(ack.driven_address(), 0x00FF_FFF7);
+        assert_eq!(ack.clocks_left, 1);
+        assert!(!machine.alice().access.open);
+
+        let mut scratch = first.state_scratch();
+        let (bytes, entries) = first.cd32_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; bytes];
+        let length = first.cd32_save_file(&mut file, &mut scratch).unwrap();
+        let mut second = vertical_blank_system(standard);
+        second
+            .cd32_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+            .unwrap();
+        assert_eq!(second.machine().cpu().bus.transfer, Some(ack));
+        run(&mut first, at(preceding + 3));
+        assert_eq!(first.machine().interrupt_level(), 3);
+        assert_eq!(first.machine().cpu().pending.vector, 27);
+        run(&mut first, at(preceding + 128));
+        run(&mut second, at(preceding + 128));
+        assert_eq!(hashes(first.machine()), hashes(second.machine()));
+        let machine = second.machine();
+        assert_eq!(machine.interrupt_level(), 0);
+        let regs = &machine.cpu().registers;
+        assert_eq!((regs.d[0], regs.d[1]), (0xFF, 0x2300));
+        assert_eq!((regs.pc, regs.a[7]), (START + 16, STACK));
+        assert!(regs.stopped);
+        let sp = STACK as usize;
+        assert_eq!(
+            &machine.chip_ram()[sp - 8..sp],
+            &[0x20, 0, 0, 0xF8, 1, 0x0A, 0, 0x6C]
+        );
+    }
 }
 
 /// Copies the saved form into a new console.

@@ -7,8 +7,8 @@ use top_m68020::ea::Size;
 use super::*;
 use crate::machine::write_steps;
 use crate::testing::{
-    CUSTOM, PROGRAM, STACK, START, console, finish, launch, open_read, read, read_register, steps,
-    write, write_register,
+    CUSTOM, PROGRAM, STACK, START, console, finish, launch, open_read, program, read,
+    read_register, steps, write, write_register,
 };
 
 const CIA_A_BASE: u32 = 0x00BF_E001;
@@ -33,6 +33,22 @@ fn the_processor_starts_in_the_rom() {
     assert_eq!(pipe.holding, PROGRAM[1]);
     assert_eq!(pipe.holding_address, START + 4);
     assert!(machine.cpu.bus.transfer.is_none());
+}
+
+#[test]
+fn breakpoint_acknowledge_cannot_fetch_a_replacement_from_the_overlay() {
+    let mut image = launch(Standard::Pal);
+    program(&mut image, 0x100, &[0x484F]); // BKPT #7
+    program(&mut image, 7 * 4, &[0x50C0]); // ST D0 if decoded as a ROM read
+    program(&mut image, 4 * 4, &[0x00F8, 0x0200]);
+    program(&mut image, 0x200, &[0x4E72, 0x2700]);
+    let mut machine = Machine::new(image).unwrap();
+    steps(&mut machine, 64);
+    let regs = &machine.cpu.registers;
+    assert!(regs.stopped);
+    assert_eq!((regs.pc, regs.d[0]), (0x00F8_0204, 0));
+    assert_eq!(regs.a[7], STACK - 8);
+    assert_eq!(ram::read_word(machine.chip_ram(), STACK - 2), 4 * 4);
 }
 
 #[test]

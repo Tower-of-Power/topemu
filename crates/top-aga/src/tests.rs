@@ -125,10 +125,7 @@ fn fixed_slots_of_a_line() {
     assert_eq!(fixed_slot(Slot::short(0x16)), None);
     assert_eq!(fixed_slot(Slot::short(0x35)), None);
     assert_eq!(fixed_slot(Slot::short(0x00)), None);
-    let long = |clock| Slot {
-        clock,
-        long_line: true,
-    };
+    let long = Slot::long;
     assert_eq!(fixed_slot(long(0xE2)), None);
     assert_eq!(fixed_slot(long(0xE3)), Some(FixedSlot::Refresh));
 }

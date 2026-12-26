@@ -18,6 +18,9 @@
 //! interface adapters                 16 bits  E clock, `top_cia8520::access`
 //! ROMs                               16 bits  after its shortest time
 //! Akiko, and addresses without unit  32 bits  after its shortest time
+//! CPU space (FC=7)                   AVEC for IACK, BERR for BKPT
+//! $DFF09A / $DFF09C                  INTENA / INTREQ (Paula, set/clear)
+//! $DFF01C / $DFF01E                  INTENAR / INTREQR (read back)
 //! ```
 //!
 //! # Behaviour and quirks
@@ -55,13 +58,30 @@
 //!    E clock.)
 //! 10. **Lock.** Alice gives slots to DMA while the processor holds the lock of
 //!     a read-modify-write instruction, quirk 5 of `top_aga::access`.
+//! 11. **Light pen.** The fire pin of port 2 is also the light-pen pin of
+//!     Alice, whoever drives it, the shift clock of a pad included. See
+//!     `top_aga::light_pen`.
+//! 12. **DMA.** At line start Alice latches Paula's disk and audio requests.
+//!     Each grant moves one word. An audio restart reloads the pointer
+//!     after the fetch. With no drive a disk read supplies zero and a write
+//!     discards the word. See `top_aga::dma` and `top_paula::disk`.
+//! 13. **Interrupts.** The Copper writes `INTREQ` in its slot. Alice's
+//!     vertical strobe and Blitter completion reach Paula with the other
+//!     hardware requests before CPU sampling. An IPL change from a register
+//!     write reaches the CPU halfway through the colour clock (single
+//!     source \[1], `U-4995`). Two equal CPU samples qualify a level, even
+//!     during a wait. (Official \[2] §6.1.9, \[3] chapter 7.)
+//! 14. **Acknowledge.** CPU space bypasses the memory map. The stock board
+//!     autovectors to 24 + the accepted level. The acknowledge leaves
+//!     Paula's request set for software to clear. Without a breakpoint
+//!     responder a BKPT acknowledge ends in a bus error. (Official \[2]
+//!     §§5.4.1–5.4.2 for the cycles, \[3] chapter 7 for interrupt handling.
+//!     The minimum response time is a model choice, `U-4908`.)
 //!
 //! # What is not written yet
 //!
-//! - Picture (tickets L-12, L-15), sound output (M-8), and the DMA of Paula's
-//!   channels (A-17).
-//! - Interrupts: Paula has the level, the processor has no input for it yet
-//!   (C-18). See [`Machine::interrupt_level`].
+//! - Picture (tickets L-12, L-15) and sound output (M-8).
+//! - Remaining instruction dispatch and general bus faults in the CPU.
 //! - The drive and the interrupt of Akiko (K series), the keyboard and the
 //!   expansion connector.
 //! - Speed: every chip runs in every colour clock.
@@ -71,14 +91,15 @@
 //! - `U-4904`: wiring of the CIA pair, with the source of the vertical count.
 //!   `U-4907`: reads that no unit answers. `U-4908`: time of the processor's
 //!   transfers. `U-4911`: small accesses to the converter. `U-4964`: phase of
-//!   the adapters' accesses.
+//!   the adapters' accesses. `U-4995`: sub-slot interrupt timing.
 //!
 //! # References
 //!
 //! - \[1] `WinUAE`, at the revision pinned in
-//!   `docs/research/cd32/references.md`. Read for the behaviour above, which is
-//!   described and implemented in our own words.
+//!   `docs/research/cd32/references.md`. Interrupt timing in
+//!   `custom.cpp:3363-3480`, also cited by `top_paula`.
 //! - \[2] Motorola, *MC68020/MC68EC020 User's Manual*.
+//! - \[3] Commodore-Amiga, *Amiga Hardware Reference Manual*, 3rd ed.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -100,7 +121,7 @@ pub use top_cd32::pad::Buttons;
 pub use top_cd32::port::{Device, Held, direction};
 pub use top_cd32::{MACHINE_TAG, Standard, firmware};
 
-/// First behaviour profile of the console (ADR-0057 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Alice's DMA and interrupt sources and the CPU's IPL input (ADR-0057 §3).
+pub const BEHAVIOUR_EPOCH: u16 = 2;
 /// Revision of the order of a step (ADR-0057 §4).
 pub const TIE_REVISION: u16 = 1;

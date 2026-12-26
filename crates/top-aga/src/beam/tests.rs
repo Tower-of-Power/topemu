@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::{BeamRegisters, Reg, Slot, VARBEAMEN, VARVBEN};
+use super::{BeamRegisters, FixedSlot, Reg, Slot, VARBEAMEN, VARVBEN, fixed_slot};
 use crate::counter::{Blank, Counter, LOLDIS, PAL, Totals};
 
 #[test]
@@ -121,13 +121,38 @@ fn slot_lookback_crosses_short_lines_and_handles_a_256_clock_line() {
     beam.write(Reg::HTOTAL, 0);
     assert_eq!(
         Slot::decided(&Counter::default(), beam.totals()),
-        Slot::short(0)
+        Slot {
+            last: 0,
+            ..Slot::short(0)
+        }
     );
     beam.write(Reg::HTOTAL, 0xFF);
     assert_eq!(
         Slot::decided(&Counter::default(), beam.totals()),
-        Slot::short(253)
+        Slot {
+            last: 255,
+            ..Slot::short(253)
+        }
     );
+}
+
+/// Single-source placement of the last refresh. Priority at a collision
+/// with a DMA channel remains unmeasured (U-4983).
+#[test]
+fn closing_refresh_follows_the_programmed_total_even_in_a_channel_slot() {
+    let mut beam = BeamRegisters::RESET;
+    beam.write(Reg::BEAMCON0, VARBEAMEN | PAL);
+    for last in [7, 0x0D, 0x15, 0x71, 0xFE, 0xFF] {
+        beam.write(Reg::HTOTAL, last);
+        let counter = Counter {
+            clock: 2,
+            ..Counter::default()
+        };
+        let slot = Slot::decided(&counter, beam.totals());
+        assert_eq!(u16::from(slot.clock), last);
+        assert_eq!(slot.next_clock(), 0);
+        assert_eq!(fixed_slot(slot), Some(FixedSlot::Refresh));
+    }
 }
 
 #[test]
