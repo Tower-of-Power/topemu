@@ -1194,10 +1194,9 @@ impl SnesSession {
         {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
-        crate::execution::check_session(self, claim)?;
+        crate::execution::admit_without_run_ahead(self, claim, |s| &mut s.run_ahead)?;
         self.claim = Some(claim);
         self.debug.disarm();
-        self.run_ahead = None;
         self.prediction = None;
         self.states.rewind = None;
         self.movie = None;

@@ -124,6 +124,19 @@ pub(crate) fn check_session(
     admit_claim(report.as_ref(), claim, &entries)
 }
 
+/// Some families turn off prediction on entry. Stage only the depth so the
+/// option list and the family's integrity report both describe that state.
+/// On refusal restore it. The caller drops prediction and rewind buffers
+/// only after all checks have succeeded.
+pub(crate) fn admit_without_run_ahead<S: CoreSession>(
+    session: &mut S,
+    claim: IntegrityClaim,
+    depth: fn(&mut S) -> &mut Option<core::num::NonZeroU8>,
+) -> Result<(), ClaimRefusal> {
+    let previous = depth(session).take();
+    check_session(session, claim).inspect_err(|_| *depth(session) = previous)
+}
+
 /// The execution part of a restore or checked replay. The ordinary codec
 /// still validates all other evidence before committing the load.
 ///
