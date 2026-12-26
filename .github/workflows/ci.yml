@@ -4,15 +4,15 @@ name: Checks
 # The gate of a pull request: docs/process/MERGE-GATE.md.
 #
 # - No job uses a secret, so a pull request from a fork runs the same way.
-# - A pull request that changes only text skips the jobs that compile. GitHub
+# - Text-only changes can skip Clippy and the test archive. GitHub
 #   reports a job skipped by `if:` under its own name as successful. That is
 #   not true for a matrix, so the test shards are separate jobs.
 # - A job whose dependency failed is skipped too. Only `gate` tells the two
 #   cases apart: it is the one check to require.
 # - A pull request is checked on one platform, Linux x86-64. The other targets,
 #   macOS and Windows are checked for a release tag.
-# - A draft runs only the lints and clippy. Its last job has another name, so
-#   a draft never has a `gate`, not even a skipped one, which would count as passed.
+# - Drafts run prepare, fast and (for code changes) targeted or full Clippy.
+#   Their last job has a different name because even a skipped `gate` counts as passed.
 # - Full runs on main and tags save build caches. A pull request only reads them.
 on:
   pull_request:
