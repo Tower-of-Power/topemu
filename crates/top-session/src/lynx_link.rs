@@ -2068,4 +2068,97 @@ mod tests {
             assert_eq!(held.active_integrity_claim(), Some(claim));
         }
     }
+
+    #[test]
+    fn lynx_link_hle_boot_runs_reports_enhancement_and_refuses_claims() {
+        let code = [0xa9u8, 0x42, 0x85, 0x80, 0x80, 0xfe];
+        let mut header = [0u8; 64];
+        header[0..4].copy_from_slice(b"LYNX");
+        header[4..6].copy_from_slice(&1024u16.to_le_bytes());
+        header[8..10].copy_from_slice(&1u16.to_le_bytes());
+        let mut bank0 = vec![0u8; 1024];
+        bank0[0] = 0xff;
+        bank0[0x00cb] = 0;
+        bank0[0x00cc..0x00ce].copy_from_slice(&0x00d3u16.to_le_bytes());
+        bank0[0x00ce] = 0x88;
+        bank0[0x00cf..0x00d1].copy_from_slice(&0x0200u16.to_le_bytes());
+        let len = u16::try_from(code.len()).unwrap();
+        bank0[0x00d1..0x00d3].copy_from_slice(&len.to_le_bytes());
+        bank0[0x00d3..0x00d3 + code.len()].copy_from_slice(&code);
+        let mut image = header.to_vec();
+        image.extend_from_slice(&bank0);
+
+        let sha256 = Sha256::digest(&image).into();
+        let cart = resolve(&image, ResolveOptions::default()).unwrap();
+        let hle_cfg = LynxConfig {
+            hle_boot: true,
+            ..LynxConfig::default()
+        };
+        let make_boots = || {
+            (0..2).map(|_| LynxLinkSeatBoot {
+                cart: &cart,
+                image_sha256: sha256,
+                config: hle_cfg,
+                boot: None,
+                initial: LynxInitialSaves::default(),
+            })
+        };
+
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            assert!(matches!(
+                LynxLinkSession::boot(make_boots(), LynxSeat::A, Some(claim), NonZeroU64::MIN),
+                Err(LynxLinkLaunchError::Seat {
+                    seat: LynxSeat::A,
+                    error: LynxLaunchError::Integrity(DebugError::IntegrityOption(_)),
+                })
+            ));
+        }
+
+        let mut link = LynxLinkSession::boot(make_boots(), LynxSeat::A, None, NonZeroU64::MIN)
+            .expect("2-seat ComLynx HLE boot starts without lynx-boot");
+        let report = link.integrity();
+        assert!(
+            report
+                .enhancements
+                .contains(&EnhancementClass::MachineAltering)
+        );
+        assert!(report.hacks.is_empty());
+        assert_eq!(
+            report
+                .options
+                .iter()
+                .find(|(k, _)| k == LYNX_HLE_BOOT_KEY)
+                .map(|(_, v)| v.as_str()),
+            Some("on")
+        );
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            assert_eq!(link.enter_integrity_claim(claim), Err(DebugError::Refused));
+        }
+
+        let mut sink = Sink::default();
+        let mut effects = DiscardEffects;
+        let ctl = RunControl {
+            video: false,
+            audio: false,
+            audio_never_needed: true,
+            phase: ExecutionPhase::Retained,
+        };
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut sink,
+            effects: &mut effects,
+        };
+        assert_eq!(
+            CoreSession::run_frame(&mut link, ctl, &mut out),
+            HostRunOutcome::FrameDone
+        );
+    }
 }

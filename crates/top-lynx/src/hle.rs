@@ -25,8 +25,10 @@
 //!
 //! 1. Locates and strictly validates the cartridge's 8-byte `ROMDIR` executable
 //!    directory entry in Bank 0 (`cc65` at `$00CB`, Epyx new header at `$019A`,
-//!    Epyx old header at `$0200`, or Epyx headerless `410`/`512`-zero dumps)
-//!    before mutating any DRAM or register state. \[3]\[4]\[7]
+//!    or Epyx old header at `$0200`) before mutating any DRAM or register state.
+//!    Epyx headerless development dumps (`410`/`512` leading `$00` bytes
+//!    followed by an encrypted boot frame per `top_cart::lynx` / `U-2258`) are
+//!    refused cleanly rather than misinterpreting ciphertext as a directory. \[3]\[4]\[7]
 //! 2. Reproduces the documented post-boot Mikey, `MAPCTL`, DRAM, and 65SC02
 //!    handoff state deterministically, loads the validated directory executable
 //!    payload directly into DRAM at `entry.dest`, and starts the 65SC02 at
@@ -81,11 +83,12 @@
 //!      410-byte new header or 512-byte old header) place `ROMDIR_FILE0` (title
 //!      screen bitmap, typically `flag == $00`) at `$019A` (410) or `$0200` (512)
 //!      and `ROMDIR_FILE1` (main program executable) at `dir_offset + 8`. When
-//!      entry 0 does not carry the `$88` executable flag and entry 1 passes full
-//!      bounds validation, HLE selects entry 1 to skip the non-executable title
-//!      bitmap. \[3]\[4]
-//!    - Epyx headerless development dumps carry `410` or `512` leading `$00`
-//!      bytes directly before the directory table at `$019A` or `$0200`. \[3]\[4]
+//!      entry 0 does not carry the `$88` executable flag, HLE selects entry 1
+//!      and refuses to execute a non-executable entry 0 if entry 1 is invalid. \[3]\[4]
+//!    - Epyx headerless development dumps (`410` or `512` leading `$00` bytes
+//!      followed by an encrypted boot frame, `U-2258`) do not place a plaintext
+//!      directory at `$019A`/`$0200` and are refused with
+//!      [`HleBootError::UnsupportedLayout`]. \[4]
 //! 2. **Strict pre-mutation bounds validation.** Every candidate directory entry
 //!    must satisfy `len > 0`, `block < blocks`, `offset < page_size`,
 //!    `dest >= $0200`, `dest + len <= $FC00`, `rom_start >= dir_offset + 8`,
@@ -95,12 +98,17 @@
 //! 3. **Suzy untouched on the happy path.** The stock boot ROM only initializes
 //!    Suzy on an error retry to draw the `"INSERT GAME"` sprite; on a valid boot
 //!    Suzy remains in its cold power-on state (`official` / `consensus` \[3]\[5]).
-//! 4. **Zero-page pointer handoff and DRAM clear.** All 64 KiB of DRAM are
-//!    cleared to `$00`, `$0005..=$0006` receive `entry.dest.to_le_bytes()`
-//!    (matching the boot ROM's zero-page destination pointer convention), and the
-//!    validated payload is copied to `entry.dest`. Unlike stock cold boot, HLE
-//!    leaves no seeded DRAM noise; the Mikey shared prescaler phase still comes
-//!    from the session's durable seed so timing stays deterministic.
+//! 4. **Zero-page pointer handoff, DRAM clear, and parity scope.** All 64 KiB
+//!    of DRAM are cleared to `$00`, `$0005..=$0006` receive
+//!    `entry.dest.to_le_bytes()` (matching the boot ROM's zero-page destination
+//!    pointer convention), and the validated payload is copied to `entry.dest`.
+//!    Because HLE boot starts at `cut == 0` directly at `entry.dest` without
+//!    executing the stock ROM's RSA decryption loop, exact cycle counts,
+//!    prescaler phase elapsed during boot, and RSA scratchpad bytes differ from
+//!    stock boot; parity holds for the documented architectural post-boot state
+//!    (Mikey timers/LCD/palette/GPIO, `MAPCTL`, DRAM payload, and CPU handoff).
+//!    The initial Mikey shared prescaler phase still comes from the session's
+//!    durable seed so timing stays deterministic.
 //! 5. **Known limits (visible in UI, logs, and `IntegrityReport`).** Because HLE
 //!    skips RSA decryption of the cartridge's custom first-stage loader, titles
 //!    that rely on non-standard directory offsets, custom first-stage hardware
@@ -214,8 +222,6 @@ pub enum HleCartLayout {
     EpyxNew,
     /// Epyx/Atari old header (`512` bytes) with directory at `$0200`.
     EpyxOld,
-    /// Epyx headerless development cartridge (`410` or `512` leading `$00` bytes).
-    EpyxHeaderless,
 }
 
 /// Validated executable directory entry selected by HLE boot.
@@ -296,34 +302,10 @@ pub fn resolve_hle_boot(
     }
     let bank0 = &bank0[..rom_len];
 
-    // Check Epyx headerless development dumps first (512 or 410 leading $00 bytes).
-    if bank0.len() > EPYX_OLD_DIRECTORY_OFFSET
-        && bank0[..EPYX_OLD_DIRECTORY_OFFSET]
-            .iter()
-            .all(|&byte| byte == 0)
-    {
-        return pick_epyx_entry(
-            bank0,
-            blocks,
-            page_size,
-            EPYX_OLD_DIRECTORY_OFFSET,
-            HleCartLayout::EpyxHeaderless,
-        )
-        .ok_or(HleBootError::InvalidDirectoryEntry);
-    }
-    if bank0.len() > EPYX_DIRECTORY_OFFSET
-        && bank0[..EPYX_DIRECTORY_OFFSET].iter().all(|&byte| byte == 0)
-    {
-        return pick_epyx_entry(
-            bank0,
-            blocks,
-            page_size,
-            EPYX_DIRECTORY_OFFSET,
-            HleCartLayout::EpyxHeaderless,
-        )
-        .ok_or(HleBootError::InvalidDirectoryEntry);
-    }
-
+    // Standard encrypted Lynx cartridges begin with two's-complement block count
+    // $FB..=$FF (1..=5 encrypted 51-byte blocks). Epyx headerless development
+    // dumps (410/512 leading $00 bytes followed by an encrypted frame, U-2258)
+    // and unrecognized headers start outside $FB..=$FF and are refused cleanly.
     let first = bank0[0];
     if !(0xfb..=0xff).contains(&first) {
         return Err(HleBootError::UnsupportedLayout);
@@ -376,8 +358,9 @@ fn resolve_encrypted_header(
 }
 
 /// For Epyx directory layouts (`$019A` / `$0200`), entry 0 is commonly a title
-/// screen bitmap (`flag == $00`) and entry 1 is the main executable. Prefer an
-/// explicitly executable entry 0 (`flag == $88`), else entry 1, else entry 0.
+/// screen bitmap (`flag == $00`) and entry 1 is the main executable. Select
+/// entry 0 only when explicitly marked executable (`flag == $88`), otherwise
+/// require a valid entry 1 so a non-executable title bitmap is never executed.
 fn pick_epyx_entry(
     bank0: &[u8],
     blocks: u16,
@@ -385,13 +368,12 @@ fn pick_epyx_entry(
     dir_offset: usize,
     layout: HleCartLayout,
 ) -> Option<HleDirectoryEntry> {
-    let entry0 = validate_entry(bank0, blocks, page_size, dir_offset, 0, layout);
-    if let Some(entry) = entry0
+    if let Some(entry) = validate_entry(bank0, blocks, page_size, dir_offset, 0, layout)
         && entry.flag == EXEC_FLAG
     {
         return Some(entry);
     }
-    validate_entry(bank0, blocks, page_size, dir_offset, 1, layout).or(entry0)
+    validate_entry(bank0, blocks, page_size, dir_offset, 1, layout)
 }
 
 fn validate_entry(
@@ -521,8 +503,8 @@ mod tests {
     }
 
     #[test]
-    fn resolves_epyx_old_and_headerless_layouts() {
-        // Old 512-byte Epyx header with $FB marker.
+    fn resolves_epyx_old_cross_page_and_exact_fc00_bounds() {
+        // Old 512-byte Epyx header with $FB marker and explicit $88 entry 0.
         let mut old = vec![0u8; 2048];
         old[0] = 0xfb;
         write_entry(
@@ -540,37 +522,74 @@ mod tests {
         assert_eq!(entry.dest, 0x0300);
         assert_eq!(entry.rom_start, 512);
 
-        // Headerless 410 leading zeros.
-        let mut hdr410 = vec![0u8; 2048];
+        // Multi-block cross-page payload: starts at block 1 offset 500 (page_size 512),
+        // spans 40 bytes across the block 1 -> block 2 boundary, ending at exact $FC00.
+        let mut cross = vec![0u8; 2048];
+        cross[0] = 0xff;
         write_entry(
-            &mut hdr410,
+            &mut cross,
+            CC65_DIRECTORY_OFFSET,
+            1,
+            500,
+            EXEC_FLAG,
+            0xfbd8,
+            0x0028,
+        );
+        let entry = resolve_hle_boot(&cross, 4, 512).unwrap();
+        assert_eq!(entry.block, 1);
+        assert_eq!(entry.offset, 500);
+        assert_eq!(entry.rom_start, 512 + 500);
+        assert_eq!(
+            usize::from(entry.dest) + usize::from(entry.len),
+            HLE_DRAM_LIMIT
+        );
+
+        // One byte past $FC00 is rejected.
+        write_entry(
+            &mut cross,
+            CC65_DIRECTORY_OFFSET,
+            1,
+            500,
+            EXEC_FLAG,
+            0xfbd8,
+            0x0029,
+        );
+        assert_eq!(
+            resolve_hle_boot(&cross, 4, 512),
+            Err(HleBootError::InvalidDirectoryEntry)
+        );
+    }
+
+    #[test]
+    fn refuses_epyx_headerless_and_title_only_entries() {
+        // Epyx headerless dumps (410 or 512 leading zeros followed by an encrypted frame)
+        // must be refused cleanly rather than parsing ciphertext as ROMDIR.
+        for leading in [EPYX_DIRECTORY_OFFSET, EPYX_OLD_DIRECTORY_OFFSET] {
+            let mut hdr = vec![0u8; 2048];
+            hdr[leading] = 0xfe;
+            assert_eq!(
+                resolve_hle_boot(&hdr, 256, 512),
+                Err(HleBootError::UnsupportedLayout)
+            );
+        }
+
+        // Epyx commercial layout with non-$88 title entry 0 and invalid entry 1
+        // must be rejected instead of executing the title bitmap.
+        let mut title_only = vec![0u8; 2048];
+        title_only[0] = 0xfb;
+        write_entry(
+            &mut title_only,
             EPYX_DIRECTORY_OFFSET,
             0,
-            0x0220,
-            EXEC_FLAG,
             0x0200,
-            48,
+            0x00,
+            0xa000,
+            64,
         );
-        let entry = resolve_hle_boot(&hdr410, 256, 1024).unwrap();
-        assert_eq!(entry.layout, HleCartLayout::EpyxHeaderless);
-        assert_eq!(entry.dir_offset, EPYX_DIRECTORY_OFFSET);
-        assert_eq!(entry.dest, 0x0200);
-
-        // Headerless 512 leading zeros.
-        let mut hdr512 = vec![0u8; 2048];
-        write_entry(
-            &mut hdr512,
-            EPYX_OLD_DIRECTORY_OFFSET,
-            1,
-            0x0020,
-            EXEC_FLAG,
-            0x0500,
-            128,
+        assert_eq!(
+            resolve_hle_boot(&title_only, 256, 1024),
+            Err(HleBootError::InvalidDirectoryEntry)
         );
-        let entry = resolve_hle_boot(&hdr512, 256, 512).unwrap();
-        assert_eq!(entry.layout, HleCartLayout::EpyxHeaderless);
-        assert_eq!(entry.dir_offset, EPYX_OLD_DIRECTORY_OFFSET);
-        assert_eq!(entry.dest, 0x0500);
     }
 
     #[test]
@@ -607,8 +626,8 @@ mod tests {
             Err(HleBootError::InvalidDirectoryEntry)
         );
 
-        // Valid $FF marker but dest + len > $FC00 (hardware I/O overlap / wrap).
-        let mut high_dest = vec![0u8; 1024];
+        // Valid $FF marker with dest + len > $FC00 and 16-bit wraparound.
+        let mut high_dest = vec![0u8; 2048];
         high_dest[0] = 0xff;
         write_entry(
             &mut high_dest,
@@ -618,6 +637,19 @@ mod tests {
             EXEC_FLAG,
             0xfbf0,
             32,
+        );
+        assert_eq!(
+            resolve_hle_boot(&high_dest, 256, 1024),
+            Err(HleBootError::InvalidDirectoryEntry)
+        );
+        write_entry(
+            &mut high_dest,
+            CC65_DIRECTORY_OFFSET,
+            0,
+            0x00d3,
+            EXEC_FLAG,
+            0xff00,
+            0x0200,
         );
         assert_eq!(
             resolve_hle_boot(&high_dest, 256, 1024),
