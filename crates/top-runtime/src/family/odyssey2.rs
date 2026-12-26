@@ -865,15 +865,12 @@ mod tests {
         super::super::check_ports(PORTS, session.ports()).unwrap();
     }
 
-    #[test]
-    fn old_and_new_recordings_reach_the_same_state() {
-        use top_core::odyssey2::Key;
+    fn replay_o2_events(events: &[(u64, HostEventKind)]) -> u64 {
         use top_host_api::{
-            AudioSink, Effect, EffectSink, ExecutionPhase, FrameOutputs, KeySet, PcmBatch,
-            RunControl, VideoOut,
+            AudioSink, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl,
+            VideoOut,
             wire::{decode_event, encode_event},
         };
-
         struct NoAudio;
         impl AudioSink for NoAudio {
             fn push(&mut self, _: PcmBatch<'_>) {}
@@ -882,25 +879,58 @@ mod tests {
         impl EffectSink for NoEffects {
             fn stage(&mut self, _: Effect) {}
         }
-        let round_trip = |events: &[(u64, HostEventKind)]| -> Vec<(u64, HostEvent)> {
-            events
-                .iter()
-                .map(|(field, kind)| {
-                    let mut bytes = Vec::new();
-                    encode_event(
-                        &HostEvent {
-                            at: None,
-                            kind: kind.clone(),
-                        },
-                        &mut bytes,
-                    );
-                    let mut slice = bytes.as_slice();
-                    let decoded = decode_event(&mut slice).unwrap();
-                    assert!(slice.is_empty());
-                    (*field, decoded)
-                })
-                .collect()
-        };
+        let decoded: Vec<_> = events
+            .iter()
+            .map(|(field, kind)| {
+                let mut bytes = Vec::new();
+                encode_event(
+                    &HostEvent {
+                        at: None,
+                        kind: kind.clone(),
+                    },
+                    &mut bytes,
+                );
+                let mut slice = bytes.as_slice();
+                let ev = decode_event(&mut slice).unwrap();
+                assert!(slice.is_empty());
+                (*field, ev)
+            })
+            .collect();
+        let mut session = test_session();
+        let mut audio = NoAudio;
+        let mut effects = NoEffects;
+        for field in 0..3 {
+            let cut = session.cut();
+            for (_, ev) in decoded.iter().filter(|(f, _)| *f == field) {
+                session
+                    .push_event(HostEvent {
+                        at: Some(cut),
+                        kind: ev.kind.clone(),
+                    })
+                    .unwrap();
+            }
+            let mut out = FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut audio,
+                effects: &mut effects,
+            };
+            let _ = session.run_frame(
+                RunControl {
+                    video: false,
+                    audio: false,
+                    audio_never_needed: true,
+                    phase: ExecutionPhase::Retained,
+                },
+                &mut out,
+            );
+        }
+        session.state_hash().unwrap()
+    }
+
+    #[test]
+    fn old_and_new_recordings_reach_the_same_state() {
+        use top_core::odyssey2::Key;
+        use top_host_api::KeySet;
 
         let mut rows = [0u16; 7];
         rows[usize::from(Key::T.row())] |= 1 << Key::T.column();
@@ -909,7 +939,7 @@ mod tests {
             port: 0,
             buttons: 1 << 4,
         };
-        let decoded_old = round_trip(&[
+        let old = replay_o2_events(&[
             (0, HostEventKind::ScKeyboard { rows, reset: false }),
             (0, pad.clone()),
             (
@@ -931,7 +961,7 @@ mod tests {
             path: DevicePath::CONSOLE,
             down,
         };
-        let decoded_new = round_trip(&[
+        let new = replay_o2_events(&[
             (
                 0,
                 keys_ev(KeySet::EMPTY.with(Key::T.code()).with(Key::Digit3.code())),
@@ -940,39 +970,7 @@ mod tests {
             (1, keys_ev(KeySet::EMPTY.with(48))),
             (2, keys_ev(KeySet::EMPTY)),
         ]);
-
-        let replay = |events: &[(u64, HostEvent)]| {
-            let mut session = test_session();
-            let mut audio = NoAudio;
-            let mut effects = NoEffects;
-            for field in 0..3 {
-                let cut = session.cut();
-                for (_, ev) in events.iter().filter(|(f, _)| *f == field) {
-                    session
-                        .push_event(HostEvent {
-                            at: Some(cut),
-                            kind: ev.kind.clone(),
-                        })
-                        .unwrap();
-                }
-                let mut out = FrameOutputs {
-                    video: VideoOut::None,
-                    audio: &mut audio,
-                    effects: &mut effects,
-                };
-                let _ = session.run_frame(
-                    RunControl {
-                        video: false,
-                        audio: false,
-                        audio_never_needed: true,
-                        phase: ExecutionPhase::Retained,
-                    },
-                    &mut out,
-                );
-            }
-            session.state_hash().unwrap()
-        };
-        assert_eq!(replay(&decoded_old), replay(&decoded_new));
+        assert_eq!(old, new);
     }
 
     struct O2Desk {
