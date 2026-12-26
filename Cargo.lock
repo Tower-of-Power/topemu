@@ -4528,6 +4528,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mb86233"
+version = "0.1.0"
+dependencies = [
+ "top-softfloat",
+ "top-state",
+]
+
+[[package]]
 name = "top-mb87078"
 version = "0.1.0"
 dependencies = [
@@ -5068,6 +5076,7 @@ dependencies = [
 name = "top-saturn"
 version = "0.1.0"
 dependencies = [
+ "sha1",
  "top-scu",
  "top-smpc",
 ]

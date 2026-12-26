@@ -1214,6 +1214,7 @@ mod tests {
             system.run_until(&mut crate::Play, target, &mut recovery),
             crate::RunOutcome::Reached(target)
         );
+        assert!(system.machine.sys.slot.island.cooperative.active);
         assert_eq!(
             &system.machine.sys.md.work_ram()[0x100..0x108],
             &[0x4d, 0x39, 0, 1, 0x7c, 0, 1, 0]

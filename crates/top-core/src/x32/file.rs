@@ -433,8 +433,7 @@ impl S32xConfig {
                     bytes: &self.file.tables,
                 },
             ]);
-            let play_timing = self
-                .cooperative
+            let play_timing = (self.play_schedule == super::CartridgeSchedule::Cooperative)
                 .then(|| self.main_service.play_identity(self.fast_cartridge_rom));
             if let Some(timing) = &play_timing {
                 fields.push(IdentityField {

@@ -11,6 +11,7 @@ description = "Sega Saturn board units for TopEmu"
 workspace = true
 
 [dependencies]
+sha1 = { version = "0.10", default-features = false }
 top-scu = { path = "../top-scu" }
 top-smpc = { path = "../top-smpc" }
 

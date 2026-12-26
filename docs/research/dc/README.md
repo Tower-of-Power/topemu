@@ -72,6 +72,10 @@ Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official
 | The documents give formulas for the pipeline but not every rounding step: texel address rounding, filter weights, the precision of colour interpolation and of 1/w, the order of the per-pixel translucent sort for equal depths, and the fog table interpolation are not fully specified. | R3 ch. 3 | `unknown`: U-5222, U-5223, U-5227; the reference renderer is the contract (owner rule) |
 | The register block is at 0x005F8000 (documented offsets: identification, reset, start render, parameter and region bases, frame-buffer read and write control, clipping, culling and perpendicular thresholds, background plane, fog, sync generator, video output, scaler, palette control, tile accelerator bases, limits, allocation control and list initialisation), the fog table at +0x200, the object-list pointer table at +0x600 and the palette RAM at +0x1000. | R3 ch. 3 | `official` |
 
+### Frame-buffer scaling (PVR-22)
+
+R3 §§3.4.11–12 and §8.4.2 (pp. 127–131, 361) settle the filter weights left open in U-5227. `Y_COEFF` gives the two outer lines a common weight and the centre line its own. The example `0x8040` means 1/4, 1/2, 1/4. The scaler works on writes, including writes to a texture. Interlaced display reads either alternate lines from one filtered image (type A) or a compact field drawn at half height (type B). Confidence is high for the registers and field selection. For type A, figure 3-34 shows 479 complete lines from 480 at step `0x401`, while the text rounds to 480. The [renderer](../../../crates/top-pvr2/src/scale.rs) follows the figure (medium confidence).
+
 ### Video timing
 
 All three outputs derive from a 27 MHz video clock; the pixel clock is 13.5 MHz for 15 kHz modes and 27 MHz for the 31 kHz mode (`recalled`, R3 ch. 3 and R9; the divider wiring is `consensus`).
@@ -220,7 +224,7 @@ Each has an unknown file in U-5200..U-5299 unless the item says otherwise.
 
 1. Bit results of FSCA and FSRRA (U-5201); of FIPR, FTRV and denormal handling (U-5205); undefined FPU encodings (U-5202); the state after an exception raised while exceptions are blocked (U-5200); the SH7091's version register and its differences from the SH7750 (U-5203).
 2. SH-4 timing detail a game can observe: cache-miss and store-queue timing, the bus cost of each area as configured by the boot ROM (U-5204).
-3. PowerVR2 arithmetic: the internal precision of depth and colour (U-5223); mip-map level offsets (U-5222); the order of the per-pixel sort for equal depths, fog interpolation, the dither pattern and the scaler's filter (U-5227); reset values and reserved bits of the register block (U-5220).
+3. PowerVR2 arithmetic: the internal precision of depth and colour (U-5223); mip-map level offsets (U-5222); the order of the per-pixel sort for equal depths, fog interpolation, the dither pattern, scaler rounding and the last-tile artefact (U-5227); reset values and reserved bits of the register block (U-5220).
 4. Tile accelerator limits: illegal parameters and object-list overflow (U-5224), an undocumented object-list entry code (U-5225), the timing of the channel-2 and sort DMA (U-5226).
 5. Render time: how long a render takes, which decides when the end-of-render interrupts arrive (U-5228).
 6. The ARM7DI clock and the instruction timing as seen through the AICA (U-5250).
