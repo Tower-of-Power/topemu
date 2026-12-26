@@ -241,7 +241,9 @@ pub fn option_key(path: DevicePath, device: &str, control: &str) -> String {
 /// table, when one exists (ADR-0067 §10).
 #[must_use]
 pub fn legacy_key_option(device: &str, path: DevicePath, code: u8) -> Option<String> {
-    if device == top_session::odyssey2::KEYBOARD.key && path == DevicePath::CONSOLE {
+    if (device == top_session::odyssey2::KEYBOARD.key || device == top_session::SC_KEYBOARD.key)
+        && path == DevicePath::CONSOLE
+    {
         return Some(format!("input.{device}.0.{code}"));
     }
     None
@@ -250,12 +252,16 @@ pub fn legacy_key_option(device: &str, path: DevicePath, code: u8) -> Option<Str
 /// Map a pre-ADR-0067 numeric key setting (`input.<device>.<port>.<action>`)
 /// to its declared `row_key`, when the device moved to declared keys.
 fn legacy_key_row(device: &str, place: &str, control: &str) -> Option<String> {
-    if device == top_session::odyssey2::KEYBOARD.key && place == "0" {
+    if place == "0" {
+        let keys = if device == top_session::odyssey2::KEYBOARD.key {
+            Some(&top_session::odyssey2::KEYBOARD)
+        } else if device == top_session::SC_KEYBOARD.key {
+            Some(&top_session::SC_KEYBOARD)
+        } else {
+            None
+        }?;
         let code: u8 = control.parse().ok()?;
-        let spec = top_session::odyssey2::KEYBOARD
-            .keys
-            .iter()
-            .find(|spec| spec.code == code)?;
+        let spec = keys.keys.iter().find(|spec| spec.code == code)?;
         return Some(row_key(DevicePath::CONSOLE, device, spec.key));
     }
     None

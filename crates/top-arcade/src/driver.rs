@@ -13,6 +13,7 @@ pub enum BoardId {
     Cps2 = 4,
     Cps3 = 5,
     System32 = 6,
+    Model1 = 7,
 }
 
 impl BoardId {
@@ -25,6 +26,7 @@ impl BoardId {
             Self::Cps2 => "cps2",
             Self::Cps3 => "cps3",
             Self::System32 => "system32",
+            Self::Model1 => "model1",
         }
     }
 }

@@ -233,6 +233,11 @@ pub trait SmsExt: Sized {
     /// Rejects other boards, unwired contacts or insufficient queue space.
     fn sample_sc_keyboard(&mut self, rows: [u16; 7], reset: bool) -> Result<(), SubmitError>;
 
+    /// Current SC-3000 keyboard matrix and RESET levels at the cut, including
+    /// any edges already queued at the cut. `None` on non-SC boards.
+    #[must_use]
+    fn sc_keyboard_state(&self) -> Option<([u16; 7], bool)>;
+
     /// Number of timestamped host changes that can be admitted immediately.
     #[must_use]
     fn sms_input_slots_remaining(&self) -> usize;

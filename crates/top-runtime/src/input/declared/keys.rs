@@ -379,7 +379,7 @@ impl Device {
                     let key_columns = if key.quick {
                         self.columns
                     } else {
-                        [true, false]
+                        [true, true]
                     };
                     default_controls(key, self.player, key_columns)
                 }
@@ -799,8 +799,8 @@ fn default_controls(key: &KeySpec, player: u8, columns: [bool; 2]) -> Vec<Contro
 }
 
 /// The default sources of the keys of the device at `path`, in declaration
-/// order. Non-quick keys keep their first host key so a keyboard's mapping page
-/// shows its default layout (ADR-0067 §7).
+/// order. Non-quick keys keep both of their host keys so a keyboard's mapping
+/// page shows its default layout (ADR-0067 §7).
 pub(super) fn defaults(seen: &[Declared], path: DevicePath) -> Vec<Vec<HostSource>> {
     let keyed: Vec<_> = seen
         .iter()
@@ -818,7 +818,7 @@ pub(super) fn defaults(seen: &[Declared], path: DevicePath) -> Vec<Vec<HostSourc
     keys.keys
         .iter()
         .map(|key| {
-            let key_columns = if key.quick { columns } else { [true, false] };
+            let key_columns = if key.quick { columns } else { [true, true] };
             default_controls(key, player, key_columns)
                 .into_iter()
                 .map(HostSource::Control)

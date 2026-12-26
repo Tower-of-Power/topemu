@@ -27,8 +27,10 @@
 //! [`exception`], address calculation in [`ea`], the bus unit in [`bus`],
 //! the saved continuation in [`cpu`] and the fields later steps save in
 //! [`pending`]. The machine calls
-//! [`cpu::Cpu::run`] and completes a waiting cycle with
-//! [`cpu::Cpu::complete_waiting_transfer`] or [`cpu::Cpu::reject_breakpoint`].
+//! [`cpu::Cpu::run_with_ipl`] with the level from the board, or
+//! [`cpu::Cpu::run`] to hold the last sample. It completes a cycle with
+//! [`cpu::Cpu::complete_waiting_transfer`], [`cpu::Cpu::autovector_interrupt`],
+//! [`cpu::Cpu::reject_interrupt`] or [`cpu::Cpu::reject_breakpoint`].
 //! It never receives a read or write callback. Dispatch currently covers
 //! [`exec_bit`], [`exec_bcd`], [`exec_control`], [`exec_atomic`], [`exec_sys`],
 //! module calls and returns, and the F-line path without a coprocessor.
@@ -72,6 +74,10 @@
 //!    worst case clock counts that depend on pipeline alignment; there
 //!    is no published per-cycle sequence. How those counts combine with a
 //!    bus that can deny a cycle slot by slot is `U-4908`.
+//! 7. Two matching IPL samples qualify a level. A transition to level 7
+//!    overrides the mask. A forced instruction trap precedes trace and
+//!    trace precedes interrupt entry. (Official \[1] §§6.1.7, 6.1.9,
+//!    6.1.11, pp. 6-9–6-19.)
 //!
 //! # Known unknowns
 //!

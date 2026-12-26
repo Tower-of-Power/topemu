@@ -1041,57 +1041,6 @@ impl ScKeyBinding {
     }
 }
 
-const SC_RESET: u8 = 0x70;
-
-// HID usages, in PPI bit order. Zero marks an unwired position.
-const SC_KEYS: [[u16; 12]; 7] = [
-    [
-        0x1e, 0x14, 0x04, 0x1d, 0x2b, 0x36, 0x0e, 0x0c, 0x25, 0, 0, 0,
-    ],
-    [
-        0x1f, 0x1a, 0x16, 0x1b, 0x2c, 0x37, 0x0f, 0x12, 0x26, 0, 0, 0,
-    ],
-    [
-        0x20, 0x08, 0x07, 0x06, 0x4a, 0x38, 0x33, 0x13, 0x27, 0, 0, 0,
-    ],
-    [
-        0x21, 0x15, 0x09, 0x19, 0x2a, 0x55, 0x34, 0x35, 0x2d, 0, 0, 0,
-    ],
-    [0x22, 0x17, 0x0a, 0x05, 0, 0x51, 0x30, 0x2f, 0x2e, 0, 0, 0],
-    [0x23, 0x1c, 0x0b, 0x11, 0, 0x50, 0x28, 0, 0x31, 0, 0, 0x4d],
-    [
-        0x24, 0x18, 0x0d, 0x10, 0, 0x4f, 0x52, 0, 0x4b, 0x4e, 0x49, 0xe1,
-    ],
-];
-
-// One host-keyboard rule (`typing::TypingKeys`, ADR-0067 §4.2 H6–H8) replaces
-// the old SC-3000 reserved-usage list.
-
-fn sc_level(pressed: &BTreeSet<Control>, profiles: &ProfileBindings) -> HostEventKind {
-    let held = |contact, usage| {
-        if let Some(control) = profiles
-            .devices
-            .get(&(0, Profile::ScKeyboard))
-            .and_then(|rows| rows.get(&u16::from(contact)))
-        {
-            return control.is_some_and(|control| pressed.contains(&control));
-        }
-        usage != 0
-            && (pressed.contains(&Control::Key(usage))
-                || (usage == 0xe1 && pressed.contains(&Control::Key(0xe5))))
-    };
-    let rows = core::array::from_fn(|row| {
-        (0u8..).zip(SC_KEYS[row]).fold(0, |mask, (bit, usage)| {
-            let contact = u8::try_from(row).expect("seven rows") * 16 + bit;
-            mask | (u16::from(usage != 0 && held(contact, usage)) << bit)
-        })
-    });
-    HostEventKind::ScKeyboard {
-        rows,
-        reset: held(SC_RESET, 0x4c),
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct ControlChange {
     pub control: Control,
@@ -1401,7 +1350,6 @@ pub enum Declares {
 enum InputBoard {
     Standard,
     Sg,
-    Sc,
 }
 
 impl Input {
@@ -1464,10 +1412,7 @@ impl Input {
 
     /// Whether the session reads keyboard events from the host typing queue.
     pub(crate) fn reads_matrix(&self) -> bool {
-        self.board == InputBoard::Sc
-            || self.layout == Layout::Atari2600
-            || self.has_a8_keyboard()
-            || self.declared.has_keyboard()
+        self.layout == Layout::Atari2600 || self.has_a8_keyboard() || self.declared.has_keyboard()
     }
 
     /// Resolve a host typing target to a declared keyboard path on this seat.
@@ -1527,28 +1472,11 @@ impl Input {
     }
 
     pub fn set_discrete_board(&mut self, discrete: bool) {
-        if self.board != InputBoard::Sc {
-            self.board = if discrete {
-                InputBoard::Sg
-            } else {
-                InputBoard::Standard
-            };
-        }
-    }
-
-    /// Enable frame-boundary matrix sampling for an SC-3000 session.
-    #[must_use]
-    pub fn with_sc_keyboard(mut self, bindings: Vec<ScKeyBinding>) -> Self {
-        self.board = InputBoard::Sc;
-        for binding in bindings {
-            self.profiles
-                .devices
-                .entry((0, Profile::ScKeyboard))
-                .or_default()
-                .insert(u16::from(binding.contact), binding.control());
-        }
-
-        self
+        self.board = if discrete {
+            InputBoard::Sg
+        } else {
+            InputBoard::Standard
+        };
     }
 
     /// Latch a second independent Game Gear pad on port 1.
@@ -1818,41 +1746,6 @@ impl Input {
             }
             masks
         };
-        if self.board == InputBoard::Sc {
-            self.provider.poll(field, &mut |change| {
-                apply_change(&mut self.pressed, change);
-            });
-            let typing = self.provider.typing_target() == Some(top_host_api::DevicePath::CONSOLE);
-            if typing {
-                let mut changes = Vec::new();
-                self.provider
-                    .keyboard(256, &mut |change| changes.push(change));
-                for change in changes {
-                    apply_change(&mut self.typing_pressed, change);
-                }
-            } else {
-                self.provider.keyboard(256, &mut |_| {});
-                self.typing_pressed.clear();
-            }
-            let kind = if typing {
-                let mut all = self.pressed.clone();
-                all.extend(&self.typing_pressed);
-                sc_level(&all, &self.profiles)
-            } else {
-                HostEventKind::ScKeyboard {
-                    rows: [0; 7],
-                    reset: false,
-                }
-            };
-            push(HostEvent {
-                at: Some(cut),
-                kind,
-            })?;
-            return masks(&self.pressed, typing)
-                .into_iter()
-                .enumerate()
-                .try_for_each(|(port, buttons)| push(pad(port, buttons)));
-        }
         let typing_target = self.provider.typing_target();
         if (self.layout == Layout::MegaDrive && !self.pbc) || self.layout == Layout::Snes {
             let mut keys = Vec::new();
@@ -2548,25 +2441,18 @@ mod tests {
                 script.push(field as u64, ControlChange { control, pressed });
             }
         }
-        // This press/release pair never crosses a field boundary.
-        for pressed in [true, false] {
-            script.push(
-                1,
-                ControlChange {
-                    control: Control::Key(0x04),
-                    pressed,
-                },
-            );
-        }
         let layout = Layout::MasterSystem;
         let mut input =
             Input::for_layout(DesktopKeys { script, field: 0 }, layout.defaults(), layout)
-                .with_sc_keyboard(Vec::new());
+                .declares(Declares::Mixed);
+        input.set_discrete_board(true);
         let mut profiles = ProfileBindings::default();
-        profiles.devices.insert(
-            (0, Profile::ScKeyboard),
-            BTreeMap::from([(0x12, Some(Control::Key(0x62))), (0x6a, None)]),
+        assert!(
+            profiles
+                .declared
+                .read("input.sc-keyboard.0.18", r#"{"Key":98}"#)
         );
+        assert!(profiles.declared.read("input.sc-keyboard.0.106", "null"));
         input.set_profiles(profiles);
         let make = || {
             SmsSettings::new(SmsBoard::Sc3000Ntsc)
@@ -2574,6 +2460,8 @@ mod tests {
                 .unwrap()
         };
         let (mut desktop, mut explicit, mut replay) = (make(), make(), make());
+        input.observe_declared(&declared_devices(desktop.ports()));
+        let mut prev_p2_left = false;
         for (field, step) in STEPS.iter().enumerate() {
             let cut = desktop.cut();
             assert_eq!(cut.edge, field as u64 * SmsBoard::Sc3000Ntsc.field_ticks());
@@ -2582,6 +2470,21 @@ mod tests {
                     desktop.push_event(event)
                 })
                 .unwrap();
+            let p2 = u16::from(step.p2_left) << Button::Left as u8;
+            let pads = if step.p2_left == prev_p2_left {
+                [(0, 0), (1, p2)]
+            } else {
+                [(1, p2), (0, 0)]
+            };
+            prev_p2_left = step.p2_left;
+            for (port, buttons) in pads {
+                explicit
+                    .push_event(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Pad { port, buttons },
+                    })
+                    .unwrap();
+            }
             for &(id, pressed) in step.edges {
                 if id == RESET {
                     explicit.submit_sc_reset(cut, pressed).unwrap();
@@ -2590,14 +2493,6 @@ mod tests {
                         .submit_sc_contact(cut, ScContact::from_id(id).unwrap(), pressed)
                         .unwrap();
                 }
-            }
-            for (port, buttons) in [(0, 0), (1, u16::from(step.p2_left) << Button::Left as u8)] {
-                explicit
-                    .push_event(HostEvent {
-                        at: Some(cut),
-                        kind: HostEventKind::Pad { port, buttons },
-                    })
-                    .unwrap();
             }
             let queued = sc::snapshot(&mut desktop);
             assert!(

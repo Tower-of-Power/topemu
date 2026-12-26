@@ -821,3 +821,25 @@ fn active_sample_bank_change_and_release_are_independent() {
     assert_eq!(last[0], [0; 2]);
     assert!(last[1][0] < 0);
 }
+
+#[test]
+fn retained_storage_validates_both_images_before_replacing_either() {
+    let mut b = board(regions());
+    let battery = vec![0x4d; 0x1_0000];
+    assert_eq!(
+        b.mount_saves(Some(&battery), Some(&[0; 127])),
+        Err(StateError::InvalidScalar)
+    );
+    assert_eq!(
+        b.mount_saves(Some(&battery[1..]), Some(&[0; 128])),
+        Err(StateError::InvalidScalar)
+    );
+    assert!(b.battery().iter().all(|&v| v == 0xff));
+    assert_eq!(b.eeprom(), &[0x53; 128]);
+    b.mount_saves(Some(&battery), None).unwrap();
+    b.advance(1, |_, _| {});
+    assert!(b.mount_saves(None, Some(&[0; 128])).is_err());
+    b.reset();
+    assert_eq!(b.battery(), battery.as_slice());
+    assert_eq!(b.eeprom(), &[0x53; 128]);
+}

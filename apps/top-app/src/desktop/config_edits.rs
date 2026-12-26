@@ -1002,8 +1002,10 @@ usage = 98
     )));
     assert!(config.sc_key_bindings.is_empty());
     assert_eq!(
-        super::input_profiles::bindings(config, "demo").devices[&(0, Profile::ScKeyboard)][&18],
-        Some(Control::Key(98))
+        super::input_profiles::bindings(config, "demo")
+            .declared
+            .row(top_host_api::DevicePath::CONSOLE, "sc-keyboard", "s"),
+        Some(&[top_runtime::input::HostSource::Control(Control::Key(98))][..])
     );
 }
 
@@ -1064,7 +1066,9 @@ controls = [{ Key = 18 }]
 
 #[test]
 fn adapter_occupancy_and_sc_reset_capture_follow_the_device() {
-    use top_runtime::input::Profile;
+    use top_host_api::DevicePath;
+    use top_runtime::input::HostSource;
+    use top_ui::game_list::System;
     let (_scratch, mut app, _path) =
         open_text("adapter-occupancy", "[options]\nmd_pad_2 = 'ea-tap'\n");
     let ports = app.controls_page().ports;
@@ -1072,15 +1076,52 @@ fn adapter_occupancy_and_sc_reset_capture_follow_the_device() {
     assert!(ports[0].device.is_none() && ports[0].rows.is_empty());
     assert_eq!(ports[1].device.as_deref(), Some("md_pad_2"));
 
-    app.input_profile = Some(Profile::ScKeyboard);
-    let row = Profile::ScKeyboard
-        .actions()
+    let mut frame = top_ui::UiBridge::default().run(
+        top_ui::UiInput {
+            size: [400, 300],
+            scale: 1.,
+            time: 0.,
+            focused: true,
+        },
+        [],
+        |ui| {
+            let opener = ui.button("Settings");
+            app.settings_window
+                .open_controls_for(&opener, System::Sc3000);
+        },
+    );
+    frame.textures.clear();
+    let page = app.controls_page();
+    let kbd = &page.keys[0];
+    let reset_idx = top_session::SC_KEYBOARD
+        .keys
         .iter()
-        .position(|&(_, name, _)| name == "Reset")
+        .position(|k| k.key == "reset")
         .unwrap();
-    for (usage, expected) in [(0x2a, None), (0x4c, Some(Control::Key(0x4c)))] {
-        app.capture_profile(row, Control::Key(usage));
-        let map = super::input_profiles::bindings(&app.config.settings, "");
-        assert_eq!(map.devices[&(0, Profile::ScKeyboard)][&0x70], expected);
-    }
+    let target = BindingTarget {
+        port: kbd.port,
+        row: kbd.row_offset + reset_idx,
+    };
+    app.capture(target, Control::Key(0x2a));
+    assert_eq!(
+        super::input_profiles::bindings(&app.config.settings, "")
+            .declared
+            .row(DevicePath::CONSOLE, "sc-keyboard", "reset"),
+        Some(&[HostSource::Control(Control::Key(0x2a))][..])
+    );
+    // Delete clears the row; Reset restores the default (0x4c).
+    app.capture(target, Control::Key(0x4c));
+    assert_eq!(
+        super::input_profiles::bindings(&app.config.settings, "")
+            .declared
+            .row(DevicePath::CONSOLE, "sc-keyboard", "reset"),
+        Some(&[][..])
+    );
+    app.binding_edit(BindingEdit::Reset(kbd.port));
+    assert_eq!(
+        super::input_profiles::bindings(&app.config.settings, "")
+            .declared
+            .row(DevicePath::CONSOLE, "sc-keyboard", "reset"),
+        None
+    );
 }

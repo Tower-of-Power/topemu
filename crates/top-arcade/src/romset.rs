@@ -232,6 +232,17 @@ pub struct LoadedRegions {
 }
 
 impl LoadedRegions {
+    /// Require exactly the supplied socket population, including empty regions.
+    #[must_use]
+    pub fn matches_regions(&self, expected: &[RomRegion]) -> bool {
+        self.regions.len() == expected.len()
+            && self.regions.iter().all(|(&id, bytes)| {
+                expected
+                    .iter()
+                    .any(|r| id == r.id && bytes.len() == r.length)
+            })
+    }
+
     #[must_use]
     pub fn byte_len(&self) -> u64 {
         self.regions.values().map(|bytes| bytes.len() as u64).sum()

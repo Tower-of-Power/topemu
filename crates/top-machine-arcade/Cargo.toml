@@ -15,6 +15,7 @@ sha2 = { version = "0.10", default-features = false }
 top-arcade-cps1 = { path = "../top-arcade-cps1" }
 top-arcade-cps2 = { path = "../top-arcade-cps2" }
 top-arcade-cps3 = { path = "../top-arcade-cps3" }
+top-arcade-model1 = { path = "../top-arcade-model1" }
 top-arcade-system32 = { path = "../top-arcade-system32" }
 top-arcade = { path = "../top-arcade" }
 top-arcade-frogger = { path = "../top-arcade-frogger" }
@@ -24,4 +25,4 @@ top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-arcade", "top-arcade-cps1", "top-arcade-cps2", "top-arcade-cps3", "top-arcade-frogger", "top-arcade-system32", "top-core"]
+deps = ["top-arcade", "top-arcade-cps1", "top-arcade-cps2", "top-arcade-cps3", "top-arcade-frogger", "top-arcade-model1", "top-arcade-system32", "top-core"]

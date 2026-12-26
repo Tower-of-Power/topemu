@@ -120,7 +120,12 @@ impl Input {
         );
         self.provider.unshare();
 
-        events.sort_by_key(|event| port_of(&event.kind));
+        events.sort_by_key(|event| {
+            (
+                matches!(event.kind, HostEventKind::Keys { .. }),
+                port_of(&event.kind),
+            )
+        });
         for event in events {
             let device = match &event.kind {
                 HostEventKind::Device { path, input } => Some((*path, *input)),

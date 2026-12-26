@@ -21,9 +21,9 @@
 use crate::{Parameters, Sink};
 use alloc::{boxed::Box, vec};
 use top_arcade::{
-    BoardId, CabinetInput, CabinetSwitches as Switch, ClockRatio, DipBank, DipSetting, DipSwitch,
-    DriverInfo, GameDef, LoadedRegions, PlayerInput, RegionId, ScreenOrientation, ScreenSpec,
-    VisibleRect, romset::cps1 as sets,
+    BoardId, CabinetInput, CabinetSwitches as Switch, ClockRatio, DriverInfo, GameDef,
+    LoadedRegions, PlayerInput, RegionId, ScreenOrientation, ScreenSpec, VisibleRect,
+    romset::cps1 as sets,
 };
 use top_arcade_cps1::{
     Board, FRAME_TICKS, HEIGHT, Inputs, MASTER_HZ, Output, Pad, Profile, Regions, WIDTH,
@@ -31,34 +31,6 @@ use top_arcade_cps1::{
 use top_core::{Exec, Execution};
 use top_state::{StateError, Stateful};
 
-macro_rules! switch {
-    ($key:literal,$bit:literal) => {
-        DipSwitch {
-            key: $key,
-            mask: 1 << $bit,
-            default: 1 << $bit,
-            settings: &[
-                DipSetting {
-                    key: "off",
-                    bits: 1 << $bit,
-                },
-                DipSetting { key: "on", bits: 0 },
-            ],
-        }
-    };
-}
-const BANK: DipBank = DipBank {
-    switches: &[
-        switch!("sw1", 0),
-        switch!("sw2", 1),
-        switch!("sw3", 2),
-        switch!("sw4", 3),
-        switch!("sw5", 4),
-        switch!("sw6", 5),
-        switch!("sw7", 6),
-        switch!("sw8", 7),
-    ],
-};
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Cps1,
     epoch: 1,
@@ -76,7 +48,7 @@ pub const DRIVER: DriverInfo = DriverInfo {
         refresh: ClockRatio::new(MASTER_HZ as u64, FRAME_TICKS),
         pixel_clock: ClockRatio::new(8_000_000, 1),
     },
-    dips: &[BANK; 3],
+    dips: &[super::SWITCH_BANK; 3],
     nvram: &[],
 };
 
