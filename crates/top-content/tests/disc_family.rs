@@ -1578,4 +1578,17 @@ fn pippin_scan_and_open_require_bootable_hfs_with_a_bounded_trailer() {
             assert!(found.pippin.is_none());
         }
     }
+
+    // The HFS headers and a valid ISO root can coexist on a hybrid.
+    let iso = boot_volume();
+    sectors[PVD..iso.len()].copy_from_slice(&iso[PVD..]);
+    std::fs::write(&path, sectors.as_flattened()).unwrap();
+    let (_, found) = open_and_scan_legacy(&path);
+    assert_eq!(
+        found.identification,
+        DiscIdentification::Ambiguous {
+            candidates: DiscCandidates::pair(DiscFamily::NeoGeoCd, DiscFamily::Pippin),
+        }
+    );
+    assert!(found.pippin.is_some());
 }

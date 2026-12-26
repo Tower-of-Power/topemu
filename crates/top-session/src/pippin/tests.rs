@@ -143,6 +143,49 @@ fn pippin_boot_follows_the_first_raster_and_keeps_audio_contiguous() {
     assert_eq!(session.cut(), target);
     assert_eq!(second.first, first.count as u64);
     assert_eq!(session.system().pippin_fields_completed(), 2);
+
+    // The two automatic frame stops must agree with one uninterrupted
+    // kernel pass to the same cut, including the CPU's in-flight work.
+    let mut straight = start(launch());
+    assert_eq!(
+        straight
+            .system
+            .run_until(&mut top_core::Play, target, &mut straight.recovery),
+        top_core::RunOutcome::Reached(target)
+    );
+    assert_eq!(
+        straight.state_hash().unwrap(),
+        session.state_hash().unwrap()
+    );
+}
+
+#[test]
+fn pippin_unmodelled_access_stops_at_the_fault_and_publishes_no_frame() {
+    // lis r1, 0xf200; addi r2, 0, 7; lwz r3, 4(r1) (expansion bus).
+    let rom = program(vec![0x3c20_f200, 0x3840_0007, 0x8061_0004]);
+    let mut session = start(Launch::new(Model::Atmark, rom, CivilTime::MIN));
+    for _ in 0..2 {
+        let mut sound = Sound::default();
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut sound,
+            effects: &mut Effects,
+        };
+        let RunOutcome::Stopped(reason) = session.run_frame(RETAIN, &mut out) else {
+            panic!("the expansion bus is unmodelled")
+        };
+        assert!(matches!(out.video, VideoOut::None));
+        assert_eq!(sound.count, 0);
+        assert_eq!(reason.cut, Time::pippin(3 * PippinTimebase::CORE_CLOCK));
+        assert_eq!(reason.cut, session.cut());
+        assert!(matches!(
+            reason.device_errors[0].diagnostics.as_slice(),
+            [top_host_api::Diagnostic::Evidence(_)]
+        ));
+        assert!(session.digests().is_none());
+    }
+    session.reset(ResetKind::Soft).unwrap();
+    assert!(session.system().pippin_refused().is_none());
 }
 
 #[test]
