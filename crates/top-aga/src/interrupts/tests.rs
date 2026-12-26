@@ -140,6 +140,8 @@ fn blitter_completion_can_share_the_vertical_blank_request_clock() {
     };
     blitter.write_size(0x41);
     let mut interrupts = Interrupts::default();
+    // The trace begins on the final line, after its horizontal strobe.
+    interrupts.clock(Some(Reg::STRHOR), None, false);
     let mut allocator = Allocator::default();
     let mut ram = Destination::default();
     let beam = Counter {

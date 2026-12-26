@@ -289,7 +289,7 @@ impl Alice {
             sprites: SpriteDma::default(),
             blitter: Blitter::default(),
             dma: Dma::RESET,
-            interrupts: Interrupts { in_blank: true },
+            interrupts: Interrupts::RESET,
             pen: LightPen::RESET,
         }
     }
