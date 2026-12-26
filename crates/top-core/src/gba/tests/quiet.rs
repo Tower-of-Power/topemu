@@ -12,12 +12,13 @@ use top_bus::{
 };
 
 use super::{cut, rom_cpu, setup};
-use crate::gba::{Gba, GbaCut, GbaExt, GbaFieldExt, GbaStateExt, OWNER, System};
+use crate::gba::{Gba, GbaCut, GbaExt, GbaFieldExt, GbaStateExt, OWNER, Size, System};
 
 #[derive(Default, PartialEq, Eq)]
 struct Output {
     pixels: Vec<(u16, u64, u32)>,
     pcm: Vec<(u64, [i16; 2])>,
+    pixels_before_pcm: Vec<usize>,
 }
 
 impl FrameSink for Output {
@@ -31,9 +32,98 @@ impl FrameSink for Output {
     }
 
     fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.pixels_before_pcm.push(self.pixels.len());
         self.pcm
             .extend((batch.first..).zip(batch.frames.iter().copied()));
     }
+}
+
+fn sound_loop() -> System<Gba> {
+    // Branch in ROM. Drive both outputs with square 1, using the shortest
+    // PWM period so several latches can fall in one CPU run.
+    let mut system = rom_cpu(&[0xfffe, 0xeaff, 0, 0, 0, 0, 0, 0], false, false);
+    setup(&mut system, |m| {
+        m.seed_firmware_io(0x84, Size::Byte, 0x80);
+        m.seed_firmware_io(0x80, Size::Word, 0x1177);
+        m.seed_firmware_io(0x62, Size::Word, 0xf080);
+        m.seed_firmware_io(0x64, Size::Word, 0x87f0);
+        m.seed_firmware_io(0x88, Size::Word, 0xc240);
+    });
+    system
+}
+
+#[test]
+fn one_cpu_stretch_crosses_sound_edges() {
+    let (mut quiet, mut single) = (sound_loop(), sound_loop());
+    let (mut fast, mut slow) = (Output::default(), Output::default());
+    // Between two raster strobes, cross the first two area closes and
+    // publications as well as the first PWM latch at clock 512.
+    step_to(&mut quiet, cut(300), &mut fast);
+    let limit = cut(900);
+    let to = {
+        let mut access = quiet.access(&OWNER);
+        let mut pass = access.begin_pass();
+        let machine = pass.machine_mut();
+        machine.run_quiet(limit.edge(), &mut fast);
+        // A ROM fetch spanning the limit can leave a PWM latch for the
+        // board to step. Commit only the stretch that actually ran.
+        let to = GbaCut::new(machine.next());
+        assert!(to <= limit);
+        pass.commit(to.into());
+        to
+    };
+    step_to(&mut single, to, &mut slow);
+    assert_eq!(fast.pcm.len(), 2);
+    assert!(fast == slow);
+    assert!(
+        state(&mut quiet) == state(&mut single),
+        "positional state differs after one CPU stretch to {to:?}"
+    );
+
+    let field = quiet.gba_field();
+    quiet.run_gba_field_prefix(field, limit, &mut fast).unwrap();
+    step_to(&mut single, limit, &mut slow);
+    assert!(fast == slow);
+    assert!(
+        state(&mut quiet) == state(&mut single),
+        "positional state differs after resuming to {limit:?}"
+    );
+}
+
+#[test]
+fn sound_edges_match_single_steps_at_exclusive_cuts() {
+    let mounted = || {
+        let mut system = sound_loop();
+        setup(&mut system, |m| {
+            // Timer 0 pops FIFO A on the first PWM latch.
+            m.seed_firmware_io(0x82, Size::Word, 0x0304);
+            m.seed_firmware_io(0xa0, Size::Long, 0x4080_20f0);
+            m.seed_firmware_io(0x100, Size::Long, 0x0080_fe02);
+        });
+        system
+    };
+    let (mut quiet, mut single) = (mounted(), mounted());
+    let (mut fast, mut slow) = (Output::default(), Output::default());
+    // Close, off-grid publication and timer/PWM tie. Run across LCD output
+    // and through sample 375, which coincides with both its close and PWM.
+    let mut cuts = Vec::new();
+    for edge in [cut(349).edge(), 131_072, cut(512).edge(), cut(576).edge()] {
+        cuts.extend([edge - 1, edge, edge + 1]);
+    }
+    cuts.extend([cut(5000).edge(), cut(131_072).edge() + 1]);
+    for edge in cuts {
+        let to = GbaCut::new(edge);
+        while quiet.gba_cut() < to {
+            let field = quiet.gba_field();
+            quiet.run_gba_field_prefix(field, to, &mut fast).unwrap();
+        }
+        step_to(&mut single, to, &mut slow);
+        assert!(fast == slow, "output at {edge}");
+        assert!(state(&mut quiet) == state(&mut single), "state at {edge}");
+    }
+    assert_eq!(fast.pcm.len(), 375);
+    assert!(fast.pcm.iter().any(|(_, frame)| *frame != [0; 2]));
+    assert!(!fast.pixels.is_empty());
 }
 
 /// Deterministic program source, independent of the host.
