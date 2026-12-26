@@ -418,13 +418,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             self.diagnostic(format_args!("{line}"));
                         }
                     }
-                    (Some(Pending::EnableIntegrity), Err(CommandError::Debug(DebugError::IntegrityOption(reason))))
-                        if game.family == top_content::Family::Jaguar =>
-                    {
+                    (
+                        Some(Pending::EnableIntegrity),
+                        Err(CommandError::Debug(DebugError::IntegrityOption(reason))),
+                    ) if game.family == top_content::Family::Jaguar => {
                         let message = match reason {
                             top_session::jag::CD_SPEED_CLAIM_REFUSAL => t!("jaguar-claim-cd-speed"),
-                            top_session::jag::CLOCK_SCALE_CLAIM_REFUSAL => t!("jaguar-claim-clock-scale"),
-                            top_session::jag::IDLE_LOOP_CLAIM_REFUSAL => t!("jaguar-claim-idle-loop"),
+                            top_session::jag::CLOCK_SCALE_CLAIM_REFUSAL => {
+                                t!("jaguar-claim-clock-scale")
+                            }
+                            top_session::jag::IDLE_LOOP_CLAIM_REFUSAL => {
+                                t!("jaguar-claim-idle-loop")
+                            }
                             top_session::jag::PLAY_CLAIM_REFUSAL => t!("jaguar-claim-play"),
                             _ => t!("jaguar-claim-unqualified"),
                         };
@@ -481,7 +486,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     ) => {
                         let message = t!("jaguar-debugger-requires-exact");
                         if self.events.open
-                            && matches!(pending, Some(Pending::Debug(debugger::Command::SetRule(_))))
+                            && matches!(
+                                pending,
+                                Some(Pending::Debug(debugger::Command::SetRule(_)))
+                            )
                         {
                             self.events.rule_result = Some(message.clone());
                         }
@@ -505,12 +513,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             Ok(Reply::Paused(cut)) => Ok(Some(cut)),
                             Ok(_) => Ok(None),
                             Err(CommandError::MustBePaused) => {
-                                self.debugger.command_failed("Stop rewinding and pause before retrying.".into());
+                                self.debugger.command_failed(
+                                    "Stop rewinding and pause before retrying.".into(),
+                                );
                                 game.refresh = true;
                                 return;
                             }
-                            Err(CommandError::Io(error)) if matches!(action, debugger::Command::StartGdb { .. }) => {
-                                self.debugger.command_failed(format!("Could not start the local GDB server: {error}"));
+                            Err(CommandError::Io(error))
+                                if matches!(action, debugger::Command::StartGdb { .. }) =>
+                            {
+                                self.debugger.command_failed(format!(
+                                    "Could not start the local GDB server: {error}"
+                                ));
                                 game.refresh = true;
                                 return;
                             }
@@ -596,10 +610,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     // The answer to the card that goes in counts. Nothing was
                     // recording any more when the game closed.
                     (Some(Pending::MemoryCardOut), _)
-                    | (
-                        Some(Pending::MovieAtClose),
-                        Err(CommandError::Movie(MovieRefusal::Idle)),
-                    ) => {}
+                    | (Some(Pending::MovieAtClose), Err(CommandError::Movie(MovieRefusal::Idle))) =>
+                        {}
                     (_, Err(CommandError::Movie(refusal))) => self.report(t!(
                         "shell-notice-movie-refused",
                         reason = refusal.to_string()
@@ -672,49 +684,62 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Err(CommandError::Load(top_session::GuardError::Load(
                             top_host_api::StateError::Incompatible,
                         ))),
-                    ) if game.cd.as_ref().is_some_and(|cd| {
-                        cd.reading.kind != top_ui::shell::DiscKind::Fds
-                    }) && game.hosted.is_none() && game.family != top_content::Family::Jaguar => {
+                    ) if game
+                        .cd
+                        .as_ref()
+                        .is_some_and(|cd| cd.reading.kind != top_ui::shell::DiscKind::Fds)
+                        && game.hosted.is_none()
+                        && game.family != top_content::Family::Jaguar =>
+                    {
                         let set = game.cd.as_ref().expect("CD session").reading.detail.clone();
                         self.report(format!("Slot {} needs the same ordered disc set, console region, BIOS and machine settings. This session: {set}", slot.get()));
                     }
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(
-                            top_host_api::StateError::IncompatibleOption(top_session::PRO_SD_IDENTITY_FIELD),
+                            top_host_api::StateError::IncompatibleOption(
+                                top_session::PRO_SD_IDENTITY_FIELD,
+                            ),
                         ))),
-                    ) => self.report(format!(
-                        "Slot {} needs the same Mega EverDrive PRO virtual SD card. Restore the original folder contents and set TOP_PRO_SD before starting Tower.",
-                        slot.get()
-                    )),
+                    ) => self.report(t!("md-pro-state-mismatch", slot = slot.get())),
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(
-                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_SETTINGS),
+                            top_host_api::StateError::IncompatibleOption(
+                                top_session::jag::STATE_SETTINGS,
+                            ),
                         ))),
                     ) => self.report(t!("jaguar-state-machine-mismatch", slot = slot.get())),
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(
-                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_REQUIRES_EXACT),
+                            top_host_api::StateError::IncompatibleOption(
+                                top_session::jag::STATE_REQUIRES_EXACT,
+                            ),
                         ))),
                     ) => self.report(t!("jaguar-state-requires-exact", slot = slot.get())),
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(
-                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_REQUIRES_PLAY),
+                            top_host_api::StateError::IncompatibleOption(
+                                top_session::jag::STATE_REQUIRES_PLAY,
+                            ),
                         ))),
                     ) => self.report(t!("jaguar-state-requires-play", slot = slot.get())),
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(
-                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_REQUIRES_OLDER_PLAY),
+                            top_host_api::StateError::IncompatibleOption(
+                                top_session::jag::STATE_REQUIRES_OLDER_PLAY,
+                            ),
                         ))),
                     ) => self.report(t!("jaguar-state-requires-older-play", slot = slot.get())),
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(
-                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_SAVES),
+                            top_host_api::StateError::IncompatibleOption(
+                                top_session::jag::STATE_SAVES,
+                            ),
                         ))),
                     ) => self.report(t!("jaguar-state-save-mismatch", slot = slot.get())),
                     (

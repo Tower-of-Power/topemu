@@ -66,6 +66,7 @@ pub(crate) mod pcecd;
 pub(crate) mod pceld;
 pub(crate) mod pcfx;
 mod pcfx_symbols;
+pub(crate) mod pro;
 pub(crate) mod psx;
 mod settings_key;
 pub(crate) mod snes;
@@ -1615,15 +1616,15 @@ fn stage_sega_disc_set(
         let mut media = top_runtime::x32cd::X32CdMedia::new(&settings, firmware, &dump);
         media.cd = media.cd.with_imported_discs(imported, initial);
         if pro_selected(config, &key) {
-            let mount = prepare_pro(config, &key, &source.path).map_err(refuse)?;
-            let slot = top_session::PcbSlot::FIRST;
-            let mount = top_session::ProMount {
-                battery: top_session::ProBattery::Shared(slot),
-                ..mount
-            };
-            let battery = folders
-                .path(top_ui::settings::DataFolder::Saves, config)
-                .join(format!("EverDrive PRO 16 MB-{}.ram", slot.number()));
+            let saves = folders.path(top_ui::settings::DataFolder::Saves, config);
+            let (mount, battery) =
+                pro::disc_mount(config, &key, &source.path, &saves).map_err(|error| {
+                    Refusal::new(
+                        source,
+                        Some(key.clone()),
+                        Problem::new(error.to_string(), "Mega EverDrive PRO"),
+                    )
+                })?;
             media = media.with_pro(mount, battery);
         } else if let Some(pcb) = targets.first().and_then(|member| member.pcb(config)) {
             media = media.with_pcb(
@@ -1677,7 +1678,7 @@ fn prepare_pro(config: &Config, key: &str, source: &Path) -> io::Result<top_sess
         ProCue::File(path) => Some(path),
         ProCue::Auto | ProCue::Off => None,
     };
-    let sd = std::env::var_os("TOP_PRO_SD").map(std::path::PathBuf::from);
+    let sd = pro::sd(config, key);
     top_runtime::pro::prepare(cue.as_deref(), sd.as_deref())
 }
 
@@ -1696,7 +1697,7 @@ pub(crate) fn prepare_cartridge_pro(
         (None, ProCue::Off) => Some(None),
         (None, ProCue::File(path)) => Some(Some(path.as_path())),
     };
-    let sd = std::env::var_os("TOP_PRO_SD").map(std::path::PathBuf::from);
+    let sd = pro::sd(config, key);
     top_runtime::pro::prepare_cartridge(
         source,
         bytes,

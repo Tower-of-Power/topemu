@@ -156,35 +156,50 @@ fn model_file(path: &Path) -> io::Result<Option<ProFpgaModel>> {
     }
 }
 
+/// Check a folder with the same import and guest filesystem rules as launch.
+///
+/// # Errors
+/// Returns the failing path and the import or card layout error.
+pub fn validate_sd(root: &Path) -> io::Result<()> {
+    let card = import_sd(root)?;
+    top_core::cartridge::x32::edio::prepare(Some(card))
+        .map(drop)
+        .map_err(|error| at(root, io::Error::other(error)))
+}
+
+fn at(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
 fn import_sd(root: &Path) -> io::Result<ProVirtualSd> {
     let mut files = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     let mut free = SHARED_BYTES;
     let mut visited = 0;
     while let Some(dir) = dirs.pop() {
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
+        for entry in fs::read_dir(&dir).map_err(|error| at(&dir, error))? {
+            let entry = entry.map_err(|error| at(&dir, error))?;
+            let path = entry.path();
+            let invalid = || at(&path, io::Error::other(ProLoadError::InvalidSdCard));
             visited += 1;
             if visited > MAX_FILES * 4 {
-                return Err(io::Error::other(ProLoadError::InvalidSdCard));
+                return Err(invalid());
             }
-            let kind = entry.file_type()?;
+            let kind = entry.file_type().map_err(|error| at(&path, error))?;
             if kind.is_dir() {
-                dirs.push(entry.path());
+                dirs.push(path);
             } else if kind.is_file() {
                 if files.len() == MAX_FILES {
-                    return Err(io::Error::other(ProLoadError::InvalidSdCard));
+                    return Err(invalid());
                 }
-                let path = entry.path();
                 let mut name = Vec::new();
                 for part in path.strip_prefix(root).unwrap().components() {
-                    let part = part
-                        .as_os_str()
-                        .to_str()
-                        .ok_or_else(|| io::Error::other(ProLoadError::InvalidSdCard))?;
+                    let part = part.as_os_str().to_str().ok_or_else(invalid)?;
                     name.push(part);
                 }
-                let bytes = read_bounded(&mut fs::File::open(&path)?, free)?;
+                let bytes = fs::File::open(&path)
+                    .and_then(|mut file| read_bounded(&mut file, free))
+                    .map_err(|error| at(&path, error))?;
                 free -= bytes.len();
                 files.push(ProSdFile {
                     path: name.join("/"),

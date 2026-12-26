@@ -115,6 +115,15 @@ fn board_model(
     if let Tray::Edcd(_, model) = tray {
         return Ok(Some(*model));
     }
+    cartridge_model(config, source, key, bytes)
+}
+
+pub(crate) fn cartridge_model(
+    config: &Config,
+    source: &Source,
+    key: &str,
+    bytes: &[u8],
+) -> io::Result<Option<ProFpgaModel>> {
     if let Some(model) = edcd(config, source, key, bytes)? {
         return Ok(Some(model));
     }

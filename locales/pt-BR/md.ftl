@@ -83,3 +83,24 @@ md-find-disc-found = Disco de Mega CD encontrado: { $files }
 md-disc-x32-detected = Este disco procura um 32X. De agora em diante ele inicia no 32X CD.
 # Context: Notice well into a game on the Mega CD. The quoted names are library-disc-system and library-disc-use-32x-cd. Room: two lines.
 md-disc-x32-late = Este disco também procura um 32X. Para jogar com ele, escolha “Usar 32X CD” em “Sistema do disco”, nos detalhes do jogo.
+
+## Mega EverDrive PRO.
+
+# Context: Game settings, disc-first 32X CD. Label for a shared battery slot.
+md-pro-battery = Bateria compartilhada (16 MiB)
+# Context: Why the battery is shared and what write protection covers.
+md-pro-battery-help = Jogos que usam o mesmo slot compartilham os dados salvos. A proteção contra gravação impede que este jogo os altere.
+# Context: Game settings, heading above the virtual card folder.
+md-pro-sd = Cartão SD virtual do Mega EverDrive PRO
+# Context: Button to open the system folder picker.
+md-pro-sd-choose = Escolher pasta…
+# Context: Button to remove this game’s override without deleting files.
+md-pro-sd-clear = Limpar seleção de pasta
+# Context: TOP_PRO_SD is the literal name of an environment variable.
+md-pro-sd-fallback = Se o jogo não tiver uma pasta definida, o cartão usará TOP_PRO_SD, se disponível.
+# Context: Virtual card limits and saved state compatibility.
+md-pro-sd-help = Escolha uma pasta com até 64 arquivos e no máximo 16 MiB no total. Os estados salvos exigem os mesmos nomes e conteúdos dos arquivos.
+# Context: Dialog title above the path and technical error.
+md-pro-sd-error = Não foi possível definir a pasta do SD virtual
+# Context: Saved state refused. $slot is the saved state slot number.
+md-pro-state-mismatch = O slot { $slot } exige o mesmo cartão SD virtual do Mega EverDrive PRO. Restaure o conteúdo original da pasta, confira a pasta nas configurações do jogo e reinicie o jogo.
