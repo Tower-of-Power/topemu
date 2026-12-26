@@ -472,7 +472,10 @@ fn restore_checks_nmi_history_even_when_the_board_and_master_agree() {
             assert_eq!(result, Ok(()));
         } else {
             assert_eq!(result, Err(StateError::InvalidScalar));
-            assert!(live.save() == before);
+            assert!(
+                live.save() == before,
+                "rejected NMI history changed the running machine"
+            );
         }
     }
 }
