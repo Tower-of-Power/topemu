@@ -404,8 +404,8 @@ mod tests {
         });
         let mut console = start(&dir, host).unwrap();
         assert_eq!(console.session.system().pippin_kept().seconds, 128);
-        let saved = console.save_clock(PARAMETER_RAM, 20).unwrap();
-        assert_eq!(read_clock(&saved).unwrap(), (128, Some(15)));
+        let encoded = console.save_clock(PARAMETER_RAM, 20).unwrap();
+        assert_eq!(read_clock(&encoded).unwrap(), (128, Some(15)));
         drop(console);
         close(start(&dir, ClockChoice::Fixed(CivilTime::Y2000)).unwrap());
         assert_eq!(std::fs::read(&clock).unwrap(), bytes);
