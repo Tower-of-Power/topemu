@@ -685,6 +685,7 @@ controls-column-from = 設定元
 controls-row-name = { $port }の{ $action }
 # Context: Controls tab, accessible name of a cap on a device's clickable key panel. $key is the key legend, $port the port's name in lower case. Read by screen readers only.
 controls-key-cap = { $port }のキー { $key }
+# Context: Checkbox on the Controls page for a declared keyboard (ADR-0067 H11). Room: ~32 characters.
 controls-type-on-start = ゲーム開始時に入力モードにする
 # Context: Controls tab and Hotkeys page: no key or button is bound. Room: ~10 characters.
 controls-binding-none = なし

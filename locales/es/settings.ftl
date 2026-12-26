@@ -686,6 +686,7 @@ controls-column-from = Origen
 controls-row-name = { $action } en { $port }
 # Context: Controls tab, accessible name of a cap on a device's clickable key panel. $key is the key legend, $port the port's name in lower case. Read by screen readers only.
 controls-key-cap = Tecla { $key } en { $port }
+# Context: Checkbox on the Controls page for a declared keyboard (ADR-0067 H11). Room: ~32 characters.
 controls-type-on-start = Escribir al iniciar el juego
 # Context: Controls tab and Hotkeys page: no key or button is bound. Room: ~10 characters.
 controls-binding-none = Ninguno

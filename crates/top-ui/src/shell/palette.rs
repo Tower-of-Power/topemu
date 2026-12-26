@@ -362,17 +362,7 @@ impl Shell {
                     t!("shell-menu-type-in-game")
                 };
                 let next = (!active).then_some(device.path);
-                let shortcut = (!multiple && !active)
-                    .then(|| self.hotkeys.binding(Hotkey::TypeInGame))
-                    .flatten();
-                list.0.push(PaletteEntry {
-                    section: Game,
-                    audience: Audience::Player,
-                    label,
-                    shortcut,
-                    enabled: true,
-                    action: PaletteAction::Command(ShellCommand::SetTyping(next)),
-                });
+                list.player(Game, label, true, ShellCommand::SetTyping(next));
             }
         }
         if model.status.console_panel {

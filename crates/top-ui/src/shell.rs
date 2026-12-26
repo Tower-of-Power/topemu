@@ -1086,9 +1086,6 @@ impl Hotkeys {
     }
 }
 
-/// View state for one shell. Only library data, focus and UI choices live here.
-#[derive(Default)]
-#[allow(clippy::struct_excessive_bools)] // Independent shell actions and host capture modes.
 /// One keyboard device that can take the host keyboard in typing mode
 /// (ADR-0067 §4.2, H4–H10).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1128,6 +1125,9 @@ fn typing_leave_keys(plain_escape: bool) -> String {
     }
 }
 
+/// View state for one shell. Only library data, focus and UI choices live here.
+#[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent shell actions and host capture modes.
 pub struct Shell {
     pub library: GameList,
     /// The living room's own state: its focus, screens and textures
@@ -1929,7 +1929,7 @@ impl Shell {
                 || pressed.is_some_and(in_bar)
                 || alt
                 || self.picker.is_open()
-                || self.open_sc_input_menu
+                || self.open_typing_menu
                 || egui::Popup::is_any_open(ui.ctx()));
         if asked {
             self.quiet.until = self.quiet.until.max(now + QUIET_LINGER);
@@ -2022,7 +2022,7 @@ impl Shell {
             || self.picker.is_open()
             // These two are drawn later in the pass that opens them.
             || self.palette.is_open()
-            || self.open_sc_input_menu
+            || self.open_typing_menu
             || model.host_overlay
             || model.quick_menu.is_some()
             || !ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()))
@@ -2120,7 +2120,7 @@ impl Shell {
             && (idle
                 || over_chrome
                 || pressed_in_chrome
-                || self.open_sc_input_menu
+                || self.open_typing_menu
                 || egui::Popup::is_any_open(ui.ctx()))
         {
             // The bars reserve space in the child, leaving the picture
