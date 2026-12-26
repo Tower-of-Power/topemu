@@ -196,7 +196,7 @@ pub(crate) fn horizontal_active_bounds(picture: &Picture, threshold: u8) -> Opti
             }
         }
     }
-    found.then_some(Rect {
+    found.then(|| Rect {
         x: min_x,
         y: 0,
         width: max_x - min_x + 1,
@@ -226,7 +226,7 @@ pub(crate) fn active_bounds(picture: &Picture, threshold: u8) -> Option<Rect> {
             }
         }
     }
-    found.then_some(Rect {
+    found.then(|| Rect {
         x: min_x,
         y: min_y,
         width: max_x - min_x + 1,
@@ -243,8 +243,12 @@ pub(crate) fn is_solid(picture: &Picture) -> bool {
     picture.rgb.chunks_exact(3).all(|px| px == first)
 }
 
-#[allow(clippy::cast_precision_loss)]
 pub(crate) fn analyze(picture: &Picture) -> Value {
+    analyze_with_colors(picture).0
+}
+
+#[allow(clippy::cast_precision_loss)]
+pub(crate) fn analyze_with_colors(picture: &Picture) -> (Value, BTreeMap<u32, u32>) {
     let pixels = (picture.width as usize) * (picture.height as usize);
     let mut colors: BTreeMap<u32, u32> = BTreeMap::new();
     let mut sum_r = 0u64;
@@ -282,7 +286,7 @@ pub(crate) fn analyze(picture: &Picture) -> Value {
 
     let bounds = active_bounds(picture, 4);
     let pf = pixels.max(1) as f64;
-    json!({
+    let summary = json!({
         "width": picture.width,
         "height": picture.height,
         "is_solid": colors.len() <= 1,
@@ -305,7 +309,8 @@ pub(crate) fn analyze(picture: &Picture) -> Value {
             "max": round2(max_luma),
         },
         "dominant_colors": top_colors,
-    })
+    });
+    (summary, colors)
 }
 
 #[derive(Clone, Copy, Debug)]
