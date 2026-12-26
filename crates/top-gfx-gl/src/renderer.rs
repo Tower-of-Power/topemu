@@ -966,6 +966,8 @@ impl GlBackend {
     }
 
     /// Set the window's backing pixels for the next presentation only.
+    /// Cocoa measures these independently. Leave this unset on SDL/EGL
+    /// windows where the configured surface already gives the blit size.
     /// An empty drawable still accepts composition and UI texture updates,
     /// but ends the frame with [`SurfaceEvent::Occluded`] before swapping.
     pub fn set_drawable_size(&mut self, size: [i32; 2]) {

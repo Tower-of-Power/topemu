@@ -129,6 +129,8 @@ fn measure(rom: &[u8], preset: &'static str, window: &top_platform_sdl::Window) 
         game.drain(&mut events);
         let (new, ticket) = sdl.take(&mut game.frames);
         if new {
+            // A retry still consumed a field the core produced. Only the
+            // presentation rate and draw times exclude that field.
             taken += 1;
             let status = game.runtime.status();
             let slots = [None; 10];
