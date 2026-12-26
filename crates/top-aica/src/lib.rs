@@ -56,7 +56,7 @@
 //! 5. The clock counts seconds from the start of 1950 and is written
 //!    only after the write-enable register is set. The low half is written
 //!    first, because a write to the high half locks the clock again.
-//!    Consensus \[2]; the write protection is official \[5] §4.2.3.
+//!    Epoch from \[2] (single-source). Access rules official \[5] §4.2.3.
 //!
 //! ## Known unknowns
 //!
@@ -68,23 +68,22 @@
 //!   the ADPCM decoder.
 //! - U-5253: read-back of write-only registers, and details of the ARM's
 //!   interrupt request.
-//! - U-5258: the places of the fields in a DSP step, the packed sample
-//!   format, and the order of the work inside a step.
+//! - U-5258: memory and effect write timing and DSP state at sample boundaries.
 //!
 //! ## References
 //!
-//! 1. Yamaha, *AICA sound LSI specification*, as distributed in Sega's
-//!    developer documentation: register map, slot parameters, DSP,
-//!    timers and interrupts.
-//! 2. `KallistiOS`, the homebrew system library, real-time clock support
-//!    (`hardware/rtc.c`). <https://github.com/KallistiOS/KallistiOS>
-//! 3. `KallistiOS`, sound processor driver (`sound/arm/aica.c`), same
-//!    repository.
+//! 1. *AICA (FQ8005) Sound-block User’s Manual*, version 1.00, register
+//!    map, overview of registers and DSP timing diagrams.
+//! 2. `KallistiOS` at `bc311e9a9c470a6c61df24e86e1465867d629c6d`,
+//!    `kernel/arch/dreamcast/hardware/rtc.c:17–77,119–154`.
+//! 3. Same revision, `kernel/arch/dreamcast/sound/arm/aica.c:132–160`.
 //! 4. ARM Ltd, *ARM7DI Data Sheet* (ARM DDI 0027).
 //! 5. Sega, *Dreamcast / Dev.Box System Architecture*, 2 September 1999,
 //!    §8.1.1 (sound functions) and §8.4.5 (AICA registers).
-//!
-//! The register tables of this crate were compared with \[5].
+//! 6. Flycast at `6c97987589022eb883dcdc02c02ed69f1c44d247`, under
+//!    `core/hw/aica/`: `sgc_if.cpp:326–331,664–670,893–919` (bypass),
+//!    `dsp.cpp:67–96` (step fields), `dsp_interp.cpp:33–87,163–187`
+//!    (memory read timing).
 
 #![no_std]
 #![forbid(unsafe_code)]
