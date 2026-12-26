@@ -296,6 +296,7 @@ fn settings_sidebar_restores_the_category_after_switching_families() {
 fn settings_sidebar_preserves_library_targets_and_bios_recovery() {
     let scratch = Scratch::new("sidebar-library-target");
     let mut app = flow_running(&scratch, b'L');
+    app.shell.library.view.toolbar_in_play = true;
     app.session_command(ShellCommand::BackToLibrary).unwrap();
     pump(&mut app);
     let id = app
@@ -353,6 +354,7 @@ fn settings_sidebar_hands_input_back_to_the_game_and_yields_to_debugger() {
 fn settings_sidebar_hosted_core_uses_libretro_controls_and_toggles_closed() {
     let scratch = Scratch::new("sidebar-hosted");
     let mut app = flow_running(&scratch, b'H');
+    app.shell.library.view.toolbar_in_play = true;
     // The layout only needs the snapshot, never a native plugin.
     let snapshot = top_runtime::libretro::HostedCoreSnapshot {
         info: top_host_api::CoreInfo {

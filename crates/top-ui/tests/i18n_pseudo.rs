@@ -194,6 +194,11 @@ impl Frame {
     fn strings(&self) -> Vec<String> {
         let mut out = Vec::new();
         for (_, node) in &self.tree.nodes {
+            // The Label has the entire translation. Its TextRun children
+            // split the pseudo-locale delimiters at each line wrap.
+            if node.role() == Role::TextRun {
+                continue;
+            }
             out.extend(node.label().map(str::to_owned));
             out.extend(node.value().map(str::to_owned));
             out.extend(node.description().map(str::to_owned));
@@ -1143,6 +1148,8 @@ impl SettingsFixture {
             .iter()
             .map(|(_, path)| path.display().to_string())
             .collect();
+        // egui supplies this splitter label for all resizable panels.
+        data.push("Resize panel".into());
         for folder in &self.library.folders {
             data.extend([folder.path.clone(), folder.status.clone()]);
         }

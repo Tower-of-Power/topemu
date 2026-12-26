@@ -1678,7 +1678,21 @@ mod settings {
             game.node(Role::Tab, "Mega Drive").1.is_selected(),
             Some(true)
         );
-        let audio = s.click(&game, Role::Tab, "Audio");
+        // The system also has an Audio category below the main tab strip.
+        let (id, _) = game
+            .tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Tab && node.label() == Some("Audio"))
+            .min_by(|(_, a), (_, b)| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0))
+            .unwrap();
+        s.frame([UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: *id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })]);
+        let audio = s.frame([]);
         assert_eq!(s.window.game(), None);
         let muted = s.frame([audio.action(Role::CheckBox, "Mute", Action::Click)]);
         assert_eq!(s.edits, [SettingsEdit::AudioMuted(true)]);
@@ -1763,8 +1777,8 @@ mod settings {
             assert_eq!(
                 [opened_hash.as_str(), selected.hash.as_str()],
                 [
-                    "b384093e90e41c5d0b8237c30ec57bb63bcd32292230b55007f7576137432384",
-                    "ece2ee4e479a995454e245486e2400911e2ed394eaf3bf4de9bd0fd489fefd5a",
+                    "d700e15fca73d64e8f78dbd5f99f5258ac2b2a7e1bedf1caf6b26ef9ef01362d",
+                    "c67d866aa552f97ec087d98fe527201cef512247536f5cdbbb82571e18db4a81",
                 ],
                 "settings before and after the edit"
             );
@@ -2028,7 +2042,7 @@ mod settings {
         let hacks = s.picture();
         hacks.image(
             "hacks",
-            "455f6c5a1d0eb1b4154923bec288060d8ef959ae9ed5fdcb3c2267be92c6893c",
+            "8feb4566efe6d0220557e4309a216204f1eae963f01b7b62c7f93401284da482",
         );
         assert!(hacks.shows(
             "Integrity mode is on, so settings that change how the machine is emulated are locked."
@@ -2222,7 +2236,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game list page",
-            "09d301e2c48c056c4c4c0746962a071cc5eb6631cc272a5c25ad839d03ac877b",
+            "df7e03a5926fb1be2cccb8eccd48c8b8cc4c8b5c237d72939b3882aa4b4b82c2",
         );
         let page = s.click(&page, Role::CheckBox, "Online game database");
         let page = s.click(&page, Role::CheckBox, "Use database names");
@@ -2350,7 +2364,7 @@ mod settings {
         let page = s.frame([]);
         assert_eq!(page.tree.focus, page.node(Role::Tab, "General").0);
         assert!(page.shows("Cartridge"));
-        assert!(page.shows("Café 117"));
+        assert!(page.shows("Café 117 · Mega Drive"));
         page.node(Role::Tab, "Mega Drive");
         let menu = page.node(Role::ComboBox, "Cartridge board").1;
         assert_eq!(menu.value(), Some("Auto (from the header)"));
@@ -2869,7 +2883,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "controls page",
-            "91993e74ceaa851c04094d2f0af6e18ee9a847bd555e174f046630073ca68398",
+            "30074b16fe66a65a68c7b0255f109b167f8fd4e7e185825800662c21f042f968",
         );
         let waiting = s.click(&page, Role::Button, "Start on port 1");
         assert_eq!(
@@ -3046,7 +3060,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game controls page",
-            "417317dfb9e22e13af0f48ede6d578401869b222c895b756e41eda54e1f71007",
+            "dcaf55268f8c2641795292045ba743df80e52690a655932501cdb5086d5bfa8d",
         );
         let page = s.click(&page, Role::Button, "Use global for Start on port 1");
         s.click(&page, Role::Button, "Reset this game to global");

@@ -2446,6 +2446,7 @@ impl OpenSettings {
                     .keys_section(ui, &port.title, keys, (game, rows_shown), edits);
             }
         }
+        self.controls.finish_rows(ui);
     }
 
     fn option_visible(
