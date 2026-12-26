@@ -217,3 +217,53 @@ impl N64Hardware {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cartridge_boot_tags_are_stable_across_model_names() {
+        let mut hardware = N64Hardware {
+            save: SaveKind::None,
+            cic: Cic::Nus6101,
+            clock: false,
+            expansion_pak: true,
+        };
+        for (name, kind, chip) in [
+            ("none", 0, 0),
+            ("eeprom-4k", 1, 0),
+            ("eeprom-16k", 2, 0),
+            ("sram", 3, 0),
+            ("sram-banked", 4, 0),
+            ("mx29l0000", 5, 0),
+            ("mx29l0001", 5, 1),
+            ("mx29l1100", 5, 2),
+            ("mx29l1101a", 5, 3),
+            ("mx29l1101b", 5, 4),
+            ("mx29l1101c", 5, 5),
+            ("mn63f8mpn", 5, 6),
+            ("flash", 5, 3),
+        ] {
+            let fields: Fields = toml::from_str(&format!("save = '{name}'")).unwrap();
+            hardware.save = fields.save.unwrap();
+            assert_eq!(hardware.movie_boot().1, [kind, chip, 0, 0, 1], "{name}");
+        }
+        for (number, tag) in [
+            (6101, 0),
+            (6102, 1),
+            (7101, 1),
+            (7102, 2),
+            (6103, 3),
+            (7103, 3),
+            (6105, 4),
+            (7105, 4),
+            (6106, 5),
+            (7106, 5),
+        ] {
+            let fields: Fields = toml::from_str(&format!("cic = {number}")).unwrap();
+            hardware.cic = fields.cic.unwrap();
+            assert_eq!(hardware.movie_boot().1[2], tag, "{number}");
+        }
+    }
+}
