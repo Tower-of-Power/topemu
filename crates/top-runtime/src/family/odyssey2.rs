@@ -882,35 +882,18 @@ mod tests {
         impl EffectSink for NoEffects {
             fn stage(&mut self, _: Effect) {}
         }
-        fn step(session: &mut Odyssey2Session) {
-            let mut audio = NoAudio;
-            let mut effects = NoEffects;
-            let mut out = FrameOutputs {
-                video: VideoOut::None,
-                audio: &mut audio,
-                effects: &mut effects,
-            };
-            let _ = session.run_frame(
-                RunControl {
-                    video: false,
-                    audio: false,
-                    audio_never_needed: true,
-                    phase: ExecutionPhase::Retained,
-                },
-                &mut out,
-            );
-        }
-
         let round_trip = |events: &[(u64, HostEventKind)]| -> Vec<(u64, HostEvent)> {
             events
                 .iter()
                 .map(|(field, kind)| {
-                    let event = HostEvent {
-                        at: None,
-                        kind: kind.clone(),
-                    };
                     let mut bytes = Vec::new();
-                    encode_event(&event, &mut bytes);
+                    encode_event(
+                        &HostEvent {
+                            at: None,
+                            kind: kind.clone(),
+                        },
+                        &mut bytes,
+                    );
                     let mut slice = bytes.as_slice();
                     let decoded = decode_event(&mut slice).unwrap();
                     assert!(slice.is_empty());
@@ -922,15 +905,13 @@ mod tests {
         let mut rows = [0u16; 7];
         rows[usize::from(Key::T.row())] |= 1 << Key::T.column();
         rows[usize::from(Key::Digit3.row())] |= 1 << Key::Digit3.column();
+        let pad = HostEventKind::Pad {
+            port: 0,
+            buttons: 1 << 4,
+        };
         let decoded_old = round_trip(&[
             (0, HostEventKind::ScKeyboard { rows, reset: false }),
-            (
-                0,
-                HostEventKind::Pad {
-                    port: 0,
-                    buttons: 1 << 4,
-                },
-            ),
+            (0, pad.clone()),
             (
                 1,
                 HostEventKind::ScKeyboard {
@@ -946,39 +927,24 @@ mod tests {
                 },
             ),
         ]);
+        let keys_ev = |down| HostEventKind::Keys {
+            path: DevicePath::CONSOLE,
+            down,
+        };
         let decoded_new = round_trip(&[
             (
                 0,
-                HostEventKind::Keys {
-                    path: DevicePath::CONSOLE,
-                    down: KeySet::EMPTY.with(Key::T.code()).with(Key::Digit3.code()),
-                },
+                keys_ev(KeySet::EMPTY.with(Key::T.code()).with(Key::Digit3.code())),
             ),
-            (
-                0,
-                HostEventKind::Pad {
-                    port: 0,
-                    buttons: 1 << 4,
-                },
-            ),
-            (
-                1,
-                HostEventKind::Keys {
-                    path: DevicePath::CONSOLE,
-                    down: KeySet::EMPTY.with(48),
-                },
-            ),
-            (
-                2,
-                HostEventKind::Keys {
-                    path: DevicePath::CONSOLE,
-                    down: KeySet::EMPTY,
-                },
-            ),
+            (0, pad),
+            (1, keys_ev(KeySet::EMPTY.with(48))),
+            (2, keys_ev(KeySet::EMPTY)),
         ]);
 
         let replay = |events: &[(u64, HostEvent)]| {
             let mut session = test_session();
+            let mut audio = NoAudio;
+            let mut effects = NoEffects;
             for field in 0..3 {
                 let cut = session.cut();
                 for (_, ev) in events.iter().filter(|(f, _)| *f == field) {
@@ -989,11 +955,49 @@ mod tests {
                         })
                         .unwrap();
                 }
-                step(&mut session);
+                let mut out = FrameOutputs {
+                    video: VideoOut::None,
+                    audio: &mut audio,
+                    effects: &mut effects,
+                };
+                let _ = session.run_frame(
+                    RunControl {
+                        video: false,
+                        audio: false,
+                        audio_never_needed: true,
+                        phase: ExecutionPhase::Retained,
+                    },
+                    &mut out,
+                );
             }
             session.state_hash().unwrap()
         };
         assert_eq!(replay(&decoded_old), replay(&decoded_new));
+    }
+
+    struct O2Desk {
+        script: crate::input::ScriptedInput,
+        typing: bool,
+    }
+
+    impl crate::input::InputProvider for O2Desk {
+        fn poll(&mut self, field: u64, change: &mut dyn FnMut(crate::input::ControlChange)) {
+            if !self.typing {
+                self.script.poll(field, change);
+            }
+        }
+        fn typing_target(&self) -> Option<DevicePath> {
+            self.typing.then_some(DevicePath::CONSOLE)
+        }
+        fn keyboard(
+            &mut self,
+            _capacity: usize,
+            change: &mut dyn FnMut(crate::input::ControlChange),
+        ) {
+            if self.typing {
+                self.script.poll(0, change);
+            }
+        }
     }
 
     #[test]
@@ -1002,52 +1006,37 @@ mod tests {
         use top_host_api::KeySet;
 
         use crate::input::{
-            Control, ControlChange, Declares, Input, InputProvider, Layout, ProfileBindings,
-            ScriptedInput,
+            Control, ControlChange, Declares, Input, Layout, ProfileBindings, ScriptedInput,
+            declared_devices,
         };
 
-        struct Desk {
-            script: ScriptedInput,
-            typing: bool,
-        }
-        impl InputProvider for Desk {
-            fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
-                if !self.typing {
-                    self.script.poll(field, change);
-                }
+        let make_input = |usages: &[u16], typing: bool, profiles: Option<ProfileBindings>| {
+            let mut script = ScriptedInput::default();
+            for &usage in usages {
+                script.push(
+                    0,
+                    ControlChange {
+                        control: Control::Key(usage),
+                        pressed: true,
+                    },
+                );
             }
-            fn typing_target(&self) -> Option<DevicePath> {
-                self.typing.then_some(DevicePath::CONSOLE)
+            let mut input = Input::for_layout(
+                O2Desk { script, typing },
+                Layout::Odyssey2.defaults(),
+                Layout::Odyssey2,
+            )
+            .declares(Declares::Mixed);
+            if let Some(profiles) = profiles {
+                input.set_profiles(profiles);
             }
-            fn keyboard(&mut self, _capacity: usize, change: &mut dyn FnMut(ControlChange)) {
-                if self.typing {
-                    self.script.poll(0, change);
-                }
-            }
-        }
+            input
+        };
 
-        let mut script = ScriptedInput::default();
-        // Press 3 (0x20, quick), T (0x17, non-quick), A (0x04, joystick 1 button & letter A).
-        for usage in [0x20, 0x17, 0x04] {
-            script.push(
-                0,
-                ControlChange {
-                    control: Control::Key(usage),
-                    pressed: true,
-                },
-            );
-        }
+        // 1. Play mode: quick digit 3 reaches Keys; letter T is ignored; A hits joystick 1.
         let mut session = test_session();
-        let mut input = Input::for_layout(
-            Desk {
-                script,
-                typing: false,
-            },
-            Layout::Odyssey2.defaults(),
-            Layout::Odyssey2,
-        )
-        .declares(Declares::Mixed);
-        input.set_devices(session.ports());
+        let mut input = make_input(&[0x20, 0x17, 0x04], false, None);
+        input.observe_declared(&declared_devices(session.ports()));
         assert!(input.reads_matrix());
         let mut play_events = Vec::new();
         input
@@ -1056,7 +1045,6 @@ mod tests {
                 session.push_event(ev)
             })
             .unwrap();
-        // Only quick digit 3 reached Keys; A reached joystick Pad port 0.
         assert!(play_events.contains(&HostEventKind::Keys {
             path: DevicePath::CONSOLE,
             down: KeySet::EMPTY.with(Key::Digit3.code()),
@@ -1066,34 +1054,15 @@ mod tests {
             buttons: 1,
         }));
 
-        // In typing mode with a legacy binding (`input.odyssey2-keyboard.0.20`
-        // remapping Key::T to USB usage 0x05 = B), joystick keyboard bindings
-        // stay silent and the legacy binding presses Key::T.
-        let mut legacy_script = ScriptedInput::default();
-        legacy_script.push(
-            0,
-            ControlChange {
-                control: Control::Key(0x05),
-                pressed: true,
-            },
-        );
+        // 2. Typing mode with legacy binding `input.odyssey2-keyboard.0.20` (Key::T -> B).
         let mut profiles = ProfileBindings::default();
         assert!(
             profiles
                 .declared
                 .read("input.odyssey2-keyboard.0.20", r#"{"Key":5}"#)
         );
-        let mut typing_input = Input::for_layout(
-            Desk {
-                script: legacy_script,
-                typing: true,
-            },
-            Layout::Odyssey2.defaults(),
-            Layout::Odyssey2,
-        )
-        .declares(Declares::Mixed);
-        typing_input.set_profiles(profiles);
-        typing_input.set_devices(session.ports());
+        let mut typing_input = make_input(&[0x05], true, Some(profiles));
+        typing_input.observe_declared(&declared_devices(session.ports()));
         let mut typing_events = Vec::new();
         typing_input
             .latch(0, session.cut(), [Some(ODYSSEY2_JOYSTICK); 2], |ev| {
@@ -1110,7 +1079,7 @@ mod tests {
             buttons: 0,
         }));
 
-        // PanelKeys drives CONSOLE (including RESET = 48).
+        // 3. PanelKeys drives CONSOLE (including RESET = 48).
         typing_input.set_panel_keys(
             DevicePath::CONSOLE,
             KeySet::EMPTY.with(Key::Digit1.code()).with(48),
