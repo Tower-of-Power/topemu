@@ -1059,3 +1059,69 @@ fn mapper_5_mmc5_resolves_exrom_layouts_and_refuses_bad_submapper() {
     assert_eq!(etrom.board.prg_ram_bytes.value, 8 * KIB);
     assert!(etrom.to_mmc5().is_ok());
 }
+
+// Single-source board geometry and memory identities, NESdev mapper 157.
+#[test]
+fn datach_header_distinguishes_shared_and_cartridge_eeproms() {
+    let mut image = ines(true);
+    image[4] = 8;
+    image[6] = 0xd0;
+    image[7] = 0x98;
+    image.resize(16 + 128 * KIB, 0);
+    let base = cart(loader::load(&image, &EMPTY));
+    let shared = base.internal_battery_ram().unwrap();
+    assert_eq!(shared.key().bytes, 256);
+    assert_eq!(&*shared.fresh(), &[0xff; 256]);
+    assert!(base.battery_ram().is_none());
+    assert!(base.to_tier2().is_ok());
+
+    image[6] |= 2;
+    image[10] = 0x10;
+    image[16] = 1;
+    let both = cart(loader::load(&image, &EMPTY));
+    assert_eq!(both.internal_battery_ram(), Some(shared));
+    let extra = both.battery_ram().unwrap();
+    assert_eq!(extra.key().payload_sha256, both.payload_sha256);
+    assert_eq!(&*extra.fresh(), &[0xff; 128]);
+    assert!(both.to_tier2().is_ok());
+
+    // Legacy size units cannot encode either chip (policy, U-3903).
+    image[7] = 0x90;
+    image[8..16].fill(0);
+    let legacy = cart(loader::load(&image, &EMPTY));
+    assert_eq!(legacy.battery_ram(), Some(extra));
+    image[6] &= !2;
+    let legacy = cart(loader::load(&image, &EMPTY));
+    assert!(legacy.battery_ram().is_none());
+    assert_eq!(legacy.internal_battery_ram(), Some(shared));
+}
+
+#[test]
+fn datach_refuses_unknown_variants_and_parallel_memory() {
+    let mut image = ines(true);
+    image[4] = 8;
+    image[6] = 0xd0;
+    image[7] = 0x98;
+    image.resize(16 + 128 * KIB, 0);
+    image[8] = 0x10;
+    assert!(matches!(
+        loader::load(&image, &EMPTY),
+        Err(LoadError::UnsupportedSubmapper {
+            mapper: 157,
+            submapper: 1
+        })
+    ));
+    image[8] = 0;
+    for (prg, chr) in [(7, 7), (0x20, 7), (0x11, 7), (0, 0), (0, 8), (0, 0x70)] {
+        image[10] = prg;
+        image[11] = chr;
+        assert!(loader::load(&image, &EMPTY).is_err());
+    }
+    image[11] = 7;
+    image[5] = 1;
+    image.resize(16 + 136 * KIB, 0);
+    assert!(matches!(
+        loader::load(&image, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::ChrRom { .. }))
+    ));
+}
