@@ -1276,7 +1276,10 @@ fn compare_guardrails_checkpoints_and_find_frame_hold() {
     .unwrap();
     assert!(aligned["metrics"]["overlap_pct"].as_f64().unwrap() >= 50.0);
 
-    // compare.find_frame scans forward, respects exclude_regions and restores best frame.
+    // compare.find_frame scans forward, respects exclude_regions and restores best frame
+    // while keeping native (uncropped) restored picture dimensions and fractional remainder.
+    // Note: `r2` above ran 100ms on Neo Geo (~59.1856 Hz -> 5 frames, leaving ~0.92 remainder).
+    assert_eq!(r2["a"]["frames"], 5);
     let found = call(
         &mut server,
         "compare.find_frame",
@@ -1285,6 +1288,7 @@ fn compare_guardrails_checkpoints_and_find_frame_hold() {
             "b": "32x",
             "search": "a",
             "max_frames": 5,
+            "crop_a": {"x": 4, "y": 0, "width": 24, "height": 16},
             "exclude_regions": [{"x": 0, "y": 0, "width": 4, "height": 16}],
             "restore_best": true,
         }),
@@ -1292,4 +1296,43 @@ fn compare_guardrails_checkpoints_and_find_frame_hold() {
     .unwrap();
     assert!(found["restored_frame"].as_u64().is_some());
     assert!(!found["top_matches"].as_array().unwrap().is_empty());
+    // Restored picture must keep native 32x16 dimensions, not the 24x16 search crop.
+    let shot_after = call(
+        &mut server,
+        "video.screenshot",
+        json!({"session": "neogeo", "inline": false}),
+    )
+    .unwrap();
+    assert_eq!(shot_after["width"], 32);
+    assert_eq!(shot_after["height"], 16);
+    // Preserved fractional remainder (~0.92 + 5.92 = 6.84 -> 6 frames, not 5).
+    let after_rem = call(
+        &mut server,
+        "compare.step",
+        json!({"a": "neogeo", "b": "32x", "duration_ms": 100}),
+    )
+    .unwrap();
+    assert_eq!(after_rem["a"]["frames"], 6);
+}
+
+#[test]
+fn audio_capture_ignores_non_finite_sample_rates() {
+    let mut cap = crate::audio::AudioBuffer::default();
+    cap.push_chunk(&crate::AudioChunk {
+        sample_rate: f64::NAN,
+        samples: vec![[1000, -1000]; 32],
+    });
+    cap.push_chunk(&crate::AudioChunk {
+        sample_rate: f64::INFINITY,
+        samples: vec![[1000, -1000]; 32],
+    });
+    assert_eq!(cap.len(), 0);
+    assert!(cap.native_rate_hz.is_none());
+
+    cap.push_chunk(&crate::AudioChunk {
+        sample_rate: 48_000.0,
+        samples: vec![[1234, -1234]; 16],
+    });
+    assert_eq!(cap.len(), 16);
+    assert_eq!(cap.native_rate_hz, Some(48_000.0));
 }

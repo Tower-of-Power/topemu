@@ -257,7 +257,8 @@ fn apply_launch_options(
     for (key, value) in &request.options {
         config.options.insert(key.clone(), value.clone());
     }
-    if let Ok(Some(game)) = launch::cartridge_key(source) {
+    let game = launch::cartridge_key(source).map_err(|error| ToolError(error.to_string()))?;
+    if let Some(game) = game {
         if !request.options.is_empty() {
             let entry = config.game_options.entry(game.clone()).or_default();
             for (key, value) in &request.options {

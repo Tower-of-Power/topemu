@@ -67,11 +67,19 @@ impl AudioBuffer {
         clippy::cast_precision_loss
     )]
     pub fn push_chunk(&mut self, chunk: &AudioChunk) {
-        if !self.enabled || chunk.samples.is_empty() || chunk.sample_rate <= 0.0 {
+        if !self.enabled
+            || chunk.samples.is_empty()
+            || !chunk.sample_rate.is_finite()
+            || chunk.sample_rate <= 0.0
+        {
+            return;
+        }
+        let target_rate = f64::from(CAPTURE_RATE);
+        let step = chunk.sample_rate / target_rate;
+        if !step.is_finite() || step <= 0.0 {
             return;
         }
         self.native_rate_hz = Some(chunk.sample_rate);
-        let target_rate = f64::from(CAPTURE_RATE);
         if (chunk.sample_rate - target_rate).abs() < 0.5 {
             for &frame in &chunk.samples {
                 self.push_frame(frame);
@@ -84,7 +92,6 @@ impl AudioBuffer {
             return;
         }
 
-        let step = chunk.sample_rate / target_rate;
         let len = chunk.samples.len() as f64;
         let first_prev = if self.has_prev {
             self.prev
@@ -812,6 +819,7 @@ pub(crate) fn export_wav(server: &mut Server, args: &Args) -> Result<Output> {
     let path = args
         .text("path")
         .ok_or_else(|| ToolError::new("`path` is required."))?;
+    crate::compare::preflight_output_path(path)?;
     let start_ms = args.int("start_ms");
     let end_ms = args.int("end_ms");
     let session = server.session()?;

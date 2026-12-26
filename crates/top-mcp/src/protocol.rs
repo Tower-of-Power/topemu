@@ -12,8 +12,8 @@ const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "Open a game with session.load_rom (pass `name` to hold multiple \
 sessions open side by side for port comparisons), advance it with run.step_frames / run.step_until \
-/ compare.step, align scrolling scenes with compare.find_frame, and read video, audio and memory \
-state between runs. Time moves only inside run, input.tap, input.console, and \
+/ run.step / compare.step, align scrolling scenes with compare.find_frame, and read video, audio \
+and memory state between runs. Time moves only inside run, input.tap, input.console, and \
 compare.step/filmstrip/find_frame calls. A breakpoint that fires is reported in the result as \
 breakpoint_hit.";
 

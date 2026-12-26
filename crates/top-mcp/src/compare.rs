@@ -54,7 +54,7 @@ fn signed_i32(args: &Args, name: &str, min: i32, max: i32) -> Result<i32> {
     Ok(v)
 }
 
-fn preflight_output_path(path: &str) -> Result<()> {
+pub(crate) fn preflight_output_path(path: &str) -> Result<()> {
     let p = Path::new(path);
     if p.is_dir() {
         return Err(ToolError(format!(
@@ -676,6 +676,26 @@ pub(crate) fn filmstrip(server: &mut Server, args: &Args) -> Result<Output> {
     })
 }
 
+fn restore_find_snapshot(
+    server: &mut Server,
+    search_handle: &str,
+    best_frame: u64,
+    saved_remainder: f64,
+    state: Vec<u8>,
+    pic: crate::Picture,
+) -> Result<()> {
+    let ss = server.session_mut(search_handle)?;
+    ss.machine.load_state(state)?;
+    ss.frame = best_frame;
+    ss.time_remainder_frames = saved_remainder;
+    ss.restored_picture = Some(pic);
+    ss.audio.clear();
+    ss.stopped = None;
+    ss.forget_condition_faults();
+    ss.seen.clear();
+    Ok(())
+}
+
 /// Search forward on one session to find the frame that best visually matches
 /// the other session's current frame (optionally masking HUD/credit regions).
 #[allow(clippy::too_many_lines)]
@@ -728,7 +748,10 @@ pub(crate) fn find_frame(server: &mut Server, args: &Args) -> Result<Output> {
         (pic, sr.frame)
     };
 
-    let start_frame = server.session_mut(&search_handle)?.frame;
+    let (start_frame, saved_remainder) = {
+        let ss = server.session_mut(&search_handle)?;
+        (ss.frame, ss.time_remainder_frames)
+    };
     let mut candidates: Vec<(f64, f64, u64, Option<f64>)> = Vec::new();
     let mut best_snapshot: Option<(f64, f64, u64, Vec<u8>, crate::Picture)> = None;
     let mut ran = 0u64;
@@ -736,17 +759,45 @@ pub(crate) fn find_frame(server: &mut Server, args: &Args) -> Result<Output> {
 
     // Evaluate frame 0 (current position) and then advance in `stride` steps.
     loop {
-        let (pic, frame, vms) = {
+        let capture = {
             let ss = server.session_mut(&search_handle)?;
-            let mut pic = ss.current_picture()?;
-            if let Some(rect) = search_crop {
-                pic = visual::crop(&pic, rect)?;
+            ss.current_picture().and_then(|native_pic| {
+                let scored_pic = match search_crop {
+                    Some(rect) => visual::crop(&native_pic, rect)?,
+                    None => native_pic.clone(),
+                };
+                Ok((native_pic, scored_pic, ss.frame, ss.virtual_time_ms()))
+            })
+        };
+        let (native_pic, scored_pic, frame, vms) = match capture {
+            Ok(v) => v,
+            Err(err) => {
+                if let Some((_, _, best_frame, state, pic)) = best_snapshot {
+                    let _ = restore_find_snapshot(
+                        server,
+                        &search_handle,
+                        best_frame,
+                        saved_remainder,
+                        state,
+                        pic,
+                    );
+                }
+                return Err(err);
             }
-            (pic, ss.frame, ss.virtual_time_ms())
         };
         let (mae, diff_pct, compared_pixels) =
-            visual::masked_mae(&ref_pic, &pic, &exclude, threshold);
+            visual::masked_mae(&ref_pic, &scored_pic, &exclude, threshold);
         if compared_pixels == 0 {
+            if let Some((_, _, best_frame, state, pic)) = best_snapshot {
+                let _ = restore_find_snapshot(
+                    server,
+                    &search_handle,
+                    best_frame,
+                    saved_remainder,
+                    state,
+                    pic,
+                );
+            }
             return Err(ToolError::new(
                 "`exclude_regions` masked out every pixel; nothing left to compare.",
             ));
@@ -761,14 +812,29 @@ pub(crate) fn find_frame(server: &mut Server, args: &Args) -> Result<Output> {
         if is_better && restore_best {
             let ss = server.session_mut(&search_handle)?;
             if let Ok(state) = ss.machine.save_state() {
-                best_snapshot = Some((mae, diff_pct, frame, state, pic));
+                best_snapshot = Some((mae, diff_pct, frame, state, native_pic));
             }
         }
         if ran >= max_frames {
             break;
         }
         let step = stride.min(max_frames - ran);
-        let out = server.session_mut(&search_handle)?.run(step, None)?;
+        let out = match server.session_mut(&search_handle)?.run(step, None) {
+            Ok(out) => out,
+            Err(err) => {
+                if let Some((_, _, best_frame, state, pic)) = best_snapshot {
+                    let _ = restore_find_snapshot(
+                        server,
+                        &search_handle,
+                        best_frame,
+                        saved_remainder,
+                        state,
+                        pic,
+                    );
+                }
+                return Err(err);
+            }
+        };
         ran += out.frames;
         if let Some(hit) = out.halt {
             breakpoint_hit = Some(hit);
@@ -784,15 +850,14 @@ pub(crate) fn find_frame(server: &mut Server, args: &Args) -> Result<Output> {
 
     let mut restored_frame = None;
     if restore_best && let Some((_, _, best_frame, state, pic)) = best_snapshot {
-        let ss = server.session_mut(&search_handle)?;
-        ss.machine.load_state(state)?;
-        ss.frame = best_frame;
-        ss.time_remainder_frames = 0.0;
-        ss.restored_picture = Some(pic);
-        ss.audio.clear();
-        ss.stopped = None;
-        ss.forget_condition_faults();
-        ss.seen.clear();
+        restore_find_snapshot(
+            server,
+            &search_handle,
+            best_frame,
+            saved_remainder,
+            state,
+            pic,
+        )?;
         restored_frame = Some(best_frame);
     }
 
