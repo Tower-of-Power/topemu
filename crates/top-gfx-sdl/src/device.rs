@@ -188,7 +188,7 @@ impl Texture {
                 success(sdl3_sys::render::SDL_SetTextureAlphaMod(
                     self.handle.as_ptr(),
                     0,
-                ))?
+                ))?;
             }
         }
         Ok(())
