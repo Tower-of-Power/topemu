@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS execution on the shared SALLY/ANTIC arbiter (ADR-0039 §2).
+//!
+//! Proved shortcut for unobserved CPU and DMA reads. The arbiter only
+//! needs the fixed GTIA and POKEY pages before the strobe. Settling those
+//! chips cannot publish PORTB or cartridge claims, so the full decode can
+//! wait until the strobe. A successful `Board::read_memory` drives both
+//! latches and cannot change pins. Observed transfers and misses use the
+//! full `Board::decode` and `Machine::read_bus` model.
 
 extern crate alloc;
 
@@ -7,7 +14,7 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use top_6502::{AccessKind, Cpu, Direction, Lines, Proposal, Sally};
-use top_a8::{mmu::Io, profile::ResetCircuit};
+use top_a8::profile::ResetCircuit;
 use top_antic::{Antic, Beam, DmaKind};
 use top_audio::a5200::RATE;
 use top_bus::{
@@ -155,7 +162,7 @@ impl Board for Machine {
     const PCM_RATE: u32 = RATE;
     const CPU_MASTER: u8 = SALLY;
 
-    type Select = crate::Region;
+    type Select = u8;
     type Completion = (Option<u16>, bool, bool, bool);
 
     #[inline]
@@ -327,42 +334,41 @@ impl Board for Machine {
 
     #[inline]
     fn cpu_select(&self, address: u16, _: Direction) -> Self::Select {
-        // The arbiter can settle GTIA and POKEY before using this select.
-        // Neither changes the published PORTB or cartridge claims.
-        self.board.decode(address)
+        address.to_be_bytes()[0]
     }
 
     #[inline]
     fn antic_select(&self, address: u16) -> Self::Select {
-        self.board.decode(address)
+        address.to_be_bytes()[0]
     }
 
     #[inline]
-    fn is_gtia(region: Self::Select) -> bool {
-        matches!(region, crate::Region::Io(Io::Gtia(_)))
+    fn is_gtia(page: Self::Select) -> bool {
+        page == 0xd0
     }
 
     #[inline]
-    fn is_pokey(region: Self::Select) -> bool {
-        matches!(region, crate::Region::Io(Io::Pokey(_)))
+    fn is_pokey(page: Self::Select) -> bool {
+        page == 0xd2
     }
 
     #[inline]
-    fn needs_eager_audio(region: Self::Select, _: u16, direction: Direction) -> bool {
-        Self::is_pokey(region)
-            || (region == crate::Region::Io(Io::Gtia(0x1f))
+    fn needs_eager_audio(page: Self::Select, address: u16, direction: Direction) -> bool {
+        Self::is_pokey(page)
+            || (Self::is_gtia(page)
+                && address & 0x1f == 0x1f
                 && matches!(direction, Direction::Write(_)))
     }
 
     #[inline]
-    fn cpu_bus(
-        &mut self,
-        at: u64,
-        selected: Self::Select,
-        address: u16,
-        direction: Direction,
-    ) -> u8 {
-        self.cpu_transfer(at, selected, address, direction)
+    fn cpu_bus(&mut self, at: u64, _: Self::Select, address: u16, direction: Direction) -> u8 {
+        if direction == Direction::Read
+            && let Some(value) = self.board.read_memory(address)
+        {
+            self.bus.shared = value;
+            return value;
+        }
+        self.cpu_transfer(at, self.board.decode(address), address, direction)
     }
 
     fn observed_cpu_bus<X: Exec>(
@@ -370,16 +376,17 @@ impl Board for Machine {
         run: &mut Execution<'_, X>,
         at: u64,
         beam: Beam,
-        selected: Self::Select,
+        _: Self::Select,
         request: Proposal,
     ) -> u8 {
         // Cartridge strobes may change the map used by the next transfer.
+        let selected = self.board.decode(request.pin_address);
         let backing = if X::OBSERVED {
             self.request_backing(request)
         } else {
             None
         };
-        let byte = self.cpu_bus(at, selected, request.pin_address, request.direction);
+        let byte = self.cpu_transfer(at, selected, request.pin_address, request.direction);
         if X::OBSERVED {
             let event = ProbeEvent::After {
                 master: SALLY,
@@ -413,10 +420,17 @@ impl Board for Machine {
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
-        selected: Self::Select,
+        _: Self::Select,
         address: u16,
         kind: Option<DmaKind>,
     ) {
+        if !X::OBSERVED
+            && let Some(value) = self.board.read_memory(address)
+        {
+            self.bus.shared = value;
+            return;
+        }
+        let selected = self.board.decode(address);
         let value = self.read_bus(at, selected, address);
         self.bus.shared = value;
         if X::OBSERVED {

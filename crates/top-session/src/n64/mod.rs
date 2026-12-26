@@ -33,7 +33,7 @@ use top_host_api::{
     RunOutcome, SaveId, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
     StopReason, Time, VideoOut,
 };
-use top_state::file::{self, Directory};
+use top_state::file::{self, Directory, FileMachine};
 use top_time::{N64Standard, N64Timebase};
 
 use crate::{
@@ -381,7 +381,11 @@ impl N64Session {
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         check_context(context)?;
         let bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
-        if file::image_epoch(bytes).map_err(file_error)? != self.system.behaviour_epoch() {
+        let epoch = file::image_epoch(bytes).map_err(file_error)?;
+        let machine = self.system.machine();
+        if epoch != self.system.behaviour_epoch()
+            && (context != StateContext::File || machine.prior_file_fingerprint(epoch).is_none())
+        {
             return Err(StateError::Incompatible);
         }
         let mut scratch = self.system.state_scratch();

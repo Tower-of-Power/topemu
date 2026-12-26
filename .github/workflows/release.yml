@@ -38,8 +38,12 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  build:
+  checks:
     needs: version
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: [version, checks]
     uses: ./.github/workflows/build.yml
     with:
       version: ${{ needs.version.outputs.version }}
