@@ -133,7 +133,7 @@ mod tests {
     fn start_keys_follow_overrides_and_never_fill_a_gap_in_the_number_row() {
         let ports = family::of(Family::Odyssey2).unwrap().ports();
         let status = PortStatus::default();
-        let show = |config| {
+        let show = |config: &Config| {
             summary(ports, &status, config, "cart", &label)
                 .unwrap()
                 .bindings
@@ -167,7 +167,7 @@ mod tests {
     fn start_keys_follow_plugged_keypads_and_their_two_columns() {
         let config = Config::default();
         let mut status = PortStatus::default();
-        let show = |family, ports| {
+        let show = |family, ports: &PortStatus| {
             summary(
                 family::of(family).unwrap().ports(),
                 ports,
