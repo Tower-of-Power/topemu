@@ -31,6 +31,7 @@
 //! - U-5601: oscillator assignments, transfer delays and simultaneous edges.
 //! - U-5602: Changer contact permutation and sampling.
 //! - U-5603: provisional home graphics PAL.
+//! - U-5604: cabinet switch labels and factory settings.
 //!
 //! ## References
 //! - \[1] `TopEmu`, docs/research/cps1/README.md:62-175, §§2–4, citing
