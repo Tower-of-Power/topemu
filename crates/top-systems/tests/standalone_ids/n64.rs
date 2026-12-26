@@ -77,7 +77,13 @@ fn epoch_one(standard: Standard, current: &[u8]) -> (u128, u64) {
         .unwrap();
     assert_eq!(report.compatibility, Compatibility::Migrated);
     let length = fresh.n64_save_file(&mut data, &mut scratch).unwrap();
-    assert!(current == &data[..length]);
+    // Report the first mismatch without printing either state file.
+    assert_eq!(current.len(), length);
+    let mismatch = current
+        .iter()
+        .zip(&data[..length])
+        .position(|(a, b)| a != b);
+    assert_eq!(mismatch, None, "{standard:?} first differing byte");
     (u128::from_be_bytes(identity.fingerprint), digest)
 }
 
