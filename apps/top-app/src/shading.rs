@@ -914,7 +914,6 @@ impl DesktopOptions {
             System::Atari7800 => (&self.a7800, Layout::Atari7800, None, None, false),
             // The page declares its ports, so the layout has no table.
             System::Atari5200 => (&self.a5200, Layout::Declared, None, None, false),
-            System::Coleco => (&self.plain, Layout::Declared, None, None, false),
             System::Jaguar | System::JaguarCd => (
                 if system == System::JaguarCd {
                     &self.jaguar_cd
@@ -1848,6 +1847,28 @@ mod tests {
                 edit(None, DITHER_MD, Some("blend")),
             ]
         );
+    }
+
+    #[test]
+    fn coleco_offers_both_console_profiles_at_next_start() {
+        use top_runtime::launch::coleco::{VIDEO_KEY, profile};
+
+        let desktop = DesktopOptions::default();
+        let row = desktop
+            .for_system(System::Coleco)
+            .schema()
+            .iter()
+            .find(|row| row.key == VIDEO_KEY)
+            .unwrap();
+        assert_eq!(row.category.as_deref(), Some("general"));
+        assert!(row.takes_effect_on_load);
+        assert_eq!(row.default, "ntsc");
+        let lines: Vec<_> = row
+            .values
+            .iter()
+            .map(|value| profile(Some(&value.key)).video().lines_per_field())
+            .collect();
+        assert_eq!(lines, [262, 313]);
     }
 
     #[test]
