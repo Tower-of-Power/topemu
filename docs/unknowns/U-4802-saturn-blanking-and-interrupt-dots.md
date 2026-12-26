@@ -1,7 +1,7 @@
 ---
 system: saturn
 component: "Raster timing"
-question: "At which dot and line does each Saturn blanking flag change and each SCU raster interrupt occur?"
+question: "Which Saturn blanking edges reach TVSTAT and the SCU on silicon, and how does timer 1 handle coincident or suppressed expiry?"
 impact: high
 impact_note: "raster effects and interrupt-driven frame loops"
 filed_from: "[board timing](../../crates/top-saturn/src/timing.rs)"
@@ -9,8 +9,8 @@ filed_from: "[board timing](../../crates/top-saturn/src/timing.rs)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4802 — Dot and line of the blanking flags and raster interrupts
 
-- **Question** — At which dot do VBLANK and HBLANK in TVSTAT change, and at which dot does the SCU raise V-blank-in, V-blank-out, H-blank-in, timer 0 and timer 1 relative to those edges?
-- **Why it matters** — Software changes scroll and colour registers in the horizontal blanking interval. An interrupt some dots early or late moves the change into the visible line.
-- **What the references say** — The VDP2 manual gives the size of the active area. The SCU manual and its final specifications (ST-210, item 30) order timer 0 against V-blank-out and H-blank-in. None gives a dot number (official for the order, unknown for the dots). Mednafen steps the line counter and VBLANK at horizontal sync, dot 347 or 375 of the line, and raises HBLANK after the last active dot; its blanking output to the SCU falls one line before the VBLANK flag (reading of its source).
-- **How it could be settled** — A console program that polls TVSTAT and latches HCNT and VCNT at each interrupt.
-- **Current implementation choice** — `top-vdp2` uses the dots of the reference (crate header, quirk 8). The machine raises the SCU inputs at those dots: H-blank-in at the first rise of HBLANK in a line, and V-blank-in and V-blank-out where the blanking output changes. The slave has the levels of the two signals.
+- **Question** — Does the console separate V-blank-out from TVSTAT clearing by one line? Where are the horizontal flag and line step relative to H-blank-in? Can timer 1 reload on its expiry edge or after a match that timer 0 blocks?
+- **Why it matters** — A shifted request moves scroll and colour writes into visible time. A missed reload can skip an entire line.
+- **What the references say** — [R-03, blanking and interrupts](../research/saturn/timing.md#blanking-and-interrupts) gives the five vectors, dots, line convention and timer examples. Sega specifies timer order and count ranges (official, S3–S5). Mednafen steps at 347/375 and releases the vertical output one line early (single-source, M2–M4). Ymir steps at 400/432 and clears both together (Y2–Y3). The FPGA also differs on HBLANK (F2). Timer 1 boundary behaviour differs across M4, Y4 and F3.
+- **How it could be settled** — Trace sync and interrupt levels alongside repeated TVSTAT reads and HCNT/VCNT latches, accounting for counter jumps and SH-2 entry latency. Compare both widths, standards, field parities and DISP off. Sweep T0C through 0, 1 and the field length. Test T1S at 0, 1 and one line minus one, exactly one line and one line plus one, with and without match gating. Record the first two requests after enabling.
+- **Current implementation choice** — Follow Mednafen's blanking edges. Count timer 0 at each H-blank-in after V-blank-out. A running timer 1 that reaches zero on H-blank-in misses that reload because the machine handles raster edges first (T2).
