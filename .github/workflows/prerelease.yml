@@ -2,12 +2,13 @@
 name: Pre-release
 
 # Publishes a pre-release with builds for all platforms.
-# Manual for now: Actions > Pre-release > Run workflow. To build on every
-# merge again, restore the push trigger below.
 on:
   workflow_dispatch:
-  # push:
-  #   branches: [main]
+    inputs:
+      run_checks:
+        description: Verify the full workspace before building
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -19,11 +20,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks:
+    if: inputs.run_checks
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: checks
+    if: >-
+      ${{ !cancelled() && (needs.checks.result == 'success' ||
+          (!inputs.run_checks && needs.checks.result == 'skipped')) }}
     uses: ./.github/workflows/build.yml
 
   publish:
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

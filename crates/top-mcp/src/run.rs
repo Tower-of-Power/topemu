@@ -13,7 +13,7 @@ use crate::{
     breakpoints::access_name,
     catalog,
     inspect::hex,
-    server::{Output, Session},
+    server::{Backend, FrameRemainder, Output, Session},
     visual,
 };
 
@@ -78,11 +78,20 @@ impl Session {
         let mut outcome = Outcome::default();
         let mut logged = 0;
         self.stopped = None;
-        if fields > 0 {
-            self.restored_picture = None;
-        }
         while outcome.frames < fields {
+            if let Backend::Native(bridge) = &mut self.machine {
+                // Even at 1 fps, 384 kHz stereo and the largest RGBA image
+                // fit one TPB1 payload in batches of at most 16 frames.
+                let count = (fields - outcome.frames).min(16);
+                bridge.step(count)?;
+                self.frame = bridge.frame;
+                self.restored_picture = None;
+                outcome.frames += count;
+                self.drain_audio();
+                continue;
+            }
             let reason = self.machine.run_field()?;
+            self.restored_picture = None;
             self.drain_audio();
             let Some(reason) = reason else {
                 outcome.frames += 1;
@@ -178,14 +187,13 @@ impl Session {
         self.forget_condition_faults();
         self.seen.clear();
         // input.set holds its buttons until the next call, across a reset too.
-        for (&port, &buttons) in &self.pads {
-            self.machine.input(HostEvent {
-                at: None,
-                kind: HostEventKind::Pad { port, buttons },
-            })?;
-        }
         if kind == ResetKind::PowerOn {
             self.frame = 0;
+            self.audio.clear();
+            self.time_remainder_frames = FrameRemainder::Zero;
+        }
+        for (port, buttons) in self.pads.clone() {
+            self.send_pad(port, buttons)?;
         }
         Ok(())
     }
@@ -198,12 +206,15 @@ pub(crate) fn step_frames(server: &mut Server, args: &Args) -> Result<Output> {
         session.power_cycle(ResetKind::PowerOn)?;
     }
     let start = session.frame;
+    let target = start
+        .checked_add(frames)
+        .ok_or_else(|| ToolError::new("Frame count overflow."))?;
     let outcome = session.run(frames, None)?;
     let mut value = json!({
         "frames": outcome.frames,
         "requested": frames,
         "startFrame": start,
-        "targetFrame": start + frames,
+        "targetFrame": target,
         "breakpoint_hit": outcome.halt,
         "status": session.status(),
     });
@@ -350,8 +361,7 @@ pub(crate) fn step_until(server: &mut Server, args: &Args) -> Result<Output> {
     let session = server.session()?;
 
     let initial_hash = session
-        .machine
-        .picture()
+        .current_picture()
         .ok()
         .map(|pic| hex(&Sha256::digest(&pic.rgb)));
     let start_frame = session.frame;
@@ -369,7 +379,7 @@ pub(crate) fn step_until(server: &mut Server, args: &Args) -> Result<Output> {
             halt = outcome.halt;
             break;
         }
-        let pic = session.machine.picture()?;
+        let pic = session.current_picture()?;
         let hash = hex(&Sha256::digest(&pic.rgb));
         match mode.as_str() {
             "change" => {

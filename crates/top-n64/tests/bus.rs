@@ -10,7 +10,7 @@ use top_n64::ram::Ram;
 use top_n64::si::Activity;
 use top_rdp::Opcode;
 use top_state::{Pod, Put};
-use top_vr4300::{Access, Bus, Cpu, Step};
+use top_vr4300::{Access, Bus, Cpu, Part, Step};
 
 /// A cartridge with the data of `cart_memory/mod.rs`.
 #[derive(Debug, Default)]
@@ -57,6 +57,66 @@ fn with_bus(body: impl FnOnce(&mut ProcessorBus<'_, Cartridge>)) -> Board {
 }
 
 const DATA_MEMORY: u32 = 0x0400_0000;
+
+#[test]
+fn rdram_waits_once_per_line_in_both_directions() {
+    with_bus(|bus| {
+        let cached = 0xffff_ffff_8000_0000;
+        let mut cpu = Cpu::new(0x0b22);
+        cpu.registers.pc = cached;
+        cpu.registers.set(8, cached + 0x1000);
+        cpu.registers.set(9, 0x1234);
+        cpu.registers.set(10, cached);
+        let words = [
+            0xad09_0000, // SW t1, 0(t0)         cold instruction and data
+            0x8d0b_0000, // LW t3, 0(t0)         hit after store
+            0x8d0c_2000, // LW t4, 0x2000(t0)    dirty conflict
+            0xbd58_0000, // CACHE Hit_Write_Back_I, 0(t2)
+            0xbd50_0000, // CACHE Hit_Invalidate_I, 0(t2)
+            0,           // NOP                  cold instruction again
+        ];
+        for (word, address) in words.into_iter().zip((0..).step_by(4)) {
+            bus.write(address, 4, word);
+        }
+        bus.write(0x1000, 4, 1);
+        bus.write(0x3000, 4, 2);
+
+        assert_eq!(cpu.part(bus), Part::Wait(48));
+        assert_eq!(cpu.part(bus), Part::End(Step::Done(41)));
+        assert_eq!(cpu.step(bus), Step::Done(2));
+        assert_eq!(cpu.registers.get(11), 0x1234);
+        assert_eq!(bus.read(0x1000, 4), 1);
+        assert_eq!(cpu.part(bus), Part::Wait(40));
+        assert_eq!(bus.read(0x1000, 4), 0x1234);
+        assert_eq!(cpu.part(bus), Part::End(Step::Done(41)));
+        assert_eq!(cpu.registers.get(12), 2);
+        assert_eq!(cpu.step(bus), Step::Done(49));
+        assert_eq!(cpu.step(bus), Step::Done(1));
+        assert_eq!(cpu.step(bus), Step::Done(49));
+        assert_eq!((cpu.cp0.count, cpu.cp0.count_phase), (135, true));
+    });
+}
+
+#[test]
+fn only_rdram_line_requests_get_the_line_wait() {
+    with_bus(|bus| {
+        bus.read_line(0x03ef_ffe0, &mut [0; 4]);
+        assert_eq!(bus.clocks(Access::InstructionFill, 0x03ef_ffe0), 48);
+        bus.read(0, 4);
+        assert_eq!(bus.clocks(Access::Fetch, 0), 0);
+        for bytes in [1, 2, 4, 8] {
+            bus.write(0, bytes, 0);
+            assert_eq!(bus.clocks(Access::Write(bytes), 0), 0);
+            bus.read(0, bytes);
+            assert_eq!(bus.clocks(Access::Read(bytes), 0), 0);
+        }
+        bus.read(0x0430_0004, 4);
+        assert_eq!(bus.clocks(Access::Read(4), 0x0430_0004), 2);
+        bus.read_line(DATA_MEMORY, &mut [0; 2]);
+        assert_eq!(bus.clocks(Access::DataFill, DATA_MEMORY), 5);
+        assert_eq!(bus.board.stop.request(), Some(Request::LineRead));
+    });
+}
 
 #[test]
 fn narrow_writes_fill_the_word_of_signal_memory() {
