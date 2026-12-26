@@ -6,11 +6,14 @@ use alloc::vec::Vec;
 use core::num::NonZeroU64;
 
 use top_core::{Play, RunOutcome, System};
+use top_saturn::bus::{Access, Width};
+use top_saturn::controller::switch;
 use top_saturn::map::{BACKUP_RAM_BYTES, BOOT_ROM_BYTES};
 use top_saturn::profile::Profile;
-use top_smpc::Area;
 use top_smpc::rtc::Start;
-use top_state::{StateError, StateHash, file::Directory};
+use top_smpc::{Area, reg};
+use top_state::file::{self, Compatibility, Directory, FileMachine};
+use top_state::{StateError, StateHash, Stateful, Synced};
 use top_time::Time;
 
 use crate::machine::{BootRomSize, ROOM};
@@ -56,6 +59,86 @@ fn line(system: &System<Saturn>) -> u64 {
 fn sample_button(system: &mut System<Saturn>) {
     let end = system.saturn_next_field_cut().edge + line(system);
     run_to(system, end);
+}
+
+#[test]
+fn both_pads_drive_the_pins_from_power_on_and_preserve_history() {
+    let mut system = power_on(&reset_button_rom(false));
+    let before = system.history_stamp();
+    let pins = |s: &System<Saturn>| s.machine().devices.hw.smpc.state().pins;
+    // Both select lines high. The L switch is open on both pads.
+    assert_eq!(pins(&system), [0x1C, 0x1C]);
+    system.saturn_set_pad(0, switch::L).unwrap();
+    assert_eq!(pins(&system), [0x14, 0x1C]);
+    system.saturn_set_pad(1, switch::L).unwrap();
+    system.saturn_set_pad(0, 0).unwrap();
+    assert_eq!(pins(&system), [0x1C, 0x14]);
+    assert!(system.history_stamp() == before);
+    let _ = system.access(&owner::KEY).begin_pass();
+    assert_eq!(system.saturn_set_pad(1, 0), Err(StateError::Provisional));
+    assert_eq!(system.machine().pad(1), Some(switch::L));
+    assert_eq!(pins(&system), [0x1C, 0x14]);
+    assert!(system.history_stamp() == before);
+}
+
+#[test]
+fn the_direct_port_sees_each_switch_change_without_another_select_write() {
+    let mut machine = crate::machine_tests::machine(&reset_button_rom(false));
+    let byte = |offset| 0x0010_0000 + offset;
+    let write = |offset| Access::write(byte(offset), Width::Byte);
+    let read = Access::read(byte(reg::PDR2), Width::Byte);
+    machine.devices.hw.write(write(reg::DDR2), 0x60);
+    machine.devices.hw.write(write(reg::IOSEL), 2);
+    for (select, button, released, held) in [
+        (0x60, switch::L, 0x7C, 0x74),
+        (0x20, switch::LEFT, 0x3F, 0x3B),
+        (0x40, switch::B, 0x5F, 0x5E),
+        (0, switch::X, 0x1F, 0x1B),
+    ] {
+        machine.devices.hw.write(write(reg::PDR2), select);
+        assert_eq!(machine.devices.hw.read(read), released);
+        machine.set_pad(1, button);
+        assert_eq!(machine.devices.hw.read(read), held);
+        machine.set_pad(1, 0);
+        assert_eq!(machine.devices.hw.read(read), released);
+    }
+}
+
+#[test]
+fn an_epoch_one_file_recovers_live_pins_from_the_saved_switches() {
+    let program = reset_button_rom(false);
+    let mut machine = crate::machine_tests::machine(&program);
+    machine.blocks_mut(crate::state::power_on);
+    // In epoch 1 a held pad did not update the power-on pull-ups.
+    machine.devices.hw.board.pads[1] = switch::L;
+    let smpc = &mut machine.devices.hw.smpc;
+    let mut stale = *smpc.state();
+    stale.pins = [0x7F; 2];
+    smpc.load_scalars(&stale);
+    let params = machine.params.detached();
+    let mut identity = params.identity();
+    identity.behaviour_epoch = 1;
+    identity.fingerprint = machine.prior_file_fingerprint(1).unwrap();
+    let mut old = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
+    old.set_cut(Time::saturn(0));
+    let old = System::<Saturn>::from_synced(old);
+    let mut scratch = old.state_scratch();
+    let (size, entries) = old.saturn_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; size];
+    let length = params.with_file_identity(|id| {
+        let prior = file::Identity { release: 1, ..*id };
+        file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
+    });
+
+    let mut fresh = power_on(&program);
+    let report = fresh
+        .saturn_load_file(&bytes[..length], &mut scratch, &mut Directory::new(entries))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Migrated);
+    assert_eq!(fresh.machine().devices.hw.smpc.state().pins, [0x1C, 0x14]);
+    let mut expected = power_on(&program);
+    expected.saturn_set_pad(1, switch::L).unwrap();
+    assert_eq!(hash(&mut fresh), hash(&mut expected));
 }
 
 #[test]

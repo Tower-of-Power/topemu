@@ -20,6 +20,9 @@
 //! # Behaviour and quirks
 //!
 //! The headers of [`processor`], [`machine`] and [`video`] have the rules.
+//! Both digital pads drive the SMPC pins from power-on. Changing a switch
+//! changes the selected pins without waiting for software to write the port
+//! again (see `top-smpc` rule 9 and `top_saturn::controller::ControlPad`).
 //!
 //! # Not here yet
 //!
@@ -52,12 +55,13 @@
 extern crate alloc;
 
 pub use top_saturn::MACHINE_TAG;
+pub use top_saturn::controller::switch;
 pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, Model, Profile};
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// The first behaviour of the machine (ADR-0056 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Epoch 2 connects the pads at power-on and keeps the SMPC pins live.
+pub const BEHAVIOUR_EPOCH: u16 = 2;
 
 mod devices;
 pub mod machine;
