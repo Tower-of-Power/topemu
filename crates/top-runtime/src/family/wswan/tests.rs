@@ -44,10 +44,18 @@ fn close(mut console: Console) {
 
 fn write_word(port: u8) -> Vec<u8> {
     // EWEN followed by WRITE 1,1234h on the short command interface.
-    [(2, 0x30), (3, 1), (4, 0x40), (0, 0x34), (1, 0x12), (2, 0x41), (4, 0x20)]
-        .into_iter()
-        .flat_map(|(offset, value)| [0xb0, value, 0xe6, port + offset])
-        .collect()
+    [
+        (2, 0x30),
+        (3, 1),
+        (4, 0x40),
+        (0, 0x34),
+        (1, 0x12),
+        (2, 0x41),
+        (4, 0x20),
+    ]
+    .into_iter()
+    .flat_map(|(offset, value)| [0xb0, value, 0xe6, port + offset])
+    .collect()
 }
 
 #[test]
@@ -58,16 +66,27 @@ fn wswan_footer_and_override_select_a_console_and_its_devices() {
     let color = start(&config, 1, 0, false, &[]);
     assert_eq!(mono.model, Model::Aswan);
     assert_eq!(color.model, Model::Sphinx);
-    assert_eq!(mono.expected_saves().unwrap(), [("wswan-eeprom-swan.eep".into(), 128)]);
+    assert_eq!(
+        mono.expected_saves().unwrap(),
+        [("wswan-eeprom-swan.eep".into(), 128)]
+    );
     let session = color.boot(None).unwrap().session;
     check_ports(PORTS, &session).unwrap();
     assert!(session.clock_reading().is_none());
     config.options.insert(MODEL_KEY.into(), "crystal".into());
     let crystal = start(&config, 0, 0, false, &[]);
     assert_eq!(crystal.model, Model::Sphinx2);
-    config.game_options.entry("game".into()).or_default().insert(MODEL_KEY.into(), "swan".into());
+    config
+        .game_options
+        .entry("game".into())
+        .or_default()
+        .insert(MODEL_KEY.into(), "swan".into());
     assert_eq!(start(&config, 1, 0, false, &[]).model, Model::Aswan);
-    assert!(WonderSwan.check_medium("cartridge", &Medium::Bytes(vec![0; 16].into())).is_err());
+    assert!(
+        WonderSwan
+            .check_medium("cartridge", &Medium::Bytes(vec![0; 16].into()))
+            .is_err()
+    );
 }
 
 #[test]
@@ -126,7 +145,12 @@ fn wswan_clock_only_board_writes_no_sram_and_fixed_time_leaves_the_clock_alone()
     let folder = tempfile::tempdir().unwrap();
     let dir = folder.path();
     let mut game = start(&Config::default(), 0, 0, true, &[]);
-    let at = |utc| ClockChoice::Host(HostInstant { utc, offset_seconds: 0 });
+    let at = |utc| {
+        ClockChoice::Host(HostInstant {
+            utc,
+            offset_seconds: 0,
+        })
+    };
     let now = CivilTime::Y2000.seconds() + 500;
     game.set_clock(at(now));
     let mut first = open(&game, dir);
@@ -138,11 +162,17 @@ fn wswan_clock_only_board_writes_no_sram_and_fixed_time_leaves_the_clock_alone()
     let kept = fs::read(&path).unwrap();
     game.set_clock(FIXED);
     let fixed = open(&game, dir);
-    assert_eq!(fixed.clock_readings()[0].value, ClockValue::Date(Some(CivilTime::Y2000)));
+    assert_eq!(
+        fixed.clock_readings()[0].value,
+        ClockValue::Date(Some(CivilTime::Y2000))
+    );
     close(fixed);
     assert_eq!(fs::read(&path).unwrap(), kept);
     game.set_clock(at(now + 600));
     let resumed = open(&game, dir);
-    assert_eq!(resumed.clock_readings()[0].value, ClockValue::Date(CivilTime::new(now + 600)));
+    assert_eq!(
+        resumed.clock_readings()[0].value,
+        ClockValue::Date(CivilTime::new(now + 600))
+    );
     close(resumed);
 }
