@@ -16,8 +16,9 @@
 //! - [`bits`]: byte reversal, extension, packing, selection, absolute differences.
 //! - [`mul`]: the 16 × 16, 32 × 16 and dual 16-bit multiplies.
 //!
-//! - `exec`: the added instructions on the core. The `ARMv5TE` ones run; the `ARMv6` ones
-//!   are decoded and still take the undefined trap (ADR-0072, step 5).
+//! - `exec`: the added instructions on the core. The `ARMv5TE` and `ARMv6` ARM and Thumb
+//!   instructions run (ADR-0072, step 5); `LDREX`/`STREX` wait for step 6 (the exclusive
+//!   monitor), and `LDC2`/`STC2` stay undefined (§3 C3).
 //!
 //! # Numbered quirks
 //!
@@ -41,8 +42,11 @@
 //!
 //! - U-5401: core revision. The `ARMv6K` rows are marked [`V6K`](crate::Arch::V6K) and stay
 //!   undefined unless the profile enables them.
-//! - U-5400: whether an applet runs privileged. `CPS`, `SETEND`, `SRS` and `RFE` are listed
-//!   for decode but have no semantics here.
+//! - U-5404: whether the Zeebo's system software enables `CP15 c1` bit `U` (unaligned
+//!   halfword and word data accesses). `ArmCore<V6>` exposes it as a setting that defaults
+//!   to `false`.
+//! - U-5400: whether an applet runs privileged. `CPS`, `SRS` and `RFE` run in privileged
+//!   modes and ignore/skip in User mode; `SETEND` runs in all modes.
 //! - U-5403: no public vector set was found for these additions. Every function was read
 //!   against the pseudo-code of its page in DDI 0100I, chapter A4 (the only departure is
 //!   quirk 7), and the unit tests take their values from there. How the encodings were

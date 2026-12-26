@@ -12,7 +12,7 @@ use top_state::Pod;
 use core::marker::PhantomData;
 
 use crate::bus::{Bus, Cycle, Dir, Kind, Size};
-use crate::level::{Arch, Level, V4T};
+use crate::level::{Arch, Level, V4T, V6};
 use crate::v6::psr;
 
 pub(crate) const FLAG_N: u32 = 1 << 31;
@@ -144,6 +144,7 @@ impl State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArmCore<L: Level> {
     pub state: State,
+    extra: L::Extra,
     level: PhantomData<L>,
 }
 
@@ -168,6 +169,7 @@ impl<L: Level> ArmCore<L> {
     pub const fn from_state(state: State) -> Self {
         Self {
             state,
+            extra: L::EMPTY_EXTRA,
             level: PhantomData,
         }
     }
@@ -440,6 +442,190 @@ impl<L: Level> ArmCore<L> {
         );
     }
 
+    /// Whether data accesses use big-endian byte order (`ARMv6` `CPSR.E`, set by `SETEND`).
+    pub(crate) const fn big_endian(&self) -> bool {
+        L::ARCH >= Arch::V6 && self.state.cpsr & psr::E != 0
+    }
+
+    /// Whether single-register word and halfword accesses support unaligned addresses
+    /// (`ARMv6` `CP15 c1` bit `U`).
+    pub(crate) fn unaligned_data(&self) -> bool {
+        L::ARCH >= Arch::V6 && L::unaligned(&self.extra)
+    }
+
+    /// Read a word respecting `ARMv6` data endianness (`CPSR.E`).
+    pub(crate) fn read_word_data<B: Bus>(&self, bus: &mut B, kind: Kind, address: u32) -> u32 {
+        let value = self.read(bus, kind, address, Size::Word, false);
+        if self.big_endian() {
+            value.swap_bytes()
+        } else {
+            value
+        }
+    }
+
+    /// Write a word respecting `ARMv6` data endianness (`CPSR.E`).
+    pub(crate) fn write_word_data<B: Bus>(
+        &self,
+        bus: &mut B,
+        kind: Kind,
+        address: u32,
+        value: u32,
+    ) {
+        let value = if self.big_endian() {
+            value.swap_bytes()
+        } else {
+            value
+        };
+        self.write(bus, kind, address, Size::Word, value, false);
+    }
+
+    /// Load a word for `LDR`: uses byte accesses when `ARMv6` unaligned support (`U`) is
+    /// enabled and `address` is misaligned; otherwise rotates the aligned word (`BE-8`
+    /// byte-swapped when `CPSR.E` is set).
+    pub(crate) fn load_single_word<B: Bus>(&self, bus: &mut B, kind: Kind, address: u32) -> u32 {
+        if self.unaligned_data() && address & 3 != 0 {
+            let bytes = [
+                self.read(bus, kind, address, Size::Byte, false) as u8,
+                self.read(bus, Kind::S, address.wrapping_add(1), Size::Byte, false) as u8,
+                self.read(bus, Kind::S, address.wrapping_add(2), Size::Byte, false) as u8,
+                self.read(bus, Kind::S, address.wrapping_add(3), Size::Byte, false) as u8,
+            ];
+            if self.big_endian() {
+                u32::from_be_bytes(bytes)
+            } else {
+                u32::from_le_bytes(bytes)
+            }
+        } else {
+            self.read_word_data(bus, kind, address)
+                .rotate_right(8 * (address & 3))
+        }
+    }
+
+    /// Store a word for `STR`: uses byte accesses when `ARMv6` unaligned support (`U`) is
+    /// enabled and `address` is misaligned; otherwise writes the aligned word (`BE-8`
+    /// byte-swapped when `CPSR.E` is set).
+    pub(crate) fn store_single_word<B: Bus>(
+        &self,
+        bus: &mut B,
+        kind: Kind,
+        address: u32,
+        value: u32,
+    ) {
+        if self.unaligned_data() && address & 3 != 0 {
+            let bytes = if self.big_endian() {
+                value.to_be_bytes()
+            } else {
+                value.to_le_bytes()
+            };
+            self.write(bus, kind, address, Size::Byte, u32::from(bytes[0]), false);
+            self.write(
+                bus,
+                Kind::S,
+                address.wrapping_add(1),
+                Size::Byte,
+                u32::from(bytes[1]),
+                false,
+            );
+            self.write(
+                bus,
+                Kind::S,
+                address.wrapping_add(2),
+                Size::Byte,
+                u32::from(bytes[2]),
+                false,
+            );
+            self.write(
+                bus,
+                Kind::S,
+                address.wrapping_add(3),
+                Size::Byte,
+                u32::from(bytes[3]),
+                false,
+            );
+        } else {
+            self.write_word_data(bus, kind, address, value);
+        }
+    }
+
+    /// Load a halfword for `LDRH` / `LDRSH`, respecting `ARMv6` `U` and `CPSR.E`.
+    pub(crate) fn load_single_half<B: Bus>(
+        &self,
+        bus: &mut B,
+        kind: Kind,
+        address: u32,
+        signed: bool,
+    ) -> u32 {
+        if self.unaligned_data() && address & 1 != 0 {
+            let bytes = [
+                self.read(bus, kind, address, Size::Byte, false) as u8,
+                self.read(bus, Kind::S, address.wrapping_add(1), Size::Byte, false) as u8,
+            ];
+            let half = if self.big_endian() {
+                u16::from_be_bytes(bytes)
+            } else {
+                u16::from_le_bytes(bytes)
+            };
+            if signed {
+                i32::from(half as i16) as u32
+            } else {
+                u32::from(half)
+            }
+        } else {
+            let mut half = self.read(bus, kind, address, Size::Half, false);
+            if self.big_endian() {
+                half = u32::from((half as u16).swap_bytes());
+            }
+            if signed {
+                if address & 1 != 0 {
+                    // Misaligned legacy LDRSH returns the sign-extended byte at `address`.
+                    let byte = if self.big_endian() {
+                        half as u8
+                    } else {
+                        (half >> 8) as u8
+                    };
+                    i32::from(byte as i8) as u32
+                } else {
+                    i32::from(half as u16 as i16) as u32
+                }
+            } else {
+                half.rotate_right(8 * (address & 1))
+            }
+        }
+    }
+
+    /// Store a halfword for `STRH`, respecting `ARMv6` `U` and `CPSR.E`.
+    pub(crate) fn store_single_half<B: Bus>(
+        &self,
+        bus: &mut B,
+        kind: Kind,
+        address: u32,
+        value: u32,
+    ) {
+        if self.unaligned_data() && address & 1 != 0 {
+            let bytes = if self.big_endian() {
+                (value as u16).to_be_bytes()
+            } else {
+                (value as u16).to_le_bytes()
+            };
+            self.write(bus, kind, address, Size::Byte, u32::from(bytes[0]), false);
+            self.write(
+                bus,
+                Kind::S,
+                address.wrapping_add(1),
+                Size::Byte,
+                u32::from(bytes[1]),
+                false,
+            );
+        } else {
+            let value = if self.big_endian() {
+                u32::from((value as u16).swap_bytes())
+            } else {
+                value & 0xFFFF
+            };
+            self.write(bus, kind, address, Size::Half, value, false);
+        }
+    }
+
     /// Write to R15 as a branch: refill from `target` in the current instruction set.
     pub(crate) fn branch<B: Bus>(&mut self, bus: &mut B, target: u32) {
         self.refill(bus, target);
@@ -566,5 +752,26 @@ impl<L: Level> ArmCore<L> {
 
     pub(crate) fn set_user_reg(&mut self, n: usize, v: u32) {
         self.set_reg_in(Mode::User, n, v);
+    }
+}
+
+impl ArmCore<V6> {
+    /// Return a core with `ARMv6` unaligned word and halfword accesses (`CP15 c1` bit `U`)
+    /// enabled or disabled (ADR-0072 §2.4, U-5404).
+    #[must_use]
+    pub const fn with_unaligned(mut self, unaligned: bool) -> Self {
+        self.extra.unaligned = unaligned;
+        self
+    }
+
+    /// Enable or disable `ARMv6` unaligned word and halfword accesses (`CP15 c1` bit `U`).
+    pub const fn set_unaligned(&mut self, unaligned: bool) {
+        self.extra.unaligned = unaligned;
+    }
+
+    /// Whether `ARMv6` unaligned word and halfword accesses (`CP15 c1` bit `U`) are enabled.
+    #[must_use]
+    pub const fn unaligned(&self) -> bool {
+        self.extra.unaligned
     }
 }

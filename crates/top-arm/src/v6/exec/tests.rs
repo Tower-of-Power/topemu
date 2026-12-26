@@ -87,8 +87,9 @@ fn every_place_has_at_most_one_addition_and_is_undefined_on_armv4t() {
 
 #[test]
 fn the_core_runs_the_words_that_the_rows_name() {
-    // Words inside each row and the same words with one bit changed. The step 5 classes are
-    // still undefined; a coprocessor that nobody answers is too.
+    // Words inside each row and the same words with one bit changed. Only `Exclusive` (step 6)
+    // and `CoprocessorMemory` (undefined per ADR-0072 §3 C3) trap; a coprocessor that nobody
+    // answers traps too.
     let runs = |added| {
         matches!(
             added,
@@ -101,6 +102,20 @@ fn the_core_runs_the_words_that_the_rows_name() {
                 | Added::Double
                 | Added::LinkExchangeImm
                 | Added::Preload
+                | Added::Umaal
+                | Added::Reverse
+                | Added::SaturateHalves
+                | Added::Select
+                | Added::Extend
+                | Added::Pack
+                | Added::Saturate
+                | Added::Parallel
+                | Added::MulDual
+                | Added::MulHigh
+                | Added::Differences
+                | Added::Endian
+                | Added::ProcessorState
+                | Added::ReturnState
         )
     };
     let mut seed = 0x1234_5678_u32;
@@ -381,4 +396,550 @@ fn coprocessor_additions() {
     assert!(!call.is_pair() && call.is_read());
     assert_eq!((call.crn(), call.crm(), call.operation2()), (3, 4, 5));
     assert_eq!((cpu.state.r[2], cpu.state.r[3]), (0xAA, 8));
+}
+
+#[test]
+fn armv6_byte_extend_pack_and_select() {
+    // rev, rev16, revsh
+    assert_eq!(
+        run(0xE6BF_0F31, &[(1, 0x1234_5678)]).0.state.r[0],
+        0x7856_3412
+    );
+    assert_eq!(
+        run(0xE6BF_0FB1, &[(1, 0x1234_5678)]).0.state.r[0],
+        0x3412_7856
+    );
+    assert_eq!(
+        run(0xE6FF_0FB1, &[(1, 0x1234_5680)]).0.state.r[0],
+        0xFFFF_8056
+    );
+
+    // sxtb/sxth/uxtb/uxth/sxtb16/uxtb16 and accumulate forms with rotation
+    assert_eq!(
+        run(0xE6AF_0872, &[(2, 0x0080_0000)]).0.state.r[0],
+        0xFFFF_FF80
+    );
+    assert_eq!(
+        run(0xE6A1_0472, &[(1, 10), (2, 0x0000_FE00)]).0.state.r[0],
+        8
+    );
+    assert_eq!(
+        run(0xE6BF_0072, &[(2, 0x1234_8001)]).0.state.r[0],
+        0xFFFF_8001
+    );
+    assert_eq!(
+        run(0xE6EF_0072, &[(2, 0x1234_56FE)]).0.state.r[0],
+        0x0000_00FE
+    );
+    assert_eq!(
+        run(0xE6F1_0072, &[(1, 0x100), (2, 0xABCD_0023)]).0.state.r[0],
+        0x0123
+    );
+    assert_eq!(
+        run(0xE6CF_0072, &[(2, 0x1122_3344)]).0.state.r[0],
+        0x0022_0044
+    );
+    assert_eq!(
+        run(0xE6C1_0472, &[(1, 0x0010_0020), (2, 0x1122_3344)])
+            .0
+            .state
+            .r[0],
+        0x0021_0053
+    );
+
+    // pkhbt and pkhtb (including asr #0 meaning asr #32)
+    assert_eq!(
+        run(0xE681_0412, &[(1, 0xAAAA_1234), (2, 0x0056_0000)])
+            .0
+            .state
+            .r[0],
+        0x5600_1234
+    );
+    assert_eq!(
+        run(0xE681_0052, &[(1, 0x1234_AAAA), (2, 0x8000_0000)])
+            .0
+            .state
+            .r[0],
+        0x1234_FFFF
+    );
+    assert_eq!(
+        run(0xE681_0252, &[(1, 0x1234_AAAA), (2, 0x000F_0000)])
+            .0
+            .state
+            .r[0],
+        0x1234_F000
+    );
+
+    // sel picks bytes from Rn where GE[i] == 1, from Rm otherwise.
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xE681_0FB2]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.state.cpsr = psr::with_ge(cpu.state.cpsr, 0b1010);
+    cpu.state.r[1] = 0xAA00_CC00;
+    cpu.state.r[2] = 0x00BB_00DD;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[0], 0xAABB_CCDD);
+}
+
+#[test]
+fn armv6_saturate_and_parallel() {
+    // ssat r0, #8, r2 (sat_imm = 7 -> -128..127)
+    let (cpu, _) = run(0xE6A7_0012, &[(2, 200)]);
+    assert_eq!((cpu.state.r[0], cpu.state.cpsr & psr::Q), (127, psr::Q));
+    let (cpu, _) = run(0xE6A7_0052, &[(2, 0x8000_0000)]);
+    assert_eq!((cpu.state.r[0], cpu.state.cpsr & psr::Q), (0xFFFF_FFFF, 0));
+
+    // usat r0, #8, r2, lsl #2 (0..255)
+    let (cpu, _) = run(0xE6E8_0112, &[(2, 100)]);
+    assert_eq!((cpu.state.r[0], cpu.state.cpsr & psr::Q), (255, psr::Q));
+    let (cpu, _) = run(0xE6E8_0112, &[(2, 0xFFFF_FFFF)]);
+    assert_eq!((cpu.state.r[0], cpu.state.cpsr & psr::Q), (0, psr::Q));
+
+    // ssat16 r0, #8, r1; usat16 r0, #8, r1
+    let (cpu, _) = run(0xE6A7_0F31, &[(1, 0x0100_FF00)]);
+    assert_eq!(
+        (cpu.state.r[0], cpu.state.cpsr & psr::Q),
+        (0x007F_FF80, psr::Q)
+    );
+    let (cpu, _) = run(0xE6E8_0F31, &[(1, 0x0100_FFFF)]);
+    assert_eq!(
+        (cpu.state.r[0], cpu.state.cpsr & psr::Q),
+        (0x00FF_0000, psr::Q)
+    );
+
+    // sadd16 writes GE; usub8 writes per-byte GE (1 when no borrow)
+    let (cpu, _) = run(0xE611_0F12, &[(1, 0xFFFF_0001), (2, 0x0000_0002)]);
+    assert_eq!(
+        (cpu.state.r[0], psr::ge(cpu.state.cpsr)),
+        (0xFFFF_0003, 0b0011)
+    );
+    let (cpu, _) = run(0xE651_0FF2, &[(1, 0x0A01_0505), (2, 0x0502_0506)]);
+    assert_eq!(
+        (cpu.state.r[0], psr::ge(cpu.state.cpsr)),
+        (0x05FF_00FF, 0b1010)
+    );
+
+    // qadd16 saturates without setting Q or modifying GE.
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xE621_0F12]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.state.cpsr = psr::with_ge(cpu.state.cpsr, 0b0101);
+    cpu.state.r[1] = 0x7FFF_8000;
+    cpu.state.r[2] = 0x0001_FFFF;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[0], 0x7FFF_8000);
+    assert_eq!(cpu.state.cpsr & psr::Q, 0);
+    assert_eq!(psr::ge(cpu.state.cpsr), 0b0101);
+
+    // shsub16 and uhasx (quirk 7: unsigned halving exchanging add/sub)
+    assert_eq!(
+        run(0xE631_0F72, &[(1, 0x0002_FFFC), (2, 0x0006_0002)])
+            .0
+            .state
+            .r[0],
+        0xFFFE_FFFD
+    );
+    assert_eq!(
+        run(0xE671_0F32, &[(1, 0x0004_0006), (2, 0x0002_0008)])
+            .0
+            .state
+            .r[0],
+        0x0006_0002
+    );
+}
+
+#[test]
+fn armv6_multiplies_and_differences() {
+    // umaal r2, r3, r4, r5: (0xFFFF_FFFF)^2 + 0xFFFF_FFFF + 0xFFFF_FFFF = 0xFFFF_FFFF_FFFF_FFFF
+    let (cpu, _) = run(
+        0xE043_2594,
+        &[
+            (2, 0xFFFF_FFFF),
+            (3, 0xFFFF_FFFF),
+            (4, 0xFFFF_FFFF),
+            (5, 0xFFFF_FFFF),
+        ],
+    );
+    assert_eq!((cpu.state.r[2], cpu.state.r[3]), (0xFFFF_FFFF, 0xFFFF_FFFF));
+
+    // smuad, smlad, smladx, smusd, smlsdx
+    let regs = [(1, 0x0003_0002), (2, 0x0007_0005), (3, 100)];
+    assert_eq!(run(0xE700_F211, &regs).0.state.r[0], 31); // 2*5 + 3*7
+    assert_eq!(run(0xE700_3211, &regs).0.state.r[0], 131);
+    assert_eq!(run(0xE700_3231, &regs).0.state.r[0], 129); // 2*7 + 3*5 + 100
+    assert_eq!(run(0xE700_F251, &regs).0.state.r[0], 0xFFFF_FFF5); // 10 - 21
+    assert_eq!(run(0xE700_3271, &regs).0.state.r[0], 99); // 14 - 15 + 100
+
+    // smlad sets Q on signed 32-bit overflow.
+    let (cpu, _) = run(0xE700_3211, &[(1, 1), (2, 1), (3, 0x7FFF_FFFF)]);
+    assert_eq!(
+        (cpu.state.r[0], cpu.state.cpsr & psr::Q),
+        (0x8000_0000, psr::Q)
+    );
+
+    // smlald and smlsldx
+    let (cpu, _) = run(
+        0xE745_4211,
+        &[(1, 0x0003_0002), (2, 0x0007_0005), (4, 0xFFFF_FFF0), (5, 1)],
+    );
+    assert_eq!((cpu.state.r[4], cpu.state.r[5]), (15, 2));
+    let (cpu, _) = run(
+        0xE745_4271,
+        &[(1, 0x0003_0002), (2, 0x0007_0005), (4, 0), (5, 1)],
+    );
+    assert_eq!((cpu.state.r[4], cpu.state.r[5]), (0xFFFF_FFFF, 0));
+
+    // smmul, smmulr, smmla, smmlar, smmls, smmlsr
+    assert_eq!(
+        run(0xE750_F211, &[(1, 0x4000_0000), (2, 4)]).0.state.r[0],
+        1
+    );
+    assert_eq!(
+        run(0xE750_F231, &[(1, 0x8000_0000), (2, 1)]).0.state.r[0],
+        0
+    );
+    assert_eq!(
+        run(0xE750_3211, &[(1, 0x4000_0000), (2, 4), (3, 10)])
+            .0
+            .state
+            .r[0],
+        11
+    );
+    assert_eq!(
+        run(0xE750_3231, &[(1, 0x4000_0000), (2, 2), (3, 10)])
+            .0
+            .state
+            .r[0],
+        11
+    );
+    assert_eq!(
+        run(0xE750_32D1, &[(1, 0x4000_0000), (2, 4), (3, 10)])
+            .0
+            .state
+            .r[0],
+        9
+    );
+    assert_eq!(
+        run(0xE750_32F1, &[(1, 0x4000_0000), (2, 2), (3, 10)])
+            .0
+            .state
+            .r[0],
+        10
+    );
+
+    // usad8 and usada8
+    let dregs = [(1, 0x1002_05FF), (2, 0x0005_05FB), (3, 100)];
+    assert_eq!(run(0xE780_F211, &dregs).0.state.r[0], 23);
+    assert_eq!(run(0xE780_3211, &dregs).0.state.r[0], 123);
+}
+
+#[test]
+fn armv6_setend_cps_srs_and_rfe() {
+    // setend be / le work in both User and System modes.
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xF101_0200, 0xF101_0000]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.state.cpsr = Mode::User as u32;
+    cpu.step(&mut ram, NO_LINES);
+    assert_ne!(cpu.state.cpsr & psr::E, 0);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.cpsr & psr::E, 0);
+
+    // cpsid if, cpsie aif, cps #svc in System mode
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xF10C_00C0, 0xF108_01C0, 0xF102_0013]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.state.cpsr = Mode::System as u32 | psr::A;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(
+        cpu.state.cpsr & (psr::A | BIT_I | BIT_F),
+        psr::A | BIT_I | BIT_F
+    );
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.cpsr & (psr::A | BIT_I | BIT_F), 0);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.mode(), Some(Mode::Supervisor));
+
+    // cps is a NOP in User mode.
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xF10C_00C0, 0xF102_0013]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.state.cpsr = Mode::User as u32;
+    cpu.step(&mut ram, NO_LINES);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.cpsr, Mode::User as u32);
+
+    // srsdb sp!, #0x13 from IRQ mode writes LR_irq and SPSR_irq to SVC stack.
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xF96D_0513]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.switch_mode(Mode::Irq as u32);
+    cpu.set_reg_in(Mode::Supervisor, 13, 0x500);
+    cpu.state.r[14] = 0x201;
+    let saved_cpsr = Mode::User as u32 | BIT_T;
+    cpu.set_spsr(saved_cpsr);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.reg_in(Mode::Supervisor, 13), 0x4F8);
+    assert_eq!((ram.get32(0x4F8), ram.get32(0x4FC)), (0x201, saved_cpsr));
+
+    // rfeia r3! restores PC, CPSR (including Thumb state) and writes back r3.
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xF8B3_0A00]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.switch_mode(Mode::Supervisor as u32);
+    cpu.state.r[3] = 0x4F8;
+    ram.put32(0x4F8, 0x200);
+    ram.put32(0x4FC, saved_cpsr);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.reg_in(Mode::Supervisor, 3), 0x500);
+    assert_eq!(cpu.mode(), Some(Mode::User));
+    assert_ne!(cpu.state.cpsr & BIT_T, 0);
+    assert_eq!(cpu.next_address(), 0x200);
+}
+
+#[test]
+fn armv6_thumb_additions() {
+    assert_eq!(
+        run_thumb(0xB208, &[(1, 0x1234_8001)], &[]).0.state.r[0],
+        0xFFFF_8001
+    ); // sxth
+    assert_eq!(
+        run_thumb(0xB248, &[(1, 0x1234_5681)], &[]).0.state.r[0],
+        0xFFFF_FF81
+    ); // sxtb
+    assert_eq!(
+        run_thumb(0xB288, &[(1, 0x1234_8001)], &[]).0.state.r[0],
+        0x0000_8001
+    ); // uxth
+    assert_eq!(
+        run_thumb(0xB2C8, &[(1, 0x1234_5681)], &[]).0.state.r[0],
+        0x0000_0081
+    ); // uxtb
+    assert_eq!(
+        run_thumb(0xBA08, &[(1, 0x1234_5678)], &[]).0.state.r[0],
+        0x7856_3412
+    ); // rev
+    assert_eq!(
+        run_thumb(0xBA48, &[(1, 0x1234_5678)], &[]).0.state.r[0],
+        0x3412_7856
+    ); // rev16
+    assert_eq!(
+        run_thumb(0xBAC8, &[(1, 0x1234_5680)], &[]).0.state.r[0],
+        0xFFFF_8056
+    ); // revsh
+    assert_eq!(
+        run_thumb(0x4608, &[(1, 0xDEAD_BEEF)], &[]).0.state.r[0],
+        0xDEAD_BEEF
+    ); // cpy
+    assert_eq!(run_thumb(0xBA88, &[], &[]).0.mode(), Some(Mode::Undefined));
+
+    let (cpu, _) = run_thumb(0xB658, &[], &[]); // setend be
+    assert_ne!(cpu.state.cpsr & psr::E, 0);
+    let (cpu, _) = run_thumb(0xB650, &[], &[]); // setend le
+    assert_eq!(cpu.state.cpsr & psr::E, 0);
+
+    let mut ram = Ram::new();
+    ram.thumb(0x100, &[0xB677, 0xB663]); // cpsid aif; cpsie if
+    let mut cpu = boot(&mut ram, true);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(
+        cpu.state.cpsr & (psr::A | BIT_I | BIT_F),
+        psr::A | BIT_I | BIT_F
+    );
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.cpsr & (psr::A | BIT_I | BIT_F), psr::A);
+
+    // Thumb ARMv6 instructions stay undefined on ARMv4T.
+    for op in [0xB208_u16, 0xBA08, 0xB658, 0xB677] {
+        let mut ram = Ram::new();
+        ram.thumb(0x100, &[op]);
+        let mut cpu = crate::Cpu::new();
+        cpu.switch_mode(Mode::System as u32);
+        cpu.state.cpsr = Mode::System as u32 | BIT_T;
+        cpu.jump_to(&mut ram, 0x100);
+        cpu.step(&mut ram, NO_LINES);
+        assert_eq!(cpu.mode(), Some(Mode::Undefined), "{op:04x}");
+    }
+}
+
+#[test]
+fn armv6_unaligned_and_big_endian_data() {
+    assert_eq!(
+        core::mem::size_of::<crate::Cpu>(),
+        core::mem::size_of::<crate::State>()
+    );
+    assert!(!Core::new().unaligned());
+
+    // U = 0, E = 0: legacy rotation on misaligned LDR and LDRH; LDRSH returns byte at addr.
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xE591_0000, 0xE1D1_00B0, 0xE1D1_00F0]);
+    ram.put32(0x400, 0x4433_8211);
+    let mut cpu = boot(&mut ram, false);
+    cpu.state.r[1] = 0x401;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[0], 0x1144_3382);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[0], 0x0000_1182);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[0], 0xFFFF_FF82);
+
+    // U = 1, E = 0: unaligned ARM & Thumb LDR/STR/LDRH/STRH/LDRSH cross word boundaries.
+    let mut ram = Ram::new();
+    ram.arm(
+        0x100,
+        &[
+            0xE591_0000,
+            0xE581_2000,
+            0xE1D1_30B0,
+            0xE1D1_40F0,
+            0xE1C1_50B0,
+        ],
+    );
+    ram.put32(0x400, 0x4433_2211);
+    ram.put32(0x404, 0x8877_6655);
+    let mut cpu = boot(&mut ram, false).with_unaligned(true);
+    assert!(cpu.unaligned());
+    cpu.state.r[1] = 0x403;
+    cpu.state.r[2] = 0xDEAD_BEEF;
+    cpu.state.r[5] = 0x8055;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[0], 0x7766_5544);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(
+        (ram.get32(0x400), ram.get32(0x404)),
+        (0xEF33_2211, 0x88DE_ADBE)
+    );
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[3], 0x0000_BEEF);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[4], 0xFFFF_BEEF);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(ram.mem[0x403..0x405], [0x55, 0x80]);
+
+    // U = 1, E = 0 in Thumb state.
+    let (cpu, _) = run_thumb_unaligned(
+        0x6808,
+        &[(1, 0x401)],
+        &[(0x400, 0x4433_2211), (0x404, 0x8877_6655)],
+        false,
+    );
+    assert_eq!(cpu.state.r[0], 0x5544_3322);
+    let (cpu, _) = run_thumb_unaligned(
+        0x5E88,
+        &[(1, 0x403), (2, 0)],
+        &[(0x400, 0x8033_2211), (0x404, 0x8877_6685)],
+        false,
+    );
+    assert_eq!(cpu.state.r[0], 0xFFFF_8580);
+
+    // U = 0, E = 1: BE-8 aligned LDR/STR/LDRH/STRH/LDRSH, SWP, STM/LDM, STRD/LDRD.
+    // Instruction fetch stays little-endian.
+    let mut ram = Ram::new();
+    ram.arm(
+        0x100,
+        &[
+            0xE591_0000,
+            0xE581_2000,
+            0xE1D1_30B0,
+            0xE1D1_40F0,
+            0xE101_5096,
+        ],
+    );
+    ram.mem[0x400..0x404].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.state.cpsr |= psr::E;
+    cpu.state.r[1] = 0x400;
+    cpu.state.r[2] = 0xAABB_CCDD;
+    cpu.state.r[6] = 0x8012_3456;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[0], 0x1122_3344);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(ram.mem[0x400..0x404], [0xAA, 0xBB, 0xCC, 0xDD]);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[3], 0x0000_AABB);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[4], 0xFFFF_AABB);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[5], 0xAABB_CCDD);
+    assert_eq!(ram.mem[0x400..0x404], [0x80, 0x12, 0x34, 0x56]);
+
+    // U = 0, E = 1 misaligned LDRSH returns the sign-extended byte at address (low byte after swap).
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xE1D1_00F0]);
+    ram.mem[0x400..0x402].copy_from_slice(&[0x11, 0x82]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.state.cpsr |= psr::E;
+    cpu.state.r[1] = 0x401;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[0], 0xFFFF_FF82);
+
+    // BE-8 STM/LDM and STRD/LDRD swap bytes within each word.
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xE881_000C, 0xE891_0030, 0xE1C1_20F0, 0xE1C1_40D0]);
+    let mut cpu = boot(&mut ram, false);
+    cpu.state.cpsr |= psr::E;
+    cpu.state.r[1] = 0x400;
+    cpu.state.r[2] = 0x0102_0304;
+    cpu.state.r[3] = 0x0506_0708;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(ram.mem[0x400..0x408], [1, 2, 3, 4, 5, 6, 7, 8]);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!((cpu.state.r[4], cpu.state.r[5]), (0x0102_0304, 0x0506_0708));
+    cpu.state.r[2] = 0x1122_3344;
+    cpu.state.r[3] = 0x5566_7788;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(
+        ram.mem[0x400..0x408],
+        [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]
+    );
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!((cpu.state.r[4], cpu.state.r[5]), (0x1122_3344, 0x5566_7788));
+
+    // U = 1, E = 1: unaligned big-endian word and halfword load/store.
+    let mut ram = Ram::new();
+    ram.arm(0x100, &[0xE581_0000, 0xE591_2000, 0xE1C1_30B0, 0xE1D1_40B0]);
+    let mut cpu = boot(&mut ram, false).with_unaligned(true);
+    cpu.state.cpsr |= psr::E;
+    cpu.state.r[1] = 0x403;
+    cpu.state.r[0] = 0x1234_5678;
+    cpu.state.r[3] = 0x9ABC;
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(ram.mem[0x403..0x407], [0x12, 0x34, 0x56, 0x78]);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[2], 0x1234_5678);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(ram.mem[0x403..0x405], [0x9A, 0xBC]);
+    cpu.step(&mut ram, NO_LINES);
+    assert_eq!(cpu.state.r[4], 0x0000_9ABC);
+
+    // U = 1, E = 1 in Thumb state.
+    let (cpu, _) = run_thumb_unaligned(
+        0x6808,
+        &[(1, 0x401)],
+        &[(0x400, 0x4433_2211), (0x404, 0x8877_6655)],
+        true,
+    );
+    assert_eq!(cpu.state.r[0], 0x2233_4455);
+}
+
+fn run_thumb_unaligned(
+    op: u16,
+    registers: &[(usize, u32)],
+    memory: &[(u32, u32)],
+    big_endian: bool,
+) -> (Core, Ram) {
+    let mut ram = Ram::new();
+    ram.thumb(0x100, &[op]);
+    for &(at, value) in memory {
+        ram.put32(at, value);
+    }
+    let mut cpu = boot(&mut ram, true).with_unaligned(true);
+    if big_endian {
+        cpu.state.cpsr |= psr::E;
+    }
+    for &(n, value) in registers {
+        cpu.state.r[n] = value;
+    }
+    cpu.step(&mut ram, NO_LINES);
+    (cpu, ram)
 }
