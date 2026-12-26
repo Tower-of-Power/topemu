@@ -907,7 +907,7 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
                 self.extension.advance_private(
                     self.exec.exec.hooks(),
                     super::DeviceView::from_board(board),
-                    at + 1,
+                    at.saturating_add(1),
                 );
             },
         );
@@ -2182,8 +2182,8 @@ mod tests {
         let chips = &md.machine.sys.chips;
         let board = &md.machine.sys.island.board;
         let decode = chips.local_decode(false);
-        let (rom, mask) = chips.play_rom().unwrap();
-        assert_eq!(mask, u32::MAX);
+        let (rom, _) = chips.play_rom().unwrap();
+        let mask = 0x7ff; // Must not mirror even with an explicit cartridge mask.
         let facts = kernel::Facts::new(board, Some((rom, mask)), decode, 1000, 21);
         for (master, kind, address, size, eligible) in [
             (MAIN, CycleKind::Fetch, 0x806, Word, true),
@@ -2226,6 +2226,43 @@ mod tests {
             full.route(&req(MAIN, CycleKind::Read, 0x20_0000, Word, 21))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn svp_device_window_survives_32x_aperture_translation() {
+        use crate::mcd::Boot;
+        use crate::x32::map::{CartridgeSlot, Map};
+        use top_bus::Size;
+        let patch = top_cheats::Patches::from_patches([top_cheats::Patch::RomWord {
+            address: 0x102,
+            value: 0xbeef,
+        }]);
+        for strict in [false, true] {
+            let mut md = svp_machine(1, strict);
+            for patched in [false, true] {
+                if patched {
+                    assert!(md.set_cheats(&patch).rom);
+                }
+                let slot = md.machine.sys.chips.local_decode(false);
+                assert_eq!(slot.svp_rom, !strict && !patched);
+                for boot in [None, Some(Boot::Cartridge)] {
+                    for bank in 0..4 {
+                        let mut map = Map::POWER;
+                        map.aden = true;
+                        map.bank = bank;
+                        let adapter = Some((&map, CartridgeSlot::Inserted));
+                        let decode = LocalDecode::expansion(boot, adapter, true, || slot);
+                        assert!(!decode.svp_rom);
+                        // The fixed and banked apertures both require the
+                        // device sampler, including for a patched word.
+                        for addr in [0x88_0102, 0x8f_fffe, 0x90_0102, 0x9f_fffe] {
+                            let read = req(MAIN, CycleKind::Read, addr, Size::Word, 21);
+                            assert_eq!(decode.route(&read, false), None, "{bank} {addr:x}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

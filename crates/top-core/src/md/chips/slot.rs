@@ -80,25 +80,13 @@ impl SlotContents {
     }
 
     pub(in crate::md) fn play_rom(&self) -> Option<(alloc::sync::Arc<[u8]>, u32)> {
-        // The native cartridge and the SVP take the same normalized image.
-        // The SVP drives complete words without cartridge mirroring.
-        let (rom, mask) = self.cart.native()?.shared_rom();
-        Some((rom, if self.svp.is_some() { u32::MAX } else { mask }))
+        Some(self.cart.native()?.shared_rom())
     }
 
     pub(in crate::md) fn local_decode(&self, strict: bool) -> LocalDecode {
         let Some(cart) = self.cart.native() else {
             return LocalDecode::default();
         };
-        if self.svp.is_some() {
-            // Only the closed kernel can pair a local ROM read with a DSP
-            // reservation. Keep LocalDecode::route disabled on this board.
-            return LocalDecode {
-                svp_rom: !strict && !cart.rom_patched(),
-                rom_end: 0x20_0000,
-                ..LocalDecode::default()
-            };
-        }
         // This descriptor is cached across latch writes. Certify the stable
         // ROM on either side of the overlay; linear_rom itself can also
         // certify the closed overlay dynamically at each bus effect.
@@ -111,10 +99,21 @@ impl SlotContents {
         } else {
             cart.device_window()
         };
+        // The 32X uses the cartridge bounds even when native local decode
+        // is disabled. Only Play's native kernel may use the SVP window.
+        // Both chips take the same normalized image. Decline if the
+        // cartridge backing acquired padding that the SVP does not drive.
+        let svp_rom = self.svp.as_ref().is_some_and(|svp| {
+            !strict
+                && !cart.rom_patched()
+                && svp
+                    .host_rom(0)
+                    .is_some_and(|bytes| bytes.len() == cart.shared_rom().0.len())
+        });
         LocalDecode {
             aperture: None,
-            enabled: true,
-            svp_rom: false,
+            enabled: self.svp.is_none(),
+            svp_rom,
             rom_before: device.start,
             rom_after: device.end,
             rom_end: 0x40_0000,

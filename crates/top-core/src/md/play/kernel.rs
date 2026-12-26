@@ -149,6 +149,20 @@ impl Facts {
         at: u64,
     ) -> Self {
         let (rom, mask) = rom.unwrap_or_else(|| (Arc::clone(&board.fixture_rom), u32::MAX));
+        // The native SVP drives its own unmirrored window. Keep this
+        // override private to the kernel so adapter translations still
+        // see the cartridge's original device and patch exclusions.
+        let (mask, decode) = if decode.svp_rom {
+            let native = LocalDecode {
+                enabled: true,
+                svp_rom: true,
+                rom_end: 0x20_0000,
+                ..LocalDecode::default()
+            };
+            (u32::MAX, native)
+        } else {
+            (mask, decode)
+        };
         Self {
             rom,
             mask,
@@ -164,7 +178,7 @@ impl Facts {
     }
     #[inline]
     pub fn route(&self, req: &CycleReq) -> Option<Route> {
-        if !self.decode.enabled && !self.decode.svp_rom {
+        if !self.decode.enabled {
             return None;
         }
         match req.master {
