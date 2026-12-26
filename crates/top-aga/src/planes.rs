@@ -69,7 +69,8 @@
 //!
 //! # Known unknowns
 //!
-//! - `U-4901`: the patterns of `FMODE` 1 to 3, and quirk 7.
+//! - `U-4901`: the patterns of `FMODE` 1 to 3, quirk 7, and wide pointer carry
+//!   suppression and bus steering (quirk 9).
 //! - `U-4967`: a fetch interrupted and started again within a line.
 //! - `U-4968`: hardware evidence for the writes that come too late.
 //!

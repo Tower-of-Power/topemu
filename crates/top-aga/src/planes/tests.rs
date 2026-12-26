@@ -346,4 +346,36 @@ fn wide_fetch_modes_suppress_pointer_and_modulo_carries() {
     dma.late.step();
     assert_eq!(dma.fetch(0, FetchMode::Wide64, Some(0)), 0x4_0008);
     assert_eq!(dma.pointer[0], 0x4_0020);
+
+    // BSCAN2 selects BPL1MOD on lines matching DIWSTRT bit 8 (even line 0x2C)
+    // and BPL2MOD on the opposite parity (odd line 0x2D), both with 64-bit
+    // carry suppression for every plane.
+    let doubled = wide | BSCAN2;
+    let mut even_dma = PlaneDma {
+        pointer: [0x5_0006, 0x5_1006, 0, 0, 0, 0, 0, 0],
+        modulo: [2, 0xFFFC],
+        ..PlaneDma::default()
+    };
+    run(
+        &mut even_dma,
+        control(LORES, doubled, 2, 0x38, 0xB8),
+        doubled,
+        0x2C,
+    );
+    assert_eq!(even_dma.pointer[0], 0x5_0028);
+    assert_eq!(even_dma.pointer[1], 0x5_1028);
+
+    let mut odd_dma = PlaneDma {
+        pointer: [0x5_0004, 0x5_1004, 0, 0, 0, 0, 0, 0],
+        modulo: [2, 0xFFFC],
+        ..PlaneDma::default()
+    };
+    run(
+        &mut odd_dma,
+        control(LORES, doubled, 2, 0x38, 0xB8),
+        doubled,
+        0x2D,
+    );
+    assert_eq!(odd_dma.pointer[0], 0x5_0020);
+    assert_eq!(odd_dma.pointer[1], 0x5_1020);
 }

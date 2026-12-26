@@ -79,7 +79,8 @@
 //!
 //! # Known unknowns
 //!
-//! - `U-4901`: hardware evidence for the fetch slots of `FMODE` 1 to 3.
+//! - `U-4901`: hardware evidence for the fetch slots, pointer carry
+//!   suppression and wide read steering of `FMODE` 1 to 3.
 //! - `U-4902`: hardware evidence for Lisa's register-to-pixel delays.
 //! - `U-4907`: the value read from a write-only or reserved register
 //! - `U-4909`: hardware evidence for the Copper's slots.

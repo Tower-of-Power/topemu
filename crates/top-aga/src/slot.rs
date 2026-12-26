@@ -98,23 +98,27 @@
 //!    The same parity rule applies to the programmed last slot in the
 //!    model. The observed fixed counts are the evidence for that choice
 //!    (`U-4983`).
-//! 10. Wide DMA pointer increments (`FMODE` 1 to 3) suppress carries out of the
-//!     address bits below the fetch width: bits 1-0 for 32-bit modes (1 and 2)
-//!     and bits 2-0 for 64-bit mode (3), both for the slot increment and for a
-//!     bit-plane modulo add. Unaligned wide reads follow the bus steering of
-//!     each mode: mode 1 duplicates the low word of an aligned long word when
-//!     bit 1 is set; mode 2 duplicates the selected word of the aligned long
-//!     word at every alignment; mode 3 reads the upper long word twice when
-//!     bit 2 is set and duplicates the low word of each long word when bit 1
-//!     is set. (Single source \[9] `custom.cpp:9134-9217, 12159-12174,
-//!     12270-12357`; \[11] `agnus_bitplanedma.v:507-516` and
-//!     `agnus_spritedma.v:175` use flat addition. `U-4901`.)
+//! 10. `FMODE` bits 1-0 and 3-2 select 16, 32 or 64-bit fetch widths (official
+//!     \[2]). In `FMODE` 1 to 3, wide DMA pointer increments suppress carries
+//!     out of the address bits below the fetch width: bits 1-0 for 32-bit modes
+//!     (1 and 2) and bits 2-0 for 64-bit mode (3), both for the slot increment
+//!     and for a bit-plane modulo add. Wide Chip RAM reads follow each mode's
+//!     bus steering: mode 1 duplicates the low word of an aligned long word
+//!     when bit 1 is set; mode 2 duplicates the selected word of the aligned
+//!     long word at every alignment, including aligned addresses (high word
+//!     duplicated when bit 1 is clear, low word when bit 1 is set); mode 3
+//!     reads the upper long word twice when bit 2 is set and duplicates the
+//!     low word of each long word when bit 1 is set. (Single source \[9]
+//!     `custom.cpp:9134-9217, 12159-12174, 12270-12357`; \[11]
+//!     `agnus_bitplanedma.v:507-516` and `agnus_spritedma.v:159-176` use flat
+//!     addition. `U-4901`.)
 //!
 //! # Known unknowns
 //!
-//! - `U-4901`: no hardware measurement backs the patterns of `FMODE` 1 to
-//!   3, and the references differ on quirks 2 and 8 and on `DDFSTRT` equal
-//!   to `DDFSTOP`. Quirk 4 is not confirmed for the CD32 board.
+//! - `U-4901`: no hardware measurement backs the patterns of `FMODE` 1 to 3,
+//!   wide pointer carry suppression, unaligned bus steering or `FMODE` 2 word
+//!   duplication, and the references differ on quirks 2, 8 and 10 and on
+//!   `DDFSTRT` equal to `DDFSTOP`. Quirk 4 is not confirmed for the CD32 board.
 //! - `U-4983`: closing refresh priority and Copper retry at a programmed wrap.
 //!
 //! References are numbered in the crate header.
