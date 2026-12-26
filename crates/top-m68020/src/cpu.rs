@@ -27,7 +27,9 @@
 //! Interrupt level and the acknowledge cycle are C-18. [`Cpu::begin_reset`]
 //! starts the reset exception: the registers take the reset values, then
 //! the two long words at addresses 0 and 4 become the interrupt stack
-//! pointer and the program counter. [`Cpu::take_exception`] stacks a
+//! pointer and the program counter. Reset fills all three pipe stages
+//! before executing the first opcode (official \[1] §6.1.1, pp. 6-4–6-5,
+//! fig. 6-1). [`Cpu::take_exception`] stacks a
 //! format `$0`, `$2` or boundary address-error `$A` frame and reads
 //! the vector through `VBR`. [`Cpu::begin_rte`] restores formats `$0`
 //! and `$2`. A rejected frame stays on
@@ -482,6 +484,7 @@ impl Cpu {
             self.registers.pc = transfer.data;
             self.pending.reset_step = crate::pending::RESET_IDLE;
             self.bus.pipe = crate::bus::Pipe::empty(transfer.data);
+            self.sequencer.mode_field = dispatch::RESET_PREFETCH;
             return;
         }
         if transfer.write && self.pending.exception_step == crate::pending::EXCEPTION_STACK {

@@ -58,6 +58,7 @@ const JUMP_AFTER_PUSH: u8 = 7;
 const WRITE_SECOND: u8 = 8;
 const BREAKPOINT_ACK: u8 = 9;
 const DRIVE_RESET: u8 = 10;
+pub(super) const RESET_PREFETCH: u8 = 11;
 
 /// Number of words before the EA extensions. Leave an unimplemented
 /// instruction in the pipe, including its address.
@@ -84,7 +85,8 @@ fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
 
 impl Cpu {
     pub(super) fn in_instruction(&self) -> bool {
-        self.sequencer.place == PLACE_DISPATCH && self.sequencer.mode_field != FETCH
+        self.sequencer.place == PLACE_DISPATCH
+            && !matches!(self.sequencer.mode_field, FETCH | RESET_PREFETCH)
     }
 
     /// The final grant ends the indivisible sequence. A split write or
@@ -196,7 +198,13 @@ impl Cpu {
             return false;
         }
         match self.sequencer.mode_field {
-            FETCH => return !self.bus.rmw_lock && self.fetch_instruction(),
+            // After the reset vectors, the bus must supply three words
+            // even if the first opcode needs no extensions (UM fig. 6-1).
+            RESET_PREFETCH if self.bus.pipe.has_room() => return false,
+            FETCH | RESET_PREFETCH => {
+                self.sequencer.mode_field = FETCH;
+                return !self.bus.rmw_lock && self.fetch_instruction();
+            }
             BREAKPOINT_ACK => {
                 self.bus.pipe.words[0] = low_word(self.sequencer.operand);
                 self.retire();

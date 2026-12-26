@@ -217,6 +217,45 @@ fn instruction_traps_stack_the_pc_past_all_extensions() {
 }
 
 #[test]
+fn reset_prefetches_three_words_before_executing_a_single_word_opcode() {
+    for pc in [0x1000, 0x1002] {
+        let mut cpu = Cpu::new(0);
+        let mut memory = Memory::new();
+        memory.write_long(0, 0x800);
+        memory.write_long(4, pc);
+        memory.write_word(pc, 0x4e71); // NOP
+        memory.write_word(pc + 2, 0x50c0); // ST D0
+        memory.write_word(pc + 4, 0x4afc); // ILLEGAL
+        cpu.begin_reset();
+        for address in [0, 4] {
+            run_until_waiting(&mut cpu);
+            assert_eq!(cpu.waiting_transfer().unwrap().address, address);
+            grant(&mut cpu, &mut memory);
+        }
+        cut(&mut cpu);
+        // A 16-bit port splits each aligned prefetch into two cycles.
+        for address in [0x1000, 0x1002, 0x1004, 0x1006] {
+            run_until_waiting(&mut cpu);
+            cut(&mut cpu);
+            let transfer = cpu.waiting_transfer().unwrap();
+            assert_eq!(transfer.address, address);
+            assert_eq!(transfer.function_code, PROGRAM);
+            assert_eq!(cpu.registers.pc, pc);
+            let data = memory.read_cycle(transfer, Port::Word);
+            cpu.complete_waiting_transfer(data, Port::Word);
+            cut(&mut cpu);
+        }
+        assert_eq!(cpu.bus.pipe.filled, 3);
+        assert_eq!(cpu.bus.pipe.words, [0x4e71, 0x50c0, 0x4afc]);
+        assert_eq!(cpu.registers.pc, pc);
+        assert_eq!(cpu.registers.d[0], 0);
+        let cycles = run_to(&mut cpu, &mut memory, &[], Port::Word, Some(pc + 4), None);
+        assert!(cycles.is_empty());
+        assert_eq!(cpu.registers.d[0], 0xff);
+    }
+}
+
+#[test]
 fn stop_suppresses_prefetch_until_reset() {
     let mut cpu = Cpu::new(0x1000);
     let mut memory = Memory::new();
