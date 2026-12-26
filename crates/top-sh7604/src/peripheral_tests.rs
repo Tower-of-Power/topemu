@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::{dma::Dma, peripherals::PeripheralState, serial::Sci, ubc::Ubc};
-use top_bus::{
-    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, SampleAt, Size,
+use crate::{
+    ProcessorRequest, ProcessorTime, dma::Dma, peripherals::PeripheralState, serial::Sci, ubc::Ubc,
 };
-use top_time::Time;
+use top_bus::{Access, Bus, Cycle, CycleKind, CycleStatus, Finish, Limit, SampleAt, Size};
 fn io(p: &mut PeripheralState, addr: u32, w: bool, v: u32) -> u32 {
     p.access(0xffff_fe00 + addr, w, v, false, [0x8000_0001, 0xabcd])
         .unwrap()
@@ -291,10 +290,10 @@ fn manual_break_conditions_and_sequential_comparators() {
 struct DmaBus {
     abandoned: Option<(u8, u64)>,
     defer: bool,
-    requests: [Option<CycleReq>; 8],
+    requests: [Option<ProcessorRequest>; 8],
     len: usize,
 }
-impl Bus for DmaBus {
+impl Bus<ProcessorTime> for DmaBus {
     fn until(&self) -> u64 {
         u64::MAX
     }
@@ -312,7 +311,7 @@ impl Bus for DmaBus {
     fn finish(&mut self, _: u8, _: u32) -> Finish {
         Finish::Pending
     }
-    fn cycle(&mut self, r: &CycleReq) -> Access {
+    fn cycle(&mut self, r: &ProcessorRequest) -> Access {
         self.requests[self.len] = Some(*r);
         self.len += 1;
         if self.defer {
@@ -370,11 +369,11 @@ fn manual_short_final_dma_block_four_reads_two_writes() {
             steps: 32,
         },
         &mut ubc,
-        Time::md(0),
+        0,
     );
     assert_eq!(bus.len, 0);
     d.now = 21;
-    d.run(&mut bus, 2, [false; 2], limit, &mut ubc, Time::md(0));
+    d.run(&mut bus, 2, [false; 2], limit, &mut ubc, 0);
     assert!(!d.take_break(20));
     assert!(d.take_break(d.now));
     assert!(!d.take_break(d.now));
@@ -415,8 +414,7 @@ fn dma_reset_revokes_the_master_and_preserves_retry_identity() {
             steps: 1,
             until: 1000,
         };
-        p.dma
-            .run(&mut bus, 7, [false; 2], limit, &mut p.ubc, Time::md(0));
+        p.dma.run(&mut bus, 7, [false; 2], limit, &mut p.ubc, 0);
         let req = bus.requests[pass].unwrap();
         assert_eq!(req.seq, u32::try_from(pass).unwrap() + 1);
         p.dma.abandon(&mut bus, 42);
