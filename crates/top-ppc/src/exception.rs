@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! vector   exception                      SRR0 holds
-//! 0x0100   system reset                   next instruction
+//! 0x0100   system reset (SRESET)          next instruction
 //! 0x0200   machine check                  the instruction, if recoverable
 //! 0x0300   DSI (data access)              the instruction
 //! 0x0400   ISI (instruction access)       the instruction
@@ -26,6 +26,7 @@
 //! only `ME`, `IP` and `ILE` (machine check also clears `ME`; a TLB miss
 //! sets `TGPR`), `LE` takes the value of `ILE`, and execution continues at
 //! the vector under the prefix chosen by `MSR[IP]`.
+//! Hard reset uses [`Cpu::reset`](crate::Cpu::reset) directly (crate note 7).
 //!
 //! Numbered notes:
 //!
@@ -34,7 +35,7 @@
 //!    the next instruction and `SRR1` bit 15 says so \[2] p. 6-30, table
 //!    6-16.
 
-use crate::reg::{Registers, msr};
+use crate::reg::{Registers, hid0, msr};
 
 /// `SRR1` cause bits of the program exception (manual bits 11-15).
 pub mod program {
@@ -282,6 +283,7 @@ impl Exception {
             next |= msr::LE;
         }
         match self {
+            Self::SystemReset => reg.hid0 &= !hid0::ICE,
             Self::MachineCheck => next &= !msr::ME,
             Self::TlbMiss(_) => next |= msr::TGPR,
             _ => {}

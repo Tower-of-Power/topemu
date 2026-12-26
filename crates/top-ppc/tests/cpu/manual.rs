@@ -166,6 +166,54 @@ fn a_store_bus_error_does_not_update_the_base() {
 }
 
 #[test]
+fn soft_reset_saves_the_next_pc_and_keeps_the_prefix_even_with_ee_clear() {
+    // [8] table 4-10. No instruction at the interrupted PC can be fetched.
+    for (ip, vector) in [(0, 0x100), (msr::IP, 0xFFF0_0100)] {
+        let mut m = mapped(2);
+        let dtlb = m.cpu.dtlb;
+        let saved = ip | msr::ME | msr::RI | msr::DR | msr::PR;
+        m.cpu.reg.set_msr(saved | msr::ILE);
+        m.cpu.reg.pc = END;
+        m.cpu.reg.hid0 = 0x0000_C000;
+        m.cpu.reg.tb = 123;
+        m.cpu.lines.set_soft_reset(true);
+        m.cpu.lines.set_soft_reset(false);
+        assert_eq!(
+            m.cpu.step(&mut m.ram),
+            Step::Exception(Exception::SystemReset)
+        );
+        let reg = &m.cpu.reg;
+        assert_eq!((reg.pc, reg.srr0, reg.srr1), (vector, END, saved));
+        assert_eq!(reg.msr, ip | msr::ME | msr::ILE | msr::LE);
+        assert_eq!((reg.hid0, reg.tb, reg.gpr[3]), (0x4000, 123, 0xCAFE));
+        assert_eq!(m.cpu.dtlb, dtlb);
+    }
+}
+
+#[test]
+fn soft_reset_precedes_enabled_interrupts_once_per_assertion() {
+    let mut m = Machine::new();
+    m.cpu.lines.system_management = true;
+    m.cpu.lines.external = true;
+    m.cpu.lines.decrementer = true;
+    m.cpu.reg.set_msr(msr::ME | msr::EE);
+    m.cpu.reg.pc = CODE + 8;
+    let reset = Step::Exception(Exception::SystemReset);
+    let nop = 0x6000_0000;
+    m.cpu.lines.set_soft_reset(true);
+    assert_eq!(m.step(nop), reset);
+    assert_eq!(m.cpu.reg.srr0, CODE + 8);
+    m.cpu.lines.set_soft_reset(true);
+    m.run(0x4C00_0064); // rfi while SRESET is still asserted
+    assert_eq!(m.step(nop), Step::Exception(Exception::SystemManagement));
+    assert!(m.cpu.lines.external && m.cpu.lines.decrementer);
+    m.cpu.lines.set_soft_reset(false);
+    m.cpu.lines.set_soft_reset(true);
+    assert_eq!(m.step(nop), reset);
+    assert_eq!(m.cpu.reg.srr0, 0x1400);
+}
+
+#[test]
 fn system_management_is_level_sensitive_and_has_priority() {
     // The 603 samples SMI with EE set and ranks it above external and
     // decrementer interrupts [1] table 4-3, section 4.5.16.
@@ -187,6 +235,8 @@ fn system_management_is_level_sensitive_and_has_priority() {
     assert_eq!(m.step(nop), smi);
     m.cpu.lines.system_management = false;
     m.cpu.reg.set_msr(msr::ME | msr::EE);
+    assert_eq!(m.step(nop), Step::Exception(Exception::External));
+    m.run(0x4C00_0064); // rfi with INT still asserted
     assert_eq!(m.step(nop), Step::Exception(Exception::External));
     m.cpu.lines.external = false;
     m.cpu.reg.set_msr(msr::ME | msr::EE);
