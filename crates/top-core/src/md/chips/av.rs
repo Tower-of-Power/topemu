@@ -43,7 +43,7 @@ pub(in crate::md) enum Expansion {
 
 /// CD-DA and MD+ are mutually exclusive. Both feed the same canonical FIR.
 /// Keep source admission separate from cursor advancement and sink delivery.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(in crate::md) struct ExpansionAudio {
     pub filter: top_audio::CdResampler,
     pub megasd_position: Option<u64>,
@@ -56,6 +56,12 @@ top_state::pod_struct!(ExpansionAudio {
 });
 
 impl ExpansionAudio {
+    pub(in crate::md) const SILENT: Self = Self {
+        filter: top_audio::CdResampler::SILENT,
+        megasd_position: None,
+        cdda_pending: false,
+    };
+
     fn publish(&mut self, input: &mut PcmInput, edge: u64, epoch: Epoch, pair: [i16; 2]) {
         input.change(edge, epoch, pair);
         self.cdda_pending = true;
@@ -129,7 +135,7 @@ impl AvStage {
             cdda: None,
             pcm: None,
             expansion: Expansion::Cdda,
-            expansion_audio: ExpansionAudio::default(),
+            expansion_audio: ExpansionAudio::SILENT,
             cd_mix_mode: CdMixMode::Immediate,
             pending_cd_audio: Vec::new(),
             ld_zero: None,

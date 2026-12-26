@@ -440,7 +440,7 @@ fn upgrade_expansion_clock(
     prior: file::Prior<'_>,
     current: &mut ExpansionClock,
 ) -> Result<(), Error> {
-    current.audio = chips::ExpansionAudio::default();
+    current.audio = chips::ExpansionAudio::SILENT;
     prior.decode(
         &Schema {
             tag: MdMachine::CHUNK,
@@ -871,7 +871,7 @@ impl MdMachine {
             s.timing = clock.timing;
             s.expansion_audio = clock.audio;
         } else {
-            s.expansion_audio = chips::ExpansionAudio::default();
+            s.expansion_audio = chips::ExpansionAudio::SILENT;
             v.instance(
                 if pbc { PBC_CLOCK } else { *b"CLK " },
                 &Schema {
