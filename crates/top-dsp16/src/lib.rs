@@ -89,6 +89,8 @@
 //!    duplicated in 15. Branches and cache execution defer service. PI
 //!    shadows PC until vector 1 (hardware) or 2 (ICALL). IRETURN resumes
 //!    via PI and clears INT status. Shadow active input across the handler.
+//!    Restore it after the last strobe edge of IRETURN (the edge order
+//!    within that cycle is provisional, U-5662).
 //! 5. **Parallel pins.** PIOC 12:11 drive output/input strobes for 1..4
 //!    cycles (14:13). PDX reads return the previous latch. Sample on
 //!    strobe release. Passive transfers raise status until PDX access.

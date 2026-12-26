@@ -365,7 +365,14 @@ fn active_read_shadow_survives_interrupt_service() {
     run(&mut chip, &image, &mut pins, 8);
     assert_eq!(pins.reads, 1);
     pins.irq = true;
-    run(&mut chip, &image, &mut pins, 10);
+    run(&mut chip, &image, &mut pins, 6);
+    assert_eq!(pins.reads, 2);
+    assert_eq!(chip.data(0), 0xf104);
+    assert_eq!(run(&mut chip, &image, &mut pins, 1), 0);
+    assert_eq!(pins.reads, 3);
+    assert!(chip.interrupt_acknowledged());
+    let mut chip = restore(&chip);
+    assert_eq!(run(&mut chip, &image, &mut pins, 3), 2);
     assert_eq!(chip.data(0), 0x003a);
     assert!(!chip.interrupt_acknowledged());
 }

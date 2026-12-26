@@ -195,11 +195,7 @@ impl State {
         let target = if op >> 11 == 0x18 {
             match (op >> 8) & 3 {
                 0 => self.pr,
-                1 => {
-                    self.ports.leave();
-                    self.servicing = false;
-                    self.pi
-                }
+                1 => self.pi,
                 2 => self.pt,
                 _ => {
                     self.pr = self.pc;
@@ -229,6 +225,8 @@ impl Dsp16 {
     /// Returns a fault on an unsupported instruction, pin mode or cache sequence.
     /// Stop the device and inspect the failing program before resuming.
     pub fn cycle(&mut self, program: &Program, bus: &mut impl Bus) -> Result<bool, Fault> {
+        let returning =
+            self.state.pipe.phase == Phase::Finish && self.state.pipe.instruction >> 8 == 0xc1;
         let retired = match self.state.pipe.phase {
             Phase::Fetch => {
                 self.state.fetch(program, bus);
@@ -252,6 +250,12 @@ impl Dsp16 {
             }
         };
         self.state.ports.clock(bus);
+        // The last PIDS release in the handler still targets its own input
+        // latch. Restore the interrupted latch only when IRETURN retires.
+        if returning {
+            self.state.ports.leave();
+            self.state.servicing = false;
+        }
         Ok(retired)
     }
 
@@ -260,7 +264,7 @@ impl Dsp16 {
         let op = state.pipe.instruction;
         let major = op >> 11;
         check(op)?;
-        if state.predicate.is_some() && !branch(major) {
+        if state.predicate.is_some() && (!branch(major) || op >> 8 == 0xc1) {
             return Err(Fault::Encoding(op));
         }
         let protected = branch(major) || matches!(major, 14 | 0x1a);
