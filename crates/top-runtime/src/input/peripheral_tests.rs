@@ -680,4 +680,37 @@ fn two_md_keyboards_deliver_only_to_the_chosen_typing_target() {
         })
         .unwrap();
     assert_eq!(seen, [(1, 0x1c, false)]);
+
+    // Switching targets mid-press releases only the previous port, never the new one.
+    *provider.target.lock().unwrap() = Some(DevicePath::port(0));
+    provider.keys.lock().unwrap().push(ControlChange {
+        control: Control::Key(0x04),
+        pressed: true,
+    });
+    seen.clear();
+    input
+        .latch(2, Time::md(3), devices, |event| {
+            if let HostEventKind::SaturnKey { port, code, down } = event.kind {
+                seen.push((port, code, down));
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, [(0, 0x1c, true)]);
+
+    *provider.target.lock().unwrap() = Some(DevicePath::port(1));
+    provider.keys.lock().unwrap().push(ControlChange {
+        control: Control::Key(0x04),
+        pressed: false,
+    });
+    seen.clear();
+    input
+        .latch(3, Time::md(4), devices, |event| {
+            if let HostEventKind::SaturnKey { port, code, down } = event.kind {
+                seen.push((port, code, down));
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(seen, [(0, 0x1c, false)]);
 }

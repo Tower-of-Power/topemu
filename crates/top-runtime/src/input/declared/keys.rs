@@ -382,6 +382,9 @@ impl Input {
         let typing = self.provider.typing_target();
         if self.typing_path != typing {
             self.typing_pressed.clear();
+            if typing.is_none() {
+                self.provider.keyboard(256, &mut |_| {});
+            }
             self.typing_path = typing;
         }
         let mut typing_changes = Vec::new();

@@ -1696,6 +1696,7 @@ impl Input {
                     apply_change(&mut self.typing_pressed, change);
                 }
             } else {
+                self.provider.keyboard(256, &mut |_| {});
                 self.typing_pressed.clear();
             }
             let kind = if typing {
@@ -1726,6 +1727,8 @@ impl Input {
                 let Control::Key(usage) = change.control else {
                     continue;
                 };
+                let held_anywhere =
+                    !change.pressed && self.adapter_keys.keys().any(|&(_, held)| held == usage);
                 for (port, profile) in profiles.into_iter().enumerate() {
                     let Some(profile) = profile.filter(|profile| profile.is_md_keyboard()) else {
                         continue;
@@ -1744,7 +1747,7 @@ impl Input {
                             })
                     } else if let Some(code) = self.adapter_keys.remove(&key) {
                         Some(code)
-                    } else if targeted {
+                    } else if !held_anywhere && typing_target == Some(path) {
                         self.profiles.keyboard_code(port, profile, usage)
                     } else {
                         None

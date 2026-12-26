@@ -160,6 +160,7 @@ impl Input {
                 apply_change(&mut self.typing_pressed, change);
             }
         } else {
+            self.provider.keyboard(256, &mut |_| {});
             self.typing_pressed.clear();
         }
         let keys = if captured {
