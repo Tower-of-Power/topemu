@@ -16,9 +16,9 @@
 //!
 //! 1. The first `STREQU` or `STRVBL` after `STRHOR` requests `VERTB`.
 //!    `STRLONG` and the other refresh cycles leave that history intact.
-//!    Reset starts with the horizontal strobe selected. With fixed totals,
-//!    the request is in the first refresh slot for line 0, which is the
-//!    last slot of the preceding line in [`crate::beam::Slot`] numbering.
+//!    With fixed totals the request comes in the first refresh slot for
+//!    line 0, the last slot of the preceding line in [`crate::beam::Slot`]
+//!    numbering.
 //!    (Official \[1] for line 0, single source \[9] for the strobe edge.)
 //! 2. `COPER` is set or cleared by a write to `INTREQ`. A Copper `MOVE`
 //!    can write other request bits in the same word. The full value is
@@ -60,9 +60,9 @@ pub struct Requests {
 }
 
 /// Line strobe history for detecting the start of vertical blank.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Interrupts {
-    /// The last line strobe selected vertical blank. False at reset.
+    /// The last line strobe selected vertical blank.
     pub in_blank: bool,
 }
 
@@ -70,7 +70,16 @@ pod_struct!(Interrupts {
     1 => in_blank: bool,
 });
 
+impl Default for Interrupts {
+    fn default() -> Self {
+        Self::RESET
+    }
+}
+
 impl Interrupts {
+    /// The beam starts on line zero, already in blank (Alice quirk 7).
+    pub const RESET: Self = Self { in_blank: true };
+
     /// Collects the interrupt-related effects of one colour clock.
     ///
     /// Pass the granted [`crate::beam::refresh_register`] strobe, the

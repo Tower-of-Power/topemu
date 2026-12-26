@@ -25,7 +25,7 @@ fn launch(standard: Standard) -> Launch {
 fn cd32_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"CD32");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"C3BD", 1));
-    assert_eq!((BEHAVIOUR_EPOCH, TIE_REVISION), (1, 1));
+    assert_eq!((BEHAVIOUR_EPOCH, TIE_REVISION), (2, 1));
     let ids = [Standard::Pal, Standard::Ntsc].map(|standard| {
         let boot = || Cd32::power_on(launch(standard), INSTANCE).unwrap();
         let mut system = boot();

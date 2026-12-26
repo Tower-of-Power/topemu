@@ -31,7 +31,7 @@ fn vertical_blank_requests_on_the_first_refresh_for_line_zero() {
             if edge.field {
                 assert_eq!(raised, INT_VERTB);
                 assert_eq!((beam.line, beam.clock), (0, LINE_CHANGE));
-                assert_eq!(slot.clock, slot.last());
+                assert_eq!(slot.clock, slot.last);
                 assert_eq!(strobe, Some(Reg::STREQU));
                 requests += 1;
             } else {
@@ -140,6 +140,8 @@ fn blitter_completion_can_share_the_vertical_blank_request_clock() {
     };
     blitter.write_size(0x41);
     let mut interrupts = Interrupts::default();
+    // The trace begins on the final line, after its horizontal strobe.
+    interrupts.clock(Some(Reg::STRHOR), None, false);
     let mut allocator = Allocator::default();
     let mut ram = Destination::default();
     let beam = Counter {

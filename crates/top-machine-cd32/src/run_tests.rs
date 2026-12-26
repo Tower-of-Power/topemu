@@ -12,7 +12,9 @@ use top_time::Cd32Timebase;
 
 use super::*;
 use crate::slot;
-use crate::testing::{console, launch, open_read, open_write, store, write_register};
+use crate::testing::{
+    STACK, START, console, launch, open_read, open_write, program, store, write_register,
+};
 use crate::{Buttons, Standard};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
@@ -37,6 +39,92 @@ fn hashes(machine: &Machine) -> Vec<u64> {
     hashes
 }
 
+/// The test program enables interrupts, sleeps, then marks its return in D0.
+/// The handler records its mask in D1 and clears VERTB with a byte write
+/// (both lanes see $20, crate notes 3 and 4). No host-injected bus cycles.
+fn vertical_blank_system(standard: Standard) -> System<Cd32> {
+    let mut image = launch(standard);
+    program(
+        &mut image,
+        0x100,
+        &[
+            0x50F9, 0x00DF, 0xF09A, // ST INTENA
+            0x4E72, 0x2000, // STOP #$2000
+            0x50C0, // ST D0
+            0x4E72, 0x2700, // STOP #$2700
+        ],
+    );
+    program(&mut image, 27 * 4, &[0x00F8, 0x0200]);
+    program(
+        &mut image,
+        0x200,
+        &[
+            0x40C1, // MOVE SR,D1
+            0x08F9, 5, 0x00DF, 0xF09C, // BSET #5,INTREQ
+            0x4E73, // RTE
+        ],
+    );
+    Cd32::power_on(image, INSTANCE).unwrap()
+}
+
+/// ADR-0057 §4. The first line-zero strobe wakes STOP. Cut with one
+/// clock of the acknowledge left, before the first stack write.
+#[test]
+fn vertical_blank_autovectors_and_returns_across_a_saved_acknowledge() {
+    for (standard, preceding) in [
+        (Standard::Pal, 311 * 227),
+        (Standard::Ntsc, 130 * 455 + 227),
+    ] {
+        let mut first = vertical_blank_system(standard);
+        let clock = first.machine().time().colour_clock();
+        let at = |step: u64| Time::cd32(step * clock);
+        run(&mut first, at(preceding + 1));
+        let cpu = first.machine().cpu();
+        assert!(cpu.registers.stopped);
+        assert_eq!(cpu.registers.pc, START + 10);
+        assert_eq!(first.machine().interrupt_level(), 0);
+
+        run(&mut first, at(preceding + 2));
+        let machine = first.machine();
+        let cpu = machine.cpu();
+        assert_eq!(machine.interrupt_level(), 3);
+        assert!(!cpu.registers.stopped);
+        assert_eq!(cpu.registers.a[7], STACK);
+        let ack = cpu.bus.transfer.unwrap();
+        assert_eq!(ack.function_code, top_m68020::bus::FC_CPU);
+        assert_eq!(ack.driven_address(), 0x00FF_FFF7);
+        assert_eq!(ack.clocks_left, 1);
+        assert!(!machine.alice().access.open);
+
+        let mut scratch = first.state_scratch();
+        let (bytes, entries) = first.cd32_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; bytes];
+        let length = first.cd32_save_file(&mut file, &mut scratch).unwrap();
+        let mut second = vertical_blank_system(standard);
+        second
+            .cd32_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+            .unwrap();
+        assert_eq!(second.machine().cpu().bus.transfer, Some(ack));
+        run(&mut first, at(preceding + 3));
+        assert_eq!(first.machine().interrupt_level(), 3);
+        assert_eq!(first.machine().cpu().pending.vector, 27);
+        run(&mut first, at(preceding + 128));
+        run(&mut second, at(preceding + 128));
+        assert_eq!(hashes(first.machine()), hashes(second.machine()));
+        let machine = second.machine();
+        assert_eq!(machine.interrupt_level(), 0);
+        let regs = &machine.cpu().registers;
+        assert_eq!((regs.d[0], regs.d[1]), (0xFF, 0x2300));
+        assert_eq!((regs.pc, regs.a[7]), (START + 16, STACK));
+        assert!(regs.stopped);
+        let sp = STACK as usize;
+        assert_eq!(
+            &machine.chip_ram()[sp - 8..sp],
+            &[0x20, 0, 0, 0xF8, 1, 0x0A, 0, 0x6C]
+        );
+    }
+}
+
 /// Copies the saved form into a new console.
 fn restored(machine: &Machine, standard: Standard) -> Machine {
     let scalars = machine.scalars();
@@ -48,6 +136,53 @@ fn restored(machine: &Machine, standard: Standard) -> Machine {
     let mut blocks = blocks.into_iter();
     other.blocks_mut(|block| assert!(block.write(0, &blocks.next().unwrap())));
     other
+}
+
+/// At the line boundary Paula has surrendered its audio request to Alice.
+/// A restore must keep both the request and its pointer reload until grant.
+#[test]
+fn latched_dma_requests_resume_once_in_their_original_slots() {
+    use top_aga::slot::{AUD0EN, DSKEN, Owner};
+    use top_paula::{ADK_FAST, INT_DSKBLK, SET_CLR};
+
+    let mut machine = console(Standard::Pal);
+    for (reg, value) in [
+        (Reg::AUD0LCL, 0x4000),
+        (Reg::AUD0LEN, 2),
+        (Reg::DSKPTL, 0x5000),
+        (Reg::ADKCON, SET_CLR | ADK_FAST),
+        (Reg::DMACON, SET_CLR | DMAEN | DSKEN | AUD0EN),
+        (Reg::DSKLEN, 0x8002),
+        (Reg::DSKLEN, 0x8002),
+    ] {
+        write_register(&mut machine, reg, value);
+    }
+    for _ in 0..227 {
+        slot::step(&mut machine);
+        if machine.alice.counter.clock == 0 {
+            break;
+        }
+    }
+    assert_eq!(machine.alice.dma.audio_restarts, 1);
+    assert!(!machine.paula.audio[0].request);
+    assert_eq!(machine.alice.dma.disk_slots, 0b110);
+    let mut copy = restored(&machine, Standard::Pal);
+    let mut grants = Vec::new();
+    for clock in 1..=20 {
+        let owner = slot::step(&mut machine);
+        assert_eq!(slot::step(&mut copy), owner);
+        if matches!(owner, Owner::Disk | Owner::Audio(_)) {
+            grants.push((clock, owner));
+        }
+    }
+    assert_eq!(
+        grants,
+        [(12, Owner::Disk), (14, Owner::Disk), (16, Owner::Audio(0))]
+    );
+    assert_eq!(copy.alice.dma.audio_pointer[0], 0x4000);
+    assert_eq!(copy.alice.dma.disk_pointer, 0x5004);
+    assert_ne!(copy.paula.intreq & INT_DSKBLK, 0);
+    assert_eq!(hashes(&machine), hashes(&copy));
 }
 
 /// Transfers of the processor to every kind of unit, over a Copper list that
