@@ -40,9 +40,12 @@ impl Machine {
     /// the cartridge, in the state the boot ROM leaves ([`crate::boot`]).
     #[must_use]
     pub fn new(model: Model, cartridge: Cartridge, boot_rom: Option<Box<[u8]>>) -> Self {
-        let params = Parameters::new(model, &cartridge, boot_rom.as_deref());
-        let mut cpu = Cpu::new(chip(model));
-        let mut board = Board::new(model, cartridge, boot_rom);
+        Self::from_board(Board::new(model, cartridge, boot_rom))
+    }
+
+    pub(crate) fn from_board(mut board: Board) -> Self {
+        let params = Parameters::new(board.model, &board.cartridge, board.boot_rom.as_deref());
+        let mut cpu = Cpu::new(chip(board.model));
         board.sound.headphones = true;
         if board.boot_rom.is_none() {
             cpu.regs = boot::leave_registers(&board);
@@ -76,7 +79,8 @@ impl Machine {
 
     /// When the last two fields ended. The second is the start of the current
     /// one, unless the machine is ahead of a cut before it.
-    pub(crate) const fn field_ends(&self) -> [Time; 2] {
+    #[must_use]
+    pub const fn field_ends(&self) -> [Time; 2] {
         [
             Time::ngp(self.board.field_before * TICKS_PER_CLOCK),
             self.field_start(),
@@ -142,7 +146,14 @@ impl Machine {
         board.field_before = clock;
         board.held = held;
         board.sound.headphones = headphones;
-        board.cartridge.rtc.clock = chip;
+        if let Some(mut chip) = chip {
+            // Power drops chip select. The retained chip is already at this
+            // step, so rebase the new port before connecting it.
+            chip.set_pins(false, true, true);
+            board.cartridge.rtc.clock = None;
+            board.cartridge.rtc.run(clock);
+            board.cartridge.rtc.clock = Some(chip);
+        }
         let cleared = board.ram.fill(0, board.ram.len(), 0);
         debug_assert!(cleared);
         if board.boot_rom.is_none() {

@@ -124,6 +124,10 @@ impl From<MdEvidenceError> for Foreign {
 /// # Errors
 /// Returns the identified reason when the file is not a Mega Drive cartridge.
 pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8; 0x200]>, Foreign> {
+    // KARNAK has no distinguishing footer bit (ADR-0051 §9).
+    if name.has_extension("pc2") {
+        return Err(Foreign::OtherSystem("Pocket Challenge V2"));
+    }
     let hints = a7800::hints(head, len);
     if matches!(hints.role, Some(a7800::MediaRole::Firmware(_))) {
         return Err(Foreign::Firmware);
@@ -1876,6 +1880,12 @@ pub fn identify_family(
     len: u64,
     declared: Option<DeclaredSystem>,
 ) -> Result<FamilyCandidates, FamilyError> {
+    // KARNAK has no distinguishing footer bit (ADR-0051 §9).
+    if name.has_extension("pc2") {
+        return Err(FamilyError::Foreign(Foreign::OtherSystem(
+            "Pocket Challenge V2",
+        )));
+    }
     let a7800 = a7800::hints(head, len);
     if matches!(a7800.role, Some(a7800::MediaRole::Firmware(_))) {
         return Err(FamilyError::Foreign(Foreign::Firmware));
@@ -2276,6 +2286,40 @@ mod tests {
         assert_eq!(resolution.provenance, FamilyProvenance::Extension);
         assert_eq!(resolution.family.frame_cut(), 3);
         assert!(has_rom_extension("A78"));
+    }
+
+    #[test]
+    fn wswan_names_select_one_family_but_pc2_needs_karnak() {
+        let mut rom = vec![0; 0x1_0000];
+        rom[0xfff0..0xfff5].copy_from_slice(&[0xea, 0, 0, 0, 0xf0]);
+        for extension in ["ws", "WSC", "WsC"] {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            assert!(has_rom_extension(extension));
+            let found = identify_family(name, &rom, rom.len() as u64, None)
+                .unwrap()
+                .resolve(FamilyChoice::Auto)
+                .unwrap();
+            assert_eq!(found.family, Family::Wswan);
+            assert_eq!(found.provenance, FamilyProvenance::Extension);
+            assert_eq!(
+                identify(name, &rom, rom.len() as u64),
+                Err(Foreign::OtherSystem("WonderSwan"))
+            );
+        }
+        let name = FileName {
+            base: None,
+            extension: Some("PC2"),
+        };
+        assert!(!has_rom_extension("pc2"));
+        assert!(matches!(
+            identify_family(name, &rom, rom.len() as u64, None),
+            Err(FamilyError::Foreign(Foreign::OtherSystem(
+                "Pocket Challenge V2"
+            )))
+        ));
     }
 
     #[test]

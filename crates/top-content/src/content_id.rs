@@ -168,6 +168,11 @@ mod tests {
                 "4aeec3ae9e449bdd50f8127fddf21613b3cd79a94589ad3196a62bdb5d6ce9a9",
             ),
             (
+                "bandai.wonderswan",
+                vec![first()],
+                "93d0497d1357f72399f91023c340aaebd987b75059c0e3472ded789c0b06115a",
+            ),
+            (
                 "nintendo.vb",
                 vec![first()],
                 "241df5e01ba9d698a0a742fe254fd828dd281bdb9d63f1b7f03bdfee4333af00",

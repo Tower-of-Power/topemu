@@ -365,6 +365,18 @@ impl SaveSet {
     /// bytes. A [`Lineage::Foreign`] one with other bytes than the last
     /// confirmed ones detaches it.
     pub fn restored(&mut self, id: SaveId, image: &[u8], lineage: Lineage) {
+        self.restored_with_clock(id, image, lineage, false);
+    }
+
+    /// A clock beside the memory belongs to the same medium. Its state can
+    /// differ even on a board whose memory image is empty (ADR-0070 C8).
+    pub(crate) fn restored_with_clock(
+        &mut self,
+        id: SaveId,
+        image: &[u8],
+        lineage: Lineage,
+        clock_changed: bool,
+    ) {
         if lineage == Lineage::Retained {
             return;
         }
@@ -373,7 +385,7 @@ impl SaveSet {
             debug_assert!(false, "{id:?} is not in the set");
             return;
         };
-        if medium.image() == image {
+        if !clock_changed && medium.image() == image {
             return;
         }
         if let Some((_, own)) = &mut medium.detached {

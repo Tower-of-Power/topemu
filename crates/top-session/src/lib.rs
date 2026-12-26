@@ -97,6 +97,8 @@ pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z
 mod effects;
 mod float_mode;
 pub use float_mode::{FloatMode, WrongFloatMode, thread_float_mode_holds};
+pub mod wswan;
+pub use wswan::WswanSession;
 pub mod gamecom;
 pub use gamecom::{
     GAMECOM_FIELD_TICKS, GAMECOM_MODEL_KEY, GAMECOM_PALETTE_KEY, GamecomBootError, GamecomFirmware,

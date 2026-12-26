@@ -449,3 +449,15 @@ fn inputs_and_reset_at_a_cut() {
     let lines = (machine.clock() - start) / u64::from(timing::CLOCKS_PER_LINE);
     assert_eq!(u64::from(machine.board.line), lines % 159);
 }
+
+#[test]
+fn wswan_power_cycle_does_not_count_the_elapsed_clock_twice() {
+    let cart = Cartridge::new(image(&[0xf4]), Mapper::Bandai2003, SaveType::None);
+    let mut system = power_on(Model::Sphinx, cart);
+    run_to(&mut system, FRAME + 17);
+    system.wswan_reset().unwrap();
+    run_to(&mut system, 2 * FRAME);
+    let machine = system.machine();
+    let chip = machine.board.cartridge.rtc.clock.unwrap();
+    assert_eq!(chip.phase(), machine.clock());
+}
