@@ -131,7 +131,9 @@ Branches, none of them merged. Each commit message says what was run.
 The last three start from `feat/dc-first-boot`.
 
 Unknowns touched on those branches: U-5260 (narrowed to the data a real
-drive returns for the second packet; zeros satisfy the ROM), U-5262, U-5227,
+drive returns for the second packet). The initial all-zero reply failed
+on a later `GDCC_INIT` call (see [U-5260](../../unknowns/U-5260-dc-gdrom-disc-check-packets.md)).
+The other questions were U-5262, U-5227,
 U-5281, U-5282.
 
 Order of work for the resume:
@@ -205,7 +207,7 @@ at the end are not counted.
 | R-02 | SH-4: instruction timing table and the exception priority table, as data | M | - |
 | R-03 | PowerVR2: the reference's rounding and sorting rules, in our words (U-5220..U-5228) | L | - |
 | R-04 | AICA: envelope, filter and ADPCM rules; the ARM clock (U-5250, U-5252) | M | - |
-| R-05 | GD-ROM: command replies, status phases, drive timing, the disc check (U-5260, U-5261) | M | - |
+| R-05 | GD-ROM: command replies, status phases, drive timing, the disc check ([findings](../../../crates/top-gdrom/src/lib.rs), U-5260..U-5265) | M | - |
 | R-06 | Maple: frame timing, device replies per function, special controllers (U-5270..U-5272) | M | - |
 | R-07 | Boot ROM revisions and hashes from the firmware pool; flash layout (U-5281, U-5282) | S | - |
 | R-08 | Test programs: licences, what each proves, how results are recorded | S | - |
