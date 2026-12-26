@@ -179,6 +179,22 @@ mod tests {
     }
 
     #[test]
+    fn system_ii_checks_the_first_chip_even_without_a_host_resolver() {
+        use crate::{LaunchError, Machine, Model};
+
+        // Substitute only the revision metadata on an authored program.
+        let mut firmware = Firmware::authored(&[]);
+        firmware.first = Some(KNOWN[0]);
+        assert!(matches!(
+            Machine::power_on(Model::SecondNtsc, firmware.clone(), None),
+            Err(LaunchError::SystemIiRequiresSl90025)
+        ));
+        assert!(Machine::power_on(Model::SecondPal, firmware.clone(), None).is_ok());
+        firmware.first = Some(KNOWN[1]);
+        assert!(Machine::power_on(Model::SecondNtsc, firmware, None).is_ok());
+    }
+
+    #[test]
     fn the_known_hashes_are_the_documented_ones() {
         let document = include_str!("../../../docs/research/channelf/hardware.md");
         for known in KNOWN {

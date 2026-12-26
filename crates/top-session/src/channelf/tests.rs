@@ -289,8 +289,18 @@ fn pal_keeps_five_lines_per_row_and_restores_the_pcm_phase() {
         let info = session.av_info();
         assert_eq!(info.fps.numerator, 16_000_000);
         assert_eq!(info.fps.denominator.get(), 319_488);
-        let (size, _, _) = run(&mut session);
+        let start = session.cut();
+        let (size, _, first) = run(&mut session);
         assert_eq!(size, [102, 290]);
+        let field = session.capture.field().unwrap();
+        assert_eq!(field.info.start, start);
+        assert_eq!(field.info.end, session.cut());
+        assert_eq!(field.lines.len(), 312);
+        for (index, line) in field.lines.iter().enumerate() {
+            assert_eq!(line.origin.domain, start.domain);
+            assert_eq!(line.origin.edge, index as u64 * 1024);
+        }
+        assert!((958..=959).contains(&first.frames.len()));
         let saved = session.save_bytes(StateContext::File).unwrap();
         let (_, pixels, sound) = run(&mut session);
         for (line, row) in pixels.chunks_exact(102).enumerate() {

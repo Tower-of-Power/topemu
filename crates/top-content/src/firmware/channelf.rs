@@ -71,6 +71,41 @@ mod tests {
     }
 
     #[test]
+    fn automatic_selection_prefers_the_board_revision_in_either_file_order() {
+        let mut folder = Folder {
+            dumps: images(SLOTS[0])
+                .map(|image| Dump {
+                    path: image.name.into(),
+                    size: 1024,
+                    sha1: image.sha1.into(),
+                    known: identify(1024, image.sha1),
+                    pac: None,
+                })
+                .collect(),
+        };
+        for _ in 0..2 {
+            for model in [
+                Model::FirstNtsc,
+                Model::SecondNtsc,
+                Model::FirstPal,
+                Model::SecondPal,
+            ] {
+                let found = detected(&folder, model, SLOTS[0]).unwrap();
+                assert_eq!(found.revision(), Some(Firmware::preferred(model).name));
+            }
+            folder.dumps.reverse();
+        }
+        folder.dumps.truncate(1);
+        assert!(detected(&folder, Model::SecondNtsc, SLOTS[0]).is_none());
+        assert_eq!(
+            detected(&folder, Model::SecondPal, SLOTS[0])
+                .unwrap()
+                .revision(),
+            Some("SL31253")
+        );
+    }
+
+    #[test]
     fn each_slot_takes_the_known_images_of_its_chip_only() {
         assert_eq!(SLOTS.map(|slot| images(slot).count()), [2, 1]);
         assert_eq!(images(Slot::Tmss).count(), 0);

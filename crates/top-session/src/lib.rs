@@ -652,20 +652,44 @@ impl AudioSink for Pcm {
 const MD_VIDEO: SourceId = SourceId(top_core::av::SourceId::MegaDrive as u32);
 
 fn project(field: &top_core::av::Field<'_>, projected: &mut Vec<Line>) -> top_host_api::FieldInfo {
+    project_in_domain(field, projected, top_host_api::DomainId::Md)
+}
+
+fn project_in_domain(
+    field: &top_core::av::Field<'_>,
+    projected: &mut Vec<Line>,
+    domain: top_host_api::DomainId,
+) -> FieldInfo {
     projected.extend(field.lines.iter().map(|line| Line {
         source: SourceId(field.source as u32),
         raster: line.raster,
-        origin: top_host_api::Time::md(line.origin),
+        origin: top_host_api::Time {
+            domain,
+            edge: line.origin,
+        },
         spans: line.first_span..line.first_span + line.span_count,
     }));
-    project_info(field.info)
+    project_info_in_domain(field.info, domain)
 }
 
 fn project_info(info: top_core::av::FieldInfo) -> FieldInfo {
+    project_info_in_domain(info, top_host_api::DomainId::Md)
+}
+
+fn project_info_in_domain(
+    info: top_core::av::FieldInfo,
+    domain: top_host_api::DomainId,
+) -> FieldInfo {
     FieldInfo {
         index: info.index,
-        start: top_host_api::Time::md(info.start),
-        end: top_host_api::Time::md(info.end),
+        start: top_host_api::Time {
+            domain,
+            edge: info.start,
+        },
+        end: top_host_api::Time {
+            domain,
+            edge: info.end,
+        },
         parity: info.parity,
         aligned: info.aligned,
         start_cut: info.start_cut,

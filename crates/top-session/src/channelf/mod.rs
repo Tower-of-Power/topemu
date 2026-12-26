@@ -214,7 +214,7 @@ impl ChannelFSession {
             .zip(pcm.digest())
             .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
         self.capture.projected.clear();
-        let info = crate::project(&captured, &mut self.capture.projected);
+        let info = crate::project_in_domain(&captured, &mut self.capture.projected, from.domain);
         self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
         Ok(())
     }
