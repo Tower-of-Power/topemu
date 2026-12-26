@@ -354,26 +354,29 @@ fn stream_cue(
 fn binary_member(
     file: &mut Prepared,
     preload: Option<&crate::GamePreload>,
-) -> crate::disc::stream::Member {
+    options: &ImportOptions<'_>,
+) -> Result<crate::disc::stream::Member, DiscError> {
     use crate::disc::stream::Member;
 
     // Use the descriptor already validated by prepare. A failed
     // copy leaves the ordinary path-based reader untouched.
     let path = file.resolved.clone();
     let width = file.width;
-    match preload.and_then(|game| game.file(&mut file.file, file.len)) {
-        Some(bytes) => Member::Range {
-            path,
-            data: crate::disc::FileRange::memory(bytes),
-            width,
-            container: "CUE/BIN/ISO",
+    Ok(
+        match crate::GamePreload::file(preload, &mut file.file, file.len, options)? {
+            Some(bytes) => Member::Range {
+                path,
+                data: crate::disc::FileRange::memory(bytes),
+                width,
+                container: "CUE/BIN/ISO",
+            },
+            None => Member::Binary {
+                path,
+                len: file.len,
+                width,
+            },
         },
-        None => Member::Binary {
-            path,
-            len: file.len,
-            width,
-        },
-    }
+    )
 }
 
 fn stream_members(
@@ -395,7 +398,7 @@ fn stream_members(
             .try_fold(0u32, |sum, (_, file)| checked(sum, file.frames))?;
         let file = &mut prepared[index];
         if file.declared == FileKind::Binary {
-            members.push(binary_member(file, streaming.preload.as_ref()));
+            members.push(binary_member(file, streaming.preload.as_ref(), options)?);
         } else if let Some(expect) = file.pending {
             let mut frames = Vec::new();
             let mut sink = DecodedSectors {
@@ -628,7 +631,20 @@ fn stream_key(cue: &[u8], prepared: &[Prepared]) -> Result<StreamKey, DiscError>
     hash.update(cue);
     let mut cacheable = true;
     for file in prepared {
-        let meta = std::fs::metadata(&file.resolved).map_err(|e| io_at(&file.resolved, &e))?;
+        // Preload reads the pinned descriptor. Never cache those bytes under
+        // the stamp of a replacement at the same path.
+        let meta = file
+            .file
+            .metadata()
+            .map_err(|e| io_at(&file.resolved, &e))?;
+        let named = std::fs::metadata(&file.resolved).map_err(|e| io_at(&file.resolved, &e))?;
+        if meta.len() != file.len
+            || named.len() != file.len
+            || crate::disc::source::device_inode(&named) != (file.dev, file.ino)
+            || named.modified().ok() != meta.modified().ok()
+        {
+            return Err(changed(&file.resolved, "disc member changed after opening"));
+        }
         let resolved = file.resolved.as_os_str().as_encoded_bytes();
         hash.update((resolved.len() as u64).to_le_bytes());
         hash.update(resolved);
@@ -895,6 +911,32 @@ fn maintain_identity_cache(options: &StreamOptions) {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn preload_cache_key_rejects_replacement_after_prepare() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("disc.iso");
+        std::fs::write(&path, [1; 2048]).unwrap();
+        let (sheet, cue) = stream_sheet(&path).unwrap();
+        let prepared = prepare(&path, &sheet, &ImportOptions::new()).unwrap();
+        std::fs::rename(&path, dir.path().join("original.iso")).unwrap();
+        std::fs::write(&path, [2; 2048]).unwrap();
+        // Exercise device/inode binding even when length and mtime match.
+        #[cfg(unix)]
+        let modified = prepared[0].file.metadata().unwrap().modified().unwrap();
+        #[cfg(not(unix))]
+        let modified = std::time::UNIX_EPOCH;
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let Err(error) = stream_key(&cue, &prepared) else {
+            panic!("accepted a replacement disc member");
+        };
+        assert_eq!(error.kind(), ErrorKind::SourceChanged);
+    }
 
     #[test]
     fn disk_cache_is_bounded_and_only_stale_owned_temporaries_are_cleaned() {

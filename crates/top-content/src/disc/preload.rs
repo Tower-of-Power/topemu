@@ -12,6 +12,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use super::error::DiscError;
+use super::import::{ImportOptions, ensure_running};
+
+const COPY_CHUNK: usize = 64 * 1024;
 const LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
 /// Why part of a game still needs streaming.
@@ -46,17 +50,32 @@ impl GamePreload {
         self.budget().fallback
     }
 
-    pub(crate) fn file(&self, file: &mut File, len: u64) -> Option<Arc<RamBytes>> {
+    pub(super) fn file(
+        preload: Option<&Self>,
+        file: &mut File,
+        len: u64,
+        options: &ImportOptions<'_>,
+    ) -> Result<Option<Arc<RamBytes>>, DiscError> {
+        let Some(game) = preload else {
+            return Ok(None);
+        };
+        ensure_running(options)?;
         if file.rewind().is_err() {
-            self.budget()
+            game.budget()
                 .fallback
                 .get_or_insert(PreloadFallback::Unavailable);
-            return None;
+            return Ok(None);
         }
-        self.load(len, file)
+        game.copy(len, file, options)
     }
 
     pub(crate) fn reserve(&self, len: u64) -> Option<RamBytes> {
+        let (mut bytes, size) = self.allocate(len)?;
+        bytes.data.resize(size, 0);
+        Some(bytes)
+    }
+
+    fn allocate(&self, len: u64) -> Option<(RamBytes, usize)> {
         {
             let mut budget = self.budget();
             if budget.fallback.is_some() {
@@ -75,8 +94,7 @@ impl GamePreload {
         };
         let size = usize::try_from(len).ok()?; // LIMIT fits even on 32-bit hosts.
         if bytes.data.try_reserve_exact(size).is_ok() {
-            bytes.data.resize(size, 0);
-            return Some(bytes);
+            return Some((bytes, size));
         }
         self.budget()
             .fallback
@@ -84,15 +102,35 @@ impl GamePreload {
         None
     }
 
-    pub(crate) fn load(&self, len: u64, mut input: impl Read) -> Option<Arc<RamBytes>> {
-        let mut bytes = self.reserve(len)?;
-        if input.read_exact(&mut bytes.data).is_ok() {
-            return Some(Arc::new(bytes));
+    pub(crate) fn load(&self, len: u64, input: impl Read) -> Option<Arc<RamBytes>> {
+        // Embedded MMI members have no cancellation callback.
+        self.copy(len, input, &ImportOptions::new()).ok().flatten()
+    }
+
+    fn copy(
+        &self,
+        len: u64,
+        mut input: impl Read,
+        options: &ImportOptions<'_>,
+    ) -> Result<Option<Arc<RamBytes>>, DiscError> {
+        let Some((mut bytes, size)) = self.allocate(len) else {
+            return Ok(None);
+        };
+        // Touch only the next chunk so cancelling also stops zero filling.
+        while bytes.data.len() < size {
+            ensure_running(options)?;
+            let start = bytes.data.len();
+            bytes.data.resize(size.min(start + COPY_CHUNK), 0);
+            if input.read_exact(&mut bytes.data[start..]).is_err() {
+                ensure_running(options)?;
+                self.budget()
+                    .fallback
+                    .get_or_insert(PreloadFallback::Unavailable);
+                return Ok(None);
+            }
         }
-        self.budget()
-            .fallback
-            .get_or_insert(PreloadFallback::Unavailable);
-        None
+        ensure_running(options)?;
+        Ok(Some(Arc::new(bytes)))
     }
 }
 
@@ -124,11 +162,16 @@ impl AsRef<[u8]> for SharedBytes {
 }
 
 impl ImageReader {
-    pub fn new(mut file: File, len: u64, preload: Option<&GamePreload>) -> Self {
-        match preload.and_then(|game| game.file(&mut file, len)) {
+    pub fn new(
+        mut file: File,
+        len: u64,
+        preload: Option<&GamePreload>,
+        options: &ImportOptions<'_>,
+    ) -> Result<Self, DiscError> {
+        Ok(match GamePreload::file(preload, &mut file, len, options)? {
             Some(data) => Self::memory(data),
             None => Self::File(file),
-        }
+        })
     }
 
     pub fn memory(data: Arc<RamBytes>) -> Self {
@@ -170,6 +213,27 @@ mod tests {
         assert_eq!(game.budget().used, 1);
         drop(first);
         assert_eq!(game.budget().used, 0);
+    }
+
+    #[test]
+    fn preload_cancellation_stops_between_chunks_and_releases_budget() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let game = GamePreload::default();
+        let checked = AtomicBool::new(false);
+        let cancel = || checked.swap(true, Ordering::Relaxed);
+        let mut input = Cursor::new(vec![1; 3 * COPY_CHUNK]);
+        let result = game.copy(
+            3 * COPY_CHUNK as u64,
+            &mut input,
+            &ImportOptions::cancelling(&cancel),
+        );
+        assert_eq!(
+            result.unwrap_err().kind(),
+            crate::disc::ErrorKind::Cancelled
+        );
+        assert_eq!(input.position(), COPY_CHUNK as u64);
+        assert_eq!(game.budget().used, 0);
+        assert_eq!(game.fallback(), None);
     }
 
     #[test]

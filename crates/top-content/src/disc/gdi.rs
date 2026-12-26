@@ -38,8 +38,10 @@ impl Member {
     fn open(
         list: &Path,
         track: &GdiTrack,
+        options: &ImportOptions<'_>,
         preload: Option<&crate::GamePreload>,
     ) -> Result<Self, DiscError> {
+        ensure_running(options)?;
         let path = cue::resolve_member(list, &track.name)?;
         let file = File::open(&path).map_err(|error| io_at(&path, &error))?;
         let metadata = file.metadata().map_err(|error| io_at(&path, &error))?;
@@ -58,7 +60,7 @@ impl Member {
             })?;
         Ok(Self {
             path,
-            file: Mutex::new(ImageReader::new(file, metadata.len(), preload)),
+            file: Mutex::new(ImageReader::new(file, metadata.len(), preload, options)?),
             metadata,
             offset,
             width: track.sector_size as usize,
@@ -172,7 +174,7 @@ pub(super) fn open(
     let rows = parse_gdi(&bytes).map_err(|error| invalid(path, error))?;
     let mut members = rows
         .iter()
-        .map(|row| Member::open(path, row, preload))
+        .map(|row| Member::open(path, row, options, preload))
         .collect::<Result<Vec<_>, _>>()?;
     let lengths: Vec<_> = members.iter().map(|member| member.frames).collect();
     let toc = gdi_layout(&rows, &lengths).map_err(|error| invalid(path, error))?;

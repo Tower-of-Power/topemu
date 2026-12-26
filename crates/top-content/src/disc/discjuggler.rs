@@ -386,7 +386,7 @@ pub(super) fn open(
     })?;
     let sidecar = sidecar::load(path, None, &image.built)?;
     let mut hashes = TimelineHasher::new(&image.built, &toc)?;
-    let mut file = super::preload::ImageReader::new(file, len, preload);
+    let mut file = super::preload::ImageReader::new(file, len, preload, options)?;
     let mut reader = HashingFile::start(&mut file, path, len, &[])?;
     let mut bytes = [0; 2448];
     for frame in 0..toc.lead_out() {

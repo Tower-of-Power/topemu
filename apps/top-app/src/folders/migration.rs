@@ -14,10 +14,41 @@ use unicode_normalization::UnicodeNormalization;
 pub(crate) struct GameFiles {
     pub save: PathBuf,
     pub slots: [PathBuf; 10],
-    pub notice: Option<String>,
+    pub notice: Option<GameNotice>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GameNotice {
+    retained: Option<String>,
+    preload: Option<String>,
+}
+
+impl From<String> for GameNotice {
+    fn from(message: String) -> Self {
+        Self {
+            retained: Some(message),
+            preload: None,
+        }
+    }
 }
 
 impl GameFiles {
+    /// A fallback can reuse migration paths across launches. A preload warning
+    /// belongs only to the current launch, even when those paths are reused.
+    pub(crate) fn set_preload_notice(&mut self, preload: Option<String>) {
+        let retained = self.notice.take().and_then(|notice| notice.retained);
+        self.notice =
+            (retained.is_some() || preload.is_some()).then_some(GameNotice { retained, preload });
+    }
+
+    pub(crate) fn take_launch_notices(&mut self) -> Vec<String> {
+        let Some(notice) = self.notice.take() else {
+            return Vec::new();
+        };
+        self.notice = notice.retained.clone().map(Into::into);
+        notice.retained.into_iter().chain(notice.preload).collect()
+    }
+
     fn old(dir: &Path) -> Self {
         Self {
             save: dir.join("save.ram"),
@@ -350,7 +381,7 @@ impl Folders {
                 };
                 files.notice = Some(format!(
                     "Could not finish importing game data. Using the newest available files. {error}"
-                ));
+                ).into());
                 Ok(files)
             }
         }
@@ -535,7 +566,7 @@ impl Folders {
                     continue;
                 }
             };
-            if let Some(message) = files.notice {
+            if let Some(message) = files.notice.and_then(|notice| notice.retained) {
                 notes.push(format!("{key}: {message}"));
             } else {
                 saves += usize::from(files.save.is_file());

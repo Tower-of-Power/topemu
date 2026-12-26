@@ -860,7 +860,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             &crate::load_trace::Trace::default(),
         )
         .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
-        if let Some(message) = &staged.files.notice {
+        for message in staged.files.take_launch_notices() {
             eprintln!("topemu: {message}");
         }
         if staged.pcfx().is_none() && staged.psx_titles().is_none() && staged.dc_titles().is_none()
@@ -917,7 +917,7 @@ impl<B: GfxBackend> Runner<'_, B> {
         let folders = crate::folders::headless_folders()?;
         let mut staged =
             crate::launch::overlay::stage(config.unwrap_or(&defaults), &folders, rom, packs)?;
-        if let Some(message) = &staged.files.notice {
+        for message in staged.files.take_launch_notices() {
             eprintln!("topemu: {message}");
         }
         if let Some(saves) = &self.saves

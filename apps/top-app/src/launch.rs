@@ -1345,13 +1345,7 @@ pub(crate) fn preload_notice(
     files: &mut crate::folders::GameFiles,
     preload: Option<&top_content::GamePreload>,
 ) {
-    let Some(message) = preload_message(preload) else {
-        return;
-    };
-    files.notice = Some(match files.notice.take() {
-        Some(existing) => format!("{existing}\n{message}"),
-        None => message,
-    });
+    files.set_preload_notice(preload_message(preload));
 }
 
 pub(crate) fn preload_message(preload: Option<&top_content::GamePreload>) -> Option<String> {
@@ -1489,7 +1483,13 @@ pub(crate) fn sega_disc_console(
     source: &Source,
 ) -> io::Result<GameConsole> {
     let trace = crate::load_trace::Trace::default();
-    let refusal = match stage_game_traced(config, folders, source, None, &trace) {
+    // Settings only needs the console and identity. Neither the probe nor
+    // the staged session will be retained for play.
+    let mut settings = std::borrow::Cow::Borrowed(config);
+    if config.preload_game_in_ram {
+        settings.to_mut().preload_game_in_ram = false;
+    }
+    let refusal = match stage_game_traced(&settings, folders, source, None, &trace) {
         Ok(staged) => {
             return Ok(GameConsole {
                 region: staged.automatic_region(),
@@ -2327,7 +2327,7 @@ fn stage_sms(
                 .path(top_ui::settings::DataFolder::States, config)
                 .join(format!("{stem}.slot{}.state", i + 1))
         }),
-        notice,
+        notice: notice.map(Into::into),
     };
     let save = session
         .battery_ram()

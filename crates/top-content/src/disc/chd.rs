@@ -1563,10 +1563,7 @@ pub(super) fn import(
     let header_sha1 = h.sha1().expect("v5 SHA-1");
     let shape = structure(&mut file, path, &h)?;
     // Refuse a malformed map at admission, even on an identity-cache hit.
-    let ram = streaming
-        .preload
-        .as_ref()
-        .and_then(|game| game.file(&mut file, size));
+    let ram = crate::GamePreload::file(streaming.preload.as_ref(), &mut file, size, options)?;
     drop(open_chd(path, size, header_sha1, shape, ram.as_ref())?);
     let mut file = ram.as_ref().map_or_else(
         || ImageReader::File(file),
