@@ -3,8 +3,8 @@ use top_state::{Stateful, file::Directory, xxh64};
 use top_systems::{
     Play, RunOutcome, Time,
     coleco::{
-        BEHAVIOUR_EPOCH, BoardProfile, Cartridge, Coleco, ColecoExt, Config, Expansion,
-        MACHINE_TAG, Machine, Model, VideoStandard,
+        BEHAVIOUR_EPOCH, BoardChoice, BoardKind, BoardProfile, Cartridge, Coleco, ColecoExt,
+        Config, EepromPart, Expansion, MACHINE_TAG, Machine, Model, VideoStandard,
     },
 };
 
@@ -24,7 +24,7 @@ const PROGRAM: [u8; 12] = [
 fn coleco_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"CLCO");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"CLBD", 1));
-    assert_eq!(BEHAVIOUR_EPOCH, 1);
+    assert_eq!(BEHAVIOUR_EPOCH, 2);
     let ids = [
         (VideoStandard::Ntsc, Expansion::None, false),
         (VideoStandard::Ntsc, Expansion::SuperGameModule, true),
@@ -40,7 +40,11 @@ fn coleco_tables_identities_and_files() {
                 ..Config::default()
             };
             let cartridge = if game {
-                Cartridge::from_image(vec![0x5a; 0x4000].into(), None).unwrap()
+                let board = BoardChoice {
+                    kind: BoardKind::Activision,
+                    eeprom: Some(EepromPart::C24c08),
+                };
+                Cartridge::from_image(vec![0x5a; 0x1_0000].into(), Some(board)).unwrap()
             } else {
                 Cartridge::Empty
             };
@@ -72,16 +76,16 @@ fn coleco_tables_identities_and_files() {
             0x381a_2b47_2eab_30b7,
             [
                 (
-                    0xea92_f0e0_adde_d458_b732_fa3e_82e5_9b7b,
-                    0x7a97_b367_3328_78bf
+                    0x14bf_d35b_0ad3_f15f_894d_5dc4_00a7_737d,
+                    0x2777_65ba_2932_6133
                 ),
                 (
-                    0x53af_2dab_8261_db68_684f_83d5_7377_3f09,
-                    0x890d_8743_a899_b17d
+                    0x2215_26a6_9a6f_5fdb_a784_f6ff_e4d0_16be,
+                    0xe08b_255f_0bd7_1551
                 ),
                 (
-                    0x4d0c_7753_241e_3837_8690_3f1f_d617_a1e9,
-                    0xfbd3_99b8_4226_ccbd
+                    0xcd0e_7dda_a4c1_a284_2073_55a7_c614_8beb,
+                    0xcc42_04a7_cb51_ea4d
                 )
             ]
         )

@@ -546,8 +546,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Whether the mouse drives a jack: a Mega Drive or SNES mouse, a Master
-    /// System Sports Pad, a Neo Geo trackball or dial, or an Atari 2600 paddle,
-    /// driving controller, pointing device or `MindLink`.
+    /// System Sports Pad, a Roller Controller, a Neo Geo trackball or dial,
+    /// or an Atari 2600 paddle, driving controller, pointing device or `MindLink`.
     #[allow(clippy::too_many_lines)] // One check per family with a pointer device.
     pub(super) fn relative_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
@@ -606,7 +606,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Some(top_session::pce::PCE_MOUSE | top_session::pce::PCE_MULTITAP_MOUSE)
                 );
             }
-            if game.a5200.is_some() {
+            if game.a5200.is_some() || game.family == top_content::Family::Coleco {
                 return self.declared_mouse();
             }
             if game.family == top_content::Family::NeoGeo {

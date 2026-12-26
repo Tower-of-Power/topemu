@@ -126,6 +126,34 @@ fn two_line_eeprom_programs_on_deadline_and_reads_across_array_end() {
 }
 
 #[test]
+fn two_line_eeprom_restores_a_24c256_page_and_refuses_a_smaller_part() {
+    let mut bus = Bus::new(Part::C24c256, 0, 37);
+    bus.start();
+    for byte in [0xa0, 0x7f, 0xff, 0x3c, 0x56] {
+        assert!(bus.send(byte));
+    }
+    bus.stop();
+    let state = bus.chip.snapshot();
+    let due = bus.at + 37;
+    assert_eq!(state.deadline(), Some(due));
+    assert_eq!(state.pins(), (true, true));
+
+    let mut small = Eeprom24c::new(Part::At24c08, 0, 37).unwrap();
+    let cold = small;
+    assert!(small.restore(state).is_err());
+    assert_eq!(small, cold);
+
+    let mut resumed = Eeprom24c::new(Part::C24c256, 0, 37).unwrap();
+    resumed.restore(state).unwrap();
+    resumed.advance(due - 1, &mut bus.memory);
+    assert_eq!(bus.memory.get(0x7fff), Some(0xff));
+    resumed.advance(due, &mut bus.memory);
+    assert_eq!(bus.memory.get(0x7fff), Some(0x3c));
+    assert_eq!(bus.memory.get(0x7fc0), Some(0x56));
+    assert_eq!(resumed.deadline(), None);
+}
+
+#[test]
 fn two_line_eeprom_copy_resumes_each_cached_page_without_bus_activity() {
     let mut bus = Bus::new(Part::C24c65, 0, 17);
     bus.start();

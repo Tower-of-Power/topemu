@@ -324,3 +324,59 @@ fn a_pal_field_entered_past_line_262_keeps_its_raster_origin() {
     assert_eq!((cut.raster, cut.offset, cut.line_ticks), (290, 300, line));
     assert_eq!(field.info.end, 313 * line);
 }
+
+#[test]
+fn sgm_guest_mixes_ay_and_console_sound_on_the_same_grid() {
+    // Program AY A for a 16 * 128 input-clock period, then read its
+    // volume back. The optional PSG tone is one octave lower.
+    let play = |expansion, psg, cuts: &[u64]| {
+        let mut code = Vec::new();
+        for (reg, value) in [(0, 128), (1, 0), (7, 0x3e), (8, 15)] {
+            code.extend([0x3e, reg, 0xd3, 0x50, 0x3e, value, 0xd3, 0x51]);
+        }
+        code.extend([0xdb, 0x52, 0x32, 0x00, 0x70]);
+        if psg {
+            for byte in [0x80, 0x10, 0x90] {
+                code.extend([0x3e, byte, 0xd3, 0xff]);
+            }
+        }
+        code.push(0x76);
+        code.resize(FIRMWARE_LEN, 0);
+        let config = Config {
+            expansion,
+            ..Config::default()
+        };
+        let mut system =
+            Coleco::power_on(config, Some(code.into()), Cartridge::Empty, NonZeroU64::MIN).unwrap();
+        let mut pcm = Vec::new();
+        let mut capture = Capture::new();
+        let mut writer = capture.writer();
+        let mut sink = Sink {
+            video: &mut writer,
+            pcm: &mut pcm,
+        };
+        for &tick in cuts {
+            run(&mut system, tick, &mut sink);
+        }
+        let register = system.machine().board().memory().read_ram(0);
+        (register, pcm, hash(&mut system))
+    };
+    let end = VideoStandard::Ntsc.field_ticks();
+    let module = Expansion::SuperGameModule;
+    let (absent, quiet, _) = play(Expansion::None, false, &[end]);
+    assert_eq!(absent, 0xff);
+    assert!(quiet.iter().all(|&frame| frame == [0; 2]));
+    let (volume, tone, _) = play(module, false, &[end]);
+    assert_eq!(volume, 15);
+    assert!(tone.iter().all(|[l, r]| l == r));
+    let peak = |pcm: &[[i16; 2]]| pcm.iter().map(|frame| frame[0]).max().unwrap();
+    assert_eq!(peak(&tone), 682);
+    let rises = tone
+        .windows(2)
+        .filter(|pair| pair[0][0] < 341 && pair[1][0] >= 341)
+        .count();
+    assert!((14..=15).contains(&rises));
+    let mixed = play(module, true, &[end]);
+    assert_eq!(peak(&mixed.1), 1365);
+    assert_eq!(mixed, play(module, true, &[89, 90, 12_345, 78_901, end]));
+}

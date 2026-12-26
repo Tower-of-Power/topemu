@@ -2,7 +2,7 @@ family coleco coleco.colecovision layout=Declared recording=coleco disc=coleco
 files coleco data/Saves/coleco-<key>.sav data/States/coleco-<key>.slot1.state
 system coleco.colecovision "Coleco - ColecoVision" "ColecoVision" CV 88ac7c catalog
 page coleco.colecovision shader.coleco.colecovision layout=Declared console=- controls=- enhanced-psg=false
-options coleco.colecovision coleco.video=ntsc shader=off
+options coleco.colecovision coleco.video=ntsc coleco.sgm=off coleco.controllers=hands coleco.board=auto shader=off
 bios coleco.colecovision coleco-bios coleco-pal-bios
 bios-row coleco-bios "ColecoVision BIOS (60 Hz)"
 bios-row coleco-pal-bios "ColecoVision BIOS (50 Hz)"
