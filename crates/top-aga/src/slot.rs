@@ -104,6 +104,7 @@
 //! - `U-4901`: no hardware measurement backs the patterns of `FMODE` 1 to
 //!   3, and the references differ on quirks 2 and 8 and on `DDFSTRT` equal
 //!   to `DDFSTOP`. Quirk 4 is not confirmed for the CD32 board.
+//! - `U-4983`: closing refresh priority and Copper retry at a programmed wrap.
 //!
 //! References are numbered in the crate header.
 

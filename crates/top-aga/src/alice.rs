@@ -48,6 +48,7 @@
 //! # Known unknowns
 //!
 //! - `U-4909`: the delays of quirks 1 and 4.
+//! - `U-4982`: light-pen sampling at the edges of blank.
 //!
 //! References are numbered in the crate header.
 

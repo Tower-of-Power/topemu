@@ -59,6 +59,9 @@
 //!    still suppress alternating long lines. The vertical blank select is
 //!    independent: bit 12 (`VARVBEN`) selects `VBSTRT` and `VBSTOP` for
 //!    internal blanking. (Official \[2], `BEAMCON0`, `HTOTAL`, `VTOTAL`.)
+//!    The model keeps the register bus strobes of quirk 6 on their fixed
+//!    lines. A field that ends before the first `STRHOR` cannot rearm
+//!    the vertical interrupt in this model (`U-4984`).
 //! 8. The horizontal total, sync positions and `HCENTER` are eight-bit
 //!    colour-clock positions. The vertical registers are eleven-bit line
 //!    positions. `HBSTRT` and `HBSTOP` also have fractional positions in
@@ -74,6 +77,8 @@
 //! - `U-4901`: hardware evidence for the fetch patterns of `FMODE` values 1
 //!   to 3, which are in [`crate::slot`].
 //! - `U-4968`: the lines of `STREQU`.
+//! - `U-4983`: closing refresh priority for short programmed lines.
+//! - `U-4984`: register bus strobes with programmed vertical blank.
 //!
 //! References are numbered in the crate header.
 

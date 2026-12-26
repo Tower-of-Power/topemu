@@ -77,6 +77,9 @@
 //!     responder a BKPT acknowledge ends in a bus error. (Official \[2]
 //!     §§5.4.1–5.4.2 for the cycles, \[3] chapter 7 for interrupt handling.
 //!     The minimum response time is a model choice, `U-4908`.)
+//!     A `MOVES` with function code 7 is a separate CPU-space access.
+//!     Until general bus faults are modelled, it gets the unmapped
+//!     response of zero on reads and no effect on writes (`U-4907`).
 //!
 //! # What is not written yet
 //!

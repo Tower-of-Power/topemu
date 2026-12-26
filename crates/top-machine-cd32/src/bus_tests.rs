@@ -52,6 +52,32 @@ fn breakpoint_acknowledge_cannot_fetch_a_replacement_from_the_overlay() {
 }
 
 #[test]
+fn moves_in_cpu_space_cannot_read_or_write_chip_ram() {
+    let mut image = launch(Standard::Pal);
+    program(
+        &mut image,
+        0x100,
+        &[
+            0x50C0, // ST D0
+            0x50C1, // ST D1
+            0x4E7B, 0x0000, // MOVEC D0,SFC
+            0x4E7B, 0x0001, // MOVEC D0,DFC
+            0x0E97, 0x0800, // MOVES.L D0,(A7)
+            0x0E97, 0x1000, // MOVES.L (A7),D1
+            0x4E72, 0x2700, // STOP #$2700
+        ],
+    );
+    let mut machine = Machine::new(image).unwrap();
+    crate::testing::store(&mut machine, STACK as usize, &[0xABCD, 0x1234]);
+    steps(&mut machine, 64);
+    let regs = &machine.cpu.registers;
+    assert!(regs.stopped);
+    assert_eq!((regs.sfc, regs.dfc), (FC_CPU, FC_CPU));
+    assert_eq!((regs.d[0], regs.d[1]), (0xFF, 0));
+    assert_eq!(ram::read_long(machine.chip_ram(), STACK), 0xABCD_1234);
+}
+
+#[test]
 fn the_overlay_ends_with_a_write_to_cia_a() {
     let machine = &mut console(Standard::Pal);
     write(machine, 0, Size::Long, 0x1111_2222);
