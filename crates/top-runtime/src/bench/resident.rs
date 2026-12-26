@@ -196,6 +196,16 @@ impl<S: Seat + 'static, T: Tape> Seat for Resident<S, T> {
             .unwrap_or(Err(EventError::Unsupported))
     }
 
+    fn release_port(&mut self, port: u8) -> Result<(), EventError> {
+        self.call(move |seat: &mut S| seat.release_port(port))
+            .unwrap_or(Err(EventError::Unsupported))
+    }
+
+    fn release_console(&mut self) -> Result<(), EventError> {
+        self.call(Seat::release_console)
+            .unwrap_or(Err(EventError::Unsupported))
+    }
+
     /// The join point. A turn that has not begun is sent first, so with early
     /// starts off this is one turn at a time on another thread.
     fn turn(&mut self, bound: TurnBound, out: &mut dyn SeatSink) -> TurnOutcome {

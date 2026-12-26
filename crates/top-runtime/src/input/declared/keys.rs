@@ -572,6 +572,9 @@ impl Device {
 
     /// Take the host controls that are held, plus one optional typed key event
     /// for layout-by-character stroke latching (ADR-0067 §4.4, H13–H15).
+    /// When `keyboard_quick_only` is set (a bench seat driven only by host
+    /// player 2, ADR-0067 §8 B3), host keyboard keys act only on quick keys of
+    /// devices that received a bench column.
     fn hear(
         &mut self,
         held: &BTreeSet<Control>,
@@ -579,6 +582,7 @@ impl Device {
         typing: Option<DevicePath>,
         typed: Option<TypedKey>,
         picking: PickingSlots,
+        keyboard_quick_only: bool,
     ) {
         let is_target = typing == Some(self.path);
         let any_typing = typing.is_some();
@@ -637,7 +641,10 @@ impl Device {
                             } else {
                                 typing_held.contains(control)
                             }
-                        } else if !any_typing && key.quick {
+                        } else if !any_typing
+                            && key.quick
+                            && (!keyboard_quick_only || self.columns != [false, false])
+                        {
                             held.contains(control)
                         } else {
                             false
@@ -692,6 +699,21 @@ impl Device {
         self.left.clear();
         self.waiting.clear();
         self.out = self.level;
+    }
+
+    /// The bench released this device's keys directly on a change of route
+    /// (ADR-0067 §8 B5). Match the machine's empty key set while keeping any
+    /// panel keys pending until the next turn.
+    fn route_released(&mut self) {
+        self.strokes.clear();
+        self.left.clear();
+        self.waiting.clear();
+        self.picker.close();
+        self.picker_keys = KeySet::EMPTY;
+        self.host = KeySet::EMPTY;
+        self.level = self.panel;
+        self.out = KeySet::EMPTY;
+        self.accepted = self.panel == KeySet::EMPTY;
     }
 
     /// The transition a serial device gets next. A release waits for the end
@@ -816,11 +838,72 @@ fn columns(devices: &[(&'static DeviceKeys, u8)]) -> Vec<[bool; 2]> {
 #[derive(Clone, Debug, Default)]
 pub(super) struct State {
     devices: Vec<Device>,
+    /// Per-device §4.3 column overrides supplied by the bench (ADR-0067 §8 B3).
+    columns_override: Option<BTreeMap<DevicePath, [bool; 2]>>,
 }
 
 impl State {
     pub(super) fn is_empty(&self) -> bool {
         self.devices.is_empty()
+    }
+
+    /// Whether any observed declared device has a non-quick key (a keyboard,
+    /// ADR-0067 §4.2 H4 / §8 B1).
+    pub(super) fn has_keyboard(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|device| device.keys.keys.iter().any(|key| !key.quick))
+    }
+
+    /// Resolve a host typing target to a declared keyboard path on this seat.
+    pub(super) fn typing_path(&self, requested: DevicePath) -> Option<DevicePath> {
+        let mut keyboards = self
+            .devices
+            .iter()
+            .filter(|device| device.keys.keys.iter().any(|key| !key.quick))
+            .map(|device| device.path);
+        let first = keyboards.next()?;
+        if first == requested || keyboards.any(|path| path == requested) {
+            Some(requested)
+        } else {
+            Some(first)
+        }
+    }
+
+    /// Apply bench-wide §4.3 default-key columns (ADR-0067 §8 B3).
+    pub(super) fn set_columns_override(
+        &mut self,
+        overrides: BTreeMap<DevicePath, [bool; 2]>,
+        bindings: &DeclaredBindings,
+    ) {
+        if self.columns_override.as_ref() == Some(&overrides) {
+            return;
+        }
+        for device in &mut self.devices {
+            let next = overrides.get(&device.path).copied().unwrap_or([false; 2]);
+            if device.columns != next {
+                device.columns = next;
+                device.bind(bindings);
+            }
+        }
+        self.columns_override = Some(overrides);
+    }
+
+    pub(super) fn route_released_port(&mut self, port: u8) {
+        let target = u32::from(port);
+        for device in &mut self.devices {
+            if device.path.port == target && device.path.port != DevicePath::CONSOLE.port {
+                device.route_released();
+            }
+        }
+    }
+
+    pub(super) fn route_released_console(&mut self) {
+        for device in &mut self.devices {
+            if device.path.port == DevicePath::CONSOLE.port {
+                device.route_released();
+            }
+        }
     }
 
     pub(super) fn picking_slots(
@@ -904,7 +987,13 @@ impl State {
             .zip(players)
             .filter_map(|(seen, &player)| Some((seen.path, (seen.keys?, player))))
             .unzip();
-        let columns = columns(&seen);
+        let columns = match &self.columns_override {
+            Some(map) => paths
+                .iter()
+                .map(|path| map.get(path).copied().unwrap_or([false; 2]))
+                .collect(),
+            None => columns(&seen),
+        };
         let same = self.devices.len() == seen.len()
             && self
                 .devices
@@ -986,7 +1075,11 @@ impl Input {
         }
         let typing_active = typing.is_some();
         let prev_typing_active = previous_typing.is_some();
-        let pre_picking = self.declared.keys.picking_slots(&held, prev_typing_active);
+        let quick_only = self.keyboard_quick_only;
+        let pre_picking = self
+            .declared
+            .keys
+            .picking_slots(&held, prev_typing_active || quick_only);
         let sticks = self.provider.sticks();
         let mut result = Ok(());
         // Sample the pre-change held level under `previous_typing` so a key
@@ -999,22 +1092,43 @@ impl Input {
                 previous_typing,
                 None,
                 pre_picking,
+                quick_only,
             );
         }
         for &change in changes {
             apply_change(&mut held, change);
-            let picking = self.declared.keys.picking_slots(&held, typing_active);
+            let picking = self
+                .declared
+                .keys
+                .picking_slots(&held, typing_active || quick_only);
             for device in &mut self.declared.keys.devices {
-                device.step_picker_edge(&held, change, typing_active);
-                device.hear(&held, &self.typing_pressed, typing, None, picking);
+                device.step_picker_edge(&held, change, typing_active || quick_only);
+                device.hear(
+                    &held,
+                    &self.typing_pressed,
+                    typing,
+                    None,
+                    picking,
+                    quick_only,
+                );
             }
         }
-        let picking = self.declared.keys.picking_slots(&held, typing_active);
+        let picking = self
+            .declared
+            .keys
+            .picking_slots(&held, typing_active || quick_only);
         if changes.is_empty() {
             for device in &mut self.declared.keys.devices {
-                device.sync_picker(&held, typing_active);
+                device.sync_picker(&held, typing_active || quick_only);
                 if previous_typing != typing || device.picker.open {
-                    device.hear(&held, &self.typing_pressed, typing, None, picking);
+                    device.hear(
+                        &held,
+                        &self.typing_pressed,
+                        typing,
+                        None,
+                        picking,
+                        quick_only,
+                    );
                 }
             }
         }
@@ -1029,7 +1143,14 @@ impl Input {
         for &change in &typing_changes {
             apply_change(&mut self.typing_pressed, change.edge());
             for device in &mut self.declared.keys.devices {
-                device.hear(&held, &self.typing_pressed, typing, Some(change), picking);
+                device.hear(
+                    &held,
+                    &self.typing_pressed,
+                    typing,
+                    Some(change),
+                    picking,
+                    quick_only,
+                );
             }
         }
         for device in &mut self.declared.keys.devices {

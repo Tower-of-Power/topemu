@@ -801,3 +801,87 @@ fn a_log_that_does_not_fit_the_bench_is_refused() {
 fn straight_one() -> InputRouter {
     InputRouter::new(vec![Route::Seat { seat: A, port: 0 }])
 }
+
+#[test]
+fn route_change_releases_port_and_console_even_on_held_seat_and_on_replay() {
+    struct ReleaseSeat {
+        inner: Pulse,
+        released_ports: Vec<u8>,
+        released_console: u32,
+    }
+
+    impl ReleaseSeat {
+        fn new() -> Self {
+            Self {
+                inner: Pulse::new(60, 1, 10),
+                released_ports: Vec::new(),
+                released_console: 0,
+            }
+        }
+    }
+
+    impl Seat for ReleaseSeat {
+        fn rate(&self) -> Ratio {
+            self.inner.rate()
+        }
+        fn cut(&self) -> Time {
+            self.inner.cut()
+        }
+        fn identity(&self) -> SeatIdentity {
+            self.inner.identity()
+        }
+        fn admit(&mut self, events: &[HostEvent]) -> Result<(), EventError> {
+            self.inner.admit(events)
+        }
+        fn release_port(&mut self, port: u8) -> Result<(), EventError> {
+            self.released_ports.push(port);
+            Ok(())
+        }
+        fn release_console(&mut self) -> Result<(), EventError> {
+            self.released_console += 1;
+            Ok(())
+        }
+        fn turn(&mut self, bound: TurnBound, out: &mut dyn SeatSink) -> TurnOutcome {
+            self.inner.turn(bound, out)
+        }
+        fn checkpoint(&mut self) -> Result<SeatImage, StateError> {
+            self.inner.checkpoint()
+        }
+        fn restore(&mut self, image: &SeatImage) -> Result<(), StateError> {
+            self.inner.restore(image)
+        }
+    }
+
+    let make = || {
+        Bench::power_on(
+            vec![(ReleaseSeat::new(), 0), (ReleaseSeat::new(), 0)],
+            straight(),
+        )
+        .unwrap()
+    };
+    let mut live = make();
+    let mut host = Host::default();
+    live.step(&mut host).unwrap();
+    live.apply(BenchEvent::Hold { seats: vec![A] }).unwrap();
+    // Move player 0 off held seat A onto seat B port 1: A loses port 0 and player 0.
+    live.apply(BenchEvent::Route {
+        player: 0,
+        route: Route::Seat { seat: B, port: 1 },
+    })
+    .unwrap();
+    let held_a = live.seat(A).unwrap();
+    assert_eq!(held_a.released_ports, [0]);
+    assert_eq!(held_a.released_console, 1);
+    let running_b = live.seat(B).unwrap();
+    assert!(running_b.released_ports.is_empty());
+    assert_eq!(running_b.released_console, 0);
+
+    // Replay reproduces the exact same releases on the held seat.
+    let mut again = make();
+    let mut replay = Replay::new(live.log());
+    replay.step(&mut again, &mut host).unwrap();
+    replay.finish(&mut again).unwrap();
+    let replayed_a = again.seat(A).unwrap();
+    assert_eq!(replayed_a.released_ports, [0]);
+    assert_eq!(replayed_a.released_console, 1);
+}
