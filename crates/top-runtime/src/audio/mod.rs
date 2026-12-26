@@ -44,11 +44,12 @@
 //!    [`AudioConfig::dynamic_threshold`], the slowdown is raised to
 //!    `1 / pace - 1`. Above `LOW_FILL` this pace is not used: over a few
 //!    fields it carries the jitter of single fields. The one exception is a
-//!    slow start. The queue starts with no more than its target, which a
-//!    machine at half speed plays out in three fields, too few to learn from.
-//!    So at the first field after priming, when every field interval so far
-//!    was slower than `START_PACE`, the slowdown is raised at once to what
-//!    the fastest of them needs. One late field while priming does nothing.
+//!    machine that is slow over every recent interval. A short queue may
+//!    prime in two fields. One slow interval can delay playback to cover a
+//!    field at that pace plus one device pull, but it takes two to change
+//!    pitch. At the first field after priming, follow the fastest of those
+//!    slow intervals. While following, let fill control shorten a field only
+//!    as far as that reserve allows. One on-time interval removes the floor.
 //! 5. **The pitch change is bounded.** The slowdown stays in
 //!    `0..=MAX_SLOWDOWN`. Fill control while following is stronger
 //!    (`SLOW_FILL_GAIN`, `SLOW_MAX_CORRECTION`, `SLOW_CORRECTION_STEP`), so
@@ -65,7 +66,8 @@
 //!    finds too few frames, the last sample is faded to silence and the
 //!    shortage is counted once. Playback then stays silent, without counting,
 //!    until the queue holds half its target again, and fades in over the same
-//!    ramp. The device is not fed frame by frame as they arrive.
+//!    ramp. Three shortages in two seconds raise the target by one tier
+//!    even while following. Only clean time at normal speed lowers it.
 //! 8. **The machine never waits for the device.** `submit` does not block.
 //!    Frames that do not fit in the queue are dropped as a last resort, and
 //!    counted in [`AudioStatus::dropped`].
@@ -278,6 +280,7 @@ impl AudioOutput {
     /// Fill a device buffer with PCM, fading to silence on a shortage.
     /// No allocations, locks or waits are needed by the callback.
     pub fn pull(&mut self, output: &mut [StereoFrame]) {
+        self.ring.pull_frames.store(output.len(), Relaxed);
         let gate = self.ring.gate();
         let playing = matches!(Ring::mode(gate), PLAYING | DRAINING);
         if gate != self.gate {
@@ -584,9 +587,11 @@ const PACE_FIELDS: usize = 8;
 /// Fewest field intervals that give a pace.
 const PACE_INTERVALS: usize = 2;
 /// Pace that every field interval of a start has to stay below for the
-/// machine to be followed from the first field after priming. Closer to real
-/// time the queue lasts long enough for rules 2 and 3.
+/// machine to be followed from the first field after priming.
 const START_PACE: f64 = 0.9;
+/// At short targets even a 5% longer field can drain the reserve before
+/// the trend catches up. Still leave room for ordinary clock drift.
+const SHORT_START_PACE: f64 = 0.96;
 /// Lowest pace taken at its word.
 const MIN_PACE: f64 = 0.001;
 /// Fraction of the target below which a slow game is followed at once. At
@@ -680,7 +685,6 @@ pub(crate) struct Audio {
     starting: bool,
     dropped: u64,
     target: usize,
-    priming: usize,
     capacity: usize,
     requested_target: AudioBufferTarget,
     validated_target: AudioBufferTarget,
@@ -731,7 +735,6 @@ impl Audio {
             starting: false,
             dropped: 0,
             target,
-            priming: target,
             capacity,
             requested_target,
             validated_target,
@@ -765,7 +768,6 @@ impl Audio {
     fn apply_effective_target(&mut self, target: AudioBufferTarget) {
         self.effective_target = target;
         self.target = target_frames(self.rate, target);
-        self.priming = self.target;
         self.ring.resume.store(resume_frames(self.target), Relaxed);
     }
 
@@ -779,7 +781,7 @@ impl Audio {
     fn update_target_recovery(&mut self, now: Duration) {
         let underruns = self.ring.underruns.load(Relaxed);
         let delta = underruns.wrapping_sub(std::mem::replace(&mut self.last_underruns, underruns));
-        if Ring::mode(self.ring.gate()) != PLAYING || self.band != AudioBand::Dynamic {
+        if Ring::mode(self.ring.gate()) != PLAYING || self.band == AudioBand::SpeedingUp {
             self.clean_since = None;
             return;
         }
@@ -801,6 +803,8 @@ impl Audio {
                 self.underrun_window_start = None;
                 self.underrun_window_count = 0;
             }
+        } else if self.band != AudioBand::Dynamic {
+            self.clean_since = None;
         } else if self.effective_target != self.validated_target {
             let clean = *self.clean_since.get_or_insert(now);
             if now.saturating_sub(clean) >= CLEAN_STEP_DOWN {
@@ -942,7 +946,7 @@ impl Audio {
         self.observed = Some(now);
         self.clock = now;
         self.update_band(now, speed, fast_forward);
-        if previous != AudioBand::Dynamic && self.band == AudioBand::Dynamic {
+        if previous == AudioBand::SpeedingUp && self.band == AudioBand::Dynamic {
             // Pulls before this transition belonged to the previous band.
             self.last_underruns = self.ring.underruns.load(Relaxed);
         }
@@ -1022,11 +1026,18 @@ impl Audio {
         (host > 0.0).then(|| (after - before) / host)
     }
 
-    /// The fastest pace of a single field interval among the last fields.
-    fn fastest_pace(&self) -> Option<f64> {
-        if self.fields.len() <= PACE_INTERVALS {
+    /// One interval can size the priming reserve. Learning a slowdown
+    /// still takes at least `PACE_INTERVALS` intervals.
+    fn slow_pace(&self, priming: bool) -> Option<f64> {
+        if !priming && (self.fields.len() <= PACE_INTERVALS || !(self.starting || self.following()))
+        {
             return None;
         }
+        let threshold = if self.effective_target == AudioBufferTarget::Ms60 {
+            START_PACE
+        } else {
+            SHORT_START_PACE
+        };
         self.fields
             .iter()
             .zip(self.fields.iter().skip(1))
@@ -1034,29 +1045,45 @@ impl Audio {
                 (after - before) / end.saturating_sub(start).as_secs_f64()
             })
             .reduce(f64::max)
+            .filter(|&pace| pace < threshold)
+            .map(|pace| pace.max(1.0 / (1.0 + MAX_SLOWDOWN)))
+    }
+
+    /// A callback can land just after submission. Cover that pull as well
+    /// as the time to the next field, with the same 2 ms as validation.
+    fn slow_reserve(&self, field: f64) -> f64 {
+        let observed = self.ring.pull_frames.load(Relaxed).min(self.capacity);
+        let pull = frames_as_f64(observed).max(f64::from(self.device_buffer_frames.unwrap_or(0)));
+        (field + pull + f64::from(self.rate.get().div_ceil(500))).min(frames_as_f64(self.capacity))
     }
 
     /// Rules 2 to 5: the source step per output sample that the learned
-    /// slowdown asks for, before fill control.
-    fn follow(&mut self, pcm: &PcmQueue, priming: bool) -> f64 {
+    /// slowdown asks for before fill control, and the fastest consistently
+    /// slow pace, if any, for the reserve after fill control.
+    fn follow(&mut self, pcm: &PcmQueue, priming: bool) -> (f64, Option<f64>) {
         let target = frames_as_f64(self.target);
         // A field submitted without an observation of its host time, as a
         // single step is, teaches nothing: the time between steps is the
         // user's, not the machine's.
-        if let Some(now) = self.observed.take() {
+        let slow = self.observed.take().and_then(|now| {
             self.note_pace(now, pcm);
-            self.learn(pcm, priming, target);
-        }
+            let slow = self.slow_pace(priming);
+            self.learn(pcm, priming, target, slow);
+            slow
+        });
         if !self.following() {
-            return 1.0;
+            return (1.0, slow);
         }
         let base = 1.0 / (1.0 + self.slowdown);
         let excess = self.average_fill(pcm, base) / target - 1.0;
-        base + (1.0 - base) * (excess / OVERFILL).clamp(0.0, 1.0)
+        (
+            base + (1.0 - base) * (excess / OVERFILL).clamp(0.0, 1.0),
+            slow,
+        )
     }
 
     /// Rules 2 to 4: read the queue before one observed field is written.
-    fn learn(&mut self, pcm: &PcmQueue, priming: bool, target: f64) {
+    fn learn(&mut self, pcm: &PcmQueue, priming: bool, target: f64, slow: Option<f64>) {
         // A queue that is still priming says nothing about the machine.
         let error = if priming {
             0.0
@@ -1071,7 +1098,7 @@ impl Audio {
         }
         if std::mem::replace(&mut self.starting, priming)
             && !priming
-            && let Some(pace) = self.fastest_pace().filter(|&pace| pace < START_PACE)
+            && let Some(pace) = slow
         {
             self.band = AudioBand::PitchChanging;
             self.full_speed_since = None;
@@ -1116,8 +1143,8 @@ impl Audio {
             return;
         }
         let priming = Ring::mode(self.ring.gate()) == PRIMING;
-        let base = if self.band == AudioBand::SpeedingUp {
-            speed.unwrap_or(1.0).max(1.0)
+        let (base, slow) = if self.band == AudioBand::SpeedingUp {
+            (speed.unwrap_or(1.0).max(1.0), None)
         } else {
             self.follow(pcm, priming)
         };
@@ -1131,7 +1158,22 @@ impl Audio {
         self.correction += (desired - self.correction) * step;
         // This is the source step per output sample. Increasing the output
         // rate when the ring runs low therefore means a smaller step.
-        let adjustment = (base / (1.0 + self.correction)).max(1.0 / f64::from(1 << 24));
+        let mut adjustment = (base / (1.0 + self.correction)).max(1.0 / f64::from(1 << 24));
+        let mut prime = frames_as_f64(self.target);
+        if let Some(pace) = slow {
+            let nominal = pcm.expected_output(self.rate, 1.0);
+            let reserve = self.slow_reserve(nominal / pace);
+            if priming {
+                prime = prime.max(reserve);
+            } else if self.following() {
+                // Top up only the missing part of the reserve. Never ask
+                // for more stretch here than the fastest interval needs.
+                let needed = reserve - frames_as_f64(self.ring.fill());
+                if needed > 0.0 {
+                    adjustment = adjustment.min((nominal / needed).max(pace));
+                }
+            }
+        }
         self.note_pitch(if self.band == AudioBand::SpeedingUp {
             1.0
         } else {
@@ -1145,7 +1187,7 @@ impl Audio {
                         .write(rate, frames, self.rate, adjustment, &mut writer);
             }
         }
-        if priming && self.ring.fill() >= self.priming {
+        if priming && frames_as_f64(self.ring.fill()) >= prime {
             self.ring.unmute();
         }
     }

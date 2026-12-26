@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::sync::atomic::{
-    AtomicU32, AtomicU64,
+    AtomicU32, AtomicU64, AtomicUsize,
     Ordering::{Relaxed, SeqCst},
 };
 
@@ -22,6 +22,8 @@ pub(super) struct Ring {
     /// Queued frames at which playback resumes after a shortage. Zero
     /// resumes at once.
     pub(super) resume: AtomicU64,
+    /// Most recent callback size for devices without a reported buffer.
+    pub(super) pull_frames: AtomicUsize,
     pub(super) underruns: AtomicU64,
     pub(super) volume: AtomicU32,
 }
@@ -35,6 +37,7 @@ impl Ring {
             floor: AtomicU64::new(0),
             gate: AtomicU64::new(QUIET),
             resume: AtomicU64::new(0),
+            pull_frames: AtomicUsize::new(0),
             underruns: AtomicU64::new(0),
             volume: AtomicU32::new(100),
         }

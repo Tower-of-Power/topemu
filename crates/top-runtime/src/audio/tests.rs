@@ -58,14 +58,17 @@ fn ten_virtual_minutes_with_device_clock_error() {
 fn with_target(
     rate: NonZeroU32,
     target: AudioBufferTarget,
-    buffer_frames: u32,
+    buffer_frames: impl Into<Option<u32>>,
 ) -> (Audio, AudioOutput) {
     let config = AudioConfig {
         buffer_target: target,
         ..AudioConfig::default()
     };
     let mut audio = Audio::new(
-        Box::new(NullAudioDevice::new(rate, 0).with_buffer_frames(buffer_frames)),
+        Box::new(NullAudioDevice {
+            buffer_frames: buffer_frames.into(),
+            ..NullAudioDevice::new(rate, 0)
+        }),
         config,
         AudioFamily::MegaDrive,
     );
@@ -515,6 +518,7 @@ struct Loop {
     pulls: u32,
     pacer: Pacer,
     speed: SpeedMeter,
+    hz: Ratio,
     pcm: PcmQueue,
     now: Duration,
     edge: u64,
@@ -528,7 +532,31 @@ impl Loop {
     };
 
     fn new(pull: u32) -> Self {
-        let (audio, output) = with_target(RATE, AudioBufferTarget::Ms60, pull);
+        Self::at_rate(pull, Some(pull), AudioBufferTarget::Ms60, Self::HZ, 801)
+    }
+
+    fn fixed(pull: u32, reported: Option<u32>, target: AudioBufferTarget, hz: u32) -> Self {
+        let rate = Ratio {
+            numerator: u64::from(hz),
+            denominator: NonZeroU64::MIN,
+        };
+        Self::at_rate(
+            pull,
+            reported,
+            target,
+            rate,
+            usize::try_from(RATE.get() / hz).unwrap(),
+        )
+    }
+
+    fn at_rate(
+        pull: u32,
+        reported: Option<u32>,
+        target: AudioBufferTarget,
+        hz: Ratio,
+        frames: usize,
+    ) -> Self {
+        let (audio, output) = with_target(RATE, target, reported);
         let mut speed = SpeedMeter::default();
         speed.reset(Duration::ZERO, 0);
         Self {
@@ -536,9 +564,10 @@ impl Loop {
             output,
             pull: vec![[0; 2]; usize::try_from(pull).unwrap()],
             pulls: 0,
-            pacer: Pacer::new(Duration::ZERO, 0, Self::HZ),
+            pacer: Pacer::new(Duration::ZERO, 0, hz),
             speed,
-            pcm: pcm(SOURCE_RATE, &[[4000, -3000]; 801]),
+            hz,
+            pcm: pcm(SOURCE_RATE, &vec![[4000, -3000]; frames]),
             now: Duration::ZERO,
             edge: 0,
             band_changes: 0,
@@ -553,7 +582,7 @@ impl Loop {
             self.output.pull(&mut self.pull);
             self.pulls += 1;
         }
-        let speed = Some(self.speed.sample(self.now, self.edge, Self::HZ));
+        let speed = Some(self.speed.sample(self.now, self.edge, self.hz));
         self.pacer.after_run(self.now, self.edge);
         let before = self.audio.band;
         self.audio.observe_speed(self.now, speed, false, &self.pcm);
@@ -791,6 +820,116 @@ fn a_machine_that_starts_slow_is_followed_from_the_end_of_priming() {
             assert_eq!((status.dropped, status.underruns), (0, 0), "{pull}, {cost}");
         }
     }
+}
+
+/// Issue #3653. A reported 1024-frame pull promotes 30 ms to 40 ms.
+/// Also exercise a real 30 ms target when the device reports no size.
+#[test]
+fn slow_starts_cover_large_pulls_at_short_queue_targets() {
+    for hz in [60, 50] {
+        for target in AudioBufferTarget::ALL {
+            for (pull, reported) in [
+                (256, Some(256)),
+                (512, Some(512)),
+                (1024, Some(1024)),
+                (1024, None),
+            ] {
+                for cost in [105, 111, 118, 125, 133, 150, 175, 200, 250, 300, 350] {
+                    let mut play = Loop::fixed(pull, reported, target, hz);
+                    let initial = play.audio.status();
+                    for _ in 0..300 {
+                        play.field(Duration::from_millis(10 * cost) / hz);
+                    }
+                    let status = play.audio.status();
+                    assert!(
+                        status.primed
+                            && status.band == AudioBand::PitchChanging
+                            && status.underruns == 0
+                            && status.dropped == 0
+                            && status.effective_target_ms == initial.effective_target_ms,
+                        "{hz} Hz, {target:?}, {pull} frames, {cost}%: {status:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fast_starts_keep_short_priming_and_steady_fill() {
+    for target in AudioBufferTarget::ALL {
+        for pull in PULL_SIZES {
+            let mut play = Loop::fixed(pull, Some(pull), target, 60);
+            let initial = play.audio.status();
+            let mut sum = 0;
+            for field in 1..=1200 {
+                play.field(ms(110));
+                let status = play.audio.status();
+                assert_eq!(
+                    status.primed,
+                    field * 800 >= initial.target,
+                    "{target:?}, {pull}, {field}"
+                );
+                if field > 600 {
+                    // After submission the queue holds half a field more
+                    // than the midpoint used by fill control.
+                    sum += status.fill - 400;
+                }
+            }
+            let status = play.audio.status();
+            assert_eq!(play.band_changes, 0);
+            assert_eq!((status.underruns, status.dropped), (0, 0));
+            assert_eq!(status.effective_target_ms, initial.effective_target_ms);
+            assert!(
+                (sum / 600).abs_diff(initial.target) < 96,
+                "{target:?}, {pull}: {}",
+                sum / 600
+            );
+        }
+    }
+}
+
+#[test]
+fn a_single_slow_interval_can_delay_priming_without_changing_pitch() {
+    let mut play = Loop::fixed(512, Some(512), AudioBufferTarget::Ms30, 60);
+    play.field(ms(110));
+    play.field(ms(350));
+    assert!(!play.audio.status().primed);
+    play.field(ms(110));
+    assert!(play.audio.status().primed);
+    for _ in 0..300 {
+        play.field(ms(110));
+    }
+    assert_eq!(play.band_changes, 0);
+    assert_eq!(play.audio.status().underruns, 0);
+}
+
+#[test]
+fn recurrent_underruns_raise_the_target_while_following_a_slow_machine() {
+    let mut play = Loop::fixed(256, Some(256), AudioBufferTarget::Ms30, 60);
+    for _ in 0..20 {
+        play.field(ms(334));
+    }
+    assert_eq!(play.audio.band, AudioBand::PitchChanging);
+    short_pulls(&play.audio, &mut play.output, 3);
+    play.field(ms(334));
+    let status = play.audio.status();
+    assert_eq!(status.effective_target_ms, 40);
+    assert_eq!(
+        status.fallback,
+        Some(AudioTargetFallback::RecurrentUnderruns)
+    );
+    for _ in 0..1000 {
+        play.field(ms(334));
+    }
+    assert_eq!(play.audio.status().effective_target_ms, 40);
+    for _ in 0..2400 {
+        play.field(ms(110));
+    }
+    let status = play.audio.status();
+    assert_eq!(status.band, AudioBand::Dynamic);
+    assert_eq!(status.effective_target_ms, 30);
+    assert_eq!(status.fallback, None);
 }
 
 #[test]
