@@ -3,8 +3,7 @@
 //! The host shelves the Game Boy ROM separately. The unit image is its
 //! SHA-256 followed by the Game Boy battery image, with a fixed timestamp
 //! because the pak has no host clock input. Neither states nor writes carry
-//! the ROM. A change discards no rewind records here, since this session
-//! offers no rewind (ADR-0070 U13).
+//! the ROM. A successful unit change ends rewind history (ADR-0070 U13).
 
 use alloc::{sync::Arc, vec::Vec};
 
@@ -94,7 +93,9 @@ impl N64Session {
             .map_err(|_| {
                 self.saves.take_out(id);
                 EventError::Refused
-            })
+            })?;
+        self.forget_rewind();
+        Ok(())
     }
 
     pub(super) fn update_transfer(&mut self, port: u32, restored: Option<Lineage>) {
@@ -125,6 +126,7 @@ impl N64Session {
                 .n64_set_pak(id.at, None)
                 .map_err(|_| top_host_api::ControlError::Invalid)?;
             self.saves.take_out(id);
+            self.forget_rewind();
         }
         Ok(())
     }

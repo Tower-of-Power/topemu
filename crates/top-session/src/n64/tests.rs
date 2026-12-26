@@ -20,6 +20,10 @@ const RETAIN: RunControl = RunControl {
     audio_never_needed: false,
     phase: ExecutionPhase::Retained,
 };
+const NO_VIDEO: RunControl = RunControl {
+    video: false,
+    ..RETAIN
+};
 const PORT: DevicePath = DevicePath::port(0);
 const SOCKET: DevicePath = DevicePath {
     port: 0,
@@ -961,7 +965,7 @@ fn debugger_reports_the_unanswered_request_and_its_instruction() {
         N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
     assert!(session.caps().probe);
     assert_eq!(session.probe().unwrap().n64_ext().unwrap().n64_stop(), None);
-    session.run_field(false).unwrap();
+    session.run_field(NO_VIDEO).unwrap();
     let expected = N64Stop {
         program_counter: 0xffff_ffff_a400_0048,
         cause: N64StopCause::Request {
@@ -1004,7 +1008,7 @@ fn debugger_reports_the_unsupported_word_at_its_pc() {
     program.0.extend([0x4088_6000, 0x4808_0000]); // MTC0 t0, Status; MFC2 t0, $0
     let mut session =
         N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
-    session.run_field(false).unwrap();
+    session.run_field(NO_VIDEO).unwrap();
     let probe = session.probe().unwrap();
     assert_eq!(
         probe.n64_ext().unwrap().n64_stop(),
@@ -1033,7 +1037,7 @@ fn debugger_reports_the_pif_failure_at_the_frozen_pc() {
     let mut start = boot(Program(Vec::new()).cartridge());
     start.launch.boot = Boot::Rom(rom);
     let mut session = N64Session::boot(start, NonZeroU64::MIN, &Serial).unwrap();
-    session.run_field(false).unwrap();
+    session.run_field(NO_VIDEO).unwrap();
     assert_eq!(
         session.probe().unwrap().n64_ext().unwrap().n64_stop(),
         Some(N64Stop {
@@ -1056,7 +1060,7 @@ fn debugger_reads_all_rcp_interfaces_without_changing_the_machine() {
     program.store(0x0410_0000, 0x9876);
     let mut session =
         N64Session::boot(boot(program.cartridge()), NonZeroU64::MIN, &Serial).unwrap();
-    session.run_field(false).unwrap();
+    session.run_field(NO_VIDEO).unwrap();
     let before = session.state_hash().unwrap();
     let cut = session.cut();
     let cycles = cut.edge / timebase(session.standard()).rcp_clock();
@@ -1084,4 +1088,149 @@ fn debugger_reads_all_rcp_interfaces_without_changing_the_machine() {
     assert!(panel.ends_with(&registers));
     assert_eq!(session.cut(), cut);
     assert_eq!(session.state_hash().unwrap(), before);
+}
+
+const REWIND_BYTES: usize = 32 * 1024 * 1024;
+
+#[test]
+fn n64_rewind_restores_a_field_and_replays_its_successor() {
+    let mut session = session();
+    assert!(session.configure_rewind(REWIND_BYTES, 10));
+    let initial = session.state_hash().unwrap();
+    // Two fields with no driver capture keep only the opening cut.
+    run(&mut session);
+    run(&mut session);
+    assert_eq!(session.rewind_storage().0, 1);
+    assert!(session.recovery.is_none());
+    event(&mut session, device(PORT, 1, [12, -20])).unwrap();
+    run(&mut session);
+    let at = session.cut();
+    let hash = session.state_hash().unwrap();
+    let pixels = session.retained_picture().unwrap().pixels.to_vec();
+    assert!(pixels.iter().any(|&byte| byte != 0));
+    let capture = session.capture_rewind().unwrap().unwrap();
+    assert_eq!(capture.counters().picture_bytes, 0);
+    assert_eq!(capture.counters().deltas, 1);
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    assert!(session.capture_rewind().unwrap().is_none());
+
+    event(&mut session, device(PORT, 0, [0; 2])).unwrap();
+    let (picture, sound) = run(&mut session);
+    let digests = session.digests().unwrap();
+    let later = session.state_hash().unwrap();
+    let late = session
+        .capture_rewind()
+        .unwrap()
+        .unwrap()
+        .compress()
+        .unwrap();
+    assert_eq!(session.rewind_available(), 2);
+    session.rewind(1).unwrap();
+    assert_eq!(session.cut(), at);
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert_eq!(session.device_state(PORT).unwrap().actions, 1);
+    assert!(session.digests().is_none());
+    let preview = session.retained_picture().unwrap();
+    assert!(preview.pixels.iter().eq(&pixels), "redrawn field differs");
+    assert_eq!(preview.field.unwrap().end, at);
+
+    event(&mut session, device(PORT, 0, [0; 2])).unwrap();
+    let again = run(&mut session);
+    assert!(again.0 == picture && again.1.frames == sound.frames);
+    assert_eq!(again.1.first, sound.first);
+    assert_eq!(session.digests(), Some(digests));
+    assert_eq!(session.state_hash().unwrap(), later);
+    let branch = session.capture_rewind().unwrap().unwrap();
+    assert_eq!(branch.counters().full, 1);
+    assert!(!session.accept_rewind(late));
+    session.rewind(1).unwrap();
+    session.rewind(1).unwrap();
+    assert_eq!(session.state_hash().unwrap(), initial);
+    assert!(session.retained_picture().is_none());
+}
+
+#[test]
+fn n64_rewind_obeys_live_limits_load_and_power_cycle() {
+    let mut session = session();
+    assert!(session.capture_rewind().unwrap().is_none());
+    assert!(!session.configure_rewind(REWIND_BYTES, 0));
+    assert!(!session.configure_rewind(4 * 1024 * 1024, 4));
+    assert!(session.configure_rewind(REWIND_BYTES, 4));
+    for _ in 0..3 {
+        run(&mut session);
+        session.capture_rewind().unwrap().unwrap();
+    }
+    assert_eq!(session.rewind_available(), 3);
+    let image = session.save_bytes(StateContext::SameInstance).unwrap();
+    assert!(session.configure_rewind(REWIND_BYTES, 1));
+    assert_eq!(session.rewind_available(), 1);
+    assert!(session.configure_rewind(REWIND_BYTES, 4));
+    assert_eq!(session.rewind(2), Err(StateError::Invalid));
+    assert!(session.load_bytes(StateContext::File, &[]).is_err());
+    assert_eq!(session.rewind_available(), 1);
+    session
+        .load_bytes(StateContext::SameInstance, &image)
+        .unwrap();
+    assert_eq!(session.rewind_storage().0, 0);
+    run(&mut session);
+    assert_eq!(session.rewind_available(), 1);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.rewind_storage().0, 0);
+    run(&mut session);
+    assert_eq!(session.rewind_available(), 1);
+    assert!(!session.configure_rewind(1, 4));
+    assert_eq!(session.rewind_storage(), (0, 0, false));
+}
+
+#[test]
+fn n64_rewind_confirms_restored_saves_and_excludes_speculation() {
+    let mut session = session();
+    let id = cartridge_medium(SaveKind::Eeprom4k).unwrap();
+    let original = session.cartridge_save().to_vec();
+    assert!(session.configure_rewind(REWIND_BYTES, 4));
+    session.capture_rewind().unwrap().unwrap();
+    session
+        .system
+        .n64_set_save(&vec![7; original.len()])
+        .unwrap();
+    run(&mut session);
+    assert_eq!(session.saves().image(id).unwrap()[0], 7);
+    session.capture_rewind().unwrap().unwrap();
+    let control = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAIN
+    };
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Sound::default(),
+        effects: &mut NoEffects,
+    };
+    assert_eq!(session.run_frame(control, &mut out), RunOutcome::FrameDone);
+    assert!(session.capture_rewind().unwrap().is_none());
+    assert!(session.recovery.is_some());
+    session.rewind(2).unwrap();
+    assert_eq!(session.cartridge_save(), original);
+    assert_eq!(session.saves().image(id).unwrap(), original);
+    assert_eq!(session.saves().detached(id), None);
+}
+
+#[test]
+fn n64_rewind_ends_only_on_successful_save_unit_changes() {
+    let mut session = session();
+    assert!(session.configure_rewind(REWIND_BYTES, 4));
+    run(&mut session);
+    plug(&mut session, 0, "controller-pak").unwrap();
+    assert_eq!(session.rewind_available(), 1);
+    plug(&mut session, 0, "controller").unwrap();
+    assert_eq!(session.rewind_available(), 0);
+    run(&mut session);
+    assert!(event(&mut session, transfer_insert(1, [0; 32])).is_err());
+    assert_eq!(session.rewind_available(), 1);
+    let image = transfer_image(&mut session, 2);
+    event(&mut session, transfer_insert(1, image)).unwrap();
+    assert_eq!(session.rewind_available(), 0);
+    run(&mut session);
+    assert_eq!(session.rewind_available(), 1);
+    session.set_device(0, N64_NOTHING).unwrap();
+    assert_eq!(session.rewind_available(), 0);
 }

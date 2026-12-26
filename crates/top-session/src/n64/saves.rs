@@ -217,7 +217,8 @@ impl N64Session {
             return Err(ControlError::Invalid);
         }
         self.remove_transfer(port)?;
-        if choice == self.choice(port) {
+        let before = self.choice(port);
+        if choice == before {
             return Ok(());
         }
         if choice == PortChoice::Nothing {
@@ -233,6 +234,9 @@ impl N64Session {
         self.system
             .n64_set_pak(connector(port), pak)
             .map_err(|_| ControlError::Invalid)?;
+        if before == PortChoice::ControllerPak || choice == PortChoice::ControllerPak {
+            self.forget_rewind();
+        }
         self.read_motors();
         Ok(())
     }
