@@ -11,6 +11,13 @@ use top_time::civil::CivilTime;
 use super::*;
 use crate::save_set::DetachReason;
 
+const FLOPPY_BYTES: usize = 1_261_568;
+
+fn floppy_tag(byte: u8) -> [u8; 32] {
+    use sha2::{Digest as _, Sha256};
+    Sha256::digest(vec![byte; FLOPPY_BYTES]).into()
+}
+
 fn boot(setting: u8, floppy: Option<u8>) -> MartySession {
     boot_program(&[0xba, 0, 0x30, 0xb0, setting, 0xee], floppy)
 }
@@ -33,7 +40,9 @@ fn boot_program(program: &[u8], floppy: Option<u8>) -> MartySession {
         battery: Battery::default(),
         clock: Start::Date(CivilTime::Y2000),
         floppy: floppy.map(|byte| {
-            let image = FloppyImage::open(&vec![byte; 1_261_568]).unwrap().remove(0);
+            let image = FloppyImage::open(&vec![byte; FLOPPY_BYTES])
+                .unwrap()
+                .remove(0);
             Disk::new(image, true)
         }),
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
@@ -164,15 +173,11 @@ fn marty_refuses_foreign_firmware_floppy_and_damaged_state_atomically() {
             .unwrap();
         let result = session.load_bytes(StateContext::File, &file);
         if setting == 1 {
-            let unit = floppy.map(|byte| {
-                use sha2::{Digest as _, Sha256};
-                Sha256::digest(vec![byte; 1_261_568]).into()
-            });
             assert_eq!(
                 result,
                 Err(StateError::OtherUnit {
                     at: DevicePath::port(2),
-                    unit
+                    unit: floppy.map(floppy_tag),
                 })
             );
         } else {
@@ -182,6 +187,16 @@ fn marty_refuses_foreign_firmware_floppy_and_damaged_state_atomically() {
         assert!(session.retained_picture().is_some());
     }
     let file = session.save_bytes(StateContext::File).unwrap();
+    let mut empty = boot(1, None);
+    let empty_before = empty.state_hash().unwrap();
+    assert_eq!(
+        empty.load_bytes(StateContext::File, &file),
+        Err(StateError::OtherUnit {
+            at: DevicePath::port(2),
+            unit: Some(floppy_tag(1)),
+        })
+    );
+    assert_eq!(empty.state_hash().unwrap(), empty_before);
     assert!(
         session
             .load_bytes(StateContext::File, &file[..file.len() / 2])

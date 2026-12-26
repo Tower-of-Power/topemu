@@ -13,9 +13,10 @@
 //!    saved. They follow from the devices.
 //! 4. **Media.** A state file with a floppy in the drive needs the same floppy
 //!    there, and one with an empty drive needs an empty one, checked in
-//!    [`FileMachine::admits_file`]. [`Stateful::validate_attachments`] checks
-//!    only that the drive parts fit the state. The rules are in
-//!    [`disk`](crate::disk).
+//!    [`FileMachine::admits_file`]. [`Stateful::validate_attachments`] accepts
+//!    any disk that fits the saved drive. On a mismatch it distinguishes a
+//!    missing or different disk from an inconsistent state of the same disk.
+//!    The rules are in [`disk`](crate::disk).
 
 use sha2::{Digest, Sha256};
 use top_core::{Resource, ResourceTable};
@@ -509,7 +510,13 @@ impl Stateful for Machine {
     }
 
     fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
-        require(self.board.disk.fits(&s.floppy, &s.disk))
+        if self.board.disk.fits(&s.floppy, &s.disk) {
+            return Ok(());
+        }
+        // This check precedes file admission. A drive that needs a different
+        // medium must still report which one, including an empty drive.
+        self.board.disk.check_tag(&s.disk)?;
+        Err(StateError::InvalidScalar)
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
@@ -581,11 +588,7 @@ impl FileMachine for Machine {
     }
 
     fn admits_file(&self, s: &Scalars) -> Result<(), StateError> {
-        if self.board.disk.same_tag(&s.disk) {
-            Ok(())
-        } else {
-            Err(StateError::IncompatibleOption(OTHER_FLOPPY))
-        }
+        self.board.disk.check_tag(&s.disk)
     }
 }
 

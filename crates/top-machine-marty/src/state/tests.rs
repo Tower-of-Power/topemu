@@ -344,19 +344,17 @@ fn a_state_needs_the_floppy_that_it_had() {
             machines[0].identity().fingerprint
         );
         for (other, machine) in machines.iter().enumerate() {
-            // validate_attachments checks only that the drive parts fit (empty vs filled).
+            // An empty/filled mismatch fails before file admission, with the
+            // same diagnosis. A compatible in-memory slot needs no tag check.
             let same_kind = (index == 0) == (other == 0);
+            let mismatch = Err(StateError::IncompatibleOption(OTHER_FLOPPY));
             assert_eq!(
-                machine.validate_attachments(&s).is_ok(),
-                same_kind,
+                machine.validate_attachments(&s),
+                if same_kind { Ok(()) } else { mismatch },
                 "validate_attachments {index} {other}"
             );
             // admits_file checks the floppy tag.
-            let expected = if index == other {
-                Ok(())
-            } else {
-                Err(StateError::IncompatibleOption(OTHER_FLOPPY))
-            };
+            let expected = if index == other { Ok(()) } else { mismatch };
             assert_eq!(
                 machine.admits_file(&s),
                 expected,
@@ -371,7 +369,10 @@ fn a_state_needs_the_floppy_that_it_had() {
     // The drive and the floppy of a state do not agree.
     let mut mixed = machines[1].scalars();
     mixed.floppy = machines[0].scalars().floppy;
-    assert!(machines[1].validate_attachments(&mixed).is_err());
+    assert_eq!(
+        machines[1].validate_attachments(&mixed),
+        Err(StateError::InvalidScalar)
+    );
 }
 
 #[test]
