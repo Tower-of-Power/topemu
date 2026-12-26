@@ -9,7 +9,7 @@ spec and its tests; the reference sources cited here may be read, never copied.
 
 - System / chip: `tdo` / cartridge on the 68-pin FMV connector (Woody bridge, C-Cube CL450, audio
   decoder, cartridge ROM)
-- Status: draft. No part of the cartridge is implemented. Issue #903.
+- Status: draft. The standalone CL450 interface is in `top-cl450`. No machine connects it yet. Issue #903.
 - Sources: the survey in `crates/top-machine-tdo/src/pbus.rs` (register map section 8, behaviour
   section 11), the Panasonic FZ-1 Technical Guide and the C-Cube CL450 manual. The author of this
   document did not read the vendor source or any emulator. Claims that rest on vendor source are
@@ -196,18 +196,18 @@ Recommendations for the implementation issue, not hardware facts.
 1. Three components: the bridge (window, ROM port, DMA pacing, interrupt), the CL450, and the audio
    decoder. The CL450 and the audio decoder are discrete parts that other machines also used, so they
    belong in chip crates of their own.
-2. The instruction set of the CL450's processor is not public, so the loaded program cannot run. The
-   documented contract is the command interface of section 6. A model can accept and store the
-   program, then provide that interface with `top-mpeg1`. This replaces a program with a model of
-   it, so it needs an architecture decision first (U-3741).
+2. The [U-3741 decision](https://github.com/Tower-of-Power/topemu/issues/903#issuecomment-8010484877)
+   sets the boundary at the command interface of section 6. The [standalone chip](../../../crates/top-cl450/src/lib.rs)
+   models command delivery, interrupts, coded input and clock comparison. Program loading, command
+   effects and guest scheduling remain open. The cartridge's program version is still unknown.
 3. What `top-mpeg1` provides and what the CL450 model adds:
 
 | Topic | `top-mpeg1` | To add for the CL450 |
 |---|---|---|
-| Coded data buffer | 64 KiB, no pacing | 16-word FIFO and 47,104-byte buffer with their timing |
+| Coded data buffer | 64 KiB, no pacing | Schedule the FIFO and 47,104-byte limit implemented by `top-cl450` |
 | End of a picture | found at the next start code | same data dependency, decode time to be charged |
 | Pictures without a sequence header | dropped | assume the defaults of section 6 |
-| Time stamps | `PictureInfo::stream_offset` | NewPacket queue and comparison with the counter |
+| Time stamps | `PictureInfo::stream_offset` | Match NewPacket time stamps to pictures and drive the chip's counter |
 | Reordering | done | one more display delay if the program has one |
 | Pixels | 4:2:0 planes | window, border, conversion to RGB, resampling, dither |
 | Rounding | own transform | unknown, U-3746 |
@@ -260,6 +260,7 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
 - Clocks and decoding time → [U-3745](../../unknowns/U-3745-tdo-fmv-clocks-and-decode-time.md)
 - Transform rounding → [U-3746](../../unknowns/U-3746-tdo-fmv-cl450-transform-rounding.md)
 - Limits of error detection → [U-3747](../../unknowns/U-3747-tdo-fmv-cl450-error-concealment.md)
+- Command service and host memory layout → [U-3748](../../unknowns/U-3748-tdo-fmv-command-service.md)
 - Absent cartridge, identity values, `LFSRREG`, FIFO thresholds → [U-1077](../../unknowns/U-1077-tdo-fmv-cartridge-survey.md)
 
 ## Test expectations
