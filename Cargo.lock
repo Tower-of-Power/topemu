@@ -4655,6 +4655,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-msm6295"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-music"
 version = "0.1.0"
 dependencies = [
