@@ -6,13 +6,13 @@
 //! picture and the console starts at the interrupt (`top-machine-intv` note
 //! 9). It counts as incomplete.
 
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU16, NonZeroU64};
 
 use top_core::{
     Slot, System, av,
     intv::{
-        BoardProfile, Cartridge, FIELD_LINES, FIRST_RASTER, FieldTarget, Firmware, Intellivision,
+        BoardProfile, FIELD_LINES, FIRST_RASTER, FieldTarget, Firmware, Intellivision,
         IntellivisionExt, LINE_CODES, Machine, Model, PowerOnError,
     },
 };
@@ -42,6 +42,7 @@ mod tests;
 
 pub use input::{HAND, INTV_HAND};
 pub use keys::KEYS;
+pub use top_core::intv::Units;
 
 const MAGIC: &[u8; 8] = b"TOPINTV\x01";
 const LINE_TICKS: NonZeroU16 = NonZeroU16::new(10_260).unwrap();
@@ -71,6 +72,8 @@ const CAPS: SessionCaps = SessionCaps {
 
 /// The console that runs the cartridge. A game reads it when it starts.
 pub const INTV_MODEL_KEY: &str = "intv_model";
+/// Whether the speech module is plugged in at power-on.
+pub const INTV_VOICE_KEY: &str = "intv_voice";
 
 /// The models a player can choose, with their setting value and name.
 const MODELS: [(Model, &str, &str); 3] = [
@@ -103,22 +106,32 @@ pub fn model_label(model: Model) -> &'static str {
 /// The options of this console, with labels in English.
 #[must_use]
 pub fn intv_option_schema() -> Vec<OptionDef> {
-    vec![OptionDef {
-        key: INTV_MODEL_KEY.into(),
-        label: "Console".into(),
-        description: String::new(),
-        category: None,
-        values: MODELS
-            .iter()
-            .map(|&(_, key, label)| OptionValue {
-                key: key.into(),
-                label: label.into(),
-            })
-            .collect(),
-        default: MODELS[0].1.into(),
-        takes_effect_on_load: true,
-        enhancement: Some(EnhancementClass::Configuration),
-    }]
+    let value = |key: &str, label: &str| OptionValue {
+        key: key.into(),
+        label: label.into(),
+    };
+    vec![
+        OptionDef {
+            key: INTV_MODEL_KEY.into(),
+            label: "Console".into(),
+            description: "Each console needs its own Executive ROM.".into(),
+            category: None,
+            values: MODELS.map(|(_, key, label)| value(key, label)).into(),
+            default: MODELS[0].1.into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        },
+        OptionDef {
+            key: INTV_VOICE_KEY.into(),
+            label: "Intellivoice".into(),
+            description: "Plug in the speech module. Add its speech ROM in Settings → BIOS.".into(),
+            category: None,
+            values: vec![value("off", "Off"), value("on", "On")],
+            default: "off".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        },
+    ]
 }
 
 /// Everything a console starts from. The console does nothing without its
@@ -126,7 +139,7 @@ pub fn intv_option_schema() -> Vec<OptionDef> {
 pub struct IntvBoot {
     pub profile: BoardProfile,
     pub firmware: Firmware,
-    pub cartridge: Option<Cartridge>,
+    pub units: Units,
 }
 
 /// A running console.
@@ -143,7 +156,6 @@ pub struct IntvSession {
     debugger: debug::Debugger,
     digests: Option<FrameDigests>,
     devices: Vec<PortDevice>,
-    model: Model,
     options: Vec<OptionDef>,
     info: CoreInfo,
 }
@@ -158,9 +170,9 @@ impl IntvSession {
         let IntvBoot {
             profile,
             firmware,
-            cartridge,
+            units,
         } = boot;
-        let system = Intellivision::power_on(profile, firmware, cartridge, instance)?;
+        let system = Intellivision::power_on_with_units(profile, firmware, units, instance)?;
         let mut surface = Surface::new(LINE_TICKS, LINES, ASPECT);
         surface.set_native_aperture(PIXEL_TICKS, PIXEL_TICKS * LINE_CODES);
         surface.start_grid(PIXEL_TICKS);
@@ -180,7 +192,6 @@ impl IntvSession {
             debugger: debug::Debugger::default(),
             digests: None,
             devices: input::devices(),
-            model: profile.model,
             options: intv_option_schema(),
             info: CoreInfo {
                 name: "TopEmu Intellivision".into(),
@@ -524,10 +535,14 @@ impl OptionSet for IntvSession {
     }
 
     fn value(&self, key: &str) -> Option<&str> {
-        MODELS
-            .into_iter()
-            .find_map(|(model, value, _)| (model == self.model).then_some(value))
-            .filter(|_| key == INTV_MODEL_KEY)
+        let profile = self.system.machine().board().profile();
+        match key {
+            INTV_MODEL_KEY => MODELS
+                .into_iter()
+                .find_map(|(model, value, _)| (model == profile.model).then_some(value)),
+            INTV_VOICE_KEY => Some(if profile.voice { "on" } else { "off" }),
+            _ => None,
+        }
     }
 }
 

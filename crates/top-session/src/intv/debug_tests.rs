@@ -52,7 +52,7 @@ fn session() -> IntvSession {
                 grom: vec![0x5a; 2048].into(),
                 extension: None,
             },
-            cartridge: None,
+            units: crate::intv::Units::default(),
         },
         NonZeroU64::MIN,
     )
@@ -500,7 +500,7 @@ fn the_sound_chip_is_shown_in_machine_address_order() {
                 grom: vec![0; 2048].into(),
                 extension: None,
             },
-            cartridge: None,
+            units: crate::intv::Units::default(),
         },
         NonZeroU64::MIN,
     )

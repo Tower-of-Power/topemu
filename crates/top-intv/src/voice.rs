@@ -28,9 +28,9 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Bus status bits** (consensus \[1]\[2]\[3]). Programs poll `$0080` and
-//!    `$0081` with `MVI` followed by `BMI` (testing bit 15). Unassigned bits
-//!    14:0 read as zero.
+//! 1. **Bus status bits** (consensus \[1]\[2]\[3]). Both ports return status in
+//!    bit 15 and zero in bits 14:0. A CP1610 poll using `MVI` must test the
+//!    loaded word before branching on its sign. The load leaves flags alone \[4].
 //! 2. **FIFO alignment on branch** (single \[2]\[3], U-4306). A `JMP`/`LOAD`
 //!    into `$1800..=$1FFF` discards any remaining bits of a partly consumed
 //!    10-bit FIFO word. Returning from a ROM subroutine (`load_return`) back
@@ -50,6 +50,7 @@
 //! - \[1] Intellivision Wiki, pages "Intellivoice", "SPB640", "SP0256-012". <http://wiki.intellivision.us/>
 //! - \[2] `TopEmu`, `crates/top-sp0256/src/lib.rs` and `docs/research/intv/hardware.md` §7.2.
 //! - \[3] MAME, `src/devices/bus/intv/voice.cpp` and `src/devices/sound/sp0256.cpp` (read for observed register/FIFO behaviour; no code copied).
+//! - \[4] CP1610 flag rules, `crates/top-cp1610/src/lib.rs:92-97` (official).
 
 use top_sp0256::{CLOCKS_PER_SAMPLE, Fifo, FifoWrite, RomPosition, Sp0256, SpeechMemory};
 use top_state::{Pod, StateError};

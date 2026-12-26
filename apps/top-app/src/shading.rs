@@ -603,7 +603,7 @@ fn odyssey_options(shader: &OptionDef, video_category: OptionCategory) -> VideoO
     }
 }
 
-/// Intellivision settings: the console model and the shader.
+/// Intellivision settings: the console model, speech module and shader.
 fn intv_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
     let (mut categories, mut rows) = crate::launch::intv::options();
     categories.push(video_category);
