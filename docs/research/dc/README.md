@@ -134,11 +134,18 @@ Interrupts: Holly presents three encoded levels to the SH-4's IRL pins. A normal
 
 ## GD-ROM
 
+**R-05 (#2880).** The [drive specification](../../../crates/top-gdrom/src/lib.rs)
+supersedes the original survey below for command behaviour. It checks
+Sega's SPI manual against Flycast, MAME and WashingtonDC at the revisions
+listed there. See the [ATA task file](../../../crates/top-gdrom/src/regs.rs)
+and [packet and reply layouts](../../../crates/top-gdrom/src/packet.rs).
+
 | Fact | Evidence | Confidence |
 | --- | --- | --- |
 | A GD-ROM has three areas: a single-density area readable by any CD drive (session 1: one data track with a warning, one audio track), a security ring, and a high-density area that starts at logical block 45 000 (frame address 45 150) and holds about 1 GB (up to 549 150 frames). The high-density area has its own table of contents: track 3 is data, further tracks are data or CD-DA, the last track is data. | R5, R9, R10 | `consensus` |
 | The boot sector ("IP.BIN") is the first 16 sectors of the first high-density data track: a header with hardware and maker identifiers, product number and version, area symbols (J, U, E), peripheral support flags, the boot file name, followed by the licence screen code and bootstrap. | R5, R9 | `consensus` |
-| The drive is an ATA packet device with its own 12-byte packet set (Sega Packet Interface): test unit, request status, request mode, set mode, request error, get TOC (selecting the single- or high-density area), request session, open tray, play, seek, scan, read (by frame address or MSF, with sector-type and header / subheader / data / error-field selection), read with pre-seek, get subcode. A further vendor command pair is used by the boot ROM's disc check. | R5 | `official`; the check commands are `unknown`, U-5260 |
+| The drive is an ATA packet device with its own 12-byte packet set (Sega Packet Interface): test unit, request status, request mode, set mode, request error, get TOC (selecting the single- or high-density area), request session, open tray, play, seek, scan, read (by frame address or MSF, with sector-type and header / subheader / data / error-field selection), read with pre-seek, get subcode. | R5 pp. 39–75 | `official` |
+| The boot ROM issues `70` and `71` for the disc check. | [Boot ROM 1.01d observation](../../unknowns/U-5260-dc-gdrom-disc-check-packets.md) | `single-source` for this revision, hardware payload `unknown` |
 | Data moves by PIO through the data register or by G1 DMA into main memory; the drive raises the external interrupt. Constant angular velocity, nominally 12x at the edge. Seek and spin-up times are not documented. | R5, R10 | `consensus`; timing `unknown`, U-5261 |
 | CD-DA is delivered digitally to the AICA. | R6 | `recalled` |
 | MIL-CD: a multi-session CD-ROM XA disc whose second session holds a data track with a boot sector; consoles made before the last boot ROM revisions boot it, descrambling the boot file from a documented pseudo-random block permutation. It is the format homebrew uses. | R9, R10 | `consensus` |
@@ -234,7 +241,7 @@ Each has an unknown file in U-5200..U-5299 unless the item says otherwise.
 5. Render time: how long a render takes, which decides when the end-of-render interrupts arrive (U-5228).
 6. The ARM7DI clock and the instruction timing as seen through the AICA (U-5250).
 7. AICA envelope and filter curves and the ADPCM step rule beyond the register description (U-5252).
-8. The disc check command pair (U-5260), drive timing (U-5261), the status, mode and error reply blocks (U-5262).
+8. Disc-check flags and reply variability (U-5260), drive timing (U-5261), identity and session replies (U-5262), unit attention and refusals (U-5263), PIO block boundaries (U-5264) and Mode 2 padding (U-5265).
 9. Whether a protocol-level Visual Memory is indistinguishable from the docked unit (U-5270); Maple frame timing and V-blank overrun (U-5271); the special controllers' condition formats (U-5272).
 10. The exact ratio of the clock generator that makes the processor clock (U-5280).
 11. The hashes of the boot ROM revisions other than 1.01d (U-5281); the flash factory partition fields beyond region, language and broadcast (U-5282); the extent of the area images and unmapped reads (U-5283).

@@ -1,6 +1,34 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Task file registers, their bit fields and the register state.
 //!
+//! ## ATA commands
+//!
+//! Official \[2] §§3.3–5, pp. 10–25 and the continuation of table 3.5
+//! on p. 26. The packet command has its own completion protocol (see
+//! the crate header). Opcodes and register values below are hexadecimal.
+//!
+//! | Command | Result |
+//! |---|---|
+//! | `00` NOP | Terminate the current command, see quirk 5 |
+//! | `08` Soft reset | Wait for BSY to clear, see quirks 4–5 |
+//! | `90` Diagnostic | Interrupt with result in Error, `01` for success |
+//! | `A0` Packet | Request six words through Data |
+//! | `A1` Identify | PIO input, 80 bytes, last word ends the command |
+//! | `EF` Set features | Select a transfer mode with Features `83` and Sector Count |
+//!
+//! For `EF`, Sector Count bits 7–3 select default PIO (0), flow-controlled
+//! PIO (1), single-word DMA (2) or multiword DMA (4). Bits 2–0 carry the
+//! mode number. The PIO and DMA settings are independent. For packet
+//! reads `30` and `31` the host chooses between them with Features bit 0.
+//!
+//! In `A1`, bytes 0–2 identify manufacturer, model and version. Three
+//! 16-byte ASCII fields at decimal offsets 16, 32 and 48 name the maker,
+//! model and firmware. The other bytes are reserved. These are separate
+//! from the shorter mode strings. Flycast also transfers 80 bytes \[4].
+//! MAME begins the maker, model and firmware strings at words 8, 16
+//! and 24 respectively. Its version `6.42` occupies bytes 48–51
+//! (`single-source` \[6]). Real drive values remain unknown (U-5262).
+//!
 //! ## Status register
 //!
 //! | Bit | Name | Meaning |
@@ -29,7 +57,7 @@
 //!
 //! Bit 2 software reset, bit 1 interrupt disable.
 //!
-//! All tables: official \[1] §8.4.4 and \[2] §3.4 of the crate header. The
+//! Register bits are official \[1] §8.4.4 and \[2] §3.4 of the crate header. The
 //! software reset bit is documented as not used; programs send the ATA
 //! command instead.
 
