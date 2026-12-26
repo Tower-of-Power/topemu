@@ -130,9 +130,11 @@ fn object_buffer_terminator_low_nibble_wrap_and_screen_flip() {
     assert_eq!(v.compose(&rom, 64, 16), 0xbff);
 }
 
-const PRIORITY_PROFILES: [Profile; 4] = [
+const PRIORITY_PROFILES: [Profile; 6] = [
     Profile::Ffight,
     Profile::Sf2,
+    Profile::Sf2ee,
+    Profile::Sf2ue,
     Profile::Sf2ce,
     Profile::Sfzch,
 ];
@@ -156,6 +158,10 @@ fn first_opaque_object_wins_across_flipped_groups() {
         }
         assert_eq!(v.compose(&rom, 94, 47), 32);
         assert_eq!(v.compose(&rom, 95, 47), 48);
+        v.control.a[17] = 0x8000;
+        assert_eq!(v.compose(&rom, 418, 208), 16);
+        assert_eq!(v.compose(&rom, 417, 208), 32);
+        assert_eq!(v.compose(&rom, 416, 208), 48);
     }
 }
 
@@ -169,20 +175,16 @@ fn scroll_masks_select_individual_pens_on_each_board() {
     for profile in PRIORITY_PROFILES {
         let mut v = Video::new(profile);
         let mut rom = vec![0; profile.lengths()[1]];
-        let (control, masks) = if profile == Profile::Ffight {
-            (0x2e, [0x26, 0x30, 0x28, 0x32])
-        } else {
-            (0x26, regular)
+        let (control, masks, enables) = match profile {
+            Profile::Ffight => (0x2e, [0x26, 0x30, 0x28, 0x32], [2, 4, 8]),
+            Profile::Sf2 => (0x26, regular, [8, 16, 32]),
+            Profile::Sf2ee | Profile::Sf2ue => (0x1c, [0x1a, 0x18, 0x16, 0x14], [16, 8, 2]),
+            _ => (0x26, regular, [2, 4, 8]),
         };
         let codes = if profile == Profile::Ffight {
             [0x4400, 0x3000, 0x0980]
         } else {
             [0x4000, 0x2800, 0x0400]
-        };
-        let enables = if profile == Profile::Sf2 {
-            [8, 16, 32]
-        } else {
-            [2, 4, 8]
         };
         assert_eq!((v.ports.layer, v.ports.priority), (control, Some(masks)));
         assert_eq!(v.ports.enables, enables);

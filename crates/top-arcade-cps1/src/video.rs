@@ -34,8 +34,9 @@
 //!    OBJ, exposing the earlier colour. Single-source \[5].
 //! 5. The parent Final Fight uses B-04 (order 2e, masks 26/30/28/32).
 //!    B-01 variants, B-11 and default B-21 use 26 and 28/2a/2c/2e.
-//!    Scroll enables occupy D1..3 except on B-11 (D3..5) among these
-//!    layouts. Single-source \[6]. All offsets are hexadecimal bytes.
+//!    Scroll enables occupy D1..3 on B-01/04/21 and D3..5 on B-11.
+//!    B-18 uses 1c, descending masks 1a..14 and enables D4, D3, D1.
+//!    Single-source \[6]. All offsets are hexadecimal bytes.
 //!
 //! ## Known unknowns
 //! - U-5600: invalid bases have no backing.
@@ -53,7 +54,7 @@
 //!   src/emu/drawgfxt.ipp:166-172,216-226.
 //! - \[5] cps1_v.cpp:2478-2557,2577-2578,2976-3042 and
 //!   src/emu/tilemap.cpp:569-583.
-//! - \[6] cps1_v.cpp:485-498,1780-1788,1821,1889,2015,2353-2358.
+//! - \[6] cps1_v.cpp:485-498,1780-1788,1821-1838,1889,2015,2353-2358.
 
 use crate::{Pal, Profile, Source, profile::Ports, state::ram};
 use top_state::{MemBlock, Pod};
