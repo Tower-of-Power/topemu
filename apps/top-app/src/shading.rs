@@ -191,9 +191,10 @@ pub(crate) fn scope_shader_changes(changes: &mut [SettingsChange], shader_key: &
 }
 
 /// The built-in presets of F18, by `top_shader::BuiltIn::name`.
-const PRESETS: [(&str, &str); 4] = [
+const PRESETS: [(&str, &str); 5] = [
     ("off", "Off"),
     ("scanlines", "Scanlines"),
+    ("crt-beam", "CRT Beam"),
     ("scale2x", "Scale2x"),
     ("scale4x", "Scale4x"),
 ];
@@ -216,12 +217,12 @@ pub(crate) fn step_preset(current: Option<&str>, forward: bool, custom_file: boo
 
 /// A built-in preset's name, or `None` for Off, for [`CUSTOM`] and for a
 /// name this build does not know.
-pub(crate) fn preset_label(preset: Option<&str>) -> Option<&'static str> {
+pub(crate) fn preset_label(preset: Option<&str>) -> Option<String> {
     let value = preset?;
     PRESETS[1..]
         .iter()
         .find(|(key, _)| *key == value)
-        .map(|(_, label)| *label)
+        .map(|(key, label)| top_ui::settings::option_text::keyed("option-shader", key, label))
 }
 
 /// Resolved settings metadata for one library system id.
@@ -1558,7 +1559,14 @@ mod tests {
         let labels: Vec<_> = row.values.iter().map(|v| v.label.as_str()).collect();
         assert_eq!(
             labels,
-            ["Off", "Scanlines", "Scale2x", "Scale4x", "Custom preset"]
+            [
+                "Off",
+                "Scanlines",
+                "CRT Beam",
+                "Scale2x",
+                "Scale4x",
+                "Custom preset"
+            ]
         );
         assert_eq!(options.value(SHADER_KEY), Some("off"));
         assert_eq!(

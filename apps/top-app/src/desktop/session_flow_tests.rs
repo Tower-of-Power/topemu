@@ -452,6 +452,15 @@ fn the_living_room_changes_the_shader_and_lists_players_live() {
     assert_eq!(app.shader, Some("scanlines"), "drawn at once");
     assert_eq!(app.living_room_display(), (false, "Scanlines".to_owned()));
 
+    app.living_room_hook(LivingRoomHook::CycleShader { forward: true });
+    assert_eq!(
+        app.config.settings.options.get(key).map(String::as_str),
+        Some("crt-beam")
+    );
+    assert_eq!(app.shader, Some("crt-beam"));
+    assert_eq!(app.living_room_display(), (false, "CRT Beam".to_owned()));
+    app.living_room_hook(LivingRoomHook::CycleShader { forward: false });
+    assert_eq!(app.shader, Some("scanlines"));
     app.living_room_hook(LivingRoomHook::CycleShader { forward: false });
     assert_eq!(
         app.config.settings.options.get(key).map(String::as_str),

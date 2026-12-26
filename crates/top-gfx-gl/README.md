@@ -33,6 +33,7 @@ checks the retained VID2 and AUD1 digests with filtering off and on.
 
 Headless scripts can select the backend with `"opengl": {}` and a preset with
 `"opengl": {"shader": {"built_in": "scanlines"}}`. The built-in names are
-`scanlines`, `scale2x` and `scale4x`. To load a Slang preset from disk, use
+`scanlines`, [`crt-beam`](../../docs/research/crt-scanlines-hdr.md), `scale2x`
+and `scale4x`. To load a Slang preset from disk, use
 `"opengl": {"shader": {"file": "example.slangp"}}`. Relative paths are
 resolved from the script's directory.
