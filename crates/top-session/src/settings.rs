@@ -1051,19 +1051,48 @@ impl MdSettings {
     ) -> Result<NativeSession<Md>, MdLoadError> {
         let mut settings = self.clone();
         settings.add_xband_hack();
-        settings.cartridge = &BOARD_CHOICES[0];
-        let mut board = settings.load_board();
-        let tmss = board.select_tmss(settings.value(TMSS_KEY) == Some("on"), tmss);
-        let options = settings.load_options(modem.bytes(), Format::Raw, board)?;
-        let mut system = System::load_xband(board, modem, game, tmss, options, instance)?;
-        if let Some(save) = saves.modem {
-            system.import_save(save)?;
-        }
-        if let Some(save) = saves.game {
+        settings.load_pass_through(tmss, saves.game, |board, tmss, options| {
+            let mut system = System::load_xband(board, modem, game, tmss, options, instance)?;
+            if let Some(save) = saves.modem {
+                system.import_save(save)?;
+            }
+            Ok(system)
+        })
+    }
+
+    /// Power on a lock-on unit with an optional top cartridge and its battery image.
+    ///
+    /// # Errors
+    /// Refuses invalid media, firmware, port settings or a mismatched battery image.
+    pub fn load_lock_on(
+        &self,
+        unit: top_core::cartridge::LockOnMedia,
+        top: Option<top_core::cartridge::Image>,
+        tmss: Box<[u8]>,
+        instance: NonZeroU64,
+        top_save: Option<&[u8]>,
+    ) -> Result<NativeSession<Md>, MdLoadError> {
+        self.clone()
+            .load_pass_through(tmss, top_save, |board, tmss, options| {
+                System::load_lock_on(board, unit, top, tmss, options, instance)
+            })
+    }
+
+    fn load_pass_through(
+        mut self,
+        tmss: Box<[u8]>,
+        fitted_save: Option<&[u8]>,
+        build: impl FnOnce(Board, Box<[u8]>, MdOptions) -> Result<System<Md>, MdLoadError>,
+    ) -> Result<NativeSession<Md>, MdLoadError> {
+        self.cartridge = &BOARD_CHOICES[0];
+        let mut board = self.load_board();
+        let tmss = board.select_tmss(self.value(TMSS_KEY) == Some("on"), tmss);
+        let mut system = build(board, tmss, self.machine_options())?;
+        if let Some(save) = fitted_save {
             system.import_xband_game_save(save)?;
         }
-        settings.configure_ports(&mut system)?;
-        Ok(NativeSession::configured(system, settings))
+        self.configure_ports(&mut system)?;
+        Ok(NativeSession::configured(system, self))
     }
 
     /// Construct an explicit MD+ cartridge with all resident tracks installed.
@@ -1148,6 +1177,14 @@ impl MdSettings {
         format: Format,
         board: Board,
     ) -> Result<MdOptions, MdLoadError> {
+        let mut options = self.machine_options();
+        if let Some(chosen) = self.cartridge.board(bytes, format, board.pal)? {
+            options.cartridge_board = Some(chosen);
+        }
+        Ok(options)
+    }
+
+    fn machine_options(&self) -> MdOptions {
         let mut options = self.machine;
         options.strict_video = self.value("md_strict_video") == Some("on");
         options.svp_clock_multiplier = if options.strict_video {
@@ -1159,10 +1196,7 @@ impl MdSettings {
             self.selected_hacks(MdOptions::DEFAULT_HACKS)
                 .with(HackId::PbcMode4SlotPhase, false),
         );
-        if let Some(chosen) = self.cartridge.board(bytes, format, board.pal)? {
-            options.cartridge_board = Some(chosen);
-        }
-        Ok(options)
+        options
     }
 
     fn selected_hacks(&self, defaults: VideoHacks) -> VideoHacks {

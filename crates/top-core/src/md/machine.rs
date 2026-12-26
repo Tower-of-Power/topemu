@@ -2334,7 +2334,14 @@ impl System<Md> {
         options: MdOptions,
         instance: NonZeroU64,
     ) -> Result<Self, MdLoadError> {
+        // Synthetic test modems have no entry in the hash database. Only
+        // fixture builds can supply their XBAND board explicitly.
         let options = MdOptions {
+            #[cfg(feature = "pac-test-fixtures")]
+            cartridge_board: options
+                .cartridge_board
+                .filter(|pcb| pcb.mapper == top_cart::Mapper::Xband),
+            #[cfg(not(feature = "pac-test-fixtures"))]
             cartridge_board: None,
             ..options
         };
