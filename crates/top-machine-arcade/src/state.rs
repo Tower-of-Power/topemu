@@ -5,6 +5,7 @@
 use crate::{ArcadeMachine, BoardId, DriverInfo, LoadedRegions, MACHINE_TAG, test_board};
 use sha2::{Digest, Sha256};
 use top_arcade_cps1::{Board, Config, Scalars as CpsState};
+use top_arcade_system32 as sys32;
 use top_state::Get;
 use top_state::{
     MachineIdentity, MemBlock, Pod, Put, StateError, Stateful,
@@ -20,6 +21,7 @@ pub struct Parameters {
     pub(crate) dips: u8,
     banks: [u8; 3],
     cps: Option<(Config, u8)>,
+    system32: Option<sys32::Config>,
     continuations: [u64; 2],
     digest: [u8; 32],
     length: u64,
@@ -57,6 +59,7 @@ impl Parameters {
             dips,
             banks,
             cps,
+            system32: None,
             continuations: if cps.is_some() {
                 top_core::cpu_identity::continuation_identity()
             } else {
@@ -67,6 +70,25 @@ impl Parameters {
             epoch: driver.epoch,
             fingerprint,
         }
+    }
+
+    pub(crate) fn system32(
+        driver: &DriverInfo,
+        dips: u8,
+        regions: &LoadedRegions,
+        config: sys32::Config,
+        wiring: sys32::Cabinet,
+    ) -> Self {
+        let mut params = Self::new(driver, &[dips], regions, None);
+        // The region identity already covers all fitted sockets, including
+        // the factory image. Live EEPROM bytes never enter this fingerprint.
+        let mut hash = Sha256::new();
+        hash.update(params.fingerprint);
+        hash.update([wiring as u8]);
+        params.fingerprint.copy_from_slice(&hash.finalize()[..16]);
+        params.system32 = Some(config);
+        params.continuations[0] = top_core::cpu_identity::z80_continuations();
+        params
     }
 
     pub(crate) fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
@@ -126,6 +148,7 @@ pub struct Scalars {
 enum Driver {
     Test(test_board::State),
     Cps1(CpsState),
+    System32(sys32::Scalars),
 }
 
 impl Scalars {
@@ -134,6 +157,7 @@ impl Scalars {
         match &self.driver {
             Driver::Test(s) => s.put(w),
             Driver::Cps1(s) => s.put(w),
+            Driver::System32(s) => s.put(w),
         }
     }
     fn get_active<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
@@ -141,6 +165,7 @@ impl Scalars {
         match &mut self.driver {
             Driver::Test(s) => s.get(r),
             Driver::Cps1(s) => s.get(r),
+            Driver::System32(s) => s.get(r),
         }
     }
     fn len(&self) -> usize {
@@ -148,6 +173,7 @@ impl Scalars {
             + match self.driver {
                 Driver::Test(_) => test_board::State::WIRE_LEN,
                 Driver::Cps1(_) => CpsState::WIRE_LEN,
+                Driver::System32(_) => sys32::Scalars::WIRE_LEN,
             }
     }
 }
@@ -155,7 +181,12 @@ impl Scalars {
 // Pod also requires a fixed-width form. Pad only this form, never the
 // configuration-specific positional codec or a stable file.
 impl Pod for Scalars {
-    const WIRE_LEN: usize = Header::WIRE_LEN + CpsState::WIRE_LEN;
+    const WIRE_LEN: usize = Header::WIRE_LEN
+        + if CpsState::WIRE_LEN > sys32::Scalars::WIRE_LEN {
+            CpsState::WIRE_LEN
+        } else {
+            sys32::Scalars::WIRE_LEN
+        };
     fn put<W: Put>(&self, w: &mut W) {
         self.put_active(w);
         for _ in self.len()..Self::WIRE_LEN {
@@ -175,6 +206,7 @@ impl Pod for Scalars {
         Header::describe(w);
         test_board::State::describe(w);
         CpsState::describe(w);
+        sys32::Scalars::describe(w);
     }
 }
 
@@ -194,6 +226,8 @@ impl Parameters {
             tables: ArcadeMachine::resource_table().fingerprint(),
             continuations: if p.cps.is_some() {
                 &p.continuations
+            } else if p.system32.is_some() {
+                &p.continuations[..1]
             } else {
                 &[]
             },
@@ -216,6 +250,7 @@ impl ArcadeMachine {
             driver: match self {
                 Self::TestBoard(b) => Driver::Test(b.state),
                 Self::Cps1(b) => Driver::Cps1(b.board.scalars()),
+                Self::System32(b) => Driver::System32(b.board.scalars()),
             },
         }
     }
@@ -239,6 +274,7 @@ impl Stateful for ArcadeMachine {
                 b.state = *state;
             }
             (Self::Cps1(b), Driver::Cps1(state)) => b.board.load_scalars(state),
+            (Self::System32(b), Driver::System32(state)) => b.board.load_scalars(state),
             _ => unreachable!("validated board"),
         }
     }
@@ -247,7 +283,12 @@ impl Stateful for ArcadeMachine {
             return Err(StateError::InvalidScalar);
         }
         match (&s.driver, &p.cps) {
-            (Driver::Test(t), None) if t.valid() => Ok(()),
+            (Driver::Test(t), None) if p.board == BoardId::TestBoard && t.valid() => Ok(()),
+            (Driver::System32(c), None) => sys32::Board::validate_cut(
+                c,
+                p.system32.as_ref().ok_or(StateError::Identity)?,
+                Time::arcade(s.header.tick),
+            ),
             (Driver::Cps1(c), Some((cfg, _))) => {
                 Board::validate_cut(c, cfg, Time::arcade(s.header.tick))
             }
@@ -263,10 +304,14 @@ impl Stateful for ArcadeMachine {
     fn blocks<F: FnMut(&MemBlock)>(&self, f: F) {
         if let Self::Cps1(b) = self {
             b.board.blocks(f);
+        } else if let Self::System32(b) = self {
+            b.board.blocks(f);
         }
     }
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
         if let Self::Cps1(b) = self {
+            b.board.blocks_mut(f);
+        } else if let Self::System32(b) = self {
             b.board.blocks_mut(f);
         }
     }
@@ -285,6 +330,10 @@ impl Stateful for ArcadeMachine {
                 describe::<Header>(w, 0, Self::CHUNK);
                 describe::<CpsState>(w, 1, Board::CHUNK);
             }
+            Self::System32(_) => {
+                describe::<Header>(w, 0, Self::CHUNK);
+                top_state::describe_instance::<sys32::Board, _>([1, 0, 0, 0], w);
+            }
         }
     }
     fn positional_scalar_len(&self) -> usize {
@@ -292,6 +341,7 @@ impl Stateful for ArcadeMachine {
             + match self {
                 Self::TestBoard(_) => test_board::State::WIRE_LEN,
                 Self::Cps1(_) => CpsState::WIRE_LEN,
+                Self::System32(_) => sys32::Scalars::WIRE_LEN,
             }
     }
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -312,6 +362,7 @@ impl Stateful for ArcadeMachine {
                 f(path, *b"ARCT", top_state::scalar_hash(path, *b"ARCT", t));
             }
             Driver::Cps1(c) => c.hashes(Board::CHUNK, f),
+            Driver::System32(c) => c.hashes(f),
         }
     }
 }
@@ -338,11 +389,17 @@ impl FileMachine for ArcadeMachine {
                 t,
             ),
             Driver::Cps1(c) => c.visit_file(Board::CHUNK, v),
+            Driver::System32(c) => c.visit_file(v),
         }
     }
 }
 #[test]
 fn arcade_layouts_are_locked() {
+    file::assert_locked_layout(
+        sys32::Board::CHUNK,
+        sys32::Board::VERSION,
+        file::layout::<sys32::Registers>(),
+    );
     file::assert_locked_layout(*b"ARC0", 1, file::layout::<Header>());
     file::assert_locked_layout(*b"ARCT", 1, file::layout::<test_board::State>());
     file::assert_locked_layout(

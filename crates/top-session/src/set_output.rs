@@ -12,6 +12,10 @@ pub(crate) struct Output {
     pub(crate) samples: Vec<[i16; 2]>,
 }
 impl Sink for Output {
+    fn frame_with_width(&mut self, tick: u64, pixels: &[u32], width: u16) {
+        self.width = width;
+        Sink::frame(self, tick, pixels);
+    }
     fn frame(&mut self, _: u64, pixels: &[u32]) {
         for (out, pixel) in self.pixels.chunks_exact_mut(4).zip(pixels) {
             out.copy_from_slice(&pixel.to_ne_bytes());
@@ -27,7 +31,8 @@ impl Output {
             pixels: &self.pixels,
             width: self.width.into(),
             height: self.height.into(),
-            pitch: u32::from(self.width) * 4,
+            // A narrow active area retains the full backing stride.
+            pitch: u32::try_from(self.pixels.len() / usize::from(self.height)).unwrap(),
             format: top_host_api::PixelFormat::Xrgb8888,
             aspect: self.aspect,
             field: None,

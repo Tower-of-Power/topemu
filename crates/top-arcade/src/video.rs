@@ -8,6 +8,8 @@ pub enum ScreenOrientation {
     Rot90,
     Rot180,
     Rot270,
+    /// The cabinet reflects the image about its horizontal midline.
+    FlipY,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

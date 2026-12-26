@@ -72,7 +72,7 @@ use top_z80::Z80;
 use video::Video;
 
 pub use io::{Inputs, Outputs};
-pub use state::{Config, Scalars};
+pub use state::{Config, Registers, Scalars};
 pub use top_eeprom_93c46::Timing as EepromTiming;
 pub use video::{HEIGHT, WIDTH};
 
@@ -185,6 +185,11 @@ impl Board {
 
     pub fn set_inputs(&mut self, inputs: Inputs) {
         self.hw.io.pins.inputs = inputs;
+    }
+
+    #[must_use]
+    pub const fn inputs(&self) -> Inputs {
+        self.hw.io.pins.inputs
     }
 
     #[must_use]

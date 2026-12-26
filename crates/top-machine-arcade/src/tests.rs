@@ -212,3 +212,5 @@ fn cps1_socket_lanes_fill_every_bank_exactly_once() {
         }
     }
 }
+
+mod system32;

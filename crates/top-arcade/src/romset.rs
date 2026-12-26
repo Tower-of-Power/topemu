@@ -5,6 +5,7 @@
 //! The high-water mark of the cursor is the exact file length.
 
 pub mod cps1;
+pub mod system32;
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use sha1::Sha1;

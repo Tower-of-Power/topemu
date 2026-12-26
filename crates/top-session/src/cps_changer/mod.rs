@@ -91,6 +91,9 @@ impl CpsChangerSession {
     pub const fn cut(&self) -> Time {
         self.system.cut()
     }
+    fn frame_number(&self) -> u64 {
+        self.cut().edge.saturating_sub(1) / self.frame_ticks
+    }
     #[must_use]
     pub fn pause_handle(&self) -> PauseHandle {
         self.pause.clone()
