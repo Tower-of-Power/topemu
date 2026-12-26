@@ -7829,7 +7829,7 @@ fn declared_card_names_appear_on_panel_and_borderless_key_picker_overlay() {
 
     // Switch to Port 2: port-specific card overrides `digit-1` ("Pass") while
     // `digit-2` falls back to the shared card ("Shield").
-    panel_gallery.page([shown.click(Role::Button, "Player 2")], &mut draw);
+    panel_gallery.page([shown.click(Role::Button, "Port 2")], &mut draw);
     let shown = panel_gallery.page([], &mut draw);
     shown.node(Role::Button, "1: Pass");
     shown.node(Role::Button, "2: Shield");
