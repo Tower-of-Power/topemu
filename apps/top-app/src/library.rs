@@ -107,6 +107,8 @@ pub(crate) enum ListedDisc {
     PcFx,
     Psx,
     Dc,
+    Marty,
+    MartyFloppy,
     MegaLd,
     PceLd,
     PceCd,
@@ -440,8 +442,14 @@ fn inspect_disc(
                 DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
                 DiscIdentification::Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
                 DiscIdentification::Identified(DiscFamily::Dreamcast) => Some(ListedDisc::Dc),
+                DiscIdentification::Identified(DiscFamily::Marty) => Some(ListedDisc::Marty),
                 _ => None,
             };
+        }
+        if other == Some(ListedDisc::Marty)
+            && !top_content::marty::accepts_disc(index, evidence.identification)
+        {
+            return Ok(None);
         }
         if other.is_some() {
             continue;
@@ -478,6 +486,7 @@ fn listed_disc(identification: top_content::DiscIdentification) -> Option<Listed
         Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
         Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
         Identified(DiscFamily::Dreamcast) => Some(ListedDisc::Dc),
+        Identified(DiscFamily::Marty) => Some(ListedDisc::Marty),
         Ambiguous { .. } => Some(ListedDisc::Ambiguous),
         Identified(DiscFamily::Cdi | DiscFamily::Saturn) | Unidentified | AudioOnly | Empty => None,
     }
@@ -670,6 +679,14 @@ fn classify(
     }
     let source = Source::file(path);
     let system = systems.find(&source, &head, size);
+    if system.is_none()
+        && top_content::floppy::has_floppy_extension(path)
+        && top_content::marty::floppy_title(path)?.is_some()
+    {
+        let mut game = listed(source, size, None, None);
+        game.disc = Some(ListedDisc::MartyFloppy);
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
     let mut game = cartridge(source, &head, size, system);
     let mut automatic_companion = false;
     if let Some(game) = &mut game
@@ -697,6 +714,7 @@ const fn disc_system(family: DiscFamily) -> Option<System> {
         DiscFamily::PcFx => System::Pcfx,
         DiscFamily::PlayStation => System::Psx,
         DiscFamily::Dreamcast => System::Dc,
+        DiscFamily::Marty => System::Marty,
         DiscFamily::Cdi | DiscFamily::Saturn => return None,
     })
 }
@@ -2239,6 +2257,38 @@ pub(crate) mod tests {
         assert_ne!(family(&scan(Some(&described))), Some(Family::Intellivision));
         fs::remove_file(&description).unwrap();
         assert_eq!(scan(Some(&described)), alone);
+    }
+
+    #[test]
+    fn marty_scan_lists_boot_media_and_rejects_a_mixed_playlist() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let inspect_file = |name: &str| {
+            let row = inspect(
+                &dir.join(name),
+                &AtomicBool::new(false),
+                &open,
+                &ScanOptions::default(),
+                None,
+            );
+            row.games.first().and_then(|game| game.disc)
+        };
+        let mut bytes = vec![0; 32 * 2048];
+        fs::write(dir.join("data.iso"), &bytes).unwrap();
+        bytes[..4].copy_from_slice(b"IPL4");
+        fs::write(dir.join("boot.iso"), &bytes).unwrap();
+        fs::write(dir.join("title.m3u"), "boot.iso\ndata.iso\n").unwrap();
+        assert_eq!(inspect_file("boot.iso"), Some(ListedDisc::Marty));
+        assert_eq!(inspect_file("title.m3u"), Some(ListedDisc::Marty));
+        bytes[..14].copy_from_slice(b"SEGADISCSYSTEM");
+        fs::write(dir.join("data.iso"), &bytes).unwrap();
+        assert_eq!(inspect_file("title.m3u"), None);
+        bytes.resize(1_261_568, 0);
+        fs::write(dir.join("other.img"), &bytes).unwrap();
+        assert_ne!(inspect_file("other.img"), Some(ListedDisc::MartyFloppy));
+        bytes[..4].copy_from_slice(b"IPL4");
+        fs::write(dir.join("boot.xdf"), &bytes).unwrap();
+        assert_eq!(inspect_file("boot.xdf"), Some(ListedDisc::MartyFloppy));
     }
 
     #[test]

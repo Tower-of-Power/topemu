@@ -58,6 +58,7 @@ pub mod lynx {
 }
 pub mod firmware;
 mod identify;
+pub mod marty;
 pub mod mmi;
 pub mod neogeo;
 pub mod nes;

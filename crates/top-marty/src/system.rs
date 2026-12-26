@@ -171,6 +171,12 @@ impl System {
         }
     }
 
+    /// The same chip stays on the board through a power cycle.
+    #[must_use]
+    pub const fn serial_rom(&self) -> [u8; SERIAL_ROM_SIZE] {
+        self.serial_rom
+    }
+
     /// Ask for a processor reset. The cause stays until port `0020h` is read.
     pub const fn request_reset(&mut self, cause: ResetCause) {
         self.state.reset_cause |= cause.bit();

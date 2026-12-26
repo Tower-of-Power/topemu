@@ -279,6 +279,7 @@ pub enum DiscFamily {
     PlayStation,
     Saturn,
     Dreamcast,
+    Marty,
 }
 
 impl DiscFamily {
@@ -293,6 +294,7 @@ impl DiscFamily {
         Self::PlayStation,
         Self::Saturn,
         Self::Dreamcast,
+        Self::Marty,
     ];
 
     const fn bit(self) -> u128 {
@@ -313,13 +315,14 @@ impl DiscFamily {
             Self::PlayStation => "PlayStation",
             Self::Saturn => "Saturn",
             Self::Dreamcast => "Dreamcast",
+            Self::Marty => "FM Towns Marty",
         }
     }
 
     /// Families with disc evidence here and no disc launch path in the hosts.
     #[must_use]
     pub const fn is_import_only(self) -> bool {
-        matches!(self, Self::Cdi | Self::Saturn)
+        matches!(self, Self::Cdi | Self::Saturn | Self::Marty)
     }
 }
 
@@ -809,7 +812,11 @@ pub(super) fn identify_tracks(
     let mut bits = 0;
     for track in std::iter::once(first).chain(tracks) {
         let mut read = |lba| read(track.number, lba);
-        if boot::saturn_boot_sector(&read(0)?) {
+        let first = read(0)?;
+        if track.number == 1 && crate::marty::boot_sector(&first) {
+            bits |= DiscFamily::Marty.bit();
+        }
+        if boot::saturn_boot_sector(&first) {
             bits |= DiscFamily::Saturn.bit();
         }
         boot::cdi_plain(track.blocks, &mut read, &mut evidence.cdi)?;

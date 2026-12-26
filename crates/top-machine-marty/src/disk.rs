@@ -34,7 +34,7 @@ pub struct Disk {
     /// SHA-256 of the image, or zeros.
     tag: [u8; 32],
     pub(crate) place: FloppyDisk,
-    protected: bool,
+    pub(crate) protected: bool,
 }
 
 /// What a state has of the floppy beside the block of its writes.
@@ -112,6 +112,10 @@ impl Disk {
 }
 
 impl DiskScalars {
+    pub(crate) fn medium(&self) -> Option<[u8; 32]> {
+        (self.tag != [0; 32]).then_some(self.tag)
+    }
+
     pub(crate) fn validate(&self) -> Result<(), StateError> {
         self.tracks.validate()
     }

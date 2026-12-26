@@ -1539,3 +1539,85 @@ fn sidecar_changes_only_listed_q_and_binds_import_identity() {
         top_content::ErrorKind::InvalidTimeline,
     );
 }
+
+#[test]
+fn marty_boot_evidence_is_local_to_sector_zero_and_keeps_other_candidates() {
+    use DiscFamily::{Marty, NeoGeoCd};
+    use DiscIdentification::{Ambiguous, Identified, Unidentified};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("probe.iso");
+    let probe = |sectors: &[[u8; BLOCK]]| {
+        std::fs::write(&path, sectors.as_flattened()).unwrap();
+        let options = ImportOptions::new();
+        let disc = stream_disc(&path, &options, &StreamOptions::default()).unwrap();
+        let listed = probe_disc_file(&path, &options).unwrap();
+        assert_eq!(listed.evidence, identify_disc(Some(&disc)).unwrap());
+        listed.evidence.identification
+    };
+    let mut sectors = vec![[0; BLOCK]; 32];
+    sectors[1][..4].copy_from_slice(b"IPL4");
+    sectors[0][32..36].copy_from_slice(b"IPL4");
+    assert_eq!(probe(&sectors), Unidentified);
+    for offset in [0, 3] {
+        sectors[0].fill(0);
+        sectors[0][offset..offset + 4].copy_from_slice(b"IPL4");
+        assert_eq!(probe(&sectors), Identified(Marty));
+    }
+    let mut mixed = boot_volume();
+    mixed[0][..4].copy_from_slice(b"IPL4");
+    assert_eq!(
+        probe(&mixed),
+        Ambiguous {
+            candidates: DiscCandidates::pair(NeoGeoCd, Marty)
+        }
+    );
+}
+
+#[test]
+fn marty_playlist_order_and_auxiliary_floppy_have_distinct_identities() {
+    use top_content::{floppy::read_floppies, marty::Title, read_disc_playlist};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["boot.iso", "two.iso", "three.iso", "other.iso"].map(|file| dir.path().join(file));
+    let mut disc = vec![0; 32 * BLOCK];
+    disc[..4].copy_from_slice(b"IPL4");
+    std::fs::write(&paths[0], &disc).unwrap();
+    disc.fill(0);
+    std::fs::write(&paths[1], &disc).unwrap();
+    disc[BLOCK] = 3;
+    std::fs::write(&paths[2], &disc).unwrap();
+    disc[..14].copy_from_slice(b"SEGADISCSYSTEM");
+    std::fs::write(&paths[3], &disc).unwrap();
+    let playlist = dir.path().join("title.m3u");
+    std::fs::write(&playlist, "# Disc set\nboot.iso\ntwo.iso\nthree.iso\n").unwrap();
+    let identify = |members: &[std::path::PathBuf]| {
+        Title::discs(members, &ImportOptions::new(), &StreamOptions::default())
+    };
+    let mut members = read_disc_playlist(&playlist).unwrap();
+    let title = identify(&members).unwrap();
+    let content = title.content(None);
+    assert_eq!(content.profile.key(), "fujitsu.marty");
+    assert_eq!(content.media.len(), 3);
+    assert_eq!(title.key(), content.set_key("marty"));
+    assert!(
+        identify(&members[..1])
+            .unwrap()
+            .key()
+            .starts_with("marty-disc-")
+    );
+    members.swap(1, 2);
+    assert_ne!(title.key(), identify(&members).unwrap().key());
+    let floppy = read_floppies(&vec![0; 1_261_568], true).unwrap().remove(0);
+    assert!(Title::floppy(&floppy).is_none());
+    let with_disk = title.content(Some(&floppy));
+    assert_eq!(with_disk.media[..3], content.media);
+    assert_eq!(with_disk.media[3], floppy.medium);
+    assert_ne!(with_disk.digest(), content.digest());
+    assert!(identify(&[]).is_err());
+    assert!(identify(&members[1..]).is_err());
+    members.push(paths[3].clone());
+    assert!(identify(&members).is_err());
+    members[3] = members[1].clone();
+    assert!(identify(&members).is_err());
+}

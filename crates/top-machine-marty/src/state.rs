@@ -75,7 +75,7 @@ static TABLE: ResourceTable =
 /// Launch inputs a state must agree with.
 pub struct Parameters {
     images: [Medium; IMAGES],
-    power: PowerOn,
+    pub(crate) power: PowerOn,
     tables: u64,
     fingerprint: [u8; 16],
 }
@@ -302,6 +302,14 @@ macro_rules! instances {
 
 fn require(valid: bool) -> Result<(), StateError> {
     valid.then_some(()).ok_or(StateError::InvalidScalar)
+}
+
+impl Scalars {
+    /// The medium required by a saved drive, or an empty drive.
+    #[must_use]
+    pub fn floppy_tag(&self) -> Option<[u8; 32]> {
+        self.disk.medium()
+    }
 }
 
 impl BoardScalars {

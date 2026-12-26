@@ -160,6 +160,43 @@ mod tests {
     }
 
     #[test]
+    fn marty_floppy_identity_uses_the_first_readable_boot_sector_only() {
+        use crate::marty::{Title, boot_floppy, floppy_title};
+
+        let mut disk = container(0);
+        let sector = disk.len() - 256;
+        disk[sector + 3..sector + 7].copy_from_slice(b"IPL4");
+        let mut data = container(0);
+        data[..4].copy_from_slice(b"IPL4");
+        let packed = [disk.clone(), data].concat();
+        let floppies = read_floppies(&packed, false).unwrap();
+        let title = Title::floppy(&floppies[0]).unwrap();
+        assert!(title.key().starts_with("marty-floppy-"));
+        assert!(!boot_floppy(&floppies[1]));
+        assert_eq!(title.content(None).media, [floppies[0].medium.clone()]);
+        assert_eq!(
+            title.content(Some(&floppies[1])).media,
+            [floppies[1].medium.clone()]
+        );
+        for (byte, value) in [(2, 2), (7, 0x10), (8, 0xb0)] {
+            let mut bad = disk.clone();
+            bad[sector - 16 + byte] = value;
+            assert!(!boot_floppy(&read_floppies(&bad, true).unwrap()[0]));
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("boot.d88");
+        std::fs::write(&path, packed).unwrap();
+        assert_eq!(floppy_title(&path).unwrap(), Some(title));
+        let mut raw = vec![0; DUMP];
+        raw[..4].copy_from_slice(b"IPL4");
+        for (file, recognized) in [("boot.XDF", true), ("other.bin", false)] {
+            let path = temp.path().join(file);
+            std::fs::write(&path, &raw).unwrap();
+            assert_eq!(floppy_title(&path).unwrap().is_some(), recognized);
+        }
+    }
+
+    #[test]
     fn extensions_ignore_case() {
         for name in ["a.d88", "a.D77", "a.hdm", "a.XDF"] {
             assert!(has_floppy_extension(Path::new(name)), "{name}");
