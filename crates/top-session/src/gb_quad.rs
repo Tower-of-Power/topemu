@@ -606,6 +606,10 @@ fn pad_bits(buttons: u16) -> u8 {
 }
 
 impl CoreSession for GbQuadSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

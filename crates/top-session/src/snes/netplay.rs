@@ -407,11 +407,48 @@ pub struct SnesNetplaySession {
     resyncs: u64,
 }
 
+impl SnesSession {
+    /// Exchange this evidence before the first input.
+    ///
+    /// # Errors
+    /// Refuses a warm cut, another service's claim or an unhashable machine.
+    pub fn netplay_identity(
+        &mut self,
+    ) -> Result<crate::execution::PeerEvidence<SnesPeerIdentity>, StateError> {
+        let ranked = match self.active_integrity_claim() {
+            Some(crate::IntegrityClaim::Ranked) => true,
+            None => false,
+            Some(_) => return Err(StateError::Refused),
+        };
+        if self.cut().edge != 0 || self.cold_boot_invalidated || self.movie.is_some() {
+            return Err(StateError::Refused);
+        }
+        Ok(crate::execution::PeerEvidence {
+            machine: self.peer_identity(ranked),
+            execution: self.execution().ok_or(StateError::Refused)?,
+            initial_durable: self.initial_sram_sha256,
+            initial_state: self.state_hash()?,
+        })
+    }
+}
+
 impl SnesNetplaySession {
-    /// Create a netplay driver at `field 0` over an initialized [`SnesSession`].
-    #[must_use]
-    pub fn new(session: SnesSession, policy: SnesNetplayPolicy) -> Self {
-        Self {
+    /// Admit the peer before creating a rollback window.
+    ///
+    /// # Errors
+    /// Refuses missing or mismatched cold evidence and ineligible ranked peers.
+    pub fn new(
+        mut session: SnesSession,
+        peer: &crate::execution::PeerEvidence<SnesPeerIdentity>,
+        policy: SnesNetplayPolicy,
+    ) -> Result<Self, SnesNetplayError> {
+        let opening = session.netplay_identity()?;
+        opening
+            .machine
+            .compatible_with(&peer.machine)
+            .map_err(|_| StateError::Incompatible)?;
+        opening.check(Some(peer), opening.machine.ranked)?;
+        Ok(Self {
             session,
             policy,
             current_field: 0,
@@ -420,7 +457,7 @@ impl SnesNetplaySession {
             inputs: BTreeMap::new(),
             rollbacks: 0,
             resyncs: 0,
-        }
+        })
     }
 
     #[must_use]
@@ -428,8 +465,10 @@ impl SnesNetplaySession {
         &self.session
     }
 
-    pub fn session_mut(&mut self) -> &mut SnesSession {
-        &mut self.session
+    /// # Errors
+    /// Refuses a provisional or uncanonical cut.
+    pub fn state_hash(&mut self) -> Result<StateHash, StateError> {
+        self.session.state_hash()
     }
 
     #[must_use]
@@ -534,8 +573,7 @@ impl SnesNetplaySession {
         }
 
         // Roll back to `field`, replace authoritative input, and replay through `current_field`.
-        self.session
-            .load_state(StateContext::Netplay, StateSource::Bytes(&checkpoint))?;
+        self.session.restore_rollback(&checkpoint)?;
         self.inputs.insert(field, authoritative);
         self.checkpoints.retain(|&idx, _| idx <= field);
 
@@ -603,8 +641,8 @@ impl SnesNetplaySession {
     /// Apply an authoritative `Netplay` (`Positional`) resync snapshot from a
     /// compatible peer, resetting the rollback window cleanly to `field`.
     ///
-    /// The caller must verify peer compatibility with
-    /// [`SnesPeerIdentity::compatible_with`] before calling this method.
+    /// The handshake was checked at construction. Public resync images
+    /// still have no authority under a claim.
     ///
     /// # Errors
     /// Rejects corrupt or structurally invalid state snapshots without

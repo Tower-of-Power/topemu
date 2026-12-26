@@ -1194,9 +1194,9 @@ impl SnesSession {
         {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
+        crate::execution::admit_without_run_ahead(self, claim, |s| &mut s.run_ahead)?;
         self.claim = Some(claim);
         self.debug.disarm();
-        self.run_ahead = None;
         self.prediction = None;
         self.states.rewind = None;
         self.movie = None;
@@ -1963,6 +1963,10 @@ impl SnesSession {
 }
 
 impl CoreSession for SnesSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

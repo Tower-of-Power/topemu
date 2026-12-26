@@ -1627,6 +1627,10 @@ pub(crate) fn now_unix_seconds() -> Option<u64> {
 }
 
 impl CoreSession for GbDesktop {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        self.session.execution()
+    }
+
     fn info(&self) -> &CoreInfo {
         self.session.info()
     }

@@ -107,8 +107,17 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         surface.set_md_raster_order(last, first);
         let crop_active = settings.value(APERTURE_KEY) == Some("active");
         surface.show_area(system.video_active_area(), crop_active);
+        // These firmware constructors use the serial board with strict hardware
+        // or the opt-in peer contract (ADR-0012). Freeze the launch choice here.
+        // A later inspection or pending setting cannot qualify the cooperative
+        // board for a claim (U-0599).
+        let execution = if PEER || settings.value("md_strict_video") == Some("on") {
+            top_host_api::ExecutionReport::EXACT
+        } else {
+            crate::execution::legacy_play("32x-play", system.behaviour_epoch(), &[10, 50])
+        };
         Self {
-            staging: Box::new(system.staging(())),
+            staging: Box::new(system.staging(execution)),
             system,
             capture: Capture::new(),
             surface,
@@ -286,6 +295,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
             ));
         }
         self.integrity_gate.check_entry(self.cut().edge)?;
+        crate::execution::check_session(self, claim)?;
         self.detach_for_integrity();
         self.integrity_gate.enter(claim);
         self.system.set_audio_mix(top_core::MdAudioMix::VA3);
@@ -403,6 +413,10 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
 }
 
 impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false, true, PEER>> {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(self.staging.execution.clone())
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

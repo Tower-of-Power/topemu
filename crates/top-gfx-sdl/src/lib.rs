@@ -9,6 +9,16 @@
 //! else: once that window's surface is retired, the backend refuses to
 //! configure a surface until it is given a canvas again.
 //!
+//! For Auto HDR call [`SdlBackend::sync_hdr`] on the main thread between
+//! frames, before [`SdlBackend::prepare_vsync`]. The HDR device claims the
+//! same window after releasing its canvas. An offscreen renderer preserves
+//! encoded SDR blending, using target alpha for UI coverage. Opaque shell
+//! pixels stay at paper white. Translucent edges attenuate expansion of the
+//! blended colour. Only the final GPU pass writes extended linear or PQ.
+//! [`SdlBackend::hdr_status`] reports what was negotiated. Software surfaces
+//! and unsupported displays stay SDR. The separate GL presenter owns its
+//! Slang presets and must be given the window with the HDR device retired.
+//!
 //! What SDL's `software` renderer does differently from the reference
 //! rasteriser (frontend plan 8.1, Q36):
 //!
@@ -24,6 +34,8 @@
 //!   few thousandths of, a texel edge may take the neighbouring texel.
 #![deny(unsafe_code)]
 mod device;
+mod hdr;
+pub use hdr::HdrStatus;
 
 use device::{Device, Texture};
 use sdl3::render::WindowCanvas;
@@ -143,6 +155,7 @@ pub struct SdlBackend {
     device: Option<Rc<Device>>,
     /// Set by `attach_window`, for good.
     windowed: bool,
+    hdr_claims: hdr::Claims,
     composed: Option<Texture>,
     /// One texture for each source of a frame, in drawing order, so the two
     /// pictures of a compare view do not evict each other.
@@ -309,7 +322,7 @@ impl SdlBackend {
         let window = self
             .device
             .as_ref()
-            .filter(|d| matches!(d.as_ref(), Device::Window(_)))
+            .filter(|d| !matches!(d.as_ref(), Device::Surface(_)))
             .cloned();
         self.retire_surface();
         self.device = window;
@@ -368,7 +381,7 @@ impl GfxBackend for SdlBackend {
             low_latency_swap: false,
             gpu_sync: false,
             timing: false,
-            hdr: false,
+            hdr: matches!(self.device.as_deref(), Some(Device::Hdr(_))),
         }
     }
     fn configure_surface(&mut self, cfg: &SurfaceConfig) -> Result<(), GfxError> {
@@ -380,7 +393,7 @@ impl GfxBackend for SdlBackend {
             if let Some(device) = self
                 .device
                 .as_ref()
-                .filter(|d| matches!(d.as_ref(), Device::Window(_)))
+                .filter(|d| !matches!(d.as_ref(), Device::Surface(_)))
             {
                 let composed =
                     device.texture(size, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET)?;
@@ -536,6 +549,7 @@ impl GfxBackend for SdlBackend {
             .texture;
         texture.filter(Filter::Nearest)?;
         texture.blend(SDL_BLENDMODE_NONE)?;
+        texture.mark_game()?;
         #[allow(clippy::cast_precision_loss)]
         texture.copy(Some(SDL_FRect {
             x: dst.x as f32,
@@ -677,7 +691,14 @@ impl GfxBackend for SdlBackend {
         }
         let mut timing = self.timing_enabled.then(top_gfx::PresentTiming::default);
         let mut drawable_available = true;
-        if let Some(tex) = &self.composed {
+        if let Device::Hdr(hdr) = device.as_ref() {
+            let tex = self.composed.as_ref().ok_or(SurfaceEvent::Lost)?;
+            if !hdr.present(tex, swaps, timing.as_mut())? {
+                self.timing = timing;
+                return Ok(PresentFeedback::default());
+            }
+            self.hdr_claims.clear();
+        } else if let Some(tex) = &self.composed {
             let start = self.timing_enabled.then(std::time::Instant::now);
             device.backbuffer().map_err(|_| SurfaceEvent::Lost)?;
             if let Some(start) = start {

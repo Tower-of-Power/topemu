@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0065 — Controls beyond the pad, one pointer contract, and vibration
 
-- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation. See the 2026-12-26 note on start keys in §11.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3334, #3321, epic #3062; the gaps channelf 4, coleco 7, dc G12,
@@ -649,6 +649,21 @@ pressed one and then moves a controller. It says what the console has, not that
 it waits for one, and nothing is drawn over the game. It is not in fullscreen or
 in the living room, which have no status bar: there the window is in the quick
 menu.
+
+Note of 2026-12-26, on start keys (#4524). The fact belongs to each
+`KeySpec` of [ADR-0067](0067-keypads-and-keyboards.md) §1. Only some keys
+of a keyboard or keypad choose a game. A group would repeat their codes
+and could miss a binding the player changed. `Hint::StartKey` keeps the
+key's host usages with no default pad button. `Hint::Starts(id)` also gives
+it the same pad button as `Hint::Pad(id)`. A start key must work in play
+mode and a click must release it, so validation rejects typing-only keys
+and modifiers. The rule for switches stays as above.
+
+The status bar groups consecutive digits of the actual bindings. Selecting
+the chip opens the existing panel, which sends the same `Keys` events as
+the host keyboard. The hint retires after an accepted start key followed
+by controller input. A family can name another way to start in the chip,
+as for the Intellivision disc. It keeps its usual controls and events.
 
 Note of 2026-12-25, on the strength of vibration. The Controls page has a slider
 and a **Test** button in the section of a device with a motor, and in that of a

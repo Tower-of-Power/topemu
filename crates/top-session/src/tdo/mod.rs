@@ -456,6 +456,7 @@ impl TdoSession {
         .map_err(|_| {
             DebugError::IntegrityOption("3DO stock firmware must match the console profile.")
         })?;
+        crate::execution::check_session(self, claim)?;
         self.forget_rewind();
         self.portfolio_swi_resolver = None;
         self.portfolio_swi = SwiTrace::default();
@@ -755,6 +756,17 @@ impl TdoSession {
 }
 
 impl CoreSession for TdoSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(match self.settings.execution {
+            TdoExecutionProfile::Exact => top_host_api::ExecutionReport::EXACT,
+            TdoExecutionProfile::Play => crate::execution::legacy_play(
+                "tdo-play",
+                self.replay_identity.behaviour_epoch,
+                top_core::tdo::PLAY_POLICY,
+            ),
+        })
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

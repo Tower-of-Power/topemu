@@ -8,7 +8,7 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "CPS Changer",
     mark: "CPSC",
     colour: Colour::Rgb(49, 109, 192),
-    settings: true,
+    ..SystemDecl::BASE
 };
 pub const FAMILY: FamilyDecl = FamilyDecl {
     key: "cps_changer",

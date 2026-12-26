@@ -27,6 +27,10 @@ pub fn gba_keys_from_host_buttons(buttons: u16) -> KeyMask {
 }
 
 impl CoreSession for GbaSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

@@ -699,6 +699,7 @@ impl Surface {
     }
 }
 
+pub mod execution;
 pub use top_host_api::IntegrityClaim;
 
 // Mutation paths check the gate at dispatch, including handles acquired

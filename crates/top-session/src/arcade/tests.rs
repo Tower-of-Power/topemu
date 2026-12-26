@@ -118,6 +118,69 @@ fn arcade_state_and_rewind_restore_picture_time_and_battery() {
 }
 
 #[test]
+fn frogger_portrait_raw_dips_and_pcm_follow_rewind() {
+    let game = REGISTRY.game("frogger_diag").unwrap();
+    let [main, sound] = frogger::diagnostic_programs();
+    let regions = assemble_regions(
+        &REGISTRY.resolve(game.set).unwrap(),
+        &[("m", main.as_slice()), ("s", sound.as_slice())][..],
+    )
+    .unwrap();
+    let mut session = ArcadeSession::boot(game, &regions, &[0x85], None, NonZeroU64::MIN).unwrap();
+    assert_eq!(session.ticks_per_second().get(), 6_144_000);
+    let av = session.av_info();
+    assert_eq!(
+        (av.width, av.height, av.aspect, av.fps),
+        (224, 256, ratio(7, 8), ratio(2000, 33))
+    );
+    assert_eq!(session.value(TEST_MODE), None);
+    assert_eq!(session.value("arcade_frogger_dip_1"), Some("0"));
+    assert_eq!(session.value("arcade_frogger_dip_7"), Some("1"));
+    assert_eq!(session.integrity().options.len(), 8);
+    assert!(session.configure_rewind(1 << 22, 10));
+    push(&mut session, device(DevicePath::CONSOLE, 1 | 256)).unwrap();
+    push(
+        &mut session,
+        device(DevicePath::port(0), PlayerInput::UP.into()),
+    )
+    .unwrap();
+    let first = run(&mut session, 1);
+    assert_eq!(first.first, [0]);
+    assert_eq!(first.frames.len(), 792);
+    assert!(first.frames.iter().any(|s| s[0] != 0));
+    assert!(first.frames.iter().all(|s| s[0] == s[1]));
+    assert_eq!(session.cut().edge, 101_376);
+    let picture = session.retained_picture();
+    assert_eq!(picture.pitch, 896);
+    for (i, pixel) in picture.pixels.chunks_exact(4).enumerate() {
+        let expected: u32 = if i < 224 * 128 {
+            0xff00_0047
+        } else {
+            0xff00_0000
+        };
+        assert_eq!(pixel, expected.to_ne_bytes());
+    }
+    let portrait = picture.pixels.to_vec();
+    session.capture_rewind().unwrap();
+    let slot = session.save_named_slot("one").unwrap();
+    let expected = run(&mut session, 1);
+    assert_eq!(expected.first, [792]);
+    session.capture_rewind().unwrap();
+    session.video.pixels.fill(0);
+    session.rewind(1).unwrap();
+    assert_eq!(session.retained_picture().pixels, portrait);
+    assert_eq!(run(&mut session, 1).frames, expected.frames);
+    session.video.pixels.fill(0);
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&slot))
+        .unwrap();
+    assert_eq!(session.retained_picture().pixels, portrait);
+    let replay = run(&mut session, 1);
+    assert_eq!(replay.first, expected.first);
+    assert_eq!(replay.frames, expected.frames);
+}
+
+#[test]
 fn cps2_pcm_indices_and_picture_survive_restore() {
     let game = REGISTRY.game("cps2_test").unwrap();
     let regions = top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap();

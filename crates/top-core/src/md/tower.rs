@@ -21,7 +21,7 @@
 use core::{cmp::Ordering, marker::PhantomData};
 
 use top_state::Stateful;
-use top_time::{DomainId, DomainTimebase, Time};
+use top_time::{DomainId, Time};
 
 use super::{ConsoleSlot, MdMachine, NoExpansion};
 use crate::exec::{Composition, Exec, Execution, RunFault, TableKind};
@@ -98,9 +98,6 @@ pub trait Shape: 'static {
     fn joint_order(_machine: &Self::Machine, _a: Time, _b: Time) -> Option<Ordering> {
         None
     }
-    fn cd_observation_clock(_machine: &Self::Machine) -> Option<(DomainTimebase, bool)> {
-        None
-    }
 
     /// Run one host interval. It names the execution split and the variants
     /// of the two units; a combination not named here is never compiled.
@@ -154,10 +151,6 @@ where
 
     fn joint_order(machine: &Self::Machine, a: Time, b: Time) -> Option<Ordering> {
         <(S, E) as Shape>::joint_order(machine, a, b)
-    }
-
-    fn cd_observation_clock(machine: &Self::Machine) -> Option<(DomainTimebase, bool)> {
-        <(S, E) as Shape>::cd_observation_clock(machine)
     }
 
     #[allow(clippy::inline_always)] // Every run passes here; it must not become a call.

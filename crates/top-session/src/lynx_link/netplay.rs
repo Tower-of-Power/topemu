@@ -4,7 +4,7 @@
 use alloc::{collections::BTreeMap, vec::Vec};
 
 use sha2::{Digest, Sha256};
-use top_host_api::{AudioSink, EventError, StateError};
+use top_host_api::{AudioSink, CoreSession, EventError, ExecutionIdentity, StateError};
 
 use super::{LYNX_FRAME_CUT, LynxInput, LynxLinkSession, LynxSeat, SEATS, StateHash, submit_input};
 
@@ -12,8 +12,9 @@ use super::{LYNX_FRAME_CUT, LynxInput, LynxLinkSession, LynxSeat, SEATS, StateHa
 /// The opening Positional digest binds the layout, epoch, ordered durable
 /// images and initial state. The machine fingerprint binds the ordered media,
 /// firmware, seat configuration and anchor.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LynxPeerIdentity {
+    pub execution: ExecutionIdentity,
     pub protocol_version: u8,
     pub frame_cut: u8,
     pub machine_fingerprint: [u8; 16],
@@ -133,6 +134,35 @@ pub struct LynxNetplaySession {
     fields: BTreeMap<u64, Field>,
 }
 
+impl LynxLinkSession {
+    /// Opening evidence over every seat, including ordered durable images.
+    ///
+    /// # Errors
+    /// Refuses a warm, modified or unreportable session.
+    pub fn netplay_identity(&mut self) -> Result<LynxPeerIdentity, LynxNetplayError> {
+        self.check_edit().map_err(|_| StateError::Refused)?;
+        if self.cut().edge != 0
+            || self
+                .seats
+                .iter()
+                .any(|seat| seat.informed || !seat.patches.is_empty())
+        {
+            return Err(StateError::Refused.into());
+        }
+        let report = self
+            .execution()
+            .filter(top_host_api::ExecutionReport::valid)
+            .ok_or(StateError::Refused)?;
+        Ok(LynxPeerIdentity {
+            execution: report.identity,
+            protocol_version: 2,
+            frame_cut: LYNX_FRAME_CUT,
+            machine_fingerprint: self.system.lynx_link_fingerprint(),
+            opening_sha256: Sha256::digest(self.save_state()?).into(),
+        })
+    }
+}
+
 impl LynxNetplaySession {
     /// Start at the cold cut. Set `max_prediction` to zero for lockstep.
     ///
@@ -141,23 +171,13 @@ impl LynxNetplaySession {
     /// overlays, or a failure to serialize the opening state.
     pub fn new(
         mut session: LynxLinkSession,
+        peers: &[LynxPeerIdentity],
         max_prediction: u16,
     ) -> Result<Self, LynxNetplayError> {
-        session.check_edit().map_err(|_| StateError::Refused)?;
-        if session.cut().edge != 0
-            || session
-                .seats
-                .iter()
-                .any(|seat| seat.informed || !seat.patches.is_empty())
-        {
-            return Err(StateError::Refused.into());
+        let identity = session.netplay_identity()?;
+        if peers.is_empty() || peers.iter().any(|peer| *peer != identity) {
+            return Err(StateError::Incompatible.into());
         }
-        let identity = LynxPeerIdentity {
-            protocol_version: 1,
-            frame_cut: LYNX_FRAME_CUT,
-            machine_fingerprint: session.system.lynx_link_fingerprint(),
-            opening_sha256: Sha256::digest(session.save_state()?).into(),
-        };
         let confirmed_hash = session.state_hash()?;
         session.detached = true;
         Ok(Self {
@@ -173,8 +193,8 @@ impl LynxNetplaySession {
     }
 
     #[must_use]
-    pub const fn peer_identity(&self) -> LynxPeerIdentity {
-        self.identity
+    pub const fn peer_identity(&self) -> &LynxPeerIdentity {
+        &self.identity
     }
 
     #[must_use]

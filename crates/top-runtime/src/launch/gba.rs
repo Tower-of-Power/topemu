@@ -752,6 +752,10 @@ impl GbaDesktop {
 }
 
 impl CoreSession for GbaDesktop {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        self.session.execution()
+    }
+
     fn info(&self) -> &CoreInfo {
         self.session.info()
     }

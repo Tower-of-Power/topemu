@@ -13,6 +13,7 @@ pub mod clock;
 pub mod controls;
 mod debug;
 mod entries;
+mod execution;
 pub mod gb;
 pub mod guest;
 pub mod keyboard;
@@ -31,6 +32,7 @@ pub use entries::{
     IntegrityClaim, cheat_entry, entry_binds, entry_list, entry_list_with, patch_entry,
     refused_class,
 };
+pub use execution::{ExecutionData, ExecutionIdentity, ExecutionProfile, ExecutionReport};
 pub use keys::{DeviceKeys, KeySet};
 pub use saves::{SaveDecl, SaveId};
 pub use top_bus::{
@@ -140,6 +142,11 @@ pub trait CoreSession {
     /// # Errors
     /// Returns the refusal `push_event` would return for the same event.
     fn reset(&mut self, kind: ResetKind) -> Result<(), EventError>;
+    /// The choice and frozen schedule actually running (ADR-0076). A foreign
+    /// or unconverted core supplies no evidence and cannot support a claim.
+    fn execution(&self) -> Option<ExecutionReport> {
+        None
+    }
     fn integrity(&self) -> IntegrityReport;
     /// Guest diagnostics found since the last call (`guest`). They describe
     /// the running program, never change emulation, and each kind is

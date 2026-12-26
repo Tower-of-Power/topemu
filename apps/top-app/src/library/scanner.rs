@@ -129,6 +129,8 @@ pub(crate) struct Scanner {
     edits: HashMap<Source, (Option<Stamp>, Listed, bool)>,
     // IDs survive refreshes and keep Enter attached to the focused game.
     ids: HashMap<Source, GameId>,
+    // A cabinet launch of the same ZIP is a second target.
+    mvs_ids: HashMap<Source, GameId>,
     // The titles of the build. No scan changes them and no cache holds them.
     built_in: Vec<(GameId, built_in::Entry)>,
 }
@@ -206,7 +208,7 @@ impl Scanner {
 
     /// An id that no file and no title of the build has.
     fn next_id(&self) -> GameId {
-        GameId((self.ids.len() + self.built_in.len()) as u64 + 1)
+        GameId((self.ids.len() + self.mvs_ids.len() + self.built_in.len()) as u64 + 1)
     }
 
     /// List the titles of the build. One that is listed already stays.
@@ -464,15 +466,21 @@ impl Scanner {
     /// [`Self::built_in`]. A remembered file with no system to be
     /// listed under is not among them.
     pub(crate) fn listed(&mut self) -> Vec<(GameId, &Listed)> {
-        let built_in = self.built_in.len();
+        let mut next = self.next_id();
         self.files
             .values()
             .flat_map(|file| &file.games)
             .filter(|game| game.is_listed())
             .map(|game| {
-                let id = self.ids.get(&game.source).copied().unwrap_or_else(|| {
-                    let id = GameId((self.ids.len() + built_in) as u64 + 1);
-                    self.ids.insert(game.source.clone(), id);
+                let ids = if game.is_mvs_row() {
+                    &mut self.mvs_ids
+                } else {
+                    &mut self.ids
+                };
+                let id = ids.get(&game.source).copied().unwrap_or_else(|| {
+                    let id = next;
+                    next.0 += 1;
+                    ids.insert(game.source.clone(), id);
                     id
                 });
                 (id, game)
@@ -590,7 +598,14 @@ impl Scanner {
         self.files
             .values()
             .flat_map(|file| &file.games)
-            .find(|game| self.ids.get(&game.source) == Some(&id))
+            .find(|game| {
+                let ids = if game.is_mvs_row() {
+                    &self.mvs_ids
+                } else {
+                    &self.ids
+                };
+                ids.get(&game.source) == Some(&id)
+            })
     }
 
     /// Remove one file's rows now, as a rescan would once it finds the file

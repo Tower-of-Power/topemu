@@ -6323,6 +6323,81 @@ fn the_status_bar_names_the_console_buttons_that_start_a_game() {
     assert!(quiet.find(Role::Button, &chip).is_none());
 }
 
+/// The chip points to the same panel as the quick menu, even if a player
+/// removed every binding. A replay already supplies its own keys.
+#[test]
+fn start_keys_open_the_keyboard_or_keypad_from_the_status_bar() {
+    use top_session::{coleco, intv, odyssey2};
+    use top_ui::shell::{MovieMode, MovieReading, StartKeys};
+
+    for (device, bindings, label, scene) in [
+        (
+            &odyssey2::KEYBOARD,
+            "0–9",
+            "Start keys · 0–9 · Console keyboard",
+            "status-start-keyboard",
+        ),
+        (
+            &coleco::HAND_KEYS,
+            "1–8, Keypad 1–8",
+            "Start keys · 1–8, Keypad 1–8 · Keypad",
+            "status-start-keypad",
+        ),
+        (
+            &intv::KEYS,
+            "0–9, Keypad *, Keypad 0–9, …",
+            "Start with 0–9, Keypad *, Keypad 0–9, … or the disc · Keypad",
+            "status-start-keypad-disc",
+        ),
+        (
+            &odyssey2::KEYBOARD,
+            "0–3, 5–9, Q",
+            "Start keys · 0–3, 5–9, Q · Console keyboard",
+            "status-start-keys-remapped",
+        ),
+        (
+            &coleco::HAND_KEYS,
+            "",
+            "Start keys · Keypad",
+            "status-start-keys-unbound",
+        ),
+    ] {
+        let keys = StartKeys {
+            device,
+            bindings: bindings.into(),
+        };
+        let mut model = running(&EMPTY);
+        model.audience = top_ui::shell::Audience::Player;
+        model.status.keypad = true;
+        model.status.start_keys = Some(&keys);
+        let mut gallery = gallery();
+        gallery.frame(model, [], |_, _| {});
+        let shown = gallery.see().frame(model, [], |_, _| {});
+        shown.dump(scene);
+        assert!(description(&shown, label).contains("Settings → Controls"));
+        let click = shown.click(Role::Button, label);
+        let clicked = gallery.frame(model, [click], |_, _| {});
+        assert!(
+            clicked
+                .output
+                .commands
+                .contains(&ShellCommand::ToggleKeypad)
+        );
+        model.status.movie = Some(MovieReading {
+            mode: MovieMode::Playing,
+            turn: 1,
+            end: 100,
+            rerecords: 0,
+            tainted: false,
+            unchecked: false,
+            diverged: false,
+        });
+        gallery.frame(model, [], |_, _| {});
+        let replay = gallery.frame(model, [], |_, _| {});
+        assert!(replay.find(Role::Button, label).is_none());
+    }
+}
+
 /// A shaded copy into the sample bitmap's rows.
 fn jag_blit() -> top_host_api::JagBlit {
     use top_host_api::{JagBlit, JagBlitEnd};
@@ -6972,11 +7047,13 @@ fn jaguar_bios_settings_and_controls_screens() {
     }
 }
 
-/// The panels of the three families that have one.
-const PANELS: [&top_host_api::DeviceKeys; 3] = [
+/// The keyboards and keypads that players can press on screen.
+const PANELS: [&top_host_api::DeviceKeys; 5] = [
     &top_session::A5200_KEYPAD,
     &top_session::jag::KEYPAD,
     &top_session::odyssey2::KEYBOARD,
+    &top_session::coleco::HAND_KEYS,
+    &top_session::intv::KEYS,
 ];
 
 /// A keyboard wider than those, with Shift on two caps.

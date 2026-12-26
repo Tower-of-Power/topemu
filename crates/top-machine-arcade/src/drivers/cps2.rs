@@ -21,7 +21,7 @@
 //! - MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
 //!   src/mame/capcom/cps2.cpp:1134-1202,1422-1476,1572-1654,1694-1706.
 
-use crate::{Parameters, Sink, state::BoardConfig};
+use crate::{Parameters, Sink, state::DriverConfig};
 use alloc::{boxed::Box, vec};
 use top_arcade::{
     BoardId, CabinetInput, CabinetSwitches as Switch, ClockRatio, DriverInfo, GameDef,
@@ -112,7 +112,7 @@ impl Cabinet {
         )
         .map_err(|_| StateError::Identity)?;
         Ok(Box::new(Self {
-            params: Parameters::new(&DRIVER, &[], regions, BoardConfig::Cps2(*board.config())),
+            params: Parameters::new(&DRIVER, &[], regions, DriverConfig::Cps2(*board.config())),
             board,
             pixels: vec![0; WIDTH * HEIGHT].into(),
         }))
