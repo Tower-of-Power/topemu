@@ -44,7 +44,7 @@ a bus check alone cannot establish that the device accepts the access.
 |---|---|
 | Read add, DnAD bit 8 | 1 advances four bytes. Only external area 4 (A I/O) permits 0, fixed. Read update requires 1 even there |
 | Write add, DnAD bits 2–0 | Codes 0–7 mean 0, 2, 4, 8, 16, 32, 64, 128 bytes. C requires 2. B permits all eight without update |
-| Write update enabled | B requires code 1, C code 2. The A table allows 2, or 0 in area 4 without update, but P1 still bars A writes |
+| Write update enabled | B requires code 1, C code 2. P19 lists 2 for A as well. Without update P18 lists 2 for A and also 0 in area 4. P1 still bars A writes |
 | B destination | Apply the stride per 16-bit write. Code 1 places the two halves consecutively. VDP1 registers require word accesses |
 
 Byte counts can have unaligned ends (official S p. 16). For example, four
@@ -61,7 +61,7 @@ effects and register writeback outside the contract remain
   timer 1, sound request or sprite draw end. Factor 7 additionally requires
   the start bit. One retrigger waits for completion. Never rewrite an active
   level's registers. P23 warns of a hang for DnMD or DnAD.
-- **Official**. Service order is **2, 1, 0**. A higher level waits for
+- **Official** (S pp. 41, 47–48). Service order is **2, 1, 0**. A higher level waits for
   hand-over, interrupts the lower transfer and releases it to resume.
   Priority is guaranteed for at most two channels including DSP DMA.
   Starting 2 during 1 risks malfunction. Three channels lose the priority
@@ -179,8 +179,9 @@ predict Z and V both set. Contrast `0 − 1` (S and C, no new V) and
   prefetched word. MVI to PC saves its successor in TOP. BTM branches
   to TOP for nonzero LOP. LPS repeats the following word LOP + 1 times.
   The software models budget one instruction per two system clocks
-  (consensus M6, Y4). Both decrement BTM from zero to `FFF` despite
-  S p. 154 specifying no action at zero (disputed, M6, Y4). Documented
+  (consensus M6, Y4). On BTM, both and MiSTer decrement LOP from zero
+  to `FFF` despite S p. 154 specifying no action at zero (disputed,
+  M6, Y4, F4). Documented
   conditions test Z, S, C or T0. ZS accepts either flag, NZS requires
   both clear (S pp. 122–131, 143–152, M6, Y4).
 - **Consensus** (M5–M6, Y3–Y4). A signed RX × RY uses the old inputs.
@@ -190,8 +191,8 @@ predict Z and V both set. Contrast `0 − 1` (S and C, no new V) and
   at most once. Explicit CT writes override that increment. A D1 store
   into a bank read in parallel is suppressed. Test counter side effects
   separately, especially with an odd CT and an immediate store.
-- **Conflicts** (M5, Y3). On simultaneous X and D1 writes to RX or P,
-  Mednafen gives D1 the last write, Ymir protects X. Undefined ALU codes
+- **Conflicts** (M5, Y3, F4). On simultaneous X and D1 writes to RX or P,
+  Mednafen gives D1 the last write. Ymir and MiSTer protect X. Undefined ALU codes
   7, C, D and E pass AC through with flags unchanged and leave the other
   fields active in both. Unassigned D1 destinations 8 and 9 discard the
   write, but a source can still advance CT. Both supply all ones for
@@ -222,10 +223,11 @@ with fetch and END during a program load remain **unknown**.
 | CPU or DSP action | Rule and evidence |
 |---|---|
 | PPAF `+80`, 32-bit write | EX (16) starts or stops. EP (25) pauses and PR (26) releases an executing program. ES (17) steps and LE (15) loads PC from bits 7–0 only when stopped (official S pp. 51–52) |
-| Combined write while running | Both models give EP precedence over PR and bypass the normal EX/ES update on pause commands. Mednafen applies LE independently after the step decision. Ymir checks LE first and refuses it while running unpaused (M8, Y6). Exact ordering unknown |
+| Combined write while running | All three give EP precedence over PR and bypass the normal EX/ES update on pause commands. Mednafen applies LE independently after the step decision. Ymir checks LE first and refuses it while running unpaused. MiSTer requires old EX clear for both step and PC load (M8, Y6, F4). Exact ordering unknown |
+| Paused readback | All three report EX clear while paused. A paused DSP can retain its execution state for PR to resume (consensus M8, Y6, F4) |
 | PPD `+84`, PDA `+88`, PDD `+8C` | With execution stopped, PPD writes and increments PC. PDA selects bank in bits 7–6 and word in 5–0. PDD reads or writes then increments the port address. Running accesses are prohibited (official S pp. 53–54). Both models ignore running PPD/PDD writes, return all ones on PDD reads and still accept PDA (M8, Y6) |
 | END versus ENDI | Both clear EX in ordinary execution. ENDI sets E and requests vector `45`, level A. Starting with E still set prevents another end interrupt (official S pp. 27, 52, 88, 157–158, P26, M6, M8, Y4) |
-| PPAF read | Returns T0, S, Z, C, V, E in bits 23–18, EX in 16 and PC in 7–0. Clears V and E. Reading during execution may lose the end interrupt (official S pp. 51–52, P36). Mednafen drops the DSP request line on read. Ymir clears the two flags (M8, Y6) |
+| PPAF read | Returns T0, S, Z, C, V, E in bits 23–18, EX in 16 and PC in 7–0. Clears V and E. Reading during execution may lose the end interrupt (official S pp. 51–52, P36). Mednafen drops the DSP request line on read. MiSTer drives it from E. Ymir clears the two flags separately from SCU interrupt status (M8, Y6, F4) |
 
 For [U-4832](../../unknowns/U-4832-saturn-scu-dsp-flags-and-control.md),
 capture flags after stopping. Run a separate interrupt experiment without
@@ -244,7 +246,8 @@ polling PPAF, then add a single read at successive offsets around ENDI.
   - **M2** `scu.inc:598–653,1400–1421,1485–1547`.
   - **M3** `scu.inc:56–62,840–988,1010–1182,1285–1317`.
   - **M4** `scu.inc:1445–1481,1550–1747`.
-  - **M5** `scu_dsp_gen.cpp:38–217,219–336`.
+  - **M5** `scu_dsp_gen.cpp:38–217,219–341`,
+    `scu_dsp_gentab.inc:1920–1924,3290–3294,3564–3568,3838–3842`.
   - **M6** `scu.inc:1754–1783`, `scu_dsp_common.inc:154–238`,
     `scu_dsp_jmp.cpp:33–40`, `scu_dsp_mvi.cpp:35–85`, `scu_dsp_misc.cpp:33–68`.
   - **M7** `scu.inc:64–70,1851–2021`.
@@ -252,14 +255,16 @@ polling PPAF, then add a single read at successive offsets around ENDI.
 - [Ymir](https://github.com/StrikerX3/Ymir/tree/e12c8689a1fb8d85d679315abc815a6add9fd310/libs/ymir-core)
   at `e12c8689a1fb8d85d679315abc815a6add9fd310`. Under `libs/ymir-core/`,
   source files are in `src/ymir/hw/scu/`, headers in `include/ymir/hw/scu/`.
-  - **Y1** `scu_defs.hpp:81–99`, `scu.cpp:627–674,701–804,886–1042`.
+  - **Y1** `scu_defs.hpp:81–99`, `scu_dma.hpp:64–78`,
+    `scu.cpp:264–294,627–674,701–841,886–1042`.
   - **Y2** `scu.cpp:142–174,676–700,1049–1173`.
   - **Y3** `scu_dsp.hpp:108–255`, `scu_dsp.cpp:352–495`.
   - **Y4** `scu_dsp.hpp:258–310,332–333`, `scu_dsp.cpp:80–136,339–350,498–531,600–641`.
   - **Y5** `scu_dsp.hpp:382–389`, `scu_dsp.cpp:142–253,545–598`.
-  - **Y6** `scu.cpp:1271–1301,2137–2158`, `scu_dsp.hpp:45–103`.
+  - **Y6** `scu.cpp:233–238,1271–1301,2137–2158`, `scu_dsp.hpp:45–103`.
 - [Saturn MiSTer](https://github.com/MiSTer-devel/Saturn_MiSTer/tree/964714a0655ca10321c735da2dfb7d828d9966e0/rtl/Saturn/SCU)
   at `964714a0655ca10321c735da2dfb7d828d9966e0`, relative to `rtl/Saturn/SCU/`.
   - **F1** `SCU.sv:1941–2049,2205–2241,2756`.
   - **F2** `SCU.sv:731–735,761,794,1536–1575,1795–1939,2292–2317`.
   - **F3** `DSP.sv:118–190,204–207,248`.
+  - **F4** `DSP.sv:231–260,334–401,549–626`.
