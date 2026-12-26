@@ -4,6 +4,7 @@
 
 use alloc::boxed::Box;
 
+use sha2::{Digest, Sha256};
 use top_bus::DevicePath;
 use top_core::gb::cart::GbCart;
 use top_joybus::{
@@ -13,7 +14,7 @@ use top_joybus::{
 };
 use top_n64::cartridge::{Chips, SaveKind, Slot};
 use top_n64::pi::CartridgeBus;
-use top_state::{MemBlock, MemClass, MemId, Pod};
+use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::civil::CivilTime;
 
 /// Controller ports.
@@ -106,14 +107,94 @@ pub(crate) struct Plugs {
     pub controllers: [Option<Controller>; PORTS],
     pub paks: [PakState; PORTS],
     pub pak_memory: [MemBlock; PORTS],
-    // Transfer Pak state and mounted Game Boy cartridge. Intentionally not
-    // persisted in savestates yet (deferred to a follow-up PR so `PakState`,
-    // `schemas/n64.lock`, and `standalone_ids/n64.rs` stay unchanged).
-    pub transfer_mounted: [bool; PORTS],
-    pub transfer_paks: [TransferPak; PORTS],
-    // Boxed so four empty slots add only 32 bytes to `Plugs`/`Machine` instead
-    // of four full `GbCart` structs (which overflowed the test thread stack).
-    pub transfer_carts: [Option<Box<GbCart>>; PORTS],
+    pub transfers: [TransferSlot; PORTS],
+}
+
+/// The kernel fixes block geometry at power-on. Reserve the largest supported
+/// cartridge (MBC6 SRAM, flash and hidden bytes) per connector. Unused pages
+/// stay zero and take no page payload in a file.
+const TRANSFER_BYTES: usize = 0x8000 + 0x10_0000 + 256;
+
+pub(crate) struct TransferSlot {
+    pub pak: Option<TransferPak>,
+    pub unit: Option<[u8; 32]>,
+    pub identity: Option<[u8; 32]>,
+    pub cart: Option<Box<GbCart>>,
+    pub memory: MemBlock,
+}
+
+impl TransferSlot {
+    fn new(port: usize) -> Self {
+        let id = MemId {
+            path: [8, u8::try_from(port + 1).unwrap_or(1), 2, 0],
+            key: 1,
+        };
+        Self {
+            pak: None,
+            unit: None,
+            identity: None,
+            cart: None,
+            memory: MemBlock::new(id, MemClass::Durable, TRANSFER_BYTES),
+        }
+    }
+
+    fn remove(&mut self) -> Option<Box<GbCart>> {
+        self.pak = None;
+        self.unit = None;
+        self.identity = None;
+        let _ = self.memory.fill(0, self.memory.len(), 0);
+        self.cart.take()
+    }
+
+    fn mount(&mut self, cart: Option<Box<GbCart>>, unit: Option<[u8; 32]>) {
+        self.remove();
+        self.pak = Some(TransferPak::new());
+        self.unit = unit;
+        self.identity = cart.as_ref().map(|cart| {
+            let config = cart.config();
+            let mut hash = Sha256::new();
+            hash.update([
+                config.mapper as u8,
+                u8::from(config.battery),
+                u8::from(config.menu_at_start),
+            ]);
+            hash.update((config.ram_bytes as u64).to_be_bytes());
+            hash.update(cart.rom());
+            hash.finalize().into()
+        });
+        self.cart = cart;
+        self.sync_memory();
+    }
+
+    /// The Joybus adapter is the only writer between mount and restore.
+    fn sync_memory(&mut self) {
+        if let Some(ram) = self.cart.as_ref().and_then(|cart| cart.ram_block()) {
+            let copied = self.memory.write(0, ram.bytes());
+            debug_assert!(copied);
+        }
+    }
+
+    fn keep(&mut self, before: &Self) -> Result<(), StateError> {
+        if before.pak.is_none() {
+            return Ok(());
+        }
+        let cart = if let Some(old) = &before.cart {
+            let mut cart = Box::new(
+                GbCart::with_config(old.config(), old.rom().into(), None, self.memory.id())
+                    .map_err(|_| StateError::Layout)?,
+            );
+            if let Some(block) = cart.ram_block_mut() {
+                let _ = block.write(0, &before.memory.bytes()[..block.len()]);
+            }
+            cart.restore(&old.scalars())?;
+            cart.reset();
+            Some(cart)
+        } else {
+            None
+        };
+        self.mount(cart, before.unit);
+        Ok(())
+    }
 }
 
 /// Adapts a Game Boy [`GbCart`] to the Transfer Pak's 64 KiB cartridge bus.
@@ -215,9 +296,7 @@ impl Plugs {
             controllers: [None; PORTS],
             paks: [PakState::default(); PORTS],
             pak_memory,
-            transfer_mounted: [false; PORTS],
-            transfer_paks: [TransferPak::new(); PORTS],
-            transfer_carts: [None, None, None, None],
+            transfers: core::array::from_fn(TransferSlot::new),
         }
     }
 
@@ -261,9 +340,7 @@ impl Plugs {
             Some(Pak::Memory(contents)) => (kind::MEMORY, Some(contents)),
             Some(Pak::Rumble) => (kind::RUMBLE, None),
         };
-        self.transfer_mounted[port] = false;
-        self.transfer_paks[port] = TransferPak::new();
-        self.transfer_carts[port] = None;
+        self.transfers[port].remove();
         self.paks[port] = PakState {
             kind,
             rumble: RumblePak::default(),
@@ -282,45 +359,48 @@ impl Plugs {
         &mut self,
         port: usize,
         cart: Option<GbCart>,
+        unit: Option<[u8; 32]>,
     ) -> Result<(), PathError> {
+        if cart
+            .as_ref()
+            .and_then(GbCart::ram_block)
+            .is_some_and(|block| block.len() > TRANSFER_BYTES)
+        {
+            return Err(PathError);
+        }
         let controller = self.controllers[port].as_mut().ok_or(PathError)?;
         controller.set_pak(true);
         self.paks[port] = PakState::default();
         let _ = with_block(&mut self.pak_memory[port], |bytes| bytes.fill(0));
-        self.transfer_mounted[port] = true;
-        self.transfer_paks[port] = TransferPak::new();
-        self.transfer_carts[port] = cart.map(Box::new);
+        self.transfers[port].mount(cart.map(Box::new), unit);
         Ok(())
     }
 
     /// Whether a Transfer Pak is mounted in `port`.
     pub(crate) const fn has_transfer_pak(&self, port: usize) -> bool {
-        self.transfer_mounted[port]
+        self.transfers[port].pak.is_some()
     }
 
     /// The Game Boy cartridge mounted inside the Transfer Pak in `port`, if any.
     pub(crate) fn transfer_pak_cartridge(&self, port: usize) -> Option<&GbCart> {
-        self.transfer_carts[port].as_deref()
+        self.transfers[port].cart.as_deref()
     }
 
     /// Unmounts the Transfer Pak in `port` (if any) and returns its Game Boy
     /// cartridge so the host can retain any RAM written through the pak.
     pub(crate) fn take_transfer_pak(&mut self, port: usize) -> Result<Option<GbCart>, PathError> {
-        if !self.transfer_mounted[port] {
+        if !self.has_transfer_pak(port) {
             return Ok(None);
         }
         let controller = self.controllers[port].as_mut().ok_or(PathError)?;
         controller.set_pak(false);
-        self.transfer_mounted[port] = false;
-        self.transfer_paks[port] = TransferPak::new();
-        Ok(self.transfer_carts[port].take().map(|cart| *cart))
+        Ok(self.transfers[port].remove().map(|cart| *cart))
     }
 
     /// Plugs in what another console has in its controller ports and keeps the
     /// battery-backed cartridge clock. The controllers, Rumble Paks and bank
-    /// registers lose their power. Transfer Paks are not copied because
-    /// `GbCart` is not cloneable; the host must remount them after a cycle.
-    pub(crate) fn keep(&mut self, before: &Self) {
+    /// registers lose their power, including those of a Transfer Pak.
+    pub(crate) fn keep(&mut self, before: &Self) -> Result<(), StateError> {
         if self.clock_present && before.clock_present {
             self.clock = before.clock;
             self.clock_cycles = before.clock_cycles;
@@ -334,7 +414,7 @@ impl Plugs {
                     stick_y: before_ctrl.stick_y,
                     ..Controller::default()
                 };
-                controller.set_pak(before_ctrl.pak_present && !before.transfer_mounted[port]);
+                controller.set_pak(before_ctrl.pak_present);
                 controller
             });
             self.paks[port] = PakState {
@@ -342,16 +422,10 @@ impl Plugs {
                 rumble: RumblePak::default(),
                 pak: ControllerPak::default(),
             };
-            self.transfer_mounted[port] = false;
-            self.transfer_paks[port] = TransferPak::new();
-            self.transfer_carts[port] = None;
-            if !before.transfer_mounted[port] {
-                let contents = before.pak_memory[port].bytes();
-                let _ = with_block(&mut self.pak_memory[port], |bytes| {
-                    bytes.copy_from_slice(contents);
-                });
-            }
+            self.transfers[port].keep(&before.transfers[port])?;
+            let _ = self.pak_memory[port].write(0, before.pak_memory[port].bytes());
         }
+        Ok(())
     }
 
     /// The bytes of the Controller Pak in a port, if there is one.
@@ -388,12 +462,17 @@ impl Plugs {
             controller.recentre();
             return Answer::Silent;
         };
-        let length = if self.transfer_mounted[channel] {
+        let slot = &mut self.transfers[channel];
+        let length = if let Some(pak) = &mut slot.pak {
             let mut port = TransferPort {
-                pak: &mut self.transfer_paks[channel],
-                cart: self.transfer_carts[channel].as_deref_mut(),
+                pak,
+                cart: slot.cart.as_deref_mut(),
             };
-            controller.answer(sent, reply, &mut port)
+            let length = controller.answer(sent, reply, &mut port);
+            if sent.first().copied().and_then(Command::decode) == Some(Command::WritePak) {
+                slot.sync_memory();
+            }
+            length
         } else {
             let state = &mut self.paks[channel];
             let uses_pak = matches!(

@@ -354,7 +354,7 @@ fn a_rumble_pak_moves_the_motor_of_its_port() {
     let boot = boot(program.cartridge());
     let mut session = N64Session::boot(boot, NonZeroU64::MIN, &Serial).unwrap();
     assert_eq!(session.levels(), Some(&[][..]));
-    assert_eq!(session.socket_devices(SOCKET).len(), 3);
+    assert_eq!(session.socket_devices(SOCKET).len(), 4);
     plug(&mut session, 0, "rumble-pak").unwrap();
     assert_eq!(session.controls(SOCKET), Some(&RUMBLE_PAK));
     let level = |strength| {
@@ -559,36 +559,15 @@ fn what_a_program_writes_is_offered_after_a_confirmed_field_only() {
     assert!(session.saves().detached(card_medium(1)).is_none());
 }
 
-#[test]
-fn a_test_program_writes_and_reads_two_controller_pak_banks() {
-    fn frame(command: &[u8]) -> [u8; 64] {
-        let mut frame = [0; 64];
-        frame[..command.len()].copy_from_slice(command);
-        frame[command.len()] = 0xfe;
-        frame[63] = 1;
-        frame
-    }
+fn frame(command: &[u8]) -> [u8; 64] {
+    let mut frame = [0; 64];
+    frame[..command.len()].copy_from_slice(command);
+    frame[command.len()] = 0xfe;
+    frame[63] = 1;
+    frame
+}
 
-    let mut write_bank0 = [0x11; 38];
-    write_bank0[..5].copy_from_slice(&[35, 1, 0x03, 0x00, 0x35]);
-    let mut select_bank1 = [0x01; 38];
-    select_bank1[..5].copy_from_slice(&[35, 1, 0x03, 0x80, 0x01]);
-    let mut write_bank1 = [0x22; 38];
-    write_bank1[..5].copy_from_slice(&[35, 1, 0x03, 0x00, 0x35]);
-    let mut read_block = [0; 38];
-    read_block[..5].copy_from_slice(&[3, 33, 0x02, 0x00, 0x35]);
-    let mut select_bank0 = [0x00; 38];
-    select_bank0[..5].copy_from_slice(&[35, 1, 0x03, 0x80, 0x01]);
-    let frames = [
-        frame(&[1, 3, 0x00, 0xff, 0xff, 0xff]), // 0: announce pak
-        frame(&write_bank0),                    // 1: bank 0[0x0020] = 0x11
-        frame(&select_bank1),                   // 2: select bank 1
-        frame(&write_bank1),                    // 3: bank 1[0x0020] = 0x22
-        frame(&read_block),                     // 4: read bank 1[0x0020] -> 0x6100
-        frame(&select_bank0),                   // 5: select bank 0
-        frame(&read_block),                     // 6: read bank 0[0x0020] -> 0x6180
-    ];
-
+fn joybus_program(frames: &[[u8; 64]]) -> Box<[u8]> {
     let mut program = Program(Vec::new());
     program.memory();
     // Copy all frames from cartridge ROM 0x1000_1000 to RDRAM 0x5000 via PI DMA.
@@ -613,6 +592,32 @@ fn a_test_program_writes_and_reads_two_controller_pak_banks() {
         image[start..start + 64].copy_from_slice(bytes);
     }
 
+    image
+}
+
+#[test]
+fn a_test_program_writes_and_reads_two_controller_pak_banks() {
+    let mut write_bank0 = [0x11; 38];
+    write_bank0[..5].copy_from_slice(&[35, 1, 0x03, 0x00, 0x35]);
+    let mut select_bank1 = [0x01; 38];
+    select_bank1[..5].copy_from_slice(&[35, 1, 0x03, 0x80, 0x01]);
+    let mut write_bank1 = [0x22; 38];
+    write_bank1[..5].copy_from_slice(&[35, 1, 0x03, 0x00, 0x35]);
+    let mut read_block = [0; 38];
+    read_block[..5].copy_from_slice(&[3, 33, 0x02, 0x00, 0x35]);
+    let mut select_bank0 = [0x00; 38];
+    select_bank0[..5].copy_from_slice(&[35, 1, 0x03, 0x80, 0x01]);
+    let frames = [
+        frame(&[1, 3, 0x00, 0xff, 0xff, 0xff]), // 0: announce pak
+        frame(&write_bank0),                    // 1: bank 0[0x0020] = 0x11
+        frame(&select_bank1),                   // 2: select bank 1
+        frame(&write_bank1),                    // 3: bank 1[0x0020] = 0x22
+        frame(&read_block),                     // 4: read bank 1[0x0020] -> 0x6100
+        frame(&select_bank0),                   // 5: select bank 0
+        frame(&read_block),                     // 6: read bank 0[0x0020] -> 0x6180
+    ];
+
+    let image = joybus_program(&frames);
     let mut two_bank_boot = boot(image);
     two_bank_boot.cards[0] = Some(vec![0; 2 * CONTROLLER_PAK_BYTES]);
     let mut session = N64Session::boot(two_bank_boot, NonZeroU64::MIN, &Serial).unwrap();
@@ -770,4 +775,141 @@ fn both_boot_paths_have_a_reset_button() {
     session.reset(ResetKind::Soft).unwrap();
     let state = session.device_state(DevicePath::CONSOLE).unwrap();
     assert_eq!(state.actions, 0);
+}
+
+fn transfer_insert(unit: u8, image: [u8; 32]) -> HostEventKind {
+    HostEventKind::Insert {
+        path: SOCKET,
+        device: N64_TRANSFER_PAK,
+        medium: [unit; 32],
+        image,
+        protected: false,
+        away: 0,
+    }
+}
+
+fn transfer_image(session: &mut N64Session, marker: u8) -> [u8; 32] {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 9; // ROM, RAM and battery
+    rom[0x149] = 2; // 8 KiB
+    rom[0x150] = marker;
+    let bytes = transfer_first_image(session.saves(), 0, rom.into()).unwrap();
+    assert_eq!(bytes.len(), 32 + 8192);
+    session.saves().shelve(bytes.into())
+}
+
+#[test]
+fn transfer_pak_rejects_missing_images_and_other_units_atomically() {
+    let mut session = session();
+    run(&mut session);
+    let first = transfer_image(&mut session, 1);
+    // The port's own Controller Pak still occupies the socket.
+    assert_eq!(
+        event(&mut session, transfer_insert(1, first)),
+        Err(EventError::Refused)
+    );
+    plug(&mut session, 0, "controller").unwrap();
+    let empty = session.save_bytes(StateContext::File).unwrap();
+    let before = session.state_hash().unwrap();
+    let short = session.saves().shelve(vec![0; 31].into());
+    let missing_rom = session.saves().shelve(vec![0; 32].into());
+    for image in [[0; 32], short, missing_rom] {
+        assert_eq!(
+            event(&mut session, transfer_insert(1, image)),
+            Err(EventError::Refused)
+        );
+        assert_eq!(session.state_hash().unwrap(), before);
+        assert_eq!(session.saves().unit(transfer_medium(0)), None);
+    }
+    event(&mut session, transfer_insert(1, first)).unwrap();
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    let fitted = session.state_hash().unwrap();
+    assert_eq!(
+        session.load_bytes(StateContext::File, &empty),
+        Err(StateError::OtherUnit {
+            at: SOCKET,
+            unit: None
+        })
+    );
+    assert_eq!(session.state_hash().unwrap(), fitted);
+    plug(&mut session, 0, "rumble-pak").unwrap();
+    assert_eq!(session.saves().unit(transfer_medium(0)), None);
+    plug(&mut session, 0, "controller").unwrap();
+    event(&mut session, transfer_insert(2, first)).unwrap();
+    let other = session.state_hash().unwrap();
+    assert_ne!(other, fitted);
+    assert_eq!(
+        session.load_bytes(StateContext::File, &saved),
+        Err(StateError::OtherUnit {
+            at: SOCKET,
+            unit: Some([1; 32])
+        })
+    );
+    assert_eq!(session.state_hash().unwrap(), other);
+    session.set_device(0, N64_NOTHING).unwrap();
+    assert_eq!(session.saves().unit(transfer_medium(0)), None);
+}
+
+#[test]
+fn transfer_pak_writes_survive_power_and_reinsertion_and_replay() {
+    fn write(word: u16, value: u8) -> [u8; 64] {
+        let [high, low] = word.to_be_bytes();
+        let mut bytes = [value; 38];
+        bytes[..5].copy_from_slice(&[35, 1, 3, high, low]);
+        frame(&bytes)
+    }
+    let program = joybus_program(&[
+        frame(&[1, 3, 0, 0, 0, 0]),
+        write(0x8001, 0x84), // power
+        write(0xb010, 1),    // access
+        write(0xa00c, 2),    // GB 0x8000..0xbfff
+        write(0xe016, 0x5a), // GB 0xa000
+    ]);
+    let mut session = N64Session::boot(boot(program), NonZeroU64::MIN, &Serial).unwrap();
+    plug(&mut session, 0, "controller").unwrap();
+    let first = transfer_image(&mut session, 7);
+    event(&mut session, transfer_insert(3, first)).unwrap();
+    let id = transfer_medium(0);
+    let before = session.save_bytes(StateContext::File).unwrap();
+    run(&mut session);
+    let after = session.state_hash().unwrap();
+    let written = session.save_bytes(StateContext::File).unwrap();
+    let newest = session.saves().image(id).unwrap().to_vec();
+    assert_eq!(&newest[32..64], &[0x5a; 32]);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.socket_device(SOCKET), Some(N64_TRANSFER_PAK));
+    assert_eq!(session.saves().unit(id), Some([3; 32]));
+    let cart = session
+        .system()
+        .machine()
+        .transfer_pak_cartridge(SOCKET)
+        .unwrap();
+    assert_eq!(&cart.ram_bytes()[..32], &[0x5a; 32]);
+    session.load_bytes(StateContext::File, &written).unwrap();
+    assert_eq!(session.state_hash().unwrap(), after);
+    event(
+        &mut session,
+        HostEventKind::Attach {
+            path: SOCKET,
+            device: N64_NO_PAK,
+        },
+    )
+    .unwrap();
+    assert_eq!(session.saves().unit(id), None);
+    assert!(
+        session
+            .saves()
+            .waiting()
+            .any(|w| w.out && w.key == SaveKey::Unit([3; 32]))
+    );
+    assert_eq!(
+        event(&mut session, transfer_insert(3, first)),
+        Err(EventError::Refused)
+    );
+    let image = session.saves().shelve(newest.into());
+    event(&mut session, transfer_insert(3, image)).unwrap();
+    session.load_bytes(StateContext::File, &before).unwrap();
+    assert!(session.saves().detached(id).is_some());
+    run(&mut session);
+    assert_eq!(session.state_hash().unwrap(), after);
 }

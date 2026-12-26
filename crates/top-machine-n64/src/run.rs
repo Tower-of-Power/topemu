@@ -89,7 +89,7 @@ impl N64 {
     ) -> Result<System<Self>, LaunchError> {
         let before = system.machine();
         let mut machine = Machine::new_with_pak_banks(before.launch(), before.pak_banks())?;
-        machine.keep_plugs(before);
+        machine.keep_plugs(before).map_err(LaunchError::State)?;
         Self::start(machine, instance)
     }
 
@@ -220,8 +220,7 @@ pub trait N64Ext {
     /// Mounts a Transfer Pak (with or without a Game Boy cartridge) in the
     /// connector of a controller. Replacing an already mounted Transfer Pak
     /// discards its Game Boy cartridge (including RAM writes); call
-    /// [`Self::n64_take_transfer_pak`] first to keep it. Until Transfer Pak
-    /// savestate persistence is implemented, `power_cycle` also drops it.
+    /// [`Self::n64_take_transfer_pak`] first to keep it. A power cycle leaves it fitted.
     ///
     /// # Errors
     /// Refuses a path without a controller, and a provisional machine.
@@ -229,6 +228,17 @@ pub trait N64Ext {
         &mut self,
         path: DevicePath,
         cartridge: Option<top_core::gb::cart::GbCart>,
+    ) -> Result<(), HostError>;
+
+    /// Mounts a cartridge with the host's unit tag for state admission (ADR-0070).
+    ///
+    /// # Errors
+    /// Refuses a path without a controller, and a provisional machine.
+    fn n64_insert_transfer_pak(
+        &mut self,
+        path: DevicePath,
+        cartridge: top_core::gb::cart::GbCart,
+        unit: [u8; 32],
     ) -> Result<(), HostError>;
 
     /// Unmounts the Transfer Pak in the connector of a controller (if any) and
@@ -342,7 +352,17 @@ impl N64Ext for System<N64> {
         cartridge: Option<top_core::gb::cart::GbCart>,
     ) -> Result<(), HostError> {
         self.access(&owner::KEY)
-            .admit(|machine| Ok(machine.set_transfer_pak(path, cartridge)?))
+            .admit(|machine| Ok(machine.set_transfer_pak(path, cartridge, None)?))
+    }
+
+    fn n64_insert_transfer_pak(
+        &mut self,
+        path: DevicePath,
+        cartridge: top_core::gb::cart::GbCart,
+        unit: [u8; 32],
+    ) -> Result<(), HostError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.set_transfer_pak(path, Some(cartridge), Some(unit))?))
     }
 
     fn n64_take_transfer_pak(

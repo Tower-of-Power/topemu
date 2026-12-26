@@ -12,7 +12,8 @@
 //! | console | the reset button |
 //!
 //! `Attach` changes a port or a connector while the machine runs. It does not
-//! plug a Controller Pak in: that has data, and `Insert` for it waits until a
+//! fit a Transfer Pak with a cartridge, which takes `Insert`, or plug a
+//! Controller Pak in: that has data, and `Insert` for it waits until a
 //! pak of this console is a unit with a tag (ADR-0070 §2.4). The option of the
 //! port plugs in the pak of that port, as the setting of the game does.
 
@@ -40,6 +41,8 @@ pub const N64_NO_PAK: u32 = 0;
 pub const N64_CONTROLLER_PAK: u32 = 1;
 /// A pak with a motor.
 pub const N64_RUMBLE_PAK: u32 = 2;
+/// A Transfer Pak with a Game Boy cartridge, fitted by `Insert`.
+pub const N64_TRANSFER_PAK: u32 = 3;
 
 /// A port with what the controller in it holds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -194,6 +197,7 @@ pub(super) fn paks() -> Vec<PortDevice> {
         (N64_NO_PAK, "Nothing"),
         (N64_CONTROLLER_PAK, "Controller Pak"),
         (N64_RUMBLE_PAK, "Rumble Pak"),
+        (N64_TRANSFER_PAK, "Transfer Pak"),
     ]
     .map(|(id, label)| PortDevice {
         id,
@@ -291,6 +295,7 @@ impl PortSet for N64Session {
         }
         if device != before {
             self.collect_cards();
+            self.remove_transfer(port)?;
             self.system
                 .n64_set_controller(DevicePath::port(port), device == N64_CONTROLLER)
                 .map_err(|_| ControlError::Invalid)?;
@@ -322,6 +327,9 @@ impl PortSet for N64Session {
     fn socket_device(&self, path: DevicePath) -> Option<u32> {
         if path.port >= PORTS || path != connector(path.port) {
             return None;
+        }
+        if self.system.machine().has_transfer_pak(path) {
+            return Some(N64_TRANSFER_PAK);
         }
         match self.choice(path.port) {
             PortChoice::Nothing => None,

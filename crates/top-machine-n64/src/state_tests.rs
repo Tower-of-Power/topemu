@@ -47,7 +47,7 @@ fn every_instance_is_registered_in_path_order() {
     let mut seen = Witness(Vec::new(), Vec::new());
     Machine::visit(&mut machine().scalars(), &mut seen).unwrap();
     assert!(seen.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
-    assert_eq!(seen.0.len(), 18);
+    assert_eq!(seen.0.len(), 26);
     assert!(seen.0.iter().all(|(_, tag)| tag.starts_with(b"N6")));
     let rows: Vec<_> = seen
         .1

@@ -49,16 +49,18 @@ mod present;
 mod saves;
 #[cfg(test)]
 mod tests;
+mod transfer;
 
 pub use input::{
     CONSOLE, CONTROLLER, N64_CONTROLLER, N64_CONTROLLER_PAK, N64_NO_PAK, N64_NOTHING,
-    N64_RUMBLE_PAK, PORTS, RUMBLE_PAK,
+    N64_RUMBLE_PAK, N64_TRANSFER_PAK, PORTS, RUMBLE_PAK,
 };
 pub use options::{
     Fitting, N64_EXPANSION_PAK_KEY, N64_PORT_KEYS, N64_SAVE_KEY, N64_STANDARD_KEY, OPTION_KEYS,
     n64_option_schema,
 };
 pub use saves::{SAVES, card_medium, cartridge_medium};
+pub use transfer::{transfer_first_image, transfer_medium};
 
 use input::PortChoice;
 use present::Picture;
@@ -389,9 +391,21 @@ impl N64Session {
             .map_err(file_error)?;
         let mut directory = Directory::try_new(chunks).map_err(file_error)?;
         self.collect_cards();
-        self.system
+        if let Err(error) = self
+            .system
             .n64_load_file(bytes, &mut scratch, &mut directory)
-            .map_err(file_error)?;
+        {
+            if error
+                == file::Error::Scalar(top_state::StateError::IncompatibleOption(
+                    top_core::n64::OTHER_TRANSFER,
+                ))
+            {
+                let units = scratch.scalars().transfer_units();
+                self.saves
+                    .same_units((0..PORTS).map(transfer_medium).zip(units))?;
+            }
+            return Err(file_error(error));
+        }
         self.after_restore();
         self.saves_restored(match context {
             StateContext::SameInstance => Lineage::Retained,
@@ -482,6 +496,14 @@ impl CoreSession for N64Session {
         match event.kind {
             HostEventKind::Reset(kind) => self.reset(kind),
             HostEventKind::Attach { path, device } => self.attach(path, device),
+            HostEventKind::Insert {
+                path,
+                device: N64_TRANSFER_PAK,
+                medium,
+                image,
+                protected: false,
+                away: 0,
+            } => self.insert_transfer(path, medium, &image),
             HostEventKind::Option { key, value } if self.set_option(&key, &value) => Ok(()),
             _ => Err(EventError::Unsupported),
         }
