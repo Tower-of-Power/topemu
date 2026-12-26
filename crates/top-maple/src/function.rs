@@ -3,9 +3,10 @@
 //!
 //! ## Function codes
 //!
-//! A device implements up to three functions. Each is one bit of a 32-bit
-//! word, numbered here as in the specification. Official \[2], recalled; the
-//! controller's bit is official \[5] §3.2.
+//! A device can advertise up to three functions in a 32-bit mask. These
+//! are the first ten assignments, in specification bit order. Official
+//! \[2] §3.6.2 fig. 3-15 for bits 0–6. The figure reserves bits 7–9,
+//! assigned by the device ID sections of FT7, FT8 and FT9 in \[2].
 //!
 //! | Bit | Function | Typical device |
 //! |---|---|---|
@@ -14,7 +15,7 @@
 //! | 2 | LCD | Memory unit screen |
 //! | 3 | Timer | Memory unit clock and sounder |
 //! | 4 | Audio input | Microphone |
-//! | 5 | AR gun | Not sold |
+//! | 5 | AR gun | Artificial retina gun |
 //! | 6 | Keyboard | Keyboard |
 //! | 7 | Gun | Light gun |
 //! | 8 | Vibration | Vibration pack |
@@ -23,7 +24,9 @@
 //! ## Device status block
 //!
 //! The payload of the device status reply is 28 words (112 bytes).
-//! Official \[5] §5.1 and §6.2; byte order of the currents: \[3], U-5274.
+//! Official \[2] §§3.6, 6.1.5, 7.2 and \[5] §§5.1, 6.2. For the two currents
+//! the table follows \[3]. The examples in \[2] §7.2 and \[6] §4.4 show
+//! the high byte first. Wire order remains open (U-5274).
 //!
 //! | Bytes | Field |
 //! |---|---|
@@ -31,8 +34,8 @@
 //! | 4..16 | Three function definition words, for the functions in descending bit order (same byte order) |
 //! | 16 | Area code bit mask |
 //! | 17 | Connector direction |
-//! | 18..48 | Product name, 30 characters, space padded |
-//! | 48..108 | Licence string, 60 characters, space padded |
+//! | 18..48 | Product name, 30 bytes, space padded |
+//! | 48..108 | Licence string, 60 bytes, space padded |
 //! | 108..110 | Standby current, units of 0.1 mA, little-endian |
 //! | 110..112 | Maximum current, units of 0.1 mA, little-endian |
 //!

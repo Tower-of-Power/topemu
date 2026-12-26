@@ -9,6 +9,8 @@
 //!
 //! A profile chooses both the chip and the PCB decode. The generic RA E8 40 declaration distinguishes neither
 //! chip families nor wiring without a board profile.
+//! Boards with their own decode can drive [`Eeprom24c`] directly. Both
+//! interfaces use the same serial engine and page programming rules.
 //!
 //! # Register / port map
 //!
@@ -128,6 +130,8 @@
 use top_state::{MemBlock, pod_enum, pod_struct};
 
 pub(crate) mod parallel;
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -205,6 +209,88 @@ impl Eeprom {
             straps,
             page_ticks: ticks_per_ms.saturating_mul(ms),
         }
+    }
+}
+
+/// Device properties shared by the cartridge bus and the two-line interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SerialConfig {
+    part: Part,
+    straps: u8,
+    page_ticks: u32,
+}
+
+impl From<Eeprom> for SerialConfig {
+    fn from(board: Eeprom) -> Self {
+        Self {
+            part: board.part,
+            straps: board.straps,
+            page_ticks: board.page_ticks,
+        }
+    }
+}
+
+/// A 24C device independent of the board's address and data bus wiring.
+/// The board owns the persistent [`MemBlock`] and supplies the same block
+/// on every call. A copy of the device holds the complete serial transaction,
+/// including any page still being programmed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Eeprom24c {
+    config: SerialConfig,
+    serial: Serial,
+}
+
+impl Eeprom24c {
+    /// Power on with both lines released. `straps` holds A2..A0 (the part
+    /// ignores pins used as address bits). `page_ticks` is the duration of
+    /// one page program in the board's time unit, per dirty page on 24C65.
+    /// Returns `None` for more than three pin bits or a zero duration.
+    #[must_use]
+    pub const fn new(part: Part, straps: u8, page_ticks: u32) -> Option<Self> {
+        if straps > 7 || page_ticks == 0 {
+            return None;
+        }
+        Some(Self {
+            config: SerialConfig {
+                part,
+                straps,
+                page_ticks,
+            },
+            serial: Serial::cold(),
+        })
+    }
+
+    /// Resolved SDA. The line is high only when both sides release it.
+    #[must_use]
+    pub const fn sda(&self) -> bool {
+        self.serial.line()
+    }
+
+    /// The next page completion in board ticks, if programming.
+    #[must_use]
+    pub const fn deadline(&self) -> Option<u64> {
+        self.serial.deadline
+    }
+
+    /// Complete programming through `at` even if neither line changes.
+    /// Supply ticks in nondecreasing order across both entry points.
+    ///
+    /// # Panics
+    /// If the block length differs from [`Part::capacity`].
+    pub fn advance(&mut self, at: u64, memory: &mut MemBlock) {
+        assert_eq!(memory.len(), usize::from(self.config.part.capacity()));
+        self.serial.advance(self.config, at, memory);
+    }
+
+    /// Apply the host's SCL and SDA levels (`true` releases SDA) after
+    /// completing any programming due at this tick. Returns resolved SDA.
+    ///
+    /// # Panics
+    /// If the block length differs from [`Part::capacity`].
+    pub fn drive(&mut self, scl: bool, sda: bool, at: u64, memory: &mut MemBlock) -> bool {
+        self.advance(at, memory);
+        self.serial.lines(self.config, scl, sda, at, memory);
+        self.sda()
     }
 }
 
@@ -294,7 +380,8 @@ impl Serial {
         self.sda && !self.pull_low
     }
 
-    pub(crate) fn advance(&mut self, cfg: Eeprom, to: u64, mem: &mut MemBlock) {
+    pub(crate) fn advance(&mut self, cfg: impl Into<SerialConfig>, to: u64, mem: &mut MemBlock) {
+        let cfg = cfg.into();
         while let Some(edge) = self.deadline.filter(|&edge| edge <= to) {
             let dirty = if cfg.part == Part::C24c65 {
                 // Flush populated cache pages in increasing order from the
@@ -317,7 +404,15 @@ impl Serial {
         }
     }
 
-    pub(crate) fn lines(&mut self, cfg: Eeprom, scl: bool, sda: bool, now: u64, mem: &MemBlock) {
+    pub(crate) fn lines(
+        &mut self,
+        cfg: impl Into<SerialConfig>,
+        scl: bool,
+        sda: bool,
+        now: u64,
+        mem: &MemBlock,
+    ) {
+        let cfg = cfg.into();
         let before = self.line();
         let old_scl = self.scl;
         self.scl = scl;
@@ -340,7 +435,7 @@ impl Serial {
         }
     }
 
-    fn stop(&mut self, cfg: Eeprom, now: u64) {
+    fn stop(&mut self, cfg: SerialConfig, now: u64) {
         self.phase = Phase::Idle;
         self.pull_low = false;
         if self.dirty != 0 && self.deadline.is_none() {
@@ -348,7 +443,7 @@ impl Serial {
         }
     }
 
-    fn rise(&mut self, cfg: Eeprom) {
+    fn rise(&mut self, cfg: SerialConfig) {
         match self.phase {
             Phase::Control | Phase::High | Phase::Low | Phase::Receive => {
                 self.shift = (self.shift << 1) | u8::from(self.sda);
@@ -408,7 +503,7 @@ impl Serial {
         self.pull_low = byte & (0x80 >> self.bits) == 0;
     }
 
-    fn receive(&mut self, cfg: Eeprom, byte: u8) -> Phase {
+    fn receive(&mut self, cfg: SerialConfig, byte: u8) -> Phase {
         let part = cfg.part;
         match self.phase {
             Phase::Control => {

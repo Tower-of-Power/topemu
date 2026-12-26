@@ -9,7 +9,7 @@ use top_cd32::map::{Region, UNANSWERED, cia_register, custom_register, decode};
 use top_cd32::ram;
 use top_cia8520::Register;
 use top_cia8520::access::{RELEASE_DELAY, access};
-use top_m68020::bus::{Port, Transfer};
+use top_m68020::bus::{FC_CPU, Port, Transfer};
 use top_paula::pot::{DISCHARGE_LINES_NTSC, DISCHARGE_LINES_PAL};
 
 use crate::Standard;
@@ -47,6 +47,9 @@ pub(crate) enum Way {
 
 /// What ends the transfer.
 pub(crate) fn way(transfer: Transfer, overlay: bool) -> Way {
+    if transfer.function_code == FC_CPU {
+        return Way::Direct;
+    }
     match decode(transfer.driven_address(), overlay) {
         Region::ChipRam | Region::Custom | Region::Identification => Way::Slot,
         Region::CiaA | Region::CiaB => Way::Adapter,
@@ -94,6 +97,15 @@ impl Machine {
                 Way::Direct => {
                     if !transfer.waiting {
                         return;
+                    }
+                    // CPU space never selects the ROM at $FFFFFx or RAM at
+                    // a breakpoint number. Only the sequencer can identify
+                    // a real acknowledge, since MOVES can also drive FC=7.
+                    if transfer.function_code == FC_CPU {
+                        if !self.cpu.autovector_interrupt() && !self.cpu.reject_breakpoint() {
+                            self.cpu.complete_waiting_transfer(UNANSWERED, Port::Long);
+                        }
+                        continue;
                     }
                     let (data, port) = self.direct_access(transfer);
                     self.cpu.complete_waiting_transfer(data, port);

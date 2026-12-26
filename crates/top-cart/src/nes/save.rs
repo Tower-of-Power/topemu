@@ -33,10 +33,10 @@ impl BatteryRam {
         self.0
     }
 
-    /// Cold-boot image when no save exists, using the version 1 zero-fill policy.
+    /// Cold-boot image. Datach EEPROMs start erased, other saves use version 1 zero-fill.
     #[must_use]
     pub fn fresh(self) -> Box<[u8]> {
-        vec![0; self.0.bytes].into_boxed_slice()
+        vec![if self.0.mapper == 157 { 0xff } else { 0 }; self.0.bytes].into_boxed_slice()
     }
 
     /// Validate the raw `.sav` format with optional separately recorded SHA-256.

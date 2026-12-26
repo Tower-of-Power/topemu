@@ -4,6 +4,7 @@
 //!
 //! Portable and positional images use the NESB family (ADR-0029 §7).
 //! Family BASIC adds an optional NESK chunk and working tape memory.
+//! Datach adds NDAT for the reader, leaving NESC unchanged on every board.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
@@ -32,8 +33,8 @@ use top_time::{DomainId, NesTimebase, Time};
 use crate::System;
 
 use super::{
-    CassetteKey, FamilyBasicKey, FdsBoard, FdsDiskEvent, NESC_CHUNK, NESC_VERSION, Nes, NesBoard,
-    NesBoardTrait, NesCartState, RicohCpu, apu_stub,
+    CassetteKey, DatachState, FamilyBasicKey, FdsBoard, FdsDiskEvent, NESC_CHUNK, NESC_VERSION,
+    Nes, NesBoard, NesBoardTrait, NesCartState, RicohCpu, apu_stub,
     dma::DmaState,
     ext::{NesExt, NesStateExt},
     machine::{NesBoardScalars, NesMachine, NesPowerOnError},
@@ -43,6 +44,10 @@ use super::{
     shutter::Shutter,
     sunsoft5b::Sunsoft5bAudio,
 };
+
+const DATACH_PATH: [u8; 4] = [8, 0, 0, 0];
+const DATACH_CHUNK: [u8; 4] = *b"NDAT";
+const DATACH_VERSION: u16 = 1;
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
 const CORE1_VERSION: u16 = 6;
@@ -127,6 +132,9 @@ impl Stateful for NesMachine {
         if let Some(device) = &mut self.family_basic {
             device.state = src.family_basic;
         }
+        if let (NesBoard::Tier2(board), Some(state)) = (&mut self.cart, src.datach) {
+            board.restore_datach(state);
+        }
     }
 
     fn validate(s: &NesSnapshotScalars, config: &NesConfig) -> Result<(), StateError> {
@@ -141,7 +149,7 @@ impl Stateful for NesMachine {
             }
             vrc7.validate_shape(config.profile.timing())?;
         }
-        s.validate_family_basic(*config, s.bus.core.mixer.at())
+        s.validate_devices(*config, s.bus.core.mixer.at())
     }
 
     fn validate_cut(
@@ -163,7 +171,7 @@ impl Stateful for NesMachine {
             }
             vrc7.validate_at_cut(config.profile.timing(), cut.edge)?;
         }
-        s.validate_family_basic(*config, cut.edge)?;
+        s.validate_devices(*config, cut.edge)?;
         validate_receipt(&s.bus.core, *config, cut.edge)
     }
 
@@ -182,6 +190,12 @@ impl Stateful for NesMachine {
             family_basic::VERSION.put(w);
             FamilyBasicState::describe(w);
         }
+        if self.cart.datach_state().is_some() {
+            w.put(&DATACH_PATH);
+            w.put(&DATACH_CHUNK);
+            DATACH_VERSION.put(w);
+            DatachState::describe(w);
+        }
     }
 
     fn positional_scalar_len(&self) -> usize {
@@ -191,12 +205,20 @@ impl Stateful for NesMachine {
             } else {
                 0
             }
+            + if self.cart.datach_state().is_some() {
+                DatachState::WIRE_LEN
+            } else {
+                0
+            }
     }
 
     fn put_positional<W: Put>(&self, scalars: &NesSnapshotScalars, w: &mut W) {
         scalars.bus.put(w);
         if self.config.family_basic {
             scalars.family_basic.put(w);
+        }
+        if let Some(state) = &scalars.datach {
+            state.put(w);
         }
     }
 
@@ -220,6 +242,13 @@ impl Stateful for NesMachine {
                 ),
             );
         }
+        if let Some(state) = &scalars.datach {
+            f(
+                DATACH_PATH,
+                DATACH_CHUNK,
+                top_state::scalar_hash(DATACH_PATH, DATACH_CHUNK, state),
+            );
+        }
     }
 
     fn get_positional<R: Get>(
@@ -231,6 +260,10 @@ impl Stateful for NesMachine {
         scalars.family_basic = FamilyBasicState::ABSENT;
         if self.config.family_basic {
             scalars.family_basic.get(r)?;
+        }
+        scalars.datach = self.cart.datach_state();
+        if let Some(state) = &mut scalars.datach {
+            state.get(r)?;
         }
         self.validate_mounted(scalars)
     }
@@ -296,6 +329,11 @@ impl NesMachine {
             return Err(StateError::InvalidScalar);
         }
         self.validate_cart_and_audio(&scalars.bus.core)?;
+        if let NesBoard::Tier2(board) = &self.cart
+            && !board.valid_datach_pins(&scalars.bus.core.cart.tier2, scalars.datach.as_ref())
+        {
+            return Err(StateError::InvalidScalar);
+        }
         if scalars.bus.host.events.iter().any(|event| {
             event
                 .event(self.config.profile)
@@ -1194,10 +1232,15 @@ pub struct NesSnapshotScalars {
     bus: NesBusContinuation,
     #[id(2)]
     family_basic: FamilyBasicState,
+    #[id(3)]
+    datach: Option<DatachState>,
 }
 
 impl NesSnapshotScalars {
-    fn validate_family_basic(&self, config: NesConfig, edge: u64) -> Result<(), StateError> {
+    fn validate_devices(&self, config: NesConfig, edge: u64) -> Result<(), StateError> {
+        if !self.bus.core.cart.tier2.valid_datach(self.datach.as_ref()) {
+            return Err(StateError::InvalidScalar);
+        }
         if config.family_basic
             && self.bus.core.joy.expansion_device != NesExpansionDevice::Unplugged
         {
@@ -1219,6 +1262,7 @@ impl NesMachine {
                     .as_ref()
                     .map(super::vrc7_audio::Vrc7Audio::save_state),
             },
+            datach: self.cart.datach_state(),
             family_basic: self
                 .family_basic
                 .as_ref()
@@ -1575,6 +1619,12 @@ impl FileMachine for NesMachine {
                 &mut s.family_basic,
             )?;
         }
+        if s.datach.is_some() != self.cart.datach_state().is_some() {
+            return Err(Error::Scalar(StateError::InvalidScalar));
+        }
+        if let Some(state) = &mut s.datach {
+            visit(v, DATACH_PATH, DATACH_CHUNK, DATACH_VERSION, state)?;
+        }
         self.validate_mounted(s)?;
         Ok(())
     }
@@ -1614,7 +1664,8 @@ fn visit<T: Pod, V: Visitor>(
 #[derive(Clone, Copy)]
 pub struct NesBootMedia<'a> {
     pub patch_digests: &'a [[u8; 32]],
-    /// Initial raw battery RAM, if supplied by the host.
+    /// Initial raw battery RAM, if supplied by the host. When both chips
+    /// are present the cartridge bytes precede the internal chip bytes.
     pub battery_ram: Option<&'a [u8]>,
     /// Optional base image for the configured Family BASIC recorder.
     pub tape: Option<&'a NesTapeImage>,

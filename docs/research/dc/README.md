@@ -2,38 +2,47 @@
 # Sega Dreamcast: hardware research
 
 - **Date:** 2026-12-23
-- **Status:** research note for a system that has no code yet. The plan built on it is [plan.md](plan.md).
+- **Status:** Hardware survey for the [Dreamcast plan](plan.md). R-01 reviewed the provisional tables on 2026-12-26.
 - **Scope:** the Dreamcast console only. The arcade boards built from the same chips (NAOMI, NAOMI 2, Atomiswave and the others) are out of scope by owner decision; the chip crates do not prevent them.
 - **Unknown range:** U-5200..U-5299. Sub-ranges: 5200..5219 SH-4, 5220..5249 Holly and PowerVR2, 5250..5259 AICA, 5260..5269 GD-ROM, 5270..5279 Maple and its devices, 5280..5289 boot ROM, flash and board, 5290..5299 network and link.
 
-**Provenance of the original survey.** Written from documentation-class sources only: the Hitachi / Renesas SH7750 manuals, Sega's developer documentation for the console, the ARM and Sanyo datasheets, public hardware wikis and reverse-engineering write-ups, and the documentation of test programs. The author did not open the source code of any emulator, any vendor source, or a disassembly of any firmware. The run that produced this note was one hour long: most of it was written from the author's recollection of those documents and was not re-read against them in the session. Such claims are marked `recalled`; a later research ticket (group R of the plan) re-reads each table against its document before code depends on it.
+The original survey used documentation and marked facts written from memory.
+R-01 checked those entries against the editions below. The SH-4 and AICA
+manuals describe the chips. Sega's system manual and board drawings identify
+which features the console uses. Where software supplies evidence, the
+references name the revision. No console measurements were made in this review.
 
-**Checked against R3 (2026-12-24).** The full text of R3 was read for the memory map, the CORE, tile accelerator, Maple, GD-ROM and AICA registers and the control pad. The rows marked `official` for R3 agree with it. Corrected in the crates: the boot and flash ROM have no image in the upper half of area 0; the reset values of `SPG_CONTROL`, `Y_COEFF`, `FB_BURSTCTRL` and the three `SDRAM` registers; `SPG_TRIGGER_POS` is read only; the bank bit field of `TEXT_CONTROL` has five bits.
+The [earlier R3 review](https://github.com/Tower-of-Power/topemu/pull/3863)
+corrected the ROM mapping, reset values for `SPG_CONTROL`, `Y_COEFF`,
+`FB_BURSTCTRL` and three SDRAM registers, read-only `SPG_TRIGGER_POS`
+and the five-bit bank field in `TEXT_CONTROL`.
 
-**Checked after writing (2026-12-23).** The following were compared with the public pages of R9 after this note and the skeleton crates were written, and agree: the eight 64 MiB areas and what each holds; the Maple frame header, address bits, command codes 1 to 12 and 14 with the five error replies, the ten function codes, the 112-byte device status block; the controller condition bytes and button bits; the sync totals (H 857 / V 524 for NTSC and VGA, H 863 / V 624 for PAL, as count minus one); the cable select pins on port bits 9 and 8; the 3.3 V serial levels with RTS / CTS. One conflict was found: R9's memory page gives the flash ROM as 256K, where this note says 128 KiB (the size programs see through the five partitions); see U-5282. Not found on the pages read, so still `recalled` and attributed to R11 rather than R9: the flash partition layout, the real-time clock registers and epoch, Maple command 13, the bit positions of the Maple command table entry. R9's GD-ROM page describes the disc areas and their sizes (about 35 MB in 4 minutes, about 1 GB in 112 minutes), no register or command.
-
-Confidence levels follow [CLEAN-ROOM.md](../../process/CLEAN-ROOM.md): `official` (manufacturer document), `consensus` (several independent secondary sources agree), `secondary` (one secondary source), `recalled` (see above; the level the document would give is named after it), `unknown`.
+[Confidence](../../process/CLEAN-ROOM.md) is `official` for manufacturer
+documentation, `consensus` for independent agreement, `single-source` for
+one software reference and `unknown` for open questions. Older survey entries
+use `secondary` for a single secondary account. `Inferred` marks a deduction.
 
 ## References
 
 | # | Source |
 | --- | --- |
-| R1 | Hitachi / Renesas, *SH7750, SH7750S, SH7750R Group Hardware Manual* (REJ09B0366): sections 2 (programming model), 3 (MMU), 4 (caches and store queues), 5 (exceptions), 6 (FPU), 10 (clock oscillation circuits), 12 (TMU), 13 (BSC), 14 (DMAC), 15 (SCI), 16 (SCIF), 19 (INTC), appendix A (address list). |
-| R2 | Hitachi / Renesas, *SH-4 Software Manual* (REJ09B0318, earlier ADE-602-156): sections 7 (instruction set), 8 (pipelining, issue rates and latencies), 9 (instruction descriptions). |
-| R3 | Sega, *Dreamcast / Dev.Box System Architecture* (developer documentation, 1999): chapter 2 (system mapping, interrupts, DMA, Maple, G1, G2), chapter 3 (CORE, tile accelerator, parameter formats, registers), chapter 4 (peripheral device specification). |
-| R4 | Sega, *Maple Bus Specification* and the per-function device specifications (controller, storage, LCD, timer, vibration, keyboard, pointing, gun), developer documentation. |
+| R1 | Renesas, *SH7750, SH7750S, SH7750R Group User’s Manual: Hardware*, R01UH0456EJ0702 rev. 7.02, 2013 ([H in R-02](sh4.md)). Use the original SH7750 columns. |
+| R2 | Renesas, *SH-4 Software Manual*, REJ09B0318-0600 rev. 6.00, 2006 ([S in R-02](sh4.md)). |
+| R3 | Sega, *Dreamcast / Dev.Box System Architecture*, preliminary, 2 September 1999. Ch. 2 covers mapping, SH-4 setup, DMA and interrupts, ch. 3 graphics, ch. 4 G1 and G2, ch. 5 Maple and ch. 8 the register lists. |
+| R4 | Sega, *Maple Bus 1.0 Standard Specification* rev. 0.82 and *Function Type Specifications* FT0–FT9, respectively rev. 0.90, 0.80, 0.81, 0.80, 1.00, 0.75, 0.90, 0.85, 0.80 and 0.91. |
 | R5 | Sega, *GD-ROM Protocol SPI (Sega Packet Interface) Specifications*, version 1.30, 12 January 1999, <https://segaretro.org/images/7/72/Cdif131e.pdf> (read in full 2026-12-24), and *GD-ROM Format Basic Specifications*, developer documentation. |
-| R6 | Yamaha, *AICA (XG) sound LSI specification* as distributed in Sega's developer documentation: register map, slot parameters, DSP, timers and interrupts. |
+| R6 | *AICA (FQ8005) Sound-block User’s Manual*, version 1.00, “Overview of AICA”, “Register Map”, “DSP” and revision history. |
 | R7 | ARM Ltd, *ARM7DI Data Sheet* (ARM DDI 0027): programmer's model (26-bit modes absent, 32-bit program and data space, `ARMv3` instruction set), signal and cycle descriptions. |
 | R8 | Sanyo, *LC86K87 / LC868700 series* 8-bit microcontroller datasheet and instruction manual (the processor of the Visual Memory unit). |
 | R9 | Marcus Comstedt, "Dreamcast Programming" pages, <https://mc.pp.se/dc/>: memory map, Maple bus, serial port, GD-ROM and IP.BIN, VMU hardware and flash layout, video cable sensing, MIL-CD scrambling. |
 | R10 | Sega Retro, "Sega Dreamcast/Technical specifications", "Sega Dreamcast/Hardware revisions", "GD-ROM", "MIL-CD", "Visual Memory Unit"; Wikipedia, "Dreamcast", "GD-ROM", "PowerVR", "AICA"; dreamcast.wiki hardware pages. |
-| R11 | KallistiOS documentation (the homebrew system library's manual and hardware notes; documentation, not an emulator). |
+| R11 | [KallistiOS](https://github.com/KallistiOS/KallistiOS/tree/bc311e9a9c470a6c61df24e86e1465867d629c6d/kernel/arch/dreamcast), paths under `kernel/arch/dreamcast/`. Video modes in `hardware/video.c:41–103,199–223,345–407`, clock in `hardware/rtc.c:17–77,119–154`, partitions and settings in `include/dc/flashrom.h:42–70` and `hardware/flashrom.c:197–220,393–411`, Maple in `include/dc/maple.h:134–181,269–275`. |
 | R12 | Realtek, *RTL8139C(L) datasheet*; Conexant / Rockwell *RCVDL56ACF / L3x* soft-modem data pump documentation; Fujitsu *MB86967* datasheet (Japanese 10 Mbit LAN adapter). |
 | R13 | ECMA-130 (CD-ROM), IEC 60908 (CD-DA and subcode), ISO 9660. |
 | R14 | Redump "Dreamcast dumping guide" and the MAME CHD metadata documentation (image formats that keep the high-density area). |
 | R15 | [The NGPC to Dreamcast link cable note](../ngp-dreamcast-link.md) of this repository. |
-| R16 | Flycast, WashingtonDC, MAME, Deecy and redream user documentation and compatibility notes (named as references only; no source read). |
+| R16 | Flycast, WashingtonDC, MAME, Deecy and redream user documentation and compatibility notes. |
+| R17 | Sega, Dreamcast service drawings, clock diagram p. 7-2 and VA0 CPU and DRAM schematic, IC101. [Document archive](https://github.com/luckyseoul/dreamcast-docs/tree/95e615b18bea66a909ffce52f30a5f56adc4b02c/files) under `service/`, R3 and R6 under `official/`, R4 under `kochise/CONTROLR/DOCS/`. |
 
 ## Processor
 
@@ -46,15 +55,18 @@ the limits of the guarantees for undefined FPU words.
 | --- | --- | --- |
 | Hitachi SH7091 (HD6417091), an SH-4 of the SH7750 group in a Sega-specific package. Little-endian on this board. | R3 ch. 1, R10 | `consensus` |
 | Clocks, as printed: CPU core 200 MHz, bus 100 MHz, peripheral module clock 50 MHz (the manual's frequency mode with ratios 1 : 1/2 : 1/4). | R1 s. 10, R3 ch. 2 | `official` |
-| The CPU core runs at 199.5 MHz ([ADR-0060](../../adr/0060-dreamcast-family.md) §2): a clock generator makes its input clock from a 13.5 MHz crystal, and the processor multiplies it by 6. | service manual (crystal), two measurements on consoles (rate) | `inferred`; U-5280 |
+| The model uses 199.5 MHz. The 13.5 MHz crystal feeds a generator whose CPU output is labelled 33.3 MHz. The SH-4 multiplies that input by six. The exact generator ratio remains open. | R17 p. 7-2, R3 §2.2.3 and fig. 8-12, [ADR-0060 §2](../../adr/0060-dreamcast-family.md) | `inferred`, [U-5280](../../unknowns/U-5280-dc-board-oscillators.md) |
 | Two-way issue with five or six basic stages and 16-bit instructions. | R2 §7.1 p143, [R-02](sh4.md) H §8.1 pp231–232 | `official` |
 | Register model: R0..R15 with R0..R7 banked twice (SR.RB), SR, SSR, SPC, GBR, VBR, SGR, DBR, MACH, MACL, PR, PC; FPU with FPSCR, FPUL and two banks of 16 single registers (FR / XF) that pair into 8 doubles (DR / XD) each; FPSCR.FR swaps the banks, FPSCR.SZ selects 64-bit FMOV, FPSCR.PR selects precision. | R1 s. 2, R2 s. 2 | `official` |
 | FIPR computes a four-element inner product and FTRV multiplies a 4×4 matrix by a vector. FSCA and FSRRA are absent from the editions checked in R-02. | R2 §§9.31, 9.47 pp270, 306, [R-02](sh4.md) | `official` for FIPR and FTRV, exact results open in U-5205. FSCA and FSRRA remain U-5201 and U-5203. |
 | MMU: 64-entry fully associative unified TLB and 4-entry instruction TLB, page sizes 1 KiB, 4 KiB, 64 KiB, 1 MiB, address-space identifier of 8 bits, single and multiple virtual memory modes. | R1 s. 3 | `official` |
 | Caches: 8 KiB instruction, 16 KiB operand, direct mapped, 32-byte lines; operand cache index mode and RAM mode; two 32-byte store queues at 0xE0000000..0xE3FFFFFF written back by PREF, with the target area taken from QACR0 / QACR1. | R1 s. 4 | `official` |
 | Exceptions: reset vector 0xA0000000; general exceptions at VBR + 0x100, TLB misses at VBR + 0x400, interrupts at VBR + 0x600; cause codes in EXPEVT and INTEVT; TRAPA code in TRA. | R1 s. 5 | `official` |
-| On-chip modules used by the console: TMU (three 32-bit down counters on the module clock divided by 4, 16, 64, 256 or 1024), DMAC (four channels; channel 2 is tied to the tile accelerator path, channel 0 to nothing visible), SCIF (rear serial connector), SCI (unused pins), INTC, RTC (not battery-backed on this board; the console clock is in the AICA), BSC (area wait and refresh settings; PDTRA general port reads the video cable), UBC, CPG / watchdog. | R1, R3 ch. 2, R9 | `recalled` (`official` for modules, `consensus` for wiring) |
-| The SH-4 instruction set contains every SH-2 instruction with the same encoding; SH-4 adds the FPU set, the banked-register and MMU control forms, PREF, MOVCA.L, the cache-block operations, SHAD / SHLD, and removes nothing. | R2 s. 7 | `recalled` (`official`) |
+| On-chip modules include the clock generator and watchdog, RTC, TMU, BSC, DMAC, SCI, SCIF, I/O ports, INTC and UBC. The BSC handles SDRAM refresh. Sega prohibits watchdog resets because they reset only the SH-4. | R1 §§10–16, 18–20, R3 §§2.2.3, 2.3.1 | `official` |
+| The three 32-bit TMU down counters can use the peripheral clock divided by 4, 16, 64, 256 or 1024. The chip also accepts TCLK and RTC output. On Dreamcast TCLK is pulled high and software must stop the SH-4 RTC, ruling out both sources and channel 2 input capture. | R1 §12.1.1 p. 337, R3 §2.2.3, [U-5287](../../unknowns/U-5287-dc-processor-mode-pins-and-rtc-crystal.md) | `official` |
+| Holly uses DMAC channel 0 for on-demand transfers to and from system RAM. Software must leave it alone. Channel 2 works with Holly in 32-byte bursts for polygon parameters, YUV conversion or direct texture writes. Channels 1 and 3 allow automatic or SCIF requests. | R1 §14.1, R3 §§2.2.3, 2.3.1, 2.6.4.1 fig. 2-3 | `official` |
+| The console uses the FIFO serial interface (SCIF) for external I/O and leaves SCI unused. | R3 §§1.3, 2.2.3, [R9 serial connector](https://mc.pp.se/dc/serifc.html) | `official` for interface, `secondary` for pinout |
+| Renesas specifies instruction-set compatibility with SH-2. SH-4 also supports floating point, banked registers, LDTLB, PREF, MOVCA.L, cache-block operations and SHAD / SHLD. Privilege, exception and timing rules must be checked separately. | R2 §1.1 table 1.1, §§2, 5, 7 and appendix A | `official` |
 
 ### What `top-sh7604` can share, and what it cannot
 
@@ -87,23 +99,45 @@ R3 §§3.4.11–12 and §8.4.2 (pp. 127–131, 361) settle the filter weights le
 
 ### Video timing
 
-All three outputs derive from a 27 MHz video clock; the pixel clock is 13.5 MHz for 15 kHz modes and 27 MHz for the 31 kHz mode (`recalled`, R3 ch. 3 and R9; the divider wiring is `consensus`).
+Sega gives these example settings in R3 §3.5.1 p. 135 (`official`).
+`SPG_LOAD` holds the horizontal count in bits 9–0 and the vertical count in
+bits 25–16. Add one to each count to get the totals below. The PAL column
+with 313 lines is headed “Interlace”, but bit 4 of `SPG_CONTROL` is clear
+(`0x180`, versus `0x190` for 625 lines). The mode here follows that bit.
 
-| Mode | Pixel clock | Clocks per line | Line rate | Lines per frame | Field / frame rate |
-| --- | --- | --- | --- | --- | --- |
-| NTSC interlaced | 13.5 MHz | 858 | 15 734.27 Hz (13 500 000 / 858) | 525 (262.5 per field) | 59.94 Hz (exactly 13 500 000 / (858 x 262.5)) |
-| NTSC non-interlaced | 13.5 MHz | 858 | same | 263 per field as programmed (SPG_LOAD) | about 59.83 Hz |
-| PAL interlaced | 13.5 MHz | 864 | 15 625 Hz | 625 (312.5 per field) | 50 Hz |
-| VGA (31 kHz, progressive) | 27 MHz | 858 | 31 468.53 Hz | 525 | 59.94 Hz |
+| Mode | SPG_LOAD | Pixel clock | Clocks per line | Lines per frame | Fields/s | Frames/s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| NTSC interlaced | `020C0359` | 13.5 MHz | 858 | 525 | 59.94 | 29.97 |
+| NTSC progressive | `01060359` | 13.5 MHz | 858 | 263 | — | 59.83 |
+| PAL interlaced | `0270035F` | 13.5 MHz | 864 | 625 | 50 | 25 |
+| PAL progressive | `0138035F` | 13.5 MHz | 864 | 313 | — | 49.92 |
+| VGA progressive | `020C0359` | 27 MHz | 858 | 525 | — | 59.94 |
 
-The line and frame totals are register values (SPG_LOAD, SPG_HBLANK, SPG_VBLANK, SPG_WIDTH, SPG_CONTROL), so the table is the boot ROM's programming, not a hardware limit (`official`, R3 s. 3.1.3). The interrupt positions (SPG_HBLANK_INT, SPG_VBLANK_INT) are programmable. The cable type is read by the program from two bits of the SH-4 general port (PDTRA bits 9..8: 0 = VGA, 2 = RGB, 3 = composite / S-video) (`consensus`, R9). PAL consoles offer a 60 Hz option per title. Some titles refuse the VGA cable.
+R3 §8.4.2 gives the divider in `FB_R_CTRL` bit 23 (half rate for TV,
+full rate for VGA). The calculated rates use the 27 MHz base in
+[ADR-0060 §2](../../adr/0060-dreamcast-family.md). Divide the pixel clock
+by both totals for frames per second.
+Interlace gives two fields per frame. R3 fig. 8-12 and R17 p. 7-2 label
+the encoder path 27/54 MHz. The table counts pixel periods.
+
+The interlace wording for `vcount` in R3 §8.4.2 conflicts with the examples.
+[R9](https://mc.pp.se/dc/pvr.html) and R11 agree with the full-frame totals
+above for interlace. The exact counter transition between fields remains
+[U-5229](../../unknowns/U-5229-dc-spg-event-positions.md). Blanking and
+interrupt positions have separate programmable registers.
+
+R3 §6.1 pp. 255–256 gives the cable codes on port bits 9–8 (`official`).
+VGA reads 0, RGB reads 2 and composite / S-video reads 3. R3 calls the
+port PB. [R9](https://mc.pp.se/dc/vgabox.html) identifies the two select
+pins. R11 reads them at `0xFF800030` (`single-source`), which R1 §18.2.2
+and appendix A identify as PDTRA.
 
 ## System bus
 
 | Block | Address | Notes | Confidence |
 | --- | --- | --- | --- |
 | Boot ROM | 0x00000000, 2 MiB | Mask ROM. | `consensus` R3, R9 |
-| Flash ROM | 0x00200000, 128 KiB | Five partitions: factory (region, language, broadcast standard, serial), reserved, game settings, system settings (date offset, language, audio), block-allocated settings (network provider data). JEDEC command sequences for program and erase. | `consensus` R9, R11 |
+| Flash ROM | 0x00200000, 128 KiB | Five partitions, including an 8 KiB protected area. See [layout](#boot-rom-and-flash-rom). | `official` R3 table 2-1 and §4.1.3 for sizes, `consensus` R11 and U-5282 for partitions |
 | System bus registers | 0x005F6800 | Channel-2 DMA and sort DMA; interrupt status at +0x100 (normal, external, error) and three mask sets for SH-4 interrupt levels 2, 4 and 6. | `official` R3 ch. 2 |
 | Maple | 0x005F6C00 | DMA command table address, trigger select (software or V-blank), enable, start, system control (timeout, clock). | `official` R3 ch. 2 |
 | G1: GD-ROM | 0x005F7000 | ATA task file at +0x80..+0x9C, alternate status at +0x18; G1 DMA registers and the ROM / flash access timing at +0x400. | `official` R3, R5 |
@@ -111,13 +145,18 @@ The line and frame totals are register values (SPG_LOAD, SPG_HBLANK, SPG_VBLANK,
 | PowerVR DMA control | 0x005F7C00 | | `official` R3 |
 | CORE | 0x005F8000 | See above. | `official` R3 |
 | Modem | 0x00600000 | On G2. | `consensus` R9 |
-| AICA registers | 0x00700000 | RTC at 0x00710000; wave memory 2 MiB at 0x00800000. | `official` R3, R6 |
+| AICA registers | 0x00700000 | RTC at 0x00710000. The console has 2 MiB of wave memory in the 8 MiB window starting at 0x00800000. | `official` R3 table 2-1 and §4.2, R17 |
 | G2 expansion | 0x01000000, 0x14000000 | The broadband adapter's bridge appears at 0x01001400. | `consensus` R9, R11 |
 | Texture memory | 0x04000000 / 0x05000000 | 8 MiB. | `official` R3 |
 | Main RAM | 0x0C000000 | 16 MiB, mirrored through 0x0FFFFFFF. | `official` R3 |
 | Tile accelerator | 0x10000000 | Parameter input, YUV converter at +0x800000, direct texture path at 0x11000000. | `official` R3 |
 
-Interrupts: Holly presents three encoded levels to the SH-4's IRL pins. A normal, external or error source reaches a level when its bit is set in that level's mask: level 6 arrives as INTEVT 0x320, level 4 as 0x360, level 2 as 0x3A0 (`official`: R1 s. 19 for the codes, R3 s. 2.2.3 for the levels). The normal sources include: end of render (video, ISP, TSP), V-blank in and out, H-blank, end of YUV conversion, end of each of the five lists, Maple DMA end and V-blank overrun, GD-ROM DMA end, AICA DMA end, the two external G2 DMA ends, device DMA end, channel-2 DMA end, sort DMA end. The external sources are the GD-ROM drive, the AICA, the modem and the expansion device. Error sources include illegal parameter, object-list and ISP limit overruns, and DMA illegal-address and overrun conditions.
+R3 table 2-1 excludes both ROMs from the upper half of area 0.
+It marks `0x02000000..0x023FFFFF` unused even though table 2-3 lists
+cache attributes for ROM images there. Repetition of wave RAM within its
+window and the result of an unmapped read remain [U-5283](../../unknowns/U-5283-dc-area-images-and-open-bus.md).
+
+Interrupts: Holly presents three encoded levels to the SH-4's IRL pins. A normal, external or error source reaches a level when its bit is set in that level's mask: level 6 arrives as INTEVT 0x320, level 4 as 0x360, level 2 as 0x3A0 (`official`: R1 s. 19 for the codes, R3 §2.7.1 for the levels). The normal sources include: end of render (video, ISP, TSP), V-blank in and out, H-blank, end of YUV conversion, end of each of the five lists, Maple DMA end and V-blank overrun, GD-ROM DMA end, AICA DMA end, the two external G2 DMA ends, device DMA end, channel-2 DMA end, sort DMA end. The external sources are the GD-ROM drive, the AICA, the modem and the expansion device. Error sources include illegal parameter, object-list and ISP limit overruns, and DMA illegal-address and overrun conditions.
 
 ## AICA
 
@@ -129,11 +168,13 @@ apply to that follow-up, separately from the original survey above.
 | Fact | Evidence | Confidence |
 | --- | --- | --- |
 | Yamaha AICA: 64 channels, each 16-bit PCM, 8-bit PCM or 4-bit Yamaha ADPCM (also a long-stream ADPCM mode), with loop, pitch (octave and 10-bit fraction), a four-phase envelope, a low-pass filter envelope, LFO for pitch and amplitude, pan and two send levels; output at 44 100 Hz. | R6 | `official` |
-| A DSP with a 128-step microprogram, coefficient and address tables, 16 mix inputs and 16 effect outputs, working on a ring buffer in wave memory. It descends from the Saturn sound chip's DSP with differences in the tables. | R6 | `official` for the sizes; the descent `recalled` |
-| Sound processor: an ARM7DI core (`ARMv3` instruction set: no Thumb, no long multiply; 32-bit address space; little-endian here) with 2 MiB of wave memory as its whole address space plus the AICA registers at 0x00800000 of its own map. Held in reset by a register bit the SH-4 controls. | R6, R7 | `consensus`; the core variant is `official` in R7 |
+| The DSP runs 128 steps per sample. It has 128 coefficients, 64 address entries, 16 mix inputs, two external inputs, 16 effect outputs and a ring buffer in wave RAM. The AICA manual identifies the SCSP as the predecessor. | R6 overview, DSP register map and revision history, R3 §§8.1.1.8, 8.4.5 | `official` |
+| The SH-4 can hold the ARM7DI sound processor in reset through `ARMRST`. The core uses `ARMv3` with a 32-bit address space, no Thumb and no long multiply. | R3 §§4.2.2, 8.4.5, R6 ARMRST, R7 | `official` |
+| The ARM sees the console’s 2 MiB of wave RAM at 0x00000000 and the AICA register window at 0x00800000. Only the SH-4 map includes the RTC. | R3 §4.2.2.1 table 4-8, R6 register map | `official` |
 | The 33.8688 MHz input gives 768 periods per output sample. The ARM comparison budget is 512 cycles per sample. | [R-04 clocks](aica.md#arm-clock-and-address-decode) | Input `official`, ARM budget `single-source (F)`, physical rate `unknown` (U-5250) |
 | Three timers, independent ARM and SH-4 interrupts, digital CD-DA input and MIDI pins. The ARM takes FIQ and reads a three-bit level. | R6, [R-04 interrupts](aica.md#interrupt-service) | `official` for registers, `consensus` for FIQ |
-| Real-time clock: a 32-bit seconds counter (two 16-bit halves and a write-enable register) at 0x00710000, battery-backed, counting from 1950-01-01. | R9 | `consensus` |
+| Only the SH-4 can access the battery-backed AICA seconds counter. Use 32-bit accesses at 0x00710000 (upper 16 bits), +4 (lower 16) and +8 (write enable, bit 0). Enable writes, write low to clear the subsecond count, then high to restore protection. | R3 §4.2.3 p. 232 | `official` |
+| KallistiOS interprets zero as midnight on 1950-01-01. The hardware counts seconds without assigning a calendar date. | R11 RTC and settings | `single-source` for epoch |
 
 The [ARM7DI configuration](../../../crates/top-arm/src/arm7di.rs) uses
 the little-endian ARMv3 core. Its 32-bit configuration excludes 26-bit
@@ -154,8 +195,8 @@ and [packet and reply layouts](../../../crates/top-gdrom/src/packet.rs).
 | The boot sector ("IP.BIN") is the first 16 sectors of the first high-density data track: a header with hardware and maker identifiers, product number and version, area symbols (J, U, E), peripheral support flags, the boot file name, followed by the licence screen code and bootstrap. | R5, R9 | `consensus` |
 | The drive is an ATA packet device with its own 12-byte packet set (Sega Packet Interface): test unit, request status, request mode, set mode, request error, get TOC (selecting the single- or high-density area), request session, open tray, play, seek, scan, read (by frame address or MSF, with sector-type and header / subheader / data / error-field selection), read with pre-seek, get subcode. | R5 pp. 39–75 | `official` |
 | The boot ROM issues `70` and `71` for the disc check. | [Boot ROM 1.01d observation](../../unknowns/U-5260-dc-gdrom-disc-check-packets.md) | `single-source` for this revision, hardware payload `unknown` |
-| Data moves by PIO through the data register or by G1 DMA into main memory; the drive raises the external interrupt. Constant angular velocity, nominally 12x at the edge. Seek and spin-up times are not documented. | R5, R10 | `consensus`; timing `unknown`, U-5261 |
-| CD-DA is delivered digitally to the AICA. | R6 | `recalled` |
+| Data moves by PIO or G1 DMA. The drive raises an external interrupt. Sega specifies 4× in the normal area, 6–12× at 2,000 rpm in the high-density area and at most 250 ms for one-third-stroke access. | R3 §4.1.1, R5 | `official`, seek curve and spin-up time `unknown` (U-5261) |
+| The GD-ROM drive sends 44.1 kHz CD-DA to AICA over a digital link clocked at 48 times the sample rate. The drive also supplies the 33.8688 MHz audio clock. | R3 §4.1.1 p. 218, R17 p. 7-2 | `official` |
 | MIL-CD: a multi-session CD-ROM XA disc whose second session holds a data track with a boot sector; consoles made before the last boot ROM revisions boot it, descrambling the boot file from a documented pseudo-random block permutation. It is the format homebrew uses. | R9, R10 | `consensus` |
 | Image formats that keep the high-density area: GDI (a text track list with per-track raw 2352-byte or 2048-byte files), CHD with the GD-ROM track metadata, and the Redump multi-file cue sheet with its area remarks. CDI (and plain cue / bin, or CCD) holds MIL-CD and other CD-R images. | R14 | `consensus` |
 
@@ -163,7 +204,22 @@ and [packet and reply layouts](../../../crates/top-gdrom/src/packet.rs).
 
 ## Boot ROM and flash ROM
 
-Both are required. The boot ROM (2 MiB) holds the start-up animation, the system menu, the disc check and the system calls that programs reach through vectors in low RAM (GD-ROM, flash, font, miscellaneous). No free replacement of it exists that boots retail discs; the emulators that run without it replace the system calls with host code, which the owner's rule excludes. The flash ROM (128 KiB) holds the console region, language and broadcast standard in its factory partition and the user's settings; a blank image is not accepted by the boot ROM, so the family builds a valid image for the chosen region (its layout is documented in R9 and R11) instead of asking for a dump. Decision D11 of the plan.
+Both are required. The boot ROM (2 MiB) holds the start-up animation, the system menu, the disc check and the system calls that programs reach through vectors in low RAM (GD-ROM, flash, font, miscellaneous). No free replacement of it exists that boots retail discs; the emulators that run without it replace the system calls with host code, which the owner's rule excludes. The family generates the flash image for the selected region (plan D11).
+
+R9 lists 256K for flash. R3 §4.1.3 specifies the 128 KiB visible to
+software. [U-5282](../../unknowns/U-5282-dc-flash-factory-partition.md)
+records the upper-half mapping of a 256 KiB part and the layout check
+against one image. In address order the partitions are as follows
+(R11 for IDs and sizes, [flash image layout](../../../crates/top-dc/src/flash_image.rs)
+and U-5282 for offsets, `consensus`).
+
+| Offset | ID | KiB | Use |
+| --- | ---: | ---: | --- |
+| `00000` | 4 | 64 | Block storage |
+| `10000` | 3 | 32 | Game settings |
+| `18000` | 1 | 8 | Reserved |
+| `1A000` | 0 | 8 | Factory records including region, language and broadcast standard |
+| `1C000` | 2 | 16 | Block storage including system settings (block 5) and network settings |
 
 Known boot ROM revisions (`consensus`, R10): 1.004 (first Japanese consoles), 1.01c, 1.01d (the common one, all regions), 1.01e, 1.022 (last consoles, without MIL-CD boot). Region is not in the boot ROM but in the flash. The SHA-1 of a revision is pinned in `crates/top-dc/src/firmware.rs` once an image of it was identified in the project's firmware pool. That is 1.01d so far; the others stay open in U-5281.
 
@@ -171,10 +227,14 @@ Known boot ROM revisions (`consensus`, R10): 1.004 (first Japanese consoles), 1.
 
 | Fact | Evidence | Confidence |
 | --- | --- | --- |
-| Four ports. A serial two-wire bus at about 2 Mbit/s; Holly sends and receives whole frames by DMA from a command table in main memory, triggered by software or at V-blank. | R3 ch. 2, R4 | `official` |
-| A frame is a 4-byte header (command, recipient address, sender address, count of additional 32-bit words) and the payload. An address has the port in bits 7..6, the main device in bit 5 and up to five expansion sockets in bits 4..0. | R4 | `official` |
-| Commands: device request, all status request, reset, shutdown, device status (reply), all status (reply), acknowledge, data transfer, get condition, get media information, block read, block write, get last error, set condition, and the negative replies (no response, function not supported, unknown command, request resend, file error). | R4 | `recalled` (`official`) |
-| Function codes are single bits of a 32-bit word: controller, storage, LCD, timer, audio input, AR gun, keyboard, gun, vibration, pointing; the device status carries three function definition words, the area code, the connector direction, two 30-character strings and the standby and maximum current. | R4 | `recalled` (`official`) |
+| Four ports, each with two half-duplex signal lines, up to 2 Mbit/s. Software or V-blank starts DMA from a table in system RAM. | R3 §5.1.1 pp. 242–243 | `official` |
+| The DMA instruction uses bit 31 for end, 17–16 for port, 10–8 for pattern and 7–0 for frame words minus one. A normal entry (0) has a receive address and the frame. Gun (2), reset (3), gun return (4) and wait (7) ignore length. Gun requires end. | R3 §5.1.1 | `official` |
+| The four header bytes in SH-4 memory are command, destination, source and payload word count (0–255). Addresses use bits 7–6 for port, bit 5 for the main device and bits 4–0 for expansion sockets. The host clears all six low bits. | R4 §§3.2.1–4, FT0 §5.1 | `official` |
+| Codes 1–4 request status, request all status, reset and shut down. Replies 5–8 carry status, all status, acknowledgement or data. Codes 9–14 get condition, get media info, read a block, write a block, get last error and set condition. | R4 §6.1 | `official` |
+| Command 13 (`0D`, called block sync in R11) checks the preceding storage operation at the given partition and block. The reply is acknowledgement or file error. [R9](https://mc.pp.se/dc/maplebus.html) skips 13. | R4 §6.1.13 and FT1 §4.1.4 | `official` |
+| Error codes `FE`, `FD`, `FC`, `FB` mean unsupported function, unknown command, resend and file error. Holly stores `FFFFFFFF` on timeout and `FFFFFF00` on parity failure. Neither word is a peripheral reply. | R4 §6.2, R3 §5.1.1 | `official` |
+| Function bits 0–9 select controller, storage, LCD, timer, audio input, AR gun, keyboard, light gun, vibration and pointing. The individual FT7–FT9 specifications assign bits still reserved in rev. 0.82 fig. 3-15. | R4 §3.6 and FT0–FT9 device IDs | `official` |
+| Fixed status is 112 bytes. A 32-bit mask and three definition words (highest function bit first) precede the area and direction bytes, 30-byte name, 60-byte licence and two 16-bit currents in 0.1 mA units. | R4 §§6.1.5–6, 7.2 | `official` for layout, current byte order open in U-5274 |
 | The standard controller: digital pad, A B X Y Start (C, Z, D and a second pad exist in the condition format), two analogue triggers and one analogue stick, two expansion sockets. | R4 | `official` |
 | The light gun does not report a position through Maple: Holly latches the beam position (SPG_TRIGGER_POS) when the gun's light sensor fires. | R3, R4 | `official` |
 

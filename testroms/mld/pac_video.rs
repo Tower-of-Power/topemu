@@ -9,6 +9,11 @@ fn move_imm(program: &mut Vec<u8>, opcode: u16, data: &[u8], addr: u32) {
 }
 
 pub(super) fn firmware(hold: bool) -> Mode2Config {
+    with_main(hold, &[])
+}
+
+/// Run additional main-CPU instructions after releasing the sub-CPU.
+pub(super) fn with_main(hold: bool, after_release: &[u16]) -> Mode2Config {
     // Program Sub RAM while Sub is reset, then release it. Sub requests
     // mode 2 video with no VDP contribution and begins playing from ABA 0.
     let mut sub = Vec::new();
@@ -40,6 +45,9 @@ pub(super) fn firmware(hold: bool) -> Mode2Config {
         );
     }
     move_imm(&mut main, 0x13fc, &[0, 1], 0xa1_2001);
+    for word in after_release {
+        main.extend(word.to_be_bytes());
+    }
     main.extend([0x60, 0xfe]);
 
     let mut bytes = vec![0; CD_BIOS_LEN];

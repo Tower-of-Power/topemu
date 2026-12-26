@@ -321,6 +321,65 @@ fn compare_cuts(machine: Machine) -> Machine {
 }
 
 #[test]
+fn debugger_refuses_an_extension_already_delivered_with_the_opcode() {
+    let mut code = Asm::new();
+    code.op32(0x28, 0, 2, 0x1234); // MOVEA $1234,r0,r2
+    let mut m = Machine::new(code, &[]);
+    assert!(m.cpu.set_system_register(24, 2));
+    assert_eq!(m.next(), Event::Instruction(START));
+    assert_eq!(m.next(), Event::Clock);
+    assert_eq!(m.next(), Event::Clock);
+    assert!(matches!(m.next(), Event::Request(_)));
+    assert!(matches!(m.receipt, Some(BusState::Applied(..))));
+    let before = snapshot_bytes(&m.cpu);
+    assert!(
+        !m.cpu
+            .debug_edit_instruction(&m.board, [None, None, Some(5), None])
+    );
+    assert_eq!(snapshot_bytes(&m.cpu), before);
+    m.retire_with_cuts();
+    assert_eq!(m.reg(2), 0x1234);
+}
+
+#[test]
+fn debugger_keeps_an_issued_extension_fetch_only_for_a_long_replacement() {
+    let mut code = Asm::new();
+    code.op32(0x28, 0, 2, 0x1234); // MOVEA $1234,r0,r2
+    let mut m = Machine::new(code, &[]);
+    assert_eq!(m.next(), Event::Instruction(START));
+    assert!(matches!(m.next(), Event::Request(_)));
+    assert_eq!(m.next(), Event::Clock);
+    // The tail is prepared but has not reached the board. A short MOV
+    // may still replace the whole instruction.
+    let short = [Some(0x47), Some(0x40), None, None];
+    let mut early = m.clone();
+    assert!(early.cpu.debug_edit_instruction(&early.board, short));
+    assert_eq!(early.retire_with_cuts().next_pc, START + 2);
+    assert_eq!(early.reg(2), 7);
+    assert_eq!(early.board.effects.len(), 1);
+
+    assert_eq!(m.cpu_event(), Event::Clock);
+    let Event::Request(beat) = m.cpu_event() else {
+        panic!("missing extension request");
+    };
+    let grant = m.grant(beat);
+    let before = snapshot_bytes(&m.cpu);
+    assert!(!m.cpu.debug_edit_instruction(&m.board, short));
+    assert_eq!(snapshot_bytes(&m.cpu), before);
+    // Change the destination to r3 and preserve the original receipt.
+    assert!(
+        m.cpu
+            .debug_edit_instruction(&m.board, [Some(0x60), None, None, None])
+    );
+    m.round_trip();
+    m.apply(grant);
+    assert_eq!(m.retire_with_cuts().next_pc, START + 4);
+    assert_eq!(m.reg(2), 0);
+    assert_eq!(m.reg(3), 0x1234);
+    assert_eq!(m.board.effects.len(), 2);
+}
+
+#[test]
 fn mailbox_program_from_reset() {
     let mut m = Machine::default();
     load(&mut m.board.memory, v810::BOOT_BASE, &v810::mailbox_image());

@@ -12,6 +12,10 @@
 //! 4. Each 48 kHz stereo output pair evaluates an 8-tap Q15 Blackman-windowed
 //!    sinc polyphase filter (`160` phases, exact row sum `32_768`) with one
 //!    round-to-nearest-even and final `i16` saturation.
+//! 5. At a simultaneous output and DAC edge, ADR-0026 step 1 emits the
+//!    output before step 3 shifts the history. The exact endpoint is phase
+//!    zero one tap later. Its coefficient for the incoming sample is zero,
+//!    so the previous seven samples suffice (exact, from the filter table).
 //!
 //! References: `crates/top-dspp/src/lib.rs` §4 note 16, `crates/top-clio/src/lib.rs`
 //! §5 note 16, `docs/adr/0026-3do-family.md` (Audio).
@@ -44,6 +48,7 @@ const MAX_XACLK_DIVIDER: u64 = 4 * 16 * 256;
 
 #[allow(clippy::cast_lossless, reason = "const integer widening")]
 const _: () = assert!(FIR_PHASES == RESAMPLER_DEN as usize);
+const _: () = assert!(COEFFS[0][FIR_TAPS - 1] == 0);
 
 /// Canonical 3DO audio resampler and fixed-25 MHz DSPP clock continuation
 /// (`TAUD` v1, path `[7, 0, 0, 0]`).
@@ -125,14 +130,20 @@ impl TdoAudioState {
     /// 48 kHz output index and `147/160` integer phase accumulator.
     #[must_use]
     pub fn emit_sample(&mut self, at: u64) -> [i16; 2] {
-        let dac_span = self.next_dac_tick.saturating_sub(self.last_dac_tick).max(1);
-        let elapsed = at.saturating_sub(self.last_dac_tick).min(dac_span - 1);
-        let phase_u128 = (u128::from(elapsed) * u128::from(RESAMPLER_DEN)) / u128::from(dac_span);
-        let phase = usize::try_from(phase_u128).unwrap_or(0).min(FIR_PHASES - 1);
+        let (history, phase) = if at == self.next_dac_tick {
+            // The common edge occurs every 160 outputs at stock rates.
+            (&self.taps[1..], 0)
+        } else {
+            let dac_span = self.next_dac_tick.saturating_sub(self.last_dac_tick).max(1);
+            let elapsed = at.saturating_sub(self.last_dac_tick);
+            let phase = u128::from(elapsed) * u128::from(RESAMPLER_DEN) / u128::from(dac_span);
+            let bank = usize::try_from(phase).unwrap_or(0).min(FIR_PHASES - 1);
+            (&self.taps[..], bank)
+        };
         let coeffs = &COEFFS[phase];
         let mut left = 0i64;
         let mut right = 0i64;
-        for (tap, &coeff) in self.taps.iter().zip(coeffs.iter()) {
+        for (tap, &coeff) in history.iter().zip(coeffs.iter()) {
             let weight = i64::from(coeff);
             left += i64::from(tap[0]) * weight;
             right += i64::from(tap[1]) * weight;
@@ -278,6 +289,23 @@ fn round_q15_to_i16(acc: i64) -> i16 {
 mod tests {
     use super::*;
     use top_time::TdoStandard;
+
+    #[test]
+    fn coincident_dac_and_output_edges_land_exactly_on_the_ramp() {
+        let tb = TdoTimebase::new(TdoStandard::Ntsc);
+        let mut audio = TdoAudioState::power_on(tb);
+        let period = u64::from(tb.cdda_pair());
+        for i in 0_i16..8 {
+            audio.push_dac_sample(audio.next_dac_tick, period, [i * 2048, -i * 1024]);
+        }
+        // Four samples of group delay from input 8, exactly midway on
+        // the ramp. Emitting first must agree with shifting first.
+        let edge = audio.next_dac_tick;
+        let mut shifted = audio;
+        shifted.push_dac_sample(edge, period, [i16::MIN, i16::MAX]);
+        assert_eq!(audio.emit_sample(edge), [8192, -4096]);
+        assert_eq!(shifted.emit_sample(edge), [8192, -4096]);
+    }
 
     #[test]
     fn resampler_ratio_unity_dc_and_rounding() {

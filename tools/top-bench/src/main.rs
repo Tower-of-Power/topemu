@@ -25,6 +25,7 @@ mod gb;
 mod gba;
 mod jag;
 mod lynx;
+mod mcd;
 mod nes;
 mod ngcd;
 mod ngp;
@@ -32,7 +33,7 @@ mod snes;
 mod tdo;
 mod vb;
 
-const USAGE: &str = "top-bench [idle|dual|gb|channelf|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-spin|a8-wide|ngp|ngpc|ngcd-rewind|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|vb-idle|vb-typical|vb-heavy|vb-heavy-colour|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nA cartridge SHA1 of a declared family takes --family KEY and --bios-dir DIR\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|mcd-rotation-default|mcd-rotation-native|mcd-rotation-2x|mcd-rotation-4x|gb|channelf|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-spin|a8-wide|ngp|ngpc|ngcd-rewind|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|vb-idle|vb-typical|vb-heavy|vb-heavy-colour|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nA cartridge SHA1 of a declared family takes --family KEY and --bios-dir DIR\nSNES options: --snes-export FILE, --snes-hold";
 #[allow(clippy::struct_excessive_bools)] // Independent switches of the command line.
 struct Options {
     workload: String,
@@ -177,6 +178,10 @@ impl top_host_api::EffectSink for Sink {
     fn stage(&mut self, _: top_host_api::Effect) {}
 }
 fn field(session: &mut DebugSession) -> Result<u32, String> {
+    Ok(frame(session)?.width)
+}
+
+fn frame(session: &mut impl CoreSession) -> Result<top_host_api::FrameRef<'_>, String> {
     let control = RunControl {
         video: true,
         audio: true,
@@ -195,7 +200,7 @@ fn field(session: &mut DebugSession) -> Result<u32, String> {
         return Err("missing software field".into());
     };
     black_box(frame.pixels);
-    Ok(frame.width)
+    Ok(frame)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -401,6 +406,9 @@ fn run() -> Result<(), String> {
     if let Some(family) = opts.family {
         return family::run(family, &opts, cpu);
     }
+    if opts.workload == "channelf" {
+        return family::channelf(&opts, cpu);
+    }
     if let Some(names) = bench::seats(&opts.workload) {
         return bench::run(&names, &opts, cpu);
     }
@@ -422,9 +430,10 @@ fn run() -> Result<(), String> {
     if let Some(workload) = vb::Workload::parse(&opts.workload) {
         return vb::run(workload, &opts, cpu);
     }
-    if opts.workload == "channelf" {
-        family::channelf(&opts, cpu)
-    } else if opts.workload == "gb" {
+    if let Some(detail) = opts.workload.strip_prefix("mcd-rotation-") {
+        return mcd::run(detail, &opts, cpu);
+    }
+    if opts.workload == "gb" {
         gb::run(&opts, cpu)
     } else if gba::is_workload(&opts.workload) {
         gba::run(&opts, cpu)

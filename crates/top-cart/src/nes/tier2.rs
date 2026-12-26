@@ -1330,6 +1330,8 @@ use crate::eeprom::{Part, Wiring};
 
 mod aa6023;
 mod bandai;
+mod datach;
+pub use datach::DatachState;
 mod discrete;
 mod enhanced_mmc3;
 mod event;
@@ -1465,6 +1467,7 @@ impl Registers {
         let bank = self.prg[0];
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
         match mapper {
+            157 => self.valid_datach(),
             16 | 159 => simple && bank <= 15 && self.outer == 0 && self.ram_control == 0,
             153 => {
                 simple
@@ -1669,6 +1672,7 @@ pub struct Tier2Board {
     chr_ram: Option<MemBlock>,
     confirmed_prg: Option<Box<[u8]>>,
     eeprom: Option<Eeprom>,
+    datach: Option<Box<datach::Datach>>,
 }
 
 impl Tier2Board {
@@ -1696,6 +1700,7 @@ impl Tier2Board {
                 regs.mode = event::PRG_MODE_3;
             }
             65 => regs.prg = [0, 1, 0xfe],
+            157 => regs.chr[..4].fill(1),
             246 => regs.outer = unlicensed::LAST_BANK_246,
             184 => regs.chr[1] = 4,
             118 | 119 => {
@@ -1730,7 +1735,7 @@ impl Tier2Board {
         state.regs = regs;
         let eeprom = match (config.mapper, config.prg_ram) {
             (16, 256) => Some(Part::X24c02),
-            (159, 128) => Some(Part::X24c01),
+            (157 | 159, 128) => Some(Part::X24c01),
             _ => None,
         }
         // The wiring selector belongs to the MD address decoder. Bandai
@@ -1754,6 +1759,7 @@ impl Tier2Board {
         let chr_ram = ram_block(2, false, config.chr_ram);
         let confirmed_prg = confirmed(prg_ram.as_ref(), config.prg_battery);
         Ok(Self {
+            datach: (config.mapper == 157).then(datach::Datach::new),
             config,
             state,
             prg,
@@ -1767,6 +1773,9 @@ impl Tier2Board {
 
     /// Set EEPROM programming duration from the mounted console's M2 rate.
     pub fn configure_m2(&mut self, ticks_per_ms: u32) {
+        if let Some(unit) = &mut self.datach {
+            unit.configure_m2(ticks_per_ms);
+        }
         if let Some(chip) = &mut self.eeprom {
             *chip = Eeprom::new(chip.part, chip.wiring, chip.straps, ticks_per_ms);
         }
@@ -1828,7 +1837,7 @@ impl Tier2Board {
             || matches!(self.config.mapper, 224 | 268)
             || matches!(
                 self.config.mapper,
-                16 | 68 | 80 | 118 | 153 | 159 | 207 | 210
+                16 | 68 | 80 | 118 | 153 | 157 | 159 | 207 | 210
             )
     }
 
@@ -1886,9 +1895,9 @@ impl Tier2Board {
     pub fn debug_snapshot(&self) -> Tier2DebugSnapshot {
         let regs = &self.state.regs;
         let mapper = self.config.mapper;
-        let wram = if self.eeprom.is_some() {
+        let wram = if self.eeprom.is_some() || self.datach.is_some() {
             Tier2WramStatus::Eeprom {
-                sda_high: self.state.serial.line(),
+                sda_high: self.serial_output(),
             }
         } else {
             let probe_addr = if matches!(mapper, 80 | 207) {
@@ -1995,7 +2004,7 @@ impl Tier2Board {
     const fn debug_prg_fixed(&self) -> [bool; 4] {
         let regs = &self.state.regs;
         match self.config.mapper {
-            16 | 33 | 48 | 68 | 70 | 78 | 88 | 93 | 94 | 152 | 153 | 154 | 159 | 232 => {
+            16 | 33 | 48 | 68 | 70 | 78 | 88 | 93 | 94 | 152 | 153 | 154 | 157 | 159 | 232 => {
                 [false, false, true, true]
             }
             252 | 253 => [false, false, true, true],
@@ -2219,7 +2228,7 @@ impl Tier2Board {
             137..=139 | 141 | 150 | 243 => self.sachen_chr_bank(slot),
             162 | 163 => self.waixing_chr_bank(slot),
             64 => self.rambo_chr_bank(slot),
-            105 => slot,
+            105 | 157 => slot,
             68 => usize::from(regs.chr[slot / 2]) * 2 + slot % 2,
             67 => usize::from(regs.chr[slot / 2]) * 2 + slot % 2,
             75 | 184 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
@@ -2363,7 +2372,7 @@ impl NesBoardTrait for Tier2Board {
             value &= self.prg[offset];
         }
         match self.config.mapper {
-            16 | 153 | 159 => self.write_bandai(addr, value, m2_cycle),
+            16 | 153 | 157 | 159 => self.write_bandai(addr, value, m2_cycle),
             18 | 32 | 33 | 48 | 65 | 68 | 75 | 80 | 207 => self.write_licensed(addr, value),
             552 => self.write_x1_017(addr, value),
             137..=139 | 141 | 150 | 243 => self.write_sachen(addr, value),
@@ -2403,8 +2412,9 @@ impl NesBoardTrait for Tier2Board {
         None
     }
 
-    fn observe_ppu_addr(&mut self, addr14: u16, _m2_cycle: u64) {
+    fn observe_ppu_addr(&mut self, addr14: u16, m2_cycle: u64) {
         match self.config.mapper {
+            157 => self.datach_select(addr14, m2_cycle),
             48 | 64 => self
                 .state
                 .irq
@@ -2451,6 +2461,7 @@ impl NesBoardTrait for Tier2Board {
     fn tick_m2(&mut self, m2_cycle: u64) {
         self.state.irq.tick(self.config.mapper);
         match self.config.mapper {
+            157 => self.tick_datach(m2_cycle),
             16 | 159 => self.advance_eeprom(m2_cycle),
             68 => self.state.regs.rom_timer = self.state.regs.rom_timer.saturating_sub(1),
             105 => self.tick_event(),
@@ -2568,10 +2579,10 @@ impl NesBoardTrait for Tier2Board {
         if self.reads_solder_pads(addr) {
             return CpuReadResult::Partial { value: 0, mask: 7 };
         }
-        if (0x6000..0x8000).contains(&addr) && self.eeprom.is_some() {
+        if (0x6000..0x8000).contains(&addr) && (self.eeprom.is_some() || self.datach.is_some()) {
             return CpuReadResult::Partial {
-                value: u8::from(self.state.serial.line()) << 4,
-                mask: 0x10,
+                value: (u8::from(self.serial_output()) << 4) | self.scanner_output(),
+                mask: if self.datach.is_some() { 0x18 } else { 0x10 },
             };
         }
         let byte = self
@@ -2654,10 +2665,14 @@ impl NesBoardTrait for Tier2Board {
 
     fn nvram_dirty(&self) -> bool {
         nvram_changed(self.prg_ram.as_ref(), self.confirmed_prg.as_deref())
+            || self.datach.as_ref().is_some_and(|unit| unit.dirty())
     }
 
     fn clear_nvram_dirty(&mut self) {
         acknowledge(self.prg_ram.as_ref(), self.confirmed_prg.as_deref_mut());
+        if let Some(unit) = &mut self.datach {
+            unit.confirm();
+        }
     }
 }
 

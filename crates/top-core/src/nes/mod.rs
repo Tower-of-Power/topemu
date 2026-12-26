@@ -632,6 +632,7 @@ pub use top_cart::nes::{
     },
     mmc24::{Mmc24Board, Mmc24Config, Mmc24State, Mmc24Variant},
     n163::{N163AudioLevel, N163Board, N163Config, N163LoadError, N163State},
+    tier2::DatachState,
     vrc6::{
         VRC6_STEP_Q15, Vrc6Board, Vrc6Config, Vrc6LoadError, Vrc6PulseState, Vrc6SawState,
         Vrc6State, Vrc6Variant,

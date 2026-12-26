@@ -514,7 +514,7 @@ from the edit.
 
 **Already started at a breakpoint (#2343).** When a bus commit and an
 instruction start share an edge, ADR-0013 §3 keeps the commit visible.
-The stop has `pending = false`. On Mega Drive, Mega CD (both CPUs),
+The stop has `pending = false`. On Mega Drive, Mega CD (both 68000s),
 Neo Geo and Neo Geo CD, a debugger RAM write changing an opcode byte can
 still replace the instruction on the first continue if both instructions
 are `NOP`, `MOVEQ`, or register-source `MULU.W` or `MULS.W`. Their first
@@ -524,10 +524,26 @@ Bytes outside the edit retain their latched values. The CPU keeps its
 original interrupt sample and bus transaction. The trace of the original
 start remains part of the history before the edit.
 
-Other started instructions finish as started. For example, a predecrement
-may already have changed an address register. An incompatible replacement
-takes effect when fetched again. The Z80 and V810 also keep any opcode
-already consumed. A write to memory alone never restarts either CPU.
+An incompatible edit returns `Unavailable` before any byte or CPU changes.
+For example, a predecrement may already have changed an address register.
+After further bus cycles the 68000 still guards the original two words
+and subsequent sequential refills, including consumed extensions.
+Validate every CPU that sees a changed byte, including through mirrors.
+An unchanged byte still follows the no-op rule in §2.
+
+- **Z80.** The instruction probe precedes the first M1 read. That read
+  samples edited RAM even when issued on the previous store's commit
+  edge. Each sampled instruction byte becomes unavailable for editing,
+  including prefixes, the opcode, displacements and immediates.
+- **PC-FX V810.** An unsampled fetch reads edited storage. Update hits in
+  the instruction cache and rebuild an unexecuted decode from the edited
+  halfwords. Preserve an outstanding extension fetch if still required.
+  Refuse an edit that would discard an issued transfer, overwrite a
+  delivered beat or undo partially executed work. A conflicting freeze
+  skips that application and retries at the next field boundary.
+
+These are debugger storage edits. Guest stores and scheduled host bus
+writes keep the machine's ordinary prefetch and cache behaviour.
 
 ### 4.2 The Z80
 

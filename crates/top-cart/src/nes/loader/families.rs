@@ -19,7 +19,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         116 => "Gouder SOMARI-P",
         117 => "Future Media",
         123 => "Kasheng H2288",
-        157 => "Bandai Datach Joint ROM System",
         158 => "Tengen 800037",
         164 => "Dongda PEC-9588 / Yancheng cy2000-3",
         168 => "RacerMate Challenge II",

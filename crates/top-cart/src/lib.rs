@@ -210,7 +210,7 @@ pub use board::{
     Board, HeaderRule, Lane, Mapper, ParallelKind, ParallelSave, ProfileReason, Provenance, Save,
     SaveGate, Selection, SelectionError,
 };
-pub use eeprom::{Eeprom, Part, Wiring};
+pub use eeprom::{Eeprom, Eeprom24c, Part, Wiring};
 pub use flash::{Flash, FlashBank, SectorRegion};
 pub use image::{
     Format, HEADER_PREFIX, Header, Image, ImageError, Territories, header_from_prefix,
@@ -1251,6 +1251,19 @@ impl Cartridge {
             }
             _ => None,
         }
+    }
+
+    /// Physical byte of this cartridge's debugger SRAM visible to an
+    /// instruction fetch, with the current mapper, gate and lane selection.
+    #[must_use]
+    pub fn debug_sram_offset(&self, address: u32) -> Option<usize> {
+        let bus = address & !1;
+        if self.selected_unit(bus).is_some() || self.debug_port(address) {
+            return None;
+        }
+        let lane = self.logical_address(bus)? | (address & 1);
+        let (save, _) = self.parallel(lane)?;
+        (save.kind == ParallelKind::Sram).then(|| save.index(lane))?
     }
 
     /// Debug parallel-SRAM byte write through the write barrier. `None`

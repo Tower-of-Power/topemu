@@ -23,6 +23,13 @@
         .equ    MADAM,           0x03300000
         .equ    MSYSBITS,        0x04
         .equ    MSYSBITS_2M_1M,  0x29           @ board note 1
+        .equ    VDL_HEAD,        0x580          @ MADAM note 15
+        .equ    FRAME,           0x300000 - 0x40000  @ spec 8.3
+        .equ    FRAME_BYTES,     320 * 240 * 2
+        .equ    VDL,             FRAME + FRAME_BYTES
+        .equ    SPORT_COLOR,     0x03202000
+        .equ    SPORT_FILL,      0x03204000
+        .equ    FRAME_PAGE,      (FRAME - 0x200000) / 2048
 
         .equ    CLIO,            0x03400000
         .equ    AUDOUT,          0x24
@@ -41,9 +48,13 @@
         .equ    LABEL_LEN,       132            @ spec 3.1
 
         .equ    TRAILER_LEN,     64             @ spec 4.1: signature trailer
+        .equ    AIF_RELOC,       0x04
         .equ    AIF_RO,          0x14
         .equ    AIF_RW,          0x18
         .equ    AIF_ZI,          0x20
+        .equ    FILE_STACK,      0xA8
+        .equ    FILE_NAME,       0xC0
+        .equ    DRAM_PAGE,       0x8000         @ spec 4.3: 2 MiB / 64
         .equ    MEM_LIMIT,       0x100000       @ spec 4.7: below 1 MiB
         .equ    KERNEL_STACKS,   0x2800         @ spec 5.1: reserve 10 KiB
 
@@ -226,6 +237,7 @@ cold:
         str     r1, [r0, #LOW_ROM_RESTART]
         str     r0, [r0, #LOW_VIDEO]    @ bit 0 clear: NTSC
         ldr     sp, stack_top_lit
+        bl      setup_display
 
 @ Owed (T5): drive start, label and record table, screens. They will call
 @ load_system. Until then the ROM stops here with the resident part installed.
@@ -286,7 +298,7 @@ enter_kernel:
 @
 @ Does not return when the system is entered. Returns R0 = 1 when a
 @ structural check of spec 4.7 fails; nothing was copied then.
-@ Owed: the name check of a relocatable system, and error codes per check.
+@ Owed: error codes per check.
 @ The stock loader chooses its own addresses for a relocatable kernel; this
 @ ROM does not, because the stored ones hold on every surveyed disc (spec 4.3).
 @ ---------------------------------------------------------------------------
@@ -419,6 +431,57 @@ load_system:
         subs    r7, r7, #1
         bne     7b
 
+@ A fixed kernel (NOP) has no name requirement. A relocatable one (BL)
+@ searches forwards at DRAM page boundaries (spec 4.2, 4.3, 4.7). Check
+@ what it will find before writing even the helper. Reject other encodings.
+        ldr     r0, [r8, #KERNEL + F_SRC]
+        ldr     r1, [r0, #AIF_RELOC]
+        ldr     r2, fixed_nop
+        cmp     r1, r2
+        beq     names_done
+        cmp     r1, #0xF0000000         @ NV is not a call
+        bcs     load_bad
+        and     r1, r1, #0x0F000000
+        cmp     r1, #0x0B000000
+        bne     load_bad
+
+@ Only memory below the relocatable kernel stays reserved for the session
+@ (spec 4.3, 5.4). Keep the helper below its stacks, outside the area that
+@ the kernel can reclaim. An absent helper has a zero end address.
+        ldr     r3, [r8, #F_ZEND]
+        ldr     r4, [r8, #KERNEL + F_ADDR]
+        cmp     r3, r4
+        bhi     load_bad
+
+@ The ranges already do not overlap. On aligned pages the operator must
+@ follow the kernel, and the filesystem must leave room for the operator's
+@ stack as well. Compare the available gap to avoid adding an unchecked size.
+        ldr     r3, [r8, #OPERATOR + F_DEST]
+        ldr     r4, [r8, #FILESYSTEM + F_DEST]
+        orr     r5, r3, r4
+        mov     r6, #DRAM_PAGE
+        sub     r6, r6, #1
+        tst     r5, r6
+        bne     load_bad
+        ldr     r5, [r8, #KERNEL + F_ZEND]
+        cmp     r3, r5
+        bcc     load_bad
+        ldr     r5, [r8, #OPERATOR + F_ZEND]
+        subs    r4, r4, r5
+        bcc     load_bad
+        ldr     r0, [r8, #OPERATOR + F_SRC]
+        ldr     r5, [r0, #FILE_STACK]
+        cmp     r4, r5
+        bcc     load_bad
+        adr     r1, operator_name
+        bl      match_name
+        bne     load_bad
+        ldr     r0, [r8, #FILESYSTEM + F_SRC]
+        adr     r1, filesystem_name
+        bl      match_name
+        bne     load_bad
+names_done:
+
 @ Clear the gaps in address order (spec 4.3): each file is cleared from its
 @ stored end to the start of the nearest file above it. The highest file keeps
 @ the end of its memory size.
@@ -547,3 +610,80 @@ boot_data_lit:
 @ "b res_rom_restart" as it must read at address 0x30.
 restart_branch:
         .word   0xEA000000 + ((RES_BASE + (res_rom_restart - res_start) - LOW_ROM_RESTART - 8) >> 2)
+
+@ R0 = stored image, R1 = lowercase ASCII name. Return Z set on an exact
+@ case-insensitive match. The ROM strings bound the reads to at most 11 of
+@ the 32 name bytes, including the NUL. Never fold the terminator.
+match_name:
+        add     r0, r0, #FILE_NAME
+1:      ldrb    r2, [r0], #1
+        ldrb    r3, [r1], #1
+        cmp     r3, #0
+        orrne   r2, r2, #0x20
+        cmp     r2, r3
+        movne   pc, lr
+        cmp     r3, #0
+        bne     1b
+        mov     pc, lr
+fixed_nop:
+        .word   0xE1A00000
+operator_name:
+        .asciz  "operator"
+        .balign 4
+filesystem_name:
+        .asciz  "filesystem"
+        .balign 4
+
+@ Spec 8.3. Clear just the message buffer using MADAM's 2 KiB SPORT flash
+@ writes (note 14). Publish the head only once the entire list is in VRAM.
+@ Leave the transfer gates at reset. Portfolio turns them on itself.
+setup_display:
+        ldr     r0, sport_color_lit
+        mov     r1, #0
+        str     r1, [r0]
+        ldr     r0, sport_fill_lit
+        mvn     r1, #0                  @ all bits of each word
+        mov     r2, #FRAME_BYTES / 2048
+1:      str     r1, [r0], #4
+        subs    r2, r2, #1
+        bne     1b
+        adr     r0, display_list
+        ldr     r1, vdl_lit
+        mov     r2, #display_end - display_list
+2:      ldr     r3, [r0], #4
+        str     r3, [r1], #4
+        subs    r2, r2, #4
+        bne     2b
+        ldr     r0, madam_lit
+        ldr     r1, vdl_lit
+        str     r1, [r0, #VDL_HEAD]
+        mov     pc, lr
+sport_color_lit:
+        .word   SPORT_COLOR
+sport_fill_lit:
+        .word   SPORT_FILL + 4 * FRAME_PAGE
+vdl_lit:
+        .word   VDL
+
+@ Our NTSC list (MADAM notes 15-16, CLIO note 11). The first 16 lines
+@ leave the bitmap off through the kernel's SPORT window. Set a black
+@ background, take blue bit 0 from the pixel, and expand RGB555 linearly.
+display_list:
+        .word   (34 << 9) | 16, FRAME, FRAME, VDL + (active - display_list)
+        .word   0xE0000000, 0xC0000020
+        .set    pen, 0
+        .rept   32
+        .word   (pen << 24) | (((pen << 3) | (pen >> 2)) * 0x010101)
+        .set    pen, pen + 1
+        .endr
+@ Load both pointers. Bitmap DMA walks 320 words per row pair for 240
+@ lines, then a self-linked blank entry holds until the next field.
+@ Each entry needs commands even if all it does is change DMA (note 15).
+active:
+        .word   (1 << 21) | (3 << 15) | (2 << 9) | 240
+        .word   FRAME, FRAME, VDL + (blank - display_list)
+        .word   0xE1000000, 0xE1000000
+blank:
+        .word   (2 << 9), FRAME, FRAME, VDL + (blank - display_list)
+        .word   0xE1000000, 0xE1000000
+display_end:
