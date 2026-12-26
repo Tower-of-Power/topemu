@@ -2,6 +2,7 @@
 //! Closed board dispatch. Select the driver once per interval.
 
 pub mod cps1;
+pub mod frogger;
 pub mod test_board;
 
 use crate::Parameters;
@@ -20,6 +21,10 @@ pub static REGISTRY: DriverRegistry = DriverRegistry {
         cps1::SF2EE,
         cps1::SF2UE,
         cps1::SF2CE,
+        frogger::GAME,
+        frogger::SEGA_1,
+        frogger::SEGA_2,
+        frogger::DIAGNOSTIC,
     ],
     auxiliary: &[],
 };
@@ -39,6 +44,7 @@ impl Sink for () {
 pub enum ArcadeMachine {
     TestBoard(test_board::TestBoard),
     Cps1(alloc::boxed::Box<cps1::Cabinet>),
+    Frogger(alloc::boxed::Box<frogger::Frogger>),
 }
 
 impl ArcadeMachine {
@@ -47,6 +53,7 @@ impl ArcadeMachine {
         match self {
             Self::TestBoard(_) => &test_board::GAME,
             Self::Cps1(c) => c.game,
+            Self::Frogger(c) => c.game,
         }
     }
     #[must_use]
@@ -54,6 +61,7 @@ impl ArcadeMachine {
         match self {
             Self::TestBoard(board) => Time::arcade(board.now),
             Self::Cps1(c) => Time::arcade(c.board.tick()),
+            Self::Frogger(c) => Time::arcade(c.board.tick()),
         }
     }
     #[must_use]
@@ -61,13 +69,14 @@ impl ArcadeMachine {
         match self {
             Self::TestBoard(_) => None,
             Self::Cps1(c) => Some(c.board.frame_rgb()),
+            Self::Frogger(c) => Some(c.board.frame_rgb()),
         }
     }
     #[must_use]
     pub fn nvram(&self) -> &[u8] {
         match self {
             Self::TestBoard(board) => &board.state.nvram,
-            Self::Cps1(_) => &[],
+            Self::Cps1(_) | Self::Frogger(_) => &[],
         }
     }
     #[must_use]
@@ -75,12 +84,14 @@ impl ArcadeMachine {
         match self {
             Self::TestBoard(board) => board.state.input,
             Self::Cps1(c) => c.inputs(),
+            Self::Frogger(c) => c.input,
         }
     }
     pub(crate) const fn params(&self) -> &Parameters {
         match self {
             Self::TestBoard(board) => &board.params,
             Self::Cps1(c) => &c.params,
+            Self::Frogger(c) => &c.params,
         }
     }
     pub(crate) fn set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
@@ -90,6 +101,7 @@ impl ArcadeMachine {
         match self {
             Self::TestBoard(board) => board.state.input = inputs,
             Self::Cps1(c) => c.set_inputs(inputs),
+            Self::Frogger(c) => c.set_inputs(inputs),
         }
         Ok(())
     }
@@ -97,12 +109,14 @@ impl ArcadeMachine {
         match self {
             Self::TestBoard(board) => board.reset(),
             Self::Cps1(c) => c.board.reset(),
+            Self::Frogger(c) => c.board.reset(),
         }
     }
     pub(crate) fn advance<X: Exec>(&mut self, exec: &mut Execution<'_, X>, sink: &mut impl Sink) {
         match self {
             Self::TestBoard(board) => board.advance(exec, sink),
             Self::Cps1(c) => c.advance(exec, sink),
+            Self::Frogger(c) => c.advance(exec, sink),
         }
     }
 }

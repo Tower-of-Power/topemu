@@ -96,3 +96,19 @@ and D1 on sound 0000–07ff and patterns 0800–0fff only. Single-source
 does not authenticate each set's socket population. Do not extend the rule
 to conversions. The reference's clockwise quarter-turn puts low H at
 the top. Host orientation must preserve this after cabinet rotation.
+
+## Driver and verification
+
+The [driver](../../../crates/top-machine-arcade/src/drivers/frogger.rs)
+registers these sets under board ID 3. A cabinet presents the 256 × 224
+scan in portrait as 224 × 256. Each 101376-dot frame produces 792 mono
+samples duplicated to both outputs at 48 kHz. The raw DIP byte defaults
+to zero as a project setting. There is no battery image.
+
+The separate `frogger_diag` set exercises the same loader and machine.
+Its two synthetic Z80 programs pet the watchdog and sustain a single
+AY test tone. Empty graphics leave the blue and black split visible.
+The [headless test](../../../apps/top-app/tests/arcade_headless.rs) constructs
+the members, loads their folder through `topemu --mcp`, inserts a coin,
+steps frames and checks the screenshot dimensions and audio. No reference
+game data are required for any of the tests.

@@ -14,7 +14,7 @@ use top_core::{
     Slot, System,
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, PlayerInput,
-        test_board::RATE,
+        ScreenOrientation, frogger, test_board::RATE,
     },
 };
 use top_host_api::{
@@ -90,19 +90,27 @@ impl ArcadeSession {
             saves.add(NVRAM, system.machine().nvram());
         }
         let screen = game.driver.screen;
-        let width = screen.visible.width;
-        let height = screen.visible.height;
+        let visible = screen.visible;
+        let (width, height) = match screen.orientation {
+            ScreenOrientation::Rot0 | ScreenOrientation::Rot180 => (visible.width, visible.height),
+            ScreenOrientation::Rot90 | ScreenOrientation::Rot270 => (visible.height, visible.width),
+        };
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
         let frame_ticks = clock.get() * refresh.denominator.get() / refresh.numerator.get();
-        let cps = game.driver.board_id == BoardId::Cps1;
+        let aspect = match game.driver.board_id {
+            BoardId::TestBoard => ASPECT,
+            BoardId::Cps1 => ratio(4, 3),
+            BoardId::Frogger => ratio(7, 8),
+        };
         Ok(Self {
             recovery: system.slot(),
             system,
             video: Output {
                 width,
                 height,
-                aspect: if cps { ratio(4, 3) } else { ASPECT },
+                aspect,
+                orientation: screen.orientation,
                 pixels: vec![0; usize::from(width) * usize::from(height) * 4].into(),
                 samples: Vec::new(),
             },
@@ -356,6 +364,28 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
         BoardId::Cps1 => dip_options(),
+        BoardId::Frogger => frogger::DIPS
+            .switches
+            .iter()
+            .enumerate()
+            .map(|(bit, switch)| OptionDef {
+                key: format!("arcade_{}", switch.key),
+                label: format!("Frogger DIP {bit}"),
+                description: String::new(),
+                category: None,
+                values: switch
+                    .settings
+                    .iter()
+                    .map(|setting| OptionValue {
+                        key: setting.key.into(),
+                        label: setting.key.into(),
+                    })
+                    .collect(),
+                default: "0".into(),
+                takes_effect_on_load: true,
+                enhancement: Some(EnhancementClass::Configuration),
+            })
+            .collect(),
     }
 }
 
@@ -439,11 +469,7 @@ impl OptionSet for ArcadeSession {
                 "off"
             });
         }
-        let switch_key = match key {
-            TEST_MODE => "test_mode",
-            COINAGE => "coinage",
-            _ => return None,
-        };
+        let switch_key = key.strip_prefix("arcade_")?;
         self.system
             .machine()
             .game()
