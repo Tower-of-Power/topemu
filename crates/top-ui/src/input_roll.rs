@@ -148,6 +148,10 @@ impl Panel {
             .collapsible(false)
             .show(ctx, |ui| {
                 design::comfortable(ui);
+                if busy {
+                    self.stroke = None;
+                    ui.label(text::label(t!("shell-roll-busy")));
+                }
                 ui.add_enabled_ui(!busy, |ui| {
                     self.toolbar(ui, &page, &mut action);
                     self.edit_bar(ui, &page, &mut action);
@@ -194,7 +198,7 @@ impl Panel {
             let last = page.rows.last().map_or(page.turns.end, |r| r.turn + 1);
             let step = page.rows.len() as u64;
             if ui
-                .add_enabled(first > page.turns.start, Button::ghost("◀"))
+                .add_enabled(first > page.turns.start, Button::ghost("←"))
                 .clicked()
             {
                 *action = Some(Action::Page(
@@ -202,7 +206,7 @@ impl Panel {
                 ));
             }
             if ui
-                .add_enabled(last < page.turns.end, Button::ghost("▶"))
+                .add_enabled(last < page.turns.end, Button::ghost("→"))
                 .clicked()
             {
                 *action = Some(Action::Page(
@@ -317,7 +321,7 @@ impl Panel {
 
     fn turn(&mut self, ui: &mut Ui, page: &Page, turn: u64) {
         let head = if page.current == Some(turn) {
-            "▶"
+            "→"
         } else {
             ""
         };
@@ -361,7 +365,10 @@ impl Panel {
                         last: row.turn,
                         pressed: !down,
                     };
-                    if response.is_pointer_button_down_on() && self.stroke.is_none() {
+                    if self.stroke.is_none()
+                        && response.is_pointer_button_down_on()
+                        && ui.input(|input| input.pointer.primary_down())
+                    {
                         self.stroke = Some(stroke);
                     } else if response.clicked() && self.stroke.is_none() {
                         *action = Some(stroke.finish());
@@ -454,7 +461,7 @@ fn edit_sample(ui: &mut Ui, kind: &mut HostEventKind) {
         }
         HostEventKind::Keys { down, .. } => {
             // Editing one bit avoids passing a 64-bit key mask through f64.
-            let id = ui.id().with("roll key");
+            let id = ui.scope_id().with("roll key");
             let mut code = ui.data_mut(|data| data.get_temp::<u8>(id).unwrap_or_default());
             ui.add(DragValue::new(&mut code));
             ui.data_mut(|data| data.insert_temp(id, code));

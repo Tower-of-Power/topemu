@@ -164,6 +164,53 @@ fn roll_seek_replays_edited_inputs_from_a_nonzero_start_and_restores_the_game() 
 }
 
 #[test]
+fn roll_opens_a_loaded_power_on_movie_and_seeks_to_the_original_boot_cut() {
+    let clock = VirtualClock::default();
+    let mut game = pattern(&clock);
+    game.record();
+    game.run(5);
+    let movie = BenchMovie::decode(&game.stop().encode().unwrap()).unwrap();
+    assert!(matches!(movie.start, MovieStart::PowerOn { .. }));
+    let mut player = pattern(&clock);
+    let boot = player.hash();
+    player.play(&movie).unwrap();
+    player.run(3);
+    let entry = player.hash();
+    assert_ne!(boot, entry);
+    assert_eq!(player.roll(RollCommand::Open).current, Some(3));
+    assert_eq!(player.roll(RollCommand::Seek(0)).current, Some(0));
+    assert_eq!(player.hash(), boot);
+    assert_eq!(player.stop(), movie);
+    assert_eq!(player.hash(), entry);
+}
+
+#[test]
+fn greenzone_failed_seek_discards_preview_keyframes_and_anchors() {
+    let clock = VirtualClock::default();
+    let mut game = pattern(&clock);
+    game.record();
+    game.run(603);
+    let mut movie = game.stop();
+    movie.keyframes.clear();
+    movie.anchors.retain(|anchor| anchor.at.turns != 600);
+    let end = movie.anchors.last_mut().unwrap();
+    assert_eq!(end.at.turns, 603);
+    end.seats[0].as_mut().unwrap().state ^= 1;
+
+    let mut player = pattern(&clock);
+    player.play(&movie).unwrap();
+    player.roll(RollCommand::Open);
+    let before = player.hash();
+    let result = player.movie(MovieCommand::Roll(RollCommand::Seek(603)));
+    assert_eq!(refusal(result), MovieRefusal::OffTimeline);
+    assert_eq!(player.hash(), before);
+    let page = player.roll(RollCommand::Page(600));
+    assert_eq!(page.current, Some(0));
+    assert!(page.keyframes.is_empty());
+    assert_eq!(player.stop(), movie);
+}
+
+#[test]
 fn greenzone_captures_during_record_and_play_and_skips_a_broken_prefix() {
     let clock = VirtualClock::default();
     let mut game = pattern(&clock);

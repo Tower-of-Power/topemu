@@ -61,10 +61,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(game) = &mut self.game else {
             return Ok(());
         };
-        if !game.pending.values().any(|p| matches!(p, Pending::Movie)) {
-            let tag = game.core.send(Command::Movie(command))?;
-            game.pending.insert(tag, Pending::Movie);
+        if game.pending.values().any(|p| matches!(p, Pending::Movie)) {
+            self.notify(t!("shell-roll-busy"), 2.);
+            return Ok(());
         }
+        let tag = game.core.send(Command::Movie(command))?;
+        game.pending.insert(tag, Pending::Movie);
         Ok(())
     }
 

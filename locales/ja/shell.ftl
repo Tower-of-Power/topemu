@@ -105,8 +105,10 @@ shell-roll-marker = マーカー
 shell-roll-set = マーカーを設定
 # Context: Short label in the movie input editor.
 shell-roll-remove = マーカーを削除
+# Context: The input roll is waiting for a movie command to finish.
+shell-roll-busy = ムービーを更新中…
 # Context: Help above the editable grid. Keep the two symbols.
-shell-roll-hint = ターンを選び、ボタンをクリックまたはドラッグして変更します。▶ 現在のターン   ◆ キーフレーム
+shell-roll-hint = ターンを選び、ボタンをクリックまたはドラッグして変更します。→ 現在のターン   ◆ キーフレーム
 # Context: Column counting records other than gamepad samples.
 shell-roll-others = その他のイベント
 # Context: Heading above one group of gamepad buttons. Both numbers start at one.

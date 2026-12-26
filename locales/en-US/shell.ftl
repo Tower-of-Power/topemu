@@ -104,8 +104,10 @@ shell-roll-marker = Marker
 shell-roll-set = Set marker
 # Context: Short label in the movie input editor.
 shell-roll-remove = Remove marker
+# Context: The input roll is waiting for a movie command to finish.
+shell-roll-busy = Updating the movie…
 # Context: Help above the editable grid. Keep the two symbols.
-shell-roll-hint = Select a turn to edit. Click or drag a button to change it. ▶ Current turn   ◆ Keyframe
+shell-roll-hint = Select a turn to edit. Click or drag a button to change it. → Current turn   ◆ Keyframe
 # Context: Column counting records other than gamepad samples.
 shell-roll-others = Other events
 # Context: Heading above one group of gamepad buttons. Both numbers start at one.

@@ -3,11 +3,13 @@
 //! door and retained field as playback, without pacing, live input, effects,
 //! achievements or intermediate pictures. The game stays paused throughout.
 
+use std::collections::VecDeque;
+
 use top_host_api::{AudioSink, Effect, EffectSink, FrameOutputs, PcmBatch, RunOutcome, VideoOut};
 use top_session::GuardError;
 use top_workbench::{
-    ANCHOR_INTERVAL, BenchFile, BenchMovie, InputRoll, MovieStart, PadColumn, Position, Record,
-    RollError, SeekFrom, SeekPlan,
+    ANCHOR_INTERVAL, BenchFile, BenchMovie, InputRoll, Mark, MovieStart, PadColumn, Position,
+    Record, RollError, SeekFrom, SeekPlan,
 };
 
 use super::{Driver, Source};
@@ -25,6 +27,53 @@ const BUDGET: usize = 32 * 1024 * 1024;
 fn due(movie: &BenchMovie, turn: u64) -> bool {
     let elapsed = turn - movie.start.turns();
     elapsed != 0 && elapsed % ANCHOR_INTERVAL == 0
+}
+
+/// A later anchor can still reject the preview. Keep its images separate
+/// until the target is verified, without copying the existing greenzone.
+struct Capture {
+    at: Position,
+    file: BenchFile,
+    marks: Vec<Option<Mark>>,
+}
+
+impl Capture {
+    fn bytes(&self) -> usize {
+        self.file
+            .seats
+            .iter()
+            .flatten()
+            .map(|s| s.image.0.len())
+            .sum()
+    }
+}
+
+#[derive(Default)]
+struct PreviewCache {
+    frames: VecDeque<Capture>,
+    bytes: usize,
+}
+
+impl PreviewCache {
+    fn push(&mut self, frame: Capture) {
+        self.bytes += frame.bytes();
+        self.frames.push_back(frame);
+        while self.bytes > BUDGET {
+            let Some(old) = self.frames.pop_front() else {
+                break;
+            };
+            self.bytes -= old.bytes();
+        }
+    }
+
+    fn commit(self, roll: &mut InputRoll) {
+        for frame in self.frames {
+            if let Err(error) = roll.capture(frame.at, &frame.file, frame.marks) {
+                crate::diagnostic_log(&format!("movie keyframe: {error:?}"));
+            }
+        }
+        roll.thin(BUDGET);
+    }
 }
 
 struct Quiet;
@@ -283,9 +332,11 @@ impl Driver<'_> {
         }
         let mut at = plan.from;
         self.apply_movie_cheats(cheats_at(roll.movie(), at));
+        let mut pending = PreviewCache::default();
         loop {
             self.compare_cut(roll.movie(), at, false)?;
             if at == plan.to {
+                pending.commit(roll);
                 return Ok(());
             }
             let index = usize::try_from(at.records).map_err(|_| MovieRefusal::OffTimeline)?;
@@ -306,7 +357,6 @@ impl Driver<'_> {
             self.preview_field(at.turns)?;
             at.turns += 1;
             if due(roll.movie(), at.turns) {
-                self.compare_cut(roll.movie(), at, false)?;
                 let identity = roll
                     .movie()
                     .manifest
@@ -315,8 +365,7 @@ impl Driver<'_> {
                 if let Ok(file) = self.movie_file(identity.clone(), at.turns)
                     && let Ok(marks) = self.marks()
                 {
-                    roll.capture(at, &file, marks).map_err(MovieRefusal::Roll)?;
-                    roll.thin(BUDGET);
+                    pending.push(Capture { at, file, marks });
                 }
             }
         }

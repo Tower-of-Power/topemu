@@ -105,8 +105,10 @@ shell-roll-marker = Marke
 shell-roll-set = Marke setzen
 # Context: Short label in the movie input editor.
 shell-roll-remove = Marke entfernen
+# Context: The input roll is waiting for a movie command to finish.
+shell-roll-busy = Film wird aktualisiert…
 # Context: Help above the editable grid. Keep the two symbols.
-shell-roll-hint = Zug auswählen. Taste durch Klicken oder Ziehen ändern. ▶ Aktueller Zug   ◆ Schlüsselbild
+shell-roll-hint = Zug auswählen. Taste durch Klicken oder Ziehen ändern. → Aktueller Zug   ◆ Schlüsselbild
 # Context: Column counting records other than gamepad samples.
 shell-roll-others = Sonstige
 # Context: Heading above one group of gamepad buttons. Both numbers start at one.

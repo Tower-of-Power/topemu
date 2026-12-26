@@ -326,7 +326,10 @@ fn roll_paint_is_one_edit_and_preserves_every_other_bit() {
     assert_eq!(roll.take_stale(), Some(0));
     roll.paint(0..5, P0, 8, true).unwrap();
     assert_eq!(roll.take_stale(), None);
+    assert_eq!(roll.paint(2..2, P0, 8, false), Err(RollError::Turn));
     assert_eq!(roll.paint(4..7, P0, 8, false), Err(RollError::Turn));
+    assert_eq!(roll.take_stale(), None);
+    assert_eq!(roll.movie().counters.as_ref().unwrap().rerecords, 1);
     assert_eq!(roll.page(3..4)[0].others, 1);
 }
 

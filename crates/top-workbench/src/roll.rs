@@ -383,7 +383,7 @@ impl InputRoll {
     /// A drag in either direction is a single rerecord.
     ///
     /// # Errors
-    /// Refuses a range outside the movie.
+    /// Refuses an empty range or one outside the movie.
     pub fn paint(
         &mut self,
         turns: Range<u64>,
@@ -392,7 +392,7 @@ impl InputRoll {
         pressed: bool,
     ) -> Result<(), RollError> {
         let rows = self.rows();
-        if turns.start < rows.start || turns.end > rows.end || turns.start > turns.end {
+        if turns.is_empty() || turns.start < rows.start || turns.end > rows.end {
             return Err(RollError::Turn);
         }
         let mut first = None;
