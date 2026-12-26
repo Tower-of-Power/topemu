@@ -8,6 +8,8 @@ use top_host_api::{AudioSink, Effect, EffectSink, Probe};
 
 use super::*;
 
+mod rewind;
+
 fn boot() -> PceSession {
     let mut rom = vec![0; 8192];
     rom[..3].copy_from_slice(&[0x4c, 0x00, 0xe0]);
@@ -805,22 +807,9 @@ fn debugger_psg_mute_only_changes_host_playback() {
     assert!(view.adpcm.is_none());
 }
 
-#[test]
-fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
-    use top_core::{
-        CdMedia, CdSector, CdTrack,
-        pce::cd::{CdBoard, CdUnit, FirmwareRole},
-    };
-    use top_host_api::{AddressSpace, DebugError, Probe};
+fn boot_duo(role: FirmwareRole, firmware: &[u8]) -> PceSession {
+    use top_core::{CdSector, CdTrack, pce::cd::CdUnit};
 
-    let ram = AddressSpace(18);
-    let ports = AddressSpace(19);
-    let card = boot();
-    assert!(matches!(card.pce_cd_debug(), Err(DebugError::Unsupported)));
-    assert!(card.memory_len(ram).is_none());
-    assert!(card.memory_len(ports).is_none());
-
-    let firmware = vec![0; 0x4_0000];
     let track = CdTrack {
         start: 0,
         index_one: 150,
@@ -837,21 +826,35 @@ fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
         .unwrap()
         .with_sectors(sectors.into_boxed_slice())
         .unwrap();
-    let mut cd = PceSession::boot_cd(
+    PceSession::boot_cd(
         PceProfile::default(),
         CdBoot {
             board: CdBoard {
                 unit: CdUnit::Duo,
-                firmware: FirmwareRole::ArcadeDuo,
+                firmware: role,
             },
-            firmware: &firmware,
+            firmware,
             discs: Box::new([disc]),
             bram: None,
         },
         PceAccessories::default(),
         NonZeroU64::MIN,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
+    use top_host_api::{AddressSpace, DebugError, Probe};
+
+    let ram = AddressSpace(18);
+    let ports = AddressSpace(19);
+    let card = boot();
+    assert!(matches!(card.pce_cd_debug(), Err(DebugError::Unsupported)));
+    assert!(card.memory_len(ram).is_none());
+    assert!(card.memory_len(ports).is_none());
+
+    let mut cd = boot_duo(FirmwareRole::ArcadeDuo, &vec![0; 0x4_0000]);
     assert_eq!(cd.memory_len(ram), Some(0x20_0000));
     assert_eq!(cd.memory_len(ports), Some(0x100));
     assert!(cd.address_spaces().iter().any(|&(space, _)| space == ram));
