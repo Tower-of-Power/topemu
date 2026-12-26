@@ -1157,7 +1157,10 @@ pub(crate) fn stage_disc(
             })
             .and_then(|probe| match probe.evidence.identification {
                 DiscIdentification::Identified(
-                    family @ (DiscFamily::PcFx | DiscFamily::PlayStation | DiscFamily::Dreamcast),
+                    family @ (DiscFamily::PcFx
+                    | DiscFamily::PlayStation
+                    | DiscFamily::Dreamcast
+                    | DiscFamily::Marty),
                 ) => Some((probe, family)),
                 _ => None,
             });
@@ -1369,7 +1372,9 @@ pub(crate) fn stage_selected_disc(
             psx::stage(config, folders, source, imported, trace)
         }
         top_content::DiscFamily::Dreamcast => dc::stage(config, folders, source, imported, trace),
-        top_content::DiscFamily::Cdi | top_content::DiscFamily::Saturn => {
+        top_content::DiscFamily::Cdi
+        | top_content::DiscFamily::Saturn
+        | top_content::DiscFamily::Marty => {
             unreachable!("import-only family refused above")
         }
     }?;

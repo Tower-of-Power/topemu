@@ -29,7 +29,7 @@ pub(crate) fn settings_key(
     let probe = |path: &Path| {
         ngcd::probe(path, &ImportOptions::new(), &streaming()).map_err(io::Error::other)
     };
-    // A playlist is keyed by the disc it boots.
+    // Older families key a playlist by the disc it boots.
     let first = || {
         if !crate::disc_target::is_playlist(&source.path) {
             return Ok(source.path.clone());
@@ -57,6 +57,19 @@ pub(crate) fn settings_key(
         Some(ListedDisc::PcFx) => pcfx::disc_key(&probe(&first()?)?.disc),
         Some(ListedDisc::Psx) => psx::disc_key(&probe(&first()?)?.disc),
         Some(ListedDisc::Dc) => dc::disc_key(&probe(&first()?)?.disc),
+        Some(ListedDisc::Marty) => {
+            let paths = if crate::disc_target::is_playlist(&source.path) {
+                top_runtime::mdcd::disc_set_paths(&source.path)?
+            } else {
+                vec![source.path.clone()]
+            };
+            top_content::marty::Title::discs(&paths, &ImportOptions::new(), &streaming())
+                .map_err(io::Error::other)?
+                .key()
+        }
+        Some(ListedDisc::MartyFloppy) => top_content::marty::floppy_title(&source.path)?
+            .ok_or(io::ErrorKind::InvalidData)?
+            .key(),
         Some(ListedDisc::PceLd) => pceld::key_at(&source.path)?,
         Some(ListedDisc::MegaLd) => mld::game_key(&source.path)?,
         Some(ListedDisc::Ambiguous) => return Err(io::ErrorKind::InvalidInput.into()),

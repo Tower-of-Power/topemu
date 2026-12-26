@@ -5,27 +5,21 @@ Research: [README.md](README.md). Scope: FM Towns Marty, Marty 2 and TC Marty
 as one machine; the Car Marty as an optional last step. The FM Towns computers
 are out of scope.
 
-## State on 2026-12-24
+## Session and media status
 
-The work is paused after #4240. Nothing is open: no branch and no pull request.
-
-- **Done:** milestones 1 and 2, and rows 76 to 79 of milestone 3. The machine runs
-  on the kernel with picture, sound and states.
-- **Half done:** row 80 (MACH4). The machine takes and gives back the settings
-  memory, the backup memory, the clock and the writes on a floppy. No file is
-  written: that needs SESS1, and for the floppy also step 9 of
-  [ADR-0070](../../adr/0070-save-media.md).
-- **Not started:** rows 81 to 90 and milestones 4 and 5. The family has no row in
-  the runtime, so no player can start it, and the system ROM has not been run to
-  its menu.
+- Milestones 1 and 2 and rows 76 to 79 of milestone 3 provide the machine,
+  picture, sound and state codec.
+- SESS1 and LIB1 (rows 85 and 86) add a host session and runtime row, Towns
+  boot-sector evidence, ordered disc playlists and floppy identification.
+  Desktop launch and live media changes belong to DESK1.
+- MACH4 (row 80) saves settings RAM, backup RAM and the clock per console.
+  Floppy writes survive a state load and power cycle. Their file overlay
+  still needs step 9 of [ADR-0070](../../adr/0070-save-media.md).
 - **Without a row yet:** a disc, an IC card and a keyboard connected to the machine
   (`top-marty` has the devices), and a change of floppy while the machine runs.
 - **Accepted limit:** a state has up to 5 MiB of memory, above the 4 MiB of
   [ADR-0071](../../adr/0071-large-states.md). Rewind is off by default and
   run-ahead is not listed until the family has measured rows.
-
-To go on: BOOT2 (row 81) and SESS1 (row 85) do not depend on each other. SESS1
-follows the recipe of ADR-0070 step 4.
 
 ## 1. Decisions
 
