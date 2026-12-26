@@ -65,6 +65,32 @@ fn codes_and_scrambler_match_the_vectors() {
 }
 
 #[test]
+fn data_recorded_as_audio_needs_both_sync_and_the_expected_address() {
+    let original = form1();
+    for scrambled in [false, true] {
+        for swapped in [false, true] {
+            let mut stored = original;
+            if scrambled {
+                mode2::scramble(&mut stored);
+            }
+            if swapped {
+                stored.chunks_exact_mut(2).for_each(<[u8]>::reverse);
+            }
+            let mut copy = stored;
+            assert!(!mode2::recover_data(&mut copy, [0, 2, 0x17]));
+            assert_eq!(copy, stored);
+            assert!(mode2::recover_data(&mut copy, [0, 2, 0x16]));
+            assert_eq!(copy, original);
+        }
+    }
+    let mut samples = original;
+    samples[3] = 0;
+    let mut copy = samples;
+    assert!(!mode2::recover_data(&mut copy, [0, 2, 0x16]));
+    assert_eq!(copy, samples);
+}
+
+#[test]
 fn format_comes_from_the_bytes() {
     let mut raw = form1();
     assert_eq!(mode2::format(&raw), SectorFormat::Mode2Form1);

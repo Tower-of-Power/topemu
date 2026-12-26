@@ -559,11 +559,11 @@ fn shared_edge_opcode_edits_reuse_only_compatible_first_fetches() {
     // MOVEA.L #$ff0101,A0 ; JMP $ff1000. The NOP in work RAM ends
     // on the edge where the instruction at $ff1002 starts.
     let rom = bra_rom(&[0x207c, 0x00ff, 0x0101, 0x4ef9, 0x00ff, 0x1000]);
-    for (old, new, expected_d3) in [
-        (0x7601_u16, 0x7605_u16, 5), // MOVEQ #1,D3 -> MOVEQ #5,D3
-        (0x7601, 0x4e71, 0),         // NOP discards the staged result
-        (0x7601, 0x1220, 1),         // incompatible replacement
-        (0x1220, 0x7605, 0),         // MOVE.B -(A0),D1 already decremented A0
+    for (old, new, accepted, expected_d3) in [
+        (0x7601_u16, 0x7605_u16, true, 5), // MOVEQ #1,D3 -> MOVEQ #5,D3
+        (0x7601, 0x4e71, true, 0),         // NOP discards the staged result
+        (0x7601, 0x1220, false, 1),        // incompatible replacement
+        (0x1220, 0x7605, false, 0),        // MOVE.B -(A0),D1 already decremented A0
     ] {
         let mut session = debug_session(&rom, 1);
         let [hi, lo] = old.to_be_bytes();
@@ -591,10 +591,24 @@ fn shared_edge_opcode_edits_reuse_only_compatible_first_fetches() {
         assert_eq!(session.system.main_debug_pc(), 0xff_1002);
         let a0 = if old == 0x1220 { 0xff_0100 } else { 0xff_0101 };
         assert_eq!(session.system.main_registers().a[0], a0);
-        session
-            .edit_memory(WORK_RAM_SP, 0x1002, &new.to_be_bytes())
-            .unwrap();
-        assert_eq!(peek(&session, M68K_SPACE, 0xff_1002, 2), new.to_be_bytes());
+        let before = (counts(&session), hash(&mut session));
+        let edit = session.edit_memory(WORK_RAM_SP, 0x1002, &new.to_be_bytes());
+        if accepted {
+            edit.unwrap();
+            assert_eq!(peek(&session, M68K_SPACE, 0xff_1002, 2), new.to_be_bytes());
+        } else {
+            assert_eq!(edit, Err(DebugError::Unavailable));
+            // Logical mirror, with an unrelated leading byte. Neither the
+            // physical edit nor the GDB write may leave a partial change.
+            assert_eq!(
+                session.write_bytes(M68K_SPACE, 0xe0_1001, &[0, 0x4e, 0x75], stop.cut),
+                Err(DebugError::Unavailable)
+            );
+            session.edit_memory(WORK_RAM_SP, 0x1002, &[hi, lo]).unwrap();
+            assert_eq!(peek(&session, WORK_RAM_SP, 0x1001, 3), [0x71, hi, lo]);
+            assert_eq!((counts(&session), hash(&mut session)), before);
+            assert_eq!(session.cut(), stop.cut);
+        }
         assert!(matches!(
             frame(&mut session, &mut audio),
             RunOutcome::Stopped(_)
@@ -607,6 +621,158 @@ fn shared_edge_opcode_edits_reuse_only_compatible_first_fetches() {
             assert_eq!(regs.d[1] & 0xff, 0x42);
         }
     }
+}
+
+#[test]
+fn shared_edge_opcode_edit_follows_the_mapped_sram_lane() {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xa1_30f1, 1, false); // Enable both SRAM lanes.
+    fixture::emit(&mut rom, &[0x4ef9, 0x0020, 0]); // JMP $200000
+    rom.resize(0x800, 0);
+    rom[0x1b0..0x1bc].copy_from_slice(b"RA\xe0\x20\x00\x20\x00\x00\x00\x20\x2f\xff");
+    let mut session = debug_session(&rom, 1);
+    // NOP / MOVEQ #1,D3 / BRA.S *
+    session
+        .edit_memory(SRAM_SP, 0, &[0x4e, 0x71, 0x76, 1, 0x60, 0xfe])
+        .unwrap();
+    for pc in [0x20_0002, 0x20_0004] {
+        session
+            .set_rule(Rule {
+                source: M68K,
+                selector: RuleSelector::Instruction { pc },
+            })
+            .unwrap();
+    }
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let RunOutcome::Stopped(stop) = frame(&mut session, &mut audio) else {
+        panic!("missing SRAM breakpoint");
+    };
+    assert!(!stop.stops[0].pending);
+    session.edit_memory(SRAM_SP, 3, &[5]).unwrap();
+    assert_eq!(peek(&session, M68K_SPACE, 0x20_0002, 2), [0x76, 5]);
+    assert!(matches!(
+        frame(&mut session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    assert_eq!(session.system.main_debug_pc(), 0x20_0004);
+    assert_eq!(session.system.main_registers().d[3], 5);
+}
+
+#[test]
+fn z80_shared_edge_patch_reaches_the_outstanding_opcode_read() {
+    // LD A,7 / LD ($1000),A / INC A / LD ($1001),A / HALT.
+    let mut rom = fixture::header();
+    fixture::sound_boot(
+        &mut rom,
+        &[0x3e, 7, 0x32, 0, 0x10, 0x3c, 0x32, 1, 0x10, 0x76],
+    );
+    fixture::emit(&mut rom, &[0x60fe]);
+    let mut session = debug_session(&rom, 1);
+    for pc in [5, 9] {
+        session
+            .set_rule(Rule {
+                source: crate::Z80,
+                selector: RuleSelector::Instruction { pc },
+            })
+            .unwrap();
+    }
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let RunOutcome::Stopped(stop) = frame(&mut session, &mut audio) else {
+        panic!("missing Z80 breakpoint");
+    };
+    assert!(!stop.stops[0].pending);
+    assert_eq!(stop.cut.edge, stop.stops[0].at.edge + 1);
+    assert_eq!(peek(&session, Z80_RAM_SP, 0x1000, 1), [7]);
+    // DEC A through the sound RAM mirror.
+    session
+        .write_bytes(Z80_SPACE, 0x2005, &[0x3d], stop.cut)
+        .unwrap();
+    assert!(matches!(
+        frame(&mut session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    assert_eq!(peek(&session, Z80_RAM_SP, 0x1000, 2), [7, 6]);
+}
+
+fn z80_store_stop(program: &[u8]) -> (DebugSession, Sink) {
+    use top_host_api::{AccessKind, AccessPhase, AccessSpace, RuleAction};
+
+    let mut rom = fixture::header();
+    fixture::sound_boot(&mut rom, program);
+    fixture::emit(&mut rom, &[0x60fe]);
+    let mut session = debug_session(&rom, 1);
+    session
+        .set_rule(Rule {
+            source: crate::Z80,
+            selector: RuleSelector::Access {
+                space: AccessSpace::Architectural(Z80_SPACE),
+                addresses: 0x1000..=0x1000,
+                kind: AccessKind::Write,
+                lanes: 1,
+                phase: AccessPhase::Post,
+                value: None,
+                status: None,
+                action: RuleAction::Stop,
+            },
+        })
+        .unwrap();
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    assert!(matches!(
+        frame(&mut session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    assert_eq!(session.location(crate::Z80).unwrap().pc, 3);
+    assert_eq!(peek(&session, Z80_RAM_SP, 0x1000, 2), [0x34, 0]);
+    (session, audio)
+}
+
+#[test]
+fn z80_rejects_a_patch_between_the_two_writes_of_one_instruction() {
+    // LD HL,$1234 / LD ($1000),HL / HALT.
+    let (mut session, mut audio) = z80_store_stop(&[0x21, 0x34, 0x12, 0x22, 0, 0x10, 0x76]);
+    let before = (counts(&session), hash(&mut session));
+    assert_eq!(
+        session.edit_memory(Z80_RAM_SP, 2, &[0, 0]),
+        Err(DebugError::Unavailable)
+    );
+    // Both address bytes have already been sampled. A mirror of just
+    // the operand is as much a patch as changing the first opcode.
+    assert_eq!(
+        session.edit_memory(Z80_SPACE, 0x2004, &[1, 0x11]),
+        Err(DebugError::Unavailable)
+    );
+    assert_eq!(peek(&session, Z80_RAM_SP, 3, 3), [0x22, 0, 0x10]);
+    assert_eq!((counts(&session), hash(&mut session)), before);
+    assert_eq!(frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(peek(&session, Z80_RAM_SP, 0x1000, 2), [0x34, 0x12]);
+}
+
+#[test]
+fn z80_rejects_consumed_opcode_and_address_bytes_after_a_prefix() {
+    // LD BC,$1234 / LD ($1000),BC / HALT. ED 43 is a two-byte opcode.
+    let (mut session, mut audio) = z80_store_stop(&[1, 0x34, 0x12, 0xed, 0x43, 0, 0x10, 0x76]);
+    let cut = session.cut();
+    let before = (counts(&session), hash(&mut session));
+    for at in 3..7 {
+        assert_eq!(
+            session.write_bytes(Z80_SPACE, 0x2000 + at, &[0xff], cut),
+            Err(DebugError::Unavailable)
+        );
+    }
+    assert_eq!((counts(&session), hash(&mut session)), before);
+    // The following byte remains editable.
+    session.edit_memory(Z80_RAM_SP, 7, &[0, 0x76]).unwrap();
+    assert_eq!(frame(&mut session, &mut audio), RunOutcome::FrameDone);
+    assert_eq!(peek(&session, Z80_RAM_SP, 0x1000, 2), [0x34, 0x12]);
 }
 
 #[test]

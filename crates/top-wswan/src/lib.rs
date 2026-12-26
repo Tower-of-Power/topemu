@@ -14,7 +14,7 @@
 //! the key matrix, the serial port, the internal RAM and, on the colour chips,
 //! two DMA units and the Hyper Voice sample channel \[1]. This crate models
 //! everything in the chip except the processor, plus the cartridge mapper
-//! chips until they move to `top-cart` at integration.
+//! registers. The cartridge description lives in `top-cart` (ADR-0051 §1).
 //!
 //! The crystal is 12 288 000 Hz. It is split into four access slots of
 //! 3 072 000 Hz: processor, display, sound and, on the colour chips, palette

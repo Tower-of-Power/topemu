@@ -55,7 +55,8 @@ fn a_whole_phrase_matches_the_per_tick_path() {
                     let (mut fast_raster, mut slow_raster) = (blank, blank);
 
                     let before = fast;
-                    let Some(ticks) = fast.play_phrase(&mut fast_raster, pass.start, pass, COUNT)
+                    let Some(ticks) =
+                        fast.play_phrase(&mut fast_raster, pass.start, pass, COUNT, &mut |_, _| {})
                     else {
                         assert!(depth == 5 || flags == FLAG_RMW);
                         assert_eq!((fast, fast_raster), (before, blank));
@@ -73,7 +74,13 @@ fn a_whole_phrase_matches_the_per_tick_path() {
                     let mut short = before;
                     let mut untouched = blank;
                     assert_eq!(
-                        short.play_phrase(&mut untouched, pass.start, pass, ticks - 1),
+                        short.play_phrase(
+                            &mut untouched,
+                            pass.start,
+                            pass,
+                            ticks - 1,
+                            &mut |_, _| {}
+                        ),
                         None
                     );
                     assert_eq!((short, untouched), (before, blank));

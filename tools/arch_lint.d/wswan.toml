@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: MPL-2.0
+[single_view_sinks."crates/top-session/src/wswan/present.rs"]
+Output = "the single LCD scan of the WonderSwan (ADR-0051 section 6)"

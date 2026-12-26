@@ -11,6 +11,8 @@ use crate::{
 
 use super::FieldRun;
 
+pub(super) mod objects;
+
 pub(super) const MAX: u32 = 2048;
 pub(super) const PCM_RATE: Ratio = ratio(48_000, NonZeroU64::MIN);
 pub(super) const ASPECT: Ratio = ratio(4, NonZeroU64::new(3).unwrap());
@@ -129,6 +131,7 @@ pub(super) struct Video {
     surface: Option<(NonZeroU16, NonZeroU16, Surface)>,
     info: Option<FieldInfo>,
     restored: Option<HostedRewindPicture>,
+    enhanced: objects::Picture,
 }
 
 impl Video {
@@ -146,6 +149,7 @@ impl Video {
     }
 
     pub fn copy_prefix_from(&mut self, retained: &Self) {
+        self.enhanced.clear();
         self.open.clone_from(&retained.open);
         self.completed.clone_from(&retained.completed);
         self.info = None;
@@ -165,7 +169,7 @@ impl Video {
     }
 
     pub fn picture(&self) -> Option<HostedRewindPicture> {
-        self.frame().map(|frame| HostedRewindPicture {
+        self.native_frame().map(|frame| HostedRewindPicture {
             width: frame.width,
             height: frame.height,
             pitch: frame.pitch,
@@ -179,12 +183,19 @@ impl Video {
         self.restored = picture;
     }
 
-    pub fn finish(&mut self, field: FieldRun, cut: Time, complete: bool, region: JagStandard) {
+    pub fn finish(
+        &mut self,
+        field: FieldRun,
+        cut: Time,
+        complete: bool,
+        region: JagStandard,
+        journal: &objects::Journal,
+    ) {
         let (mut raster, end) = self.completed.take().unwrap_or_else(|| {
             let open = core::mem::replace(&mut self.open, core::mem::take(&mut self.spare));
             (open, cut.edge)
         });
-        self.render(&raster, field, end, complete, region);
+        self.render(&raster, field, end, complete, region, journal);
         raster.clear();
         self.spare = raster;
     }
@@ -196,7 +207,9 @@ impl Video {
         end: u64,
         complete: bool,
         region: JagStandard,
+        journal: &objects::Journal,
     ) {
+        self.enhanced.clear();
         self.info = None;
         self.restored = None;
         let Some(height) = raster
@@ -255,6 +268,10 @@ impl Video {
             PLACEHOLDER,
             usize::try_from(period).unwrap_or(6),
         );
+        if journal.scale.is_some() {
+            self.enhanced
+                .render(journal, raster, period, surface.frame(&info));
+        }
         self.info = Some(info);
     }
 
@@ -263,6 +280,10 @@ impl Video {
     }
 
     pub fn frame(&self) -> Option<FrameRef<'_>> {
+        Some(self.enhanced.frame(self.native_frame()?))
+    }
+
+    pub fn native_frame(&self) -> Option<FrameRef<'_>> {
         if let Some(restored) = &self.restored {
             let mut frame = restored.as_frame();
             frame.field = self.info.as_ref();

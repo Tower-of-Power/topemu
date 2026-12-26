@@ -70,14 +70,6 @@ impl Recorder {
         }
     }
 
-    pub fn cd_bios_view(&self) -> Option<JagCdBiosView> {
-        Some(JagCdBiosView {
-            calls: self.calls.as_ref()?.view(),
-            dsa: self.dsa.view(),
-            sectors: self.sectors.view(),
-        })
-    }
-
     pub fn retain(&mut self, at: u64, event: DebugEvent) {
         match event {
             // The call trace spans resets, with the drive traffic beside it.
@@ -112,6 +104,17 @@ impl Recorder {
 }
 
 impl JagSession {
+    pub(super) fn cd_bios_view(&self) -> Option<JagCdBiosView> {
+        let (_, recorder) = self.debug.devices.as_ref()?;
+        let calls = recorder.calls.as_ref()?;
+        Some(JagCdBiosView {
+            live: cd_bios::player(self.system.jag_debug_cd_player()?),
+            calls: calls.view(),
+            dsa: recorder.dsa.view(),
+            sectors: recorder.sectors.view(),
+        })
+    }
+
     pub(super) fn set_device_capture(&mut self, page: Option<JagDeviceCapture>) {
         if self.debug.devices.as_ref().map(|(page, _)| *page) != page {
             self.debug.devices = page.map(|page| (page, Recorder::new(page)));

@@ -62,6 +62,38 @@ impl PartialEq for FamilyProblem {
 
 impl Eq for FamilyProblem {}
 
+/// A family launcher's own catalogue message. Keep the arguments until the
+/// dialog draws, since the preparation worker has no interface locale.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct LaunchMessage {
+    id: &'static str,
+    argument: Option<(&'static str, String)>,
+}
+
+impl LaunchMessage {
+    pub(crate) fn new(id: &'static str) -> Self {
+        Self { id, argument: None }
+    }
+
+    pub(crate) fn with(mut self, key: &'static str, value: String) -> Self {
+        self.argument = Some((key, value));
+        self
+    }
+
+    pub(crate) fn text(&self, locale: &LocaleSnapshot) -> String {
+        let Some((key, value)) = &self.argument else {
+            return locale.t(self.id);
+        };
+        let mut args = top_i18n::FluentArgs::new();
+        args.set(*key, value.as_str());
+        locale.format(self.id, Some(&args))
+    }
+
+    pub(crate) fn problem(self, detail: impl Into<String>) -> Problem {
+        Problem::typed(ProblemKind::Catalogue(self), "", detail)
+    }
+}
+
 /// What went wrong, with the facts its message names (UX-B3). The dialog
 /// formats a typed kind in the interface language on every pass, so a
 /// language switch reaches an open dialog. A kind that carries no message of
@@ -71,6 +103,7 @@ pub(crate) enum ProblemKind {
     /// Text written elsewhere (an outside error's own words, a launcher's
     /// sentence), shown as [`Problem::summary`] in every language.
     Other,
+    Catalogue(LaunchMessage),
     /// The file is not where the library or the request says (UX-A5): the
     /// dialog offers to locate it or to remove its entry. Recognised by
     /// `io::ErrorKind::NotFound`, never by the message's words.
@@ -292,6 +325,7 @@ impl ProblemKind {
             Self::Other | Self::UnsupportedFamily | Self::X32CdBoot | Self::X32CdPairing(_) => {
                 return None;
             }
+            Self::Catalogue(message) => message.text(locale),
             Self::X32CdFirmware(problem) => match problem {
                 X32CdFirmwareProblem::Missing(slot) => t!(locale => "error-x32cd-firmware-missing",
                     slot = slot_name(locale, *slot)),
@@ -1366,6 +1400,7 @@ impl Problem {
         match &self.kind {
             ProblemKind::UnsupportedFamily => "unsupported_family".into(),
             ProblemKind::Other => "general".into(),
+            ProblemKind::Catalogue(message) => message.id.into(),
             ProblemKind::MissingFile => "missing_file".into(),
             ProblemKind::AttachedMissing(_) => "attached_missing".into(),
             ProblemKind::AttachedUnreadable(_) => "attached_unreadable".into(),

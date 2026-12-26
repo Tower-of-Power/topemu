@@ -1,7 +1,7 @@
 ---
 system: saturn
 component: "SCSP envelope"
-question: "How fast does the SCSP envelope change for each rate value, and how does key rate scaling alter the rate?"
+question: "Which sample clocks the first envelope step, and what happens when key scaling crosses the instant attack threshold?"
 impact: high
 impact_note: "attack and decay of every sound"
 filed_from: "[SCSP](../../crates/top-scsp/src/lib.rs)"
@@ -9,8 +9,35 @@ filed_from: "[SCSP](../../crates/top-scsp/src/lib.rs)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4840 — SCSP envelope rate tables and key rate scaling
 
-- **Question** — For each 6-bit effective rate, at which samples does the 10-bit attenuation change and by how much, in attack and in decay? How are KRS, OCT and FNS combined into the effective rate?
-- **Why it matters** — Every instrument is shaped by the envelope. A wrong table changes the length of notes.
-- **What the references say** — The SCSP manual (ST-077-R2) describes the register fields and their direction, minimum and maximum. A step table has not been found in it (unknown). The reference emulator (reference 3 of the crate header) derives the steps from the sample counter (reading).
-- **How it could be settled** — A recording of the digital output of a console for each rate.
-- **Current implementation choice** — The reading of the reference emulator: rates from 18h up step every second sample, each two rates less take twice as long, and an odd rate gives three steps in the time of two; the size of a step grows only from 18h up. KRS plus OCT, limited to 0..15, is added to the rate and KRS = 15 turns the scaling off; FNS plays no part. Values from the document are fields only.
+## Question
+
+Does every slot see the same counter phase at key-on? Does a negative
+KRS + OCT clamp to zero for the attack threshold as well as for the
+increment? What happens if a write takes a running attack across 32?
+
+## Why it matters
+
+A note can start at full level or remain quiet even with the same AR.
+
+## What the references say
+
+Sega specifies zero rates, KRS disable and segment transitions (official,
+ST-077-R2 pp. 41–45). The [R-08 derivation](../research/saturn/scsp.md#envelope)
+gives the complete sample schedule, step magnitudes and source lines.
+Mednafen and Ymir omit FNS and agree on the ordinary rate adjustment.
+Their key-on checks differ for negative sums. Mednafen uses the signed
+clamp throughout (single-source for that choice).
+
+## How it could be settled
+
+Capture a constant looping sample on the digital output. Move key-on by
+one sample at a time for rates 22–25 and record the first four changes.
+With AR = 17, KRS = 0 and OCT = −1, distinguish an initial attenuation
+of 640 from zero. Repeat at fixed pitch while changing the scaled rate
+from 31 to 32 during attack. Check for a freeze at the old level.
+
+## Current implementation choice
+
+[Slot playback](../../crates/top-scsp/src/slot.rs) uses Mednafen's
+global sample phase and signed clamp. At 32 or above it starts an
+attack at zero and suppresses steps during attack.

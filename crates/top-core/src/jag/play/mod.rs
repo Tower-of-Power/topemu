@@ -147,7 +147,7 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
                 .fold(end, u64::min)
                 .max(cursor);
                 let at = if system < device {
-                    actor_budget(machine, system, device, &mut wait, hooks)
+                    actor_budget(machine, system, device, &mut wait, hooks, run)
                 } else {
                     device
                 };
@@ -198,12 +198,13 @@ pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>,
     }
 }
 
-fn actor_budget<H: Hooks>(
+fn actor_budget<H: Hooks, X: Exec>(
     machine: &mut JagMachine,
     start: u64,
     mut until: u64,
     wait: &mut CpuWait,
     hooks: H,
+    run: &mut Execution<'_, X>,
 ) -> u64 {
     let board = &mut machine.board;
     let arbiter = &mut machine.bus;
@@ -222,6 +223,7 @@ fn actor_budget<H: Hooks>(
             let was = core.now();
             core::mem::swap(core, spare);
             let mut port = bus::Risc {
+                run,
                 board,
                 bus: arbiter,
                 at: start,
@@ -251,7 +253,8 @@ fn actor_budget<H: Hooks>(
             ..Inputs::default()
         };
         let _main = enter(hooks, Stage::M68000, || true);
-        let mut port = bus::Main::<H, true> {
+        let mut port = bus::Main::<H, X, true> {
+            run,
             board: &mut machine.board,
             bus: &mut machine.bus,
             at,
@@ -304,15 +307,16 @@ fn main_time(machine: &JagMachine, system: u64, wait: CpuWait) -> u64 {
     at.div_ceil(period).saturating_mul(period)
 }
 
-pub(super) fn risc_edge(
+pub(super) fn risc_edge<X: Exec>(
     board: &mut Board,
     arbiter: &mut Arbiter,
     spare: &mut Box<Cpu>,
     at: u64,
     signals: &mut Signals,
     video: &mut VideoCapture,
-    hooks: impl Hooks,
+    run: &mut Execution<'_, X>,
 ) -> bool {
+    let hooks = run.exec.hooks();
     let clock = at / arbiter.period;
     let mut reschedule = false;
     for variant in [Variant::Dsp, Variant::Gpu] {
@@ -365,6 +369,7 @@ pub(super) fn risc_edge(
             let was = cpu.now();
             core::mem::swap(cpu, spare);
             let mut port = bus::Risc {
+                run,
                 board,
                 bus: arbiter,
                 at,
@@ -391,12 +396,13 @@ pub(super) fn risc_edge(
     reschedule
 }
 
-pub(super) fn main_edge<H: Hooks>(
+pub(super) fn main_edge<H: Hooks, X: Exec>(
     machine: &mut JagMachine,
     at: u64,
     wait: CpuWait,
     same_ipl: bool,
     hooks: H,
+    run: &mut Execution<'_, X>,
 ) -> (CpuWait, bool) {
     if machine.cpu.now() > at
         || at % machine.params.grid.m68000_period() != 0
@@ -412,7 +418,8 @@ pub(super) fn main_edge<H: Hooks>(
         ..Inputs::default()
     };
     let stage = enter(hooks, Stage::M68000, || true);
-    let mut port = bus::Main::<H, false> {
+    let mut port = bus::Main::<H, X, false> {
+        run,
         board: &mut machine.board,
         bus: &mut machine.bus,
         at,

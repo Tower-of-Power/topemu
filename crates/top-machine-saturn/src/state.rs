@@ -227,6 +227,16 @@ impl Parameters {
             len: boot_rom.len() as u64,
         };
         let tables = Machine::resource_table().fingerprint();
+        Self {
+            profile,
+            fingerprint: Self::fingerprint(profile, tables, &boot_rom, BEHAVIOUR_EPOCH),
+            boot_rom,
+            tables,
+            continuations: [top_core::cpu_identity::m68000_continuations()],
+        }
+    }
+
+    fn fingerprint(profile: Profile, tables: u64, boot_rom: &Medium, epoch: u16) -> [u8; 16] {
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
         hash.update(WIRING);
@@ -239,19 +249,13 @@ impl Parameters {
         hash.update(TIE_REVISION.to_be_bytes());
         hash.update([POWER.profile as u8]);
         hash.update(POWER.seed.to_be_bytes());
-        hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
+        hash.update(epoch.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
         hash.update(boot_rom.hash);
         hash.update(boot_rom.len.to_be_bytes());
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
-        Self {
-            profile,
-            boot_rom,
-            tables,
-            continuations: [top_core::cpu_identity::m68000_continuations()],
-            fingerprint,
-        }
+        fingerprint
     }
 
     /// A copy that outlives a mutable borrow of the machine.
@@ -421,6 +425,9 @@ impl Stateful for Machine {
         hw.sound_cpu.load_scalars(&s.sound_cpu);
         hw.cd.load_scalars(&s.cd);
         hw.board = s.board;
+        // Epoch 1 could leave a stale pad reading in PDR. The switches and
+        // the driving registers determine the live levels on both ports.
+        hw.refresh_pads();
         self.devices.restored();
     }
 
@@ -545,6 +552,11 @@ impl Stateful for Machine {
 }
 
 impl FileMachine for Machine {
+    fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
+        let p = &self.params;
+        (epoch == 1).then(|| Parameters::fingerprint(p.profile, p.tables, &p.boot_rom, 1))
+    }
+
     fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
         // The file form of the sound processor has stable addresses in place
         // of its table indices, so it goes through the chip's own visitor.

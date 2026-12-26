@@ -904,7 +904,7 @@ pub(crate) fn publish_notices(session: &mut dyn RuntimeSession, events: &EventSe
 }
 
 /// The host's time for a clock part, in seconds since 1970.
-fn utc() -> u64 {
+pub(crate) fn utc() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())

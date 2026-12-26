@@ -46,8 +46,7 @@ fn shares_saves(
         // A family can include boards with no console memory. Retain the
         // existing lock precaution if both starts can own console files.
         SaveOwner::Console => {
-            !runtime.console(config, running).is_empty()
-                && !runtime.console(config, next).is_empty()
+            runtime.has_console_memory(config, running) && runtime.has_console_memory(config, next)
         }
     })
 }

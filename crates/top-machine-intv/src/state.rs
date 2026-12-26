@@ -46,6 +46,16 @@ const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] =
     b"Intellivision CP1610/AY-3-8900/AY-3-8914; two hand controllers, cartridge slot";
 
+// Only a fitted module changes the saved PCM integral at a sub-cycle edge.
+// Consoles without it continue files from the original machine unchanged.
+const fn epoch(voice: bool) -> u16 {
+    if voice {
+        BEHAVIOUR_EPOCH + 1
+    } else {
+        BEHAVIOUR_EPOCH
+    }
+}
+
 /// Every memory starts at zero (U-4309), whatever the host's fill choice.
 const POWER: PowerOn = PowerOn {
     seed: 0,
@@ -126,7 +136,7 @@ impl Parameters {
         hash.update(geometry);
         hash.update(tables.to_be_bytes());
         hash.update(NTSC_TICKS_PER_CYCLE.to_be_bytes());
-        hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
+        hash.update(epoch(voice).to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
         for (digest, len) in &media[..media_len] {
             hash.update(digest);
@@ -180,7 +190,7 @@ impl Parameters {
         let manifest = self.media.map(|(hash, len)| Medium { hash, len });
         f(&Identity {
             major: 0,
-            release: u32::from(BEHAVIOUR_EPOCH),
+            release: u32::from(epoch(self.voice)),
             power: POWER,
             fields: &fields[..field_len],
             manifest: &manifest[..self.media_len],
@@ -274,7 +284,7 @@ impl Machine {
     pub const fn identity(&self) -> MachineIdentity<'static> {
         MachineIdentity {
             fingerprint: self.params().fingerprint,
-            behaviour_epoch: BEHAVIOUR_EPOCH as u32,
+            behaviour_epoch: epoch(self.params().voice) as u32,
             tables: self.params().tables,
             continuations: &[],
             host_event_capacity: 0,

@@ -211,6 +211,26 @@ impl Cartridge {
         }
     }
 
+    /// Raw cartridge memory, low byte first for serial EEPROM. Empty on a
+    /// cartridge without memory, including one with only a clock.
+    #[must_use]
+    pub fn battery(&self) -> &[u8] {
+        self.eeprom
+            .as_ref()
+            .map_or(&self.save, |(_, chip)| &chip.memory)
+            .bytes()
+    }
+
+    /// Install a complete battery image before power-on. A mismatched length
+    /// leaves the cartridge unchanged.
+    pub fn load_battery(&mut self, bytes: &[u8]) -> bool {
+        let memory = self
+            .eeprom
+            .as_mut()
+            .map_or(&mut self.save, |(_, chip)| &mut chip.memory);
+        bytes.len() == memory.len() && memory.write(0, bytes)
+    }
+
     /// Makes the ROM the flash part of the development cartridge. Returns
     /// false, and changes nothing, unless the image has the size of the part.
     pub fn fit_flash(&mut self, protected: u16) -> bool {

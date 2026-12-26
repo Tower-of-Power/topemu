@@ -361,6 +361,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (240, _) => "GNROM with WRAM",
         (241, _) => "BNROM with WRAM",
         (242, _) => "Address latch, 512 KiB",
+        (157, _) => "Bandai Datach Joint ROM System",
         (159, _) => "Bandai LZ93D50 (24C01)",
         (180, _) => "HVC-UNROMA",
         (184, _) => "Sunsoft-1",
@@ -496,7 +497,7 @@ pub enum NesBoardIrqState {
         /// `bit 3 = PCM IRQ enabled`, `bit 4 = PCM IRQ pending`, `bit 5 = MMC5A timer pending`.
         flags: u8,
     },
-    /// Tier-2 `M2` or `A12` IRQ counter (mappers `16`, `18`, `48`, `64`, `65`, `153`, `159`).
+    /// Tier-2 `M2` or `A12` IRQ counter (mappers `16`, `18`, `48`, `64`, `65`, `153`, `157`, `159`).
     Tier2 {
         mapper: u16,
         counter: u16,

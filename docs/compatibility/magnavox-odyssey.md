@@ -42,6 +42,11 @@ describes the console as the model has it.
 
 ## Controls
 
+Each player can use a gamepad. Move the left stick to position your player,
+move the right stick up or down for ENGLISH, and press the B button on the
+RetroPad layout for RESET. The Controls page also lists the rifle under
+**Accessory jack**. Its bindings are separate from the two player assignments.
+
 | Control | What it does |
 | --- | --- |
 | HORIZONTAL and VERTICAL, one pair per player | Place the player. The knobs stay where you leave them. |

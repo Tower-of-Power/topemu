@@ -1,0 +1,8 @@
+family wswan "WonderSwan" frame-cut=1
+picker wswan "WonderSwan"
+mark wswan 65536 65520:ea000000f0
+detect game.ws auto - | plain wswan | wswan Extension
+detect game.wsc auto - | plain wswan | wswan Extension
+detect game.bin auto wswan | wswan | wswan Declaration
+detect game.bin wswan - | wswan | wswan Explicit
+detect game.pc2 auto - | wswan | refused Foreign(OtherSystem("Pocket Challenge V2"))

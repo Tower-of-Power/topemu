@@ -322,6 +322,15 @@ impl Timers {
     pub fn prescaler(&self) -> bool {
         self.run & 128 != 0
     }
+    /// Can the low counter supply SIO with T2 matches? In 16-bit
+    /// mode only T3 matches. PWM with no selected period never matches.
+    pub(super) fn t2_clocked(&self) -> bool {
+        let mode = self.pair[1].mode;
+        self.run & 0x84 == 0x84
+            && mode & 3 != 0
+            && mode >> 6 != 1
+            && (mode >> 6 != 3 || mode & 0x30 != 0)
+    }
     #[allow(clippy::cast_possible_truncation)] // With TRUN.7 set, delta ends at or before the next 256-tick tap.
     pub fn elapse(&mut self, irq: &mut Interrupts, delta: u64) -> bool {
         if self.run & 128 == 0 {

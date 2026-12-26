@@ -1114,6 +1114,16 @@ impl GameList {
 
     /// Draw the list within the available area and return a launch intent.
     pub fn show(&mut self, ui: &mut Ui) -> Option<GameListCommand> {
+        self.show_with_shortcuts(ui, true)
+    }
+
+    /// The dock shares the root layer. Keep the library clickable without
+    /// letting its global shortcuts or type-to-search take settings input.
+    pub(crate) fn show_with_shortcuts(
+        &mut self,
+        ui: &mut Ui,
+        shortcuts: bool,
+    ) -> Option<GameListCommand> {
         design::motion::apply_style(ui.ctx(), self.motion);
         self.visible_games.clear();
         self.shelf_shown.clear();
@@ -1145,24 +1155,21 @@ impl GameList {
                 .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
         self.draw_pad_hints(ui, &mut area, sidebar_id, drawer_id, collection_has_focus);
         self.draw_now_playing(ui, &mut area);
-        let narrow_details = ui.ctx().content_rect().width() < sidebar::NARROW_AT;
+        let narrow_details = area.width() < sidebar::NARROW_AT;
         let details_id = ui.make_persistent_id("library game details");
         let has_details = !self.rows.is_empty();
         if self.details.return_to_collection(ui) {
             self.focus.enter();
         }
-        let keyboard = !self.sidebar.drawer_is_open()
+        let keyboard = shortcuts
+            && !self.sidebar.drawer_is_open()
             && !self.details.modal()
             && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()));
         if keyboard && has_details && !egui::Popup::is_any_open(ui.ctx()) {
             self.details_keys(ui, details_id, narrow_details, collection_has_focus);
         }
-        let (sidebar_rect, collection, details_rect, narrow, rail) = self.panel_rects(
-            area,
-            ui.ctx().content_rect().width(),
-            has_details,
-            narrow_details,
-        );
+        let (sidebar_rect, collection, details_rect, narrow, rail) =
+            self.panel_rects(area, area.width(), has_details, narrow_details);
 
         if !narrow && self.sidebar.drawer_is_open() {
             self.sidebar.drawer = systems::Drawer::Closed;
@@ -1174,7 +1181,8 @@ impl GameList {
             sidebar_id,
             collection_has_focus && !self.details.modal(),
         );
-        let toggle = ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+        let toggle = shortcuts
+            && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
             && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::B));
         if toggle && !self.sidebar.drawer_is_open() && !self.details.modal() {
             self.toggle_systems(ui, narrow);
@@ -1188,7 +1196,7 @@ impl GameList {
             self.systems_action(ui, action, narrow);
         }
 
-        let command = self.draw_collection(ui, collection, sidebar_id, details_id);
+        let command = self.draw_collection(ui, collection, sidebar_id, details_id, shortcuts);
 
         let details = if has_details {
             self.draw_details(ui, details_id, details_rect, area, narrow_details)
@@ -1236,6 +1244,7 @@ impl GameList {
         collection: egui::Rect,
         sidebar_id: egui::Id,
         details_id: egui::Id,
+        shortcuts: bool,
     ) -> Option<GameListCommand> {
         ui.scope_builder(
             egui::UiBuilder::new()
@@ -1247,7 +1256,7 @@ impl GameList {
                 Frame::new()
                     .fill(DARK.panel)
                     .inner_margin(space::LG)
-                    .show(ui, |ui| self.draw(ui, sidebar_id, details_id))
+                    .show(ui, |ui| self.draw(ui, sidebar_id, details_id, shortcuts))
                     .inner
             },
         )
@@ -1824,9 +1833,11 @@ impl GameList {
         ui: &mut Ui,
         sidebar_id: egui::Id,
         details_id: egui::Id,
+        shortcuts: bool,
     ) -> Option<GameListCommand> {
         let filter_id = ui.make_persistent_id("game list filter");
-        let keyboard = !self.sidebar.drawer_is_open()
+        let keyboard = shortcuts
+            && !self.sidebar.drawer_is_open()
             && !self.details.modal()
             && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()));
         if keyboard && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)) {

@@ -80,6 +80,132 @@ fn accesses() -> PcfxSession {
     })
 }
 
+fn ram_program(cached: bool, code: &[u8]) -> PcfxSession {
+    let mut session = program(|asm| {
+        if cached {
+            asm.op16(0x10, 2, 3); // MOV 2,r3
+            asm.op16(0x1c, 24, 3); // LDSR r3,CHCW
+        }
+        asm.op32(0x28, 0, 1, 0x1000); // MOVEA $1000,r0,r1
+        asm.op16(0x06, 1, 0); // JMP [r1]
+    });
+    session
+        .edit_memory(PCFX_DRAM, u64::from(RAM), code)
+        .unwrap();
+    session
+}
+
+#[test]
+fn v810_shared_edge_patch_reaches_both_a_fetch_and_a_cache_hit() {
+    let mut code = fixture::Asm::new();
+    code.op16(0x10, 0, 0); // Fill the cache word containing both MOVs.
+    code.op16(0x10, 1, 2);
+    code.op16(0x06, 1, 0); // Jump back for a second visit.
+    let bytes = code.finish();
+    for cached in [false, true] {
+        let mut session = ram_program(cached, &bytes);
+        rule(&mut session, RuleSelector::Instruction { pc: RAM + 2 });
+        let hit = stop(&mut session);
+        assert_eq!(hit.cut.edge, hit.stops[0].at.edge + 1);
+        assert!(!hit.stops[0].pending);
+        assert_eq!(session.system.pcfx_v810().registers()[2], 0);
+        assert_eq!(session.system.pcfx_v810().icache_occupancy().0 != 0, cached);
+        let receipt = session.system.pcfx_bus_state();
+        // Change just the low byte of MOV 1,r2 to MOV 7,r2.
+        session
+            .write_bytes(PCFX_MEMORY, u64::from(RAM + 2), &[0x47], hit.cut)
+            .unwrap();
+        assert_eq!(session.system.pcfx_bus_state(), receipt);
+        assert_eq!(peek(&session, PCFX_DRAM, RAM + 2), 0x47);
+        // Stop at the jump after each visit. Both the staged decode and
+        // the cached copy have to agree with the new bytes.
+        rule(&mut session, RuleSelector::Instruction { pc: RAM + 4 });
+        for pc in [RAM + 4, RAM + 2, RAM + 4] {
+            stop(&mut session);
+            assert_eq!(session.location(PCFX_V810).unwrap().pc, pc);
+            assert_eq!(session.system.pcfx_v810().registers()[2], 7);
+        }
+    }
+}
+
+#[test]
+fn v810_longer_cached_replacement_fetches_its_new_extension() {
+    let mut code = fixture::Asm::new();
+    code.op16(0x10, 0, 0);
+    code.op16(0x10, 1, 2); // MOV 1,r2 in the high half of the cache word.
+    code.op16(0x1a, 0, 0); // HALT where the new extension will be.
+    code.op16(0x1a, 0, 0);
+    let mut session = ram_program(true, &code.finish());
+    rule(&mut session, RuleSelector::Instruction { pc: RAM + 2 });
+    rule(&mut session, RuleSelector::Instruction { pc: RAM + 6 });
+    let hit = stop(&mut session);
+    assert!(!hit.stops[0].pending);
+    assert!(session.system.pcfx_bus_state().is_none());
+    let mut replacement = fixture::Asm::new();
+    replacement.op32(0x28, 0, 2, 0x1234); // MOVEA $1234,r0,r2
+    session
+        .edit_memory(PCFX_DRAM, u64::from(RAM + 2), &replacement.finish())
+        .unwrap();
+    // The extension transfer is prepared but has no grant yet. The cut
+    // must still describe a restorable CPU with no board receipt.
+    assert_eq!(session.cut(), hit.cut);
+    assert!(session.system.pcfx_bus_state().is_none());
+    let cpu = session.system.pcfx_v810();
+    cpu.clone().restore(cpu.snapshot(), None).unwrap();
+    stop(&mut session);
+    assert_eq!(session.location(PCFX_V810).unwrap().pc, RAM + 6);
+    assert_eq!(session.system.pcfx_v810().registers()[2], 0x1234);
+}
+
+#[test]
+fn v810_rejects_an_opcode_patch_after_the_operand_read() {
+    let mut code = fixture::Asm::new();
+    code.op32(0x33, 1, 2, 8); // LD.W 8[r1],r2
+    code.op16(0x1a, 0, 0); // HALT
+    let mut session = ram_program(false, &code.finish());
+    rule(&mut session, RuleSelector::Instruction { pc: RAM });
+    stop(&mut session);
+    // Freeze the original opcode, then change the destination to r3
+    // while the first fetch is still outstanding.
+    session.add_freeze(PCFX_DRAM, u64::from(RAM), 1).unwrap();
+    session
+        .edit_memory(PCFX_DRAM, u64::from(RAM), &[0x61])
+        .unwrap();
+    rule(
+        &mut session,
+        RuleSelector::Access {
+            space: AccessSpace::Architectural(PCFX_MEMORY),
+            addresses: u64::from(RAM + 8)..=u64::from(RAM + 8),
+            kind: AccessKind::Read,
+            lanes: 0,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    );
+    let hit = stop(&mut session);
+    assert_eq!(session.location(PCFX_V810).unwrap().pc, RAM);
+    let hash = session.state_hash().unwrap();
+    let history = session.mutation_transcript().unwrap().entries.len();
+    assert_eq!(
+        session.edit_memory(PCFX_DRAM, u64::from(RAM - 1), &[0xaa, 0x47, 0x40]),
+        Err(DebugError::Unavailable)
+    );
+    // A periodic freeze must also leave this transaction alone. It can
+    // retry on the next field once the load has completed.
+    session.debugger_apply_freezes().unwrap();
+    assert_eq!(peek(&session, PCFX_DRAM, RAM), 0x61);
+    assert_eq!(session.cut(), hit.cut);
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert_eq!(
+        session.mutation_transcript().unwrap().entries.len(),
+        history
+    );
+    field(&mut session);
+    assert_eq!(peek(&session, PCFX_DRAM, RAM), 0x41);
+}
+
 fn install_access_rules(session: &mut PcfxSession) -> [u64; 5] {
     let pc = rule(
         session,

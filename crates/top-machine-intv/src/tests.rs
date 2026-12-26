@@ -9,7 +9,7 @@ use top_intv::cartridge::{Features, MapDescription, RamRange, RomSegment, Width}
 
 use crate::{
     BoardProfile, Cartridge, Firmware, FirmwareImage, FirmwareRole, Key, LEFT, LaunchError,
-    Machine, Model, VideoStandard,
+    Machine, Model, Units, VideoStandard,
 };
 
 const PROFILE: BoardProfile = BoardProfile {
@@ -59,6 +59,41 @@ fn program_reaches_ram_ports_and_cartridge() {
     assert_eq!(registers.r[3], 0x0155);
     assert_eq!(registers.r[4], 0x5001);
     assert_eq!(machine.board().ram().read_system(0), 5);
+}
+
+#[test]
+fn cp1610_fills_and_resets_the_spb640_while_the_cartridge_stays_visible() {
+    let mut program = vec![0x02b8, 0x035a]; // MVII #$35A, R0
+    for _ in 0..64 {
+        program.extend([0x0240, 0x0081]); // MVO R0, $81
+    }
+    program.extend([
+        0x0281, 0x0081, // MVI $81, R1 (full)
+        0x0001, 0x02bc, 0x00, 0x50,   // SDBD / MVII #$5000, R4
+        0x02a2, // MVI@ R4, R2 (cartridge)
+        0x0001, 0x02b8, 0x00, 0x04, // SDBD / MVII #$0400, R0
+        0x0240, 0x0081, // MVO R0, $81 (reset)
+        0x0283, 0x0081, // MVI $81, R3
+        0x0285, 0x0080, // MVI $80, R5
+        0x0000, // HLT
+    ]);
+    let cartridge = Cartridge::new(MapDescription::standard(1), vec![0x123].into()).unwrap();
+    let units = Units {
+        cartridge: Some(cartridge),
+        speech_rom: Some(vec![0; 2048].into()),
+    };
+    let profile = BoardProfile {
+        voice: true,
+        ..PROFILE
+    };
+    let mut machine = Machine::power_on_with_units(profile, firmware(&program), units).unwrap();
+    for _ in 0..1000 {
+        machine.cycle();
+    }
+    assert!(machine.cpu().halted());
+    let r = machine.cpu().registers().r;
+    assert_eq!([r[1], r[2], r[3], r[5]], [0x8000, 0x123, 0, 0]);
+    assert_eq!(machine.board().voice().unwrap().board().fifo().held(), 0);
 }
 
 #[test]

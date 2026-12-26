@@ -302,7 +302,7 @@ is a project of its own and is not proposed.
 | CD image reading, layout, Mode 1 correction, ISO 9660 | `top-disc` | reused; its `mode2` module reads Mode 2 sectors from the raw bytes |
 | MPEG-1 video and system stream | `top-mpeg1` | reused for the cartridge; `top-mpeg1-audio` decodes its sound |
 | Audio output and resampling | `top-audio` | reused |
-| Disc import and classification | `top-content` | needs a CD-i label probe |
+| Disc import and classification | `top-content` | [label probe and lead-in for plain, Ready and explicitly labelled bridge discs](../../../crates/top-content/src/disc/family/cdi.rs) |
 | CD sector decoder knowledge (Mode 2 forms, subheaders) | `top-mcd` (LC8951 header) | reference for wording only; the chip differs |
 
 New: the SCC68070 processor and its peripherals, the MCD212, the CDIC, the
@@ -381,7 +381,7 @@ missing.
 | U-4675 | processor clocks of a DRAM and of a ROM access |
 | U-4676 | reach and length of the reset line |
 | U-4680..U-4684 | cartridge: address map, video decoder registers, audio decoder registers, buffer and timing model, RAM mapping |
-| U-4695 | bridge layout, CD-i Ready pregap rules |
+| U-4695 | other bridge layouts and player application discovery |
 | U-4696 | which subheader copy is used when the two differ |
 
 Only the numbers that a merged source file cites get a file under

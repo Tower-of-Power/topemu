@@ -1609,6 +1609,7 @@ fn tier2_legacy_memory(
     let legacy = matches!(input.container, NesContainer::Ines1 | NesContainer::Unif);
     let (ram, nvram) = match (mapper, submapper) {
         (16, 0) => (0, 256),
+        (157, _) if legacy => (0, usize::from(battery) * 128),
         (159, _) => (0, 128),
         (16, 5) if legacy => (0, usize::from(battery) * 256),
         (80 | 207, _) if legacy => split_memory(128, battery),
@@ -1641,7 +1642,7 @@ fn tier2_legacy_memory(
     // represent the sub-8 KiB chips.
     let mut hints = *inputs.header;
     if input.container == NesContainer::Ines1
-        && matches!(mapper, 16 | 80 | 153 | 159 | 207 | 210 | 246)
+        && matches!(mapper, 16 | 80 | 153 | 157 | 159 | 207 | 210 | 246)
     {
         hints.prg_ram_bytes = None;
         hints.prg_nvram_bytes = None;
@@ -1975,6 +1976,18 @@ fn battery_region(board: &BoardProfile, payload_sha256: [u8; 32]) -> Option<Batt
 }
 
 fn internal_battery_region(board: &BoardProfile, payload_sha256: [u8; 32]) -> Option<BatteryRam> {
+    if board.mapper.value == 157 {
+        // A single adapter is shared by all subcartridges. Its namespace
+        // must be independent of the inserted program's payload digest.
+        return Some(BatteryRam::new(SaveKey {
+            payload_sha256: Sha256::digest(b"Bandai Datach main unit").into(),
+            mapper: 157,
+            submapper: 0,
+            aperture_start: 0x6000,
+            aperture_bytes: 0x2000,
+            bytes: 256,
+        }));
+    }
     (board.mapper.value == 19 && board.battery.value).then(|| {
         BatteryRam::new(SaveKey {
             payload_sha256,
