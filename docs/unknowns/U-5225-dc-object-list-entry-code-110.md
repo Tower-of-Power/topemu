@@ -20,6 +20,7 @@ The tile accelerator never emits it. A program that builds object lists itself c
 ## What the references say
 
 - Sega, *Dreamcast / Dev.Box System Architecture*, object list section: lists four kinds (official).
+- [R-03](../research/dc/pvr2.md#other-holly-questions) records that `refsw-offline` advances to the following word without drawing (`single-source`).
 
 ## How it could be settled
 
