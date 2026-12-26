@@ -512,3 +512,24 @@ fn a_layer_too_large_for_memory_goes_to_the_cache_folder() {
     let error = run(&StreamOptions::default()).err().unwrap();
     assert!(matches!(error.problem, P::TooLarge { .. }));
 }
+
+#[test]
+fn preloaded_overlay_spool_needs_no_cache_folder() {
+    let discs = Discs::new();
+    let new = [0x44; 5000];
+    let (held, _) = discs.lay(&Iso::default(), &[(PATH, "", &new)]).unwrap();
+    let disc = Discs::disc(&Iso::default());
+    let mut pack = discs.pack(disc.fingerprint(), &[(PATH, "", &new)]);
+    let options = ImportOptions::new();
+    let streaming = StreamOptions {
+        preload: Some(crate::GamePreload::default()),
+        ..StreamOptions::default()
+    };
+    let mut chain = Chain::new(&disc, &options, &streaming);
+    chain.room = 0;
+    let loaded = chain.link(disc, &mut pack).unwrap();
+    assert_eq!(identity(&loaded), identity(&held));
+    for block in 0..END {
+        assert_eq!(frame(&loaded, block).raw, frame(&held, block).raw);
+    }
+}

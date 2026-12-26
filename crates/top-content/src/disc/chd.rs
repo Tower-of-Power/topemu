@@ -134,6 +134,7 @@ use super::super::{
 use super::{CachedIdentity, StreamOptions, read_identity_cache, write_identity_cache};
 use crate::disc::gdi::{GDROM_SCHEMA, gdrom_built_disc};
 use crate::disc::model::{BuiltDisc, FileRecord, IndexPoint};
+use crate::disc::preload::{ImageReader, RamBytes};
 use crate::disc::stream::{DataTrackHasher, DataTrackHashes, FRAME_CACHE_BYTES};
 use top_disc::{GD_LEAD_OUT_LIMIT, GdChdTrack, gdrom_chd_layout};
 
@@ -172,7 +173,7 @@ struct Track {
 
 // Validate allocation-driving fields before the dependency allocates a map or
 // decoder buffer. The map is bounded by the maximum disc length and hunk count.
-fn header(file: &mut File, path: &Path) -> Result<Header, DiscError> {
+fn header(file: &mut (impl Read + Seek), path: &Path) -> Result<Header, DiscError> {
     file.seek(SeekFrom::Start(0)).map_err(|e| io_at(path, &e))?;
     let mut raw = [0; 124];
     file.read_exact(&mut raw).map_err(|e| io_at(path, &e))?;
@@ -224,7 +225,7 @@ fn header(file: &mut File, path: &Path) -> Result<Header, DiscError> {
             ));
         }
     }
-    let len = file.metadata().map_err(|e| io_at(path, &e))?.len();
+    let len = file.seek(SeekFrom::End(0)).map_err(|e| io_at(path, &e))?;
     if v5.map_offset < 124 || v5.map_offset >= len || v5.meta_offset < 124 || v5.meta_offset >= len
     {
         return Err(invalid(path, "map or metadata offset outside CHD"));
@@ -240,7 +241,12 @@ fn header(file: &mut File, path: &Path) -> Result<Header, DiscError> {
 
 // Total on-disk map length (including the compressed-map header). Compressed
 // map data is bounded by its file room and by a generous per-hunk ceiling.
-fn map_bytes(file: &mut File, path: &Path, h: &Header, available: u64) -> Result<u64, DiscError> {
+fn map_bytes(
+    file: &mut (impl Read + Seek),
+    path: &Path,
+    h: &Header,
+    available: u64,
+) -> Result<u64, DiscError> {
     let hunks = u64::from(h.hunk_count());
     if !h.is_compressed() {
         return Ok(hunks * 4);
@@ -268,10 +274,14 @@ fn map_offset(h: &Header) -> u64 {
 // SHA-256 over raw metadata entries and raw map bytes. The v5 header SHA-1 is
 // never verified by the reader, and uncompressed maps carry no CRC, so the
 // identity cache binds these bytes directly (`crates/top-core/src/mcd/mod.rs` §2.5).
-fn structure(file: &mut File, path: &Path, h: &Header) -> Result<[u8; 32], DiscError> {
+fn structure(
+    file: &mut (impl Read + Seek),
+    path: &Path,
+    h: &Header,
+) -> Result<[u8; 32], DiscError> {
     let (_, meta) = metadata(file, path, h)?;
     let at = map_offset(h);
-    let len = file.metadata().map_err(|e| io_at(path, &e))?.len();
+    let len = file.seek(SeekFrom::End(0)).map_err(|e| io_at(path, &e))?;
     let map_len = map_bytes(file, path, h, len.saturating_sub(at))?;
     let mut map = vec![0; usize::try_from(map_len).expect("bounded map")];
     file.seek(SeekFrom::Start(at))
@@ -390,11 +400,15 @@ fn open_chd(
     size: u64,
     header_sha1: [u8; 20],
     shape: [u8; 32],
-) -> Result<(Chd<File>, Vec<Entry>), DiscError> {
-    let mut file = File::open(path).map_err(|e| io_at(path, &e))?;
+    ram: Option<&Arc<RamBytes>>,
+) -> Result<(Chd<ImageReader>, Vec<Entry>), DiscError> {
+    let mut file = match ram {
+        Some(data) => ImageReader::memory(data.clone()),
+        None => ImageReader::File(File::open(path).map_err(|e| io_at(path, &e))?),
+    };
     let h = header(&mut file, path)?;
     if h.sha1() != Some(header_sha1)
-        || file.metadata().map_err(|e| io_at(path, &e))?.len() != size
+        || file.seek(SeekFrom::End(0)).map_err(|e| io_at(path, &e))? != size
         || structure(&mut file, path, &h)? != shape
     {
         return Err(changed(path, "CHD identity changed since admission"));
@@ -403,11 +417,11 @@ fn open_chd(
 }
 
 fn decode_map(
-    file: File,
+    file: ImageReader,
     path: &Path,
     h: &Header,
     size: u64,
-) -> Result<(Chd<File>, Vec<Entry>), DiscError> {
+) -> Result<(Chd<ImageReader>, Vec<Entry>), DiscError> {
     let Header::V5Header(v5) = h else {
         unreachable!("v5 checked");
     };
@@ -424,7 +438,7 @@ fn decode_map(
 // Read metadata with bounds before allocating values. Do not rely on an
 // unbounded linked-list iterator for untrusted metadata lengths or cycles.
 type Metadata = (Vec<(u32, String)>, Vec<u8>);
-fn metadata(file: &mut File, path: &Path, h: &Header) -> Result<Metadata, DiscError> {
+fn metadata(file: &mut (impl Read + Seek), path: &Path, h: &Header) -> Result<Metadata, DiscError> {
     let mut at = h.meta_offset().unwrap_or(0);
     let mut seen = BTreeSet::new();
     let mut entries = Vec::new();
@@ -470,7 +484,11 @@ fn metadata(file: &mut File, path: &Path, h: &Header) -> Result<Metadata, DiscEr
     Ok((entries, bytes))
 }
 
-fn layout(file: &mut File, path: &Path, h: &Header) -> Result<(BuiltDisc, Vec<Track>), DiscError> {
+fn layout(
+    file: &mut (impl Read + Seek),
+    path: &Path,
+    h: &Header,
+) -> Result<(BuiltDisc, Vec<Track>), DiscError> {
     use crate::disc::session::{SessionDiagnostic, SessionMarkers};
     let rows = metadata(file, path, h)?.0;
     if let Some((tag, _)) = rows.iter().find(|(tag, _)| matches!(*tag, CHGD | CHGT)) {
@@ -774,7 +792,7 @@ fn invalid(path: &Path, reason: impl std::fmt::Display) -> DiscError {
 }
 
 struct Decoder {
-    chd: Chd<File>,
+    chd: Chd<ImageReader>,
     entries: Vec<Entry>,
     compressed: Vec<u8>,
 }
@@ -786,6 +804,7 @@ struct Hunks {
     bytes: usize,
 }
 struct Source {
+    ram: Option<Arc<RamBytes>>,
     path: PathBuf,
     size: u64,
     header_sha1: [u8; 20],
@@ -877,8 +896,14 @@ impl Source {
         }
         let result = (|| {
             if cache.decoder.is_none() {
-                let (chd, entries) = open_chd(&self.path, self.size, self.header_sha1, self.shape)
-                    .map_err(|e| self.fault(frame, e.detail()))?;
+                let (chd, entries) = open_chd(
+                    &self.path,
+                    self.size,
+                    self.header_sha1,
+                    self.shape,
+                    self.ram.as_ref(),
+                )
+                .map_err(|e| self.fault(frame, e.detail()))?;
                 cache.decoder = Some(Decoder {
                     chd,
                     entries,
@@ -1270,7 +1295,7 @@ type HashedSource = (
 fn hash_source(
     source: &Source,
     toc: &CdToc,
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     options: &ImportOptions<'_>,
 ) -> Result<HashedSource, DiscError> {
     let path = &source.path;
@@ -1473,10 +1498,11 @@ pub(super) fn probe(
         evidence.session_diagnostic = built.session_diagnostic;
         return Ok((evidence, None, None));
     }
-    let (chd, entries) = decode_map(file, path, &h, size)?;
+    let (chd, entries) = decode_map(ImageReader::File(file), path, &h, size)?;
     // The probe owns this validated decoder. It has no launch identity and a
     // read failure aborts the probe before there can be another hunk request.
     let mut source = Source {
+        ram: None,
         path: path.to_owned(),
         size,
         header_sha1: h.sha1().expect("v5 SHA-1"),
@@ -1537,8 +1563,17 @@ pub(super) fn import(
     let header_sha1 = h.sha1().expect("v5 SHA-1");
     let shape = structure(&mut file, path, &h)?;
     // Refuse a malformed map at admission, even on an identity-cache hit.
-    drop(open_chd(path, size, header_sha1, shape)?);
+    let ram = streaming
+        .preload
+        .as_ref()
+        .and_then(|game| game.file(&mut file, size));
+    drop(open_chd(path, size, header_sha1, shape, ram.as_ref())?);
+    let mut file = ram.as_ref().map_or_else(
+        || ImageReader::File(file),
+        |data| ImageReader::memory(data.clone()),
+    );
     let mut source = Source {
+        ram,
         path: path.to_owned(),
         size,
         header_sha1,
@@ -1610,11 +1645,19 @@ pub(super) fn import(
         sidecar: source.sidecar.clone(),
         ..chd_manifest(&source, &toc, &hashes, &anomalies, &h)
     };
-    let fingerprint = crate::disc::sidecar::fingerprint(fingerprint, source.sidecar.as_deref());
-    source.fingerprint = fingerprint;
+    source.fingerprint = crate::disc::sidecar::fingerprint(fingerprint, source.sidecar.as_deref());
     source.digest = digest;
     source.evidence_digest = evidence_digest;
     source.data_track = data_track;
+    mount(source, toc, manifest)
+}
+
+fn mount(
+    mut source: Source,
+    toc: CdToc,
+    manifest: crate::DiscManifest,
+) -> Result<ResidentDisc, DiscError> {
+    let fingerprint = source.fingerprint;
     // Identity reads must not mask a subsequent first-demand hunk fault.
     *source
         .cache
@@ -1623,7 +1666,7 @@ pub(super) fn import(
     let source = Arc::new(source);
     let toc = toc
         .with_frame_source(source.clone())
-        .ok_or_else(|| invalid(path, "invalid frame source identity"))?
+        .ok_or_else(|| invalid(&source.path, "invalid frame source identity"))?
         .with_evidence(source);
     Ok(ResidentDisc::from_parts(toc, fingerprint, manifest))
 }

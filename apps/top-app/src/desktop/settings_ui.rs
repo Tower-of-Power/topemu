@@ -446,6 +446,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             SettingsEdit::Audience(audience) => self.set_audience(audience),
+            SettingsEdit::PreloadGameInRam(enabled) => {
+                self.config.settings.preload_game_in_ram = enabled;
+                self.save_config();
+            }
             SettingsEdit::StartInLivingRoom(enabled) => {
                 self.config.settings.start_in_living_room = enabled;
                 self.save_config();

@@ -171,9 +171,10 @@ fn stage_with(
         problem.firmware_system = Some(top_ui::game_list::System::MegaLd);
         Refusal::new(source, Some(key.clone()), problem)
     })?;
+    let preload = config.game_preload();
     let media = info
         .as_ref()
-        .map(|info| open_media(config, folders, source, trace, info))
+        .map(|info| open_media(config, folders, source, trace, info, preload.as_ref()))
         .transpose()?;
     let title = media
         .as_ref()
@@ -184,7 +185,7 @@ fn stage_with(
         .map(|side| side.name.clone())
         .collect();
     let diagnostic = diagnostic_log::MldMedia::from_set(media.as_deref());
-    let files =
+    let mut files =
         game_files(config, folders, region, &sha256, media.as_deref()).map_err(|error| {
             Refusal::new(
                 source,
@@ -195,6 +196,7 @@ fn stage_with(
                 ),
             )
         })?;
+    super::preload_notice(&mut files, preload.as_ref());
     Ok(Staged {
         trace: trace.clone(),
         discovery: None,
@@ -266,6 +268,7 @@ fn open_media(
     source: &Source,
     trace: &Trace,
     info: &MediaInfo,
+    preload: Option<&top_content::GamePreload>,
 ) -> Result<Arc<MmiSet>, Refusal> {
     let _step = trace.step("mmi_validation");
     let staging = folders
@@ -282,7 +285,7 @@ fn open_media(
             ),
         )
     })?;
-    let media = MmiSet::open(&source.path, &staging).map_err(|error| {
+    let media = MmiSet::open_with_preload(&source.path, &staging, preload).map_err(|error| {
         Refusal::new(
             source,
             None,

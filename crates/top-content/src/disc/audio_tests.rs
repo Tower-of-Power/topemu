@@ -550,6 +550,7 @@ fn streaming_mixed_binary_and_decoded_flac_match_resident() {
             read_ahead: true,
             cache_dir: None,
             bypass_cache: false,
+            preload: None,
         },
     )
     .unwrap();
@@ -584,6 +585,7 @@ fn streaming_wave_native_and_resampled_are_identical_to_resident() {
                 read_ahead: false,
                 cache_dir: None,
                 bypass_cache: false,
+                preload: None,
             },
         )
         .unwrap();

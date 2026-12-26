@@ -97,6 +97,7 @@ pub use disc::{
     read_disc_playlist, stream_disc,
 };
 pub use disc::{CdiEvidence, dreamcast_area_symbols, dreamcast_boot_sector};
+pub use disc::{GamePreload, PreloadFallback};
 pub use identify::{
     AtariChoice, AtariResolution, AtariResolveError, CartridgeLaunch, DeclaredSystem, Family,
     FamilyCandidates, FamilyChoice, FamilyError, FamilyProvenance, FamilyResolution, Foreign, HEAD,

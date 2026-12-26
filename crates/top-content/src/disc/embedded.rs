@@ -20,14 +20,46 @@ use super::{DiscError, ErrorKind};
 /// views so file positions never leak between concurrent consumers.
 #[derive(Clone, Debug)]
 pub(crate) struct FileRange {
-    file: Arc<Mutex<File>>,
+    backing: Backing,
     start: u64,
     len: u64,
 }
 
+#[derive(Clone, Debug)]
+enum Backing {
+    File(Arc<Mutex<File>>),
+    Ram(Arc<super::preload::RamBytes>),
+}
+
 impl FileRange {
     pub(crate) fn new(file: Arc<Mutex<File>>, start: u64, len: u64) -> Self {
-        Self { file, start, len }
+        Self {
+            backing: Backing::File(file),
+            start,
+            len,
+        }
+    }
+
+    pub(super) fn from_image(image: super::preload::ImageReader, len: u64) -> Self {
+        match image {
+            super::preload::ImageReader::File(file) => {
+                Self::new(Arc::new(Mutex::new(file)), 0, len)
+            }
+            super::preload::ImageReader::Ram(cursor) => Self::memory(cursor.into_inner().0),
+        }
+    }
+
+    pub(crate) fn memory(bytes: Arc<super::preload::RamBytes>) -> Self {
+        Self {
+            len: bytes.data.len() as u64,
+            start: 0,
+            backing: Backing::Ram(bytes),
+        }
+    }
+
+    pub(crate) fn preload(self, game: Option<&crate::GamePreload>) -> Self {
+        let copy = game.and_then(|game| game.load(self.len, self.reader(0)));
+        copy.map_or(self, Self::memory)
     }
 
     pub(crate) const fn len(&self) -> u64 {
@@ -42,8 +74,15 @@ impl FileRange {
             .start
             .checked_add(offset)
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let mut file = self
-            .file
+        let file = match &self.backing {
+            Backing::Ram(data) => {
+                let start = usize::try_from(position).map_err(|_| io::ErrorKind::InvalidInput)?;
+                bytes.copy_from_slice(&data.data[start..start + bytes.len()]);
+                return Ok(());
+            }
+            Backing::File(file) => file,
+        };
+        let mut file = file
             .lock()
             .map_err(|_| io::Error::other("file lock poisoned"))?;
         file.seek(SeekFrom::Start(position))?;
@@ -165,7 +204,12 @@ impl EmbeddedCue {
                 frames,
                 tracks: file.tracks,
             });
-            ranges.push(Member::Range { path, data, width });
+            ranges.push(Member::Range {
+                path,
+                data,
+                width,
+                container: "MMI",
+            });
             widths.push(width);
         }
         let built = timeline::assemble(&self.path, &planned, None)?;

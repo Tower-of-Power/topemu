@@ -17,6 +17,7 @@ fn policy(dir: &Path, ahead: bool) -> StreamOptions {
         read_ahead: ahead,
         cache_dir: Some(dir.join("identities")),
         bypass_cache: false,
+        preload: None,
     }
 }
 fn authored(dir: &Path) -> std::path::PathBuf {
@@ -395,4 +396,34 @@ fn changing_to_a_pre_epoch_mtime_during_admission_still_refuses_source_changes()
     .unwrap();
     assert_eq!(error.kind(), ErrorKind::SourceChanged);
     assert!(!dir.path().join("identities").exists());
+}
+
+#[test]
+fn preloaded_cue_keeps_data_audio_and_identity_after_source_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let cue = authored(dir.path());
+    let options = ImportOptions::new();
+    let resident = import_cue(&cue, &options).unwrap();
+    let mut streaming = policy(dir.path(), false);
+    let baseline = stream_disc(&cue, &options, &streaming).unwrap();
+    compare(&resident, &baseline);
+    streaming.preload = Some(top_content::GamePreload::default());
+    let loaded = stream_disc(&cue, &options, &streaming).unwrap();
+    assert_eq!(streaming.preload.as_ref().unwrap().fallback(), None);
+    assert_eq!(
+        loaded.ngcd_evidence_digest(),
+        baseline.ngcd_evidence_digest()
+    );
+    assert_eq!(
+        loaded.data_track_user_sha256(),
+        baseline.data_track_user_sha256()
+    );
+    assert_eq!(loaded.fingerprint(), baseline.fingerprint());
+    assert_eq!(loaded.toc().media_digest(), baseline.toc().media_digest());
+    drop(baseline);
+    fs::remove_file(cue).unwrap();
+    for file in ["data.bin", "audio.bin"] {
+        fs::remove_file(dir.path().join(file)).unwrap();
+    }
+    compare(&resident, &loaded);
 }

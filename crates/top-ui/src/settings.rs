@@ -383,6 +383,7 @@ pub enum SettingsEdit {
     BrowseShaderFile,
     ClearShaderFile,
     SaveDiagnosticLogs(bool),
+    PreloadGameInRam(bool),
     RewindEnabled(bool),
     RewindSeconds(u32),
     /// In MiB.
@@ -507,6 +508,7 @@ impl SettingsTab {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Page {
+    General,
     Library,
     Folders,
     Hotkeys,
@@ -537,6 +539,7 @@ struct OpenSettings {
     achievements: achievements::State,
     /// The living room's preferences, copied from the window each pass.
     living_room: Option<LivingRoomSettings>,
+    preload_game_in_ram: Option<bool>,
 }
 
 /// A modal in the shell's egui surface. Draw it after the screen that opened it.
@@ -549,9 +552,15 @@ pub struct SettingsWindow {
     last_system_tabs: BTreeMap<System, SettingsTab>,
     last_tab: SettingsTab,
     living_room: Option<LivingRoomSettings>,
+    preload_game_in_ram: Option<bool>,
 }
 
 impl SettingsWindow {
+    /// Supply the desktop's next-launch preference on the global General page.
+    pub fn set_preload_game_in_ram(&mut self, enabled: bool) {
+        self.preload_game_in_ram = Some(enabled);
+    }
+
     /// Shows the living room's preferences on the Library page, or hides
     /// them with `None` (the default). The shell sets them before each
     /// pass from its config (UX-D5).
@@ -793,6 +802,7 @@ impl SettingsWindow {
             controls: controls::State::default(),
             achievements: achievements::State::default(),
             living_room: None,
+            preload_game_in_ram: None,
         });
     }
 
@@ -826,6 +836,7 @@ impl SettingsWindow {
             return Vec::new();
         };
         open.living_room = self.living_room;
+        open.preload_game_in_ram = self.preload_game_in_ram;
         let id = ui.make_persistent_id("settings window");
         let edits = &mut self.edits;
         let last_global_page = &mut self.last_global_page;
@@ -1019,6 +1030,9 @@ impl OpenSettings {
         }
         if model.library.is_some() {
             pages.push((Page::Library, t!("settings-page-library")));
+        }
+        if self.preload_game_in_ram.is_some() {
+            pages.push((Page::General, SettingsTab::General.display_label()));
         }
         if model.folders.is_some()
             || model.bios.is_some()
@@ -1429,6 +1443,18 @@ impl OpenSettings {
                 self.library.draw(ui, folders, edits);
                 if let Some(living_room) = self.living_room {
                     living_room_section(ui, living_room, edits);
+                }
+            }
+            (Page::General, _) => {
+                ui.label(text::title(SettingsTab::General.display_label()));
+                if let Some(mut enabled) = self.preload_game_in_ram {
+                    let caption = t!("settings-preload-game");
+                    let toggle = ui.add(design::Toggle::new(&mut enabled, &caption));
+                    focus_ring(ui, &toggle);
+                    if toggle.changed() {
+                        edits.push(SettingsEdit::PreloadGameInRam(enabled));
+                    }
+                    ui.label(text::help(t!("settings-preload-game-help")));
                 }
             }
             (Page::Folders, _) => self.draw_folders(ui, model, edits, changes),
@@ -3729,6 +3755,7 @@ impl<'m, 'a> GlobalTree<'m, 'a> {
                 controls: controls::State::default(),
                 achievements: achievements::State::default(),
                 living_room: None,
+                preload_game_in_ram: None,
             },
         }
     }
