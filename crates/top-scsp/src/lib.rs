@@ -124,6 +124,20 @@
 //!     Reading of \[3]. The hardware spreads the slots over the period.
 //! 12. **Write-only registers** of the common block read as 0. Official
 //!     \[1] for which can be read; the 0 is a reading of \[3].
+//! 13. **Stereo routing.** DISDL and DIPAN control the direct output of
+//!     each of the 32 slots. EFSDL and EFPAN in slots 0 to 15 control the
+//!     corresponding EFREG returns. Slots 16 and 17 control EXTS 0 and 1.
+//!     The two paths add independently. Send 0 mutes, 7 passes at full
+//!     level and each step down costs 6 dB. Pan 00h and 10h are centre.
+//!     Each step towards 0Fh lowers the left side by 3 dB, towards 1Fh
+//!     the right. The last step mutes that side. Official \[1] pp. 84–88.
+//! 14. **DAC words.** Each 6 dB halves the sample. An extra 3 dB gives
+//!     three quarters of that. Round down once per send per side. MVOL 0
+//!     mutes the sum and 15 passes it unchanged, with 3 dB per step.
+//!     Clip after MVOL to signed 16 bits. DAC18B selects 18-bit words
+//!     with two low zeros. Width selection is official \[1] p. 88. The
+//!     arithmetic follows \[4] and \[5]. The overflow warning in \[1]
+//!     suggests clipping earlier. See U-4845.
 //!
 //! ## Known unknowns
 //!
@@ -131,6 +145,7 @@
 //! - U-4841: LFO frequency table and waveform phases.
 //! - U-4842: FM modulation scaling and rounding.
 //! - U-4843: DSP number format, step encoding details and saturation.
+//! - U-4845: mixer rounding, clipping order and the low bits of the DAC.
 //!
 //! ## References
 //!
@@ -139,6 +154,10 @@
 //! 2. Tower of Power, `docs/research/saturn/README.md` §6.
 //! 3. Mednafen, Saturn module, `src/ss/scsp.inc` and `src/ss/scsp.h`: read for
 //!    behaviour that \[1] leaves open.
+//! 4. Mednafen at `f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc`,
+//!    `src/ss/scsp.inc:328–348,479–480,509–531,1666–1699` (mixer).
+//! 5. Ymir at `e12c8689a1fb8d85d679315abc815a6add9fd310`,
+//!    `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:990–1035,1071–1100` (mixer).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -147,9 +166,11 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 
+mod mix;
 mod slot;
 mod timer;
 
+pub use mix::DacSample;
 pub use slot::{LEVEL_MAX, SlotState, stage};
 
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
@@ -554,11 +575,14 @@ impl Scsp {
             .write((address as usize) & (SOUND_RAM_BYTES - 1), bytes)
     }
 
-    /// One output sample period, [`CLOCKS_PER_SAMPLE`] clocks.
-    pub fn run_sample(&mut self) {
+    /// Run [`CLOCKS_PER_SAMPLE`] clocks and return this period's stereo
+    /// output. The mixer reads the current EFREG and EXTS words. DSP
+    /// execution and CD audio input are not modelled yet.
+    pub fn run_sample(&mut self) -> DacSample {
         self.state.run_timers();
         self.run_slots();
         self.state.time = self.state.time.wrapping_add(1);
+        self.state.mix()
     }
 
     /// Word write, see [`Scsp::write_lanes`].
@@ -648,6 +672,8 @@ impl Stateful for Scsp {
     ordered_blocks!(sound_ram => SOUND_RAM_ID);
 }
 
+#[cfg(test)]
+mod mix_tests;
 #[cfg(test)]
 mod playback_tests;
 #[cfg(test)]
