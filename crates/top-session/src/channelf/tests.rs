@@ -361,7 +361,8 @@ mod debugger {
             .unwrap()
             .channelf_processor();
         assert_eq!(view.fetch, Some((ChannelFDriver::Psu(2), 0x800)));
-        assert_eq!(view.a, 0);
+        // JMP left its high byte in A. The fetched LI has not executed yet.
+        assert_eq!(view.a, 0x08);
         assert_eq!(view.devices.len(), 3);
         assert!(!view.divergent());
         assert!(
