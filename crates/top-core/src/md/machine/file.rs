@@ -113,7 +113,7 @@ const PBC_PSG: [u8; 4] = *b"PPSG";
 const PBC_VDP: [u8; 4] = *b"PVDP";
 // Before the expansion FIR, native MD and cartridge 32X were one
 // revision ahead of the other profiles, with the same board filter.
-const BOARD_CLOCK_VERSION: u16 = 8;
+pub(super) const BOARD_CLOCK_VERSION: u16 = 8;
 const NATIVE_CLOCK_FILE_VERSION: u16 = 9;
 // The last two revisions without the board output filter: 6 everywhere, and
 // 7 on native MD and 32X with the same payload.

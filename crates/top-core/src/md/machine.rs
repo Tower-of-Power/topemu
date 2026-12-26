@@ -691,13 +691,36 @@ pub struct MdScalars {
     expansion_audio: chips::ExpansionAudio,
 }
 
-pod_struct!(MdScalars {
+// The PAC routes its own two disc stems and has no CD-DA filter. Keep
+// its original positional prefix and the full codec in the same field order.
+macro_rules! md_scalar_codec {
+    ($($id:literal => $field:ident: $ty:ty),+ $(,)?) => {
+        pod_struct!(MdScalars {
+            $($id => $field: $ty,)+
+            10 => expansion_audio: chips::ExpansionAudio,
+        });
+        impl MdScalars {
+            pub(crate) const PAC_LEN: usize = 0 $(+ <$ty as Pod>::WIRE_LEN)+;
+
+            pub(crate) fn put_pac<W: Put>(&self, w: &mut W) {
+                $(self.$field.put(w);)+
+            }
+
+            pub(crate) fn get_pac<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+                $(self.$field.get(r)?;)+
+                self.expansion_audio = chips::ExpansionAudio::SILENT;
+                Ok(())
+            }
+        }
+    };
+}
+
+md_scalar_codec! {
     1 => island: board::IslandScalars<3>, 2 => timing: TimingState,
     3 => cart: top_cart::CartScalars, 4 => io: top_io::IoState, 5 => vdp: top_vdp::PortScalars,
     6 => fm: top_opn2::Opn2State, 7 => psg: top_psg::PsgState, 8 => svp: Option<SvpImage>,
     9 => xband_game: Option<XbandGameImage>,
-    10 => expansion_audio: chips::ExpansionAudio,
-});
+}
 
 fn cart_cycle(state: &super::board::Scalars<3>) -> Option<top_bus::Transaction> {
     state
@@ -1813,6 +1836,28 @@ impl MdMachine {
         self.config.board.reverse_priority
     }
 
+    pub(crate) fn describe_console<W: Put>(w: &mut W, pac: bool) {
+        MdIsland::<3>::describe_instances(w);
+        w.put(b"CLK ");
+        w.put(&Self::CHUNK);
+        if pac {
+            file::BOARD_CLOCK_VERSION.put(w);
+            TimingState::describe(w);
+        } else {
+            Self::VERSION.put(w);
+            file::ExpansionClock::describe(w);
+        }
+        describe_instance::<Cartridge, _>(chips::CART_PATH, w);
+        describe_instance::<top_opn2::Opn2, _>(chips::FM_PATH, w);
+        describe_instance::<top_io::Io, _>(chips::IO_PATH, w);
+        describe_instance::<top_psg::Psg, _>(chips::PSG_PATH, w);
+        w.put(&chips::SVP_PATH);
+        w.put(&Svp::CHUNK);
+        <u16 as top_state::Pod>::put(&Svp::VERSION, w);
+        <Option<SvpImage> as top_state::Pod>::describe(w);
+        describe_instance::<top_vdp::Ports, _>(chips::VDP_PATH, w);
+    }
+
     pub(crate) fn seed(&self) -> MdScalars {
         let mut s = MdScalars {
             island: board::IslandScalars {
@@ -2056,20 +2101,7 @@ impl Stateful for MdMachine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        MdIsland::<3>::describe_instances(w);
-        w.put(b"CLK ");
-        w.put(&Self::CHUNK);
-        <u16 as top_state::Pod>::put(&Self::VERSION, w);
-        file::ExpansionClock::describe(w);
-        describe_instance::<Cartridge, _>(chips::CART_PATH, w);
-        describe_instance::<top_opn2::Opn2, _>(chips::FM_PATH, w);
-        describe_instance::<top_io::Io, _>(chips::IO_PATH, w);
-        describe_instance::<top_psg::Psg, _>(chips::PSG_PATH, w);
-        w.put(&chips::SVP_PATH);
-        w.put(&Svp::CHUNK);
-        <u16 as top_state::Pod>::put(&Svp::VERSION, w);
-        <Option<SvpImage> as top_state::Pod>::describe(w);
-        describe_instance::<top_vdp::Ports, _>(chips::VDP_PATH, w);
+        Self::describe_console(w, false);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &MdScalars, mut f: F) {

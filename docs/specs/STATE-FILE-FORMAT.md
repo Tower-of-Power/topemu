@@ -518,9 +518,11 @@ for Mega CD, 32X CD and MD+ with resident audio. It saves the FIR window,
 queued pairs, phase, running flag, last admitted MD+ position and pending
 CD-DA flag. The MCD accumulator still orders tied changes and retains the
 post-fader pair. Older Files start with an empty filter. Other profiles,
-including the PAC with its own routed stems, keep their v8/v9 File layouts.
-Positional images require the new descriptor. The filter advances even
-when output is discarded and participates in the state hash.
+including the PAC with its own routed stems, keep their v8/v9 clock chunks.
+The shared MD Positional descriptor changes the schema digest in File
+headers even on plain MD and cartridge 32X. The PAC keeps its original
+Positional layout because its bridge supplies both disc stems. The filter
+advances even when output is discarded and participates in the state hash.
 
 Mega CD's `mcd-cd-boot-nonstrict-v2` / `msu-md-physical-nonstrict-v2`
 reset and CDD contract advances its behaviour epoch to **15**, after the

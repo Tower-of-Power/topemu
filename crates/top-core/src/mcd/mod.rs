@@ -1203,6 +1203,15 @@ pub(crate) struct CdPlayView<'a> {
 }
 
 impl CdMachine {
+    fn describe_cd<W: Put>(w: &mut W, pac: bool) {
+        MdMachine::describe_console(w, pac);
+        top_state::describe_instance::<M68000, _>(*b"CSUB", w);
+        w.put(b"MCD ");
+        w.put(&Self::CHUNK);
+        Self::VERSION.put(w);
+        BoardScalars::describe(w);
+    }
+
     pub(crate) fn split_port(&mut self) -> (&mut MdMachine, CdPlayView<'_>) {
         (&mut self.md, self.expansion.port(&self.config))
     }
@@ -2717,16 +2726,12 @@ impl Stateful for CdMachine {
         self.expansion.island.c.blocks_mut(f);
     }
     fn describe_instances<W: Put>(w: &mut W) {
-        MdMachine::describe_instances(w);
-        top_state::describe_instance::<M68000, _>(*b"CSUB", w);
-        w.put(b"MCD ");
-        w.put(&Self::CHUNK);
-        Self::VERSION.put(w);
-        BoardScalars::describe(w);
+        Self::describe_cd(w, false);
     }
     fn describe_positional<W: Put>(&self, w: &mut W) {
-        Self::describe_instances(w);
-        if self.config.board == CdBoard::SegaPac {
+        let pac = self.config.board == CdBoard::SegaPac;
+        Self::describe_cd(w, pac);
+        if pac {
             w.put(&Bridge::TAG);
             w.put(&Bridge::TAG);
             Bridge::VERSION.put(w);
@@ -2735,18 +2740,21 @@ impl Stateful for CdMachine {
     }
 
     fn positional_scalar_len(&self) -> usize {
-        MdScalars::WIRE_LEN
-            + top_m68000::Scalars::WIRE_LEN
+        top_m68000::Scalars::WIRE_LEN
             + BoardScalars::WIRE_LEN
             + if self.config.board == CdBoard::SegaPac {
-                Bridge::WIRE_LEN
+                MdScalars::PAC_LEN + Bridge::WIRE_LEN
             } else {
-                0
+                MdScalars::WIRE_LEN
             }
     }
 
     fn put_positional<W: Put>(&self, s: &CdScalars, w: &mut W) {
-        s.md.put(w);
+        if self.config.board == CdBoard::SegaPac {
+            s.md.put_pac(w);
+        } else {
+            s.md.put(w);
+        }
         s.cpu.put(w);
         s.board.put(w);
         if let Some(pac) = s.pac {
@@ -2759,7 +2767,11 @@ impl Stateful for CdMachine {
         s: &mut CdScalars,
         r: &mut R,
     ) -> Result<(), StateError> {
-        s.md.get(r)?;
+        if self.config.board == CdBoard::SegaPac {
+            s.md.get_pac(r)?;
+        } else {
+            s.md.get(r)?;
+        }
         s.cpu.get(r)?;
         s.board.get(r)?;
         s.pac = if self.config.board == CdBoard::SegaPac {
