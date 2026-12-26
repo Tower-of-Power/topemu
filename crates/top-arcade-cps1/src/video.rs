@@ -15,30 +15,45 @@
 //! A+0c..16    three pairs of X,Y offsets     A+20        line table index
 //! A+22        D15 flip, D3/D2 map gates, D0 line scroll
 //! B+variable  order, enables, pen masks, page selects, ID, product
+//!             order D7:6 through D13:12, back to front (0 OBJ, 1..3 maps)
 //! ```
 //!
 //! ## Behaviour and quirks
 //! 1. Column-major maps restart every 256 pixels vertically. `RowScroll`
 //!    uses raster Y before vertical scroll. Single-source \[1].
-//! 2. Pen 15 passes through. Only the map just behind OBJ may block it.
-//!    A skipped palette page consumes source space after the first copy.
+//! 2. A skipped palette page consumes source space after the first copy.
 //!    Single-source \[2]. The provisional intensity scale is inferred.
-//! 3. Capture 256 records at blank. `FFxx` ends the list, even on a group.
-//!    A horizontal group wraps the low code nibble. Single-source \[3].
-//!    Later records win ties here. The row cache is derived from the latch.
+//! 3. Capture 256 records at blank. Stop before the first `FFxx` attribute.
+//!    Standard boards scan from record zero. The first pen other than 15
+//!    owns that OBJ dot. Every cell of a group has its record's priority.
+//!    Columns wrap the low code nibble, rows step by 16, and flips reflect
+//!    the entire group. Single-source \[3]\[4]. The row cache is derived.
+//! 4. Only the map in the slot immediately behind OBJ supplies its mask.
+//!    Tile D8:7 picks a register. Set bit p blocks OBJ at pen p, independent
+//!    of the palette. Pen 15 supplies no colour but bit 15 can still block
+//!    OBJ, exposing the earlier colour. Single-source \[5].
+//! 5. The parent Final Fight uses B-04 (order 2e, masks 26/30/28/32).
+//!    B-01 variants, B-11 and default B-21 use 26 and 28/2a/2c/2e.
+//!    Scroll enables occupy D1..3 except on B-11 (D3..5) among these
+//!    layouts. Single-source \[6]. All offsets are hexadecimal bytes.
 //!
 //! ## Known unknowns
 //! - U-5600: invalid bases have no backing.
 //! - U-5601: immediate palette copy and OBJ capture phase.
 //! - U-5610: DAC transfer function and D1 of A+22.
-//! - U-5611: sprite tie order and expanded tile budget.
+//! - U-5611: expanded tile budget and hardware confirmation of OBJ priority.
 //!
 //! ## References
 //! `TopEmu` docs/research/cps1/README.md:176-386, §§5–8, citing MAME
 //! ec9abd86c6c9029f67e9cf4908ef5426b78d3eab, `src/mame/capcom/cps1_v.cpp`.
 //! - \[1] cps1_v.cpp:241-298,2460-2538,3060-3079.
 //! - \[2] cps1_v.cpp:315-365,2542-2557,2640-2680,2976-3042.
-//! - \[3] cps1_v.cpp:2690-2908,3117-3124.
+//! - \[3] cps1_v.cpp:2564-2568,2690-2905,3117-3124.
+//! - \[4] Same revision, src/emu/drawgfx.cpp:877-888,910-937 and
+//!   src/emu/drawgfxt.ipp:166-172,216-226.
+//! - \[5] cps1_v.cpp:2478-2557,2577-2578,2976-3042 and
+//!   src/emu/tilemap.cpp:569-583.
+//! - \[6] cps1_v.cpp:485-498,1780-1788,1821,1889,2015,2353-2358.
 
 use crate::{Pal, Profile, Source, profile::Ports, state::ram};
 use top_state::{MemBlock, Pod};
@@ -202,7 +217,7 @@ impl Video {
             let left = usize::from(word(record, 0));
             for dx in 0..width {
                 let x = (left + dx) & 511;
-                if !(64..448).contains(&x) {
+                if !(64..448).contains(&x) || self.sprites[x - 64] != CLEAR {
                     continue;
                 }
                 let sx = if attr & 32 == 0 { dx } else { width - 1 - dx };
@@ -239,7 +254,6 @@ impl Video {
         let entry = ram.get(address..address + 4)?;
         let attr = usize::from(word(entry, 2));
         let source = [Source::Scroll1, Source::Scroll2, Source::Scroll3][layer - 1];
-        let start = self.pal.address(source, word(entry, 0))?;
         let flip = |v: usize, flag: usize| {
             if attr & flag == 0 {
                 v % size
@@ -250,10 +264,12 @@ impl Video {
         let tx = flip(sx, 32);
         let ty = flip(sy, 64);
         let group = if layer == 1 { column & 1 } else { tx / 8 };
-        let tile_pen = pen(rom, start + ty * (size / 2).max(8) + group * 4, tx);
-        if tile_pen == 15 {
-            return None;
-        }
+        let tile_pen = self
+            .pal
+            .address(source, word(entry, 0))
+            .map_or(15, |start| {
+                pen(rom, start + ty * (size / 2).max(8) + group * 4, tx)
+            });
         let priority = self
             .ports
             .priority
@@ -284,12 +300,14 @@ impl Video {
                     color = sprite;
                 }
                 block = false;
-            } else {
-                let pixel = self.scroll(rom, layer, x, y);
-                block = pixel.is_some_and(|(_, priority)| priority);
-                if let Some((index, _)) = pixel {
+            } else if let Some((index, priority)) = self.scroll(rom, layer, x, y) {
+                block = priority;
+                // The colour path ignores pen 15 independently of the OBJ mask.
+                if index & 15 != 15 {
                     color = index;
                 }
+            } else {
+                block = false;
             }
         }
         color
