@@ -1,0 +1,734 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Integer presentation and session-side [`AuxTap`] adapter for docked
+//! auxiliary-screen parts (ADR-0078 §§6–7).
+//!
+//! Nothing here is machine state or serialized into savestates. Mounting
+//! rotation ([`AuxRotation`]) and monochrome/greyscale colours
+//! ([`AuxMonoPalette`]) are pure final presentation (ADR-0005 §8).
+
+use alloc::{vec, vec::Vec};
+use core::num::NonZeroU64;
+
+use top_core::av::{AuxAspect, AuxAudioBuffer, AuxPixelFormat, AuxRotation, AuxScreenRef};
+use top_host_api::{
+    AuxAudioSink, AuxDeclarationError, AuxPicture, AuxSurfaceInfo, AuxTap, AuxView, DevicePath,
+    FrameRef, PixelFormat, Ratio,
+};
+
+/// Final-presentation colours for monochrome and greyscale auxiliary screens
+/// (ADR-0078 §3). Never enters machine state or canonical digests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AuxMonoPalette {
+    /// RGB888 colour of an unlit / light dot (`0`).
+    pub off: [u8; 3],
+    /// RGB888 colour of a lit / dark dot (`1` for `Mono`, `255` for `Gray8`).
+    pub on: [u8; 3],
+}
+
+impl AuxMonoPalette {
+    /// Reflective silver-green LCD look (Dreamcast VMU / `PocketStation`).
+    pub const LCD_PAPER: Self = Self {
+        off: [0xc8, 0xd4, 0xb8],
+        on: [0x1c, 0x24, 0x18],
+    };
+
+    /// Pure white background and black ink.
+    pub const HIGH_CONTRAST: Self = Self {
+        off: [0xff, 0xff, 0xff],
+        on: [0x00, 0x00, 0x00],
+    };
+
+    /// Linear integer blend between [`Self::off`] (`level = 0`) and
+    /// [`Self::on`] (`level = 255`).
+    #[must_use]
+    pub const fn shade(self, level: u8) -> [u8; 3] {
+        const fn mix(off: u8, on: u8, level: u8) -> u8 {
+            let inv = (255 - level) as u16;
+            let num = (off as u16) * inv + (on as u16) * (level as u16) + 127;
+            // `num <= 255 * 255 + 127 = 65_152`, so `num / 255 <= 255`.
+            (num / 255).to_le_bytes()[0]
+        }
+        [
+            mix(self.off[0], self.on[0], level),
+            mix(self.off[1], self.on[1], level),
+            mix(self.off[2], self.on[2], level),
+        ]
+    }
+}
+
+impl Default for AuxMonoPalette {
+    fn default() -> Self {
+        Self::LCD_PAPER
+    }
+}
+
+fn aspect_ratio(aspect: AuxAspect) -> Ratio {
+    Ratio {
+        numerator: u64::from(aspect.width.get()),
+        denominator: NonZeroU64::from(aspect.height),
+    }
+}
+
+/// Retains one docked part's latest canonical screen, renders its rotated
+/// `Xrgb8888` presentation buffer, and enforces the by-construction
+/// [`AuxPicture::Unchanged`] rule (ADR-0063 §12.4, ADR-0078 §6).
+pub struct AuxSurfacePresenter {
+    info: AuxSurfaceInfo,
+    palette: AuxMonoPalette,
+    canonical_pixels: Vec<u8>,
+    powered: bool,
+    icons: u32,
+    has_snapshot: bool,
+    xrgb: Vec<u8>,
+    revision: u64,
+    handed_out: Option<u64>,
+}
+
+impl AuxSurfacePresenter {
+    /// Allocate presentation storage for `info`.
+    ///
+    /// # Errors
+    /// Returns an [`AuxDeclarationError`] if `info` is invalid or its pixel
+    /// buffers do not fit in memory addressing limits.
+    pub fn new(info: AuxSurfaceInfo, palette: AuxMonoPalette) -> Result<Self, AuxDeclarationError> {
+        info.validate()?;
+        let canonical_len = info
+            .screen
+            .pixel_bytes()
+            .ok_or(AuxDeclarationError::Screen)?;
+        let (dst_w, dst_h) = info.screen.rotated_size();
+        let xrgb_len = usize::from(dst_w)
+            .checked_mul(usize::from(dst_h))
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or(AuxDeclarationError::Screen)?;
+        Ok(Self {
+            info,
+            palette,
+            canonical_pixels: vec![0; canonical_len],
+            powered: false,
+            icons: 0,
+            has_snapshot: false,
+            xrgb: vec![0; xrgb_len],
+            revision: 0,
+            handed_out: None,
+        })
+    }
+
+    #[must_use]
+    pub const fn info(&self) -> &AuxSurfaceInfo {
+        &self.info
+    }
+
+    #[must_use]
+    pub const fn palette(&self) -> AuxMonoPalette {
+        self.palette
+    }
+
+    /// Change the presentation palette immediately (including while paused)
+    /// without altering canonical pixels or digests.
+    pub fn set_palette(&mut self, palette: AuxMonoPalette) {
+        if self.palette == palette {
+            return;
+        }
+        self.palette = palette;
+        if self.has_snapshot && self.powered {
+            self.render_xrgb();
+        }
+        self.handed_out = None;
+    }
+
+    /// Forget what was last handed out to the host. Call after power-on,
+    /// reset, state load, rewind, or a hot-plug change so the next
+    /// [`Self::view`] never returns [`AuxPicture::Unchanged`].
+    pub const fn invalidate_handout(&mut self) {
+        self.handed_out = None;
+    }
+
+    /// Record that a discarded speculative run-ahead pass mutated this part's
+    /// display, so the host may hold a picture from the discarded branch
+    /// (ADR-0063 §12.4).
+    pub const fn note_speculative_mutation(&mut self) {
+        self.handed_out = None;
+    }
+
+    /// Commit a canonical snapshot from the machine at the current cut.
+    ///
+    /// Pass `changed = true` whenever the part updated its pixels, power state
+    /// or icons since the last commit (or after a load/reset). Passing
+    /// `changed = false` on a populated presenter avoids re-rendering and lets
+    /// [`Self::view`] return [`AuxPicture::Unchanged`] by construction without
+    /// comparing pixels.
+    ///
+    /// Returns `false` and leaves the presenter unchanged if `screen` does not
+    /// match `self.info` or fails canonical validation.
+    pub fn commit(&mut self, screen: AuxScreenRef<'_>, changed: bool) -> bool {
+        if screen.path != self.info.path || screen.desc != self.info.screen || !screen.is_valid() {
+            return false;
+        }
+        if self.has_snapshot && !changed {
+            return true;
+        }
+        self.canonical_pixels.copy_from_slice(screen.pixels);
+        self.powered = screen.powered;
+        self.icons = screen.icons;
+        self.has_snapshot = true;
+        if self.powered {
+            self.render_xrgb();
+        }
+        self.revision = self.revision.wrapping_add(1);
+        self.handed_out = None;
+        true
+    }
+
+    /// Borrow the current presentation view and update the non-saved handout
+    /// tracker.
+    #[must_use]
+    pub fn view(&mut self) -> AuxView<'_> {
+        let canonical = self.has_snapshot.then_some(AuxScreenRef {
+            path: self.info.path,
+            desc: self.info.screen,
+            powered: self.powered,
+            icons: self.icons,
+            pixels: &self.canonical_pixels,
+        });
+        let picture = if !self.has_snapshot || !self.powered {
+            self.handed_out = None;
+            AuxPicture::Off
+        } else if self.handed_out == Some(self.revision) {
+            AuxPicture::Unchanged
+        } else {
+            self.handed_out = Some(self.revision);
+            let (width_u16, height_u16) = self.info.screen.rotated_size();
+            let width = u32::from(width_u16);
+            let height = u32::from(height_u16);
+            AuxPicture::Software(FrameRef {
+                pixels: &self.xrgb,
+                width,
+                height,
+                pitch: width * 4,
+                format: PixelFormat::Xrgb8888,
+                aspect: aspect_ratio(self.info.screen.rotated_aspect()),
+                field: None,
+            })
+        };
+        AuxView {
+            info: self.info,
+            icons: self.icons,
+            picture,
+            canonical,
+        }
+    }
+
+    fn render_xrgb(&mut self) {
+        let desc = self.info.screen;
+        let src_w = usize::from(desc.width);
+        let src_h = usize::from(desc.height);
+        let (dst_w_u16, _) = desc.rotated_size();
+        let dst_w = usize::from(dst_w_u16);
+        let palette = self.palette;
+
+        for sy in 0..src_h {
+            for sx in 0..src_w {
+                let src_index = sy * src_w + sx;
+                let [red, green, blue] = match desc.format {
+                    AuxPixelFormat::Mono => {
+                        if self.canonical_pixels[src_index] == 0 {
+                            palette.off
+                        } else {
+                            palette.on
+                        }
+                    }
+                    AuxPixelFormat::Gray8 => palette.shade(self.canonical_pixels[src_index]),
+                    AuxPixelFormat::Rgb888 => {
+                        let base = src_index * 3;
+                        [
+                            self.canonical_pixels[base],
+                            self.canonical_pixels[base + 1],
+                            self.canonical_pixels[base + 2],
+                        ]
+                    }
+                };
+                let (dx, dy) = match desc.mounting {
+                    AuxRotation::R0 => (sx, sy),
+                    AuxRotation::R90 => (src_h - 1 - sy, sx),
+                    AuxRotation::R180 => (src_w - 1 - sx, src_h - 1 - sy),
+                    AuxRotation::R270 => (sy, src_w - 1 - sx),
+                };
+                let dst_base = (dy * dst_w + dx) * 4;
+                let word = u32::from_be_bytes([0, red, green, blue]).to_ne_bytes();
+                self.xrgb[dst_base..dst_base + 4].copy_from_slice(&word);
+            }
+        }
+    }
+}
+
+/// Session-owned collection of attached auxiliary screens and their
+/// rollback-capable speaker audio buffer, implementing [`AuxTap`] (ADR-0078 §6).
+#[derive(Default)]
+pub struct AuxBank {
+    surfaces: Vec<AuxSurfaceInfo>,
+    presenters: Vec<AuxSurfacePresenter>,
+    audio: AuxAudioBuffer,
+}
+
+impl AuxBank {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            surfaces: Vec::new(),
+            presenters: Vec::new(),
+            audio: AuxAudioBuffer::new(),
+        }
+    }
+
+    /// Attach or replace the auxiliary-screen part at `info.path`, preserving
+    /// canonical [`DevicePath`] ordering.
+    ///
+    /// # Errors
+    /// Returns an [`AuxDeclarationError`] if `info` is invalid.
+    pub fn attach(
+        &mut self,
+        info: AuxSurfaceInfo,
+        palette: AuxMonoPalette,
+    ) -> Result<(), AuxDeclarationError> {
+        let presenter = AuxSurfacePresenter::new(info, palette)?;
+        match self
+            .surfaces
+            .binary_search_by(|existing| existing.path.cmp(&info.path))
+        {
+            Ok(index) => {
+                self.surfaces[index] = info;
+                self.presenters[index] = presenter;
+            }
+            Err(index) => {
+                self.surfaces.insert(index, info);
+                self.presenters.insert(index, presenter);
+            }
+        }
+        Ok(())
+    }
+
+    /// Detach the auxiliary-screen part at `path`. Returns `true` if one was
+    /// present.
+    pub fn detach(&mut self, path: DevicePath) -> bool {
+        if let Ok(index) = self
+            .surfaces
+            .binary_search_by(|existing| existing.path.cmp(&path))
+        {
+            self.surfaces.remove(index);
+            self.presenters.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Detach every part and clear buffered auxiliary audio.
+    pub fn clear(&mut self) {
+        self.surfaces.clear();
+        self.presenters.clear();
+        self.audio.clear();
+    }
+
+    /// Invalidate every presenter's handout tracker (after reset, load or
+    /// rewind) without discarding retained pictures.
+    pub fn invalidate_all(&mut self) {
+        for presenter in &mut self.presenters {
+            presenter.invalidate_handout();
+        }
+    }
+
+    /// Mark that a discarded speculative pass touched the part at `path`.
+    pub fn note_speculative_mutation(&mut self, path: DevicePath) {
+        if let Ok(index) = self
+            .surfaces
+            .binary_search_by(|existing| existing.path.cmp(&path))
+        {
+            self.presenters[index].note_speculative_mutation();
+        }
+    }
+
+    /// Update the final-presentation palette for the part at `path`.
+    pub fn set_palette(&mut self, path: DevicePath, palette: AuxMonoPalette) -> bool {
+        if let Ok(index) = self
+            .surfaces
+            .binary_search_by(|existing| existing.path.cmp(&path))
+        {
+            self.presenters[index].set_palette(palette);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Commit a canonical screen snapshot for the attached part at
+    /// `screen.path`. Returns `false` if no part is attached there or `screen`
+    /// is invalid.
+    pub fn commit_screen(&mut self, screen: AuxScreenRef<'_>, changed: bool) -> bool {
+        let Ok(index) = self
+            .surfaces
+            .binary_search_by(|existing| existing.path.cmp(&screen.path))
+        else {
+            return false;
+        };
+        self.presenters[index].commit(screen, changed)
+    }
+
+    /// Access the rollback-capable auxiliary speaker PCM buffer.
+    #[must_use]
+    pub const fn audio_buffer(&mut self) -> &mut AuxAudioBuffer {
+        &mut self.audio
+    }
+}
+
+impl AuxTap for AuxBank {
+    fn surfaces(&self) -> &[AuxSurfaceInfo] {
+        &self.surfaces
+    }
+
+    fn view(&mut self, path: DevicePath) -> Option<AuxView<'_>> {
+        let index = self
+            .surfaces
+            .binary_search_by(|existing| existing.path.cmp(&path))
+            .ok()?;
+        Some(self.presenters[index].view())
+    }
+
+    fn drain_audio(&mut self, sink: &mut dyn AuxAudioSink) {
+        self.audio.drain_ordered(|batch| sink.push(batch));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{vec, vec::Vec};
+    use core::num::NonZeroU16;
+
+    use top_core::av::{AuxAudioBatch, AuxScreenDesc};
+
+    use super::*;
+
+    const PATH_0_1: DevicePath = DevicePath {
+        port: 0,
+        sockets: [1, 0, 0],
+    };
+    const PATH_1_1: DevicePath = DevicePath {
+        port: 1,
+        sockets: [1, 0, 0],
+    };
+
+    fn pixel_rgb(frame: &FrameRef<'_>, x: usize, y: usize) -> [u8; 3] {
+        let pitch = usize::try_from(frame.pitch).unwrap();
+        let base = y * pitch + x * 4;
+        let word = u32::from_ne_bytes([
+            frame.pixels[base],
+            frame.pixels[base + 1],
+            frame.pixels[base + 2],
+            frame.pixels[base + 3],
+        ]);
+        let [_, r, g, b] = word.to_be_bytes();
+        [r, g, b]
+    }
+
+    #[test]
+    fn mounting_rotations_map_coordinates_and_aspect_exactly() {
+        // Asymmetric 3 × 2 RGB888 image with six distinct pixels:
+        //   (0,0)=A  (1,0)=B  (2,0)=C
+        //   (0,1)=D  (1,1)=E  (2,1)=F
+        let a = [10, 0, 0];
+        let b = [20, 0, 0];
+        let c = [30, 0, 0];
+        let d = [40, 0, 0];
+        let e = [50, 0, 0];
+        let f = [60, 0, 0];
+        let raw: Vec<u8> = [a, b, c, d, e, f].into_iter().flatten().collect();
+        let aspect = AuxAspect {
+            width: NonZeroU16::new(3).unwrap(),
+            height: NonZeroU16::new(2).unwrap(),
+        };
+
+        let run = |mounting: AuxRotation| {
+            let desc = AuxScreenDesc {
+                width: 3,
+                height: 2,
+                format: AuxPixelFormat::Rgb888,
+                aspect,
+                mounting,
+                icon_count: 0,
+            };
+            let info = AuxSurfaceInfo {
+                path: PATH_0_1,
+                key: "test-panel",
+                label: "Test panel",
+                screen: desc,
+                has_speaker: false,
+            };
+            let mut presenter = AuxSurfacePresenter::new(info, AuxMonoPalette::default()).unwrap();
+            let snap = AuxScreenRef {
+                path: PATH_0_1,
+                desc,
+                powered: true,
+                icons: 0,
+                pixels: &raw,
+            };
+            assert!(presenter.commit(snap, true));
+            let view = presenter.view();
+            let AuxPicture::Software(frame) = view.picture else {
+                panic!("expected Software frame");
+            };
+            let w = usize::try_from(frame.width).unwrap();
+            let h = usize::try_from(frame.height).unwrap();
+            let mut grid = Vec::new();
+            for y in 0..h {
+                let mut row = Vec::new();
+                for x in 0..w {
+                    row.push(pixel_rgb(&frame, x, y));
+                }
+                grid.push(row);
+            }
+            (frame.width, frame.height, frame.aspect, grid)
+        };
+
+        let (w0, h0, a0, g0) = run(AuxRotation::R0);
+        assert_eq!((w0, h0), (3, 2));
+        assert_eq!(a0, aspect_ratio(aspect));
+        assert_eq!(g0, vec![vec![a, b, c], vec![d, e, f]]);
+
+        let (w90, h90, a90, g90) = run(AuxRotation::R90);
+        assert_eq!((w90, h90), (2, 3));
+        assert_eq!(
+            a90,
+            Ratio {
+                numerator: 2,
+                denominator: NonZeroU64::new(3).unwrap(),
+            }
+        );
+        assert_eq!(g90, vec![vec![d, a], vec![e, b], vec![f, c]]);
+
+        let (w180, h180, a180, g180) = run(AuxRotation::R180);
+        assert_eq!((w180, h180), (3, 2));
+        assert_eq!(a180, aspect_ratio(aspect));
+        assert_eq!(g180, vec![vec![f, e, d], vec![c, b, a]]);
+
+        let (w270, h270, a270, g270) = run(AuxRotation::R270);
+        assert_eq!((w270, h270), (2, 3));
+        assert_eq!(
+            a270,
+            Ratio {
+                numerator: 2,
+                denominator: NonZeroU64::new(3).unwrap(),
+            }
+        );
+        assert_eq!(g270, vec![vec![c, f], vec![b, e], vec![a, d]]);
+    }
+
+    #[test]
+    fn monochrome_and_gray8_conversion_and_palette_change_preserve_aux1() {
+        let desc = AuxScreenDesc {
+            width: 3,
+            height: 1,
+            format: AuxPixelFormat::Gray8,
+            aspect: AuxAspect::SQUARE,
+            mounting: AuxRotation::R0,
+            icon_count: 4,
+        };
+        let info = AuxSurfaceInfo {
+            path: PATH_0_1,
+            key: "gray-panel",
+            label: "Gray panel",
+            screen: desc,
+            has_speaker: false,
+        };
+        let mut presenter = AuxSurfacePresenter::new(info, AuxMonoPalette::HIGH_CONTRAST).unwrap();
+        let snap = AuxScreenRef {
+            path: PATH_0_1,
+            desc,
+            powered: true,
+            icons: 0b1001,
+            pixels: &[0, 128, 255],
+        };
+        let expected_digest = snap.digest().unwrap();
+        assert!(presenter.commit(snap, true));
+
+        let view1 = presenter.view();
+        assert_eq!(view1.icons, 0b1001);
+        assert_eq!(
+            view1.canonical.and_then(|c| c.digest()),
+            Some(expected_digest)
+        );
+        let AuxPicture::Software(frame1) = view1.picture else {
+            panic!("expected Software frame");
+        };
+        assert_eq!(pixel_rgb(&frame1, 0, 0), [255, 255, 255]);
+        assert_eq!(pixel_rgb(&frame1, 1, 0), [127, 127, 127]);
+        assert_eq!(pixel_rgb(&frame1, 2, 0), [0, 0, 0]);
+
+        // Subsequent unchanged frame returns Unchanged by construction.
+        assert!(presenter.commit(snap, false));
+        let view2 = presenter.view();
+        assert_eq!(view2.picture, AuxPicture::Unchanged);
+
+        // Live palette edit repaints without changing canonical AUX1 digest.
+        presenter.set_palette(AuxMonoPalette::LCD_PAPER);
+        let view3 = presenter.view();
+        assert_eq!(
+            view3.canonical.and_then(|c| c.digest()),
+            Some(expected_digest)
+        );
+        let AuxPicture::Software(frame3) = view3.picture else {
+            panic!("expected repainted Software frame after palette change");
+        };
+        assert_eq!(pixel_rgb(&frame3, 0, 0), AuxMonoPalette::LCD_PAPER.off);
+        assert_eq!(pixel_rgb(&frame3, 2, 0), AuxMonoPalette::LCD_PAPER.on);
+    }
+
+    #[test]
+    fn unchanged_handout_invalidation_and_power_off_rules() {
+        let desc = AuxScreenDesc {
+            width: 48,
+            height: 32,
+            format: AuxPixelFormat::Mono,
+            aspect: AuxAspect::SQUARE,
+            mounting: AuxRotation::R180,
+            icon_count: 4,
+        };
+        let info = AuxSurfaceInfo {
+            path: PATH_0_1,
+            key: "vmu",
+            label: "Visual Memory",
+            screen: desc,
+            has_speaker: true,
+        };
+        let mut bank = AuxBank::new();
+        assert_eq!(bank.attach(info, AuxMonoPalette::HIGH_CONTRAST), Ok(()));
+
+        // Before first commit: powered off.
+        assert_eq!(bank.view(PATH_0_1).unwrap().picture, AuxPicture::Off);
+
+        let mut pixels = vec![0_u8; 48 * 32];
+        // Bottom-right hardware dot becomes top-left after R180 mounting rotation.
+        pixels[31 * 48 + 47] = 1;
+        let on_snap = AuxScreenRef {
+            path: PATH_0_1,
+            desc,
+            powered: true,
+            icons: 0b0001,
+            pixels: &pixels,
+        };
+        assert!(bank.commit_screen(on_snap, true));
+        {
+            let view = bank.view(PATH_0_1).unwrap();
+            let AuxPicture::Software(frame) = view.picture else {
+                panic!("expected Software frame");
+            };
+            assert_eq!(pixel_rgb(&frame, 0, 0), [0, 0, 0]);
+            assert_eq!(pixel_rgb(&frame, 47, 31), [255, 255, 255]);
+        }
+
+        // No change -> Unchanged.
+        assert!(bank.commit_screen(on_snap, false));
+        assert_eq!(bank.view(PATH_0_1).unwrap().picture, AuxPicture::Unchanged);
+
+        // Invalidate after state load / reset / rewind -> Software again.
+        bank.invalidate_all();
+        assert!(matches!(
+            bank.view(PATH_0_1).unwrap().picture,
+            AuxPicture::Software(_)
+        ));
+        assert_eq!(bank.view(PATH_0_1).unwrap().picture, AuxPicture::Unchanged);
+
+        // Speculative run-ahead mutation -> Software again.
+        bank.note_speculative_mutation(PATH_0_1);
+        assert!(matches!(
+            bank.view(PATH_0_1).unwrap().picture,
+            AuxPicture::Software(_)
+        ));
+
+        // Power off -> Off; power back on -> Software.
+        let off_snap = AuxScreenRef {
+            powered: false,
+            ..on_snap
+        };
+        assert!(bank.commit_screen(off_snap, true));
+        assert_eq!(bank.view(PATH_0_1).unwrap().picture, AuxPicture::Off);
+        assert!(bank.commit_screen(on_snap, true));
+        assert!(matches!(
+            bank.view(PATH_0_1).unwrap().picture,
+            AuxPicture::Software(_)
+        ));
+    }
+
+    #[test]
+    fn bank_orders_parts_by_device_path_and_drains_audio() {
+        let desc = AuxScreenDesc {
+            width: 32,
+            height: 32,
+            format: AuxPixelFormat::Mono,
+            aspect: AuxAspect::SQUARE,
+            mounting: AuxRotation::R0,
+            icon_count: 0,
+        };
+        let info_a = AuxSurfaceInfo {
+            path: PATH_0_1,
+            key: "pocketstation",
+            label: "PocketStation",
+            screen: desc,
+            has_speaker: true,
+        };
+        let info_b = AuxSurfaceInfo {
+            path: PATH_1_1,
+            ..info_a
+        };
+
+        let mut bank = AuxBank::new();
+        // Attach out of order; AuxTap::surfaces must remain sorted by DevicePath.
+        assert_eq!(bank.attach(info_b, AuxMonoPalette::default()), Ok(()));
+        assert_eq!(bank.attach(info_a, AuxMonoPalette::default()), Ok(()));
+        assert_eq!(bank.surfaces(), &[info_a, info_b]);
+
+        // Push interleaved speaker batches and verify ordered drain through AuxTap.
+        bank.audio_buffer().push(AuxAudioBatch {
+            path: PATH_1_1,
+            first: 0,
+            rate: 48_000,
+            samples: &[100, 200],
+        });
+        bank.audio_buffer().push(AuxAudioBatch {
+            path: PATH_0_1,
+            first: 0,
+            rate: 48_000,
+            samples: &[-50, 50],
+        });
+        bank.audio_buffer().push(AuxAudioBatch {
+            path: PATH_1_1,
+            first: 2,
+            rate: 48_000,
+            samples: &[300],
+        });
+
+        struct Collect(Vec<(DevicePath, u64, Vec<i16>)>);
+        impl AuxAudioSink for Collect {
+            fn push(&mut self, batch: AuxAudioBatch<'_>) {
+                self.0
+                    .push((batch.path, batch.first, batch.samples.to_vec()));
+            }
+        }
+        let mut collected = Collect(Vec::new());
+        let tap: &mut dyn AuxTap = &mut bank;
+        tap.drain_audio(&mut collected);
+        assert_eq!(
+            collected.0,
+            vec![
+                (PATH_0_1, 0, vec![-50, 50]),
+                (PATH_1_1, 0, vec![100, 200, 300]),
+            ]
+        );
+
+        // Hot-unplug part A.
+        assert!(bank.detach(PATH_0_1));
+        assert!(!bank.detach(PATH_0_1));
+        assert_eq!(bank.surfaces(), &[info_b]);
+        assert!(bank.view(PATH_0_1).is_none());
+        assert!(bank.view(PATH_1_1).is_some());
+    }
+}
