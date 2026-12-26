@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 107 tier-2 mapper IDs. Together with the
+The staged loader and core implement 117 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-131 cartridge mapper IDs.
+141 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -130,10 +130,15 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Jaleco JF-13, JF-17 and the JF-17 variant | 86.0, 72.0, 92.0 |
 | Irem G-101, H3001 and TAM-S1 | 32.0/1, 65.0, 97.0 |
 | Irem board with split nametable RAM (77) | 77.0 |
-| Cony and Yoko boards | 83.0/1/2, 264.0 |
+| Cony and Yoko boards | 83.0/1/2/3, 264.0 |
 | J.Y. Company JY830623C, Daou DIS23C01 and Subor DANCE2000 | 91.0, 156.0, 518.0 |
 | Taito TC0190, TC0690, X1-005, X1-005A and X1-017 | 33.0, 48.0/1, 80.0, 207.0, 552.0 |
-| Tengen RAMBO-1 and 800008 | 64.0, 148.0 |
+| Tengen RAMBO-1 | 64.0 |
+| Tengen 800008 / Sachen SA-008-A | 148.0 |
+| Waixing MMC3 with CHR latches and VRC4 variants | 165.0, 252.0, 253.0 |
+| TEC9719, ING003C and ING-022 | 126.0, 422.0/1, 534.0/1 |
+| Subor educational computer | 167.0 |
+| Address latch, AVE Maxi 15 and EH8813A | 216.0, 234.0, 519.0 |
 | Sunsoft-1, Sunsoft-2, Sunsoft-3 and Sunsoft-4 | 184.0, 93.0 and 89.0, 67.0, 68.0/1 |
 | Bandai 74x161/161/32 | 70.0, 152.0 |
 | Konami VRC1 and VRC3 | 75.0, 73.0 |
@@ -158,10 +163,16 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
 ## Accepted mappers and submappers
 
-As of commit `5c3529a6d`, the loader (`crates/top-cart/src/nes/loader.rs`) and
-tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 131
-mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 107 Tier 2
-IDs. Mapper 148 (Tengen 800008, reported in #2131) is accepted.
+As of commit `7e1f158d5`, the loader (`crates/top-cart/src/nes/loader.rs`) and
+tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 141
+mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 117 Tier 2
+IDs. Mapper 148.0 (reported in [#2131](https://github.com/Tower-of-Power/topemu/issues/2131))
+uses the [tier-2 latch](../../crates/top-cart/src/nes/tier2.rs) added by
+[#2142](https://github.com/Tower-of-Power/topemu/pull/2142). The public
+database lists Tengen Tetris with 32 KiB PRG, 16 KiB CHR and vertical
+mirroring. The PRG select
+therefore wraps while the low CHR bit switches banks. The Sachen address
+decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 
 ### Tier 1 (`loader.rs::validate_mapper`)
 
@@ -186,14 +197,15 @@ IDs. Mapper 148 (Tengen 800008, reported in #2131) is accepted.
 | 77 (0), 78 (0–1, 3), 79 (0), 80 (0), 81 (0), 83 (0–3), 86 (0), 87 (0) |
 | 88 (0), 89 (0), 91 (0), 92 (0), 93 (0), 94 (0–2), 95 (0), 97 (0) |
 | 105 (0), 107 (0), 112 (0), 113 (0), 114 (0–1), 115 (0), 118 (0), 119 (0) |
-| 121 (0), 132 (0), 133 (0), 136 (0), 137 (0), 138 (0), 139 (0), 140 (0) |
-| 141 (0), 143 (0), 144 (0), 145 (0), 147 (0), 148 (0), 149 (0), 150 (0) |
-| 152 (0), 153 (0), 154 (0), 156 (0), 159 (0), 162 (0), 163 (0), 172 (0) |
-| 173 (0), 176 (0–5), 177 (0), 178 (0), 180 (0–2), 184 (0), 185 (4–7), 187 (0) |
-| 189 (0), 190 (0), 191 (0–1), 192 (0), 193 (0), 194 (0), 195 (0), 199 (0) |
-| 207 (0), 210 (0–2), 215 (0–1), 224 (0), 227 (0), 228 (0), 232 (0–1), 240 (0) |
-| 241 (0), 242 (0), 243 (0), 245 (0), 246 (0), 250 (0), 264 (0), 268 (0–3) |
-| 518 (0), 551 (0), 552 (0) |
+| 121 (0), 126 (0), 132 (0), 133 (0), 136 (0), 137 (0), 138 (0), 139 (0) |
+| 140 (0), 141 (0), 143 (0), 144 (0), 145 (0), 147 (0), 148 (0), 149 (0) |
+| 150 (0), 152 (0), 153 (0), 154 (0), 156 (0), 159 (0), 162 (0), 163 (0) |
+| 165 (0), 167 (0), 172 (0), 173 (0), 176 (0–5), 177 (0), 178 (0), 180 (0–2) |
+| 184 (0), 185 (4–7), 187 (0), 189 (0), 190 (0), 191 (0–1), 192 (0), 193 (0) |
+| 194 (0), 195 (0), 199 (0), 207 (0), 210 (0–2), 215 (0–1), 216 (0), 224 (0) |
+| 227 (0), 228 (0), 232 (0–1), 234 (0), 240 (0), 241 (0), 242 (0), 243 (0) |
+| 245 (0), 246 (0), 250 (0), 252 (0), 253 (0), 264 (0), 268 (0–3), 422 (0–1) |
+| 518 (0), 519 (0), 534 (0–1), 551 (0), 552 (0) |
 
 Submapper `185.0` is intentionally refused because iNES 1.0 headers do not
 state which value enables CHR-ROM.
@@ -203,22 +215,29 @@ state which value enables CHR-ROM.
 **Source.** NewRisingSun's NES 2.0 header database, `nes20db.xml` (dated
 `2026-09-26`), read from
 [Eggmansworld/Eggmans_NRSVault_Mini](https://github.com/Eggmansworld/Eggmans_NRSVault_Mini/blob/main/files/nes20db.xml).
-Board family names come from the corresponding NESdev wiki pages and
+The Git blob is `6984216187b7e7aa7d903f9a177645dcbf402b1f`.
+Board names come from the [NESdev mapper index](https://www.nesdev.org/wiki/Mapper)
+and its linked pages (single-source), summarized in
 `crates/top-cart/src/nes/loader/families.rs`.
 
 **Method.** Entries come from the database's `Licensed *` folders (`Japan`,
 `North America`, `PAL`, `South Korea`) and `Unlicensed *` folders (`China`,
 `Taiwan`, `North America`, `Elsewhere`, `Russia`, `Japan`, `South Korea`).
-Revisions (`(rev...)`, `(v...)`) within the same folder count once; the same
-work in two regional folders counts twice. Homebrew, multicarts, bootlegs,
-hacks, prototypes, plug-and-play and bad dumps are excluded. Standard
+Split each game comment on `;` followed by a space. Count distinct paths
+after removing version tags matching ` [(](rev|v)[0-9][^)]*[)]`. This counts
+regional aliases of one dump separately. The [original issue census](https://github.com/Tower-of-Power/topemu/issues/2131#issuecomment-7979777360)
+used a different title grouping. A dump here is one XML game record.
+Exclude the homebrew, multicart, bootleg, hack, prototype, plug-and-play
+and bad dump folders. Standard
 NES/Famicom cartridges (`console type="0"`) are counted separately from arcade
-and extended-console entries. These are header counts, not test results.
+and extended-console entries. Compare each mapper and submapper to the
+accepted lists above, before checking memory sizes, peripherals or timing.
+These counts measure header coverage only.
 
 | Category | Total entries | `console type="0"` entries | Missing mappers (`type="0"`) | Missing entries (`type="0"`) |
 | --- | ---: | ---: | ---: | ---: |
-| Licensed | 3280 | 3211 | 5 | 17 |
-| Unlicensed | 1093 | 1085 | 54 | 122 |
+| Licensed | 3281 | 3212 | 5 | 17 |
+| Unlicensed | 1091 | 1083 | 46 | 92 |
 
 ### Missing licensed mappers (`console type="0"`)
 
@@ -228,7 +247,7 @@ and extended-console entries. These are header counts, not test results.
 | 547 | 4 | 4 | Konami QTa adapter | Kanji ROM, IRQ |
 | 188 | 3 | 3 | Bandai Karaoke Studio | Microphone peripheral |
 | 96 | 2 | 2 | Bandai Oeka Kids tablet board | Tablet peripheral, PPU-address CHR latch |
-| 555 | 1 | 1 | Nintendo Campus Challenge 1991 (retroUSB) | Long timer / event hardware |
+| 555 | 1 | 1 | Nintendo Campus Challenge 1991 (retroUSB) | Register documentation for the retroUSB board |
 
 ### Missing unlicensed mappers (`console type="0"`)
 
@@ -237,30 +256,23 @@ and extended-console entries. These are header counts, not test results.
 | 90 | 13 | 13 | J.Y. Company ASIC (with 209, 211: 18 entries); extra saved state |
 | 558 | 10 | 10 | Yancheng YC-03-09; 93C66 EEPROM on some boards |
 | 116 | 6 | 6 | Gouder SOMARI-P (submappers 0, 1, 2; MMC1/MMC3/VRC2 combo) |
-| 253 | 6 | 6 | Waixing VRC4 clone |
-| 216 | 5 | 5 | Unlisted discrete/small board (Dendy timing on some releases) |
 | 515 | 5 | 5 | Korean karaoke board (microphone ADC, YM2413 clone) |
-| 164 | 4 | 5 | Waixing/Nanjing board; 93C66 EEPROM on some boards |
-| 165 | 4 | 6 | Waixing MMC3 variant with CHR-RAM latch |
-| 167 | 4 | 4 | Subor educational computer cartridge |
-| 234 | 4 | 4 | AVE Maxi 15 discrete outer latch |
+| 164 | 4 | 5 | Dongda PEC-9588 / Yancheng cy2000-3, 93C66 EEPROM |
 | 209 | 3 | 3 | J.Y. Company ASIC (with 90, 211: 18 entries); ROM nametables |
-| 519 | 3 | 3 | UNL-EH8813A address/data latch |
-| 534 | 3 | 3 | ING-022 MMC3-based multicart ASIC |
 | 211 | 2 | 2 | J.Y. Company ASIC (with 90, 209: 18 entries) |
-| 27, 117, 123, 257, 258, 262, 263, 292, 355, 516 | 2 each | 1–2 each | Unlicensed boards not yet in `loader/families.rs` (`257` uses submappers 1, 2; `262` and `292` share 1 dump across 2 folder entries) |
-| 14, 104, 158, 168, 170, 198, 208, 219, 244, 252, 285, 298, 328, 329, 440, 442, 481, 497, 512, 513, 514, 517, 521, 523, 533, 542, 544, 553, 559, 560 | 1 each | 1 each (6 for 168) | Unlicensed single-entry boards (`168` is RacerMate Challenge II; `285` and `560` use submapper 1) |
+| 27, 117, 123, 257, 258, 262, 263, 292, 355, 516 | 2 each | 1–2 each | Two-entry boards (`257` uses submappers 1, 2; `262` and `292` each have one dump in two regions) |
+| 14, 104, 158, 168, 170, 198, 208, 219, 244, 285, 298, 328, 329, 440, 442, 481, 497, 512, 513, 514, 517, 521, 523, 533, 542, 544, 553, 559, 560 | 1 each | 1 each (6 for 168) | Unlicensed single-entry boards (`168` is RacerMate Challenge II; `285` and `560` use submapper 1) |
 
 ### Missing submappers of mounted mappers (`console type="0"`)
 
 | Mapper.submapper | Category | Entries | Dumps | Notes |
 | --- | --- | ---: | ---: | --- |
 | 4.5 | Unlicensed | 9 | 9 | MMC3 with the T9552 scrambling chip |
-| 178.1 | Unlicensed | 2 | 4 | Waixing FS305 variant |
+| 178.1 | Unlicensed | 2 | 4 | Infrared sensor IRQ |
 | 1.8 | Licensed | 1 | 1 | Single patched dump |
-| 91.1 | Unlicensed | 1 | 1 | J.Y. Company JY830623C variant |
-| 163.1 | Unlicensed | 1 | 1 | Nanjing FC-001 variant |
-| 178.2 | Unlicensed | 1 | 1 | Waixing FS305 variant |
+| 91.1 | Unlicensed | 1 | 1 | EJ-006-1 with M2 IRQ |
+| 163.1 | Unlicensed | 1 | 1 | Nanjing NJ-YUYIN0106 with ADPCM |
+| 178.2 | Unlicensed | 1 | 1 | LPC speech |
 
 ### Entries outside `console type="0"`
 
@@ -269,5 +281,38 @@ and extended-console entries. These are header counts, not test results.
 | Vs. System (`type="1"`, `Vs. System\` folder) | 53 | 53 | 39 on mapper 99, 8 on 206, 2 each on 2 and 75, 1 each on 1 and 67; tracked in #315 |
 | PlayChoice-10 (`type="2"`) | 54 | 55 | Deferred arcade hardware; tracked in #316 |
 | Famiclone w/ decimal (`type="3"`) | 2 | 2 | Mapper 0 |
-| UM6578 (`type="11"`) | 7 | 7 | Mapper 405 (5) and 602 (2); different console chip, not a cartridge board |
+| UM6578 (`type="11"`) | 6 | 7 | Mapper 405 (5) and 602 (one entry, two revisions), different console chip, not a cartridge board |
 | Famicom Network System (`type="12"`) | 15 | 26 | Mapper 1.6 (2ME board with modem) |
+
+## Remaining cartridge tranches for #2131
+
+The [earlier plan](https://github.com/Tower-of-Power/topemu/issues/2131#issuecomment-7997367981)
+has landed through licensed tranche H. Tranche I still lacks 555. Of U1–U11,
+U9 (J.Y. Company) remains. The other groups have profiles for their mapper
+numbers, with variant and peripheral gaps listed above.
+
+Work down the licensed table first, **one PR per board**. Start 157 with
+the second EEPROM and barcode input, then 547 with the VRC5 and Kanji ROM,
+188 with microphone input, and 96 with tablet input and the PPU latch.
+Keep 555 refused until the [retroUSB wiring](https://www.nesdev.org/wiki/NES_2.0_Mapper_555)
+is documented. The patched 1.8 header alone does not establish a new board.
+
+For unlicensed releases, each comma-separated ID below gets its own PR.
+A plus sign groups simple boards into one PR. Take the highest counts
+first within a group. The submapper counts are separate from the 92 entries.
+
+| Order | Mappers or variants | Scope and dependencies |
+| --- | --- | --- |
+| 1 | 90, 209, 211 | Establish the J.Y. IRQ and nametable state on 90 first. Reuse it for the two wirings, 18 entries in all. |
+| 2 | 558, 4.5, 116, 515, 164 | Start the 93C66 model on 558 and reuse it on 164. Isolate T9552 wiring, the three switchable cores on 116, and the microphone ADC and FM chip on 515. |
+| 3 | 117, 123, 257, 262, 263, 292, 355, 516, 178.1 | Two entries each. Test IRQ clocks independently, distinguish the two PEC-586 variants, and account for the PIC on 355 and sensor on 178.1. |
+| 4 | 104 + 285 + 481 + 521, then 533 + 553 | Two small PRs for PRG latches and Sachen discrete logic. Test register decode, bus conflicts and reset per board. |
+| 5 | 14, 158, 198, 208, 219, 298, 512, 513, 523, 542, 544, 91.1 | One entry each. Check the underlying chip's IRQ, memory wiring and bank layout against each variant. |
+| 6 | 168, 329, 440, 442, 497, 514, 517, 560, 163.1, 178.2 | Peripheral and educational boards, then separate ADPCM and LPC speech implementations. |
+| Research first | 27, 258, 170, 244, 328, 559 | Confirm the tentative 27 and 258 assignments, obtain register evidence for 170, 244 and 559, and establish what drives RT-01 reads. Keep unresolved boards refused. |
+
+For each PR, document the hardware and open questions, exercise synthetic
+images through the loader and a save/load cycle, and remove only the refusal
+names that now mount. If a board needs more state than the tier-2 registers
+provide, settle its layout before implementing it. Existing boards must keep
+their boot identities, epochs and file layouts.

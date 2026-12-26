@@ -1589,6 +1589,64 @@ fn nes_standalone_identity_and_file_round_trip() {
     }
 }
 
+#[test]
+fn nes_mapper_148_standalone_identity_and_file_round_trip() {
+    use top_core::nes::{Nes, NesConfig, NesMemory, prelude::*};
+
+    // Legacy iNES, 32 KiB PRG and 16 KiB CHR with vertical mirroring.
+    let mut rom = vec![0; 16 + 0x8000 + 0x4000];
+    rom[..8].copy_from_slice(b"NES\x1a\x02\x02\x41\x90");
+    rom[16..24].copy_from_slice(&[
+        0xa9, 0x0f, // LDA #$0F
+        0x8d, 0x00, 0x90, // STA $9000
+        0x4c, 0x05, 0x80, // JMP $8005
+    ]);
+    rom[16 + 0x1000] = 0xff;
+    rom[16 + 0x7ffd] = 0x80;
+    rom[16 + 0x8000 + 0x2000] = 0x5a;
+    let boot = |image: &[u8]| {
+        System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), image, INSTANCE).unwrap()
+    };
+    let mut source = boot(&rom);
+    let identity = source.nes_state_identity();
+    assert_eq!(identity.1, 20);
+    assert_eq!(source.nes_debug_view().peek(NesMemory::PpuBus, 0), Some(0));
+    let cut = Time::nes(1234);
+    assert_eq!(
+        source.nes_run_until_video(&mut Play, cut, &mut ()),
+        RunOutcome::Reached(cut)
+    );
+    assert_eq!(
+        source.nes_debug_view().peek(NesMemory::PpuBus, 0),
+        Some(0x5a)
+    );
+    assert_eq!(source.nes_state_identity(), identity);
+
+    let mut tools = source.nes_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let len = source.nes_save_file(&mut bytes, &mut tools).unwrap();
+    bytes.truncate(len);
+    assert!(file_chunks(&bytes).contains(&(*b"NESC", 13, 0x5cd7_4390_2226_0545)));
+    let mut restored = boot(&rom);
+    restored.nes_load_file(&bytes, &mut tools).unwrap();
+    assert_eq!(restored.cut(), cut);
+    assert_eq!(
+        restored.nes_debug_view().peek(NesMemory::PpuBus, 0),
+        Some(0x5a)
+    );
+
+    // Same payload, different solder pads or mapper 79's low-address latch.
+    for (flags6, flags7) in [(0x40, 0x90), (0xf1, 0x40)] {
+        rom[6] = flags6;
+        rom[7] = flags7;
+        let mut other = boot(&rom);
+        assert_ne!(other.nes_state_identity().0, identity.0);
+        let mut other_tools = other.nes_file_tools().unwrap();
+        assert!(other.nes_load_file(&bytes, &mut other_tools).is_err());
+        assert_eq!(other.cut(), Time::nes(0));
+    }
+}
+
 fn file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
     // Skip the 22-byte TOPS envelope (MAGIC:4, FORMAT:2, epoch:4, schema:8, reserved:4).
     let mut rest = &bytes[22..];
