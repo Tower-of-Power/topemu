@@ -965,6 +965,27 @@ pub(crate) fn stage_game(
     )
 }
 
+/// The Arcade row requests the single-slot MVS cabinet explicitly. Keep the
+/// set's settings key, and never retry a refused cabinet as a home console.
+pub(crate) fn stage_mvs(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    let key = neogeo_key(source);
+    let mut staged = family::stage_set(
+        config,
+        folders,
+        source,
+        Some(Family::Arcade),
+        key.as_deref(),
+    )
+    .ok_or_else(|| Refusal::new(source, key, Problem::not_in_library()))??;
+    staged.trace = trace.clone();
+    Ok(staged)
+}
+
 #[allow(clippy::too_many_lines)] // Dispatch native and hosted libretro staging paths.
 pub(crate) fn stage_game_traced(
     config: &Config,
