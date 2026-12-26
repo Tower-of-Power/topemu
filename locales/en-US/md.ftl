@@ -104,3 +104,5 @@ md-pro-sd-help = Choose a folder with up to 64 files totaling 16 MiB or less. Sa
 md-pro-sd-error = Could not set the virtual SD folder
 # Context: Saved state refused. $slot is the saved state slot number.
 md-pro-state-mismatch = Slot { $slot } needs the same Mega EverDrive PRO virtual SD card. Restore the original folder contents, check the folder in Game settings and restart the game.
+# Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
+md-pro-slot-invalid = Invalid battery slot. Choose a slot from 1 to 9.

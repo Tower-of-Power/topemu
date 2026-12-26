@@ -11,7 +11,7 @@ use std::{
 
 use top_i18n::t;
 use top_runtime::input::InputProvider;
-use top_ui::settings::{DataFolder, ProEdit, ProPage};
+use top_ui::settings::{DataFolder, ProBatteryPage, ProEdit, ProPage};
 
 use super::{Desktop, Dialog, FileChoice, Window};
 use crate::launch::{self, pro};
@@ -52,12 +52,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
         let battery = launch::x32cd_game_key(game).then(|| {
             let (slot, protected) = pro::battery(config, game);
-            let saves = self.folders.path(DataFolder::Saves, config);
-            let path = pro::battery_path(&saves, slot);
-            if let Err(error) = check_battery(&path) {
-                problems.push(format!("{}: {error}", path.display()));
+            if let Some(slot) = slot {
+                let saves = self.folders.path(DataFolder::Saves, config);
+                let path = pro::battery_path(&saves, slot);
+                if let Err(error) = check_battery(&path) {
+                    problems.push(format!("{}: {error}", path.display()));
+                }
             }
-            (slot.number(), protected)
+            ProBatteryPage {
+                slot: slot.map(top_session::PcbSlot::number),
+                protected,
+            }
         });
         ProPage {
             battery,
@@ -71,6 +76,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let result = match edit {
             ProEdit::Slot(slot) => {
                 let Some(slot) = top_session::PcbSlot::new(slot) else {
+                    self.report(t!("md-pro-slot-invalid"));
                     return;
                 };
                 self.save_mdplus_option(&game, pro::SLOT, Some(&slot.number().to_string()))

@@ -104,3 +104,5 @@ md-pro-sd-help = Elige una carpeta con un máximo de 64 archivos y 16 MiB en tot
 md-pro-sd-error = No se pudo asignar la carpeta de la SD virtual
 # Context: Saved state refused. $slot is the saved state slot number.
 md-pro-state-mismatch = La ranura { $slot } requiere la misma tarjeta SD virtual de Mega EverDrive PRO. Restaura el contenido original de la carpeta, comprueba la carpeta en los ajustes del juego y vuelve a iniciar el juego.
+# Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
+md-pro-slot-invalid = Ranura de batería no válida. Elige una del 1 al 9.

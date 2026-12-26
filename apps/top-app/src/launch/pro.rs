@@ -17,16 +17,29 @@ fn option<'a>(config: &'a Config, game: &str, name: &str) -> Option<&'a str> {
     config.game_options.get(game)?.get(name).map(String::as_str)
 }
 
-pub(crate) fn battery(config: &Config, game: &str) -> (PcbSlot, bool) {
-    let slot = option(config, game, SLOT)
-        .and_then(|value| value.parse().ok())
-        .and_then(PcbSlot::new)
-        .unwrap_or(PcbSlot::FIRST);
+/// Only an absent preference defaults to slot 1. A bad value must never
+/// redirect writes to another game's shared battery.
+pub(crate) fn battery(config: &Config, game: &str) -> (Option<PcbSlot>, bool) {
+    let slot = match option(config, game, SLOT) {
+        None => Some(PcbSlot::FIRST),
+        Some(value) => value.parse().ok().and_then(PcbSlot::new),
+    };
     (slot, option(config, game, PROTECT) == Some("on"))
 }
 
 pub(crate) fn battery_path(saves: &Path, slot: PcbSlot) -> PathBuf {
     saves.join(format!("EverDrive PRO 16 MB-{}.ram", slot.number()))
+}
+
+/// Keep the failing attachment path visible on all three launch paths.
+/// Typed board failures already have a specific recovery hint.
+pub(super) fn media_problem(error: &io::Error, source: &Path) -> crate::load_error::Problem {
+    let problem = crate::load_error::from_start(error, source);
+    if matches!(problem.kind, crate::load_error::ProblemKind::CouldNotStart) {
+        crate::load_error::Problem::new(error.to_string(), "Mega EverDrive PRO")
+    } else {
+        problem
+    }
 }
 
 pub(super) fn disc_mount(
@@ -36,6 +49,7 @@ pub(super) fn disc_mount(
     saves: &Path,
 ) -> io::Result<(ProMount, PathBuf)> {
     let (slot, write_protected) = battery(config, game);
+    let slot = slot.ok_or_else(|| io::Error::other(top_i18n::t!("md-pro-slot-invalid")))?;
     let mount = ProMount {
         battery: ProBattery::Shared(slot),
         write_protected,
@@ -123,7 +137,18 @@ mod tests {
         assert!(file.ends_with("EverDrive PRO 16 MB-9.ram"));
         assert_eq!(last.battery, ProBattery::Shared(PcbSlot::new(9).unwrap()));
         assert!(last.write_protected);
-        assert_eq!(battery(&config, "other"), (PcbSlot::FIRST, false));
+        assert_eq!(battery(&config, "other"), (Some(PcbSlot::FIRST), false));
+        for invalid in ["0", "10", "bad"] {
+            config
+                .game_options
+                .get_mut(game)
+                .unwrap()
+                .insert(SLOT.into(), invalid.into());
+            let error = disc_mount(&config, game, Path::new("disc.cue"), dir.path())
+                .err()
+                .unwrap();
+            assert_eq!(error.to_string(), top_i18n::t!("md-pro-slot-invalid"));
+        }
     }
 
     struct Saved(Vec<u8>);

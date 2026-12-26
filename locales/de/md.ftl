@@ -104,3 +104,5 @@ md-pro-sd-help = Wähle einen Ordner mit höchstens 64 Dateien und insgesamt max
 md-pro-sd-error = SD-Ordner konnte nicht festgelegt werden
 # Context: Saved state refused. $slot is the saved state slot number.
 md-pro-state-mismatch = Platz { $slot } benötigt dieselbe virtuelle SD-Karte für Mega EverDrive PRO. Stelle den ursprünglichen Ordnerinhalt wieder her, prüfe den Ordner in den Spieleinstellungen und starte das Spiel neu.
+# Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
+md-pro-slot-invalid = Ungültiger Batterieplatz. Wähle Platz 1 bis 9.

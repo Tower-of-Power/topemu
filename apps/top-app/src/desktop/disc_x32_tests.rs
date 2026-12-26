@@ -182,7 +182,7 @@ fn a_late_search_for_a_32x_only_tells_the_player() {
 #[test]
 fn pro_game_settings_persist_slot_protection_and_folder_independently() {
     use crate::launch::pro;
-    use top_ui::settings::ProEdit;
+    use top_ui::settings::{ProBatteryPage, ProEdit};
 
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("config");
@@ -203,25 +203,25 @@ fn pro_game_settings_persist_slot_protection_and_folder_independently() {
     app.refresh_cartridge_page();
     let page = &app.cartridge_page.as_ref().unwrap().2;
     assert!(page.pcb.is_none());
-    assert_eq!(page.pro.as_ref().unwrap().battery, Some((1, false)));
+    assert_eq!(page.pro.as_ref().unwrap().battery, Some(ProBatteryPage { slot: Some(1), protected: false }));
     app.settings_edits(vec![edit(ProEdit::Slot(7)), edit(ProEdit::Protect(true))]);
     app.pro_choice(game.clone())(Ok(Some(card.clone())));
     wait_for("the virtual SD card", || app.poll_pro_picker());
     app.refresh_cartridge_page();
     let page = app.cartridge_page.as_ref().unwrap().2.pro.as_ref().unwrap();
-    assert_eq!(page.battery, Some((7, true)));
+    assert_eq!(page.battery, Some(ProBatteryPage { slot: Some(7), protected: true }));
     assert_eq!(page.folder.as_deref(), card.to_str());
     assert!(!page.inherited);
     let reopen = || ConfigFile::open(root.join("config.toml")).unwrap();
     let saved = &reopen().settings;
     assert_eq!(pro::folder(saved, &game), Some(card));
-    assert_eq!(pro::battery(saved, &game), (top_session::PcbSlot::new(7).unwrap(), true));
-    assert_eq!(pro::battery(saved, &other), (top_session::PcbSlot::FIRST, false));
+    assert_eq!(pro::battery(saved, &game), (top_session::PcbSlot::new(7), true));
+    assert_eq!(pro::battery(saved, &other), (Some(top_session::PcbSlot::FIRST), false));
     assert_eq!(pro::folder(saved, &other), None);
     app.settings_edits(vec![edit(ProEdit::Clear), edit(ProEdit::Protect(false))]);
     let saved = &reopen().settings;
     assert_eq!(pro::folder(saved, &game), None);
-    assert_eq!(pro::battery(saved, &game), (top_session::PcbSlot::new(7).unwrap(), false));
+    assert_eq!(pro::battery(saved, &game), (top_session::PcbSlot::new(7), false));
 }
 
 #[test]

@@ -1622,7 +1622,7 @@ fn stage_sega_disc_set(
                     Refusal::new(
                         source,
                         Some(key.clone()),
-                        Problem::new(error.to_string(), "Mega EverDrive PRO"),
+                        pro::media_problem(&error, &source.path),
                     )
                 })?;
             media = media.with_pro(mount, battery);
@@ -2056,7 +2056,7 @@ fn stage_bytes_with_key(
         files.slots = crate::folders::GameFiles::profile_slots(&states, &key, "exact")
             .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
         prepare_cartridge_pro(config, &key, rom, &bytes, false, None)
-            .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?
+            .map_err(|error| refuse(Some(&key), pro::media_problem(&error, rom)))?
     } else {
         None
     };

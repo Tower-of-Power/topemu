@@ -104,3 +104,5 @@ md-pro-sd-help = ファイル数が 64 個以下、合計サイズが 16 MiB 以
 md-pro-sd-error = 仮想 SD カードのフォルダーを設定できませんでした
 # Context: Saved state refused. $slot is the saved state slot number.
 md-pro-state-mismatch = スロット { $slot } には保存時と同じ Mega EverDrive PRO 仮想 SD カードが必要です。フォルダーの内容を元に戻し、ゲーム設定でフォルダーを確認してからゲームを再起動してください。
+# Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
+md-pro-slot-invalid = バッテリースロットが無効です。1 ～ 9 から選択してください。

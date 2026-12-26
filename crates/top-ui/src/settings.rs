@@ -274,10 +274,17 @@ pub struct CartridgePage {
 #[derive(Clone, Debug)]
 pub struct ProPage {
     /// Only a disc-first launch has a shared battery.
-    pub battery: Option<(u8, bool)>,
+    pub battery: Option<ProBatteryPage>,
     pub folder: Option<String>,
     pub inherited: bool,
     pub problem: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProBatteryPage {
+    /// An invalid saved slot needs an explicit replacement.
+    pub slot: Option<u8>,
+    pub protected: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2895,19 +2902,32 @@ fn pro_section(ui: &mut Ui, pro: &ProPage, game: &str, edits: &mut Vec<SettingsE
         });
     };
     ui.separator();
-    if let Some((slot, mut protected)) = pro.battery {
+    if let Some(ProBatteryPage {
+        slot,
+        mut protected,
+    }) = pro.battery
+    {
         let label = ui.label(RichText::new(t!("md-pro-battery")).strong());
         let mut selected = slot;
         let picker = egui::ComboBox::from_id_salt(("pro battery", game))
-            .selected_text(t!("settings-pcb-battery", number = slot))
+            .selected_text(slot.map_or_else(
+                || t!("md-pro-slot-invalid"),
+                |number| t!("settings-pcb-battery", number = number),
+            ))
             .show_ui(ui, |ui| {
                 for n in 1..=9 {
-                    ui.selectable_value(&mut selected, n, t!("settings-pcb-battery", number = n));
+                    ui.selectable_value(
+                        &mut selected,
+                        Some(n),
+                        t!("settings-pcb-battery", number = n),
+                    );
                 }
             });
         focus_ring(ui, &picker.response.labelled_by(label.id));
-        if selected != slot {
-            send(ProEdit::Slot(selected));
+        if selected != slot
+            && let Some(number) = selected
+        {
+            send(ProEdit::Slot(number));
         }
         let protect = ui.checkbox(&mut protected, t!("settings-pcb-write-protect"));
         focus_ring(ui, &protect);
