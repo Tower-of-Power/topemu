@@ -91,7 +91,8 @@ fn field(session: &mut NgcdSession, index: u32) -> Result<Duration, String> {
     let capture = capture
         .map_err(|error| format!("NGCD capture: {error:?}"))?
         .ok_or_else(|| format!("no capture for field {index}"))?;
-    if let Some(result) = capture.compress()
+    // Keep the entire window at field resolution, even under memory pressure.
+    if let Some(result) = capture.keep_every_cut().compress()
         && !session.accept_rewind(result)
     {
         return Err(format!("rejected compression for field {index}"));
@@ -177,12 +178,8 @@ fn measure(warmup: u32, fields: u32, cpu: Option<usize>) -> Result<serde_json::V
 }
 
 pub(super) fn run(opts: &Options, cpu: Option<usize>) -> Result<(), String> {
-    if opts.fields < FIELDS
-        || opts.family.is_some()
-        || opts.firmware.is_some()
-        || opts.baseline.is_some()
-    {
-        return Err("ngcd-rewind requires at least 1200 fields and takes no family, firmware or comparison baseline".into());
+    if opts.fields < FIELDS {
+        return Err(format!("ngcd-rewind requires at least {FIELDS} fields"));
     }
     let report = measure(opts.warmup, opts.fields, cpu)?;
     let json = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;

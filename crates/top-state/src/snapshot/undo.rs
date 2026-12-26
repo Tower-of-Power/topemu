@@ -168,8 +168,6 @@ impl UndoRecord {
 /// here once a save has replaced it.
 pub(super) struct Held<S: Stateful> {
     cut: Time,
-    #[cfg(any(test, feature = "rewind-bench"))]
-    cursor: super::Cursor,
     /// One value. It can be large, and inline it would double each slot, also
     /// one that holds nothing. A slice is copied straight to the heap; the
     /// argument of `Box::new` goes over the stack.
@@ -203,8 +201,6 @@ impl<S: Stateful> Slot<S> {
         if self.valid && self.held.is_none() {
             self.held = Some(Held {
                 cut: self.cut,
-                #[cfg(any(test, feature = "rewind-bench"))]
-                cursor: self.cursor,
                 scalars: slice::from_ref(&self.scalars).into(),
                 pages: BTreeMap::new(),
             });
@@ -258,7 +254,7 @@ pub fn save_with_undo<S: Stateful>(
     // Intermediate recovery saves advance the mirror's cursor. Count from
     // the older endpoint, even for a page written on both sides of a save.
     #[cfg(any(test, feature = "rewind-bench"))]
-    let start = slot.held.as_ref().map_or(slot.cursor, |held| held.cursor);
+    let start = slot.undo_start;
     #[cfg(any(test, feature = "rewind-bench"))]
     let mut stamped = 0;
     let (to, mut bytes, kept) = match slot.held.take() {
@@ -322,6 +318,10 @@ pub fn save_with_undo<S: Stateful>(
     slot.record_len = record.bytes.len();
     slot.cut = machine.cut;
     slot.cursor = machine.advance();
+    #[cfg(any(test, feature = "rewind-bench"))]
+    {
+        slot.undo_start = slot.cursor;
+    }
     Ok(record)
 }
 
@@ -368,6 +368,7 @@ pub fn undo<S: Stateful>(
     slot.cut = record.to;
     #[cfg(any(test, feature = "rewind-bench"))]
     {
+        slot.undo_start = super::Cursor::default();
         slot.undo_stamped = None;
     }
     for (Place { block, page }, bytes) in record.differences() {

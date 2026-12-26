@@ -76,6 +76,14 @@ impl Options {
             result.fields = ngcd::FIELDS;
         }
         while let Some(key) = args.next() {
+            if result.workload == "ngcd-rewind"
+                && !matches!(
+                    key.as_str(),
+                    "--fields" | "--warmup" | "--json" | "--wall-only"
+                )
+            {
+                return Err(format!("unsupported ngcd-rewind option: {key}"));
+            }
             if key == "--wall-only" {
                 result.wall_only = true;
                 continue;

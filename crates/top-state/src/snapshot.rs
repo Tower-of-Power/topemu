@@ -305,6 +305,10 @@ pub struct Slot<S: Stateful> {
     wire: Vec<u8>,
     /// Bytes of the last undo record. The next one is often as long.
     record_len: usize,
+    /// Cursor of the undo endpoint. Intermediate saves can advance the
+    /// ordinary cursor while this one stays at the held or released cut.
+    #[cfg(any(test, feature = "rewind-bench"))]
+    undo_start: Cursor,
     #[cfg(any(test, feature = "rewind-bench"))]
     undo_stamped: Option<usize>,
     blocks: Vec<Image>,
@@ -335,6 +339,8 @@ impl<S: Stateful> Slot<S> {
             scalars: seed,
             wire: Vec::new(),
             record_len: 0,
+            #[cfg(any(test, feature = "rewind-bench"))]
+            undo_start: Cursor::default(),
             #[cfg(any(test, feature = "rewind-bench"))]
             undo_stamped: None,
             blocks,
@@ -402,6 +408,11 @@ pub fn save<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
     });
     slot.cut = machine.cut;
     slot.cursor = machine.advance();
+    #[cfg(any(test, feature = "rewind-bench"))]
+    if slot.held.is_none() {
+        slot.undo_start = slot.cursor;
+        slot.undo_stamped = None;
+    }
     slot.valid = true;
     Ok(())
 }
@@ -433,6 +444,10 @@ pub fn load<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
     machine.sys.load_scalars(&slot.scalars);
     machine.set_cut(slot.cut);
     slot.cursor = machine.advance();
+    #[cfg(any(test, feature = "rewind-bench"))]
+    if slot.held.is_none() {
+        slot.undo_start = slot.cursor;
+    }
     Ok(())
 }
 
@@ -1529,6 +1544,23 @@ mod tests {
         assert_eq!(record.pages(), 1);
         save_with_undo(&mut live, &mut mirror).unwrap();
         assert_eq!(mirror.undo_stamped(), Some(0));
+    }
+
+    #[test]
+    fn undo_counts_writes_before_release_without_a_load() {
+        let mut live = machine(1, 1, three_pages());
+        let mut mirror = Slot::new(&live, Scalars::default());
+        save(&mut live, &mut mirror).unwrap();
+        mirror.hold();
+        assert!(live.sys.ram.set(0, 1));
+        assert!(live.sys.ram.set(PAGE, 0));
+        save(&mut live, &mut mirror).unwrap();
+        mirror.release();
+        let record = save_with_undo(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.undo_stamped(), Some(2));
+        assert_eq!(record.pages(), 1);
+        save(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.undo_stamped(), None);
     }
 
     #[test]
