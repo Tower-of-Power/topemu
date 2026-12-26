@@ -141,6 +141,9 @@ impl Cpu {
         if self.bus.pipe.filled < count {
             return false;
         }
+        if mnemonic != Mnemonic::Rte {
+            self.begin_trace(system::writes_sr(mnemonic));
+        }
         self.pending.instruction_address = address;
         for index in 0..usize::from(count) {
             let Some((word, pc)) = self.take_word() else {
@@ -210,20 +213,29 @@ impl Cpu {
         self.sequencer = next;
     }
 
-    pub(super) fn dispatch(&mut self) -> bool {
+    pub(super) fn dispatch(&mut self, level: u8) -> bool {
         if self.registers.stopped {
             return false;
         }
-        match self.sequencer.mode_field {
-            // All vector fetches require a full pipe (UM §6.1 and fig. 6-1).
-            EXCEPTION_PREFETCH if self.bus.pipe.has_room() => return false,
-            FETCH | EXCEPTION_PREFETCH => {
-                self.sequencer.mode_field = FETCH;
-                return !self.bus.rmw_lock && self.fetch_instruction();
+        // A vector fetch needs a full pipe. An empty fetch attempt
+        // consumes no clock and must not synchronize a second IPL sample.
+        if self.sequencer.mode_field == EXCEPTION_PREFETCH {
+            return false;
+        }
+        if self.sequencer.mode_field == FETCH {
+            if self.bus.rmw_lock || !self.fetch_instruction() {
+                return false;
             }
+            self.sample_ipl(level);
+            return true;
+        }
+        self.sample_ipl(level);
+        match self.sequencer.mode_field {
             BREAKPOINT_ACK => {
+                // The replacement is part of this instruction. No
+                // interrupt or trace boundary between the two opcodes.
                 self.bus.pipe.words[0] = low_word(self.sequencer.operand);
-                self.retire();
+                self.sequencer = Sequencer::idle();
             }
             DRIVE_RESET => {
                 self.sequencer.operand = self.sequencer.operand.saturating_sub(1);
@@ -283,6 +295,7 @@ impl Cpu {
 
     fn retire(&mut self) {
         self.sequencer = Sequencer::idle();
+        self.boundary();
     }
 
     fn target(&self, op: u16) -> Effective {

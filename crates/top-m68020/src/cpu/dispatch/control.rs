@@ -116,6 +116,7 @@ impl Cpu {
         match exec_control::set_pc_checked(&mut self.registers, target, start) {
             ControlOutcome::Ok => {
                 self.bus.pipe = Pipe::empty(target);
+                self.trace_flow();
                 self.retire();
             }
             ControlOutcome::AddressError { .. } => {
