@@ -71,7 +71,10 @@ fn one_cpu_stretch_crosses_sound_edges() {
     step_to(&mut single, to, &mut slow);
     assert_eq!(fast.pcm.len(), 2);
     assert!(fast == slow);
-    assert!(state(&mut quiet) == state(&mut single));
+    assert!(
+        state(&mut quiet) == state(&mut single),
+        "positional state differs after one CPU stretch to {to:?}"
+    );
 }
 
 #[test]
