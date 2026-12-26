@@ -442,6 +442,16 @@ impl<'a> Saves<'a> {
         }
     }
 
+    fn has_mars_save(&self, key: &str) -> bool {
+        let states = self.folders.path(DataFolder::States, self.config);
+        crate::folders::GameFiles::profile_slots(&states, key, "exact")
+            .is_ok_and(|slots| slots.iter().any(|path| path.is_file()))
+            || self
+                .folders
+                .library_save_files(self.config, key)
+                .is_some_and(|files| files.save.is_file())
+    }
+
     fn has(&mut self, job: &Job, key: &str) -> bool {
         // Backup RAM belongs to the console, so only states are a disc's own.
         if job.disc == Some(DiscKind::PceCd) {
@@ -451,13 +461,7 @@ impl<'a> Saves<'a> {
             return self.tdo.has_slot(self.folders, self.config, key);
         }
         if job.family == Some(Family::S32x) || crate::launch::x32cd_game_key(key) {
-            let states = self.folders.path(DataFolder::States, self.config);
-            return crate::folders::GameFiles::profile_slots(&states, key, "exact")
-                .is_ok_and(|slots| slots.iter().any(|path| path.is_file()))
-                || self
-                    .folders
-                    .library_save_files(self.config, key)
-                    .is_some_and(|files| files.save.is_file());
+            return self.has_mars_save(key);
         }
         if (job.family == Some(Family::Jaguar) || job.disc == Some(DiscKind::JaguarCd))
             && crate::launch::jag::has_play_slots(self.folders, self.config, key)

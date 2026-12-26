@@ -1454,27 +1454,25 @@ impl Args {
         }
         if let Some(key) = execution {
             launch.explicit_execution = true;
-            let system = if launch.cd.is_some() {
-                System::JaguarCd
-            } else {
-                System::Jaguar
-            };
-            launch.machine_options.execution = match top_runtime::execution::requested(
-                system,
-                top_host_api::ExecutionProfile::Play,
-                key,
-            ) {
-                Some(top_host_api::ExecutionProfile::Exact) => ExecutionProfile::Exact,
-                Some(top_host_api::ExecutionProfile::Play) => ExecutionProfile::Play,
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        t!("execution-unavailable", profile = key),
-                    ));
-                }
-            };
+            launch.machine_options.execution = launch.requested_execution(key)?;
         }
         Ok(launch)
+    }
+
+    fn requested_execution(&self, key: &str) -> io::Result<ExecutionProfile> {
+        let system = if self.cd.is_some() {
+            System::JaguarCd
+        } else {
+            System::Jaguar
+        };
+        match top_runtime::execution::requested(system, top_host_api::ExecutionProfile::Play, key) {
+            Some(top_host_api::ExecutionProfile::Exact) => Ok(ExecutionProfile::Exact),
+            Some(top_host_api::ExecutionProfile::Play) => Ok(ExecutionProfile::Play),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                t!("execution-unavailable", profile = key),
+            )),
+        }
     }
 
     fn configure_storage(&self, mut firmware: Firmware) -> io::Result<Firmware> {
