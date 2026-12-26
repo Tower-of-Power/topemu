@@ -124,6 +124,8 @@ use crate::{
 };
 
 mod achievements;
+mod pair;
+pub use pair::{NgpPairSession, NgpSeat};
 mod present;
 pub use achievements::{
     NGP_ACHIEVEMENT_GUEST_BASE, NGP_ACHIEVEMENT_LEN, ngp_achievement_guest, ngp_achievement_offset,
@@ -1193,7 +1195,7 @@ impl NgpSession {
                 crate::NgpRun::Failed(outcome) => outcome,
             }
         };
-        if let Err(stop) = settle(&self.system, target, outcome) {
+        if let Err(stop) = settle(self.system.cut(), target, outcome) {
             return RunOutcome::Stopped(stop);
         }
         // A mid-field `REF` write can move the entry ahead of the promised
@@ -1794,11 +1796,7 @@ fn forget_stops<A, B>(outcome: top_core::RunOutcome<A>) -> top_core::RunOutcome<
     }
 }
 
-fn settle<R>(
-    system: &System<Ngp>,
-    target: Time,
-    outcome: top_core::RunOutcome<R>,
-) -> Result<(), StopReason> {
+fn settle<R>(cut: Time, target: Time, outcome: top_core::RunOutcome<R>) -> Result<(), StopReason> {
     use top_core::RunOutcome::{DeviceStopped, MediaFault, Reached, UnknownHardware};
     let stop = match outcome {
         Reached(cut) if cut == target => return Ok(()),
@@ -1812,7 +1810,7 @@ fn settle<R>(
             }],
             ..stopped(cut, target)
         },
-        _ => stopped(system.cut(), target),
+        _ => stopped(cut, target),
     };
     Err(stop)
 }

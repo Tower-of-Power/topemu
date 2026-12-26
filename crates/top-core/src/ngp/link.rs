@@ -18,7 +18,7 @@
 
 use super::{KEY, Ngp, System, Time, mcu::Receive};
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
-use top_state::StateError;
+use top_state::{Pod, StateError};
 
 /// Physical levels driven by the peer. Neither signal is inverted here.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,17 +105,33 @@ impl NgpLinkExt for System<Ngp> {
     }
 }
 
-/// Only the cursor and in-flight frames change during a run. Keep both
-/// queues in place so recovery never copies a host backlog.
-#[derive(Clone, Copy, Default)]
+/// The on-board part of a connected endpoint. A local pair saves this
+/// alongside the MCU clocks. Host queues and their cursor stay private.
+#[derive(Clone, Copy, Pod)]
 pub(super) struct Wire {
+    #[id(1)]
     pub poll: Option<u64>,
+    #[id(2)]
     pub holding: Option<u8>,
+    #[id(3)]
     pub shifting: Option<u8>,
+    #[id(4)]
     pub receiving: Option<Receive>,
+    #[id(5)]
     pub buffer: u8,
+    #[id(6)]
     pub unread: bool,
-    consumed: usize,
+}
+
+impl Wire {
+    const IDLE: Self = Self {
+        poll: None,
+        holding: None,
+        shifting: None,
+        receiving: None,
+        buffer: 0,
+        unread: false,
+    };
 }
 
 pub(super) struct Link {
@@ -123,46 +139,65 @@ pub(super) struct Link {
     pub wire: Wire,
     input: VecDeque<u8>,
     output: Vec<LinkEvent>,
+    consumed: usize,
     mark: (Wire, usize),
+    // A local cable consumes starts after both boards have stepped.
+    pub paired: bool,
+    pub started: Option<u8>,
 }
 
 impl Link {
     fn new(inputs: LinkInputs) -> Self {
         Self {
             inputs,
-            wire: Wire::default(),
+            wire: Wire::IDLE,
             input: VecDeque::new(),
             output: Vec::new(),
-            mark: (Wire::default(), 0),
+            consumed: 0,
+            mark: (Wire::IDLE, 0),
+            paired: false,
+            started: None,
+        }
+    }
+
+    pub(super) fn cable(cts_high: bool) -> Self {
+        Self {
+            paired: true,
+            ..Self::new(LinkInputs {
+                cts_high,
+                sense_high: false,
+            })
         }
     }
 
     pub(super) fn mark(&mut self) {
-        self.input.drain(..self.wire.consumed);
-        self.wire.consumed = 0;
+        self.input.drain(..self.consumed);
+        self.consumed = 0;
         self.mark = (self.wire, self.output.len());
     }
 
     pub(super) fn rewind(&mut self) {
+        self.started = None;
+        self.consumed = 0;
         self.wire = self.mark.0;
         self.output.truncate(self.mark.1);
     }
 
     pub(super) fn reset(&mut self) {
-        self.wire = Wire {
-            consumed: self.wire.consumed,
-            ..Wire::default()
-        };
+        self.started = None;
+        self.wire = Wire::IDLE;
     }
 
     pub(super) fn take_byte(&mut self) -> Option<u8> {
-        let byte = *self.input.get(self.wire.consumed)?;
-        self.wire.consumed += 1;
+        let byte = *self.input.get(self.consumed)?;
+        self.consumed += 1;
         Some(byte)
     }
 
     pub(super) fn transmitted(&mut self, tick: u64) {
-        if let Some(byte) = self.wire.shifting.take() {
+        if let Some(byte) = self.wire.shifting.take()
+            && !self.paired
+        {
             self.output.push(LinkEvent::Tx {
                 at: Time::ngp(tick),
                 byte,
@@ -171,6 +206,9 @@ impl Link {
     }
 
     pub(super) fn rts(&mut self, tick: u64, high: bool) {
+        if self.paired {
+            return;
+        }
         self.output.push(LinkEvent::Rts {
             at: Time::ngp(tick),
             high,

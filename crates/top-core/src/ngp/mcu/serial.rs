@@ -122,6 +122,9 @@ impl Serial {
             } else {
                 byte
             };
+            if peer.paired && format == 2 && self.control & 0x20 == 0 {
+                peer.started = byte;
+            }
         }
         self.queued = false;
         self.timer = source == 0;
@@ -187,15 +190,34 @@ impl Serial {
 
 /// A clean 8N1 frame clocked like the selected UART source. Count to
 /// the stop sample, then the remaining half bit before another start.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default, Pod)]
 pub(in crate::ngp) struct Receive {
+    #[id(1)]
     byte: u8,
+    #[id(2)]
     source: u8,
+    #[id(3)]
     remaining: u32,
+    #[id(4)]
     tail: u32,
 }
 
 impl Receive {
+    pub(in crate::ngp) fn valid(self) -> bool {
+        let period = match self.source {
+            0 => 16,
+            1 => 131_072,
+            2 => 64,
+            _ => return false,
+        };
+        self.remaining != 0
+            && if self.tail == 0 {
+                self.remaining <= period / 2
+            } else {
+                self.tail <= period / 2 && self.remaining <= 19 * self.tail
+            }
+    }
+
     pub(super) fn next(self, running: bool) -> u64 {
         if self.source == 0 || self.source == 1 && !running {
             u64::MAX
@@ -206,12 +228,12 @@ impl Receive {
 }
 
 impl Serial {
-    pub(super) fn begin_receive(self, link: &mut Link) {
+    pub(super) fn begin_receive(self, link: &mut Link, start: Option<u8>) {
         if link.wire.receiving.is_some() || self.mode & 0x2c != 0x28 || self.control & 0x20 != 0 {
             return;
         }
         if let Some((source, period)) = self.clock()
-            && let Some(byte) = link.take_byte()
+            && let Some(byte) = start.or_else(|| link.take_byte())
         {
             link.wire.receiving = Some(Receive {
                 byte,

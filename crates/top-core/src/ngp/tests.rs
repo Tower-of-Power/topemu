@@ -39,6 +39,7 @@ mod edits;
 mod flash;
 mod hle;
 mod mutation;
+mod pair;
 mod persistence;
 mod rtc_profile;
 mod serial_link;
