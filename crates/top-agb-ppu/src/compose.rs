@@ -1,5 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Output-position window masks, mosaic, layer selection and two palette phases.
+//!
+//! **Proved.** With one text layer, no OBJ, windows or effects and unit
+//! mosaic at phase zero, [`AgbPpu::select_layers`] and [`AgbPpu::finish_pixel`]
+//! reduce to a palette lookup. Text zero selects the backdrop, also palette
+//! index zero. Keep the even color and green swap, then run the last pixel
+//! through both slots to leave all latches. Other spans use the general
+//! compositor. Single-cycle advancement always uses the individual slots.
+//! Window coverage can be cleared in bulk when both horizontal comparators
+//! have equal zero endpoints and their flags are already clear.
 
 use top_state::pod_struct;
 use top_time::gba::MasterCycle;
@@ -164,6 +173,17 @@ struct Phases {
     even_color: u16,
 }
 
+impl Phases {
+    fn emit(&mut self, x: usize, color: u16, swap: bool, pair: &mut impl FnMut(u16, [u16; 2])) {
+        if x & 1 == 0 {
+            self.even_color = color;
+        } else {
+            let x = u16::try_from(x).unwrap_or_default();
+            pair(x, green_swap(self.even_color, color, swap));
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Background {
     id: u8,
@@ -249,6 +269,12 @@ impl AgbPpu {
     pub(super) fn window_span(&mut self, first: u16, last: u16) {
         let bounds = [self.state.base.regs[32], self.state.base.regs[33]];
         let compose = &mut self.state.compose;
+        if first < last && bounds == [0; 2] && compose.horizontal == 0 {
+            let start = usize::from(first.div_ceil(4)).min(WIDTH);
+            let end = usize::from(last / 4 + 1).min(WIDTH);
+            compose.coverage[start..end].fill(0);
+            return;
+        }
         for x in first.div_ceil(4)..(last / 4 + 1).min(256) {
             let x = x.to_le_bytes()[0];
             compose.horizontal = window_flags(compose.horizontal, bounds, x);
@@ -329,6 +355,40 @@ impl AgbPpu {
         }
     }
 
+    fn compose_text(
+        &self,
+        range: core::ops::Range<usize>,
+        compositor: &Compositor,
+        phases: &mut Phases,
+        pair: &mut impl FnMut(u16, [u16; 2]),
+    ) -> bool {
+        let regs = &self.state.base.regs;
+        let [bg] = &compositor.backgrounds[..compositor.count] else {
+            return false;
+        };
+        if !bg.text
+            || compositor.objects
+            || regs[0] >> 13 != 0
+            || regs[40] & 0xc0 != 0
+            || compositor.mosaic != [1, 1]
+            || phases.bg_x != 0
+            || phases.obj_x != 0
+        {
+            return false;
+        }
+        let pixels = &self.state.base.text[usize::from(bg.id)].pixels;
+        let palette = self.palette.bytes();
+        let swap = regs[1] & 1 != 0;
+        // At phase zero every pixel replaces the object latch, including
+        // the final pixel that composition_run handles in the model.
+        for x in range {
+            let i = 2 * usize::from(pixels[x]);
+            let color = u16::from_le_bytes([palette[i], palette[i + 1]]);
+            phases.emit(x, color & 0x7fff, swap, pair);
+        }
+        true
+    }
+
     /// Compose pixels without the layer latches in between.
     fn compose_pixels(
         &self,
@@ -358,6 +418,9 @@ impl AgbPpu {
             obj_x: compose.obj_x,
             even_color: self.state.base.even_color,
         };
+        if self.compose_text(range.clone(), compositor, &mut phases, &mut pair) {
+            return phases;
+        }
         let backgrounds = &compositor.backgrounds[..compositor.count];
         for x in range {
             let obj = mosaic_object(
@@ -423,12 +486,7 @@ impl AgbPpu {
             let [bg_width, obj_width] = compositor.mosaic;
             phases.bg_x = next_phase(phases.bg_x, bg_width);
             phases.obj_x = next_phase(phases.obj_x, obj_width);
-            if x & 1 == 0 {
-                phases.even_color = color;
-            } else {
-                let x = u16::try_from(x).unwrap_or_default();
-                pair(x, green_swap(phases.even_color, color, swap));
-            }
+            phases.emit(x, color, swap, &mut pair);
         }
         phases
     }
