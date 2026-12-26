@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Synthetic instruction streams and electrical fixtures. Single-source
+//! expectations refer to the hardware notes in the implementing modules.
+
+use super::*;
+use alloc::{vec, vec::Vec};
+use core::num::NonZeroU64;
+use top_multipcm::SampleBus;
+use top_state::{
+    Form, MachineIdentity, Scratch, StateError, Stateful, Synced, decode, encode, size_bound,
+};
+use top_time::Time;
+use top_v60::Kind;
+
+// Distinct short synthetic operation lengths expose deadline ordering.
+const TIMING: EepromTiming = EepromTiming {
+    write: 4,
+    erase: 8,
+    write_all: 12,
+    erase_all: 16,
+};
+
+fn regions() -> Regions {
+    let mut rom = Regions {
+        program: vec![0; 0x20_0000].into_boxed_slice(),
+        audio: vec![0; 0x40_0000].into_boxed_slice(),
+        tiles: vec![0; 0x400].into_boxed_slice(),
+        sprites: vec![0; 0x40_0000].into_boxed_slice(),
+    };
+    rom.audio[0] = 0x76;
+    rom
+}
+
+fn board(cabinet: Cabinet) -> Board {
+    Board::new(cabinet, regions(), 5, TIMING).unwrap()
+}
+
+fn run(b: &mut Board, ticks: u64) {
+    b.advance(ticks, |_, _| {});
+}
+
+fn write_byte(code: &mut Vec<u8>, addr: u32, byte: u8) {
+    code.extend([0x09, 0x80, 0xf4, byte, 0xf3]);
+    code.extend(addr.to_le_bytes());
+}
+
+fn reset_to_ram(rom: &mut Regions) {
+    rom.program[0xf_fff0..0xf_fff6].copy_from_slice(&[0xd6, 0xf3, 0, 0, 0x20, 0]);
+    rom.program[0x1f_fff0] = 0xcd;
+}
+
+#[test]
+fn reset_alias_v60_strobes_z80_im2_and_shared_reply() {
+    let mut rom = regions();
+    reset_to_ram(&mut rom);
+    let mut code = Vec::new();
+    write_byte(&mut code, 0x2f_8001, 0x35);
+    write_byte(&mut code, 0x20_8000, 0x46);
+    write_byte(&mut code, 0x7f_e000, 0x39);
+    write_byte(&mut code, 0xd0_0007, 0);
+    write_byte(&mut code, 0xd0_0002, 0xa2);
+    write_byte(&mut code, 0xd0_0006, 0xfb);
+    write_byte(&mut code, 0xc0_001c, 4);
+    code.extend([0xcd; 240]); // Let the sound CPU install its vector.
+    write_byte(&mut code, 0xd0_000c, 0);
+    code.push(0);
+    let boot = [
+        0x31, 0, 0xff, // SP in shared RAM
+        0x3e, 1, 0xed, 0x47, 0xed, 0x5e, // I=1, IM 2
+        0xd3, 0xd2, 0xaf, 0xd3, 0xd3, // route main to slot 2, enable
+        0xfb, 0, 0x76,
+    ];
+    rom.audio[..boot.len()].copy_from_slice(&boot);
+    rom.audio[0x104..0x106].copy_from_slice(&[0, 2]);
+    let handler = [
+        0x3a, 0, 0xe0, 0x3c, 0x32, 1, 0xe0, // return command + 1
+        0xaf, 0xd3, 0xc5, 0x76, // clear slot and signal main
+    ];
+    rom.audio[0x200..0x200 + handler.len()].copy_from_slice(&handler);
+    let mut b = Board::new(Cabinet::Driving, rom, 0, TIMING).unwrap();
+    assert!(b.hw.work.write(0, &code));
+    let mut fetches = Vec::new();
+    let mut replies = Vec::new();
+    b.advance(1800, |_, event| match event {
+        Event::Main(cycle, _) if cycle.kind == Kind::Fetch => fetches.push(cycle.address),
+        Event::Sound(CycleKind::Iack, _, vector) => replies.push(vector),
+        Event::Unsupported { .. } => panic!("{event:?}"),
+        _ => {}
+    });
+    assert_eq!(fetches[0], 0xff_fff0);
+    assert!(fetches.contains(&0x20_0000));
+    assert_eq!(&b.hw.work.bytes()[0x8000..0x8002], &[0x46, 0x35]);
+    assert_eq!(replies, [4]);
+    assert_eq!(b.hw.read(0x70_0001), 0x3a);
+    assert_eq!(b.hw.vector(), Some(0xa2));
+    assert_eq!(b.hw.sound.regs.vector(), None);
+}
+
+#[test]
+fn v60_acceptance_fetches_programmed_vector_without_clearing_it() {
+    let mut rom = regions();
+    reset_to_ram(&mut rom);
+    rom.program[0x148..0x14c].copy_from_slice(&0x600_u32.to_le_bytes());
+    let mut b = Board::new(Cabinet::Standard, rom, 15, TIMING).unwrap();
+    let code = [
+        0x2d, 0x3f, 0xf4, 0, 0x80, 0x20, 0, // SP
+        0x13, 0x80, 0xf4, 0, 0, 4, 0, 0xf4, 0, 0, 4, 0, // enable IRQ
+        0,
+    ];
+    assert!(b.hw.work.write(0, &code));
+    b.hw.write(0xd0_0000, 0x12);
+    b.hw.write(0xd0_0001, 0x56);
+    b.hw.write(0xd0_0007, 3);
+    assert_eq!(b.hw.vector(), None);
+    b.hw.write(0xd7_fff6, 0xfc);
+    let mut reads = Vec::new();
+    b.advance(120, |_, event| {
+        if let Event::Main(c, _) = event {
+            if c.kind == Kind::Read {
+                reads.push(c.address);
+            }
+        }
+    });
+    assert_eq!(reads, [0x148, 0x14a]);
+    assert_eq!(b.registers().pc, 0x601);
+    assert_eq!(b.hw.vector(), Some(0x12));
+    b.hw.write(0xd0_0007, 0xfe);
+    assert_eq!(b.hw.vector(), Some(0x56));
+}
+
+#[test]
+fn zero_reload_keeps_deadline_nonzero_replaces_only_its_timer() {
+    let mut b = board(Cabinet::Standard);
+    for port in [8, 10] {
+        b.hw.write(0xd0_0000 + port + 1, 0);
+        b.hw.write(0xd0_0000 + port, 1);
+    }
+    b.hw.write(0xd0_0007, 0);
+    run(&mut b, 1000);
+    b.hw.write(0xd0_0008, 1);
+    b.hw.write(0xd0_000a, 0);
+    let mut seen = Vec::new();
+    b.advance(9000, |at, event| {
+        if let Event::Timer(i) = event {
+            seen.push((i, at));
+        }
+    });
+    assert_eq!(
+        seen,
+        [
+            (1, (4096 * u64::from(MASTER_HZ)).div_ceil(50_000_000)),
+            (0, 5096)
+        ]
+    );
+    assert_eq!(b.hw.irq[7], 24);
+    assert_eq!(b.hw.read(0xd0_0008), 0xff);
+}
+
+#[test]
+fn rational_crystal_second_and_blank_edges() {
+    let mut b = board(Cabinet::Standard);
+    let mut counts = [0_u32; 5];
+    b.advance(u64::from(MASTER_HZ), |_, event| match event {
+        Event::VBlank { width: 416 } => counts[0] += 1,
+        Event::FrameStart => counts[1] += 1,
+        Event::Stereo(_) => counts[2] += 1,
+        Event::Pcm(_) => counts[3] += 1,
+        Event::Fm(0, _) => counts[4] += 1,
+        _ => {}
+    });
+    assert_eq!(counts, [60, 60, AUDIO_HZ, 12_500_000 / 384, MASTER_HZ / 24]);
+    assert_eq!(Board::validate(&b.scalars(), b.config()), Ok(()));
+}
+
+fn sound(b: &mut Board, kind: CycleKind, addr: u16, value: u8) -> u8 {
+    let h = &mut b.hw;
+    h.sound
+        .access(&h.rom, &mut h.shared, &mut h.irq[7], kind, addr, value)
+}
+
+#[test]
+fn nine_bank_bits_sound_arbitration_and_repeated_ports() {
+    let mut rom = regions();
+    for bit in 0..9 {
+        rom.audio[(1 << bit) * 8192] = bit + 1;
+    }
+    let mut b = Board::new(Cabinet::Standard, rom, 0, TIMING).unwrap();
+    for (i, upper) in (1_u8..).zip([0, 0, 0, 0, 0, 0, 4, 1, 2]) {
+        sound(
+            &mut b,
+            CycleKind::IoWrite,
+            0xb7af,
+            if i <= 6 { 1 << (i - 1) } else { 0 },
+        );
+        sound(&mut b, CycleKind::IoWrite, 0xb0, upper);
+        assert_eq!(sound(&mut b, CycleKind::Read, 0xa000, 0), i);
+    }
+    for slot in 0..3 {
+        sound(&mut b, CycleKind::IoWrite, 0xd4 + slot, 1);
+    }
+    b.hw.write(0xd0_000f, 0);
+    for (mask, vector) in [(0, 0), (1, 2), (3, 4), (7, 0xff)] {
+        sound(&mut b, CycleKind::IoWrite, 0xd7, mask);
+        assert_eq!(sound(&mut b, CycleKind::Iack, 0, 0), vector);
+    }
+    sound(&mut b, CycleKind::IoWrite, 0xf1, 0);
+    assert_eq!(sound(&mut b, CycleKind::IoRead, 0xf1, 0), 0xff);
+}
+
+fn fm_write(b: &mut Board, port: u16, reg: u8, value: u8) {
+    sound(b, CycleKind::IoWrite, port, reg);
+    run(b, 24);
+    sound(b, CycleKind::IoWrite, port + 1, value);
+    run(b, 24 * 24);
+}
+
+#[test]
+fn fm_a_drives_int_and_b_is_poll_only() {
+    let mut b = board(Cabinet::Standard);
+    sound(&mut b, CycleKind::IoWrite, 0xd1, 0);
+    sound(&mut b, CycleKind::IoWrite, 0xd3, 0);
+    for port in [0x90, 0x80] {
+        fm_write(&mut b, port, 0x24, 0xff);
+        fm_write(&mut b, port, 0x25, 3);
+        fm_write(&mut b, port, 0x27, 5);
+        run(&mut b, 24 * 64);
+        assert_eq!(sound(&mut b, CycleKind::IoRead, port + 3, 0) & 1, 1);
+        assert_eq!(b.hw.sound.regs.vector(), (port == 0x80).then_some(2));
+        fm_write(&mut b, port, 0x27, 0x10);
+        assert_eq!(b.hw.sound.regs.vector(), None);
+    }
+}
+
+#[test]
+fn pcm_playback_window_loop_and_double_marker() {
+    let mut b = board(Cabinet::Standard);
+    for page in 0..16 {
+        sound(&mut b, CycleKind::Write, 0xcff7, page);
+        sound(&mut b, CycleKind::Write, 0xd000, page | 0x80);
+    }
+    for page in 0..16 {
+        sound(&mut b, CycleKind::Write, 0xc007, 128 | page);
+        assert_eq!(sound(&mut b, CycleKind::Read, 0xd000, 0), page | 0x80);
+    }
+    for (addr, value) in [
+        (0xc007, 0),
+        (0xd000, 0xff),
+        (0xd001, 0xfe),
+        (0xc007, 0xc0),
+        (0xc000, 255),
+        (0xc001, 15),
+        (0xc003, 8),
+        (0xc004, 1),
+        (0xc008, 0xfe),
+    ] {
+        sound(&mut b, CycleKind::Write, addr, value);
+    }
+    let mut frames = Vec::new();
+    b.advance(2000, |_, e| {
+        if let Event::Pcm(pins) = e {
+            frames.push(pins);
+        }
+    });
+    assert_eq!(frames, [[15040, 0]; 2]);
+    sound(&mut b, CycleKind::Write, 0xd001, 0xff);
+    b.advance(1000, |_, e| {
+        if let Event::Pcm(pins) = e {
+            frames.push(pins);
+        }
+    });
+    assert_eq!(frames[2], [0; 2]);
+}
+
+#[test]
+fn multi_wiring_keeps_page_strobes_independent() {
+    let mut bytes = vec![0; 0x40_0000];
+    for i in 0..8 {
+        bytes[i * 0x8_0000] = u8::try_from(i).unwrap();
+    }
+    let mut pages = multi::Pages::default();
+    pages.split(5 | (7 << 3));
+    let mut bus = pages.bus(&bytes);
+    assert_eq!(bus.read_sample(0), 0);
+    assert_eq!(bus.read_sample(0x10_0000), 5);
+    assert_eq!(bus.read_sample(0x18_0000), 7);
+    pages.common(3);
+    assert_eq!(pages.bus(&bytes).read_sample(0x10_0000), 3);
+    assert_eq!(multi::CPU.memory_bus(), (32, 32));
+}
+
+#[test]
+fn driving_shift_preload_lamps_and_meter_edges() {
+    let mut b = board(Cabinet::Driving);
+    b.set_inputs(Inputs {
+        players: [6, 0, 0, 0],
+        analog: [0x81, 0xc3, 0x54, 0],
+        ..Inputs::default()
+    });
+    assert_eq!(b.hw.read(0xcf_ff80), 0xf9);
+    assert_eq!(b.hw.read(0xc0_0001), 0xff);
+    assert_eq!(
+        (0..4)
+            .map(|i| b.hw.read(0xc0_0010 + 2 * i))
+            .collect::<Vec<_>>(),
+        b"SEGA"
+    );
+    for channel in [2, 1, 0] {
+        let captured = b.hw.io.pins.inputs.analog[channel];
+        b.hw.write(0xc0_0050 + channel * 2, 0);
+        let mut sample = 0;
+        for i in 0..8 {
+            if i == 4 {
+                b.hw.io.pins.inputs.analog[channel] ^= 0xff;
+            }
+            let value = b.hw.read(0xc0_0050 + (i & 3) * 2);
+            assert_eq!(value & 127, 127);
+            sample = (sample << 1) | (value >> 7);
+        }
+        assert_eq!(sample, captured);
+        assert_eq!(b.hw.read(0xc0_0050), 127);
+    }
+    b.hw.write(0xc0_0006, 7);
+    assert!(!b.outputs().start_lamp);
+    b.hw.write(0xc0_001e, 8);
+    b.hw.write(0xc0_0006, 7);
+    assert_eq!(b.hw.read(0xc0_001a), 8);
+    assert_eq!(b.outputs().meters, [1, 1]);
+    assert!(b.outputs().start_lamp);
+    b.hw.write(0xc0_0006, 6);
+    b.hw.write(0xc0_0006, 7);
+    assert_eq!(b.outputs().meters, [2, 1]);
+}
+
+#[test]
+fn parallel_panel_and_independent_coin_harness() {
+    for cabinet in [Cabinet::FourPlayer, Cabinet::FourCoin] {
+        let mut b = board(cabinet);
+        for (seat, port) in [0, 2, 0x60, 0x62].into_iter().enumerate() {
+            for bit in [0, 1, 2, 4, 5, 6, 7] {
+                let mut inputs = Inputs::default();
+                inputs.players[seat] = 1 << bit;
+                b.set_inputs(inputs);
+                assert_eq!(!b.hw.read(0xc0_0000 + port), 1 << bit);
+            }
+            b.set_inputs(Inputs {
+                coins: 1 << seat,
+                starts: 1 << seat,
+                ..Inputs::default()
+            });
+            let e = !b.hw.read(0xc0_0008);
+            let extra = !b.hw.read(0xc0_0064);
+            assert_eq!((e >> 4) | ((extra & 3) << 2), 1 << seat);
+            let coins = (e & 12) | ((extra & 12) << 2);
+            assert_eq!(
+                coins,
+                if cabinet == Cabinet::FourCoin {
+                    32 >> seat
+                } else {
+                    (4 << seat) & 12
+                }
+            );
+        }
+        b.set_inputs(Inputs {
+            switches: 15,
+            ..Inputs::default()
+        });
+        assert_eq!(b.hw.read(0xc0_0008), 0xfc);
+        assert_eq!(b.hw.read(0xc0_000a), 0xc5);
+    }
+}
+
+fn serial(b: &mut Board, data: u16, count: u32) {
+    for i in (0..count).rev() {
+        let line = 32 | ((data >> i).to_le_bytes()[0] & 1) << 7;
+        b.hw.write(0xc0_0006, line);
+        b.hw.write(0xc0_0006, line | 64);
+    }
+}
+
+#[test]
+fn eeprom_write_enable_abort_read_and_reset_retention() {
+    let mut b = board(Cabinet::Driving);
+    b.hw.write(0xc0_001e, 8);
+    for (command, bits) in [(0x145, 16), (0x130, 0), (0x145, 15)] {
+        serial(&mut b, command, 9);
+        serial(&mut b, 0xab05, bits);
+        b.hw.write(0xc0_0006, 0);
+        assert_eq!(&b.eeprom()[10..12], &[255; 2]);
+    }
+    serial(&mut b, 0x145, 9);
+    serial(&mut b, 0x8357, 16);
+    assert_eq!(b.hw.read(0xc0_000a) & 128, 0);
+    b.hw.write(0xc0_0006, 0);
+    run(&mut b, 3);
+    assert_eq!(&b.eeprom()[10..12], &[255; 2]);
+    run(&mut b, 1);
+    assert_eq!(&b.eeprom()[10..12], &[0x83, 0x57]);
+    b.reset();
+    b.hw.write(0xc0_001e, 8);
+    serial(&mut b, 0x185, 9);
+    let mut result = 0_u16;
+    for _ in 0..16 {
+        serial(&mut b, 0, 1);
+        result = result << 1 | u16::from(b.hw.read(0xc0_000a) >> 7);
+    }
+    assert_eq!(result, 0x8357);
+}
+
+fn synced(b: Board, id: u64) -> Synced<Board> {
+    Synced::new(
+        b,
+        NonZeroU64::new(id).unwrap(),
+        &MachineIdentity {
+            fingerprint: [2; 16],
+            behaviour_epoch: 1,
+            tables: 0,
+            continuations: &[],
+            host_event_capacity: 0,
+        },
+    )
+    .unwrap()
+}
+
+fn snapshot(machine: &mut Synced<Board>) -> Vec<u8> {
+    machine.set_cut(Time::arcade(machine.sys.tick()));
+    let mut bytes = vec![0; size_bound(machine)];
+    let mut scratch = Scratch::new(machine.sys.scalars());
+    encode(machine, Form::Positional, &mut bytes, &mut scratch).unwrap();
+    bytes
+}
+
+#[test]
+fn restore_mid_scanline_bus_adc_and_serial_then_replay_across_exchange() {
+    let make = || {
+        let mut rom = regions();
+        rom.audio[..2].copy_from_slice(&[0x18, 0xfe]);
+        rom.program[0xf_fff0..0xf_fff2].copy_from_slice(&[0x6a, 0]);
+        Board::new(Cabinet::Driving, rom, 5, TIMING).unwrap()
+    };
+    let mut live = synced(make(), 1);
+    let b = &mut live.sys;
+    b.hw.write(0xc0_001c, 6);
+    b.hw.write(0xc0_001e, 8);
+    serial(b, 0x130, 9);
+    b.hw.write(0xc0_0006, 0);
+    serial(b, 0x140, 9);
+    serial(b, 0x56, 8);
+    b.hw.write(0xc0_0050, 0);
+    assert_eq!(b.hw.read(0xc0_0050), 0xff);
+    b.hw.write(0xd0_0009, 0);
+    b.hw.write(0xd0_0008, 1);
+    b.hw.write(0x60_0000, 31);
+    b.hw.write(0x40_0001, 0xc0);
+    run(b, 1599);
+    for _ in 0..12 {
+        if b.hw.sound.regs.bus.pending_effect().is_some() {
+            break;
+        }
+        run(b, 1);
+    }
+    assert!(b.hw.sound.regs.bus.pending_effect().is_some());
+    let saved = snapshot(&mut live);
+    let mut copy = synced(make(), 2);
+    let mut scratch = Scratch::new(copy.sys.scalars());
+    decode(&mut copy, Form::Positional, &saved, &mut scratch).unwrap();
+    let replay = |b: &mut Board, splits: &[u64]| {
+        serial(b, 0x78, 8);
+        b.hw.write(0xc0_0006, 0);
+        assert_eq!(b.hw.read(0xc0_0054), 127);
+        let mut events = Vec::new();
+        for &ticks in splits {
+            b.advance(ticks, |at, e| events.push((at, e)));
+        }
+        assert_eq!(&b.eeprom()[..2], &[0x56, 0x78]);
+        events
+    };
+    let events = replay(&mut live.sys, &[8000]);
+    assert!(
+        events
+            .iter()
+            .any(|(_, e)| matches!(e, Event::Objects { .. }))
+    );
+    assert!(events.iter().any(|(_, e)| *e == Event::Timer(0)));
+    assert_eq!(events, replay(&mut copy.sys, &[1, 2, 23, 1000, 6974]));
+    assert_eq!(snapshot(&mut live), snapshot(&mut copy));
+    let mut other = synced(board(Cabinet::Standard), 3);
+    let before = snapshot(&mut other);
+    assert_eq!(
+        decode(&mut other, Form::Positional, &saved, &mut scratch),
+        Err(StateError::Identity)
+    );
+    assert_eq!(snapshot(&mut other), before);
+}
+
+#[test]
+fn profile_socket_and_clock_validation_precede_mutation() {
+    let mut rom = regions();
+    rom.program = vec![0; 31].into_boxed_slice();
+    assert!(matches!(
+        Board::new(Cabinet::Standard, rom, 0, TIMING),
+        Err(RegionError::Program)
+    ));
+    let mut b = board(Cabinet::Standard);
+    for _ in 0..120 {
+        let state = b.scalars();
+        assert_eq!(
+            Board::validate(&state, b.config()),
+            Ok(()),
+            "tick {}",
+            b.tick()
+        );
+        run(&mut b, 1);
+    }
+    let state = b.scalars();
+    assert_eq!(
+        Board::validate_cut(&state, b.config(), Time::arcade(0)),
+        Err(StateError::InvalidScalar)
+    );
+    let mut changed = regions();
+    changed.audio[0] = 0;
+    let other = Board::new(Cabinet::Standard, changed, 5, TIMING).unwrap();
+    assert_eq!(
+        Board::validate(&state, other.config()),
+        Err(StateError::Identity)
+    );
+}

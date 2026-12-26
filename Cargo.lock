@@ -3415,6 +3415,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-arcade-system32"
+version = "0.1.0"
+dependencies = [
+ "top-audio",
+ "top-bus",
+ "top-eeprom-93c46",
+ "top-multipcm",
+ "top-opn2",
+ "top-state",
+ "top-time",
+ "top-v60",
+ "top-z80",
+]
+
+[[package]]
 name = "top-arm"
 version = "0.1.0"
 dependencies = [
