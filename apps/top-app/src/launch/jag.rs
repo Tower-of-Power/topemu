@@ -334,10 +334,14 @@ fn machine_options(config: &Config, game: &str) -> JagOptions {
 }
 
 fn execution_profile(config: &Config, game: &str) -> ExecutionProfile {
-    if option(config, game, EXECUTION_PROFILE_KEY) == Some("play") {
-        ExecutionProfile::Play
+    let system = if cd_game_key(game) {
+        System::JaguarCd
     } else {
-        ExecutionProfile::Exact
+        System::Jaguar
+    };
+    match config.execution_profile(system, Some(game), top_host_api::ExecutionProfile::Play) {
+        top_host_api::ExecutionProfile::Play => ExecutionProfile::Play,
+        _ => ExecutionProfile::Exact,
     }
 }
 
@@ -545,7 +549,10 @@ pub(crate) fn options(cd: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
         board.enhancement = Some(EnhancementClass::MachineAltering);
         all.push(board);
     }
-    all.extend(rows);
+    all.extend(
+        rows.into_iter()
+            .filter(|row| row.key != EXECUTION_PROFILE_KEY),
+    );
     for (port, key) in PORTS.into_iter().enumerate() {
         let values: Vec<_> = DEVICES
             .iter()
@@ -1346,12 +1353,14 @@ pub(crate) struct Args {
     console_kind: Console,
     expansion: Expansion,
     pal: bool,
+    explicit_execution: bool,
     machine_options: JagOptions,
 }
 
 impl Args {
     pub(crate) fn parse(args: &[OsString]) -> io::Result<Self> {
         let mut launch = Self::default();
+        let mut execution = None;
         let mut seen = BTreeSet::new();
         for pair in args.chunks(2) {
             let [flag, value] = pair else {
@@ -1424,13 +1433,7 @@ impl Args {
                         _ => return Err(usage_error()),
                     };
                 }
-                "--execution-profile" => {
-                    launch.machine_options.execution = match value.to_str() {
-                        Some("exact") => ExecutionProfile::Exact,
-                        Some("play") => ExecutionProfile::Play,
-                        _ => return Err(usage_error()),
-                    };
-                }
+                "--execution-profile" => execution = Some(value.to_str().ok_or_else(usage_error)?),
                 "--region" => {
                     launch.pal = match value.to_str() {
                         Some("pal") => true,
@@ -1449,7 +1452,27 @@ impl Args {
         {
             return Err(usage_error());
         }
+        if let Some(key) = execution {
+            launch.explicit_execution = true;
+            launch.machine_options.execution = launch.requested_execution(key)?;
+        }
         Ok(launch)
+    }
+
+    fn requested_execution(&self, key: &str) -> io::Result<ExecutionProfile> {
+        let system = if self.cd.is_some() {
+            System::JaguarCd
+        } else {
+            System::Jaguar
+        };
+        match top_runtime::execution::requested(system, top_host_api::ExecutionProfile::Play, key) {
+            Some(top_host_api::ExecutionProfile::Exact) => Ok(ExecutionProfile::Exact),
+            Some(top_host_api::ExecutionProfile::Play) => Ok(ExecutionProfile::Play),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                t!("execution-unavailable", profile = key),
+            )),
+        }
     }
 
     fn configure_storage(&self, mut firmware: Firmware) -> io::Result<Firmware> {
@@ -1466,7 +1489,7 @@ impl Args {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn stage(self, folders: &Folders, config: &Config) -> io::Result<Staged> {
+    pub(crate) fn stage(mut self, folders: &Folders, config: &Config) -> io::Result<Staged> {
         let profile = Profile {
             board: if self.cd.is_some() {
                 Board::Cd
@@ -1511,6 +1534,9 @@ impl Args {
             "cart"
         };
         let key = content_key::jag_direct(board_id, region, &cart_id);
+        if !self.explicit_execution {
+            self.machine_options.execution = execution_profile(config, &key);
+        }
         let saves = folders.path(DataFolder::Saves, config);
         let memory_track = self.memory_track.map_or("absent", MemoryTrack::save_suffix);
         let save_paths = [
@@ -2169,7 +2195,7 @@ mod tests {
             "--idle-loop-skip",
             "on",
             "--execution-profile",
-            "play",
+            "exact",
         ]
         .map(OsString::from);
         assert_eq!(
@@ -2178,7 +2204,7 @@ mod tests {
                 cd_speed: CdSpeed::X2,
                 clock_scale: ClockScale::FiveFour,
                 idle_loop_skip: true,
-                execution: ExecutionProfile::Play,
+                execution: ExecutionProfile::Exact,
             },
         );
         for pair in [
@@ -2186,6 +2212,7 @@ mod tests {
             ["--clock-scale", "2/1"],
             ["--idle-loop-skip", "yes"],
             ["--execution-profile", "fast"],
+            ["--execution-profile", "play"],
         ] {
             assert!(Args::parse(&pair.map(OsString::from)).is_err());
         }
@@ -2212,7 +2239,7 @@ mod tests {
         );
         assert_eq!(
             machine_options(&config, "other").execution,
-            ExecutionProfile::Play
+            ExecutionProfile::Exact
         );
         config
             .game_options
@@ -2247,12 +2274,12 @@ mod tests {
         )
         .unwrap();
         let library = library_save_files(&folders, &config, &key).unwrap();
-        assert_eq!(library.slots, play.slots);
+        assert_eq!(library.slots, exact.slots);
         assert_eq!(play.save, exact.save);
         assert_ne!(play.slots, exact.slots);
         fs::create_dir_all(play.slots[0].parent().unwrap()).unwrap();
         fs::write(&play.slots[0], b"play checkpoint").unwrap();
-        assert!(has_play_slots(&folders, &config, &key));
+        assert!(!has_play_slots(&folders, &config, &key));
 
         config
             .options

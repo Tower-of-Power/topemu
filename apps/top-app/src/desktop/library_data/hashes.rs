@@ -442,6 +442,16 @@ impl<'a> Saves<'a> {
         }
     }
 
+    fn has_mars_save(&self, key: &str) -> bool {
+        let states = self.folders.path(DataFolder::States, self.config);
+        crate::folders::GameFiles::profile_slots(&states, key, "exact")
+            .is_ok_and(|slots| slots.iter().any(|path| path.is_file()))
+            || self
+                .folders
+                .library_save_files(self.config, key)
+                .is_some_and(|files| files.save.is_file())
+    }
+
     fn has(&mut self, job: &Job, key: &str) -> bool {
         // Backup RAM belongs to the console, so only states are a disc's own.
         if job.disc == Some(DiscKind::PceCd) {
@@ -449,6 +459,9 @@ impl<'a> Saves<'a> {
         }
         if job.disc == Some(DiscKind::Tdo) {
             return self.tdo.has_slot(self.folders, self.config, key);
+        }
+        if job.family == Some(Family::S32x) || crate::launch::x32cd_game_key(key) {
+            return self.has_mars_save(key);
         }
         if (job.family == Some(Family::Jaguar) || job.disc == Some(DiscKind::JaguarCd))
             && crate::launch::jag::has_play_slots(self.folders, self.config, key)
@@ -741,11 +754,11 @@ mod tests {
         };
 
         // Console NVRAM alone never marks a 3DO disc as having its own save.
-        let play_files = crate::launch::tdo::library_save_files_for_tests(
+        let fresh = crate::launch::tdo::library_save_files_for_tests(
             &folders, &config, &tdo_key, [0x11; 32], None,
         )
         .unwrap();
-        write_slot(&play_files.save, b"nvram");
+        write_slot(&fresh.save, b"nvram");
         assert!(!make_saves(&folders, &config).has(&tdo_job, &tdo_key));
         assert!(make_saves(&folders, &config).has(&md_job, &md_key));
 
@@ -762,10 +775,16 @@ mod tests {
         config
             .options
             .insert(top_session::TDO_EXECUTION_KEY.into(), "play".into());
-        assert!(!make_saves(&folders, &config).has(&tdo_job, &tdo_key));
+        assert!(make_saves(&folders, &config).has(&tdo_job, &tdo_key));
 
-        // A Play slot counts only when Play is selected.
-        write_slot(&play_files.slots[0], b"play state");
+        // Legacy Play slots cannot populate Continue under Exact.
+        let path = &fresh.slots[0];
+        let legacy = path
+            .parent()
+            .unwrap()
+            .join("tdo-play")
+            .join(path.file_name().unwrap());
+        write_slot(&legacy, b"play state");
         assert!(make_saves(&folders, &config).has(&tdo_job, &tdo_key));
         config
             .options

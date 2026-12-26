@@ -59,15 +59,22 @@ Exact is the default. Each system declares which lighter profiles it offers.
 [ADR-0076](../adr/0076-execution-profiles-and-downgrade.md) defines identity,
 integrity claims and when the host may suggest a change.
 
-## Where we are
+## Launch audit (ADR-0076 §7.2)
 
-- Exact and Play exist. The 32X and Mega CD Play profiles synchronise at the
-  granularity of their reference emulators, which makes them accepted fast
-  paths ([ADR-0012](../adr/0012-32x-composition-amendments.md) for the 32X).
-- Fast is not built. Existing Play profiles need review against ADR-0076
-  before migration. Known approximations belong in Fast.
-- Fast paths written before this policy are brought under it when they are next
-  touched: the header first, then the test.
+The desktop starts in Exact. No lighter profile has qualified yet. The
+following implementations retain their old identities for compatibility
+and experiments. Their old names do not qualify them for the selector.
+
+| System | Evidence and remaining work before Play |
+| --- | --- |
+| 32X and 32X CD | The cooperative cartridge board differs from serial on TAS and FRC (U-0599, `crates/top-core/tests/support/x32_serial.rs`, one winner and 23/23 against two and 23/67). During autofill the cooperative path drops MD draw-page writes outside the filled range that serial accepts (#4611, U-0050 and U-0055). Resolve both gaps and qualify each board independently. |
+| Jaguar and Jaguar CD | `crates/top-core/src/jag/play/mod.rs` documents approximate ordering and inline timing at 64-clock turns. Establish the missing contention and mid-pass timing bounds. |
+| 3DO | `crates/top-machine-tdo/src/machine/play.rs` uses 64-tick device turns and synthesizes CEL wait slots from averages (U-1023). Check DMA and CPU service against the model. |
+| Nintendo 64 | ADR-0059 §9 C delays interrupts by up to seven instructions. This belongs in Fast. Qualify T and R independently before exposing them. |
+| Mega CD | The line slices in `crates/top-core/src/mcd/play.rs` are internal to the kernel policy. No separate player-selectable schedule is qualified. Audit bus ordering before proposing one. |
+
+The first Fast path still needs ADR-0076 §7.4 evidence. For an older path,
+start with its module header and compare the same inputs against the model.
 
 ## What is not a fast path
 

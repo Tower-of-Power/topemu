@@ -153,11 +153,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             };
         self.options
             .set_automatic_region(self.shown_console().and_then(|console| console.region));
-        self.options.set_paired_profile(
-            self.settings_window
-                .game()
-                .is_some_and(|key| crate::pairing::Mode1::exists(&self.config.settings, key)),
-        );
+        if self.settings_window.is_open() {
+            let page = self.profile_page(active_system, self.settings_window.game());
+            self.settings_window.set_execution(page);
+        }
         let cd_bios = self.shown_console().and_then(|console| {
             crate::bios::cd_option(
                 &self.config.settings,
@@ -498,7 +497,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 );
             }
             if output.game_only {
-                super::gun::tdo_pointer(ui, &output, &self.presenter, self.game.as_ref(), self.compare.as_ref(), input_focused);
+                super::gun::tdo_pointer(
+                    ui,
+                    &output,
+                    &self.presenter,
+                    self.game.as_ref(),
+                    self.compare.as_ref(),
+                    input_focused,
+                );
                 gun.sample(
                     ui,
                     output.video_rect,
@@ -571,7 +577,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Some(model) = a8_model {
                 a8_actions = Some(self.a8.keyboard.show(ui.ctx(), model));
             }
-            console_actions = self.console_panel.show(ui.ctx(), &console_rows, movie_plays);
+            console_actions = self
+                .console_panel
+                .show(ui.ctx(), &console_rows, movie_plays);
             if !fullscreen
                 && !status_model.integrity
                 && self.audience.is_developer()
@@ -638,17 +646,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .and_then(|game| game.hosted.as_ref())
                 });
                 let empty_hosted_global = std::collections::BTreeMap::new();
-                if active_system == System::Arcade && let Some(key) = self.settings_window.game() {
+                if active_system == System::Arcade
+                    && let Some(key) = self.settings_window.game()
+                {
                     self.options.set_cabinet(key);
                 }
-                let (native_options, active_meta) = self.options.resolve_game(
-                    active_system,
-                    self.settings_window.game(),
-                );
-                let active_options: &dyn top_host_api::OptionSet = hosted_per_game.map_or(
-                    native_options,
-                    |hosted| hosted as &dyn top_host_api::OptionSet,
-                );
+                let (native_options, active_meta) = self
+                    .options
+                    .resolve_game(active_system, self.settings_window.game());
+                let active_options: &dyn top_host_api::OptionSet = hosted_per_game
+                    .map_or(native_options, |hosted| {
+                        hosted as &dyn top_host_api::OptionSet
+                    });
                 let settings_game_system = if hosted_per_game.is_some() {
                     None
                 } else {
@@ -701,18 +710,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .game()
                         .and_then(|key| self.consoles.get(key)),
                 );
-                let system_note = (active_system == System::X32Cd
-                    && self
-                        .settings_window
-                        .game()
-                        .and_then(|key| config.game_options.get(key))
-                        .and_then(|opts| opts.get("md_strict_video"))
-                        .or_else(|| config.options.get("md_strict_video"))
-                        .map(String::as_str)
-                        == Some("on"))
-                .then_some(
-                    "32X CD Play requires Strict video (shared with Mega Drive) to be off. Select Exact or turn off Strict video.",
-                );
                 let ra_settings = self
                     .achievements
                     .settings_page(&config.retroachievements, self.game.is_some());
@@ -762,7 +759,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         show_enhanced_psg,
                         shared_console_note: active_meta.shared_console,
                         shared_controls_note: active_meta.shared_controls,
-                        system_note,
+                        system_note: None,
                         global: &global,
                         per_game: &per_game,
                         running_game: self.game.as_ref().map(|game| game.key.as_str()),
@@ -804,7 +801,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             {
                 self.disc_search = None;
             }
-            let tdo_in_use = self.game.iter().chain(self.compare.iter().map(super::compare::Compare::running))
+            let tdo_in_use = self
+                .game
+                .iter()
+                .chain(self.compare.iter().map(super::compare::Compare::running))
                 .any(|game| game.files.save == self.tdo_nvram.path());
             self.tdo_nvram.show(ui, tdo_in_use);
             self.jag_saves.show(ui, &jag_in_use);
@@ -812,8 +812,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 disc_answer = select_disc_family(ui, source, choice, problem);
             }
             if let Some((source, choice, problem)) = &self.lynx_geometry_prompt {
-                let title =
-                    top_i18n::t!("dialog-lynx-geometry-title", title = source.title());
+                let title = top_i18n::t!("dialog-lynx-geometry-title", title = source.title());
                 let body = top_i18n::t!(
                     "dialog-lynx-geometry-body",
                     bytes = choice.file_len.to_string()
@@ -841,8 +840,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .copied()
                     .map(crate::launch::a5200::scheme_label)
                     .collect();
-                a5200_scheme_answer =
-                    notice::choose_from_list(ui, "choose a5200 type", &title, &body, None, &choices);
+                a5200_scheme_answer = notice::choose_from_list(
+                    ui,
+                    "choose a5200 type",
+                    &title,
+                    &body,
+                    None,
+                    &choices,
+                );
             }
             if let Some((source, choice, _)) = &self.a8_type_prompt {
                 let title = top_i18n::t!("a8-type-title", title = source.title());
@@ -867,10 +872,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if let Some((source, choice, problem)) = &self.nes_board_prompt {
                 let title = top_i18n::t!("dialog-nes-board-title", title = source.title());
-                let body = top_i18n::t!(
-                    "dialog-nes-board-body",
-                    reason = choice.ambiguity.reason()
-                );
+                let body =
+                    top_i18n::t!("dialog-nes-board-body", reason = choice.ambiguity.reason());
                 let choices: Vec<String> = choice
                     .candidates
                     .iter()
@@ -1001,8 +1004,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 &config.retroachievements,
                 output.game_only,
             );
-            super::gun::tdo_pointer(ui, &output, &self.presenter, self.game.as_ref(), self.compare.as_ref(),
-                input_focused && !self.settings_window.is_open() && !self.tdo_nvram.is_open() && !self.jag_saves.is_open());
+            super::gun::tdo_pointer(
+                ui,
+                &output,
+                &self.presenter,
+                self.game.as_ref(),
+                self.compare.as_ref(),
+                input_focused
+                    && !self.settings_window.is_open()
+                    && !self.tdo_nvram.is_open()
+                    && !self.jag_saves.is_open(),
+            );
             gun.sample(
                 ui,
                 output.video_rect,

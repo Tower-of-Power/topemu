@@ -1302,3 +1302,28 @@ option-jag-run-ahead-0 = オフ
 option-jag-run-ahead-1 = 1 フィールド
 # Context: Value of Run-ahead: two fields.
 option-jag-run-ahead-2 = 2 フィールド
+
+# Context: System settings, profile selector. Room: ~28 characters.
+execution-profile = 実行プロファイル
+# Context: Reference model. Room: ~12 characters.
+execution-exact = 正確
+# Context: Qualified lighter profile. Room: ~12 characters.
+execution-play = プレイ
+# Context: Lightest profile. Room: ~12 characters.
+execution-fast = 高速
+# Context: System settings, below the profile selector.
+execution-help = 「正確」は基準モデルを使用します。軽量なプロファイルでは処理時間が短くなります。変更は次回起動時に反映されます。
+# Context: Disabled selector or stale request during a locked session.
+execution-locked = プロファイルを変更する前に、ハードコアモード、ムービーの記録や再生、通信プレイを終了してください。
+# Context: Warning before a cold restart. Only durable in-game saves survive.
+execution-restart-help = 再起動後に残るのはゲーム内のセーブデータだけです。未保存の進行状況と巻き戻し履歴は失われます。
+# Context: Button that flushes save media before a cold restart.
+execution-restart = バッテリー保存データを書き込んで今すぐ再起動
+# Context: Button that stores a game preference without restarting.
+execution-next = 次回起動時に適用
+# Context: System-wide checkbox. $system is the console name.
+execution-mute = { $system } で軽量なプロファイルを提案しない
+# Context: Explicit launch refusal. $profile is the requested profile.
+execution-unavailable = このバージョンでは、このハードウェアで「{ $profile }」を使用できません。「正確」を選ぶか、対応するバージョンを使用してください。
+# Context: Config warning. $profile is the stored value and $key is the setting key.
+execution-fallback = { $key } に保存された「{ $profile }」は使用できません。設定を保持したまま「正確」で実行します。

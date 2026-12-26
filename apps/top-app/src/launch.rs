@@ -1720,7 +1720,14 @@ fn stage_x32cd(
         .join(media.cd.region().bram_filename());
     top_runtime::mdcd::NoDiscMedia::check_bram(&save)?;
     let states = folders.path(top_ui::settings::DataFolder::States, config);
-    let slots = std::array::from_fn(|i| states.join(format!("{key}.slot{}.state", i + 1)));
+    // Historical Play and Exact disc slots shared the unscoped directory.
+    // Leave those files alone. Paired cartridges already bind a machine digest.
+    let states = if content_key::is_x32cd(&key) {
+        states.join("exact")
+    } else {
+        states
+    };
+    let slots = crate::folders::GameFiles::numbered_slots(&states, &key);
     Ok(Staged {
         trace: trace.clone(),
         discovery: None,
@@ -2044,6 +2051,9 @@ fn stage_bytes_with_key(
     };
     drop(span);
     let pro = if resolution.family == Family::S32x {
+        let states = folders.path(top_ui::settings::DataFolder::States, config);
+        files.slots = crate::folders::GameFiles::profile_slots(&states, &key, "exact")
+            .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
         prepare_cartridge_pro(config, &key, rom, &bytes, false, None)
             .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?
     } else {
@@ -2189,10 +2199,10 @@ pub(crate) fn mars_session(
     bytes: &[u8],
     firmware: &crate::bios::MdFirmware,
     save: Option<&[u8]>,
-) -> io::Result<top_session::NativeSession<top_session::S32x>> {
+) -> io::Result<top_session::NativeSession<top_session::S32xPeer>> {
     let bios = top_runtime::firmware::mars_bios(&firmware.mars)?;
     settings
-        .load_s32x(
+        .load_s32x_profile::<true>(
             bytes,
             Format::Auto,
             firmware.tmss(settings)?,
@@ -2209,11 +2219,17 @@ pub(crate) fn mars_pro_session(
     firmware: &crate::bios::MdFirmware,
     pro: top_session::ProMount,
     save: Option<&[u8]>,
-) -> io::Result<top_session::NativeSession<top_session::S32x>> {
+) -> io::Result<top_session::NativeSession<top_session::S32xPeer>> {
     let bios = top_runtime::firmware::mars_bios(&firmware.mars)?;
     settings
-        .load_s32x_pro(bytes, firmware.tmss(settings)?, bios, pro, save)
-        .map_err(|e| io::Error::other(load_error::Refused(e)))
+        .load_s32x_pro_profile::<true>(bytes, firmware.tmss(settings)?, bios, pro, save)
+        .map_err(|e| match e {
+            top_session::MdLoadError::MegaEverDrivePro(
+                reason @ (top_session::ProLoadError::RendererPlayOnly
+                | top_session::ProLoadError::LiveM92PlayOnly),
+            ) => io::Error::other(reason),
+            _ => io::Error::other(load_error::Refused(e)),
+        })
 }
 
 fn stage_pbc(
@@ -4189,7 +4205,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn library_m92_selection_follows_the_project_file_across_rebuilds() {
+    fn library_refuses_a_play_only_m92_project_across_rebuilds() {
         let scratch = Scratch::new("mars-m92-project");
         mars_fixture::install(&scratch.0);
         let path = scratch.0.join("demo.32x");
@@ -4205,9 +4221,8 @@ pub(crate) mod tests {
             let mut rom = fs::read(&path).unwrap();
             rom[0x180] = b'A' + revision;
             fs::write(&path, rom).unwrap();
-            let staged = stage(&config, &scratch.0, &path).unwrap();
-            assert!(staged.live_m92());
-            assert_eq!(staged.board.source, BoardSource::CartridgeFiles);
+            let refusal = stage(&config, &scratch.0, &path).err().unwrap();
+            assert!(refusal.problem.summary.contains("Play"));
         }
         fs::remove_file(model).unwrap();
         assert!(!stage(&config, &scratch.0, &path).unwrap().live_m92());
@@ -4238,9 +4253,15 @@ pub(crate) mod tests {
         }
         let staged = stage(&config, &scratch.0, &game.source.path).unwrap();
         assert_eq!(staged.board.short, "32X");
+        assert!(staged.files.slots[0].parent().unwrap().ends_with("exact"));
         let running = staged
             .spawn(MonotonicClock::default(), RuntimeOptions::default())
             .unwrap();
+        let report = running.runtime.inspect(|_, live| live.execution).unwrap();
+        assert_eq!(
+            report.recv().unwrap(),
+            Some(top_host_api::ExecutionReport::EXACT)
+        );
         running.runtime.shutdown().unwrap();
     }
 
@@ -5139,7 +5160,7 @@ pub(crate) mod no_disc_tests {
     }
 
     #[test]
-    fn x32cd_desktop_loads_exact_from_the_game_profile_setting() {
+    fn x32cd_desktop_defaults_to_exact_and_rejects_legacy_play() {
         let dir = tempfile::tempdir().unwrap();
         let folders = crate::folders::Folders::legacy(dir.path().into());
         let (cue, _) = crate::disc_target::tests::cue(dir.path(), "Enhanced", true);
@@ -5147,13 +5168,14 @@ pub(crate) mod no_disc_tests {
         let mut config = Config::default();
         x32cd_bios(&mut config, dir.path());
 
-        let play = stage_game(&config, &folders, &source, None).unwrap();
-        assert!(play.x32cd_play());
+        let fresh = stage_game(&config, &folders, &source, None).unwrap();
+        assert!(!fresh.x32cd_play());
+        assert!(fresh.files.slots[0].parent().unwrap().ends_with("exact"));
         config
             .game_options
-            .entry(play.key)
+            .entry(fresh.key)
             .or_default()
-            .insert(top_session::X32CD_PROFILE_KEY.into(), "exact".into());
+            .insert(top_session::X32CD_PROFILE_KEY.into(), "play".into());
         let exact = stage_game(&config, &folders, &source, None).unwrap();
         assert!(!exact.x32cd_play());
         assert!(exact.board.full.contains("Exact"));
@@ -5230,7 +5252,7 @@ pub(crate) mod no_disc_tests {
     }
 
     #[test]
-    fn x32cd_desktop_play_flushes_shared_bram_and_retries_a_failed_write() {
+    fn x32cd_desktop_exact_flushes_shared_bram_and_retries_a_failed_write() {
         use top_runtime::{Command, MonotonicClock};
 
         let dir = tempfile::tempdir().unwrap();

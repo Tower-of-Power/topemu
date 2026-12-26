@@ -1,6 +1,6 @@
 system atari.jaguarcd "Atari - Jaguar CD" "Jaguar CD" JCD b2706c catalog
 page atari.jaguarcd shader.atari.jaguarcd layout=Jaguar console=Shared_with_Jaguar_and_Jaguar_CD. controls=Shared_with_Jaguar_and_Jaguar_CD. enhanced-psg=false
-options atari.jaguarcd jag_region=ntsc jag_boot_rom=auto jag_cd_unit=retail jag_memory_track_chip=atmel jag_execution_profile=exact jag_cd_speed=native jag_clock_scale=1/1 jag_idle_loop_skip=off jag_run_ahead=0 jag_port_1=pad jag_port_2=pad shader=off
+options atari.jaguarcd jag_region=ntsc jag_boot_rom=auto jag_cd_unit=retail jag_memory_track_chip=atmel jag_cd_speed=native jag_clock_scale=1/1 jag_idle_loop_skip=off jag_run_ahead=0 jag_port_1=pad jag_port_2=pad shader=off
 bios atari.jaguarcd jag_boot jag_wave jag_cd_bios jag_cd_bios_developer jag_memory_track
 bios-row jag_cd_bios "Jaguar CD BIOS · Retail"
 bios-row jag_cd_bios_developer "Jaguar CD BIOS · Developer"

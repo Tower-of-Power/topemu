@@ -7,6 +7,8 @@
 mod achievements;
 mod bios;
 mod controls;
+mod execution;
+pub use execution::{ExecutionEdit, ExecutionPage};
 pub mod controls_model;
 pub(crate) mod hdr;
 mod library;
@@ -359,6 +361,7 @@ impl DataFolder {
 /// its config and saves; [`SettingsWindow::take_edits`] hands them over.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SettingsEdit {
+    Execution(ExecutionEdit),
     Folder(FolderEdit),
     Bios(BiosEdit),
     Achievements(AchievementsSettingsEdit),
@@ -547,6 +550,7 @@ struct OpenSettings {
     /// The living room's preferences, copied from the window each pass.
     living_room: Option<LivingRoomSettings>,
     preload_game_in_ram: Option<bool>,
+    execution: Option<ExecutionPage>,
 }
 
 /// A modal in the shell's egui surface. Draw it after the screen that opened it.
@@ -560,9 +564,16 @@ pub struct SettingsWindow {
     last_tab: SettingsTab,
     living_room: Option<LivingRoomSettings>,
     preload_game_in_ram: Option<bool>,
+    execution: Option<ExecutionPage>,
 }
 
 impl SettingsWindow {
+    /// Supply the active system page. Kept apart from core option schemas
+    /// because the player label need not bind the machine identity.
+    pub fn set_execution(&mut self, page: Option<ExecutionPage>) {
+        self.execution = page;
+    }
+
     /// Supply the desktop's next-launch preference on the global General page.
     pub fn set_preload_game_in_ram(&mut self, enabled: bool) {
         self.preload_game_in_ram = Some(enabled);
@@ -810,6 +821,7 @@ impl SettingsWindow {
             achievements: achievements::State::default(),
             living_room: None,
             preload_game_in_ram: None,
+            execution: None,
         });
     }
 
@@ -844,6 +856,7 @@ impl SettingsWindow {
         };
         open.living_room = self.living_room;
         open.preload_game_in_ram = self.preload_game_in_ram;
+        open.execution = self.execution.take();
         let id = ui.make_persistent_id("settings window");
         let edits = &mut self.edits;
         let last_global_page = &mut self.last_global_page;
@@ -1679,6 +1692,7 @@ impl OpenSettings {
         let mut tabs = Vec::new();
         let has_general = (self.game.is_some() && model.cartridge.is_some())
             || (self.game.is_none() && model.bios.is_some_and(|bios| !bios.rows.is_empty()))
+            || self.execution.is_some()
             || model.system_note.is_some()
             || model.ngcd_card_prep.is_some()
             || !self.visible_options(model, SettingsTab::General).is_empty();
@@ -1850,6 +1864,7 @@ impl OpenSettings {
         }
 
         if category_desc.is_some()
+            || self.execution.is_some()
             || model.system_note.is_some()
             || model.shared_console_note.is_some()
             || (system == System::NeoGeoCd && model.ngcd_card_prep.is_some())
@@ -1861,6 +1876,11 @@ impl OpenSettings {
                 design::divider(ui, space::SM);
             }
             ui.label(text::label(t!("settings-console-heading")));
+            if let Some(page) = &self.execution
+                && page.page == system
+            {
+                page.show(ui, edits);
+            }
             if let Some(desc) = category_desc {
                 ui.label(RichText::new(desc).weak());
             }
@@ -3765,6 +3785,7 @@ impl<'m, 'a> GlobalTree<'m, 'a> {
                 achievements: achievements::State::default(),
                 living_room: None,
                 preload_game_in_ram: None,
+                execution: None,
             },
         }
     }

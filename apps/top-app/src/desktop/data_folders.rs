@@ -143,7 +143,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if matches!(location, DataFolder::Root | DataFolder::Config) {
                     let (hotkeys, mut warnings) =
                         library::load_hotkeys(&self.config.settings.hotkeys);
-                    warnings.extend(self.config.warnings().iter().map(ToString::to_string));
+                    warnings.extend(super::profiles::warnings(&self.config));
                     self.refresh_shader();
                     self.shell.hotkeys = hotkeys;
                     // A launch-failure dialog raised by the restart above

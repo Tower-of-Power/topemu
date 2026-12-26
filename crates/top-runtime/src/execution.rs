@@ -26,6 +26,21 @@ fn map_profiles(declared: &[DeclaredProfile], ceiling: ExecutionProfile) -> Vec<
         .collect()
 }
 
+/// Shared by the system and content layers of the config file.
+#[must_use]
+pub fn profile_key(system: System) -> String {
+    format!("execution_profile.{}", system.info().key)
+}
+
+/// An explicit launch request must be available on this hardware. In
+/// particular it must never silently launch a different profile.
+#[must_use]
+pub fn requested(system: System, ceiling: ExecutionProfile, key: &str) -> Option<ExecutionProfile> {
+    profiles(system, ceiling)
+        .into_iter()
+        .find(|profile| profile.key() == key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

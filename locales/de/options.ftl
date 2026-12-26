@@ -1302,3 +1302,28 @@ option-jag-run-ahead-0 = Aus
 option-jag-run-ahead-1 = 1 Halbbild
 # Context: Value of Run-ahead: two fields.
 option-jag-run-ahead-2 = 2 Halbbilder
+
+# Context: System settings, profile selector. Room: ~28 characters.
+execution-profile = Ausführungsprofil
+# Context: Reference model. Room: ~12 characters.
+execution-exact = Exakt
+# Context: Qualified lighter profile. Room: ~12 characters.
+execution-play = Spielen
+# Context: Lightest profile. Room: ~12 characters.
+execution-fast = Schnell
+# Context: System settings, below the profile selector.
+execution-help = Exakt verwendet das Referenzmodell. Leichtere Profile brauchen weniger Rechenzeit. Änderungen gelten ab dem nächsten Start.
+# Context: Disabled selector or stale request during a locked session.
+execution-locked = Beende zuerst den Hardcore-Modus, die Filmaufnahme oder -wiedergabe und das vernetzte Spiel.
+# Context: Warning before a cold restart. Only durable in-game saves survive.
+execution-restart-help = Nur Spielstände im Spiel bleiben erhalten. Fortschritt ohne Speichern und Daten zum Zurückspulen gehen verloren.
+# Context: Button that flushes save media before a cold restart.
+execution-restart = Batteriedaten sichern & neu starten
+# Context: Button that stores a game preference without restarting.
+execution-next = Beim nächsten Start anwenden
+# Context: System-wide checkbox. $system is the console name.
+execution-mute = Keine leichteren Profile für { $system } vorschlagen
+# Context: Explicit launch refusal. $profile is the requested profile.
+execution-unavailable = Das Profil „{ $profile }“ ist in dieser Version für diese Hardware nicht verfügbar. Wähle Exakt oder eine kompatible Version.
+# Context: Config warning. $profile is the stored value and $key is the setting key.
+execution-fallback = Das gespeicherte Profil „{ $profile }“ für { $key } ist nicht verfügbar. Die Einstellung bleibt erhalten. Exakt wird verwendet.
