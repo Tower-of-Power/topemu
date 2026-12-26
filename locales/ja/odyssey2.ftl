@@ -5,7 +5,7 @@
 
 # Context: Odyssey² General tab, which console to emulate. Room: ~24 characters.
 option-odyssey2-model = 本体
-    .help = カートリッジを動かす本体です。C52 は専用のファームウェアを使います。
+    .help = ライブラリでは本体の地域に合わせてタイトルを表示します。ブラジル版 Odyssey は Odyssey² と同じクロックとファームウェアを使います。C52 は専用のファームウェアを使います。
 # Context: Odyssey² console choice: the North American console. A product name, never translated. Room: ~32 characters.
 option-odyssey2-model-odyssey2 = Magnavox Odyssey² (NTSC)
 # Context: Odyssey² console choice: the European console. A product name, never translated. Room: ~32 characters.
@@ -13,13 +13,24 @@ option-odyssey2-model-g7000 = Philips Videopac G7000 (PAL)
 # Context: Odyssey² console choice: the French console. A product name, never translated. Room: ~32 characters.
 option-odyssey2-model-c52 = Philips C52 (PAL)
 # Context: Odyssey² console choice: the Brazilian console, sold as Philips Odyssey. Only the country is translated. Room: ~32 characters.
-option-odyssey2-model-brazil = Philips Odyssey (NTSC、ブラジル)
+option-odyssey2-model-brazil = Philips Odyssey (PAL-M、ブラジル)
 # Context: Odyssey² General tab, switch: whether the speech module is plugged in. "The Voice" is a product name, never translated. Room: ~24 characters.
 option-odyssey2-voice = The Voice
-    .help = 本体とカートリッジの間に付ける音声モジュールです。変更は電源を入れ直すと有効になります。BIOS ページで専用の ROM 2 個が必要です。
+    .help = The Voice は本体とカートリッジの間に接続します。BIOS ページでモジュールの ROM を 2 つ選択してください。カートリッジに専用の音声 ROM がある場合は、ゲームに追加してください。
 # Context: Odyssey² Joystick group, switch. Room: ~24 characters.
 option-odyssey2-swap-joysticks = ジョイスティックを入れ替え
     .help = 左右のジョイスティックを入れ替えます。
+
+## Cartridge boards in the library and game settings.
+
+# Context: Odyssey² cartridge board, followed by the dump size. Room: one line.
+odyssey2-board-standard = 標準カートリッジ
+# Context: Odyssey² cartridge with 3 KiB program banks. Room: one line.
+odyssey2-board-a10 = 3 KiB バンク式カートリッジ
+# Context: Odyssey² cartridge also readable over the external data bus. Room: one line.
+odyssey2-board-data = データ読み出し対応カートリッジ
+# Context: Odyssey² cartridge with a bank select latch. Room: one line.
+odyssey2-board-latched = バンクラッチ式カートリッジ
 
 ## The family's console ROMs on the BIOS page.
 
@@ -50,6 +61,8 @@ odyssey2-keyboard-title = 本体キーボード
 
 ## The debugger.
 
+# Context: Processor panel with The Voice installed. $reset is On or Off, $t0 is the pin level (0 or 1), $position is the next speech ROM address and bit. Room: one line.
+debug-odyssey2-voice = The Voice · リセット { $reset } · T0 { $t0 } · 音声 ROM { $position }
 # Context: Odyssey² debugger, tab for the video and sound chip. Room: ~16 characters.
 debug-odyssey2-video = 映像チップ
 # Context: Odyssey² debugger, video chip page, shown when there is no data yet. Room: a line.

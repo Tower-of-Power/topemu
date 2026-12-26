@@ -1200,7 +1200,7 @@ fn frames_as_f64(frames: usize) -> f64 {
 
 /// A run's canonical batches, staged until its playback rate is known.
 /// Storage is reused across runs.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct PcmQueue {
     batches: Vec<(Ratio, usize)>,
     frames: Vec<StereoFrame>,

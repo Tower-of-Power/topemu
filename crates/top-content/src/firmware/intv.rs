@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Intellivision firmware identities (ADR-0050). The lengths and digests are
-//! the console's own table; a slot takes only the image it names. The images
-//! of the ECS and the Intellivoice get slots when those units run.
+//! the console's own table. The GROM and the optional speech ROM have the
+//! same length, so only the digest distinguishes their slots.
 
 use top_core::intv::{FIRMWARE, FirmwareIdentity, FirmwareRole, Model};
 
 use super::{Known, Slot};
 
 /// The slots with the image each one takes.
-const SLOTS: [(Slot, FirmwareRole, Option<Model>); 4] = [
+const SLOTS: [(Slot, FirmwareRole, Option<Model>); 5] = [
     (
         Slot::IntvExec,
         FirmwareRole::Executive,
@@ -25,6 +25,7 @@ const SLOTS: [(Slot, FirmwareRole, Option<Model>); 4] = [
         Some(Model::IntellivisionII),
     ),
     (Slot::IntvGrom, FirmwareRole::Grom, None),
+    (Slot::IntvSpeech, FirmwareRole::SpeechRom, None),
 ];
 
 /// The image a slot takes. `None` for the slot of another system.

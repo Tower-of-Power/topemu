@@ -38,6 +38,29 @@ const COARSE: usize = LEAPS[2];
 /// not every field is captured.
 const FINE: usize = 120;
 
+/// One forward capture after the worker's result, in history budget units.
+#[cfg(feature = "rewind-bench")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RewindSample {
+    pub stamped: usize,
+    pub changed: usize,
+    /// One undo record, including its page index and any uncompressed fallback.
+    pub record_bytes: usize,
+    /// The entire step, including any joined records.
+    pub step_bytes: usize,
+    /// Committed storage that the history pays for once.
+    pub mirror_bytes: usize,
+}
+
+#[cfg(feature = "rewind-bench")]
+impl crate::NgcdSession {
+    /// Sample the newest single-field step immediately after capture and packing.
+    #[must_use]
+    pub fn rewind_sample(&self) -> Option<RewindSample> {
+        self.states.rewind.as_ref()?.sample(self.cut())
+    }
+}
+
 /// A record, with its bytes apart so that they can be packed.
 #[derive(Clone)]
 struct Way {
@@ -377,11 +400,20 @@ impl<S: Stateful, P: RewindPicture> History<S, P> {
         Ok(self.latest_capture())
     }
 
-    /// Sample immediately after a capture and its packing job, before any
-    /// further movement. Count the record itself separately from its leaps.
-    pub(crate) fn capture_cost(&self) -> Option<(usize, usize, usize)> {
-        let way = &self.steps.back()?.way;
-        Some((self.mirror.compared_pages(), way.record.pages(), way.len()))
+    /// Sample a single-field step at the live cut after capture and packing.
+    #[cfg(feature = "rewind-bench")]
+    pub(crate) fn sample(&self, live: Time) -> Option<RewindSample> {
+        let step = self.steps.back()?;
+        if step.span != 1 || !self.ends_at(live) {
+            return None;
+        }
+        Some(RewindSample {
+            stamped: self.mirror.undo_stamped()?,
+            changed: step.way.record.pages(),
+            record_bytes: step.way.len(),
+            step_bytes: step.len(),
+            mirror_bytes: self.mirror.committed_pages() * PAGE,
+        })
     }
 
     /// The worker's job for the newest cut, also when the session kept that cut

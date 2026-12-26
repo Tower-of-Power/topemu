@@ -33,6 +33,10 @@
 //!    the start that it can have, not at its request, so a long transfer moves
 //!    it on. All before it has happened, and what a step did after it does not
 //!    depend on where a run ends. A run can therefore be cut at any instant.
+//! 8. **Console reset.** The switch feeds the SMPC. Its sampled status and
+//!    three-blank qualification belong to the chip (top-smpc, rule 8).
+//!    A button request and a command can occur on the same step. Both reach
+//!    the board, with one NMI line shared by all requests (processor rule 6).
 
 use top_bus::{CycleKind, Size, Stop};
 use top_saturn::bus::{Access, Width};
@@ -332,6 +336,11 @@ impl Machine {
         }
     }
 
+    /// Close or open the reset switch without changing the last SMPC sample.
+    pub fn set_reset_button(&mut self, pressed: bool) {
+        self.devices.hw.board.reset_button = pressed;
+    }
+
     /// Run whole steps until every part has reached `target`.
     ///
     /// # Errors
@@ -570,6 +579,7 @@ impl Machine {
                 pulse_capture(&mut self.processors[index], at);
             }
         }
+        let button_nmi = core::mem::take(&mut self.devices.hw.button_nmi);
         let action = self.devices.hw.action.take();
         match action {
             Some(Action::Slave(on)) => self.switch_slave(on),
@@ -605,7 +615,7 @@ impl Machine {
             let slave_on = self.runs(SLAVE);
             self.devices.settle(at, slave_on);
         }
-        if matches!(action, Some(Action::Nmi | Action::ClockChange(_))) {
+        if button_nmi || matches!(action, Some(Action::Nmi | Action::ClockChange(_))) {
             // The origin of a clock change made just now is not ahead of this.
             let at = self
                 .board()

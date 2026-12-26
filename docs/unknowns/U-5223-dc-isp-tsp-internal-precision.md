@@ -24,7 +24,7 @@ The software renderer is the reference for the GPU renderer. Depth fighting betw
 
 ## How it could be settled
 
-Hardware test programs that render gradients and near-coplanar pairs into a texture and read the result back; until then the chosen reference emulator's behaviour is the contract.
+Render gradients and near-coplanar pairs into a texture and read the result back. Test the filter independently of the blend unit with a punch-through threshold of 255.
 
 ## Current implementation choice
 
@@ -34,4 +34,9 @@ Each choice is a numbered quirk of a module of `crates/top-pvr2/src`:
 - `shade.rs`: interpolated colours are rounded to the nearest whole number; a factor `f` counts as `f + (f >> 7)` parts of 256 in products, blending and fog, so that 255 is exactly one.
 - `texture.rs`: positions are cut to 1/256 of a texel; the bilinear weights add up to one; YUV fractions are cut off.
 
-`refsw-offline`, a software renderer for this chip, uses `f` parts of 256 and bilinear weights that lose up to two steps. That contradicts the document, which needs an alpha of exactly 255 after filtering and shading for punch-through polygons.
+[R-03](../research/dc/pvr2.md#texture-levels-and-filtering) pins the
+`refsw-offline` evidence (`single-source`). Its filter truncates four
+contributions separately. Four alphas of 255 at half a texel on both axes
+produce 251, a loss of four. Its blend also turns a source of 255 with unit
+weight into 254. The document requires an opaque endpoint for punch-through.
+The intermediate weights and precision still need measurement.

@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Host memory and program service events. See crate notes 1–3.
+
+const NEW_COMMAND: u8 = 0x56;
+const ADDRESS: u8 = 0x88;
+const DATA: u8 = 0x8c;
+const CONTROL: u8 = 0x90;
+const WORDS: usize = 16;
+const READY: usize = WORDS - 1;
+
+/// Commands of the standard program \[2] table 11-2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opcode {
+    Scan,
+    SingleStep,
+    DisplayStill,
+    Play,
+    Pause,
+    SetThreshold,
+    SetInterruptMask,
+    SetVideoFormat,
+    SlowMotion,
+    SetColorMode,
+    SetBlank,
+    SetWindow,
+    SetBorder,
+    NewPacket,
+    Reset,
+    InquireBufferFullness,
+    FlushBitstream,
+    AccessScr,
+}
+
+impl Opcode {
+    fn decode(word: u16) -> Result<Self, HostError> {
+        Ok(match word {
+            0x000a => Self::Scan,
+            0x000b => Self::SingleStep,
+            0x000c => Self::DisplayStill,
+            0x000d => Self::Play,
+            0x000e => Self::Pause,
+            0x0103 => Self::SetThreshold,
+            0x0104 => Self::SetInterruptMask,
+            0x0105 => Self::SetVideoFormat,
+            0x0109 => Self::SlowMotion,
+            0x0111 => Self::SetColorMode,
+            0x030f => Self::SetBlank,
+            0x0406 => Self::SetWindow,
+            0x0407 => Self::SetBorder,
+            0x0408 => Self::NewPacket,
+            0x8000 => Self::Reset,
+            0x8001 => Self::InquireBufferFullness,
+            0x8102 => Self::FlushBitstream,
+            0x8312 => Self::AccessScr,
+            _ => return Err(HostError::UnknownOpcode(word)),
+        })
+    }
+}
+
+/// Snapshot at acceptance. Word zero holds the code. Only the argument
+/// words defined for that command have meaning to its handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub opcode: Opcode,
+    pub words: [u16; WORDS],
+}
+
+/// Result of taking a command from host memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Acceptance {
+    Immediate(Command),
+    Queued,
+}
+
+/// Program state or event at which the caller attempts queued service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Idle,
+    Paused,
+    Decoding,
+    PictureDecoded,
+}
+
+/// Model diagnostics only. None of these values is a guest register value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostError {
+    UnsupportedAccess,
+    NotReady,
+    Busy,
+    NoCommand,
+    UnknownOpcode(u16),
+    QueueFull,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Starting,
+    Ready,
+    Pending,
+}
+
+/// Host port of a loaded program. `N` is the available queue storage.
+/// No queue depth or status word is assumed for a particular cartridge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Host<const N: usize> {
+    memory: [u16; WORDS],
+    address: usize,
+    phase: Phase,
+    queue: [Option<Command>; N],
+    status: usize,
+    events: u16,
+    interrupt: bool,
+}
+
+impl<const N: usize> Host<N> {
+    /// Start with the supplied host memory and the program's interrupt
+    /// status index. Returns `None` if that index is outside host memory
+    /// or aliases the opcode. The program layout must also keep the
+    /// status word separate from the arguments it uses (U-3748).
+    #[must_use]
+    pub fn after_load(memory: [u16; WORDS], status_word: u16) -> Option<Self> {
+        let status = usize::from(status_word);
+        if status == 0 || status >= WORDS {
+            return None;
+        }
+        Some(Self {
+            memory,
+            address: WORDS, // Require an explicit selection before data access.
+            phase: Phase::Starting,
+            queue: [None; N],
+            status,
+            events: 0,
+            interrupt: false,
+        })
+    }
+
+    /// The loaded program finished initialization at this guest event.
+    pub fn program_ready(&mut self) {
+        if self.phase == Phase::Starting {
+            self.memory[READY] = 0;
+            self.phase = Phase::Ready;
+        }
+    }
+
+    /// Read a host register at its byte offset, without advancing the port.
+    ///
+    /// # Errors
+    /// Returns `UnsupportedAccess` for an unmodelled read or unselected word.
+    pub fn read(&self, offset: u8) -> Result<u16, HostError> {
+        match offset {
+            NEW_COMMAND => Ok(u16::from(self.phase == Phase::Pending)),
+            DATA => self
+                .memory
+                .get(self.address)
+                .copied()
+                .ok_or(HostError::UnsupportedAccess),
+            _ => Err(HostError::UnsupportedAccess),
+        }
+    }
+
+    /// Write one register. Select a new address after writing word 15.
+    ///
+    /// # Errors
+    /// Reports an unsupported access, premature submission or an outstanding
+    /// request. The program owns the command words until it takes them.
+    pub fn write(&mut self, offset: u8, value: u16) -> Result<(), HostError> {
+        match offset {
+            ADDRESS if usize::from(value) < WORDS => self.address = usize::from(value),
+            DATA if self.address < WORDS => {
+                if self.phase == Phase::Pending && self.address != self.status {
+                    return Err(HostError::Busy);
+                }
+                self.memory[self.address] = value;
+                self.address += 1;
+            }
+            NEW_COMMAND if value & 1 != 0 => match self.phase {
+                Phase::Starting => return Err(HostError::NotReady),
+                Phase::Ready => self.phase = Phase::Pending,
+                Phase::Pending => return Err(HostError::Busy),
+            },
+            CONTROL if value & 0x80 != 0 && self.memory[self.status] == 0 => self.interrupt = false,
+            _ => return Err(HostError::UnsupportedAccess),
+        }
+        Ok(())
+    }
+
+    /// Take the host request at a program service event. Immediate commands
+    /// are delivered directly even when every queue entry is occupied.
+    ///
+    /// # Errors
+    /// If there is no request, the opcode is unknown or the queue lacks
+    /// space, the request bit and queue stay as they were.
+    pub fn accept(&mut self) -> Result<Acceptance, HostError> {
+        if self.phase != Phase::Pending {
+            return Err(HostError::NoCommand);
+        }
+        let command = Command {
+            opcode: Opcode::decode(self.memory[0])?,
+            words: self.memory,
+        };
+        let delivery = if command.words[0] & 0x8000 != 0 {
+            Acceptance::Immediate(command)
+        } else {
+            let slot = self
+                .queue
+                .iter_mut()
+                .find(|slot| slot.is_none())
+                .ok_or(HostError::QueueFull)?;
+            *slot = Some(command);
+            Acceptance::Queued
+        };
+        self.phase = Phase::Ready;
+        Ok(delivery)
+    }
+
+    /// Deliver the oldest queued command at an eligible service point.
+    pub fn dispatch(&mut self, service: Service) -> Option<Command> {
+        if service == Service::Decoding {
+            return None;
+        }
+        let command = self.queue.first_mut()?.take()?;
+        self.queue.rotate_left(1);
+        Some(command)
+    }
+
+    /// Accumulate enabled events. Bits 0–6 and 8–11 have defined sources.
+    pub fn signal(&mut self, enabled_events: u16) {
+        self.events |= enabled_events & 0x0f7f;
+    }
+
+    /// Program service point for publishing a batch. Further reports wait
+    /// for the host to clear the word and release the pin.
+    pub fn publish_interrupt(&mut self) {
+        if self.phase != Phase::Starting
+            && !self.interrupt
+            && self.memory[self.status] == 0
+            && self.events != 0
+        {
+            self.memory[self.status] = core::mem::take(&mut self.events);
+            self.interrupt = true;
+        }
+    }
+
+    /// True while the interrupt pin is driven low.
+    #[must_use]
+    pub const fn interrupt_asserted(&self) -> bool {
+        self.interrupt
+    }
+}

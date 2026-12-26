@@ -82,6 +82,7 @@ fn cps1_arcade_identity_and_all_three_switch_banks() {
     use top_systems::arcade::{CabinetInput, CabinetSwitches, PlayerInput};
     let game = REGISTRY.game("ffight").unwrap();
     assert_eq!(game.driver.board_id as u16, 2);
+    assert_eq!(game.driver.epoch, 2);
     assert_eq!(game.driver.dips.len(), 3);
     for bank in game.driver.dips {
         assert_eq!(bank.pack(&[]), Some(255));
@@ -94,7 +95,7 @@ fn cps1_arcade_identity_and_all_three_switch_banks() {
     let mut system = boot(&[255; 3]).unwrap();
     assert_eq!(
         u128::from_be_bytes(system.arcade_fingerprint()),
-        0xa1a3_b6f1_5c49_dab4_f9a6_ee32_f3cb_4eab
+        0x73c7_96a6_6949_e51d_e244_3e94_12c1_9c23
     );
     let mut input = CabinetInput::IDLE;
     input.players[0].bits = PlayerInput::LEFT | PlayerInput::BUTTONS;

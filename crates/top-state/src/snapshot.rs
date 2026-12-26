@@ -305,8 +305,12 @@ pub struct Slot<S: Stateful> {
     wire: Vec<u8>,
     /// Bytes of the last undo record. The next one is often as long.
     record_len: usize,
-    /// Page comparisons in the last undo capture, including equal pages.
-    compared_pages: usize,
+    /// Cursor of the undo endpoint. Intermediate saves can advance the
+    /// ordinary cursor while this one stays at the held or released cut.
+    #[cfg(any(test, feature = "rewind-bench"))]
+    undo_start: Cursor,
+    #[cfg(any(test, feature = "rewind-bench"))]
+    undo_stamped: Option<usize>,
     blocks: Vec<Image>,
     /// What the slot held at the cut that [`Self::hold`] keeps.
     held: Option<undo::Held<S>>,
@@ -335,7 +339,10 @@ impl<S: Stateful> Slot<S> {
             scalars: seed,
             wire: Vec::new(),
             record_len: 0,
-            compared_pages: 0,
+            #[cfg(any(test, feature = "rewind-bench"))]
+            undo_start: Cursor::default(),
+            #[cfg(any(test, feature = "rewind-bench"))]
+            undo_stamped: None,
             blocks,
             held: None,
             cursor: Cursor::default(),
@@ -353,14 +360,6 @@ impl<S: Stateful> Slot<S> {
     pub fn committed_pages(&self) -> usize {
         let origins = self.blocks.iter().flat_map(|image| &image.origin);
         origins.filter(|&&origin| !origin).count()
-    }
-
-    /// Distinct pages examined by the last successful [`save_with_undo`].
-    /// This includes writes saved at intermediate recovery points. A rebase
-    /// or undo may also force comparisons independently of write stamps.
-    #[must_use]
-    pub const fn compared_pages(&self) -> usize {
-        self.compared_pages
     }
 
     /// # Errors
@@ -409,6 +408,11 @@ pub fn save<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
     });
     slot.cut = machine.cut;
     slot.cursor = machine.advance();
+    #[cfg(any(test, feature = "rewind-bench"))]
+    if slot.held.is_none() {
+        slot.undo_start = slot.cursor;
+        slot.undo_stamped = None;
+    }
     slot.valid = true;
     Ok(())
 }
@@ -440,6 +444,10 @@ pub fn load<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
     machine.sys.load_scalars(&slot.scalars);
     machine.set_cut(slot.cut);
     slot.cursor = machine.advance();
+    #[cfg(any(test, feature = "rewind-bench"))]
+    if slot.held.is_none() {
+        slot.undo_start = slot.cursor;
+    }
     Ok(())
 }
 
@@ -1253,6 +1261,38 @@ mod tests {
         assert_eq!(size_of::<undo::Held<Machine>>(), pointers);
     }
 
+    #[test]
+    fn held_bytes_count_the_heap_scalars_once_and_only_replaced_pages() {
+        let mut live = machine(1, 1, ram());
+        let mut slot = Slot::new(&live, Scalars::default());
+        slot.hold();
+        assert_eq!(slot.held_bytes(), 0);
+
+        // The last page has just one byte. The first is still at its origin.
+        assert!(live.sys.ram.set(PAGE, 1));
+        save(&mut live, &mut slot).unwrap();
+        slot.hold();
+        assert_eq!(slot.held_bytes(), size_of::<Scalars>());
+        for value in [2, 3] {
+            live.sys.st.counter = u16::from(value);
+            assert!(live.sys.ram.set(0, value));
+            assert!(live.sys.ram.set(PAGE, value));
+            save(&mut live, &mut slot).unwrap();
+            slot.hold();
+            assert_eq!(slot.held_bytes(), size_of::<Scalars>() + 1);
+        }
+        slot.release();
+        assert_eq!(slot.held_bytes(), 0);
+        load(&mut live, &mut slot).unwrap();
+        assert_eq!(live.sys.st.counter, 1);
+        assert_eq!(live.sys.ram.get(0), Some(0));
+        assert_eq!(live.sys.ram.get(PAGE), Some(1));
+
+        slot.hold();
+        save_with_undo(&mut live, &mut slot).unwrap();
+        assert_eq!(slot.held_bytes(), 0);
+    }
+
     /// A block of zeros, and one with a base image that is not zero.
     fn origin_blocks() -> [fn() -> MemBlock; 2] {
         [
@@ -1523,6 +1563,41 @@ mod tests {
     }
 
     #[test]
+    fn undo_counts_stamps_since_the_held_cut_once_even_for_equal_pages() {
+        let mut live = machine(1, 1, three_pages());
+        let mut mirror = Slot::new(&live, Scalars::default());
+        save(&mut live, &mut mirror).unwrap();
+        mirror.hold();
+        assert!(live.sys.ram.set(0, 1));
+        assert!(live.sys.ram.set(PAGE, 2));
+        save(&mut live, &mut mirror).unwrap();
+        assert!(live.sys.ram.set(0, 0));
+        assert!(live.sys.ram.set(2 * PAGE, 0));
+        let record = save_with_undo(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.undo_stamped(), Some(3));
+        assert_eq!(record.pages(), 1);
+        save_with_undo(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.undo_stamped(), Some(0));
+    }
+
+    #[test]
+    fn undo_counts_writes_before_release_without_a_load() {
+        let mut live = machine(1, 1, three_pages());
+        let mut mirror = Slot::new(&live, Scalars::default());
+        save(&mut live, &mut mirror).unwrap();
+        mirror.hold();
+        assert!(live.sys.ram.set(0, 1));
+        assert!(live.sys.ram.set(PAGE, 0));
+        save(&mut live, &mut mirror).unwrap();
+        mirror.release();
+        let record = save_with_undo(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.undo_stamped(), Some(2));
+        assert_eq!(record.pages(), 1);
+        save(&mut live, &mut mirror).unwrap();
+        assert_eq!(mirror.undo_stamped(), None);
+    }
+
+    #[test]
     fn a_record_holds_only_what_differs() {
         let mut live = machine(1, 1, MemBlock::new(RAM, MemClass::Volatile, LONG));
         let mut mirror = Slot::new(&live, Scalars::default());
@@ -1531,14 +1606,12 @@ mod tests {
         assert!(live.sys.ram.set(PAGE, 0));
         live.set_cut(Time::md(1));
         let same = save_with_undo(&mut live, &mut mirror).unwrap();
-        assert_eq!(mirror.compared_pages(), 1);
         assert_eq!((same.pages(), mirror.committed_pages()), (0, 0));
 
         // The last page is short.
         assert!(live.sys.ram.write(9 * PAGE - 1, &[1, 2]));
         live.set_cut(Time::md(2));
         let there = save_with_undo(&mut live, &mut mirror).unwrap();
-        assert_eq!(mirror.compared_pages(), 2);
         assert_eq!((there.from(), there.to()), (Time::md(2), Time::md(1)));
         assert_eq!((there.pages(), mirror.committed_pages()), (2, 2));
         assert_eq!(there.bytes.len() - there.scalars, PAGE + 77);

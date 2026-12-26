@@ -17,3 +17,5 @@
 53414244 4 b3e7e295a0cfeb33
 # SABD saves the NMI receiver and its last transition on the processor clock.
 53414244 5 065282bb9cfdc39e
+# SABD also saves the reset switch between SMPC samples.
+53414244 6 22ba7b528372935b

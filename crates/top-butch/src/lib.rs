@@ -277,9 +277,16 @@
 //!    For Atari's development setup the development tool loads the CD
 //!    routines into DRAM on the development console. Use the firmware and
 //!    board revision combinations in Used in. A developer expansion ROM
-//!    image is a separate selection and runs its own disc acceptance policy.
-//!    Stock boot behavior of every K/M × retail/developer image pairing
-//!    remains U-2864. Virtual Jaguar's options expose the two types of
+//!    image is a separate selection. The catalogued developer image has
+//!    erased startup fields at `$800000` and `$800400–$80040B`. Series K
+//!    cannot take the retail header path to `$802000` with that image.
+//!    Atari documents starting a related development program at that
+//!    address under debugger control. A development launch tests the
+//!    loader independently of stock reset. Physical pairings remain
+//!    U-2864. (**single-source** for image observations \[16],
+//!    **official** for controlled boot \[17])
+//!
+//!    Virtual Jaguar's options expose the two types of
 //!    images independently, but in CD mode the CD setting takes precedence
 //!    over the cartridge boot option. Its HLE entry-point traps, host boot
 //!    parsing/copies and drive-speed overrides are outside the contract.
@@ -455,6 +462,10 @@
 //!     Black-box product documentation only.
 //! 15. Atari Corp., *Jaguar CD Multimedia Player User's Guide*, VLM
 //!     and audio-player sections; public [manual index](https://wiki.retrotechcollection.com/Atari_Jaguar_Documentation).
+//! 16. [CD boot observations](../../../docs/specs/jag/cd-boot.md),
+//!     `docs/specs/jag/cd-boot.md:27–58`, including both expansion SHA-1s.
+//! 17. Atari, August 1995, [controlled CD boot](https://github.com/cubanismo/jaguar-sdk/tree/b806b6fb8c8f18f3a0e7ce1eef841a0a212bf480/jaguar/cdboot),
+//!     `jaguar/cdboot/cdboot.txt:4–16`, `jaguar/cdboot/cdgo.db:12–17`.
 
 #![no_std]
 #![forbid(unsafe_code)]

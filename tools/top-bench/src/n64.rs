@@ -24,7 +24,7 @@ use top_session::{
 
 use super::{Options, Sink};
 
-const BUDGET: usize = 512 * 1024 * 1024;
+const BUDGET: usize = top_runtime::PlaybackConfig::REWIND_BYTES;
 const COMMANDS: u32 = 0x3000;
 
 /// Boot code in signal processor memory. All processor stores bypass the cache.
@@ -256,17 +256,17 @@ fn measure(expanded: bool, warmup: u32, fields: u32) -> Result<Row, String> {
         {
             return Err("N64 discarded the packing result".into());
         }
-        let (seen, different, bytes) =
-            session.rewind_capture_cost().ok_or("missing undo record")?;
+        let sample = session.rewind_sample().ok_or("missing N64 undo step")?;
         // 75 pages of pixels and 64 of work data, plus the hidden bits.
-        if different < 75 + 64 || different > seen {
+        if sample.changed < 75 + 64 || sample.changed > sample.stamped {
             return Err(format!(
-                "inactive N64 workload: {different} of {seen} pages changed"
+                "inactive N64 workload: {} of {} pages changed",
+                sample.changed, sample.stamped
             ));
         }
-        stamped.push(seen);
-        changed.push(different);
-        packed.push(bytes);
+        stamped.push(sample.stamped);
+        changed.push(sample.changed);
+        packed.push(sample.record_bytes);
     }
     let (_, history_bytes, limited) = session.rewind_storage();
     let retained_fields = session.rewind_available();
@@ -292,9 +292,6 @@ fn measure(expanded: bool, warmup: u32, fields: u32) -> Result<Row, String> {
 }
 
 pub(super) fn run(opts: &Options, cpu: Option<usize>) -> Result<(), String> {
-    if opts.baseline.is_some() || opts.family.is_some() {
-        return Err("n64-rewind takes its own synthetic workload and report format".into());
-    }
     let rows = [
         measure(false, opts.warmup, opts.fields)?,
         measure(true, opts.warmup, opts.fields)?,
@@ -340,10 +337,16 @@ mod tests {
         let ninth = session.system().machine().board().ram.ninth().to_vec();
         assert!(session.configure_rewind(BUDGET, 4));
         drop(capture(&mut session).unwrap());
+        assert!(session.rewind_sample().is_none());
+        let mut steps = 0;
         for _ in 0..4 {
             field(&mut session).unwrap();
+            assert!(session.rewind_sample().is_none());
             let result = capture(&mut session).unwrap().compress().unwrap();
             assert!(session.accept_rewind(result));
+            let sample = session.rewind_sample().unwrap();
+            steps += sample.step_bytes;
+            assert_eq!(session.rewind_storage().1, sample.mirror_bytes + steps);
         }
         let end = session.state_hash().unwrap();
         assert_ne!(end, hash);

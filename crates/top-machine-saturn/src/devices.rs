@@ -95,6 +95,9 @@ pub struct Hardware {
     boot_rom: Box<[u8]>,
     /// An input capture pulse for the master and the slave.
     pub pulses: [Option<LocalTime>; 2],
+    /// The blank sampler can request NMI on the same tick a command ends.
+    /// Both effects are consumed by the end of this step, before any cut.
+    pub button_nmi: bool,
     pub action: Option<Action>,
     /// Session storage attached only for a field run.
     pub capture: Option<Capture>,
@@ -367,6 +370,7 @@ impl Devices {
                 backup: memory(BACKUP_PATH, 1, MemClass::Durable, map::BACKUP_RAM_BYTES),
                 boot_rom,
                 pulses: [None; 2],
+                button_nmi: false,
                 action: None,
                 capture: None,
                 #[cfg(test)]
@@ -511,8 +515,8 @@ impl Devices {
                 if blank == hw.smpc.state().blank {
                     return;
                 }
-                // The console's reset button is not wired.
-                let _ = hw.smpc.set_blank(blank, false);
+                let effect = hw.smpc.set_blank(blank, hw.board.reset_button);
+                hw.button_nmi |= matches!(effect, Effect::Nmi);
                 if blank {
                     self.scu.raise(Source::VBlankIn);
                     return;
@@ -640,7 +644,7 @@ impl Devices {
     /// `locked` no transfer can take the bus.
     pub fn events(&mut self, limit: LocalTime, locked: bool) -> bool {
         loop {
-            if self.hw.action.is_some() {
+            if self.hw.button_nmi || self.hw.action.is_some() {
                 return false;
             }
             if !locked && self.dma_start().is_some_and(|start| start <= limit) {

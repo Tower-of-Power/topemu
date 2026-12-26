@@ -62,12 +62,11 @@ impl N64Session {
             .map_or((0, 0, false), History::usage)
     }
 
-    /// Sample just after capturing and accepting the packing job, before
-    /// another run or rewind. Pages compared, pages changed and bytes of
-    /// the record including its page table (ADR-0071 §5.5).
+    /// Sample the newest single-field step immediately after capture and packing.
+    #[cfg(feature = "rewind-bench")]
     #[must_use]
-    pub fn rewind_capture_cost(&self) -> Option<(usize, usize, usize)> {
-        self.history.as_deref()?.capture_cost()
+    pub fn rewind_sample(&self) -> Option<crate::RewindSample> {
+        self.history.as_ref()?.sample(self.cut())
     }
 
     /// Keep a cut once. No rendered pixels enter the history.

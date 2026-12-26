@@ -4,7 +4,7 @@
 use alloc::boxed::Box;
 
 use top_gamecom::{
-    board::{Board, FirmwareError, Unsupported},
+    board::{Board, FirmwareError, SerialPins, Unsupported},
     cartridge::Cartridge,
     input::Inputs,
     profile::Model,
@@ -43,8 +43,8 @@ pub enum LaunchError {
     ExtendedRam(usize),
 }
 
-/// Receiver of picture and sound, in ticks since power-on. The calls of
-/// one kind come in time order.
+/// Receiver of picture, sound and serial output, in ticks since power-on.
+/// The calls of one kind come in time order.
 pub trait Sink {
     /// The panel drives one column, 0..=199, top to bottom, in grey levels
     /// from 0, the lightest, to 4, the darkest (notes 2 and 3).
@@ -58,6 +58,14 @@ pub trait Sink {
     /// The sound output changed, to 0..=[`crate::MAX_LEVEL`].
     fn sound(&mut self, tick: u64, level: u16) {
         let _ = (tick, level);
+    }
+
+    /// The console changed its transmit level during a run (note 9).
+    /// A timer edge at the end of one step can share a tick with a write
+    /// at the start of the next. The last call gives that tick's level.
+    /// Sample [`Machine::serial_pins`] on power-on, reset or state load.
+    fn serial_tx(&mut self, tick: u64, high: bool) {
+        let _ = (tick, high);
     }
 }
 
@@ -131,6 +139,17 @@ impl Machine {
         self.board.memory.inputs = inputs;
     }
 
+    /// The logic levels at the serial connector at [`Self::now`].
+    #[must_use]
+    pub const fn serial_pins(&self) -> SerialPins {
+        self.board.serial_pins()
+    }
+
+    /// Drive the receive line from this boundary on, or release it with `None`.
+    pub fn set_serial_rx(&mut self, drive: Option<bool>) {
+        self.board.set_serial_rx(drive);
+    }
+
     /// The reset button. Memory keeps its content and time goes on.
     pub fn reset(&mut self) {
         self.board.reset();
@@ -165,7 +184,9 @@ impl Machine {
         sink: &mut (impl Sink + ?Sized),
     ) -> Result<(), Unsupported> {
         let start = self.now;
-        let elapsed = self.board.step(budget)?;
+        let elapsed = self.board.step_with_serial(budget, |offset, high| {
+            sink.serial_tx(start + TICKS_PER_PERIOD * u64::from(offset), high);
+        })?;
         self.now = start + TICKS_PER_PERIOD * u64::from(elapsed.periods);
         let memory = &mut self.board.memory;
 

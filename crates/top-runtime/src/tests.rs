@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod a2600_pacing;
+mod psx_interlace;
 mod save_rewind;
 mod slowdown;
 mod vsync;
@@ -726,7 +727,7 @@ pub(crate) fn native_running(program: &[u8]) -> top_session::DebugSession {
     native_from_image(&rom, None)
 }
 
-fn native_from_image(rom: &[u8], initial: Option<&[u8]>) -> top_session::DebugSession {
+pub(crate) fn native_from_image(rom: &[u8], initial: Option<&[u8]>) -> top_session::DebugSession {
     use top_core::{Board, MdOptions, System, cartridge::Format};
     use top_session::DebugSession;
 

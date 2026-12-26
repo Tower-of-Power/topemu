@@ -33,3 +33,12 @@ option-psx-region-europe = 欧州
 memory-card-slot-psx-1 = メモリーカード差込口1
 # Context: PlayStation: name of a memory card slot on the console. Room: ~28 characters.
 memory-card-slot-psx-2 = メモリーカード差込口2
+# Context: PlayStation Video tab (advanced), how interlaced pictures are shown. Room: ~24 characters.
+option-psx-interlace = インターレース表示
+    .help = Weaveは2つのフィールドを合わせてより鮮明な画像にしますが、動きのある場面では櫛状のノイズが見えます。Bobと単一フィールドは各フィールドを個別に表示します。
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-psx-interlace-bob = Bob
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-psx-interlace-weave = Weave
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-psx-interlace-single = 単一フィールド

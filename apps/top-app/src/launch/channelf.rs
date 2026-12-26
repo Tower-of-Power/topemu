@@ -325,6 +325,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn channelf_desktop_launch_exposes_the_f8_workspace() {
+        use top_host_api::{
+            CHANNELF_CPU, ChannelFCommand, CoreSession, FamilyCommand, Probe, WorkspaceCommand,
+        };
+        use top_ui::debugger::{Command, Debugger, DebuggerPreset};
+
+        let mut session = authored().boot(&[0x2b]).unwrap();
+        let probe = session.probe().unwrap();
+        let mut workspace = Debugger::default();
+        let mut view = workspace.view_request().capture(probe);
+        assert_eq!(workspace.selected_cpu(&view), Some(CHANNELF_CPU));
+        assert_eq!(view.cpus()[0].address_digits, 4);
+        workspace.accept_tools(&mut view);
+        for preset in [DebuggerPreset::Graphics, DebuggerPreset::Audio] {
+            workspace.apply_preset(preset);
+            let mut view = workspace.view_request().capture(probe);
+            workspace.accept_tools(&mut view);
+            assert_eq!(workspace.preset(), Some(preset));
+        }
+        let trace =
+            WorkspaceCommand::Family(FamilyCommand::ChannelF(ChannelFCommand::Record(true)));
+        workspace
+            .dispatch(probe, &Command::Workspace(trace))
+            .unwrap();
+        assert!(probe.channelf_ext().unwrap().channelf_trace().recording);
+    }
+
+    #[test]
     fn a_launch_without_firmware_names_every_image_of_both_chips() {
         let dir = tempfile::tempdir().unwrap();
         let problem = stage_file(dir.path(), vec![0; 0x800]);

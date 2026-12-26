@@ -6,8 +6,8 @@
 //! # Overview
 //!
 //! [`Machine`] runs the board of [`top_gamecom`] on the time grid of
-//! ADR-0052 and turns what the LCD controller and the sound generator do
-//! into a stream for a [`Sink`]. One tick is half a main-oscillator period.
+//! ADR-0052 and sends picture, sound and serial transitions to a [`Sink`].
+//! One tick is half a main-oscillator period.
 //!
 //! # Behaviour
 //!
@@ -35,10 +35,16 @@
 //! 7. **State.** A cut is exclusive. The instruction that starts before it
 //!    runs to its end, so the machine can be ahead of its cut by less than
 //!    the longest instruction. Unit paths are those of ADR-0052 §3 and the
-//!    layouts are in `schemas/gamecom.lock`. A cartridge is plain ROM and
-//!    the serial connector has nothing on it, so they save nothing.
+//!    layouts are in `schemas/gamecom.lock`. The UART in `GCMC` already
+//!    holds the receive level and both shifts in progress. The connector
+//!    and the plain ROM cartridges have no additional state.
 //! 8. **Power-on.** All memory starts at zero, so that a run is
 //!    reproducible. The extended RAM can start with what its cell kept.
+//! 9. **Serial connector.** Receive changes apply at the next step
+//!    boundary, like the keys. A CPU write drives the transmit pin before
+//!    the peripherals advance, at the start of that step (ADR-0052 §4,
+//!    U-4421). Each subsequent transition is timed to the timer 0 match
+//!    that shifts the bit, even within a single instruction \[3].
 //!
 //! # Not here yet
 //!
@@ -50,12 +56,15 @@
 //! - U-4421: instruction lengths.
 //! - U-4422: instructions without a source.
 //! - U-4430: LCD timing.
+//! - U-4455: cable wiring and protocols. No accessory is connected.
 //!
 //! # References
 //!
 //! 1. `docs/adr/0052-gamecom-family.md`, sections 2, 4 and 5.
 //! 2. The specifications of `top-sm85`, `top-sm8521` and `top-gamecom`, with their
 //!    citations.
+//! 3. Sharp SM8521 UART timing, `crates/top-sm8521/src/lib.rs:189-197`
+//!    (`official`).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -75,7 +84,7 @@ pub use run::{Gamecom, GamecomExt, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_gamecom::{
     MACHINE_TAG,
-    board::{EXTENDED_RAM_LEN, FirmwareError, Unsupported},
+    board::{EXTENDED_RAM_LEN, FirmwareError, SerialPins, Unsupported},
     cartridge::{Cartridge, CartridgeError},
     input::{Inputs, Key, Pointer, STYLUS_DOWN},
     profile::{FIRMWARE, Firmware, FirmwareRole, Model},
@@ -85,4 +94,5 @@ pub use top_sm8521::{lcd::ROWS, sound::MAX_LEVEL};
 /// Behaviour profile of the console (ADR-0052 §3).
 /// Epoch 2 adds the SM8521 MMU0 one-byte internal-ROM prefetch overlap
 /// (data sheet p. 46, issue #4345).
-pub const BEHAVIOUR_EPOCH: u16 = 2;
+/// Epoch 3 keeps an externally driven serial input across a reset.
+pub const BEHAVIOUR_EPOCH: u16 = 3;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Tiger Game.com board: memory map, cartridge slots, keys, touch panel,
-//! models and firmware.
+//! serial connector, models and firmware.
 //!
 //! # Used in
 //!
@@ -41,6 +41,11 @@
 //! P0 7..0, P1 1..0   ten sense lines
 //! P1 7..2, P2 7..0   select: lines 2..14 touch columns, 15 the keys
 //! P3 7..6            10 = slot 2, 01 = slot 1, else no cartridge
+//!
+//! Serial signals at the SM8521 (official [3] pp. 3, 5, 47..50)
+//! RxDB  pin 50       input to the receiver (002Ch URTR)
+//! TxDB  pin 51       output from the transmitter (002Bh URTT)
+//! 002Dh URTS         status              002Eh URTC  format and enables
 //! ```
 //!
 //! # Behaviour and quirks
@@ -96,6 +101,14 @@
 //!     The firmware calls the entry point with the reason in R2: 0 at a
 //!     cold start, 1 from the menu, 2 when the program closes and 3 at a
 //!     reset. The program answers in R0 (`single-source` \[12]).
+//! 13. **Serial connector.** Both models have one \[13]. The interface
+//!     exposes the logic levels at the two dedicated UART pins \[3] \[14].
+//!     The UART shifts one bit per 32 matches of timer 0, including in
+//!     HALT. It raises the same request for send and receive completion
+//!     (`official` \[3] pp. 23, 31, 47..50). With nothing driving the
+//!     input it stays at the idle level, high (`inferred`). Reset clears
+//!     the UART but leaves an external drive in place. The connector has
+//!     no state of its own. No cable or accessory is fitted (U-4455).
 //!
 //! # Known unknowns
 //!
@@ -103,6 +116,7 @@
 //! - U-4446: the reading with several select lines low.
 //! - U-4450: what the firmware checks in a cartridge.
 //! - U-4451: whether other RAM is kept by the cell.
+//! - U-4455: connector wiring, link settings and protocols.
 //!
 //! # References
 //!
@@ -127,6 +141,9 @@
 //! 12. `GameComHDK`, the template program, its input codes and its ROM
 //!     reader, at commit `35daac567849b7569224e23ca427d843d3ba8b83`,
 //!     <https://github.com/Tpot-SSL/GameComHDK>. Facts only.
+//! 13. Serial port on the two models, `docs/research/gamecom/README.md:208-215`
+//!     (`single-source` for the Pocket Pro).
+//! 14. SM8521 pin names and timer divider, `crates/top-sm8521/src/lib.rs:189-197`.
 
 #![no_std]
 #![forbid(unsafe_code)]

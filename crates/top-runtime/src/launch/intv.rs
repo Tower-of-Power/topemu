@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Intellivision firmware selection for a desktop or headless launch
-//! (ADR-0050). The console runs with the Executive of its model and the
-//! graphics ROM only.
+//! (ADR-0050). A model selects its Executive. The GROM and the optional
+//! Intellivoice resident ROM are common to all three consoles.
 
 use std::{
     fmt,
@@ -13,7 +13,7 @@ use top_content::{
         Folder, Slot,
         intv::{image, slots},
     },
-    intv::{BoardProfile, Firmware, Model, firmware},
+    intv::{BoardProfile, Firmware, firmware},
 };
 use top_core::intv::FirmwareIdentity;
 
@@ -59,29 +59,38 @@ impl fmt::Display for FirmwareError {
 
 impl std::error::Error for FirmwareError {}
 
-/// The images a model starts from, each with its slot.
-fn images(model: Model) -> Vec<(Slot, FirmwareIdentity)> {
-    slots(model)
+/// Launch media with their verified slots for the diagnostic log.
+#[derive(Clone, Debug)]
+pub struct ResolvedFirmware {
+    pub console: Firmware,
+    pub speech_rom: Option<Box<[u8]>>,
+    pub paths: Vec<(Slot, PathBuf)>,
+}
+
+fn images(profile: BoardProfile) -> Vec<(Slot, FirmwareIdentity)> {
+    slots(profile.model)
         .into_iter()
+        .chain(profile.voice.then_some(Slot::IntvSpeech))
         .filter_map(|slot| Some((slot, *image(slot)?)))
         .collect()
 }
 
-/// Read the images of a model: a file chosen for a slot, or else the BIOS
-/// folder's. The paths are the Executive's and the graphics ROM's.
+/// Read only the slots connected at power-on. An explicit selection takes
+/// precedence over a file identified in the BIOS folder.
 ///
 /// # Errors
 /// Lists every image that is missing, or says why a chosen file is refused.
 pub fn resolve_firmware<'a>(
-    model: Model,
+    profile: BoardProfile,
     explicit: impl Fn(Slot) -> Option<&'a Path>,
     bios_dir: &Path,
-) -> Result<(Firmware, Vec<PathBuf>), FirmwareError> {
+) -> Result<ResolvedFirmware, FirmwareError> {
     let folder = Folder::scan(bios_dir).unwrap_or_default();
     let mut missing = Vec::new();
     let mut files = Vec::new();
     let mut paths = Vec::new();
-    for (slot, image) in images(model) {
+    let mut speech_rom = None;
+    for (slot, image) in images(profile) {
         let Some(path) = explicit(slot)
             .map(Path::to_owned)
             .or_else(|| folder.detected(slot).map(|dump| dump.path.clone()))
@@ -94,27 +103,30 @@ pub fn resolve_firmware<'a>(
             image,
             detail: error.to_string(),
         })?;
-        files.push(bytes);
-        paths.push(path);
+        if slot == Slot::IntvSpeech {
+            speech_rom = Some(bytes.into_boxed_slice());
+        } else {
+            files.push(bytes);
+        }
+        paths.push((slot, path));
     }
     if !missing.is_empty() {
         return Err(FirmwareError::Missing(missing));
     }
     let files: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
-    let profile = BoardProfile {
-        model,
-        ..BoardProfile::default()
-    };
-    // Each slot has verified its image, so the model has all it needs.
-    firmware(profile, &files)
-        .map(|firmware| (firmware, paths))
-        .map_err(|_| FirmwareError::Missing(images(model)))
+    let console = firmware(profile, &files).map_err(|_| FirmwareError::Missing(images(profile)))?;
+    Ok(ResolvedFirmware {
+        console,
+        speech_rom,
+        paths,
+    })
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use std::num::NonZeroU64;
 
+    use top_content::intv::Model;
     use top_host_api::{CoreSession as _, DevicePath, KeySet};
     use top_session::intv::{IntvBoot, IntvSession};
 
@@ -125,10 +137,14 @@ pub(crate) mod tests {
     fn a_refusal_names_the_images_of_the_model_by_length_and_digest() {
         let dir = tempfile::tempdir().unwrap();
         for model in [Model::MasterComponent, Model::Sears, Model::IntellivisionII] {
-            let error = resolve_firmware(model, |_| None, dir.path()).unwrap_err();
-            assert_eq!(error, FirmwareError::Missing(images(model)));
-            assert_eq!(images(model).len(), 2);
-            for (_, image) in images(model) {
+            let profile = BoardProfile {
+                model,
+                ..BoardProfile::default()
+            };
+            let error = resolve_firmware(profile, |_| None, dir.path()).unwrap_err();
+            assert_eq!(error, FirmwareError::Missing(images(profile)));
+            assert_eq!(images(profile).len(), 2);
+            for (_, image) in images(profile) {
                 assert!(error.to_string().contains(image.sha1));
                 assert!(error.to_string().contains(&image.bytes.to_string()));
             }
@@ -136,18 +152,49 @@ pub(crate) mod tests {
 
         // The right size with the wrong contents is no image of the console,
         // whether it was found or chosen.
-        let model = Model::default();
+        let profile = BoardProfile::default();
         let path = dir.path().join("private-name.bin");
         std::fs::write(&path, vec![0; 0x800]).unwrap();
         assert_eq!(
-            resolve_firmware(model, |_| None, dir.path()).unwrap_err(),
-            FirmwareError::Missing(images(model))
+            resolve_firmware(profile, |_| None, dir.path()).unwrap_err(),
+            FirmwareError::Missing(images(profile))
         );
         let grom = |slot| (slot == Slot::IntvGrom).then_some(path.as_path());
-        let error = resolve_firmware(model, grom, dir.path()).unwrap_err();
+        let error = resolve_firmware(profile, grom, dir.path()).unwrap_err();
         let slot = Slot::IntvGrom;
         assert!(matches!(&error, FirmwareError::Unusable { slot: of, .. } if *of == slot));
         assert!(!error.to_string().contains("private-name"), "{error}");
+    }
+
+    #[test]
+    fn intellivoice_checks_its_own_digest_only_when_attached() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private-name.bin");
+        std::fs::write(&path, [0; 2048]).unwrap();
+        let speech = Slot::IntvSpeech;
+        let explicit = |slot| (slot == speech).then_some(path.as_path());
+        let stock = BoardProfile::default();
+        assert_eq!(
+            resolve_firmware(stock, explicit, dir.path()).unwrap_err(),
+            FirmwareError::Missing(images(stock))
+        );
+        for model in [Model::MasterComponent, Model::Sears, Model::IntellivisionII] {
+            let profile = BoardProfile {
+                model,
+                voice: true,
+                ..stock
+            };
+            let error = resolve_firmware(profile, |_| None, dir.path()).unwrap_err();
+            assert_eq!(error, FirmwareError::Missing(images(profile)));
+            assert!(
+                error
+                    .to_string()
+                    .contains("618563e512ff5665183664f52270fa9606c9d289")
+            );
+            let error = resolve_firmware(profile, explicit, dir.path()).unwrap_err();
+            assert!(matches!(&error, FirmwareError::Unusable { slot, .. } if *slot == speech));
+            assert!(!error.to_string().contains("private-name"));
+        }
     }
 
     /// What a player holds down.
@@ -172,7 +219,7 @@ pub(crate) mod tests {
                 grom: vec![0; 0x800].into(),
                 extension: None,
             },
-            cartridge: None,
+            units: top_core::intv::Units::default(),
         };
         IntvSession::boot(boot, NonZeroU64::MIN).unwrap()
     }
