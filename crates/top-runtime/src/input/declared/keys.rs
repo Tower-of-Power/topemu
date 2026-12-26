@@ -389,6 +389,9 @@ impl Device {
                 }
             })
             .collect();
+        if self.keys.key == top_session::a8::KEYBOARD.key {
+            crate::input::a8::cursor_chords(&mut self.lines);
+        }
         if layout_changed {
             self.strokes.clear();
             self.left.clear();
@@ -1112,11 +1115,6 @@ impl Input {
             }
             self.typing_path = typing;
         }
-        let mut typing_changes = Vec::new();
-        if typing.is_some() {
-            self.provider
-                .keyboard_typed(256, &mut |change| typing_changes.push(change));
-        }
         let typing_active = typing.is_some();
         let prev_typing_active = previous_typing.is_some();
         let quick_only = self.keyboard_quick_only;
@@ -1184,7 +1182,7 @@ impl Input {
                 self.declared.controllers,
             );
         }
-        for &change in &typing_changes {
+        for &change in &self.provider.typed {
             apply_change(&mut self.typing_pressed, change.edge());
             for device in &mut self.declared.keys.devices {
                 device.hear(

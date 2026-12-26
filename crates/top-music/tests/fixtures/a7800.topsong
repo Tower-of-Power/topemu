@@ -1,0 +1,28 @@
+version = 10
+engine = 1
+render_profile = "a7800-ntsc-v1"
+target = "a7800"
+
+[instruments.00]
+kind = "tia"
+waveform = 12
+volume = 12
+
+[instruments.01]
+kind = "pokey"
+waveform = 10
+volume = 8
+[instruments.01.macros.volume]
+values = [8, 6]
+
+[[subsongs]]
+speed = 2
+orders = [["00", "00", "00", "00", "00", "00"]]
+patterns = [
+    { "00" = ["A-4 00 .. ...", "... .. .. ...", "OFF .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["... .. .. 2050"] },
+    { "00" = ["A-4 01 .. ...", "... .. .. ...", "OFF .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+    { "00" = ["... .. .. ..."] },
+]

@@ -38,6 +38,7 @@ mod controls;
 mod debug;
 mod faults;
 mod input;
+mod keys;
 mod memory;
 mod movie;
 mod mutation;
@@ -53,6 +54,7 @@ pub use controls::{
     A8_START_BIT, CONSOLE, JOYSTICK, LIGHT_GUN, PADDLES,
 };
 pub use input::A8EventError;
+pub use keys::KEYBOARD;
 pub use movie::{A8GuestEvent, A8Movie, A8MovieError, A8MoviePosition};
 pub use palette::a8_pal_colour;
 pub use present::{A8Crop, A8NtscPicture, A8PalPicture};
@@ -963,6 +965,16 @@ impl MemoryMap for A8Session {
 }
 
 impl PortSet for A8Session {
+    fn keys(&self, path: top_host_api::DevicePath) -> Option<&'static top_host_api::DeviceKeys> {
+        (path == top_host_api::DevicePath::CONSOLE && self.keyboard_connected())
+            .then_some(&KEYBOARD)
+    }
+
+    fn key_state(&self, path: top_host_api::DevicePath) -> Option<top_host_api::KeySet> {
+        self.keys(path)?;
+        Some(keys::state(self))
+    }
+
     fn controls(
         &self,
         path: top_host_api::DevicePath,

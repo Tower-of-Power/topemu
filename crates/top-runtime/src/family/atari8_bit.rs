@@ -6,7 +6,8 @@ use top_host_api::{
     controls::{Axis, ControlKind, ControlSpec, Hint},
 };
 use top_session::a8::{
-    A8_EMPTY, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES, CONSOLE, JOYSTICK, LIGHT_GUN, PADDLES,
+    A8_EMPTY, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES, CONSOLE, JOYSTICK, KEYBOARD, LIGHT_GUN,
+    PADDLES,
 };
 
 use crate::input::{AxisBinding, AxisSource, Binding, Button, Control, HOST_BUTTONS, HostSource};
@@ -51,7 +52,15 @@ const PORTS: &[PortDecl] = &[
     PortDecl {
         path: DevicePath::CONSOLE,
         label: "Console",
-        devices: &[device(0, "Console", Some(&CONSOLE))],
+        // The mapping page and panel offer the keyboard even while unplugged.
+        // At a live cut only the attached variant accepts keyboard levels.
+        devices: &[
+            DeviceDecl {
+                keys: Some(&KEYBOARD),
+                ..device(0, "XEGS keyboard", Some(&CONSOLE))
+            },
+            device(0, "Console", Some(&CONSOLE)),
+        ],
     },
 ];
 
@@ -178,6 +187,16 @@ mod tests {
                 assert_eq!(binding.sensitivity, 100);
             }
         }
+    }
+
+    #[test]
+    fn xegs_keyboard_matches_the_registered_console_when_attached_and_detached() {
+        let runtime = crate::family::of(top_content::Family::Atari8Bit).unwrap();
+        let mut session = session([ControllerKind::Empty; 2], None);
+        assert_eq!(check_ports(runtime.ports(), session.ports()), Ok(()));
+        crate::input::a8::tests::attach_keyboard(&mut session);
+        assert_eq!(check_ports(runtime.ports(), session.ports()), Ok(()));
+        assert_eq!(session.ports().keys(DevicePath::CONSOLE), Some(&KEYBOARD));
     }
 
     #[test]

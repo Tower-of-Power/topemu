@@ -563,49 +563,6 @@ fn a5200_debug_replay_commits_one_av_prefix() {
 
 #[test]
 fn a5200_batched_video_matches_inspect_and_odd_run_lengths() {
-    use top_bus::av::{FrameSink, Span};
-
-    #[derive(Debug, PartialEq, Eq)]
-    enum Callback {
-        Raster(u64, u16, u64, u64, usize),
-        Pcm(u64, usize),
-    }
-
-    #[derive(Default)]
-    struct Capture {
-        pixels: Vec<(u64, u16, u64, PixelCode)>,
-        pcm: Pcm,
-        calls: Vec<Callback>,
-    }
-
-    impl FrameSink for Capture {
-        fn span(&mut self, span: Span, pixels: &[PixelCode]) {
-            self.raster_span(span.start, span, pixels);
-        }
-
-        fn raster_span(&mut self, origin: u64, span: Span, pixels: &[PixelCode]) {
-            self.calls.push(Callback::Raster(
-                origin,
-                span.raster,
-                span.start,
-                span.period,
-                pixels.len(),
-            ));
-            self.pixels.extend(
-                (span.start..)
-                    .step_by(usize::try_from(span.period).unwrap())
-                    .zip(pixels.iter().copied())
-                    .map(|(at, code)| (origin, span.raster, at, code)),
-            );
-        }
-
-        fn pcm(&mut self, batch: PcmBatch<'_>) {
-            self.calls
-                .push(Callback::Pcm(batch.first, batch.frames.len()));
-            self.pcm.push(batch);
-        }
-    }
-
     let exercise = |split: bool, observed: bool| {
         let mut sys = boot(Config::default());
         mode_e(&mut sys, 0x3e); // Display list and single-line player/missile DMA
@@ -632,7 +589,7 @@ fn a5200_batched_video_matches_inspect_and_odd_run_lengths() {
                 0x4c, 0x11, 0x06, // JMP loop
             ],
         );
-        let mut output = Capture::default();
+        let mut output = AvCapture::default();
         let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
         let target = g(88, 54) + 7;
         if split {
@@ -672,8 +629,15 @@ fn a5200_batched_video_matches_inspect_and_odd_run_lengths() {
     assert_eq!(split.pcm, whole.pcm);
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Callback {
+    Raster(u64, u16, u64, u64, usize),
+    Pcm(u64, usize),
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct AvCapture {
+    calls: Vec<Callback>,
     pcm: Pcm,
     pixels: Vec<(u16, u64, u64, PixelCode)>,
 }
@@ -684,6 +648,13 @@ impl top_bus::av::FrameSink for AvCapture {
     }
 
     fn raster_span(&mut self, origin: u64, span: top_bus::av::Span, codes: &[PixelCode]) {
+        self.calls.push(Callback::Raster(
+            origin,
+            span.raster,
+            span.start,
+            span.period,
+            codes.len(),
+        ));
         let ticks = (span.start..).step_by(usize::try_from(span.period).unwrap());
         self.pixels.extend(
             ticks
@@ -693,6 +664,8 @@ impl top_bus::av::FrameSink for AvCapture {
     }
 
     fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.calls
+            .push(Callback::Pcm(batch.first, batch.frames.len()));
         self.pcm.push(batch);
     }
 }
@@ -751,6 +724,183 @@ fn a5200_dma_slots_match_inspect_across_halt_and_input_edges() {
         assert_eq!(actual, expected, "edge {edge}");
     }
     assert!(actual.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+}
+
+fn dma_program(instruction: u8, screen: u16) -> System<A5200> {
+    let mut sys = boot(Config::default());
+    tamper(&mut sys, |m| {
+        let [lo, hi] = screen.to_le_bytes();
+        for row in 0..32 {
+            assert!(m.dram.write(0x0200 + 3 * row, &[instruction, lo, hi]));
+        }
+        assert!(m.dram.fill(0x2000, 0x800, 0x81));
+        assert!(m.dram.fill(0x3000, 0x400, 0x5a));
+        m.bus_write(0xd402, 0);
+        m.bus_write(0xd403, 2);
+        m.bus_write(0xd409, 0x30);
+        m.bus_write(0xd407, 0x20);
+        m.bus_write(0xd400, 0x3f);
+        m.bus_write(0xc01d, 3);
+        m.bus_write(0xc016, 0xca);
+        m.bus_write(0xc017, 0x0e);
+        m.bus_write(0xe80f, 3);
+        m.bus_write(0xe808, 0x68); // Fast timer 1, muted linked timers 3+4
+        m.bus_write(0xe800, 37);
+        m.bus_write(0xe801, 0xaf);
+        m.bus_write(0xe80e, 1);
+        m.bus_write(0xe809, 0);
+    });
+    program_at(
+        &mut sys,
+        &[
+            0x78, 0x8d, 0x0a, 0xd4, // SEI / WSYNC
+            0xa2, 5, 0xca, 0xd0, 0xfd, // delay into the next line
+            0xa9, 5, 0x8d, 4, 0xd4, // HSCROL
+            0xa9, 0x3e, 0x8d, 0, 0xd4, // normal width
+            0xad, 0x0a, 0xe8, 0x85, 0x80, // RANDOM to RAM
+            0xa9, 0x3f, 0x8d, 0, 0xd4, // wide
+            0xa9, 1, 0x8d, 4, 0xd4, // HSCROL
+            0x4c, 1, 6,
+        ],
+    );
+    sys
+}
+
+fn assert_same_cut(play: &mut System<A5200>, model: &mut System<A5200>, edge: u64) {
+    let saved = |sys: &System<A5200>| {
+        let mut bytes = vec![0; sys.a5200_positional_len()];
+        sys.a5200_encode(&mut bytes, &mut sys.state_scratch())
+            .unwrap();
+        bytes
+    };
+    assert_eq!(play.cut(), Time::md(edge));
+    assert_eq!(model.cut(), play.cut());
+    assert_eq!(
+        play.machine().pokey.half_clock(),
+        edge.div_ceil(COLOUR_TICKS)
+    );
+    assert_eq!(hash(play), hash(model), "edge {edge}");
+    assert_eq!(saved(play), saved(model), "edge {edge}");
+}
+
+#[test]
+fn a5200_memory_runs_match_inspect_across_modes_and_midline_writes() {
+    for (mode, screen) in (2..=15).map(|mode| (mode, 0x2000)).chain([
+        (14, 0xc000),
+        (14, 0xd400),
+        (14, 0xe800),
+        (14, 0xb000),
+    ]) {
+        let setup = || dma_program(0x50 | mode, screen);
+        let (mut play, mut model) = (setup(), setup());
+        let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+        let (mut actual, mut expected) = (AvCapture::default(), AvCapture::default());
+        for edge in [
+            g(8, 10),
+            e(8, 25),
+            e(8, 25) + 1,
+            g(8, 43),
+            g(8, 73) + 7,
+            g(9, 105),
+            e(10, 104) + 1,
+            g(26, 0),
+        ] {
+            capture(&mut play, &mut Play, edge, &mut actual);
+            capture(&mut model, &mut trace, edge, &mut expected);
+            assert_same_cut(&mut play, &mut model, edge);
+            assert_eq!(
+                actual, expected,
+                "mode {mode}, screen {screen:04x}, edge {edge}"
+            );
+        }
+        assert_eq!(model.machine().probe.memory_dma, 0);
+        if screen < 0xc000 {
+            assert!(play.machine().probe.memory_dma > 0, "mode {mode}");
+        } else {
+            assert_eq!(play.machine().probe.memory_dma, 0);
+        }
+        assert!(play.machine().pokey.irq_asserted());
+        assert!(actual.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+    }
+}
+
+#[test]
+fn a5200_memory_runs_match_timer_irq_dli_and_vbi_entry() {
+    let setup = || {
+        let mut sys = dma_program(0xce, 0x2000);
+        tamper(&mut sys, |m| m.bus_write(0xd40e, 0xc0));
+        program_at(&mut sys, &[0x58, 0x4c, 1, 6]); // CLI / JMP
+        sys
+    };
+    let (mut play, mut model) = (setup(), setup());
+    let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+    let (mut actual, mut expected) = (AvCapture::default(), AvCapture::default());
+    for edge in [
+        g(1, 0),
+        g(8, 8),
+        e(8, 8),
+        g(8, 10) + 1,
+        g(9, 0),
+        g(248, 7),
+        e(248, 8),
+        g(248, 10),
+        g(249, 0),
+    ] {
+        capture(&mut play, &mut Play, edge, &mut actual);
+        capture(&mut model, &mut trace, edge, &mut expected);
+        assert_same_cut(&mut play, &mut model, edge);
+        assert_eq!(actual, expected, "edge {edge}");
+        if edge == e(8, 8) || edge == e(248, 8) {
+            assert!(play.machine().antic.nmi());
+        }
+    }
+    for (address, start, end) in [
+        (0xfffe, 0, g(8, 0)),
+        (0xfffa, g(8, 8), g(10, 0)),
+        (0xfffa, g(248, 8), g(249, 0)),
+    ] {
+        assert!(trace.obs.events.iter().any(|event| matches!(
+            event,
+            ProbeEvent::After { addr, at, .. } if *addr == address && (start..end).contains(at)
+        )));
+    }
+}
+
+#[test]
+fn a5200_memory_runs_preserve_debugger_stop_and_resume() {
+    let (mut play, mut model) = (dma_program(0x52, 0x2000), dma_program(0x52, 0x2000));
+    let mut inspect = Inspect::trace(BusTrace::default(), TableKind::Exact);
+    let (mut actual, mut expected) = (AvCapture::default(), AvCapture::default());
+    let start = g(9, 12);
+    capture(&mut play, &mut Play, start, &mut actual);
+    capture(&mut model, &mut inspect, start, &mut expected);
+    inspect.obs.stop = Some((0x80, CycleKind::Write));
+    inspect.stopping = true;
+    let (mut recovery, mut endpoint) = (model.slot(), model.slot());
+    let target = Time::md(g(28, 0));
+    let RunOutcome::Stopped { cut, .. } = model.run_a5200_stoppable_with_output(
+        &mut inspect,
+        target,
+        &mut recovery,
+        &mut endpoint,
+        &mut expected,
+    ) else {
+        panic!("expected the midline store to stop before phi2");
+    };
+    capture(&mut play, &mut Play, cut.edge, &mut actual);
+    assert_eq!(play.a5200_cpu_access(), Some((0x80, CycleKind::Write)));
+    assert_same_cut(&mut play, &mut model, cut.edge);
+    assert_eq!(actual, expected);
+    inspect.obs.stop = None;
+    assert!(matches!(
+        model.run_a5200_stoppable_with_output(
+            &mut inspect, target, &mut recovery, &mut endpoint, &mut expected,
+        ),
+        RunOutcome::Reached(reached) if reached == target
+    ));
+    capture(&mut play, &mut Play, target.edge, &mut actual);
+    assert_same_cut(&mut play, &mut model, target.edge);
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -840,9 +990,14 @@ fn a5200_granted_slots_and_deferred_audio_match_inspection_at_odd_cuts() {
 
     assert!(expected.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
     assert!(!expected.pixels.is_empty());
-    assert_eq!(short_output, expected);
+    // Each cut flushes the sink. Compare all samples and pixels across
+    // different cuts, and the exact callback sequence for matching cuts.
+    for split_output in [&short_output, &inspected_prefix] {
+        assert_eq!(split_output.pcm, expected.pcm);
+        assert_eq!(split_output.pixels, expected.pixels);
+    }
     assert_eq!(observed_output, expected);
-    assert_eq!(inspected_prefix, expected);
+    assert_eq!(inspected_prefix.calls, short_output.calls);
     let expected_state = saved(&long);
     assert_eq!(saved(&split), expected_state);
     assert_eq!(saved(&observed), expected_state);

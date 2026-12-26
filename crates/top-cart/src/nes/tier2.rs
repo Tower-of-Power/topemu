@@ -849,8 +849,10 @@
 //!     - **`SA-008-A` address mask:** \[15] gives this board the mask `$E000`
 //!       in place of `$8000` (`single-source`). Neither the header nor the ROM
 //!       sizes tell the boards apart, so both use the wide decode (`U-3455`).
-//!     - **Power-on latch:** not documented. The common cold policy applies
-//!       (`0`).
+//!     - **Power and reset (model policy):** neither document specifies the
+//!       power-on value. Start both banks at zero. An M2-only console reset
+//!       leaves the latch alone. The two bank fields in `NESC` v13 preserve
+//!       all four outputs, including bits unused by a smaller ROM.
 //!
 //! 17. **Mapper 185 — `CNROM` with CHR-ROM disable (`single-source` \[17], except where noted; `U-3456`).**
 //!     - **Circuit:** the `CNROM` board, whose `74HC161` latch drives two chip

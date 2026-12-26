@@ -1749,6 +1749,44 @@ fn picker_row_absent_without_quick_keys_and_follows_player_swap() {
 }
 
 #[test]
+fn xegs_keyboard_and_saved_controls_share_the_page_without_a_session() {
+    use top_ui::game_list::System;
+
+    let scratch = Scratch::new("xegs-keys");
+    let mut app = desktop(&scratch.0.join("config"));
+    let options = &mut app.config.settings.options;
+    options.insert("input.a8-joystick.0.trigger".into(), r#"{"Key":20}"#.into());
+    options.insert("input.a8-console.console.start".into(), r#"{"Key":26}"#.into());
+    open_system_controls(&mut app, System::Atari8Bit);
+    let page = app.controls_page();
+    assert_eq!(page.ports[0].rows[4].keyboard.as_deref(), Some("Q"));
+    assert_eq!(page.ports[2].rows[0].keyboard.as_deref(), Some("W"));
+    let keyboard = &page.keys[0];
+    assert_eq!(keyboard.port, 2);
+    assert_eq!(keyboard.row_offset, 4);
+    assert_eq!(keyboard.typing_start, Some(false));
+    assert_eq!(keyboard.device, &top_session::a8::KEYBOARD);
+    let a = keyboard
+        .device
+        .keys
+        .iter()
+        .position(|key| key.key == "a")
+        .unwrap();
+    assert_eq!(keyboard.rows[a].keyboard.as_deref(), Some("A"));
+    app.capture(
+        BindingTarget {
+            port: 2,
+            row: keyboard.row_offset + a,
+        },
+        Control::Key(0x64),
+    );
+    let options = &app.config.settings.options;
+    assert!(options.contains_key("input.a8-keyboard.console.a"));
+    assert_eq!(options["input.a8-joystick.0.trigger"], r#"{"Key":20}"#);
+    assert_eq!(options["input.a8-console.console.start"], r#"{"Key":26}"#);
+}
+
+#[test]
 fn odyssey2_mixed_controls_page_shows_joysticks_and_declared_keyboard_with_legacy_bindings() {
     use top_ui::game_list::System;
 

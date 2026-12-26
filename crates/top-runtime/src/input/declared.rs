@@ -1922,19 +1922,12 @@ impl Input {
         self.declared.loaded();
     }
 
-    pub(super) fn latch_declared(
-        &mut self,
-        field: u64,
-        cut: Time,
-        push: impl FnMut(HostEvent) -> Result<(), EventError>,
-        sample: impl FnMut(DevicePath, &mut DeviceInput, bool) -> bool,
-    ) -> Result<(), EventError> {
+    pub(super) fn poll_declared(&mut self, field: u64) -> BTreeSet<Control> {
         let held = self.pressed.clone();
         self.provider.poll(field, &mut |change| {
             apply_change(&mut self.pressed, change);
         });
-        let edges = edges(held, &self.provider.changes);
-        self.sample_declared(&edges, cut, push, sample)
+        edges(held, &self.provider.changes)
     }
 
     /// One sample of every declared device, after the poll of the field.

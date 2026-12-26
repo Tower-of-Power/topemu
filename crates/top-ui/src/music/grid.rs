@@ -81,6 +81,16 @@ impl Music {
                 ("Neo Geo Pocket", System::Ngp, RenderProfile::NgpV1),
                 ("Atari 2600 NTSC", System::A2600, RenderProfile::A2600Ntsc),
                 ("Atari 2600 PAL", System::A2600, RenderProfile::A2600Pal),
+                (
+                    "Atari 7800 NTSC (TIA + POKEY)",
+                    System::A7800,
+                    RenderProfile::A7800Ntsc,
+                ),
+                (
+                    "Atari 7800 PAL (TIA + POKEY)",
+                    System::A7800,
+                    RenderProfile::A7800Pal,
+                ),
                 ("Atari Lynx II", System::Lynx, RenderProfile::Lynx2V1),
                 ("Atari Lynx I", System::Lynx, RenderProfile::Lynx1V1),
                 ("Game Boy (DMG)", System::Gb, RenderProfile::GbDmg),
@@ -963,6 +973,7 @@ fn tree_label(row: &TreeRow, song: &top_music::Song) -> String {
                 Instrument::Ym2413(_) => "YM2413",
                 Instrument::Rhythm(_) => "Rhythm",
                 Instrument::Tia(_) => "TIA",
+                Instrument::Pokey(_) => "POKEY",
                 Instrument::Lynx(_) => "Lynx",
                 Instrument::Gb(_) => "GB",
             };

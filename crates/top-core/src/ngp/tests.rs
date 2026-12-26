@@ -41,6 +41,7 @@ mod hle;
 mod mutation;
 mod persistence;
 mod rtc_profile;
+mod serial_link;
 mod stock_save;
 use crate::{Inspect, Play, Rewind, RunOutcome};
 use alloc::{vec, vec::Vec};
@@ -332,6 +333,7 @@ fn poke(s: &mut System<Ngp>, a: u32, v: u8) {
             instruction_address: m.cpu.instruction_address(),
             prior: m.mcu,
             mcu: &mut m.mcu,
+            link: m.link.as_deref_mut(),
             memory: &mut m.memory,
             sound: &mut m.sound,
             audio: &mut m.audio,
@@ -387,6 +389,7 @@ fn bus_read(s: &mut System<Ngp>, a: u32) -> u8 {
             instruction_address: m.cpu.instruction_address(),
             prior: m.mcu,
             mcu: &mut m.mcu,
+            link: m.link.as_deref_mut(),
             memory: &mut m.memory,
             sound: &mut m.sound,
             audio: &mut m.audio,

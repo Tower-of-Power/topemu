@@ -1117,8 +1117,6 @@ struct Desktop<I = SdlInput> {
         launch::a8::TypeChoice,
         crate::load_error::Problem,
     )>,
-    /// The Atari XEGS on-screen keyboard.
-    a8: a8::A8Desk,
     nes_board_prompt: Option<(
         top_content::Source,
         launch::nes::BoardChoicePrompt,
@@ -1400,7 +1398,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             lynx_geometry_prompt: None,
             a5200_scheme_prompt: None,
             a8_type_prompt: None,
-            a8: a8::A8Desk::default(),
             a5200: a5200::A5200Desk::default(),
             screen_overlay: screen_overlay::ScreenOverlayDesk::default(),
             nes_board_prompt: None,
@@ -2101,7 +2098,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::OpenPcfx => self.request_pcfx(),
             ShellCommand::OpenXegs { basic } => self.request_xegs(basic),
             ShellCommand::XegsKeyboard(attached) => self.set_xegs_keyboard(attached),
-            ShellCommand::ShowXegsKeyboard => self.a8.keyboard.open(false),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();

@@ -689,6 +689,33 @@ fn atari_2600_blank_project_validates_and_auditions_on_its_two_channels() {
 }
 
 #[test]
+fn atari_7800_auditions_pokey_and_tia_on_their_own_columns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut music = Music::new(dir.path().join("backup"));
+    for profile in [RenderProfile::A7800Ntsc, RenderProfile::A7800Pal] {
+        music.finish_replace(
+            Replace::New(System::A7800, profile, Expansion::None),
+            Instant::now(),
+        );
+        assert_eq!(music.song().channel_names().len(), 6);
+        for channel in 0..6 {
+            let (id, wrong) = if channel < 2 { (0, 3) } else { (3, 0) };
+            assert!(
+                music
+                    .audition(Note::Pitch(57), channel, Id(wrong))
+                    .is_none()
+            );
+            let preview = music.audition(Note::Pitch(57), channel, Id(id)).unwrap();
+            let compiled =
+                compiler::a7800::compile(&preview, 0, compiler::Options::default()).unwrap();
+            assert_eq!(compiled.profile, profile);
+            assert_eq!(compiled.fields[0].pokey.is_empty(), channel < 2);
+            assert_eq!(compiled.fields[0].tia.is_empty(), channel >= 2);
+        }
+    }
+}
+
+#[test]
 fn neo_geo_pocket_blank_project_validates_auditions_and_imports_wav_as_dac() {
     let dir = tempfile::tempdir().unwrap();
     let mut music = Music::new(dir.path().join("backup"));

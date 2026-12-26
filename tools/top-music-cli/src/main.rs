@@ -34,8 +34,8 @@ const USAGE: &str = "Usage:
   top-music export <song.topsong> --echo DIR [--subsong N] [--echo-pcm-rate HZ]
                    (DIR must not exist)
   top-music import-midi <in.mid> -o out.topsong
-                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|neogeo|a2600|ngp|lynx|gb]
-                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|neogeo-mvs-v1|neogeo-aes-v1|a2600-ntsc|a2600-pal|ngp-v1|lynx1-v1|lynx2-v1|gb-dmg-v1|gb-cgb-v1]
+                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|neogeo|a2600|a7800|ngp|lynx|gb]
+                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|neogeo-mvs-v1|neogeo-aes-v1|a2600-ntsc|a2600-pal|a7800-ntsc|a7800-pal|ngp-v1|lynx1-v1|lynx2-v1|gb-dmg-v1|gb-cgb-v1]
                    [--speed N] [--rows N]
   top-music patch export <song.topsong> --instrument ID -o out.(tfi|vgi|eif|y12)
                    [--name S] [--dumper S] [--game S]
@@ -129,6 +129,13 @@ fn stems_for(song: &Song) -> Vec<(&'static str, Channel)> {
             ("adpcm-a6", Channel::NeoGeo(NeoGeoChannel::AdpcmA(5))),
             ("adpcm-b", Channel::NeoGeo(NeoGeoChannel::AdpcmB)),
         ];
+    }
+    if target == System::A7800 {
+        return ["tia0", "tia1", "pokey1", "pokey2", "pokey3", "pokey4"]
+            .into_iter()
+            .zip(0..)
+            .map(|(name, column)| (name, Channel::A7800(column)))
+            .collect();
     }
     if target == System::A2600 {
         return vec![
@@ -483,6 +490,8 @@ fn parse_system(value: &OsStr) -> Result<System, String> {
         Ok(System::NeoGeo)
     } else if value == "a2600" {
         Ok(System::A2600)
+    } else if value == "a7800" {
+        Ok(System::A7800)
     } else if value == "ngp" {
         Ok(System::Ngp)
     } else if value == "lynx" {
@@ -491,7 +500,7 @@ fn parse_system(value: &OsStr) -> Result<System, String> {
         Ok(System::Gb)
     } else {
         Err(format!(
-            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|neogeo|a2600|ngp|lynx|gb)",
+            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|neogeo|a2600|a7800|ngp|lynx|gb)",
             value.to_string_lossy()
         ))
     }
@@ -522,6 +531,10 @@ fn parse_profile(value: &OsStr) -> Result<RenderProfile, String> {
         Ok(RenderProfile::A2600Ntsc)
     } else if value == "a2600-pal" {
         Ok(RenderProfile::A2600Pal)
+    } else if value == "a7800-ntsc" {
+        Ok(RenderProfile::A7800Ntsc)
+    } else if value == "a7800-pal" {
+        Ok(RenderProfile::A7800Pal)
     } else if value == "ngp-v1" {
         Ok(RenderProfile::NgpV1)
     } else if value == "lynx1-v1" {
@@ -535,7 +548,7 @@ fn parse_profile(value: &OsStr) -> Result<RenderProfile, String> {
     } else {
         Err(format!(
             "invalid --profile value: {} (expected \
-             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|neogeo-mvs-v1|neogeo-aes-v1|a2600-ntsc|a2600-pal|ngp-v1|lynx1-v1|lynx2-v1|gb-dmg-v1|gb-cgb-v1)",
+             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|neogeo-mvs-v1|neogeo-aes-v1|a2600-ntsc|a2600-pal|a7800-ntsc|a7800-pal|ngp-v1|lynx1-v1|lynx2-v1|gb-dmg-v1|gb-cgb-v1)",
             value.to_string_lossy()
         ))
     }
@@ -551,6 +564,7 @@ fn default_profile(target: System) -> RenderProfile {
         System::Ngcd => RenderProfile::NgcdV1,
         System::NeoGeo => RenderProfile::NeoGeoMvs,
         System::A2600 => RenderProfile::A2600Ntsc,
+        System::A7800 => RenderProfile::A7800Ntsc,
         System::Ngp => RenderProfile::NgpV1,
         System::Lynx => RenderProfile::Lynx2V1,
         System::Gb => RenderProfile::GbDmg,
@@ -806,6 +820,26 @@ fn write_atomic(
 fn check(song: &Song) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
     for index in 0..song.subsongs.len() {
+        if song.target == System::A2600 {
+            match rom::export(song, index, None) {
+                Ok(_) => println!("subsong {index} fits the Atari 2600 cartridge"),
+                Err(error) => {
+                    eprintln!("subsong {index}: {error}");
+                    status = ExitCode::FAILURE;
+                }
+            }
+            continue;
+        }
+        if song.target == System::A7800 {
+            match rom::a7800::export(song, index, None, compiler::Options::default()) {
+                Ok(_) => println!("subsong {index} fits the Atari 7800 replay stream"),
+                Err(error) => {
+                    eprintln!("subsong {index}: {error}");
+                    status = ExitCode::FAILURE;
+                }
+            }
+            continue;
+        }
         if song.target == System::Ngcd {
             match compiler::ngcd::compile(song, index, compiler::Options::default()) {
                 Ok(compiled) => {

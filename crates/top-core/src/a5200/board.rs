@@ -81,6 +81,7 @@ pub(super) struct Pins {
     pub(super) slot: Option<top_antic::SlotStart>,
     pub(super) pm: Option<top_antic::PmDelivery>,
     pub(super) an: u8,
+    pub(super) memory_dma: usize,
 }
 
 impl Machine {
