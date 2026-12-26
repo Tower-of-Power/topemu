@@ -3,7 +3,11 @@
 
 use top_mcd212::regs::Channel as VideoChannel;
 
-use crate::board::{Device, decode};
+use crate::board::{Device, In4Owner, decode};
+use crate::dvc::{
+    self, DECODER_DRAM_UNLOCK_WRITES, PixelClock, State as DvcState, Target as DvcTarget,
+};
+use crate::firmware::CARTRIDGE_ROM_BYTES;
 use crate::pointing::{BAUD_STANDARD, BITS_PER_BYTE, DeviceClass, Motion};
 use crate::sector::{self, Class, EDC_POLYNOMIAL, Header, SECTOR_BYTES, Subheader, Submode};
 use crate::slave::{
@@ -60,6 +64,66 @@ fn board_ranges() {
             },
         ),
         (0x0050_0000, Device::Undriven),
+        (0x00cf_ffff, Device::Undriven),
+        (
+            0x00d0_0000,
+            Device::Cartridge(DvcTarget::SystemRam { offset: 0 }),
+        ),
+        (
+            0x00df_ffff,
+            Device::Cartridge(DvcTarget::SystemRam { offset: 0x0f_ffff }),
+        ),
+        (
+            0x00e0_1000,
+            Device::Cartridge(DvcTarget::PixelClock { offset: 0 }),
+        ),
+        (
+            0x00e3_1ffe,
+            Device::Cartridge(DvcTarget::PixelClock { offset: 0x0ffe }),
+        ),
+        (
+            0x00e0_3000,
+            Device::Cartridge(DvcTarget::AudioRegister { offset: 0 }),
+        ),
+        (
+            0x00e2_3024,
+            Device::Cartridge(DvcTarget::AudioRegister { offset: 0x24 }),
+        ),
+        (
+            0x00e0_4000,
+            Device::Cartridge(DvcTarget::VideoRegister { offset: 0 }),
+        ),
+        (
+            0x00e1_40da,
+            Device::Cartridge(DvcTarget::VideoRegister { offset: 0xda }),
+        ),
+        (
+            0x00e3_40f4,
+            Device::Cartridge(DvcTarget::VideoRegister { offset: 0xf4 }),
+        ),
+        (
+            0x00e0_0000,
+            Device::Cartridge(DvcTarget::OtherRegister { offset: 0 }),
+        ),
+        (0x00e4_0000, Device::Cartridge(DvcTarget::Rom { offset: 0 })),
+        (
+            0x00e5_ffff,
+            Device::Cartridge(DvcTarget::Rom { offset: 0x01_ffff }),
+        ),
+        (0x00e6_0000, Device::Cartridge(DvcTarget::Rom { offset: 0 })),
+        (
+            0x00e7_ffff,
+            Device::Cartridge(DvcTarget::Rom { offset: 0x01_ffff }),
+        ),
+        (
+            0x00e8_0000,
+            Device::Cartridge(DvcTarget::DecoderDram { offset: 0 }),
+        ),
+        (
+            0x00ef_ffff,
+            Device::Cartridge(DvcTarget::DecoderDram { offset: 0x07_ffff }),
+        ),
+        (0x00f0_0000, Device::Undriven),
     ];
     for (address, device) in cases {
         assert_eq!(decode(address), device, "{address:X}");
@@ -310,4 +374,100 @@ fn slave_leaves_board_work_to_the_caller() {
             u8::try_from(n + 1).unwrap()
         })))
     );
+}
+
+#[test]
+fn dvc_rom_interleave_places_high_bytes_at_even_offsets() {
+    let mut high = [0u8; CARTRIDGE_ROM_BYTES];
+    let mut low = [0u8; CARTRIDGE_ROM_BYTES];
+    for i in 0..CARTRIDGE_ROM_BYTES {
+        high[i] = u8::try_from(i & 0xff).unwrap();
+        low[i] = u8::try_from((i.wrapping_mul(3) ^ 0xa5) & 0xff).unwrap();
+    }
+    let mut rom = [0u8; dvc::ROM_BYTES];
+    dvc::interleave_rom(&high, &low, &mut rom);
+    assert_eq!(rom[0], high[0]);
+    assert_eq!(rom[1], low[0]);
+    assert_eq!(rom[2], high[1]);
+    assert_eq!(rom[3], low[1]);
+    assert_eq!(rom[dvc::ROM_BYTES - 2], high[CARTRIDGE_ROM_BYTES - 1]);
+    assert_eq!(rom[dvc::ROM_BYTES - 1], low[CARTRIDGE_ROM_BYTES - 1]);
+}
+
+#[test]
+fn dvc_state_tracks_pixel_clock_and_decoder_dram_gate() {
+    assert!(!DvcState::ABSENT.decoder_dram_unlocked());
+    assert!(DvcState::ABSENT.is_valid());
+
+    let mut state = DvcState::RESET;
+    assert!(state.is_valid());
+    assert_eq!(state.pixel_clock, PixelClock::Cdi);
+    assert!(!state.decoder_dram_unlocked());
+
+    // Even-byte lane write does not change bit 0 of the pixel clock register,
+    // but still counts as a register write.
+    state.write_register(DvcTarget::PixelClock { offset: 0 }, 0x0101, 0xff00);
+    assert_eq!(state.pixel_clock, PixelClock::Cdi);
+    assert_eq!(state.register_writes, 1);
+
+    // Low-byte / word write sets bit 0 -> VideoCd pixel clock.
+    state.write_register(DvcTarget::PixelClock { offset: 0 }, 0x0001, 0x00ff);
+    assert_eq!(state.pixel_clock, PixelClock::VideoCd);
+    assert_eq!(state.register_writes, 2);
+
+    // 61 more register writes keep decoder DRAM locked (63 total).
+    for _ in 0..(DECODER_DRAM_UNLOCK_WRITES - 3) {
+        state.write_register(DvcTarget::VideoRegister { offset: 0xda }, 4, 0xffff);
+    }
+    assert_eq!(state.register_writes, DECODER_DRAM_UNLOCK_WRITES - 1);
+    assert!(!state.decoder_dram_unlocked());
+
+    // The 64th write unlocks the decoder DRAM window and saturates.
+    state.write_register(DvcTarget::AudioRegister { offset: 0 }, 0, 0xffff);
+    assert_eq!(state.register_writes, DECODER_DRAM_UNLOCK_WRITES);
+    assert!(state.decoder_dram_unlocked());
+    state.write_register(DvcTarget::OtherRegister { offset: 0 }, 0, 0xffff);
+    assert_eq!(state.register_writes, DECODER_DRAM_UNLOCK_WRITES);
+
+    // Clearing bit 0 switches back to the CD-i pixel clock.
+    state.write_register(DvcTarget::PixelClock { offset: 2 }, 0x0000, 0xffff);
+    assert_eq!(state.pixel_clock, PixelClock::Cdi);
+
+    // Reset restores pixel clock and re-locks decoder DRAM while keeping presence.
+    state.reset();
+    assert_eq!(state, DvcState::RESET);
+    assert!(!state.decoder_dram_unlocked());
+
+    // Validation rejects out-of-range write counts and non-idle absent states.
+    let mut bad = DvcState::RESET;
+    bad.register_writes = DECODER_DRAM_UNLOCK_WRITES + 1;
+    assert!(!bad.is_valid());
+    let mut bad_absent = DvcState::ABSENT;
+    bad_absent.pixel_clock = PixelClock::VideoCd;
+    assert!(!bad_absent.is_valid());
+}
+
+#[test]
+fn in4_owner_latch_keeps_first_requester_until_it_drops() {
+    let mut owner = In4Owner::None;
+    assert!(!owner.update(false, false));
+    assert_eq!(owner, In4Owner::None);
+
+    // Cartridge asks first, then CDIC asks: cartridge keeps IN4.
+    assert!(owner.update(false, true));
+    assert_eq!(owner, In4Owner::Cartridge);
+    assert!(owner.update(true, true));
+    assert_eq!(owner, In4Owner::Cartridge);
+
+    // Cartridge drops while CDIC still asks: handoff to CDIC.
+    assert!(owner.update(true, false));
+    assert_eq!(owner, In4Owner::Cdic);
+
+    // Cartridge asks again while CDIC holds: CDIC keeps IN4.
+    assert!(owner.update(true, true));
+    assert_eq!(owner, In4Owner::Cdic);
+
+    // Both drop -> None.
+    assert!(!owner.update(false, false));
+    assert_eq!(owner, In4Owner::None);
 }

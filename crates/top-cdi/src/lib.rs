@@ -25,6 +25,7 @@
 //! | `0x400000–0x4FFBFF` | system ROM select; known images are 512 KB, mirroring is [U-4672] | official decode \[1] |
 //! | `0x4FFC00–0x4FFFDF` | system I/O, not acknowledged by the MCD212 | official \[1] |
 //! | `0x4FFFE0–0x4FFFFF` | MCD212 registers | official \[1] |
+//! | `0xD00000–0xEFFFFF` | Digital Video Cartridge expansion, when fitted (see [`dvc`]) | reference \[7], single source ([U-4680]) |
 //! | bits 31–30 = `10`, supervisor | SCC68070 on-chip peripherals | official \[2] |
 //!
 //! Everything else is undriven: an access gets no acknowledge, and a bus
@@ -60,9 +61,8 @@
 //!   initial contents.
 //! - [U-4672]: system ROM mirroring; board of some models. The known images
 //!   are in [`firmware`].
-//!
-//! The cartridge has reserved numbers in `docs/research/cdi/README.md`;
-//! their files arrive with its module.
+//! - [U-4680]..U-4684: Digital Video Cartridge windows, decoders, buffers and
+//!   RAM speed, documented in [`dvc`].
 //!
 //! ## References
 //!
@@ -86,11 +86,13 @@
 //! [U-4670]: ../../../docs/unknowns/U-4670-cdi-crystal-per-board.md
 //! [U-4671]: ../../../docs/unknowns/U-4671-cdi-nvram-address.md
 //! [U-4672]: ../../../docs/unknowns/U-4672-cdi-system-rom-size.md
+//! [U-4680]: ../../../docs/unknowns/U-4680-cdi-dvc-address-map.md
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod board;
+pub mod dvc;
 pub mod firmware;
 pub mod label;
 pub mod pointing;

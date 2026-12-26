@@ -16,9 +16,11 @@
 //! with any bus master that has the pins of the 68000. [`Machine`] is the
 //! board with its own processor, `Cpu<Scc68070>`, and [`Cdi`] runs it on the
 //! kernel. That profile has the SCC68070's addresses, frames and printed
-//! times. **Not written yet:** the rerun of a refused cycle (note 20) and
-//! everything that needs a cartridge. No system ROM has been run on it. State
-//! files work, but none is meant to last while the machine is incomplete.
+//! times. **Not written yet:** the rerun of a refused cycle (note 20) and the
+//! cartridge's MPEG-1 video and audio decoders (plan tickets G3–G10; RAM, ROM
+//! and register windows are in note 22). No system ROM has been run on it.
+//! State files work, but none is meant to last while the machine is
+//! incomplete.
 //!
 //! ## Behaviour and quirks
 //!
@@ -148,6 +150,17 @@
 //! 21. **`BERR` with `HALT`** reruns a cycle without an exception. The board
 //!     never asks for that: no known line of it drives both inputs together,
 //!     but no schematic was read (`inferred`, by absence).
+//! 22. **Digital Video Cartridge.** When [`Launch::cartridge_rom`] is given
+//!     (128 KiB), the expansion slot maps 1 MiB of system RAM at
+//!     `0xD00000–0xDFFFFF`, the 64 KiB register space repeated across
+//!     `0xE00000–0xE3FFFF` (pixel clock select at `0xE01000–0xE01FFF`), the
+//!     128 KiB ROM mirrored twice across `0xE40000–0xE7FFFF`, and 512 KiB of
+//!     video decoder DRAM at `0xE80000–0xEFFFFF`. The decoder DRAM raises a
+//!     bus error until 64 register writes have occurred (`top-cdi::dvc`
+//!     quirk 1, U-4680). Without a cartridge, `0xD00000–0xEFFFFF` is
+//!     undriven. Accesses take a plain bus cycle without MCD212 DRAM wait
+//!     states (U-4684). A SLAVE reset resets the cartridge registers and
+//!     re-locks decoder DRAM while keeping RAM contents (note 8).
 //!
 //! ## Known unknowns
 //!
@@ -162,6 +175,8 @@
 //! - U-4677 — the years that system software accepts from the clock.
 //! - U-4678 — what the CDIC gets outside the program area and from a lead-in.
 //! - U-4679 — order, steps and filters of the audio path after the CDIC.
+//! - U-4680 — which register opens the cartridge's decoder DRAM window.
+//! - U-4684 — wait states and presence of the cartridge's 1 MiB system RAM.
 //! - U-4685 — how the software learns of a change of disc.
 //!
 //! ## References
@@ -183,6 +198,9 @@
 #![forbid(unsafe_code)]
 
 pub mod board;
+mod cartridge;
+#[cfg(test)]
+mod cartridge_tests;
 mod drive;
 #[cfg(test)]
 mod drive_tests;
@@ -209,8 +227,9 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 2 recovers Ready data in a separately typed first pause (note 19).
-pub const BEHAVIOUR_EPOCH: u16 = 2;
+/// Epoch 3 adds the pluggable Digital Video Cartridge RAM, ROM and register
+/// windows (`CIDV` instance at path `[6, 1, 0, 0]`, note 22).
+pub const BEHAVIOUR_EPOCH: u16 = 3;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";

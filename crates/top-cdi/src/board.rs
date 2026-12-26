@@ -5,6 +5,9 @@
 //! module turns a 24-bit external address into the device that answers.
 
 use top_mcd212::regs::{Channel, REGISTER_BASE};
+use top_state::pod_enum;
+
+use crate::dvc;
 
 /// A processor interrupt input that a board device drives (crate header,
 /// quirk 3).
@@ -21,6 +24,53 @@ pub enum InterruptInput {
 pub const VIDEO_INTERRUPT: InterruptInput = InterruptInput::Int1;
 pub const SLAVE_INTERRUPT: InterruptInput = InterruptInput::In2;
 pub const CDIC_INTERRUPT: InterruptInput = InterruptInput::In4;
+pub const CARTRIDGE_INTERRUPT: InterruptInput = InterruptInput::In4;
+
+/// Which device currently owns the shared `IN4` line (crate header, quirk 3).
+/// The first of the CDIC and the cartridge to ask keeps the line and answers
+/// the interrupt acknowledge cycle until it lets go.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum In4Owner {
+    #[default]
+    None = 0,
+    Cdic = 1,
+    Cartridge = 2,
+}
+
+pod_enum!(In4Owner: u8 {
+    None = 0,
+    Cdic = 1,
+    Cartridge = 2,
+});
+
+impl In4Owner {
+    /// Updates the `IN4` owner latch from the current CDIC and cartridge
+    /// interrupt lines and returns whether `IN4` is asserted.
+    pub fn update(&mut self, cdic: bool, cartridge: bool) -> bool {
+        *self = match *self {
+            Self::Cdic | Self::None => {
+                if cdic {
+                    Self::Cdic
+                } else if cartridge {
+                    Self::Cartridge
+                } else {
+                    Self::None
+                }
+            }
+            Self::Cartridge => {
+                if cartridge {
+                    Self::Cartridge
+                } else if cdic {
+                    Self::Cdic
+                } else {
+                    Self::None
+                }
+            }
+        };
+        !matches!(*self, Self::None)
+    }
+}
 
 /// Bytes of one DRAM bank on a 1 MB player.
 pub const DRAM_BANK_BYTES: u32 = 0x0008_0000;
@@ -66,6 +116,9 @@ pub enum Device {
     SystemIo { offset: u32 },
     /// MCD212 register block of `channel`, byte `offset` 0–15.
     VideoRegisters { channel: Channel, offset: u32 },
+    /// Digital Video Cartridge expansion slot (`0xD00000..=0xEFFFFF`).
+    /// Undriven when no cartridge is fitted.
+    Cartridge(dvc::Target),
     /// No device: no acknowledge.
     Undriven,
 }
@@ -113,6 +166,10 @@ pub const fn decode(address: u32) -> Device {
                 channel,
                 offset: address & 0xf,
             },
+            None => Device::Undriven,
+        },
+        dvc::BASE..=dvc::LAST => match dvc::decode(address) {
+            Some(target) => Device::Cartridge(target),
             None => Device::Undriven,
         },
         _ => Device::Undriven,
