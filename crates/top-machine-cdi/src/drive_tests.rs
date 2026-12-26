@@ -609,6 +609,35 @@ fn a_read_goes_on_with_the_disc_that_is_put_in() {
 }
 
 #[test]
+fn cdi_ready_data_typed_pause_is_unscrambled_only_for_data_commands() {
+    // The source supplies data frames up to INDEX 01, as a CHD with a
+    // stored Mode 2 pregap does. The TOC lists just the audio track.
+    let frame = PROGRAM + 16;
+    let source = changed(&disc(0x5a, 17, 1), |sector| {
+        if sector.raw.starts_with(&mode2::SYNC) {
+            mode2::scramble(&mut sector.raw);
+        }
+    });
+    let stored = source.sector(frame).unwrap().raw;
+    let audio = CdTrack {
+        start: 0,
+        index_one: frame + 1,
+        data: false,
+    };
+    let media = CdMedia::new([audio].into(), source.lead_out())
+        .unwrap()
+        .with_frame_source(Arc::new(source))
+        .unwrap();
+    let drive = Drive::new(set(&[&media]));
+    let read = |kind| {
+        let loaded = drive.read(SectorRequest { kind, frame }).unwrap().unwrap();
+        *loaded.sector().raw
+    };
+    assert_eq!(read(ReadKind::Mode2), data_sector(frame, 0x5a));
+    assert_eq!(read(ReadKind::Cdda), stored);
+}
+
+#[test]
 fn a_data_command_finds_the_sectors_in_the_pause_of_an_audio_track() {
     // Of four frames, three are as rippers leave them: plain, scrambled, and
     // scrambled with the bytes of each word exchanged. The last one is of

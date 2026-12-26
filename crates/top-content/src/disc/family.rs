@@ -3,8 +3,8 @@
 //!
 //! # Used in
 //!
-//! Host disc import for console family selection. The CD-i, `PlayStation` and
-//! Saturn signatures are specified in `family/boot.rs`, and the PC-FX boot
+//! Host disc import for console family selection. The CD-i signatures are in
+//! `family/cdi.rs`, `PlayStation` and Saturn in `family/boot.rs`, and the PC-FX boot
 //! record in `family/pcfx.rs`. The Neo Geo CD drive contract is in `crates/top-core/src/ngcd/drive.rs`; the
 //! 3DO Opera filesystem validator is in `crates/top-content/src/disc/operafs.rs`.
 //!
@@ -257,8 +257,10 @@ use top_core::{
     iso9660::{BLOCK, Block, DataTrack, Error as ProbeError, Extent, basename, primary_volume},
 };
 use top_disc::mode2::{self, Form, SectorFormat};
-pub(super) mod boot;
-pub use boot::{CdiEvidence, dreamcast_boot_sector};
+mod boot;
+pub use boot::dreamcast_boot_sector;
+pub(super) mod cdi;
+pub use cdi::CdiEvidence;
 mod pce_cd;
 pub use pce_cd::{GamesExpressEvidence, PceCdEvidence};
 mod pcfx;
@@ -620,20 +622,8 @@ pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscEr
         data_payload(at, &frame)
     })?;
     evidence.session_diagnostic = disc.manifest().session_diagnostic;
-    if !tracks[0].data
-        && boot::ready_index_one(tracks[0].index_one)
-        && disc.manifest().layout.track(1).is_some_and(|track| {
-            track.stored_start <= boot::READY_LABEL_FRAME
-                && track.stored_pregap == top_core::CdRawStatus::Stored
-        })
-    {
-        let mut frame = Frame::default();
-        disc.toc()
-            .read_normalized(boot::READY_LABEL_FRAME, &mut frame)
-            .map_err(|error| read_error(&error))?;
-        if boot::ready_label(&frame.raw) {
-            evidence.note_cdi_ready();
-        }
+    if cdi::ready(disc)? {
+        evidence.note_cdi_ready();
     }
     if jaguar_marker(disc.toc())? {
         evidence.add_candidate(DiscFamily::JaguarCd);
@@ -812,14 +802,12 @@ pub(super) fn identify_tracks(
         if boot::saturn_boot_sector(&read(0)?) {
             bits |= DiscFamily::Saturn.bit();
         }
-        boot::cdi_plain(track.blocks, &mut read, &mut evidence.cdi)?;
-        match boot::probe_iso(
-            &mut DataTrack::new(track.blocks, &mut read),
-            &mut evidence.cdi,
-        ) {
-            Ok(true) => bits |= DiscFamily::PlayStation.bit(),
-            Ok(false) | Err(ProbeError::Malformed) => {}
-            Err(ProbeError::Read(error)) => return Err(error),
+        if let Some(volume) = cdi::probe_data(track.blocks, &mut read, &mut evidence.cdi)? {
+            match boot::playstation(&mut DataTrack::new(track.blocks, &mut read), &volume) {
+                Ok(true) => bits |= DiscFamily::PlayStation.bit(),
+                Ok(false) | Err(ProbeError::Malformed) => {}
+                Err(ProbeError::Read(error)) => return Err(error),
+            }
         }
         if !evidence.later_data {
             bits |= probe_track_one(track.blocks, &mut read, &mut evidence)?;

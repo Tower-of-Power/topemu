@@ -92,7 +92,7 @@ says otherwise. 96 tickets.
 | A5 | Board header: memory map, interrupts, clocks, reset sequence | S | A1–A4 |
 | A6 | SLAVE protocol and pointing-device header | S | — |
 | A7 | Cartridge header (versions, RAM, decoder model, unknowns) | M | — |
-| A8 | Disc format note: Mode 2 forms, label, real-time records (written, `top-cdi`); Ready and bridge open, U-4695 | M | — |
+| A8 | Disc format note: Mode 2 forms, label, real-time records and Ready (written, `top-cdi`). Other bridge layouts remain open under U-4695 | M | — |
 | A9 | ADR for the CD-i family (domain, crates, profiles, firmware policy) | S | A1–A8 |
 
 ### B. Shared foundations (8)
@@ -106,7 +106,7 @@ says otherwise. 96 tickets.
 | B5 | KERNEL-GAP 4: restartable bus error in `top-bus` | M | — |
 | B6 | KERNEL-GAP 6: deterministic clock service for timekeeper chips | S | — |
 | B7 | KERNEL-GAP 7: pointer-class input in the host API | M | — |
-| B8 | Importer: CD-i label probe, Ready and bridge identification | M | B1, A8 |
+| B8 | Importer: plain, Ready and explicitly labelled bridge discs, with lead-in type for the drive (written, `top-content`, `ResidentDisc::cdi_media`) | M | B1, A8 |
 
 ### C. Processor (17)
 

@@ -132,11 +132,12 @@
 //!     goes on at its position on the disc that is in it (`choice`, U-4685).
 //! 19. **Data in an audio track.** A CD-i Ready disc has its CD-i sectors in
 //!     the pause of the first audio track, from time 00:00:00 (`top-cdi`,
-//!     `sector`). An image holds them as audio: scrambled, and often with the
-//!     bytes of each word exchanged. A data command gets such a frame as from
-//!     a data track, if its sync pattern and its address show that it is one,
-//!     as in the reference \[1]. The CD-DA command gets every frame as
-//!     samples. The disc still counts as one with audio only.
+//!     `sector`). A rip can leave them scrambled and exchange the bytes of
+//!     each word. A data command recovers the sector by its sync pattern
+//!     and absolute address, as in the reference \[1]. This also applies
+//!     when an image marks the pause itself as data (import policy).
+//!     CD-DA bypasses recovery. Audio samples still need the drive's byte
+//!     order. The disc still counts as one with audio only.
 //! 20. **Rerun of a refused cycle.** `RTE` from a long frame whose special
 //!     status word asks for a rerun raises a format error in the profile and
 //!     leaves the frame on the stack (`choice`; U-4600). [`Sink::refused_rerun`]
@@ -208,8 +209,8 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// First CD-i board behaviour profile (ADR-0054 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Epoch 2 recovers Ready data in a separately typed first pause (note 19).
+pub const BEHAVIOUR_EPOCH: u16 = 2;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";
