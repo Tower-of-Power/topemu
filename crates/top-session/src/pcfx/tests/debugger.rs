@@ -129,6 +129,35 @@ fn v810_shared_edge_patch_reaches_both_a_fetch_and_a_cache_hit() {
 }
 
 #[test]
+fn v810_longer_cached_replacement_fetches_its_new_extension() {
+    let mut code = fixture::Asm::new();
+    code.op16(0x10, 0, 0);
+    code.op16(0x10, 1, 2); // MOV 1,r2 in the high half of the cache word.
+    code.op16(0x1a, 0, 0); // HALT where the new extension will be.
+    code.op16(0x1a, 0, 0);
+    let mut session = ram_program(true, &code.finish());
+    rule(&mut session, RuleSelector::Instruction { pc: RAM + 2 });
+    rule(&mut session, RuleSelector::Instruction { pc: RAM + 6 });
+    let hit = stop(&mut session);
+    assert!(!hit.stops[0].pending);
+    assert!(session.system.pcfx_bus_state().is_none());
+    let mut replacement = fixture::Asm::new();
+    replacement.op32(0x28, 0, 2, 0x1234); // MOVEA $1234,r0,r2
+    session
+        .edit_memory(PCFX_DRAM, u64::from(RAM + 2), &replacement.finish())
+        .unwrap();
+    // The extension transfer is prepared but has no grant yet. The cut
+    // must still describe a restorable CPU with no board receipt.
+    assert_eq!(session.cut(), hit.cut);
+    assert!(session.system.pcfx_bus_state().is_none());
+    let cpu = session.system.pcfx_v810();
+    cpu.clone().restore(cpu.snapshot(), None).unwrap();
+    stop(&mut session);
+    assert_eq!(session.location(PCFX_V810).unwrap().pc, RAM + 6);
+    assert_eq!(session.system.pcfx_v810().registers()[2], 0x1234);
+}
+
+#[test]
 fn v810_rejects_an_opcode_patch_after_the_operand_read() {
     let mut code = fixture::Asm::new();
     code.op32(0x33, 1, 2, 8); // LD.W 8[r1],r2

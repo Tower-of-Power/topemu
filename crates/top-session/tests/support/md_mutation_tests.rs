@@ -624,6 +624,44 @@ fn shared_edge_opcode_edits_reuse_only_compatible_first_fetches() {
 }
 
 #[test]
+fn shared_edge_opcode_edit_follows_the_mapped_sram_lane() {
+    let mut rom = fixture::header();
+    fixture::write(&mut rom, 0xa1_30f1, 1, false); // Enable both SRAM lanes.
+    fixture::emit(&mut rom, &[0x4ef9, 0x0020, 0]); // JMP $200000
+    rom.resize(0x800, 0);
+    rom[0x1b0..0x1bc].copy_from_slice(b"RA\xe0\x20\x00\x20\x00\x00\x00\x20\x2f\xff");
+    let mut session = debug_session(&rom, 1);
+    // NOP / MOVEQ #1,D3 / BRA.S *
+    session
+        .edit_memory(SRAM_SP, 0, &[0x4e, 0x71, 0x76, 1, 0x60, 0xfe])
+        .unwrap();
+    for pc in [0x20_0002, 0x20_0004] {
+        session
+            .set_rule(Rule {
+                source: M68K,
+                selector: RuleSelector::Instruction { pc },
+            })
+            .unwrap();
+    }
+    let mut audio = Sink {
+        first: 0,
+        frames: Vec::new(),
+    };
+    let RunOutcome::Stopped(stop) = frame(&mut session, &mut audio) else {
+        panic!("missing SRAM breakpoint");
+    };
+    assert!(!stop.stops[0].pending);
+    session.edit_memory(SRAM_SP, 3, &[5]).unwrap();
+    assert_eq!(peek(&session, M68K_SPACE, 0x20_0002, 2), [0x76, 5]);
+    assert!(matches!(
+        frame(&mut session, &mut audio),
+        RunOutcome::Stopped(_)
+    ));
+    assert_eq!(session.system.main_debug_pc(), 0x20_0004);
+    assert_eq!(session.system.main_registers().d[3], 5);
+}
+
+#[test]
 fn z80_shared_edge_patch_reaches_the_outstanding_opcode_read() {
     // LD A,7 / LD ($1000),A / INC A / LD ($1001),A / HALT.
     let mut rom = fixture::header();
