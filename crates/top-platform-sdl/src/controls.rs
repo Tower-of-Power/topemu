@@ -1029,7 +1029,7 @@ mod sc_tests {
     use super::*;
     use top_runtime::{
         family::DeviceDecl,
-        input::{DeclaredBindings, Declares, TypingKeys},
+        input::{DeclaredBindings, Declares, Profile, ProfileBindings, TypingKeys},
     };
 
     fn sc_target() -> TypingTarget {
