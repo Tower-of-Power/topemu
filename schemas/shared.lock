@@ -96,3 +96,5 @@
 4c535043 2 8baae3f68348ecae
 # SH-2 records power-on reset exit instead of testing reset edge id (#280).
 53483220 7 1dc865632d15bd61
+# OKI MSM6295 four-channel ADPCM synthesizer.
+4d363239 1 c32a0a55c91bb85e

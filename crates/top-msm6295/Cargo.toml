@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-msm6295"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "OKI MSM6295 four-channel ADPCM voice synthesis for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
+
+[package.metadata.top-arch]
+layer = "chip"

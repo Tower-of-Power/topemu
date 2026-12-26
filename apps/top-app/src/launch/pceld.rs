@@ -136,8 +136,9 @@ pub(super) fn stage(
         .join("Cache")
         .join("ld-rom2");
     fs::create_dir_all(&staging).map_err(|error| media_error(error.to_string()))?;
-    let media =
-        MmiSet::open(&source.path, &staging).map_err(|error| media_error(error.to_string()))?;
+    let preload = config.game_preload();
+    let media = MmiSet::open_with_preload(&source.path, &staging, preload.as_ref())
+        .map_err(|error| media_error(error.to_string()))?;
     if media.manifest.sha256 != info.manifest_sha256 {
         return Err(media_error(
             "The MMI manifest changed during launch.".into(),
@@ -152,7 +153,8 @@ pub(super) fn stage(
     prepared
         .boot_with_accessories(accessories, std::num::NonZeroU64::MIN)
         .map_err(|error| media_error(format!("{error:?}")))?;
-    let files = pce::save_files(folders, config, &key);
+    let mut files = pce::save_files(folders, config, &key);
+    super::preload_notice(&mut files, preload.as_ref());
     Ok(Staged {
         trace: trace.clone(),
         discovery: None,

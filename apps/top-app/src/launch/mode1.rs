@@ -411,7 +411,7 @@ pub(super) fn stage(
             "32X CD Mode 1 requires standard cartridge ROM timing.",
         )));
     }
-    let streaming = ngcd::stream_options(folders, config);
+    let streaming = ngcd::launch_options(folders, config);
     let model = board_model(config, source, &cart_key, &bytes, &tray)
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let discs = load_discs(source, tray, &streaming)?;
@@ -488,6 +488,7 @@ pub(super) fn stage(
         staged.board.source = BoardSource::CartridgeFiles;
     }
     staged.family = Family::S32x;
+    super::preload_notice(&mut files, streaming.preload.as_ref());
     staged.files = files;
     staged.save_enabled = save_enabled;
     staged.bytes = bytes;

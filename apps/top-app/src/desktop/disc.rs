@@ -116,6 +116,7 @@ pub(super) struct Import {
     explicit: bool,
     _cancel: CancelOnDrop,
     result: mpsc::Receiver<io::Result<MdCdMedia>>,
+    preload: Option<top_content::GamePreload>,
     progress: Arc<AtomicU64>,
 }
 
@@ -347,14 +348,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let trace = staged.trace.clone();
         let progress = Arc::new(AtomicU64::new(0));
         let reported = progress.clone();
-        let streaming = top_content::StreamOptions {
-            cache_dir: Some(
-                self.folders
-                    .path(top_ui::settings::DataFolder::Root, &self.config.settings)
-                    .join("disc-identities"),
-            ),
-            ..top_content::StreamOptions::default()
-        };
+        let streaming = crate::launch::ngcd::launch_options(&self.folders, &self.config.settings);
+        let preload = streaming.preload.clone();
         let config = self.config.settings.clone();
         let worker = thread::Builder::new()
             .name("companion disc import".into())
@@ -394,6 +389,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             return self.failed_disc(staged, explicit, error.to_string());
         }
         self.import = Some(Import {
+            preload,
             staged,
             cue,
             explicit,
@@ -469,6 +465,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let mut import = self.import.take().unwrap();
         let result = match result {
             Ok(media) => {
+                crate::launch::preload_notice(&mut import.staged.files, import.preload.as_ref());
                 import.staged.fit_attached_cd();
                 self.switch(
                     import.staged,

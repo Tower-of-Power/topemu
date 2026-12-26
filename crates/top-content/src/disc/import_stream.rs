@@ -17,6 +17,7 @@ use crate::disc::stream::{DataTrackHasher, DataTrackHashes};
 mod chd;
 
 /// Host streaming policy. Neither read-ahead nor cache location enters identity.
+#[derive(Clone)]
 pub struct StreamOptions {
     /// Enable one 64-frame BIN/ISO block of speculative read-ahead (at most
     /// 127 ahead). CHD currently uses synchronous hunk reads with its own LRU.
@@ -27,6 +28,8 @@ pub struct StreamOptions {
     /// Recompute identity without reading the cache (for a future Verify disc).
     /// A successful full pass still refreshes the cache.
     pub bypass_cache: bool,
+    /// Shared by all the media of a game. Absent for normal streaming.
+    pub preload: Option<crate::GamePreload>,
 }
 impl Default for StreamOptions {
     fn default() -> Self {
@@ -34,6 +37,7 @@ impl Default for StreamOptions {
             read_ahead: true,
             cache_dir: None,
             bypass_cache: false,
+            preload: None,
         }
     }
 }
@@ -104,13 +108,13 @@ pub fn probe_disc(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cdi"))
     {
-        return super::super::discjuggler::probe(path, options);
+        return super::super::discjuggler::probe(path, options, streaming.preload.as_ref());
     }
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gdi"))
     {
-        let (disc, members) = super::super::gdi::open(path, options)?;
+        let (disc, members) = super::super::gdi::open(path, options, streaming.preload.as_ref())?;
         return Ok(DiscFileProbe {
             evidence: family::identify_disc(Some(&disc))?,
             members,
@@ -230,20 +234,19 @@ fn stream_import(
     options: &ImportOptions<'_>,
     streaming: &StreamOptions,
 ) -> Result<ResidentDisc, DiscError> {
-    use crate::disc::stream::{Storage, StreamSource};
-    use std::sync::Arc;
     ensure_running(options)?;
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("cdi"))
     {
-        return super::super::discjuggler::open(path, options);
+        return super::super::discjuggler::open(path, options, streaming.preload.as_ref());
     }
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gdi"))
     {
-        return super::super::gdi::open(path, options).map(|(disc, _)| disc);
+        return super::super::gdi::open(path, options, streaming.preload.as_ref())
+            .map(|(disc, _)| disc);
     }
     maintain_identity_cache(streaming);
     if path
@@ -252,13 +255,30 @@ fn stream_import(
     {
         return chd::import(path, options, streaming);
     }
+    stream_cue(path, options, streaming)
+}
+
+fn stream_cue(
+    path: &Path,
+    options: &ImportOptions<'_>,
+    streaming: &StreamOptions,
+) -> Result<ResidentDisc, DiscError> {
+    use crate::disc::stream::{Storage, StreamSource};
+    use std::sync::Arc;
     let (sheet, cue_bytes) = stream_sheet(path)?;
     let mut prepared = prepare(path, &sheet, options)?;
     let key = stream_key(&cue_bytes, &prepared)?;
     // Raw BINARY extents do not enter the decoded PCM admission term.
     let bounds = admit_streaming_cue(&sheet)?;
     let mut anomalies = Anomalies::default();
-    let members = stream_members(path, options, &mut prepared, &bounds, &mut anomalies)?;
+    let members = stream_members(
+        path,
+        options,
+        streaming,
+        &mut prepared,
+        &bounds,
+        &mut anomalies,
+    )?;
     let built = assemble(path, &mut prepared, sheet.sessions, options)?;
     let toc = built.toc(|track| cue_raw(track, &prepared[track.file_index]))?;
     let sidecar = crate::disc::sidecar::load(path, lone_binary_member(&prepared), &built)?;
@@ -331,9 +351,38 @@ fn stream_import(
     })
 }
 
+fn binary_member(
+    file: &mut Prepared,
+    preload: Option<&crate::GamePreload>,
+    options: &ImportOptions<'_>,
+) -> Result<crate::disc::stream::Member, DiscError> {
+    use crate::disc::stream::Member;
+
+    // Use the descriptor already validated by prepare. A failed
+    // copy leaves the ordinary path-based reader untouched.
+    let path = file.resolved.clone();
+    let width = file.width;
+    Ok(
+        match crate::GamePreload::file(preload, &mut file.file, file.len, options)? {
+            Some(bytes) => Member::Range {
+                path,
+                data: crate::disc::FileRange::memory(bytes),
+                width,
+                container: "CUE/BIN/ISO",
+            },
+            None => Member::Binary {
+                path,
+                len: file.len,
+                width,
+            },
+        },
+    )
+}
+
 fn stream_members(
     path: &Path,
     options: &ImportOptions<'_>,
+    streaming: &StreamOptions,
     prepared: &mut [Prepared],
     bounds: &super::CueBounds,
     anomalies: &mut Anomalies,
@@ -349,11 +398,7 @@ fn stream_members(
             .try_fold(0u32, |sum, (_, file)| checked(sum, file.frames))?;
         let file = &mut prepared[index];
         if file.declared == FileKind::Binary {
-            members.push(Member::Binary {
-                path: file.resolved.clone(),
-                len: file.len,
-                width: file.width,
-            });
+            members.push(binary_member(file, streaming.preload.as_ref(), options)?);
         } else if let Some(expect) = file.pending {
             let mut frames = Vec::new();
             let mut sink = DecodedSectors {
@@ -586,7 +631,20 @@ fn stream_key(cue: &[u8], prepared: &[Prepared]) -> Result<StreamKey, DiscError>
     hash.update(cue);
     let mut cacheable = true;
     for file in prepared {
-        let meta = std::fs::metadata(&file.resolved).map_err(|e| io_at(&file.resolved, &e))?;
+        // Preload reads the pinned descriptor. Never cache those bytes under
+        // the stamp of a replacement at the same path.
+        let meta = file
+            .file
+            .metadata()
+            .map_err(|e| io_at(&file.resolved, &e))?;
+        let named = std::fs::metadata(&file.resolved).map_err(|e| io_at(&file.resolved, &e))?;
+        if meta.len() != file.len
+            || named.len() != file.len
+            || crate::disc::source::device_inode(&named) != (file.dev, file.ino)
+            || named.modified().ok() != meta.modified().ok()
+        {
+            return Err(changed(&file.resolved, "disc member changed after opening"));
+        }
         let resolved = file.resolved.as_os_str().as_encoded_bytes();
         hash.update((resolved.len() as u64).to_le_bytes());
         hash.update(resolved);
@@ -853,6 +911,32 @@ fn maintain_identity_cache(options: &StreamOptions) {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn preload_cache_key_rejects_replacement_after_prepare() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("disc.iso");
+        std::fs::write(&path, [1; 2048]).unwrap();
+        let (sheet, cue) = stream_sheet(&path).unwrap();
+        let prepared = prepare(&path, &sheet, &ImportOptions::new()).unwrap();
+        std::fs::rename(&path, dir.path().join("original.iso")).unwrap();
+        std::fs::write(&path, [2; 2048]).unwrap();
+        // Exercise device/inode binding even when length and mtime match.
+        #[cfg(unix)]
+        let modified = prepared[0].file.metadata().unwrap().modified().unwrap();
+        #[cfg(not(unix))]
+        let modified = std::time::UNIX_EPOCH;
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let Err(error) = stream_key(&cue, &prepared) else {
+            panic!("accepted a replacement disc member");
+        };
+        assert_eq!(error.kind(), ErrorKind::SourceChanged);
+    }
 
     #[test]
     fn disk_cache_is_bounded_and_only_stale_owned_temporaries_are_cleaned() {

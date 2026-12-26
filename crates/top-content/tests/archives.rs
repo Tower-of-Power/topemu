@@ -11,6 +11,15 @@ use sevenz_rust2::{
 use top_content::{ArchiveFormat, CartridgeKind, Source};
 use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
+#[path = "fixtures/rar.rs"]
+mod rar;
+
+const FORMATS: [(&str, ArchiveFormat); 3] = [
+    ("zip", ArchiveFormat::Zip),
+    ("7z", ArchiveFormat::SevenZip),
+    ("rar", ArchiveFormat::Rar),
+];
+
 fn cartridge(size: usize, mark: u8) -> Vec<u8> {
     let mut bytes = vec![0; size];
     bytes[0x100..0x110].copy_from_slice(b"SEGA MEGA DRIVE ");
@@ -228,9 +237,10 @@ fn archives_skip_non_games_and_never_follow_nested_archives() {
     ];
     let mut members = non_games.to_vec();
     members.extend([("first.md", one.as_slice()), ("folder/second.md", &two)]);
-    for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
+    for (extension, format) in FORMATS {
         let path = dir.path().join(format!("games.{extension}"));
         let archive = |members: &[(&str, &[u8])]| match format {
+            ArchiveFormat::Rar => rar::stored(members),
             ArchiveFormat::Zip => zip_file(CompressionMethod::Deflated, members, false),
             ArchiveFormat::SevenZip => {
                 sevenz_file(vec![EncoderMethod::LZMA2.into()], members, true)
@@ -343,9 +353,11 @@ fn encrypted_archives_are_refused() {
 #[test]
 fn scans_stop_before_the_tail_of_an_independent_member() {
     let dir = tempfile::tempdir().unwrap();
-    let rom = cartridge(64 * 1024, 1);
+    // At 64 KiB the Atari catalogue probes require a full digest.
+    let rom = cartridge(1024 * 1024, 1);
     let members = [("game.md", rom.as_slice())];
     let payloads = [
+        ("game.rar", ArchiveFormat::Rar, rar::stored(&members)),
         (
             "game.zip",
             ArchiveFormat::Zip,
@@ -427,7 +439,7 @@ fn titles_come_from_loose_files_or_archive_names() {
     assert_eq!(Source::file("folder/遊び.v1.2.md").title(), "遊び.v1.2");
     let dir = tempfile::tempdir().unwrap();
     let rom = cartridge(1024, 1);
-    for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
+    for (extension, format) in FORMATS {
         let path = dir.path().join(format!("My Game.{extension}"));
         for multiple in [false, true] {
             let mut members = vec![
@@ -439,6 +451,7 @@ fn titles_come_from_loose_files_or_archive_names() {
                 members.push(("folder/Second.md", &rom));
             }
             let bytes = match format {
+                ArchiveFormat::Rar => rar::stored(&members),
                 ArchiveFormat::Zip => zip_file(CompressionMethod::Deflated, &members, false),
                 ArchiveFormat::SevenZip => {
                     sevenz_file(vec![EncoderMethod::COPY.into()], &members, true)
@@ -528,9 +541,10 @@ fn archive_paths_are_filtered_before_identification() {
                     .any(|declared| ext.eq_ignore_ascii_case(declared))
         })
         .collect();
-    for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
+    for (extension, format) in FORMATS {
         let path = dir.path().join(format!("filtered.{extension}"));
         let bytes = match format {
+            ArchiveFormat::Rar => rar::stored(&members),
             ArchiveFormat::Zip => zip_file(CompressionMethod::Stored, &members, false),
             ArchiveFormat::SevenZip => {
                 sevenz_file(vec![EncoderMethod::COPY.into()], &members, true)
@@ -555,9 +569,10 @@ fn unrelated_archives_without_rom_extensions_do_not_decode_payloads() {
         .iter()
         .map(|name| (name.as_str(), rom.as_slice()))
         .collect();
-    for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
+    for (extension, format) in FORMATS {
         let path = dir.path().join(format!("installer.{extension}"));
         let mut bytes = match format {
+            ArchiveFormat::Rar => rar::stored(&members),
             ArchiveFormat::Zip => zip_file(CompressionMethod::Stored, &members, false),
             ArchiveFormat::SevenZip => {
                 sevenz_file(vec![EncoderMethod::COPY.into()], &members, true)
@@ -606,10 +621,11 @@ fn utf16_strings_are_not_headerless_cartridges_even_when_renamed() {
         );
     }
     let dir = tempfile::tempdir().unwrap();
-    for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
+    for (extension, format) in FORMATS {
         let path = dir.path().join(format!("lookalike.{extension}"));
         let members = [("renamed.bin", text.as_slice())];
         let bytes = match format {
+            ArchiveFormat::Rar => rar::stored(&members),
             ArchiveFormat::Zip => zip_file(CompressionMethod::Deflated, &members, false),
             ArchiveFormat::SevenZip => {
                 sevenz_file(vec![EncoderMethod::COPY.into()], &members, true)
@@ -634,6 +650,7 @@ fn utf16_strings_are_not_headerless_cartridges_even_when_renamed() {
 
 fn archive_bytes(format: ArchiveFormat, members: &[(&str, &[u8])], solid: bool) -> Vec<u8> {
     match format {
+        ArchiveFormat::Rar => rar::stored(members),
         ArchiveFormat::Zip => zip_file(CompressionMethod::Stored, members, false),
         ArchiveFormat::SevenZip => sevenz_file(vec![EncoderMethod::COPY.into()], members, solid),
     }
@@ -643,7 +660,7 @@ fn archive_bytes(format: ArchiveFormat, members: &[(&str, &[u8])], solid: bool) 
 fn current_directory_prefixes_and_unicode_multidot_titles() {
     let dir = tempfile::tempdir().unwrap();
     let rom = cartridge(1024, 1);
-    for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
+    for (extension, format) in FORMATS {
         let path = dir.path().join(format!("遊び.v1.2.{extension}"));
         let members = [
             ("./遊び.rev.1.md", rom.as_slice()),
@@ -681,7 +698,7 @@ fn metadata_and_candidate_limits_are_independent() {
     let names: Vec<_> = (0..=top_content::MAX_ROM_CANDIDATES)
         .map(|i| format!("game{i}.md"))
         .collect();
-    for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
+    for (extension, format) in FORMATS {
         let path = dir.path().join(format!("many.{extension}"));
         let mut members = vec![("first.md", rom.as_slice())];
         members.extend(
@@ -726,7 +743,7 @@ fn initial_failed_candidates_stop_unrelated_archives_early() {
         .map(|name| (name.as_str(), b"not a ROM".as_slice()))
         .collect();
     members.push(("too-late.md", &rom));
-    for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
+    for (extension, format) in FORMATS {
         let path = dir.path().join(format!("unrelated.{extension}"));
         fs::write(&path, archive_bytes(format, &members, true)).unwrap();
         let scan = format.scan(File::open(&path).unwrap(), || false).unwrap();
@@ -756,7 +773,7 @@ fn selected_members_skip_independent_siblings_and_missing_is_not_masked() {
     let dir = tempfile::tempdir().unwrap();
     let sibling = cartridge(64 * 1024, 1);
     let wanted = cartridge(1024, 2);
-    for (extension, format) in [("zip", ArchiveFormat::Zip), ("7z", ArchiveFormat::SevenZip)] {
+    for (extension, format) in FORMATS {
         let path = dir.path().join(format!("selection.{extension}"));
         let members = [
             ("sibling.md", sibling.as_slice()),
@@ -863,4 +880,106 @@ fn selected_zip_member_with_changed_non_utf8_name_is_missing() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("missing or has changed"), "{error}");
+}
+
+#[test]
+fn rar4_and_rar5_scan_and_reopen_compressed_cartridges_by_signature() {
+    use top_content::{Family, FamilyChoice};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("collection.bin");
+    for bytes in [
+        include_bytes!("fixtures/rar4.rar").as_slice(),
+        include_bytes!("fixtures/rar5.rar").as_slice(),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        assert_eq!(
+            ArchiveFormat::from_prefix(&bytes[..6]),
+            Some(ArchiveFormat::Rar)
+        );
+        let scan = ArchiveFormat::Rar
+            .scan_library(File::open(&path).unwrap(), || false)
+            .unwrap();
+        assert!(scan.errors.is_empty(), "{:?}", scan.errors);
+        assert_eq!(scan.members.len(), 2);
+        let (first, source) = Source::file(&path).read_library_payload_bounded().unwrap();
+        assert_eq!(first, cartridge(65536, 1));
+        assert_eq!(source.title(), "collection — first");
+        let second = Source {
+            path: path.clone(),
+            member: Some(scan.members[1].id.clone()),
+        };
+        let (payload, reopened, family) = second.read_family(FamilyChoice::Auto, None).unwrap();
+        assert_eq!(payload, cartridge(65536, 2));
+        assert_eq!(reopened, second);
+        assert_eq!(family.family, Family::MegaDrive);
+        assert_eq!(reopened.game_path(), Path::new("second.md"));
+    }
+}
+
+#[test]
+fn rar_refuses_encryption_solid_volumes_and_oversized_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game.RaR");
+    assert_eq!(
+        ArchiveFormat::from_extension(&path),
+        Some(ArchiveFormat::Rar)
+    );
+    let data = cartridge(1024, 1);
+    let members = [("game.md", data.as_slice())];
+    for (main, file, size, reason) in [
+        (0x80, 0, None, "Encrypted"),
+        (0, 4, None, "Encrypted"),
+        (8, 0, None, "Solid"),
+        (0, 0x10, None, "Solid"),
+        (1, 0, None, "Multi-volume"),
+        (0, 2, None, "Multi-volume"),
+        (0, 0, Some(33 * 1024 * 1024 + 1), "33 MiB"),
+    ] {
+        fs::write(&path, rar::archive(&members, main, file, size)).unwrap();
+        let err = Source::file(&path).read_library_payload().unwrap_err();
+        assert!(
+            err.to_string().contains(reason),
+            "{main}/{file} expected {reason}, got {err}"
+        );
+        let scan = ArchiveFormat::Rar.scan_library(File::open(&path).unwrap(), || false);
+        match scan {
+            Ok(scan) => {
+                assert!(scan.members.is_empty());
+                assert!(scan.errors[0].contains(reason));
+            }
+            Err(error) => assert!(error.to_string().contains(reason)),
+        }
+    }
+}
+
+#[test]
+fn rar_duplicate_names_and_cancellation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("games.rar");
+    let first = cartridge(1024, 1);
+    let second = cartridge(1024, 2);
+    fs::write(
+        &path,
+        rar::stored(&[("game.md", &first), ("game.md", &second)]),
+    )
+    .unwrap();
+    let scan = ArchiveFormat::Rar
+        .scan_families(File::open(&path).unwrap(), || false)
+        .unwrap();
+    assert_eq!(scan.members.len(), 2);
+    assert_ne!(scan.members[0].id, scan.members[1].id);
+    let selected = Source::archive_member(path.clone(), 1, "game.md".into());
+    assert_eq!(selected.read_library_payload().unwrap().0, second);
+    let changed = Source::archive_member(path.clone(), 1, "other.md".into());
+    assert!(
+        changed
+            .read_library_payload()
+            .unwrap_err()
+            .to_string()
+            .contains("Rescan")
+    );
+    let error = ArchiveFormat::Rar
+        .scan(File::open(path).unwrap(), || true)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Interrupted);
 }

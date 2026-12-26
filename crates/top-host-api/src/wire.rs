@@ -676,6 +676,7 @@ tagged!(DomainId {
     25 N64;
     26 Pippin;
     27 Marty;
+    28 Arcade;
 });
 
 records! {

@@ -294,10 +294,10 @@ impl Machine {
     }
 
     /// Puts in what the player leaves in place while the console is off.
-    pub(crate) fn keep_plugs(&mut self, before: &Self) {
+    pub(crate) fn keep_plugs(&mut self, before: &Self) -> Result<(), StateError> {
         let taken = self.set_save_bytes(before.save_bytes());
         debug_assert!(taken, "the same chip");
-        self.plugs.keep(&before.plugs);
+        self.plugs.keep(&before.plugs)
     }
 
     /// Plugs a controller into a port, or takes out what is there with its
@@ -346,9 +346,10 @@ impl Machine {
         &mut self,
         path: DevicePath,
         cartridge: Option<top_core::gb::cart::GbCart>,
+        unit: Option<[u8; 32]>,
     ) -> Result<(), PathError> {
         self.plugs
-            .set_transfer_pak(Plugs::connector(path)?, cartridge)
+            .set_transfer_pak(Plugs::connector(path)?, cartridge, unit)
     }
 
     /// Whether a Transfer Pak is mounted in the connector at `path`.

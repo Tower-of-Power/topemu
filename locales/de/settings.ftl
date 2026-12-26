@@ -1129,3 +1129,15 @@ jag-saves-exported = Spielstand exportiert.
 jag-saves-imported = Spielstand importiert.
 # Context: Confirmation after deleting a Jaguar save. Room: one line.
 jag-saves-deleted = Spielstand gelöscht.
+
+# Context: Global General settings toggle for loading game media into host memory.
+settings-preload-game = Spiel vorab in den RAM laden
+
+# Context: Help below the game preload toggle. The budget is shared across discs.
+settings-preload-game-help = Lädt ab dem nächsten Start das ganze Spiel in den Arbeitsspeicher, um Ruckler bei langsamen Netzwerken oder Festplatten zu vermeiden. Der Start kann länger dauern. Daten über 2 GiB werden beim Spielen nachgeladen.
+
+# Context: Game data notice when the preload budget runs out.
+settings-preload-limit = Dieses Spiel überschreitet das Ladelimit von 2 GiB. Einige Daten werden beim Spielen nachgeladen.
+
+# Context: Game data notice after a preload read or allocation failure.
+settings-preload-unavailable = TopEmu konnte das Spiel nicht vollständig lesen oder nicht genug Speicher reservieren. Einige Daten werden beim Spielen nachgeladen.

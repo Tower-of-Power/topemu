@@ -382,6 +382,7 @@ fn large_sparse_chd_stays_in_hunk_cache_bound_and_evicts() {
     let h = header(&mut file, &path).unwrap();
     let (built, tracks) = layout(&mut file, &path, &h).unwrap();
     let source = Source {
+        ram: None,
         path: path.clone(),
         size: file.metadata().unwrap().len(),
         header_sha1: h.sha1().unwrap(),
@@ -1104,4 +1105,31 @@ fn library_probe_identifies_3do_chd_with_open_parity() {
         DiscIdentification::Identified(DiscFamily::Tdo)
     );
     assert!(evidence.opera.is_valid());
+}
+
+#[test]
+fn preloaded_chd_opens_uncached_hunks_after_source_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preload.chd");
+    let track = AUDIO.replace("FRAMES:4", "FRAMES:8");
+    let mut data = vec![0; 8 * UNIT as usize];
+    data[7 * UNIT as usize] = 0x42;
+    synthetic_with_data(&path, &[&track], &data);
+    let options = ImportOptions::new();
+    let mut policy = StreamOptions {
+        cache_dir: Some(dir.path().join("identities")),
+        ..StreamOptions::default()
+    };
+    let streamed = crate::stream_disc(&path, &options, &policy).unwrap();
+    let mut expected = Frame::default();
+    streamed.toc().read_frame(157, &mut expected).unwrap();
+    policy.preload = Some(crate::GamePreload::default());
+    let ram = crate::stream_disc(&path, &options, &policy).unwrap();
+    assert_eq!(ram.fingerprint(), streamed.fingerprint());
+    assert_eq!(ram.toc().media_digest(), streamed.toc().media_digest());
+    drop(streamed);
+    fs::remove_file(path).unwrap();
+    let mut actual = Frame::default();
+    ram.toc().read_frame(157, &mut actual).unwrap();
+    assert_frame(&expected, &actual);
 }

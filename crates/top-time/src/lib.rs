@@ -112,6 +112,8 @@ pub enum DomainId {
     Pippin = 26,
     /// FM Towns Marty grid (ADR-0055).
     Marty = 27,
+    /// Board-local arcade grid (ADR-0075).
+    Arcade = 28,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,6 +123,7 @@ pub struct Time {
 }
 
 mod a7800;
+mod arcade;
 mod cd32;
 mod cdi;
 pub mod civil;
@@ -138,6 +141,7 @@ mod psx;
 mod saturn;
 mod snes;
 pub use a7800::{A7800Timebase, A7800TimingProfile};
+pub use arcade::{ArcadeTimebase, ClockRatio};
 pub use cd32::{Cd32Standard, Cd32Timebase};
 pub use cdi::{CdiStandard, CdiTimebase};
 pub use dc::DcTimebase;
@@ -191,6 +195,14 @@ impl Time {
     pub const fn n64(edge: u64) -> Self {
         Self {
             domain: DomainId::N64,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn arcade(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Arcade,
             edge,
         }
     }
@@ -2182,6 +2194,7 @@ mod ngcd_tests {
             DomainId::N64,
             DomainId::Pippin,
             DomainId::Marty,
+            DomainId::Arcade,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),

@@ -64,5 +64,5 @@ A family ADR fixes, for its family: the time domain (an existing
 `DomainId` when the master clock lies on a grid that already has one, a new
 one otherwise), the machine tag, the lock file, the crates and their layers,
 what the first milestone composes, and what is out of scope. The next free
-number for any other ADR is 0075: 0072 (`top-arm`, #3408) and 0074 (screen
-overlay, #3316) are taken.
+number for any other ADR is 0076: 0072 (`top-arm`, #3408) and 0074 (screen
+overlay, #3316) are taken, as is 0075 (Arcade).

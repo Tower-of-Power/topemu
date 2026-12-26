@@ -169,6 +169,9 @@ pub struct Config {
     pub audio_buffer_target: AudioBufferTarget,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub save_diagnostic_logs: bool,
+    /// Keep streaming media in host memory from the next game launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preload_game_in_ram: bool,
     /// SDL audio driver by its SDL name, such as "pulseaudio", or empty for
     /// SDL's automatic choice. Only the desktop host reads it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -320,6 +323,7 @@ impl Default for Config {
             master_volume: crate::MasterVolume::default(),
             audio_buffer_target: AudioBufferTarget::default(),
             save_diagnostic_logs: false,
+            preload_game_in_ram: false,
             audio_driver: String::new(),
             audio_device: String::new(),
             audio_latency_ms: 0,
@@ -384,6 +388,13 @@ impl Default for Config {
 static EMPTY_GAME_BINDINGS: BTreeMap<String, Vec<RowOverride>> = BTreeMap::new();
 
 impl Config {
+    /// Start one shared budget for all streaming media of this game.
+    #[must_use]
+    pub fn game_preload(&self) -> Option<top_content::GamePreload> {
+        self.preload_game_in_ram
+            .then(top_content::GamePreload::default)
+    }
+
     #[must_use]
     pub fn bindings(&self, layout: Layout) -> &[Binding] {
         match layout {

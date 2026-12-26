@@ -62,8 +62,8 @@ pub(crate) fn device_inode(meta: &std::fs::Metadata) -> (u64, u64) {
 }
 
 /// Sequential reader over an already-open file. Every accepted byte is hashed.
-pub(crate) struct HashingFile<'a> {
-    file: &'a mut File,
+pub(crate) struct HashingFile<'a, R = File> {
+    file: &'a mut R,
     path: &'a Path,
     hasher: Sha256,
     read: u64,
@@ -71,13 +71,13 @@ pub(crate) struct HashingFile<'a> {
     probe: &'a [u8],
 }
 
-impl<'a> HashingFile<'a> {
+impl<'a, R: Read + Seek> HashingFile<'a, R> {
     /// Seek to the start of `file` and hash from there.
     ///
     /// `probe` is the prefix observed on this same descriptor. A mismatch is
     /// [`ErrorKind::SourceChanged`].
     pub(crate) fn start(
-        file: &'a mut File,
+        file: &'a mut R,
         path: &'a Path,
         len: u64,
         probe: &'a [u8],
@@ -188,7 +188,7 @@ impl<'a> HashingFile<'a> {
     }
 }
 
-impl Read for HashingFile<'_> {
+impl<R: Read + Seek> Read for HashingFile<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let count = buf
             .len()

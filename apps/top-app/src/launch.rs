@@ -1116,7 +1116,7 @@ pub(crate) fn stage_disc(
                 ngcd::inspect(
                     &member,
                     &top_content::ImportOptions::new(),
-                    &ngcd::stream_options(folders, config),
+                    &ngcd::launch_options(folders, config),
                 )
                 .ok()
             })
@@ -1157,7 +1157,7 @@ pub(crate) fn stage_disc(
     let probe = ngcd::inspect(
         &path,
         &top_content::ImportOptions::new(),
-        &ngcd::stream_options(folders, config),
+        &ngcd::launch_options(folders, config),
     )
     .map_err(|error| refuse(error.to_string()))?;
     // An explicit Mega CD for a disc of another system (ADR-0064 §6.3, rule 5).
@@ -1304,20 +1304,29 @@ pub(crate) fn stage_selected_disc(
                 Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
             })?;
     }
+    // A probe may already own the first disc, including after the system
+    // chooser. Keep that budget for every sibling and overlay.
+    let mut streaming = ngcd::launch_options(folders, config);
+    if let Some(game) = imported
+        .as_ref()
+        .and_then(|choice| choice.probe.preload.clone())
+    {
+        streaming.preload = Some(game);
+    }
     let imported = imported
-        .map(|choice| choice.open(&ngcd::stream_options(folders, config)))
+        .map(|choice| choice.open(&streaming))
         .transpose()
         .map_err(|error| {
             Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
         })?;
-    match family {
+    let mut staged = match family {
         top_content::DiscFamily::NeoGeoCd => ngcd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::Sega => {
-            stage_sega_disc_set(config, folders, source, imported, trace)
+            stage_sega_disc_set(config, folders, source, imported, trace, &streaming)
         }
         top_content::DiscFamily::Tdo => tdo::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::JaguarCd => {
-            stage_jaguar_disc(config, folders, source, imported, trace)
+            stage_jaguar_disc(config, folders, source, imported, trace, &streaming)
         }
         top_content::DiscFamily::PceCd => pcecd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::PcFx => pcfx::stage(config, folders, source, imported, trace),
@@ -1328,7 +1337,23 @@ pub(crate) fn stage_selected_disc(
         top_content::DiscFamily::Cdi | top_content::DiscFamily::Saturn => {
             unreachable!("import-only family refused above")
         }
-    }
+    }?;
+    preload_notice(&mut staged.files, streaming.preload.as_ref());
+    Ok(staged)
+}
+
+pub(crate) fn preload_notice(
+    files: &mut crate::folders::GameFiles,
+    preload: Option<&top_content::GamePreload>,
+) {
+    files.set_preload_notice(preload_message(preload));
+}
+
+pub(crate) fn preload_message(preload: Option<&top_content::GamePreload>) -> Option<String> {
+    Some(match preload?.fallback()? {
+        top_content::PreloadFallback::Limit => top_i18n::t!("settings-preload-limit"),
+        top_content::PreloadFallback::Unavailable => top_i18n::t!("settings-preload-unavailable"),
+    })
 }
 
 /// A Jaguar CD disc needs a session layout; a file without one is refused with
@@ -1339,6 +1364,7 @@ fn stage_jaguar_disc(
     source: &Source,
     imported: Option<ngcd::Choice>,
     trace: &crate::load_trace::Trace,
+    streaming: &top_content::StreamOptions,
 ) -> Result<Staged, Refusal> {
     use top_content::SessionDiagnostic;
     let refuse =
@@ -1348,13 +1374,13 @@ fn stage_jaguar_disc(
     } else {
         let path = top_runtime::mdcd::disc_image_path(&source.path)
             .map_err(|error| refuse(error.to_string(), "Disc import".into()))?;
-        let probe = ngcd::probe(
-            &path,
-            &top_content::ImportOptions::new(),
-            &ngcd::stream_options(folders, config),
-        )
-        .map_err(|error| refuse(error.to_string(), "Disc import".into()))?;
-        ngcd::Choice { path, probe }
+        let probe = ngcd::probe(&path, &top_content::ImportOptions::new(), streaming)
+            .map_err(|error| refuse(error.to_string(), "Disc import".into()))?;
+        ngcd::Choice {
+            path,
+            probe,
+            streaming: streaming.clone(),
+        }
     };
     let layout = match imported.probe.evidence.session_diagnostic {
         SessionDiagnostic::None => None,
@@ -1388,8 +1414,7 @@ impl SegaDiscSet {
 }
 
 fn import_sega_disc_set(
-    config: &Config,
-    folders: &crate::folders::Folders,
+    streaming: &top_content::StreamOptions,
     source: &Source,
     mut selected: Option<ngcd::Choice>,
 ) -> io::Result<SegaDiscSet> {
@@ -1397,7 +1422,6 @@ fn import_sega_disc_set(
 
     let (paths, initial) = top_runtime::mdcd::disc_set_selection(&source.path)?;
     let options = top_content::ImportOptions::new();
-    let streaming = ngcd::stream_options(folders, config);
     let mut imported = Vec::with_capacity(paths.len());
     let mut targets = Vec::with_capacity(paths.len());
     let mut regions = Vec::with_capacity(paths.len());
@@ -1406,7 +1430,7 @@ fn import_sega_disc_set(
         let probe = if explicit {
             selected.take().unwrap().probe
         } else {
-            ngcd::probe(&path, &options, &streaming)
+            ngcd::probe(&path, &options, streaming)
                 .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?
         };
         if !explicit && !probe.evidence.allows_sega_tray() {
@@ -1460,7 +1484,13 @@ pub(crate) fn sega_disc_console(
     source: &Source,
 ) -> io::Result<GameConsole> {
     let trace = crate::load_trace::Trace::default();
-    let refusal = match stage_game_traced(config, folders, source, None, &trace) {
+    // Settings only needs the console and identity. Neither the probe nor
+    // the staged session will be retained for play.
+    let mut settings = std::borrow::Cow::Borrowed(config);
+    if config.preload_game_in_ram {
+        settings.to_mut().preload_game_in_ram = false;
+    }
+    let refusal = match stage_game_traced(&settings, folders, source, None, &trace) {
         Ok(staged) => {
             return Ok(GameConsole {
                 region: staged.automatic_region(),
@@ -1471,7 +1501,7 @@ pub(crate) fn sega_disc_console(
         }
         Err(refusal) => refusal,
     };
-    let set = import_sega_disc_set(config, folders, source, None)
+    let set = import_sega_disc_set(&ngcd::stream_options(folders, config), source, None)
         .map_err(|_| io::Error::other(refusal.problem.summary))?;
     let key = if crate::disc_target::uses_32x_cd(&set.targets, config) {
         set.x32cd_key()
@@ -1493,6 +1523,7 @@ fn stage_sega_disc_set(
     source: &Source,
     selected: Option<ngcd::Choice>,
     trace: &crate::load_trace::Trace,
+    streaming: &top_content::StreamOptions,
 ) -> Result<Staged, Refusal> {
     let refuse = |error: io::Error| {
         Refusal::new(
@@ -1501,7 +1532,7 @@ fn stage_sega_disc_set(
             Problem::new(error.to_string(), "Sega disc boot preflight"),
         )
     };
-    let set = import_sega_disc_set(config, folders, source, selected).map_err(refuse)?;
+    let set = import_sega_disc_set(streaming, source, selected).map_err(refuse)?;
     let x32cd_key = crate::disc_target::uses_32x_cd(&set.targets, config).then(|| set.x32cd_key());
     let SegaDiscSet {
         targets,
@@ -2297,7 +2328,7 @@ fn stage_sms(
                 .path(top_ui::settings::DataFolder::States, config)
                 .join(format!("{stem}.slot{}.state", i + 1))
         }),
-        notice,
+        notice: notice.map(Into::into),
     };
     let save = session
         .battery_ram()

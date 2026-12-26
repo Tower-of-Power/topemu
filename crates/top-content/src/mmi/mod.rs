@@ -651,7 +651,20 @@ impl MmiSet {
     /// # Errors
     /// Returns a typed error for invalid media or failed host I/O.
     pub fn open(path: &Path, staging_dir: &Path) -> Result<Self, MmiError> {
-        open(path, staging_dir).map_err(|error| error.context(path.display()))
+        Self::open_with_preload(path, staging_dir, None)
+    }
+
+    /// Keep referenced video, audio and digital members in the launch budget.
+    /// Deflated members count at their uncompressed size.
+    ///
+    /// # Errors
+    /// As for [`Self::open`]. A failed preload falls back to streaming.
+    pub fn open_with_preload(
+        path: &Path,
+        staging_dir: &Path,
+        preload: Option<&crate::GamePreload>,
+    ) -> Result<Self, MmiError> {
+        open(path, staging_dir, preload).map_err(|error| error.context(path.display()))
     }
 
     #[must_use]
@@ -730,8 +743,13 @@ fn read_manifest(archive: &Archive) -> Result<(manifest::Manifest, MemberIdentit
     Ok((manifest, info))
 }
 
-fn open(path: &Path, staging_dir: &Path) -> Result<MmiSet, MmiError> {
+fn open(
+    path: &Path,
+    staging_dir: &Path,
+    preload: Option<&crate::GamePreload>,
+) -> Result<MmiSet, MmiError> {
     let mut archive = Archive::open(path)?;
+    archive.preload = preload.cloned();
     let (manifest, info) = read_manifest(&archive)?;
     let mut sides = Vec::with_capacity(manifest.sides.len());
     for side in manifest.sides {

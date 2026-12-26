@@ -19,6 +19,7 @@ use std::{
     io,
     num::NonZeroU64,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use sha1::Sha1;
@@ -36,13 +37,17 @@ use top_core::n64::{
 };
 use top_host_api::{CoreSession, HostEvent, HostEventKind, SaveId, StateError, Time};
 use top_session::{
-    n64::{Fitting, N64Boot, N64Session, PORTS, SAVES, card_medium, cartridge_medium},
+    n64::{
+        Fitting, N64_TRANSFER_PAK, N64Boot, N64Session, PORTS, SAVES, card_medium,
+        cartridge_medium, transfer_first_image, transfer_medium,
+    },
     save_set::SaveSet,
 };
 
 use crate::{
     save_media::{FileSize, SaveStore},
-    save_names::{Holder, SaveFiles, default_unit, save_files},
+    save_names::{Holder, SaveFiles, default_unit, save_files, unit_tag},
+    save_units::Unit,
     session::RuntimeSession,
 };
 
@@ -275,6 +280,33 @@ pub fn cartridge_save_names(key: &str) -> Vec<String> {
         .collect()
 }
 
+/// Prepares a Game Boy cartridge for `Command::InsertUnit` in a running
+/// Nintendo 64 session. Shelve the ROM on that session each time. The driver
+/// locks the unit and supplies its latest battery image before insertion.
+///
+/// # Errors
+/// Refuses a port outside the console or an unusable Game Boy image.
+pub fn transfer_pak(
+    saves: &mut SaveSet,
+    port: u32,
+    id: [u8; 16],
+    rom: Arc<[u8]>,
+) -> io::Result<Unit> {
+    let at = transfer_medium(port);
+    let row = usize::from(at.decl);
+    let first = transfer_first_image(saves, port, rom).map_err(|_| io::ErrorKind::InvalidInput)?;
+    Ok(Unit {
+        at,
+        device: N64_TRANSFER_PAK,
+        tag: unit_tag(SLUG, SAVES[row].key, id),
+        protected: false,
+        files: save_files(SLUG, &SAVES, row, Holder::Unit(id))
+            .map_err(|_| io::ErrorKind::InvalidInput)?,
+        size: FileSize::Exactly(first.len() as u64),
+        first,
+    })
+}
+
 /// A running console with its save files.
 pub struct N64Game {
     session: N64Session,
@@ -442,6 +474,42 @@ pub(crate) mod tests {
         let cartridge = own([]);
         let game = N64Game::start(cartridge, own_rom(), None, []);
         game.unwrap_or_else(|error| panic!("{error}")).session
+    }
+
+    #[test]
+    fn transfer_pak_unit_keeps_rom_out_of_the_save() {
+        let mut session = session();
+        let mut rom = vec![0; 0x8000];
+        rom[0x147] = 9;
+        rom[0x149] = 2;
+        let hash: [u8; 32] = Sha256::digest(&rom).into();
+        let unit = transfer_pak(session.saves(), 0, [3; 16], rom.into()).unwrap();
+        assert_eq!(unit.at, transfer_medium(0));
+        assert_eq!(unit.first.len(), 32 + 8192);
+        assert_eq!(unit.first[..32], hash);
+        assert!(session.saves().shelved(&hash).is_some());
+        let image = session.saves().shelve(unit.first.into());
+        for kind in [
+            HostEventKind::Attach {
+                path: unit.at.at,
+                device: 0,
+            },
+            HostEventKind::Insert {
+                path: unit.at.at,
+                device: unit.device,
+                medium: unit.tag,
+                image,
+                protected: unit.protected,
+                away: 0,
+            },
+        ] {
+            session.push_event(HostEvent { at: None, kind }).unwrap();
+        }
+        assert_eq!(session.saves().unit(unit.at), Some(unit.tag));
+        assert_eq!(
+            session.ports().socket_device(unit.at.at),
+            Some(N64_TRANSFER_PAK)
+        );
     }
 
     #[test]

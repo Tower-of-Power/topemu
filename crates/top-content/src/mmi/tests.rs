@@ -1041,3 +1041,26 @@ fn admits_the_nec_pac_fixture() {
     assert_eq!(set.sides().len(), 1);
     assert_eq!(set.sides()[0].digital.tracks().len(), 2);
 }
+
+#[test]
+fn preloaded_mmi_keeps_video_and_deflated_tracks_after_archive_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("preload.mmi");
+    let mut spec = MmiSpec::compact_cav();
+    spec.archive.non_video_compression = Some(CompressionMethod::Deflate);
+    write_mmi_to_path(&path, &spec).unwrap();
+    let expected = MmiSet::open(&path, dir.path()).unwrap().identity();
+    let game = crate::GamePreload::default();
+    // Deflated members must not need a staging file in RAM mode.
+    let loaded = MmiSet::open_with_preload(&path, &dir.path().join("absent"), Some(&game)).unwrap();
+    assert_eq!(game.fallback(), None);
+    loaded.verify_identity(expected).unwrap();
+    std::fs::write(&path, []).unwrap();
+    let side = loaded.side(None).unwrap();
+    check_pictures(side, &spec.sides[0]);
+    side.digital.read_frame(150, &mut Frame::default()).unwrap();
+    side.analog
+        .source()
+        .read_exact_at(0, &mut [0; 2352])
+        .unwrap();
+}

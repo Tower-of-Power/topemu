@@ -122,6 +122,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return self.layout_living_room(input, events);
         }
         self.settings_window
+            .set_preload_game_in_ram(self.config.settings.preload_game_in_ram);
+        self.settings_window
             .set_living_room(Some(top_ui::settings::LivingRoomSettings {
                 start: self.config.settings.start_in_living_room,
                 sounds: self.config.settings.living_room_sounds,

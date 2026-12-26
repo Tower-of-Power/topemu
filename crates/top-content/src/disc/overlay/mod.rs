@@ -48,9 +48,9 @@
 //!    [`RESIDENT_CAP`] for one chain. A zip member can only be read from its
 //!    start, so it could not serve a drive that seeks, and a copy cannot
 //!    change under a running game. A `files` pack that does not fit goes to
-//!    an unnamed temporary file in the cache folder of [`StreamOptions`],
-//!    which the system removes with the disc; without that folder it is
-//!    refused.
+//!    the optional game preload budget as packed user bytes, then to an
+//!    unnamed temporary file in the cache folder of [`StreamOptions`] if
+//!    streaming is needed. Without either destination it is refused.
 //! 9. **Refusal** (§4.6). Any fault refuses the whole chain. The disc handed
 //!    in is consumed, so a caller cannot start the base game by mistake.
 //! 10. **Placement** `iso-place-v1` (§4.3, frozen). A file stays at its block
@@ -157,18 +157,32 @@ impl Layer {
     }
 }
 
+enum Spool {
+    File(BufWriter<File>),
+    Ram(super::preload::RamBytes),
+}
+
 /// Builds a layer of Mode 1 sectors from their user bytes.
 struct LayerWriter {
     layer: Layer,
     /// Where the bytes go if they are too many to hold.
-    spool: Option<BufWriter<File>>,
+    spool: Option<Spool>,
     spooled: u64,
 }
 
 impl LayerWriter {
     fn push(&mut self, frame: u32, user: &[u8; PAYLOAD]) -> io::Result<()> {
         let sector = if let Some(spool) = &mut self.spool {
-            spool.write_all(user).map_err(|error| spool_error(&error))?;
+            match spool {
+                Spool::File(file) => file.write_all(user).map_err(|error| spool_error(&error))?,
+                Spool::Ram(ram) => {
+                    let offset = usize::try_from(self.spooled).map_err(io::Error::other)?;
+                    ram.data
+                        .get_mut(offset..)
+                        .ok_or(io::ErrorKind::WriteZero)?
+                        .write_all(user)?;
+                }
+            }
             let offset = self.spooled;
             self.spooled += PAYLOAD as u64;
             Replaced::Spooled(offset)
@@ -180,13 +194,16 @@ impl LayerWriter {
     }
 
     fn finish(mut self) -> io::Result<Layer> {
-        if let Some(spool) = self.spool {
-            let file = spool
-                .into_inner()
-                .map_err(|error| spool_error(error.error()))?;
-            let file = Arc::new(Mutex::new(file));
-            self.layer.spool = Some(FileRange::new(file, 0, self.spooled));
-        }
+        self.layer.spool = match self.spool {
+            None => None,
+            Some(Spool::Ram(ram)) => Some(FileRange::memory(Arc::new(ram))),
+            Some(Spool::File(spool)) => {
+                let file = spool
+                    .into_inner()
+                    .map_err(|error| spool_error(error.error()))?;
+                Some(FileRange::new(Arc::new(Mutex::new(file)), 0, self.spooled))
+            }
+        };
         Ok(self.layer)
     }
 }
@@ -533,6 +550,13 @@ impl<'a> Chain<'a> {
         let spool = if let Some(room) = self.room.checked_sub(sectors * SECTOR as u64) {
             self.room = room;
             None
+        } else if let Some(ram) = self
+            .streaming
+            .preload
+            .as_ref()
+            .and_then(|game| game.reserve(sectors * PAYLOAD as u64))
+        {
+            Some(Spool::Ram(ram))
         } else {
             let folder = self.streaming.cache_dir.as_ref();
             let folder =
@@ -544,7 +568,7 @@ impl<'a> Chain<'a> {
             let file = std::fs::create_dir_all(folder)
                 .and_then(|()| tempfile::tempfile_in(folder))
                 .map_err(|error| io_error(&spool_error(&error)))?;
-            Some(BufWriter::new(file))
+            Some(Spool::File(BufWriter::new(file)))
         };
         Ok(LayerWriter {
             layer: Layer::default(),

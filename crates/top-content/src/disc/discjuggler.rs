@@ -44,7 +44,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use top_core::{CdRawStatus, CdSession, Frame, FrameSource, MediaFault, SectorKind};
 use top_disc::subchannel::Sidecar;
@@ -371,7 +371,11 @@ fn normalize(
     })
 }
 
-pub(super) fn open(path: &Path, options: &ImportOptions<'_>) -> Result<ResidentDisc, DiscError> {
+pub(super) fn open(
+    path: &Path,
+    options: &ImportOptions<'_>,
+    preload: Option<&crate::GamePreload>,
+) -> Result<ResidentDisc, DiscError> {
     let mut file = File::open(path).map_err(|error| io_at(path, &error))?;
     let before = file.metadata().map_err(|error| io_at(path, &error))?;
     let len = before.len();
@@ -382,6 +386,7 @@ pub(super) fn open(path: &Path, options: &ImportOptions<'_>) -> Result<ResidentD
     })?;
     let sidecar = sidecar::load(path, None, &image.built)?;
     let mut hashes = TimelineHasher::new(&image.built, &toc)?;
+    let mut file = super::preload::ImageReader::new(file, len, preload, options)?;
     let mut reader = HashingFile::start(&mut file, path, len, &[])?;
     let mut bytes = [0; 2448];
     for frame in 0..toc.lead_out() {
@@ -443,7 +448,7 @@ pub(super) fn open(path: &Path, options: &ImportOptions<'_>) -> Result<ResidentD
     let source = Source {
         path: path.display().to_string(),
         image,
-        data: FileRange::new(Arc::new(Mutex::new(file)), 0, len),
+        data: FileRange::from_image(file, len),
         sidecar,
         identity,
         digest,
@@ -457,8 +462,9 @@ pub(super) fn open(path: &Path, options: &ImportOptions<'_>) -> Result<ResidentD
 pub(super) fn probe(
     path: &Path,
     options: &ImportOptions<'_>,
+    preload: Option<&crate::GamePreload>,
 ) -> Result<super::DiscFileProbe, DiscError> {
-    let disc = open(path, options)?;
+    let disc = open(path, options, preload)?;
     Ok(super::DiscFileProbe {
         evidence: family::identify_disc(Some(&disc))?,
         members: Vec::new(),
