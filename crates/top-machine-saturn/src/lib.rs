@@ -23,7 +23,7 @@
 //!
 //! # Not here yet
 //!
-//! - Sound output and the reset button of the console.
+//! - Sound output.
 //! - Answers to CD block commands, discs and cartridges.
 //! - The drawing time of a VDP1 command. A table takes the time to read it.
 //! - The board level that tells the master from the slave in a bus register of

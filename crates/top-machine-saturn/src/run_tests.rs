@@ -10,11 +10,12 @@ use top_saturn::map::{BACKUP_RAM_BYTES, BOOT_ROM_BYTES};
 use top_saturn::profile::Profile;
 use top_smpc::Area;
 use top_smpc::rtc::Start;
-use top_state::{StateHash, file::Directory};
+use top_state::{StateError, StateHash, file::Directory};
 use top_time::Time;
 
 use crate::machine::{BootRomSize, ROOM};
-use crate::machine_tests::{START, rom, transfer_rom};
+use crate::machine_tests::{START, nmi_count, reset_button_rom, rom, transfer_rom};
+use crate::run::owner;
 use crate::{FirmwareError, FirmwareGroup, Launch, Model, PowerOnError, Saturn, SaturnExt};
 
 const fn launch(rom: &[u8]) -> Launch<'_> {
@@ -49,6 +50,161 @@ fn hash(system: &mut System<Saturn>) -> StateHash {
 
 fn line(system: &System<Saturn>) -> u64 {
     system.machine().devices.time.line()
+}
+
+/// Serve the next blank and give the NMI handler a line to return.
+fn sample_button(system: &mut System<Saturn>) {
+    let end = system.saturn_next_field_cut().edge + line(system);
+    run_to(system, end);
+}
+
+#[test]
+fn the_reset_switch_preserves_history_and_requires_a_published_cut() {
+    let mut system = power_on(&reset_button_rom(true));
+    let before = system.history_stamp();
+    for pressed in [false, true, true, false] {
+        system.saturn_set_reset_button(pressed).unwrap();
+        assert_eq!(system.machine().devices.hw.board.reset_button, pressed);
+        assert!(system.history_stamp() == before);
+    }
+
+    let _ = system.access(&owner::KEY).begin_pass();
+    assert_eq!(
+        system.saturn_set_reset_button(true),
+        Err(StateError::Provisional)
+    );
+    assert!(!system.machine().devices.hw.board.reset_button);
+    assert!(system.history_stamp() == before);
+}
+
+#[test]
+fn a_disabled_reset_button_only_changes_status_at_blank() {
+    let mut system = power_on(&reset_button_rom(false));
+    let sampled = |s: &System<Saturn>| s.machine().devices.hw.smpc.state().sr & 0x10 != 0;
+    assert!(!system.machine().devices.hw.board.reset_button);
+    system.saturn_set_reset_button(true).unwrap();
+    assert_eq!(system.cut(), Time::saturn(0));
+    assert!(!sampled(&system));
+    for _ in 0..4 {
+        sample_button(&mut system);
+        assert!(sampled(&system));
+    }
+    system.saturn_set_reset_button(false).unwrap();
+    assert!(sampled(&system));
+    sample_button(&mut system);
+    assert!(!sampled(&system));
+    assert_eq!(system.machine().devices.hw.board.nmi.edge_id(), 0);
+    assert_eq!(nmi_count(system.machine()), 0);
+}
+
+#[test]
+fn the_third_blank_requests_one_master_nmi_per_press() {
+    let program = reset_button_rom(true);
+    for area in [Area::Japan, Area::EuropePal] {
+        let launch = Launch {
+            profile: Profile { area },
+            ..launch(&program)
+        };
+        let mut system = Saturn::power_on(launch, NonZeroU64::MIN).unwrap();
+        for expected in [0, 0, 1, 1, 1] {
+            system.saturn_set_reset_button(true).unwrap();
+            sample_button(&mut system);
+            assert!(system.machine().devices.hw.smpc.state().reset_enabled);
+            assert_eq!(nmi_count(system.machine()), expected);
+        }
+        // A release between samples is invisible to the chip.
+        system.saturn_set_reset_button(false).unwrap();
+        system.saturn_set_reset_button(true).unwrap();
+        sample_button(&mut system);
+        assert_eq!(system.machine().devices.hw.smpc.state().button_blanks, 4);
+        system.saturn_set_reset_button(false).unwrap();
+        sample_button(&mut system);
+        assert_eq!(system.machine().devices.hw.smpc.state().button_blanks, 0);
+        system.saturn_set_reset_button(true).unwrap();
+        for expected in [1, 1, 2] {
+            sample_button(&mut system);
+            assert_eq!(nmi_count(system.machine()), expected);
+        }
+        let machine = system.machine();
+        assert_eq!(machine.devices.hw.board.nmi.edge_id(), 2);
+        assert_eq!(machine.processors[1].state().nmi_seen(), 0);
+        assert_eq!(machine.devices.hw.board.resets[0].line.edge_id, 0);
+    }
+}
+
+#[test]
+fn a_held_button_replays_from_a_slot_and_a_file_before_the_third_blank() {
+    let program = reset_button_rom(true);
+    let mut system = power_on(&program);
+    system.saturn_set_reset_button(true).unwrap();
+    sample_button(&mut system);
+    sample_button(&mut system);
+    assert_eq!(system.machine().devices.hw.smpc.state().button_blanks, 2);
+    let mut slot = system.slot();
+    system.save(&mut slot).unwrap();
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.saturn_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system.saturn_save_file(&mut file, &mut scratch).unwrap();
+    sample_button(&mut system);
+    assert_eq!(nmi_count(system.machine()), 1);
+    let expected = hash(&mut system);
+
+    system.saturn_set_reset_button(false).unwrap();
+    system.load(&mut slot).unwrap();
+    let mut fresh = power_on(&program);
+    fresh
+        .saturn_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    for replay in [&mut system, &mut fresh] {
+        assert!(replay.machine().devices.hw.board.reset_button);
+        sample_button(replay);
+        assert_eq!(nmi_count(replay.machine()), 1);
+        assert_eq!(hash(replay), expected);
+    }
+}
+
+#[test]
+fn a_v5_board_file_restores_the_reset_switch_released() {
+    let program = reset_button_rom(true);
+    let mut system = power_on(&program);
+    system.saturn_set_pad(0, 0x0100).unwrap();
+    sample_button(&mut system);
+    let expected = hash(&mut system);
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.saturn_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system.saturn_save_file(&mut file, &mut scratch).unwrap();
+    file.truncate(len);
+
+    // File format §2. V5 ends just before field 22. Remove its seven-byte
+    // header and one-byte value, and seal the shorter board chunk.
+    let start = file
+        .windows(9)
+        .position(|key| key == b"SABD\0\0\0\0\x01")
+        .unwrap();
+    let chunk = &mut file[start..];
+    let size = u32::from_be_bytes(chunk[19..23].try_into().unwrap()) - 8;
+    let end = 23 + usize::try_from(size).unwrap();
+    assert_eq!(&chunk[end..end + 8], &[0, 22, 9, 0, 0, 0, 1, 0]);
+    chunk[9..11].copy_from_slice(&5_u16.to_be_bytes());
+    chunk[11..19].copy_from_slice(&0x0652_82bb_9cfd_c39e_u64.to_be_bytes());
+    chunk[19..23].copy_from_slice(&size.to_be_bytes());
+    let seal = top_state::xxh64(0, &chunk[..end]);
+    chunk[end..end + 8].copy_from_slice(&seal.to_be_bytes());
+    file.drain(start + end + 8..start + end + 16);
+
+    system.saturn_set_reset_button(true).unwrap();
+    sample_button(&mut system);
+    let report = system
+        .saturn_load_file(&file, &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(
+        report.compatibility,
+        top_state::file::Compatibility::Migrated
+    );
+    assert!(!system.machine().devices.hw.board.reset_button);
+    assert_eq!(hash(&mut system), expected);
 }
 
 /// A cut inside a long transfer does not run the rest of it, and a run in
