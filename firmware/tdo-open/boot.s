@@ -445,6 +445,14 @@ load_system:
         cmp     r1, #0x0B000000
         bne     load_bad
 
+@ Only memory below the relocatable kernel stays reserved for the session
+@ (spec 4.3, 5.4). Keep the helper below its stacks, outside the area that
+@ the kernel can reclaim. An absent helper has a zero end address.
+        ldr     r3, [r8, #F_ZEND]
+        ldr     r4, [r8, #KERNEL + F_ADDR]
+        cmp     r3, r4
+        bhi     load_bad
+
 @ The ranges already do not overlap. On aligned pages the operator must
 @ follow the kernel, and the filesystem must leave room for the operator's
 @ stack as well. Compare the available gap to avoid adding an unchecked size.

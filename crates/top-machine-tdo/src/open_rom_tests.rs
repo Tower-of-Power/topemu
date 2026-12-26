@@ -134,7 +134,8 @@ fn cold_boot_sets_the_low_words_and_parks() {
     let registers = system.tdo_registers();
     assert_eq!(registers.r[13], 0x0000_0B34);
     assert!(registers.r[13] <= 0xD800);
-    assert_eq!(registers.r[15] & !0xF, rom_address(PARK) & !0xF);
+    let park = rom_address(PARK);
+    assert!((park..=park + 8).contains(&registers.r[15]));
 }
 
 // Spec §8.3. Portfolio writes messages here before replacing the list.
@@ -190,7 +191,9 @@ fn kernel_can_enable_video_and_draw_to_both_ends_of_the_frame() {
     let mut system = boot();
     // Packed even/odd lines, first and last column of the outer row pairs.
     assert!(system.tdo_write_host_ram(FRAME, &0x7C00_03E0_u32.to_be_bytes()));
-    assert!(system.tdo_write_host_ram(VDL - 4, &0x001F_7FFF_u32.to_be_bytes()));
+    // The last pixel uses pen 16 on all three channels, verifying that
+    // the palette replicates high bits even away from the endpoints.
+    assert!(system.tdo_write_host_ram(VDL - 4, &0x001F_4210_u32.to_be_bytes()));
     // As at kernel startup, change only the gates, leaving the ROM's head.
     tamper(&mut system, |m| m.bus.madam.write_word(8, VIDEO_GATES));
     let edge = system.next_tdo_field_cut().edge;
@@ -223,8 +226,8 @@ fn kernel_can_enable_video_and_draw_to_both_ends_of_the_frame() {
                 (22, [0, 255, 0]),
                 (259, [0, 0, 255]),
                 (259, [0, 0, 255]),
-                (260, [255, 255, 255]),
-                (260, [255, 255, 255]),
+                (260, [132, 132, 132]),
+                (260, [132, 132, 132]),
             ]
         );
     }
@@ -413,8 +416,9 @@ fn relocatable_system_requires_both_exact_module_names_before_copy() {
 fn relocation_word_controls_the_name_check() {
     // A BL with a nonzero displacement still requires the names even if
     // the version suggests a fixed kernel. Neither B nor NV BL is valid.
-    let mut rom = system_image((20, 20), false);
+    let mut rom = system_image((20, 20), true);
     put(&mut rom, KERNEL_IMAGE + 4, 0xEB00_0123);
+    rom[OPERATOR_IMAGE + NAME] = 0;
     assert_rejected(rom, "BL without names");
     for (word, case) in [
         (0xEA00_0123, "branch without link"),
@@ -424,6 +428,14 @@ fn relocation_word_controls_the_name_check() {
         put(&mut rom, KERNEL_IMAGE + 4, word);
         assert_rejected(rom, case);
     }
+}
+
+#[test]
+fn relocatable_helper_must_stay_in_reserved_memory() {
+    let mut rom = system_image((24, 225), true);
+    // Clear of all images and stacks, but the kernel frees this page.
+    put(&mut rom, HELPER_COMPONENT + 8, 0x3_C000);
+    assert_rejected(rom, "helper above filesystem");
 }
 
 #[test]

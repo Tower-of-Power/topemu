@@ -74,9 +74,10 @@ nearest file above it, and the highest one to the end of its memory size.
 
 The kernel's relocation word at `0x04` determines how it finds its modules
 (§4.2, §4.3, §4.7). A fixed image has a NOP and may have empty names.
-For a BL, the loader checks that the operator and filesystem follow the
-kernel in that order on 32 KiB page boundaries. The gap after the operator's
-memory image must fit its stack. The names at `0xC0` must match `Operator`
+For a BL, the helper must fit below the kernel stacks, where its memory
+stays reserved for the session (§5.4). The operator and filesystem must
+follow the kernel in that order on 32 KiB page boundaries. The gap after
+the operator's memory image must fit its stack. The names at `0xC0` must match `Operator`
 and `FileSystem` respectively, ignoring ASCII case and stopping at the NUL.
 The loader refuses other relocation encodings. These are structural checks
 inferred from the documented kernel search.
