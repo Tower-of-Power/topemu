@@ -19,9 +19,10 @@ use core::{
 };
 
 use top_core::{
-    Play, Slot, System, av,
+    Slot, System, av,
     channelf::{
-        ChannelF, ChannelFExt, Firmware, Image, LINE_CODES, LINES, Machine, Model, PowerOnError,
+        ChannelF, ChannelFExt, FieldTarget, Firmware, Image, LINE_CODES, LINES, Machine, Model,
+        PowerOnError,
     },
 };
 use top_host_api::{
@@ -40,6 +41,7 @@ use crate::{
     video::CHANNELF_COLOURS,
 };
 
+mod debug;
 mod input;
 #[cfg(test)]
 mod tests;
@@ -67,7 +69,7 @@ const PCM_RATE: Ratio = Ratio {
 const HZ: NonZeroU64 = NonZeroU64::new(161_079_525).unwrap();
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -88,6 +90,9 @@ pub struct ChannelFSession {
     system: System<ChannelF>,
     recovery: Box<Slot<Machine>>,
     instance: NonZeroU64,
+    debugger: debug::Debugger,
+    /// A stop keeps the writer's prefix and the PCM frames of this field.
+    partial: Option<(FieldTarget, av::FieldPrefix)>,
     capture: Capture,
     surface: Surface,
     /// Whether the surface holds a field of the present timeline.
@@ -118,6 +123,8 @@ impl ChannelFSession {
             recovery: Box::new(system.slot()),
             system,
             instance,
+            debugger: debug::Debugger::default(),
+            partial: None,
             capture: Capture::with_capacity(lines, lines, lines * LINE_CODES),
             surface,
             shown: false,
@@ -163,34 +170,43 @@ impl ChannelFSession {
 
     /// Run to the next field boundary. A field entered at a restored cut
     /// that is not a boundary comes out incomplete.
-    fn run_field(&mut self) -> Result<(), top_host_api::StopReason> {
+    fn run_field(&mut self) -> Result<Option<top_host_api::StopReason>, top_host_api::StopReason> {
         let from = self.cut();
         self.digests = None;
         self.capture.view = None;
         self.shown = false;
-        let Some(field) = self.system.channelf_field_target() else {
+        let open = self.partial.take();
+        let Some(field) = open
+            .map(|(field, _)| field)
+            .or_else(|| self.system.channelf_field_target())
+        else {
             return Err(stopped(from, from));
         };
         let pcm = &mut self.capture.pcm;
-        pcm.first = self.system.channelf_audio_position();
-        pcm.frames.clear();
-        pcm.complete = true;
         let mut writer = av::FieldWriter::new(
             &mut self.capture.lines,
             &mut self.capture.spans,
             &mut self.capture.codes,
         );
-        let outcome = self.system.run_channelf_with_output(
-            &mut Play,
+        if let Some((_, prefix)) = open {
+            writer.resume(prefix);
+        } else {
+            pcm.first = self.system.channelf_audio_position();
+            pcm.frames.clear();
+            pcm.complete = true;
+        }
+        let stop = self.debugger.play(
+            &mut self.system,
             field.target,
             &mut self.recovery,
             &mut av::AvSink {
                 video: &mut writer,
                 audio: pcm,
             },
-        );
-        if outcome != top_core::RunOutcome::Reached(field.target) {
-            return Err(stopped(self.system.cut(), field.target));
+        )?;
+        if self.system.cut() != field.target {
+            self.partial = Some((field, writer.prefix()));
+            return Err(stop.unwrap_or_else(|| stopped(self.system.cut(), field.target)));
         }
         let Some(captured) = self.system.channelf_finish_field(field, writer) else {
             return Err(stopped(self.system.cut(), field.target));
@@ -205,11 +221,13 @@ impl ChannelFSession {
         self.capture.projected.clear();
         let info = crate::project(&captured, &mut self.capture.projected);
         self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
-        Ok(())
+        Ok(stop)
     }
 
     /// Forget what belongs to the timeline that was left.
     fn after_restore(&mut self) {
+        self.partial = None;
+        self.debugger.timeline_changed();
         self.capture.view = None;
         self.shown = false;
         self.digests = None;
@@ -353,9 +371,10 @@ impl CoreSession for ChannelFSession {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         out.video = VideoOut::None;
-        if let Err(stop) = self.run_field() {
-            return RunOutcome::Stopped(stop);
-        }
+        let stop = match self.run_field() {
+            Ok(stop) => stop,
+            Err(stop) => return RunOutcome::Stopped(stop),
+        };
         let shown = ctl.phase != ExecutionPhase::Speculative;
         if ctl.video
             && shown
@@ -374,7 +393,7 @@ impl CoreSession for ChannelFSession {
         out.video = self
             .retained_picture()
             .map_or(VideoOut::None, VideoOut::Software);
-        RunOutcome::FrameDone
+        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn save_state(
@@ -417,7 +436,7 @@ impl CoreSession for ChannelFSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

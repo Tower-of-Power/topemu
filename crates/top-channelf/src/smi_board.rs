@@ -215,7 +215,9 @@ impl SmiBoard {
         self.rom_offset(address).is_some() || self.ram_offset(address).is_some()
     }
 
-    fn read(&self, address: u16) -> Option<u8> {
+    /// Read the current ROM bank or RAM without advancing the 3853.
+    #[must_use]
+    pub fn read(&self, address: u16) -> Option<u8> {
         if let Some(offset) = self.rom_offset(address) {
             Some(self.rom[offset])
         } else {

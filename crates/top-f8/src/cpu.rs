@@ -224,6 +224,38 @@ impl F3850 {
         self.state.phase == PHASE_RUN && self.state.row == 0
     }
 
+    /// ROMC lines of the cycles already completed in this instruction.
+    /// A failed branch fetched the operand instead of adding it to PC0.
+    /// A board attaching a debugger can undo reversible counter changes
+    /// on each device, without putting an address inside the CPU.
+    pub fn completed_romc(&self) -> impl Iterator<Item = Romc> + '_ {
+        let count = if self.opcode().is_some() {
+            self.state.row
+        } else {
+            0
+        };
+        (0..count).filter_map(|row| self.step_at(row).map(|step| step.romc))
+    }
+
+    /// Scratchpad destination of the pending cycle, including a write that
+    /// leaves the byte unchanged. Resolve ISAR before any auto-increment.
+    #[must_use]
+    pub fn scratch_write(&self) -> Option<u8> {
+        if let Some(step) = self.step() {
+            return match step.latch {
+                Latch::Scratch(index) => Some(index),
+                _ => None,
+            };
+        }
+        self.opcode()?;
+        match self.op() {
+            Op::StoreA(Reg::Direct(index)) | Op::Ds(Reg::Direct(index)) => Some(index),
+            Op::StoreA(_) | Op::Ds(_) => Some(self.registers().isar & ISAR_MASK),
+            Op::LrJW => Some(9),
+            _ => None,
+        }
+    }
+
     /// True when the instruction in progress has no documented behaviour
     /// (U-4060). It runs as a one-cycle no-operation.
     #[must_use]
@@ -264,7 +296,11 @@ impl F3850 {
 
     /// The pending step, or `None` for the closing cycle.
     fn step(&self) -> Option<Step> {
-        let step = *self.steps().get(usize::from(self.state.row))?;
+        self.step_at(self.state.row)
+    }
+
+    fn step_at(&self, row: u8) -> Option<Step> {
+        let step = *self.steps().get(usize::from(row))?;
         if step.romc == Romc::BranchRelative && !self.state.taken {
             return Some(sequence::BRANCH_NOT_TAKEN);
         }
