@@ -6,6 +6,7 @@
 
 pub mod cps1;
 pub mod cps2;
+pub mod cps3;
 pub mod system32;
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
@@ -116,6 +117,9 @@ pub struct ChdEntry {
 pub struct RomSetDef {
     pub set_name: &'static str,
     pub parent: Option<&'static str>,
+    /// Also search this container for a complete recipe with different
+    /// boot media. It contributes no loads, disks or other dependencies.
+    pub archive_parent: Option<&'static str>,
     pub bios_sets: &'static [&'static str],
     pub device_sets: &'static [&'static str],
     pub sample_set: Option<&'static str>,
@@ -130,6 +134,7 @@ impl RomSetDef {
         Self {
             set_name,
             parent: None,
+            archive_parent: None,
             bios_sets: &[],
             device_sets: &[],
             sample_set: None,

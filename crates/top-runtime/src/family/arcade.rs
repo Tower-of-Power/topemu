@@ -13,7 +13,7 @@ use crate::{
 use std::{io, num::NonZeroU64, path::Path, sync::Arc};
 use top_content::{
     Profile,
-    arcade::{self, Error, MARKER},
+    arcade::{self, CPS3_MARKER, Error, MARKER},
 };
 use top_core::arcade::{BoardId, GameDef, LoadedRegions, REGISTRY, assemble_regions};
 use top_host_api::{
@@ -30,6 +30,8 @@ use top_session::{
     save_set::SaveSet,
 };
 
+#[path = "arcade/cps3.rs"]
+mod cps3;
 #[path = "arcade/mvs.rs"]
 mod mvs;
 
@@ -57,6 +59,9 @@ const SAVES: &[SaveDecl] = &[
         // Rad Mobile supplies a factory image. Other cabinets start erased.
         first: FirstImage::Generated,
     },
+    cps3::EEPROM,
+    cps3::FRAM,
+    cps3::SIMMS,
 ];
 const PORTS: &[PortDecl] = &[
     PortDecl {
@@ -198,6 +203,7 @@ pub(super) fn regions(
 fn descriptor(game: &GameDef) -> &'static [u8] {
     match game.set.set_name {
         "test_board" => MARKER,
+        "cps3_test" => CPS3_MARKER,
         name => name.as_bytes(),
     }
 }
@@ -225,15 +231,21 @@ pub fn game_options(key: &str) -> Vec<OptionDef> {
 fn game(bytes: &[u8]) -> Result<&'static GameDef, StartError> {
     let name = if bytes == MARKER {
         "test_board"
+    } else if bytes == CPS3_MARKER {
+        "cps3_test"
     } else {
         std::str::from_utf8(bytes)
             .ok()
-            .filter(|s| *s != "test_board")
+            .filter(|s| !matches!(*s, "test_board" | "cps3_test"))
             .ok_or_else(|| refused(Error::InvalidMarker))?
     };
-    REGISTRY
+    let game = REGISTRY
         .game(name)
-        .ok_or_else(|| refused(Error::InvalidMarker))
+        .ok_or_else(|| refused(Error::InvalidMarker))?;
+    if game.driver.board_id == BoardId::Cps3 && bytes != CPS3_MARKER {
+        return Err(refused(Error::UnsupportedCartridge(game.set.set_name)));
+    }
+    Ok(game)
 }
 fn dips(start: &StartRequest<'_>, game: &GameDef) -> Result<Vec<u8>, StartError> {
     game.driver
@@ -264,6 +276,13 @@ impl FamilyRuntime for Cabinets {
     }
     fn saves(&self) -> &'static [SaveDecl] {
         SAVES
+    }
+    fn console(&self, _: &Config, key: &str) -> &'static str {
+        if key == crate::content_key::image(CPS3_MARKER) {
+            cps3::CABINET
+        } else {
+            ""
+        }
     }
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
@@ -346,6 +365,9 @@ impl Start {
         .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
     }
     fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
+        if self.game.driver.board_id == BoardId::Cps3 {
+            return cps3::boot(self, saves);
+        }
         let save = cabinet_save(self.game);
         let mut files = saves
             .filter(|_| save.is_some())
@@ -386,6 +408,9 @@ impl FamilyStart for Start {
         Runtime::spawn_with(clock, None, options, move |_| start.boot(saves))
     }
     fn expected_save(&self) -> io::Result<Option<(String, usize)>> {
+        if self.game.driver.board_id == BoardId::Cps3 {
+            return Ok(cps3::eeprom_files()?.memory.map(|name| (name, 128)));
+        }
         let Some(id) = cabinet_save(self.game) else {
             return Ok(None);
         };
@@ -401,7 +426,11 @@ impl FamilyStart for Start {
         }
     }
 }
-runtime_rewind!(ArcadeSession, no_integrity_gate);
+runtime_rewind!(
+    ArcadeSession,
+    no_integrity_gate,
+    default = ArcadeSession::rewind_by_default
+);
 
 impl RuntimeSession for Console {
     fn core(&mut self) -> &mut dyn CoreSession {

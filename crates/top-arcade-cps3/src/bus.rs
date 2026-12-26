@@ -227,13 +227,14 @@ impl Registers {
     }
 
     fn pins(&self) -> Inputs {
+        let reset = self.reset_edge.saturating_sub(1).next_multiple_of(CLOCK);
         Inputs {
             external_break: false,
             reset: AsyncIn {
                 level: 0,
-                edge_id: 0,
-                since: 0,
-                released: None,
+                edge_id: self.reset_edge,
+                since: reset,
+                released: (self.reset_edge != 0).then_some(reset),
             },
             nmi: true,
             irl: Received {
@@ -381,7 +382,9 @@ impl Board {
             wcr: self.cpu.state().peripherals.wcr(),
             held: self.video.busy() || tas,
         };
-        if self.cpu.service_watchdog(&mut bus, &inputs, at) {
+        if self.cpu.service_watchdog(&mut bus, &inputs, at)
+            || self.cpu.external_reset_pending(&inputs)
+        {
             bus.regs.reset_words = 0;
         }
         self.cpu.run_dma_at(&mut bus, 1, limit, at);

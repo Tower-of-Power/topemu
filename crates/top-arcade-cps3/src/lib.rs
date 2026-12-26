@@ -32,6 +32,9 @@
 //!    and its upper bank share one 17-bit index space (single-source \[1]).
 //! 4. The board supplies widths, waits, flash latencies and DMA service
 //!    periods explicitly. No Sega bus timing is inherited.
+//! 5. The diagnostic cabinet pulses SH-2 reset on the next CPU edge.
+//!    Flash, contacts, display and sound keep their clocks and contents.
+//!    The pending pin is saved before the CPU samples it (model, U-5681).
 //!
 //! # Known unknowns
 //! U-5680/5681 cover the SCU variant and bus pins. U-5682/5683/5685
@@ -73,7 +76,7 @@ pub const GRID_HZ: u32 = 175_000_000;
 pub const CRYSTAL_HZ: u32 = 42_954_545;
 pub const BOOT_BYTES: usize = 512 * 1024;
 const CLOCK: u64 = SH2_TICKS as u64;
-const HORIZON: u64 = u64::MAX / audio::SCALE - 1;
+pub const HORIZON: u64 = u64::MAX / audio::SCALE - 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -186,6 +189,15 @@ impl Board {
     }
 
     #[must_use]
+    pub const fn inputs(&self) -> Inputs {
+        self.regs.inputs
+    }
+
+    pub fn reset(&mut self) {
+        self.regs.reset_edge = self.tick() + 1;
+    }
+
+    #[must_use]
     pub fn cpu(&self) -> &Sh7604 {
         &self.cpu
     }
@@ -221,24 +233,41 @@ impl Board {
     }
 
     /// Process ticks in [current, target), up to the representable audio horizon.
-    pub fn advance(&mut self, ticks: u64, mut emit: impl FnMut(u64, Event)) {
+    pub fn advance(&mut self, ticks: u64, emit: impl FnMut(u64, Event)) {
+        self.run(ticks, false, emit);
+    }
+
+    /// End the interval early just after a vertical blank edge so the
+    /// caller can publish the complete raster before the next field.
+    #[must_use]
+    pub fn advance_to_blank(&mut self, ticks: u64, emit: impl FnMut(u64, Event)) -> bool {
+        self.run(ticks, true, emit)
+    }
+
+    fn run(&mut self, ticks: u64, stop_at_blank: bool, mut emit: impl FnMut(u64, Event)) -> bool {
         let target = self.tick().saturating_add(ticks).min(HORIZON);
         while self.regs.tick < target {
             let at = self.tick();
+            let mut blank = false;
             if at % CLOCK == 0 {
                 self.bus_edge(&mut emit);
             }
             self.regs.phase += CRYSTAL_HZ;
             if self.regs.phase > GRID_HZ {
                 self.regs.phase -= GRID_HZ;
-                if self.video.crystal(at, &mut emit) {
+                blank = self.video.crystal(at, &mut emit);
+                if blank {
                     self.set_irq(self.regs.irqs | 2, &mut emit);
                 }
                 self.audio.clock(at, &self.flash, &mut emit);
             }
             self.audio.project(at, &mut emit);
             self.regs.tick += 1;
+            if stop_at_blank && blank {
+                return true;
+            }
         }
+        false
     }
 }
 

@@ -14,7 +14,7 @@ use top_core::{
     Slot, System,
     arcade::{
         Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, NvramKind, PlayerInput,
-        ScreenOrientation, frogger, test_board::RATE,
+        ScreenOrientation, drivers::cps3, frogger, test_board::RATE,
     },
 };
 use top_host_api::{
@@ -37,11 +37,18 @@ pub const NVRAM: SaveId = SaveId {
     at: DevicePath::CONSOLE,
 };
 
-/// Arcade save declarations are append-only. A cabinet presents one
-/// fitted part, either the original battery RAM or the serial EEPROM.
+// Indices 0 and 1 already identify content-owned battery RAM and EEPROM.
+pub const CPS3_EEPROM: SaveId = SaveId { decl: 2, ..NVRAM };
+pub const CPS3_FRAM: SaveId = SaveId { decl: 3, ..NVRAM };
+pub const CPS3_SIMMS: SaveId = SaveId { decl: 4, ..NVRAM };
+
+/// Primary cabinet memory. CPS-3 also has cartridge and SIMM saves.
 #[must_use]
 pub fn cabinet_save(game: &GameDef) -> Option<SaveId> {
     let part = game.driver.nvram.first()?;
+    if game.driver.board_id == BoardId::Cps3 {
+        return Some(CPS3_EEPROM);
+    }
     Some(SaveId {
         decl: u8::from(part.kind == NvramKind::Eeprom93c46),
         ..NVRAM
@@ -78,6 +85,7 @@ pub struct ArcadeSession {
     ports: [PortDevice; 2],
     pause: PauseHandle,
     saves: SaveSet,
+    flash_revision: u64,
     history: Option<state::Timeline>,
     dips: Vec<u8>,
     clock: NonZeroU64,
@@ -96,9 +104,36 @@ impl ArcadeSession {
         instance: NonZeroU64,
     ) -> Result<Self, top_state::StateError> {
         let system = Arcade::from_game(game, regions, dips, kept, instance)?;
+        Ok(Self::started(system, dips))
+    }
+
+    /// Mount independently owned cabinet settings, cartridge FRAM and SIMMs.
+    ///
+    /// # Errors
+    /// Rejects an unsupported cartridge, mismatched base or malformed save.
+    pub fn boot_cps3(
+        game: &'static GameDef,
+        regions: &LoadedRegions,
+        saves: cps3::Saves<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, top_state::StateError> {
+        let system = Arcade::from_cps3(game, regions, saves, instance)?;
+        Ok(Self::started(system, &[]))
+    }
+
+    fn started(system: System<Arcade>, dips: &[u8]) -> Self {
+        let game = system.machine().game();
         let mut saves = SaveSet::new();
         if let Some(id) = cabinet_save(game) {
             saves.add(id, system.machine().nvram());
+        }
+        let mut flash_revision = 0;
+        if let ArcadeMachine::Cps3(board) = system.machine() {
+            if let Some(fram) = board.fram() {
+                saves.add(CPS3_FRAM, fram);
+            }
+            saves.add(CPS3_SIMMS, &board.simms());
+            flash_revision = board.flash_revision();
         }
         let screen = game.driver.screen;
         let visible = screen.visible;
@@ -112,10 +147,10 @@ impl ArcadeSession {
         let refresh = screen.refresh;
         let aspect = match game.driver.board_id {
             BoardId::TestBoard => ASPECT,
-            BoardId::Cps1 | BoardId::Cps2 | BoardId::System32 => ratio(4, 3),
+            BoardId::Cps1 | BoardId::Cps2 | BoardId::Cps3 | BoardId::System32 => ratio(4, 3),
             BoardId::Frogger => ratio(7, 8),
         };
-        Ok(Self {
+        Self {
             recovery: system.slot(),
             system,
             video: Output {
@@ -148,10 +183,18 @@ impl ArcadeSession {
             ],
             pause: PauseHandle::default(),
             saves,
+            flash_revision,
             history: None,
             dips: dips.to_vec(),
-        })
+        }
     }
+
+    /// Large CPS-3 states await the ADR-0071 capture measurements.
+    #[must_use]
+    pub fn rewind_by_default(&self) -> bool {
+        !matches!(self.system.machine(), ArcadeMachine::Cps3(_))
+    }
+
     #[must_use]
     pub const fn cut(&self) -> Time {
         self.system.cut()
@@ -193,17 +236,39 @@ impl ArcadeSession {
     }
     fn restored(&mut self, picture: Option<&crate::HostedRewindPicture>, lineage: Lineage) {
         self.video.samples.clear();
-        if let ArcadeMachine::System32(c) = self.system.machine() {
-            self.video.width = c.visible_width();
+        match self.system.machine() {
+            ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
+            ArcadeMachine::Cps3(c) => self.video.resize_cps3(c.width()),
+            _ => {}
         }
         if let Some(rgb) = self.system.machine().frame_rgb() {
             self.video.restore_rgb(rgb);
         } else {
             self.video.restore(picture);
         }
-        if let Some(id) = cabinet_save(self.system.machine().game()) {
-            self.saves
-                .restored(id, self.system.machine().nvram(), lineage);
+        self.save_media(Some(lineage));
+    }
+
+    fn save_media(&mut self, restored: Option<Lineage>) {
+        if restored == Some(Lineage::Retained) {
+            return;
+        }
+        let mut record = |id, bytes: &[u8]| match restored {
+            Some(lineage) => self.saves.restored(id, bytes, lineage),
+            None => self.saves.confirm(id, bytes),
+        };
+        let machine = self.system.machine();
+        if let Some(id) = cabinet_save(machine.game()) {
+            record(id, machine.nvram());
+        }
+        if let ArcadeMachine::Cps3(board) = machine {
+            if let Some(fram) = board.fram() {
+                record(CPS3_FRAM, fram);
+            }
+            if restored.is_some() || self.flash_revision != board.flash_revision() {
+                record(CPS3_SIMMS, &board.simms());
+                self.flash_revision = board.flash_revision();
+            }
         }
     }
 
@@ -244,7 +309,11 @@ impl CoreSession for ArcadeSession {
         AvInfo {
             width: self.video.width.into(),
             height: self.video.height.into(),
-            max_width: self.video.pitch() / 4,
+            max_width: if matches!(self.system.machine(), ArcadeMachine::Cps3(_)) {
+                cps3::MAX_WIDTH.into()
+            } else {
+                self.video.pitch() / 4
+            },
             max_height: self.video.height.into(),
             aspect: self.video.aspect,
             fps: self.fps,
@@ -342,6 +411,8 @@ impl CoreSession for ArcadeSession {
             // this cut, including the first one of a partial period.
             let first = match self.system.machine().game().driver.board_id {
                 BoardId::Cps2 => scaled.div_ceil(clock),
+                // CPS-3 emits after one full interval. An edge at the cut is pending.
+                BoardId::Cps3 => scaled.saturating_sub(1) / clock,
                 _ => scaled / clock,
             };
             out.audio.push(PcmBatch {
@@ -350,10 +421,8 @@ impl CoreSession for ArcadeSession {
                 frames: pcm,
             });
         }
-        if ctl.phase != ExecutionPhase::Speculative
-            && let Some(id) = cabinet_save(self.system.machine().game())
-        {
-            self.saves.confirm(id, self.system.machine().nvram());
+        if ctl.phase != ExecutionPhase::Speculative {
+            self.save_media(None);
         }
         if let Err(stop) = result {
             return RunOutcome::Stopped(stop);
@@ -425,7 +494,7 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
         BoardId::Cps1 => dip_options(),
-        BoardId::Cps2 => Vec::new(),
+        BoardId::Cps2 | BoardId::Cps3 => Vec::new(),
         BoardId::Frogger => frogger::DIPS
             .switches
             .iter()

@@ -346,3 +346,81 @@ fn system32_expansion_ports_and_four_independent_starts() {
     );
     assert!(session.controls(DevicePath::port(4)).is_none());
 }
+
+fn cps3_session() -> ArcadeSession {
+    let game = REGISTRY.game("cps3_test").unwrap();
+    let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
+    ArcadeSession::boot(game, &regions, &[], None, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn cps3_fractional_fields_and_wide_reset_restore_without_audio_gaps() {
+    let mut session = cps3_session();
+    assert!(!session.rewind_by_default());
+    assert!(session.options().schema().is_empty());
+    assert_eq!(session.av_info().max_width, 496);
+    let mut total = 0;
+    for n in 1..=4_u64 {
+        let sound = run(&mut session, 1);
+        assert_eq!(sound.first, vec![total]);
+        total += sound.frames.len() as u64;
+        let ticks = n * 2730 * 264 * 175_000_000 / 42_954_545 + 1;
+        assert_eq!(session.cut().edge, ticks);
+        assert_eq!(session.frame_number(), n - 1);
+        assert_eq!(total, (ticks * 48_000 - 1) / 175_000_000);
+    }
+    assert_eq!(session.av_info().width, 384);
+    let normal = session.save_named_slot("standard").unwrap();
+    push(&mut session, device(DevicePath::CONSOLE, 64 | 512)).unwrap();
+    push(&mut session, device(DevicePath::port(1), 0x210)).unwrap();
+    session.reset(ResetKind::Soft).unwrap();
+    let audio = run(&mut session, 1);
+    assert_eq!(audio.first, vec![total]);
+    assert_eq!(session.av_info().width, 496);
+    assert_eq!(session.av_info().aspect, ratio(16, 9));
+    let wide = session.save_named_slot("wide").unwrap();
+    let pixels = session.retained_picture().pixels.to_vec();
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&normal))
+        .unwrap();
+    assert_eq!(session.av_info().width, 384);
+    assert_eq!(session.av_info().aspect, ratio(4, 3));
+    let notice = session.saves().take_notice().unwrap();
+    assert_eq!(notice.id, CPS3_EEPROM);
+    assert_eq!(notice.detached, crate::save_set::DetachReason::Loaded);
+    session
+        .load_state(StateContext::File, StateSource::Bytes(&wide))
+        .unwrap();
+    assert_eq!(session.av_info().width, 496);
+    assert_eq!(session.retained_picture().pixels, pixels);
+    assert_eq!(session.system.machine().inputs().players[1].bits, 0x610);
+}
+
+#[test]
+fn cps3_speculation_does_not_confirm_a_cabinet_cartridge_or_flash_write() {
+    let mut session = cps3_session();
+    let mut pcm = Pcm::default();
+    let speculative = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..RETAINED
+    };
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut pcm,
+        effects: &mut NoEffects,
+    };
+    assert_eq!(
+        session.run_frame(speculative, &mut out),
+        RunOutcome::FrameDone
+    );
+    assert_eq!(session.saves().image(CPS3_EEPROM).unwrap(), &[0; 128]);
+    assert_eq!(session.saves().image(CPS3_FRAM).unwrap(), &[0; 512]);
+    assert_eq!(session.saves().image(CPS3_SIMMS).unwrap().len(), 8);
+    run(&mut session, 1);
+    assert_eq!(&session.saves().image(CPS3_EEPROM).unwrap()[..4], &[255; 4]);
+    assert_eq!(&session.saves().image(CPS3_FRAM).unwrap()[..2], &[255; 2]);
+    assert_eq!(
+        session.saves().image(CPS3_SIMMS).unwrap().last(),
+        Some(&0xa5)
+    );
+}

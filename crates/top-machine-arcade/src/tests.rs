@@ -439,3 +439,88 @@ fn cps2_refuses_wrong_board_media_dips_and_battery_before_execution() {
 }
 
 mod system32;
+
+fn cps3_boot() -> System<Arcade> {
+    let game = REGISTRY.game("cps3_test").unwrap();
+    let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
+    Arcade::from_game(game, &regions, &[], None, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn cps3_a_crystal_edge_at_the_cut_belongs_to_the_next_interval() {
+    let driver = crate::drivers::cps3::TEST.driver;
+    let boundary = 175_000_000_u64 * 2730 * 264;
+    assert_eq!(driver.frames_at(boundary), 42_954_544);
+    assert_eq!(driver.next_frame(boundary - 1), Some(boundary + 1));
+    assert_eq!(driver.next_frame(boundary), Some(boundary + 1));
+    assert_eq!(driver.frames_at(boundary + 1), 42_954_545);
+    assert!(driver.next_frame(boundary + 1).unwrap() > boundary + 1);
+}
+
+#[test]
+fn cps3_exact_split_at_reset_mid_scan_and_blank_preserves_stereo_and_pixels() {
+    let mut split = cps3_boot();
+    let mut held = CabinetInput::IDLE;
+    held.players[0].bits = Player::UP | Player::START;
+    held.players[1].bits = Player::BUTTONS;
+    held.switches.bits = Switch::COIN1 | Switch::SERVICE1;
+    split.arcade_set_inputs(held).unwrap();
+    assert_eq!(split.machine().inputs(), held);
+    let first = split.machine().game().driver.next_frame(0).unwrap();
+    let blank = 245 * 2730 * 175_000_000_u64 / 42_954_545;
+    let mut trace = Output::default();
+    for tick in [8, 314_219, blank, blank + 1, first] {
+        let piece = run(&mut split, tick);
+        trace.frames.extend(piece.frames);
+        trace.samples.extend(piece.samples);
+    }
+    assert_eq!(trace.frames.len(), 1);
+    let (at, pixels) = &trace.frames[0];
+    assert_eq!(*at, blank);
+    assert_eq!(pixels.len(), 384 * 224);
+    assert_eq!(pixels[0], 0xfff8_0000);
+    assert_ne!(pixels[1], pixels[0]);
+    assert!(trace.samples.iter().any(|(_, s)| *s == [4096, 2048]));
+    assert!(trace.samples.iter().any(|(_, s)| *s == [-4096, -2048]));
+    assert_eq!(
+        trace.samples.len() as u64,
+        (first * 48_000 - 1) / 175_000_000
+    );
+    let mut whole = cps3_boot();
+    whole.arcade_set_inputs(held).unwrap();
+    assert_eq!(run(&mut whole, first), trace);
+    let mut recovery = whole.slot();
+    assert_eq!(
+        whole.run_until(&mut Play, Time::arcade(u64::MAX), &mut recovery),
+        RunOutcome::InvalidTarget
+    );
+    assert_eq!(whole.cut(), Time::arcade(first));
+}
+
+#[test]
+fn cps3_restore_pending_reset_and_partial_raster_in_file_and_positional_state() {
+    let mut system = cps3_boot();
+    run(&mut system, 8);
+    system.arcade_reset().unwrap();
+    let mut scratch = system.state_scratch();
+    let (size, count) = system.arcade_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system
+        .arcade_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let first = run(&mut system, 300_003);
+    let mut image = vec![0; system.arcade_positional_len()];
+    system.arcade_encode(&mut image, &mut scratch).unwrap();
+    let tail = run(&mut system, 3_000_000);
+    let mut other = cps3_boot();
+    other
+        .arcade_load_file(&file[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(other.cut(), Time::arcade(8));
+    assert_eq!(run(&mut other, 300_003), first);
+    assert_eq!(run(&mut other, 3_000_000), tail);
+    system.arcade_decode(&image, &mut scratch).unwrap();
+    assert_eq!(run(&mut system, 3_000_000), tail);
+    assert_eq!(system.machine().frame_rgb(), other.machine().frame_rgb());
+    assert_eq!(system.machine().nvram(), other.machine().nvram());
+}

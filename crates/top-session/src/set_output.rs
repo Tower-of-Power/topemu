@@ -14,6 +14,11 @@ pub(crate) struct Output {
 }
 impl Sink for Output {
     fn frame_with_width(&mut self, tick: u64, pixels: &[u32], width: u16) {
+        // A System 32 crop retains its full surface. CPS-3 switches
+        // between two packed rasters with different row strides.
+        if pixels.len() != self.pixels.len() / 4 {
+            self.resize_cps3(width);
+        }
         self.width = width;
         Sink::frame(self, tick, pixels);
     }
@@ -25,6 +30,22 @@ impl Sink for Output {
     }
 }
 impl Output {
+    pub(crate) fn resize_cps3(&mut self, width: u16) {
+        if self.width != width {
+            self.width = width;
+            self.pixels = alloc::vec![0; usize::from(width) * usize::from(self.height) * 4].into();
+            let (n, d) = if width == top_core::arcade::drivers::cps3::MAX_WIDTH {
+                (16, 9)
+            } else {
+                (4, 3)
+            };
+            self.aspect = Ratio {
+                numerator: n,
+                denominator: core::num::NonZeroU64::new(d).unwrap(),
+            };
+        }
+    }
+
     // A narrow active area retains the full backing stride.
     pub(crate) fn pitch(&self) -> u32 {
         u32::try_from(self.pixels.len() / usize::from(self.height)).unwrap()
