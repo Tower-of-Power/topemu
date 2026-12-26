@@ -155,7 +155,7 @@ fn write_control(
         ControlRegister::Cacr => {
             let [.., low] = value.to_be_bytes();
             if low & CACR_C != 0 {
-                *cache = Cache::empty();
+                cache.clear();
             } else if low & CACR_CE != 0 {
                 cache.clear_entry(registers.caar);
             }

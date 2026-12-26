@@ -54,6 +54,7 @@
 //!    families stay at the head of the pipe until their executors are
 //!    connected. See also the timing limits in `U-4908`.
 
+mod cache;
 mod dispatch;
 mod frames;
 mod interrupts;
@@ -154,7 +155,7 @@ pub struct Run {
 pub struct Cpu {
     /// Programmer-visible registers.
     pub registers: Registers,
-    /// Instruction cache. Lookup is not connected until C-19.
+    /// Direct-mapped instruction cache, including frozen entries.
     pub cache: Cache,
     /// Sequencer continuation.
     pub sequencer: Sequencer,
@@ -224,7 +225,7 @@ impl Cpu {
         self.registers.vbr = 0;
         self.registers.cacr = 0;
         self.registers.stopped = false;
-        self.cache = crate::state::Cache::empty();
+        self.cache.clear();
         self.sequencer = Sequencer::idle();
         self.bus.transfer = None;
         self.bus.unlock_rmw();
@@ -415,18 +416,7 @@ impl Cpu {
             return;
         };
         if !transfer.write && transfer.purpose == crate::bus::PURPOSE_PREFETCH {
-            self.bus.pipe.holding = transfer.data;
-            self.bus.pipe.holding_address =
-                transfer.address.wrapping_sub(u32::from(transfer.size)) & !3;
-            self.bus.pipe.holding_valid = true;
-            self.take_holding_words();
-            if self.sequencer.place == PLACE_DISPATCH
-                && self.sequencer.mode_field == dispatch::EXCEPTION_PREFETCH
-                && !self.bus.pipe.has_room()
-            {
-                self.sequencer = Sequencer::idle();
-                self.boundary();
-            }
+            self.finish_prefetch(transfer);
             return;
         }
         if !transfer.write && self.pending.reset_step == crate::pending::RESET_SSP {
@@ -471,41 +461,6 @@ impl Cpu {
             address,
             Size::Long,
             crate::bus::FC_SUPERVISOR_PROGRAM,
-        ));
-        true
-    }
-
-    fn take_holding_words(&mut self) {
-        while self.bus.pipe.has_room() {
-            let address = self.bus.pipe.next_address;
-            let Some(word) = self.bus.pipe.holding_word(address) else {
-                break;
-            };
-            self.bus.pipe.push(word, address);
-            self.bus.pipe.next_address = address.wrapping_add(2);
-        }
-    }
-
-    /// True when a prefetch made progress or opened a transfer.
-    fn try_prefetch(&mut self) -> bool {
-        if self.registers.stopped
-            || self.pending.reset_step != crate::pending::RESET_IDLE
-            || self.pending.exception_step != crate::pending::EXCEPTION_IDLE
-            || self.bus.rmw_lock
-            || self.bus.transfer.is_some()
-            || !self.bus.pipe.has_room()
-        {
-            return false;
-        }
-        let address = self.bus.pipe.next_address;
-        if self.bus.pipe.holding_word(address).is_some() {
-            self.take_holding_words();
-            return true;
-        }
-        let aligned_address = address & !3;
-        self.bus.open(BusUnit::prefetch_request(
-            aligned_address,
-            BusUnit::program_space(&self.registers),
         ));
         true
     }
