@@ -89,6 +89,72 @@ fn check(program: &[u32], expected: &[u64]) {
 }
 
 #[test]
+fn fast_multiplies_preserve_every_step_and_stall() {
+    let mut seed = 0x193a_462b_u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let mut exact = Core::default();
+    exact.set_pc(0);
+    for register in &mut exact.vector.registers {
+        for lane in register {
+            *lane = (next() >> 16).try_into().unwrap();
+        }
+    }
+    let mut fast = exact;
+    let (mut reference, mut candidate) = (Program::default(), Program::default());
+    assert!(!reference.fast_multiplies);
+    candidate.fast_multiplies = true;
+    let (mut model_time, mut fast_time) = (Timing::default(), Timing::default());
+    let mut instructions: Memory = [0; 4096];
+    let mut data: Memory = [0; 4096];
+    let mut other = data;
+    // Rewrite IMEM on each lap. Every selector meets every function, with
+    // both source aliases, identical sources and independent registers.
+    for selector in 0..16 {
+        for (index, bytes) in (0_u32..).zip(instructions.chunks_exact_mut(4)) {
+            // Keep registers 0..8 as nonzero sources throughout the run.
+            let (s, t, d) = (next() & 7, 8 + (next() & 7), 16 + (next() & 15));
+            let function = index / 16;
+            let word = match index % 16 {
+                0 => vector(function, d, s, t, selector),
+                1 => transfer(58, LQV, d),
+                2 => vector(function, t, s, t, selector),
+                3 => transfer(50, LQV, d),
+                4 => vector(function, d, d, s, selector),
+                5 => vector(function, d, s, s, selector),
+                6 => imm(ADDI, 1, 1, 1),
+                _ => vector(next() & 15, d, next() & 31, s, next() & 15),
+            };
+            bytes.copy_from_slice(&word.to_be_bytes());
+        }
+        for step in 0..1024 {
+            let expected = exact.step_timed(
+                &mut model_time,
+                &mut reference,
+                &instructions,
+                &mut data,
+                &mut NoRegisters,
+            );
+            let actual = fast.step_timed(
+                &mut fast_time,
+                &mut candidate,
+                &instructions,
+                &mut other,
+                &mut NoRegisters,
+            );
+            assert_eq!(actual, expected, "selector {selector}, step {step}");
+            assert_eq!(fast_time, model_time, "selector {selector}, step {step}");
+            assert_eq!(fast, exact, "selector {selector}, step {step}");
+            assert_eq!(other, data, "selector {selector}, step {step}");
+        }
+    }
+}
+
+#[test]
 fn register_latency() {
     // Two vector instructions, a scalar load, a vector load.
     check(
