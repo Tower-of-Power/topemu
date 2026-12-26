@@ -2,7 +2,7 @@
 //! Instructions cut between their requests on the bus.
 
 use top_state::file::{assert_locked_layout, layout};
-use top_vr4300::cp0::status;
+use top_vr4300::cp0::{cause, status};
 use top_vr4300::{Access, Bus, CPU_CHUNK, CPU_VERSION, Cpu, Delay, Exception, Part, Step};
 
 const CACHED: u64 = 0xffff_ffff_8000_0000;
@@ -156,6 +156,41 @@ fn an_interrupt_waits_for_the_end_of_the_instruction() {
     assert_eq!(cpu.registers.get(7), 9);
     let interrupt = Part::End(Step::Exception(Exception::Interrupt));
     assert_eq!(cpu.part(&mut ram), interrupt);
+}
+
+#[test]
+fn a_fetch_wait_precedes_the_cp0_access() {
+    // MFC0 r7, Count. Compare matches during the fetch, after the check
+    // for interrupts but before the read.
+    let (mut cpu, mut ram) = machine(CACHED, &[0x4007_4800]);
+    cpu.cp0.status = status::IE | cause::IP7;
+    cpu.cp0.compare = 3;
+    assert_eq!(cpu.part(&mut ram), Part::Wait(10));
+    assert_eq!(cpu.part(&mut ram), Part::End(Step::Done(1)));
+    assert_eq!(cpu.registers.get(7), 5);
+    assert!(cpu.cp0.interrupt_pending());
+    assert_eq!(cpu.step(&mut ram), Step::Exception(Exception::Interrupt));
+    assert_eq!(cpu.cp0.epc, CACHED + 4);
+    assert_eq!((cpu.cp0.count, cpu.cp0.count_phase), (6, true));
+
+    // MTC0 r7, Compare clears the match. The new value was also crossed
+    // during the fetch, but was not in force then.
+    let (mut cpu, mut ram) = machine(CACHED, &[0x4087_5800]);
+    cpu.cp0.compare = 3;
+    cpu.registers.set(7, 4);
+    assert_eq!(cpu.step(&mut ram), Step::Done(11));
+    assert_eq!(cpu.cp0.count, 5);
+    assert_eq!(cpu.cp0.cause & cause::IP7, 0);
+}
+
+#[test]
+fn a_fault_keeps_the_fetch_wait_and_the_timer_match() {
+    let (mut cpu, mut ram) = machine(CACHED, &[0x0000_000c]); // SYSCALL
+    cpu.cp0.compare = 5;
+    assert_eq!(cpu.step(&mut ram), Step::Exception(Exception::Syscall));
+    assert_eq!(cpu.cp0.epc, CACHED);
+    assert_eq!(cpu.cp0.count, 6);
+    assert_ne!(cpu.cp0.cause & cause::IP7, 0);
 }
 
 #[test]

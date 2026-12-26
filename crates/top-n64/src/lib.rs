@@ -87,9 +87,12 @@
 //!    repeated there.
 //! 8. The save memory of a cartridge is on its bus or on the joybus, see
 //!    [`cartridge`] and [`flash`].
+//! 9. The processor waits once per cache line transferred to or from
+//!    RDRAM (`single-source (ares)` \[24]). See [`board`] rule 6.
 //!
 //! # Known unknowns
 //!
+//! - U-5103: measured processor bus waits and RDRAM contention.
 //! - U-5155: video interface behaviour for out-of-specification values.
 //! - U-5157: audio lengths of zero or written while two buffers are held.
 //! - U-5158: serial interface 4-byte transfers and address after a transfer.
@@ -173,6 +176,11 @@
 //!     taken.
 //! 23. N64brew wiki, *Joybus Protocol*,
 //!     <https://n64brew.dev/wiki/Joybus_Protocol>.
+//! 24. ares, commit of \[10], under `ares/n64/`: `cpu/cpu.hpp:208-221`
+//!     and `cpu/dcache.cpp:6-20` (line transfers), `cpu/cpu.cpp:78-80,120`
+//!     (two time units per processor clock), `cpu/memory.cpp:129-146,157-174,187-193`,
+//!     `memory/bus.hpp:1-5,43-50`, `mi/bus.hpp:1-7,73-85` and
+//!     `rdram/rdram.hpp:41-59,84-102` (uncached main memory).
 
 #![no_std]
 #![forbid(unsafe_code)]

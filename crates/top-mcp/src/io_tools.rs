@@ -15,7 +15,8 @@ use crate::{
     catalog,
     coverage::Coverage,
     inspect::{hex, write_file},
-    server::{Output, Session},
+    native::NativeBridge,
+    server::{Backend, FrameRemainder, Output, Session},
     visual::{self, Rect},
 };
 
@@ -46,6 +47,55 @@ fn parse_options(value: Option<&Value>) -> Result<BTreeMap<String, String>> {
 }
 
 pub(crate) fn load_rom(server: &mut Server, args: &Args) -> Result<Output> {
+    open(server, args, false)
+}
+
+pub(crate) fn open_session(server: &mut Server, args: &Args) -> Result<Output> {
+    open(server, args, true)
+}
+
+fn open_machine(
+    server: &mut Server,
+    args: &Args,
+    path: &std::path::Path,
+    allow_native: bool,
+) -> Result<Backend> {
+    if args.text("system") == Some("native") {
+        if !allow_native || !server.native_ports {
+            return Err(ToolError::new(
+                "Native executables require session.open with native port support enabled.",
+            ));
+        }
+        if ["bios", "base_dir", "a8", "options"]
+            .iter()
+            .any(|key| args.has(key))
+        {
+            return Err(ToolError::new("Native ports do not accept ROM options."));
+        }
+        return NativeBridge::open(path, args)
+            .map(Box::new)
+            .map(Backend::Native);
+    }
+    if ["args", "cwd", "env", "timeout_ms"]
+        .iter()
+        .any(|key| args.has(key))
+    {
+        return Err(ToolError::new("Process arguments require system native."));
+    }
+    server
+        .opener
+        .open(&LoadRequest {
+            path: path.to_owned(),
+            system: args.text("system").map(str::to_owned),
+            bios: args.text("bios").map(PathBuf::from),
+            base_dir: args.text("base_dir").map(PathBuf::from),
+            a8: args.any("a8").cloned(),
+            options: parse_options(args.any("options"))?,
+        })
+        .map(Backend::Host)
+}
+
+fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> {
     let path = PathBuf::from(args.text("path").unwrap_or_default());
     let raw_name = args.text("name");
     let name = match raw_name {
@@ -60,35 +110,24 @@ pub(crate) fn load_rom(server: &mut Server, args: &Args) -> Result<Output> {
         }
         None => None,
     };
-    let keep_open = args.flag("keep_open", name.is_some());
+    let keep_open = args.flag("keep_open", keep_default || name.is_some());
     if let Some(alias) = &name {
         if alias.starts_with("session-") {
             return Err(ToolError::new(
                 "Session `name` cannot start with `session-` (reserved for handles).",
             ));
         }
-        if keep_open
-            && server
-                .sessions
-                .values()
-                .any(|s| s.name.as_deref() == Some(alias.as_str()))
-        {
+        if server.sessions.values().any(|s| {
+            s.name.as_deref() == Some(alias.as_str())
+                && (keep_open || server.active.as_ref() != Some(&s.handle))
+        }) {
             return Err(ToolError(format!(
                 "A session named `{alias}` is already open. Shut it down first or pick another name."
             )));
         }
     }
-    let options = parse_options(args.any("options"))?;
-    let request = LoadRequest {
-        path: path.clone(),
-        system: args.text("system").map(str::to_owned),
-        bios: args.text("bios").map(PathBuf::from),
-        base_dir: args.text("base_dir").map(PathBuf::from),
-        a8: args.any("a8").cloned(),
-        options,
-    };
     // The open games stay when the new one does not start.
-    let machine = server.opener.open(&request)?;
+    let machine = open_machine(server, args, &path, keep_default)?;
     let info = machine.info();
     let frame = machine.initial_fields();
     let handle = server.next_session();
@@ -110,7 +149,7 @@ pub(crate) fn load_rom(server: &mut Server, args: &Args) -> Result<Output> {
         coverage: Coverage::default(),
         window: None,
         audio: AudioBuffer::default(),
-        time_remainder_frames: 0.0,
+        time_remainder_frames: FrameRemainder::Zero,
         restored_picture: None,
     };
     session.drain_audio();
@@ -133,6 +172,9 @@ pub(crate) fn load_rom(server: &mut Server, args: &Args) -> Result<Output> {
     }
     if let Some(av) = av {
         value["av"] = av;
+    }
+    if let Backend::Native(port) = &session.machine {
+        port.describe(&mut value);
     }
     if !keep_open && let Some(prev) = server.active.take() {
         server.sessions.remove(&prev);
@@ -238,6 +280,9 @@ pub(crate) fn info(server: &mut Server, _: &Args) -> Result<Output> {
             .collect::<Vec<_>>(),
         "status": session.status(),
     });
+    if let Backend::Native(port) = &session.machine {
+        port.describe(&mut value);
+    }
     if let Some(av) = session.av_json() {
         value["av"] = av;
     }
@@ -256,10 +301,6 @@ pub(crate) fn reset(server: &mut Server, args: &Args) -> Result<Output> {
     };
     let session = server.session()?;
     session.power_cycle(kind)?;
-    if kind == ResetKind::PowerOn {
-        session.audio.clear();
-        session.time_remainder_frames = 0.0;
-    }
     Ok(session.status().into())
 }
 
@@ -300,24 +341,28 @@ const NEOGEO_PAD: [&str; 10] = [
     "b", "c", "select", "start", "up", "down", "left", "right", "a", "d",
 ];
 
-fn pad_mask(value: &Value, names: &[&str]) -> Result<u16> {
+fn pad_mask(value: &Value, names: &[impl AsRef<str>]) -> Result<u64> {
     let bit = |name: &str| {
         names
             .iter()
-            .position(|known| known.eq_ignore_ascii_case(name))
-            .map(|bit| 1u16 << bit)
+            .position(|known| known.as_ref().eq_ignore_ascii_case(name))
+            .map(|bit| 1u64 << bit)
             .ok_or_else(|| {
                 ToolError(format!(
                     "No button is named `{name}`. Buttons: {}.",
-                    names.join(", ")
+                    names
+                        .iter()
+                        .map(AsRef::as_ref)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ))
             })
     };
     match value {
         Value::Number(number) => number
             .as_u64()
-            .and_then(|mask| u16::try_from(mask).ok())
-            .ok_or_else(|| ToolError::new("The button mask must fit 16 bits.")),
+            .filter(|&n| names.len() == 64 || n < (1u64 << names.len()))
+            .ok_or_else(|| ToolError(format!("The button mask must fit {} bits.", names.len()))),
         Value::Array(items) => items.iter().try_fold(0, |mask, item| {
             let name = item
                 .as_str()
@@ -338,42 +383,92 @@ fn pad_mask(value: &Value, names: &[&str]) -> Result<u16> {
     }
 }
 
-pub(crate) fn parse_pad_from_object(
-    buttons: Option<&Value>,
-    md_buttons: Option<&Value>,
-    neogeo_buttons: Option<&Value>,
-) -> Result<u16> {
-    match (buttons, md_buttons, neogeo_buttons) {
-        (Some(buttons), None, None) => pad_mask(buttons, &PAD),
-        (None, Some(buttons), None) => pad_mask(buttons, &MD_PAD),
-        (None, None, Some(buttons)) => pad_mask(buttons, &NEOGEO_PAD),
-        _ => Err(ToolError::new(
-            "Give exactly one of `buttons`, `md_buttons` and `neogeo_buttons`.",
-        )),
+pub(crate) fn pressed(names: &[impl AsRef<str>], mask: u64) -> Vec<&str> {
+    names
+        .iter()
+        .enumerate()
+        .filter(|(bit, _)| mask & (1u64 << bit) != 0)
+        .map(|(_, name)| name.as_ref())
+        .collect()
+}
+
+impl Session {
+    pub fn parse_pad(
+        &self,
+        buttons: Option<&Value>,
+        md: Option<&Value>,
+        neo: Option<&Value>,
+    ) -> Result<u64> {
+        let (value, names): (&Value, &[&str]) = match (buttons, md, neo) {
+            (Some(value), None, None) => (value, &PAD),
+            (None, Some(value), None) => (value, &MD_PAD),
+            (None, None, Some(value)) => (value, &NEOGEO_PAD),
+            _ => {
+                return Err(ToolError::new(
+                    "Give exactly one of `buttons`, `md_buttons` and `neogeo_buttons`.",
+                ));
+            }
+        };
+        if let Backend::Native(port) = &self.machine {
+            if buttons.is_some() {
+                return pad_mask(value, port.buttons());
+            }
+            // Named console layouts differ by bit position. Translate by label.
+            let mask = pad_mask(value, names)?;
+            return pad_mask(&json!(pressed(names, mask)), port.buttons());
+        }
+        if value.is_number() {
+            return pad_mask(value, &PAD);
+        }
+        pad_mask(value, names)
+    }
+
+    pub fn send_pad(&mut self, port: u32, mask: u64) -> Result<()> {
+        match &mut self.machine {
+            Backend::Native(bridge) => bridge.set_pad(port, mask),
+            Backend::Host(machine) => machine.input(HostEvent {
+                at: None,
+                kind: HostEventKind::Pad {
+                    port,
+                    buttons: u16::try_from(mask)
+                        .map_err(|_| ToolError::new("The button mask must fit 16 bits."))?,
+                },
+            }),
+        }
+    }
+
+    pub fn set_pad(&mut self, port: u32, mask: u64) -> Result<()> {
+        self.send_pad(port, mask)?;
+        self.pads.insert(port, mask);
+        Ok(())
+    }
+
+    fn pad(&self, port: u32, mask: u64) -> Value {
+        let names = match &self.machine {
+            Backend::Native(bridge) => pressed(bridge.buttons(), mask),
+            Backend::Host(_) => pressed(&PAD, mask),
+        };
+        json!({"port":port,"buttons":names,"mask":mask})
     }
 }
 
 pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
     let port = u32::try_from(args.int("port").unwrap_or(0))
         .map_err(|_| ToolError::new("`port` is too large."))?;
-    let buttons = parse_pad_from_object(
+    let buttons = server.session()?.parse_pad(
         args.any("buttons"),
         args.any("md_buttons"),
         args.any("neogeo_buttons"),
     )?;
     let session = server.session()?;
-    session.machine.input(HostEvent {
-        at: None,
-        kind: HostEventKind::Pad { port, buttons },
-    })?;
-    session.pads.insert(port, buttons);
-    Ok(pad(port, buttons).into())
+    session.set_pad(port, buttons)?;
+    Ok(session.pad(port, buttons).into())
 }
 
 pub(crate) fn tap_input(server: &mut Server, args: &Args) -> Result<Output> {
     let port = u32::try_from(args.int("port").unwrap_or(0))
         .map_err(|_| ToolError::new("`port` is too large."))?;
-    let buttons = parse_pad_from_object(
+    let buttons = server.session()?.parse_pad(
         args.any("buttons"),
         args.any("md_buttons"),
         args.any("neogeo_buttons"),
@@ -385,20 +480,12 @@ pub(crate) fn tap_input(server: &mut Server, args: &Args) -> Result<Output> {
     }
     let session = server.session()?;
     let start_frame = session.frame;
-    session.machine.input(HostEvent {
-        at: None,
-        kind: HostEventKind::Pad { port, buttons },
-    })?;
-    session.pads.insert(port, buttons);
+    session.set_pad(port, buttons)?;
     let hold_out = session.run(hold_frames, None)?;
     let mut frames = hold_out.frames;
     let mut halt = hold_out.halt;
     if halt.is_none() {
-        session.machine.input(HostEvent {
-            at: None,
-            kind: HostEventKind::Pad { port, buttons: 0 },
-        })?;
-        session.pads.insert(port, 0);
+        session.set_pad(port, 0)?;
         if wait_frames > 0 {
             let wait_out = session.run(wait_frames, None)?;
             frames += wait_out.frames;
@@ -407,7 +494,7 @@ pub(crate) fn tap_input(server: &mut Server, args: &Args) -> Result<Output> {
     }
     Ok(json!({
         "port": port,
-        "tapped": pad(port, buttons),
+        "tapped": session.pad(port, buttons),
         "hold_frames": hold_frames,
         "wait_frames": wait_frames,
         "frames": frames,
@@ -428,12 +515,37 @@ pub(crate) fn console_input(server: &mut Server, args: &Args) -> Result<Output> 
         return Err(ToolError::new("`step_frames` must be at most 600."));
     }
     let session = server.session()?;
-    session.machine.console_action(&action)?;
     let mut ran = 0u64;
     let mut halt = None;
-    if step_frames > 0 {
-        let out = session.run(step_frames, None)?;
-        ran = out.frames;
+    if let Backend::Native(bridge) = &session.machine {
+        if step_frames == 0 {
+            return Err(ToolError::new(
+                "A native console pulse needs at least one frame. Use input.set to hold a switch.",
+            ));
+        }
+        let name = if action.eq_ignore_ascii_case("coin1")
+            && !bridge
+                .buttons()
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case("coin1"))
+        {
+            "coin"
+        } else {
+            &action
+        };
+        let pulse = pad_mask(&json!([name]), bridge.buttons())?;
+        let held = session.pads.get(&0).copied().unwrap_or_default();
+        session.set_pad(0, held | pulse)?;
+        let result = session.run(1, None);
+        let release = session.set_pad(0, held);
+        ran = result?.frames;
+        release?;
+    } else {
+        session.machine.console_action(&action)?;
+    }
+    if step_frames > ran {
+        let out = session.run(step_frames - ran, None)?;
+        ran += out.frames;
         halt = out.halt;
     }
     Ok(json!({
@@ -446,22 +558,12 @@ pub(crate) fn console_input(server: &mut Server, args: &Args) -> Result<Output> 
     .into())
 }
 
-fn pad(port: u32, mask: u16) -> Value {
-    let names: Vec<&str> = PAD
-        .iter()
-        .enumerate()
-        .filter(|(bit, _)| mask & (1 << bit) != 0)
-        .map(|(_, name)| *name)
-        .collect();
-    json!({"port": port, "buttons": names, "mask": mask})
-}
-
 pub(crate) fn get_input(server: &mut Server, _: &Args) -> Result<Output> {
-    let pads: Vec<Value> = server
-        .session()?
+    let session = server.session()?;
+    let pads: Vec<Value> = session
         .pads
         .iter()
-        .map(|(&port, &mask)| pad(port, mask))
+        .map(|(&port, &mask)| session.pad(port, mask))
         .collect();
     Ok(json!({"pads": pads}).into())
 }
@@ -614,6 +716,9 @@ pub(crate) fn save_state(server: &mut Server, args: &Args) -> Result<Output> {
 
 pub(crate) fn list_states(server: &mut Server, _: &Args) -> Result<Output> {
     let session = server.session()?;
+    if let Backend::Native(port) = &session.machine {
+        port.require("state")?;
+    }
     let slots: Vec<Value> = session
         .states
         .iter()
@@ -637,18 +742,24 @@ pub(crate) fn list_states(server: &mut Server, _: &Args) -> Result<Output> {
 
 pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
     let session = server.session()?;
+    if let Backend::Native(port) = &session.machine {
+        port.require("state")?;
+    }
     let (state, frame, remainder, restored_pads, restored_picture) =
         if let Some(path) = args.text("path") {
             if args.has("slot") {
                 return Err(ToolError::new("Give either `path` or `slot`."));
             }
-            let state = std::fs::read(path)
-                .map_err(|error| ToolError(format!("Could not read {path}: {error}")))?;
-            // The file does not say which frame it was taken at.
+            let state = match session.machine {
+                Backend::Native(_) => NativeBridge::read_state_file(path)?,
+                Backend::Host(_) => std::fs::read(path)
+                    .map_err(|error| ToolError(format!("Could not read {path}: {error}")))?,
+            };
+            // Only a native port reports the restored frame on the wire.
             (
                 state,
                 args.int("frame").unwrap_or(session.frame),
-                0.0,
+                FrameRemainder::Zero,
                 BTreeMap::new(),
                 None,
             )
@@ -667,7 +778,23 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
                 saved.picture,
             )
         };
-    session.machine.load_state(state)?;
+    session.frame = match &mut session.machine {
+        Backend::Native(bridge) => {
+            let checkpoint = (!args.has("path")).then_some((frame, restored_picture.as_ref()));
+            bridge.restore(state, checkpoint)?;
+            bridge.frame
+        }
+        Backend::Host(machine) => {
+            machine.load_state(state)?;
+            frame
+        }
+    };
+    session.time_remainder_frames = remainder;
+    session.restored_picture = restored_picture;
+    session.audio.clear();
+    session.stopped = None;
+    session.forget_condition_faults();
+    session.seen.clear();
     // Release any ports held after the checkpoint and restore checkpoint pad state.
     let mut ports_to_sync: Vec<u32> = session.pads.keys().copied().collect();
     for &port in restored_pads.keys() {
@@ -677,18 +804,8 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
     }
     for port in ports_to_sync {
         let buttons = restored_pads.get(&port).copied().unwrap_or(0);
-        let _ = session.machine.input(HostEvent {
-            at: None,
-            kind: HostEventKind::Pad { port, buttons },
-        });
+        session.set_pad(port, buttons)?;
     }
     session.pads = restored_pads;
-    session.frame = frame;
-    session.time_remainder_frames = remainder;
-    session.restored_picture = restored_picture;
-    session.audio.clear();
-    session.stopped = None;
-    session.forget_condition_faults();
-    session.seen.clear();
     Ok(session.status().into())
 }

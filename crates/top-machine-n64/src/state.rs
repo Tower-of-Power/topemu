@@ -136,6 +136,24 @@ impl Parameters {
         let model = model(standard, expansion_pak, boot_rom, lockout, save, clock);
         let media = [medium(cartridge), medium(boot_rom)];
         let tables = Machine::resource_table().fingerprint();
+        let fingerprint = Self::fingerprint(standard, model, tables, &media, BEHAVIOUR_EPOCH);
+        Self {
+            standard,
+            lockout,
+            model,
+            media,
+            tables,
+            fingerprint,
+        }
+    }
+
+    fn fingerprint(
+        standard: Standard,
+        model: [u8; MODEL_BYTES],
+        tables: u64,
+        media: &[Medium; 2],
+        epoch: u16,
+    ) -> [u8; 16] {
         let power = PowerOn::default();
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
@@ -145,22 +163,15 @@ impl Parameters {
         hash.update(timebase(standard).ticks_per_second().to_be_bytes());
         hash.update([power.profile as u8]);
         hash.update(power.seed.to_be_bytes());
-        hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
+        hash.update(epoch.to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
-        for medium in &media {
+        for medium in media {
             hash.update(medium.hash);
             hash.update(medium.len.to_be_bytes());
         }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
-        Self {
-            standard,
-            lockout,
-            model,
-            media,
-            tables,
-            fingerprint,
-        }
+        fingerprint
     }
 
     pub(crate) const fn standard(&self) -> Standard {
@@ -749,6 +760,13 @@ impl Stateful for Machine {
 }
 
 impl FileMachine for Machine {
+    fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
+        // Epoch 1 has the same layout. Keep the saved deadline and any
+        // uncounted wait. Only new requests use the new line costs.
+        let p = &self.params;
+        (epoch == 1).then(|| Parameters::fingerprint(p.standard, p.model, p.tables, &p.media, 1))
+    }
+
     fn admits_file(&self, s: &Scalars) -> Result<(), StateError> {
         if self.plugs.transfers.each_ref().map(|slot| slot.unit) != s.transfer_units() {
             return Err(StateError::IncompatibleOption(OTHER_TRANSFER));
