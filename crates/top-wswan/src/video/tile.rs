@@ -3,6 +3,7 @@
 //! are 8 by 8 dots. Every decoder returns the eight colour indexes of one
 //! row, leftmost first.
 
+use super::line::RAM_BYTES;
 use crate::map::{TILES_2BPP_BASE, TILES_4BPP_BASE};
 
 /// Layout of the tile bytes.
@@ -108,4 +109,34 @@ pub const fn flip_row(row: [u8; 8]) -> [u8; 8] {
     [
         row[7], row[6], row[5], row[4], row[3], row[2], row[1], row[0],
     ]
+}
+
+/// Decodes all 8 rows of one tile from internal RAM into 64 colour indices,
+/// row-major, without flips.
+#[must_use]
+pub fn decode_tile(ram: &[u8; RAM_BYTES], format: TileFormat, tile: u16) -> [u8; 64] {
+    let mut pixels = [0u8; 64];
+    for row in 0..8u8 {
+        let at = format.row_address(tile, row, false);
+        let decoded = match format {
+            TileFormat::Planar2 => {
+                planar2_row([ram[usize::from(at)], ram[usize::from(at.wrapping_add(1))]])
+            }
+            TileFormat::Planar4 => planar4_row([
+                ram[usize::from(at)],
+                ram[usize::from(at.wrapping_add(1))],
+                ram[usize::from(at.wrapping_add(2))],
+                ram[usize::from(at.wrapping_add(3))],
+            ]),
+            TileFormat::Packed4 => packed4_row([
+                ram[usize::from(at)],
+                ram[usize::from(at.wrapping_add(1))],
+                ram[usize::from(at.wrapping_add(2))],
+                ram[usize::from(at.wrapping_add(3))],
+            ]),
+        };
+        let start = usize::from(row) * 8;
+        pixels[start..start + 8].copy_from_slice(&decoded);
+    }
+    pixels
 }

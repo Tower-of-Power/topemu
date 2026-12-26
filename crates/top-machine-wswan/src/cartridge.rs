@@ -77,6 +77,12 @@ impl SerialEeprom {
         }
     }
 
+    /// Port-side state without side effects.
+    #[must_use]
+    pub const fn port(&self) -> &eeprom::Port {
+        &self.latches.port
+    }
+
     /// Reads port `offset` (0..=4) of the interface.
     #[must_use]
     pub const fn read(&self, offset: u8) -> u8 {
@@ -365,6 +371,95 @@ impl Cartridge {
 
     const fn is_2003(&self) -> bool {
         matches!(self.mapper, Mapper::Bandai2003)
+    }
+
+    /// Bank registers without side effects.
+    #[must_use]
+    pub const fn banks(&self) -> Banks {
+        self.registers.banks
+    }
+
+    /// General-purpose output pin direction latch (port `0xCC`).
+    #[must_use]
+    pub const fn pin_direction(&self) -> u8 {
+        self.registers.pin_direction
+    }
+
+    /// General-purpose output pin level latch (port `0xCD`).
+    #[must_use]
+    pub const fn pin_level(&self) -> u8 {
+        self.registers.pin_level
+    }
+
+    /// Whether port `0xCE` bit 0 maps ROM/flash into the save window.
+    #[must_use]
+    pub const fn rom_in_save_window(&self) -> bool {
+        self.registers.rom_in_save_window
+    }
+
+    /// Flash controller state, if the development flash part is fitted.
+    #[must_use]
+    pub const fn flash_state(&self) -> Option<Flash> {
+        match self.flash {
+            Some((flash, _)) => Some(flash),
+            None => None,
+        }
+    }
+
+    /// Byte of the ROM windows (`0x20000-0xFFFFF`) without side effects.
+    #[must_use]
+    pub fn peek_rom(&self, address: u32) -> Option<u8> {
+        self.registers
+            .banks
+            .rom_offset(self.rom.len(), address)
+            .and_then(|offset| self.rom().get(offset).copied())
+    }
+
+    /// Byte of the save RAM window (`0x10000-0x1FFFF`) without side effects.
+    #[must_use]
+    pub fn peek_save(&self, address: u32) -> Option<u8> {
+        if self.registers.rom_in_save_window {
+            return self
+                .registers
+                .banks
+                .rom_offset_in_save_window(self.rom.len(), address)
+                .and_then(|offset| self.rom().get(offset).copied());
+        }
+        self.registers
+            .banks
+            .ram_offset(self.save.len(), address)
+            .and_then(|offset| self.save.get(offset))
+    }
+
+    /// Reads port `index` (`0xC0-0xFF`) without side effects, or `None` when
+    /// nothing answers.
+    #[must_use]
+    pub fn peek_port(&self, index: u8) -> Option<u8> {
+        let registers = &self.registers;
+        let banks = &registers.banks;
+        Some(match index {
+            port::CART_BANK_LINEAR | port::CART_BANK_LINEAR_MIRROR => banks.linear,
+            port::CART_BANK_RAM => banks.ram as u8,
+            port::CART_BANK_ROM0 => banks.rom0 as u8,
+            port::CART_BANK_ROM1 => banks.rom1 as u8,
+            port::CART_EEPROM_DATA..=port::CART_EEPROM_CONTROL => {
+                let (_, eeprom) = self.eeprom.as_ref()?;
+                eeprom.read(index - port::CART_EEPROM_DATA)
+            }
+            _ if !self.is_2003() => return None,
+            port::CART_RTC_COMMAND => self.rtc.peek_status(),
+            port::CART_RTC_DATA => self.rtc.peek_data(),
+            port::CART_FLASH_ENABLE => u8::from(registers.rom_in_save_window),
+            port::CART_GPO_DIRECTION => registers.pin_direction,
+            port::CART_GPO_DATA => registers.pin_level & registers.pin_direction,
+            0xD0 => banks.ram as u8,
+            0xD1 => (banks.ram >> 8) as u8,
+            0xD2 => banks.rom0 as u8,
+            0xD3 => (banks.rom0 >> 8) as u8,
+            0xD4 => banks.rom1 as u8,
+            0xD5 => (banks.rom1 >> 8) as u8,
+            _ => return None,
+        })
     }
 
     /// Reads port `index`, `0xC0-0xFF`, or `None` when nothing answers.

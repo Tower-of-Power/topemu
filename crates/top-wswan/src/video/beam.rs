@@ -156,6 +156,36 @@ impl Beam {
         &self.sprites
     }
 
+    /// Registers latched at the start of the current line.
+    #[must_use]
+    pub const fn latched(&self) -> &Registers {
+        &self.latched
+    }
+
+    /// Video mode latched at the start of line 0.
+    #[must_use]
+    pub const fn mode(&self) -> VideoMode {
+        self.mode
+    }
+
+    /// Dots of the composed line already shown on the panel.
+    #[must_use]
+    pub const fn shown(&self) -> usize {
+        self.shown
+    }
+
+    /// Words of the sprite table copied so far during line 144.
+    #[must_use]
+    pub const fn copied_sprite_words(&self) -> usize {
+        self.copied
+    }
+
+    /// Sprite count latched at the start of line 144.
+    #[must_use]
+    pub const fn sprite_count(&self) -> u8 {
+        self.sprite_count
+    }
+
     /// Shows the dots due before clock `until` of line `regs.line`.
     pub fn show(
         &mut self,

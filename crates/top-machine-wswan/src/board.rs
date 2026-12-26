@@ -401,13 +401,125 @@ impl Board {
     /// Port `0x1A`: the panel block as written, the volume segments, and for
     /// 128 frames after the sound button the icon of the output in use.
     /// `single-source (Mesen2)`: `ref: Mesen2@b9fa69dd:Core/WS/WsPpu.cpp:440-477`.
-    fn icon_status(&self) -> u8 {
+    #[must_use]
+    pub fn icon_status(&self) -> u8 {
         let output = match (self.volume_icons, self.sound.headphones) {
             (0, _) => 0,
             (_, true) => 0x02,
             (_, false) => 0x10,
         };
         self.ports[0x1A] | self.sound.volume_segments() << 2 | output
+    }
+
+    /// Internal RAM storage as a fixed-size 64 KiB array.
+    #[must_use]
+    pub fn ram_bytes(&self) -> &[u8; RAM_BYTES] {
+        array(&self.ram)
+    }
+
+    /// Port `0xB5` as read at the last vertical-blank key check.
+    #[must_use]
+    pub const fn key_read(&self) -> u8 {
+        self.key_read
+    }
+
+    /// Remaining frames that the console sound icon stays lit.
+    #[must_use]
+    pub const fn volume_icons(&self) -> u8 {
+        self.volume_icons
+    }
+
+    /// General DMA registers (`0x40-0x48`) without side effects.
+    #[must_use]
+    pub const fn general_dma(&self) -> dma::General {
+        dma::General {
+            source: self.transfer_source(),
+            destination: u16::from_le_bytes([self.ports[0x44], self.ports[0x45]]),
+            length: self.transfer_length(),
+            control: self.ports[port::GDMA_CONTROL as usize],
+        }
+    }
+
+    /// Whether a running general DMA has passed its set-up phase.
+    #[must_use]
+    pub const fn general_dma_moving(&self) -> bool {
+        self.moving
+    }
+
+    /// Reads one byte from the 20-bit physical address space without wait
+    /// states, flash status toggles or other side effects.
+    #[must_use]
+    pub fn peek_memory(&self, address: u32) -> u8 {
+        match self.region(address) {
+            Region::InternalRam => self.ram.get((address & 0xFFFF) as usize),
+            Region::InternalOpen => None,
+            Region::Save => self.cartridge.peek_save(address),
+            Region::Rom0 | Region::Rom1 | Region::RomLinear => self.cartridge.peek_rom(address),
+            Region::BootRom => {
+                let offset = (address & map::ADDRESS_MASK) - self.model.boot_rom_base();
+                self.boot_rom
+                    .as_deref()
+                    .and_then(|image| image.get(offset as usize).copied())
+            }
+        }
+        .unwrap_or(OPEN_MEMORY_VALUE)
+    }
+
+    /// Reads one I/O port without advancing units, clearing the serial receive
+    /// flag, or adding wait states.
+    #[must_use]
+    pub fn peek_port(&self, number: u16) -> u8 {
+        let index = number as u8;
+        match map::port_owner(number) {
+            PortOwner::Soc => self.soc_peek(index),
+            PortOwner::InternalEeprom => match index {
+                port::EEPROM_DATA..=port::EEPROM_CONTROL => {
+                    self.eeprom.read(index - port::EEPROM_DATA)
+                }
+                _ => self.open_port(),
+            },
+            PortOwner::Cartridge => self
+                .cartridge
+                .peek_port(index)
+                .unwrap_or_else(|| self.open_port()),
+            PortOwner::Open => self.open_port(),
+        }
+    }
+
+    fn soc_peek(&self, index: u8) -> u8 {
+        if !map::soc_port_exists(self.model, index) || map::soc_port_write_only(index) {
+            return self.open_port();
+        }
+        match index {
+            0x40..=0x53 if !self.colour_mode() => 0,
+            0x4A..=0x53 => self.sound_dma.read(index),
+            0x6A | 0x6B | 0x80..=0x9E => self.sound.read(index),
+            0x1A => self.icon_status(),
+            port::SYSTEM_CONTROL_3 => {
+                SystemControl3::written(self.model, self.ports[usize::from(index)]).0
+            }
+            port::IRQ_ACKNOWLEDGE => 0,
+            port::LINE_CURRENT => self.line,
+            0x00..=0x3F => regs::read(self.colour_mode(), index, self.ports[usize::from(index)]),
+            port::SYSTEM_CONTROL_2 => self.system2.0,
+            port::SYSTEM_CONTROL => self.system.0,
+            port::TIMER_CONTROL => self.timer_control.0,
+            0xA4 => self.hblank_timer.reload() as u8,
+            0xA5 => (self.hblank_timer.reload() >> 8) as u8,
+            0xA6 => self.vblank_timer.reload() as u8,
+            0xA7 => (self.vblank_timer.reload() >> 8) as u8,
+            0xA8 => self.hblank_timer.counter() as u8,
+            0xA9 => (self.hblank_timer.counter() >> 8) as u8,
+            0xAA => self.vblank_timer.counter() as u8,
+            0xAB => (self.vblank_timer.counter() >> 8) as u8,
+            port::IRQ_VECTOR => self.irq.read_vector(),
+            port::IRQ_ENABLE => self.irq.enable(),
+            port::IRQ_STATUS => self.irq.pending(),
+            port::KEYS => keys::read(self.key_select, self.held),
+            port::SERIAL_DATA => self.serial.receive_buffer(),
+            port::SERIAL_CONTROL => self.serial.status().0,
+            _ => self.ports[usize::from(index)],
+        }
     }
 
     fn serial_lines(&mut self) {

@@ -128,6 +128,7 @@ extern crate alloc;
 pub mod board;
 pub mod boot;
 pub mod cartridge;
+pub mod debug;
 mod machine;
 mod output;
 mod run;

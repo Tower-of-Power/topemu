@@ -27,8 +27,13 @@ use top_host_api::{
     controls::{admit_device, admit_path},
 };
 
-use crate::{PauseHandle, md::NoMemory, save_set::SaveSet, system::stopped};
+use crate::{
+    PauseHandle, md::NoMemory, save_set::SaveSet, state::positional_error, system::stopped,
+};
 
+mod debug;
+#[cfg(test)]
+mod debug_tests;
 pub mod devices;
 mod present;
 mod saves;
@@ -54,7 +59,7 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 }
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -222,6 +227,17 @@ impl WswanSession {
     /// Duration of the last retained frame step, including any joined fields.
     pub fn take_step_ticks(&mut self) -> Option<u64> {
         self.step_ticks.take()
+    }
+
+    /// Canonical state hash of the machine at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    pub fn state_hash(&mut self) -> Result<top_state::StateHash, StateError> {
+        let (mut scratch, mut cache) = self.system.hash_tools();
+        self.system
+            .state_hash(&mut scratch, &mut cache)
+            .map_err(positional_error)
     }
 
     fn advance(&mut self, audio: Option<&mut dyn AudioSink>) -> bool {
@@ -403,7 +419,7 @@ impl CoreSession for WswanSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

@@ -218,4 +218,28 @@ impl Port {
     pub const fn receive_line(&self) -> bool {
         Control(self.control).enable() && self.receive_status & RECEIVED != 0
     }
+
+    /// Stored control bits (bits 7 and 6 of port `0xB3`).
+    #[must_use]
+    pub const fn control(&self) -> u8 {
+        self.control
+    }
+
+    /// Byte last written to the send buffer (port `0xB1`).
+    #[must_use]
+    pub const fn send_buffer(&self) -> u8 {
+        self.send_buffer
+    }
+
+    /// Processor clocks remaining until the send buffer empties.
+    #[must_use]
+    pub const fn send_clocks(&self) -> u16 {
+        self.send_clocks
+    }
+
+    /// Byte in the receive buffer without clearing the received flag.
+    #[must_use]
+    pub const fn receive_buffer(&self) -> u8 {
+        self.receive_buffer
+    }
 }

@@ -42,6 +42,12 @@ impl Held {
     /// Every button.
     const ALL: u16 = 0x0FF7;
 
+    /// Raw 12-bit button mask.
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.bits
+    }
+
     /// Whether no other bit is set.
     #[must_use]
     pub const fn valid(self) -> bool {
