@@ -28,6 +28,22 @@ const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 const RAM_CODE: u16 = 0x0600;
 const BIOS_GATE: &str = "TOPEMU_A5200_BIOS";
 
+fn stock_bios() -> Option<Vec<u8>> {
+    use std::io::{self, Write};
+
+    let Some(path) = env::var_os(BIOS_GATE) else {
+        // Write directly so a passing test still reports its skip in JUnit.
+        writeln!(io::stderr(), "SKIP Atari 5200 stock boot: set {BIOS_GATE}").unwrap();
+        return None;
+    };
+    let bios = fs::read(path).unwrap();
+    assert_eq!(
+        format!("{:x}", Sha1::digest(&bios)),
+        "6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530"
+    );
+    Some(bios)
+}
+
 // Machine-code form of firmware/a5200-testboot/reset.s. The vectors and
 // fill follow monitor.cfg. This keeps synthetic CI independent of ca65.
 fn testboot() -> [u8; 2048] {
@@ -833,10 +849,9 @@ fn without_polls(entries: impl Iterator<Item = (u16, u8)>) -> Vec<(u16, u8)> {
 // the comparison uses that probe and a separate run checks the hello logo path.
 #[test]
 fn a5200_stock_bios_pc_and_vcount_oracle() {
-    let Some(bios) = env::var_os(BIOS_GATE) else {
+    let Some(bios) = stock_bios() else {
         return;
     };
-    let bios = fs::read(bios).unwrap();
     let oracle = PathBuf::from(
         env::var_os("TOPEMU_A5200_ORACLE_DIR")
             .expect("directory with verified ORACLE0 reset.csv and probe.a52"),
@@ -850,10 +865,6 @@ fn a5200_stock_bios_pc_and_vcount_oracle() {
     assert_eq!(
         format!("{:x}", Sha256::digest(&rows)),
         "b64124620a3b762d31ce7f2422ea0e63fd732f163e18b40669117d0f7e4f3ffb"
-    );
-    assert_eq!(
-        format!("{:x}", Sha1::digest(&bios)),
-        "6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530"
     );
     let mut sys = System::a5200_power_on(
         Config::default(),

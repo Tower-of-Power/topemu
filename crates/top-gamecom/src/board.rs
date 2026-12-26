@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The core, its peripherals and the memories on one bus (crate header,
-//! memory map and quirks 2, 8 and 9).
+//! memory map and quirks 2, 8, 9 and 13).
 
 use alloc::boxed::Box;
 
@@ -219,6 +219,16 @@ pub struct Elapsed {
     pub main: bool,
 }
 
+/// Logic levels at the serial connector, seen from the console (quirk 13).
+/// High is idle in both directions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct SerialPins {
+    /// What the external device drives on `RxDB`.
+    pub rx: bool,
+    /// What the console drives on `TxDB`.
+    pub tx: bool,
+}
+
 /// Why the firmware images are refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum FirmwareError {
@@ -280,11 +290,28 @@ impl Board {
         true
     }
 
-    /// The reset button: the core and the peripherals. Memory keeps its
-    /// content.
+    /// Sample the connector without reading or acknowledging a register.
+    #[must_use]
+    pub const fn serial_pins(&self) -> SerialPins {
+        let uart = &self.memory.registers.uart;
+        SerialPins {
+            rx: uart.receive_pin,
+            tx: uart.transmit_pin(),
+        }
+    }
+
+    /// Drive the receive line until the next change. `None` releases it.
+    pub fn set_serial_rx(&mut self, drive: Option<bool>) {
+        self.memory.registers.uart.receive_pin = drive.unwrap_or(true);
+    }
+
+    /// The reset button resets the core and peripherals. Memory keeps its
+    /// content and the external receive line keeps its level.
     pub fn reset(&mut self) {
+        let rx = self.serial_pins().rx;
         self.cpu.reset();
         self.memory.registers = RegisterFile::reset();
+        self.memory.registers.uart.receive_pin = rx;
     }
 
     /// Accept a request, then run one instruction, one block copy, or a
@@ -298,6 +325,37 @@ impl Board {
     /// # Errors
     /// Stops on an instruction that is not established.
     pub fn step(&mut self, budget: u32) -> Result<Elapsed, Unsupported> {
+        self.step_with_serial(budget, |_, _| {})
+    }
+
+    /// Like [`Self::step`], with each change the console drives on the
+    /// serial connector. Offsets count main-oscillator periods. A CPU
+    /// write or watchdog reset precedes the timer matches of this step
+    /// (offset zero, ADR-0052 §4).
+    ///
+    /// # Errors
+    /// Stops on an instruction that is not established.
+    pub fn step_with_serial(
+        &mut self,
+        budget: u32,
+        mut tx: impl FnMut(u32, bool),
+    ) -> Result<Elapsed, Unsupported> {
+        let before = self.serial_pins().tx;
+        let elapsed = self.begin_step(budget)?;
+        let high = self.serial_pins().tx;
+        if high != before {
+            tx(0, high);
+        }
+        if elapsed.periods != 0 {
+            self.memory
+                .registers
+                .run_with_serial(elapsed.periods, elapsed.main, tx);
+        }
+        Ok(elapsed)
+    }
+
+    /// Run the core and determine the interval the peripherals must cover.
+    fn begin_step(&mut self, budget: u32) -> Result<Elapsed, Unsupported> {
         match self.memory.registers.watchdog.take_expiry() {
             Some(Expiry::Reset) => self.reset(),
             Some(Expiry::Interrupt) => {
@@ -315,14 +373,19 @@ impl Board {
         if memory.registers.clock.warm_up != 0 {
             let ticks = budget.clamp(1, memory.registers.clock.warm_up);
             memory.registers.clock.warm_up -= ticks;
-            memory.registers.run(ticks, true);
             return Ok(Elapsed {
                 periods: ticks,
                 main: true,
             });
         }
-        let main = memory.registers.clock.main_runs();
-        let elapsed = |periods| Ok(Elapsed { periods, main });
+        // A clock change at STOP takes effect on the following step.
+        let clock = memory.registers.clock;
+        let elapsed = |cycles| {
+            Ok(Elapsed {
+                periods: cycles * clock.ticks(),
+                main: clock.main_runs(),
+            })
+        };
         let registers = self.cpu.registers();
         if let Some(source) = memory
             .registers
@@ -335,17 +398,16 @@ impl Board {
         }
         match self.cpu.step(memory) {
             Step::Done { cycles, .. } => {
-                let ticks = memory.registers.advance(u32::from(cycles));
                 if self.cpu.standby() == Standby::Stopped && memory.registers.clock.stop() {
                     // STOP changed the clock instead of stopping.
                     self.cpu.wake();
                 }
-                elapsed(ticks)
+                elapsed(u32::from(cycles))
             }
             Step::Illegal { .. } => {
                 self.cpu
                     .interrupt(memory, Source::IllegalInstruction.vector());
-                elapsed(memory.registers.advance(TRAP_CYCLES))
+                elapsed(TRAP_CYCLES)
             }
             Step::Unsupported { opcode } => Err(Unsupported {
                 address: self.cpu.registers().pc,
@@ -357,7 +419,6 @@ impl Board {
                     .registers
                     .until_request(false)
                     .map_or(limit, |request| request.min(limit));
-                memory.registers.run(ticks, false);
                 Ok(Elapsed {
                     periods: ticks,
                     main: false,
@@ -367,13 +428,12 @@ impl Board {
                 if memory.copy_block() {
                     return elapsed(0);
                 }
-                let clock = memory.registers.clock;
                 let limit = (budget / clock.ticks()).clamp(1, MAX_ADVANCE);
                 let cycles = memory
                     .registers
                     .until_request(clock.main_runs())
                     .map_or(limit, |request| request.div_ceil(clock.ticks()).min(limit));
-                elapsed(memory.registers.advance(cycles))
+                elapsed(cycles)
             }
         }
     }
