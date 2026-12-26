@@ -38,8 +38,9 @@ A client that takes a command, for example:
 }
 ```
 
-The server has the file access of the user who starts it: it opens the paths a
-client names, and writes to the ones a client gives as `path` or `base_dir`.
+Only connect trusted clients and run trusted scripts. The server opens and
+writes local files with the permissions of the user who starts it. A native
+session can also launch a local executable with those permissions.
 
 ## A first session
 
@@ -56,14 +57,41 @@ for cross-port comparisons, and address any session by handle or alias via the
 `session` argument (or switch the default with `session.select`). Saves are
 discarded unless `base_dir` is given.
 
+## Native PC ports
+
+Use `session.open` with `{"system":"native","path":"/ports/demo","name":"pc"}`
+to start a trusted [Native Port Bridge v1](native-port-bridge.md) executable.
+The default argument is `--topemu-bridge`. Optional `args` replaces that
+argument list, `cwd` sets the working directory, `env` supplies string
+overrides and `timeout_ms` sets the per-request deadline (default 30000).
+The same tool can open emulated games. It keeps existing sessions by
+default. `session.close` is an alias for `session.shutdown`.
+
+Read `session.info` for the port's buttons, capabilities, current geometry
+and exact frame rate. Step at least once for a picture. Compare with
+`compare.step` using `frames` or `duration_ms`, then use `compare.frames` or
+`compare.audio`. `compare.pixel` takes `a`, `b`, `x` and `y` in unscaled
+picture coordinates and reports RGB and the signed B minus A difference.
+`compare.palette` reports dominant colors and counts of shared and exclusive
+RGB values, optionally within `crop_a` and `crop_b`.
+
+A port may offer `state` for checkpoints and best-frame restoration,
+`inspect` for port-defined data via `native.inspect` with an optional string
+or object `query`, and `memory` for named regions. Use `mem.spaces` to list
+them and `mem.read` or `mem.write` with `region`, `offset` and `len` or
+`bytes`. Without state support set `restore_best: false` when searching a
+native session. CPU steps, breakpoints and instruction traces need an
+emulated processor.
+
 ## Tools
 
 | Group | Tools |
 | --- | --- |
-| Session | `session.load_rom`, `session.list`, `session.select`, `session.info`, `session.options`, `session.reset`, `session.set_option`, `session.shutdown`, `session.load_module` (does nothing) |
+| Session | `session.open`, `session.close`, `session.load_rom`, `session.list`, `session.select`, `session.info`, `session.options`, `session.reset`, `session.set_option`, `session.shutdown`, `session.load_module` (does nothing) |
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
-| Memory | `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Native ports | `native.inspect` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
 | Watchpoints | `watchpoint.create`, `watchpoint.list`, `watchpoint.delete`, and `watch.create`, `watch.list`, `watch.clear`, `watch.delete` |
 | Instruction trace | `trace.enable`, `trace.get`, `trace.clear`, `trace.disable` |
@@ -73,7 +101,7 @@ discarded unless `base_dir` is given.
 | Input and media | `input.set`, `input.tap`, `input.console`, `input.get`, `media.tray`, `media.insert` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM) |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
-| Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame` |
+| Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
 | States | `state.save`, `state.list`, `state.load` |
 | Scripts | `script.run`, `script.record_start`, `script.record_stop` |
 
@@ -85,7 +113,9 @@ an error, never ignored.
 An address is a JSON number, `0x` or `$` hexadecimal text, or a symbol where the
 game has them. Decimal digits sent as text are refused as ambiguous.
 
-Without `memory`, an address is on the processor's bus. With `memory`, it counts
+The read and write tools accept `offset` as an alias for `address`. Reads
+also accept `len` for `length`. On emulated systems, without `memory`, an
+address is on the processor's bus. With `memory`, it counts
 from the start of that memory. `memory.list` gives the names. The Game Boy
 Advance list also has `BIOS`, `Palette RAM`, `VRAM`, `OAM`, `Cartridge ROM` and
 `Cartridge save`, which are windows onto the ARM7TDMI bus.
@@ -154,11 +184,12 @@ that a later step uses with a reference.
 
 ## Support by system
 
-Every system loads, runs, takes input, gives pictures and saves states. The
+Every emulated system loads, runs, takes input, gives pictures and saves states. The
 debugger tools depend on the system:
 
 | System | Debugger tools |
 | --- | --- |
+| Native port | Optional semantic inspection, memory and states as declared in `session.info`. |
 | Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
