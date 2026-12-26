@@ -33,5 +33,7 @@ voices, key edges, pitch and level ramps.
 
 ## Current implementation choice
 
-No driver yet. Model separate bus spaces and page selection at fetch. Bound the sample
-reader, ignore invalid voice writes in diagnostic tests and label rate curves provisional.
+The [shared chip](../../crates/top-multipcm/src/lib.rs) resolves each 22-bit fetch through
+the board, ignores writes through slot holes and keeps invalid loops silent. It uses
+the provisional extended register map in [U-5792](U-5792-model1-multipcm.md).
+Board page strobes and the precise rate curves still need measurement.
