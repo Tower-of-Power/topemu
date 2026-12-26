@@ -60,6 +60,14 @@ const SAVES: &[SaveDecl] = &[
     },
 ];
 
+const CLOCKS: &[ClockDecl] = &[ClockDecl {
+    path: DevicePath::CONSOLE,
+    role: SAVES[PARAMETER_RAM.decl as usize].key,
+    kind: ClockKind::Date {
+        fixed: CivilTime::Y2000,
+    },
+}];
+
 const DEVICES: &[DeviceDecl] = &[
     DeviceDecl {
         id: APPLEJACK,
@@ -102,13 +110,7 @@ impl FamilyRuntime for Pippin {
     }
 
     fn clocks(&self) -> &'static [ClockDecl] {
-        &[ClockDecl {
-            path: DevicePath::CONSOLE,
-            role: SAVES[1].key,
-            kind: ClockKind::Date {
-                fixed: CivilTime::Y2000,
-            },
-        }]
+        CLOCKS
     }
 }
 
