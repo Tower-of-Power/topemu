@@ -159,15 +159,15 @@ impl Prefetch {
         // Even eight entries at the longest duty (18) fit in 144 clocks.
         let elapsed = u8::try_from(clocks).unwrap_or(u8::MAX);
         let first = self.remaining.max(1);
-        let room = capacity - self.count;
+        let free_slots = capacity - self.count;
         let (completed, remaining) = match elapsed.cmp(&first) {
             core::cmp::Ordering::Less => (0, first - elapsed),
-            core::cmp::Ordering::Equal => (1, if room == 1 { 0 } else { self.duty }),
+            core::cmp::Ordering::Equal => (1, if free_slots == 1 { 0 } else { self.duty }),
             core::cmp::Ordering::Greater => {
                 let tail = elapsed - first;
                 let count = 1 + tail / self.duty;
-                if count >= room {
-                    (room, 0)
+                if count >= free_slots {
+                    (free_slots, 0)
                 } else {
                     (count, self.duty - tail % self.duty)
                 }
