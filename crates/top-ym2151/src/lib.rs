@@ -478,7 +478,7 @@ pod_struct!(Ym2151 {
     13 => csm_key: bool,
 });
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Channel {
     operators: [Operator; 4],
     feedback: [i32; 2],
@@ -520,7 +520,11 @@ impl Default for Ym2151 {
     fn default() -> Self {
         Self {
             registers: [0; 256],
-            channels: [Channel::default(); 8],
+            channels: [Channel {
+                operators: [Operator::default(); 4],
+                feedback: [0; 2],
+                memory: 0,
+            }; 8],
             lfo: Lfo {
                 frames: 0,
                 fraction: 0,
