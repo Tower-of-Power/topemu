@@ -2939,6 +2939,11 @@ impl Driver<'_> {
             .as_ref()
             .map(crate::input::Input::key_pickers)
             .unwrap_or_default();
+        self.status.played_after_start_key = self
+            .io
+            .input
+            .as_ref()
+            .is_some_and(crate::input::Input::played_after_start_key);
         let status = live_status(&mut *self.session, &self.status);
         *self
             .io

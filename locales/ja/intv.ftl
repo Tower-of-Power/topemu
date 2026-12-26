@@ -41,6 +41,8 @@ option-intv-model-intellivision-2 = Intellivision II
 control-intv-hand-disc-x = ディスク左右
 # Context: Controls page: vertical axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
 control-intv-hand-disc-y = ディスク上下
+# Context: Intellivision status chip. $keys names bound keys and $panel the keypad panel. Some games also start with the controller disc. Room: ~55 characters.
+shell-chip-start-keys-intv-hand = { $keys } またはディスクで開始 · { $panel }
 # Context: Controls page: the two upper side action buttons on the Intellivision hand controller (wired as one contact). Room: ~28 characters.
 control-intv-hand-top = 上部ボタン
 # Context: Controls page: the lower left side action button on the Intellivision hand controller. Room: ~28 characters.

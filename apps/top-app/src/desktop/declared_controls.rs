@@ -46,6 +46,7 @@ use super::{Desktop, controls::pad_control};
 use crate::library;
 
 mod panels;
+mod start_keys;
 mod vibration;
 #[cfg(test)]
 pub(super) use panels::{AdjustActions, console_rows};
@@ -99,7 +100,7 @@ impl Section {
                 .keys
                 .iter()
                 .enumerate()
-                .filter(|(_, key)| matches!(key.hint, Hint::Pad(_)))
+                .filter(|(_, key)| key.hint.pad().is_some())
                 .map(move |(place, key)| Line::Key { device, place, key })
         });
         controls.chain(keys).collect()

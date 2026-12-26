@@ -1754,6 +1754,8 @@ impl<'a> Stage<'a> {
                 let levels = machine.session.core().levels().unwrap_or_default();
                 port.shown.rumble = self.controls.rumble(seat_index, levels);
                 port.shown.key_pickers = self.controls.key_pickers(seat_index);
+                port.shown.played_after_start_key =
+                    self.controls.played_after_start_key(seat_index);
                 port.publish(machine);
             }
         }

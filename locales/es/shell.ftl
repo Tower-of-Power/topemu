@@ -900,6 +900,12 @@ shell-chip-start-buttons = Botones de la consola: { $buttons }
 shell-chip-start-buttons-short = Botones de la consola
 # Context: Description of that chip. "Console controls" is the window of console-panel-title. Room: two sentences.
 shell-chip-start-buttons-description = La consola inicia sus juegos con los botones de su carcasa. Selecciona para abrir Controles de la consola, que muestra las teclas de cada uno y los pulsa con el ratón.
+# Context: Status chip for a keyboard or keypad. $keys names the bound host keys, $panel the panel that opens on click. Room: ~50 characters.
+shell-chip-start-keys = Teclas de inicio · { $keys } · { $panel }
+# Context: Same chip in a narrow window or with no host binding. $panel is the clickable panel's name. Room: ~30 characters.
+shell-chip-start-keys-short = Teclas de inicio · { $panel }
+# Context: Tooltip and screen reader description of the start keys chip. Room: two sentences.
+shell-chip-start-keys-description = Selecciona para pulsar una tecla con el ratón. Consulta todas las asignaciones en Ajustes → Controles.
 # Context: Status line chip while the game is paused. Room: ~10 characters.
 shell-chip-paused = En pausa
 # Context: Description of the Paused chip. Room: one sentence.

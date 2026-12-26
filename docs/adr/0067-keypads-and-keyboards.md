@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0067 — Keypads and keyboards as guest input
 
-- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation
+- Status: Accepted, 2026-12-24, by the architecture guardian under the owner's delegation. See the 2026-12-26 note on K7.
 - Date: 2026-12-24
 - Deciders: the architecture guardian, under the owner's delegation
 - Inputs: #3341; the gaps coleco 6, intv 6, ngage 7, odyssey2 4, pippin K6 and
@@ -176,6 +176,9 @@ pub trait PortSet {
   fields; a cap or a gap of width 0; a `hint` other than `Hint::None` or a pad
   button up to 15; a modifier after an ordinary key; a stroke held with a key that
   is not a modifier; and two strokes for one character.
+  *Added 2026-12-26, with #4524:* a quick key other than a modifier can
+  also carry `Hint::StartKey` or `Hint::Starts(0..=15)`. See the note on
+  start keys in [ADR-0065](0065-controls-pointers-and-vibration.md) §11.
 - K8. **A check against the desktop's defaults** refuses a quick key whose default
   is also a default shortcut or a default pad key of the same system. It is a test
   in `apps/top-app`, the lowest crate that sees both tables: the shortcuts are in
