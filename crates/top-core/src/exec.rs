@@ -1956,7 +1956,7 @@ impl<'a, X: Exec> Execution<'a, X> {
         if (X::STEPPED || X::OBSERVED || X::COUNTED)
             && let Some(domain) = C::SECOND_DOMAIN
         {
-            self.second = Some(Box::new(SecondPass::new(domain, receipts.cd, None)));
+            self.second = Some(Box::new(SecondPass::new(domain, &receipts.cd, None)));
         }
     }
 
@@ -1975,7 +1975,7 @@ impl<'a, X: Exec> Execution<'a, X> {
         let domain = C::SECOND_DOMAIN.expect("second domain");
         let second = self
             .second
-            .get_or_insert_with(|| Box::new(SecondPass::new(domain, SecondHistory::EMPTY, None)));
+            .get_or_insert_with(|| Box::new(SecondPass::new(domain, &SecondHistory::EMPTY, None)));
         assert_eq!(second.domain, domain, "second domain of this pass");
         assert!(second.bank.is_none(), "bank already lent");
         bank.reset();
@@ -2148,7 +2148,7 @@ impl<'a, X: Exec> Execution<'a, X> {
         if let Some(domain) = C::SECOND_DOMAIN {
             self.second = Some(Box::new(SecondPass::new(
                 domain,
-                receipts.second,
+                &receipts.second,
                 Some(receipts.cut),
             )));
         }
@@ -2163,7 +2163,7 @@ impl<'a, X: Exec> Execution<'a, X> {
         let second = if let Some(pass) = self.second.take() {
             if let Some(entry) = pass.entry {
                 self.requests.retain(|hit| {
-                    C::joint_order(machine, hit.cut, entry).is_some_and(|order| order.is_ge())
+                    C::joint_order(machine, hit.cut, entry).is_some_and(Ordering::is_ge)
                 });
             }
             SecondReceiptUpdate {
@@ -2895,10 +2895,10 @@ struct SecondPass {
 }
 
 impl SecondPass {
-    fn new(domain: DomainId, history: SecondHistory, entry: Option<Time>) -> Self {
+    fn new(domain: DomainId, history: &SecondHistory, entry: Option<Time>) -> Self {
         Self {
             domain,
-            history,
+            history: *history,
             entry,
             observed: false,
             bank: None,
@@ -3030,7 +3030,9 @@ impl<X: Exec> Execution<'_, X> {
     /// the attempted request of an address error. `after` projects a
     /// committed instant to the first reference edge strictly after it.
     ///
-    /// Does nothing without a loan or for an out-of-range history slot.
+    /// Does nothing without a loan, for an absent or out-of-range slot, or
+    /// for a shared master. Deliver shared masters on the reference grid
+    /// through [`Self::probe_committed`].
     pub fn probe_second(
         &mut self,
         mut event: ProbeEvent,
