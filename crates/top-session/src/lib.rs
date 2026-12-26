@@ -131,6 +131,8 @@ pub mod vb;
 pub use vb::VbSession;
 mod history;
 mod hosted_rewind;
+#[cfg(feature = "rewind-bench")]
+pub use history::RewindSample;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
 pub mod tdo;

@@ -38,6 +38,40 @@ const COARSE: usize = LEAPS[2];
 /// not every field is captured.
 const FINE: usize = 120;
 
+/// One forward capture after the worker's result, in history budget units.
+#[cfg(feature = "rewind-bench")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RewindSample {
+    pub stamped: usize,
+    pub changed: usize,
+    /// One undo record, including its page index and any uncompressed fallback.
+    pub record_bytes: usize,
+    /// The entire step, including any joined records.
+    pub step_bytes: usize,
+    /// Committed storage that the history pays for once.
+    pub mirror_bytes: usize,
+}
+
+#[cfg(feature = "rewind-bench")]
+impl crate::NgcdSession {
+    /// Sample the newest single-field step immediately after capture and packing.
+    #[must_use]
+    pub fn rewind_sample(&self) -> Option<RewindSample> {
+        let history = self.states.rewind.as_ref()?;
+        let step = history.steps.back()?;
+        if step.span != 1 || !history.ends_at(self.cut()) {
+            return None;
+        }
+        Some(RewindSample {
+            stamped: history.mirror.undo_stamped()?,
+            changed: step.way.record.pages(),
+            record_bytes: step.way.len(),
+            step_bytes: step.len(),
+            mirror_bytes: history.mirror.committed_pages() * PAGE,
+        })
+    }
+}
+
 /// A record, with its bytes apart so that they can be packed.
 #[derive(Clone)]
 struct Way {

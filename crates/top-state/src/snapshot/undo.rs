@@ -184,6 +184,14 @@ impl<S: Stateful> Held<S> {
 }
 
 impl<S: Stateful> Slot<S> {
+    /// Distinct pages stamped between the endpoints of the last successful
+    /// undo capture, including equal writes. No count across a lineage change.
+    #[cfg(any(test, feature = "rewind-bench"))]
+    #[must_use]
+    pub const fn undo_stamped(&self) -> Option<usize> {
+        self.undo_stamped
+    }
+
     /// Hold the present cut of the slot (ADR-0071 M2). Each later
     /// [`save`](super::save) still brings the slot to its own cut, but the next
     /// [`save_with_undo`] leads back to the held one, and [`Self::release`]
@@ -243,6 +251,12 @@ pub fn save_with_undo<S: Stateful>(
     if !slot.valid {
         return Err(StateError::Envelope);
     }
+    // Intermediate recovery saves advance the mirror's cursor. Count from
+    // the older endpoint, even for a page written on both sides of a save.
+    #[cfg(any(test, feature = "rewind-bench"))]
+    let start = slot.undo_start;
+    #[cfg(any(test, feature = "rewind-bench"))]
+    let mut stamped = 0;
     let (to, mut bytes, kept) = match slot.held.take() {
         Some(held) => {
             let scalars = positional(&machine.sys, &held.scalars[0]);
@@ -274,6 +288,10 @@ pub fn save_with_undo<S: Stateful>(
             if kept.is_none() && !back && incremental && stamp < synced {
                 continue;
             }
+            #[cfg(any(test, feature = "rewind-bench"))]
+            {
+                stamped += usize::from(stamp >= start.synced);
+            }
             let new = b.page(page);
             let old = match &kept {
                 Some((_, old)) => old.as_deref(),
@@ -293,9 +311,17 @@ pub fn save_with_undo<S: Stateful>(
             }
         }
     });
+    #[cfg(any(test, feature = "rewind-bench"))]
+    {
+        slot.undo_stamped = start.matches(machine.lineage).then_some(stamped);
+    }
     slot.record_len = record.bytes.len();
     slot.cut = machine.cut;
     slot.cursor = machine.advance();
+    #[cfg(any(test, feature = "rewind-bench"))]
+    {
+        slot.undo_start = slot.cursor;
+    }
     Ok(record)
 }
 
@@ -340,6 +366,11 @@ pub fn undo<S: Stateful>(
     slot.scalars = scalars;
     slot.wire = wire;
     slot.cut = record.to;
+    #[cfg(any(test, feature = "rewind-bench"))]
+    {
+        slot.undo_start = super::Cursor::default();
+        slot.undo_stamped = None;
+    }
     for (Place { block, page }, bytes) in record.differences() {
         let image = &mut slot.blocks[block];
         let target = &mut image.data[page * PAGE..][..bytes.len()];
