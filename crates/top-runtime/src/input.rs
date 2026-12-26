@@ -1412,7 +1412,7 @@ impl Input {
 
     /// Whether the session reads keyboard events from the host typing queue.
     pub(crate) fn reads_matrix(&self) -> bool {
-        self.layout == Layout::Atari2600 || self.has_a8_keyboard() || self.declared.has_keyboard()
+        self.layout == Layout::Atari2600 || self.declared.has_keyboard()
     }
 
     /// Resolve a host typing target to a declared keyboard path on this seat.
@@ -1568,10 +1568,18 @@ impl Input {
         self.last_field = Some(field);
         let held = self.declared.has_keys().then(|| self.pressed.clone());
         self.provider.changes.clear();
+        // A captured edge may also operate a console button. Read it once
+        // for both latches so neither can consume the other's input.
+        let mut typed = Vec::new();
+        if held.is_some() && self.provider.typing_target().is_some() {
+            let capacity = self.typing_capacity();
+            self.provider
+                .keyboard_typed(capacity, &mut |key| typed.push(key));
+        }
         // A keyboard can share a machine with older pads or declared
         // controllers. Count only a move the machine accepted after the key.
         let mut start = self.start_keys;
-        let result = self.latch_layout(field, cut, devices, |event| {
+        let result = self.latch_layout(field, cut, devices, &typed, |event| {
             let playing = start == StartKeys::Pressed
                 && match &event.kind {
                     HostEventKind::Pad { buttons, .. } => *buttons != 0,
@@ -1592,7 +1600,7 @@ impl Input {
             return result;
         };
         let changes = std::mem::take(&mut self.provider.changes);
-        result.and(self.latch_keys(held, &changes, cut, push))
+        result.and(self.latch_keys(held, &changes, &typed, cut, push))
     }
 
     fn latch_layout(
@@ -1600,6 +1608,7 @@ impl Input {
         field: u64,
         cut: Time,
         devices: [Option<u32>; 2],
+        typed: &[TypedKey],
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<(), EventError> {
         self.observe_devices(devices);
@@ -1607,7 +1616,7 @@ impl Input {
             return self.latch_mixed(field, cut, devices, push);
         }
         if !self.declared.is_empty() {
-            let console = self.sample_a8_keyboard(cut, &mut push)?;
+            let console = self.sample_a8_console(cut, typed, &mut push)?;
             return self.latch_declared(field, cut, push, |path, sample, changed| {
                 console
                     .filter(|_| path == top_host_api::DevicePath::CONSOLE)

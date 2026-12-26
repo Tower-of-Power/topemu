@@ -1,22 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The Atari XEGS on the desktop: the answer to the cartridge type dialog, the
-//! keyboard peripheral and its on-screen keys.
+//! detachable keyboard and controller ports.
 
 use top_host_api::HostEvent;
 use top_runtime::{
     Command,
     input::{InputProvider, a8 as a8_input},
 };
-use top_ui::a8_keyboard::{A8Keyboard, A8KeyboardAction, A8KeyboardModel};
 
 use super::Desktop;
 use crate::launch::a8 as launch;
-
-/// The screens' state. A closed or replaced game starts it over.
-#[derive(Default)]
-pub(super) struct A8Desk {
-    pub keyboard: A8Keyboard,
-}
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// The running game is an XEGS of our own.
@@ -65,6 +58,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     /// Tell the running console about its keyboard.
     pub(super) fn plug_xegs_keyboard(&mut self, attached: bool) {
+        if !attached {
+            self.set_typing(None);
+        }
         self.send_a8(a8_input::event(
             None,
             top_host_api::a8::Input::KeyboardConnected(attached),
@@ -131,30 +127,5 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 self.report(error);
             }
         }
-    }
-
-    /// Act on what the on-screen keyboard asked for.
-    pub(super) fn handle_a8_keyboard(&mut self, actions: Vec<A8KeyboardAction>) {
-        for action in actions {
-            match action {
-                A8KeyboardAction::Input(key) => self.send_a8(a8_input::event(None, key)),
-                A8KeyboardAction::Attach => self.set_xegs_keyboard(true),
-                A8KeyboardAction::SetTyping(active) => {
-                    self.set_typing(active.then_some(top_host_api::DevicePath::CONSOLE));
-                }
-                A8KeyboardAction::Close => {}
-            }
-        }
-    }
-
-    /// What the on-screen keyboard reads this pass, while it is open.
-    pub(super) fn a8_keyboard_model(&self) -> Option<A8KeyboardModel> {
-        if !self.a8.keyboard.is_open() || !self.xegs_game() {
-            return None;
-        }
-        let game = self.game.as_ref()?;
-        let attached = game.core.runtime.status().a8_keyboard?;
-        let typing = game.typing == Some(top_host_api::DevicePath::CONSOLE);
-        Some(A8KeyboardModel { attached, typing })
     }
 }

@@ -399,7 +399,7 @@ impl Shell {
                         .add(Button::secondary(&t!("a8-console-screen-keyboard")).small())
                         .clicked()
                     {
-                        out.push(ShellCommand::ShowXegsKeyboard);
+                        out.push(ShellCommand::ToggleKeypad);
                     }
                 });
             });
@@ -554,7 +554,7 @@ impl Shell {
             ui,
             &t!("a8-console-screen-keyboard"),
             true,
-            ShellCommand::ShowXegsKeyboard,
+            ShellCommand::ToggleKeypad,
             out,
         );
     }

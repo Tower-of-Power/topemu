@@ -125,6 +125,11 @@ impl TypingKeys {
     ) -> Self {
         let defaults = declared::edit::default_key_sources(plugged, path);
         let mut table = Self::EMPTY;
+        if keys.key == top_session::a8::KEYBOARD.key {
+            for usage in a8::FUNCTION_KEYS {
+                table.insert(usage);
+            }
+        }
         for (spec, fallback) in keys.keys.iter().zip(defaults) {
             let sources = bindings
                 .row(path, keys.key, spec.key)
@@ -161,16 +166,6 @@ impl TypingKeys {
     pub fn for_compumate() -> Self {
         let mut table = Self::EMPTY;
         for usage in atari::compumate_usages() {
-            table.insert(usage);
-        }
-        table
-    }
-
-    /// Build the key table for the Atari XEGS detachable keyboard.
-    #[must_use]
-    pub fn for_a8_keyboard() -> Self {
-        let mut table = Self::EMPTY;
-        for usage in a8::keyboard_usages() {
             table.insert(usage);
         }
         table
@@ -332,7 +327,7 @@ mod tests {
         );
 
         // Atari XEGS: has Escape, Ctrl, F2-F8; no Alt, no F1/F11/F12.
-        let a8 = TypingKeys::for_a8_keyboard();
+        let a8 = declared_typing(&top_session::a8::KEYBOARD, &profiles);
         assert!(a8.has_escape());
         assert!(!a8.exits(0x29, false, false, false));
         assert!(a8.exits(0x29, true, true, false));

@@ -321,6 +321,8 @@ pub(super) struct A5200Model {
     position: [i16; 2],
     /// Whether typing mode is available and active on the shown device (H4).
     typing: Option<bool>,
+    /// A detachable keyboard can be connected from the open panel.
+    attached: Option<bool>,
 }
 
 pub(super) fn ui_key_names(cards: &[top_runtime::family::KeyNames]) -> Vec<KeyCardNames> {
@@ -420,6 +422,7 @@ impl A5200Desk {
                     card_area: model.card_area,
                     calibrate: model.calibrate,
                     typing: model.typing,
+                    attached: model.attached,
                 },
             );
         }
@@ -524,6 +527,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             card_area,
             position,
             typing,
+            attached: game.core.runtime.status().a8_keyboard,
         })
     }
 }
@@ -570,6 +574,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 KeypadAction::SetTyping { path, active } => {
                     self.set_typing(active.then_some(path));
                 }
+                KeypadAction::Attach => self.set_xegs_keyboard(true),
                 KeypadAction::ChoosePicture => self.a5200.choose_picture = true,
                 KeypadAction::RemovePicture => {
                     if let Some((game_key, path, keys)) = self.active_keypad_device() {

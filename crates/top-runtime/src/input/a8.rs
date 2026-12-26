@@ -1,24 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari XEGS host input (ADR-0039 §3).
 //!
-//! The ports and console use the declared controls latch. The detachable
-//! keyboard continues to use its serial contacts until ADR-0067 step 6.
-//!
-//! While the keyboard peripheral is attached, captured host keys become its
-//! contacts by position (see [`top_host_api::a8::keyboard`]), one change per
-//! field so that the firmware's scan sees each one. F5 is Reset, F6 Help, F7
-//! Break and F8 the inverse-video key. The arrow keys press the cursor chords,
-//! Control with `-`, `=`, `+` and `*`.
+//! Joysticks, paddles, the gun, the console and the keyboard use the shared
+//! declared latches. F2–F5 still operate the console in typing mode. Cursor
+//! keys close the Control contact along with their printed punctuation key.
 
-use std::collections::BTreeSet;
-
-use top_host_api::{DeviceInput, EventError, HostEvent, HostEventKind, ResetKind, Time, a8};
-use top_session::a8::{A8_OPTION_BIT, A8_SELECT_BIT, A8_START_BIT};
+use top_host_api::{
+    DeviceInput, DevicePath, EventError, HostEvent, HostEventKind, ResetKind, Time, a8,
+};
+use top_session::a8::{A8_OPTION_BIT, A8_SELECT_BIT, A8_START_BIT, KEYBOARD};
 
 pub use top_host_api::a8::keyboard::Position;
 pub use top_session::a8::{A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES};
 
-use super::{Control, ControlChange, Input};
+use super::{Control, Input, TypedKey};
 
 /// How long a momentary switch stays down when a command presses it.
 const TAP_FIELDS: u8 = 4;
@@ -28,10 +23,29 @@ const F2: u16 = 0x3b;
 const F3: u16 = 0x3c;
 const F4: u16 = 0x3d;
 const F5: u16 = 0x3e;
-const CONTROL: [u16; 2] = [0xe0, 0xe4];
-const SHIFT: [u16; 2] = [0xe1, 0xe5];
-/// Right, Left, Down and Up.
-const ARROWS: [u16; 4] = [0x4f, 0x50, 0x51, 0x52];
+
+/// The console shortcuts have no switches on the detachable panel.
+pub(super) const FUNCTION_KEYS: [u16; 4] = [F2, F3, F4, F5];
+
+/// Each arrow is a second default on a punctuation key. Only add Control
+/// while the arrow still drives that contact, so reassigning it works too.
+pub(super) fn cursor_chords(lines: &mut [Vec<Control>]) {
+    let mut arrows = Vec::new();
+    for (spec, line) in KEYBOARD.keys.iter().zip(lines.iter()) {
+        let arrow = spec.usage[1];
+        if (0x4f..=0x52).contains(&arrow) && line.contains(&Control::Key(arrow)) {
+            arrows.push(Control::Key(arrow));
+        }
+    }
+    if let Some((_, control)) = KEYBOARD
+        .keys
+        .iter()
+        .zip(lines)
+        .find(|(key, _)| key.key == "control")
+    {
+        control.extend(arrows);
+    }
+}
 
 /// What the desktop reads from an Atari XEGS before it samples a field.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -59,8 +73,6 @@ pub(super) struct State {
     observed: Option<Observed>,
     /// Fields left for a key pressed by a command.
     taps: [u8; 3],
-    /// Host keys the captured keyboard holds.
-    typed: BTreeSet<u16>,
 }
 
 #[derive(Clone, Copy)]
@@ -83,119 +95,11 @@ impl State {
     /// A load or rewind moved the machine.
     pub(super) fn loaded(&mut self) {
         self.taps = [0; 3];
-        self.typed.clear();
     }
 
     pub(super) fn tap(&mut self, key: Tap) {
         self.taps[key as usize] = TAP_FIELDS;
     }
-
-    /// The events one change of a captured host key makes, in order.
-    fn type_key(&mut self, change: ControlChange) -> Vec<HostEventKind> {
-        let Control::Key(usage) = change.control else {
-            return Vec::new();
-        };
-        let held = |typed: &BTreeSet<u16>, keys: &[u16]| keys.iter().any(|key| typed.contains(key));
-        let before = (
-            held(&self.typed, &CONTROL) || held(&self.typed, &ARROWS),
-            held(&self.typed, &SHIFT),
-        );
-        if change.pressed {
-            self.typed.insert(usage);
-        } else {
-            self.typed.remove(&usage);
-        }
-        let after = (
-            held(&self.typed, &CONTROL) || held(&self.typed, &ARROWS),
-            held(&self.typed, &SHIFT),
-        );
-        let contact = |position| {
-            a8::keyboard::by_position(position, change.pressed).map(HostEventKind::Atari8Bit)
-        };
-        if usage == F5 {
-            return change
-                .pressed
-                .then_some(HostEventKind::Reset(ResetKind::Soft))
-                .into_iter()
-                .collect();
-        }
-        let mut events = Vec::new();
-        if before.1 != after.1 {
-            events.extend(
-                a8::keyboard::by_position(Position::Shift, after.1).map(HostEventKind::Atari8Bit),
-            );
-        }
-        let control = (before.0 != after.0)
-            .then(|| a8::keyboard::by_position(Position::Control, after.0))
-            .flatten()
-            .map(HostEventKind::Atari8Bit);
-        // Control leads the key it modifies and outlasts it.
-        if change.pressed {
-            events.extend(control.clone());
-        }
-        if !CONTROL.contains(&usage) && !SHIFT.contains(&usage) {
-            events.extend(position(usage).and_then(contact));
-        }
-        if !change.pressed {
-            events.extend(control);
-        }
-        events
-    }
-}
-
-/// The keyboard contact under a host key, by USB HID usage.
-fn position(usage: u16) -> Option<Position> {
-    // Each table lists a row of the panel's host positions from the left.
-    const TOP: [u16; 13] = [
-        0x14, 0x1a, 0x08, 0x15, 0x17, 0x1c, 0x18, 0x0c, 0x12, 0x13, 0x2f, 0x30, 0x31,
-    ];
-    const HOME: [u16; 11] = [
-        0x04, 0x16, 0x07, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x0f, 0x33, 0x34,
-    ];
-    const BOTTOM: [u16; 10] = [0x1d, 0x1b, 0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37, 0x38];
-    let row = |table: &[u16]| {
-        table
-            .iter()
-            .position(|&key| key == usage)
-            .and_then(|index| u8::try_from(index).ok())
-    };
-    Some(match usage {
-        0x1e..=0x27 => Position::NumberRow(u8::try_from(usage - 0x1e).ok()?),
-        0x28 | 0x58 => Position::Return,
-        0x29 => Position::Escape,
-        0x2a => Position::Backspace,
-        0x2b => Position::Tab,
-        0x2c => Position::Space,
-        0x39 => Position::Caps,
-        0x3f => Position::Help,
-        0x40 | 0x48 => Position::Break,
-        0x41 => Position::Inverse,
-        // `-` and `=`, and the cursor keys printed on them.
-        0x2d | 0x52 => Position::NumberRow(10),
-        0x2e | 0x51 => Position::NumberRow(11),
-        // The cursor keys printed on `+` and `*`.
-        0x50 => Position::HomeRow(10),
-        0x4f => Position::TopRow(12),
-        _ => {
-            return row(&TOP)
-                .map(Position::TopRow)
-                .or_else(|| row(&HOME).map(Position::HomeRow))
-                .or_else(|| row(&BOTTOM).map(Position::BottomRow));
-        }
-    })
-}
-
-/// Every USB HID keyboard usage bound to the Atari XEGS keyboard (position
-/// keys, Control, Shift, and console F2–F5).
-pub(super) fn keyboard_usages() -> Vec<u16> {
-    let mut usages: Vec<u16> = (1..256_u16)
-        .filter(|&usage| position(usage).is_some())
-        .collect();
-    usages.extend(CONTROL);
-    usages.extend(SHIFT);
-    usages.extend(CONSOLE.into_iter().map(|(usage, _)| usage));
-    usages.push(F5);
-    usages
 }
 
 /// Convert a physical host key to a timestamped XEGS contact.
@@ -222,41 +126,53 @@ pub const fn event(at: Option<Time>, input: a8::Input) -> HostEvent {
 impl Input {
     /// The peripheral and console contacts at the cut about to be sampled.
     pub(crate) fn observe_a8(&mut self, observed: Option<Observed>) {
+        if self.a8.observed.is_some_and(|last| last.keyboard)
+            && observed.is_some_and(|seen| !seen.keyboard)
+        {
+            self.typing_path = None;
+            self.typing_pressed.clear();
+            self.provider.release_typing();
+            self.provider.keyboard_typed(256, &mut |_| {});
+        }
         self.a8.observed = observed;
     }
 
-    pub(super) fn has_a8_keyboard(&self) -> bool {
-        self.a8.observed.is_some_and(|observed| observed.keyboard)
+    /// Preserve the XEGS firmware's one captured host transition per field.
+    pub(super) fn typing_capacity(&self) -> usize {
+        if self.a8.observed.is_some_and(|seen| seen.keyboard) {
+            1
+        } else {
+            256
+        }
     }
 
-    pub(super) fn sample_a8_keyboard(
+    pub(super) fn sample_a8_console(
         &mut self,
         cut: Time,
+        typed: &[TypedKey],
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<Option<ConsoleSample>, EventError> {
         let Some(observed) = self.a8.observed else {
             return Ok(None);
         };
-        if observed.keyboard {
-            let mut changes = Vec::new();
-            self.provider
-                .keyboard(1, &mut |change| changes.push(change));
-            for change in changes {
-                for kind in self.a8.type_key(change) {
-                    push(HostEvent {
-                        at: Some(cut),
-                        kind,
-                    })?;
-                }
-            }
-        } else {
-            // A detached panel forgets what it held.
-            self.a8.typed.clear();
+        let typing =
+            observed.keyboard && self.provider.typing_target() == Some(DevicePath::CONSOLE);
+        let change = typed.first();
+        if typing && change.is_some_and(|edge| edge.control == Control::Key(F5) && edge.pressed) {
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Reset(ResetKind::Soft),
+            })?;
         }
-
         let mut held = 0;
         for ((key, bit), fields) in CONSOLE.into_iter().zip(&mut self.a8.taps) {
-            held |= u32::from(self.a8.typed.contains(&key) || *fields > 0) << bit;
+            let control = Control::Key(key);
+            let down = typing
+                && change.filter(|edge| edge.control == control).map_or_else(
+                    || self.typing_pressed.contains(&control),
+                    |edge| edge.pressed,
+                );
+            held |= u32::from(down || *fields > 0) << bit;
             *fields = fields.saturating_sub(1);
         }
         Ok(Some(ConsoleSample { observed, held }))
@@ -271,14 +187,16 @@ pub(crate) mod tests {
     use top_core::a8::{Boot, ControllerKind, RomImages};
     use top_host_api::{
         AudioSink, CoreSession, DevicePath, Effect, EffectSink, ExecutionPhase, FrameOutputs,
-        GunInput, PcmBatch, PortSet as _, RunControl, RunOutcome, StateContext, TrackballInput,
-        VideoOut,
+        GunInput, KeySet, PcmBatch, PortSet as _, RunControl, RunOutcome, StateContext,
+        TrackballInput, VideoOut,
     };
     use top_session::a8::{A8Boot, A8FirmwareOrigin, A8Session};
 
     use crate::{
         RuntimeSession,
-        input::{Button, DeclaredBindings, InputProvider, declared_devices, option_key},
+        input::{
+            Button, ControlChange, DeclaredBindings, InputProvider, declared_devices, option_key,
+        },
     };
 
     pub(crate) fn session(ports: [ControllerKind; 2], boot: Option<Boot>) -> A8Session {
@@ -339,6 +257,7 @@ pub(crate) mod tests {
     #[derive(Default)]
     struct Host {
         held: Vec<u16>,
+        typing: bool,
         pad: Vec<(u8, Button)>,
         typed: std::collections::VecDeque<(u16, bool)>,
         mouse: TrackballInput,
@@ -359,6 +278,10 @@ pub(crate) mod tests {
                     pressed: true,
                 });
             }
+        }
+
+        fn typing_target(&self) -> Option<DevicePath> {
+            self.typing.then_some(DevicePath::CONSOLE)
         }
 
         fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
@@ -405,8 +328,18 @@ pub(crate) mod tests {
         }
     }
 
-    fn contact(position: Position, pressed: bool) -> HostEventKind {
-        HostEventKind::Atari8Bit(a8::keyboard::by_position(position, pressed).unwrap())
+    fn keyboard(down: KeySet) -> HostEventKind {
+        HostEventKind::Keys {
+            path: DevicePath::CONSOLE,
+            down,
+        }
+    }
+
+    pub(crate) fn attach_keyboard(session: &mut A8Session) {
+        session
+            .push_event(event(None, a8::Input::KeyboardConnected(true)))
+            .unwrap();
+        advance(session);
     }
 
     #[test]
@@ -492,64 +425,94 @@ pub(crate) mod tests {
     fn a_captured_key_reaches_only_an_attached_keyboard() {
         let mut session = session([ControllerKind::Empty; 2], Some(Boot::Game));
         let host = Host {
+            typing: true,
             typed: [(0x04, true), (0x04, false)].into(),
             ..Host::default()
         };
         let mut input = Input::new(host, Vec::new());
         assert!(sample(&mut input, &mut session, 1).is_empty());
-        session
-            .push_event(event(None, a8::Input::KeyboardConnected(true)))
-            .unwrap();
-        advance(&mut session);
+        attach_keyboard(&mut session);
         assert_eq!(
             sample(&mut input, &mut session, 2),
-            [contact(Position::HomeRow(0), true)]
+            [keyboard(KeySet::EMPTY.with(0x3f))]
         );
         assert_eq!(
             sample(&mut input, &mut session, 3),
-            [contact(Position::HomeRow(0), false)]
+            [keyboard(KeySet::EMPTY)]
         );
     }
 
     #[test]
     fn arrows_press_the_cursor_chords_and_function_keys_the_console() {
-        let mut state = State::default();
-        let change = |usage, pressed| ControlChange {
-            control: Control::Key(usage),
-            pressed,
+        let mut session = session([ControllerKind::Empty; 2], Some(Boot::Game));
+        attach_keyboard(&mut session);
+        let host = Host {
+            typing: true,
+            typed: [
+                (0x52, true),
+                (0x52, false),
+                (0xe1, true),
+                (0xe5, true),
+                (0xe1, false),
+                (0xe5, false),
+                (F5, true),
+                (F5, false),
+                (F4, true),
+                (F4, false),
+            ]
+            .into(),
+            ..Host::default()
         };
+        let mut input = Input::new(host, Vec::new());
+        let mut field = 0;
+        let mut next = || {
+            field += 1;
+            sample(&mut input, &mut session, field)
+        };
+        assert_eq!(next(), [keyboard(KeySet::EMPTY.with(0x40).with(0x0e))]);
+        assert_eq!(next(), [keyboard(KeySet::EMPTY)]);
+        assert_eq!(next(), [keyboard(KeySet::EMPTY.with(0x42))]);
+        assert!(next().is_empty());
+        assert!(next().is_empty());
+        assert_eq!(next(), [keyboard(KeySet::EMPTY)]);
+        assert_eq!(next(), [HostEventKind::Reset(ResetKind::Soft)]);
+        assert!(next().is_empty());
+        assert_eq!(next(), [console(1 << A8_START_BIT)]);
+        assert_eq!(next(), [console(0)]);
+    }
+
+    #[test]
+    fn xegs_keyboard_bindings_merge_with_panel_keys_and_keep_saved_console_rows() {
+        let mut session = session([ControllerKind::Empty; 2], Some(Boot::Game));
+        attach_keyboard(&mut session);
+        let host = Host {
+            typing: true,
+            typed: [(0x04, true), (0x04, false), (0x64, true), (0x64, false)].into(),
+            pad: vec![(0, Button::Y)],
+            ..Host::default()
+        };
+        let mut input = Input::new(host, Vec::new());
+        let mut bindings = DeclaredBindings::default();
+        assert!(bindings.read("input.a8-console.console.start", r#"{"Gamepad":[0,"Y"]}"#));
+        assert!(bindings.read("input.a8-keyboard.console.a", r#"{"Key":100}"#));
+        input.declared.bind(&bindings);
         assert_eq!(
-            state.type_key(change(0x52, true)),
-            [
-                contact(Position::Control, true),
-                contact(Position::NumberRow(10), true),
-            ]
+            sample(&mut input, &mut session, 1),
+            [console(1 << A8_START_BIT), keyboard(KeySet::EMPTY)]
         );
+        let shift = KeySet::EMPTY.with(0x42);
+        input.set_panel_keys(DevicePath::CONSOLE, shift);
+        assert_eq!(sample(&mut input, &mut session, 2), [keyboard(shift)]);
         assert_eq!(
-            state.type_key(change(0x52, false)),
-            [
-                contact(Position::NumberRow(10), false),
-                contact(Position::Control, false),
-            ]
+            sample(&mut input, &mut session, 3),
+            [keyboard(shift.with(0x3f))]
         );
-        // The second Shift keeps the contact closed.
+        assert_eq!(sample(&mut input, &mut session, 4), [keyboard(shift)]);
+        input.set_panel_keys(DevicePath::CONSOLE, KeySet::EMPTY);
         assert_eq!(
-            state.type_key(change(0xe1, true)),
-            [contact(Position::Shift, true)]
+            sample(&mut input, &mut session, 5),
+            [keyboard(KeySet::EMPTY)]
         );
-        assert!(state.type_key(change(0xe5, true)).is_empty());
-        assert!(state.type_key(change(0xe1, false)).is_empty());
-        assert_eq!(
-            state.type_key(change(0xe5, false)),
-            [contact(Position::Shift, false)]
-        );
-        assert_eq!(
-            state.type_key(change(F5, true)),
-            [HostEventKind::Reset(ResetKind::Soft)]
-        );
-        assert!(state.type_key(change(F5, false)).is_empty());
-        assert!(state.type_key(change(F4, true)).is_empty());
-        assert!(state.typed.contains(&F4));
     }
 
     #[test]
