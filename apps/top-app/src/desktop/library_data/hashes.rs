@@ -176,7 +176,13 @@ fn lookup_with(
     }
     #[cfg(test)]
     PAYLOAD_READS.set(PAYLOAD_READS.get() + 1);
-    let (bytes, _) = job.source.read_library_payload_bounded()?;
+    let bytes = if job.source.member.is_none()
+        && let Some((_, set)) = top_runtime::family::scan_set(&job.source.path)
+    {
+        set.descriptor.to_vec()
+    } else {
+        job.source.read_library_payload_bounded()?.0
+    };
     let payload = cartridge_payload(&bytes, &job.source, layout)?;
     let CartridgeHashes { crc32, md5, sha1 } = digests(&payload);
     let save_key = neogeo_key(job).unwrap_or_else(|| crate::game_key(&bytes));

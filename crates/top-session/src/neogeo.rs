@@ -555,6 +555,7 @@ pub struct NeoGeoSession {
     info: CoreInfo,
     caps: SessionCaps,
     ports: [[PortDevice; 1]; 2],
+    jamma: bool,
     start_select: u8,
     extra_starts: u8,
     pad_pressed: [u8; 4],
@@ -878,6 +879,7 @@ impl NeoGeoSession {
                 ..SessionCaps::default()
             },
             ports: controller_ports(system.neogeo_controller()),
+            jamma: false,
             start_select: 0,
             extra_starts: 0,
             pad_pressed: [0; 4],
@@ -1623,6 +1625,10 @@ impl CoreSession for NeoGeoSession {
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
         let at = ev.at.unwrap_or_else(|| self.cut());
         match ev.kind {
+            HostEventKind::Device { path, input } if self.jamma => {
+                top_host_api::controls::admit_device(&*self, self.cut(), ev.at, path, &input)?;
+                self.jamma_input(at, path, input.actions)
+            }
             HostEventKind::Pad { port, buttons } => self.push_player_pad(at, port, buttons),
             HostEventKind::TapPad {
                 socket, buttons, ..
@@ -1871,6 +1877,15 @@ impl OptionSet for NeoGeoSession {
 }
 
 impl PortSet for NeoGeoSession {
+    fn controls(
+        &self,
+        path: top_host_api::DevicePath,
+    ) -> Option<&'static top_host_api::DeviceControls> {
+        self.jamma
+            .then(|| crate::arcade::devices::controls(path))
+            .flatten()
+    }
+
     fn devices(&self, port: u32) -> &[PortDevice] {
         match port {
             0 => &self.ports[0],
@@ -2137,6 +2152,32 @@ fn apply_cheats(system: &mut System<NeoGeo>, patches: &top_cheats::Patches) -> b
 }
 
 impl NeoGeoSession {
+    /// Use the shared Arcade controls only for an explicitly selected MVS cabinet.
+    pub fn enable_jamma(&mut self) {
+        self.jamma = self.board() == Board::Mvs && self.controller() == ControllerKind::Standard;
+    }
+
+    fn jamma_input(
+        &mut self,
+        at: Time,
+        path: top_host_api::DevicePath,
+        actions: u32,
+    ) -> Result<(), EventError> {
+        if path == top_host_api::DevicePath::CONSOLE {
+            let [switches, starts, ..] = actions.to_le_bytes();
+            self.start_select = (starts & 1) | ((starts & 2) << 1);
+            self.submit_input(at, Input::Coins(switches & 15))?;
+            self.submit_input(at, Input::Service(switches & 0x30 != 0))?;
+            self.submit_input(at, Input::Test(switches & 0x40 != 0))?;
+            self.submit_input(at, Input::StartSelect(self.start_select))
+        } else {
+            let port = u8::try_from(path.port).map_err(|_| EventError::Unsupported)?;
+            let pressed = actions.to_le_bytes()[0];
+            self.pad_pressed[usize::from(port)] = pressed;
+            self.submit_input(at, Input::Pad { port, pressed })
+        }
+    }
+
     fn push_player_pad(&mut self, at: Time, port: u32, buttons: u16) -> Result<(), EventError> {
         let port = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
         let (pressed, ss) = pad_bits(buttons);

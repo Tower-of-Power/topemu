@@ -26,6 +26,35 @@ static TABLE: ResourceTable =
 pub struct Arcade;
 
 impl Arcade {
+    /// Start a game after validating all DIP banks in declaration order.
+    ///
+    /// # Errors
+    /// Refuses a bank count or setting the driver does not declare, or a
+    /// battery or state layout rejected by the board.
+    pub fn from_game(
+        game: &'static crate::GameDef,
+        regions: &LoadedRegions,
+        dips: &[u8],
+        kept: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        let banks = game.driver.dips;
+        if banks.len() != dips.len()
+            || !banks
+                .iter()
+                .zip(dips)
+                .all(|(bank, &bits)| bank.accepts(bits))
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        match (game.driver.board_id, dips) {
+            (BoardId::TestBoard, [bank]) => {
+                Self::power_on(BoardId::TestBoard, regions, *bank, kept, instance)
+            }
+            (BoardId::TestBoard, _) => Err(StateError::InvalidScalar),
+        }
+    }
+
     /// Start a driver on its own time grid with verified regions and battery.
     ///
     /// # Errors

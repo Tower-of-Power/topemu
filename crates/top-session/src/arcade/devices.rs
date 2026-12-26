@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: MPL-2.0
+//! JAMMA controls. Cabinet actions 0..7 match the switch byte, then P1/P2 Start.
+use top_host_api::controls::{ControlKind, ControlSpec, DeviceControls, Hint};
+
+const fn action(key: &'static str, label: &'static str, bit: u8, hint: Hint) -> ControlSpec {
+    ControlSpec {
+        key,
+        label,
+        kind: ControlKind::Action {
+            bit,
+            latching: false,
+        },
+        hint,
+    }
+}
+const BUTTONS: &[ControlSpec] = &[
+    action("up", "Up", 0, Hint::Pad(4)),
+    action("down", "Down", 1, Hint::Pad(5)),
+    action("left", "Left", 2, Hint::Pad(6)),
+    action("right", "Right", 3, Hint::Pad(7)),
+    action("b1", "Button 1", 4, Hint::Pad(0)),
+    action("b2", "Button 2", 5, Hint::Pad(8)),
+    action("b3", "Button 3", 6, Hint::Pad(1)),
+    action("b4", "Button 4", 7, Hint::Pad(9)),
+    action("b5", "Button 5", 8, Hint::Pad(10)),
+    action("b6", "Button 6", 9, Hint::Pad(11)),
+];
+const fn player(key: &'static str) -> DeviceControls {
+    DeviceControls {
+        key,
+        controls: BUTTONS,
+        motors: &[],
+    }
+}
+pub static ARCADE_P1: DeviceControls = player("arcade-p1");
+pub static ARCADE_P2: DeviceControls = player("arcade-p2");
+pub static ARCADE_CABINET: DeviceControls = DeviceControls {
+    key: "arcade-cabinet",
+    controls: &[
+        action("coin1", "Coin 1", 0, Hint::Starts(2)),
+        action("coin2", "Coin 2", 1, Hint::None),
+        action("coin3", "Coin 3", 2, Hint::None),
+        action("coin4", "Coin 4", 3, Hint::None),
+        action("service", "Service", 4, Hint::None),
+        action("service2", "Service 2", 5, Hint::None),
+        action("test", "Test", 6, Hint::None),
+        action("tilt", "Tilt", 7, Hint::None),
+        action("start1", "Start 1", 8, Hint::Starts(3)),
+        action("start2", "Start 2", 9, Hint::None),
+    ],
+    motors: &[],
+};
+
+pub(super) fn pad(buttons: u16) -> u16 {
+    let mut bits = 0;
+    for control in ARCADE_P1.controls {
+        if let (Hint::Pad(id), ControlKind::Action { bit, .. }) = (control.hint, control.kind)
+            && buttons & (1 << id) != 0
+        {
+            bits |= 1 << bit;
+        }
+    }
+    if buttons & 8 != 0 {
+        bits |= top_core::arcade::PlayerInput::START;
+    }
+    bits
+}
+
+pub(crate) fn controls(path: top_host_api::DevicePath) -> Option<&'static DeviceControls> {
+    use top_host_api::DevicePath;
+    if path == DevicePath::CONSOLE {
+        Some(&ARCADE_CABINET)
+    } else if path == DevicePath::port(0) {
+        Some(&ARCADE_P1)
+    } else if path == DevicePath::port(1) {
+        Some(&ARCADE_P2)
+    } else {
+        None
+    }
+}

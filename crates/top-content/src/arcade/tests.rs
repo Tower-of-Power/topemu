@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: MPL-2.0
+//! All media, hashes and directory trees here are constructed by the tests.
+use super::*;
+use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+use std::io::Write;
+use top_core::arcade::{
+    ChdEntry, ChdKind, LoadOp, REGISTRY, RegionId, RomEntry, RomRegion, RomSetDef, test_board::GAME,
+};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+fn zip(path: &Path, entries: &[(&str, &[u8])]) {
+    let mut writer = ZipWriter::new(File::create(path).unwrap());
+    for &(name, bytes) in entries {
+        writer
+            .start_file(name, SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+fn entry(name: &'static str, offset: usize, data: &[u8]) -> RomEntry {
+    let Signature {
+        sha1,
+        crc32,
+        length,
+    } = Signature::of(data);
+    RomEntry {
+        name,
+        region: RegionId::MainCpu,
+        offset,
+        length,
+        op: LoadOp::Raw,
+        sha1,
+        crc32,
+        flags: RomFlags::NONE,
+    }
+}
+fn registry() -> &'static DriverRegistry {
+    static FIXTURE: std::sync::OnceLock<DriverRegistry> = std::sync::OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let parent = RomSetDef {
+            regions: &[RomRegion {
+                id: RegionId::MainCpu,
+                length: 16,
+                erased: 0,
+            }],
+            entries: Box::leak(Box::new([
+                entry("program", 0, b"main"),
+                entry("common", 4, b"both"),
+            ])),
+            bios_sets: &["bios"],
+            device_sets: &["chip"],
+            ..RomSetDef::empty("parent")
+        };
+        let clone = RomSetDef {
+            parent: Some("parent"),
+            entries: Box::leak(Box::new([entry("program", 0, b"copy")])),
+            ..RomSetDef::empty("clone")
+        };
+        let aux = |name, offset, data: &[u8]| RomSetDef {
+            entries: Box::leak(Box::new([entry(name, offset, data)])),
+            ..RomSetDef::empty(name)
+        };
+        let game = |set| GameDef {
+            set: Box::leak(Box::new(set)),
+            ..GAME
+        };
+        DriverRegistry {
+            games: Box::leak(Box::new([game(parent), game(clone)])),
+            auxiliary: Box::leak(Box::new([
+                aux("bios", 8, b"boot"),
+                aux("chip", 12, b"part"),
+            ])),
+        }
+    })
+}
+#[test]
+fn arcade_marker_must_match_exactly_in_zip_folder_and_seven_zip() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let loose = root.join("test_board");
+    fs::create_dir(&loose).unwrap();
+    let file = loose.join("test.arc");
+    fs::write(&file, b"invalid").unwrap();
+    assert!(matches!(
+        resolve(&REGISTRY, &file, root, None),
+        Err(Error::InvalidMarker)
+    ));
+    let archive = root.join("other.zip");
+    zip(&archive, &[("test.arc", b"unrelated")]);
+    assert!(scan(&REGISTRY, &archive).is_none());
+    fs::write(&file, MARKER).unwrap();
+    zip(&archive, &[("nested/test.arc", MARKER)]);
+    let seven = root.join("test.7z");
+    let mut writer = ArchiveWriter::new(File::create(&seven).unwrap()).unwrap();
+    writer
+        .push_archive_entry(ArchiveEntry::new_file("test.arc"), Some(MARKER))
+        .unwrap();
+    writer.finish().unwrap();
+    for path in [&file, &loose, &archive, &seven] {
+        assert_eq!(scan(&REGISTRY, path).unwrap().set.set_name, TEST);
+        assert!(
+            resolve(&REGISTRY, path, root, None)
+                .unwrap()
+                .members
+                .is_empty()
+        );
+    }
+    assert!(scan(&REGISTRY, root).is_none());
+}
+#[test]
+fn arcade_split_clone_uses_parent_firmware_and_device_by_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bios = root.join("firmware");
+    fs::create_dir(&bios).unwrap();
+    let child = root.join("clone.zip");
+    zip(&child, &[("renamed", b"copy")]);
+    zip(
+        &root.join("parent.zip"),
+        &[("program", b"main"), ("shared", b"both")],
+    );
+    zip(&bios.join("bios.zip"), &[("boot", b"boot")]);
+    assert!(matches!(
+        resolve(registry(), &child, &bios, None),
+        Err(Error::Rom(RomError::Missing("chip")))
+    ));
+    zip(&root.join("chip.zip"), &[("chip", b"part")]);
+    let set = resolve(registry(), &child, &bios, None).unwrap();
+    assert_eq!(set.members.len(), 4);
+    assert!(set.members.iter().any(|(_, b)| b.as_ref() == b"copy"));
+}
+#[test]
+fn arcade_merged_defaults_to_parent_and_nonmerged_folder_needs_no_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let parent = root.join("parent.zip");
+    let entries: [(&str, &[u8]); 4] = [
+        ("program", b"main"),
+        ("common", b"both"),
+        ("bios", b"boot"),
+        ("chip", b"part"),
+    ];
+    let mut merged = entries.to_vec();
+    merged.push(("clone/program", b"copy"));
+    zip(&parent, &merged);
+    let primary = resolve(registry(), &parent, root, None).unwrap();
+    assert_eq!(primary.game.set.set_name, "parent");
+    let clone = resolve(registry(), &parent, root, Some("clone")).unwrap();
+    assert_ne!(primary.members, clone.members);
+    fs::remove_file(parent).unwrap();
+    let loose = root.join("clone");
+    fs::create_dir(&loose).unwrap();
+    for (name, data) in entries {
+        fs::write(loose.join(name), data).unwrap();
+    }
+    let program = loose.join("program");
+    assert!(matches!(
+        resolve(registry(), &loose, root, None),
+        Err(Error::Rom(RomError::WrongHash("program")))
+    ));
+    fs::write(&program, b"x").unwrap();
+    assert!(matches!(
+        resolve(registry(), &loose, root, None),
+        Err(Error::Rom(RomError::WrongLength("program")))
+    ));
+    fs::write(program, b"copy").unwrap();
+    assert_eq!(
+        resolve(registry(), &loose, root, None).unwrap().members,
+        clone.members
+    );
+}
+#[test]
+fn arcade_chd_header_identity_and_clone_search_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let game = registry().game("clone").unwrap();
+    let mut layout = registry().resolve(game.set).unwrap();
+    layout.disks.push(&ChdEntry {
+        region: RegionId::Disk,
+        name: "drive",
+        kind: ChdKind::HardDisk,
+        flags: RomFlags::NONE,
+        sha1: [7; 20],
+        writable: true,
+    });
+    assert!(matches!(
+        disks(root, game, &layout),
+        Err(Error::MissingDisk("drive"))
+    ));
+    let mut header = [0u8; 124];
+    header[..8].copy_from_slice(b"MComprHD");
+    header[8..12].copy_from_slice(&124_u32.to_be_bytes());
+    header[12..16].copy_from_slice(&5_u32.to_be_bytes());
+    header[32..40].copy_from_slice(&4096_u64.to_be_bytes());
+    header[56..60].copy_from_slice(&4096_u32.to_be_bytes());
+    header[60..64].copy_from_slice(&512_u32.to_be_bytes());
+    header[84..104].fill(7);
+    for folder in ["", "parent", "clone"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+        let file = root.join(folder).join("drive.chd");
+        fs::write(&file, header).unwrap();
+        assert_eq!(
+            disks(root, game, &layout).unwrap(),
+            std::slice::from_ref(&file)
+        );
+        assert_eq!(fs::read(file).unwrap(), header);
+    }
+    header[84] = 8;
+    fs::write(root.join("clone/drive.chd"), header).unwrap();
+    assert!(matches!(
+        disks(root, game, &layout),
+        Err(Error::WrongDisk("drive"))
+    ));
+}
+
+#[test]
+fn arcade_renamed_program_identifies_game_but_shared_firmware_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("renamed.zip");
+    zip(&archive, &[("arbitrary", b"copy")]);
+    assert_eq!(scan(registry(), &archive).unwrap().set.set_name, "clone");
+    zip(&archive, &[("shared", b"both"), ("bios", b"boot")]);
+    assert!(scan(registry(), &archive).is_none());
+}
+
+#[test]
+fn arcade_mvs_import_requires_verified_cabinet_firmware() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bios = root.join("bios");
+    fs::create_dir(&bios).unwrap();
+    let game = root.join("nam1975.zip");
+    zip(&game, &[("synthetic", b"wrong")]);
+    assert!(matches!(
+        mvs::load(&game, &bios, None),
+        Err(Error::Rom(RomError::Missing("neogeo.zip")))
+    ));
+    for folder in [&bios, root] {
+        let file = folder.join("neogeo.zip");
+        zip(&file, &[("sp-s2.sp1", &vec![0; 0x2_0000])]);
+        assert!(matches!(
+            mvs::load(&game, &bios, None),
+            Err(Error::Rom(RomError::Missing("MVS BIOS")))
+        ));
+        fs::remove_file(file).unwrap();
+    }
+}

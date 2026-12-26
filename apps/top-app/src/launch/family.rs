@@ -78,8 +78,77 @@ pub(super) fn stage(
 ) -> Result<Staged, Refusal> {
     let family = resolution.family;
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
-    let failed = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
     let content = content(config, &key, family, runtime, &bytes).map_err(&refuse)?;
+    stage_content(config, folders, source, key, bytes, resolution, content)
+}
+
+/// Try an intact archive or folder before selecting an individual member.
+/// A forced system may delegate to a board ordinarily opened by another entry.
+pub(crate) fn stage_set(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+    forced: Option<Family>,
+    saved_key: Option<&str>,
+) -> Option<Result<Staged, Refusal>> {
+    if source.member.is_some() {
+        return None;
+    }
+    let firmware = folders.path(DataFolder::Bios, config);
+    let (family, result) =
+        top_runtime::family::FAMILIES
+            .iter()
+            .find_map(|&(family, runtime)| {
+                if forced.is_some_and(|choice| choice != family) {
+                    return None;
+                }
+                runtime
+                    .whole_set(&source.path, &firmware, config, forced.is_some())
+                    .map(|r| (family, r))
+            })?;
+    Some((|| {
+        let content = result.map_err(|error| {
+            Refusal::new(
+                source,
+                saved_key.map(str::to_owned),
+                Problem::family(family, error),
+            )
+        })?;
+        let bytes = match content.medium(FIRST) {
+            Some(Medium::Bytes(image)) => image.to_vec(),
+            None => Vec::new(),
+        };
+        let key = saved_key.map_or_else(|| primary_key(&content), str::to_owned);
+        let resolution = FamilyResolution {
+            family,
+            conflicting_hints: false,
+            provenance: top_content::FamilyProvenance::Declaration,
+        };
+        stage_content(
+            config,
+            folders,
+            source.clone(),
+            key,
+            bytes,
+            resolution,
+            content,
+        )
+    })())
+}
+
+fn stage_content(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    resolution: FamilyResolution,
+    content: Content,
+) -> Result<Staged, Refusal> {
+    let family = resolution.family;
+    let runtime = top_runtime::family::starting(family).expect("a declared start");
+    let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
+    let failed = |error: io::Error| refuse(load_error::from_start(&error, &source.path));
     let start = runtime
         .prepare(&StartRequest {
             config,
@@ -184,6 +253,39 @@ pub(crate) fn library_files(
     let mut media = vec![first.medium];
     media.extend(attached.into_iter().map(|attachment| attachment.medium));
     state_files(folders, config, &stem(family, key, media))
+}
+
+/// Keep whole sets intact on the script host too.
+pub(crate) fn headless_set(
+    config: &Config,
+    path: &Path,
+) -> Option<io::Result<Box<dyn FamilyStart>>> {
+    let firmware = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
+    top_runtime::family::FAMILIES
+        .iter()
+        .find_map(|&(_, runtime)| {
+            let loaded = runtime.whole_set(path, firmware, config, false)?;
+            Some(
+                loaded
+                    .and_then(|content| {
+                        let key = primary_key(&content);
+                        runtime.prepare(&StartRequest {
+                            config,
+                            key: &key,
+                            content: &content,
+                            firmware,
+                        })
+                    })
+                    .map_err(io::Error::other),
+            )
+        })
+}
+
+fn primary_key(content: &Content) -> String {
+    match content.medium(FIRST) {
+        Some(Medium::Bytes(image)) => crate::game_key(image),
+        None => content.id.set_key(content.id.profile.key()),
+    }
 }
 
 /// A headless start with the same settings and firmware choice.

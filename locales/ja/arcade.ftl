@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: MPL-2.0
+
+# Context: An Arcade ROM or disk is missing. $member is its filename. Room: a sentence.
+error-arcade-missing = アーケードのセットに { $member } がありません。
+# Context: An Arcade ROM or disk failed verification. $member is its filename. Room: a sentence.
+error-arcade-wrong = { $member } のサイズまたはチェックサムがこのアーケードのセットと一致しません。
+# Context: An unknown set was selected. $name is a file or set name. Room: a sentence.
+error-arcade-set = 不明なアーケードのセット「{ $name }」です。
+# Context: An invalid marker was opened. Room: a sentence.
+error-arcade-marker = このファイルはアーケードのテスト基板を示すものではありません。
+# Context: Arcade DIP switch for the diagnostic display. Room: 28 characters.
+option-arcade-test-mode = テストモード
+    .help = 次回起動時にテスト用の格子を表示します。
+# Context: Disabled test grid. Room: 20 characters.
+option-arcade-test-mode-off = オフ
+# Context: Enabled test grid. Room: 20 characters.
+option-arcade-test-mode-on = オン
+# Context: Arcade DIP switch for pricing. Room: 28 characters.
+option-arcade-coinage = コイン設定
+    .help = 次回起動時のコイン1枚あたりのクレジット数です。
+# Context: Arcade credit setting. Room: 28 characters.
+option-arcade-coinage-one = 1枚で1クレジット
+# Context: Arcade credit setting. Room: 28 characters.
+option-arcade-coinage-two = 1枚で2クレジット
+# Context: Name of the battery-backed save on a cabinet. Room: 28 characters.
+console-memory-arcade-battery = 筐体メモリー
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-up = 上
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-down = 下
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-left = 左
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-right = 右
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b1 = ボタン1
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b2 = ボタン2
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b3 = ボタン3
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b4 = ボタン4
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b5 = ボタン5
+# Context: Player 1 joystick or action button. Room: 24 characters.
+control-arcade-p1-b6 = ボタン6
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-up = 上
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-down = 下
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-left = 左
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-right = 右
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b1 = ボタン1
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b2 = ボタン2
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b3 = ボタン3
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b4 = ボタン4
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b5 = ボタン5
+# Context: Player 2 joystick or action button. Room: 24 characters.
+control-arcade-p2-b6 = ボタン6
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-coin1 = コイン1
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-coin2 = コイン2
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-coin3 = コイン3
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-coin4 = コイン4
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-service = サービス
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-service2 = サービス2
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-test = テスト
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-tilt = チルト
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-start1 = スタート1
+# Context: Switch or button on the arcade cabinet. Room: 24 characters.
+control-arcade-cabinet-start2 = スタート2

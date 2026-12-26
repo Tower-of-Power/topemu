@@ -14,7 +14,7 @@ use std::{
 use tempfile::TempDir;
 use top_content::{Family, Source};
 use top_gfx::{Rotation, reference::Reference};
-use top_host_api::{HostEvent, HostEventKind, StopReason, Time};
+use top_host_api::{DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, StopReason, Time};
 use top_mcp::{
     AudioChunk, AvSummary, LoadRequest, Machine, MachineInfo, Opener, OptionSummary, Picture,
     ProbeOperation, Result, Server, ToolError,
@@ -123,6 +123,7 @@ impl Host {
 enum System {
     /// A saved cartridge choice, by its settings key.
     Cartridge(&'static str),
+    Arcade,
     A8,
     /// These follow from the file, so the request is only checked.
     Mars,
@@ -140,6 +141,7 @@ fn system(name: &str) -> Result<Option<System>> {
     let asked = plain(name);
     Ok(Some(match asked.as_str() {
         "auto" | "" => return Ok(None),
+        "arcade" => System::Arcade,
         "genesis" | "segagenesis" | "segamegadrive" => System::Cartridge("md"),
         "a8" | "xegs" | "atarixegs" => System::A8,
         "32x" | "mega32x" | "sega32x" => System::Mars,
@@ -163,6 +165,7 @@ fn check_system(asked: Option<System>, staged: &Staged) -> Result<()> {
     let found = match asked {
         None | Some(System::Cartridge(_)) => return Ok(()),
         Some(System::A8) => false,
+        Some(System::Arcade) => staged.family == Family::Arcade,
         Some(System::Mars) => staged.family == Family::S32x && !staged.is_x32cd(),
         Some(System::MegaCd) => staged.is_mega_cd(),
         Some(System::MarsCd) => staged.is_x32cd(),
@@ -224,6 +227,7 @@ impl Host {
         )
         .map_err(failed)?;
         Ok(Box::new(Session {
+            cabinet: 0,
             info: MachineInfo {
                 system: top_i18n::t!("a8-system-name"),
                 game: if cartridge {
@@ -256,6 +260,9 @@ fn apply_launch_options(
 ) -> Result<()> {
     for (key, value) in &request.options {
         config.options.insert(key.clone(), value.clone());
+    }
+    if asked == Some(System::Arcade) {
+        return Ok(());
     }
     let game = launch::cartridge_key(source).map_err(|error| ToolError(error.to_string()))?;
     if let Some(game) = game {
@@ -297,7 +304,11 @@ impl Opener for Host {
         if matches!(asked, Ok(Some(Some(System::A8)))) {
             return self.open_a8(request);
         }
-        if !request.path.is_file() {
+        if !request.path.is_file()
+            && !(request.path.is_dir()
+                && (matches!(asked, Ok(Some(Some(System::Arcade))))
+                    || top_runtime::family::scan_set(&request.path).is_some()))
+        {
             return Err(ToolError(format!(
                 "There is no game at {}.",
                 request.path.display()
@@ -322,13 +333,13 @@ impl Opener for Host {
         );
         let source = Source::file(&request.path);
         apply_launch_options(&mut config, &source, request, asked)?;
-        let staged = launch::stage_game_traced(
-            &config,
-            &Folders::legacy(root),
-            &source,
-            None,
-            &Trace::default(),
-        )
+        let folders = Folders::legacy(root);
+        let staged = if asked == Some(System::Arcade) {
+            launch::family::stage_set(&config, &folders, &source, Some(Family::Arcade), None)
+                .ok_or_else(|| ToolError::new("Unrecognized Arcade set."))?
+        } else {
+            launch::stage_game_traced(&config, &folders, &source, None, &Trace::default())
+        }
         .map_err(format_refusal)?;
         check_system(asked, &staged)?;
         let (pcm_buf, pcm_tap) = make_pcm_tap();
@@ -346,6 +357,7 @@ impl Opener for Host {
             )
             .map_err(format_refusal)?;
         Ok(Box::new(Session {
+            cabinet: 0,
             info: MachineInfo {
                 system: staged.system_label(),
                 game: request
@@ -387,6 +399,7 @@ fn make_pcm_tap() -> (PcmQueue, top_runtime::PcmTap) {
 }
 
 struct Session {
+    cabinet: u32,
     info: MachineInfo,
     xegs_initial_fields: Option<u64>,
     /// The 32X picture is composed on request.
@@ -411,6 +424,21 @@ fn refusal(error: CommandError) -> ToolError {
 }
 
 impl Session {
+    fn cabinet_input(&mut self, actions: u32) -> Result<()> {
+        self.input(HostEvent {
+            at: None,
+            kind: HostEventKind::Device {
+                path: DevicePath::CONSOLE,
+                input: DeviceInput {
+                    actions,
+                    ..DeviceInput::default()
+                },
+            },
+        })?;
+        self.cabinet = actions;
+        Ok(())
+    }
+
     fn command(&mut self, command: Command) -> Result<(Reply, Option<StopReason>)> {
         let lost = |error: io::Error| ToolError(format!("The core thread failed: {error}"));
         let tag = self.game.send(command).map_err(lost)?;
@@ -507,6 +535,22 @@ impl Machine for Session {
 
     fn console_action(&mut self, action: &str) -> Result<()> {
         let key = action.trim().to_ascii_lowercase();
+        if self.cut().domain == DomainId::Arcade {
+            let bit = match key.as_str() {
+                "coin" | "coin1" => 0,
+                "coin2" => 1,
+                "coin3" => 2,
+                "coin4" => 3,
+                "service" => 4,
+                "service2" => 5,
+                "test" => 6,
+                "tilt" => 7,
+                "start" | "start1" => 8,
+                "start2" => 9,
+                _ => return Err(ToolError(format!("Unknown Arcade cabinet switch {action}"))),
+            };
+            return self.cabinet_input(self.cabinet | (1 << bit));
+        }
         let command = match key.as_str() {
             "coin" | "coin1" => Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin1),
             "coin2" => Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin2),
@@ -559,7 +603,11 @@ impl Machine for Session {
     }
 
     fn run_field(&mut self) -> Result<Option<StopReason>> {
-        self.command(Command::RunField).map(|(_, stop)| stop)
+        let (_, stop) = self.command(Command::RunField)?;
+        if self.cabinet != 0 {
+            self.cabinet_input(0)?;
+        }
+        Ok(stop)
     }
 
     fn input(&mut self, event: HostEvent) -> Result<()> {
@@ -636,6 +684,7 @@ mod tests {
     #[test]
     fn systems_are_named_by_key_label_or_common_name() {
         assert_eq!(system("auto").unwrap(), None);
+        assert_eq!(system("Arcade").unwrap(), Some(System::Arcade));
         assert_eq!(system("md").unwrap(), Some(System::Cartridge("md")));
         assert_eq!(system("Mega Drive").unwrap(), Some(System::Cartridge("md")));
         assert_eq!(

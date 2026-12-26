@@ -193,7 +193,14 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         for family in families() {
             assert_eq!(super::family(family.key()), Ok(family));
-            // One size and one content that every family here takes.
+            if family == Family::Arcade {
+                let start = prepare(family, top_content::arcade::MARKER, folder.path()).unwrap();
+                let mut session = start.session().unwrap();
+                let frame = run_frame(session.as_mut(), &Frame::default()).unwrap();
+                assert!(frame.visible && frame.peak > 0);
+                continue;
+            }
+            // A synthetic cartridge accepted by the firmware-dependent families.
             let image = vec![0xa1; 0x8000];
             let image = if family == Family::Odyssey2 {
                 &image[..0x800]
