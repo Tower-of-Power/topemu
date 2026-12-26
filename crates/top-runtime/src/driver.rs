@@ -831,6 +831,9 @@ impl Driver<'_> {
     }
 
     fn poll_save(&mut self, now: Duration) -> io::Result<Option<Duration>> {
+        if matches!(self.movie.deck, crate::movie::Deck::Editing(_)) {
+            return Ok(None);
+        }
         self.session.poll_durable();
         if let Some(off) = self.session.console_off() {
             self.emit(Event::ConsoleOff(off));
@@ -901,6 +904,9 @@ impl Driver<'_> {
     }
 
     fn commit_saves(&mut self) -> io::Result<()> {
+        if matches!(self.movie.deck, crate::movie::Deck::Editing(_)) {
+            return Ok(());
+        }
         let result = commit_saves(
             &mut *self.session,
             &mut self.saves,
@@ -926,6 +932,7 @@ impl Driver<'_> {
     }
 
     fn close_saves(&mut self, commit: bool) -> io::Result<()> {
+        let commit = commit && !matches!(self.movie.deck, crate::movie::Deck::Editing(_));
         let result = close_saves(
             &mut *self.session,
             &mut self.saves,
@@ -2563,6 +2570,9 @@ impl Driver<'_> {
         }
         if finished {
             self.session.finish_field();
+            if !self.movie.idle() {
+                self.capture_greenzone();
+            }
         }
         // The modem exchanges with the guest's UART at the field boundary.
         if finished

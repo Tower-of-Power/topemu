@@ -602,7 +602,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         };
                         self.report(message);
                     }
-                    (_, Ok(Reply::Movie(movie))) => self.save_movie(&movie),
+                    (_, Ok(Reply::Roll(page))) => {
+                        self.input_roll.update(super::movies::roll_page(*page));
+                        game.refresh = true;
+                    }
+                    (_, Ok(Reply::Movie(movie))) => {
+                        self.input_roll.close();
+                        self.save_movie(&movie);
+                    }
                     // The answer to the card that goes in counts. Nothing was
                     // recording any more when the game closed.
                     (Some(Pending::MemoryCardOut), _)

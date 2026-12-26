@@ -569,7 +569,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(in crate::desktop) fn movie_plays(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let movie = game.core.runtime.status().movie;
-            movie.is_some_and(|movie| movie.mode == MovieMode::Playing)
+            movie.is_some_and(|movie| matches!(movie.mode, MovieMode::Playing | MovieMode::Editing))
         })
     }
 

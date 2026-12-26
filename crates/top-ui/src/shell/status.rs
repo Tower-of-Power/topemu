@@ -60,6 +60,7 @@ impl PceSave {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MovieMode {
+    Editing,
     Recording,
     Playing,
     /// Played to its end, and paused there.
@@ -172,6 +173,7 @@ impl ShellStatus<'_> {
     /// there is one.
     pub(super) fn movie_label(&self) -> Option<String> {
         match self.movie {
+            Some(movie) if movie.mode == MovieMode::Editing => Some(t!("shell-roll-finish")),
             Some(movie) if movie.mode == MovieMode::Recording => Some(t!("shell-menu-stop-movie")),
             Some(_) => Some(t!("shell-menu-stop-playback")),
             None => self.can_record_movie.then(|| t!("shell-menu-record-movie")),
@@ -693,6 +695,7 @@ fn start_keys_chip(keys: &StartKeys) -> Chip {
 
 fn movie_chip(movie: MovieReading) -> Chip {
     let (label, mut description) = match movie.mode {
+        MovieMode::Editing => (t!("shell-roll-title"), t!("shell-roll-finish")),
         MovieMode::Recording => (
             t!("shell-chip-movie", turn = movie.turn),
             t!(

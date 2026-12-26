@@ -748,6 +748,7 @@ fn movie_reading(movie: top_runtime::movie::MovieStatus) -> shell::MovieReading 
     use top_runtime::movie::{MovieMode, Outcome};
     shell::MovieReading {
         mode: match movie.mode {
+            MovieMode::Editing => shell::MovieMode::Editing,
             MovieMode::Recording => shell::MovieMode::Recording,
             MovieMode::Playing => shell::MovieMode::Playing,
             MovieMode::Ended => shell::MovieMode::Ended,

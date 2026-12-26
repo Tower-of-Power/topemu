@@ -73,6 +73,77 @@ shell-menu-stop-playback = Detener la película
 # Context: Tools menu item. Asks for a movie file and plays it on the running game. Room: ~28 characters.
 shell-menu-play-movie = Reproducir película…
 
+## Input roll
+
+# Context: Tools menu and title of the movie input editor.
+shell-roll-title = Entradas
+# Context: Short label in the movie input editor.
+shell-roll-current = Turno actual { $turn }
+# Context: The edit invalidated the displayed machine state.
+shell-roll-stale = Ve a un turno para actualizar
+# Context: Movie end turn and number of timeline edits.
+shell-roll-counts = Fin { $end } · Regrabaciones { $count }
+# Context: Writes the entire edited movie and ends the paused preview.
+shell-roll-finish = Guardar película y cerrar
+# Context: Short label in the movie input editor.
+shell-roll-turn = Turno
+# Context: Short label in the movie input editor.
+shell-roll-show = Ver fila
+# Context: Short label in the movie input editor.
+shell-roll-seek = Ir al turno
+# Context: Short label in the movie input editor.
+shell-roll-markers = Marcadores
+# Context: Short label in the movie input editor.
+shell-roll-hold = Mantener pulsados
+# Context: Short label in the movie input editor.
+shell-roll-insert = Insertar filas
+# Context: Short label in the movie input editor.
+shell-roll-delete = Eliminar filas
+# Context: Short label in the movie input editor.
+shell-roll-marker = Marcador
+# Context: Short label in the movie input editor.
+shell-roll-set = Marcar
+# Context: Short label in the movie input editor.
+shell-roll-remove = Quitar marcador
+# Context: The input roll is waiting for a movie command to finish.
+shell-roll-busy = Actualizando película…
+# Context: Help above the editable grid. Keep the two symbols.
+shell-roll-hint = Elige un turno. Haz clic o arrastra un botón para cambiarlo. → Turno actual   ◆ Fotograma clave
+# Context: Column counting records other than gamepad samples.
+shell-roll-others = Otros eventos
+# Context: Heading above one group of gamepad buttons. Both numbers start at one.
+shell-roll-pad = Puesto { $seat } · Puerto { $port }
+# Context: Short label in the movie input editor.
+shell-roll-end = Fin
+# Context: Short label in the movie input editor.
+shell-roll-apply = Aplicar muestra
+# Context: Short label in the movie input editor.
+shell-roll-mouse = Ratón
+# Context: Short label in the movie input editor.
+shell-roll-gun = Pistola
+# Context: Short label in the movie input editor.
+shell-roll-paddle = Mando giratorio
+# Context: Short label in the movie input editor.
+shell-roll-device = Mando
+# Context: Short label in the movie input editor.
+shell-roll-keyboard = Teclado
+# Context: Short label in the movie input editor.
+shell-roll-buttons = Botones
+# Context: Short label in the movie input editor.
+shell-roll-offscreen = Fuera de área
+# Context: Short label in the movie input editor.
+shell-roll-fire = Disparo
+# Context: Short label in the movie input editor.
+shell-roll-held = Pulsada
+# Context: Short label in the movie input editor.
+shell-roll-reset = Reiniciar
+# Context: Short label in the movie input editor.
+shell-roll-seat = Puesto { $seat }
+# Context: Short label in the movie input editor.
+shell-roll-field = Campo
+# Context: Help in the read-only field view of linked machines.
+shell-roll-live = Entradas por campo, las más recientes primero. Ejecuta las máquinas o avanza un paso para ver las entradas.
+
 ## Status line chips (UX-A2).
 
 # Context: Status line chip shown when one emulator approximation (HACK-00xx) was used. Not fan ROM hacks. Room: ~24 characters.

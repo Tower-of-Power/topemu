@@ -291,7 +291,9 @@ pub enum Reply {
     NoticePaused(bool),
     /// Bound loopback address of the live GDB stub.
     Gdb(std::net::SocketAddr),
-    /// A recording that ended, or a movie that was bound.
+    /// A page of the paused input roll.
+    Roll(Box<movie::RollPage>),
+    /// A recording that ended, a saved roll, or a movie that was bound.
     Movie(Box<top_workbench::BenchMovie>),
 }
 

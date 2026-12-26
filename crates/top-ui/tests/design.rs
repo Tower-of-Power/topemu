@@ -8053,3 +8053,154 @@ fn declared_card_names_appear_on_panel_and_borderless_key_picker_overlay() {
     });
     assert!(shown.find(Role::Window, "Keypad").is_none());
 }
+
+#[test]
+fn input_roll_gallery_only_primary_drag_paints_and_pending_commands_disable_edits() {
+    use top_ui::{
+        PointerButton,
+        input_roll::{Action, Column, Pad, Page, Panel, Row},
+    };
+
+    let mut gallery = gallery();
+    let mut panel = Panel::default();
+    let pad = Pad { seat: 0, port: 0 };
+    panel.update(Page {
+        turns: 40..42,
+        focus: 40,
+        current: Some(40),
+        columns: vec![Column {
+            pad,
+            buttons: vec![(1, "B".into())],
+        }],
+        rows: (40..42)
+            .map(|turn| Row {
+                turn,
+                pads: vec![0],
+                others: 0,
+            })
+            .collect(),
+        markers: vec![(40, "First".into()), (41, "Last".into())],
+        samples: vec![],
+        keyframes: vec![],
+        rerecords: 0,
+    });
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), true)));
+    let busy = gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), true)));
+    busy.node(Role::Label, "Updating the movie…");
+    let click = busy.click(Role::Button, "Seek");
+    gallery.page([click], |ui| actions.extend(panel.show(ui.ctx(), true)));
+    assert!(actions.is_empty());
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), false)));
+    let shown = gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), false)));
+    let column = shown.node(Role::Button, "B").1.bounds().unwrap();
+    #[allow(clippy::cast_possible_truncation)]
+    let cell = |label| {
+        let row = shown.node(Role::Label, label).1.bounds().unwrap();
+        [
+            f64::midpoint(column.x0, column.x1) as f32 * SCALE,
+            f64::midpoint(row.y0, row.y1) as f32 * SCALE,
+        ]
+    };
+    let first = cell("First");
+    let last = cell("Last");
+    for button in [
+        PointerButton::Secondary,
+        PointerButton::Middle,
+        PointerButton::Primary,
+    ] {
+        let event = |pos, pressed| UiEvent::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let mut draw = |ui: &mut egui::Ui| actions.extend(panel.show(ui.ctx(), false));
+        gallery.page(
+            [UiEvent::PointerMoved(first), event(first, true)],
+            &mut draw,
+        );
+        gallery.page([UiEvent::PointerMoved(last)], &mut draw);
+        gallery.page([event(last, false)], draw);
+        if button != PointerButton::Primary {
+            assert!(actions.is_empty());
+        }
+    }
+    assert_eq!(
+        actions,
+        [Action::Paint {
+            turns: 40..42,
+            pad,
+            mask: 1,
+            pressed: true,
+        }]
+    );
+}
+
+#[test]
+fn input_roll_gallery_edits_rows_and_seeks_the_selected_turn() {
+    use top_ui::input_roll::{Action, Column, Pad, Page, Panel, Row, Sample};
+
+    let mut gallery = gallery();
+    let mut panel = Panel::default();
+    let pad = Pad { seat: 0, port: 0 };
+    panel.update(Page {
+        turns: 40..49,
+        focus: 42,
+        current: Some(43),
+        columns: vec![Column {
+            pad,
+            buttons: vec![(1, "B".into()), (2, "A".into()), (8, "Start".into())],
+        }],
+        rows: (40..49)
+            .map(|turn| Row {
+                turn,
+                pads: vec![if turn < 44 { 2 } else { 8 }],
+                others: usize::from(turn == 42),
+            })
+            .collect(),
+        markers: vec![(42, "Door".into())],
+        samples: vec![Sample {
+            turn: 42,
+            index: 4,
+            kind: top_host_api::HostEventKind::Mouse {
+                port: 1,
+                dx: 4,
+                dy: -2,
+                buttons: 1,
+            },
+        }],
+        keyframes: vec![40],
+        rerecords: 5,
+    });
+    let mut actions = Vec::new();
+    gallery.page([], |ui| actions.extend(panel.show(ui.ctx(), false)));
+    let mut shown = gallery
+        .see()
+        .page([], |ui| actions.extend(panel.show(ui.ctx(), false)));
+    shown.dump("input-roll");
+    for name in [
+        "Seek",
+        "Insert rows",
+        "Delete rows",
+        "Remove marker",
+        "Save movie and close",
+    ] {
+        let click = shown.click(Role::Button, name);
+        shown = gallery.page([click], |ui| actions.extend(panel.show(ui.ctx(), false)));
+    }
+    assert_eq!(
+        actions,
+        [
+            Action::Seek(42),
+            Action::Insert {
+                at: 42,
+                count: 1,
+                hold: false
+            },
+            Action::Delete(42..43),
+            Action::Marker(42, None),
+            Action::Close,
+        ]
+    );
+}

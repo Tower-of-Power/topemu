@@ -51,6 +51,49 @@ fn nanoseconds(at: Instant) -> u64 {
     u64::try_from(whole.saturating_add(rest)).unwrap_or(u64::MAX)
 }
 
+/// The bench, including its early starts, assigns each admitted sample to
+/// the turn on which its machine actually takes the field.
+fn input_field(
+    log: &top_workbench::BenchLog,
+    controls: &Controls,
+    seat: SeatIndex,
+    field: u64,
+    turn: u64,
+) -> super::InputField {
+    let mut pads = Vec::new();
+    let mut others = 0;
+    for record in log.records().iter().rev().take_while(|r| r.turn() == turn) {
+        match record {
+            top_workbench::Record::Input { seat: owner, .. } if *owner != seat => {}
+            top_workbench::Record::Input {
+                event:
+                    HostEvent {
+                        kind: HostEventKind::Pad { port, buttons },
+                        ..
+                    },
+                ..
+            } => {
+                if !pads.iter().any(|&(p, _, _)| p == *port) {
+                    pads.push((
+                        *port,
+                        *buttons,
+                        controls.profile(usize::from(seat.0), *port),
+                    ));
+                }
+            }
+            _ => others += 1,
+        }
+    }
+    pads.sort_by_key(|&(port, _, _)| port);
+    super::InputField {
+        seat,
+        field,
+        turn,
+        pads,
+        others,
+    }
+}
+
 /// The machines, before and after they share a timeline.
 struct Machines {
     /// In the order of their places. `None` for one that was closed.
@@ -133,6 +176,7 @@ pub(super) struct Stage<'a> {
     /// See [`BenchCommand::SetSameClock`].
     same_clock: bool,
     record: bool,
+    observe_fields: bool,
     /// See [`BenchOptions::early_starts`].
     early_starts: bool,
     paused: bool,
@@ -187,6 +231,7 @@ impl<'a> Stage<'a> {
             balance: options.balance,
             same_clock: false,
             record: options.record,
+            observe_fields: false,
             early_starts: options.early_starts,
             paused: true,
             rejoin: Rejoin::default(),
@@ -592,6 +637,15 @@ impl<'a> Stage<'a> {
                 off.push(member);
             }
         }
+        if self.observe_fields && report.end == TurnEnd::Complete {
+            for &member in &members {
+                if let Some(machine) = bench.seat(member) {
+                    let field = machine.field.saturating_sub(1);
+                    let notice = input_field(bench.log(), controls, member, field, report.turn);
+                    let _ = self.notices.send(BenchNotice::Field(notice));
+                }
+            }
+        }
         if !self.record {
             drop(bench.take_log());
         }
@@ -848,6 +902,9 @@ impl<'a> Stage<'a> {
             .back(bench, at)
             .ok_or(BenchCommandError::NoHistory)?
             .map_err(BenchCommandError::Load)?;
+        if self.observe_fields {
+            self.notify(BenchNotice::FieldsReset);
+        }
         for seat in back.moved {
             let index = usize::from(seat.0);
             if let Some(machine) = self.machines.get(seat) {
@@ -1082,6 +1139,7 @@ impl<'a> Stage<'a> {
             | BenchCommand::SetEarlyStarts(_)
             | BenchCommand::SetTypingSeat(_)
             | BenchCommand::SetAudioBufferTarget(_)
+            | BenchCommand::ObserveFields(_)
             | BenchCommand::TakeLog => false,
         }
     }
@@ -1165,6 +1223,10 @@ impl<'a> Stage<'a> {
             }
             BenchCommand::Load(bytes) => {
                 self.load(&bytes)?;
+                return Ok(BenchReply::Done);
+            }
+            BenchCommand::ObserveFields(on) => {
+                self.observe_fields = on;
                 return Ok(BenchReply::Done);
             }
             BenchCommand::TakeLog => return Ok(BenchReply::Log(self.bench()?.take_log())),
@@ -1296,6 +1358,9 @@ impl<'a> Stage<'a> {
         }
         self.settle(None);
         if result.is_ok() {
+            if self.observe_fields {
+                self.notify(BenchNotice::FieldsReset);
+            }
             self.changes.clear();
         }
         if self.status() == BenchStatus::Broken {

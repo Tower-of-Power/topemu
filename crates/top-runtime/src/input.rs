@@ -1568,6 +1568,10 @@ impl Input {
         self.jaguar.release();
     }
 
+    pub(crate) fn attached_profile(&self, device: Option<u32>) -> Option<Profile> {
+        Profile::attached(self.layout, device, self.board != InputBoard::Standard)
+    }
+
     pub(crate) fn observe_devices(&mut self, devices: [Option<u32>; 2]) {
         self.adapter_keys
             .retain(|&(port, _), _| self.previous_devices[port] == devices[port]);
@@ -1729,7 +1733,7 @@ impl Input {
             if self.pbc && device.is_none() {
                 Some(Profile::SmsPad)
             } else {
-                Profile::attached(self.layout, device, self.board != InputBoard::Standard)
+                self.attached_profile(device)
             }
         });
         if self

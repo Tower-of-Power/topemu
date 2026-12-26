@@ -1319,7 +1319,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.xband_file_picker = None;
         self.tape_picker = None;
         self.patch_file = None;
-        self.movie_file = None;
+        self.reset_movie_ui();
         self.game.take().map_or(Ok(()), |mut game| {
             let was_ngcd = game.ngcd;
             if game.is_tdo() {
