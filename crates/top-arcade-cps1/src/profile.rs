@@ -71,6 +71,14 @@ pub enum Profile {
     Sf2M4,
 }
 
+/// Immutable raster wiring derived from the saved profile.
+#[derive(Clone, Copy)]
+pub(crate) struct VideoWiring {
+    pub fixed_obj_page: Option<u16>,
+    pub reverse_obj_order: bool,
+    pub scroll_origins: [usize; 3],
+}
+
 impl Profile {
     #[must_use]
     pub const fn variant(self) -> Cps1Variant {
@@ -116,6 +124,22 @@ impl Profile {
 
     pub(crate) const fn m_series(self) -> bool {
         matches!(self, Self::Sf2M | Self::Sf2M4)
+    }
+
+    pub(crate) const fn video_wiring(self) -> VideoWiring {
+        if self.m_series() {
+            VideoWiring {
+                fixed_obj_page: Some(0x9100),
+                reverse_obj_order: true,
+                scroll_origins: [12, 14, 16],
+            }
+        } else {
+            VideoWiring {
+                fixed_obj_page: None,
+                reverse_obj_order: false,
+                scroll_origins: [0; 3],
+            }
+        }
     }
 
     pub(crate) const fn b_base(self) -> u32 {
