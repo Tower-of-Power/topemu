@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Multi 32 expansion wiring, separate from the single-screen board.
 //!
-//! The 40 MHz board fits a µPD70632 with 24 decoded address lines and
+//! The 40 MHz board fits a `µPD70632` with 24 decoded address lines and
 //! one 10 MHz 315-5560. The first MiB is fixed. Two 512 KiB windows
 //! select pages from sample byte zero. B0 I/O splits the page numbers.
 //! A distinct memory strobe can drive both selects on equipped boards.
@@ -41,6 +41,7 @@ impl Pages {
         self.high = self.low;
     }
 
+    #[must_use]
     pub fn bus(self, samples: &[u8]) -> impl SampleBus + '_ {
         move |address: u32| {
             let at = address as usize & 0x1f_ffff;

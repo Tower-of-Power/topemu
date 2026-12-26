@@ -180,7 +180,7 @@ impl Io {
             10 => {
                 (dips & 15)
                     | 0x40
-                    | (!inputs.switches & 12) << 2
+                    | (!inputs.switches & 0x0c) << 2
                     | u8::from(self.memory.data_out()) << 7
             }
             16..=22 => b"SEGA"[index - 8],
@@ -212,7 +212,7 @@ impl Io {
             28 => p.control = value,
             30 => p.directions = value,
             0x50..=0x56 if cabinet == Cabinet::Driving => {
-                p.adc = p.inputs.analog[(port - 0x50) >> 1]
+                p.adc = p.inputs.analog[(port - 0x50) >> 1];
             }
             _ => return,
         }

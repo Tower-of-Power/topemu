@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sega System 32 (837-7428, NEC µPD70616 and Sega 315-5296).
+//! Sega System 32 (837-7428, NEC `µPD70616` and Sega 315-5296).
 //!
 //! ## Used in
 //! Single-screen JAMMA, four-player and serial driving cabinets.

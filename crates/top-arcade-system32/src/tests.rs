@@ -363,13 +363,13 @@ fn parallel_panel_and_independent_coin_harness() {
             let e = !b.hw.read(0xc0_0008);
             let extra = !b.hw.read(0xc0_0064);
             assert_eq!((e >> 4) | ((extra & 3) << 2), 1 << seat);
-            let coins = (e & 12) | ((extra & 12) << 2);
+            let coins = (e & 0x0c) | ((extra & 0x0c) << 2);
             assert_eq!(
                 coins,
                 if cabinet == Cabinet::FourCoin {
                     32 >> seat
                 } else {
-                    (4 << seat) & 12
+                    (4 << seat) & 0x0c
                 }
             );
         }

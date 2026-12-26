@@ -246,7 +246,7 @@ impl Sound {
             CycleKind::Write => {
                 match addr {
                     0xc000..=0xcfff if port & 15 <= 8 => {
-                        self.regs.chip.write_register(port & 15, data)
+                        self.regs.chip.write_register(port & 15, data);
                     }
                     0xd000..=0xdfff => assert!(self.wave.set(self.regs.chip.window(address), data)),
                     0xe000.. => assert!(shared.set(addr & 8191, data)),
