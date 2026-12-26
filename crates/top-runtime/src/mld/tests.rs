@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! ADR-0017 T2c, using authored PAC bus writes and admitted top-mmi-synth sides.
+//! ADR-0017 T2c and T3, using authored PAC bus writes and admitted top-mmi-synth sides.
 use super::*;
 use std::{
     num::{NonZeroU8, NonZeroU64},
@@ -26,6 +26,7 @@ const RETAINED: RunControl = RunControl {
 #[path = "../../../../testroms/mld/pac_video.rs"]
 mod pac_video;
 use pac_video::firmware;
+mod t3;
 
 struct Fixture {
     media: Arc<MmiSet>,
@@ -66,17 +67,14 @@ impl Fixture {
     }
 
     fn start_with(hold: bool, sides: Vec<LdSide>, worker: Option<Box<dyn Worker>>) -> MldSession {
-        static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(1);
-        let id = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed) as u64;
-        MldSession::from_authored_pac(
-            firmware(hold),
-            NonZeroU64::new(id).unwrap(),
-            sides,
-            Some(0),
-            worker,
-        )
-        .unwrap()
+        MldSession::from_authored_pac(firmware(hold), instance(), sides, Some(0), worker).unwrap()
     }
+}
+
+fn instance() -> NonZeroU64 {
+    static NEXT_INSTANCE: AtomicUsize = AtomicUsize::new(1);
+    let id = NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed) as u64;
+    NonZeroU64::new(id).unwrap()
 }
 
 /// A session that plays a disc and draws nothing.
@@ -106,13 +104,17 @@ struct Sample {
 }
 
 fn run(session: &mut MldSession, video: bool) -> Sample {
+    run_with_effects(session, video, &mut NoEffects)
+}
+
+fn run_with_effects(session: &mut MldSession, video: bool, effects: &mut dyn EffectSink) -> Sample {
     let mut pcm = Pcm(Vec::new());
     let outcome = session.run_frame(
         RunControl { video, ..RETAINED },
         &mut FrameOutputs {
             video: VideoOut::None,
             audio: &mut pcm,
-            effects: &mut NoEffects,
+            effects,
         },
     );
     assert_eq!(outcome, RunOutcome::FrameDone);
