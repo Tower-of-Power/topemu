@@ -344,7 +344,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn typing_devices(
         &self,
     ) -> Vec<(top_ui::shell::TypingDevice, input::TypingKeys, bool)> {
-        use top_host_api::DevicePath;
         use top_ui::shell::TypingDevice;
 
         let Some(game) = &self.game else {
