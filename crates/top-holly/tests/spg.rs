@@ -2,8 +2,8 @@
 //! Raster length, interrupt positions and status, with the register values
 //! public software programs for the NTSC and VGA modes.
 use top_holly::core_regs::{
-    CoreRegs, SPG_CONTROL, SPG_HBLANK, SPG_HBLANK_INT, SPG_LOAD, SPG_VBLANK, SPG_VBLANK_INT,
-    SpgStatus,
+    CoreRegs, SPG_CONTROL, SPG_HBLANK, SPG_HBLANK_INT, SPG_LOAD, SPG_TRIGGER_POS, SPG_VBLANK,
+    SPG_VBLANK_INT, SpgStatus,
 };
 use top_holly::sb::{Interrupts, SB_ISTNRM, normal};
 use top_holly::spg::Spg;
@@ -178,6 +178,32 @@ fn status_bits() {
     assert!(at(&regs, 17, 400).blank() && !at(&regs, 18, 400).blank());
     let second = at(&regs, 263 + 100, 400);
     assert_eq!((second.scanline(), second.field2()), (100, true));
+}
+
+#[test]
+fn trigger_holds_both_counters_across_frame_wrap() {
+    let mut regs = registers(&[(SPG_LOAD, pair(1023, 1023)), (SPG_CONTROL, 0)]);
+    let mut spg = Spg::default();
+    go(&mut spg, &regs, 1024 * 1024 - 1);
+    spg.latch_trigger(&mut regs);
+    assert_eq!(regs.read(SPG_TRIGGER_POS), 0x03FF_03FF);
+    go(&mut spg, &regs, 1);
+    assert_eq!(spg, Spg::default());
+    assert_eq!(regs.read(SPG_TRIGGER_POS), 0x03FF_03FF);
+    spg.latch_trigger(&mut regs);
+    assert_eq!(regs.read(SPG_TRIGGER_POS), 0);
+}
+
+#[test]
+fn trigger_uses_the_field_line_in_interlace() {
+    let mut regs = ntsc();
+    let mut spg = Spg::default();
+    go(&mut spg, &regs, (263 + 100) * LINE + 625);
+    assert!(spg.field2());
+    let status = spg.status(&regs);
+    spg.latch_trigger(&mut regs);
+    assert_eq!(regs.read(SPG_TRIGGER_POS), pair(100, 625));
+    assert_eq!(spg.status(&regs), status);
 }
 
 #[test]

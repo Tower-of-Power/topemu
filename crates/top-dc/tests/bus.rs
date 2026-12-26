@@ -358,6 +358,60 @@ fn vertical_blanking_starts_transfers() {
 }
 
 #[test]
+fn only_the_selected_maple_port_can_latch_the_beam() {
+    const POSITION: u32 = CORE + 0xC4;
+    let mut rig = Rig::new();
+    rig.set(&[
+        (CORE + 0xC8, 1023), // No HBlank interrupt on these lines.
+        (CORE + 0xD8, (524 << 16) | 857),
+        (MAIN, 0x8002_0200), // Last entry, port 2, give the gun the line.
+        (MAPLE + 0x04, MAIN),
+        (MAPLE + 0x14, 1),
+        (MAPLE + 0x18, 1),
+    ]);
+    rig.board.raster(50 * 858 + 320);
+    assert_eq!(
+        call!(rig.maple_step()),
+        Some(Step::Line {
+            port: 2,
+            pattern: Pattern::LightGun,
+        })
+    );
+    // The port gets the line only when the pattern finishes.
+    rig.board.light_gun_pulse(2);
+    assert_eq!(rig.get(POSITION), 0);
+    rig.board.maple_done();
+    assert_eq!(rig.get(MAPLE + 0x18), 0);
+    assert_eq!(rig.raised(), (1 << normal::MAPLE_DMA_DONE, 0));
+    for port in [0, 1, 3, 6] {
+        rig.board.light_gun_pulse(port);
+        assert_eq!(rig.get(POSITION), 0);
+    }
+
+    rig.board.light_gun_pulse(2);
+    assert_eq!(rig.get(POSITION), 0x0032_0140);
+    rig.board.raster(858 + 1);
+    assert_eq!(rig.get(CORE + 0x10C) & 0x3FF, 51);
+    rig.set(&[(POSITION, u32::MAX)]);
+    assert_eq!(rig.get(POSITION), 0x0032_0140);
+    assert_eq!(rig.raised(), (0, 0));
+
+    // The return pattern releases the line, leaving the last capture intact.
+    rig.set(&[(MAIN, 0x8002_0400), (MAPLE + 0x18, 1)]);
+    assert_eq!(
+        call!(rig.maple_step()),
+        Some(Step::Line {
+            port: 2,
+            pattern: Pattern::LightGunReturn,
+        })
+    );
+    rig.board.maple_done();
+    rig.board.light_gun_pulse(2);
+    assert_eq!(rig.get(POSITION), 0x0032_0140);
+    assert_eq!(rig.raised(), (1 << normal::MAPLE_DMA_DONE, 0));
+}
+
+#[test]
 fn a_sector_from_the_disc() {
     let mut rig = Rig::new();
     rig.elapse();

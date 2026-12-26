@@ -15,10 +15,14 @@
 //!
 //! ## Register map
 //!
-//! No register of its own. It reads `SPG_LOAD`, `SPG_CONTROL`,
-//! `SPG_HBLANK`, `SPG_VBLANK`, `SPG_WIDTH`, `SPG_HBLANK_INT` and
-//! `SPG_VBLANK_INT`, and gives the value of `SPG_STATUS` (see
-//! `core_regs.rs`).
+//! The generator reads `SPG_LOAD`, `SPG_CONTROL`, `SPG_HBLANK`, `SPG_VBLANK`,
+//! `SPG_WIDTH`, `SPG_HBLANK_INT` and `SPG_VBLANK_INT`. It supplies two
+//! read-only CORE registers (official \[1] §8.4.2, \[4]).
+//!
+//! | Address | Register | Contents |
+//! |---|---|---|
+//! | `005F80C4` | `SPG_TRIGGER_POS` | Latched clock 9:0 and line 25:16 |
+//! | `005F810C` | `SPG_STATUS` | Live line 9:0, field 10, blank 11, sync 13:12 |
 //!
 //! ## Behaviour and quirks
 //!
@@ -47,25 +51,43 @@
 //! 8. Bits 12 and 13 of `SPG_STATUS` are the sync states. They are given as
 //!    active high, whatever polarity the pins have; horizontal sync starts
 //!    at clock 0, vertical sync at line 0. (provisional, U-5229)
+//! 9. Maple pattern 2 selects a port for light sensing. A sensor pulse
+//!    from that port captures both raster counters together. The position
+//!    stays in the CORE register while the beam moves. Pattern 4 releases
+//!    the line. (official \[1] §§5.1.1, 8.4.2, corroborated by \[3] for
+//!    capture, high confidence)
+//! 10. The vertical counter here is the line within the field, as in
+//!     `SPG_STATUS`. The two ten-bit fields carry no field flag. (inferred
+//!     from \[1] §8.4.2 and \[4], medium confidence, quirk 4)
 //!
 //! ## Known unknowns
 //!
-//! U-5229, for the points marked above. External sync lock (`SPG_CONTROL`
-//! bit 3) is not implemented: the console does not wire it.
+//! - U-5220 covers the initial value of `SPG_TRIGGER_POS`.
+//! - U-5229 covers raster timing, including the half line in interlace.
+//! - U-5271 covers the timing of the Maple patterns.
+//!
+//! External sync lock (`SPG_CONTROL` bit 3) is not implemented because
+//! the console does not wire it.
 //!
 //! ## References
 //!
 //! 1. Sega Enterprises, *Dreamcast / `Dev.Box` System Architecture*,
-//!    developer documentation, §8.4.2 "CORE registers".
+//!    2 September 1999, §5.1.1 (Maple commands), §8.4.2 (CORE registers).
 //! 2. `KallistiOS`, `kernel/arch/dreamcast/hardware/video.c`,
 //!    <https://github.com/KallistiOS/KallistiOS>: register values of the
 //!    NTSC, PAL and VGA modes.
+//! 3. Marcus Comstedt, *Dreamcast Programming*, "Maple Bus",
+//!    <https://mc.pp.se/dc/maplebus.html>, HTML lines 873–878.
+//! 4. Register and port specifications in this repository at
+//!    `bf6da4c0972b541a8ea79e29fad41396896ea74d`,
+//!    `crates/top-holly/src/core_regs.rs:32–36,604–614`,
+//!    `crates/top-holly/src/maple.rs:52–61,309–313`.
 
 use top_state::Pod;
 
 use crate::core_regs::{
-    CoreRegs, HblankIntMode, SPG_CONTROL, SPG_HBLANK, SPG_HBLANK_INT, SPG_LOAD, SPG_VBLANK,
-    SPG_VBLANK_INT, SPG_WIDTH, SpgControl, SpgHblankInt, SpgPair, SpgWidth,
+    CoreRegs, HblankIntMode, SPG_CONTROL, SPG_HBLANK, SPG_HBLANK_INT, SPG_LOAD, SPG_TRIGGER_POS,
+    SPG_VBLANK, SPG_VBLANK_INT, SPG_WIDTH, SpgControl, SpgHblankInt, SpgPair, SpgWidth,
 };
 use crate::sb::{Interrupts, normal};
 
@@ -254,6 +276,12 @@ impl Spg {
         };
         in_window(self.clock, horizontal.low(), horizontal.high())
             || in_window(frame_line, vertical.low(), vertical.high())
+    }
+
+    /// Captures the raster on a light sensor pulse (quirks 9 and 10).
+    pub fn latch_trigger(&self, regs: &mut CoreRegs) {
+        let position = ((self.line & 0x3FF) << 16) | (self.clock & 0x3FF);
+        regs.set_status(SPG_TRIGGER_POS, position);
     }
 
     /// The value of `SPG_STATUS`.

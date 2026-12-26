@@ -94,6 +94,52 @@ fn the_launch_is_part_of_the_identity() {
 }
 
 #[test]
+fn holly_restores_the_latch_live_beam_and_maple_grant() {
+    use top_holly::core_regs::SPG_TRIGGER_POS;
+    use top_holly::maple::{BASE, SB_MDEN, SB_MDST, SB_MDSTAR};
+
+    // Let the processor sleep while Maple gives port 3 the sensor line.
+    let mut dc = machine(ConsoleProfile::default(), 0x1B, 0);
+    let console = &mut dc.console;
+    let table = 0x0C00_0000;
+    for (address, value) in [
+        (table, 0x8003_0200),
+        (BASE + SB_MDSTAR, table),
+        (BASE + SB_MDEN, 1),
+        (BASE + SB_MDST, 1),
+    ] {
+        console
+            .board
+            .write32(address, value, &mut console.memory.lend());
+    }
+    console.arm(&mut dc.chip);
+    dc.due = console.due(&dc.chip);
+    let pixel = console.pixel();
+    let advance = |dc: &mut Machine, clocks: u64| {
+        let cut = Time::dc(Machine::normalize(clocks * pixel + 1));
+        dc.run_until(cut).unwrap();
+        dc.console.settle(cut.edge - 1);
+        cut
+    };
+    advance(&mut dc, 400);
+    dc.console.board.light_gun_pulse(3);
+    let cut = advance(&mut dc, 500);
+    let saved = dc.scalars();
+    Machine::validate_cut(&saved, dc.config(), cut).unwrap();
+
+    dc.console
+        .board
+        .reset(GdRom::new(DriveIdentity::RETAIL, None));
+    assert_eq!(dc.board().core.read(SPG_TRIGGER_POS), 0);
+    assert_eq!(dc.board().maple.light_gun(), None);
+    dc.load_scalars(&saved);
+    assert_eq!(dc.board().core.read(SPG_TRIGGER_POS), 400);
+    assert_eq!(dc.board().spg.clock(), 500);
+    dc.console.board.light_gun_pulse(3);
+    assert_eq!(dc.board().core.read(SPG_TRIGGER_POS), 500);
+}
+
+#[test]
 fn an_impossible_state_is_refused() {
     let machine = stock();
     let check = |cut, change: fn(&mut Scalars)| {
