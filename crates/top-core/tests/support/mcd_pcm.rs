@@ -538,21 +538,16 @@ fn r7_sub_bus_effects_select_the_low_lane_once() {
 #[test]
 fn r10_pcm_and_cdda_use_unity_gain_before_the_final_clip() {
     for (cdda, expected) in [(30000, i16::MAX), (-15060, 0), (-30000, -14940)] {
-        let mut a = power(false, 1);
-        let mut b = power(false, 2);
+        let mut a = cdd_tests::constant_cdda(cdda, 1);
+        let mut b = cdd_tests::constant_cdda(cdda, 2);
         for s in [&mut a, &mut b] {
             run(s, 1);
             voice(s, 0, 0xfe, 255, 255, 0, 0);
             write(s, 8, 254, 0);
-            s.machine.sys.expansion.island.c.stream.held = [cdda; 2];
-            let epoch = s.machine.sys.config.drive.0;
-            let mut input = top_audio::PcmInput::SILENT;
-            input.change(0, epoch, [cdda; 2]);
-            s.machine.sys.md.restore_cdda(input, epoch);
         }
         let mut aa = Audio::default();
         let mut bb = Audio::default();
-        let end = cd(5000);
+        let end = cd(65_000);
         let mut exact = Inspect::trace(Silent, TableKind::Exact);
         exact.steps = NonZeroU32::MIN;
         assert_eq!(
@@ -565,7 +560,13 @@ fn r10_pcm_and_cdda_use_unity_gain_before_the_final_clip() {
         );
         assert_eq!(aa, bb);
         assert_eq!(tests::digest(&mut a), tests::digest(&mut b));
-        assert_eq!(aa.0.iter().find(|(i, _)| *i == 3).unwrap().1, [expected; 2]);
+        // PCM arrives first. Test clipping and cancellation only once
+        // the FIR window is full of the constant CD-DA level.
+        assert_eq!(aa.0.iter().find(|(i, _)| *i == 3).unwrap().1, [15060; 2]);
+        assert_eq!(
+            aa.0.iter().find(|(i, _)| *i == 60).unwrap().1,
+            [expected; 2]
+        );
     }
 }
 

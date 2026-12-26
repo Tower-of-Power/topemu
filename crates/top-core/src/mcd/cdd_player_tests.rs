@@ -112,6 +112,14 @@ fn power(toc: &CdMedia, pal: bool, phase: u64, boot: Boot, id: u64) -> crate::Sy
     });
     s
 }
+/// Feed the PCM mixer tests through the same drive and fader as playback.
+pub(in crate::mcd) fn constant_cdda(level: i16, id: u64) -> crate::System<MdCd> {
+    let toc = media(2, |_| [level; 2]);
+    let mut system = power(&toc, false, 0, Boot::Cartridge, id);
+    system.machine.sys.expansion.island.c.cdd.acquiring(150, 80);
+    system
+}
+
 #[derive(Default, Debug, Eq, PartialEq)]
 struct Audio(Vec<(u64, [i16; 2])>);
 impl crate::av::AudioSink for Audio {
