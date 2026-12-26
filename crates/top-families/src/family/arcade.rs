@@ -8,7 +8,7 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "Arcade",
     mark: "ARC",
     colour: Colour::Rgb(230, 126, 68),
-    settings: true,
+    ..SystemDecl::BASE
 };
 
 pub const FAMILY: FamilyDecl = FamilyDecl {

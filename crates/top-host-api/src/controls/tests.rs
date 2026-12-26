@@ -246,6 +246,14 @@ fn a_faulty_declaration_names_its_control() {
     assert_eq!(device(&[PAD_16]).validate(), Err(E::Hint("a")));
     assert_eq!(device(&[STARTS_16]).validate(), Err(E::Hint("a")));
     assert_eq!(device(&[STARTS_LATCHING]).validate(), Err(E::Hint("a")));
+    assert_eq!(
+        device(&[ControlSpec {
+            hint: Hint::StartKey,
+            ..STARTS_LATCHING
+        }])
+        .validate(),
+        Err(E::Hint("a"))
+    );
     let motors = DeviceControls {
         motors: &[RumbleMotor::Weak, RumbleMotor::Weak],
         ..device(&[])

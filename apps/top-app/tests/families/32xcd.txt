@@ -1,4 +1,4 @@
 system sega.32xcd "Sega - 32X CD" "32X CD" 32XCD f2a33a catalog
 page sega.32xcd shader.sega.32xcd layout=MegaDrive console=Shared_with_Mega_Drive,_Mega_CD,_32X,_32X_CD_and_Mega_LD. controls=Shared_with_Mega_Drive,_Mega_CD,_32X,_32X_CD_and_Mega_LD. enhanced-psg=false
-options sega.32xcd as=sega.md +32x_dither_blending=off +32xcd_profile=play -md_tmss=off -run_ahead=0 -md_dither_blending=off -guest_diagnostics=on
+options sega.32xcd as=sega.md +32x_dither_blending=off -md_tmss=off -run_ahead=0 -md_dither_blending=off -guest_diagnostics=on
 bios sega.32xcd 32x_68000 32x_master 32x_slave mega_cd_usa mega_cd_europe mega_cd_japan

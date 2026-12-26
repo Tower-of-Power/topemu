@@ -9,6 +9,8 @@
 //! evidence decides (`Listed::candidate`):
 //!
 //! - A file identified as one system is listed there.
+//! - A Neo Geo ZIP that supports MVS also has an Arcade row. The rows share
+//!   the file and settings key but select different launch paths.
 //! - A file with a header, signature or known hash that fits several systems
 //!   is listed under one of them, chosen by a fixed order: the order of the
 //!   library sidebar with Master System ahead of Game Gear (`preference`),
@@ -136,6 +138,23 @@ pub(crate) fn is_music_path(path: &Path) -> bool {
 }
 
 impl Listed {
+    pub(crate) fn supports_mvs_row(&self) -> bool {
+        self.details
+            .neogeo
+            .as_ref()
+            .is_some_and(|set| !set.aes_only)
+            && self.source.member.is_none()
+            && self
+                .source
+                .path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    }
+
+    pub(crate) fn is_mvs_row(&self) -> bool {
+        self.family == Some(Family::Arcade) && self.details.neogeo.is_some()
+    }
+
     pub fn title(&self) -> String {
         if (matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::PceLd))
             || is_music_path(&self.source.path))
@@ -229,10 +248,14 @@ fn scan_with(folders: &[PathBuf], stop: &AtomicBool, open: Open<'_>, discs: bool
     if stop.load(Ordering::Relaxed) {
         return None;
     }
+    result.games.sort_unstable_by(|a, b| {
+        a.source
+            .cmp(&b.source)
+            .then_with(|| a.is_mvs_row().cmp(&b.is_mvs_row()))
+    });
     result
         .games
-        .sort_unstable_by(|a, b| a.source.cmp(&b.source));
-    result.games.dedup_by(|a, b| a.source == b.source);
+        .dedup_by(|a, b| a.source == b.source && a.is_mvs_row() == b.is_mvs_row());
     Some(result)
 }
 
@@ -321,6 +344,7 @@ fn inspect(
             Ok(Some(Classified::Game(game, automatic_companion))) => {
                 found.automatic_companion = automatic_companion;
                 found.games.push(*game);
+                found.add_mvs_row();
             }
             Ok(None) => {}
             Err(_) => found.stamp = None,
@@ -2745,6 +2769,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn cps3_diagnostic_launches_as_one_arcade_cabinet() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("cps3_test");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("cabinet.arc"), top_content::arcade::CPS3_MARKER).unwrap();
+        let roots = [directory.path().to_owned()];
+        let found = scan(&roots, &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.games.len(), 1);
+        let row = &found.games[0];
+        assert_eq!(row.family, Some(Family::Arcade));
+        assert_eq!(row.source, Source::file(&folder));
+        let config = top_runtime::config::Config::default();
+        let staged = crate::launch::stage(&config, directory.path(), &folder).unwrap();
+        assert_eq!(staged.system_label(), "Arcade");
+        assert_eq!(
+            staged.key,
+            crate::launch::cartridge_key(&row.source).unwrap().unwrap()
+        );
+        assert!(
+            crate::launch::family::headless_set(&config, &folder)
+                .unwrap()
+                .is_ok()
+        );
+        let protected = directory.path().join("sfiii3n");
+        fs::create_dir(&protected).unwrap();
+        fs::write(
+            protected.join("diagnostic.arc"),
+            top_content::arcade::CPS3_MARKER,
+        )
+        .unwrap();
+        assert!(crate::launch::stage(&config, directory.path(), &protected).is_err());
+    }
+
+    #[test]
     fn arcade_set_directory_is_one_playable_library_row() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("test_board");
@@ -3578,6 +3636,83 @@ mod metadata_tests {
         while scanner.scanning() {
             scanner.poll_updates();
             thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn neogeo_zip_keeps_distinct_arcade_and_console_ids_across_scans() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("mslug.ZIP");
+        pack(&path, &[("fixture", vec![0])]);
+        let found = scan(&[root.to_owned(), root.to_owned()], &AtomicBool::new(false)).unwrap();
+        assert_eq!(found.games.len(), 2);
+        assert_eq!(found.games[0].family, Some(Family::NeoGeo));
+        assert_eq!(found.games[1].family, Some(Family::Arcade));
+        assert_eq!(found.games[0].details, found.games[1].details);
+        assert_eq!(found.games[0].details.neogeo.as_ref().unwrap().set, "mslug");
+
+        let mut scanner = Scanner::default();
+        drain(&mut scanner, root);
+        let ids = |scanner: &mut Scanner| {
+            scanner
+                .listed()
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>()
+        };
+        let before = ids(&mut scanner);
+        assert_eq!(before.len(), 2);
+        assert_ne!(before[0], before[1]);
+        assert_eq!(scanner.id_for(&Source::file(&path)), before[0]);
+        assert_eq!(scanner.neogeo_sources().len(), 1);
+        drain(&mut scanner, root);
+        assert_eq!(ids(&mut scanner), before);
+        for (id, game) in before.into_iter().zip(&found.games) {
+            assert_eq!(scanner.game_of(id), Some(game));
+            assert_eq!(scanner.source_of(id), Some(&Source::file(&path)));
+        }
+    }
+
+    #[test]
+    fn neogeo_cached_zips_expand_once_except_for_aes_only_sets() {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = [dir.path().to_owned()];
+        let cache_path = dir.path().join("library.json");
+        let mut files = cache::Files::new();
+        // The current catalogue has no AES-only recipe. Exercise the exact
+        // scan metadata the recipe flag supplies, including an old snapshot.
+        for (name, aes_only) in [
+            ("home.zip", true),
+            ("both.zip", false),
+            ("image.neo", false),
+        ] {
+            let path = dir.path().join(name);
+            let mut game = listed(Source::file(&path), 1, Some(Family::NeoGeo), None);
+            game.details.neogeo = Some(top_ui::game_list::NeoGeoEntry {
+                aes_only,
+                set: name.into(),
+                ..Default::default()
+            });
+            let file = FileEntry {
+                games: vec![game],
+                ..FileEntry::default()
+            };
+            files.insert(path, file.into());
+        }
+        for _ in 0..2 {
+            cache::write(&cache_path, &files, &roots).unwrap();
+            (files, _) = cache::read(&cache_path, &roots).unwrap();
+            let families = |name| {
+                files[&dir.path().join(name)]
+                    .games
+                    .iter()
+                    .map(|row| row.family.unwrap())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(families("home.zip"), [Family::NeoGeo]);
+            assert_eq!(families("image.neo"), [Family::NeoGeo]);
+            assert_eq!(families("both.zip"), [Family::NeoGeo, Family::Arcade]);
         }
     }
 

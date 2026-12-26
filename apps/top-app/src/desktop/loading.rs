@@ -68,9 +68,12 @@ pub(super) struct Load {
     reopen: Option<Reopen>,
 }
 
-/// How to ask for a plain Open again: its XBAND game, if it had one.
-struct Reopen {
-    xband_game: Option<Source>,
+/// Keep the launch choice across a restart, even if the library changes.
+#[derive(Clone)]
+enum Reopen {
+    Plain,
+    Xband(Source),
+    Mvs,
 }
 
 impl Load {
@@ -237,9 +240,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         };
         load.trace.finish(reason);
         let path = load.locator.to_string();
-        if let Some(Reopen { xband_game }) = load.reopen.take() {
+        if let Some(reopen) = load.reopen.take() {
             self.log_launch(format_args!("Launch restarted ({reason}): {path}"));
-            self.request_open_source_traced(&load.locator, xband_game, Trace::start());
+            self.request_open_source_traced(&load.locator, reopen, Trace::start());
             if let Some(restarted) = &mut self.loading {
                 restarted.pending = load.pending;
             }
@@ -314,8 +317,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     /// Queue a library entry. The same title already loading keeps its load.
     pub(super) fn request_library(&mut self, id: GameId, locator: &Locator) {
+        let mvs = self
+            .library
+            .game_of(id)
+            .is_some_and(crate::library::Listed::is_mvs_row);
+        let same_target = |pending: &Pending| pending.game.map_or(!mvs, |game| game == id);
         if let Some(load) = &mut self.loading
             && load.locator == *locator
+            && same_target(&load.pending)
         {
             load.pending.game = Some(id);
             self.log_launch(format_args!("Launch already in progress: {locator}"));
@@ -323,11 +332,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
         if let Some(starting) = &mut self.starting
             && starting.locator == *locator
+            && same_target(&starting.pending)
         {
             starting.pending.game = Some(id);
             return;
         }
-        self.request_open_source(locator);
+        let reopen = if mvs { Reopen::Mvs } else { Reopen::Plain };
+        self.request_open_source_traced(locator, reopen, Trace::start());
         if let Some(load) = &mut self.loading {
             load.pending.game = Some(id);
         }
@@ -384,7 +395,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 if let Some(missing) = relink {
                     self.remove_missing_file(&missing);
                 }
-                self.request_open_source_traced(Source::file(path), None, trace);
+                self.request_open_source_traced(Source::file(path), Reopen::Plain, trace);
                 Ok(())
             }
             Ok(None) => {
@@ -405,17 +416,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn request_open_source(&mut self, game: impl Into<Locator>) {
-        self.request_open_source_traced(game, None, crate::load_trace::Trace::start());
+        self.request_open_source_traced(game, Reopen::Plain, Trace::start());
     }
 
     pub(super) fn request_xband(&mut self, modem: &Source, game: Source) {
-        self.request_open_source_traced(modem, Some(game), crate::load_trace::Trace::start());
+        self.request_open_source_traced(modem, Reopen::Xband(game), Trace::start());
     }
 
     fn request_open_source_traced(
         &mut self,
         game: impl Into<Locator>,
-        xband_game: Option<Source>,
+        request: Reopen,
         trace: crate::load_trace::Trace,
     ) {
         let locator = game.into();
@@ -433,7 +444,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .map(|game| (game.key.clone(), game.files.clone()));
         let owned = locator.clone();
         let entry = self.library.declared(&locator).cloned();
-        let reopen = xband_game.clone();
+        let reopen = request.clone();
         let candidates = self.attached_candidates();
         let queued = trace.step("prepare_queue_wait");
         self.log_launch(format_args!("Launch requested: {locator}"));
@@ -446,14 +457,18 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 drop(queued);
                 let fallback = fallback.as_ref().map(|(key, files)| (key.as_str(), files));
                 let _prepare = trace.step("prepare_total");
-                let staged = launch::stage_located(
-                    &config,
-                    &folders,
-                    &owned,
-                    entry.as_ref(),
-                    fallback,
-                    &trace,
-                );
+                let staged = if let (Reopen::Mvs, Locator::File(source)) = (&request, &owned) {
+                    launch::stage_mvs(&config, &folders, source, &trace)
+                } else {
+                    launch::stage_located(
+                        &config,
+                        &folders,
+                        &owned,
+                        entry.as_ref(),
+                        fallback,
+                        &trace,
+                    )
+                };
                 let mut staged = match staged {
                     Ok(staged) => staged,
                     Err(refusal) => {
@@ -465,7 +480,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         return Ok(Prepared::AttachedMoved(Box::new(refusal), moved));
                     }
                 };
-                if let Some(game) = xband_game {
+                if let Reopen::Xband(game) = request {
                     staged.insert_xband(&config, &folders, &game)?;
                     return Ok(Prepared::Game(Box::new(staged)));
                 }
@@ -476,7 +491,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         );
         match started {
             Ok(mut load) => {
-                load.reopen = Some(Reopen { xband_game: reopen });
+                load.reopen = Some(reopen);
                 self.loading = Some(load);
             }
             Err(error) => self.refuse(locator, None, Problem::queue_failed(&error)),
@@ -811,6 +826,120 @@ mod desktop_tests {
     use top_platform_sdl::SdlInput;
     use top_runtime::config::ConfigFile;
 
+    fn neogeo_library(scratch: &Scratch) -> (Desktop, GameId, GameId) {
+        let mut app = desktop(scratch);
+        let root = scratch.0.join("sets");
+        std::fs::create_dir(&root).unwrap();
+        let file = std::fs::File::create(root.join("mslug.zip")).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        zip.start_file("fixture", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.finish().unwrap();
+        app.library.start(vec![root]).unwrap();
+        while app.library.scanning() {
+            app.library.poll_updates();
+            thread::yield_now();
+        }
+        let id = |app: &mut Desktop, family| {
+            app.library
+                .listed()
+                .into_iter()
+                .find(|(_, game)| game.family == Some(family))
+                .unwrap()
+                .0
+        };
+        let console = id(&mut app, top_content::Family::NeoGeo);
+        let arcade = id(&mut app, top_content::Family::Arcade);
+        (app, console, arcade)
+    }
+
+    // The synthetic ZIP selects a real recipe by name. With no ROM or BIOS,
+    // the two loaders stop at different, deterministic checks.
+    fn refused_set(app: &mut Desktop, target: GameId) -> Problem {
+        let load = app.loading.take().unwrap();
+        assert_eq!(load.pending.game, Some(target));
+        let (Err(refusal), _) = load.receive.recv().unwrap() else {
+            panic!("a synthetic ZIP cannot boot");
+        };
+        assert_eq!(refusal.key.as_deref(), Some("neogeo-mslug"));
+        *refusal.problem
+    }
+
+    #[test]
+    fn arcade_row_requests_mvs_despite_aes_and_survives_load_restart() {
+        let scratch = Scratch::new("library-mvs");
+        let (mut app, console, arcade) = neogeo_library(&scratch);
+        for board in ["aes", "auto"] {
+            app.config
+                .settings
+                .options
+                .insert(top_runtime::NEOGEO_BOARD_KEY.into(), board.into());
+            app.launch(console);
+            app.loading.as_mut().unwrap().wait_until_prepared();
+            app.launch(arcade);
+            app.loading.as_mut().unwrap().wait_until_prepared();
+            assert!(matches!(
+                app.loading.as_ref().unwrap().reopen,
+                Some(Reopen::Mvs)
+            ));
+            app.config
+                .settings
+                .game_boards
+                .insert("neogeo-mslug".into(), "aes".into());
+            app.restart_load("settings_changed", Problem::settings_changed);
+            let problem = refused_set(&mut app, arcade);
+            assert!(problem.detail.contains("neogeo.zip"), "{problem:?}");
+            assert_eq!(
+                app.config.settings.options[top_runtime::NEOGEO_BOARD_KEY],
+                board
+            );
+            assert_eq!(app.config.settings.game_boards["neogeo-mslug"], "aes");
+            app.config.settings.game_boards.remove("neogeo-mslug");
+        }
+    }
+
+    #[test]
+    fn neogeo_row_keeps_the_configured_aes_board_after_an_arcade_request() {
+        let scratch = Scratch::new("library-aes");
+        let (mut app, console, arcade) = neogeo_library(&scratch);
+        app.config
+            .settings
+            .game_boards
+            .insert("neogeo-mslug".into(), "aes".into());
+        app.launch(arcade);
+        app.loading.as_mut().unwrap().wait_until_prepared();
+        app.launch(console);
+        let problem = refused_set(&mut app, console);
+        assert!(problem.summary.contains("Could not import"), "{problem:?}");
+        assert_eq!(
+            launch::neogeo::resolve_variant(&app.config.settings, "neogeo-mslug", false).unwrap(),
+            (top_runtime::NeoGeoBoardVariant::Aes, false)
+        );
+    }
+
+    #[test]
+    fn only_the_last_neogeo_launch_target_appears_in_recents() {
+        use top_ui::game_list::System;
+        let scratch = Scratch::new("library-mvs-recent");
+        let (mut app, console, arcade) = neogeo_library(&scratch);
+        let locator = app.library.locator_of(console).unwrap();
+        app.library_meta.played(&locator, 1_734_567_890);
+        for (system, expected) in [
+            (None, console),
+            (Some(System::Arcade), arcade),
+            (Some(System::NeoGeo), console),
+        ] {
+            if let Some(system) = system {
+                app.library_meta.ran_as(locator.file().unwrap(), system);
+            }
+            app.publish_library();
+            for id in [console, arcade] {
+                let game = app.shell.library.tv_game(id).unwrap();
+                assert_eq!(game.last_played.is_some(), id == expected);
+            }
+        }
+    }
+
     #[test]
     fn mode1_pairing_is_saved_and_unpaired_from_the_desktop_worker() {
         let scratch = Scratch::new("mode1-edit");
@@ -904,7 +1033,7 @@ mod desktop_tests {
         let rom = scratch.0.join("game.md");
         std::fs::write(&rom, synthetic_cartridge()).unwrap();
         let queued = crate::load_trace::Trace::for_test();
-        app.request_open_source_traced(Source::file(&rom), None, queued.clone());
+        app.request_open_source_traced(Source::file(&rom), Reopen::Plain, queued.clone());
         app.loading.as_mut().unwrap().wait_until_prepared();
 
         app.begin_game_picker();
@@ -952,7 +1081,7 @@ mod desktop_tests {
         std::fs::write(&source.path, synthetic_cartridge()).unwrap();
         for edit in 0..4 {
             let trace = crate::load_trace::Trace::for_test();
-            app.request_open_source_traced(&source, None, trace.clone());
+            app.request_open_source_traced(&source, Reopen::Plain, trace.clone());
             app.loading.as_mut().unwrap().wait_until_prepared();
             let pending = app.launch_pending().cloned().unwrap();
             match edit {
@@ -1146,7 +1275,7 @@ mod desktop_tests {
             let trace = Trace::with_clock(move || {
                 start + Duration::from_millis(now.fetch_add(tick, Ordering::Relaxed))
             });
-            app.request_open_source_traced(Source::file(&rom), None, trace);
+            app.request_open_source_traced(Source::file(&rom), Reopen::Plain, trace);
             finish(&mut app);
             assert!(app.game.is_some());
             let log = launch_log(&app);

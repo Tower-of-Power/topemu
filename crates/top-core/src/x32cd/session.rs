@@ -12,6 +12,12 @@ impl System<S32xCd> {
         self.machine().md.md_board()
     }
 
+    /// Boot settings before the VDP filters out non-video options.
+    #[must_use]
+    pub fn md_options(&self) -> crate::MdOptions {
+        self.machine().md.md_options()
+    }
+
     #[must_use]
     pub fn export_cd_bram(&self) -> &[u8] {
         self.machine().expansion.island.export_bram()

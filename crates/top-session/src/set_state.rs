@@ -60,7 +60,7 @@ macro_rules! set_state {
                     .$requirements(&mut scratch)
                     .map_err(file_error)?;
                 encode_slot(
-                    (self.cut().edge - 1) / self.frame_ticks,
+                    self.frame_number(),
                     Sha256::digest(self.system.$fingerprint()).into(),
                     label,
                     &thumbnail(self.video.frame()),

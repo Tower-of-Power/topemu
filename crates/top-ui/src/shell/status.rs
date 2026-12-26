@@ -83,6 +83,14 @@ pub struct MovieReading {
     pub diverged: bool,
 }
 
+/// The panel offering the start keys and a compact list of their host bindings.
+/// An empty list still offers the mouse.
+#[derive(Debug)]
+pub struct StartKeys {
+    pub device: &'static top_host_api::DeviceKeys,
+    pub bindings: String,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent indicators can appear together.
 pub struct ShellStatus<'a> {
@@ -147,6 +155,7 @@ pub struct ShellStatus<'a> {
     /// The buttons on the console's case that start a game, with what presses
     /// them, while the player has not used them.
     pub start_buttons: Option<&'a str>,
+    pub start_keys: Option<&'a StartKeys>,
     /// An Atari 5200 game is running: joystick calibration is offered.
     pub stick_calibration: bool,
     /// Why the chosen shader preset was turned off, if it was. View has
@@ -396,11 +405,17 @@ pub(super) fn chips(
         .collect();
     {
         let out = &mut out;
-        if let Some(buttons) = status
-            .start_buttons
-            .filter(|_| model.background.is_none() && model.game.is_some_and(|game| !game.paused))
-        {
-            out.push(start_chip(buttons));
+        if model.background.is_none() && model.game.is_some_and(|game| !game.paused) {
+            if let Some(buttons) = status.start_buttons {
+                out.push(start_chip(buttons));
+            } else if let Some(keys) = status.start_keys
+                && status.keypad
+                && !status
+                    .movie
+                    .is_some_and(|movie| movie.mode == MovieMode::Playing)
+            {
+                out.push(start_keys_chip(keys));
+            }
         }
         media_chips(out, &status);
         // "Ready" would contradict a launch in progress.
@@ -648,6 +663,31 @@ fn start_chip(buttons: &str) -> Chip {
         description: t!("shell-chip-start-buttons-description"),
         tone: Tone::Primary,
         command: Some(super::ShellCommand::ToggleConsolePanel),
+    }
+}
+
+fn start_keys_chip(keys: &StartKeys) -> Chip {
+    let panel = crate::keypad::title(keys.device);
+    let short = t!("shell-chip-start-keys-short", panel = panel.as_str());
+    let custom = format!("shell-chip-start-keys-{}", keys.device.key);
+    let label = if keys.bindings.is_empty() {
+        short.clone()
+    } else if top_i18n::active().has_message(&custom) {
+        t!(&custom, keys = keys.bindings.as_str(), panel = panel)
+    } else {
+        t!(
+            "shell-chip-start-keys",
+            keys = keys.bindings.as_str(),
+            panel = panel
+        )
+    };
+    Chip {
+        kind: Kind::Start,
+        label,
+        short: Some(short),
+        description: t!("shell-chip-start-keys-description"),
+        tone: Tone::Primary,
+        command: Some(super::ShellCommand::ToggleKeypad),
     }
 }
 

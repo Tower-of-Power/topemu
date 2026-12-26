@@ -19,7 +19,7 @@ use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatIndex, SeatMani
 
 pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, Turn, door, patches};
 pub use deck::{MovieCommand, MovieEvent, MovieMode, MovieRefusal, MovieStatus};
-pub(crate) use verify::{Claim, preconditions, standard};
+pub(crate) use verify::{Claim, live_seat, preconditions};
 pub use verify::{Verification, VerifyRefusal};
 
 use crate::{RuntimeSession, session::Inspected};
@@ -86,10 +86,15 @@ pub fn seat_manifest(
 ) -> Option<SeatManifest> {
     let law = session.replay_law()?;
     let consoles = session.manifest_consoles()?;
+    let inspected = Inspected::of(session, content);
+    let execution = inspected.execution?;
+    if !execution.valid() || law.profile != execution.identity.tag() {
+        return None;
+    }
     Some(SeatManifest {
         system: system.to_owned(),
         law,
-        entries: Inspected::of(session, content).entries,
+        entries: inspected.entries,
         consoles,
     })
 }

@@ -152,6 +152,8 @@ impl FlashState {
 }
 
 pub(super) struct Storage {
+    /// Host invalidation only. Restore invalidates the exported patch too.
+    pub(super) revision: u64,
     pub(super) regs: FlashState,
     pub(super) population: u64,
     pub(super) cells: MemBlock,
@@ -179,6 +181,7 @@ impl Storage {
             bytes.extend_from_slice(&chip.bytes);
         }
         Ok(Self {
+            revision: 0,
             regs: FlashState {
                 commands: [Command::IDLE; PARTS],
                 latch: 0,
@@ -219,6 +222,7 @@ impl Storage {
                     }
                 }
                 self.regs.commands[i] = Command::IDLE;
+                self.revision = self.revision.wrapping_add(1);
             }
         }
         self.regs.next = self.regs.deadline();
@@ -306,6 +310,22 @@ pub struct SaveImage {
 }
 
 impl Board {
+    #[must_use]
+    pub fn settings(&self) -> &[u8] {
+        self.flash.eeprom.bytes()
+    }
+
+    #[must_use]
+    pub fn fram(&self) -> Option<&[u8]> {
+        self.flash.fram.as_ref().map(MemBlock::bytes)
+    }
+
+    /// Host cache token. This never contributes to machine identity or state.
+    #[must_use]
+    pub const fn flash_revision(&self) -> u64 {
+        self.flash.revision
+    }
+
     /// Attach the cabinet-owned settings independently of the cartridge.
     ///
     /// # Errors
@@ -350,6 +370,7 @@ impl Board {
             .cells
             .import_media_patch(&image.patch)
             .map_err(|_| Error::InvalidSave)?;
+        self.flash.revision = self.flash.revision.wrapping_add(1);
         self.load_settings(&image.eeprom)?;
         if let (Some(mem), Some(data)) = (&mut self.flash.fram, &image.fram)
             && !mem.write(0, data)

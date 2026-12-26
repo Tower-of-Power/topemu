@@ -12,7 +12,7 @@ use top_core::arcade::{
     DriverRegistry, LoadOp, REGISTRY as CABINETS, RegionId, RomEntry, RomFlags, RomSetDef,
     Signature,
 };
-use top_host_api::{DeviceInput, HostEvent, HostEventKind, OptionSet};
+use top_host_api::{DeviceInput, ExecutionReport, HostEvent, HostEventKind, OptionSet};
 
 fn fixture(root: &Path, game: &'static GameDef, key: &str) -> LoadedRegions {
     let path = root.join(game.set.set_name);
@@ -102,6 +102,7 @@ fn cps1_mixed_collection_boots_only_with_its_own_controls() {
     assert!(home.expected_save().unwrap().is_none());
     for _ in 0..2 {
         let mut session = home.boot().unwrap();
+        assert_eq!(session.execution(), Some(ExecutionReport::EXACT));
         family::check_ports(PORTS, &session).unwrap();
         assert!(session.schema().is_empty());
         assert!(session.controls(DevicePath::CONSOLE).is_none());
@@ -126,6 +127,7 @@ fn cps1_mixed_collection_boots_only_with_its_own_controls() {
         NonZeroU64::MIN,
     )
     .unwrap();
+    assert_eq!(session.execution(), Some(ExecutionReport::EXACT));
     assert_eq!(session.value("arcade_dip_a_sw1"), Some("off"));
     assert_eq!(session.value("arcade_dip_b_sw1"), Some("on"));
     assert_eq!(session.value("arcade_dip_c_sw8"), Some("on"));

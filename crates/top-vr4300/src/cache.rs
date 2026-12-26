@@ -101,8 +101,12 @@ impl Default for DataCache {
 }
 
 impl InstructionCache {
-    const fn line(place: Place) -> usize {
+    pub(crate) const fn line(place: Place) -> usize {
         (place.index / INSTRUCTION_LINE) as usize % LINES
+    }
+
+    pub(crate) const fn offset(place: Place) -> usize {
+        (place.physical % INSTRUCTION_LINE / 4) as usize
     }
 
     fn fill(&mut self, port: &mut Port<'_, impl Bus>, place: Place) {
@@ -119,13 +123,12 @@ impl InstructionCache {
     /// The word at `place` if the cache holds it.
     pub(crate) fn peek(&self, place: Place) -> Option<u32> {
         let line = Self::line(place);
-        hits(self.tags[line], place).then(|| self.word(line, place))
+        hits(self.tags[line], place).then(|| self.word(line, Self::offset(place)))
     }
 
-    const fn word(&self, line: usize, place: Place) -> u32 {
-        let word = place.physical % INSTRUCTION_LINE / 4;
-        let pair = self.data[line * INSTRUCTION_WORDS + word as usize / 2];
-        (pair >> (32 * (!word & 1))) as u32
+    pub(crate) const fn word(&self, line: usize, offset: usize) -> u32 {
+        let pair = self.data[line * INSTRUCTION_WORDS + offset / 2];
+        (pair >> (32 * (!offset & 1))) as u32
     }
 
     /// The instruction word at `place`.
@@ -134,7 +137,7 @@ impl InstructionCache {
         if !hits(self.tags[line], place) {
             self.fill(port, place);
         }
-        self.word(line, place)
+        self.word(line, Self::offset(place))
     }
 
     /// One `CACHE` operation, bits 20..18 of the instruction.

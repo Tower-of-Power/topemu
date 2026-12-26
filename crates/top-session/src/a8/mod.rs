@@ -829,6 +829,10 @@ impl A8Session {
 }
 
 impl CoreSession for A8Session {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

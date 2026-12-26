@@ -9,3 +9,11 @@
 41433346 1 a8361ae0cc065f34
 # CPS-1 registers and bus transactions.
 41433142 1 5bac71a14804d675
+41465247 1 f5b665508329062f
+# CPS-2 board registers and video control. Chip layouts live in shared.lock.
+41433242 1 007ea08f64297b16
+41433256 1 c01e106df7860252
+# System 32 board registers, bus receipts and cabinet I/O.
+41533332 1 46d8f4802e2a3e98
+# CPS-3 cabinet reset pulse at the exclusive cut.
+41433342 2 79bf2e1545380161

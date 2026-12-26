@@ -1632,6 +1632,38 @@ mod claims {
     }
 
     #[test]
+    fn refused_claim_keeps_run_ahead_and_the_cold_opening() {
+        use top_host_api::EnhancementClass::{InformedPresentation, MachineAltering};
+
+        for class in [InformedPresentation, MachineAltering] {
+            let mut session = qualified();
+            session.set_run_ahead(NonZeroU8::new(2));
+            // Give the fixture a second disallowed row independent of prediction.
+            session
+                .options
+                .iter_mut()
+                .find(|row| row.key == CROP_KEY)
+                .unwrap()
+                .enhancement = Some(class);
+            session.set_option(CROP_KEY, "full").unwrap();
+            let opening = (session.cut(), session.state_hash().unwrap());
+            assert_eq!(
+                ranked(&mut session),
+                Err(DebugError::IntegrityOption(
+                    crate::execution::SETTINGS_REFUSED
+                ))
+            );
+            assert_eq!(session.run_ahead, NonZeroU8::new(2));
+            assert_eq!((session.cut(), session.state_hash().unwrap()), opening);
+            assert_eq!(session.ranked_peer, None);
+            assert_eq!(session.active_integrity_claim(), None);
+            session.set_option(CROP_KEY, "stock").unwrap();
+            ranked(&mut session).unwrap();
+            assert_eq!(session.run_ahead, None);
+        }
+    }
+
+    #[test]
     fn a_claim_refuses_mutation_and_keeps_presentation() {
         let mut session = qualified();
         session.set_run_ahead(NonZeroU8::new(2));

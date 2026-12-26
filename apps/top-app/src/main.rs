@@ -537,6 +537,7 @@ fn run_headless_xband_args(xband: &OsString, game: &OsString, rest: &[OsString])
 
 pub(crate) struct GameRuntime {
     runtime: Runtime,
+    execution: Option<top_host_api::ExecutionReport>,
     frames: FrameReceiver,
     tag: u64,
     diagnostic_log: Option<diagnostic_log::Log>,
@@ -549,6 +550,7 @@ impl GameRuntime {
         Self {
             runtime,
             frames,
+            execution: None,
             tag: 0,
             diagnostic_log: None,
             media: None,
@@ -567,6 +569,7 @@ impl GameRuntime {
         Self {
             runtime,
             frames,
+            execution: None,
             tag: 0,
             diagnostic_log: None,
             media: None,
@@ -619,8 +622,18 @@ fn configure_settings(mut settings: MdSettings, config: &Config, key: &str) -> M
         .filter(|(name, _)| name.as_str() != top_session::X32_FAST_CARTRIDGE_ROM_KEY)
         .chain(config.game_options.get(key).into_iter().flatten())
     {
-        // Keep choices from newer editions in the config, as in the settings UI.
-        let _ = settings.select(name, value);
+        // The legacy row still binds old states. It is never a direct launch input.
+        if name != top_session::X32CD_PROFILE_KEY {
+            let _ = settings.select(name, value);
+        }
+    }
+    if top_host_api::OptionSet::value(&settings, top_session::X32CD_PROFILE_KEY).is_some() {
+        let profile = config.execution_profile(
+            top_ui::game_list::System::X32Cd,
+            Some(key),
+            top_host_api::ExecutionProfile::Play,
+        );
+        let _ = settings.select(top_session::X32CD_PROFILE_KEY, profile.key());
     }
     // An unknown board key, from a newer edition, stays in the file and
     // runs as "Auto".

@@ -154,7 +154,6 @@ impl Driver<'_> {
         if !here && !self.movie.fresh {
             return Err(MovieRefusal::NotAtPowerOn);
         }
-        self.set_rewinding(false);
         let manifest = self.live_manifest(system)?;
         let marks = self.marks().map_err(MovieRefusal::Hash)?;
         let start = if here {
@@ -165,6 +164,7 @@ impl Driver<'_> {
         let mut recorder =
             Recorder::new(manifest, start, ANCHOR_INTERVAL).map_err(MovieRefusal::Defect)?;
         recorder.anchor(marks, None).map_err(MovieRefusal::Defect)?;
+        self.set_rewinding(false);
         self.movie.begin(Deck::Recording(Box::new(recorder)));
         // What ran before the movie is out of its reach.
         self.configure_rewind();
@@ -234,7 +234,9 @@ impl Driver<'_> {
             // A content patch does not bind, so the movie may not name it.
             for row in seats {
                 let live = self.live_row(&row.system)?;
-                movie::standard(&live.entries).map_err(MovieRefusal::Verify)?;
+                let execution = self.session.core().execution();
+                movie::live_seat(execution.as_ref(), &live.entries)
+                    .map_err(MovieRefusal::Verify)?;
             }
         }
         if !self.movie.fresh {
@@ -280,6 +282,8 @@ impl Driver<'_> {
         let start = match &movie.start {
             MovieStart::PowerOn { .. } if self.movie.fresh => None,
             MovieStart::PowerOn { .. } => return Err(MovieRefusal::NotAtPowerOn.into()),
+            // Viewing a different law never authorises loading its checkpoint.
+            MovieStart::Cut(_) if unchecked => return Err(MovieRefusal::Unchecked.into()),
             MovieStart::Cut(file) => match &file.seats[..] {
                 [Some(seat)] => Some(seat.image.0.clone()),
                 _ => return Err(MovieRefusal::Bench.into()),
@@ -323,6 +327,9 @@ impl Driver<'_> {
             self.after_load();
             return Ok(());
         };
+        if matches!(&self.movie.deck, Deck::Playing(playback) if playback.unchecked) {
+            return Err(MovieRefusal::Unchecked.into());
+        }
         // Known before the machine is touched.
         let file = Some(xxh64(0, bytes));
         let anchor = movie.anchors.iter().rev().find(|a| a.saved == file);
@@ -521,6 +528,17 @@ impl Driver<'_> {
     /// Before a field runs: write the anchor that is due, or feed the machine
     /// the records of this turn. False if the playback paused here instead.
     pub(super) fn begin_turn(&mut self) -> bool {
+        if self.movie.hold().is_some()
+            && self.session.core().execution() != Some(top_host_api::ExecutionReport::EXACT)
+        {
+            self.go_live();
+            self.pause_playback(true);
+            self.emit(Event::Movie(MovieEvent::Refused {
+                turn: self.field,
+                error: top_host_api::EventError::Refused,
+            }));
+            return false;
+        }
         self.movie.resume();
         // After a turn without results nothing confirms the machine.
         if matches!(&self.movie.deck, Deck::Playing(playback) if playback.unchecked) {

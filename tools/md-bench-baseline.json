@@ -30,7 +30,7 @@
   "median_instructions": {
     "full": 22129098136,
     "ordinary": 17049645521,
-    "both": 11382469167,
+    "both": 12345347449,
     "game": 19797053267,
     "game-nosram": 19796961226,
     "full-sinks": 22889663537,
@@ -103,11 +103,13 @@
       "campaign": "tools/md-scheduling-baseline.json"
     },
     "both": {
-      "commit": "83a6c941dd9e9471ef2a38ace9ac06c9944f0c98",
-      "date": "2026-12-08",
-      "binary_sha256": "eae98ad7086ebb05775f549514250355cce63ac8b4ba353d6316b9dad9fe8461",
-      "runner": "tools/md-bench at the pinned PR 2 runtime source",
-      "campaign": "tools/md-scheduling-baseline.json"
+      "commit": "4e15c7e652a42a8f7d3a1b87f968cc5d32ea490e",
+      "date": "2026-12-26",
+      "binary_sha256": "f225ee3a43df051b8387bb893133aa8bcde657e225ce3b446ea96f024a5db72a",
+      "host_cpu": "Intel(R) N100",
+      "affinity_cpu": 3,
+      "runner": "tools/md-bench-gate.py on Shiki, first pass",
+      "reason": "MdCpuOnly runs 68000 and Z80 loops only in tests and md-bench. Its median rose from 11,382,469,167 to 12,345,347,449 (+8.4593%). The first public commit e8aed8933 was already over budget, and b4124c4ff was +7.1% (#3649). The generic 68000 engine added 1.256% here while cutting all eight full-machine rows by 0.4–1.2% (#3905). Both passes cleared every other limit. Keep those gains and the 1% tolerance on this synthetic row."
     }
   },
   "affinity_selection": {

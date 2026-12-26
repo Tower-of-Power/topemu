@@ -62,6 +62,8 @@ const LATEST: Duration = Duration::from_secs(3);
 /// The first pause after a failed write. It doubles up to a minute.
 const RETRY: Duration = Duration::from_secs(1);
 
+mod overlay;
+
 type Digest = [u8; 32];
 
 fn digest(bytes: &[u8]) -> Digest {
@@ -183,6 +185,7 @@ fn lock(path: &Path) -> Lock {
 
 struct Medium {
     lock: Lock,
+    overlay: Option<overlay::FamilyOverlay>,
     memory: Option<Kept>,
     clock: Option<Kept>,
 }
@@ -192,6 +195,7 @@ impl Medium {
         let kept = |name: &Option<String>| name.as_ref().map(|name| Kept::new(dir.join(name)));
         let mut medium = Self {
             lock: Lock::Taken,
+            overlay: None,
             memory: kept(&files.memory),
             clock: kept(&files.clock),
         };
@@ -252,9 +256,17 @@ impl Medium {
             }
         }
         // Look at both files before either changes.
+        let encoded = self
+            .overlay
+            .as_ref()
+            .zip(job.memory.as_deref())
+            .map(|(overlay, body)| overlay.encode(body));
         let mut parts = Vec::with_capacity(2);
         for (kept, bytes) in [
-            (&mut self.memory, job.memory.as_deref()),
+            (
+                &mut self.memory,
+                encoded.as_deref().or(job.memory.as_deref()),
+            ),
             (&mut self.clock, job.clock.as_deref()),
         ] {
             if let (Some(kept), Some(bytes)) = (kept, bytes) {

@@ -368,6 +368,10 @@ const fn check_context(context: StateContext) -> Result<(), StateError> {
 }
 
 impl CoreSession for IntvSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

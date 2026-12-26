@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: MPL-2.0
+//! CPS-3 save ownership, ADR-0070 §2.2–2.7. The synthetic motherboard
+//! has its own settings. The cartridge owns FRAM. Assembled physical
+//! lanes identify the base of the SIMM overlay across archive layouts.
+
+use super::{Console, SAVES, Start};
+use crate::{
+    save_media::{Attached, FileSize, SaveFolder, SaveStore},
+    save_names::{Holder, SaveFiles, save_files},
+};
+use std::{io, num::NonZeroU64};
+use top_content::{MediumId, MediumScheme};
+use top_core::arcade::drivers::cps3::Saves;
+use top_host_api::{
+    SaveDecl, SaveId,
+    saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
+};
+use top_session::{
+    ArcadeSession,
+    arcade::{CPS3_EEPROM, CPS3_FRAM, CPS3_SIMMS},
+    save_set::DetachReason,
+};
+
+pub(super) const CABINET: &str = "cps3-test";
+const ROLE: &str = "cps3-simms";
+// At most 80 MiB plus one bitmap bit per 64-byte cell and a mount identity.
+const MAX_BODY: u32 = 80 * 1024 * 1024 + 80 * 2048 + 8;
+pub(super) const EEPROM: SaveDecl = SaveDecl {
+    key: "cps3-eeprom",
+    label: "CPS-3 cabinet settings",
+    owner: SaveOwner::Console,
+    size: SaveSize::Fixed(128),
+    form: SaveForm::Raw,
+    clock: ClockPart::None,
+    extension: "eep",
+    first: FirstImage::Fill(0),
+};
+pub(super) const FRAM: SaveDecl = SaveDecl {
+    key: "cps3-fram",
+    label: "CPS-3 cartridge memory",
+    owner: SaveOwner::Content { role: "cartridge" },
+    size: SaveSize::Fixed(512),
+    extension: "sav",
+    ..EEPROM
+};
+pub(super) const SIMMS: SaveDecl = SaveDecl {
+    key: ROLE,
+    label: "CPS-3 flash changes",
+    owner: SaveOwner::Content { role: ROLE },
+    size: SaveSize::UpTo(MAX_BODY),
+    form: SaveForm::Family,
+    first: FirstImage::Generated,
+    extension: "sav",
+    ..EEPROM
+};
+
+fn files(id: SaveId, holder: Holder<'_>) -> io::Result<SaveFiles> {
+    save_files("arcade", SAVES, usize::from(id.decl), holder)
+        .map_err(|why| io::Error::other(format!("CPS-3 save name: {why:?}")))
+}
+
+pub(super) fn eeprom_files() -> io::Result<SaveFiles> {
+    files(CPS3_EEPROM, Holder::Console(CABINET))
+}
+
+pub(super) fn boot(start: &Start, folder: Option<SaveFolder>) -> io::Result<Console> {
+    let leave_unfit = folder.as_ref().is_some_and(|f| f.leave_unfit);
+    let mut store = folder.map(SaveStore::open).transpose()?;
+    let mut images: [Attached; 3] = std::array::from_fn(|_| Attached::default());
+    let [settings, cart, flash] = &mut images;
+    if let Some(store) = &mut store {
+        *settings = store.attach(CPS3_EEPROM, &eeprom_files()?, FileSize::Exactly(128))?;
+        *cart = store.attach(
+            CPS3_FRAM,
+            &files(CPS3_FRAM, Holder::Content(start.digest))?,
+            FileSize::Exactly(512),
+        )?;
+        let base = MediumId {
+            role: ROLE.into(),
+            scheme: MediumScheme::Fingerprint,
+            digest: start.regions.digest,
+            size: start.regions.byte_len(),
+        };
+        *flash = store.attach_family_overlay(
+            CPS3_SIMMS,
+            &files(CPS3_SIMMS, Holder::Content(base.digest))?,
+            "arcade",
+            &base,
+            MAX_BODY,
+        )?;
+    }
+    let mount = |simms| {
+        ArcadeSession::boot_cps3(
+            start.game,
+            &start.regions,
+            Saves {
+                eeprom: settings.memory.as_deref(),
+                fram: cart.memory.as_deref(),
+                simms,
+            },
+            NonZeroU64::MIN,
+        )
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("CPS-3 boot: {e:?}")))
+    };
+    let mut session = match mount(flash.memory.as_deref()) {
+        Err(_) if leave_unfit && flash.memory.is_some() => {
+            flash.detached = Some(DetachReason::Unfit);
+            mount(None)?
+        }
+        result => result?,
+    };
+    for (id, attached) in [CPS3_EEPROM, CPS3_FRAM, CPS3_SIMMS].into_iter().zip(images) {
+        if let Some(why) = attached.detached {
+            session.saves().detach(id, why);
+        }
+    }
+    Ok(Console {
+        session,
+        files: store,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{RUNTIME, game};
+    use super::*;
+    use crate::{
+        config::Config,
+        save_media::SaveMedia,
+        session::RuntimeSession,
+        start::{StartError, StartRequest},
+        tests::Scratch,
+        tool,
+    };
+    use std::{fs, time::Duration};
+    use top_content::arcade::{CPS3_MARKER, Error};
+    use top_core::arcade::{REGISTRY, assemble_regions};
+
+    #[test]
+    fn cps3_protected_profiles_refuse_diagnostic_fallback() {
+        for name in ["sfiii3", "sfiii3n", "jojobar1", "jojoba"] {
+            let Err(StartError::Content(error)) = game(name.as_bytes()) else {
+                panic!("unexpected admission for {name}");
+            };
+            assert!(matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::UnsupportedCartridge(set)) if *set == name
+            ));
+        }
+        assert!(game(b"cps3_test").is_err());
+    }
+
+    #[test]
+    fn cps3_whole_set_to_jamma_video_and_pcm() {
+        let scratch = Scratch::new();
+        let marker = scratch.0.join("diagnostic.arc");
+        fs::write(&marker, CPS3_MARKER).unwrap();
+        let config = Config::default();
+        let content = RUNTIME
+            .whole_set(&marker, &scratch.0, &config, false)
+            .unwrap()
+            .unwrap();
+        let key = crate::content_key::image(CPS3_MARKER);
+        assert_eq!(RUNTIME.console(&config, &key), CABINET);
+        let start = RUNTIME
+            .prepare(&StartRequest {
+                config: &config,
+                content: &content,
+                firmware: &scratch.0,
+                key: &key,
+            })
+            .unwrap();
+        assert_eq!(start.expected_save().unwrap().unwrap().1, 128);
+        let mut session = start.session().unwrap();
+        crate::family::check_ports(RUNTIME.ports(), session.ports()).unwrap();
+        let frame = tool::run_frame(&mut *session, &tool::Frame::default()).unwrap();
+        assert_eq!((frame.width, frame.height, frame.peak), (384, 224, 4096));
+        assert!(frame.visible);
+        assert_eq!(fs::read(marker).unwrap(), CPS3_MARKER);
+    }
+
+    #[test]
+    fn cps3_confirmed_saves_round_trip_and_reject_a_corrupt_overlay() {
+        let scratch = Scratch::new();
+        let game = game(CPS3_MARKER).unwrap();
+        let regions = assemble_regions(&REGISTRY.resolve(game.set).unwrap(), &[][..]).unwrap();
+        let start = Start {
+            game,
+            regions: regions.into(),
+            digest: crate::attachment::image_medium("cartridge", CPS3_MARKER).digest,
+            dips: vec![],
+        };
+        let open = || start.boot(Some(scratch.0.clone().into()));
+        let mut console = open().unwrap();
+        assert!(!console.rewind_session().unwrap().rewind_by_default());
+        let mut media = SaveMedia::take(&mut console).unwrap().unwrap();
+        tool::run_frame(&mut console.session, &tool::Frame::default()).unwrap();
+        media.commit(Duration::ZERO, &mut console).unwrap();
+        media.close(&mut console).unwrap();
+        let images = [CPS3_EEPROM, CPS3_FRAM, CPS3_SIMMS]
+            .map(|id| console.session.saves().image(id).unwrap().to_vec());
+        drop(console);
+        let mut cold = open().unwrap();
+        for (id, expected) in [CPS3_EEPROM, CPS3_FRAM, CPS3_SIMMS]
+            .into_iter()
+            .zip(&images)
+        {
+            assert_eq!(cold.session.saves().image(id).unwrap(), expected);
+        }
+        drop(cold);
+        let overlay = files(CPS3_SIMMS, Holder::Content(start.regions.digest)).unwrap();
+        let path = scratch.0.join(overlay.memory.unwrap());
+        let mut bytes = fs::read(&path).unwrap();
+        assert!(bytes.starts_with(b"TOPW"));
+        assert!(bytes.len() < 5000);
+        bytes[7] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        assert_eq!(open().err().unwrap().kind(), io::ErrorKind::InvalidData);
+        let mut detached = start
+            .boot(Some(SaveFolder {
+                path: scratch.0.clone(),
+                leave_unfit: true,
+            }))
+            .unwrap();
+        let notice = detached.session.saves().take_notice().unwrap();
+        assert_eq!(
+            (notice.id, notice.detached),
+            (CPS3_SIMMS, DetachReason::Unfit)
+        );
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+}

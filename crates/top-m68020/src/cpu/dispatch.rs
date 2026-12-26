@@ -33,6 +33,9 @@
 
 mod atomic;
 mod control;
+mod coprocessor;
+mod modules;
+mod system;
 
 use super::{
     BusUnit, Cpu, Effective, Mode, PLACE_DISPATCH, PLACE_UNSUPPORTED, Sequencer, Size, high_word,
@@ -55,14 +58,22 @@ const WRITE_FIFTH: u8 = 5;
 const RETIRE: u8 = 6;
 const JUMP_AFTER_PUSH: u8 = 7;
 const WRITE_SECOND: u8 = 8;
+const BREAKPOINT_ACK: u8 = 9;
+const DRIVE_RESET: u8 = 10;
+pub(super) const EXCEPTION_PREFETCH: u8 = 11;
+const CPU_READ_BERR: u8 = 12;
+const CPU_WRITE_BERR: u8 = 13;
+// 14–27 are local to CALLM and RTM.
+pub(super) const MASTER_FRAME: u8 = 28;
+pub(super) const RESUME_RESPONSE: u8 = 29;
 
 /// Number of words before the EA extensions. Leave an unimplemented
 /// instruction in the pipe, including its address.
 fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
     use Mnemonic::{
         Abcd, Bcc, Bchg, Bclr, Bfchg, Bfclr, Bfexts, Bfextu, Bfffo, Bfins, Bfset, Bftst, Bra, Bset,
-        Bsr, Btst, Cas, Cas2, Chk, Chk2Cmp2, Dbcc, Jmp, Jsr, Link, LinkLong, Nbcd, Pack, Rtd, Rtr,
-        Rts, Sbcd, Scc, Tas, Unlk, Unpk,
+        Bsr, Btst, Callm, Cas, Cas2, Chk, Chk2Cmp2, Dbcc, Jmp, Jsr, LineF, Link, LinkLong, Nbcd,
+        Pack, Rtd, Rtm, Rtr, Rts, Sbcd, Scc, Tas, Unlk, Unpk,
     };
     match mnemonic {
         Btst | Bchg | Bclr | Bset => Some(if op & 0x0100 == 0 { 2 } else { 1 }),
@@ -73,15 +84,17 @@ fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
         }),
         Cas2 | LinkLong => Some(3),
         Bftst | Bfextu | Bfchg | Bfexts | Bfclr | Bfffo | Bfset | Bfins | Pack | Unpk | Dbcc
-        | Rtd | Link | Cas | Chk2Cmp2 => Some(2),
-        Abcd | Sbcd | Nbcd | Jmp | Jsr | Rts | Rtr | Unlk | Scc | Chk | Tas => Some(1),
-        _ => None,
+        | Rtd | Link | Cas | Chk2Cmp2 | Callm => Some(2),
+        Abcd | Sbcd | Nbcd | Jmp | Jsr | Rts | Rtr | Unlk | Scc | Chk | Tas | Rtm => Some(1),
+        LineF => Some(coprocessor::prefix_words(op)),
+        _ => system::prefix_words(op, mnemonic),
     }
 }
 
 impl Cpu {
     pub(super) fn in_instruction(&self) -> bool {
-        self.sequencer.place == PLACE_DISPATCH && self.sequencer.mode_field != FETCH
+        self.sequencer.place == PLACE_DISPATCH
+            && !matches!(self.sequencer.mode_field, FETCH | EXCEPTION_PREFETCH)
     }
 
     /// The final grant ends the indivisible sequence. A split write or
@@ -102,6 +115,29 @@ impl Cpu {
         let Some(count) = prefix_words(op, mnemonic) else {
             return false;
         };
+        if !self.registers.supervisor()
+            && (system::privileged(mnemonic)
+                || (mnemonic == Mnemonic::LineF && coprocessor::privileged(op)))
+        {
+            self.take_exception(
+                crate::exception::Vector::PRIVILEGE,
+                crate::exception::Frame::Short,
+                address,
+                address,
+            );
+            return true;
+        }
+        if mnemonic == Mnemonic::Bkpt {
+            // Until the board answers, leave the opcode in the pipe.
+            self.pending.instruction_address = address;
+            self.read_operand(
+                u32::from(op & 7) << 2,
+                Size::Word,
+                crate::bus::FC_CPU,
+                BREAKPOINT_ACK,
+            );
+            return true;
+        }
         if self.bus.pipe.filled < count {
             return false;
         }
@@ -113,13 +149,24 @@ impl Cpu {
             self.sequencer.words[index] = word;
             self.sequencer.word_addresses[index] = pc;
         }
-        if let (Some(_), Some(mode)) = (operand(mnemonic, op), Mode::decode(op)) {
+        let mode = if mnemonic == Mnemonic::LineF {
+            coprocessor::restore_mode(op)
+        } else {
+            operand(mnemonic, op).and(Mode::decode(op))
+        };
+        if let Some(mode) = mode {
             let extension = self.sequencer.words[1];
             let size = match mnemonic {
                 Mnemonic::Cas => exec_atomic::cas_size(op),
                 Mnemonic::Chk2Cmp2 => Size::from_field(op >> 9),
                 Mnemonic::Chk => Some(exec_atomic::chk_size(op)),
-                Mnemonic::Jmp | Mnemonic::Jsr => Some(Size::Long),
+                Mnemonic::Moves => Size::from_field(op >> 6),
+                Mnemonic::LineF
+                | Mnemonic::MoveFromSr
+                | Mnemonic::MoveFromCcr
+                | Mnemonic::MoveToSr
+                | Mnemonic::MoveToCcr => Some(Size::Word),
+                Mnemonic::Jmp | Mnemonic::Jsr | Mnemonic::Callm => Some(Size::Long),
                 _ => Some(Size::Byte),
             };
             let Some(size) = size else {
@@ -168,7 +215,23 @@ impl Cpu {
             return false;
         }
         match self.sequencer.mode_field {
-            FETCH => return !self.bus.rmw_lock && self.fetch_instruction(),
+            // All vector fetches require a full pipe (UM §6.1 and fig. 6-1).
+            EXCEPTION_PREFETCH if self.bus.pipe.has_room() => return false,
+            FETCH | EXCEPTION_PREFETCH => {
+                self.sequencer.mode_field = FETCH;
+                return !self.bus.rmw_lock && self.fetch_instruction();
+            }
+            BREAKPOINT_ACK => {
+                self.bus.pipe.words[0] = low_word(self.sequencer.operand);
+                self.retire();
+            }
+            DRIVE_RESET => {
+                self.sequencer.operand = self.sequencer.operand.saturating_sub(1);
+                if self.sequencer.operand == 0 {
+                    self.retire();
+                }
+            }
+            CPU_READ_BERR | CPU_WRITE_BERR | RESUME_RESPONSE => self.tick_unanswered_cycle(),
             RETIRE => self.retire(),
             _ => {
                 let op = self.sequencer.words[0];
@@ -195,7 +258,23 @@ impl Cpu {
                     | Mnemonic::Bfins => self.bit_field(op, mnemonic),
                     Mnemonic::Cas | Mnemonic::Cas2 => self.compare_swap(op, mnemonic),
                     Mnemonic::Chk | Mnemonic::Chk2Cmp2 => self.check_bounds(op, mnemonic),
-                    _ => self.control(op, mnemonic),
+                    Mnemonic::Callm => self.call_module(op),
+                    Mnemonic::Rtm => self.return_from_module(op),
+                    Mnemonic::LineF => self.line_f(op),
+                    Mnemonic::Bra
+                    | Mnemonic::Bsr
+                    | Mnemonic::Bcc
+                    | Mnemonic::Dbcc
+                    | Mnemonic::Scc
+                    | Mnemonic::Jmp
+                    | Mnemonic::Jsr
+                    | Mnemonic::Rts
+                    | Mnemonic::Rtd
+                    | Mnemonic::Rtr
+                    | Mnemonic::Link
+                    | Mnemonic::LinkLong
+                    | Mnemonic::Unlk => self.control(op, mnemonic),
+                    _ => self.system(op, mnemonic),
                 }
             }
         }

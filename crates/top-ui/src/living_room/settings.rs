@@ -51,7 +51,9 @@ use crate::{
     layout_scale::{SafeArea, UiScale},
     motion::MotionPreference,
     pad::{PadAction, PadControl},
-    settings::{FolderEdit, GlobalTree, SettingsEdit, SettingsModel, SettingsTab, option_text},
+    settings::{
+        FolderEdit, GlobalTree, HdrEdit, SettingsEdit, SettingsModel, SettingsTab, hdr, option_text,
+    },
     shell::ShellCommand,
 };
 
@@ -116,6 +118,7 @@ enum Row<'m> {
     Device,
     Latency,
     Vsync,
+    Hdr(HdrEdit),
     Scale,
     Safe,
     Motion,
@@ -244,7 +247,13 @@ fn view<'m>(
             }
             rows
         }
-        Page::Video => vec![Row::Vsync],
+        Page::Video => {
+            let mut rows = vec![Row::Vsync];
+            if let Some(video) = model.video {
+                rows.extend(hdr::rows(video.hdr).map(Row::Hdr));
+            }
+            rows
+        }
         Page::Display => display_rows(),
         Page::System(system) => {
             if settings.system != Some(system) {
@@ -438,6 +447,19 @@ fn describe(
                 .and_then(|video| video.vsync_note.clone())
                 .unwrap_or_else(|| t!("living-room-settings-vsync-help")),
         ),
+        Row::Hdr(edit) => {
+            let note = match edit {
+                HdrEdit::Mode(_) => model
+                    .and_then(|m| m.video)
+                    .and_then(|video| video.hdr_note.clone()),
+                _ => None,
+            };
+            (
+                edit.label(),
+                Some(edit.value()),
+                note.unwrap_or_else(|| edit.help()),
+            )
+        }
         Row::Scale => (
             t!("living-room-settings-scale"),
             settings.map(|settings| percent(usize::from(whole_percent(settings.scale.get())))),
@@ -745,6 +767,9 @@ impl LivingRoom {
                 if let Some(video) = model.video {
                     out.edits.push(SettingsEdit::Vsync(!video.vsync));
                 }
+            }
+            Row::Hdr(edit) => {
+                out.edits.push(SettingsEdit::Hdr(edit.step(step > 0)));
             }
             Row::Scale => {
                 let now = whole_percent(settings.scale.get());

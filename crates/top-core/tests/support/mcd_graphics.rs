@@ -925,8 +925,10 @@ fn combined_word_ram_attribution_joins_main_sub_cdc_and_stamp() {
     let first = cd(500);
     let first_md = timebase.align_up(&MD, first);
     let mut exec = Execution::new(&mut trace, first_md, MdCd::table(TableKind::Exact));
-    exec.install_cd(timebase, true);
-    assert_eq!(b.advance(&mut exec, 0, first), Ok(()));
+    assert_eq!(
+        b.with_cd_bank(&mut exec, true, |b, exec| b.advance(exec, 0, first)),
+        Ok(())
+    );
     assert_eq!(b.expansion.island.c.word.bytes()[0x1001], 0x56);
 
     program_cdc(
@@ -958,8 +960,10 @@ fn combined_word_ram_attribution_joins_main_sub_cdc_and_stamp() {
         timebase.align_up(&MD, target),
         MdCd::table(TableKind::Exact),
     );
-    exec.install_cd(timebase, true);
-    assert_eq!(b.advance(&mut exec, first_md, target), Ok(()));
+    assert_eq!(
+        b.with_cd_bank(&mut exec, true, |b, exec| b.advance(exec, first_md, target)),
+        Ok(())
+    );
     let writes: Vec<_> = trace
         .obs
         .0

@@ -235,6 +235,43 @@ option-md-psg-tone-2 = PSG tone 2
 # Context: Mega Drive Audio tab (advanced), switch that mutes or plays the PSG noise channel. Room: ~24 characters.
 option-md-psg-noise = PSG noise
 
+## Auto HDR
+
+# Context: Global Video page and living room. Feature name for extending game highlights on HDR displays.
+option-auto-hdr = Auto HDR
+# Context: Auto HDR mode that keeps the SDR output.
+option-auto-hdr-off = Off
+# Context: Gentlest Auto HDR mode.
+option-auto-hdr-subtle = Subtle
+# Context: Medium Auto HDR mode.
+option-auto-hdr-balanced = Balanced
+# Context: Strongest Auto HDR mode.
+option-auto-hdr-vivid = Vivid
+# Context: Auto HDR control on the global Video page. The picture stays SDR when the display has no usable headroom.
+option-auto-hdr-help = Brighten game highlights on an HDR display while keeping shadows and midtones unchanged.
+# Context: Reference brightness of white in ordinary SDR content.
+option-auto-hdr-white = Paper white
+# Context: Brightness reference for SDR. On macOS the system controls the absolute brightness.
+option-auto-hdr-white-help = Auto uses 203 nits. On macOS, 203 represents the system’s SDR white.
+# Context: Upper limit on highlight brightness in nits.
+option-auto-hdr-peak = Peak brightness
+# Context: The brightness cap can only reduce the live display peak.
+option-auto-hdr-peak-help = Auto follows the display. Choose a lower limit to soften bright flashes.
+# Context: Default reference white or live display peak, depending on the row.
+option-auto-hdr-auto = Auto
+# Context: Brightness choice. $nits is the numeric luminance in cd/m².
+option-auto-hdr-nits = { $nits } nits
+# Context: Auto HDR was requested but the chosen white, display or renderer has no usable HDR output.
+option-auto-hdr-sdr = SDR · HDR is unavailable with this display, renderer or paper white setting.
+# Context: An OpenGL preset takes precedence over Auto HDR.
+option-auto-hdr-shader = SDR · Turn off the OpenGL shader preset to use Auto HDR.
+# Context: The user set the peak at or below reference white.
+option-auto-hdr-limit = SDR · Set peak brightness higher than paper white to enable HDR.
+# Context: Negotiated floating-point output. $headroom is the peak divided by reference white.
+option-auto-hdr-linear = Extended linear HDR · Up to { $headroom }× paper white
+# Context: Negotiated HDR10 output. $headroom is the peak divided by reference white.
+option-auto-hdr-pq = HDR10 PQ · Up to { $headroom }× paper white
+
 ## Desktop rows: shader presets, dither blending, diagnostics.
 
 # Context: Video tab of every system, the shader preset drawn over the game picture. Room: ~24 characters.
@@ -1275,3 +1312,28 @@ option-jag-port-2-mouse-st = Atari ST mouse
 option-jag-port-2-mouse-amiga = Amiga mouse
 # Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
 option-jag-port-2-mouse-amiga-st = Amiga mouse on ST adapter
+
+# Context: System settings, profile selector. Room: ~28 characters.
+execution-profile = Execution profile
+# Context: Reference model. Room: ~12 characters.
+execution-exact = Exact
+# Context: Qualified lighter profile. Room: ~12 characters.
+execution-play = Play
+# Context: Lightest profile. Room: ~12 characters.
+execution-fast = Fast
+# Context: System settings, below the profile selector.
+execution-help = Exact runs the reference model. Lighter profiles use less processing time. Changes apply at the next start.
+# Context: Disabled selector or stale request during a locked session.
+execution-locked = Exit Hardcore, movie recording or playback, and linked play before changing profiles.
+# Context: Warning before a cold restart. Only durable in-game saves survive.
+execution-restart-help = Only in-game saves survive a restart. Unsaved progress and rewind history will be lost.
+# Context: Button that flushes save media before a cold restart.
+execution-restart = Save battery & restart now
+# Context: Button that stores a game preference without restarting.
+execution-next = Apply on next launch
+# Context: System-wide checkbox. $system is the console name.
+execution-mute = Do not suggest lighter profiles for { $system }
+# Context: Explicit launch refusal. $profile is the requested profile.
+execution-unavailable = The { $profile } profile is unavailable for this hardware in this build. Choose Exact or use a compatible build.
+# Context: Config warning. $profile is the stored value and $key is the setting key.
+execution-fallback = The saved profile “{ $profile }” for { $key } is unavailable. The preference was kept. Exact will be used.

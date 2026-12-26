@@ -2,32 +2,61 @@
 //! Software raster and PCM staging for ROM-set machines.
 use crate::HostedRewindPicture;
 use alloc::{boxed::Box, vec::Vec};
-use top_core::arcade::Sink;
+use top_core::arcade::{ScreenOrientation, Sink};
 use top_host_api::{FrameRef, Ratio};
 pub(crate) struct Output {
     pub(crate) width: u16,
     pub(crate) height: u16,
     pub(crate) aspect: Ratio,
+    pub(crate) orientation: ScreenOrientation,
     pub(crate) pixels: Box<[u8]>,
     pub(crate) samples: Vec<[i16; 2]>,
 }
 impl Sink for Output {
-    fn frame(&mut self, _: u64, pixels: &[u32]) {
-        for (out, pixel) in self.pixels.chunks_exact_mut(4).zip(pixels) {
-            out.copy_from_slice(&pixel.to_ne_bytes());
+    fn frame_with_width(&mut self, tick: u64, pixels: &[u32], width: u16) {
+        // A System 32 crop retains its full surface. CPS-3 switches
+        // between two packed rasters with different row strides.
+        if pixels.len() != self.pixels.len() / 4 {
+            self.resize_cps3(width);
         }
+        self.width = width;
+        Sink::frame(self, tick, pixels);
+    }
+    fn frame(&mut self, _: u64, pixels: &[u32]) {
+        self.paint(pixels.iter().copied());
     }
     fn audio(&mut self, _: u64, sample: [i16; 2]) {
         self.samples.push(sample);
     }
 }
 impl Output {
+    pub(crate) fn resize_cps3(&mut self, width: u16) {
+        if self.width != width {
+            self.width = width;
+            self.pixels = alloc::vec![0; usize::from(width) * usize::from(self.height) * 4].into();
+            let (n, d) = if width == top_core::arcade::drivers::cps3::MAX_WIDTH {
+                (16, 9)
+            } else {
+                (4, 3)
+            };
+            self.aspect = Ratio {
+                numerator: n,
+                denominator: core::num::NonZeroU64::new(d).unwrap(),
+            };
+        }
+    }
+
+    // A narrow active area retains the full backing stride.
+    pub(crate) fn pitch(&self) -> u32 {
+        u32::try_from(self.pixels.len() / usize::from(self.height)).unwrap()
+    }
+
     pub(crate) fn frame(&self) -> FrameRef<'_> {
         FrameRef {
             pixels: &self.pixels,
             width: self.width.into(),
             height: self.height.into(),
-            pitch: u32::from(self.width) * 4,
+            pitch: self.pitch(),
             format: top_host_api::PixelFormat::Xrgb8888,
             aspect: self.aspect,
             field: None,
@@ -37,10 +66,26 @@ impl Output {
         HostedRewindPicture::copy_of(&self.frame())
     }
     pub(crate) fn restore_rgb(&mut self, rgb: &[u8]) {
-        for (out, incoming) in self.pixels.chunks_exact_mut(4).zip(rgb.chunks_exact(3)) {
-            out.copy_from_slice(
-                &u32::from_be_bytes([255, incoming[0], incoming[1], incoming[2]]).to_ne_bytes(),
-            );
+        self.paint(
+            rgb.chunks_exact(3)
+                .map(|pixel| u32::from_be_bytes([255, pixel[0], pixel[1], pixel[2]])),
+        );
+    }
+
+    // Live and restored rasters are both in scan order. Reflect or rotate
+    // the complete backing surface before exposing the current crop.
+    fn paint(&mut self, pixels: impl Iterator<Item = u32>) {
+        let height = usize::from(self.height);
+        let width = self.pixels.len() / (4 * height);
+        for (i, pixel) in pixels.enumerate() {
+            let dest = match self.orientation {
+                ScreenOrientation::Rot0 => i,
+                ScreenOrientation::Rot90 => (height - 1 - i % height) * width + i / height,
+                ScreenOrientation::Rot180 => width * height - 1 - i,
+                ScreenOrientation::Rot270 => (i % height) * width + width - 1 - i / height,
+                ScreenOrientation::FlipY => (height - 1 - i / width) * width + i % width,
+            };
+            self.pixels[dest * 4..dest * 4 + 4].copy_from_slice(&pixel.to_ne_bytes());
         }
     }
     pub(crate) fn restore(&mut self, picture: Option<&HostedRewindPicture>) {

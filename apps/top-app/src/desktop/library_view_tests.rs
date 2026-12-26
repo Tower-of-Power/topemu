@@ -1080,10 +1080,9 @@ fn game_settings_show_the_system_the_library_lists_a_game_under() {
     }
 }
 
-/// #284. A paired cartridge starts as 32X CD, so its settings offer the
-/// execution profile before it has ever run.
+/// A paired cartridge uses 32X CD choices and mute even before first boot.
 #[test]
-fn paired_32x_cartridge_offers_the_execution_profile_before_its_first_start() {
+fn paired_32x_cartridge_shows_only_qualified_choices_before_its_first_start() {
     use top_ui::game_list::System;
 
     let scratch = Scratch::new("library-paired-profile");
@@ -1103,8 +1102,15 @@ fn paired_32x_cartridge_offers_the_execution_profile_before_its_first_start() {
     assert!(!offered(&mut app));
     let pair = crate::pairing::Mode1::new(&source, Vec::new()).unwrap();
     crate::pairing::Mode1::write(&mut app.config.settings, &key, Some(&pair)).unwrap();
-    assert!(offered(&mut app));
+    assert!(!offered(&mut app));
+    assert!(app.profile_page(System::S32x, Some(&key)).is_none());
+    app.config.settings.set_profile_muted(System::X32Cd, true);
+    let page = app.profile_page(System::S32x, Some(&key)).unwrap();
+    assert_eq!(page.system, System::X32Cd);
+    assert!(page.muted);
+    assert_eq!(page.choices, [top_host_api::ExecutionProfile::Exact]);
     crate::pairing::Mode1::write(&mut app.config.settings, &key, None).unwrap();
+    assert!(app.profile_page(System::S32x, Some(&key)).is_none());
     assert!(!offered(&mut app));
 }
 

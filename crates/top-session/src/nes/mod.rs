@@ -154,6 +154,7 @@ impl NesSession {
         }
         self.gate.check_entry(self.cut().edge)?;
         self.check_integrity_eligibility()?;
+        crate::execution::check_session(self, claim)?;
         self.gate.enter(claim);
         self.rewind = None;
         Ok(())

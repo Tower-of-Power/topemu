@@ -816,9 +816,9 @@ impl A2600Session {
         if self.cold_boot_invalidated || self.cut().edge != 0 || self.outside_writes() != 0 {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
+        crate::execution::admit_without_run_ahead(self, claim, |s| &mut s.run_ahead)?;
         self.claim = Some(claim);
         self.prediction = None;
-        self.run_ahead = None;
         self.states.rewind = None;
         self.debug.clear();
         self.partial = None;
@@ -1532,6 +1532,10 @@ impl VerifyGate for A2600Session {
 }
 
 impl CoreSession for A2600Session {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

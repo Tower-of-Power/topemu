@@ -86,7 +86,7 @@ impl Lines {
 }
 
 impl Island {
-    pub fn new(toc: &super::CdToc) -> Self {
+    pub fn new(toc: &super::CdToc, time: &DomainTimebase) -> Self {
         let mut result = Self {
             diagnostics: crate::diagnostics::Ring::default(),
             pac: None,
@@ -154,6 +154,7 @@ impl Island {
         let mut exec = Execution::new(&mut play, 1, &super::FAST);
         let mut port = SubBus::<_, false> {
             exec: &mut exec,
+            time,
             at: 0,
             bound: 1,
             record: &mut result.cycle,
@@ -505,6 +506,7 @@ impl Island {
         let bound = edge.saturating_add(1);
         let mut port = SubBus::<_, PAC> {
             exec,
+            time,
             at: edge,
             bound,
             record: &mut self.cycle,
@@ -554,6 +556,7 @@ impl Island {
 
 struct SubBus<'a, 'b, X: Exec, const PAC: bool> {
     exec: &'a mut Execution<'b, X>,
+    time: &'a DomainTimebase,
     at: u64,
     bound: u64,
     record: &'a mut Transaction,
@@ -574,7 +577,7 @@ impl<X: Exec, const PAC: bool> Bus for SubBus<'_, '_, X, PAC> {
     }
     fn probe(&mut self, event: &top_bus::ProbeEvent) {
         if X::OBSERVED {
-            self.exec.cd_events().probe(event, None);
+            self.exec.cd_events().probe(event, None, self.time);
         }
     }
     fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
@@ -598,6 +601,7 @@ impl<X: Exec, const PAC: bool> Bus for SubBus<'_, '_, X, PAC> {
                     kind: top_bus::InputKind::Reset,
                 },
                 Some(free),
+                self.time,
             );
         }
     }
@@ -622,6 +626,7 @@ impl<X: Exec, const PAC: bool> Bus for SubBus<'_, '_, X, PAC> {
                     top_bus::ProbeEvent::HandlerEntry { master, pc, at }
                 }),
                 Some(commit),
+                self.time,
             );
         }
     }

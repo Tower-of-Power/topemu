@@ -408,6 +408,57 @@ fn restore_rejects_an_edge_on_the_tied_high_nmi_pin() {
 }
 
 #[test]
+fn cps3_v1_file_keeps_a_partial_bus_grant_without_inventing_a_reset() {
+    let mut m = synced(Program::new().board(vec![]));
+    silent(&mut m.sys, 8);
+    m.set_cut(Time::arcade(8));
+    let expected = digest(&m.sys);
+    let id = file::Identity {
+        major: 1,
+        release: 1,
+        power: file::PowerOn::default(),
+        fields: &[],
+        manifest: &[],
+    };
+    let mut scratch = Scratch::new(m.sys.scalars());
+    let (len, count) = file::buffer_requirements(&m, &id, &mut scratch).unwrap();
+    let mut bytes = vec![0; len];
+    let used = file::encode(&m, &id, &mut bytes, &mut scratch).unwrap();
+    bytes.truncate(used);
+
+    // File §3. The v1 AC3B payload ends after the coin meters. Drop the
+    // seven-byte field header and u64 pulse, then reseal that chunk alone.
+    let start = bytes
+        .windows(9)
+        .position(|w| w == b"AC3B\x01\0\0\0\x01")
+        .unwrap();
+    let chunk = &mut bytes[start..];
+    let len = u32::from_be_bytes(chunk[19..23].try_into().unwrap()) - 15;
+    let end = 23 + usize::try_from(len).unwrap();
+    assert_eq!(&chunk[end..end + 7], &[0, 14, 4, 0, 0, 0, 8]);
+    chunk[9..11].copy_from_slice(&1_u16.to_be_bytes());
+    chunk[11..19].copy_from_slice(&0xf824_4962_d18b_424e_u64.to_be_bytes());
+    chunk[19..23].copy_from_slice(&len.to_be_bytes());
+    let seal = xxh64(0, &chunk[..end]);
+    chunk[end..end + 8].copy_from_slice(&seal.to_be_bytes());
+    bytes.drain(start + end + 8..start + end + 8 + 15);
+
+    m.sys.reset();
+    assert_ne!(digest(&m.sys), expected);
+    let report = file::decode(
+        &mut m,
+        &id,
+        &bytes,
+        &mut scratch,
+        &mut file::Directory::new(count),
+        file::MediaPolicy::Require,
+    )
+    .unwrap();
+    assert_eq!(report.compatibility, file::Compatibility::Migrated);
+    assert_eq!(digest(&m.sys), expected);
+}
+
+#[test]
 fn portable_state_rejects_a_foreign_mount_and_restores_an_arcade_cut() {
     let mut p = Program::new();
     p.long(RAM, 0x1234_5678);

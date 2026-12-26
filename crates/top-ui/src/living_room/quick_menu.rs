@@ -45,9 +45,8 @@
 //!    player the controller that pressed it; "Swap with …" exchanges the
 //!    controllers of that player and the next one (UX-A10's rules,
 //!    applied by the host to the running game's layout at once).
-//! 8. **Display.** Integer scaling and the shader preset change through the
-//!    host's live paths: the game never restarts. Left and Right step the
-//!    preset back and forth.
+//! 8. **Display.** Integer scaling, the shader preset and Auto HDR change
+//!    without restarting the game. Left and Right step through presets.
 //! 9. One focus: each pass resets egui's own focus movement, so the
 //!    accessibility tree's focus is the focused row or tile.
 //! 10. Cues: moves, choices and steps back name their `NavSound`s as the
@@ -81,7 +80,7 @@ use crate::{
     game_list::{GameId, GameList},
     pad::{PadAction, PadControl, PadDeviceId, pad_actions, pad_glyphs},
     settings::{
-        PlayerCard,
+        HdrEdit, PlayerCard, SettingsEdit,
         controls_model::{glyph_family, player_title},
     },
     shell::{QuickMenuModel, SLOT_COUNT, SavedSlot, ShellCommand, SlotNumber},
@@ -196,6 +195,8 @@ pub enum DisplayOption {
     IntegerScaling,
     /// The shader preset in effect for the running game.
     Shader,
+    /// The main window's global highlight preference.
+    AutoHdr,
 }
 
 /// The display options the host can change while the game plays.
@@ -205,6 +206,9 @@ pub struct DisplayModel<'a> {
     /// The shader preset in effect, by its name in the interface, or
     /// `None` when this host cannot draw presets.
     pub shader: Option<&'a str>,
+    /// The requested mode, even when the display has fallen back to SDR.
+    pub auto_hdr: Option<top_gfx::hdr::AutoHdrMode>,
+    pub hdr_note: Option<&'a str>,
 }
 
 /// What the shell tells the quick menu about the running game each pass.
@@ -325,6 +329,9 @@ fn shelves(panel: QuickPanel, inputs: Inputs<'_>) -> Vec<Shelf> {
             let mut items = vec![ItemKey::Display(DisplayOption::IntegerScaling)];
             if model.display.shader.is_some() {
                 items.push(ItemKey::Display(DisplayOption::Shader));
+            }
+            if model.display.auto_hdr.is_some() {
+                items.push(ItemKey::Display(DisplayOption::AutoHdr));
             }
             vec![list(ShelfKey::Options, items)]
         }
@@ -585,12 +592,19 @@ impl LivingRoom {
             }
             PadAction::Left | PadAction::Right => {
                 let forward = action == PadAction::Right;
-                let shader = Some(ItemKey::Display(DisplayOption::Shader));
+                let item = self.focus.target().map(|target| target.item);
                 if panel == QuickPanel::Display
-                    && self.focus.target().map(|target| target.item) == shader
+                    && item == Some(ItemKey::Display(DisplayOption::Shader))
                 {
                     out.sounds.push(NavSound::Select);
                     out.hooks.push(LivingRoomHook::CycleShader { forward });
+                } else if panel == QuickPanel::Display
+                    && item == Some(ItemKey::Display(DisplayOption::AutoHdr))
+                    && let Some(mode) = inputs.model.display.auto_hdr
+                {
+                    out.sounds.push(NavSound::Select);
+                    out.edits
+                        .push(SettingsEdit::Hdr(HdrEdit::Mode(mode).step(forward)));
                 } else {
                     let direction = if forward {
                         Direction::Right
@@ -665,6 +679,12 @@ impl LivingRoom {
             (QuickPanel::Display, ItemKey::Display(DisplayOption::Shader)) => {
                 out.hooks
                     .push(LivingRoomHook::CycleShader { forward: true });
+            }
+            (QuickPanel::Display, ItemKey::Display(DisplayOption::AutoHdr)) => {
+                if let Some(mode) = model.display.auto_hdr {
+                    out.edits
+                        .push(SettingsEdit::Hdr(HdrEdit::Mode(mode).step(true)));
+                }
             }
             (QuickPanel::Quit, ItemKey::Choice(0)) => {
                 out.commands.push(ShellCommand::CloseGame);
@@ -1362,11 +1382,28 @@ fn draw_display(tv: &mut Tv<'_>, view: &View<'_>) -> Option<Target> {
         shader.value = Some(preset.to_owned());
         rows.push(shader);
     }
+    let mut subtitle = view.title;
+    if let Some(mode) = display.auto_hdr {
+        let edit = HdrEdit::Mode(mode);
+        let item = ItemKey::Display(DisplayOption::AutoHdr);
+        let mut row = Row::new(item, edit.label());
+        if view.focus.target().map(|target| target.item) == Some(item) {
+            subtitle = display.hdr_note.unwrap_or(view.title);
+        }
+        let value = edit.value();
+        row.description = Some(
+            display
+                .hdr_note
+                .map_or_else(|| value.clone(), |note| format!("{value}. {note}")),
+        );
+        row.value = Some(value);
+        rows.push(row);
+    }
     let clicked = list_panel(
         tv,
         view,
         QuickPanel::Display,
-        (&t!("living-room-quick-display"), view.title),
+        (&t!("living-room-quick-display"), subtitle),
         ShelfKey::Options,
         &rows,
     );

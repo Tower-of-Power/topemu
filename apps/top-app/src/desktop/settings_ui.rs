@@ -11,8 +11,8 @@ use top_session::{AUTO_BOARD, BOARD_CHOICES, Format, describe_board};
 use top_ui::{
     game_list::System,
     settings::{
-        ApplySetting, CartridgeCoprocessor, CartridgePage, CartridgeSystemPage, SettingsChange,
-        SettingsEdit, SettingsWindow,
+        ApplySetting, CartridgeCoprocessor, CartridgePage, CartridgeSystemPage, HdrEdit,
+        SettingsChange, SettingsEdit, SettingsWindow,
     },
     shell::ShellCommand,
 };
@@ -302,6 +302,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     #[allow(clippy::too_many_lines)] // Keep settings edit routing and dismissal rules together.
     pub(super) fn settings_edit(&mut self, edit: SettingsEdit, drawn: &[PathBuf]) -> bool {
         match edit {
+            SettingsEdit::Execution(edit) => {
+                if let Err(error) = self.edit_profile(edit) {
+                    self.report(error);
+                }
+            }
             SettingsEdit::BrowseLocation(location) => self.pick_location = Some(location),
             SettingsEdit::ResetLocation(location) => self.change_location(location, None),
             SettingsEdit::Folder(edit) => return self.folder_edit(edit, drawn),
@@ -366,6 +371,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             SettingsEdit::AudioDevice(device) => self.set_audio_device(device),
             SettingsEdit::AudioLatency(milliseconds) => self.set_audio_latency(milliseconds),
             SettingsEdit::Vsync(enabled) => self.set_vsync(enabled),
+            SettingsEdit::Hdr(edit) => {
+                let config = &mut self.config.settings;
+                match edit {
+                    HdrEdit::Mode(mode) => config.auto_hdr = mode,
+                    HdrEdit::PaperWhite(nits) => config.hdr_paper_white_nits = nits,
+                    HdrEdit::Peak(nits) => config.hdr_peak_nits = nits,
+                }
+                self.save_config();
+            }
             SettingsEdit::BrowseShaderFile => self.pick_shader = true,
             SettingsEdit::ClearShaderFile => self.set_shader_file(None),
             SettingsEdit::SaveDiagnosticLogs(enabled) => self.set_diagnostic_logs(enabled),
@@ -891,6 +905,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     #[allow(clippy::too_many_lines)] // Keep each settings change with its persistence and runtime effects.
     pub(super) fn apply(&mut self, mut change: SettingsChange) -> io::Result<()> {
+        // Only validated host edits may set profiles. Never send these rows
+        // to the live machine as a generic core option.
+        if change.key.starts_with("execution_profile.")
+            || matches!(
+                change.key.as_str(),
+                top_host_api::JAG_EXECUTION_PROFILE_KEY
+                    | top_session::TDO_EXECUTION_KEY
+                    | top_session::X32CD_PROFILE_KEY
+            )
+        {
+            return Ok(());
+        }
         if MACHINE_KEYS.contains(&change.key.as_str())
             && let Some(console) = change.game.as_ref().and_then(|key| self.consoles.get(key))
             && let Some(machine) = &console.machine_key
@@ -1052,17 +1078,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             options.remove(&change.key);
         }
-        if changed_key == top_host_api::JAG_EXECUTION_PROFILE_KEY {
-            self.invalidate_library_details();
-            self.continue_playing = ContinuePlaying::default();
-            self.shell.library.set_recent_saves([]);
-        }
-        if changed_key == top_session::TDO_EXECUTION_KEY
-            || matches!(
-                changed_key.as_str(),
-                launch::tdo::MODEL | launch::tdo::CLOCK | launch::tdo::FIRMWARE
-            )
-        {
+        if matches!(
+            changed_key.as_str(),
+            launch::tdo::MODEL | launch::tdo::CLOCK | launch::tdo::FIRMWARE
+        ) {
             self.invalidate_library_details();
             self.continue_playing = ContinuePlaying::default();
             self.shell.library.set_recent_saves([]);

@@ -60,7 +60,9 @@ impl CdMachine {
     ) -> Result<(), (Time, RunFault)> {
         debug_assert_eq!(self.config.board, CdBoard::MegaCd);
         self.expansion.island.frame_cache = None;
-        self.advance_board::<false, _>(exec, md_at, target)
+        self.with_cd_bank(exec, self.md.reverse_rank(), |machine, exec| {
+            machine.advance_board::<false, _>(exec, md_at, target)
+        })
     }
 }
 
@@ -395,7 +397,7 @@ impl System<MdCd> {
         let mut announced = matching_receipts(exec, &entry_receipts, from, target, t);
         entry.restore(exec);
         let ceiling = exec
-            .future
+            .future_hits()
             .iter()
             .chain(&announced)
             .fold(target, |ceiling, hit| earlier(t, ceiling, hit.cut));
@@ -444,13 +446,13 @@ impl System<MdCd> {
         take_ties_by(&mut retained.hits, &mut ties, compare);
         // A post-event may be committed before a fractional horizon but stop at
         // the next MD tick. Earlier boundary announcements are matched afresh.
-        exec.future.extend(
+        exec.future_hits().extend(
             retained
                 .hits
                 .into_iter()
                 .filter(|hit| compare(hit.at).is_lt()),
         );
-        take_ties_by(&mut exec.future, &mut ties, compare);
+        take_ties_by(exec.future_hits(), &mut ties, compare);
         if compare(from).is_lt() {
             exec.resume.clear();
         }
@@ -528,9 +530,7 @@ where
     let md_from = t.align_up(&super::MD, from);
     let md_target = t.align_up(&super::MD, target);
     let table = MdCd::table(exec.table);
-    let mut run = Execution::new(exec, md_target, table);
-    run.install_cd(t, machine.sys.md.reverse_rank());
-    run.bound_cd(from);
+    let run = Execution::new(exec, md_target, table);
     let mut run = run.with_joint_matches::<MdCd, _>(md_from, pass, receipts);
     machine.begin_provisional();
     let advanced = t.cmp(from, target).is_lt();
@@ -545,7 +545,7 @@ where
     let ceiling = fault
         .as_ref()
         .map_or(target, |(at, _)| earlier(t, target, *at));
-    let mut report = run.finish_joint();
+    let mut report = run.finish_joint::<MdCd>(&machine.sys);
     let mut receipts = receipts.clone();
     if advanced {
         let accepted =

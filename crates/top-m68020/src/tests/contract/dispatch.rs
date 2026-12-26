@@ -11,6 +11,10 @@ use crate::tests::std::vec::Vec;
 
 mod atomic;
 mod control;
+mod coprocessor;
+mod frames;
+mod modules;
+mod system;
 
 // Address, direction, number of bytes granted and function code.
 type Cycle = (u32, bool, u8, u8);

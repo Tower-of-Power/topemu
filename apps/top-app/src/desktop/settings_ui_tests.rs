@@ -1,5 +1,42 @@
 // SPDX-License-Identifier: MPL-2.0
 #[test]
+fn profile_deferral_changes_only_the_next_launch_and_a_failed_restart_keeps_the_game() {
+    use top_host_api::ExecutionProfile::{Exact, Fast, Play};
+    use top_ui::{game_list::System::MegaDrive, settings::ExecutionEdit};
+
+    let scratch = Scratch::new("execution-profile-launch");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let rom = write(&scratch.0, "title.bin", &counter(b'Q'));
+    app.open(&rom).unwrap();
+    let key = game(&mut app).key.clone();
+    let id = game(&mut app).id;
+    let before = settle(&mut app);
+    let edit = |choice, restart| ExecutionEdit::Choose {
+        system: MegaDrive,
+        game: Some(key.clone()),
+        choice,
+        restart,
+    };
+    assert!(app.profile_page(MegaDrive, Some(&key)).is_none());
+    assert!(app.edit_profile(edit(Some(Play), true)).is_err());
+    assert!(!app.config.settings.has_game_profile(MegaDrive, &key));
+    app.edit_profile(edit(Some(Exact), false)).unwrap();
+    assert_kept(&mut app, id, &before);
+    let file = ConfigFile::open(root.join("config.toml")).unwrap();
+    assert!(file.settings.has_game_profile(MegaDrive, &key));
+    assert_eq!(file.settings.execution_profile(MegaDrive, Some(&key), Fast), Exact);
+    assert!(!file.settings.has_game_profile(MegaDrive, "other"));
+    app.edit_profile(edit(None, false)).unwrap();
+    assert!(!app.config.settings.has_game_profile(MegaDrive, &key));
+    fs::remove_file(rom).unwrap();
+    assert!(app.edit_profile(edit(Some(Exact), true)).is_err());
+    assert_kept(&mut app, id, &before);
+    assert!(!app.config.settings.has_game_profile(MegaDrive, &key));
+    app.close().unwrap();
+}
+
+#[test]
 fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
     use top_host_api::OptionSet;
     use top_session::X32_FAST_CARTRIDGE_ROM_KEY as KEY;

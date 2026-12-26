@@ -79,6 +79,8 @@ pub use config::{
 };
 pub use ext::{TdoDebugExt, TdoExt, TdoStateExt};
 pub use faults::TdoFaultProbe;
+/// Versioned schedule string used by the Play fingerprint.
+pub const PLAY_POLICY: &[u8] = machine::play::POLICY;
 pub use machine::{
     ARM_MASTER_ID, AUDIO_DMA_MASTER_ID, MADAM_CEL_MASTER_ID, MADAM_SPORT_MASTER_ID,
     MADAM_VDL_MASTER_ID, PBUS_MASTER_ID, Tdo, TdoMachine, XBUS_DMA_MASTER_ID,

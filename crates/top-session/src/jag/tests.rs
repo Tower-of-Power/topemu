@@ -40,10 +40,13 @@ fn state_movie_and_peer_identity_refuse_different_launch_options() {
                 .contains(&EnhancementClass::MachineAltering)
         );
         assert_eq!(
-            target.check_peer(source.replay_identity()),
+            target.check_peer(&source.netplay_identity().unwrap()),
             Err(StateError::IncompatibleOption(STATE_SETTINGS))
         );
-        assert_eq!(target.check_peer(boot(enhanced).replay_identity()), Ok(()));
+        let mut peer = boot(enhanced).netplay_identity().unwrap();
+        assert_eq!(target.check_peer(&peer), Ok(()));
+        peer.initial_state ^= 1;
+        assert_eq!(target.check_peer(&peer), Err(StateError::Incompatible));
 
         for context in [
             StateContext::SameBinary,

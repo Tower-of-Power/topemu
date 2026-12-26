@@ -5,6 +5,9 @@
 //! The high-water mark of the cursor is the exact file length.
 
 pub mod cps1;
+pub mod cps2;
+pub mod cps3;
+pub mod system32;
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use sha1::Sha1;
@@ -114,6 +117,9 @@ pub struct ChdEntry {
 pub struct RomSetDef {
     pub set_name: &'static str,
     pub parent: Option<&'static str>,
+    /// Also search this container for a complete recipe with different
+    /// boot media. It contributes no loads, disks or other dependencies.
+    pub archive_parent: Option<&'static str>,
     pub bios_sets: &'static [&'static str],
     pub device_sets: &'static [&'static str],
     pub sample_set: Option<&'static str>,
@@ -128,6 +134,7 @@ impl RomSetDef {
         Self {
             set_name,
             parent: None,
+            archive_parent: None,
             bios_sets: &[],
             device_sets: &[],
             sample_set: None,
@@ -430,20 +437,24 @@ pub fn assemble_regions(
             }
         }
     }
+    Ok(LoadedRegions {
+        digest: region_digest(&regions, &layout.disks),
+        regions,
+    })
+}
+
+fn region_digest(regions: &BTreeMap<RegionId, Vec<u8>>, disks: &[&ChdEntry]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"Arcade regions v1");
     hash.update((regions.len() as u64).to_be_bytes());
-    for (id, bytes) in &regions {
+    for (id, bytes) in regions {
         hash.update(id.code().to_be_bytes());
         hash.update((bytes.len() as u64).to_be_bytes());
         hash.update(bytes);
     }
-    for disk in &layout.disks {
+    for disk in disks {
         hash.update(disk.region.code().to_be_bytes());
         hash.update(disk.sha1);
     }
-    Ok(LoadedRegions {
-        regions,
-        digest: hash.finalize().into(),
-    })
+    hash.finalize().into()
 }

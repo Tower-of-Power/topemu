@@ -6,9 +6,9 @@
 - Board: `crates/top-arcade-cps3`
 - Input: [hardware research](README.md), especially §§2–9
 - Unknown range: U-5680..U-5719 in [RANGES.md](../../unknowns/RANGES.md)
-- Status: proposal. At `88e33b612` the Arcade skeleton is present. Coordinate
-  shared changes with the architecture guardian before implementation.
-  All commercial compatibility is **UNVERIFIED**.
+- Status: M1 diagnostic driver integrated under Arcade. All commercial
+  compatibility is **UNVERIFIED**. Protected cartridges remain unsupported
+  (U-5682). Disc installation is M2.
 
 ## 1. Decisions
 
@@ -299,3 +299,19 @@ review of citations, clean-room boundaries and milestone feasibility.
 Resolve blockers, then require the GitHub Actions [merge gate](../../process/MERGE-GATE.md)
 on the current merge with main. Implementation and its focused tests
 belong to separately scheduled changes.
+
+## 7. Running the diagnostic
+
+Open an `.arc` file containing the exact ASCII line `TopEmu Arcade cps3_test`
+and one LF. The same file can be a ZIP or 7z member or live in a
+`cps3_test` folder. No owner media is required. The project SH-2 program
+draws red dots over a background driven by the two players' contacts and
+loops a stereo pulse. Hold Test during soft reset for 496 × 224, or release
+it and reset for 384 × 224. Cabinet settings, cartridge FRAM and changed
+SIMM cells use separate save files. The diagnostic has a dedicated cabinet
+identity so it cannot change settings in a future retail cabinet.
+
+The catalogue recognises `sfiii3`, `sfiii3n`, `jojoba` and `jojobar1` for
+media verification. Each CD and NoCD pair shares archive search locations.
+Each recipe requires only its own sockets and disks. None can select the
+diagnostic cartridge.

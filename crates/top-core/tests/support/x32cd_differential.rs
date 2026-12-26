@@ -605,6 +605,18 @@ fn run_case(case: &str, expected: [u64; 5]) -> i128 {
     accept_delta(&trace, command, accept)
 }
 
+/// Run the cartridge qualification programs on the combined board with
+/// the same synthetic CD inputs in either schedule.
+pub(crate) fn adapter_machine(
+    boot: crate::mcd::Boot,
+    profile: Profile,
+    firmware: crate::S32xFirmware,
+) -> crate::System<super::S32xCd> {
+    let mut p = super::tests::power(boot, profile);
+    p.firmware.adapter = firmware;
+    build(p).unwrap()
+}
+
 fn synthetic_play_machine(main: &[u8]) -> crate::System<super::S32xCd> {
     let mut p = super::tests::power(super::Boot::Disc, Profile::Play);
     for rom in [

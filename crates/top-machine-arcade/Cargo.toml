@@ -13,11 +13,15 @@ workspace = true
 [dependencies]
 sha2 = { version = "0.10", default-features = false }
 top-arcade-cps1 = { path = "../top-arcade-cps1" }
+top-arcade-cps2 = { path = "../top-arcade-cps2" }
+top-arcade-cps3 = { path = "../top-arcade-cps3" }
+top-arcade-system32 = { path = "../top-arcade-system32" }
 top-arcade = { path = "../top-arcade" }
+top-arcade-frogger = { path = "../top-arcade-frogger" }
 top-core = { path = "../top-core", default-features = false }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "machine"
-deps = ["top-arcade", "top-arcade-cps1", "top-core"]
+deps = ["top-arcade", "top-arcade-cps1", "top-arcade-cps2", "top-arcade-cps3", "top-arcade-frogger", "top-arcade-system32", "top-core"]

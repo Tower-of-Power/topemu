@@ -17,7 +17,7 @@
         "build_command": "cargo build --locked --release -p top-app --bin topemu",
         "binary_sha256": "160facb23d8ffe479a59c07260274c1640a08150759bb4a17c5ed94474ee4eb5",
         "n0": 89,
-        "n0_reason": "88 measured at fd465113c, plus one observed Mega CD run for the debugger (#2202), accepted by the architecture guardian on 2026-12-23. Not measured yet.",
+        "n0_reason": "The binary at fd465113c measured 88. The observed Mega CD run for the debugger (#2202) added one specialisation, accepted by the architecture guardian on 2026-12-23. The later measurement reported in #3649 confirms 89, equal to the limit.",
         "run_window": {
           "distinct": 83,
           "symbols": 88

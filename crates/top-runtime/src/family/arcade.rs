@@ -13,9 +13,9 @@ use crate::{
 use std::{io, num::NonZeroU64, path::Path, sync::Arc};
 use top_content::{
     Profile,
-    arcade::{self, Error, MARKER},
+    arcade::{self, CPS3_MARKER, Error, MARKER},
 };
-use top_core::arcade::{GameDef, LoadedRegions, REGISTRY, assemble_regions, test_board::NVRAM_LEN};
+use top_core::arcade::{BoardId, GameDef, LoadedRegions, REGISTRY, assemble_regions};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, OptionDef, PortSet, SaveDecl, StateError, Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
@@ -23,28 +23,46 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, JOYSTICK, NVRAM, board_options,
-        devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2},
+        BANK_KEYS, JOYSTICK, WHEEL, board_options, cabinet_save,
+        devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2, ARCADE_P3, ARCADE_P4, DRIVING},
         dip_options, option_schema,
     },
     save_set::SaveSet,
 };
 
+#[path = "arcade/cps3.rs"]
+mod cps3;
 #[path = "arcade/mvs.rs"]
 mod mvs;
 
 pub static RUNTIME: &dyn FamilyRuntime = &Cabinets;
 struct Cabinets;
-const SAVES: &[SaveDecl] = &[SaveDecl {
-    key: "battery",
-    label: "Cabinet memory",
-    owner: SaveOwner::Content { role: "cartridge" },
-    size: SaveSize::Fixed(256),
-    form: SaveForm::Raw,
-    clock: ClockPart::None,
-    extension: "sav",
-    first: FirstImage::Fill(0),
-}];
+const SAVES: &[SaveDecl] = &[
+    SaveDecl {
+        key: "battery",
+        label: "Cabinet memory",
+        owner: SaveOwner::Content { role: "cartridge" },
+        size: SaveSize::Fixed(256),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "sav",
+        first: FirstImage::Fill(0),
+    },
+    SaveDecl {
+        key: "eeprom",
+        label: "Cabinet EEPROM",
+        owner: SaveOwner::Content { role: "cartridge" },
+        size: SaveSize::Fixed(128),
+        form: SaveForm::Raw,
+        clock: ClockPart::None,
+        extension: "eep",
+        // Rad Mobile supplies a factory image. Other cabinets start erased.
+        first: FirstImage::Generated,
+    },
+    cps3::EEPROM,
+    cps3::FRAM,
+    cps3::SIMMS,
+];
 const PORTS: &[PortDecl] = &[
     PortDecl {
         path: DevicePath::port(0),
@@ -76,6 +94,45 @@ const PORTS: &[PortDecl] = &[
             keys: None,
         }],
     },
+];
+
+// MVS keeps the two original JAMMA ports. Native boards choose the
+// connected seats and the device attached at the first port at power-on.
+const NATIVE_PORTS: &[PortDecl] = &[
+    PortDecl {
+        devices: &[
+            PORTS[0].devices[0],
+            DeviceDecl {
+                id: WHEEL,
+                label: "Driving panel",
+                controls: Some(&DRIVING),
+                keys: None,
+            },
+        ],
+        ..PORTS[0]
+    },
+    PORTS[1],
+    PortDecl {
+        path: DevicePath::port(2),
+        label: "Player 3",
+        devices: &[DeviceDecl {
+            id: JOYSTICK,
+            label: "JAMMA",
+            controls: Some(&ARCADE_P3),
+            keys: None,
+        }],
+    },
+    PortDecl {
+        path: DevicePath::port(3),
+        label: "Player 4",
+        devices: &[DeviceDecl {
+            id: JOYSTICK,
+            label: "JAMMA",
+            controls: Some(&ARCADE_P4),
+            keys: None,
+        }],
+    },
+    PORTS[2],
 ];
 
 fn refused(error: Error) -> StartError {
@@ -146,6 +203,7 @@ pub(super) fn regions(
 fn descriptor(game: &GameDef) -> &'static [u8] {
     match game.set.set_name {
         "test_board" => MARKER,
+        "cps3_test" => CPS3_MARKER,
         name => name.as_bytes(),
     }
 }
@@ -173,15 +231,21 @@ pub fn game_options(key: &str) -> Vec<OptionDef> {
 fn game(bytes: &[u8]) -> Result<&'static GameDef, StartError> {
     let name = if bytes == MARKER {
         "test_board"
+    } else if bytes == CPS3_MARKER {
+        "cps3_test"
     } else {
         std::str::from_utf8(bytes)
             .ok()
-            .filter(|s| *s != "test_board")
+            .filter(|s| !matches!(*s, "test_board" | "cps3_test"))
             .ok_or_else(|| refused(Error::InvalidMarker))?
     };
-    REGISTRY
+    let game = REGISTRY
         .game(name)
-        .ok_or_else(|| refused(Error::InvalidMarker))
+        .ok_or_else(|| refused(Error::InvalidMarker))?;
+    if game.driver.board_id == BoardId::Cps3 && bytes != CPS3_MARKER {
+        return Err(refused(Error::UnsupportedCartridge(game.set.set_name)));
+    }
+    Ok(game)
 }
 fn dips(start: &StartRequest<'_>, game: &GameDef) -> Result<Vec<u8>, StartError> {
     game.driver
@@ -193,7 +257,7 @@ fn dips(start: &StartRequest<'_>, game: &GameDef) -> Result<Vec<u8>, StartError>
                 .switches
                 .iter()
                 .filter_map(|s| {
-                    let key = if game.driver.board_id == top_core::arcade::BoardId::Cps1 {
+                    let key = if matches!(game.driver.board_id, BoardId::Cps1 | BoardId::System32) {
                         format!("arcade_{}_{}", BANK_KEYS[index], s.key)
                     } else {
                         format!("arcade_{}", s.key)
@@ -208,14 +272,22 @@ fn dips(start: &StartRequest<'_>, game: &GameDef) -> Result<Vec<u8>, StartError>
 }
 impl FamilyRuntime for Cabinets {
     fn ports(&self) -> &'static [PortDecl] {
-        PORTS
+        NATIVE_PORTS
     }
     fn saves(&self) -> &'static [SaveDecl] {
         SAVES
     }
+    fn console(&self, _: &Config, key: &str) -> &'static str {
+        if key == crate::content_key::image(CPS3_MARKER) {
+            cps3::CABINET
+        } else {
+            ""
+        }
+    }
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
         rows.extend(dip_options());
+        rows.extend(board_options(BoardId::Frogger));
         rows.extend(mvs_options());
         rows
     }
@@ -283,20 +355,30 @@ struct Start {
     digest: [u8; 32],
 }
 impl Start {
-    fn files(&self) -> io::Result<SaveFiles> {
-        save_files("arcade", SAVES, 0, Holder::Content(self.digest))
-            .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
+    fn files(&self, id: top_host_api::SaveId) -> io::Result<SaveFiles> {
+        save_files(
+            "arcade",
+            SAVES,
+            usize::from(id.decl),
+            Holder::Content(self.digest),
+        )
+        .map_err(|e| io::Error::other(format!("Cabinet save name: {e:?}")))
     }
     fn boot(&self, saves: Option<SaveFolder>) -> io::Result<Console> {
+        if self.game.driver.board_id == BoardId::Cps3 {
+            return cps3::boot(self, saves);
+        }
+        let save = cabinet_save(self.game);
         let mut files = saves
-            .filter(|_| !self.game.driver.nvram.is_empty())
+            .filter(|_| save.is_some())
             .map(SaveStore::open)
             .transpose()?;
-        let found = match &mut files {
-            Some(store) => {
-                store.attach(NVRAM, &self.files()?, FileSize::Exactly(NVRAM_LEN as u64))?
+        let found = match (&mut files, save) {
+            (Some(store), Some(id)) => {
+                let len = self.game.driver.nvram[0].length;
+                store.attach(id, &self.files(id)?, FileSize::Exactly(len as u64))?
             }
-            None => Attached::default(),
+            _ => Attached::default(),
         };
         let mut session = ArcadeSession::boot(
             self.game,
@@ -306,8 +388,8 @@ impl Start {
             NonZeroU64::MIN,
         )
         .map_err(|e| io::Error::other(format!("Arcade boot: {e:?}")))?;
-        if let Some(why) = found.detached {
-            session.saves().detach(NVRAM, why);
+        if let (Some(why), Some(id)) = (found.detached, save) {
+            session.saves().detach(id, why);
         }
         Ok(Console { session, files })
     }
@@ -326,10 +408,16 @@ impl FamilyStart for Start {
         Runtime::spawn_with(clock, None, options, move |_| start.boot(saves))
     }
     fn expected_save(&self) -> io::Result<Option<(String, usize)>> {
-        if self.game.driver.nvram.is_empty() {
-            return Ok(None);
+        if self.game.driver.board_id == BoardId::Cps3 {
+            return Ok(cps3::eeprom_files()?.memory.map(|name| (name, 128)));
         }
-        Ok(self.files()?.memory.map(|name| (name, NVRAM_LEN)))
+        let Some(id) = cabinet_save(self.game) else {
+            return Ok(None);
+        };
+        Ok(self
+            .files(id)?
+            .memory
+            .map(|name| (name, self.game.driver.nvram[0].length)))
     }
     fn facts(&self) -> StartFacts {
         StartFacts {
@@ -338,7 +426,11 @@ impl FamilyStart for Start {
         }
     }
 }
-runtime_rewind!(ArcadeSession, no_integrity_gate);
+runtime_rewind!(
+    ArcadeSession,
+    no_integrity_gate,
+    default = ArcadeSession::rewind_by_default
+);
 
 impl RuntimeSession for Console {
     fn core(&mut self) -> &mut dyn CoreSession {
@@ -395,6 +487,7 @@ mod tests {
         tests::Scratch,
         tool,
     };
+    use top_core::arcade::test_board::NVRAM_LEN;
     use top_host_api::{AddressSpace, DeviceInput, HostEvent, HostEventKind};
 
     fn board() -> Start {
@@ -409,13 +502,112 @@ mod tests {
         }
     }
 
+    fn synthetic_system32(name: &str) -> Start {
+        use top_core::arcade::{RegionId, RomSetDef};
+        let game = REGISTRY.game(name).unwrap();
+        let mut sockets = game.set.regions.to_vec();
+        for socket in &mut sockets {
+            socket.erased = if socket.id == RegionId::NvramDefault {
+                0x37
+            } else {
+                0
+            };
+        }
+        let empty = Box::leak(Box::new(RomSetDef {
+            regions: Box::leak(sockets.into_boxed_slice()),
+            ..RomSetDef::empty("synthetic")
+        }));
+        Start {
+            game,
+            regions: Arc::new(
+                assemble_regions(&REGISTRY.resolve(empty).unwrap(), &[][..]).unwrap(),
+            ),
+            dips: vec![13],
+            digest: image_medium("cartridge", descriptor(game)).digest,
+        }
+    }
+
+    #[test]
+    fn system32_native_rows_and_per_cabinet_eeprom_files() {
+        let root = Scratch::new();
+        let mut names = Vec::new();
+        for key in ["radm", "spidman", "spidmanu", "holo"] {
+            let folder = root.0.join(key);
+            std::fs::create_dir(&folder).unwrap();
+            let row = RUNTIME.scan_set(&folder).unwrap();
+            assert_eq!(row.descriptor, key.as_bytes());
+            assert_eq!(
+                game_options(&crate::content_key::image(row.descriptor)).len(),
+                4
+            );
+            assert!(
+                RUNTIME
+                    .whole_set(&folder, &root.0, &Config::default(), false)
+                    .unwrap()
+                    .is_err()
+            );
+            let start = synthetic_system32(key);
+            let id = cabinet_save(start.game).unwrap();
+            let (name, len) = start.expected_save().unwrap().unwrap();
+            assert_eq!(len, 128);
+            assert!(name.ends_with("-eeprom.eep"));
+            assert!(!names.contains(&name));
+            names.push(name.clone());
+            let mut first = start.boot(None).unwrap();
+            check_ports(NATIVE_PORTS, &first.session).unwrap();
+            let erased = if key == "radm" { 0x37 } else { 0xff };
+            assert_eq!(first.session.saves().image(id).unwrap(), &[erased; 128]);
+            assert_eq!(
+                first.session.options().value("arcade_dip_a_sw2"),
+                Some("on")
+            );
+            std::fs::write(root.0.join(name), [0x6d; 128]).unwrap();
+            let mut loaded = start.boot(Some(root.0.clone().into())).unwrap();
+            assert_eq!(loaded.session.saves().image(id).unwrap(), &[0x6d; 128]);
+        }
+    }
+
+    #[test]
+    fn cps2_cabinet_attaches_only_a_128_byte_eeprom() {
+        let scratch = Scratch::new();
+        let game = REGISTRY.game("cps2_test").unwrap();
+        let start = Start {
+            game,
+            regions: Arc::new(
+                top_core::arcade::romset::cps2::diagnostic_regions(&REGISTRY).unwrap(),
+            ),
+            dips: Vec::new(),
+            digest: image_medium("cartridge", descriptor(game)).digest,
+        };
+        let (name, len) = start.expected_save().unwrap().unwrap();
+        assert_eq!(len, 128);
+        assert!(name.ends_with("-eeprom.eep"));
+        let path = scratch.0.join(name);
+        let open = || start.boot(Some(scratch.0.clone().into()));
+        std::fs::write(&path, [0; 256]).unwrap();
+        assert!(open().is_err());
+        let retained = [0x53; 128];
+        std::fs::write(&path, retained).unwrap();
+        let mut console = open().unwrap();
+        let id = cabinet_save(game).unwrap();
+        assert_eq!(console.session.saves().image(id), Some(retained.as_slice()));
+        let mut bytes = [0; 128];
+        console
+            .session
+            .probe()
+            .unwrap()
+            .peek(AddressSpace(0), 0, &mut bytes)
+            .unwrap();
+        assert_eq!(bytes, retained);
+    }
+
     #[test]
     fn arcade_declared_ports_and_save_round_trip() {
         let scratch = Scratch::new();
         let start = board();
         let open = || start.boot(Some(scratch.0.clone().into())).unwrap();
         let mut console = open();
-        check_ports(PORTS, &console.session).unwrap();
+        check_ports(NATIVE_PORTS, &console.session).unwrap();
         check_saves("arcade", SAVES).unwrap();
         console
             .session
@@ -486,5 +678,49 @@ mod tests {
                 .check_medium("cartridge", &Medium::Bytes(b"invalid".as_slice().into()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn frogger_verified_folder_boots_without_a_battery() {
+        let scratch = Scratch::new();
+        let options = game_options(&crate::content_key::image(b"frogger"));
+        assert_eq!(options.len(), 8);
+        assert!(
+            options
+                .iter()
+                .all(|row| row.key.starts_with("arcade_frogger_dip_"))
+        );
+        let folder = scratch.0.join("frogger_diag");
+        std::fs::create_dir(&folder).unwrap();
+        let [main, sound] = top_core::arcade::frogger::diagnostic_programs();
+        std::fs::write(folder.join("renamed-a"), main).unwrap();
+        let sound_path = folder.join("renamed-b");
+        std::fs::write(&sound_path, &sound).unwrap();
+        let mut config = Config::default();
+        config
+            .options
+            .insert("arcade_frogger_dip_3".into(), "1".into());
+        let load = || {
+            RUNTIME
+                .whole_set(&folder, &scratch.0, &config, false)
+                .unwrap()
+        };
+        let content = load().unwrap();
+        let start = RUNTIME
+            .prepare(&StartRequest {
+                config: &config,
+                content: &content,
+                firmware: &scratch.0,
+                key: "game",
+            })
+            .unwrap();
+        assert!(start.expected_save().unwrap().is_none());
+        let mut session = start.session().unwrap();
+        assert_eq!(session.options().value("arcade_frogger_dip_3"), Some("1"));
+        let frame = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
+        assert_eq!((frame.width, frame.height), (224, 256));
+        assert!(frame.visible && frame.peak > 0);
+        std::fs::write(sound_path, vec![0; sound.len()]).unwrap();
+        assert!(load().is_err());
     }
 }
