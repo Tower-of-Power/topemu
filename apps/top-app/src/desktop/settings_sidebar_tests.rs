@@ -238,3 +238,179 @@ fn settings_sidebar_releases_only_the_quick_menu_pause() {
         app.close().unwrap();
     }
 }
+
+#[test]
+fn settings_sidebar_keeps_keyboard_and_pad_navigation_in_the_dock() {
+    let scratch = Scratch::new("sidebar-navigation");
+    let mut app = desktop(&scratch.0);
+    open_global_controls(&mut app);
+    flow_pass(&mut app, false, Vec::new());
+    for pad in [false, true] {
+        let last = library_tab(&mut app, pad, true);
+        assert_library_settings_focus(&last);
+        assert_eq!(
+            last.accessibility.as_ref().unwrap().focus,
+            flow_node(&last, Role::Button, "Done").unwrap()
+        );
+        let first = library_tab(&mut app, pad, false);
+        assert_library_settings_focus(&first);
+        assert_eq!(
+            first.accessibility.as_ref().unwrap().focus,
+            flow_node(&first, Role::Tab, "Library").unwrap()
+        );
+    }
+    let mut search = flow_key(top_ui::Key::F);
+    for event in &mut search {
+        if let top_ui::UiEvent::Key { modifiers, .. } = event {
+            *modifiers = top_ui::Modifiers::COMMAND;
+        }
+    }
+    let (frame, _) = flow_pass(&mut app, false, search);
+    assert_library_settings_focus(&frame);
+    assert!(frame.text_input.is_none());
+}
+
+#[test]
+fn settings_sidebar_restores_the_category_after_switching_families() {
+    let scratch = Scratch::new("sidebar-system-switch");
+    let mut app = desktop(&scratch.0);
+    open_global_controls(&mut app);
+    let select = |app: &mut Desktop, system: System| {
+        let (frame, _) = flow_pass(app, false, vec![]);
+        let page = click_page(&frame, system.info().short);
+        flow_pass(app, false, vec![page]);
+        assert_eq!(app.settings_window.selected_system(), Some(system));
+        flow_pass(app, false, vec![]).0
+    };
+    let md = select(&mut app, System::MegaDrive);
+    let audio = click_system_tab(md.accessibility.as_ref().unwrap(), "Audio");
+    flow_pass(&mut app, false, vec![audio]);
+    let tab = top_ui::settings::SettingsTab::Audio;
+    assert_eq!(app.settings_window.selected_tab(), tab);
+    select(&mut app, System::Channelf);
+    select(&mut app, System::MegaDrive);
+    assert_eq!(app.settings_window.selected_tab(), tab);
+}
+
+#[test]
+fn settings_sidebar_preserves_library_targets_and_bios_recovery() {
+    let scratch = Scratch::new("sidebar-library-target");
+    let mut app = flow_running(&scratch, b'L');
+    app.session_command(ShellCommand::BackToLibrary).unwrap();
+    pump(&mut app);
+    let id = app
+        .library
+        .insert(listed_row(System::MasterSystem).unwrap());
+    let key = "a".repeat(64);
+    open_listed_settings(&mut app, id, &key);
+    let (library, _) = flow_pass(&mut app, false, vec![]);
+    assert_eq!(app.settings_window.game(), Some(key.as_str()));
+    assert_eq!(app.selected_settings_system(), Some(System::MasterSystem));
+    assert!(sidebar_tabs(&library).contains(&("Game settings", true)));
+    assert!(paused(&mut app));
+    app.session_command(ShellCommand::ReturnToGame).unwrap();
+    pump(&mut app);
+    let opener = flow_pass(&mut app, false, Vec::new()).0;
+    let click = flow_click(&opener, Role::Button, "Open settings");
+    let (_, output) = flow_pass(&mut app, false, vec![click]);
+    app.settings_window
+        .open_bios_for(output.settings_opener.as_ref().unwrap(), System::MegaCd);
+    let (frame, _) = flow_pass(&mut app, false, vec![]);
+    assert_eq!(app.settings_window.selected_system(), Some(System::MegaCd));
+    assert!(sidebar_tabs(&frame).contains(&("BIOS", true)));
+    assert!(!paused(&mut app));
+    app.close().unwrap();
+}
+
+#[test]
+fn settings_sidebar_hands_input_back_to_the_game_and_yields_to_debugger() {
+    let scratch = Scratch::new("sidebar-game-input");
+    let mut app = flow_running(&scratch, b'I');
+    app.audience = Audience::Developer;
+    open_global_controls(&mut app);
+    flow_pass(&mut app, false, vec![]);
+    assert!(app.ui_owns_input());
+    for (pos, editing) in [([240., 360.], false), ([825., 225.], true)] {
+        let mut events = vec![top_ui::UiEvent::PointerMoved(pos)];
+        events.extend([true, false].map(|pressed| top_ui::UiEvent::PointerButton {
+            pos,
+            button: top_ui::PointerButton::Primary,
+            pressed,
+            modifiers: top_ui::Modifiers::NONE,
+        }));
+        flow_pass(&mut app, false, events);
+        assert_eq!(app.ui_owns_input(), editing);
+        assert!(app.settings_window.is_open());
+        assert!(!paused(&mut app));
+    }
+    app.toggle_debugger().unwrap();
+    assert!(app.show_debugger);
+    assert!(!app.settings_window.is_open());
+    app.close().unwrap();
+}
+
+#[test]
+fn settings_sidebar_hosted_core_uses_libretro_controls_and_toggles_closed() {
+    let scratch = Scratch::new("sidebar-hosted");
+    let mut app = flow_running(&scratch, b'H');
+    // The layout only needs the snapshot, never a native plugin.
+    let snapshot = top_runtime::libretro::HostedCoreSnapshot {
+        info: top_host_api::CoreInfo {
+            name: "Test core".into(),
+            version: String::new(),
+            build_id: String::new(),
+            systems: Vec::new(),
+            content_types: Vec::new(),
+        },
+        categories: Vec::new(),
+        options: Vec::new(),
+        values: std::collections::BTreeMap::new(),
+        visibility: std::collections::BTreeMap::new(),
+        quirks: top_libretro_host::SerializationQuirks::default(),
+        has_disk_control: false,
+        disc_labels: Vec::new(),
+        rewind_supported: false,
+        file_saves_supported: false,
+    };
+    game(&mut app).hosted = Some(super::super::libretro::HostedCoreState::new(
+        "test".into(),
+        scratch.0.join("core"),
+        "Test".into(),
+        false,
+        snapshot,
+    ));
+    open_global_controls(&mut app);
+    let (frame, _) = flow_pass(&mut app, false, vec![]);
+    let tabs = sidebar_tabs(&frame);
+    assert_eq!(tabs.last(), Some(&("Core options", true)));
+    assert!(tabs.contains(&("Controls", false)));
+    assert!(!tabs.iter().any(|(label, _)| *label == "Mega Drive"));
+    let toggle = flow_click(&frame, Role::Button, "Open settings");
+    flow_pass(&mut app, false, vec![toggle]);
+    assert!(!app.settings_window.is_open());
+    open_system_controls(&mut app, System::MegaDrive);
+    let (frame, _) = flow_pass(&mut app, false, vec![]);
+    assert!(sidebar_tabs(&frame).contains(&("Controls", true)));
+    assert_eq!(app.selected_layout(), top_runtime::input::Layout::Libretro);
+    game(&mut app).hosted = None;
+    app.close().unwrap();
+}
+
+#[test]
+fn settings_sidebar_leaves_living_room_quick_settings_modal() {
+    let scratch = Scratch::new("sidebar-living-room");
+    let mut app = flow_running(&scratch, b'T');
+    open_global_controls(&mut app);
+    app.enter_living_room();
+    assert!(!app.settings_window.is_open());
+    app.session_command(ShellCommand::OpenQuickMenu).unwrap();
+    pump(&mut app);
+    open_global_controls(&mut app);
+    flow_pass(&mut app, true, vec![]);
+    let (frame, output) = flow_pass(&mut app, true, vec![]);
+    assert!(flow_node(&frame, Role::Dialog, "Settings").is_some());
+    assert!(flow_node(&frame, Role::Pane, "Settings").is_none());
+    assert_eq!(output.game_rect.unwrap().width, 1152);
+    assert!(paused(&mut app));
+    app.close().unwrap();
+}

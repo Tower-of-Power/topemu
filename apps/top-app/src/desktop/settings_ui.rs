@@ -1528,7 +1528,9 @@ pub(super) fn open_settings(
         .iter()
         .any(|command| matches!(command, ShellCommand::OpenLibraryGameSettings(_)))
     {
-        if settings.is_open() && settings.target().is_none() {
+        if settings.is_open()
+            && (settings.game().is_none() || game.is_some_and(|g| g.hosted.is_some()))
+        {
             settings.close();
         } else {
             settings.open_global(opener);

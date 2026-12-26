@@ -660,6 +660,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 draw_settings(ui);
             } else {
                 let performance = self.shell.library.view.performance;
+                let cheats = self.shell.library.view.cheats;
                 output = self.shell.show_with_panels(
                     ui,
                     model,
@@ -670,7 +671,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .as_ref()
                         .map(|_| &mut draw_settings as &mut dyn FnMut(&mut top_ui::Ui)),
                 );
-                if self.shell.library.view.performance != performance || self.shell.game_only() {
+                if (!performance && self.shell.library.view.performance)
+                    || (!cheats && self.shell.library.view.cheats)
+                    || self.shell.game_only()
+                {
                     self.settings_window.close();
                 }
             }
@@ -704,7 +708,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .as_ref()
                     .and_then(|p| p.palette.as_deref()),
                 input.focused
-                    && !self.settings_window.is_open()
+                    && !self.settings_window.owns_input()
                     && self.dialog.is_none()
                     && self.lynx_geometry_prompt.is_none()
                     && self.a5200_scheme_prompt.is_none()
@@ -1046,7 +1050,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.game.as_ref(),
                 self.compare.as_ref(),
                 input_focused
-                    && !self.settings_window.is_open()
+                    && !self.settings_window.owns_input()
                     && !self.tdo_nvram.is_open()
                     && !self.jag_saves.is_open(),
             );
@@ -1055,7 +1059,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 output.video_rect,
                 output.game_rect,
                 &self.input,
-                !self.settings_window.is_open()
+                !self.settings_window.owns_input()
                     && self.dialog.is_none()
                     && self.lynx_geometry_prompt.is_none()
                     && self.a5200_scheme_prompt.is_none()

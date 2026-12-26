@@ -1502,10 +1502,11 @@ impl Shell {
             return output;
         }
         if fullscreen {
+            let editing = settings.is_some();
             if let Some(draw) = settings {
                 draw(ui);
             }
-            self.fullscreen(ui, &model, workspace.is_some(), &mut output);
+            self.fullscreen(ui, &model, workspace.is_some(), editing, &mut output);
             self.show_quick_menu(ui, &model, &mut output);
             self.show_palette(ui, &model, palette_debugger, &mut output);
             return output;
@@ -1600,7 +1601,11 @@ impl Shell {
                 .frame(Frame::new())
                 .show(ui, |ui| {
                     let area = ui.available_rect_before_wrap();
-                    if let Some(command) = self.library.show(ui).map(library_command) {
+                    if let Some(command) = self
+                        .library
+                        .show_with_shortcuts(ui, !editing)
+                        .map(library_command)
+                    {
                         if command.opens_settings() {
                             output.settings_opener = Some(ui.response());
                         }
@@ -2077,6 +2082,7 @@ impl Shell {
         ui: &mut Ui,
         model: &ShellModel<'_>,
         debugger_open: bool,
+        editing: bool,
         output: &mut ShellOutput,
     ) {
         let area = ui.available_rect_before_wrap();
@@ -2144,6 +2150,7 @@ impl Shell {
             output.commands.push(ShellCommand::ToggleFullscreen);
             return;
         }
+        let bars_visible = self.fullscreen_overlay_bottom.is_some();
         let reveal_bottom = self
             .fullscreen_overlay_bottom
             .take()
@@ -2164,7 +2171,7 @@ impl Shell {
                 || over_chrome
                 || pressed_in_chrome
                 || self.open_typing_menu
-                || egui::Popup::is_any_open(ui.ctx()))
+                || (egui::Popup::is_any_open(ui.ctx()) && (!editing || bars_visible)))
         {
             // The bars reserve space in the child, leaving the picture
             // laid out against the entire drawable surface.
@@ -2279,6 +2286,10 @@ impl Shell {
         if self.memory_windows == Some(true) && !fullscreen {
             return;
         }
+        Self::release_widget_focus(ui);
+    }
+
+    pub(crate) fn release_widget_focus(ui: &Ui) {
         // egui reads navigation before this pass and widgets read activation
         // during it. A toolbar click can leave a widget focused. Return the
         // keyboard to gameplay before drawing any widgets, cancelling both

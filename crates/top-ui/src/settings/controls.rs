@@ -223,6 +223,10 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(super) const fn owns_input(&self) -> bool {
+        self.capture.is_some() || self.testing || self.swallow
+    }
+
     pub(crate) const fn capturing(&self) -> Option<BindingTarget> {
         match self.capture {
             Some(Capture::Row(target)) => Some(target),

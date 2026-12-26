@@ -551,7 +551,8 @@ enum Page {
     Library,
     Folders,
     Hotkeys,
-    Controls(System),
+    Controls(Option<System>),
+    Bios(System),
     Audio,
     Video,
     Achievements,
@@ -572,6 +573,9 @@ struct OpenSettings {
     tab: SettingsTab,
     /// The selected page's button, the page list's one Tab stop.
     nav: Option<Id>,
+    done: Option<Id>,
+    /// Clicking the live picture returns controls to the player.
+    game_input: bool,
     first_pass: bool,
     /// Keep the page chosen at opening instead of the first one.
     pinned: bool,
@@ -631,9 +635,25 @@ impl SettingsWindow {
     pub fn selected_system(&self) -> Option<System> {
         let open = self.open.as_ref()?;
         match open.page {
-            Page::System(system) | Page::Controls(system) => Some(system),
+            Page::System(system) | Page::Bios(system) => Some(system),
+            Page::Controls(system) => system,
             _ => None,
         }
+    }
+
+    /// Hosted cores use the Libretro pad layout, without a native system.
+    #[must_use]
+    pub fn hosted_controls(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.page == Page::Controls(None))
+    }
+
+    #[must_use]
+    pub fn owns_input(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| !open.game_input || open.controls.owns_input())
     }
 
     /// The currently selected per-system tab.
@@ -851,6 +871,7 @@ impl SettingsWindow {
         };
         let Some((key, title, system)) = running else {
             if open.session.take().is_some() {
+                open.game_input = false;
                 open.controls.leave();
                 open.target = None;
                 open.page = Page::Library;
@@ -869,11 +890,8 @@ impl SettingsWindow {
         }
         let new_session = !open.first_pass || open.session.is_some();
         open.session = Some((key.to_owned(), title.map(str::to_owned), system));
-        let other_game = open
-            .target
-            .as_ref()
-            .is_some_and(|(target, _)| target != key);
-        if new_session || other_game {
+        if new_session {
+            open.game_input = false;
             open.controls.leave();
             open.target = None;
             open.cartridge_only = false;
@@ -881,19 +899,26 @@ impl SettingsWindow {
             open.pinned = false;
             open.first_pass = true;
         }
+        // A library row or a failed launch may have explicitly chosen a
+        // different title. Never redirect edits to the game still running.
+        if open.target.is_some() {
+            return;
+        }
         if system.is_none() {
             open.target = Some((key.to_owned(), title.unwrap_or_default().to_owned()));
         }
-        if open.target.is_some() && (!open.pinned || matches!(open.page, Page::System(_))) {
-            open.page = Page::Game;
-        } else if let Some(system) = system
-            && (!open.pinned || matches!(open.page, Page::System(_)))
-        {
-            open.page = Page::System(system);
-            if !open.pinned {
-                open.tab = SettingsTab::General;
+        if open.pinned {
+            if let Page::System(requested) = open.page {
+                if open.focus_bios && Some(requested) != system {
+                    open.page = Page::Bios(requested);
+                } else if open.tab == SettingsTab::Controls {
+                    open.page = Page::Controls(system);
+                }
             }
+            return;
         }
+        open.page = system.map_or(Page::Game, Page::System);
+        open.tab = SettingsTab::General;
     }
 
     /// Close the dock from its toolbar toggle or the panel's own controls.
@@ -923,6 +948,8 @@ impl SettingsWindow {
             return_focus: opener.ctx.memory(egui::Memory::focused).or(Some(opener.id)),
             tab: SettingsTab::General,
             nav: None,
+            done: None,
+            game_input: false,
             first_pass: true,
             pinned: false,
             focus_bios: false,
@@ -964,6 +991,17 @@ impl SettingsWindow {
         }
         let max = ui.available_width() * 0.55;
         let popup = egui::Popup::is_any_open(ui.ctx());
+        let text_edit = ui.ctx().text_edit_focused();
+        let focused = ui
+            .memory(egui::Memory::focused)
+            .and_then(|id| ui.ctx().read_response(id));
+        if !self.owns_input()
+            && !popup
+            && !text_edit
+            && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+        {
+            crate::shell::Shell::release_widget_focus(ui);
+        }
         let (done, changes) = egui::Panel::right("settings panel")
             .default_size(420.)
             .size_range(270_f32.min(max)..=max)
@@ -976,8 +1014,19 @@ impl SettingsWindow {
                 self.draw(ui, model)
             })
             .inner;
+        let viewport = ui.available_rect_before_wrap();
+        if let Some(open) = &mut self.open
+            && open.session.is_some()
+            && ui.input(|input| input.pointer.primary_pressed())
+        {
+            open.game_input =
+                !popup && !open.controls.owns_input() && ui.rect_contains_pointer(viewport);
+        }
+        let editing_elsewhere =
+            text_edit && focused.is_some_and(|r| viewport.contains(r.rect.center()));
         if done
             || (!popup
+                && !editing_elsewhere
                 && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
                 && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)))
         {
@@ -990,6 +1039,10 @@ impl SettingsWindow {
     /// The living room's quick menu owns the pause and the focus behind
     /// this dialog. Its Home settings use `GlobalTree` independently.
     pub fn show_living_room(&mut self, ui: &Ui, model: &SettingsModel<'_>) -> Vec<SettingsChange> {
+        if !self.is_open() {
+            self.show_closed(ui);
+            return Vec::new();
+        }
         let id = ui.make_persistent_id("settings window");
         let dialog = design::modal(id).show(ui.ctx(), |ui| {
             ui.ctx().accesskit_node_builder(id, |n| {
@@ -1027,11 +1080,47 @@ impl SettingsWindow {
 }
 
 impl OpenSettings {
+    fn wrap_focus(&self, ui: &Ui) {
+        let (Some(first), Some(last)) = (self.nav, self.done) else {
+            return;
+        };
+        let focused = ui.memory(egui::Memory::focused);
+        for (from, to, modifiers) in [
+            (first, last, Modifiers::SHIFT),
+            (last, first, Modifiers::NONE),
+        ] {
+            if focused == Some(from) && ui.input_mut(|input| input.consume_key(modifiers, Key::Tab))
+            {
+                ui.memory_mut(|m| {
+                    m.move_focus(FocusDirection::None);
+                    m.request_focus(to);
+                });
+                break;
+            }
+        }
+    }
+
     fn game(&self) -> Option<&(String, String)> {
         match self.page {
             Page::Game | Page::CartridgeOnly => self.target.as_ref(),
             _ => None,
         }
+    }
+
+    fn heading(&self, ui: &mut Ui, model: &SettingsModel<'_>) {
+        ui.horizontal_wrapped(|ui| {
+            ui.heading(t!("settings-title"));
+            if let Some((_, title)) = self.game() {
+                let scope = model.game_system.map_or_else(
+                    || title.clone(),
+                    |system| format!("{title} · {}", system.info().short),
+                );
+                ui.add(egui::Label::new(text::label(&scope)).truncate())
+                    .on_hover_text(scope);
+            } else {
+                design::Chip::new(&t!("settings-scope-global"), Tone::Neutral).show(ui);
+            }
+        });
     }
 
     fn draw(
@@ -1046,25 +1135,20 @@ impl OpenSettings {
         if let Some(index) = self.controls.capturing_hotkey() {
             self.hotkey_capture(index, &taken, model, edits);
         }
+        self.wrap_focus(ui);
         design::comfortable(ui);
         ui.spacing_mut().button_padding.x = space::SM;
         ui.add_space(space::XS);
-        ui.horizontal_wrapped(|ui| {
-            ui.heading(t!("settings-title"));
-            if let Some((_, title)) = self.game() {
-                ui.add(egui::Label::new(text::label(title)).truncate())
-                    .on_hover_text(title);
-            } else {
-                design::Chip::new(&t!("settings-scope-global"), Tone::Neutral).show(ui);
-            }
-        });
+        self.heading(ui, model);
         let mut changes = Vec::new();
         let previous = self.page;
         if !self.cartridge_only {
             self.pages(ui, model, last_system_tabs);
         }
         design::divider(ui, space::XS);
-        let footer = 3. * size::CONTROL + 5. * ui.spacing().item_spacing.y + 2. * space::SM;
+        let rows = if ui.available_width() < 340. { 5. } else { 3. };
+        let footer =
+            rows * size::CONTROL + (rows + 2.) * ui.spacing().item_spacing.y + 2. * space::SM;
         let height = (ui.available_height() - footer).max(0.);
         // Most rows stack at narrow widths. A wide binding or file name
         // can still scroll horizontally without moving the tab strip.
@@ -1076,8 +1160,10 @@ impl OpenSettings {
             .show(ui, |ui| {
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 if previous != self.page
-                    && matches!(self.page, Page::System(_) | Page::Game | Page::Controls(_))
-                    && self.session.is_some()
+                    && matches!(
+                        self.page,
+                        Page::System(_) | Page::Game | Page::Controls(_) | Page::Bios(_)
+                    )
                 {
                     // The host resolves the schema and overrides before layout.
                     // Never show the previous scope under a newly chosen tab.
@@ -1087,6 +1173,10 @@ impl OpenSettings {
                 if self.game().is_some() {
                     if !self.cartridge_only
                         && let Some(system) = model.game_system
+                        && self
+                            .session
+                            .as_ref()
+                            .is_none_or(|(_, _, active)| *active == Some(system))
                     {
                         let button = ui.button(t!(
                             "settings-edit-system-defaults",
@@ -1122,6 +1212,7 @@ impl OpenSettings {
             }
         });
         let done = ui.add(design::Button::primary(&t!("settings-done")));
+        self.done = Some(done.id);
         if self.first_pass && !ui.is_sizing_pass() {
             done.request_focus();
             self.first_pass = false;
@@ -1159,12 +1250,15 @@ impl OpenSettings {
             pages.push((Page::Video, t!("settings-page-video")));
         }
         if model.controls.is_some()
-            && let Some((_, _, Some(system))) = &self.session
+            && let Some((_, _, system)) = &self.session
         {
             pages.push((
                 Page::Controls(*system),
                 SettingsTab::Controls.display_label(),
             ));
+        }
+        if let Page::Bios(_) = self.page {
+            pages.push((self.page, t!("settings-bios-heading")));
         }
         if model.achievements.is_some() {
             // A service's name: the catalogue may keep it as it is.
@@ -1228,9 +1322,17 @@ impl OpenSettings {
 
     fn available_pages(&self, model: &SettingsModel<'_>) -> Vec<(Page, String)> {
         let mut pages = self.extra_pages(model);
+        let other_game = self
+            .session
+            .as_ref()
+            .zip(self.target.as_ref())
+            .is_some_and(|((running, _, _), (target, _))| running != target);
+        if other_game {
+            pages.push((Page::Game, t!("shell-toolbar-game-settings")));
+        }
         let target = self.target.as_ref().and(model.game_system);
         let mut add_system = |system: System| {
-            let page = if target == Some(system) {
+            let page = if !other_game && target == Some(system) {
                 Page::Game
             } else {
                 Page::System(system)
@@ -1239,7 +1341,10 @@ impl OpenSettings {
         };
         match &self.session {
             Some((_, _, Some(system))) => add_system(*system),
-            Some((_, _, None)) => pages.push((Page::Game, t!("settings-libretro-options-heading"))),
+            Some((_, _, None)) if !other_game => {
+                pages.push((Page::Game, t!("settings-libretro-options-heading")));
+            }
+            Some((_, _, None)) => {}
             None => {
                 for &system in model.systems {
                     add_system(system);
@@ -1607,11 +1712,20 @@ impl OpenSettings {
                 }
             }
             (Page::Controls(system), _) => {
-                ui.label(text::title(system.info().short));
-                if let Some(note) = model.shared_controls_note {
-                    ui.label(text::help(note));
+                if let Some(system) = system {
+                    ui.label(text::title(system.info().short));
+                    if let Some(note) = model.shared_controls_note {
+                        ui.label(text::help(note));
+                    }
                 }
                 self.controls_page(ui, model, edits, changes);
+            }
+            (Page::Bios(system), _) => {
+                ui.label(text::title(system.info().short));
+                if let Some(bios) = model.bios {
+                    bios::draw_rows(ui, bios, self.focus_bios, edits);
+                    self.focus_bios = false;
+                }
             }
             (Page::System(system), _) => {
                 if let Some((key, Some(title), _)) = &self.session {
@@ -3953,6 +4067,8 @@ impl<'m, 'a> GlobalTree<'m, 'a> {
                 page: Page::Library,
                 tab: SettingsTab::General,
                 nav: None,
+                done: None,
+                game_input: false,
                 first_pass: false,
                 pinned: false,
                 focus_bios: false,

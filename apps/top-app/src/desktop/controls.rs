@@ -668,7 +668,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return false;
         }
         (self.game.is_some() && self.session.front() != super::session_flow::Front::Game)
-            || self.settings_window.is_open()
+            || self.settings_window.owns_input()
             || self.tdo_nvram.is_open()
             || self.jag_saves.is_open()
             || self.vdp_viewers.editing_palette()
@@ -1285,6 +1285,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn selected_layout(&self) -> Layout {
+        if self.settings_window.hosted_controls() {
+            return Layout::Libretro;
+        }
         if let Some(key) = self.settings_window.game()
             && self
                 .game
