@@ -2293,6 +2293,32 @@ fn live_md_reset_matches_one_step_exact_at_every_cut() {
 }
 
 #[test]
+fn live_parked_z80_busreq_and_release_match_exact() {
+    // Execute from work RAM while both SH-2s run. Request and return the
+    // bus without releasing reset, then let the Z80 start independently.
+    let mut writer = Vec::new();
+    for (address, value) in [(0xa1_1100, 0x100), (0xa1_1100, 0), (0xa1_1200, 0x100)] {
+        emit(&mut writer, &[0x4e71; 16]);
+        store(&mut writer, address, value, true);
+    }
+    emit(&mut writer, &[0x5279, 0x00ff, 0, 0x60f8]);
+    let mut play = live_reset_machine(writer.clone(), 1);
+    let mut exact = live_reset_machine(writer, 2);
+    let mut one = Inspect::trace(Silent, TableKind::Exact);
+    one.steps = NonZeroU32::MIN;
+    for cut in [900, 2000, 3001, 4500, 6000, 8001, 12000] {
+        run(&mut play, &mut Play, cut);
+        run(&mut exact, &mut one, cut);
+        assert_eq!(hash(&mut play), hash(&mut exact), "cut {cut}");
+        let mut saved = play.slot();
+        play.save(&mut saved).unwrap();
+        play.load(&mut saved).unwrap();
+    }
+    assert_ne!(&play.work_ram()[..2], &[0, 0]);
+    assert!(one.counters.masters[1].scheduler_entries > 2);
+}
+
+#[test]
 fn live_guest_sound_reset_matches_one_step_exact_at_every_cut() {
     for delay in 0..15 {
         let delay_ticks = 84 * delay as u64;

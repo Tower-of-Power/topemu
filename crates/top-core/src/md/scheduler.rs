@@ -3612,17 +3612,16 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         loop {
             #[cfg(any(debug_assertions, feature = "calendar-verify"))]
             self.check_scheduling();
-            // A non-running CPU prevents admission independently of every
-            // other guard. Recheck its mode byte: a peer entry can settle it
-            // during recovery from a loaded image as well as a change pass.
-            if play_blocked.is_some_and(|i| self.island.board.state.mode[i] == Mode::Running) {
+            // A peer entry can settle a CPU during recovery from a loaded
+            // image. Retry on the same modes that Play admits.
+            if play_blocked.is_some_and(|i| self.play_cpu_ready(i)) {
                 play_blocked = None;
             }
             if play_enabled && play_blocked.is_none() && play::run(&mut self) {
                 continue;
             }
             if play_enabled && play_blocked.is_none() {
-                play_blocked = (0..2).find(|&i| self.island.board.state.mode[i] != Mode::Running);
+                play_blocked = (0..2).find(|&i| !self.play_cpu_ready(i));
             }
             let mut sources = [(NEVER, false); N];
             if self.active & (1 << MAIN) != 0 {
@@ -4027,10 +4026,40 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
         }
     }
 
+    // Only a settled reset can park the Z80 in Play. An inactive source
+    // excludes even a scheduled BUSREQ sample. HALT and BUSACK remain on
+    // the generic path, as does any abandoned beat still owing an effect.
+    #[inline]
+    fn play_sound_parked(&self) -> bool {
+        let s = &self.island.board.state;
+        s.mode[1] == Mode::Dormant
+            && self.active & (1 << SOUND) == 0
+            && s.awaiting_release[1]
+            && s.reset[1].seen != 0
+            && self.island.sound.held_in_reset()
+            && s.transactions[1].phase() == RecordPhase::Idle
+    }
+
+    #[inline]
+    fn play_cpu_ready(&self, i: usize) -> bool {
+        self.island.board.state.mode[i] == Mode::Running || (i == 1 && self.play_sound_parked())
+    }
+
+    // A parked clock can still be at the previous cut. Sample settled
+    // inputs at the first live CPU edge without advancing that clock.
+    #[inline]
+    fn play_at(&self) -> u64 {
+        if self.active & (1 << SOUND) == 0 {
+            self.now(0).max(self.at)
+        } else {
+            self.now(0).min(self.now(1))
+        }
+    }
+
     #[inline]
     fn play_blocked_cpu(&self) -> Option<usize> {
         (0..2).find(|&i| {
-            (!play::admission_mutated(2) && self.island.board.state.mode[i] != Mode::Running)
+            (!play::admission_mutated(2) && !self.play_cpu_ready(i))
                 || (!play::admission_mutated(3) && !self.census_local_record(i))
         })
     }
@@ -4043,7 +4072,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
     fn play_admit_after_cpus(&self, change: u64) -> bool {
         let board = &*self.island.board;
         let s = &board.state;
-        let at = self.now(0).min(self.now(1));
+        let at = self.play_at();
         (play::admission_mutated(0)
             || (!X::OBSERVED
                 && !X::STEPPED
@@ -4055,8 +4084,9 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 || (E::PLAY_CENSUS && !PBC && self.decode.enabled && !board.svp))
             && (play::admission_mutated(4)
                 || (self.pending_resets == 0
-                    && (0..2)
-                        .all(|i| s.reset[i].edge_id == s.decided[i] && !s.awaiting_release[i])))
+                    && (0..2).all(|i| s.reset[i].edge_id == s.decided[i])
+                    && !s.awaiting_release[0]
+                    && (!s.awaiting_release[1] || self.play_sound_parked())))
             && (play::admission_mutated(5)
                 || (self.scheduling.deferred_cpus == 0 && self.scheduling.deferred_resets == 0))
             && (play::admission_mutated(6) || s.reservations.iter().all(|a| !a.rmw && !a.held))
@@ -4080,7 +4110,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
     fn play_rejections(&self, change: u64) -> [(&'static str, bool); 12] {
         let board = &*self.island.board;
         let state = &board.state;
-        let at = self.now(0).min(self.now(1));
+        let at = self.play_at();
         [
             (
                 "md.p1.excluded.execution",
@@ -4095,7 +4125,10 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 "md.p1.excluded.composition",
                 !E::PLAY_CENSUS || PBC || !self.decode.enabled || board.svp,
             ),
-            ("md.p1.excluded.mode", state.mode[..2] != [Mode::Running; 2]),
+            (
+                "md.p1.excluded.mode",
+                (0..2).any(|i| !self.play_cpu_ready(i)),
+            ),
             (
                 "md.p1.excluded.record",
                 (0..2).any(|i| !self.census_local_record(i)),
@@ -4103,9 +4136,9 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             (
                 "md.p1.excluded.reset",
                 self.pending_resets != 0
-                    || (0..2).any(|i| {
-                        state.reset[i].edge_id != state.decided[i] || state.awaiting_release[i]
-                    }),
+                    || (0..2).any(|i| state.reset[i].edge_id != state.decided[i])
+                    || state.awaiting_release[0]
+                    || (state.awaiting_release[1] && !self.play_sound_parked()),
             ),
             (
                 "md.p1.excluded.deferred",
