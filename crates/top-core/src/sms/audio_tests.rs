@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{vec, vec::Vec};
 
-use top_bus::av::{AudioSink, PcmBatch};
+use top_bus::av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span};
 use top_time::Time;
 
 use super::{
@@ -445,24 +445,125 @@ fn pal_tone_period_uses_the_master_divided_by_15_and_16() {
     }
 }
 
+#[derive(Default)]
+struct Pixels(Vec<(u16, u64, PixelCode)>);
+
+impl FrameSink for Pixels {
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        self.0.extend(
+            codes
+                .iter()
+                .enumerate()
+                .map(|(i, &code)| (span.raster, span.start + i as u64 * span.period, code)),
+        );
+    }
+}
+
+fn raster_program(board: SmsBoard) -> Vec<u8> {
+    use super::tests::write_vdp_register as reg;
+
+    let mut rom = vec![];
+    for (index, value) in [(0, 0x16), (1, 0x20), (2, 15), (5, 0x7f), (6, 3), (10, 1)] {
+        reg(&mut rom, index, value);
+    }
+    // Opaque pattern zero, row zero. Nine sprites at X=0 on line 11.
+    out(&mut rom, 0xbf, 0);
+    out(&mut rom, 0xbf, 0x40);
+    out(&mut rom, 0xbe, 0xff);
+    out(&mut rom, 0xbf, 0);
+    out(&mut rom, 0xbf, 0x7f);
+    for _ in 0..9 {
+        out(&mut rom, 0xbe, 10);
+    }
+    out(&mut rom, 0xbe, 0xd0);
+    reg(&mut rom, 1, 0x60);
+    out(&mut rom, 0xbf, if board.is_gg() { 34 } else { 17 });
+    out(&mut rom, 0xbf, 0xc0);
+    out(&mut rom, 0xbe, 0x3f);
+    if board.is_gg() {
+        out(&mut rom, 0xbe, 0x0a);
+        out(&mut rom, 6, 0x18); // Tone 0 left, noise right.
+    }
+    for value in [0x80, 1, 0x90, 0xe4, 0xf1] {
+        out(&mut rom, 0x7f, value);
+    }
+    reg(&mut rom, 0, 0); // Cross a line latch in a legacy mode.
+    rom.extend([0; 72]);
+    reg(&mut rom, 0, 0x16);
+    reg(&mut rom, 8, 5);
+    rom.extend([0; 168]);
+    rom.extend([0xdb, 0xbf]); // Clear any status left from setup.
+    // Repeated memory reads and writes between raster events.
+    rom.extend([0x21, 0, 0xc0, 0x34, 0x7e, 0x18, 0xfc]);
+    rom
+}
+
+#[test]
+fn play_matches_exact_at_sprite_flags_palette_and_audio_edges() {
+    use super::{DOT_TICKS, LINE_TICKS, SmsInput, SmsOutput, tests::Trace};
+    use crate::{Inspect, TableKind};
+
+    let line = u64::from(LINE_TICKS);
+    for board in [SMS, GG, SmsBoard::Sms1ExportPal] {
+        let rom = raster_program(board);
+        let (mut play, mut exact) = (boot(board, &rom), boot(board, &rom));
+        let (mut fast_slot, mut slow_slot) = (play.slot(), exact.slot());
+        let (mut pixels, mut reference) = (Pixels::default(), Pixels::default());
+        let (mut pcm, mut sound) = (Pcm::default(), Pcm::default());
+        let mut output = SmsOutput::for_board(board);
+        let mut inspect = Inspect::trace(Trace::default(), TableKind::Exact);
+        let overflow = 10 * line + 320 * DOT_TICKS;
+        let collision_dot = if board.is_gg() { 16 } else { 12 };
+        let collision = 11 * line + collision_dot * DOT_TICKS;
+        let edit = 11 * line + 20 * DOT_TICKS;
+        for system in [&mut play, &mut exact] {
+            system
+                .submit_input(Time::md(edit), SmsInput::DebugColour { index: 17, word: 2 })
+                .unwrap();
+        }
+        for cut in [
+            2 * Z,
+            2 * Z + 1,
+            7 * Z,
+            18 * Z,
+            18 * Z + 1,
+            overflow,
+            overflow + 1,
+            collision,
+            collision + 1,
+            12 * line,
+            board.field_ticks() + 1,
+        ] {
+            let target = Time::md(cut);
+            assert!(matches!(
+                play.run_with_sms_output(
+                    &mut Play, target, &mut fast_slot, &mut output, &mut pixels, &mut pcm,
+                ),
+                RunOutcome::Reached(at) if at == target
+            ));
+            assert!(matches!(
+                exact.run_with_sms_output(
+                    &mut inspect, target, &mut slow_slot, &mut output, &mut reference, &mut sound,
+                ),
+                RunOutcome::Reached(at) if at == target
+            ));
+            assert_eq!(hash(&mut play), hash(&mut exact), "{board:?} at {cut}");
+            assert!(pixels.0 == reference.0, "{board:?} at {cut}");
+            assert_eq!(pcm.0, sound.0, "{board:?} at {cut}");
+            if (overflow..=collision + 1).contains(&cut) {
+                let flags = play.machine().vdp.sega().unwrap().peek_status() & 0x60;
+                assert_eq!(flags & 0x40 != 0, cut > overflow);
+                assert_eq!(flags & 0x20 != 0, cut > collision);
+            }
+        }
+        assert!(pixels.0.contains(&(11, edit, PixelCode(2))));
+        assert!(pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+        assert_eq!(pcm.0.iter().any(|(_, [l, r])| l != r), board.is_gg());
+    }
+}
+
 #[test]
 fn pal_restore_keeps_bus_irq_pixels_pcm_and_hash_across_the_field_wrap() {
-    use top_bus::av::{FrameSink, PixelCode, Span};
-
-    #[derive(Default)]
-    struct Pixels(Vec<(u16, u64, PixelCode)>);
-
-    impl FrameSink for Pixels {
-        fn span(&mut self, span: Span, codes: &[PixelCode]) {
-            self.0.extend(
-                codes
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &code)| (span.raster, span.start + i as u64 * span.period, code)),
-            );
-        }
-    }
-
     // At input 97 write attenuation during a high tone. At input 98
     // the PSG stages the byte on a VDP dot edge.
     let mut program = vec![];
