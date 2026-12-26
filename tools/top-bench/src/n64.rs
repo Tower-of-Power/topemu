@@ -349,9 +349,11 @@ mod tests {
         assert_ne!(end, hash);
         session.rewind(4).unwrap();
         assert_eq!(session.state_hash().unwrap(), hash);
-        assert!(session.save_bytes(StateContext::File).unwrap() == original);
+        let restored = session.save_bytes(StateContext::File).unwrap();
+        assert!(restored.iter().eq(&original), "restored file differs");
         field(&mut session).unwrap();
-        assert!(session.system().machine().board().ram.ninth() != ninth);
+        let next = session.system().machine().board().ram.ninth();
+        assert!(next.iter().ne(&ninth), "ninth bits did not change");
         for _ in 1..4 {
             field(&mut session).unwrap();
         }

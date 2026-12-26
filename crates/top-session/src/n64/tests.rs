@@ -1131,7 +1131,7 @@ fn n64_rewind_restores_a_field_and_replays_its_successor() {
     assert_eq!(session.device_state(PORT).unwrap().actions, 1);
     assert!(session.digests().is_none());
     let preview = session.retained_picture().unwrap();
-    assert!(preview.pixels == pixels);
+    assert!(preview.pixels.iter().eq(&pixels), "redrawn field differs");
     assert_eq!(preview.field.unwrap().end, at);
 
     event(&mut session, device(PORT, 0, [0; 2])).unwrap();
