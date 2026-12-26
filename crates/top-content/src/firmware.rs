@@ -36,7 +36,7 @@
 //!             GamecomInternal, GamecomSystem,
 //!             Odyssey2Firmware, C52Firmware, Odyssey2Characters,
 //!             VoiceInternal, VoiceSpeech,
-//!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom,
+//!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom, IntvSpeech,
 //!             PsxJapan, PsxAmerica, PsxEurope,
 //!             ChannelfFirst, ChannelfSecond,
 //!             N64PifNtsc, N64PifPal, N64PifMpal,
@@ -400,6 +400,8 @@ pub enum Slot {
     IntvTwoExec,
     /// The graphics ROM, the same in every model.
     IntvGrom,
+    /// The resident ROM of the optional Intellivoice SP0256-012.
+    IntvSpeech,
     /// The `PlayStation` firmware of Japan.
     PsxJapan,
     /// The `PlayStation` firmware of North America, and of the Asian consoles.
@@ -477,6 +479,7 @@ impl Slot {
         Self::IntvSearsExec,
         Self::IntvTwoExec,
         Self::IntvGrom,
+        Self::IntvSpeech,
         Self::PsxJapan,
         Self::PsxAmerica,
         Self::PsxEurope,
@@ -527,6 +530,7 @@ impl Slot {
             Self::IntvSearsExec => "intv-exec-sears",
             Self::IntvTwoExec => "intv-exec-2",
             Self::IntvGrom => "intv-grom",
+            Self::IntvSpeech => "intv-speech",
             Self::PsxJapan => "psx-bios-japan",
             Self::PsxAmerica => "psx-bios-usa",
             Self::PsxEurope => "psx-bios-europe",
@@ -554,7 +558,8 @@ impl Slot {
             | Self::Svp
             | Self::A5200Stock
             | Self::A5200Open
-            | Self::IntvGrom => 2048,
+            | Self::IntvGrom
+            | Self::IntvSpeech => 2048,
             Self::FdsBios => fds::FDS_BIOS_SIZE,
             Self::A7800NtscBios => A7800Firmware::NtscBios.bytes(),
             Self::A7800PalBios => A7800Firmware::PalBios.bytes(),
@@ -1133,6 +1138,7 @@ impl Dump {
     fn validate_slot(&self, slot: Slot) -> io::Result<()> {
         if (slot.is_a8()
             || slot.is_odyssey2()
+            || intv::image(slot).is_some()
             || slot.is_psx()
             || slot.is_channelf()
             || slot.is_n64()
@@ -1148,10 +1154,6 @@ impl Dump {
                     | Slot::ColecoPalBios
                     | Slot::GamecomInternal
                     | Slot::GamecomSystem
-                    | Slot::IntvExec
-                    | Slot::IntvSearsExec
-                    | Slot::IntvTwoExec
-                    | Slot::IntvGrom
             ))
             && self.known.is_none()
         {
@@ -1300,6 +1302,7 @@ impl Folder {
                 && dump.known.map_or(
                     !slot.is_a8()
                         && !slot.is_odyssey2()
+                        && intv::image(slot).is_none()
                         && !slot.is_psx()
                         && !slot.is_channelf()
                         && !slot.is_n64()
@@ -1321,10 +1324,6 @@ impl Folder {
                                 | Slot::ColecoPalBios
                                 | Slot::GamecomInternal
                                 | Slot::GamecomSystem
-                                | Slot::IntvExec
-                                | Slot::IntvSearsExec
-                                | Slot::IntvTwoExec
-                                | Slot::IntvGrom
                         ),
                     |known| {
                         known.slot == slot

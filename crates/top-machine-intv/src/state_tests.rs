@@ -236,6 +236,8 @@ fn voice_launch_identity_differs_from_stock_and_checks_rom() {
     let stock = launch(PROFILE, None, 0);
     let voice_a = launch_voice(0);
     let voice_b = launch_voice(1);
+    assert_eq!(stock.identity().behaviour_epoch, 1);
+    assert_eq!(voice_a.identity().behaviour_epoch, 2);
     assert_ne!(stock.identity().fingerprint, voice_a.identity().fingerprint);
     assert_ne!(
         voice_a.identity().fingerprint,

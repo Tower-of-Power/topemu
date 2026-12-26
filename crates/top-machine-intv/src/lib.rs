@@ -62,15 +62,17 @@
 //!    delivered when the STIC draws the row.
 //! 10. **Sound.** The three outputs of the sound chip share one node, taken
 //!     as a third of their sum (U-4303). That level is averaged over each
-//!     interval of the 48 kHz grid that starts at power-on. The stream is
-//!     unipolar. The open interval is saved.
+//!     interval of the 48 kHz grid that starts at power-on. The AY alone
+//!     is unipolar. The open interval is saved.
 //!
 //! 11. **Intellivoice.** Optional pass-through unit (`BoardProfile::voice`),
 //!     decoding `$0080` (SP0256-012 command/ready) and `$0081` (SPB640 64-decle
 //!     FIFO/full/reset) ahead of the cartridge on reads and in parallel with it
 //!     on writes. Its SP0256-012 produces 10 kHz samples from its 3.12 MHz
-//!     crystal; each step adds 64 units to the mixed board level before
-//!     clamping to `±32 767` (U-4306). State is saved as `IVVO` v1 at
+//!     crystal. Sample n takes effect at ceil(n × 161,079,525 / 10,000)
+//!     ticks, even between processor cycles (ADR-0050 §2). Each converter
+//!     step adds 64 units before clamping to `±32 767` (U-4306). State is
+//!     saved as `IVVO` v1 at
 //!     `[6, 0, 0, 0]` and the shared `S256` v1 at `[6, 1, 0, 0]` only when
 //!     attached, keeping launches without it bit-identical.
 //! 12. **Debugger.** Module [`debug`] has the events and the stops.
@@ -120,6 +122,6 @@ pub use top_intv::{
 pub use top_stic as stic;
 pub use voice::{Voice, speech_rom_from_images};
 
-/// Revision of the machine's timing and behaviour. A change that makes an old
-/// state or movie continue differently raises it.
+/// Base revision of the machine's timing and behaviour. The Intellivoice
+/// configuration has one additional revision for the speech clock edge.
 pub const BEHAVIOUR_EPOCH: u16 = 1;

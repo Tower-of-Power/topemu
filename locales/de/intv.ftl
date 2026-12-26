@@ -12,6 +12,10 @@ settings-bios-slot-intv-exec-sears = Executive-ROM des Sears-Modells
 settings-bios-slot-intv-exec-2 = Executive-ROM des Intellivision II
 # Context: BIOS page and launch-failure text: name of the ROM that holds the Intellivision's letters and shapes. Room: ~40 characters.
 settings-bios-slot-intv-grom = Grafik-ROM des Intellivision
+# Context: BIOS page and launch error, resident speech ROM of the optional Intellivoice. Room for about 40 characters.
+settings-bios-slot-intv-speech = Sprach-ROM des Intellivoice
+# Context: BIOS page, description of the speech image. Room for one line.
+settings-bios-detail-intv-speech = Das 2.048 Byte große ROM im Sprachprozessor SP0256-012.
 # Context: One firmware image in error-intv-firmware-missing and error-intv-firmware-unusable; $slot is the slot's name, $size is a plain number, $sha1 is 40 characters. Room: a line.
 error-intv-firmware-image = { $slot }, { $size } Bytes, SHA-1 { $sha1 }
 # Context: Launch-failure reason: one or both of the ROM images of the chosen Intellivision model were not found; $images lists them, each as error-intv-firmware-image. Room: a paragraph.
@@ -37,6 +41,13 @@ option-intv-model-intellivision = Intellivision
 option-intv-model-sears = Sears Super Video Arcade
 # Context: Intellivision console choice: the smaller, later model. Its name. Room: ~28 characters.
 option-intv-model-intellivision-2 = Intellivision II
+# Context: Console setting for the optional speech module. Intellivoice is the product name.
+option-intv-voice = Intellivoice
+    .help = Schließt das Sprachmodul an. Fügen Sie das Sprach-ROM unter Einstellungen → BIOS hinzu.
+# Context: Board status when the speech module is attached.
+intv-voice-connected = Intellivoice angeschlossen.
+# Context: Board status when the cartridge supports speech but the module is unplugged.
+intv-voice-disconnected = Dieses Modul unterstützt Sprachausgabe. Aktivieren Sie dazu Intellivoice in den Konsoleneinstellungen.
 # Context: Controls page: horizontal axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.
 control-intv-hand-disc-x = Scheibe, links und rechts
 # Context: Controls page: vertical axis of the Intellivision hand controller's 16-direction disc. Room: ~28 characters.

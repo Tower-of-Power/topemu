@@ -1,30 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Starting an Intellivision cartridge (ADR-0050). The console needs the
-//! Executive of its model and the graphics ROM; a launch without them is
-//! refused and names what is missing.
+//! Executive of its model and the graphics ROM. Only a console with the
+//! Intellivoice plugged in also asks for the SP0256-012 resident ROM.
 //!
 //! A plain image does not say where its parts sit in memory. The map comes
 //! from the `.cfg` file next to it, or from the table of known images, or it
 //! is the common one, and the board status says so.
 
-use std::{
-    io,
-    num::NonZeroU64,
-    path::{Path, PathBuf},
-};
+use std::{io, num::NonZeroU64, path::Path};
 
 use top_content::{
     Family, FamilyResolution, Source,
-    intv::{
-        BoardProfile, Content, ContentError, MapSource, Model, Use, cartridge, description_path,
-    },
+    intv::{BoardProfile, Content, ContentError, MapSource, Use, cartridge, description_path},
 };
 use top_host_api::{OptionCategory, OptionDef};
 use top_i18n::t;
 use top_runtime::{Clock, Runtime, RuntimeOptions, config::Config, launch::intv as rt};
 use top_session::{
     IntvSession,
-    intv::{INTV_MODEL_KEY, IntvBoot, intv_option_schema, model_from_key, model_label},
+    intv::{
+        INTV_MODEL_KEY, INTV_VOICE_KEY, IntvBoot, Units, intv_option_schema, model_from_key,
+        model_label,
+    },
 };
 use top_ui::settings::DataFolder;
 
@@ -37,15 +34,22 @@ use crate::{
 
 const GENERAL: &str = "general";
 
-/// The setting, the game's own value before the value for all games.
-fn model(config: &Config, key: &str) -> Model {
-    config
-        .game_options
-        .get(key)
-        .and_then(|game| game.get(INTV_MODEL_KEY))
-        .or_else(|| config.options.get(INTV_MODEL_KEY))
-        .and_then(|value| model_from_key(value))
-        .unwrap_or_default()
+/// Resolve the two settings independently. A game's choice wins over the
+/// value for all games, including an explicit choice to unplug the unit.
+fn profile(config: &Config, key: &str) -> BoardProfile {
+    let game = config.game_options.get(key);
+    let option = |name: &str| {
+        game.and_then(|options| options.get(name))
+            .or_else(|| config.options.get(name))
+            .map(String::as_str)
+    };
+    BoardProfile {
+        model: option(INTV_MODEL_KEY)
+            .and_then(model_from_key)
+            .unwrap_or_default(),
+        voice: option(INTV_VOICE_KEY) == Some("on"),
+        ..BoardProfile::default()
+    }
 }
 
 /// The rows of the Intellivision settings page.
@@ -53,8 +57,6 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let mut rows = intv_option_schema();
     for row in &mut rows {
         row.category = Some(GENERAL.into());
-        "The console that runs the game. Each one needs its own Executive ROM. It changes the next time the game starts."
-            .clone_into(&mut row.description);
     }
     let general = OptionCategory {
         key: GENERAL.into(),
@@ -80,10 +82,8 @@ fn description(source: &Source) -> io::Result<Option<Vec<u8>>> {
 /// Everything a start needs beyond the file.
 #[derive(Clone)]
 pub(crate) struct IntvStart {
-    model: Model,
-    firmware: top_content::intv::Firmware,
-    /// The files of the Executive and the graphics ROM.
-    paths: Vec<PathBuf>,
+    profile: BoardProfile,
+    firmware: rt::ResolvedFirmware,
     description: Option<Vec<u8>>,
 }
 
@@ -95,42 +95,41 @@ impl IntvStart {
         bios_dir: &Path,
         description: Option<Vec<u8>>,
     ) -> Result<Self, Problem> {
-        let model = model(config, key);
-        let (firmware, paths) = rt::resolve_firmware(
-            model,
+        let profile = profile(config, key);
+        let firmware = rt::resolve_firmware(
+            profile,
             |slot| crate::bios::path(config, slot.key()),
             bios_dir,
         )
         .map_err(Problem::intv_firmware)?;
         Ok(Self {
-            model,
+            profile,
             firmware,
-            paths,
             description,
         })
     }
 
     pub(super) fn model_label(&self) -> &'static str {
-        model_label(self.model)
+        model_label(self.profile.model)
     }
 
     pub(super) fn diagnostic_firmware(&self) -> impl Iterator<Item = Firmware> {
-        ["Intellivision Executive ROM", "Intellivision graphics ROM"]
-            .into_iter()
-            .zip(self.paths.clone())
-            .map(|(name, path)| Firmware::File(name, path))
+        self.firmware
+            .paths
+            .iter()
+            .map(|(slot, path)| Firmware::File(crate::bios::slot_label(*slot).0, path.clone()))
     }
 
     fn boot(&self, bytes: &[u8]) -> io::Result<IntvSession> {
         let content = cartridge(bytes, self.description.as_deref()).map_err(io::Error::other)?;
         IntvSession::boot(
             IntvBoot {
-                profile: BoardProfile {
-                    model: self.model,
-                    ..BoardProfile::default()
+                profile: self.profile,
+                firmware: self.firmware.console.clone(),
+                units: Units {
+                    cartridge: Some(content.cartridge),
+                    speech_rom: self.firmware.speech_rom.clone(),
                 },
-                firmware: self.firmware.clone(),
-                cartridge: Some(content.cartridge),
             },
             NonZeroU64::MIN,
         )
@@ -149,22 +148,23 @@ impl IntvStart {
 }
 
 /// What the player should know about the cartridge before blaming the game.
-fn remarks(content: &Content) -> Vec<&'static str> {
+fn remarks(content: &Content, voice: bool) -> Vec<String> {
     let mut remarks = Vec::new();
     if content.map == MapSource::Default {
         remarks.push(
-            "This cartridge is not in the list of known ones, so it runs with the most common memory map. If it does not start, put its .cfg file next to it.",
+            "This cartridge is not in the list of known ones, so it runs with the most common memory map. If it does not start, put its .cfg file next to it.".into(),
         );
     }
     if content.features.ecs == Use::Required {
         remarks.push(
-            "This cartridge needs the Entertainment Computer System, which is not emulated yet.",
+            "This cartridge needs the Entertainment Computer System, which is not emulated yet."
+                .into(),
         );
     }
-    if content.features.voice != Use::No {
-        remarks.push(
-            "This cartridge uses the Intellivoice, which is not emulated yet: there is no speech.",
-        );
+    if voice {
+        remarks.push(t!("intv-voice-connected"));
+    } else if content.features.voice != Use::No {
+        remarks.push(t!("intv-voice-disconnected"));
     }
     remarks
 }
@@ -193,8 +193,8 @@ pub(super) fn stage(
 
     let files = super::own_save_files(folders, config, Family::Intellivision, &key);
     let label = start.model_label();
-    let full = std::iter::once(label)
-        .chain(remarks(&content))
+    let full = std::iter::once(label.to_owned())
+        .chain(remarks(&content, start.profile.voice))
         .collect::<Vec<_>>()
         .join("\n");
     let board = BoardStatus {
@@ -257,7 +257,11 @@ pub(crate) fn cartridge_text(locale: &top_i18n::LocaleSnapshot, error: ContentEr
 mod tests {
     use top_content::{
         Family, FamilyProvenance,
-        firmware::intv::{image, slots},
+        firmware::{
+            Slot,
+            intv::{image, slots},
+        },
+        intv::Model,
     };
     use top_ui::game_list::System;
 
@@ -324,24 +328,63 @@ mod tests {
     #[test]
     fn a_games_own_model_wins_over_the_general_one() {
         let mut config = Config::default();
-        assert_eq!(model(&config, "game"), Model::MasterComponent);
+        assert_eq!(profile(&config, "game"), BoardProfile::default());
         config.options.insert(INTV_MODEL_KEY.into(), "sears".into());
-        assert_eq!(model(&config, "game"), Model::Sears);
+        assert_eq!(profile(&config, "game").model, Model::Sears);
         config
             .game_options
             .entry("game".into())
             .or_default()
             .insert(INTV_MODEL_KEY.into(), "intellivision_2".into());
-        assert_eq!(model(&config, "game"), Model::IntellivisionII);
-        assert_eq!(model(&config, "other"), Model::Sears);
+        assert_eq!(profile(&config, "game").model, Model::IntellivisionII);
+        assert_eq!(profile(&config, "other").model, Model::Sears);
+    }
+
+    #[test]
+    fn intellivoice_is_a_per_game_choice_on_every_console() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        let slot = Slot::IntvSpeech;
+        let digest = image(slot).unwrap().sha1;
+        let bytes = vec![0; 0x2000];
+        let key = crate::game_key(&bytes);
+        assert!(crate::family::unused_firmware(&config).contains(&slot));
+        config
+            .game_options
+            .entry(key.clone())
+            .or_default()
+            .insert(INTV_VOICE_KEY.into(), "on".into());
+        assert!(!crate::family::unused_firmware(&config).contains(&slot));
+        for option in &intv_option_schema()[0].values {
+            config
+                .options
+                .insert(INTV_MODEL_KEY.into(), option.key.clone());
+            assert!(profile(&config, &key).voice);
+            assert!(!profile(&config, "other").voice);
+            let problem = stage_file(&config, dir.path(), bytes.clone());
+            assert!(problem.summary.contains(digest), "{}", problem.summary);
+            let source = Source::file(dir.path().join("cart.int"));
+            let failure = headless(&config, &key, &bytes, &source).err().unwrap();
+            assert!(failure.to_string().contains(digest));
+        }
+        config.options.insert(INTV_VOICE_KEY.into(), "on".into());
+        config
+            .game_options
+            .entry(key.clone())
+            .or_default()
+            .insert(INTV_VOICE_KEY.into(), "off".into());
+        assert!(profile(&config, "other").voice);
+        assert!(!profile(&config, &key).voice);
+        let problem = stage_file(&config, dir.path(), bytes);
+        assert!(!problem.summary.contains(digest));
     }
 
     #[test]
     fn an_unknown_plain_image_says_that_its_map_is_a_guess() {
         let content = cartridge(&[1, 2].repeat(0x800), None).unwrap();
-        assert!(remarks(&content)[0].contains(".cfg"));
+        assert!(remarks(&content, false)[0].contains(".cfg"));
         let text = b"[mapping]\n$0000 - $07FF = $5000\n";
         let content = cartridge(&[1, 2].repeat(0x800), Some(text)).unwrap();
-        assert!(remarks(&content).is_empty());
+        assert!(remarks(&content, false).is_empty());
     }
 }
