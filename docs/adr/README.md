@@ -64,5 +64,5 @@ A family ADR fixes, for its family: the time domain (an existing
 `DomainId` when the master clock lies on a grid that already has one, a new
 one otherwise), the machine tag, the lock file, the crates and their layers,
 what the first milestone composes, and what is out of scope. The next free
-number for any other ADR is 0077. The latest decision is
-[ADR-0076 — Execution profiles and when to suggest a lighter one](0076-execution-profiles-and-downgrade.md).
+number for any other ADR is 0078. The latest decision is
+[ADR-0077 — Hardware facts by content hash](0077-content-facts.md).

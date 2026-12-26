@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0077 — Hardware facts by content hash
 
-- Status: Proposed
+- Status: Accepted, 2026-12-26, by the architecture guardian under the owner's delegation
 - Date: 2026-12-26
 - Deciders: the architecture guardian under the owner's delegation
 - Inputs: #3379, #3062, [ADR-0042](0042-movie-container.md) §2.4,
