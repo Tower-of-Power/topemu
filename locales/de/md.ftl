@@ -83,3 +83,26 @@ md-find-disc-found = Disc für Mega CD gefunden: { $files }
 md-disc-x32-detected = Diese Disc sucht ein 32X. Ab jetzt startet sie auf dem 32X CD.
 # Context: Notice well into a game on the Mega CD. The quoted names are library-disc-system and library-disc-use-32x-cd. Room: two lines.
 md-disc-x32-late = Diese Disc sucht auch ein 32X. Um sie damit zu spielen, wähle „32X CD nutzen“ unter „Disc-System“ in den Spieldetails.
+
+## Mega EverDrive PRO.
+
+# Context: Game settings, disc-first 32X CD. Label for a shared battery slot.
+md-pro-battery = Gemeinsame Batterie (16 MiB)
+# Context: Why the battery is shared and what write protection covers.
+md-pro-battery-help = Spiele im selben Steckplatz teilen sich Spielstände. Der Schreibschutz sperrt Änderungen durch dieses Spiel.
+# Context: Game settings, heading above the virtual card folder.
+md-pro-sd = Virtuelle SD-Karte für Mega EverDrive PRO
+# Context: Button to open the system folder picker.
+md-pro-sd-choose = Ordner auswählen…
+# Context: Button to remove this game’s override without deleting files.
+md-pro-sd-clear = Ordnerauswahl aufheben
+# Context: TOP_PRO_SD is the literal name of an environment variable.
+md-pro-sd-fallback = Ohne eigene Auswahl gilt TOP_PRO_SD, sofern gesetzt.
+# Context: Virtual card limits and saved state compatibility.
+md-pro-sd-help = Wähle einen Ordner mit höchstens 64 Dateien und insgesamt maximal 16 MiB. Gespeicherte Zustände erfordern dieselben Dateinamen und Inhalte.
+# Context: Dialog title above the path and technical error.
+md-pro-sd-error = SD-Ordner konnte nicht festgelegt werden
+# Context: Saved state refused. $slot is the saved state slot number.
+md-pro-state-mismatch = Platz { $slot } benötigt dieselbe virtuelle SD-Karte für Mega EverDrive PRO. Stelle den ursprünglichen Ordnerinhalt wieder her, prüfe den Ordner in den Spieleinstellungen und starte das Spiel neu.
+# Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
+md-pro-slot-invalid = Ungültiger Batterieplatz. Wähle Platz 1 bis 9.

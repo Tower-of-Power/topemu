@@ -98,7 +98,7 @@ impl fmt::Display for Error {
             Self::Metadata(key) => write!(out, "ext.metadata.{key} must be a string without NUL"),
             Self::Compression(error) => write!(out, "VGZ compression: {error}"),
             Self::NoChip => out.write_str(
-                "the Atari 2600 TIA has no VGM chip. Render audio or export a cartridge instead",
+                "the TIA has no VGM chip. Render audio or export the player instead",
             ),
             Self::NgpUnsupported => out.write_str(
                 "Neo Geo Pocket export has no VGM support (direct DACs and the $B8 source switch have no VGM commands). Render audio or export the shared-RAM image instead",
@@ -632,7 +632,7 @@ pub fn project_gb(
 /// Returns compiler, projection, metadata or compression diagnostics.
 #[allow(clippy::similar_names)] // ADPCM-A and ADPCM-B are the YM2610 channel names.
 pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Error> {
-    if song.target == crate::System::A2600 {
+    if matches!(song.target, crate::System::A2600 | crate::System::A7800) {
         return Err(Error::NoChip);
     }
     if song.target == crate::System::Ngp {
@@ -1076,6 +1076,7 @@ fn gd3(bytes: &mut Vec<u8>, song: &Song) -> Result<(), Error> {
         crate::System::Ngcd => ("SNK Neo Geo CD", "ネオジオCD"),
         crate::System::NeoGeo => ("SNK Neo Geo", "ネオジオ"),
         crate::System::A2600 => ("Atari 2600", ""),
+        crate::System::A7800 => ("Atari 7800", ""),
         crate::System::Ngp => ("SNK Neo Geo Pocket", ""),
         crate::System::Lynx => ("Atari Lynx", ""),
         crate::System::Gb => ("Nintendo Game Boy", ""),

@@ -22,6 +22,7 @@ mod inspect;
 mod io_tools;
 mod native;
 mod protocol;
+mod regions;
 mod run;
 mod script;
 mod server;
@@ -37,6 +38,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 use top_host_api::{DebugError, HostEvent, Probe, StopReason, Time};
 
 pub use protocol::serve;
+pub use regions::{Region, RegionMemory};
 pub use script::run_file;
 pub use server::Server;
 
@@ -57,6 +59,12 @@ impl std::fmt::Display for ToolError {
 }
 
 impl std::error::Error for ToolError {}
+
+impl From<std::io::Error> for ToolError {
+    fn from(error: std::io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
 
 impl From<DebugError> for ToolError {
     fn from(error: DebugError) -> Self {
@@ -173,6 +181,11 @@ pub type ProbeOperation = Box<dyn FnOnce(&mut dyn Probe) + Send>;
 pub trait Machine {
     fn info(&self) -> MachineInfo;
 
+    /// Named memory for machines without a processor probe.
+    fn region_memory(&mut self) -> Option<&mut dyn RegionMemory> {
+        None
+    }
+
     /// Fields advanced by the host while opening an explicit launch script.
     fn initial_fields(&self) -> u64 {
         0
@@ -245,7 +258,33 @@ pub trait Machine {
     fn load_state(&mut self, state: Vec<u8>) -> Result<()>;
 }
 
+/// A library discovered without executing any of its code.
+pub struct LibretroCore {
+    pub id: String,
+    pub path: PathBuf,
+    pub name: String,
+    pub extensions: Vec<String>,
+}
+
 pub trait Opener {
+    /// # Errors
+    /// The host cannot enumerate local libretro libraries.
+    fn libretro_cores(&self) -> Result<Vec<LibretroCore>> {
+        Err(ToolError::new("Libretro hosting is unavailable."))
+    }
+
+    /// Open a trusted library selected explicitly through `session.open`.
+    ///
+    /// # Errors
+    /// The host does not support libretro or could not start the game.
+    fn open_libretro(
+        &mut self,
+        _core: &std::path::Path,
+        _request: &LoadRequest,
+    ) -> Result<Box<dyn Machine>> {
+        Err(ToolError::new("Libretro hosting is unavailable."))
+    }
+
     /// Open a stopped game at its initial cut or after explicit scripted fields.
     ///
     /// # Errors

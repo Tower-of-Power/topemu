@@ -668,6 +668,16 @@ fn a_sampled_jaguar_field_runs_the_play_loop_with_few_boundaries() {
 
 #[test]
 fn a_sampled_3do_field_runs_the_play_loop_with_few_boundaries() {
+    // About 13k boundaries per field in Play, compared with 48k in Exact.
+    check_3do_boundaries(top_core::tdo::TdoExecutionProfile::Play, 20_000);
+}
+
+#[test]
+fn a_sampled_3do_field_runs_the_exact_loop_with_few_boundaries() {
+    check_3do_boundaries(top_core::tdo::TdoExecutionProfile::Exact, 100_000);
+}
+
+fn check_3do_boundaries(execution: top_core::tdo::TdoExecutionProfile, max_per_field: u64) {
     let make = || {
         let words = [
             0xe59f_1008_u32, // ldr r1, [pc, #8]
@@ -682,7 +692,7 @@ fn a_sampled_3do_field_runs_the_play_loop_with_few_boundaries() {
         }
         crate::tdo::TdoRuntimeSession::open(
             crate::tdo::TdoLaunch {
-                config: crate::tdo::TdoConfig::default(),
+                config: crate::tdo::TdoConfig::default().with_execution(execution),
                 firmware: crate::tdo::TdoFirmware::synthetic(rom, None).unwrap(),
                 disc: None,
                 instance: NonZeroU64::MIN,
@@ -701,7 +711,7 @@ fn a_sampled_3do_field_runs_the_play_loop_with_few_boundaries() {
             expect_digests: true,
             segments: &[Stage::TdoArm, Stage::Video],
             work: &[Stage::TdoArm, Stage::Scheduler],
-            max_per_field: 100_000,
+            max_per_field,
         },
     );
 }

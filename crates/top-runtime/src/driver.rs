@@ -831,6 +831,9 @@ impl Driver<'_> {
     }
 
     fn poll_save(&mut self, now: Duration) -> io::Result<Option<Duration>> {
+        if matches!(self.movie.deck, crate::movie::Deck::Editing(_)) {
+            return Ok(None);
+        }
         self.session.poll_durable();
         if let Some(off) = self.session.console_off() {
             self.emit(Event::ConsoleOff(off));
@@ -901,6 +904,9 @@ impl Driver<'_> {
     }
 
     fn commit_saves(&mut self) -> io::Result<()> {
+        if matches!(self.movie.deck, crate::movie::Deck::Editing(_)) {
+            return Ok(());
+        }
         let result = commit_saves(
             &mut *self.session,
             &mut self.saves,
@@ -926,6 +932,7 @@ impl Driver<'_> {
     }
 
     fn close_saves(&mut self, commit: bool) -> io::Result<()> {
+        let commit = commit && !matches!(self.movie.deck, crate::movie::Deck::Editing(_));
         let result = close_saves(
             &mut *self.session,
             &mut self.saves,
@@ -1006,6 +1013,9 @@ impl Driver<'_> {
                 }
                 Ok(Message::HostedSnapshot(reply)) => {
                     let _ = reply.send(self.session.hosted_snapshot());
+                }
+                Ok(Message::HostedMemory(read)) => {
+                    read(self.session.hosted_achievement_memory());
                 }
                 Ok(Message::Inspect(read)) => {
                     let inspected = crate::Inspected::of(&mut *self.session, &self.io.content);
@@ -1459,9 +1469,6 @@ impl Driver<'_> {
                 kind: HostEventKind::PortDevice { port, device },
             })?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
-            Command::JagKeypad { port, keys } => {
-                self.update_input(|input| input.set_jag_keys(port, keys));
-            }
             Command::PanelKeys { path, down } => {
                 self.update_input(|input| input.set_panel_keys(path, down));
             }
@@ -2144,7 +2151,7 @@ impl Driver<'_> {
         }
     }
 
-    fn latch_input(&mut self) {
+    fn latch_input(&mut self) -> Option<crate::input::InputStamp> {
         // The log feeds the machine.
         if self.movie.playing()
             || self
@@ -2155,7 +2162,7 @@ impl Driver<'_> {
             if let Some(input) = &mut self.io.input {
                 input.skipped();
             }
-            return;
+            return None;
         }
         if let Some(input) = &mut self.io.input {
             let cut = self.session.cut();
@@ -2191,8 +2198,15 @@ impl Driver<'_> {
                 }
             }) {
                 self.emit(Event::InputFailed(error));
+                return None;
             }
+            return input.stamp();
         }
+        None
+    }
+
+    fn post_time(&self) -> Option<Duration> {
+        (self.recording.is_some() || self.diagnostics.is_some()).then(|| self.clock.now())
     }
 
     /// Run the field that a missed refresh owes, if any, just before the next
@@ -2216,7 +2230,7 @@ impl Driver<'_> {
         }
         let next = !self.status.paused && self.status.pacing == PacingMode::Vsync;
         if !next {
-            self.io.video.show_held();
+            self.io.video.show_held(self.post_time());
         }
         next
     }
@@ -2238,13 +2252,9 @@ impl Driver<'_> {
         let measuring = self.diagnostics.as_ref().map(|_| self.clock.now());
         let disc = top_content::disc_read_time();
         self.field_start = (self.clock.now(), self.session.cut().edge);
-        self.latch_input();
         let input = self
-            .io
-            .input
-            .as_ref()
+            .latch_input()
             .filter(|_| !single)
-            .and_then(crate::input::Input::stamp)
             .map(|stamp| self.input_trace.latch(self.field_start.0, stamp));
         let (outcome, packet) = if self.performance.is_some() {
             self.measured_frame()
@@ -2283,16 +2293,20 @@ impl Driver<'_> {
                 self.vsync.posted(self.ticket, start);
                 self.ticket
             });
+        let posted_input = || {
+            input.map(|input| FieldInput {
+                posted: self.post_time(),
+                ..input
+            })
+        };
         match packet {
             Delivery::Packet(packet) if made_up && matches!(outcome, RunOutcome::FrameDone) => {
-                self.io.video.hold(packet, self.session.active_lines());
+                self.io
+                    .video
+                    .hold(packet, self.session.active_lines(), input);
             }
             Delivery::Packet(packet) => {
-                let measuring = self.recording.is_some() || self.diagnostics.is_some();
-                self.io.video.input = input.map(|input| FieldInput {
-                    posted: measuring.then(|| self.clock.now()),
-                    ..input
-                });
+                self.io.video.input = posted_input();
                 self.io
                     .video
                     .post(packet, self.session.active_lines(), ticket);
@@ -2306,6 +2320,7 @@ impl Driver<'_> {
             }
             Delivery::None => {
                 if ticket.is_some() {
+                    self.io.video.input = posted_input();
                     self.io
                         .video
                         .post(Picture::Frame(FramePacket::Duplicate), None, ticket);
@@ -2552,6 +2567,9 @@ impl Driver<'_> {
         }
         if finished {
             self.session.finish_field();
+            if !self.movie.idle() {
+                self.capture_greenzone();
+            }
         }
         // The modem exchanges with the guest's UART at the field boundary.
         if finished

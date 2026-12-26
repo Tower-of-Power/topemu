@@ -253,6 +253,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 sdl3::joystick::JoystickId::new(button.device.0),
                 button.button,
                 button.pressed,
+                button.dequeued,
             );
         }
         if out.ui.iter().any(|event| event.pressed) {
@@ -323,7 +324,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
 
     /// Time control changes on the clock the runtime paces with, so that a
     /// recording can follow them to the screen.
-    pub fn set_clock(&mut self, clock: MonotonicClock) {
+    pub fn set_clock(&mut self, clock: Option<MonotonicClock>) {
         self.controls.set_clock(clock);
     }
 
@@ -399,6 +400,18 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 }
             } else {
                 let event = unsafe { Event::from_ll(raw) };
+                // Sample before routing, layout translation or UI work.
+                // SDL's own timestamps are on a different clock.
+                if matches!(
+                    event,
+                    Event::KeyDown { .. }
+                        | Event::KeyUp { .. }
+                        | Event::GamepadButtonDown { .. }
+                        | Event::GamepadButtonUp { .. }
+                        | Event::GamepadAxisMotion { .. }
+                ) {
+                    self.controls.begin_event();
+                }
                 if event.get_window_id().is_none_or(|id| id == window.id()) {
                     self.translate(event, window, ui_captures_keyboard, &mut batch);
                 } else if let Some(id) = event.get_window_id()
@@ -423,6 +436,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 {
                     platform.translate(event, w, true, &mut secondary);
                 }
+                self.controls.end_event();
             }
         }
         let now = self.pad_now();
@@ -698,8 +712,14 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 // Guide, the chord and UI ownership come before the guest.
                 let now = self.pad_now();
                 let mut out = RouterOutput::default();
-                self.pad_router
-                    .button(now, PadDeviceId(which.raw()), button, pressed, &mut out);
+                self.pad_router.button(
+                    now,
+                    PadDeviceId(which.raw()),
+                    button,
+                    pressed,
+                    self.controls.dequeued,
+                    &mut out,
+                );
                 self.apply_pad_output(out);
                 if pressed && let Some(control) = self.controls.pad_control(which, button) {
                     batch.pressed.push(control);

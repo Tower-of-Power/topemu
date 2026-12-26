@@ -104,6 +104,25 @@ impl Player {
         })
     }
 
+    /// Cache this boundary before the next record, under the roll's budget.
+    ///
+    /// # Errors
+    /// As [`crate::InputRoll::capture`].
+    pub fn capture(
+        &mut self,
+        file: &crate::BenchFile,
+        marks: Vec<Option<Mark>>,
+        budget: usize,
+    ) -> Result<(), crate::RollError> {
+        // A replay cannot supply its own evidence for the end of the movie.
+        if self.at.turns >= self.movie.end || !self.comparing {
+            return Ok(());
+        }
+        self.movie.capture(self.position(), file, marks)?;
+        self.movie.thin(budget);
+        Ok(())
+    }
+
     #[must_use]
     pub const fn movie(&self) -> &BenchMovie {
         &self.movie

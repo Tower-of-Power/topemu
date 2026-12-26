@@ -183,12 +183,6 @@ pub enum Command {
     },
     /// Press or flip an Atari 2600 console switch from the next field cut.
     Console(input::ConsoleAction),
-    /// The keys the Jaguar on-screen keypad holds on one port, one bit per
-    /// key in [`input::JAG_KEYPAD_LEGENDS`] order.
-    JagKeypad {
-        port: u8,
-        keys: u16,
-    },
     /// The keys that the panel of a device with declared keys holds, until the
     /// next command for that device.
     PanelKeys {
@@ -291,7 +285,9 @@ pub enum Reply {
     NoticePaused(bool),
     /// Bound loopback address of the live GDB stub.
     Gdb(std::net::SocketAddr),
-    /// A recording that ended, or a movie that was bound.
+    /// A page of the paused input roll.
+    Roll(Box<movie::RollPage>),
+    /// A recording that ended, a saved roll, or a movie that was bound.
     Movie(Box<top_workbench::BenchMovie>),
 }
 
@@ -718,6 +714,8 @@ type MldOperation = Box<dyn FnOnce(Option<&mut top_session::mld::MldSession>) + 
 
 type DebugOperation = Box<dyn FnOnce(Result<&mut dyn top_host_api::Probe, CommandError>) + Send>;
 
+type HostedMemoryRead = Box<dyn FnOnce(Option<top_libretro_host::HostedMemoryView<'_>>) + Send>;
+
 type Inspection = Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, Inspected) + Send>;
 
 pub type EventPacket = std::sync::Weak<top_host_api::observe::ObservationPacket>;
@@ -732,6 +730,7 @@ enum Message {
     Debug(DebugOperation),
     ReadEvents(mpsc::Sender<Option<EventPacket>>),
     HostedSnapshot(mpsc::Sender<Option<libretro::HostedCoreSnapshot>>),
+    HostedMemory(HostedMemoryRead),
     SetVsync(Option<top_host_api::Ratio>),
     Presented(u64, top_gfx::PresentFeedback),
     CommitSave(mpsc::Sender<io::Result<()>>),
@@ -1319,6 +1318,23 @@ impl Runtime {
     ) -> io::Result<mpsc::Receiver<Option<libretro::HostedCoreSnapshot>>> {
         let (send, receive) = mpsc::channel();
         self.send_message(Message::HostedSnapshot(send))?;
+        Ok(receive)
+    }
+
+    /// Read hosted memory between frames on the core thread. Only the
+    /// requested result crosses the thread boundary. Native sessions pass
+    /// `None` to the reader.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn inspect_hosted_memory<T: Send + 'static>(
+        &self,
+        read: impl FnOnce(Option<top_libretro_host::HostedMemoryView<'_>>) -> T + Send + 'static,
+    ) -> io::Result<mpsc::Receiver<T>> {
+        let (send, receive) = mpsc::channel();
+        self.send_message(Message::HostedMemory(Box::new(move |view| {
+            let _ = send.send(read(view));
+        })))?;
         Ok(receive)
     }
 

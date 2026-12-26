@@ -20,6 +20,28 @@ const THROUGH: u32 = 0x2000_0000;
 const MAIL: [u32; 2] = [SHARED + 16, SHARED + 32];
 const ORIGINAL: u32 = 0x1122_3344;
 
+#[test]
+fn pair_board_layout_includes_the_received_nmi_record() {
+    use top_state::file::{assert_locked_layout, layout};
+    assert_locked_layout(*b"XBUS", 2, layout::<BoardState>());
+}
+
+#[test]
+fn cpu_stamp_round_trips_at_the_32x_bus_boundary() {
+    let local = ProcessorRequest {
+        master: master(1),
+        seq: 42,
+        addr: SHARED,
+        kind: CycleKind::Fetch,
+        size: Size::Long,
+        request: ProcessorTime { edge: 51 * TICK },
+        ..ProcessorRequest::default()
+    };
+    let board = board_request(local);
+    assert_eq!(board.request, top_time::Time::md(51 * TICK));
+    assert_eq!(processor_request(board), local);
+}
+
 #[derive(Default)]
 struct Program {
     words: Vec<u16>,
@@ -1757,7 +1779,7 @@ fn grant_is_in_the_blocked_cpu_continuation_at_g_plus_one() {
         } else if at == g + 1 || at == 2 * g {
             let tx = transfer.unwrap();
             assert_eq!(record.phase(), RecordPhase::Granted);
-            assert_eq!(*record.req(), tx.req);
+            assert_eq!(*record.req(), board_request(tx.req));
             assert_eq!(record.timing().grant, g);
             assert_eq!(record.timing().sample, SampleAt::None);
             assert_eq!(record.charged(), 1);
@@ -1826,10 +1848,10 @@ fn grant_is_in_the_dmac_continuation_at_g_plus_one() {
             let transfer = pending.unwrap();
             assert!(transfer.granted);
             assert_eq!(transfer.next, g + 12 * TICK);
-            assert_eq!(pair.records[2].req(), &transfer.req);
+            assert_eq!(pair.records[2].req(), &board_request(transfer.req));
             assert_eq!(
                 pair.ready_retry(),
-                Some(Retry::new(&transfer.req, transfer.next))
+                Some(Retry::new(&board_request(transfer.req), transfer.next))
             );
         }
     }
@@ -2728,8 +2750,12 @@ fn external_input_frontier_includes_dormant_and_posted_slots() {
     let pair = &mut system.machine.sys.slot.island.pair;
     assert_eq!(pair.records[1].phase(), RecordPhase::Posted);
     let at = TICK;
-    let mut lines = pair.lines[1];
-    lines.nmi = false;
+    let mut lines = Lines::from(pair.lines[1]);
+    lines.nmi = Received {
+        level: 0,
+        since: at,
+        edge_id: 1,
+    };
     lines.irl = Received {
         level: 6,
         edge_id: 1,
@@ -2749,7 +2775,7 @@ fn external_input_frontier_includes_dormant_and_posted_slots() {
     assert_eq!(pair.records[1].phase(), RecordPhase::Idle);
     assert!(pair.dormant[1]);
     assert_eq!(pair.lines[1].irl.level, 6);
-    assert!(!pair.lines[1].nmi);
+    assert_eq!(pair.lines[1].nmi.level, 0);
     lines.reset.level = 0;
     lines.reset.released = Some(2 * at);
     pair.schedule_lines(1, 2 * at, lines);
@@ -2760,14 +2786,106 @@ fn external_input_frontier_includes_dormant_and_posted_slots() {
 }
 
 #[test]
+fn pair_image_checks_queued_and_received_nmi_times() {
+    let mut system = seed([sleep_program(), sleep_program()]);
+    let at = 1000 * TICK;
+    run_pair(&mut system, &mut Play, at);
+    let pair = &mut system.machine.sys.slot.island.pair;
+    // A real IRQ can change at this clock. NMI must still be high since zero.
+    pair.drive_irq_at([0, 1], at).unwrap();
+    let queued = pair.state();
+    assert_eq!(Sh2Pair::validate(&queued), Ok(()));
+    let mut restored = Sh2Pair::new(queued.sci_link, CartridgeSlot::Inserted);
+    restored.load(&queued);
+    assert_eq!(restored.lines, pair.lines);
+    assert_eq!(restored.input_frontier(), at);
+    for since in [at - 1, at, at + TICK] {
+        let mut bad = queued;
+        bad.inputs[1].as_mut().unwrap().lines.nmi.since = since;
+        assert_eq!(Sh2Pair::validate(&bad), Err(StateError::InvalidScalar));
+    }
+
+    run_pair(&mut system, &mut Play, at + 1);
+    let pair = &system.machine.sys.slot.island.pair;
+    let delivered = pair.state();
+    assert_eq!(Sh2Pair::validate(&delivered), Ok(()));
+    restored.load(&delivered);
+    assert_eq!(restored.lines, pair.lines);
+    assert_eq!(restored.lines[1].irl.level, 14);
+    assert_eq!(restored.lines[1].external_break, Inputs::BREAK_LOW);
+    for since in [at - 1, at, at + TICK] {
+        let mut bad = delivered;
+        bad.lines[1].nmi.since = since;
+        assert_eq!(Sh2Pair::validate(&bad), Err(StateError::InvalidScalar));
+    }
+}
+
+#[test]
+fn both_32x_restore_paths_reject_nmi_even_when_the_cpu_agrees() {
+    let turns = crate::x32::turn::Turns::default();
+    let reject = |image: &PairState| {
+        assert_eq!(Sh2Pair::validate(image), Err(StateError::InvalidScalar));
+        assert_eq!(
+            image.validate_direct(&turns),
+            Err(StateError::InvalidScalar)
+        );
+    };
+    for chip in 0..CHIP {
+        let mut pair = Sh2Pair::new(false, CartridgeSlot::Inserted);
+        let clean = pair.state();
+        assert_eq!(Sh2Pair::validate(&clean), Ok(()));
+        assert_eq!(clean.validate_direct(&turns), Ok(()));
+        for nmi in [
+            Received {
+                level: 0,
+                ..Inputs::NMI_HIGH
+            },
+            Received {
+                edge_id: 1,
+                ..Inputs::NMI_HIGH
+            },
+        ] {
+            let lines = Lines {
+                nmi,
+                ..Lines::QUIET
+            };
+            let mut image = clean;
+            image.inputs[chip] = Some(InputChange { at: TICK, lines });
+            reject(&image);
+            image.inputs[chip] = None;
+            image.lines[chip] = lines;
+            reject(&image);
+        }
+
+        // A completed pulse would leave the pin high but the edge pending.
+        // Neither the CPU alone nor a matching board record can supply it.
+        for edge_id in [1, u64::MAX] {
+            let mut pins = QUIET;
+            pins.nmi.edge_id = edge_id;
+            pair.cpu[chip].observe_pins_at(&pins, 0);
+            let mut image = pair.state();
+            assert_eq!(image.cpu[chip].nmi_seen(), edge_id);
+            reject(&image);
+            image.lines[chip].nmi = pins.nmi;
+            reject(&image);
+        }
+    }
+}
+
+#[test]
 fn external_input_frontier_times_a_sleeping_nmi_from_delivery() {
+    // Inject an edge only to exercise the scheduler. No 32X source drives it.
     let mut system = seed([sleep_program(), sleep_program()]);
     let at = 7000;
     run_pair(&mut system, &mut Play, at);
     let pair = &mut system.machine.sys.slot.island.pair;
     assert!(pair.dormant[1]);
-    let mut lines = pair.lines[1];
-    lines.nmi = false;
+    let mut lines = Lines::from(pair.lines[1]);
+    lines.nmi = Received {
+        level: 0,
+        since: at,
+        edge_id: 1,
+    };
     pair.schedule_lines(1, at, lines);
     run_pair(&mut system, &mut Play, at + 1);
     let due = at + 2 * TICK;
@@ -2864,7 +2982,7 @@ fn reset_at_dma_effect_discards_the_dma_receipt() {
     run_pair(&mut system, &mut Play, at + 1);
     let pair = &mut system.machine.sys.slot.island.pair;
     let due = pair.records[CHIP].pending_effect().unwrap();
-    let mut lines = pair.lines[0];
+    let mut lines = Lines::from(pair.lines[0]);
     lines.reset = AsyncIn {
         level: 1,
         since: due,
@@ -2894,7 +3012,7 @@ fn reset_preserves_a_granted_on_chip_register_write() {
         }
         let due = record.pending_effect().unwrap();
         let at = due - TICK;
-        let mut lines = pair.lines[0];
+        let mut lines = Lines::from(pair.lines[0]);
         lines.reset = AsyncIn {
             level: 1,
             since: at,
@@ -2982,7 +3100,7 @@ fn boot_comm_uncontested_grant_is_in_the_cpu_at_the_next_cut() {
     let mut system = boot_machine(1);
     // Hold the slave at reset so the master's real COMM select has no wait.
     let pair = &mut system.machine.sys.slot.island.pair;
-    let mut lines = pair.lines[1];
+    let mut lines = Lines::from(pair.lines[1]);
     lines.reset = AsyncIn {
         level: 1,
         since: 0,
@@ -3003,7 +3121,7 @@ fn boot_comm_uncontested_grant_is_in_the_cpu_at_the_next_cut() {
         assert_eq!((req.request.edge, record.timing().grant), (grant, grant));
         let end = grant + 3 * TICK;
         let pending = pair.cpu[0].state().pending_transfers()[0].unwrap();
-        assert_eq!(pending.req, req);
+        assert_eq!(board_request(pending.req), req);
         assert!(pending.granted);
         assert_eq!(pending.next, end);
         let observed = Reservation {

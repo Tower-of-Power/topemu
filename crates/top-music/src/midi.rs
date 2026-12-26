@@ -269,7 +269,7 @@ fn is_percussion_channel(target: System, channel: usize) -> bool {
         System::Sms | System::Gg | System::Sg1000 | System::SmsFm | System::Gb => channel == 3,
         System::SmsFmRhythm => channel == 3 || channel >= 10,
         System::Ngcd | System::NeoGeo => channel >= 7,
-        System::A2600 | System::Ngp | System::Lynx => false,
+        System::A2600 | System::A7800 | System::Ngp | System::Lynx => false,
     }
 }
 
@@ -346,7 +346,7 @@ fn instrument_default_volume(instrument: &Instrument, vol_max: u8) -> u8 {
         Instrument::Psg(psg) => psg.volume.min(vol_max),
         Instrument::Ym2413(opll) => opll.volume.min(vol_max),
         Instrument::Rhythm(rhythm) => rhythm.volume.min(vol_max),
-        Instrument::Tia(tia) => tia.volume.min(vol_max),
+        Instrument::Tia(tia) | Instrument::Pokey(tia) => tia.volume.min(vol_max),
         Instrument::Lynx(lynx) => lynx.volume.min(vol_max),
         Instrument::Gb(gb) => gb.volume.min(vol_max),
     }
@@ -1086,9 +1086,17 @@ fn default_psg() -> (u8, Instrument) {
 
 fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
     // Kind tags: 0 = FM, 1 = PSG, 2 = YM2413, 3 = rhythm, 4 = TIA, 5 = Lynx,
-    // 6 = GB pulse, 7 = GB wave, 8 = GB noise.
+    // 6 = GB pulse, 7 = GB wave, 8 = GB noise, 9 = POKEY.
     match target {
-        System::A2600 => (
+        System::A7800 if channel >= 2 => (
+            9,
+            Instrument::Pokey(crate::PokeyInstrument {
+                waveform: 10,
+                volume: 15,
+                macros: BTreeMap::new(),
+            }),
+        ),
+        System::A2600 | System::A7800 => (
             4,
             Instrument::Tia(TiaInstrument {
                 waveform: 12,

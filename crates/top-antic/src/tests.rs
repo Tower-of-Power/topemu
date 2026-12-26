@@ -836,6 +836,70 @@ fn refresh_holds_cpu_writes_through_the_whole_slot() {
 }
 
 #[test]
+fn memory_slots_match_split_dma_in_every_mode() {
+    let mut real_fetches = 0;
+    let mut virtual_fetches = 0;
+    let mut refreshes = 0;
+    for mode in 0..16 {
+        let read = |address: u16| {
+            if (0x4000..=0x43ff).contains(&address) {
+                mode | 0xd0
+            } else {
+                let [lo, hi] = address.to_le_bytes();
+                lo.wrapping_mul(37) ^ hi
+            }
+        };
+        let mut split = at_line(8, 0x3f);
+        split.s.dlist = 0x4000;
+        split.s.scan = 0x5ff0;
+        let mut fast = chip();
+        fast.load_scalars(&split.s);
+        for line in 0..19 {
+            for cycle in 0..SLOTS_PER_LINE {
+                let bus = cycle.wrapping_mul(71) ^ line;
+                let write = match (line, cycle) {
+                    (1, 23) => Some((4, 7)),    // move the stop comparator
+                    (2, 41) => Some((0, 0x3c)), // virtual fetches
+                    (3, 60) => Some((0, 0x3e)),
+                    (4, 20) => Some((9, 0x84)), // delayed CHBASE
+                    (5, 37) => Some((10, 0)),   // grace, hold, release
+                    (6, 90) => Some((4, 2)),
+                    _ => None,
+                };
+                let expected = step(&mut split, bus, read, write);
+                let before = fast.s;
+                let preview = fast.memory_slot();
+                assert_eq!(fast.s, before);
+                if let Some((start, address)) = preview
+                    && write.is_none()
+                {
+                    assert_eq!(start, expected.start);
+                    assert_eq!(address, expected.playfield);
+                    assert_eq!(expected.pm, None);
+                    let plan = fast.slots[usize::from(cycle)];
+                    real_fetches += usize::from(address.is_some());
+                    virtual_fetches += usize::from(
+                        address.is_none() && plan & (NAME | GLYPH | dma::BITMAP | REPLAY) != 0,
+                    );
+                    refreshes += usize::from(start.refresh);
+                    let sample = if start.refresh {
+                        0xa5
+                    } else {
+                        address.map_or(bus, read)
+                    };
+                    assert_eq!(fast.advance_memory_slot(sample), expected.an);
+                } else {
+                    assert_eq!(step(&mut fast, bus, read, write), expected);
+                }
+                assert_eq!(fast.s, split.s, "mode {mode}, line {line}, cycle {cycle}");
+                assert_eq!(fast.slots, split.slots);
+            }
+        }
+    }
+    assert!(real_fetches > 0 && virtual_fetches > 0 && refreshes > 0);
+}
+
+#[test]
 fn plain_slot_matches_split_phases_under_register_traffic_in_all_modes() {
     let mut random = 0x59e2_4d75_u32;
     let mut byte = || {

@@ -415,6 +415,45 @@ mod cartridge_sound {
     }
 
     #[test]
+    fn music_driver_replays_pokey_and_tia_on_sally() {
+        use top_music::{compiler, format, rom::a7800};
+
+        let song = format::read_song(include_str!(
+            "../../../top-music/tests/fixtures/a7800.topsong"
+        ))
+        .unwrap();
+        let music = compiler::a7800::compile(&song, 0, compiler::Options::default()).unwrap();
+        let stream = a7800::pack(&music.fields, music.loop_field, 0xf200).unwrap();
+        // The fixture enters 7800 mode at $F000. Run the default replay at
+        // $F100 with the stream at $F200 and inspect both chips after RTS.
+        let mut program = vec![
+            0xa2, 0xff, 0x9a, // Set the stack pointer.
+            0xa9, 0, 0xa2, 0xf2, // Stream in A/X.
+            0x20, 0, 0xf1, // JSR ts_init.
+            0x20, 0x1d, 0xf1, // JSR ts_frame.
+            0x4c, 0x11, 0xf0, // Idle at $F011.
+        ];
+        program.resize(0x100 - ENTER_7800.len(), 0xea);
+        program.extend_from_slice(a7800::REPLAY);
+        program.resize(0x200 - ENTER_7800.len(), 0xea);
+        program.extend_from_slice(&stream);
+        let mut system = fitted(
+            Pokey::At0450,
+            Irq::default(),
+            &program,
+            A7800TimingProfile::Ntsc,
+        );
+        run(&mut system, 100_000);
+        let chip = system.a7800_pokey_debug()[0].unwrap();
+        assert_eq!(chip.skctl, 3);
+        assert_eq!(chip.audctl, 0x50);
+        assert_eq!(chip.audf, [0xeb, 7, 0, 0]);
+        assert_eq!(chip.audc, [0, 0xa8, 0, 0]);
+        let voice = system.machine().bus.tia.audio.view().channels[0];
+        assert_eq!((voice.control, voice.frequency, voice.volume), (12, 11, 12));
+    }
+
+    #[test]
     fn pokey_decode_and_mirrors_are_visible_to_both_bus_masters() {
         for (fit, base, mirror, index) in [
             (Pokey::At0440, 0x0440, 0x0440, 1),

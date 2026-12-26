@@ -131,8 +131,9 @@ fn found(plugged: &[(DevicePath, &DeviceDecl)]) -> Vec<Declared> {
 pub fn default_key_sources(
     plugged: &[(DevicePath, &DeviceDecl)],
     path: DevicePath,
+    older: &[Binding],
 ) -> Vec<Vec<HostSource>> {
-    super::keys::defaults(&found(plugged), path)
+    super::keys::defaults(&found(plugged), path, older)
 }
 
 /// The default key-picker button for the device at `path` (ADR-0067 §5.3):
@@ -146,7 +147,7 @@ pub fn default_picker(
     bindings: &DeclaredBindings,
 ) -> Option<Control> {
     let devices = found(plugged);
-    let players = players(&devices);
+    let players = super::key_players(&devices, older);
     let (target, &player) = devices
         .iter()
         .zip(&players)
@@ -182,7 +183,7 @@ pub fn default_picker(
         let Some(keys) = device.keys else {
             return Vec::new();
         };
-        let key_defaults = super::keys::defaults(&devices, device.path);
+        let key_defaults = super::keys::defaults(&devices, device.path, older);
         keys.keys
             .iter()
             .zip(key_defaults)

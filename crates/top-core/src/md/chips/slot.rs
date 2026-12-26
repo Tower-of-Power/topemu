@@ -135,8 +135,15 @@ impl SlotContents {
         route
     }
 
-    pub(in crate::md) fn linear_rom(&self, addr: u32) -> Option<top_cart::LinearRom<'_>> {
-        self.cart.native()?.linear_rom(addr)
+    pub(in crate::md) fn linear_rom(&self, route: Route) -> Option<top_cart::LinearRom<'_>> {
+        let cart = self.cart.native()?;
+        if route.target == Target::Svp {
+            // The chip drives its own image without the cartridge mirror
+            // mask. A patch needs the same overlay as sample_svp.
+            let bytes = self.svp.as_ref()?.host_rom(route.address)?;
+            return (!cart.rom_patched()).then(|| top_cart::LinearRom::new(bytes, u32::MAX));
+        }
+        cart.linear_rom(route.address)
     }
 
     pub(in crate::md) fn selects_save(&self, address: u32, req: &CycleReq) -> bool {

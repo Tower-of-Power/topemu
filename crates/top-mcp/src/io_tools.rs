@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sessions, controls, pictures and saved states.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -54,14 +57,32 @@ pub(crate) fn open_session(server: &mut Server, args: &Args) -> Result<Output> {
     open(server, args, true)
 }
 
+pub(crate) fn libretro_cores(server: &mut Server, _: &Args) -> Result<Output> {
+    let cores: Vec<_> = server
+        .opener
+        .libretro_cores()?
+        .into_iter()
+        .map(|core| {
+            json!({"id":core.id,"path":core.path,"name":core.name,"extensions":core.extensions})
+        })
+        .collect();
+    Ok(json!({"cores":cores}).into())
+}
+
 fn open_machine(
     server: &mut Server,
     args: &Args,
-    path: &std::path::Path,
-    allow_native: bool,
+    path: &Path,
+    explicit_open: bool,
 ) -> Result<Backend> {
-    if args.text("system") == Some("native") {
-        if !allow_native || !server.native_ports {
+    let system = args.text("system");
+    if args.has("core") && system != Some("libretro") {
+        return Err(ToolError::new(
+            "The core argument requires system libretro.",
+        ));
+    }
+    if system == Some("native") {
+        if !explicit_open || !server.native_ports {
             return Err(ToolError::new(
                 "Native executables require session.open with native port support enabled.",
             ));
@@ -82,17 +103,30 @@ fn open_machine(
     {
         return Err(ToolError::new("Process arguments require system native."));
     }
-    server
-        .opener
-        .open(&LoadRequest {
-            path: path.to_owned(),
-            system: args.text("system").map(str::to_owned),
-            bios: args.text("bios").map(PathBuf::from),
-            base_dir: args.text("base_dir").map(PathBuf::from),
-            a8: args.any("a8").cloned(),
-            options: parse_options(args.any("options"))?,
-        })
-        .map(Backend::Host)
+    let request = LoadRequest {
+        path: path.to_owned(),
+        system: system.map(str::to_owned),
+        bios: args.text("bios").map(PathBuf::from),
+        base_dir: args.text("base_dir").map(PathBuf::from),
+        a8: args.any("a8").cloned(),
+        options: parse_options(args.any("options"))?,
+    };
+    if system == Some("libretro") {
+        if !explicit_open || args.has("a8") {
+            return Err(ToolError::new(
+                "Use session.open with system libretro, core and rom, without a8 options.",
+            ));
+        }
+        let core = args
+            .text("core")
+            .filter(|core| !core.trim().is_empty())
+            .ok_or_else(|| ToolError::new("Give a core ID or path from libretro.cores."))?;
+        return server
+            .opener
+            .open_libretro(Path::new(core), &request)
+            .map(Backend::Host);
+    }
+    server.opener.open(&request).map(Backend::Host)
 }
 
 fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> {

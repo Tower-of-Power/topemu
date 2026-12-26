@@ -21,7 +21,7 @@ topemu --mcp [--config PATH] [--bios-dir DIR]
 topemu --mcp-script FILE [--config PATH] [--bios-dir DIR]
 ```
 
-- `--config` reads a desktop settings file. Without it, the defaults apply.
+- `--config` reads a desktop settings file. Without it, built-in systems use their defaults. Hosted core discovery reads the desktop’s `[libretro]` settings.
 - `--bios-dir` is the firmware folder. Without it, the server uses the folder
   the desktop app uses. The `bios` argument of `session.load_rom` wins over both.
 
@@ -57,6 +57,39 @@ for cross-port comparisons, and address any session by handle or alias via the
 `session` argument (or switch the default with `session.select`). Saves are
 discarded unless `base_dir` is given.
 
+## Hosted libretro cores
+
+Run only trusted libraries. They execute inside the server with its permissions.
+`libretro.cores` lists IDs, paths, names and advertised extensions without
+executing code. It scans the [desktop core folders](../specs/libretro-host.md#desktop-and-headless-launch)
+on each call. Use `TOP_DATA_DIR` to select an isolated data root for automation.
+
+For a comparison, send these tools and arguments to the same server.
+
+```text
+libretro.cores   {}
+session.open     {"name":"ours","system":"md","path":"/games/demo.md"}
+session.open     {"name":"ref","system":"libretro","core":"genesis_plus_gx","rom":"/games/demo.md"}
+compare.step     {"a":"ours","b":"ref","frames":60,"input_a":{"buttons":["start"]},"input_b":{"buttons":["start"]}}
+compare.frames   {"a":"ours","b":"ref","diff_path":"diff.png"}
+compare.audio    {"a":"ours","b":"ref"}
+video.screenshot {"session":"ref","path":"reference.png"}
+mem.spaces       {"session":"ref"}
+mem.read         {"session":"ref","region":"system_ram","offset":0,"len":16}
+session.close    {"session":"ref"}
+```
+
+`core` accepts a file path or a library stem with or without `_libretro`.
+`rom` is an alias for `path`. Use `options` for launch overrides and
+`base_dir` for persistent saves. Each library image can host one session
+at a time. Closing it releases the image and leaves other sessions running.
+
+Hosted cores step by frame. Use RetroPad names with `input.set` or
+`compare.step`. The screenshot and comparison hashes cover native RGB pixels.
+`mem.spaces` lists read-only `system_ram`, `save_ram` and `map_0`, `map_1`, …
+for the buffers and descriptors the core exposes. Offsets count from the
+start of each readable slice. CPU debugging requires a processor probe.
+
 ## Native PC ports
 
 Use `session.open` with `{"system":"native","path":"/ports/demo","name":"pc"}`
@@ -91,6 +124,7 @@ emulated processor.
 | Time | `run.step_frames`, `run.step_until`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
 | Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
 | Memory | `mem.spaces`, `mem.read`, `mem.write`, `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Hosted libretro | `libretro.cores` |
 | Native ports | `native.inspect` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
 | Watchpoints | `watchpoint.create`, `watchpoint.list`, `watchpoint.delete`, and `watch.create`, `watch.list`, `watch.clear`, `watch.delete` |

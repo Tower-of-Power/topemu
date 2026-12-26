@@ -19,7 +19,7 @@ use top_runtime::{
     family::FAMILIES,
     input::{InputProvider, StickCalibration},
 };
-use top_session::{A5200_KEYPAD, jag::KEYPAD as JAG_KEYPAD};
+use top_session::A5200_KEYPAD;
 use top_ui::{
     ColorImage, TextureHandle, TextureOptions, Ui,
     calibration::{Calibration, CalibrationAction, CalibrationModel},
@@ -65,12 +65,10 @@ const JAG_OVERLAY_KEY: &str = "jag_keypad_overlay";
 /// The same for the Odyssey² keyboard, whose games came with overlays.
 const ODYSSEY2_OVERLAY_KEY: &str = "odyssey2_keyboard_overlay";
 
-/// The games that have a panel of keys on screen. The Jaguar still has a
-/// command of its own to the runtime (ADR-0067 step 12).
+/// The games that have a panel of keys on screen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum KeypadKind {
     Atari5200,
-    Jaguar,
     /// A family that declares its ports, with the keys of its first device.
     Declared(&'static DeviceKeys),
 }
@@ -79,7 +77,6 @@ impl KeypadKind {
     const fn keys(self) -> &'static DeviceKeys {
         match self {
             Self::Atari5200 => &A5200_KEYPAD,
-            Self::Jaguar => &JAG_KEYPAD,
             Self::Declared(keys) => keys,
         }
     }
@@ -234,41 +231,17 @@ type RunningKeypad = (
     Option<&'static str>,
 );
 
-/// The jack a path names. These controllers sit directly in the console.
+/// The jack index of a top-level controller port.
 fn jack(path: DevicePath) -> u8 {
     u8::try_from(path.port).unwrap_or(0)
 }
 
-/// The runtime command for the keys held on screen. None of a Jaguar keypad's
-/// codes is above 15.
-pub(super) fn keys_command(kind: KeypadKind, path: DevicePath, down: KeySet) -> Command {
-    let port = jack(path);
-    let [keys, ..] = down.0;
-    let pad = u16::try_from(keys).unwrap_or(0);
-    match kind {
-        KeypadKind::Jaguar => Command::JagKeypad { port, keys: pad },
-        KeypadKind::Atari5200 | KeypadKind::Declared(_) => Command::PanelKeys { path, down },
-    }
+/// The runtime command for the keys held on screen.
+pub(super) const fn keys_command(path: DevicePath, down: KeySet) -> Command {
+    Command::PanelKeys { path, down }
 }
 
 impl super::Running {
-    /// The Jaguar ports whose controller has a keypad: the pad, Team Tap and
-    /// the two rotaries.
-    fn jag_keypad_ports(&self) -> Vec<DevicePath> {
-        if self.family != top_content::Family::Jaguar {
-            return Vec::new();
-        }
-        let status = self.core.runtime.status();
-        (0..)
-            .zip([status.port_one_device, status.port_two_device])
-            .filter_map(|(port, device)| {
-                (1..=4)
-                    .contains(&device.unwrap_or_default())
-                    .then_some(DevicePath::port(port))
-            })
-            .collect()
-    }
-
     /// The keypad this game's controllers have, and the places that have it.
     pub(super) fn keypad(&self) -> Option<RunningKeypad> {
         let of = |kind: KeypadKind, ports: Vec<DevicePath>, labels| {
@@ -277,9 +250,6 @@ impl super::Running {
         };
         if let Some(running) = self.a5200 {
             return of(KeypadKind::Atari5200, running.ports(), running.labels);
-        }
-        if self.family == top_content::Family::Jaguar {
-            return of(KeypadKind::Jaguar, self.jag_keypad_ports(), None);
         }
         let (_, family) = FAMILIES
             .iter()
@@ -321,6 +291,8 @@ pub(super) struct A5200Model {
     position: [i16; 2],
     /// Whether typing mode is available and active on the shown device (H4).
     typing: Option<bool>,
+    /// A detachable keyboard can be connected from the open panel.
+    attached: Option<bool>,
 }
 
 pub(super) fn ui_key_names(cards: &[top_runtime::family::KeyNames]) -> Vec<KeyCardNames> {
@@ -420,6 +392,7 @@ impl A5200Desk {
                     card_area: model.card_area,
                     calibrate: model.calibrate,
                     typing: model.typing,
+                    attached: model.attached,
                 },
             );
         }
@@ -524,6 +497,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             card_area,
             position,
             typing,
+            attached: game.core.runtime.status().a8_keyboard,
         })
     }
 }
@@ -570,6 +544,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 KeypadAction::SetTyping { path, active } => {
                     self.set_typing(active.then_some(path));
                 }
+                KeypadAction::Attach => self.set_xegs_keyboard(true),
                 KeypadAction::ChoosePicture => self.a5200.choose_picture = true,
                 KeypadAction::RemovePicture => {
                     if let Some((game_key, path, keys)) = self.active_keypad_device() {
@@ -606,8 +581,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 
     /// Tell the running game which on-screen keys are held on a controller.
     fn send_keys(&mut self, path: DevicePath, keys: KeySet) {
-        if let Some((kind, ..)) = self.game.as_ref().and_then(super::Running::keypad) {
-            self.send_controller(keys_command(kind, path, keys));
+        if self
+            .game
+            .as_ref()
+            .and_then(super::Running::keypad)
+            .is_some()
+        {
+            self.send_controller(keys_command(path, keys));
         }
     }
 
@@ -739,27 +719,40 @@ mod tests {
 
     #[test]
     fn every_key_of_a_panel_reaches_the_command_of_its_game() {
-        for kind in [
-            KeypadKind::Atari5200,
-            KeypadKind::Jaguar,
-            KeypadKind::Declared(&top_session::odyssey2::KEYBOARD),
-            KeypadKind::Declared(&top_session::coleco::HAND_KEYS),
-            KeypadKind::Declared(&top_session::intv::KEYS),
+        let tap_socket = DevicePath {
+            port: 0,
+            sockets: [2, 0, 0],
+        };
+        for (kind, path) in [
+            (KeypadKind::Atari5200, DevicePath::port(1)),
+            (
+                KeypadKind::Declared(&top_session::jag::KEYPAD),
+                DevicePath::port(1),
+            ),
+            (KeypadKind::Declared(&top_session::jag::KEYPAD), tap_socket),
+            (
+                KeypadKind::Declared(&top_session::odyssey2::KEYBOARD),
+                DevicePath::CONSOLE,
+            ),
+            (
+                KeypadKind::Declared(&top_session::SC_KEYBOARD),
+                DevicePath::CONSOLE,
+            ),
+            (
+                KeypadKind::Declared(&top_session::coleco::HAND_KEYS),
+                DevicePath::port(1),
+            ),
+            (
+                KeypadKind::Declared(&top_session::intv::KEYS),
+                DevicePath::port(1),
+            ),
         ] {
             for key in kind.keys().keys {
-                let bit = 1_u64 << key.code;
-                let pad = u16::try_from(bit);
-                let expected = match kind {
-                    KeypadKind::Jaguar => Command::JagKeypad {
-                        port: 1,
-                        keys: pad.unwrap(),
-                    },
-                    KeypadKind::Atari5200 | KeypadKind::Declared(_) => Command::PanelKeys {
-                        path: DevicePath::port(1),
-                        down: KeySet::EMPTY.with(key.code),
-                    },
+                let expected = Command::PanelKeys {
+                    path,
+                    down: KeySet::EMPTY.with(key.code),
                 };
-                let sent = keys_command(kind, DevicePath::port(1), KeySet::EMPTY.with(key.code));
+                let sent = keys_command(path, KeySet::EMPTY.with(key.code));
                 assert_eq!(format!("{sent:?}"), format!("{expected:?}"));
             }
         }

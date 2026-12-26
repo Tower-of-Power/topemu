@@ -34,6 +34,20 @@ pub(super) fn with_keypad(held: Pad, keys: u16) -> Pad {
     merge(held, keypad, BUTTON_BITS.map(|bits| !bits))
 }
 
+/// The twelve keypad bits currently held on `pad` (bit `3 * row + column`
+/// for `1 2 3`, `4 5 6`, `7 8 9`, `* 0 #`), inverse of [`with_keypad`].
+pub(super) fn keypad_mask(pad: Pad) -> u16 {
+    let mut keys = 0u16;
+    for column in 0..3 {
+        for row in 0..4 {
+            if pad.rows[column + 1] & (1 << (3 - row)) != 0 {
+                keys |= 1 << (3 * row + column);
+            }
+        }
+    }
+    keys
+}
+
 fn merge(held: Pad, sample: Pad, mask: [u8; 4]) -> Pad {
     Pad {
         rows: core::array::from_fn(|row| {
@@ -112,7 +126,9 @@ mod tests {
             let mut expected = [0; 4];
             expected[matrix_row] = 1 << line;
             assert_eq!(pad.rows, expected);
+            assert_eq!(keypad_mask(pad), 1 << (3 * row + column));
         }
+        assert_eq!(keypad_mask(with_keypad(Pad::default(), 0x0fff)), 0x0fff);
         assert_eq!(keypad_keys([8, 0, 0, 0]), None);
     }
 

@@ -197,13 +197,17 @@ fn read(probe: &dyn Probe, place: &Space, start: u64, len: u64) -> Result<Vec<u8
     Ok(bytes)
 }
 
-fn check_region(machine: &Backend, args: &Args) -> Result<()> {
-    if args.has("region") && (args.has("memory") || !matches!(machine, Backend::Native(_))) {
+fn regions<'a>(
+    machine: &'a mut Backend,
+    args: &Args,
+) -> Result<Option<&'a mut dyn crate::RegionMemory>> {
+    let regions = machine.region_memory();
+    if args.has("region") && (args.has("memory") || regions.is_none()) {
         return Err(ToolError::new(
-            "Use region only on a native session and omit memory.",
+            "Use region only on a native or hosted session and omit memory.",
         ));
     }
-    Ok(())
+    Ok(regions)
 }
 
 pub(crate) fn read_tool(server: &mut Server, args: &Args) -> Result<Output> {
@@ -218,8 +222,7 @@ pub(crate) fn read_tool(server: &mut Server, args: &Args) -> Result<Output> {
     let memory = args.text("memory").map(str::to_owned);
     let session = server.session()?;
     let prefix = session.memory_prefix();
-    check_region(&session.machine, args)?;
-    let (name, start, bytes) = if let Backend::Native(port) = &mut session.machine {
+    let (name, start, bytes) = if let Some(port) = regions(&mut session.machine, args)? {
         let (region, start) = port.range(args, &prefix, &address, len, false)?;
         let bytes = port.read(region.id, start, len)?;
         (region.name, start, bytes)
@@ -261,8 +264,7 @@ pub(crate) fn write_tool(server: &mut Server, args: &Args) -> Result<Output> {
     let session = server.session()?;
     let prefix = session.memory_prefix();
     let cut = session.machine.cut();
-    check_region(&session.machine, args)?;
-    let (name, start, written, back) = if let Backend::Native(port) = &mut session.machine {
+    let (name, start, written, back) = if let Some(port) = regions(&mut session.machine, args)? {
         let len = bytes.len() as u64;
         let (region, start) = port.range(args, &prefix, &address, len, true)?;
         port.write(region.id, start, bytes.clone())?;
@@ -309,7 +311,7 @@ pub(crate) fn write_tool(server: &mut Server, args: &Args) -> Result<Output> {
 pub(crate) fn list_memories(server: &mut Server, _: &Args) -> Result<Output> {
     let session = server.session()?;
     let prefix = session.memory_prefix();
-    let memories = if let Backend::Native(port) = &mut session.machine {
+    let memories = if let Some(port) = session.machine.region_memory() {
         port.regions()?
             .into_iter()
             .map(|region| region.describe(&prefix))

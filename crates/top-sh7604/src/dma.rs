@@ -36,9 +36,10 @@
 //! sibling module headers.
 
 use crate::ubc::{Sample, Ubc};
-use top_bus::{Access, Bus, Cycle, CycleKind, CycleReq, Finish, Limit, Size, Stop};
+use crate::{ProcessorRequest, ProcessorTime};
+use top_bus::{Access, Bus, Cycle, CycleKind, Finish, Limit, Size, Stop};
 use top_state::pod_struct;
-use top_time::{DomainId, SH2_TICKS, Time};
+use top_time::SH2_TICKS;
 /// CHCR bit 6, DREQ select: 0 level, 1 edge.
 const DS: u32 = 0x40;
 /// CHCR bit 5, DREQ level: 0 low or falling, 1 high or rising.
@@ -123,7 +124,7 @@ pub struct Dma {
     beat: u8,
     buffer: [u32; 4],
     seq: u32,
-    req: Option<CycleReq>,
+    req: Option<ProcessorRequest>,
     granted: bool,
     master: Option<u8>,
     pub now: u64,
@@ -138,7 +139,7 @@ pod_struct!(Dma {
     6 => beat: u8 => 0..8,
     7 => buffer: [u32; 4],
     8 => seq: u32,
-    9 => req: Option<CycleReq>,
+    9 => req: Option<ProcessorRequest>,
     10 => granted: bool,
     11 => now: u64,
     12 => unit: Channel,
@@ -182,7 +183,7 @@ impl Dma {
         break_at: None,
     };
     /// Revoke the outstanding record using the identity that posted it.
-    pub(crate) fn abandon(&mut self, bus: &mut impl Bus, edge: u64) {
+    pub(crate) fn abandon(&mut self, bus: &mut impl Bus<ProcessorTime>, edge: u64) {
         let free = self.master.map_or(edge, |master| bus.abandon(master, edge));
         *self = Self {
             seq: self.seq,
@@ -334,7 +335,11 @@ impl Dma {
         }
     }
 
-    pub(crate) fn synchronize_external<B: Bus>(&mut self, bus: &mut B, req: &CycleReq) {
+    pub(crate) fn synchronize_external<B: Bus<ProcessorTime>>(
+        &mut self,
+        bus: &mut B,
+        req: &ProcessorRequest,
+    ) {
         assert!(self.granted && self.req == Some(*req));
         let Access::Granted(timing) = bus.cycle(req) else {
             unreachable!("external DMA ready must reissue its own grant");
@@ -394,7 +399,7 @@ impl Dma {
                     })
         })
     }
-    fn next_request(&mut self, id: u8, domain: DomainId) {
+    fn next_request(&mut self, id: u8) {
         let c = self.unit;
         let size = c.width();
         let len = c.length();
@@ -415,7 +420,7 @@ impl Dma {
         }
         self.master = Some(id);
         self.seq = self.seq.wrapping_add(1);
-        self.req = Some(CycleReq {
+        self.req = Some(ProcessorRequest {
             master: id,
             seq: self.seq,
             kind: if writing {
@@ -430,10 +435,7 @@ impl Dma {
             } else {
                 0
             },
-            request: Time {
-                domain,
-                edge: self.now,
-            },
+            request: ProcessorTime { edge: self.now },
             fc: 0,
             refresh: None,
             extra_clocks: 0,
@@ -450,7 +452,7 @@ impl Dma {
             false
         }
     }
-    fn complete(&mut self, req: CycleReq, cycle: Cycle, ubc: &mut Ubc) {
+    fn complete(&mut self, req: ProcessorRequest, cycle: Cycle, ubc: &mut Ubc) {
         let value = if req.kind.is_write() {
             req.data
         } else {
@@ -496,14 +498,14 @@ impl Dma {
             self.active = false;
         }
     }
-    pub(crate) fn run<B: Bus>(
+    pub(crate) fn run<B: Bus<ProcessorTime>>(
         &mut self,
         bus: &mut B,
         id: u8,
         serial: [bool; 2],
         limit: Limit,
         ubc: &mut Ubc,
-        not_before: Time,
+        not_before: u64,
     ) -> Stop {
         for _ in 0..limit.steps {
             let bound = limit.until.min(bus.until());
@@ -514,7 +516,7 @@ impl Dma {
                 {
                     self.active = false;
                 }
-                let Some((at, i)) = self.next_selection(not_before.edge, serial) else {
+                let Some((at, i)) = self.next_selection(not_before, serial) else {
                     return if self.now >= bound {
                         Stop::Bound
                     } else {
@@ -536,7 +538,7 @@ impl Dma {
                     self.beat = 0;
                     self.active = true;
                 }
-                self.next_request(id, not_before.domain);
+                self.next_request(id);
             }
             let Some(req) = self.req else {
                 return Stop::Dormant;
@@ -566,7 +568,7 @@ impl Dma {
                 }
             }
             #[cfg(feature = "phase-measurement")]
-            bus.phase_step(not_before.edge);
+            bus.phase_step(not_before);
             if B::COUNT_STEPS {
                 bus.step();
             }
@@ -632,12 +634,12 @@ mod tests {
     use top_bus::{CycleStatus, SampleAt};
 
     struct TestBus {
-        request: Option<CycleReq>,
+        request: Option<ProcessorRequest>,
         complete: bool,
     }
 
-    impl Bus for TestBus {
-        fn cycle(&mut self, req: &CycleReq) -> Access {
+    impl Bus<ProcessorTime> for TestBus {
+        fn cycle(&mut self, req: &ProcessorRequest) -> Access {
             assert!(self.request.replace(*req).is_none());
             if !self.complete {
                 return Access::Posted;
@@ -672,14 +674,7 @@ mod tests {
 
     fn step(dma: &mut Dma, bus: &mut TestBus, serial: [bool; 2], until: u64, floor: u64) {
         let mut ubc = Ubc::POWER;
-        dma.run(
-            bus,
-            2,
-            serial,
-            Limit { until, steps: 1 },
-            &mut ubc,
-            Time::md(floor),
-        );
+        dma.run(bus, 2, serial, Limit { until, steps: 1 }, &mut ubc, floor);
     }
 
     #[test]

@@ -124,45 +124,79 @@ last complete JSON line.
 
 ## Input latency
 
-A `frame` row that shows a field for the first time also follows its input.
-All times are on the shared host clock. A field is null, or absent in older
-recordings, when it is unknown or does not apply. A redraw has none of them.
+A new game picture carries the publication its field sampled. Each SDL pump
+publishes a snapshot, even when the controls did not change. The sequence
+and timestamp travel with the controls under the same lock. A redraw,
+preview, repeated picture or rewind contributes no latency samples. The
+desktop enables input timing for a recording or a session diagnostic log.
+The latter prints a summary every five seconds when controls change.
+
+All `_ns` points below use the runtime monotonic clock. Older v1 files can
+omit them. `top-perf` computes intervals from the points when available and
+accepts older files that have only the intervals or no input data. Unknown
+values are null. A backwards interval is unavailable. The CLI gives the
+sample count with each distribution and prints dropped rows separately.
 
 | Field | Meaning |
 |---|---|
-| `input_publication` | Number of the publication of controls that the field latched |
-| `input_change` | Number of the newest control change, only on the first picture that can show it |
-| `dequeue_to_publish_ms` | From reading that change from the SDL queue to offering it to the core |
-| `dequeue_to_latch_ms` | To the start of the first field that latched it |
-| `dequeue_to_return_ms` | To the return of the present call of this picture |
-| `missed_latch` | An earlier field latched after the change was read and before it was published |
-| `latch_to_post_ms` | From this field's latch to handing its picture over |
-| `post_to_take_ms` | From there to the desktop taking the picture |
-| `latch_to_submit_ms` | From this field's latch to just before the present call |
+| `input_publication`, `input_published_ns` | Sequence and publication time of the snapshot the displayed field consumed |
+| `field_latched_ns` | When that field sampled the controls under the SDL provider lock |
+| `mailbox_posted_ns`, `mailbox_taken_ns` | Handoff to the mailbox and selection by the desktop, before conversion |
+| `present_submitted_ns`, `host_ns` | Immediately before and after the backend's final present call |
+| `publish_to_return_ms` | Age of the consumed snapshot at swap return, including idle pumps |
+| `input_change` | Sequence of the newest change, once on the first picture that can show it |
+| `change_dequeued_ns`, `change_published_ns` | Application dequeue of that change and the first publication that offered it |
+| `change_latched_ns` | First field that consumed the change, even if its picture was overwritten |
+| `dequeue_to_publish_ms`, `dequeue_to_latch_ms`, `dequeue_to_return_ms` | Age of the change at first publication, first latch and swap return |
+| `missed_latch`, `missed_latches` | Whether a poll missed the change and how many eligible polls fell between dequeue and publication |
+| `latch_to_post_ms`, `post_to_take_ms`, `latch_to_submit_ms` | Intervals for the displayed field, using its own latch |
 
-`top-perf` prints how many samples stand behind these columns and how many
-latches were missed, then their p50/p95/p99 with the other columns. The session
-diagnostic log has one summary line for each five seconds with a change.
+For example, a change dequeued at 10 ms and first latched at 16 ms can
+survive an overwritten picture. Suppose the next field samples a 30 ms
+publication at 32 ms. Its present call starts at 35 ms and returns at 48 ms.
+The change took 6 ms to latch and 38 ms to return. The displayed field
+took 3 ms to submit and its snapshot was 18 ms old at return.
 
-What the numbers do not say:
+Only game key and button transitions are numbered. Analog sticks, pointer
+events, captured typing and keys directed to a separate tool window are
+excluded. Turning timing on or off discards in-flight timestamps. A tap
+across that boundary still reaches the game. If a partial cancellation
+leaves the newest change ambiguous, its timing is omitted.
 
-* The first time is when the application **reads** the event. The device, the
-  system and SDL's queue can hold it before that. An event that waited in the
-  queue during a swap is not counted as a missed latch, because its arrival
-  time is not known.
-* The last time is when the present call returns, not when the display shows
-  the picture.
-* Only buttons and keys that reach the game are numbered. Sticks, pointer
-  devices and captured keyboards are not. If several changes arrive before one
-  field, the newest is followed.
-* A picture that is overtaken before it is shown hands its change to the one
-  that replaced it. A change from before a pause, a load or another playback
-  jump is dropped, and so is one whose picture was never drawn because the
-  window was hidden.
+Start and Select retain their original dequeue times through chord detection.
+A short buffered tap can deliver its press and release on successive polls.
+A pause, load or other timeline jump discards old changes. The driver keeps
+the last 64 eligible polls. If that history is too short to count all
+misses, the count is unavailable.
+The CLI sums known counts across recorded changes and reports missing ones.
 
-Button to screen, including the device and the panel, needs an external test:
-film the controller and the screen at a high frame rate, or use a light sensor
-on the screen. Keep that result apart from these columns.
+SDL dequeue measures when the application read the event. Device latency,
+OS arrival and time spent in SDL's queue are unknown. In particular a
+dequeue just after a swap cannot establish that the event waited during
+the swap. The CLI reports that count as unavailable. Swap return is a CPU
+boundary and says nothing about when the panel scanned out the picture.
+
+### Checking the measurement
+
+The headless runtime test
+`latency_press_to_color_agrees_with_and_without_recording_in_both_pacing_modes`
+alternates a synthetic pad, checks the resulting pixel and exact virtual
+intervals, and compares audio/video digests. It prints host elapsed time
+with the recording sink off and on. This includes test synchronization and
+excludes disk writes. Use the same release build, game, scene and display
+for a desktop overhead comparison. Compare the session log frame times
+with recording off and on. Record 120 seconds of taps at 60 Hz with VSync
+on, repeat with VSync off, and keep each file's latency counts, percentiles
+and drop count. For a comparison with the earlier pump order, use a build
+with the same trace and the pump order from before #2191.
+
+### Optional external button-to-screen test
+
+Film the button contact indicator and a fixed patch of the display in one
+high-speed shot, or timestamp the electrical contact and a light sensor on
+the same clock. Use a scene that changes that patch on a press. Repeat
+across refresh phases and report the camera period or sensor resolution,
+display mode and contact-to-light distribution separately from the trace.
 
 ## Accounting and presentation boundaries
 

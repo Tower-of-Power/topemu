@@ -821,3 +821,17 @@ fn remap_rejects_equivalent_names_for_different_roms() {
     assert_eq!(fs::read(index).unwrap(), before);
     assert_eq!(layout(scratch.path()).root(), folders.base);
 }
+
+#[test]
+fn startup_prepares_empty_libretro_folder_under_active_root() {
+    let dir = tempfile::tempdir().unwrap();
+    for product in ["TopEmu", LEGACY_DOCUMENTS_NAME] {
+        let root = dir.path().join("Documents").join(product);
+        let folders = Folders::load(root.clone(), dir.path().join("legacy")).unwrap();
+        let (_config, notes) = folders.start().unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(folders.default_cores(), root.join("Libretro"));
+        assert_eq!(fs::read_dir(root.join("Libretro")).unwrap().count(), 0);
+        assert!(!root.join("Cores").exists());
+    }
+}

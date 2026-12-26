@@ -3,12 +3,6 @@
 use super::{Button, Control, Layout};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The Jaguar keypad's action names, in [`super::JAG_KEYPAD_LEGENDS`] order.
-const JAG_KEYPAD_NAMES: [&str; 12] = [
-    "Keypad 1", "Keypad 2", "Keypad 3", "Keypad 4", "Keypad 5", "Keypad 6", "Keypad 7", "Keypad 8",
-    "Keypad 9", "Keypad *", "Keypad 0", "Keypad #",
-];
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Profile {
     Md3,
@@ -42,9 +36,6 @@ pub enum Profile {
     PceMultitap,
     PcfxPad,
     PcfxMouse,
-    /// The twelve keys of a Jaguar pad. Its directions and buttons are the
-    /// Jaguar binding layout.
-    JagKeypad,
     Activator,
 }
 
@@ -81,7 +72,6 @@ impl Profile {
         Self::PceMultitap,
         Self::PcfxPad,
         Self::PcfxMouse,
-        Self::JagKeypad,
         Self::Activator,
     ];
 
@@ -119,7 +109,6 @@ impl Profile {
             Self::PceMultitap => "TurboTap (Players 2–5)",
             Self::PcfxPad => "PC-FX pad",
             Self::PcfxMouse => "PC-FX mouse",
-            Self::JagKeypad => "Jaguar keypad",
             Self::Activator => "Activator",
         }
     }
@@ -158,7 +147,6 @@ impl Profile {
             Self::PceMultitap => "pce-multitap",
             Self::PcfxPad => "pcfx-pad",
             Self::PcfxMouse => "pcfx-mouse",
-            Self::JagKeypad => "jag-keypad",
             Self::Activator => "activator",
         }
     }
@@ -205,8 +193,6 @@ impl Profile {
             (Layout::PcEngine, Some(_)) => Some(Self::PcePad),
             (Layout::PcFx, Some(top_session::PCFX_PAD)) => Some(Self::PcfxPad),
             (Layout::PcFx, Some(top_session::PCFX_MOUSE)) => Some(Self::PcfxMouse),
-            // Standard pad, Team Tap and the two rotaries all have a keypad.
-            (Layout::Jaguar, Some(1..=4)) => Some(Self::JagKeypad),
             _ => None,
         }
     }
@@ -246,11 +232,6 @@ impl Profile {
             pad(Right, "Right"),
         ];
         match self {
-            Self::JagKeypad => (super::JAG_KEYPAD_FIRST..)
-                .zip(JAG_KEYPAD_NAMES)
-                .enumerate()
-                .map(|(key, (action, name))| (action, name, super::jag_keypad_key(0, key)))
-                .collect(),
             Self::TenKey => top_host_api::keyboard::TEN_KEYS
                 .iter()
                 .map(|&(bit, name, usage, _)| (bit, name, Some(usage)))

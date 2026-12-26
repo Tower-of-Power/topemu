@@ -82,6 +82,35 @@ pub(super) struct Rejoin {
     controllers: Controllers,
 }
 
+fn input_field(field: top_runtime::bench::InputField) -> top_ui::input_roll::Field {
+    let pads = field
+        .pads
+        .into_iter()
+        .map(|(port, mask, profile)| {
+            let names = profile.map(|p| {
+                p.actions()
+                    .into_iter()
+                    .filter_map(|(bit, name, _)| {
+                        (bit < 16 && mask & (1 << bit) != 0).then_some(name)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            });
+            let value = names
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("{mask:04X}"));
+            (port, value)
+        })
+        .collect();
+    top_ui::input_roll::Field {
+        seat: field.seat.0,
+        field: field.field,
+        turn: field.turn,
+        others: field.others,
+        pads,
+    }
+}
+
 const fn seat(screen: Screen) -> SeatIndex {
     match screen {
         Screen::One => SeatIndex(0),
@@ -158,6 +187,10 @@ pub(super) struct Bench {
 }
 
 impl Bench {
+    pub(super) fn observe_fields(&mut self, on: bool) -> io::Result<()> {
+        self.send(BenchCommand::ObserveFields(on)).map(drop)
+    }
+
     fn send(&mut self, command: BenchCommand) -> io::Result<u64> {
         self.tag += 1;
         self.runtime.send(self.tag, command)?;
@@ -1050,6 +1083,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let changed = !notices.is_empty();
         for notice in notices {
             match notice {
+                BenchNotice::FieldsReset => self.bench_fields.clear(),
+                BenchNotice::Field(field) => self.bench_fields.push(input_field(field)),
                 BenchNotice::Command { tag, result } => self.bench_reply(tag, result),
                 BenchNotice::Fault { seat, fault } => {
                     let screen = Screen::BOTH.get(usize::from(seat.0)).copied();

@@ -43,6 +43,7 @@ use alloc::{
 };
 use core::ops::Range;
 
+use HostEventKind::{Device, Gun, Keys, Mouse, Paddle, Ps2Byte, SaturnKey, ScKeyboard, XbandKey};
 use top_host_api::{HostEvent, HostEventKind};
 
 use crate::{
@@ -378,6 +379,86 @@ impl InputRoll {
         Ok((rows.end - at).min(clip.rows.len() as u64))
     }
 
+    /// Paint only the named bits, preserving the other buttons of each row.
+    /// A drag in either direction is a single rerecord.
+    ///
+    /// # Errors
+    /// Refuses an empty range or one outside the movie.
+    pub fn paint(
+        &mut self,
+        turns: Range<u64>,
+        column: PadColumn,
+        mask: u16,
+        pressed: bool,
+    ) -> Result<(), RollError> {
+        let rows = self.rows();
+        if turns.is_empty() || turns.start < rows.start || turns.end > rows.end {
+            return Err(RollError::Turn);
+        }
+        let mut first = None;
+        for turn in turns {
+            let shown = self.cell(turn, column).ok_or(RollError::Turn)?.buttons;
+            let value = if pressed { shown | mask } else { shown & !mask };
+            if shown != value && self.write(turn, column, value) {
+                first.get_or_insert(turn);
+            }
+        }
+        if let Some(turn) = first {
+            self.changed(turn);
+        }
+        Ok(())
+    }
+
+    /// Edit one sample in place, preserving its timestamp, seat, order and
+    /// device address. A row can contain several events from the same device.
+    ///
+    /// # Errors
+    /// Refuses a missing record, a different row or a change of device.
+    pub fn replace_sample(
+        &mut self,
+        turn: u64,
+        index: usize,
+        kind: HostEventKind,
+    ) -> Result<(), RollError> {
+        if !self.rows().contains(&turn) || !self.span(turn).contains(&index) {
+            return Err(RollError::Turn);
+        }
+        let Record::Input { event, .. } = &mut self.movie.log.records_mut()[index] else {
+            return Err(RollError::OtherRecords { turn });
+        };
+        let same = match (&event.kind, &kind) {
+            (Mouse { port: a, .. }, Mouse { port: b, .. })
+            | (Paddle { port: a, .. }, Paddle { port: b, .. })
+            | (Ps2Byte { port: a, .. }, Ps2Byte { port: b, .. })
+            | (SaturnKey { port: a, .. }, SaturnKey { port: b, .. })
+            | (XbandKey { port: a, .. }, XbandKey { port: b, .. }) => a == b,
+            (
+                Gun {
+                    port: a,
+                    secondary: x,
+                    ..
+                },
+                Gun {
+                    port: b,
+                    secondary: y,
+                    ..
+                },
+            ) => a == b && x == y,
+            (Keys { path: a, .. }, Keys { path: b, .. })
+            | (Device { path: a, .. }, Device { path: b, .. }) => a == b,
+            (ScKeyboard { .. }, ScKeyboard { .. }) => true,
+            _ => false,
+        };
+        if !same {
+            return Err(RollError::OtherRecords { turn });
+        }
+        if event.kind != kind {
+            event.kind = kind;
+            self.changed(turn);
+        }
+        Ok(())
+    }
+
     /// Press or release the buttons of `mask` in one row.
     ///
     /// # Errors
@@ -422,7 +503,13 @@ impl InputRoll {
             drop(records.splice(from..from, blank));
         }
         self.movie.end = end;
-        self.move_markers(|turn| Some(if turn >= at { turn + count } else { turn }));
+        self.move_markers(|turn| {
+            if turn >= at {
+                turn.checked_add(count)
+            } else {
+                Some(turn)
+            }
+        });
         self.changed(at);
         Ok(())
     }
@@ -527,40 +614,7 @@ impl InputRoll {
         file: &BenchFile,
         marks: Vec<Option<Mark>>,
     ) -> Result<(), RollError> {
-        let movie = &mut self.movie;
-        let identity = movie
-            .manifest
-            .identity()
-            .ok_or(RollError::Movie(MovieDefect::Unbound))?;
-        if file.identity != *identity || file.turns != at.turns || !movie.holds(at) {
-            return Err(RollError::Movie(MovieDefect::Position));
-        }
-        if identity.seats.len() != marks.len() {
-            return Err(RollError::Movie(MovieDefect::PerSeat));
-        }
-        let keyframe = Keyframe {
-            at,
-            file: file.encode(),
-        };
-        let index = movie.keyframes.partition_point(|keyframe| keyframe.at < at);
-        if movie.keyframes.get(index).is_some_and(|old| old.at == at) {
-            movie.keyframes[index] = keyframe;
-        } else {
-            movie.keyframes.insert(index, keyframe);
-        }
-        // A player compares the hashes after it loads the keyframe.
-        let index = movie.anchors.partition_point(|anchor| anchor.at < at);
-        if movie.anchors.get(index).is_none_or(|old| old.at != at) {
-            movie.anchors.insert(
-                index,
-                Anchor {
-                    at,
-                    saved: None,
-                    seats: marks,
-                },
-            );
-        }
-        Ok(())
+        self.movie.capture(at, file, marks)
     }
 
     /// Forget a keyframe, such as one whose hashes did not match after a load.
@@ -598,15 +652,7 @@ impl InputRoll {
     /// whose neighbours are closest together goes first, so the longest
     /// replay of a seek grows as little as possible.
     pub fn thin(&mut self, max_bytes: usize) {
-        let (first, end) = (self.movie.start.turns(), self.movie.end);
-        let keyframes = &mut self.movie.keyframes;
-        let mut total: usize = keyframes.iter().map(|keyframe| keyframe.file.len()).sum();
-        while total > max_bytes {
-            let Some(index) = least_missed(keyframes, first, end) else {
-                break;
-            };
-            total -= keyframes.remove(index).file.len();
-        }
+        self.movie.thin(max_bytes);
     }
 
     /// The first row that changed since the last call. The machines of a host
@@ -730,6 +776,61 @@ impl InputRoll {
                 None => Some((key, value)),
             })
             .collect();
+    }
+}
+
+impl BenchMovie {
+    pub(crate) fn capture(
+        &mut self,
+        at: Position,
+        file: &BenchFile,
+        marks: Vec<Option<Mark>>,
+    ) -> Result<(), RollError> {
+        let identity = self
+            .manifest
+            .identity()
+            .ok_or(RollError::Movie(MovieDefect::Unbound))?;
+        if file.identity != *identity || file.turns != at.turns || !self.holds(at) {
+            return Err(RollError::Movie(MovieDefect::Position));
+        }
+        if identity.seats.len() != marks.len() {
+            return Err(RollError::Movie(MovieDefect::PerSeat));
+        }
+        let keyframe = Keyframe {
+            at,
+            file: file.encode(),
+        };
+        let index = self.keyframes.partition_point(|keyframe| keyframe.at < at);
+        if self.keyframes.get(index).is_some_and(|old| old.at == at) {
+            self.keyframes[index] = keyframe;
+        } else {
+            self.keyframes.insert(index, keyframe);
+        }
+        // A player compares the hashes after it loads the keyframe.
+        let index = self.anchors.partition_point(|anchor| anchor.at < at);
+        if self.anchors.get(index).is_none_or(|old| old.at != at) {
+            self.anchors.insert(
+                index,
+                Anchor {
+                    at,
+                    saved: None,
+                    seats: marks,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn thin(&mut self, max_bytes: usize) {
+        let (first, end) = (self.start.turns(), self.end);
+        let keyframes = &mut self.keyframes;
+        let mut total: usize = keyframes.iter().map(|keyframe| keyframe.file.len()).sum();
+        while total > max_bytes {
+            let Some(index) = least_missed(keyframes, first, end) else {
+                break;
+            };
+            total -= keyframes.remove(index).file.len();
+        }
     }
 }
 

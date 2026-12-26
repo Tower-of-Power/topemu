@@ -342,6 +342,13 @@ fn migrate(version: i64, value: &mut toml::Value) -> Result<i64, Error> {
             "Game Boy requires schema 9",
         )?;
     }
+    if version < 10 {
+        require(
+            value.get("target").and_then(toml::Value::as_str) != Some("a7800"),
+            "target",
+            "Atari 7800 requires schema 10",
+        )?;
+    }
     value["version"] = toml::Value::Integer(version + 1);
     Ok(version + 1)
 }
@@ -518,11 +525,11 @@ fn validate_instrument(
             require(psg.volume <= 15, path, "PSG volume exceeds 15")?;
             (false, &psg.macros, 15, 7)
         }
-        Instrument::Tia(tia) => {
+        Instrument::Tia(tia) | Instrument::Pokey(tia) => {
             require(
                 tia.waveform <= 15 && tia.volume <= 15,
                 path,
-                "TIA waveform and volume must be 0–15",
+                "Atari waveform and volume must be 0–15",
             )?;
             (false, &tia.macros, 15, 15)
         }
@@ -784,7 +791,10 @@ fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -
             _ => false,
         };
     }
-    if target == System::A2600 {
+    if matches!(target, System::A2600 | System::A7800) {
+        if command == 0x20 {
+            return target == System::A7800 && channel == 2;
+        }
         return match command {
             9 => sub.grooves.contains_key(&Id(value)),
             0xB => usize::from(value) < sub.orders.len(),

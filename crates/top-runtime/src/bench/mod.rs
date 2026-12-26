@@ -172,6 +172,9 @@ pub enum BenchCommand {
     Save,
     /// Load what [`Self::Save`] encoded, all machines or none.
     Load(Vec<u8>),
+    /// Subscribe to completed fields in the desktop input roll. This
+    /// neither starts a recording nor consumes a log a caller is keeping.
+    ObserveFields(bool),
     /// Hand over the log since the last call, load or power-on.
     TakeLog,
 }
@@ -207,15 +210,32 @@ pub enum BenchCommandError {
     Load(LoadError),
 }
 
+/// One completed field of one machine, with the input admitted on its turn.
+#[derive(Debug)]
+pub struct InputField {
+    pub seat: SeatIndex,
+    pub field: u64,
+    pub turn: u64,
+    /// Port, buttons, and the active device's mapping.
+    pub pads: Vec<(u32, u16, Option<crate::input::Profile>)>,
+    pub others: usize,
+}
+
 /// Read with [`BenchRuntime::notices`].
 #[derive(Debug)]
 pub enum BenchNotice {
+    Field(InputField),
+    /// A load or rewind began another stretch of the timeline.
+    FieldsReset,
     Command {
         tag: u64,
         result: Result<BenchReply, BenchCommandError>,
     },
     /// The turn of this seat failed and the bench paused.
-    Fault { seat: SeatIndex, fault: SeatFault },
+    Fault {
+        seat: SeatIndex,
+        fault: SeatFault,
+    },
     /// This machine reached a breakpoint or finished a step, and the bench
     /// paused. The seat's own events say which.
     Stopped(SeatIndex),

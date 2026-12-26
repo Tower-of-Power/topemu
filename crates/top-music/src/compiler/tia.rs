@@ -99,6 +99,14 @@ pub struct Tuning {
     pub in_range: bool,
 }
 
+fn colour_ticks(profile: RenderProfile) -> u64 {
+    if profile.is_a7800() {
+        top_sound_rig::a7800::COLOUR_TICKS
+    } else {
+        CLOCK_TICKS
+    }
+}
+
 /// Choose AUDF for a pitch in 1/256 semitones on waveform `audc`. A waveform
 /// without a rising edge (AUDC 0 and 11) returns `None`.
 ///
@@ -109,10 +117,10 @@ pub fn tuning(profile: RenderProfile, audc: u8, pitch: i32) -> Option<Tuning> {
     let cycle = u128::from(mean_cycle(audc)?);
     let hz = u128::from(profile.tick_hz());
     // divisor = AUDF + 1 = colour rate / (114 * cycle * f), with the cycle in
-    // 1/128 shifts. The colour rate is hz / 45 and `hz_q16` carries 16
+    // 1/128 shifts. The colour rate is hz / ticks per colour clock and `hz_q16` carries 16
     // fractional bits.
     let numerator = hz * 65_536 * 128;
-    let denominator = u128::from(CLOCK_TICKS)
+    let denominator = u128::from(colour_ticks(profile))
         * u128::from(DIVIDER_CLOCKS)
         * cycle
         * u128::from(hz_q16(pitch).max(1));
@@ -138,8 +146,10 @@ pub fn tuning(profile: RenderProfile, audc: u8, pitch: i32) -> Option<Tuning> {
 pub fn sounding_pitch(profile: RenderProfile, audc: u8, audf: u8) -> Option<i32> {
     let cycle = u128::from(mean_cycle(audc)?);
     let numerator = u128::from(profile.tick_hz()) * 65_536 * 128;
-    let denominator =
-        u128::from(CLOCK_TICKS) * u128::from(DIVIDER_CLOCKS) * cycle * (u128::from(audf & 31) + 1);
+    let denominator = u128::from(colour_ticks(profile))
+        * u128::from(DIVIDER_CLOCKS)
+        * cycle
+        * (u128::from(audf & 31) + 1);
     Some(nearest_pitch(
         u64::try_from(numerator / denominator).expect("an audio frequency"),
     ))
@@ -170,12 +180,7 @@ pub fn compile(song: &Song, subsong: usize, _options: Options) -> Result<Compile
         subsong,
         State::default(),
         |state, mut at, speed, rows, fields| {
-            let effects: Vec<_> = state
-                .voices
-                .iter_mut()
-                .zip(rows)
-                .map(|(voice, row)| voice.effects(row))
-                .collect();
+            let effects = state.effects(rows);
             for tick in 0..speed {
                 at.tick = tick;
                 slots(at, Limit::Fields, fields.len() + 1, super::MAX_TICKS)?;
@@ -208,7 +213,7 @@ pub fn compile(song: &Song, subsong: usize, _options: Options) -> Result<Compile
 }
 
 #[derive(Clone, Copy, Default, Eq, Ord, PartialEq, PartialOrd)]
-struct State {
+pub(super) struct State {
     voices: [Voice; 2],
     /// Values the driver has written, in [`TiaRegister`] order. The driver
     /// zeroes every audio register at power-on.
@@ -216,7 +221,15 @@ struct State {
 }
 
 impl State {
-    fn field(
+    pub(super) fn effects(&mut self, rows: &[&Row]) -> Vec<super::voice::Effects> {
+        self.voices
+            .iter_mut()
+            .zip(rows)
+            .map(|(voice, row)| voice.effects(row))
+            .collect()
+    }
+
+    pub(super) fn field(
         &mut self,
         song: &Song,
         at: Location,
@@ -275,6 +288,6 @@ impl State {
     }
 }
 
-fn clamp4(value: i16) -> u8 {
+pub(super) fn clamp4(value: i16) -> u8 {
     u8::try_from(value.clamp(0, 15)).expect("four-bit value")
 }

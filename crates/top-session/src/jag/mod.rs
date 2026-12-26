@@ -17,11 +17,11 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase,
-    FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
-    MemoryMap, OptionCategory, OptionDef, OptionSet, PortDevice, PortSet, Probe, ResetKind,
-    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
-    StateToken, StopReason, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, DeviceKeys, DevicePath, EnhancementClass,
+    EventError, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, KeySet,
+    LayerTap, Level, MediaControl, MemoryMap, OptionCategory, OptionDef, OptionSet, PortDevice,
+    PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError,
+    StateSink, StateSource, StateToken, StopReason, Time, VideoOut, keys::admit_keys,
 };
 
 use crate::{
@@ -158,6 +158,8 @@ pub struct JagSession {
     info: CoreInfo,
     /// Every device by its code; port 1 takes those before the mice.
     devices: [PortDevice; 8],
+    /// The choices inside one Team Tap socket: empty (0) or controller (1).
+    tap_devices: [PortDevice; 2],
     categories: Vec<OptionCategory>,
     options: Vec<OptionDef>,
     recording: Option<JagMovie>,
@@ -372,6 +374,16 @@ impl JagSession {
                 id: u32::try_from(code).unwrap_or_default(),
                 label: device_labels[code].clone(),
             }),
+            tap_devices: [
+                PortDevice {
+                    id: 0,
+                    label: device_labels[usize::from(Controller::Empty as u8)].clone(),
+                },
+                PortDevice {
+                    id: 1,
+                    label: device_labels[usize::from(Controller::Pad as u8)].clone(),
+                },
+            ],
             debug: stops::Debug::default(),
             profiling: None,
         }
@@ -560,6 +572,114 @@ impl JagSession {
                 _ => held,
             },
         )
+    }
+
+    /// Occupied Team Tap sockets of a port once the inputs at the current cut
+    /// apply, one bit each (bits 0..=3).
+    fn requested_sockets(&self, port: u8) -> u8 {
+        let cut = self.cut();
+        let mut device = self.system.jag_controller(port);
+        let mut sockets = self.system.jag_sockets(port);
+        for (_, input) in self.events.iter().take_while(|(at, _)| *at == cut) {
+            match *input {
+                Input::Attach {
+                    port: at,
+                    device: next,
+                } if at == port && next != device => {
+                    device = next;
+                    sockets = if next == Controller::TeamTap { 0x0f } else { 0 };
+                }
+                Input::Socket {
+                    port: at,
+                    socket,
+                    connected,
+                } if at == port && device == Controller::TeamTap && socket < 4 => {
+                    if connected {
+                        sockets |= 1 << socket;
+                    } else {
+                        sockets &= !(1 << socket);
+                    }
+                }
+                _ => {}
+            }
+        }
+        sockets
+    }
+
+    /// Held keypad bits of one port/socket once the inputs at the current cut
+    /// apply.
+    fn requested_keypad(&self, port: u8, socket: u8) -> u16 {
+        let cut = self.cut();
+        let mut device = self.system.jag_controller(port);
+        let mut connected_now = (self.system.jag_sockets(port) & (1 << socket)) != 0;
+        let mut keys = input::keypad_mask(self.system.jag_socket_pad(port, socket));
+        for (_, input) in self.events.iter().take_while(|(at, _)| *at == cut) {
+            match *input {
+                Input::Attach {
+                    port: at,
+                    device: next,
+                } if at == port && next != device => {
+                    device = next;
+                    connected_now = next == Controller::TeamTap;
+                    keys = 0;
+                }
+                Input::Socket {
+                    port: at,
+                    socket: s,
+                    connected,
+                } if at == port && device == Controller::TeamTap && s == socket => {
+                    if connected != connected_now {
+                        connected_now = connected;
+                        keys = 0;
+                    }
+                }
+                Input::Keypad {
+                    port: at,
+                    keys: next,
+                } if at == port && socket == 0 => {
+                    keys = next;
+                }
+                Input::SocketKeypad {
+                    port: at,
+                    socket: s,
+                    keys: next,
+                } if at == port && device == Controller::TeamTap && s == socket => {
+                    keys = next;
+                }
+                _ => {}
+            }
+        }
+        keys
+    }
+
+    fn push_keys_event(
+        &mut self,
+        at: Option<Time>,
+        path: DevicePath,
+        down: KeySet,
+    ) -> Result<(), EventError> {
+        admit_keys(&*self, self.cut(), at, path, &down)?;
+        let port = jag_port(path.port)?;
+        let keys = u16::try_from(down.0[0] & 0x0fff).unwrap_or(0);
+        let input = match path.sockets {
+            [0, 0, 0] => Input::Keypad { port, keys },
+            [socket @ 1..=4, 0, 0] => Input::SocketKeypad {
+                port,
+                socket: socket - 1,
+                keys,
+            },
+            _ => return Err(EventError::Unsupported),
+        };
+        if self.events.len() == INPUT_LIMIT {
+            return Err(EventError::Full);
+        }
+        let cut = self.cut();
+        let insert = self
+            .events
+            .partition_point(|(previous, _)| previous.edge <= cut.edge);
+        self.events.insert(insert, (cut, input));
+        self.debug.invalidate_resume();
+        Ok(())
     }
 
     fn requested_tray(&self) -> (bool, Option<u16>) {
@@ -837,6 +957,10 @@ impl CoreSession for JagSession {
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
         if self.playback.is_some() {
             return Err(EventError::Refused);
+        }
+        // `Keys` runs its own `admit_keys` checks (ADR-0067 N2).
+        if let HostEventKind::Keys { path, down } = event.kind {
+            return self.push_keys_event(event.at, path, down);
         }
         let at = self.event_cut(event.at)?;
         let kind = event.kind;
@@ -1130,6 +1254,62 @@ impl PortSet for JagSession {
         }
         let device = u8::try_from(device).map_err(|_| ControlError::Invalid)?;
         self.media_input(HostEventKind::JagAttach { port, device })
+    }
+
+    fn socket_devices(&self, path: DevicePath) -> &[PortDevice] {
+        let Ok(port) = jag_port(path.port) else {
+            return &[];
+        };
+        if matches!(path.sockets, [1..=4, 0, 0])
+            && self.requested_controller(port) == Controller::TeamTap
+        {
+            &self.tap_devices
+        } else {
+            &[]
+        }
+    }
+
+    fn socket_device(&self, path: DevicePath) -> Option<u32> {
+        let port = jag_port(path.port).ok()?;
+        let [socket @ 1..=4, 0, 0] = path.sockets else {
+            return None;
+        };
+        if self.requested_controller(port) != Controller::TeamTap {
+            return None;
+        }
+        let connected = self.requested_sockets(port) & (1 << (socket - 1)) != 0;
+        Some(u32::from(connected))
+    }
+
+    fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
+        let port = jag_port(path.port).ok()?;
+        match (self.requested_controller(port), path.sockets) {
+            (Controller::Pad | Controller::Rotary | Controller::RotaryId, [0, 0, 0]) => {
+                Some(&keys::KEYPAD)
+            }
+            (Controller::TeamTap, [socket @ 1..=4, 0, 0])
+                if self.requested_sockets(port) & (1 << (socket - 1)) != 0 =>
+            {
+                Some(&keys::KEYPAD)
+            }
+            _ => None,
+        }
+    }
+
+    fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+        self.keys(path)?;
+        let port = jag_port(path.port).ok()?;
+        let socket = match path.sockets {
+            [0, 0, 0] => 0,
+            [socket @ 1..=4, 0, 0] => socket - 1,
+            _ => return None,
+        };
+        Some(KeySet([
+            u64::from(self.requested_keypad(port, socket) & 0x0fff),
+            0,
+            0,
+            0,
+        ]))
     }
 }
 

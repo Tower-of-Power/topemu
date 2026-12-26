@@ -2,7 +2,12 @@
 //! Movies of running machines (ADR-0042): what a machine says about itself,
 //! and whether it is the one a movie was made on.
 mod deck;
+mod roll;
 mod verify;
+
+pub(crate) use roll::Editor;
+pub use roll::{RollCommand, RollEdit, RollPad, RollPage, RollSample};
+pub use top_workbench::{Fill, PadColumn, RollError, SeatIndex};
 
 use std::{
     fmt, fs,
@@ -15,9 +20,9 @@ use top_host_api::{entry_binds, wire::Entry};
 pub use top_workbench::{
     BenchMovie, Divergence, FileError, MAX_MOVIE_FILE_BYTES, MAX_MOVIE_TURNS, Outcome,
 };
-use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatIndex, SeatManifest};
+use top_workbench::{Console, Manifest, Medium, SeatIdentity, SeatManifest};
 
-pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, Turn, door, patches};
+pub(crate) use deck::{Deck, Door, MovieState, Playback, SEAT, Turn, cheats_at, door, patches};
 pub use deck::{MovieCommand, MovieEvent, MovieMode, MovieRefusal, MovieStatus};
 pub(crate) use verify::{Claim, live_seat, preconditions};
 pub use verify::{Verification, VerifyRefusal};

@@ -10,10 +10,11 @@ use core::num::NonZeroU8;
 
 use top_bus::{
     Access, AsyncIn, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, Limit,
-    Master, ProbeEvent, Received, RecordPhase, SampleAt, Size, Stop, Timing, Transaction,
+    Master, ProbeEvent, Received, RecordPhase, SampleAt, Size, StampedCycle, Stop, Timing,
+    Transaction,
 };
 use top_sh7604::{
-    Config, Inputs, Scalars, Sh7604,
+    Config, Inputs, ProcessorRequest, ProcessorTime, Scalars, Sh7604,
     isa::{IsaHypotheses, Registers},
 };
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
@@ -83,6 +84,19 @@ const CONFIG: Config = Config {
     irl_samples: NonZeroU8::MIN,
 };
 
+// The 32X bus counts one Mega Drive tick per seventh of an SH-2 clock.
+// Only the bus record has a board stamp. The CPU keeps its local retry.
+#[inline]
+fn board_request(req: ProcessorRequest) -> CycleReq {
+    req.map_time(|at| top_time::Time::md(at.edge))
+}
+
+#[inline]
+fn processor_request(req: CycleReq) -> ProcessorRequest {
+    debug_assert_eq!(req.request.domain, DomainId::Md);
+    req.map_time(|at| ProcessorTime { edge: at.edge })
+}
+
 const QUIET: Inputs = Inputs {
     reset: AsyncIn {
         level: 0,
@@ -90,13 +104,13 @@ const QUIET: Inputs = Inputs {
         since: 0,
         released: None,
     },
-    nmi: true,
+    nmi: Inputs::NMI_HIGH,
     irl: Received {
         level: 15,
         since: 0,
         edge_id: 0,
     },
-    external_break: false,
+    external_break: Inputs::BREAK_LOW,
 };
 
 const fn master(slot: usize) -> u8 {
@@ -114,11 +128,22 @@ const fn config(chip: usize) -> Config {
 #[derive(Clone, Copy)]
 pub(super) struct Lines {
     reset: AsyncIn,
-    nmi: bool,
     irl: Received,
+    nmi: Received,
 }
 
-pod_struct!(Lines { 1 => reset: AsyncIn, 2 => nmi: bool, 3 => irl: Received });
+pod_struct!(Lines { 1 => reset: AsyncIn, 3 => irl: Received, 4 => nmi: Received });
+
+impl From<Inputs> for Lines {
+    fn from(pins: Inputs) -> Self {
+        debug_assert_eq!(pins.external_break, Inputs::BREAK_LOW);
+        Self {
+            reset: pins.reset,
+            irl: pins.irl,
+            nmi: pins.nmi,
+        }
+    }
+}
 
 impl Lines {
     const QUIET: Self = Self {
@@ -208,6 +233,19 @@ pod_struct!(BoardState {
 });
 
 impl PairState {
+    fn validate_cpu(&self, chip: usize) -> Result<(), StateError> {
+        let cpu = &self.cpu[chip];
+        // Both 32X NMI pins stay high from power-on. Only reset and IRL
+        // can change on this board, including in a queued input update.
+        if cpu.nmi_seen() != 0
+            || self.lines[chip].nmi != Inputs::NMI_HIGH
+            || self.inputs[chip].is_some_and(|change| change.lines.nmi != Inputs::NMI_HIGH)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Sh7604::validate(cpu, &config(chip))
+    }
+
     /// Direct 32X CD turns sample the board pins inline. No serial
     /// request, receiver update or sleep dependency can survive a cut.
     pub(super) fn idle_serial_links(&self) -> bool {
@@ -251,7 +289,7 @@ impl PairState {
             *b"XBUS",
             &top_state::file::Schema {
                 tag: *b"XBUS",
-                version: 1,
+                version: 2,
                 previous: None,
             },
             &mut board,
@@ -279,7 +317,7 @@ struct Retry {
 }
 
 impl Retry {
-    fn new(req: &CycleReq, at: u64) -> Self {
+    fn new<T>(req: &StampedCycle<T>, at: u64) -> Self {
         Self {
             master: req.master,
             seq: req.seq,
@@ -373,7 +411,9 @@ pub(super) struct Sh2Pair {
     cpu: [Sh7604; CHIP],
     records: [Transaction; SLOTS],
     sdram: MemBlock,
-    lines: [Lines; CHIP],
+    // Expand the board wiring once on delivery or restore. CPU runs and
+    // retries borrow the same pins until the next input change.
+    lines: [Inputs; CHIP],
     inputs: [Option<InputChange>; CHIP],
     dormant: [bool; CHIP],
     wake: [Option<u64>; CHIP],
@@ -396,9 +436,9 @@ pub(super) struct Sh2Pair {
 }
 
 #[cfg(feature = "x32-bench")]
-fn count_sdram_effect<X: Exec>(
+fn count_sdram_effect<X: Exec, T>(
     exec: &Execution<'_, X>,
-    req: &CycleReq,
+    req: &StampedCycle<T>,
     fill: Option<u8>,
     abandoned: bool,
 ) {
@@ -535,7 +575,7 @@ impl Sh2Pair {
                 MemClass::Volatile,
                 SDRAM_LEN as usize,
             ),
-            lines: [Lines::QUIET; CHIP],
+            lines: [QUIET; CHIP],
             inputs: [None; CHIP],
             dormant: [false; CHIP],
             wake: [None; CHIP],
@@ -603,6 +643,10 @@ impl Sh2Pair {
             .unwrap_or(NEVER)
     }
 
+    fn next_lines(&self, chip: usize) -> Lines {
+        self.inputs[chip].map_or_else(|| self.lines[chip].into(), |change| change.lines)
+    }
+
     fn schedule_lines(&mut self, chip: usize, at: u64, lines: Lines) {
         assert!(at >= self.edge && self.inputs[chip].is_none_or(|pending| pending.at == at));
         self.inputs[chip] = Some(InputChange { at, lines });
@@ -635,7 +679,7 @@ impl Sh2Pair {
         // An issuer's register write can change its own input immediately.
         // The peer keeps its old input until its B/3 receiver adopts the write.
         for (chip, &level) in levels.iter().enumerate() {
-            let pins = self.inputs[chip].map_or(self.lines[chip], |change| change.lines);
+            let pins = self.next_lines(chip);
             if self.cooperative && pins.irl.level != 15 - level {
                 assert!(
                     edge >= self.turns.clocks[chip],
@@ -661,7 +705,7 @@ impl Sh2Pair {
 
     fn set_irq_levels(&mut self, levels: [u8; CHIP], edge: u64) {
         for (chip, level) in levels.into_iter().enumerate() {
-            let mut lines = self.inputs[chip].map_or(self.lines[chip], |change| change.lines);
+            let mut lines = self.next_lines(chip);
             if lines.irl.level != 15 - level {
                 lines.irl = Received {
                     level: 15 - level,
@@ -698,7 +742,7 @@ impl Sh2Pair {
         let edge = at.div_euclid(TICK).saturating_add(1).saturating_mul(TICK);
         self.admit_line(if self.cooperative { at } else { edge })?;
         for chip in 0..CHIP {
-            let mut lines = self.inputs[chip].map_or(self.lines[chip], |change| change.lines);
+            let mut lines = self.next_lines(chip);
             if released {
                 lines.reset.level = 0;
                 lines.reset.released = Some(edge);
@@ -728,7 +772,7 @@ impl Sh2Pair {
     pub(super) fn deliver_reset(&mut self, released: bool, at: u64) -> Result<(), LineError> {
         self.admit_line(at)?;
         for chip in 0..CHIP {
-            let mut lines = self.inputs[chip].map_or(self.lines[chip], |c| c.lines);
+            let mut lines = self.next_lines(chip);
             if released {
                 lines.reset.level = 0;
                 lines.reset.released = Some(at);
@@ -827,7 +871,7 @@ impl Sh2Pair {
         for (i, floor) in cpus.iter_mut().enumerate() {
             if self.records[i].phase() == RecordPhase::Idle
                 && !self.dormant[i]
-                && let Some(prefix) = self.cpu[i].private_outward_prefix(&self.lines[i].inputs())
+                && let Some(prefix) = self.cpu[i].private_outward_prefix(&self.lines[i])
             {
                 *floor = prefix.until;
                 #[cfg(feature = "x32-bench")]
@@ -933,8 +977,7 @@ impl Sh2Pair {
                 for (i, floor) in cpus.iter_mut().enumerate() {
                     if self.records[i].phase() == RecordPhase::Idle
                         && !self.dormant[i]
-                        && let Some(prefix) =
-                            self.cpu[i].private_outward_prefix(&self.lines[i].inputs())
+                        && let Some(prefix) = self.cpu[i].private_outward_prefix(&self.lines[i])
                     {
                         *floor = prefix.until;
                     }
@@ -1173,7 +1216,7 @@ impl Sh2Pair {
             bound: at + 1,
             exec,
         };
-        self.cpu[slot % CHIP].synchronize_external(&mut port, &req);
+        self.cpu[slot % CHIP].synchronize_external(&mut port, &processor_request(req));
     }
 
     pub(super) fn state(&self) -> PairState {
@@ -1185,7 +1228,7 @@ impl Sh2Pair {
         PairState {
             cpu,
             records: self.records,
-            lines: self.lines,
+            lines: self.lines.map(Lines::from),
             inputs: self.inputs,
             dormant: self.dormant,
             wake: self.wake,
@@ -1205,7 +1248,7 @@ impl Sh2Pair {
             cpu.load_scalars(src);
         }
         self.records = s.records;
-        self.lines = s.lines;
+        self.lines = s.lines.map(Lines::inputs);
         self.inputs = s.inputs;
         self.dormant = s.dormant;
         self.wake = s.wake;
@@ -1243,7 +1286,7 @@ impl Sh2Pair {
         }
         let mut occupied = false;
         for (chip, cpu) in s.cpu.iter().enumerate() {
-            Sh7604::validate(cpu, &config(chip))?;
+            s.validate_cpu(chip)?;
             let private_cut = peer.map_or(s.edge, |p| p.clocks[chip]);
             if let Some(turns) = peer {
                 if let Some(captured) = turns.fills[chip] {
@@ -1280,7 +1323,7 @@ impl Sh2Pair {
                     || if record.is_abandoned() {
                         pending.is_some()
                     } else {
-                        Some(*req) != pending.map(|p| p.req)
+                        Some(*req) != pending.map(|p| board_request(p.req))
                     }
                     || req.master != master(slot)
                     || req.request.domain != DomainId::Md
@@ -1476,8 +1519,8 @@ impl Sh2Pair {
             if let Some(change) = self.inputs[chip].filter(|c| c.at == at) {
                 pair_hit!(exec, X32ExternalInput);
                 self.inputs[chip] = None;
-                self.lines[chip] = change.lines;
-                self.cpu[chip].observe_pins_at(&change.lines.inputs(), at);
+                self.lines[chip] = change.lines.inputs();
+                self.cpu[chip].observe_pins_at(&self.lines[chip], at);
                 *due = true;
                 cpu[chip] = at;
             }
@@ -2188,7 +2231,7 @@ impl Sh2Pair {
                 bound: at + 1,
                 exec,
             };
-            let reset = self.cpu[i].service_watchdog(&mut bus, &self.lines[i].inputs(), at);
+            let reset = self.cpu[i].service_watchdog(&mut bus, &self.lines[i], at);
             if reset {
                 self.dormant[i] = false;
                 self.wake[i] = None;
@@ -2298,14 +2341,19 @@ impl Sh2Pair {
             {
                 let _ = cpu.run(
                     &mut port,
-                    &self.lines[slot].inputs(),
+                    &self.lines[slot],
                     Limit {
                         until: bound,
                         steps: 1,
                     },
                 );
                 cycle.data = cpu.last_external_data();
-                record_cycle(port.exec, pending.req, cycle, Storage::X32Sh2Io);
+                record_cycle(
+                    port.exec,
+                    board_request(pending.req),
+                    cycle,
+                    Storage::X32Sh2Io,
+                );
             }
             // Exact spends one stop point per call. Continue at the same
             // edge until that CPU has exhausted its eligible phases.
@@ -2317,7 +2365,7 @@ impl Sh2Pair {
                 );
                 let stop = cpu.run(
                     &mut port,
-                    &self.lines[slot].inputs(),
+                    &self.lines[slot],
                     Limit {
                         until: bound,
                         steps,
@@ -2567,7 +2615,7 @@ impl Sh2Pair {
                     (
                         p.req.seq,
                         census_target(storage(
-                            &p.req,
+                            &board_request(p.req),
                             slot,
                             self.fixture,
                             self.boot_len,
@@ -2669,7 +2717,7 @@ impl Sh2Pair {
                 }
                 let data = if record.is_abandoned() {
                     self.cpu[slot % CHIP].io_effect(
-                        req,
+                        processor_request(req),
                         req.data,
                         retry.at,
                         record.timing().end.expect("closed pair timing"),
@@ -2920,7 +2968,7 @@ struct Port<'a, 'e, X: Exec> {
     exec: &'a mut Execution<'e, X>,
 }
 
-impl<X: Exec> Bus for Port<'_, '_, X> {
+impl<X: Exec> Bus<ProcessorTime> for Port<'_, '_, X> {
     const OBSERVED: bool = X::OBSERVED;
     const CACHED_READS: bool = X::OBSERVED && <X::Obs as top_bus::Observer>::SH2_DATA;
 
@@ -2939,7 +2987,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     }
 
     #[allow(clippy::too_many_lines)] // Match the exact bus receipt before considering a new request.
-    fn cycle(&mut self, req: &CycleReq) -> Access {
+    fn cycle(&mut self, req: &ProcessorRequest) -> Access {
         let _bus_scope =
             crate::profile::Hooks::scope(self.exec.exec.hooks(), crate::profile::Stage::XPair);
 
@@ -2947,8 +2995,10 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         if X::STRUCTURAL {
             self.calls += 1;
         }
+        // A grant retry needs only the key. Stamp the request for the
+        // board only when comparing, publishing or posting a full record.
         if let Some(Receipt::Private(expected, cycle)) = self.receipt
-            && expected == *req
+            && expected == board_request(*req)
         {
             self.receipt = None;
             return Access::Done(cycle);
@@ -2970,7 +3020,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
                 super::driver::reserve(
                     self.exec,
                     1 << crate::ArbiterId::Pair as u8,
-                    *req,
+                    board_request(*req),
                     at,
                     Some(end),
                 );
@@ -3012,7 +3062,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
                 // Only the select is inside the uncontested interval.
                 // Keep the granted record for cuts and peer arbitration.
                 let record = &mut self.records[usize::from(req.master) - super::M_MASTERS];
-                *record = Transaction::posted(*req);
+                *record = Transaction::posted(board_request(*req));
                 assert!(record.grant(Storage::X32Sdram as u16, timing, 1));
                 pair_hit!(self.exec, X32PairGrant);
                 #[cfg(feature = "x32-bench")]
@@ -3029,7 +3079,8 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         if record.granted(req.master, req.seq) {
             return Access::Granted(record.timing());
         }
-        if record.phase() == RecordPhase::Posted && record.req() == req {
+        let board = board_request(*req);
+        if record.phase() == RecordPhase::Posted && *record.req() == board {
             return Access::Posted;
         }
         assert_eq!(record.phase(), RecordPhase::Idle);
@@ -3044,7 +3095,7 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
         #[cfg(feature = "serial-measurement")]
         self.exec
             .measure(req.request.edge.max(self.at), Mark::Wait(req.master));
-        *record = Transaction::posted(*req);
+        *record = Transaction::posted(board);
         #[cfg(feature = "x32-bench")]
         if X::STRUCTURAL {
             self.exec
@@ -3133,14 +3184,14 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
 
 // Cacheable reads with CE set may be retained fill beats. They keep
 // their grant records until the last beat has released.
-fn inline_sdram_offset(req: &CycleReq, cache_enabled: bool) -> Option<u32> {
+fn inline_sdram_offset<T>(req: &StampedCycle<T>, cache_enabled: bool) -> Option<u32> {
     let offset = (req.addr & !0x2000_0000).wrapping_sub(SDRAM_BASE);
     (offset <= SDRAM_LEN - req.size as u32
         && (!cache_enabled || req.addr & 0x2000_0000 != 0 || req.kind.is_write()))
     .then_some(offset)
 }
 
-const fn io(req: &CycleReq) -> bool {
+const fn io<T>(req: &StampedCycle<T>) -> bool {
     matches!(req.kind, CycleKind::IoRead | CycleKind::IoWrite)
 }
 
@@ -3307,7 +3358,7 @@ fn target_timing(req: &CycleReq, fill: Option<u8>, at: u64, target: Storage) -> 
     }
 }
 
-fn pair_timing(req: &CycleReq, fill: Option<u8>, at: u64) -> Timing {
+fn pair_timing<T>(req: &StampedCycle<T>, fill: Option<u8>, at: u64) -> Timing {
     let clocks = if io(req) {
         // Bulletin #32 minimums, crates/top-sh7604/src/lib.rs / U-0043.
         match req.addr {
@@ -3414,9 +3465,9 @@ fn sdram_offset(slot: usize, req: &CycleReq, fixture: bool) -> u32 {
     (req.addr & !0x2000_0000).wrapping_sub(SDRAM_BASE)
 }
 
-fn sdram_effect<X: Exec>(
+fn sdram_effect<X: Exec, T: Copy>(
     ram: &mut MemBlock,
-    req: CycleReq,
+    req: StampedCycle<T>,
     offset: usize,
     exec: &Execution<'_, X>,
 ) -> u32 {
@@ -3429,7 +3480,7 @@ fn sdram_effect<X: Exec>(
 }
 
 #[inline]
-fn sdram_data(ram: &mut MemBlock, req: CycleReq, offset: usize) -> u32 {
+fn sdram_data<T: Copy>(ram: &mut MemBlock, req: StampedCycle<T>, offset: usize) -> u32 {
     if req.kind.is_write() {
         let data = req.data.to_be_bytes();
         let first = 4 - req.size as usize;

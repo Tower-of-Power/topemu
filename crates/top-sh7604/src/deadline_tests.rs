@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Config, Inputs, Sh7604, Stage, drain_latches};
+use super::{Config, Inputs, ProcessorRequest, ProcessorTime, Sh7604, Stage, drain_latches};
 use top_bus::{
-    Access, AsyncIn, Bus, Cycle, CycleReq, CycleStatus, Finish, Limit, Master, Received, SampleAt,
-    Stop, Timing,
+    Access, AsyncIn, Bus, Cycle, CycleStatus, Finish, Limit, Master, Received, SampleAt, Stop,
+    Timing,
 };
 use top_state::{Pod, Stateful, Xxh64};
 
@@ -233,18 +233,18 @@ fn injected_capture_and_external_frt_clock_are_distinct() {
 }
 
 struct DmaBus {
-    request: Option<CycleReq>,
+    request: Option<ProcessorRequest>,
     answer: Access,
 }
 
-impl Bus for DmaBus {
+impl Bus<ProcessorTime> for DmaBus {
     fn until(&self) -> u64 {
         u64::MAX
     }
     fn charge(&mut self, nominal: u16) -> u32 {
         u32::from(nominal)
     }
-    fn cycle(&mut self, request: &CycleReq) -> Access {
+    fn cycle(&mut self, request: &ProcessorRequest) -> Access {
         assert!(self.request.replace(*request).is_none());
         self.answer
     }
@@ -378,6 +378,25 @@ fn dma_active_unit_issues_its_write_when_the_level_drops() {
         (42, 0x0600_8004, 0x1357_9bdf)
     );
     assert_eq!(cpu.next_dma_start(0), None);
+}
+
+#[test]
+fn each_nmi_stops_dma_once_and_preserves_the_first_pending_deadline() {
+    let mut cpu = fixture();
+    let mut pins = WDT_INPUTS;
+    pins.nmi.edge_id = 1;
+    cpu.observe_pins_at(&pins, 70);
+    assert_eq!(cpu.s.nmi_ready, 84);
+    assert_eq!(read(&mut cpu, 0x1b0) & 2, 2);
+    write(&mut cpu, 0x1b0, 0);
+    cpu.observe_pins_at(&pins, 77);
+    assert_eq!(read(&mut cpu, 0x1b0) & 2, 0);
+    pins.nmi.edge_id = 2;
+    cpu.observe_pins_at(&pins, 91);
+    assert_eq!(read(&mut cpu, 0x1b0) & 2, 2);
+    assert_eq!(cpu.s.nmi_ready, 84);
+    assert_eq!(cpu.s.nmi_seen, 2);
+    assert_eq!(cpu.s.nmi_accepted, 0);
 }
 
 #[test]
@@ -521,13 +540,13 @@ const WDT_INPUTS: Inputs = Inputs {
         since: 0,
         released: None,
     },
-    nmi: true,
+    nmi: Inputs::NMI_HIGH,
     irl: Received {
         level: 15,
         edge_id: 0,
         since: 0,
     },
-    external_break: false,
+    external_break: Inputs::BREAK_LOW,
 };
 
 fn arm_watchdog(cpu: &mut Sh7604, reset: u32) {
@@ -769,7 +788,7 @@ fn changing_fast_paths_invalidates_the_interrupt_horizon() {
 // Exercise the real externally granted register effect, including invalidation.
 fn calendar_io(cpu: &mut Sh7604, offset: u32, write: bool, value: u32, at: u64) -> u32 {
     cpu.io_effect(
-        CycleReq {
+        ProcessorRequest {
             master: cpu.config.master,
             addr: 0xffff_fe00 + offset,
             kind: if write {
@@ -778,7 +797,7 @@ fn calendar_io(cpu: &mut Sh7604, offset: u32, write: bool, value: u32, at: u64) 
                 top_bus::CycleKind::IoRead
             },
             data: value,
-            ..CycleReq::default()
+            ..ProcessorRequest::default()
         },
         0,
         at,

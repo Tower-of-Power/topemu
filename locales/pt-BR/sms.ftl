@@ -39,3 +39,6 @@ debug-sms-fault-palette-text = Na linha { $line } da imagem, perto do pixel { $c
 debug-sms-fault-port = Leitura de uma porta sem resposta
 # Context: Master System Guest faults panel, description (also in the copied prompt): $port is a hexadecimal port number such as $DE. $DC and $DD are port numbers, keep them. Room: a paragraph.
 debug-sms-fault-port-text = O Z80 leu a porta de E/S { $port }, que nenhum dispositivo responde neste console. O valor depende do modelo do console, então o jogo pode se comportar de outra forma no hardware real. Leia os controles em $DC e $DD.
+
+# Context: Input for the SG-1000 Graphic Board, shown after its name in the cartridge menu. Room: ~26 characters.
+control-sg-tablet-pen = Caneta (mouse ou toque)

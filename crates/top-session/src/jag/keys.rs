@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The keypad of a Jaguar controller as data (ADR-0067 §10).
 //!
-//! The on-screen keypad is drawn from this table. The session does not answer
-//! it from [`PortSet::keys`](top_host_api::PortSet::keys) yet: its keys still
-//! travel in [`HostEventKind::AtariKeypad`](top_host_api::HostEventKind) and
-//! `JagTapKeypad`, until the family moves (step 12 of the ADR).
+//! Answered from [`PortSet::keys`](top_host_api::PortSet::keys) on direct
+//! keypad controllers (pad and rotaries) and connected Team Tap sockets, and
+//! driven by [`HostEventKind::Keys`](top_host_api::HostEventKind::Keys).
+//! Legacy [`HostEventKind::AtariKeypad`](top_host_api::HostEventKind::AtariKeypad)
+//! and [`HostEventKind::JagTapKeypad`](top_host_api::HostEventKind::JagTapKeypad)
+//! events remain accepted in [`super`] so existing movies replay identically.
 
 use top_host_api::{
     DeviceKeys,

@@ -29,4 +29,4 @@ On the board, read `$8000` after bus cycles with different data. Write different
 
 ## Current implementation choice
 
-The bits read 0 (`crates/top-cart/src/sms/tablet.rs:229-234`). The model has no operation for a data write, so it has no effect (`crates/top-cart/src/sms/tablet.rs:42-48`).
+The bits read 0 (`crates/top-cart/src/sms/tablet.rs:283-287`). The model has no operation for a data write, so it has no effect (`crates/top-cart/src/sms/tablet.rs:42-48`).

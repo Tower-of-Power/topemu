@@ -30,7 +30,7 @@
 //! | Taiwanese Dahjee pass-through A / B | A supplies 8 KiB at $2000–3FFF, upper work RAM present. B supplies 8 KiB at $C000–DFFF repeated at $E000–FFFF. A's upper RAM owner/size is disputed. | \[4] lines 653–711, \[11], [U-0523] (`single-source`). |
 //! | SC BASIC II A / II B / III A / III B | All have 32 KiB ROM at $0000–7FFF. II A uses internal RAM only. II B adds 2 KiB at $8000–87FF. III A adds 16 KiB at $8000–BFFF. These retain internal RAM at $C000. III B supplies 32 KiB at $8000–FFFF and supplants internal RAM. These are distinct physical configurations even when ROM size matches. | \[1] §2-8 (`official`), \[2] §§2–3 (`hw-measured` RAM-disable experiment on one Level III). |
 //! | Loretta no Shouzou | Reported PCB 171-5363-01 with Sega 315-5208. Use the `Sega mapper protocol` (`crates/top-core/src/sms/mod.rs`) for banked ROM (three 16 KiB windows, first KiB fixed, $FFFD–FFFF page latches). CPU writes through the upper work-RAM region still strobe cartridge registers. This part uses three page bits, exposing up to 128 KiB. Its physical power-on page selection is open in [U-0456]. | \[13] (`single-source` for this cartridge). |
-//! | Terebi Oekaki | 8 KiB ROM at zero. $6000 selects tablet axis, $8000 reads pen/busy status, $A000 reads axis data. The interface is modelled in `tablet` (`crates/top-cart/src/sms/tablet.rs`). No board decodes it yet. | \[2] §3 (`single-source`). |
+//! | Terebi Oekaki | 8 KiB ROM at zero. $6000 selects tablet axis, $8000 reads pen/busy status, $A000 reads axis data. The interface is modelled in `tablet` (`crates/top-cart/src/sms/tablet.rs`). The verified SG payload selects `sg-tablet` automatically. | \[2] §3 (`single-source`). |
 //! | SC Survivors Mk II multicart | Lower 32 KiB is a selected ROM block, upper 32 KiB RAM. Writes $E0–FF select ROM. D7 clear selects block 63, D7 set uses D6 as block bit 5 and D4:0 as low bits. | \[4] lines 1117–1153 (`single-source`). |
 //!
 //! **Othello Multivision.** The FG-1000/2000 model has 2 KiB RAM mirrored every $800 at $C000–FFFF, onboard Othello when empty, and a cartridge window through $BFFF. Sound and VDP use the SG ranges. In $C0–FF the low three address bits select keypad groups 0–3 (1–6, 7–0, A–F, G/H), or pad banks 4/6 and 5/7. Keys pull low, starting at D0 in each group. FG-2000 adds the second controller. Cartridge insertion takes precedence in the model. The electrical selection is [U-0523]. \[3] lines 174–193, 244–268, 353–408, 545–571 (`single-source`).
@@ -146,6 +146,7 @@ pub enum SgWiring {
     BasicIIB,
     BasicIIIA,
     BasicIIIB,
+    Tablet,
 }
 
 impl SgWiring {
@@ -280,6 +281,7 @@ impl Board {
                 SgWiring::BasicIIB => "BASIC II B",
                 SgWiring::BasicIIIA => "BASIC III A",
                 SgWiring::BasicIIIB => "BASIC III B",
+                SgWiring::Tablet => "Sega Graphic Board (GB-800)",
             },
         }
     }
@@ -289,6 +291,7 @@ impl Board {
     #[must_use]
     pub const fn sg_rom_aperture(self, bytes: u64) -> Option<u64> {
         let limit = match self.mapper {
+            Mapper::Sg(SgWiring::Tablet, _) => 0x2000,
             Mapper::Sg(wiring, _) if wiring.is_basic() => 0x8000,
             Mapper::Sg(SgWiring::SplitRom, _) if bytes <= 0x4000 => 0x4000,
             Mapper::Sg(SgWiring::Othello | SgWiring::Castle, _) => 0x8000,
@@ -341,7 +344,7 @@ impl Board {
     pub const fn from_identity_bytes(bytes: [u8; 2]) -> Option<Self> {
         let [mapper, size] = bytes;
         match mapper {
-            0x80..=0x89 => {
+            0x80..=0x8a => {
                 let wiring = match mapper - 0x80 {
                     0 => SgWiring::Linear,
                     1 => SgWiring::SplitRom,
@@ -353,6 +356,7 @@ impl Board {
                     7 => SgWiring::BasicIIB,
                     8 => SgWiring::BasicIIIA,
                     9 => SgWiring::BasicIIIB,
+                    10 if size == 0 => SgWiring::Tablet,
                     _ => return None,
                 };
                 let battery = match size {
@@ -459,6 +463,7 @@ impl BoardChoice {
         Self::sg("sc-basic-ii-b", SgWiring::BasicIIB),
         Self::sg("sc-basic-iii-a", SgWiring::BasicIIIA),
         Self::sg("sc-basic-iii-b", SgWiring::BasicIIIB),
+        Self::sg("sg-tablet", SgWiring::Tablet),
     ];
 
     const fn sg(key: &'static str, wiring: SgWiring) -> (&'static str, &'static str, Self) {
@@ -567,6 +572,7 @@ pub enum Provenance {
     Override,
     Manifest,
     Exception {
+        compatibility: bool,
         reference: &'static str,
         wiring: &'static str,
     },
@@ -657,6 +663,7 @@ fn resolve_board(
         (
             exception.board,
             Provenance::Exception {
+                compatibility: exception.sweep.is_some(),
                 reference: exception.reference,
                 wiring: exception.wiring,
             },
@@ -686,6 +693,7 @@ pub struct Cartridge {
     identity: PayloadIdentity,
     board: Board,
     latches: Latches,
+    tablet: Option<tablet::GraphicBoard>,
     wrap_mask: usize,
     save_key: Option<SaveKey>,
     ram: Option<MemBlock>,
@@ -757,6 +765,7 @@ impl Cartridge {
             identity,
             board,
             latches: Latches::reset(board.mapper),
+            tablet: (board == Board::sg(SgWiring::Tablet)).then(tablet::GraphicBoard::new),
             wrap_mask,
             save_key: key,
             ram,
@@ -791,7 +800,21 @@ impl Cartridge {
         self.latches
     }
 
+    #[must_use]
+    pub const fn tablet(&self) -> Option<tablet::GraphicBoard> {
+        self.tablet
+    }
+
+    pub fn tablet_mut(&mut self) -> Option<&mut tablet::GraphicBoard> {
+        self.tablet.as_mut()
+    }
+
     pub fn reset(&mut self) {
+        if let Some(board) = &mut self.tablet {
+            let pen = board.pen();
+            *board = tablet::GraphicBoard::new();
+            board.set_pen(pen);
+        }
         self.latches = Latches::reset(self.board.mapper);
         if self.save_key.is_none()
             && let Some(ram) = &mut self.ram
@@ -826,9 +849,23 @@ impl Cartridge {
         self.ram.as_mut()
     }
 
-    /// Sample a selected cartridge. An unclaimed aperture reads high.
+    /// Untimed reads sample a settled converter.
     #[must_use]
     pub fn read(&self, address: u16) -> u8 {
+        self.read_at(address, u64::MAX)
+    }
+
+    /// Sample a selected cartridge at the read effect. Unclaimed space reads high.
+    #[must_use]
+    pub fn read_at(&self, address: u16, at: u64) -> u8 {
+        if let Some(board) = &self.tablet {
+            match tablet::Register::decode(address) {
+                Some(tablet::Register::Status) => return board.status(at),
+                Some(tablet::Register::Data) => return board.data(at),
+                _ if address >= 0x2000 => return 0xff,
+                _ => {}
+            }
+        }
         if let Mapper::Sg(wiring, _) = self.board.mapper {
             if let Some(offset) = sg_ram_offset(wiring, address) {
                 return self.read_sram(offset);
@@ -886,8 +923,18 @@ impl Cartridge {
         }
     }
 
-    /// Strobe the mapper after all selected RAM responders have stored the byte.
+    /// An untimed strobe completes any conversion immediately.
     pub fn strobe(&mut self, address: u16, value: u8) {
+        self.strobe_at(address, value, 0, 0);
+    }
+
+    /// Clock the selected mapper after the RAM responders have stored the byte.
+    pub fn strobe_at(&mut self, address: u16, value: u8, at: u64, ticks_per_second: u64) {
+        if let Some(board) = &mut self.tablet
+            && tablet::Register::decode(address) == Some(tablet::Register::AxisSelect)
+        {
+            board.select_axis(value, at, tablet::conversion_ticks(ticks_per_second));
+        }
         self.latches
             .write(self.board.mapper, self.board.sram.is_some(), address, value);
     }
@@ -1071,7 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn builtin_sg_cartridge_entries_have_unique_hashes_and_sweep_evidence() {
+    fn builtin_sg_cartridge_entries_have_unique_hashes_and_board_or_sweep_evidence() {
         let mut hashes = alloc::collections::BTreeSet::new();
         for system in [System::Sg1000, System::Sc3000] {
             for entry in sg_board_exceptions(system) {
@@ -1080,14 +1127,18 @@ mod tests {
                     "duplicate hash {:02x?}",
                     entry.sha256
                 );
-                assert_eq!(entry.reference, "U-0530");
                 assert!(!entry.wiring.trim().is_empty());
                 assert!(BoardChoice::OPTIONS.iter().any(|&(_, _, choice)| {
                     choice.for_system(system).request() == Some(entry.board)
                 }));
-                let evidence = entry
-                    .sweep
-                    .expect("built-in exception requires sweep evidence");
+                if entry.board == BoardRequest::Supported(Board::sg(SgWiring::Tablet)) {
+                    assert_eq!(system, System::Sg1000);
+                    assert_eq!(entry.reference, "GB-800");
+                    assert!(entry.sweep.is_none());
+                    continue;
+                }
+                assert_eq!(entry.reference, "U-0530");
+                let evidence = entry.sweep.expect("compatibility requires sweep evidence");
                 assert_eq!(evidence.build, "7713c17f");
                 assert!(!evidence.observation.trim().is_empty());
                 assert!(matches!(evidence.issue, 561..=564));
@@ -1100,7 +1151,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(hashes.len(), 27);
+        assert_eq!(hashes.len(), 28);
     }
 
     #[test]
@@ -1113,7 +1164,7 @@ mod tests {
             assert!(!exceptions.is_empty());
             for entry in exceptions {
                 let mut identity = PayloadIdentity {
-                    bytes: 0x8000,
+                    bytes: if entry.sweep.is_none() { 8192 } else { 0x8000 },
                     sha256: entry.sha256,
                 };
                 let BoardRequest::Supported(board) = entry.board else {
@@ -1124,6 +1175,7 @@ mod tests {
                 assert_eq!(
                     selected.provenance,
                     Provenance::Exception {
+                        compatibility: entry.sweep.is_some(),
                         reference: entry.reference,
                         wiring: entry.wiring,
                     }
@@ -1148,6 +1200,60 @@ mod tests {
                 assert!(fallback.inferred());
             }
         }
+    }
+
+    #[test]
+    fn sg_tablet_decodes_the_rom_and_resets_the_converter_but_keeps_the_pen() {
+        let payload = vec![0x42; 0xc000];
+        let identity = identify(&payload);
+        let mut cart = Cartridge::new(
+            payload.into(),
+            identity,
+            System::Sg1000,
+            Board::sg(SgWiring::Tablet),
+            None,
+            MEM,
+        )
+        .unwrap();
+        assert_eq!(cart.read(0x1fff), 0x42);
+        for address in [0x2000, 0x5fff, 0x6000, 0x7fff] {
+            assert_eq!(cart.read(address), 0xff);
+        }
+        cart.tablet_mut()
+            .unwrap()
+            .set_pen(tablet::Pen::at_pixel(12, 45, true));
+        cart.strobe_at(0x6000, 0, 200, 1_000_000);
+        for address in [0x5fff, 0x8000, 0xa000, 0xbfff] {
+            cart.strobe_at(address, 1, 250, 1_000_000);
+        }
+        assert_eq!(cart.read_at(0x8000, 299), tablet::STATUS_BUSY);
+        assert_eq!(cart.read_at(0xa000, 299), 12);
+        assert_eq!(cart.read_at(0x9fff, 300), 0);
+        assert_eq!(cart.read_at(0xbfff, 300), 77);
+        cart.strobe_at(0x7fff, 1, 301, 1_000_000);
+        cart.reset();
+        assert_eq!(cart.read_at(0x8000, 302), 0);
+        assert_eq!(cart.read_at(0xa000, 302), 12);
+    }
+
+    #[test]
+    fn sg_tablet_board_evidence_matches_the_complete_program_digest() {
+        let identity = PayloadIdentity {
+            bytes: 8192,
+            sha256: *b"\xfd\x29\x91\xf6\xc0\xfd\x3e\x4c\xa4\x78\xed\x16\xb7\x3a\xef\x25\x74\x6c\x94\x82\xc8\x89\x6f\xd3\xbc\x3a\xe7\x12\xdc\x16\x6e\xe0",
+        };
+        let entries = sg_board_exceptions(System::Sg1000);
+        let selection = select_sg_board(identity, None, None, entries).unwrap();
+        assert_eq!(selection.board, Board::sg(SgWiring::Tablet));
+        assert_eq!(selection.board.identity_bytes(), [0x8a, 0]);
+        assert_eq!(selection.board.sg_rom_aperture(0x8000), Some(8192));
+        let manifest = Some(BoardRequest::Supported(Board::sg(SgWiring::Linear)));
+        assert_eq!(
+            select_sg_board(identity, None, manifest, entries)
+                .unwrap()
+                .provenance,
+            Provenance::Manifest
+        );
     }
 
     #[test]
@@ -1266,6 +1372,7 @@ mod tests {
             }
         );
         let provenance = Provenance::Exception {
+            compatibility: false,
             reference: "synthetic board",
             wiring: "direct address decode",
         };
@@ -1663,7 +1770,8 @@ mod tests {
             [7, 8],
             [12, 0],
             [0x80, 2],
-            [0x8a, 0],
+            [0x8b, 0],
+            [0x8a, 1],
             [0x90, 0],
             [0x90, 6],
             [0xff, 0],

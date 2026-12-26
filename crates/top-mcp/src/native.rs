@@ -348,6 +348,10 @@ impl NativeBridge {
 }
 
 impl Machine for NativeBridge {
+    fn region_memory(&mut self) -> Option<&mut dyn crate::RegionMemory> {
+        Some(self)
+    }
+
     fn info(&self) -> MachineInfo {
         MachineInfo {
             system: "native".into(),

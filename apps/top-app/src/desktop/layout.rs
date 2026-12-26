@@ -255,8 +255,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .game
             .as_ref()
             .and_then(super::Running::keypad)
-            .is_some_and(|(_, ports, _)| !ports.is_empty())
-            || self.xegs_game();
+            .is_some_and(|(_, ports, _)| !ports.is_empty());
         let console_rows = self.console_rows();
         status_model.console_panel = !console_rows.is_empty();
         status_model.start_buttons = start_buttons.as_deref();
@@ -442,8 +441,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let a5200_model = self.a5200_model();
         let mut screen_overlay_action = None;
         let screen_overlay_model = self.screen_overlay_model();
-        let mut a8_actions = None;
-        let a8_model = self.a8_keyboard_model();
+        let mut roll_action = None;
+        let mut close_fields = false;
+        let seats = self.bench().map_or(0, |bench| {
+            u8::try_from(bench.state().seats.len()).unwrap_or(u8::MAX)
+        });
+        let busy = self.game.as_ref().is_some_and(|game| {
+            game.pending
+                .values()
+                .any(|p| matches!(p, super::Pending::Movie))
+        });
         let mut console_actions = Vec::new();
         let movie_plays = self.movie_plays();
         let adjust_pass = self.adjust_pass();
@@ -579,9 +586,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 );
             }
             screen_overlay_action = self.screen_overlay.show(ui, screen_overlay_model.as_ref());
-            if let Some(model) = a8_model {
-                a8_actions = Some(self.a8.keyboard.show(ui.ctx(), model));
-            }
+            roll_action = self.input_roll.show(ui.ctx(), busy);
+            close_fields = self.bench_fields.show(ui.ctx(), seats);
             console_actions = self
                 .console_panel
                 .show(ui.ctx(), &console_rows, movie_plays);
@@ -1101,8 +1107,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(action) = screen_overlay_action {
             self.handle_screen_overlay(action);
         }
-        if let Some(actions) = a8_actions {
-            self.handle_a8_keyboard(actions);
+        if let Some(action) = roll_action
+            && let Err(error) = self.send_roll(super::movies::roll_action(action))
+        {
+            self.report(error);
+        }
+        if close_fields
+            && let Some(bench) = self.bench_mut()
+            && let Err(error) = bench.observe_fields(false)
+        {
+            self.report(error);
         }
         self.handle_console_panel(console_actions);
         if let Some(actions) = adjust_actions {

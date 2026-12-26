@@ -159,7 +159,7 @@ pub struct Voice {
 /// The audio registers as the replay routine last wrote them, in
 /// [`PokeyRegister`] order. A song compiler keeps one and asks it for the
 /// writes of each frame, so a frame carries only the registers that change.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Registers([u8; 9]);
 
 impl Registers {

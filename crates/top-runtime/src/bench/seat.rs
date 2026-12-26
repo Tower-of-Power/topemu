@@ -32,7 +32,7 @@ pub(super) struct FieldSeat {
     pub(super) content: Vec<Entry>,
     journal: EffectJournal,
     /// Fields run here, for the journal and the controls. Not machine state.
-    field: u64,
+    pub(super) field: u64,
     saves: Vec<SaveRam>,
     media: Option<SaveMedia>,
     pce_dir: Option<PathBuf>,

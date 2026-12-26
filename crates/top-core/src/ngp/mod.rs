@@ -22,7 +22,7 @@
 //! | Shutdown tracker | `top-ngp::shutdown` | No |
 //! | Cartridge | `top-cart::ngp` | No |
 //! | Cartridge slot | `board` (chip selects) | Yes |
-//! | Link port | `board` (sense), `mcu::serial` (local serial) | Yes for wiring |
+//! | Link port | `board` (pins), `mcu::serial`, `link` (host peer) | Yes for wiring |
 //! | Headphone and external power jacks | No separate model | — |
 //!
 //! There are no separate add-on or external peripheral units in the assembly.
@@ -516,6 +516,7 @@ mod board;
 mod debugger;
 mod hle;
 mod inspect;
+mod link;
 mod mutation;
 mod session;
 mod sound;
@@ -526,6 +527,7 @@ pub use inspect::{
     Busy, ChipView, CommandPhase, FlashBlock, FlashChip, NgpViewExt, RtcView, SoundSnapshot,
     VideoView,
 };
+pub use link::{LinkEvent, LinkInputs, NgpLinkExt};
 pub use session::{PAIR_TICKS, VIDEO_HEIGHT, VIDEO_WIDTH};
 pub use video::Frame;
 #[cfg(test)]
@@ -625,6 +627,7 @@ pub struct Machine {
     config: Config,
     cpu: Cpu,
     mcu: Mcu,
+    link: Option<Box<link::Link>>,
     sound: Z80,
     board: Board,
     rtc: Rtc,
@@ -1127,6 +1130,7 @@ impl Ngp {
             config,
             cpu,
             mcu,
+            link: None,
             sound: sound::fresh(0),
             audio: Audio::new(),
             frame: Frame::new(),
@@ -1570,6 +1574,7 @@ impl NgpExt for System<Ngp> {
             &m.config,
             &m.memory,
             &m.mcu,
+            m.link.as_deref(),
             &m.rtc,
             &m.flash,
             address & 0xff_ffff,
@@ -1686,6 +1691,16 @@ impl Composition for Ngp {
     fn scalar_seed(m: &Machine) -> Scalars {
         m.scalars()
     }
+    fn state_refusal(m: &Machine) -> Option<&'static str> {
+        m.link.as_ref().map(|_| "NGP live serial peer")
+    }
+    fn mark_private_recovery(m: &mut Machine) -> bool {
+        if let Some(link) = &mut m.link {
+            link.mark();
+            return true;
+        }
+        false
+    }
     fn device_can_stop(_: &Machine) -> bool {
         true
     }
@@ -1771,7 +1786,8 @@ impl Machine {
         {
             let _scope = hooks.scope(Stage::NgpMcu);
             hooks.work(Stage::NgpMcu, 1);
-            self.mcu.advance_to(exec.target().saturating_sub(1));
+            self.mcu
+                .advance_link(exec.target().saturating_sub(1), self.link.as_deref_mut());
         }
         // `[0, T)` holds exactly `ceil(T / 256)` pairs. A deadline at `T` stays pending.
         self.audio.advance(exec.target(), hooks);
@@ -1783,7 +1799,8 @@ impl Machine {
         let main = b.main_deadline(&self.mcu, &self.cpu);
         [
             main,
-            self.mcu.next_deadline(),
+            self.mcu.link_deadline(self.link.as_deref()),
+            self.link.as_ref().and_then(|link| link.wire.poll),
             b.events[0].map(|event| event.at),
             b.beat.map(|beat| beat.end),
             b.sound.pending_effect(),
@@ -1808,14 +1825,7 @@ impl Machine {
         // host input or timer changes the same register during this tick.
         let prior = self.mcu;
         let pins = self.sound_inputs();
-        let data = self.board.sample_main(
-            &self.config,
-            &self.memory,
-            &prior,
-            &self.rtc,
-            &self.flash,
-            at,
-        );
+        let data = self.board.sample_main(self, at);
         let zdata = self.sample_sound(at);
         let mut reset = false;
         let mut host_reset = false;
@@ -1840,7 +1850,7 @@ impl Machine {
         {
             let _scope = hooks.scope(Stage::NgpMcu);
             hooks.work(Stage::NgpMcu, 1);
-            self.mcu.advance_to(at);
+            self.mcu.advance_link(at, self.link.as_deref_mut());
         }
         reset |= self.mcu.take_reset();
         if self.rtc.next == at {
@@ -1867,6 +1877,7 @@ impl Machine {
             profile: self.config.profile,
             memory: &mut self.memory,
             mcu: &mut self.mcu,
+            link: self.link.as_deref_mut(),
             prior,
             data,
             sound: &mut self.sound,
@@ -1895,6 +1906,9 @@ impl Machine {
             }
         }
         drop(cpu_scope);
+        if let Some(link) = &mut self.link {
+            self.mcu.poll_link(link, self.board.io[0] != 0);
+        }
         hooks.work(Stage::Tlcs900, retired);
         self.off
             .observe(self.mcu.stopped(), self.cpu.registers().pc, at);
@@ -1946,6 +1960,12 @@ impl Machine {
         self.off = Off::new();
         self.hle = Hle::new();
         b.selects = board::Selects::new();
+        if let Some(link) = &mut self.link {
+            link.reset();
+            if b.io[0] != 0 {
+                link.rts(at, false);
+            }
+        }
         b.io = [0; 6];
         assert!(self.memory.video.write(0x7e2, &[0]));
         b.gate(&mut self.mcu, &mut self.sound, 0xaa, at);

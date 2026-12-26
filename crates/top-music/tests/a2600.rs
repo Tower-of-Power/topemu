@@ -369,15 +369,12 @@ fn a_loop_returns_to_the_start_of_its_record() {
 }
 
 #[test]
-fn the_target_has_no_vgm_and_no_package() {
+fn the_target_has_no_vgm_but_can_export_for_a_7800() {
     let song = simple(RenderProfile::A2600Ntsc);
     let error = vgm::export(&song, 0, vgm::Format::Vgm).unwrap_err();
     assert!(error.to_string().contains("no VGM chip"), "{error}");
-    let error = rom::package::export(&song, 0, None, compiler::Options::default()).unwrap_err();
-    assert!(
-        error.to_string().contains("standalone cartridge"),
-        "{error}"
-    );
+    let files = rom::package::export(&song, 0, None, compiler::Options::default()).unwrap();
+    assert!(files.iter().any(|(name, _)| *name == "replay.s"));
 }
 
 #[test]

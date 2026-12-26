@@ -56,6 +56,107 @@ fn store(program: &mut Vec<u8>, address: u16, value: u8) {
     program.extend([0x3e, value, 0x32, lo, hi]);
 }
 
+// Single-source pressure and busy bits, consensus for axis polarity.
+// The aliases, conversion time and edge calibration follow tablet.rs.
+fn tablet_probe() -> Vec<u8> {
+    use super::tests::read_mem;
+
+    let mut rom = vec![];
+    for (select, value, offset) in [(0x7fff, 0xfe, 0), (0x6000, 0xff, 4)] {
+        store(&mut rom, select, value);
+        read_mem(&mut rom, 0x9fff, offset);
+        read_mem(&mut rom, 0xbfff, offset + 1);
+        // LD A,($8000) / AND $80 / JR NZ back to the status read.
+        rom.extend([0x3a, 0, 0x80, 0xe6, 0x80, 0x20, 0xf9]);
+        read_mem(&mut rom, 0x8000, offset + 2);
+        read_mem(&mut rom, 0xa000, offset + 3);
+    }
+    rom.push(0x76);
+    rom.resize(0x2000, 0);
+    rom
+}
+
+#[test]
+fn sg_tablet_guest_polls_both_axes_and_pressure_with_pads_attached() {
+    use cart::tablet::Pen;
+
+    for board in [SG, II, SC, PAL_SC] {
+        for (pen, up, x, y) in [
+            (Pen::AWAY, 1, 0, 0),
+            (Pen::at_pixel(60, 130, true), 0, 60, 162),
+            (Pen::at_pixel(255, 0, false), 1, 251, 32),
+        ] {
+            let mut machine = boot(board, &tablet_probe(), Some(SgWiring::Tablet));
+            machine.sample_sg_pen(pen).unwrap();
+            run(&mut machine, board.field_ticks());
+            assert_eq!(
+                &machine.sms_wram()[0x100..0x108],
+                &[0x80 | up, x, up, y, 0x80 | up, y, up, x]
+            );
+            assert_eq!(machine.sms_debug_byte(0x6000), 0xff);
+            assert!(machine.sms_cart_ram().is_empty());
+        }
+    }
+}
+
+#[test]
+fn sg_tablet_state_resumes_a_conversion_in_all_three_formats() {
+    use cart::tablet::Pen;
+
+    let rom = tablet_probe();
+    let make = || boot(SG, &rom, Some(SgWiring::Tablet));
+    let mut source = make();
+    source.sample_sg_pen(Pen::at_pixel(11, 99, true)).unwrap();
+    run(&mut source, 80 * Z);
+    assert_eq!(source.sms_debug_byte(0x8000), 0x80);
+    assert_eq!(source.sms_debug_byte(0xa000), 11);
+    let mut slot = source.slot();
+    source.save(&mut slot).unwrap();
+    let mut tools = source.sms_file_tools().unwrap();
+    let mut file = vec![0; tools.size_bound()];
+    let len = source.sms_save_file(&mut file, &mut tools).unwrap();
+    let mut positional = vec![0; source.sms_positional_len()];
+    source
+        .sms_encode(&mut positional, &mut source.state_scratch())
+        .unwrap();
+
+    let mut linear = boot(SG, &rom, None);
+    assert!(linear.sample_sg_pen(Pen::AWAY).is_err());
+    let before = super::tests::hash(&mut linear);
+    assert!(
+        linear
+            .sms_load_file(&file[..len], &mut linear.sms_file_tools().unwrap())
+            .is_err()
+    );
+    assert_eq!(super::tests::hash(&mut linear), before);
+
+    let mut from_file = make();
+    from_file.sms_load_file(&file[..len], &mut tools).unwrap();
+    let mut from_positional = make();
+    from_positional
+        .sms_decode(&positional, &mut from_positional.state_scratch())
+        .unwrap();
+    let mut straight = make();
+    straight.sample_sg_pen(Pen::at_pixel(11, 99, true)).unwrap();
+    run(&mut straight, 1200 * Z);
+    source.sample_sg_pen(Pen::AWAY).unwrap();
+    run(&mut source, 700 * Z);
+    source.load(&mut slot).unwrap();
+    for mut restored in [source, from_file, from_positional] {
+        assert_eq!(restored.sms_debug_byte(0x8000), 0x80);
+        assert_eq!(restored.sms_debug_byte(0xa000), 11);
+        run(&mut restored, 1200 * Z);
+        assert_eq!(
+            &restored.sms_wram()[0x100..0x108],
+            &[128, 11, 0, 131, 128, 131, 0, 11]
+        );
+        assert_eq!(
+            super::tests::hash(&mut restored),
+            super::tests::hash(&mut straight)
+        );
+    }
+}
+
 #[test]
 fn sg_wram_mirrors_and_default_rom_holes() {
     let mut rom = vec![];

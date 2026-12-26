@@ -83,3 +83,26 @@ md-find-disc-found = Mega CD のディスクが見つかりました：{ $files 
 md-disc-x32-detected = このディスクは32Xを探しています。今後は32X CDで起動します。
 # Context: Notice well into a game on the Mega CD. The quoted names are library-disc-system and library-disc-use-32x-cd. Room: two lines.
 md-disc-x32-late = このディスクは32Xも探しています。32Xで遊ぶには、ゲーム詳細の「ディスクのシステム」で「32X CD を使う」を選んでください。
+
+## Mega EverDrive PRO.
+
+# Context: Game settings, disc-first 32X CD. Label for a shared battery slot.
+md-pro-battery = 共有バッテリー（16 MiB）
+# Context: Why the battery is shared and what write protection covers.
+md-pro-battery-help = 同じスロットを使うゲームはセーブデータを共有します。書き込みを禁止すると、このゲームからデータを変更できなくなります。
+# Context: Game settings, heading above the virtual card folder.
+md-pro-sd = Mega EverDrive PRO 仮想 SD カード
+# Context: Button to open the system folder picker.
+md-pro-sd-choose = フォルダーを選択…
+# Context: Button to remove this game’s override without deleting files.
+md-pro-sd-clear = フォルダーの選択を解除
+# Context: TOP_PRO_SD is the literal name of an environment variable.
+md-pro-sd-fallback = ゲームのフォルダーを選択していない場合は、TOP_PRO_SD が設定されていればそのフォルダーを使います。
+# Context: Virtual card limits and saved state compatibility.
+md-pro-sd-help = ファイル数が 64 個以下、合計サイズが 16 MiB 以下のフォルダーを選択してください。ステートの読み込みには、保存時と同じファイル名と内容が必要です。
+# Context: Dialog title above the path and technical error.
+md-pro-sd-error = 仮想 SD カードのフォルダーを設定できませんでした
+# Context: Saved state refused. $slot is the saved state slot number.
+md-pro-state-mismatch = スロット { $slot } には保存時と同じ Mega EverDrive PRO 仮想 SD カードが必要です。フォルダーの内容を元に戻し、ゲーム設定でフォルダーを確認してからゲームを再起動してください。
+# Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
+md-pro-slot-invalid = バッテリースロットが無効です。1 ～ 9 から選択してください。

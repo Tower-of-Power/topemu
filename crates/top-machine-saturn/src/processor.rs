@@ -47,24 +47,22 @@
 //!    dots) on NTSC, and 45,078 or 48,034 on PAL. That is under 38 ns.
 //!    [`ClockOrigin::clock_at`] does it once, at delivery, and the pin keeps
 //!    the result.
-//! 3. **The wrong label.** The processor marks its requests as Mega Drive
-//!    time, which on this machine they are not. This module reads the bare
-//!    count and drops the mark. `docs/process/HACKS.md` has the debt, and the
-//!    test `time_labels` keeps the mark out of every other Saturn module.
+//! 3. **Bus stamps.** CPU and DMA requests carry a [`ProcessorTime`].
+//!    At the bus boundary turn its count into whole local clocks and
+//!    apply the board origin once. A pending retry keeps its local time.
 //! 4. **Overflow.** Conversions saturate at `u64::MAX`, the sentinel of
 //!    ADR-0056 §2. This module does not check the horizon:
 //!    [`crate::machine::Machine::step`] refuses a step that could cross it.
 //! 5. **DMA.** The controller inside a processor has its own time, which lags
 //!    while it is idle. The caller of `Sh7604::run_dma_at` passes the clock
 //!    that the processor has reached as the lower bound of a new transfer.
-//! 6. **NMI.** The processor finds the edge by comparing levels, so a pulse
-//!    between two observations would be lost. The board therefore keeps the line
-//!    ([`NmiLine`], saved) and moves it only through [`drive_nmi`], which shows
-//!    the processor each edge at its clock before the processor runs on. The
-//!    same level shown twice is no edge, so a cut cannot take one twice. The
-//!    line stays low for [`NMI_LOW_CLOCKS`]. A second edge before the first is
-//!    taken adds nothing: \[2] figure 5.10 shows one request, cleared after the
-//!    decoding stage of the instruction that the exception replaces.
+//! 6. **NMI.** The receiver counts each transition selected by ICR.NMIE
+//!    at the clock of the transition. [`NmiLine`] saves the received count
+//!    and the chip saves the count it accepted. Delivery at the edge also
+//!    stops DMA at that clock. The line stays low for [`NMI_LOW_CLOCKS`].
+//!    A second edge before acceptance adds no further request. Figure 5.10
+//!    in \[2] shows one request, cleared after the decoding stage of the
+//!    instruction that the exception replaces.
 //!
 //! # References
 //!
@@ -73,10 +71,10 @@
 //!    and 5.7 (NMI, printed pp. 82 and 103) and table 15.5 (p. 402).
 
 use top_bus::{
-    Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, Received,
-    SampleAt, Size, Stop,
+    Access, AsyncIn, Bus, Cycle, CycleKind, CycleStatus, Finish, Limit, Master, Received, SampleAt,
+    Size, Stop,
 };
-use top_sh7604::{Inputs, Sh7604};
+use top_sh7604::{Inputs, ProcessorRequest, ProcessorTime, Sh7604};
 use top_state::Pod;
 use top_time::{SaturnClock, SaturnTimebase, Time};
 
@@ -106,6 +104,11 @@ impl LocalTime {
     #[must_use]
     pub const fn clocks(self) -> u64 {
         self.clocks
+    }
+
+    fn from_request(at: ProcessorTime) -> Self {
+        debug_assert!(at.edge % UNITS == 0, "a request off a clock");
+        Self::from_units(at.edge)
     }
 
     /// The instant `clocks` later.
@@ -432,42 +435,51 @@ pub const NMI_LOW_CLOCKS: u64 = 3;
 /// slave stays high.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct NmiLine {
-    #[id(1)]
-    high: bool,
-    /// The tick of the last change, which is a clock edge.
-    #[id(2)]
-    changed: u64,
+    // IDs 1 and 2 were a level and a board tick through SABD v4.
+    #[id(3)]
+    pin: Received,
 }
 
 impl NmiLine {
     /// High since power on.
     pub const IDLE: Self = Self {
-        high: true,
-        changed: 0,
+        pin: Inputs::NMI_HIGH,
     };
 
     #[must_use]
     pub const fn is_high(&self) -> bool {
-        self.high
+        self.pin.level != 0
+    }
+
+    #[must_use]
+    pub(crate) const fn edge_id(&self) -> u64 {
+        self.pin.edge_id
     }
 
     /// The clock at which a low line goes high again.
     #[must_use]
-    pub const fn release_at(&self, origin: &ClockOrigin) -> Option<LocalTime> {
-        if self.high {
+    pub const fn release_at(&self) -> Option<LocalTime> {
+        if self.is_high() {
             None
         } else {
-            let fall = origin.clock_at(Time::saturn(self.changed));
-            Some(fall.after(NMI_LOW_CLOCKS))
+            Some(LocalTime::from_units(self.pin.since).after(NMI_LOW_CLOCKS))
         }
     }
 
-    /// Whether a loaded line fits the clock it was saved with.
+    /// The delivery clock remains local even when the board changes speed.
     #[must_use]
     pub fn is_valid(&self, time: SaturnTimebase, origin: &ClockOrigin) -> bool {
-        let at = Time::saturn(self.changed);
-        self.changed < time.horizon()
-            && (self.high || origin.time_of(origin.clock_at(at)).edge == self.changed)
+        let changed = LocalTime::from_units(self.pin.since);
+        // Each completed low pulse takes at least NMI_LOW_CLOCKS and can
+        // count both transitions if ICR changes during the pulse. A pulse
+        // still low can add only its fall, even at clock zero. This bound
+        // keeps the receiver far from exhaustion for the entire timeline.
+        let pulses = changed.clocks() / NMI_LOW_CLOCKS;
+        let transitions = 2 * pulses + u64::from(!self.is_high());
+        self.pin.level <= 1
+            && self.pin.since % UNITS == 0
+            && self.pin.edge_id <= transitions
+            && origin.time_of(changed).edge < time.horizon()
     }
 }
 
@@ -511,13 +523,13 @@ impl Pins {
                     None => None,
                 },
             },
-            nmi: self.nmi.high,
+            nmi: self.nmi.pin,
             irl: Received {
                 level: self.irl.level,
                 since: self.irl.since.units(),
                 edge_id: self.irl.edge_id,
             },
-            external_break: false,
+            external_break: Inputs::BREAK_LOW,
         }
     }
 }
@@ -591,7 +603,7 @@ pub fn waiting(cpu: &top_sh7604::Scalars) -> [Option<Waiting>; 2] {
     cpu.pending_transfers().map(|pending| {
         pending.map(|pending| Waiting {
             address: pending.req.addr,
-            clock: LocalTime::from_units(pending.req.request.edge),
+            clock: LocalTime::from_request(pending.req.request),
         })
     })
 }
@@ -629,20 +641,14 @@ pub fn sleep(cpu: &mut Sh7604, at: LocalTime) {
 
 /// Move the NMI line of a processor and show it the edge (rule 6). The caller
 /// does this for the fall and for the rise, before the processor runs on.
-pub fn drive_nmi(
-    cpu: &mut Sh7604,
-    pins: &mut Pins,
-    origin: &ClockOrigin,
-    high: bool,
-    at: LocalTime,
-) {
-    // The level so far, in case the processor has not run since power on.
-    cpu.observe_pins_at(&pins.inputs(), at.units());
-    if pins.nmi.high != high {
-        pins.nmi = NmiLine {
-            high,
-            changed: origin.time_of(at).edge,
-        };
+pub fn drive_nmi(cpu: &mut Sh7604, pins: &mut Pins, high: bool, at: LocalTime) {
+    if pins.nmi.is_high() != high {
+        let pin = &mut pins.nmi.pin;
+        pin.level = u8::from(high);
+        pin.since = at.units();
+        if high == cpu.nmi_rising() {
+            pin.edge_id = pin.edge_id.saturating_add(1);
+        }
         cpu.observe_pins_at(&pins.inputs(), at.units());
     }
 }
@@ -654,9 +660,8 @@ struct ProcessorBus<'a, B> {
 }
 
 impl<B: Board> ProcessorBus<'_, B> {
-    fn access(&mut self, request: &CycleReq, line_beat: Option<u8>) -> Access {
-        debug_assert!(request.request.edge % UNITS == 0, "a request off a clock");
-        let clock = LocalTime::from_units(request.request.edge);
+    fn access(&mut self, request: &ProcessorRequest, line_beat: Option<u8>) -> Access {
+        let clock = LocalTime::from_request(request.request);
         let Some(answer) = self.board.access(&Request {
             master: request.master,
             kind: request.kind,
@@ -682,12 +687,12 @@ impl<B: Board> ProcessorBus<'_, B> {
 
 /// Every access is complete or refused when it returns, so nothing is ever
 /// granted and open here.
-impl<B: Board> Bus for ProcessorBus<'_, B> {
-    fn cycle(&mut self, request: &CycleReq) -> Access {
+impl<B: Board> Bus<ProcessorTime> for ProcessorBus<'_, B> {
+    fn cycle(&mut self, request: &ProcessorRequest) -> Access {
         self.access(request, None)
     }
 
-    fn fill_cycle(&mut self, request: &CycleReq, beat: Option<u8>) -> Access {
+    fn fill_cycle(&mut self, request: &ProcessorRequest, beat: Option<u8>) -> Access {
         self.access(request, beat)
     }
 
