@@ -65,7 +65,7 @@ impl Ports {
     }
 
     pub fn requests(&self, external: bool) -> u16 {
-        (self.control & 30) | u16::from(external)
+        (self.control & 0x001e) | u16::from(external)
     }
 
     pub fn enter(&mut self, external: bool) {
