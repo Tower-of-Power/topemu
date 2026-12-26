@@ -404,23 +404,31 @@ mod tests {
             .unwrap();
         assert_eq!(option.default, "native");
         let pseudo = LocaleSnapshot::for_tag("en-XA");
-        with_locale(&pseudo, || {
+        let (label, help, choices) = with_locale(&pseudo, || {
             let options: Option<&dyn OptionSet> = Some(&settings);
-            let id = "option-mcd-internal-resolution";
-            assert_eq!(option_label(options, option), pseudo.t(id));
-            assert_eq!(
+            (
+                option_label(options, option),
                 option_help(options, option),
-                Some(pseudo.t(&format!("{id}.help")))
-            );
-            assert_eq!(option.values.len(), 3);
-            for (choice, key) in option.values.iter().zip(["native", "2x", "4x"]) {
-                assert_eq!(choice.key, key);
-                assert_eq!(
-                    value_label(options, option, choice),
-                    pseudo.t(&format!("{id}-{key}"))
-                );
-            }
+                option
+                    .values
+                    .iter()
+                    .map(|choice| value_label(options, option, choice))
+                    .collect::<Vec<_>>(),
+            )
         });
+        let id = "option-mcd-internal-resolution";
+        assert_eq!(label, pseudo.t(id));
+        assert_eq!(help, Some(pseudo.t(&format!("{id}.help"))));
+        assert_eq!(choices.len(), 3);
+        for ((choice, text), key) in option
+            .values
+            .iter()
+            .zip(choices)
+            .zip(["native", "2x", "4x"])
+        {
+            assert_eq!(choice.key, key);
+            assert_eq!(text, pseudo.t(&format!("{id}-{key}")));
+        }
     }
 
     /// The Mega Drive schema's option and value ids never collide.
