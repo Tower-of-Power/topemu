@@ -138,11 +138,15 @@ impl SdlInput {
             };
             // A buffered tap exposes its press now and its release on the
             // next poll. The timing follows the same two samples.
-            if let Some(press) = levels.pending_press.take()
-                && next != levels.held
-                && self.previous != next
-            {
-                stamp.change = Some(press);
+            let press = levels.pending_press.take();
+            if sampled.is_some() && self.previous == next {
+                // A re-press before the first release poll may leave the
+                // sampled level unchanged. Do not invent a fresh edge.
+                if stamp.change != self.sampled.and_then(|last| last.change) {
+                    stamp.change = None;
+                }
+            } else if press.is_some() && next != levels.held {
+                stamp.change = press;
             }
             self.sampled = sampled.map(|_| stamp);
             next
@@ -387,9 +391,11 @@ pub(crate) struct Controls {
     gba_sensors: GbaSensors,
     /// The runtime's host clock. Without one, changes are not numbered.
     clock: Option<MonotonicClock>,
+    /// Chord resolution may deliver a press from before tracing began.
+    trace_started: Option<Duration>,
     /// The number of changes read so far, and when the newest one was.
     changes: u64,
-    dequeued: Option<Duration>,
+    pub(crate) dequeued: Option<Duration>,
     unpublished: Option<Duration>,
     press: Option<(u64, Duration)>,
 }
@@ -409,6 +415,7 @@ impl Controls {
 
     pub fn set_clock(&mut self, clock: Option<MonotonicClock>) {
         if self.clock.is_some() != clock.is_some() {
+            self.trace_started = clock.as_ref().map(Clock::now);
             self.clock = clock;
             self.unpublished = None;
             self.press = None;
@@ -432,8 +439,10 @@ impl Controls {
         self.dequeued = None;
     }
 
-    fn changed(&mut self, pressed: bool) {
-        if let Some(dequeued) = self.dequeued {
+    fn changed(&mut self, pressed: bool, dequeued: Option<Duration>) {
+        if let Some(dequeued) = dequeued
+            && self.trace_started.is_some_and(|start| dequeued >= start)
+        {
             self.changes = self.changes.wrapping_add(1);
             self.unpublished = Some(dequeued);
             if pressed {
@@ -590,17 +599,22 @@ impl Controls {
     }
 
     pub fn set(&mut self, control: Control, pressed: bool) {
+        self.set_at(control, pressed, self.dequeued);
+    }
+
+    fn set_at(&mut self, control: Control, pressed: bool, dequeued: Option<Duration>) {
         if pressed {
             if self.held.insert(control) {
                 self.pad_presses.insert(control);
-                self.changed(pressed);
+                self.changed(pressed, dequeued);
             }
         } else if self.held.remove(&control) {
-            self.changed(pressed);
+            self.changed(pressed, dequeued);
         }
     }
 
     fn release_controls(&mut self, keep: impl Fn(&Control) -> bool) {
+        let pending_local = self.pad_presses.len();
         self.held.retain(&keep);
         self.pad_presses.retain(&keep);
         let mut levels = self
@@ -613,7 +627,7 @@ impl Controls {
             levels.pending_press = None;
             levels.stamp.change = None;
         }
-        if self.pad_presses.is_empty() {
+        if self.pad_presses.len() != pending_local {
             self.press = None;
             self.unpublished = None;
         }
@@ -779,9 +793,10 @@ impl Controls {
         id: JoystickId,
         button: SdlButton,
         pressed: bool,
+        dequeued: Option<Duration>,
     ) -> Option<Control> {
         let control = self.pad_control(id, button)?;
-        self.set(control, pressed);
+        self.set_at(control, pressed, dequeued);
         Some(control)
     }
 

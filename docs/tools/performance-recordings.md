@@ -158,7 +158,8 @@ published at 30 ms at its 32 ms poll, submitted at 35 ms and returned at
 field took 3 ms to submit and its snapshot was 18 ms old at return.
 
 Only game key and button transitions are numbered. Analog sticks, pointer
-events and captured typing are excluded. A short buffered tap can deliver
+events and captured typing are excluded. Start and Select retain their
+original dequeue times through chord detection. A short buffered tap can deliver
 its press and release on successive polls. A pause, load or other timeline
 jump discards old changes. The driver keeps the last 64 eligible polls. If
 that history is too short to count all misses, the count is unavailable.

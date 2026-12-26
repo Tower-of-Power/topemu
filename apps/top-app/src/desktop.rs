@@ -664,6 +664,9 @@ fn event_loop(
             app.report(error);
         }
         let (changed, ticket) = app.refresh_game();
+        if !drawable {
+            app.presenter.field_input = None;
+        }
         let changed = app.refresh_compare() || changed;
         if app.sync_display(window)? {
             redraw_state.request_immediate();

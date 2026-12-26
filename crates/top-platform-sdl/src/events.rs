@@ -253,6 +253,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 sdl3::joystick::JoystickId::new(button.device.0),
                 button.button,
                 button.pressed,
+                button.dequeued,
             );
         }
         if out.ui.iter().any(|event| event.pressed) {
@@ -711,8 +712,14 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 // Guide, the chord and UI ownership come before the guest.
                 let now = self.pad_now();
                 let mut out = RouterOutput::default();
-                self.pad_router
-                    .button(now, PadDeviceId(which.raw()), button, pressed, &mut out);
+                self.pad_router.button(
+                    now,
+                    PadDeviceId(which.raw()),
+                    button,
+                    pressed,
+                    self.controls.dequeued,
+                    &mut out,
+                );
                 self.apply_pad_output(out);
                 if pressed && let Some(control) = self.controls.pad_control(which, button) {
                     batch.pressed.push(control);
