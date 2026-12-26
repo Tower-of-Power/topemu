@@ -1511,9 +1511,9 @@ fn nes_standalone_identity_and_file_round_trip() {
     use top_core::{
         RunOutcome, Time,
         nes::{
-            ExpansionAudioRouting, FamilyBasicState, NESC_CHUNK, NESC_VERSION, NVRC_CHUNK,
-            NVRC_VERSION, Nes, NesCartState, NesConfig, NesContinuation, NesHostEvent, NesMachine,
-            PowerOnRamPattern, Vrc7AudioState,
+            DatachState, ExpansionAudioRouting, FamilyBasicState, NESC_CHUNK, NESC_VERSION,
+            NVRC_CHUNK, NVRC_VERSION, Nes, NesCartState, NesConfig, NesContinuation, NesHostEvent,
+            NesMachine, PowerOnRamPattern, Vrc7AudioState,
         },
     };
     use top_state::{Stateful, file};
@@ -1527,6 +1527,10 @@ fn nes_standalone_identity_and_file_round_trip() {
 
     assert_eq!((NVRC_CHUNK, NVRC_VERSION), (*b"NVRC", 1));
     assert_eq!(file::layout::<Vrc7AudioState>(), 0x123f_086e_6048_b62c);
+
+    let datach_layout = file::layout::<DatachState>();
+    assert_eq!(datach_layout, 0x2933_27ad_34ae_c3d7);
+    file::assert_locked_layout(*b"NDAT", 1, datach_layout);
 
     let family_basic_layout = file::layout::<FamilyBasicState>();
     assert_eq!(family_basic_layout, 0x8caa_a594_3ec4_246e);

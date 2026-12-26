@@ -88,6 +88,14 @@ impl NesBoard {
         }
     }
 
+    pub(super) fn datach_state(&self) -> Option<super::DatachState> {
+        if let Self::Tier2(board) = self {
+            board.datach_state()
+        } else {
+            None
+        }
+    }
+
     pub(super) fn tick_ppu_dot(&mut self) {
         if let Self::Tier2(board) = self {
             board.tick_ppu_dot();
@@ -236,8 +244,8 @@ impl NesBoard {
             | Self::Vrc6(_)
             | Self::Fds(_)
             | Self::Vrc7(_)
-            | Self::Mmc5(_)
-            | Self::Tier2(_) => None,
+            | Self::Mmc5(_) => None,
+            Self::Tier2(board) => board.datach_memory().map(MemBlock::bytes),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
         }
@@ -265,8 +273,10 @@ impl NesBoard {
             | Self::Vrc6(_)
             | Self::Fds(_)
             | Self::Vrc7(_)
-            | Self::Mmc5(_)
-            | Self::Tier2(_) => false,
+            | Self::Mmc5(_) => false,
+            Self::Tier2(board) => board
+                .datach_memory_mut()
+                .is_some_and(|ram| ram.len() == bytes.len() && ram.write(0, bytes)),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => false,
         }
@@ -294,7 +304,7 @@ impl NesBoard {
     }
 
     #[cfg_attr(test, allow(clippy::match_same_arms))]
-    pub(super) const fn extra_prg_ram_block(&self) -> Option<&MemBlock> {
+    pub(super) fn extra_prg_ram_block(&self) -> Option<&MemBlock> {
         match self {
             Self::Mmc1(board) => board.extra_prg_ram_block(),
             Self::Mmc5(board) => board.extra_prg_ram_block(),
@@ -307,15 +317,15 @@ impl NesBoard {
             | Self::N163(_)
             | Self::Vrc6(_)
             | Self::Fds(_)
-            | Self::Vrc7(_)
-            | Self::Tier2(_) => None,
+            | Self::Vrc7(_) => None,
+            Self::Tier2(board) => board.datach_memory(),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
         }
     }
 
     #[cfg_attr(test, allow(clippy::match_same_arms))]
-    pub(super) const fn extra_prg_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
+    pub(super) fn extra_prg_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
         match self {
             Self::Mmc1(board) => board.extra_prg_ram_block_mut(),
             Self::Mmc5(board) => board.extra_prg_ram_block_mut(),
@@ -328,8 +338,8 @@ impl NesBoard {
             | Self::N163(_)
             | Self::Vrc6(_)
             | Self::Fds(_)
-            | Self::Vrc7(_)
-            | Self::Tier2(_) => None,
+            | Self::Vrc7(_) => None,
+            Self::Tier2(board) => board.datach_memory_mut(),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
         }
