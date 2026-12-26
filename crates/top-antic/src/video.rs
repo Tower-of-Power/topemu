@@ -326,6 +326,36 @@ impl Antic {
     }
 
     #[inline]
+    pub(super) fn an_pair(&mut self) -> [u8; 2] {
+        let s = &mut self.s;
+        let high = hires(s.mode());
+        let p = &mut s.pixels;
+        p.reload(s.cycle, &s.buffer);
+        let raw = if high && p.repeat == 0 && p.remaining > 2 {
+            // Both shifts see data. Each takes two bits, with no palette
+            // contribution or repeat, and only the odd result stays held.
+            let pair = [4 | (p.shift >> 6), 4 | ((p.shift >> 4) & 3)];
+            p.shift <<= 4;
+            p.remaining = p.remaining.saturating_sub(4);
+            p.held = pair[1];
+            pair
+        } else if self.video.shifter.bits == 0 {
+            [0; 2]
+        } else {
+            [p.shift(self.video.shifter), p.shift(self.video.shifter)]
+        };
+        let previous = core::mem::replace(&mut p.prior, raw[1]);
+        let output = self.video.aperture[usize::from(s.cycle)];
+        if output != PIXEL {
+            return [output; 2];
+        }
+        match self.video.scroll_zero {
+            Some(zero) => [previous, raw[0]].map(|code| if code == 0 { zero } else { code }),
+            None => raw,
+        }
+    }
+
+    #[inline]
     pub(super) fn an(&mut self, odd: bool) -> u8 {
         let s = &mut self.s;
         if !odd {

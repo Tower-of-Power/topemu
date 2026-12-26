@@ -108,6 +108,21 @@ impl Antic {
         if edge != LineEdge::None {
             self.enter_edge(edge);
         }
+        self.capture_edges(cycle);
+    }
+
+    #[inline]
+    pub(super) fn enter_memory_slot(&mut self) {
+        // The run excludes font writes and every strobe except refresh.
+        let cycle = self.s.cycle;
+        if LINE_EDGES[usize::from(cycle)] == LineEdge::Refresh {
+            self.s.refresh_pending = true;
+        }
+        self.capture_edges(cycle);
+    }
+
+    #[inline]
+    fn capture_edges(&mut self, cycle: u8) {
         // Only the two comparator deadlines can change the capture latches.
         if cycle >= self.next_capture {
             self.s.clock.capture(cycle);
