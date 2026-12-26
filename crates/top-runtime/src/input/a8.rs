@@ -13,7 +13,7 @@ use top_session::a8::{A8_OPTION_BIT, A8_SELECT_BIT, A8_START_BIT, KEYBOARD};
 pub use top_host_api::a8::keyboard::Position;
 pub use top_session::a8::{A8_EMPTY, A8_GUN_BEAM, A8_JOYSTICK, A8_LIGHT_GUN, A8_PADDLES};
 
-use super::{Control, Input, TypedKey};
+use super::{Control, Input};
 
 /// How long a momentary switch stays down when a command presses it.
 const TAP_FIELDS: u8 = 4;
@@ -149,7 +149,6 @@ impl Input {
     pub(super) fn sample_a8_console(
         &mut self,
         cut: Time,
-        typed: &[TypedKey],
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<Option<ConsoleSample>, EventError> {
         let Some(observed) = self.a8.observed else {
@@ -157,7 +156,7 @@ impl Input {
         };
         let typing =
             observed.keyboard && self.provider.typing_target() == Some(DevicePath::CONSOLE);
-        let change = typed.first();
+        let change = self.provider.typed.first();
         if typing && change.is_some_and(|edge| edge.control == Control::Key(F5) && edge.pressed) {
             push(HostEvent {
                 at: Some(cut),
@@ -258,6 +257,7 @@ pub(crate) mod tests {
     struct Host {
         held: Vec<u16>,
         typing: bool,
+        polled: bool,
         pad: Vec<(u8, Button)>,
         typed: std::collections::VecDeque<(u16, bool)>,
         mouse: TrackballInput,
@@ -266,6 +266,7 @@ pub(crate) mod tests {
 
     impl InputProvider for Host {
         fn poll(&mut self, _: u64, change: &mut dyn FnMut(ControlChange)) {
+            self.polled = true;
             for &key in &self.held {
                 change(ControlChange {
                     control: Control::Key(key),
@@ -281,7 +282,8 @@ pub(crate) mod tests {
         }
 
         fn typing_target(&self) -> Option<DevicePath> {
-            self.typing.then_some(DevicePath::CONSOLE)
+            // The first field's target, like its edges, is published by poll.
+            (self.polled && self.typing).then_some(DevicePath::CONSOLE)
         }
 
         fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {

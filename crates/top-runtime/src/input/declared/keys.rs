@@ -1065,7 +1065,6 @@ impl Input {
         &mut self,
         mut held: BTreeSet<Control>,
         changes: &[ControlChange],
-        typing_changes: &[TypedKey],
         cut: Time,
         mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
     ) -> Result<(), EventError> {
@@ -1148,7 +1147,7 @@ impl Input {
                 self.declared.controllers,
             );
         }
-        for &change in typing_changes {
+        for &change in &self.provider.typed {
             apply_change(&mut self.typing_pressed, change.edge());
             for device in &mut self.declared.keys.devices {
                 device.hear(
