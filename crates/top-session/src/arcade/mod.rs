@@ -116,7 +116,7 @@ impl ArcadeSession {
             frame_ticks,
             clock,
             fps: ratio(refresh.numerator.get(), refresh.denominator.get()),
-            options: if cps { dip_options() } else { option_schema() },
+            options: board_options(game.driver.board_id),
             ports: [PortDevice {
                 id: JOYSTICK,
                 label: "JAMMA".into(),
@@ -147,14 +147,13 @@ impl ArcadeSession {
     pub const fn saves(&mut self) -> &mut SaveSet {
         &mut self.saves
     }
-    fn restore_picture(&mut self, picture: Option<&crate::HostedRewindPicture>) {
+    fn restored(&mut self, picture: Option<&crate::HostedRewindPicture>, lineage: Lineage) {
+        self.video.samples.clear();
         if let Some(rgb) = self.system.machine().frame_rgb() {
             self.video.restore_rgb(rgb);
         } else {
             self.video.restore(picture);
         }
-    }
-    fn restored_nvram(&mut self, lineage: Lineage) {
         if self.system.machine().nvram().is_empty() {
             return;
         }
@@ -347,7 +346,16 @@ impl CoreSession for ArcadeSession {
     }
 }
 
-/// The options of this console, with labels in English.
+/// The switches presented by a session and by its per-game settings page.
+#[must_use]
+pub fn board_options(board: BoardId) -> Vec<OptionDef> {
+    match board {
+        BoardId::TestBoard => option_schema(),
+        BoardId::Cps1 => dip_options(),
+    }
+}
+
+/// The options of the test board, with labels in English.
 #[must_use]
 pub fn option_schema() -> Vec<OptionDef> {
     let option = |key: &str, label: &str, values: &[(&str, &str)], on_load, class| OptionDef {

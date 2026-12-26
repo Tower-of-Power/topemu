@@ -23,7 +23,7 @@ use top_host_api::{
 use top_session::{
     ArcadeSession, PauseHandle,
     arcade::{
-        BANK_KEYS, JOYSTICK, NVRAM,
+        BANK_KEYS, JOYSTICK, NVRAM, board_options,
         devices::{ARCADE_CABINET, ARCADE_P1, ARCADE_P2},
         dip_options, option_schema,
     },
@@ -149,6 +149,27 @@ fn descriptor(game: &GameDef) -> &'static [u8] {
         name => name.as_bytes(),
     }
 }
+fn mvs_options() -> impl Iterator<Item = OptionDef> {
+    crate::neogeo_option_schema()
+        .1
+        .into_iter()
+        .filter(|row| row.key.starts_with("neogeo_dip_"))
+}
+
+/// Native sets use the primary descriptor's image key. MVS has no cartridge
+/// descriptor and uses the key of the whole set instead.
+#[must_use]
+pub fn game_options(key: &str) -> Vec<OptionDef> {
+    if key.starts_with("arcade-set-") {
+        return mvs_options().collect();
+    }
+    REGISTRY
+        .games
+        .iter()
+        .find(|game| crate::content_key::image(descriptor(game)) == key)
+        .map_or_else(Vec::new, |game| board_options(game.driver.board_id))
+}
+
 fn game(bytes: &[u8]) -> Result<&'static GameDef, StartError> {
     let name = if bytes == MARKER {
         "test_board"
@@ -195,12 +216,7 @@ impl FamilyRuntime for Cabinets {
     fn options(&self) -> Vec<OptionDef> {
         let mut rows = option_schema();
         rows.extend(dip_options());
-        rows.extend(
-            crate::neogeo_option_schema()
-                .1
-                .into_iter()
-                .filter(|row| row.key.starts_with("neogeo_dip_")),
-        );
+        rows.extend(mvs_options());
         rows
     }
     fn starts(&self) -> bool {

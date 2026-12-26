@@ -99,10 +99,10 @@ impl CpsChangerSession {
     pub fn retained_picture(&self) -> FrameRef<'_> {
         self.video.frame()
     }
-    fn restore_picture(&mut self, _: Option<&crate::HostedRewindPicture>) {
+    fn restored(&mut self, _: Option<&crate::HostedRewindPicture>, _: Lineage) {
+        self.video.samples.clear();
         self.video.restore_rgb(self.system.machine().frame_rgb());
     }
-    fn restored_nvram(&mut self, _: Lineage) {} // The game unit has no battery.
     fn advance(&mut self) -> Result<(), StopReason> {
         let from = self.cut();
         let next = from

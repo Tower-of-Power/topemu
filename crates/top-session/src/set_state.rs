@@ -12,7 +12,7 @@ macro_rules! set_state {
         use top_state::file::{Directory, SessionChunk};
 
         use $crate::{
-            HostedRewindPicture, RewindCapture, RewindResult,
+            RewindCapture, RewindResult,
             history::History,
             hosted_rewind::StoredPicture,
             save_set::Lineage,
@@ -128,18 +128,12 @@ macro_rules! set_state {
                     }
                     StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
                 }
-                self.restored(None);
-                self.restored_nvram(match context {
+                let lineage = match context {
                     StateContext::SameInstance => Lineage::Retained,
                     _ => Lineage::Foreign,
-                });
+                };
+                self.restored(None, lineage);
                 Ok(())
-            }
-
-            /// Picture and sound follow a machine that is at another cut.
-            fn restored(&mut self, picture: Option<&HostedRewindPicture>) {
-                self.video.samples.clear();
-                self.restore_picture(picture);
             }
 
             pub(super) fn forget_rewind(&mut self) {
@@ -210,8 +204,7 @@ macro_rules! set_state {
                 let stored = history.rewind(&mut self.system, fields)?;
                 // A damaged picture loses only itself: the machine is right.
                 let picture = stored.and_then(|stored| stored.pixels().ok());
-                self.restored(picture.as_deref());
-                self.restored_nvram(Lineage::Retained);
+                self.restored(picture.as_deref(), Lineage::Retained);
                 Ok(())
             }
         }

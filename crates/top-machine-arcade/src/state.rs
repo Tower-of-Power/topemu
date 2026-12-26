@@ -270,6 +270,8 @@ impl Stateful for ArcadeMachine {
             b.board.blocks_mut(f);
         }
     }
+    // This static hook describes the original test board only. The positional
+    // codec selects the active driver's layout in describe_positional below.
     fn describe_instances<W: Put>(w: &mut W) {
         describe::<Header>(w, 0, Self::CHUNK);
         describe::<test_board::State>(w, 1, *b"ARCT");
