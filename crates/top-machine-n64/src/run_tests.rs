@@ -11,6 +11,9 @@ use super::*;
 use crate::testing::{ANSWER, COPY, COUNTER, FRAME_BUFFER, ORANGE, Program, SENT, busy, video};
 use crate::{Boot, CONNECTOR, Stopped, button};
 
+#[path = "turn_tests.rs"]
+mod turns;
+
 const PORT: DevicePath = DevicePath::port(0);
 /// Ticks of a run that ends all the work of the busy program.
 const RUN: u64 = MILLISECOND * 20;
@@ -233,17 +236,27 @@ fn rsp_multiply_files_and_output_match_across_both_paths() {
         0x0800_0002, // J 8
         0,
     ]);
-    let start = |enabled| {
+    let paths = FastPaths {
+        rsp_multiplies: true,
+        ..FastPaths::default()
+    };
+    compare_paths(&program, paths, |machine| {
+        assert_eq!(&machine.board.signal.data[..4], &[0, 0, 0x40, 0]);
+    });
+}
+
+fn compare_paths(program: &Program, paths: FastPaths, check_cut: impl Fn(&Machine)) {
+    let start = |paths| {
         let mut machine = program.machine();
-        machine.board.signal.program.fast_multiplies = enabled;
+        machine.set_fast_paths(paths);
         N64::start(machine, NonZeroU64::MIN).unwrap()
     };
     let cut = MILLISECOND / 3 + 17;
     let end = 3 * MILLISECOND + 1;
-    let mut exact = start(false);
-    let mut fast = start(true);
+    let mut exact = start(FastPaths::default());
+    let mut fast = start(paths);
     assert_eq!(run_to(&mut exact, cut), run_to(&mut fast, cut));
-    assert_eq!(&exact.machine().board.signal.data[..4], &[0, 0, 0x40, 0]);
+    check_cut(exact.machine());
 
     let mut scratch = exact.state_scratch();
     let (bound, entries) = exact.n64_file_requirements(&mut scratch).unwrap();
@@ -263,26 +276,17 @@ fn rsp_multiply_files_and_output_match_across_both_paths() {
     let expected = hash(&mut exact);
     assert_eq!(run_to(&mut fast, end), output);
     assert_eq!(hash(&mut fast), expected);
-    for (enabled, image) in [(true, original), (false, candidate)] {
-        let paths = FastPaths {
-            rsp_multiplies: enabled,
-        };
+    for (paths, image) in [(paths, original), (FastPaths::default(), candidate)] {
         let mut fresh =
             N64::power_on_with_paths(program.launch(), [1; 4], paths, NonZeroU64::MIN).unwrap();
         fresh
             .n64_load_file(&image, &mut scratch, &mut Directory::new(entries))
             .unwrap();
-        assert_eq!(
-            fresh.machine().board.signal.program.fast_multiplies,
-            enabled
-        );
+        assert_eq!(fresh.machine().fast_paths(), paths);
         assert_eq!(run_to(&mut fresh, end), output);
         assert_eq!(hash(&mut fresh), expected);
         let reset = N64::power_cycle(&fresh, NonZeroU64::MIN).unwrap();
-        assert_eq!(
-            reset.machine().board.signal.program.fast_multiplies,
-            enabled
-        );
+        assert_eq!(reset.machine().fast_paths(), paths);
     }
 }
 
