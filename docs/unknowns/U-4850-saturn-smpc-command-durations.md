@@ -1,7 +1,7 @@
 ---
 system: saturn
 component: "SMPC commands"
-question: "How long does each SMPC command take, when inside the frame may it run, and how are INTBACK peripheral passes timed?"
+question: "When do OREG31, SF and INTBACK interrupts change on hardware relative to dispatch, V-blank, peripheral replies and continue or break requests?"
 impact: high
 impact_note: "boot sequence, pad reading every frame"
 filed_from: "[SMPC](../../crates/top-smpc/src/lib.rs)"
@@ -9,8 +9,39 @@ filed_from: "[SMPC](../../crates/top-smpc/src/lib.rs)"
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-4850 — SMPC command durations and INTBACK pass timing
 
-- **Question** — What is the time from the command write to the clearing of the busy flag for each command? Which commands wait for a point in the frame? How long after the first INTBACK result does each peripheral data pass arrive, and what does the SMPC do with a command code the manual does not define?
-- **Why it matters** — Software polls the busy flag in loops with timeouts and reads the pads in the vertical blanking interval. A command that ends too early or too late breaks the boot sequence or drops input.
-- **What the references say** — The SMPC User's Manual (ST-169-R1, table 2.1, p. 12) gives the longest time of each command, from 30 microseconds for the processor commands to 320 milliseconds for INTBACK, and the rule that peripheral collection starts at a set point of the frame (official, upper limits only; the crate carries the table). The program of the microcontroller is not public.
-- **How it could be settled** — A console program that times each command against the free-running timer of the SH-2.
-- **Current implementation choice** — The crate takes a duration per command from the board profile (`top_saturn::profile::COMMAND_PERIODS`): 100 ms for the clock changes and SYSRES, the manual's value without the addition that it leaves open, and readings of the reference emulator for the rest. The steps of a peripheral collection take the times of the reference emulator (`top_smpc::intback::time`, a reading), and the collection waits for the end of the vertical blank and, when optimised, until 1.25 ms before the next one would be too late. SETTIME ends with the command echo only (plan ticket SMPC-05). INTBACK with neither status nor peripheral data requested ends without an interrupt. A command written while another runs waits for its end. An undefined code only ends, with the echo if it is below 20h.
+- **Question** — How long from the COMREG write to the command echo and SF
+  clear for each command? How do raster phase and internal work affect those
+  times? What is the actual optimisation margin and when does each INTBACK
+  interrupt or abort occur? What happens on early, overlapping or undefined
+  commands?
+- **Why it matters** — Boot code polls SF with timeouts. Pad reads can miss
+  the next blank if peripheral replies or the host's continue requests run late.
+- **What the references say** — [R-09](../research/saturn/smpc.md) gives the
+  checked command and device tables. Sega ST-169-R1 pp. 12, 18, 22–34, 36,
+  44 and 46 give short-command **minimums** of 30, 40 or 70 µs, a 100 ms
+  floor for reset and clock changes and a 320 ms maximum for INTBACK.
+  The 300 µs guard after V-blank-in and the roughly 300 µs from INTBACK
+  issue to status are separate intervals (pp. 17–19). Collection starts
+  at V-blank-out or, after measurement, leaves a 1 ms margin before the
+  next V-blank-in. An unfinished collection times out there (official,
+  pp. 49–50, 55–57). Exact pass latencies remain open. Mednafen models
+  the port transactions, while Ymir schedules reports (R-09 M1–M3, Y1–Y2).
+- **How it could be settled** — On identified NTSC and PAL boards, timestamp
+  COMREG, OREG31, SF, both blank edges and each interrupt against the SH-2
+  free-running timer. Use an independent trace across resets and clock
+  changes ([U-4851](U-4851-saturn-clock-change-settling.md)). Vary issue
+  phase and repeat across an RTC tick. Compare status alone, peripherals
+  alone and both, with both OPE settings. Start with two pads, then use
+  two populated taps to force a second pass. Delay continue, break or let
+  the read time out and record the next frame's start. Probe unsupported
+  writes separately from normal timing runs.
+- **Current implementation choice** — The board uses 92 periods at 4 MHz
+  (23 µs) for processor, sound, CD, NMI and reset-button commands, below
+  the published minimums. SETTIME updates the clock after 472 periods,
+  SETSMEM takes 326 and SYSRES and both clock changes use 400,000 each.
+  INTBACK takes 1,044 to status or 92 to decode without status. Collection
+  then depends on blank, handshakes and software, with a 5,000-period
+  (1.25 ms) margin when optimised. A request for neither result ends
+  without an interrupt. One pending command can wait. Undefined codes
+  finish after 92 periods and echo only below `20h` (R-09 T1–T2,
+  single-source Mednafen except for the long-command budgets).
