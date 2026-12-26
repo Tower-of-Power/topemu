@@ -607,53 +607,6 @@ fn ngcd_universe_card_prep_guards_and_completion_notices() {
     );
 }
 
-#[path = "../../../../testroms/disc/chd_fixture.rs"]
-mod chd_fixture;
-
-fn write_disc_formats(
-    dir: &Path,
-    name: &str,
-    tracks: &[Option<&[[u8; 2048]]>],
-) -> [std::path::PathBuf; 2] {
-    use std::fmt::Write as _;
-
-    const UNIT: usize = 2448;
-    let mut cue_text = String::new();
-    let mut metadata = Vec::new();
-    let mut chd_data = Vec::new();
-    for (index, track) in tracks.iter().enumerate() {
-        let number = index + 1;
-        let member = format!("{name}-{number}.bin");
-        let (cue_kind, chd_kind, frames) = if let Some(data) = track {
-            write(dir, &member, data.as_flattened());
-            for block in *data {
-                chd_data.extend_from_slice(block);
-                chd_data.resize(chd_data.len() + UNIT - 2048, 0);
-            }
-            ("MODE1/2048", "MODE1", data.len())
-        } else {
-            write(dir, &member, &[0; 2352 * 4]);
-            chd_data.resize(chd_data.len() + UNIT * 4, 0);
-            ("AUDIO", "AUDIO", 4)
-        };
-        let padding = frames.next_multiple_of(4) - frames;
-        chd_data.resize(chd_data.len() + padding * UNIT, 0);
-        writeln!(
-            cue_text,
-            "FILE \"{member}\" BINARY\nTRACK {number:02} {cue_kind}\nINDEX 01 00:00:00",
-        )
-        .unwrap();
-        metadata.push(format!(
-            "TRACK:{number} TYPE:{chd_kind} SUBTYPE:NONE FRAMES:{frames} PREGAP:0 PGTYPE:{chd_kind} PGSUB:NONE POSTGAP:0"
-        ));
-    }
-    let cue = write(dir, &format!("{name}.cue"), cue_text.as_bytes());
-    let chd = dir.join(format!("{name}.chd"));
-    let metadata = metadata.iter().map(String::as_str).collect::<Vec<_>>();
-    chd_fixture::synthetic_with_data(&chd, &metadata, &chd_data);
-    [cue, chd]
-}
-
 #[test]
 fn pce_disc_scan_and_launch_match_resident_cue_streaming_cue_and_chd() {
     use top_content::{DiscIdentification, ImportOptions};

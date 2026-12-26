@@ -12,7 +12,6 @@ use top_content::{
     ContentId, DiscFamily, Family, MediumId, MediumScheme, Profile, ResidentDisc, firmware,
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
-use top_i18n::t;
 use top_runtime::{
     Clock, RuntimeOptions,
     config::Config,
@@ -209,10 +208,8 @@ pub(crate) fn stage(
     };
     let key = disc_key(&choice.probe.disc);
     let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
-    let set = DiscSet::prepare(choice, DiscFamily::Dreamcast, || {
-        t!("error-dc-disc-foreign")
-    })
-    .map_err(|problem| refuse(*problem))?;
+    let set = DiscSet::prepare(choice, DiscFamily::Dreamcast, "error-dc-disc-foreign")
+        .map_err(|problem| refuse(*problem))?;
     let fingerprints: Vec<_> = set.discs.iter().map(ResidentDisc::fingerprint).collect();
     let discs: Vec<CdToc> = set.discs.iter().map(|disc| disc.toc().clone()).collect();
     let choice = console(config, &key, &discs[set.initial]);

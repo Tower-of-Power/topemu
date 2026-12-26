@@ -48,3 +48,45 @@ pcfx-fxga-scsi = これは FX-SCSI の ROM で、PC-FXGA ボードの ROM では
 pcfx-exe-invalid = PC-FXGA のプログラムを読み込めませんでした: { $error }
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = 別のファイルを選んでください。このファイルには本体がバックアップメモリを保存しています。
+# Context: BIOS settings, the file picker refused a PC-FX or PC-FXGA image. $file is its name and $reason is the diagnosis.
+pcfx-bios-rejected = { $file } を使用できませんでした。{ $reason }
+# Context: Soundtrack tab of a standalone PC-FXGA program, launched without a CD.
+pcfx-program-no-disc = この PC-FXGA プログラムには CD 音声がありません。
+# Context: Game menu item to export the 32 KiB of internal PC-FX backup RAM. Room: ~30 characters.
+pcfx-export-internal = 内蔵バックアップメモリを書き出す…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = FX-BMP を書き出す…
+# Context: Confirmation after exporting the internal PC-FX backup RAM.
+pcfx-exported-internal = 内蔵バックアップメモリを書き出しました
+# Context: Confirmation after exporting the external FX-BMP card.
+pcfx-exported-card = FX-BMP を書き出しました
+
+## PC-FX settings and Controls tab.
+
+# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
+option-pcfx-fxbmp = FX-BMP メモリーカード
+    .help = 128 KiB のバックアップメモリーカードを装着します。
+
+# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-pcfx-port1 = コントローラーポート 1
+    .help = このポートに何を接続するかを選びます。
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-none = 未接続
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-pad = PC-FX パッド
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-mouse = PC-FX マウス
+
+# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-pcfx-port2 = コントローラーポート 2
+    .help = このポートに何を接続するかを選びます。
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-none = 未接続
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-pad = PC-FX パッド
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-mouse = PC-FX マウス
+# Context: PC-FX setting, no FX-BMP card in the console.
+option-pcfx-fxbmp-off = 未装着
+# Context: PC-FX setting, the FX-BMP card is plugged in.
+option-pcfx-fxbmp-on = 装着

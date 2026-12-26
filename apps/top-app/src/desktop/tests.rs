@@ -41,6 +41,8 @@ mod mld;
 mod nes;
 #[path = "ngcd_tests.rs"]
 mod ngcd;
+#[path = "pcfx_tests.rs"]
+mod pcfx;
 #[path = "slowdown_tests.rs"]
 mod slowdown_tests;
 #[path = "snes_tests.rs"]
