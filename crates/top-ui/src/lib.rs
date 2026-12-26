@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Mesh-only egui integration. The presenter owns one painter per backend.
-pub mod a8_keyboard;
 pub mod achievements;
 pub mod adjust;
 mod bridge;

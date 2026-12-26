@@ -198,6 +198,14 @@ impl KeyboardConnector {
         }
     }
 
+    /// Closed switches before scanning, without any phantom contacts.
+    /// The matrix uses scan codes and the extra column uses row numbers.
+    #[must_use]
+    pub const fn contacts(self) -> (u64, u8) {
+        let Self::Detachable(panel) = self;
+        (panel.matrix.keys, panel.matrix.modifiers)
+    }
+
     /// Set a matrix contact on a connected panel.
     pub fn set_key(&mut self, key: Key, pressed: bool) {
         let Self::Detachable(panel) = self;
