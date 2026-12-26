@@ -50,7 +50,7 @@
 //! 31–38). With BSY and DRQ clear, set up the task file and write `A0`.
 //! BSY must assert within 400 ns. That bound says nothing about when the
 //! packet can be written. While BSY is set, wait. At each handoff the
-//! drive publishes the reason (IO in bit 1, CoD in bit 0) and DRQ before
+//! drive publishes the reason (IO in bit 1, `CoD` in bit 0) and DRQ before
 //! or as it releases BSY.
 //!
 //! | Handoff with BSY clear | Reason | DRQ | Host action |
@@ -167,7 +167,7 @@
 //!     and a 24-bit FAD. Session zero gives session count and final
 //!     lead-out. A positive session gives first track and start FAD.
 //!     For GD, use two sessions beginning at tracks 1 and 3 as in Flycast
-//!     (`single-source` \[5]). MAME and WashingtonDC report one \[6]\[7].
+//!     (`single-source` \[5]). MAME and `WashingtonDC` report one \[6]\[7].
 //!     Density selection for `14` is independent of this count (U-5262).
 //!
 //! ### Drive timing
@@ -189,7 +189,7 @@
 //! loading off, DMA schedules up to 10,240 bytes per event. Above that
 //! much remaining it budgets 1,800,000 bytes/s, then 25,000,000 bytes/s
 //! for the final chunk. A short first delay can execute immediately.
-//! These rates describe the emulator scheduler. WashingtonDC delays
+//! These rates describe the emulator scheduler. `WashingtonDC` delays
 //! PIO reads by 1/1024 s and limits blocks to 32 KiB (`single-source` \[7]).
 //!
 //! **Current model** \[8]. The machine allows 1 ms for reset, 10 µs for
