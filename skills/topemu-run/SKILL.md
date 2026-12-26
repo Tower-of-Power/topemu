@@ -40,7 +40,9 @@ video.screenshot {"path": "/path/to/output/frame-60.png"}
   is what a test wants.
 - The game rests before its first frame. There is no picture until one frame
   has run.
-- Loading another game replaces the open one, with its breakpoints and states.
+- Loading another game replaces the open one, with its breakpoints and states,
+  unless you pass a `name` (or `keep_open: true`) to keep multiple sessions open
+  side by side (see `topemu-compare`).
 - An Atari XEGS starts with `"system": "a8"`, and `"path": "-"` starts it
   without a cartridge. Its launch options go in the `a8` argument.
 

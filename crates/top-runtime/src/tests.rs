@@ -2440,7 +2440,9 @@ fn workspace_admits_edits_only_when_paused_and_publishes_changes() {
 fn inspect_hands_out_the_active_entry_list() {
     let (rt, _) = Runtime::spawn(VirtualClock::default(), None, |_| Ok(native(None))).unwrap();
     let inspected = rt.inspect(|_, inspected| inspected).unwrap();
-    let Inspected { report, entries } = inspected.recv().unwrap();
+    let Inspected {
+        report, entries, ..
+    } = inspected.recv().unwrap();
     for (key, value) in &report.options {
         let row = entries.iter().find(|row| row.id == *key).unwrap();
         assert_eq!(row.value, *value, "{key}");
@@ -2469,7 +2471,9 @@ fn an_option_the_report_leaves_out_is_listed_with_its_live_value() {
     let profile = top_core::pce::PceProfile::default();
     let mut session = top_session::PceSession::boot(profile, &rom, NonZeroU64::MIN).unwrap();
     session.set_run_ahead(NonZeroU8::new(1));
-    let Inspected { report, entries } = Inspected::of(&mut session, &[]);
+    let Inspected {
+        report, entries, ..
+    } = Inspected::of(&mut session, &[]);
     assert!(report.options.is_empty());
     let key = top_session::PCE_RUN_AHEAD_KEY;
     let row = entries.iter().find(|row| row.id == key).unwrap();

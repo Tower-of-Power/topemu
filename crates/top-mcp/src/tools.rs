@@ -4,7 +4,7 @@
 use crate::{
     Result, Server,
     args::{Args, Kind, Param},
-    breakpoints, coverage, inspect, io_tools, run, script,
+    audio, breakpoints, compare, coverage, inspect, io_tools, run, script,
     server::Output,
     trace,
 };
@@ -147,7 +147,7 @@ const CDL_START: &[Param] = &[
 pub(crate) const TOOLS: &[Tool] = &[
     tool(
         "session.load_rom",
-        "Open a cartridge or disc image, stopped before its first frame unless initial fields are requested. Replaces the open session. Saves are discarded unless base_dir is given.",
+        "Open a cartridge or disc image, stopped before its first frame unless initial fields are requested. Give `name` or `keep_open: true` to hold multiple sessions side by side; otherwise replaces the active session. Saves are discarded unless base_dir is given.",
         &[
             Param::new(
                 "path",
@@ -176,8 +176,46 @@ pub(crate) const TOOLS: &[Tool] = &[
                 Kind::Text,
                 "Folder that keeps this session's saves.",
             ),
+            Param::new(
+                "name",
+                Kind::Text,
+                "Optional alias for this session (e.g. `neogeo`, `32x`). Implies `keep_open: true` so multiple games stay open side by side.",
+            ),
+            Param::new(
+                "keep_open",
+                Kind::Boolean,
+                "Keep existing sessions open alongside this one. Defaults to true when `name` is set, false otherwise.",
+            ),
+            Param::new(
+                "options",
+                Kind::Any,
+                "Object of core option keys to values applied before starting the game (e.g. {\"neogeo_board\": \"aes\"}).",
+            ),
         ],
         io_tools::load_rom,
+    ),
+    tool(
+        "session.list",
+        "List all open sessions, their aliases, systems, frames and nominal rates.",
+        &[],
+        io_tools::list_sessions,
+    ),
+    tool(
+        "session.select",
+        "Make another open session the default target when `session` is omitted.",
+        &[Param::new(
+            "target",
+            Kind::Text,
+            "Session handle or alias from session.load_rom / session.list.",
+        )
+        .required()],
+        io_tools::select_session,
+    ),
+    tool(
+        "session.options",
+        "List core options exposed by the open session (keys, defaults, allowed values).",
+        &[],
+        io_tools::list_options,
     ),
     tool(
         "session.load_module",
@@ -203,8 +241,12 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "session.shutdown",
-        "Close the session.",
-        &[],
+        "Close the targeted session, or all open sessions with `all: true`.",
+        &[Param::new(
+            "all",
+            Kind::Boolean,
+            "Close every open session. Defaults to false.",
+        )],
         io_tools::shutdown,
     ),
     tool(
@@ -224,6 +266,33 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new("reset", Kind::Boolean, "Power cycle first."),
         ],
         run::step_frames,
+    ),
+    tool(
+        "run.step_until",
+        "Step frames until the picture changes (`change`), stops changing (`stable`), or is no longer a single solid color (`non_solid`).",
+        &[
+            Param::new(
+                "mode",
+                Kind::Text,
+                "change, stable or non_solid. Defaults to change.",
+            ),
+            Param::new(
+                "max_frames",
+                Kind::Integer,
+                "Maximum frames to step before giving up. Defaults to 300.",
+            ),
+            Param::new(
+                "stable_frames",
+                Kind::Integer,
+                "Consecutive identical checks needed for `stable`. Defaults to 4.",
+            ),
+            Param::new(
+                "check_every",
+                Kind::Integer,
+                "Frames between picture checks. Defaults to 1.",
+            ),
+        ],
+        run::step_until,
     ),
     tool(
         "run.step",
@@ -562,8 +631,60 @@ pub(crate) const TOOLS: &[Tool] = &[
                 Kind::Any,
                 "The same with Mega Drive names: a, b, c, x, y, z, start, mode and directions.",
             ),
+            Param::new(
+                "neogeo_buttons",
+                Kind::Any,
+                "The same with Neo Geo names: a, b, c, d, start, select and directions.",
+            ),
         ],
         io_tools::set_input,
+    ),
+    tool(
+        "input.tap",
+        "Press and hold buttons for `hold_frames`, release them, and optionally wait `wait_frames`.",
+        &[
+            Param::new("port", Kind::Integer, "Port, from 0."),
+            Param::new("buttons", Kind::Any, "RetroPad button names, map or mask."),
+            Param::new(
+                "md_buttons",
+                Kind::Any,
+                "Mega Drive button names, map or mask.",
+            ),
+            Param::new(
+                "neogeo_buttons",
+                Kind::Any,
+                "Neo Geo button names (a, b, c, d, start, select, directions), map or mask.",
+            ),
+            Param::new(
+                "hold_frames",
+                Kind::Integer,
+                "Frames to hold the buttons down. Defaults to 4.",
+            ),
+            Param::new(
+                "wait_frames",
+                Kind::Integer,
+                "Frames to run after releasing. Defaults to 0.",
+            ),
+        ],
+        io_tools::tap_input,
+    ),
+    tool(
+        "input.console",
+        "Trigger a cabinet or console switch action (e.g. Neo Geo MVS `coin1`, `coin2`, `coin3`, `coin4`, `service`, `test`, `next_game`, `prev_game`, or console buttons like `select`/`reset`/`pause`).",
+        &[
+            Param::new(
+                "action",
+                Kind::Text,
+                "Cabinet or console switch action name.",
+            )
+            .required(),
+            Param::new(
+                "step_frames",
+                Kind::Integer,
+                "Frames to step after triggering the action. Defaults to 1.",
+            ),
+        ],
+        io_tools::console_input,
     ),
     tool(
         "input.get",
@@ -585,7 +706,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "video.screenshot",
-        "The last completed frame as PNG, at native size.",
+        "The last completed frame as PNG, optionally cropped, nearest-neighbor scaled, or overlaid with a pixel coordinate grid.",
         &[
             PATH,
             Param::new(
@@ -593,8 +714,33 @@ pub(crate) const TOOLS: &[Tool] = &[
                 Kind::Boolean,
                 "Return the image too. Defaults to true without `path`.",
             ),
+            Param::new(
+                "crop",
+                Kind::Any,
+                "Optional rectangle {\"x\", \"y\", \"width\", \"height\"} in native pixels.",
+            ),
+            Param::new(
+                "scale",
+                Kind::Integer,
+                "Integer nearest-neighbor zoom factor (1 to 4). Defaults to 1.",
+            ),
+            Param::new(
+                "grid",
+                Kind::Integer,
+                "Overlay a coordinate grid with rulers every N native pixels (8 to 64).",
+            ),
         ],
         io_tools::screenshot,
+    ),
+    tool(
+        "video.analyze",
+        "Summarize the last completed frame: dimensions, active non-black bounds/borders, unique colors, dominant palette entries and luma stats.",
+        &[Param::new(
+            "crop",
+            Kind::Any,
+            "Optional rectangle {\"x\", \"y\", \"width\", \"height\"} in native pixels.",
+        )],
+        io_tools::analyze_frame,
     ),
     tool(
         "video.export_frame",
@@ -603,8 +749,320 @@ pub(crate) const TOOLS: &[Tool] = &[
         io_tools::export_frame,
     ),
     tool(
+        "audio.status",
+        "Audio capture buffer status and summary metrics (RMS dB, peak, channel mode, spectral bands).",
+        &[],
+        audio::status,
+    ),
+    tool(
+        "audio.capture",
+        "Enable or disable automatic PCM capture for this session, optionally clearing the buffer.",
+        &[
+            Param::new("enabled", Kind::Boolean, "Defaults to true."),
+            Param::new(
+                "clear",
+                Kind::Boolean,
+                "Clear retained samples. Defaults to false.",
+            ),
+        ],
+        audio::capture,
+    ),
+    tool(
+        "audio.clear",
+        "Clear the session's captured PCM buffer.",
+        &[],
+        audio::clear,
+    ),
+    tool(
+        "audio.analyze",
+        "Detailed deterministic audio analysis (RMS, peak, DC offset, stereo correlation, clipping, 6-band spectrum, dominant frequency and loudness envelope).",
+        &[
+            Param::new(
+                "start_ms",
+                Kind::Integer,
+                "Start offset in milliseconds. Defaults to 0.",
+            ),
+            Param::new(
+                "end_ms",
+                Kind::Integer,
+                "End offset in milliseconds. Defaults to buffer end.",
+            ),
+        ],
+        audio::analyze,
+    ),
+    tool(
+        "audio.export_wav",
+        "Export captured stereo 48 kHz PCM to a 16-bit WAV file.",
+        &[
+            PATH.required(),
+            Param::new(
+                "start_ms",
+                Kind::Integer,
+                "Start offset in milliseconds. Defaults to 0.",
+            ),
+            Param::new(
+                "end_ms",
+                Kind::Integer,
+                "End offset in milliseconds. Defaults to buffer end.",
+            ),
+        ],
+        audio::export_wav,
+    ),
+    tool(
+        "compare.step",
+        "Advance two open sessions together by exact frames (defaults to 1) or matched virtual milliseconds (accounting for differing refresh rates), with optional transactional per-session inputs.",
+        &[
+            Param::new("a", Kind::Text, "First session handle or alias.").required(),
+            Param::new("b", Kind::Text, "Second session handle or alias.").required(),
+            Param::new(
+                "frames",
+                Kind::Integer,
+                "Frames to advance both sessions. Defaults to 1 when `duration_ms` is omitted.",
+            ),
+            Param::new(
+                "duration_ms",
+                Kind::Integer,
+                "Virtual milliseconds to advance both sessions according to each system's native FPS.",
+            ),
+            Param::new(
+                "input_a",
+                Kind::Any,
+                "Optional input for session A: {\"port\", \"buttons\"|\"md_buttons\"|\"neogeo_buttons\", \"hold_frames\"}.",
+            ),
+            Param::new(
+                "input_b",
+                Kind::Any,
+                "Optional input for session B: {\"port\", \"buttons\"|\"md_buttons\"|\"neogeo_buttons\", \"hold_frames\"}.",
+            ),
+            Param::new(
+                "clear_audio",
+                Kind::Boolean,
+                "Clear both audio buffers right before stepping. Defaults to false.",
+            ),
+        ],
+        compare::step,
+    ),
+    tool(
+        "compare.frames",
+        "Compare the current frames of two sessions: computes RGB MAE/RMS/PSNR, channel bias, active borders, spatial hotspots, and renders a side-by-side composite + diff heatmap PNG.",
+        &[
+            Param::new("a", Kind::Text, "First session handle or alias.").required(),
+            Param::new("b", Kind::Text, "Second session handle or alias.").required(),
+            PATH,
+            Param::new(
+                "diff_path",
+                Kind::Text,
+                "Optional path to also write the standalone diff heatmap PNG.",
+            ),
+            Param::new(
+                "inline",
+                Kind::Boolean,
+                "Return the composite PNG inline. Defaults to true without `path`.",
+            ),
+            Param::new(
+                "crop_a",
+                Kind::Any,
+                "Optional crop rectangle for session A.",
+            ),
+            Param::new(
+                "crop_b",
+                Kind::Any,
+                "Optional crop rectangle for session B.",
+            ),
+            Param::new(
+                "trim_borders",
+                Kind::Boolean,
+                "Auto-trim uniform horizontal black sidebars (e.g. Neo Geo 8 px pillarbox) while preserving full height. Defaults to false.",
+            ),
+            Param::new(
+                "auto_align",
+                Kind::Boolean,
+                "Search small pixel offsets (up to +-16x, +-8y) to detect shifted viewports. Defaults to false.",
+            ),
+            Param::new(
+                "offset_x",
+                Kind::Any,
+                "Manual horizontal offset (-64..64) applied to B.",
+            ),
+            Param::new(
+                "offset_y",
+                Kind::Any,
+                "Manual vertical offset (-64..64) applied to B.",
+            ),
+            Param::new(
+                "threshold",
+                Kind::Integer,
+                "Per-channel diff threshold (0..255). Defaults to 8.",
+            ),
+            Param::new(
+                "diff_gain",
+                Kind::Integer,
+                "Heatmap amplification factor (1..16). Defaults to 4.",
+            ),
+            Param::new(
+                "include_diff",
+                Kind::Boolean,
+                "Include the diff heatmap panel in the composite. Defaults to true.",
+            ),
+            Param::new(
+                "scale",
+                Kind::Integer,
+                "Integer zoom factor for output images (1..3). Defaults to 1.",
+            ),
+        ],
+        compare::frames,
+    ),
+    tool(
+        "compare.audio",
+        "Compare the captured audio buffers of two sessions (loudness, stereo/mono mode, 6-band spectral deltas, envelope correlation & lag) and optionally export individual or L/R split-stereo WAVs.",
+        &[
+            Param::new("a", Kind::Text, "First session handle or alias.").required(),
+            Param::new("b", Kind::Text, "Second session handle or alias.").required(),
+            Param::new(
+                "start_ms",
+                Kind::Integer,
+                "Start offset in milliseconds. Defaults to 0.",
+            ),
+            Param::new(
+                "end_ms",
+                Kind::Integer,
+                "End offset in milliseconds. Defaults to buffer end.",
+            ),
+            Param::new(
+                "path_a",
+                Kind::Text,
+                "Optional WAV output path for session A.",
+            ),
+            Param::new(
+                "path_b",
+                Kind::Text,
+                "Optional WAV output path for session B.",
+            ),
+            Param::new(
+                "mix_path",
+                Kind::Text,
+                "Optional split-stereo WAV path (Left = session A, Right = session B) for headphone listening.",
+            ),
+        ],
+        compare::compare_audio,
+    ),
+    tool(
+        "compare.filmstrip",
+        "Capture a synchronized multi-frame contact sheet from two sessions (row 0 = A, row 1 = B, optional row 2 = diff heatmap) with per-step similarity metrics and timestamps. Stops early on a breakpoint.",
+        &[
+            Param::new("a", Kind::Text, "First session handle or alias.").required(),
+            Param::new("b", Kind::Text, "Second session handle or alias.").required(),
+            Param::new(
+                "count",
+                Kind::Integer,
+                "Number of frames to capture (2 to 12). Defaults to 4.",
+            ),
+            Param::new(
+                "every_frames",
+                Kind::Integer,
+                "Frames between captures. Defaults to 15.",
+            ),
+            Param::new(
+                "every_ms",
+                Kind::Integer,
+                "Virtual milliseconds between captures (alternative to every_frames).",
+            ),
+            Param::new(
+                "crop_a",
+                Kind::Any,
+                "Optional crop rectangle for session A.",
+            ),
+            Param::new(
+                "crop_b",
+                Kind::Any,
+                "Optional crop rectangle for session B.",
+            ),
+            Param::new(
+                "trim_borders",
+                Kind::Boolean,
+                "Trim uniform horizontal black borders before aligning. Defaults to false.",
+            ),
+            Param::new(
+                "include_diff",
+                Kind::Boolean,
+                "Include a third row of diff heatmaps. Defaults to true.",
+            ),
+            Param::new(
+                "threshold",
+                Kind::Integer,
+                "Per-channel diff threshold (0..255). Defaults to 8.",
+            ),
+            Param::new(
+                "diff_gain",
+                Kind::Integer,
+                "Heatmap amplification factor (1..16). Defaults to 4.",
+            ),
+            PATH,
+            Param::new(
+                "inline",
+                Kind::Boolean,
+                "Return the filmstrip PNG inline. Defaults to true without `path`.",
+            ),
+        ],
+        compare::filmstrip,
+    ),
+    tool(
+        "compare.find_frame",
+        "Search forward on one session (`a` or `b`) to find the frame that best visually matches the other session's current frame, optionally excluding HUD/credit rectangles, and optionally restore the best match.",
+        &[
+            Param::new("a", Kind::Text, "First session handle or alias.").required(),
+            Param::new("b", Kind::Text, "Second session handle or alias.").required(),
+            Param::new(
+                "search",
+                Kind::Text,
+                "Which session to step: `a` or `b`. Defaults to `a`.",
+            ),
+            Param::new(
+                "max_frames",
+                Kind::Integer,
+                "Maximum frames to scan forward (1 to 600). Defaults to 120.",
+            ),
+            Param::new(
+                "stride",
+                Kind::Integer,
+                "Frames between candidate checks (1 to 16). Defaults to 1.",
+            ),
+            Param::new(
+                "crop_a",
+                Kind::Any,
+                "Optional crop rectangle for session A.",
+            ),
+            Param::new(
+                "crop_b",
+                Kind::Any,
+                "Optional crop rectangle for session B.",
+            ),
+            Param::new(
+                "exclude_regions",
+                Kind::Any,
+                "Array of {\"x\", \"y\", \"width\", \"height\"} rectangles ignored during scoring (e.g. HUD/credits).",
+            ),
+            Param::new(
+                "threshold",
+                Kind::Integer,
+                "Per-channel diff threshold (0..255). Defaults to 8.",
+            ),
+            Param::new(
+                "top_k",
+                Kind::Integer,
+                "Number of best matches to return (1 to 10). Defaults to 5.",
+            ),
+            Param::new(
+                "restore_best",
+                Kind::Boolean,
+                "Restore the searched session to the best matching frame via savestate. Defaults to true.",
+            ),
+        ],
+        compare::find_frame,
+    ),
+    tool(
         "state.save",
-        "Save the machine at a frame boundary.",
+        "Save the machine, held pads, fractional step remainder and current picture at a frame boundary.",
         &[
             Param::new(
                 "slot",
@@ -616,8 +1074,14 @@ pub(crate) const TOOLS: &[Tool] = &[
         io_tools::save_state,
     ),
     tool(
+        "state.list",
+        "List saved in-memory state slots for the session.",
+        &[],
+        io_tools::list_states,
+    ),
+    tool(
         "state.load",
-        "Load a state saved in this session or in a file.",
+        "Load a state saved in this session or in a file. Restores frame, pad state and fractional remainder, and clears stale captured audio.",
         &[
             Param::new("slot", Kind::Text, "Name given to state.save."),
             Param::new("path", Kind::Text, "File written by state.save."),

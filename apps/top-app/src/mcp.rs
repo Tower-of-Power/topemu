@@ -6,6 +6,7 @@ use std::{
     ffi::OsString,
     io,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -15,12 +16,15 @@ use top_content::{Family, Source};
 use top_gfx::{Rotation, reference::Reference};
 use top_host_api::{HostEvent, HostEventKind, StopReason, Time};
 use top_mcp::{
-    LoadRequest, Machine, MachineInfo, Opener, Picture, ProbeOperation, Result, Server, ToolError,
+    AudioChunk, AvSummary, LoadRequest, Machine, MachineInfo, Opener, OptionSummary, Picture,
+    ProbeOperation, Result, Server, ToolError,
 };
 use top_runtime::{
-    Command, CommandError, Event, MonotonicClock, PlaybackConfig, Reply, RuntimeOptions,
+    Command, CommandError, Event, MonotonicClock, NeoGeoCabinetAction, PlaybackConfig, Reply,
+    RuntimeOptions,
     config::Config,
     content::{CARTRIDGE_SYSTEM, CARTRIDGE_SYSTEMS},
+    input::ConsoleAction,
 };
 use top_ui::settings::DataFolder;
 
@@ -204,10 +208,12 @@ impl Host {
         let initial_fields = u64::from(options.frames);
         let core =
             launch::a8::prepare(options, Path::new("."), &self.config, |_| {}).map_err(failed)?;
+        let (pcm_buf, pcm_tap) = make_pcm_tap();
         let runtime = top_runtime::Runtime::spawn_with(
             MonotonicClock::default(),
             None,
             RuntimeOptions {
+                pcm_tap: Some(pcm_tap),
                 playback: PlaybackConfig {
                     rewind_enabled: Some(false),
                     ..PlaybackConfig::default()
@@ -235,8 +241,52 @@ impl Host {
             composite: false,
             game: GameRuntime::new(runtime),
             presenter: Presenter::new(Reference::default()),
+            last_composed: None,
+            pcm_buf,
             _scratch: None,
         }))
+    }
+}
+
+fn apply_launch_options(
+    config: &mut Config,
+    source: &Source,
+    request: &LoadRequest,
+    asked: Option<System>,
+) -> Result<()> {
+    for (key, value) in &request.options {
+        config.options.insert(key.clone(), value.clone());
+    }
+    let game = launch::cartridge_key(source).map_err(|error| ToolError(error.to_string()))?;
+    if let Some(game) = game {
+        if !request.options.is_empty() {
+            let entry = config.game_options.entry(game.clone()).or_default();
+            for (key, value) in &request.options {
+                entry.insert(key.clone(), value.clone());
+            }
+        }
+        if let Some(System::Cartridge(key)) = asked {
+            config
+                .game_options
+                .entry(game)
+                .or_default()
+                .insert(CARTRIDGE_SYSTEM.into(), key.into());
+        }
+    } else if matches!(asked, Some(System::Cartridge(_))) {
+        return Err(ToolError::new(
+            "A disc names its own system. Omit `system` to open it.",
+        ));
+    }
+    Ok(())
+}
+
+fn format_refusal(refusal: launch::Refusal) -> ToolError {
+    let summary = refusal.problem.summary;
+    let detail = refusal.problem.detail;
+    if detail.is_empty() || detail == summary {
+        ToolError(summary)
+    } else {
+        ToolError(format!("{summary} {detail}"))
     }
 }
 
@@ -271,19 +321,7 @@ impl Opener for Host {
             Some(&self.bios_folder(request)?.to_string_lossy()),
         );
         let source = Source::file(&request.path);
-        if let Some(System::Cartridge(key)) = asked {
-            let game = launch::cartridge_key(&source)
-                .map_err(failed)?
-                .ok_or_else(|| {
-                    ToolError::new("A disc names its own system. Omit `system` to open it.")
-                })?;
-            config
-                .game_options
-                .entry(game)
-                .or_default()
-                .insert(CARTRIDGE_SYSTEM.into(), key.into());
-        }
-        let refused = |refusal: launch::Refusal| ToolError(refusal.problem.summary);
+        apply_launch_options(&mut config, &source, request, asked)?;
         let staged = launch::stage_game_traced(
             &config,
             &Folders::legacy(root),
@@ -291,12 +329,14 @@ impl Opener for Host {
             None,
             &Trace::default(),
         )
-        .map_err(refused)?;
+        .map_err(format_refusal)?;
         check_system(asked, &staged)?;
+        let (pcm_buf, pcm_tap) = make_pcm_tap();
         let game = staged
             .spawn(
                 MonotonicClock::default(),
                 RuntimeOptions {
+                    pcm_tap: Some(pcm_tap),
                     playback: PlaybackConfig {
                         rewind_enabled: Some(false),
                         ..PlaybackConfig::default()
@@ -304,7 +344,7 @@ impl Opener for Host {
                     ..RuntimeOptions::default()
                 },
             )
-            .map_err(refused)?;
+            .map_err(format_refusal)?;
         Ok(Box::new(Session {
             info: MachineInfo {
                 system: staged.system_label(),
@@ -319,9 +359,31 @@ impl Opener for Host {
             composite: staged.family == Family::S32x || staged.is_x32cd(),
             game,
             presenter: Presenter::new(Reference::default()),
+            last_composed: None,
+            pcm_buf,
             _scratch: scratch,
         }))
     }
+}
+
+type PcmQueue = Arc<Mutex<Vec<AudioChunk>>>;
+
+#[allow(clippy::cast_precision_loss)]
+fn make_pcm_tap() -> (PcmQueue, top_runtime::PcmTap) {
+    let queue: PcmQueue = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&queue);
+    let tap: top_runtime::PcmTap = Arc::new(move |rate, frames| {
+        if frames.is_empty() || rate.numerator == 0 {
+            return;
+        }
+        let sample_rate = rate.numerator as f64 / rate.denominator.get() as f64;
+        let mut guard = sink.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.push(AudioChunk {
+            sample_rate,
+            samples: frames.to_vec(),
+        });
+    });
+    (queue, tap)
 }
 
 struct Session {
@@ -332,6 +394,10 @@ struct Session {
     // Declared before `_scratch`, so the core stops before its folder goes.
     game: GameRuntime,
     presenter: Presenter<Reference>,
+    /// Cached last completed composed picture for 32X so mid-frame stops keep
+    /// the same native 320x224 dimensions instead of falling back to 1280x224.
+    last_composed: Option<Picture>,
+    pcm_buf: PcmQueue,
     _scratch: Option<TempDir>,
 }
 
@@ -392,9 +458,11 @@ impl Session {
     /// The core may publish the restored one with its reply.
     fn discontinuity(&mut self, command: Command) -> Result<()> {
         let before = std::mem::take(&mut self.presenter.picture);
+        let before_composed = self.last_composed.take();
         let result = self.command(command);
         if result.is_err() && self.presenter.picture.is_none() {
             self.presenter.picture = before;
+            self.last_composed = before_composed;
         }
         result.map(drop)
     }
@@ -416,6 +484,74 @@ impl Machine for Session {
             .status()
             .digests
             .map(|digest| (digest.vid2, digest.aud1))
+    }
+
+    fn av_info(&self) -> Option<AvSummary> {
+        let av = self.game.runtime.status().av_info?;
+        Some(AvSummary {
+            width: av.width,
+            height: av.height,
+            fps_num: av.fps.numerator,
+            fps_den: av.fps.denominator.get(),
+            sample_rate_num: av.sample_rate.numerator,
+            sample_rate_den: av.sample_rate.denominator.get(),
+            aspect_num: av.aspect.numerator,
+            aspect_den: av.aspect.denominator.get(),
+        })
+    }
+
+    fn take_audio(&mut self) -> Vec<AudioChunk> {
+        let mut guard = self.pcm_buf.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    }
+
+    fn console_action(&mut self, action: &str) -> Result<()> {
+        let key = action.trim().to_ascii_lowercase();
+        let command = match key.as_str() {
+            "coin" | "coin1" => Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin1),
+            "coin2" => Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin2),
+            "coin3" => Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin3),
+            "coin4" => Command::NeoGeoCabinet(NeoGeoCabinetAction::Coin4),
+            "service" => Command::NeoGeoCabinet(NeoGeoCabinetAction::Service),
+            "test" => Command::NeoGeoCabinet(NeoGeoCabinetAction::Test),
+            "next_game" => Command::NeoGeoCabinet(NeoGeoCabinetAction::NextGame),
+            "prev_game" => Command::NeoGeoCabinet(NeoGeoCabinetAction::PrevGame),
+            "game_reset" | "reset" => Command::Console(ConsoleAction::GameReset),
+            "select" => Command::Console(ConsoleAction::Select),
+            "color" | "colour" | "bw" | "toggle_colour" => {
+                Command::Console(ConsoleAction::ToggleColour)
+            }
+            "left_difficulty" => Command::Console(ConsoleAction::ToggleLeftDifficulty),
+            "right_difficulty" => Command::Console(ConsoleAction::ToggleRightDifficulty),
+            "pause" => Command::Console(ConsoleAction::Pause),
+            "start" => Command::Console(ConsoleAction::Start),
+            "option" => Command::Console(ConsoleAction::Option),
+            _ => {
+                return Err(ToolError(format!(
+                    "Unknown console action `{action}`. Use coin1..coin4, service, test, next_game, prev_game, reset, select, pause, start, option, toggle_colour, left_difficulty or right_difficulty."
+                )));
+            }
+        };
+        self.command(command).map(drop)
+    }
+
+    fn available_options(&self) -> Vec<OptionSummary> {
+        let Ok(rx) = self.game.runtime.inspect(|_, inspected| inspected.options) else {
+            return Vec::new();
+        };
+        let Ok(defs) = rx.recv_timeout(TIMEOUT) else {
+            return Vec::new();
+        };
+        defs.into_iter()
+            .map(|(def, current)| OptionSummary {
+                key: def.key,
+                label: def.label,
+                default: def.default,
+                current,
+                values: def.values.into_iter().map(|v| v.key).collect(),
+                takes_effect_on_load: def.takes_effect_on_load,
+            })
+            .collect()
     }
 
     fn cut(&self) -> Time {
@@ -446,22 +582,28 @@ impl Machine for Session {
 
     fn picture(&mut self) -> Result<Picture> {
         // The composed picture has no reset of its own, so the frame decides.
-        let composed = if self.composite && self.presenter.picture.is_some() {
-            match self.command(Command::NativeCapture)?.0 {
+        if self.composite && self.presenter.picture.is_some() {
+            let composed = match self.command(Command::NativeCapture)?.0 {
                 Reply::NativeCapture(frame) => frame,
                 _ => None,
+            };
+            if let Some(frame) = composed {
+                let ([width, height], rgb) = Presenter::<Reference>::native_rgb(
+                    &frame,
+                    self.presenter.gg_view,
+                    Rotation::R0,
+                )
+                .map_err(|error| ToolError(error.to_string()))?;
+                let pic = Picture { width, height, rgb };
+                self.last_composed = Some(pic.clone());
+                return Ok(pic);
             }
-        } else {
-            None
-        };
-        let (frame, rotation) = match &composed {
-            Some(frame) => (Some(&**frame), Rotation::R0),
-            None => (
-                self.presenter.picture.as_ref(),
-                self.game.runtime.status().video_rotation,
-            ),
-        };
-        let frame = frame.ok_or_else(|| {
+            if let Some(cached) = &self.last_composed {
+                return Ok(cached.clone());
+            }
+        }
+        let rotation = self.game.runtime.status().video_rotation;
+        let frame = self.presenter.picture.as_ref().ok_or_else(|| {
             ToolError::new("No picture yet. Run at least one frame with run.step_frames.")
         })?;
         let ([width, height], rgb) =

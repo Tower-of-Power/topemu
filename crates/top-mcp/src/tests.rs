@@ -773,3 +773,566 @@ fn a_recording_replays_without_its_session() {
         json!([{"tool": "run.step_frames", "arguments": {"frames": 2}}])
     );
 }
+
+struct CompareFake {
+    system: String,
+    fps_num: u64,
+    fps_den: u64,
+    width: u32,
+    height: u32,
+    border_x: u32,
+    shift_x: i32,
+    tint_r: i16,
+    tone_hz: f64,
+    mono: bool,
+    fields: u64,
+    pending_audio: Vec<crate::AudioChunk>,
+    actions: Vec<String>,
+    pad_history: Vec<u16>,
+}
+
+impl CompareFake {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        system: &str,
+        fps_num: u64,
+        fps_den: u64,
+        border_x: u32,
+        shift_x: i32,
+        tint_r: i16,
+        tone_hz: f64,
+        mono: bool,
+    ) -> Self {
+        Self {
+            system: system.to_owned(),
+            fps_num,
+            fps_den,
+            width: 32,
+            height: 16,
+            border_x,
+            shift_x,
+            tint_r,
+            tone_hz,
+            mono,
+            fields: 0,
+            pending_audio: Vec::new(),
+            actions: Vec::new(),
+            pad_history: Vec::new(),
+        }
+    }
+}
+
+impl Machine for CompareFake {
+    fn info(&self) -> MachineInfo {
+        MachineInfo {
+            system: self.system.clone(),
+            game: "af2".into(),
+        }
+    }
+    fn av_info(&self) -> Option<crate::AvSummary> {
+        Some(crate::AvSummary {
+            width: self.width,
+            height: self.height,
+            fps_num: self.fps_num,
+            fps_den: self.fps_den,
+            sample_rate_num: 48_000,
+            sample_rate_den: 1,
+            aspect_num: 4,
+            aspect_den: 3,
+        })
+    }
+    fn take_audio(&mut self) -> Vec<crate::AudioChunk> {
+        std::mem::take(&mut self.pending_audio)
+    }
+    fn console_action(&mut self, action: &str) -> Result<()> {
+        self.actions.push(action.to_owned());
+        Ok(())
+    }
+    fn available_options(&self) -> Vec<crate::OptionSummary> {
+        vec![crate::OptionSummary {
+            key: "neogeo_dip_free_play".into(),
+            label: "Free play".into(),
+            default: "off".into(),
+            current: Some("on".into()),
+            values: vec!["off".into(), "on".into()],
+            takes_effect_on_load: false,
+        }]
+    }
+    fn cut(&self) -> Time {
+        Time {
+            domain: DomainId::Md,
+            edge: self.fields * 100,
+        }
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    fn run_field(&mut self) -> Result<Option<StopReason>> {
+        let samples_per_field = 800usize;
+        let base_sample = self.fields as usize * samples_per_field;
+        let mut samples = Vec::with_capacity(samples_per_field);
+        for i in 0..samples_per_field {
+            let t = (base_sample + i) as f64 / 48_000.0;
+            let l = ((2.0 * std::f64::consts::PI * self.tone_hz * t).sin() * 12_000.0) as i16;
+            let r = if self.mono {
+                l
+            } else {
+                ((2.0 * std::f64::consts::PI * (self.tone_hz * 1.5) * t).sin() * 9_000.0) as i16
+            };
+            samples.push([l, r]);
+        }
+        self.pending_audio.push(crate::AudioChunk {
+            sample_rate: 48_000.0,
+            samples,
+        });
+        self.fields += 1;
+        Ok(None)
+    }
+    fn input(&mut self, event: HostEvent) -> Result<()> {
+        if let HostEventKind::Pad { port, buttons } = event.kind {
+            if port > 1 {
+                return Err(ToolError::new("unsupported port"));
+            }
+            self.pad_history.push(buttons);
+        }
+        Ok(())
+    }
+    fn probe(&mut self, _: ProbeOperation) -> Result<()> {
+        Err(ToolError::new("no debugger"))
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_possible_wrap
+    )]
+    fn picture(&mut self) -> Result<Picture> {
+        let mut rgb = vec![0u8; (self.width as usize) * (self.height as usize) * 3];
+        // Fields 1..=2 are solid black (tests run.step_until non_solid/change).
+        if self.fields <= 2 {
+            return Ok(Picture {
+                width: self.width,
+                height: self.height,
+                rgb,
+            });
+        }
+        for y in 0..self.height {
+            for x in self.border_x..self.width - self.border_x {
+                let gx = (x as i32 - self.shift_x).clamp(0, self.width as i32 - 1) as u32;
+                let base_r = ((gx * 7 + y * 5) & 0xff) as i16;
+                let r = (base_r + self.tint_r).clamp(0, 255) as u8;
+                let g = ((y * 15) & 0xff) as u8;
+                let b = ((gx * 4 + 40) & 0xff) as u8;
+                let idx = (y as usize * self.width as usize + x as usize) * 3;
+                rgb[idx] = r;
+                rgb[idx + 1] = g;
+                rgb[idx + 2] = b;
+            }
+        }
+        Ok(Picture {
+            width: self.width,
+            height: self.height,
+            rgb,
+        })
+    }
+    fn save_state(&mut self) -> Result<Vec<u8>> {
+        Ok(self.fields.to_le_bytes().to_vec())
+    }
+    fn load_state(&mut self, state: Vec<u8>) -> Result<()> {
+        let bytes: [u8; 8] = state.try_into().map_err(|_| ToolError::new("bad state"))?;
+        self.fields = u64::from_le_bytes(bytes);
+        Ok(())
+    }
+}
+
+struct CompareOpener;
+
+impl Opener for CompareOpener {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        match request.path.to_str() {
+            Some("ng") => Ok(Box::new(CompareFake::new(
+                "Neo Geo", 24_000_000, 405_504, 4, 0, 0, 440.0, false,
+            ))),
+            Some("32x") => Ok(Box::new(CompareFake::new(
+                "32X", 53_693_175, 896_040, 0, 2, 40, 440.0, true,
+            ))),
+            _ => Err(ToolError::new("unknown test rom")),
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn multi_session_compare_video_audio_and_controls_work() {
+    let mut server = Server::new(Box::new(CompareOpener));
+
+    let ng = call(
+        &mut server,
+        "session.load_rom",
+        json!({"path": "ng", "name": "neogeo", "options": {"neogeo_dip_free_play": "on"}}),
+    )
+    .unwrap();
+    assert_eq!(ng["name"], "neogeo");
+    assert_eq!(ng["av"]["width"], 32);
+
+    let s32x = call(
+        &mut server,
+        "session.load_rom",
+        json!({"path": "32x", "name": "32x"}),
+    )
+    .unwrap();
+    assert_eq!(s32x["name"], "32x");
+
+    let list = call(&mut server, "session.list", json!({})).unwrap();
+    assert_eq!(list["count"], 2);
+
+    // Target neogeo explicitly without switching active session.
+    let opts = call(&mut server, "session.options", json!({"session": "neogeo"})).unwrap();
+    assert_eq!(opts["options"][0]["key"], "neogeo_dip_free_play");
+    let coin = call(
+        &mut server,
+        "input.console",
+        json!({"session": "neogeo", "action": "coin1", "step_frames": 1}),
+    )
+    .unwrap();
+    assert_eq!(coin["accepted"], true);
+    assert_eq!(coin["frames"], 1);
+
+    // Neo Geo button mapping: A=bit8, B=bit0, C=bit1, D=bit9.
+    let tap = call(
+        &mut server,
+        "input.tap",
+        json!({"session": "neogeo", "neogeo_buttons": ["a", "c"], "hold_frames": 2, "wait_frames": 1}),
+    )
+    .unwrap();
+    assert_eq!(tap["tapped"]["mask"], (1 << 8) | (1 << 1));
+    assert_eq!(tap["frames"], 3);
+
+    // Step 32X until non_solid (fields 1..=2 are black, field 3 is textured).
+    let until = call(
+        &mut server,
+        "run.step_until",
+        json!({"session": "32x", "mode": "non_solid", "max_frames": 10}),
+    )
+    .unwrap();
+    assert_eq!(until["matched"], true);
+    assert_eq!(until["frame"], 3);
+
+    // Synchronized duration_ms step accounts for different native refresh rates.
+    let step = call(
+        &mut server,
+        "compare.step",
+        json!({"a": "neogeo", "b": "32x", "duration_ms": 1000, "clear_audio": true}),
+    )
+    .unwrap();
+    // Neo Geo ~59.1856 Hz -> 59 frames; 32X ~59.9227 Hz -> 59 frames first second.
+    assert_eq!(step["a"]["frames"], 59);
+    assert_eq!(step["b"]["frames"], 59);
+    let step2 = call(
+        &mut server,
+        "compare.step",
+        json!({"a": "neogeo", "b": "32x", "duration_ms": 1000}),
+    )
+    .unwrap();
+    // Fractional remainder catches up on 32X (~59.92 * 2 = 119.84 -> 60 frames).
+    assert_eq!(step2["a"]["frames"], 59);
+    assert_eq!(step2["b"]["frames"], 60);
+
+    // Visual analysis spots Neo Geo's 4px left/right border.
+    let analysis = call(&mut server, "video.analyze", json!({"session": "neogeo"})).unwrap();
+    assert_eq!(analysis["borders"]["left"], 4);
+    assert_eq!(analysis["borders"]["right"], 4);
+
+    // Side-by-side frame compare detects positive red bias and reports hotspots.
+    let cmp = call(
+        &mut server,
+        "compare.frames",
+        json!({"a": "neogeo", "b": "32x", "trim_borders": true, "auto_align": true, "inline": false}),
+    )
+    .unwrap();
+    assert!(
+        cmp["metrics"]["channel_bias_b_minus_a"]["r"]
+            .as_f64()
+            .unwrap()
+            > 10.0
+    );
+    assert!(cmp["metrics"]["mae_rgb"].as_f64().unwrap() > 0.0);
+
+    // Screenshot with crop + scale + grid works cleanly.
+    let shot = call(
+        &mut server,
+        "video.screenshot",
+        json!({"session": "32x", "crop": {"x": 4, "y": 2, "width": 16, "height": 8}, "scale": 2, "grid": 8, "inline": false}),
+    )
+    .unwrap();
+    assert_eq!(shot["width"], 16);
+    assert_eq!(shot["height"], 8);
+    assert_eq!(shot["output_width"], 24 + 32);
+    assert_eq!(shot["output_height"], 12 + 16);
+
+    // Audio analysis & comparison detect stereo vs mono and dominant 440 Hz tone.
+    let aud = call(
+        &mut server,
+        "compare.audio",
+        json!({"a": "neogeo", "b": "32x"}),
+    )
+    .unwrap();
+    assert_eq!(aud["comparison"]["a"]["channel_mode"], "stereo");
+    assert_eq!(aud["comparison"]["b"]["channel_mode"], "mono");
+    assert_eq!(aud["comparison"]["delta"]["channel_mode_match"], false);
+    let dom = aud["comparison"]["b"]["dominant_hz"].as_f64().unwrap();
+    assert!((dom - 440.0).abs() < 60.0, "expected ~440 Hz, got {dom}");
+
+    // Filmstrip produces 3 synchronized steps.
+    let strip = call(
+        &mut server,
+        "compare.filmstrip",
+        json!({"a": "neogeo", "b": "32x", "count": 3, "every_frames": 2, "inline": false}),
+    )
+    .unwrap();
+    assert_eq!(strip["count"], 3);
+    assert_eq!(strip["steps"].as_array().unwrap().len(), 3);
+
+    // Shutting down one session keeps the other open.
+    call(
+        &mut server,
+        "session.shutdown",
+        json!({"session": "neogeo"}),
+    )
+    .unwrap();
+    let list2 = call(&mut server, "session.list", json!({})).unwrap();
+    assert_eq!(list2["count"], 1);
+    call(&mut server, "session.shutdown", json!({"all": true})).unwrap();
+    let list3 = call(&mut server, "session.list", json!({})).unwrap();
+    assert_eq!(list3["count"], 0);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn compare_guardrails_checkpoints_and_find_frame_hold() {
+    let mut server = Server::new(Box::new(CompareOpener));
+    call(
+        &mut server,
+        "session.load_rom",
+        json!({"path": "ng", "name": "neogeo"}),
+    )
+    .unwrap();
+    call(
+        &mut server,
+        "session.load_rom",
+        json!({"path": "32x", "name": "32x"}),
+    )
+    .unwrap();
+
+    // Explicit blank name is refused and must not destroy the active session.
+    assert!(
+        call(
+            &mut server,
+            "session.load_rom",
+            json!({"path": "ng", "name": "   "})
+        )
+        .unwrap_err()
+        .contains("empty")
+    );
+    assert_eq!(
+        call(&mut server, "session.list", json!({})).unwrap()["count"],
+        2
+    );
+
+    // Unknown nested keys in input_a / crop are strictly rejected.
+    assert!(
+        call(
+            &mut server,
+            "compare.step",
+            json!({"a": "neogeo", "b": "32x", "frames": 2, "input_b": {"md_buttons": ["a"], "hold_frame": 1}})
+        )
+        .unwrap_err()
+        .contains("Unknown key")
+    );
+    assert!(
+        call(
+            &mut server,
+            "compare.frames",
+            json!({"a": "neogeo", "b": "32x", "crop_a": {"x": 0, "y": 0, "width": 8, "height": 8, "extra": 1}})
+        )
+        .unwrap_err()
+        .contains("Unknown rectangle key")
+    );
+
+    // Step 4 frames so both sessions have audio and textured frames.
+    call(
+        &mut server,
+        "compare.step",
+        json!({"a": "neogeo", "b": "32x", "frames": 4}),
+    )
+    .unwrap();
+
+    // Transactional compare.step: invalid port on B must not advance A or clear audio.
+    let err = call(
+        &mut server,
+        "compare.step",
+        json!({
+            "a": "neogeo",
+            "b": "32x",
+            "frames": 2,
+            "clear_audio": true,
+            "input_a": {"neogeo_buttons": ["a"]},
+            "input_b": {"port": 99, "md_buttons": ["a"]},
+        }),
+    )
+    .unwrap_err();
+    assert!(err.contains("unsupported port"));
+    assert_eq!(
+        call(&mut server, "run.status", json!({"session": "neogeo"})).unwrap()["frame"],
+        4
+    );
+    assert_eq!(
+        call(&mut server, "run.status", json!({"session": "32x"})).unwrap()["frame"],
+        4
+    );
+    assert!(
+        call(&mut server, "audio.status", json!({"session": "neogeo"})).unwrap()["retained_frames"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        call(&mut server, "input.get", json!({"session": "neogeo"})).unwrap()["pads"],
+        json!([])
+    );
+
+    // Checkpoints restore fractional step remainder, pad state, and clear future audio.
+    call(
+        &mut server,
+        "state.save",
+        json!({"session": "neogeo", "slot": "cp"}),
+    )
+    .unwrap();
+    call(
+        &mut server,
+        "state.save",
+        json!({"session": "32x", "slot": "cp"}),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&mut server, "state.list", json!({"session": "neogeo"})).unwrap()["count"],
+        1
+    );
+    let r1 = call(
+        &mut server,
+        "compare.step",
+        json!({"a": "neogeo", "b": "32x", "duration_ms": 100}),
+    )
+    .unwrap();
+    call(
+        &mut server,
+        "state.load",
+        json!({"session": "neogeo", "slot": "cp"}),
+    )
+    .unwrap();
+    call(
+        &mut server,
+        "state.load",
+        json!({"session": "32x", "slot": "cp"}),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&mut server, "audio.status", json!({"session": "neogeo"})).unwrap()["retained_frames"],
+        0
+    );
+    let r2 = call(
+        &mut server,
+        "compare.step",
+        json!({"a": "neogeo", "b": "32x", "duration_ms": 100}),
+    )
+    .unwrap();
+    assert_eq!(r1["a"]["frames"], r2["a"]["frames"]);
+    assert_eq!(r1["b"]["frames"], r2["b"]["frames"]);
+
+    // compare.audio refuses when either session has empty audio.
+    call(&mut server, "audio.clear", json!({"session": "neogeo"})).unwrap();
+    assert!(
+        call(
+            &mut server,
+            "compare.audio",
+            json!({"a": "neogeo", "b": "32x"})
+        )
+        .unwrap_err()
+        .contains("no captured audio")
+    );
+
+    // Zero-overlap offset is rejected; small crop auto_align keeps >= 50% overlap.
+    assert!(
+        call(
+            &mut server,
+            "compare.frames",
+            json!({"a": "neogeo", "b": "32x", "crop_a": {"x": 0, "y": 0, "width": 8, "height": 8}, "crop_b": {"x": 0, "y": 0, "width": 8, "height": 8}, "offset_x": 16, "inline": false})
+        )
+        .unwrap_err()
+        .contains("zero overlapping")
+    );
+    let aligned = call(
+        &mut server,
+        "compare.frames",
+        json!({"a": "neogeo", "b": "32x", "crop_a": {"x": 0, "y": 0, "width": 8, "height": 8}, "crop_b": {"x": 0, "y": 0, "width": 8, "height": 8}, "auto_align": true, "inline": false}),
+    )
+    .unwrap();
+    assert!(aligned["metrics"]["overlap_pct"].as_f64().unwrap() >= 50.0);
+
+    // compare.find_frame scans forward, respects exclude_regions and restores best frame
+    // while keeping native (uncropped) restored picture dimensions and fractional remainder.
+    // Note: `r2` above ran 100ms on Neo Geo (~59.1856 Hz -> 5 frames, leaving ~0.92 remainder).
+    assert_eq!(r2["a"]["frames"], 5);
+    let found = call(
+        &mut server,
+        "compare.find_frame",
+        json!({
+            "a": "neogeo",
+            "b": "32x",
+            "search": "a",
+            "max_frames": 5,
+            "crop_a": {"x": 4, "y": 0, "width": 24, "height": 16},
+            "exclude_regions": [{"x": 0, "y": 0, "width": 4, "height": 16}],
+            "restore_best": true,
+        }),
+    )
+    .unwrap();
+    assert!(found["restored_frame"].as_u64().is_some());
+    assert!(!found["top_matches"].as_array().unwrap().is_empty());
+    // Restored picture must keep native 32x16 dimensions, not the 24x16 search crop.
+    let shot_after = call(
+        &mut server,
+        "video.screenshot",
+        json!({"session": "neogeo", "inline": false}),
+    )
+    .unwrap();
+    assert_eq!(shot_after["width"], 32);
+    assert_eq!(shot_after["height"], 16);
+    // Preserved fractional remainder (~0.92 + 5.92 = 6.84 -> 6 frames, not 5).
+    let after_rem = call(
+        &mut server,
+        "compare.step",
+        json!({"a": "neogeo", "b": "32x", "duration_ms": 100}),
+    )
+    .unwrap();
+    assert_eq!(after_rem["a"]["frames"], 6);
+}
+
+#[test]
+fn audio_capture_ignores_non_finite_sample_rates() {
+    let mut cap = crate::audio::AudioBuffer::default();
+    cap.push_chunk(&crate::AudioChunk {
+        sample_rate: f64::NAN,
+        samples: vec![[1000, -1000]; 32],
+    });
+    cap.push_chunk(&crate::AudioChunk {
+        sample_rate: f64::INFINITY,
+        samples: vec![[1000, -1000]; 32],
+    });
+    assert_eq!(cap.len(), 0);
+    assert!(cap.native_rate_hz.is_none());
+
+    cap.push_chunk(&crate::AudioChunk {
+        sample_rate: 48_000.0,
+        samples: vec![[1234, -1234]; 16],
+    });
+    assert_eq!(cap.len(), 16);
+    assert_eq!(cap.native_rate_hz, Some(48_000.0));
+}
