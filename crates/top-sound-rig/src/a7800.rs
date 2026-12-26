@@ -20,6 +20,8 @@ use crate::{
 };
 
 pub const CPU_TICKS: u64 = A7800Timebase::CPU_FAST;
+/// The dummy read and write of STA zp,X both select the slow TIA bus.
+pub const TIA_STORE_DELAY: u64 = 2 * (A7800Timebase::CPU_SLOW - CPU_TICKS);
 pub const COLOUR_TICKS: u64 = A7800Timebase::TIA_COLOUR;
 const _: () = assert!(CPU_TICKS == 2 * COLOUR_TICKS);
 

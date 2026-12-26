@@ -1408,3 +1408,43 @@ fn atari_7800_exports_a_linkable_pokey_and_tia_package() {
     }
     assert!(!export().status.success());
 }
+
+#[test]
+fn atari_2600_check_applies_the_cartridge_capacity_even_when_the_7800_stream_fits() {
+    use top_music::{Id, Note, Row, format};
+
+    let scratch = Scratch::new();
+    let input = scratch.0.join("large.topsong");
+    let mut song = format::read_song(include_str!(
+        "../../../crates/top-music/tests/fixtures/a2600.topsong"
+    ))
+    .unwrap();
+    let sub = &mut song.subsongs[0];
+    sub.speed = 1;
+    // 7,168 fields with two volume changes each take at least 35,840 bytes.
+    sub.orders = vec![vec![Id(0); 2]; 28];
+    for patterns in &mut sub.patterns {
+        let rows = (0..256)
+            .map(|index| Row {
+                note: Note::Pitch(57),
+                instrument: Some(Id(0)),
+                volume: Some(if index % 2 == 0 { 8 } else { 6 }),
+                ..Row::default()
+            })
+            .collect();
+        patterns.insert(Id(0), rows);
+    }
+    format::save_song(&input, &song).unwrap();
+    let cli = env!("CARGO_BIN_EXE_top-music");
+    let check = Command::new(cli).arg("check").arg(&input).output().unwrap();
+    assert!(!check.status.success());
+    assert!(String::from_utf8_lossy(&check.stderr).contains("32 KiB"));
+    let package = Command::new(cli)
+        .arg("export")
+        .arg(&input)
+        .arg("--package")
+        .arg(scratch.0.join("tia"))
+        .output()
+        .unwrap();
+    assert!(package.status.success());
+}

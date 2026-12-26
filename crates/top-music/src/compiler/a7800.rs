@@ -2,7 +2,7 @@
 //! Atari 7800 tracker. Both chips share a single traversal, including tempo,
 //! jumps and loop detection. TIA occupies columns 0–1, POKEY columns 2–5.
 //! Effect 20xx in POKEY 1 sets the global AUDCTL before the row's first tick.
-//! The low byte of a joined pair belongs to the high voice (see [super::pokey]).
+//! The low byte of a joined pair belongs to the high voice (see [`super::pokey`]).
 //!
 //! Preview dates each call at the start of a MARIA field. The routine's
 //! nominal write offsets include the two slow cycles per TIA store. Page
@@ -10,7 +10,7 @@
 
 use top_sound_rig::{
     EventLog, TimedWrite,
-    a7800::{A7800Write, CPU_TICKS},
+    a7800::{A7800Write, CPU_TICKS, TIA_STORE_DELAY},
     pokey::{NTSC_INPUT_HZ, PAL_INPUT_HZ, PokeyRegister},
 };
 
@@ -148,19 +148,22 @@ pub fn compile(song: &Song, subsong: usize, _options: Options) -> Result<Compile
                 slots(at, Limit::Fields, fields.len() + 1, super::MAX_TICKS)?;
                 let frame = state.field(song, at, rows, &effects)?;
                 let start = fields.len() as u64 * song.render_profile.field_ticks();
-                let mut push = |cycle, write| {
+                let mut push = |offset, write| {
                     events.push(TimedWrite {
-                        tick: start + cycle * CPU_TICKS,
+                        tick: start + offset,
                         seq: events.len() as u64,
                         write,
                     });
                 };
                 for (i, &write) in frame.pokey.iter().enumerate() {
-                    push(pokey_write_cycle(i), A7800Write::Pokey(write));
+                    push(pokey_write_cycle(i) * CPU_TICKS, A7800Write::Pokey(write));
                 }
                 for (i, &write) in frame.tia.iter().enumerate() {
-                    let cycle = tia_write_cycle(frame.pokey.len(), i) + i as u64 + 1;
-                    push(cycle, A7800Write::Tia(write));
+                    // The routine counts CPU cycles. Convert to board ticks,
+                    // allowing for each slow STA through the current one.
+                    let cycles = tia_write_cycle(frame.pokey.len(), i);
+                    let delay = (i as u64 + 1) * TIA_STORE_DELAY;
+                    push(cycles * CPU_TICKS + delay, A7800Write::Tia(write));
                 }
                 slots(at, Limit::Strobes, events.len(), super::MAX_STROBES)?;
                 fields.push(frame);

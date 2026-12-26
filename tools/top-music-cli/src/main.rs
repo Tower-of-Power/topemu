@@ -820,7 +820,17 @@ fn write_atomic(
 fn check(song: &Song) -> ExitCode {
     let mut status = ExitCode::SUCCESS;
     for index in 0..song.subsongs.len() {
-        if matches!(song.target, System::A2600 | System::A7800) {
+        if song.target == System::A2600 {
+            match rom::export(song, index, None) {
+                Ok(_) => println!("subsong {index} fits the Atari 2600 cartridge"),
+                Err(error) => {
+                    eprintln!("subsong {index}: {error}");
+                    status = ExitCode::FAILURE;
+                }
+            }
+            continue;
+        }
+        if song.target == System::A7800 {
             match rom::a7800::export(song, index, None, compiler::Options::default()) {
                 Ok(_) => println!("subsong {index} fits the Atari 7800 replay stream"),
                 Err(error) => {

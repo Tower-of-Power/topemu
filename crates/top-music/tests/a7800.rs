@@ -452,6 +452,11 @@ fn pokey_and_tia_compile_together_with_macros_holds_and_release() {
     );
     let events = compiled.events.as_slice();
     assert_eq!(events.len(), 10);
+    // Four fast POKEY stores precede the TIA section. Of the 185 CPU
+    // cycles to the first TIA write, two take 132 ticks instead of 88.
+    assert_eq!(events[3].tick, (55 + 29 * 3) * 88);
+    assert_eq!(events[4].tick, 183 * 88 + 2 * 132);
+    assert_eq!(events[5].tick - events[4].tick, 26 * 88 + 2 * 132);
     assert!(events.windows(2).all(|pair| pair[0].tick < pair[1].tick));
     let bytes = a7800::pack(&compiled.fields, None, ORIGIN).unwrap();
     assert_eq!(bytes[0], 0x34);
