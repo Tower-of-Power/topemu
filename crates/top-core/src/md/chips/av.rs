@@ -3,8 +3,8 @@
 //! capture arena, the expansion stems and the frames that wait for a stem
 //! which settles later. The A/V cable of the 32X is the far end of this path.
 //!
-//! Nothing here is saved or hashed as part of the console. The unit that
-//! drives a stem saves the stem's history. A load clears what is staged.
+//! The expansion filter travels with the console clock. The unit that
+//! drives each stem saves its source history. A load clears staged frames.
 use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 
 use top_audio::PcmInput;
@@ -41,6 +41,44 @@ pub(in crate::md) enum Expansion {
     MegaSd(crate::CdToc),
 }
 
+/// CD-DA and MD+ are mutually exclusive. Both feed the same canonical FIR.
+/// Keep source admission separate from cursor advancement and sink delivery.
+#[derive(Clone, Copy, Default)]
+pub(in crate::md) struct ExpansionAudio {
+    pub filter: top_audio::CdResampler,
+    pub megasd_position: Option<u64>,
+    cdda_pending: bool,
+}
+top_state::pod_struct!(ExpansionAudio {
+    1 => filter: top_audio::CdResampler,
+    2 => megasd_position: Option<u64>,
+    3 => cdda_pending: bool,
+});
+
+impl ExpansionAudio {
+    fn publish(&mut self, input: &mut PcmInput, edge: u64, epoch: Epoch, pair: [i16; 2]) {
+        input.change(edge, epoch, pair);
+        self.cdda_pending = true;
+    }
+
+    pub(super) fn cdda_sample(
+        &mut self,
+        input: &mut PcmInput,
+        tick: u64,
+        epoch: Epoch,
+    ) -> [i32; 2] {
+        // At most one 44.1 kHz pair fits between grid edges. A mute in the
+        // same interval supersedes it. Keep the exact clock/hold for File
+        // validation and for ordering a drive edge tied with the MD grid.
+        if self.cdda_pending && input.published_before(tick) {
+            self.filter.push(input.held());
+            self.cdda_pending = false;
+        }
+        let _ = input.sample(tick, epoch);
+        self.filter.pull()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::md) struct PendingCdAudio {
     pub(in crate::md) tick: u64,
@@ -69,6 +107,7 @@ pub(in crate::md) struct AvStage {
     pub cdda: Option<(PcmInput, Epoch)>,
     pub pcm: Option<(PcmInput, Epoch)>,
     pub expansion: Expansion,
+    pub expansion_audio: ExpansionAudio,
     /// Expansion audio staging between settled cuts: never saved or hashed.
     pub(in crate::md) cd_mix_mode: CdMixMode,
     pub(in crate::md) pending_cd_audio: Vec<PendingCdAudio>,
@@ -90,6 +129,7 @@ impl AvStage {
             cdda: None,
             pcm: None,
             expansion: Expansion::Cdda,
+            expansion_audio: ExpansionAudio::default(),
             cd_mix_mode: CdMixMode::Immediate,
             pending_cd_audio: Vec::new(),
             ld_zero: None,
@@ -153,10 +193,10 @@ impl AvStage {
         let (cdda, _) = self.cdda.as_mut().expect("CD-DA input");
         for slot in &mut self.pending_cd_audio {
             if slot.tick < at && slot.cdda.is_none() {
-                slot.cdda = Some(cdda.sample(slot.tick, epoch));
+                slot.cdda = Some(self.expansion_audio.cdda_sample(cdda, slot.tick, epoch));
             }
         }
-        cdda.change(edge, epoch, held);
+        self.expansion_audio.publish(cdda, edge, epoch, held);
     }
 
     /// See `MdMachine::join_ld_audio`.
@@ -198,6 +238,7 @@ impl AvStage {
             pending_cd_audio,
             pwm_events,
             expansion,
+            expansion_audio,
             ..
         } = self;
         let mut pwm = if combined {
@@ -214,8 +255,9 @@ impl AvStage {
                     .map_or([0; 2], |(input, epoch)| input.sample(slot.tick, *epoch))
             });
             let cdda_v = slot.cdda.unwrap_or_else(|| {
-                cdda.as_mut()
-                    .map_or([0; 2], |(input, epoch)| input.sample(slot.tick, *epoch))
+                cdda.as_mut().map_or([0; 2], |(input, epoch)| {
+                    expansion_audio.cdda_sample(input, slot.tick, *epoch)
+                })
             });
             let sample = if let Some(pwm) = pwm.as_deref_mut() {
                 Pulse::apply_through(pwm_events, pwm, slot.tick, pal);

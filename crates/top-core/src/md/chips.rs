@@ -34,7 +34,7 @@ mod av;
 mod slot;
 use av::AvStage;
 pub use av::MdOutput;
-pub(super) use av::{CdMixMode, Expansion, PendingCdAudio, Pulse};
+pub(super) use av::{CdMixMode, Expansion, ExpansionAudio, PendingCdAudio, Pulse};
 use slot::SlotContents;
 
 use super::{
@@ -912,6 +912,7 @@ impl Chips {
             output,
             pcm_next,
             expansion,
+            expansion_audio,
             pcm,
             cdda,
             cd_mix_mode,
@@ -961,13 +962,13 @@ impl Chips {
                         let pcm = pcm
                             .as_mut()
                             .map_or([0; 2], |(pcm, epoch)| pcm.sample(next, *epoch));
-                        let cdda = cdda
-                            .as_mut()
-                            .map_or([0; 2], |(input, epoch)| input.sample(next, *epoch));
+                        let cdda = cdda.as_mut().map_or([0; 2], |(input, epoch)| {
+                            expansion_audio.cdda_sample(input, next, *epoch)
+                        });
                         core::array::from_fn(|i| cdda[i] + pcm[i])
                     }
                     Expansion::Pwm(pwm) => pwm.sample(next, *hz == ticks_per_second(true)),
-                    Expansion::MegaSd(toc) => Self::megasd_sample(cart, toc, next),
+                    Expansion::MegaSd(toc) => Self::megasd_sample(cart, toc, expansion_audio, next),
                 };
                 let sample = MdMixer::mix_expansion(
                     base,
@@ -989,12 +990,29 @@ impl Chips {
 
     #[cold]
     #[inline(never)]
-    fn megasd_sample(media: &mut Media, toc: &crate::CdToc, at: u64) -> [i32; 2] {
+    fn megasd_sample(
+        media: &mut Media,
+        toc: &crate::CdToc,
+        audio: &mut ExpansionAudio,
+        at: u64,
+    ) -> [i32; 2] {
         let cart = media.native_mut().expect("explicit MD+ PCM profile");
         cart.advance_megasd_pcm(at);
         let state = cart.megasd_state().expect("explicit MD+ PCM profile");
-        let frame = toc.pcm_frame(state.cursor.position).unwrap_or([0; 2]);
-        top_audio::megasd_expansion(state.pcm_level(frame))
+        // The cursor can also move at a scheduler cut. Compare with the
+        // last pair admitted to the FIR, not with the pre-advance cursor.
+        // 48 kHz is faster than the source, so no two regular edges fit.
+        let position = (state.play == 1).then_some(state.cursor.position);
+        if position != audio.megasd_position {
+            let frame = position.and_then(|p| toc.pcm_frame(p)).unwrap_or([0; 2]);
+            audio.filter.push(
+                state
+                    .pcm_level(frame)
+                    .map(|v| i16::try_from(v).expect("MD+ gain is at most unity")),
+            );
+            audio.megasd_position = position;
+        }
+        top_audio::megasd_expansion(audio.filter.pull())
     }
 
     /// Clocks and samples the dots that start before `until`, in order.

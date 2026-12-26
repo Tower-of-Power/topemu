@@ -644,7 +644,7 @@ fn x32cd_file_epoch_and_chunk_layouts() {
             r"\x00\x00\x00\x00 MD   v4 4414688812112d4a",
             r"\x00\x00\x00\x01 M68K v4 686ee6c06b079e5d",
             r"\x00\x00\x00\x02 Z80  v4 5157b522a061be0a",
-            "CLK  MACH v8 188941e28fcb7f55",
+            "CLK  MACH v10 b593cce4666e9e33",
             "CART CART v4 0d7524667befc4cb",
             "FM   OPN2 v2 8c94822369a190d0",
             "IO   MDIO v3 0ee091a9c1746edd",

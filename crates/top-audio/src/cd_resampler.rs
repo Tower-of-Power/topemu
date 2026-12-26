@@ -255,29 +255,50 @@ mod tests {
 
     #[test]
     fn tones_keep_their_level_and_their_images_stay_below_minus_70_db() {
-        // A model of this filter gives a gain within 0.001 dB and images at
-        // -85, -100 and -104 dB. The box projection gives -0.01, -0.34 and
-        // -3.2 dB with images at -52, -31 and -14 dB.
-        for hz in [1000.0, 5000.0, 15_000.0] {
+        for hz in [1000.0, 5000.0, 10_000.0, 15_000.0] {
             let output = convert(48_000, sine(hz));
             let level = amplitude(&output, hz) / 10_000.0;
             assert!((level - 1.0).abs() < 0.002, "{hz}: {level}");
             // The first image of `hz`, folded at the 48 kHz grid.
-            let image = amplitude(&output, 48_000.0 - (44_100.0 - hz)) / 10_000.0;
-            assert!(image < 0.000_32, "{hz}: {image}");
+            let folded = 48_000.0 - (44_100.0 - hz);
+            let image = amplitude(&output, folded);
+            let mut source = sine(hz);
+            let hold: Vec<_> = (0..48_000_u64)
+                .map(|n| source(n * 147 / 160).map(i32::from))
+                .collect();
+            let baseline = amplitude(&hold, folded);
+            // At least 70 dB below the tone and 50 dB below the hold image.
+            assert!(
+                image < 3.16 && image * 316.0 < baseline,
+                "{hz}: {image} vs {baseline}"
+            );
         }
     }
 
     #[test]
-    fn a_copy_taken_mid_stream_continues_identically() {
-        // The struct is the whole state: nothing else decides the output.
+    fn file_round_trip_preserves_phase_queue_and_history() {
+        use top_state::{Pod, Put};
+
+        struct Bytes(Vec<u8>);
+        impl Put for Bytes {
+            fn put(&mut self, data: &[u8]) {
+                self.0.extend_from_slice(data);
+            }
+        }
         let mut source = sine(3000.0);
         let mut filter = CdResampler::SILENT;
         let mut copy: Option<CdResampler> = None;
         let mut pushed = 0_u64;
         for output in 0..1100_u64 {
             if output == 1000 {
-                copy = Some(filter);
+                let mut bytes = Bytes(Vec::new());
+                filter.put_file(&mut bytes);
+                let mut input = bytes.0.as_slice();
+                let mut restored = CdResampler::SILENT;
+                restored.get_file(&mut input).unwrap();
+                assert!(input.is_empty());
+                assert_eq!(restored, filter);
+                copy = Some(restored);
             }
             while pushed * u64::from(PHASES) <= output * u64::from(STEP) {
                 let pair = source(pushed);

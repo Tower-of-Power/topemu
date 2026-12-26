@@ -288,7 +288,7 @@
 //! | Subcode P/Q per sector, IRQ6 | Implemented (atomic publication baseline, U-0213) | Synthesized Q for CHD with `SUBTYPE:NONE`, same as CUE |
 //! | CD+G (R–W) | Transported if present. Redump CHDs have none | none in M2 |
 //! | CD-DA samples | From resident `CdSector.raw` | From the frame source (§2.2) |
-//! | CD-DA into the 48 kHz grid | Point-sampled hold of the 44.1 kHz level | Use the box-mean rule of `crates/top-core/src/mcd/pcm.rs` C7 with the 44.1 kHz period (point sampling folds images into the audio band) |
+//! | CD-DA into the 48 kHz grid | Point-sampled hold of the 44.1 kHz level | Reconstruct post-fader pairs with the shared `top_audio::CdResampler` (ADR-0005 §4, U-3610) |
 //! | Fader (`$FF8034`) | One-step-per-sample ramp. **DEF bits stop** (`Unknown::Fader`) | Adopt CB §6 row "DEF bits": store DEF, no filter on the default board (G) |
 //! | Fader gain above `$400` | Stop | Keep the stop |
 //! | Unassigned commands 5/B/E/F | Stop | Adopt CB §6 / U-0552 (G/B `consensus`) only if a trace hits them |
