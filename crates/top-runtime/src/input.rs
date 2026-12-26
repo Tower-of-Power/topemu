@@ -2471,10 +2471,10 @@ mod tests {
                 })
                 .unwrap();
             let p2 = u16::from(step.p2_left) << Button::Left as u8;
-            let pads = if step.p2_left != prev_p2_left {
-                [(1, p2), (0, 0)]
-            } else {
+            let pads = if step.p2_left == prev_p2_left {
                 [(0, 0), (1, p2)]
+            } else {
+                [(1, p2), (0, 0)]
             };
             prev_p2_left = step.p2_left;
             for (port, buttons) in pads {
