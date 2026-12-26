@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Saturn television window (ADR-0056 §5 and ADR-0063 §§4–5).
+//! Saturn session at a field cut (ADR-0056 §§5–6 and ADR-0063 §§4–5).
+//!
+//! The console holds the pad switches and the reset button. The session
+//! supplies the field storage and presents the machine's native capture.
+//! This is the no-disc console. It does not deliver audio yet.
 //!
 //! The machine numbers the display area from its top border. Show the
 //! first 240 rasters for NTSC or 288 for PAL, including driven black. Leave
@@ -9,11 +13,106 @@
 //! dots on the common grid, sampling at cell centres if it exceeds 704.
 //! Keep the field metadata for the shared deinterlacer.
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_core::av::{Field, PixelCode, SourceId, SourceLine, VideoStandard};
-use top_host_api::{FieldInfo as HostField, FrameRef, PixelFormat, Ratio, Time};
+use top_core::saturn::{Model, PowerOnError, Saturn, SaturnExt, Start, Video, machine::Machine};
+use top_core::{Slot, System};
+use top_host_api::{
+    FieldInfo as HostField, FrameRef, PixelFormat, PortDevice, Ratio, StopReason, Time,
+};
+use top_state::file::{self, Directory, LoadReport};
+
+mod input;
+pub use input::{CONSOLE_CONTROLS, DIGITAL_PAD, PAD_CONTROLS};
+
+#[cfg(test)]
+mod input_tests;
+
+/// One powered console and the storage used between its field cuts.
+pub struct SaturnSession {
+    system: System<Saturn>,
+    recovery: Box<Slot<Machine>>,
+    video: Video,
+    screen: Screen,
+    devices: [PortDevice; 1],
+}
+
+impl SaturnSession {
+    /// Power on with the firmware of the selected model, the clock start
+    /// and the console's optional internal backup RAM image.
+    ///
+    /// # Errors
+    /// Refuses missing or mismatched firmware and invalid launch data.
+    pub fn boot(
+        model: Model,
+        boot_rom: Option<&[u8]>,
+        start: Start,
+        backup: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        Saturn::power_on_console(model, boot_rom, start, backup, instance).map(Self::new)
+    }
+
+    fn new(system: System<Saturn>) -> Self {
+        Self {
+            recovery: Box::new(system.slot()),
+            system,
+            video: Video::default(),
+            screen: Screen::default(),
+            devices: [PortDevice {
+                id: DIGITAL_PAD,
+                label: "Digital pad".into(),
+            }],
+        }
+    }
+
+    /// The published cut at which the session accepts input.
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    /// Run to the predicted field cut. The caller supplies the field number.
+    /// An incomplete capture advances time but has no picture to present.
+    ///
+    /// # Errors
+    /// Reports the cut and target if the machine stops before the target.
+    pub fn run_field(&mut self, index: u64) -> Result<Option<FrameRef<'_>>, StopReason> {
+        let target = self.system.saturn_next_field_cut();
+        let field = self
+            .system
+            .run_saturn_field(index, &mut self.video, &mut self.recovery)
+            .map_err(|_| crate::system::stopped(self.system.cut(), target))?;
+        Ok(self.screen.show(&field))
+    }
+
+    /// Encode the machine at this cut, including the held switches.
+    ///
+    /// # Errors
+    /// Returns the machine file codec's layout or capacity error.
+    pub fn save_file(&self) -> Result<Vec<u8>, file::Error> {
+        let mut scratch = self.system.state_scratch();
+        let (bound, _) = self.system.saturn_file_requirements(&mut scratch)?;
+        let mut bytes = vec![0; bound];
+        let size = self.system.saturn_save_file(&mut bytes, &mut scratch)?;
+        bytes.truncate(size);
+        Ok(bytes)
+    }
+
+    /// Restore the machine and its controls. An older file can migrate.
+    ///
+    /// # Errors
+    /// An incompatible or corrupt file leaves the running machine alone.
+    pub fn load_file(&mut self, bytes: &[u8]) -> Result<LoadReport, file::Error> {
+        let mut scratch = self.system.state_scratch();
+        let (_, count) = self.system.saturn_file_requirements(&mut scratch)?;
+        let mut directory = Directory::try_new(count)?;
+        self.system
+            .saturn_load_file(bytes, &mut scratch, &mut directory)
+    }
+}
 
 /// Largest native width and largest woven picture (two PAL fields).
 pub const MAX_WIDTH: u32 = 704;

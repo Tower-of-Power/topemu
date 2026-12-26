@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-use top_state::{Stateful, file::Directory, xxh64};
+use top_state::{
+    Stateful,
+    file::{Compatibility, Directory, FileMachine},
+    xxh64,
+};
 use top_systems::{
     Play, RunOutcome, Time,
     saturn::{
@@ -25,7 +29,7 @@ const PROGRAM: [u16; 8] = [
 fn saturn_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"SATN");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SABD", 6));
-    assert_eq!(BEHAVIOUR_EPOCH, 1);
+    assert_eq!(BEHAVIOUR_EPOCH, 2);
     let mut rom = vec![0; 0x8_0000];
     // The entry and the stack.
     rom[..8].copy_from_slice(&[0, 0, 4, 0, 6, 0, 0x20, 0]);
@@ -65,10 +69,12 @@ fn saturn_tables_identities_and_files() {
         let (bytes, entries) = system.saturn_file_requirements(&mut scratch).unwrap();
         let mut file = vec![0; bytes];
         let length = system.saturn_save_file(&mut file, &mut scratch).unwrap();
-        boot()
+        let report = boot()
             .saturn_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
             .unwrap();
+        assert_eq!(report.compatibility, Compatibility::Exact);
         (
+            u128::from_be_bytes(system.machine().prior_file_fingerprint(1).unwrap()),
             u128::from_be_bytes(system.machine().config().identity().fingerprint),
             xxh64(0, &file[..length]),
         )
@@ -80,9 +86,11 @@ fn saturn_tables_identities_and_files() {
             [
                 (
                     0x5bbb_9edc_24c1_763d_8270_019d_e0fb_c4db,
+                    0x5bbb_9edc_24c1_763d_8270_019d_e0fb_c4db,
                     0x74b2_290c_f34b_eaac
                 ),
                 (
+                    0xce78_7e84_c504_5592_84fc_4655_e2a8_ca22,
                     0xce78_7e84_c504_5592_84fc_4655_e2a8_ca22,
                     0xa35e_8db3_b2ab_84ba
                 )
