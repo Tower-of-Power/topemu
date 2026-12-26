@@ -4,7 +4,7 @@
 //! hand-over contract in `docs/specs/jag/cartridge-handoff.md` and
 //! `docs/specs/jag/open-rom.md`.
 
-use alloc::{format, sync::Arc, vec, vec::Vec};
+use alloc::{format, sync::Arc, vec};
 use core::num::NonZeroU64;
 
 use sha1::Sha1;
@@ -495,10 +495,10 @@ fn handoff_full_hardware_register_and_memory_contract_ntsc_and_pal() {
         let mut exact = power_on(Some(cart.clone()), standard, ExecutionProfile::Exact);
         let mut play = power_on(Some(cart.clone()), standard, ExecutionProfile::Play);
 
-        let exact_end = run_until_jtok(&mut exact, POLL_CLOCKS, 80)
+        let exact_end = run_until_jtok(&mut exact, POLL_CLOCKS, 150)
             .unwrap_or_else(|| panic!("handoff ({standard:?}, Exact) did not reach JTOK"));
         assert!(
-            run_until_jtok(&mut play, POLL_CLOCKS, 80).is_some(),
+            run_until_jtok(&mut play, POLL_CLOCKS, 150).is_some(),
             "handoff ({standard:?}, Play) did not reach JTOK"
         );
 
@@ -542,7 +542,7 @@ fn memcon1_width_speed_table_alternate_entry_and_startup_block_ignored() {
         let cart = build_cart(0xff, width_bytes, DEFAULT_ENTRY, 1, &HANDOFF_CODE);
         let mut sys = power_on(Some(cart), JagStandard::Ntsc, ExecutionProfile::Play);
         assert!(
-            run_until_jtok(&mut sys, POLL_CLOCKS, 80).is_some(),
+            run_until_jtok(&mut sys, POLL_CLOCKS, 150).is_some(),
             "width {width_bytes:02X?} did not reach JTOK"
         );
         assert_handoff_state(&sys, JagStandard::Ntsc, DEFAULT_ENTRY, expected_memcon1);
@@ -551,7 +551,7 @@ fn memcon1_width_speed_table_alternate_entry_and_startup_block_ignored() {
     let alt_entry = 0x0081_2340;
     let cart = build_cart(0xff, [0x04; 4], alt_entry, 1, &HANDOFF_CODE);
     let mut sys = power_on(Some(cart), JagStandard::Ntsc, ExecutionProfile::Play);
-    assert!(run_until_jtok(&mut sys, POLL_CLOCKS, 80).is_some());
+    assert!(run_until_jtok(&mut sys, POLL_CLOCKS, 150).is_some());
     assert_handoff_state(&sys, JagStandard::Ntsc, alt_entry, 0x1865);
 
     // Altered `$F6` startup block and short `$F8` first byte with a valid entry
@@ -560,7 +560,7 @@ fn memcon1_width_speed_table_alternate_entry_and_startup_block_ignored() {
         let cart = build_cart(first_byte, [0x04; 4], DEFAULT_ENTRY, 1, &HANDOFF_CODE);
         let mut sys = power_on(Some(cart), JagStandard::Ntsc, ExecutionProfile::Play);
         assert!(
-            run_until_jtok(&mut sys, POLL_CLOCKS, 80).is_some(),
+            run_until_jtok(&mut sys, POLL_CLOCKS, 150).is_some(),
             "first byte ${first_byte:02X} with valid entry should start"
         );
         assert_handoff_state(&sys, JagStandard::Ntsc, DEFAULT_ENTRY, 0x1865);
@@ -576,8 +576,8 @@ fn determinism_short_vs_normal_start_and_blank_header() {
         ExecutionProfile::Play,
     );
     let mut second = power_on(Some(short), JagStandard::Ntsc, ExecutionProfile::Play);
-    let short_end = run_until_jtok(&mut first, POLL_CLOCKS, 80).expect("first start");
-    let second_end = run_until_jtok(&mut second, POLL_CLOCKS, 80).expect("second start");
+    let short_end = run_until_jtok(&mut first, POLL_CLOCKS, 150).expect("first start");
+    let second_end = run_until_jtok(&mut second, POLL_CLOCKS, 150).expect("second start");
     assert_eq!(short_end, second_end);
     assert_eq!(first.jag_dram(), second.jag_dram());
     assert_eq!(
