@@ -81,8 +81,8 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
         open_sms_game_settings(app, key);
         app.refresh_cartridge_page();
         sms_ui(app, time, vec![], None);
-        let tree = sms_ui(app, time, vec![], None);
-        sms_ui(app, time, sms_ui_click(&tree, "General"), None);
+        // Game settings opens on the system's General page. The strip
+        // also has an emulator-wide General tab.
         sms_ui(app, time, vec![], None)
     };
     let mut time = 0.;
@@ -327,8 +327,6 @@ fn a_disc_shows_the_region_it_chose_and_keeps_its_own_choice() {
     let mut time = 0.;
     open_sms_game_settings(&mut app, &key);
     sms_ui(&mut app, &mut time, vec![], None);
-    let tree = sms_ui(&mut app, &mut time, vec![], None);
-    sms_ui(&mut app, &mut time, sms_ui_click(&tree, "General"), None);
     let tree = sms_ui(&mut app, &mut time, vec![], None);
     assert_eq!(region(&tree).as_deref(), Some("Automatic (Europe)"));
 

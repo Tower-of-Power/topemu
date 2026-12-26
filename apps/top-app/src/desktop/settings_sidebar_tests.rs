@@ -2,17 +2,28 @@
 use super::*;
 use top_ui::{accesskit::Role, game_list::System};
 
-/// Video and Audio also have per-system controls below the main strip.
+/// The system's category tabs sit below the emulator-wide pages.
+pub(super) fn click_system_tab(
+    tree: &top_ui::accesskit::TreeUpdate,
+    name: &str,
+) -> top_ui::UiEvent {
+    click_tab(tree, name, true)
+}
+
 fn click_page(frame: &UiFrame, name: &str) -> top_ui::UiEvent {
+    click_tab(frame.accessibility.as_ref().unwrap(), name, false)
+}
+
+fn click_tab(tree: &top_ui::accesskit::TreeUpdate, name: &str, system: bool) -> top_ui::UiEvent {
     use top_ui::accesskit::{Action, ActionRequest, TreeId};
-    let (id, _) = frame
-        .accessibility
-        .as_ref()
-        .unwrap()
+    let (id, _) = tree
         .nodes
         .iter()
         .filter(|(_, node)| node.role() == Role::Tab && node.label() == Some(name))
-        .min_by(|(_, a), (_, b)| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0))
+        .min_by(|(_, a), (_, b)| {
+            let order = a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0);
+            if system { order.reverse() } else { order }
+        })
         .unwrap();
     top_ui::UiEvent::Accessibility(ActionRequest {
         action: Action::Click,

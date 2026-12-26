@@ -560,6 +560,20 @@ pub enum ShellCommand {
     SwitchToDesktop,
 }
 
+impl ShellCommand {
+    fn opens_settings(&self) -> bool {
+        matches!(
+            self,
+            Self::OpenSettings
+                | Self::OpenGameSettings
+                | Self::OpenLibraryGameSettings(_)
+                | Self::OpenControls
+                | Self::OpenBios
+                | Self::OpenLibretroSettings
+        )
+    }
+}
+
 fn library_command(command: GameListCommand) -> ShellCommand {
     match command {
         GameListCommand::LinkGameGears(id) => ShellCommand::LinkGameGears(Some(id)),
@@ -1586,9 +1600,12 @@ impl Shell {
                 .frame(Frame::new())
                 .show(ui, |ui| {
                     let area = ui.available_rect_before_wrap();
-                    output
-                        .commands
-                        .extend(self.library.show(ui).map(library_command));
+                    if let Some(command) = self.library.show(ui).map(library_command) {
+                        if command.opens_settings() {
+                            output.settings_opener = Some(ui.response());
+                        }
+                        output.commands.push(command);
+                    }
                     self.osd(ui, area, model.notice, &mut output.commands);
                 });
             self.show_palette(ui, &model, palette_debugger, &mut output);
@@ -1693,20 +1710,8 @@ impl Shell {
         };
         match action {
             PaletteAction::Command(command) => {
-                if matches!(
-                    command,
-                    ShellCommand::OpenSettings
-                        | ShellCommand::OpenGameSettings
-                        | ShellCommand::OpenLibraryGameSettings(_)
-                        | ShellCommand::OpenControls
-                        | ShellCommand::OpenBios
-                        | ShellCommand::OpenLibretroSettings
-                ) {
-                    output.settings_opener = Some(ui.interact(
-                        egui::Rect::NOTHING,
-                        egui::Id::unique("palette settings"),
-                        egui::Sense::hover(),
-                    ));
+                if command.opens_settings() {
+                    output.settings_opener = Some(ui.response());
                 }
                 output.commands.push(command);
             }
@@ -1916,10 +1921,10 @@ impl Shell {
             }
             // Release only the menu's pause. A player pause survives.
             QuickMenuItem::Controls => {
-                out.extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenControls])
+                out.extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenControls]);
             }
             QuickMenuItem::Settings => {
-                out.extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenSettings])
+                out.extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenSettings]);
             }
             QuickMenuItem::BackToLibrary => out.push(ShellCommand::BackToLibrary),
         }
@@ -2810,17 +2815,7 @@ impl Shell {
                         );
                     }
                 });
-                if out.iter().any(|command| {
-                    matches!(
-                        command,
-                        ShellCommand::OpenSettings
-                            | ShellCommand::OpenGameSettings
-                            | ShellCommand::OpenLibraryGameSettings(_)
-                            | ShellCommand::OpenControls
-                            | ShellCommand::OpenBios
-                            | ShellCommand::OpenLibretroSettings
-                    )
-                }) {
+                if out.iter().any(ShellCommand::opens_settings) {
                     output.settings_opener = Some(menu.response.clone());
                 }
                 menu_title(ui, &menu);

@@ -1262,9 +1262,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::x32cd_game_key(key) {
             return Some(System::X32Cd);
         }
-        if let Some(game) = self.game.as_ref().filter(|game| game.key == key) {
-            return Some(super::settings_ui::running_system(game));
-        }
         if self.known.get(key).is_some_and(|source| {
             source.member.is_none() && crate::launch::disc_launch_path(&source.path)
         }) {

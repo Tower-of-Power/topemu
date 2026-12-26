@@ -988,7 +988,7 @@ impl SettingsWindow {
     }
 
     /// The living room's quick menu owns the pause and the focus behind
-    /// this dialog. Its Home settings use GlobalTree independently.
+    /// this dialog. Its Home settings use `GlobalTree` independently.
     pub fn show_living_room(&mut self, ui: &Ui, model: &SettingsModel<'_>) -> Vec<SettingsChange> {
         let id = ui.make_persistent_id("settings window");
         let dialog = design::modal(id).show(ui.ctx(), |ui| {
@@ -1370,7 +1370,9 @@ impl OpenSettings {
             self.draw_cartridge_section(ui, model, edits, changes);
             return;
         }
-        if model.game_system.is_none() && !model.options.schema().is_empty() {
+        if model.game_system.is_none()
+            && (!model.options.schema().is_empty() || matches!(self.session, Some((_, _, None))))
+        {
             self.draw_hosted_core_options(ui, model, changes);
             return;
         }
@@ -1636,7 +1638,7 @@ impl OpenSettings {
                 );
             }
             (Page::Game | Page::CartridgeOnly, _) => {
-                self.draw_game(ui, model, edits, changes, last_tab)
+                self.draw_game(ui, model, edits, changes, last_tab);
             }
             (Page::Library, None) => {}
         }
