@@ -345,9 +345,9 @@ mod tests {
         let mut session = boot_jag();
         step_field(&mut session);
 
-        // Field 0: legacy `input.jag-keypad.0.16` (1 -> key 0x15 / R) + port 2 numpad `#` (0x58).
+        // Field 0: legacy `input.jag-keypad.0.16` (1 -> key 0x17 / T) + port 2 numpad `#` (0x58).
         let mut script = ScriptedInput::default();
-        for control in [Control::Key(0x15), Control::Key(0x58)] {
+        for control in [Control::Key(0x17), Control::Key(0x58)] {
             script.push(
                 0,
                 ControlChange {
@@ -356,10 +356,18 @@ mod tests {
                 },
             );
         }
-        // Field 1: controller 0 opens picker (R3) and presses South (B) + Up.
-        // Guest pad 0 must stay neutral while picker presses key `1` (code 0).
+        // Field 1: release `1`, then controller 0 opens picker (R3), moves Right to `2`
+        // (code 1), and presses South (B) + Up. Guest pad 0 must stay neutral.
+        script.push(
+            1,
+            ControlChange {
+                control: Control::Key(0x17),
+                pressed: false,
+            },
+        );
         for control in [
             Control::Gamepad(0, Button::R3),
+            Control::Gamepad(0, Button::Right),
             Control::Gamepad(0, Button::B),
             Control::Gamepad(0, Button::Up),
         ] {
@@ -376,7 +384,7 @@ mod tests {
         assert!(
             profiles
                 .declared
-                .read("input.jag-keypad.0.16", r#"{"Key":21}"#)
+                .read("input.jag-keypad.0.16", r#"{"Key":23}"#)
         );
         input.set_profiles(profiles);
         input.observe_declared(&declared_devices(session.ports()));
@@ -411,7 +419,7 @@ mod tests {
         }));
         assert!(events1.contains(&HostEventKind::Keys {
             path: DevicePath::port(0),
-            down: KeySet::EMPTY.with(0),
+            down: KeySet::EMPTY.with(1),
         }));
     }
 
@@ -497,10 +505,10 @@ mod tests {
         }
         let mut script = ScriptedInput::default();
         // Field 0: Port 1 default `4` follows slot 1; Port 1 custom override `6` stays
-        // on slot 0; Port 2 default `4` follows slot 0.
+        // on slot 2; Port 2 default `4` follows slot 0.
         for control in [
             Control::Gamepad(1, Button::L),
-            Control::Gamepad(0, Button::R),
+            Control::Gamepad(2, Button::R),
             Control::Gamepad(0, Button::L),
         ] {
             script.push(
@@ -537,7 +545,7 @@ mod tests {
         assert!(
             profiles
                 .declared
-                .read("input.jag-keypad.0.digit-6", r#"[{"Gamepad":[0,"R"]}]"#)
+                .read("input.jag-keypad.0.digit-6", r#"[{"Gamepad":[2,"R"]}]"#)
         );
         input.set_profiles(profiles);
         input.observe_declared(&declared_devices(session.ports()));
