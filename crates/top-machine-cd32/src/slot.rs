@@ -161,18 +161,28 @@ fn transfer(machine: &mut Machine, decision: Decision) -> (u32, Port) {
                 machine.write_register(reg, word);
             }
         }
-        Owner::Disk => {
-            if let Some(word) = machine.paula.take_disk_word() {
-                let address = machine.alice.dma.disk_address(decision.slot);
-                if let (DiskWord::ToMemory, Some(address)) = (word, address) {
-                    write_ram(&mut machine.ram, address, &NO_DRIVE_DATA.to_be_bytes());
-                }
-            }
-        }
+        Owner::Disk => disk_word(machine, decision.slot),
         Owner::Processor => return machine.slot_access(),
         Owner::Free | Owner::Refresh | Owner::Copper | Owner::CopperLost | Owner::Blitter => {}
     }
     (0, Port::Long)
+}
+
+/// A stopped transfer can lose its word after Alice sampled the request.
+fn disk_word(machine: &mut Machine, slot: top_aga::beam::Slot) {
+    let Some(word) = machine.paula.take_disk_word() else {
+        return;
+    };
+    let Some(address) = machine.alice.dma.disk_address(slot) else {
+        return;
+    };
+    match word {
+        DiskWord::ToMemory => write_ram(&mut machine.ram, address, &NO_DRIVE_DATA.to_be_bytes()),
+        DiskWord::FromMemory => {
+            // The controller clocks the word out to an empty connector.
+            let _discarded = ram::read_word(machine.ram.bytes(), address);
+        }
+    }
 }
 
 /// The 1, 2 or 4 words of a wide access, from the highest bit on. The access

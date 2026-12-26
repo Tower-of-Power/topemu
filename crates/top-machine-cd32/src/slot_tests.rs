@@ -312,19 +312,21 @@ fn sound_words_reach_paula_from_their_slots() {
         write_register(machine, reg, value);
     }
     let mut played = Vec::new();
-    let mut words = 0;
+    let mut pointers = Vec::new();
     for _ in 0..12 * LINE {
-        words += u32::from(step(machine) == Owner::Audio(0));
+        if step(machine) == Owner::Audio(0) {
+            assert_eq!(machine.alice.counter.clock, 0x0D + 3);
+            pointers.push(machine.alice.dma.audio_pointer[0]);
+        }
         let sample = machine.paula.output()[0];
         if sample != 0 && played.last() != Some(&sample) {
             played.push(sample);
         }
     }
-    // A sample lasts 300 clocks, so a word is asked for every 600.
-    assert!((4..=7).contains(&words), "{words}");
-    let samples: Vec<_> = (1..=8).map(|sample| sample * 64).collect();
-    assert_eq!(played[..], samples[..played.len()]);
-    assert!(played.len() >= 6);
+    // Discard the first fetch, play four words, then prefetch the first
+    // word of the next block while the last pair of samples plays.
+    assert_eq!(pointers, [0x4000, 0x4002, 0x4004, 0x4006, 0x4000, 0x4002]);
+    assert_eq!(played, [64, 128, 192, 256, 320, 384, 448, 512]);
 }
 
 /// Without a drive a read stores zeros and ends with its interrupt.

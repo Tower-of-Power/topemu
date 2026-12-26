@@ -138,6 +138,53 @@ fn restored(machine: &Machine, standard: Standard) -> Machine {
     other
 }
 
+/// At the line boundary Paula has surrendered its audio request to Alice.
+/// A restore must keep both the request and its pointer reload until grant.
+#[test]
+fn latched_dma_requests_resume_once_in_their_original_slots() {
+    use top_aga::slot::{AUD0EN, DSKEN, Owner};
+    use top_paula::{ADK_FAST, INT_DSKBLK, SET_CLR};
+
+    let mut machine = console(Standard::Pal);
+    for (reg, value) in [
+        (Reg::AUD0LCL, 0x4000),
+        (Reg::AUD0LEN, 2),
+        (Reg::DSKPTL, 0x5000),
+        (Reg::ADKCON, SET_CLR | ADK_FAST),
+        (Reg::DMACON, SET_CLR | DMAEN | DSKEN | AUD0EN),
+        (Reg::DSKLEN, 0x8002),
+        (Reg::DSKLEN, 0x8002),
+    ] {
+        write_register(&mut machine, reg, value);
+    }
+    for _ in 0..227 {
+        slot::step(&mut machine);
+        if machine.alice.counter.clock == 0 {
+            break;
+        }
+    }
+    assert_eq!(machine.alice.dma.audio_restarts, 1);
+    assert!(!machine.paula.audio[0].request);
+    assert_eq!(machine.alice.dma.disk_slots, 0b110);
+    let mut copy = restored(&machine, Standard::Pal);
+    let mut grants = Vec::new();
+    for clock in 1..=20 {
+        let owner = slot::step(&mut machine);
+        assert_eq!(slot::step(&mut copy), owner);
+        if matches!(owner, Owner::Disk | Owner::Audio(_)) {
+            grants.push((clock, owner));
+        }
+    }
+    assert_eq!(
+        grants,
+        [(12, Owner::Disk), (14, Owner::Disk), (16, Owner::Audio(0))]
+    );
+    assert_eq!(copy.alice.dma.audio_pointer[0], 0x4000);
+    assert_eq!(copy.alice.dma.disk_pointer, 0x5004);
+    assert_ne!(copy.paula.intreq & INT_DSKBLK, 0);
+    assert_eq!(hashes(&machine), hashes(&copy));
+}
+
 /// Transfers of the processor to every kind of unit, over a Copper list that
 /// waits and a blit. The next one opens in the step after the end of the last.
 fn drive(machine: &mut Machine, index: &mut usize) {
