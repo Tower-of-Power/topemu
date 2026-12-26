@@ -126,10 +126,10 @@ impl Painter {
                 let codes = &field.codes[first..first + usize::from(span.count)];
                 let to = pixels.chunks_exact_mut(4).skip((left(span) - x) as usize);
                 for (to, code) in to.zip(codes) {
-                    let [r, g, b] = code
+                    let [red, green, blue] = code
                         .rgb_components(SourceId::MartyVideo)
                         .unwrap_or_default();
-                    to.copy_from_slice(&u32::from_be_bytes([0, r, g, b]).to_ne_bytes());
+                    to.copy_from_slice(&u32::from_be_bytes([0, red, green, blue]).to_ne_bytes());
                 }
             }
         }
