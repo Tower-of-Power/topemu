@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{io, path::PathBuf, time::Duration};
+use top_gfx::hdr::{AutoHdrMode, DEFAULT_PAPER_WHITE_NITS, HdrOutputSpace, HdrSettings};
 use top_gfx::{BackendCaps, GfxBackend, Loss, PresentFeedback, Rect, Vsync};
+use top_gfx_sdl::HdrStatus;
 use top_host_api::Ratio;
 use top_i18n::t;
 use top_platform_sdl::{Window, display_refresh, recover_renderer};
@@ -72,12 +74,60 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// Release the HDR claim before the first GL context is built. Resume
+    /// the saved preference once both the preset and its workers let go.
+    /// Poll before pacing, even when a paused game has no new source frame.
+    pub(super) fn sync_display(&mut self, window: &Window) -> io::Result<bool> {
+        let mut redraw = false;
+        if self.shader_needs_sdr() {
+            redraw = self.sync_hdr(window, HdrSettings::default())?;
+        }
+        self.sync_presenter(window);
+        if !self.shader_needs_sdr() {
+            redraw |= self.sync_hdr(window, self.config.settings.hdr_settings())?;
+        }
+        Ok(redraw)
+    }
+
+    fn sync_hdr(&mut self, window: &Window, settings: HdrSettings) -> io::Result<bool> {
+        match self.presenter.backend.sync_hdr(settings) {
+            Ok(redraw) => Ok(redraw),
+            Err(error) => {
+                // Negotiation failures normally restore the SDR canvas in
+                // the backend. Only a failed restoration reaches the shell.
+                self.diagnostic(format_args!(
+                    "SDL display recovery after HDR change: {error:?}"
+                ));
+                self.set_refresh(None)?;
+                recover_renderer(
+                    window,
+                    &mut self.presenter.backend,
+                    top_platform_sdl::RenderEvent::DeviceLost,
+                    None,
+                )?;
+                Ok(true)
+            }
+        }
+    }
+
+    fn shader_needs_sdr(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let off = self.shader_off.as_ref().map(|(preset, _)| *preset);
+            self.gl_active()
+                || self.builds.retains_context()
+                || (self.shader.is_some() && self.shader != off)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        false
+    }
+
     /// Give the window to the `gl` presenter while a preset is in effect and
     /// has not been turned off, and back to SDL otherwise. A preset builds on
     /// a helper thread while SDL keeps the window; this only starts the
     /// build, collects it, and hands the window over. It never waits.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub(super) fn sync_presenter(&mut self, window: &Window) {
+    fn sync_presenter(&mut self, window: &Window) {
         self.presenter.defer_load_finish = false;
         // The first pass makes the font atlas that a new presenter is sent.
         if !self.laid_out {
@@ -190,7 +240,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub(super) fn sync_presenter(&mut self, _: &Window) {
+    fn sync_presenter(&mut self, _: &Window) {
         let off = self.shader_off.as_ref().map(|(preset, _)| *preset);
         if let Some(name) = self.shader.filter(|name| off != Some(*name)) {
             self.turn_off(
@@ -534,8 +584,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         None
     }
 
-    /// The Video page's facts: the presenter in use, `VSync`, and the custom
-    /// shader preset.
+    pub(super) fn hdr_output_note(&self) -> Option<String> {
+        hdr_note(
+            self.config.settings.hdr_settings(),
+            self.shader_needs_sdr(),
+            self.presenter.backend.hdr_status(),
+        )
+    }
+
+    /// Keep the requested settings visible alongside the negotiated output.
     pub(super) fn video_page(&self) -> top_ui::settings::VideoPage {
         // The custom preset has its own error line on this page.
         let shader_off = self
@@ -555,6 +612,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.compare.is_some(),
                 self.vsync_refused,
             ),
+            hdr: self.config.settings.hdr_settings(),
+            hdr_note: self.hdr_output_note(),
             shader_file: Some(top_ui::settings::ShaderFilePage {
                 path: self
                     .config
@@ -576,6 +635,28 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         Ok(())
     }
+}
+
+pub(super) fn hdr_note(settings: HdrSettings, shader: bool, status: HdrStatus) -> Option<String> {
+    if settings.mode == AutoHdrMode::Off {
+        return None;
+    }
+    if shader {
+        return Some(t!("option-auto-hdr-shader"));
+    }
+    let white = settings
+        .paper_white_nits
+        .map_or(DEFAULT_PAPER_WHITE_NITS, f32::from);
+    let limited = settings
+        .peak_nits
+        .is_some_and(|nits| f32::from(nits) <= white);
+    let headroom = (f64::from(status.headroom) * 100.0).round() / 100.0;
+    Some(match status.output {
+        HdrOutputSpace::Sdr if limited => t!("option-auto-hdr-limit"),
+        HdrOutputSpace::Sdr => t!("option-auto-hdr-sdr"),
+        HdrOutputSpace::ExtendedLinear => t!("option-auto-hdr-linear", headroom = headroom),
+        HdrOutputSpace::Hdr10Pq => t!("option-auto-hdr-pq", headroom = headroom),
+    })
 }
 
 /// What draws the picture, for the Video page: the `gl` presenter while a

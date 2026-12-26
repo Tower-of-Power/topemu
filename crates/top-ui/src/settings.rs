@@ -8,6 +8,7 @@ mod achievements;
 mod bios;
 mod controls;
 pub mod controls_model;
+pub(crate) mod hdr;
 mod library;
 mod libretro;
 pub mod option_text;
@@ -28,6 +29,7 @@ pub use controls_model::{
     AssignedPad, Conflict, ConflictChoice, GuidedSetup, GuidedStep, HowToStep, HowToUse,
     PeripheralChoice, PlayerCard,
 };
+pub use hdr::HdrEdit;
 pub use library::{Folder, FolderEdit, LibraryFolders, LibraryPictures, PictureCacheLimit};
 pub use libretro::{
     LibretroCoreRow, LibretroExtensionAssoc, LibretroSettingsEdit, LibretroSettingsPage,
@@ -76,7 +78,7 @@ pub struct SettingsModel<'a> {
     /// `None` in a per-game settings view represents a hosted-core context
     /// when `options.schema()` is non-empty.
     pub game_system: Option<System>,
-    /// The global Video page: the renderer in use, read-only, and `VSync`.
+    /// The global Video page, including the actual display output.
     pub video: Option<&'a VideoPage>,
     /// Desktop-only guest diagnostics option, shown under Folders → Diagnostics.
     pub guest_diagnostics: Option<&'a OptionDef>,
@@ -186,6 +188,10 @@ pub struct VideoPage {
     pub vsync: bool,
     /// Why `VSync` is not in effect although it is on, if it is not.
     pub vsync_note: Option<String>,
+    /// Requested settings, retained during an SDR fallback.
+    pub hdr: top_gfx::hdr::HdrSettings,
+    /// Actual HDR encoding and headroom, or why the output is SDR.
+    pub hdr_note: Option<String>,
     /// The file behind the shader choice Custom preset.
     pub shader_file: Option<ShaderFilePage>,
 }
@@ -379,6 +385,7 @@ pub enum SettingsEdit {
     AudioLatency(u16),
     /// Lock the picture to the display's refresh.
     Vsync(bool),
+    Hdr(HdrEdit),
     /// Choose the file of the custom shader preset.
     BrowseShaderFile,
     ClearShaderFile,
@@ -3565,7 +3572,7 @@ fn audio_output_page(ui: &mut Ui, page: &AudioOutputPage, edits: &mut Vec<Settin
     ui.label(text::help(top_i18n::t!("settings-audio-output-help")));
 }
 
-/// The renderer in use, read-only, and the `VSync` toggle (UX-A9).
+/// The renderer in use and global display preferences.
 fn video_page(ui: &mut Ui, page: &VideoPage, edits: &mut Vec<SettingsEdit>) {
     // Read-only: the desktop picks the renderer; never a one-item menu.
     ui.label(text::label(top_i18n::t!("settings-video-renderer-label")));
@@ -3583,6 +3590,8 @@ fn video_page(ui: &mut Ui, page: &VideoPage, edits: &mut Vec<SettingsEdit>) {
     if let Some(note) = &page.vsync_note {
         ui.label(text::help(note.as_str()));
     }
+    ui.add_space(space::MD);
+    hdr::show(ui, page, edits);
     if let Some(shader) = &page.shader_file {
         ui.add_space(space::MD);
         shader_file_section(ui, shader, edits);

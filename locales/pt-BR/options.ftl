@@ -227,6 +227,43 @@ option-md-psg-tone-2 = Tom 2 do PSG
 # Context: Mega Drive Audio tab (advanced), switch that mutes or plays the PSG noise channel. Room: ~24 characters.
 option-md-psg-noise = Ruído do PSG
 
+## Auto HDR
+
+# Context: Global Video page and living room. Feature name for extending game highlights on HDR displays.
+option-auto-hdr = Auto HDR
+# Context: Auto HDR mode that keeps the SDR output.
+option-auto-hdr-off = Desativado
+# Context: Gentlest Auto HDR mode.
+option-auto-hdr-subtle = Sutil
+# Context: Medium Auto HDR mode.
+option-auto-hdr-balanced = Equilibrado
+# Context: Strongest Auto HDR mode.
+option-auto-hdr-vivid = Intenso
+# Context: Auto HDR control on the global Video page. The picture stays SDR when the display has no usable headroom.
+option-auto-hdr-help = Realce as áreas claras do jogo em uma tela HDR sem alterar as sombras e os tons médios.
+# Context: Reference brightness of white in ordinary SDR content.
+option-auto-hdr-white = Branco SDR
+# Context: Brightness reference for SDR. On macOS the system controls the absolute brightness.
+option-auto-hdr-white-help = O ajuste automático usa 203 nits. No macOS, 203 equivale ao branco SDR do sistema.
+# Context: Upper limit on highlight brightness in nits.
+option-auto-hdr-peak = Brilho máximo
+# Context: The brightness cap can only reduce the live display peak.
+option-auto-hdr-peak-help = O ajuste automático acompanha o limite da tela. Escolha um valor menor para suavizar os clarões.
+# Context: Default reference white or live display peak, depending on the row.
+option-auto-hdr-auto = Automático
+# Context: Brightness choice. $nits is the numeric luminance in cd/m².
+option-auto-hdr-nits = { $nits } nits
+# Context: Auto HDR was requested but the chosen white, display or renderer has no usable HDR output.
+option-auto-hdr-sdr = SDR · HDR indisponível com esta tela, este renderizador ou este ajuste de branco SDR.
+# Context: An OpenGL preset takes precedence over Auto HDR.
+option-auto-hdr-shader = SDR · Desative a predefinição de shader do OpenGL para usar o Auto HDR.
+# Context: The user set the peak at or below reference white.
+option-auto-hdr-limit = SDR · Para ativar o HDR, defina o brilho máximo acima do branco SDR.
+# Context: Negotiated floating-point output. $headroom is the peak divided by reference white.
+option-auto-hdr-linear = HDR linear estendido · Até { $headroom } vezes o branco SDR
+# Context: Negotiated HDR10 output. $headroom is the peak divided by reference white.
+option-auto-hdr-pq = HDR10 PQ · Até { $headroom } vezes o branco SDR
+
 ## Desktop rows: shader presets, dither blending, diagnostics.
 
 # Context: Video tab of every system, the shader preset drawn over the game picture. Room: ~24 characters.

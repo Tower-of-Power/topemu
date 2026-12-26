@@ -654,7 +654,9 @@ fn event_loop(
         }
         let (changed, ticket) = app.refresh_game();
         let changed = app.refresh_compare() || changed;
-        app.sync_presenter(window);
+        if app.sync_display(window)? {
+            redraw_state.request_immediate();
+        }
         let title = app
             .game
             .as_ref()

@@ -473,6 +473,7 @@ fn settings_window_opens_from_the_toolbar() {
             path: Some("/shaders/mine.slangp".into()),
             error: Some("Line 3 is wrong.".into()),
         }),
+        ..VideoPage::default()
     };
     let model = SettingsModel {
         options: &options,
@@ -554,6 +555,7 @@ fn settings_window_opens_from_the_toolbar() {
     assert!(shown.find(Role::ComboBox, "Renderer").is_none());
     shown.node(Role::Label, &video.renderer);
     shown.node(Role::CheckBox, "VSync");
+    shown.node(Role::ComboBox, "Auto HDR");
 
     // The custom shader preset: its file, its error and its buttons.
     shown.node(Role::Label, "/shaders/mine.slangp");
@@ -574,6 +576,28 @@ fn settings_window_opens_from_the_toolbar() {
         ),
         "{edits:?}"
     );
+
+    // Calibration remains available on an SDR fallback, with the actual
+    // output shown beside the saved preference.
+    let active = VideoPage {
+        hdr: top_gfx::hdr::HdrSettings {
+            mode: top_gfx::hdr::AutoHdrMode::Balanced,
+            paper_white_nits: Some(220),
+            peak_nits: None,
+        },
+        hdr_note: Some("SDR fallback".into()),
+        ..video.clone()
+    };
+    let calibrated = SettingsModel {
+        video: Some(&active),
+        ..model
+    };
+    let state = gallery.frame(ShellModel::default(), [], |ui, _| {
+        let _ = window.show(ui, &calibrated);
+    });
+    state.node(Role::ComboBox, "Paper white");
+    state.node(Role::ComboBox, "Peak brightness");
+    state.node(Role::Label, "SDR fallback");
 }
 
 #[test]

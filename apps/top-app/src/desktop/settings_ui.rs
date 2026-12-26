@@ -11,8 +11,8 @@ use top_session::{AUTO_BOARD, BOARD_CHOICES, Format, describe_board};
 use top_ui::{
     game_list::System,
     settings::{
-        ApplySetting, CartridgeCoprocessor, CartridgePage, CartridgeSystemPage, SettingsChange,
-        SettingsEdit, SettingsWindow,
+        ApplySetting, CartridgeCoprocessor, CartridgePage, CartridgeSystemPage, HdrEdit,
+        SettingsChange, SettingsEdit, SettingsWindow,
     },
     shell::ShellCommand,
 };
@@ -366,6 +366,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             SettingsEdit::AudioDevice(device) => self.set_audio_device(device),
             SettingsEdit::AudioLatency(milliseconds) => self.set_audio_latency(milliseconds),
             SettingsEdit::Vsync(enabled) => self.set_vsync(enabled),
+            SettingsEdit::Hdr(edit) => {
+                let config = &mut self.config.settings;
+                match edit {
+                    HdrEdit::Mode(mode) => config.auto_hdr = mode,
+                    HdrEdit::PaperWhite(nits) => config.hdr_paper_white_nits = nits,
+                    HdrEdit::Peak(nits) => config.hdr_peak_nits = nits,
+                }
+                self.save_config();
+            }
             SettingsEdit::BrowseShaderFile => self.pick_shader = true,
             SettingsEdit::ClearShaderFile => self.set_shader_file(None),
             SettingsEdit::SaveDiagnosticLogs(enabled) => self.set_diagnostic_logs(enabled),

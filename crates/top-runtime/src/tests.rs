@@ -1368,6 +1368,70 @@ fn config_ignores_a_legacy_mute_threshold_and_preserves_surrounding_entries() {
 }
 
 #[test]
+fn auto_hdr_round_trips_presets_and_keeps_default_configs_unchanged() {
+    use config::{Config, ConfigFile};
+    use top_gfx::hdr::{AutoHdrMode, HdrSettings};
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    let source = "version = 1\ncontent_paths = []\nbindings = []\n";
+    std::fs::write(&path, source).unwrap();
+    let mut file = ConfigFile::open(path.clone()).unwrap();
+    assert_eq!(file.settings.hdr_settings(), HdrSettings::default());
+    file.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+
+    file.settings.hdr_paper_white_nits = Some(225);
+    file.settings.hdr_peak_nits = Some(900);
+    for (mode, key) in [
+        (AutoHdrMode::Subtle, Some("subtle")),
+        (AutoHdrMode::Balanced, Some("balanced")),
+        (AutoHdrMode::Vivid, Some("vivid")),
+        (AutoHdrMode::Off, None),
+    ] {
+        file.settings.auto_hdr = mode;
+        file.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let raw: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(raw.get("auto_hdr").and_then(toml::Value::as_str), key);
+        assert_eq!(
+            toml::from_str::<Config>(&text).unwrap().hdr_settings(),
+            HdrSettings {
+                mode,
+                paper_white_nits: Some(225),
+                peak_nits: Some(900),
+            }
+        );
+    }
+    file.settings.hdr_paper_white_nits = None;
+    file.settings.hdr_peak_nits = None;
+    file.save().unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("hdr"));
+}
+
+#[test]
+fn auto_hdr_preserves_unknown_preferences_until_replaced() {
+    use config::ConfigFile;
+    use top_gfx::hdr::{AutoHdrMode, HdrSettings};
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    let source = "auto_hdr = 'future' # keep\nhdr_paper_white_nits = 0\nhdr_peak_nits = 10001\n";
+    std::fs::write(&path, source).unwrap();
+    let mut file = ConfigFile::open(path.clone()).unwrap();
+    assert_eq!(file.settings.hdr_settings(), HdrSettings::default());
+    assert_eq!(file.warnings().len(), 3);
+    file.settings.vsync = false;
+    file.save().unwrap();
+    assert!(std::fs::read_to_string(&path).unwrap().contains(source));
+    file.settings.auto_hdr = AutoHdrMode::Vivid;
+    file.save().unwrap();
+    file.settings.auto_hdr = AutoHdrMode::Off;
+    file.save().unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(!text.contains("auto_hdr"));
+    assert!(text.contains("hdr_peak_nits = 10001"));
+}
+
+#[test]
 fn config_round_trips_audio_output_and_vsync_with_defaults_unwritten() {
     use config::{Config, ConfigFile};
     let scratch = Scratch::new();

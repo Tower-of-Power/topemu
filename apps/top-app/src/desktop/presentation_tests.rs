@@ -446,6 +446,77 @@ fn video_page_names_the_renderer_and_why_vsync_is_not_locking() {
 }
 
 #[test]
+fn auto_hdr_edits_persist_while_the_headless_video_page_reports_sdr() {
+    use top_gfx::hdr::{AutoHdrMode, HdrSettings};
+    use top_ui::settings::HdrEdit;
+    let scratch = Scratch::new("desktop-auto-hdr");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let defaults = app.video_page();
+    assert_eq!(defaults.hdr, HdrSettings::default());
+    assert!(defaults.hdr_note.is_none());
+    app.settings_edits(vec![
+        SettingsEdit::Hdr(HdrEdit::Mode(AutoHdrMode::Balanced)),
+        SettingsEdit::Hdr(HdrEdit::PaperWhite(Some(220))),
+        SettingsEdit::Hdr(HdrEdit::Peak(Some(1000))),
+    ]);
+    let requested = HdrSettings {
+        mode: AutoHdrMode::Balanced,
+        paper_white_nits: Some(220),
+        peak_nits: Some(1000),
+    };
+    assert!(!app.presenter.backend.sync_hdr(requested).unwrap());
+    let page = app.video_page();
+    assert_eq!(page.hdr, requested);
+    assert!(page.hdr_note.unwrap().contains("SDR"));
+    let reopened = ConfigFile::open(root.join("config.toml")).unwrap();
+    assert_eq!(reopened.settings.hdr_settings(), requested);
+    drop(reopened);
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        app.shader = Some("crt-beam");
+        assert!(app.video_page().hdr_note.unwrap().contains("OpenGL"));
+        app.shader_off = Some(("crt-beam", "Unavailable".into()));
+        assert!(!app.video_page().hdr_note.unwrap().contains("OpenGL"));
+        assert_eq!(app.video_page().hdr, requested);
+    }
+    app.settings_edit(SettingsEdit::Hdr(HdrEdit::Mode(AutoHdrMode::Off)), &[]);
+    let page = app.video_page();
+    assert!(page.hdr_note.is_none());
+    assert_eq!(page.hdr.paper_white_nits, Some(220));
+    assert_eq!(page.hdr.peak_nits, Some(1000));
+}
+
+#[test]
+fn auto_hdr_status_follows_the_output_headroom_and_peak_limit() {
+    use super::presentation::hdr_note;
+    use top_gfx::hdr::{AutoHdrMode, HdrOutputSpace, HdrSettings};
+    use top_gfx_sdl::HdrStatus;
+    let mut settings = HdrSettings {
+        mode: AutoHdrMode::Vivid,
+        ..HdrSettings::default()
+    };
+    for (output, label) in [
+        (HdrOutputSpace::ExtendedLinear, "linear"),
+        (HdrOutputSpace::Hdr10Pq, "HDR10"),
+    ] {
+        let status = HdrStatus {
+            output,
+            headroom: 3.25,
+        };
+        let note = hdr_note(settings, false, status).unwrap();
+        assert!(note.contains(label) && note.contains("3.25"), "{note}");
+    }
+    settings.peak_nits = Some(203);
+    let note = hdr_note(settings, false, HdrStatus::default()).unwrap();
+    assert!(
+        note.contains("SDR") && note.contains("paper white"),
+        "{note}"
+    );
+}
+
+#[test]
 fn the_custom_shader_file_persists_and_its_error_reaches_the_video_page() {
     use crate::shading::CUSTOM;
     let scratch = Scratch::new("desktop-custom-shader");

@@ -26,8 +26,23 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
+use top_gfx::hdr::{AutoHdrMode, HdrSettings};
 
 const AUDIO_BUFFER_TARGET_KEY: &str = "audio_buffer_target";
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AutoHdrMode", rename_all = "lowercase")]
+enum HdrModeName {
+    Off,
+    Subtle,
+    Balanced,
+    Vivid,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde skip predicate signature
+fn hdr_off(mode: &AutoHdrMode) -> bool {
+    *mode == AutoHdrMode::Off
+}
 
 const fn current_version() -> u64 {
     1
@@ -187,6 +202,13 @@ pub struct Config {
     /// Lock the picture to the display's refresh when the presenter can.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub vsync: bool,
+    /// Desktop presentation only. Leave display measurements out of the file.
+    #[serde(default, with = "HdrModeName", skip_serializing_if = "hdr_off")]
+    pub auto_hdr: AutoHdrMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_paper_white_nits: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_peak_nits: Option<u16>,
     /// The preset file the shader choice `custom` draws with. Only the
     /// desktop host reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -328,6 +350,9 @@ impl Default for Config {
             audio_device: String::new(),
             audio_latency_ms: 0,
             vsync: true,
+            auto_hdr: AutoHdrMode::Off,
+            hdr_paper_white_nits: None,
+            hdr_peak_nits: None,
             shader_file: None,
             language: String::new(),
             start_in_living_room: false,
@@ -388,6 +413,16 @@ impl Default for Config {
 static EMPTY_GAME_BINDINGS: BTreeMap<String, Vec<RowOverride>> = BTreeMap::new();
 
 impl Config {
+    /// The main window resolves these preferences against its current display.
+    #[must_use]
+    pub const fn hdr_settings(&self) -> HdrSettings {
+        HdrSettings {
+            mode: self.auto_hdr,
+            paper_white_nits: self.hdr_paper_white_nits,
+            peak_nits: self.hdr_peak_nits,
+        }
+    }
+
     /// Start one shared budget for all streaming media of this game.
     #[must_use]
     pub fn game_preload(&self) -> Option<top_content::GamePreload> {
@@ -565,6 +600,8 @@ pub enum ConfigWarning {
     NewerVersion(u64),
     /// The host audio target was invalid and the default is in use.
     AudioBufferTarget,
+    /// An unknown mode or invalid brightness was kept for a future version.
+    Hdr(String),
     /// A one-based row number and the reason it could not be used.
     Binding {
         row: usize,
@@ -606,6 +643,7 @@ impl std::fmt::Display for ConfigWarning {
             Self::AudioBufferTarget => f.write_str(
                 "The audio buffer target must be \"60\", \"40\" or \"30\". Using 60 ms.",
             ),
+            Self::Hdr(key) => write!(f, "Using the default for {key}. The stored value was kept."),
             Self::Binding { row, reason } => {
                 write!(f, "Binding {row} was kept but could not be used: {reason}")
             }
@@ -1037,10 +1075,29 @@ fn restore(read: &mut toml::Table, written: Option<&toml::Table>) {
     }
 }
 
-/// Keep an explicit default or invalid audio target and non-string values
-/// in string tables so they survive unrelated saves.
+/// Preserve unrecognised values and explicit audio defaults on unrelated saves.
 fn set_aside_values(fields: &mut toml::Table, warnings: &mut Vec<ConfigWarning>) -> Vec<Kept> {
     let mut kept = Vec::new();
+    for key in ["auto_hdr", "hdr_paper_white_nits", "hdr_peak_nits"] {
+        let Some(value) = fields.get(key) else {
+            continue;
+        };
+        let valid = if key == "auto_hdr" {
+            HdrModeName::deserialize(value.clone()).is_ok()
+        } else {
+            value
+                .as_integer()
+                .is_some_and(|n| (1..=10_000).contains(&n))
+        };
+        if !valid && let Some(value) = fields.remove(key) {
+            warnings.push(ConfigWarning::Hdr(key.to_owned()));
+            kept.push(Kept {
+                table: Vec::new(),
+                key: key.to_owned(),
+                value,
+            });
+        }
+    }
     let key = AUDIO_BUFFER_TARGET_KEY;
     let target = fields
         .get(key)
