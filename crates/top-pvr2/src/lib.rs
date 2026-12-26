@@ -30,6 +30,7 @@
 //! | [`texture`] | texel formats and filters |
 //! | [`shade`] | colours, fog and the blend unit |
 //! | [`series`] | a render as jobs of one tile each |
+//! | `scale` | horizontal averaging, vertical filtering and interlace |
 //! | [`frame`] | the whole render, and the frame buffer formats |
 //! | [`readout`] | frame buffer pixels to 24-bit colours |
 //!
@@ -53,6 +54,7 @@ pub mod number;
 pub mod params;
 pub mod passes;
 pub mod readout;
+mod scale;
 pub mod scene;
 pub mod series;
 pub mod setup;

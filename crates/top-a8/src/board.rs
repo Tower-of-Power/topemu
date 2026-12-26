@@ -189,6 +189,15 @@ impl Board {
             .decode(address, self.state.portb, self.state.claims())
     }
 
+    /// Try a granted read from fully driven RAM or OS ROM. On a miss the
+    /// caller must perform the normal strobe. Never use for a held read.
+    #[inline]
+    pub fn read_memory(&mut self, address: u16) -> Option<u8> {
+        let value = self.mmu.direct_read(address, self.state.portb)?;
+        self.state.main = value;
+        Some(value)
+    }
+
     /// Read on a real granted CPU or ANTIC slot. The callback services
     /// CTIA/GTIA, POKEY or ANTIC when selected. The caller publishes pins
     /// after the transaction, including CCTL reads with no byte driven.
@@ -372,9 +381,13 @@ mod tests {
     }
 
     fn board(primary: Slot) -> Board {
+        board_with_os(primary, vec![0xa0; 0x4000])
+    }
+
+    fn board_with_os(primary: Slot, os: alloc::vec::Vec<u8>) -> Board {
         let profile = BoardProfile::default();
         let rom = RomImages {
-            os: Some(vec![0xa0; 0x4000].into()),
+            os: Some(os.into()),
             basic: Some(vec![0xba; 0x2000].into()),
             game: Some(vec![0x6a; 0x2000].into()),
         };
@@ -414,6 +427,43 @@ mod tests {
     }
 
     #[test]
+    fn direct_reads_match_strobes_and_misses_preserve_the_bus() {
+        let os = (0..0x4000_u16)
+            .map(|offset| {
+                let [lo, hi] = offset.to_le_bytes();
+                lo ^ hi
+            })
+            .collect::<alloc::vec::Vec<_>>();
+        let mut fast = board_with_os(Slot::Empty, os.clone());
+        let mut model = board_with_os(Slot::Empty, os);
+        for portb in (0..=u8::MAX).filter(|pins| pins | pia_wiring::MAPPING_MASK == 0xff) {
+            for (rd4, rd5) in [(false, false), (true, false), (false, true), (true, true)] {
+                let state = BoardState {
+                    main: 0x35,
+                    portb,
+                    rd4,
+                    rd5,
+                };
+                fast.restore_state(state).unwrap();
+                model.restore_state(state).unwrap();
+                for address in 0..=u16::MAX {
+                    let before = fast.state();
+                    let byte = fast.read_memory(address);
+                    if matches!(address, 0x5000..=0x57ff | 0x8000..=0xbfff | 0xd000..=0xd7ff) {
+                        assert_eq!(byte, None);
+                        assert_eq!(fast.state(), before);
+                        continue;
+                    }
+                    let sample = model.read(edge(address), PINS, |_| unreachable!());
+                    assert_eq!(sample.driven, Driven::byte(sample.value));
+                    assert_eq!(byte, Some(sample.value), "{address:04x} {state:?}");
+                    assert_eq!(fast.state(), model.state());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn portb_changes_only_the_access_after_publication() {
         let mut board = board(Slot::Empty);
         assert!(board.mmu.ram_mut().set(0xfffc, 0x37));
@@ -437,10 +487,12 @@ mod tests {
             |io| panic!("unexpected I/O read {io:?}"),
         );
         assert_eq!(read.value, 0xa0);
+        assert_eq!(board.read_memory(vector.address), Some(0xa0));
         board.publish_after_strobe();
         assert_eq!(board.state().portb(), 0xfe);
         assert_eq!(board.decode(vector.address), Region::Ram(0xfffc));
         assert_eq!(sample(&board, vector.address).value, 0x37);
+        assert_eq!(board.read_memory(vector.address), Some(0x37));
 
         write(&mut board, 0xd303, 4);
         write(&mut board, 0xd301, 1); // Drive OS enable high through ORB.

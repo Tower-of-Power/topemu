@@ -171,6 +171,97 @@ fn half_width_and_second_field() {
 }
 
 #[test]
+fn vertical_expansion_interpolates_after_horizontal_averaging() {
+    // Fig. 3-31 and the x2 setting in §8.4.2. Zero coefficients would
+    // black out a filtered picture. Expansion bypasses the filter.
+    let regs = Registers {
+        scaler: 1 << 16 | 0x0200,
+        clip_y: 63 << 16 | 1,
+        ..registers(6)
+    };
+    let mut buffers = vec![Accumulators::default(); 1024];
+    for (n, line) in (0_u8..).zip(buffers.chunks_exact_mut(32)) {
+        line[0][0] = [8 * n; 4];
+        line[1][0] = [8 * n + 4; 4];
+    }
+    let mut memory = vec![0x55; SIZE as usize];
+    write_tile(&regs, RegionControl(0), &buffers, &mut memory);
+    let pixel = |y: usize| memory[64 * y];
+    assert_eq!([0, 1, 2, 3].map(pixel), [0x55, 6, 10, 14]);
+    assert_eq!([61, 62, 63, 64].map(pixel), [246, 250, 250, 0x55]);
+}
+
+#[test]
+fn reduction_filters_before_interpolation_and_clips_at_the_destination() {
+    // Fig. 3-33. Source positions 0, 1.5, 3, 4.5 ... with only the
+    // outside lines weighted (one half each). A pulse on source line 2
+    // contributes to filtered lines 1 and 3.
+    let regs = Registers {
+        scaler: 0x0600,
+        y_coeff: 0x0080,
+        write_stride: 16,
+        clip_y: 2 << 16 | 1,
+        ..registers(6)
+    };
+    let mut buffers = vec![Accumulators::default(); 1024];
+    buffers[2 * 32][0] = [240, 160, 80, 40];
+    let mut memory = vec![0x55; SIZE as usize];
+    write_tile(&regs, RegionControl(0), &buffers, &mut memory);
+    assert_eq!(&memory[..4], &[0x55; 4]);
+    assert_eq!(&memory[128..132], &[10, 20, 40, 60]);
+    assert_eq!(&memory[256..260], &[20, 40, 80, 120]);
+    assert_eq!(&memory[384..388], &[0x55; 4]);
+}
+
+#[test]
+fn type_b_filters_alternate_lines_into_separate_fields() {
+    // Fig. 3-35 and the normal Y_COEFF example on p. 361. Each pulse
+    // contributes 3/4 at its own edge and 1/4 one line away.
+    let mut buffers = vec![Accumulators::default(); 1024];
+    buffers[0][0] = [200; 4];
+    buffers[31 * 32][0] = [120; 4];
+    let mut memory = vec![0x55; SIZE as usize];
+    for field in [0, 1] {
+        let regs = Registers {
+            scaler: field << 18 | 1 << 17 | 0x0800,
+            y_coeff: 0x8040,
+            write_stride: 16,
+            ..registers(6)
+        };
+        write_tile(&regs, RegionControl(0), &buffers, &mut memory);
+    }
+    let field = |start: usize| [0, 1, 14, 15, 16].map(|y| memory[start + 128 * y]);
+    assert_eq!(field(0), [150, 0, 0, 30, 0x55]);
+    assert_eq!(field(0x1000), [50, 0, 0, 90, 0x55]);
+}
+
+#[test]
+fn vertical_factors_count_only_whole_lines() {
+    // One 32-line column. The smallest factor reaches the last possible
+    // Y clip coordinate. A step larger than the column writes nothing.
+    for (scaler, height) in [
+        (1, 1024),
+        (0x400, 32),
+        (0x401, 31),
+        (0x600, 21),
+        (0xFFFF, 0),
+    ] {
+        let regs = Registers {
+            scaler,
+            y_coeff: 0x8040,
+            ..registers(1)
+        };
+        let memory = stored(&regs, COLOUR);
+        assert!(
+            memory[..64 * height]
+                .chunks_exact(64)
+                .all(|row| row[0] == 0x29)
+        );
+        assert_eq!(memory[64 * height], 0x55, "step {scaler:X}");
+    }
+}
+
+#[test]
 fn a_render_to_the_display_path() {
     const REGIONS: u32 = 0x10_0000;
     const FRAME: u32 = 0x20_0000;

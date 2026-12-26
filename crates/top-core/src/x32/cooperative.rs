@@ -1,5 +1,28 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Cartridge 32X Play. The MD waits while the two SHs take turns on one board.
+//! Cooperative 32X board. The MD waits while the two SHs take turns.
+//!
+//! **Accepted cadence** (ADR-0012, cartridge Play amendments, ares interpreter).
+//! `run_cooperative` replaces `driver::Serial::run_adapter` on an unwired
+//! contract B/3 firmware boot with strict mode and the development peer
+//! profile off. Synthetic endpoints bypass this dispatch. At cold power a
+//! global table (Exact or Audit) or a failed guard selects the serial model.
+//! After that, even inspection resumes the saved board. To compare with the
+//! model, cold boot the same inputs under global Exact.
+//!
+//! The SH charge endpoints check the peer every 10 clocks and Main every
+//! 50. Main offers catch-up at the first eligible bus wait after 14 Main
+//! clocks. COMM, RV retries and blocked palette accesses retain their forced
+//! service points. CD selects its own profile in `x32cd::driver` and uses
+//! 10 Main clocks. See `cartridge_comm_round_trip_matches_serial` for the
+//! shared guest result and `cartridge_schedule_survives_policy_and_restore`
+//! for continuation ownership.
+//!
+//! **Approximate board rules.** The legacy Play board also changes the TAS
+//! lock and SDRAM timing. The peer fixture sees one TAS winner and 23/23
+//! hot/direct timer ticks versus two winners and 23/67 on the serial board.
+//! These differences block qualifying the whole board as Play under ADR-0076.
+//! See `tests/support/x32_serial.rs:4640-4658` and U-0599. Hardware lock
+//! behaviour remains open.
 use super::turn::Turns;
 use super::{
     S32xMachine, XIsland, XLink,
@@ -14,6 +37,43 @@ use crate::{
 };
 use top_bus::{CycleReq, Size};
 use top_state::pod_struct;
+
+/// Schedule available to cartridge Play. The active choice lives in
+/// `State::active` so a change of execution policy cannot switch boards.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CartridgeSchedule {
+    Serial,
+    Cooperative,
+}
+
+impl CartridgeSchedule {
+    pub(super) fn for_play<const LINK: bool, const GRID: bool, const PEER: bool>(
+        boot: &super::SerialBoot,
+        strict: bool,
+    ) -> Self {
+        use super::SerialBoot;
+
+        match boot {
+            SerialBoot::Firmware(_) | SerialBoot::ProFirmware(..)
+                if GRID && !LINK && !PEER && !strict =>
+            {
+                Self::Cooperative
+            }
+            _ => Self::Serial,
+        }
+    }
+
+    pub(super) fn select(self, from: u64, global: bool, state: &mut State) -> Self {
+        if from == 0 {
+            state.active = self == Self::Cooperative && !global;
+        }
+        if state.active {
+            Self::Cooperative
+        } else {
+            Self::Serial
+        }
+    }
+}
 
 /// Main wait service cadence fixed by the machine composition.
 #[derive(Clone, Copy)]
@@ -708,10 +768,10 @@ impl<const SCI: bool, const GRID: bool, const PEER: bool> S32xMachine<SCI, GRID,
 mod tests {
     use super::*;
     use crate::{
-        Board as MdBoard, MdOptions, S32x, S32xFirmware, System,
+        Board as MdBoard, Inspect, MdOptions, Play, S32x, S32xFirmware, Silent, System, TableKind,
         cartridge::Image,
         exec::SchedulerPath,
-        x32::tests::{CountPlay, run},
+        x32::tests::{CountPlay, hash, run},
     };
     use alloc::{boxed::Box, vec};
     use core::num::NonZeroU64;
@@ -885,9 +945,136 @@ mod tests {
         program.extend(addr.to_be_bytes());
     }
 
+    fn echo_firmware() -> S32xFirmware {
+        fn echo<const N: usize>(address: u32) -> Box<[u8; N]> {
+            let mut rom = sh_loop_rom();
+            // Read a Main word, echo it into the next COMM word, then sleep.
+            // MOV.L @(2,PC),R1 / MOV.W @R1+,R2 / MOV.W R2,@R1 / SLEEP
+            rom[0x10..0x18].copy_from_slice(&[0xd1, 2, 0x62, 0x15, 0x21, 0x21, 0, 0x1b]);
+            rom[0x1c..0x20].copy_from_slice(&address.to_be_bytes());
+            rom
+        }
+        S32xFirmware {
+            overlay: Box::new([0; 256]),
+            master: echo(0x2000_4020),
+            slave: echo(0x2000_4024),
+        }
+    }
+
+    fn comm_round_trip(strict_video: bool) -> System<S32x> {
+        let mut system = System::<S32x>::load_cartridge(
+            MdBoard::EARLY_NTSC,
+            Image::from_raw(vec![0; 0x200].into()),
+            Box::default(),
+            MdOptions {
+                strict_video,
+                ..MdOptions::default()
+            },
+            echo_firmware(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let mut main = alloc::vec::Vec::new();
+        push_write_word(&mut main, 0xa1_5120, 0x1357);
+        push_write_word(&mut main, 0xa1_5124, 0x2468);
+        push_write_word(&mut main, 0xa1_5100, 3);
+        // Poll both replies in D0/D1 from work RAM.
+        for word in [0x3039_u16, 0xa1, 0x5122, 0x3239, 0xa1, 0x5126, 0x60f2] {
+            main.extend(word.to_be_bytes());
+        }
+        system
+            .machine
+            .sys
+            .md
+            .seed_writer(&[0, 0xff, 0xff, 0xfc, 0, 0xff, 0x10, 0], &main);
+        system
+    }
+
+    #[test]
+    fn cartridge_comm_round_trip_matches_serial() {
+        let signature = |system: &System<S32x>| {
+            let view = system.inspect_32x();
+            assert!(view.adapter.aden && view.adapter.released);
+            let replies = [0, 1].map(|i| view.main.d[i] & 0xffff);
+            (view.comm, view.sh.map(|s| s.regs.r[2]), replies)
+        };
+        let mut model = comm_round_trip(false);
+        run(
+            &mut model,
+            &mut Inspect::trace(Silent, TableKind::Exact),
+            20_000,
+        );
+        assert!(!model.machine.sys.slot.island.cooperative.active);
+        let expected = signature(&model);
+        assert_eq!(expected.1, [0x1357, 0x2468]);
+        assert_eq!(expected.2, expected.1);
+        for strict in [false, true] {
+            let mut machine = comm_round_trip(strict);
+            run(&mut machine, &mut Play, 20_000);
+            assert_eq!(machine.machine.sys.slot.island.cooperative.active, !strict);
+            assert_eq!(signature(&machine), expected);
+        }
+    }
+
+    #[test]
+    fn cartridge_schedule_survives_policy_and_restore() {
+        let advance = |system: &mut System<S32x>, play: bool, cut| {
+            if play {
+                run(system, &mut Play, cut);
+            } else {
+                run(system, &mut Inspect::trace(Silent, TableKind::Exact), cut);
+            }
+        };
+        for cooperative in [false, true] {
+            let mut system = comm_round_trip(false);
+            let mut cold = system.slot();
+            system.save(&mut cold).unwrap();
+            advance(&mut system, cooperative, 1_009);
+            let mut saved = system.slot();
+            system.save(&mut saved).unwrap();
+            advance(&mut system, cooperative, 20_000);
+            let expected = hash(&mut system);
+
+            // Replace the live board, then resume the saved one under the
+            // opposite execution policy. Compare state within each board.
+            system.load(&mut cold).unwrap();
+            advance(&mut system, !cooperative, 1);
+            assert_ne!(
+                system.machine.sys.slot.island.cooperative.active,
+                cooperative
+            );
+            system.load(&mut saved).unwrap();
+            advance(&mut system, !cooperative, 20_000);
+            assert_eq!(
+                system.machine.sys.slot.island.cooperative.active,
+                cooperative
+            );
+            assert_eq!(hash(&mut system), expected);
+        }
+    }
+
+    #[test]
+    fn only_unwired_grid_firmware_admits_the_cooperative_schedule() {
+        use super::super::SerialBoot;
+        use CartridgeSchedule::{Cooperative, Serial};
+
+        let firmware = SerialBoot::Firmware(echo_firmware());
+        let ordinary = CartridgeSchedule::for_play::<false, true, false>;
+        assert_eq!(ordinary(&firmware, false), Cooperative);
+        assert_eq!(ordinary(&firmware, true), Serial);
+        assert_eq!(ordinary(&SerialBoot::Empty, false), Serial);
+        for excluded in [
+            CartridgeSchedule::for_play::<true, true, false>,
+            CartridgeSchedule::for_play::<false, false, false>,
+            CartridgeSchedule::for_play::<false, true, true>,
+        ] {
+            assert_eq!(excluded(&firmware, false), Serial);
+        }
+    }
+
     #[test]
     fn profiled_sh_work_excludes_turns_rolled_back_by_recovery_rewind() {
-        use crate::{Play, ProfiledPlay, RunOutcome, Time};
+        use crate::{ProfiledPlay, RunOutcome, Time};
         use core::cell::Cell;
 
         let mut system = System::<S32x>::load_cartridge(
