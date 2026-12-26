@@ -3926,8 +3926,10 @@ name = "top-gfx-sdl"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "glslang",
  "sdl3",
  "sdl3-sys",
+ "spirv-cross2",
  "top-gfx",
  "top-ui",
 ]
@@ -4258,7 +4260,11 @@ dependencies = [
  "sha2 0.10.9",
  "top-arcade",
  "top-arcade-cps1",
+ "top-arcade-cps2",
+ "top-arcade-cps3",
+ "top-arcade-frogger",
  "top-arcade-model1",
+ "top-arcade-system32",
  "top-core",
  "top-state",
  "top-time",
@@ -5141,6 +5147,7 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-content",
+ "top-families",
  "top-gfx",
  "top-host-api",
  "top-io",

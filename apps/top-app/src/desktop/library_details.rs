@@ -223,6 +223,13 @@ pub(super) fn save_files(
     if family == Some(Family::Jaguar) || crate::launch::jag::cd_game_key(key) {
         return crate::launch::jag::library_save_files(folders, config, key);
     }
+    if family == Some(Family::S32x) {
+        let states = folders.path(DataFolder::States, config);
+        return folders
+            .library_save_files(config, key)?
+            .with_slot_profile(&states, key, Some("exact"))
+            .ok();
+    }
     if crate::launch::tdo::game_key(key) {
         return crate::launch::tdo::library_save_files(folders, config, key);
     }

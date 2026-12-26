@@ -191,7 +191,7 @@ impl fmt::Display for MovieRefusal {
             Self::StartElsewhere => "the start state is kept outside the movie",
             Self::Clock => "the movie runs on another clock",
             Self::OffTimeline => "the state was not saved during this movie",
-            Self::Unchecked => "an unchecked playback cannot be taken over",
+            Self::Unchecked => "unchecked playback cannot load a checkpoint or be taken over",
             Self::Hash(error) => return write!(f, "the machine cannot be hashed: {error:?}"),
             Self::Manifest(error) => return error.fmt(f),
             Self::Mismatch(mismatch) => return mismatch.fmt(f),

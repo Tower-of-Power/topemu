@@ -1110,6 +1110,11 @@ impl SettingsFixture {
                 vsync: true,
                 vsync_note: None,
                 shader_file: Some(top_ui::settings::ShaderFilePage::default()),
+                hdr: top_gfx::hdr::HdrSettings {
+                    mode: top_gfx::hdr::AutoHdrMode::Balanced,
+                    ..top_gfx::hdr::HdrSettings::default()
+                },
+                hdr_note: None,
             },
             audio: AudioOutputPage {
                 drivers: vec!["pulseaudio".into()],

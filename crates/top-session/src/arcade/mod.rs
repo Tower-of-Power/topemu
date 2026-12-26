@@ -13,8 +13,9 @@ use core::num::NonZeroU64;
 use top_core::{
     Slot, System,
     arcade::{
-        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, PlayerInput,
-        drivers::model1::DrivingInputs, test_board::RATE,
+        Arcade, ArcadeExt, ArcadeMachine, BoardId, GameDef, LoadedRegions, NvramKind, PlayerInput,
+        ScreenOrientation, drivers::cps3, drivers::model1::DrivingInputs, frogger,
+        test_board::RATE,
     },
 };
 use top_host_api::{
@@ -38,17 +39,25 @@ pub const NVRAM: SaveId = SaveId {
 };
 pub const EEPROM: SaveId = SaveId { decl: 1, ..NVRAM };
 
-fn save_images(machine: &ArcadeMachine) -> impl Iterator<Item = (SaveId, &[u8])> {
-    let battery = machine.nvram();
-    [
-        (!battery.is_empty()).then_some((NVRAM, battery)),
-        machine.eeprom().map(|bytes| (EEPROM, bytes)),
-    ]
-    .into_iter()
-    .flatten()
-}
+// Indices 0 and 1 already identify content-owned battery RAM and EEPROM.
+pub const CPS3_EEPROM: SaveId = SaveId { decl: 2, ..NVRAM };
+pub const CPS3_FRAM: SaveId = SaveId { decl: 3, ..NVRAM };
+pub const CPS3_SIMMS: SaveId = SaveId { decl: 4, ..NVRAM };
 
+/// Primary cabinet memory. CPS-3 also has cartridge and SIMM saves.
+#[must_use]
+pub fn cabinet_save(game: &GameDef) -> Option<SaveId> {
+    let part = game.driver.nvram.first()?;
+    if game.driver.board_id == BoardId::Cps3 {
+        return Some(CPS3_EEPROM);
+    }
+    Some(SaveId {
+        decl: u8::from(part.kind == NvramKind::Eeprom93c46),
+        ..NVRAM
+    })
+}
 pub const JOYSTICK: u32 = 1;
+pub const WHEEL: u32 = 5;
 pub const TEST_MODE: &str = "arcade_test_mode";
 pub const COINAGE: &str = "arcade_coinage";
 const PCM_RATE: Ratio = ratio(RATE, 1);
@@ -75,12 +84,12 @@ pub struct ArcadeSession {
     video: Output,
     info: CoreInfo,
     options: Vec<OptionDef>,
-    ports: [PortDevice; 1],
+    ports: [PortDevice; 2],
     pause: PauseHandle,
     saves: SaveSet,
+    flash_revision: u64,
     history: Option<state::Timeline>,
     dips: Vec<u8>,
-    frame_ticks: u64,
     clock: NonZeroU64,
     fps: Ratio,
 }
@@ -96,7 +105,8 @@ impl ArcadeSession {
         kept: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, top_state::StateError> {
-        Self::boot_with_eeprom(game, regions, dips, kept, None, instance)
+        let system = Arcade::from_game(game, regions, dips, kept, instance)?;
+        Ok(Self::started(system, dips))
     }
 
     /// Mount retained serial memory independently of the main battery.
@@ -112,28 +122,64 @@ impl ArcadeSession {
         instance: NonZeroU64,
     ) -> Result<Self, top_state::StateError> {
         let system = Arcade::from_game_with_eeprom(game, regions, dips, kept, eeprom, instance)?;
+        Ok(Self::started(system, dips))
+    }
+
+    /// Mount independently owned cabinet settings, cartridge FRAM and SIMMs.
+    ///
+    /// # Errors
+    /// Rejects an unsupported cartridge, mismatched base or malformed save.
+    pub fn boot_cps3(
+        game: &'static GameDef,
+        regions: &LoadedRegions,
+        saves: cps3::Saves<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, top_state::StateError> {
+        let system = Arcade::from_cps3(game, regions, saves, instance)?;
+        Ok(Self::started(system, &[]))
+    }
+
+    fn started(system: System<Arcade>, dips: &[u8]) -> Self {
+        let game = system.machine().game();
         let mut saves = SaveSet::new();
-        for (id, bytes) in save_images(system.machine()) {
-            saves.add(id, bytes);
+        if let Some(id) = cabinet_save(game) {
+            saves.add(id, system.machine().nvram());
+        }
+        if let Some(bytes) = system.machine().eeprom() {
+            saves.add(EEPROM, bytes);
+        }
+        let mut flash_revision = 0;
+        if let ArcadeMachine::Cps3(board) = system.machine() {
+            if let Some(fram) = board.fram() {
+                saves.add(CPS3_FRAM, fram);
+            }
+            saves.add(CPS3_SIMMS, &board.simms());
+            flash_revision = board.flash_revision();
         }
         let screen = game.driver.screen;
-        let width = screen.visible.width;
-        let height = screen.visible.height;
+        let visible = screen.visible;
+        let (width, height) = match screen.orientation {
+            ScreenOrientation::Rot0 | ScreenOrientation::Rot180 | ScreenOrientation::FlipY => {
+                (visible.width, visible.height)
+            }
+            ScreenOrientation::Rot90 | ScreenOrientation::Rot270 => (visible.height, visible.width),
+        };
         let clock = game.driver.clock.numerator;
         let refresh = screen.refresh;
-        let frame_ticks = clock.get() * refresh.denominator.get() / refresh.numerator.get();
         let aspect = match game.driver.board_id {
             BoardId::TestBoard => ASPECT,
-            BoardId::Cps1 => ratio(4, 3),
+            BoardId::Cps1 | BoardId::Cps2 | BoardId::Cps3 | BoardId::System32 => ratio(4, 3),
+            BoardId::Frogger => ratio(7, 8),
             BoardId::Model1 => ratio(u64::from(width), u64::from(height)),
         };
-        Ok(Self {
+        Self {
             recovery: system.slot(),
             system,
             video: Output {
                 width,
                 height,
                 aspect,
+                orientation: screen.orientation,
                 pixels: vec![0; usize::from(width) * usize::from(height) * 4].into(),
                 samples: Vec::new(),
             },
@@ -144,23 +190,55 @@ impl ArcadeSession {
                 systems: vec!["Arcade".into()],
                 content_types: vec!["arc".into(), "zip".into(), "7z".into()],
             },
-            frame_ticks,
             clock,
             fps: ratio(refresh.numerator.get(), refresh.denominator.get()),
             options: board_options(game.driver.board_id),
-            ports: [PortDevice {
-                id: JOYSTICK,
-                label: "JAMMA".into(),
-            }],
+            ports: [
+                PortDevice {
+                    id: JOYSTICK,
+                    label: "JAMMA".into(),
+                },
+                PortDevice {
+                    id: WHEEL,
+                    label: "Driving panel".into(),
+                },
+            ],
             pause: PauseHandle::default(),
             saves,
+            flash_revision,
             history: None,
             dips: dips.to_vec(),
-        })
+        }
     }
+
+    /// Large CPS-3 states await the ADR-0071 capture measurements.
+    #[must_use]
+    pub fn rewind_by_default(&self) -> bool {
+        !matches!(self.system.machine(), ArcadeMachine::Cps3(_))
+    }
+
     #[must_use]
     pub const fn cut(&self) -> Time {
         self.system.cut()
+    }
+
+    fn frame_number(&self) -> u64 {
+        self.system
+            .machine()
+            .game()
+            .driver
+            .frames_at(self.cut().edge.saturating_sub(1))
+    }
+
+    fn players(&self) -> usize {
+        match self.system.machine() {
+            ArcadeMachine::System32(c) => c.players(),
+            _ => 2,
+        }
+    }
+
+    fn driving(&self) -> bool {
+        matches!(self.system.machine(), ArcadeMachine::System32(c) if c.driving())
     }
     #[must_use]
     pub const fn ticks_per_second(&self) -> NonZeroU64 {
@@ -188,21 +266,53 @@ impl ArcadeSession {
 
     fn restored(&mut self, picture: Option<&crate::HostedRewindPicture>, lineage: Lineage) {
         self.video.samples.clear();
+        match self.system.machine() {
+            ArcadeMachine::System32(c) => self.video.width = c.visible_width(),
+            ArcadeMachine::Cps3(c) => self.video.resize_cps3(c.width()),
+            _ => {}
+        }
         if let Some(rgb) = self.system.machine().frame_rgb() {
             self.video.restore_rgb(rgb);
         } else {
             self.video.restore(picture);
         }
-        for (id, bytes) in save_images(self.system.machine()) {
-            self.saves.restored(id, bytes, lineage);
+        self.save_media(Some(lineage));
+    }
+
+    fn save_media(&mut self, restored: Option<Lineage>) {
+        if restored == Some(Lineage::Retained) {
+            return;
+        }
+        let mut record = |id, bytes: &[u8]| match restored {
+            Some(lineage) => self.saves.restored(id, bytes, lineage),
+            None => self.saves.confirm(id, bytes),
+        };
+        let machine = self.system.machine();
+        if let Some(id) = cabinet_save(machine.game()) {
+            record(id, machine.nvram());
+        }
+        if let Some(bytes) = machine.eeprom() {
+            record(EEPROM, bytes);
+        }
+        if let ArcadeMachine::Cps3(board) = machine {
+            if let Some(fram) = board.fram() {
+                record(CPS3_FRAM, fram);
+            }
+            if restored.is_some() || self.flash_revision != board.flash_revision() {
+                record(CPS3_SIMMS, &board.simms());
+                self.flash_revision = board.flash_revision();
+            }
         }
     }
 
     fn advance(&mut self) -> Result<(), StopReason> {
         let from = self.cut();
-        let next = from
-            .edge
-            .checked_add(self.frame_ticks - from.edge % self.frame_ticks)
+        let next = self
+            .system
+            .machine()
+            .game()
+            .driver
+            .next_frame(from.edge)
             .ok_or_else(|| stopped(from, from))?;
         let target = Time::arcade(next);
         self.video.samples.clear();
@@ -218,6 +328,10 @@ impl ArcadeSession {
     }
 }
 impl CoreSession for ArcadeSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }
@@ -228,7 +342,11 @@ impl CoreSession for ArcadeSession {
         AvInfo {
             width: self.video.width.into(),
             height: self.video.height.into(),
-            max_width: self.video.width.into(),
+            max_width: if matches!(self.system.machine(), ArcadeMachine::Cps3(_)) {
+                cps3::MAX_WIDTH.into()
+            } else {
+                self.video.pitch() / 4
+            },
             max_height: self.video.height.into(),
             aspect: self.video.aspect,
             fps: self.fps,
@@ -262,16 +380,29 @@ impl CoreSession for ArcadeSession {
         }
         let mut held = self.system.machine().inputs();
         match event.kind {
-            HostEventKind::Pad {
-                port: port @ 0..=1,
-                buttons,
-            } => held.players[port as usize].bits = devices::pad(buttons),
+            HostEventKind::Pad { port, buttons } if (port as usize) < self.players() => {
+                held.players[port as usize].bits = devices::pad(buttons);
+            }
             HostEventKind::Device { path, input } => {
                 admit_device(&*self, cut, event.at, path, &input)?;
                 let actions = input.actions;
+                if let ArcadeMachine::System32(c) = self.system.machine() {
+                    let mut panel = c.panel();
+                    if path == DevicePath::CONSOLE {
+                        panel.board_test = actions & (1 << devices::BOARD_TEST) != 0;
+                    } else if c.driving() {
+                        let byte = |i: usize| input.axes[i].to_le_bytes()[0];
+                        panel.steering = byte(0);
+                        panel.accelerator = byte(1);
+                        panel.brake = byte(2);
+                    }
+                    self.system
+                        .arcade_set_system32_panel(panel)
+                        .map_err(|_| EventError::Refused)?;
+                }
                 if path == DevicePath::CONSOLE {
                     held.switches.bits = actions.to_le_bytes()[0];
-                    for (i, p) in held.players[..2].iter_mut().enumerate() {
+                    for (i, p) in held.players[..self.players()].iter_mut().enumerate() {
                         p.bits &= !PlayerInput::START;
                         if actions & (1 << (8 + i)) != 0 {
                             p.bits |= PlayerInput::START;
@@ -307,19 +438,24 @@ impl CoreSession for ArcadeSession {
         let result = self.advance();
         let pcm = &self.video.samples;
         if ctl.audio && !pcm.is_empty() {
+            let scaled = u128::from(cut.edge) * u128::from(RATE);
+            let clock = u128::from(self.clock.get());
+            // CPS-2 samples on edge zero. Count edges strictly before
+            // this cut, including the first one of a partial period.
+            let first = match self.system.machine().game().driver.board_id {
+                BoardId::Cps2 => scaled.div_ceil(clock),
+                // CPS-3 emits after one full interval. An edge at the cut is pending.
+                BoardId::Cps3 => scaled.saturating_sub(1) / clock,
+                _ => scaled / clock,
+            };
             out.audio.push(PcmBatch {
-                first: u64::try_from(
-                    u128::from(cut.edge) * u128::from(RATE) / u128::from(self.clock.get()),
-                )
-                .unwrap_or(u64::MAX),
+                first: u64::try_from(first).unwrap_or(u64::MAX),
                 rate: PCM_RATE,
                 frames: pcm,
             });
         }
         if ctl.phase != ExecutionPhase::Speculative {
-            for (id, bytes) in save_images(self.system.machine()) {
-                self.saves.confirm(id, bytes);
-            }
+            self.save_media(None);
         }
         if let Err(stop) = result {
             return RunOutcome::Stopped(stop);
@@ -391,6 +527,30 @@ pub fn board_options(board: BoardId) -> Vec<OptionDef> {
     match board {
         BoardId::TestBoard => option_schema(),
         BoardId::Cps1 | BoardId::Model1 => dip_options(),
+        BoardId::Cps2 | BoardId::Cps3 => Vec::new(),
+        BoardId::Frogger => frogger::DIPS
+            .switches
+            .iter()
+            .enumerate()
+            .map(|(bit, switch)| OptionDef {
+                key: format!("arcade_{}", switch.key),
+                label: format!("Frogger DIP {bit}"),
+                description: String::new(),
+                category: None,
+                values: switch
+                    .settings
+                    .iter()
+                    .map(|setting| OptionValue {
+                        key: setting.key.into(),
+                        label: setting.key.into(),
+                    })
+                    .collect(),
+                default: "0".into(),
+                takes_effect_on_load: true,
+                enhancement: Some(EnhancementClass::Configuration),
+            })
+            .collect(),
+        BoardId::System32 => dip_options().into_iter().take(4).collect(),
     }
 }
 
@@ -468,7 +628,7 @@ impl OptionSet for ArcadeSession {
     fn value(&self, key: &str) -> Option<&str> {
         if matches!(
             self.system.machine().game().driver.board_id,
-            BoardId::Cps1 | BoardId::Model1
+            BoardId::Cps1 | BoardId::System32 | BoardId::Model1
         ) {
             let index = self.options.iter().position(|row| row.key == key)?;
             return Some(if self.dips[index / 8] & (1 << (index % 8)) == 0 {
@@ -477,11 +637,7 @@ impl OptionSet for ArcadeSession {
                 "off"
             });
         }
-        let switch_key = match key {
-            TEST_MODE => "test_mode",
-            COINAGE => "coinage",
-            _ => return None,
-        };
+        let switch_key = key.strip_prefix("arcade_")?;
         self.system
             .machine()
             .game()
@@ -504,13 +660,19 @@ impl OptionSet for ArcadeSession {
 
 impl PortSet for ArcadeSession {
     fn devices(&self, port: u32) -> &[PortDevice] {
-        if port < 2 { &self.ports } else { &[] }
+        // Match the static family declaration. Only device() and controls()
+        // describe the harness fitted to this particular cabinet.
+        match port {
+            0 => &self.ports,
+            1..=3 => &self.ports[..1],
+            _ => &[],
+        }
     }
     fn device(&self, port: u32) -> Option<u32> {
-        (port < 2).then_some(JOYSTICK)
+        ((port as usize) < self.players()).then_some(if self.driving() { WHEEL } else { JOYSTICK })
     }
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if port < 2 && device == JOYSTICK {
+        if self.device(port) == Some(device) {
             Ok(())
         } else {
             Err(ControlError::Unsupported)
@@ -518,14 +680,25 @@ impl PortSet for ArcadeSession {
     }
 
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
-        devices::controls(path)
+        if path == DevicePath::CONSOLE {
+            return Some(&devices::ARCADE_CABINET);
+        }
+        if path.sockets != [0; 3] || path.port as usize >= self.players() {
+            return None;
+        }
+        match path.port {
+            0 if self.driving() => Some(&devices::DRIVING),
+            2 => Some(&devices::ARCADE_P3),
+            3 => Some(&devices::ARCADE_P4),
+            _ => devices::controls(path),
+        }
     }
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
         self.controls(path)?;
         let held = self.system.machine().inputs();
         let actions = if path == DevicePath::CONSOLE {
             let mut actions = u32::from(held.switches.bits);
-            for (i, p) in held.players[..2].iter().enumerate() {
+            for (i, p) in held.players[..self.players()].iter().enumerate() {
                 if p.bits & PlayerInput::START != 0 {
                     actions |= 1 << (8 + i);
                 }
@@ -534,9 +707,20 @@ impl PortSet for ArcadeSession {
         } else {
             u32::from(held.players[path.port as usize].bits & !PlayerInput::START)
         };
-        Some(DeviceInput {
+        let mut sample = DeviceInput {
             actions,
             ..DeviceInput::default()
-        })
+        };
+        if let ArcadeMachine::System32(c) = self.system.machine() {
+            let panel = c.panel();
+            if path == DevicePath::CONSOLE {
+                sample.actions |= u32::from(panel.board_test) << devices::BOARD_TEST;
+            } else if c.driving() {
+                sample.axes[..3].copy_from_slice(
+                    &[panel.steering, panel.accelerator, panel.brake].map(i32::from),
+                );
+            }
+        }
+        Some(sample)
     }
 }

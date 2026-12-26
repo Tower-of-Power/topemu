@@ -1045,15 +1045,23 @@ impl Sio {
         self.external_low
     }
 
+    fn detached_low(&self) -> u8 {
+        let drive = self.drive();
+        self.external_low | (drive.mask.bits() & !drive.levels.bits())
+    }
+
+    /// Resolving without a shift would leave both pins and requests alone.
+    /// UART can start a queued transmit or deliver an IRQ even on stable pins.
+    #[must_use]
+    pub fn detached_settled(&self) -> bool {
+        self.mode() != Mode::Uart && self.pins_low == self.detached_low()
+    }
+
     pub fn resolve_detached(&mut self, at: MasterCycle, shift: bool) -> SioSignals {
-        let drive = self.drive();
-        let clock_low = (self.external_low | (drive.mask.bits() & !drive.levels.bits())) & 1 != 0;
         if shift {
-            self.present(clock_low);
+            self.present(self.detached_low() & 1 != 0);
         }
-        let drive = self.drive();
-        let levels = !(self.external_low | (drive.mask.bits() & !drive.levels.bits()));
-        self.receive(at, SioPins::from_bits(levels), shift)
+        self.receive(at, SioPins::from_bits(!self.detached_low()), shift)
     }
 
     pub fn present(&mut self, clock_low: bool) {
@@ -1380,6 +1388,23 @@ mod tests {
         let sig = sio.resolve_detached(MasterCycle(at), false);
         assert!(sio.valid(at));
         sig.serial_irq
+    }
+
+    #[test]
+    fn detached_settling_requires_stable_pins_and_no_uart() {
+        let mut sio = Sio::COLD;
+        write(&mut sio, 0x134, 0x8100);
+        assert!(sio.detached_settled());
+        sio.external(SioPins::from_bits(0b1011));
+        assert!(!sio.detached_settled());
+        let edge = sio.resolve_detached(MasterCycle(1), false);
+        assert!(edge.serial_irq && edge.gpio_si_wake);
+        assert!(sio.detached_settled());
+        assert!(!sio.resolve_detached(MasterCycle(2), false).serial_irq);
+
+        let mut uart = Sio::COLD;
+        write(&mut uart, 0x128, u32::from(UART_MODE));
+        assert!(!uart.detached_settled());
     }
 
     /// The register read suite of mgba-emu's test ROM, measured without a

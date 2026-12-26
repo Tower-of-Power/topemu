@@ -371,6 +371,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         id,
                         source: game.source.clone(),
                         family: game.family,
+                        neogeo_key: game
+                            .details
+                            .neogeo
+                            .as_ref()
+                            .map(|set| top_runtime::content_key::neogeo_set(&set.set)),
                         disc,
                         media: hashes::Media::Read,
                     })

@@ -940,6 +940,8 @@ fn the_quick_menu_resumes_loads_and_asks_before_quitting() {
 #[test]
 #[allow(clippy::too_many_lines)] // Both panels, press by press.
 fn controllers_and_display_change_the_running_game() {
+    use top_gfx::hdr::AutoHdrMode;
+    use top_ui::settings::{HdrEdit, SettingsEdit};
     let players = [
         PlayerCard {
             port: 0,
@@ -968,6 +970,8 @@ fn controllers_and_display_change_the_running_game() {
         display: DisplayModel {
             integer_scaling: false,
             shader: Some("Scanlines"),
+            auto_hdr: Some(AutoHdrMode::Balanced),
+            hdr_note: Some("SDR fallback"),
         },
         ..Front::new(3)
     };
@@ -1031,4 +1035,19 @@ fn controllers_and_display_change_the_running_game() {
         at(ShelfKey::Options, ItemKey::Display(DisplayOption::Shader)),
         "Left and Right change the preset, not the focus"
     );
+    room.play(front, &[PadAction::Down]);
+    let (_, living, tree) = room.play(front, &[PadAction::Left]);
+    assert!(room.says("SDR fallback"));
+    check(&room, &tree, "Auto HDR");
+    assert_eq!(
+        living.edits,
+        [SettingsEdit::Hdr(HdrEdit::Mode(AutoHdrMode::Subtle))]
+    );
+    for action in [PadAction::Right, PadAction::Confirm] {
+        let (_, living, _) = room.play(front, &[action]);
+        assert_eq!(
+            living.edits,
+            [SettingsEdit::Hdr(HdrEdit::Mode(AutoHdrMode::Vivid))]
+        );
+    }
 }

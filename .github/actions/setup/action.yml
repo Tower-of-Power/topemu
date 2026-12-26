@@ -39,6 +39,15 @@ runs:
           libasound2-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
           libdbus-1-dev libibus-1.0-dev libdecor-0-dev
 
+    - name: Provide software Vulkan for the SDL GPU shader comparison
+      if: >-
+        runner.os == 'Linux' && env.SELECT == 'blocking' &&
+        (env.SELECTION == 'all()' || contains(env.SELECTION, 'package(=top-gfx-sdl)'))
+      shell: bash
+      run: |
+        sudo apt-get install -qy --no-install-recommends libvulkan1 mesa-vulkan-drivers
+        echo 'TOP_REQUIRE_VULKAN=1' >> "$GITHUB_ENV"
+
     - name: Install cargo-nextest
       if: inputs.nextest == 'true' && runner.os == 'Linux'
       shell: bash

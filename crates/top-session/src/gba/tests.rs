@@ -256,8 +256,14 @@ fn cold_movie_records_save_clock_sensor_and_live_mutation() {
 
 #[test]
 fn rollback_only_releases_contiguous_actual_fields_and_resyncs() {
-    let session = launch(1);
-    let peer = session.movie_manifest();
+    let mut session = launch(1);
+    let peer = session.netplay_identity().unwrap();
+    let mut changed = peer.clone();
+    changed.initial_state ^= 1;
+    assert!(matches!(
+        GbaNetplay::new(launch(2), &changed, GbaNetplayPolicy::default()),
+        Err(GbaNetplayError::Incompatible)
+    ));
     let mut driver = GbaNetplay::new(session, &peer, GbaNetplayPolicy::default()).unwrap();
     driver.advance(&[keys(1)], false).unwrap();
     driver.advance(&[keys(2)], false).unwrap();

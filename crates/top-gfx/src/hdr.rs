@@ -49,6 +49,15 @@ pub enum HdrOutputSpace {
     Hdr10Pq,
 }
 
+/// Display preferences. An unset paper white uses the reference white
+/// (native white on EDR). An explicit peak can only lower the display limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HdrSettings {
+    pub mode: AutoHdrMode,
+    pub paper_white_nits: Option<u16>,
+    pub peak_nits: Option<u16>,
+}
+
 /// Display light in cd/m². On a relative EDR display use paper white times
 /// the reported headroom as the peak, and keep the output relative.
 #[derive(Clone, Copy, Debug, PartialEq)]

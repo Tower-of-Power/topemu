@@ -398,6 +398,12 @@ impl From<Game> for Entry {
 }
 
 impl Entry {
+    /// A clone picker must stay on the selected launch path, even in All Games.
+    fn version_group(&self) -> Option<(System, &str)> {
+        let set = self.game.details.neogeo.as_ref()?;
+        Some((self.game.catalogue_system, set.group_key()))
+    }
+
     fn database<'a>(&self, database: &'a Database) -> Option<&'a DatabaseGame> {
         let hash = self.game.sha1?;
         match self.game.catalogue_system {
@@ -614,7 +620,7 @@ pub struct GameList {
     regions: BTreeSet<String>,
     visible_games: Vec<GameId>,
     focus: ListFocus<GameId>,
-    version_selection: BTreeMap<String, GameId>,
+    version_selection: BTreeMap<(System, String), GameId>,
     changed: bool,
     status: LibraryStatus,
     scan_progress: Option<String>,
@@ -1501,13 +1507,10 @@ impl GameList {
             ui.ctx().request_repaint();
         }
         if let Some(next_id) = output.select_version
-            && let Some(group) = self
-                .entries
-                .get(&next_id)
-                .and_then(|entry| entry.game.details.neogeo.as_ref())
-                .map(|meta| meta.group_key().to_owned())
+            && let Some((system, group)) = self.entries.get(&next_id).and_then(Entry::version_group)
         {
-            self.version_selection.insert(group, next_id);
+            self.version_selection
+                .insert((system, group.to_owned()), next_id);
             self.focus.request(next_id);
             self.details_game = Some(next_id);
             self.changed = true;
@@ -1529,12 +1532,7 @@ impl GameList {
     }
 
     fn version_choices(&self, selected: GameId) -> Vec<sidebar::VersionChoice> {
-        let Some(group) = self
-            .entries
-            .get(&selected)
-            .and_then(|entry| entry.game.details.neogeo.as_ref())
-            .map(NeoGeoEntry::group_key)
-        else {
+        let Some(group) = self.entries.get(&selected).and_then(Entry::version_group) else {
             return Vec::new();
         };
         let mut versions: Vec<_> = self
@@ -1542,7 +1540,7 @@ impl GameList {
             .iter()
             .filter_map(|(&id, entry)| {
                 let meta = entry.game.details.neogeo.as_ref()?;
-                (meta.group_key() == group).then(|| sidebar::VersionChoice {
+                (entry.version_group() == Some(group)).then(|| sidebar::VersionChoice {
                     id,
                     label: meta.set.clone(),
                     support: meta.support.clone(),
@@ -2532,7 +2530,7 @@ impl GameList {
         let query = self.filter.text.to_lowercase();
         self.rows.clear();
         let asks_for_folder = self.asks_for_folder();
-        let mut grouped: BTreeMap<String, Vec<GameId>> = BTreeMap::new();
+        let mut grouped: BTreeMap<(System, String), Vec<GameId>> = BTreeMap::new();
         let mut ungrouped = Vec::new();
         for (&id, entry) in &self.entries {
             if asks_for_folder
@@ -2541,9 +2539,9 @@ impl GameList {
             {
                 continue;
             }
-            if let Some(meta) = &entry.game.details.neogeo {
+            if let Some((system, group)) = entry.version_group() {
                 grouped
-                    .entry(meta.group_key().to_owned())
+                    .entry((system, group.to_owned()))
                     .or_default()
                     .push(id);
             } else {
@@ -3459,6 +3457,45 @@ mod tests {
         list.set_games(games);
         list.refresh();
         list
+    }
+
+    #[test]
+    fn neogeo_version_choices_and_selection_stay_in_their_system() {
+        let set = |id, system, clone: bool| {
+            let mut game = played(id, system, None);
+            game.title = "Shared".into();
+            game.details.neogeo = Some(NeoGeoEntry {
+                set: if clone { "clone" } else { "parent" }.into(),
+                parent: clone.then(|| "parent".into()),
+                ..Default::default()
+            });
+            game
+        };
+        let mut list = grid_list([
+            set(1, System::NeoGeo, false),
+            set(2, System::Arcade, false),
+            set(3, System::NeoGeo, true),
+            set(4, System::Arcade, true),
+        ]);
+        assert_eq!(list.rows, [GameId(1), GameId(2)]);
+        let versions = |id| {
+            list.version_choices(GameId(id))
+                .into_iter()
+                .map(|choice| choice.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(versions(1), [GameId(1), GameId(3)]);
+        assert_eq!(versions(2), [GameId(2), GameId(4)]);
+        list.version_selection
+            .insert((System::Arcade, "parent".into()), GameId(4));
+        list.choose_system(System::Arcade);
+        assert_eq!(list.rows, [GameId(4)]);
+        assert_eq!(list.selection(), Some(GameId(4)));
+        list.choose_system(System::NeoGeo);
+        assert_eq!(list.rows, [GameId(1)]);
+        assert_eq!(list.selection(), Some(GameId(1)));
+        list.choose_system(System::All);
+        assert_eq!(list.rows, [GameId(1), GameId(4)]);
     }
 
     /// The shelf lists at most five played games, most recent first, and

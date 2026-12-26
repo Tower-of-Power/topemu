@@ -4,7 +4,7 @@
 
 use crate::{
     ArcadeMachine as Machine, BoardId, CabinetInput, LoadedRegions, Parameters, Scalars, Sink,
-    drivers::model1, state::Hardware, test_board,
+    drivers::model1, frogger, test_board,
 };
 use core::num::NonZeroU64;
 use top_core::{
@@ -56,6 +56,12 @@ impl Arcade {
         if eeprom.is_some() && game.driver.board_id != BoardId::Model1 {
             return Err(StateError::InvalidScalar);
         }
+        if crate::REGISTRY
+            .game(game.set.set_name)
+            .is_some_and(|known| known.driver.board_id != game.driver.board_id)
+        {
+            return Err(StateError::Identity);
+        }
         let banks = game.driver.dips;
         if banks.len() != dips.len()
             || !banks
@@ -69,12 +75,35 @@ impl Arcade {
             (BoardId::TestBoard, [bank]) => {
                 Self::power_on(BoardId::TestBoard, regions, *bank, kept, instance)
             }
+            (BoardId::System32, [bank]) => Self::start(
+                Machine::System32(crate::drivers::system32::Cabinet::new(
+                    game, regions, *bank, kept,
+                )?),
+                instance,
+            ),
             (BoardId::Cps1, [a, b, c]) if kept.is_none() => Self::start(
                 Machine::Cps1(crate::drivers::cps1::Cabinet::new(
                     game,
                     regions,
                     [*a, *b, *c],
                 )?),
+                instance,
+            ),
+            (BoardId::Cps2, []) => Self::start(
+                Machine::Cps2(crate::drivers::cps2::Cabinet::new(game, regions, kept)?),
+                instance,
+            ),
+            (BoardId::Cps3, []) => Self::from_cps3(
+                game,
+                regions,
+                crate::drivers::cps3::Saves {
+                    eeprom: kept,
+                    ..Default::default()
+                },
+                instance,
+            ),
+            (BoardId::Frogger, [bank]) if kept.is_none() => Self::start(
+                Machine::Frogger(frogger::Frogger::new(game, regions, *bank)?),
                 instance,
             ),
             (BoardId::Model1, [a, b, c]) => Self::start(
@@ -91,6 +120,22 @@ impl Arcade {
         }
     }
 
+    /// Mount the cabinet settings and cartridge images before the first SH-2 edge.
+    ///
+    /// # Errors
+    /// Rejects unsupported cartridges, mismatched regions and invalid saves.
+    pub fn from_cps3(
+        game: &'static crate::GameDef,
+        regions: &LoadedRegions,
+        saves: crate::drivers::cps3::Saves<'_>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, StateError> {
+        Self::start(
+            Machine::Cps3(crate::drivers::cps3::Cabinet::new(game, regions, saves)?),
+            instance,
+        )
+    }
+
     /// Start a driver on its own time grid with verified regions and battery.
     ///
     /// # Errors
@@ -103,7 +148,12 @@ impl Arcade {
         instance: NonZeroU64,
     ) -> Result<System<Self>, StateError> {
         let machine = match board {
-            BoardId::Cps1 | BoardId::Model1 => return Err(StateError::InvalidScalar),
+            BoardId::Cps1 | BoardId::Cps2 | BoardId::Cps3 | BoardId::System32 | BoardId::Model1 => {
+                return Err(StateError::InvalidScalar);
+            }
+            BoardId::Frogger => {
+                return Self::from_game(&frogger::GAME, regions, &[dips], kept, instance);
+            }
             BoardId::TestBoard => {
                 if !test_board::DIPS.accepts(dips) {
                     return Err(StateError::InvalidScalar);
@@ -112,8 +162,12 @@ impl Arcade {
                     Some(bytes) => bytes.try_into().map_err(|_| StateError::InvalidScalar)?,
                     None => [0; test_board::NVRAM_LEN],
                 };
-                let params =
-                    Parameters::new(test_board::GAME.driver, &[dips], regions, Hardware::Test);
+                let params = Parameters::new(
+                    test_board::GAME.driver,
+                    &[dips],
+                    regions,
+                    crate::state::DriverConfig::Test,
+                );
                 Machine::TestBoard(test_board::TestBoard::new(&params, nvram))
             }
         };
@@ -131,6 +185,13 @@ impl Arcade {
 impl Composition for Arcade {
     type Machine = Machine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Arcade;
+    fn reference_bounds(machine: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        (from.domain == DomainId::Arcade
+            && target.domain == DomainId::Arcade
+            && from.edge <= target.edge
+            && (!matches!(machine, Machine::Cps3(_)) || target.edge <= top_arcade_cps3::HORIZON))
+            .then_some((from.edge, target.edge))
+    }
     fn table(_: TableKind) -> &'static ResourceTable {
         &TABLE
     }
@@ -162,6 +223,15 @@ pub trait ArcadeExt {
     /// # Errors
     /// Refuses a provisional machine or undefined player bits.
     fn arcade_set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError>;
+
+    /// Sample the System 32 board test contact and driving axes at this cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or a different board.
+    fn arcade_set_system32_panel(
+        &mut self,
+        panel: crate::drivers::system32::Panel,
+    ) -> Result<(), StateError>;
 
     /// Sample the wheel and pedals at the current published cut.
     ///
@@ -249,6 +319,19 @@ pub trait ArcadeExt {
 }
 
 impl ArcadeExt for System<Arcade> {
+    fn arcade_set_system32_panel(
+        &mut self,
+        panel: crate::drivers::system32::Panel,
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let Machine::System32(c) = machine else {
+                return Err(StateError::Identity);
+            };
+            c.set_panel(panel);
+            Ok(())
+        })
+    }
+
     fn arcade_set_inputs(&mut self, inputs: CabinetInput) -> Result<(), StateError> {
         self.access(&owner::KEY)
             .admit(|machine| machine.set_inputs(inputs))

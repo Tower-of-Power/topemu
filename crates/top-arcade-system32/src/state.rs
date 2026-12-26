@@ -15,6 +15,7 @@ use crate::{
 use core::num::NonZeroU32;
 use top_eeprom_93c46::{Eeprom93c46, Organization, State as Serial, Timing};
 use top_opn2::{Config as FmConfig, Opn2, Opn2State};
+use top_state::file::{self, Schema, Visitor};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
 use top_time::{DomainId, Time};
 use top_v60::V60;
@@ -79,7 +80,96 @@ pub struct Scalars {
     serial: Serial,
 }
 
+/// Board-owned AS32 fields. File images give the fitted chips their own
+/// schemas. In particular, a Z80 instruction must use a stable form address.
+#[derive(Clone, Copy, Pod)]
+pub struct Registers {
+    #[id(1)]
+    config: Config,
+    #[id(2)]
+    clock: Clock,
+    #[id(3)]
+    irq: [u8; 12],
+    #[id(4)]
+    video: Control,
+    #[id(5)]
+    io: Pins,
+    #[id(6)]
+    audio: audio::Registers,
+}
+
+fn chip<S: Stateful>(
+    path: [u8; 4],
+    state: &mut S::Scalars,
+    visitor: &mut impl Visitor,
+) -> Result<(), file::Error> {
+    visitor.instance(
+        path,
+        &Schema {
+            tag: S::CHUNK,
+            version: S::VERSION,
+            previous: None,
+        },
+        state,
+    )
+}
+
 impl Scalars {
+    fn registers(&self) -> Registers {
+        Registers {
+            config: self.config,
+            clock: self.clock,
+            irq: self.irq,
+            video: self.video,
+            io: self.io,
+            audio: self.audio,
+        }
+    }
+
+    /// Visit the board and each chip in path order (System 32 plan §2).
+    ///
+    /// # Errors
+    /// Propagates incompatible layouts and continuation addresses.
+    pub fn visit_file(&mut self, visitor: &mut impl Visitor) -> Result<(), file::Error> {
+        let mut regs = self.registers();
+        visitor.instance(
+            [1, 0, 0, 0],
+            &Schema {
+                tag: Board::CHUNK,
+                version: Board::VERSION,
+                previous: None,
+            },
+            &mut regs,
+        )?;
+        self.config = regs.config;
+        self.clock = regs.clock;
+        self.irq = regs.irq;
+        self.video = regs.video;
+        self.io = regs.io;
+        self.audio = regs.audio;
+        chip::<Eeprom93c46>([3, 0, 0, 0], &mut self.serial, visitor)?;
+        chip::<V60>([5, 0, 0, 0], &mut self.main, visitor)?;
+        self.z80.visit_file([6, 0, 0, 0], visitor)?;
+        chip::<Opn2>([7, 0, 0, 0], &mut self.fm[0], visitor)?;
+        chip::<Opn2>([7, 0, 1, 0], &mut self.fm[1], visitor)
+    }
+
+    pub fn hashes(&self, mut visit: impl FnMut([u8; 4], [u8; 4], u64)) {
+        macro_rules! hash {
+            ($unit:literal, $instance:literal, $chip:ty, $value:expr) => {{
+                let path = [$unit, 0, $instance, 0];
+                let tag = <$chip>::CHUNK;
+                visit(path, tag, top_state::scalar_hash(path, tag, $value));
+            }};
+        }
+        hash!(1, 0, Board, &self.registers());
+        hash!(3, 0, Eeprom93c46, &self.serial);
+        hash!(5, 0, V60, &self.main);
+        hash!(6, 0, Z80, &self.z80);
+        hash!(7, 0, Opn2, &self.fm[0]);
+        hash!(7, 1, Opn2, &self.fm[1]);
+    }
+
     #[must_use]
     pub const fn tick(&self) -> u64 {
         self.clock.tick

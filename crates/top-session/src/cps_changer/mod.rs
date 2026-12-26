@@ -68,6 +68,7 @@ impl CpsChangerSession {
                 width: 384,
                 height: 224,
                 aspect: ASPECT,
+                orientation: game.driver.screen.orientation,
                 pixels: vec![0; WIDTH * HEIGHT * 4].into(),
                 samples: Vec::new(),
             },
@@ -90,6 +91,9 @@ impl CpsChangerSession {
     #[must_use]
     pub const fn cut(&self) -> Time {
         self.system.cut()
+    }
+    fn frame_number(&self) -> u64 {
+        self.cut().edge.saturating_sub(1) / self.frame_ticks
     }
     #[must_use]
     pub fn pause_handle(&self) -> PauseHandle {
@@ -126,6 +130,10 @@ impl CpsChangerSession {
     }
 }
 impl CoreSession for CpsChangerSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

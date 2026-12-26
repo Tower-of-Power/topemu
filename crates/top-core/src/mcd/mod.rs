@@ -474,6 +474,7 @@ mod file;
 pub use file::CdFileTools;
 mod gate;
 mod graphics;
+mod observation;
 
 mod pcm;
 pub use pcm::CONTRACT_VERSION as PCM_CONTRACT_VERSION;
@@ -522,7 +523,7 @@ const BEHAVIOUR_EPOCH: u32 = 29;
 const MD_EPOCH: Epoch = Epoch::new(0, 0, 1, 1, 0).unwrap();
 
 pub(crate) const SUB_MASTER: u8 = sub::SUB;
-pub(crate) use sub::{SUB_ACTIVITY, SUB_PROBE_RULES};
+pub(crate) use sub::SUB_ACTIVITY;
 
 pub(crate) const MD: ClockDef = ClockDef {
     domain: DomainId::Md,
@@ -816,6 +817,8 @@ impl CdLink {
 pub struct MegaCdUnit {
     pub(crate) island: CdIsland,
     pub(crate) link: CdLink,
+    // Reusable observer scratch, outside scalar and block traversal.
+    observations: Option<crate::run::ObservationBank>,
 }
 
 impl MegaCdUnit {
@@ -3732,7 +3735,7 @@ impl System<MdCd> {
             strict,
             word,
         };
-        let mut c = Island::new(config.media(inserted));
+        let mut c = Island::new(config.media(inserted), &config.timebase());
         c.inserted = inserted;
         if cd_board == CdBoard::SegaPac {
             c.pac = Some(Bridge::default());
@@ -3742,6 +3745,7 @@ impl System<MdCd> {
             md,
             slot: md::ConsoleSlot,
             expansion: MegaCdUnit {
+                observations: None,
                 island: CdIsland {
                     c,
                     next_sub: 0,

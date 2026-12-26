@@ -99,6 +99,18 @@ pub(super) struct FileEntry {
 }
 
 impl FileEntry {
+    /// Also expand older snapshots, which can be displayed without rescanning.
+    pub(super) fn add_mvs_row(&mut self) {
+        if let [game] = self.games.as_slice()
+            && game.family == Some(top_content::Family::NeoGeo)
+            && game.supports_mvs_row()
+        {
+            let mut cabinet = game.clone();
+            cabinet.family = Some(top_content::Family::Arcade);
+            self.games.push(cabinet);
+        }
+    }
+
     /// How many of the file's games the library lists.
     pub(super) fn listed(&self) -> usize {
         self.games.iter().filter(|game| game.is_listed()).count()
@@ -130,12 +142,13 @@ pub(super) fn read(path: &Path, roots: &[PathBuf]) -> Option<(Files, Vec<PathBuf
         .filter(|path| roots.contains(path))
         .collect();
     let mut files = Files::new();
-    for (path, entry) in snapshot.files {
+    for (path, mut entry) in snapshot.files {
         let path = PathBuf::from(path);
         if entry.games.iter().any(|game| game.source.path != path) {
             return None;
         }
         if roots.iter().any(|root| path.starts_with(root)) {
+            entry.add_mvs_row();
             files.insert(path, Arc::new(entry));
         }
     }

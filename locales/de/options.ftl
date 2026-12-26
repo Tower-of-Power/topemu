@@ -227,6 +227,43 @@ option-md-psg-tone-2 = PSG-Ton 2
 # Context: Mega Drive Audio tab (advanced), switch that mutes or plays the PSG noise channel. Room: ~24 characters.
 option-md-psg-noise = PSG-Rauschen
 
+## Auto HDR
+
+# Context: Global Video page and living room. Feature name for extending game highlights on HDR displays.
+option-auto-hdr = Auto HDR
+# Context: Auto HDR mode that keeps the SDR output.
+option-auto-hdr-off = Aus
+# Context: Gentlest Auto HDR mode.
+option-auto-hdr-subtle = Dezent
+# Context: Medium Auto HDR mode.
+option-auto-hdr-balanced = Ausgewogen
+# Context: Strongest Auto HDR mode.
+option-auto-hdr-vivid = Kräftig
+# Context: Auto HDR control on the global Video page. The picture stays SDR when the display has no usable headroom.
+option-auto-hdr-help = Helle Details im Spiel auf einem HDR-Display verstärken. Schatten und Mitteltöne bleiben unverändert.
+# Context: Reference brightness of white in ordinary SDR content.
+option-auto-hdr-white = Papierweiß
+# Context: Brightness reference for SDR. On macOS the system controls the absolute brightness.
+option-auto-hdr-white-help = Automatisch entspricht 203 Nits. Unter macOS steht 203 für das SDR-Weiß des Systems.
+# Context: Upper limit on highlight brightness in nits.
+option-auto-hdr-peak = Spitzenhelligkeit
+# Context: The brightness cap can only reduce the live display peak.
+option-auto-hdr-peak-help = Automatisch folgt dem Display. Ein niedrigerer Grenzwert dämpft helle Blitze.
+# Context: Default reference white or live display peak, depending on the row.
+option-auto-hdr-auto = Automatisch
+# Context: Brightness choice. $nits is the numeric luminance in cd/m².
+option-auto-hdr-nits = { $nits } Nits
+# Context: Auto HDR was requested but the chosen white, display or renderer has no usable HDR output.
+option-auto-hdr-sdr = SDR · HDR ist mit diesem Display, Renderer oder Papierweißwert nicht verfügbar.
+# Context: An OpenGL preset takes precedence over Auto HDR.
+option-auto-hdr-shader = SDR · Schalte das OpenGL-Shader-Preset aus, um Auto HDR zu nutzen.
+# Context: The user set the peak at or below reference white.
+option-auto-hdr-limit = SDR · Für HDR muss die Spitzenhelligkeit über dem Papierweiß liegen.
+# Context: Negotiated floating-point output. $headroom is the peak divided by reference white.
+option-auto-hdr-linear = Lineares HDR · Bis zum { $headroom }-Fachen des Papierweißes
+# Context: Negotiated HDR10 output. $headroom is the peak divided by reference white.
+option-auto-hdr-pq = HDR10 PQ · Bis zum { $headroom }-Fachen des Papierweißes
+
 ## Desktop rows: shader presets, dither blending, diagnostics.
 
 # Context: Video tab of every system, the shader preset drawn over the game picture. Room: ~24 characters.
@@ -1265,3 +1302,28 @@ option-jag-run-ahead-0 = Aus
 option-jag-run-ahead-1 = 1 Halbbild
 # Context: Value of Run-ahead: two fields.
 option-jag-run-ahead-2 = 2 Halbbilder
+
+# Context: System settings, profile selector. Room: ~28 characters.
+execution-profile = Ausführungsprofil
+# Context: Reference model. Room: ~12 characters.
+execution-exact = Exakt
+# Context: Qualified lighter profile. Room: ~12 characters.
+execution-play = Spielen
+# Context: Lightest profile. Room: ~12 characters.
+execution-fast = Schnell
+# Context: System settings, below the profile selector.
+execution-help = Exakt verwendet das Referenzmodell. Leichtere Profile brauchen weniger Rechenzeit. Änderungen gelten ab dem nächsten Start.
+# Context: Disabled selector or stale request during a locked session.
+execution-locked = Beende zuerst den Hardcore-Modus, die Filmaufnahme oder -wiedergabe und das vernetzte Spiel.
+# Context: Warning before a cold restart. Only durable in-game saves survive.
+execution-restart-help = Nur Spielstände im Spiel bleiben erhalten. Fortschritt ohne Speichern und Daten zum Zurückspulen gehen verloren.
+# Context: Button that flushes save media before a cold restart.
+execution-restart = Batteriedaten sichern & neu starten
+# Context: Button that stores a game preference without restarting.
+execution-next = Beim nächsten Start anwenden
+# Context: System-wide checkbox. $system is the console name.
+execution-mute = Keine leichteren Profile für { $system } vorschlagen
+# Context: Explicit launch refusal. $profile is the requested profile.
+execution-unavailable = Das Profil „{ $profile }“ ist in dieser Version für diese Hardware nicht verfügbar. Wähle Exakt oder eine kompatible Version.
+# Context: Config warning. $profile is the stored value and $key is the setting key.
+execution-fallback = Das gespeicherte Profil „{ $profile }“ für { $key } ist nicht verfügbar. Die Einstellung bleibt erhalten. Exakt wird verwendet.

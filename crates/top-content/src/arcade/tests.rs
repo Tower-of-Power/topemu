@@ -247,3 +247,115 @@ fn arcade_mvs_import_requires_verified_cabinet_firmware() {
         fs::remove_file(file).unwrap();
     }
 }
+
+#[test]
+fn cps3_archive_ancestry_never_inherits_a_disc_or_an_installed_chip() {
+    for (name, parent, chips, discs) in [
+        ("sfiii3", None, 0, 1),
+        ("sfiii3n", Some("sfiii3"), 40, 0),
+        ("jojoba", None, 32, 0),
+        ("jojobar1", Some("jojoba"), 0, 1),
+    ] {
+        let game = REGISTRY.game(name).unwrap();
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        assert_eq!(game.set.archive_parent, parent);
+        assert_eq!(layout.sets.len(), 1);
+        assert_eq!(layout.loads().len(), chips + 1);
+        assert_eq!(layout.disks.len(), discs);
+        let mut sockets = std::collections::BTreeSet::new();
+        for (i, load) in layout.loads().iter().enumerate() {
+            assert!(sockets.insert(load.entry.region));
+            assert_eq!(load.entry.op, LoadOp::Raw);
+            let signature = load.signature.unwrap();
+            assert_eq!(signature.length, if i == 0 { 0x8_0000 } else { 0x20_0000 });
+            assert_ne!(signature.crc32, 0);
+            assert_ne!(signature.sha1, [0; 20]);
+        }
+        assert!(
+            layout
+                .disks
+                .iter()
+                .all(|d| d.kind == ChdKind::CdRom && !d.writable)
+        );
+    }
+}
+
+#[test]
+fn archive_parent_finds_renamed_members_across_split_merged_and_seven_zip_sets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let parent = registry().game("parent").unwrap();
+    let child = Box::leak(Box::new(RomSetDef {
+        archive_parent: Some("parent"),
+        regions: parent.set.regions,
+        entries: Box::leak(Box::new([
+            entry("socket-a", 0, b"copy"),
+            entry("socket-b", 4, b"both"),
+        ])),
+        ..RomSetDef::empty("preinstalled")
+    }));
+    let sets = Box::leak(Box::new(DriverRegistry {
+        games: Box::leak(Box::new([
+            GameDef { set: child, ..GAME },
+            GameDef {
+                title: parent.title,
+                driver: parent.driver,
+                set: parent.set,
+            },
+        ])),
+        auxiliary: registry().auxiliary,
+    }));
+    let merged = root.join("parent.zip");
+    let split = root.join("preinstalled.zip");
+    zip(&merged, &[("shared", b"both")]);
+    zip(&split, &[("renamed", b"copy")]);
+    let first = resolve(sets, &split, root, None).unwrap();
+    assert_eq!(first.members.len(), 2);
+    zip(&merged, &[("shared", b"both"), ("child/renamed", b"copy")]);
+    let second = resolve(sets, &merged, root, Some("preinstalled")).unwrap();
+    assert_eq!(first.members, second.members);
+    fs::remove_file(merged).unwrap();
+    let seven = root.join("preinstalled.7z");
+    let mut writer = ArchiveWriter::new(File::create(&seven).unwrap()).unwrap();
+    for (name, part) in [("a", &b"copy"[..]), ("b", &b"both"[..])] {
+        writer
+            .push_archive_entry(ArchiveEntry::new_file(name), Some(part))
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    assert_eq!(
+        first.members,
+        resolve(sets, &seven, root, None).unwrap().members
+    );
+    let loose = root.join("preinstalled");
+    fs::create_dir(&loose).unwrap();
+    fs::write(loose.join("socket-a"), b"copy").unwrap();
+    fs::write(loose.join("socket-b"), b"both").unwrap();
+    assert_eq!(
+        first.members,
+        resolve(sets, &loose, root, None).unwrap().members
+    );
+}
+
+#[test]
+fn cps3_marker_needs_exact_bytes_and_cannot_supply_a_retail_cartridge() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("cps3_test.arc");
+    fs::write(&path, b"cps3_test").unwrap();
+    assert!(matches!(
+        resolve(&REGISTRY, &path, root, None),
+        Err(Error::InvalidMarker)
+    ));
+    let archive = root.join("renamed.zip");
+    zip(&archive, &[("board.arc", CPS3_MARKER)]);
+    let set = resolve(&REGISTRY, &archive, root, None).unwrap();
+    assert_eq!(set.game.set.set_name, "cps3_test");
+    assert!(set.members.is_empty());
+    assert!(resolve(&REGISTRY, &archive, root, Some("sfiii3n")).is_err());
+    zip(
+        &archive,
+        &[("test.arc", MARKER), ("other.arc", CPS3_MARKER)],
+    );
+    assert!(scan(&REGISTRY, &archive).is_none());
+}

@@ -2,6 +2,8 @@
 //! Processor, instruction dispatch and effective-address sequencer.
 //!
 //! The machine calls [`Cpu::run`] and [`Cpu::complete_waiting_transfer`].
+//! For a breakpoint acknowledge with no responder the board calls
+//! [`Cpu::reject_breakpoint`] in place of completing a read.
 //! The open transfer lives in [`Cpu::bus`]. A cut saves [`Cpu`]; resume
 //! continues from those bytes and never restarts an instruction or a
 //! transfer. (ADR-0057 section 5.)
@@ -11,8 +13,9 @@
 //! sees the access. It closes the cycle and, if bytes remain, opens the
 //! next cycle of the same operand. (ADR-0057 sections 5.2 and 5.3.)
 //!
-//! [`Cpu::run`] returns early only when a transfer opens. A later call
-//! while that transfer still waits lets the clocks pass and does the
+//! [`Cpu::run`] returns early when a transfer opens or the external
+//! [`Cpu::reset_output`] changes. A later call while a transfer still
+//! waits lets the clocks pass and does the
 //! internal work that can overlap the wait; the bus stays blocked.
 //! `run` does not stop when the open transfer starts to wait, so the
 //! machine must bound `n` with the `clocks_left` of the opened transfer.
@@ -24,13 +27,12 @@
 //! Interrupt level and the acknowledge cycle are C-18. [`Cpu::begin_reset`]
 //! starts the reset exception: the registers take the reset values, then
 //! the two long words at addresses 0 and 4 become the interrupt stack
-//! pointer and the program counter. [`Cpu::take_exception`] stacks a
-//! format `$0`, `$2` or boundary address-error `$A` frame and reads
-//! the vector through `VBR`. [`Cpu::begin_rte`] restores formats `$0`
-//! and `$2`. A rejected frame stays on
-//! the stack, and the format-error or privilege frame stacks the
-//! address of `RTE`. Bus error is a separate machine call and belongs
-//! to C-17; this form has no such input.
+//! pointer and the program counter. Reset fills all three pipe stages
+//! before executing the first opcode (official \[1] §6.1.1, pp. 6-4–6-5,
+//! fig. 6-1). [`Cpu::take_exception`] and [`Cpu::take_interrupt`]
+//! stack the frames described in [`crate::exception`]. [`Cpu::begin_rte`]
+//! consumes throwaway frames and restores formats `$0`, `$2` and `$9`.
+//! General bus fault recovery belongs to C-17.
 //!
 //! [`Cpu::pending`] holds the saved fields those later steps need. Each
 //! field names its step in [`crate::pending`]. `reset_step` and the
@@ -45,12 +47,13 @@
 //!
 //! 1. A resolve step costs one clock more when it overlaps a transfer;
 //!    C-21 replaces these counts.
-//! 2. Dispatch covers bit, bit-field, decimal, program control, atomic
-//!    and bounds-check instructions. Other
+//! 2. Dispatch covers bit, bit-field, decimal, program control, atomic,
+//!    bounds-check, system-control, module and F-line instructions. Other
 //!    families stay at the head of the pipe until their executors are
 //!    connected. See also the timing limits in `U-4908`.
 
 mod dispatch;
+mod frames;
 
 use top_state::pod_struct;
 
@@ -231,72 +234,6 @@ impl Cpu {
         self.pending.reset_step = crate::pending::RESET_SSP;
     }
 
-    /// Starts exception processing for `vector` with frame `frame`.
-    /// `saved_pc` is the program counter stacked in the frame.
-    /// `instruction_address` is used only by format `$2`. The processor
-    /// enters supervisor state, clears trace, stacks the frame, then
-    /// reads the vector from `VBR`. In addition to formats `$0` and `$2`,
-    /// an odd target at a new instruction boundary uses format `$A`.
-    /// No data transfer may be open: a
-    /// leftover prefetch is abandoned. (Official \[1] sections 6 and
-    /// 6.4.)
-    pub fn take_exception(
-        &mut self,
-        vector: crate::exception::Vector,
-        frame: crate::exception::Frame,
-        saved_pc: u32,
-        instruction_address: u32,
-    ) {
-        use crate::exception::{Frame, Vector};
-        let (code, words) = match frame {
-            Frame::Short => (0, 4),
-            Frame::InstructionAddress => (2, 6),
-            Frame::ShortBusFault if vector == Vector::ADDRESS_ERROR => (0xA, 16),
-            _ => return,
-        };
-        self.pending.saved_sr = self.registers.sr;
-        self.pending.saved_pc = saved_pc;
-        self.pending.instruction_address = instruction_address;
-        self.pending.vector = vector.0;
-        self.pending.frame = code;
-        self.pending.frame_left = words;
-        self.pending.exception_step = crate::pending::EXCEPTION_STACK;
-        let sr =
-            (self.registers.sr | crate::state::SR_S) & !(crate::state::SR_T0 | crate::state::SR_T1);
-        self.registers.set_sr(sr);
-        self.registers.stopped = false;
-        self.sequencer = Sequencer::idle();
-        self.bus.transfer = None;
-        self.bus.pipe = crate::bus::Pipe::empty(0);
-    }
-
-    /// Starts `RTE` at `instruction_address`, the address of the `RTE`
-    /// opcode. The processor must be in supervisor state. It reads the
-    /// frame on the active supervisor stack without moving `A7`, then
-    /// restores `SR` and `PC` and adds 8 or 12 to `A7`. An unknown
-    /// format, or a format this step does not restore yet, starts a
-    /// format-error exception and leaves the rejected frame intact.
-    /// Privilege and format error stack `instruction_address`.
-    /// (Official \[1] sections 6.1.6, 6.1.8 and 6.1.12.)
-    pub fn begin_rte(&mut self, instruction_address: u32) {
-        if !self.registers.supervisor() {
-            self.take_exception(
-                crate::exception::Vector::PRIVILEGE,
-                crate::exception::Frame::Short,
-                instruction_address,
-                instruction_address,
-            );
-            return;
-        }
-        self.pending.instruction_address = instruction_address;
-        self.pending.exception_step = crate::pending::EXCEPTION_RTE;
-        self.pending.frame_left = 4;
-        self.pending.frame = 0;
-        self.sequencer = Sequencer::idle();
-        self.bus.transfer = None;
-        self.bus.pipe = crate::bus::Pipe::empty(0);
-    }
-
     /// Completes the waiting cycle and, if bytes remain, opens the next
     /// cycle of the same operand. `port` is the width the device answered.
     /// `read_data` is the data bus: a 32-bit port uses all bits, a 16-bit
@@ -365,8 +302,9 @@ impl Cpu {
         self.sequencer.place == PLACE_DONE
     }
 
-    /// Runs for at most `clocks` processor clocks. Returns early only
-    /// when a transfer opens. A call made while a transfer already waits
+    /// Runs for at most `clocks` processor clocks. Returns early when a
+    /// transfer opens or [`Self::reset_output`] changes.
+    /// A call made while a transfer already waits
     /// spends clocks and overlaps internal work.
     pub fn run(&mut self, clocks: u32) -> Run {
         let mut used = 0;
@@ -405,9 +343,10 @@ impl Cpu {
                 }
                 continue;
             }
+            let reset = self.reset_output();
             if self.sequencer.place == PLACE_DISPATCH && self.dispatch() {
                 used += 1;
-                if self.bus.transfer.is_some() {
+                if self.bus.transfer.is_some() || reset != self.reset_output() {
                     break;
                 }
                 continue;
@@ -465,6 +404,12 @@ impl Cpu {
                 transfer.address.wrapping_sub(u32::from(transfer.size)) & !3;
             self.bus.pipe.holding_valid = true;
             self.take_holding_words();
+            if self.sequencer.place == PLACE_DISPATCH
+                && self.sequencer.mode_field == dispatch::EXCEPTION_PREFETCH
+                && !self.bus.pipe.has_room()
+            {
+                self.sequencer = Sequencer::idle();
+            }
             return;
         }
         if !transfer.write && self.pending.reset_step == crate::pending::RESET_SSP {
@@ -477,23 +422,10 @@ impl Cpu {
             self.registers.pc = transfer.data;
             self.pending.reset_step = crate::pending::RESET_IDLE;
             self.bus.pipe = crate::bus::Pipe::empty(transfer.data);
+            self.sequencer.mode_field = dispatch::EXCEPTION_PREFETCH;
             return;
         }
-        if transfer.write && self.pending.exception_step == crate::pending::EXCEPTION_STACK {
-            self.pending.frame_left = self.pending.frame_left.saturating_sub(1);
-            if self.pending.frame_left == 0 {
-                self.pending.exception_step = crate::pending::EXCEPTION_VECTOR;
-            }
-            return;
-        }
-        if !transfer.write && self.pending.exception_step == crate::pending::EXCEPTION_VECTOR {
-            self.registers.pc = transfer.data;
-            self.pending.exception_step = crate::pending::EXCEPTION_IDLE;
-            self.bus.pipe = crate::bus::Pipe::empty(transfer.data);
-            return;
-        }
-        if !transfer.write && self.pending.exception_step == crate::pending::EXCEPTION_RTE {
-            self.finish_rte_read(transfer.data, transfer.size);
+        if self.finish_exception_transfer(transfer) {
             return;
         }
         if !transfer.write
@@ -506,145 +438,6 @@ impl Cpu {
         } else if self.in_instruction() {
             self.sequencer.operand = transfer.data;
         }
-    }
-
-    /// Opens the next stack write, vector read or `RTE` read.
-    fn try_exception(&mut self) -> bool {
-        if self.bus.transfer.is_some() {
-            return false;
-        }
-        match self.pending.exception_step {
-            crate::pending::EXCEPTION_STACK => {
-                let word = self.next_frame_word();
-                self.registers.a[7] = self.registers.a[7].wrapping_sub(2);
-                self.bus.open(BusUnit::write_request(
-                    self.registers.a[7],
-                    Size::Word,
-                    crate::bus::FC_SUPERVISOR_DATA,
-                    u32::from(word),
-                ));
-                true
-            }
-            crate::pending::EXCEPTION_VECTOR => {
-                let offset = u32::from(self.pending.vector) * 4;
-                let address = self.registers.vbr.wrapping_add(offset);
-                self.bus.open(BusUnit::read_request(
-                    address,
-                    Size::Long,
-                    crate::bus::FC_SUPERVISOR_DATA,
-                ));
-                true
-            }
-            crate::pending::EXCEPTION_RTE => {
-                self.open_rte_read();
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// The next frame word, from the highest address down to `SR`.
-    fn next_frame_word(&self) -> u16 {
-        let pc = self.pending.saved_pc;
-        let instruction = self.pending.instruction_address;
-        let format = crate::exception::Frame::from_code(u16::from(self.pending.frame))
-            .unwrap_or(crate::exception::Frame::Short)
-            .format_word(crate::exception::Vector(self.pending.vector));
-        match (self.pending.frame, self.pending.frame_left) {
-            // Odd target, empty pipe. Both stages need a prefetch (RC,
-            // RB), neither had a bus error (FC, FB). No data fault.
-            // Unused buffers and opaque internal words are zero in this
-            // model. UM §6.2.1, fig. 6-8 and table 6-5, format $A.
-            (0xA, 6) => 0x3000,
-            (0xA, 5..=16) => 0,
-            (2, 6) => low_word(instruction),
-            (2, 5) => high_word(instruction),
-            (_, 4) => format,
-            (_, 3) => low_word(pc),
-            (_, 2) => high_word(pc),
-            _ => self.pending.saved_sr,
-        }
-    }
-
-    /// Opens the next `RTE` read at an offset from the unchanged
-    /// supervisor stack pointer: `SR`, `PC`, format, then the extra
-    /// words of a longer frame.
-    fn open_rte_read(&mut self) {
-        let (address, size) = match self.pending.frame_left {
-            4 => (self.registers.a[7], Size::Word),
-            3 => (self.registers.a[7].wrapping_add(2), Size::Long),
-            2 => (self.registers.a[7].wrapping_add(6), Size::Word),
-            _ => (self.registers.a[7].wrapping_add(8), Size::Long),
-        };
-        self.bus.open(BusUnit::read_request(
-            address,
-            size,
-            crate::bus::FC_SUPERVISOR_DATA,
-        ));
-    }
-
-    /// Consumes one `RTE` read. `A7` stays at the frame until the format
-    /// is accepted.
-    fn finish_rte_read(&mut self, data: u32, size: u8) {
-        let _ = size;
-        match self.pending.frame_left {
-            4 => {
-                self.pending.saved_sr = low_word(data);
-                self.pending.frame_left = 3;
-            }
-            3 => {
-                self.pending.saved_pc = data;
-                self.pending.frame_left = 2;
-            }
-            2 => {
-                let format = low_word(data) >> 12;
-                let Some(frame) = crate::exception::Frame::from_code(format) else {
-                    self.take_rte_format_error();
-                    return;
-                };
-                if !matches!(
-                    frame,
-                    crate::exception::Frame::Short | crate::exception::Frame::InstructionAddress
-                ) {
-                    self.take_rte_format_error();
-                    return;
-                }
-                self.pending.frame = match frame {
-                    crate::exception::Frame::InstructionAddress => 2,
-                    _ => 0,
-                };
-                if frame == crate::exception::Frame::InstructionAddress {
-                    self.pending.frame_left = 1;
-                    return;
-                }
-                self.complete_rte();
-            }
-            _ => self.complete_rte(),
-        }
-    }
-
-    /// Starts the format-error exception for a rejected `RTE` frame.
-    /// `A7` still points at that frame. (Official \[1] section 6.1.12.)
-    fn take_rte_format_error(&mut self) {
-        let address = self.pending.instruction_address;
-        self.take_exception(
-            crate::exception::Vector::FORMAT_ERROR,
-            crate::exception::Frame::Short,
-            address,
-            address,
-        );
-    }
-
-    /// Restores `SR` and `PC` and frees the accepted frame.
-    fn complete_rte(&mut self) {
-        let words = crate::exception::Frame::from_code(u16::from(self.pending.frame))
-            .unwrap_or(crate::exception::Frame::Short)
-            .words();
-        self.registers.a[7] = self.registers.a[7].wrapping_add(words * 2);
-        self.registers.set_sr(self.pending.saved_sr);
-        self.registers.pc = self.pending.saved_pc;
-        self.pending.exception_step = crate::pending::EXCEPTION_IDLE;
-        self.bus.pipe = crate::bus::Pipe::empty(self.pending.saved_pc);
     }
 
     /// Opens the next reset vector read, if one is due.
@@ -678,7 +471,8 @@ impl Cpu {
 
     /// True when a prefetch made progress or opened a transfer.
     fn try_prefetch(&mut self) -> bool {
-        if self.pending.reset_step != crate::pending::RESET_IDLE
+        if self.registers.stopped
+            || self.pending.reset_step != crate::pending::RESET_IDLE
             || self.pending.exception_step != crate::pending::EXCEPTION_IDLE
             || self.bus.rmw_lock
             || self.bus.transfer.is_some()

@@ -65,40 +65,65 @@ pub(super) const POWER: CpuRegisters = CpuRegisters {
     macl: 0,
 };
 
+#[derive(Clone, Copy)]
 pub struct Config {
     pub(super) identity: u64,
     pub(super) population: u64,
     pub(super) timing: Timing,
 }
 
-#[derive(Clone, Copy, Pod)]
-pub struct Registers {
-    #[id(1)]
-    identity: u64,
-    #[id(2)]
-    pub(super) tick: u64,
-    #[id(3)]
-    pub(super) phase: u32,
-    #[id(4)]
-    pub(super) irqs: u8,
-    #[id(5)]
-    pub(super) irl_since: u64,
-    #[id(6)]
-    pub(super) irl_id: u64,
-    #[id(7)]
-    pub(super) slots: [Slot; 2],
-    #[id(8)]
-    pub(super) area: u8,
-    #[id(9)]
-    pub(super) free: u64,
-    #[id(10)]
-    pub(super) reset_words: u8,
-    #[id(11)]
-    pub(super) inputs: Inputs,
-    #[id(12)]
-    pub(super) outputs: u8,
-    #[id(13)]
-    pub(super) meters: [u64; 2],
+impl Config {
+    /// Includes the mounted cartridge, wiring, timing and original SIMM bytes.
+    #[must_use]
+    pub const fn identity(&self) -> u64 {
+        self.identity
+    }
+}
+
+// V1 had no external reset pin. Keep its file layout and copy every
+// in-flight bus grant, interrupt and cabinet latch when adding the pin.
+macro_rules! registers {
+    ($($id:literal => $name:ident: $ty:ty),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        struct RegistersV1 {
+            $($name: $ty),+
+        }
+        top_state::pod_struct!(RegistersV1 { $($id => $name: $ty),+ });
+
+        #[derive(Clone, Copy)]
+        pub struct Registers {
+            $(pub(super) $name: $ty,)+
+            /// One plus the last reset button tick. Zero means no pulse since power-on.
+            pub(super) reset_edge: u64,
+        }
+        top_state::pod_struct!(Registers {
+            $($id => $name: $ty,)+
+            14 => reset_edge: u64; since(2),
+        });
+
+        fn migrate_v1(prior: file::Prior<'_>, out: &mut Registers) -> Result<(), file::Error> {
+            let mut old = RegistersV1 { $($name: out.$name),+ };
+            prior.decode(&Schema { tag: Board::CHUNK, version: 1, previous: None }, &mut old)?;
+            *out = Registers { $($name: old.$name,)+ reset_edge: 0 };
+            Ok(())
+        }
+    };
+}
+
+registers! {
+    1 => identity: u64,
+    2 => tick: u64,
+    3 => phase: u32,
+    4 => irqs: u8,
+    5 => irl_since: u64,
+    6 => irl_id: u64,
+    7 => slots: [Slot; 2],
+    8 => area: u8,
+    9 => free: u64,
+    10 => reset_words: u8,
+    11 => inputs: Inputs,
+    12 => outputs: u8,
+    13 => meters: [u64; 2],
 }
 
 impl Registers {
@@ -117,6 +142,7 @@ impl Registers {
             inputs: Inputs::IDLE,
             outputs: 0,
             meters: [0; 2],
+            reset_edge: 0,
         }
     }
 
@@ -160,17 +186,25 @@ impl Board {
 
 macro_rules! instances {
     ($visit:ident) => {
-        $visit!(board, Registers, [1, 0, 0, 0], *b"AC3B", 1_u16);
+        $visit!(
+            board,
+            Registers,
+            [1, 0, 0, 0],
+            Board::CHUNK,
+            Board::VERSION,
+            Some(migrate_v1)
+        );
         $visit!(
             cpu,
             top_sh7604::Scalars,
             [2, 0, 0, 0],
             Sh7604::CHUNK,
-            Sh7604::VERSION
+            Sh7604::VERSION,
+            None
         );
-        $visit!(video, Display, [3, 0, 0, 0], *b"AC3V", 1_u16);
-        $visit!(audio, Audio, [4, 0, 0, 0], *b"AC3A", 1_u16);
-        $visit!(flash, FlashState, [5, 0, 0, 0], *b"AC3F", 1_u16);
+        $visit!(video, Display, [3, 0, 0, 0], *b"AC3V", 1_u16, None);
+        $visit!(audio, Audio, [4, 0, 0, 0], *b"AC3A", 1_u16, None);
+        $visit!(flash, FlashState, [5, 0, 0, 0], *b"AC3F", 1_u16, None);
     };
 }
 
@@ -196,7 +230,7 @@ impl Stateful for Board {
     type Scalars = Scalars;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"AC3B";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Config {
         &self.config
@@ -210,6 +244,7 @@ impl Stateful for Board {
         self.video.regs = s.video;
         self.audio = s.audio;
         self.flash.regs = s.flash;
+        self.flash.revision = self.flash.revision.wrapping_add(1);
     }
 
     fn validate(s: &Scalars, config: &Config) -> Result<(), StateError> {
@@ -225,6 +260,7 @@ impl Stateful for Board {
             || b.irqs > 3
             || b.irl_since > b.tick
             || b.reset_words > 2
+            || b.reset_edge > b.tick + 1
             || b.outputs & !0x33 != 0
             || b.inputs.switches & !0x53 != 0
             || b.inputs.players.iter().any(|bits| bits & !0x7ff != 0)
@@ -262,7 +298,7 @@ impl Stateful for Board {
 
     fn describe_instances<W: Put>(w: &mut W) {
         macro_rules! describe {
-            ($field:ident,$ty:ty,$path:expr,$tag:expr,$version:expr) => {
+            ($field:ident,$ty:ty,$path:expr,$tag:expr,$version:expr,$previous:expr) => {
                 w.put(&$path);
                 w.put(&$tag);
                 $version.put(w);
@@ -274,7 +310,7 @@ impl Stateful for Board {
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
         macro_rules! hash {
-            ($field:ident,$ty:ty,$path:expr,$tag:expr,$version:expr) => {
+            ($field:ident,$ty:ty,$path:expr,$tag:expr,$version:expr,$previous:expr) => {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
@@ -285,13 +321,13 @@ impl Stateful for Board {
 impl FileMachine for Board {
     fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
         macro_rules! visit {
-            ($field:ident,$ty:ty,$path:expr,$tag:expr,$version:expr) => {
+            ($field:ident,$ty:ty,$path:expr,$tag:expr,$version:expr,$previous:expr) => {
                 visitor.instance(
                     $path,
                     &Schema::<$ty> {
                         tag: $tag,
                         version: $version,
-                        previous: None,
+                        previous: $previous,
                     },
                     &mut s.$field,
                 )?;
@@ -304,8 +340,9 @@ impl FileMachine for Board {
 
 #[test]
 fn board_layouts_are_locked() {
+    file::assert_locked_layout(Board::CHUNK, 1, file::layout::<RegistersV1>());
     macro_rules! check {
-        ($field:ident,$ty:ty,$path:expr,$tag:expr,$version:expr) => {
+        ($field:ident,$ty:ty,$path:expr,$tag:expr,$version:expr,$previous:expr) => {
             file::assert_locked_layout($tag, $version, file::layout::<$ty>());
         };
     }

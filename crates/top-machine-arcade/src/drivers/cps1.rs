@@ -111,7 +111,7 @@ impl Cabinet {
                 &DRIVER,
                 &dips,
                 regions,
-                crate::state::Hardware::Cps1(*board.config(), profile as u8),
+                crate::state::DriverConfig::Cps1(*board.config(), profile as u8),
             ),
             board,
             game,

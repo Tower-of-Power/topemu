@@ -65,3 +65,64 @@ fn arcade_mcp_starts_without_an_xdg_documents_directory() {
     let report = run(root, &mut command, &json!([load()]));
     assert_eq!(report["completed"], 1);
 }
+
+#[test]
+fn frogger_mcp_stdio_load_input_portrait_and_audio() {
+    use std::{io::Write, process::Stdio};
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("frogger_diag");
+    fs::create_dir(&folder).unwrap();
+    let [main, sound] = top_core::arcade::frogger::diagnostic_programs();
+    fs::write(folder.join("main"), main).unwrap();
+    fs::write(folder.join("sound"), sound).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_topemu"))
+        .current_dir(root.path())
+        .env("TOP_DATA_DIR", root.path().join("data"))
+        .arg("--mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    for (id, (name, args)) in [
+        ("session.load_rom", json!({"system":"arcade","path":folder})),
+        ("input.console", json!({"action":"coin1"})),
+        ("run.step_frames", json!({"frames":3})),
+        ("video.screenshot", json!({"path":"picture.png"})),
+        ("audio.analyze", json!({})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let request = json!({
+            "jsonrpc": "2.0", "id": id + 1, "method": "tools/call",
+            "params": {"name": name, "arguments": args}
+        });
+        writeln!(input, "{request}").unwrap();
+    }
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let replies: Vec<Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let reply: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        })
+        .collect();
+    assert_eq!(replies.len(), 5);
+    assert_eq!(replies[0]["system"], "Arcade");
+    assert_eq!(replies[1]["accepted"], true);
+    assert_eq!(replies[2]["frames"], 3);
+    assert_eq!(replies[3]["width"], 224);
+    assert_eq!(replies[3]["height"], 256);
+    assert_eq!(replies[4]["sample_rate"], 48000);
+    assert!(replies[4]["peak_l"].as_u64().unwrap() > 0);
+}

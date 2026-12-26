@@ -893,6 +893,12 @@ shell-chip-start-buttons = 本体のボタン: { $buttons }
 shell-chip-start-buttons-short = 本体のボタン
 # Context: Description of that chip. "Console controls" is the window of console-panel-title. Room: two sentences.
 shell-chip-start-buttons-description = この本体は、本体のボタンでゲームを開始します。選択すると「本体のスイッチ」が開き、割り当てを確認したり、マウスで押したりできます。
+# Context: Status chip for a keyboard or keypad. $keys names the bound host keys, $panel the panel that opens on click. Room: ~50 characters.
+shell-chip-start-keys = 開始キー · { $keys } · { $panel }
+# Context: Same chip in a narrow window or with no host binding. $panel is the clickable panel's name. Room: ~30 characters.
+shell-chip-start-keys-short = 開始キー · { $panel }
+# Context: Tooltip and screen reader description of the start keys chip. Room: two sentences.
+shell-chip-start-keys-description = 選択するとマウスでキーを押せます。すべての割り当ては「設定」→「操作」で確認できます。
 # Context: Status line chip while the game is paused. Room: ~10 characters.
 shell-chip-paused = 一時停止中
 # Context: Description of the Paused chip. Room: one sentence.

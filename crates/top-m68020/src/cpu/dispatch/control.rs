@@ -111,7 +111,7 @@ impl Cpu {
         self.write_then(sp, Size::Long, self.registers.pc, JUMP_AFTER_PUSH);
     }
 
-    fn jump(&mut self, target: u32) {
+    pub(super) fn jump(&mut self, target: u32) {
         let start = self.pending.instruction_address;
         match exec_control::set_pc_checked(&mut self.registers, target, start) {
             ControlOutcome::Ok => {

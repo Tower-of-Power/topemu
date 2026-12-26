@@ -86,6 +86,7 @@ pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
     AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, HostedCoreReading,
     MovieMode, MovieReading, NeoGeoBoardReading, PceSave, ShellStatus, SpeedBand, SpeedReading,
+    StartKeys,
 };
 use top_i18n::t;
 

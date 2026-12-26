@@ -15,6 +15,8 @@ use crate::{Inspect, Play, RunOutcome, Silent, Storage, exec::SchedulerPath};
 mod bounded;
 #[path = "x32_guest.rs"]
 mod guest;
+#[path = "x32_qualification.rs"]
+mod qualification;
 
 pub(super) fn machine(reverse: bool, id: u64) -> System<S32x> {
     machine_profile::<false>(reverse, id)
@@ -3679,11 +3681,9 @@ fn racing_peer_board<const PEER: bool>(id: u64) -> System<S32xProfile<false, tru
     interrupt_board::<true, PEER>(id, boot, false, writer)
 }
 
-#[test]
-fn peer_tas_lock_survives_the_turn_and_restore() {
-    // Same reset program as testroms/x32/peer/tas.s. Both RMW reads
-    // issue at 140. The countdown expires at 147, before the write at 154.
-    let boot = core::array::from_fn(|chip| {
+// Same reset program as testroms/x32/peer/tas.s.
+fn split_tas_boot() -> [Box<[u8]>; 2] {
+    core::array::from_fn(|chip| {
         let mut code = Vec::new();
         emit(&mut code, &[0, 16, 0x0603, 0xf000, 0, 16, 0x0603, 0xf000]); // reset vectors
         emit(&mut code, &[0xd105, 0x0009, 0x0009, 0x411b, 0x0229]); // load lock / NOP x2 / TAS / MOVT
@@ -3691,7 +3691,14 @@ fn peer_tas_lock_survives_the_turn_and_restore() {
         emit(&mut code, &[0x001b, 0x0009, 0x0009]); // sleep and align literals
         emit(&mut code, &[0x2600, 0x3140, 0x2000, [0x4020, 0x4022][chip]]);
         code.into_boxed_slice()
-    });
+    })
+}
+
+#[test]
+fn peer_tas_lock_survives_the_turn_and_restore() {
+    // Both RMW reads issue at 140. The countdown expires at 147,
+    // before the write at 154 on the development peer board.
+    let boot = split_tas_boot();
     let mut writer = Vec::new();
     emit(&mut writer, &[0x60fe, 0x4e71]);
     let mut sys = interrupt_board::<true, true>(1, boot, false, writer);

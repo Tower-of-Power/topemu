@@ -19,6 +19,16 @@
 //! no cartridge write, overlay change or deadline can intervene. Otherwise
 //! keep the timed beats of [`prefetch_beat`]. Stepping or tracing the board
 //! bypasses the memory port altogether.
+//!
+//! **Proved.** On a standalone board [`Machine::run_cpu`] can cross sound
+//! edges in [`Machine::step`] while the serial pins are stable, the Game
+//! Pak is plain and log ports are absent. The memory port stops before
+//! device effects. No timer, input, DMA or other board event can intervene,
+//! and neither a PWM latch nor sample publication can signal the CPU. Replay
+//! those edges through the last clock actually run, settling earlier pixels
+//! before each sample. A guest memory watch is returned before publication
+//! so the sink sees only writes up to that edge. Linked seats, bus effects
+//! and single stepping retain the original sound deadlines.
 
 use alloc::vec::Vec;
 
@@ -134,9 +144,10 @@ impl Machine {
         })
     }
 
-    /// Run every edge before `limit` that leaves the devices alone.
+    /// Run up to the first edge needing the full board order or `limit`.
     pub(in crate::gba) fn run_quiet(&mut self, limit: u64, out: &mut dyn FrameSink) {
-        let end = self.quiet_end(limit);
+        let devices = self.device_end(limit);
+        let mut end = devices.min(self.sound_end());
         if self.board.tick >= end {
             return;
         }
@@ -149,8 +160,12 @@ impl Machine {
                 } else {
                     Some(GbaMemoryWatch::default())
                 }
-                && self.run_cpu(end, None, watch)
+                && self.run_cpu(self.cpu_end(end, devices, facts), None, watch)
             {
+                if self.board.tick > end {
+                    self.settle_sound(out);
+                    end = devices.min(self.sound_end());
+                }
                 if self.stays_quiet(deadline) {
                     continue;
                 }
@@ -178,6 +193,50 @@ impl Machine {
         self.settle(out);
     }
 
+    /// Only the memory port may run past the first sound edge. The next
+    /// unsupported access stops it at grant, before the bus effect.
+    fn cpu_end(&self, end: u64, devices: u64, facts: bool) -> u64 {
+        if end == devices
+            || self.log_ports.is_some()
+            || !self.devices.sio.detached_settled()
+            || !self.devices.cart.plain_image()
+        {
+            return end;
+        }
+        if facts {
+            devices.min(self.cycle_at_or_after(self.devices.sound.next_sample_edge().edge()))
+        } else {
+            devices
+        }
+    }
+
+    /// As in `begin_edge` and `oscillator_bus`, close and publish before a
+    /// coincident PWM latch. `latch_pwm` itself clocks the PSG to that cycle.
+    fn settle_sound(&mut self, out: &mut dyn FrameSink) {
+        let last = self.board.tick - 1;
+        let power = self.firmware.power;
+        while let Some(at) = self.devices.sound.next_deadline().filter(|at| at.0 <= last) {
+            self.publish_through(power.edge(at.0), out);
+            self.devices.sound.latch_pwm(at);
+        }
+        self.publish_through(power.edge(last), out);
+    }
+
+    fn publish_through(&mut self, last: u64, out: &mut dyn FrameSink) {
+        loop {
+            let sample = self.devices.sound.next_sample_edge().edge();
+            let edge = sample.min(self.devices.sound.next_area_edge().edge());
+            if edge > last {
+                break;
+            }
+            if edge == sample {
+                // Pixels on the same oscillator edge follow the PCM.
+                self.settle_video(self.cycle_at_or_after(edge) - 1, out);
+            }
+            self.publish_audio(edge, out);
+        }
+    }
+
     /// Whether the last bus effect left the end of the stretch where it was.
     pub(in crate::gba) fn stays_quiet(&self, deadline: Option<GbaCut>) -> bool {
         self.board.irq.settled() && self.devices.cart.next_deadline() == deadline
@@ -202,16 +261,31 @@ impl Machine {
     /// The first oscillator cycle, not before the current one, that needs
     /// [`Machine::step`].
     pub(in crate::gba) fn quiet_end(&self, limit: u64) -> u64 {
+        self.device_end(limit).min(self.sound_end())
+    }
+
+    // An edge between two oscillator edges is a step of its own.
+    fn cycle_at_or_after(&self, edge: u64) -> u64 {
+        edge.saturating_sub(self.firmware.power.offset)
+            .div_ceil(CYCLE)
+    }
+
+    fn sound_end(&self) -> u64 {
+        let sound = &self.devices.sound;
+        let edge = sound.next_sample_edge().min(sound.next_area_edge());
+        self.cycle_at_or_after(edge.edge())
+            .min(sound.next_deadline().map_or(u64::MAX, |cycle| cycle.0))
+    }
+
+    /// All stretch bounds except those of the independent sound unit.
+    fn device_end(&self, limit: u64) -> u64 {
         let tick = self.board.tick;
         let power = self.firmware.power;
         if tick == 0 || power.waiting() || !self.board.irq.settled() {
             return tick;
         }
-        let sound = &self.devices.sound;
         let edge = [
             limit,
-            sound.next_sample_edge().edge(),
-            sound.next_area_edge().edge(),
             self.devices
                 .cart
                 .next_deadline()
@@ -222,12 +296,9 @@ impl Machine {
         ]
         .into_iter()
         .fold(u64::MAX, u64::min);
-        // An edge between two oscillator edges is a step of its own.
-        edge.saturating_sub(power.offset)
-            .div_ceil(CYCLE)
+        self.cycle_at_or_after(edge)
             .min(self.devices.ppu.next_strobe().0)
             .min(self.timers.next_event())
-            .min(sound.next_deadline().map_or(u64::MAX, |cycle| cycle.0))
             .min(self.devices.sio.next_clock())
     }
 

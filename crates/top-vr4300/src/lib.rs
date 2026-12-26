@@ -131,7 +131,10 @@
     reason = "register and instruction arithmetic uses explicit fixed-width bit patterns"
 )]
 
+extern crate alloc;
+
 pub mod alu;
+mod blocks;
 pub mod branch;
 pub mod bus;
 pub mod cache;
@@ -147,6 +150,7 @@ mod state;
 mod step;
 mod tlb;
 
+pub use blocks::DecodedBlocks;
 pub use bus::{Access, Bus};
 pub use cache::{DataCache, InstructionCache};
 pub use cp0::{Cp0, Register};

@@ -665,6 +665,10 @@ impl EffectSink for Discard {
 }
 
 impl CoreSession for MldSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         self.cd.info()
     }

@@ -595,19 +595,19 @@ impl MdSettings {
                 description: "Exact enables the debugger. Changing the profile takes effect when the disc is opened again.".into(),
                 ..option(
                     X32CD_PROFILE_KEY, "Execution profile", "general",
-                    &[("play", "Play"), ("exact", "Exact")], 0,
+                    &[("play", "Play"), ("exact", "Exact")], 1,
                 )
             });
-            self.selected.push(0);
-            self.active.push(0);
+            self.selected.push(1);
+            self.active.push(1);
         }
     }
 
     #[must_use]
     pub fn x32cd_profile(&self) -> top_core::S32xCdProfile {
         match self.value(X32CD_PROFILE_KEY) {
-            Some("exact") => top_core::S32xCdProfile::Exact,
-            _ => top_core::S32xCdProfile::Play,
+            Some("play") => top_core::S32xCdProfile::Play,
+            _ => top_core::S32xCdProfile::Exact,
         }
     }
 
@@ -906,6 +906,22 @@ impl MdSettings {
         } else {
             Self::new(system.md_board(), system.md_options())
         }
+    }
+
+    pub(crate) fn from_x32cd(system: &System<top_core::S32xCd>) -> Self {
+        // The VDP mask omits cartridge settings such as HACK-0010. Rebuilding
+        // the options from it would report a change even on a stock board.
+        let mut settings = Self::new(system.x32cd_board(), system.md_options());
+        settings.add_x32cd_options();
+        let profile = match system.x32cd_profile() {
+            top_core::S32xCdProfile::Exact => "exact",
+            top_core::S32xCdProfile::Play => "play",
+        };
+        settings
+            .select(X32CD_PROFILE_KEY, profile)
+            .expect("the 32X CD schema includes the running profile");
+        settings.active.clone_from(&settings.selected);
+        settings
     }
 
     /// Prepare a session from a resolved converter payload. The host chooses
@@ -1272,6 +1288,21 @@ impl MdSettings {
         pro: top_core::ProMount,
         save: Option<&[u8]>,
     ) -> Result<NativeSession<top_core::S32x>, MdLoadError> {
+        self.load_s32x_pro_profile::<false>(bytes, tmss, firmware, pro, save)
+    }
+
+    /// Start the PRO with the same serial timing choice as a plain cartridge.
+    ///
+    /// # Errors
+    /// Returns image, board, media or port configuration errors.
+    pub fn load_s32x_pro_profile<const PEER: bool>(
+        &self,
+        bytes: &[u8],
+        tmss: Box<[u8]>,
+        firmware: top_core::S32xFirmware,
+        pro: top_core::ProMount,
+        save: Option<&[u8]>,
+    ) -> Result<NativeSession<top_core::S32xProfile<false, true, PEER>>, MdLoadError> {
         let mut settings = self.clone();
         let mut board = self.load_board();
         let tmss = board.select_tmss(self.value(TMSS_KEY) == Some("on"), tmss);

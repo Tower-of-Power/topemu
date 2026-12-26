@@ -21,23 +21,24 @@
 //! 3. `MOVES` transfers through `SFC` (memory to register) or `DFC`
 //!    (register to memory) and returns the function code for the bus
 //!    unit. Loading a byte or word into `An` sign-extends to 32 bits.
-//!    (Official \[2], pp. 6-24 to 6-25.)
+//!    When a store also updates its source address register via the
+//!    EA, the 68020 stores the updated value. (Official \[2], pp. 6-24
+//!    to 6-26, including the implementation note.)
 //! 4. `STOP #imm16` writes `imm16 & SR_MASK` through
 //!    [`Registers::set_sr`] (switching `A7` if `S` or `M` changed) and
 //!    sets `registers.stopped = true`. `RESET` leaves registers
-//!    unchanged and signals an external reset pulse. (Official \[2],
-//!    pp. 6-28 and 6-30.)
+//!    unchanged and signals a 512-clock external reset pulse. (Official
+//!    \[1] §5.8, p. 5-77 and \[2], pp. 6-83 and 6-85.)
 //! 5. `TRAP #n` raises vector `32 + n` with format `$0`. `TRAPV` and
 //!    `TRAPcc` raise vector 7 with format `$2` when their condition
 //!    holds. `BKPT #n` has no external breakpoint hardware on the CD32
 //!    and raises `Vector::ILLEGAL` (vector 4, format `$0`).
-//!    (Official \[1], table 6-5; \[2], pp. 4-24, 4-188, 4-190 and 4-191.)
+//!    (Official \[1] §§5.4.2, 6.1.4–6.1.6 and table 6-5,
+//!    and \[2], pp. 4-53, 4-188 to 4-191.)
 //!
 //! # Known unknowns
 //!
-//! None. Exact `FC = 7` breakpoint acknowledge bus cycle timing for
-//! `BKPT` before taking `Vector::ILLEGAL` is deferred to bus
-//! integration (C-20).
+//! `U-4965` covers reserved bits of a `MOVES` extension.
 //!
 //! # References
 //!
@@ -100,24 +101,6 @@ const fn illegal_instruction() -> SystemOutcome {
     SystemOutcome::Exception {
         vector: Vector::ILLEGAL,
         frame: Frame::Short,
-    }
-}
-
-fn read_general(registers: &Registers, reg: GeneralRegister) -> u32 {
-    let idx = usize::from(reg.number & 7);
-    if reg.address {
-        registers.a[idx]
-    } else {
-        registers.d[idx]
-    }
-}
-
-fn write_general(registers: &mut Registers, reg: GeneralRegister, value: u32) {
-    let idx = usize::from(reg.number & 7);
-    if reg.address {
-        registers.a[idx] = value;
-    } else {
-        registers.d[idx] = value;
     }
 }
 
@@ -221,9 +204,9 @@ pub fn execute_movec(
     };
     if opcode & 1 == 0 {
         let value = read_control(registers, spec.control);
-        write_general(registers, spec.register, value);
+        registers.write_general(spec.register, value);
     } else {
-        let value = read_general(registers, spec.register);
+        let value = registers.read_general(spec.register);
         write_control(registers, cache, spec.control, value);
     }
     SystemOutcome::Ok
@@ -283,23 +266,28 @@ where
         return Err(SystemExecError::InvalidTarget);
     };
     if spec.to_memory {
-        let value = read_general(registers, spec.register);
+        let value = registers.read_general(spec.register);
         write_sized(addr, size, value, &mut access);
         Ok(SystemOutcome::Moves {
             function_code: registers.dfc & 7,
         })
     } else {
         let raw = read_sized(addr, size, &mut access);
-        let idx = usize::from(spec.register.number & 7);
-        if spec.register.address {
-            registers.a[idx] = sign_extend(raw, size);
-        } else {
-            let mask = size.mask();
-            registers.d[idx] = (registers.d[idx] & !mask) | (raw & mask);
-        }
+        load_moves(size, spec.register, raw, registers);
         Ok(SystemOutcome::Moves {
             function_code: registers.sfc & 7,
         })
+    }
+}
+
+/// Complete a MOVES load after the last byte has arrived.
+pub(crate) fn load_moves(size: Size, reg: GeneralRegister, raw: u32, registers: &mut Registers) {
+    let idx = usize::from(reg.number & 7);
+    if reg.address {
+        registers.a[idx] = sign_extend(raw, size);
+    } else {
+        let mask = size.mask();
+        registers.d[idx] = (registers.d[idx] & !mask) | (raw & mask);
     }
 }
 

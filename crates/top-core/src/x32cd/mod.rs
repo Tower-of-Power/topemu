@@ -54,9 +54,9 @@
 //!
 //! The hand-written combinations are `S32xCd` itself, its `advance` over
 //! `CdPlayView::advance_slices` (Play) and `CdPlayView::advance_serial`
-//! (Exact), and the two resource projections in `ids`. The kernel's CD observation bank
-//! takes `CD_SLOTS`, `LocalMaster`, `tables`, `cd_reservation`,
-//! `cd_application` and `cd_probe` from `ids`.
+//! (Exact), and the two resource projections in `ids`. The Mega CD lends
+//! the MC table and maps local slots to combined masters for observation.
+//! Session sources are a separate translation at the debugger boundary.
 //!
 //! # Register / port map
 //!
@@ -826,6 +826,9 @@ pub enum Profile {
 pod_enum!(Profile: u8 { Exact = 0, Play = 1 });
 
 impl Profile {
+    /// Schedule revision and wiring contract in the 32X CD fingerprint.
+    pub const CONTRACT: (u32, &'static [u8]) = (BEHAVIOUR_EPOCH, PROFILE_CONTRACT);
+
     /// Whether this execution profile can run the composed machine.
     #[must_use]
     pub const fn available(self) -> bool {
@@ -1166,9 +1169,6 @@ impl md::Shape for (S32xUnit, MegaCdUnit) {
     }
     fn joint_order(m: &Machine, a: crate::Time, b: crate::Time) -> Option<core::cmp::Ordering> {
         m.config.cd.joint_order(a, b)
-    }
-    fn cd_observation_clock(m: &Machine) -> Option<(top_time::DomainTimebase, bool)> {
-        Some((m.config.cd.timebase(), m.md.reverse_rank()))
     }
 
     fn enter<X: Exec>(

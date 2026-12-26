@@ -414,6 +414,10 @@ fn action_keys(actions: u32) -> u16 {
 }
 
 impl CoreSession for GamecomSession {
+    fn execution(&self) -> Option<top_host_api::ExecutionReport> {
+        Some(top_host_api::ExecutionReport::EXACT)
+    }
+
     fn info(&self) -> &CoreInfo {
         &self.info
     }

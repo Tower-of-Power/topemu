@@ -162,7 +162,7 @@ fn verify_replays_from_cold_and_rejects_a_mismatch() {
 
 #[test]
 fn ranked_desync_ends_the_claim_before_resync() {
-    let peer = admitted(1).movie_manifest();
+    let peer = admitted(1).netplay_identity().unwrap();
     let mut hardcore = admitted(2);
     claim(&mut hardcore, IntegrityClaim::Hardcore).unwrap();
     assert!(matches!(

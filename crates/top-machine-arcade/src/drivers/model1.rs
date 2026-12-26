@@ -25,7 +25,7 @@
 //! - docs/research/model1/plan.md:92-108,146-193.
 //! - crates/top-arcade-model1/src/tests.rs:15-20 (synthetic durations).
 
-use crate::{Parameters, Sink, state::Hardware};
+use crate::{Parameters, Sink, state::DriverConfig};
 use alloc::{boxed::Box, vec};
 use top_arcade::{
     BoardId, CabinetInput, CabinetSwitches as Switch, ClockRatio, DriverInfo, GameDef,
@@ -213,7 +213,7 @@ impl Cabinet {
                 &DRIVER,
                 &dips,
                 regions,
-                Hardware::Model1(*board.config(), panel as u8),
+                DriverConfig::Model1(*board.config(), panel as u8),
             ),
             board,
             game,

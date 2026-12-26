@@ -169,7 +169,7 @@ impl JagSession {
         if self.field.is_some() || self.recording.is_some() || self.playback.is_some() {
             return Err(StateError::Refused);
         }
-        self.check_peer(movie.identity)?;
+        self.check_replay_identity(movie.identity)?;
         self.load_image(
             StateContext::File,
             &movie.checkpoint,

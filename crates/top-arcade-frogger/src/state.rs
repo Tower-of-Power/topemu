@@ -124,7 +124,61 @@ pub struct Scalars {
     pub(super) ay: AySnapshot,
 }
 
+/// Board-local File payload. The two CPUs use their stable continuation
+/// addresses in separate shared chunks.
+#[derive(Clone, Copy, Pod)]
+pub struct Latches {
+    #[id(1)]
+    config: Config,
+    #[id(2)]
+    regs: Registers,
+    #[id(3)]
+    ay: AySnapshot,
+}
+
 impl Scalars {
+    #[must_use]
+    pub fn holds(&self, inputs: crate::Inputs) -> bool {
+        self.regs.contacts == inputs.contacts()
+    }
+
+    #[must_use]
+    pub const fn latches(&self) -> Latches {
+        Latches {
+            config: self.config,
+            regs: self.regs,
+            ay: self.ay,
+        }
+    }
+
+    pub fn set_latches(&mut self, value: Latches) {
+        self.config = value.config;
+        self.regs = value.regs;
+        self.ay = value.ay;
+    }
+
+    /// Hash both CPUs on the same instance paths used by the file codec.
+    pub fn cpu_hashes(&self, mut visit: impl FnMut([u8; 4], [u8; 4], u64)) {
+        for (index, cpu) in [2, 3].into_iter().zip(&self.cpus) {
+            let path = [index, 0, 0, 0];
+            visit(
+                path,
+                Z80::CHUNK,
+                top_state::scalar_hash(path, Z80::CHUNK, cpu),
+            );
+        }
+    }
+
+    /// # Errors
+    /// Propagates incompatible Z80 state or continuation addresses.
+    pub fn visit_cpus<V: top_state::file::Visitor>(
+        &mut self,
+        v: &mut V,
+    ) -> Result<(), top_state::file::Error> {
+        self.cpus[0].visit_file([2, 0, 0, 0], v)?;
+        self.cpus[1].visit_file([3, 0, 0, 0], v)
+    }
+
     #[must_use]
     pub const fn tick(&self) -> u64 {
         self.regs.tick

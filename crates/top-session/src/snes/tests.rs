@@ -764,8 +764,8 @@ fn netplay_loopback_with_multitap_forced_rollback_and_resync() {
 #[allow(clippy::similar_names)]
 fn netplay_loopback_forced_rollback_and_resync_converge() {
     let rom = all_devices_lorom();
-    let peer_a_sess = boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, true);
-    let peer_b_sess = boot_session(Board::Ntsc3Chip213, LOROM, rom, 0x2000, true, true);
+    let mut peer_a_sess = boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, true);
+    let mut peer_b_sess = boot_session(Board::Ntsc3Chip213, LOROM, rom, 0x2000, true, true);
 
     // Loopback with forced rollback on field 1.
     let policy = SnesNetplayPolicy {
@@ -773,8 +773,10 @@ fn netplay_loopback_forced_rollback_and_resync_converge() {
         desync_check_interval: 1,
         resync_on_desync: true,
     };
-    let mut peer_a = SnesNetplaySession::new(peer_a_sess, policy);
-    let mut peer_b = SnesNetplaySession::new(peer_b_sess, policy);
+    let opening_a = peer_a_sess.netplay_identity().unwrap();
+    let opening_b = peer_b_sess.netplay_identity().unwrap();
+    let mut peer_a = SnesNetplaySession::new(peer_a_sess, &opening_b, policy).unwrap();
+    let mut peer_b = SnesNetplaySession::new(peer_b_sess, &opening_a, policy).unwrap();
 
     let auth_0 = SnesNetplayInput {
         port1: SnesPort1Input::Standard(Some(0x8000)),
@@ -806,10 +808,7 @@ fn netplay_loopback_forced_rollback_and_resync_converge() {
     let _ = peer_b.step_field(auth_0, false).unwrap();
     let _ = peer_b.step_field(wrong_pred_1, true).unwrap();
     let _ = peer_b.step_field(auth_2, true).unwrap();
-    assert_ne!(
-        peer_a.session_mut().state_hash().unwrap(),
-        peer_b.session_mut().state_hash().unwrap()
-    );
+    assert_ne!(peer_a.state_hash().unwrap(), peer_b.state_hash().unwrap());
 
     // Deliver authoritative field 1 input to Peer B -> forces rollback and replays 2 fields!
     let outcome = peer_b.receive_authoritative_input(1, auth_1).unwrap();
@@ -822,15 +821,15 @@ fn netplay_loopback_forced_rollback_and_resync_converge() {
         }
     );
     assert_eq!(peer_b.rollback_count(), 1);
-    let hash_a = peer_a.session_mut().state_hash().unwrap();
-    let hash_b = peer_b.session_mut().state_hash().unwrap();
+    let hash_a = peer_a.state_hash().unwrap();
+    let hash_b = peer_b.state_hash().unwrap();
     assert_eq!(hash_a, hash_b);
 
     // 4. Forced desync -> resync policy restores exact convergence!
     let _ = peer_b.step_field(wrong_pred_1, false).unwrap();
     let _ = peer_a.step_field(auth_2, false).unwrap();
     let desync = peer_b
-        .verify_peer_hash(peer_a.session_mut().state_hash().unwrap())
+        .verify_peer_hash(peer_a.state_hash().unwrap())
         .unwrap();
     assert_eq!(
         desync,
@@ -842,10 +841,7 @@ fn netplay_loopback_forced_rollback_and_resync_converge() {
     let (resync_field, snapshot) = peer_a.export_resync_state().unwrap();
     peer_b.apply_resync_state(resync_field, &snapshot).unwrap();
     assert_eq!(peer_b.resync_count(), 1);
-    assert_eq!(
-        peer_a.session_mut().state_hash().unwrap(),
-        peer_b.session_mut().state_hash().unwrap()
-    );
+    assert_eq!(peer_a.state_hash().unwrap(), peer_b.state_hash().unwrap());
 }
 
 #[test]
