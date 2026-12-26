@@ -104,15 +104,6 @@ const fn illegal_instruction() -> SystemOutcome {
     }
 }
 
-fn write_general(registers: &mut Registers, reg: GeneralRegister, value: u32) {
-    let idx = usize::from(reg.number & 7);
-    if reg.address {
-        registers.a[idx] = value;
-    } else {
-        registers.d[idx] = value;
-    }
-}
-
 fn read_control(registers: &Registers, control: ControlRegister) -> u32 {
     let active = Stack::selected(registers.sr);
     match control {
@@ -213,7 +204,7 @@ pub fn execute_movec(
     };
     if opcode & 1 == 0 {
         let value = read_control(registers, spec.control);
-        write_general(registers, spec.register, value);
+        registers.write_general(spec.register, value);
     } else {
         let value = registers.read_general(spec.register);
         write_control(registers, cache, spec.control, value);

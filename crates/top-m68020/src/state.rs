@@ -169,6 +169,16 @@ impl Registers {
         }
     }
 
+    /// Write a full data or address register.
+    pub(crate) fn write_general(&mut self, reg: crate::second::GeneralRegister, value: u32) {
+        let idx = usize::from(reg.number & 7);
+        if reg.address {
+            self.a[idx] = value;
+        } else {
+            self.d[idx] = value;
+        }
+    }
+
     /// The state reset establishes before the two vector reads: trace
     /// off, supervisor, interrupt stack, mask 7, vector base zero, cache
     /// disabled. Data and address registers are not affected by reset;

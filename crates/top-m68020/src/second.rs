@@ -22,8 +22,9 @@
 //!
 //! The words after `PACK`, `UNPK` (4-157, 4-196) and `TRAPcc` (4-190) are
 //! plain operands with no fields. `RTM` (4-167) has no second word. The
-//! words of the coprocessor instructions (4-84 to 4-89) are not read: with
-//! no coprocessor the first word takes the line 1111 exception.
+//! coprocessor command or condition word is passed through to the
+//! initial CPU-space access without interpretation. With no coprocessor
+//! that access faults (official \[1] §§7.2, 7.5.2.2, pp. 7-7–7-24, 7-54).
 
 use crate::state::ControlRegister;
 
