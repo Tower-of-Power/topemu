@@ -64,6 +64,7 @@ mod pce_saves;
 mod performance;
 mod playback;
 mod presentation;
+mod pro;
 mod profiles;
 mod recent_saves;
 mod redraw;
@@ -1087,6 +1088,7 @@ struct Desktop<I = SdlInput> {
     mdplus_import: Option<mdplus::Import>,
     mdplus_picker: (Sender<mdplus::Choice>, Receiver<mdplus::Choice>),
     mdplus_browse: Option<mdplus::Pick>,
+    pro_picker: pro::Picker,
     report_logs: diagnostics::ReportLogs,
     disc_reports: HashMap<top_content::Source, top_ui::game_list::DiscBadge>,
     disc_picker: (Sender<disc::Choice>, Receiver<disc::Choice>),
@@ -1396,6 +1398,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             mdplus_import: None,
             mdplus_picker: mpsc::channel(),
             mdplus_browse: None,
+            pro_picker: pro::Picker::default(),
             disc_picker: mpsc::channel(),
             folder_note: None,
             folder_chooser,
@@ -1719,6 +1722,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_disc();
         changed |= self.poll_disc_search();
         changed |= self.poll_mdplus();
+        changed |= self.poll_pro_picker();
         changed |= self.poll_xband_file();
         changed |= self.poll_tape_picker();
         changed |= self.poll_music_file();
@@ -1932,6 +1936,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.report(error);
         }
         self.show_libretro_pickers(window);
+        self.show_pro_picker(window);
         if let Some(source) = self.mdplus_browse.take() {
             let sender = self.mdplus_picker.0.clone();
             if let Err(error) = top_platform_sdl::choose_cue(window, move |result| {

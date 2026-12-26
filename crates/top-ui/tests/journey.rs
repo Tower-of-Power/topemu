@@ -2275,6 +2275,7 @@ mod settings {
             mdplus: None,
             pcb: None,
             x32cd_pro: None,
+            pro: None,
             coprocessor: None,
             sms_family: false,
             a2600_scheme: false,
