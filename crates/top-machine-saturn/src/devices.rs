@@ -798,7 +798,7 @@ impl Devices {
         for at in (0..map::ADDRESS_MASK).step_by(PAGE.len()).take(VRAM_PAGES) {
             stored(hw.vdp2.write_vram(at, &PAGE));
         }
-        hw.scsp.load_scalars(&top_scsp::ScspState::power_on());
+        hw.scsp.reset();
         hw.board.draw_at = None;
         self.reset_sound(false);
         self.sync();

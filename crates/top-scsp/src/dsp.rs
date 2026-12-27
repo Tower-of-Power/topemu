@@ -230,6 +230,7 @@ impl Dsp {
 impl ScspState {
     pub(super) fn valid_dsp(&self) -> bool {
         self.dsp.valid()
+            && self.coef.iter().all(|&word| word & 7 == 0)
             && self
                 .temp
                 .iter()

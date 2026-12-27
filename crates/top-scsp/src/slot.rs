@@ -69,7 +69,10 @@ impl SlotState {
     };
 
     pub(crate) const fn valid(&self) -> bool {
-        self.stage <= stage::RELEASE && self.level <= LEVEL_MAX && self.phase >> PHASE_BITS == 0
+        self.stage <= stage::RELEASE
+            && self.level <= LEVEL_MAX
+            && self.phase >> PHASE_BITS == 0
+            && (!self.backward || self.in_loop)
     }
 
     fn key(&mut self, registers: &SlotRegisters) {

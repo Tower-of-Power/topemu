@@ -31,3 +31,5 @@
 53414244 7 8b52f57de566cdfb
 # SASP uses the write-only MIDI output word for divider phase and bits left.
 53415350 7 63d4c9bcd426d3f4
+# SASP validates slot strobes, COEF alignment, interrupt registers, reload flags, loop direction and LFSR seed.
+53415350 8 63d4c9bcd426d3f4

@@ -79,6 +79,34 @@ impl ScspState {
         };
         self.common_at(offset) & readable
     }
+
+    /// The interrupt level on the pins of the sound processor, 0 for none:
+    /// the highest level of the enabled pending sources.
+    #[must_use]
+    pub fn sound_interrupt(&self) -> u16 {
+        let pending = self.common_at(reg::SCIPD) & self.common_at(reg::SCIEB);
+        (0..11)
+            .filter(|bit| pending >> bit & 1 != 0)
+            .map(|bit| self.sound_interrupt_level(bit))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The sound request signal to the SCU: an enabled source is pending.
+    #[must_use]
+    pub const fn main_interrupt(&self) -> bool {
+        self.common_at(reg::MCIPD) & self.common_at(reg::MCIEB) & interrupt::ALL != 0
+    }
+
+    pub(super) const fn valid_timers_and_interrupts(&self) -> bool {
+        self.common_at(reg::SCIPD) & !interrupt::ALL == 0
+            && self.common_at(reg::MCIPD) & !interrupt::ALL == 0
+            && self.common_at(reg::SCIRE) == 0
+            && self.common_at(reg::MCIRE) == 0
+            && (self.reload[0] == 0 || self.reload[0] >> 8 == 1)
+            && (self.reload[1] == 0 || self.reload[1] >> 8 == 1)
+            && (self.reload[2] == 0 || self.reload[2] >> 8 == 1)
+    }
 }
 
 impl Scsp {
@@ -86,20 +114,13 @@ impl Scsp {
     /// the highest level of the enabled pending sources.
     #[must_use]
     pub fn sound_interrupt(&self) -> u16 {
-        let s = self.state();
-        let pending = s.common_at(reg::SCIPD) & s.common_at(reg::SCIEB);
-        (0..11)
-            .filter(|bit| pending >> bit & 1 != 0)
-            .map(|bit| s.sound_interrupt_level(bit))
-            .max()
-            .unwrap_or(0)
+        self.state().sound_interrupt()
     }
 
     /// The sound request signal to the SCU: an enabled source is pending.
     #[must_use]
     pub fn main_interrupt(&self) -> bool {
-        let s = self.state();
-        s.common_at(reg::MCIPD) & s.common_at(reg::MCIEB) & interrupt::ALL != 0
+        self.state().main_interrupt()
     }
 
     /// Raise external sources (bits 0 to 2 of [`interrupt`]).

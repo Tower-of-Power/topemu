@@ -277,6 +277,22 @@
 //!       rule 14 to the combined sum (U-4849).
 //!     - The manual calls EXTS inaccessible. As in \[16], expose the
 //!       last pair for reads between samples and ignore writes (U-4849).
+//! 19. **Reset.** The manual specifies no full register reset table and
+//!     prohibits accesses for about 30 µs after reset release (official
+//!     \[1] §1.2, pp. 4–5, 35). SMPC `SNDON` and `SNDOFF` and the 68EC000
+//!     `RESET` instruction act only on the sound processor and leave the
+//!     SCSP and sound RAM intact (official \[1] §1.2, \[19] pp. 25–26).
+//!     `SYSRES` and the clock-change commands reset the SCSP and hold the
+//!     sound processor in reset (official \[19] pp. 30–31).
+//!     - Warm / SMPC chip reset ([`Scsp::reset`]) clears all registers,
+//!       slot playback states (envelope to release at `3FFh`), LFO
+//!       dividers, sound stack, DSP memories and pipeline latches, timers,
+//!       DMA, MIDI, interrupts and `EXTS`, restores `noise = 1` and
+//!       `time = 0`, and retains the 512 KiB sound RAM. Cold reset
+//!       ([`Scsp::cold_reset`]) also clears sound RAM (board power-on
+//!       replaces the zero fill with the ADR-0003 §9 seeded fill).
+//!       Single-source \[20]; reference \[21] clears sound RAM on warm
+//!       reset too (U-4871).
 //!
 //! ## Known unknowns
 //!
@@ -289,6 +305,7 @@
 //! - U-4846: DMA completion, address limits and slot monitor timing.
 //! - U-4848: MIDI bit clock and the edge that frees an output entry.
 //! - U-4849: CD input latch phase, port visibility and overload.
+//! - U-4871: SCSP reset register values, 30 µs window and sound RAM retention.
 //!
 //! ## References
 //!
@@ -331,6 +348,12 @@
 //! 18. Tower of Power, `docs/research/saturn/scsp.md` (R-08, Envelope).
 //!     Mednafen at the revision of \[4], `src/ss/scsp.inc:1006–1065,1415–1416,`
 //!     `1464–1506,1549,1629–1644,1677`.
+//! 19. Sega, *SMPC User's Manual*, document ST-169-R1-072694, pp. 25–26, 30–31.
+//! 20. Mednafen at the revision of \[4], `src/ss/scsp.inc:107–194` and
+//!     `src/ss/sound.cpp:208–222` (reset).
+//! 21. Ymir at the revision of \[5],
+//!     `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:64–140` and
+//!     `libs/ymir-core/src/ymir/sys/saturn.cpp:932–936` (reset).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -660,10 +683,14 @@ macro_rules! scsp_versions {
             prior.decode(&file::Schema {
                 tag: Scsp::CHUNK, version: 4, previous: Some(migrate_v3),
             }, &mut old)?;
-            // Earlier versions stored the program but never ran a step.
+            // Earlier versions stored the program without masking COEF bits 2..0
+            // and never ran a DSP step.
             *out = ScspState {
                 $($name: old.$name,)+ lfo: old.lfo, stack: old.stack, dsp: Dsp::POWER_ON,
             };
+            for word in &mut out.coef {
+                *word &= 0xFFF8;
+            }
             Ok(())
         }
     };
@@ -796,6 +823,20 @@ pub const fn target(offset: u32) -> Target {
     }
 }
 
+/// Version 7 shares the v8 layout; v8 tightens validation of slot strobes,
+/// COEF low bits, interrupt registers, timer reload flags, loop direction and
+/// the nonzero noise shift register.
+fn migrate_v7(prior: file::Prior<'_>, out: &mut ScspState) -> Result<(), file::Error> {
+    prior.decode(
+        &file::Schema {
+            tag: Scsp::CHUNK,
+            version: 7,
+            previous: Some(midi::migrate_v6),
+        },
+        out,
+    )
+}
+
 /// Board identity of the fitted SCSP. Nothing varies between consoles that
 /// this model knows of.
 #[derive(Clone, Copy, Debug)]
@@ -817,7 +858,7 @@ impl Scsp {
     pub const SCHEMA: file::Schema<ScspState> = file::Schema {
         tag: Self::CHUNK,
         version: Self::VERSION,
-        previous: Some(midi::migrate_v6),
+        previous: Some(migrate_v7),
     };
 
     /// A chip with cleared sound RAM. The power-on contents are undefined on
@@ -830,6 +871,24 @@ impl Scsp {
             state: Box::new(ScspState::power_on()),
             sound_ram: MemBlock::new(SOUND_RAM_ID, MemClass::Volatile, SOUND_RAM_BYTES),
         }
+    }
+
+    /// Warm / SMPC chip reset (`SYSRES`, `CKCHG352`, `CKCHG320`): resets all
+    /// registers, slot playback states, LFOs, sound stack, DSP memories and
+    /// pipeline latches, timers, DMA, MIDI, interrupts and `EXTS`, while
+    /// retaining the 512 KiB sound RAM unchanged (rule 19, U-4871).
+    pub fn reset(&mut self) {
+        *self.state = ScspState::power_on();
+    }
+
+    /// Hardware cold / power-on reset: resets all chip state like
+    /// [`Scsp::reset`] and clears the 512 KiB sound RAM, stamping every page
+    /// (rule 19, U-4871). Board power-on replaces the zero fill with the
+    /// ADR-0003 §9 seeded fill.
+    pub fn cold_reset(&mut self) {
+        self.reset();
+        let cleared = self.sound_ram.fill(0, SOUND_RAM_BYTES, 0);
+        debug_assert!(cleared, "full sound RAM clear is in range");
     }
 
     #[must_use]
@@ -937,7 +996,7 @@ impl Stateful for Scsp {
     type Scalars = ScspState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SASP";
-    const VERSION: u16 = 7;
+    const VERSION: u16 = 8;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -952,13 +1011,15 @@ impl Stateful for Scsp {
     }
 
     fn validate(scalars: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
-        let ok = scalars.playback.iter().all(SlotState::valid)
+        let ok = scalars.slots.iter().all(|slot| slot.words[0] & KYONEX == 0)
+            && scalars.playback.iter().all(SlotState::valid)
+            && scalars.valid_timers_and_interrupts()
             && scalars.valid_dma()
             && scalars.valid_midi()
             && scalars.valid_dsp()
             && scalars.lfo.iter().copied().all(Lfo::valid)
-            && scalars.noise >> 17 == 0
-            && scalars.reload.iter().all(|reload| reload >> 9 == 0);
+            && scalars.noise != 0
+            && scalars.noise >> 17 == 0;
         if ok {
             Ok(())
         } else {
@@ -981,5 +1042,7 @@ mod midi_tests;
 mod mix_tests;
 #[cfg(test)]
 mod playback_tests;
+#[cfg(test)]
+mod state_tests;
 #[cfg(test)]
 mod tests;
