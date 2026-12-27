@@ -737,11 +737,46 @@ fn run_bit_kernel(name: &str, parts: &[&str]) -> bool {
 
 fn run_bitfield_kernel(name: &str, parts: &[&str]) -> bool {
     match parts {
+        ["bftst", field, width, ccr, exp_ccr] => {
+            let got_ccr = bitfield::test(
+                parse_hex_u32(0, field).unwrap(),
+                parse_hex_u8(0, width).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
         ["bfext", field, width, signed, ccr, exp_val, exp_ccr] => {
             let (val, got_ccr) = bitfield::extract(
                 parse_hex_u32(0, field).unwrap(),
                 parse_hex_u8(0, width).unwrap(),
                 parse_flag(signed),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(val, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["bfchg", field, width, ccr, exp_val, exp_ccr] => {
+            let (val, got_ccr) = bitfield::change(
+                parse_hex_u32(0, field).unwrap(),
+                parse_hex_u8(0, width).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(val, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["bfclr", field, width, ccr, exp_val, exp_ccr] => {
+            let (val, got_ccr) = bitfield::clear(
+                parse_hex_u32(0, field).unwrap(),
+                parse_hex_u8(0, width).unwrap(),
+                parse_hex_u16(0, ccr).unwrap(),
+            );
+            assert_eq!(val, parse_hex_u32(0, exp_val).unwrap(), "{name}");
+            assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["bfset", field, width, ccr, exp_val, exp_ccr] => {
+            let (val, got_ccr) = bitfield::set(
+                parse_hex_u32(0, field).unwrap(),
+                parse_hex_u8(0, width).unwrap(),
                 parse_hex_u16(0, ccr).unwrap(),
             );
             assert_eq!(val, parse_hex_u32(0, exp_val).unwrap(), "{name}");
@@ -766,6 +801,22 @@ fn run_bitfield_kernel(name: &str, parts: &[&str]) -> bool {
             );
             assert_eq!(val, parse_hex_u32(0, exp_val).unwrap(), "{name}");
             assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
+        }
+        ["bf_reg", reg, offset, width, replace, exp_field, exp_reg] => {
+            let reg_val = parse_hex_u32(0, reg).unwrap();
+            let off_val = parse_hex_u32(0, offset).unwrap();
+            let wid_val = parse_hex_u8(0, width).unwrap();
+            let rep_val = parse_hex_u32(0, replace).unwrap();
+            assert_eq!(
+                bitfield::register_field(reg_val, off_val, wid_val),
+                parse_hex_u32(0, exp_field).unwrap(),
+                "{name}"
+            );
+            assert_eq!(
+                bitfield::replace_register_field(reg_val, off_val, wid_val, rep_val),
+                parse_hex_u32(0, exp_reg).unwrap(),
+                "{name}"
+            );
         }
         _ => return false,
     }

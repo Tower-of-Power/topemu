@@ -39,7 +39,9 @@
 //!
 //! # Known unknowns
 //!
-//! See `U-4908` for instruction timing against the chip bus.
+//! See `U-4908` for instruction timing against the chip bus, `U-4965`
+//! for reserved extension-word bits, and `U-4973` for bit and bit-field
+//! instruction clock counts.
 //!
 //! # References
 //!

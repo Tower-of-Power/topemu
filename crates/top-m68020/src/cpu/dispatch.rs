@@ -23,6 +23,7 @@
 //!
 //! - `U-4908` covers timing against Chip RAM arbitration. Internal steps
 //!   still use the provisional clock count of the EA resolver.
+//! - `U-4973` covers bit and bit-field instruction timing.
 //!
 //! # References
 //!
@@ -33,6 +34,7 @@
 
 mod alu;
 mod atomic;
+mod bit;
 mod control;
 mod coprocessor;
 mod data_move;
@@ -46,9 +48,7 @@ use super::{
 use crate::decode::{Mnemonic, decode, operand};
 use crate::exec_atomic;
 use crate::exec_bcd::{execute_bcd, predec};
-use crate::exec_bit::{self, MemoryField};
 use crate::kernel::bcd;
-use crate::second::BitField;
 
 // Execution steps in the six-bit mode latch while the EA resolver is idle.
 const FETCH: u8 = 0;
@@ -311,12 +311,10 @@ impl Cpu {
                     Mnemonic::Abcd | Mnemonic::Sbcd | Mnemonic::Pack | Mnemonic::Unpk => {
                         self.decimal_pair(op, mnemonic);
                     }
-                    Mnemonic::Btst
-                    | Mnemonic::Bchg
-                    | Mnemonic::Bclr
-                    | Mnemonic::Bset
-                    | Mnemonic::Nbcd
-                    | Mnemonic::Tas => {
+                    Mnemonic::Btst | Mnemonic::Bchg | Mnemonic::Bclr | Mnemonic::Bset => {
+                        self.single_bit(op, mnemonic);
+                    }
+                    Mnemonic::Nbcd | Mnemonic::Tas => {
                         self.byte_operand(op, mnemonic);
                     }
                     Mnemonic::Bftst
@@ -432,15 +430,7 @@ impl Cpu {
             Mnemonic::Nbcd => {
                 execute_bcd(mnemonic, op, None, target, &mut self.registers, access).is_ok()
             }
-            _ => exec_bit::execute_bit(
-                mnemonic,
-                op,
-                Some(self.sequencer.words[1]),
-                target,
-                &mut self.registers,
-                access,
-            )
-            .is_ok(),
+            _ => false,
         };
         if !ok {
             self.sequencer.place = PLACE_UNSUPPORTED;
@@ -522,91 +512,5 @@ impl Cpu {
             }
             _ => self.sequencer.place = PLACE_UNSUPPORTED,
         }
-    }
-
-    fn bit_field(&mut self, op: u16, mnemonic: Mnemonic) {
-        let field = BitField::from_word(self.sequencer.words[1]);
-        let target = self.target(op);
-        let Effective::Memory(base) = target else {
-            if exec_bit::execute_bitfield(
-                mnemonic,
-                field,
-                target,
-                &mut self.registers,
-                |_, _| unreachable!(),
-            )
-            .is_ok()
-            {
-                self.retire();
-            } else {
-                self.sequencer.place = PLACE_UNSUPPORTED;
-            }
-            return;
-        };
-        let window = MemoryField::new(base, field, &self.registers);
-        let space = self.operand_space(op);
-        let last = window.address.wrapping_add(4);
-        let mut bytes = [0; 5];
-        let count = window.span.min(4);
-        match self.sequencer.mode_field {
-            EXECUTE => {
-                self.sequencer.mode_field = READ_OPERAND;
-                self.bus.open(window.request(space, None));
-                return;
-            }
-            READ_OPERAND if window.span == 5 => {
-                self.sequencer.words[2] = high_word(self.sequencer.operand);
-                self.sequencer.words[3] = low_word(self.sequencer.operand);
-                self.read_operand(last, Size::Byte, space, READ_FIFTH);
-                return;
-            }
-            READ_OPERAND => {
-                bytes[..count].copy_from_slice(&self.sequencer.operand.to_be_bytes()[4 - count..]);
-            }
-            READ_FIFTH => {
-                bytes[..2].copy_from_slice(&self.sequencer.words[2].to_be_bytes());
-                bytes[2..4].copy_from_slice(&self.sequencer.words[3].to_be_bytes());
-                bytes[4] = self.sequencer.operand.to_be_bytes()[3];
-            }
-            WRITE_FIFTH => {
-                self.write_operand(last, Size::Byte, u32::from(self.sequencer.words[2]));
-                return;
-            }
-            _ => {
-                self.sequencer.place = PLACE_UNSUPPORTED;
-                return;
-            }
-        }
-        match window.apply(mnemonic, bytes, &mut self.registers) {
-            Ok(Some(replacement)) => {
-                self.sequencer.mode_field = if window.span == 5 {
-                    self.sequencer.words[2] = u16::from(replacement[4]);
-                    WRITE_FIFTH
-                } else {
-                    RETIRE
-                };
-                self.bus.open(window.request(space, Some(replacement)));
-            }
-            Ok(None) => self.retire(),
-            Err(_) => self.sequencer.place = PLACE_UNSUPPORTED,
-        }
-    }
-}
-
-impl MemoryField {
-    /// SIZ can request three bytes as well as a byte, word or long.
-    /// A fifth byte goes through a separate request.
-    fn request(self, space: u8, write: Option<[u8; 5]>) -> crate::bus::Transfer {
-        let count = self.span.min(4);
-        let mut request = BusUnit::read_request(self.address, Size::Long, space);
-        request.size = u8::try_from(count).unwrap_or(4);
-        request.bytes_left = request.size;
-        if let Some(bytes) = write {
-            let mut data = [0; 4];
-            data[4 - count..].copy_from_slice(&bytes[..count]);
-            request.write = true;
-            request.data = u32::from_be_bytes(data);
-        }
-        request
     }
 }
