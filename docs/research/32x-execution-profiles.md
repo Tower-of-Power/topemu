@@ -113,9 +113,10 @@ The core differentials `whole_line_mux_matches_dots_in_every_bitmap_mode`
 and `split_rows_and_grid_changes_resume_the_dot_walk` cover priority,
 through, MD transparency, bitmap modes, shift, wrap, a mid-row palette
 write and transitions back to whole rows. The session tests
-`cartridge_line_batching_replays_port_movies_both_ways` and
-`cd_line_batching_replays_port_movies_both_ways` reverse the switch on
-File restore and replay a recorded port change. They compare cuts,
+`cartridge_line_batching_preserves_local_port_changes_both_ways` and
+`cd_line_batching_preserves_local_port_changes_both_ways` reverse the switch on
+File restore and apply the same live port change at the same cut. Both
+cooperative boards refuse movie recording and replay. The tests compare cuts,
 state bytes, native layer spans and pixels, composite and stereo PCM.
 This proof holds the board fixed. It cannot qualify the differing
 schedules above.

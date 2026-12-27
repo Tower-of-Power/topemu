@@ -87,6 +87,11 @@ impl Driver<'_> {
     }
 
     pub(super) fn movie_command(&mut self, command: MovieCommand) -> Result<Reply, CommandError> {
+        // Includes Bind, input roll and unchecked playback. Matching media
+        // and schedule evidence cannot override a board's live restrictions.
+        if self.session.core().local_play_only() {
+            return Err(MovieRefusal::CannotRecord.into());
+        }
         match command {
             MovieCommand::RecordFromPowerOn { system } => self.record(&system, false)?,
             MovieCommand::RecordFromHere { system } => self.record(&system, true)?,
@@ -575,8 +580,9 @@ impl Driver<'_> {
     /// Before a field runs: write the anchor that is due, or feed the machine
     /// the records of this turn. False if the playback paused here instead.
     pub(super) fn begin_turn(&mut self) -> bool {
-        if self.movie.hold().is_some()
-            && self.session.core().execution() != Some(top_host_api::ExecutionReport::EXACT)
+        if (!self.movie.idle() && self.session.core().local_play_only())
+            || (self.movie.hold().is_some()
+                && self.session.core().execution() != Some(top_host_api::ExecutionReport::EXACT))
         {
             self.go_live();
             self.pause_playback(true);

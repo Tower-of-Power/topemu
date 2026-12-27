@@ -196,17 +196,28 @@ impl<I: Eq> PeerEvidence<I> {
     }
 }
 
-/// Old schedules remain readable by their own families. Reporting a running
-/// legacy board does not qualify it for a new launch.
-pub(crate) fn legacy_play(tag: &'static str, version: u32, parameters: &[u8]) -> ExecutionReport {
+/// The published "*-play" tags still bind the same schedules. Their known
+/// timing approximations qualify them only for the Fast selection.
+pub(crate) fn fast_report(tag: &'static str, version: u32, parameters: &[u8]) -> ExecutionReport {
     ExecutionReport {
-        selected: top_host_api::ExecutionProfile::Play,
+        selected: top_host_api::ExecutionProfile::Fast,
         identity: ExecutionIdentity::Scheduled {
             tag,
             version,
             parameters: parameters.to_vec(),
             data: alloc::vec::Vec::new(),
         },
+    }
+}
+
+pub(crate) fn fast_alternative(
+    report: ExecutionReport,
+    differences: &'static [&'static str],
+) -> top_host_api::ExecutionAlternative {
+    top_host_api::ExecutionAlternative {
+        report,
+        saving: "execution-fast-saving",
+        differences,
     }
 }
 
@@ -352,8 +363,8 @@ mod tests {
         for report in [
             duplicate,
             scheduled(ExecutionProfile::Exact, 0),
-            legacy_play("exact", 1, &[]),
-            legacy_play("", 1, &[]),
+            fast_report("exact", 1, &[]),
+            fast_report("", 1, &[]),
             ExecutionReport {
                 selected: ExecutionProfile::Fast,
                 identity: ExecutionIdentity::Exact,

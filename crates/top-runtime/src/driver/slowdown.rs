@@ -33,12 +33,14 @@ impl ProfileWatch {
         use ExecutionProfile::{Exact, Fast, Play};
         if !matches!(
             (self.current.selected, self.next),
-            (Exact, Play) | (Play, Fast)
+            (Exact, Play | Fast) | (Play, Fast)
         ) || !self.current.valid()
             || core.execution().as_ref() != Some(&self.current)
         {
             return None;
         }
+        // Both the declaration (the desktop watch) and the actual board
+        // must agree on the immediate successor. Never skip a live Play offer.
         let next = core.lighter_execution()?;
         self.accepts(&next).then_some(next)
     }

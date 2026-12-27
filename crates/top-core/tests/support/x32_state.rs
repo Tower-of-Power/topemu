@@ -1102,6 +1102,52 @@ fn debugger_collects_coincident_sites_and_waives_only_that_occurrence() {
 }
 
 #[test]
+fn peer_steps_visit_each_retirement_without_splitting_private_turns() {
+    let mut trace = Inspect::trace(Events::default(), TableKind::Exact);
+    run(&mut racing_peer_board::<true>(1), &mut trace, 350);
+    for master in [3, 4] {
+        let mut stepped = racing_peer_board::<true>(2);
+        let mut plain = racing_peer_board::<true>(3);
+        let mut exec = Inspect::trace(
+            Breaks {
+                master,
+                end: true,
+                ..Breaks::default()
+            },
+            TableKind::Exact,
+        );
+        exec.stopping = true;
+        let (mut recovery, mut ceiling) = (stepped.slot(), stepped.slot());
+        let mut count = 0;
+        for record in &trace.obs.0 {
+            let Record::Probe(ProbeEvent::InsnEnd { master: cpu, at }) = *record else {
+                continue;
+            };
+            if cpu != master || at >= 350 {
+                continue;
+            }
+            let RunOutcome::Stopped { cut, stops } = stepped.run_stoppable(
+                &mut exec,
+                Time::md(350),
+                &mut recovery,
+                &mut ceiling,
+                &mut (),
+                &mut (),
+            ) else {
+                panic!("missed SH {master} retirement at {at}");
+            };
+            assert_eq!(stops.len(), 2, "one hit per matching rule");
+            assert!(stops.iter().all(|hit| hit.at == Time::md(at)));
+            exec.resume.replace(&stops);
+            run(&mut plain, &mut Play, cut.edge);
+            assert_eq!(hash(&mut stepped), hash(&mut plain), "SH {master} at {at}");
+            count += 1;
+        }
+        assert!(count >= 4);
+    }
+}
+
+#[test]
 fn debugger_sh_retirement_steps_match_exclusive_play_cuts() {
     for master in [3, 4] {
         let mut sys = overlap(1);

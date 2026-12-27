@@ -130,7 +130,7 @@ pub enum MdLoadError {
     /// The cartridge header does not determine the board, and no board
     /// profile was supplied. Names the declaration that needs one.
     NeedsBoardProfile(ProfileReason),
-    /// A Mega CD Word RAM or oscillator profile that cannot be built.
+    /// An unavailable Mega CD Word RAM, oscillator or 32X timing profile.
     NeedsProfile,
     SvpIromMissing,
     SvpIrom,

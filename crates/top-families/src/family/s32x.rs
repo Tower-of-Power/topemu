@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sega 32X cartridges.
 
-use crate::{Colour, FamilyDecl, SystemDecl};
+use crate::{Colour, DeclaredProfile, FamilyDecl, SystemDecl};
 
 pub const SYSTEM: SystemDecl = SystemDecl {
     key: "sega.32x",
@@ -9,6 +9,7 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "32X",
     mark: "32X",
     colour: Colour::S32x,
+    execution_profiles: &[DeclaredProfile::Exact, DeclaredProfile::Fast],
     ..SystemDecl::BASE
 };
 

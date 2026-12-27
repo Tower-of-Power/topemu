@@ -2,7 +2,7 @@
 //! Identity-bound 3DO movies record the applied Control Port and tray stream.
 
 use alloc::{sync::Arc, vec::Vec};
-use top_host_api::{StateContext, StateError, Time};
+use top_host_api::{CoreSession, StateContext, StateError, Time};
 use top_state::Get;
 
 use top_core::tdo::prelude::*;
@@ -117,7 +117,8 @@ impl TdoSession {
     /// # Errors
     /// Refuses private, claimed or busy sessions and a partial cut.
     pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        if self.integrity_mode()
+        if self.local_play_only()
+            || self.integrity_mode()
             || self.private
             || self.capture_open
             || self.system.tdo_field().start_cut().is_some()
@@ -127,14 +128,18 @@ impl TdoSession {
         {
             return Err(StateError::Refused);
         }
-        self.recording = Some(TdoMovie {
+        self.recording = Some(self.movie_checkpoint()?);
+        Ok(())
+    }
+
+    pub(super) fn movie_checkpoint(&mut self) -> Result<TdoMovie, StateError> {
+        Ok(TdoMovie {
             identity: self.machine_identity().0,
             start: self.cut(),
             end: self.cut(),
             checkpoint: self.save_bytes(StateContext::File)?,
             entries: Vec::new(),
-        });
-        Ok(())
+        })
     }
 
     /// End the recording at a delivery cut. A partially advanced field keeps
@@ -153,7 +158,8 @@ impl TdoSession {
     /// # Errors
     /// Refuses foreign identity, corrupt state or a conflicting session mode.
     pub fn play_movie(&mut self, movie: Arc<TdoMovie>) -> Result<(), StateError> {
-        if self.integrity_mode()
+        if self.local_play_only()
+            || self.integrity_mode()
             || self.recording.is_some()
             || self.run_ahead.is_some()
             || self.playback.is_some()

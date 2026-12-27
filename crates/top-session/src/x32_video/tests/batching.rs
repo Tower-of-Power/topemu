@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Play on a fixed board, with only the final pixel mux switched.
+//! Hold the cooperative board fixed and switch only the final pixel mux.
 use super::{adapter_firmware, black_through_cartridge, cd_system};
-use crate::{NativeSession, SessionSystem, state::Buffer};
+use crate::{NativeSession, PortChange, SessionSystem, state::Buffer};
 use alloc::{boxed::Box, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{Composition, Play, RunOutcome, S32xCdProfile, System, Time, av};
-use top_host_api::{CoreSession, StateContext};
+use top_host_api::{ControlError, CoreSession, StateContext, StateError, StateSource};
 
 // Keep the raw calls, including span boundaries the field tap coalesces.
 #[derive(Default, Eq, PartialEq)]
@@ -90,23 +90,39 @@ fn compare<C: Composition>(
             RunOutcome::Reached(start)
         );
         record.ports().set_device(1, crate::MD_SEGA_MOUSE).unwrap();
-        record.begin_port_movie().unwrap();
+        // Fastest supports local File restores and live port changes only.
+        assert_eq!(record.begin_port_movie(), Err(StateError::Refused));
         let checkpoint = file(&mut record);
-        let change = Time::md(2_785_103);
-        let first = advance(&mut record, change);
+        let change = PortChange {
+            at: Time::md(2_785_103),
+            port: 0,
+            device: crate::MD_SEGA_MOUSE,
+        };
+        let first = advance(&mut record, change.at);
         let before_change = file(&mut record);
-        record.ports().set_device(0, crate::MD_SEGA_MOUSE).unwrap();
-        let movie = record.finish_port_movie().unwrap();
-        assert_eq!(movie.events.len(), 1);
-        assert_eq!(movie.events[0].at, change);
+        record
+            .ports()
+            .set_device(change.port, change.device)
+            .unwrap();
+        assert!(record.finish_port_movie().is_none());
 
         let mut replay = boot(!batch);
-        movie.restore_start(&mut replay).unwrap();
+        replay
+            .load_state(StateContext::File, StateSource::Bytes(&checkpoint))
+            .unwrap();
         assert_eq!(replay.cut(), start);
         check_file(&mut replay, &checkpoint);
-        check(&first, &advance(&mut replay, change));
+        check(&first, &advance(&mut replay, change.at));
         check_file(&mut replay, &before_change);
-        replay.replay_port_change(movie.events[0]).unwrap();
+        assert_eq!(
+            replay.replay_port_change(change),
+            Err(ControlError::Refused)
+        );
+        check_file(&mut replay, &before_change);
+        replay
+            .ports()
+            .set_device(change.port, change.device)
+            .unwrap();
         check_file(&mut replay, &file(&mut record));
         for cut in [2_833_727, 2_901_013].map(Time::md) {
             check(&advance(&mut record, cut), &advance(&mut replay, cut));
@@ -123,11 +139,11 @@ fn check(record: &Output, replay: &Output) {
 }
 
 #[test]
-fn cartridge_line_batching_replays_port_movies_both_ways() {
+fn cartridge_line_batching_preserves_local_port_changes_both_ways() {
     compare(
         |batch| {
             let mut session = crate::MdSettings::default()
-                .load_s32x(
+                .load_s32x_profile::<false>(
                     &black_through_cartridge(),
                     crate::Format::Raw,
                     Box::default(),
@@ -156,7 +172,7 @@ fn cartridge_line_batching_replays_port_movies_both_ways() {
 }
 
 #[test]
-fn cd_line_batching_replays_port_movies_both_ways() {
+fn cd_line_batching_preserves_local_port_changes_both_ways() {
     compare(
         |batch| {
             let mut cd = cd_system(true, 0x1f, S32xCdProfile::Play);

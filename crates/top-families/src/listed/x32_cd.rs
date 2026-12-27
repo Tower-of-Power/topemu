@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Mega CD and 32X together: a further profile of the Mega Drive's family.
 
-use crate::{Colour, SystemDecl};
+use crate::{Colour, DeclaredProfile, SystemDecl};
 
 pub const SYSTEM: SystemDecl = SystemDecl {
     key: "sega.32xcd",
@@ -9,5 +9,6 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "32X CD",
     mark: "32XCD",
     colour: Colour::S32x,
+    execution_profiles: &[DeclaredProfile::Exact, DeclaredProfile::Fast],
     ..SystemDecl::BASE
 };

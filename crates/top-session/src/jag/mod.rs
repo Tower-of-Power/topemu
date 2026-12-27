@@ -927,16 +927,27 @@ impl JagSession {
     }
 }
 
+fn fast_report() -> top_host_api::ExecutionReport {
+    let (version, clocks) = top_core::jag::PLAY_SCHEDULE;
+    crate::execution::fast_report("jag-play", version, &clocks.to_be_bytes())
+}
+
 impl CoreSession for JagSession {
     fn execution(&self) -> Option<top_host_api::ExecutionReport> {
-        use top_core::jag::{ExecutionProfile, PLAY_SCHEDULE};
+        use top_core::jag::ExecutionProfile;
         Some(match self.system.jag_options().execution {
             ExecutionProfile::Exact => top_host_api::ExecutionReport::EXACT,
-            ExecutionProfile::Play => crate::execution::legacy_play(
-                "jag-play",
-                PLAY_SCHEDULE.0,
-                &PLAY_SCHEDULE.1.to_be_bytes(),
-            ),
+            ExecutionProfile::Play => fast_report(),
+        })
+    }
+
+    fn local_play_only(&self) -> bool {
+        self.system.jag_options().execution != top_core::jag::ExecutionProfile::Exact
+    }
+
+    fn lighter_execution(&self) -> Option<top_host_api::ExecutionAlternative> {
+        (self.system.jag_options().execution == top_core::jag::ExecutionProfile::Exact).then(|| {
+            crate::execution::fast_alternative(fast_report(), &["execution-fast-note-jag"])
         })
     }
 
@@ -944,7 +955,14 @@ impl CoreSession for JagSession {
         &self.info
     }
     fn caps(&self) -> &SessionCaps {
-        &CAPS
+        if self.local_play_only() {
+            &SessionCaps {
+                probe: false,
+                ..CAPS
+            }
+        } else {
+            &CAPS
+        }
     }
 
     fn av_info(&self) -> AvInfo {
@@ -1125,6 +1143,9 @@ impl CoreSession for JagSession {
         ctx: StateContext,
         sink: &mut dyn StateSink,
     ) -> Result<StateToken, StateError> {
+        if ctx == StateContext::Netplay && self.local_play_only() {
+            return Err(StateError::Refused);
+        }
         if ctx == StateContext::SameInstanceManaged {
             return self.save_managed();
         }
@@ -1133,6 +1154,9 @@ impl CoreSession for JagSession {
     }
 
     fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        if ctx == StateContext::Netplay && self.local_play_only() {
+            return Err(StateError::Refused);
+        }
         match (ctx, src) {
             (StateContext::SameInstanceManaged, StateSource::Managed(token)) => {
                 self.load_managed(token)
@@ -1223,7 +1247,7 @@ impl CoreSession for JagSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        if self.integrity_mode() {
+        if self.local_play_only() || self.integrity_mode() {
             None
         } else {
             Some(self)

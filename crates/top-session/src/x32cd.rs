@@ -462,7 +462,7 @@ impl NativeSession<S32xCd> {
     ) -> Result<(), top_host_api::DebugError> {
         if self.has_graphics_board() {
             return Err(top_host_api::DebugError::IntegrityOption(
-                "CartFX-HUR requires the Play profile.",
+                "CartFX-HUR requires Fastest with strict video off.",
             ));
         }
         if self
@@ -516,14 +516,18 @@ impl NativeSession<S32xCd> {
         self.staging.view = S32xView::Composite;
     }
 
-    /// Close or open the integrity gate. Delegates to
-    /// [`Self::enter_integrity_claim`] on a clean cold boot; on a tainted or
-    /// ineligible timeline (including CartFX-HUR or fast cartridge ROM), closes
-    /// the mutation gate without minting a claim.
-    pub fn set_integrity_mode(&mut self, enabled: bool) {
+    /// Close or open the integrity gate. An ineligible Exact timeline can
+    /// still close the mutation gate without minting a claim.
+    ///
+    /// # Errors
+    /// Cooperative timing requires a cold restart in Accurate.
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
         if enabled {
+            if self.local_play_only() {
+                return Err(crate::execution::ClaimRefusal::ExactRequired.into());
+            }
             if self.integrity_gate.active_claim().is_some() {
-                return;
+                return Ok(());
             }
             if self
                 .enter_integrity_claim(crate::IntegrityClaim::Hardcore)
@@ -536,6 +540,7 @@ impl NativeSession<S32xCd> {
         } else {
             self.leave_integrity_claim();
         }
+        Ok(())
     }
 
     #[must_use]
@@ -908,15 +913,31 @@ impl X32CdAv {
     }
 }
 
+fn cooperative_report() -> top_host_api::ExecutionReport {
+    let (version, parameters) = S32xCdProfile::CONTRACT;
+    crate::execution::fast_report("32xcd-play", version, parameters)
+}
+
 impl CoreSession for NativeSession<S32xCd> {
     fn execution(&self) -> Option<top_host_api::ExecutionReport> {
         Some(match self.system.x32cd_profile() {
             S32xCdProfile::Exact => top_host_api::ExecutionReport::EXACT,
-            S32xCdProfile::Play => {
-                let (version, parameters) = S32xCdProfile::CONTRACT;
-                crate::execution::legacy_play("32xcd-play", version, parameters)
-            }
+            S32xCdProfile::Play => cooperative_report(),
         })
+    }
+
+    fn local_play_only(&self) -> bool {
+        self.system.x32cd_profile() != S32xCdProfile::Exact
+    }
+
+    fn lighter_execution(&self) -> Option<top_host_api::ExecutionAlternative> {
+        (self.system.x32cd_profile() == S32xCdProfile::Exact && !self.system.x32cd_strict_video())
+            .then(|| {
+                crate::execution::fast_alternative(
+                    cooperative_report(),
+                    &["execution-fast-note-x32cd"],
+                )
+            })
     }
 
     fn info(&self) -> &top_host_api::CoreInfo {
@@ -1127,6 +1148,9 @@ impl CoreSession for NativeSession<S32xCd> {
         ctx: StateContext,
         sink: &mut dyn StateSink,
     ) -> Result<StateToken, HostStateError> {
+        if ctx == StateContext::Netplay && self.local_play_only() {
+            return Err(HostStateError::Refused);
+        }
         self.save_x32cd_bytes(ctx, sink)?;
         Ok(StateToken::Unmanaged)
     }
@@ -1136,6 +1160,9 @@ impl CoreSession for NativeSession<S32xCd> {
         ctx: StateContext,
         src: StateSource<'_>,
     ) -> Result<(), HostStateError> {
+        if ctx == StateContext::Netplay && self.local_play_only() {
+            return Err(HostStateError::Refused);
+        }
         self.load_x32cd_bytes(ctx, src)
     }
 
@@ -1873,8 +1900,8 @@ mod tests {
 
     #[test]
     fn x32cd_early_and_refused_changes_do_not_enter_a_port_recording() {
-        let mut play = session();
-        let mut replay = session();
+        let mut play = exact(&[0x60, 0xfe]);
+        let mut replay = exact(&[0x60, 0xfe]);
         let event = |at, key: &str, value: &str| HostEvent {
             at: Some(at),
             kind: HostEventKind::Option {
@@ -1883,19 +1910,22 @@ mod tests {
             },
         };
         let at = Time::md(210);
+        let advance = |session: &mut NativeSession<S32xCd>| {
+            let mut exec = Inspect::trace(Silent, TableKind::Exact);
+            assert_eq!(
+                session
+                    .system
+                    .run_until(&mut exec, at, &mut session.system.slot()),
+                RunOutcome::Reached(at)
+            );
+        };
         play.begin_port_movie().unwrap();
         assert_eq!(
             play.push_event(event(at, "md_pad_1", "6")),
             Err(EventError::Unsupported)
         );
-        for session in [&mut play, &mut replay] {
-            assert_eq!(
-                session
-                    .system
-                    .run_until(&mut Play, at, &mut session.system.slot()),
-                RunOutcome::Reached(at)
-            );
-        }
+        advance(&mut play);
+        advance(&mut replay);
         for (key, value) in [
             ("md_strict_video", "on"),
             ("md_region", "pal"),
@@ -1913,7 +1943,7 @@ mod tests {
             play.push_event(event(at, "HACK-0019", "off")),
             Err(EventError::Unsupported)
         );
-        play.set_integrity_mode(true);
+        play.set_integrity_mode(true).unwrap();
         assert_eq!(
             play.push_event(event(at, "md_fm_volume", "0")),
             Err(EventError::Refused)
@@ -1935,12 +1965,7 @@ mod tests {
             replay.replay_port_change(movie.events[0]),
             Err(ControlError::Invalid)
         );
-        assert_eq!(
-            replay
-                .system
-                .run_until(&mut Play, at, &mut replay.system.slot()),
-            RunOutcome::Reached(at)
-        );
+        advance(&mut replay);
         for change in movie.events {
             replay.replay_port_change(change).unwrap();
         }
@@ -1948,7 +1973,7 @@ mod tests {
             replay.x32cd_state_hash().unwrap(),
             play.x32cd_state_hash().unwrap()
         );
-        play.set_integrity_mode(false);
+        play.set_integrity_mode(false).unwrap();
         play.push_event(event(at, "md_fm_volume", "0")).unwrap();
         assert_eq!(play.options().value("md_fm_volume"), Some("0"));
     }
@@ -2126,6 +2151,63 @@ mod tests {
     }
 
     #[test]
+    fn x32cd_strict_boot_never_offers_a_cooperative_restart() {
+        let strict = with_profile_program(
+            CdRegion::Usa,
+            [7, 8],
+            &[0x60, 0xfe],
+            None,
+            S32xCdProfile::Exact,
+            top_core::MdOptions {
+                strict_video: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            strict.execution(),
+            Some(top_host_api::ExecutionReport::EXACT)
+        );
+        assert!(strict.lighter_execution().is_none());
+    }
+
+    #[test]
+    fn x32cd_fast_offer_matches_boot_and_has_no_successor() {
+        let serial = exact(&[0x60, 0xfe]);
+        let cooperative = session();
+        assert_eq!(
+            serial.execution(),
+            Some(top_host_api::ExecutionReport::EXACT)
+        );
+        let offer = serial.lighter_execution().unwrap();
+        assert_eq!(offer.report.selected, top_host_api::ExecutionProfile::Fast);
+        assert_eq!(offer.differences, ["execution-fast-note-x32cd"]);
+        assert_eq!(cooperative.execution(), Some(offer.report));
+        assert!(cooperative.lighter_execution().is_none());
+    }
+
+    #[test]
+    fn x32cd_fast_refuses_its_own_movie_checkpoint_and_peer_state() {
+        use crate::{port_movie::PortMovie, state::Buffer};
+
+        let mut fast = session();
+        let before = fast.x32cd_state_hash().unwrap();
+        let mut bytes = Buffer(Vec::new());
+        fast.save_state(StateContext::File, &mut bytes).unwrap();
+        let movie = PortMovie::new(bytes.0);
+        assert_eq!(fast.begin_port_movie(), Err(HostStateError::Refused));
+        assert_eq!(movie.restore_start(&mut fast), Err(HostStateError::Refused));
+        assert_eq!(
+            fast.save_state(StateContext::Netplay, &mut Buffer(Vec::new())),
+            Err(HostStateError::Refused)
+        );
+        assert_eq!(
+            fast.load_state(StateContext::Netplay, StateSource::Bytes(&[])),
+            Err(HostStateError::Refused)
+        );
+        assert_eq!(fast.x32cd_state_hash().unwrap(), before);
+    }
+
+    #[test]
     fn legacy_x32cd_play_refuses_claims_without_changing_state() {
         use crate::{IntegrityClaim, state::Buffer};
         use top_host_api::DebugError;
@@ -2136,8 +2218,15 @@ mod tests {
             IntegrityClaim::Verify,
         ] {
             let mut play = session();
+            assert_eq!(play.execution().unwrap().identity.tag(), "32xcd-play");
             let mut before = Buffer(Vec::new());
             play.save_state(StateContext::File, &mut before).unwrap();
+            assert_eq!(
+                play.set_integrity_mode(true),
+                Err(DebugError::IntegrityOption(
+                    crate::execution::EXACT_REQUIRED
+                ))
+            );
             assert_eq!(
                 play.enter_integrity_claim(claim),
                 Err(DebugError::IntegrityOption(
@@ -2223,17 +2312,17 @@ mod tests {
             split.enter_integrity_claim(IntegrityClaim::Hardcore),
             Err(DebugError::IntegrityOption(_))
         ));
-        split.set_integrity_mode(true);
+        split.set_integrity_mode(true).unwrap();
         assert!(split.integrity_mode());
         assert_eq!(split.active_integrity_claim(), None);
 
         let mut mode = exact(&[0x60, 0xfe]);
-        mode.set_integrity_mode(true);
+        mode.set_integrity_mode(true).unwrap();
         assert_eq!(
             mode.active_integrity_claim(),
             Some(IntegrityClaim::Hardcore)
         );
-        mode.set_integrity_mode(false);
+        mode.set_integrity_mode(false).unwrap();
         assert_eq!(mode.active_integrity_claim(), None);
         assert_eq!(
             mode.enter_integrity_claim(IntegrityClaim::Hardcore),
@@ -2333,10 +2422,10 @@ mod tests {
         assert_eq!(debug_frame(&mut session), HostOutcome::FrameDone);
         check_cleared(&mut session, request, |s| s.rewind(1).unwrap());
         check_cleared(&mut session, request, |s| {
-            s.set_integrity_mode(true);
+            s.set_integrity_mode(true).unwrap();
             assert!(s.probe().is_none());
             assert_eq!(Probe::memory_search_page(s, 0, 1), Err(DebugError::Refused));
-            s.set_integrity_mode(false);
+            s.set_integrity_mode(false).unwrap();
         });
         check_cleared(&mut session, request, |s| s.reset(ResetKind::Soft).unwrap());
     }

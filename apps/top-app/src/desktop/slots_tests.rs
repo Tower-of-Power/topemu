@@ -32,8 +32,8 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     use std::{num::NonZeroU64, sync::Arc, time::UNIX_EPOCH};
 
     use top_host_api::{
-        AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch,
-        RunControl, RunOutcome, StateContext, StateSource, VideoOut,
+        AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, ExecutionProfile::Fast,
+        FrameOutputs, PcmBatch, RunControl, RunOutcome, StateContext, StateSource, VideoOut,
     };
     use top_runtime::launch::jag::{ExecutionProfile, Firmware, JagOptions};
     use top_session::jag::{EXECUTION_PROFILE_KEY, JagSession};
@@ -115,12 +115,13 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
     write(&exact.slots[slot.index()], &before, 10);
 
     config.options.insert(EXECUTION_PROFILE_KEY.into(), "play".into());
-    let play = exact.clone().with_slot_profile(
-        exact.slots[0].parent().unwrap(), &key, Some("jag-play"),
-    ).unwrap();
+    let mut fast = config.clone();
+    assert!(fast.set_launch_profile(top_ui::game_list::System::Jaguar, Some(&key), Fast, Some(Fast)));
+    let play = files(&fast);
     let play_bytes = save(ExecutionProfile::Play, "Play checkpoint");
     write(&play.slots[slot.index()], &play_bytes, 20);
     write(&play.slots[later.index()], &play_bytes, 30);
+    assert_eq!(latest(&fast), later);
     assert_eq!(latest(&config), slot);
 
     config.options.insert(EXECUTION_PROFILE_KEY.into(), "exact".into());
@@ -136,6 +137,7 @@ fn jaguar_slot_and_continue_use_the_selected_profile() {
 fn tdo_thumbnail_and_continue_use_the_selected_profile_and_ignore_the_other() {
     use std::time::{Duration, UNIX_EPOCH};
     use super::library_details::save_files;
+    use top_host_api::ExecutionProfile::Fast;
 
     let root = tempfile::tempdir().unwrap();
     let folders = Folders::legacy(root.path().to_owned());
@@ -181,10 +183,12 @@ fn tdo_thumbnail_and_continue_use_the_selected_profile_and_ignore_the_other() {
     config.options.insert(profile_key.into(), "play".into());
     assert_eq!(latest(&config).unwrap().slot, slot);
 
-    // Keep an old Play file out of Continue even when it is newer.
-    let path = &exact.slots[later.index()];
-    let legacy = path.parent().unwrap().join("tdo-play").join(path.file_name().unwrap());
-    write(&legacy, &play_bytes, 30);
+    // The alternate schedule owns a different slot even when its file is newer.
+    let mut fast = config.clone();
+    assert!(fast.set_launch_profile(top_ui::game_list::System::Tdo, Some(&key), Fast, Some(Fast)));
+    assert!(latest(&fast).is_none());
+    write(&files(&fast).slots[later.index()], &play_bytes, 30);
+    assert_eq!(latest(&fast).unwrap().slot, later);
     assert_eq!(latest(&config).unwrap().slot, slot);
 
     config.options.insert(profile_key.into(), "exact".into());
@@ -207,6 +211,12 @@ fn x32cd_desktop_slot_restores_the_selected_disc() {
     let slot = SlotNumber::default();
     let path = game(&mut app).slot_path(slot);
     assert!(path.file_name().unwrap().to_str().unwrap().starts_with("32x-cd-"));
+    let key = game(&mut app).key.clone();
+    let files = super::library_details::save_files(
+        &app.folders, &app.config.settings, &key, None, false, None,
+    ).unwrap();
+    assert_eq!(files.slots[slot.index()], path);
+    assert!(!files.save.is_file());
     command(&mut game(&mut app).core, Command::Pause);
     app.game_command(ShellCommand::CdTray(true)).unwrap();
     app.game_command(ShellCommand::CdDisc(1)).unwrap();

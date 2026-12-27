@@ -160,6 +160,12 @@ pub trait CoreSession {
     fn execution(&self) -> Option<ExecutionReport> {
         None
     }
+    /// The running board requires a cold Exact restart for movies (including
+    /// unchecked playback), private netplay and debugger attachment (ADR-0076
+    /// §4). Other boards can still admit matching schedules under their rules.
+    fn local_play_only(&self) -> bool {
+        false
+    }
     /// The next qualified choice, with the schedule it would actually use.
     fn lighter_execution(&self) -> Option<ExecutionAlternative> {
         None

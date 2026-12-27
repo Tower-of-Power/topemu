@@ -119,6 +119,24 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         false
     }
 
+    // Library row IDs and launch IDs are independent counters. Only the
+    // save key associates a row with an already running game.
+    pub(super) fn running_save_files(&self, tab: SidebarData, key: &str) -> Option<GameFiles> {
+        let running = self.game.as_ref()?;
+        if tab != SidebarData::Saves
+            || running.key != key
+            || !(running.family == Family::Jaguar || running.is_tdo() || running.has_mars_video())
+        {
+            return None;
+        }
+        let mut files = running.files.clone();
+        for number in 1..=10 {
+            let slot = top_ui::shell::SlotNumber::new(number).expect("ten slots");
+            files.slots[slot.index()] = running.slot_path(slot);
+        }
+        Some(files)
+    }
+
     fn read_library_details(&mut self, request: Request) {
         let (id, tab) = request;
         let Some(local) = self.library_data.local(id) else {
@@ -135,16 +153,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let pbc = game.pbc;
         let source = game.source.clone();
         let title = source.title();
-        // A Jaguar or 3DO game paused behind the library still loads from its launch profile.
-        let running_files = self
-            .game
-            .as_ref()
-            .filter(|running| {
-                tab == SidebarData::Saves
-                    && running.id == id
-                    && (running.family == Family::Jaguar || running.is_tdo())
-            })
-            .map(|running| running.files.clone());
+        // A deferred preference must not redirect the running game's slots.
+        let running_files = self.running_save_files(tab, &local.save_key);
         let folders = self.folders.clone();
         let config = self.config.settings.clone();
         let locale = self.bridge.locale().clone();
@@ -246,12 +256,8 @@ pub(super) fn save_files(
     if family == Some(Family::Jaguar) || crate::launch::jag::cd_game_key(key) {
         return crate::launch::jag::library_save_files(folders, config, key);
     }
-    if family == Some(Family::S32x) {
-        let states = folders.path(DataFolder::States, config);
-        return folders
-            .library_save_files(config, key)?
-            .with_slot_profile(&states, key, Some("exact"))
-            .ok();
+    if family == Some(Family::S32x) || crate::launch::x32cd_game_key(key) {
+        return crate::launch::mars_library_files(folders, config, key);
     }
     if crate::launch::tdo::game_key(key) {
         return crate::launch::tdo::library_save_files(folders, config, key);

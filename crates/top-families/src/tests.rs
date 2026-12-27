@@ -141,16 +141,23 @@ fn no_system_joins_the_listed_ones() {
 }
 
 #[test]
-fn execution_profiles_are_a_nonempty_prefix() {
+fn execution_profiles_start_with_exact_and_may_omit_play() {
     use DeclaredProfile::{Exact, Fast, Play};
-    for valid in [&[Exact][..], &[Exact, Play], &[Exact, Play, Fast]] {
+    for valid in [
+        &[Exact][..],
+        &[Exact, Play],
+        &[Exact, Fast],
+        &[Exact, Play, Fast],
+    ] {
         assert!(valid_profiles(valid));
     }
     for invalid in [
         &[][..],
         &[Play],
         &[Play, Exact],
-        &[Exact, Fast],
+        &[Fast],
+        &[Fast, Play],
+        &[Exact, Fast, Fast],
         &[Exact, Exact],
         &[Exact, Play, Play],
         &[Exact, Fast, Play],

@@ -18,6 +18,57 @@ type Profile<const L: bool, const GRID: bool, const PEER: bool> = super::S32xPro
 
 type Matches<R> = Vec<RuleMatch<R>>;
 
+/// ADR-0012 lets either SH finish a private turn beyond the public cut. Keep
+/// the registers before each such phase and every retirement still due to the
+/// debugger. The machine itself must keep the natural turn, including SDRAM
+/// ordering, across stops. Only the armed debugger retains this history.
+#[derive(Default)]
+pub(super) struct PeerLead {
+    pub(super) registers: [Vec<(u64, crate::Sh2Registers)>; 2],
+    pub(super) ends: Vec<(u8, u64, u64)>,
+}
+
+impl PeerLead {
+    fn advance(&mut self, cut: u64, next: Self) {
+        for (phases, more) in self.registers.iter_mut().zip(next.registers) {
+            phases.retain(|&(at, _)| at >= cut);
+            phases.extend(more);
+        }
+        self.ends.retain(|&(_, _, end)| end > cut);
+        self.ends.extend(next.ends);
+    }
+
+    // A single forward receipt per master cannot represent all the instructions
+    // in the lead. Match them against the current step without tracing twice.
+    fn match_ends<O, R>(
+        &self,
+        exec: &mut Inspect<O>,
+        from: u64,
+        target: Time,
+        entry: &RunMark<O::Mark>,
+        hits: &mut Vec<Hit<Matches<R>>>,
+    ) where
+        O: Observer<Reason = Matches<R>> + Rewind,
+    {
+        if O::ENABLED && !self.ends.is_empty() {
+            for &(master, at, end) in &self.ends {
+                if end <= from || end > target.edge {
+                    continue;
+                }
+                let boundary = crate::exec::Boundary::with_time(master, Time::md(at), None, None);
+                if let top_bus::Flow::Stop(reason) = exec.obs.probe(&boundary.event(), false)
+                    && !reason.is_empty()
+                {
+                    let mut hit = boundary.hit(reason);
+                    hit.cut = Time::md(end);
+                    hits.push(hit);
+                }
+            }
+            entry.restore(exec);
+        }
+    }
+}
+
 struct PassResult<R> {
     cut: u64,
     hits: Vec<Hit<Matches<R>>>,
@@ -199,6 +250,25 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             sh_transaction: m.slot.link.pair_comm_cycle,
         }
     }
+    /// Architectural registers at the debugger cut, together with the actual
+    /// private cursors. `inspect_32x` continues to expose the saved machine.
+    #[must_use]
+    pub fn debug_sh_registers(&self) -> [(crate::Sh2Registers, Option<u64>); 2] {
+        let pair = &self.machine().slot.island.pair;
+        core::array::from_fn(|chip| {
+            let regs = pair.debug_lead.registers[chip]
+                .iter()
+                .find(|(at, _)| *at >= self.cut().edge)
+                .map_or_else(|| pair.chip_regs(chip), |&(_, regs)| regs);
+            (regs, PEER.then_some(pair.turns.clocks[chip]))
+        })
+    }
+
+    fn take_peer_lead(&mut self) -> PeerLead {
+        self.access(&crate::md::OWNER_KEY)
+            .with_auxiliary(|m| core::mem::take(&mut m.slot.island.pair.debug_lead))
+    }
+
     /// Copy a stable memory block, including caches, SDRAM and both pages.
     #[must_use]
     pub fn debug_memory(&self, id: top_state::MemId) -> Option<alloc::vec::Vec<u8>> {
@@ -350,7 +420,16 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         });
         let entry = RunMark::take(exec);
         let mut publication = Publication::default();
-        let outcome = self.run_armed(exec, target, recovery, at_ceiling, &entry, &mut publication);
+        let mut lead = self.take_peer_lead();
+        let outcome = self.run_armed(
+            exec,
+            target,
+            recovery,
+            at_ceiling,
+            &entry,
+            &mut publication,
+            &mut lead,
+        );
         let outcome = match outcome {
             RunOutcome::AuditError(_) | RunOutcome::StateError(_) => {
                 entry.restore(exec);
@@ -384,6 +463,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         };
         let end = self.cut().edge;
         let mars = self.access(&crate::md::OWNER_KEY).with_auxiliary(|m| {
+            m.slot.island.pair.debug_lead = lead;
             m.slot.island.video.capture_until(end);
             m.slot.island.video.capture.take()
         });
@@ -402,6 +482,7 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         at_ceiling: &mut Slot<super::S32xMachine<LINK, GRID, PEER>>,
         entry: &RunMark<O::Mark>,
         publication: &mut Publication,
+        lead: &mut PeerLead,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Matches<R>> + Rewind,
@@ -409,6 +490,9 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
         let from = self.cut().edge;
         let receipts = self.receipts();
         let mut announced = receipts.match_through(exec, target);
+        if PEER {
+            lead.match_ends(exec, from, target, entry, &mut announced);
+        }
         let ceiling = exec
             .future
             .iter()
@@ -439,6 +523,9 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             discovery.check_equality = retained.check_equality;
         }
 
+        // The disposable equality and activity passes restore the machine.
+        // Keep only the history produced by the retained prefix.
+        let next = self.take_peer_lead();
         self.access(&crate::md::OWNER_KEY).begin_pass().commit(cut);
         if discovery.check_equality && cut.edge != u64::MAX {
             if let Err(error) = self.save(at_ceiling) {
@@ -507,6 +594,9 @@ impl<const LINK: bool, const GRID: bool, const PEER: bool>
             None
         };
         let stops = self.sort_stops(ties, cut, activity.as_ref());
+        if PEER {
+            lead.advance(cut.edge, next);
+        }
         if let Some(fault) = discovery.fault.filter(|fault| fault.at == cut) {
             RunOutcome::DeviceStopped {
                 cut,

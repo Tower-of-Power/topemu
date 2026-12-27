@@ -421,7 +421,7 @@ pub(super) fn stage(
     let model = board_model(config, source, &cart_key, &bytes, &tray)
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
     let discs = load_discs(source, tray, &streaming)?;
-    if model == Some(ProFpgaModel::CartFxHur) {
+    if model == Some(ProFpgaModel::CartFxHur) && settings.x32cd_profile() != S32xCdProfile::Play {
         return Err(refuse(Problem::requires_fast("md-cartfx-requires-play")));
     }
     let (firmware, dump) = crate::bios::attached_x32cd_firmware(

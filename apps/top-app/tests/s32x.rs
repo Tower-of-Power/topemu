@@ -287,7 +287,9 @@ fn cartridge_releases_both_sh2s_into_the_supplied_firmware() {
     assert!(view.sh.iter().all(|sh| sh.regs.r[15] == 0x0603_f000));
 }
 
-fn run_debug_frame(s: &mut top_session::NativeSession<top_core::S32x>) -> top_host_api::RunOutcome {
+fn run_debug_frame(
+    s: &mut top_session::NativeSession<top_core::S32xPeer>,
+) -> top_host_api::RunOutcome {
     use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, RunControl, VideoOut};
     let mut audio = StereoProbe(false);
     let mut out = FrameOutputs {
@@ -306,7 +308,7 @@ fn run_debug_frame(s: &mut top_session::NativeSession<top_core::S32x>) -> top_ho
     )
 }
 
-fn debug_stop(s: &mut top_session::NativeSession<top_core::S32x>) -> top_host_api::StopReason {
+fn debug_stop(s: &mut top_session::NativeSession<top_core::S32xPeer>) -> top_host_api::StopReason {
     let top_host_api::RunOutcome::Stopped(reason) = run_debug_frame(s) else {
         panic!("expected SH debugger stop")
     };
@@ -329,7 +331,7 @@ fn sh_panels_break_and_step_each_cpu() {
         }
         let load = |bios| {
             top_session::MdSettings::default()
-                .load_s32x(
+                .load_s32x_profile::<true>(
                     &cartridge(),
                     top_session::Format::Raw,
                     Box::default(),

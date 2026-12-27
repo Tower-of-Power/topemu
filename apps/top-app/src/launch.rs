@@ -519,6 +519,7 @@ impl LinkedLaunch {
 
 pub(crate) struct MdLaunch {
     bram_dir: std::path::PathBuf,
+    mars: MarsBoard,
     pub firmware: crate::bios::MdFirmware,
     pub settings: top_session::MdSettings,
     pub symbols: Sidecars,
@@ -526,6 +527,40 @@ pub(crate) struct MdLaunch {
     pro: Option<top_session::ProMount>,
     /// The movie to play on the machine of its manifest, without a save.
     movie: Option<std::sync::Arc<top_runtime::movie::BenchMovie>>,
+}
+
+/// Frozen before preflight. The desktop has only unwired firmware boards.
+/// A wired SCI machine must never use the cooperative constructor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarsBoard {
+    Serial,
+    Cooperative,
+}
+
+impl MarsBoard {
+    fn configured(config: &Config, key: &str, system: top_ui::game_list::System) -> Self {
+        if config.launch_profile(system, key) == top_host_api::ExecutionProfile::Fast {
+            Self::Cooperative
+        } else {
+            Self::Serial
+        }
+    }
+
+    fn label(self, config: &Config) -> String {
+        let locale = launch_locale(config);
+        match self {
+            Self::Serial => top_i18n::t!(locale => "execution-exact"),
+            Self::Cooperative => top_i18n::t!(locale => "execution-fast"),
+        }
+    }
+
+    fn slot_tag(self, cd: bool) -> &'static str {
+        match self {
+            Self::Serial => "exact",
+            Self::Cooperative if cd => "32xcd-play",
+            Self::Cooperative => "32x-play",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1735,12 +1770,15 @@ fn stage_x32cd(
     let states = folders.path(top_ui::settings::DataFolder::States, config);
     // Historical Play and Exact disc slots shared the unscoped directory.
     // Leave those files alone. Paired cartridges already bind a machine digest.
-    let states = if content_key::is_x32cd(&key) {
-        states.join("exact")
-    } else {
-        states
+    let board = match media.profile() {
+        top_session::S32xCdProfile::Exact => MarsBoard::Serial,
+        top_session::S32xCdProfile::Play => MarsBoard::Cooperative,
     };
-    let slots = crate::folders::GameFiles::numbered_slots(&states, &key);
+    let slots = if content_key::is_x32cd(&key) {
+        crate::folders::GameFiles::profile_slots(&states, &key, board.slot_tag(true))?
+    } else {
+        crate::folders::GameFiles::numbered_slots(&states, &key)
+    };
     let profile = launch_locale(config).t(match media.profile() {
         top_session::S32xCdProfile::Exact => "option-32xcd-profile-exact",
         top_session::S32xCdProfile::Play => "option-32xcd-profile-play",
@@ -1790,6 +1828,43 @@ fn stage_x32cd(
 
 pub(crate) fn x32cd_game_key(key: &str) -> bool {
     content_key::is_x32cd(key)
+}
+
+/// Offline lookup cannot reconstruct a paired machine's mounted tray digest.
+pub(crate) fn mars_library_slots(
+    folders: &crate::folders::Folders,
+    config: &Config,
+    key: &str,
+) -> Option<[std::path::PathBuf; 10]> {
+    use top_ui::{game_list::System, settings::DataFolder};
+
+    let cd = content_key::is_x32cd(key);
+    if !cd && crate::pairing::Mode1::exists(config, key) {
+        return None;
+    }
+    let system = if cd { System::X32Cd } else { System::S32x };
+    let tag = MarsBoard::configured(config, key, system).slot_tag(cd);
+    let states = folders.path(DataFolder::States, config);
+    crate::folders::GameFiles::profile_slots(&states, key, tag).ok()
+}
+
+/// A disc's regional backup RAM is shared and is never a save of that game.
+pub(crate) fn mars_library_files(
+    folders: &crate::folders::Folders,
+    config: &Config,
+    key: &str,
+) -> Option<crate::folders::GameFiles> {
+    let slots = mars_library_slots(folders, config, key)?;
+    if content_key::is_x32cd(key) {
+        return Some(crate::folders::GameFiles {
+            save: std::path::PathBuf::new(),
+            slots,
+            notice: None,
+        });
+    }
+    let mut files = folders.library_save_files(config, key)?;
+    files.slots = slots;
+    Some(files)
 }
 
 fn report_conflicting_hints(resolution: FamilyResolution) {
@@ -2067,14 +2142,20 @@ fn stage_bytes_with_key(
             .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?,
     };
     drop(span);
-    let pro = if resolution.family == Family::S32x {
+    let (mars, pro) = if resolution.family == Family::S32x {
+        let board = MarsBoard::configured(config, &key, top_ui::game_list::System::S32x);
+        if board == MarsBoard::Cooperative && settings.value("md_strict_video") == Some("on") {
+            return Err(refuse(Some(&key), Problem::execution_strict_video()));
+        }
         let states = folders.path(top_ui::settings::DataFolder::States, config);
-        files.slots = crate::folders::GameFiles::profile_slots(&states, &key, "exact")
-            .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
-        prepare_cartridge_pro(config, &key, rom, &bytes, false, None)
-            .map_err(|error| refuse(Some(&key), pro::media_problem(&error, rom)))?
+        files.slots =
+            crate::folders::GameFiles::profile_slots(&states, &key, board.slot_tag(false))
+                .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
+        let pro = prepare_cartridge_pro(config, &key, rom, &bytes, false, None)
+            .map_err(|error| refuse(Some(&key), pro::media_problem(&error, rom)))?;
+        (board, pro)
     } else {
-        None
+        (MarsBoard::Serial, None)
     };
     if pro.is_some() {
         let root = folders.path(top_ui::settings::DataFolder::Saves, config);
@@ -2130,20 +2211,23 @@ fn stage_bytes_with_key(
     drop(span);
     let span = trace.step("core_preflight");
     let svp_cartridge_boot = if resolution.family == Family::S32x {
-        if let Some(pro) = &pro {
-            mars_pro_session(
-                &settings,
-                &bytes,
-                &firmware,
-                pro.clone(),
-                on_disk.as_deref(),
-            )
-            .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
-        } else {
-            preflight_mars(&settings, &bytes, &firmware, on_disk.as_deref())
-                .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
+        preflight_mars(
+            mars,
+            &settings,
+            &bytes,
+            &firmware,
+            pro.clone(),
+            on_disk.as_deref(),
+        )
+        .map_err(|error| refuse(Some(&key), load_error::from_start(&error, rom)))?;
+        if pro.is_none() {
             board.short = "32X".into();
             board.full = "32X cartridge adapter".into();
+        }
+        let profile = mars.label(config);
+        for text in [&mut board.short, &mut board.full] {
+            text.push_str(" · ");
+            text.push_str(&profile);
         }
         false
     } else {
@@ -2171,6 +2255,7 @@ fn stage_bytes_with_key(
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::Md(Box::new(MdLaunch {
+            mars,
             firmware,
             bram_dir: folders.path(top_ui::settings::DataFolder::Saves, config),
             settings,
@@ -2203,23 +2288,42 @@ fn md_board_status(
 
 // Keep the full adapter machine out of the scan/open caller's stack frame.
 fn preflight_mars(
+    board: MarsBoard,
     settings: &MdSettings,
     bytes: &[u8],
     firmware: &crate::bios::MdFirmware,
+    pro: Option<top_session::ProMount>,
     save: Option<&[u8]>,
 ) -> io::Result<()> {
-    mars_session(settings, bytes, firmware, save).map(drop)
+    match board {
+        MarsBoard::Serial => mars_session::<true>(settings, bytes, firmware, pro, save).map(drop),
+        MarsBoard::Cooperative => {
+            mars_session::<false>(settings, bytes, firmware, pro, save).map(drop)
+        }
+    }
 }
 
-pub(crate) fn mars_session(
+pub(crate) fn mars_session<const PEER: bool>(
     settings: &MdSettings,
     bytes: &[u8],
     firmware: &crate::bios::MdFirmware,
+    pro: Option<top_session::ProMount>,
     save: Option<&[u8]>,
-) -> io::Result<top_session::NativeSession<top_session::S32xPeer>> {
+) -> io::Result<top_session::NativeSession<top_session::S32xProfile<false, true, PEER>>> {
     let bios = top_runtime::firmware::mars_bios(&firmware.mars)?;
+    if let Some(pro) = pro {
+        return settings
+            .load_s32x_pro_profile::<PEER>(bytes, firmware.tmss(settings)?, bios, pro, save)
+            .map_err(|e| match e {
+                top_session::MdLoadError::MegaEverDrivePro(
+                    reason @ (top_session::ProLoadError::RendererPlayOnly
+                    | top_session::ProLoadError::LiveM92PlayOnly),
+                ) => io::Error::other(reason),
+                _ => io::Error::other(load_error::Refused(e)),
+            });
+    }
     settings
-        .load_s32x_profile::<true>(
+        .load_s32x_profile::<PEER>(
             bytes,
             Format::Auto,
             firmware.tmss(settings)?,
@@ -2228,25 +2332,6 @@ pub(crate) fn mars_session(
             save,
         )
         .map_err(|e| io::Error::other(format!("32X cartridge launch failed: {e:?}")))
-}
-
-pub(crate) fn mars_pro_session(
-    settings: &MdSettings,
-    bytes: &[u8],
-    firmware: &crate::bios::MdFirmware,
-    pro: top_session::ProMount,
-    save: Option<&[u8]>,
-) -> io::Result<top_session::NativeSession<top_session::S32xPeer>> {
-    let bios = top_runtime::firmware::mars_bios(&firmware.mars)?;
-    settings
-        .load_s32x_pro_profile::<true>(bytes, firmware.tmss(settings)?, bios, pro, save)
-        .map_err(|e| match e {
-            top_session::MdLoadError::MegaEverDrivePro(
-                reason @ (top_session::ProLoadError::RendererPlayOnly
-                | top_session::ProLoadError::LiveM92PlayOnly),
-            ) => io::Error::other(reason),
-            _ => io::Error::other(load_error::Refused(e)),
-        })
 }
 
 fn stage_pbc(
@@ -2640,6 +2725,10 @@ impl Staged {
                     );
                 }
                 if self.family == Family::S32x {
+                    info.execution_profile = Some(match md.mars {
+                        MarsBoard::Serial => "Exact",
+                        MarsBoard::Cooperative => "Fast",
+                    });
                     for (name, image) in [
                         "32X 68000 BIOS",
                         "32X master SH-2 BIOS",
@@ -2680,7 +2769,7 @@ impl Staged {
                 let mode1 = launch.mode1.is_some();
                 let label = if mode1 { "32X CD Mode 1" } else { "32X CD" };
                 diagnostic_sega_cd(&mut info, label, &launch.media.cd);
-                info.execution_profile = Some(if self.x32cd_play() { "Play" } else { "Exact" });
+                info.execution_profile = Some(if self.x32cd_play() { "Fast" } else { "Exact" });
                 info.is_disc_boot = !mode1;
                 info.firmware.extend(diagnostic_adapter(&launch.media));
             }
@@ -2695,7 +2784,7 @@ impl Staged {
                 info.system = "jag";
                 info.execution_profile = Some(match jaguar.launch.machine_options.execution {
                     ExecutionProfile::Exact => "Exact",
-                    ExecutionProfile::Play => "Play",
+                    ExecutionProfile::Play => "Fast",
                 });
                 info.firmware.extend(jaguar.diagnostic_firmware());
             }
@@ -2951,6 +3040,23 @@ impl Staged {
 
     pub(crate) fn x32cd_play(&self) -> bool {
         matches!(&self.launch, Launch::X32Cd(launch) if launch.media.profile() == top_session::S32xCdProfile::Play)
+    }
+
+    /// What preflight actually prepared, independent of later settings edits.
+    pub(crate) fn staged_profile(&self) -> Option<top_host_api::ExecutionProfile> {
+        use top_host_api::ExecutionProfile::{Exact, Fast};
+
+        let lighter = match &self.launch {
+            Launch::Md(md) if self.family == Family::S32x => md.mars == MarsBoard::Cooperative,
+            Launch::X32Cd(cd) => return Some(cd.media.execution_profile()),
+            Launch::Jag(jag) => {
+                jag.launch.machine_options.execution
+                    == top_runtime::launch::jag::ExecutionProfile::Play
+            }
+            Launch::Tdo(tdo) => tdo.uses_play_schedule(),
+            _ => return None,
+        };
+        Some(if lighter { Fast } else { Exact })
     }
 
     pub fn mode1_slot_dir(&self) -> Option<&str> {
@@ -3844,13 +3950,16 @@ impl Staged {
                 ));
             }
             let pro = md.pro.clone();
-            return Runtime::spawn_with(clock, save_path, options, move |save| {
-                if let Some(pro) = pro {
-                    mars_pro_session(&settings, &bytes, &firmware, pro, save)
-                } else {
-                    mars_session(&settings, &bytes, &firmware, save)
+            return match md.mars {
+                MarsBoard::Serial => Runtime::spawn_with(clock, save_path, options, move |save| {
+                    mars_session::<true>(&settings, &bytes, &firmware, pro, save)
+                }),
+                MarsBoard::Cooperative => {
+                    Runtime::spawn_with(clock, save_path, options, move |save| {
+                        mars_session::<false>(&settings, &bytes, &firmware, pro, save)
+                    })
                 }
-            })
+            }
             .map(GameRuntime::new)
             .map_err(|error| self.refusal(&error));
         }
@@ -4294,7 +4403,10 @@ pub(crate) mod tests {
             assert!(row.status.contains("Test image"), "{}", row.status);
         }
         let staged = stage(&config, &scratch.0, &game.source.path).unwrap();
-        assert_eq!(staged.board.short, "32X");
+        assert_eq!(
+            staged.board.short,
+            format!("32X · {}", MarsBoard::Serial.label(&config))
+        );
         assert!(staged.files.slots[0].parent().unwrap().ends_with("exact"));
         let running = staged
             .spawn(MonotonicClock::default(), RuntimeOptions::default())
@@ -4304,6 +4416,62 @@ pub(crate) mod tests {
             report.recv().unwrap(),
             Some(top_host_api::ExecutionReport::EXACT)
         );
+        running.runtime.shutdown().unwrap();
+    }
+
+    #[test]
+    fn cooperative_cartridge_preflight_and_spawn_agree_and_refuse_strict_video() {
+        use top_host_api::ExecutionProfile::{Exact, Fast};
+        use top_ui::game_list::System::S32x;
+
+        let scratch = Scratch::new("mars-cooperative");
+        mars_fixture::install(&scratch.0);
+        let path = scratch.0.join("fixture.32x");
+        fs::rename(scratch.0.join("fixture.md"), &path).unwrap();
+        let mut config = Config::default();
+        config.bios.insert(
+            "folder".into(),
+            toml::Value::String(scratch.0.display().to_string()),
+        );
+        let serial = stage(&config, &scratch.0, &path).unwrap();
+        assert_eq!(serial.staged_profile(), Some(Exact));
+        assert!(config.set_launch_profile(S32x, Some(&serial.key), Fast, Some(Fast)));
+        let staged = stage(&config, &scratch.0, &path).unwrap();
+        assert_eq!(staged.staged_profile(), Some(Fast));
+        let label = launch_locale(&config).t("execution-fast");
+        assert!(staged.board.short.ends_with(&label));
+        assert!(staged.board.full.ends_with(&label));
+        assert_eq!(staged.files.save, serial.files.save);
+        assert_ne!(staged.files.slots, serial.files.slots);
+        let folders = crate::folders::Folders::legacy(scratch.0.clone());
+        assert_eq!(
+            mars_library_slots(&folders, &config, &staged.key).unwrap(),
+            staged.files.slots
+        );
+        config.options.insert("md_strict_video".into(), "on".into());
+        let refusal = stage(&config, &scratch.0, &path).err().unwrap();
+        let locale = top_i18n::LocaleSnapshot::for_tag("es");
+        assert_eq!(
+            refusal.problem.message_in(&locale),
+            locale.t("execution-strict-video-requires-exact")
+        );
+        assert!(config.set_launch_profile(S32x, Some(&serial.key), Exact, Some(Exact)));
+        assert_eq!(
+            stage(&config, &scratch.0, &path).unwrap().staged_profile(),
+            Some(Exact)
+        );
+        // Later edits cannot change the constructor selected at preflight.
+        let running = staged
+            .spawn(MonotonicClock::default(), RuntimeOptions::default())
+            .unwrap();
+        let report = running.runtime.inspect(|_, live| live.execution).unwrap();
+        let report = report.recv().unwrap().unwrap();
+        assert_eq!(Some(report.selected), staged.staged_profile());
+        assert_eq!(
+            report.identity.tag(),
+            MarsBoard::Cooperative.slot_tag(false)
+        );
+        assert_ne!(report.identity.tag(), MarsBoard::Serial.slot_tag(false));
         running.runtime.shutdown().unwrap();
     }
 
@@ -5203,6 +5371,9 @@ pub(crate) mod no_disc_tests {
 
     #[test]
     fn x32cd_desktop_defaults_to_exact_and_rejects_legacy_play() {
+        use top_host_api::ExecutionProfile::{Exact, Fast};
+        use top_ui::game_list::System::X32Cd;
+
         let dir = tempfile::tempdir().unwrap();
         let folders = crate::folders::Folders::legacy(dir.path().into());
         let (cue, _) = crate::disc_target::tests::cue(dir.path(), "Enhanced", true);
@@ -5224,6 +5395,31 @@ pub(crate) mod no_disc_tests {
         let exact = stage_game(&config, &folders, &source, None).unwrap();
         assert!(!exact.x32cd_play());
         assert!(exact.board.full.contains("Preciso"));
+        assert_eq!(exact.staged_profile(), Some(Exact));
+        assert!(config.set_launch_profile(X32Cd, Some(&exact.key), Fast, Some(Fast)));
+        config.language = "ja".into();
+        let locale = top_i18n::LocaleSnapshot::for_tag("ja");
+        let fast = stage_game(&config, &folders, &source, None).unwrap();
+        assert_eq!(fast.staged_profile(), Some(Fast));
+        assert!(fast.board.full.contains(&locale.t("execution-fast")));
+        assert_eq!(fast.files.save, exact.files.save);
+        assert_ne!(fast.files.slots, exact.files.slots);
+        assert_eq!(
+            mars_library_slots(&folders, &config, &exact.key).unwrap(),
+            fast.files.slots
+        );
+        assert!(
+            fast.files.slots[0]
+                .parent()
+                .unwrap()
+                .ends_with("32xcd-play")
+        );
+        config.options.insert("md_strict_video".into(), "on".into());
+        let refusal = stage_game(&config, &folders, &source, None).err().unwrap();
+        assert_eq!(
+            refusal.problem.message_in(&locale),
+            locale.t("execution-strict-video-requires-exact")
+        );
         let Launch::X32Cd(launch) = exact.launch else {
             panic!("expected 32X CD media");
         };

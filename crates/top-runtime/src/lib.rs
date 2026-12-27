@@ -1379,7 +1379,8 @@ impl Runtime {
     /// the whole probe contract (`topemu --mcp`). No emulated time passes
     /// inside it.
     ///
-    /// The reply is `MustBePaused` while the core runs or rewinds, and
+    /// The reply is `MustBePaused` while the core runs or rewinds,
+    /// `Debug(Refused)` when the running profile forbids debugging, and
     /// `Debug(Unsupported)` for a session with no probe.
     ///
     /// # Errors

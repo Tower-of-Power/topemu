@@ -20,7 +20,7 @@ use top_sh7604::{
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
 use top_time::{DomainId, SH2_TICKS};
 
-use crate::{Exec, Execution, MasterSlot, Resource, Storage};
+use crate::{Exec, Execution, MasterSlot, Resource, Storage, exec::Pass};
 
 // Test instrumentation uses the same Play instantiation and branch decisions.
 macro_rules! pair_hit {
@@ -408,6 +408,7 @@ pub(super) struct Sh2Pair {
     pub(super) fast_cartridge_rom: bool,
     pub(super) peer_cap: u64,
     pub(super) turns: super::peer::Turns,
+    pub(super) debug_lead: super::debugger::PeerLead,
     cpu: [Sh7604; CHIP],
     records: [Transaction; SLOTS],
     sdram: MemBlock,
@@ -547,6 +548,7 @@ impl Sh2Pair {
             fast_cartridge_rom: false,
             peer_cap: NEVER,
             turns: super::peer::Turns::default(),
+            debug_lead: super::debugger::PeerLead::default(),
             cpu: core::array::from_fn(|i| {
                 Sh7604::new(
                     Config {
@@ -1014,7 +1016,6 @@ impl Sh2Pair {
         bound
     }
 
-    #[cfg(test)]
     pub(super) fn chip_regs(&self, chip: usize) -> Registers {
         self.cpu[chip].state().regs
     }
@@ -1205,6 +1206,7 @@ impl Sh2Pair {
         assert!(record.resolve_open(end, end, SampleAt::None));
         let mut port = Port {
             cooperative: self.cooperative,
+            debug_lead: &mut self.debug_lead,
             #[cfg(feature = "x32-bench")]
             calls: 0,
             #[cfg(feature = "serial-measurement")]
@@ -1243,6 +1245,7 @@ impl Sh2Pair {
 
     pub(super) fn load(&mut self, s: &PairState) {
         self.peer_cap = NEVER;
+        self.debug_lead = super::debugger::PeerLead::default();
         self.calendar_policy = None;
         for (cpu, src) in self.cpu.iter_mut().zip(&s.cpu) {
             cpu.load_scalars(src);
@@ -2220,6 +2223,7 @@ impl Sh2Pair {
             pair_hit!(exec, X32PairWatchdog);
             let mut bus = Port {
                 cooperative: self.cooperative,
+                debug_lead: &mut self.debug_lead,
                 #[cfg(feature = "x32-bench")]
                 calls: 0,
                 #[cfg(feature = "serial-measurement")]
@@ -2270,6 +2274,7 @@ impl Sh2Pair {
             .then(|| self.records[slot].req().seq);
         let mut port = Port {
             cooperative: self.cooperative,
+            debug_lead: &mut self.debug_lead,
             #[cfg(feature = "x32-bench")]
             calls: 0,
             records: &mut self.records,
@@ -2323,6 +2328,13 @@ impl Sh2Pair {
             drop(chip_scope);
         } else {
             let cpu = &mut self.cpu[slot];
+            if X::OBSERVED
+                && self.cooperative
+                && at >= port.exec.stop_at
+                && matches!(port.exec.pass, Pass::Scan | Pass::Retain)
+            {
+                port.debug_lead.registers[slot].push((at, cpu.state().regs));
+            }
 
             #[cfg(feature = "serial-measurement")]
             let before = if X::MEASURE { cpu.retired() } else { 0 };
@@ -2955,6 +2967,7 @@ struct InlineSdram<'a> {
 }
 
 struct Port<'a, 'e, X: Exec> {
+    debug_lead: &'a mut super::debugger::PeerLead,
     #[cfg(feature = "x32-bench")]
     calls: u64,
     #[cfg(feature = "serial-measurement")]
@@ -3175,6 +3188,17 @@ impl<X: Exec> Bus<ProcessorTime> for Port<'_, '_, X> {
     }
     fn probe(&mut self, event: &ProbeEvent) {
         if Self::OBSERVED {
+            if self.cooperative
+                && let ProbeEvent::InsnEnd { master, at } = *event
+                && (self.at >= self.exec.stop_at || at > self.exec.stop_at)
+                && matches!(self.exec.pass, Pass::Scan | Pass::Retain)
+            {
+                // As in Execution::probe_with_rules, a same-edge commit must
+                // be included before the debugger can report the retirement.
+                self.debug_lead
+                    .ends
+                    .push((master, at, at.max(self.at.saturating_add(1))));
+            }
             let commit = matches!(event, ProbeEvent::InsnEnd { .. }).then_some(self.at);
             self.exec
                 .probe_with_rules(event, commit, super::SH2_PROBE_RULES);

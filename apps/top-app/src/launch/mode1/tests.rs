@@ -446,6 +446,32 @@ fn mode1_edcd_honours_the_selected_and_the_declared_standard_board() {
 }
 
 #[test]
+fn paired_cartridge_uses_the_cd_profile_and_separates_machine_slots() {
+    use top_host_api::ExecutionProfile::{Exact, Fast};
+    use top_ui::game_list::System::{S32x, X32Cd};
+
+    let root = tempfile::tempdir().unwrap();
+    let folders = Folders::legacy(root.path().to_owned());
+    let mut config = Config::default();
+    x32cd_bios(&mut config, root.path());
+    let rom = root.path().join("cart.32x");
+    fs::write(&rom, cart_with_sram()).unwrap();
+    let (disc, _) = cue(root.path(), "paired", false);
+    let edit = prepare_edit(&config, &folders, &Source::file(&rom), Some(&disc)).unwrap();
+    Mode1::write(&mut config, &edit.key, edit.pair.as_ref()).unwrap();
+    assert!(config.set_launch_profile(S32x, None, Fast, Some(Fast)));
+    let exact = super::super::stage(&config, root.path(), &rom).unwrap();
+    assert_eq!(exact.staged_profile(), Some(Exact));
+    assert!(config.set_launch_profile(X32Cd, Some(&edit.key), Fast, Some(Fast)));
+    let fast = super::super::stage(&config, root.path(), &rom).unwrap();
+    assert_eq!(fast.staged_profile(), Some(Fast));
+    assert_eq!(fast.files.save, exact.files.save);
+    assert_ne!(fast.mode1_slot_dir(), exact.mode1_slot_dir());
+    config.options.insert("md_strict_video".into(), "on".into());
+    assert!(super::super::stage(&config, root.path(), &rom).is_err());
+}
+
+#[test]
 fn mode1_saved_pairing_keeps_the_board_the_cartridge_declares() {
     let root = tempfile::tempdir().unwrap();
     let folders = Folders::legacy(root.path().to_owned());

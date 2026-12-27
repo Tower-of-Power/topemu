@@ -851,6 +851,13 @@ struct Running {
     hosted: Option<libretro::HostedCoreState>,
 }
 impl Running {
+    fn lighter_execution(&self) -> bool {
+        self.core
+            .execution
+            .as_ref()
+            .is_some_and(|report| report.selected != top_host_api::ExecutionProfile::Exact)
+    }
+
     fn is_tdo(&self) -> bool {
         self.family == top_content::Family::Tdo
     }
@@ -2205,9 +2212,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if !self.show_debugger {
                     self.toggle_debugger()?;
                 }
-                if self.show_debugger {
-                    self.settings_window.close();
+                if !self.show_debugger {
+                    return Ok(());
                 }
+                self.settings_window.close();
                 self.debugger.apply_preset(preset);
                 if let Some(game) = &mut self.game {
                     game.refresh = true;
@@ -2248,13 +2256,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn toggle_debugger(&mut self) -> io::Result<()> {
-        if self
-            .game
-            .as_ref()
-            .and_then(|game| game.cd.as_ref())
-            .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::X32Cd { exact: false })
-        {
-            self.show_notice(self.bridge.locale().t("md-32xcd-debugger-profile"), 8.0);
+        if !self.show_debugger && self.game.as_ref().is_some_and(Running::lighter_execution) {
+            self.show_notice(
+                self.bridge.locale().t("execution-debugger-requires-exact"),
+                8.0,
+            );
             return Ok(());
         }
         if self.game.as_ref().is_some_and(|game| game.linked) {

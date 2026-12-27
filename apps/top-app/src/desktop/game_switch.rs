@@ -281,6 +281,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.discard_start("superseded");
         self.discard_screen_two();
         let opened_whole = self.opened_whole.take();
+        if let Some(refusal) = self.profile_conflict(&staged) {
+            self.refused(refusal);
+            return Ok(());
+        }
         if let Err(error) = self.save_is_free(&staged.files.save) {
             self.refused(staged.refusal(&error));
             return Ok(());
@@ -452,6 +456,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         rewind_enabled: bool,
         entries: Vec<top_host_api::wire::Entry>,
     ) -> Result<(), launch::Refusal> {
+        if let Some(refusal) = self.profile_conflict(staged) {
+            return Err(refusal);
+        }
         self.achievements.block_hardcore(staged.hardcore_blocker());
         let enter_integrity = self.achievements.prepare_launch(
             &self.config.settings,

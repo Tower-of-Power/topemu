@@ -827,6 +827,7 @@ fn debugger_guest_faults_are_off_until_asked_for() {
     assert_eq!(tdo.clear_tdo_faults(), Err(DebugError::Unavailable));
 
     tdo.set_tdo_faults(true).unwrap();
+    assert!(session.lighter_execution().is_none());
     run(&mut session, ExecutionPhase::Retained);
     assert_eq!(session.take_guest_diagnostics().len(), 1);
     let probe = session.probe().unwrap();
@@ -838,6 +839,7 @@ fn debugger_guest_faults_are_off_until_asked_for() {
 
     tdo.set_tdo_faults(false).unwrap();
     assert!(!tdo.tdo_faults_tracking());
+    assert!(session.lighter_execution().is_some());
 }
 
 #[test]
@@ -1231,6 +1233,26 @@ fn execution_mismatch_refuses_file_positional_and_slot_without_mutation() {
     for (from, to) in [(Exact, Play), (Play, Exact)] {
         let mut source = launch(from);
         let mut target = launch(to);
+        if from == Exact {
+            let offer = source.lighter_execution().unwrap();
+            assert_eq!(offer.report.selected, top_host_api::ExecutionProfile::Fast);
+            assert_eq!(offer.differences, ["execution-fast-note-tdo"]);
+            assert_eq!(target.execution(), Some(offer.report));
+            assert!(target.lighter_execution().is_none());
+            let before = (target.cut(), target.state_hash().unwrap());
+            assert!(target.probe().is_none());
+            assert!(!target.caps().probe);
+            assert_eq!(target.begin_movie(), Err(StateError::Refused));
+            let matched = Arc::new(target.movie_checkpoint().unwrap());
+            assert_eq!(target.play_movie(matched), Err(StateError::Refused));
+            source.begin_movie().unwrap();
+            let movie = Arc::new(source.finish_movie().unwrap());
+            assert_eq!(target.play_movie(movie), Err(StateError::Refused));
+            assert_eq!((target.cut(), target.state_hash().unwrap()), before);
+        }
+        let tag = if from == Exact { "exact" } else { "tdo-play" };
+        assert_eq!(source.execution().unwrap().identity.tag(), tag);
+        assert_ne!(target.execution().unwrap().identity.tag(), tag);
         run(&mut source, ExecutionPhase::Retained);
         let expected = source.state_hash().unwrap();
         let before = (target.cut(), target.state_hash().unwrap());

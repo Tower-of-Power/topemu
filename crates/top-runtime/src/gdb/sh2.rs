@@ -133,7 +133,7 @@ impl<const PEER: bool> GdbTarget for NativeSession<S32xProfile<false, true, PEER
     }
 
     fn permits_gdb(&self) -> bool {
-        !self.has_accelerator() && !self.integrity_mode()
+        top_host_api::CoreSession::caps(self).probe && !self.integrity_mode()
     }
 
     fn cut(&self) -> Time {

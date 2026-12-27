@@ -1249,7 +1249,8 @@ impl MdSettings {
         })
     }
 
-    /// Power on a cartridge adapter with user-supplied ROMs.
+    /// Legacy board selection with user-supplied ROMs. Strict video uses
+    /// serial timing. Call `load_s32x_profile` to require a specific schedule.
     /// # Errors
     /// Reports invalid cartridge, board, or persistent save data.
     pub fn load_s32x(
@@ -1261,13 +1262,29 @@ impl MdSettings {
         instance: NonZeroU64,
         save: Option<&[u8]>,
     ) -> Result<NativeSession<top_core::S32x>, MdLoadError> {
-        self.load_s32x_profile::<false>(bytes, format, tmss, firmware, instance, save)
+        self.load_s32x_board::<false>(bytes, format, tmss, firmware, instance, save)
     }
 
-    /// Construct the selected serial SH timing profile.
+    /// Require the selected SH timing profile. Strict video cannot use
+    /// the cooperative board and returns `MdLoadError::NeedsProfile`.
     /// # Errors
     /// Reports invalid cartridge, board, or persistent save data.
     pub fn load_s32x_profile<const PEER: bool>(
+        &self,
+        bytes: &[u8],
+        format: Format,
+        tmss: Box<[u8]>,
+        firmware: top_core::S32xFirmware,
+        instance: NonZeroU64,
+        save: Option<&[u8]>,
+    ) -> Result<NativeSession<top_core::S32xProfile<false, true, PEER>>, MdLoadError> {
+        if !PEER && self.value("md_strict_video") == Some("on") {
+            return Err(MdLoadError::NeedsProfile);
+        }
+        self.load_s32x_board::<PEER>(bytes, format, tmss, firmware, instance, save)
+    }
+
+    fn load_s32x_board<const PEER: bool>(
         &self,
         bytes: &[u8],
         format: Format,
@@ -1295,7 +1312,8 @@ impl MdSettings {
         Ok(NativeSession::configured_s32x(system, settings))
     }
 
-    /// Power on a cartridge 32X with the explicit Mega `EverDrive` PRO board.
+    /// Legacy timing selection for a Mega `EverDrive` PRO cartridge.
+    /// Strict video uses serial timing, as on a plain cartridge.
     ///
     /// # Errors
     /// Returns image, board, media or port configuration errors.
@@ -1307,14 +1325,28 @@ impl MdSettings {
         pro: top_core::ProMount,
         save: Option<&[u8]>,
     ) -> Result<NativeSession<top_core::S32x>, MdLoadError> {
-        self.load_s32x_pro_profile::<false>(bytes, tmss, firmware, pro, save)
+        self.load_s32x_pro_board::<false>(bytes, tmss, firmware, pro, save)
     }
 
-    /// Start the PRO with the same serial timing choice as a plain cartridge.
+    /// Require the same explicit schedule as on a plain cartridge.
     ///
     /// # Errors
     /// Returns image, board, media or port configuration errors.
     pub fn load_s32x_pro_profile<const PEER: bool>(
+        &self,
+        bytes: &[u8],
+        tmss: Box<[u8]>,
+        firmware: top_core::S32xFirmware,
+        pro: top_core::ProMount,
+        save: Option<&[u8]>,
+    ) -> Result<NativeSession<top_core::S32xProfile<false, true, PEER>>, MdLoadError> {
+        if !PEER && self.value("md_strict_video") == Some("on") {
+            return Err(MdLoadError::NeedsProfile);
+        }
+        self.load_s32x_pro_board::<PEER>(bytes, tmss, firmware, pro, save)
+    }
+
+    fn load_s32x_pro_board<const PEER: bool>(
         &self,
         bytes: &[u8],
         tmss: Box<[u8]>,

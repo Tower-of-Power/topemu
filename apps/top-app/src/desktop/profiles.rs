@@ -7,7 +7,7 @@ use top_host_api::ExecutionProfile;
 use top_i18n::t;
 use top_runtime::{
     config::{Config, ConfigFile, ConfigWarning},
-    execution::profiles,
+    execution::{launch_limit, profiles},
     input::InputProvider,
 };
 use top_ui::{
@@ -58,20 +58,66 @@ fn fast_note(system: System) -> Option<&'static str> {
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
+    fn hardcore_requested(&self) -> bool {
+        let ra = &self.config.settings.retroachievements;
+        ra.enabled && ra.hardcore
+    }
+
+    pub(super) fn profile_requires_hardcore(&self, system: System) -> bool {
+        // A saved preference for a different console is not a live claim.
+        // The launch itself checks the staged media below.
+        self.hardcore_requested()
+            && !matches!(system, System::Tdo | System::Jaguar | System::JaguarCd)
+    }
+
+    pub(super) fn profile_conflict(
+        &self,
+        staged: &crate::launch::Staged,
+    ) -> Option<crate::launch::Refusal> {
+        // Only restrictions that follow the new launch apply here. The old
+        // game's debugger, movie and claim all end when its runtime closes.
+        if staged.staged_profile()? == ExecutionProfile::Exact {
+            return None;
+        }
+        let id = if self.gdb.is_some() {
+            "execution-debugger-requires-exact"
+        } else if self.hardcore_requested() && staged.achievement_media().is_some() {
+            "execution-claim-requires-exact"
+        } else if self.forming.is_some() || staged.movie().is_some() {
+            "execution-locked"
+        } else {
+            return None;
+        };
+        Some(crate::launch::Refusal::of(
+            staged.locator.clone(),
+            Some(staged.key.clone()),
+            crate::load_error::LaunchMessage::new(id)
+                .problem("The requested operation requires Accurate."),
+        ))
+    }
+
     pub(super) fn profile_locked(&self) -> bool {
-        self.achievements.is_hardcore_active()
+        self.achievements.game_has_hardcore()
+            || self.gdb.is_some()
+            || self.show_debugger
+            || self.debugger.memory_windows_open()
             || self.compare.is_some()
             || self.movie_file.is_some()
             || self.game.as_ref().is_some_and(|game| {
                 let status = game.core.runtime.status();
                 status.integrity
+                    || status.debugger_armed
+                    || status.gdb_addr.is_some()
                     || status.movie.is_some()
                     || game.linked
                     || game.xband.is_some()
                     || game.pending.values().any(|p| {
                         matches!(
                             p,
-                            Pending::Movie | Pending::MovieAtClose | Pending::EnableIntegrity
+                            Pending::Movie
+                                | Pending::MovieAtClose
+                                | Pending::EnableIntegrity
+                                | Pending::Debug(_)
                         )
                     })
             })
@@ -91,7 +137,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             page
         };
         let limit = config.profile_ceiling(system, game);
-        let choices = profiles(system, limit);
+        let selected = config.execution_profile(system, game, launch_limit(system));
+        let mut choices = profiles(system, limit);
+        // Keep a conflicting saved choice visible so the player can recover
+        // without disabling strict video. Edits still enforce the live ceiling.
+        if !choices.contains(&selected) {
+            choices.push(selected);
+        }
         let muted = config.profile_muted(system);
         if choices.len() < 2 && !muted {
             return None;
@@ -101,7 +153,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             system,
             game: game.map(str::to_owned),
             choices,
-            selected: config.execution_profile(system, game, limit),
+            selected,
             fast_note: fast_note(system).map(|id| self.bridge.locale().t(id)),
             inherited: game.is_some_and(|key| !config.has_game_profile(system, key)),
             locked: self.profile_locked(),
@@ -145,6 +197,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     });
                     return Err(io::Error::other(message));
                 }
+                if self.profile_requires_hardcore(system)
+                    && proposed.execution_profile(system, game.as_deref(), launch_limit(system))
+                        != ExecutionProfile::Exact
+                {
+                    return Err(self.profile_locked_error());
+                }
                 if !restart {
                     return self.save_profile(proposed);
                 }
@@ -183,6 +241,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 io::Error::other(refusal.problem.message_in(self.bridge.locale()))
             })?;
         if staged.key != running.key
+            || staged
+                .staged_profile()
+                .is_some_and(|profile| profile != selection.choice)
             || staged.is_libretro()
             || super::game_switch::staged_disc(&staged).is_some() != running.cd.is_some()
             || super::game_switch::staged_mdplus(&staged).is_some() != running.mdplus.is_some()

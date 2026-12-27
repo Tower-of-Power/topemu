@@ -4,14 +4,14 @@
 use top_families::{DeclaredProfile, System};
 use top_host_api::ExecutionProfile;
 
-/// Upper bound of the corresponding launcher's constructor, before any
-/// narrower per-game hardware constraint or qualification audit.
+/// The declared constructors are available unless this machine has a
+/// narrower hardware constraint. There is no separate desktop allow-list.
 #[must_use]
 pub const fn launch_limit(system: System) -> ExecutionProfile {
-    match system {
-        System::Jaguar | System::JaguarCd | System::Tdo | System::X32Cd => ExecutionProfile::Play,
-        System::S32x => ExecutionProfile::Exact,
-        _ => ExecutionProfile::Fast,
+    match system.info().execution_profiles.last() {
+        Some(DeclaredProfile::Fast) => ExecutionProfile::Fast,
+        Some(DeclaredProfile::Play) => ExecutionProfile::Play,
+        Some(DeclaredProfile::Exact) | None => ExecutionProfile::Exact,
     }
 }
 
@@ -76,8 +76,9 @@ mod tests {
         for &system in System::ROWS {
             let all = profiles(system, Fast);
             assert_eq!(all.len(), system.info().execution_profiles.len());
-            assert!([Exact, Play, Fast].starts_with(&all));
-            assert_eq!(profiles(system, Play), all[..all.len().min(2)]);
+            assert_eq!(profiles(system, launch_limit(system)), all);
+            let limited = all.strip_suffix(&[Fast]).unwrap_or(&all);
+            assert_eq!(profiles(system, Play), limited);
             assert_eq!(profiles(system, Exact), [Exact]);
         }
     }

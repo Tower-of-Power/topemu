@@ -384,25 +384,18 @@ impl TdoSession {
     /// Capture the current passive Portfolio OS view.
     ///
     /// # Errors
-    /// Refuses integrity sessions.
+    /// Requires an unclaimed Accurate session.
     pub fn portfolio_view(&self) -> Result<top_host_api::TdoPortfolioView, DebugError> {
-        if self.integrity_mode() {
-            return Err(DebugError::Refused);
-        }
+        self.admit_debug()?;
         Ok(crate::tdo_portfolio_view(&self.system))
     }
 
     /// Enable SWI recording on the retained timeline.
     ///
     /// # Errors
-    /// Refuses integrity sessions and the Play execution profile.
+    /// Requires an unclaimed Accurate session.
     pub fn record_portfolio_swi(&mut self, enabled: bool) -> Result<(), DebugError> {
-        if self.integrity_mode() {
-            return Err(DebugError::Refused);
-        }
-        if enabled && self.settings.execution == TdoExecutionProfile::Play {
-            return Err(DebugError::RefusedBecause(TDO_PLAY_PROFILE_DEBUG_REFUSAL));
-        }
+        self.admit_debug()?;
         self.portfolio_swi_resolver = enabled.then_some(top_probe::tdo_portfolio::resolve_swi);
         Ok(())
     }
@@ -414,11 +407,9 @@ impl TdoSession {
     /// The standalone debugger rewinds its speculative passes separately.
     ///
     /// # Errors
-    /// Refuses integrity sessions.
+    /// Requires an unclaimed Accurate session.
     pub fn portfolio_trace(&self) -> Result<top_host_api::TdoPortfolioTrace, DebugError> {
-        if self.integrity_mode() {
-            return Err(DebugError::Refused);
-        }
+        self.admit_debug()?;
         Ok(crate::debug::tdo_portfolio::portfolio_trace(
             &self.portfolio_swi,
         ))
@@ -880,16 +871,30 @@ impl TdoSession {
     }
 }
 
+fn fast_report(epoch: u32) -> top_host_api::ExecutionReport {
+    crate::execution::fast_report("tdo-play", epoch, top_core::tdo::PLAY_POLICY)
+}
+
 impl CoreSession for TdoSession {
     fn execution(&self) -> Option<top_host_api::ExecutionReport> {
         Some(match self.settings.execution {
             TdoExecutionProfile::Exact => top_host_api::ExecutionReport::EXACT,
-            TdoExecutionProfile::Play => crate::execution::legacy_play(
-                "tdo-play",
-                self.replay_identity.behaviour_epoch,
-                top_core::tdo::PLAY_POLICY,
-            ),
+            TdoExecutionProfile::Play => fast_report(self.replay_identity.behaviour_epoch),
         })
+    }
+
+    fn local_play_only(&self) -> bool {
+        self.settings.execution != TdoExecutionProfile::Exact
+    }
+
+    fn lighter_execution(&self) -> Option<top_host_api::ExecutionAlternative> {
+        if self.settings.execution != TdoExecutionProfile::Exact || self.tdo_faults_enabled() {
+            return None;
+        }
+        Some(crate::execution::fast_alternative(
+            fast_report(top_core::tdo::PLAY_BEHAVIOUR_EPOCH),
+            &["execution-fast-note-tdo"],
+        ))
     }
 
     fn info(&self) -> &CoreInfo {
@@ -897,7 +902,14 @@ impl CoreSession for TdoSession {
     }
 
     fn caps(&self) -> &SessionCaps {
-        &CAPS
+        if self.local_play_only() {
+            &SessionCaps {
+                probe: false,
+                ..CAPS
+            }
+        } else {
+            &CAPS
+        }
     }
 
     fn av_info(&self) -> AvInfo {
@@ -1208,6 +1220,9 @@ impl CoreSession for TdoSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
+        if self.local_play_only() {
+            return None;
+        }
         Some(self)
     }
 

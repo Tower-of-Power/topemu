@@ -1110,6 +1110,12 @@ pub struct S32xConfig {
     pro: Option<pro::Config>,
 }
 
+impl S32xConfig {
+    const fn cooperative_epoch(&self) -> u32 {
+        if self.pro.is_some() { 56 } else { 55 }
+    }
+}
+
 impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool> Stateful
     for S32xMachine<SCI_LINK, GRID, PEER>
 {
@@ -1551,6 +1557,14 @@ enum SerialBoot {
 }
 
 impl<const PEER: bool> System<S32xProfile<false, true, PEER>> {
+    /// Behaviour epoch of the same unwired firmware board after a cooperative
+    /// cold boot. Strict video has no cooperative constructor.
+    #[must_use]
+    pub fn cooperative_epoch(&self) -> Option<u32> {
+        let config = &self.machine().config;
+        (!config.strict).then(|| config.cooperative_epoch())
+    }
+
     #[must_use]
     #[cfg(feature = "native-bench")]
     pub fn benchmark_retirements(&self) -> [u64; 2] {
@@ -2166,10 +2180,10 @@ impl<const SCI_LINK: bool, const GRID: bool, const PEER: bool>
             expansion: md::NoExpansion,
         };
         let identity = machine.config.fingerprint();
-        let behaviour_epoch = if machine.config.pro.is_some() {
-            56
-        } else if machine.config.play_schedule == CartridgeSchedule::Cooperative {
-            55
+        let behaviour_epoch = if machine.config.pro.is_some()
+            || machine.config.play_schedule == CartridgeSchedule::Cooperative
+        {
+            machine.config.cooperative_epoch()
         } else if PEER {
             54
         } else if GRID {

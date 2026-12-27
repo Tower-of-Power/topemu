@@ -2,7 +2,7 @@
 //! Private playback of applied Jaguar input at the original exclusive cuts.
 
 use alloc::{sync::Arc, vec::Vec};
-use top_host_api::{StateContext, StateError, Time};
+use top_host_api::{CoreSession, StateContext, StateError, Time};
 
 use super::{
     Input, JagReplayIdentity, JagSession,
@@ -96,7 +96,8 @@ impl JagSession {
     /// # Errors
     /// The session must be live, idle between fields and have no queued input.
     pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        if self.private
+        if self.local_play_only()
+            || self.private
             || self.field.is_some()
             || self.recording.is_some()
             || self.playback.is_some()
@@ -104,16 +105,20 @@ impl JagSession {
         {
             return Err(StateError::Refused);
         }
+        self.recording = Some(self.movie_checkpoint()?);
+        Ok(())
+    }
+
+    pub(super) fn movie_checkpoint(&self) -> Result<JagMovie, StateError> {
         let mut checkpoint = Buffer(Vec::new());
         self.save_bytes(StateContext::File, &mut checkpoint)?;
-        self.recording = Some(JagMovie {
+        Ok(JagMovie {
             identity: self.replay_identity(),
             checkpoint: checkpoint.0,
             start: self.cut(),
             end: self.cut(),
             events: Vec::new(),
-        });
-        Ok(())
+        })
     }
 
     /// Finish recording at a field cut.
@@ -171,7 +176,11 @@ impl JagSession {
     /// Refuses mismatched settings or other identity data, a bad checkpoint
     /// or a conflicting recording or playback.
     pub fn play_movie(&mut self, movie: Arc<JagMovie>) -> Result<(), StateError> {
-        if self.field.is_some() || self.recording.is_some() || self.playback.is_some() {
+        if self.local_play_only()
+            || self.field.is_some()
+            || self.recording.is_some()
+            || self.playback.is_some()
+        {
             return Err(StateError::Refused);
         }
         self.check_replay_identity(movie.identity)?;

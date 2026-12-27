@@ -1019,7 +1019,8 @@ impl Driver<'_> {
                 }
                 Ok(Message::Inspect(read)) => {
                     let inspected = crate::Inspected::of(&mut *self.session, &self.io.content);
-                    read(self.session.core().probe().map(|probe| &*probe), inspected);
+                    let probe = crate::session::debug_probe(self.session.core()).ok();
+                    read(probe.map(|probe| &*probe), inspected);
                 }
                 Ok(Message::Mld(operation)) => {
                     let idle = self.movie.idle();
@@ -1607,6 +1608,9 @@ impl Driver<'_> {
         addr: std::net::SocketAddr,
         config: crate::gdb::GdbConfig,
     ) -> Result<std::net::SocketAddr, CommandError> {
+        if self.session.core().local_play_only() {
+            return Err(CommandError::Debug(DebugError::Refused));
+        }
         let target = self
             .session
             .gdb_target()
@@ -1931,10 +1935,7 @@ impl Driver<'_> {
     }
 
     fn probe(&mut self) -> Result<&mut dyn Probe, CommandError> {
-        self.session
-            .core()
-            .probe()
-            .ok_or(CommandError::Debug(DebugError::Unsupported))
+        crate::session::debug_probe(self.session.core()).map_err(CommandError::Debug)
     }
 
     fn pause_command(&mut self, user: bool) -> Result<Reply, CommandError> {

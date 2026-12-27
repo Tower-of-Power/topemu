@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Jaguar CD: a further profile of the Jaguar's family.
 
-use crate::{Colour, SystemDecl};
+use crate::{Colour, DeclaredProfile, SystemDecl};
 
 pub const SYSTEM: SystemDecl = SystemDecl {
     key: "atari.jaguarcd",
@@ -9,5 +9,6 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "Jaguar CD",
     mark: "JCD",
     colour: Colour::Rgb(178, 112, 108),
+    execution_profiles: &[DeclaredProfile::Exact, DeclaredProfile::Fast],
     ..SystemDecl::BASE
 };

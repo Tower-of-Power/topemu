@@ -1027,6 +1027,12 @@ impl DesktopAchievements {
         self.hardcore_active.load(Ordering::Acquire)
     }
 
+    /// The client also reports its saved Hardcore preference between games.
+    /// Only a game admitted to the service can lock a running profile.
+    pub(super) fn game_has_hardcore(&self) -> bool {
+        self.game_active && self.is_hardcore_active()
+    }
+
     /// Applies an edit emitted by Settings → `RetroAchievements`.
     ///
     /// Passwords are dropped/wiped immediately and are never saved or logged.
@@ -2477,6 +2483,24 @@ mod tests {
             ra.toasts.is_empty(),
             "explicit Softcore must not show a Hardcore unavailable warning toast"
         );
+    }
+
+    #[test]
+    fn hardcore_preference_only_locks_an_active_achievement_session() {
+        let mut ra = DesktopAchievements::offline_for_test();
+        ra.hardcore_active.store(true, Ordering::Release);
+        assert!(ra.is_hardcore_active());
+        assert!(!ra.game_has_hardcore());
+
+        ra.game_active = true;
+        assert!(ra.game_has_hardcore());
+        ra.hardcore_active.store(false, Ordering::Release);
+        assert!(!ra.game_has_hardcore());
+
+        ra.unload_game();
+        // The owner can publish the pre-game preference again after unload.
+        ra.hardcore_active.store(true, Ordering::Release);
+        assert!(!ra.game_has_hardcore());
     }
 
     #[test]

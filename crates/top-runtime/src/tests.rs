@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 mod a2600_pacing;
+#[path = "../../top-session/tests/support/mars_cartridge.rs"]
+pub(crate) mod mars;
 mod psx_interlace;
 mod save_rewind;
 mod slowdown;

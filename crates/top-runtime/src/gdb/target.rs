@@ -286,6 +286,10 @@ impl GdbTarget for DebugSession {
 }
 
 impl GdbTarget for JagSession {
+    fn permits_gdb(&self) -> bool {
+        !top_host_api::CoreSession::local_play_only(self) && !self.integrity_mode()
+    }
+
     fn cut(&self) -> Time {
         Self::cut(self)
     }

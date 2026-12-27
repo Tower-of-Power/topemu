@@ -1228,11 +1228,8 @@ impl<B: GfxBackend> Runner<'_, B> {
             save_path,
             RuntimeOptions::default(),
             move |save| {
-                let mut session = if let Some(pro) = pro {
-                    crate::launch::mars_pro_session(&settings, &rom, &firmware, pro, save)?
-                } else {
-                    crate::launch::mars_session(&settings, &rom, &firmware, save)?
-                };
+                let mut session =
+                    crate::launch::mars_session::<true>(&settings, &rom, &firmware, pro, save)?;
                 if let Some(profile) = profile {
                     session.set_dac_profile(profile);
                 }

@@ -18,12 +18,10 @@ impl TdoSession {
     /// Enable or disable passive observation of retained execution.
     ///
     /// # Errors
-    /// Refuses to enable observation during an active integrity claim.
+    /// Requires an unclaimed Accurate session.
     pub fn set_tdo_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
         if enabled {
-            if self.integrity_mode() {
-                return Err(DebugError::Refused);
-            }
             self.faults.get_or_insert_with(Box::default);
         } else {
             self.faults = None;
@@ -36,6 +34,7 @@ impl TdoSession {
     /// # Errors
     /// Returns `Unavailable` while observation is disabled.
     pub fn tdo_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        self.admit_debug()?;
         let faults = self.faults.as_deref().ok_or(DebugError::Unavailable)?;
         Ok(GuestFaultsView {
             found: faults.found().to_vec(),
@@ -48,6 +47,7 @@ impl TdoSession {
     /// # Errors
     /// Returns `Unavailable` while observation is disabled.
     pub fn clear_tdo_faults(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
         if self.faults.is_none() {
             return Err(DebugError::Unavailable);
         }
@@ -65,7 +65,7 @@ impl TdoSession {
 /// The debugger page starts and stops the detectors through the inherent methods.
 impl TdoProbeExt for TdoSession {
     fn tdo_faults_tracking(&self) -> bool {
-        self.tdo_faults_enabled()
+        self.admit_debug().is_ok() && self.tdo_faults_enabled()
     }
 
     fn set_tdo_faults(&mut self, enabled: bool) -> Result<(), DebugError> {

@@ -102,6 +102,16 @@ fn build(staged: &launch::Staged, order: Order) -> Result<(NewCore, Vec<Entry>),
     let entries = core
         .ask(order.performance)
         .map_err(|error| staged.refusal(&error))?;
+    // Validate the actual constructor before any movie or claim can run.
+    if let Some(profile) = staged.staged_profile()
+        && core
+            .0
+            .as_ref()
+            .and_then(|game| game.execution.as_ref())
+            .is_none_or(|report| !report.valid() || report.selected != profile)
+    {
+        return Err(staged.refusal(&io::Error::other(top_i18n::t!("execution-switch-failed"))));
+    }
     if let Some(movie) = staged.movie() {
         core.play(movie).map_err(|error| staged.refusal(&error))?;
     }

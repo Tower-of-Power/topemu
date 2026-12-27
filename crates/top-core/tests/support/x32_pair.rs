@@ -2952,6 +2952,7 @@ fn reset_preserves_only_irrevocable_pair_occupancy() {
         }
         let mut port = Port {
             cooperative: false,
+            debug_lead: &mut crate::x32::debugger::PeerLead::default(),
             #[cfg(feature = "x32-bench")]
             calls: 0,
             #[cfg(feature = "serial-measurement")]

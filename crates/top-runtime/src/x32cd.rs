@@ -181,7 +181,7 @@ impl X32CdMedia {
                 save,
             })
             .map_err(|error| {
-                let profile = self.profile();
+                let profile = self.execution_profile();
                 io::Error::other(format!(
                     "32X CD Mode 1 could not start in {profile:?} ({error:?})."
                 ))
@@ -195,8 +195,16 @@ impl X32CdMedia {
     }
 
     #[must_use]
+    pub fn execution_profile(&self) -> top_host_api::ExecutionProfile {
+        match self.profile() {
+            top_core::S32xCdProfile::Exact => top_host_api::ExecutionProfile::Exact,
+            top_core::S32xCdProfile::Play => top_host_api::ExecutionProfile::Fast,
+        }
+    }
+
+    #[must_use]
     pub fn status(&self) -> String {
-        self.status_with_profile_label(&format!("{:?}", self.profile()))
+        self.status_with_profile_label(&format!("{:?}", self.execution_profile()))
     }
 
     /// The desktop supplies the same translated name as the profile selector.
@@ -265,7 +273,7 @@ impl X32CdMedia {
                     .map(|(config, _)| (*config, battery.unwrap_or_default())),
             )
             .map_err(|error| {
-                let profile = self.profile();
+                let profile = self.execution_profile();
                 io::Error::other(format!(
                     "32X CD could not start in {profile:?} ({error:?})."
                 ))
@@ -298,7 +306,7 @@ impl X32CdMedia {
                 }
                 io::Error::other(format!(
                     "32X CD PRO could not start in {:?} ({error:?}).",
-                    self.profile()
+                    self.execution_profile()
                 ))
             })
     }
@@ -435,11 +443,10 @@ impl RuntimeSession for NativeSession<S32xCd> {
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
         if enabled && self.has_graphics_board() {
             return Err(DebugError::IntegrityOption(
-                "CartFX-HUR requires the Play profile.",
+                "CartFX-HUR requires Fastest with strict video off.",
             ));
         }
-        NativeSession::<S32xCd>::set_integrity_mode(self, enabled);
-        Ok(())
+        NativeSession::<S32xCd>::set_integrity_mode(self, enabled)
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {

@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     AchievementHook, AudioConfig, Command, CommandError, PlaybackConfig, Reply,
     config::{Config, ConfigFile, RetroAchievementsConfig},
-    tests::{Scratch, VirtualClock},
+    tests::{Scratch, VirtualClock, mars},
 };
 use std::num::{NonZeroU8, NonZeroU64};
 use top_host_api::{
@@ -649,6 +649,65 @@ future_setting = "kept"
     legacy.save().unwrap();
     let legacy_text = std::fs::read_to_string(&legacy_path).unwrap();
     assert!(!legacy_text.contains("[retroachievements]"));
+}
+
+#[test]
+fn cooperative_mars_boards_reject_integrity_commands_without_closing_the_gate() {
+    use top_core::{CD_BIOS_LEN, CdBios, CdBiosStatus, CdModel, CdRegion, S32xCdFirmware};
+    use top_session::{Format, MdSettings, X32CD_PROFILE_KEY};
+
+    fn check(session: impl RuntimeSession + 'static) {
+        let clock = VirtualClock::default();
+        let mut driver = driver_with(&clock, session, Arc::default());
+        let cut = driver.session.cut();
+        assert!(driver.session.core().local_play_only());
+        assert!(matches!(
+            driver.command(Command::SetIntegrityMode(true)),
+            Err(CommandError::Debug(DebugError::IntegrityOption(
+                top_session::execution::EXACT_REQUIRED
+            )))
+        ));
+        assert_eq!(
+            driver.session.set_integrity_mode(true),
+            Err(DebugError::IntegrityOption(
+                top_session::execution::EXACT_REQUIRED
+            ))
+        );
+        assert!(!driver.session.debugger_status().0);
+        assert!(!driver.integrity_active());
+        assert_eq!(driver.session.cut(), cut);
+    }
+
+    let mut settings = MdSettings::default();
+    check(
+        settings
+            .load_s32x_profile::<false>(
+                &mars::cartridge(),
+                Format::Raw,
+                Box::default(),
+                mars::firmware(),
+                NonZeroU64::MIN,
+                None,
+            )
+            .unwrap(),
+    );
+    settings.add_x32cd_options();
+    settings.select(X32CD_PROFILE_KEY, "play").unwrap();
+    let firmware = S32xCdFirmware {
+        cd: CdBios::new(
+            vec![0; CD_BIOS_LEN].into(),
+            CdRegion::Usa,
+            CdModel::Model1,
+            CdBiosStatus::Candidate,
+        )
+        .unwrap(),
+        adapter: mars::firmware(),
+    };
+    check(
+        settings
+            .load_x32cd_disc(firmware, Vec::new(), None, NonZeroU64::MIN)
+            .unwrap(),
+    );
 }
 
 #[test]

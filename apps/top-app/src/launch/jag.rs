@@ -342,13 +342,17 @@ fn execution_profile(config: &Config, game: &str) -> ExecutionProfile {
         System::Jaguar
     };
     match config.launch_profile(system, game) {
-        top_host_api::ExecutionProfile::Play => ExecutionProfile::Play,
+        top_host_api::ExecutionProfile::Fast => ExecutionProfile::Play,
         _ => ExecutionProfile::Exact,
     }
 }
 
 fn slot_profile(profile: ExecutionProfile) -> Option<&'static str> {
     (profile == ExecutionProfile::Play).then_some("jag-play")
+}
+
+pub(crate) fn library_slot_profile(config: &Config, key: &str) -> Option<&'static str> {
+    slot_profile(execution_profile(config, key))
 }
 
 /// Resolve the same slots for library thumbnails and game launches.
@@ -359,14 +363,6 @@ pub(crate) fn library_save_files(
 ) -> Option<GameFiles> {
     let files = folders.library_save_files(config, key)?;
     profiled_files(folders, config, key, execution_profile(config, key), files).ok()
-}
-
-pub(crate) fn has_play_slots(folders: &Folders, config: &Config, key: &str) -> bool {
-    let Some(tag) = slot_profile(execution_profile(config, key)) else {
-        return false;
-    };
-    GameFiles::profile_slots(&folders.path(DataFolder::States, config), key, tag)
-        .is_ok_and(|slots| slots.iter().any(|slot| slot.is_file()))
 }
 
 fn profiled_files(
@@ -1555,7 +1551,7 @@ impl Args {
             key,
         ) {
             Some(top_host_api::ExecutionProfile::Exact) => Ok(ExecutionProfile::Exact),
-            Some(top_host_api::ExecutionProfile::Play) => Ok(ExecutionProfile::Play),
+            Some(top_host_api::ExecutionProfile::Fast) => Ok(ExecutionProfile::Play),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 t!(
@@ -2129,6 +2125,25 @@ mod tests {
     }
 
     #[test]
+    fn jaguar_board_labels_use_the_configured_language_on_both_boards() {
+        let config = Config {
+            language: "es".into(),
+            ..Config::default()
+        };
+        let locale = top_i18n::LocaleSnapshot::for_tag("es");
+        for name in ["Jaguar", "Jaguar CD"] {
+            for (native, key) in [
+                (ExecutionProfile::Exact, "execution-exact"),
+                (ExecutionProfile::Play, "execution-fast"),
+            ] {
+                let board = board_status(&config, name, name, native, BoardSource::Detected);
+                assert!(board.short.ends_with(&locale.t(key)));
+                assert!(board.full.ends_with(&locale.t(key)));
+            }
+        }
+    }
+
+    #[test]
     fn board_source_follows_how_the_board_was_resolved() {
         let header = FamilyResolution {
             family: top_content::Family::Jaguar,
@@ -2376,11 +2391,21 @@ mod tests {
                 execution: ExecutionProfile::Exact,
             },
         );
+        for args in [
+            vec!["--execution-profile", "fast"],
+            vec!["--execution-profile", "fast", "--cd", "disc.cue"],
+        ] {
+            let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+            assert_eq!(
+                Args::parse(&args).unwrap().machine_options.execution,
+                ExecutionProfile::Play
+            );
+        }
         for pair in [
             ["--cd-speed", "4x"],
             ["--clock-scale", "2/1"],
             ["--idle-loop-skip", "yes"],
-            ["--execution-profile", "fast"],
+            ["--execution-profile", "unknown"],
             ["--execution-profile", "play"],
         ] {
             assert!(Args::parse(&pair.map(OsString::from)).is_err());
@@ -2448,7 +2473,10 @@ mod tests {
         assert_ne!(play.slots, exact.slots);
         fs::create_dir_all(play.slots[0].parent().unwrap()).unwrap();
         fs::write(&play.slots[0], b"play checkpoint").unwrap();
-        assert!(!has_play_slots(&folders, &config, &key));
+        assert_eq!(
+            fs::read(&library_save_files(&folders, &config, &key).unwrap().slots[0]).unwrap(),
+            b"exact checkpoint"
+        );
 
         config
             .options
@@ -2458,6 +2486,29 @@ mod tests {
             exact.slots
         );
         assert_eq!(fs::read(&exact.slots[0]).unwrap(), b"exact checkpoint");
+    }
+
+    #[test]
+    fn fast_opens_only_the_compatible_jaguar_cartridge_or_disc_slots() {
+        use top_host_api::ExecutionProfile::Fast;
+        let scratch = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(scratch.path().to_owned());
+        for (system, key) in [
+            (System::Jaguar, "a".repeat(64)),
+            (
+                System::JaguarCd,
+                top_runtime::content_key::jag_disc([7; 32]),
+            ),
+        ] {
+            let mut config = Config::default();
+            let exact = library_save_files(&folders, &config, &key).unwrap();
+            assert!(config.set_launch_profile(system, None, Fast, Some(Fast)));
+            assert_eq!(execution_profile(&config, &key), ExecutionProfile::Play);
+            let fast = library_save_files(&folders, &config, &key).unwrap();
+            assert_eq!(fast.save, exact.save);
+            assert_ne!(fast.slots, exact.slots);
+            assert!(fast.slots[0].parent().unwrap().ends_with("jag-play"));
+        }
     }
 
     #[test]

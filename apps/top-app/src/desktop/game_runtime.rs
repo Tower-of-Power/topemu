@@ -836,7 +836,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .any(|hit| hit.detail == top_host_api::StopDetail::KDebugHalt);
                 // The debugger workspace is a Developer tool: the Player view
                 // only learns that the game stopped itself.
-                if kdebug_halt && self.audience.is_developer() {
+                let can_debug = self.audience.is_developer() && !game.lighter_execution();
+                if kdebug_halt && can_debug {
                     self.show_debugger = true;
                 }
                 // The 7800 board stops itself when the BIOS refuses the
@@ -866,7 +867,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if wrong_float_mode {
                     self.report(top_i18n::t!("error-float-mode"));
                 }
-                if kdebug_halt && !self.audience.is_developer() {
+                if kdebug_halt && !can_debug {
                     self.notify(
                         "The game stopped itself (KDebug halt). Resume to continue.".into(),
                         6.,
@@ -967,6 +968,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if game.hosted.is_some()
                     || game.cd.is_some()
                     || game.linked
+                    || game.lighter_execution()
                     || advances_by_field(game.family) =>
             {
                 (Command::RunField, None)
@@ -1208,6 +1210,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn debug(&mut self, action: debugger::Command) -> io::Result<()> {
+        // The ordinary pause toggle uses Continue to resume the game.
+        if !matches!(action, debugger::Command::Continue)
+            && self
+                .game
+                .as_ref()
+                .is_some_and(super::Running::lighter_execution)
+        {
+            return Err(io::Error::other(
+                self.bridge.locale().t("execution-debugger-requires-exact"),
+            ));
+        }
         if matches!(
             action,
             debugger::Command::Continue | debugger::Command::Step(_)

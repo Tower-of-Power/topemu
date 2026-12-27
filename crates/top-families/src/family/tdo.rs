@@ -2,7 +2,7 @@
 //! 3DO discs. The console has no cartridges, so no file name selects the
 //! family: the volume label of the disc does.
 
-use crate::{Colour, FamilyDecl, SystemDecl};
+use crate::{Colour, DeclaredProfile, FamilyDecl, SystemDecl};
 
 pub const SYSTEM: SystemDecl = SystemDecl {
     key: "3do.tdo",
@@ -10,6 +10,7 @@ pub const SYSTEM: SystemDecl = SystemDecl {
     short: "3DO",
     mark: "3DO",
     colour: Colour::Rgb(214, 159, 73),
+    execution_profiles: &[DeclaredProfile::Exact, DeclaredProfile::Fast],
     ..SystemDecl::BASE
 };
 

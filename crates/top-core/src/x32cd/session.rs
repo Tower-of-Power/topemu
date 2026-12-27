@@ -138,6 +138,12 @@ impl System<S32xCd> {
         self.machine().config.profile
     }
 
+    /// Strict video is frozen at boot, even if a pending preference changes.
+    #[must_use]
+    pub const fn x32cd_strict_video(&self) -> bool {
+        self.machine().config.strict
+    }
+
     #[must_use]
     pub const fn x32cd_identity(&self) -> ([u8; 16], [u8; 32]) {
         (

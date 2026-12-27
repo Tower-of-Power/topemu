@@ -33,7 +33,8 @@ const EXTENSION: &str = "topmovie";
 /// Whether the desktop offers to record this game. The machine itself still
 /// decides, since what is plugged in may keep it from recording.
 pub(super) fn can_record(game: &Running) -> bool {
-    game.hosted.is_none()
+    !game.lighter_execution()
+        && game.hosted.is_none()
         && game.cd.is_none()
         && !game.no_disc
         && matches!(
@@ -64,6 +65,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(game) = &mut self.game else {
             return Ok(());
         };
+        if game.lighter_execution() {
+            return Err(io::Error::other(t!("shell-notice-movie-not-here")));
+        }
         if game.pending.values().any(|p| matches!(p, Pending::Movie)) {
             self.notify(t!("shell-roll-busy"), 2.);
             return Ok(());
@@ -181,7 +185,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         };
         // A patched image cannot be made again from the game's file alone.
-        if game.patched.is_some() {
+        if game.patched.is_some() || game.lighter_execution() {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
         let mut staged = self.restage(game).map_err(io::Error::other)?;

@@ -303,6 +303,21 @@ impl Folders {
             .any(|path| path.is_file())
     }
 
+    /// Alternate schedules share durable media but must never discover
+    /// checkpoints in the legacy or named Exact slot directories.
+    pub(crate) fn library_has_battery(
+        &self,
+        config: &Config,
+        key: &str,
+        name: Option<&str>,
+    ) -> bool {
+        valid_key(key)
+            && (name.is_some_and(|name| GameFiles::named(self, config, name).save.is_file())
+                || GameFiles::old(&self.legacy.join("games").join(key))
+                    .save
+                    .is_file())
+    }
+
     pub(crate) fn library_save_files(&self, config: &Config, key: &str) -> Option<GameFiles> {
         if !valid_key(key) {
             return None;
