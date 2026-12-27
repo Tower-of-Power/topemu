@@ -880,7 +880,7 @@ fn a_cut_of_the_time_changes_no_wait() {
 
 #[test]
 fn sprite_limit_off_completes_all_1024_entries_within_one_field_without_contention() {
-    let mut ram = [0x20u8; SPRITE_RAM_SIZE as usize];
+    let mut ram = alloc::vec![0x20u8; SPRITE_RAM_SIZE as usize];
     // Write a visible 16x16 direct-colour sprite at entry 1023 and entry 0.
     let pat = 128u16; // 128 * 128 = 0x4000, outside the 8 KiB index table
     let pat_base = usize::from(pat) * 128;
