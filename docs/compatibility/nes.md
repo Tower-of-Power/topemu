@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 136 tier-2 mapper IDs. Together with the
+The staged loader and core implement 142 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-160 cartridge mapper IDs.
+166 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -138,7 +138,9 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Cony and Yoko boards | 83.0/1/2/3, 264.0 |
 | J.Y. Company JY830623C, Daou DIS23C01 and Subor DANCE2000 | 91.0, 156.0, 518.0 |
 | Taito TC0190, TC0690, X1-005, X1-005A and X1-017 | 33.0, 48.0/1, 80.0, 207.0, 552.0 |
-| Tengen RAMBO-1 | 64.0 |
+| Tengen RAMBO-1 and 800037 | 64.0, 158.0 |
+| TF1201, unmarked VRC4 clone with CIRAM overlay and Waixing FS306 | 298.0, 542.0, 544.0 |
+| EduBank Cocoma Pack and Jncota FS005 variant | 516.0, 523.0 |
 | Tengen 800008 / Sachen SA-008-A | 148.0 |
 | Waixing MMC3 with CHR latches and VRC4 variants | 165.0, 252.0, 253.0 |
 | TEC9719, ING003C and ING-022 | 126.0, 422.0/1, 534.0/1 |
@@ -171,8 +173,8 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 ## Accepted mappers and submappers
 
 The loader (`crates/top-cart/src/nes/loader.rs`) and
-tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 160
-mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 136 Tier 2
+tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 166
+mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 142 Tier 2
 IDs. Mapper 148.0 (reported in [#2131](https://github.com/Tower-of-Power/topemu/issues/2131))
 uses the [tier-2 latch](../../crates/top-cart/src/nes/tier2.rs) added by
 [#2142](https://github.com/Tower-of-Power/topemu/pull/2142). The public
@@ -206,14 +208,25 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 | 105 (0), 107 (0), 112 (0), 113 (0), 114 (0–1), 115 (0), 118 (0), 119 (0) |
 | 121 (0), 123 (0), 126 (0), 132 (0), 133 (0), 136 (0), 137 (0), 138 (0), 139 (0) |
 | 140 (0), 141 (0), 143 (0), 144 (0), 145 (0), 147 (0), 148 (0), 149 (0) |
-| 150 (0), 152 (0), 153 (0), 154 (0), 156 (0), 157 (0), 159 (0), 162 (0), 163 (0) |
+| 150 (0), 152 (0), 153 (0), 154 (0), 156 (0), 157 (0), 158 (0), 159 (0), 162 (0), 163 (0) |
 | 165 (0), 167 (0), 172 (0), 173 (0), 176 (0–5), 177 (0), 178 (0), 180 (0–2) |
 | 184 (0), 185 (4–7), 187 (0), 188 (0), 189 (0), 190 (0), 191 (0–1), 192 (0), 193 (0) |
 | 194 (0), 195 (0), 198 (0), 199 (0), 207 (0), 210 (0–2), 215 (0–1), 216 (0), 219 (0), 224 (0) |
 | 227 (0), 228 (0), 232 (0–1), 234 (0), 240 (0), 241 (0), 242 (0), 243 (0), 244 (0) |
-| 245 (0), 246 (0), 250 (0), 252 (0), 253 (0), 262 (0), 263 (0), 264 (0), 268 (0–3), 285 (1), 422 (0–1) |
-| 481 (0), 497 (0), 512 (0), 518 (0), 519 (0), 521 (0), 533 (0), 534 (0–1) |
-| 547 (0), 551 (0), 552 (0), 553 (0), 555 (0) |
+| 245 (0), 246 (0), 250 (0), 252 (0), 253 (0), 262 (0), 263 (0), 264 (0), 268 (0–3), 285 (1), 298 (0), 422 (0–1) |
+| 481 (0), 497 (0), 512 (0), 516 (0), 518 (0), 519 (0), 521 (0), 523 (0), 533 (0), 534 (0–1) |
+| 542 (0), 544 (0), 547 (0), 551 (0), 552 (0), 553 (0), 555 (0) |
+
+[Six boards with extra address decoding](../../crates/top-cart/src/nes/tier2/wired_boards.rs)
+cover seven unlicensed catalogue entries. Mapper 158 drives nametables
+from RAMBO-1 CHR outputs. Mapper 298 also accepts UNIF `UNL-TF1201`.
+Mapper 516 selects outer banks by address. Mapper 523 uses 2 KiB
+pattern banks and fixed mirroring. Mapper 542 maps ROM at $6000 and
+can switch one pattern slot to CIRAM. Mapper 544 selects each nametable
+independently and overlays 2 KiB of pattern RAM on selected ROM banks.
+Only 523 and 544 have battery-backed RAM (8 KiB each).
+[U-3910](../unknowns/U-3910-nes-board-decode-and-irq.md) records wiring
+and timing assumptions. Tests use synthetic images only.
 
 [Six unlicensed MMC3 boards](../../crates/top-cart/src/nes/tier2/mmc3_variants.rs)
 cover nine entries in the census below. The loader accepts the listed
@@ -298,7 +311,7 @@ These counts measure header coverage only.
 | Category | Total entries | `console type="0"` entries | Missing mappers (`type="0"`) | Missing entries (`type="0"`) |
 | --- | ---: | ---: | ---: | ---: |
 | Licensed | 3281 | 3212 | 0 | 0 |
-| Unlicensed | 1091 | 1083 | 32 | 74 |
+| Unlicensed | 1091 | 1083 | 26 | 67 |
 
 Every licensed standard-console mapper ID in this census now has a board
 implementation. Submapper coverage and peripheral support are separate.
@@ -314,8 +327,8 @@ implementation. Submapper coverage and peripheral support are separate.
 | 164 | 4 | 5 | Dongda PEC-9588 / Yancheng cy2000-3, 93C66 EEPROM |
 | 209 | 3 | 3 | J.Y. Company ASIC (with 90, 211: 18 entries); ROM nametables |
 | 211 | 2 | 2 | J.Y. Company ASIC (with 90, 209: 18 entries) |
-| 117, 257, 258, 292, 355, 516 | 2 each | 1–2 each | Two-entry boards (`257` uses submappers 1, 2; `292` has one dump in two regions) |
-| 14, 104, 158, 168, 170, 208, 298, 328, 329, 440, 442, 513, 514, 517, 523, 542, 544, 559, 560 | 1 each | 1 each (6 for 168) | Unlicensed single-entry boards (`168` is RacerMate Challenge II; `560` uses submapper 1) |
+| 117, 257, 258, 292, 355 | 2 each | 1–2 each | Two-entry boards (`257` uses submappers 1, 2; `292` has one dump in two regions) |
+| 14, 104, 168, 170, 208, 328, 329, 440, 442, 513, 514, 517, 559, 560 | 1 each | 1 each (6 for 168) | Unlicensed single-entry boards (`168` is RacerMate Challenge II; `560` uses submapper 1) |
 
 ### Missing submappers of mounted mappers (`console type="0"`)
 
@@ -348,15 +361,15 @@ does not establish a new board.
 
 For unlicensed releases, each comma-separated ID below gets its own PR.
 Take the highest counts first within a group. The submapper counts are
-separate from the 74 entries.
+separate from the 67 entries.
 
 | Order | Mappers or variants | Scope and dependencies |
 | --- | --- | --- |
 | 1 | 90, 209, 211 | Establish the J.Y. IRQ and nametable state on 90 first. Reuse it for the two wirings, 18 entries in all. |
 | 2 | 558, 4.5, 116, 515, 164 | Start the 93C66 model on 558 and reuse it on 164. Isolate T9552 wiring, the three switchable cores on 116, and the microphone ADC and FM chip on 515. |
-| 3 | 117, 257, 292, 355, 516, 178.1 | Two entries each. Test IRQ clocks independently, distinguish the two PEC-586 variants, and account for the PIC on 355 and sensor on 178.1. |
+| 3 | 117, 257, 292, 355, 178.1 | Two entries each. Test IRQ clocks independently, distinguish the two PEC-586 variants, and account for the PIC on 355 and sensor on 178.1. |
 | 4 | 104 | Test the Pegasus Golden Five PRG latches and reset. |
-| 5 | 14, 158, 208, 298, 513, 523, 542, 544, 91.1 | One entry each. Check the underlying chip's IRQ, memory wiring and bank layout against each variant. |
+| 5 | 14, 208, 513, 91.1 | One entry each. Check the underlying chip's IRQ, memory wiring and bank layout against each variant. |
 | 6 | 168, 329, 440, 442, 514, 517, 560, 163.1, 178.2 | Peripheral and educational boards, then separate ADPCM and LPC speech implementations. |
 | Research first | 258, 170, 328, 559 | Confirm the tentative 258 assignment, obtain register evidence for 170 and 559, and establish what drives RT-01 reads. Keep unresolved boards refused. |
 

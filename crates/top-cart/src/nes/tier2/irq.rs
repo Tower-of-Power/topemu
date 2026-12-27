@@ -26,7 +26,7 @@ const MAPPER_91_EDGES: u16 = 64;
 const VRC3_ENABLE_AFTER_ACK: u8 = 1;
 const VRC3_BYTE_MODE: u8 = 4;
 
-/// Waixing `VRC4e` control bits held in [`Irq::width`] (mapper `252`).
+/// VRC4 control bits held in [`Irq::width`].
 const VRC4_AFTER_ACK: u8 = 1;
 const VRC4_CYCLE_MODE: u8 = 4;
 const VRC4_PRESCALER_PERIOD: u16 = 341;
@@ -88,7 +88,7 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             latch: 255,
             counter: 255,
         },
-        64 => Limits {
+        64 | 158 => Limits {
             flags: ENABLED | PENDING | RELOAD | A12_HIGH | CPU_MODE | FORCE_CLOCK,
             width: 0,
             delay: 2,
@@ -135,8 +135,9 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             width: VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK,
             ..Limits::M2
         },
-        252 => Limits {
+        252 | 298 | 542 | 544 => Limits {
             width: VRC4_AFTER_ACK | VRC4_CYCLE_MODE,
+            delay: (mapper == 544) as u8,
             low: 1,
             divider: u8::MAX,
             latch: 255,
@@ -202,7 +203,7 @@ impl Irq {
             && self.counter <= limits.counter
             && (self.delay == 0 || self.has(ENABLED))
             && (!self.has(A12_HIGH) || self.low == 0)
-            && (mapper != 252
+            && (!matches!(mapper, 252 | 298 | 542 | 544)
                 || (u16::from(self.low) << 8 | u16::from(self.divider)) <= VRC4_PRESCALER_PERIOD)
             && (mapper != 547 || !self.pending() || self.has(ENABLED))
             && (mapper != 552 || self.flags == x1_017_flags(self.width))
@@ -231,7 +232,7 @@ impl Irq {
     pub(super) const fn a12_filter(self, mapper: u16) -> Option<(bool, u8, bool)> {
         match mapper {
             48 => Some((self.has(A12_HIGH), self.low, self.low == 3)),
-            64 => Some((
+            64 | 158 => Some((
                 self.has(A12_HIGH),
                 self.low,
                 self.low == 31 && !self.has(CPU_MODE | FORCE_CLOCK),
@@ -529,7 +530,7 @@ impl Irq {
                 };
                 self.flags &= !RELOAD;
                 self.schedule(if submapper == 1 { 6 } else { 22 });
-            } else if mapper == 64 && low == 31 && !self.has(CPU_MODE | FORCE_CLOCK) {
+            } else if matches!(mapper, 64 | 158) && low == 31 && !self.has(CPU_MODE | FORCE_CLOCK) {
                 self.clock_rambo(2);
             }
         }
@@ -567,7 +568,7 @@ impl Irq {
         }
         match mapper {
             48 if !self.has(A12_HIGH) => self.low = (self.low + 1).min(3),
-            64 if self.has(CPU_MODE | FORCE_CLOCK) => {
+            64 | 158 if self.has(CPU_MODE | FORCE_CLOCK) => {
                 self.divider = (self.divider + 1) & 3;
                 if self.divider == 0 {
                     self.flags &= !FORCE_CLOCK;
@@ -595,7 +596,7 @@ impl Irq {
                 self.counter = self.counter.wrapping_sub(1);
             }
             73 | 547 if self.has(ENABLED) => self.tick_vrc3(),
-            252 if self.has(ENABLED) => self.tick_vrc4_252(),
+            252 | 298 | 542 | 544 if self.has(ENABLED) => self.tick_vrc4(mapper == 544),
             253 if self.has(ENABLED) => self.tick_waixing_253(),
             _ => {}
         }
@@ -644,31 +645,33 @@ impl Irq {
         }
     }
 
-    pub(super) fn vrc4_control(&mut self, value: u8, is_252: bool) {
+    pub(super) fn vrc4_control(&mut self, value: u8, mapper: u16) {
         self.acknowledge();
         self.enable(value & 2 != 0);
-        if is_252 {
+        if mapper == 253 {
+            self.counter = self.latch;
+            self.divider = 0;
+        } else {
             self.width = value & (VRC4_AFTER_ACK | VRC4_CYCLE_MODE);
             if value & 2 != 0 {
                 self.counter = self.latch;
+            }
+            if mapper != 252 || value & 2 != 0 {
                 let [low, high] = VRC4_PRESCALER_PERIOD.to_le_bytes();
                 self.divider = low;
                 self.low = high;
             }
-        } else {
-            self.counter = self.latch;
-            self.divider = 0;
         }
     }
 
-    pub(super) fn vrc4_ack(&mut self, is_252: bool) {
+    pub(super) fn vrc4_ack(&mut self, copy_enable: bool) {
         self.acknowledge();
-        if is_252 {
+        if copy_enable {
             self.enable(self.width & VRC4_AFTER_ACK != 0);
         }
     }
 
-    fn tick_vrc4_252(&mut self) {
+    fn tick_vrc4(&mut self, delayed: bool) {
         if self.width & VRC4_CYCLE_MODE == 0 {
             let mut prescaler = u16::from_le_bytes([self.divider, self.low]);
             if prescaler > 3 {
@@ -685,7 +688,11 @@ impl Irq {
         }
         if self.counter == 0xff {
             self.counter = self.latch;
-            self.flags |= PENDING;
+            if delayed {
+                self.delay = 1;
+            } else {
+                self.flags |= PENDING;
+            }
         } else {
             self.counter += 1;
         }

@@ -362,6 +362,9 @@ fn tier2_chr_map(board: &top_cart::nes::tier2::Tier2Board) -> NesChrBankMap {
         total_1k_banks: u16::try_from(total_bytes / CHR_1K).unwrap_or(u16::MAX),
         mapped_1k_banks: core::array::from_fn(|slot| {
             let addr = u16::try_from(slot * CHR_1K).unwrap_or(0);
+            if let Some(offset) = board.wired_ciram_offset(addr) {
+                return NesChrBankMap::CIRAM_SLOT_BASE | u16::from(offset >= CHR_1K);
+            }
             board.mapped_chr_page(addr).unwrap_or(u16::MAX)
         }),
         all_physical_banks_readable: true,
