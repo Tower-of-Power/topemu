@@ -16,8 +16,9 @@ use top_time::{PippinTimebase, Time, civil::CivilTime};
 
 use crate::{
     PROCESSOR_REVISION,
-    board::Board,
+    board::{Board, ProcessorBus},
     disc::Disc,
+    observe::{BusEvent, Part, ignore},
     reach::{Refusal, Refused},
     state::{Parameters, power_on},
 };
@@ -285,6 +286,11 @@ impl Machine {
     /// [`Stop`]. After a disc error or a refusal the machine stands inside the part and
     /// gives the same error until a state is loaded.
     pub fn advance(&mut self) -> Result<(), Stop> {
+        self.advance_with(&mut ignore)
+    }
+
+    /// The caller retains events only for the prefix that commits.
+    pub(crate) fn advance_with(&mut self, record: &mut impl FnMut(BusEvent)) -> Result<(), Stop> {
         if let Some(fault) = &self.board.fault {
             return Err(Stop::Disc(fault.clone()));
         }
@@ -297,7 +303,7 @@ impl Machine {
             return Err(Stop::Horizon);
         }
         let pc = self.cpu.reg.pc;
-        let clocks = self.part();
+        let clocks = self.part(record);
         if let Some(fault) = &self.board.fault {
             return Err(Stop::Disc(fault.clone()));
         }
@@ -321,7 +327,7 @@ impl Machine {
     }
 
     /// One round of the order in crate note 1. Returns its clocks.
-    fn part(&mut self) -> Result<u32, Refusal> {
+    fn part(&mut self, record: &mut impl FnMut(BusEvent)) -> Result<u32, Refusal> {
         let now = self.now().edge;
         self.board.run_devices(now);
         if self.board.fault.is_some() {
@@ -337,9 +343,14 @@ impl Machine {
                 self.board.desktop.off = true;
             }
         }
+        let mut trace = Part {
+            at: self.now(),
+            pc: self.cpu.reg.pc,
+            record,
+        };
         let cpu = &mut self.cpu;
         self.board
-            .serve_channels(|address, bytes| cpu.snoop_write(address, bytes));
+            .serve_channels(&mut trace, |address, bytes| cpu.snoop_write(address, bytes));
         if let Some(refusal) = self.board.refusal.take() {
             return Err(refusal);
         }
@@ -349,7 +360,11 @@ impl Machine {
 
         self.cpu.lines.external = self.board.interrupts.output();
         let mut word = Word(self.cpu.open_word().unwrap_or_default());
-        let step = self.cpu.step_observed(&mut self.board, &mut word);
+        let mut bus = ProcessorBus {
+            board: &mut self.board,
+            trace: &mut trace,
+        };
+        let step = self.cpu.step_observed(&mut bus, &mut word);
         for (address, bytes) in self.board.stored.iter_mut().filter_map(Option::take) {
             self.cpu.snoop_write(address, bytes);
         }
