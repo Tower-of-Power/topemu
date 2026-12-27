@@ -419,8 +419,8 @@ pub(crate) fn analyze_pcm(samples: &[[i16; 2]]) -> AudioStats {
     let mut var_r = 0.0f64;
     let mut var_m = 0.0f64;
     let mut var_diff = 0.0f64;
-    let mut ac_peak_l_norm = 0.0f64;
-    let mut ac_peak_r_norm = 0.0f64;
+    let mut ac_peak_left = 0.0f64;
+    let mut ac_peak_right = 0.0f64;
     for &[l_i, r_i] in samples {
         let dl = f64::from(l_i) * scale - mean_l;
         let dr = f64::from(r_i) * scale - mean_r;
@@ -431,8 +431,8 @@ pub(crate) fn analyze_pcm(samples: &[[i16; 2]]) -> AudioStats {
         var_r += dr * dr;
         var_m += dm * dm;
         var_diff += ddiff * ddiff;
-        ac_peak_l_norm = ac_peak_l_norm.max(dl.abs());
-        ac_peak_r_norm = ac_peak_r_norm.max(dr.abs());
+        ac_peak_left = ac_peak_left.max(dl.abs());
+        ac_peak_right = ac_peak_right.max(dr.abs());
     }
     let denom = (var_l * var_r).sqrt();
     let stereo_correlation = if denom > 1e-12 {
@@ -444,9 +444,9 @@ pub(crate) fn analyze_pcm(samples: &[[i16; 2]]) -> AudioStats {
     let ac_rms_r = (var_r / nf).sqrt();
     let ac_rms_m = (var_m / nf).sqrt();
     let ac_rms_diff = (var_diff / nf).sqrt();
-    let ac_peak_l = peak_to_u16(ac_peak_l_norm);
-    let ac_peak_r = peak_to_u16(ac_peak_r_norm);
-    let ac_peak_norm = ac_peak_l_norm.max(ac_peak_r_norm);
+    let ac_peak_l = peak_to_u16(ac_peak_left);
+    let ac_peak_r = peak_to_u16(ac_peak_right);
+    let ac_peak_norm = ac_peak_left.max(ac_peak_right);
 
     let channel_mode = classify_channel_mode(rms_l, rms_r, rms_m, rms_diff);
     let ac_channel_mode = classify_channel_mode(ac_rms_l, ac_rms_r, ac_rms_m, ac_rms_diff);

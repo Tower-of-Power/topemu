@@ -1729,10 +1729,14 @@ fn audio_compare_dc_biased_envelope_and_lag_parity() {
 #[test]
 fn audio_compare_pure_dc_silence_matches_centered_silence_in_ac() {
     // Pure Genesis silent DC bias vs centered PC silence matches completely in AC.
-    let silent_dc = vec![[505i16, 505i16]; 48_000];
-    let silent_pc = vec![[0i16, 0i16]; 48_000];
-    let cmp_silent =
-        crate::audio::compare_pcm(&silent_dc, Some(53_267.0), &silent_pc, Some(48_000.0));
+    let genesis_silent_dc = vec![[505i16, 505i16]; 48_000];
+    let centered_silence = vec![[0i16, 0i16]; 48_000];
+    let cmp_silent = crate::audio::compare_pcm(
+        &genesis_silent_dc,
+        Some(53_267.0),
+        &centered_silence,
+        Some(48_000.0),
+    );
     assert_eq!(cmp_silent["delta"]["channel_mode_match"], false);
     assert_eq!(cmp_silent["delta"]["ac_channel_mode_match"], true);
     assert_close(
