@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Integer arithmetic and comparison on the MC68EC020 operand bus.
+//! Integer arithmetic, comparison, logic and shifts on the MC68EC020 operand bus.
 //!
 //! # Operand fields
 //!
 //! ```text
 //! ADD/SUB/CMP    11:9 Dn    8 direction   7:6 size   5:0 EA
+//! AND/OR/EOR     11:9 Dn    8 direction   7:6 size   5:0 EA
 //! ADDA/SUBA/CMPA 11:9 An    8 long        7:6 11     5:0 EA
 //! ADDQ/SUBQ      11:9 count               7:6 size   5:0 EA
 //! ADDX/SUBX/CMPM 11:9 Rx                  7:6 size   3 memory   2:0 Ry
+//! register shift 11:9 count 8 left        7:6 size   5 reg   4:3 kind   2:0 Dy
+//! memory shift   10:9 kind  8 left        7:6 11     5:0 EA
 //! ```
 //!
 //! # Behaviour and quirks
@@ -27,6 +30,18 @@
 //!    them in the same order. Each address update applies separately,
 //!    even for the same register. A byte on A7 steps by two.
 //!    (Official \[1] §§2.2.4–2.2.5, pp. 4-12, 4-82, 4-182 and \[2] §8.2.10.)
+//! 4. AND and OR accept a data source or a memory destination. EOR
+//!    always takes its source from Dn. ANDI, ORI and EORI use the same
+//!    prefix sizes as ADDI. NOT writes its operand back. TST only reads,
+//!    including PC-relative and immediate sources and word or long An.
+//!    (Official \[1] pp. 4-15–4-19, 4-100–4-103, 4-148–4-154, 4-192–4-193
+//!    and \[2] §§8.2.8–8.2.9, 8.2.11.)
+//! 5. Register shifts and rotates take a count of 1–8 (zero encodes
+//!    eight) or the low six bits of the original count register. Memory
+//!    forms read a word and write one step back to the same address.
+//!    Neither they nor logical writes assert RMC. See the flag rules
+//!    in [the logic kernel](crate::kernel::logic). (Official \[1]
+//!    pp. 4-21–4-24, 4-113–4-115, 4-160–4-165 and \[2] §§5.3.3, 8.2.12.)
 //!
 //! # Known unknowns
 //!
@@ -45,12 +60,14 @@ use super::{
     Size, high_word, low_word, predec,
 };
 use crate::decode::Mnemonic::{
-    Add, Adda, Addi, Addq, Addx, Cmp, Cmpa, Cmpi, Cmpm, Neg, Negx, Sub, Suba, Subi, Subq, Subx,
+    Add, Adda, Addi, Addq, Addx, And, Andi, Cmp, Cmpa, Cmpi, Cmpm, Eor, Eori, Neg, Negx, Not, Or,
+    Ori, ShiftMemory, ShiftRegister, Sub, Suba, Subi, Subq, Subx, Tst,
 };
-use crate::kernel::arith;
+use crate::kernel::logic::ShiftKind;
+use crate::kernel::{arith, logic};
 
 /// Use the same width for consuming extensions, stepping an address
-/// register, transferring the operand and applying the arithmetic.
+/// register, transferring the operand and applying the operation.
 pub(super) fn size(op: u16, mnemonic: Mnemonic) -> Option<Size> {
     match mnemonic {
         Adda | Suba | Cmpa => Some(if op & 0x0100 == 0 {
@@ -58,19 +75,35 @@ pub(super) fn size(op: u16, mnemonic: Mnemonic) -> Option<Size> {
         } else {
             Size::Long
         }),
-        Add | Addi | Addq | Addx | Sub | Subi | Subq | Subx | Cmp | Cmpi | Cmpm | Neg | Negx => {
+        ShiftMemory => Some(Size::Word),
+        Add | Addi | Addq | Addx | Sub | Subi | Subq | Subx | Cmp | Cmpi | Cmpm | Neg | Negx
+        | And | Andi | Or | Ori | Eor | Eori | Not | Tst | ShiftRegister => {
             Size::from_field(op >> 6)
         }
         _ => None,
     }
 }
 
+fn shift_kind(field: u16) -> ShiftKind {
+    match field & 3 {
+        0 => ShiftKind::Arithmetic,
+        1 => ShiftKind::Logical,
+        2 => ShiftKind::RotateExtend,
+        _ => ShiftKind::Rotate,
+    }
+}
+
 impl Cpu {
-    pub(super) fn arithmetic(&mut self, op: u16, mnemonic: Mnemonic, size: Size) {
-        let Some((target, dst, src)) = self.arithmetic_operands(op, mnemonic, size) else {
+    pub(super) fn alu(&mut self, op: u16, mnemonic: Mnemonic, size: Size) {
+        let Some((target, dst, src)) = self.alu_operands(op, mnemonic, size) else {
             return;
         };
         let sr = self.registers.sr;
+        if mnemonic == Tst {
+            self.registers.set_ccr(logic::tst(dst, size, sr));
+            self.retire();
+            return;
+        }
         if let Effective::AddressRegister(reg) = target {
             let address = &mut self.registers.a[usize::from(reg)];
             match mnemonic {
@@ -92,6 +125,16 @@ impl Cpu {
             Subx => arith::subx(dst, src, size, sr),
             Neg => arith::neg(dst, size, sr),
             Negx => arith::negx(dst, size, sr),
+            And | Andi => logic::and(dst, src, size, sr),
+            Or | Ori => logic::or(dst, src, size, sr),
+            Eor | Eori => logic::eor(dst, src, size, sr),
+            Not => logic::not(dst, size, sr),
+            ShiftRegister => shift_kind(op >> 3).apply(op & 0x0100 != 0, dst, src, size, sr),
+            ShiftMemory => {
+                let (word, flags) =
+                    logic::shift_memory(low_word(dst), shift_kind(op >> 9), op & 0x0100 != 0, sr);
+                (u32::from(word), flags)
+            }
             Cmp | Cmpi | Cmpm => {
                 self.registers.set_ccr(arith::cmp(dst, src, size, sr));
                 self.retire();
@@ -113,15 +156,28 @@ impl Cpu {
         }
     }
 
-    /// Destination location, its old value and the source. NEG and NEGX
-    /// take only the old destination. A pending read suspends this step.
-    fn arithmetic_operands(
+    /// Destination, old value and source (or shift count). Unary
+    /// operations use just the old value. A pending read suspends this step.
+    fn alu_operands(
         &mut self,
         op: u16,
         mnemonic: Mnemonic,
         size: Size,
     ) -> Option<(Effective, u32, u32)> {
         let reg = (op.to_be_bytes()[0] >> 1) & 7;
+        if mnemonic == ShiftRegister {
+            let dst = op.to_be_bytes()[1] & 7;
+            let count = if op & 0x0020 == 0 {
+                arith::quick_imm(op >> 9)
+            } else {
+                self.registers.d[usize::from(reg)]
+            };
+            return Some((
+                Effective::DataRegister(dst),
+                self.registers.d[usize::from(dst)],
+                count,
+            ));
+        }
         if matches!(mnemonic, Addx | Subx | Cmpm) && op & 8 != 0 {
             let src = self.read_arithmetic_pair(op, reg, mnemonic, size)?;
             let target = Effective::Memory(self.sequencer.address);
@@ -137,10 +193,10 @@ impl Cpu {
                 self.registers.a[usize::from(reg)],
                 value,
             ),
-            Add | Sub if op & 0x0100 != 0 => (target, value, data),
-            Add | Sub | Cmp | Addx | Subx => (Effective::DataRegister(reg), data, value),
+            Add | Sub | And | Or | Eor if op & 0x0100 != 0 => (target, value, data),
+            Add | Sub | Cmp | Addx | Subx | And | Or => (Effective::DataRegister(reg), data, value),
             Addq | Subq => (target, value, arith::quick_imm(op >> 9)),
-            Addi | Subi | Cmpi => {
+            Addi | Subi | Cmpi | Andi | Ori | Eori => {
                 let [_, first, second, ..] = self.sequencer.words;
                 let immediate = if size == Size::Long {
                     (u32::from(first) << 16) | u32::from(second)
@@ -149,7 +205,7 @@ impl Cpu {
                 };
                 (target, value, immediate)
             }
-            Neg | Negx => (target, value, 0),
+            Neg | Negx | Not | Tst | ShiftMemory => (target, value, 0),
             _ => {
                 self.sequencer.place = PLACE_UNSUPPORTED;
                 return None;

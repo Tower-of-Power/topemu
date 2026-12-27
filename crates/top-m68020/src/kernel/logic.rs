@@ -5,31 +5,31 @@
 //!
 //! 1. `AND`, `OR`, `EOR`, `NOT`, and `TST` preserve `X`, clear `V` and `C`,
 //!    and update `N` and `Z` from the sized result. Byte and word writes to
-//!    a data register preserve upper unwritten bits. (Official \[2], pp. 4-14,
-//!    4-100, 4-146, 4-149, 4-194.)
+//!    a data register preserve upper unwritten bits. (Official \[2], pp. 4-15,
+//!    4-100, 4-148, 4-150, 4-192.)
 //! 2. `ANDI`/`ORI`/`EORI` to `CCR` affect only bits `4..=0`; to `SR` they
-//!    are masked with [`SR_MASK`]. (Official \[2], pp. 4-17, 4-19, 4-102,
-//!    4-152, 4-154.)
+//!    are masked with [`SR_MASK`]. (Official \[2], pp. 4-20, 4-104, 4-155,
+//!    6-2, 6-10, 6-27.)
 //! 3. Register shift and rotate counts are taken modulo 64 (`0..=63`);
 //!    memory forms always operate on a 16-bit word with count 1.
-//!    (Official \[2], pp. 4-13, 4-110, 4-162, 4-166.)
+//!    (Official \[2], pp. 4-21, 4-113, 4-160, 4-163.)
 //! 4. On count 0, `ASL`, `ASR`, `LSL`, `LSR`, `ROL`, and `ROR` clear `C` and
 //!    `V` and leave `X` unchanged; `ROXL` and `ROXR` copy `X` into `C`, clear
 //!    `V`, and leave `X` unchanged. All update `N` and `Z` from the operand.
-//!    (Official \[2], pp. 4-13, 4-110, 4-162, 4-166.)
+//!    (Official \[2], pp. 4-22, 4-114, 4-161, 4-164.)
 //! 5. For nonzero `ASL`, `V` is set if the most significant bit changed at
 //!    any point during the shift, and `X = C` is the last bit shifted out
 //!    (0 when `count > width`). For `ASR`, `X = C` is the sign bit when
 //!    `count >= width` and `V` always clears. For `LSL` and `LSR`, `X = C = 0`
-//!    when `count > width` and `V` always clears. (Official \[2], pp. 4-13,
-//!    4-110.)
+//!    when `count > width` and `V` always clears. (Official \[2], pp. 4-21–4-22,
+//!    4-113–4-114.)
 //! 6. For nonzero `ROL`/`ROR`, `X` is unchanged, `V` clears, and `C` is the
 //!    last bit rotated out (bit 0 of the result for `ROL`, MSB of the result
 //!    for `ROR`), even when `count` is a multiple of the operand width.
-//!    (Official \[2], p. 4-162.)
+//!    (Official \[2], pp. 4-160–4-161.)
 //! 7. For nonzero `ROXL`/`ROXR`, the operand and `X` form a `(width + 1)`-bit
 //!    ring; after `count` steps, `C = X` and `V` clears.
-//!    (Official \[2], p. 4-166.)
+//!    (Official \[2], pp. 4-163–4-164.)
 //!
 //! # References
 //!
@@ -292,7 +292,7 @@ pub const fn roxr(dst: u32, count: u32, size: Size, ccr: u16) -> (u32, u16) {
     (write_sized(dst, value, size), flags)
 }
 
-/// 1-bit memory shift/rotate (always word-sized).
+/// Shift or rotate family, common to register and memory operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShiftKind {
     /// `ASd`.
@@ -305,20 +305,32 @@ pub enum ShiftKind {
     Rotate,
 }
 
+impl ShiftKind {
+    pub(crate) const fn apply(
+        self,
+        left: bool,
+        dst: u32,
+        count: u32,
+        size: Size,
+        ccr: u16,
+    ) -> (u32, u16) {
+        match (self, left) {
+            (Self::Arithmetic, true) => asl(dst, count, size, ccr),
+            (Self::Arithmetic, false) => asr(dst, count, size, ccr),
+            (Self::Logical, true) => lsl(dst, count, size, ccr),
+            (Self::Logical, false) => lsr(dst, count, size, ccr),
+            (Self::RotateExtend, true) => roxl(dst, count, size, ccr),
+            (Self::RotateExtend, false) => roxr(dst, count, size, ccr),
+            (Self::Rotate, true) => rol(dst, count, size, ccr),
+            (Self::Rotate, false) => ror(dst, count, size, ccr),
+        }
+    }
+}
+
 /// Executes a 1-bit memory word shift or rotate (`kind`, `left`).
 #[must_use]
 pub const fn shift_memory(value: u16, kind: ShiftKind, left: bool, ccr: u16) -> (u16, u16) {
-    let input = value as u32;
-    let (result, flags) = match (kind, left) {
-        (ShiftKind::Arithmetic, true) => asl(input, 1, Size::Word, ccr),
-        (ShiftKind::Arithmetic, false) => asr(input, 1, Size::Word, ccr),
-        (ShiftKind::Logical, true) => lsl(input, 1, Size::Word, ccr),
-        (ShiftKind::Logical, false) => lsr(input, 1, Size::Word, ccr),
-        (ShiftKind::RotateExtend, true) => roxl(input, 1, Size::Word, ccr),
-        (ShiftKind::RotateExtend, false) => roxr(input, 1, Size::Word, ccr),
-        (ShiftKind::Rotate, true) => rol(input, 1, Size::Word, ccr),
-        (ShiftKind::Rotate, false) => ror(input, 1, Size::Word, ccr),
-    };
+    let (result, flags) = kind.apply(left, value as u32, 1, Size::Word, ccr);
     let [_, _, high, low] = result.to_be_bytes();
     (u16::from_be_bytes([high, low]), flags)
 }

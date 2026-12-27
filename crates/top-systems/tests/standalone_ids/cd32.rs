@@ -10,10 +10,11 @@ use top_systems::{
 
 use super::common::INSTANCE;
 
-/// A Kickstart ROM with its two reset vectors, and an empty extended ROM.
+/// Synthetic reset vectors, one all-zero ORI.B #0,D0, then STOP #$2700.
 fn launch(standard: Standard) -> Launch {
     let mut kickstart = vec![0; ROM_BYTES];
     kickstart[..8].copy_from_slice(&[0, 0x10, 0, 0, 0, 0xF8, 1, 0]);
+    kickstart[0x104..0x108].copy_from_slice(&0x4E72_2700_u32.to_be_bytes());
     Launch {
         standard,
         kickstart: kickstart.into(),
@@ -25,7 +26,7 @@ fn launch(standard: Standard) -> Launch {
 fn cd32_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"CD32");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"C3BD", 1));
-    assert_eq!((BEHAVIOUR_EPOCH, TIE_REVISION), (6, 1));
+    assert_eq!((BEHAVIOUR_EPOCH, TIE_REVISION), (7, 1));
     let ids = [Standard::Pal, Standard::Ntsc].map(|standard| {
         let boot = || Cd32::power_on(launch(standard), INSTANCE).unwrap();
         let mut system = boot();
@@ -35,7 +36,8 @@ fn cd32_tables_identities_and_files() {
             system.run_until(&mut Play, at, &mut recovery),
             RunOutcome::Reached(reached) if reached == at
         ));
-        assert_eq!(system.machine().cpu().registers.pc, 0x00F8_0100);
+        assert!(system.machine().cpu().registers.stopped);
+        assert_eq!(system.machine().cpu().registers.pc, 0x00F8_0108);
         let mut scratch = system.state_scratch();
         let (bytes, entries) = system.cd32_file_requirements(&mut scratch).unwrap();
         let mut file = vec![0; bytes];
@@ -54,12 +56,12 @@ fn cd32_tables_identities_and_files() {
             9_918_858_809_441_157_371,
             [
                 (
-                    211_277_390_877_193_765_836_870_217_478_738_096_308,
-                    23_098_873_208_425_885
+                    168_562_757_466_860_210_418_943_752_297_155_566_982,
+                    7_431_999_442_967_034_376
                 ),
                 (
-                    252_798_867_082_761_773_064_155_915_400_552_754_007,
-                    18_162_049_231_052_251_637
+                    8_185_648_630_639_127_013_367_807_996_267_138_979,
+                    14_848_984_508_775_606_972
                 ),
             ]
         )
