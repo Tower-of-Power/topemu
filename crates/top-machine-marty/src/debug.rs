@@ -430,6 +430,7 @@ impl Machine {
                 .is_some_and(|next| self.look(next, sink));
             let before_cpu = *self.steps.processor();
             let before_state = self.steps.state();
+            let was_open = self.steps.is_open();
             let prev_call = last_call;
             let mut cycles = ObservedCycles {
                 inner: Cycles {
@@ -453,7 +454,7 @@ impl Machine {
                     break;
                 }
                 Progress::Complete(event) => {
-                    if !made_new_call && !before_state.open {
+                    if !made_new_call && !was_open {
                         self.steps.restore(before_cpu, before_state.opened(level));
                         break;
                     }
