@@ -153,7 +153,7 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 const MAIN: u8 = 0;
 const SOUND: u8 = 1;
 const HOST_CAPACITY: usize = 32;
-/// Behaviour epoch 9 of the cartridge family (ADR-0021 "State identity"): epoch
+/// Behaviour epoch 11 of the cartridge family (ADR-0021 "State identity"): epoch
 /// 1 was the CORE1 board; epoch 2 added the MVS cabinet devices (I-NG-MVS1);
 /// epoch 3 added the 2 KiB JEIDA memory card on both boards (I-NG-CARD1);
 /// epoch 4 added the cartridge multi-play link window (I-NG-LINK1) and runtime
@@ -168,8 +168,9 @@ const HOST_CAPACITY: usize = 32;
 /// multi-slot MVS cabinets, `SlotDisplays` (LEDs and EL marquee),
 /// `z80_m1_override` and per-slot `NCS0..NCS5` state (I-NG-SLOTS1 #927) in
 /// `NGCT` v6 and `NGMV` v2; epoch 10 bumps `LSPC` to v2 (`REG_TIMERSTOP` latch,
-/// `top-lspc` §9.7, #975).
-const BEHAVIOUR_EPOCH: u32 = 10;
+/// `top-lspc` §9.7, #975). Epoch 11 restores ADPCM-A playback from all V ROM
+/// banks (`top-opnb` §8.5), changing the predictor and mix without a layout change.
+const BEHAVIOUR_EPOCH: u32 = 11;
 /// NG tie revision 1 (ADR-0021 "What happens at one tick").
 const TIE_REVISION: u8 = 1;
 

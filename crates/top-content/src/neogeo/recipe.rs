@@ -1457,6 +1457,38 @@ mod tests {
     }
 
     #[test]
+    fn four_v_roms_fill_one_shared_region_at_their_socket_offsets() {
+        let catalogue = builtin().unwrap();
+        for (set, id, sizes) in [
+            ("kof98", "242", [4_u64, 4, 4, 4]),
+            ("samsho2", "063", [2, 2, 2, 1]),
+        ] {
+            let recipe = catalogue.resolve_name(set).unwrap().recipe;
+            let va = recipe.region(PlanRegion::Cart(Region::VA)).unwrap();
+            assert!(recipe.region(PlanRegion::Cart(Region::VB)).is_none());
+            assert_eq!(va.steps.len(), sizes.len());
+            let mut offset = 0;
+            for (index, (step, size)) in va.steps.iter().zip(sizes).enumerate() {
+                let socket = index + 1;
+                let len = size << 20;
+                assert_eq!(step.name, format!("{id}-v{socket}.v{socket}"));
+                assert!(step.sha1.is_some() && !step.no_dump);
+                assert_eq!(step.size, len);
+                assert_eq!(
+                    step.chunks,
+                    [Chunk::Load {
+                        kind: Kind::Copy,
+                        offset,
+                        len,
+                    }]
+                );
+                offset += len;
+            }
+            assert_eq!(va.declared, offset);
+        }
+    }
+
+    #[test]
     fn the_shipped_catalogue_parses_and_enforces_review_and_qual_invariants() {
         let catalogue = builtin().expect("the embedded recipes parse");
         assert!(catalogue.recipes().len() > 300);

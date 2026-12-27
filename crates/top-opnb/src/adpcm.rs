@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! YM2610 ADPCM-A, OPNB spec §4.
+//! YM2610 ADPCM-A, OPNB spec §§4 and 8.5.
 use super::PcmBus;
 use top_state::pod_struct;
 
-const ADDRESS_MASK: u32 = 0x0f_ffff;
+const OFFSET_MASK: u32 = 0x0f_ffff;
+const BANK_MASK: u32 = 0xf0_0000;
 /// YM2610 ADPCM-A step sizes indexed by step index `0..=48` (OPNB spec §4.2).
 pub const STEPS: [i16; 49] = [
     16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130,
@@ -87,21 +88,27 @@ impl Voice {
         self.step = 0;
     }
 
-    fn clock<P: PcmBus + ?Sized>(&mut self, pcm: &P) -> bool {
+    fn clock<P: PcmBus + ?Sized>(&mut self, pcm: &P, banked: bool) -> bool {
         if !self.active {
             self.predictor = 0;
             return false;
         }
         let nibble = if self.low_next {
-            self.address = self.address.wrapping_add(1);
+            let next = self.address.wrapping_add(1);
+            self.address = if banked {
+                (self.address & BANK_MASK) | (next & OFFSET_MASK)
+            } else {
+                next
+            };
             self.byte & 15
         } else {
-            if self.address & ADDRESS_MASK == ((u32::from(self.end) + 1) << 8) & ADDRESS_MASK {
+            if self.address & OFFSET_MASK == ((u32::from(self.end) + 1) << 8) & OFFSET_MASK {
                 self.active = false;
                 self.predictor = 0;
                 return true;
             }
-            self.byte = if self.address <= ADDRESS_MASK {
+            // Cartridges drive all four bank pins. CD has one bounded RAM.
+            self.byte = if banked || self.address <= OFFSET_MASK {
                 pcm.read_a(self.address)
             } else {
                 0
@@ -192,9 +199,9 @@ impl Adpcm {
         self.flags &= !self.mask;
     }
 
-    pub(super) fn clock<P: PcmBus + ?Sized>(&mut self, pcm: &P) {
+    pub(super) fn clock<P: PcmBus + ?Sized>(&mut self, pcm: &P, banked: bool) {
         for (i, voice) in self.voices.iter_mut().enumerate() {
-            if voice.clock(pcm) {
+            if voice.clock(pcm, banked) {
                 self.flags |= 1 << i;
             }
         }
@@ -262,21 +269,21 @@ mod tests {
             step: 48,
             ..Voice::RESET
         };
-        assert!(!voice.clock::<[u8]>(&[0x7f]));
+        assert!(!voice.clock::<[u8]>(&[0x7f], false));
         assert_eq!((voice.predictor, voice.step), (854, 48));
-        assert!(!voice.clock::<[u8]>(&[0]));
+        assert!(!voice.clock::<[u8]>(&[0], false));
         assert_eq!((voice.predictor, voice.step), (2040, 48));
 
         voice.start();
         voice.predictor = -2040;
         voice.step = 48;
-        assert!(!voice.clock::<[u8]>(&[0xf7]));
+        assert!(!voice.clock::<[u8]>(&[0xf7], false));
         assert_eq!((voice.predictor, voice.step), (-854, 48));
-        assert!(!voice.clock::<[u8]>(&[0]));
+        assert!(!voice.clock::<[u8]>(&[0], false));
         assert_eq!((voice.predictor, voice.step), (-2040, 48));
 
         voice.start();
-        assert!(!voice.clock::<[u8]>(&[0]));
+        assert!(!voice.clock::<[u8]>(&[0], false));
         assert_eq!((voice.predictor, voice.step), (2, 0));
     }
 
@@ -288,20 +295,20 @@ mod tests {
         };
         voice.start();
         for _ in 0..511 {
-            assert!(!voice.clock::<[u8]>(&[0x11; 256]));
+            assert!(!voice.clock::<[u8]>(&[0x11; 256], false));
         }
         voice.end = 0;
-        assert!(!voice.clock::<[u8]>(&[])); // The second nibble was already latched.
-        assert!(voice.clock::<[u8]>(&[]));
+        assert!(!voice.clock::<[u8]>(&[], false)); // The second nibble was already latched.
+        assert!(voice.clock::<[u8]>(&[], false));
         voice.start = 0x1000;
         voice.end = 0x1000;
         voice.start();
-        assert!(!voice.clock::<[u8]>(&[0x77; 256]));
+        assert!(!voice.clock::<[u8]>(&[0x77; 256], false));
         assert_eq!(voice.predictor, 2); // Out-of-range resolves to a zero byte.
-        assert!(!voice.clock::<[u8]>(&[]));
+        assert!(!voice.clock::<[u8]>(&[], false));
         voice.start = 0;
         voice.start();
-        assert!(!voice.clock::<[u8]>(&[0x70]));
+        assert!(!voice.clock::<[u8]>(&[0x70], false));
         assert_eq!((voice.predictor, voice.step), (30, 9));
     }
 
@@ -335,7 +342,7 @@ mod tests {
                         step,
                         ..Voice::RESET
                     };
-                    assert!(!voice.clock::<[u8]>(&[nibble << 4]));
+                    assert!(!voice.clock::<[u8]>(&[nibble << 4], false));
                     assert_eq!((voice.predictor, voice.step), expected);
                 }
             }
@@ -368,7 +375,7 @@ mod tests {
                 let expected = legacy_decode_nibble(predictor, step, nibble);
                 (predictor, step) = decode_nibble(predictor, step, nibble);
                 assert_eq!((predictor, step), expected);
-                assert!(!voice.clock::<[u8]>(&stream));
+                assert!(!voice.clock::<[u8]>(&stream, false));
                 assert_eq!((voice.predictor, voice.step), expected);
             }
         }

@@ -1175,7 +1175,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     for board in [Board::Mvs, Board::Aes] {
         let runs = KINDS.map(|kind| {
             let mut system = neogeo_fixture(board);
-            assert_eq!(system.behaviour_epoch(), 10);
+            assert_eq!(system.behaviour_epoch(), 11);
             let mut trace = Inspect::trace(Trace::default(), kind);
             let at = Time {
                 domain: board.domain(),
@@ -1210,7 +1210,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         neogeo_fixture(Board::Aes).neogeo_state_identity(),
     );
     assert_ne!(mvs.0, aes.0);
-    assert_eq!((mvs.1, aes.1), (10, 10));
+    assert_eq!((mvs.1, aes.1), (11, 11));
     let boot_files = [Board::Mvs, Board::Aes].map(neogeo_boot_file);
     let runs: Vec<_> = run_identity
         .iter()

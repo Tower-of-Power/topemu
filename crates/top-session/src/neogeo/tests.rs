@@ -87,6 +87,10 @@ fn synthetic_cartridge() -> Cartridge {
 }
 
 pub(super) fn synthetic_firmware_exec(board: Board) -> Firmware {
+    synthetic_firmware_with_sound(board, synthetic_z80())
+}
+
+fn synthetic_firmware_with_sound(board: Board, z80: Vec<u8>) -> Firmware {
     let mut bios = vec![0; 0x2_0000];
     bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
     words(
@@ -100,7 +104,7 @@ pub(super) fn synthetic_firmware_exec(board: Board) -> Firmware {
     );
     let (sm1, sfix) = if board.has_system_pair() {
         (
-            Some(synthetic_z80().into_boxed_slice()),
+            Some(z80.into_boxed_slice()),
             Some(vec![0; 0x2_0000].into_boxed_slice()),
         )
     } else {
@@ -1251,34 +1255,8 @@ fn ym2610_cart_z80() -> Vec<u8> {
 }
 
 fn boot_ym2610_cart_session(board: Board) -> NeoGeoSession {
-    let mut bios = vec![0; 0x2_0000];
-    bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
-    words(
-        &mut bios,
-        0x100,
-        &[
-            0x5279, 0x0010, 0x0004, // ADDQ.W #1,$100004.l
-            0x13fc, 0x0000, 0x003a, 0x0013, // MOVE.B #0,$3A0013.l (cartridge vectors)
-            0x4ef9, 0x0000, 0x0120, // JMP $000120.l
-        ],
-    );
     let z80 = ym2610_cart_z80();
-    let (sm1, sfix) = if board.has_system_pair() {
-        (
-            Some(z80.clone().into_boxed_slice()),
-            Some(vec![0; 0x2_0000].into_boxed_slice()),
-        )
-    } else {
-        (None, None)
-    };
-    let fw = Firmware::new(
-        board,
-        bios.into_boxed_slice(),
-        sm1,
-        sfix,
-        vec![0; 0x1_0000].into_boxed_slice(),
-    )
-    .unwrap();
+    let fw = synthetic_firmware_with_sound(board, z80.clone());
     let mut cart = synthetic_cartridge();
     cart.m1 = z80.into_boxed_slice();
     let mut va = vec![0u8; 0x100];
@@ -1289,6 +1267,46 @@ fn boot_ym2610_cart_session(board: Board) -> NeoGeoSession {
     cart.vb = Some(vb.into_boxed_slice());
 
     NeoGeoSession::boot(board, fw, Some(cart)).unwrap()
+}
+
+/// Read the start bank from M1 bank 5 (16 KiB) via IN A,(C).
+/// Only V-A at 6 MiB has the test byte. Zero substitution or mirroring
+/// would decode two positive steps instead of the negative first level.
+#[test]
+fn ym2610_banked_m1_selects_high_v_rom_audio_on_mvs_and_aes() {
+    for board in [Board::Mvs, Board::Aes] {
+        let mut m1 = vec![0; 0x2_0000];
+        let program = [
+            0x01, 0x0b, 0x05, 0xed, 0x78, // LD BC,$050B / IN A,(C)
+            0x3e, 0x18, 0xd3, 0x06, // B:$18 (voice 0 start high)
+            0x3a, 0x00, 0x80, 0xd3, 0x07, // LD A,($8000) / OUT ($07),A
+            0x3e, 0x01, 0xd3, 0x06, 0x3e, 0x3f, 0xd3, 0x07, // master
+            0x3e, 0x08, 0xd3, 0x06, 0x3e, 0x9f, 0xd3, 0x07, // left only
+            0x3e, 0x00, 0xd3, 0x06, 0x3e, 0x01, 0xd3, 0x07, // key on
+            0x76, // HALT
+        ];
+        m1[..program.len()].copy_from_slice(&program);
+        m1[5 * 0x4000] = 0x60;
+        let fw = synthetic_firmware_with_sound(board, m1[..0x1_0000].to_vec());
+        let mut cart = synthetic_cartridge();
+        cart.m1 = m1.into_boxed_slice();
+        cart.va = vec![0; 0x70_0000].into_boxed_slice();
+        cart.va[0x60_0000] = 0x97;
+        cart.vb = None;
+        let mut session = NeoGeoSession::boot(board, fw, Some(cart)).unwrap();
+        let mut audio = CollectAudio(Vec::new());
+        assert_eq!(
+            run_one_field_audio(&mut session, &mut audio),
+            RunOutcome::FrameDone
+        );
+        let view = session.probe().unwrap().ym2610_view().unwrap();
+        assert!(view.mix.is_default());
+        assert_eq!(view.adpcm_a.voices[0].start_addr, 0x60_0000);
+        // Predictors -6 and +24 at full gain, each held for >2 output pairs.
+        assert!(audio.0.contains(&[-48, 0]), "{board:?}");
+        assert!(audio.0.contains(&[180, 0]), "{board:?}");
+        assert!(audio.0.iter().all(|pair| pair[1] == 0));
+    }
 }
 
 #[test]
