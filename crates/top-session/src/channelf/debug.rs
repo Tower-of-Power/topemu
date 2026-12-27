@@ -29,7 +29,7 @@ use top_host_api::{
     RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, Time,
 };
 
-use super::{ChannelFSession, WINDOW_CELLS, WINDOW_LINES};
+use super::{ChannelFSession, WINDOW_CELLS, WINDOW_ROWS};
 use crate::{debug::STEP_FIELDS, system::stopped};
 
 const TRACE_LEN: usize = 256;
@@ -735,7 +735,7 @@ impl ChannelFProbeExt for ChannelFSession {
                     .map(|cell| (cell.unwrap_or(0) >> 1) & 1)
             }),
             columns: WINDOW_CELLS,
-            rows: usize::from(WINDOW_LINES.start / 4)..usize::from(WINDOW_LINES.end / 4),
+            rows: usize::from(WINDOW_ROWS.start)..usize::from(WINDOW_ROWS.end),
             line: video.state().line,
             row: video.row_counter(),
             phi: board.state().phi,

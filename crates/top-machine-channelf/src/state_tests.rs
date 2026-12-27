@@ -133,7 +133,7 @@ fn refused(machine: &Machine, change: impl FnOnce(&mut Scalars)) {
 fn an_impossible_state_is_refused() {
     let mut machine = launch(Some(image(CartridgeBoard::Standard)));
     refused(&machine, |s| s.board.cycle_phi = 1);
-    machine.run_until(1_001 * TICKS_PER_PHI, &mut ());
+    machine.run_until(1_001 * 90, &mut ());
     refused(&machine, |s| s.board.phi += 1);
     refused(&machine, |s| s.board.cycle_phi = 0);
     refused(&machine, |s| s.board.cycle_phi = 7);

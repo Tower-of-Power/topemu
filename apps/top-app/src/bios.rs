@@ -602,6 +602,16 @@ impl Settings {
         self.page = snapshot(config, &self.default_folder);
     }
 
+    pub(crate) fn refresh_channelf(&mut self, config: &Config) {
+        let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
+        let folder = Folder::scan(directory).unwrap_or_default();
+        self.replace_rows(slot_rows(
+            config,
+            &folder,
+            &top_content::firmware::channelf::SLOTS,
+        ));
+    }
+
     pub(crate) fn refresh_tdo(&mut self, config: &Config) {
         let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
         self.replace_rows(tdo::bios_rows(config, directory));
@@ -1275,7 +1285,6 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page
 }
 
-#[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.
 fn page_with_sms_rows(
     config: &Config,
     default_folder: &Path,
@@ -1289,12 +1298,39 @@ fn page_with_sms_rows(
             Some(format!("Could not scan the BIOS folder. {error}")),
         ),
     };
-    let mut rows: Vec<_> = Slot::ALL
+    let mut rows = slot_rows(config, &folder, Slot::ALL);
+    // Keep the remaining rows intact when editing an ordinary firmware slot.
+    rows.extend(sms_rows);
+    if !rows.iter().any(|row| PacSlot::from_key(row.key).is_some()) {
+        rows.extend(PacSlot::ALL.map(|slot| slot.row(config, &folder)));
+    }
+    BiosPage {
+        folder: dir.display().to_string(),
+        folder_overridden: path(config, FOLDER).is_some(),
+        note: folder_error,
+        rows,
+        images: CD_REGIONS
+            .map(|region| cd_images(config, &folder, region))
+            .into(),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // Build the BIOS rows in slot order.
+fn slot_rows(config: &Config, folder: &Folder, slots: &[Slot]) -> Vec<BiosRow> {
+    let channel_f = top_runtime::family::channelf::model(
+        config
+            .options
+            .get(top_runtime::family::channelf::MODEL_KEY)
+            .map(String::as_str),
+    );
+    slots
         .iter()
         .copied()
         .map(|slot| {
             let (label, detail) = slot_label(slot);
             let detail = match slot {
+                Slot::ChannelfFirst => Cow::Owned(t!("settings-bios-detail-channelf-1")),
+                Slot::ChannelfSecond => Cow::Owned(t!("settings-bios-detail-channelf-2")),
                 Slot::ColecoBios => Cow::Owned(top_i18n::t!("settings-bios-detail-coleco-bios")),
                 Slot::ColecoPalBios => {
                     Cow::Owned(top_i18n::t!("settings-bios-detail-coleco-pal-bios"))
@@ -1328,6 +1364,11 @@ fn page_with_sms_rows(
             }
             let picked = path(config, key);
             let inspected = picked.map(|path| slot.inspect(path));
+            let compatible = |candidate: &Dump| {
+                slot != Slot::ChannelfFirst
+                    || top_content::firmware::channelf::accepted(channel_f, slot)
+                        .any(|image| image.sha1 == candidate.sha1)
+            };
             let dump = match &inspected {
                 Some(Ok(dump)) => Some(dump),
                 Some(Err(error)) => {
@@ -1337,10 +1378,16 @@ fn page_with_sms_rows(
                     row.warning = true;
                     None
                 }
+                None if slot == Slot::ChannelfFirst => {
+                    top_content::firmware::channelf::detected(folder, channel_f, slot)
+                }
                 None => folder.detected(slot),
             };
             if let Some(dump) = dump {
-                if let Err(error) = dump.check_cd_supported() {
+                if !compatible(dump) {
+                    row.status = t!("settings-bios-channelf-system2");
+                    row.warning = true;
+                } else if let Err(error) = dump.check_cd_supported() {
                     row.status = format!("Unavailable · {} · {error}", dump.path.display());
                     row.warning = true;
                 } else {
@@ -1363,6 +1410,7 @@ fn page_with_sms_rows(
             }
             row.candidates = folder
                 .candidates(slot)
+                .filter(|candidate| compatible(candidate))
                 .filter(|candidate| dump.is_none_or(|current| candidate.path != current.path))
                 .map(|dump| {
                     (
@@ -1375,7 +1423,13 @@ fn page_with_sms_rows(
                 })
                 .collect();
             if inspected.is_none() {
-                if slot == Slot::Tmss && dump.is_none() {
+                if slot == Slot::ChannelfFirst
+                    && dump.is_none()
+                    && folder.candidates(slot).next().is_some()
+                {
+                    row.status = t!("settings-bios-channelf-system2");
+                    row.warning = true;
+                } else if slot == Slot::Tmss && dump.is_none() {
                     row.status = OPEN_BOOT.into();
                 } else if slot == Slot::GbaBios && dump.is_none() {
                     row.status = "Built-in open BIOS (default) · Stock BIOS absent".into();
@@ -1407,21 +1461,7 @@ fn page_with_sms_rows(
             }
             row
         })
-        .collect();
-    // Keep the remaining rows intact when editing an ordinary firmware slot.
-    rows.extend(sms_rows);
-    if !rows.iter().any(|row| PacSlot::from_key(row.key).is_some()) {
-        rows.extend(PacSlot::ALL.map(|slot| slot.row(config, &folder)));
-    }
-    BiosPage {
-        folder: dir.display().to_string(),
-        folder_overridden: path(config, FOLDER).is_some(),
-        note: folder_error,
-        rows,
-        images: CD_REGIONS
-            .map(|region| cd_images(config, &folder, region))
-            .into(),
-    }
+        .collect()
 }
 
 fn sms_row(board: SmsBoard, config: &Config, default_folder: &Path) -> BiosRow {
@@ -1460,6 +1500,34 @@ pub(crate) fn diagnostic_open_tmss() -> crate::diagnostic_log::Firmware {
 mod tests {
     use super::*;
     use crate::{launch, load_error::tests::synthetic_cartridge};
+
+    #[test]
+    fn channelf_slot_refresh_localizes_both_chips_and_preserves_other_notes() {
+        let scratch = launch::tests::Scratch::new("channelf-slot-refresh");
+        let config = Config::default();
+        let mut settings = Settings::new(&config, scratch.0.clone());
+        settings.page.note = Some("Other firmware selection".into());
+        for tag in ["de", "ja"] {
+            let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+            let () = top_i18n::with_locale(&locale, || settings.refresh_channelf(&config));
+            for (slot, message) in [
+                (Slot::ChannelfFirst, "settings-bios-detail-channelf-1"),
+                (Slot::ChannelfSecond, "settings-bios-detail-channelf-2"),
+            ] {
+                let row = settings
+                    .page
+                    .rows
+                    .iter()
+                    .find(|row| row.key == slot.key())
+                    .unwrap();
+                assert_eq!(row.detail, locale.format(message, None));
+            }
+            assert_eq!(
+                settings.page.note.as_deref(),
+                Some("Other firmware selection")
+            );
+        }
+    }
 
     #[test]
     fn pcfx_picker_localizes_rejections_and_keeps_each_override() {

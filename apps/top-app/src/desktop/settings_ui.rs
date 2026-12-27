@@ -191,7 +191,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.save_config();
         let locale = interface_locale(&self.config.settings.language);
         self.options.localize_tdo(&locale);
-        let () = top_i18n::with_locale(&locale, || self.bios.refresh_pcfx(&self.config.settings));
+        let () = top_i18n::with_locale(&locale, || {
+            self.bios.refresh_channelf(&self.config.settings);
+            self.bios.refresh_pcfx(&self.config.settings);
+        });
         self.bridge.set_locale(locale);
         self.cartridge_page = None;
         self.invalidate_library_boards();
@@ -1126,6 +1129,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             )
         {
             self.bios.refresh_tdo(&self.config.settings);
+        }
+        if scope.is_none() && changed_key == top_runtime::family::channelf::MODEL_KEY {
+            let () = top_i18n::with_locale(self.bridge.locale(), || {
+                self.bios.refresh_channelf(&self.config.settings);
+            });
         }
         if let Some(jack) = a2600_jack {
             self.pair_keyboard_jacks(scope.as_deref(), jack);

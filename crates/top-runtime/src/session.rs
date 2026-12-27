@@ -3068,7 +3068,42 @@ impl RuntimeSession for top_session::ChannelFSession {
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
-        top_session::ChannelFSession::ticks_per_second()
+        top_session::ChannelFSession::ticks_per_second(self)
+    }
+
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.cheats())
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.set_patches(patches).is_ok() {
+            top_cheats::Support {
+                rom: false,
+                ram: true,
+            }
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
+    fn replay_law(&mut self) -> Option<ReplayLaw> {
+        Some(ReplayLaw {
+            core: "channelf".into(),
+            profile: "exact".into(),
+            epoch: self.system().behaviour_epoch(),
+            schema: self.system().state().schema_digest(),
+            field_cut: 1,
+        })
+    }
+
+    fn manifest_consoles(&mut self) -> Option<Vec<Console>> {
+        Some(vec![crate::launch::channelf::console(
+            self.system().machine(),
+        )])
     }
 
     fn state_hash(&mut self) -> Result<u64, StateError> {

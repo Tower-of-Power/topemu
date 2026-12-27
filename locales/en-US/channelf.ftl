@@ -86,3 +86,23 @@ debug-channelf-strobe = Strobe high · sequencer held in reset
 debug-channelf-pending = Write pending at next retrace
 # Context: Channel F debugger. No write was requested.
 debug-channelf-idle = Write sequencer idle
+
+# Context: Channel F General tab, board and television standard. Room: ~24 characters.
+option-channelf-model = Console
+    .help = System II requires SL90025.
+# Context: Original console, product name. Room: ~32 characters.
+option-channelf-model-ntsc = Channel F (NTSC)
+# Context: Second console, product name. Room: ~32 characters.
+option-channelf-model-system2 = Channel F System II (NTSC)
+# Context: First PAL model. Room: ~32 characters.
+option-channelf-model-pal = First generation (PAL)
+# Context: Second PAL model. Room: ~32 characters.
+option-channelf-model-pal2 = Second generation (PAL)
+# Context: BIOS page, accepted first firmware chip. Room: a line.
+settings-bios-detail-channelf-1 = Use SL31253 or SL90025. System II requires SL90025.
+# Context: BIOS page, shared second firmware chip. Room: a line.
+settings-bios-detail-channelf-2 = All models require SL31254.
+# Context: BIOS page, incompatible first chip selected. Room: a line.
+settings-bios-channelf-system2 = System II requires SL90025.
+# Context: Reason a RAM cheat cannot be enabled on this Channel F cartridge. Room: two lines.
+cheats-channelf-unmounted = This cartridge has no writable RAM at that address.
