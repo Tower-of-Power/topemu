@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # Pippin processor debugger (P-6 and P-8)
+//! # Pippin processor debugger (P-6 through P-9)
 //!
 //! ## Overview and register map
 //!
@@ -48,14 +48,16 @@ use top_core::pippin::{
 use top_host_api::{
     AccessKind, AddressSpace, DebugCpu, DebugError, LastWriter, ListingLine, Location, PIPPIN_CPU,
     PIPPIN_DATA, PIPPIN_INSTRUCTION, PIPPIN_PHYSICAL, PippinDataFault, PippinDevices, PippinFault,
-    PippinPath, PippinProbeExt, PippinTrace, PippinTraceEvent, PippinTraceKind, PippinTranslation,
-    Probe, Register, Rule, RuleId, RuleStatus, SourceId, StepUnit, Time,
+    PippinMac, PippinMacTrap, PippinMacZone, PippinPath, PippinProbeExt, PippinTrace,
+    PippinTraceEvent, PippinTraceKind, PippinTranslation, Probe, Register, Rule, RuleId,
+    RuleStatus, SourceId, StepUnit, Time,
 };
 
 use super::PippinSession;
 
 mod breaks;
 mod devices;
+mod mac;
 mod registers;
 
 pub(super) use breaks::Debugger;
@@ -173,6 +175,18 @@ impl PippinProbeExt for PippinSession {
 
     fn clear_pippin_trace(&mut self) {
         self.debugger.history.clear();
+    }
+
+    fn pippin_mac(&self) -> PippinMac {
+        mac::snapshot(self)
+    }
+
+    fn pippin_mac_trap(&self, trap_word: u16) -> Result<PippinMacTrap, DebugError> {
+        mac::trap(self, trap_word)
+    }
+
+    fn pippin_mac_zone(&self, address: u32, max_blocks: usize) -> PippinMacZone {
+        mac::zone(self, address, max_blocks)
     }
 }
 
