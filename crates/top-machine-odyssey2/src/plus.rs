@@ -41,11 +41,11 @@ pub(crate) struct Plus {
 }
 
 impl Plus {
-    pub(crate) fn new(rom: ef934x::CharacterRom, pin_b: bool) -> Self {
+    pub(crate) fn new(rom: &ef934x::CharacterRom, pin_b: bool) -> Self {
         Self {
             board: PlusBoard::default(),
             chip: ef934x::Ef934x::new(),
-            rom,
+            rom: *rom,
             pin_b,
         }
     }

@@ -561,7 +561,7 @@ impl Machine {
         Self::assemble(
             ConsoleModel::Base(model),
             firmware,
-            characters,
+            &characters,
             port.into(),
             None,
         )
@@ -579,11 +579,11 @@ impl Machine {
     ) -> Self {
         let port = port.into();
         let pin_b = port.cartridge.as_ref().is_some_and(|cart| cart.pin_b);
-        let plus = Box::new(Plus::new(ef_characters, pin_b));
+        let plus = Box::new(Plus::new(&ef_characters, pin_b));
         Self::assemble(
             ConsoleModel::Plus(model),
             firmware,
-            characters,
+            &characters,
             port,
             Some(plus),
         )
@@ -592,12 +592,12 @@ impl Machine {
     fn assemble(
         model: ConsoleModel,
         firmware: Box<Firmware>,
-        characters: CharacterRom,
+        characters: &CharacterRom,
         port: CartridgePort,
         plus: Option<Box<Plus>>,
     ) -> Self {
-        let params = Parameters::new(model, &firmware, &characters, &port, plus.as_deref());
-        let video = I8244::new(video_model(model), characters);
+        let params = Parameters::new(model, &firmware, characters, &port, plus.as_deref());
+        let video = I8244::new(video_model(model), *characters);
         let grid = timebase(model);
         let voice = port.voice.map(Voice::new);
         let chess = port
