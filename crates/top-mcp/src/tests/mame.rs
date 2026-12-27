@@ -51,7 +51,7 @@ fn explicit_trust_and_strict_schema_before_replacing_a_session() {
         ("rompath", Value::Null),
         ("path", json!("mame")),
         ("timeout_ms", json!(0)),
-        ("timeout_ms", json!(600001)),
+        ("timeout_ms", json!(600_001)),
         ("speakers", json!([])),
         ("bindings", json!([{}])),
         ("args", json!([])),

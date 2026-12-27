@@ -179,7 +179,7 @@ fn observation_only_survives_detach_and_never_appears_in_a_native_log() {
         BenchCommand::StepBack,
         BenchCommand::SetRewind {
             seconds: 1,
-            bytes: 10000,
+            bytes: 10_000,
         },
     ] {
         assert!(matches!(
