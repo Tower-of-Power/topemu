@@ -516,7 +516,7 @@ fn gamecom_link_rejects_inconsistent_flags_before_loading_the_machine() {
             link.restore(&bad),
             Err(top_state::StateError::InvalidScalar)
         );
-        assert!(link.checkpoint().unwrap() == reset);
+        assert_eq!(link.checkpoint().unwrap(), reset);
     }
 }
 
