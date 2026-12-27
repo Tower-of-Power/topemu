@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Mode 6 package, parallel I/O and on-chip address decoding.
+
+use crate::cpu::Core;
+use crate::serial::Serial;
+use crate::timer::Timer;
+use crate::{Execution, Registers};
+
+/// The immutable mask is supplied separately and never cloned into CPU state.
+pub type Rom = [u8; 4096];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Variant {
+    Mc6801U4,
+    Hd6801V0P,
+}
+
+impl Variant {
+    #[must_use]
+    pub const fn ram_start(self) -> u16 {
+        match self {
+            Self::Mc6801U4 => 0x40,
+            Self::Hd6801V0P => 0x80,
+        }
+    }
+}
+
+/// One oscillator period. AS falls at the end of Address, E rises after
+/// Turnaround and falls at the end of Sample.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Phase {
+    Address,
+    Turnaround,
+    Data,
+    Sample,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Target {
+    Registers,
+    Ram,
+    Rom,
+    External,
+}
+
+/// Driven bits take their value from the MCU, other pins from the board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Drive {
+    pub mask: u8,
+    pub value: u8,
+}
+
+impl Drive {
+    #[must_use]
+    pub fn resolve(self, input: u8) -> u8 {
+        (self.mask & self.value) | (!self.mask & input)
+    }
+}
+
+/// Pin levels at the end of one phase. Interrupts are active low.
+/// Default inputs are high, including the P4 pull-ups.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Inputs {
+    pub p1: u8,
+    pub p2: u8,
+    pub p3: u8,
+    pub p4: u8,
+    pub irq1_low: bool,
+    pub nmi_low: bool,
+}
+
+impl Default for Inputs {
+    fn default() -> Self {
+        Self {
+            p1: 0xff,
+            p2: 0x1f,
+            p3: 0xff,
+            p4: 0xff,
+            irq1_low: false,
+            nmi_low: false,
+        }
+    }
+}
+
+/// Current transfer intent and pins. The address and write byte are
+/// internal bus values, valid for tracing even on internal cycles.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Signals {
+    pub phase: Phase,
+    pub address: u16,
+    /// None denotes a read.
+    pub write: Option<u8>,
+    pub target: Target,
+    pub p1: Drive,
+    pub p2: Drive,
+    /// Low address or driven external data, None for high impedance.
+    pub p3: Option<u8>,
+    pub p4: Drive,
+}
+
+impl Signals {
+    /// Physical address after resolving the upper address pins.
+    #[must_use]
+    pub fn external_address(self, p4: u8) -> u16 {
+        u16::from_be_bytes([self.p4.resolve(p4), self.address.to_le_bytes()[0]])
+    }
+}
+
+/// Complete live state including the pending transfer and flag handshakes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct M6801 {
+    part: Variant,
+    cpu: Core,
+    phase: Phase,
+    ram: [u8; 192],
+    ram_control: u8,
+    direction: [u8; 3],
+    latch: [u8; 2],
+    timer: Timer,
+    serial: Serial,
+    nmi_low: bool,
+}
+
+impl M6801 {
+    /// Power up with mode 6 strapped, standby supply present and reset qualified.
+    #[must_use]
+    pub fn new(part: Variant) -> Self {
+        Self {
+            part,
+            cpu: Core::reset(part),
+            phase: Phase::Address,
+            ram: [0; 192],
+            ram_control: 0x40,
+            direction: [0; 3],
+            latch: [0; 2],
+            timer: Timer::reset(),
+            serial: Serial::reset(),
+            nmi_low: false,
+        }
+    }
+
+    /// Sample P22..20 at reset release. Unsupported straps leave the chip
+    /// unchanged and return false. Standby power remains present.
+    #[must_use]
+    pub fn reset(&mut self, p2: u8) -> bool {
+        if p2 & 7 != 6 {
+            return false;
+        }
+        let ram = self.ram;
+        let standby = self.ram_control & 0x80;
+        *self = Self::new(self.part);
+        self.ram = ram;
+        self.ram_control |= standby;
+        true
+    }
+
+    #[must_use]
+    pub fn variant(&self) -> Variant {
+        self.part
+    }
+
+    #[must_use]
+    pub fn registers(&self) -> Registers {
+        self.cpu.regs
+    }
+
+    #[must_use]
+    pub fn execution(&self) -> Execution {
+        self.cpu.execution()
+    }
+
+    #[must_use]
+    pub fn counter(&self) -> u16 {
+        self.timer.count
+    }
+
+    #[must_use]
+    pub fn target(&self, address: u16) -> Target {
+        match address {
+            0..=3 | 5 | 7..=14 | 0x10..=0x1f => Target::Registers,
+            0x40..=0xff if address >= self.part.ram_start() && self.ram_control & 0x40 != 0 => {
+                Target::Ram
+            }
+            0xf000..=0xffff => Target::Rom,
+            _ => Target::External,
+        }
+    }
+
+    #[must_use]
+    pub fn signals(&self) -> Signals {
+        let (address, write) = self.cpu.bus();
+        let target = self.target(address);
+        let [upper, lower] = address.to_be_bytes();
+        let (first, second) = self.timer.outputs(self.latch[0], self.latch[1]);
+        let p3 = match self.phase {
+            Phase::Address => Some(lower),
+            Phase::Data | Phase::Sample if target == Target::External => write,
+            _ => None,
+        };
+        Signals {
+            phase: self.phase,
+            address,
+            write,
+            target,
+            p1: Drive {
+                mask: self.direction[0],
+                value: first,
+            },
+            p2: Drive {
+                mask: self.serial.direction(self.direction[1]),
+                value: self.serial.outputs(second),
+            },
+            p3,
+            p4: Drive {
+                mask: self.direction[2],
+                value: upper,
+            },
+        }
+    }
+
+    /// Inspect a logical address without acknowledging any event. For
+    /// external addresses the caller supplies the observed byte on P3.
+    #[must_use]
+    pub fn peek(&self, address: u16, rom: &Rom, input: Inputs) -> u8 {
+        self.clone().read(address, rom, input)
+    }
+
+    fn read(&mut self, address: u16, rom: &Rom, input: Inputs) -> u8 {
+        match self.target(address) {
+            Target::External => input.p3,
+            Target::Rom => rom[usize::from(address & 0xfff)],
+            Target::Ram => self.ram[usize::from(address - 0x40)],
+            Target::Registers => match address {
+                2 => self.signals().p1.resolve(input.p1),
+                3 => 0xc0 | (self.signals().p2.resolve(input.p2) & 31),
+                7 => input.p4 & !self.direction[2],
+                8..=14 => self.timer.read(address),
+                0x10..=0x13 => self.serial.read(address),
+                0x14 => self.ram_control,
+                0x15..=0x1f if self.part == Variant::Mc6801U4 => self.timer.read(address),
+                _ => 0xff,
+            },
+        }
+    }
+
+    fn write(&mut self, address: u16, data: u8) {
+        match self.target(address) {
+            Target::External | Target::Rom => {}
+            Target::Ram => self.ram[usize::from(address - 0x40)] = data,
+            Target::Registers => match address {
+                0 => self.direction[0] = data,
+                1 => {
+                    self.direction[1] = if self.part == Variant::Mc6801U4 {
+                        self.serial.direction(data & 31)
+                    } else {
+                        data & 31
+                    };
+                }
+                2 => self.latch[0] = data,
+                3 => self.latch[1] = data & 31,
+                5 => self.direction[2] = data,
+                8..=14 => self.timer.write(self.part, address, data),
+                0x10..=0x13 => {
+                    self.serial.write(self.part, address, data);
+                    if self.part == Variant::Mc6801U4 {
+                        self.direction[1] = self.serial.direction(self.direction[1]);
+                    }
+                }
+                0x14 => self.ram_control = data & 0xc0,
+                0x15..=0x1f if self.part == Variant::Mc6801U4 => {
+                    self.timer.write(self.part, address, data)
+                }
+                _ => {}
+            },
+        }
+    }
+
+    fn sample(&mut self, input: Inputs, rom: &Rom, signals: Signals) {
+        self.timer
+            .begin_transfer(signals.address, signals.write.is_none());
+        let p1 = signals.p1.resolve(input.p1);
+        let p2 = signals.p2.resolve(input.p2);
+        let capture = if self.part == Variant::Hd6801V0P {
+            p2 & input.p2 & 1
+        } else {
+            (p2 & 1) | ((p1 & 1) << 1)
+        };
+        let data = signals
+            .write
+            .unwrap_or_else(|| self.read(signals.address, rom, input));
+        self.timer.falling_edge(self.part, capture);
+        self.serial.internal(self.part, p2, self.timer.count);
+        if signals.write.is_some() {
+            self.write(signals.address, data);
+        }
+        let irq = if input.irq1_low {
+            Some(0xfff8)
+        } else {
+            self.timer
+                .irq()
+                .or_else(|| self.serial.irq().then_some(0xfff0))
+        };
+        self.cpu.complete(data, irq);
+    }
+
+    /// Complete one oscillator period. External writes are the board's
+    /// responsibility. Reset during any period abandons the pending transfer.
+    pub fn clock(&mut self, rom: &Rom, input: Inputs) {
+        if input.nmi_low && !self.nmi_low {
+            self.cpu.nmi_edge();
+        }
+        self.nmi_low = input.nmi_low;
+        let signals = self.signals();
+        self.serial
+            .external(self.part, signals.p2.resolve(input.p2));
+        self.phase = match self.phase {
+            Phase::Address => {
+                self.timer.compare_low(self.part);
+                Phase::Turnaround
+            }
+            Phase::Turnaround => Phase::Data,
+            Phase::Data => Phase::Sample,
+            Phase::Sample => {
+                self.sample(input, rom, signals);
+                Phase::Address
+            }
+        };
+    }
+}
