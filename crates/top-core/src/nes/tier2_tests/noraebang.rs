@@ -13,10 +13,11 @@ use super::{
     write,
 };
 use crate::{
-    Exact, Play, RunOutcome, System, Time,
+    Inspect, Play, Rewind, RunOutcome, System, TableKind, Time,
     nes::{
         AudioStrobe, ExpansionAudioRouting, NOPL_CHUNK, NOPL_VERSION, NesConsoleProfile,
-        NesContinuation, NesHostEvent, NesMemory, Ym2413AudioState, prelude::*,
+        NesContinuation, NesFrameWorkspace, NesHostEvent, NesMemory, Ym2413AudioState, prelude::*,
+        state_tests::Journal,
     },
 };
 
@@ -40,6 +41,31 @@ impl FrameSink for PcmCollector {
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.frames.extend_from_slice(batch.frames);
     }
+}
+
+impl Rewind for PcmCollector {
+    type Mark = usize;
+
+    fn mark(&mut self) -> Self::Mark {
+        self.frames.len()
+    }
+
+    fn rewind(&mut self, &mark: &Self::Mark) {
+        self.frames.truncate(mark);
+    }
+}
+
+fn run_exact(sys: &mut System<Nes>, cut: Time, pcm: &mut PcmCollector) {
+    let mut exec = Inspect::trace(Journal::default(), TableKind::Exact);
+    exec.stopping = true;
+    let mut recovery = sys.slot();
+    let mut equality = sys.slot();
+    let mut ws = NesFrameWorkspace {
+        recovery: &mut recovery,
+        equality: &mut equality,
+    };
+    let run = sys.nes_run_frame_stoppable_av(&mut exec, cut, &mut ws, (None, None), pcm);
+    assert_eq!(run.outcome, RunOutcome::Reached(cut));
 }
 
 /// Build a synthetic NES 2.0 mapper 515.0 ROM with `prg_16k` 16 KiB PRG banks,
@@ -102,9 +128,7 @@ fn assert_fixed_last(cart: &NesBoard, total_banks: u8) {
 /// microphone ADC, programs `YM2413` melody channel 1 (piano) and rhythm mode
 /// (`$0E = $3F`), and loops so the independent 3.579545 MHz resonator synthesizes audio.
 fn ym2413_program() -> Vec<u8> {
-    let mut code = Vec::new();
-    // Helper: emit LDA #reg; STA $6000; NOPx4; LDA #val; STA $6001; LDX #$18; DEX; BNE -3.
-    let mut emit_fm = |reg: u8, val: u8| {
+    fn emit_fm(code: &mut Vec<u8>, reg: u8, val: u8) {
         code.extend_from_slice(&[
             0xa9, reg, 0x8d, 0x00, 0x60, // LDA #reg; STA $6000
             0xea, 0xea, 0xea, 0xea, // wait > 12 master clocks
@@ -113,7 +137,8 @@ fn ym2413_program() -> Vec<u8> {
             0xca, // DEX
             0xd0, 0xfd, // BNE -3 (~120 CPU cycles > 84 master clocks)
         ]);
-    };
+    }
+    let mut code = Vec::new();
     // Select internal bank 5 ($85 -> $8000).
     code.extend_from_slice(&[0xa9, 0x85, 0x8d, 0x00, 0x80]);
     // Lower ADC /CS ($00 -> $C002) and pulse CLK three times ($80/$00 -> $C003).
@@ -125,19 +150,19 @@ fn ym2413_program() -> Vec<u8> {
     // Read isolated microphone ADC ($6003) and store into ZP $00.
     code.extend_from_slice(&[0xad, 0x03, 0x60, 0x85, 0x00]);
     // Program YM2413 channel 1 (piano, volume 0, key-on) + rhythm bass drum/snare/hi-hat.
-    emit_fm(0x30, 0x30);
-    emit_fm(0x10, 0xac);
-    emit_fm(0x20, 0x18);
-    emit_fm(0x16, 0x20);
-    emit_fm(0x26, 0x05);
-    emit_fm(0x17, 0x50);
-    emit_fm(0x27, 0x05);
-    emit_fm(0x18, 0xc0);
-    emit_fm(0x28, 0x01);
-    emit_fm(0x36, 0x00);
-    emit_fm(0x37, 0x00);
-    emit_fm(0x38, 0x00);
-    emit_fm(0x0e, 0x3f);
+    emit_fm(&mut code, 0x30, 0x30);
+    emit_fm(&mut code, 0x10, 0xac);
+    emit_fm(&mut code, 0x20, 0x18);
+    emit_fm(&mut code, 0x16, 0x20);
+    emit_fm(&mut code, 0x26, 0x05);
+    emit_fm(&mut code, 0x17, 0x50);
+    emit_fm(&mut code, 0x27, 0x05);
+    emit_fm(&mut code, 0x18, 0xc0);
+    emit_fm(&mut code, 0x28, 0x01);
+    emit_fm(&mut code, 0x36, 0x00);
+    emit_fm(&mut code, 0x37, 0x00);
+    emit_fm(&mut code, 0x38, 0x00);
+    emit_fm(&mut code, 0x0e, 0x3f);
     // Tight idle loop at current PC.
     let loop_addr = 0xc000u16 + u16::try_from(code.len()).expect("program fits in $C000 bank");
     let [lo, hi] = loop_addr.to_le_bytes();
@@ -343,10 +368,7 @@ fn noraebang_ym2413_audio_routing_warm_reset_and_play_exact_parity() {
         fc_play.nes_run_until_video(&mut Play, cut, &mut pcm_play),
         RunOutcome::Reached(cut)
     );
-    assert_eq!(
-        fc_exact.nes_run_until_video(&mut Exact, cut, &mut pcm_exact),
-        RunOutcome::Reached(cut)
-    );
+    run_exact(&mut fc_exact, cut, &mut pcm_exact);
     assert_eq!(digest(&mut fc_play), digest(&mut fc_exact));
     assert_eq!(pcm_play.frames, pcm_exact.frames);
     assert!(
@@ -388,10 +410,7 @@ fn noraebang_ym2413_audio_routing_warm_reset_and_play_exact_parity() {
         pal_play.nes_run_until_video(&mut Play, cut, &mut pal_pcm_p),
         RunOutcome::Reached(cut)
     );
-    assert_eq!(
-        pal_exact.nes_run_until_video(&mut Exact, cut, &mut pal_pcm_e),
-        RunOutcome::Reached(cut)
-    );
+    run_exact(&mut pal_exact, cut, &mut pal_pcm_e);
     assert_eq!(digest(&mut pal_play), digest(&mut pal_exact));
     assert_eq!(pal_pcm_p.frames, pal_pcm_e.frames);
     assert!(pal_pcm_p.frames.iter().any(|&f| f != [0, 0]));
