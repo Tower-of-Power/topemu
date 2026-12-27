@@ -123,6 +123,12 @@ impl Butch {
         self.serial & 3 == 3
     }
 
+    /// Raw SBCNTRL and the low word of SUBDATA, without a bus access.
+    #[must_use]
+    pub const fn subcode_view(&self) -> (u32, u16) {
+        (self.sub_control, self.sub_data)
+    }
+
     #[must_use]
     pub fn deadline(&self) -> Option<u64> {
         self.tx_at.into_iter().chain(self.rx_at).min()

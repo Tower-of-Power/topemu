@@ -5,7 +5,7 @@
 //!
 //! Order of events (ADR-0049 §4). A machine cycle has its effects at its
 //! end: the bus settles, every device takes the byte, latches change and
-//! pins are sampled. A scanline ends at its own clock, every 112 clocks.
+//! pins are sampled. A scanline ends at its own clock, every 112 NTSC or 128 PAL clocks.
 //! When both fall on the same clock the line comes first, so the retrace
 //! takes the latches from before the cycle (a choice, U-4082).
 
@@ -85,7 +85,7 @@ impl BoardState {
     };
 }
 
-/// The first-board console without its cartridge.
+/// The console without its cartridge.
 pub struct Board {
     timing: Timing,
     cpu: F3850,

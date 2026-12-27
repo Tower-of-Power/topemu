@@ -317,7 +317,7 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
         Family::GameBoy | Family::GameBoyColor => {
             Some(crate::launch::gb::cartridge_status(config, key, &bytes, source).0)
         }
-        Family::Coleco => Some(crate::launch::coleco::cartridge_status(&bytes).0),
+        Family::Coleco => Some(crate::launch::coleco::cartridge_status(config, key, &bytes).0),
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
         Family::Odyssey2 => Some(crate::family::odyssey2::library_board(config, key, &bytes)),
         Family::Jaguar => Some(crate::launch::jag::cartridge_status(config, key, &bytes, source).0),

@@ -760,6 +760,7 @@ struct Running {
     diagnostic_sha1: Option<String>,
     /// Cartridge or 3DO Redump data-track SHA-1 for per-game cheats.
     cheat_sha1: Option<String>,
+    channelf_ram: Option<std::ops::Range<u32>>,
     no_disc: bool,
     linked: bool,
     patched: Option<std::sync::Arc<Vec<u8>>>,
@@ -2207,6 +2208,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if !self.show_debugger {
                     self.toggle_debugger()?;
                 }
+                if self.show_debugger {
+                    self.settings_window.close();
+                }
                 self.debugger.apply_preset(preset);
                 if let Some(game) = &mut self.game {
                     game.refresh = true;
@@ -2276,6 +2280,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             game.refresh = true;
         }
         self.show_debugger = !self.show_debugger;
+        if self.show_debugger {
+            self.settings_window.close();
+        }
         Ok(())
     }
 }

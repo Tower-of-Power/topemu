@@ -42,6 +42,10 @@
 //!                                                   $048000..=$057FFF   SRAM / Flash $0E000000 (linear)
 //! VbSession                            28           $000000..=$00FFFF   Work RAM $05000000 (linear; vb/cheats.rs)
 //!                                                   $010000..=$01FFFF   Cartridge RAM $06000000 (linear)
+//! ChannelFSession                      57           $000000..=$00003F   3850 scratchpad (channelf/cheats.rs)
+//!                                                   $000040..=$00083F   Video cells (pin levels)
+//!                                                   $000840..=$01083F   Program bus
+//!                                                   $010840..=$010C3F   Optional 2102, one byte per bit
 //! ```
 //!
 //! # Behaviour and quirks

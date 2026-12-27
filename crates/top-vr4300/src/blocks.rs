@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Proved decoded blocks (ADR-0059 §9 C, amended by ADR-0076).
 //!
-//! A block holds the results of `decode`, `Unit::of` and `word_clocks` for
-//! the eight words of one instruction line. Only the word determines these
-//! results. The model still translates each fetch, checks the tag and reads
+//! A block holds the word and its `Operation` for each of the eight words
+//! of an instruction line. Only the word determines these results.
+//! The model still translates each fetch, checks the tag and reads
 //! the word from the instruction cache. Reuse an entry only on a cache hit
 //! with that same word. If a `CACHE` fill or state load changes a word,
 //! rebuild the block from the current line on demand, without a bus request.
@@ -16,27 +16,21 @@ use alloc::{boxed::Box, vec};
 
 use crate::bus::INSTRUCTION_LINE;
 use crate::cache::{InstructionCache, LINES, Place};
-use crate::decode::Unit;
-use crate::{Op, decode, word_clocks};
+use crate::decode::Operation;
 
 const WORDS: usize = INSTRUCTION_LINE as usize / 4;
 
 #[derive(Clone, Copy)]
 pub(crate) struct Decoded {
     pub word: u32,
-    pub op: Op,
-    pub unit: Unit,
-    pub clocks: u32,
+    pub info: Operation,
 }
 
 impl Decoded {
     pub(crate) const fn new(word: u32) -> Self {
-        let op = decode(word);
         Self {
             word,
-            op,
-            unit: Unit::of(op),
-            clocks: word_clocks(op, word),
+            info: Operation::lookup(word),
         }
     }
 }
@@ -77,7 +71,7 @@ impl DecodedBlocks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Bus, Cpu, Part, Step};
+    use crate::{Bus, Cpu, Op, Part, Step};
 
     struct Increments;
 
@@ -101,7 +95,7 @@ mod tests {
             cpu.part_with_blocks(&mut Increments, Some(blocks))
         };
         assert_eq!(part(&mut cpu, &mut blocks), Part::Wait(0));
-        assert_eq!(blocks.lines[0].map(|d| d.op), [Op::Addiu; WORDS]);
+        assert_eq!(blocks.lines[0].map(|d| d.info.op), [Op::Addiu; WORDS]);
         // A restored line differs only in the last pair of words. Earlier
         // hits reuse their entries without decoding the rest again.
         cpu.instructions.data[3] = 0;
@@ -109,9 +103,9 @@ mod tests {
             assert_eq!(part(&mut cpu, &mut blocks), Part::End(Step::Done(1)));
         }
         assert_eq!(cpu.registers.get(1), 6);
-        assert_eq!(blocks.lines[0][7].op, Op::Addiu);
+        assert_eq!(blocks.lines[0][7].info.op, Op::Addiu);
         assert_eq!(part(&mut cpu, &mut blocks), Part::End(Step::Done(1)));
-        assert_eq!(blocks.lines[0][7].op, Op::Sll);
+        assert_eq!(blocks.lines[0][7].info.op, Op::Sll);
         assert_eq!(cpu.registers.get(1), 6);
     }
 }

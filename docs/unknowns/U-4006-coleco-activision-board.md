@@ -13,4 +13,4 @@ filed_from: "[top-coleco](../../crates/top-coleco/src/cart.rs) (ColecoVision ske
 - **Why it matters** — Saves fail if the data line is read on the wrong bit or the part has the wrong size.
 - **What the references say** — Forum excerpts give the bank and EEPROM addresses as writes and `$FF80` as the read address. Another thread lists `$FF80` as the fourth bank address. One title is associated with a 24C08.
 - **How it could be settled** — The forum threads read by a person, the reference emulators, the board's schematic.
-- **Current implementation choice** — Only writes move the latches, `$FF80` selects nothing, the read returns the ROM byte with bit 0 replaced by the data line, and the part comes from the catalogue.
+- **Current implementation choice** — Only writes move the latches. Reading `$FF80` leaves the bank unchanged and returns the ROM byte with bit 0 replaced by the data line. The header alone selects no EEPROM. A board override can specify the part. The address pins are low and a page write takes 5 ms, rounded up to a tick.

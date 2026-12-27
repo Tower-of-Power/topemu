@@ -45,6 +45,7 @@ use crate::{
 
 include!(concat!(env!("OUT_DIR"), "/family.rs"));
 
+pub(crate) use coleco::SAVES as COLECO_SAVES;
 pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES, SLOTS as PSX_SLOTS};
 pub(crate) use virtual_boy::SAVES as VB_SAVES;
 /// The answers of a family, if it has any.
@@ -130,6 +131,12 @@ pub trait FamilyRuntime: Sync {
     /// that belong to the console: "swan", "eu-pal". `key` names the game.
     fn console(&self, _config: &Config, _key: &str) -> &'static str {
         ""
+    }
+
+    /// A board selected by a footer can have console memory even when the
+    /// model is unknown until the file is opened. Close it before a switch.
+    fn has_console_memory(&self, config: &Config, key: &str) -> bool {
+        !self.console(config, key).is_empty()
     }
 
     /// Every place that takes a unit of [`Self::saves`], such as the slot for a

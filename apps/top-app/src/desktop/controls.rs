@@ -546,8 +546,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     /// Whether the mouse drives a jack: a Mega Drive or SNES mouse, a Master
-    /// System Sports Pad, a Neo Geo trackball or dial, or an Atari 2600 paddle,
-    /// driving controller, pointing device or `MindLink`.
+    /// System Sports Pad, a Roller Controller, a Neo Geo trackball or dial,
+    /// or an Atari 2600 paddle, driving controller, pointing device or `MindLink`.
     #[allow(clippy::too_many_lines)] // One check per family with a pointer device.
     pub(super) fn relative_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
@@ -606,7 +606,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Some(top_session::pce::PCE_MOUSE | top_session::pce::PCE_MULTITAP_MOUSE)
                 );
             }
-            if game.a5200.is_some() {
+            if game.a5200.is_some() || game.family == top_content::Family::Coleco {
                 return self.declared_mouse();
             }
             if game.family == top_content::Family::NeoGeo {
@@ -668,7 +668,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return false;
         }
         (self.game.is_some() && self.session.front() != super::session_flow::Front::Game)
-            || self.settings_window.is_open()
+            || self.settings_window.owns_input()
             || self.tdo_nvram.is_open()
             || self.jag_saves.is_open()
             || self.vdp_viewers.editing_palette()
@@ -1214,12 +1214,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn game_system(&self, key: &str) -> Option<System> {
-        if self
-            .game
-            .as_ref()
-            .is_some_and(|game| game.key == key && game.hosted.is_some())
-        {
-            return None;
+        if let Some(game) = self.game.as_ref().filter(|game| game.key == key) {
+            return game
+                .hosted
+                .is_none()
+                .then(|| super::settings_ui::running_system(game));
         }
         if top_runtime::content_key::is_neogeo_set(key) {
             return Some(System::NeoGeo);
@@ -1263,9 +1262,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::x32cd_game_key(key) {
             return Some(System::X32Cd);
         }
-        if let Some(game) = self.game.as_ref().filter(|game| game.key == key) {
-            return Some(super::settings_ui::running_system(game));
-        }
         if self.known.get(key).is_some_and(|source| {
             source.member.is_none() && crate::launch::disc_launch_path(&source.path)
         }) {
@@ -1289,6 +1285,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn selected_layout(&self) -> Layout {
+        if self.settings_window.hosted_controls() {
+            return Layout::Libretro;
+        }
         if let Some(key) = self.settings_window.game()
             && self
                 .game

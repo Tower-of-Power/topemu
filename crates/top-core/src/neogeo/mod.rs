@@ -991,6 +991,24 @@ impl NeoGeoMachine {
         self.run_sound(exec, at, sound_inputs, sound_until);
     }
 
+    fn park_main_if_idle(&mut self, grid: NeoGeoTimebase, target: u64) -> bool {
+        if self.controls.records[0].phase() != RecordPhase::Idle
+            || self.main.now() != self.main.skipped_now(self.main.now())
+        {
+            return false;
+        }
+        let period = u64::from(grid.m68000().get());
+        if self.main.now() < target {
+            let mut clocks = (target - self.main.now()).div_ceil(period);
+            while clocks != 0 {
+                let chunk = u32::try_from(clocks).unwrap_or(u32::MAX);
+                self.main.delay_execution(chunk);
+                clocks -= u64::from(chunk);
+            }
+        }
+        true
+    }
+
     fn run_main<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -999,21 +1017,14 @@ impl NeoGeoMachine {
         until: u64,
     ) {
         let grid = self.config.board.grid();
-        if self.hold_68000
-            && self.controls.records[0].phase() == RecordPhase::Idle
-            && self.main.now() == self.main.skipped_now(self.main.now())
-        {
-            let target = until.min(exec.target());
-            let period = u64::from(grid.m68000().get());
-            if self.main.now() < target {
-                let mut clocks = (target - self.main.now()).div_ceil(period);
-                while clocks != 0 {
-                    let chunk = u32::try_from(clocks).unwrap_or(u32::MAX);
-                    self.main.delay_execution(chunk);
-                    clocks -= u64::from(chunk);
-                }
+        let target = until.min(exec.target());
+        if self.hold_68000 {
+            if self.controls.records[0].phase() == RecordPhase::Posted {
+                return;
             }
-            return;
+            if self.park_main_if_idle(grid, target) {
+                return;
+            }
         }
         let steps = if until == at + 1 || self.hold_68000 {
             1
@@ -1045,6 +1056,9 @@ impl NeoGeoMachine {
             if stop == Stop::Dormant {
                 self.main
                     .skip_to(later(self.main.now(), u64::from(grid.m68000().get())));
+            }
+            if self.hold_68000 && self.park_main_if_idle(grid, target) {
+                break;
             }
             // One `run` owns the whole window. `steps` is 1 only for a
             // single tick; a batch asks the CPU to walk up to `until` itself.

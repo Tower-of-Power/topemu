@@ -36,7 +36,10 @@ pub(super) fn can_record(game: &Running) -> bool {
     game.hosted.is_none()
         && game.cd.is_none()
         && !game.no_disc
-        && game.hardware_family == top_content::Family::MegaDrive
+        && matches!(
+            game.hardware_family,
+            top_content::Family::MegaDrive | top_content::Family::Channelf
+        )
 }
 
 fn recording(game: &Running) -> bool {
@@ -182,9 +185,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Err(io::Error::other(t!("shell-notice-movie-not-here")));
         }
         let mut staged = self.restage(game).map_err(io::Error::other)?;
-        if !staged.set_movie(movie) {
-            return Err(io::Error::other(t!("shell-notice-movie-not-here")));
-        }
+        staged.set_movie(movie)?;
         self.begin_launch();
         self.load_trace = crate::load_trace::Trace::start();
         staged.trace = self.load_trace.clone();

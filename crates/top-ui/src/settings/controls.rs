@@ -207,6 +207,8 @@ enum Guide {
 #[derive(Default)]
 pub(crate) struct State {
     capture: Option<Capture>,
+    /// Binding buttons in display order, across all ports in this pass.
+    binding_rows: Vec<egui::Id>,
     /// The last capture's outcome, or the prompt for the current one.
     note: Option<String>,
     /// Swallow the keys of the pass after a capture ended: the press that
@@ -223,6 +225,34 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(super) const fn owns_input(&self) -> bool {
+        self.capture.is_some() || self.testing || self.swallow
+    }
+
+    /// Spatial focus can jump from an offscreen binding to the fixed
+    /// footer or the library. Follow the table until its first or last row.
+    pub(super) fn finish_rows(&mut self, ui: &Ui) {
+        let rows = &mut self.binding_rows;
+        if !egui::Popup::is_any_open(ui.ctx())
+            && let Some(focus) = ui.memory(egui::Memory::focused)
+            && let Some(index) = rows.iter().position(|id| *id == focus)
+        {
+            for (key, step) in [(egui::Key::ArrowUp, -1), (egui::Key::ArrowDown, 1)] {
+                if let Some(&next) = index.checked_add_signed(step).and_then(|i| rows.get(i))
+                    && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key))
+                {
+                    ui.memory_mut(|m| {
+                        m.move_focus(egui::FocusDirection::None);
+                        m.request_focus(next);
+                    });
+                    ui.ctx().request_repaint();
+                    break;
+                }
+            }
+        }
+        rows.clear();
+    }
+
     pub(crate) const fn capturing(&self) -> Option<BindingTarget> {
         match self.capture {
             Some(Capture::Row(target)) => Some(target),
@@ -792,6 +822,7 @@ impl State {
                 row: row_offset + index,
             };
             let response = self.row(ui, port_title, binding, target, &widths, edits);
+            self.binding_rows.push(response.id);
             if response.clicked() {
                 self.begin_capture(ui, target, port_title, binding);
             }

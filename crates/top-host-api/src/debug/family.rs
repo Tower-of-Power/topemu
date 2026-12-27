@@ -45,6 +45,7 @@ mod odyssey2;
 mod pce;
 mod pcfx;
 mod pokey;
+mod psx;
 mod sms;
 mod snes;
 mod tdo;
@@ -84,6 +85,7 @@ macro_rules! with_families {
             pce, Pce, pce_ext, pce_ext_mut, PceProbeExt, PceCommand;
             pcfx, Pcfx, pcfx_ext, pcfx_ext_mut, PcfxProbeExt, PcfxCommand;
             pokey, Pokey, pokey_ext, pokey_ext_mut, PokeyProbeExt, PokeyCommand;
+            psx, Psx, psx_ext, psx_ext_mut, PsxProbeExt, PsxCommand;
             sms, Sms, sms_ext, sms_ext_mut, SmsProbeExt, SmsCommand;
             snes, Snes, snes_ext, snes_ext_mut, SnesProbeExt, SnesCommand;
             tdo, Tdo, tdo_ext, tdo_ext_mut, TdoProbeExt, TdoCommand;

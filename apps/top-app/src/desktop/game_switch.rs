@@ -46,8 +46,7 @@ fn shares_saves(
         // A family can include boards with no console memory. Retain the
         // existing lock precaution if both starts can own console files.
         SaveOwner::Console => {
-            !runtime.console(config, running).is_empty()
-                && !runtime.console(config, next).is_empty()
+            runtime.has_console_memory(config, running) && runtime.has_console_memory(config, next)
         }
     })
 }
@@ -734,6 +733,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             diagnostic_media,
             diagnostic_sha1,
             cheat_sha1,
+            channelf_ram: staged.channelf_ram(),
             no_disc: staged.no_disc().is_some()
                 || staged.ngcd_titles().is_some_and(<[String]>::is_empty)
                 || staged.tdo_titles().is_some_and(<[String]>::is_empty)

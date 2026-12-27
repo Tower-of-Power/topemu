@@ -18,7 +18,7 @@ use top_state::{
     file::{self, Directory, LoadReport, MediaPolicy, SessionChunk},
     xxh64,
 };
-use top_time::{DomainId, Time};
+use top_time::{DomainId, Time, civil::ClockAct};
 use top_wswan::{keys::Held, model::Model};
 
 use crate::{
@@ -47,6 +47,8 @@ pub struct Wswan;
 pub enum PowerOnError {
     /// The boot ROM image does not have the size of the model's.
     BootRom,
+    /// A kept owner image must fill this console's EEPROM exactly.
+    Eeprom,
     State(StateError),
 }
 
@@ -62,11 +64,29 @@ impl Wswan {
         boot_rom: Option<Box<[u8]>>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
+        Self::power_on_kept(model, cartridge, boot_rom, None, instance)
+    }
+
+    /// Power on with the internal EEPROM shared by cartridges of this model.
+    ///
+    /// # Errors
+    /// As [`Self::power_on`], also refusing an EEPROM of the wrong length.
+    pub fn power_on_kept(
+        model: Model,
+        cartridge: Cartridge,
+        boot_rom: Option<Box<[u8]>>,
+        eeprom: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
         let bytes = model.boot_rom_bytes() as usize;
         if boot_rom.as_ref().is_some_and(|image| image.len() != bytes) {
             return Err(PowerOnError::BootRom);
         }
-        let machine = Machine::new(model, cartridge, boot_rom);
+        if eeprom.is_some_and(|bytes| bytes.len() != model.internal_eeprom_bytes() as usize) {
+            return Err(PowerOnError::Eeprom);
+        }
+        let board = crate::Board::with_eeprom(model, cartridge, boot_rom, eeprom);
+        let machine = Machine::from_board(board);
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::ngp(0));
@@ -208,6 +228,12 @@ pub trait WswanExt {
     /// Refuses a provisional machine.
     fn wswan_set_headphones(&mut self, plugged: bool) -> Result<(), StateError>;
 
+    /// Adjusts the cartridge clock at the published cut (ADR-0069).
+    ///
+    /// # Errors
+    /// Refuses a provisional machine or a cartridge without a clock.
+    fn wswan_clock(&mut self, act: ClockAct) -> Result<(), StateError>;
+
     /// Switches the console off and on ([`Machine::reset`]).
     ///
     /// # Errors
@@ -298,6 +324,26 @@ impl WswanExt for System<Wswan> {
     fn wswan_set_headphones(&mut self, plugged: bool) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.board.set_headphones(plugged);
+            Ok(())
+        })
+    }
+
+    fn wswan_clock(&mut self, act: ClockAct) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let clock = machine
+                .board
+                .cartridge
+                .rtc
+                .clock
+                .as_mut()
+                .ok_or(StateError::InvalidScalar)?;
+            match act {
+                ClockAct::Set(date) => {
+                    clock.set_date(date);
+                    clock.clear_phase();
+                }
+                ClockAct::Advance(seconds) => clock.advance_seconds(seconds),
+            }
             Ok(())
         })
     }

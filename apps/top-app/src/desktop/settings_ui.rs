@@ -191,7 +191,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.save_config();
         let locale = interface_locale(&self.config.settings.language);
         self.options.localize_tdo(&locale);
-        let () = top_i18n::with_locale(&locale, || self.bios.refresh_pcfx(&self.config.settings));
+        let () = top_i18n::with_locale(&locale, || {
+            self.bios.refresh_channelf(&self.config.settings);
+            self.bios.refresh_pcfx(&self.config.settings);
+        });
         self.bridge.set_locale(locale);
         self.cartridge_page = None;
         self.invalidate_library_boards();
@@ -207,7 +210,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     game.title = self.bridge.locale().t(entry.name);
                 }
             }
-            if let Some(key) = self.settings_window.game()
+            if let Some(key) = self.settings_window.target()
                 && let Some((_, entry)) = self
                     .library
                     .built_in()
@@ -818,7 +821,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         (page.in_use, page.problem) =
                             launch::jag::cartridge_status(config, &key, &bytes, &source);
                     } else if resolution.family == Family::Coleco {
-                        (page.in_use, page.problem) = launch::coleco::cartridge_status(&bytes);
+                        (page.in_use, page.problem) =
+                            launch::coleco::cartridge_status(config, &key, &bytes);
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
@@ -1125,6 +1129,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             )
         {
             self.bios.refresh_tdo(&self.config.settings);
+        }
+        if scope.is_none() && changed_key == top_runtime::family::channelf::MODEL_KEY {
+            let () = top_i18n::with_locale(self.bridge.locale(), || {
+                self.bios.refresh_channelf(&self.config.settings);
+            });
         }
         if let Some(jack) = a2600_jack {
             self.pair_keyboard_jacks(scope.as_deref(), jack);
@@ -1545,7 +1554,9 @@ pub(super) fn open_settings(
         settings.open_bios_for(opener, system);
     } else if output.commands.contains(&ShellCommand::OpenGameSettings) {
         if let Some(game) = game.filter(|game| !game.no_disc) {
-            if game.xband.is_some() {
+            if settings.game() == Some(game.key.as_str()) {
+                settings.close();
+            } else if game.xband.is_some() {
                 settings.open_cartridge(opener, game.key.clone(), game.title.clone());
             } else {
                 settings.open_game(opener, game.key.clone(), game.title.clone());
@@ -1556,7 +1567,13 @@ pub(super) fn open_settings(
         .iter()
         .any(|command| matches!(command, ShellCommand::OpenLibraryGameSettings(_)))
     {
-        settings.open_global(opener);
+        if settings.is_open()
+            && (settings.game().is_none() || game.is_some_and(|g| g.hosted.is_some()))
+        {
+            settings.close();
+        } else {
+            settings.open_global(opener);
+        }
     }
 }
 

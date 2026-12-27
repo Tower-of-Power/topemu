@@ -485,15 +485,15 @@ fn library_tab(app: &mut Desktop, pad: bool, backwards: bool) -> UiFrame {
 
 fn assert_library_settings_focus(frame: &UiFrame) {
     let tree = frame.accessibility.as_ref().unwrap();
-    let dialog = tree
+    let sidebar = tree
         .nodes
         .iter()
         .find(|(_, node)| {
-            node.role() == top_ui::accesskit::Role::Dialog && node.label() == Some("Settings")
+            node.role() == top_ui::accesskit::Role::Pane && node.label() == Some("Settings")
         })
-        .expect("settings dialog")
+        .expect("settings sidebar")
         .0;
-    let mut ids = vec![dialog];
+    let mut ids = vec![sidebar];
     let mut inside = false;
     while let Some(id) = ids.pop() {
         if id == tree.focus {
@@ -1846,6 +1846,21 @@ fn the_settings_of_a_card_open_from_the_library() {
     let title = app.bridge.locale().t(card.name);
     assert!(shows(&frame, &format!("{title} · Odyssey")));
     app.set_language(top_i18n::LanguageSetting::from_config("de"));
+    let (frame, _) = pass(&mut app, Vec::new());
+    let translated = app.bridge.locale().t(card.name);
+    assert_eq!(app.settings_window.game(), Some(key.as_str()));
+    assert!(shows(&frame, &format!("{translated} · Odyssey")));
+
+    // A global page suspends edits to the card but retains its title.
+    let library = app.bridge.locale().t("settings-page-library");
+    let tab = flow_click(&frame, top_ui::accesskit::Role::Tab, &library);
+    pass(&mut app, vec![tab]);
+    assert_eq!(app.settings_window.game(), None);
+    assert_eq!(app.settings_window.target(), Some(key.as_str()));
+    app.set_language(top_i18n::LanguageSetting::from_config("es"));
+    let (frame, _) = pass(&mut app, Vec::new());
+    let tab = flow_click(&frame, top_ui::accesskit::Role::Tab, "Odyssey");
+    pass(&mut app, vec![tab]);
     let (frame, _) = pass(&mut app, Vec::new());
     let translated = app.bridge.locale().t(card.name);
     assert_eq!(app.settings_window.game(), Some(key.as_str()));

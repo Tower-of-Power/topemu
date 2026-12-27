@@ -92,6 +92,14 @@ impl FileName<'_> {
         self.extension
             .is_some_and(|hint| hint.eq_ignore_ascii_case(extension))
     }
+
+    fn check_supported(self) -> Result<(), Foreign> {
+        // KARNAK has no distinguishing footer bit (ADR-0051 §9).
+        if self.has_extension("pc2") {
+            return Err(Foreign::OtherSystem("Pocket Challenge V2"));
+        }
+        Ok(())
+    }
 }
 
 /// Legacy MD recognition distinguishes a known foreign format from bytes
@@ -124,6 +132,7 @@ impl From<MdEvidenceError> for Foreign {
 /// # Errors
 /// Returns the identified reason when the file is not a Mega Drive cartridge.
 pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8; 0x200]>, Foreign> {
+    name.check_supported()?;
     let hints = a7800::hints(head, len);
     if matches!(hints.role, Some(a7800::MediaRole::Firmware(_))) {
         return Err(Foreign::Firmware);
@@ -1733,10 +1742,10 @@ fn a5200_extension(name: FileName<'_>) -> bool {
 }
 
 /// The two bytes the console's firmware looks for at the start of a cartridge
-/// of the original board, in an image of a size that board can hold.
+/// of an original or Activision board, in an image that fits.
 fn coleco_header(name: FileName<'_>, head: &[u8], len: u64) -> bool {
     cart_raw_name(name)
-        && (0x1000..=0x8000).contains(&len)
+        && ((0x1000..=0x8000).contains(&len) || len == 0x1_0000)
         && (head.starts_with(&[0xaa, 0x55]) || head.starts_with(&[0x55, 0xaa]))
 }
 
@@ -1876,6 +1885,7 @@ pub fn identify_family(
     len: u64,
     declared: Option<DeclaredSystem>,
 ) -> Result<FamilyCandidates, FamilyError> {
+    name.check_supported().map_err(FamilyError::Foreign)?;
     let a7800 = a7800::hints(head, len);
     if matches!(a7800.role, Some(a7800::MediaRole::Firmware(_))) {
         return Err(FamilyError::Foreign(Foreign::Firmware));
@@ -2237,6 +2247,24 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn activision_header_is_weak_evidence_only_at_the_board_size() {
+        let name = FileName {
+            base: None,
+            extension: Some("bin"),
+        };
+        let mut bytes = vec![0; 65536];
+        bytes[..2].copy_from_slice(&[0x55, 0xaa]);
+        let resolution = identify_family(name, &bytes, 65536, None)
+            .unwrap()
+            .resolve(FamilyChoice::Auto)
+            .unwrap();
+        assert_eq!(resolution.family, Family::Coleco);
+        assert_eq!(resolution.provenance, FamilyProvenance::Header);
+        assert!(!super::coleco_header(name, &bytes, 65535));
+        assert!(!super::coleco_header(name, &bytes, 65537));
+    }
+
+    #[test]
     fn raw_nes_and_atari7800_bin_require_a_complete_catalogue_match() {
         let mut nes = vec![0xab; 32 * 1024];
         nes.resize(40 * 1024, 0x87);
@@ -2276,6 +2304,40 @@ mod tests {
         assert_eq!(resolution.provenance, FamilyProvenance::Extension);
         assert_eq!(resolution.family.frame_cut(), 3);
         assert!(has_rom_extension("A78"));
+    }
+
+    #[test]
+    fn wswan_names_select_one_family_but_pc2_needs_karnak() {
+        let mut rom = vec![0; 0x1_0000];
+        rom[0xfff0..0xfff5].copy_from_slice(&[0xea, 0, 0, 0, 0xf0]);
+        for extension in ["ws", "WSC", "WsC"] {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            assert!(has_rom_extension(extension));
+            let found = identify_family(name, &rom, rom.len() as u64, None)
+                .unwrap()
+                .resolve(FamilyChoice::Auto)
+                .unwrap();
+            assert_eq!(found.family, Family::Wswan);
+            assert_eq!(found.provenance, FamilyProvenance::Extension);
+            assert_eq!(
+                identify(name, &rom, rom.len() as u64),
+                Err(Foreign::OtherSystem("WonderSwan"))
+            );
+        }
+        let name = FileName {
+            base: None,
+            extension: Some("PC2"),
+        };
+        assert!(!has_rom_extension("pc2"));
+        assert!(matches!(
+            identify_family(name, &rom, rom.len() as u64, None),
+            Err(FamilyError::Foreign(Foreign::OtherSystem(
+                "Pocket Challenge V2"
+            )))
+        ));
     }
 
     #[test]

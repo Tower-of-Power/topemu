@@ -120,7 +120,8 @@ fn kinds(system: System) -> &'static [(Kind, &'static str)] {
         | System::NeoGeoPocket
         | System::PcEngine
         | System::Tdo
-        | System::VirtualBoy => &RAM_KINDS,
+        | System::VirtualBoy
+        | System::ChannelF => &RAM_KINDS,
     }
 }
 
@@ -394,6 +395,7 @@ mod tests {
             System::PcEngine,
             System::Tdo,
             System::VirtualBoy,
+            System::ChannelF,
         ] {
             for (index, &(kind, _)) in kinds(system).iter().enumerate() {
                 let code = example(system, kind);

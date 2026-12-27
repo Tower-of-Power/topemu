@@ -181,7 +181,7 @@ impl JagSession {
 
 impl JagProbeExt for JagSession {
     fn jag_cd_bios_view(&self) -> Option<JagCdBiosView> {
-        self.debug.devices.as_ref()?.1.cd_bios_view()
+        self.cd_bios_view()
     }
 
     fn jag_host_view(&self, export: bool) -> Option<JagHostView> {

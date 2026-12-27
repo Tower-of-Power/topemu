@@ -3,7 +3,7 @@ system: channelf
 component: "Channel F clocks and video timing"
 question: "What are the crystals, dividers, dots per line and lines per frame of the second board and of both PAL generations?"
 impact: high
-impact_note: "three of the four model profiles cannot run without it"
+impact_note: "three profiles rely on reference timing pending hardware measurements"
 filed_from: "[Channel F board specification](../../crates/top-channelf/src/lib.rs)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -17,4 +17,4 @@ filed_from: "[Channel F board specification](../../crates/top-channelf/src/lib.r
 
 **How it could be settled** — The two Luxor service manuals linked from the hardware wiki's schematics page; a System II schematic; or a capture of the video and clock signals of each model.
 
-**Current implementation choice** — `Model::timing` returns `None` for these three profiles. Where a profile must run before documents are found, the reference emulator's values become the contract and this entry records them.
+**Current implementation choice** — The profiles run with the MAME rates above (single-source, `channelf.cpp:213–287`). Both PAL profiles use the existing 16 MHz grid. Each frame takes 39,936 CPU clocks or 319,488 ticks. All three profiles retain the first board's row-counter tone model provisionally. The actual clock circuits and tone taps remain open.

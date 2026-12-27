@@ -158,7 +158,44 @@ impl Default for DriveState {
     }
 }
 
+/// State of the mechanism, independent of the last requested BIOS operation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Transport {
+    Reset,
+    TrayOpen,
+    #[default]
+    NoDisc,
+    SpinUp,
+    Stopped,
+    Seeking,
+    Playing,
+    Paused,
+}
+
 impl DriveState {
+    /// Read the mechanism and the Q block already staged for the current
+    /// sector. A completed seek can precede the first pair by a full DSA turn.
+    pub(super) fn debug_playback(&self, held: bool) -> (Transport, u8, Option<[u8; 12]>) {
+        let transport = if held {
+            Transport::Reset
+        } else if self.open {
+            Transport::TrayOpen
+        } else if self.disc.is_none() {
+            Transport::NoDisc
+        } else if self.ready_at.is_some() {
+            Transport::SpinUp
+        } else if self.seeking() {
+            Transport::Seeking
+        } else if self.paused {
+            Transport::Paused
+        } else if self.next.is_some() {
+            Transport::Playing
+        } else {
+            Transport::Stopped
+        };
+        (transport, self.volume, (self.pair != 0).then_some(self.q))
+    }
+
     pub fn seeking(&self) -> bool {
         self.seek_at.is_some()
     }
