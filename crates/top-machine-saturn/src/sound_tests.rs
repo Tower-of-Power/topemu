@@ -191,6 +191,78 @@ fn sound_cpu_programs_an_effect_visible_in_sound_ram_and_on_the_main_bus() {
 }
 
 #[test]
+fn sound_cpu_dma_keys_a_slot_and_interrupts_both_processors() {
+    // Load the first seven words of slot 31 from RAM. Enable the
+    // level-three autovector and the sound request before the transfer.
+    let program = [
+        set(0x0424, 0x10),
+        set(0x0426, 0x10),
+        set(0x041E, 0x10),
+        set(0x042A, 0x10),
+        set(0x0408, 0xF800),
+        set(0x0412, 0x2000),
+        set(0x0414, 0x03E0),
+        set(0x0416, 0x100E),
+    ];
+    let mut program: Vec<u16> = program.into_iter().flatten().collect();
+    // STOP, then copy the slot monitor to RAM in a loop after the interrupt.
+    program.extend([0x4E72, 0x2000, 0x31F9, 0x0010, 0x0408, 0x1010, 0x60F6]);
+    let mut machine = held(&rom(false, |_| {}), &program);
+    put(&mut machine, 0x2000, &[0x1820, 0x2100, 0, 1, 0, 0, 0x100]);
+    put(&mut machine, 0x2100, &[0x4321]);
+    put(&mut machine, 4 * 27, &[0, 0x0600]);
+    let mut handler = set(0x0422, 0x10).to_vec();
+    handler.extend([0x52B8, 0x1008, 0x4E73]); // Count and return.
+    put(&mut machine, 0x600, &handler);
+    command(&mut machine, Command::Sndon);
+    samples(&mut machine, 20);
+    assert_eq!(count(&machine, INTERRUPTS), 1);
+    // Attack with attenuation 640. SDIR bypasses it only in the audio path.
+    assert_eq!(count(&machine, 0x1010), 0x0014_0000);
+    let devices = &mut machine.devices;
+    assert_eq!(
+        devices.transact(Access::read(0x05B0_0408, Width::Word), 0),
+        20
+    );
+    assert_eq!(devices.hw.scsp.state().playback[31].output, 0x4321);
+    assert_eq!(devices.hw.scsp.sound_interrupt(), 0);
+    assert!(devices.hw.board.sound_line);
+    let source = top_scu::Source::SoundRequest.bit();
+    assert_ne!(devices.scu.state().status & source, 0);
+    let slot = Access::read(0x05B0_03E0, Width::Long);
+    assert_eq!(devices.transact(slot, 0), 0x0820_2100);
+    devices.transact(Access::write(0x05B0_042E, Width::Word), 0x10);
+    assert!(!devices.hw.board.sound_line);
+}
+
+#[test]
+fn main_bus_dma_replays_a_staged_command_and_reset_keeps_the_copied_words() {
+    let image = rom(false, |_| {});
+    let mut machine = machine(&image);
+    let devices = &mut machine.devices;
+    devices.transact(Access::write(0x05B0_0800, Width::Long), 0xABCD_1234);
+    devices.transact(Access::write(0x05B0_0412, Width::Word), 0xFFFC);
+    devices.transact(Access::write(0x05B0_0417, Width::Byte), 4);
+    let mut copy = restored(&machine, &image);
+    for console in [&mut machine, &mut copy] {
+        let devices = &mut console.devices;
+        // DMEA high and DRGA, then only the high byte of the command.
+        devices.transact(Access::write(0x05B0_0414, Width::Word), 0x7800);
+        devices.transact(Access::write(0x05B0_0416, Width::Byte), 0x30);
+        let ram = Access::read(0x05A7_FFFC, Width::Long);
+        assert_eq!(devices.transact(ram, 0), 0xABCD_1234);
+        assert_eq!(devices.hw.scsp.read(0x416), Some(0x2000));
+        assert_eq!(devices.hw.scsp.read(0x420), Some(0x10));
+        devices.reset_chips();
+        assert_eq!(devices.hw.scsp.read(0x416), Some(0));
+        assert_eq!(devices.hw.scsp.read(0x420), Some(0));
+        assert_eq!(devices.hw.scsp.read(0x42C), Some(0));
+        assert_eq!(devices.transact(ram, 0), 0xABCD_1234);
+    }
+    same(&machine, &copy);
+}
+
+#[test]
 fn a_timer_wakes_the_processor_with_its_automatic_vector() {
     let timer = set(0x0418, 0x00F0);
     // Timer A at level 3, then `stop #$2000` and back to it.

@@ -2,7 +2,7 @@
 //! Timers and the two interrupt systems. The rules are in the crate header,
 //! quirks 7 and 8.
 
-use crate::{Scsp, ScspState, interrupt, reg};
+use crate::{Scsp, ScspState, dma, interrupt, reg};
 
 /// Bit of `ScspState::reload` for a count that waits for the next clock.
 const RELOAD_WAITS: u16 = 0x100;
@@ -12,7 +12,7 @@ const fn merge(old: u16, value: u16, lanes: u16) -> u16 {
 }
 
 impl ScspState {
-    fn common_mut(&mut self, offset: u32) -> &mut u16 {
+    pub(super) fn common_mut(&mut self, offset: u32) -> &mut u16 {
         &mut self.common[(offset - reg::COMMON) as usize / 2]
     }
 
@@ -51,6 +51,8 @@ impl ScspState {
             reg::MCIRE => *self.common_mut(reg::MCIPD) &= !(value & lanes),
             // The rest of the monitor register is written by the slots.
             reg::MONITOR => *word = merge(*word, value, lanes & 0xF800),
+            reg::DMEAL | reg::DMEAH => *word = merge(*word, value, lanes) & dma::ADDRESS_BITS,
+            reg::DGATE => *word = merge(*word, value, lanes) & dma::CONTROL_BITS,
             _ => *word = merge(*word, value, lanes),
         }
         if (reg::TIMER_A..=reg::TIMER_C).contains(&offset) && lanes & 0xFF != 0 {
