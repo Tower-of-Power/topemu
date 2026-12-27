@@ -15,7 +15,7 @@ use top_core::{
 };
 use top_host_api::{
     DevicePath, SaveId, Time,
-    clock::{ClockBase, ClockSource},
+    clock::{ClockBase, ClockSource, ClockValue},
 };
 
 use super::SaturnSession;
@@ -170,6 +170,21 @@ impl SaturnSession {
     #[must_use]
     pub const fn battery(&self) -> Battery {
         self.persistence.confirmed.battery
+    }
+
+    /// What the clock shows at the current cut. Restoring an earlier cut
+    /// changes this reading immediately, before the next save confirmation.
+    #[must_use]
+    pub fn clock_value(&self) -> ClockValue {
+        let [century, year, mixed, day, hour, minute, second] =
+            self.system.saturn_clock_battery().clock;
+        let bcd = |byte: u8| (byte >> 4) * 10 + (byte & 15);
+        ClockValue::date(
+            u16::from(bcd(century)) * 100 + u16::from(bcd(year)),
+            mixed & 15,
+            bcd(day),
+            [bcd(hour), bcd(minute), bcd(second)],
+        )
     }
 
     /// Supply the host instant at launch, after a load or at a retained cut.

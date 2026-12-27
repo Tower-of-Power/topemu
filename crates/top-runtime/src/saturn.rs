@@ -16,7 +16,7 @@ use top_host_api::{
     Time,
     clock::{
         CivilTime, ClockChoice, ClockDecl, ClockKind, ClockOrigin, ClockReading, ClockSource,
-        ClockValue, resolve,
+        resolve,
     },
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
@@ -28,6 +28,7 @@ use top_session::{
 
 use crate::{
     RuntimeSession,
+    io_worker::at_path,
     save_media::{Attached, FileSize, SaveFolder, SaveStore, utc},
     save_names::{Holder, SaveFiles, save_files},
 };
@@ -133,23 +134,29 @@ impl Console {
         choice: ClockChoice,
         folder: Option<SaveFolder>,
     ) -> io::Result<Self> {
-        let leave_unfit = folder.as_ref().is_some_and(|folder| folder.leave_unfit);
+        let paths = names(profile.area)?;
+        let clock_error_path = folder
+            .as_ref()
+            .filter(|folder| !folder.leave_unfit)
+            .zip(paths.clock.as_ref())
+            .map(|(folder, name)| folder.path.join(name));
         let mut files = folder.map(SaveStore::open).transpose()?;
         let mut found = match &mut files {
             None => Attached::default(),
             Some(store) => store.attach(
                 BACKUP,
-                &names(profile.area)?,
+                &paths,
                 FileSize::Exactly(u64::from(BACKUP_RAM_BYTES)),
             )?,
         };
         let saved = found.clock.as_deref().and_then(decode);
         if found.clock.is_some() && saved.is_none() {
-            if !leave_unfit {
-                return Err(io::Error::new(
+            if let Some(path) = clock_error_path {
+                let error = io::Error::new(
                     io::ErrorKind::InvalidData,
                     "Invalid Saturn SMPC battery file",
-                ));
+                );
+                return Err(at_path(&path, error));
             }
             found.memory = None;
             found.detached = Some(DetachReason::Unfit);
@@ -266,17 +273,10 @@ impl RuntimeSession for Console {
     }
 
     fn clock_readings(&self) -> Vec<ClockReading> {
-        let [century, year, mixed, day, hour, minute, second] = self.session.battery().clock;
-        let bcd = |byte: u8| (byte >> 4) * 10 + (byte & 15);
         vec![ClockReading {
             path: DevicePath::CONSOLE,
             origin: Some(self.origin),
-            value: ClockValue::date(
-                u16::from(bcd(century)) * 100 + u16::from(bcd(year)),
-                mixed & 15,
-                bcd(day),
-                [bcd(hour), bcd(minute), bcd(second)],
-            ),
+            value: self.session.clock_value(),
         }]
     }
 }

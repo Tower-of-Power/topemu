@@ -11,7 +11,7 @@ use std::{
 
 use top_host_api::{
     ResetKind,
-    clock::{ClockNotice, HostInstant},
+    clock::{ClockNotice, ClockValue, HostInstant},
 };
 
 use super::*;
@@ -230,6 +230,43 @@ fn saturn_failed_sidecar_retries_its_exact_clock_before_flushing_the_newer_cut()
 }
 
 #[test]
+fn saturn_entered_date_writes_the_first_pair_and_resumes_from_its_stamp() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut console = start(dir, ClockChoice::Entered(CivilTime::Y2000));
+    let first = console.session.saves().image(BACKUP).unwrap().to_vec();
+    assert_eq!(first.len(), 32 * 1024);
+    assert_eq!(console.session.saves().waiting().count(), 1);
+    commit(console);
+    assert_eq!(fs::read(dir.join(RAM)).unwrap(), first);
+    let bytes = fs::read(dir.join(RTC)).unwrap();
+    let (battery, stamp) = decode(&bytes).unwrap();
+    assert_eq!(battery.clock, ORIGINAL.clock);
+    assert_eq!(battery.memory, [0; 4]);
+    let later = start(dir, host(stamp.unwrap() + 8));
+    assert_eq!(later.origin.away, Some(8));
+    assert_eq!(later.session.battery().clock[6], 8);
+}
+
+#[test]
+fn saturn_restoring_a_retained_cut_changes_the_reading_before_the_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut console = start(temp.path(), host(NOW));
+    let before = console.save_user("").unwrap();
+    console.session.run_field(0).unwrap();
+    console
+        .core()
+        .load_state(StateContext::SameInstance, StateSource::Bytes(&before))
+        .unwrap();
+    assert_eq!(
+        console.clock_readings()[0].value,
+        ClockValue::Date(Some(CivilTime::Y2000))
+    );
+    assert_eq!(console.session.battery().clock, DATE);
+    assert_eq!(console.session.saves().detached(BACKUP), None);
+}
+
+#[test]
 fn saturn_fixed_clock_preserves_the_sidecar_while_guest_ram_persists() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
@@ -276,7 +313,14 @@ fn saturn_clock_codec_checks_dates_flags_lengths_and_optional_stamp() {
             }),
         )
     };
-    assert!(matches!(open(false), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+    let Err(error) = open(false) else {
+        panic!("invalid SMPC date accepted")
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        crate::save_error_path(&error),
+        Some(dir.join(RTC).as_path())
+    );
     let mut detached = open(true).unwrap();
     assert_eq!(
         detached.session.saves().detached(BACKUP),
