@@ -685,7 +685,7 @@ fn a_sound_state_belongs_to_its_cut() {
         |state| {
             state
                 .output
-                .advance(LINE + OUTPUT_PERIOD, || [0; 2], |_, _| {})
+                .advance(LINE + OUTPUT_PERIOD, || [0; 2], |_, _| {});
         },
         |state| state.output.advance(LINE + SOURCE, || [0; 2], |_, _| {}),
         |state| state.played = 1,
