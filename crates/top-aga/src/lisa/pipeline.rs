@@ -8,9 +8,11 @@
 //! # Zero point and coordinate system
 //!
 //! Each colour clock `c` (in [`crate::beam::Slot`] numbering) runs eight
-//! super-high-resolution (35 ns) pixels starting at horizontal counter
-//! `h_0 = (2c - 6) * 4 = 8c - 24` (wrapping on the 11-bit counter). A write
-//! delivered before the first pixel of slot `c` starts with `elapsed = 0`.
+//! super-high-resolution (35 ns) pixels; from slot `$03` through the end of
+//! the line they start at horizontal counter `h_0 = (2c - 6) * 4 = 8c - 24`,
+//! while slots `$00`..=`$02` continue the preceding line's 11-bit counter
+//! until the reset at `$03`. A write delivered before the first pixel of
+//! slot `c` starts with `elapsed = 0`.
 //! Before each pixel is rendered, every pending write whose `elapsed` equals
 //! one of its stage delays applies that stage in FIFO order; after the pixel
 //! is rendered, every remaining entry increments `elapsed` by 1.

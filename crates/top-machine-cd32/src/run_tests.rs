@@ -487,7 +487,7 @@ fn in_flight_lisa_pipeline_round_trips_through_state_file() {
             0x100,
             &[
                 0x50F9, 0x00DF, 0xF180, // ST COLOR00 -> 0xFFFF (0x00FF_FFFF)
-                0x50F9, 0x00DF, 0xF108, // ST BPLCON4 -> 0xFFFF
+                0x50F9, 0x00DF, 0xF10C, // ST BPLCON4 -> 0xFFFF
                 0x4E72, 0x2700, // STOP #$2700
             ],
         );
