@@ -339,8 +339,13 @@ impl NesBoard {
             | Self::Vrc6(_)
             | Self::Fds(_)
             | Self::Vrc7(_) => None,
-            Self::Tier2(board) if board.qta_work().is_some() => board.qta_work_mut(),
-            Self::Tier2(board) => board.datach_memory_mut(),
+            Self::Tier2(board) => {
+                if board.qta_work().is_some() {
+                    board.qta_work_mut()
+                } else {
+                    board.datach_memory_mut()
+                }
+            }
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
         }
