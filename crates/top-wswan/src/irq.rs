@@ -132,6 +132,18 @@ impl Controller {
         self.latch_levels();
     }
 
+    /// Vector base written to port `0xB0`, bits 7..3.
+    #[must_use]
+    pub const fn base(&self) -> u8 {
+        self.base
+    }
+
+    /// Current asserted level-source lines (bits 0, 2 and 3).
+    #[must_use]
+    pub const fn levels(&self) -> u8 {
+        self.levels
+    }
+
     /// Read of port `0xB2`.
     #[must_use]
     pub const fn enable(&self) -> u8 {

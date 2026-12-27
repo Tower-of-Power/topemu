@@ -84,6 +84,13 @@ impl Timer {
         self.counter
     }
 
+    /// Whether a disabled counter standing at one has already raised its
+    /// single interrupt.
+    #[must_use]
+    pub const fn stalled(&self) -> bool {
+        self.stalled
+    }
+
     /// One tick. Returns `true` when the interrupt is raised.
     ///
     /// - A counter at zero does nothing: after power-on the timer acts as if

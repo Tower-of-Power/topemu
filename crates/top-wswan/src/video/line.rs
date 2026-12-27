@@ -155,7 +155,8 @@ fn sprite_line(
 
 /// The light of a panel shade, 0 lightest to 15 darkest, as a grey in the form
 /// of a colour word.
-const fn grey(shade: u8) -> u16 {
+#[must_use]
+pub const fn grey(shade: u8) -> u16 {
     (15 - (shade & 0x0F) as u16) * 0x111
 }
 

@@ -316,4 +316,22 @@ impl Interface {
     pub fn interrupt(&self, _time: u64) -> bool {
         self.clock.as_ref().is_some_and(S3511a::int_low)
     }
+
+    /// Port `0xCA` status byte without advancing the clock or changing state.
+    #[must_use]
+    pub const fn peek_status(&self) -> u8 {
+        self.command | ((self.ready as u8) << 7)
+    }
+
+    /// Port `0xCB` data latch without advancing the clock or clearing ready.
+    #[must_use]
+    pub const fn peek_data(&self) -> u8 {
+        self.data
+    }
+
+    /// Whether a serial RTC transaction is currently in progress.
+    #[must_use]
+    pub const fn busy(&self) -> bool {
+        !matches!(self.phase, Phase::Idle)
+    }
 }

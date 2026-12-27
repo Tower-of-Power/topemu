@@ -11,10 +11,10 @@ pub mod sprite;
 pub mod tile;
 
 pub use beam::Beam;
-pub use line::{LINE_DOTS, compose_layers, dot_colour};
+pub use line::{LINE_DOTS, compose_layers, dot_colour, grey};
 pub use regs::{DisplayControl, IconLatch, LcdControl, LcdIcons, Registers};
 pub use sprite::{LineSprites, SPRITES_PER_LINE, SpriteEntry, select_line};
-pub use tile::{TileFormat, packed4_row, planar2_row, planar4_row};
+pub use tile::{TileFormat, decode_tile, packed4_row, planar2_row, planar4_row};
 
 use crate::system::SystemControl2;
 

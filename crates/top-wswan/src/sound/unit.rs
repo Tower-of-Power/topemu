@@ -206,6 +206,66 @@ impl Unit {
         self.clock
     }
 
+    /// Current main speaker volume level (0..=2 on ASWAN, 0..=3 on colour).
+    #[must_use]
+    pub const fn main_volume(&self) -> u8 {
+        self.main_volume
+    }
+
+    /// Running wave period counters of channels 1..4.
+    #[must_use]
+    pub const fn channel_timers(&self) -> [u16; 4] {
+        self.timers
+    }
+
+    /// Current wave table step (0..31) of channels 1..4.
+    #[must_use]
+    pub const fn channel_steps(&self) -> [u8; 4] {
+        self.steps
+    }
+
+    /// Most recently latched `[left, right]` outputs of channels 1..4.
+    #[must_use]
+    pub const fn channel_outputs(&self) -> [[u16; 2]; 4] {
+        self.outputs
+    }
+
+    /// Processor clocks elapsed toward the next sweep tick.
+    #[must_use]
+    pub const fn sweep_clock(&self) -> u16 {
+        self.sweep_clock
+    }
+
+    /// Sweep ticks remaining before the next frequency step.
+    #[must_use]
+    pub const fn sweep_timer(&self) -> u8 {
+        self.sweep_timer
+    }
+
+    /// Pending Hyper Voice `[left, right]` input sample bytes.
+    #[must_use]
+    pub const fn hyper_voice_samples(&self) -> [u8; 2] {
+        self.voice_samples
+    }
+
+    /// Next stereo side (0 left, 1 right) for Hyper Voice input.
+    #[must_use]
+    pub const fn hyper_voice_side(&self) -> u8 {
+        self.voice_side as u8
+    }
+
+    /// Sample clocks remaining until the next Hyper Voice output update.
+    #[must_use]
+    pub const fn hyper_voice_timer(&self) -> u8 {
+        self.voice_timer
+    }
+
+    /// Sum of all four channel outputs for one side (`0` left, `1` right).
+    #[must_use]
+    pub fn side_sum(&self, side: usize) -> u16 {
+        self.side(side)
+    }
+
     /// The sound button of the console: one level down, and from silence back
     /// to the loudest. It does nothing while the headphones are in, and port
     /// `0x9E` does not show it.

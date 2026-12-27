@@ -30,7 +30,7 @@ use crate::{
     timer::Timer,
     video::{
         LINE_DOTS, Registers, ScreenCell, SpriteEntry, VideoMode, cell_address,
-        colour_palette_address, compose_layers, dot_colour, is_transparent,
+        colour_palette_address, compose_layers, decode_tile, dot_colour, grey, is_transparent,
         line::RAM_BYTES,
         mono_palette_entry, mono_palette_write_mask, packed4_row, planar2_row, planar4_row,
         select_line, shade,
@@ -1622,4 +1622,62 @@ fn flash_erase() {
     assert_eq!(bench.read(0x7_0000) & 0x88, 0x08);
     bench.time += 1;
     assert_eq!(bench.read(0x7_0000), 0x5A);
+}
+
+#[test]
+fn decode_tile_all_formats_and_grey_shade_conversion() {
+    let mut ram: Box<[u8; RAM_BYTES]> = vec![0; RAM_BYTES].try_into().unwrap();
+    // Tile 1 in 2bpp planar at 0x2010: row 0 has plane0 = 0xAA, plane1 = 0xCC.
+    ram[0x2010] = 0xAA;
+    ram[0x2011] = 0xCC;
+    let planar2 = decode_tile(&ram, TileFormat::Planar2, 1);
+    assert_eq!(&planar2[..8], &[3, 2, 1, 0, 3, 2, 1, 0]);
+    assert!(planar2[8..].iter().all(|&p| p == 0));
+
+    // Tile 2 in 4bpp planar at 0x4040: row 7 at 0x4040 + 7 * 4 = 0x405C.
+    ram[0x405C] = 0x80;
+    ram[0x405D] = 0x40;
+    ram[0x405E] = 0x20;
+    ram[0x405F] = 0x10;
+    let planar4 = decode_tile(&ram, TileFormat::Planar4, 2);
+    assert_eq!(&planar4[56..64], &[1, 2, 4, 8, 0, 0, 0, 0]);
+
+    // Tile 3 in 4bpp packed at 0x4060: row 0 = [0x12, 0x34, 0x56, 0x78].
+    ram[0x4060..0x4064].copy_from_slice(&[0x12, 0x34, 0x56, 0x78]);
+    let packed4 = decode_tile(&ram, TileFormat::Packed4, 3);
+    assert_eq!(&packed4[..8], &[1, 2, 3, 4, 5, 6, 7, 8]);
+
+    // Grey shade conversion: 0 is white (0x0FFF), 15 is black (0x0000).
+    assert_eq!(grey(0), 0x0FFF);
+    assert_eq!(grey(15), 0x0000);
+    assert_eq!(grey(5), 0x0AAA);
+}
+
+#[test]
+fn pure_inspection_getters_do_not_mutate_units() {
+    let mut controller = Controller::default();
+    controller.write_base(0x28);
+    controller.write_enable(Source::SerialReceive.mask());
+    controller.set_level(Source::SerialReceive, true);
+    let irq_before = controller;
+    assert_eq!(controller.base(), 0x28);
+    assert_eq!(controller.levels(), Source::SerialReceive.mask());
+    assert_eq!(controller, irq_before);
+
+    let mut port = SerialPort::default();
+    port.write_control(0xC0);
+    port.receive(0xA5);
+    let serial_before = port;
+    assert_eq!(port.control(), 0xC0);
+    assert_eq!(port.receive_buffer(), 0xA5);
+    assert!(port.status().receive_ready());
+    assert_eq!(port, serial_before);
+
+    let mut clock = Interface::new(Some(new_clock()));
+    clock.write_command(0x15, 0);
+    let rtc_before = clock;
+    assert!(clock.busy());
+    assert_eq!(clock.peek_status(), 0x15);
+    assert_eq!(clock.peek_data(), 0);
+    assert_eq!(clock, rtc_before);
 }

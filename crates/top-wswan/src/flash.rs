@@ -210,6 +210,24 @@ impl Flash {
         self.program.is_none() && self.erase.is_none() && self.codes.is_none()
     }
 
+    /// Whether a byte program operation is active.
+    #[must_use]
+    pub const fn is_programming(&self) -> bool {
+        self.program.is_some()
+    }
+
+    /// Whether a sector or chip erase operation is active (including suspended).
+    #[must_use]
+    pub const fn is_erasing(&self) -> bool {
+        self.erase.is_some()
+    }
+
+    /// Whether fast unlock-bypass mode is enabled.
+    #[must_use]
+    pub const fn is_fast(&self) -> bool {
+        self.fast
+    }
+
     /// Completes what is over at `time`.
     pub fn run(&mut self, time: u64, memory: &mut MemBlock) {
         if let Some(program) = self.program

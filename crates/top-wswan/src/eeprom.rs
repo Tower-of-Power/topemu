@@ -158,6 +158,12 @@ impl Port {
         self.read_data
     }
 
+    /// Last data word written to the port latch.
+    #[must_use]
+    pub const fn write_data_latch(&self) -> u16 {
+        self.write_data
+    }
+
     /// Write of the data port.
     pub fn write_data(&mut self, value: u16) {
         self.write_data = value;
@@ -190,6 +196,12 @@ impl Port {
     #[must_use]
     pub const fn protected(&self) -> bool {
         self.flags & FLAG_PROTECT != 0
+    }
+
+    /// Whether writes to the EEPROM array are currently enabled.
+    #[must_use]
+    pub const fn write_enabled(&self) -> bool {
+        self.flags & FLAG_WRITE_ENABLED != 0
     }
 
     /// Whether the interface can be in this state.
