@@ -615,6 +615,8 @@ impl Devices {
     /// Carry the outputs of the chips to whoever sees them, after an event and
     /// after an access.
     pub fn sync(&mut self) {
+        let tick = self.tick(self.hw.board.now);
+        self.hw.board.sound.drive(self.time, &self.hw.scsp, tick);
         let sound = self.hw.scsp.main_interrupt();
         if sound && !self.hw.board.sound_line {
             self.scu.raise(Source::SoundRequest);

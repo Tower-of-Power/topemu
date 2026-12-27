@@ -39,6 +39,7 @@ fn every_instance_is_registered_in_path_order() {
     }
 
     file::assert_locked_layout(BOARD_CHUNK, 5, file::layout::<BoardV5>());
+    file::assert_locked_layout(BOARD_CHUNK, 6, file::layout::<BoardV6>());
     let machine = machine(&vec![0; BOOT_ROM_BYTES as usize]);
     let mut seen = Witness::default();
     Machine::visit(&mut machine.scalars(), &mut seen).unwrap();
