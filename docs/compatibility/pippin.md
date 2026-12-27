@@ -15,11 +15,11 @@ user-supplied ROM and retail media are tested.
 
 ## Console models and regions
 
-| Model | Region | Known ROM revisions | On-board RAM | TopEmu status |
+| Model | Region | Observed / reported ROM revisions | On-board RAM | TopEmu status |
 | --- | --- | --- | --- | --- |
-| Bandai Pippin Atmark (`PA-82001`) | Japan (1996, NTSC/VGA) | Golden Master, 1.0, 1.2, 1.3 | 5 MiB main RAM (4 MiB + 1 MiB banks) + 1 MiB frame buffer (6 MiB combined) | Modelled in host session (**synthetic only; retail boot unverified**) |
-| Bandai Pippin @WORLD | United States (1996, NTSC/VGA) | 1.2, 1.3 | Unconfirmed (6 MiB vs. 8 MiB reported: [U-5022](../unknowns/U-5022-pippin-ram-per-model.md)) | Refused at launch pending `M-14` and `U-5022` |
-| Katz Media KMP 2000 | Europe and Canada (1997, PAL/NTSC/VGA) | 1.3 (optional external 50-pin SCSI) | Unconfirmed (8 MiB reported: [U-5022](../unknowns/U-5022-pippin-ram-per-model.md)) | Refused at launch pending `M-14` and `U-5022` |
+| Bandai Pippin Atmark (`PA-82001`) | Japan (1996, NTSC/VGA) | `1.3` observed in Open Firmware ([README.md §2.9](../research/pippin/README.md#29-firmware)); `1.0` / `1.2` (`secondary`, unverified per-model pairing; `golden-master` is a pre-release flash image) | 5 MiB main RAM (4 MiB + 1 MiB banks) + 1 MiB frame buffer (6 MiB combined) | Modelled in host session (**synthetic only; retail boot unverified**); `pippin.rom` accepts any of the 4 catalogued revisions |
+| Bandai Pippin @WORLD | United States (1996, NTSC/VGA) | `1.2` observed in Open Firmware ([README.md §2.9](../research/pippin/README.md#29-firmware)); `1.3` (`secondary`, unverified per-model pairing) | Unconfirmed (6 MiB vs. 8 MiB reported: [U-5022](../unknowns/U-5022-pippin-ram-per-model.md)) | Refused at launch pending `M-14` and `U-5022` |
+| Katz Media KMP 2000 | Europe and Canada (1997, PAL/NTSC/VGA) | `1.3` (`secondary`, [README.md §2.10](../research/pippin/README.md#210-models-regions-and-library); optional external 50-pin SCSI) | Unconfirmed (8 MiB reported: [U-5022](../unknowns/U-5022-pippin-ram-per-model.md)) | Refused at launch pending `M-14` and `U-5022` |
 
 ## What is implemented (synthetic verification only)
 
@@ -39,12 +39,14 @@ user-supplied ROM and retail media are tested.
   video memory stays at 1 MiB (`6` to `22 MiB` combined). Synthetic programs
   probe the installed banks; verification against the retail ROM's sizing
   routine remains part of `M-5` ([U-5022](../unknowns/U-5022-pippin-ram-per-model.md)).
-- **Video and audio.** Progressive VGA scan-out (8-bit indexed CLUT and 16-bit
-  1-5-5-5 direct colour) with the vertical-blank interrupt (`0x1C`,
+- **Video and audio.** Progressive VGA scan-out (8-bit indexed CLUT
+  `Depth::Indexed8` and 16-bit big-endian 1-5-5-5 `Depth::Direct15` in
+  `crates/top-pippin/src/video.rs`) with the vertical-blank interrupt (`0x1C`,
   [U-5023](../unknowns/U-5023-pippin-video-interrupt.md)), plus 44.1 kHz
-  16-bit stereo AWACS output mixed with CD-DA audio tracks. Interlaced
-  NTSC/PAL television output and the vertical convolution filter (`B-21`) are
-  not implemented and are explicitly refused
+  16-bit stereo AWACS codec output mixed with CD-DA audio tracks and resampled
+  to the 48 kHz host output grid. Interlaced scan modes (`Unmodelled::Interlaced`)
+  and NTSC/PAL television output with the vertical convolution filter (`B-21`)
+  are not implemented and are explicitly refused
   ([U-5040](../unknowns/U-5040-pippin-video-timing.md),
   [U-5041](../unknowns/U-5041-pippin-convolution-filter.md)).
 - **Console saves and real-time clock (`P-12`).** Persistent console-owned

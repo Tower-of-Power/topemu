@@ -15,11 +15,14 @@
 ## 1. Decision in brief
 
 1. **RetroAchievements: not applicable / disabled today.** Upstream
-   `RetroAchievements/rcheevos` `v12.5.0`
-   (`crates/top-rcheevos/vendor/rcheevos/include/rc_consoles.h:14-106`) defines
-   **no console ID**, **no memory region table**, and **no disc-hashing rule**
-   for Apple Pippin (the only Apple entry is `RC_CONSOLE_APPLE_II = 38`).
-   Accordingly, `top-host-api::AchievementConsole` has no Pippin variant and
+   `RetroAchievements/rcheevos` `v12.5.0` defines **no console ID**
+   (`crates/top-rcheevos/vendor/rcheevos/include/rc_consoles.h:14-102`),
+   **no memory region table**
+   (`crates/top-rcheevos/vendor/rcheevos/src/rcheevos/consoleinfo.c:1049`), and
+   **no disc-hashing rule**
+   (`crates/top-rcheevos/vendor/rcheevos/src/rhash/hash.c:1406`) for Apple
+   Pippin (the only Apple entry is `RC_CONSOLE_APPLE_II = 38`). Accordingly,
+   `top-host-api::AchievementConsole` has no Pippin variant and
    `top-session::PippinSession` does not implement `AchievementMemory`.
 2. **Cheats: not implemented today (`cheats=None`).** Pippin has no cartridge
    slot and no period cheat device (no Game Genie, no Pro Action Replay).
@@ -41,7 +44,7 @@ The PowerPC 603 translates instruction fetches and data accesses independently
 when `MSR[IR]` or `MSR[DR]` is enabled, consulting 4 IBAT / 4 DBAT pairs first
 and then 16 segment registers plus software-loaded 64-entry two-way TLBs
 (`ITLB`/`DTLB` miss vectors `0x1000`, `0x1100`, `0x1200`; `tlbld` / `tlbli`).
-See `crates/top-session/src/pippin/debug.rs:74-120` for TopEmu's passive
+See `crates/top-session/src/pippin/debug.rs:85-129` for TopEmu's passive
 translation path.
 
 This creates a fundamental mismatch with flat-memory achievement and cheat
@@ -64,10 +67,15 @@ engines:
 
 ### 2.2 System 7.5.2 dynamic heap relocation and mixed 68k/PowerPC execution
 
-Every retail Pippin disc boots its own stripped-down Macintosh System 7.5.2
-System Folder and launches a Macintosh application (native PowerPC CFM code,
-68LC040-emulated code, or mixed-mode). As documented in TopEmu's passive
-Macintosh debugger (`crates/top-session/src/pippin/debug/mac.rs:1-61`):
+Secondary documentation reports that retail Pippin discs boot a stripped-down
+Macintosh System 7.5.2 System Folder and launch Macintosh applications
+([README.md](README.md#1-what-the-machine-is),
+[disc-layout.md](disc-layout.md#1-overall-disc-layout); `secondary`,
+unverified on retail media) atop a 4 MiB PowerPC Macintosh Toolbox ROM with a
+68LC040 user-mode emulator ([README.md](README.md#1-what-the-machine-is);
+`secondary`). Under Classic Mac OS, documented in Apple's *Inside Macintosh*
+and inspected passively by `crates/top-session/src/pippin/debug/mac.rs:1-66`
+(`official` for OS structure definitions):
 
 - Fixed low-memory globals (`0x0000..0x1DFF`) hold OS pointers (`MemTop`,
   `BufPtr`, `HeapEnd`, `TheZone`, `ApplLimit`, `SysZone`, `ApplZone`,
@@ -79,14 +87,18 @@ Macintosh debugger (`crates/top-session/src/pippin/debug/mac.rs:1-61`):
 - Relocatable blocks (`Handle` → master pointer → block payload) move in memory
   whenever the Memory Manager compacts or purges a zone (`_CompactMem`,
   `_PurgeMem`, `_MoveHHi`).
-- Even non-relocatable pointers and A5-world bases shift across:
-  - Different discs (each disc ships its own System Folder extensions, drivers,
-    and Toolbox patches);
-  - Different ROM revisions (`golden-master`, `1.0`, `1.2`, `1.3`), which
-    allocate different NanoKernel/Toolbox footprints;
-  - Different installed memory sizes (`pippin.expansion`: `none`, `2mib`,
-    `4mib`, `8mib`, `16mib`), which move `MemTop`, `BufPtr`, `ApplZone`,
-    `ApplLimit`, and `CurrentA5`.
+- Even non-relocatable pointers and A5-world bases can shift across launches
+  (inferred from Classic Mac OS memory management; unverified on Pippin retail
+  media):
+  - Across discs, where each bootable disc supplies its own System Folder
+    (`secondary`, [README.md](README.md#1-what-the-machine-is)) and may load
+    different extensions or drivers;
+  - Across ROM revisions (`golden-master`, `1.0`, `1.2`, `1.3`), which may
+    produce different system-heap and Toolbox memory footprints;
+  - Across installed memory sizes (`pippin.expansion`: `none`, `2mib`, `4mib`,
+    `8mib`, `16mib`), which change available physical RAM and therefore shift
+    high-memory boundaries (`MemTop`, `BufPtr`, `ApplLimit`, and stack/A5
+    placement).
 
 **Practical impact:**
 
@@ -101,10 +113,12 @@ Macintosh debugger (`crates/top-session/src/pippin/debug/mac.rs:1-61`):
   space matches the exact 32-bit pointer domain those guest pointers target,
   and still breaks whenever a relocatable block is purged or its layout depends
   on undocumented Modern Memory Manager internals.
-- **Code patching in RAM is unsafe:** the 603 has separate 8 KiB instruction
-  and data caches (`icbi`), and the ROM's 68k emulator maintains dynamic
-  translation / code state in RAM. Overwriting RAM bytes from outside the CPU
-  does not guarantee coherent code modification.
+- **Code patching in RAM is unsafe:** the PowerPC 603 has separate 8 KiB
+  instruction and data caches (`icbi`, `manual` in
+  [README.md](README.md#21-processor)), and if the guest ROM's 68k emulator
+  retains cached/translated state in RAM (inferred from PowerPC Macintosh
+  68k-emulator behaviour; unverified on Pippin retail ROMs), overwriting RAM
+  bytes from outside the CPU does not guarantee coherent code modification.
 
 ### 2.3 Sparse physical RAM banks and Memory Expansion (2–16 MiB)
 
@@ -123,8 +137,8 @@ physical RAM is arranged into four 16 MiB Aspen bank windows, separate from the
 | `0xF000_0000..=0xF00F_FFFF` | Video | 1 MiB | 1 MiB | 1 MiB | 1 MiB | 1 MiB |
 
 (@WORLD and KMP 2000 on-board bank layouts remain open in
-[U-5022](../../unknowns/U-5022-pippin-ram-per-model.md); the chipset ceiling is
-cited as 32 MiB and OS ceiling as 37 MiB in [README.md](README.md#22-memory).)
+[U-5022](../../unknowns/U-5022-pippin-ram-per-model.md); secondary sources cite
+a 32 MB chipset ceiling and 37 MB OS ceiling in [README.md](README.md#22-memory).)
 
 Two layout facts matter directly for any future memory map:
 
@@ -149,7 +163,8 @@ emulator store multi-byte integers **big-endian** in `Memory::ram()`. Any
 future `top-cheats` word patch must write big-endian bytes, and any future
 `AchievementMemory` implementation must specify its exact byte-order rule
 against upstream `rcheevos` conformance tests (avoiding silent endianness
-mismatches of the kind settled for 68000 consoles in `U-0082`).
+mismatches of the kind settled for 68000 consoles in
+[U-0082](../../unknowns/U-0082-ra-md-achievement-byte-order.md)).
 
 ### 2.5 Disc identity and ROM authentication
 
@@ -176,7 +191,7 @@ TopEmu enforces one uniform integrity gate across all families
 
 | Claim | Current Pippin status | Governing rules |
 | --- | --- | --- |
-| `Hardcore` | **Unavailable** (no RA console ID, no `AchievementMemory`, no RAdmin approval) | If ever enabled: confirmed frame cuts only; cold boot on Casual→Hardcore (`RC_CLIENT_EVENT_RESET`); non-silent refusal of user state loads, rewind, cheats, memory edits, debugger probes (`P-6`–`P-9` detached before entry), slow motion, frame advance, run-ahead (`U-3201`), and machine-altering options; pause gated by `rc_client_can_pause`. |
+| `Hardcore` | **Unavailable** (no RA console ID, no `AchievementMemory`, no RAdmin approval) | If ever enabled: confirmed frame cuts only; cold boot on Casual→Hardcore (`RC_CLIENT_EVENT_RESET`); non-silent refusal of user state loads, rewind, cheats, memory edits, debugger probes (`P-6`–`P-9` detached before entry), slow motion, frame advance, run-ahead ([U-3201](../../unknowns/U-3201-ra-hardcore-run-ahead-policy.md)), and machine-altering options; pause gated by `rc_client_can_pause`. |
 | `Ranked` | **Unavailable** (no netplay transport or integrity gate wired on `PippinSession` yet) | Same purity and pace rules as `Hardcore`, using confirmed peer inputs; any desync or foreign state load ends the claim. |
 | `Verify` | **Deterministic replay foundation present (`M-12`)** (`CAPS.determinism_claim = true`, TOPM replay checks state hashes and AV digests); full `IntegrityClaim` session gate wiring remains future work | Headless replay from power-on (or reproducible checkpoint) with sealed movie input; pace unrestricted; passive trace-only inspection allowed (`Verify` exception in ADR-0005 §10.2); `MachineAltering` entries (including any future cheats) unconditionally refused. |
 
@@ -205,9 +220,12 @@ Specific Pippin launch items under ADR-0005 §10.3 & §10.5:
   probe or memory viewer must still be refused per ADR-0005 §10.3.
 - **Any future cheats:** Installing any non-empty cheat set (even a single-byte
   RAM patch) counts as `MachineAltering` / outside write in the session
-  integrity gate (`crates/top-cheats/src/lib.rs:36-41`) and must be refused
-  while `Hardcore`, `Ranked`, or `Verify` is active, and taint the epoch until
-  a clean cold boot.
+  integrity gate (`crates/top-cheats/src/lib.rs:36-41`). While `Hardcore`,
+  `Ranked`, or `Verify` is active, any request to install or enable cheats must
+  be refused non-silently without altering the active epoch (ADR-0005 §10.2
+  item 4, §10.3). A cheat active *before* entering a claim taints session
+  provenance, so entering any claim must force a clean cold boot with cheats
+  unloaded (ADR-0005 §10.2 item 2).
 
 ## 4. Concrete contract for future support
 
@@ -233,7 +251,7 @@ below are satisfied.
    never mutate guest RAM, TLB LRU/miss registers, or device registers, and
    must stop cleanly at `Region::BankHole`, unmapped banks, or end-of-map
    boundaries (following the passive read discipline of
-   `crates/top-session/src/pippin/debug.rs:183-206`).
+   `crates/top-session/src/pippin/debug.rs:193-214`).
 4. **Full integrity gate wiring:** Wire `IntegrityClaim` (`Hardcore`, `Ranked`,
    `Verify`) into `PippinSession` so debugger probes, state loads, rewind,
    frame advance, slow motion, and cheats are refused non-silently, and launch
@@ -254,13 +272,17 @@ If a future ticket adds local (non-Hardcore) RAM cheats for Pippin:
    - **Refuse** `Kind::GameGenie`, `Kind::Par`, and `Kind::Rom` (no cartridge
      code hardware; ROM is never patched per D5/D6; discs are read-only).
 2. **Explicit address domain (never ambiguous):**
-   - **Canonical physical RAM (required baseline):** Decode through
-     `top_pippin::map::decode` against the running console's fitted banks.
-     Permit writes **only** inside canonical `Region::Ram` offsets (excluding
-     `Region::BankHole`, bank sizing aliases at `0x40_0000`/`0xC0_0000`/`0xC0_1000`,
-     ROM `0xFFC0_0000..`, flash `0x4000_0000..`, frame buffer `0xF000_0000..`
-     unless explicitly opted in, and all MMIO devices). Refuse any multi-byte
-     write that crosses a bank boundary (matching `Memory::region`).
+   - **Canonical physical RAM (required baseline):** Check bank bounds
+     explicitly against the running console's fitted banks
+     (`bank < BANKS && (address % BANK_WINDOW) < banks[bank]`) in addition to
+     `top_pippin::map::decode`—because `decode` also returns `Region::Ram` for
+     the ROM sizing probe aliases at window offsets `0x40_0000`, `0xC0_0000`,
+     and `0xC0_1000` (`crates/top-pippin/src/map.rs:123-170`). Permit writes
+     **only** inside canonical fitted bank ranges (excluding `Region::BankHole`,
+     those sizing aliases, ROM `0xFFC0_0000..`, flash `0x4000_0000..`, frame
+     buffer `0xF000_0000..` unless explicitly opted in, and all MMIO devices).
+     Refuse any multi-byte write that crosses a bank boundary (matching
+     `Memory::region`).
    - **Effective/logical RAM (optional later extension, distinct syntax or
      explicit space tag):** If ever added to handle System 7.5.2 virtual
      memory, translate passively via the 603 MMU at field start without
@@ -276,16 +298,21 @@ If a future ticket adds local (non-Hardcore) RAM cheats for Pippin:
    - Apply RAM patches once per field at field start before guest execution
      through the normal `MemBlock` write barrier. Never serialize cheats into
      savestate images (matching `crates/top-cheats/src/lib.rs:25-41`).
-   - Enforce that any non-empty cheat set is refused under `Hardcore`,
-     `Ranked`, and `Verify` and taints the running session until cold boot.
+   - Enforce ADR-0005 §10.2–§10.3: refuse any request to install or enable
+     cheats while `Hardcore`, `Ranked`, or `Verify` is active (leaving the
+     active epoch untouched), and treat any cheat active prior to entry as
+     session taint requiring a clean cold boot with cheats unloaded.
    - Bind games-index cheat entries (`cheats-v1.schema.json`) to the verified
      disc fingerprint, and record the required `pippin.rom` revision and
      `pippin.expansion` size when a code depends on OS/heap placement.
 
 ## 5. References
 
-- `crates/top-rcheevos/vendor/rcheevos/include/rc_consoles.h:14-106` — `rcheevos`
-  `v12.5.0` console identifier list (no Pippin ID; `RC_CONSOLE_APPLE_II = 38`).
+- `crates/top-rcheevos/vendor/rcheevos/include/rc_consoles.h:14-102`,
+  `crates/top-rcheevos/vendor/rcheevos/src/rcheevos/consoleinfo.c:1049`, and
+  `crates/top-rcheevos/vendor/rcheevos/src/rhash/hash.c:1406` — `rcheevos`
+  `v12.5.0` console IDs, memory region dispatch, and buffer hashing (no Pippin
+  entry; `RC_CONSOLE_APPLE_II = 38`).
 - `crates/top-host-api/src/achievements.rs:13-88` — `AchievementConsole` and
   `AchievementMemory` contract.
 - `crates/top-cheats/src/lib.rs:1-41,242-390` — cheat engine determinism,
@@ -298,9 +325,9 @@ If a future ticket adds local (non-Hardcore) RAM cheats for Pippin:
 - `crates/top-session/src/pippin/mod.rs:69-76,493-556` — `PippinSession`
   capabilities, `pippin.expansion` (`EnhancementClass::Configuration`), and
   empty `MemoryMap`.
-- `crates/top-session/src/pippin/debug.rs:74-120,183-215,380-388` — passive 603
+- `crates/top-session/src/pippin/debug.rs:85-129,193-214,380-388` — passive 603
   MMU translation and read-only `Probe` discipline.
-- `crates/top-session/src/pippin/debug/mac.rs:1-61` — Classic Mac OS low-memory
+- `crates/top-session/src/pippin/debug/mac.rs:1-66` — Classic Mac OS low-memory
   globals, trap tables, and 24-bit/32-bit/Modern Memory Manager heap zones.
 - `crates/top-runtime/src/family/pippin.rs:53-100` — `pippin.rom`, console
   flash, parameter RAM, and Cuda RTC ownership.
