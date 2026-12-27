@@ -9,10 +9,10 @@ spec and its tests; the reference sources cited here may be read, never copied.
 
 - System / chip: `tdo` / cartridge on the 68-pin FMV connector (Woody bridge, C-Cube CL450, audio
   decoder, cartridge ROM)
-- Status: draft. Standalone Woody video input and CL450 interface. No machine connects them yet. Issue #903.
+- Status: draft. Standalone Woody register window, video input and CL450 interface. No machine connects them yet. Issue #903.
 - Sources: the survey in `crates/top-machine-tdo/src/pbus.rs` (register map section 8, behaviour
   section 11), the Panasonic FZ-1 Technical Guide and the C-Cube CL450 manual. Claims 1–14 use
-  the survey for vendor evidence. Claims 15–16 come directly from the Portfolio FMV drivers.
+  the survey for vendor evidence. Claims 15–17 come directly from the Portfolio FMV drivers.
 
 ## Behaviour
 
@@ -75,8 +75,14 @@ Word registers from `0x0340_C000` (claims 2, 5). Field layouts are in the survey
 | `30` | `FMVSTAT` | R/W | bit 0: interrupt pending, write to clear |
 | `34` / `38` | `DITHER1` / `DITHER2` | R/W | matrices for 16-bit pixels |
 
-A set and clear pair writes ones: `10` sets the bits written as 1, `14` clears them. How `ADDRREG`
-maps onto CL450 space is not documented (U-3740), and so are most `FMVCNTL` semantics (U-3743).
+A set and clear pair writes ones: `10` sets the bits written as 1, `14` clears them, and both
+offsets read back the current control word (claim 17). For indirect accesses, Portfolio writes
+`(reg >> 1) | (1 << 10)` to `ADDRREG` before reading or writing a CL450 internal register through
+`VIDREG` (low 16 bits), writes `byte_addr >> 1` with bit 10 clear to read low CL450 DRAM through
+`VIDREG`, writes the register index before accessing `AUDREG` (low 8 bits), and writes the ROM byte
+address (plus `byte_addr >> 1` to `LFSRREG`) before reading one ROM byte from `ROMREG` (claim 17).
+Window repetition, unmapped `ADDRREG` bits, `LFSRREG` side effects and most `FMVCNTL` hardware
+effects remain open (U-1077, U-3740, U-3743).
 
 ### 4. DMA and interrupts
 
@@ -95,7 +101,9 @@ audio: 16 bytes each way, claim 3). The thresholds at which it raises a request 
 (U-3743).
 
 The CL450 interrupt reaches the CPU through Woody, `UNCINT-` and CLIO secondary interrupt 2.
-Software clears it in three places: the CL450 (section 6), `FMVSTAT` and CLIO.
+Portfolio services CL450 video interrupts on that line without setting `FMVCNTL` bit 0, clearing
+the chip pin and host word 10 (section 6) and CLIO; `FMVSTAT` bit 0 and `FMVCNTL` bit 0 govern
+Woody's separate vertical sync interrupt (claim 17).
 
 ### 5. How the console's system software uses it
 
@@ -260,6 +268,7 @@ CPD9310013G0 (<https://3dodev.com/documentation/manuals_and_schematics>).
 | 14 | Error recovery | CL450 §12.3 (ERR), §15.2 | `official` |
 | 15 | Video payload count, presentation time and command acceptance before DMA | Portfolio OS, [CL450 reference 6](../../../crates/top-cl450/src/lib.rs) | `official (vendor source)` |
 | 16 | MADAM length minus four, independent first and last halfword skips and video input enable | Portfolio OS, [Woody references 1–2](../../../crates/top-tdo/src/fmv.rs) | `official (vendor source)` |
+| 17 | `FMVCNTL_S`/`C` readback, `ADDRREG` encoding for CL450/ROM/audio indirect ports and `FMVSTAT` vertical sync status | Portfolio OS, [Woody references 2, 6, 8–9](../../../crates/top-tdo/src/fmv.rs) | `official (vendor source)` |
 
 The CL450 manual covers program versions 2.00 to 2.FF. The version in the cartridge ROM is not
 known, so claims 10 and 12 to 14 describe the chip vendor's program and may not match it (U-3741).
@@ -292,7 +301,8 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
 ## Test expectations
 
 - Without a cartridge every access to the window aborts, and boot is unchanged (existing tests).
-- Identity, ROM port and set/clear registers: unit tests from section 3, tagged
+- Identity, ROM port, set/clear registers, indirect CL450 host accesses and vertical sync status:
+  unit tests from sections 3–4 (`crates/top-tdo/src/fmv/tests.rs`), tagged
   `official (vendor source)`.
 - CL450 host interface: ready word, command handshake, address increment, interrupt accumulation
   and FIFO status, as unit tests from section 6, tagged `official`.
