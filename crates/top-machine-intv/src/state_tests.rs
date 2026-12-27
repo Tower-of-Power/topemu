@@ -402,6 +402,56 @@ fn every_instance_is_registered_in_path_order_with_jlp_and_voice() {
     );
 }
 
+fn jlp_roundtrip_firmware() -> Firmware {
+    fn mvii(program: &mut Vec<u16>, reg: u16, value: u16) {
+        program.extend([0x0001, 0x02b8 | (reg & 7), value & 0x00ff, value >> 8]);
+    }
+    const fn mvo(src: u16, ptr: u16) -> u16 {
+        0x0240 | ((ptr & 7) << 3) | (src & 7)
+    }
+    const fn mvi(ptr: u16, dst: u16) -> u16 {
+        0x0280 | ((ptr & 7) << 3) | (dst & 7)
+    }
+
+    let mut program = Vec::new();
+    mvii(&mut program, 4, jlp::RAM_START);
+    mvii(&mut program, 0, 0x4242);
+    program.push(mvo(0, 4));
+    mvii(&mut program, 0, 0x9988);
+    program.push(mvo(0, 4));
+    mvii(&mut program, 4, 0x9f80);
+    mvii(&mut program, 0, 12);
+    program.push(mvo(0, 4));
+    mvii(&mut program, 0, 34);
+    program.push(mvo(0, 4));
+    mvii(&mut program, 1, jlp::REG_CRC_ACCUM);
+    mvii(&mut program, 0, 0x1357);
+    program.push(mvo(0, 1));
+    mvii(&mut program, 1, jlp::REG_CRC_DATA);
+    mvii(&mut program, 0, 0x2468);
+    program.push(mvo(0, 1));
+    mvii(&mut program, 1, jlp::REG_RNG);
+    program.push(mvi(1, 0));
+    mvii(&mut program, 1, jlp::REG_FLASH_RAM_ADDR);
+    mvii(&mut program, 0, jlp::RAM_START);
+    program.push(mvo(0, 1));
+    mvii(&mut program, 1, jlp::REG_FLASH_ROW);
+    mvii(&mut program, 0, 0);
+    program.push(mvo(0, 1));
+    mvii(&mut program, 1, jlp::REG_FLASH_WRITE);
+    mvii(&mut program, 0, jlp::MAGIC_FLASH_WRITE);
+    program.push(mvo(0, 1));
+    program.push(0x0000); // HLT
+
+    let mut executive = vec![0; 4096];
+    executive[..program.len()].copy_from_slice(&program);
+    Firmware {
+        executive: executive.into_boxed_slice(),
+        grom: vec![0; 2048].into_boxed_slice(),
+        extension: None,
+    }
+}
+
 #[test]
 fn jlp_launch_identity_validation_and_file_roundtrip() {
     let stock = launch(PROFILE, Some(cartridge(None)), 0);
@@ -423,28 +473,36 @@ fn jlp_launch_identity_validation_and_file_roundtrip() {
     refused(&jlp_a, |s| s.jlp.as_mut().unwrap().rng = 0);
     refused(&jlp_a, |s| s.jlp.as_mut().unwrap().ram_enabled = false);
 
-    // Full state file round-trip preserves JLP RAM, flash, CRC, math, and PRNG.
-    let firmware = Firmware {
-        executive: vec![0; 4096].into_boxed_slice(),
-        grom: vec![0; 2048].into_boxed_slice(),
-        extension: None,
-    };
-    let mut cart = jlp_cartridge(JlpMode::SwitchableOn, 1);
-    cart.write(jlp::RAM_START, 0x4242);
-    cart.write(jlp::RAM_START + 1, 0x9988);
-    cart.write(0x9f80, 12);
-    cart.write(0x9f81, 34);
-    cart.write(jlp::REG_CRC_ACCUM, 0x1357);
-    cart.write(jlp::REG_CRC_DATA, 0x2468);
-    let expected_crc = cart.read(jlp::REG_CRC_ACCUM).unwrap();
-    let _ = cart.bus_read(jlp::REG_RNG);
-    let next_rng = cart.read(jlp::REG_RNG).unwrap();
-    cart.write(jlp::REG_FLASH_RAM_ADDR, jlp::RAM_START);
-    cart.write(jlp::REG_FLASH_ROW, 0);
-    cart.write(jlp::REG_FLASH_WRITE, jlp::MAGIC_FLASH_WRITE);
+    // Run a CP1610 program after power-on so JLP RAM, flash, math, CRC, and PRNG
+    // are mutated live, then verify full savestate encode/decode round-trip.
+    let firmware = jlp_roundtrip_firmware();
+    let mut system = Intellivision::power_on(
+        PROFILE,
+        firmware.clone(),
+        Some(jlp_cartridge(JlpMode::SwitchableOn, 1)),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    crate::run::tests::run_to(&mut system, 1000);
+    assert!(system.machine().cpu().halted());
+    let expected_crc = jlp::crc16_step(0x1357, 0x2468);
+    let next_rng = system.machine().board().peek(jlp::REG_RNG);
+    assert_ne!(
+        next_rng,
+        jlp::JlpScalars::cold(JlpConfig {
+            mode: JlpMode::SwitchableOn,
+            flash_sectors: 1,
+        })
+        .peek(
+            JlpConfig {
+                mode: JlpMode::SwitchableOn,
+                flash_sectors: 1,
+            },
+            jlp::REG_RNG,
+        )
+        .unwrap()
+    );
 
-    let system =
-        Intellivision::power_on(PROFILE, firmware.clone(), Some(cart), NonZeroU64::MIN).unwrap();
     let mut scratch = system.state_scratch();
     let (bound, chunks) = system.intv_file_requirements(&mut scratch).unwrap();
     let mut buf = vec![0u8; bound];
