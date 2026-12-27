@@ -16,7 +16,7 @@
 use alloc::{vec, vec::Vec};
 
 use top_core::System;
-use top_state::{Slot, StateError, xxh64};
+use top_state::{Form, Slot, StateError, Stateful, xxh64};
 use top_time::{GamecomTimebase, Time};
 
 use crate::{
@@ -224,8 +224,22 @@ impl LinkedGamecom {
         {
             return Err(StateError::InvalidScalar);
         }
-        self.system
-            .gamecom_decode(image, &mut self.system.state_scratch())?;
+        let mut scratch = self.system.state_scratch();
+        self.system.access(&owner::KEY).replace_state(|state| {
+            top_state::decode_checked(
+                state,
+                Form::Positional,
+                image,
+                &mut scratch,
+                |s, params, cut| {
+                    Machine::validate_cut(s, params, cut)?;
+                    if *release != 0 && !s.registers_at_reset() {
+                        return Err(StateError::InvalidScalar);
+                    }
+                    Ok(())
+                },
+            )
+        })?;
         self.main = *main != 0;
         self.release = *release != 0;
         Ok(())

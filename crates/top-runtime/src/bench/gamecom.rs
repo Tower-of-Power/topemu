@@ -222,10 +222,14 @@ impl Seat for GamecomLinkSeat {
             [event] => event,
             _ => return Err(EventError::Unsupported),
         };
-        admit_path(self.cut(), event.at, DevicePath::port(0))?;
+        let path = match &event.kind {
+            HostEventKind::Device { path, .. } => *path,
+            _ => DevicePath::port(0),
+        };
+        admit_path(self.cut(), event.at, path)?;
         let mut held = self.machine().board().memory.inputs;
         match &event.kind {
-            HostEventKind::Device { path, input } if *path == DevicePath::port(0) => {
+            HostEventKind::Device { input, .. } if path == DevicePath::port(0) => {
                 CONSOLE.check(input)?;
                 held.keys = keys(input.actions);
             }
@@ -279,7 +283,12 @@ impl Seat for GamecomLinkSeat {
     fn restore(&mut self, image: &SeatImage) -> Result<(), StateError> {
         self.console
             .restore(&image.0)
-            .map_err(|_| StateError::Invalid)?;
+            .map_err(|error| match error {
+                top_core::StateError::Identity | top_core::StateError::Layout => {
+                    StateError::Incompatible
+                }
+                _ => StateError::Invalid,
+            })?;
         self.connector = Connector::default();
         Ok(())
     }

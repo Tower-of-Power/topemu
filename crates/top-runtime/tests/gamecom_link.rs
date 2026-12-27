@@ -10,8 +10,8 @@ use top_host_api::{
 };
 use top_runtime::bench::{GAMECOM_UART, GamecomLinkSeat, gamecom_link_cable};
 use top_workbench::{
-    Bench, BenchFile, BenchHost, HostSample, InputRouter, Instant, Schedule, Seat, SeatClock,
-    SeatFault, SeatIndex, SeatOutputs, SeatSink, TurnBound, TurnEnd, TurnOutcome,
+    Bench, BenchEvent, BenchFile, BenchHost, HostSample, InputRouter, Instant, Schedule, Seat,
+    SeatClock, SeatFault, SeatIndex, SeatOutputs, SeatSink, TurnBound, TurnEnd, TurnOutcome,
 };
 
 const LEFT: SeatIndex = SeatIndex(0);
@@ -373,6 +373,37 @@ fn gamecom_link_fault_replays_only_the_exclusive_prefix() {
 }
 
 #[test]
+fn gamecom_link_failed_transmitter_releases_the_peer_on_resume() {
+    let mut tx = send(0x14, 1, 0x55);
+    tx.push(0x2d); // Fault after the start bit and two data bits.
+    let mut bench = pair(&tx, &setup(0x0c, 1), Schedule::Speculative);
+    let mut host = Host::default();
+    turn(&mut bench, &mut host);
+    let report = bench.step(&mut host).unwrap();
+    assert!(matches!(
+        report.end,
+        TurnEnd::Failed(SeatFault::Reported(_))
+    ));
+    assert_eq!(report.seat, LEFT);
+    assert!(host.rollbacks > 0);
+    let receiver = bench.seat(RIGHT).unwrap();
+    assert_eq!(receiver.cut(), Time::gamecom(START + MOV + 1));
+    assert!(!receiver.machine().serial_pins().rx);
+    bench
+        .apply(BenchEvent::Reset {
+            seat: LEFT,
+            kind: ResetKind::Soft,
+        })
+        .unwrap();
+    turn(&mut bench, &mut host);
+    let receiver = bench.seat(RIGHT).unwrap();
+    assert!(receiver.machine().serial_pins().rx);
+    // The two retained bits are 1, 0. The released line supplies six ones.
+    assert_eq!(uart(receiver), [0xfd, 3, 8]);
+    assert_eq!(receiver.cut(), Time::gamecom(2 * NOMINAL_FIELD_TICKS));
+}
+
+#[test]
 fn gamecom_link_refuses_wrong_clocks_levels_bounds_and_checkpoints() {
     let mut cable = gamecom_link_cable([LEFT, RIGHT]).cable;
     let mut rx = seat(Model::Original, &[]);
@@ -390,9 +421,9 @@ fn gamecom_link_refuses_wrong_clocks_levels_bounds_and_checkpoints() {
     let saved = rx.checkpoint().unwrap();
     let mut broken = saved.clone();
     broken.0[8] ^= 1;
-    assert!(rx.restore(&broken).is_err());
+    assert_eq!(rx.restore(&broken), Err(StateError::Invalid));
     let foreign = seat(Model::PocketPro, &[]).checkpoint().unwrap();
-    assert!(rx.restore(&foreign).is_err());
+    assert_eq!(rx.restore(&foreign), Err(StateError::Incompatible));
     for at in [
         Time::gamecom(674),
         Time::ngp(675),
@@ -441,6 +472,17 @@ fn gamecom_link_releases_both_keys_and_stylus_when_rerouted() {
         console.admit(&[keys.clone(), stylus.clone()]),
         Err(EventError::Unsupported)
     );
+    let gap = HostEvent {
+        at: None,
+        kind: HostEventKind::Device {
+            path: DevicePath {
+                sockets: [0, 1, 0],
+                ..DevicePath::port(0)
+            },
+            input: DeviceInput::default(),
+        },
+    };
+    assert_eq!(console.admit(&[gap]), Err(EventError::Refused));
     assert_eq!(console.machine().board().memory.inputs, Inputs::NONE);
     console.admit(&[keys]).unwrap();
     console.admit(&[stylus]).unwrap();
