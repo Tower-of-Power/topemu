@@ -53,7 +53,7 @@ impl Board {
             return;
         };
         self.sync_video(at, sink);
-        let (target, _) = Self::resolve_dma(operand.memory_address);
+        let (target, _) = self.resolve_dma(operand.memory_address);
         self.wires.dma_cycle = Some(DmaCycle {
             end: self
                 .cycle_clocks(target, false)
@@ -76,7 +76,7 @@ impl Board {
             return;
         }
         debug_assert_eq!(operand.device, Device::Acknowledged);
-        let (target, address) = Self::resolve_dma(operand.memory_address);
+        let (target, address) = self.resolve_dma(operand.memory_address);
         let word = operand.word;
         let stored = self.cdic.memory_word(chip);
         let shift = if word || chip & 1 != 0 { 0 } else { 8 };

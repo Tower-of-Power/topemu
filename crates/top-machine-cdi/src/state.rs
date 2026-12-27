@@ -5,6 +5,7 @@
 use top_bus::{CycleKind, RecordPhase, SampleAt, Size, Transaction};
 use top_cdi::{
     board::ADDRESS_MASK,
+    dvc,
     slave::{POINTER_MAX_X, POINTER_MAX_Y},
 };
 use top_cdic::Cdic;
@@ -25,6 +26,7 @@ use crate::{
         self, BOARD_PATH, Board, Config, POLL_PERIOD, Pointer, SLAVE_PERIOD, SlaveUnit, Target,
         Wires,
     },
+    cartridge::DVC_PATH,
     drive::Tray,
     machine::{Machine, POSITIONAL_REVISION, Parameters, Processor, REGISTERS, processor},
     sound::{AUDIO_PATH, SoundState},
@@ -62,6 +64,8 @@ pub struct BoardScalars {
     pub(crate) audio: SoundState,
     #[id(10)]
     pub(crate) drive: Tray,
+    #[id(11)]
+    pub(crate) cartridge: dvc::State,
 }
 
 macro_rules! instances {
@@ -76,6 +80,7 @@ macro_rules! instances {
         $visit!(pointer_one, POINTER_PATHS[0], *b"CIPT", 1);
         $visit!(pointer_two, POINTER_PATHS[1], *b"CIPT", 1);
         $visit!(battery, BATTERY_PATH, M48t08::CHUNK, M48t08::VERSION);
+        $visit!(cartridge, DVC_PATH, *b"CIDV", 1);
         $visit!(audio, AUDIO_PATH, *b"CIAU", 2);
     };
 }
@@ -88,7 +93,13 @@ const fn passed(cut: u64, period: u64) -> u64 {
 /// Whether a granted cycle agrees with itself: who answers belongs to the
 /// address, and the length to the charge. It does not ask whether the MMU, the
 /// overlay and the video timing of the grant would have given this cycle.
-fn granted_valid(record: &Transaction, physical: u32, clock: u64, cut: u64) -> bool {
+fn granted_valid(
+    record: &Transaction,
+    physical: u32,
+    clock: u64,
+    cut: u64,
+    cartridge: dvc::State,
+) -> bool {
     let req = record.req();
     let timing = record.timing();
     let Some(target) = Target::from_id(record.target()) else {
@@ -100,7 +111,7 @@ fn granted_valid(record: &Transaction, physical: u32, clock: u64, cut: u64) -> b
         _ if matches!(req.kind, CycleKind::Pin | CycleKind::Iack) => false,
         Target::OnChip => map::is_on_chip(req.addr, req.fc & 4 != 0) && physical == req.addr,
         Target::Refused => physical == req.addr & ADDRESS_MASK,
-        external => Target::of_external(physical) == external,
+        external => Target::of_external(physical, cartridge) == external,
     };
     // Only an address that nobody answers can hold the bus for ever.
     let length = match timing.end {
@@ -116,7 +127,7 @@ fn granted_valid(record: &Transaction, physical: u32, clock: u64, cut: u64) -> b
         && req.size != Size::Long
 }
 
-fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64) -> bool {
+fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64, cartridge: dvc::State) -> bool {
     let clock = grid.processor_clock();
     let at = &wires.at;
     // The grids run by themselves; the other devices may lag behind.
@@ -136,7 +147,7 @@ fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64) -> bool {
             RecordPhase::Idle => true,
             RecordPhase::Posted => wires.dma_cycle.is_some(),
             RecordPhase::Granted => {
-                granted_valid(record, wires.physical, clock, cut)
+                granted_valid(record, wires.physical, clock, cut, cartridge)
                     && due(record.pending_effect())
                     && wires.dma_cycle.is_none()
                     && !wires.locked
@@ -181,6 +192,7 @@ impl Board {
             battery,
             audio: self.sound.state,
             drive: self.drive.tray,
+            cartridge: self.cartridge_state(),
         }
     }
 
@@ -195,6 +207,9 @@ impl Board {
         self.battery.load_scalars(&s.battery);
         self.sound.state = s.audio;
         self.drive.tray = s.drive;
+        if let Some(dvc) = &mut self.cartridge {
+            dvc.state = s.cartridge;
+        }
     }
 
     /// Whether a board can hold these scalars at some cut.
@@ -208,7 +223,11 @@ impl Board {
         M48t08::validate(&s.battery, &())?;
         let (x, y) = s.slave.messages.pointer();
         let idle = |pointer: &Pointer| pointer.connected || *pointer == Pointer::UNPLUGGED;
-        if x <= POINTER_MAX_X && y <= POINTER_MAX_Y && idle(&s.pointer_one) && idle(&s.pointer_two)
+        if x <= POINTER_MAX_X
+            && y <= POINTER_MAX_Y
+            && idle(&s.pointer_one)
+            && idle(&s.pointer_two)
+            && s.cartridge.is_valid()
         {
             Ok(())
         } else {
@@ -232,7 +251,7 @@ impl Board {
         let at = &s.wires.at;
         let mut video = Mcd212::new();
         video.load_scalars(&s.video);
-        let valid = wires_valid(grid, &s.wires, cut.edge)
+        let valid = wires_valid(grid, &s.wires, cut.edge, s.cartridge)
             && s.audio.is_valid(cut.edge)
             && board::next_line(grid, &video, at.video) >= cut.edge
             && board::next_serial(grid, &s.on_chip, at.serial).is_none_or(|at| at >= cut.edge)
@@ -247,6 +266,9 @@ impl Board {
     /// The memories, in the order of their identities.
     pub fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         self.dram.iter().for_each(&mut f);
+        if let Some(dvc) = &self.cartridge {
+            dvc.blocks(&mut f);
+        }
         f(&self.sound.samples);
         self.cdic.blocks(&mut f);
         self.battery.blocks(&mut f);
@@ -254,6 +276,9 @@ impl Board {
 
     pub fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         self.dram.iter_mut().for_each(&mut f);
+        if let Some(dvc) = &mut self.cartridge {
+            dvc.blocks_mut(&mut f);
+        }
         f(&mut self.sound.samples);
         self.cdic.blocks_mut(&mut f);
         self.battery.blocks_mut(&mut f);
@@ -329,7 +354,8 @@ impl Stateful for Machine {
 
     fn validate(s: &Self::Scalars, params: &Parameters) -> Result<(), StateError> {
         Board::validate(&s.board)?;
-        if !s.board.drive.is_valid(params.discs) {
+        if !s.board.drive.is_valid(params.discs) || s.board.cartridge.installed != params.cartridge
+        {
             return Err(StateError::InvalidScalar);
         }
         Processor::validate(&s.processor, &processor(params.config))
