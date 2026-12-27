@@ -578,6 +578,48 @@ fn bytes_have_lanes_and_the_gap_is_empty() {
 }
 
 #[test]
+fn a_change_on_reset_after_an_unanswered_access_cannot_rewind_ipl() {
+    // tst.w $200000 waits until the next reset.
+    let mut machine = held(&rom(false, |_| {}), &[0x4A79, 0x0020, 0]);
+    let time = machine.devices.time;
+    let period = time.sound_cpu_clock();
+    machine.devices.hw.board.sound.reset(time, true, 0);
+    sound_to(&mut machine, 512);
+    let hw = &mut machine.devices.hw;
+    let stalled = hw.sound_cpu.now();
+    assert!(stalled < 512 * period);
+    for offset in [0x424, 0x426, 0x428, 0x41E, 0x420] {
+        hw.scsp.write(offset, 0x20);
+    }
+    hw.board.sound.drive(time, &hw.scsp, 600 * period);
+    sound_to(&mut machine, 768);
+    let hw = &mut machine.devices.hw;
+    assert_eq!(hw.sound_cpu.now(), stalled);
+    let high = hw.board.sound.received();
+    assert_eq!((high.level, high.since), (7, 602 * period));
+
+    // Change the SCSP between audio runs. The reset edge is excluded
+    // from the first run, and the next two samples must qualify zero.
+    hw.board.sound.reset(time, true, 1024 * period);
+    hw.scsp.write(0x422, 0x20);
+    for clock in [1024, 1025] {
+        sound_to(&mut machine, clock);
+        let hw = &machine.devices.hw;
+        assert_eq!(hw.board.sound.received(), high);
+        assert!(
+            hw.board
+                .sound
+                .fits(time, hw.sound_cpu.now(), clock * period)
+        );
+    }
+    sound_to(&mut machine, 1026);
+    let hw = &machine.devices.hw;
+    let low = hw.board.sound.received();
+    assert_eq!((low.level, low.since, low.edge_id), (0, 1026 * period, 1));
+    assert!(hw.board.sound.fits(time, hw.sound_cpu.now(), 1026 * period));
+}
+
+#[test]
 fn an_access_that_nothing_answers_ends_with_a_reset() {
     // tst.w $200000
     let mut program = [0x4A79, 0x0020, 0x0000].to_vec();

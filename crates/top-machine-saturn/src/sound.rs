@@ -255,6 +255,10 @@ impl SoundPins {
         let ahead = now.saturating_sub(tick) <= STEP_CLOCKS * period;
         let behind = tick.saturating_sub(now) <= time.sound_sample();
         let ipl = &self.ipl;
+        // A running CPU must not be able to issue a write before the
+        // last drive or sample. A posted wait resumes at reset.
+        let resume = now.max(reset.since);
+        let ordered = resume >= ipl.changed_at.edge && resume >= ipl.tap_edge;
         let levels = [ipl.level, ipl.prev, ipl.taps[0], ipl.seen, ipl.was];
         let driven = ipl.changed_at.edge / period;
         let sampled = ipl.tap_edge / period;
@@ -266,6 +270,7 @@ impl SoundPins {
         };
         line && edge(reset.since)
             && history
+            && (self.hung || ordered)
             && levels.into_iter().all(|level| level <= 7)
             && time.is_live(ipl.changed_at)
             && ipl.changed_at.edge <= tick
@@ -345,18 +350,17 @@ pub(crate) fn run_seen(
     seen: &mut impl FnMut(&CycleReq),
 ) {
     let period = time.sound_cpu_clock();
-    // A caller running the audio pair alone may have changed the SCSP
-    // between calls. The board drives its changes at their bus instants.
-    if cpu.now() < until && !pins.hung {
-        pins.drive(time, scsp, cpu.now());
-    }
-    while !pins.hung && cpu.now() < until {
+    while !pins.hung {
         // A posted access can leave the core far behind the board. Its
         // first new input is the reset that cancels the outstanding wait.
         let at = cpu.now().max(pins.reset.since);
         if at >= until {
             break;
         }
+        // The audio pair can run alone with SCSP changes between runs.
+        // Observe them at the first eligible poll, never at a stale wait.
+        // Board and CPU writes already drive the pins at their effects.
+        pins.drive(time, scsp, at);
         let (inputs, end) = pins.inputs(time, at, until);
         let mut bus = SoundBus {
             scsp,
@@ -548,6 +552,28 @@ mod tests {
             }
             assert_eq!(pins, split);
         }
+    }
+
+    #[test]
+    fn a_cpu_can_only_resume_at_or_after_the_last_drive_and_sample() {
+        let time = SaturnTimebase::new(SaturnStandard::Ntsc);
+        let period = time.sound_cpu_clock();
+        let mut pins = SoundPins::HELD;
+        let drive = 2 * period + 1;
+        pins.ipl
+            .drive(&time, &receiver(time), 7, Time::saturn(drive));
+        // The drive is newer than the last tap, even within one clock.
+        assert!(!pins.fits(time, 2 * period, drive));
+        assert!(pins.fits(time, 3 * period, drive));
+        let tick = 4 * period;
+        pins.advance(time, tick);
+        // Now the tap is newer than the drive.
+        assert!(!pins.fits(time, 3 * period, tick));
+        assert!(pins.fits(time, tick, tick));
+        pins.hung = true;
+        assert!(pins.fits(time, period, tick));
+        pins.reset(time, true, tick);
+        assert!(pins.fits(time, period, tick));
     }
 
     #[test]
