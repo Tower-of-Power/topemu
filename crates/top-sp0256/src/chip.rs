@@ -303,6 +303,18 @@ impl Sp0256 {
         Some(true)
     }
 
+    /// Command waiting for the sequencer, if the load latch is occupied.
+    #[must_use]
+    pub fn pending_command(&self) -> Option<u8> {
+        self.command_waiting.then_some(self.command)
+    }
+
+    /// Whether a return will use the address saved on the serial bus.
+    #[must_use]
+    pub const fn in_subroutine(&self) -> bool {
+        self.in_subroutine
+    }
+
     /// Checks the invariants a restored state must satisfy.
     ///
     /// # Errors

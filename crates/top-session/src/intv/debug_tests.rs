@@ -208,6 +208,60 @@ fn a_watchpoint_takes_a_word_address_and_has_the_word() {
 }
 
 #[test]
+fn speech_probe_distinguishes_the_pending_command_and_both_serial_cursors() {
+    let bare = session();
+    assert!(!bare.intv_speech_attached());
+    assert_eq!(bare.intv_speech(), Err(DebugError::Unavailable));
+
+    for command in [0_u8, 1] {
+        let mut fitted = crate::intv::tests::speech_session(true, u16::from(command));
+        assert!(fitted.intv_speech_attached());
+        let cold = fitted.intv_speech().unwrap();
+        assert!(cold.standby && cold.fifo.is_empty());
+        assert_eq!(cold.ports, [0, 0]);
+
+        // The CP1610 has loaded the three words and ALD, but the first
+        // converter edge has yet to take the command.
+        fitted
+            .step(StepUnit::RunTo {
+                master: CPU,
+                pc: 0x1010,
+            })
+            .unwrap();
+        stop(&mut fitted);
+        let pending = fitted.intv_speech().unwrap();
+        assert_eq!(pending.ports, [0x8000, 0]);
+        assert_eq!(pending.pending_command, Some(command));
+        assert!(!pending.standby);
+        assert_eq!(pending.fifo, [0x017f, 0x004e, 0]);
+        assert_eq!(pending.fifo_bit, 0);
+
+        // Line two has crossed exactly one edge. The same 22-bit load
+        // advances either two bytes and six bits or two words and two bits.
+        fitted.step(StepUnit::Line).unwrap();
+        stop(&mut fitted);
+        let before = fitted.state_hash().unwrap();
+        let playing = fitted.intv_speech().unwrap();
+        assert_eq!(playing.ports, [0, 0]);
+        assert_eq!(playing.pending_command, None);
+        assert!(!playing.standby);
+        assert_eq!(playing.parameters[..2], [0xe4, 4]);
+        assert_eq!(playing.output, 32);
+        if command == 0 {
+            assert_eq!((playing.address, playing.rom_bit), (0x1800, None));
+            assert_eq!(playing.fifo, [0]);
+            assert_eq!(playing.fifo_bit, 2);
+        } else {
+            assert_eq!((playing.address, playing.rom_bit), (0x1004, Some(6)));
+            assert_eq!(playing.fifo, pending.fifo);
+            assert_eq!(playing.fifo_bit, 0);
+        }
+        assert_eq!(fitted.intv_speech().unwrap(), playing);
+        assert_eq!(fitted.state_hash().unwrap(), before);
+    }
+}
+
+#[test]
 fn steps_go_over_into_and_out_of_a_call_with_an_argument() {
     let mut session = session();
     let step = |session: &mut IntvSession, unit| {

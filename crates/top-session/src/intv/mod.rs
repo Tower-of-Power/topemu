@@ -38,6 +38,7 @@ mod input;
 mod keys;
 mod saves;
 mod sound_view;
+mod speech_view;
 mod stic_view;
 #[cfg(test)]
 mod tests;

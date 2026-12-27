@@ -48,9 +48,10 @@ use top_core::{
 };
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, DebugCpu,
-    DebugError, DebugStop, IntvProbeExt, ListingLine, Location, Probe, Register, RegisterFlag,
-    RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector,
-    RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
+    DebugError, DebugStop, IntvProbeExt, IntvSoundView, IntvSpeechView, IntvSticView, ListingLine,
+    Location, Probe, Register, RegisterFlag, RegisterPoke, Rule, RuleAction, RuleHit,
+    RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId,
+    StepUnit, StopDetail, StopReason,
 };
 
 use super::{FIELD_TICKS, IntvSession, LINE_TICKS, PIXEL_TICKS};
@@ -786,6 +787,24 @@ const STATUS_FLAGS: &[RegisterFlag] = &[
     RegisterFlag { name: "O", bit: 5 },
     RegisterFlag { name: "C", bit: 4 },
 ];
+
+impl IntvProbeExt for IntvSession {
+    fn intv_stic(&self) -> Result<IntvSticView, DebugError> {
+        Ok(super::stic_view::view(self.machine().board()))
+    }
+
+    fn intv_sound(&self) -> Result<IntvSoundView, DebugError> {
+        Ok(super::sound_view::view(self.machine().board()))
+    }
+
+    fn intv_speech_attached(&self) -> bool {
+        self.machine().board().voice().is_some()
+    }
+
+    fn intv_speech(&self) -> Result<IntvSpeechView, DebugError> {
+        super::speech_view::view(self.machine().board())
+    }
+}
 
 impl Probe for IntvSession {
     fn cpus(&self) -> &[DebugCpu] {
