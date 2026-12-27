@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Project stand-alone MD audio state for the debugger (M4-4).
+//! Stand-alone MD audio and the OPN2 projection shared with Marty.
 
 use super::DebugSession;
-use top_core::Opn2EnvelopeStage;
+use top_core::{Opn2, Opn2EnvelopeStage};
 use top_host_api::{
     DebugError, MdAudioDebug, MdFmChannel, MdFmDac, MdFmEnvelopeStage, MdFmOperator, MdFmPitch,
     MdFmTimer, MdOpn2Debug, MdPsgDebug, MdPsgNoise, MdPsgTone,
@@ -15,18 +15,9 @@ fn pitch(word: u16) -> MdFmPitch {
     }
 }
 
-pub(super) fn view(session: &DebugSession) -> Result<MdAudioDebug, DebugError> {
-    session.admit_debug()?;
-    if session.is_pbc() {
-        return Err(DebugError::Unsupported);
-    }
-    let (opn2, psg) = session
-        .system
-        .debug_audio_chips()
-        .ok_or(DebugError::Unavailable)?;
+/// Committed chip state, independent of the board's ports and mixer.
+pub(crate) fn opn2_view(opn2: &Opn2) -> MdOpn2Debug {
     let fm = opn2.state();
-    let psg = psg.view();
-
     let channels = core::array::from_fn(|index| {
         let channel = &fm.channels[index];
         MdFmChannel {
@@ -68,24 +59,37 @@ pub(super) fn view(session: &DebugSession) -> Result<MdAudioDebug, DebugError> {
         overflow: timer.flag,
     });
 
+    MdOpn2Debug {
+        channels,
+        ch3_split_pitches: [1, 2, 0].map(|index| pitch(fm.channels[index].special_pitch)),
+        next_slot: fm.slot,
+        busy: fm.host.busy,
+        dac: MdFmDac {
+            enabled: fm.dac_enabled,
+            test_override: fm.test2c & 0x20 != 0,
+            sample: i16::from_le_bytes((fm.dac << 7).to_le_bytes()) >> 7,
+        },
+        timer_a,
+        timer_b,
+        timer_control: fm.timer_control,
+        csm_pulse: fm.csm_pulse,
+        irq: opn2.irq(),
+    }
+}
+
+pub(super) fn view(session: &DebugSession) -> Result<MdAudioDebug, DebugError> {
+    session.admit_debug()?;
+    if session.is_pbc() {
+        return Err(DebugError::Unsupported);
+    }
+    let (opn2, psg) = session
+        .system
+        .debug_audio_chips()
+        .ok_or(DebugError::Unavailable)?;
+    let psg = psg.view();
     Ok(MdAudioDebug {
         cut: session.cut(),
-        opn2: MdOpn2Debug {
-            channels,
-            ch3_split_pitches: [1, 2, 0].map(|index| pitch(fm.channels[index].special_pitch)),
-            next_slot: fm.slot,
-            busy: fm.host.busy,
-            dac: MdFmDac {
-                enabled: fm.dac_enabled,
-                test_override: fm.test2c & 0x20 != 0,
-                sample: i16::from_le_bytes((fm.dac << 7).to_le_bytes()) >> 7,
-            },
-            timer_a,
-            timer_b,
-            timer_control: fm.timer_control,
-            csm_pulse: fm.csm_pulse,
-            irq: opn2.irq(),
-        },
+        opn2: opn2_view(opn2),
         psg: MdPsgDebug {
             tones: core::array::from_fn(|index| MdPsgTone {
                 period: psg.periods[index],

@@ -8,12 +8,7 @@ use top_host_api::{
 };
 use top_time::MartyTimebase as Grid;
 
-use super::{boot_program, run_once};
-
-fn out(code: &mut Vec<u8>, port: u16, value: u8) {
-    let [low, high] = port.to_le_bytes();
-    code.extend([0xba, low, high, 0xb0, value, 0xee]); // MOV DX, port / MOV AL, value / OUT DX, AL
-}
+use super::{boot_program, out, run_once};
 
 fn register(code: &mut Vec<u8>, port: u16, index: u8, value: u8) {
     out(code, port, index);
