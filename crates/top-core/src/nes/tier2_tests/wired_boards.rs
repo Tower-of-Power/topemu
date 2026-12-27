@@ -119,8 +119,11 @@ fn mapper_298_swaps_address_inputs_and_masks_disconnected_rom_lines() {
         write(cart, 0x8fff, 0xf3);
         write(cart, 0xafff, 0xe5);
         write(cart, 0x9002, 2);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
         assert_prg_pages(cart, [3, 5, 14, 15]);
         write(cart, 0x9ffd, 3);
+        write(cart, 0x9003, 1);
+        assert_eq!(cart.mirroring(), Mirroring::Vertical);
         assert_prg_pages(cart, [14, 5, 3, 15]);
         for (value, mirror) in [
             (0xff, Mirroring::OneScreenHigh),
@@ -237,7 +240,11 @@ fn mapper_542_fixed_low_rom_and_ciram_overlay_preserve_underlying_banks() {
         write(cart, 0x8000, 0x26);
         write(cart, 0xa000, 0xff);
         write(cart, 0x9000, 3);
+        write(cart, 0x9001, 0);
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenHigh);
         write(cart, 0x9002, 2);
+        write(cart, 0x9003, 0);
+        assert_eq!(cart.mirroring(), Mirroring::OneScreenHigh);
         assert_prg_pages(cart, [30, 31, 6, 31]);
         assert_prg(cart, 0x6001, 15);
         let mut ciram = CIRAM;
@@ -524,6 +531,15 @@ fn vrc_variants_distinguish_acknowledge_delay_and_prescaler_phase() {
             cart.reset_m2_only();
             cart.tick_m2(3);
             assert!(!cart.irq_asserted());
+            if mapper == 544 {
+                // The overflow is latched, but the line is still one M2 away.
+                for port in [ack, control] {
+                    cart.load_state(&saved).unwrap();
+                    write(cart, port, 0);
+                    cart.tick_m2(3);
+                    assert!(!cart.irq_asserted());
+                }
+            }
             cart.load_state(&saved).unwrap();
             cart.tick_m2(3);
             assert!(cart.irq_asserted());

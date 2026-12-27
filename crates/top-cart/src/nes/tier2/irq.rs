@@ -71,6 +71,15 @@ impl Limits {
     };
 }
 
+/// TF1201 acknowledges without consulting the after-ack bit.
+const fn vrc4_width_mask(mapper: u16) -> u8 {
+    if mapper == 298 {
+        VRC4_CYCLE_MODE
+    } else {
+        VRC4_CYCLE_MODE | VRC4_AFTER_ACK
+    }
+}
+
 /// Counter limits of a mapper, or `None` when the board has no counter here.
 const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
     Some(match mapper {
@@ -136,7 +145,7 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             ..Limits::M2
         },
         252 | 298 | 542 | 544 => Limits {
-            width: VRC4_AFTER_ACK | VRC4_CYCLE_MODE,
+            width: vrc4_width_mask(mapper),
             delay: (mapper == 544) as u8,
             low: 1,
             divider: u8::MAX,
@@ -652,7 +661,7 @@ impl Irq {
             self.counter = self.latch;
             self.divider = 0;
         } else {
-            self.width = value & (VRC4_AFTER_ACK | VRC4_CYCLE_MODE);
+            self.width = value & vrc4_width_mask(mapper);
             if value & 2 != 0 {
                 self.counter = self.latch;
             }
@@ -727,4 +736,20 @@ fn set_byte(word: &mut u16, high: bool, value: u8) {
     let mut bytes = word.to_le_bytes();
     bytes[usize::from(high)] = value;
     *word = u16::from_le_bytes(bytes);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Irq, VRC4_AFTER_ACK, VRC4_CYCLE_MODE};
+
+    #[test]
+    fn tf1201_discards_after_ack_on_write_and_rejects_it_in_state() {
+        let mut irq = Irq::cold();
+        irq.vrc4_control(7, 298);
+        assert_eq!(irq.width, VRC4_CYCLE_MODE);
+        assert!(irq.valid(298, 0));
+        irq.width |= VRC4_AFTER_ACK;
+        assert!(!irq.valid(298, 0));
+        assert!(irq.valid(542, 0));
+    }
 }

@@ -33,6 +33,12 @@ establishes chip populations. It gives no timing or reset evidence.
   Retain the FS005 pad and register exchange assumptions in [6]
   (U-3480, U-3481). Assume the unconnected high RAM address lines on
   Jncota mirror the 8 KiB chip into every selected bank.
+- On TF1201 [9] and 542 [11], follow the VRC4 register description [7]
+  (lines 389, 435 and 438–439). Only chip $9000 selects mirroring.
+  Assume $9001 does nothing, $9002 controls swap and the external
+  select at $9003 has no load. The tier-1 model [14] instead pairs
+  these ports by ignoring chip A0. The clone pages provide no direct
+  traces of the two disputed ports.
 - On 542 [11] assume the two overlay strobes also reach the ordinary
   VRC4 CHR latches [7]. Switching back exposes the last bank programmed
   for $0C00, including writes made while CIRAM was selected.
@@ -52,6 +58,8 @@ establishes chip populations. It gives no timing or reset evidence.
 
 Record the bank outputs at power-up and after console reset. Toggle P on
 800037 with three distinct PRG banks, then trace CIRAM A10 across $2FFF.
+On TF1201 and 542 write all four chip ports in the $9000 group and
+trace CIRAM A10 and the PRG bank pins. Swap CPU A0 and A1 on TF1201.
 Write to $D800 and $E800 on 542 and check the corresponding upper CHR
 slots. On FS306 sweep aliases of $9C00 and $9C04 with A13 and A14 set,
 then time IRQ assertion and cancellation around overflow in both modes.

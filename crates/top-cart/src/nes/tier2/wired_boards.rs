@@ -79,10 +79,15 @@
 //!    so all RAM banks alias. There is no pattern RAM.
 //! 4. VRC4 \[7] switches $8000 and $A000, fixing the last two 8 KiB
 //!    banks unless swapped or overridden. Swap exchanges $8000/$C000.
+//!    On 298 and 542 only chip port $9000 controls mirroring and only
+//!    $9002 controls swap. Assume $9001 is inert and $9003 has no
+//!    external latch on either board (U-3910). This follows \[7] over
+//!    the broader tier-1 decode \[14].
 //!    IRQ control D2:0 selects direct M2 clock, enable and enable after
 //!    ack. A write clears IRQ and resets the 341/3 prescaler, loading
 //!    the counter if enabled. Overflow reloads the latch \[8]. TF1201
 //!    ($F001 control, $F003 ack) leaves enable alone on ack \[9].
+//!    Discard its unused control D0 so it cannot change the state hash.
 //! 5. On 542 the extra ROM window is independent of swap. A write
 //!    to $D800–DFFF connects CIRAM page 1 to $0C00–0FFF until a write
 //!    to $E800–EFFF. The VRC4 still receives those writes (inference).
@@ -140,6 +145,8 @@
 //! \[12] NES 2.0 544, rev 24263, `mapper__nes-2-0-mapper-544.html:24-98`.
 //!
 //! \[13] iNES 118, rev 24058, `mapper__ines-mapper-118.html:24-36`.
+//!
+//! \[14] Tier-1 VRC4 decode, `crates/top-cart/src/nes/mod.rs:969-972`.
 
 use super::{KIB, Mirroring, Registers, Tier2Board, mmc3_boards, vh_screen};
 
