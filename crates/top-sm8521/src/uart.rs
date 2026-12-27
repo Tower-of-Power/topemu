@@ -100,6 +100,30 @@ impl Uart {
         self.received
     }
 
+    /// Bits left to shift out on `TxDB` (zero when idle).
+    #[must_use]
+    pub const fn send_left(&self) -> u8 {
+        self.send_left
+    }
+
+    /// Timer 0 matches left in the current transmitted bit.
+    #[must_use]
+    pub const fn send_wait(&self) -> u8 {
+        self.send_wait
+    }
+
+    /// Bits left to sample on `RxDB` (zero when idle).
+    #[must_use]
+    pub const fn receive_left(&self) -> u8 {
+        self.receive_left
+    }
+
+    /// Timer 0 matches until the next receive sample.
+    #[must_use]
+    pub const fn receive_wait(&self) -> u8 {
+        self.receive_wait
+    }
+
     /// Whether a restored state is one the hardware can be in.
     pub(crate) const fn is_valid(&self) -> bool {
         const fn side(left: u8, wait: u8, most: u8) -> bool {

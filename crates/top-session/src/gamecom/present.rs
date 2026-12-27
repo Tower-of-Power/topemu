@@ -43,7 +43,7 @@ impl GamecomPalette {
     }
 
     /// `0RGB` words from the lightest level to the darkest.
-    const fn colours(self) -> [u32; 5] {
+    pub(super) const fn colours(self) -> [u32; 5] {
         match self {
             Self::Lcd => [0xc6_d0b0, 0x9e_a88d, 0x76_806a, 0x4e_5847, 0x26_3024],
             Self::Grey => [0xff_ffff, 0xbf_bfbf, 0x80_8080, 0x40_4040, 0x00_0000],

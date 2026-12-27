@@ -10,6 +10,8 @@ use top_state::file::Directory;
 
 use super::*;
 
+mod debug;
+
 /// Ticks of the warm-up after a reset (ADR-0052 §2).
 const WARM_UP: u64 = 524_288;
 /// Frames until the first whole picture is shown.

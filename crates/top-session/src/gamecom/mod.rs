@@ -32,7 +32,7 @@
 //!
 //! # Not here yet
 //!
-//! A debugger, cheats, run-ahead and an integrity claim.
+//! Debugger stops and bus events, cheats, run-ahead and an integrity claim.
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
@@ -60,6 +60,7 @@ use crate::{PauseHandle, md::NoMemory, save_set::SaveSet, system::stopped};
 
 pub use saves::EXTENDED_RAM;
 
+mod debug;
 pub mod devices;
 mod movie;
 mod present;
@@ -87,7 +88,7 @@ const PCM_RATE: Ratio = ratio(48_000, 1);
 pub const GAMECOM_CONSOLE: u32 = 1;
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -301,6 +302,11 @@ impl GamecomSession {
             recording: None,
             playback: None,
         })
+    }
+
+    #[must_use]
+    pub const fn system(&self) -> &System<Gamecom> {
+        &self.system
     }
 
     #[must_use]
@@ -564,7 +570,7 @@ impl CoreSession for GamecomSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None

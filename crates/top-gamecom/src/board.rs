@@ -73,16 +73,47 @@ impl Memory {
         f(&mut self.extended);
     }
 
-    /// The cartridge that port P3 selects, if a slot is selected and
-    /// holds one.
+    /// Console model.
     #[must_use]
-    pub fn selected_cartridge(&self) -> Option<&Cartridge> {
+    pub const fn model(&self) -> Model {
+        self.model
+    }
+
+    /// The 4 KiB internal mask ROM.
+    #[must_use]
+    pub const fn internal_rom(&self) -> &[u8; INTERNAL_ROM_LEN] {
+        &self.internal_rom
+    }
+
+    /// The 256 KiB external system ROM.
+    #[must_use]
+    pub fn system_rom(&self) -> &[u8] {
+        &self.system_rom
+    }
+
+    /// The cartridge fitted in `slot` (0 or 1), if any.
+    #[must_use]
+    pub fn cartridge(&self, slot: usize) -> Option<&Cartridge> {
+        self.slots.get(slot).and_then(Option::as_ref)
+    }
+
+    /// The slot index selected by `P3[7:6]`, if valid for this model.
+    #[must_use]
+    pub fn selected_slot(&self) -> Option<u8> {
         let slot = match self.registers.port_level(3) >> 6 {
             1 => 0,
             2 => 1,
             _ => return None,
         };
-        self.slots[slot].as_ref()
+        (slot < self.model.slots()).then_some(slot)
+    }
+
+    /// The cartridge that port P3 selects, if a slot is selected and
+    /// holds one.
+    #[must_use]
+    pub fn selected_cartridge(&self) -> Option<&Cartridge> {
+        self.selected_slot()
+            .and_then(|slot| self.slots[usize::from(slot)].as_ref())
     }
 
     /// A byte of the external bus: the system ROM below 256 KiB, the
@@ -95,6 +126,21 @@ impl Memory {
             self.selected_cartridge()
                 .map_or(0xff, |cartridge| cartridge.read(address))
         }
+    }
+
+    /// The registers as the core reads them, without side effects (`URTR`
+    /// and `URTS` are peeked without clearing status flags).
+    #[must_use]
+    pub fn peek_register(&self, address: u16) -> u8 {
+        let index = usize::from(address);
+        if index != PORT_DATA && index != PORT_DATA + 1 {
+            return self.registers.peek(address);
+        }
+        let pins = self
+            .inputs
+            .sense_pins(self.registers.port_level(1), self.registers.port_level(2));
+        let port = index - PORT_DATA;
+        self.registers.read_port(port, pins[port])
     }
 
     /// The registers as the core reads them: the ten sense lines drive
@@ -285,6 +331,67 @@ impl Board {
         }
         self.memory.slots[usize::from(slot)] = cartridge;
         true
+    }
+
+    /// Read a byte on the 16-bit CPU bus without side effects.
+    ///
+    /// Addresses `0000h..000Fh` follow the active register window in internal
+    /// RAM, `Layout::SM8500_SERIES` answers from the core, `URTR`/`URTS` are
+    /// peeked without clearing flags, and video RAM reads as zero as for the
+    /// CPU.
+    #[must_use]
+    pub fn peek(&self, address: u16) -> u8 {
+        if let Some(number) = u8::try_from(address).ok().filter(|&number| number < 16) {
+            let cell = usize::from(self.cpu.register_address(number));
+            return self.memory.ram.bytes()[cell];
+        }
+        let regs = self.cpu.registers();
+        let layout = Layout::SM8500_SERIES;
+        if address == layout.ps1 {
+            return regs.ps1;
+        }
+        if address == layout.ps0 {
+            return regs.ps0;
+        }
+        if address == layout.spl {
+            return regs.spl;
+        }
+        if address == layout.sph {
+            return regs.sph;
+        }
+        if address == layout.sys {
+            return regs.sys;
+        }
+        let index = usize::from(address);
+        match region(address) {
+            Region::Internal if index < FILE_LEN => self.memory.peek_register(address),
+            Region::Internal if index < INTERNAL_RAM_LEN => self.memory.ram.bytes()[index],
+            Region::Internal | Region::VideoRam => OPEN,
+            Region::InternalRom => match self.memory.registers.mmu.external_address(address) {
+                Some(external) => self.memory.external(external),
+                None => self.memory.internal_rom[index % INTERNAL_ROM_LEN],
+            },
+            Region::Window(_) => self
+                .memory
+                .registers
+                .mmu
+                .external_address(address)
+                .map_or(OPEN, |external| self.memory.external(external)),
+            Region::Extended => self.memory.extended.bytes()[index % EXTENDED_RAM_LEN],
+        }
+    }
+
+    /// Read an opcode byte without side effects, honouring the one-byte
+    /// internal-ROM prefetch overlap when armed at the current `PC`.
+    #[must_use]
+    pub fn peek_opcode(&self, address: u16) -> u8 {
+        if matches!(region(address), Region::InternalRom)
+            && self.memory.registers.mmu.boot_prefetch
+            && address == self.cpu.registers().pc
+        {
+            return self.memory.internal_rom[usize::from(address) % INTERNAL_ROM_LEN];
+        }
+        self.peek(address)
     }
 
     /// Sample the connector without reading or acknowledging a register.
