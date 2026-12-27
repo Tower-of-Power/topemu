@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{fs, path::Path};
 
-use top_content::{FamilyChoice, MediumScheme, facts::Table, identify_family};
+use top_content::{
+    FamilyChoice, MediumScheme,
+    facts::{Confidence, Table},
+    identify_family,
+};
 use top_host_api::{ResetKind, StateContext, StateSource};
 
 use super::*;
@@ -202,6 +206,93 @@ impl top_host_api::StateSink for File {
 }
 
 #[test]
+fn tvboy_shared_launch_keeps_evidence_out_of_state_and_honours_file_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let reviewed = root.join("reviewed.toml");
+    let user = root.join("player.toml");
+    let mask = root.join("character-generator.bin");
+    let raw = [0x53; MASK_LEN];
+    fs::write(&mask, raw).unwrap();
+    let fixture = Image {
+        sha1: Box::leak(format!("{:x}", Sha1::digest(raw)).into_boxed_str()),
+        ..IMAGE
+    };
+    let program = program();
+    let title = tool::cartridge(Family::Tvboy, &program);
+    let mut config = choose(&mask);
+    config.options.clear();
+    config.reviewed_content_facts = Some(reviewed.clone());
+    config.user_content_facts = Some(user.clone());
+    let config: Config = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
+    let launch = |config| prepare(&request(&title, config, root), None, fixture).unwrap();
+    let tool_start = || tool::prepare_with_config(Family::Tvboy, &program, root, &config, "test");
+    assert!(matches!(tool_start(), Err(StartError::Content(_))));
+    let row = |part: &str| {
+        format!(
+            r#"version = 1
+[[tvboy]]
+hash = "{:x}"
+source = "Synthetic board"
+confidence = "single-source"
+facts = {{ mcu = "{part}" }}
+"#,
+            Sha1::digest(&program)
+        )
+    };
+    fs::write(&reviewed, row("u4")).unwrap();
+    assert!(matches!(tool_start(), Err(StartError::Firmware(_))));
+    let original = launch(&config);
+    assert_eq!(original.cartridge.variant(), Variant::Mc6801U4);
+    assert_eq!(
+        original.facts().hardware,
+        [(
+            MCU_KEY,
+            HardwareSource::Reviewed {
+                source: "Synthetic board".into(),
+                confidence: Confidence::SingleSource,
+            }
+        )]
+    );
+    fs::write(&user, row("v0p")).unwrap();
+    let overridden = launch(&config);
+    assert_eq!(overridden.cartridge.variant(), Variant::Hd6801V0P);
+    assert!(matches!(
+        overridden.facts().hardware.as_slice(),
+        [(MCU_KEY, HardwareSource::User { .. })]
+    ));
+    let mut explicit = config.clone();
+    explicit.options.insert(MCU_KEY.into(), "u4".into());
+    let chosen = launch(&explicit);
+    assert_eq!(
+        chosen.facts().hardware,
+        [(MCU_KEY, HardwareSource::Explicit)]
+    );
+    let mut file = File::default();
+    original
+        .session()
+        .unwrap()
+        .save_state(StateContext::File, &mut file)
+        .unwrap();
+    chosen
+        .session()
+        .unwrap()
+        .load_state(StateContext::File, StateSource::Bytes(&file.0))
+        .unwrap();
+    fs::write(&user, row("unknown")).unwrap();
+    let error = tool_start().err().unwrap();
+    assert!(!error.to_string().contains("player.toml"));
+    assert!(matches!(error, StartError::Content(_)));
+    fs::remove_file(user).unwrap();
+    assert_eq!(launch(&config).facts(), original.facts());
+    let restored = overridden.boot().unwrap();
+    assert_eq!(
+        restored.system().machine().board().mcu().variant(),
+        Variant::Hd6801V0P
+    );
+}
+
+#[test]
 fn tvboy_runtime_boot_routes_the_verified_mask_and_restarts_both_boards() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("character-generator.bin");
@@ -226,7 +317,7 @@ fn tvboy_runtime_boot_routes_the_verified_mask_and_restarts_both_boards() {
             .insert(MCU_KEY.into(), name.into());
         let start = request(&title, &config, dir.path());
         assert!(RUNTIME.prepare(&start).is_err());
-        let ready = prepare(&start, &Catalogue::default(), fixture).unwrap();
+        let ready = prepare(&start, None, fixture).unwrap();
         assert_eq!(ready.facts().firmware, [(fixture, Some(path.clone()))]);
         assert!(ready.expected_saves().unwrap().is_empty());
         let mut session = ready.session().unwrap();

@@ -2,6 +2,13 @@
 //! Gakken TV Boy (ADR-0081). A single cartridge supplies both program
 //! and processor. The MC6847 mask is separate, required firmware. Neither
 //! attachment is writable. Resolve both before starting the core thread.
+//!
+//! The optional top-level settings `user_content_facts` and
+//! `reviewed_content_facts` name ADR-0077 files. For Auto, a `[[tvboy]]`
+//! row in the user file precedes the compiled inventory, followed by the
+//! reviewed file. Use `facts = { mcu = "u4" }` or `facts = { mcu = "v0p" }`.
+//! An explicit `tvboy.mcu` setting wins over every row. The launch keeps
+//! the winning source in [`StartFacts::hardware`] for diagnostics.
 
 use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
 
@@ -25,8 +32,8 @@ use crate::{
     save_media::SaveFolder,
     session::{RuntimeRewind, RuntimeSession, no_integrity_gate, runtime_rewind},
     start::{
-        FamilyStart, FirmwareError, FirmwareFault, Image, Medium, StartError, StartFacts,
-        StartRequest,
+        FamilyStart, FirmwareError, FirmwareFault, HardwareSource, Image, Medium, StartError,
+        StartFacts, StartRequest,
     },
 };
 
@@ -91,7 +98,7 @@ impl FamilyRuntime for TvBoy {
     }
 
     fn prepare(&self, start: &StartRequest<'_>) -> Result<Box<dyn FamilyStart>, StartError> {
-        prepare_with_catalogue(start, &Catalogue::default())
+        Ok(Box::new(prepare(start, None, IMAGE)?))
     }
 }
 
@@ -142,10 +149,14 @@ pub fn prepare_with_catalogue(
     start: &StartRequest<'_>,
     facts: &Catalogue,
 ) -> Result<Box<dyn FamilyStart>, StartError> {
-    Ok(Box::new(prepare(start, facts, IMAGE)?))
+    Ok(Box::new(prepare(start, Some(facts), IMAGE)?))
 }
 
-fn prepare(start: &StartRequest<'_>, facts: &Catalogue, image: Image) -> Result<Start, StartError> {
+fn prepare(
+    start: &StartRequest<'_>,
+    facts: Option<&Catalogue>,
+    image: Image,
+) -> Result<Start, StartError> {
     let content = start.content;
     if content.id.profile.key() != Family::Tvboy.system().info().key {
         return Err(invalid("Expected a TV Boy profile"));
@@ -160,12 +171,22 @@ fn prepare(start: &StartRequest<'_>, facts: &Catalogue, image: Image) -> Result<
         return Err(invalid("Cartridge identity does not match the program"));
     }
     let hash = Sha1::digest(bytes).into();
+    let configured;
+    let facts = if let Some(facts) = facts {
+        facts
+    } else {
+        configured = start.catalogue()?;
+        &configured
+    };
     let selected = processor(start.option(MCU_KEY), &hash, facts)?;
     let cartridge = Cartridge::new(bytes.clone(), selected.part)
         .map_err(|_| invalid("Invalid TV Boy cartridge program"))?;
     let (firmware, path) = read_mask(start, image)?;
     Ok(Start {
         cartridge,
+        source: selected
+            .origin
+            .map_or(HardwareSource::Explicit, HardwareSource::from),
         firmware: Arc::new(firmware),
         path,
         image,
@@ -220,6 +241,7 @@ fn read_mask(start: &StartRequest<'_>, image: Image) -> Result<(Firmware, PathBu
 #[derive(Clone)]
 struct Start {
     cartridge: Cartridge,
+    source: HardwareSource,
     firmware: Arc<Firmware>,
     path: PathBuf,
     image: Image,
@@ -254,6 +276,7 @@ impl FamilyStart for Start {
                 Variant::Hd6801V0P => "TV Boy (HD6801V0P)",
             }),
             firmware: vec![(self.image, Some(self.path.clone()))],
+            hardware: vec![(MCU_KEY, self.source.clone())],
             ..StartFacts::default()
         }
     }

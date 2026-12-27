@@ -479,6 +479,7 @@ impl FamilyStart for Start {
             firmware: firmware::slots(ConsoleModel::Base(self.boot.model), voice)
                 .map(|slot| (image(slot), None))
                 .collect(),
+            ..StartFacts::default()
         }
     }
 }

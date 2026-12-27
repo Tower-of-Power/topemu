@@ -62,11 +62,26 @@ pub fn prepare(
     image: &[u8],
     firmware: &Path,
 ) -> Result<Box<dyn FamilyStart>, StartError> {
+    prepare_with_config(family, image, firmware, &Config::default(), "")
+}
+
+/// Prepare a cartridge with settings supplied by the calling host, including
+/// its optional ADR-0077 files. Ordinary command-line runs use [`prepare`].
+///
+/// # Errors
+/// Reports the same launch errors as [`prepare`].
+pub fn prepare_with_config(
+    family: Family,
+    image: &[u8],
+    firmware: &Path,
+    config: &Config,
+    key: &str,
+) -> Result<Box<dyn FamilyStart>, StartError> {
     let runtime = family::starting(family)
         .ok_or_else(|| StartError::Start(std::io::ErrorKind::Unsupported.into()))?;
     runtime.prepare(&StartRequest {
-        config: &Config::default(),
-        key: "",
+        config,
+        key,
         content: &cartridge(family, image),
         firmware,
     })
