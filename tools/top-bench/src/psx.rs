@@ -85,6 +85,7 @@ const PROGRAM_COPY_ADDR: u32 = 0xa001_0000;
 const PROGRAM_MAX_WORDS: u32 = 1_024;
 
 /// NTSC progressive timebase: 263 lines × 33,633,600 ticks at 529.2 GHz.
+#[cfg(test)]
 const TICKS_PER_SECOND: u64 = 529_200_000_000;
 const LINE_TICKS: u64 = 33_633_600;
 const FIELD_TICKS: u64 = 263 * LINE_TICKS;
@@ -147,7 +148,7 @@ const GTE_NCLIP: u32 = 0x0000_0006;
 const GTE_AVSZ3: u32 = 0x0000_002d;
 const GTE_NCDT: u32 = 0x0008_0416; // sf = 1, lm = 1
 
-/// Standard PlayStation memory-control and RAM-size register values.
+/// Standard `PlayStation` memory-control and RAM-size register values.
 const MEMCTL_SETUP: [(i16, u32); 10] = [
     (0x00, 0x1f00_0000), // Expansion 1 base
     (0x04, 0x1f80_2000), // Expansion 2 base
@@ -581,7 +582,7 @@ fn emit_spu_setup(asm: &mut MipsAsm) {
     asm.store_spu_half(0x184, 0x2000); // REVERB_VOLUME L
     asm.store_spu_half(0x186, 0x2000); // REVERB_VOLUME R
 
-    // Four stereo-panned voices with instant attack and frozen sustain at 0x7FFE.
+    // Four stereo-panned voices with fast linear attack and frozen sustain.
     for (voice, vol_l, vol_r, pitch) in [
         (0_i16, 0x3800_u16, 0x0c00_u16, 0x0800_u16),
         (1, 0x0c00, 0x3800, 0x0c00),
@@ -634,7 +635,7 @@ fn emit_work_slice(asm: &mut MipsAsm) {
     asm.sw(S4, 8, S1); // WORK_ACCUM
 }
 
-/// Packs `(x_reg, y_reg)` as signed 16-bit `VXY` and writes it to GTE data `gte_reg` with `VZ = 0`.
+/// Packs `(x_reg, y_reg)` as signed 16-bit `VXY` and writes it to GTE data `gte_vxy` with `VZ = 0`.
 fn emit_load_gte_vertex(asm: &mut MipsAsm, x_reg: u8, y_reg: u8, gte_vxy: u8) {
     asm.andi(T0, x_reg, 0xffff);
     asm.sll(T1, y_reg, 16);
@@ -1168,14 +1169,14 @@ mod tests {
             assert_ne!(work_accum, prev_work_accum);
             assert_eq!(last_otz, 255);
             assert_eq!(last_nclip, 3_200);
-            assert_ne!(last_rgb2, 0);
+            assert_ne!(last_rgb2 & 0x00ff_ffff, 0);
             assert_ne!(read_u32(machine.board().scratchpad(), 0), 0x5a5a_a5a5);
             prev_field_count = field_count;
             prev_gte_tris = gte_tris;
             prev_work_accum = work_accum;
 
             assert!(!machine.board().gpu().display().off);
-            assert!(!machine.board().gpu_dma().busy());
+            assert!(machine.board().gpu_dma().madr() >= DMA_LIST_PHYS);
 
             digests.push(session.digests().unwrap());
         }
