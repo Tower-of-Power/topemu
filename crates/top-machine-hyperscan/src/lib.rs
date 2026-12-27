@@ -3,7 +3,7 @@
 //!
 //! # Used in
 //!
-//! North American K4386 console with Sunplus SPG290A SoC (U7), parallel
+//! North American K4386 console with Sunplus SPG290A system-on-chip (U7), parallel
 //! program ROM (U1), optional internal ROM, 16 MiB SDRAM (U5/U6), and CD-ROM
 //! drive \[1].
 //!
@@ -48,7 +48,7 @@
 //!    (`Progressive`, `Even`, or `Odd`), `VideoStandard` (`Ntsc` or `Pal`),
 //!    and 240 active scanlines of 320 or 640 RGB888 pixels. RGB565 and RGB555
 //!    widen by top-bit replication (`(c5 << 3) | (c5 >> 2)` and
-//!    `(c6 << 2) | (c6 >> 4)`). YCbCr 4:2:2 uses a provisional integer BT.601
+//!    `(c6 << 2) | (c6 >> 4)`). `YCbCr` 4:2:2 uses a provisional integer BT.601
 //!    conversion over the TV reader's latched 32-bit sample pair (cut-invariant
 //!    even mid-pair). Per-field fade attenuates each RGB channel by
 //!    `(c * (255 - fade)) / 255` (provisional Q6). Active-pixel SDRAM underflow
@@ -66,9 +66,9 @@
 //! # Known unknowns
 //!
 //! No ledger range is allocated. Open hardware questions Q1–Q10 in \[1] apply,
-//! including YCbCr component ordering, fade transfer curve (Q6), audio DAC
+//! including `YCbCr` component ordering, fade transfer curve (Q6), audio DAC
 //! filtering (Q7), and optical drive timing (Q5). Controllers (HS14),
-//! IntelliCard RFID reader (HS15), session/save-units (HS16), runtime/desktop
+//! `IntelliCard` RFID reader (HS15), session/save-units (HS16), runtime/desktop
 //! registration (HS18–19), family debugger (HS21), and JPEG/MPEG-4 (HS22) are
 //! outside this M2 assembly milestone.
 //!

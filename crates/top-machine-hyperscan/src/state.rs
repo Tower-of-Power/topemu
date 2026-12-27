@@ -178,7 +178,7 @@ fn sync_slice(block: &mut MemBlock, src: &[u8]) {
     for page_idx in 0..src.len().div_ceil(PAGE) {
         let start = page_idx * PAGE;
         let end = (start + PAGE).min(src.len());
-        if &block.bytes()[start..end] != &src[start..end] {
+        if block.bytes()[start..end] != src[start..end] {
             let ok = block.write(start, &src[start..end]);
             debug_assert!(ok);
         }
@@ -190,7 +190,7 @@ impl Machine {
     pub const fn identity(&self) -> MachineIdentity<'static> {
         MachineIdentity {
             fingerprint: self.params.fingerprint,
-            behaviour_epoch: BEHAVIOUR_EPOCH as u32,
+            behaviour_epoch: u32::from(BEHAVIOUR_EPOCH),
             tables: self.params.tables,
             continuations: &[],
             host_event_capacity: 0,
@@ -235,7 +235,7 @@ impl Machine {
             for page_idx in 0..64 {
                 self.board.soc.write_cd_dsp_page(page_idx, &mut page_buf);
                 let start = page_idx * PAGE;
-                if &self.cd_dsp_ram.bytes()[start..start + PAGE] != &page_buf[..] {
+                if self.cd_dsp_ram.bytes()[start..start + PAGE] != page_buf {
                     let ok = self.cd_dsp_ram.write(start, &page_buf);
                     debug_assert!(ok);
                 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Portable `Pod` state snapshot and validation for the SPG290A SoC (`SPG2`
-//! v1, registered in `schemas/shared.lock`). Large internal RAMs (PPU
+//! Portable `Pod` state snapshot and validation for the SPG290A
+//! system-on-chip (`SPG2` v1, registered in `schemas/shared.lock`). Large internal RAMs (PPU
 //! palettes/sprites/tables, active PPU line scratch, 8051 CD DSP RAM, and
 //! active CD staged DMA frame) live in four separate memory blocks while all
 //! registers, clocks, fractional phases, SPU voices, FIFO and continuations
@@ -49,6 +49,7 @@ pub struct PpuRequestState {
     pub sequence: u64,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for PpuRequestState {
     fn default() -> Self {
         Self {
@@ -92,6 +93,7 @@ pub struct SpuRequestState {
     pub sequence: u64,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for SpuRequestState {
     fn default() -> Self {
         Self {
@@ -124,8 +126,8 @@ impl SpuRequestState {
     pub const fn to_request(self) -> Result<SpuRequest, StateError> {
         let target = match self.target_tag {
             0 if self.channel == 0 => SpuTarget::Dma,
-            1 if (self.channel as usize) < CHANNELS => SpuTarget::Voice(self.channel),
-            2 if (self.channel as usize) < CHANNELS => SpuTarget::Envelope(self.channel),
+            1 if self.channel < 24 => SpuTarget::Voice(self.channel),
+            2 if self.channel < 24 => SpuTarget::Envelope(self.channel),
             _ => return Err(StateError::InvalidScalar),
         };
         Ok(SpuRequest {
@@ -149,6 +151,7 @@ pub struct CdRequestState {
     pub sequence: u64,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for CdRequestState {
     fn default() -> Self {
         Self {
@@ -736,12 +739,14 @@ pub struct Snapshot {
     cd: CdState,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for BufferState {
     fn default() -> Self {
         Self { slot: 0, base: 0 }
     }
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for FieldState {
     fn default() -> Self {
         Self {
@@ -753,6 +758,7 @@ impl Default for FieldState {
     }
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for RasterState {
     fn default() -> Self {
         Self {
@@ -765,6 +771,7 @@ impl Default for RasterState {
     }
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for SpanState {
     fn default() -> Self {
         Self {
@@ -788,12 +795,14 @@ impl Default for SpanState {
     }
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for LatchWord {
     fn default() -> Self {
         Self { addr: 0, value: 0 }
     }
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for FrameState {
     fn default() -> Self {
         Self {
@@ -819,6 +828,7 @@ impl Default for FrameState {
     }
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for BridgeState {
     fn default() -> Self {
         Self {
@@ -830,12 +840,14 @@ impl Default for BridgeState {
     }
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for ServoCommandState {
     fn default() -> Self {
         Self { tag: 0, arg: 0 }
     }
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for StagedMeta {
     fn default() -> Self {
         Self {
@@ -1132,12 +1144,7 @@ fn write_u32_le(out: &mut [u8], offset: &mut usize, word: u32) {
     *offset += 4;
 }
 
-fn decode_video(
-    s: &VideoState,
-    ppu_ram: &[u8; PPU_RAM_BYTES],
-    ppu_frame_ram: &[u8; PPU_FRAME_BYTES],
-) -> Result<Video, StateError> {
-    validate_video(s)?;
+fn decode_layers(ports: [u32; 53], ppu_ram: &[u8; PPU_RAM_BYTES]) -> Layers {
     let mut off = 0;
     let mut descriptors = [[0_u32; 2]; 512];
     for slot in &mut descriptors {
@@ -1156,60 +1163,83 @@ fn decode_video(
     for entry in &mut scale {
         *entry = read_u32_le(ppu_ram, &mut off) & 0x1ff;
     }
-    let frame = if let Some(f) = &s.ppu_frame {
-        let mut foff = 0;
-        let mut sprites = [[0_u32; 2]; 512];
-        for slot in &mut sprites {
-            slot[0] = read_u32_le(ppu_frame_ram, &mut foff) & 0x03ff_ffff;
-            slot[1] = read_u32_le(ppu_frame_ram, &mut foff);
-        }
-        let mut line = [0_u32; 640];
-        for px in &mut line {
-            *px = read_u32_le(ppu_frame_ram, &mut foff) & 0xffff;
-        }
-        let planes = [
-            f.planes[0].map(decode_span).transpose()?,
-            f.planes[1].map(decode_span).transpose()?,
-            f.planes[2].map(decode_span).transpose()?,
-        ];
-        let pending = match f.pending_tag {
-            0 => Transfer::Table(f.pending_addr),
-            1 => Transfer::Pattern(f.pending_addr),
-            2 => Transfer::Store(f.pending_addr, f.pending_value),
-            _ => Transfer::Invalid,
-        };
-        Some(Frame {
-            target: Buffer {
-                slot: f.target.slot,
-                base: f.target.base,
-            },
-            screen: Screen {
-                width: f.width,
-                height: f.height,
-                line: f.line,
-            },
-            order: Order {
-                planes,
-                sprites,
-                sprite_base: f.sprite_base,
-                centred: f.centred,
-                slots: usize::from(f.slots),
-                cursor: usize::from(f.cursor),
-                key: f.key,
-                subtract: f.subtract,
-            },
-            span: f.span.map(decode_span).transpose()?,
-            latches: Latches {
-                table: f.latch_table.map(|w| (w.addr, w.value)),
-                pattern: f.latch_pattern.map(|p| p.map(|w| (w.addr, w.value))),
-            },
-            line,
-            output: f.output,
-            pending,
-        })
-    } else {
-        None
+    Layers {
+        ports,
+        descriptors,
+        palette,
+        movement,
+        scale,
+    }
+}
+
+fn decode_frame(
+    f: &FrameState,
+    ppu_frame_ram: &[u8; PPU_FRAME_BYTES],
+) -> Result<Frame, StateError> {
+    let mut foff = 0;
+    let mut sprites = [[0_u32; 2]; 512];
+    for slot in &mut sprites {
+        slot[0] = read_u32_le(ppu_frame_ram, &mut foff) & 0x03ff_ffff;
+        slot[1] = read_u32_le(ppu_frame_ram, &mut foff);
+    }
+    let mut line = [0_u32; 640];
+    for px in &mut line {
+        *px = read_u32_le(ppu_frame_ram, &mut foff) & 0xffff;
+    }
+    let planes = [
+        f.planes[0].map(decode_span).transpose()?,
+        f.planes[1].map(decode_span).transpose()?,
+        f.planes[2].map(decode_span).transpose()?,
+    ];
+    let pending = match f.pending_tag {
+        0 => Transfer::Table(f.pending_addr),
+        1 => Transfer::Pattern(f.pending_addr),
+        2 => Transfer::Store(f.pending_addr, f.pending_value),
+        _ => Transfer::Invalid,
     };
+    Ok(Frame {
+        target: Buffer {
+            slot: f.target.slot,
+            base: f.target.base,
+        },
+        screen: Screen {
+            width: f.width,
+            height: f.height,
+            line: f.line,
+        },
+        order: Order {
+            planes,
+            sprites,
+            sprite_base: f.sprite_base,
+            centred: f.centred,
+            slots: usize::from(f.slots),
+            cursor: usize::from(f.cursor),
+            key: f.key,
+            subtract: f.subtract,
+        },
+        span: f.span.map(decode_span).transpose()?,
+        latches: Latches {
+            table: f.latch_table.map(|w| (w.addr, w.value)),
+            pattern: f.latch_pattern.map(|p| p.map(|w| (w.addr, w.value))),
+        },
+        line,
+        output: f.output,
+        pending,
+    })
+}
+
+fn decode_video(
+    s: &VideoState,
+    ppu_ram: &[u8; PPU_RAM_BYTES],
+    ppu_frame_ram: &[u8; PPU_FRAME_BYTES],
+) -> Result<Video, StateError> {
+    validate_video(s)?;
+    let layers = decode_layers(s.ppu_ports, ppu_ram);
+    let frame = s
+        .ppu_frame
+        .as_ref()
+        .map(|f| decode_frame(f, ppu_frame_ram))
+        .transpose()?;
     let active = match (s.tv_active_field, s.tv_active_raster) {
         (Some(f), Some(r)) => Some((
             Field {
@@ -1227,13 +1257,7 @@ fn decode_video(
     };
     Ok(Video {
         ppu: Ppu {
-            layers: Layers {
-                ports: s.ppu_ports,
-                descriptors,
-                palette,
-                movement,
-                scale,
-            },
+            layers,
             frame,
             mode: s.ppu_mode,
             bases: s.ppu_bases,

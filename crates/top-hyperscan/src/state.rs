@@ -36,6 +36,7 @@ pub struct GrantState {
     cd: Option<CdRequestState>,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for GrantState {
     fn default() -> Self {
         Self {
@@ -286,7 +287,7 @@ impl HyperScan {
         }
     }
 
-    /// Validate board, CPU, SoC and drive scalars together against a launch's
+    /// Validate board, CPU, SPG290A and drive scalars together against a launch's
     /// disc count before mutating any live state.
     ///
     /// # Errors

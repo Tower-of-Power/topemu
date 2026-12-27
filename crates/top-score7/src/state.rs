@@ -28,6 +28,8 @@ pub struct RequestState {
     pub data: u32,
 }
 
+// Bound state structs cannot derive Default (tools/arch_lint.py).
+#[allow(clippy::derivable_impls)]
 impl Default for RequestState {
     fn default() -> Self {
         Self {
@@ -88,6 +90,7 @@ struct PostedState {
     site: SiteState,
 }
 
+#[allow(clippy::derivable_impls)]
 impl Default for PostedState {
     fn default() -> Self {
         Self {

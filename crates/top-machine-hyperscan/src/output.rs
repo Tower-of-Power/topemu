@@ -25,9 +25,9 @@ pub const MAX_LINE_PIXELS: usize = 640;
 /// RGB888 by top-bit replication.
 #[must_use]
 pub const fn decode_rgb565(sample: u16) -> [u8; 3] {
-    let r5 = ((sample >> 11) & 0x1f) as u8;
-    let g6 = ((sample >> 5) & 0x3f) as u8;
-    let b5 = (sample & 0x1f) as u8;
+    let r5 = ((sample >> 11) & 0x1f).to_le_bytes()[0];
+    let g6 = ((sample >> 5) & 0x3f).to_le_bytes()[0];
+    let b5 = (sample & 0x1f).to_le_bytes()[0];
     [
         (r5 << 3) | (r5 >> 2),
         (g6 << 2) | (g6 >> 4),
@@ -39,9 +39,9 @@ pub const fn decode_rgb565(sample: u16) -> [u8; 3] {
 /// to 24-bit RGB888 by top-bit replication.
 #[must_use]
 pub const fn decode_rgb555(sample: u16) -> [u8; 3] {
-    let r5 = ((sample >> 10) & 0x1f) as u8;
-    let g5 = ((sample >> 5) & 0x1f) as u8;
-    let b5 = (sample & 0x1f) as u8;
+    let r5 = ((sample >> 10) & 0x1f).to_le_bytes()[0];
+    let g5 = ((sample >> 5) & 0x1f).to_le_bytes()[0];
+    let b5 = (sample & 0x1f).to_le_bytes()[0];
     [
         (r5 << 3) | (r5 >> 2),
         (g5 << 3) | (g5 >> 2),
@@ -52,34 +52,24 @@ pub const fn decode_rgb555(sample: u16) -> [u8; 3] {
 /// Apply per-field fade (`0` = full brightness, `255` = black) using exact
 /// integer attenuation (provisional Q6).
 #[must_use]
-pub const fn apply_fade(rgb: [u8; 3], fade: u8) -> [u8; 3] {
+pub fn apply_fade(rgb: [u8; 3], fade: u8) -> [u8; 3] {
     if fade == 0 {
         return rgb;
     }
-    let scale = 255_u16 - fade as u16;
-    [
-        ((rgb[0] as u16 * scale) / 255) as u8,
-        ((rgb[1] as u16 * scale) / 255) as u8,
-        ((rgb[2] as u16 * scale) / 255) as u8,
-    ]
+    let scale = 255_u16 - u16::from(fade);
+    rgb.map(|c| ((u16::from(c) * scale) / 255).to_le_bytes()[0])
 }
 
-const fn clamp_u8(val: i32) -> u8 {
-    if val <= 0 {
-        0
-    } else if val >= 255 {
-        255
-    } else {
-        val as u8
-    }
+fn clamp_u8(val: i32) -> u8 {
+    u8::try_from(val.clamp(0, 255)).unwrap_or(0)
 }
 
-/// Decode one YCbCr 4:2:2 pixel pair (`even`, `odd` 16-bit samples) using a
+/// Decode one `YCbCr` 4:2:2 pixel pair (`even`, `odd` 16-bit samples) using a
 /// provisional integer BT.601 matrix (Q6). `mode` bit 10 selects component
 /// order (`0`: Y in low byte, Cb/Cr in high byte; `1`: Cb/Cr in low byte, Y in
 /// high byte); bit 11 swaps Cb and Cr.
 #[must_use]
-pub const fn decode_ycbcr_pair(even: u16, odd: u16, mode: u32) -> [[u8; 3]; 2] {
+pub fn decode_ycbcr_pair(even: u16, odd: u16, mode: u32) -> [[u8; 3]; 2] {
     let [e0, e1] = even.to_le_bytes();
     let [o0, o1] = odd.to_le_bytes();
     let (y0, c0, y1, c1) = if mode & (1 << 10) == 0 {
@@ -92,13 +82,13 @@ pub const fn decode_ycbcr_pair(even: u16, odd: u16, mode: u32) -> [[u8; 3]; 2] {
     } else {
         (c1, c0)
     };
-    let d = cb as i32 - 128;
-    let e = cr as i32 - 128;
+    let d = i32::from(cb) - 128;
+    let e = i32::from(cr) - 128;
     let dr = (359 * e + 128) >> 8;
     let dg = (88 * d + 183 * e + 128) >> 8;
     let db = (454 * d + 128) >> 8;
-    let y0i = y0 as i32;
-    let y1i = y1 as i32;
+    let y0i = i32::from(y0);
+    let y1i = i32::from(y1);
     [
         [clamp_u8(y0i + dr), clamp_u8(y0i - dg), clamp_u8(y0i + db)],
         [clamp_u8(y1i + dr), clamp_u8(y1i - dg), clamp_u8(y1i + db)],
@@ -124,7 +114,7 @@ fn decode_sample(x: u32, sample: Option<u16>, mode: u32, fade: u8, pair: Option<
             (u16::from_be_bytes([b0, b1]), u16::from_be_bytes([b2, b3]))
         };
         let pair_rgb = decode_ycbcr_pair(even, odd, mode);
-        pair_rgb[(x & 1) as usize]
+        pair_rgb[usize::from(x & 1 != 0)]
     } else {
         [0, 0, 0]
     };
@@ -176,7 +166,7 @@ impl<'a, S: FrameSink> Batches<'a, S> {
         if let Some((index, pair)) = event.audio {
             if self.count == 0 {
                 self.first = index;
-            } else if self.first + self.count as u64 != index {
+            } else if self.first + u64::try_from(self.count).unwrap_or(0) != index {
                 self.flush_audio();
                 self.first = index;
             }
@@ -343,7 +333,7 @@ impl FieldTarget {
         };
         let aligned = info.line == 0 && info.clock == 0 && pclk_phase == 0;
         let line_ticks = u64::from(info.clocks_per_line) * REFERENCE_CLOCK;
-        let start_cut = if !aligned && info.line < ACTIVE_LINES as u32 {
+        let start_cut = if !aligned && info.line < u32::try_from(ACTIVE_LINES).unwrap_or(240) {
             let into_clock = pclk_phase / 27_000_000;
             Some(FieldCut {
                 raster: u16::try_from(info.line).ok()?,
