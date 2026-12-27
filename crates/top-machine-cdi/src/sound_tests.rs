@@ -27,7 +27,8 @@ use crate::{
     machine_tests::{Player, hash, load_file, run_to, save_file},
     sound::Sound,
     tests::{
-        Asm, CDIC, CLOCK, HZ50, HZ60, LINE, SLAVE, Seen, read, script, settled, write, write_byte,
+        Asm, CDIC, CLOCK, HZ50, HZ60, LINE, SLAVE, Script, Seen, read, run, script, settled, write,
+        write_byte,
     },
 };
 
@@ -791,30 +792,46 @@ fn adpcm_37800_and_18900_output_through_top_audio_is_cut_invariant() {
     }
 }
 
+struct PcmCapture {
+    batches: usize,
+    next: u64,
+    frames: Vec<[i16; 2]>,
+}
+
+impl FrameSink for PcmCapture {
+    fn wants_pixels(&self) -> bool {
+        false
+    }
+
+    fn span(&mut self, _: Span, _: &[PixelCode]) {}
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.rate, RATE);
+        assert_eq!(batch.first, self.next);
+        self.next += batch.frames.len() as u64;
+        self.frames.extend_from_slice(batch.frames);
+        self.batches += 1;
+    }
+}
+
+fn run_pcm_script(
+    board: &mut Board,
+    from: u64,
+    to: u64,
+    ops: &[top_bus::CycleReq],
+    capture: &mut PcmCapture,
+) {
+    let mut master = Script::new(board.align(from), ops);
+    let mut sink = Output {
+        frame: capture,
+        fault: |_, _| panic!("unexpected fault"),
+    };
+    run(board, &mut master, from, to, &mut sink);
+    assert_eq!(master.done.len(), ops.len(), "a cycle did not end");
+}
+
 #[test]
 fn mixed_streams_mute_silence_reset_and_pcm_batch_through_top_audio() {
-    struct PcmCapture {
-        batches: usize,
-        next: u64,
-        frames: Vec<[i16; 2]>,
-    }
-
-    impl FrameSink for PcmCapture {
-        fn wants_pixels(&self) -> bool {
-            false
-        }
-
-        fn span(&mut self, _: Span, _: &[PixelCode]) {}
-
-        fn pcm(&mut self, batch: PcmBatch<'_>) {
-            assert_eq!(batch.rate, RATE);
-            assert_eq!(batch.first, self.next);
-            self.next += batch.frames.len() as u64;
-            self.frames.extend_from_slice(batch.frames);
-            self.batches += 1;
-        }
-    }
-
     let media = changed(&disc(0, 1, 8), |sector| {
         for chunk in sector.raw.chunks_exact_mut(4) {
             chunk[..2].copy_from_slice(&12_000_i16.to_le_bytes());
@@ -829,10 +846,6 @@ fn mixed_streams_mute_silence_reset_and_pcm_batch_through_top_audio() {
         next: board.sound.state.output.next_index(),
         frames: Vec::new(),
     };
-    let mut sink = Output {
-        frame: &mut capture,
-        fault: |_, _| panic!("unexpected fault"),
-    };
 
     // Start CD-DA playback at PROGRAM + 1 with unity stereo.
     let [m, s, f] = crate::drive::msf(PROGRAM + 1);
@@ -844,19 +857,19 @@ fn mixed_streams_mute_silence_reset_and_pcm_batch_through_top_audio() {
         write(CDIC + 0x3ffe, 0xc000),
     ];
     let after_cdda = (FIRST + 2) * SECTOR;
-    script(&mut board, LINE, after_cdda, &start_cdda, &mut sink);
+    run_pcm_script(&mut board, LINE, after_cdda, &start_cdda, &mut capture);
     assert!(capture.batches > 0);
     assert_eq!(capture.next, board.sound.state.output.next_index());
     assert_eq!(capture.frames.last(), Some(&[12_000, -8_000]));
 
     // Global mute via SLAVE 0x82 silences output to exact [0, 0].
     let mute_at = after_cdda + SECTOR;
-    script(
+    run_pcm_script(
         &mut board,
         after_cdda,
         mute_at,
         &[write_byte(SLAVE + 5, 0x82)],
-        &mut sink,
+        &mut capture,
     );
     assert!(
         capture.frames[capture.frames.len() - 100..]
@@ -866,12 +879,12 @@ fn mixed_streams_mute_silence_reset_and_pcm_batch_through_top_audio() {
 
     // Unmute via SLAVE 0x83 restores the CD-DA signal.
     let unmute_at = mute_at + SECTOR;
-    script(
+    run_pcm_script(
         &mut board,
         mute_at,
         unmute_at,
         &[write_byte(SLAVE + 5, 0x83)],
-        &mut sink,
+        &mut capture,
     );
     assert_eq!(capture.frames.last(), Some(&[12_000, -8_000]));
 
@@ -884,7 +897,13 @@ fn mixed_streams_mute_silence_reset_and_pcm_batch_through_top_audio() {
         write_byte(SLAVE + 5, ATTENUATION_MUTE.into()),
         write_byte(SLAVE + 5, ATTENUATION_MUTE.into()),
     ];
-    script(&mut board, unmute_at, path_mute_at, &mute_paths, &mut sink);
+    run_pcm_script(
+        &mut board,
+        unmute_at,
+        path_mute_at,
+        &mute_paths,
+        &mut capture,
+    );
     assert!(
         capture.frames[capture.frames.len() - 100..]
             .iter()
@@ -894,7 +913,7 @@ fn mixed_streams_mute_silence_reset_and_pcm_batch_through_top_audio() {
     // Board reset keeps monotonic 48 kHz frame indices and drains cleanly.
     board.reset(path_mute_at);
     let after_reset = path_mute_at + SECTOR;
-    script(&mut board, path_mute_at, after_reset, &[], &mut sink);
+    run_pcm_script(&mut board, path_mute_at, after_reset, &[], &mut capture);
     assert_eq!(capture.next, board.sound.state.output.next_index());
     assert_eq!(capture.next, after_reset.div_ceil(OUTPUT_PERIOD));
     assert!(board.sound.state.output.quiescent());
