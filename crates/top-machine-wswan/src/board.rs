@@ -549,15 +549,9 @@ impl Board {
             0xA9 => (self.hblank_timer.counter() >> 8) as u8,
             0xAA => self.vblank_timer.counter() as u8,
             0xAB => (self.vblank_timer.counter() >> 8) as u8,
-            port::IRQ_VECTOR => {
-                self.catch_up_karnak(clock);
-                self.irq.read_vector()
-            }
+            port::IRQ_VECTOR => self.irq.read_vector(),
             port::IRQ_ENABLE => self.irq.enable(),
-            port::IRQ_STATUS => {
-                self.catch_up_karnak(clock);
-                self.irq.pending()
-            }
+            port::IRQ_STATUS => self.irq.pending(),
             port::KEYS => keys::read(self.key_select, self.held),
             port::SERIAL_DATA => self.serial.receive_buffer(),
             port::SERIAL_CONTROL => self.serial.status().0,
