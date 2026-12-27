@@ -151,7 +151,7 @@ pub(super) fn with_identity<T>(
             ..PowerOn::default()
         },
         fields: &fields[..used],
-        manifest: &media[..1 + usize::from(host.is_some())],
+        manifest: if host.is_some() { &media } else { &media[..1] },
     })
 }
 
