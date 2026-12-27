@@ -402,11 +402,11 @@ impl Machine {
 
     /// Stop at `boundary` if it is a valid closed cut; otherwise advance to the
     /// earliest valid exclusive cut (`next_valid_cut`) using `ObservedCycles`
-    /// so watchpoints are never silently consumed. Zero-call prefetched
-    /// instructions that would retire inside the posted write's shadow are
-    /// parked open at `boundary` with zero recorded calls so the stop stays at
-    /// their PC while preserving `State::fits`, `Bus::validate`, and
-    /// `Machine::run` parity.
+    /// so watchpoints are never silently consumed. A zero-call prefetched
+    /// instruction is parked open at `boundary` only when its own completion
+    /// boundary is already at or past `park_at`, guaranteeing that resuming
+    /// from `park_at` matches ordinary `Machine::run(park_at)` and can never
+    /// issue an unrecorded call before `self.from` (`Defect::Backwards`).
     fn park_stop(
         &mut self,
         boundary: u64,
@@ -454,7 +454,7 @@ impl Machine {
                     break;
                 }
                 Progress::Complete(event) => {
-                    if !made_new_call && !was_open {
+                    if !made_new_call && !was_open && self.steps.state().boundary() >= park_at {
                         self.steps.restore(before_cpu, before_state.opened(level));
                         break;
                     }
