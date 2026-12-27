@@ -285,8 +285,15 @@ fn validation_rejects_unreachable_slot_timer_interrupt_dma_and_midi_states() {
         s.reload[1] = 0x00FF;
     });
     reject("reload[2] above bit 8", |s| s.reload[2] = 0x0200);
+    reject("reload[0] disagrees with TIMER_A low byte", |s| {
+        *s.common_mut(reg::TIMER_A) = 0x0012;
+        s.reload[0] = 0x0134;
+    });
     for valid_reload in [0_u16, 0x0100, 0x01FF] {
         let mut ok = base;
+        if valid_reload != 0 {
+            *ok.common_mut(reg::TIMER_A) = valid_reload & 0xFF;
+        }
         ok.reload[0] = valid_reload;
         Scsp::validate(&ok, &Config).unwrap();
     }

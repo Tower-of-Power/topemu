@@ -42,8 +42,10 @@
 //! 5. **Reset.** The line follows `SNDON` and `SNDOFF` of the SMPC, and each of
 //!    them starts a reset, also if the processor is already on or off. The
 //!    `RESET` instruction restarts the processor alone. A held SMPC
-//!    reset still holds it when that pulse ends. Official \[4] for the
-//!    commands, single-source \[3] for restarts, overlap a choice (U-4847).
+//!    reset still holds it when that pulse ends. Neither resets the SCSP or
+//!    clears sound RAM; `SYSRES` and clock changes reset the SCSP while
+//!    retaining sound RAM (see `top-scsp` rule 19, U-4871). Official \[4] for
+//!    the commands, single-source \[3] for restarts, overlap a choice (U-4847).
 //! 6. **Reception.** Two matching samples on consecutive CPU clocks qualify a level.
 //!    A coincident drive or qualification is too late for that edge's
 //!    sample. Count entries into level seven at the receiver, even during

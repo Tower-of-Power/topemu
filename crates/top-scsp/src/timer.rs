@@ -63,7 +63,7 @@ impl ScspState {
         }
         if (reg::TIMER_A..=reg::TIMER_C).contains(&offset) && lanes & 0xFF != 0 {
             let timer = (offset - reg::TIMER_A) as usize / 2;
-            self.reload[timer] = RELOAD_WAITS | value & 0xFF;
+            self.reload[timer] = RELOAD_WAITS | self.common_at(offset) & 0xFF;
         }
     }
 
@@ -98,14 +98,19 @@ impl ScspState {
         self.common_at(reg::MCIPD) & self.common_at(reg::MCIEB) & interrupt::ALL != 0
     }
 
+    const fn valid_reload(&self, index: usize, offset: u32) -> bool {
+        let reload = self.reload[index];
+        reload == 0 || (reload >> 8 == 1 && reload & 0xFF == self.common_at(offset) & 0xFF)
+    }
+
     pub(super) const fn valid_timers_and_interrupts(&self) -> bool {
         self.common_at(reg::SCIPD) & !interrupt::ALL == 0
             && self.common_at(reg::MCIPD) & !interrupt::ALL == 0
             && self.common_at(reg::SCIRE) == 0
             && self.common_at(reg::MCIRE) == 0
-            && (self.reload[0] == 0 || self.reload[0] >> 8 == 1)
-            && (self.reload[1] == 0 || self.reload[1] >> 8 == 1)
-            && (self.reload[2] == 0 || self.reload[2] >> 8 == 1)
+            && self.valid_reload(0, reg::TIMER_A)
+            && self.valid_reload(1, reg::TIMER_B)
+            && self.valid_reload(2, reg::TIMER_C)
     }
 }
 

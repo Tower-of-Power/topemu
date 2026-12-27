@@ -599,6 +599,14 @@ fn a_corrupted_scsp_chunk_is_refused_without_mutating_the_console() {
     let len = live.saturn_save_file(&mut good, &mut scratch).unwrap();
     good.truncate(len);
 
+    // Control: the untampered file loads cleanly with exact compatibility.
+    let mut control = power_on(&image);
+    let report = control
+        .saturn_load_file(&good, &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Exact);
+    assert_eq!(hash(&mut control), hash(&mut live));
+
     // Prepare a target console with distinct state and verify it stays intact.
     let mut target = power_on(&image);
     target.saturn_set_pad(0, switch::START).unwrap();
@@ -627,10 +635,9 @@ fn a_corrupted_scsp_chunk_is_refused_without_mutating_the_console() {
         forged[start + offset] |= mask;
         let seal = top_state::xxh64(0, &forged[start..start + end]);
         forged[start + end..start + end + 8].copy_from_slice(&seal.to_be_bytes());
-        assert!(
-            target
-                .saturn_load_file(&forged, &mut scratch, &mut Directory::new(count))
-                .is_err(),
+        assert_eq!(
+            target.saturn_load_file(&forged, &mut scratch, &mut Directory::new(count)),
+            Err(file::Error::Scalar(StateError::InvalidScalar)),
             "{label} should be rejected"
         );
         assert_eq!(hash(&mut target), before_hash, "{label} mutated hash");
