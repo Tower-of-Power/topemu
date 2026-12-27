@@ -120,9 +120,12 @@ impl Retain for Output {
     }
 }
 
-struct BreakAtEntry;
+enum BreakAt {
+    Entry,
+    ExtensionRead,
+}
 
-impl Observer for BreakAtEntry {
+impl Observer for BreakAt {
     type Reason = Vec<RuleMatch<()>>;
     const ENABLED: bool = true;
     const BUS_STREAMS: bool = false;
@@ -131,7 +134,14 @@ impl Observer for BreakAtEntry {
     fn apply(&mut self, _: u16, _: &Apply) {}
 
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
-        if matches!(event, ProbeEvent::Insn { pc: 0x0200, .. }) {
+        if matches!(
+            (self, event),
+            (Self::Entry, ProbeEvent::Insn { pc: 0x0200, .. })
+                | (
+                    Self::ExtensionRead,
+                    ProbeEvent::AfterWithStatus { addr: 0x0202, .. }
+                )
+        ) {
             Flow::Stop(vec![RuleMatch {
                 rule_id: 1,
                 reason: (),
@@ -142,25 +152,28 @@ impl Observer for BreakAtEntry {
     }
 }
 
-impl Rewind for BreakAtEntry {
+impl Rewind for BreakAt {
     type Mark = ();
     fn mark(&mut self) {}
     fn rewind(&mut self, (): &()) {}
 }
 
-#[test]
-fn breakpoint_replays_only_the_exclusive_prefix_and_resumes_without_duplicate_output() {
+fn compare_stop(point: BreakAt, start: u64, expected_cut: u64) {
     let words = program();
     let mut system = boot(&words, None);
     let mut reference = boot(&words, None);
     let mut output = Output::default();
     let mut expected = Output::default();
-    let mut inspect = Inspect::trace(BreakAtEntry, TableKind::Exact);
+    let press = (Time::md(19 * CPU_TICKS), Contact::Panel(Key::Enter), true);
+    system.pyuta_push_inputs(&[press]).unwrap();
+    reference.pyuta_push_inputs(&[press]).unwrap();
+    capture(&mut system, start, &mut output);
+    let mut inspect = Inspect::trace(point, TableKind::Exact);
     inspect.stopping = true;
     let mut recovery = system.slot();
     let mut equality = system.slot();
     let mut run_to_end =
-        |system: &mut System<Pyuta>, inspect: &mut Inspect<BreakAtEntry>, output: &mut Output| {
+        |system: &mut System<Pyuta>, inspect: &mut Inspect<BreakAt>, output: &mut Output| {
             system.run_pyuta_stoppable(
                 inspect,
                 Time::md(50_000),
@@ -174,9 +187,9 @@ fn breakpoint_replays_only_the_exclusive_prefix_and_resumes_without_duplicate_ou
         };
     let RunOutcome::Stopped { cut, stops } = run_to_end(&mut system, &mut inspect, &mut output)
     else {
-        panic!("missing instruction stop");
+        panic!("missing stop");
     };
-    assert_eq!(cut, Time::md(19 * CPU_TICKS));
+    assert_eq!(cut, Time::md(expected_cut));
     assert_eq!(system.cut(), cut);
     assert_eq!(stops.len(), 1);
     let m = system.machine();
@@ -193,6 +206,16 @@ fn breakpoint_replays_only_the_exclusive_prefix_and_resumes_without_duplicate_ou
     capture(&mut reference, 50_000, &mut expected);
     assert_eq!(output, expected);
     assert_eq!(hash(&mut system), hash(&mut reference));
+}
+
+#[test]
+fn breakpoint_replays_only_the_exclusive_prefix_and_resumes_without_duplicate_output() {
+    // The first LI starts and reads its extension high byte on the same
+    // clock as the contact change. Only the post-read cut retains the press.
+    let at = 19 * CPU_TICKS;
+    compare_stop(BreakAt::Entry, 0, at);
+    compare_stop(BreakAt::Entry, at, at);
+    compare_stop(BreakAt::ExtensionRead, 0, at + 1);
 }
 
 #[test]

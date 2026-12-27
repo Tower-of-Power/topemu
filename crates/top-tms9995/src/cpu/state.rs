@@ -253,6 +253,15 @@ fn valid_transfer(t: Transfer, next: Next) -> bool {
             address == width.address(address)
                 && (!iaq || width == Width::Word && data.is_none())
                 && iaq == matches!(next, Next::Prefetched(_))
+                && !matches!(
+                    next,
+                    Next::Fetch(_)
+                        | Next::Vector(_)
+                        | Next::Increment(..)
+                        | Next::Nested(_)
+                        | Next::Bit(_)
+                        | Next::Control
+                )
                 && (!Peripherals::internal(address) || !t.busy())
                 && t.high
                     .is_none_or(|byte| width == Width::Word && (data.is_none() || byte == 0))
@@ -354,6 +363,32 @@ impl Stateful for Tms9995 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_cycles_cannot_resume_compute_cru_or_external_operations() {
+        let read = Transfer::new(Request::Memory {
+            address: 0x0202,
+            width: Width::Word,
+            data: None,
+            iaq: false,
+        });
+        assert!(valid_transfer(read, Next::Immediate));
+        for next in [
+            Next::Fetch(Writeback::None),
+            Next::Vector(Context::Interrupt(Interrupt::Nmi)),
+            Next::Increment(Operand::Source, 0xf000, 0x0400),
+            Next::Nested(0x0340),
+            Next::Bit(Field {
+                bit: 0,
+                index: 0,
+                data: 0,
+                address: 0,
+            }),
+            Next::Control,
+        ] {
+            assert!(!valid_transfer(read, next), "{next:?}");
+        }
+    }
 
     #[test]
     fn reject_prefetch_on_reset_and_transfer_continuations_in_compute_clocks() {
