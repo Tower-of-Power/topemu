@@ -101,6 +101,7 @@ impl Fifo {
 
     /// Buffered words in serial output order, including the whole of a
     /// partly transmitted word. Inspection leaves the read position alone.
+    #[must_use]
     pub fn words(&self) -> impl ExactSizeIterator<Item = u16> + '_ {
         (0..self.held).map(|offset| self.words[usize::from((self.first + offset) % FIFO_DECLES)])
     }
