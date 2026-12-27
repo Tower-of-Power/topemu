@@ -213,6 +213,7 @@ impl Tier2Board {
             37 => self.multicart37_prg_bank(slot),
             47 => self.multicart47_prg_bank(slot),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.mmc3_clone_prg_bank(slot, count),
+            mapper if super::mmc3_variants::handles(mapper) => self.variant_prg_bank(slot, count),
             121 | 195 | 199 => self.mmc3_board_prg_bank(slot, count),
             12 | 187 | 191 | 194 | 245 => self.mmc3_wiring_prg_bank(slot, count),
             224 | 268 => self.aa6023_prg_bank(slot),

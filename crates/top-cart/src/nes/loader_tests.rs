@@ -1409,3 +1409,134 @@ fn simple_latches_accept_only_unambiguous_unif_names() {
         }
     }
 }
+
+#[test]
+fn mmc3_variants_mount_only_the_documented_chip_populations() {
+    // PRG and CHR units, PRG memory shifts, CHR-RAM shift.
+    for (mapper, prg, chr, ram, cram) in [
+        (123u16, 8, 32, 0, 0),
+        (123, 16, 32, 0, 0),
+        (198, 40, 0, 0x76, 7),
+        (219, 8, 16, 0, 0),
+        (219, 32, 64, 0, 0),
+        (262, 32, 64, 0, 7),
+        (263, 8, 32, 0, 0),
+        (263, 16, 16, 0, 0),
+        (512, 16, 16, 0x70, 7),
+    ] {
+        let [lo, hi] = mapper.to_le_bytes();
+        let flags = (lo << 4) | (u8::from(ram != 0) << 1) | (u8::from(mapper == 262) << 3);
+        let mut image = ines(true);
+        image[4..9].copy_from_slice(&[prg, chr, flags, (lo & 0xf0) | 8, hi]);
+        image[10] = ram;
+        image[11] = cram;
+        image.resize(16 + (usize::from(prg) * 16 + usize::from(chr) * 8) * KIB, 0);
+        let resolved = cart(loader::load(&image, &EMPTY));
+        let board = resolved.to_tier2().unwrap();
+        let mirror = if mapper == 262 {
+            Mirroring::FourScreen
+        } else {
+            Mirroring::Horizontal
+        };
+        assert_eq!(
+            board.board_identity_bytes(),
+            [b'T', lo, hi, 0, mirror as u8, 0, u8::from(ram != 0)]
+        );
+        assert_eq!(
+            board.chr_ram_block().map_or(0, top_state::MemBlock::len),
+            usize::from(cram != 0) * 8 * KIB
+        );
+        if ram != 0 {
+            let key = resolved.battery_ram().unwrap().key();
+            assert_eq!(
+                (key.aperture_start, key.aperture_bytes, key.bytes),
+                (0x6000, 0x2000, 8 * KIB)
+            );
+            assert_eq!(
+                board.prg_ram_len(),
+                if mapper == 198 { 12 * KIB } else { 8 * KIB }
+            );
+        } else {
+            assert!(resolved.battery_ram().is_none());
+        }
+        if hi == 0 {
+            let mut legacy = image.clone();
+            legacy[7] &= 0xf0;
+            legacy[10..12].fill(0);
+            let old = cart(loader::load(&legacy, &EMPTY)).to_tier2().unwrap();
+            assert_eq!(old.board_identity_bytes(), board.board_identity_bytes());
+            assert_eq!(old.prg_ram_len(), board.prg_ram_len());
+        }
+        image[8] |= 0x10;
+        assert_eq!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::UnsupportedSubmapper {
+                mapper,
+                submapper: 1
+            })
+        );
+        image[8] = hi;
+        for (index, bad) in [
+            (4, prg + 1),
+            (5, chr + 1),
+            (6, flags ^ 8),
+            (6, flags ^ 2),
+            (10, ram ^ 6),
+            (11, cram ^ 7),
+            (11, cram | 0x70),
+        ] {
+            let saved = image[index];
+            image[index] = bad;
+            image.resize(
+                16 + (usize::from(image[4]) * 16 + usize::from(image[5]) * 8) * KIB,
+                0,
+            );
+            assert!(
+                loader::load(&image, &EMPTY).is_err(),
+                "mapper {mapper} byte {index} = {bad}"
+            );
+            image[index] = saved;
+        }
+    }
+}
+
+#[test]
+fn mmc3_variants_reject_mismatched_rom_pairs() {
+    for (mapper, prg, chr) in [(219u16, 8, 64), (219, 16, 32), (263, 8, 16), (263, 16, 32)] {
+        let [lo, hi] = mapper.to_le_bytes();
+        let mut image = ines(true);
+        image[4..9].copy_from_slice(&[prg, chr, lo << 4, (lo & 0xf0) | 8, hi]);
+        image[11] = 0;
+        image.resize(16 + (usize::from(prg) * 16 + usize::from(chr) * 8) * KIB, 0);
+        assert!(matches!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::Geometry(
+                GeometryError::PrgRom { .. } | GeometryError::ChrRom { .. }
+            ))
+        ));
+    }
+}
+
+#[test]
+fn mmc3_variants_resolve_unif_names_and_shero_four_screen_ram() {
+    for (name, mapper, prg, chr) in [
+        ("UNL-H2288", 123, 128, 256),
+        ("UNL-SHERO", 262, 512, 512),
+        ("UNL-KOF97", 263, 256, 128),
+    ] {
+        let mut image = unif();
+        let mut board = name.as_bytes().to_vec();
+        board.push(0);
+        chunk(&mut image, *b"MAPR", &board);
+        chunk(&mut image, *b"PRG0", &vec![0; prg * KIB]);
+        chunk(&mut image, *b"CHR0", &vec![0; chr * KIB]);
+        let resolved = cart(loader::load(&image, &EMPTY));
+        assert_eq!(resolved.board.mapper.value, mapper);
+        assert_eq!(resolved.board.submapper.value, 0);
+        let mounted = resolved.to_tier2().unwrap();
+        if mapper == 262 {
+            assert_eq!(mounted.cold_mirroring(), Mirroring::FourScreen);
+            assert_eq!(mounted.chr_ram_block().unwrap().len(), 8192);
+        }
+    }
+}

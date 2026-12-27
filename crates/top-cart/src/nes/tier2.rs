@@ -21,7 +21,8 @@
 //! has its specification in the header of that file.
 //! See `oeka.rs` for mapper 96's PPU latch and `event2.rs` for mapper 555's
 //! competition timer and MMC3 wiring. See `simple_latches.rs` for 27, 244,
-//! 285.1, 481, 497, 521, 533 and 553.
+//! 285.1, 481, 497, 521, 533 and 553. See `mmc3_variants.rs` for 123,
+//! 198, 219, 262, 263 and 512.
 //! Every board plugs into the existing closed-enum `NesBoard` seam defined in
 //! `ADR-0029` §6.1 without changing CPU/PPU bus signatures: `observe_cpu`,
 //! `read_cpu` (`Driven` / `Partial` / `OpenBus`), `write_cpu` (with board
@@ -1354,6 +1355,7 @@ mod mapper519;
 mod maxi15;
 mod mmc3_boards;
 mod mmc3_clones;
+mod mmc3_variants;
 mod mmc3_wirings;
 mod namco;
 mod oeka;
@@ -1649,6 +1651,8 @@ impl Tier2State {
                 self.mmc3.valid_tier2() && regs == Self::cold().regs
             } else if matches!(self.mapper, 45 | 74 | 114 | 115 | 189 | 192 | 215 | 250) {
                 self.valid_mmc3_clone()
+            } else if mmc3_variants::handles(self.mapper) {
+                self.valid_mmc3_variant()
             } else if matches!(self.mapper, 121 | 195 | 199) {
                 self.valid_mmc3_board()
             } else if matches!(self.mapper, 12 | 187 | 191 | 194 | 245) {
@@ -1690,6 +1694,8 @@ pub struct Tier2Board {
     eeprom: Option<Eeprom>,
     datach: Option<Box<datach::Datach>>,
     qta: Option<Box<qta::Adapter>>,
+    // The second CPU RAM on 198 or the four cartridge nametables on 512.
+    auxiliary: Option<Box<MemBlock>>,
 }
 
 impl Tier2Board {
@@ -1741,6 +1747,10 @@ impl Tier2Board {
                 state.cold_8025();
                 regs = state.regs;
             }
+            mapper if mmc3_variants::handles(mapper) => {
+                state.mmc3 = Mmc3State::cold(config.mirroring);
+                regs = Registers::cold_variant(config.mirroring, mapper);
+            }
             121 | 195 | 199 => {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
                 regs = Tier2State::cold().regs;
@@ -1777,6 +1787,11 @@ impl Tier2Board {
         let chr_ram = ram_block(2, false, config.chr_ram);
         let confirmed_prg = confirmed(prg_ram.as_ref(), config.prg_battery);
         Ok(Self {
+            auxiliary: match config.mapper {
+                198 => ram_block(3, false, 4 * KIB).map(Box::new),
+                512 => ram_block(4, false, 4 * KIB).map(Box::new),
+                _ => None,
+            },
             qta: (config.mapper == 547).then(|| Box::new(qta::Adapter::new())),
             datach: (config.mapper == 157).then(datach::Datach::new),
             config,
@@ -1817,7 +1832,12 @@ impl Tier2Board {
 
     #[must_use]
     pub const fn prg_ram_len(&self) -> usize {
-        self.config.prg_ram + if self.qta.is_some() { 8 * KIB } else { 0 }
+        self.config.prg_ram
+            + match self.config.mapper {
+                198 => 4 * KIB,
+                547 => 8 * KIB,
+                _ => 0,
+            }
     }
 
     #[must_use]
@@ -1841,6 +1861,38 @@ impl Tier2Board {
 
     pub const fn chr_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
         self.chr_ram.as_mut()
+    }
+
+    /// Second CPU RAM or adapter memory, separate from the primary save chip.
+    #[must_use]
+    pub fn extra_prg_ram_block(&self) -> Option<&MemBlock> {
+        match self.config.mapper {
+            198 => self.auxiliary.as_deref(),
+            547 => self.qta_work(),
+            _ => self.datach_memory(),
+        }
+    }
+
+    pub fn extra_prg_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
+        match self.config.mapper {
+            198 => self.auxiliary.as_deref_mut(),
+            547 => self.qta_work_mut(),
+            _ => self.datach_memory_mut(),
+        }
+    }
+
+    /// The four independent pages behind the Sachen nametable switch.
+    #[must_use]
+    pub fn nametable_ram(&self) -> Option<&MemBlock> {
+        self.auxiliary
+            .as_deref()
+            .filter(|_| self.config.mapper == 512)
+    }
+
+    pub fn nametable_ram_mut(&mut self) -> Option<&mut MemBlock> {
+        self.auxiliary
+            .as_deref_mut()
+            .filter(|_| self.config.mapper == 512)
     }
 
     /// Whether a raw RAM write would bypass mapper address decoding or protection.
@@ -1937,7 +1989,9 @@ impl Tier2Board {
         let prg_fixed = self.debug_prg_fixed();
         let nametable_targets = core::array::from_fn(|quad| {
             let addr = 0x2000 + u16::try_from(quad * KIB).unwrap_or(0);
-            if let Some((ram, offset)) = self.nametable_chr_offset(addr) {
+            if self.mirroring() == Mirroring::FourScreen && matches!(mapper, 262 | 512) {
+                Tier2NametableTarget::CiramPage(u8::try_from(quad).unwrap_or(0))
+            } else if let Some((ram, offset)) = self.nametable_chr_offset(addr) {
                 let base = if ram { self.chr.len() } else { 0 };
                 let bank = u16::try_from((base + offset) / KIB).unwrap_or(u16::MAX);
                 Tier2NametableTarget::ChrBank1k(bank)
@@ -1965,6 +2019,7 @@ impl Tier2Board {
                 | 534
                 | 555
         ) || matches!(mapper, 121 | 176 | 195 | 199 | 224 | 268)
+            || mmc3_variants::handles(mapper)
             || matches!(mapper, 12 | 187 | 191 | 194 | 245))
         .then_some(self.state.mmc3);
         let irq = irq::has_counter(mapper).then_some(self.state.irq.debug());
@@ -2016,7 +2071,7 @@ impl Tier2Board {
                 self.state.mmc3.a12_low_edges,
                 self.state.mmc3.a12_low_edges == 3,
             )),
-            121 | 195 | 199 => Some((
+            121 | 123 | 195 | 198 | 199 | 219 | 262 | 263 | 512 => Some((
                 (self.state.mmc3.signals & 1) != 0,
                 self.state.mmc3.a12_low_edges,
                 self.state.mmc3.a12_low_edges == 3,
@@ -2094,6 +2149,7 @@ impl Tier2Board {
                 }
             }
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.mmc3_clone_prg_fixed(),
+            mapper if mmc3_variants::handles(mapper) => self.variant_prg_fixed(),
             121 | 195 | 199 => self.mmc3_board_prg_fixed(),
             176 => self.prg_fixed_8025(),
             12 | 187 | 191 | 194 | 245 => self.mmc3_wiring_prg_fixed(),
@@ -2201,7 +2257,7 @@ impl Tier2Board {
             126 | 162 | 163 | 167 | 178 | 252 | 253 | 422 | 534 | 551 => true,
             156 | 518 => true,
             177 | 227 | 240 | 241 | 242 => true,
-            190 | 497 => true,
+            190 | 198 | 497 | 512 => true,
             246 => (0x6800..0x7000).contains(&addr),
             118 | 165 | 555 => self.state.mmc3.tier2_ram_enabled(write),
             74 | 192 => self.state.mmc3.tier2_ram_enabled(write),
@@ -2218,6 +2274,10 @@ impl Tier2Board {
             _ => 0,
         };
         enabled.then(|| (bank * 8 * KIB + usize::from(addr - 0x6000)) % self.config.prg_ram)
+    }
+
+    const fn sachen_vram_selected(&self) -> bool {
+        self.config.mapper == 512 && self.state.regs.outer == 1
     }
 
     fn nametable_offset(&self, addr: u16) -> usize {
@@ -2278,6 +2338,9 @@ impl Tier2Board {
             88 | 154 => paired_chr_bank(regs.chr, slot) | if slot >= 4 { 64 } else { 0 },
             118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.mmc3_clone_chr_bank(slot),
+            mapper if mmc3_variants::handles(mapper) => {
+                return Some(self.variant_chr_location(slot));
+            }
             121 | 195 | 199 => self.mmc3_board_chr_bank(slot),
             165 => return self.mapper165_chr_location(slot),
             176 => return self.chr_location_8025(slot),
@@ -2346,7 +2409,7 @@ impl Tier2Board {
             37 | 47 | 95 => KIB,
             112 => KIB,
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => KIB,
-            121 | 195 => KIB,
+            121 | 123 | 195 | 219 | 262 | 263 | 512 => KIB,
             176 => KIB,
             12 | 187 | 191 | 194 => KIB,
             224 | 268 => KIB,
@@ -2404,6 +2467,12 @@ impl Tier2Board {
 
 impl NesBoardTrait for Tier2Board {
     fn write_cpu(&mut self, addr: u16, mut value: u8, m2_cycle: u64) -> Option<AudioStrobe> {
+        if self.config.mapper == 198 && (0x5000..0x6000).contains(&addr) {
+            if let Some(ram) = &mut self.auxiliary {
+                let _ = ram.set(usize::from(addr & 0x0fff), value);
+            }
+            return None;
+        }
         if let Some(offset) = self.ram_offset(addr, true) {
             if offset >= 8 * KIB
                 && let Some(unit) = &mut self.qta
@@ -2440,6 +2509,7 @@ impl NesBoardTrait for Tier2Board {
             92 => self.write_jf17(addr, value),
             37 | 47 => self.write_mmc3_multicart(addr, value),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.write_mmc3_clone(addr, value),
+            mapper if mmc3_variants::handles(mapper) => self.write_mmc3_variant(addr, value),
             121 | 195 | 199 => self.write_mmc3_board(addr, value),
             165 => self.write_mapper165(addr, value),
             176 => self.write_8025(addr, value),
@@ -2492,7 +2562,7 @@ impl NesBoardTrait for Tier2Board {
                 .state
                 .mmc3
                 .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
-            121 | 195 | 199 => self
+            121 | 123 | 195 | 198 | 199 | 219 | 262 | 263 | 512 => self
                 .state
                 .mmc3
                 .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
@@ -2523,7 +2593,7 @@ impl NesBoardTrait for Tier2Board {
             118 | 119 | 165 => self.state.mmc3.tick_a12_low(),
             37 | 47 => self.state.mmc3.tick_a12_low(),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.state.mmc3.tick_a12_low(),
-            121 | 195 | 199 => self.state.mmc3.tick_a12_low(),
+            121 | 123 | 195 | 198 | 199 | 219 | 262 | 263 | 512 => self.state.mmc3.tick_a12_low(),
             176 => self.state.mmc3.tick_a12_low(),
             12 | 187 | 191 | 194 => self.state.mmc3.tick_a12_low(),
             126 | 224 | 268 | 422 | 534 => self.state.mmc3.tick_a12_low(),
@@ -2642,6 +2712,19 @@ impl NesBoardTrait for Tier2Board {
         {
             return read;
         }
+        if self.config.mapper == 262 && addr & 0xc100 == 0x4100 {
+            return CpuReadResult::Partial {
+                value: 0,
+                mask: 0x80,
+            };
+        }
+        if self.config.mapper == 198 && (0x5000..0x6000).contains(&addr) {
+            return self
+                .auxiliary
+                .as_ref()
+                .and_then(|ram| ram.get(usize::from(addr & 0x0fff)))
+                .map_or(CpuReadResult::OpenBus, CpuReadResult::Driven);
+        }
         if let Some(read) = self.mmc3_wiring_read(addr) {
             return read;
         }
@@ -2701,6 +2784,11 @@ impl NesBoardTrait for Tier2Board {
                 // The bus keeps the low address byte (item 24, `U-3467`).
                 return addr14.to_le_bytes()[0];
             }
+            if self.sachen_vram_selected()
+                && let Some(vram) = &self.auxiliary
+            {
+                return vram.get(usize::from(addr14 & 0x0fff)).unwrap_or(0);
+            }
             return self.nametable_chr_offset(addr14).map_or_else(
                 || ciram[self.nametable_offset(addr14)],
                 |(ram, offset)| self.read_chr(ram, offset),
@@ -2724,6 +2812,13 @@ impl NesBoardTrait for Tier2Board {
             if let Some(shadow) = self.qtram_mut() {
                 let _ = shadow.set(index, value);
             }
+            return;
+        }
+        if addr14 >= 0x2000
+            && self.sachen_vram_selected()
+            && let Some(vram) = &mut self.auxiliary
+        {
+            let _ = vram.set(usize::from(addr14 & 0x0fff), value);
             return;
         }
         let offset = if addr14 >= 0x2000 {
@@ -2754,6 +2849,8 @@ impl NesBoardTrait for Tier2Board {
             119 | 165 | 555 => self.state.mmc3.mirroring,
             37 | 47 => self.state.mmc3.mirroring,
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.state.mmc3.mirroring,
+            512 if self.sachen_vram_selected() => return Mirroring::FourScreen,
+            mapper if mmc3_variants::handles(mapper) => self.state.mmc3.mirroring,
             121 | 195 | 199 => self.state.mmc3.mirroring,
             12 | 187 | 191 | 194 | 245 => self.state.mmc3.mirroring,
             176 => return self.mirroring_8025(),
