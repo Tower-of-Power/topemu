@@ -92,8 +92,8 @@ impl<'a> Image<'a> {
                 return None;
             };
             let end = start.checked_add(length)?;
-            (address & 3 == 0
-                && length & 3 == 0
+            (address.trailing_zeros() >= 2
+                && length.trailing_zeros() >= 2
                 && end <= RAM_LEN
                 && physical.checked_add(length)? <= limit
                 && (status & SR_KUC == 0 || address < 0x8000_0000))
