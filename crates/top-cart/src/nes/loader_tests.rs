@@ -1182,3 +1182,51 @@ fn qta_requires_the_combined_nes2_chips_and_keys_only_cartridge_ram() {
         ));
     }
 }
+
+#[test]
+fn karaoke_accepts_base_or_combined_images_without_work_ram() {
+    for nes2 in [false, true] {
+        let mut image = ines(nes2);
+        image[6] = 0xc0;
+        image[7] |= 0xb0;
+        for banks in [8, 16] {
+            image[4] = banks;
+            image.resize(16 + usize::from(banks) * 16 * KIB, 0);
+            let resolved = cart(loader::load(&image, &EMPTY));
+            assert!(resolved.battery_ram().is_none());
+            let board = resolved.to_tier2().unwrap();
+            assert_eq!(board.board_identity_bytes(), [b'T', 188, 0, 0, 0, 1, 0]);
+            assert_eq!(board.prg_ram_len(), 0);
+            assert_eq!(board.chr_ram_block().unwrap().len(), 8 * KIB);
+        }
+    }
+}
+
+#[test]
+fn karaoke_rejects_partial_chips_extra_memory_and_unknown_variants() {
+    let mut image = ines(true);
+    image[6] = 0xc0;
+    image[7] = 0xb8;
+    for banks in [4, 9, 12, 17, 32] {
+        image[4] = banks;
+        image.resize(16 + usize::from(banks) * 16 * KIB, 0);
+        assert!(matches!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::Geometry(GeometryError::PrgRom { .. }))
+        ));
+    }
+    image[4] = 8;
+    image.truncate(16 + 128 * KIB);
+    for (index, bad) in [(6, 0xc8), (8, 0x10), (10, 7), (10, 0x70), (11, 0), (11, 8)] {
+        let saved = image[index];
+        image[index] = bad;
+        assert!(loader::load(&image, &EMPTY).is_err());
+        image[index] = saved;
+    }
+    image[5] = 1;
+    image.resize(16 + 136 * KIB, 0);
+    assert!(matches!(
+        loader::load(&image, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::ChrRom { .. }))
+    ));
+}

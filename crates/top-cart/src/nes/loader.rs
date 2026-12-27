@@ -1046,7 +1046,7 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (178, _, _) => Mirroring::Vertical,
         (177 | 227 | 242, _, _) => Mirroring::Vertical,
         (126 | 422 | 534, _, _) => Mirroring::Vertical,
-        (167, _, _) => Mirroring::Horizontal,
+        (167 | 188, _, _) => Mirroring::Horizontal,
         (234, _, _) => Mirroring::Vertical,
         (252 | 253, _, _) => Mirroring::Vertical,
         (552, _, _) => Mirroring::Horizontal,

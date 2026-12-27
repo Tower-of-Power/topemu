@@ -22,7 +22,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         158 => "Tengen 800037",
         164 => "Dongda PEC-9588 / Yancheng cy2000-3",
         168 => "RacerMate Challenge II",
-        188 => "Bandai Karaoke Studio",
         198 => "Xiangfeng MMC3 variant",
         208 => "MMC3 variant with extra PRG registers",
         219 => "Kasheng A9461",

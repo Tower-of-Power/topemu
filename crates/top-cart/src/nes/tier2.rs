@@ -1339,6 +1339,7 @@ pub(super) mod geometry;
 mod ing022;
 mod irq;
 mod jaleco;
+mod karaoke;
 mod latch_boards;
 mod licensed;
 mod mapper112;
@@ -1370,6 +1371,7 @@ pub use irq::Tier2IrqDebug;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Tier2WramStatus {
     OpenBus,
+    KaraokeMicrophone,
     Ram { offset: usize, writable: bool },
     Eeprom { sda_high: bool },
 }
@@ -1469,6 +1471,7 @@ impl Registers {
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
         match mapper {
             157 => self.valid_datach(),
+            188 => self.valid_karaoke(),
             547 => self.valid_qta(),
             16 | 159 => simple && bank <= 15 && self.outer == 0 && self.ram_control == 0,
             153 => {
@@ -1704,6 +1707,7 @@ impl Tier2Board {
             }
             65 => regs.prg = [0, 1, 0xfe],
             157 => regs.chr[..4].fill(1),
+            188 => regs.latch_karaoke(0x30),
             246 => regs.outer = unlicensed::LAST_BANK_246,
             184 => regs.chr[1] = 4,
             118 | 119 => {
@@ -1900,7 +1904,9 @@ impl Tier2Board {
     pub fn debug_snapshot(&self) -> Tier2DebugSnapshot {
         let regs = &self.state.regs;
         let mapper = self.config.mapper;
-        let wram = if self.eeprom.is_some() || self.datach.is_some() {
+        let wram = if mapper == 188 {
+            Tier2WramStatus::KaraokeMicrophone
+        } else if self.eeprom.is_some() || self.datach.is_some() {
             Tier2WramStatus::Eeprom {
                 sda_high: self.serial_output(),
             }
@@ -2012,7 +2018,7 @@ impl Tier2Board {
             16 | 33 | 48 | 68 | 70 | 78 | 88 | 93 | 94 | 152 | 153 | 154 | 157 | 159 | 232 => {
                 [false, false, true, true]
             }
-            252 | 253 => [false, false, true, true],
+            188 | 252 | 253 => [false, false, true, true],
             67 => [false, false, true, true],
             28 => {
                 if regs.ram_control != 0 {
@@ -2567,6 +2573,9 @@ impl NesBoardTrait for Tier2Board {
     fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
         if self.config.mapper == 547 && matches!(addr, 0xdc00 | 0xdd00) {
             return CpuReadResult::Driven(self.state.regs.qta_translation(addr));
+        }
+        if self.config.mapper == 188 && (0x6000..0x8000).contains(&addr) {
+            return karaoke::IDLE;
         }
         if let Some(offset) = self.prg_rom_offset(self.mapper519_read_addr(addr)) {
             return CpuReadResult::Driven(self.prg[offset]);

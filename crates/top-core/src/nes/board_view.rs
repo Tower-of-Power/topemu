@@ -293,6 +293,7 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (156, _) => "Daou DIS23C01",
         (518, _) => "Subor UNL-DANCE2000",
         (519, _) => "UNL-EH8813A",
+        (188, _) => "Bandai Karaoke Studio",
         (547, _) => "Konami QTa (VRC5)",
         (38, _) => "Bit Corp. PCI556",
         (41, _) => "Caltron 6-in-1",
@@ -396,6 +397,8 @@ pub enum NesPrgBacking {
     Microwire { latch: u8 },
     /// Bandai `LZ93D50` serial `I2C` EEPROM SDA readback bit (`$6000–$7FFF` bit 4).
     Eeprom { sda_high: bool },
+    /// Karaoke Studio microphone and buttons on D2-D0.
+    KaraokeMicrophone,
 }
 
 /// One 8 KiB CPU cartridge mapping slot (`$6000`, `$8000`, `$A000`, `$C000`, or `$E000`).
@@ -1452,6 +1455,12 @@ fn capture_tier2(board: &Tier2Board) -> BoardParts {
     let info = board.debug_snapshot();
     let w6000 = match info.wram {
         Tier2WramStatus::OpenBus => open_window(0x6000, false),
+        Tier2WramStatus::KaraokeMicrophone => NesPrgWindow {
+            cpu_start: 0x6000,
+            size_bytes: 0x2000,
+            backing: NesPrgBacking::KaraokeMicrophone,
+            fixed: true,
+        },
         Tier2WramStatus::Ram { offset, writable } => ram_window(0x6000, 0, offset, writable, false),
         Tier2WramStatus::Eeprom { sda_high } => NesPrgWindow {
             cpu_start: 0x6000,
