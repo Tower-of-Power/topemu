@@ -229,6 +229,7 @@ impl Default for BusState {
 pub(in crate::jag) struct Arbiter {
     pub state: BusState,
     pub period: u64,
+    pending_mask: u8,
 }
 
 impl Arbiter {
@@ -236,7 +237,23 @@ impl Arbiter {
         Self {
             state: BusState::default(),
             period,
+            pending_mask: 0,
         }
+    }
+
+    fn compute_pending_mask(pending: &[Option<Request>; 5]) -> u8 {
+        let mut mask = 0_u8;
+        for (index, slot) in pending.iter().enumerate() {
+            if slot.is_some() {
+                mask |= 1_u8 << index;
+            }
+        }
+        mask
+    }
+
+    pub fn restore_state(&mut self, state: &BusState) {
+        self.state = *state;
+        self.pending_mask = Self::compute_pending_mask(&self.state.pending);
     }
 
     pub fn refresh_config(&mut self, data: u16, at: u64) {
@@ -274,6 +291,7 @@ impl Arbiter {
         }
         debug_assert!(self.state.pending[i].is_none_or(|old| old == req));
         self.state.pending[i] = Some(req);
+        self.pending_mask |= 1_u8 << i;
     }
 
     /// Publish or poll an independent initiator's stable token. Use this
@@ -314,24 +332,32 @@ impl Arbiter {
     }
 
     pub fn drop_pending_op(&mut self) -> bool {
+        self.pending_mask &= !(1_u8 << OP);
         self.state.pending[usize::from(OP)].take().is_some()
     }
 
     pub fn can_grant(&self, at: u64) -> bool {
+        debug_assert_eq!(
+            self.pending_mask,
+            Self::compute_pending_mask(&self.state.pending)
+        );
         self.state.active.is_none()
             && at >= self.state.release
-            && (self.state.refresh_batch != 0 || self.state.pending.iter().any(Option::is_some))
+            && (self.state.refresh_batch != 0 || self.pending_mask != 0)
     }
 
     /// Conservative first edge at which idle masters could change bus
     /// state, given that the caller already bounds the span by effects and
     /// the next refresh expiry. The OP must remain idle throughout.
     pub fn idle_limit(&self, at: u64, limit: u64) -> u64 {
+        debug_assert_eq!(
+            self.pending_mask,
+            Self::compute_pending_mask(&self.state.pending)
+        );
         if self.state.refresh_due != self.state.refresh_batch {
             return at;
         }
-        if self.state.active.is_none()
-            && (self.state.refresh_batch != 0 || self.state.pending.iter().any(Option::is_some))
+        if self.state.active.is_none() && (self.state.refresh_batch != 0 || self.pending_mask != 0)
         {
             return limit.min(at.max(self.state.release));
         }
@@ -339,8 +365,11 @@ impl Arbiter {
     }
 
     pub fn play_release_edge(&self, at: u64) -> u64 {
-        if self.state.active.is_none()
-            && (self.state.refresh_batch != 0 || self.state.pending.iter().any(Option::is_some))
+        debug_assert_eq!(
+            self.pending_mask,
+            Self::compute_pending_mask(&self.state.pending)
+        );
+        if self.state.active.is_none() && (self.state.refresh_batch != 0 || self.pending_mask != 0)
         {
             self.state.release.max(at)
         } else {
@@ -369,12 +398,8 @@ impl Arbiter {
     }
 
     pub fn play_wait(&self, at: u64, rank: u8) -> u64 {
-        if rank > 6 {
-            self.state
-                .release
-                .saturating_sub(at)
-                .div_ceil(self.period)
-                .min(64)
+        if rank > 6 && self.state.release > at {
+            (self.state.release - at).div_ceil(self.period).min(64)
         } else {
             0
         }
@@ -431,6 +456,7 @@ impl Arbiter {
         let Some(req) = self.state.pending[usize::from(owner)].take() else {
             return;
         };
+        self.pending_mask &= !(1_u8 << owner);
         let sync = u64::from(owner == CPU && req.kind != CycleKind::Pin) * 2;
         let (beat, effect) = self.beat(req, 0, at, sync, board, debug);
         self.state.tas |= req.kind == CycleKind::RmwRead;
@@ -457,6 +483,18 @@ impl Arbiter {
         board: &Board,
         debug: &mut impl Capture,
     ) -> (Beat, u64) {
+        let (beat, clocks) = self.beat_clocks::<false>(req, offset, extra, board, debug);
+        (beat, deadline(at, clocks, self.period))
+    }
+
+    fn beat_clocks<const PLAY: bool>(
+        &mut self,
+        req: Request,
+        offset: u8,
+        extra: u64,
+        board: &Board,
+        debug: &mut impl Capture,
+    ) -> (Beat, u64) {
         let addr = req.addr.wrapping_add(u32::from(offset)) & 0xff_ffff;
         let target = board.decode(
             addr,
@@ -471,10 +509,11 @@ impl Arbiter {
             Target::Dram0 | Target::Dram1 => {
                 let bank = usize::from(target == Target::Dram1);
                 let conf = self.state.memcon2 >> (4 * bank);
-                width = 1 << ((conf >> 2) & 3);
-                let row = addr / (u32::from(width) * (256 << (conf & 3)));
+                let width_shift = (conf >> 2) & 3;
+                width = 1 << width_shift;
+                let row = addr >> (8 + (conf & 3) + width_shift);
                 let hit = self.state.rows[bank].replace(row) == Some(row);
-                if !hit && debug.bus_timeline_enabled() {
+                if !PLAY && !hit && debug.bus_timeline_enabled() {
                     debug.push(DebugEvent::BusPage {
                         bank: u8::from(target == Target::Dram1),
                         row,
@@ -512,27 +551,23 @@ impl Arbiter {
             width = width.min(2);
         }
         let len = (req.width - offset).min(width - ((addr.to_le_bytes()[0]) & (width - 1)));
+        let write = req.kind.is_write();
         let mut data = [0; 8];
-        let first = usize::from(8 - req.width + offset);
-        data[..usize::from(len)]
-            .copy_from_slice(&req.data.to_be_bytes()[first..first + usize::from(len)]);
-        let mut lanes = 0;
-        let byte_enable = if req.kind.is_write() {
+        if !PLAY || write {
+            let first = usize::from(8 - req.width + offset);
+            data[..usize::from(len)]
+                .copy_from_slice(&req.data.to_be_bytes()[first..first + usize::from(len)]);
+        }
+        let byte_enable = if write {
             req.byte_enable << offset
         } else {
             u8::MAX
         };
-        for i in 0..len {
-            if byte_enable & (0x80 >> i) == 0 {
-                continue;
-            }
-            let lane = ((addr.to_le_bytes()[0]).wrapping_add(i)) & 7;
-            lanes |= if self.state.memcon2 & 0x1000 != 0 {
-                0x80 >> lane
-            } else {
-                1 << lane
-            };
-        }
+        let lanes = if PLAY {
+            0
+        } else {
+            self.beat_lanes(addr, len, byte_enable)
+        };
         (
             Beat {
                 target,
@@ -542,15 +577,33 @@ impl Arbiter {
                 data,
                 byte_enable,
             },
-            deadline(at, extra + cost, self.period),
+            extra + cost,
         )
     }
 
+    fn beat_lanes(&self, addr: u32, len: u8, byte_enable: u8) -> u8 {
+        let mut lanes = 0;
+        let big_endian = self.state.memcon2 & 0x1000 != 0;
+        for i in 0..len {
+            if byte_enable & (0x80 >> i) == 0 {
+                continue;
+            }
+            let lane = (addr.to_le_bytes()[0].wrapping_add(i)) & 7;
+            lanes |= if big_endian { 0x80 >> lane } else { 1 << lane };
+        }
+        lanes
+    }
+
     pub fn cpu_in_flight(&self) -> bool {
-        self.state
-            .active
-            .is_some_and(|grant| grant.req.owner == CPU)
-            || self.state.pending[usize::from(CPU)].is_some()
+        debug_assert_eq!(
+            self.pending_mask,
+            Self::compute_pending_mask(&self.state.pending)
+        );
+        self.pending_mask & (1_u8 << CPU) != 0
+            || self
+                .state
+                .active
+                .is_some_and(|grant| grant.req.owner == CPU)
             || self.state.receipts[usize::from(CPU)].is_some()
     }
 
@@ -570,9 +623,9 @@ impl Arbiter {
             let rows = self.state.rows;
             let (mut offset, mut clocks) = (0, 0);
             while offset < req.width && clocks <= limit {
-                let (beat, end) = self.beat(req, offset, 0, 0, board, &mut ());
+                let (beat, step) = self.beat_clocks::<true>(req, offset, 0, board, &mut ());
                 offset += beat.len;
-                clocks += end / self.period;
+                clocks += step;
             }
             self.state.rows = rows;
             if clocks > limit {
@@ -596,8 +649,8 @@ impl Arbiter {
         let mut status = CycleStatus::Ok;
         while offset < req.width {
             let pause = u64::from(offset != 0 && req.owner == DSP);
-            let (beat, end) = self.beat(req, offset, 0, pause, board, &mut ());
-            clocks += end / self.period;
+            let (beat, step) = self.beat_clocks::<true>(req, offset, pause, board, &mut ());
+            clocks += step;
             let (part, outcome) =
                 board.effect_from(beat, req.owner, req.kind, at, self, source.as_deref_mut());
             data = if beat.len == 8 {
@@ -995,6 +1048,7 @@ impl<D: Capture, H: Hooks> Bus for Port<'_, D, H> {
             }
         }
         self.bus.state.pending[i] = None;
+        self.bus.pending_mask &= !(1_u8 << i);
         self.bus.state.receipts[i] = None;
         self.bus.state.tas = false;
         at.max(self.bus.state.release)

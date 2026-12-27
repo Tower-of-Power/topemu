@@ -19,7 +19,9 @@ use crate::decode::{Decoded, Op, decode, signed};
 use crate::state::{ADDRESS, IMASK, Memory, NO_REG, ResultLatch, STEP};
 use crate::{Kind, Variant, Width};
 
+mod block;
 mod dispatch;
+use block::{BlockCache, BlockExit};
 use dispatch::{Form, Instruction, Operand};
 
 /// A board access issued during one architectural retirement.
@@ -106,12 +108,14 @@ const PLAY_CACHE_ENTRIES: usize = 1024;
 /// A slot is chosen by address alone, so its size changes host work only.
 pub struct PlayCache {
     entries: [Option<(Variant, u16, Instruction)>; PLAY_CACHE_ENTRIES],
+    blocks: BlockCache,
 }
 
 impl Default for PlayCache {
     fn default() -> Self {
         Self {
             entries: core::array::from_fn(|_| None),
+            blocks: BlockCache::default(),
         }
     }
 }
@@ -135,6 +139,13 @@ struct Retired {
     clocks: u64,
     branch: Option<(u32, u64)>,
     external_load: Option<u8>,
+}
+
+struct BatchState {
+    until: u64,
+    irq_armed: bool,
+    clock: u64,
+    repeat: Option<WaitLoop>,
 }
 
 struct WaitLoop {
@@ -192,13 +203,14 @@ impl Cpu {
     #[must_use]
     pub fn play_ready(&self) -> bool {
         self.st.ctrl & STEP == 0
+            && self.results_end == 0
             && self.st.redirect.is_none()
             && self.st.immediate.is_none()
-            && self.st.results.iter().all(Option::is_none)
             && self.st.divider.is_none()
             && self.st.matrix.is_none()
             && self.st.local.is_none()
-            && self.st.external.iter().all(Option::is_none)
+            && self.st.external[0].is_none()
+            && self.st.external[1].is_none()
             && self.st.gateway.is_none()
     }
 
@@ -235,6 +247,35 @@ impl Cpu {
         PlayStep::Retired { clocks }
     }
 
+    /// Retire one architectural instruction group using the derived Play
+    /// decode cache. Behaviour matches [`Self::play_step`].
+    pub fn play_step_cached(
+        &mut self,
+        cache: &mut PlayCache,
+        bus: &mut impl PlayMemory,
+    ) -> PlayStep {
+        if !self.play_ready() {
+            return PlayStep::ExactPipeline;
+        }
+        if !self.running() {
+            return PlayStep::Stopped;
+        }
+        if self.st.words_ready != 0 || self.st.refill != 0 {
+            self.flush_fetch(self.pc());
+            self.st.refill = 0;
+        }
+        let clocks = if let Some(source) = self.interrupt_source() {
+            self.play_irq(bus, source)
+        } else {
+            let at = self.pc();
+            let (word, fetch) = self.play_fetch(bus, at);
+            let inst = cache.decode(self.variant(), at, word);
+            fetch.saturating_add(self.play_instruction(bus, at, inst, None, None))
+        };
+        self.st.now = self.st.now.saturating_add(clocks);
+        PlayStep::Retired { clocks }
+    }
+
     /// Retire straight-line and branch groups until the next sync point.
     /// The caller handles the instruction at the returned clock if it is
     /// earlier than the requested end. No device callbacks occur in this run.
@@ -256,85 +297,113 @@ impl Cpu {
             self.flush_fetch(self.pc());
             self.st.refill = 0;
         }
-        let mut repeat: Option<WaitLoop> = None;
-        let mut clock = self.st.now;
+        // FLAGS interrupt enables, IMASK, STEP and irq cannot change inside a
+        // batch because control-register stores are sync points.
+        let enables = (((self.st.flags >> 4) & 31).to_le_bytes()[0])
+            | (((self.st.flags >> 11) & 32).to_le_bytes()[0]);
+        let irq_armed =
+            (self.st.irq & enables) != 0 && self.st.flags & IMASK == 0 && self.st.ctrl & STEP == 0;
+        let mut batch = BatchState {
+            until,
+            irq_armed,
+            clock: self.st.now,
+            repeat: None,
+        };
         let mut pc = self.pc();
         let mut stop = PlayStop::Limit;
-        while clock < until {
-            let Some(word) = self.peek_play_code(bus, pc) else {
-                stop = PlayStop::Code;
-                break;
-            };
-            let inst = cache.decode(self.variant(), pc, word);
-            let Some(operand) = self.turn_prepare(bus, pc, inst) else {
-                stop = self.play_stop(inst, pc);
-                break;
-            };
-            let slot = if matches!(inst.form, Form::Branch)
-                && alu::condition(inst.decoded.b, self.flags())
+        while batch.clock < until {
+            if !irq_armed
+                && self.st.old_bank.is_none()
+                && let Some(block) = cache.blocks.fetch(self, pc)
             {
+                let exit =
+                    self.run_sram_block(&block, until, &mut batch.clock, &mut batch.repeat, bus);
+                pc = self.pc();
+                if matches!(exit, BlockExit::Continue) {
+                    continue;
+                }
+            }
+            if let Some(reason) = self.play_run_scalar(pc, &mut batch, cache, bus) {
+                stop = reason;
+                break;
+            }
+            pc = self.pc();
+        }
+        self.st.now = batch.clock;
+        stop
+    }
+
+    fn play_run_scalar(
+        &mut self,
+        pc: u32,
+        batch: &mut BatchState,
+        cache: &mut PlayCache,
+        bus: &mut impl PlayMemory,
+    ) -> Option<PlayStop> {
+        let Some(word) = self.peek_play_code(bus, pc) else {
+            return Some(PlayStop::Code);
+        };
+        let inst = cache.decode(self.variant(), pc, word);
+        let Some(operand) = self.turn_prepare(bus, pc, inst) else {
+            return Some(self.play_stop(inst, pc));
+        };
+        let slot =
+            if matches!(inst.form, Form::Branch) && alu::condition(inst.decoded.b, self.flags()) {
                 let slot_pc = pc.wrapping_add(2) & ADDRESS;
                 let Some(raw) = self.peek_play_code(bus, slot_pc) else {
-                    stop = PlayStop::Code;
-                    break;
+                    return Some(PlayStop::Code);
                 };
                 let slot = cache.decode(self.variant(), slot_pc, raw);
                 let Some(arg) = self.turn_prepare(bus, slot_pc, slot) else {
-                    stop = self.play_stop(slot, slot_pc);
-                    break;
+                    return Some(self.play_stop(slot, slot_pc));
                 };
                 if self.st.old_bank.is_some() {
-                    stop = PlayStop::Interrupt;
-                    break;
+                    return Some(PlayStop::Interrupt);
                 }
                 Some((slot, arg))
             } else {
                 None
             };
-            let external_code = !self.own_sram(pc);
-            if external_code
-                || operand.is_some()
-                || slot.is_some()
-                || matches!(inst.form, Form::Literal)
+        let external_code = !self.own_sram(pc);
+        if external_code
+            || operand.is_some()
+            || slot.is_some()
+            || matches!(inst.form, Form::Literal)
+        {
+            self.st.now = batch.clock;
+        }
+        let fetch = if external_code {
+            self.play_fetch(bus, pc).1
+        } else {
+            0
+        };
+        if inst.writes_memory || slot.is_some_and(|(slot, _)| slot.writes_memory) {
+            batch.repeat = None;
+        }
+        let cost = self.play_instruction(bus, pc, inst, operand, slot);
+        batch.clock = batch.clock.saturating_add(fetch.saturating_add(cost));
+        let next_pc = self.pc();
+        // A retirement can consume the delayed bank or end a MAC chain.
+        // Yield at the next issue edge so the board can order IRQ entry.
+        if batch.irq_armed && self.interrupt_source().is_some() {
+            return Some(PlayStop::Interrupt);
+        }
+        if slot.is_some()
+            && next_pc <= pc
+            && let Some(rows) = bus.repeat_stamp(batch.clock)
+        {
+            self.st.now = batch.clock;
+            if let Some(head) = batch.repeat.as_ref()
+                && head.repeats(self, pc, rows)
             {
-                self.st.now = clock;
-            }
-            let fetch = if external_code {
-                self.play_fetch(bus, pc).1
+                let iteration = batch.clock - head.start;
+                batch.clock += (batch.until.saturating_sub(batch.clock) / iteration) * iteration;
+                batch.repeat = None;
             } else {
-                0
-            };
-            if inst.writes_memory || slot.is_some_and(|(slot, _)| slot.writes_memory) {
-                repeat = None;
-            }
-            let cost = self.play_instruction(bus, pc, inst, operand, slot);
-            clock = clock.saturating_add(fetch.saturating_add(cost));
-            let branch = pc;
-            pc = self.pc();
-            // A retirement can consume the delayed bank or end a MAC chain.
-            // Yield at the next issue edge so the board can order IRQ entry.
-            if self.st.irq != 0 && self.interrupt_source().is_some() {
-                stop = PlayStop::Interrupt;
-                break;
-            }
-            if slot.is_some()
-                && pc <= branch
-                && let Some(rows) = bus.repeat_stamp(clock)
-            {
-                self.st.now = clock;
-                if let Some(head) = &repeat
-                    && head.repeats(self, branch, rows)
-                {
-                    let iteration = clock - head.start;
-                    clock += (until.saturating_sub(clock) / iteration) * iteration;
-                    repeat = None;
-                } else {
-                    repeat = Some(WaitLoop::new(self, branch, rows));
-                }
+                batch.repeat = Some(WaitLoop::new(self, pc, rows));
             }
         }
-        self.st.now = clock;
-        stop
+        None
     }
 
     /// The class of the instruction that `turn_prepare` kept out of a batch.

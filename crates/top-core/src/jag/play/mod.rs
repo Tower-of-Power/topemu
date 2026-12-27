@@ -74,11 +74,10 @@ use crate::{
 
 use super::{
     ExecutionProfile,
-    av::VideoCapture,
     board::Board,
-    bus::{Arbiter, deadline},
+    bus::deadline,
     device::{Device, Signals},
-    machine::{CpuWait, EPOCH, JagMachine},
+    machine::{CpuWait, EPOCH, EdgeHints, JagMachine},
     stages::{enter, enter_risc, risc},
     state::Parameters,
 };
@@ -111,110 +110,161 @@ pub(super) fn publication_cut(params: &Parameters, target: Time) -> Option<Time>
     params.grid.is_live(cut).then_some(cut)
 }
 
-pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
-    let turn_period = machine.bus.period * TURN_CLOCKS;
-    let target = run.target;
-    let hooks = run.exec.hooks();
-    let mut cursor = from;
-    let mut due = sound::deadline(machine, from);
-    let mut wait = CpuWait::Clock;
-    let mut video_fence = None;
-    while cursor < target {
-        let end = deadline(cursor - cursor % turn_period, 1, turn_period).min(target);
-        run.with_window(end, |run| {
-            let period = machine.bus.period;
-            loop {
-                let system = cursor.div_ceil(period).saturating_mul(period);
-                let next_video = machine.board.state.next_system;
-                let video_at = match video_fence {
-                    Some((next, event)) if next == next_video => event,
-                    _ => {
-                        let event = video::event(&machine.board, period);
-                        video_fence = Some((next_video, event));
-                        event
-                    }
-                };
-                let effect = machine.bus.effect_deadline().unwrap_or(u64::MAX);
-                let device = [
-                    due,
-                    video_at,
-                    effect,
-                    machine.bus.refresh_deadline().unwrap_or(u64::MAX),
-                    machine.bus.play_release_edge(system),
-                    machine.board.blitter.deadline().unwrap_or(u64::MAX),
-                ]
-                .into_iter()
-                .fold(end, u64::min)
-                .max(cursor);
-                let at = if system < device {
-                    actor_budget(machine, system, device, &mut wait, hooks, run)
-                } else {
-                    device
-                };
-                if at >= end {
-                    break;
-                }
-                #[cfg(feature = "jag-play-stats")]
-                if let Some(stats) = &mut machine.board.play_counters {
-                    let count = if video_at <= at {
-                        &mut stats.edges.video
-                    } else if at >= due {
-                        &mut stats.edges.peripheral
-                    } else if at == device {
-                        &mut stats.edges.bus
-                    } else {
-                        &mut stats.edges.actor
-                    };
-                    *count = count.saturating_add(1);
-                }
-                if at == video_at || at == effect || machine.board.state.reset == Some(at) {
-                    video::advance(&mut machine.board, period, at, &mut machine.av.video);
-                }
-                let peripheral = at >= due;
-                let serial_limit = at.saturating_add(u64::from(!peripheral));
-                sound::advance(&mut machine.board, period, cursor, serial_limit);
-                let reschedule = peripheral || machine.bus.peripheral_effect_at(at);
-                let (next_wait, changed) = machine.step_with_peripherals::<X, (), true>(
-                    at,
-                    run,
-                    &mut (),
-                    peripheral,
-                    wait,
-                );
-                wait = next_wait;
-                if reschedule || changed {
-                    due = sound::deadline(machine, at + 1);
-                }
-                cursor = at + 1;
-            }
-            video::advance(&mut machine.board, period, end, &mut machine.av.video);
-            sound::advance(&mut machine.board, period, cursor, end);
-            if wait == CpuWait::Dormant {
-                machine.cpu.skip_to(end);
-            }
-        });
-        run.note_executed(end);
-        cursor = end;
+fn advance_system_grid(cursor: u64, period: u64, sys_clock: &mut u64, system: &mut u64) {
+    while *system < cursor {
+        if cursor - *system <= period {
+            *sys_clock += 1;
+            *system = system.saturating_add(period);
+        } else {
+            *sys_clock = cursor.div_ceil(period);
+            *system = sys_clock.saturating_mul(period);
+            break;
+        }
     }
 }
 
-fn actor_budget<H: Hooks, X: Exec>(
+fn system_clock_at(at: u64, system: u64, sys_clock: u64, period: u64) -> Option<u64> {
+    match at.cmp(&system) {
+        core::cmp::Ordering::Equal => Some(sys_clock),
+        core::cmp::Ordering::Less => None,
+        core::cmp::Ordering::Greater => {
+            let q = at / period;
+            (q.saturating_mul(period) == at).then_some(q)
+        }
+    }
+}
+
+#[cfg(feature = "jag-play-stats")]
+fn record_edge_stat(machine: &mut JagMachine, at: u64, video_at: u64, due: u64, device: u64) {
+    if let Some(stats) = &mut machine.board.play_counters {
+        let count = if video_at <= at {
+            &mut stats.edges.video
+        } else if at >= due {
+            &mut stats.edges.peripheral
+        } else if at == device {
+            &mut stats.edges.bus
+        } else {
+            &mut stats.edges.actor
+        };
+        *count = count.saturating_add(1);
+    }
+}
+
+struct TurnState {
+    cursor: u64,
+    due: u64,
+    wait: CpuWait,
+    video_fence: Option<(u64, u64)>,
+}
+
+pub(super) fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
+    let turn_period = machine.bus.period * TURN_CLOCKS;
+    let target = run.target;
+    let mut state = TurnState {
+        cursor: from,
+        due: sound::deadline(machine, from),
+        wait: CpuWait::Clock,
+        video_fence: None,
+    };
+    while state.cursor < target {
+        let end = deadline(state.cursor - state.cursor % turn_period, 1, turn_period).min(target);
+        run.with_window(end, |run| {
+            run_turn_window(machine, run, end, &mut state);
+        });
+        run.note_executed(end);
+        state.cursor = end;
+    }
+}
+
+fn run_turn_window<X: Exec>(
+    machine: &mut JagMachine,
+    run: &mut Execution<'_, X>,
+    end: u64,
+    state: &mut TurnState,
+) {
+    let period = machine.bus.period;
+    let mut sys_clock = state.cursor.div_ceil(period);
+    let mut system = sys_clock.saturating_mul(period);
+    loop {
+        advance_system_grid(state.cursor, period, &mut sys_clock, &mut system);
+        let next_video = machine.board.state.next_system;
+        let video_at = match state.video_fence {
+            Some((next, event)) if next == next_video => event,
+            _ => {
+                let event = video::event(&machine.board, period);
+                state.video_fence = Some((next_video, event));
+                event
+            }
+        };
+        let effect = machine.bus.effect_deadline().unwrap_or(u64::MAX);
+        let blitter_at = machine.board.blitter.deadline().unwrap_or(u64::MAX);
+        let device = [
+            state.due,
+            video_at,
+            effect,
+            machine.bus.refresh_deadline().unwrap_or(u64::MAX),
+            machine.bus.play_release_edge(system),
+            blitter_at,
+        ]
+        .into_iter()
+        .fold(end, u64::min)
+        .max(state.cursor);
+        let at = if system < device {
+            actor_budget(machine, system, sys_clock, device, &mut state.wait, run)
+        } else {
+            device
+        };
+        if at >= end {
+            break;
+        }
+        #[cfg(feature = "jag-play-stats")]
+        record_edge_stat(machine, at, video_at, state.due, device);
+        if at == video_at || at == effect || machine.board.state.reset == Some(at) {
+            video::advance(&mut machine.board, period, at, &mut machine.av.video);
+        }
+        let peripheral = at >= state.due;
+        let serial_limit = at.saturating_add(u64::from(!peripheral));
+        sound::advance(&mut machine.board, period, state.cursor, serial_limit);
+        let reschedule = peripheral || (at == effect && machine.bus.peripheral_effect_at(at));
+        let hints = EdgeHints {
+            peripherals: peripheral,
+            effect: at == effect,
+            blitter_local: at == blitter_at,
+            system_clock: system_clock_at(at, system, sys_clock, period),
+        };
+        let (next_wait, changed) =
+            machine.step_with_peripherals::<X, (), true>(at, run, &mut (), hints, state.wait);
+        state.wait = next_wait;
+        if reschedule || changed {
+            state.due = sound::deadline(machine, at + 1);
+        }
+        state.cursor = at + 1;
+    }
+    video::advance(&mut machine.board, period, end, &mut machine.av.video);
+    sound::advance(&mut machine.board, period, state.cursor, end);
+    if state.wait == CpuWait::Dormant {
+        machine.cpu.skip_to(end);
+    }
+}
+
+fn actor_budget<X: Exec>(
     machine: &mut JagMachine,
     start: u64,
+    clock: u64,
     mut until: u64,
     wait: &mut CpuWait,
-    hooks: H,
     run: &mut Execution<'_, X>,
 ) -> u64 {
+    let hooks = run.exec.hooks();
     let board = &mut machine.board;
     let arbiter = &mut machine.bus;
     let period = arbiter.period;
-    let clock = start / period;
     let spare = machine.play_spare.as_mut().expect("Play core storage");
     let decode = machine.play_decode.as_mut().expect("Play decode storage");
+    let mut until_clock = until.div_ceil(period);
     for (variant, cache) in [Variant::Dsp, Variant::Gpu].into_iter().zip(decode) {
         let core = risc_core(board, variant);
-        if core.can_skip_idle_clocks() || core.now() >= until.div_ceil(period) {
+        if core.can_skip_idle_clocks() || core.now() >= until_clock {
             continue;
         }
         if core.play_ready() {
@@ -231,7 +281,7 @@ fn actor_budget<H: Hooks, X: Exec>(
                 video: &mut machine.av.video,
                 reschedule: false,
             };
-            let stop = spare.play_run(until.div_ceil(period), cache, &mut port);
+            let stop = spare.play_run(until_clock, cache, &mut port);
             hooks.work(risc(variant), spare.now() - was);
             core::mem::swap(risc_core(board, variant), spare);
             #[cfg(feature = "jag-play-stats")]
@@ -241,9 +291,14 @@ fn actor_budget<H: Hooks, X: Exec>(
             #[cfg(not(feature = "jag-play-stats"))]
             let _ = stop;
         }
-        until = until.min(deadline(0, core_clock(board, variant).max(clock), period));
+        let next_clock = core_clock(board, variant).max(clock);
+        let next_edge = deadline(0, next_clock, period);
+        if next_edge < until {
+            until = next_edge;
+            until_clock = next_clock;
+        }
     }
-    let at = main_time(machine, start, *wait);
+    let at = main_time(machine, start, clock, *wait);
     if at < until {
         if machine.bus.cpu_in_flight() || machine.pending_ready_pc().is_some() {
             return at;
@@ -253,7 +308,7 @@ fn actor_budget<H: Hooks, X: Exec>(
             ..Inputs::default()
         };
         let _main = enter(hooks, Stage::M68000, || true);
-        let mut port = bus::Main::<H, X, true> {
+        let mut port = bus::Main::<_, X, true> {
             run,
             board: &mut machine.board,
             bus: &mut machine.bus,
@@ -295,130 +350,170 @@ fn core_clock(board: &Board, variant: Variant) -> u64 {
     }
 }
 
-fn main_time(machine: &JagMachine, system: u64, wait: CpuWait) -> u64 {
+fn main_time(machine: &JagMachine, system: u64, sys_clock: u64, wait: CpuWait) -> u64 {
     if wait != CpuWait::Clock {
         return u64::MAX;
     }
-    let period = machine.params.grid.m68000_period();
-    let mut at = system.max(machine.cpu.now());
-    if !machine.bus.state.boost && machine.board.blitter.held_rank().is_some() {
-        at = at.max(machine.board.blitter.deadline().unwrap_or(system));
+    let period = machine.bus.period;
+    let cpu_now = machine.cpu.now();
+    let blitter_wait = if !machine.bus.state.boost && machine.board.blitter.held_rank().is_some() {
+        machine.board.blitter.deadline().unwrap_or(system)
+    } else {
+        0
+    };
+    let at = system.max(cpu_now).max(blitter_wait);
+    if at == system {
+        if sys_clock & 1 == 0 {
+            system
+        } else {
+            system.saturating_add(period)
+        }
+    } else {
+        let cpu_period = 2 * period;
+        at.div_ceil(cpu_period).saturating_mul(cpu_period)
     }
-    at.div_ceil(period).saturating_mul(period)
+}
+
+fn step_risc_core<X: Exec>(
+    machine: &mut JagMachine,
+    slot: usize,
+    variant: Variant,
+    at: u64,
+    clock: u64,
+    signals: &mut Signals,
+    run: &mut Execution<'_, X>,
+) -> (bool, bool) {
+    let hooks = run.exec.hooks();
+    let board = &mut machine.board;
+    let arbiter = &mut machine.bus;
+    let spare = machine.play_spare.as_mut().expect("Play core storage");
+    let cache = &mut machine.play_decode.as_mut().expect("Play decode storage")[slot];
+    let (cpu, busy) = match variant {
+        Variant::Dsp => {
+            let busy = board.jerry.take_host_busy();
+            (&mut board.jerry.dsp, busy)
+        }
+        Variant::Gpu => (&mut board.gpu, core::mem::take(&mut board.gpu_host_busy)),
+    };
+    if cpu.now() > clock {
+        return (false, false);
+    }
+    let _stage = enter_risc(hooks, cpu);
+    if !cpu.play_ready() {
+        hooks.work(risc(variant), 1);
+        #[cfg(feature = "jag-play-stats")]
+        if let Some(stats) = &mut board.play_counters {
+            let count = match variant {
+                Variant::Dsp => &mut stats.cpu.dsp_pipeline,
+                Variant::Gpu => &mut stats.cpu.gpu_pipeline,
+            };
+            *count = count.saturating_add(1);
+        }
+        let reschedule = match variant {
+            Variant::Dsp => {
+                // The exact drain consumes the pending collision flag.
+                if busy {
+                    board.jerry.mark_host_busy();
+                }
+                board
+                    .jerry
+                    .tick::<(), true>(at, arbiter, &board.wave, &mut ())
+            }
+            Variant::Gpu => {
+                board.gpu_host_busy = busy;
+                board.tick_gpu::<(), true>(at, arbiter, signals, &mut ());
+                false
+            }
+        };
+        return (true, reschedule);
+    }
+    if !cpu.running() {
+        return (true, false);
+    }
+    cpu.align_play_clock(clock);
+    let was = cpu.now();
+    core::mem::swap(cpu, spare);
+    #[cfg(feature = "jag-play-stats")]
+    if let Some(stats) = &mut board.play_counters {
+        let count = match variant {
+            Variant::Dsp => &mut stats.cpu.dsp_edge,
+            Variant::Gpu => &mut stats.cpu.gpu_edge,
+        };
+        *count = count.saturating_add(1);
+    }
+    let mut port = bus::Risc {
+        run,
+        board,
+        bus: arbiter,
+        at,
+        variant,
+        video: &mut machine.av.video,
+        reschedule: false,
+    };
+    spare.play_step_cached(cache, &mut port);
+    hooks.work(risc(variant), spare.now() - was);
+    let reschedule = port.reschedule;
+    core::mem::swap(risc_core(board, variant), spare);
+    (true, reschedule)
 }
 
 pub(super) fn risc_edge<X: Exec>(
-    board: &mut Board,
-    arbiter: &mut Arbiter,
-    spare: &mut Box<Cpu>,
-    at: u64,
-    signals: &mut Signals,
-    video: &mut VideoCapture,
-    run: &mut Execution<'_, X>,
-) -> bool {
-    let hooks = run.exec.hooks();
-    let clock = at / arbiter.period;
-    let mut reschedule = false;
-    for variant in [Variant::Dsp, Variant::Gpu] {
-        let (cpu, busy) = match variant {
-            Variant::Dsp => {
-                let busy = board.jerry.take_host_busy();
-                (&mut board.jerry.dsp, busy)
-            }
-            Variant::Gpu => (&mut board.gpu, core::mem::take(&mut board.gpu_host_busy)),
-        };
-        if cpu.now() > clock {
-            continue;
-        }
-        let stage = enter_risc(hooks, cpu);
-        if !cpu.play_ready() {
-            hooks.work(risc(variant), 1);
-            #[cfg(feature = "jag-play-stats")]
-            if let Some(stats) = &mut board.play_counters {
-                let count = match variant {
-                    Variant::Dsp => &mut stats.cpu.dsp_pipeline,
-                    Variant::Gpu => &mut stats.cpu.gpu_pipeline,
-                };
-                *count = count.saturating_add(1);
-            }
-            match variant {
-                Variant::Dsp => {
-                    // The exact drain consumes the pending collision flag.
-                    if busy {
-                        board.jerry.mark_host_busy();
-                    }
-                    reschedule |= board
-                        .jerry
-                        .tick::<(), true>(at, arbiter, &board.wave, &mut ());
-                }
-                Variant::Gpu => {
-                    board.gpu_host_busy = busy;
-                    board.tick_gpu::<(), true>(at, arbiter, signals, &mut ());
-                }
-            }
-        } else if cpu.running() {
-            #[cfg(feature = "jag-play-stats")]
-            if let Some(stats) = &mut board.play_counters {
-                let count = match variant {
-                    Variant::Dsp => &mut stats.cpu.dsp_edge,
-                    Variant::Gpu => &mut stats.cpu.gpu_edge,
-                };
-                *count = count.saturating_add(1);
-            }
-            cpu.align_play_clock(clock);
-            let was = cpu.now();
-            core::mem::swap(cpu, spare);
-            let mut port = bus::Risc {
-                run,
-                board,
-                bus: arbiter,
-                at,
-                variant,
-                video,
-                reschedule: false,
-            };
-            spare.play_step(&mut port);
-            hooks.work(risc(variant), spare.now() - was);
-            reschedule |= port.reschedule;
-            let dst = match variant {
-                Variant::Dsp => &mut board.jerry.dsp,
-                Variant::Gpu => &mut board.gpu,
-            };
-            core::mem::swap(dst, spare);
-        }
-        drop(stage);
-        if board.gpu.take_cpu_irq() {
-            signals.tom |= 1 << 1;
-        }
-        board.settle(at, signals, arbiter);
-        *signals = Signals::default();
-    }
-    reschedule
-}
-
-pub(super) fn main_edge<H: Hooks, X: Exec>(
     machine: &mut JagMachine,
     at: u64,
+    clock: u64,
+    signals: &mut Signals,
+    run: &mut Execution<'_, X>,
+) -> (bool, bool) {
+    let mut reschedule = false;
+    let mut settled = false;
+    for (slot, variant) in [Variant::Dsp, Variant::Gpu].into_iter().enumerate() {
+        let (due, core_reschedule) =
+            step_risc_core(machine, slot, variant, at, clock, signals, run);
+        reschedule |= core_reschedule;
+        if due {
+            if machine.board.gpu.take_cpu_irq() {
+                signals.tom |= 1 << 1;
+            }
+            machine.board.settle(at, signals, &mut machine.bus);
+            *signals = Signals::default();
+            settled = true;
+        }
+    }
+    (reschedule, settled)
+}
+
+pub(super) fn main_edge<X: Exec>(
+    machine: &mut JagMachine,
+    at: u64,
+    clock: u64,
     wait: CpuWait,
     same_ipl: bool,
-    hooks: H,
     run: &mut Execution<'_, X>,
 ) -> (CpuWait, bool) {
+    let hooks = run.exec.hooks();
+    debug_assert_eq!(
+        clock & 1 == 0,
+        at % machine.params.grid.m68000_period() == 0
+    );
     if machine.cpu.now() > at
-        || at % machine.params.grid.m68000_period() != 0
+        || clock & 1 != 0
         || !machine.bus.state.boost && machine.board.blitter.held_rank().is_some()
     {
         return (CpuWait::Clock, false);
     }
     if wait == CpuWait::Dormant && same_ipl {
-        return (machine.cpu_wait(at, top_bus::Stop::Dormant), false);
+        let next = deadline(at, 1, machine.params.grid.m68000_period());
+        if next != u64::MAX {
+            machine.cpu.skip_to(next);
+        }
+        return (CpuWait::Dormant, false);
     }
     let inputs = Inputs {
         ipl: machine.board.state.ipl,
         ..Inputs::default()
     };
     let stage = enter(hooks, Stage::M68000, || true);
-    let mut port = bus::Main::<H, X, false> {
+    let mut port = bus::Main::<_, X, false> {
         run,
         board: &mut machine.board,
         bus: &mut machine.bus,

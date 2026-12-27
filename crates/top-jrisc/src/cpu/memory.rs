@@ -6,17 +6,21 @@ use crate::{Bus, Kind, Request, Variant, Width};
 
 impl Cpu {
     pub(super) fn irq_stack_pending(&self) -> bool {
-        self.st.local.is_some_and(|memory| memory.irq_stack)
-            || self
-                .st
-                .external
-                .iter()
-                .flatten()
-                .any(|memory| memory.irq_stack)
+        self.st
+            .local
+            .as_ref()
+            .is_some_and(|memory| memory.irq_stack)
+            || self.st.external[0]
+                .as_ref()
+                .is_some_and(|memory| memory.irq_stack)
+            || self.st.external[1]
+                .as_ref()
+                .is_some_and(|memory| memory.irq_stack)
             || self
                 .st
                 .gateway
-                .and_then(|gateway| gateway.operand)
+                .as_ref()
+                .and_then(|gateway| gateway.operand.as_ref())
                 .is_some_and(|memory| memory.irq_stack)
     }
 
@@ -156,36 +160,39 @@ impl Cpu {
     }
 
     pub(super) fn read_indexed_store(&mut self, debug: Option<&mut super::DebugTick>) -> bool {
-        for memory in [self.st.local, self.st.external[0], self.st.external[1]]
-            .into_iter()
-            .flatten()
+        let limit = self.now() + 2;
+        let ready = |slot: Option<&Memory>| {
+            slot.filter(|memory| memory.late_read && memory.ready <= limit)
+                .copied()
+        };
+        let Some(memory) = ready(self.st.local.as_ref())
+            .or_else(|| ready(self.st.external[0].as_ref()))
+            .or_else(|| ready(self.st.external[1].as_ref()))
+        else {
+            return false;
+        };
+        // Note 10. At this edge the unprotected data read actually
+        // sees an older value only if its producer is still pending.
+        if let Some(debug) = debug.filter(|debug| debug.faults_enabled)
+            && (self
+                .st
+                .divider
+                .is_some_and(|div| div.result.register == memory.register)
+                || self.external_load_pending(memory.register, None))
         {
-            if memory.late_read && memory.ready <= self.now() + 2 {
-                // Note 10. At this edge the unprotected data read actually
-                // sees an older value only if its producer is still pending.
-                if let Some(debug) = debug.filter(|debug| debug.faults_enabled)
-                    && (self
-                        .st
-                        .divider
-                        .is_some_and(|div| div.result.register == memory.register)
-                        || self.external_load_pending(memory.register, None))
-                {
-                    debug.faults.indexed_store = Some((memory.pc, memory.address));
-                }
-                let mut next = memory;
-                next.late_read = false;
-                next.data = u64::from(self.register(memory.register));
-                if self.local_data(memory.address) {
-                    self.st.local = Some(next);
-                } else if self.st.external[0] == Some(memory) {
-                    self.st.external[0] = Some(next);
-                } else {
-                    self.st.external[1] = Some(next);
-                }
-                return true;
-            }
+            debug.faults.indexed_store = Some((memory.pc, memory.address));
         }
-        false
+        let mut next = memory;
+        next.late_read = false;
+        next.data = u64::from(self.register(memory.register));
+        if self.local_data(memory.address) {
+            self.st.local = Some(next);
+        } else if self.st.external[0] == Some(memory) {
+            self.st.external[0] = Some(next);
+        } else {
+            self.st.external[1] = Some(next);
+        }
+        true
     }
 
     fn fetch_address(&self) -> Option<u32> {
@@ -200,37 +207,42 @@ impl Cpu {
         clippy::cast_possible_truncation,
         reason = "a fetched long contains two 16-bit instructions"
     )]
+    fn deliver_fetch_at(&mut self, address: u32, pair: u32) {
+        let first = if self.st.endian & 4 == 0 {
+            pair as u16
+        } else {
+            (pair >> 16) as u16
+        };
+        let second = if self.st.endian & 4 == 0 {
+            (pair >> 16) as u16
+        } else {
+            pair as u16
+        };
+        let index = usize::from(self.st.words_ready);
+        if address & 2 == 0 {
+            self.st.words[index] = first;
+            self.st.words_ready += 1;
+        }
+        self.st.words[usize::from(self.st.words_ready)] = second;
+        self.st.words_ready += 1;
+    }
+
     fn deliver_fetch(&mut self, pair: u32) {
         if let Some(address) = self.fetch_address() {
-            let first = if self.st.endian & 4 == 0 {
-                pair as u16
-            } else {
-                (pair >> 16) as u16
-            };
-            let second = if self.st.endian & 4 == 0 {
-                (pair >> 16) as u16
-            } else {
-                pair as u16
-            };
-            let index = usize::from(self.st.words_ready);
-            if address & 2 == 0 {
-                self.st.words[index] = first;
-                self.st.words_ready += 1;
-            }
-            self.st.words[usize::from(self.st.words_ready)] = second;
-            self.st.words_ready += 1;
+            self.deliver_fetch_at(address, pair);
         }
     }
 
     pub(super) fn fetch_local(&mut self, tick: &mut Tick) {
         if let Some(address) = self.fetch_address().filter(|a| self.own_sram(*a)) {
-            let row = self.read_local(address & !3).unwrap_or(0);
-            self.deliver_fetch(row);
+            let aligned = address & !3;
+            let row = self.read_local(aligned).unwrap_or(0);
+            self.deliver_fetch_at(address, row);
             tick.transfer = Some(Transfer {
                 seq: None,
                 kind: Kind::Fetch,
                 width: Width::Long,
-                address: address & !3,
+                address: aligned,
                 data: u64::from(row),
             });
         }
@@ -335,7 +347,10 @@ impl Cpu {
     /// store to FLAGS is newer than all of them.
     fn settle_flags(&mut self) {
         let now = self.now();
-        for result in self.st.results.iter_mut().flatten() {
+        for result in self.st.results[..usize::from(self.results_end)]
+            .iter_mut()
+            .flatten()
+        {
             if result.ready <= now {
                 self.st.flags =
                     (self.st.flags & !u32::from(result.flag_mask)) | u32::from(result.flags);

@@ -87,9 +87,17 @@ pub struct DebugFaults {
 pub struct Cpu {
     st: State,
     irq_cleared: u8,
+    results_end: u8,
 }
 
 impl Cpu {
+    const fn compute_results_end(results: &[Option<ResultLatch>; 8]) -> u8 {
+        let mut end = 8_usize;
+        while end > 0 && results[end - 1].is_none() {
+            end -= 1;
+        }
+        end.to_le_bytes()[0]
+    }
     #[must_use]
     pub const fn new(variant: Variant) -> Self {
         Self {
@@ -138,6 +146,7 @@ impl Cpu {
                 seq: 0,
             },
             irq_cleared: 0,
+            results_end: 0,
         }
     }
 
@@ -151,6 +160,7 @@ impl Cpu {
         Ok(Self {
             st: *st,
             irq_cleared: 0,
+            results_end: Self::compute_results_end(&st.results),
         })
     }
 
@@ -197,13 +207,14 @@ impl Cpu {
 
     fn clock_idle(&self) -> bool {
         !self.running()
+            && self.results_end == 0
             && self.st.local.is_none()
-            && self.st.external.iter().all(Option::is_none)
+            && self.st.external[0].is_none()
+            && self.st.external[1].is_none()
             && self.st.gateway.is_none()
             && self.st.divider.is_none()
             && self.st.matrix.is_none()
             && self.st.immediate.is_none()
-            && self.st.results.iter().all(Option::is_none)
     }
 
     /// True if the board can advance the clock without losing a pipeline
@@ -274,8 +285,15 @@ impl Cpu {
     }
 
     fn schedule(&mut self, result: ResultLatch) {
-        if let Some(slot) = self.st.results.iter_mut().find(|slot| slot.is_none()) {
+        let end = usize::from(self.results_end);
+        if let Some(slot) = self.st.results[..end]
+            .iter_mut()
+            .find(|slot| slot.is_none())
+        {
             *slot = Some(result);
+        } else if end < self.st.results.len() {
+            self.st.results[end] = Some(result);
+            self.results_end += 1;
         } else {
             unreachable!("at most one new issue per tick and five deferred producers");
         }
@@ -295,7 +313,9 @@ impl Cpu {
             return None;
         }
         let word = self.st.words[0];
-        self.st.words.rotate_left(1);
+        self.st.words[0] = self.st.words[1];
+        self.st.words[1] = self.st.words[2];
+        self.st.words[2] = self.st.words[3];
         self.st.words[3] = 0;
         self.st.words_ready -= 1;
         self.st.pc = self.st.pc.wrapping_add(2) & ADDRESS;
@@ -303,10 +323,10 @@ impl Cpu {
     }
 
     fn ready_result(&self) -> Option<usize> {
-        self.st
-            .results
+        let now = self.now();
+        self.st.results[..usize::from(self.results_end)]
             .iter()
-            .position(|slot| slot.is_some_and(|r| r.ready <= self.now()))
+            .position(|slot| slot.is_some_and(|r| r.ready <= now))
     }
 
     fn commit(&mut self, slot: usize) -> Option<Commit> {
@@ -318,7 +338,19 @@ impl Cpu {
             (bank, index, result.value)
         });
         self.st.flags = (self.st.flags & !u32::from(result.flag_mask)) | u32::from(result.flags);
-        self.st.results[slot..].rotate_left(1);
+        let end = usize::from(self.results_end);
+        if slot < end {
+            self.st.results[slot..end].rotate_left(1);
+            while self.results_end > 0
+                && self.st.results[usize::from(self.results_end - 1)].is_none()
+            {
+                self.results_end -= 1;
+            }
+        }
+        debug_assert_eq!(
+            self.results_end,
+            Self::compute_results_end(&self.st.results)
+        );
         Some(Commit {
             pc: result.pc,
             register,
@@ -331,8 +363,7 @@ impl Cpu {
     }
 
     fn pending_registers(&self) -> u64 {
-        let result = |latch: ResultLatch| Self::register_bit(latch.register);
-        let load = |memory: Memory| {
+        let load = |memory: &Memory| {
             if memory.kind == Kind::Read {
                 Self::register_bit(memory.register)
             } else {
@@ -340,62 +371,80 @@ impl Cpu {
             }
         };
         let mut pending = 0;
-        for latch in self.st.results.iter().flatten() {
-            pending |= result(*latch);
+        for latch in self.st.results[..usize::from(self.results_end)]
+            .iter()
+            .flatten()
+        {
+            pending |= Self::register_bit(latch.register);
         }
-        pending |= self.st.divider.map_or(0, |d| result(d.result));
-        pending |= self.st.matrix.map_or(0, |m| result(m.result));
-        pending |= self.st.local.map_or(0, load);
-        pending |= self.st.external[0].map_or(0, load);
-        pending |= self.st.external[1].map_or(0, load);
-        pending | self.st.gateway.and_then(|g| g.operand).map_or(0, load)
+        if let Some(d) = &self.st.divider {
+            pending |= Self::register_bit(d.result.register);
+        }
+        if let Some(m) = &self.st.matrix {
+            pending |= Self::register_bit(m.result.register);
+        }
+        if let Some(m) = &self.st.local {
+            pending |= load(m);
+        }
+        if let Some(m) = &self.st.external[0] {
+            pending |= load(m);
+        }
+        if let Some(m) = &self.st.external[1] {
+            pending |= load(m);
+        }
+        if let Some(m) = self.st.gateway.as_ref().and_then(|g| g.operand.as_ref()) {
+            pending |= load(m);
+        }
+        pending
     }
 
     fn can_issue(&self, inst: Decoded, bank: u8, retiring_reg: u8) -> bool {
         let bank = bank << 5;
         let reads = inst.form.reads;
-        let operands = [
-            (A, bank | inst.a),
-            (B, bank | inst.b),
-            (R14, bank + 14),
-            (R15, bank + 15),
-            (ALT_A, (bank ^ 32) | inst.a),
-        ];
-        let ports = operands
-            .into_iter()
-            .filter(|(bit, _)| reads & bit != 0)
-            .fold(0, |mask, (_, reg)| mask | Self::register_bit(reg));
+        let mut ports = 0_u64;
+        if reads & A != 0 {
+            ports |= 1_u64 << (bank | inst.a);
+        }
+        if reads & B != 0 {
+            ports |= 1_u64 << (bank | inst.b);
+        }
+        if reads & R14 != 0 {
+            ports |= 1_u64 << (bank + 14);
+        }
+        if reads & R15 != 0 {
+            ports |= 1_u64 << (bank + 15);
+        }
+        if reads & ALT_A != 0 {
+            ports |= 1_u64 << ((bank ^ 32) | inst.a);
+        }
         let mut dependencies = ports;
         if reads & MATRIX != 0 {
-            for offset in 0..((self.st.mtxc & 15) as u8).div_ceil(2) {
-                dependencies |= Self::register_bit(32 | (inst.a.wrapping_add(offset) & 31));
+            for offset in 0..((self.st.mtxc & 15).to_le_bytes()[0]).div_ceil(2) {
+                dependencies |= 1_u64 << (32 | (inst.a.wrapping_add(offset) & 31));
             }
         }
         if dependencies != 0 && dependencies & self.pending_registers() != 0 {
             return false;
         }
-        let flags = match inst.op {
-            Op::Addc | Op::Subc => 2,
-            Op::Jump | Op::Jr => {
-                let z = u8::from(inst.b & 3 != 0);
-                let other = if inst.b & 16 == 0 { 2 } else { 4 };
-                z | if inst.b & 0x0c == 0 { 0 } else { other }
-            }
-            _ => 0,
-        };
-        if inst.form.reads_flags
-            && self
-                .st
-                .results
+        if inst.form.reads_flags {
+            let flags = match inst.op {
+                Op::Addc | Op::Subc => 2,
+                Op::Jump | Op::Jr => {
+                    let z = u8::from(inst.b & 3 != 0);
+                    let other = if inst.b & 16 == 0 { 2 } else { 4 };
+                    z | if inst.b & 0x0c == 0 { 0 } else { other }
+                }
+                _ => 0,
+            };
+            if self.st.results[..usize::from(self.results_end)]
                 .iter()
                 .flatten()
                 .any(|r| r.flag_mask & flags != 0)
-        {
-            return false;
+            {
+                return false;
+            }
         }
-        if retiring_reg != NO_REG
-            && ports.count_ones() > 1
-            && ports & Self::register_bit(retiring_reg) == 0
+        if retiring_reg != NO_REG && ports.count_ones() > 1 && ports & (1_u64 << retiring_reg) == 0
         {
             return false;
         }
@@ -586,7 +635,11 @@ impl Cpu {
             flag_mask: 0,
             flags: 0,
         };
-        let operand = self.memory_for(inst, s, d, result, self.st.redirect.is_some());
+        let operand = if inst.form.cycle == 0 {
+            self.memory_for(inst, s, d, result, self.st.redirect.is_some())
+        } else {
+            None
+        };
         let memory = operand.map(|(memory, _)| memory);
         if memory.is_some_and(|access| !self.can_enqueue(access)) {
             return;
@@ -918,10 +971,11 @@ impl Cpu {
             tick.commit = self.commit(slot);
         }
         let late_operand = self.read_indexed_store(if DEBUG { debug.as_deref_mut() } else { None });
-        let flags_store_pending = self.st.local.is_some_and(|memory| {
+        let irq_stack = self.irq_stack_pending();
+        let flags_store_pending = self.st.local.as_ref().is_some_and(|memory| {
             memory.kind == Kind::Write && memory.address & !3 == self.variant().control_base()
         });
-        if self.running() && !matrix_busy && !self.irq_stack_pending() && !flags_store_pending {
+        if self.running() && !matrix_busy && !irq_stack && !flags_store_pending {
             if self.st.refill != 0 {
                 self.st.refill -= 1;
             } else if self.st.immediate.is_some() {
@@ -930,7 +984,7 @@ impl Cpu {
                     tick.commit = self.ready_result().and_then(|slot| self.commit(slot));
                 }
             } else if (!DRAIN || self.st.redirect.is_some())
-                && (DRAIN || !self.try_irq(&mut tick))
+                && (DRAIN || self.st.irq == 0 || !self.try_irq(&mut tick))
                 && self.st.words_ready > 0
                 && !late_operand
                 && (retiring.is_none() || self.ready_result().is_none())
@@ -951,10 +1005,15 @@ impl Cpu {
                 }
             }
         }
+        debug_assert_eq!(
+            irq_stack || tick.interrupt.is_some(),
+            self.irq_stack_pending()
+        );
         if (!DRAIN || self.owes_instruction_word())
             && !local_busy
             && !matrix_busy
-            && !self.irq_stack_pending()
+            && !irq_stack
+            && tick.interrupt.is_none()
             && tick.transfer.is_none()
         {
             self.fetch_local(&mut tick);

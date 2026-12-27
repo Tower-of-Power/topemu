@@ -73,7 +73,7 @@ fn play_dram_uses_the_same_rows_lanes_and_clock_costs_as_the_transfer_engine() {
                         reference.state.memcon1 = memcon1;
                         reference.state.memcon2 = memcon2;
                         let mut fast = Arbiter::new(machine.bus.period);
-                        fast.state = reference.state;
+                        fast.restore_state(&reference.state);
                         let data = 0x1122_3344_5566_7788;
                         let req = Request {
                             owner,
@@ -5136,4 +5136,409 @@ fn arbiter_reports_waiters_and_dram_row_changes() {
             },
         ]
     );
+}
+
+fn push_68k_word(code: &mut Vec<u16>, value: u16, addr: u32) {
+    let [b0, b1, b2, b3] = addr.to_be_bytes();
+    code.extend([
+        0x33fc,
+        value,
+        u16::from_be_bytes([b0, b1]),
+        u16::from_be_bytes([b2, b3]),
+    ]);
+}
+
+fn push_68k_long(code: &mut Vec<u16>, value: u32, addr: u32) {
+    let [v0, v1, v2, v3] = value.to_be_bytes();
+    let [a0, a1, a2, a3] = addr.to_be_bytes();
+    code.extend([
+        0x23fc,
+        u16::from_be_bytes([v0, v1]),
+        u16::from_be_bytes([v2, v3]),
+        u16::from_be_bytes([a0, a1]),
+        u16::from_be_bytes([a2, a3]),
+    ]);
+}
+
+const fn jrisc_ins(op: u16, a: u16, b: u16) -> u16 {
+    (op << 10) | (a << 5) | b
+}
+
+fn jrisc_movei(words: &mut Vec<u16>, reg: u16, value: u32) {
+    let [b0, b1, b2, b3] = value.to_be_bytes();
+    words.extend([
+        jrisc_ins(38, 0, reg),
+        u16::from_be_bytes([b2, b3]),
+        u16::from_be_bytes([b0, b1]),
+    ]);
+}
+
+fn jrisc_jr_back(words: &mut Vec<u16>, target: usize, cc: u16) {
+    let delta = isize::try_from(target).unwrap() - isize::try_from(words.len() + 1).unwrap();
+    assert!(
+        (-16..=15).contains(&delta),
+        "JR offset {delta} out of range"
+    );
+    let off = u16::try_from(delta.rem_euclid(32)).unwrap();
+    words.extend([jrisc_ins(53, off, cc), jrisc_ins(57, 0, 0)]);
+}
+
+fn build_console_rom_with_irq_handler(words: &[u16]) -> Firmware {
+    let mut fitted = firmware(Profile::default());
+    let mut rom = fitted.console.bytes.to_vec();
+    for (dst, word) in rom[0x100..].chunks_exact_mut(2).zip(words) {
+        dst.copy_from_slice(&word.to_be_bytes());
+    }
+    // Level-2 IRQ handler placed directly in console ROM at $00e0_0300.
+    let mut handler = Vec::new();
+    push_68k_word(&mut handler, 0x3f00, 0x00f1_0020); // Clear/disable JINTCTRL.
+    push_68k_word(&mut handler, 0x1f00, 0x00f0_00e0); // Clear/disable INT1.
+    push_68k_word(&mut handler, 0x0000, 0x00f0_00e2); // Release INT2 boost.
+    push_68k_word(&mut handler, 0xbeef, 0x0000_1004); // Wake marker in DRAM.
+    handler.push(0x4e73); // RTE.
+    for (dst, word) in rom[0x300..].chunks_exact_mut(2).zip(&handler) {
+        dst.copy_from_slice(&word.to_be_bytes());
+    }
+    fitted.console = Image::new(&rom);
+    fitted
+}
+
+fn preload_risc_sram(sys: &mut System<Jag>, variant: Variant, words: &[u16]) {
+    let machine = &mut sys.machine.sys;
+    let pad = (words.len() % 2 == 1).then_some(jrisc_ins(57, 0, 0));
+    for (idx, word) in (0_u32..).zip(words.iter().copied().chain(pad)) {
+        mmio(
+            &mut machine.board,
+            &mut machine.bus,
+            variant.sram_base() + 2 * idx,
+            word,
+            CycleKind::Write,
+            0,
+        );
+    }
+}
+
+fn make_gpu_wake_system() -> System<Jag> {
+    let mut cpu = Vec::new();
+    push_68k_word(&mut cpu, 0x0019, 0x00f0_0000); // MEMCON1: ROMHI.
+    push_68k_word(&mut cpu, 0x100c, 0x00f0_0002); // MEMCON2.
+    push_68k_long(&mut cpu, 0x00e0_0300, 0x0000_0100); // Vector $40 -> ROM handler.
+    push_68k_word(&mut cpu, 0x0002, 0x00f0_00e0); // INT1: enable GPU IRQ.
+    push_68k_word(&mut cpu, 0x0000, 0x00f0_2114);
+    push_68k_word(&mut cpu, 0x0001, 0x00f0_2116); // G_CTRL: GO.
+    cpu.extend([0x4e72, 0x2000, 0x60fe]); // STOP #$2000; BRA.S -2.
+
+    let mut gpu = Vec::new();
+    jrisc_movei(&mut gpu, 0, 0x0000_1008); // DRAM counter target.
+    jrisc_movei(&mut gpu, 1, 0x00f0_3800); // GPU SRAM scratch.
+    jrisc_movei(&mut gpu, 2, 16); // Iterations before waking the 68000.
+    jrisc_movei(&mut gpu, 3, 0x00f0_2114); // G_CTRL.
+    jrisc_movei(&mut gpu, 4, 2); // CPUINT strobe + stop GPU.
+    let top = gpu.len();
+    gpu.extend([
+        jrisc_ins(2, 1, 5),  // ADDQ #1,r5
+        jrisc_ins(47, 1, 5), // STORE r5,(r1)
+        jrisc_ins(41, 1, 6), // LOAD (r1),r6
+        jrisc_ins(0, 6, 7),  // ADD r6,r7
+        jrisc_ins(6, 1, 2),  // SUBQ #1,r2
+    ]);
+    jrisc_jr_back(&mut gpu, top, 1);
+    gpu.extend([jrisc_ins(47, 0, 7), jrisc_ins(47, 3, 4)]);
+
+    let mut sys = System::jag_power_on(
+        build_console_rom_with_irq_handler(&cpu),
+        None,
+        0,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    preload_risc_sram(&mut sys, Variant::Gpu, &gpu);
+    sys
+}
+
+fn make_dsp_wake_system() -> System<Jag> {
+    let mut cpu = Vec::new();
+    push_68k_word(&mut cpu, 0x0019, 0x00f0_0000);
+    push_68k_word(&mut cpu, 0x100c, 0x00f0_0002);
+    push_68k_long(&mut cpu, 0x00e0_0300, 0x0000_0100);
+    push_68k_word(&mut cpu, 0x0015, 0x00f1_a156); // SMODE: internal clock.
+    push_68k_word(&mut cpu, 0x0000, 0x00f1_a114);
+    push_68k_word(&mut cpu, 0x0001, 0x00f1_a116); // D_CTRL: GO.
+    push_68k_word(&mut cpu, 0x0010, 0x00f0_00e0); // INT1: enable Jerry IRQ.
+    push_68k_word(&mut cpu, 0x0004, 0x00f1_0020); // JINTCTRL: enable Timer 1.
+    push_68k_word(&mut cpu, 0x0007, 0x00f1_0000); // JPIT1 = 7 -> 8*32 = 256 clocks.
+    push_68k_word(&mut cpu, 0x001f, 0x00f1_0002); // JPIT2 = 31.
+    cpu.extend([0x4e72, 0x2000, 0x60fe]); // STOP #$2000; BRA.S -2.
+
+    let mut dsp = Vec::new();
+    jrisc_movei(&mut dsp, 0, 0x00f1_b800); // DSP SRAM scratch.
+    jrisc_movei(&mut dsp, 1, 0x00f1_a148); // LTXD.
+    let top = dsp.len();
+    dsp.extend([
+        jrisc_ins(2, 3, 2),  // ADDQ #3,r2
+        jrisc_ins(47, 0, 2), // STORE r2,(r0)
+        jrisc_ins(41, 0, 3), // LOAD (r0),r3
+        jrisc_ins(47, 1, 3), // STORE r3,(r1)
+    ]);
+    jrisc_jr_back(&mut dsp, top, 0);
+
+    let mut sys = System::jag_power_on(
+        build_console_rom_with_irq_handler(&cpu),
+        None,
+        0,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    preload_risc_sram(&mut sys, Variant::Dsp, &dsp);
+    sys
+}
+
+#[test]
+fn exact_dormant_cpu_skip_matches_observed_across_gpu_and_dsp_wake() {
+    for (label, make) in [
+        ("gpu_wake", make_gpu_wake_system as fn() -> System<Jag>),
+        ("dsp_wake", make_dsp_wake_system as fn() -> System<Jag>),
+    ] {
+        let mut plain = make();
+        let mut fast = make();
+        let period = plain.jag_timebase().system_period().get();
+        let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+        let (mut plain_scratch, mut plain_cache) = plain.hash_tools();
+        let (mut fast_scratch, mut fast_cache) = fast.hash_tools();
+
+        // Single-pass run over 2200 clocks proves dormant entry, skip, wake,
+        // and IRQ handler completion match observed Exact bit-for-bit.
+        run(&mut plain, &mut exact, 2200 * period);
+        run(&mut fast, &mut Play, 2200 * period);
+        assert_eq!(
+            fast.state_hash(&mut fast_scratch, &mut fast_cache).unwrap(),
+            plain
+                .state_hash(&mut plain_scratch, &mut plain_cache)
+                .unwrap(),
+            "{label}: full pass hash mismatch"
+        );
+        assert_eq!(
+            &fast.jag_dram()[0x1004..0x1006],
+            &[0xbe, 0xef],
+            "{label}: 68000 never ran wake handler"
+        );
+
+        // Now verify every sampled cut (even/odd dormant clocks, non-system
+        // edge wake, exact wake edge, and post-wake) from power-on.
+        let mut plain = make();
+        let mut fast = make();
+        let mut origin = fast.slot();
+        fast.save(&mut origin).unwrap();
+        let mut cuts: Vec<u64> = (320..=2200)
+            .step_by(17)
+            .chain([
+                500, 501, 502, 503, 700, 701, 702, 703, 950, 951, 952, 953, 1150, 1151, 1152, 1153,
+                1450, 1451, 1452, 1453, 2200,
+            ])
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let mut saw_dormant = false;
+        let mut saw_wake = false;
+        for clock in cuts {
+            let cut = clock * period;
+            run(&mut plain, &mut exact, cut);
+            fast.load(&mut origin).unwrap();
+            run(&mut fast, &mut Play, cut);
+            if fast.machine.sys.cpu.skipped_now(u64::MAX)
+                > top_bus::Master::now(&fast.machine.sys.cpu)
+            {
+                saw_dormant = true;
+            }
+            if fast.jag_dram()[0x1004..0x1006] == [0xbe, 0xef] {
+                saw_wake = true;
+            }
+            assert_eq!(
+                fast.state_hash(&mut fast_scratch, &mut fast_cache).unwrap(),
+                plain
+                    .state_hash(&mut plain_scratch, &mut plain_cache)
+                    .unwrap(),
+                "{label}: cut clock={clock} hash mismatch"
+            );
+        }
+        assert!(saw_dormant, "{label}: 68000 never entered STOP");
+        assert!(saw_wake, "{label}: 68000 never woke from STOP");
+    }
+}
+
+fn build_play_parity_firmware() -> Firmware {
+    let mut cpu = Vec::new();
+    push_68k_word(&mut cpu, 0x0019, 0x00f0_0000); // MEMCON1: ROMHI.
+    push_68k_word(&mut cpu, 0x140c, 0x00f0_0002); // MEMCON2: 64-bit DRAM + refresh.
+
+    // GPU SRAM program: tight inner loop with ALU, IMULTN/IMACN/RESMAC,
+    // own-SRAM LOAD/STORE, and a periodic DRAM progress store.
+    let mut gpu = Vec::new();
+    jrisc_movei(&mut gpu, 0, 0x0000_2000);
+    jrisc_movei(&mut gpu, 1, 0x00f0_3800);
+    jrisc_movei(&mut gpu, 14, 0x00f0_3800);
+    let outer = gpu.len();
+    gpu.push(jrisc_ins(35, 16, 2)); // MOVEQ #16,r2
+    let inner = gpu.len();
+    gpu.extend([
+        jrisc_ins(2, 1, 3),  // ADDQ #1,r3
+        jrisc_ins(47, 1, 3), // STORE r3,(r1)
+        jrisc_ins(41, 1, 4), // LOAD (r1),r4
+        jrisc_ins(18, 3, 4), // IMULTN r3,r4
+        jrisc_ins(20, 3, 4), // IMACN r3,r4
+        jrisc_ins(19, 0, 5), // RESMAC r5
+        jrisc_ins(49, 1, 5), // STORE r5,(r14+4)
+        jrisc_ins(43, 1, 6), // LOAD (r14+4),r6
+        jrisc_ins(0, 6, 7),  // ADD r6,r7
+        jrisc_ins(6, 1, 2),  // SUBQ #1,r2
+    ]);
+    jrisc_jr_back(&mut gpu, inner, 1);
+    gpu.push(jrisc_ins(47, 0, 7)); // STORE r7,(r0) -> DRAM
+    jrisc_jr_back(&mut gpu, outer, 0);
+    if gpu.len() % 2 != 0 {
+        gpu.push(jrisc_ins(57, 0, 0));
+    }
+    for (idx, word) in gpu.into_iter().enumerate() {
+        push_68k_word(
+            &mut cpu,
+            word,
+            0x00f0_3000 + 2 * u32::try_from(idx).unwrap(),
+        );
+    }
+
+    // DSP SRAM program: wave ROM read + LTXD/RTXD stores + DRAM progress.
+    let mut dsp = Vec::new();
+    jrisc_movei(&mut dsp, 0, 0x0000_2004);
+    jrisc_movei(&mut dsp, 1, 0x00f1_d000);
+    jrisc_movei(&mut dsp, 2, 0x00f1_a148);
+    jrisc_movei(&mut dsp, 3, 0x00f1_a14c);
+    let dsp_top = dsp.len();
+    dsp.extend([
+        jrisc_ins(2, 1, 4),  // ADDQ #1,r4
+        jrisc_ins(41, 1, 5), // LOAD (r1),r5 (wave ROM)
+        jrisc_ins(0, 4, 5),  // ADD r4,r5
+        jrisc_ins(47, 2, 5), // STORE r5,(r2)
+        jrisc_ins(47, 3, 5), // STORE r5,(r3)
+        jrisc_ins(47, 0, 4), // STORE r4,(r0)
+    ]);
+    jrisc_jr_back(&mut dsp, dsp_top, 0);
+    if dsp.len() % 2 != 0 {
+        dsp.push(jrisc_ins(57, 0, 0));
+    }
+    for (idx, word) in dsp.into_iter().enumerate() {
+        push_68k_word(
+            &mut cpu,
+            word,
+            0x00f1_b000 + 2 * u32::try_from(idx).unwrap(),
+        );
+    }
+
+    push_68k_word(&mut cpu, 0x0015, 0x00f1_a156); // SMODE: internal serial clock.
+    push_68k_word(&mut cpu, 0x0000, 0x00f1_a114);
+    push_68k_word(&mut cpu, 0x0001, 0x00f1_a116); // D_CTRL: GO.
+    push_68k_word(&mut cpu, 0x0000, 0x00f0_2114);
+    push_68k_word(&mut cpu, 0x0001, 0x00f0_2116); // G_CTRL: GO.
+    push_68k_word(&mut cpu, 0x001f, 0x00f0_0050); // Tom PIT0.
+    push_68k_word(&mut cpu, 0x0007, 0x00f0_0052); // Tom PIT1.
+    cpu.extend([0x5279, 0x0000, 0x2008, 0x60f8]); // ADDQ.W #1,($2008).l; BRA.S -8.
+
+    let mut fitted = build_console_rom_with_irq_handler(&cpu);
+    let mut wave = [0_u8; 0x1000];
+    wave[..4].copy_from_slice(&0x0000_1234_u32.to_be_bytes());
+    fitted.wave = Image::new(&wave);
+    fitted
+}
+
+#[test]
+fn play_profile_sram_blocks_and_cheaper_edges_preserve_state_and_av_parity() {
+    let fitted = build_play_parity_firmware();
+
+    // Zero savestate identity / epoch drift check.
+    assert_eq!(super::BEHAVIOUR_EPOCH, 18);
+    assert_eq!(super::PLAY_BEHAVIOUR_EPOCH, 1002);
+
+    let mut direct = power_on_with_profile(fitted.clone(), None, super::ExecutionProfile::Play);
+    let mut split = power_on_with_profile(fitted.clone(), None, super::ExecutionProfile::Play);
+    let mut exact = power_on_with_profile(fitted.clone(), None, super::ExecutionProfile::Exact);
+    let period = direct.jag_timebase().system_period().get();
+    let end = 64 * 128 * period; // 128 Play turns = 8192 system clocks.
+
+    let mut direct_pcm = JerryPcm::default();
+    jerry_audio(&mut direct, &mut Play, end, &mut direct_pcm);
+    let mut exact_pcm = JerryPcm::default();
+    jerry_audio(&mut exact, &mut Play, end, &mut exact_pcm);
+
+    let mut split_pcm = JerryPcm::default();
+    for turns in [1_u64, 3, 7, 19, 53, 97, 128] {
+        let cut = 64 * turns * period;
+        jerry_audio(&mut split, &mut Play, cut, &mut split_pcm);
+        if turns == 53 {
+            let saved_file = file_image(&split);
+            let mut restored =
+                power_on_with_profile(fitted.clone(), None, super::ExecutionProfile::Play);
+            let mut tools = restored.jag_file_tools().unwrap();
+            restored.jag_load_file(&saved_file, &mut tools).unwrap();
+            assert_eq!(position(&restored), position(&split));
+            let mut tail_pcm = JerryPcm::default();
+            jerry_audio(&mut restored, &mut Play, end, &mut tail_pcm);
+            assert_eq!(position(&restored), position(&direct));
+            assert_eq!(file_image(&restored), file_image(&direct));
+            let mut combined = split_pcm.0.clone();
+            combined.extend_from_slice(&tail_pcm.0);
+            assert_eq!(combined, direct_pcm.0);
+        }
+    }
+
+    assert_eq!(position(&split), position(&direct));
+    assert_eq!(file_image(&split), file_image(&direct));
+    assert_eq!(split_pcm, direct_pcm);
+    // All three actors made real progress and emitted audio in both Exact and Play.
+    for sys in [&direct, &exact] {
+        assert_ne!(&sys.jag_dram()[0x2000..0x2004], &[0; 4], "GPU progress");
+        assert_ne!(&sys.jag_dram()[0x2004..0x2008], &[0; 4], "DSP progress");
+        assert_ne!(&sys.jag_dram()[0x2008..0x200a], &[0; 2], "68000 progress");
+    }
+    assert!(direct_pcm.0.iter().any(|&(_, pair)| pair != [0, 0]));
+    assert!(exact_pcm.0.iter().any(|&(_, pair)| pair != [0, 0]));
+}
+
+#[test]
+fn play_risc_edge_does_not_deliver_edge_irq_to_gpu_early_when_dsp_is_ahead() {
+    let mut sys = play_system();
+    let period = sys.jag_timebase().system_period().get();
+    // Place ADDQ #1,r1; NOP at GPU SRAM base ($00f0_3000) and start GPU with
+    // IRQ line 1 enabled while the DSP has already run ahead of clock 1.
+    preload_risc_sram(
+        &mut sys,
+        Variant::Gpu,
+        &[jrisc_ins(2, 1, 1), jrisc_ins(57, 0, 0)],
+    );
+    let machine = &mut sys.machine.sys;
+    machine.board.jerry.dsp.align_play_clock(8);
+    machine.board.gpu.set_register(0, 31, 0x00f0_3fc0);
+    assert!(machine.board.gpu.write_local(0x00f0_2100, 1 << 5)); // G_FLAGS: enable IRQ 1.
+    assert!(machine.board.gpu.write_local(0x00f0_2114, 1)); // G_CTRL: GO.
+
+    // On clock 1, DSP is ahead (now = 8 > 1) so risc_edge must not settle
+    // this edge's GPU IRQ before the GPU retires its clock-1 instruction.
+    let mut play = Play;
+    let mut run = Execution::new_reference(
+        &mut play,
+        Time::jag(4 * period),
+        Jag::table(TableKind::Fast),
+    );
+    let mut signals = Signals {
+        gpu: 1 << 1,
+        ..Signals::default()
+    };
+    let (_, settled) = super::play::risc_edge(machine, period, 1, &mut signals, &mut run);
+    assert!(settled);
+    assert_eq!(signals.gpu, 0);
+    assert_eq!(machine.board.gpu.registers(0)[1], 1);
+    assert_eq!(machine.board.gpu.pc(), 0x00f0_3002);
+
+    // On clock 2, the settled IRQ is now visible and enters vector 1 ($00f0_3010).
+    let (_, settled) = super::play::risc_edge(machine, 2 * period, 2, &mut signals, &mut run);
+    assert!(settled);
+    assert_eq!(machine.board.gpu.pc(), 0x00f0_3010);
 }
