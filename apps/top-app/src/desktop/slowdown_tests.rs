@@ -93,6 +93,7 @@ fn hardcore_preference_only_locks_boards_with_achievements() {
     let mut app = desktop(&scratch.0.join("config"));
     app.config.settings.retroachievements.enabled = true;
     app.config.settings.retroachievements.hardcore = true;
+    assert!(!app.profile_locked());
     for system in [S32x, X32Cd, Tdo, Jaguar, JaguarCd] {
         let edit = ExecutionEdit::Choose {
             system,
@@ -100,9 +101,12 @@ fn hardcore_preference_only_locks_boards_with_achievements() {
             choice: Some(Fast),
             restart: false,
         };
+        let result = app.edit_profile(edit);
+        let blocked = matches!(system, S32x | X32Cd);
+        assert_eq!(result.is_err(), blocked, "{system:?}: {result:?}");
         assert_eq!(
-            app.edit_profile(edit).is_err(),
-            matches!(system, S32x | X32Cd)
+            app.config.settings.launch_profile(system, "g"),
+            if blocked { Exact } else { Fast }
         );
     }
 }

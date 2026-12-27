@@ -97,7 +97,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn profile_locked(&self) -> bool {
-        self.achievements.is_hardcore_active()
+        self.achievements.game_has_hardcore()
             || self.gdb.is_some()
             || self.show_debugger
             || self.debugger.memory_windows_open()
