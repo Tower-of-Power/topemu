@@ -36,15 +36,15 @@
 //!
 //! # References
 //!
-//! - `crates/top-session/src/odyssey2/mod.rs:60-76,109-127,196-263,421-453`.
-//! - `crates/top-session/src/odyssey2/boot.rs:33-53`.
-//! - `crates/top-machine-odyssey2/src/lib.rs:14-60,97-105`,
-//!   `crates/top-machine-odyssey2/src/output.rs:199-219`.
-//! - `crates/top-i8244/src/lib.rs:28-64,67-169`,
-//!   `crates/top-odyssey2/src/ports.rs:6-27`,
-//!   `crates/top-odyssey2/src/plus.rs:17-62`.
-//! - `crates/top-ef934x/src/lib.rs:34-103`,
-//!   `crates/top-time/src/odyssey2.rs:55-100`.
+//! - `crates/top-session/src/odyssey2/mod.rs:68-84,117-135,201-277,447-477`.
+//! - `crates/top-session/src/odyssey2/boot.rs:35-56`.
+//! - `crates/top-machine-odyssey2/src/lib.rs:14-58,86-93`,
+//!   `crates/top-machine-odyssey2/src/output.rs:199-223`.
+//! - `crates/top-i8244/src/lib.rs:30-65,70-197`,
+//!   `crates/top-odyssey2/src/ports.rs:6-26`,
+//!   `crates/top-odyssey2/src/plus.rs:17-59`.
+//! - `crates/top-ef934x/src/lib.rs:34-105`,
+//!   `crates/top-time/src/odyssey2.rs:56-100`.
 
 use std::{collections::BTreeMap, hint::black_box, num::NonZeroU64};
 
@@ -396,7 +396,7 @@ fn emit_vdc_setup(asm: &mut Asm, plus: bool) {
         asm.djnz(2, char_loop);
     }
 
-    // Four quads (16 character spans total, bright yellow, pointer 0).
+    // Four quads (16 character spans total, bright blue, pointer 0).
     asm.mov_r_imm(0, 0x40);
     asm.mov_r_imm(4, 4);
     asm.mov_r_imm(3, 96);
@@ -413,7 +413,7 @@ fn emit_vdc_setup(asm: &mut Asm, plus: bool) {
     asm.mov_a_imm(0x00);
     asm.movx_at_r_a(0);
     asm.inc_r(0);
-    asm.mov_a_imm(0x06);
+    asm.mov_a_imm(0x08);
     asm.movx_at_r_a(0);
     asm.inc_r(0);
     asm.djnz(2, quad_inner);
@@ -722,6 +722,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::cast_precision_loss)]
     fn odyssey2_and_videopac_plus_render_objects_ef934x_and_sound() {
         for (workload, pcm_range) in [
             (Workload::Odyssey2, 798..=808),
@@ -729,6 +730,10 @@ mod tests {
         ] {
             let mut session = boot(workload, cartridge_rom(workload), firmware_stub()).unwrap();
             assert_eq!(session.execution(), Some(ExecutionReport::EXACT));
+            let grid = session.system().machine().timebase();
+            let (rate_num, rate_den) = grid.rate();
+            let expected_ms = grid.field() as f64 * rate_den as f64 * 1000.0 / rate_num as f64;
+            assert!((workload.field_ms() - expected_ms).abs() < 1e-9);
             fields(&mut session, &mut Audio::default(), 1, false).unwrap();
 
             let mut digests = Vec::new();
@@ -741,12 +746,13 @@ mod tests {
                 assert_eq!(rgb.len(), 365 * 243);
 
                 // Active VDC objects: bright green grid, cyan single characters,
-                // yellow quads, and bright red/violet/white sprites.
+                // bright blue quads, and bright red/yellow/violet/white sprites.
                 for colour in [
                     0x001a_37be, // dark blue (8244 bg or EF9340 even-row bg)
                     0x0056_c469, // bright green (grid / EF9340 even-row fg)
                     0x0077_e6eb, // bright cyan (single characters)
-                    0x00c6_b86a, // bright yellow (quads / sprite 1)
+                    0x005c_80f6, // bright blue (quads only)
+                    0x00c6_b86a, // bright yellow (sprite 1 only)
                     0x00c7_5151, // bright red (sprite 0 / EF9340 odd-row fg)
                     0x00dc_84e8, // bright violet (sprite 2)
                     0x00ff_ffff, // bright white (sprite 3)
@@ -754,9 +760,22 @@ mod tests {
                     assert!(rgb.contains(&colour), "{workload:?} missing {colour:#08x}");
                 }
                 if workload.is_plus() {
-                    // Khaki appears only on EF9340 odd-row backgrounds behind
-                    // transparent 8245 black.
-                    assert!(rgb.contains(&0x0077_670b));
+                    // Service row 31 (line 6, vpos 1, slice 1) composites ROM tile
+                    // $81 (0x66) beside extended-RAM tile $A0 (0xAA) behind transparent
+                    // 8245 black.
+                    let (bg, fg) = (0x001a_37be, 0x0056_c469);
+                    let row31 = &rgb[6 * 365 + 15..6 * 365 + 31];
+                    assert_eq!(
+                        row31,
+                        &[
+                            bg, fg, fg, bg, bg, fg, fg, bg, // col 0: ROM tile $81 slice 1
+                            bg, fg, bg, fg, bg, fg, bg, fg, // col 1: RAM tile $A0 slice 1
+                        ]
+                    );
+                    // Regular row 0 (line 16, vpos 11, slice 1) scrolls with Y0:
+                    // field 1 shows odd row 1 (khaki), field 2 shows even row 2 (blue).
+                    let expected_scroll = if field_num == 1 { 0x0077_670b } else { bg };
+                    assert_eq!(rgb[16 * 365 + 15], expected_scroll);
                     let plus = session.system().machine().plus_board().unwrap();
                     assert!(plus.is_valid());
                 }

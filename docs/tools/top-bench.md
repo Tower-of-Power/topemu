@@ -153,9 +153,10 @@ segments with dot grid enabled, four animated sprites (normal/double size,
 half-shift and even-row shift), all twelve single characters, all four quad
 characters, full collision detection (`$A2 = $FF`), fast-rate 24-bit shift
 sound and continuous `MOVX` polling of live beam Y (`$A4`). On
-`videopac-plus`, the cartridge also fills all 24 regular rows and top
+`videopac-plus`, the cartridge also programs a 10-slice extended glyph
+(`$A0`) in the 2 KiB board glyph RAM, fills all 24 regular rows and top
 service row 31 of the EF9340 page (40 columns each) with alternating
-internal semigraphic ROM tiles and 2 KiB extended-RAM glyphs, composites
+internal semigraphic ROM tiles and that extended-RAM glyph, composites
 the 8245 foreground over the EF9340 layer via transparent black (`P7`) with
 bright `CX` overlap hues (`P5`), and advances the EF9340 vertical scroll
 origin `Y0` on every vertical blank.
@@ -171,10 +172,14 @@ Each Exact row measures one pass through `Odyssey2Session` with 365 × 243
 software video and 48 kHz PCM. Warm-up absorbs the initial partial field
 starting at half dot 1. Field cuts round up to a machine cycle (60 ticks on
 NTSC at 945,000,000/44 Hz; 532,020 ticks on G7400 at 209,651,348,000 Hz).
-Nominal field budgets are 16.715 ms (`odyssey2`, 358,995 ticks/field) and
-20.121 ms (`videopac-plus`, 4,218,326,040 ticks/field). The report counts
-elapsed ticks as work and hashes the machine at the last measured cut,
-outside the timed interval.
+Nominal field budgets are 16.715 ms (`odyssey2`, 358,995 ticks/field,
+215,397,000 ticks or ~10.03 emulated seconds over 600 fields) and 20.121 ms
+(`videopac-plus`, 4,218,326,040 ticks/field, ~2,530,995,600,000 ticks or
+~12.07 emulated seconds over 600 fields). The report stores the rounded tick
+rate in `hz` (`21,477,273` on NTSC) while computing `instructions_per_second`
+from the exact rational rate, records the synthetic 1 KiB vector stub in
+`firmware_sha1`, counts elapsed ticks as work and hashes the machine at the
+last measured cut, outside the timed interval.
 
 Divide the nominal field budget (16.715 ms or 20.121 ms) by
 `plain_ms_per_field` for the multiple of real time. Divide the row's
@@ -184,7 +189,9 @@ baseline for each workload. `--wall-only` skips the hardware counters that
 
 ### PERF results and Play decision
 
-*Pending locked release measurement on Shiki logical CPU 3 (Intel N100).*
+*Pending locked release measurement on Shiki logical CPU 3 (Intel N100;
+commit, kernel/rustc versions and final state hashes to be recorded after
+the run).*
 
 | Workload | Run | ms/field | × real time | Host instructions/field |
 | --- | --- | ---: | ---: | ---: |
