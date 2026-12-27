@@ -1312,13 +1312,13 @@ fn form_one_ecc_repairs_correctable_damage_and_aborts_uncorrectable_or_sync_loss
     assert_eq!(actual_repaired, expected_repaired);
 
     // Clear XBUF, then run across frame +2 (uncorrectable Form 1 ECC).
-    let clear = [read(CDIC + 0x3ff6)];
+    let ack_xbuf = [read(CDIC + 0x3ff6)];
     let bad_edge = (FIRST + 2) * SECTOR;
     script(
         &mut board,
         repaired_edge + 1,
         bad_edge + 1,
-        &clear,
+        &ack_xbuf,
         &mut Seen::default(),
     );
     // Uncorrectable sector aborted cleanly: DBUF_READING cleared, no false

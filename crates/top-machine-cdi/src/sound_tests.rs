@@ -1043,7 +1043,7 @@ fn cdda_mutes_on_data_tracks_and_plays_cleanly_on_audio_tracks() {
 }
 
 #[test]
-fn lid_open_mutes_cdda_and_direct_adpcm_while_preserving_ram_maps_and_savestate() {
+fn lid_open_mutes_cdda_and_survives_savestate_round_trip() {
     let media = changed(&disc(0, 1, 4), |sector| {
         if sector.raw[..12] != mode2::SYNC {
             for chunk in sector.raw.chunks_exact_mut(4) {
@@ -1101,9 +1101,10 @@ fn lid_open_mutes_cdda_and_direct_adpcm_while_preserving_ram_maps_and_savestate(
         );
         assert_eq!(hash(machine), expected, "{name} restore diverged on state");
     }
+}
 
-    // Direct Mode 2 Form 2 ADPCM mutes on lid open while an independent RAM
-    // sound map continues playing uninterrupted and fires ABUF.
+#[test]
+fn lid_open_mutes_direct_adpcm_while_preserving_ram_sound_maps() {
     let adpcm_media = changed(&disc(0, 2, 0), |sector| {
         sector.raw[16..24].copy_from_slice(&[1, 0, 0x64, 0x01, 1, 0, 0x64, 0x01]);
         sector.raw[24..].fill(0);
