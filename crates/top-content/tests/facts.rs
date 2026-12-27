@@ -490,6 +490,14 @@ fn coleco_uses_the_entire_image_and_keeps_each_winning_source() {
     assert_eq!(catalogue.coleco(&image), ColecoFacts::default());
 }
 
+fn decode_hex(text: &str) -> impl Iterator<Item = u8> + '_ {
+    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+    assert!(rest.is_empty());
+    pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+}
+
 #[test]
 fn coleco_reviewed_controller_requirements_are_release_specific() {
     let catalogue = Catalogue {
@@ -497,10 +505,7 @@ fn coleco_reviewed_controller_requirements_are_release_specific() {
         ..Catalogue::default()
     };
     let lookup = |key: &str| {
-        let mut hash = [0; 20];
-        for (byte, pair) in hash.iter_mut().zip(key.as_bytes().chunks_exact(2)) {
-            *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
-        }
+        let hash = decode_hex(key).collect::<Vec<_>>().try_into().unwrap();
         catalogue.coleco_by_sha1(&hash)
     };
     for (hash, controller) in [
@@ -553,9 +558,8 @@ fn coleco_reviewed_boards_match_the_project_cartridges() {
         for line in lines.take_while(|line| !line.starts_with("image ")) {
             let (offset, data) = line.split_once(' ').unwrap();
             let start = usize::from_str_radix(offset, 16).unwrap();
-            for (i, pair) in data.as_bytes().chunks_exact(2).enumerate() {
-                image[start + i] =
-                    u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
+            for (i, byte) in decode_hex(data).enumerate() {
+                image[start + i] = byte;
             }
         }
         let facts = catalogue.coleco(&image);
