@@ -647,7 +647,7 @@ impl SerialLink {
                 };
                 input.dx = 0;
                 input.dy = 0;
-                self.latch_motion(packet)
+                Some(self.latch_motion(packet))
             }
             DeviceClass::Maneuvering => {
                 if input.dx == 0 && input.dy == 0 && !buttons_changed && !dirty {
@@ -659,7 +659,7 @@ impl SerialLink {
                     x: clamp_i8(input.dx),
                     y: clamp_i8(input.dy),
                 };
-                self.latch_motion(packet)
+                Some(self.latch_motion(packet))
             }
             DeviceClass::Absolute | DeviceClass::AbsoluteScreen => {
                 let pen_down = self.pen_down();
@@ -674,22 +674,22 @@ impl SerialLink {
                     x: clamp_u16(input.x, ABSOLUTE_MAX),
                     y: clamp_u16(input.y, ABSOLUTE_MAX),
                 };
-                self.latch_absolute(packet)
+                Some(self.latch_absolute(packet))
             }
         }
     }
 
-    fn latch_motion(&mut self, packet: Motion) -> Option<u8> {
+    fn latch_motion(&mut self, packet: Motion) -> u8 {
         let [b0, b1, b2] = packet.encode();
         self.tx_buf = [b0, b1, b2, 0];
         self.tx_pos = 1;
         self.tx_len = 3;
         self.record_buttons(packet.button_1, packet.button_2);
         self.lines &= !LINE_DIRTY;
-        Some(b0)
+        b0
     }
 
-    fn latch_absolute(&mut self, packet: Absolute) -> Option<u8> {
+    fn latch_absolute(&mut self, packet: Absolute) -> u8 {
         let encoded = packet.encode();
         self.tx_buf = encoded;
         self.tx_pos = 1;
@@ -703,7 +703,7 @@ impl SerialLink {
         self.last_x = packet.x;
         self.last_y = packet.y;
         self.lines &= !LINE_DIRTY;
-        Some(encoded[0])
+        encoded[0]
     }
 
     /// Feeds one 7-bit byte from `RXD` into the host-side receiver.
