@@ -15,6 +15,7 @@
 //!
 //! ```text
 //! 0010h, 0012h   IE0, IF0 bit 0   LCD enable and request (vector 100Eh)
+//! 0024h          MMU0             first write replaces the internal ROM
 //! 0030h..0032h   LCC, LCH, LCV    display, line length and frame timing
 //! 0040h          SGC              master, direct output and channel enables
 //! 0042h, 0044h   SG0L, SG1L       wave levels
@@ -72,6 +73,17 @@
 //!     IE0 bit 0 set this ends HALT. A handler can change the next picture
 //!     and write the D/A register during the blank \[6]. Without blank
 //!     lines, picture completion alone does not wake the processor.
+//! 12. **Launch identity.** Both models have four manifest entries in order:
+//!     internal ROM, system ROM, slot one and slot two. Each holds the
+//!     SHA-256 and length of the supplied image, before address mirroring.
+//!     An empty or absent slot has a zero digest and length. The model
+//!     distinguishes an empty second slot from a console with none. The
+//!     three RAM blocks belong to the board at path zero, with keys 1, 2
+//!     and 3 for internal, video and extended RAM respectively \[7]\[8].
+//! 13. **Boot mapping on restore.** Until the first MMU0 write, the page
+//!     stays at its reset value of zero and no prefetch is pending. Even a
+//!     write of zero switches to external memory and arms the one-byte
+//!     overlap. The page alone cannot identify the mapping \[9].
 //!
 //! # Not here yet
 //!
@@ -99,6 +111,13 @@
 //!    (`official` for registers and sample duration).
 //! 6. Sharp SM8521 data sheet pp. 23–26, 34, 37–38,
 //!    `crates/top-sm8521/src/lib.rs:48-50,71,98-105,119-123,183-188` (`official`).
+//! 7. State contract, `docs/adr/0052-gamecom-family.md:75-97` and
+//!    `docs/specs/STATE-FILE-FORMAT.md:70-96` (project policy).
+//! 8. Board memory and model, `crates/top-gamecom/src/board.rs:263-275`
+//!    and `crates/top-gamecom/src/profile.rs:19-40` (project model).
+//! 9. Sharp SM8521 data sheet pp. 45–46, `crates/top-sm8521/src/lib.rs:130-140`
+//!    (`official` for the switch and prefetch), and reset state in
+//!    `crates/top-sm8521/src/mmu.rs:27-34` (project model).
 
 #![no_std]
 #![forbid(unsafe_code)]

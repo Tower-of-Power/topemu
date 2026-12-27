@@ -9,6 +9,7 @@ mod cdi;
 mod coleco;
 mod common;
 mod cps_changer;
+mod gamecom;
 mod intv;
 mod marty;
 mod n64;

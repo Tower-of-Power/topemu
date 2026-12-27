@@ -12,7 +12,7 @@ fn machine(model: Model, images: Media) -> Machine {
 
 #[test]
 fn every_instance_is_registered_in_path_order() {
-    struct Witness(Vec<([u8; 4], [u8; 4])>, Vec<([u8; 4], u16, u64)>);
+    struct Witness(Vec<([u8; 4], [u8; 4], u16)>);
 
     impl Visitor for Witness {
         fn instance<T: Pod>(
@@ -21,9 +21,8 @@ fn every_instance_is_registered_in_path_order() {
             schema: &Schema<T>,
             _: &mut T,
         ) -> Result<(), file::Error> {
-            self.0.push((path, schema.tag));
-            self.1
-                .push((schema.tag, schema.version, file::layout::<T>()));
+            file::assert_locked_layout(schema.tag, schema.version, file::layout::<T>());
+            self.0.push((path, schema.tag, schema.version));
             Ok(())
         }
 
@@ -41,21 +40,31 @@ fn every_instance_is_registered_in_path_order() {
     machine
         .params
         .with_file_identity(|id| assert_eq!(id.release, 4));
-    let mut seen = Witness(Vec::new(), Vec::new());
+    let mut seen = Witness(Vec::new());
     Machine::visit(&mut machine.scalars(), &mut seen).unwrap();
     assert_eq!(
         seen.0,
         [
-            ([0, 0, 0, 0], *b"GCBD"),
-            ([1, 0, 0, 0], *b"SM85"),
-            ([2, 0, 0, 0], *b"GCMC"),
-            ([4, 0, 0, 0], *b"GCIN"),
-            ([6, 0, 0, 0], *b"GCAV"),
+            ([0, 0, 0, 0], *b"GCBD", 1),
+            ([1, 0, 0, 0], *b"SM85", 1),
+            ([2, 0, 0, 0], *b"GCMC", 2),
+            ([4, 0, 0, 0], *b"GCIN", 1),
+            ([6, 0, 0, 0], *b"GCAV", 1),
         ]
     );
-    for (tag, version, digest) in seen.1 {
-        file::assert_locked_layout(tag, version, digest);
-    }
+    let mut blocks = Vec::new();
+    machine.blocks(|block| {
+        assert_eq!(block.id().path, [0; 4]);
+        blocks.push((block.id().key, block.class(), block.len()));
+    });
+    assert_eq!(
+        blocks,
+        [
+            (1, top_state::MemClass::Volatile, 0x400),
+            (2, top_state::MemClass::Volatile, 0x4000),
+            (3, top_state::MemClass::Durable, 0x2000),
+        ]
+    );
 }
 
 #[test]
@@ -90,7 +99,7 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::gamecom(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 7] = [
+    let refused: [fn(&mut Scalars); 9] = [
         |s| s.board.model = Model::PocketPro,
         |s| s.board.now = 1,
         |s| s.board.now = LONGEST_STEP,
@@ -98,6 +107,8 @@ fn an_impossible_state_is_refused() {
         |s| s.registers.sub_phase = HALF_TICKS_PER_SUB_PERIOD,
         |s| s.registers.timers[0].count = 9,
         |s| s.registers.clock.warm_up += 1,
+        |s| s.registers.mmu.boot_prefetch = true,
+        |s| s.registers.mmu.registers[0] = 1,
     ];
     for change in refused {
         assert!(check(0, change).is_err());
@@ -107,4 +118,24 @@ fn an_impossible_state_is_refused() {
     assert_eq!(check(1, |s| s.board.now = 2), Ok(()));
     let other = Time::md(0);
     assert!(Machine::validate_cut(&machine.scalars(), &machine.params, other).is_err());
+}
+
+/// Note 13. The external page can be zero both during and after the
+/// one-byte overlap. The other four windows never switch the boot mapping.
+#[test]
+fn restore_accepts_every_mmu_page_before_and_after_the_prefetch() {
+    let machine = machine(Model::Original, media(&[], &[]));
+    for page in 0..=u8::MAX {
+        let mut state = machine.scalars();
+        for address in 0x25..=0x28 {
+            state.registers.write(address, page);
+        }
+        assert!(!state.registers.mmu.external_boot);
+        Machine::validate(&state, &machine.params).unwrap();
+        state.registers.write(0x24, page);
+        assert!(state.registers.mmu.external_boot);
+        Machine::validate(&state, &machine.params).unwrap();
+        assert!(state.registers.mmu.take_boot_prefetch());
+        Machine::validate(&state, &machine.params).unwrap();
+    }
 }

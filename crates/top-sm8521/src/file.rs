@@ -181,6 +181,7 @@ impl RegisterFile {
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.clock.warm_up <= RESET_WARM_UP_PERIODS
+            && self.mmu.is_valid()
             && self.lcd.is_valid()
             && self.dma.bank < 0x80
             && self.timers.iter().all(|timer| timer.is_valid())
