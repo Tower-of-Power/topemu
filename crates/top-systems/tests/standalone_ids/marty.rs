@@ -93,12 +93,12 @@ fn marty_tables_identities_and_files() {
         ids,
         [
             (
-                0x4e8e_4061_58bd_95a1_20fb_9703_1bed_6cdf,
-                0xae4b_b2e6_4977_97ce
+                0x5a79_2e31_7ebd_fbae_20ab_c51c_7cbe_11df,
+                0x5e34_e955_d019_90d8
             ),
             (
-                0x8434_44d0_025d_ed73_f3df_91b6_6da0_cf95,
-                0xb2b0_5310_ab92_197e
+                0x479e_d695_1638_a3fb_4c5a_4f85_3710_22c6,
+                0x648d_2f93_f982_8ece
             ),
         ]
     );
