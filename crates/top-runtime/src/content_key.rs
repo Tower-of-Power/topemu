@@ -30,6 +30,7 @@ const PCECD: &str = "pcecd-";
 const PCELD: &str = "pceld-";
 const PCFX_DISC: &str = "pcfx-disc-";
 const PCFX_PROGRAM: &str = "pcfx-exe-";
+const PIPPIN_DISC: &str = "pippin-disc-";
 const PSX_DISC: &str = "psx-disc-";
 const TDO_DISC: &str = "tdo-disc-";
 const X32CD: &str = "32x-cd-";
@@ -230,6 +231,16 @@ pub fn pcfx_program(bytes: &[u8]) -> String {
 #[must_use]
 pub fn is_pcfx(key: &str) -> bool {
     key == PCFX_EMPTY || key.starts_with(PCFX_DISC) || key.starts_with(PCFX_PROGRAM)
+}
+
+#[must_use]
+pub fn pippin_disc(fingerprint: [u8; 32]) -> String {
+    hex(PIPPIN_DISC, &fingerprint)
+}
+
+#[must_use]
+pub fn is_pippin(key: &str) -> bool {
+    key.starts_with(PIPPIN_DISC)
 }
 
 #[must_use]

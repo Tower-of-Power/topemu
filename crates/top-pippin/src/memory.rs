@@ -65,6 +65,12 @@ impl Memory {
         })
     }
 
+    /// The image in the socket, for a power cycle.
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
     /// The RAM block, for savestates.
     #[must_use]
     pub const fn ram(&self) -> &MemBlock {

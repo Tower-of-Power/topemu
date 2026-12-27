@@ -1163,7 +1163,8 @@ pub(crate) fn stage_disc(
                     family @ (DiscFamily::PcFx
                     | DiscFamily::PlayStation
                     | DiscFamily::Dreamcast
-                    | DiscFamily::Marty),
+                    | DiscFamily::Marty
+                    | DiscFamily::Pippin),
                 ) => Some((probe, family)),
                 _ => None,
             });
@@ -1377,7 +1378,8 @@ pub(crate) fn stage_selected_disc(
         top_content::DiscFamily::Dreamcast => dc::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::Cdi
         | top_content::DiscFamily::Saturn
-        | top_content::DiscFamily::Marty => {
+        | top_content::DiscFamily::Marty
+        | top_content::DiscFamily::Pippin => {
             unreachable!("import-only family refused above")
         }
     }?;

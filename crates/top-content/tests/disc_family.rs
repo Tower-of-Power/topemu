@@ -1689,3 +1689,76 @@ fn marty_playlist_order_and_auxiliary_floppy_have_distinct_identities() {
     members[3] = members[1].clone();
     assert!(identify(&members).is_err());
 }
+
+#[test]
+fn pippin_scan_and_open_require_bootable_hfs_with_a_bounded_trailer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unlabelled.iso");
+    let mut sectors = vec![[0; BLOCK]; 32];
+    sectors[0][..4].copy_from_slice(b"ER\x08\x00");
+    write_be_u32(&mut sectors[0], 4, 32);
+    let entry = &mut sectors[1];
+    entry[..2].copy_from_slice(b"PM");
+    write_be_u32(entry, 4, 1);
+    write_be_u32(entry, 8, 2);
+    write_be_u32(entry, 12, 30);
+    entry[48..57].copy_from_slice(b"Apple_HFS");
+    sectors[2][1024..1026].copy_from_slice(b"BD");
+    sectors[2][1060..1065].copy_from_slice(b"\x04Test");
+    for (boot, block, length, matches) in [
+        (true, 0, 0, false),
+        (false, 4, 144, false),
+        (true, 4, 143, false),
+        (true, 120, 144, false),
+        (true, 4, 144, true),
+    ] {
+        sectors[2][..2].copy_from_slice(if boot { b"LK" } else { b"XX" });
+        write_be_u32(&mut sectors[2], 1528, block);
+        write_be_u32(&mut sectors[2], 1532, length);
+        std::fs::write(&path, sectors.as_flattened()).unwrap();
+        let (_, found) = open_and_scan_legacy(&path);
+        if matches {
+            assert_eq!(
+                found.identification,
+                DiscIdentification::Identified(DiscFamily::Pippin)
+            );
+            assert_eq!(found.pippin.unwrap().name, b"Test");
+        } else {
+            assert_eq!(found.identification, DiscIdentification::Unidentified);
+            assert!(found.pippin.is_none());
+        }
+    }
+
+    // The HFS headers and a valid ISO root can coexist on a hybrid.
+    let iso = boot_volume();
+    sectors[PVD..iso.len()].copy_from_slice(&iso[PVD..]);
+    std::fs::write(&path, sectors.as_flattened()).unwrap();
+    let (_, found) = open_and_scan_legacy(&path);
+    assert_eq!(
+        found.identification,
+        DiscIdentification::Ambiguous {
+            candidates: DiscCandidates::pair(DiscFamily::NeoGeoCd, DiscFamily::Pippin),
+        }
+    );
+    assert!(found.pippin.is_some());
+
+    // The CD-i bridge label and PlayStation boot files share one ISO
+    // descriptor. Neither should displace the independent HFS evidence.
+    let mut bridge = playstation_volume();
+    bridge[PVD][8..25].copy_from_slice(b"CD-RTOS CD-BRIDGE");
+    sectors[PVD..bridge.len()].copy_from_slice(&bridge[PVD..]);
+    std::fs::write(&path, sectors.as_flattened()).unwrap();
+    let (_, found) = open_and_scan_legacy(&path);
+    assert_eq!(
+        found.identification,
+        DiscIdentification::Ambiguous {
+            candidates: DiscCandidates::from_slice(&[
+                DiscFamily::Cdi,
+                DiscFamily::PlayStation,
+                DiscFamily::Pippin,
+            ]),
+        }
+    );
+    assert!(found.cdi.bridge);
+    assert_eq!(found.pippin.unwrap().name, b"Test");
+}

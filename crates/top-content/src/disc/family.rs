@@ -282,6 +282,7 @@ pub enum DiscFamily {
     Saturn,
     Dreamcast,
     Marty,
+    Pippin,
 }
 
 impl DiscFamily {
@@ -297,6 +298,7 @@ impl DiscFamily {
         Self::Saturn,
         Self::Dreamcast,
         Self::Marty,
+        Self::Pippin,
     ];
 
     const fn bit(self) -> u128 {
@@ -318,13 +320,14 @@ impl DiscFamily {
             Self::Saturn => "Saturn",
             Self::Dreamcast => "Dreamcast",
             Self::Marty => "FM Towns Marty",
+            Self::Pippin => "Apple Pippin",
         }
     }
 
     /// Families with disc evidence here and no disc launch path in the hosts.
     #[must_use]
     pub const fn is_import_only(self) -> bool {
-        matches!(self, Self::Cdi | Self::Saturn | Self::Marty)
+        matches!(self, Self::Cdi | Self::Saturn | Self::Marty | Self::Pippin)
     }
 }
 
@@ -549,6 +552,9 @@ pub struct DiscEvidence {
     pub pcfx: Option<PcfxDisc>,
     /// CD-i format evidence, retained with any other matching family.
     pub cdi: CdiEvidence,
+    /// Bootable HFS volume with an in-bounds Pippin trailer. This says
+    /// nothing about whether the selected firmware will accept the disc.
+    pub pippin: Option<top_disc::hfs::Volume>,
     /// Why an audio CHD may lack a proven session timeline.
     pub session_diagnostic: super::SessionDiagnostic,
     later_data: bool,
@@ -742,6 +748,7 @@ pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
         pce_cd: PceCdEvidence::default(),
         pcfx: None,
         cdi: CdiEvidence::default(),
+        pippin: None,
         session_diagnostic: super::SessionDiagnostic::None,
         later_data: false,
     }
@@ -808,6 +815,21 @@ pub(super) fn identify_tracks(
         }
         if boot::saturn_boot_sector(&first) {
             bits |= DiscFamily::Saturn.bit();
+        }
+        // A bootable Macintosh CD alone is insufficient. The Pippin
+        // extension at the end of the MDB is the distinguishing evidence
+        // (docs/research/pippin/disc-layout.md §4.3, single source).
+        // Only an Apple driver descriptor leads to further reads. As for
+        // ISO, an unreadable sector cannot rule out a competing signature.
+        if track.number == 1 {
+            match top_disc::hfs::volume(track.blocks, &first, &mut read) {
+                Ok(Some(volume)) if volume.bootable && volume.trailer.is_some() => {
+                    evidence.pippin = Some(volume);
+                    bits |= DiscFamily::Pippin.bit();
+                }
+                Err(ProbeError::Read(error)) => return Err(error),
+                Ok(_) | Err(ProbeError::Malformed) => {}
+            }
         }
         if let Some(volume) = cdi::probe_data(track.blocks, &mut read, &mut evidence.cdi)? {
             match boot::playstation(&mut DataTrack::new(track.blocks, &mut read), &volume) {
@@ -996,6 +1018,47 @@ fn split_byte(bytes: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pippin_hfs_reads_require_an_apple_descriptor_and_propagate_host_faults() {
+        let probe = |first: &Block| {
+            identify_tracks(
+                [ProbeTrack {
+                    number: 1,
+                    blocks: 8,
+                }],
+                |_, lba| match lba {
+                    0 => Ok(*first),
+                    1 => Ok([0; 2048]),
+                    _ => Err(DiscError::new(ErrorKind::Io, format!("sector {lba}"))),
+                },
+            )
+        };
+        // The partition entry alone must not make a Saturn disc read the
+        // HFS boot blocks at sector 2.
+        let mut first = [0; 2048];
+        first[..16].copy_from_slice(b"SEGA SEGASATURN ");
+        first[512..514].copy_from_slice(b"PM");
+        for (at, value) in [(516, 1_u32), (520, 8), (524, 24)] {
+            first[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        first[560..569].copy_from_slice(b"Apple_HFS");
+        assert_eq!(
+            probe(&first).unwrap().identification,
+            DiscIdentification::Identified(DiscFamily::Saturn)
+        );
+
+        first[..16].fill(0);
+        first[..8].copy_from_slice(b"ER\x02\0\0\0\0\x20");
+        let fault = probe(&first).unwrap_err();
+        assert_eq!(fault.kind(), ErrorKind::Io);
+        assert_eq!(fault.detail(), "sector 2");
+        first[512] = 0;
+        assert_eq!(
+            probe(&first).unwrap().identification,
+            DiscIdentification::Unidentified
+        );
+    }
 
     /// A synthetic ID block with the fields the 32X CD rules read.
     fn sega_id(volume: &str, designation: &str, date: &str, code: &str) -> Block {

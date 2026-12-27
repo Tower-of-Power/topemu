@@ -89,7 +89,8 @@ fn the_catalogue_is_the_rows_that_have_settings() {
     let expected: Vec<_> = System::ROWS
         .iter()
         .copied()
-        .filter(|&system| system != System::All)
+        // Pippin has a library row while firmware selection awaits M-3.
+        .filter(|system| !matches!(system, System::All | System::Pippin))
         .collect();
     assert_eq!(System::CATALOG, expected);
 }

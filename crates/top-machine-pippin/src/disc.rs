@@ -129,23 +129,26 @@ pub struct Disc {
 }
 
 impl Disc {
-    /// The first disc is in the drive.
-    pub(crate) fn new(discs: DiscSet) -> Self {
+    /// Seat the disc before power-on so the drive keeps its reset sense.
+    pub(crate) fn new(discs: DiscSet, initial: Option<Lid>) -> Option<Self> {
         let buffer = MemId {
             path: [4, 2, 1, NUMBER],
             key: 1,
         };
-        let first = discs.disc(0).map(|_| 0);
+        let tray = match initial {
+            Some(lid) => Lid::from_parts(&discs, lid.is_open(), lid.disc())?,
+            None => Lid::from_parts(&discs, false, discs.disc(0).map(|_| 0))?,
+        };
         let mut disc = Self {
             mesh: Mesh::new(DISCRETE_ID),
             drive: CdDrive::new(&PROFILE, NUMBER, buffer),
             at: 0,
-            tray: Lid::from_parts(&discs, false, first).unwrap_or_default(),
+            tray,
             discs,
             next: 0,
         };
         disc.plan();
-        disc
+        Some(disc)
     }
 
     #[must_use]

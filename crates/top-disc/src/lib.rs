@@ -32,6 +32,7 @@ extern crate alloc;
 pub mod cdrom;
 mod chd;
 mod gdi;
+pub mod hfs;
 mod import;
 pub mod iso9660;
 mod layout;

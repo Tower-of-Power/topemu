@@ -70,6 +70,9 @@ pub(crate) fn settings_key(
         Some(ListedDisc::MartyFloppy) => top_content::marty::floppy_title(&source.path)?
             .ok_or(io::ErrorKind::InvalidData)?
             .key(),
+        Some(ListedDisc::Pippin) => {
+            top_runtime::content_key::pippin_disc(probe(&first()?)?.disc.fingerprint())
+        }
         Some(ListedDisc::PceLd) => pceld::key_at(&source.path)?,
         Some(ListedDisc::MegaLd) => mld::game_key(&source.path)?,
         Some(ListedDisc::Ambiguous) => return Err(io::ErrorKind::InvalidInput.into()),
