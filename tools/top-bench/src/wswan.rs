@@ -18,9 +18,9 @@
 //!
 //! # References
 //!
-//! - `crates/top-machine-wswan/src/boot.rs:10-33`, `crates/top-cart/src/wswan.rs:146-263`.
-//! - `crates/top-wswan/src/lib.rs:18-48,73-86`, `crates/top-wswan/src/video/beam.rs:5-20`.
-//! - `crates/top-wswan/src/sound.rs:31-80,131-156`, `crates/top-machine-wswan/src/output.rs:20-29`.
+//! - `crates/top-machine-wswan/src/boot.rs:10-33`, `crates/top-cart/src/wswan.rs:146-255`.
+//! - `crates/top-wswan/src/lib.rs:18-48,72-85`, `crates/top-wswan/src/video/beam.rs:5-21`.
+//! - `crates/top-wswan/src/sound.rs:31-80,131-155`, `crates/top-machine-wswan/src/output.rs:20-29`.
 
 use std::{collections::BTreeMap, hint::black_box, num::NonZeroU64};
 

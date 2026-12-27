@@ -102,9 +102,9 @@ right levels.
 
 ```sh
 taskset -c 3 target/release/top-bench wswan --warmup 120 --fields 600 --json wswan.json
-taskset -c 3 target/release/top-bench wswan --warmup 120 --fields 600 --compare wswan.json
+taskset -c 3 target/release/top-bench wswan --warmup 120 --fields 600 --compare wswan.json --json wswan-repeat.json
 taskset -c 3 target/release/top-bench wswan-color --warmup 120 --fields 600 --json wswan-color.json
-taskset -c 3 target/release/top-bench wswan-color --warmup 120 --fields 600 --compare wswan-color.json
+taskset -c 3 target/release/top-bench wswan-color --warmup 120 --fields 600 --compare wswan-color.json --json wswan-color-repeat.json
 ```
 
 Each Exact row measures one pass through the session with 224 × 144 software
@@ -117,6 +117,28 @@ Divide the field budget of 13.25 ms by `plain_ms_per_field` for the
 multiple of real time. Divide the row's `host_instructions` by `fields`
 for instructions per field. Use a separate baseline for each cartridge.
 `--wall-only` skips the hardware counters that `--compare` needs.
+
+### PERF1 results and Play decision
+
+On 2026-12-27 Shiki ran the commands above in sequence on logical CPU 3
+of an Intel N100, with Linux 7.3.10-6-omarchy x86-64 and rustc 1.98.1.
+The locked release build used commit `d93215fe5`. Each measured window
+covered 97,689,600 ticks (7.95 emulated seconds).
+
+| Workload | Run | ms/field | × real time | Host instructions/field |
+| --- | --- | ---: | ---: | ---: |
+| `wswan` | Baseline | 0.8581 | 15.44 | 9,944,901 |
+| `wswan` | Repeat | 0.8474 | 15.64 | 9,944,901 |
+| `wswan-color` | Baseline | 0.7982 | 16.60 | 9,386,330 |
+| `wswan-color` | Repeat | 0.7701 | 17.21 | 9,386,334 |
+
+Both repeats passed `--compare` at the default 3% threshold. Each matched
+its baseline's final state hash, `4210d876277fd493` on WonderSwan and
+`4ab37a4c9a81e39d` on WonderSwan Color.
+
+**Keep Exact as the only profile.** The slowest run used 6.5% of the field
+budget. These two headless scenes give no reason to add a Play path.
+They do not establish worst-case costs for other cartridges or the desktop.
 
 ## Neo Geo Pocket
 

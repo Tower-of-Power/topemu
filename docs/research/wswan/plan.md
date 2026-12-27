@@ -25,7 +25,7 @@ split into one issue per crate; its numbers come with the integration ADR.
 | D9 | The core always outputs the 224 × 144 scan. Orientation is presentation: the start value comes from the cartridge footer, the live value follows the icon port, the user can override it; the control map switches with it. | Rotating inside the core: it would put a presentation choice into state and hashes. |
 | D10 | The picture leaves the core as panel-neutral values (4-bit shade or 12-bit colour). Panel tint, STN persistence and the icon segments are presentation: the icons are reported as status, never drawn into the picture. | Baking a panel look into the frame. |
 | D11 | Sound is produced at the native 24 000 Hz from the exact divider chain. Both outputs are modelled: speaker (mono, 8-bit, shifted) and headphones (stereo, 16-bit, with Hyper Voice). The headphone output is the default; the speaker is a machine option. | Speaker only: stereo and Hyper Voice would never be heard. |
-| D12 | Exact profile only at first. The system is a 3 MHz processor with a small picture; a Play profile is decided by measurement (ticket PERF). | Writing a fast engine up front. |
+| D12 | Keep Exact as the only profile. Both [PERF1 workloads](../../tools/top-bench.md#wonderswan) ran above 15× real time on an Intel N100. | Adding a Play profile without a measured need. |
 | D13 | The serial port is a connection: link cable between two machines on the bench (ADR-0040); the infrared and network adapters are researched later. | A private link implementation. |
 | D14 | The internal EEPROM (owner data, settings, counters) is console storage shared by all games of one model; the cartridge EEPROM, save RAM and clock are cartridge storage. | Per-game internal EEPROM: games read the owner's name and exchange data through it. |
 | D15 | Real-time clock reads the session's deterministic clock source, like the other clock cartridges. | Host wall clock inside the core (forbidden). |
@@ -110,8 +110,10 @@ one group can run in parallel once the group above is merged.
 
 ## 5. Execution profiles
 
-Exact: the instruction-stepped processor with per-access catch-up and the
-dot renderer (D3, D8). Play: none planned; PERF1 measures first.
+Keep the instruction-stepped processor with per-access catch-up and the
+dot renderer (D3, D8) in Exact. The slowest [PERF1 run](../../tools/top-bench.md#wonderswan)
+took 0.858 ms per field against a 13.25 ms budget. Reconsider Play if a
+representative workload exceeds the budget on a target host.
 
 ## 6. Debugger and desktop
 
