@@ -102,11 +102,11 @@
 //!    With CMD = `002A`, the header and first subheader stay in the data
 //!    buffer, and the second subheader through the Q words go `0x2800` bytes
 //!    higher. The memory decision looks at the subheader bytes of a Mode 2
-//!    sector even during another read mode; non-Mode-2 sectors (such as Mode
-//!    1) carry no subheader and stay intact in the data buffer ([U-4649]).
-//!    With any other CMD the entire sector stays together. Thus writing
-//!    UPDATE during playback can clear DBUF bit 2 on the next sector while
-//!    the decoder still plays its samples.
+//!    sector even during another read mode; non-Mode-2 sectors (such as
+//!    Mode 1) carry no subheader and stay intact in the data buffer
+//!    ([U-4649]). With any other CMD the entire sector stays together. Thus
+//!    writing UPDATE during playback can clear DBUF bit 2 on the next sector
+//!    while the decoder still plays its samples.
 //! 7. **Buffer contents.** The 12 sync bytes are not stored. Bytes 12–2351
 //!    come first, then the 12 bytes of the Q channel, one per word in the
 //!    low half. For CD-DA with pack data, the 96 pack bytes replace the
