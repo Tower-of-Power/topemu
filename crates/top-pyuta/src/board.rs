@@ -88,10 +88,28 @@ impl Board {
         }
     }
 
+    /// Release after 32 rising edges for a write on the aligned clock grid.
+    #[must_use]
+    pub const fn ready_deadline(strobe: u64) -> u64 {
+        strobe.saturating_add(32 * PSG_TICKS - strobe % PSG_TICKS)
+    }
+
     /// Raw PSG READY release in board ticks, zero before the first write.
     #[must_use]
     pub const fn sound_release(&self) -> u64 {
         self.sound_release
+    }
+
+    /// Data held through a continued strobe.
+    #[must_use]
+    pub const fn held_data(&self) -> u8 {
+        self.data
+    }
+
+    /// Restore the latches after the assembly validates the CPU pins and time.
+    pub fn restore_latches(&mut self, data: u8, release: u64) {
+        self.data = data;
+        self.sound_release = release;
     }
 
     /// Respond once per CLKOUT to the callback from `Tms9995::clock`.
@@ -149,10 +167,7 @@ impl Board {
             Select::Video(port) => video(port).unwrap_or(OPEN_BUS),
             Select::Sound(byte) => {
                 sound.write(byte);
-                self.sound_release = sound
-                    .state()
-                    .reached()
-                    .saturating_add(sound.ticks_until_input() + 31 * PSG_TICKS);
+                self.sound_release = Self::ready_deadline(sound.state().reached());
                 0
             }
             Select::Input(row) => self.inputs.read(row),

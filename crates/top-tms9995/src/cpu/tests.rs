@@ -199,3 +199,43 @@ fn held(access: Access) -> Cycle {
         phase: Phase::Continue,
     }
 }
+
+#[test]
+fn saved_continuations_and_announced_pins_match_each_clock() {
+    use top_state::{Stateful, file};
+
+    file::assert_locked_layout(
+        Tms9995::CHUNK,
+        Tms9995::VERSION,
+        file::layout::<super::Scalars>(),
+    );
+    // Include a nested instruction, a context switch to external RAM, both
+    // word halves, auto-increment, a register pair and a full CRU field.
+    for opcode in [
+        0x0201, 0x0221, 0x0380, 0x0420, 0x0481, 0x0801, 0x2fc1, 0x3001, 0x3401, 0x3801, 0x3c01,
+        0xecb1, 0x0340, 0x0000,
+    ] {
+        let mut rig = Rig::at(0x4000, CODE, 0, &[opcode, 0x6000, 0x1000]);
+        rig.set(1, 0x0582);
+        rig.put(0x6000, 0x5000);
+        rig.put(0x6002, 0x0300);
+        for clock in 0..96 {
+            rig.board.ready = clock % 3 != 1;
+            let saved = rig.cpu.scalars();
+            Tms9995::validate(&saved, rig.cpu.config()).unwrap();
+            let mut restored = Tms9995::power_on(*rig.cpu.config());
+            restored.load_scalars(&saved);
+            assert_eq!(restored, rig.cpu);
+            let pins = restored.next_transfer();
+            let boundary = rig.tick();
+            let actual = match *rig.board.trace.last().unwrap() {
+                Cycle::Bus { access, phase } => Some((access, phase)),
+                _ => None,
+            };
+            assert_eq!(pins, actual);
+            if boundary.is_some() {
+                break;
+            }
+        }
+    }
+}

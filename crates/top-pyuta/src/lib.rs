@@ -73,9 +73,9 @@
 //!    fifth sprite (40) and collision (20) flags and cancels a partial
 //!    command. Frame pending and R1 bit 5 drive INT (official \[3]).
 //!    Leave INT observable at the VDP, with no established CPU route.
-//!    A no-wait CPU byte spans eight quarter dots. Pass one decoded
-//!    operation to the machine for timing. The shared Z80 end-of-cycle
-//!    reference cannot supply the Jr. sampling edge. \[1]\[7]
+//!    A no-wait CPU byte spans eight quarter dots. Provisionally sample
+//!    and release together at its end (U-5829). The machine supplies
+//!    that tick for each decoded operation. \[1]\[7]
 //! 5. PSG bit 7 selects a register with bits 6–4 and writes a nibble.
 //!    A continuation supplies six high tone bits. READY is busy for
 //!    about 32 inputs (official \[3]). Use the sampled return path in
@@ -136,7 +136,13 @@ use top_psg::{PsgConfig, Variant};
 use top_vdp::ti::{self, TiPart};
 
 /// The only fitted profile is the Japanese NTSC TP 2001.
-pub const VIDEO: ti::Config = ti::Config::new(TiPart::Tms9918a, NonZeroU32::new(15).unwrap());
+pub const VIDEO: ti::Config = ti::Config {
+    port: ti::PortTiming {
+        select_to_sample: 8,
+        sample_to_release: 0,
+    },
+    ..ti::Config::new(TiPart::Tms9918a, NonZeroU32::new(15).unwrap())
+};
 pub const SOUND: PsgConfig = PsgConfig {
     variant: Variant::Sn76489A,
 };

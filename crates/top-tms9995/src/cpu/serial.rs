@@ -7,10 +7,10 @@ use crate::{EQ, External, MASK, alu};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Field {
-    bit: u16,
-    index: u16,
-    data: u16,
-    address: u16,
+    pub(super) bit: u16,
+    pub(super) index: u16,
+    pub(super) data: u16,
+    pub(super) address: u16,
 }
 
 impl Tms9995 {
