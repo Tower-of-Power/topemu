@@ -33,7 +33,7 @@ fn launch(standard: CdiStandard, fitted: bool) -> Launch<'static> {
 fn cdi_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"CDI1");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"CIBD", 4));
-    assert_eq!(BEHAVIOUR_EPOCH, 10);
+    assert_eq!(BEHAVIOUR_EPOCH, 11);
     assert_eq!(resource_table().fingerprint(), 0xa8a7_c249_15b7_e671);
     assert_eq!(locked_layout(*b"CIBD", 3), Some(0xef70_5782_0ddd_8880));
     assert_eq!(locked_layout(*b"CIBD", 4), Some(0x1f16_af4e_bb8c_3f4d));
@@ -73,12 +73,12 @@ fn cdi_tables_identities_and_files() {
         ids,
         [
             [
-                0x54bc_75df_7249_11f1_44c7_0498_0df2_3e6f,
-                0x1c7b_20ea_c842_3e12_a98f_bd24_f933_1b53,
+                0xbfd0_1d60_c9fc_88cb_143d_e6c8_4262_a867,
+                0x4872_6be0_98dc_943d_95a9_d6a7_0877_5cf4,
             ],
             [
-                0x7880_122d_0699_5480_3208_57a7_e56f_d103,
-                0x8444_bfe8_e278_e8c4_3543_2021_ca74_50fb,
+                0x206b_5093_55ab_3f94_feaa_2175_d0b1_f54e,
+                0xb3a3_770b_33ae_f312_3878_8ad0_a3c2_97d0,
             ],
         ]
     );

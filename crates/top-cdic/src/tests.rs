@@ -12,7 +12,7 @@ use crate::{
     ADPCM_BUFFER_0, ADPCM_BUFFER_1, AUDCTL_FINISHED, AUDCTL_PLAY, AUDCTL_PLAYING, AudioSector,
     BUFFER_BYTES, Cdic, DATA_BUFFER_0, DATA_BUFFER_1, DBUF_AUDIO, DBUF_BUFFER, DBUF_READING, FLAG,
     MAX_FRAMES, Playback, REGISTER_AREA, ReadKind, Region, Register, SECTOR_BYTES, SEEK_PERIODS,
-    SIZE, Sector, SectorRequest, State, command, decode, frame_of_time, sector_periods,
+    SIZE, Sector, SectorRequest, State, Tick, command, decode, frame_of_time, sector_periods,
 };
 
 #[test]
@@ -389,6 +389,86 @@ fn direct_audio_goes_to_the_adpcm_buffer() {
     put(&mut chip, ACHAN, !(1 << 2));
     assert_eq!(deliver(&mut chip, &raw), Playback::None);
     assert_eq!(chip.peek(DBUF) & DBUF_AUDIO, 0);
+}
+
+#[test]
+fn cdda_replaces_a_map_and_stays_busy_for_two_edges_after_the_last_delivery() {
+    let mut chip = Cdic::new();
+    run(&mut chip, command::PLAY_CDDA, 0x0002_0000);
+    for _ in 0..SEEK_PERIODS {
+        assert_eq!(chip.tick().request, None);
+    }
+    // Both sources become due on this edge. PCM happens to look like
+    // an ADPCM sector, with a file number that would fail the filter.
+    put(&mut chip, ADPCM_BUFFER_0 + 10, 0x11);
+    put(&mut chip, AUDCTL, ADPCM_BUFFER_0);
+    let tick = chip.tick();
+    assert_eq!(tick.audio.unwrap().address, ADPCM_BUFFER_0 + 12);
+    assert_eq!(tick.request.unwrap().kind, ReadKind::Cdda);
+    let raw = mode_2(9, 0, FORM_2_AUDIO | END_OF_FILE, 0x11);
+    assert_eq!(deliver(&mut chip, &raw), Playback::Cdda);
+    assert_eq!(chip.peek(AUDCTL) & AUDCTL_PLAYING, 0);
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+    assert_eq!(chip.tick().request.unwrap().frame, 151);
+    assert_eq!(deliver(&mut chip, &raw), Playback::Cdda);
+    assert_eq!(chip.peek(DBUF), DBUF_READING);
+    run(&mut chip, command::STOP, 0);
+    assert_eq!(chip.read(ABUF), 0);
+    assert_eq!(chip.read(XBUF), FLAG);
+    assert!(!chip.interrupt());
+    for _ in 0..2 {
+        put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+        assert_eq!(chip.read(AUDCTL), 0);
+        assert_eq!(
+            chip.tick(),
+            Tick {
+                audio: None,
+                request: None,
+            }
+        );
+    }
+    put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+    assert_eq!(chip.read(AUDCTL), AUDCTL_FINISHED);
+    assert_eq!(chip.read(AUDCTL), 0);
+    // Starting the map again uses the requested bank, not the old cursor.
+    put(&mut chip, AUDCTL, ADPCM_BUFFER_0);
+    assert_eq!(chip.tick().audio.unwrap().address, ADPCM_BUFFER_0 + 12);
+    assert!(!chip.interrupt());
+}
+
+#[test]
+fn switching_from_cdda_to_mode_two_publishes_q_only_for_selected_sectors() {
+    let mut chip = Cdic::new();
+    run(&mut chip, command::PLAY_CDDA, 0x0002_0000);
+    assert_eq!(first_request(&mut chip).unwrap().kind, ReadKind::Cdda);
+    let raw = mode_2(1, 0, FORM_2_AUDIO, 0x11);
+    let q = [1, 2, 1, 0, 0, 0, 0, 0, 2, 0, 0xab, 0xcd];
+    let sector = Sector {
+        raw: &raw,
+        q: &q,
+        packs: None,
+    };
+    assert_eq!(chip.deliver(sector), Playback::Cdda);
+    assert_eq!(chip.read(XBUF), FLAG);
+    run(&mut chip, command::READ_MODE_2, 0x0002_0100);
+    assert_eq!(first_request(&mut chip).unwrap().kind, ReadKind::Mode2);
+    // FILE is still zero. The first rejection must leave the CD-DA Q intact.
+    assert_eq!(deliver(&mut chip, &raw), Playback::None);
+    assert_eq!(chip.read(XBUF), 0);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 2340), 1);
+    put(&mut chip, FILE, 0x0100);
+    assert_eq!(chip.tick().request.unwrap().frame, 152);
+    assert_eq!(deliver(&mut chip, &mode_2(1, 0, DATA, 0)), Playback::None);
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 2340), 0x41);
+    assert_eq!(chip.read(XBUF), FLAG);
+    assert_eq!(chip.tick().request.unwrap().frame, 153);
+    assert!(matches!(deliver(&mut chip, &raw), Playback::Adpcm(_)));
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO);
+    assert_eq!(chip.memory_word(DATA_BUFFER_0 + 2340), 0);
+    assert_eq!(chip.memory_word(ADPCM_BUFFER_0 + 2340), 0x41);
+    assert_eq!(chip.read(XBUF), FLAG);
+    assert_eq!(chip.read(ABUF), 0);
 }
 
 #[test]

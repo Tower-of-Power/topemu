@@ -5,11 +5,12 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
+use top_audio::CdResampler;
 use top_cdic::{
     AUDCTL_FINISHED, AUDCTL_PLAYING, AudioSector, FLAG, MAX_FRAMES, command, sector_periods,
 };
 use top_core::{Play, RunOutcome};
-use top_disc::mode2;
+use top_disc::{mode2, subchannel::SubQ};
 use top_time::{CdiTimebase, Time};
 use top_xa_adpcm::Coding;
 
@@ -167,6 +168,84 @@ fn a_disc_plays_on_the_grid_of_the_host() {
     let expected = hash(&mut whole);
     assert_eq!(hash(&mut parts), expected);
     assert_eq!(hash(&mut silent), expected);
+}
+
+#[test]
+fn cdda_stereo_and_q_resume_mid_frame_from_a_slot_and_a_file() {
+    let media = changed(&disc(0, 1, 2), |sector| {
+        let frame = SubQ::unpack(&sector.subcode).0[9];
+        // Two different ramps, including both signed endpoints in the
+        // first three pairs and a discontinuity at the sector boundary.
+        for (i, pair) in (0_i16..).zip(sector.raw.chunks_exact_mut(4)) {
+            let (left, right) = match i {
+                0 => (i16::MIN, i16::MAX),
+                1 => (-1, 1),
+                587 => (i16::MAX, i16::MIN),
+                _ => (i * 31 - 9_000, 12_000 - i * 19),
+            };
+            let (l, r) = if frame == 1 {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            pair[..2].copy_from_slice(&l.to_le_bytes());
+            pair[2..].copy_from_slice(&r.to_le_bytes());
+        }
+        // R–W replace the first 96 RAM words, never the sound.
+        sector.subcode.fill(0x15);
+    });
+    let boot = |id| player(id, reads(command::PLAY_CDDA, PROGRAM + 1), set(&[&media]));
+    let mut source = boot(1);
+    let cut = FIRST * SECTOR + 371 * SOURCE + 1;
+    let mut heard = Seen::default();
+    listen(&mut source, cut, &mut heard);
+    let board = source.machine().board();
+    assert_eq!(board.sound.state.played, 372);
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    assert_eq!(board.cdic.memory_word(0x0a00), 0x15);
+    assert_eq!(
+        &board.sound.samples.bytes()[..2352],
+        &media.sectors()[151].raw
+    );
+    let mut slot = source.slot();
+    source.save(&mut slot).unwrap();
+    let mut from_slot = boot(2);
+    from_slot.load(&mut slot).unwrap();
+    let mut from_file = boot(3);
+    assert!(load_file(&mut from_file, &save_file(&source)));
+
+    let end = (FIRST + 3) * SECTOR;
+    let split = heard.sound.len();
+    listen(&mut source, end, &mut heard);
+    // Independent path from the normalized PCM to the host converter.
+    // The converter runs from power on, including silence on both sides.
+    let mut output = CdResampler::SILENT;
+    let mut next = 0_u64;
+    assert_eq!(heard.sound.len(), 10 * 640);
+    for (n, &actual) in (0_u64..).zip(&heard.sound) {
+        while next * 160 <= n * 147 {
+            let pair = next
+                .checked_sub(FIRST * 588)
+                .and_then(|i| media.pcm_frame(151 * 588 + i))
+                .unwrap_or_default();
+            output.push(pair);
+            next += 1;
+        }
+        let expected = output.pull().map(|v| v.clamp(-32_768, 32_767));
+        assert_eq!(actual.map(i32::from), expected, "host sample {n}");
+    }
+    let expected = hash(&mut source);
+    for machine in [&mut from_slot, &mut from_file] {
+        let mut tail = Seen::default();
+        listen(machine, end, &mut tail);
+        assert!(tail.sound[split..] == heard.sound[split..], "restored PCM");
+        let board = machine.machine().board();
+        assert_eq!(board.cdic.memory_word(2340 + 10), 1);
+        assert_eq!(board.cdic.memory_word(2340 + 18), 2);
+        assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+        assert_eq!(board.sound.state.played, 588);
+        assert_eq!(hash(machine), expected);
+    }
 }
 
 #[test]
@@ -439,6 +518,7 @@ fn a_sound_state_belongs_to_its_cut() {
         |state| state.next -= 1,
         |state| state.played = 1,
         |state| state.frames = 5_000,
+        |state| state.disc = true,
         |state| state.waiting = 4,
     ];
     for change in changes {

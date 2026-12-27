@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The drive: the discs of the title, the tray, and what the CDIC gets for a
-//! sector that it asks for (notes 14 to 16 of the crate header).
+//! sector that it asks for (notes 14–16 and 26 of the crate header).
 
 extern crate alloc;
 
@@ -50,7 +50,7 @@ pub(crate) struct Drive {
 /// A sector on its way to the CDIC.
 pub(crate) struct Loaded {
     raw: [u8; SECTOR_BYTES],
-    q: [u8; 12],
+    q: SubQ,
     packs: Option<[u8; SYMBOLS]>,
 }
 
@@ -58,7 +58,7 @@ impl Loaded {
     pub(crate) fn sector(&self) -> Sector<'_> {
         Sector {
             raw: &self.raw,
-            q: &self.q,
+            q: &self.q.0,
             packs: self.packs.as_ref(),
         }
     }
@@ -113,7 +113,7 @@ impl Drive {
         if request.kind == ReadKind::Contents {
             return Ok(Some(Box::new(Loaded {
                 raw: [0; SECTOR_BYTES],
-                q: contents(disc, request.frame).0,
+                q: contents(disc, request.frame),
                 packs: None,
             })));
         }
@@ -135,10 +135,14 @@ impl Drive {
         if audio && !recovered {
             swap(&mut frame.raw);
         }
+        let mut q = SubQ::unpack(&frame.subcode);
+        if q.0 == [0; 12] {
+            q = position_q(disc, request.frame).unwrap_or(q);
+        }
         let packs = frame.subcode.iter().any(|symbol| symbol & PACK_BITS != 0);
         Ok(Some(Box::new(Loaded {
             raw: frame.raw,
-            q: SubQ::unpack(&frame.subcode).0,
+            q,
             packs: packs.then_some(frame.subcode),
         })))
     }
@@ -157,6 +161,32 @@ fn bcd(value: u32) -> u8 {
 
 pub(crate) fn msf(frame: u32) -> [u8; 3] {
     [bcd(frame / 75 / 60), bcd(frame / 75 % 60), bcd(frame % 75)]
+}
+
+/// Position of a track frame with no Q (note 26). A session gap has
+/// no track and must not extend the preceding track's running time.
+fn position_q(disc: &CdMedia, frame: u32) -> Option<SubQ> {
+    let number = disc.track(frame);
+    let slot = number.checked_sub(1)?;
+    let track = disc.tracks().get(slot)?;
+    let index = if let Some(layout) = disc.layout() {
+        let (_, extent) = layout.track_at(frame)?;
+        extent
+            .indices
+            .iter()
+            .rev()
+            .find(|point| point.absolute <= frame)
+            .map_or(0, |point| point.number)
+    } else {
+        u8::from(frame >= track.index_one)
+    };
+    let mut content = [0; 10];
+    content[0] = disc.control(slot)? << 4 | Q_POSITION;
+    content[1] = bcd(u32::try_from(number).ok()?);
+    content[2] = bcd(u32::from(index));
+    content[3..6].copy_from_slice(&msf(frame.abs_diff(track.index_one)));
+    content[7..10].copy_from_slice(&msf(frame));
+    Some(SubQ::sealed(content))
 }
 
 /// The Q channel of a lead-in frame (note 15).

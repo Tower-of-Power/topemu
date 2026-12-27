@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use top_audio::CdResampler;
 use top_cdi::slave::ATTENUATION_SILENT;
-use top_cdic::{AudioSector, MAX_FRAMES};
+use top_cdic::{AudioSector, CDDA_FRAMES, MAX_FRAMES, Sector};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::CdiTimebase;
 use top_xa_adpcm::resample::{MAX_OUTPUTS, Resampler};
@@ -25,8 +25,7 @@ const SAMPLES: MemId = MemId {
 };
 /// Two channels of 16 bits.
 const PAIR: usize = 4;
-/// Samples in a sector of CD audio.
-const DISC_FRAMES: usize = 588;
+const _: () = assert!(CDDA_FRAMES as u64 * SOURCE == CdiTimebase::DISC_SECTOR);
 
 /// Fraction bits of a gain, of a filter coefficient and of a filter's memory.
 const GAIN_SHIFT: u32 = 16;
@@ -192,6 +191,7 @@ impl SoundState {
     /// Whether every sample before an exclusive cut is made, and no other.
     pub(crate) const fn is_valid(&self, cut: u64) -> bool {
         self.frames as usize <= MAX_FRAMES
+            && (!self.disc || self.frames as usize == CDDA_FRAMES)
             && self.played <= self.frames
             && self.waiting as usize <= MAX_OUTPUTS
             && self.adpcm.valid()
@@ -225,6 +225,9 @@ impl Sound {
         self.state.attenuator = Attenuator::RESET;
         self.state.frames = 0;
         self.state.played = 0;
+        self.state.disc = false;
+        self.state.low_rate = false;
+        self.state.emphasis = false;
     }
 
     fn start(&mut self, pairs: &[[i16; 2]]) {
@@ -250,19 +253,12 @@ impl Sound {
         self.state.emphasis = audio.coding.emphasis;
     }
 
-    /// A sector of CD audio, in words with the high byte first, starts to
-    /// play.
-    pub(crate) fn start_disc(&mut self, raw: &[u8; DISC_FRAMES * PAIR], emphasis: bool) {
-        let mut pairs = [[0; 2]; DISC_FRAMES];
-        for (pair, cell) in pairs.iter_mut().zip(raw.chunks_exact(PAIR)) {
-            *pair = [
-                i16::from_be_bytes([cell[0], cell[1]]),
-                i16::from_be_bytes([cell[2], cell[3]]),
-            ];
-        }
-        self.start(&pairs);
+    /// Latch the samples and their Q control together (note 26).
+    pub(crate) fn start_disc(&mut self, sector: Sector<'_>) {
+        self.start(&sector.cdda_samples());
         self.state.disc = true;
-        self.state.emphasis = emphasis;
+        self.state.low_rate = false;
+        self.state.emphasis = sector.cdda_emphasis();
     }
 
     /// The next pair of the sector that plays, after the de-emphasis if it
