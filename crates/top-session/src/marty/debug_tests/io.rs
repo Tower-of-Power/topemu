@@ -140,7 +140,9 @@ fn marty_dbg5_cd_command_and_cascade_poll_resume_once_from_an_open_step() {
     assert_eq!((waiting.master.irr, waiting.slave.irr), (0x80, 2));
     let saved = session.save_bytes(StateContext::File).unwrap();
     assert_eq!(session.marty_io().unwrap(), waiting);
-    assert!(session.save_bytes(StateContext::File).unwrap() == saved);
+    let after = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(saved.len(), after.len());
+    assert_eq!(saved.iter().zip(&after).position(|(a, b)| a != b), None);
     let partial = at_write(&mut session, 0x28);
     assert_eq!(partial.cd.answers, [9, 0, 0]);
     assert_eq!((partial.master.poll, partial.slave.poll), (None, None));
