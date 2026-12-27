@@ -27,6 +27,7 @@ mod a7800;
 mod a8;
 mod channelf;
 mod coleco;
+mod dc;
 mod gb;
 mod gba;
 mod gtia;
@@ -69,6 +70,7 @@ macro_rules! with_families {
             a8, A8, a8_ext, a8_ext_mut, A8ProbeExt, A8Command;
             channelf, ChannelF, channelf_ext, channelf_ext_mut, ChannelFProbeExt, ChannelFCommand;
             coleco, Coleco, coleco_ext, coleco_ext_mut, ColecoProbeExt, ColecoCommand;
+            dc, Dc, dc_ext, dc_ext_mut, DcProbeExt, DcCommand;
             gb, Gb, gb_ext, gb_ext_mut, GbProbeExt, GbCommand;
             gba, Gba, gba_ext, gba_ext_mut, GbaProbeExt, GbaCommand;
             gtia, Gtia, gtia_ext, gtia_ext_mut, GtiaProbeExt, GtiaCommand;

@@ -19,13 +19,17 @@ use top_i386::regs::ADDRESS_MASK;
 use top_i386::translate::{PeekTranslation, peek_translate};
 use top_i386::{Cpu, Event, Purpose};
 pub use top_i386::{descriptor, paging};
+use top_marty::fm::Fm;
 use top_marty::map::Region;
+use top_marty::pcm::Pcm;
 use top_marty::port::{self, Device};
 use top_marty::sound;
 use top_marty::sprite::Sprites;
 use top_marty::timers;
 pub use top_marty::video::layer::Format;
 use top_marty::video::{access, crtc::Crtc, field::Beam, output::Output, planes::Planes};
+use top_mb87078::{Channel, State as VolumeState};
+use top_state::Stateful;
 
 use crate::board::{Cycles, Sink};
 use crate::machine::{Fault, Machine, Stopped};
@@ -42,6 +46,21 @@ pub struct VideoPeek<'a> {
     pub mask: &'a access::WriteMask,
     pub planes: &'a Planes,
     pub sprites: &'a Sprites,
+}
+
+/// Sound devices at the last board tick, including channels hidden by
+/// write-only registers and the current volume selectors.
+pub struct SoundPeek<'a> {
+    pub now: u64,
+    pub fm: &'a Fm,
+    pub pcm: &'a Pcm,
+    pub volumes: [VolumePeek; 2],
+}
+
+/// All four latches and effective gains of one electronic volume.
+pub struct VolumePeek {
+    pub state: VolumeState,
+    pub gains: [u16; 4],
 }
 
 /// One completed bus cycle reported to a [`DebugObserver`].
@@ -261,7 +280,26 @@ impl Machine {
         }
     }
 
-    /// PCM wave memory (64 KiB).
+    /// Inspect sound without running a slot, reading a latch or selecting
+    /// a different channel on either volume chip.
+    #[must_use]
+    pub fn peek_sound(&self) -> SoundPeek<'_> {
+        SoundPeek {
+            now: self.board_now(),
+            fm: &self.board.fm,
+            pcm: &self.board.pcm,
+            volumes: self.board.mixer.volumes().each_ref().map(|chip| {
+                let mut state = VolumeState::RESET;
+                chip.save_scalars(&mut state);
+                VolumePeek {
+                    state,
+                    gains: Channel::ALL.map(|channel| chip.gain(channel)),
+                }
+            }),
+        }
+    }
+
+    /// PCM wave memory (64 KiB), independent of bank and playback.
     #[must_use]
     pub fn wave_ram(&self) -> &[u8] {
         self.board.pcm.wave().bytes()

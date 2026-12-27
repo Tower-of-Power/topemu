@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Mode 6 package, parallel I/O and on-chip address decoding.
 
-use crate::cpu::Core;
+use crate::cpu::{Continuation, Core};
 use crate::serial::Serial;
 use crate::timer::Timer;
 use crate::{Execution, Registers};
+use top_state::{Pod, StateError};
 
 /// The immutable mask is supplied separately and never cloned into CPU state.
 pub type Rom = [u8; 4096];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
+#[repr(u8)]
 pub enum Variant {
-    Mc6801U4,
-    Hd6801V0P,
+    Mc6801U4 = 0,
+    Hd6801V0P = 1,
 }
 
 impl Variant {
@@ -27,12 +29,13 @@ impl Variant {
 
 /// One oscillator period. AS falls at the end of Address, E rises after
 /// Turnaround and falls at the end of Sample.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
+#[repr(u8)]
 pub enum Phase {
-    Address,
-    Turnaround,
-    Data,
-    Sample,
+    Address = 0,
+    Turnaround = 1,
+    Data = 2,
+    Sample = 3,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,7 +124,77 @@ pub struct M6801 {
     nmi_low: bool,
 }
 
+/// Portable oscillator cut, including internal RAM and pending flag reads.
+/// The cartridge supplies the immutable program separately.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct Snapshot {
+    #[id(1)]
+    part: Variant,
+    #[id(2)]
+    cpu: Continuation,
+    #[id(3)]
+    phase: Phase,
+    #[id(4)]
+    ram: [u8; 192],
+    #[id(5)]
+    ram_control: u8,
+    #[id(6)]
+    direction: [u8; 3],
+    #[id(7)]
+    latch: [u8; 2],
+    #[id(8)]
+    timer: Timer,
+    #[id(9)]
+    serial: Serial,
+    #[id(10)]
+    nmi_low: bool,
+}
+
 impl M6801 {
+    #[must_use]
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            part: self.part,
+            cpu: self.cpu.snapshot(),
+            phase: self.phase,
+            ram: self.ram,
+            ram_control: self.ram_control,
+            direction: self.direction,
+            latch: self.latch,
+            timer: self.timer,
+            serial: self.serial,
+            nmi_low: self.nmi_low,
+        }
+    }
+
+    /// Reconstruct the chip without a bus access.
+    ///
+    /// # Errors
+    /// Rejects a different fitted part, invalid continuation or peripheral state.
+    pub fn from_snapshot(part: Variant, s: &Snapshot) -> Result<Self, StateError> {
+        if s.part != part
+            || s.ram_control & 0x3f != 0
+            || (s.direction[1] | s.latch[1]) & !31 != 0
+            || (part == Variant::Hd6801V0P && s.ram[..64] != [0; 64])
+            || !s.timer.valid(part)
+            || !s.serial.valid(part)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(Self {
+            part,
+            cpu: Core::from_snapshot(part, &s.cpu)?,
+            phase: s.phase,
+            ram: s.ram,
+            ram_control: s.ram_control,
+            direction: s.direction,
+            latch: s.latch,
+            timer: s.timer,
+            serial: s.serial,
+            nmi_low: s.nmi_low,
+        })
+    }
+
     /// Power up with mode 6 strapped, standby supply present and reset qualified.
     #[must_use]
     pub fn new(part: Variant) -> Self {

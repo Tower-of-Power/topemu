@@ -13,7 +13,7 @@ const TX: u8 = 2;
 const WAKE: u8 = 1;
 const CLOCK_SELECT: u8 = 0x0c;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Serial {
     mode: u8,
     status: u8,
@@ -26,7 +26,19 @@ pub(crate) struct Serial {
     rx: Receiver,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+top_state::pod_struct!(Serial {
+    1 => mode: u8,
+    2 => status: u8,
+    3 => seen: u8,
+    4 => transmit: u8,
+    5 => receive: u8,
+    6 => clock_in: bool,
+    7 => phase: u8,
+    8 => tx: Transmitter,
+    9 => rx: Receiver,
+});
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Transmitter {
     shift: u16,
     remaining: u8,
@@ -34,7 +46,14 @@ struct Transmitter {
     line: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+top_state::pod_struct!(Transmitter {
+    1 => shift: u16,
+    2 => remaining: u8,
+    3 => mark: bool,
+    4 => line: bool,
+});
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Receiver {
     // At 8 samples per bit, sample 4 is start and sample 76 is stop.
     sample: u8,
@@ -44,6 +63,15 @@ struct Receiver {
     previous: bool,
     edge_age: u8,
 }
+
+top_state::pod_struct!(Receiver {
+    1 => sample: u8,
+    2 => position: u8,
+    3 => shift: u8,
+    4 => marks: u8,
+    5 => previous: bool,
+    6 => edge_age: u8,
+});
 
 impl Receiver {
     fn new() -> Self {
@@ -96,6 +124,17 @@ impl Receiver {
 }
 
 impl Serial {
+    pub(crate) fn valid(&self, part: Variant) -> bool {
+        let mask = if part == Variant::Mc6801U4 { 0x8f } else { 15 };
+        self.mode & !mask == 0
+            && self.seen & !(self.status & 0xe0) == 0
+            && self.phase < 8
+            && self.tx.remaining <= 9
+            && self.tx.shift >> self.tx.remaining == 0
+            && self.rx.sample <= 76
+            && self.rx.position <= 9
+    }
+
     pub fn reset() -> Self {
         Self {
             mode: 0,

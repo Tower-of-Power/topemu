@@ -16,6 +16,7 @@
 //!
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
+//! [`CoreSession::probe`] offers passive ARM7DI and AICA inspection.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
@@ -44,6 +45,7 @@ use crate::{
     system::{SAMPLE_RATE, cd_outcome, stopped},
 };
 
+mod debug;
 mod input;
 mod present;
 #[cfg(test)]
@@ -68,7 +70,7 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 const PCM_RATE: Ratio = ratio(SAMPLE_RATE as u64, 1);
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -545,7 +547,7 @@ impl CoreSession for DcSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        self.floats.usable().then_some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

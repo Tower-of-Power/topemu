@@ -64,5 +64,7 @@ A family ADR fixes, for its family: the time domain (an existing
 `DomainId` when the master clock lies on a grid that already has one, a new
 one otherwise), the machine tag, the lock file, the crates and their layers,
 what the first milestone composes, and what is out of scope. The next free
-number for any other ADR is 0082. The latest proposal is
-[ADR-0081 — Expansion Module #1 as the active board of a ColecoVision](0081-coleco-expansion-module-1.md).
+number for any other ADR is 0083. The latest decision is
+[ADR-0081 — Gakken Compact Vision TV Boy standalone machine](0081-tvboy-family.md).
+The latest proposal is
+[ADR-0082 — Expansion Module #1 as the active board of a ColecoVision](0082-coleco-expansion-module-1.md).

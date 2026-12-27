@@ -147,4 +147,4 @@ mod tests;
 
 pub use alu::Registers;
 pub use cpu::Execution;
-pub use mcu::{Drive, Inputs, M6801, Phase, Rom, Signals, Target, Variant};
+pub use mcu::{Drive, Inputs, M6801, Phase, Rom, Signals, Snapshot, Target, Variant};

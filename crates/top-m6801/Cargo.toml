@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Motorola MC6801U4 and Hitachi HD6801V0P microcontrollers"
 
+[dependencies]
+top-state = { path = "../top-state" }
+
 [lints]
 workspace = true
 

@@ -1,0 +1,5 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# TV Boy board, mono integral and controls (ADR-0081 §3).
+54564244 1 2abb4ea5acd8cf2f
+54564155 1 807c49698b76ef80
+5456494e 1 5d48b05d66de8786

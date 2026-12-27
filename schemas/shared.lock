@@ -130,3 +130,6 @@
 41393230 1 c8b708a5b46647de
 # TMS9995 execution, on-chip RAM, timer and serial transfers.
 54393935 1 bf7142d04b3f962c
+# Motorola MC6801U4 / Hitachi HD6801V0P and MC6847 (ADR-0081 §3).
+4d363831 1 7b01a4fc81aa419e
+36383437 1 aa9058b119795ff7

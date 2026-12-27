@@ -10,6 +10,7 @@ pub(crate) mod a2600_faults;
 pub(crate) mod a2600_profiler;
 mod access_observer;
 mod audio;
+pub(crate) use audio::opn2_view;
 mod bus_irq;
 pub(crate) mod byte_console;
 mod call_paths;

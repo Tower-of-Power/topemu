@@ -4,8 +4,8 @@
 //! Covers DBG1 (processor view, operating mode, hidden segment caches, debug
 //! registers, side-effect-free linear-to-physical translation, segmented/linear/
 //! physical breakpoints and memory/port watchpoints), DBG2 (descriptor
-//! tables, interrupt vectors, saved task state and page tables) and DBG3
-//! (display controller, layers, palettes and sprites).
+//! tables, interrupt vectors, saved task state and page tables), DBG3
+//! (display controller, layers, palettes and sprites) and DBG4 (sound).
 //!
 //! All snapshot views and address translations are pure reads at the current
 //! cut: they never advance time, modify the TLB, update page-table accessed or
@@ -13,7 +13,7 @@
 
 use alloc::vec::Vec;
 
-use crate::{AddressSpace, DebugError, Probe, RuleId, SourceId};
+use crate::{AddressSpace, DebugError, MdOpn2Debug, Probe, RuleId, SourceId};
 
 /// Processor source identifier of the Intel 80386SX.
 pub const MARTY_CPU: SourceId = SourceId(0);
@@ -30,7 +30,8 @@ pub const MARTY_SPRITE_RAM: AddressSpace = AddressSpace(3);
 pub const MARTY_SETTINGS_RAM: AddressSpace = AddressSpace(4);
 /// Battery-backed backup RAM (24 KiB).
 pub const MARTY_BACKUP_RAM: AddressSpace = AddressSpace(5);
-/// PCM wave RAM (64 KiB).
+/// All 64 KiB of PCM wave RAM in byte order, even during playback.
+/// Use [`MARTY_BUS`] at `F80000h` for the CPU's banked 4 KiB window.
 pub const MARTY_WAVE_RAM: AddressSpace = AddressSpace(6);
 /// Side-effect-free 16-bit I/O port space (`0x0000..=0xFFFF`).
 pub const MARTY_PORTS: AddressSpace = AddressSpace(7);
@@ -723,6 +724,81 @@ impl MartySpriteView {
     }
 }
 
+/// Sound chips and mixer at one cut. The FM and PCM channels continue
+/// running with the mixer gates closed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartySoundView {
+    /// Last board tick, one before the exclusive cut except at power-on.
+    pub board_tick: u64,
+    /// YM3438 channels, operators, timers and DAC in chip units.
+    pub fm: MdOpn2Debug,
+    /// Last sampled register address, including bank in bit 8.
+    pub fm_address: u16,
+    /// Register `22h`, LFO enable and rate.
+    pub fm_lfo: u8,
+    /// Live readback at `04D8h`, including diagnostic mode.
+    pub fm_status: u8,
+    /// Retained readback at `04DAh`, `04DCh` and `04DEh`, zero after expiry.
+    pub fm_latched_status: u8,
+    pub pcm: MartyPcmView,
+    /// IRQ 13 sources at `04E9h`. Bit 0 is FM and bit 3 is PCM.
+    pub irq_cause: u8,
+    /// Port `04D5h`. Bit 0 passes PCM and bit 1 passes FM.
+    pub source_gates: u8,
+    /// Port `04ECh`. Bit 6 opens the final output.
+    pub output_control: u8,
+    /// Oldest unread converter byte at `04E7h`, absent when the queue is empty.
+    pub converter_sample: Option<u8>,
+    /// Line input (unconnected), then CD left, CD right, microphone and modem.
+    pub volumes: [MartyVolumeView; 2],
+}
+
+/// PCM register file, including the independent selectors at `04F7h`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyPcmView {
+    pub running: bool,
+    /// Destination of writes to `04F0h` through `04F6h`.
+    pub selected_channel: u8,
+    /// Bank 0 to 15. Its first byte in [`MARTY_WAVE_RAM`] is `wave_bank << 12`
+    /// after widening to 16 bits.
+    pub wave_bank: u8,
+    /// Ports `04EAh` and `04EBh`, one bit per 8 KiB region.
+    pub interrupt_mask: u8,
+    pub interrupt_flags: u8,
+    pub channels: [MartyPcmChannelView; 8],
+}
+
+/// One PCM voice. The cursor addresses [`MARTY_WAVE_RAM`] directly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyPcmChannelView {
+    /// Its bit in `04F8h` is clear, regardless of the global run bit.
+    pub enabled: bool,
+    pub envelope: u8,
+    /// Left and right four-bit gains.
+    pub pan: [u8; 2],
+    /// Increment per sample, with 11 fractional bits.
+    pub step: u16,
+    pub loop_address: u16,
+    /// High byte of the start address.
+    pub start_page: u8,
+    /// Live 16.11 fixed-point address, including the fractional position.
+    pub cursor: u32,
+    /// Byte at `cursor >> 11` before following any `FFh` loop marker.
+    pub wave_byte: u8,
+}
+
+/// One MB87078 in channel order, including unselected channels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyVolumeView {
+    pub selected_channel: u8,
+    /// Six-bit attenuation codes. 63 gives 0 dB and each step down costs 0.5 dB.
+    pub codes: [u8; 4],
+    /// Control bits 2 (enable), 3 (force 0 dB) and 4 (force −32 dB).
+    pub switches: [u8; 4],
+    /// Effective linear gains after the switches, with 32768 at unity.
+    pub gains: [u16; 4],
+}
+
 /// Memory address form accepted by Marty debugger breakpoints and watchpoints.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MartyAddress {
@@ -866,6 +942,14 @@ pub trait MartyProbeExt: Probe {
     /// # Errors
     /// `InvalidTarget` for indices outside 0..1024.
     fn marty_sprite(&self, index: u16) -> Result<MartySpriteView, DebugError>;
+
+    /// Inspect sound without latching FM status, consuming converter data or
+    /// clearing PCM interrupts. Use [`Probe::peek`] on [`MARTY_WAVE_RAM`] for
+    /// arbitrary wave bytes at this cut.
+    ///
+    /// # Errors
+    /// `Unavailable` when the session cannot be inspected.
+    fn marty_sound(&self) -> Result<MartySoundView, DebugError>;
 
     /// List all installed host breakpoints and port watchpoints.
     ///

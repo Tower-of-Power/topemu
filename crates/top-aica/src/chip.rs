@@ -25,7 +25,8 @@
 //! 2. **Monitor.** `280C` picks a slot and one of its two envelopes. `2810`
 //!    shows the loop flag, the envelope phase and the envelope level, and
 //!    reading it clears the flag. `2814` shows the position. (official \[5],
-//!    confidence high)
+//!    confidence high) A debugger peek observes the same value without
+//!    acknowledging the loop flag.
 //! 3. **Closed memory.** Bits 0 and 1 of `2880` close the sound memory to the
 //!    DSP and to the slots. (official \[5] that they do, confidence high; that
 //!    a closed read gives zero to a slot and changes nothing in the DSP is
@@ -120,6 +121,17 @@ impl Chip {
     /// Reads the register at `offset`. Reading the monitored envelope changes
     /// the chip (quirk 2).
     pub fn read(&mut self, side: Side, offset: u32) -> u16 {
+        let value = self.peek(side, offset);
+        if offset == MONITOR_ENVELOPE {
+            let slot = self.monitored();
+            self.voices[slot].play.take_looped();
+        }
+        value
+    }
+
+    /// The value a read would return, leaving the selected slot untouched.
+    #[must_use]
+    pub fn peek(&self, side: Side, offset: u32) -> u16 {
         match offset {
             0..=SLOT_LAST => {
                 SlotRegs::index(offset).map_or(0, |at| self.slots[slot_of(offset)].raw[at])
@@ -202,14 +214,14 @@ impl Chip {
     }
 
     /// The register `2810` (quirk 2).
-    fn monitored_envelope(&mut self) -> u16 {
-        let voice = &mut self.voices[(self.common.monitor >> 8) as usize % SLOTS];
+    fn monitored_envelope(&self) -> u16 {
+        let voice = &self.voices[self.monitored()];
         let (stage, level) = if self.common.monitor & 0x4000 == 0 {
             (voice.amplitude.stage(), voice.amplitude.level())
         } else {
             (voice.filter.stage(), voice.filter.level())
         };
-        let looped = u16::from(voice.play.take_looped());
+        let looped = u16::from(voice.play.loop_end_seen());
         (looped << 15) | (u16::from(stage) << 13) | (level & 0x1FFF)
     }
 }

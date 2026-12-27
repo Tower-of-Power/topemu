@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# ADR-0081 — Expansion Module #1 as the active board of a ColecoVision
+# ADR-0082 — Expansion Module #1 as the active board of a ColecoVision
 
 - Status: Proposed
 - Date: 2026-12-27

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Slot, 6116 address wiring and event order on the shared crystal.
 
+mod state;
+pub use state::{BoardState, Contacts, Scalars};
+
 use alloc::sync::Arc;
 use top_m6801::{Inputs as Pins, M6801, Phase, Rom, Signals, Target};
 use top_mc6847::{DOTS_PER_CLOCK, FetchRequest, FetchSample, Mc6847, ModePins, VideoBus};
+use top_state::{MemBlock, MemClass, MemId};
 
 use crate::{CharacterRows, DECAY_TICKS, DOT_TICKS, DotOutput, IRQ_TICKS, Inputs, Sound, Variant};
 
@@ -39,18 +43,49 @@ impl Cartridge {
     }
 
     #[must_use]
+    pub fn variant(&self) -> Variant {
+        self.mcu.variant()
+    }
+
+    #[must_use]
     pub fn image(&self) -> &Rom {
         &self.program
     }
 }
 
-#[derive(Clone, Eq, PartialEq)]
-struct VideoRam([u8; VRAM_LEN]);
+struct VideoRam(MemBlock);
+
+impl Clone for VideoRam {
+    fn clone(&self) -> Self {
+        let mut copy = Self::new();
+        assert!(copy.0.write(0, self.0.bytes()));
+        copy
+    }
+}
+
+impl PartialEq for VideoRam {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.bytes() == other.0.bytes()
+    }
+}
+
+impl Eq for VideoRam {}
 
 impl VideoRam {
+    fn new() -> Self {
+        Self(MemBlock::new(
+            MemId {
+                path: [3, 0, 0, 0],
+                key: 1,
+            },
+            MemClass::Volatile,
+            VRAM_LEN,
+        ))
+    }
+
     fn read(&self, address: u16) -> u8 {
         match address {
-            0x1000..=0x17ff => self.0[usize::from(address - 0x1000)],
+            0x1000..=0x17ff => self.0.bytes()[usize::from(address - 0x1000)],
             _ => OPEN_BUS,
         }
     }
@@ -59,7 +94,7 @@ impl VideoRam {
 impl VideoBus for VideoRam {
     fn fetch(&mut self, request: FetchRequest) -> FetchSample {
         // MS remains high. Only the VDG side wraps on eleven address lines.
-        let data = self.0[usize::from(request.address) & (VRAM_LEN - 1)];
+        let data = self.0.bytes()[usize::from(request.address) & (VRAM_LEN - 1)];
         FetchSample::new(data, request.pins.with_inv(data & 0x40 != 0))
     }
 }
@@ -100,6 +135,8 @@ pub struct Board {
     pub inputs: Inputs,
     tick: u64,
     next_dot: u64,
+    // Oscillator phase at the last reset release, modulo one E cycle.
+    phase_origin: u8,
     irq_end: Option<u64>,
 }
 
@@ -110,14 +147,25 @@ impl Board {
             slot,
             vdg: Mc6847::new(),
             characters,
-            ram: VideoRam([0; VRAM_LEN]),
+            ram: VideoRam::new(),
             pending: None,
             sound: Sound::new(),
             inputs: Inputs::default(),
             tick: 0,
             next_dot: 0,
+            phase_origin: 0,
             irq_end: None,
         }
+    }
+
+    /// Cold start with the same two immutable masks and no held contacts.
+    #[must_use]
+    pub fn power_cycle(&self) -> Self {
+        let slot = Cartridge {
+            mcu: M6801::new(self.slot.variant()),
+            program: Arc::clone(&self.slot.program),
+        };
+        Self::new(slot, self.characters)
     }
 
     /// Warm reset at the current cut. Release the port drivers and abandon
@@ -126,6 +174,7 @@ impl Board {
         let accepted = self.slot.mcu.reset(MODE_6);
         debug_assert!(accepted);
         self.pending = None;
+        self.phase_origin = (self.tick.div_ceil(crate::CLOCK_TICKS) % 4).to_le_bytes()[0];
         self.sound.drive(self.tick, 0);
     }
 
@@ -144,9 +193,22 @@ impl Board {
         &self.vdg
     }
 
+    /// Current bytes of the shared 6116.
+    ///
+    /// # Panics
+    /// Only if the state owner replaced the fixed-size memory block.
     #[must_use]
-    pub const fn vram(&self) -> &[u8; VRAM_LEN] {
+    pub fn vram(&self) -> &[u8; VRAM_LEN] {
+        self.ram.0.bytes().try_into().expect("fixed 6116 geometry")
+    }
+
+    #[must_use]
+    pub const fn vram_block(&self) -> &MemBlock {
         &self.ram.0
+    }
+
+    pub fn vram_block_mut(&mut self) -> &mut MemBlock {
+        &mut self.ram.0
     }
 
     #[must_use]
@@ -191,7 +253,9 @@ impl Board {
     fn transfer(&mut self, address: u16, write: Option<u8>, pins: &mut Pins) {
         match (address, write) {
             (_, None) => pins.p3 = self.ram.read(address),
-            (0x1000..=0x17ff, Some(data)) => self.ram.0[usize::from(address - 0x1000)] = data,
+            (0x1000..=0x17ff, Some(data)) => {
+                assert!(self.ram.0.set(usize::from(address - 0x1000), data));
+            }
             (0x2000, Some(data)) => self.vdg.set_pins(display_pins(data)),
             _ => {}
         }
@@ -275,9 +339,9 @@ mod tests {
 
     #[test]
     fn only_the_display_side_wraps_at_eleven_bits() {
-        let mut ram = VideoRam([0; VRAM_LEN]);
-        ram.0[0] = 0x40;
-        ram.0[VRAM_LEN - 1] = 0x80;
+        let mut ram = VideoRam::new();
+        assert!(ram.0.set(0, 0x40));
+        assert!(ram.0.set(VRAM_LEN - 1, 0x80));
         for (address, data) in [(0x7ff, 0x80), (0x800, 0x40), (0x1fff, 0x80)] {
             let sample = ram.fetch(FetchRequest {
                 address,

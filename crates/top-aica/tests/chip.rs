@@ -90,6 +90,24 @@ fn the_monitor_shows_the_chosen_slot() {
 }
 
 #[test]
+fn peeking_either_monitor_preserves_the_guest_loop_latch() {
+    let mut bench = Bench::new();
+    bench.start();
+    bench.samples(12);
+    for envelope in [0, 0x4000] {
+        bench.write(MONITOR_SELECT, envelope | (5 << 8));
+        let before = bench.chip;
+        let value = bench.chip.peek(Side::Arm, MONITOR_ENVELOPE);
+        assert_eq!(value >> 15, 1);
+        assert_eq!(bench.chip.peek(Side::Main, MONITOR_ENVELOPE), value);
+        assert_eq!(bench.chip, before);
+    }
+    let value = bench.chip.peek(Side::Arm, MONITOR_ENVELOPE);
+    assert_eq!(bench.chip.read(Side::Arm, MONITOR_ENVELOPE), value);
+    assert_eq!(bench.read(MONITOR_ENVELOPE), value & 0x7FFF);
+}
+
+#[test]
 fn an_effect_passes_through_the_dsp() {
     let mut bench = Bench::new();
     // Direct send off; to input 2 of the DSP at full level.
