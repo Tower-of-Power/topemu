@@ -9,9 +9,16 @@
 //! in `scheduler`. Before replacing the reservation, clock the DSP through
 //! the start tick with the previous owner, as in `Runtime::run_window` and
 //! `Port::request_cycle`. The new grant blocks it through the refresh-adjusted
-//! end, even on early retirement. Nonlocal cycles leave the window before
-//! grant, so the driver still orders host effects, DMA, reset and the
-//! exclusive cut. Observation, stepping and `md-play-reference` disable it.
+//! end, even on early retirement.
+//!
+//! Ordinary 68000 DRAM and mailbox transfers keep the generic port's
+//! grant, reservation and pending effect. Like `Runtime::run_window`,
+//! run the DSP strictly *before* that effect, then use the same
+//! `Effect::at` and `Effect::apply` as `Runtime::change`. This orders a
+//! status clear or a write before a tied DSP clock. These effects change
+//! only the SVP, so the CPU inputs and device deadline remain valid.
+//! A tie with DMA, reset or the exclusive cut leaves the effect to the
+//! driver. Observation, stepping and `md-play-reference` disable the window.
 #[cfg(any(test, feature = "calendar-verify", feature = "x32-bench"))]
 use super::Responses;
 #[cfg(test)]
@@ -86,6 +93,18 @@ fn window_horizon(target: u64, change: u64, host: u64, ack: u64, reset: u64, ext
         .iter()
         .copied()
         .fold(target.min(change).min(host).min(ack).min(reset), u64::min)
+}
+
+/// The native slot has already checked the lanes and alignment. Keep
+/// locked cycles, the halt latch and banked Z80 traffic on the driver.
+fn svp_data_cycle(route: super::Route, req: &CycleReq) -> bool {
+    route.target == super::Target::Svp
+        && req.master == MAIN
+        && matches!(
+            req.kind,
+            top_bus::CycleKind::Read | top_bus::CycleKind::Write
+        )
+        && matches!(route.address, 0x30_0000..=0x37_ffff | 0xa1_5000..=0xa1_5005)
 }
 
 pub(super) fn run<E: Devices<N>, X: Exec, const N: usize, const PBC: bool>(
@@ -307,17 +326,37 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
             );
         }
     }
-    /// Both samples are taken before either storage change. These are the
-    /// generic effect functions; local effects cannot drive a line, alter a
-    /// map or invalidate the retained device calendar.
+    /// Only the 68000 can retain a device grant on an SVP board. Any
+    /// simultaneous Z80 effect is local to sound RAM.
+    fn prepare_svp_effect(&mut self, edge: u64) -> bool {
+        let record = &self.board.state.transactions[0];
+        if self.effect_deadlines[0] != edge
+            || !svp_data_cycle(self.board.state.route(0), record.req())
+        {
+            return false;
+        }
+        // A tied DSP clock must still see the host effect below.
+        self.extension.advance_private(
+            self.exec.exec.hooks(),
+            super::DeviceView::from_board(self.board),
+            edge,
+        );
+        #[cfg(test)]
+        tests::svp_effect(record.req(), record.timing());
+        true
+    }
+
+    /// Both samples are taken before either change. These are the generic
+    /// effect functions. Local effects cannot drive a line, alter a map or
+    /// invalidate the retained device calendar.
     fn local_effects(&mut self, edge: u64) -> bool {
-        if !(0..2)
+        let storage = (0..2)
             .filter(|&i| self.effect_deadlines[i] == edge)
             .all(|i| {
                 self.facts.route(self.board.state.transactions[i].req())
                     == Some(self.board.state.route(i))
-            })
-        {
+            });
+        if !(storage || self.board.svp && self.prepare_svp_effect(edge)) {
             return false;
         }
         if p2_mutated(1) {
@@ -828,17 +867,33 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
 
     /// Complete a certified device grant or decline at the Posted seam.
     fn closed_cycle<const SLOT: usize>(&mut self, req: &CycleReq) -> Option<Access> {
-        // A device effect could reach the DSP before its deferred clocks.
-        // Return to the driver at Posted, including for a banked Z80 beat.
-        if self.board.svp || self.board.state.transactions[SLOT].phase() != RecordPhase::Idle {
+        if self.board.state.transactions[SLOT].phase() != RecordPhase::Idle {
             return None;
         }
-        if self.start_peer <= req.request.edge.max(self.cut.at) {
+        let at = req.request.edge.max(self.cut.at);
+        if self.start_peer <= at {
             return None;
         }
         let route = self
             .extension
             .route(self.board.route_profile(req, false), req);
+        if self.board.svp {
+            if SLOT != 0 || !svp_data_cycle(route, req) || at >= self.cut.bound {
+                return None;
+            }
+            // The generic port synchronizes later grants in this slice.
+            // At entry it relies on the driver having done so already.
+            if at == self.cut.at {
+                self.extension.advance_private(
+                    self.exec.exec.hooks(),
+                    super::DeviceView::from_board(self.board),
+                    at + 1,
+                );
+            }
+            let result = self.generic::<SLOT, _>(|port| port.request_cycle(req));
+            self.leave |= matches!(result, Access::Granted(t) if t.effect.is_none());
+            return Some(result);
+        }
         // A prefetch past the last backed word of a linear ROM needs the
         // generic port's open-bus handling. With the Z80 parked there is
         // no peer to arbitrate with. Avoid posting and re-entering the
@@ -1207,6 +1262,19 @@ mod tests {
     pub(super) static P2_MUTANT:Cell<u8> = const {Cell::new(255)};
     static P2_HITS:Cell<u16> = const {Cell::new(0)};
     static LEAVE:Cell<u8> = const {Cell::new(255)}; }
+    std::thread_local! {
+        static SVP_EFFECTS: Cell<[Option<top_bus::Timing>; 5]> = const { Cell::new([None; 5]) };
+    }
+    pub(super) fn svp_effect(req: &CycleReq, timing: top_bus::Timing) {
+        let mut effects = SVP_EFFECTS.get();
+        let index = match req.addr {
+            0xa1_5004..=0xa1_5005 => 4,
+            0xa1_5000..=0xa1_5003 => 2 + usize::from(req.kind.is_write()),
+            _ => usize::from(req.kind.is_write()),
+        };
+        effects[index].get_or_insert(timing);
+        SVP_EFFECTS.set(effects);
+    }
     pub(super) fn p2_hit(name: &str) {
         let bit = match name {
             "md.p2.local_effects" => 1,
@@ -2226,6 +2294,120 @@ mod tests {
             full.route(&req(MAIN, CycleKind::Read, 0x20_0000, Word, 21))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn svp_data_cycles_require_an_ordinary_native_host_transfer() {
+        use top_bus::Size::{Byte, Long, Word};
+        let md = svp_machine(1, false);
+        let sys = &md.machine.sys;
+        for (master, kind, address, size, eligible) in [
+            (MAIN, CycleKind::Read, 0x30_0000, Word, true),
+            (MAIN, CycleKind::Write, 0x37_ffff, Byte, true),
+            (MAIN, CycleKind::Read, 0x30_0001, Word, false),
+            (MAIN, CycleKind::Write, 0x30_0000, Long, false),
+            (MAIN, CycleKind::Fetch, 0x30_0000, Word, false),
+            (MAIN, CycleKind::RmwRead, 0x30_0000, Byte, false),
+            (MAIN, CycleKind::RmwWrite, 0x30_0000, Byte, false),
+            (MAIN, CycleKind::Read, 0x39_0000, Word, false),
+            (MAIN, CycleKind::Write, 0xa1_5002, Word, true),
+            (MAIN, CycleKind::Read, 0xa1_5005, Byte, true),
+            (MAIN, CycleKind::Write, 0xa1_5006, Word, false),
+            (SOUND, CycleKind::Read, 0x8000, Byte, false),
+            (super::super::DMA, CycleKind::Read, 0x30_0000, Word, false),
+        ] {
+            let request = req(master, kind, address, size, 21);
+            let mut route = sys.island.board.route_profile(&request, false);
+            if master == SOUND {
+                route.address = 0x30_0000; // Banked Z80 read of DRAM.
+            }
+            let route = sys.chips.route(route, &request);
+            assert_eq!(svp_data_cycle(route, &request), eligible, "{request:?}");
+        }
+    }
+
+    #[test]
+    fn svp_dram_and_mailbox_effects_match_exact_across_grants_and_restore() {
+        let mut rom = support::header();
+        support::write(&mut rom, 0x30_0001, 0x55, false);
+        support::write(&mut rom, 0xa1_5002, 0x1234, true);
+        support::emit(
+            &mut rom,
+            &[
+                0x33f9, 0x0030, 0, 0x00ff, 0, // DRAM
+                0x33f9, 0x00a1, 0x5000, 0x00ff, 2, // XST
+                0x13f9, 0x00a1, 0x5005, 0x00ff, 4,      // Status, clear bit 0
+                0x60d0, // Repeat the writes and reads
+            ],
+        );
+        rom.resize(0x800, 0);
+        rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+        // Run from IROM so even a busy cartridge ROM cannot stall the DSP.
+        // Publish a changing value to XST and DRAM, then clear status bit 1.
+        let mut irom = alloc::vec::Vec::new();
+        support::emit(
+            &mut irom,
+            &[
+                0x08e0, 0, 0x08e0, 0x0018, 0x00c0, // PM4 writes to DRAM word 0
+                0x9801, 0x00b3, 0x00c3, 0x0018, 0x4c00, 0xfc05,
+            ],
+        );
+        irom.resize(2048, 0);
+        irom[0x7f8..0x7fa].copy_from_slice(&0xfc00_u16.to_be_bytes());
+        let make = |id| {
+            crate::System::load_image(
+                Board::EARLY_NTSC,
+                &rom,
+                crate::cartridge::Format::Raw,
+                alloc::boxed::Box::new([]),
+                &irom,
+                crate::MdOptions::default(),
+                core::num::NonZeroU64::new(id).unwrap(),
+            )
+            .unwrap()
+        };
+        let (mut play, mut exact) = (make(1), make(2));
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        let end = Time::md(20_000);
+        SVP_EFFECTS.set([None; 5]);
+        let output = captured(&mut play, &mut Play, end);
+        let effects = SVP_EFFECTS.get();
+        assert_eq!(output, captured(&mut exact, &mut reference, end));
+        assert_eq!(hash(&mut play), hash(&mut exact));
+        if cfg!(feature = "md-play-reference") {
+            assert_eq!(effects, [None; 5]);
+            return;
+        }
+        for timing in effects {
+            let timing = timing.expect("both directions of DRAM and mailbox ran in Play");
+            let effect = timing.effect.unwrap();
+            for tick in [
+                timing.grant,
+                timing.grant + 1,
+                effect - 1,
+                effect,
+                effect + 1,
+            ] {
+                let (mut fast, mut model) = (make(3), make(4));
+                let cut = Time::md(tick);
+                assert_eq!(
+                    captured(&mut fast, &mut Play, cut),
+                    captured(&mut model, &mut reference, cut)
+                );
+                assert_eq!(hash(&mut fast), hash(&mut model), "cut {tick}");
+                let mut saved = fast.slot();
+                fast.save(&mut saved).unwrap();
+                captured(&mut fast, &mut Play, Time::md(tick + 127));
+                fast.load(&mut saved).unwrap();
+                assert_eq!(hash(&mut fast), hash(&mut model), "restored at {tick}");
+                let after = Time::md(tick + 997);
+                assert_eq!(
+                    captured(&mut fast, &mut Play, after),
+                    captured(&mut model, &mut reference, after)
+                );
+                assert_eq!(hash(&mut fast), hash(&mut model), "reload {tick}");
+            }
+        }
     }
 
     #[test]
