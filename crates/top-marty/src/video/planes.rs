@@ -49,6 +49,12 @@ impl Default for Planes {
 }
 
 impl Planes {
+    /// Active plane bits and display half of page 0, even with readback off.
+    #[must_use]
+    pub const fn display(&self) -> (u8, bool) {
+        (self.shown, self.shown_half)
+    }
+
     /// A processor reset, by software or after a shutdown. What layer 0 shows
     /// stays, `single-source (Geartowns)`.
     pub fn processor_reset(&mut self) {

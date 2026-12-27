@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Deterministic media-free tests for FM Towns Marty DBG1 and DBG2: processor view,
+//! Deterministic media-free tests for FM Towns Marty DBG1–DBG3. Processor view,
 //! segments, modes, side-effect-free peeks, disassembly, single-step,
-//! breakpoints, watchpoints and system tables.
+//! breakpoints, watchpoints, system tables and video.
 
 use top_core::marty::{
     Battery, Buttons, FillProfile, Part, PowerOn, Roms, Start, Unit, blank_serial_rom,
@@ -19,6 +19,7 @@ use top_time::civil::CivilTime;
 use super::*;
 
 mod tables;
+mod video;
 
 #[derive(Default)]
 struct SilentAudio;

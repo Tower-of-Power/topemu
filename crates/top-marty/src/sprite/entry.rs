@@ -57,6 +57,11 @@ impl Entry {
         colour: 0,
     };
 
+    /// X and Y as the engine uses them, then the two control words.
+    pub(super) const fn words(self) -> [u16; 4] {
+        [self.x, self.y, self.attributes, self.colour]
+    }
+
     /// Entry `index` of sprite memory.
     pub(super) fn read(ram: &[u8], index: u16, offsets: [u16; 2]) -> Self {
         let at = usize::from(index) * 8;

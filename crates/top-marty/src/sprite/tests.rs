@@ -469,6 +469,38 @@ fn the_pixels_spread_over_the_time_of_the_entry() {
 }
 
 #[test]
+fn inspection_distinguishes_the_active_entry_from_a_new_fetch() {
+    // Entry latching is single-source (Geartowns), U-4747.
+    let before = index(&[[100, 50, 128, 0], [22, 33, 0x8080, 0]]);
+    let after = index(&[[511, 33, 0x8080, 0x4000]]);
+    let mut sprites = engine(2);
+    let mut vram = memory();
+    assert_eq!(sprites.transfer(), None);
+    sprites.advance(FIELD, &before, &mut vram, no_fetch);
+    assert_eq!(sprites.transfer().unwrap().entry, None);
+    sprites.advance(start_of(1), &before, &mut vram, no_fetch);
+    assert_eq!(sprites.transfer().unwrap().entry, None);
+    sprites.advance(start_of(1) + 1, &before, &mut vram, no_fetch);
+    set(&mut sprites, 2, 4);
+    set(&mut sprites, 1, 0);
+    sprites.processor_cycle(Region::SpriteRam, true);
+    let saved = sprites;
+    let transfer = sprites.transfer().unwrap();
+    assert_eq!(transfer.first, 1022);
+    assert_eq!(transfer.elapsed, CLEAR + ENTRY + 1);
+    assert_eq!(transfer.held, WRITE_DELAY);
+    assert_eq!(transfer.entry, Some((1023, [26, 33, 0x8080, 0])));
+    assert_eq!(
+        sprites.peek_entry(&after, 1023),
+        Some([3, 33, 0x8080, 0x4000])
+    );
+    assert_eq!(sprites.peek_entry(&after[..8191], 1023), None);
+    assert_eq!(sprites.peek_entry(&after, ENTRIES), None);
+    assert_eq!(sprites.registers()[1], 0);
+    assert_eq!(sprites, saved);
+}
+
+#[test]
 fn an_entry_is_read_when_its_time_starts() {
     let before = index(&[[100, 50, 128, 0]]);
     let after = index(&[[150, 50, 128, 0]]);
