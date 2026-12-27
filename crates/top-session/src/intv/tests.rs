@@ -135,7 +135,7 @@ fn a_field_has_a_picture_and_its_sound() {
 /// Command 0 runs the FIFO, command 1 runs the same phrase in the resident
 /// ROM. SP0256 op 7 repeats 15 times, A = $39 << 2, pitch = 4, then RTS.
 /// The CP1610 packs those 30 bits in three decles, the ROM in bytes.
-fn speech_session(voice: bool, command: u16) -> IntvSession {
+pub(super) fn speech_session(voice: bool, command: u16) -> IntvSession {
     let program = [
         0x02b8, 0x017f, 0x0240, 0x0081, // MVII #$17F, R0 / MVO R0, $81
         0x02b8, 0x004e, 0x0240, 0x0081, // MVII #$04E, R0 / MVO R0, $81
@@ -152,6 +152,8 @@ fn speech_session(voice: bool, command: u16) -> IntvSession {
     executive[..program.len()].copy_from_slice(&program);
     let mut speech = vec![0; 2048];
     speech[..6].copy_from_slice(&[0xe1, 0, 0x7f, 0x39, 1, 0]);
+    // Command 3 calls $100A for one silence period, then returns at $1008.
+    speech[6..12].copy_from_slice(&[0xd0, 0x50, 0, 0, 0xf1, 0]);
     IntvSession::boot(
         IntvBoot {
             profile: BoardProfile {
@@ -172,6 +174,26 @@ fn speech_session(voice: bool, command: u16) -> IntvSession {
         NonZeroU64::MIN,
     )
     .unwrap()
+}
+
+#[test]
+fn speech_probe_tracks_the_live_return_address_and_restores_it() {
+    let mut session = speech_session(true, 3);
+    run(&mut session);
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    let call = session.intv_ext().unwrap().intv_speech().unwrap();
+    assert_eq!((call.address, call.rom_bit), (0x100b, Some(0)));
+    assert_eq!(call.return_address, Some(0x1008));
+    assert!(!call.standby);
+
+    run(&mut session);
+    let done = session.intv_ext().unwrap().intv_speech().unwrap();
+    assert_eq!(done.address, 0x1009);
+    assert_eq!(done.return_address, None);
+    assert!(done.standby);
+
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(session.intv_ext().unwrap().intv_speech().unwrap(), call);
 }
 
 #[test]

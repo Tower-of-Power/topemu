@@ -232,6 +232,31 @@ pub struct IntvSoundView {
     pub main: IntvPsgView,
 }
 
+/// One cut of the optional Intellivoice module.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IntvSpeechView {
+    /// CP1610 status words at `$0080` (command pending) and `$0081` (FIFO full).
+    pub ports: [u16; 2],
+    /// ALD latch, present only until the sequencer accepts the command.
+    pub pending_command: Option<u8>,
+    /// No phrase running and no command waiting.
+    pub standby: bool,
+    /// Serial bus address of the next fetch, in bytes.
+    pub address: u16,
+    /// Next bit in the addressed byte, or `None` when the FIFO supplies it.
+    pub rom_bit: Option<u8>,
+    /// Saved serial address while executing a subroutine.
+    pub return_address: Option<u16>,
+    /// Ten-bit words, oldest first, including any partly consumed word.
+    pub fifo: Vec<u16>,
+    /// Bits consumed from the first word (0 to 9), zero when empty.
+    pub fifo_bit: u8,
+    /// SP0256 parameter registers in load order.
+    pub parameters: [u8; 16],
+    /// Held converter sample before the board mix.
+    pub output: i8,
+}
+
 /// Debugger methods of the Intellivision family.
 pub trait IntvProbeExt: Probe {
     /// The video chip and what it reads, without side effects.
@@ -246,6 +271,15 @@ pub trait IntvProbeExt: Probe {
     /// # Errors
     /// Returns `Unavailable` when the session has no chip to show.
     fn intv_sound(&self) -> Result<IntvSoundView, DebugError>;
+
+    /// Whether the console has an Intellivoice, without capturing the FIFO.
+    fn intv_speech_attached(&self) -> bool;
+
+    /// Inspect the speech processor and queue without consuming any bits.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Unavailable`] when the module is absent.
+    fn intv_speech(&self) -> Result<IntvSpeechView, DebugError>;
 }
 
 /// Debugger commands of the Intellivision family.

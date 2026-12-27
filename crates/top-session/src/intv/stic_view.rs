@@ -20,11 +20,9 @@ use top_core::intv::{
     },
 };
 use top_host_api::{
-    DebugError, INTV_COLUMNS, INTV_FIRST_RAM_CARD, INTV_ROWS, IntvCell, IntvCellView,
-    IntvFrameView, IntvObjectView, IntvProbeExt, IntvSoundView, IntvSticView, IntvSticWindow,
+    INTV_COLUMNS, INTV_FIRST_RAM_CARD, INTV_ROWS, IntvCell, IntvCellView, IntvFrameView,
+    IntvObjectView, IntvSticView, IntvSticWindow,
 };
-
-use super::IntvSession;
 
 /// Bus address of the background table.
 const BACKGROUND_TABLE: u16 = 0x0200;
@@ -148,7 +146,7 @@ fn frame_view(board: &Board) -> IntvFrameView {
     }
 }
 
-fn view(board: &Board) -> IntvSticView {
+pub(super) fn view(board: &Board) -> IntvSticView {
     let registers = board.stic();
     let graphics = board.graphics();
     let words: Vec<u16> = (BACKGROUND_TABLE..)
@@ -184,16 +182,6 @@ fn view(board: &Board) -> IntvSticView {
         extended: [extension & 1 != 0, extension & 2 != 0],
         objects: [(); OBJECTS].map(|()| object_view(registers, number.next().unwrap_or(0))),
         frame: frame_view(board),
-    }
-}
-
-impl IntvProbeExt for IntvSession {
-    fn intv_stic(&self) -> Result<IntvSticView, DebugError> {
-        Ok(view(self.machine().board()))
-    }
-
-    fn intv_sound(&self) -> Result<IntvSoundView, DebugError> {
-        Ok(super::sound_view::view(self.machine().board()))
     }
 }
 

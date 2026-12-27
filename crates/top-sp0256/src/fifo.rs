@@ -99,6 +99,19 @@ impl Fifo {
         self.sent = 0;
     }
 
+    /// Buffered words in serial output order, including the whole of a
+    /// partly transmitted word. Inspection leaves the read position alone.
+    #[must_use]
+    pub fn words(&self) -> impl ExactSizeIterator<Item = u16> + '_ {
+        (0..self.held).map(|offset| self.words[usize::from((self.first + offset) % FIFO_DECLES)])
+    }
+
+    /// Bits already sent from the oldest word, zero for an empty queue.
+    #[must_use]
+    pub const fn sent(&self) -> u8 {
+        self.sent
+    }
+
     /// Checks the invariants a restored state must satisfy.
     ///
     /// # Errors

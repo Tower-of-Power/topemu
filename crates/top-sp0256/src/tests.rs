@@ -325,6 +325,30 @@ fn a_loop_of_branches_does_not_hang() {
 }
 
 #[test]
+fn fifo_inspection_keeps_the_partial_head_and_follows_wraparound() {
+    let mut fifo = Fifo::EMPTY;
+    for word in 0..64 {
+        assert_eq!(fifo.write(word), FifoWrite::Stored);
+    }
+    // Drop word 0, send nine bits of word 1 and refill the vacated slot.
+    for _ in 0..19 {
+        assert!(fifo.bit().is_some());
+    }
+    assert_eq!(fifo.write(0x03ff), FifoWrite::Stored);
+    assert!(fifo.full());
+    let before = fifo;
+    assert_eq!(fifo.sent(), 9);
+    assert!(fifo.words().eq((1..64).chain([0x03ff])));
+    assert_eq!(fifo, before);
+    assert_eq!(fifo.bit(), Some(false));
+    assert_eq!(fifo.sent(), 0);
+    assert_eq!(fifo.words().next(), Some(2));
+    assert_eq!(fifo.write(0x0400), FifoWrite::Reset);
+    assert_eq!(fifo.words().next(), None);
+    assert_eq!(fifo.sent(), 0);
+}
+
+#[test]
 fn fifo_order_overflow_alignment_and_reset() {
     let mut fifo = Fifo::EMPTY;
     assert_eq!(fifo.bit(), None);
