@@ -58,7 +58,7 @@
 use top_state::pod_struct;
 
 use crate::cpu::Cpu;
-use crate::exception::{Interrupt, irl_code, irl_level};
+use crate::exception::{IRL_SEPARATE_TABLE, Interrupt, IrlEntry, irl_code, irl_level};
 use crate::peripherals::intc::{
     ICR, ICR_IRLM, ICR_MAI, ICR_NMIB, ICR_NMIE, ICR_NMIL, IPRA, IPRB, IPRC,
 };
@@ -67,12 +67,13 @@ use crate::peripherals::intc::{
 const ICR_WRITABLE: u16 = ICR_MAI | ICR_NMIB | ICR_NMIE | ICR_IRLM;
 /// Pin value of the IRL pins without a request.
 const IRL_IDLE: u32 = 0xF;
-/// Level and code of the pins IRL0 to IRL3 as separate requests.
+/// Level and code of the pins IRL0 to IRL3 as separate requests, from
+/// [`IRL_SEPARATE_TABLE`].
 const IRL_SEPARATE: [Request; 4] = [
-    Request::new(0x240, 13),
-    Request::new(0x2A0, 10),
-    Request::new(0x300, 7),
-    Request::new(0x360, 4),
+    Request::from_irl(&IRL_SEPARATE_TABLE[0]),
+    Request::from_irl(&IRL_SEPARATE_TABLE[1]),
+    Request::from_irl(&IRL_SEPARATE_TABLE[2]),
+    Request::from_irl(&IRL_SEPARATE_TABLE[3]),
 ];
 
 /// One group of sources that share a level: the priority register, the shift
@@ -138,6 +139,13 @@ pub struct Request {
 impl Request {
     const fn new(code: u32, level: u32) -> Self {
         Self { code, level }
+    }
+
+    const fn from_irl(entry: &IrlEntry) -> Self {
+        Self {
+            code: entry.code,
+            level: entry.irq_priority as u32,
+        }
     }
 }
 
