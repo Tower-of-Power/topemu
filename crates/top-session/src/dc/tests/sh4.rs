@@ -177,7 +177,7 @@ fn register_bank_rom() -> RegRom {
     let fpscr = sh4_fpscr::FR | sh4_fpscr::SZ | sh4_fpscr::PR | sh4_fpscr::DN | 1;
     let sr_bank0 = sh4_sr::MD | sh4_sr::IMASK | sh4_sr::T;
     let mut asm = Sh4Asm::new(0x1C0);
-    // Install `sleep; bra .-6; nop` at VBR + 0x100 in main RAM.
+    // Install `sleep; bra sleep; nop` at VBR + 0x100 in main RAM.
     asm.poke32(handler, 0xAFFD_001B);
     asm.poke32(handler + 4, 0x0000_0009);
     for reg in 8_u8..15 {
@@ -433,6 +433,8 @@ fn mmu_view_exposes_control_registers_utlb_and_itlb_without_side_effects() {
     assert_eq!(mmu.asid, u8::try_from(ASID).unwrap());
     assert_eq!(mmu.ttb, TTB_VAL);
     assert_eq!(mmu.urb, 12);
+    assert_eq!(mmu.urc, 1);
+    assert_eq!(mmu.lrui, 0b00_1011);
 
     let u3 = mmu.utlb[3];
     assert!(u3.valid);
@@ -457,13 +459,11 @@ fn mmu_view_exposes_control_registers_utlb_and_itlb_without_side_effects() {
     assert_eq!(u7.ptea, 0x5);
     assert!(u7.user_accessible() && !u7.writable());
 
-    let itlb_entry = mmu
-        .itlb
-        .iter()
-        .find(|entry| entry.valid)
-        .expect("ITLB must hold the filled instruction entry");
+    let itlb_entry = mmu.itlb[3];
+    assert!(itlb_entry.valid);
     assert_eq!(itlb_entry.vpn, VIRT_PAGE);
     assert_eq!(itlb_entry.ppn, PHYS_PAGE);
+    assert_eq!(itlb_entry.ptea, 0xA);
     assert_eq!(itlb_entry.size, DcPageSize::Size4K);
     // Hardware quirk: ITLB drops D, WT and PR[0].
     assert!(!itlb_entry.dirty);
@@ -684,8 +684,7 @@ fn mid_field_breakpoints_restore_and_speculation_preserve_exact_output_and_state
         asm.poke32(address, value);
     }
     asm.load32(2, 12_000);
-    let spin = asm.emit(0x4210); // dt r2
-    let _ = spin;
+    asm.emit(0x4210); // dt r2
     asm.emit(0x8BFD); // bf spin
     let done_pc = asm.emit(0x001B); // sleep
     asm.emit(0xAFFD); // bra done_pc
@@ -705,6 +704,8 @@ fn mid_field_breakpoints_restore_and_speculation_preserve_exact_output_and_state
     let stop = run_to_stop(&mut resumed);
     assert_eq!(stop.stops[0].rule_id, bp);
     assert!(stop.cut.edge > 0);
+    assert!(resumed.partial.is_some());
+    assert!(!resumed.pcm.frames.is_empty());
     assert!(resumed.retained_picture().is_none());
     let stop_state = resumed.save_bytes(StateContext::File).unwrap();
     let stop_hash = resumed.state_hash().unwrap();
@@ -747,4 +748,42 @@ fn mid_field_breakpoints_restore_and_speculation_preserve_exact_output_and_state
     assert_eq!(resumed.digests(), Some(straight_digests));
     assert_eq!(resumed.cut(), straight_cut);
     assert_eq!(resumed.state_hash().unwrap(), straight_hash);
+}
+
+#[test]
+fn stop_after_shortened_field_finalizes_picture_and_audio() {
+    // At reset, field_candidate predicts 263 lines at 13.5 MHz (~16.71 ms).
+    // Shorten SPG_LOAD to 16 lines at 27 MHz (~0.508 ms) and hit a breakpoint
+    // just after line 15 ends (~0.519 ms), before line 0 of the next field.
+    let mut mode = VGA;
+    mode[0] = pair(15, 857); // SPG_LOAD: 16 lines x 858 clocks
+    let mut asm = Sh4Asm::new(0x180);
+    for (offset, value) in OFFSETS.into_iter().zip(mode) {
+        asm.poke32(REGS + offset, value);
+    }
+    asm.load32(2, 34_500);
+    asm.emit(0x4210); // dt r2
+    asm.emit(0x8BFD); // bf .-2
+    let done_pc = asm.emit(0x001B); // sleep
+    asm.emit(0xAFFD); // bra done_pc
+    asm.emit(0x0009); // nop
+
+    let mut session = boot_rom(asm.finish());
+    let bp = session.set_rule(pc_rule(done_pc)).unwrap();
+    let mut heard = Heard(0, 0);
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut heard,
+        effects: &mut NoEffects,
+    };
+    let RunOutcome::Stopped(reason) = session.run_frame(RETAIN, &mut out) else {
+        panic!("expected a debugger stop after the shortened field ended");
+    };
+    assert!(reason.field_finalized);
+    assert_eq!(reason.stops.len(), 1);
+    assert_eq!(reason.stops[0].rule_id, bp);
+    assert!(matches!(out.video, VideoOut::Software(_)));
+    assert!(heard.1 > 0);
+    assert!(session.digests().is_some());
+    assert!(session.partial.is_none());
 }

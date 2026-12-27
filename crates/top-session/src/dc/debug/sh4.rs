@@ -36,9 +36,15 @@
 //! 4. **Breakpoints and stepping.** Rules match before an SH-4 instruction
 //!    starts at an instruction boundary (`!mid_step` and `!asleep`). Continuing
 //!    from a stop skips only rules already reported at that exact cut; a later
-//!    visit to the same PC triggers again. `DC_MAIN_RAM` execute rules resolve
-//!    the current PC passively through the MMU without touching ITLB/UTLB
-//!    state. A delayed branch and its delay slot are one atomic SH-4 step.
+//!    visit to the same PC triggers again. Replacing a rule or restoring a
+//!    state resets `RuleStatus`, so a rule at the current PC fires again on
+//!    continue. `DC_MAIN_RAM` execute rules resolve the current PC passively
+//!    through the MMU without touching ITLB/UTLB state and do not match a
+//!    faulting fetch; logical PC and `DC_SH4_BUS` rules fire before fetch
+//!    faults. Media and unimplemented-instruction faults take precedence over
+//!    breakpoints. A delayed branch and its delay slot are one atomic SH-4
+//!    step; stepping with a pending interrupt or while sleeping stops after
+//!    interrupt entry before the handler's first instruction executes.
 //!    (model \[3], high)
 //!
 //! ## Known unknowns
@@ -54,9 +60,12 @@
 //!    R01UH0456EJ0702, §3 (MMU).
 //! 3. `TopEmu` at `4344f57a7`,
 //!    `crates/top-sh7750/src/regs.rs:116–275`,
-//!    `crates/top-sh7750/src/mmu.rs:114–364`,
+//!    `crates/top-sh7750/src/mmu.rs:114–420`,
 //!    `crates/top-sh7750/src/cpu.rs:84–290`,
-//!    `crates/top-machine-dc/src/machine.rs:480–640`.
+//!    `crates/top-sh7750/src/chip.rs:384–418`,
+//!    `crates/top-machine-dc/src/inspect.rs:56–76`,
+//!    `crates/top-machine-dc/src/machine.rs:480–640`,
+//!    `crates/top-machine-dc/src/run.rs:340–425`.
 
 use alloc::{collections::VecDeque, vec::Vec};
 

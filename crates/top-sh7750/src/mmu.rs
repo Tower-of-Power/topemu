@@ -417,6 +417,29 @@ impl Mmu {
         Ok(entry.translate(address))
     }
 
+    /// Passive instruction address translation without filling `ITLB` or
+    /// modifying `LRUI` or `URC`.
+    ///
+    /// # Errors
+    ///
+    /// The exception that the fetch would raise.
+    pub fn peek_fetch(&self, address: u32, user: bool) -> Result<u32, Exception> {
+        let (asid, any_space) = (self.asid(), self.any_space(user));
+        let entry = match find(&self.instruction, address, asid, any_space) {
+            Found::One(index) => self.instruction[index],
+            Found::Several => return Err(Exception::InstructionTlbMultipleHit),
+            Found::None => match find(&self.unified, address, asid, any_space) {
+                Found::One(index) => self.unified[index].for_instructions(),
+                Found::None => return Err(Exception::InstructionTlbMiss),
+                Found::Several => return Err(Exception::DataTlbMultipleHit),
+            },
+        };
+        if user && entry.ptel & PR_USER == 0 {
+            return Err(Exception::InstructionTlbProtection);
+        }
+        Ok(entry.translate(address))
+    }
+
     /// The instruction TLB entry to replace; entry 0 for a prohibited LRUI.
     fn oldest(&self) -> usize {
         let order = self.mmucr >> MMUCR_LRUI_SHIFT;

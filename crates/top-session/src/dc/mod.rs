@@ -273,7 +273,10 @@ impl DcSession {
 
     /// Runs to the end of the present field, or pauses at an armed SH-4
     /// debugger stop, and draws the completed field if it is to be shown.
-    fn run_field(&mut self, show: bool, debug: bool) -> Result<(), StopReason> {
+    /// Returns `Ok(Some(stop))` when a stop occurred after the field completed
+    /// (with `stop.field_finalized == true`), or `Err(stop)` for a mid-field
+    /// stop or fault.
+    fn run_field(&mut self, show: bool, debug: bool) -> Result<Option<StopReason>, StopReason> {
         self.digests = None;
         let pcm = &mut self.pcm;
         let mut writer = self.picture.begin();
@@ -321,8 +324,12 @@ impl DcSession {
                 } else {
                     system.run_dc_with_sinks(&mut exec, target, recovery, sinks)
                 };
+                let expected = match outcome {
+                    top_core::RunOutcome::Reached(at) if hit => at,
+                    _ => target,
+                };
                 if let Err(reason) =
-                    cd_outcome(outcome, system.cut(), target, av::SourceId::DcHolly as u8)
+                    cd_outcome(outcome, system.cut(), expected, av::SourceId::DcHolly as u8)
                 {
                     if debug {
                         debugger.cancel_step();
@@ -348,11 +355,14 @@ impl DcSession {
             self.aux.invalidate_all();
         }
         result?;
+        let mut stop = None;
         if hit {
+            let reason = self.debugger.finish(self.system.machine(), stop_target);
             if self.system.dc_fields_completed() == before {
                 self.partial = Some(writer.prefix());
+                return Err(reason);
             }
-            return Err(self.debugger.finish(self.system.machine(), stop_target));
+            stop = Some(reason);
         }
         let Some(field) = self.system.dc_finish_field(writer) else {
             let cut = self.system.cut();
@@ -372,7 +382,10 @@ impl DcSession {
         if show {
             self.screen.show(&field);
         }
-        Ok(())
+        if let Some(reason) = &mut stop {
+            reason.field_finalized = true;
+        }
+        Ok(stop)
     }
 
     /// Forgets what belongs to the timeline that was left.
@@ -544,9 +557,10 @@ impl CoreSession for DcSession {
         out.video = VideoOut::None;
         let shown = ctl.phase != ExecutionPhase::Speculative;
         let debug = ctl.phase == ExecutionPhase::Retained;
-        if let Err(stop) = self.run_field(shown, debug) {
-            return RunOutcome::Stopped(stop);
-        }
+        let stop = match self.run_field(shown, debug) {
+            Ok(stop) => stop,
+            Err(stop) => return RunOutcome::Stopped(stop),
+        };
         if ctl.audio && shown && self.pcm.complete {
             out.audio.push(PcmBatch {
                 first: self.pcm.first,
@@ -557,7 +571,7 @@ impl CoreSession for DcSession {
         out.video = self
             .retained_picture()
             .map_or(VideoOut::None, VideoOut::Software);
-        RunOutcome::FrameDone
+        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn save_state(

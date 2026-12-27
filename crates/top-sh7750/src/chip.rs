@@ -399,12 +399,20 @@ impl Sh7750 {
     /// without filling the ITLB or changing its replacement order.
     #[must_use]
     pub fn peek_instruction_address(&self, pc: u32) -> Option<u32> {
-        if pc & 1 != 0 || (pc >= 0x8000_0000 && !self.cpu.regs.privileged()) {
+        let user = !self.cpu.regs.privileged();
+        if pc & 1 != 0 || (pc >= 0x8000_0000 && user) {
             return None;
         }
-        let mut mmu = self.on_chip.mmu;
-        let user = !self.cpu.regs.privileged();
-        match Inside::<()>::instruction(&mut mmu, pc, user).ok()? {
+        let target = match pc >> 29 {
+            4 | 5 => Inside::<()>::direct(pc),
+            7 => Target::Nothing,
+            _ if self.on_chip.mmu.on() => {
+                let physical = self.on_chip.mmu.peek_fetch(pc, user).ok()?;
+                Inside::<()>::direct(physical)
+            }
+            _ => Inside::<()>::direct(pc),
+        };
+        match target {
             Target::External(address) => Some(address),
             _ => None,
         }
