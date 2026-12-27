@@ -204,6 +204,7 @@
 //! | `0x18` | **`ADDLY`** or run | references return 1 while running (quirk 2) | sources differ |
 //! | `0x1A` | **`AIOR`** | interrupt status (`EOI`, `CSU`, `UPD`, `UNF`, `DEC`, `ERR`, bits 6–7, `POLL`(8)); read clears | sister, reference |
 //! | `0x1C` | **`AIER`** | interrupt enable | sister, reference |
+//! | `0x1E`, `0x20` | | read zero, ignore writes | reference \[M1] |
 //! | `0x22` | `DSPA` | number of a `DSP56001` host register, reads zero | trace, read reference |
 //! | `0x24` | `DSPD` | data of that register, reads 4 | trace, read reference |
 //!

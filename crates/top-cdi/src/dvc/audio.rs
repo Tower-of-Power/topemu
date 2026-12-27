@@ -288,6 +288,8 @@ mod tests {
             (0x06, 0x0900),
             (0x0e, 0x0042),
             (0x18, 0),
+            (0x1e, 0),
+            (0x20, 0),
             (0x22, 0),
             (0x24, 4),
         ] {
@@ -327,8 +329,16 @@ mod tests {
             assert_eq!(cart.read_register(audio(0x11), at(wrap + 9)), Some(after));
             assert_eq!(cart.read_register(audio(0x13), at(wrap + 10)), Some(9));
         }
-        cart.reset(at(1 << 33));
-        assert_eq!(cart.read_register(audio(0x12), at(1 << 33)), Some(0));
+        // Reset away from a wrap so both words differ from a free-running clock.
+        let reset = at((1 << 32) + 0x1_2345);
+        cart.reset(reset);
+        assert_eq!(cart.read_register(audio(0x12), reset), Some(0));
+        let sample = reset + 5 * DECODER_CLOCK;
+        assert_eq!(cart.read_register(audio(0x10), sample), Some(0));
+        assert_eq!(
+            cart.read_register(audio(0x12), sample + DECODER_CLOCK),
+            Some(5)
+        );
     }
 
     #[test]

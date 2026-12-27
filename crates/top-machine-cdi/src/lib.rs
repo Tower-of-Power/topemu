@@ -53,7 +53,9 @@
 //!    half of the battery RAM, the ROM range above the image, MCD212
 //!    registers without a described read, write-only or unimplemented
 //!    cartridge registers, and on-chip addresses without a register
-//!    (`choice`; U-4608, U-4624, U-4672, U-4680).
+//!    (`choice`; U-4608, U-4624, U-4672, U-4680). The audio decoder
+//!    drives its entire window, including zero at offsets `0x1E` and
+//!    `0x20` (single source \[1], `top-cdi::dvc` audio register map).
 //! 6. **Interrupts.** The wiring is quirk 3 of `top-cdi`. The first device
 //!    to assert `IN4` supplies the vector until it releases the line. A
 //!    waiting request then takes over without a low pulse. The CDIC wins a
@@ -210,7 +212,7 @@
 //!   `src/mame/philips/cdi.cpp:99-114`, `200-217`, `246-263`, `380-434`;
 //!   `src/mame/philips/cdidvc.cpp:83-89`, `185-206`,
 //!   `src/devices/video/mcd251.cpp:288-291`, `968-973`, `1106-1121`,
-//!   `src/devices/sound/gsc38gg307.cpp:410-418`,
+//!   `src/devices/sound/gsc38gg307.cpp:410-480`,
 //!   `src/mame/philips/cdicdic.cpp:351-558`, `1180-1218`;
 //!   `src/mame/philips/mcd212.cpp:1148-1189`;
 //!   `src/mame/philips/cdislavehle.cpp:38-46`, `245-306`, `498-528`. Behaviour read;
