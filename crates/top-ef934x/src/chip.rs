@@ -118,7 +118,6 @@ struct RowState {
     underline: bool,
     /// Right half of a double-width glyph pending for the next column.
     pending_right_half: Option<u8>,
-    saw_double_height: bool,
 }
 
 impl RowState {
@@ -130,7 +129,6 @@ impl RowState {
             boxed: r_reg & r::BOXING != 0,
             underline: false,
             pending_right_half: None,
-            saw_double_height: false,
         }
     }
 
@@ -285,16 +283,18 @@ impl Ef934x {
             self.state.h_parity = false;
         }
 
-        let (slice, y_row_opt) = self.locate_scanline(vpos);
         let line = out.iter_mut().take(DISPLAY_WIDTH);
 
         if self.state.r & r::DISPLAY_ENABLE == 0 || vpos >= self.visible_height() {
             for px in line {
                 *px = 0;
             }
+            let slice = self.scanline_slice(vpos);
             self.update_vertical_parity(vpos, slice, false);
             return;
         }
+
+        let (slice, y_row_opt) = self.locate_scanline(vpos);
 
         let Some(y_row) = y_row_opt else {
             // Disabled service row outputs black with raw I asserted.
@@ -346,14 +346,19 @@ impl Ef934x {
         Ok(height)
     }
 
-    fn locate_scanline(&self, vpos: u16) -> (u8, Option<u8>) {
+    fn scanline_slice(&self, vpos: u16) -> u8 {
         let zoom_2x = (self.state.y0 & y0::ZOOM_2X != 0) && vpos >= SERVICE_ROW_HEIGHT;
         let slice = if zoom_2x {
             ((vpos - SERVICE_ROW_HEIGHT) % 20) / 2
         } else {
             vpos % 10
         };
-        let slice_u8 = u8::try_from(slice).unwrap_or(0);
+        u8::try_from(slice).unwrap_or(0)
+    }
+
+    fn locate_scanline(&self, vpos: u16) -> (u8, Option<u8>) {
+        let zoom_2x = (self.state.y0 & y0::ZOOM_2X != 0) && vpos >= SERVICE_ROW_HEIGHT;
+        let slice_u8 = self.scanline_slice(vpos);
         if vpos < SERVICE_ROW_HEIGHT {
             let row = if self.state.r & r::SERVICE_ROW != 0 {
                 Some(SERVICE_ROW)
@@ -363,8 +368,9 @@ impl Ef934x {
             return (slice_u8, row);
         }
         let row_step = if zoom_2x { 20 } else { 10 };
-        let offset = u8::try_from((vpos - SERVICE_ROW_HEIGHT) / row_step).unwrap_or(0);
-        let y_row = ((self.state.y0 & y0::ORIGIN_MASK) + offset) % REGULAR_ROWS;
+        let offset = (vpos - SERVICE_ROW_HEIGHT) / row_step;
+        let row_sum = u16::from(self.state.y0 & y0::ORIGIN_MASK) + offset;
+        let y_row = u8::try_from(row_sum % u16::from(REGULAR_ROWS)).unwrap_or(0);
         (slice_u8, Some(y_row))
     }
 
@@ -476,6 +482,7 @@ impl Ef934x {
         exram: &impl ExtendedMemory,
     ) -> bool {
         let mut row = RowState::start(self.state.r);
+        let mut saw_double_height = false;
         let mut cells = out.chunks_mut(8).take(COLUMNS);
 
         for x in 0..40u8 {
@@ -513,7 +520,7 @@ impl Ef934x {
                 } => {
                     row.fg = fg;
                     if double_height {
-                        row.saw_double_height = true;
+                        saw_double_height = true;
                     }
                     if inverted {
                         invert = !invert;
@@ -569,7 +576,7 @@ impl Ef934x {
                 row.apply_delimiter(flags, self.state.r);
             }
         }
-        row.saw_double_height
+        saw_double_height
     }
 }
 

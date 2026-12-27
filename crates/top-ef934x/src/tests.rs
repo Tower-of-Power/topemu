@@ -230,7 +230,10 @@ mod reference_contract {
         assert_eq!(chip.read(false, false, &charset, &ex), 0b1010_1010);
         assert_eq!(chip.registers().m & m::SLICE_MASK, 2);
 
-        // Slice counter wraps modulo 10; slices 10..=15 read 0xFF from internal ROM.
+        // Slice counter wraps modulo 10; explicit 9 -> 0 wrap plus slices 10..=15.
+        send_cmd(&mut chip, m::READ_SLICE | 9, cmd::LOAD_M);
+        let _ = chip.read(false, true, &charset, &ex);
+        assert_eq!(chip.registers().m & m::SLICE_MASK, 0);
         for slice in 10u8..=15u8 {
             send_cmd(&mut chip, m::READ_SLICE | slice, cmd::LOAD_M);
             let _ = chip.read(false, true, &charset, &ex);
@@ -522,7 +525,7 @@ mod reference_contract {
         write_cell(&mut chip, 3, 5, attr::STEADY | attr::INVERT | 0x06, 0x00);
 
         // With blink = false: col 0 visible, col 1 blanks+inverts to solid fg (2|I),
-        // cursor cancels invert on col 3 -> blank (I).
+        // col 2 sets persistent bg = 1, and cursor cancels invert on col 3 -> inherited bg (1|I).
         chip.render_scanline(10, &mut line, &charset, &ex);
         assert_eq!(line[0], 0x04 | pixel::INCRUSTATION);
         assert_eq!(line[1], pixel::INCRUSTATION);
@@ -531,7 +534,16 @@ mod reference_contract {
                 .iter()
                 .all(|&px| px == (0x02 | pixel::INCRUSTATION))
         );
-        assert!(line[24..32].iter().all(|&px| px == pixel::INCRUSTATION));
+        assert!(
+            line[24..32]
+                .iter()
+                .all(|&px| px == (1 | pixel::INCRUSTATION))
+        );
+
+        // Zoom 2x repeats slice 0 identically on scanline 11.
+        let line10 = line;
+        chip.render_scanline(11, &mut line, &charset, &ex);
+        assert_eq!(line, line10);
 
         // 31 frames in 60 Hz mode must NOT have toggled blink yet.
         for _ in 0..31 {
@@ -608,27 +620,53 @@ mod reference_contract {
             assert_eq!(a, b);
         }
 
-        // Validation errors must not modify chip state or h_parity.
+        // Validation errors must not modify chip state (including active h_parity) or buffer contents.
         let mut chip = Ef934x::new();
         send_cmd(&mut chip, r::DISPLAY_ENABLE, cmd::LOAD_R);
-        let mut dummy = vec![0u8; DISPLAY_WIDTH * usize::from(HEIGHT_60HZ)];
+        write_cell(
+            &mut chip,
+            0,
+            0,
+            attr::STEADY | attr::DOUBLE_HEIGHT | 0x01,
+            0x04,
+        );
+        let mut line = [0u8; DISPLAY_WIDTH];
+        for vpos in 0..20u16 {
+            chip.render_scanline(vpos, &mut line, &charset, &ex);
+        }
+        assert!(chip.registers().h_parity);
+        let before = chip;
+        let mut dummy = vec![0x5au8; DISPLAY_WIDTH * usize::from(HEIGHT_60HZ)];
         assert_eq!(
             chip.render_field(&mut dummy, 0, &charset, &ex),
             Err(RenderError::StrideTooSmall)
         );
+        assert_eq!(chip, before);
+        assert!(dummy.iter().all(|&px| px == 0x5a));
         assert_eq!(
             chip.render_field(&mut dummy, DISPLAY_WIDTH - 1, &charset, &ex),
             Err(RenderError::StrideTooSmall)
         );
+        assert_eq!(chip, before);
+        assert!(dummy.iter().all(|&px| px == 0x5a));
         let short_len = DISPLAY_WIDTH * usize::from(HEIGHT_60HZ) - 1;
         assert_eq!(
             chip.render_field(&mut dummy[..short_len], DISPLAY_WIDTH, &charset, &ex),
             Err(RenderError::BufferTooSmall)
         );
+        assert_eq!(chip, before);
+        assert!(dummy.iter().all(|&px| px == 0x5a));
         assert_eq!(
             chip.render_field(&mut dummy, usize::MAX, &charset, &ex),
             Err(RenderError::BufferTooSmall)
         );
+        assert_eq!(chip, before);
+        assert!(dummy.iter().all(|&px| px == 0x5a));
+
+        // Out-of-range scanline must not overflow even with Y0 origin at 31.
+        send_cmd(&mut chip, 31, cmd::LOAD_Y0);
+        chip.render_scanline(2260, &mut line, &charset, &ex);
+        assert!(line.iter().all(|&px| px == 0));
     }
 
     #[test]
@@ -648,6 +686,14 @@ mod reference_contract {
             &mut full,
             0,
             1,
+            attr::STEADY | attr::DOUBLE_HEIGHT | 0x01,
+            0x04,
+        );
+        // Final visible regular row in 60 Hz mode (row 19) leaves h_parity = true at field end.
+        write_cell(
+            &mut full,
+            0,
+            19,
             attr::STEADY | attr::DOUBLE_HEIGHT | 0x01,
             0x04,
         );
@@ -675,8 +721,9 @@ mod reference_contract {
             assert_eq!(line_full, line_split, "vpos {vpos}");
         }
         assert_eq!(full, restored);
+        assert!(restored.registers().h_parity);
 
-        // Next field resets parity at vpos 0 and matches identically.
+        // Next field resets active parity from true back to false at vpos 0.
         full.render_scanline(0, &mut line_full, &charset, &ex);
         restored.render_scanline(0, &mut line_split, &charset, &ex);
         assert_eq!(line_full, line_split);

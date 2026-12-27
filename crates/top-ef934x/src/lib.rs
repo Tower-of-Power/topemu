@@ -198,8 +198,9 @@
 //!    `src/devices/video/ef9340_1.h:1-119`,
 //!    `src/devices/video/ef9340_1.cpp:1-498` (registers, commands, page RAM
 //!    mapping, slice access, blink prescaler and scanline rendering), and
-//!    `src/mame/philips/odyssey2.cpp:458-530`, `:840-870` (G7400 wiring and
-//!    RGB bit order at `:269-295`). Read for behaviour; no code was taken.
+//!    `src/mame/philips/odyssey2.cpp:326-365` (G7400 colour mixing),
+//!    `:458-530`, `:840-870` (wiring), `:874-880` (Jopac clock selection),
+//!    and `:269-295` (RGB bit order). Read for behaviour; no code was taken.
 //! 3. Tower of Power, `docs/research/odyssey2/README.md` §2.7 and §2.11,
 //!    and `docs/research/odyssey2/plan.md` (decision D11).
 #![no_std]
