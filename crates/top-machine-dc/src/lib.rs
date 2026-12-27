@@ -129,6 +129,7 @@ pub mod state;
 
 pub use machine::{BuildError, Halt, Machine, Setup, VmuError, VmuMount};
 pub use run::{Dc, DcExt, HostError, PowerOnError};
+pub use state::OTHER_VMU;
 pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language, firmware};
 pub use top_disc::{DiscSet, LidAction, LidError};
 pub use top_maple::{ControllerCondition, VMU_FLASH_LEN, Vmu, VmuButtons};

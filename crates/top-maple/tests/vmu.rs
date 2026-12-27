@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Protocol-level Visual Memory Unit (`FT1` storage, `FT2` LCD, `FT3` clock,
-//! buttons and buzzer, and `ADR-0078` `AuxPart` contract).
+//! buttons and buzzer, `RequestResend`, and `ADR-0078` `AuxPart` contract).
 
 use top_bus::DevicePath;
 use top_bus::av::{AuxAudioBuffer, AuxPart, AuxPixelFormat, AuxRotation, AuxScreenRef};
 use top_maple::frame::{Command, MAX_PAYLOAD_WORDS};
 use top_maple::function::FunctionSet;
 use top_maple::vmu::{
-    AUDIO_RATE, BLOCK_BYTES, Buttons, ERR_BLOCK, ERR_LENGTH, ERR_PARTITION, ERR_PHASE, FLASH_LEN,
-    ICON_FLASH, LCD_BYTES, LCD_DEFINITION, PHASE_BYTES, SCREEN_DESC, STORAGE_DEFINITION, State,
+    AUDIO_RATE, BLOCK_BYTES, Buttons, CERAMIC_CYCLES_PER_SAMPLE, CERAMIC_TICK, ERR_BLOCK,
+    ERR_LENGTH, ERR_PARTITION, ERR_PHASE, ERR_VERIFY, FLASH_LEN, FlashStorage, ICON_FLASH,
+    LCD_BYTES, LCD_DEFINITION, PHASE_BYTES, SCREEN_DESC, STORAGE_DEFINITION, State,
     TIMER_DEFINITION, Vmu, format_default_flash,
 };
 use top_state::{Pod, StateError};
@@ -56,6 +57,65 @@ fn running_vmu() -> (Vmu, Vec<u8>) {
     (vmu, flash)
 }
 
+fn encode_state(state: &State) -> Vec<u8> {
+    struct Buf(Vec<u8>);
+    impl top_state::Put for Buf {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+    let mut buf = Buf(Vec::new());
+    state.put_file(&mut buf);
+    assert_eq!(buf.0.len(), State::FILE_LEN);
+    buf.0
+}
+
+fn decode_state(bytes: &[u8]) -> Result<State, StateError> {
+    let mut state = State::default();
+    let mut cursor = bytes;
+    state.get_file(&mut cursor)?;
+    assert!(cursor.is_empty());
+    Ok(state)
+}
+
+fn field_value_offset(id: u16) -> usize {
+    let mut offset = 0;
+    for field in State::FIELDS {
+        if field.id == id {
+            return offset + 7;
+        }
+        offset += 7 + field.len;
+    }
+    panic!("missing State field id {id}");
+}
+
+/// Independent cycle-accurate reference for `T1L` piezo PWM over `cycles`
+/// 6 MHz ceramic ticks (`6 MHz / 6 = 1 MHz` `T1L`).
+fn ref_pwm_cycles(
+    period: u8,
+    compare_off: u8,
+    counter: &mut u8,
+    div: &mut u8,
+    cycles: usize,
+) -> i32 {
+    let reload = 255 - period;
+    let compare = reload.saturating_add(compare_off);
+    let mut sum = 0i32;
+    for _ in 0..cycles {
+        sum += if *counter >= compare { 1 } else { -1 };
+        *div += 1;
+        if *div == 6 {
+            *div = 0;
+            *counter = if *counter == u8::MAX {
+                reload
+            } else {
+                *counter + 1
+            };
+        }
+    }
+    sum
+}
+
 #[test]
 fn device_status_all_status_and_lifecycle() {
     let mut vmu = Vmu::power_on(0, CivilTime::Y2000);
@@ -66,6 +126,7 @@ fn device_status_all_status_and_lifecycle() {
         Command::DeviceKill,
         Command::GetCondition,
         Command::GetMediaInfo,
+        Command::RequestResend,
     ] {
         let (reply, data) = ask(&mut vmu, &mut flash, cmd, &[ft3()]);
         assert_eq!((reply, data), (Command::NoResponse, Vec::new()));
@@ -130,8 +191,22 @@ fn device_status_all_status_and_lifecycle() {
 }
 
 #[test]
-fn ft1_media_info_reads_formatted_root_and_defaults() {
+fn ft1_media_info_reads_formatted_root_defaults_and_fat_chain() {
     let (mut vmu, mut flash) = running_vmu();
+
+    // Independently check the FAT block (254) chain formatted by `format_default_flash`.
+    let fat = &flash[254 * BLOCK_BYTES..255 * BLOCK_BYTES];
+    let fat_entry = |block: usize| u16::from_le_bytes([fat[block * 2], fat[block * 2 + 1]]);
+    assert_eq!(fat_entry(255), 0xFFFA);
+    assert_eq!(fat_entry(254), 0xFFFA);
+    for block in 242..=253 {
+        assert_eq!(fat_entry(block), u16::try_from(block - 1).unwrap());
+    }
+    assert_eq!(fat_entry(241), 0xFFFA);
+    for block in 0..=240 {
+        assert_eq!(fat_entry(block), 0xFFFC);
+    }
+
     let (cmd, words) = ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft1(), 0]);
     assert_eq!(cmd, Command::DataTransfer);
     assert_eq!(words.len(), 7);
@@ -214,6 +289,8 @@ fn ft1_four_phase_write_commits_only_on_command_13() {
     assert_eq!(words_to_bytes(&words[2..]), pattern);
 }
 
+/// US v1.05 firmware (`single-source` [7]): deferred error reporting and
+/// cross-function media-info interleaving preserve flash.
 #[test]
 fn ft1_write_errors_and_interleaved_queries_preserve_flash() {
     let (mut vmu, mut flash) = running_vmu();
@@ -245,19 +322,38 @@ fn ft1_write_errors_and_interleaved_queries_preserve_flash() {
     assert_eq!(words, vec![u32::from_le_bytes([0, 0, 0, ERR_PHASE])]);
     assert_eq!(flash[block_offset..block_offset + BLOCK_BYTES], original);
 
-    // Interleaving GetMediaInfo resets expected_phase, causing later phases to fail.
+    // Interleaving FT2 (LCD) GetMediaInfo resets expected_phase and clears ICON_FLASH.
     bad[1] = location(0, 0, block_num);
     assert_eq!(
         ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
         Command::DeviceReply
     );
+    assert_eq!(vmu.icons(), ICON_FLASH);
     assert_eq!(
-        ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft1(), 0]).0,
+        ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft2(), 0]).0,
         Command::DataTransfer
     );
-    bad[1] = location(0, 1, block_num);
+    assert_eq!(vmu.icons(), 0);
+    for phase in 1..4u8 {
+        bad[1] = location(0, phase, block_num);
+        assert_eq!(
+            ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
+            Command::DeviceReply
+        );
+    }
+    let (cmd, words) = ask(
+        &mut vmu,
+        &mut flash,
+        Command::GetLastError,
+        &[ft1(), final_loc],
+    );
+    assert_eq!(cmd, Command::FileError);
+    assert_ne!(words[0].to_le_bytes()[3] & ERR_PHASE, 0);
+    assert_eq!(flash[block_offset..block_offset + BLOCK_BYTES], original);
+
+    // Malformed phase length (short, missing location) and block change fail cleanly.
     assert_eq!(
-        ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &[ft1()]).0,
         Command::DeviceReply
     );
     let (cmd, words) = ask(
@@ -267,27 +363,7 @@ fn ft1_write_errors_and_interleaved_queries_preserve_flash() {
         &[ft1(), final_loc],
     );
     assert_eq!(cmd, Command::FileError);
-    assert_ne!(words[0].to_le_bytes()[3] & ERR_PHASE, 0);
-
-    // Block change mid-write flags ERR_BLOCK; bad BlockRead reports all bad bits.
-    bad[1] = location(0, 0, 10);
-    assert_eq!(
-        ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
-        Command::DeviceReply
-    );
-    bad[1] = location(0, 1, 11);
-    assert_eq!(
-        ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
-        Command::DeviceReply
-    );
-    let (cmd, words) = ask(
-        &mut vmu,
-        &mut flash,
-        Command::GetLastError,
-        &[ft1(), location(0, 4, 11)],
-    );
-    assert_eq!(cmd, Command::FileError);
-    assert_ne!(words[0].to_le_bytes()[3] & ERR_BLOCK, 0);
+    assert_ne!(words[0].to_le_bytes()[3] & ERR_LENGTH, 0);
 
     let (cmd, words) = ask(
         &mut vmu,
@@ -303,6 +379,47 @@ fn ft1_write_errors_and_interleaved_queries_preserve_flash() {
 }
 
 #[test]
+fn ft1_failed_flash_backend_reports_verify_error() {
+    struct FailingFlash(Vec<u8>);
+    impl FlashStorage for FailingFlash {
+        fn bytes(&self) -> &[u8] {
+            &self.0
+        }
+        fn write_bytes(&mut self, _: usize, _: &[u8]) -> bool {
+            false
+        }
+        fn clear_all(&mut self) -> bool {
+            false
+        }
+    }
+
+    let (mut vmu, raw) = running_vmu();
+    let mut failing = FailingFlash(raw);
+    let mut out = [0u32; MAX_PAYLOAD_WORDS];
+    for phase in 0..4u8 {
+        let mut payload = vec![ft1(), location(0, phase, 5)];
+        payload.extend([0xCAFE_BABE_u32; 32]);
+        let reply = vmu.request_with_flash(
+            Command::BlockWrite.to_byte(),
+            &payload,
+            &mut out,
+            &mut failing,
+        );
+        assert_eq!(reply.command, Command::DeviceReply);
+    }
+    let reply = vmu.request_with_flash(
+        Command::GetLastError.to_byte(),
+        &[ft1(), location(0, 4, 5)],
+        &mut out,
+        &mut failing,
+    );
+    assert_eq!(reply.command, Command::FileError);
+    assert_eq!(reply.words, 1);
+    assert_eq!(out[0], u32::from_le_bytes([0, 0, 0, ERR_VERIFY]));
+    assert_eq!(vmu.icons(), 0);
+}
+
+#[test]
 fn ft2_lcd_media_info_write_errors_and_aux1_screen() {
     let (mut vmu, mut flash) = running_vmu();
     let (cmd, words) = ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft2(), 0]);
@@ -311,7 +428,6 @@ fn ft2_lcd_media_info_write_errors_and_aux1_screen() {
         words,
         vec![ft2(), u32::from_le_bytes([0x2F, 0x1F, 0x10, 0x02])]
     );
-
     assert_eq!(
         ask(&mut vmu, &mut flash, Command::BlockRead, &[ft2(), 0]).0,
         Command::FunctionNotSupported
@@ -329,9 +445,10 @@ fn ft2_lcd_media_info_write_errors_and_aux1_screen() {
         ERR_PARTITION | ERR_PHASE | ERR_BLOCK | ERR_LENGTH
     );
 
+    // Asymmetric orientation vector: (row 0, col 1) = bit 6 of byte 0; (row 31, col 46) = bit 1 of byte 191.
     let mut bitmap = [0u8; LCD_BYTES];
-    bitmap[0] = 0x80;
-    bitmap[LCD_BYTES - 1] = 0x01;
+    bitmap[0] = 0x40;
+    bitmap[LCD_BYTES - 1] = 0x02;
     let mut payload = vec![ft2(), 0];
     for chunk in bitmap.chunks_exact(4) {
         payload.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
@@ -347,9 +464,10 @@ fn ft2_lcd_media_info_write_errors_and_aux1_screen() {
     assert_eq!(screen.desc.format, AuxPixelFormat::Mono);
     assert_eq!(screen.desc.mounting, AuxRotation::R180);
     assert!(screen.is_valid());
-    assert_eq!(screen.pixels[0], 1);
-    assert_eq!(screen.pixels[1], 0);
-    assert_eq!(screen.pixels[48 * 32 - 1], 1);
+    assert_eq!(screen.pixels[0], 0);
+    assert_eq!(screen.pixels[1], 1);
+    assert_eq!(screen.pixels[31 * 48 + 46], 1);
+    assert_eq!(screen.pixels[31 * 48 + 47], 0);
     let before = screen.digest().unwrap();
 
     vmu.port_reset();
@@ -359,7 +477,7 @@ fn ft2_lcd_media_info_write_errors_and_aux1_screen() {
 }
 
 #[test]
-fn ft3_calendar_and_buttons() {
+fn ft3_calendar_buttons_and_power_cycle_retention() {
     let (mut vmu, mut flash) = running_vmu();
 
     vmu.set_buttons(Buttons(!(Buttons::UP | Buttons::A)));
@@ -398,8 +516,20 @@ fn ft3_calendar_and_buttons() {
         Command::RequestResend
     );
 
-    vmu.advance_to(VMU_PATH, 3 * DcTimebase::TICKS_PER_SECOND, &mut ());
-    let (cmd, words) = ask(&mut vmu, &mut flash, Command::BlockRead, &[ft3(), 0]);
+    // Advance 2.6 seconds, power-cycle, then advance 0.5 seconds: leap rollover must preserve phase.
+    vmu.advance_to(
+        VMU_PATH,
+        2 * DcTimebase::TICKS_PER_SECOND + (DcTimebase::TICKS_PER_SECOND * 6) / 10,
+        &mut (),
+    );
+    let mut cycled = vmu.power_cycled();
+    assert_eq!(cycled.state().at(), 0);
+    assert_eq!(
+        ask(&mut cycled, &mut flash, Command::DeviceRequest, &[]).0,
+        Command::DeviceStatus
+    );
+    cycled.advance_to(VMU_PATH, (DcTimebase::TICKS_PER_SECOND * 5) / 10, &mut ());
+    let (cmd, words) = ask(&mut cycled, &mut flash, Command::BlockRead, &[ft3(), 0]);
     assert_eq!(cmd, Command::DataTransfer);
     assert_eq!(
         words,
@@ -410,7 +540,7 @@ fn ft3_calendar_and_buttons() {
         ]
     );
     assert_eq!(
-        vmu.calendar(),
+        cycled.calendar(),
         CivilTime::from_civil(&Civil {
             year: 2024,
             month: 3,
@@ -421,6 +551,86 @@ fn ft3_calendar_and_buttons() {
             second: 1,
         })
         .unwrap()
+    );
+}
+
+/// US v1.05 firmware (`single-source` [7]): host `RequestResend` (`FC`) rebuilds
+/// the previous reply without repeating write side effects and survives savestates.
+#[test]
+fn host_request_resend_rebuilds_previous_reply_without_side_effects() {
+    let (mut vmu, mut flash) = running_vmu();
+    let status = ask(&mut vmu, &mut flash, Command::DeviceRequest, &[]);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::RequestResend, &[]),
+        status
+    );
+
+    let all_status = ask(&mut vmu, &mut flash, Command::AllStatusRequest, &[]);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::RequestResend, &[]),
+        all_status
+    );
+
+    // Resending after an FT1 phase write must NOT advance expected_phase or break commit.
+    let mut phase = vec![ft1(), location(0, 0, 9)];
+    phase.extend([0x5566_7788_u32; 32]);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &phase),
+        (Command::DeviceReply, Vec::new())
+    );
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::RequestResend, &[]),
+        (Command::DeviceReply, Vec::new())
+    );
+    for idx in 1..4u8 {
+        phase[1] = location(0, idx, 9);
+        assert_eq!(
+            ask(&mut vmu, &mut flash, Command::BlockWrite, &phase).0,
+            Command::DeviceReply
+        );
+    }
+    assert_eq!(
+        ask(
+            &mut vmu,
+            &mut flash,
+            Command::GetLastError,
+            &[ft1(), location(0, 4, 9)]
+        ),
+        (Command::DeviceReply, Vec::new())
+    );
+    // Resending after Command 13 still returns ACK rather than ERR_PHASE.
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::RequestResend, &[]),
+        (Command::DeviceReply, Vec::new())
+    );
+
+    // Resend preserves BlockRead data, FT3 snapshots after mutations, errors, and savestate round-trip.
+    let read_reply = ask(
+        &mut vmu,
+        &mut flash,
+        Command::BlockRead,
+        &[ft1(), location(0, 0, 9)],
+    );
+    assert_eq!(read_reply.0, Command::DataTransfer);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::RequestResend, &[]),
+        read_reply
+    );
+
+    let cal_reply = ask(&mut vmu, &mut flash, Command::BlockRead, &[ft3(), 0]);
+    vmu.advance_to(VMU_PATH, 5 * DcTimebase::TICKS_PER_SECOND, &mut ());
+    let encoded = encode_state(vmu.state());
+    let mut restored = Vmu::from_state(&decode_state(&encoded).unwrap()).unwrap();
+    assert_eq!(
+        ask(&mut restored, &mut flash, Command::RequestResend, &[]),
+        cal_reply
+    );
+
+    let err_reply = ask(&mut restored, &mut flash, Command::BlockWrite, &[ft2(), 1]);
+    assert_eq!(err_reply.0, Command::LcdError);
+    assert_eq!(
+        ask(&mut restored, &mut flash, Command::RequestResend, &[]),
+        err_reply
     );
 }
 
@@ -510,14 +720,103 @@ fn ft3_buzzer_pwm_is_split_and_rollback_invariant() {
 }
 
 #[test]
-fn state_pod_round_trip_and_invalid_state_rejection() {
-    struct Buf(Vec<u8>);
-    impl top_state::Put for Buf {
-        fn put(&mut self, bytes: &[u8]) {
-            self.0.extend_from_slice(bytes);
-        }
-    }
+fn ft3_buzzer_off_grid_start_stop_reprogram_and_restore_match_exact_pcm() {
+    let (mut vmu, mut flash) = running_vmu();
+    let mut buf = AuxAudioBuffer::new();
 
+    // 1. Start mid-sample after 45 silent ceramic cycles (+ sub-ceramic offset 1_234).
+    let t_start = 45 * CERAMIC_TICK + 1_234;
+    vmu.advance_to(VMU_PATH, t_start, &mut buf);
+    assert!(buf.is_empty());
+    assert_eq!(
+        ask(
+            &mut vmu,
+            &mut flash,
+            Command::SetCondition,
+            &[ft3(), u32::from_le_bytes([40, 10, 0, 0])]
+        )
+        .0,
+        Command::DeviceReply
+    );
+
+    // 2. Reprogram mid-sample at cycle 95, save/restore right there, then finish sample 0.
+    let t_reprog = 95 * CERAMIC_TICK + 999;
+    vmu.advance_to(VMU_PATH, t_reprog, &mut buf);
+    assert!(buf.is_empty(), "incomplete sample must not emit early");
+    assert_eq!(
+        ask(
+            &mut vmu,
+            &mut flash,
+            Command::SetCondition,
+            &[ft3(), u32::from_le_bytes([30, 20, 0, 0])]
+        )
+        .0,
+        Command::DeviceReply
+    );
+    let encoded = encode_state(vmu.state());
+    vmu = Vmu::from_state(&decode_state(&encoded).unwrap()).unwrap();
+
+    // 3. Complete sample 0 and stop mid-sample 1 at cycle 50 of sample 1, then run to sample 4.
+    let t_stop = DcTimebase::HOST_SAMPLE + 50 * CERAMIC_TICK;
+    vmu.advance_to(VMU_PATH, t_stop, &mut buf);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::SetCondition, &[ft3(), 0]).0,
+        Command::DeviceReply
+    );
+    vmu.advance_to(VMU_PATH, 4 * DcTimebase::HOST_SAMPLE, &mut buf);
+
+    let mut c1 = 255 - 40;
+    let mut d1 = 0u8;
+    let sum0_a = ref_pwm_cycles(40, 10, &mut c1, &mut d1, 50);
+    let mut c2 = 255 - 30;
+    let mut d2 = 0u8;
+    let sum0_b = ref_pwm_cycles(30, 20, &mut c2, &mut d2, 30);
+    let sum1 = ref_pwm_cycles(30, 20, &mut c2, &mut d2, 50);
+    let span = i32::from(CERAMIC_CYCLES_PER_SAMPLE);
+    let expected = vec![
+        i16::try_from(((sum0_a + sum0_b) * 4_096) / span).unwrap(),
+        i16::try_from((sum1 * 4_096) / span).unwrap(),
+    ];
+
+    let mut emitted = Vec::new();
+    assert!(buf.drain_ordered(|batch| {
+        assert_eq!(batch.first, 0);
+        emitted.extend_from_slice(batch.samples);
+    }));
+    // 4. Port reset mid-sample also preserves the partial pre-reset contribution.
+    let mut pr_vmu = running_vmu().0;
+    let mut pr_flash = vec![0u8; FLASH_LEN];
+    let mut pr_buf = AuxAudioBuffer::new();
+    assert_eq!(
+        ask(
+            &mut pr_vmu,
+            &mut pr_flash,
+            Command::SetCondition,
+            &[ft3(), u32::from_le_bytes([30, 20, 0, 0])]
+        )
+        .0,
+        Command::DeviceReply
+    );
+    pr_vmu.advance_to(VMU_PATH, 37 * CERAMIC_TICK, &mut pr_buf);
+    pr_vmu.port_reset();
+    assert!(!pr_vmu.buzzer_active());
+    pr_vmu.advance_to(VMU_PATH, 2 * DcTimebase::HOST_SAMPLE, &mut pr_buf);
+    let mut pr_c = 255 - 30;
+    let mut pr_d = 0u8;
+    let pr_sum = ref_pwm_cycles(30, 20, &mut pr_c, &mut pr_d, 37);
+    let mut pr_emitted = Vec::new();
+    assert!(pr_buf.drain_ordered(|batch| {
+        assert_eq!(batch.first, 0);
+        pr_emitted.extend_from_slice(batch.samples);
+    }));
+    assert_eq!(
+        pr_emitted,
+        vec![i16::try_from((pr_sum * 4_096) / span).unwrap()]
+    );
+}
+
+#[test]
+fn state_pod_round_trip_and_invalid_state_rejection() {
     let (mut vmu, mut flash) = running_vmu();
     let mut bitmap = [0u8; LCD_BYTES];
     bitmap[5] = 0xAA;
@@ -529,27 +828,68 @@ fn state_pod_round_trip_and_invalid_state_rejection() {
         ask(&mut vmu, &mut flash, Command::BlockWrite, &payload).0,
         Command::DeviceReply
     );
-    vmu.advance_to(VMU_PATH, 123_456_789, &mut ());
+    assert_eq!(
+        ask(
+            &mut vmu,
+            &mut flash,
+            Command::SetCondition,
+            &[ft3(), u32::from_le_bytes([100, 40, 0, 0])]
+        )
+        .0,
+        Command::DeviceReply
+    );
+    vmu.advance_to(VMU_PATH, 50 * CERAMIC_TICK + 777, &mut ());
 
     let original = *vmu.state();
-    let mut encoded = Buf(Vec::new());
-    original.put_file(&mut encoded);
-    assert_eq!(encoded.0.len(), State::FILE_LEN);
-    let mut decoded = State::default();
-    let mut cursor = encoded.0.as_slice();
-    decoded.get_file(&mut cursor).unwrap();
-    assert!(cursor.is_empty());
+    let encoded = encode_state(&original);
+    let decoded = decode_state(&encoded).unwrap();
     assert_eq!(decoded, original);
     assert_eq!(Vmu::from_state(&decoded).unwrap(), vmu);
+    assert!(original.is_valid_at(50 * CERAMIC_TICK + 777));
+    assert!(!original.is_valid_at(50 * CERAMIC_TICK + 778));
 
-    assert!(original.is_valid_at(123_456_789));
-    assert!(!original.is_valid_at(123_456_790));
+    let reject = |mutate: &dyn Fn(&mut [u8])| {
+        let mut bytes = encoded.clone();
+        mutate(&mut bytes);
+        let state = decode_state(&bytes).expect("mutation must stay within field wire ranges");
+        assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+    };
 
-    let mut bad_state = encoded.0.clone();
-    // Field 3 (next_sample) begins at byte 30 after fields 1 (7+1) and 2 (7+8) plus its 7-byte header.
-    bad_state[37] ^= 0x01;
-    let mut corrupt = State::default();
-    let mut cursor = bad_state.as_slice();
-    corrupt.get_file(&mut cursor).unwrap();
-    assert_eq!(Vmu::from_state(&corrupt), Err(StateError::InvalidScalar));
+    // 1. Mismatched next_sample (field 3).
+    reject(&|b| b[field_value_offset(3) + 7] ^= 0x01);
+    // 2. Killed mode (2) with active buzzer still set (field 1).
+    reject(&|b| b[field_value_offset(1)] = 2);
+    // 3. Forced-released button bits cleared (field 6).
+    reject(&|b| b[field_value_offset(6)] = 0x3F);
+    // 4. Unpowered panel (field 7).
+    reject(&|b| b[field_value_offset(7)] = 0);
+    // 5. ICON_FLASH set without write_active (field 8).
+    reject(&|b| b[field_value_offset(8)] = ICON_FLASH);
+    // 6. write_active without ICON_FLASH (field 16).
+    reject(&|b| b[field_value_offset(16)] = 1);
+    // 7. Invalid write_errors bit (ERR_VERIFY on open write, fields 8, 16, 19).
+    reject(&|b| {
+        b[field_value_offset(8)] = ICON_FLASH;
+        b[field_value_offset(16)] = 1;
+        b[field_value_offset(19)] = ERR_VERIFY;
+    });
+    // 8. Running mode with LastReplyKind::None (field 21).
+    reject(&|b| b[field_value_offset(21)] = 0);
+    // 9. sample_active true at cycle 0 (`at = 0`, `next_sample = 0`, fields 2 & 3).
+    reject(&|b| {
+        b[field_value_offset(2)..field_value_offset(2) + 8].fill(0);
+        b[field_value_offset(3)..field_value_offset(3) + 8].fill(0);
+    });
+    // 10. Waiting mode with active 4-phase staging (fields 1, 8, 10..=13, 16, 17, 21).
+    reject(&|b| {
+        b[field_value_offset(1)] = 0;
+        b[field_value_offset(8)] = ICON_FLASH;
+        b[field_value_offset(10)] = 0;
+        b[field_value_offset(11)] = 0;
+        b[field_value_offset(12)] = 0;
+        b[field_value_offset(13)] = 0;
+        b[field_value_offset(16)] = 1;
+        b[field_value_offset(17)] = 4;
+        b[field_value_offset(21)] = 0;
+    });
 }

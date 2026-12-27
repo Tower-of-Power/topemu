@@ -98,16 +98,16 @@ impl Console {
                     let port_idx = usize::from(port & 3);
                     if let Some(controller) = &mut self.ports[port_idx] {
                         controller.port_reset();
-                    }
-                    for (socket, slot) in self.vmus[port_idx].iter_mut().enumerate() {
-                        if let Some(vmu) = slot {
-                            let path = Self::vmu_path(port_idx, socket);
-                            if self.aux_collect {
-                                vmu.advance_to(path, at, &mut self.aux_audio);
-                            } else {
-                                vmu.advance_to(path, at, &mut ());
+                        for (socket, slot) in self.vmus[port_idx].iter_mut().enumerate() {
+                            if let Some(vmu) = slot {
+                                let path = Self::vmu_path(port_idx, socket);
+                                if self.aux_collect {
+                                    vmu.advance_to(path, at, &mut self.aux_audio);
+                                } else {
+                                    vmu.advance_to(path, at, &mut ());
+                                }
+                                vmu.port_reset();
                             }
-                            vmu.port_reset();
                         }
                     }
                 }

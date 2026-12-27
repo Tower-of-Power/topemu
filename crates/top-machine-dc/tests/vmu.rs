@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! End-to-end Dreamcast Maple expansion sockets and protocol-level VMU
-//! integration tests (`MPL-05`, `MPL-06`, `MPL-07`, `ADR-0078`).
+//! integration tests (`MPL-05`, `MPL-06`, `MPL-07`, `ADR-0069`, `ADR-0070`,
+//! `ADR-0078`).
 mod common;
 
 use core::num::NonZeroU64;
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use common::{CORE, MAPLE, Program, RAM, SECOND, run, word};
+use common::{CORE, MAPLE, NOP, Program, RAM, SECOND, SLEEP, run, word};
 use top_bus::DevicePath;
 use top_bus::av::{
     AuxAudioBatch, AuxAudioBuffer, AuxPart, AuxScreenRef, AuxSink, FrameSink, PcmBatch, PixelCode,
@@ -13,21 +16,32 @@ use top_bus::av::{
 };
 use top_core::{Play, RunOutcome, System};
 use top_dc::ConsoleProfile;
-use top_holly::sb::normal;
+use top_disc::{CdMedia, DiscSet, Frame, FrameSource, MediaFault, open_gdi};
+use top_holly::sb::{SB_SFRES, SFRES_KEY, normal};
 use top_machine_dc::{
-    ControllerCondition, Dc, DcExt, HostError, Machine, VMU_FLASH_LEN, Vmu, VmuButtons, VmuError,
-    VmuMount,
+    ControllerCondition, Dc, DcExt, HostError, Machine, OTHER_VMU, Setup, VMU_FLASH_LEN, Vmu,
+    VmuButtons, VmuError, VmuMount,
 };
 use top_maple::frame::{Address, Command, Header};
 use top_maple::function::FunctionSet;
 use top_maple::vmu::{AUDIO_RATE, BLOCK_BYTES, ICON_FLASH, LCD_BYTES, PHASE_BYTES};
-use top_state::file::Directory;
+use top_state::StateError;
+use top_state::file::{self, Directory};
+use top_time::civil::{Civil, CivilTime};
 use top_time::{DcTimebase, Time};
 
 const VMU_PATH_0_1: DevicePath = DevicePath {
     port: 0,
     sockets: [1, 0, 0],
 };
+const VMU_PATH_0_2: DevicePath = DevicePath {
+    port: 0,
+    sockets: [2, 0, 0],
+};
+const UNIT_A: [u8; 32] = [0x11; 32];
+const UNIT_B: [u8; 32] = [0x22; 32];
+const DRIVE: u32 = 0xA05F_7000;
+const SB_BASE: u32 = 0xA05F_6800;
 
 fn header_word(command: Command, recipient: Address, sender: Address, words: u8) -> u32 {
     Header {
@@ -44,24 +58,28 @@ fn location(partition: u8, phase: u8, block: u16) -> u32 {
     u32::from_le_bytes([partition, phase, hi, lo])
 }
 
+fn append_copy_and_maple(program: &mut Program, rom_offset: u32, ram_phys: u32, words: usize) {
+    program
+        .set(1, 0xA000_0000 + rom_offset)
+        .set(2, 0xA000_0000 + ram_phys)
+        .set(3, u32::try_from(words).unwrap())
+        // mov.l @r1+,r0; mov.l r0,@r2; add #4,r2; dt r3; bf -6
+        .code(&[0x6016, 0x2202, 0x7204, 0x4310, 0x8BFA])
+        .store(&[
+            (MAPLE + 0x8C, 0x6155_007F),
+            (MAPLE + 0x04, ram_phys),
+            (MAPLE + 0x14, 1),
+            (MAPLE + 0x18, 1),
+        ]);
+}
+
 /// Builds a boot ROM that copies `table` from ROM offset `0x1000` into main RAM
 /// at `0x0C00_0100`, triggers a Maple DMA transfer, and sleeps.
 fn maple_table_program(table: &[u32]) -> Program {
     let mut program = Program::new();
     program.data(0x1000, table);
-    program
-        .set(1, 0xA000_1000)
-        .set(2, RAM + 0x100)
-        .set(3, u32::try_from(table.len()).unwrap())
-        // mov.l @r1+,r0; mov.l r0,@r2; add #4,r2; dt r3; bf -6
-        .code(&[0x6016, 0x2202, 0x7204, 0x4310, 0x8BFA])
-        .store(&[
-            (MAPLE + 0x8C, 0x6155_007F),
-            (MAPLE + 0x04, 0x0C00_0100),
-            (MAPLE + 0x14, 1),
-            (MAPLE + 0x18, 1),
-        ])
-        .halt();
+    append_copy_and_maple(&mut program, 0x1000, 0x0C00_0100, table.len());
+    program.halt();
     program
 }
 
@@ -112,6 +130,7 @@ impl FrameSink for CaptureSink {
 
 #[derive(Default)]
 struct CaptureAux {
+    decline_screens: bool,
     screen_calls: usize,
     screens: Vec<(DevicePath, u64, u32, Vec<u8>)>,
     audio: AuxAudioBuffer,
@@ -119,7 +138,7 @@ struct CaptureAux {
 
 impl AuxSink for CaptureAux {
     fn wants_aux_screens(&self) -> bool {
-        true
+        !self.decline_screens
     }
 
     fn aux_screen(&mut self, screen: AuxScreenRef<'_>) {
@@ -135,6 +154,20 @@ impl AuxSink for CaptureAux {
     fn aux_audio(&mut self, batch: AuxAudioBatch<'_>) {
         self.audio.push(batch);
     }
+}
+
+fn save_file_bytes(system: &System<Dc>) -> (Vec<u8>, usize) {
+    let mut scratch = system.state_scratch();
+    let (bound, chunks) = system.dc_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0u8; bound];
+    let len = system.dc_save_file(&mut bytes, &mut scratch).unwrap();
+    bytes.truncate(len);
+    (bytes, chunks)
+}
+
+fn state_hash(system: &mut System<Dc>) -> top_state::StateHash {
+    let (mut scratch, mut cache) = system.hash_tools();
+    system.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
 fn build_discovery_table() -> Vec<u32> {
@@ -226,6 +259,62 @@ fn controller_advertises_occupied_sockets_and_routes_vmu_discovery() {
     );
 }
 
+#[test]
+fn all_eight_vmu_paths_deliver_in_order_and_declining_screens_keeps_hash() {
+    let program = maple_table_program(&build_discovery_table());
+    let build_full = || {
+        let mut sys =
+            Dc::power_on(program.setup(ConsoleProfile::default()), NonZeroU64::MIN).unwrap();
+        for port in 0..4u32 {
+            sys.dc_set_controller(DevicePath::port(port), Some(ControllerCondition::idle()))
+                .unwrap();
+            for socket in 1..=2u8 {
+                let path = DevicePath {
+                    port,
+                    sockets: [socket, 0, 0],
+                };
+                sys.dc_set_vmu(path, VmuMount::Formatted).unwrap();
+            }
+        }
+        sys
+    };
+
+    let target = Time::dc(Machine::normalize(SECOND / 200));
+    let mut with_screens = build_full();
+    let mut slot_a = with_screens.slot();
+    let mut aux_a = CaptureAux::default();
+    assert_eq!(
+        with_screens.run_dc_with_aux(&mut Play, target, &mut slot_a, &mut (), &mut aux_a),
+        RunOutcome::Reached(target)
+    );
+    let paths: Vec<DevicePath> = aux_a.screens.iter().map(|entry| entry.0).collect();
+    let expected: Vec<DevicePath> = (0..4u32)
+        .flat_map(|port| {
+            (1..=2u8).map(move |socket| DevicePath {
+                port,
+                sockets: [socket, 0, 0],
+            })
+        })
+        .collect();
+    assert_eq!(paths, expected);
+
+    let mut without_screens = build_full();
+    let mut slot_b = without_screens.slot();
+    let mut aux_b = CaptureAux {
+        decline_screens: true,
+        ..CaptureAux::default()
+    };
+    assert_eq!(
+        without_screens.run_dc_with_aux(&mut Play, target, &mut slot_b, &mut (), &mut aux_b),
+        RunOutcome::Reached(target)
+    );
+    assert_eq!(aux_b.screen_calls, 0);
+    assert_eq!(
+        state_hash(&mut with_screens),
+        state_hash(&mut without_screens)
+    );
+}
+
 fn build_ft1_write_read_table(block_num: u16, pattern: &[u8]) -> Vec<u32> {
     let ft1 = FunctionSet::STORAGE.to_wire();
     let vmu = Address::socket(0, 0);
@@ -295,7 +384,7 @@ fn sh4_maple_ft1_four_phase_write_command_13_read_back_and_power_cycle() {
         .dc_set_controller(DevicePath::port(0), Some(ControllerCondition::idle()))
         .unwrap();
     system
-        .dc_set_vmu(VMU_PATH_0_1, VmuMount::Formatted)
+        .dc_insert_vmu(VMU_PATH_0_1, UNIT_A, VmuMount::Formatted)
         .unwrap();
 
     let mut slot = system.slot();
@@ -329,6 +418,7 @@ fn sh4_maple_ft1_four_phase_write_command_13_read_back_and_power_cycle() {
     assert_eq!(&flash[start..start + BLOCK_BYTES], &pattern[..]);
 
     let cycled = Dc::power_cycle(&system, NonZeroU64::MIN).unwrap();
+    assert_eq!(cycled.machine().vmu_unit(0, 0), Some(UNIT_A));
     let cycled_flash = cycled.machine().vmu_flash(0, 0).unwrap();
     assert_eq!(&cycled_flash[start..start + BLOCK_BYTES], &pattern[..]);
 }
@@ -483,18 +573,12 @@ fn sh4_maple_ft2_lcd_and_ft3_buzzer_emit_aux1_axa1_without_affecting_aud1() {
         Err(HostError::FlashSize(8))
     );
     assert_eq!(
-        beeping_sys.dc_set_vmu_buttons(
-            DevicePath {
-                port: 0,
-                sockets: [2, 0, 0]
-            },
-            VmuButtons::IDLE
-        ),
+        beeping_sys.dc_set_vmu_buttons(VMU_PATH_0_2, VmuButtons::IDLE),
         Err(HostError::Path)
     );
 }
 
-fn build_mid_write_buzzer_table() -> Vec<u32> {
+fn build_two_stage_write_program(block_num: u16, pattern: &[u8]) -> Program {
     let ft1 = FunctionSet::STORAGE.to_wire();
     let ft3 = FunctionSet::TIMER.to_wire();
     let vmu = Address::socket(0, 0);
@@ -502,9 +586,9 @@ fn build_mid_write_buzzer_table() -> Vec<u32> {
     let mut bitmap = [0u8; LCD_BYTES];
     bitmap[3] = 0xF0;
 
-    let mut table = Vec::new();
+    let mut stage1 = Vec::new();
     push_frame(
-        &mut table,
+        &mut stage1,
         false,
         0,
         0x0C00_2000,
@@ -512,17 +596,19 @@ fn build_mid_write_buzzer_table() -> Vec<u32> {
         &[],
     );
     push_frame(
-        &mut table,
+        &mut stage1,
         false,
         0,
         0x0C00_2100,
         header_word(Command::BlockWrite, vmu, host, 50),
         &lcd_words(&bitmap),
     );
-    let mut phase0 = vec![ft1, location(0, 0, 12)];
-    phase0.extend((0..32u32).map(|word| 0x1122_0000 | word));
+    let mut phase0 = vec![ft1, location(0, 0, block_num)];
+    for chunk in pattern[..PHASE_BYTES].chunks_exact(4) {
+        phase0.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
     push_frame(
-        &mut table,
+        &mut stage1,
         false,
         0,
         0x0C00_2200,
@@ -530,28 +616,70 @@ fn build_mid_write_buzzer_table() -> Vec<u32> {
         &phase0,
     );
     push_frame(
-        &mut table,
+        &mut stage1,
         true,
         0,
         0x0C00_2240,
         header_word(Command::SetCondition, vmu, host, 2),
         &[ft3, u32::from_le_bytes([180, 90, 0, 0])],
     );
-    table
-}
 
-fn save_file_bytes(system: &System<Dc>) -> (Vec<u8>, usize) {
-    let mut scratch = system.state_scratch();
-    let (bound, chunks) = system.dc_file_requirements(&mut scratch).unwrap();
-    let mut bytes = vec![0u8; bound];
-    let len = system.dc_save_file(&mut bytes, &mut scratch).unwrap();
-    bytes.truncate(len);
-    (bytes, chunks)
+    let mut stage2 = Vec::new();
+    for phase in 1..4u8 {
+        let mut payload = vec![ft1, location(0, phase, block_num)];
+        let slice = &pattern[usize::from(phase) * PHASE_BYTES..][..PHASE_BYTES];
+        for chunk in slice.chunks_exact(4) {
+            payload.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+        push_frame(
+            &mut stage2,
+            false,
+            0,
+            0x0C00_2280 + u32::from(phase) * 0x20,
+            header_word(Command::BlockWrite, vmu, host, 34),
+            &payload,
+        );
+    }
+    push_frame(
+        &mut stage2,
+        true,
+        0,
+        0x0C00_2340,
+        header_word(Command::GetLastError, vmu, host, 2),
+        &[ft1, location(0, 4, block_num)],
+    );
+
+    let mut program = Program::new();
+    program.data(0x1000, &stage1);
+    program.data(0x1800, &stage2);
+    append_copy_and_maple(&mut program, 0x1000, 0x0C00_0100, stage1.len());
+    // Wait ~6 ms on TMU0 (12.5 MHz -> 75_000 ticks), past the 5 ms savestate cut, then finish phases 1..3 + cmd 13.
+    program.listen(0xA000_0000 - 0x600 + 0x200);
+    program.store(&[(0xFFD8_000C, 75_000), (0xFFD8_0008, 75_000)]);
+    program.store16(&[(0xFFD8_0010, 0x20), (0xFFD0_0004, 0xF000)]);
+    program
+        .set(0, 1)
+        .set(1, 0xFFD8_0004)
+        .code(&[0x2100, SLEEP, NOP]);
+    append_copy_and_maple(&mut program, 0x1800, 0x0C00_0400, stage2.len());
+    program.halt();
+    assert!(program.at < 0x200);
+    program.at = 0x200;
+    program.set(0, 0).set(1, 0xFFD8_0004).code(&[0x2100]);
+    program
+        .set(1, 0xFFD8_0010)
+        .set(0, 0x20)
+        .code(&[0x6411, 0x2101, 0x002B, NOP]);
+    program
 }
 
 #[test]
 fn split_run_and_savestate_file_round_trip_preserve_vmu_state_and_digests() {
-    let program = maple_table_program(&build_mid_write_buzzer_table());
+    let block_num: u16 = 12;
+    let pattern: Vec<u8> = (0..BLOCK_BYTES)
+        .map(|index| u8::try_from((index * 17 + 5) & 0xFF).unwrap())
+        .collect();
+    let program = build_two_stage_write_program(block_num, &pattern);
     let mid = Time::dc(Machine::normalize(SECOND / 200));
     let end = Time::dc(Machine::normalize(SECOND / 80));
 
@@ -560,7 +688,8 @@ fn split_run_and_savestate_file_round_trip_preserve_vmu_state_and_digests() {
             Dc::power_on(program.setup(ConsoleProfile::default()), NonZeroU64::MIN).unwrap();
         sys.dc_set_controller(DevicePath::port(0), Some(ControllerCondition::idle()))
             .unwrap();
-        sys.dc_set_vmu(VMU_PATH_0_1, VmuMount::Formatted).unwrap();
+        sys.dc_insert_vmu(VMU_PATH_0_1, UNIT_A, VmuMount::Formatted)
+            .unwrap();
         sys
     };
 
@@ -577,17 +706,12 @@ fn split_run_and_savestate_file_round_trip_preserve_vmu_state_and_digests() {
         ),
         RunOutcome::Reached(end)
     );
-    let (mut scratch, mut cache) = straight.hash_tools();
-    let straight_hash = straight.state_hash(&mut scratch, &mut cache).unwrap();
+    let straight_hash = state_hash(&mut straight);
     let mut straight_axa = Vec::new();
     assert!(straight_aux.audio.drain_ordered(|batch| {
         straight_axa.push((batch.path, batch.first, batch.digest().unwrap()));
     }));
     let straight_aux1 = straight_aux.screens.last().unwrap().1;
-    assert_eq!(
-        straight.machine().vmu(0, 0).unwrap().icons() & ICON_FLASH,
-        ICON_FLASH
-    );
 
     let mut first = make_system();
     let mut first_slot = first.slot();
@@ -595,6 +719,13 @@ fn split_run_and_savestate_file_round_trip_preserve_vmu_state_and_digests() {
     assert_eq!(
         first.run_dc_with_aux(&mut Play, mid, &mut first_slot, &mut (), &mut split_aux),
         RunOutcome::Reached(mid)
+    );
+    let start = usize::from(block_num) * BLOCK_BYTES;
+    assert_eq!(first.machine().vmu(0, 0).unwrap().icons(), ICON_FLASH);
+    assert!(
+        first.machine().vmu_flash(0, 0).unwrap()[start..start + BLOCK_BYTES]
+            .iter()
+            .all(|&b| b == 0)
     );
     let (file_bytes, chunks) = save_file_bytes(&first);
 
@@ -609,10 +740,11 @@ fn split_run_and_savestate_file_round_trip_preserve_vmu_state_and_digests() {
         restored.run_dc_with_aux(&mut Play, end, &mut restored_slot, &mut (), &mut split_aux),
         RunOutcome::Reached(end)
     );
-    let (mut r_scratch, mut r_cache) = restored.hash_tools();
+    assert_eq!(state_hash(&mut restored), straight_hash);
+    assert_eq!(restored.machine().vmu(0, 0).unwrap().icons(), 0);
     assert_eq!(
-        restored.state_hash(&mut r_scratch, &mut r_cache).unwrap(),
-        straight_hash
+        &restored.machine().vmu_flash(0, 0).unwrap()[start..start + BLOCK_BYTES],
+        &pattern[..]
     );
 
     let mut split_axa = Vec::new();
@@ -624,7 +756,355 @@ fn split_run_and_savestate_file_round_trip_preserve_vmu_state_and_digests() {
 }
 
 #[test]
-fn maple_port_reset_clears_vmu_lcd_and_buzzer() {
+fn savestate_file_load_enforces_vmu_unit_identity() {
+    let program = maple_table_program(&build_discovery_table());
+    let mut image_a = vec![0u8; VMU_FLASH_LEN];
+    let mut image_b = vec![0u8; VMU_FLASH_LEN];
+    image_a[0..16].fill(0xAA);
+    image_b[0..16].fill(0xBB);
+
+    let mut sys_a =
+        Dc::power_on(program.setup(ConsoleProfile::default()), NonZeroU64::MIN).unwrap();
+    sys_a
+        .dc_insert_vmu(VMU_PATH_0_1, UNIT_A, VmuMount::Image(&image_a))
+        .unwrap();
+    let (file_a, chunks) = save_file_bytes(&sys_a);
+
+    // Card A file must NOT load over Card B; Card B flash stays untouched.
+    let mut sys_b =
+        Dc::power_on(program.setup(ConsoleProfile::default()), NonZeroU64::MIN).unwrap();
+    sys_b
+        .dc_insert_vmu(VMU_PATH_0_1, UNIT_B, VmuMount::Image(&image_b))
+        .unwrap();
+    let mut scratch = sys_b.state_scratch();
+    let mut dir = Directory::try_new(chunks).unwrap();
+    assert_eq!(
+        sys_b.dc_load_file(&file_a, &mut scratch, &mut dir),
+        Err(file::Error::State(StateError::IncompatibleOption(
+            OTHER_VMU
+        )))
+    );
+    assert_eq!(
+        &sys_b.machine().vmu_flash(0, 0).unwrap()[0..16],
+        &[0xBB; 16]
+    );
+
+    // Card A file must NOT load onto an empty socket.
+    let mut sys_empty =
+        Dc::power_on(program.setup(ConsoleProfile::default()), NonZeroU64::MIN).unwrap();
+    let mut scratch_e = sys_empty.state_scratch();
+    assert_eq!(
+        sys_empty.dc_load_file(&file_a, &mut scratch_e, &mut dir),
+        Err(file::Error::State(StateError::IncompatibleOption(
+            OTHER_VMU
+        )))
+    );
+    assert!(sys_empty.machine().vmu(0, 0).is_none());
+
+    // Empty-socket file must NOT load onto Card B.
+    let (file_empty, _) = save_file_bytes(&sys_empty);
+    assert_eq!(
+        sys_b.dc_load_file(&file_empty, &mut scratch, &mut dir),
+        Err(file::Error::State(StateError::IncompatibleOption(
+            OTHER_VMU
+        )))
+    );
+    assert_eq!(
+        &sys_b.machine().vmu_flash(0, 0).unwrap()[0..16],
+        &[0xBB; 16]
+    );
+
+    // Card A file DOES load onto Card A with newer bytes and restores the saved bytes.
+    let mut newer_a = image_a.clone();
+    newer_a[0..16].fill(0xCC);
+    let mut sys_a_newer =
+        Dc::power_on(program.setup(ConsoleProfile::default()), NonZeroU64::MIN).unwrap();
+    sys_a_newer
+        .dc_insert_vmu(VMU_PATH_0_1, UNIT_A, VmuMount::Image(&newer_a))
+        .unwrap();
+    let mut scratch_n = sys_a_newer.state_scratch();
+    sys_a_newer
+        .dc_load_file(&file_a, &mut scratch_n, &mut dir)
+        .unwrap();
+    assert_eq!(
+        &sys_a_newer.machine().vmu_flash(0, 0).unwrap()[0..16],
+        &[0xAA; 16]
+    );
+}
+
+#[test]
+fn power_cycle_preserves_distinct_vmu_calendars_and_subsecond_phase() {
+    let ft3 = FunctionSet::TIMER.to_wire();
+    let host = Address::host(0);
+    let mut table = Vec::new();
+    for (socket, date0, date1, last) in [
+        (
+            0u8,
+            u32::from_le_bytes([0xD3, 0x07, 4, 5]), // 2003-04-05
+            u32::from_le_bytes([10, 20, 30, 0]),    // 10:20:30
+            false,
+        ),
+        (
+            1u8,
+            u32::from_le_bytes([0xDC, 0x07, 11, 12]), // 2012-11-12
+            u32::from_le_bytes([22, 33, 44, 0]),      // 22:33:44
+            true,
+        ),
+    ] {
+        let dev = Address::socket(0, socket);
+        let base = 0x0C00_2000 + u32::from(socket) * 0x100;
+        push_frame(
+            &mut table,
+            false,
+            0,
+            base,
+            header_word(Command::DeviceRequest, dev, host, 0),
+            &[],
+        );
+        push_frame(
+            &mut table,
+            last,
+            0,
+            base + 0x80,
+            header_word(Command::BlockWrite, dev, host, 4),
+            &[ft3, 0, date0, date1],
+        );
+    }
+
+    let program = maple_table_program(&table);
+    let mut system =
+        Dc::power_on(program.setup(ConsoleProfile::default()), NonZeroU64::MIN).unwrap();
+    system
+        .dc_set_controller(DevicePath::port(0), Some(ControllerCondition::idle()))
+        .unwrap();
+    system
+        .dc_insert_vmu(VMU_PATH_0_1, UNIT_A, VmuMount::Formatted)
+        .unwrap();
+    system
+        .dc_insert_vmu(VMU_PATH_0_2, UNIT_B, VmuMount::Formatted)
+        .unwrap();
+
+    // Run 0.6 s so both VMUs have distinct guest-set calendars plus ~0.6 s sub-second phase.
+    let mut slot = system.slot();
+    let t1 = Time::dc(Machine::normalize((SECOND * 6) / 10));
+    assert_eq!(
+        system.run_dc_with_output(&mut Play, t1, &mut slot, &mut ()),
+        RunOutcome::Reached(t1)
+    );
+    let mut cycled = Dc::power_cycle(&system, NonZeroU64::MIN).unwrap();
+    assert_eq!(cycled.machine().vmu_unit(0, 0), Some(UNIT_A));
+    assert_eq!(cycled.machine().vmu_unit(0, 1), Some(UNIT_B));
+
+    // Run 0.5 s with controller detached (so ROM's Maple writes don't overwrite the calendars):
+    // total 1.1 s elapsed must tick both calendars by +1 s, proving fractional phase survived.
+    let mut cycled_slot = cycled.slot();
+    cycled.dc_set_controller(DevicePath::port(0), None).unwrap();
+    let t2 = Time::dc(Machine::normalize(SECOND / 2));
+    assert_eq!(
+        cycled.run_dc_with_output(&mut Play, t2, &mut cycled_slot, &mut ()),
+        RunOutcome::Reached(t2)
+    );
+    let expected_0 = CivilTime::from_civil(&Civil {
+        year: 2003,
+        month: 4,
+        day: 5,
+        weekday: 0,
+        hour: 10,
+        minute: 20,
+        second: 31,
+    })
+    .unwrap();
+    let expected_1 = CivilTime::from_civil(&Civil {
+        year: 2012,
+        month: 11,
+        day: 12,
+        weekday: 0,
+        hour: 22,
+        minute: 33,
+        second: 45,
+    })
+    .unwrap();
+    assert_eq!(cycled.machine().vmu(0, 0).unwrap().calendar(), expected_0);
+    assert_eq!(cycled.machine().vmu(0, 1).unwrap().calendar(), expected_1);
+}
+
+struct LooseDisc {
+    disc: CdMedia,
+    lost: Arc<AtomicBool>,
+}
+
+impl FrameSource for LooseDisc {
+    fn identity(&self) -> [u8; 32] {
+        self.disc.media_digest()
+    }
+    fn media_digest(&self) -> [u8; 32] {
+        self.disc.media_digest()
+    }
+    fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
+        if self.lost.load(Ordering::Relaxed) {
+            return Err(MediaFault {
+                frame,
+                container: "test".into(),
+                path: "disc".into(),
+                code: 5,
+                reason: "gone".into(),
+            });
+        }
+        self.disc.read_normalized(frame, out)
+    }
+}
+
+fn build_maple_then_disc_read_program() -> Program {
+    let mut bitmap = [0u8; LCD_BYTES];
+    bitmap[0] = 0xAA;
+    let table = build_lcd_buzzer_table(&bitmap, u32::from_le_bytes([160, 80, 0, 0]));
+    let mut program = Program::new();
+    program.data(0x1000, &table);
+    append_copy_and_maple(&mut program, 0x1000, 0x0C00_0100, table.len());
+
+    // Wait ~1.05 s for GD-ROM spin-up via TMU0, then issue CD_READ for frame 45_150.
+    program.listen(0xA000_0000 - 0x600 + 0x200);
+    program.store(&[(0xFFD8_000C, 13_200_000), (0xFFD8_0008, 13_200_000)]);
+    program.store16(&[(0xFFD8_0010, 0x20), (0xFFD0_0004, 0xF000)]);
+    program
+        .set(0, 1)
+        .set(1, 0xFFD8_0004)
+        .code(&[0x2100, SLEEP, NOP]);
+
+    let write_reg = |p: &mut Program, reg: u32, val: u32| {
+        p.set(0, val).set(1, DRIVE + reg).code(&[0x2100]);
+    };
+    let wait_status = |p: &mut Program, wanted: u16| {
+        p.set(1, DRIVE + 0x18)
+            .code(&[0x6010, 0xC988, 0x8800 | wanted, 0x8BFB]);
+    };
+    let send_pkt = |p: &mut Program, bytes: [u8; 12]| {
+        write_reg(p, 0x9C, 0xA0);
+        wait_status(p, 8);
+        p.set(1, DRIVE + 0x80);
+        for pair in bytes.chunks_exact(2) {
+            let word = u16::from_le_bytes([pair[0], pair[1]]);
+            p.set(0, word.into()).code(&[0x2101]);
+        }
+    };
+    send_pkt(&mut program, [0; 12]);
+    wait_status(&mut program, 0);
+    write_reg(&mut program, 0x84, 0);
+    write_reg(&mut program, 0x90, 0x00);
+    write_reg(&mut program, 0x94, 0x08);
+    send_pkt(
+        &mut program,
+        [0x30, 0x20, 0x00, 0xB0, 0x5E, 0, 0, 0, 0, 0, 1, 0],
+    );
+    program.halt();
+    assert!(program.at < 0x200);
+    program.at = 0x200;
+    program.set(0, 0).set(1, 0xFFD8_0004).code(&[0x2100]);
+    program
+        .set(1, 0xFFD8_0010)
+        .set(0, 0x20)
+        .code(&[0x6411, 0x2101, 0x002B, NOP]);
+    program
+}
+
+fn make_loose_system(program: &Program, lost: bool) -> (System<Dc>, Arc<AtomicBool>) {
+    let list = b"4\n1 0 4 2352 a 0\n2 4 0 2352 b 0\n3 45000 4 2048 c 0\n4 45008 0 2352 d 0\n";
+    let base = open_gdi(list, |name| {
+        let (frames, size) = match name {
+            "a" | "b" => (4, 2352),
+            "c" => (8, 2048),
+            _ => (6, 2352),
+        };
+        let mut bytes = Vec::new();
+        for frame in 0..frames {
+            let mut sector = vec![name.as_bytes()[0] + frame; size];
+            if name == "a" {
+                sector[15] = 1;
+            }
+            bytes.extend(sector);
+        }
+        Some(bytes)
+    })
+    .unwrap();
+    let lost_flag = Arc::new(AtomicBool::new(lost));
+    let source = LooseDisc {
+        disc: base.clone(),
+        lost: Arc::clone(&lost_flag),
+    };
+    let layout = Arc::clone(base.layout().unwrap());
+    let disc = CdMedia::with_layout(base.tracks().into(), layout)
+        .unwrap()
+        .with_frame_source(Arc::new(source))
+        .unwrap();
+    let setup = Setup {
+        discs: DiscSet::new(vec![disc].into()).unwrap(),
+        ..program.setup(ConsoleProfile::default())
+    };
+    let mut sys = Dc::power_on(setup, NonZeroU64::MIN).unwrap();
+    sys.dc_set_controller(DevicePath::port(0), Some(ControllerCondition::idle()))
+        .unwrap();
+    sys.dc_set_vmu(VMU_PATH_0_1, VmuMount::Formatted).unwrap();
+    (sys, lost_flag)
+}
+
+#[test]
+fn fault_prefix_rolls_back_tentative_aux_and_resume_matches_uninterrupted() {
+    let program = build_maple_then_disc_read_program();
+    let target = Time::dc(Machine::normalize((SECOND * 11) / 10));
+
+    let (mut whole, _) = make_loose_system(&program, false);
+    let mut whole_slot = whole.slot();
+    let mut whole_aux = CaptureAux::default();
+    assert_eq!(
+        whole.run_dc_with_aux(&mut Play, target, &mut whole_slot, &mut (), &mut whole_aux),
+        RunOutcome::Reached(target)
+    );
+    let mut whole_axa = Vec::new();
+    assert!(whole_aux.audio.drain_ordered(|batch| {
+        whole_axa.push((batch.path, batch.first, batch.digest().unwrap()));
+    }));
+    let whole_aux1 = whole_aux.screens.last().unwrap().1;
+    let whole_hash = state_hash(&mut whole);
+
+    let (mut faulting, lost) = make_loose_system(&program, true);
+    let mut slot = faulting.slot();
+    let mut aux = CaptureAux::default();
+    let RunOutcome::MediaFault { cut: cut1, .. } =
+        faulting.run_dc_with_aux(&mut Play, target, &mut slot, &mut (), &mut aux)
+    else {
+        panic!("expected media fault");
+    };
+    assert!(cut1.edge > SECOND && cut1.edge < target.edge);
+    assert_eq!(aux.screen_calls, 1);
+
+    // Repeating while still faulting makes zero progress and must publish no auxiliary output.
+    let mut zero_aux = CaptureAux::default();
+    let RunOutcome::MediaFault { cut: cut2, .. } =
+        faulting.run_dc_with_aux(&mut Play, target, &mut slot, &mut (), &mut zero_aux)
+    else {
+        panic!("expected repeated media fault");
+    };
+    assert_eq!(cut2, cut1);
+    assert_eq!(zero_aux.screen_calls, 0);
+    assert!(zero_aux.audio.is_empty());
+
+    // Restore disc readability and resume to `target`: aux audio, screen and hash must match uninterrupted.
+    lost.store(false, Ordering::Relaxed);
+    assert_eq!(
+        faulting.run_dc_with_aux(&mut Play, target, &mut slot, &mut (), &mut aux),
+        RunOutcome::Reached(target)
+    );
+    let mut resumed_axa = Vec::new();
+    assert!(aux.audio.drain_ordered(|batch| {
+        resumed_axa.push((batch.path, batch.first, batch.digest().unwrap()));
+    }));
+    assert_eq!(resumed_axa, whole_axa);
+    assert_eq!(aux.screens.last().unwrap().1, whole_aux1);
+    assert_eq!(state_hash(&mut faulting), whole_hash);
+}
+
+fn build_reset_setup_table() -> Vec<u32> {
+    let ft1 = FunctionSet::STORAGE.to_wire();
     let ft3 = FunctionSet::TIMER.to_wire();
     let vmu = Address::socket(0, 0);
     let host = Address::host(0);
@@ -648,24 +1128,42 @@ fn maple_port_reset_clears_vmu_lcd_and_buzzer() {
         header_word(Command::BlockWrite, vmu, host, 50),
         &lcd_words(&bitmap),
     );
+    let mut phase0 = vec![ft1, location(0, 0, 5)];
+    phase0.extend([0x1234_5678_u32; 32]);
     push_frame(
         &mut table,
         false,
         0,
         0x0C00_2200,
+        header_word(Command::BlockWrite, vmu, host, 34),
+        &phase0,
+    );
+    push_frame(
+        &mut table,
+        true,
+        0,
+        0x0C00_2240,
         header_word(Command::SetCondition, vmu, host, 2),
         &[ft3, u32::from_le_bytes([200, 100, 0, 0])],
     );
-    // Pattern 3 (Reset) on port 0, last entry.
-    table.push(0x8000_0300);
+    table
+}
 
-    let mut machine = maple_table_program(&table).machine();
+#[test]
+fn maple_port_reset_clears_vmu_lcd_and_buzzer() {
+    let mut plugged_table = build_reset_setup_table();
+    let last_idx = plugged_table.len() - 5;
+    plugged_table[last_idx] &= !0x8000_0000;
+    plugged_table.push(0x8000_0300); // Pattern 3 (Reset) on port 0, last entry.
+
+    let mut machine = maple_table_program(&plugged_table).machine();
     machine.set_controller(0, Some(ControllerCondition::idle()));
     machine.set_vmu(0, 0, VmuMount::Formatted).unwrap();
     let end = Machine::normalize(SECOND / 100);
     run(&mut machine, end);
     let reset_vmu = machine.vmu(0, 0).unwrap();
     assert!(!reset_vmu.buzzer_active());
+    assert_eq!(reset_vmu.icons(), 0);
     assert!(
         reset_vmu
             .screen(VMU_PATH_0_1)
@@ -675,4 +1173,111 @@ fn maple_port_reset_clears_vmu_lcd_and_buzzer() {
     );
     assert_eq!(machine.now(), Time::dc(end));
     assert!(DcTimebase.is_live(Time::dc(CORE)));
+}
+
+#[test]
+fn unplugged_controller_blocks_port_reset_from_reaching_vmu() {
+    let setup_table = build_reset_setup_table();
+    let reset_table = [0x8000_0300_u32];
+    let mut program = Program::new();
+    program.data(0x1000, &setup_table);
+    program.data(0x1800, &reset_table);
+    append_copy_and_maple(&mut program, 0x1000, 0x0C00_0100, setup_table.len());
+    program.listen(0xA000_0000 - 0x600 + 0x200);
+    program.store(&[(0xFFD8_000C, 75_000), (0xFFD8_0008, 75_000)]);
+    program.store16(&[(0xFFD8_0010, 0x20), (0xFFD0_0004, 0xF000)]);
+    program
+        .set(0, 1)
+        .set(1, 0xFFD8_0004)
+        .code(&[0x2100, SLEEP, NOP]);
+    append_copy_and_maple(&mut program, 0x1800, 0x0C00_0400, reset_table.len());
+    program.halt();
+    program.at = 0x200;
+    program.set(0, 0).set(1, 0xFFD8_0004).code(&[0x2100]);
+    program
+        .set(1, 0xFFD8_0010)
+        .set(0, 0x20)
+        .code(&[0x6411, 0x2101, 0x002B, NOP]);
+
+    let mut sys = Dc::power_on(program.setup(ConsoleProfile::default()), NonZeroU64::MIN).unwrap();
+    sys.dc_set_controller(DevicePath::port(0), Some(ControllerCondition::idle()))
+        .unwrap();
+    sys.dc_set_vmu(VMU_PATH_0_1, VmuMount::Formatted).unwrap();
+    let mut slot = sys.slot();
+    let mid = Time::dc(Machine::normalize(SECOND / 200));
+    let done = Time::dc(Machine::normalize(SECOND / 80));
+    assert_eq!(
+        sys.run_dc_with_output(&mut Play, mid, &mut slot, &mut ()),
+        RunOutcome::Reached(mid)
+    );
+    let before_digest = sys
+        .machine()
+        .vmu(0, 0)
+        .unwrap()
+        .screen(VMU_PATH_0_1)
+        .digest();
+    assert!(sys.machine().vmu(0, 0).unwrap().buzzer_active());
+    assert_eq!(sys.machine().vmu(0, 0).unwrap().icons(), ICON_FLASH);
+
+    // Unplug controller before the scheduled Pattern::Reset, then reconnect afterwards.
+    sys.dc_set_controller(DevicePath::port(0), None).unwrap();
+    assert_eq!(
+        sys.run_dc_with_output(&mut Play, done, &mut slot, &mut ()),
+        RunOutcome::Reached(done)
+    );
+    sys.dc_set_controller(DevicePath::port(0), Some(ControllerCondition::idle()))
+        .unwrap();
+    let after = sys.machine().vmu(0, 0).unwrap();
+    assert!(after.buzzer_active());
+    assert_eq!(after.icons(), ICON_FLASH);
+    assert_eq!(after.screen(VMU_PATH_0_1).digest(), before_digest);
+}
+
+#[test]
+fn system_soft_reset_preserves_attached_vmus_and_calendars() {
+    let mut bitmap = [0u8; LCD_BYTES];
+    bitmap[0] = 0xCC;
+    let table = build_lcd_buzzer_table(&bitmap, u32::from_le_bytes([180, 90, 0, 0]));
+    let mut program = Program::new();
+    program.data(0x1000, &table);
+    // If RAM + 0x500 != 0 (second boot after SB_SFRES), halt immediately.
+    program
+        .set(1, RAM + 0x500)
+        // mov.l @r1,r0; tst r0,r0; bt +2; sleep; bra -2; nop
+        .code(&[0x6012, 0x2008, 0x8902, SLEEP, 0xAFFD, NOP])
+        .store(&[(RAM + 0x500, 1)]);
+    append_copy_and_maple(&mut program, 0x1000, 0x0C00_0100, table.len());
+    // Wait until SB_MDST clears, then trigger system soft reset via SB_SFRES.
+    program
+        .set(1, MAPLE + 0x18)
+        // mov.l @r1,r0; tst r0,r0; bf -4
+        .code(&[0x6012, 0x2008, 0x8BFC])
+        .store(&[(SB_BASE + SB_SFRES, SFRES_KEY)])
+        .halt();
+
+    let mut sys = Dc::power_on(program.setup(ConsoleProfile::default()), NonZeroU64::MIN).unwrap();
+    sys.dc_set_controller(DevicePath::port(0), Some(ControllerCondition::idle()))
+        .unwrap();
+    sys.dc_insert_vmu(VMU_PATH_0_1, UNIT_A, VmuMount::Formatted)
+        .unwrap();
+    let mut slot = sys.slot();
+    let mut aux = CaptureAux::default();
+    let target = Time::dc(Machine::normalize(SECOND / 100));
+    assert_eq!(
+        sys.run_dc_with_aux(&mut Play, target, &mut slot, &mut (), &mut aux),
+        RunOutcome::Reached(target)
+    );
+    assert_eq!(word(sys.machine(), 0x500), 1);
+    let vmu = sys.machine().vmu(0, 0).unwrap();
+    assert!(vmu.buzzer_active());
+    assert_eq!(vmu.lcd_raw()[0], 0xCC);
+    assert_eq!(sys.machine().vmu_unit(0, 0), Some(UNIT_A));
+    assert_eq!(aux.screens.len(), 1);
+    assert!(!aux.audio.is_empty());
+
+    // State file round-trip after soft reset must validate cleanly.
+    let (bytes, chunks) = save_file_bytes(&sys);
+    let mut scratch = sys.state_scratch();
+    let mut dir = Directory::try_new(chunks).unwrap();
+    sys.dc_load_file(&bytes, &mut scratch, &mut dir).unwrap();
 }

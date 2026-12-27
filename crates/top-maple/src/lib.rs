@@ -89,14 +89,16 @@
 //!    <https://mc.pp.se/dc/vms/flashmem.html>.
 //! 4. `KallistiOS` at `bc311e9a9c470a6c61df24e86e1465867d629c6d`,
 //!    `kernel/arch/dreamcast/include/dc/maple.h:134–181,269–275`,
-//!    `kernel/arch/dreamcast/hardware/maple/vmu.c:346–419`, and
-//!    `kernel/arch/dreamcast/include/dc/maple/vmu.h:405–465`.
+//!    `kernel/arch/dreamcast/hardware/maple/vmu.c:56–90,104–155,346–419,464–509,542–600,665–672,713–757`,
+//!    and `kernel/arch/dreamcast/include/dc/maple/vmu.h:246–269,405–452,544–551`.
 //! 5. Sega, *Function Type Specifications FT0: Controller Function*,
 //!    revision 0.90, developer documentation.
 //! 6. Sega, *Maple Bus 1.0 Peripheral Hardware Specifications: Dreamcast
 //!    Controller*, revision 1.00, 21 May 1998, developer documentation.
 //! 7. `gyrovorbis/vmu-bios-disassembly` at
-//!    `33343542c051ec85c93835fc770c02b55c42a527`, `american_v1.05.s`
+//!    `33343542c051ec85c93835fc770c02b55c42a527`,
+//!    `tools/annotate/annotations.txt:287–312,385–461,473–532,1548–1554` and
+//!    `american_v1.05.s:630–890,959–1048,1051–1199,1201–1323,1331–1442,1451–1646,1652–1896,8659–8690`
 //!    (US VMU BIOS v1.05 analysis, MD5 `322054c6d7b7ea5fd0388eee7b636fb0`,
 //!    summarised in `docs/research/dc/maple.md`).
 

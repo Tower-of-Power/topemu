@@ -66,6 +66,8 @@ pub struct Console {
     pub profile: ConsoleProfile,
     pub ports: [Option<Controller>; PORTS],
     pub vmus: [[Option<Vmu>; SOCKETS]; PORTS],
+    /// ADR-0070 T2 unit tags of docked VMUs (zeros when empty or unnamed).
+    pub vmu_units: [[[u8; 32]; SOCKETS]; PORTS],
     pub schedule: Schedule,
     /// The motion of the drive that the schedule waits for.
     pub motion: Option<Motion>,
@@ -84,6 +86,9 @@ pub struct Console {
     pub aux_audio: AuxAudioBuffer,
     /// Whether the current run collects auxiliary PCM for delivery to an `AuxSink`.
     pub aux_collect: bool,
+    /// Keeps collected auxiliary PCM across `retain_fault_prefix` replay so the
+    /// retained prefix can be published once after the final cut is committed.
+    pub retain_aux: bool,
     /// Work space of the renderer: its input and its tiles.
     frozen: Vec<u8>,
     canvases: Vec<Canvas>,
@@ -98,6 +103,7 @@ impl Console {
             profile,
             ports: [None; PORTS],
             vmus: array::from_fn(|_| array::from_fn(|_| None)),
+            vmu_units: [[[0; 32]; SOCKETS]; PORTS],
             schedule: Schedule::power_on(),
             motion: None,
             discs,
@@ -109,6 +115,7 @@ impl Console {
             pending: Pending::default(),
             aux_audio: AuxAudioBuffer::new(),
             aux_collect: false,
+            retain_aux: false,
             frozen: vec![0; map::TEXTURE_RAM_LEN as usize],
             canvases: vec![Canvas::default(); JOBS * JOB_TILES],
         }

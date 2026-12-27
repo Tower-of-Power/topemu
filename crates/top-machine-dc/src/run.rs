@@ -216,13 +216,26 @@ pub trait DcExt {
         input: Option<ControllerCondition>,
     ) -> Result<(), HostError>;
 
-    /// Attaches, replaces or detaches a Visual Memory Unit in a controller
-    /// expansion socket (`DevicePath { port: 0..4, sockets: [1..=2, 0, 0] }`).
+    /// Attaches, replaces or detaches an unnamed Visual Memory Unit in a
+    /// controller expansion socket (`DevicePath { port: 0..4, sockets: [1..=2, 0, 0] }`).
     ///
     /// # Errors
     /// Refuses a non-socket path, a wrong-sized flash image, or a provisional
     /// machine.
     fn dc_set_vmu(&mut self, path: DevicePath, mount: VmuMount<'_>) -> Result<(), HostError>;
+
+    /// Attaches or replaces a Visual Memory Unit carrying ADR-0070 T2 unit tag
+    /// `unit` in a controller expansion socket.
+    ///
+    /// # Errors
+    /// Refuses a non-socket path, a wrong-sized flash image, or a provisional
+    /// machine.
+    fn dc_insert_vmu(
+        &mut self,
+        path: DevicePath,
+        unit: [u8; 32],
+        mount: VmuMount<'_>,
+    ) -> Result<(), HostError>;
 
     /// Sets the active-low buttons of the docked Visual Memory Unit at `path`.
     ///
@@ -255,7 +268,9 @@ pub trait DcExt {
         X::Obs: Rewind;
 
     /// Same as [`Self::run_dc_with_output`], plus canonical auxiliary-part
-    /// screens and mono speaker PCM into `aux` (`ADR-0078`).
+    /// screens and mono speaker PCM into `aux` (`ADR-0078`). Auxiliary output
+    /// stays provisional during the pass and is published once only after the
+    /// final cut (including any retained fault prefix) is committed.
     fn run_dc_with_aux<X: Exec>(
         &mut self,
         exec: &mut X,
@@ -368,7 +383,19 @@ where
         }
         Err(fault) => fault,
     };
-    match access.retain_fault_prefix(exec, &TABLE, recovery, &entry, from, fault) {
+    drop(pass);
+    access.with_auxiliary(|machine| machine.set_retain_aux(sinks.collect_aux));
+    let retained = access.retain_fault_prefix(exec, &TABLE, recovery, &entry, from, fault);
+    let publish = sinks.collect_aux && matches!(&retained, Ok((cut, _)) if *cut != from);
+    access.with_auxiliary(|machine| {
+        machine.set_retain_aux(false);
+        if publish {
+            machine.deliver_retained_aux(sinks.aux);
+        } else {
+            machine.clear_aux_audio();
+        }
+    });
+    match retained {
         Ok((cut, RunFault::UnknownHardware(evidence))) => {
             RunOutcome::UnknownHardware { cut, evidence }
         }
@@ -393,13 +420,22 @@ impl DcExt for System<Dc> {
     }
 
     fn dc_set_vmu(&mut self, path: DevicePath, mount: VmuMount<'_>) -> Result<(), HostError> {
+        self.dc_insert_vmu(path, [0; 32], mount)
+    }
+
+    fn dc_insert_vmu(
+        &mut self,
+        path: DevicePath,
+        unit: [u8; 32],
+        mount: VmuMount<'_>,
+    ) -> Result<(), HostError> {
         let Some((port, socket)) = vmu_slot(path) else {
             return Err(HostError::Path);
         };
         let cut = self.cut().edge;
         self.access(&owner::KEY).admit(|machine| {
             machine
-                .set_vmu_at(port, socket, cut, mount)
+                .set_vmu_at(port, socket, cut, unit, mount)
                 .map_err(HostError::from)
         })
     }

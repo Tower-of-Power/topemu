@@ -219,8 +219,10 @@ fn vmu_scalars_and_validation_survive_save_and_restore() {
     use crate::VmuMount;
 
     let mut dc = machine(ConsoleProfile::default(), 0x1B, 0);
+    let unit_a = [0xAA; 32];
+    let unit_b = [0xBB; 32];
     dc.set_controller(0, Some(top_maple::ControllerCondition::idle()));
-    dc.set_vmu(0, 0, VmuMount::Formatted).unwrap();
+    dc.insert_vmu(0, 0, unit_a, VmuMount::Formatted).unwrap();
     assert!(dc.set_vmu_buttons(0, 0, VmuButtons(!(VmuButtons::A | VmuButtons::UP))));
 
     let cut = Time::dc(Machine::normalize(20 * SAMPLE));
@@ -235,17 +237,40 @@ fn vmu_scalars_and_validation_survive_save_and_restore() {
 
     // A VMU scalar whose `at` disagrees with the cut must be refused.
     let mut wrong_cut = saved;
-    wrong_cut.vmu_1_1 = Some(VmuState::power_on(0, CivilTime::Y2000));
+    wrong_cut.vmu_1_1 = Some(VmuScalars {
+        vmu: VmuState::power_on(0, CivilTime::Y2000),
+        unit: unit_a,
+    });
     assert!(Machine::validate_cut(&wrong_cut, dc.config(), cut).is_err());
 
-    // Detach, restore scalars, and verify the VMU returns identically.
-    dc.next = cut.edge + 2 * CORE;
-    dc.set_vmu(0, 1, VmuMount::Formatted).unwrap();
-    assert_eq!(dc.vmu(0, 1).unwrap().state().at(), cut.edge);
-    Machine::validate_cut(&dc.scalars(), dc.config(), cut).unwrap();
+    // ADR-0070 T2–T3: `admits_file` enforces matching unit tags across all sockets.
+    assert_eq!(dc.admits_file(&saved), Ok(()));
+    dc.insert_vmu(0, 0, unit_b, VmuMount::Formatted).unwrap();
+    assert_eq!(
+        dc.admits_file(&saved),
+        Err(StateError::IncompatibleOption(OTHER_VMU))
+    );
     dc.set_vmu(0, 0, VmuMount::Empty).unwrap();
-    assert!(dc.vmu(0, 0).is_none());
+    assert_eq!(
+        dc.admits_file(&saved),
+        Err(StateError::IncompatibleOption(OTHER_VMU))
+    );
+
+    // Hot-plugging into a restored empty configuration with `next > cut` anchors to `cut`.
+    let mut empty_machine = machine(ConsoleProfile::default(), 0x1B, 0);
+    empty_machine.run_until(cut).unwrap();
+    empty_machine.next = cut.edge + 2 * CORE;
+    let empty_saved = empty_machine.scalars();
+    Machine::validate_cut(&empty_saved, empty_machine.config(), cut).unwrap();
+    let mut restored_empty = machine(ConsoleProfile::default(), 0x1B, 0);
+    restored_empty.load_scalars(&empty_saved);
+    restored_empty.set_vmu(0, 0, VmuMount::Formatted).unwrap();
+    assert_eq!(restored_empty.vmu(0, 0).unwrap().state().at(), cut.edge);
+    Machine::validate_cut(&restored_empty.scalars(), restored_empty.config(), cut).unwrap();
+
+    // Restore scalars and verify VMU, buttons, unit tag and screen return identically.
     dc.load_scalars(&saved);
+    assert_eq!(dc.vmu_unit(0, 0), Some(unit_a));
     assert!(dc.vmu(0, 1).is_none());
     let restored = dc.vmu(0, 0).unwrap();
     assert_eq!(

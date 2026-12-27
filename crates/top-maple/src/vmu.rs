@@ -29,6 +29,7 @@
 //! | `02` All status | — | 0 | `06` status + 80-byte extension (48 words) |
 //! | `03` Device reset | — | 0 | `07` ack, returns to waiting mode |
 //! | `04` Device kill | — | 0 | `07` ack, silent until port reset |
+//! | `FC` Request resend | — | 0 | rebuilds previous reply without side effects (`single-source` \[7]) |
 //! | `0A` Get media info | `FT1` | `2` (`F`, partition) | `08` (7 words) or `FB` file error |
 //! | `0B` Block read | `FT1` | `2` (`F`, `L`) | `08` (130 words) or `FB` file error |
 //! | `0C` Block write | `FT1` | `34` (`F`, `L`, 128 B) | `07` ack; errors deferred to `0D` |
@@ -46,7 +47,8 @@
 //! 1. **Lifecycle.** After power-on, port reset or device reset the unit stays
 //!    silent until `DeviceRequest` (`01`). After `DeviceKill` (`04`) it stays
 //!    silent until a port reset (`Pattern::Reset`). A port reset also clears
-//!    the `LCD`, icons, write staging and buzzer (`consensus` \[2]\[7]).
+//!    the `LCD`, icons, write staging and buzzer while keeping the battery-
+//!    backed calendar (`consensus` \[2]\[7]).
 //! 2. **Deferred `FT1` write completion (`U-5270`).** Each `BlockWrite` phase
 //!    (`0..=3`, 128 bytes each) acknowledges with `07` before reporting errors.
 //!    Errors accumulate across the sequence and are reported by `GetLastError`
@@ -55,8 +57,8 @@
 //!    (2), verify failure (3) and length (4). The 512-byte staged block commits
 //!    to flash only when `GetLastError` succeeds with zero errors, preserving
 //!    the firmware distinction between acknowledgement and persistence. Status,
-//!    media-info and block-read requests reset the expected phase to zero
-//!    (`single-source` \[7]).
+//!    media-info (both `FT1` and `FT2`) and `FT1` block-read queries reset the
+//!    expected phase and staging state (`single-source` \[7]).
 //! 3. **Media info from formatted root block.** When block 255 begins with
 //!    sixteen `0x55` bytes, bytes `6..=23` of the `FT1` media-info record are
 //!    copied from root block offsets `0x46..=0x57`; otherwise the US v1.05
@@ -68,28 +70,32 @@
 //!    rotate it upright without altering the canonical `AUX1` digest
 //!    (`consensus` \[4]\[7]).
 //! 5. **Calendar and buttons.** The calendar advances strictly from emulated
-//!    [`DcTimebase`] ticks (never host wall-clock time). `FT3` reads emit zero
-//!    for the trailing weekday byte and writes ignore it (`single-source` \[7]).
+//!    [`DcTimebase`] ticks (never host wall-clock time) and survives console
+//!    power cycling (`ADR-0069` A2, O4). `FT3` reads emit zero for the
+//!    trailing weekday byte and writes ignore it (`single-source` \[7]).
 //!    `FT3` `GetCondition` returns active-low bits `0..=5` (`Up`, `Down`,
 //!    `Left`, `Right`, `A`, `B`) with `Mode` and `Sleep` forced high (`1`,
 //!    released) and the trailing three bytes zero (`consensus` \[4]\[7]).
-//! 6. **Piezo `PWM` buzzer (`ADR-0078` §4).** Docked mode runs the `LC86K87`
-//!    6 MHz ceramic clock with `OCR` divider 1/6 (`1 MHz` `T1L` tick) and
-//!    `T1LR = 255 - period`, `T1LC = T1LR + compare` from the first two LE
-//!    bytes of the `FT3` `SetCondition` sound word (`consensus` \[4]\[7]). One
-//!    48 kHz host audio sample spans exactly `125` ceramic clock cycles
-//!    (`6_000_000 / 48_000 = 125`, `125 * 67_032 = DcTimebase::HOST_SAMPLE`).
-//!    Each active sample integrates the exact `high_cycles / 125` duty over
-//!    those 125 cycles in integer arithmetic, emitting mono PCM on the host
-//!    48 kHz grid via [`AuxSink::aux_audio`] without touching console `AUD1`.
-//!    Silence (`period == 0`, `compare == 0`, or `compare > period`) emits no
-//!    audio batches.
+//! 6. **Piezo `PWM` buzzer (`ADR-0078` §4).** Docked mode selects the
+//!    `LC86K87` 6 MHz ceramic clock with `OCR` divider 1/6 (`1 MHz` `T1L`
+//!    tick, `single-source` \[7]) and `T1LR = 255 - period`,
+//!    `T1LC = T1LR + compare` from the first two LE bytes of the `FT3`
+//!    `SetCondition` sound word (`consensus` \[4]\[7]). One 48 kHz host audio
+//!    sample spans exactly `125` ceramic cycles of `67_032` host ticks each
+//!    (`125 * 67_032 = DcTimebase::HOST_SAMPLE`). The oscillator advances
+//!    strictly to the requested tick `at`, retaining partial-sample integration
+//!    in [`State`] across mid-sample cuts, commands and savestates, and emits
+//!    each sample only once all 125 ceramic cycles have elapsed. Sound word
+//!    `00 00` silences the buzzer (`consensus` \[4]\[7]); `period == 0`,
+//!    `compare == 0`, or `compare > period` likewise keep the output silent
+//!    (`single-source` \[7]) and emit no batches for fully silent samples.
 //! 7. **Flash access icon.** Annunciator bit 3 ([`ICON_FLASH`]) asserts while
 //!    an `FT1` block write sequence is open and clears on `GetLastError` or
 //!    write-state reset (`single-source` \[7]).
-//! 8. **Wire retransmit (`FC`).** Because `top-maple` delivers whole frames
-//!    without wire bit errors, host `RequestResend` (`FC`) is answered with
-//!    `UnknownCommand` (`FD`).
+//! 8. **Host `RequestResend` (`FC`).** A running US v1.05 VMU responds to host
+//!    `RequestResend` (`FC`) by rebuilding its previous reply without repeating
+//!    write side effects (`single-source` \[7]). The compact reply context is
+//!    retained in [`State`] across savestates and cleared on reset/kill.
 //!
 //! ## Known unknowns
 //!
@@ -144,6 +150,15 @@ pub const ICON_FLASH: u8 = 1 << 3;
 
 /// Auxiliary speaker PCM sample rate in Hz (host audio grid).
 pub const AUDIO_RATE: u32 = 48_000;
+/// Host [`DcTimebase`] ticks per single 6 MHz docked ceramic clock cycle.
+pub const CERAMIC_TICK: u64 = 67_032;
+/// Docked 6 MHz ceramic clock cycles per 48 kHz host audio sample.
+pub const CERAMIC_CYCLES_PER_SAMPLE: u16 = 125;
+
+const _: () = {
+    assert!(CERAMIC_TICK * 6_000_000 == DcTimebase::TICKS_PER_SECOND);
+    assert!(CERAMIC_TICK * (CERAMIC_CYCLES_PER_SAMPLE as u64) == DcTimebase::HOST_SAMPLE);
+};
 
 /// Function definition word for `FT3` (timer / clock / keys / buzzer).
 /// Consensus \[4]\[7].
@@ -183,13 +198,24 @@ const SUBTICKS_END: u64 = DcTimebase::TICKS_PER_SECOND;
 const ICONS_END: u8 = 1 << ICON_COUNT;
 /// Exclusive upper bound for the 1/6 `LC86K87` docked `T1L` prescaler phase.
 const BUZZER_DIV_END: u8 = 6;
+/// Inclusive lower bound for partial-sample PWM accumulator (`-124..=124`).
+const BUZZER_ACCUM_MIN: i16 = -124;
+/// Exclusive upper bound for partial-sample PWM accumulator (`-124..125`).
+const BUZZER_ACCUM_END: i16 = 125;
 /// Exclusive upper bound for `expected_phase` (`0..=4`).
 const PHASE_END: u8 = WRITE_PHASES + 1;
+/// Block count as `u16` for bounds checks without casts.
+const BLOCKS_U16: u16 = 256;
+
+/// Valid error bits accumulated during `FT1` `BlockWrite` staging.
+const FT1_WRITE_ERR_MASK: u8 = ERR_PARTITION | ERR_PHASE | ERR_BLOCK | ERR_LENGTH;
+/// Valid error bits in an `FT1` `FileError` reply.
+const FT1_REPLY_ERR_MASK: u8 = FT1_WRITE_ERR_MASK | ERR_VERIFY;
+/// Valid error bits in an `FT2` `LcdError` reply.
+const FT2_ERR_MASK: u8 = ERR_PARTITION | ERR_PHASE | ERR_BLOCK | ERR_LENGTH;
 
 /// Bytes in the `AllStatusRequest` free-status extension (20 words).
 const FREE_STATUS_BYTES: usize = 80;
-/// Ceramic clock cycles (6 MHz) in one 48 kHz host audio sample.
-const CERAMIC_CYCLES_PER_SAMPLE: u32 = 125;
 /// Peak signed mono PCM amplitude of the piezo buzzer.
 const BUZZER_AMPLITUDE: i32 = 4_096;
 /// Root block index in standard 128 KiB VMU flash.
@@ -367,14 +393,54 @@ enum Mode {
 
 pod_enum!(Mode: u8 { Waiting = 0, Running = 1, Killed = 2 });
 
+/// Kind of the previous Maple reply rebuilt on host `RequestResend` (`FC`,
+/// quirk 8).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+enum LastReplyKind {
+    /// No previous reply (before `DeviceRequest` or after reset/kill).
+    #[default]
+    None = 0,
+    DeviceStatus = 1,
+    DeviceAllStatus = 2,
+    Ack = 3,
+    Ft1MediaInfo = 4,
+    Ft1BlockRead = 5,
+    Ft2MediaInfo = 6,
+    Ft3Condition = 7,
+    Ft3Calendar = 8,
+    FileError = 9,
+    LcdError = 10,
+    FunctionNotSupported = 11,
+    UnknownCommand = 12,
+    RequestResend = 13,
+}
+
+pod_enum!(LastReplyKind: u8 {
+    None = 0,
+    DeviceStatus = 1,
+    DeviceAllStatus = 2,
+    Ack = 3,
+    Ft1MediaInfo = 4,
+    Ft1BlockRead = 5,
+    Ft2MediaInfo = 6,
+    Ft3Condition = 7,
+    Ft3Calendar = 8,
+    FileError = 9,
+    LcdError = 10,
+    FunctionNotSupported = 11,
+    UnknownCommand = 12,
+    RequestResend = 13,
+});
+
 /// Serialisable scalar state of a protocol-level Visual Memory Unit
-/// (savestate chunk `DCVM`, path `[5, port, socket, 0]`).
+/// (embedded in savestate chunk `DCVM`, path `[5, port, socket, 0]`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct State {
     mode: Mode,
     /// Last host tick to which calendar and buzzer have been caught up.
     at: u64,
-    /// Next 48 kHz host audio grid sample index.
+    /// Next 48 kHz host audio grid sample index (`at / HOST_SAMPLE`).
     next_sample: u64,
     /// Emulated civil calendar in whole seconds since `1970-01-01 00:00:00`.
     calendar_seconds: u64,
@@ -396,6 +462,12 @@ pub struct State {
     buzzer_counter: u8,
     /// Current 1/6 docked ceramic clock prescaler phase (`0..6`).
     buzzer_div: u8,
+    /// Signed sum of active ceramic cycles (`+1` high, `-1` low) in the
+    /// current incomplete 48 kHz sample (`-124..=124`).
+    buzzer_accum: i16,
+    /// Whether at least one ceramic cycle in the current incomplete sample had
+    /// the buzzer actively switching.
+    sample_active: bool,
     /// Whether an `FT1` 4-phase block write sequence is open.
     write_active: bool,
     /// Next expected `FT1` write phase (`0..=4`).
@@ -406,6 +478,12 @@ pub struct State {
     write_errors: u8,
     /// 512-byte staging buffer for the four 128-byte write phases.
     write_stage: [u8; BLOCK_BYTES],
+    /// Kind of previous reply for host `RequestResend` (`FC`).
+    last_reply_kind: LastReplyKind,
+    /// First auxiliary context word for rebuilding the previous reply.
+    last_reply_w0: u32,
+    /// Second auxiliary context word for rebuilding the previous reply.
+    last_reply_w1: u32,
 }
 
 pod_struct!(State {
@@ -422,11 +500,16 @@ pod_struct!(State {
     11 => buzzer_compare: u8,
     12 => buzzer_counter: u8,
     13 => buzzer_div: u8 => 0..BUZZER_DIV_END,
-    14 => write_active: bool,
-    15 => expected_phase: u8 => 0..PHASE_END,
-    16 => write_block: u16,
-    17 => write_errors: u8,
-    18 => write_stage: [u8; BLOCK_BYTES],
+    14 => buzzer_accum: i16 => BUZZER_ACCUM_MIN..BUZZER_ACCUM_END,
+    15 => sample_active: bool,
+    16 => write_active: bool,
+    17 => expected_phase: u8 => 0..PHASE_END,
+    18 => write_block: u16,
+    19 => write_errors: u8,
+    20 => write_stage: [u8; BLOCK_BYTES],
+    21 => last_reply_kind: LastReplyKind,
+    22 => last_reply_w0: u32,
+    23 => last_reply_w1: u32,
 });
 
 impl Default for State {
@@ -442,7 +525,7 @@ impl State {
         Self {
             mode: Mode::Waiting,
             at,
-            next_sample: at.div_ceil(DcTimebase::HOST_SAMPLE),
+            next_sample: at / DcTimebase::HOST_SAMPLE,
             calendar_seconds: date.seconds(),
             calendar_subticks: 0,
             buttons: Buttons::IDLE.wire_byte(),
@@ -453,11 +536,48 @@ impl State {
             buzzer_compare: 0,
             buzzer_counter: 0,
             buzzer_div: 0,
+            buzzer_accum: 0,
+            sample_active: false,
             write_active: false,
             expected_phase: 0,
             write_block: 0,
             write_errors: 0,
             write_stage: [0; BLOCK_BYTES],
+            last_reply_kind: LastReplyKind::None,
+            last_reply_w0: 0,
+            last_reply_w1: 0,
+        }
+    }
+
+    /// State after a console power cycle (`ADR-0069` A2, O4): preserves the
+    /// battery-backed calendar, fractional second phase and held buttons while
+    /// resetting volatile Maple, display, write and buzzer state to tick zero.
+    #[must_use]
+    pub const fn power_cycled(&self) -> Self {
+        Self {
+            mode: Mode::Waiting,
+            at: 0,
+            next_sample: 0,
+            calendar_seconds: self.calendar_seconds,
+            calendar_subticks: self.calendar_subticks,
+            buttons: self.buttons | Buttons::FORCED_RELEASED,
+            powered: true,
+            icons: 0,
+            lcd: [0; LCD_BYTES],
+            buzzer_period: 0,
+            buzzer_compare: 0,
+            buzzer_counter: 0,
+            buzzer_div: 0,
+            buzzer_accum: 0,
+            sample_active: false,
+            write_active: false,
+            expected_phase: 0,
+            write_block: 0,
+            write_errors: 0,
+            write_stage: [0; BLOCK_BYTES],
+            last_reply_kind: LastReplyKind::None,
+            last_reply_w0: 0,
+            last_reply_w1: 0,
         }
     }
 
@@ -467,22 +587,131 @@ impl State {
         self.at
     }
 
-    /// Checks cross-field invariants that a saved state must satisfy on load.
+    /// Checks cross-field invariants that a saved state must satisfy on load
+    /// (`ADR-0003` §2.2).
     #[must_use]
-    pub const fn is_valid(&self) -> bool {
+    pub fn is_valid(&self) -> bool {
+        let partial = (self.at / CERAMIC_TICK) % u64::from(CERAMIC_CYCLES_PER_SAMPLE);
+        let accum_abs = u64::from(self.buzzer_accum.unsigned_abs());
+        let sample_ok = if self.sample_active {
+            partial > 0 && accum_abs <= partial
+        } else {
+            self.buzzer_accum == 0
+        };
+        let buzzer_silent = self.buzzer_period == 0
+            && self.buzzer_compare == 0
+            && self.buzzer_counter == 0
+            && self.buzzer_div == 0;
+        let buzzer_running = self.buzzer_period != 0
+            && self.buzzer_compare != 0
+            && self.buzzer_compare <= self.buzzer_period
+            && self.buzzer_counter >= 255 - self.buzzer_period
+            && self.buzzer_div < BUZZER_DIV_END;
+        let buzzer_ok = match self.mode {
+            Mode::Running => buzzer_silent || buzzer_running,
+            Mode::Waiting | Mode::Killed => buzzer_silent,
+        };
+        let expected_icons = if self.write_active { ICON_FLASH } else { 0 };
+        let write_ok = if self.write_active {
+            let phase_and_block_ok = if self.expected_phase == 0 {
+                self.write_errors != 0
+            } else {
+                self.write_block < BLOCKS_U16
+            };
+            matches!(self.mode, Mode::Running)
+                && self.expected_phase < PHASE_END
+                && self.write_errors & !FT1_WRITE_ERR_MASK == 0
+                && phase_and_block_ok
+                && trailing_stage_zero(&self.write_stage, self.expected_phase)
+        } else {
+            self.expected_phase == 0
+                && self.write_block == 0
+                && self.write_errors == 0
+                && trailing_stage_zero(&self.write_stage, 0)
+        };
+        let reply_ok = match self.mode {
+            Mode::Waiting | Mode::Killed => {
+                matches!(self.last_reply_kind, LastReplyKind::None)
+                    && self.last_reply_w0 == 0
+                    && self.last_reply_w1 == 0
+            }
+            Mode::Running => {
+                last_reply_valid(self.last_reply_kind, self.last_reply_w0, self.last_reply_w1)
+            }
+        };
         self.calendar_seconds < CALENDAR_END
             && self.calendar_subticks < SUBTICKS_END
-            && self.icons < ICONS_END
+            && self.next_sample == self.at / DcTimebase::HOST_SAMPLE
+            && self.buttons & Buttons::FORCED_RELEASED == Buttons::FORCED_RELEASED
+            && self.powered
+            && self.icons == expected_icons
             && self.buzzer_div < BUZZER_DIV_END
-            && self.expected_phase < PHASE_END
-            && self.next_sample == self.at.div_ceil(DcTimebase::HOST_SAMPLE)
-            && (self.write_active || (self.expected_phase == 0 && self.write_errors == 0))
+            && sample_ok
+            && buzzer_ok
+            && write_ok
+            && reply_ok
     }
 
     /// Checks invariants against a machine cut tick `cut`.
     #[must_use]
-    pub const fn is_valid_at(&self, cut: u64) -> bool {
+    pub fn is_valid_at(&self, cut: u64) -> bool {
         self.is_valid() && self.at == cut
+    }
+}
+
+fn trailing_stage_zero(stage: &[u8; BLOCK_BYTES], expected_phase: u8) -> bool {
+    let used = usize::from(expected_phase) * PHASE_BYTES;
+    stage
+        .get(used..)
+        .is_some_and(|rest| rest.iter().all(|&b| b == 0))
+}
+
+fn last_reply_valid(kind: LastReplyKind, w0: u32, w1: u32) -> bool {
+    match kind {
+        LastReplyKind::None => false,
+        LastReplyKind::DeviceStatus
+        | LastReplyKind::DeviceAllStatus
+        | LastReplyKind::Ack
+        | LastReplyKind::Ft1MediaInfo
+        | LastReplyKind::Ft2MediaInfo
+        | LastReplyKind::FunctionNotSupported
+        | LastReplyKind::UnknownCommand
+        | LastReplyKind::RequestResend => w0 == 0 && w1 == 0,
+        LastReplyKind::Ft1BlockRead => {
+            let (partition, phase, block) = decode_location(w0);
+            w1 == 0 && partition == 0 && phase == 0 && block < BLOCKS_U16
+        }
+        LastReplyKind::Ft3Condition => {
+            let [buttons, b1, b2, b3] = w0.to_le_bytes();
+            w1 == 0
+                && buttons & Buttons::FORCED_RELEASED == Buttons::FORCED_RELEASED
+                && b1 == 0
+                && b2 == 0
+                && b3 == 0
+        }
+        LastReplyKind::Ft3Calendar => {
+            let [year_lo, year_hi, month, day] = w0.to_le_bytes();
+            let [hour, minute, second, weekday] = w1.to_le_bytes();
+            weekday == 0
+                && CivilTime::from_civil(&Civil {
+                    year: u16::from_le_bytes([year_lo, year_hi]),
+                    month,
+                    day,
+                    weekday: 0,
+                    hour,
+                    minute,
+                    second,
+                })
+                .is_some()
+        }
+        LastReplyKind::FileError => {
+            w1 == 0
+                && u8::try_from(w0)
+                    .is_ok_and(|flags| flags != 0 && flags & !FT1_REPLY_ERR_MASK == 0)
+        }
+        LastReplyKind::LcdError => {
+            w1 == 0 && u8::try_from(w0).is_ok_and(|flags| flags != 0 && flags & !FT2_ERR_MASK == 0)
+        }
     }
 }
 
@@ -506,6 +735,17 @@ impl Vmu {
     pub fn power_on(at: u64, date: CivilTime) -> Self {
         Self {
             state: State::power_on(at, date),
+            lcd_dots: [0; LCD_PIXELS],
+        }
+    }
+
+    /// Returns this unit after a console power cycle (`ADR-0069` A2, O4),
+    /// preserving its independent calendar and sub-second phase while resetting
+    /// volatile docked state to tick zero.
+    #[must_use]
+    pub fn power_cycled(&self) -> Self {
+        Self {
+            state: self.state.power_cycled(),
             lcd_dots: [0; LCD_PIXELS],
         }
     }
@@ -590,8 +830,9 @@ impl Vmu {
     }
 
     /// Handles a Maple port reset (`Pattern::Reset`): returns to waiting mode,
-    /// clears `LCD` and icons, cancels any open write, and silences the buzzer
-    /// while preserving calendar and button state (quirk 1).
+    /// clears `LCD` and icons, cancels any open write, clears retransmit
+    /// context and silences the buzzer while preserving calendar, partial
+    /// audio sample contribution and button state (quirk 1).
     pub fn port_reset(&mut self) {
         self.state.mode = Mode::Waiting;
         self.state.powered = true;
@@ -600,6 +841,7 @@ impl Vmu {
         self.lcd_dots.fill(0);
         self.silence_buzzer();
         self.reset_write_state();
+        self.clear_last_reply();
     }
 
     /// Handles one Maple frame using `flash` as the unit's 128 KiB storage.
@@ -623,40 +865,48 @@ impl Vmu {
             (Mode::Running, _) => {}
         }
         match command {
+            Some(Command::RequestResend) => {
+                if !payload.is_empty() {
+                    return Reply::RESEND;
+                }
+                self.rebuild_last_reply(out, flash.bytes())
+            }
             Some(Command::DeviceRequest) => {
                 if !payload.is_empty() {
+                    self.record_reply(LastReplyKind::RequestResend, 0, 0);
                     return Reply::RESEND;
                 }
                 self.handle_device_request(out)
             }
             Some(Command::AllStatusRequest) => {
                 if !payload.is_empty() {
+                    self.record_reply(LastReplyKind::RequestResend, 0, 0);
                     return Reply::RESEND;
                 }
                 self.reset_write_state();
-                put_words(out, 0, &self.info().to_words());
-                put_words(out, DEVICE_INFO_WORDS, &Self::free_status());
-                Reply {
-                    command: Command::DeviceAllStatus,
-                    words: 48,
-                }
+                self.record_reply(LastReplyKind::DeviceAllStatus, 0, 0);
+                self.encode_all_status(out)
             }
             Some(Command::DeviceReset) => {
                 if !payload.is_empty() {
+                    self.record_reply(LastReplyKind::RequestResend, 0, 0);
                     return Reply::RESEND;
                 }
                 self.state.mode = Mode::Waiting;
                 self.silence_buzzer();
                 self.reset_write_state();
+                self.clear_last_reply();
                 Reply::ACK
             }
             Some(Command::DeviceKill) => {
                 if !payload.is_empty() {
+                    self.record_reply(LastReplyKind::RequestResend, 0, 0);
                     return Reply::RESEND;
                 }
                 self.state.mode = Mode::Killed;
                 self.silence_buzzer();
                 self.reset_write_state();
+                self.clear_last_reply();
                 Reply::ACK
             }
             Some(
@@ -667,16 +917,72 @@ impl Vmu {
                 | Command::GetLastError
                 | Command::SetCondition),
             ) => self.handle_function_command(cmd, payload, out, flash),
-            _ => Reply::UNKNOWN,
+            _ => {
+                self.record_reply(LastReplyKind::UnknownCommand, 0, 0);
+                Reply::UNKNOWN
+            }
         }
     }
 
     fn handle_device_request(&mut self, out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
         self.reset_write_state();
+        self.record_reply(LastReplyKind::DeviceStatus, 0, 0);
+        self.encode_device_status(out)
+    }
+
+    fn encode_device_status(&self, out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
         put_words(out, 0, &self.info().to_words());
         Reply {
             command: Command::DeviceStatus,
             words: 28,
+        }
+    }
+
+    fn encode_all_status(&self, out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
+        put_words(out, 0, &self.info().to_words());
+        put_words(out, DEVICE_INFO_WORDS, &Self::free_status());
+        Reply {
+            command: Command::DeviceAllStatus,
+            words: 48,
+        }
+    }
+
+    fn rebuild_last_reply(&self, out: &mut [u32; MAX_PAYLOAD_WORDS], flash: &[u8]) -> Reply {
+        let (w0, w1) = (self.state.last_reply_w0, self.state.last_reply_w1);
+        match self.state.last_reply_kind {
+            LastReplyKind::None => Reply::UNKNOWN,
+            LastReplyKind::DeviceStatus => self.encode_device_status(out),
+            LastReplyKind::DeviceAllStatus => self.encode_all_status(out),
+            LastReplyKind::Ack => Reply::ACK,
+            LastReplyKind::Ft1MediaInfo => encode_ft1_media_info(out, flash),
+            LastReplyKind::Ft1BlockRead => encode_ft1_block_read(w0, out, flash),
+            LastReplyKind::Ft2MediaInfo => encode_ft2_media_info(out),
+            LastReplyKind::Ft3Condition => {
+                out[0] = FunctionSet::TIMER.to_wire();
+                out[1] = w0;
+                Reply {
+                    command: Command::DataTransfer,
+                    words: 2,
+                }
+            }
+            LastReplyKind::Ft3Calendar => {
+                out[0] = FunctionSet::TIMER.to_wire();
+                out[1] = w0;
+                out[2] = w1;
+                Reply {
+                    command: Command::DataTransfer,
+                    words: 3,
+                }
+            }
+            LastReplyKind::FileError => {
+                error_reply(Command::FileError, u8::try_from(w0).unwrap_or(0), out)
+            }
+            LastReplyKind::LcdError => {
+                error_reply(Command::LcdError, u8::try_from(w0).unwrap_or(0), out)
+            }
+            LastReplyKind::FunctionNotSupported => Reply::UNSUPPORTED,
+            LastReplyKind::UnknownCommand => Reply::UNKNOWN,
+            LastReplyKind::RequestResend => Reply::RESEND,
         }
     }
 
@@ -688,6 +994,7 @@ impl Vmu {
         flash: &mut F,
     ) -> Reply {
         let Some(&func_word) = payload.first() else {
+            self.record_reply(LastReplyKind::RequestResend, 0, 0);
             return Reply::RESEND;
         };
         let func = FunctionSet::from_wire(func_word);
@@ -702,13 +1009,16 @@ impl Vmu {
             (Command::GetLastError, FunctionSet::STORAGE) => {
                 self.ft1_get_last_error(payload, out, flash)
             }
-            (Command::GetMediaInfo, FunctionSet::LCD) => Self::ft2_get_media_info(payload, out),
+            (Command::GetMediaInfo, FunctionSet::LCD) => self.ft2_get_media_info(payload, out),
             (Command::BlockWrite, FunctionSet::LCD) => self.ft2_block_write(payload, out),
             (Command::GetCondition, FunctionSet::TIMER) => self.ft3_get_condition(payload, out),
             (Command::BlockRead, FunctionSet::TIMER) => self.ft3_block_read(payload, out),
             (Command::BlockWrite, FunctionSet::TIMER) => self.ft3_block_write(payload),
             (Command::SetCondition, FunctionSet::TIMER) => self.ft3_set_condition(payload),
-            _ => Reply::UNSUPPORTED,
+            _ => {
+                self.record_reply(LastReplyKind::FunctionNotSupported, 0, 0);
+                Reply::UNSUPPORTED
+            }
         }
     }
 
@@ -720,31 +1030,15 @@ impl Vmu {
     ) -> Reply {
         self.reset_write_state();
         if payload.len() != 2 {
+            self.record_reply(LastReplyKind::FileError, u32::from(ERR_LENGTH), 0);
             return error_reply(Command::FileError, ERR_LENGTH, out);
         }
         if payload[1] != 0 {
+            self.record_reply(LastReplyKind::FileError, u32::from(ERR_PARTITION), 0);
             return error_reply(Command::FileError, ERR_PARTITION, out);
         }
-        let mut record = [0u8; 24];
-        for (index, &halfword) in DEFAULT_MEDIA_INFO.iter().enumerate() {
-            let at = index * 2;
-            record[at..at + 2].copy_from_slice(&halfword.to_le_bytes());
-        }
-        let root_start = ROOT_BLOCK * BLOCK_BYTES;
-        if let Some(root) = flash
-            .get(root_start..root_start + BLOCK_BYTES)
-            .filter(|root| root[..16] == [0x55; 16])
-        {
-            record[6..24].copy_from_slice(&root[0x46..0x58]);
-        }
-        out[0] = FunctionSet::STORAGE.to_wire();
-        for (dst, chunk) in out[1..7].iter_mut().zip(record.chunks_exact(4)) {
-            *dst = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        }
-        Reply {
-            command: Command::DataTransfer,
-            words: 7,
-        }
+        self.record_reply(LastReplyKind::Ft1MediaInfo, 0, 0);
+        encode_ft1_media_info(out, flash)
     }
 
     fn ft1_block_read(
@@ -755,6 +1049,7 @@ impl Vmu {
     ) -> Reply {
         self.reset_write_state();
         let Some(&location) = payload.get(1) else {
+            self.record_reply(LastReplyKind::FileError, u32::from(ERR_LENGTH), 0);
             return error_reply(Command::FileError, ERR_LENGTH, out);
         };
         let (partition, phase, block) = decode_location(location);
@@ -772,21 +1067,16 @@ impl Vmu {
             errs |= ERR_BLOCK;
         }
         if errs != 0 {
+            self.record_reply(LastReplyKind::FileError, u32::from(errs), 0);
             return error_reply(Command::FileError, errs, out);
         }
-        let start = usize::from(block) * BLOCK_BYTES;
-        let Some(slice) = flash.get(start..start + BLOCK_BYTES) else {
-            return error_reply(Command::FileError, ERR_VERIFY, out);
-        };
-        out[0] = FunctionSet::STORAGE.to_wire();
-        out[1] = location;
-        for (dst, chunk) in out[2..130].iter_mut().zip(slice.chunks_exact(4)) {
-            *dst = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let reply = encode_ft1_block_read(location, out, flash);
+        if reply.command == Command::DataTransfer {
+            self.record_reply(LastReplyKind::Ft1BlockRead, location, 0);
+        } else {
+            self.record_reply(LastReplyKind::FileError, u32::from(ERR_VERIFY), 0);
         }
-        Reply {
-            command: Command::DataTransfer,
-            words: 130,
-        }
+        reply
     }
 
     fn ft1_block_write(&mut self, payload: &[u32]) -> Reply {
@@ -798,6 +1088,7 @@ impl Vmu {
                 self.state.write_errors = 0;
             }
             self.state.write_errors |= ERR_LENGTH;
+            self.record_reply(LastReplyKind::Ack, 0, 0);
             return Reply::ACK;
         };
         let (partition, phase, block) = decode_location(location);
@@ -829,6 +1120,7 @@ impl Vmu {
             }
             self.state.expected_phase += 1;
         }
+        self.record_reply(LastReplyKind::Ack, 0, 0);
         Reply::ACK
     }
 
@@ -864,17 +1156,22 @@ impl Vmu {
         let staged = self.state.write_stage;
         self.reset_write_state();
         if errs != 0 {
+            self.record_reply(LastReplyKind::FileError, u32::from(errs), 0);
             return error_reply(Command::FileError, errs, out);
         }
         let offset = usize::from(target_block) * BLOCK_BYTES;
         if !flash.write_bytes(offset, &staged) {
+            self.record_reply(LastReplyKind::FileError, u32::from(ERR_VERIFY), 0);
             return error_reply(Command::FileError, ERR_VERIFY, out);
         }
+        self.record_reply(LastReplyKind::Ack, 0, 0);
         Reply::ACK
     }
 
-    fn ft2_get_media_info(payload: &[u32], out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
+    fn ft2_get_media_info(&mut self, payload: &[u32], out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
+        self.reset_write_state();
         let Some(&location) = payload.get(1) else {
+            self.record_reply(LastReplyKind::LcdError, u32::from(ERR_LENGTH), 0);
             return error_reply(Command::LcdError, ERR_LENGTH, out);
         };
         let (partition, phase, block) = decode_location(location);
@@ -892,18 +1189,16 @@ impl Vmu {
             errs |= ERR_BLOCK;
         }
         if errs != 0 {
+            self.record_reply(LastReplyKind::LcdError, u32::from(errs), 0);
             return error_reply(Command::LcdError, errs, out);
         }
-        out[0] = FunctionSet::LCD.to_wire();
-        out[1] = u32::from_le_bytes([0x2F, 0x1F, 0x10, 0x02]);
-        Reply {
-            command: Command::DataTransfer,
-            words: 2,
-        }
+        self.record_reply(LastReplyKind::Ft2MediaInfo, 0, 0);
+        encode_ft2_media_info(out)
     }
 
     fn ft2_block_write(&mut self, payload: &[u32], out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
         let Some(&location) = payload.get(1) else {
+            self.record_reply(LastReplyKind::LcdError, u32::from(ERR_LENGTH), 0);
             return error_reply(Command::LcdError, ERR_LENGTH, out);
         };
         let (partition, phase, block) = decode_location(location);
@@ -921,6 +1216,7 @@ impl Vmu {
             errs |= ERR_BLOCK;
         }
         if errs != 0 {
+            self.record_reply(LastReplyKind::LcdError, u32::from(errs), 0);
             return error_reply(Command::LcdError, errs, out);
         }
         for (dst, &word) in self.state.lcd.chunks_exact_mut(4).zip(&payload[2..50]) {
@@ -928,30 +1224,38 @@ impl Vmu {
         }
         self.state.powered = true;
         self.unpack_lcd();
+        self.record_reply(LastReplyKind::Ack, 0, 0);
         Reply::ACK
     }
 
-    fn ft3_get_condition(&self, payload: &[u32], out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
+    fn ft3_get_condition(&mut self, payload: &[u32], out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
         if payload.len() != 1 {
+            self.record_reply(LastReplyKind::RequestResend, 0, 0);
             return Reply::RESEND;
         }
+        let word = u32::from_le_bytes([self.state.buttons | Buttons::FORCED_RELEASED, 0, 0, 0]);
         out[0] = FunctionSet::TIMER.to_wire();
-        out[1] = u32::from_le_bytes([self.state.buttons | Buttons::FORCED_RELEASED, 0, 0, 0]);
+        out[1] = word;
+        self.record_reply(LastReplyKind::Ft3Condition, word, 0);
         Reply {
             command: Command::DataTransfer,
             words: 2,
         }
     }
 
-    fn ft3_block_read(&self, payload: &[u32], out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
+    fn ft3_block_read(&mut self, payload: &[u32], out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
         if payload.len() != 2 || payload[1] != 0 {
+            self.record_reply(LastReplyKind::RequestResend, 0, 0);
             return Reply::RESEND;
         }
         let civil = self.calendar().civil();
         let [year_lo, year_hi] = civil.year.to_le_bytes();
+        let w0 = u32::from_le_bytes([year_lo, year_hi, civil.month, civil.day]);
+        let w1 = u32::from_le_bytes([civil.hour, civil.minute, civil.second, 0]);
         out[0] = FunctionSet::TIMER.to_wire();
-        out[1] = u32::from_le_bytes([year_lo, year_hi, civil.month, civil.day]);
-        out[2] = u32::from_le_bytes([civil.hour, civil.minute, civil.second, 0]);
+        out[1] = w0;
+        out[2] = w1;
+        self.record_reply(LastReplyKind::Ft3Calendar, w0, w1);
         Reply {
             command: Command::DataTransfer,
             words: 3,
@@ -960,6 +1264,7 @@ impl Vmu {
 
     fn ft3_block_write(&mut self, payload: &[u32]) -> Reply {
         if payload.len() != 4 || payload[1] != 0 {
+            self.record_reply(LastReplyKind::RequestResend, 0, 0);
             return Reply::RESEND;
         }
         let [year_lo, year_hi, month, day] = payload[2].to_le_bytes();
@@ -974,27 +1279,41 @@ impl Vmu {
             second,
         };
         let Some(time) = CivilTime::from_civil(&civil) else {
+            self.record_reply(LastReplyKind::RequestResend, 0, 0);
             return Reply::RESEND;
         };
         self.state.calendar_seconds = time.seconds();
         self.state.calendar_subticks = 0;
+        self.record_reply(LastReplyKind::Ack, 0, 0);
         Reply::ACK
     }
 
     fn ft3_set_condition(&mut self, payload: &[u32]) -> Reply {
         if payload.len() != 2 {
+            self.record_reply(LastReplyKind::RequestResend, 0, 0);
             return Reply::RESEND;
         }
         let [period, compare, _, _] = payload[1].to_le_bytes();
-        self.state.buzzer_period = period;
-        self.state.buzzer_compare = compare;
-        self.state.buzzer_div = 0;
-        self.state.buzzer_counter = if self.buzzer_active() {
-            255 - period
+        if period != 0 && compare != 0 && compare <= period {
+            self.state.buzzer_period = period;
+            self.state.buzzer_compare = compare;
+            self.state.buzzer_div = 0;
+            self.state.buzzer_counter = 255 - period;
         } else {
-            0
-        };
+            self.silence_buzzer();
+        }
+        self.record_reply(LastReplyKind::Ack, 0, 0);
         Reply::ACK
+    }
+
+    const fn record_reply(&mut self, kind: LastReplyKind, w0: u32, w1: u32) {
+        self.state.last_reply_kind = kind;
+        self.state.last_reply_w0 = w0;
+        self.state.last_reply_w1 = w1;
+    }
+
+    const fn clear_last_reply(&mut self) {
+        self.record_reply(LastReplyKind::None, 0, 0);
     }
 
     fn reset_write_state(&mut self) {
@@ -1035,13 +1354,15 @@ impl Vmu {
             .min(CivilTime::MAX.seconds());
     }
 
-    fn step_buzzer_sample(&mut self) -> i16 {
+    fn step_buzzer_cycles(&mut self, cycles: u64) {
         let reload = 255 - self.state.buzzer_period;
         let compare = reload.saturating_add(self.state.buzzer_compare);
-        let mut high_cycles: i32 = 0;
-        for _ in 0..CERAMIC_CYCLES_PER_SAMPLE {
+        let mut accum = i32::from(self.state.buzzer_accum);
+        for _ in 0..cycles {
             if self.state.buzzer_counter >= compare {
-                high_cycles += 1;
+                accum += 1;
+            } else {
+                accum -= 1;
             }
             self.state.buzzer_div += 1;
             if self.state.buzzer_div >= BUZZER_DIV_END {
@@ -1053,9 +1374,16 @@ impl Vmu {
                 }
             }
         }
-        let span = i32::try_from(CERAMIC_CYCLES_PER_SAMPLE).unwrap_or(125);
-        let centered = 2 * high_cycles - span;
-        i16::try_from((centered * BUZZER_AMPLITUDE) / span).unwrap_or(0)
+        self.state.buzzer_accum = i16::try_from(accum).unwrap_or(0);
+        self.state.sample_active = true;
+    }
+
+    fn finish_partial_sample(&mut self) -> i16 {
+        let span = i32::from(CERAMIC_CYCLES_PER_SAMPLE);
+        let sample = (i32::from(self.state.buzzer_accum) * BUZZER_AMPLITUDE) / span;
+        self.state.buzzer_accum = 0;
+        self.state.sample_active = false;
+        i16::try_from(sample).unwrap_or(0)
     }
 
     /// 80-byte free-status extension returned by `AllStatusRequest` (US v1.05).
@@ -1084,33 +1412,69 @@ impl AuxPart for Vmu {
         if at <= self.state.at {
             return;
         }
-        let delta = at - self.state.at;
-        self.advance_calendar(delta);
+        let old_at = self.state.at;
+        self.advance_calendar(at - old_at);
         self.state.at = at;
 
-        let target_samples = at.div_ceil(DcTimebase::HOST_SAMPLE);
-        if target_samples <= self.state.next_sample {
-            return;
-        }
+        let target_samples = at / DcTimebase::HOST_SAMPLE;
         if !self.buzzer_active() {
+            if self.state.sample_active && target_samples > self.state.next_sample {
+                let sample = self.finish_partial_sample();
+                let first = self.state.next_sample;
+                self.state.next_sample = first + 1;
+                sink.aux_audio(AuxAudioBatch {
+                    path,
+                    first,
+                    rate: AUDIO_RATE,
+                    samples: &[sample],
+                });
+            }
             self.state.next_sample = target_samples;
             return;
         }
+
+        let old_cycles = old_at / CERAMIC_TICK;
+        let new_cycles = at / CERAMIC_TICK;
+        let mut remaining = new_cycles - old_cycles;
+        if remaining == 0 {
+            return;
+        }
+
+        let span = u64::from(CERAMIC_CYCLES_PER_SAMPLE);
+        let mut pos_in_sample = old_cycles % span;
         let mut chunk = [0_i16; 256];
-        while self.state.next_sample < target_samples {
-            let first = self.state.next_sample;
-            let remaining = target_samples - first;
-            let cap = u64::try_from(chunk.len()).unwrap_or(256);
-            let count = usize::try_from(remaining.min(cap)).unwrap_or(chunk.len());
-            for sample in &mut chunk[..count] {
-                *sample = self.step_buzzer_sample();
+        let mut chunk_first = self.state.next_sample;
+        let mut chunk_len = 0usize;
+
+        while remaining > 0 {
+            let need = span - pos_in_sample;
+            let step = remaining.min(need);
+            self.step_buzzer_cycles(step);
+            remaining -= step;
+            pos_in_sample += step;
+            if pos_in_sample == span {
+                pos_in_sample = 0;
+                chunk[chunk_len] = self.finish_partial_sample();
+                chunk_len += 1;
+                self.state.next_sample += 1;
+                if chunk_len == chunk.len() {
+                    sink.aux_audio(AuxAudioBatch {
+                        path,
+                        first: chunk_first,
+                        rate: AUDIO_RATE,
+                        samples: &chunk[..chunk_len],
+                    });
+                    chunk_first = self.state.next_sample;
+                    chunk_len = 0;
+                }
             }
-            self.state.next_sample = first + u64::try_from(count).unwrap_or(0);
+        }
+        if chunk_len > 0 {
             sink.aux_audio(AuxAudioBatch {
                 path,
-                first,
+                first: chunk_first,
                 rate: AUDIO_RATE,
-                samples: &chunk[..count],
+                samples: &chunk[..chunk_len],
             });
         }
     }
@@ -1123,6 +1487,55 @@ impl AuxPart for Vmu {
             icons: u32::from(self.state.icons),
             pixels: &self.lcd_dots,
         }
+    }
+}
+
+fn encode_ft1_media_info(out: &mut [u32; MAX_PAYLOAD_WORDS], flash: &[u8]) -> Reply {
+    let mut record = [0u8; 24];
+    for (index, &halfword) in DEFAULT_MEDIA_INFO.iter().enumerate() {
+        let at = index * 2;
+        record[at..at + 2].copy_from_slice(&halfword.to_le_bytes());
+    }
+    let root_start = ROOT_BLOCK * BLOCK_BYTES;
+    if let Some(root) = flash
+        .get(root_start..root_start + BLOCK_BYTES)
+        .filter(|root| root[..16] == [0x55; 16])
+    {
+        record[6..24].copy_from_slice(&root[0x46..0x58]);
+    }
+    out[0] = FunctionSet::STORAGE.to_wire();
+    for (dst, chunk) in out[1..7].iter_mut().zip(record.chunks_exact(4)) {
+        *dst = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    }
+    Reply {
+        command: Command::DataTransfer,
+        words: 7,
+    }
+}
+
+fn encode_ft1_block_read(location: u32, out: &mut [u32; MAX_PAYLOAD_WORDS], flash: &[u8]) -> Reply {
+    let (_, _, block) = decode_location(location);
+    let start = usize::from(block) * BLOCK_BYTES;
+    let Some(slice) = flash.get(start..start + BLOCK_BYTES) else {
+        return error_reply(Command::FileError, ERR_VERIFY, out);
+    };
+    out[0] = FunctionSet::STORAGE.to_wire();
+    out[1] = location;
+    for (dst, chunk) in out[2..130].iter_mut().zip(slice.chunks_exact(4)) {
+        *dst = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    }
+    Reply {
+        command: Command::DataTransfer,
+        words: 130,
+    }
+}
+
+fn encode_ft2_media_info(out: &mut [u32; MAX_PAYLOAD_WORDS]) -> Reply {
+    out[0] = FunctionSet::LCD.to_wire();
+    out[1] = u32::from_le_bytes([0x2F, 0x1F, 0x10, 0x02]);
+    Reply {
+        command: Command::DataTransfer,
+        words: 2,
     }
 }
 

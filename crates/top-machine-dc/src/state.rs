@@ -33,6 +33,7 @@ use top_state::file::{
 use top_state::{MachineIdentity, MemBlock, Pod, Put, StateError, Stateful, xxh64};
 use top_time::{DcTimebase, Time};
 
+use crate::console::{PORTS, SOCKETS};
 use crate::disc::Disc;
 use crate::machine::Machine;
 use crate::output::{Beam, Sound as Output};
@@ -40,7 +41,7 @@ use crate::schedule::{self, CORE, Schedule};
 use crate::{BEHAVIOUR_EPOCH, MACHINE_TAG, TIE_REVISION};
 
 const BOARD_CHUNK: [u8; 4] = *b"DCBD";
-const BOARD_VERSION: u16 = 1;
+const BOARD_VERSION: u16 = 2;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"Dreamcast; 16 MiB main RAM, 8 MiB texture RAM, 2 MiB sound RAM, 128 KiB flash ROM, 2 MiB boot ROM, GD-ROM drive, controllers in four ports with two expansion sockets each";
 /// More core clocks than any step takes.
@@ -178,6 +179,9 @@ struct BoardScalars {
     step: u64,
     #[id(4)]
     schedule: Schedule,
+    /// The published cut of the machine.
+    #[id(5)]
+    cut: u64,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -211,6 +215,27 @@ struct SoundScalars {
     chip: SoundState,
     #[id(2)]
     clock: Clock,
+}
+
+/// A docked Visual Memory Unit and its ADR-0070 T2 unit tag.
+#[derive(Clone, Copy, Default, Pod)]
+struct VmuScalars {
+    #[id(1)]
+    vmu: VmuState,
+    /// Its unit tag, zeros for a VMU that the host did not name (ADR-0070 T2).
+    #[id(2)]
+    unit: [u8; 32],
+}
+
+/// Why a state file is refused that was saved with other VMUs in the sockets.
+pub const OTHER_VMU: &str = "Visual Memory Unit";
+
+impl Scalars {
+    /// The ADR-0070 T2 unit tag of each expansion socket across all four ports.
+    #[must_use]
+    pub fn vmus(&self) -> [[Option<[u8; 32]>; SOCKETS]; PORTS] {
+        vmu_states(self).map(|port| port.map(|slot| slot.map(|slot| slot.unit)))
+    }
 }
 
 /// Every scalar of the machine, one instance per unit.
@@ -247,21 +272,21 @@ pub struct Scalars {
     #[id(15)]
     disc: Disc,
     #[id(16)]
-    vmu_1_1: Option<VmuState>,
+    vmu_1_1: Option<VmuScalars>,
     #[id(17)]
-    vmu_1_2: Option<VmuState>,
+    vmu_1_2: Option<VmuScalars>,
     #[id(18)]
-    vmu_2_1: Option<VmuState>,
+    vmu_2_1: Option<VmuScalars>,
     #[id(19)]
-    vmu_2_2: Option<VmuState>,
+    vmu_2_2: Option<VmuScalars>,
     #[id(20)]
-    vmu_3_1: Option<VmuState>,
+    vmu_3_1: Option<VmuScalars>,
     #[id(21)]
-    vmu_3_2: Option<VmuState>,
+    vmu_3_2: Option<VmuScalars>,
     #[id(22)]
-    vmu_4_1: Option<VmuState>,
+    vmu_4_1: Option<VmuScalars>,
     #[id(23)]
-    vmu_4_2: Option<VmuState>,
+    vmu_4_2: Option<VmuScalars>,
 }
 
 macro_rules! instances {
@@ -283,17 +308,17 @@ macro_rules! instances {
         $visit!(drive, DriveState, [4, 0, 0, 0], *b"DCGD", 1_u16);
         $visit!(disc, Disc, [4, 1, 0, 0], *b"DCDK", 1_u16);
         $visit!(port_1, Option<Controller>, [5, 1, 0, 0], *b"DCCT", 1_u16);
-        $visit!(vmu_1_1, Option<VmuState>, [5, 1, 1, 0], *b"DCVM", 1_u16);
-        $visit!(vmu_1_2, Option<VmuState>, [5, 1, 2, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_1_1, Option<VmuScalars>, [5, 1, 1, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_1_2, Option<VmuScalars>, [5, 1, 2, 0], *b"DCVM", 1_u16);
         $visit!(port_2, Option<Controller>, [5, 2, 0, 0], *b"DCCT", 1_u16);
-        $visit!(vmu_2_1, Option<VmuState>, [5, 2, 1, 0], *b"DCVM", 1_u16);
-        $visit!(vmu_2_2, Option<VmuState>, [5, 2, 2, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_2_1, Option<VmuScalars>, [5, 2, 1, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_2_2, Option<VmuScalars>, [5, 2, 2, 0], *b"DCVM", 1_u16);
         $visit!(port_3, Option<Controller>, [5, 3, 0, 0], *b"DCCT", 1_u16);
-        $visit!(vmu_3_1, Option<VmuState>, [5, 3, 1, 0], *b"DCVM", 1_u16);
-        $visit!(vmu_3_2, Option<VmuState>, [5, 3, 2, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_3_1, Option<VmuScalars>, [5, 3, 1, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_3_2, Option<VmuScalars>, [5, 3, 2, 0], *b"DCVM", 1_u16);
         $visit!(port_4, Option<Controller>, [5, 4, 0, 0], *b"DCCT", 1_u16);
-        $visit!(vmu_4_1, Option<VmuState>, [5, 4, 1, 0], *b"DCVM", 1_u16);
-        $visit!(vmu_4_2, Option<VmuState>, [5, 4, 2, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_4_1, Option<VmuScalars>, [5, 4, 1, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_4_2, Option<VmuScalars>, [5, 4, 2, 0], *b"DCVM", 1_u16);
         $visit!(flash, Flash, [6, 0, 0, 0], *b"DCFL", 1_u16);
         $visit!(output, Output, [9, 0, 0, 0], *b"DCAU", 1_u16);
     };
@@ -332,9 +357,10 @@ impl Machine {
         let (chip, arm) = board.sound.state();
         let [port_1, port_2, port_3, port_4] = console.ports;
         let vmu = |port: usize, socket: usize| {
-            console.vmus[port][socket]
-                .as_ref()
-                .map(|unit| *unit.state())
+            console.vmus[port][socket].as_ref().map(|unit| VmuScalars {
+                vmu: *unit.state(),
+                unit: console.vmu_units[port][socket],
+            })
         };
         Scalars {
             board: BoardScalars {
@@ -342,6 +368,7 @@ impl Machine {
                 next: self.next,
                 step: self.step,
                 schedule: console.schedule,
+                cut: self.cut,
             },
             processor: self.chip,
             holly: HollyScalars {
@@ -383,7 +410,7 @@ impl Machine {
     }
 }
 
-fn vmu_states(s: &Scalars) -> [[Option<VmuState>; 2]; 4] {
+fn vmu_states(s: &Scalars) -> [[Option<VmuScalars>; SOCKETS]; PORTS] {
     [
         [s.vmu_1_1, s.vmu_1_2],
         [s.vmu_2_1, s.vmu_2_2],
@@ -449,26 +476,33 @@ impl Stateful for Machine {
         self.chip = s.processor;
         self.next = s.board.next;
         self.step = s.board.step;
+        self.cut = s.board.cut;
         let saved_vmus = vmu_states(s);
-        self.cut = saved_vmus
-            .iter()
-            .flatten()
-            .flatten()
-            .next()
-            .map_or(s.board.next, VmuState::at);
         let console = &mut self.console;
         console.board = board;
         console.schedule = s.board.schedule;
         console.motion = console.board.drive.motion();
         console.ports = [s.port_1, s.port_2, s.port_3, s.port_4];
-        for (dst_port, src_port) in console.vmus.iter_mut().zip(saved_vmus) {
-            for (dst, src) in dst_port.iter_mut().zip(src_port) {
-                *dst = src.map(|state| {
-                    let Ok(unit) = Vmu::from_state(&state) else {
-                        unreachable!("the kernel validates a state before it loads it");
-                    };
-                    unit
-                });
+        for ((dst_port, dst_units), src_port) in console
+            .vmus
+            .iter_mut()
+            .zip(&mut console.vmu_units)
+            .zip(saved_vmus)
+        {
+            for ((dst, dst_unit), src) in dst_port.iter_mut().zip(dst_units).zip(src_port) {
+                match src {
+                    Some(slot) => {
+                        let Ok(unit) = Vmu::from_state(&slot.vmu) else {
+                            unreachable!("the kernel validates a state before it loads it");
+                        };
+                        *dst = Some(unit);
+                        *dst_unit = slot.unit;
+                    }
+                    None => {
+                        *dst = None;
+                        *dst_unit = [0; 32];
+                    }
+                }
             }
         }
         console.now = s.board.next;
@@ -484,18 +518,25 @@ impl Stateful for Machine {
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         board_of(s)?;
+        let BoardScalars {
+            model,
+            next,
+            step,
+            cut,
+            ..
+        } = s.board;
         let vmus_valid = vmu_states(s)
             .into_iter()
             .flatten()
             .flatten()
-            .all(|vmu| vmu.is_valid());
-        let BoardScalars {
-            model, next, step, ..
-        } = s.board;
+            .all(|slot| slot.vmu.is_valid_at(cut));
+        let ahead = next.checked_sub(cut);
         if model == params.profile.code()
+            && cut % CORE == 0
             && next % CORE == 0
             && step % CORE == 0
             && step <= next
+            && ahead.is_some_and(|ticks| ticks < LONGEST_STEP * CORE)
             && s.disc.is_valid(params.discs())
             && vmus_valid
         {
@@ -507,19 +548,11 @@ impl Stateful for Machine {
 
     fn validate_cut(s: &Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, params)?;
-        let vmus_at_cut = vmu_states(s)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .all(|vmu| vmu.is_valid_at(cut.edge));
-        let ahead = s.board.next.checked_sub(cut.edge);
         if DcTimebase.is_live(cut)
-            && cut.edge % CORE == 0
-            && ahead.is_some_and(|ticks| ticks < LONGEST_STEP * CORE)
+            && s.board.cut == cut.edge
             && s.board.schedule.is_valid(cut.edge)
             && s.beam.is_valid(s.board.schedule.raster)
             && s.output.is_valid(cut.edge)
-            && vmus_at_cut
         {
             Ok(())
         } else {
@@ -598,6 +631,14 @@ impl FileMachine for Machine {
         }
         instances!(visit);
         Ok(())
+    }
+
+    fn admits_file(&self, s: &Scalars) -> Result<(), StateError> {
+        if s.vmus() == self.scalars().vmus() {
+            Ok(())
+        } else {
+            Err(StateError::IncompatibleOption(OTHER_VMU))
+        }
     }
 }
 
