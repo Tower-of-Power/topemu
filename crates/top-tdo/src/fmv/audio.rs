@@ -245,8 +245,7 @@ pub struct AudioPath {
     status: AudioStatus,
     irq_enable: AudioStatus,
     irq_pending: bool,
-    input_dma_irq: bool,
-    output_dma_irq: bool,
+    dma_irq_pending: u32,
 }
 
 impl Default for AudioPath {
@@ -268,9 +267,8 @@ impl fmt::Debug for AudioPath {
             .field("status", &self.status)
             .field("irq_enable", &self.irq_enable)
             .field("irq_pending", &self.irq_pending)
-            .field("input_dma_irq", &self.input_dma_irq)
-            .field("output_dma_irq", &self.output_dma_irq)
-            .finish()
+            .field("dma_irq_pending", &self.dma_irq_pending)
+            .finish_non_exhaustive()
     }
 }
 
@@ -298,8 +296,7 @@ impl AudioPath {
             status: AudioStatus::EMPTY,
             irq_enable: AudioStatus::EMPTY,
             irq_pending: false,
-            input_dma_irq: false,
-            output_dma_irq: false,
+            dma_irq_pending: 0,
         }
     }
 
@@ -399,7 +396,7 @@ impl AudioPath {
         if self.input_remaining == 0 {
             self.skip_last = false;
             self.status = self.status.union(AudioStatus::INPUT_DMA_COMPLETE);
-            self.input_dma_irq = true;
+            self.dma_irq_pending |= AUDIO_DMA_IN_INT1_BIT;
         }
         true
     }
@@ -584,7 +581,7 @@ impl AudioPath {
         self.output_remaining -= 4;
         if self.output_remaining == 0 {
             self.status = self.status.union(AudioStatus::OUTPUT_DMA_COMPLETE);
-            self.output_dma_irq = true;
+            self.dma_irq_pending |= AUDIO_DMA_OUT_INT1_BIT;
         }
         Some(word)
     }
@@ -631,15 +628,8 @@ impl AudioPath {
     /// [`AUDIO_DMA_OUT_INT1_BIT`], note 4).
     #[must_use]
     pub fn take_dma_interrupts(&mut self) -> u32 {
-        let mut mask = 0;
-        if self.input_dma_irq {
-            self.input_dma_irq = false;
-            mask |= AUDIO_DMA_IN_INT1_BIT;
-        }
-        if self.output_dma_irq {
-            self.output_dma_irq = false;
-            mask |= AUDIO_DMA_OUT_INT1_BIT;
-        }
+        let mask = self.dma_irq_pending;
+        self.dma_irq_pending = 0;
         mask
     }
 

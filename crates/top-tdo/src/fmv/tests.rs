@@ -1262,6 +1262,14 @@ fn woody_audio_gpio0_pulse_and_shared_pdint_handshake() {
     assert!(!clio.fiq_asserted());
 }
 
+fn assert_clio_edge_irq(clio: &mut Clio, mask: u32) {
+    clio.raise_int1(mask);
+    assert_eq!(clio.int1_pending_effective(), mask);
+    assert!(clio.fiq_asserted());
+    assert_eq!(clio.write_word(0x64, mask), ClioWriteOutcome::Done);
+    assert!(!clio.fiq_asserted());
+}
+
 #[test]
 fn woody_audio_dma_completion_damaged_stream_and_sample_rate_irqs() {
     let mut woody = Woody::new(0x0300_0001, 0).unwrap();
@@ -1272,7 +1280,6 @@ fn woody_audio_dma_completion_damaged_stream_and_sample_rate_irqs() {
         clio.write_word(0x68, AUDIO_DMA_IN_INT1_BIT | AUDIO_DMA_OUT_INT1_BIT),
         ClioWriteOutcome::Done
     );
-
     woody
         .write_word(0x10, AUDIO_GPIODIR0_BIT, &mut host)
         .unwrap();
@@ -1288,24 +1295,15 @@ fn woody_audio_dma_completion_damaged_stream_and_sample_rate_irqs() {
 
     // Input DMA completion fires CLIO INT1 bit 6 (DEXTW).
     woody_dma_write_audio_chunk(&mut woody, &mut host, &mut audio, &mixed, false, false);
-    let in_mask = audio.take_dma_interrupts();
-    assert_eq!(in_mask, AUDIO_DMA_IN_INT1_BIT);
-    clio.raise_int1(in_mask);
-    assert_eq!(clio.int1_pending_effective(), AUDIO_DMA_IN_INT1_BIT);
-    assert!(clio.fiq_asserted());
-    assert_eq!(
-        clio.write_word(0x64, AUDIO_DMA_IN_INT1_BIT),
-        ClioWriteOutcome::Done
-    );
-    assert!(!clio.fiq_asserted());
+    assert_eq!(audio.take_dma_interrupts(), AUDIO_DMA_IN_INT1_BIT);
+    assert_clio_edge_irq(&mut clio, AUDIO_DMA_IN_INT1_BIT);
 
     // Frame 0 decodes at 48 kHz (FRAME_DECODED masked); output DMA fires CLIO INT1 bit 7 (DEXTR).
     let AudioDecodeStep::Frame(f0) = audio.step_decode() else {
         panic!("expected frame 0");
     };
     assert_eq!(f0.header.sample_hz, 48_000);
-    assert!(!f0.damaged);
-    assert!(!audio.interrupt_asserted());
+    assert!(!f0.damaged && !audio.interrupt_asserted());
 
     woody
         .write_word(0x10, AUDIO_DMA_OUT_BIT, &mut host)
@@ -1314,15 +1312,8 @@ fn woody_audio_dma_completion_damaged_stream_and_sample_rate_irqs() {
     assert!(audio.transfer_pcm_to_read_fifo());
     assert!(woody.pop_audio_word(&mut audio).is_some());
     assert!(!audio.output_active());
-    let out_mask = audio.take_dma_interrupts();
-    assert_eq!(out_mask, AUDIO_DMA_OUT_INT1_BIT);
-    clio.raise_int1(out_mask);
-    assert_eq!(clio.int1_pending_effective(), AUDIO_DMA_OUT_INT1_BIT);
-    assert_eq!(
-        clio.write_word(0x64, AUDIO_DMA_OUT_INT1_BIT),
-        ClioWriteOutcome::Done
-    );
-    assert!(!clio.fiq_asserted());
+    assert_eq!(audio.take_dma_interrupts(), AUDIO_DMA_OUT_INT1_BIT);
+    assert_clio_edge_irq(&mut clio, AUDIO_DMA_OUT_INT1_BIT);
 
     let mut discard = Vec::new();
     woody_dma_drain_pcm_words(
@@ -1338,8 +1329,7 @@ fn woody_audio_dma_completion_damaged_stream_and_sample_rate_irqs() {
     let AudioDecodeStep::Frame(f2) = audio.step_decode() else {
         panic!("expected damaged frame 2");
     };
-    assert!(f2.damaged);
-    assert!(audio.status().contains(AudioStatus::STREAM_DAMAGED));
+    assert!(f2.damaged && audio.status().contains(AudioStatus::STREAM_DAMAGED));
     assert!(audio.interrupt_asserted());
     audio.clear_status(AudioStatus::STREAM_DAMAGED);
     pulse_woody_gpio0(&mut woody, &mut host);
@@ -1362,8 +1352,7 @@ fn woody_audio_dma_completion_damaged_stream_and_sample_rate_irqs() {
             bytes: 4,
         }
     );
-    assert!(audio.status().contains(AudioStatus::STREAM_DAMAGED));
-    assert!(audio.interrupt_asserted());
+    assert!(audio.status().contains(AudioStatus::STREAM_DAMAGED) && audio.interrupt_asserted());
     audio.clear_status(AudioStatus::STREAM_DAMAGED);
     pulse_woody_gpio0(&mut woody, &mut host);
     assert!(woody.acknowledge_audio_interrupt(&mut audio));
