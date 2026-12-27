@@ -382,7 +382,10 @@ fn pippin_movie_requires_the_selected_local_rom_and_ordered_disc_maps() {
         .err()
         .unwrap();
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
-    assert!(missing.to_string().contains("1.0"));
+    let message = missing.to_string();
+    for &hash in top_content::firmware::pippin::CATALOG[1].sha1() {
+        assert!(message.contains(hash));
+    }
     let mut changed = program();
     changed[0] ^= 1;
     assert_eq!(
