@@ -1419,6 +1419,7 @@ mod tests {
             let mut slot = Slot::new(&live, Scalars::default());
             save(&mut live, &mut slot).unwrap();
             assert!(slot.blocks[0].origin.iter().all(|&origin| origin));
+            assert_eq!(live.sys.ram.committed_pages(), 0);
             let empty = file_image(&live);
             fresh_hash(&mut live);
             load(&mut live, &mut slot).unwrap();
@@ -1438,6 +1439,7 @@ mod tests {
             assert_eq!(written(&live), [3]);
             let mut used = Slot::new(&live, Scalars::default());
             save(&mut live, &mut used).unwrap();
+            assert_eq!(live.sys.ram.committed_pages(), used.committed_pages());
             // Going back writes the origin, and the page stays a written one:
             // a consumer that saw the change must see it go.
             load(&mut live, &mut slot).unwrap();
