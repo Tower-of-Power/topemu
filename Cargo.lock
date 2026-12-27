@@ -5491,6 +5491,9 @@ dependencies = [
 [[package]]
 name = "top-spg290"
 version = "0.1.0"
+dependencies = [
+ "top-ima-adpcm",
+]
 
 [[package]]
 name = "top-sppu"
