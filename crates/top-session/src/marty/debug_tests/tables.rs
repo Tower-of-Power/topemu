@@ -338,7 +338,11 @@ fn marty_dbg2_page_walk_permissions_holes_and_split_table_reads_are_pure() {
     assert_eq!((absent.table, absent.physical), (None, None));
     assert!(!session.marty_translate(linear).unwrap().from_tlb);
     assert_eq!(session.marty_cpu().unwrap(), cpu);
-    assert!(session.save_bytes(StateContext::File).unwrap() == before);
+    // Report the first changed offset without printing two entire state files.
+    let after = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(before.len(), after.len());
+    let changed = before.iter().zip(&after).position(|(a, b)| a != b);
+    assert_eq!(changed, None);
 }
 
 #[test]
