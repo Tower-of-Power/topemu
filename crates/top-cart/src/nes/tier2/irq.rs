@@ -379,7 +379,7 @@ impl Irq {
         self.enable(true);
     }
 
-    /// Update RacerMate IRQ disable latch (`D2`). Returns `true` on a `1 -> 0`
+    /// Update `RacerMate` IRQ disable latch (`D2`). Returns `true` on a `1 -> 0`
     /// edge, which clears battery CHR-RAM protection.
     pub(super) fn write_racermate(&mut self, disable: bool) -> bool {
         let was_disabled = !self.has(ENABLED);

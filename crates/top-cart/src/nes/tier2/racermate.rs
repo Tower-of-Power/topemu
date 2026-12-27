@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! RacerMate Challenge II (mapper 168).
+//! `RacerMate` Challenge II (mapper 168).
 //!
 //! ## Used in
 //!

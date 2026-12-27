@@ -17,9 +17,9 @@
 //! ## Overview
 //!
 //! Both boards decode registers across `$5000-$55FF` and use 8 KiB unbanked
-//! CHR-RAM, no IRQ and no bus conflicts \[2]\[3]. Mapper 164 pairs a UxROM /
-//! BxROM PRG switch with the 1 bpp pattern-table mode also seen on PEC-586
-//! \[4] and an inverted 93C66 data readback \[2]. Mapper 558 drops UxROM
+//! CHR-RAM, no IRQ and no bus conflicts \[2]\[3]. Mapper 164 pairs a `UxROM` /
+//! `BxROM` PRG switch with the 1 bpp pattern-table mode also seen on PEC-586
+//! \[4] and an inverted 93C66 data readback \[2]. Mapper 558 drops `UxROM`
 //! and 1 bpp mode, reverses CPU D0/D1 on the PCB (inverted `$5300.0` swap
 //! polarity compared to mapper 163), reads 93C66 DO non-inverted, and uses
 //! NES 2.0 PRG-NVRAM size (512 B vs 8 KiB) to distinguish the EEPROM and
@@ -51,7 +51,7 @@
 //!
 //! 1. **Reset (`single-source` \[2]\[3]).** Both boards clear all banking
 //!    and control registers to `$00` on console reset. Mapper 164 therefore
-//!    resets into UxROM mode (`M = 0`, `S = 0`) with 16 KiB bank `31` (`$1F`)
+//!    resets into `UxROM` mode (`M = 0`, `S = 0`) with 16 KiB bank `31` (`$1F`)
 //!    at `$C000-$FFFF` and vertical mirroring; mapper 558 resets with
 //!    `$5300.2 = 0`, forcing 32 KiB bank `3` at `$8000-$FFFF`. Dropping `CS`
 //!    on reset aborts any in-flight Microwire transfer while retaining EEPROM

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic bus tests for unlicensed Tranche 6 boards:
 //! `4.5` (T9552), `164.0` (PEC-9588/cy2000-3), `558.0` (YC-03-09),
-//! `168.0` (RacerMate Challenge II), `178.1` (Waixing IR sensor),
+//! `168.0` (`RacerMate` Challenge II), `178.1` (Waixing IR sensor),
 //! `208.0/1` (Gouder SF IV / JJ-01), and `513.0` (Sachen SA-9602B).
 
 use alloc::vec::Vec;

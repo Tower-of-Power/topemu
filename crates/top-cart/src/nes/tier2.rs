@@ -2605,6 +2605,42 @@ impl Tier2Board {
             self.state.irq.tick_dot();
         }
     }
+
+    fn peek_special_cpu(&self, addr: u16) -> Option<CpuReadResult> {
+        if self.config.mapper == 164 && (0x6000..0x8000).contains(&addr) {
+            return Some(
+                self.auxiliary
+                    .as_ref()
+                    .and_then(|ram| ram.get(usize::from(addr - 0x6000) % ram.len()))
+                    .map_or(CpuReadResult::OpenBus, CpuReadResult::Driven),
+            );
+        }
+        if let Some(value) = self.read_microwire_port(addr) {
+            return Some(CpuReadResult::Partial { value, mask: 4 });
+        }
+        if let Some(value) = self.read_208_protection(addr) {
+            return Some(CpuReadResult::Driven(value));
+        }
+        if self.waixing_ir_sensor(addr) {
+            return Some(CpuReadResult::Partial { value: 0, mask: 1 });
+        }
+        if self.config.mapper == 257 && addr & 0xf700 == 0x5300 {
+            return Some(CpuReadResult::Partial { value: 0, mask: 2 });
+        }
+        if self.config.mapper == 555 && (0x5800..0x6000).contains(&addr) {
+            return Some(CpuReadResult::Driven(self.state.regs.event2_status()));
+        }
+        if self.config.mapper == 547 && matches!(addr, 0xdc00 | 0xdd00) {
+            return Some(CpuReadResult::Driven(self.state.regs.qta_translation(addr)));
+        }
+        if self.config.mapper == 188 && (0x6000..0x8000).contains(&addr) {
+            return Some(karaoke::IDLE);
+        }
+        if self.config.mapper == 553 && (0x8000..0xc000).contains(&addr) {
+            return Some(CpuReadResult::Driven(0x3a));
+        }
+        None
+    }
 }
 
 impl NesBoardTrait for Tier2Board {
@@ -2879,36 +2915,8 @@ impl NesBoardTrait for Tier2Board {
         {
             return CpuReadResult::Partial { value, mask: 1 };
         }
-        if self.config.mapper == 164 && (0x6000..0x8000).contains(&addr) {
-            return self
-                .auxiliary
-                .as_ref()
-                .and_then(|ram| ram.get(usize::from(addr - 0x6000) % ram.len()))
-                .map_or(CpuReadResult::OpenBus, CpuReadResult::Driven);
-        }
-        if let Some(value) = self.read_microwire_port(addr) {
-            return CpuReadResult::Partial { value, mask: 4 };
-        }
-        if let Some(value) = self.read_208_protection(addr) {
-            return CpuReadResult::Driven(value);
-        }
-        if self.waixing_ir_sensor(addr) {
-            return CpuReadResult::Partial { value: 0, mask: 1 };
-        }
-        if self.config.mapper == 257 && addr & 0xf700 == 0x5300 {
-            return CpuReadResult::Partial { value: 0, mask: 2 };
-        }
-        if self.config.mapper == 555 && (0x5800..0x6000).contains(&addr) {
-            return CpuReadResult::Driven(self.state.regs.event2_status());
-        }
-        if self.config.mapper == 547 && matches!(addr, 0xdc00 | 0xdd00) {
-            return CpuReadResult::Driven(self.state.regs.qta_translation(addr));
-        }
-        if self.config.mapper == 188 && (0x6000..0x8000).contains(&addr) {
-            return karaoke::IDLE;
-        }
-        if self.config.mapper == 553 && (0x8000..0xc000).contains(&addr) {
-            return CpuReadResult::Driven(0x3a);
+        if let Some(read) = self.peek_special_cpu(addr) {
+            return read;
         }
         if let Some(offset) = self.prg_rom_offset(self.mapper519_read_addr(addr)) {
             let rom = self.prg[offset];
