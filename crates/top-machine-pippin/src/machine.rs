@@ -66,12 +66,13 @@ pub struct Launch<'a> {
 }
 
 impl Launch<'_> {
-    /// A new console without a memory module.
+    /// A new console with its stock memory expansion (`0` MiB on `Atmark`
+    /// and `@WORLD`; `2` MiB on `Kmp2000`, giving 8 MiB combined).
     #[must_use]
     pub fn new(model: Model, rom: Box<[u8]>, now: CivilTime) -> Self {
         Self {
             model,
-            module_mib: 0,
+            module_mib: model.default_expansion_mib(),
             rom,
             discs: DiscSet::default(),
             tray: None,
@@ -86,8 +87,7 @@ impl Launch<'_> {
 /// Why a machine was not built.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BuildError {
-    /// The memory of this model is not known (U-5022), or no memory module
-    /// has this many mebibytes.
+    /// No memory module has this many mebibytes.
     Memory { model: Model, module_mib: usize },
     /// The ROM image does not have 4 MiB.
     RomSize,
@@ -102,10 +102,13 @@ pub enum BuildError {
 impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Memory { model, module_mib } => write!(
-                f,
-                "the memory of the {model:?} with a module of {module_mib} MiB is not known"
-            ),
+            Self::Memory { model, module_mib } => {
+                write!(
+                    f,
+                    "the {} has no memory module of {module_mib} MiB",
+                    model.label()
+                )
+            }
             Self::RomSize => f.write_str("the ROM image does not have 4 MiB"),
             Self::FlashSize => f.write_str("the image of the flash storage does not have 128 KiB"),
             Self::InvalidTray => f.write_str("the disc on the tray is not in this set"),
@@ -172,8 +175,7 @@ impl Machine {
     /// its size is checked here.
     ///
     /// # Errors
-    /// Refuses a model or a module whose memory is not known, and an image
-    /// of another size.
+    /// Refuses an invalid memory module size or an image of another size.
     pub fn new(launch: Launch<'_>) -> Result<Self, BuildError> {
         let Launch {
             model,
@@ -221,6 +223,11 @@ impl Machine {
             refused: None,
             broken: false,
         })
+    }
+
+    #[must_use]
+    pub const fn model(&self) -> Model {
+        self.params.model()
     }
 
     #[must_use]

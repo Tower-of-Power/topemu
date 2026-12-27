@@ -184,7 +184,10 @@
 //! - U-5001: revision of the processor; [`PROCESSOR_REVISION`] is that
 //!   of one console.
 //! - U-5015: clocks of a multiply. U-5020: clock tree.
-//! - U-5022: memory of the models other than the Atmark, which are refused.
+//! - U-5022: on-board RAM confirmation for `@WORLD` and `KMP 2000`, and bank
+//!   aliases.
+//! - U-5083: undocumented hardware strap differences across `Atmark`,
+//!   `@WORLD` and `KMP 2000`.
 //! - U-5023: which bit of the video controller is the vertical blank, and
 //!   how it is cleared.
 //! - U-5024: what the DMA part does beyond the reference.
@@ -249,7 +252,7 @@ pub use top_cuda::Kept;
 pub use top_disc::{DiscSet, Lid, LidAction};
 pub use top_pippin::{
     map::ROM_BYTES,
-    model::{EXPANSION_MIB, Model},
+    model::{EXPANSION_MIB, Model, TvStandard},
 };
 
 /// Machine tag in saved states (ADR-0058 §3).

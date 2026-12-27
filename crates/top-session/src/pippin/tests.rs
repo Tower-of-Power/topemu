@@ -633,3 +633,98 @@ fn pippin_keyboard_full_keeps_the_previous_sample() {
     assert_eq!(session.state_hash().unwrap(), hash);
     assert_eq!(session.key_state(path), Some(all));
 }
+
+#[test]
+fn pippin_models_report_their_options_and_survive_resets() {
+    let mut words = Vec::new();
+    store(&mut words, 0x020f_fffc, 1);
+    store(&mut words, 0x030f_fffc, 2);
+    words.extend([
+        0x809e_0000, // lwz r4,0(r30)
+        0x3fc0_0210, // lis r30,0x0210
+        0x807e_fffc, // lwz r3,-4(r30)
+    ]);
+    let rom = raster(words);
+    let hole = u32::MAX;
+
+    for (model, expected_ram_mib, expected_exp, expected_probes) in [
+        (Model::Atmark, 5, "none", [hole, hole]),
+        (Model::AtWorld, 5, "none", [hole, hole]),
+        (Model::Kmp2000, 7, "2mib", [1, 2]),
+    ] {
+        let mut session = start(Launch::new(model, rom.clone(), CivilTime::Y2000));
+        assert_eq!(session.model(), model);
+        assert_eq!(session.options().value(MODEL_KEY), Some(model.id()));
+        assert_eq!(session.options().value(EXPANSION_KEY), Some(expected_exp));
+        run(&mut session, RETAIN);
+        let machine = session.system().machine();
+        assert_eq!(machine.model(), model);
+        assert_eq!(machine.board().memory().ram().len(), expected_ram_mib << 20);
+        assert_eq!(machine.cpu().reg.gpr[3..5], expected_probes);
+
+        let before = session.state_hash().unwrap();
+        assert_eq!(
+            session.push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: MODEL_KEY.into(),
+                    value: Model::AtWorld.id().into(),
+                },
+            }),
+            Err(EventError::Unsupported)
+        );
+        assert_eq!(session.state_hash().unwrap(), before);
+
+        let saved = session.save_bytes(StateContext::File).unwrap();
+        session.reset(ResetKind::Soft).unwrap();
+        assert_eq!(session.model(), model);
+        assert_eq!(session.options().value(MODEL_KEY), Some(model.id()));
+        session.reset(ResetKind::PowerOn).unwrap();
+        assert_eq!(session.model(), model);
+        assert_eq!(session.options().value(EXPANSION_KEY), Some(expected_exp));
+        assert_eq!(
+            session.system().machine().board().memory().ram().len(),
+            expected_ram_mib << 20
+        );
+        session.load_bytes(StateContext::File, &saved).unwrap();
+        assert_eq!(session.state_hash().unwrap(), before);
+    }
+}
+
+#[test]
+fn pippin_models_reject_cross_model_states_even_with_equal_ram() {
+    let rom = raster(vec![]);
+    let mut sessions = Model::ALL.map(|model| {
+        let mut launch = Launch::new(model, rom.clone(), CivilTime::Y2000);
+        launch.module_mib = 0;
+        let mut session = start(launch);
+        run(&mut session, RETAIN);
+        let hash = session.state_hash().unwrap();
+        let bytes = session.save_bytes(StateContext::File).unwrap();
+        (session, hash, bytes)
+    });
+    for i in 0..sessions.len() {
+        for j in 0..sessions.len() {
+            if i == j {
+                continue;
+            }
+            assert_ne!(sessions[i].1, sessions[j].1);
+            let foreign_bytes = sessions[j].2.clone();
+            let before = sessions[i].1;
+            assert_eq!(
+                sessions[i].0.load_bytes(StateContext::File, &foreign_bytes),
+                Err(StateError::Incompatible)
+            );
+            assert_eq!(sessions[i].0.state_hash().unwrap(), before);
+        }
+    }
+    let mut kmp_stock = start(Launch::new(Model::Kmp2000, rom, CivilTime::Y2000));
+    run(&mut kmp_stock, RETAIN);
+    let kmp_bytes = kmp_stock.save_bytes(StateContext::File).unwrap();
+    let atmark_before = sessions[0].1;
+    assert_eq!(
+        sessions[0].0.load_bytes(StateContext::File, &kmp_bytes),
+        Err(StateError::Incompatible)
+    );
+    assert_eq!(sessions[0].0.state_hash().unwrap(), atmark_before);
+}
