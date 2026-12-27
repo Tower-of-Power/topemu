@@ -97,13 +97,17 @@
 //!     system software makes of a year after 1999 is U-4677. None of this is
 //!     part of the launch identity: the standard and the system ROM are.
 //!
-//! 14. **Drive.** The CDIC asks for a sector at the end of each of the 75
-//!     periods in a second. The board reads it from the host first: if that
-//!     fails, the run stops at the cut of that tick, nothing of the tick has
-//!     happened, and the next run asks again. Outside the disc, with the tray
-//!     open and without a disc, no sector comes and the CDIC goes on waiting
-//!     (`choice`, U-4678). The time to the first sector is quirk 4 of
-//!     `top-cdic`. Every frame is delivered as it is on the disc, whatever
+//! 14. **Drive.** The CDIC's sector and audio map clocks tick together at
+//!     75 Hz, starting one period after power-on or board reset (single
+//!     source \[1], U-4643). The board uses the reset tick itself, before
+//!     the processor samples reset. A read command that completes on a
+//!     sector edge misses that edge (note 1). The next six edges pass
+//!     without a request and the seventh can deliver data (`top-cdic`,
+//!     quirk 4). The board reads the sector from the host first. If that
+//!     fails, the run stops before any event on that tick and the next
+//!     run asks again. Outside the disc, with the tray open or without a
+//!     disc, no sector comes and the CDIC goes on waiting (`choice`,
+//!     U-4678). Every frame is delivered as it is on the disc, whatever
 //!     kind the command asked for, as in the reference \[1]. The samples of an
 //!     audio frame are words with the high byte first (`inferred` from the
 //!     same reference). R to W reach the chip only from a frame that has any
@@ -193,6 +197,7 @@
 //! - U-4606 — clock of the UART on this board.
 //! - U-4626 — accesses that arrive inside a DRAM slot.
 //! - U-4642 — handshake of the CDIC with DMA, and its own wait states.
+//! - U-4643 — physical seek delay and sector clock phase after reset.
 //! - U-4644 — arithmetic of the ADPCM decoder and its rate conversion.
 //! - U-4675 — processor clocks of a DRAM and of a ROM access.
 //! - U-4676 — what the reset line reaches, and for how long.
@@ -213,7 +218,8 @@
 //!   `src/mame/philips/cdidvc.cpp:83-89`, `185-206`,
 //!   `src/devices/video/mcd251.cpp:288-291`, `968-973`, `1106-1121`,
 //!   `src/devices/sound/gsc38gg307.cpp:410-480`,
-//!   `src/mame/philips/cdicdic.cpp:351-558`, `1180-1218`;
+//!   `src/mame/philips/cdicdic.cpp:351-558`, `:680-706`, `:1180-1218`,
+//!   `:1274-1328`, `:1431-1465` (CDIC reset and both timers);
 //!   `src/mame/philips/mcd212.cpp:1148-1189`;
 //!   `src/mame/philips/cdislavehle.cpp:38-46`, `245-306`, `498-528`. Behaviour read;
 //!   no code taken.
@@ -257,8 +263,8 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 5 adds cartridge audio registers and the shared timer (note 24).
-pub const BEHAVIOUR_EPOCH: u16 = 5;
+/// Epoch 6 restarts the CDIC sector and audio map clocks on board reset (note 14).
+pub const BEHAVIOUR_EPOCH: u16 = 6;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";

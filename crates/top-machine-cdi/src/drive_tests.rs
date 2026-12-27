@@ -27,12 +27,13 @@ use super::*;
 use crate::{
     drive::{Drive, contents, msf},
     machine_tests::{Player, hash, launch, load_file, run_to, save_file},
-    tests::{Asm, CDIC, CLOCK, HZ50, LINE, SLAVE, Seen, read_byte, script, settled, write_byte},
+    tests::{
+        Asm, CDIC, CLOCK, HZ50, LINE, SLAVE, Seen, read_byte, script, settled, write, write_byte,
+    },
 };
 
-/// The first sector of a read command given at power on comes at this one of
-/// the sector periods: six for the seek, and the one that it began in.
-pub(crate) const FIRST: u64 = top_cdic::SEEK_PERIODS as u64 + 1;
+/// A read issued before the first edge skips six edges (CDIC quirk 4).
+pub(crate) const FIRST: u64 = 7;
 pub(crate) const SECTOR: u64 = CdiTimebase::DISC_SECTOR;
 /// First frame of the program area.
 pub(crate) const PROGRAM: u32 = 150;
@@ -141,6 +142,77 @@ fn data_buffer(player: &Player) -> u16 {
 }
 
 // Reading
+
+#[test]
+fn a_seek_latched_on_a_sector_edge_misses_that_edge() {
+    let disc = disc(0x5a, 2, 0);
+    for (lead, first) in [(1, 7), (0, 8)] {
+        let mut board = settled(HZ50);
+        board.load_discs(set(&[&disc]));
+        let setup = [
+            write(CDIC + 0x3c02, 0x0002),
+            write(CDIC + 0x3c00, command::SEEK.into()),
+        ];
+        let latch = SECTOR - lead * CLOCK;
+        let from = latch - 4 * CLOCK;
+        script(&mut board, LINE, from, &setup, &mut Seen::default());
+        let start = [write(CDIC + 0x3ffe, 0xc000)];
+        let edge = first * SECTOR;
+        let done = script(&mut board, from, edge, &start, &mut Seen::default());
+        assert_eq!(done[0].end, latch);
+        assert!(!board.cdic.interrupt());
+        assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING);
+        script(&mut board, edge, edge + 1, &[], &mut Seen::default());
+        assert_eq!(board.cdic.peek(0x3ff6), 0x8000);
+        assert_eq!(board.cdic.memory_word(DATA_BUFFER_1), 0x0002);
+        assert_eq!((board.wires.ipl.level, board.wires.ipl.since), (4, edge));
+    }
+}
+
+#[test]
+fn a_saved_seek_follows_the_sector_clock_restarted_by_the_slave() {
+    // Increment a word kept across reset. On the second boot, skip the
+    // SLAVE reset request and issue a seek before the first sector edge.
+    let rom = Asm::default()
+        .words(&[0x5279])
+        .long(0x2000)
+        .words(&[0x0c79, 2])
+        .long(0x2000)
+        .words(&[0x6708, 0x13fc, 0x8a])
+        .long(SLAVE + 5)
+        .move_long(0x0002_0000, CDIC + 0x3c02)
+        .move_word(command::SEEK.into(), CDIC + 0x3c00)
+        .move_word(0xc000, CDIC + 0x3ffe)
+        .words(&[0x4e72, 0x2700])
+        .rom();
+    let disc = disc(9, 3, 0);
+    let boot = |id| player(id, rom.clone(), set(&[&disc]));
+    let mut source = boot(1);
+    run_to(&mut source, 3 * SECTOR);
+    let reset = source.machine().board().wires.reset;
+    assert_eq!(reset.edge_id, 1);
+    assert!((1..SECTOR).contains(&reset.since));
+    let mut slot = source.slot();
+    source.save(&mut slot).unwrap();
+    let edge = reset.since + FIRST * SECTOR;
+    run_to(&mut source, edge);
+    assert_eq!(data_buffer(&source), DBUF_READING);
+    let file = save_file(&source);
+    let mut in_seek = boot(2);
+    in_seek.load(&mut slot).unwrap();
+    let mut on_edge = boot(3);
+    assert!(load_file(&mut on_edge, &file));
+    for machine in [&mut source, &mut in_seek, &mut on_edge] {
+        run_to(machine, edge + 1);
+        assert_eq!(data_buffer(machine), DBUF_READING | DBUF_BUFFER);
+        assert_eq!(machine.machine().board().wires.ipl.since, edge);
+        run_to(machine, edge + SECTOR + 1);
+        assert_eq!(words(machine, DATA_BUFFER_0, 2), [2, 0x0102]);
+    }
+    let expected = hash(&mut source);
+    assert_eq!(hash(&mut in_seek), expected);
+    assert_eq!(hash(&mut on_edge), expected);
+}
 
 #[test]
 fn a_data_read_brings_the_sectors_of_the_disc() {
