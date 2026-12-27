@@ -33,6 +33,14 @@ pub struct Battery {
     pub memory: [u8; 4],
 }
 
+impl Battery {
+    /// Whether a saved date can be loaded without substituting the cold date.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        exists(self.clock)
+    }
+}
+
 /// What the clock and the memory start from at power on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Start {

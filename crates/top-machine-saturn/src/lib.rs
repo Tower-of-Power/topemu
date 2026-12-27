@@ -56,6 +56,7 @@ extern crate alloc;
 
 pub use top_saturn::MACHINE_TAG;
 pub use top_saturn::controller::switch;
+pub use top_saturn::map::BACKUP_RAM_BYTES;
 pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, Model, Profile};
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};

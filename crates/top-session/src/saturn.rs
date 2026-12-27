@@ -20,15 +20,23 @@ use top_core::av::{Field, PixelCode, SourceId, SourceLine, VideoStandard};
 use top_core::saturn::{Model, PowerOnError, Saturn, SaturnExt, Start, Video, machine::Machine};
 use top_core::{Slot, System};
 use top_host_api::{
-    FieldInfo as HostField, FrameRef, PixelFormat, PortDevice, Ratio, StopReason, Time,
+    CoreInfo, ExecutionPhase, FieldInfo as HostField, FrameRef, PixelFormat, PortDevice, Ratio,
+    StopReason, Time, clock::ClockSource,
 };
 use top_state::file::{self, Directory, LoadReport};
 
+use crate::save_set::{Lineage, SaveSet};
+
+mod host;
 mod input;
+mod saves;
 pub use input::{CONSOLE_CONTROLS, DIGITAL_PAD, PAD_CONTROLS};
+pub use saves::BACKUP;
 
 #[cfg(test)]
 mod input_tests;
+#[cfg(test)]
+mod save_tests;
 
 /// One powered console and the storage used between its field cuts.
 pub struct SaturnSession {
@@ -37,6 +45,9 @@ pub struct SaturnSession {
     video: Video,
     screen: Screen,
     devices: [PortDevice; 1],
+    info: CoreInfo,
+    next_field: u64,
+    persistence: saves::Persistence,
 }
 
 impl SaturnSession {
@@ -56,7 +67,23 @@ impl SaturnSession {
     }
 
     fn new(system: System<Saturn>) -> Self {
+        Self::from_system(system, ClockSource::Host, SaveSet::new())
+    }
+
+    /// Adopt a freshly powered console. A recorded launch supplies a sealed
+    /// set and its recorded clock source.
+    #[must_use]
+    pub fn from_system(system: System<Saturn>, source: ClockSource, saves: SaveSet) -> Self {
         Self {
+            persistence: saves::Persistence::new(&system, source, saves),
+            info: CoreInfo {
+                name: "TopEmu Saturn".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["Sega Saturn".into()],
+                content_types: Vec::new(),
+            },
+            next_field: 0,
             recovery: Box::new(system.slot()),
             system,
             video: Video::default(),
@@ -74,18 +101,34 @@ impl SaturnSession {
         self.system.cut()
     }
 
-    /// Run to the predicted field cut. The caller supplies the field number.
+    /// Run to a retained field cut. The caller supplies the field number.
     /// An incomplete capture advances time but has no picture to present.
     ///
     /// # Errors
     /// Reports the cut and target if the machine stops before the target.
     pub fn run_field(&mut self, index: u64) -> Result<Option<FrameRef<'_>>, StopReason> {
+        self.advance(index, ExecutionPhase::Retained, true)
+    }
+
+    fn advance(
+        &mut self,
+        index: u64,
+        phase: ExecutionPhase,
+        show: bool,
+    ) -> Result<Option<FrameRef<'_>>, StopReason> {
         let target = self.system.saturn_next_field_cut();
         let field = self
             .system
             .run_saturn_field(index, &mut self.video, &mut self.recovery)
             .map_err(|_| crate::system::stopped(self.system.cut(), target))?;
-        Ok(self.screen.show(&field))
+        if phase == ExecutionPhase::Retained {
+            self.persistence.confirm(&self.system);
+        }
+        self.next_field = index.wrapping_add(1);
+        if show && phase != ExecutionPhase::Speculative {
+            return Ok(self.screen.show(&field));
+        }
+        Ok(None)
     }
 
     /// Encode the machine at this cut, including the held switches.
@@ -106,11 +149,18 @@ impl SaturnSession {
     /// # Errors
     /// An incompatible or corrupt file leaves the running machine alone.
     pub fn load_file(&mut self, bytes: &[u8]) -> Result<LoadReport, file::Error> {
+        self.restore(bytes, Lineage::Foreign)
+    }
+
+    fn restore(&mut self, bytes: &[u8], lineage: Lineage) -> Result<LoadReport, file::Error> {
         let mut scratch = self.system.state_scratch();
         let (_, count) = self.system.saturn_file_requirements(&mut scratch)?;
         let mut directory = Directory::try_new(count)?;
-        self.system
-            .saturn_load_file(bytes, &mut scratch, &mut directory)
+        let report = self
+            .system
+            .saturn_load_file(bytes, &mut scratch, &mut directory)?;
+        self.persistence.restored(&self.system, lineage);
+        Ok(report)
     }
 }
 
