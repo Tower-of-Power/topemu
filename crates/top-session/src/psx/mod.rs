@@ -339,6 +339,15 @@ impl PsxSession {
         Ok(stop)
     }
 
+    /// The button restarts the field on the same timeline. The replacement
+    /// controller can immediately report an open lid, even if the previous
+    /// controller also had an unacknowledged response.
+    fn after_soft_reset(&mut self) {
+        self.partial = None;
+        self.debugger.end_step();
+        self.debugger.lid_response(self.system.machine());
+    }
+
     /// Forgets what belongs to the timeline that was left.
     fn after_restore(&mut self) {
         self.screen.clear();
@@ -559,9 +568,7 @@ impl CoreSession for PsxSession {
                 self.system
                     .psx_reset(&mut ())
                     .map_err(|_| EventError::Refused)?;
-                // Soft reset restarts the active field immediately (crate note 16).
-                self.partial = None;
-                self.debugger.end_step();
+                self.after_soft_reset();
                 Ok(())
             }
             ResetKind::PowerOn => {

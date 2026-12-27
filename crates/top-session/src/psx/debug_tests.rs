@@ -1634,6 +1634,24 @@ fn cd_trace_rewinds_evicted_entries_and_counts() {
 }
 
 #[test]
+fn cd_trace_excludes_the_breakpoint_instruction_until_resume() {
+    let mut session = cd_session();
+    session.set_psx_cd_trace(Some(1)).unwrap();
+    // The store of Setfilter is instruction 18, counting from zero.
+    let id = session.set_rule(breakpoint(BASE + 18 * 4)).unwrap();
+    assert_eq!(stop(&mut session).stops[0].rule_id, id);
+    assert_eq!(session.psx_cd_trace().unwrap().total_recorded, 0);
+    assert!(run(&mut session).0.is_none());
+    let trace = session.psx_cd_trace().unwrap();
+    assert_eq!((trace.total_recorded, trace.dropped), (4, 3));
+    let mut plain = cd_session();
+    plain.set_psx_cd_trace(Some(1)).unwrap();
+    assert!(run(&mut plain).0.is_none());
+    assert_eq!(plain.psx_cd_trace().unwrap(), trace);
+    assert_eq!(session.state_hash().unwrap(), plain.state_hash().unwrap());
+}
+
+#[test]
 fn cd_trace_across_watch_stops_matches_uninterrupted_execution() {
     let mut plain = cd_session();
     let mut stopped = cd_session();
@@ -1720,6 +1738,37 @@ fn cd_trace_includes_an_immediate_lid_irq_only_once() {
     session.media().unwrap().set_ejected(false).unwrap();
     assert!(matches!(session.psx_cd_trace().unwrap().entries.as_slice(),
         [PsxCdEvent::Interrupt { at, kind: 5, response }] if *at == Time::psx(0) && response.len() == 2));
+}
+
+#[test]
+fn cd_trace_records_a_fresh_open_lid_irq_on_each_reset_press() {
+    use top_host_api::{DeviceInput, DevicePath};
+
+    let mut session = cd_session();
+    session.set_psx_cd_trace(Some(4)).unwrap();
+    session.media().unwrap().set_ejected(true).unwrap();
+    session.reset(ResetKind::Soft).unwrap();
+    for actions in [1, 1, 0, 1] {
+        let input = DeviceInput {
+            actions,
+            ..DeviceInput::default()
+        };
+        session
+            .device_event(None, DevicePath::CONSOLE, &input)
+            .unwrap();
+    }
+    let trace = session.psx_cd_trace().unwrap();
+    assert_eq!((trace.total_recorded, trace.dropped), (4, 0));
+    for entry in trace.entries {
+        assert_eq!(
+            entry,
+            PsxCdEvent::Interrupt {
+                at: Time::psx(0),
+                kind: 5,
+                response: vec![0x11, 0x08],
+            }
+        );
+    }
 }
 
 #[test]

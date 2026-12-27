@@ -997,7 +997,9 @@ impl Debugger {
     }
 
     pub(super) fn lid_response(&mut self, machine: &Machine) {
-        if let Some(event) = machine.board().cd_response() {
+        if self.cd.capacity != 0
+            && let Some(event) = machine.board().cd_response()
+        {
             self.cd.record(cd_entry(&event));
         }
     }

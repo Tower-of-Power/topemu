@@ -525,6 +525,10 @@ fn audio_plays_with_reports_and_ends_with_its_track() {
     // Frame 464 is the first after the wait, 470 the first with new tens.
     let absolute = vec![0x82, 2, 1, 0, 6, 0x20, 0xd6, 0x01];
     assert_eq!(bench.next(), (1, absolute));
+    // The pipe is full of audio. Neither slot is a data sector to inspect.
+    let (_, drive) = bench.controller.state();
+    assert!(drive.buffered_data(&bench.memory, 0).is_none());
+    assert!(drive.buffered_data(&bench.memory, 1).is_none());
     let relative = vec![0x82, 2, 1, 0, 0x80, 0x70, 0xe0, 0x01];
     assert_eq!(bench.next(), (1, relative));
     assert_eq!(bench.next().1[4..6], [6, 0x40]);

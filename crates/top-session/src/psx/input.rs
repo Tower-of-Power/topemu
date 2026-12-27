@@ -134,8 +134,7 @@ impl PsxSession {
                 .psx_set_reset_button(down, &mut ())
                 .map_err(|_| EventError::Refused)?;
             if pressed {
-                self.partial = None;
-                self.debugger.end_step();
+                self.after_soft_reset();
             }
             Ok(())
         }
