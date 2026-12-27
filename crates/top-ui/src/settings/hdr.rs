@@ -159,7 +159,8 @@ pub(super) fn show(
         if let Some(edit) = picked {
             edits.push(edit);
         }
-        if index == 0
+        if game.is_some()
+            && index == 0
             && let Some(note) = &page.hdr_note
         {
             ui.label(text::help(note.as_str()));

@@ -386,6 +386,9 @@ fn settings_sidebar_preserves_library_targets_and_bios_recovery() {
     assert_eq!(app.selected_settings_system(), Some(System::MasterSystem));
     assert!(sidebar_tabs(&library).contains(&("Game settings", true)));
     assert!(paused(&mut app));
+    app.config.settings.auto_hdr = top_gfx::hdr::AutoHdrMode::Balanced;
+    assert!(app.hdr_output_note().is_some());
+    assert!(app.video_page().hdr_note.is_none());
     app.session_command(ShellCommand::ReturnToGame).unwrap();
     pump(&mut app);
     let opener = flow_pass(&mut app, false, Vec::new()).0;
@@ -464,6 +467,18 @@ fn settings_sidebar_hosted_core_uses_libretro_controls_and_toggles_closed() {
     assert_eq!(tabs.last(), Some(&("Core options", true)));
     assert!(tabs.contains(&("Controls", false)));
     assert!(!tabs.iter().any(|(label, _)| *label == "Mega Drive"));
+    assert!(flow_node(&frame, Role::CheckBox, "Use global for Auto HDR").is_some());
+    assert!(
+        !frame
+            .accessibility
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| {
+                node.value().or(node.label()) == Some("No settings on this page.")
+            })
+    );
     let toggle = flow_click(&frame, Role::Button, "Open settings");
     flow_pass(&mut app, false, vec![toggle]);
     assert!(!app.settings_window.is_open());

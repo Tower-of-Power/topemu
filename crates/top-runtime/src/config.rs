@@ -55,6 +55,14 @@ enum HdrModeName {
     Vivid,
 }
 
+/// Only a recognized game mode takes precedence over the global default.
+#[must_use]
+pub fn game_hdr_mode(options: &BTreeMap<String, String>) -> Option<AutoHdrMode> {
+    use serde::de::value::{Error, StrDeserializer};
+    let saved = options.get(AUTO_HDR)?;
+    HdrModeName::deserialize(StrDeserializer::<Error>::new(saved)).ok()
+}
+
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde skip predicate signature
 fn hdr_off(mode: &AutoHdrMode) -> bool {
     *mode == AutoHdrMode::Off
@@ -459,12 +467,8 @@ impl Config {
                 .or(global),
             None => global,
         };
-        let mode = options.get(AUTO_HDR).and_then(|saved| {
-            use serde::de::value::{Error, StrDeserializer};
-            HdrModeName::deserialize(StrDeserializer::<Error>::new(saved)).ok()
-        });
         HdrSettings {
-            mode: mode.unwrap_or(self.auto_hdr),
+            mode: game_hdr_mode(options).unwrap_or(self.auto_hdr),
             paper_white_nits: level(HDR_PAPER_WHITE, self.hdr_paper_white_nits),
             peak_nits: level(HDR_PEAK, self.hdr_peak_nits),
         }

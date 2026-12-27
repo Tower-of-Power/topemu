@@ -609,13 +609,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// The quick menu still shows the game. Back to library keeps its
     /// session alive but gives the window back to the global preferences.
-    pub(super) fn display_hdr(&self) -> HdrSettings {
-        let game = self
-            .game
+    fn display_hdr_game(&self) -> Option<&str> {
+        self.game
             .as_ref()
             .filter(|_| !self.session.in_library())
-            .and_then(super::Running::hdr_key);
-        self.config.settings.hdr_settings_for(game)
+            .and_then(super::Running::hdr_key)
+    }
+
+    pub(super) fn display_hdr(&self) -> HdrSettings {
+        self.config
+            .settings
+            .hdr_settings_for(self.display_hdr_game())
     }
 
     pub(super) fn hdr_output_note(&self) -> Option<String> {
@@ -666,7 +670,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ),
             hdr: config.hdr_settings(),
             game_hdr,
-            hdr_note: self.hdr_output_note(),
+            hdr_note: if target.is_none() || target == self.display_hdr_game() {
+                self.hdr_output_note()
+            } else {
+                None
+            },
             shader_file: Some(top_ui::settings::ShaderFilePage {
                 path: self
                     .config

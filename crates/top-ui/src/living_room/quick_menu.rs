@@ -552,6 +552,11 @@ impl LivingRoom {
                 self.clicked = Some((Screen::Quick(panel), target));
             }
         }
+        // The host applies edits after layout. Even an SDR fallback needs
+        // another pass to show the new mode and output note.
+        if !out.edits.is_empty() {
+            ctx.request_repaint();
+        }
         self.report = tv.report;
         // egui moves its own focus on arrow keys and Tab at the end of the
         // pass; the quick menu has already moved it.

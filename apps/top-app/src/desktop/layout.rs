@@ -371,7 +371,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .settings
                     .game_options
                     .get(*key)
-                    .is_some_and(|options| options.contains_key(top_runtime::config::AUTO_HDR))
+                    .and_then(top_runtime::config::game_hdr_mode)
+                    .is_some()
             });
             (Some(self.display_hdr().mode), owner, self.hdr_output_note())
         } else {

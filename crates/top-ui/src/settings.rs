@@ -1503,12 +1503,15 @@ impl OpenSettings {
         self.draw_system_tabs(ui, system, model, edits, changes, None, last_tab);
     }
 
+    fn has_game_hdr(&self, model: &SettingsModel<'_>) -> bool {
+        self.game().is_some() && model.video.is_some_and(|page| page.game_hdr.is_some())
+    }
+
     fn draw_game_hdr(&self, ui: &mut Ui, model: &SettingsModel<'_>, edits: &mut Vec<SettingsEdit>) {
         if let Some((key, _)) = self.game()
             && let Some(page) = model.video
             && let Some(game) = page.game_hdr
         {
-            design::divider(ui, space::SM);
             hdr::show(ui, page, Some((key, game)), edits);
         }
     }
@@ -1529,7 +1532,9 @@ impl OpenSettings {
 
         ui.label(text::title(t!("settings-libretro-options-heading")));
         if visible.is_empty() {
-            ui.label(RichText::new(t!("settings-page-empty")).strong());
+            if !self.has_game_hdr(model) {
+                ui.label(RichText::new(t!("settings-page-empty")).strong());
+            }
             return;
         }
         if overrides.is_none_or(BTreeMap::is_empty) {
@@ -1597,6 +1602,9 @@ impl OpenSettings {
                 design::divider(ui, space::XS);
                 self.hosted_option_row(ui, model, option, overrides, changes);
             }
+        }
+        if self.has_game_hdr(model) {
+            design::divider(ui, space::SM);
         }
     }
 
@@ -1965,9 +1973,7 @@ impl OpenSettings {
         if has_controls {
             tabs.push(SettingsTab::Controls);
         }
-        if (self.game().is_some() && model.video.is_some_and(|page| page.game_hdr.is_some()))
-            || !self.visible_options(model, SettingsTab::Video).is_empty()
-        {
+        if self.has_game_hdr(model) || !self.visible_options(model, SettingsTab::Video).is_empty() {
             tabs.push(SettingsTab::Video);
         }
         if model.show_enhanced_psg || !self.visible_options(model, SettingsTab::Audio).is_empty() {
@@ -2242,10 +2248,8 @@ impl OpenSettings {
     ) {
         let overrides = self.game().and_then(|(key, _)| model.per_game.get(key));
         let rows = self.visible_options(model, tab);
+        let has_hdr = tab == SettingsTab::Video && self.has_game_hdr(model);
         if rows.is_empty() {
-            let has_hdr = tab == SettingsTab::Video
-                && self.game().is_some()
-                && model.video.is_some_and(|page| page.game_hdr.is_some());
             if !has_hdr && (tab != SettingsTab::Audio || !model.show_enhanced_psg) {
                 ui.label(RichText::new(t!("settings-page-empty")).strong());
             }
@@ -2271,6 +2275,9 @@ impl OpenSettings {
                 design::divider(ui, space::SM);
             }
             self.advanced_fold(ui, system, tab, model, &advanced, changes);
+        }
+        if has_hdr {
+            design::divider(ui, space::SM);
         }
     }
 
@@ -3931,6 +3938,10 @@ fn video_page(ui: &mut Ui, page: &VideoPage, edits: &mut Vec<SettingsEdit>) {
     ui.label(text::label(top_i18n::t!("settings-video-renderer-label")));
     ui.label(page.renderer.as_str());
     ui.label(text::help(top_i18n::t!("settings-video-renderer-help")));
+    // The active game's output can differ from the global preferences below.
+    if let Some(note) = &page.hdr_note {
+        ui.label(text::help(note.as_str()));
+    }
     ui.add_space(space::MD);
     let mut vsync = page.vsync;
     let caption = top_i18n::t!("settings-video-vsync");

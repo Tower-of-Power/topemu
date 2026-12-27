@@ -468,12 +468,20 @@ fn living_room_quick_menu_steps_the_effective_hdr_mode_in_its_own_layer() {
     let description = |app: &mut Desktop| {
         let (frame, _) = flow_pass(app, false, vec![]);
         let tree = frame.accessibility.unwrap();
-        tree.nodes.iter().find(|(_, node)| node.label() == Some("Auto HDR"))
-            .and_then(|(_, node)| node.description()).unwrap().to_owned()
+        tree.nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Auto HDR"))
+            .and_then(|(_, node)| node.description())
+            .unwrap()
+            .to_owned()
     };
     let shown = description(&mut app);
-    assert!(shown.contains("Balanced") && shown.contains("higher than paper white"), "{shown}");
-    flow_pass(&mut app, false, flow_pad(PadAction::Right));
+    assert!(
+        shown.contains("Balanced") && shown.contains("higher than paper white"),
+        "{shown}"
+    );
+    let (frame, _) = flow_pass(&mut app, false, flow_pad(PadAction::Right));
+    assert!(frame.repaint_after.is_zero());
     assert_eq!(app.display_hdr().mode, AutoHdrMode::Vivid);
     assert_eq!(app.config.settings.auto_hdr, AutoHdrMode::Off);
     assert!(description(&mut app).contains("Vivid"));
@@ -487,10 +495,26 @@ fn living_room_quick_menu_steps_the_effective_hdr_mode_in_its_own_layer() {
     assert_eq!(app.config.settings.auto_hdr, AutoHdrMode::Subtle);
     assert_eq!(app.display_hdr().peak_nits, Some(100));
     assert!(description(&mut app).contains("Subtle"));
+    // Keep an unrecognized mode intact while stepping the inherited value.
+    app.config
+        .settings
+        .game_options
+        .get_mut(&key)
+        .unwrap()
+        .insert(top_runtime::config::AUTO_HDR.into(), "future".into());
+    flow_pass(&mut app, false, flow_pad(PadAction::Left));
+    assert_eq!(app.config.settings.auto_hdr, AutoHdrMode::Off);
     app.close().unwrap();
     let saved = ConfigFile::open(scratch.0.join("config/config.toml")).unwrap();
-    assert_eq!(saved.settings.auto_hdr, AutoHdrMode::Subtle);
-    assert_eq!(saved.settings.hdr_settings_for(Some(&key)).peak_nits, Some(100));
+    assert_eq!(saved.settings.auto_hdr, AutoHdrMode::Off);
+    assert_eq!(
+        saved.settings.game_options[&key][top_runtime::config::AUTO_HDR],
+        "future"
+    );
+    assert_eq!(
+        saved.settings.hdr_settings_for(Some(&key)).peak_nits,
+        Some(100)
+    );
 }
 
 /// UX-D3: the living room's Display panel steps the running game's shader

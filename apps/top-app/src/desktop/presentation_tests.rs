@@ -532,7 +532,11 @@ fn game_hdr_follows_switches_library_reopen_and_reset() {
         peak_nits: Some(300),
     };
     assert_eq!(app.display_hdr(), bright);
-    assert!(app.hdr_output_note().unwrap().contains("higher than paper white"));
+    assert!(
+        app.hdr_output_note()
+            .unwrap()
+            .contains("higher than paper white")
+    );
     app.settings_edits(vec![
         change(&other, HdrEdit::Mode(AutoHdrMode::Off), false),
         change(&other, HdrEdit::Peak(None), false),
@@ -545,7 +549,11 @@ fn game_hdr_follows_switches_library_reopen_and_reset() {
     app.session_command(ShellCommand::ReturnToGame).unwrap();
     assert_eq!(app.display_hdr(), bright);
     app.open(&two).unwrap();
-    let dim = HdrSettings { mode: AutoHdrMode::Off, peak_nits: None, ..global };
+    let dim = HdrSettings {
+        mode: AutoHdrMode::Off,
+        peak_nits: None,
+        ..global
+    };
     assert_eq!(app.display_hdr(), dim);
     assert!(app.hdr_output_note().is_none());
     app.close().unwrap();
@@ -581,7 +589,8 @@ fn game_shader_releases_hdr_to_the_library_and_resumes_with_the_game() {
         key: SHADER_KEY.into(),
         value: Some("scanlines".into()),
         apply: ApplySetting::Stored,
-    }).unwrap();
+    })
+    .unwrap();
     assert!(app.hdr_output_note().unwrap().contains("OpenGL"));
     app.session_command(ShellCommand::BackToLibrary).unwrap();
     pump(&mut app);
