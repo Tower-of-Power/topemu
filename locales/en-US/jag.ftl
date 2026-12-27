@@ -17,24 +17,24 @@ jaguar-need-development-boot = This is a Jaguar program file, not a cartridge. I
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Execution profile
-    .help = Balanced uses less processing time. Accurate follows the hardware timing step by step. It is slower and is required for the timing debugger and integrity claims. Applies when the game is opened.
+    .help = Fastest uses less processing time. Accurate follows the hardware timing step by step. It is slower and is required for the timing debugger and integrity claims. Applies when the game is opened.
 # Context: Execution profile choice, also shown in the board's status detail.
 option-jag-execution-profile-exact = Accurate
-# Context: Execution profile choice, also shown in the board's status detail.
-option-jag-execution-profile-play = Balanced
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-jag-execution-profile-play = Fastest
 
-# Context: An integrity claim was attempted while running the Balanced profile.
+# Context: An integrity claim was attempted while running the Fastest profile.
 jaguar-claim-play = Integrity claims require the Accurate Jaguar profile.
 # Context: A savestate needs a different execution profile. The slot is a number.
 jaguar-state-requires-exact = Slot { $slot } requires the Accurate Jaguar profile. Select Accurate and reopen the game.
-# Context: A savestate needs the Balanced schedule. The slot is a number.
-jaguar-state-requires-play = Slot { $slot } requires the Balanced Jaguar profile. Select Balanced and reopen the game.
+# Context: A savestate needs the Fastest schedule. The slot is a number.
+jaguar-state-requires-play = Slot { $slot } requires the Fastest Jaguar profile. Reopen the game with Fastest in a compatible build.
 
 # Context: A timing debugger command requires the reference model.
 jaguar-debugger-requires-exact = Select Accurate and reopen the game to use the Jaguar timing debugger.
 
-# Context: A savestate requires the older Balanced build that created it. The slot is a number.
-jaguar-state-requires-older-play = Slot { $slot } requires the earlier Jaguar build that saved it with the Balanced profile.
+# Context: A savestate requires the older build that created it. The slot is a number.
+jaguar-state-requires-older-play = Slot { $slot } requires the earlier Jaguar build that created it.
 
 ## CD BIOS call trace
 

@@ -300,18 +300,30 @@ mod tests {
                     assert_eq!(profile.key(), key);
                     let label = profile_label(profile);
                     assert_eq!(profile_key_label(key), label);
-                    if profile != Fast {
-                        for prefix in [
-                            "option-32xcd-profile",
-                            "option-jag-execution-profile",
-                            "option-tdo-execution",
-                        ] {
-                            assert_eq!(locale.t(&format!("{prefix}-{key}")), label, "{tag}");
-                        }
-                    }
                     label
                 })
             });
+            let [accurate, balanced, fastest] = &labels;
+            assert_ne!(balanced, fastest);
+            // These native schedules predate ADR-0076. Their internal Play
+            // variant implements the approximate Fast profile.
+            for prefix in [
+                "option-32xcd-profile",
+                "option-jag-execution-profile",
+                "option-tdo-execution",
+            ] {
+                assert_eq!(&locale.t(&format!("{prefix}-exact")), accurate, "{tag}");
+                assert_eq!(&locale.t(&format!("{prefix}-play")), fastest, "{tag}");
+            }
+            for id in [
+                "md-cartfx-requires-play",
+                "md-pro-requires-play",
+                "md-m92-requires-play",
+                "execution-strict-video-requires-exact",
+            ] {
+                assert!(locale.t(id).contains(fastest), "{tag}: {id}");
+            }
+            assert!(t!(locale => "jaguar-state-requires-play", slot = 1).contains(fastest));
             if tag == "en-US" {
                 assert_eq!(labels, ["Accurate", "Balanced", "Fastest"]);
             }

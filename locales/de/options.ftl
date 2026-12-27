@@ -41,11 +41,11 @@ option-md-tmss = TMSS-Firmware
 option-md-strict-video = Strenges Video
     .help = Verwendet den langsameren, genaueren Renderer. Auf 32X und 32X CD erfordert „Strenges Video“ das Profil „Präzise“.
 
-# Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
+# Context: 32X CD General tab (advanced), the execution profile: Fastest or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = Ausführungsprofil
     .help = Präzise aktiviert den Debugger. Eine Profiländerung wirkt, sobald die Disc neu geöffnet wird.
-# Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-play = Ausgewogen
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-32xcd-profile-play = Am schnellsten
 # Context: Execution profile choice. Room: ~32 characters.
 option-32xcd-profile-exact = Präzise
 
@@ -1298,6 +1298,8 @@ execution-fast-note-x32cd = Auf dem 32X CD nähert „Am schnellsten“ bei koop
 execution-fast-note-tdo = Auf dem 3DO führt „Am schnellsten“ die Geräte abwechselnd für je 64 Ticks aus und mittelt die CEL-Wartezeiten. Ein Bild kann ein Halbbild früher oder später erscheinen.
 # Context: Settings and slowdown banner, approximate Jaguar and Jaguar CD bus and blitter timing.
 execution-fast-note-jag = Auf Jaguar und Jaguar CD nähert „Am schnellsten“ konkurrierende Buszugriffe in Schritten von 64 Takten an und führt den Blitter direkt aus. Dadurch kann sich sein Abschlusszeitpunkt verschieben.
+# Context: 32X cartridge or 32X CD launch refused because Strict video needs the reference model.
+execution-strict-video-requires-exact = Auf 32X und 32X CD erfordert „Strenges Video“ das Profil „Präzise“. Deaktiviere „Strenges Video“ für „Am schnellsten“.
 # Context: Debugger refusal when the current profile cannot expose precise timing.
 execution-debugger-requires-exact = Der Debugger erfordert „Präzise“. Wähle „Präzise“ in den Spieleinstellungen und öffne das Spiel erneut.
 # Context: Integrity claim refused because the current session does not run the reference model.

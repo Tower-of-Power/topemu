@@ -49,11 +49,11 @@ option-md-tmss = TMSS firmware
 option-md-strict-video = Strict video
     .help = Uses the slower, more precise renderer. On 32X and 32X CD, Strict video requires Accurate.
 
-# Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
+# Context: 32X CD General tab (advanced), the execution profile: Fastest or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = Execution profile
     .help = Accurate enables the debugger. Changing the profile takes effect when the disc is opened again.
-# Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-play = Balanced
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-32xcd-profile-play = Fastest
 # Context: Execution profile choice. Room: ~32 characters.
 option-32xcd-profile-exact = Accurate
 
@@ -1308,6 +1308,8 @@ execution-fast-note-x32cd = On 32X CD, Fastest uses cooperative scheduling that 
 execution-fast-note-tdo = On 3DO, Fastest runs devices in 64-tick turns and averages CEL wait slots. A picture may appear one field early or late.
 # Context: Settings and slowdown banner, approximate Jaguar and Jaguar CD bus and blitter timing.
 execution-fast-note-jag = On Jaguar and Jaguar CD, Fastest approximates bus contention in 64-clock turns and runs the blitter inline, which can change when it finishes.
+# Context: 32X cartridge or 32X CD launch refused because Strict video needs the reference model.
+execution-strict-video-requires-exact = On 32X and 32X CD, Strict video requires Accurate. Turn off Strict video before using Fastest.
 # Context: Debugger refusal when the current profile cannot expose precise timing.
 execution-debugger-requires-exact = The debugger requires Accurate. Choose Accurate in Game settings and reopen the game.
 # Context: Integrity claim refused because the current session does not run the reference model.

@@ -1812,8 +1812,22 @@ fn sideload_message(error: SideloadError) -> String {
     }
 }
 
+pub(crate) fn usage() -> String {
+    use top_runtime::execution::{launch_limit, requested};
+
+    // One usage line covers both cartridge and CD launches.
+    if [System::Jaguar, System::JaguarCd]
+        .into_iter()
+        .all(|system| requested(system, launch_limit(system), "fast").is_some())
+    {
+        t!("jaguar-launch-usage")
+    } else {
+        t!("jaguar-launch-usage.exact-only")
+    }
+}
+
 fn usage_error() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, t!("jaguar-launch-usage"))
+    io::Error::new(io::ErrorKind::InvalidInput, usage())
 }
 
 fn firmware_error(error: BootError) -> io::Error {
@@ -2309,6 +2323,27 @@ mod tests {
         let rows = bios_rows(&Config::default(), dir.path());
         let warnings = rows.map(|row| row.warning);
         assert_eq!(warnings, [true, true, true, true, false, false]);
+    }
+
+    #[test]
+    fn jaguar_cli_usage_matches_the_profiles_the_parser_accepts() {
+        for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
+            let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+            let help = top_i18n::with_locale(&locale, usage);
+            let (_, choices) = help.split_once("[--execution-profile ").unwrap();
+            let (choices, _) = choices.split_once(']').unwrap();
+            for key in ["exact", "play", "fast"] {
+                let accepted = ["--cart", "--cd"].into_iter().all(|medium| {
+                    let args = [medium, "game", "--execution-profile", key].map(OsString::from);
+                    Args::parse(&args).is_ok()
+                });
+                assert_eq!(
+                    choices.split('|').any(|choice| choice == key),
+                    accepted,
+                    "{tag}: {key}"
+                );
+            }
+        }
     }
 
     #[test]

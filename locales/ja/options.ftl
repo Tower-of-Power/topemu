@@ -41,11 +41,11 @@ option-md-tmss = TMSS ファームウェア
 option-md-strict-video = 厳密な映像
     .help = 低速で精度の高いレンダラーを使用します。32X と 32X CD で「厳密な映像」を使うには「高精度」が必要です。
 
-# Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
+# Context: 32X CD General tab (advanced), the execution profile: Fastest or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = 実行プロファイル
     .help = 「高精度」でデバッガーが使えます。プロファイルの変更はディスクを開き直したときに反映されます。
-# Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-play = バランス
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-32xcd-profile-play = 最速
 # Context: Execution profile choice. Room: ~32 characters.
 option-32xcd-profile-exact = 高精度
 
@@ -1298,6 +1298,8 @@ execution-fast-note-x32cd = 32X CD の「最速」では協調スケジューリ
 execution-fast-note-tdo = 3DO の「最速」では各デバイスを 64 ティックずつ交互に実行し、CEL の待機スロット数を平均化します。映像の表示が 1 フィールド前後することがあります。
 # Context: Settings and slowdown banner, approximate Jaguar and Jaguar CD bus and blitter timing.
 execution-fast-note-jag = Jaguar と Jaguar CD の「最速」ではバスの競合を 64 クロック単位で近似します。ブリッターをインラインで実行するため、完了時刻が変わることがあります。
+# Context: 32X cartridge or 32X CD launch refused because Strict video needs the reference model.
+execution-strict-video-requires-exact = 32X と 32X CD で「厳密な映像」を使うには「高精度」が必要です。「最速」を使う場合は「厳密な映像」をオフにしてください。
 # Context: Debugger refusal when the current profile cannot expose precise timing.
 execution-debugger-requires-exact = デバッガーには「高精度」が必要です。ゲーム設定で「高精度」を選び、ゲームを開き直してください。
 # Context: Integrity claim refused because the current session does not run the reference model.

@@ -23,11 +23,11 @@ option-tdo-interlace-single = Einzelnes Halbbild
 
 # Context: 3DO General tab (advanced), the execution profile. Room: ~24 characters.
 option-tdo-execution = Ausführungsprofil
-    .help = Ausgewogen benötigt weniger Rechenzeit, aber ein Bild kann ein Halbbild früher oder später erscheinen. Präzise folgt dem Hardware-Timing Schritt für Schritt, ist deutlich langsamer und für den Debugger und Integritätsnachweise erforderlich. Jedes Profil hat eigene Zustands-Slots. Gilt beim Öffnen des Spiels.
+    .help = „Am schnellsten“ benötigt weniger Rechenzeit, aber ein Bild kann ein Halbbild früher oder später erscheinen. Präzise folgt dem Hardware-Timing Schritt für Schritt, ist deutlich langsamer und für den Debugger und Integritätsnachweise erforderlich. Jedes Profil hat eigene Zustands-Slots. Gilt beim Öffnen des Spiels.
 # Context: Execution profile choice, also shown in the board's status detail.
 option-tdo-execution-exact = Präzise
-# Context: Execution profile choice, also shown in the board's status detail.
-option-tdo-execution-play = Ausgewogen
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-tdo-execution-play = Am schnellsten
 
 # Context: The 3DO debugger needs the reference timing model.
 tdo-debugger-requires-exact = Der 3DO-Debugger erfordert „Präzise“. Wähle „Präzise“ in den Spieleinstellungen und öffne das Spiel erneut.

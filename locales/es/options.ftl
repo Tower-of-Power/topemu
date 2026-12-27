@@ -41,11 +41,11 @@ option-md-tmss = Firmware TMSS
 option-md-strict-video = Vídeo estricto
     .help = Usa el renderizador más lento y preciso. En 32X y 32X CD, Vídeo estricto requiere el perfil Preciso.
 
-# Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
+# Context: 32X CD General tab (advanced), the execution profile: Fastest or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = Perfil de ejecución
     .help = Preciso activa el depurador. El cambio de perfil se aplica al volver a abrir el disco.
-# Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-play = Equilibrado
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-32xcd-profile-play = Más rápido
 # Context: Execution profile choice. Room: ~32 characters.
 option-32xcd-profile-exact = Preciso
 
@@ -1298,6 +1298,8 @@ execution-fast-note-x32cd = En 32X CD, el perfil Más rápido usa planificación
 execution-fast-note-tdo = En 3DO, Más rápido alterna los dispositivos cada 64 ciclos y promedia las esperas de CEL. La imagen puede adelantarse o retrasarse un campo.
 # Context: Settings and slowdown banner, approximate Jaguar and Jaguar CD bus and blitter timing.
 execution-fast-note-jag = En Jaguar y Jaguar CD, el perfil Más rápido aproxima la contención del bus en turnos de 64 ciclos y ejecuta el blitter en la misma rutina, lo que puede alterar el momento en que termina.
+# Context: 32X cartridge or 32X CD launch refused because Strict video needs the reference model.
+execution-strict-video-requires-exact = En 32X y 32X CD, Vídeo estricto requiere el perfil Preciso. Desactiva Vídeo estricto para usar el perfil Más rápido.
 # Context: Debugger refusal when the current profile cannot expose precise timing.
 execution-debugger-requires-exact = El depurador requiere el perfil Preciso. Elige Preciso en los ajustes del juego y vuelve a abrirlo.
 # Context: Integrity claim refused because the current session does not run the reference model.

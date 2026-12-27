@@ -109,13 +109,11 @@ md-pro-slot-invalid = Ungültiger Batterieplatz. Wähle Platz 1 bis 9.
 
 # Context: Notice when opening the 32X CD debugger with a lighter profile.
 md-32xcd-debugger-profile = Der Debugger für 32X CD erfordert das Profil „Präzise“. Wähle „Präzise“ in den Spieleinstellungen und öffne die Disc erneut.
-# Context: 32X CD launch refusal when Strict video conflicts with the selected execution profile.
-md-32xcd-strict-conflict = Deaktiviere für 32X CD „Strenges Video“ in den Einstellungen oder wähle „Präzise“.
 # Context: Detail explaining the 32X CD launch refusal.
 md-32xcd-strict-profile = „Strenges Video“ erfordert das Profil „Präzise“.
-# Context: Launch refusal detail for a CartFX-HUR board that needs the older schedule.
-md-cartfx-requires-play = CartFX-HUR benötigt das frühere Timing des Profils „Ausgewogen“.
+# Context: Launch refusal detail for a CartFX-HUR board that needs the Fastest schedule.
+md-cartfx-requires-play = CartFX-HUR braucht eine Version mit dem Profil „Am schnellsten“. „Strenges Video“ muss ausgeschaltet sein.
 # Context: Launch refusal for a Mega EverDrive PRO graphics accelerator.
-md-pro-requires-play = Für den PRO-Grafikbeschleuniger wähle „Ausgewogen“ und deaktiviere „Strenges Video“.
+md-pro-requires-play = Der PRO-Grafikbeschleuniger braucht eine Version mit dem Profil „Am schnellsten“. „Strenges Video“ muss ausgeschaltet sein.
 # Context: Launch refusal for the live Irem M92 board on 32X.
-md-m92-requires-play = Für Irem M92 in Echtzeit wähle das 32X-Profil „Ausgewogen“ und deaktiviere „Strenges Video“.
+md-m92-requires-play = Irem M92 in Echtzeit braucht eine Version mit dem 32X-Profil „Am schnellsten“. „Strenges Video“ muss ausgeschaltet sein.

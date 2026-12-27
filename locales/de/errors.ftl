@@ -410,7 +410,10 @@ jaguar-mouse-amiga = Amiga-Maus
 # Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
 jaguar-mouse-amiga-st-adapter = Amiga-Maus am ST-Adapter
 # Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
-jaguar-launch-usage = topemu --jaguar --console DATEI --wave DATEI [--cart DATEI] [--boot k|m|stub93|stub94|open|topemu] [--cd DATEI] [--cd-eeprom DATEI] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--execution-profile exact|fast]
+-jaguar-launch-options = topemu --jaguar --console DATEI --wave DATEI [--cart DATEI] [--boot k|m|stub93|stub94|open|topemu] [--cd DATEI] [--cd-eeprom DATEI] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+# Context: Jaguar cartridge and CD command-line help. Keep the profile keys literal. The exact-only form is for builds without Fastest.
+jaguar-launch-usage = { -jaguar-launch-options } [--execution-profile exact|fast]
+    .exact-only = { -jaguar-launch-options } [--execution-profile exact]
 # Context: Launch error. $role is the file's purpose, $path its location and $error the system's reason.
 jaguar-launch-read = { $role } konnte nicht aus { $path } gelesen werden. { $error }
 # Context: Launch error when the chosen console and expansion ROMs do not belong together. All three values are names.

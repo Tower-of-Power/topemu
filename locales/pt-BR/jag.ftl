@@ -17,24 +17,24 @@ jaguar-need-development-boot = Este arquivo é um programa de Jaguar, não um ca
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Perfil de execução
-    .help = Equilibrado usa menos tempo de processamento. Preciso segue a temporização do hardware passo a passo, é bem mais lento e é necessário para o depurador de temporização e as validações de integridade. A escolha vale ao abrir o jogo.
+    .help = O perfil Mais rápido usa menos tempo de processamento. Preciso segue a temporização do hardware passo a passo, é bem mais lento e é necessário para o depurador de temporização e as validações de integridade. A escolha vale ao abrir o jogo.
 # Context: Execution profile choice, also shown in the board's status detail.
 option-jag-execution-profile-exact = Preciso
-# Context: Execution profile choice, also shown in the board's status detail.
-option-jag-execution-profile-play = Equilibrado
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-jag-execution-profile-play = Mais rápido
 
-# Context: An integrity claim was attempted while running the Balanced profile.
+# Context: An integrity claim was attempted while running the Fastest profile.
 jaguar-claim-play = As validações de integridade exigem o perfil Preciso do Jaguar.
 # Context: A savestate needs a different execution profile. The slot is a number.
 jaguar-state-requires-exact = O slot { $slot } exige o perfil Preciso do Jaguar. Selecione Preciso e abra o jogo novamente.
-# Context: A savestate needs the Balanced schedule. The slot is a number.
-jaguar-state-requires-play = O slot { $slot } exige o perfil Equilibrado do Jaguar. Selecione Equilibrado e abra o jogo novamente.
+# Context: A savestate needs the Fastest schedule. The slot is a number.
+jaguar-state-requires-play = O slot { $slot } exige o perfil Mais rápido do Jaguar. Abra o jogo novamente com esse perfil em uma versão compatível.
 
 # Context: A timing debugger command requires the reference model.
 jaguar-debugger-requires-exact = Selecione Preciso e abra o jogo novamente para usar o depurador de temporização do Jaguar.
 
-# Context: A savestate requires the older Balanced build that created it. The slot is a number.
-jaguar-state-requires-older-play = O slot { $slot } exige a versão anterior que o salvou com o perfil Equilibrado do Jaguar.
+# Context: A savestate requires the older build that created it. The slot is a number.
+jaguar-state-requires-older-play = O slot { $slot } exige a versão anterior do Jaguar que o criou.
 
 ## CD BIOS call trace
 

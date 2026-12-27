@@ -23,11 +23,11 @@ option-tdo-interlace-single = Campo único
 
 # Context: 3DO General tab (advanced), the execution profile. Room: ~24 characters.
 option-tdo-execution = Perfil de execução
-    .help = Equilibrado usa menos tempo de processamento, mas uma imagem pode aparecer um campo antes ou depois. Preciso segue a temporização do hardware passo a passo, é bem mais lento e é necessário para o depurador e as validações de integridade. Cada perfil tem seus próprios slots de estado. A escolha vale ao abrir o jogo.
+    .help = O perfil Mais rápido usa menos tempo de processamento, mas uma imagem pode aparecer um campo antes ou depois. Preciso segue a temporização do hardware passo a passo, é bem mais lento e é necessário para o depurador e as validações de integridade. Cada perfil tem seus próprios slots de estado. A escolha vale ao abrir o jogo.
 # Context: Execution profile choice, also shown in the board's status detail.
 option-tdo-execution-exact = Preciso
-# Context: Execution profile choice, also shown in the board's status detail.
-option-tdo-execution-play = Equilibrado
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-tdo-execution-play = Mais rápido
 
 # Context: The 3DO debugger needs the reference timing model.
 tdo-debugger-requires-exact = O depurador do 3DO exige o perfil Preciso. Selecione Preciso nas configurações do jogo e abra o jogo novamente.

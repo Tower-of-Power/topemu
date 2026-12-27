@@ -1615,10 +1615,7 @@ fn stage_sega_disc_set(
         if settings.value("md_strict_video") == Some("on")
             && settings.x32cd_profile() == top_session::S32xCdProfile::Play
         {
-            let mut problem = Problem::new(
-                top_i18n::t!("md-32xcd-strict-conflict"),
-                top_i18n::t!("md-32xcd-strict-profile"),
-            );
+            let mut problem = Problem::execution_strict_video();
             problem.mega_cd_retry =
                 stage_disc_boot(config, folders, source, imported, initial, region, trace).is_ok();
             return Err(Refusal::new(source, None, problem));
@@ -1739,6 +1736,13 @@ fn stage_x32cd(
         states
     };
     let slots = crate::folders::GameFiles::numbered_slots(&states, &key);
+    // The staging worker runs outside the desktop's localized UI pass.
+    let locale =
+        top_i18n::LocaleSnapshot::resolve(top_i18n::LanguageSetting::from_config(&config.language));
+    let profile = locale.t(match media.profile() {
+        top_session::S32xCdProfile::Exact => "option-32xcd-profile-exact",
+        top_session::S32xCdProfile::Play => "option-32xcd-profile-play",
+    });
     Ok(Staged {
         trace: trace.clone(),
         discovery: None,
@@ -1764,10 +1768,7 @@ fn stage_x32cd(
                 },
                 |slot| format!("32X CD · Battery {}", slot.number()),
             ),
-            full: media.status_with_profile_label(&match media.profile() {
-                top_session::S32xCdProfile::Exact => top_i18n::t!("option-32xcd-profile-exact"),
-                top_session::S32xCdProfile::Play => top_i18n::t!("option-32xcd-profile-play"),
-            }),
+            full: media.status_with_profile_label(&profile),
             source: BoardSource::Explicit,
             sms_profile: None,
         },
@@ -4261,7 +4262,7 @@ pub(crate) mod tests {
             rom[0x180] = b'A' + revision;
             fs::write(&path, rom).unwrap();
             let refusal = stage(&config, &scratch.0, &path).err().unwrap();
-            assert!(refusal.problem.summary.contains("Balanced"));
+            assert!(refusal.problem.summary.contains("Fastest"));
         }
         fs::remove_file(model).unwrap();
         assert!(!stage(&config, &scratch.0, &path).unwrap().live_m92());
@@ -5207,9 +5208,12 @@ pub(crate) mod no_disc_tests {
         let mut config = Config::default();
         x32cd_bios(&mut config, dir.path());
 
+        config.language = "en-US".into();
         let fresh = stage_game(&config, &folders, &source, None).unwrap();
         assert!(!fresh.x32cd_play());
+        assert!(fresh.board.full.contains("Accurate"));
         assert!(fresh.files.slots[0].parent().unwrap().ends_with("exact"));
+        config.language = "es".into();
         config
             .game_options
             .entry(fresh.key)
@@ -5217,7 +5221,7 @@ pub(crate) mod no_disc_tests {
             .insert(top_session::X32CD_PROFILE_KEY.into(), "play".into());
         let exact = stage_game(&config, &folders, &source, None).unwrap();
         assert!(!exact.x32cd_play());
-        assert!(exact.board.full.contains("Accurate"));
+        assert!(exact.board.full.contains("Preciso"));
         let Launch::X32Cd(launch) = exact.launch else {
             panic!("expected 32X CD media");
         };

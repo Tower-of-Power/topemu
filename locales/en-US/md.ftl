@@ -109,13 +109,11 @@ md-pro-slot-invalid = Invalid battery slot. Choose a slot from 1 to 9.
 
 # Context: Notice when opening the 32X CD debugger with a lighter profile.
 md-32xcd-debugger-profile = The 32X CD debugger requires Accurate. Choose Accurate in Game settings and reopen the disc.
-# Context: 32X CD launch refusal when Strict video conflicts with the selected execution profile.
-md-32xcd-strict-conflict = On 32X CD, turn off Strict video in Settings or switch to Accurate.
 # Context: Detail explaining the 32X CD launch refusal.
 md-32xcd-strict-profile = Strict video requires the Accurate profile.
-# Context: Launch refusal detail for a CartFX-HUR board that needs the older schedule.
-md-cartfx-requires-play = CartFX-HUR requires the legacy Balanced schedule.
+# Context: Launch refusal detail for a CartFX-HUR board that needs the Fastest schedule.
+md-cartfx-requires-play = CartFX-HUR needs a build that supports the Fastest profile with Strict video off.
 # Context: Launch refusal for a Mega EverDrive PRO graphics accelerator.
-md-pro-requires-play = The PRO graphics accelerator requires the Balanced profile with Strict video off.
+md-pro-requires-play = The PRO graphics accelerator needs a build that supports the Fastest profile with Strict video off.
 # Context: Launch refusal for the live Irem M92 board on 32X.
-md-m92-requires-play = Live Irem M92 requires the 32X Balanced profile with Strict video off.
+md-m92-requires-play = Live Irem M92 needs a build that supports the 32X Fastest profile with Strict video off.

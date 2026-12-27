@@ -41,11 +41,11 @@ option-md-tmss = Firmware TMSS
 option-md-strict-video = Vídeo estrito
     .help = Usa o renderizador mais lento e preciso. No 32X e no 32X CD, Vídeo estrito exige o perfil Preciso.
 
-# Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
+# Context: 32X CD General tab (advanced), the execution profile: Fastest or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = Perfil de execução
     .help = Preciso ativa o depurador. A mudança de perfil vale quando o disco for aberto de novo.
-# Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-play = Equilibrado
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-32xcd-profile-play = Mais rápido
 # Context: Execution profile choice. Room: ~32 characters.
 option-32xcd-profile-exact = Preciso
 
@@ -1298,6 +1298,8 @@ execution-fast-note-x32cd = No 32X CD, o perfil Mais rápido usa escalonamento c
 execution-fast-note-tdo = No 3DO, o perfil Mais rápido executa os dispositivos em turnos de 64 ciclos e usa a média dos slots de espera de CEL. A imagem pode adiantar ou atrasar um campo.
 # Context: Settings and slowdown banner, approximate Jaguar and Jaguar CD bus and blitter timing.
 execution-fast-note-jag = No Jaguar e no Jaguar CD, o perfil Mais rápido aproxima a disputa pelo barramento em turnos de 64 ciclos e executa o blitter na mesma rotina, o que pode alterar o momento da conclusão.
+# Context: 32X cartridge or 32X CD launch refused because Strict video needs the reference model.
+execution-strict-video-requires-exact = No 32X e no 32X CD, Vídeo estrito exige o perfil Preciso. Desative Vídeo estrito para usar o perfil Mais rápido.
 # Context: Debugger refusal when the current profile cannot expose precise timing.
 execution-debugger-requires-exact = O depurador exige o perfil Preciso. Selecione Preciso nas configurações do jogo e abra o jogo novamente.
 # Context: Integrity claim refused because the current session does not run the reference model.

@@ -93,7 +93,7 @@ fn m92_play_only_refusal_explains_unavailable_profile() {
     app.refuse(&source, None, problem);
 
     let dialog = app.dialog.take().unwrap();
-    assert!(dialog.lines[0].contains("Balanced profile"));
+    assert!(dialog.lines[0].contains("Fastest profile"));
     assert!(dialog.detail.unwrap().contains("Accurate"));
     assert!(launches(&app).lines().any(|line| {
         line.contains("Launch failed: ") && line.contains("kit.32x") && line.contains("Accurate")

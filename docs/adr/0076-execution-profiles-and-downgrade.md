@@ -31,6 +31,11 @@ Translate only the labels in `locales/<lang>/options.ftl`. The mapping in
 `crates/top-ui/src/settings/execution.rs` preserves configuration, CLI and
 wire keys, identity tags and saved states (§§2–3).
 
+The older 32X CD, 3DO and Jaguar board enums call their approximate
+schedule `Play`. Display that schedule as Fastest, including in slot and
+board requirements. This leaves the generic preference `play` mapped to
+Balanced and subject to the qualification and fallback rules in §§2 and 6.
+
 The owner also approved publishing Fast independently of Play. The dated
 notes in §§1 and 4–7 supersede the original prefix rule, its example and
 the corresponding admission, suggestion and test requirements. The proof
