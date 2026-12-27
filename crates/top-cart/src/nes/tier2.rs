@@ -20,7 +20,8 @@
 //! specified in this header; a board added later in its own file under `tier2/`
 //! has its specification in the header of that file.
 //! See `oeka.rs` for mapper 96's PPU latch and `event2.rs` for mapper 555's
-//! competition timer and MMC3 wiring.
+//! competition timer and MMC3 wiring. See `simple_latches.rs` for 27, 244,
+//! 285.1, 481, 497, 521, 533 and 553.
 //! Every board plugs into the existing closed-enum `NesBoard` seam defined in
 //! `ADR-0029` §6.1 without changing CPU/PPU bus signatures: `observe_cpu`,
 //! `read_cpu` (`Driven` / `Partial` / `OpenBus`), `write_cpu` (with board
@@ -1358,6 +1359,7 @@ mod namco;
 mod oeka;
 mod qta;
 mod sachen;
+mod simple_latches;
 mod small_asics;
 mod sunsoft3;
 mod txc;
@@ -1474,6 +1476,7 @@ impl Registers {
         let bank = self.prg[0];
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
         match mapper {
+            27 | 244 | 285 | 481 | 497 | 521 | 533 | 553 => self.valid_simple_latches(mapper),
             96 => self.valid_oeka(),
             157 => self.valid_datach(),
             188 => self.valid_karaoke(),
@@ -2022,7 +2025,7 @@ impl Tier2Board {
         }
     }
 
-    const fn debug_prg_fixed(&self) -> [bool; 4] {
+    fn debug_prg_fixed(&self) -> [bool; 4] {
         let regs = &self.state.regs;
         match self.config.mapper {
             16 | 33 | 48 | 68 | 70 | 78 | 88 | 93 | 94 | 152 | 153 | 154 | 157 | 159 | 232 => {
@@ -2068,6 +2071,13 @@ impl Tier2Board {
             89 => [false, false, true, true],
             97 => [true, true, false, false],
             185 => [true, true, true, true],
+            27 | 497 | 533 | 553 => [true; 4],
+            244 | 481 => [false; 4],
+            285 => {
+                let fixed = self.prg.len() == 128 * KIB && regs.prg[0] & 0x40 == 0;
+                [false, false, fixed, fixed]
+            }
+            521 => [false, false, true, true],
             216 => [false, false, false, false],
             519 => [false, false, false, false],
             87 | 184 => [true, true, true, true],
@@ -2191,7 +2201,7 @@ impl Tier2Board {
             126 | 162 | 163 | 167 | 178 | 252 | 253 | 422 | 534 | 551 => true,
             156 | 518 => true,
             177 | 227 | 240 | 241 | 242 => true,
-            190 => true,
+            190 | 497 => true,
             246 => (0x6800..0x7000).contains(&addr),
             118 | 165 | 555 => self.state.mmc3.tier2_ram_enabled(write),
             74 | 192 => self.state.mmc3.tier2_ram_enabled(write),
@@ -2253,6 +2263,9 @@ impl Tier2Board {
             80 | 207 => paired_chr_bank(regs.chr, slot),
             547 => return Some((true, regs.qta_chr_base(slot))),
             555 => return Some(self.event2_chr_location(slot)),
+            27 => usize::from(regs.chr[0]) * 4 + slot % 4,
+            497 => regs.logo_chr_bank(slot),
+            533 => usize::from(regs.chr[0] & 1) * 8 + slot,
             96 => regs.oeka_chr_bank(slot),
             552 => self.x1_017_chr_bank(slot),
             137..=139 | 141 | 150 | 243 => self.sachen_chr_bank(slot),
@@ -2354,7 +2367,7 @@ impl Tier2Board {
             518 | 547 => 4 * KIB,
             190 | 193 | 246 => 2 * KIB,
             83 => KIB,
-            13 | 96 => 4 * KIB,
+            13 | 27 | 96 | 497 => 4 * KIB,
             _ => 8 * KIB,
         }
     }
@@ -2439,6 +2452,8 @@ impl NesBoardTrait for Tier2Board {
             177 | 240 | 241 => self.write_data_latch(addr, value),
             227 | 242 => self.write_address_latch(addr),
             167 => self.write_mapper167(addr, value),
+            27 | 244 | 285 | 481 | 497 | 521 | 533 => self.write_simple_latch(addr, value),
+            553 => {} // The 3013 has no writable latch.
             216 => self.write_mapper216(addr),
             234 => self.latch_maxi15(addr, value),
             252 | 253 => self.write_waixing_vrc4(addr, value),
@@ -2451,6 +2466,7 @@ impl NesBoardTrait for Tier2Board {
     fn observe_ppu_addr(&mut self, addr14: u16, m2_cycle: u64) {
         match self.config.mapper {
             96 => self.state.regs.observe_oeka(addr14),
+            497 => self.state.regs.observe_logo(addr14),
             157 => self.datach_select(addr14, m2_cycle),
             48 | 64 => self
                 .state
@@ -2603,8 +2619,15 @@ impl NesBoardTrait for Tier2Board {
         if self.config.mapper == 188 && (0x6000..0x8000).contains(&addr) {
             return karaoke::IDLE;
         }
+        if self.config.mapper == 553 && (0x8000..0xc000).contains(&addr) {
+            return CpuReadResult::Driven(0x3a);
+        }
         if let Some(offset) = self.prg_rom_offset(self.mapper519_read_addr(addr)) {
-            return CpuReadResult::Driven(self.prg[offset]);
+            let rom = self.prg[offset];
+            if self.config.mapper == 533 && addr & 0xf000 == 0xe000 {
+                return CpuReadResult::Driven((rom & 0xf0) | self.state.regs.chr[0]);
+            }
+            return CpuReadResult::Driven(rom);
         }
         if matches!(self.config.mapper, 137..=139 | 141 | 150 | 243)
             && let Some(value) = self.sachen_read(addr)

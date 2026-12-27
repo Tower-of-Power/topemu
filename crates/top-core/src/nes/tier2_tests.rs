@@ -4,6 +4,7 @@ mod event2;
 mod karaoke;
 mod oeka;
 mod qta;
+mod simple_latches;
 
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
