@@ -9,7 +9,7 @@ use core::num::NonZeroU64;
 
 use sha2::{Digest, Sha256};
 use top_bus::Observer;
-use top_cdi::{dvc, firmware::SYSTEM_ROM_BYTES};
+use top_cdi::{dvc, firmware::SYSTEM_ROM_BYTES, pointing::DeviceClass};
 use top_core::{
     Composition, Exec, Execution, MachineOwner, ResourceTable, Rewind, RunFault, RunOutcome,
     System, TableKind,
@@ -391,6 +391,44 @@ pub trait CdiExt {
         buttons: [bool; 2],
     ) -> Result<(), StateError>;
 
+    /// Connects a pointing device of any Green Book class to a socket, or
+    /// unplugs it with `None`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn cdi_connect_pointer(
+        &mut self,
+        port: PointerPort,
+        class: Option<DeviceClass>,
+    ) -> Result<(), StateError>;
+
+    /// Sets deflection and buttons of a maneuvering pointing device in a socket.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn cdi_set_maneuvering(
+        &mut self,
+        port: PointerPort,
+        deflection: [i8; 2],
+        buttons: [bool; 2],
+    ) -> Result<(), StateError>;
+
+    /// Sets 10-bit position (`0..=1023`), pen-down state, and buttons of an
+    /// absolute or absolute-screen pointing device in a socket.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a provisional machine.
+    fn cdi_set_absolute_pointer(
+        &mut self,
+        port: PointerPort,
+        position: [u16; 2],
+        pen_down: bool,
+        buttons: [bool; 2],
+    ) -> Result<(), StateError>;
+
     /// Moves the tray or changes the disc in it (note 18 of the crate
     /// header). Takes any tray that a cut can have. That another disc needs an
     /// open tray is for the caller to see to.
@@ -498,6 +536,44 @@ impl CdiExt for System<Cdi> {
     ) -> Result<(), StateError> {
         self.access(&owner::KEY).admit(|machine| {
             machine.board.move_pointer(port, dx, dy, buttons);
+            Ok(())
+        })
+    }
+
+    fn cdi_connect_pointer(
+        &mut self,
+        port: PointerPort,
+        class: Option<DeviceClass>,
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.board.connect_pointer_class(port, class);
+            Ok(())
+        })
+    }
+
+    fn cdi_set_maneuvering(
+        &mut self,
+        port: PointerPort,
+        [x, y]: [i8; 2],
+        buttons: [bool; 2],
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine.board.set_maneuvering(port, x, y, buttons);
+            Ok(())
+        })
+    }
+
+    fn cdi_set_absolute_pointer(
+        &mut self,
+        port: PointerPort,
+        [x, y]: [u16; 2],
+        pen_down: bool,
+        buttons: [bool; 2],
+    ) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            machine
+                .board
+                .set_absolute_pointer(port, x, y, pen_down, buttons);
             Ok(())
         })
     }

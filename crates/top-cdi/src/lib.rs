@@ -110,4 +110,6 @@ pub mod timing;
 #[cfg(test)]
 mod disc_tests;
 #[cfg(test)]
+mod pointing_tests;
+#[cfg(test)]
 mod tests;

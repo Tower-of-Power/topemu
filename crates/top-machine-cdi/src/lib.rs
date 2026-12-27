@@ -84,8 +84,14 @@
 //! 9. **Lazy devices.** The raster, the serial devices and the SLAVE are
 //!    taken to a tick only by an event of their own or by an access that can
 //!    see them. A cut moves none of them, so cuts leave no trace.
-//! 10. **Pointing devices.** The SLAVE takes the movement 60 times a second,
-//!     as in the reference; the serial packets are not modelled.
+//! 10. **Pointing devices.** Both controller ports speak the 1200-baud 7N2
+//!     serial protocol of `top_cdi::pointing` (10 bit times per byte, `1/120 s`
+//!     exact period on `CdiTimebase`; official \[7]\[8]). After power-on, hot
+//!     connect, or board reset, the SLAVE negates and asserts `RTS`, each
+//!     connected device raises `CTS` and sends its 1-byte class ID (`M`
+//!     relative, `J` maneuvering, `T` absolute tablet, `S` absolute screen),
+//!     and subsequent 3-byte (40 pkt/s max) or 4-byte (30 pkt/s max) packets
+//!     update Channel A in port order (Port 1 then Port 2; `choice`, U-4661).
 //! 11. **Line length after a reset.** The MCD212 counts 1,792 crystal
 //!     periods to a line until software sets DCR1's CF bit, which this
 //!     board's crystal needs for its 1,920. `official` \[3] §5.2.
@@ -262,6 +268,7 @@
 //! - U-4647 — attenuator step quantization, SLAVE mute nibble and mixing saturation.
 //! - U-4648 — Mono-I DAC, oversampling filter, analogue low-pass and DC blocking.
 //! - U-4649 — CDIC and drive error paths on unreadable sectors, mode mismatches and lid open.
+//! - U-4661 — pointing-device `RTS`/`CTS` timing, 10-bit absolute scaling in SLAVE, `0xF3` codes, and dual-port arbitration.
 //! - U-4675 — processor clocks of a DRAM and of a ROM access.
 //! - U-4676 — what the reset line reaches, and for how long.
 //! - U-4677 — the years that system software accepts from the clock.
@@ -297,6 +304,10 @@
 //!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap4>
 //! - \[6] ECMA-130, clause 22. See `top-disc/src/subchannel.rs:12-32`
 //!   for the position fields and check code.
+//! - \[7] Philips, *CD-i pointing devices* note, August 1990.
+//!   <https://icdia.co.uk/docs/pointing_devices.pdf>
+//! - \[8] Green Book, chapter VI (User Interface / Pointing Devices).
+//!   <https://icdia.co.uk/docs/>
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -314,6 +325,8 @@ mod machine_tests;
 mod output;
 #[cfg(test)]
 mod output_tests;
+#[cfg(test)]
+mod pointing_tests;
 mod run;
 mod sound;
 #[cfg(test)]
@@ -322,19 +335,21 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use board::{Board, Config, LaunchError, PointerPort, ScanLine, Sink};
+pub use board::{Board, Config, LaunchError, Pointer, PointerPort, ScanLine, Sink};
 pub use drive::Tray;
 pub use machine::{Cdi, CdiExt, Launch, Machine, Parameters, Processor};
 pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget, Output, Report};
 pub use run::{CPU, advance, resource_table};
 pub use state::{BoardScalars, Scalars};
+/// Green Book pointing-device classes for the two controller ports.
+pub use top_cdi::pointing::DeviceClass;
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 14 implements CDIC and drive error paths: Form 1 ECC repair/abort,
-/// sync loss, missing frames, mode/coding mismatches, data-track CD-DA mute,
-/// and lid-open read abort with clean audio muting (note 27, U-4649).
-pub const BEHAVIOUR_EPOCH: u16 = 14;
+/// Epoch 15 implements the four Green Book Chapter VI pointing-device classes
+/// (relative, maneuvering, absolute, absolute screen) over 1200-baud 7N2
+/// dual-port serial links with `RTS`/`CTS` identification (note 10, U-4661).
+pub const BEHAVIOUR_EPOCH: u16 = 15;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";
