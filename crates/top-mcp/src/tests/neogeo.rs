@@ -300,21 +300,21 @@ fn mcp_neogeo_lspc_counters_readback_is_passive_and_preserves_mmio_refusal() {
         assert_eq!(step_inspected["digests"], step_ref["digests"]);
     }
 
-    let regs_a = call(
+    let regs_inspected = call(
         &mut server,
         "cpu.registers",
         json!({"session": "aes", "cpu": "m68k"}),
     )
     .unwrap();
-    let regs_b = call(
+    let regs_reference = call(
         &mut server,
         "cpu.registers",
         json!({"session": "aes_ref", "cpu": "m68k"}),
     )
     .unwrap();
     assert_eq!(
-        (&regs_a["d0"], &regs_a["pc"]),
-        (&regs_b["d0"], &regs_b["pc"])
+        (&regs_inspected["d0"], &regs_inspected["pc"]),
+        (&regs_reference["d0"], &regs_reference["pc"])
     );
 
     // Neo Geo CD also exposes passive LSPC counters; non-Neo-Geo systems refuse it.
@@ -449,19 +449,19 @@ fn mcp_neogeo_m68k_trace_wrap_disable_and_deterministic_parity() {
         json!({"session": "traced", "cpu": "m68k", "length": 8, "registers": false}),
     )
     .unwrap();
-    let run_t1 = call(
+    let traced_first = call(
         &mut server,
         "run.step_frames",
         json!({"session": "traced", "frames": 1}),
     )
     .unwrap();
-    let run_p1 = call(
+    let plain_first = call(
         &mut server,
         "run.step_frames",
         json!({"session": "plain", "frames": 1}),
     )
     .unwrap();
-    assert_eq!(run_t1["digests"], run_p1["digests"]);
+    assert_eq!(traced_first["digests"], plain_first["digests"]);
 
     let wrapped = call(
         &mut server,
@@ -488,22 +488,22 @@ fn mcp_neogeo_m68k_trace_wrap_disable_and_deterministic_parity() {
         json!({"session": "traced", "cpu": "m68k", "length": 16, "registers": true}),
     )
     .unwrap();
-    let run_t2 = call(
+    let traced_second = call(
         &mut server,
         "run.step_frames",
         json!({"session": "traced", "frames": 1}),
     )
     .unwrap();
-    let run_p2 = call(
+    let plain_second = call(
         &mut server,
         "run.step_frames",
         json!({"session": "plain", "frames": 1}),
     )
     .unwrap();
-    assert_eq!(run_t2["digests"], run_p2["digests"]);
+    assert_eq!(traced_second["digests"], plain_second["digests"]);
     assert_eq!(
-        run_t2["status"]["masterClock"],
-        run_p2["status"]["masterClock"]
+        traced_second["status"]["masterClock"],
+        plain_second["status"]["masterClock"]
     );
 
     let with_regs = call(
@@ -528,20 +528,20 @@ fn mcp_neogeo_m68k_trace_wrap_disable_and_deterministic_parity() {
             .contains("trace.enable")
     );
 
-    let regs_t = call(
+    let regs_traced = call(
         &mut server,
         "cpu.registers",
         json!({"session": "traced", "cpu": "m68k"}),
     )
     .unwrap();
-    let regs_p = call(
+    let regs_plain = call(
         &mut server,
         "cpu.registers",
         json!({"session": "plain", "cpu": "m68k"}),
     )
     .unwrap();
     assert_eq!(
-        (&regs_t["d0"], &regs_t["pc"]),
-        (&regs_p["d0"], &regs_p["pc"])
+        (&regs_traced["d0"], &regs_traced["pc"]),
+        (&regs_plain["d0"], &regs_plain["pc"])
     );
 }

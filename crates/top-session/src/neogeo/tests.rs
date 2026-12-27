@@ -1729,14 +1729,11 @@ fn neogeo_probe_ext_exposes_passive_lspc_counters_without_side_effects() {
 }
 
 #[test]
-fn m68k_trace_captures_pc_clock_registers_wraps_and_matches_untraced_run() {
+fn m68k_trace_captures_ordered_pc_clock_and_registers() {
     use crate::debug::neo::NEO_M68K;
     use top_host_api::{StepUnit, TraceConfig, TraceCpuMask, TraceRegisters};
 
     let mut traced = boot_aes_lspc_trace();
-    let mut plain = boot_aes_lspc_trace();
-
-    // Step 13 instructions with register capture enabled and check ordered PC, clock and regs.
     traced
         .probe()
         .unwrap()
@@ -1782,10 +1779,16 @@ fn m68k_trace_captures_pc_clock_registers_wraps_and_matches_untraced_run() {
     );
     assert_eq!(regs_at(8).0[0], 1);
     assert_eq!(regs_at(12).0[0], 2);
+}
 
-    // Ring-buffer wrap with registers disabled and deterministic parity vs untraced twin.
-    let mut traced_full = boot_aes_lspc_trace();
-    traced_full
+#[test]
+fn m68k_trace_wraps_ring_buffer_and_matches_untraced_run() {
+    use top_host_api::{TraceConfig, TraceCpuMask, TraceRegisters};
+
+    let mut traced = boot_aes_lspc_trace();
+    let mut plain = boot_aes_lspc_trace();
+
+    traced
         .probe()
         .unwrap()
         .set_trace_logging(Some(TraceConfig {
@@ -1794,10 +1797,10 @@ fn m68k_trace_captures_pc_clock_registers_wraps_and_matches_untraced_run() {
             capture_registers: false,
         }))
         .unwrap();
-    assert_eq!(run_one_field(&mut traced_full).0, RunOutcome::FrameDone);
+    assert_eq!(run_one_field(&mut traced).0, RunOutcome::FrameDone);
     assert_eq!(run_one_field(&mut plain).0, RunOutcome::FrameDone);
 
-    let wrapped = traced_full.probe().unwrap().trace_log().unwrap();
+    let wrapped = traced.probe().unwrap().trace_log().unwrap();
     assert_eq!(wrapped.entries.len(), 8);
     assert!(wrapped.total_recorded > 8);
     assert_eq!(wrapped.dropped, wrapped.total_recorded - 8);
@@ -1810,7 +1813,7 @@ fn m68k_trace_captures_pc_clock_registers_wraps_and_matches_untraced_run() {
     );
 
     // Also verify parity with registers enabled over a second field, then disable trace.
-    traced_full
+    traced
         .probe()
         .unwrap()
         .set_trace_logging(Some(TraceConfig {
@@ -1819,9 +1822,9 @@ fn m68k_trace_captures_pc_clock_registers_wraps_and_matches_untraced_run() {
             capture_registers: true,
         }))
         .unwrap();
-    assert_eq!(run_one_field(&mut traced_full).0, RunOutcome::FrameDone);
+    assert_eq!(run_one_field(&mut traced).0, RunOutcome::FrameDone);
     assert_eq!(run_one_field(&mut plain).0, RunOutcome::FrameDone);
-    let regs_log = traced_full.probe().unwrap().trace_log().unwrap();
+    let regs_log = traced.probe().unwrap().trace_log().unwrap();
     assert_eq!(regs_log.entries.len(), 16);
     assert!(
         regs_log
@@ -1830,15 +1833,8 @@ fn m68k_trace_captures_pc_clock_registers_wraps_and_matches_untraced_run() {
             .all(|e| matches!(e.registers, Some(TraceRegisters::M68k { .. })))
     );
 
-    traced_full
-        .probe()
-        .unwrap()
-        .set_trace_logging(None)
-        .unwrap();
-    assert!(!traced_full.probe().unwrap().armed());
-    assert_eq!(traced_full.digests(), plain.digests());
-    assert_eq!(
-        traced_full.state_hash().unwrap(),
-        plain.state_hash().unwrap()
-    );
+    traced.probe().unwrap().set_trace_logging(None).unwrap();
+    assert!(!traced.probe().unwrap().armed());
+    assert_eq!(traced.digests(), plain.digests());
+    assert_eq!(traced.state_hash().unwrap(), plain.state_hash().unwrap());
 }
