@@ -815,6 +815,93 @@ fn a_transfer_between_the_outer_buses_leaves_the_processors_running() {
 }
 
 #[test]
+fn an_illegal_direct_scu_dma_delivers_vector_4c_to_the_master() {
+    const ILLEGAL_COUNT: u32 = 0x30;
+    const SRC_OFFSET: u32 = 0x100;
+    const DST_OFFSET: u32 = 0x200;
+    const HANDLER: u32 = 0x900;
+    const ILLEGAL_ONLY: u32 = 0xBFFF & !(1 << 12);
+
+    let mut image = rom(false, |code| {
+        code.poke(UNCACHED_RAM + ILLEGAL_COUNT, 0)
+            .poke(UNCACHED_RAM + SRC_OFFSET, 0xDEAD_BEEF)
+            .poke(UNCACHED_RAM + DST_OFFSET, 0x1122_3344)
+            .poke(0x25FE_00A0, ILLEGAL_ONLY);
+        // Same-bus C->C direct transfer is illegal (R-07 consensus).
+        transfer(code, 0x0600_0000 + SRC_OFFSET, 0x0600_0000 + DST_OFFSET, 16);
+    });
+    // Install external vector 0x4C (DMA-illegal, level 3).
+    image[4 * 0x4C..4 * 0x4C + 4].copy_from_slice(&HANDLER.to_be_bytes());
+    let mut handler = Assembly::at(HANDLER);
+    handler
+        .op(0x2F06)
+        .op(0x2F16)
+        .load(1, UNCACHED_RAM + ILLEGAL_COUNT)
+        .count(0, 1)
+        .op(0x61F6)
+        .op(0x60F6)
+        .op(0x002B)
+        .op(NOP);
+    handler.put(&mut image);
+
+    let mut machine = machine(&image);
+    until(&mut machine, |machine| word(machine, MASTER_LOOPS) > 10);
+    assert_eq!(word(&machine, ILLEGAL_COUNT), 1);
+    assert_eq!(word(&machine, DST_OFFSET), 0x1122_3344);
+    assert!(!dma_runs(&machine));
+    assert_eq!(machine.devices.scu.state().status & (1 << 11), 0);
+}
+
+#[test]
+fn scu_dma_bus_classification_matches_saturn_memory_map() {
+    use top_saturn::map::{Bus, Region, decode};
+    use top_scu::dma::{on_a_bus, on_b_bus, on_c_bus};
+
+    let boundaries = [
+        0x0000_0000,
+        0x001F_FFFF,
+        0x0020_0000,
+        0x002F_FFFF,
+        0x01FF_FFFF,
+        0x0200_0000,
+        0x058F_FFFF,
+        0x0590_0000,
+        0x059F_FFFF,
+        0x05A0_0000,
+        0x05CF_FFFF,
+        0x05D8_0000,
+        0x05E0_0000,
+        0x05FB_FFFF,
+        0x05FC_0000,
+        0x05FD_FFFF,
+        0x05FE_0000,
+        0x05FF_FFFF,
+        0x0600_0000,
+        0x07FF_FFFF,
+    ];
+    for address in boundaries {
+        let region = decode(address);
+        // 0x05D8_0000..=0x05DF_FFFF is a hole inside the B-bus decode range (R-07 M1/Y1).
+        let in_b_hole = (0x05D8_0000..=0x05DF_FFFF).contains(&address);
+        assert_eq!(
+            on_a_bus(address),
+            region.bus() == Some(Bus::ABus),
+            "A-bus {address:08X}"
+        );
+        assert_eq!(
+            on_b_bus(address),
+            region.bus() == Some(Bus::BBus) || in_b_hole,
+            "B-bus {address:08X}"
+        );
+        assert_eq!(
+            on_c_bus(address),
+            matches!(region, Region::WorkRamHigh(_)),
+            "C-bus {address:08X}"
+        );
+    }
+}
+
+#[test]
 fn an_input_capture_reaches_the_other_processor() {
     let mut machine = machine(&rom(true, |_| {}));
     until(&mut machine, |machine| word(machine, SLAVE_LOOPS) > 3);

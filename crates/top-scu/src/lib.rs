@@ -14,7 +14,7 @@
 //! - **Interrupt controller.** Fourteen internal sources and sixteen
 //!   external (A-bus) sources are masked, prioritised and presented to the
 //!   master SH-2 as a level with an externally supplied vector.
-//! - **DMA.** Three levels, level 0 the highest, direct or indirect.
+//! - **DMA.** Three levels, level 2 the highest, direct or indirect.
 //! - **Timers.** Timer 0 counts H-blank-in; timer 1 counts dots from
 //!   H-blank-in.
 //! - **DSP.** A fixed-point processor with its own program and data RAM;
@@ -80,8 +80,10 @@
 //! 4. **Reset values.** The address add registers reset to `101h`, the mode
 //!    registers to 7 and the mask register to `BFFFh` (every source masked).
 //!    Official \[1] pp. 42, 46 and 57.
-//! 5. **DMA count.** Level 0 counts 20 bits, levels 1 and 2 count 12 bits; a
-//!    count of zero means the maximum (`100000h` or `1000h` bytes). Official \[1].
+//! 5. **DMA count.** In direct mode, level 0 counts 20 bits and levels 1 and 2
+//!    count 12 bits; a count of zero means the maximum (`100000h` or `1000h`
+//!    bytes). Official \[1]. In indirect mode, every level loads 20 bits from
+//!    the table entry and expands zero to `100000h` bytes (consensus \[5]).
 //! 6. **DMA legality.** \[2] forbids a write to the A-bus, a read from VDP2
 //!    and any access to low work RAM (items 1, 2 and 4). The read add value
 //!    may be 0 or 1 only in the A-bus input/output area and is 1 elsewhere
@@ -90,16 +92,26 @@
 //!    levels run at once (20), level 2 must not start while level 1 runs
 //!    (35), one trigger is held while a level runs (22), and an indirect
 //!    table entry is three long words, count, write address and read address
-//!    with an end flag in bit 31, in a table aligned to its size (25). What a
-//!    setup that breaks a rule does is U-4830. The transfers are in the
-//!    [`dma`] module.
+//!    with an end flag in bit 31, in a table aligned to its size (25). Direct
+//!    same-bus transfers or endpoints outside A (`0200_0000..=058F_FFFF`),
+//!    B (`05A0_0000..=05FB_FFFF`) and C (`0600_0000..=07FF_FFFF`) reject the
+//!    request and raise DMA illegal (vector `4Ch`, level 3, IST bit 12)
+//!    without writing payload or updating address registers (consensus \[5]).
+//!    Indirect execution does not raise DMA illegal (official \[2] item 24).
+//!    Remaining forbidden adds and bad indirect entries are U-4830. The
+//!    transfers are in the [`dma`] module.
 //! 7. **Timer 0** is reset at V-blank-out and incremented at each
 //!    H-blank-in; it interrupts when it equals T0C. **Timer 1** reloads T1S
 //!    at H-blank-in and counts down at 7 MHz (the dot clock), interrupting at
 //!    zero. Official \[1] p. 55; the dot at which each event lands is U-4802 (filed with
 //!    the board).
-//! 8. **DSP control port** (PPAF): see the [`dsp`] module. Flag behaviour
-//!    and writes while the program runs: U-4832.
+//! 8. **DSP control port** (PPAF) and execution: see the [`dsp`] and
+//!    [`exec`] modules. Signed overflow latches in V until cleared by reading
+//!    PPAF, paused readback reports EX clear, and EP overrides PR while pause
+//!    writes preserve execution state (R-07 M5/M8/Y3/Y6/F3/F4 consensus \[5]).
+//!    Running PPD/PDD writes are ignored and running PDD reads return all ones
+//!    while PDA still updates (official \[1] pp. 53..54, R-07 M8/Y6 \[5]).
+//!    Remaining hardware questions: U-4832.
 //! 9. **Write-only registers.** `DnAD`, `DnEN`, `DnMD`, DSTP, PPD, PDA, T0C, T1S,
 //!    T1MD, IMS, ASR0, ASR1 and AREF are write only; the other registers can
 //!    be read. Official \[1] §3.2 to §3.7. What a read of a write-only
@@ -131,6 +143,9 @@
 //! 3. Hitachi, *SH7604 Hardware Manual*, ADE-602-085C Rev. 4.0, §5
 //!    (interrupt controller, external vector mode).
 //! 4. Tower of Power, `docs/research/saturn/README.md` §5.
+//! 5. Tower of Power, `docs/research/saturn/scu.md` (R-07): Mednafen 1.32.1,
+//!    Ymir and Saturn MiSTer consensus notes on SCU DMA legality, indirect
+//!    counts and DSP flags/ports.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -729,7 +744,11 @@ impl Scu {
             0x00..=0x57 => {
                 let effect = write_dma(&mut s.dma, offset, value);
                 if let Effect::DmaStart(level) = effect {
-                    s.start_level(level);
+                    return match s.start_level(level) {
+                        dma::StartOutcome::Started => Effect::DmaStart(level),
+                        dma::StartOutcome::Illegal => Effect::Interrupts,
+                        dma::StartOutcome::Ignored => Effect::None,
+                    };
                 }
                 effect
             }
