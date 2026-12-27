@@ -5,7 +5,7 @@
 
 use top_state::Pod;
 
-/// Routing of Normal / General-purpose data pins.
+/// Physical attachment at the ordered consoles' serial ports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum GbaLinkTopology {
@@ -15,6 +15,17 @@ pub enum GbaLinkTopology {
     /// Seat zero's SI is grounded in Normal mode. Each following seat
     /// receives its predecessor's SO.
     Chain,
+    /// Two independent Normal32 links to a local pair of AGB-015 adapters.
+    Wireless,
+}
+
+impl GbaLinkTopology {
+    pub fn accepts(self, seats: usize) -> bool {
+        match self {
+            Self::Chain => (2..=4).contains(&seats),
+            Self::Crossed | Self::Wireless => seats == 2,
+        }
+    }
 }
 
 pub const BAUD: [u64; 4] = [9_600, 38_400, 57_600, 115_200];
