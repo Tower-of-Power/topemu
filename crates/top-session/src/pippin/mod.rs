@@ -243,6 +243,9 @@ impl PippinSession {
                 self.system
                     .run_pippin_field(limit, &mut self.recovery, &mut output)
             };
+            // A device fault can still publish a shorter, replayed prefix.
+            self.system
+                .pippin_finish_trace(debug.then_some(&mut self.debugger.history));
             let cut = self.system.cut();
             let target = match &outcome {
                 top_core::RunOutcome::Reached(at) => *at,

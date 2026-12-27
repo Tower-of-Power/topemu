@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Physical bus traces of small 603 programs.
+//! Physical bus and interrupt traces of small 603 programs.
 
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
@@ -36,6 +36,91 @@ fn store(value: u64) -> Transfer {
         value,
         result: Ok(()),
     }
+}
+
+#[test]
+fn pippin_trace_merges_batched_deadlines_without_losing_newer_edges() {
+    let mut pending = History::default();
+    let mut retained = History::default();
+    for tick in 1..=History::CAPACITY as u64 {
+        pending.level(2 * tick, 13, tick % 2 == 1);
+    }
+    // Another device catches up, first behind the retained window and
+    // then between the last two edges. A tie keeps observation order.
+    let end = 2 * History::CAPACITY as u64;
+    pending.level(1, 18, true);
+    pending.level(end - 1, 18, false);
+    pending.level(end, 28, true);
+    pending.finish(Some(&mut retained));
+    assert_eq!(retained.dropped(), 3);
+    let events: Vec<_> = retained.events().copied().collect();
+    assert_eq!(events.len(), History::CAPACITY);
+    assert_eq!(events[0].at, Time::pippin(6));
+    let last = events.last_chunk::<3>().unwrap();
+    assert_eq!(last.map(|e| e.at.edge), [end - 1, end, end]);
+    assert!(matches!(last[1].kind, EventKind::Level { source: 13, .. }));
+    assert!(matches!(last[2].kind, EventKind::Level { source: 28, .. }));
+    pending.reset();
+    pending.finish(None);
+    assert_eq!(retained.events().len(), History::CAPACITY);
+    pending.reset();
+    pending.finish(Some(&mut retained));
+    assert_eq!((retained.events().len(), retained.dropped()), (0, 0));
+}
+
+#[test]
+fn pippin_dma_trace_orders_the_source_before_entry_and_acknowledgement_before_fall() {
+    let mut program = crate::tests::with_channel_interrupt();
+    program.start_channel().word(LOOP);
+    let mut system = power_on(&program);
+    let bus = trace(&mut system, 200);
+    let mut history = History::default();
+    system.pippin_finish_trace(Some(&mut history));
+    let events: Vec<_> = history.events().copied().collect();
+    let [mask, rise, entry, clear, fall] = events.as_slice() else {
+        panic!("{events:?}");
+    };
+    let write_at = |offset| {
+        bus.iter()
+            .find(|e| e.address == IO_BASE + offset && matches!(e.transfer, Transfer::Write { .. }))
+            .unwrap()
+            .at
+    };
+    assert_eq!(mask.at, write_at(interrupt::MASK));
+    assert_eq!(
+        mask.kind,
+        EventKind::Mask {
+            before: 0,
+            after: 1 << 8
+        }
+    );
+    assert_eq!(
+        rise.kind,
+        EventKind::Level {
+            source: 8,
+            active: true
+        }
+    );
+    assert_eq!(rise.at, entry.at);
+    assert!(matches!(
+        entry.kind,
+        EventKind::Exception {
+            cause: Exception::External,
+            handler: 0xfff0_0500,
+            srr1: 0x8040,
+            ..
+        }
+    ));
+    assert_eq!(clear.at, write_at(interrupt::CLEAR));
+    assert_eq!(clear.kind, EventKind::Clear { value: 1 << 8 });
+    assert_eq!(fall.at, clear.at);
+    assert_eq!(
+        fall.kind,
+        EventKind::Level {
+            source: 8,
+            active: false
+        }
+    );
 }
 
 #[test]

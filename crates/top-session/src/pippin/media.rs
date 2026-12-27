@@ -15,7 +15,11 @@ impl PippinSession {
         self.system
             .pippin_move_tray(action)
             .map_err(|_| EventError::Refused)?
-            .map_err(|_| EventError::Refused)
+            .map_err(|_| EventError::Refused)?;
+        // Ending a read can change the MESH interrupt at the current cut.
+        self.system
+            .pippin_finish_trace(Some(&mut self.debugger.history));
+        Ok(())
     }
 
     pub(super) fn move_tray(&mut self, open: bool) -> Result<(), EventError> {

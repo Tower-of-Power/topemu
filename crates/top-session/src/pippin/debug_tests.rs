@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! P-6 and P-7. All processor programs and translation entries are synthetic.
+//! P-6 through P-8. All processor programs and translation entries are synthetic.
 
 use super::*;
 use crate::pippin::debug::translate;
@@ -15,6 +15,8 @@ const STEP: StepUnit = StepUnit::Instruction { master: PIPPIN_CPU };
 
 #[path = "device_tests.rs"]
 mod devices;
+#[path = "trace_tests.rs"]
+mod trace;
 
 fn at(pc: u32) -> Rule {
     Rule {

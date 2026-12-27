@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # Pippin processor debugger (P-6)
+//! # Pippin processor debugger (P-6 and P-8)
 //!
 //! ## Overview and register map
 //!
@@ -40,13 +40,16 @@ use alloc::{string::String, vec::Vec};
 
 use top_core::pippin::{
     Machine,
-    observe::{Access, Cpu, Exception, Fault, Region, Size, bat_lookup, disassemble, isi, msr},
+    observe::{
+        Access, Cpu, Event, EventKind, Exception, Fault, History, Region, Size, bat_lookup,
+        disassemble, isi, msr,
+    },
 };
 use top_host_api::{
     AccessKind, AddressSpace, DebugCpu, DebugError, LastWriter, ListingLine, Location, PIPPIN_CPU,
-    PIPPIN_DATA, PIPPIN_INSTRUCTION, PIPPIN_PHYSICAL, PippinDevices, PippinFault, PippinPath,
-    PippinProbeExt, PippinTranslation, Probe, Register, Rule, RuleId, RuleStatus, SourceId,
-    StepUnit, Time,
+    PIPPIN_DATA, PIPPIN_INSTRUCTION, PIPPIN_PHYSICAL, PippinDataFault, PippinDevices, PippinFault,
+    PippinPath, PippinProbeExt, PippinTrace, PippinTraceEvent, PippinTraceKind, PippinTranslation,
+    Probe, Register, Rule, RuleId, RuleStatus, SourceId, StepUnit, Time,
 };
 
 use super::PippinSession;
@@ -123,6 +126,32 @@ pub(super) fn translate(cpu: &Cpu, ea: u32, access: AccessKind) -> PippinTransla
     view
 }
 
+fn trace_event(event: &Event) -> PippinTraceEvent {
+    let kind = match event.kind {
+        EventKind::Exception {
+            cause,
+            handler,
+            srr0,
+            srr1,
+        } => PippinTraceKind::Exception {
+            vector: cause.vector(),
+            handler,
+            srr0,
+            srr1,
+            data: match cause {
+                Exception::Dsi { dar, dsisr } | Exception::Alignment { dar, dsisr } => {
+                    Some(PippinDataFault { dar, dsisr })
+                }
+                _ => None,
+            },
+        },
+        EventKind::Level { source, active } => PippinTraceKind::Level { source, active },
+        EventKind::Mask { before, after } => PippinTraceKind::Mask { before, after },
+        EventKind::Clear { value } => PippinTraceKind::Clear { value },
+    };
+    PippinTraceEvent { at: event.at, kind }
+}
+
 impl PippinProbeExt for PippinSession {
     fn pippin_translation(&self, effective: u32, access: AccessKind) -> PippinTranslation {
         translate(self.system.machine().cpu(), effective, access)
@@ -130,6 +159,20 @@ impl PippinProbeExt for PippinSession {
 
     fn pippin_devices(&self) -> PippinDevices<'_> {
         devices::snapshot(self)
+    }
+
+    fn pippin_trace(&self) -> PippinTrace {
+        let history = &self.debugger.history;
+        PippinTrace {
+            cut: self.cut(),
+            capacity: History::CAPACITY,
+            dropped: history.dropped(),
+            entries: history.events().map(trace_event).collect(),
+        }
+    }
+
+    fn clear_pippin_trace(&mut self) {
+        self.debugger.history.clear();
     }
 }
 

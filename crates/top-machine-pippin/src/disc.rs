@@ -120,7 +120,8 @@ pub(crate) const fn drive_is_valid(state: &State) -> bool {
 pub struct Disc {
     mesh: Mesh,
     pub(crate) drive: CdDrive,
-    at: u64,
+    /// Tick of the controller's current output lines, including tray changes.
+    pub(crate) at: u64,
     tray: Lid,
     discs: DiscSet,
     /// Tick of the next change that either can make on its own, or an
