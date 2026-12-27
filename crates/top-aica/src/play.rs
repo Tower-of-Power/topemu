@@ -192,6 +192,12 @@ impl Playback {
         self.position
     }
 
+    /// The loop-end latch without the monitor register's read side effect.
+    #[must_use]
+    pub const fn loop_end_seen(&self) -> bool {
+        self.looped
+    }
+
     /// Whether the loop end has been passed. Looking clears the flag.
     /// (official \[5], confidence high)
     pub const fn take_looped(&mut self) -> bool {

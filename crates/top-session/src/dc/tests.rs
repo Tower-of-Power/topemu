@@ -14,6 +14,7 @@ use top_time::civil::CivilTime;
 
 use super::*;
 
+mod debug;
 mod vmu;
 
 const RETAIN: RunControl = RunControl {

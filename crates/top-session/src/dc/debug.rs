@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # Dreamcast ARM7DI and AICA inspection (DBG-02)
+//!
+//! ## Overview
+//!
+//! The sound processor runs before each 44,100 Hz stereo sample. These views
+//! use the state already present at the cut, including intervening SH-4
+//! writes. They never run another instruction or synthesise another sample.
+//!
+//! ## Register and port map
+//!
+//! | ARM address | Contents |
+//! |---|---|
+//! | `000000..7FFFFF` | Wave RAM, 2 MiB repeated |
+//! | `800000 + 80*n` | Slot n, 18 low halfwords at offsets `00..44` in steps of four |
+//! | `80280C/10/14` | Monitor selection, envelope with loop latch, position |
+//! | `802D00` | Latched FIQ level |
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. The SH-4 holds the ARM in reset with bit 0 at `00702C00`. Until
+//!    release there is no executing PC. At an instruction boundary R15 is
+//!    the fetch address, eight bytes ahead of the instruction. Use the
+//!    processor's pipeline for both PC and opcode. (official \[1]\[2], high)
+//!    The shared register panel labels the instruction address r15, as on
+//!    GBA and 3DO. The family view retains both addresses.
+//! 2. A key execute applies all 64 key bits together. The key bit alone
+//!    cannot say whether a voice is playing. The loop flag normally clears
+//!    on an envelope read. A peek and a slot view both preserve it, even
+//!    for the currently selected voice. (official \[1], high)
+//! 3. Logical reads follow the ARM bus, including memory inhibits, register
+//!    lanes and mirrors. The separate physical view always shows the fitted
+//!    RAM. (model \[3], medium for aliases and unused lanes)
+//!
+//! ## Known unknowns
+//!
+//! U-5250 (ARM timing), U-5251 (bus holes), U-5252 (envelope arithmetic)
+//! and U-5253 (register readback and FIQ) follow the current machine model.
+//!
+//! ## References
+//!
+//! 1. Sega, *Dreamcast / Dev.Box System Architecture*, 2 September 1999,
+//!    §§4.2.2, 8.1.1 and 8.4.5.
+//! 2. ARM, *ARM7DI Data Sheet*, ARM DDI 0027D, §§3.1–3.5 and 4.
+//! 3. `TopEmu` at `17ce379383854d19ecd35dea719406e18fef0beb`,
+//!    `crates/top-aica/src/arm_bus.rs:11–31`, `crates/top-dc/src/sound.rs:151–184,197–213`
+//!    and `crates/top-arm/src/armv3/core.rs:326–343,478–539`.
+
+use alloc::{
+    string::{String, ToString},
+    vec::Vec,
+};
+
+use top_core::dc::{AICA_SLOTS, Arm60Mode, ArmInstruction, SampleFormat, filter_bypassed};
+use top_host_api::{
+    AddressSpace, DC_AICA_SLOTS, DC_ARM, DC_ARM_BUS, DC_WAVE_RAM, DcAicaSlotView, DcArmView,
+    DcEnvelope, DcProbeExt, DcSampleFormat, DcSampleSource, DebugCpu, DebugError, LastWriter,
+    ListingLine, Location, Probe, Register, Rule, RuleId, SourceId, StepUnit, Time,
+};
+
+use super::DcSession;
+
+const _: () = assert!(AICA_SLOTS == DC_AICA_SLOTS);
+const ARM_BYTES: u64 = 1 << 32;
+const ARM_REGISTERS: [&str; 17] = [
+    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
+    "r15", "cpsr",
+];
+
+impl DcProbeExt for DcSession {
+    fn dc_arm(&self) -> DcArmView {
+        use Arm60Mode::{Abt32, Fiq32, Irq32, Svc32, Und32, Usr32};
+
+        let sound = &self.system.machine().board().sound;
+        let common = &sound.chip().common;
+        let cpu = sound.arm_snapshot();
+        let state = cpu.state();
+        // The saved bank arrays only hold *inactive* registers. Ask the CPU
+        // for each bank so the current mode contributes its live registers.
+        let bank = |mode, index| cpu.reg_in(mode, index).unwrap_or_default();
+        let (pc, opcode) = if common.arm_reset {
+            (None, None)
+        } else {
+            (cpu.current_pc(), cpu.synchronous_opcode())
+        };
+        DcArmView {
+            r: state.r,
+            cpsr: state.cpsr,
+            spsr: state.spsr,
+            r8_r12: [Usr32, Fiq32].map(|mode| core::array::from_fn(|i| bank(mode, 8 + i))),
+            sp_lr: [Usr32, Fiq32, Irq32, Svc32, Abt32, Und32]
+                .map(|mode| [bank(mode, 13), bank(mode, 14)]),
+            pc,
+            opcode,
+            reset: common.arm_reset,
+            fiq_level: common.arm_request,
+        }
+    }
+
+    fn dc_aica_slot(&self, slot: usize) -> Result<DcAicaSlotView, DebugError> {
+        let chip = self.system.machine().board().sound.chip();
+        let regs = chip.slots().get(slot).ok_or(DebugError::InvalidTarget)?;
+        let voice = &chip.voices()[slot];
+        let format = match regs.format() {
+            SampleFormat::Pcm16 => DcSampleFormat::Pcm16,
+            SampleFormat::Pcm8 => DcSampleFormat::Pcm8,
+            SampleFormat::Adpcm => DcSampleFormat::Adpcm,
+            SampleFormat::AdpcmStream => DcSampleFormat::AdpcmStream,
+        };
+        Ok(DcAicaSlotView {
+            raw: regs.raw,
+            source: DcSampleSource {
+                key_on: regs.key_on(),
+                noise: regs.noise(),
+                format,
+                address: regs.sample_address(),
+                looping: regs.looped(),
+                loop_start: regs.loop_start(),
+                loop_end: regs.loop_end(),
+            },
+            octave: i8::try_from(regs.octave() ^ 8).unwrap_or_default() - 8,
+            frequency_number: regs.frequency_number(),
+            pan: regs.pan(),
+            direct_level: regs.send_level(),
+            dsp_input: regs.dsp_input(),
+            dsp_level: regs.dsp_level(),
+            total_level: regs.total_level(),
+            active: voice.play.active(),
+            position: voice.play.position(),
+            loop_end_seen: voice.play.loop_end_seen(),
+            amplitude: DcEnvelope {
+                stage: voice.amplitude.stage(),
+                level: voice.amplitude.level(),
+            },
+            filter: DcEnvelope {
+                stage: voice.filter.stage(),
+                level: voice.filter.level(),
+            },
+            filter_bypassed: filter_bypassed(regs),
+        })
+    }
+}
+
+impl Probe for DcSession {
+    fn dc_ext(&self) -> Option<&dyn DcProbeExt> {
+        Some(self)
+    }
+
+    fn dc_ext_mut(&mut self) -> Option<&mut dyn DcProbeExt> {
+        Some(self)
+    }
+
+    fn cpus(&self) -> &[DebugCpu] {
+        &[DebugCpu {
+            source: DC_ARM,
+            name: "ARM7DI",
+            address_digits: 8,
+            space: DC_ARM_BUS,
+            ram_start: 0,
+        }]
+    }
+
+    fn sources(&self) -> &[(SourceId, &'static str)] {
+        &[(DC_ARM, "ARM7DI")]
+    }
+
+    fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        &[(DC_ARM_BUS, "ARM7DI bus"), (DC_WAVE_RAM, "AICA wave RAM")]
+    }
+
+    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        match space {
+            DC_ARM_BUS => Some(ARM_BYTES),
+            DC_WAVE_RAM => Some(self.system.machine().sound_memory().len() as u64),
+            _ => None,
+        }
+    }
+
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        Vec::new()
+    }
+
+    fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
+        let machine = self.system.machine();
+        let memory = machine.sound_memory();
+        match space {
+            DC_ARM_BUS => {
+                let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+                if out.len() as u64 > ARM_BYTES - address {
+                    return Err(DebugError::InvalidTarget);
+                }
+                for (at, byte) in (start..=u32::MAX).zip(out) {
+                    *byte = machine.board().sound.peek_arm_byte(at, memory);
+                }
+            }
+            DC_WAVE_RAM => {
+                let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+                let bytes = memory
+                    .get(start..)
+                    .and_then(|tail| tail.get(..out.len()))
+                    .ok_or(DebugError::InvalidTarget)?;
+                out.copy_from_slice(bytes);
+            }
+            _ => return Err(DebugError::InvalidTarget),
+        }
+        Ok(())
+    }
+
+    fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
+        if master != DC_ARM {
+            return Err(DebugError::InvalidTarget);
+        }
+        let mut arm = self.dc_arm();
+        if let Some(pc) = arm.pc {
+            arm.r[15] = pc;
+        }
+        Ok(ARM_REGISTERS
+            .into_iter()
+            .zip(arm.r.into_iter().chain([arm.cpsr]))
+            .map(|(name, value)| Register {
+                name,
+                value: u64::from(value),
+                bits: 32,
+            })
+            .collect())
+    }
+
+    fn location(&self, master: SourceId) -> Result<Location, DebugError> {
+        if master != DC_ARM {
+            return Err(DebugError::InvalidTarget);
+        }
+        let arm = self.dc_arm();
+        let pc = arm.pc.ok_or(DebugError::Unavailable)?;
+        let mut bytes = [0; 4];
+        if let Some(opcode) = arm.opcode {
+            bytes = opcode.to_le_bytes();
+        } else {
+            // Released but still waiting for the first refill.
+            self.peek(DC_ARM_BUS, u64::from(pc), &mut bytes)?;
+        }
+        Ok(Location {
+            pc,
+            bytes: bytes.to_vec(),
+            complete: true,
+            label: None,
+        })
+    }
+
+    fn listing(
+        &self,
+        master: SourceId,
+        pc: u32,
+        rows: usize,
+    ) -> Result<Vec<ListingLine>, DebugError> {
+        if master != DC_ARM {
+            return Err(DebugError::InvalidTarget);
+        }
+        let mut lines = Vec::new();
+        for address in core::iter::successors(Some(pc & !3), |at| at.checked_add(4)).take(rows) {
+            let mut bytes = [0; 4];
+            self.peek(DC_ARM_BUS, u64::from(address), &mut bytes)?;
+            let instruction = ArmInstruction {
+                opcode: u32::from_le_bytes(bytes),
+                address,
+            };
+            lines.push(ListingLine {
+                pc: address,
+                bytes: bytes.to_vec(),
+                text: instruction.to_string(),
+                label: None,
+                target: None,
+            });
+        }
+        Ok(lines)
+    }
+
+    fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
+        if master != DC_ARM {
+            return None;
+        }
+        let instruction = ArmInstruction {
+            opcode: u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?),
+            address: pc,
+        };
+        Some(instruction.to_string())
+    }
+
+    fn pause(&mut self) -> Result<Time, DebugError> {
+        Ok(self.cut())
+    }
+
+    fn steps_fields(&self) -> bool {
+        false
+    }
+
+    fn step(&mut self, _: StepUnit) -> Result<RuleId, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn set_rule(&mut self, _: Rule) -> Result<RuleId, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn clear_rule(&mut self, _: RuleId) -> Result<(), DebugError> {
+        Err(DebugError::UnknownRule)
+    }
+
+    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+}

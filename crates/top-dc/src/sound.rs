@@ -115,6 +115,26 @@ impl Sound {
         &self.arm
     }
 
+    /// A detached copy for inspecting the instruction pipeline and register
+    /// banks with the same configuration as the running ARM7DI.
+    #[must_use]
+    pub const fn arm_snapshot(&self) -> Arm60 {
+        Arm60::from_state(ARM, self.arm)
+    }
+
+    /// One byte on the ARM7DI bus, respecting memory inhibits and the ARM
+    /// side of the register window. Does not acknowledge a monitor read.
+    #[must_use]
+    pub fn peek_arm_byte(&self, address: u32, memory: &[u8]) -> u8 {
+        match ArmTarget::of(address) {
+            ArmTarget::Memory(at) if self.chip.common.memory_readable(Side::Arm) => {
+                load::<1>(memory, at)[0]
+            }
+            ArmTarget::Register(at) => register_byte(self.chip.peek(Side::Arm, at & !3), at),
+            ArmTarget::Memory(_) | ArmTarget::Open => 0,
+        }
+    }
+
     /// The main processor reads the register at `offset`.
     pub fn read(&mut self, offset: u32) -> u16 {
         self.chip.read(Side::Main, offset)
@@ -168,7 +188,7 @@ impl Sound {
     }
 
     fn run_arm<M: SoundMemory + ?Sized>(&mut self, memory: &mut M) {
-        let mut arm = Arm60::from_state(ARM, self.arm);
+        let mut arm = self.arm_snapshot();
         let mut bus = ArmBus {
             chip: &mut self.chip,
             memory,
