@@ -96,6 +96,10 @@
 //!    `RequestResend` (`FC`) by rebuilding its previous reply without repeating
 //!    write side effects (`single-source` \[7]). The compact reply context is
 //!    retained in [`State`] across savestates and cleared on reset/kill.
+//! 9. **Display delivery** (ADR-0078 §§3, 6). A successful LCD write counts
+//!    even when it repeats the bitmap. A flash icon transition or port reset
+//!    also requires a fresh view. The pending notification is presentation
+//!    bookkeeping. Restoring a unit always requests a fresh view.
 //!
 //! ## Known unknowns
 //!
@@ -833,12 +837,22 @@ fn trailing_stage_zero(stage: &[u8; BLOCK_BYTES], expected_phase: u8) -> bool {
 }
 
 /// Protocol-level Sega Dreamcast Visual Memory Unit.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Vmu {
     state: State,
     /// Unpacked canonical `Mono` dots (`0` unlit, `1` lit) matching `state.lcd`.
     lcd_dots: [u8; LCD_PIXELS],
+    screen_pending: bool,
 }
+
+// Whether the host has taken a view has no bearing on the device.
+impl PartialEq for Vmu {
+    fn eq(&self, other: &Self) -> bool {
+        self.state == other.state && self.lcd_dots == other.lcd_dots
+    }
+}
+
+impl Eq for Vmu {}
 
 impl Default for Vmu {
     fn default() -> Self {
@@ -853,6 +867,7 @@ impl Vmu {
         Self {
             state: State::power_on(at, date),
             lcd_dots: [0; LCD_PIXELS],
+            screen_pending: true,
         }
     }
 
@@ -864,6 +879,7 @@ impl Vmu {
         Self {
             state: self.state.power_cycled(),
             lcd_dots: [0; LCD_PIXELS],
+            screen_pending: true,
         }
     }
 
@@ -878,6 +894,7 @@ impl Vmu {
         let mut unit = Self {
             state: *state,
             lcd_dots: [0; LCD_PIXELS],
+            screen_pending: true,
         };
         unit.unpack_lcd();
         Ok(unit)
@@ -932,6 +949,12 @@ impl Vmu {
         &self.state.lcd
     }
 
+    /// Take the latest display once per update interval (quirk 9). Independent
+    /// readers can always borrow [`AuxPart::screen`] without consuming it.
+    pub fn take_screen_update(&mut self, path: DevicePath) -> Option<AuxScreenRef<'_>> {
+        core::mem::take(&mut self.screen_pending).then(|| self.screen(path))
+    }
+
     /// Returns the active 4-bit annunciator icon bitmask.
     #[must_use]
     pub const fn icons(&self) -> u8 {
@@ -951,6 +974,7 @@ impl Vmu {
     /// context and silences the buzzer while preserving calendar, partial
     /// audio sample contribution and button state (quirk 1).
     pub fn port_reset(&mut self) {
+        self.screen_pending = true;
         self.state.mode = Mode::Waiting;
         self.state.powered = true;
         self.state.icons = 0;
@@ -1196,6 +1220,7 @@ impl Vmu {
     }
 
     fn ft1_block_write(&mut self, payload: &[u32]) -> Reply {
+        self.screen_pending |= self.state.icons & ICON_FLASH == 0;
         self.state.icons |= ICON_FLASH;
         let Some(&location) = payload.get(1) else {
             if !self.state.write_active {
@@ -1339,6 +1364,7 @@ impl Vmu {
             dst.copy_from_slice(&word.to_le_bytes());
         }
         self.state.powered = true;
+        self.screen_pending = true;
         self.unpack_lcd();
         self.record_reply(LastReplyKind::Ack, 0, 0);
         Reply::ACK
@@ -1438,6 +1464,7 @@ impl Vmu {
         self.state.write_block = 0;
         self.state.write_errors = 0;
         self.state.write_stage.fill(0);
+        self.screen_pending |= self.state.icons & ICON_FLASH != 0;
         self.state.icons &= !ICON_FLASH;
     }
 

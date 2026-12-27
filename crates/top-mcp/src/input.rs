@@ -1,0 +1,684 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Translate MCP names into the samples each session admits. The first
+//! sixteen mask bits keep their `RetroPad` positions across all host layouts.
+//! Additional contacts travel with the pad through comparison and checkpoints.
+
+use serde_json::{Value, json};
+use top_host_api::{
+    DeviceInput, DevicePath, DomainId, HostEvent, HostEventKind, KeySet, a5200, keys::KeySpec,
+};
+use top_session::{A5200_KEYPAD, coleco, intv, odyssey2};
+
+use crate::{
+    Result, Server, ToolError,
+    args::Args,
+    run::Outcome,
+    server::{Backend, Output, Session},
+};
+
+/// The contract's joypad bits, in order.
+const PAD: [&str; 16] = [
+    "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r", "l2", "r2",
+    "l3", "r3",
+];
+
+/// The same bits as a Mega Drive pad prints them. The session maps by
+/// position (frontend plan 3.1).
+const MD_PAD: [&str; 12] = [
+    "b", "a", "mode", "start", "up", "down", "left", "right", "c", "y", "x", "z",
+];
+
+/// Neo Geo pad names mapped directly to the `RetroPad` bit positions that
+/// `NeoGeoSession::pad_bits` reads (`A=bit8, B=bit0, C=bit1, D=bit9`).
+const NEOGEO_PAD: [&str; 10] = [
+    "b", "c", "select", "start", "up", "down", "left", "right", "a", "d",
+];
+
+fn pad_mask(value: &Value, names: &[impl AsRef<str>]) -> Result<u64> {
+    let bit = |name: &str| {
+        names
+            .iter()
+            .position(|known| known.as_ref().eq_ignore_ascii_case(name))
+            .map(|bit| 1u64 << bit)
+            .ok_or_else(|| {
+                ToolError(format!(
+                    "No button is named `{name}`. Buttons: {}.",
+                    names
+                        .iter()
+                        .map(AsRef::as_ref)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })
+    };
+    if let Value::Number(number) = value {
+        return number
+            .as_u64()
+            .filter(|&n| names.len() == 64 || n < (1u64 << names.len()))
+            .ok_or_else(|| ToolError(format!("The button mask must fit {} bits.", names.len())));
+    }
+    named_mask(value, bit)
+}
+
+fn named_mask(value: &Value, bit: impl Fn(&str) -> Result<u64>) -> Result<u64> {
+    match value {
+        Value::Array(items) => items.iter().try_fold(0, |mask, item| {
+            let name = item
+                .as_str()
+                .ok_or_else(|| ToolError::new("Name each button as text."))?;
+            Ok(mask | bit(name)?)
+        }),
+        Value::Object(items) => items.iter().try_fold(0, |mask, (name, down)| {
+            let bit = bit(name)?;
+            match down {
+                Value::Bool(true) => Ok(mask | bit),
+                Value::Bool(false) => Ok(mask),
+                _ => Err(ToolError(format!("`{name}` must be true or false."))),
+            }
+        }),
+        _ => Err(ToolError::new(
+            "Give the buttons as an array of names, an object of name to true or false, or a mask.",
+        )),
+    }
+}
+
+pub(crate) fn pressed(names: &[impl AsRef<str>], mask: u64) -> Vec<&str> {
+    names
+        .iter()
+        .enumerate()
+        .filter(|(bit, _)| mask & (1u64 << bit) != 0)
+        .map(|(_, name)| name.as_ref())
+        .collect()
+}
+
+const DIRECTIONS: u64 = 0xf0;
+const FIRE: u64 = 1;
+const SECOND: u64 = 1 << 8;
+const DISC: [&str; 16] = [
+    "n", "nne", "ne", "ene", "e", "ese", "se", "sse", "s", "ssw", "sw", "wsw", "w", "wnw", "nw",
+    "nnw",
+];
+const DISC_SHIFT: u32 = 32;
+const XEGS_KEYS: u64 = (1 << 2) | (1 << 3) | (1 << 9) | (1 << 16);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    Atari2600,
+    Atari5200,
+    Xegs,
+    Coleco,
+    Intv,
+    Odyssey2,
+    Pad,
+}
+
+impl Layout {
+    // The host supplies the resolved family label, including for auto-detected
+    // cartridges. Never infer the layout from a game name or a file extension.
+    pub(crate) fn for_system(system: &str) -> Self {
+        match system {
+            "Atari 2600" | "a26" => Self::Atari2600,
+            "Atari 5200" | "a52" => Self::Atari5200,
+            "Atari XEGS" | "a8" => Self::Xegs,
+            "ColecoVision" | "coleco" => Self::Coleco,
+            "Intellivision" | "intv" => Self::Intv,
+            "Odyssey² / Videopac" | "odyssey2" => Self::Odyssey2,
+            _ => Self::Pad,
+        }
+    }
+
+    fn keys(self) -> &'static [KeySpec] {
+        match self {
+            Self::Atari5200 => A5200_KEYPAD.keys,
+            Self::Coleco => coleco::HAND_KEYS.keys,
+            Self::Intv => intv::KEYS.keys,
+            Self::Odyssey2 => odyssey2::KEYBOARD.keys,
+            _ => &[],
+        }
+    }
+
+    // Use the device's declared contact codes, including sparse keyboards.
+    // The CX52 assigns Start and Pause to RetroPad Start and Select.
+    fn contacts(self) -> impl Iterator<Item = (u64, &'static KeySpec)> {
+        self.keys().iter().enumerate().map(move |(i, key)| {
+            let bit = if self == Self::Atari5200 {
+                key.hint.pad().map_or(16 + i, usize::from)
+            } else {
+                16 + i
+            };
+            (1_u64 << bit, key)
+        })
+    }
+
+    fn key(self, name: &str) -> Option<u64> {
+        self.contacts().find_map(|(bit, key)| {
+            (key.key.eq_ignore_ascii_case(name)
+                || key
+                    .label
+                    .split(" / ")
+                    .any(|label| label.eq_ignore_ascii_case(name)))
+            .then_some(bit)
+        })
+    }
+
+    fn down(self, mask: u64) -> KeySet {
+        self.contacts()
+            .filter(|(bit, _)| mask & bit != 0)
+            .fold(KeySet::EMPTY, |keys, (_, key)| keys.with(key.code))
+    }
+
+    fn button(self, name: &str) -> Result<u64> {
+        let name = name.to_ascii_lowercase().replace('_', "-");
+        let alias = match (self, name.as_str()) {
+            (_, "fire" | "fire1" | "trigger")
+            | (Self::Atari5200, "lower-fire")
+            | (Self::Coleco, "left-button" | "left-fire")
+            | (Self::Intv, "bottom-left") => Some(FIRE),
+            (Self::Atari5200, "upper-fire" | "fire2")
+            | (Self::Coleco, "right-button" | "right-fire" | "fire2")
+            | (Self::Intv, "bottom-right") => Some(SECOND),
+            (Self::Intv, "top") => Some(2),
+            (Self::Xegs, "option") => Some(1 << 9),
+            (Self::Xegs, "reset") => Some(1 << 16),
+            (Self::Intv, "up-right") => Some(0x90),
+            (Self::Intv, "down-right") => Some(0xa0),
+            (Self::Intv, "down-left") => Some(0x60),
+            (Self::Intv, "up-left") => Some(0x50),
+            (Self::Odyssey2, key) if !matches!(key, "a" | "b") => self.key(key),
+            (Self::Intv, direction) => DISC
+                .iter()
+                .position(|&point| point == direction.strip_prefix("disc-").unwrap_or(direction))
+                .map(|index| 1 << (DISC_SHIFT as usize + index)),
+            _ => None,
+        };
+        alias
+            .or_else(|| PAD.iter().position(|&pad| pad == name).map(|i| 1 << i))
+            .or_else(|| self.key(name.strip_prefix("key-").unwrap_or(&name)))
+            .ok_or_else(|| ToolError(format!("Unknown controller button or key `{name}`.")))
+    }
+
+    fn mask(self, value: &Value) -> Result<u64> {
+        let mask = if value.is_number() {
+            value
+                .as_u64()
+                .ok_or_else(|| ToolError::new("Invalid button mask."))?
+        } else {
+            named_mask(value, |name| self.button(name))?
+        };
+        let buttons = DIRECTIONS | FIRE | SECOND;
+        let allowed = match self {
+            Self::Atari5200 | Self::Coleco | Self::Odyssey2 => buttons,
+            Self::Intv => buttons | 2 | (0xffff << DISC_SHIFT),
+            Self::Xegs => buttons | XEGS_KEYS,
+            _ => u64::from(u16::MAX),
+        };
+        let allowed = self.contacts().fold(allowed, |bits, (bit, _)| bits | bit);
+        if mask & !allowed != 0 {
+            return Err(ToolError::new("Unsupported button on this controller."));
+        }
+        Ok(mask)
+    }
+
+    fn controller(self, port: u32, mask: u64) -> Result<HostEventKind> {
+        if matches!(
+            self,
+            Self::Xegs | Self::Coleco | Self::Intv | Self::Odyssey2
+        ) && port > 1
+        {
+            return Err(ToolError::new("This controller requires port 0 or 1."));
+        }
+        let path = DevicePath::port(port);
+        let on = |bit: u32| mask & (1_u64 << bit) != 0;
+        let buttons = u16::try_from(mask & u64::from(u16::MAX)).unwrap_or_default();
+        Ok(match self {
+            Self::Atari5200 => {
+                let port = u8::try_from(port)
+                    .ok()
+                    .filter(|&p| p < 4)
+                    .ok_or_else(|| ToolError::new("CX52 port must be 0 through 3."))?;
+                HostEventKind::Atari5200(a5200::ControllerInput {
+                    port,
+                    axes: [
+                        a5200::digital_axis(on(6), on(7)),
+                        a5200::digital_axis(on(4), on(5)),
+                    ],
+                    keys: u16::try_from(self.down(mask).0[0])
+                        .map_err(|_| ToolError::new("Invalid CX52 keys."))?,
+                    lower_fire: on(0),
+                    upper_fire: on(8),
+                })
+            }
+            Self::Xegs => device(path, u32::from(buttons & 0xf1) | u32::from(on(8))),
+            Self::Intv => HostEventKind::Device {
+                path,
+                input: disc(mask)?,
+            },
+            Self::Coleco => device(path, u32::from(buttons)),
+            _ => HostEventKind::Pad { port, buttons },
+        })
+    }
+
+    fn names(self, mask: u64) -> Vec<&'static str> {
+        let mut pad = PAD;
+        match self {
+            Self::Atari5200 => {
+                pad[0] = "lower-fire";
+                pad[2] = "pause";
+                pad[8] = "upper-fire";
+            }
+            Self::Xegs => pad[9] = "option",
+            Self::Intv => {
+                pad[0] = "bottom-left";
+                pad[1] = "top";
+                pad[8] = "bottom-right";
+            }
+            _ => {}
+        }
+        let mut names: Vec<_> = pad
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, name)| (mask & (1 << i) != 0).then_some(name))
+            .collect();
+        if self == Self::Intv {
+            names.extend(pressed(&DISC, mask >> DISC_SHIFT));
+        }
+        if self == Self::Xegs && mask & (1 << 16) != 0 {
+            names.push("reset");
+        }
+        for (bit, key) in self.contacts() {
+            if mask & bit != 0 && bit >= 1 << 16 {
+                names.push(match key.key {
+                    "a" => "key-a",
+                    "b" => "key-b",
+                    "y-yes" | "n-no" => key.key,
+                    _ => key.label,
+                });
+            }
+        }
+        names
+    }
+}
+
+fn device(path: DevicePath, actions: u32) -> HostEventKind {
+    HostEventKind::Device {
+        path,
+        input: DeviceInput {
+            actions,
+            ..DeviceInput::default()
+        },
+    }
+}
+
+fn disc(mask: u64) -> Result<DeviceInput> {
+    let points = mask >> DISC_SHIFT;
+    let axes = if points == 0 {
+        let tilt = |bit: u32| if mask & (1_u64 << bit) != 0 { 127 } else { 0 };
+        [tilt(7) - tilt(6), tilt(5) - tilt(4)]
+    } else {
+        if points.count_ones() != 1 || mask & DIRECTIONS != 0 {
+            return Err(ToolError::new(
+                "Choose one disc position or use the direction buttons.",
+            ));
+        }
+        intv::DISC_POSITIONS[points.trailing_zeros() as usize]
+    };
+    let mut input = DeviceInput {
+        actions: u32::try_from(mask & (FIRE | 2 | SECOND)).unwrap_or_default(),
+        ..DeviceInput::default()
+    };
+    input.axes[..2].copy_from_slice(&axes);
+    Ok(input)
+}
+
+impl Session {
+    fn layout(&self) -> Layout {
+        Layout::for_system(&self.info.system)
+    }
+
+    fn push(&mut self, kind: HostEventKind) -> Result<()> {
+        self.machine.input(HostEvent { at: None, kind })
+    }
+
+    pub fn parse_pad(
+        &self,
+        buttons: Option<&Value>,
+        md: Option<&Value>,
+        neo: Option<&Value>,
+    ) -> Result<u64> {
+        let (value, names): (&Value, &[&str]) = match (buttons, md, neo) {
+            (Some(value), None, None) => (value, &PAD),
+            (None, Some(value), None) => (value, &MD_PAD),
+            (None, None, Some(value)) => (value, &NEOGEO_PAD),
+            _ => {
+                return Err(ToolError::new(
+                    "Give exactly one of `buttons`, `md_buttons` and `neogeo_buttons`.",
+                ));
+            }
+        };
+        if let Backend::Native(port) = &self.machine {
+            if buttons.is_some() {
+                return pad_mask(value, port.buttons());
+            }
+            // Named console layouts differ by bit position. Translate by label.
+            let mask = pad_mask(value, names)?;
+            return pad_mask(&json!(pressed(names, mask)), port.buttons());
+        }
+        let layout = self.layout();
+        if buttons.is_some() && !matches!(layout, Layout::Pad | Layout::Atari2600) {
+            return layout.mask(value);
+        }
+        if value.is_number() {
+            return pad_mask(value, &PAD);
+        }
+        pad_mask(value, names)
+    }
+
+    fn held(&self, port: u32) -> u64 {
+        self.pads.get(&port).copied().unwrap_or_default()
+    }
+
+    pub fn send_pad(&mut self, port: u32, mask: u64) -> Result<()> {
+        if let Backend::Native(bridge) = &mut self.machine {
+            return bridge.set_pad(port, mask);
+        }
+        let layout = self.layout();
+        let held = self.held(port);
+        let secondary = match layout {
+            Layout::Xegs if (mask | held) & XEGS_KEYS != 0 => {
+                let keys = (mask | self.held(port ^ 1)) & XEGS_KEYS;
+                Some(device(
+                    DevicePath::CONSOLE,
+                    u32::try_from(keys).unwrap_or_default(),
+                ))
+            }
+            // The ColecoVision driving module has a pedal but no keypad.
+            // Only submit keys when pressing or releasing keypad contacts.
+            Layout::Coleco if (mask | held) >> 16 == 0 => None,
+            Layout::Intv | Layout::Coleco => Some(HostEventKind::Keys {
+                path: DevicePath::port(port),
+                down: layout.down(mask),
+            }),
+            Layout::Odyssey2 if port == 0 => Some(HostEventKind::Keys {
+                path: DevicePath::CONSOLE,
+                down: layout.down(mask),
+            }),
+            Layout::Odyssey2 if mask > u64::from(u16::MAX) => {
+                return Err(ToolError::new("Use port 0 for the Odyssey² keyboard."));
+            }
+            _ => None,
+        };
+        self.push(layout.controller(port, mask)?)?;
+        if let Some(keys) = secondary
+            && let Err(error) = self.push(keys)
+        {
+            // A device can admit the stick but lack the requested keypad.
+            // Restore the stick before returning the refusal to the caller.
+            self.push(layout.controller(port, held)?)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn set_pad(&mut self, port: u32, mask: u64) -> Result<()> {
+        self.send_pad(port, mask)?;
+        self.pads.insert(port, mask);
+        Ok(())
+    }
+
+    fn pad(&self, port: u32, mask: u64) -> Value {
+        let names = match &self.machine {
+            Backend::Native(bridge) => pressed(bridge.buttons(), mask),
+            Backend::Host(_) | Backend::Mame(_) => self.layout().names(mask),
+        };
+        json!({"port":port,"buttons":names,"mask":mask})
+    }
+}
+
+pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
+    let port = u32::try_from(args.int("port").unwrap_or(0))
+        .map_err(|_| ToolError::new("`port` is too large."))?;
+    let buttons = server.session()?.parse_pad(
+        args.any("buttons"),
+        args.any("md_buttons"),
+        args.any("neogeo_buttons"),
+    )?;
+    let session = server.session()?;
+    session.set_pad(port, buttons)?;
+    Ok(session.pad(port, buttons).into())
+}
+
+pub(crate) fn tap_input(server: &mut Server, args: &Args) -> Result<Output> {
+    let port = u32::try_from(args.int("port").unwrap_or(0))
+        .map_err(|_| ToolError::new("`port` is too large."))?;
+    let buttons = server.session()?.parse_pad(
+        args.any("buttons"),
+        args.any("md_buttons"),
+        args.any("neogeo_buttons"),
+    )?;
+    let hold_frames = args.count("hold_frames", 4, 600)?;
+    let wait_frames = args.int("wait_frames").unwrap_or(0);
+    if wait_frames > 10_000 {
+        return Err(ToolError::new("`wait_frames` must be at most 10000."));
+    }
+    let session = server.session()?;
+    let start_frame = session.frame;
+    session.set_pad(port, buttons)?;
+    let hold_out = session.run(hold_frames, None)?;
+    let mut frames = hold_out.frames;
+    let mut halt = hold_out.halt;
+    if halt.is_none() {
+        session.set_pad(port, 0)?;
+        if wait_frames > 0 {
+            let wait_out = session.run(wait_frames, None)?;
+            frames += wait_out.frames;
+            halt = wait_out.halt;
+        }
+    }
+    Ok(json!({
+        "port": port,
+        "tapped": session.pad(port, buttons),
+        "hold_frames": hold_frames,
+        "wait_frames": wait_frames,
+        "frames": frames,
+        "start_frame": start_frame,
+        "breakpoint_hit": halt,
+        "status": session.status(),
+    })
+    .into())
+}
+
+pub(crate) fn key_input(server: &mut Server, args: &Args) -> Result<Output> {
+    let session = server.session()?;
+    let name = args.text("key").unwrap_or_default();
+    let port = u32::try_from(args.int("port").unwrap_or(0))
+        .map_err(|_| ToolError::new("`port` is too large."))?;
+    let bit = session
+        .layout()
+        .key(name)
+        .ok_or_else(|| ToolError(format!("No key named `{name}` on this system.")))?;
+    let held = session.held(port);
+    let pressed = args.flag("pressed", true);
+    let mask = if pressed { held | bit } else { held & !bit };
+    session.set_pad(port, mask)?;
+    Ok(json!({"accepted":true, "port":port, "key":name, "pressed":pressed}).into())
+}
+
+// Always attempt the release, retaining both errors if the peer disconnected.
+fn finish_pulse(run: Result<Outcome>, release: Result<()>) -> Result<Outcome> {
+    match (run, release) {
+        (Err(run), Err(release)) => Err(ToolError(format!(
+            "{run} Releasing the switch also failed: {release}"
+        ))),
+        (result, Ok(())) => result,
+        (Ok(_), Err(error)) => Err(error),
+    }
+}
+
+impl Session {
+    /// A desktop switch command can be accepted without an input provider.
+    /// Submit levels directly, at the same cuts as the emulated fields.
+    fn pulse(
+        &mut self,
+        press: HostEventKind,
+        release: HostEventKind,
+        frames: u64,
+    ) -> Result<Outcome> {
+        self.push(press)?;
+        let result = self.run(frames, None);
+        // Release even on a breakpoint or a failed run.
+        finish_pulse(result, self.push(release))
+    }
+
+    fn pad_pulse(&mut self, port: u32, mask: u64, frames: u64) -> Result<Outcome> {
+        let held = self.held(port);
+        self.set_pad(port, held | mask)?;
+        let result = self.run(1, None);
+        let mut out = finish_pulse(result, self.set_pad(port, held))?;
+        if frames > 1 && out.halt.is_none() {
+            let rest = self.run(frames - 1, None)?;
+            out.frames += rest.frames;
+            out.halt = rest.halt;
+        }
+        Ok(out)
+    }
+
+    fn cabinet_action(&self, action: &str) -> bool {
+        if !matches!(self.machine, Backend::Host(_)) {
+            return false;
+        }
+        let domain = self.machine.cut().domain;
+        if domain == DomainId::Arcade {
+            return true;
+        }
+        (domain == DomainId::NgMvs || self.info.system == "Neo Geo")
+            && matches!(
+                action,
+                "coin"
+                    | "coin1"
+                    | "coin2"
+                    | "coin3"
+                    | "coin4"
+                    | "service"
+                    | "test"
+                    | "next_game"
+                    | "prev_game"
+            )
+    }
+
+    fn console(&mut self, action: &str, frames: u64) -> Result<Outcome> {
+        // The cabinet accepts a switch now and can step later. Other buttons
+        // need at least one field between the press and the release.
+        if self.cabinet_action(action) {
+            self.machine.console_action(action)?;
+            return if frames == 0 {
+                Ok(Outcome::default())
+            } else {
+                self.run(frames, None)
+            };
+        }
+        if frames == 0 {
+            return Err(ToolError::new("A console pulse needs at least one frame."));
+        }
+        match &self.machine {
+            Backend::Native(bridge) => {
+                let name = if action == "coin1"
+                    && !bridge
+                        .buttons()
+                        .iter()
+                        .any(|b| b.eq_ignore_ascii_case("coin1"))
+                {
+                    "coin"
+                } else {
+                    action
+                };
+                let mask = pad_mask(&json!([name]), bridge.buttons())?;
+                return self.pad_pulse(0, mask, frames);
+            }
+            Backend::Mame(reference) => {
+                let (port, mask) = reference.pulse(action)?;
+                return self.pad_pulse(port, mask, frames);
+            }
+            Backend::Host(_) => {}
+        }
+
+        let layout = self.layout();
+        match (layout, action) {
+            (Layout::Atari2600, "reset" | "game_reset" | "select") => {
+                let switches = self.probe(|probe| Ok(probe.a2600_view()?.riot.switches()))?;
+                // Switches are queued. A previous pulse's release may still
+                // await the first tick of this field. Carry only the latches.
+                let levels = |pressed: bool| HostEventKind::AtariSwitches {
+                    reset: pressed && action != "select",
+                    select: pressed && action == "select",
+                    color: switches.colour,
+                    difficulty_a: [switches.left_a, switches.right_a],
+                };
+                self.pulse(levels(true), levels(false), frames)
+            }
+            (Layout::Atari5200, "start" | "pause" | "reset" | "game_reset") => {
+                let key = match action {
+                    "start" => a5200::Key::Start,
+                    "pause" => a5200::Key::Pause,
+                    _ => a5200::Key::Reset,
+                };
+                let held = layout.down(self.held(0));
+                let keys = |down| HostEventKind::Keys {
+                    path: DevicePath::port(0),
+                    down,
+                };
+                self.pulse(keys(held.with(key as u8)), keys(held), frames)
+            }
+            (Layout::Xegs, "start" | "select" | "option" | "reset" | "game_reset") => {
+                let key = if action == "game_reset" {
+                    "reset"
+                } else {
+                    action
+                };
+                let held = (self.held(0) | self.held(1)) & XEGS_KEYS;
+                let level =
+                    |mask| device(DevicePath::CONSOLE, u32::try_from(mask).unwrap_or_default());
+                self.pulse(level(held | layout.button(key)?), level(held), frames)
+            }
+            (_, "pause") if self.machine.cut().domain == DomainId::A7800 => self.pulse(
+                HostEventKind::AtariPause { pressed: true },
+                HostEventKind::AtariPause { pressed: false },
+                frames,
+            ),
+            _ => Err(ToolError(format!(
+                "Unsupported console action `{action}` on {}.",
+                self.info.system
+            ))),
+        }
+    }
+}
+
+pub(crate) fn console_input(server: &mut Server, args: &Args) -> Result<Output> {
+    let action = args
+        .text("action")
+        .ok_or_else(|| ToolError::new("`action` is required."))?
+        .to_owned();
+    let step_frames = args.int("step_frames").unwrap_or(1);
+    if step_frames > 600 {
+        return Err(ToolError::new("`step_frames` must be at most 600."));
+    }
+    let session = server.session()?;
+    let out = session.console(&action.trim().to_ascii_lowercase(), step_frames)?;
+    Ok(json!({
+        "accepted": true,
+        "action": action,
+        "frames": out.frames,
+        "breakpoint_hit": out.halt,
+        "status": session.status(),
+    })
+    .into())
+}
+
+pub(crate) fn get_input(server: &mut Server, _: &Args) -> Result<Output> {
+    let session = server.session()?;
+    let pads: Vec<Value> = session
+        .pads
+        .iter()
+        .map(|(&port, &mask)| session.pad(port, mask))
+        .collect();
+    Ok(json!({"pads": pads}).into())
+}

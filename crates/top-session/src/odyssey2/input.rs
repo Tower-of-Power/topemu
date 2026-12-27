@@ -22,13 +22,52 @@
 
 use alloc::{vec, vec::Vec};
 
-use top_core::odyssey2::{Key, Odyssey2Ext, stick};
+use top_core::odyssey2::{Key, Model, Odyssey2Ext, stick};
 use top_host_api::{
     ControlError, DeviceKeys, DevicePath, EnhancementClass, EventError, HostEventKind, KeySet,
     OptionCategory, OptionDef, OptionSet, OptionValue, PortDevice, PortSet, Time, keys::admit_keys,
 };
 
 use super::{Odyssey2Session, keys::ODYSSEY2_RESET};
+
+/// Which console runs the cartridges.
+pub const ODYSSEY2_MODEL_KEY: &str = "odyssey2.model";
+pub const MODELS: [(Model, &str, &str); 4] = [
+    (Model::Odyssey2, "odyssey2", "Magnavox Odyssey² (NTSC)"),
+    (
+        Model::VideopacG7000,
+        "g7000",
+        "Philips Videopac G7000 (PAL)",
+    ),
+    (Model::PhilipsC52, "c52", "Philips C52 (PAL, France)"),
+    (
+        Model::OdysseyBrazil,
+        "brazil",
+        "Philips Odyssey (PAL-M, Brazil)",
+    ),
+];
+
+/// The same power-on choice is listed by the launcher and the running session.
+#[must_use]
+pub fn model_option() -> OptionDef {
+    OptionDef {
+        key: ODYSSEY2_MODEL_KEY.into(),
+        label: "Console".into(),
+        description: "The library prefers titles from the console's region. The Brazilian Odyssey uses Odyssey² timing and firmware. The C52 has its own firmware."
+            .into(),
+        category: None,
+        values: MODELS
+            .into_iter()
+            .map(|(_, key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: "odyssey2".into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
+}
 
 /// The only device of both ports.
 pub const ODYSSEY2_JOYSTICK: u32 = 1;
@@ -62,7 +101,7 @@ pub(super) fn devices() -> Vec<PortDevice> {
 
 const SWITCH: [(&str, &str); 2] = [("off", "Off"), ("on", "On")];
 
-/// The options a running session has.
+/// Options that can change while the session runs.
 #[must_use]
 pub fn option_schema() -> Vec<OptionDef> {
     vec![OptionDef {
@@ -224,6 +263,12 @@ impl OptionSet for Odyssey2Session {
     }
 
     fn value(&self, key: &str) -> Option<&str> {
+        if key == ODYSSEY2_MODEL_KEY {
+            return MODELS
+                .iter()
+                .find(|(model, ..)| *model == self.boot.model)
+                .map(|&(_, name, _)| name);
+        }
         (key == ODYSSEY2_SWAP_JOYSTICKS_KEY).then_some(SWITCH[usize::from(self.swapped)].0)
     }
 }

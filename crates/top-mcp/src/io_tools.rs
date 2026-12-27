@@ -118,13 +118,28 @@ fn open_machine(
     {
         return Err(ToolError::new("Process arguments require system native."));
     }
+    let mut options = parse_options(args.any("options"))?;
+    if system != Some("libretro")
+        && let Some(model) = options.get_mut(top_session::odyssey2::ODYSSEY2_MODEL_KEY)
+    {
+        let name = match model.to_ascii_lowercase().as_str() {
+            "ntsc" => "odyssey2",
+            "pal" => "g7000",
+            _ => top_session::odyssey2::MODELS
+                .iter()
+                .find(|(_, key, _)| key.eq_ignore_ascii_case(model))
+                .map(|&(_, key, _)| key)
+                .ok_or_else(|| ToolError(format!("Unknown Odyssey² model `{model}`.")))?,
+        };
+        *model = name.into();
+    }
     let request = LoadRequest {
         path: path.to_owned(),
         system: system.map(str::to_owned),
         bios: args.text("bios").map(PathBuf::from),
         base_dir: args.text("base_dir").map(PathBuf::from),
         a8: args.any("a8").cloned(),
-        options: parse_options(args.any("options"))?,
+        options,
     };
     if system == Some("libretro") {
         if !explicit_open || args.has("a8") {
@@ -378,257 +393,6 @@ pub(crate) fn shutdown(server: &mut Server, args: &Args) -> Result<Output> {
         server.active = server.sessions.keys().next_back().cloned();
     }
     Ok(json!({"closed": handle}).into())
-}
-
-/// The contract's joypad bits, in order.
-const PAD: [&str; 16] = [
-    "b", "y", "select", "start", "up", "down", "left", "right", "a", "x", "l", "r", "l2", "r2",
-    "l3", "r3",
-];
-
-/// The same bits as a Mega Drive pad prints them. The session maps by
-/// position (frontend plan 3.1).
-const MD_PAD: [&str; 12] = [
-    "b", "a", "mode", "start", "up", "down", "left", "right", "c", "y", "x", "z",
-];
-
-/// Neo Geo pad names mapped directly to the `RetroPad` bit positions that
-/// `NeoGeoSession::pad_bits` reads (`A=bit8, B=bit0, C=bit1, D=bit9`).
-const NEOGEO_PAD: [&str; 10] = [
-    "b", "c", "select", "start", "up", "down", "left", "right", "a", "d",
-];
-
-fn pad_mask(value: &Value, names: &[impl AsRef<str>]) -> Result<u64> {
-    let bit = |name: &str| {
-        names
-            .iter()
-            .position(|known| known.as_ref().eq_ignore_ascii_case(name))
-            .map(|bit| 1u64 << bit)
-            .ok_or_else(|| {
-                ToolError(format!(
-                    "No button is named `{name}`. Buttons: {}.",
-                    names
-                        .iter()
-                        .map(AsRef::as_ref)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
-            })
-    };
-    match value {
-        Value::Number(number) => number
-            .as_u64()
-            .filter(|&n| names.len() == 64 || n < (1u64 << names.len()))
-            .ok_or_else(|| ToolError(format!("The button mask must fit {} bits.", names.len()))),
-        Value::Array(items) => items.iter().try_fold(0, |mask, item| {
-            let name = item
-                .as_str()
-                .ok_or_else(|| ToolError::new("Name each button as text."))?;
-            Ok(mask | bit(name)?)
-        }),
-        Value::Object(items) => items.iter().try_fold(0, |mask, (name, down)| {
-            let bit = bit(name)?;
-            match down {
-                Value::Bool(true) => Ok(mask | bit),
-                Value::Bool(false) => Ok(mask),
-                _ => Err(ToolError(format!("`{name}` must be true or false."))),
-            }
-        }),
-        _ => Err(ToolError::new(
-            "Give the buttons as an array of names, an object of name to true or false, or a mask.",
-        )),
-    }
-}
-
-pub(crate) fn pressed(names: &[impl AsRef<str>], mask: u64) -> Vec<&str> {
-    names
-        .iter()
-        .enumerate()
-        .filter(|(bit, _)| mask & (1u64 << bit) != 0)
-        .map(|(_, name)| name.as_ref())
-        .collect()
-}
-
-impl Session {
-    pub fn parse_pad(
-        &self,
-        buttons: Option<&Value>,
-        md: Option<&Value>,
-        neo: Option<&Value>,
-    ) -> Result<u64> {
-        let (value, names): (&Value, &[&str]) = match (buttons, md, neo) {
-            (Some(value), None, None) => (value, &PAD),
-            (None, Some(value), None) => (value, &MD_PAD),
-            (None, None, Some(value)) => (value, &NEOGEO_PAD),
-            _ => {
-                return Err(ToolError::new(
-                    "Give exactly one of `buttons`, `md_buttons` and `neogeo_buttons`.",
-                ));
-            }
-        };
-        if let Backend::Native(port) = &self.machine {
-            if buttons.is_some() {
-                return pad_mask(value, port.buttons());
-            }
-            // Named console layouts differ by bit position. Translate by label.
-            let mask = pad_mask(value, names)?;
-            return pad_mask(&json!(pressed(names, mask)), port.buttons());
-        }
-        if value.is_number() {
-            return pad_mask(value, &PAD);
-        }
-        pad_mask(value, names)
-    }
-
-    pub fn send_pad(&mut self, port: u32, mask: u64) -> Result<()> {
-        match &mut self.machine {
-            Backend::Native(bridge) => bridge.set_pad(port, mask),
-            machine => machine.input(HostEvent {
-                at: None,
-                kind: HostEventKind::Pad {
-                    port,
-                    buttons: u16::try_from(mask)
-                        .map_err(|_| ToolError::new("The button mask must fit 16 bits."))?,
-                },
-            }),
-        }
-    }
-
-    pub fn set_pad(&mut self, port: u32, mask: u64) -> Result<()> {
-        self.send_pad(port, mask)?;
-        self.pads.insert(port, mask);
-        Ok(())
-    }
-
-    fn pad(&self, port: u32, mask: u64) -> Value {
-        let names = match &self.machine {
-            Backend::Native(bridge) => pressed(bridge.buttons(), mask),
-            Backend::Host(_) | Backend::Mame(_) => pressed(&PAD, mask),
-        };
-        json!({"port":port,"buttons":names,"mask":mask})
-    }
-}
-
-pub(crate) fn set_input(server: &mut Server, args: &Args) -> Result<Output> {
-    let port = u32::try_from(args.int("port").unwrap_or(0))
-        .map_err(|_| ToolError::new("`port` is too large."))?;
-    let buttons = server.session()?.parse_pad(
-        args.any("buttons"),
-        args.any("md_buttons"),
-        args.any("neogeo_buttons"),
-    )?;
-    let session = server.session()?;
-    session.set_pad(port, buttons)?;
-    Ok(session.pad(port, buttons).into())
-}
-
-pub(crate) fn tap_input(server: &mut Server, args: &Args) -> Result<Output> {
-    let port = u32::try_from(args.int("port").unwrap_or(0))
-        .map_err(|_| ToolError::new("`port` is too large."))?;
-    let buttons = server.session()?.parse_pad(
-        args.any("buttons"),
-        args.any("md_buttons"),
-        args.any("neogeo_buttons"),
-    )?;
-    let hold_frames = args.count("hold_frames", 4, 600)?;
-    let wait_frames = args.int("wait_frames").unwrap_or(0);
-    if wait_frames > 10_000 {
-        return Err(ToolError::new("`wait_frames` must be at most 10000."));
-    }
-    let session = server.session()?;
-    let start_frame = session.frame;
-    session.set_pad(port, buttons)?;
-    let hold_out = session.run(hold_frames, None)?;
-    let mut frames = hold_out.frames;
-    let mut halt = hold_out.halt;
-    if halt.is_none() {
-        session.set_pad(port, 0)?;
-        if wait_frames > 0 {
-            let wait_out = session.run(wait_frames, None)?;
-            frames += wait_out.frames;
-            halt = wait_out.halt;
-        }
-    }
-    Ok(json!({
-        "port": port,
-        "tapped": session.pad(port, buttons),
-        "hold_frames": hold_frames,
-        "wait_frames": wait_frames,
-        "frames": frames,
-        "start_frame": start_frame,
-        "breakpoint_hit": halt,
-        "status": session.status(),
-    })
-    .into())
-}
-
-pub(crate) fn console_input(server: &mut Server, args: &Args) -> Result<Output> {
-    let action = args
-        .text("action")
-        .ok_or_else(|| ToolError::new("`action` is required."))?
-        .to_owned();
-    let step_frames = args.int("step_frames").unwrap_or(1);
-    if step_frames > 600 {
-        return Err(ToolError::new("`step_frames` must be at most 600."));
-    }
-    let session = server.session()?;
-    let mut ran = 0u64;
-    let mut halt = None;
-    let pulse = match &session.machine {
-        Backend::Native(bridge) => {
-            let name = if action.eq_ignore_ascii_case("coin1")
-                && !bridge
-                    .buttons()
-                    .iter()
-                    .any(|b| b.eq_ignore_ascii_case("coin1"))
-            {
-                "coin"
-            } else {
-                &action
-            };
-            Some((0, pad_mask(&json!([name]), bridge.buttons())?))
-        }
-        Backend::Mame(reference) => Some(reference.pulse(&action)?),
-        Backend::Host(_) => None,
-    };
-    if let Some((port, mask)) = pulse {
-        if step_frames == 0 {
-            return Err(ToolError::new(
-                "A console pulse needs at least one frame. Use input.set to hold a switch.",
-            ));
-        }
-        let held = session.pads.get(&port).copied().unwrap_or_default();
-        session.set_pad(port, held | mask)?;
-        let result = session.run(1, None);
-        let release = session.set_pad(port, held);
-        ran = result?.frames;
-        release?;
-    } else {
-        session.machine.console_action(&action)?;
-    }
-    if step_frames > ran {
-        let out = session.run(step_frames - ran, None)?;
-        ran += out.frames;
-        halt = out.halt;
-    }
-    Ok(json!({
-        "accepted": true,
-        "action": action,
-        "frames": ran,
-        "breakpoint_hit": halt,
-        "status": session.status(),
-    })
-    .into())
-}
-
-pub(crate) fn get_input(server: &mut Server, _: &Args) -> Result<Output> {
-    let session = server.session()?;
-    let pads: Vec<Value> = session
-        .pads
-        .iter()
-        .map(|(&port, &mask)| session.pad(port, mask))
-        .collect();
-    Ok(json!({"pads": pads}).into())
 }
 
 fn event(server: &mut Server, kind: HostEventKind) -> Result<Output> {

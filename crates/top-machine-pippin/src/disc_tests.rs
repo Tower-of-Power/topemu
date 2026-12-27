@@ -724,6 +724,22 @@ fn a_sector_that_cannot_be_read_stops_the_run() {
     run_to(&mut system, clock - 8);
     let mut near = system.slot();
     system.save(&mut near).unwrap();
+    // A media failure can roll back a part that already issued a transfer.
+    // The trace must end exactly where a clean run to the cut would end.
+    let mut prefix = Vec::new();
+    assert_eq!(
+        system.run_pippin_observed(&mut Play, cut, &mut recovery, &mut (), &mut prefix),
+        RunOutcome::Reached(cut)
+    );
+    assert!(!prefix.is_empty());
+    system.load(&mut near).unwrap();
+    let mut events = Vec::new();
+    assert_eq!(
+        system.run_pippin_observed(&mut Play, end, &mut recovery, &mut (), &mut events),
+        fault
+    );
+    assert_eq!(events, prefix);
+    assert_eq!(hash(&mut system), state);
     let mut failed = false;
     for target in clock - 7..clock + 8 {
         system.load(&mut near).unwrap();

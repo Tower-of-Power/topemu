@@ -11,7 +11,7 @@ use crate::{
     lcd::LcdControl,
     mmu::Mmu,
     port,
-    sound::{self, Sound},
+    sound::{self, Sound, WaveData},
     timer::{ClockTimer, Timer},
     uart::Uart,
     watchdog::{WATCHDOG_KEPT, WATCHDOG_RESET, Watchdog},
@@ -345,12 +345,24 @@ impl RegisterFile {
         }
     }
 
-    /// Play the sound of the last `ticks` main-oscillator periods, as
-    /// [`RegisterFile::advance`] returned them. Each change of the output
-    /// goes to `sink` with its offset in periods and its new level,
-    /// 0..=[`sound::MAX_LEVEL`]. The generator does not run in STOP.
+    /// Sample data and time constants before the processor runs a step.
+    #[must_use]
+    pub fn wave_data(&self) -> [WaveData; 2] {
+        core::array::from_fn(|channel| WaveData::read(channel, &self.cells))
+    }
+
+    /// Play `ticks` main-oscillator periods with unchanged wave data.
+    /// For a CPU step that may write it, use [`Self::play_from`].
     pub fn play(&mut self, ticks: u32, sink: impl FnMut(u32, u16)) {
-        self.sound.play(&self.cells, ticks, sink);
+        self.play_from(&self.wave_data(), ticks, sink);
+    }
+
+    /// Play a step using [`Self::wave_data`] from its start. Changes of
+    /// the output go to `sink` with their offsets in main periods and new
+    /// levels, 0..=[`sound::MAX_LEVEL`]. Latch writes at the end, even
+    /// with zero periods when the main oscillator is stopped.
+    pub fn play_from(&mut self, before: &[WaveData; 2], ticks: u32, sink: impl FnMut(u32, u16)) {
+        self.sound.play(before, &self.cells, ticks, sink);
     }
 
     /// Main-oscillator periods until an enabled request can next come up

@@ -13,6 +13,9 @@
 //!
 //! The set of discs is that of the title. The lid of the drive opens and closes
 //! at a cut, and a disc can be changed while it is open.
+//!
+//! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
+//! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
@@ -26,7 +29,7 @@ use top_core::{
     work::Workers,
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
+    AuxTap, AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
     FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
     MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice,
     PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
@@ -36,7 +39,7 @@ use top_state::file::{self, Directory, FillProfile, PowerOn};
 use top_time::{DcTimebase, civil::CivilTime};
 
 use crate::{
-    FloatMode, FrameDigests, Pcm, WrongFloatMode,
+    AuxBank, FloatMode, FrameDigests, Pcm, WrongFloatMode,
     state::{file_error, positional_error},
     system::{SAMPLE_RATE, cd_outcome, stopped},
 };
@@ -45,9 +48,11 @@ mod input;
 mod present;
 #[cfg(test)]
 mod tests;
+mod vmu;
 
-pub use input::{CONTROLLER, CONTROLS, EMPTY};
+pub use input::{CONTROLLER, CONTROLS, EMPTY, VMU, VMU_CONTROLS};
 use present::{ASPECT, MAX_HEIGHT, MAX_WIDTH, Picture, Screen};
+pub use vmu::VmuConfig;
 
 const MAGIC: &[u8; 8] = b"TOPDC\0\0\x01";
 /// More 48 kHz frames than a field of a usual mode has.
@@ -76,6 +81,8 @@ const CAPS: SessionCaps = SessionCaps {
 pub enum BootError {
     Machine(PowerOnError),
     FloatMode(WrongFloatMode),
+    /// Invalid or conflicting memory unit at this controller socket.
+    Vmu(top_host_api::DevicePath),
 }
 
 impl fmt::Display for BootError {
@@ -86,6 +93,7 @@ impl fmt::Display for BootError {
                 write!(f, "the state layout is not usable: {error:?}")
             }
             Self::FloatMode(error) => error.fmt(f),
+            Self::Vmu(path) => write!(f, "invalid memory unit configuration at {path:?}"),
         }
     }
 }
@@ -103,9 +111,11 @@ pub struct DcSession {
     refresh: Ratio,
     picture: Picture,
     screen: Screen,
+    aux: AuxBank,
     pcm: Pcm,
     digests: Option<FrameDigests>,
     devices: Vec<PortDevice>,
+    socket_devices: Vec<PortDevice>,
     info: CoreInfo,
 }
 
@@ -146,13 +156,15 @@ impl DcSession {
             refresh,
             picture: Picture::new(),
             screen: Screen::new(),
+            aux: AuxBank::new(),
             pcm: Pcm {
                 first: 0,
                 frames: Vec::with_capacity(PCM_FRAMES),
                 complete: true,
             },
             digests: None,
-            devices: input::devices(),
+            devices: input::devices(CONTROLLER, "Dreamcast controller"),
+            socket_devices: input::devices(VMU, "Visual Memory Unit"),
             info: CoreInfo {
                 name: "TopEmu Dreamcast".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -163,6 +175,23 @@ impl DcSession {
         };
         // The console was just built, so nothing refuses it.
         let _ = session.set_device(0, CONTROLLER);
+        Ok(session)
+    }
+
+    /// Like [`Self::boot`], also fitting a controller in each port named
+    /// by `units`. Those controllers stay plugged in for the launch.
+    ///
+    /// # Errors
+    /// As for [`Self::boot`]. Also refuses an invalid socket, repeated socket
+    /// or unit, zero tag, or incorrectly sized flash image.
+    pub fn boot_with_vmus(
+        setup: Setup,
+        instance: NonZeroU64,
+        workers: &'static dyn Workers,
+        units: &[VmuConfig<'_>],
+    ) -> Result<Self, BootError> {
+        let mut session = Self::boot(setup, instance, workers)?;
+        session.fit_vmus(units)?;
         Ok(session)
     }
 
@@ -244,26 +273,39 @@ impl DcSession {
             exec: Play,
             workers: self.workers,
         };
-        self.floats.run(system.cut(), || {
+        let collect = show && !self.aux.surfaces().is_empty();
+        let audio = self.aux.audio_buffer();
+        let mark = audio.mark();
+        let result = self.floats.run(system.cut(), || {
             let before = system.dc_fields_completed();
             while system.dc_fields_completed() == before {
                 let cut = system.cut();
                 let Some(target) = system.dc_field_candidate() else {
                     return Err(stopped(cut, cut));
                 };
-                let outcome = system.run_dc_with_output(
-                    &mut exec,
-                    target,
-                    recovery,
-                    &mut av::AvSink {
-                        video: &mut writer,
-                        audio: &mut *pcm,
-                    },
-                );
+                let mut sink = av::AvSink {
+                    video: &mut writer,
+                    audio: &mut *pcm,
+                };
+                let outcome = if collect {
+                    system.run_dc_with_aux(&mut exec, target, recovery, &mut sink, audio)
+                } else {
+                    system.run_dc_with_output(&mut exec, target, recovery, &mut sink)
+                };
                 cd_outcome(outcome, system.cut(), target, av::SourceId::DcHolly as u8)?;
             }
             Ok(())
-        })?;
+        });
+        // A media stop can retain a valid prefix, including speaker samples.
+        // A failed floating-point check disqualifies the entire pass.
+        if !self.floats.usable() {
+            audio.resume(mark);
+        } else if collect {
+            vmu::publish(system, &mut self.aux);
+        } else if !show {
+            self.aux.invalidate_all();
+        }
+        result?;
         let Some(field) = self.system.dc_finish_field(writer) else {
             let cut = self.system.cut();
             return Err(stopped(cut, cut));
@@ -286,10 +328,12 @@ impl DcSession {
     }
 
     /// Forgets what belongs to the timeline that was left.
-    const fn after_restore(&mut self) {
+    fn after_restore(&mut self) {
         self.floats.restored();
         self.screen.clear();
         self.digests = None;
+        self.aux.audio_buffer().clear();
+        vmu::publish(&mut self.system, &mut self.aux);
     }
 
     /// Encodes the machine for a file.
@@ -403,6 +447,14 @@ impl CoreSession for DcSession {
 
     fn media(&mut self) -> Option<&mut dyn MediaControl> {
         Some(self)
+    }
+
+    fn aux(&mut self) -> Option<&mut dyn AuxTap> {
+        if self.aux.surfaces().is_empty() {
+            None
+        } else {
+            Some(&mut self.aux)
+        }
     }
 
     fn memory(&self) -> &dyn MemoryMap {

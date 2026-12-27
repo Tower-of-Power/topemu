@@ -32,10 +32,11 @@ fn launch(standard: CdiStandard, fitted: bool) -> Launch<'static> {
 #[test]
 fn cdi_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"CDI1");
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"CIBD", 3));
-    assert_eq!(BEHAVIOUR_EPOCH, 5);
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"CIBD", 4));
+    assert_eq!(BEHAVIOUR_EPOCH, 6);
     assert_eq!(resource_table().fingerprint(), 0xa8a7_c249_15b7_e671);
     assert_eq!(locked_layout(*b"CIBD", 3), Some(0xef70_5782_0ddd_8880));
+    assert_eq!(locked_layout(*b"CIBD", 4), Some(0x1f16_af4e_bb8c_3f4d));
     assert_eq!(locked_layout(*b"CIDV", 2), Some(0x2c9b_4823_f9a0_3df7));
     assert_eq!(locked_layout(*b"CIDV", 3), Some(0x3dc6_c1c1_a472_2506));
     let ids = [CdiStandard::Hz50, CdiStandard::Hz60].map(|standard| {
@@ -72,12 +73,12 @@ fn cdi_tables_identities_and_files() {
         ids,
         [
             [
-                0xee0c_8911_0da0_d4bb_d7a7_5374_3aa7_3352,
-                0x1352_babb_0ff3_cc6f_249c_acb5_8ddf_bd8f,
+                0xa756_f0fb_1bd8_6a8d_88f7_7e72_c462_712b,
+                0x29e5_c28e_16d6_9b87_da91_ed13_45af_963f,
             ],
             [
-                0x862f_386b_61d3_62c6_03e6_098d_a27a_d566,
-                0x4d6e_72a7_4cb4_48f7_1367_2a78_5db0_4e58,
+                0xd6dd_e55e_a63b_7eac_0819_7447_730d_a9cb,
+                0x0df0_a685_c132_158b_279a_192e_f7bd_1550,
             ],
         ]
     );

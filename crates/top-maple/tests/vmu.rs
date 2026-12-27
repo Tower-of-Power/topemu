@@ -477,6 +477,43 @@ fn ft2_lcd_media_info_write_errors_and_aux1_screen() {
 }
 
 #[test]
+fn panel_notifications_follow_writes_and_icon_edges_without_entering_state() {
+    let (mut vmu, mut flash) = running_vmu();
+    let original = vmu.clone();
+    let blank = vmu.take_screen_update(VMU_PATH).unwrap().digest();
+    assert_eq!(vmu, original);
+    assert!(vmu.take_screen_update(VMU_PATH).is_none());
+    // Both writes repeat the power-on bitmap. Each still updates the panel.
+    let mut lcd = [0; 50];
+    lcd[0] = ft2();
+    for _ in 0..2 {
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &lcd);
+        assert_eq!(vmu.take_screen_update(VMU_PATH).unwrap().digest(), blank);
+    }
+    ask(&mut vmu, &mut flash, Command::RequestResend, &[]);
+    ask(&mut vmu, &mut flash, Command::BlockWrite, &lcd[..49]);
+    assert!(vmu.take_screen_update(VMU_PATH).is_none());
+
+    let mut write = [0; 34];
+    write[0] = ft1();
+    ask(&mut vmu, &mut flash, Command::BlockWrite, &write);
+    let lit = vmu.take_screen_update(VMU_PATH).unwrap();
+    assert_eq!(lit.icons, u32::from(ICON_FLASH));
+    write[1] = location(0, 1, 0);
+    ask(&mut vmu, &mut flash, Command::BlockWrite, &write);
+    assert!(vmu.take_screen_update(VMU_PATH).is_none());
+    ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft2(), 0]);
+    assert_eq!(vmu.take_screen_update(VMU_PATH).unwrap().digest(), blank);
+    vmu.port_reset();
+    assert_eq!(vmu.take_screen_update(VMU_PATH).unwrap().digest(), blank);
+    let mut restored = Vmu::from_state(vmu.state()).unwrap();
+    assert_eq!(
+        restored.take_screen_update(VMU_PATH).unwrap().digest(),
+        blank
+    );
+}
+
+#[test]
 fn ft3_calendar_buttons_and_power_cycle_retention() {
     let (mut vmu, mut flash) = running_vmu();
 

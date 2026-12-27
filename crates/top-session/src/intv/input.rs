@@ -134,7 +134,7 @@ const fn nearest(x: i32, y: i32) -> Option<u8> {
 }
 
 /// A position at the edge of the disc in each direction, clockwise from north.
-const EDGE: [[i32; 2]; 16] = {
+pub const DISC_POSITIONS: [[i32; 2]; 16] = {
     /// `TILT` times the sine of 0 to 4 steps of 22.5 degrees.
     const SINE: [i32; 5] = [0, 49, 90, 117, TILT];
     let mut edge = [[0; 2]; 16];
@@ -164,7 +164,7 @@ fn sample(contacts: Contacts) -> DeviceInput {
     if let Some([x, y]) = contacts
         .disc
         .checked_sub(1)
-        .and_then(|direction| EDGE.get(usize::from(direction)))
+        .and_then(|direction| DISC_POSITIONS.get(usize::from(direction)))
     {
         input.axes[..2].copy_from_slice(&[*x, *y]);
     }
@@ -282,7 +282,7 @@ mod tests {
     fn the_nearest_of_sixteen_directions_wins() {
         assert_eq!(HAND.validate(), Ok(()));
         assert_eq!(nearest(0, 0), None);
-        for (direction, [x, y]) in (0..).zip(EDGE) {
+        for (direction, [x, y]) in (0..).zip(DISC_POSITIONS) {
             assert_eq!(nearest(x, y), Some(direction));
             // The distance from the centre does not matter.
             assert_eq!(nearest(x * 2, y * 2), Some(direction));

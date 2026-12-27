@@ -13,6 +13,9 @@ use top_host_api::{
 
 use super::*;
 
+#[path = "homebrew_tests.rs"]
+mod homebrew;
+
 const FIRMWARE_LEN: usize = 0x8_0000;
 const NTSC: ConsoleProfile = ConsoleProfile::new(MainBoard::Pu18, ConsoleRegion::NorthAmerica);
 

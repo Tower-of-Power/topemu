@@ -22,6 +22,8 @@ enum LineEdge {
     LateRow,
 }
 
+const WSYNC_RELEASE: u8 = 105;
+
 // These strobes depend only on the cycle, independently of DMA ownership.
 static LINE_EDGES: [LineEdge; crate::SLOTS_PER_LINE as usize] = {
     let mut edges = [LineEdge::None; crate::SLOTS_PER_LINE as usize];
@@ -36,7 +38,7 @@ static LINE_EDGES: [LineEdge; crate::SLOTS_PER_LINE as usize] = {
         edges[refresh] = LineEdge::Refresh;
         refresh += 4;
     }
-    edges[105] = LineEdge::Wsync;
+    edges[WSYNC_RELEASE as usize] = LineEdge::Wsync;
     edges[107] = LineEdge::RefreshEnd;
     edges[109] = LineEdge::LateRow;
     edges
@@ -113,10 +115,13 @@ impl Antic {
 
     #[inline]
     pub(super) fn enter_memory_slot(&mut self) {
-        // The run excludes font writes and every strobe except refresh.
+        // No font writes or early strobes. Keep the frequent refresh request
+        // inline and use the split opening for the three late strobes.
         let cycle = self.s.cycle;
-        if LINE_EDGES[usize::from(cycle)] == LineEdge::Refresh {
-            self.s.refresh_pending = true;
+        match LINE_EDGES[usize::from(cycle)] {
+            LineEdge::None => (),
+            LineEdge::Refresh => self.s.refresh_pending = true,
+            edge => self.enter_edge(edge),
         }
         self.capture_edges(cycle);
     }
@@ -174,7 +179,7 @@ impl Antic {
                 s.nmi_qualified = false;
                 s.nmi_source = 0;
             }
-            LineEdge::Wsync if s.wsync_line == Some(s.line) => s.wsync_line = None,
+            LineEdge::Wsync if s.releases_wsync() => s.wsync_line = None,
             LineEdge::LateRow => s.late_row_end = s.row == s.last_row(),
             LineEdge::Refresh => s.refresh_pending = true,
             LineEdge::RefreshEnd => s.refresh_pending = false,
@@ -210,6 +215,10 @@ impl Antic {
 }
 
 impl AnticState {
+    pub(super) fn releases_wsync(&self) -> bool {
+        self.cycle == WSYNC_RELEASE && self.wsync_line == Some(self.line)
+    }
+
     pub(super) fn refresh(&mut self) {
         self.refresh_pending = false;
         self.refresh_row = self.refresh_row.wrapping_add(1);

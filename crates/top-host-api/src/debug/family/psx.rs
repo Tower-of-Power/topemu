@@ -62,6 +62,9 @@
 //!    and each icon frame retains all 16 bits of its palette colours.
 //!    Export borrows only complete files at the same cut as the directory.
 //!    High confidence for the storage format \[8].
+//! 7. A paused debugger can install a homebrew `PS-X EXE` and name its RAM
+//!    addresses. This edits the current machine and leaves firmware startup
+//!    and kernel calls alone. Symbol names belong to the debugger \[9].
 //!
 //! # References
 //!
@@ -80,8 +83,10 @@
 //! 7. `top-machine-psx/src/debug/tty.rs:10-37`, firmware console ABI.
 //! 8. `top-psx/src/card_files.rs:7-57`, directory, title and icon frames,
 //!    and `top-machine-psx/src/machine.rs:206-211`, inserted card storage.
+//! 9. `top-machine-psx/src/debug/executable.rs:9-41` and
+//!    `top-session/src/psx/symbols.rs:4-25`, debugger load policy.
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
 use crate::{DebugError, Probe, Time};
 
@@ -907,6 +912,24 @@ impl PsxCardFile<'_> {
 
 /// Debugger methods of the Sony `PlayStation` family.
 pub trait PsxProbeExt: Probe {
+    /// Install a complete `PS-X EXE` and replace its symbols at a pause.
+    /// Pass an empty string for an executable without symbols. The next
+    /// run begins at the entry PC under the current machine configuration.
+    ///
+    /// # Errors
+    /// Refuses malformed files, inaccessible RAM or an unstable cut. A
+    /// refusal leaves the program, symbols and debugger history intact.
+    fn load_psx_executable(&mut self, image: &[u8], symbols: &str) -> Result<(), DebugError>;
+
+    /// Replace the session's RAM labels, or clear them with an empty string.
+    /// Use hexadecimal `address name` lines or BSD-style output from
+    /// `nm --defined-only` on a linked homebrew image. Label breakpoints
+    /// already installed retain the addresses they resolved to.
+    ///
+    /// # Errors
+    /// Returns `InvalidTarget` on a bad or oversized map. Keeps the old map.
+    fn load_psx_symbols(&mut self, symbols: &str) -> Result<(), DebugError>;
+
     /// Browse slot 0 or 1. Empty and out-of-range slots return `None`.
     fn psx_card_directory(&self, slot: usize) -> Option<PsxCardDirectory<'_>>;
 
@@ -986,6 +1009,10 @@ pub trait PsxProbeExt: Probe {
 /// Debugger commands of the Sony `PlayStation` family.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PsxCommand {
+    /// Replace the program and its optional symbol map in a single edit.
+    LoadExecutable { image: Vec<u8>, symbols: String },
+    /// Replace only the debugger's symbol map.
+    LoadSymbols(String),
     /// `Some` enables capture at the given capacity, `None` disables it.
     KernelTrace(Option<usize>),
     /// Discard retained calls.
@@ -1004,7 +1031,7 @@ impl PsxCommand {
     /// Whether the command is admitted only at a stable pause.
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
-        false
+        matches!(self, Self::LoadExecutable { .. })
     }
 
     /// Apply the command to a session that implements the extension.
@@ -1013,6 +1040,8 @@ impl PsxCommand {
     /// Forwards the session's debugger admission errors.
     pub fn apply(self, probe: &mut dyn PsxProbeExt) -> Result<(), DebugError> {
         match self {
+            Self::LoadExecutable { image, symbols } => probe.load_psx_executable(&image, &symbols),
+            Self::LoadSymbols(symbols) => probe.load_psx_symbols(&symbols),
             Self::KernelTrace(capacity) => probe.set_psx_kernel_trace(capacity),
             Self::ClearKernelTrace => probe.clear_psx_kernel_trace(),
             Self::CdTrace(capacity) => probe.set_psx_cd_trace(capacity),
