@@ -45,6 +45,7 @@ top-machine-odyssey = { path = "../top-machine-odyssey" }
 top-machine-odyssey2 = { path = "../top-machine-odyssey2" }
 top-machine-pippin = { path = "../top-machine-pippin" }
 top-machine-psx = { path = "../top-machine-psx" }
+top-machine-pyuta = { path = "../top-machine-pyuta" }
 top-machine-saturn = { path = "../top-machine-saturn" }
 top-machine-tdo = { path = "../top-machine-tdo" }
 top-machine-tvboy = { path = "../top-machine-tvboy" }

@@ -86,6 +86,18 @@
 //!
 //! Times in this section count quarter dots (q) from the end of the four-T-state Z80 I/O cycle, the tick at which the board performs the port access. The published values count from the start of T2. The difference is three T-states, 4.5 dots or 18 q at the NTSC clock ratio. The same 18 q are used on the PAL SC-3000, whose separate 3.58 MHz CPU oscillator runs at almost the same rate.
 //!
+//! Other buses supply the quarter dots from select to sample and from sample
+//! to release in `PortTiming`. The access tick is release. Express the fitted
+//! boundaries relative to select by subtracting 18 q from each age above
+//! the last service, and adding 18 q to each delay until a future service.
+//! Convert back with the actual select width, counting the interval from
+//! sample to release once. A read cannot see a service after its sample.
+//! For a sample earlier than select + 9 q this shortens the normal read
+//! window. A still pending slot before select + 20 q advances the address
+//! but returns the old buffer. The raster never moves past the access.
+//! This translation is a model assumption for
+//! the TMS9995 (U-5829, `docs/research/pyuta-jr/README.md:205–215,371–380`).
+//!
 //! * A data write loads the one-byte buffer at the access, so a data read right after it returns the written byte. \[4] §6 (`hw-measured` for the echo).
 //! * A write request can use a slot that starts at least 10 q after the access, a read request one that starts at least 19 q after it. The write value separates 26 T-states (errors) from 27 (none) between Graphics II writes. It agrees with \[9]: no error at 27 T-states in 1.6 million bytes on 17 MSX1 machines. The read value was fitted to a TMS9918A that fails at 25 T-states and not at 26. \[11], \[12] (`hw-measured` on the named MSX machines).
 //! * Each accepted request takes the current address and advances it by one.
@@ -234,9 +246,39 @@ const OVERFLOW: u8 = 0x40;
 const COLLISION: u8 = 0x20;
 /// First dot that belongs to the fetches of the next line.
 const FETCH_LINE_DOT: u16 = 299;
-/// Quarter dots from a port access to the first slot it can use.
-const WRITE_DELAY: u64 = 10;
-const READ_DELAY: u64 = 19;
+/// Quarter dots from select to the first eligible slot (18 + 10 or 19).
+const WRITE_DELAY: u64 = 28;
+const READ_DELAY: u64 = 37;
+
+/// Port edges in quarter dots. The default timestamps the Z80 I/O
+/// completion. A board can set a different reference without changing
+/// the persisted chip state or advancing the dot clock to a future edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PortTiming {
+    pub select_to_sample: u8,
+    pub sample_to_release: u8,
+}
+
+impl PortTiming {
+    const Z80: Self = Self {
+        select_to_sample: 18,
+        sample_to_release: 0,
+    };
+
+    const fn width(self) -> u64 {
+        self.select_to_sample as u64 + self.sample_to_release as u64
+    }
+
+    const fn delay(self, from_select: u64) -> u64 {
+        from_select.saturating_sub(self.width())
+    }
+
+    const fn read_age(self, reference: u64) -> u64 {
+        // Clamp at the sample before converting to an age at release.
+        (reference + self.select_to_sample as u64).saturating_sub(18)
+            + self.sample_to_release as u64
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -278,6 +320,7 @@ pub struct Config {
     pub part: TiPart,
     pub input_ticks: NonZeroU32,
     pub hacks: VideoHacks,
+    pub port: PortTiming,
 }
 
 impl Config {
@@ -287,6 +330,7 @@ impl Config {
             part,
             input_ticks,
             hacks: VideoHacks::STRICT,
+            port: PortTiming::Z80,
         }
     }
 
@@ -564,10 +608,16 @@ impl TiVdp {
                 TiPart::Tms9928a | TiPart::Tms9929a => (13, 24),
             };
             let age = tick - edge;
-            if self.config.cmp_quarters(age, seen).is_lt() {
+            let port = self.config.port;
+            if self.config.cmp_quarters(age, port.read_age(seen)).is_lt() {
                 value &= !FRAME;
             }
-            if self.config.cmp_quarters(age, kept).is_le() {
+            if kept + port.width() >= 18
+                && self
+                    .config
+                    .cmp_quarters(age, kept + port.width() - 18)
+                    .is_le()
+            {
                 left |= FRAME;
             } else {
                 self.state.frame_edge = None;
@@ -575,6 +625,28 @@ impl TiVdp {
         }
         self.state.status = left;
         value
+    }
+
+    // A shorter select can put several forthcoming dots in the overlap
+    // window. Inspect the slot grid without consuming any of those dots.
+    fn imminent_read(&self, tick: u64, ready: u64) -> bool {
+        let window = self.config.port.delay(20);
+        let (mut next, mut line, mut dot) = self.next_dot();
+        while self.config.cmp_quarters(next - tick, window).is_lt() {
+            if next >= ready && self.is_cpu_slot(line, dot) {
+                return true;
+            }
+            let Some(later) = next.checked_add(self.config.dot_ticks()) else {
+                break;
+            };
+            next = later;
+            dot += 1;
+            if dot == DOTS_PER_LINE {
+                dot = 0;
+                line = (line + 1) % self.config.part.lines_per_field();
+            }
+        }
+        false
     }
 
     fn read_data(&mut self, tick: u64) -> Result<u8, Error> {
@@ -585,12 +657,7 @@ impl TiVdp {
                 self.state.transfer = Some(pending);
                 return Ok(value);
             }
-            // Less than half a dot away, only the next dot can be the slot.
-            let (next, line, dot) = self.next_dot();
-            let imminent = next >= pending.ready
-                && self.config.cmp_quarters(next - tick, 2).is_lt()
-                && self.is_cpu_slot(line, dot);
-            if !imminent {
+            if !self.imminent_read(tick, pending.ready) {
                 return Ok(value); // This request is lost.
             }
             pending.address = next_address(pending.address);
@@ -600,8 +667,20 @@ impl TiVdp {
         }
         if let Some(mut last) = self.state.last_service
             && !last.write
-            && self.config.cmp_quarters(tick - last.tick, 9).is_lt()
+            && self
+                .config
+                .cmp_quarters(tick - last.tick, self.config.port.read_age(9))
+                .is_lt()
         {
+            let width = self.config.port.width();
+            if width >= 20
+                && self
+                    .config
+                    .cmp_quarters(tick - last.tick, width - 20)
+                    .is_le()
+            {
+                return Ok(last.buffer);
+            }
             last.address = next_address(last.address);
             self.state.buffer = self.read_vram(usize::from(last.address));
             self.state.address = next_address(self.state.address);
@@ -621,9 +700,17 @@ impl TiVdp {
         } else {
             // The previous write still drives its address for a short time.
             let overlap = self.state.last_service.filter(|last| {
-                last.write && self.config.cmp_quarters(tick - last.tick, 26).is_lt()
+                last.write
+                    && self
+                        .config
+                        .cmp_quarters(tick - last.tick, self.config.port.width() + 8)
+                        .is_lt()
             });
-            if overlap.is_some_and(|last| self.config.cmp_quarters(tick - last.tick, 18).is_lt()) {
+            if overlap.is_some_and(|last| {
+                self.config
+                    .cmp_quarters(tick - last.tick, self.config.port.width())
+                    .is_lt()
+            }) {
                 self.state.address = next_address(self.state.address);
             } else {
                 self.request(tick, self.state.address, Some(value))?;
@@ -676,7 +763,7 @@ impl TiVdp {
             READ_DELAY
         };
         let ready = tick
-            .checked_add(self.config.quarters_ceil(delay))
+            .checked_add(self.config.quarters_ceil(self.config.port.delay(delay)))
             .ok_or(Error::DeadlineOverflow)?;
         self.state.transfer = Some(Transfer {
             address,
@@ -822,7 +909,9 @@ impl Stateful for TiVdp {
             || s.transfer.is_some_and(|transfer| {
                 // Every grid has a slot at dot 259, so no request waits a line.
                 transfer.address > VRAM_MASK
-                    || transfer.ready > s.cursor.saturating_add(config.quarters_ceil(READ_DELAY))
+                    || transfer.ready
+                        > s.cursor
+                            .saturating_add(config.quarters_ceil(config.port.delay(READ_DELAY)))
                     || s.cursor.saturating_sub(transfer.ready) >= line
             })
             || s.last_service.is_some_and(|last| {

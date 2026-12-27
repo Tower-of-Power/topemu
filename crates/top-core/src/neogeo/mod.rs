@@ -1315,7 +1315,7 @@ pub enum BootError {
     /// The cartridge battery RAM boot image does not fit the cartridge profile
     /// (present without `CartRamProfile`, or wrong byte length).
     CartRam,
-    /// The requested board variant is not available yet (PAL, missing spec, or multi-slot).
+    /// The requested board variant lacks required hardware information.
     VariantUnavailable(BoardVariant),
     /// The supplied cabinet wiring does not match the selected board variant.
     VariantMismatch,
@@ -1441,8 +1441,8 @@ impl NeoGeo {
     /// Boot an explicit [`BoardVariant`] row (I-NG-VARIANTS, #929).
     ///
     /// # Errors
-    /// Returns [`BootError::VariantUnavailable`] for rows that are not yet
-    /// qualified or implemented, [`BootError::VariantMismatch`] if the cabinet
+    /// Returns [`BootError::VariantUnavailable`] for unavailable rows,
+    /// [`BootError::VariantMismatch`] if the cabinet
     /// wiring disagrees with the variant, or [`BootError::Card`] if a card is
     /// supplied for a board without a card slot.
     pub fn boot_variant(
@@ -1501,7 +1501,7 @@ impl NeoGeo {
         Self::assemble(
             Some(variant),
             board,
-            TvStandard::Ntsc,
+            variant.spec().tv,
             variant.spec().slots,
             controller,
             firmware,
@@ -1558,7 +1558,7 @@ impl NeoGeo {
         Self::assemble(
             Some(variant),
             board,
-            TvStandard::Ntsc,
+            variant.spec().tv,
             slot_count,
             ControllerKind::Standard,
             firmware,
@@ -1647,10 +1647,8 @@ impl NeoGeo {
 
     /// Boot one board with an explicit broadcast timing standard (`top-lspc` §9.7).
     ///
-    /// This path builds PAL AES machines directly while `BoardVariant::AesPal`
-    /// remains unavailable at variant resolution (follow-up for #975). MVS has
-    /// no PAL board row and rejects [`TvStandard::Pal`] with
-    /// [`BootError::VariantMismatch`].
+    /// This path leaves the variant unspecified. Use [`Self::boot_variant`]
+    /// for the identity and wiring of an explicit board such as [`BoardVariant::AesPal`].
     ///
     /// # Errors
     /// [`BootError::VariantMismatch`] for PAL MVS, or the same errors as

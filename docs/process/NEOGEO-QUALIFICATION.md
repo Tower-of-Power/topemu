@@ -5,18 +5,19 @@ Qualification matrix and procedure for real Neo Geo AES and MVS firmware rows
 (issue #886, ADR-0021). This page mirrors
 [NGCD-BASELINES.md](NGCD-BASELINES.md) for the cartridge family.
 
-> **Status (BIOS and cart-boot qualified):** 136 of the 155 available BIOS and
+> **Status (BIOS and cart-boot qualified):** 136 of the 156 available BIOS and
 > board-variant rows are `qualified` and pinned in
-> [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv) (90/101 empty-slot plus
+> [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv) (90/102 empty-slot plus
 > 46/54 cart-boot with normalized unprotected cartridge SHA-256
 > `ca9e030bc35438f392d6e4f9742e1a876fd79d8bdf5b2787e2c6d6618c3ec6e3`). The
-> remaining 19 available rows remain honestly `unqualified`, matching MAME 0.289:
+> remaining 20 available rows are `unqualified`. The AES-PAL empty-slot row
+> awaits a stock firmware run. The other 19 match MAME 0.289, including
 > 10 UniBIOS 2.0–4.0 `mvs-service-menu` rows
 > (`unibios2+-dip1-empty-crosshatch`), 1 UniBIOS 1.3 `aes-empty` row
 > (`unibios13-aes-empty-black-screen`), and 8 UniBIOS 1.0–2.0 cart-boot rows
 > (`unibios10-20-firstboot-prompt`, waiting on the first-boot setup prompt:
 > `PC=0xc1c516..0xc1c522` observed in MAME 0.289 for UniBIOS 2.0 MVS and
-> `PC=0xc055ea..0xc056fa` on AES in our harness). Three board-variant rows
+> `PC=0xc055ea..0xc056fa` on AES in our harness). Two board-variant rows
 > remain `TODO:unavailable:` and 1 BIOS (`neopen.sp1`) remains `unadopted`.
 > Never invent digests or mark a row `qualified` without running the
 > corpus-gated harness.
@@ -103,14 +104,20 @@ In [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv), column 2 accepts
 `<row>:<variant>` (for example `mvs:mv-1fz` or `aes:aes-early`). Every new row
 starts `unqualified` with `-` cart/video/audio/backup digests (BIOS SHA-1
 stays populated). Unavailable rows are marked
-`TODO:unavailable:...` and refused at boot with a clear message. PAL timing is
-**not** implemented here (tracked by #975, U-2469).
+`TODO:unavailable:...` and refused at boot with a clear message.
+
+Select `--row aes --variant aes-pal` for the LSPC2-A2 PAL strap. Each field
+covers 312 lines and the video digest includes all 320×256 pixels. Choosing
+a European BIOS alone leaves the default AES board at 264 lines and 320×224.
+Until the AES-PAL row is qualified, ordinary play is available but the session
+refuses Hardcore, Ranked and Verify claims under ADR-0021.
+The timer-stop window and sync phases still need hardware confirmation (U-2469).
 
 | Variant key | Name | Family | TV | Slots | Chipset | Card slot | Audio (`top-opnb` §8.6) | Fit | Status / Reason | Representative BIOS |
 |---|---|---|---|---:|---|---|---|---|---|---|
 | `aes` | AES | aes | NTSC | 1 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | n/a | available (qualified) | `neo-epo.bin` |
 | `aes-early` | AES-early | aes | NTSC | 1 | LSPC-A0+PRO-B0+PRO-C0 | BuiltIn | stereo | n/a | available (qualified) | `neo-po.bin` |
-| `aes-pal` | AES-PAL | aes | PAL | 1 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | n/a | unavailable (PAL timing, #975) | `neo-epo.bin` |
+| `aes-pal` | AES-PAL | aes | PAL | 1 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | n/a | available (unqualified) | `neo-epo.bin` |
 | `mv-1` | MV-1 | mvs | NTSC | 1 | LSPC-A0+PRO-B0+PRO-C0 | Header | stereo | JAMMA | available (qualified) | `sp-s2.sp1` |
 | `mv-1f` | MV-1F | mvs | NTSC | 1 | LSPC2-A2+NEO-B1 | None | stereo | JAMMA | available (qualified) | `sp-s2.sp1` |
 | `mv-1fz` | MV-1FZ | mvs | NTSC | 1 | LSPC2-A2+NEO-B1 | None | mono | JAMMA | available (qualified) | `sp-s2.sp1` |

@@ -219,6 +219,85 @@ fn selection_by_file_channel_and_submode() {
 }
 
 #[test]
+fn rejected_sectors_advance_only_the_read_position() {
+    // Quirk 5, single source. The first copy would stop the drive.
+    let mut chip = reading();
+    put(&mut chip, CHAN, 0x8000);
+    put(&mut chip, CHAN + 2, 0);
+    let mut raw = mode_2(1, 31, 0x62, 0);
+    raw[16..20].copy_from_slice(&[1, 0, END_OF_FILE, 0]);
+    assert_eq!(deliver(&mut chip, &raw), Playback::None);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 6), 0x8000);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 8), 0x011f);
+    assert_eq!(chip.read(XBUF), FLAG);
+
+    // Neither a different file's EOF nor a masked audio sector can
+    // consume the other buffer, start sound or raise another interrupt.
+    for (frame, file, submode) in [(151, 2, END_OF_FILE), (152, 1, FORM_2_AUDIO)] {
+        assert_eq!(chip.tick().request.unwrap().frame, frame);
+        let mut rejected = mode_2(file, 15, submode, 0x01);
+        rejected[16..20].copy_from_slice(&[1, 31, DATA, 0]);
+        assert_eq!(deliver(&mut chip, &rejected), Playback::None);
+        assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+        assert_eq!(chip.memory_word(DATA_BUFFER_0), 0);
+        assert_eq!(chip.memory_word(ADPCM_BUFFER_0 + 8), 0);
+        assert!(!chip.interrupt());
+    }
+
+    assert_eq!(chip.tick().request.unwrap().frame, 153);
+    put(&mut chip, CHAN + 2, 0x8000);
+    put(&mut chip, ACHAN, 0x8000);
+    let mut audio = mode_2(1, 15, FORM_2_AUDIO, 0x11);
+    audio[16..20].copy_from_slice(&[2, 0, DATA, 0]);
+    assert_eq!(
+        deliver(&mut chip, &audio),
+        Playback::Adpcm(AudioSector {
+            address: ADPCM_BUFFER_0 + 12,
+            coding: 0x11,
+        })
+    );
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO);
+    assert_eq!(chip.memory_word(DATA_BUFFER_0 + 4), 0x0200);
+    assert_eq!(chip.memory_word(ADPCM_BUFFER_0 + 8), 0x010f);
+    assert_eq!(chip.read(XBUF), FLAG);
+}
+
+#[test]
+fn the_audio_mask_ends_before_the_data_mask() {
+    // Quirk 5, project choice for a reserved audio channel.
+    let mut chip = reading();
+    put(&mut chip, CHAN, 1);
+    put(&mut chip, CHAN + 2, 0);
+    let raw = mode_2(1, 16, FORM_2_AUDIO, 0x01);
+    assert_eq!(deliver(&mut chip, &raw), Playback::None);
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 8), 0x0110);
+    assert_eq!(chip.read(XBUF), FLAG);
+}
+
+#[test]
+fn staging_mode_two_can_split_a_buffer_without_starting_playback() {
+    // Quirk 6, single source. CMD changes before DBUF starts a new read.
+    let mut chip = Cdic::new();
+    run(&mut chip, command::READ_MODE_1, 0x0002_0000);
+    assert_eq!(first_request(&mut chip).unwrap().kind, ReadKind::Mode1);
+    let raw = mode_2(1, 2, FORM_2_AUDIO, 0x01);
+    // A low byte of 2A alone does not select the paired bank.
+    put(&mut chip, CMD, 0x012a);
+    assert_eq!(deliver(&mut chip, &raw), Playback::None);
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 8), 0x0102);
+    assert_eq!(chip.tick().request.unwrap().kind, ReadKind::Mode1);
+    assert_eq!(chip.write(CMD, 0, 0xff00), None);
+    assert_eq!(deliver(&mut chip, &raw), Playback::None);
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO);
+    assert_eq!(chip.memory_word(DATA_BUFFER_0 + 8), 0);
+    assert_eq!(chip.memory_word(ADPCM_BUFFER_0 + 8), 0x0102);
+    assert_eq!(chip.memory_word(ADPCM_BUFFER_0 + 2340), u16::from(Q[0]));
+    assert_eq!(chip.tick().request.unwrap().kind, ReadKind::Mode1);
+}
+
+#[test]
 fn end_of_file_stops_the_read() {
     let mut chip = reading();
     deliver(&mut chip, &mode_2(1, 0, DATA | END_OF_FILE, 0));
@@ -480,6 +559,36 @@ fn decoded(coding: u8, chip: &mut Cdic) -> (usize, Box<[[i16; 2]; MAX_FRAMES]>) 
         panic!("the sector plays");
     };
     (chip.decode(audio, &mut out), out)
+}
+
+#[test]
+fn update_keeps_playing_from_the_unsplit_data_buffer() {
+    // Quirk 6, single source. Both a plain CMD write and a submitted
+    // UPDATE leave the active read and hence direct audio in force.
+    for submit in [false, true] {
+        let mut chip = reading();
+        put(&mut chip, CMD, u16::from(command::UPDATE));
+        if submit {
+            put(&mut chip, DBUF, FLAG | DBUF_READING);
+        }
+        let (frames, out) = decoded(0x01, &mut chip);
+        assert_eq!(frames, 2016);
+        assert!(out[..112].iter().all(|&pair| pair == [1, 2]));
+        assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+        assert_eq!(chip.memory_word(DATA_BUFFER_1 + 10), 0x2401);
+        assert_eq!(chip.memory_word(DATA_BUFFER_1 + 2340), u16::from(Q[0]));
+        assert_eq!(chip.memory_word(ADPCM_BUFFER_1 + 10), 0);
+        assert_eq!(chip.read(XBUF), FLAG);
+
+        // Restoring CMD alone routes the next sector to the paired bank.
+        assert_eq!(chip.tick().request.unwrap().frame, 151);
+        put(&mut chip, CMD, u16::from(command::READ_MODE_2));
+        let (next_frames, next) = decoded(0x01, &mut chip);
+        assert_eq!(next_frames, frames);
+        assert_eq!(next, out);
+        assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO);
+        assert_eq!(chip.memory_word(ADPCM_BUFFER_0 + 10), 0x2401);
+    }
 }
 
 #[test]

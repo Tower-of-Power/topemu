@@ -2066,10 +2066,10 @@ impl RuntimeSession for NeoGeoDesktop {
         use crate::{CommandError, NeoGeoCabinetAction, Reply};
         use top_session::NeoGeoInput;
         let at = self.session.cut();
-        let grid = self.session.grid();
+        let field = self.session.field_ticks();
         let release_at = top_host_api::Time {
             domain: at.domain,
-            edge: at.edge.saturating_add(grid.field().saturating_mul(2)),
+            edge: at.edge.saturating_add(field.saturating_mul(2)),
         };
         match action {
             NeoGeoCabinetAction::Coin1 => {

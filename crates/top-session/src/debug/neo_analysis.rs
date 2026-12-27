@@ -117,8 +117,8 @@
 //! 6. **Palette access in the picture.** A 68000 access to the palette RAM takes the colour
 //!    output bus, and the wiki reports that the accessed colour shows for a moment on the
 //!    screen (LSPC §4, visibility contract, single-source). The emulated LSPC does not draw
-//!    it. The detector reports a read or a write that completes in the 320×224 active
-//!    rectangle of the board's grid (LSPC §5.1). The exact window is U-0734. Palette DMA of
+//!    it. The detector reports a read or a write that completes in the active
+//!    rectangle of the board's grid (LSPC §§5.1, 9.7). The exact window is U-0734. Palette DMA of
 //!    the Neo Geo CD is not a 68000 access and is not reported.
 //! 7. **Read of an address nothing drives.** The references disagree on the value: MAME
 //!    returns the next instruction word, Geolith and `FBNeo` all ones (S-NG-SYS quirk 19,
@@ -166,8 +166,7 @@ const WATCHDOG_WARN: (u64, u64) = (7, 8);
 const ADDRESS_TO_READ: u64 = 16;
 const DATA_TO_CROSSING_ADDRESS: u64 = 16;
 const DATA_TO_NEXT: u64 = 12;
-/// The physical lines and dots of the picture (LSPC §5.1).
-const PICTURE_LINES: core::ops::Range<u32> = 24..248;
+/// Both broadcast standards use the same horizontal window (LSPC §§5.1, 9.7).
 const PICTURE_DOTS: core::ops::Range<u32> = 28..348;
 
 /// Whether a 68000 address selects the palette RAM. Both boards mirror it over this range.
@@ -182,15 +181,15 @@ const fn is_optional(addr: u32) -> bool {
 }
 
 /// What a board contributes to the detectors.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct NeoFaultProfile {
     /// Ticks of the board's grid in one 68000 clock.
     pub(crate) cpu_cycle_ticks: u64,
     /// The 68000 address of the LSPC's eight word ports, when the board decodes them as
     /// the console does.
     pub(crate) lspc_ports: Option<u32>,
-    /// The raster grid, to tell whether an access falls in the picture.
-    pub(crate) grid: Option<NeoBeamGrid>,
+    /// Raster grid and visible physical lines for the selected video standard.
+    pub(crate) picture: Option<(NeoBeamGrid, core::ops::Range<u32>)>,
 }
 
 impl NeoFaultProfile {
@@ -198,7 +197,7 @@ impl NeoFaultProfile {
     pub(crate) const NONE: Self = Self {
         cpu_cycle_ticks: 0,
         lspc_ports: None,
-        grid: None,
+        picture: None,
     };
 }
 
@@ -726,7 +725,11 @@ impl NeoCdl {
     pub(crate) fn export<B: NeoBoard>(&self, board: &B) -> String {
         use core::fmt::Write;
         let mut out = String::new();
-        let _ = writeln!(out, "; TopEmu code/data log export ({})", B::BUS.board);
+        let _ = writeln!(
+            out,
+            "; TopEmu code/data log export ({})",
+            board.bus_profile().board
+        );
         let _ = writeln!(
             out,
             "; offsets are physical byte offsets into each block. Flags: C code, O operand, \
@@ -841,11 +844,11 @@ pub(crate) struct NeoFaults {
 }
 
 impl NeoFaults {
-    fn new<B: NeoBoard>(epoch: u64) -> Self {
+    fn new<B: NeoBoard>(board: &B, epoch: u64) -> Self {
         Self {
-            profile: B::FAULTS,
-            watchdog_ticks: B::BUS.watchdog_period_ticks,
-            time: B::bus_time,
+            profile: board.fault_profile(),
+            watchdog_ticks: board.bus_profile().watchdog_period_ticks,
+            time: board.bus_time(),
             found: BTreeMap::new(),
             gaps: 0,
             epoch,
@@ -974,18 +977,18 @@ impl NeoFaults {
         else {
             return;
         };
-        let Some(grid) = self.profile.grid.filter(|_| is_palette(addr)) else {
+        let Some((grid, lines)) = self.profile.picture.as_ref().filter(|_| is_palette(addr)) else {
             return;
         };
         let beam = grid.beam(at);
-        if PICTURE_LINES.contains(&beam.line) && PICTURE_DOTS.contains(&beam.dot) {
+        if lines.contains(&beam.line) && PICTURE_DOTS.contains(&beam.dot) {
             self.record(
                 NeoFaultKind::PaletteInPicture,
                 at,
                 Some(NeoCpu::M68k.source()),
                 pc,
                 (u64::from(addr), 0),
-                u16::try_from(beam.line - PICTURE_LINES.start).ok(),
+                u16::try_from(beam.line - lines.start).ok(),
                 None,
             );
         }
@@ -1268,9 +1271,9 @@ impl Analysis {
         self.faults.is_some()
     }
 
-    fn capture<B: NeoBoard>(&self) -> Option<Capture> {
+    fn capture<B: NeoBoard>(&self, board: &B) -> Option<Capture> {
         self.active().then(|| Capture {
-            time: B::bus_time,
+            time: board.bus_time(),
             insn: self.trace.is_some() || self.cdl.is_some(),
             data: self.cdl.is_some(),
             profile: self.profile.is_some(),
@@ -1282,8 +1285,8 @@ impl Analysis {
     }
 
     /// Refresh what the observer stages after a tool was turned on or off.
-    pub(crate) fn refresh<B: NeoBoard>(&self, stage: &mut Stage) {
-        stage.cap = self.capture::<B>();
+    pub(crate) fn refresh<B: NeoBoard>(&self, board: &B, stage: &mut Stage) {
+        stage.cap = self.capture(board);
         stage.clear();
     }
 
@@ -1413,12 +1416,12 @@ impl Analysis {
         self.faults.is_some()
     }
 
-    pub(crate) fn set_faults<B: NeoBoard>(&mut self, enabled: bool) {
+    pub(crate) fn set_faults<B: NeoBoard>(&mut self, board: &B, enabled: bool) {
         if enabled == self.faults.is_some() {
             return;
         }
         let epoch = self.next_epoch();
-        self.faults = enabled.then(|| NeoFaults::new::<B>(epoch));
+        self.faults = enabled.then(|| NeoFaults::new(board, epoch));
     }
 
     pub(crate) fn faults_view(&self) -> Result<NeoFaultsView, DebugError> {
@@ -1479,7 +1482,7 @@ impl Analysis {
             stage.cap = None;
             return;
         }
-        stage.cap = self.capture::<B>();
+        stage.cap = self.capture(board);
         if gap && let Some(faults) = &mut self.faults {
             faults.gap();
         }
@@ -1520,7 +1523,7 @@ impl Analysis {
             }
             return;
         }
-        let time = B::bus_time;
+        let time = board.bus_time();
         let mut current: [Option<(u32, u8, u16)>; 2] = [None; 2];
         for fact in facts.iter().filter(|fact| fact.at() < cut.edge) {
             match *fact {
@@ -1613,7 +1616,7 @@ mod tests {
             profile: NeoFaultProfile {
                 cpu_cycle_ticks: 10,
                 lspc_ports: Some(0x3c_0000),
-                grid: Some(NeoBeamGrid::new(10, 384, 264, 248)),
+                picture: Some((NeoBeamGrid::new(10, 384, 264, 248), 24..248)),
             },
             watchdog_ticks: 8_000,
             time: Time::ngcd,
@@ -1729,6 +1732,15 @@ mod tests {
         assert_eq!(found.kind, NeoFaultKind::PaletteInPicture);
         assert_eq!((found.measured, found.count), (0x40_0012, 2));
         assert_eq!((found.line, found.pc), (Some(0), Some(0x1000)));
+
+        let mut pal = faults();
+        pal.profile.picture = Some((NeoBeamGrid::new(10, 384, 312, 0), 56..312));
+        for line in [55, 311, 56, 312] {
+            let at = (line * 384 + 28) * 10;
+            pal.palette(&access(NeoCpu::M68k, 0x40_0000, true, at));
+        }
+        let found = pal.view().found[0];
+        assert_eq!((found.line, found.count), (Some(255), 2));
     }
 
     #[test]

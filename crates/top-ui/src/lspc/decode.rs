@@ -13,9 +13,7 @@
 //! Colour words use the same digital packing as the chip, and the same
 //! presentation factors as the Neo Geo CD picture (`crates/top-session/src/ngcd_video.rs`,
 //! revision 1): dark is 3/4 and shadow is 1/2, applied independently.
-use top_host_api::{LSPC_SPRITES, LSPC_VISIBLE_LINES};
-
-const FIRST_VISIBLE_LINE: usize = 24;
+use top_host_api::LSPC_SPRITES;
 
 /// One of the 381 sprite strips after the chain is resolved.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -77,20 +75,26 @@ pub fn strips(vram: &[u8]) -> Vec<Strip> {
     rows
 }
 
-/// Eligible strips on each of the 224 output lines, including those past 96.
+/// LSPCMODE bit 3 selects the full PAL map or the central NTSC rows (§9.7).
 #[must_use]
-pub fn line_counts(rows: &[Strip]) -> [u16; LSPC_VISIBLE_LINES] {
-    let mut counts = [0_u16; LSPC_VISIBLE_LINES];
-    for (line, count) in counts.iter_mut().enumerate() {
-        let physical = FIRST_VISIBLE_LINE + line;
+pub fn visible_lines(mode_read: u16) -> std::ops::Range<usize> {
+    if mode_read & 8 != 0 { 0..256 } else { 16..240 }
+}
+
+/// Eligible strips on each output line, including those past 96.
+#[must_use]
+pub fn line_counts(rows: &[Strip], mode_read: u16) -> Vec<u16> {
+    let lines = visible_lines(mode_read);
+    let mut counts = Vec::with_capacity(lines.len());
+    for logical_y in lines {
         let mut eligible = 0_u16;
         for strip in rows {
-            let relative = (512 + physical - 8 - usize::from(strip.y)) & 511;
+            let relative = (512 + logical_y - usize::from(strip.y)) & 511;
             if relative < 16 * usize::from(strip.height) {
                 eligible = eligible.saturating_add(1);
             }
         }
-        *count = eligible;
+        counts.push(eligible);
     }
     counts
 }
@@ -332,13 +336,13 @@ mod tests {
         put(&mut vram, 0x8201, 0x40 | 32);
         let rows = strips(&vram);
         assert_eq!(rows[0].height, 0);
-        assert_eq!(line_counts(&rows)[0], 0);
+        assert_eq!(line_counts(&rows, 0)[0], 0);
         assert!(describe_strip(&rows[0]).contains("sticky (no head)"));
     }
 
     #[test]
     fn ninety_seven_covering_sprites_pass_the_limit_on_the_first_sixteen_lines() {
-        let counts = line_counts(&strips(&covering(97)));
+        let counts = line_counts(&strips(&covering(97)), 0);
         assert_eq!(counts[0], 97);
         assert_eq!(counts[15], 97);
         assert_eq!(counts[16], 0);
@@ -346,6 +350,21 @@ mod tests {
             describe_line(0, counts[0]),
             "Line 0: 97 sprites, past the 96 limit"
         );
+    }
+
+    #[test]
+    fn pal_chart_includes_both_borders_around_the_ntsc_picture() {
+        let mut vram = covering(97);
+        put(&mut vram, 0x8200 + 98, 1); // Y = 0
+        put(&mut vram, 0x8200 + 99, ((512 - 240) << 7) | 1);
+        let rows = strips(&vram);
+        let ntsc = line_counts(&rows, 0x8007);
+        let pal = line_counts(&rows, 0x800f);
+        assert_eq!((ntsc.len(), pal.len()), (224, 256));
+        assert_eq!(&pal[..16], &[1; 16]);
+        assert_eq!(&pal[16..240], ntsc.as_slice());
+        assert_eq!(pal[16], 97);
+        assert_eq!(&pal[240..], &[1; 16]);
     }
 
     #[test]

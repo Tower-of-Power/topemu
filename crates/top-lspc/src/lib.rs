@@ -1139,8 +1139,7 @@
 //! field). The AES video clock cleaner divides the main clock against the colour
 //! burst, which is analogue and has no digital effect (wiki Video PLL \[26]).
 //! MAME and Geolith model NTSC only, so there is no emulator oracle. U-2469.
-//! Enabling `BoardVariant::AesPal` at variant resolution and exposing it in the
-//! desktop remain the follow-up for #975.
+//! The cartridge board selects this mode through the `aes-pal` variant.
 //!
 //! ### 9.8 RGB DAC levels per board
 //!

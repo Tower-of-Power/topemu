@@ -955,3 +955,90 @@ fn flag_pending_from_an_earlier_frame_reads_as_set_at_the_edge() {
     assert_eq!(port(&mut vdp, edge, PortAccess::ReadStatus), Some(FRAME));
     assert_eq!(port(&mut vdp, edge, PortAccess::ReadStatus), Some(31));
 }
+
+// Provisional select conversion (U-5829). Each width ends at the supplied
+// tick. An eight-quarter-dot stretch changes eligibility by exactly two dots.
+#[test]
+fn short_and_stretched_selects_preserve_raster_and_slot_deadlines() {
+    for (width, write, read) in [(8, 150, 218), (16, 90, 158), (18, 75, 143)] {
+        for (access, delay) in [
+            (PortAccess::WriteData(42), write),
+            (PortAccess::ReadData, read),
+        ] {
+            let mut vdp = chip();
+            vdp.config.port.select_to_sample = width;
+            port(&mut vdp, 600, access);
+            assert_eq!(vdp.next_event(), 630);
+            assert_eq!(vdp.state.transfer.unwrap().ready, 600 + delay);
+            TiVdp::validate(&vdp.scalars(), vdp.config()).unwrap();
+            advance(&mut vdp, 600 + delay + 120);
+            assert!(vdp.state.transfer.is_none());
+        }
+    }
+}
+
+fn quarter_dot_chip(sample: u8, tail: u8) -> TiVdp {
+    TiVdp::new(Config {
+        port: PortTiming {
+            select_to_sample: sample,
+            sample_to_release: tail,
+        },
+        ..Config::new(TiPart::Tms9918a, NonZeroU32::new(2).unwrap())
+    })
+}
+
+#[test]
+fn delaying_release_after_the_same_status_sample_preserves_the_frame_flag_result() {
+    // One tick per quarter dot. Select starts 3 q before F for the
+    // last retained read and 3 q after F for the first visible read.
+    let edge = 4 * 342 * 192;
+    for (sample, kept, seen) in [(8, 5, 11), (18, 15, 21)] {
+        for tail in [0, 4] {
+            for (age, returned, retained) in [
+                (kept, 0, FRAME),
+                (kept + 1, 0, 0),
+                (seen - 1, 0, 0),
+                (seen, FRAME, 0),
+            ] {
+                let mut vdp = quarter_dot_chip(sample, tail);
+                let tick = edge + age + u64::from(tail);
+                let status = port(&mut vdp, tick, PortAccess::ReadStatus).unwrap();
+                assert_eq!(
+                    (status & FRAME, vdp.peek_status() & FRAME),
+                    (returned, retained)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn read_overlap_tracks_select_across_upcoming_and_completed_slots() {
+    // One tick per quarter dot. The second fetch occupies Graphics dot 69.
+    // Change the release edge without moving the select or sample.
+    let slot = 69 * 4;
+    for (sample, offset, value, address_after) in [
+        (18, 19, 0x10, 3),
+        (18, 20, 0x10, 2),
+        (10, 18, 0x10, 3),
+        (10, 20, 0x10, 2),
+        (8, 8, 0x11, 3),
+        (8, 9, 0x10, 3), // Service after sampling cannot change the byte.
+    ] {
+        for tail in [0, 4] {
+            let mut vdp = quarter_dot_chip(sample, tail);
+            register(&mut vdp, 0, 1, 0xc0);
+            let _ = vdp.vram.write(0, &[0x10, 0x11, 0x12]);
+            address(&mut vdp, 0, 0, false);
+            assert_eq!(port(&mut vdp, 208, PortAccess::ReadData), Some(0x10));
+            let tick = slot - offset + u64::from(sample + tail);
+            assert_eq!(port(&mut vdp, tick, PortAccess::ReadData), Some(value));
+            assert_eq!(vdp.state.address, address_after);
+            advance(&mut vdp, 480);
+            assert_eq!(
+                vdp.state.buffer,
+                if address_after == 3 { 0x12 } else { 0x11 }
+            );
+        }
+    }
+}

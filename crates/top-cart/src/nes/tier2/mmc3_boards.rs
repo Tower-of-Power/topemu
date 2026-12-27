@@ -159,7 +159,7 @@ impl Tier2Board {
     pub(super) fn write_mmc3_board(&mut self, addr: u16, value: u8) {
         match self.config.mapper {
             121 => self.write_kasheng(addr, value),
-            199 if addr >= 0x8000 => {
+            198 | 199 if addr >= 0x8000 => {
                 if addr & 0xe001 == 0x8001 && self.state.mmc3.select & 6 == 6 {
                     let index = self.state.mmc3.select & 1;
                     let regs = &mut self.state.regs;
@@ -240,7 +240,7 @@ impl Tier2Board {
                 };
                 (bank & 31) | (usize::from(regs.outer) << 5)
             }
-            199 => {
+            198 | 199 => {
                 let swap = mmc3.select & 0x40 != 0;
                 match (slot, swap) {
                     (0, false) | (2, true) => {

@@ -294,6 +294,87 @@ fn cps2_discovery_requires_local_programs_and_prefers_a_verified_merged_parent()
 }
 
 #[test]
+fn cps2_merged_child_needs_its_key_but_can_use_external_firmware() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let firmware = root.join("firmware");
+    fs::create_dir(&firmware).unwrap();
+    let archive = root.join("parent.zip");
+    let key = [0x59; 20];
+    let child = RomSetDef {
+        parent: Some("parent"),
+        regions: &[RomRegion {
+            id: RegionId::Key,
+            length: 32,
+            erased: 0,
+        }],
+        entries: Box::leak(Box::new([
+            entry("program", 0, b"copy"),
+            RomEntry {
+                region: RegionId::Key,
+                ..entry("revision.key", 0, &key)
+            },
+        ])),
+        ..RomSetDef::empty("clone")
+    };
+    let driver = REGISTRY.game("ssf2ud").unwrap().driver;
+    let catalog = Box::leak(Box::new(DriverRegistry {
+        games: Box::leak(Box::new([
+            GameDef {
+                driver,
+                ..*registry().game("parent").unwrap()
+            },
+            GameDef {
+                title: "Synthetic child",
+                driver,
+                set: Box::leak(Box::new(child)),
+            },
+        ])),
+        auxiliary: registry().auxiliary,
+    }));
+    let mut files = vec![
+        ("main", b"main".as_slice()),
+        ("shared", b"both"),
+        ("clone/program", b"copy"),
+    ];
+    zip(&archive, &files);
+    assert!(merged_games(catalog, &archive).unwrap().is_empty());
+    files.push(("clone/revision.key", &key));
+    zip(&archive, &files);
+    let children = merged_games(catalog, &archive).unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].set.set_name, "clone");
+    zip(&root.join("bios.zip"), &[("bios", b"boot")]);
+    let launch = || resolve(catalog, &archive, &firmware, Some("clone"));
+    assert!(matches!(
+        launch(),
+        Err(Error::Rom(RomError::Missing("chip")))
+    ));
+    zip(&firmware.join("chip.zip"), &[("chip", b"part")]);
+    let resolved = launch().unwrap();
+    assert_eq!(resolved.members.len(), 5);
+    assert_eq!(resolved.game.set.set_name, "clone");
+}
+
+#[test]
+fn cps2_phoenix_names_cannot_claim_unrelated_media_or_supply_missing_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for name in ["ssf2ud", "progearud"] {
+        let archive = root.join(format!("{name}.zip"));
+        zip(&archive, &[("phoenix.key", &[0x59; 20])]);
+        assert!(scan(&REGISTRY, &archive).is_none());
+        assert!(matches!(
+            resolve(&REGISTRY, &archive, root, None),
+            Err(Error::Rom(RomError::Missing("dl-1425.bin")))
+        ));
+        let folder = root.join(name);
+        fs::create_dir(&folder).unwrap();
+        assert!(scan(&REGISTRY, &folder).is_none());
+    }
+}
+
+#[test]
 fn cps2_split_inventory_requires_the_production_device_from_firmware() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

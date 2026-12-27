@@ -93,14 +93,15 @@
 //!
 //! # Known unknowns
 //!
-//! Pending the family's ledger allocation, see \[2] §9. Q1 covers the
+//! See \[2] §9. U-5820 covers the
 //! reset strap, internal strobes and clock phase. Placement of internal
 //! work between transfers, the timer divider phase and the extra revision
 //! B MPY clocks are model conventions. TI gives no address for that extra
-//! access or partial-quotient timing formula. Q6 covers the fitted mask,
+//! access or partial-quotient timing formula. U-5825 covers the fitted mask,
 //! byte loads and interrupt coincidences. Default to later MPY timing
-//! with overflow trapping off per TI's erratum. Q7 includes cold RAM
-//! contents, modelled as zero. No persistent state identifier is assigned.
+//! with overflow trapping off per TI's erratum. U-5826 includes cold RAM
+//! contents, modelled as zero. Chunk `T995` v1 includes RAM and the
+//! complete CLKOUT continuation. The board retains external data and READY.
 //!
 //! # References
 //!
@@ -124,6 +125,6 @@ mod peripherals;
 
 pub use alu::{AGT, CARRY, EQ, LGT, MASK, OV, OV_ENABLE, PARITY, X};
 pub use bus::{Access, Control, Cycle, External, Lines, Phase, Reply, Width};
-pub use cpu::{Boundary, Config, Registers, Tms9995};
+pub use cpu::{Boundary, Config, Registers, Scalars, Tms9995};
 pub use decode::{Op, decode};
 pub use peripherals::Interrupt;

@@ -14,6 +14,7 @@ mod marty;
 mod n64;
 mod odyssey;
 mod odyssey2;
+mod pyuta;
 mod saturn;
 mod tdo;
 mod tvboy;

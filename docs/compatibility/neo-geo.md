@@ -26,6 +26,8 @@ pinned oracle with a recorded evidence SHA-256, every row remains
 - **Board profiles.** Auto selects MVS with the first available stock Europe BIOS
   in CORPUS0 preference order (`sp-s2.sp1` first), or AES when a recipe declares
   an AES-only set. Explicit board and BIOS choices always win over defaults.
+  Select `aes-pal` for 312 lines and a 320×256 picture. Auto keeps NTSC
+  timing even with a European BIOS.
   Multi-slot MVS cabinets (`MV-2F`, `MV-4F`, `MV-6F`) and chipset revisions are
   tracked per variant in `docs/process/NEOGEO-QUALIFICATION.md`.
 - **Saves and storage.** MVS keeps 64 KiB battery backup RAM and the uPD4990A
@@ -88,8 +90,8 @@ separate evidence per the games repository policy.
 
 ## Known limits
 
-- LSPC2 PAL timing is not yet implemented
-  ([#975](https://github.com/Tower-of-Power/topemu/issues/975)).
+- PAL timer-stop duration and sync phases await hardware confirmation
+  ([U-2469](../unknowns/U-2469-neogeo-lspc2-pal.md)).
 - Two-cabinet link support is future work
   ([#1065](https://github.com/Tower-of-Power/topemu/issues/1065)).
 - Bootleg sets with custom protections are tracked separately

@@ -8,6 +8,8 @@ static REGISTRY: DriverRegistry = DriverRegistry {
         TEST_DEVICE,
         QSOUND,
         DIAGNOSTIC,
+        PROGEAR,
+        SSF2,
         RomSetDef {
             parent: Some("cycle"),
             ..RomSetDef::empty("cycle")
@@ -28,7 +30,7 @@ fn cps2_simm_recipe_scatters_synthetic_sockets_and_preserves_holes() {
     // sizes, offsets, operations and continuation chains stay intact.
     let mut layout = REGISTRY.resolve(&PROGEAR).unwrap();
     let mut source = Fixture(Vec::new());
-    for load in &mut layout.loads {
+    for load in &mut layout.recipe.loads {
         let sig = load.signature.as_mut().unwrap();
         let mut bytes = vec![0; sig.length];
         let entry = load.entry;
@@ -74,6 +76,65 @@ fn cps2_simm_recipe_scatters_synthetic_sockets_and_preserves_holes() {
     assert_eq!(&security[..20], &[0x59; 20]);
     assert_eq!(&security[20..], &[0; 12]);
     assert!(!is_diagnostic(&result));
+}
+
+#[test]
+fn cps2_phoenix_key_is_mandatory_and_independent_of_the_parent() {
+    for set in [&SSF2UD, &PROGEARUD] {
+        let layout = REGISTRY.resolve(set).unwrap();
+        let key = *layout
+            .loads()
+            .iter()
+            .find(|l| l.entry.region == RegionId::Key)
+            .unwrap();
+        assert_eq!(key.read(&[][..]), Err(RomError::Missing("phoenix.key")));
+        let dummy = [0x59; 32];
+        for size in [0, 19, 21, 32] {
+            assert_eq!(
+                key.read(&[("phoenix.key", &dummy[..size])][..]),
+                Err(RomError::WrongLength("phoenix.key"))
+            );
+        }
+        assert_eq!(
+            key.read(&[("phoenix.key", &[0x59; 20][..])][..]),
+            Err(RomError::WrongHash("phoenix.key"))
+        );
+        let parent = REGISTRY.set(set.parent.unwrap()).unwrap();
+        let original = REGISTRY.resolve(parent).unwrap();
+        assert_eq!(layout.loads().len(), original.loads().len());
+        for load in original.loads() {
+            let slot = layout
+                .loads()
+                .iter()
+                .find(|l| l.slot() == load.slot())
+                .unwrap();
+            let changed = matches!(load.entry.region, MainCpu | RegionId::Key)
+                || (set.set_name == "ssf2ud" && load.entry.region == AudioCpu);
+            assert_eq!(slot.signature != load.signature, changed);
+        }
+    }
+}
+
+#[test]
+fn cps2_launch_checks_audited_recipe_even_if_labels_or_digest_change() {
+    let mut layout = REGISTRY.resolve(&DIAGNOSTIC).unwrap();
+    layout.sets = REGISTRY.resolve(&SSF2UD).unwrap().sets;
+    let files = members();
+    let source = files
+        .iter()
+        .map(|(name, bytes)| (*name, bytes.as_slice()))
+        .collect::<Vec<_>>();
+    let mut loaded = assemble_regions(&layout, &source[..]).unwrap();
+    assert!(!loaded.assembled_from(&REGISTRY.resolve(&SSF2UD).unwrap()));
+    assert!(loaded.assembled_from(&layout));
+    loaded.digest[0] ^= 1;
+    assert!(!loaded.assembled_from(&layout));
+    loaded.digest[0] ^= 1;
+    layout.recipe.regions.get_mut(&Graphics).unwrap().erased ^= 1;
+    assert!(!loaded.assembled_from(&layout));
+    layout.recipe.regions.get_mut(&Graphics).unwrap().erased ^= 1;
+    layout.recipe.loads[0].signature.as_mut().unwrap().sha1[0] ^= 1;
+    assert!(!loaded.assembled_from(&layout));
 }
 
 #[test]

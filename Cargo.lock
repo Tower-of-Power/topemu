@@ -4532,6 +4532,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-pyuta"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-audio",
+ "top-bus",
+ "top-core",
+ "top-psg",
+ "top-pyuta",
+ "top-state",
+ "top-time",
+ "top-tms9995",
+ "top-vdp",
+]
+
+[[package]]
 name = "top-machine-saturn"
 version = "0.1.0"
 dependencies = [
@@ -5530,6 +5546,7 @@ dependencies = [
  "top-machine-odyssey2",
  "top-machine-pippin",
  "top-machine-psx",
+ "top-machine-pyuta",
  "top-machine-saturn",
  "top-machine-tdo",
  "top-machine-tvboy",
@@ -5582,6 +5599,9 @@ dependencies = [
 [[package]]
 name = "top-tms9995"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-tom"

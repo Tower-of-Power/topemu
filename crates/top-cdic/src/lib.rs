@@ -60,7 +60,7 @@
 //! | `2A` | read mode 2 | sectors selected by file and channel |
 //! | `2B` | stop | drive idle |
 //! | `2C` | seek | as `29` |
-//! | `2E` | update | nothing: the selection registers always act at once |
+//! | `2E` | update | keep the read running with the buffer selection in quirk 6 |
 //!
 //! ## Behaviour and quirks
 //!
@@ -83,17 +83,24 @@
 //!    commands during a read leave it alone. STOP cancels it. This is the
 //!    reference contract \[3] (single source), with a compatibility delay
 //!    chosen by the reference author. Physical timing is unknown ([U-4643]).
-//! 5. **Sector selection.** In mode 2 the file number must match FILE. Then
-//!    a sector with end of file, trigger or end of record always passes; a
-//!    sector with none of data, audio and video never does; the rest pass
-//!    when their CHAN bit is set. End of file stops the read after the
-//!    sector. The second copy of the subheader is used. A channel number
-//!    the mask has no bit for is not selected here; the reference does not
-//!    define it.
-//! 6. **Direct audio.** A Form 2 audio sector whose ACHAN bit is set goes
-//!    to the ADPCM buffer and plays. The sector's header and first subheader
-//!    stay in the data buffer; the second subheader and the rest are stored
-//!    `0x2800` higher, at the same place in the buffer.
+//! 5. **Sector selection.** During a Mode 2 read, a sector with mode byte 2
+//!    must match FILE (file number shifted left eight bits). End of file,
+//!    trigger or end of record then bypass CHAN. Otherwise the sector needs
+//!    a data, audio or video bit and a selected channel. A rejection advances
+//!    the frame alone. An accepted end of file stops the read. The chip
+//!    samples the masks at delivery and uses the second subheader for all
+//!    decisions ([U-4696]). A channel beyond a mask's width has no bit here
+//!    (choice for reserved numbers). Single source \[3].
+//! 6. **Direct audio and buffer selection.** Form 2 audio with its ACHAN
+//!    bit set has two independent effects \[3] (single source, [U-4640]).
+//!    The active Mode 2 read plays the accepted Mode 2 sector. Separately,
+//!    the live CMD word selects the memory destination. With CMD = `002A`,
+//!    the header and first subheader stay in the data buffer, and the second
+//!    subheader through the Q words go `0x2800` bytes higher. The memory
+//!    decision looks at the subheader bytes even during another read mode.
+//!    With any other CMD the entire sector stays together. Thus writing
+//!    UPDATE during playback can clear DBUF bit 2 on the next sector while
+//!    the decoder still plays its samples.
 //! 7. **Buffer contents.** The 12 sync bytes are not stored. Bytes 12–2351
 //!    come first, then the 12 bytes of the Q channel, one per word in the
 //!    low half. For CD-DA with pack data, the 96 pack bytes replace the
@@ -131,6 +138,7 @@
 //! - [U-4641]: second source for the interrupt causes.
 //! - [U-4642]: DMA handshake and processor stall.
 //! - [U-4643]: actual seek and spin-up times and the phase after reset.
+//! - [U-4696]: which subheader copy wins on damaged media.
 //!
 //! ## References
 //!
@@ -140,15 +148,17 @@
 //!   `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`. Behaviour read; no code
 //!   taken.
 //! - \[3] MAME, `src/mame/philips/cdicdic.cpp`, same commit: audio pace
-//!   498–571 and 717–761, selection 636–679, storage 1014–1051, registers
+//!   498–571 and 717–761, selection 627–678, storage 1016–1051, registers
 //!   1053–1268, commands 1274–1360, reset 1431–1476.
-//!   In particular, `cdicdic.cpp:680-706` (sector edges), `:1240-1256`
-//!   (DBUF), `:1274-1328` (command effects), `:1464-1465` (timer phase).
+//!   In particular, `cdicdic.cpp:680-706` (sector edges), `:819-837`
+//!   (playback), `:1018-1036` (buffer split), `:1131-1168` (live CMD and masks),
+//!   `:1240-1256` (DBUF), `:1274-1328` (command effects), `:1464-1465` (timer phase).
 //!
 //! [U-4640]: ../../../docs/unknowns/U-4640-cdi-cdic-register-bits.md
 //! [U-4641]: ../../../docs/unknowns/U-4641-cdi-cdic-interrupt.md
 //! [U-4642]: ../../../docs/unknowns/U-4642-cdi-cdic-dma-and-stall.md
 //! [U-4643]: ../../../docs/unknowns/U-4643-cdi-cdic-seek-timing.md
+//! [U-4696]: ../../../docs/unknowns/U-4696-cdi-subheader-copies.md
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -539,8 +549,8 @@ impl State {
                 .is_some_and(|mask| mask & 1 != 0)
     }
 
-    /// True when the sector goes to the ADPCM decoder (quirk 6).
-    fn plays(&self, [_, channel, submode, _]: [u8; 4]) -> bool {
+    /// Form and audio channel test shared by playback and storage (quirk 6).
+    fn selects_audio(&self, [_, channel, submode, _]: [u8; 4]) -> bool {
         submode & (FORM_2 | AUDIO) == FORM_2 | AUDIO
             && self
                 .audio_channels
@@ -825,7 +835,7 @@ impl Cdic {
             state.frame += 1;
             return Playback::None;
         }
-        let adpcm = mode2 && state.plays(subheader);
+        let audio = state.selects_audio(subheader);
         let last = matches!(state.reading, command::RESET_MODE_1 | command::RESET_MODE_2)
             || (mode2 && subheader[2] & END_OF_FILE != 0);
 
@@ -835,9 +845,14 @@ impl Cdic {
         } else {
             DATA_BUFFER_1
         };
-        if adpcm {
+        // The live CMD selects the payload bank. Playback below follows
+        // the read already in progress, even after an UPDATE (quirk 6).
+        let payload = if audio && state.command == u16::from(command::READ_MODE_2) {
             state.data_buffer |= DBUF_AUDIO;
-        }
+            buffer + ADPCM_BUFFER_0
+        } else {
+            buffer
+        };
         state.data_buffer |= DBUF_READING;
         state.extra_buffer |= FLAG;
         if last {
@@ -845,14 +860,14 @@ impl Cdic {
         } else {
             state.frame += 1;
         }
-        let playback = if adpcm {
+        let playback = if mode2 && audio {
             state.drop_map();
             state.audio_periods = sector_periods(subheader[3]);
             if state.audio_periods == 0 {
                 Playback::None
             } else {
                 Playback::Adpcm(AudioSector {
-                    address: (buffer + ADPCM_BUFFER_0) | BUFFER_SOUND,
+                    address: payload + BUFFER_SOUND,
                     coding: subheader[3],
                 })
             }
@@ -863,7 +878,7 @@ impl Cdic {
         } else {
             Playback::None
         };
-        self.store(buffer, if adpcm { ADPCM_BUFFER_0 } else { 0 }, sector);
+        self.store(buffer, payload, sector);
         playback
     }
 
@@ -910,11 +925,11 @@ impl Cdic {
         core::array::from_fn(|n| bytes[(start + n) % SIZE])
     }
 
-    /// Writes a sector to `buffer`, and everything from the second subheader
-    /// on `offset` bytes higher (quirks 6 and 7).
-    fn store(&mut self, buffer: u16, offset: u16, sector: Sector<'_>) {
+    /// The header and first subheader go to `buffer`. From the second
+    /// subheader on, use the same positions in `payload` (quirks 6 and 7).
+    fn store(&mut self, buffer: u16, payload: u16, sector: Sector<'_>) {
         let start = usize::from(buffer);
-        let rest = start + usize::from(offset) + SUBHEADER - SYNC_BYTES;
+        let rest = usize::from(payload) + SUBHEADER - SYNC_BYTES;
         let (head, tail) = sector.raw[SYNC_BYTES..].split_at(SUBHEADER - SYNC_BYTES);
         let mut stored = self.memory.write(start, head);
         stored &= self.memory.write(rest, tail);

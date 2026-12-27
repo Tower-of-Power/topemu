@@ -188,7 +188,8 @@ const PRG_OVERRIDE: u8 = 0x80;
 const PRG_32K: u8 = 0x20;
 
 /// Indices written to the bank select register of mapper 114, by submapper.
-const SCRAMBLED_INDEX: [[u8; 8]; 2] = [[0, 3, 1, 5, 6, 7, 2, 4], [0, 2, 5, 3, 6, 1, 7, 4]];
+pub(super) const SCRAMBLED_INDEX: [[u8; 8]; 2] =
+    [[0, 3, 1, 5, 6, 7, 2, 4], [0, 2, 5, 3, 6, 1, 7, 4]];
 
 /// MMC3 register behind each CPU register of mapper 114, by submapper. The
 /// position is CPU `A14`, `A13` and `A0`.

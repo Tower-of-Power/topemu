@@ -138,9 +138,9 @@ pub(crate) enum Request {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Transfer {
-    request: Request,
-    high: Option<u8>,
-    phase: Phase,
+    pub(crate) request: Request,
+    pub(crate) high: Option<u8>,
+    pub(crate) phase: Phase,
 }
 
 impl Transfer {
@@ -156,7 +156,7 @@ impl Transfer {
         self.high.is_some() || self.phase == Phase::Continue
     }
 
-    fn access(self) -> Access {
+    pub(crate) fn access(self) -> Access {
         match self.request {
             Request::External(code) => Access::External(code),
             Request::Cru { bit, output } => Access::Cru {

@@ -5,7 +5,7 @@
 #   SM1  42f9d7ddd6c0931fd64226a60dc73602b2819dcf  (131072 bytes, MVS / MVS-game)
 #   SFIX fd4a618cdcdbf849374f0a50dd8efe9dbab706c3  (131072 bytes, MVS / MVS-game)
 #   L0   5992277debadeb64d1c1c64b0a92d9293eaf7e4a  (131072 bytes, all rows; first 65536 used by LSPC)
-# Status '-' / 'unqualified' means not yet run; 136/155 available BIOS and board-variant rows are qualified and pinned (90/101 empty-slot, 46/54 cart-boot).
+# 136/156 available BIOS and board-variant rows are qualified and pinned (90/102 empty-slot, 46/54 cart-boot).
 # Never invent digests or mark a row qualified without running the corpus-gated harness.
 mvs-empty-crosshatch	mvs	4f5ed7105b7128794654ce82b51723e16e389543	-	294	qualified	6aafbbd7b08d0792	3f6560e6d8dc1f86	-	first_crosshatch=Some(278),streak=16,h=28,v=40,dark=76%,pc=0xc18714
 mvs-service-menu	mvs	4f5ed7105b7128794654ce82b51723e16e389543	-	541	qualified	6aafbbd7b08d0792	e5431cb9deda92dc	99fc6332262c6cbbe8b0132acdf03c6fce39d4f663b7a2fd7a053abe7c44bee9	boot_init=true,edit_changed=true,diff_bytes=39,survived=36,reboot_ok=true
@@ -136,7 +136,7 @@ mvs-game-boot	mvs	3b4c0cd26c176fc6b26c3a2f95143dd478f6abf9	-	3600	unqualified	-	
 mvs-empty-crosshatch	-	11f95ee6c73b1bcc11d03d5b3127ba5948920c76	-	3600	unadopted	-	-	-	TODO:unadopted(neopen.sp1)
 # I-NG-VARIANTS (#929) board variant rows: column 2 uses <row>:<variant> (top_neogeo::variant::BoardVariant).
 # Available single-slot MVS variants and early LSPC-A0 AES have empty-slot and cart-boot rows qualified.
-# Unavailable rows (PAL #975, MV-1T/MV-1ACH U-2440) carry TODO:unavailable:<reason> in detail.
+# Unavailable rows (MV-1T/MV-1ACH U-2440) carry TODO:unavailable:<reason> in detail.
 # Multi-slot rows (MV-2B..MV-6F) are available as of I-NG-SLOTS1 (#927) and have empty-slot crosshatch rows qualified.
 mvs-empty-crosshatch	mvs:mv-1	4f5ed7105b7128794654ce82b51723e16e389543	-	294	qualified	6aafbbd7b08d0792	3f6560e6d8dc1f86	-	first_crosshatch=Some(278),streak=16,h=28,v=40,dark=76%,pc=0xc18714
 mvs-service-menu	mvs:mv-1	4f5ed7105b7128794654ce82b51723e16e389543	-	541	qualified	6aafbbd7b08d0792	e5431cb9deda92dc	1522c448890b2b4849ec306db9c839ee976c176e4139eebbd48bd40c335e2397	boot_init=true,edit_changed=true,diff_bytes=39,survived=36,reboot_ok=true
@@ -169,4 +169,4 @@ mvs-empty-crosshatch	mvs:mv-6	5dbff7531cf04886cde3ef022fb5ca687573dcb8	-	294	qua
 mvs-empty-crosshatch	mvs:mv-6f	73d774746196f377111cd7aa051cc8bb5dd948b3	-	294	qualified	f36a7f7d70ef70a5	3f6560e6d8dc1f86	-	first_crosshatch=Some(278),streak=16,h=28,v=40,dark=76%,pc=0xc1874c
 aes-empty	aes:aes-early	4e4a440cae46f3889d20234aebd7f8d5f522e22c	-	136	qualified	902a2867cb21938f	ad50ac23a0e928dd	-	first_nonblank=Some(0),first_stable=Some(15),words=1,nonzero_color=true,pc=0xc1543a
 aes-cart-title	aes:aes-early	4e4a440cae46f3889d20234aebd7f8d5f522e22c	ca9e030bc35438f392d6e4f9742e1a876fd79d8bdf5b2787e2c6d6618c3ec6e3	35	qualified	b133b7ce3c256403	1c9f36d4cab7be90	-	user_field=Some(5),first_cart_pc=Some(290),post_nonblank=30,distinct_frames=16,words=2,nonzero_pcm=18,pc=0xc17126
-aes-empty	aes:aes-pal	1b3b22092f30c4d1b2c15f04d1670eb1e9fbea07	-	3600	unqualified	-	-	-	TODO:unavailable:aes-pal(pal-timing-#975)
+aes-empty	aes:aes-pal	1b3b22092f30c4d1b2c15f04d1670eb1e9fbea07	-	3600	unqualified	-	-	-	awaiting-stock-firmware-run

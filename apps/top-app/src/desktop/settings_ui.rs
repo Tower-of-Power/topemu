@@ -175,6 +175,16 @@ pub(super) fn interface_locale(language: &str) -> top_i18n::LocaleSnapshot {
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    /// Only a native Neo Geo session uses the 304-pixel crop (ADR-0005).
+    pub(super) fn neogeo_crop_304(&self) -> bool {
+        self.game
+            .as_ref()
+            .filter(|game| game.hosted.is_none() && game.family == Family::NeoGeo)
+            .is_some_and(|game| {
+                launch::neogeo::crop_304_enabled(&self.config.settings, Some(&game.key))
+            })
+    }
+
     /// Save the interface language and draw the next pass in it. No
     /// restart: the bridge binds the new snapshot for every later pass.
     pub(super) fn set_language(&mut self, language: top_i18n::LanguageSetting) {
@@ -1181,10 +1191,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         }
         if neogeo_crop {
-            // Presentation-only 304-px crop (ADR-0005): never touches core state.
-            let game_key = self.game.as_ref().map(|g| g.key.as_str());
-            self.presenter.neogeo_crop_304 =
-                launch::neogeo::crop_304_enabled(&self.config.settings, game_key);
+            self.presenter.neogeo_crop_304 = self.neogeo_crop_304();
             return Ok(());
         }
         if let Some(bit) = neogeo_dip_bit {
