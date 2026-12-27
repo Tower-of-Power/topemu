@@ -1169,7 +1169,7 @@ fn disc_boot_mid_read_tray_open_exits_cleanly_without_hanging() {
         &tray_sys.tdo_dram()[label_off..label_off + 132],
         &[0u8; 132]
     );
-    assert!(tray_sys.tdo_dram()[0x1_0000..0x4_0000] == untouched);
+    assert_eq!(tray_sys.tdo_dram()[0x1_0000..0x4_0000], untouched);
 }
 
 #[test]
