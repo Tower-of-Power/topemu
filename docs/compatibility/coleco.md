@@ -5,9 +5,10 @@
 
 Automated sweep: **No sweep yet**.
 
-The desktop starts ColecoVision cartridges with two Hand Controllers by
-default. The expansion and save tests use programs written for this project.
-They do not establish retail game compatibility.
+The desktop starts ColecoVision cartridges with two Hand Controllers unless
+a setting or a [catalogue entry](../../crates/top-content/data/coleco.toml)
+selects another controller. The expansion and save tests use programs written
+for this project. They do not establish retail game compatibility.
 
 ## What starts
 
@@ -16,12 +17,13 @@ They do not establish retail game compatibility.
   another name when it starts with the cartridge header and no other system
   claims it.
 - **Boards.** Plain cartridges, MegaCart boards and the bank-switched
-  Activision board, chosen by the size and the header of the file.
+  Activision board. Automatic selection looks up the SHA-1 of the whole
+  cartridge, then falls back to its size and header position.
 - **Console.** Choose the 60 Hz or 50 Hz console and its matching BIOS.
-- **Super Game Module.** Turn it on in the console or game settings before
-  starting the game. Software can enable 24 KiB of RAM, switch another
-  8 KiB in place of the BIOS and play the AY-3-8910 alongside the console
-  sound chip.
+- **Super Game Module.** A catalogue requirement enables the module unless
+  the console or game settings specify otherwise. Software can enable
+  24 KiB of RAM, switch another 8 KiB in place of the BIOS and play the
+  AY-3-8910 alongside the console sound chip.
 - **Cartridge saves.** Automatic detection recognises a 64 KiB Activision
   board with a cartridge header. The header does not identify a save chip.
   Choose the matching 24C02, 24C08, 24C16 or 24C256 under **Cartridge board**
@@ -34,6 +36,11 @@ They do not establish retail game compatibility.
 - **Roller Controller.** Choose it under **Controllers** before launch.
   Mouse motion drives the ball. The unit occupies both ports and passes
   through the two hand controllers and their keypads.
+- **Required controllers.** With no explicit setting, a matching entry
+  selects the Roller Controller across both ports, two Super Action
+  Controllers, or a steering wheel in port 1 and a hand controller in
+  port 2 for shifting gears. The controls page without a cartridge shows
+  the configured devices. Optional controller support leaves them alone.
 - **Controls.** These are the defaults. The Controls page of the console and of
   each game changes them.
 

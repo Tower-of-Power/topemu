@@ -5,24 +5,32 @@
 //! replacement to fall back to. Keep the chosen profile with its verified
 //! image from staging through power-on.
 //!
-//! The controller bay, expansion and cartridge overrides apply at power-on.
-//! The program header identifies a 64 KiB Activision board but does not
-//! identify an EEPROM or require a Super Game Module (U-4006, plan D6).
+//! Resolve the cartridge and required equipment before opening saves.
+//! Explicit launch settings win, including "off" and "hands". Without
+//! evidence the console has two hands, no module and no EEPROM (U-4006).
 
 use std::{
     fmt, io,
     num::NonZeroU64,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use sha2::{Digest, Sha256};
-use top_content::firmware::{Folder, Slot};
-use top_core::coleco::{BoardChoice, Config, ControllerBay, EepromPart, Expansion, Model, Roller};
+use top_content::{
+    facts::{COLECO_REVIEWED, Catalogue, ColecoController, Table},
+    firmware::{Folder, Slot},
+};
+use top_core::coleco::{
+    BoardChoice, Config, ControllerBay, DrivingModule, EepromPart, Expansion, HandController,
+    Model, PortDevice, Roller, SuperAction,
+};
 pub use top_core::coleco::{BoardKind, BoardProfile, Cartridge, CartridgeError, VideoStandard};
 use top_session::{
     ColecoSession,
-    coleco::{COLECO_HAND, COLECO_ROLLER, ColecoBoot, EEPROM_SAVE},
+    coleco::{
+        COLECO_DRIVING, COLECO_HAND, COLECO_ROLLER, COLECO_SUPER_ACTION, ColecoBoot, EEPROM_SAVE,
+    },
 };
 
 use crate::{
@@ -37,11 +45,16 @@ pub const MODULE_KEY: &str = "coleco.sgm";
 pub const CONTROLLERS_KEY: &str = "coleco.controllers";
 pub const BOARD_KEY: &str = "coleco.board";
 
-/// Optional hardware selected for this launch. The default is a stock console.
+static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
+    reviewed: Table::load(COLECO_REVIEWED.as_bytes()).expect("reviewed ColecoVision catalogue"),
+    ..Catalogue::default()
+});
+
+/// Explicit choices only. Missing settings allow automatic selection.
 #[derive(Clone, Copy, Default)]
 pub struct Hardware {
-    expansion: Expansion,
-    controllers: ControllerBay,
+    sgm: Option<bool>,
+    controller: Option<ColecoController>,
     board: Option<BoardChoice>,
 }
 
@@ -55,13 +68,17 @@ impl Hardware {
             })
         };
         Self {
-            expansion: match value(MODULE_KEY) {
-                Some("on") => Expansion::SuperGameModule,
-                _ => Expansion::None,
+            sgm: match value(MODULE_KEY) {
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                _ => None,
             },
-            controllers: match value(CONTROLLERS_KEY) {
-                Some("roller") => ControllerBay::Roller(Roller::RELEASED),
-                _ => ControllerBay::default(),
+            controller: match value(CONTROLLERS_KEY) {
+                Some("hands") => Some(ColecoController::Hands),
+                Some("roller") => Some(ColecoController::Roller),
+                Some("super-action") => Some(ColecoController::SuperAction),
+                Some("steering") => Some(ColecoController::Steering),
+                _ => None,
             },
             board: match value(BOARD_KEY) {
                 Some("activision") => activision(None),
@@ -74,19 +91,69 @@ impl Hardware {
         }
     }
 
-    /// The two declared device IDs for a controls page before power-on.
+    /// Controls page before an image is available.
     #[must_use]
     pub const fn ports(self) -> [u32; 2] {
-        match self.controllers {
-            ControllerBay::Roller(_) => [COLECO_ROLLER; 2],
-            ControllerBay::Separate(_) => [COLECO_HAND; 2],
+        match self.controller {
+            Some(controller) => ports(controller),
+            None => [COLECO_HAND; 2],
         }
     }
 
     /// # Errors
     /// A named board still has to fit the image.
     pub fn cartridge(self, image: &[u8]) -> Result<Cartridge, CartridgeError> {
-        Cartridge::from_image(image.into(), self.board)
+        Ok(self.resolve(image, &CATALOGUE)?.cartridge)
+    }
+
+    /// Stage a launch with the host's reviewed and user tables.
+    ///
+    /// # Errors
+    /// Refuses an image that does not fit the selected board.
+    pub fn resolve(self, image: &[u8], catalogue: &Catalogue) -> Result<Resolved, CartridgeError> {
+        let facts = catalogue.coleco(image);
+        let board = self.board.or_else(|| facts.board_choice());
+        Ok(Resolved {
+            cartridge: Cartridge::from_image(image.into(), board)?,
+            sgm: self
+                .sgm
+                .unwrap_or_else(|| facts.sgm.is_some_and(|f| f.value)),
+            controller: self
+                .controller
+                .or(facts.controller.map(|f| f.value))
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// A validated cartridge and the equipment to use with it. No table or
+/// evidence is carried into the session.
+pub struct Resolved {
+    cartridge: Cartridge,
+    sgm: bool,
+    controller: ColecoController,
+}
+
+const fn ports(controller: ColecoController) -> [u32; 2] {
+    match controller {
+        ColecoController::Hands => [COLECO_HAND; 2],
+        ColecoController::Roller => [COLECO_ROLLER; 2],
+        ColecoController::SuperAction => [COLECO_SUPER_ACTION; 2],
+        ColecoController::Steering => [COLECO_DRIVING, COLECO_HAND],
+    }
+}
+
+fn controllers(controller: ColecoController) -> ControllerBay {
+    match controller {
+        ColecoController::Hands => ControllerBay::default(),
+        ColecoController::Roller => ControllerBay::Roller(Roller::RELEASED),
+        ColecoController::SuperAction => {
+            ControllerBay::Separate([PortDevice::SuperAction(SuperAction::RELEASED); 2])
+        }
+        ColecoController::Steering => ControllerBay::Separate([
+            PortDevice::Driving(DrivingModule::RELEASED),
+            PortDevice::Hand(HandController::RELEASED),
+        ]),
     }
 }
 
@@ -172,7 +239,7 @@ pub fn firmware(
     }
 }
 
-/// Mount an image on the board its size and header ask for.
+/// Mount an image using the reviewed catalogue and board fallback.
 ///
 /// # Errors
 /// Refuses an image that fits no known board.
@@ -209,40 +276,77 @@ pub fn open(
     saves: Option<SaveFolder>,
     instance: NonZeroU64,
 ) -> io::Result<Console> {
-    let cartridge = hardware.cartridge(image).map_err(io::Error::other)?;
-    let (files, found) = if let Some((folder, part)) = saves.zip(cartridge.eeprom()) {
-        let mut store = SaveStore::open(folder)?;
-        let holder = Holder::Content(Sha256::digest(image).into());
-        let names = save_files("coleco", COLECO_SAVES, EEPROM_SAVE.decl.into(), holder)
-            .map_err(|error| io::Error::other(format!("Save file name: {error:?}")))?;
-        let found = store.attach(
-            EEPROM_SAVE,
-            &names,
-            FileSize::Exactly(part.capacity() as u64),
-        )?;
-        (Some(store), found)
-    } else {
-        (None, Attached::default())
-    };
-    let mut session = ColecoSession::boot_with_save(
-        ColecoBoot {
-            config: Config {
-                profile: firmware.profile,
-                expansion: hardware.expansion,
-                controllers: hardware.controllers,
-                ..Config::default()
-            },
-            firmware: Some(Arc::clone(&firmware.bytes)),
-            cartridge,
-        },
-        instance,
-        found.memory.as_deref(),
-    )
-    .map_err(|error| io::Error::other(format!("ColecoVision launch: {error:?}")))?;
-    if let Some(reason) = found.detached {
-        session.saves().detach(EEPROM_SAVE, reason);
+    hardware
+        .resolve(image, &CATALOGUE)
+        .map_err(io::Error::other)?
+        .open(firmware, saves, instance)
+}
+
+impl Resolved {
+    /// Controller IDs for this image, before power-on.
+    #[must_use]
+    pub const fn ports(&self) -> [u32; 2] {
+        ports(self.controller)
     }
-    Ok(Console { session, files })
+
+    /// The mounted board, including its save geometry.
+    #[must_use]
+    pub const fn cartridge(&self) -> &Cartridge {
+        &self.cartridge
+    }
+
+    /// Start with the same equipment used for staging.
+    ///
+    /// # Errors
+    /// Refuses a mismatched save, unreadable file or unusable firmware.
+    pub fn open(
+        self,
+        firmware: &SelectedFirmware,
+        saves: Option<SaveFolder>,
+        instance: NonZeroU64,
+    ) -> io::Result<Console> {
+        let cartridge = self.cartridge;
+        let (files, found) = if let Some((folder, part)) = saves.zip(cartridge.eeprom()) {
+            let mut store = SaveStore::open(folder)?;
+            let image = cartridge
+                .rom()
+                .ok_or_else(|| io::Error::other(CartridgeError::Empty))?;
+            let holder = Holder::Content(Sha256::digest(image).into());
+            let names = save_files("coleco", COLECO_SAVES, EEPROM_SAVE.decl.into(), holder)
+                .map_err(|error| io::Error::other(format!("Save file name: {error:?}")))?;
+            let found = store.attach(
+                EEPROM_SAVE,
+                &names,
+                FileSize::Exactly(part.capacity() as u64),
+            )?;
+            (Some(store), found)
+        } else {
+            (None, Attached::default())
+        };
+        let mut session = ColecoSession::boot_with_save(
+            ColecoBoot {
+                config: Config {
+                    profile: firmware.profile,
+                    expansion: if self.sgm {
+                        Expansion::SuperGameModule
+                    } else {
+                        Expansion::None
+                    },
+                    controllers: controllers(self.controller),
+                    ..Config::default()
+                },
+                firmware: Some(Arc::clone(&firmware.bytes)),
+                cartridge,
+            },
+            instance,
+            found.memory.as_deref(),
+        )
+        .map_err(|error| io::Error::other(format!("ColecoVision launch: {error:?}")))?;
+        if let Some(reason) = found.detached {
+            session.saves().detach(EEPROM_SAVE, reason);
+        }
+        Ok(Console { session, files })
+    }
 }
 
 #[cfg(test)]

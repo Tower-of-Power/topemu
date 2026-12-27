@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: MPL-2.0
+# SHA-1 of the complete raw cartridge. No chip hashes or title matching.
+version = 1
+
+# Board fixtures built by testroms/coleco/images.py. The bank test does
+# not establish an EEPROM part (U-4006).
+[[coleco]]
+hash = "12d66032b5d83cfc8c3c5cc008acf2fe007f879c"
+source = "testroms/coleco/README.md and images.txt @ df4dbccaf2bf0b278cbfe7542d99d0f5514e4501 (banks)"
+confidence = "official"
+facts = { board = "megacart" }
+
+[[coleco]]
+hash = "990ddd51527d2c7bdbe4c01e6215f81971eaf65c"
+source = "testroms/coleco/README.md and images.txt @ df4dbccaf2bf0b278cbfe7542d99d0f5514e4501 (activision)"
+confidence = "official"
+facts = { board = "activision" }
+
+# The module is necessary but insufficient here. This release also
+# requires the F18A, which the console does not emulate.
+[[coleco]]
+hash = "e71953100de29068bec99cd5a828e3b4e8cd008e"
+source = "openMSX @ 4a718ba53c9014aa5b44ae56af87945dca98829f share/softwaredb.xml:15892-15893"
+confidence = "single-source"
+facts = { sgm = true }
+
+# Whole-image SHA-1s from libretro-database, metadat/no-intro/Coleco -
+# ColecoVision.dat (2026.11.14, blob e70e670163a0e02d01216afe1a0850f90cbc84da).
+# Match size and CRC32 of all chips combined in ascending offset order
+# with the cited MAME list. Only include required controllers.
+[[coleco]]
+hash = "35283c51f448d877625049266c0c4687bf57ab42"
+source = "No-Intro ColecoVision 2026.11.14:203, MAME @ 43299ee947b34307404b8c726a19cefd1357d1ad hash/coleco.xml:2588-2600"
+confidence = "single-source"
+facts = { board = "standard", controller = "steering" }
+
+[[coleco]]
+hash = "162c7ad3266e02aa88983fa4ece7a77bc1cb9c7a"
+source = "No-Intro ColecoVision 2026.11.14:243, MAME @ 43299ee947b34307404b8c726a19cefd1357d1ad hash/coleco.xml:2605-2617"
+confidence = "single-source"
+facts = { board = "standard", controller = "steering" }
+
+[[coleco]]
+hash = "68889d9410be82ce20f1eedfb5861dce4bd270d0"
+source = "No-Intro ColecoVision 2026.11.14:336, MAME @ 43299ee947b34307404b8c726a19cefd1357d1ad hash/coleco.xml:2197-2207"
+confidence = "single-source"
+facts = { board = "standard", controller = "super-action" }
+
+[[coleco]]
+hash = "b11de2476f867c7c4efb2977777e12fcb454f10b"
+source = "No-Intro ColecoVision 2026.11.14:676, MAME @ 43299ee947b34307404b8c726a19cefd1357d1ad hash/coleco.xml:1553-1564"
+confidence = "single-source"
+facts = { board = "standard", controller = "roller" }
+
+[[coleco]]
+hash = "5f43180c243039eecef024ab1f4e70a2e2502fc1"
+source = "No-Intro ColecoVision 2026.11.14:756, MAME @ 43299ee947b34307404b8c726a19cefd1357d1ad hash/coleco.xml:2676-2688"
+confidence = "single-source"
+facts = { board = "standard", controller = "super-action" }
+
+[[coleco]]
+hash = "4c16f4e233db50e3d9b3a191f4f408338640ac19"
+source = "No-Intro ColecoVision 2026.11.14:761, MAME @ 43299ee947b34307404b8c726a19cefd1357d1ad hash/coleco.xml:2657-2669"
+confidence = "single-source"
+facts = { board = "standard", controller = "super-action" }
