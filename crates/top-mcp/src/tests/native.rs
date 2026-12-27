@@ -560,6 +560,16 @@ fn native_bad_hello_and_crashes_keep_other_sessions_alive() {
 }
 
 #[test]
+fn native_console_pulse_reports_the_step_and_release_errors() {
+    let mut s = pair("counter");
+    let err = call(&mut s, "input.console", json!({"action":"coin1"})).unwrap_err();
+    assert!(
+        err.contains("Invalid TPB1") && err.contains("disconnected"),
+        "{err}"
+    );
+}
+
+#[test]
 fn native_bad_step_disconnects_without_publishing_a_frame() {
     for mode in ["length", "counter", "alignment", "geometry"] {
         let mut s = pair(mode);

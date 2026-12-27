@@ -391,6 +391,9 @@ impl Session {
                     u32::try_from(keys).unwrap_or_default(),
                 ))
             }
+            // The ColecoVision driving module has a pedal but no keypad.
+            // Only submit keys when pressing or releasing keypad contacts.
+            Layout::Coleco if (mask | held) >> 16 == 0 => None,
             Layout::Intv | Layout::Coleco => Some(HostEventKind::Keys {
                 path: DevicePath::port(port),
                 down: layout.down(mask),
@@ -500,6 +503,17 @@ pub(crate) fn key_input(server: &mut Server, args: &Args) -> Result<Output> {
     Ok(json!({"accepted":true, "port":port, "key":name, "pressed":pressed}).into())
 }
 
+// Always attempt the release, retaining both errors if the peer disconnected.
+fn finish_pulse(run: Result<Outcome>, release: Result<()>) -> Result<Outcome> {
+    match (run, release) {
+        (Err(run), Err(release)) => Err(ToolError(format!(
+            "{run} Releasing the switch also failed: {release}"
+        ))),
+        (result, Ok(())) => result,
+        (Ok(_), Err(error)) => Err(error),
+    }
+}
+
 impl Session {
     /// A desktop switch command can be accepted without an input provider.
     /// Submit levels directly, at the same cuts as the emulated fields.
@@ -512,16 +526,14 @@ impl Session {
         self.push(press)?;
         let result = self.run(frames, None);
         // Release even on a breakpoint or a failed run.
-        self.push(release)?;
-        result
+        finish_pulse(result, self.push(release))
     }
 
     fn pad_pulse(&mut self, port: u32, mask: u64, frames: u64) -> Result<Outcome> {
         let held = self.held(port);
         self.set_pad(port, held | mask)?;
         let result = self.run(1, None);
-        self.set_pad(port, held)?;
-        let mut out = result?;
+        let mut out = finish_pulse(result, self.set_pad(port, held))?;
         if frames > 1 && out.halt.is_none() {
             let rest = self.run(frames - 1, None)?;
             out.frames += rest.frames;
@@ -530,7 +542,43 @@ impl Session {
         Ok(out)
     }
 
+    fn cabinet_action(&self, action: &str) -> bool {
+        if !matches!(self.machine, Backend::Host(_)) {
+            return false;
+        }
+        let domain = self.machine.cut().domain;
+        if domain == DomainId::Arcade {
+            return true;
+        }
+        (domain == DomainId::NgMvs || self.info.system == "Neo Geo")
+            && matches!(
+                action,
+                "coin"
+                    | "coin1"
+                    | "coin2"
+                    | "coin3"
+                    | "coin4"
+                    | "service"
+                    | "test"
+                    | "next_game"
+                    | "prev_game"
+            )
+    }
+
     fn console(&mut self, action: &str, frames: u64) -> Result<Outcome> {
+        // The cabinet accepts a switch now and can step later. Other buttons
+        // need at least one field between the press and the release.
+        if self.cabinet_action(action) {
+            self.machine.console_action(action)?;
+            return if frames == 0 {
+                Ok(Outcome::default())
+            } else {
+                self.run(frames, None)
+            };
+        }
+        if frames == 0 {
+            return Err(ToolError::new("A console pulse needs at least one frame."));
+        }
         match &self.machine {
             Backend::Native(bridge) => {
                 let name = if action == "coin1"
@@ -554,7 +602,6 @@ impl Session {
         }
 
         let layout = self.layout();
-        let domain = self.machine.cut().domain;
         match (layout, action) {
             (Layout::Atari2600, "reset" | "game_reset" | "select") => {
                 let switches = self.probe(|probe| Ok(probe.a2600_view()?.riot.switches()))?;
@@ -592,25 +639,11 @@ impl Session {
                     |mask| device(DevicePath::CONSOLE, u32::try_from(mask).unwrap_or_default());
                 self.pulse(level(held | layout.button(key)?), level(held), frames)
             }
-            (_, "pause") if domain == DomainId::A7800 => self.pulse(
+            (_, "pause") if self.machine.cut().domain == DomainId::A7800 => self.pulse(
                 HostEventKind::AtariPause { pressed: true },
                 HostEventKind::AtariPause { pressed: false },
                 frames,
             ),
-            // These are the host's actual cabinet commands. In particular,
-            // never pass Atari actions through the optional desktop provider.
-            (
-                _,
-                "coin" | "coin1" | "coin2" | "coin3" | "coin4" | "service" | "test" | "next_game"
-                | "prev_game",
-            ) if domain == DomainId::NgMvs || self.info.system == "Neo Geo" => {
-                self.machine.console_action(action)?;
-                self.run(frames, None)
-            }
-            _ if domain == DomainId::Arcade => {
-                self.machine.console_action(action)?;
-                self.run(frames, None)
-            }
             _ => Err(ToolError(format!(
                 "Unsupported console action `{action}` on {}.",
                 self.info.system
@@ -624,7 +657,10 @@ pub(crate) fn console_input(server: &mut Server, args: &Args) -> Result<Output> 
         .text("action")
         .ok_or_else(|| ToolError::new("`action` is required."))?
         .to_owned();
-    let step_frames = args.count("step_frames", 1, 600)?;
+    let step_frames = args.int("step_frames").unwrap_or(1);
+    if step_frames > 600 {
+        return Err(ToolError::new("`step_frames` must be at most 600."));
+    }
     let session = server.session()?;
     let out = session.console(&action.trim().to_ascii_lowercase(), step_frames)?;
     Ok(json!({

@@ -33,6 +33,7 @@ struct Sample {
     stick: DeviceInput,
     keys: KeySet,
     switches: u8,
+    reset: bool,
 }
 
 #[derive(Default)]
@@ -84,6 +85,11 @@ fn sample(core: &mut dyn CoreSession, system: &str) -> Sample {
     };
     Sample {
         switches,
+        reset: system == "Atari XEGS"
+            && core
+                .ports()
+                .device_state(DevicePath::CONSOLE)
+                .is_some_and(|panel| panel.actions & (1 << 16) != 0),
         keys: core.ports().key_state(path).unwrap_or_default(),
         stick: core.ports().device_state(LEFT).unwrap_or_default(),
     }
@@ -199,7 +205,7 @@ fn xegs(request: &LoadRequest) -> Result<A8Session> {
     os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
     let mut session = A8Session::boot(
         A8Boot {
-            ports: [a8::ControllerKind::Joystick; 2],
+            ports: [a8::ControllerKind::Joystick, a8::ControllerKind::Empty],
             ..A8Boot::default()
         },
         a8::RomImages {
@@ -263,7 +269,7 @@ impl Opener for Host {
             }
             "a8" => self.board("Atari XEGS", xegs(request)?, A8Session::cut),
             "coleco" => {
-                let core = ColecoSession::boot(
+                let mut core = ColecoSession::boot(
                     ColecoBoot {
                         config: coleco::Config::default(),
                         firmware: Some(vec![0; 8192].into()),
@@ -272,6 +278,9 @@ impl Opener for Host {
                     INSTANCE,
                 )
                 .unwrap();
+                core.ports()
+                    .set_device(1, top_session::coleco::COLECO_DRIVING)
+                    .unwrap();
                 self.board("ColecoVision", core, ColecoSession::cut)
             }
             "intv" => {
@@ -413,6 +422,17 @@ fn keypad_contacts_and_fire_buttons_are_independent() {
 }
 
 #[test]
+fn coleco_driving_pedal_does_not_require_a_keypad() {
+    let (mut server, _) = open("coleco");
+    let pedal = json!({"port":1,"buttons":["fire"]});
+    call(&mut server, "input.set", pedal).unwrap();
+    assert!(call(&mut server, "input.key", json!({"port":1,"key":"1"})).is_err());
+    let held = call(&mut server, "input.get", json!({})).unwrap();
+    assert_eq!(held["pads"][0]["mask"], 1);
+    call(&mut server, "input.set", json!({"port":1,"buttons":[]})).unwrap();
+}
+
+#[test]
 fn disc_reaches_every_sector_and_accepts_diagonals() {
     let (mut server, record) = open("intv");
     for (direction, axes) in [
@@ -507,6 +527,33 @@ fn xegs_joystick_and_active_low_console_keys_work_together() {
     call(&mut server, "input.console", json!({"action":"option"})).unwrap();
     assert_eq!(record.borrow().fields.last().unwrap().switches & 7, 3);
     assert_eq!(record.borrow().now.switches & 7, 7);
+    call(&mut server, "input.console", json!({"action":"reset"})).unwrap();
+    assert!(record.borrow().fields.last().unwrap().reset);
+    assert!(!record.borrow().now.reset);
+    assert!(call(&mut server, "input.set", json!({"port":1,"buttons":["up"]})).is_err());
+}
+
+#[test]
+fn zero_frames_is_only_valid_for_cabinet_commands() {
+    let mut cabinet = Server::new(Box::new(super::CompareOpener));
+    call(&mut cabinet, "session.load_rom", json!({"path":"ng"})).unwrap();
+    let coin = call(
+        &mut cabinet,
+        "input.console",
+        json!({"action":"coin1","step_frames":0}),
+    )
+    .unwrap();
+    assert_eq!(coin["frames"], 0);
+    let (mut server, record) = open("a26");
+    assert!(
+        call(
+            &mut server,
+            "input.console",
+            json!({"action":"reset","step_frames":0})
+        )
+        .is_err()
+    );
+    assert!(record.borrow().fields.is_empty());
 }
 
 #[test]
