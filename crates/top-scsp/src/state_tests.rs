@@ -66,7 +66,7 @@ fn configure_active_slots(chip: &mut Scsp) {
     chip.write(s1 + 0x12, 0x6995);
     chip.write(s1 + 0x14, 0x000D);
     chip.write(s1 + 0x16, 0xCFDF);
-    chip.write(s1 + 0x00, 0x0850);
+    chip.write(s1, 0x0850);
 
     // Slot 2: 16-bit alternating loop with self-feedback.
     let s2 = 2 * SLOT_STRIDE;
@@ -78,7 +78,7 @@ fn configure_active_slots(chip: &mut Scsp) {
     chip.write(s2 + 0x0C, 0x0100);
     chip.write(s2 + 0x0E, 0x7800);
     chip.write(s2 + 0x16, 0xC100);
-    chip.write(s2 + 0x00, 0x0860);
+    chip.write(s2, 0x0860);
 
     // Slot 3: one-shot released mid-run, plus slots 16 & 17 external CD routing.
     let s3 = 3 * SLOT_STRIDE;
@@ -87,7 +87,7 @@ fn configure_active_slots(chip: &mut Scsp) {
     chip.write(s3 + 0x08, 0x001F);
     chip.write(s3 + 0x0A, 0x3C08);
     chip.write(s3 + 0x16, 0xB000);
-    chip.write(s3 + 0x00, 0x1800);
+    chip.write(s3, 0x1800);
     chip.write(16 * SLOT_STRIDE + 0x16, 0x00FF);
     chip.write(17 * SLOT_STRIDE + 0x16, 0x00EF);
 }
@@ -144,7 +144,7 @@ fn populate_active_chip() -> Scsp {
         let pair = [step * 300 - 1000, 2000 - step * 250];
         chip.run_sample_with_input(pair);
         if step == 5 {
-            chip.write(s3 + 0x00, 0x1000);
+            chip.write(s3, 0x1000);
         }
     }
 
@@ -155,7 +155,7 @@ fn populate_active_chip() -> Scsp {
     chip.write(s4 + 0x06, 20);
     chip.write(s4 + 0x0C, 0x0100);
     chip.write(s4 + 0x16, 0xE000);
-    chip.write(s4 + 0x00, 0x1820);
+    chip.write(s4, 0x1820);
     chip.write(reg::DMEAL, 0x3000);
     chip.write(reg::DMEAH, 0x0EC0);
     chip.write(reg::DGATE, 0x2004);
