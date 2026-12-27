@@ -327,6 +327,15 @@ impl FloppyImage {
         &self.bytes
     }
 
+    /// The payload of sector 1 on cylinder 0, side 0, for identification.
+    /// A container can put it after another sector or mark it unreadable.
+    #[must_use]
+    pub fn first_sector(&self) -> Option<&[u8]> {
+        let sector = self.track(0, 0).iter().find(|s| s.id[..3] == [0, 0, 1])?;
+        (sector.status == 0 && !sector.deleted && sector.data.len() == sector.length())
+            .then(|| &self.bytes[sector.data.clone()])
+    }
+
     /// The disk has a D88 header. If not, only the size of the file says that
     /// it is a disk.
     #[must_use]

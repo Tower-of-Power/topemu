@@ -7,13 +7,16 @@ use top_cart::lynx::{
     Eeprom, EepromChip, EepromOrg, HeaderError, ResolveError, SaveError, SaveWarning,
     e2p_read_word_le,
 };
+use top_lynx::hle::{
+    CC65_DIRECTORY_OFFSET, EPYX_DIRECTORY_OFFSET, EXEC_FLAG, HLE_HANDOFF_MAPCTL, HLE_HANDOFF_MIKEY,
+};
 use top_state::file::Error;
 
 use top_cart::lynx::cart::{Cart, EEPROM_BUSY_POLLS, EepromPhase, LynxSaveError};
 
 use super::{
-    Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxExt, LynxInput, LynxModel, LynxStateExt,
-    check_lynx_claim,
+    HleBootError, Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxExt, LynxInput, LynxModel,
+    LynxStateExt, check_lynx_claim, check_lynx_hle_claim,
     tests::{before_access, boot, check_tie, positional, tamper, until},
 };
 use crate::System;
@@ -839,6 +842,400 @@ fn lynx_claim_refuses_bll_direct_load() {
                 claim,
                 hack: HackId::LynxBllDirectLoad,
             })
+        );
+    }
+}
+
+fn cc65_lnx_image(dest: u16, code: &[u8]) -> Vec<u8> {
+    let payload_offset = 0x00d3u16;
+    let mut bank0 = vec![0u8; 1024];
+    bank0[0] = 0xff;
+    bank0[CC65_DIRECTORY_OFFSET] = 0;
+    bank0[CC65_DIRECTORY_OFFSET + 1..CC65_DIRECTORY_OFFSET + 3]
+        .copy_from_slice(&payload_offset.to_le_bytes());
+    bank0[CC65_DIRECTORY_OFFSET + 3] = EXEC_FLAG;
+    bank0[CC65_DIRECTORY_OFFSET + 4..CC65_DIRECTORY_OFFSET + 6]
+        .copy_from_slice(&dest.to_le_bytes());
+    let len = u16::try_from(code.len()).unwrap();
+    bank0[CC65_DIRECTORY_OFFSET + 6..CC65_DIRECTORY_OFFSET + 8].copy_from_slice(&len.to_le_bytes());
+    let start = usize::from(payload_offset);
+    bank0[start..start + code.len()].copy_from_slice(code);
+    lnx_image(1024, 0, Eeprom::None, &bank0)
+}
+
+fn epyx_lnx_image(dest: u16, code: &[u8]) -> Vec<u8> {
+    let mut bank0 = vec![0u8; 2048];
+    bank0[0] = 0xfb;
+    // Entry 0: title bitmap (non-exec flag $00) at block 0, offset $0200 -> $A000.
+    bank0[EPYX_DIRECTORY_OFFSET] = 0;
+    bank0[EPYX_DIRECTORY_OFFSET + 1..EPYX_DIRECTORY_OFFSET + 3]
+        .copy_from_slice(&0x0200u16.to_le_bytes());
+    bank0[EPYX_DIRECTORY_OFFSET + 3] = 0x00;
+    bank0[EPYX_DIRECTORY_OFFSET + 4..EPYX_DIRECTORY_OFFSET + 6]
+        .copy_from_slice(&0xa000u16.to_le_bytes());
+    bank0[EPYX_DIRECTORY_OFFSET + 6..EPYX_DIRECTORY_OFFSET + 8]
+        .copy_from_slice(&64u16.to_le_bytes());
+    // Entry 1: main executable at block 1, offset $0010 -> dest.
+    let e1 = EPYX_DIRECTORY_OFFSET + 8;
+    bank0[e1] = 1;
+    bank0[e1 + 1..e1 + 3].copy_from_slice(&0x0010u16.to_le_bytes());
+    bank0[e1 + 3] = 0x00;
+    bank0[e1 + 4..e1 + 6].copy_from_slice(&dest.to_le_bytes());
+    let len = u16::try_from(code.len()).unwrap();
+    bank0[e1 + 6..e1 + 8].copy_from_slice(&len.to_le_bytes());
+    let start = 1024 + 0x0010;
+    bank0[start..start + code.len()].copy_from_slice(code);
+    lnx_image(1024, 0, Eeprom::None, &bank0)
+}
+
+#[test]
+fn lynx_hle_boot_initializes_state_and_runs_mailbox_deterministically() {
+    let cart = cc65_lnx_image(0x0200, MAILBOX_CODE);
+
+    // Default config keeps HLE boot OFF and refuses stock cartridges without lynx-boot.
+    assert!(!LynxConfig::default().hle_boot);
+    assert_eq!(
+        System::<Lynx>::lynx_power_on_optional_boot(
+            LynxConfig::default(),
+            None,
+            &cart,
+            NonZeroU64::MIN,
+        )
+        .err(),
+        Some(LynxError::MissingBoot)
+    );
+
+    let hle_cfg = LynxConfig {
+        hle_boot: true,
+        ..LynxConfig::default()
+    };
+    let mut sys =
+        System::<Lynx>::lynx_power_on_optional_boot(hle_cfg, None, &cart, NonZeroU64::MIN)
+            .expect("HLE boot loads cc65 directory entry cleanly");
+
+    assert!(sys.lynx_hle_active());
+    assert!(!sys.lynx_stock_boot());
+    assert!(!sys.lynx_bll_active());
+    assert_eq!(sys.lynx_active_hack(), None);
+    assert_eq!(sys.lynx_registers().pc, 0x0200);
+    assert_eq!(sys.lynx_registers().a, 0x00);
+    assert_eq!(sys.lynx_registers().x, 0x00);
+    assert_eq!(sys.lynx_registers().y, 0x02);
+    assert_eq!(sys.lynx_registers().s, 0xff);
+    assert_eq!(sys.lynx_registers().p & 0x0e, 0x06); // I=1, D=0, Z=1
+    assert_eq!(&sys.lynx_ram()[5..7], &0x0200u16.to_le_bytes());
+    assert_eq!(
+        &sys.lynx_ram()[0x0200..0x0200 + MAILBOX_CODE.len()],
+        MAILBOX_CODE
+    );
+    assert_eq!(sys.machine().bus.board.map, HLE_HANDOFF_MAPCTL);
+    assert!(sys.machine().bus.board.map_written);
+    assert_eq!(sys.lynx_peek(0xfd00), 0x9e);
+    assert_eq!(sys.lynx_peek(0xfd01), 0x18);
+    assert_eq!(sys.lynx_peek(0xfd08), 0x68);
+    assert_eq!(sys.lynx_peek(0xfd09), 0x1f);
+    assert_eq!(sys.machine().bus.mikey.lcd_ref().control(), 0x0d);
+    assert_eq!(sys.machine().bus.mikey.lcd_ref().pbkup(), 0x29);
+    assert_eq!(sys.machine().bus.mikey.lcd_ref().dispadr(), 0x2000);
+    assert_eq!(sys.lynx_peek(0xfda0), 0x00);
+    assert_eq!(sys.lynx_peek(0xfdb0), 0x00);
+    assert_eq!(sys.lynx_peek(0xfdaf), 0x00);
+    assert_eq!(sys.lynx_peek(0xfdbf), 0x00);
+    assert_eq!(HLE_HANDOFF_MIKEY.len(), 17);
+
+    // Execute mailbox and verify expected output + power-on reset replay.
+    until(&mut sys, 1_000);
+    assert_eq!(&sys.lynx_ram()[0x80..0x85], &[0x54, 0x4f, 0x50, 0x01, 0x42]);
+    let snap_after = positional(&sys);
+
+    // Determinism across repeated runs on both Lynx I and Lynx II.
+    let mut second =
+        System::<Lynx>::lynx_power_on_optional_boot(hle_cfg, None, &cart, NonZeroU64::MIN).unwrap();
+    until(&mut second, 1_000);
+    assert_eq!(positional(&second), snap_after);
+    assert_eq!(
+        sys.lynx_replay_fingerprint(),
+        second.lynx_replay_fingerprint()
+    );
+
+    let lynx_i = System::<Lynx>::lynx_power_on_optional_boot(
+        LynxConfig {
+            model: LynxModel::LynxI,
+            hle_boot: true,
+            ..LynxConfig::default()
+        },
+        None,
+        &cart,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_ne!(
+        sys.lynx_replay_fingerprint(),
+        lynx_i.lynx_replay_fingerprint()
+    );
+
+    // Power-on reset cleanly restarts HLE boot at $0200 (both direct reset and
+    // queued LynxInput::PowerOn edge).
+    sys.lynx_reset();
+    assert_eq!(sys.lynx_registers().pc, 0x0200);
+    assert_eq!(sys.lynx_ram()[0x80], 0x00);
+    until(&mut sys, 2_000);
+    assert_eq!(&sys.lynx_ram()[0x80..0x85], &[0x54, 0x4f, 0x50, 0x01, 0x42]);
+
+    sys.submit_lynx(top_time::Time::lynx(2_100), LynxInput::PowerOn)
+        .unwrap();
+    until(&mut sys, 2_101);
+    assert_eq!(sys.lynx_registers().pc, 0x0200);
+    assert_eq!(sys.lynx_ram()[0x80], 0x00);
+    until(&mut sys, 3_500);
+    assert_eq!(&sys.lynx_ram()[0x80..0x85], &[0x54, 0x4f, 0x50, 0x01, 0x42]);
+}
+
+#[test]
+fn lynx_hle_boot_epyx_layout_and_invalid_rejections() {
+    let hle_cfg = LynxConfig {
+        hle_boot: true,
+        ..LynxConfig::default()
+    };
+
+    // Epyx commercial layout skips title entry 0 and boots executable entry 1.
+    let epyx_cart = epyx_lnx_image(0x0400, MAILBOX_CODE);
+    let mut epyx =
+        System::<Lynx>::lynx_power_on_optional_boot(hle_cfg, None, &epyx_cart, NonZeroU64::MIN)
+            .unwrap();
+    assert_eq!(epyx.lynx_registers().pc, 0x0400);
+    until(&mut epyx, 1_000);
+    assert_eq!(
+        &epyx.lynx_ram()[0x80..0x85],
+        &[0x54, 0x4f, 0x50, 0x01, 0x42]
+    );
+
+    // Unrecognized ROM fails cleanly with typed HleBootError.
+    let bogus = lnx_image(256, 0, Eeprom::None, &vec![0xea; 65_536]);
+    assert_eq!(
+        System::<Lynx>::lynx_power_on_optional_boot(hle_cfg, None, &bogus, NonZeroU64::MIN).err(),
+        Some(LynxError::HleBoot(HleBootError::UnsupportedLayout))
+    );
+}
+
+#[test]
+fn lynx_hle_boot_never_overrides_boot_rom_and_isolates_savestate_identity() {
+    let cart = cc65_lnx_image(0x0200, MAILBOX_CODE);
+    let synth_rom = synthetic_boot_rom(&[0x80, 0xfe]);
+    let hle_cfg = LynxConfig {
+        hle_boot: true,
+        ..LynxConfig::default()
+    };
+
+    // Passing a boot ROM always takes precedence over config.hle_boot.
+    let with_rom = System::<Lynx>::lynx_power_on_optional_boot(
+        hle_cfg,
+        Some(synth_rom),
+        &cart,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert!(!with_rom.lynx_hle_active());
+    assert_eq!(with_rom.lynx_registers().pc, 0x0000);
+
+    // HLE boot File savestate round-trips on an HLE machine and refuses to load into boot-ROM machine.
+    let mut hle_a =
+        System::<Lynx>::lynx_power_on_optional_boot(hle_cfg, None, &cart, NonZeroU64::MIN).unwrap();
+    until(&mut hle_a, 1_000);
+    let mut tools = hle_a.lynx_file_tools().unwrap();
+    let mut buf = vec![0u8; tools.bound];
+    let len = hle_a.lynx_save_file(&mut buf, &mut tools).unwrap();
+
+    let mut hle_b =
+        System::<Lynx>::lynx_power_on_optional_boot(hle_cfg, None, &cart, NonZeroU64::MIN).unwrap();
+    hle_b.lynx_load_file(&buf[..len], &mut tools).unwrap();
+    assert_eq!(positional(&hle_b), positional(&hle_a));
+    assert_eq!(
+        &hle_b.lynx_ram()[0x80..0x85],
+        &[0x54, 0x4f, 0x50, 0x01, 0x42]
+    );
+
+    let mut stock_like = System::<Lynx>::lynx_power_on(
+        LynxConfig::default(),
+        synthetic_boot_rom(&[0x80, 0xfe]),
+        &cart,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut stock_tools = stock_like.lynx_file_tools().unwrap();
+    assert_ne!(
+        hle_a.lynx_replay_fingerprint(),
+        stock_like.lynx_replay_fingerprint()
+    );
+    assert!(matches!(
+        stock_like.lynx_load_file(&buf[..len], &mut stock_tools),
+        Err(Error::Identity(_))
+    ));
+}
+
+/// Clean-room synthetic 512-byte boot ROM that executes the documented stock
+/// Mikey/DRAM initialization, skips the `$00D3` cc65 header/directory on
+/// `RCART0`, copies `payload_len` bytes to `$0200`, restores `MAPCTL = $00`,
+/// and jumps to `$0200`. Used to verify architectural post-boot state parity.
+fn parity_boot_rom(payload_len: u8) -> LynxBoot {
+    let mut code = Vec::new();
+    // Clear DRAM $0000..=$03FF and reset stack pointer to $FF.
+    code.extend_from_slice(&[
+        0xa2, 0xff, 0x9a, // LDX #$FF; TXS
+        0xa9, 0x00, 0xaa, // LDA #$00; TAX
+        0x9d, 0x00, 0x00, // STA $0000,X
+        0x9d, 0x00, 0x01, // STA $0100,X
+        0x9d, 0x00, 0x02, // STA $0200,X
+        0x9d, 0x00, 0x03, // STA $0300,X
+        0xe8, // INX
+        0xd0, 0xf1, // BNE -15
+    ]);
+    // Apply the documented Mikey post-boot register table in exact order.
+    for &(reg, val) in &HLE_HANDOFF_MIKEY {
+        code.extend_from_slice(&[0xa9, val, 0x8d, reg, 0xfd]);
+    }
+    // Store destination pointer $0200 at $0005..=$0006.
+    code.extend_from_slice(&[0xa9, 0x00, 0x85, 0x05, 0xa9, 0x02, 0x85, 0x06]);
+    // Strobe cart block 0 with serial data low, then restore IODAT = $02.
+    code.extend_from_slice(&[
+        0xa9, 0x00, 0x8d, 0x8b, 0xfd, // IODAT = $00
+        0xa9, 0x03, 0x8d, 0x87, 0xfd, // SYSCTL1 = $03 (strobe high)
+        0xa9, 0x02, 0x8d, 0x87, 0xfd, // SYSCTL1 = $02 (strobe low)
+        0xa9, 0x02, 0x8d, 0x8b, 0xfd, // IODAT = $02
+    ]);
+    // Skip $00D3 header/directory bytes on RCART0, then copy payload to $0200.
+    code.extend_from_slice(&[
+        0xa2,
+        0xd3, // LDX #$D3
+        0xad,
+        0xb2,
+        0xfc, // LDA $FCB2
+        0xca, // DEX
+        0xd0,
+        0xfa, // BNE -6
+        0xa2,
+        0x00, // LDX #$00
+        0xad,
+        0xb2,
+        0xfc, // LDA $FCB2
+        0x9d,
+        0x00,
+        0x02, // STA $0200,X
+        0xe8, // INX
+        0xe0,
+        payload_len, // CPX #payload_len
+        0xd0,
+        0xf5, // BNE -11
+    ]);
+    // Match MAPCTL = $00, Y = $02, X = $00, A = $00 (Z = 1), and jump to $0200.
+    code.extend_from_slice(&[
+        0x9c, 0xf9, 0xff, // STZ MAPCTL
+        0xa0, 0x02, // LDY #$02
+        0xa2, 0x00, // LDX #$00
+        0xa9, 0x00, // LDA #$00
+        0x4c, 0x00, 0x02, // JMP $0200
+    ]);
+    synthetic_boot_rom(&code)
+}
+
+fn post_boot_state_digest(system: &System<Lynx>) -> u64 {
+    let mut bytes = Vec::with_capacity(64 + MAILBOX_CODE.len());
+    bytes.extend_from_slice(&system.lynx_ram()[5..7]);
+    bytes.extend_from_slice(&system.lynx_ram()[0x80..0x85]);
+    bytes.extend_from_slice(&system.lynx_ram()[0x0200..0x0200 + MAILBOX_CODE.len()]);
+    let regs = system.lynx_registers();
+    bytes.extend_from_slice(&regs.pc.to_le_bytes());
+    bytes.extend_from_slice(&[regs.a, regs.x, regs.y, regs.s, regs.p & 0x0e]);
+    let lcd = system.machine().bus.mikey.lcd_ref();
+    bytes.extend_from_slice(&[
+        system.machine().bus.board.map,
+        u8::from(system.machine().bus.board.map_written),
+        system.lynx_peek(0xfd00),
+        system.lynx_peek(0xfd01),
+        system.lynx_peek(0xfd08),
+        system.lynx_peek(0xfd09),
+        lcd.control(),
+        lcd.pbkup(),
+        system.lynx_peek(0xfda0),
+        system.lynx_peek(0xfdb0),
+        system.lynx_peek(0xfdaf),
+        system.lynx_peek(0xfdbf),
+    ]);
+    bytes.extend_from_slice(&lcd.dispadr().to_le_bytes());
+    top_state::xxh64(0x0446, &bytes)
+}
+
+#[test]
+fn lynx_hle_boot_refused_under_claims() {
+    let cart = cc65_lnx_image(0x0200, MAILBOX_CODE);
+    let hle_cfg = LynxConfig {
+        hle_boot: true,
+        ..LynxConfig::default()
+    };
+    let payload_len = u8::try_from(MAILBOX_CODE.len()).unwrap();
+
+    // 1. Documented post-boot state digest parity at entry ($0200) and after execution.
+    let mut hle_sys =
+        System::<Lynx>::lynx_power_on_optional_boot(hle_cfg, None, &cart, NonZeroU64::MIN).unwrap();
+    let mut rom_sys = System::<Lynx>::lynx_power_on(
+        LynxConfig::default(),
+        parity_boot_rom(payload_len),
+        &cart,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut rom_slot = rom_sys.slot();
+    let mut edge = 0u64;
+    while rom_sys.lynx_registers().pc != 0x0200 && edge < 120_000 {
+        edge += 3;
+        assert!(matches!(
+            rom_sys.run_until(&mut crate::Play, top_time::Time::lynx(edge), &mut rom_slot),
+            crate::RunOutcome::Reached(_)
+        ));
+    }
+    assert_eq!(rom_sys.lynx_registers().pc, 0x0200);
+    assert_eq!(
+        post_boot_state_digest(&hle_sys),
+        post_boot_state_digest(&rom_sys)
+    );
+    until(&mut hle_sys, 1_500);
+    until(&mut rom_sys, edge + 1_500);
+    assert_eq!(
+        &hle_sys.lynx_ram()[0x80..0x85],
+        &[0x54, 0x4f, 0x50, 0x01, 0x42]
+    );
+    assert_eq!(
+        &hle_sys.lynx_ram()[0x80..0x85],
+        &rom_sys.lynx_ram()[0x80..0x85]
+    );
+
+    // 2. HLE boot never overrides a supplied boot ROM and is not a registered hack.
+    let override_check = System::<Lynx>::lynx_power_on_optional_boot(
+        hle_cfg,
+        Some(parity_boot_rom(payload_len)),
+        &cart,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert!(!override_check.lynx_hle_active());
+    assert!(hle_sys.lynx_hle_active());
+    assert_eq!(hle_sys.lynx_active_hack(), None);
+
+    // 3. Unconditionally refused under Hardcore, Ranked, and Verify claims.
+    for claim in [LynxClaim::Hardcore, LynxClaim::Ranked, LynxClaim::Verify] {
+        assert_eq!(
+            check_lynx_hle_claim(claim, true),
+            Err(LynxError::ClaimRefusedHle { claim })
+        );
+        assert_eq!(check_lynx_hle_claim(claim, false), Ok(()));
+        assert_eq!(
+            hle_sys.lynx_check_claim(claim),
+            Err(LynxError::ClaimRefusedHle { claim })
+        );
+        assert_eq!(
+            System::<Lynx>::lynx_power_on_for_claim(hle_cfg, None, &cart, claim, NonZeroU64::MIN)
+                .err(),
+            Some(LynxError::ClaimRefusedHle { claim })
         );
     }
 }

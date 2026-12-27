@@ -27,6 +27,8 @@
 //! Neither AN clock can end a raster or publish the previous one. Stage the
 //! codes and charge the deferred clocks together, then resume normal dispatch
 //! at the first unconsumed slot. Inspect disables all three batches.
+//! Only a board using memory runs in Play supplies ANTIC with a per-pass
+//! cache of DMA schedules. The split path recomputes each changed suffix.
 //!
 //! The board owns the address maps, pin wiring, resource table, fingerprint,
 //! and observation vocabulary. See ADR-0036 and ADR-0039 for the tie orders.
@@ -34,7 +36,9 @@
 use {
     crate::{Exec, Execution},
     top_6502::{AccessKind, Cpu, Direction, GrantPins, Lines, Proposal, Sally, Timing},
-    top_antic::{Antic, Beam, DmaKind, PmDelivery, PmTarget, PreCpu, SLOTS_PER_LINE, SlotStart},
+    top_antic::{
+        Antic, Beam, DmaKind, PmDelivery, PmTarget, PreCpu, SLOTS_PER_LINE, SlotStart, SuffixCache,
+    },
     top_bus::av::{FrameSink, PcmBatch, PixelCode, Span},
     top_gtia::{ColourClock, DmaSlot, Gtia, Resolved, Signals},
     top_pokey::Pokey,
@@ -359,6 +363,7 @@ struct Arbiter {
     // buffers do not force the scheduler to reload the board pointer.
     audio: LazyAudio,
     video: LazyVideo,
+    suffixes: Option<SuffixCache>,
 }
 
 /// Advance board edges strictly before the current execution stop bound.
@@ -371,6 +376,7 @@ pub fn run_output<B: Board, X: Exec>(
     Arbiter {
         audio: LazyAudio::default(),
         video: LazyVideo::EMPTY,
+        suffixes: (B::MEMORY_RUNS && !X::OBSERVED).then(SuffixCache::default),
     }
     .run_output(board, run, sink);
 }
@@ -479,10 +485,11 @@ impl Arbiter {
         first: u64,
         deadline: u64,
     ) -> bool {
-        let beam = board.antic().beam();
-        let Some(mut slot) = board.antic().memory_slot() else {
+        let slots = board.antic().memory_run_len();
+        if slots == 0 {
             return false;
-        };
+        }
+        let beam = board.antic().beam();
         // The opening is due even if its transfer turns out to need the
         // regular path. That path will then find no outstanding receipt.
         Self::complete_cpu(board, run, first, beam);
@@ -492,9 +499,16 @@ impl Arbiter {
         debug_assert!(board.can_defer_audio());
         let lines = board.lines();
         let mut at = first;
-        let mut clocks = 0;
-        for pair in self.video.codes[self.video.len..].chunks_exact_mut(2) {
-            let (start, address) = slot;
+        let mut clocks = 0_u16;
+        // A completion tied with the deadline stays on the split path.
+        // Bound by the distance to the deadline so a far-future cut and a
+        // run near the end of the tick domain are both representable.
+        let before_cut = (deadline - first - 1) / B::SLOT_TICKS;
+        let limit = u16::from(slots).min(self.audio.remaining / 2);
+        let count = u64::from(limit).min(before_cut);
+        let pairs = self.video.codes[self.video.len..].chunks_exact_mut(2);
+        for pair in pairs.take(usize::try_from(count).expect("bounded by one ANTIC line")) {
+            let (start, address) = board.antic().memory_pins();
             let phi2 = at + B::COLOUR_TICKS;
             let grant = if let Some(address) = address {
                 let Some(selected) = B::memory_select(address) else {
@@ -542,13 +556,6 @@ impl Arbiter {
             }
             at += B::SLOT_TICKS;
             clocks += 2;
-            if clocks + 2 > self.audio.remaining || at + B::SLOT_TICKS >= deadline {
-                break;
-            }
-            let Some(next) = board.antic().memory_slot() else {
-                break;
-            };
-            slot = next;
         }
         if clocks == 0 {
             return false;
@@ -619,7 +626,7 @@ impl Arbiter {
         let bus = board.shared_bus();
         board.after_transfer(phi2, output);
         let lines = board.lines();
-        Self::finish_antic(board, bus);
+        self.finish_antic(board, bus);
         board
             .cpu()
             .sample_granted_slot(at, phi2, at + B::SLOT_TICKS, data, lines);
@@ -669,7 +676,9 @@ impl Arbiter {
         {
             (start, pre, None)
         } else {
-            let start = board.antic().begin_slot(bus);
+            let start = board
+                .antic()
+                .begin_slot_with_cache(bus, self.suffixes.as_mut());
             let opening = if X::OBSERVED {
                 board.antic().opening_dma()
             } else {
@@ -927,7 +936,7 @@ impl Arbiter {
                 board.field_cut();
             }
         } else {
-            Self::finish_antic(board, bus);
+            self.finish_antic(board, bus);
         }
         if let Some(request) = grant {
             board
@@ -972,9 +981,11 @@ impl Arbiter {
     }
 
     #[inline]
-    fn finish_antic<B: Board>(board: &mut B, bus: u8) {
+    fn finish_antic<B: Board>(&mut self, board: &mut B, bus: u8) {
         if !board.antic().finish_plain_slot() {
-            board.antic().finish_slot(bus);
+            board
+                .antic()
+                .finish_slot_with_cache(bus, self.suffixes.as_mut());
             if board.antic().beam().frame_cut() {
                 board.field_cut();
             }

@@ -774,6 +774,109 @@ fn assert_same_cut(play: &mut System<A5200>, model: &mut System<A5200>, edge: u6
     assert_eq!(saved(play), saved(model), "edge {edge}");
 }
 
+fn text_raster(instruction: u8, midline: bool) -> System<A5200> {
+    let mut sys = dma_program(instruction, 0x2000);
+    if !midline {
+        program_at(&mut sys, &[0x78, 0x4c, 1, 6]); // SEI / JMP
+    }
+    tamper(&mut sys, |m| {
+        if instruction == 0 {
+            m.bus_write(0xd400, 0);
+        }
+        m.bus_write(0xd404, 1);
+        m.bus_write(0xd40e, 0x80);
+        // M0PL powers on with all four bits set. Clear it before the first
+        // visible line so only collisions from this fixture count.
+        m.bus_write(0xc01e, 0); // HITCLR
+        // Overlap P0 and M0 after the first odd line supplies their images.
+        m.bus_write(0xc000, 88);
+        m.bus_write(0xc004, 88);
+        m.bus_write(0xc01c, 0x11);
+        assert!(m.dram.fill(0x2300, 0x500, 0xff));
+    });
+    sys
+}
+
+#[test]
+fn a5200_antic_runs_match_exact_on_blank_wide_and_midline_rasters() {
+    for (instruction, midline) in [(0, false), (0x42, false), (0x52, true)] {
+        let setup = || text_raster(instruction, midline);
+        let (mut play, mut model) = (setup(), setup());
+        let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+        let (mut actual, mut expected) = (AvCapture::default(), AvCapture::default());
+        // Straddle the last eligible completion and let subsequent rasters
+        // share a pass so repeated width and scroll changes can reuse slots.
+        for edge in [
+            g(8, 10),
+            g(9, 44) - 1,
+            g(9, 44),
+            g(9, 44) + 1,
+            e(10, 104),
+            g(11, 105),
+            g(12, 105) + 1,
+            g(56, 0),
+        ] {
+            capture(&mut play, &mut Play, edge, &mut actual);
+            capture(&mut model, &mut trace, edge, &mut expected);
+            assert_same_cut(&mut play, &mut model, edge);
+            assert_eq!(
+                actual, expected,
+                "instruction {instruction:02x}, edge {edge}"
+            );
+        }
+        assert_eq!(model.machine().probe.memory_dma, 0);
+        assert_eq!(play.machine().probe.memory_dma != 0, instruction != 0);
+        assert_eq!(play.a5200_peek(0xc008) & 1 != 0, instruction != 0);
+        assert!(actual.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+        if midline {
+            for address in [0xd400, 0xd404] {
+                assert!(trace.obs.events.iter().any(|event| matches!(
+                    event,
+                    ProbeEvent::After { addr, kind: CycleKind::Write, at, .. }
+                        if *addr == address && *at >= g(9, 10)
+                )));
+            }
+        }
+    }
+}
+
+#[test]
+fn a5200_scrolled_text_matches_exact_across_delayed_pm_dma_and_dli() {
+    let setup = || text_raster(0xd2, true);
+    let (mut play, mut model) = (setup(), setup());
+    let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+    let (mut actual, mut expected) = (AvCapture::default(), AvCapture::default());
+    for edge in [
+        g(9, 0),
+        g(9, 2) + 1,
+        g(9, 44),
+        g(9, 45),
+        g(15, 7),
+        e(15, 8),
+        g(15, 10),
+        e(15, 24) + 1,
+        g(17, 0),
+    ] {
+        capture(&mut play, &mut Play, edge, &mut actual);
+        capture(&mut model, &mut trace, edge, &mut expected);
+        assert_same_cut(&mut play, &mut model, edge);
+        assert_eq!(actual, expected, "edge {edge}");
+        if edge == g(9, 44) {
+            assert_eq!(play.a5200_peek(0xc008) & 1, 0);
+        } else if edge == g(9, 45) {
+            assert_ne!(play.a5200_peek(0xc008) & 1, 0);
+        } else if edge == e(15, 8) {
+            assert!(play.machine().antic.nmi());
+        }
+    }
+    assert!(play.machine().probe.memory_dma > 0, "scrolled text");
+    assert_eq!(model.machine().probe.memory_dma, 0);
+    assert!(trace.obs.events.iter().any(|event| matches!(
+        event,
+        ProbeEvent::After { addr: 0xfffa, at, .. } if *at >= g(15, 8)
+    )));
+}
+
 #[test]
 fn a5200_memory_runs_match_inspect_across_modes_and_midline_writes() {
     for (mode, screen) in (2..=15).map(|mode| (mode, 0x2000)).chain([

@@ -1980,6 +1980,7 @@ mod tests {
             [
                 top_runtime::launch::lynx::LYNX_MODEL_KEY,
                 top_runtime::launch::lynx::LYNX_BLL_DIRECT_LOAD_KEY,
+                top_runtime::launch::lynx::LYNX_HLE_BOOT_KEY,
                 top_runtime::launch::lynx::LYNX_ROTATION_KEY,
                 top_runtime::launch::lynx::LYNX_GHOSTING_KEY,
                 top_runtime::launch::lynx::LYNX_DAC_PROFILE_KEY,
@@ -1988,6 +1989,16 @@ mod tests {
                 SHADER_KEY,
             ]
         );
+        let hle = set
+            .schema()
+            .iter()
+            .find(|opt| opt.key == top_runtime::launch::lynx::LYNX_HLE_BOOT_KEY)
+            .expect("lynx.hle_boot is on the Atari Lynx page");
+        assert_eq!(hle.default, "off");
+        assert_eq!(hle.category.as_deref(), Some("general"));
+        assert!(hle.takes_effect_on_load);
+        assert_eq!(hle.enhancement, Some(EnhancementClass::MachineAltering));
+        assert!(!hle.allowed_in_integrity_mode());
     }
 
     const FIELD: Duration = Duration::from_micros(16_683);

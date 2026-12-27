@@ -163,6 +163,46 @@ impl Machine {
         &self.board.disk
     }
 
+    /// The units and held levels at this cut, also after loading a state.
+    #[must_use]
+    pub const fn units(&self) -> &[Unit; 2] {
+        &self.board.pads.units
+    }
+
+    /// Switch off and on without changing the media or consulting the host.
+    ///
+    /// # Errors
+    /// Refuses a disk whose own writes cannot be put back.
+    pub fn power_cycle(&self) -> Result<Launch, crate::ImageError> {
+        let mut pads = self.board.pads;
+        pads.reset();
+        let disk = self.disk();
+        let mut floppy = disk
+            .image()
+            .map(|image| Disk::new(image.clone(), disk.protected));
+        if let Some(copy) = &mut floppy
+            && let Some(writes) = disk.writes()
+        {
+            copy.put_back(&writes)?;
+        }
+        let [settings, backup] = self.memory().battery_backed();
+        Ok(Launch {
+            roms: self.memory().roms().clone(),
+            serial_rom: self.board.system.serial_rom(),
+            battery: crate::Battery {
+                settings: Some(copy_memory(settings.bytes())?),
+                backup: Some(copy_memory(backup.bytes())?),
+            },
+            clock: crate::Start::Kept {
+                chip: self.clock().kept(),
+                away: 0,
+            },
+            floppy,
+            units: pads.units,
+            power: self.params.power,
+        })
+    }
+
     /// The unit in pad port 0 or 1, to change what the player holds.
     pub const fn unit_mut(&mut self, port: usize) -> &mut Unit {
         &mut self.board.pads_mut().units[port & 1]
@@ -179,6 +219,14 @@ impl Machine {
     pub const fn power_off(&self) -> bool {
         self.board.power_off()
     }
+}
+
+fn copy_memory<const N: usize>(
+    bytes: &[u8],
+) -> Result<alloc::boxed::Box<[u8; N]>, crate::ImageError> {
+    alloc::boxed::Box::<[u8]>::from(bytes)
+        .try_into()
+        .map_err(|_| crate::ImageError::Inconsistent)
 }
 
 #[cfg(test)]

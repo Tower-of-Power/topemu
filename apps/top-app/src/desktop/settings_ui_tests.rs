@@ -478,13 +478,14 @@ fn healthy_cartridge(family: top_content::Family) -> Option<(String, Vec<u8>)> {
         }
         // Sets and discs have pages of their own, an XEGS cartridge is chosen
         // on a page of its own, and the NES tests open a disk's page. An
-        // Odyssey card has no file.
+        // Odyssey card has no file. Marty boots from a disc or floppy.
         Family::NeoGeo
         | Family::NeoGeoCd
         | Family::Pcfx
         | Family::Tdo
         | Family::Psx
         | Family::Dc
+        | Family::Marty
         | Family::Pippin
         | Family::Atari8Bit
         | Family::Fds

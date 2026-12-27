@@ -267,9 +267,41 @@ impl ScheduleKey {
     }
 }
 
+type Slots = [u8; SLOTS_PER_LINE as usize];
+
+struct Suffix {
+    key: ScheduleKey,
+    start: u8,
+    pending: bool,
+    slots: Slots,
+}
+
+/// Optional scratch for a line opening and recurring retimings across
+/// neighbouring rasters. May be discarded at any time.
+#[derive(Default)]
+pub struct SuffixCache {
+    entries: [Option<Suffix>; 4],
+    next: usize,
+}
+
+impl SuffixCache {
+    fn find(&self, key: ScheduleKey, start: u8, pending: bool) -> Option<&Slots> {
+        self.entries
+            .iter()
+            .flatten()
+            .find(|s| s.start == start && s.pending == pending && s.key == key)
+            .map(|s| &s.slots)
+    }
+
+    fn remember(&mut self, suffix: Suffix) {
+        self.entries[self.next] = Some(suffix);
+        self.next = (self.next + 1) % self.entries.len();
+    }
+}
+
 impl Antic {
     #[cold]
-    pub(super) fn prepare_suffix(&mut self) {
+    pub(super) fn prepare_suffix(&mut self, cache: Option<&mut SuffixCache>) {
         let start = self.s.cycle + u8::from(self.s.active.phase != Phase::Closed);
         let key = ScheduleKey::new(&self.s);
         if self
@@ -279,7 +311,26 @@ impl Antic {
             self.dirty = false;
             return;
         }
-        let mut pending = self.s.refresh_pending;
+        let pending = self.s.refresh_pending;
+        if let Some(slots) = cache.as_ref().and_then(|c| c.find(key, start, pending)) {
+            let from = usize::from(start);
+            self.slots[from..].copy_from_slice(&slots[from..]);
+        } else {
+            self.build_suffix(start, pending);
+            if let Some(cache) = cache {
+                cache.remember(Suffix {
+                    key,
+                    start,
+                    pending,
+                    slots: self.slots,
+                });
+            }
+        }
+        self.schedule = Some((key, start));
+        self.dirty = false;
+    }
+
+    fn build_suffix(&mut self, start: u8, mut pending: bool) {
         for cycle in start..SLOTS_PER_LINE {
             if (25..=57).contains(&cycle) && cycle % 4 == 1 {
                 pending = true;
@@ -291,8 +342,6 @@ impl Antic {
             }
             self.slots[usize::from(cycle)] = slot;
         }
-        self.schedule = Some((key, start));
-        self.dirty = false;
     }
 }
 

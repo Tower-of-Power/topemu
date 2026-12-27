@@ -162,8 +162,8 @@ pub use top_core::tdo::{
 pub mod jag;
 pub mod lynx;
 pub use lynx::{
-    LYNX_FRAME_CUT, LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxManifestData,
-    LynxPresentation, LynxSession,
+    LYNX_FRAME_CUT, LYNX_HLE_BOOT_KEY, LynxCheckpoint, LynxInitialSaves, LynxLaunchError,
+    LynxManifestData, LynxPresentation, LynxSession,
 };
 mod lynx_link;
 pub use lynx_link::{
@@ -175,6 +175,8 @@ pub use lynx_link::{
 };
 pub use persistence::LynxSaveStore;
 pub use top_core::lynx::link::LynxSeat;
+pub mod marty;
+pub use marty::MartySession;
 mod mars;
 mod mars_debug;
 mod sh_listing;
