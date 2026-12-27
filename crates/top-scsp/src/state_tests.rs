@@ -6,8 +6,8 @@ use alloc::vec;
 use core::num::NonZeroU64;
 
 use top_state::{
-    Form, HashCache, MachineIdentity, Scratch, Slot, StateError, Stateful, Synced, decode, encode,
-    file, hash, load, save, size_bound,
+    Form, HashCache, MachineIdentity, Pod, Scratch, Slot, StateError, Stateful, Synced, decode,
+    encode, file, hash, load, save, size_bound,
 };
 
 use super::*;
