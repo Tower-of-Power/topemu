@@ -1336,6 +1336,12 @@ fn simple_latches_mount_census_chips_and_reject_wrong_variants() {
         );
         assert_eq!(resolved.board.bus_conflicts.value, conflicts);
         assert!(resolved.battery_ram().is_none());
+        if matches!(mapper, 27 | 244) {
+            let mut legacy = image.clone();
+            legacy[7] &= 0xf0;
+            let old = cart(loader::load(&legacy, &EMPTY)).to_tier2().unwrap();
+            assert_eq!(old.board_identity_bytes(), board.board_identity_bytes());
+        }
         if mapper == 285 {
             for banks in [16u8, 24] {
                 let mut partial = image.clone();
@@ -1374,6 +1380,13 @@ fn simple_latches_mount_census_chips_and_reject_wrong_variants() {
 
 #[test]
 fn simple_latches_accept_only_unambiguous_unif_names() {
+    use alloc::string::ToString;
+
+    let variant = LoadError::UnsupportedSubmapper {
+        mapper: 285,
+        submapper: 0,
+    };
+    assert!(variant.to_string().contains("A65AS"));
     for (name, prg, mapper, sub) in [
         ("DREAMTECH01", 144, 521, 0),
         ("BMC-GF-401CD", 512, 285, 1),

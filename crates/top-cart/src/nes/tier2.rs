@@ -2453,6 +2453,7 @@ impl NesBoardTrait for Tier2Board {
             227 | 242 => self.write_address_latch(addr),
             167 => self.write_mapper167(addr, value),
             27 | 244 | 285 | 481 | 497 | 521 | 533 => self.write_simple_latch(addr, value),
+            553 => {} // The 3013 has no writable latch.
             216 => self.write_mapper216(addr),
             234 => self.latch_maxi15(addr, value),
             252 | 253 => self.write_waixing_vrc4(addr, value),

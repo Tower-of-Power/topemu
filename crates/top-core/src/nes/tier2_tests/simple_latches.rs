@@ -9,6 +9,7 @@ use super::{
     round_trip_and_refuse_corruption, tamper, write,
 };
 use crate::nes::{NesBoardSnapshot, NesPrgBacking, prelude::*};
+use crate::{Play, RunOutcome, Time};
 
 fn image(mapper: u16, prg_16k: u8, chr_8k: u8) -> Vec<u8> {
     let mut rom = Image {
@@ -221,15 +222,47 @@ fn mapper_497_captures_rows_on_a13_rise_and_retains_the_edge_in_state() {
                 assert_eq!(cart.peek_ppu(0, &ciram), 0x67);
             }
         }
+        // An isolated attribute fetch has row bits 3. It must leave row 2 selected.
+        cart.observe_ppu_addr(0, 0);
+        cart.observe_ppu_addr(0x2200, 0);
+        assert_eq!(cart.peek_ppu(0x1000, &ciram), 4);
         cart.observe_ppu_addr(0, 0);
         cart.observe_ppu_addr(0x2bc0, 0);
-        assert_eq!(cart.peek_ppu(0x1000, &ciram), 1);
+        assert_eq!(cart.peek_ppu(0x1000, &ciram), 4);
         assert_eq!(cart.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x34));
         assert_eq!(cart.peek_cpu(0x7fff, 0), CpuReadResult::Driven(0x99));
     });
     assert_eq!(view.mirroring, Mirroring::Vertical);
     assert_eq!(view.chr_map.bank_size_bytes, 4096);
-    assert_eq!(view.chr_map.mapped_1k_banks, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(view.chr_map.mapped_1k_banks, [0, 1, 2, 3, 16, 17, 18, 19]);
+}
+
+#[test]
+fn mapper_497_cpu_selects_pattern_ram_via_ppuaddr_and_mode() {
+    let mut rom = image(497, 2, 0);
+    let mut code = Vec::from([0x2c, 2, 0x20]); // Align PPUADDR writes with BIT $2002.
+    for (mode, row, byte) in [(2, 1, 0xa6), (2, 3, 0x5c), (3, 3, 0x79)] {
+        code.extend([0xa9, mode, 0x8d, 0, 0x80]); // STA $8000
+        for value in [0x20 | row, 0, 0x10, 0] {
+            code.extend([0xa9, value, 0x8d, 6, 0x20]); // Select tile row, then $1000.
+        }
+        code.extend([0xa9, byte, 0x8d, 7, 0x20]); // Write PPUDATA.
+    }
+    code.extend([0x4c, 0, 0x80]); // Repeat through the PPU warm-up interval.
+    rom[16..16 + code.len()].copy_from_slice(&code);
+    rom[16 + 0x7ffc..16 + 0x7ffe].copy_from_slice(&[0, 0x80]);
+    let mut sys = boot(&rom);
+    let cut = Time::nes(1_000_000);
+    assert_eq!(
+        sys.nes_run_until_video(&mut Play, cut, &mut ()),
+        RunOutcome::Reached(cut)
+    );
+    let NesBoard::Tier2(board) = &sys.machine().cart else {
+        unreachable!()
+    };
+    assert_eq!(board.physical_chr_byte(0x3000), Some(0xa6));
+    assert_eq!(board.physical_chr_byte(0x5000), Some(0x5c));
+    assert_eq!(board.physical_chr_byte(0x1000), Some(0x79));
 }
 
 #[test]
