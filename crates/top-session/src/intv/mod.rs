@@ -321,14 +321,15 @@ impl IntvSession {
             pcm,
         );
         let mut stop = result.err();
-        self.sync_system_ram();
         if self.system.cut() != field.target {
             self.partial = Some((field, writer.prefix()));
+            self.sync_system_ram();
             let mut stop = stop.unwrap_or_else(|| stopped(self.system.cut(), field.target));
             self.locate(&mut stop);
             return Err(stop);
         }
         let Some(captured) = self.system.intv_finish_field(field, writer) else {
+            self.sync_system_ram();
             return Err(stopped(self.system.cut(), field.target));
         };
         let position = self.system.intv_audio_position();
@@ -341,6 +342,7 @@ impl IntvSession {
         self.capture.projected.clear();
         let info = crate::project_in_domain(&captured, &mut self.capture.projected, from.domain);
         self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
+        self.sync_system_ram();
         self.debugger.expire_step(field.target, &mut stop);
         if let Some(stop) = &mut stop {
             stop.field_finalized = true;

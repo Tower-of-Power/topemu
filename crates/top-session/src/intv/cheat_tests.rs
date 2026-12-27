@@ -46,7 +46,7 @@ fn ecs_jlp_session(ecs: bool, jlp: bool) -> IntvSession {
     let mut map = MapDescription::default();
     if jlp {
         map.features.jlp = JlpConfig {
-            mode: JlpMode::AlwaysOn,
+            mode: JlpMode::Enabled,
             flash_sectors: 0,
         };
     }
