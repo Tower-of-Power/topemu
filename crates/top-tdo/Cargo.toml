@@ -18,6 +18,7 @@ top-bus = { path = "../top-bus" }
 top-cl450 = { path = "../top-cl450" }
 top-clio = { path = "../top-clio" }
 top-madam = { path = "../top-madam" }
+top-mpeg1-audio = { path = "../top-mpeg1-audio" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
 
@@ -26,4 +27,4 @@ top-mpeg1 = { path = "../top-mpeg1" }
 
 [package.metadata.top-arch]
 layer = "family"
-deps = ["top-audio", "top-cl450", "top-clio", "top-madam", "top-mpeg1"]
+deps = ["top-audio", "top-cl450", "top-clio", "top-madam", "top-mpeg1", "top-mpeg1-audio"]

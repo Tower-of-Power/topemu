@@ -32,4 +32,9 @@ decoding itself follows ISO/IEC 11172-3.
 
 ## Current implementation choice
 
-None. The cartridge is not implemented, and its register window behaves as an empty slot.
+The standalone Woody audio DMA path (`crates/top-tdo/src/fmv/audio.rs`) feeds coded MPEG-1 Layer
+I/II bitstreams into `top-mpeg1-audio::Audio` and emits big-endian 16-bit stereo PCM words
+`[left_hi, left_lo, right_hi, right_lo]` through Woody's 16-byte read FIFO (see U-3754). Indirect
+audio chip registers (`AUDREG` at offset `0x18`) remain unmodelled and return
+`BridgeError::UnsupportedAccess`; no machine connects the cartridge yet, so the console window still
+behaves as an empty slot.
