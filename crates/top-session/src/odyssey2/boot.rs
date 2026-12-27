@@ -7,9 +7,10 @@
 //!    Both PAL boards also need the 8245's 512-byte character generator and
 //!    the EF9341's 2,560-byte generator. Neither font is CPU program data.
 //!    A power cycle reuses all three images and the cartridge wiring. \[1–3\]
-//! 2. Length and SHA-1 identify each socket. The identities are single-source
-//!    (MAME). The EF image was reconstructed from a data sheet. Confirmation
-//!    of the two generators on silicon remains open in U-4195 and U-4207.
+//! 2. Length and SHA-1 identify each socket. The owner's images match
+//!    the reference (see `top-odyssey2`'s profile). The EF image was
+//!    reconstructed from a data sheet. Confirmation of the two generators
+//!    on silicon remains open in U-4195 and U-4207.
 //!
 //! ## References
 //!
