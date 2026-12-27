@@ -175,6 +175,10 @@ where
 
 /// Operations available on a standalone Pyūta Jr. system.
 pub trait PyutaExt {
+    /// Levels held by the host, including changes due at this exclusive cut.
+    /// The bus still sees the previous levels until execution resumes.
+    fn pyuta_contacts(&self) -> crate::Inputs;
+
     /// Queue the whole batch atomically. Equal ticks keep insertion order.
     ///
     /// # Errors
@@ -237,6 +241,13 @@ pub trait PyutaExt {
 }
 
 impl PyutaExt for System<Pyuta> {
+    fn pyuta_contacts(&self) -> crate::Inputs {
+        let mut contacts = self.machine().board.inputs;
+        let mut pending = self.machine().inputs;
+        pending.apply(self.cut().edge, &mut contacts, |_, _, _| {});
+        contacts
+    }
+
     fn pyuta_push_inputs(&mut self, changes: &[(Time, Contact, bool)]) -> Result<(), InputError> {
         self.state().canonical().map_err(InputError::State)?;
         let mut queue = self.machine().inputs;

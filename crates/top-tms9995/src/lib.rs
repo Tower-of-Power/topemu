@@ -108,8 +108,8 @@
 //! 1. Texas Instruments, *TMS9995 16-Bit Microcomputer Data Manual*,
 //!    printed pp. 1–26, 28–53, 55 (`WHTech` scan),
 //!    <https://ftp.whtech.com/datasheets%20and%20manuals/Datasheets%20-%20TI/TMS9995.pdf>.
-//! 2. `docs/research/pyuta-jr/README.md:22–29,48–152,439–452,461,484`
-//!    and `docs/research/pyuta-jr/plan.md`, M1.
+//! 2. `docs/research/pyuta/README.md:22–29,48–152,439–452,461,484`
+//!    and `docs/research/pyuta/plan.md`, M1.
 //! 3. MAME at `43299ee947b34307404b8c726a19cefd1357d1ad`,
 //!    `src/devices/cpu/tms9900/tms9995.cpp:1361–1377,1678–1684,1940–1965`,
 //!    as surveyed in \[2] (M7).

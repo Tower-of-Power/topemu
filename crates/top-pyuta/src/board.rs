@@ -88,6 +88,29 @@ impl Board {
         }
     }
 
+    /// Inspect a board byte with no strobe. The CPU supplies internal bytes.
+    #[must_use]
+    pub fn peek(&self, address: u16, video: &top_vdp::ti::TiVdp) -> Option<u8> {
+        match self.decode(Access::Read {
+            address,
+            iaq: false,
+        }) {
+            Select::Firmware(offset) => Some(self.firmware.read(offset)),
+            Select::Cartridge(offset) => self
+                .cartridge
+                .as_ref()?
+                .image()
+                .get(usize::from(offset))
+                .copied(),
+            Select::Video(PortAccess::ReadData) => Some(video.peek_buffer()),
+            Select::Video(PortAccess::ReadStatus) => Some(video.peek_status()),
+            Select::Input(row) => Some(self.inputs.read(row)),
+            Select::Zero => Some(0),
+            Select::OpenBus => Some(OPEN_BUS),
+            _ => None,
+        }
+    }
+
     /// Release after 32 rising edges for a write on the aligned clock grid.
     #[must_use]
     pub const fn ready_deadline(strobe: u64) -> u64 {

@@ -3,7 +3,7 @@ system: pyuta
 component: "ROM and I/O decode"
 question: "Does A13 alias on 8 KiB boards, do E108 and E10C switch ROMs, and what drives empty or odd addresses?"
 impact: high
-filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q5](../research/pyuta-jr/README.md#9-open-hardware-questions))"
+filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q5](../research/pyuta/README.md#9-open-hardware-questions))"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5824 — Pyūta Jr. slot select and undriven bytes

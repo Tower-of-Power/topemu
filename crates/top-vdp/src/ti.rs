@@ -96,7 +96,7 @@
 //! window. A still pending slot before select + 20 q advances the address
 //! but returns the old buffer. The raster never moves past the access.
 //! This translation is a model assumption for
-//! the TMS9995 (U-5829, `docs/research/pyuta-jr/README.md:205–215,371–380`).
+//! the TMS9995 (U-5829, `docs/research/pyuta/README.md:205–215,371–380`).
 //!
 //! * A data write loads the one-byte buffer at the access, so a data read right after it returns the written byte. \[4] §6 (`hw-measured` for the echo).
 //! * A write request can use a slot that starts at least 10 q after the access, a read request one that starts at least 19 q after it. The write value separates 26 T-states (errors) from 27 (none) between Graphics II writes. It agrees with \[9]: no error at 27 T-states in 1.6 million bytes on 17 MSX1 machines. The read value was fitted to a TMS9918A that fails at 25 T-states and not at 26. \[11], \[12] (`hw-measured` on the named MSX machines).
@@ -516,6 +516,12 @@ impl TiVdp {
     #[must_use]
     pub const fn scalars(&self) -> Scalars {
         self.state
+    }
+
+    /// Current data latch, without a port strobe, address increment or refill.
+    #[must_use]
+    pub const fn peek_buffer(&self) -> u8 {
+        self.state.buffer
     }
 
     #[must_use]

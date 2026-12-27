@@ -3,7 +3,7 @@ system: pyuta
 component: "Analogue output"
 question: "What gain, filtering and colour transfer does the RF output stage apply?"
 impact: low
-filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q9](../research/pyuta-jr/README.md#9-open-hardware-questions))"
+filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q9](../research/pyuta/README.md#9-open-hardware-questions))"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5828 — Pyūta Jr. RF colour and audio transfer

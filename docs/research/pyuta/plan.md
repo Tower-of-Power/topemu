@@ -59,11 +59,10 @@ independent test groups. A dependency names the output needed to start.
 |---|---|---|---|
 | R0 | M | — | Obtain an accepted [family ADR](../../adr/README.md) for scope, grid, layers, shared TI port timing, profile, state identity and event order. Review the proposed reference rows, check current allocations, reserve a [range](../../unknowns/RANGES.md) and file Q1–Q10 individually with owners and measurement plans. Update the policy and ledger only in that follow-up. Leave the generated index alone. |
 
-This survey uses the requested console directory `docs/research/pyuta-jr/`.
-When R0 adopts the family slug, move the dossier to `docs/research/pyuta/`
-and update incoming links in that follow-up, before family registration.
-Use `pyuta` for the file stem, family key, schema, locale and research
-directory under [ADR-0064 §2.4](../../adr/0064-family-declaration.md#24-names-that-follow-from-key).
+The dossier now lives in `docs/research/pyuta/` with the family declaration
+under the same slug. The file stem, family key, schema, locale and research
+directory all use `pyuta` as specified in
+[ADR-0064 §2.4](../../adr/0064-family-declaration.md#24-names-that-follow-from-key).
 The permanent system key is separate.
 
 ### M1 — TMS9995 and instruction vectors
