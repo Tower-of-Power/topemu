@@ -40,6 +40,16 @@ fn hello(mode: &str) -> Value {
         "rgb" => hello["pixel_format"] = "rgb24".into(),
         "rate" => hello["audio_rate_hz"] = 0.into(),
         "fps" => hello["fps_den"] = 0.into(),
+        "aspect" | "zero" | "fraction" | "negative" => {
+            hello["aspect_num"] = match mode {
+                "zero" => json!(0),
+                "fraction" => json!(2.5),
+                "negative" => json!(-27),
+                _ => json!(27),
+            };
+            hello["aspect_den"] = json!(20);
+        }
+        "partial" => hello["aspect_den"] = json!(20),
         "wrong" => hello["protocol"] = 2.into(),
         _ => {}
     }
@@ -515,10 +525,25 @@ fn native_optional_features_and_refusals_do_not_advance() {
 }
 
 #[test]
+fn native_display_aspect_survives_geometry_changes_only_when_declared() {
+    for (mode, initial, resized) in [("aspect", [27, 20], [27, 20]), ("rgb", [32, 16], [16, 16])] {
+        let mut s = server();
+        let opened = call(&mut s, "session.open", launch(mode)).unwrap();
+        assert_eq!(opened["av"]["aspect_ratio"], json!(initial));
+        call(&mut s, "run.step_frames", json!({"frames":2})).unwrap();
+        let info = call(&mut s, "session.info", json!({})).unwrap();
+        assert_eq!(info["av"]["width"], 16);
+        assert_eq!(info["av"]["aspect_ratio"], json!(resized));
+    }
+}
+
+#[test]
 fn native_bad_hello_and_crashes_keep_other_sessions_alive() {
     let mut s = server();
     call(&mut s, "session.open", json!({"path":"ng"})).unwrap();
-    for mode in ["magic", "eof", "fps", "rate", "wrong"] {
+    for mode in [
+        "magic", "eof", "fps", "rate", "wrong", "partial", "zero", "fraction", "negative",
+    ] {
         let mut args = launch(mode);
         args["keep_open"] = false.into();
         let err = call(&mut s, "session.open", args).unwrap_err();
@@ -532,6 +557,16 @@ fn native_bad_hello_and_crashes_keep_other_sessions_alive() {
             "Neo Geo"
         );
     }
+}
+
+#[test]
+fn native_console_pulse_reports_the_step_and_release_errors() {
+    let mut s = pair("counter");
+    let err = call(&mut s, "input.console", json!({"action":"coin1"})).unwrap_err();
+    assert!(
+        err.contains("Invalid TPB1") && err.contains("disconnected"),
+        "{err}"
+    );
 }
 
 #[test]

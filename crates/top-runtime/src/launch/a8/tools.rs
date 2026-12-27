@@ -125,7 +125,11 @@ fn file(base: &Path, path: &Path) -> Result<Vec<u8>, ToolLaunchError> {
 
 fn read_cartridge(base: &Path, path: &Path) -> Result<Vec<u8>, ToolLaunchError> {
     use top_content::{Family, FamilyChoice, FamilyProvenance, identify_family};
-    let bytes = file(base, path)?;
+    let path = base.join(path);
+    let (bytes, source) = top_content::Source::file(&path)
+        .read_xegs_cartridge()
+        .map_err(|error| ToolLaunchError::File { path, error })?;
+    let path = source.game_path();
     let identified = identify_family(Some(path), &bytes, bytes.len() as u64, None)
         .and_then(|candidate| candidate.resolve(FamilyChoice::Auto));
     if identified.is_ok_and(|identity| {
@@ -905,6 +909,31 @@ mod tests {
         ));
         options.boot_keys.clear();
         assert_eq!(start(&options.start(base).unwrap()), 0);
+    }
+
+    #[test]
+    fn xegs_zip_passes_the_member_to_the_same_cartridge_resolver() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let mut options = Options {
+            cartridge: Some("game.zip".into()),
+            cart_type: Some(1),
+            testboot: Some("os.bin".into()),
+            ..Options::default()
+        };
+        fs::write(base.join("os.bin"), [0xea; 0x4000]).unwrap();
+        let image = vec![0x5a; 8192];
+        let zip =
+            top_content::jag_host::encode(&[("folder/game.rom".into(), image.clone())]).unwrap();
+        fs::write(base.join("game.zip"), zip).unwrap();
+        let zipped = options.start(base).unwrap().boot_identity().cartridge;
+        fs::write(base.join("game.rom"), image).unwrap();
+        options.cartridge = Some("game.rom".into());
+        assert!(zipped.is_some());
+        assert_eq!(
+            zipped,
+            options.start(base).unwrap().boot_identity().cartridge
+        );
     }
 
     #[test]
