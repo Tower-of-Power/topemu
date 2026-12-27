@@ -296,5 +296,6 @@ fn cpu_reset_releases_the_held_fetch_before_a_new_dma_grant() {
 }
 
 mod audio;
+mod cd;
 mod layers;
 mod video;
