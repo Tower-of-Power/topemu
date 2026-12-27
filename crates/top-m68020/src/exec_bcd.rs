@@ -26,6 +26,12 @@
 //!    of the destination register intact. Neither instruction modifies
 //!    `CCR`. (Official \[2], pp. 4-156 to 4-157 and 4-195 to 4-196.)
 //!
+//! # Known unknowns
+//!
+//! See `U-4908` for instruction timing against the chip bus and `U-4974`
+//! for decimal instruction clock counts, memory `PACK`/`UNPK` bus-cycle
+//! breakdown, and undefined `N`/`V` flags.
+//!
 //! # References
 //!
 //! - \[2] Motorola, *M68000 Family Programmer's Reference Manual*
