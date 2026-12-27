@@ -1,5 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Closed MD windows. Declined cycles publish the generic driver's Posted seam.
+//!
+//! # Proved fast path for the native SVP board
+//!
+//! The DSP cannot drive CPU pins or touch CPU RAM. Between host effects
+//! its only input here is the reservation seen by `Chips::clock_svp`.
+//! A complete, unpatched 68000 ROM read has the storage effect described
+//! in `scheduler`. Before replacing the reservation, clock the DSP through
+//! the start tick with the previous owner, as in `Runtime::run_window` and
+//! `Port::request_cycle`. The new grant blocks it through the refresh-adjusted
+//! end, even on early retirement. Nonlocal cycles leave the window before
+//! grant, so the driver still orders host effects, DMA, reset and the
+//! exclusive cut. Observation, stepping and `md-play-reference` disable it.
 #[cfg(any(test, feature = "calendar-verify", feature = "x32-bench"))]
 use super::Responses;
 #[cfg(test)]
@@ -660,7 +672,7 @@ impl<E: Devices<N>, const N: usize> Responses for OracleResponses<'_, E, N> {
     ) -> Option<(u16, u16)> {
         assert!(!E::LIVE_CROSSINGS);
         match r.target {
-            super::Target::Cartridge => self.0.sample(h, r, q, at),
+            super::Target::Cartridge | super::Target::Svp => self.0.sample(h, r, q, at),
             super::Target::SoundFloat | super::Target::Float => None,
             _ => panic!("new cold inline device sample needs an extension fork"),
         }
@@ -816,7 +828,9 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
 
     /// Complete a certified device grant or decline at the Posted seam.
     fn closed_cycle<const SLOT: usize>(&mut self, req: &CycleReq) -> Option<Access> {
-        if self.board.state.transactions[SLOT].phase() != RecordPhase::Idle {
+        // A device effect could reach the DSP before its deferred clocks.
+        // Return to the driver at Posted, including for a banked Z80 beat.
+        if self.board.svp || self.board.state.transactions[SLOT].phase() != RecordPhase::Idle {
             return None;
         }
         if self.start_peer <= req.request.edge.max(self.cut.at) {
@@ -875,6 +889,34 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
         }
         None
     }
+
+    #[inline]
+    fn kernel_cycle<const SLOT: usize>(
+        &mut self,
+        req: &CycleReq,
+        route: Option<super::Route>,
+        discovered: bool,
+    ) -> Access {
+        let result = self.facts.cycle::<E, N, SLOT>(
+            self.board,
+            req,
+            route,
+            self.cut,
+            (!discovered).then_some(self.start_peer),
+            |board, at| {
+                self.extension.advance_private(
+                    self.exec.exec.hooks(),
+                    super::DeviceView::from_board(board),
+                    at.saturating_add(1),
+                );
+            },
+        );
+        if let Access::Granted(timing) = result {
+            self.effect_deadlines[SLOT] = timing.effect.unwrap_or(NEVER);
+        }
+        result
+    }
+
     #[inline]
     fn cycle_impl<const SLOT: usize>(&mut self, req: &CycleReq) -> Access {
         let cut = self.cut;
@@ -929,14 +971,7 @@ impl<E: Devices<N>, X: Exec, const N: usize> Context<'_, '_, E, X, N> {
                     );
                 });
             }
-            self.facts.cycle::<E, N, SLOT>(
-                self.board,
-                req,
-                route,
-                cut,
-                (!discovered).then_some(self.start_peer),
-                &mut self.effect_deadlines[SLOT],
-            )
+            self.kernel_cycle::<SLOT>(req, route, discovered)
         });
         #[cfg(feature = "x32-bench")]
         if X::STRUCTURAL && result == Access::Posted && self.facts.declined == 1 {
@@ -1318,6 +1353,7 @@ mod tests {
             LocalDecode {
                 aperture: None,
                 enabled: true,
+                svp_rom: false,
                 rom_before: 0x40_0000,
                 rom_after: 0x40_0000,
                 rom_end: 0x40_0000,
@@ -2111,6 +2147,216 @@ mod tests {
     fn hash(m: &mut crate::System<crate::Md>) -> u64 {
         let (mut s, mut c) = m.hash_tools();
         m.state_hash(&mut s, &mut c).unwrap()
+    }
+
+    fn svp_machine(id: u64, strict_video: bool) -> crate::System<crate::Md> {
+        let mut rom = support::header();
+        support::write(&mut rom, 0xff_0000, 0x1111, true);
+        support::emit(&mut rom, &[0x60f6]); // Repeat the immediate fetch.
+        rom.resize(0x800, 0);
+        rom[0x1c8..0x1ca].copy_from_slice(b"SV");
+        support::emit(&mut rom, &[0x08b0, 0xbeef, 0x4c00, 0x0400]);
+        let mut irom = [0; 2048];
+        irom[0x7f8..0x7fa].copy_from_slice(&0x0400_u16.to_be_bytes());
+        crate::System::load_image(
+            Board::EARLY_NTSC,
+            &rom,
+            crate::cartridge::Format::Raw,
+            alloc::boxed::Box::new([]),
+            &irom,
+            crate::MdOptions {
+                strict_video,
+                ..crate::MdOptions::default()
+            },
+            core::num::NonZeroU64::new(id).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn svp_kernel_certifies_only_backed_native_rom_beats() {
+        use super::super::Target;
+        use alloc::sync::Arc;
+        use top_bus::Size::{Byte, Long, Word};
+        let md = svp_machine(1, false);
+        let chips = &md.machine.sys.chips;
+        let board = &md.machine.sys.island.board;
+        let decode = chips.local_decode(false);
+        let (rom, _) = chips.play_rom().unwrap();
+        let mask = 0x7ff; // Must not mirror even with an explicit cartridge mask.
+        let facts = kernel::Facts::new(board, Some((rom, mask)), decode, 1000, 21);
+        for (master, kind, address, size, eligible) in [
+            (MAIN, CycleKind::Fetch, 0x806, Word, true),
+            (MAIN, CycleKind::Read, 0x806, Byte, true),
+            (MAIN, CycleKind::Read, 0x807, Byte, true),
+            (MAIN, CycleKind::Read, 0x807, Word, false),
+            (MAIN, CycleKind::Read, 0x808, Byte, false),
+            (MAIN, CycleKind::Fetch, 0x1000, Word, false),
+            (MAIN, CycleKind::Read, 0x100, Long, false),
+            (MAIN, CycleKind::Write, 0x100, Word, false),
+            (MAIN, CycleKind::RmwRead, 0x100, Byte, false),
+            (MAIN, CycleKind::RmwWrite, 0x100, Byte, false),
+            (MAIN, CycleKind::Read, 0x30_0000, Word, false),
+            (MAIN, CycleKind::Read, 0xa1_5004, Word, false),
+            (SOUND, CycleKind::Read, 0x8100, Byte, false),
+            (super::super::DMA, CycleKind::Read, 0x100, Word, false),
+        ] {
+            let request = req(master, kind, address, size, 21);
+            assert_eq!(
+                facts.route(&request).map(|r| r.target),
+                eligible.then_some(Target::Svp),
+                "{request:?}"
+            );
+            assert_eq!(decode.route(&request, false), None);
+        }
+        let short = kernel::Facts::new(board, Some((Arc::from([1, 2, 3]), mask)), decode, 1000, 21);
+        assert_eq!(short.route(&req(MAIN, CycleKind::Read, 2, Byte, 21)), None);
+        let full = kernel::Facts::new(
+            board,
+            Some((Arc::from(alloc::vec![0; 0x20_0002]), mask)),
+            decode,
+            1000,
+            21,
+        );
+        assert!(
+            full.route(&req(MAIN, CycleKind::Read, 0x1f_ffff, Byte, 21))
+                .is_some()
+        );
+        assert!(
+            full.route(&req(MAIN, CycleKind::Read, 0x20_0000, Word, 21))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn svp_device_window_survives_32x_aperture_translation() {
+        use crate::mcd::Boot;
+        use crate::x32::map::{CartridgeSlot, Map};
+        use top_bus::Size;
+        let patch = top_cheats::Patches::from_patches([top_cheats::Patch::RomWord {
+            address: 0x102,
+            value: 0xbeef,
+        }]);
+        for strict in [false, true] {
+            let mut md = svp_machine(1, strict);
+            for patched in [false, true] {
+                if patched {
+                    assert!(md.set_cheats(&patch).rom);
+                }
+                let slot = md.machine.sys.chips.local_decode(false);
+                assert_eq!(slot.svp_rom, !strict && !patched);
+                for boot in [None, Some(Boot::Cartridge)] {
+                    for bank in 0..4 {
+                        let mut map = Map::POWER;
+                        map.aden = true;
+                        map.bank = bank;
+                        let adapter = Some((&map, CartridgeSlot::Inserted));
+                        let decode = LocalDecode::expansion(boot, adapter, true, || slot);
+                        assert!(!decode.svp_rom);
+                        // The fixed and banked apertures both require the
+                        // device sampler, including for a patched word.
+                        for addr in [0x88_0102, 0x8f_fffe, 0x90_0102, 0x9f_fffe] {
+                            let read = req(MAIN, CycleKind::Read, addr, Size::Word, 21);
+                            assert_eq!(decode.route(&read, false), None, "{bank} {addr:x}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn svp_kernel_orders_posted_grants_and_refresh_before_retirement() {
+        use super::super::{Arbiter, DeviceView, M, Target};
+        use crate::md::chips::Chips;
+        let mut md = svp_machine(1, false);
+        let sys = &mut md.machine.sys;
+        let board = &mut sys.island.board;
+        let at = 2688; // A refresh boundary on the early board.
+        let end = at + 6 * M;
+        let cut = kernel::Cut {
+            at,
+            bound: at + 1,
+            peer: at,
+        };
+        let mut facts = kernel::Facts::new(
+            board,
+            sys.chips.play_rom(),
+            sys.chips.local_decode(false),
+            end,
+            at,
+        );
+        let request = req(MAIN, CycleKind::Fetch, 0x102, top_bus::Size::Word, at);
+        let route = facts.route(&request);
+        board.state.svp_buses[0] = Arbiter::reserved_for_test(MAIN, at - 1);
+        let rom = top_svp::Resource::Rom;
+        assert_eq!(
+            facts.cycle::<Chips, 3, 0>(board, &request, route, cut, Some(at), |_, _| panic!(
+                "posted"
+            )),
+            Access::Posted
+        );
+        let mut grants = 0;
+        let receipt =
+            facts.cycle::<Chips, 3, 0>(board, &request, route, cut, None, |old, grant| {
+                grants += 1;
+                assert_eq!(grant, at);
+                assert!(!DeviceView::from_board(old).svp_available(rom, at - 1));
+                assert!(DeviceView::from_board(old).svp_available(rom, at));
+            });
+        assert_eq!(grants, 1);
+        assert!(matches!(receipt, Access::Granted(t) if t.effect == Some(end)));
+        assert_eq!(board.state.route(0).target, Target::Svp);
+        assert_eq!(
+            facts.cycle::<Chips, 3, 0>(board, &request, route, cut, None, |_, _| panic!("retry")),
+            receipt
+        );
+        let mut deadline = end;
+        let later = kernel::Cut {
+            bound: end + 1,
+            ..cut
+        };
+        let done = facts.finish::<3, 0>(board, MAIN, request.seq, later, &mut deadline);
+        assert!(matches!(done, Finish::Done(c) if c.data == 0x1111 && c.end == end));
+        assert_eq!(deadline, NEVER);
+        let view = DeviceView::from_board(board);
+        assert!(!view.svp_available(rom, end));
+        assert!(view.svp_available(rom, end + 1));
+        assert!(view.svp_available(top_svp::Resource::Dram, end));
+    }
+
+    #[test]
+    fn svp_kernel_rechecks_patches_and_leaves_strict_and_observed_runs_alone() {
+        let patch = top_cheats::Patches::from_patches([top_cheats::Patch::RomWord {
+            address: 0x102,
+            value: 0xbeef,
+        }]);
+        let clear = top_cheats::Patches::new();
+        let mut play = svp_machine(1, false);
+        let mut exact = svp_machine(2, false);
+        let mut reference = Inspect::trace(Silent, TableKind::Exact);
+        for (tick, patches, value) in [
+            (10_000, &clear, 0x1111_u16),
+            (20_000, &patch, 0xbeef),
+            (30_000, &clear, 0x1111),
+        ] {
+            assert!(play.set_cheats(patches).rom && exact.set_cheats(patches).rom);
+            let cut = Time::md(tick);
+            kernel::coverage(true);
+            let output = captured(&mut play, &mut Play, cut);
+            let used = kernel::coverage(true) & (1 << 24) != 0;
+            assert_eq!(
+                used,
+                !cfg!(feature = "md-play-reference") && value == 0x1111
+            );
+            assert_eq!(output, captured(&mut exact, &mut reference, cut));
+            assert_eq!(kernel::coverage(false) & (1 << 24), 0);
+            assert_eq!(&play.work_ram()[..2], &value.to_be_bytes());
+            assert_eq!(hash(&mut play), hash(&mut exact));
+        }
+        let mut strict = svp_machine(3, true);
+        captured(&mut strict, &mut Play, Time::md(10_000));
+        assert_eq!(kernel::coverage(false) & (1 << 24), 0);
     }
 
     #[test]

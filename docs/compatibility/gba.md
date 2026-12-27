@@ -61,7 +61,7 @@ file is no longer updated for that session.
 | Solar, gyro and tilt sensors, rumble | Not available ([#515](https://github.com/Tower-of-Power/topemu/issues/515)) |
 | e-Reader | The three catalogued cartridge revisions are emulated; the app cannot swipe a card yet ([#1859](https://github.com/Tower-of-Power/topemu/issues/1859)) |
 | Link cable, 2–4 consoles | Core, session and rollback netplay code only; no way to start it in the app ([#518](https://github.com/Tower-of-Power/topemu/issues/518), [#1859](https://github.com/Tower-of-Power/topemu/issues/1859)) |
-| Wireless Adapter | Not implemented ([#641](https://github.com/Tower-of-Power/topemu/issues/641)) |
+| Wireless Adapter | Two local consoles via `GbaLinkTopology::Wireless` in the core and session APIs. No desktop selector or wireless multiboot ([#641](https://github.com/Tower-of-Power/topemu/issues/641)) |
 | UART, JOY Bus, Game Boy Player link | Not implemented ([#644](https://github.com/Tower-of-Power/topemu/issues/644), [#648](https://github.com/Tower-of-Power/topemu/issues/648)) |
 
 ## Known limits

@@ -431,7 +431,6 @@ impl SaveStore {
             replies,
             join,
             clocks,
-            pending_clocks: BTreeMap::new(),
             units,
             under_way: BTreeSet::new(),
             waits: BTreeMap::new(),
@@ -578,9 +577,6 @@ pub(crate) struct SaveMedia {
     join: thread::JoinHandle<()>,
     /// The media with a clock part in a file of its own.
     clocks: Vec<SaveKey>,
-    /// The clock decision belongs to the numbered memory offer, even if a
-    /// retry falls on another cut or after a state load (ADR-0070 C5).
-    pending_clocks: BTreeMap<SaveKey, (u64, Option<Vec<u8>>)>,
     /// The units whose files are open.
     units: BTreeSet<UnitTag>,
     /// Writes, and files that close.
@@ -755,34 +751,40 @@ impl SaveMedia {
             let _ = self.receive(session, now)?;
         }
         self.waits.clear();
-        let mut clocks = self.clocks.clone();
-        loop {
-            let mut retried = Vec::new();
+        let mut result = Ok(());
+        let mut touched = BTreeSet::new();
+        // At most two passes: pass 0 flushes any failed pending retry (or the
+        // current waiting image), and pass 1 flushes a newer confirmed image
+        // that was waiting behind a retried pending write.
+        for pass in 0..2 {
+            let mut offered = false;
             for Waiting { key, .. } in waiting(session) {
-                if self.offer(session, key)? {
-                    retried.push(key);
+                if pass == 1 && self.failed.contains_key(&key) {
+                    continue;
                 }
+                self.offer(session, key)?;
+                touched.insert(key);
+                offered = true;
             }
-            for key in clocks {
-                let attached = session
-                    .saves()
-                    .is_some_and(|set| set.image(key).is_some() && set.detached(key).is_none());
-                if attached && !self.under_way.contains(&key) {
-                    self.send_clock(session, key)?;
-                }
+            if !offered {
+                break;
             }
-            if self.under_way.is_empty() {
-                return Ok(());
-            }
-            let mut result = Ok(());
             while !self.under_way.is_empty() {
                 result = result.and(self.receive(session, now)?);
             }
-            result?;
-            // A successful retry can uncover a newer confirmed image. Even
-            // if only time advanced, an attached clock is due at commit.
-            clocks = retried;
         }
+        for key in self.clocks.clone() {
+            let attached = session
+                .saves()
+                .is_some_and(|set| set.image(key).is_some() && set.detached(key).is_none());
+            if attached && !touched.contains(&key) {
+                self.send_clock(session, key)?;
+            }
+        }
+        while !self.under_way.is_empty() {
+            result = result.and(self.receive(session, now)?);
+        }
+        result
     }
 
     /// Stops the thread. The writes under way are finished and answered. What
@@ -801,31 +803,18 @@ impl SaveMedia {
         result.and(joined)
     }
 
-    /// Returns whether the job retries a clock from an earlier cut.
-    fn offer(&mut self, session: &mut dyn RuntimeSession, key: SaveKey) -> io::Result<bool> {
+    fn offer(&mut self, session: &mut dyn RuntimeSession, key: SaveKey) -> io::Result<()> {
         let Some(offer) = session.saves().and_then(|set| set.offer(key)) else {
-            return Ok(false);
+            return Ok(());
         };
-        let (clock, retry) = if let Some((write, clock)) = self.pending_clocks.get(&key)
-            && *write == offer.write
-        {
-            (clock.clone(), true)
-        } else if self.clocks.contains(&key) {
-            let clock = self.clock(session, key);
-            self.pending_clocks
-                .insert(key, (offer.write, clock.clone()));
-            (clock, false)
-        } else {
-            (None, false)
-        };
+        let clock = self.clock_for_offer(session, offer.key, offer.revision, &offer.sidecar);
         self.send(Job {
             key: offer.key,
             write: Some(offer.write),
             memory: Some(offer.image),
             clock,
             keep: offer.keep,
-        })?;
-        Ok(retry)
+        })
     }
 
     fn send_clock(&mut self, session: &mut dyn RuntimeSession, key: SaveKey) -> io::Result<()> {
@@ -846,6 +835,23 @@ impl SaveMedia {
             .contains(&key)
             .then(|| match key {
                 SaveKey::Place(id) => session.save_clock(id, utc()),
+                // No family has a unit with a clock part yet.
+                SaveKey::Unit(_) => None,
+            })
+            .flatten()
+    }
+
+    fn clock_for_offer(
+        &self,
+        session: &mut dyn RuntimeSession,
+        key: SaveKey,
+        revision: u64,
+        sidecar: &[u8],
+    ) -> Option<Vec<u8>> {
+        self.clocks
+            .contains(&key)
+            .then(|| match key {
+                SaveKey::Place(id) => session.save_clock_revision(id, revision, sidecar, utc()),
                 // No family has a unit with a clock part yet.
                 SaveKey::Unit(_) => None,
             })
@@ -886,7 +892,6 @@ impl SaveMedia {
         match result {
             Ok(why) => {
                 self.failed.remove(&key);
-                self.pending_clocks.remove(&key);
                 if let Some(set) = set {
                     if let Some(why) = why {
                         set.detach(key, why);

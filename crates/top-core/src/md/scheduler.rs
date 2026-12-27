@@ -518,6 +518,7 @@ impl Devices<2> for () {
         LocalDecode {
             aperture: None,
             enabled: true,
+            svp_rom: false,
             rom_before: if fixture_rom { 0x40_0000 } else { 0 },
             rom_after: 0x40_0000,
             rom_end: 0x40_0000,
@@ -1791,6 +1792,8 @@ impl<const N: usize> FloorAudit<N> {
 pub(super) struct LocalDecode {
     pub aperture: Option<(u8, u32, u32)>,
     pub enabled: bool,
+    /// Only for the native Play kernel, where shared grants clock the DSP.
+    pub svp_rom: bool,
     /// Linear reads below this exclusive boundary.
     pub rom_before: u32,
     /// Linear reads at or above this boundary, within the board ROM aperture.
@@ -1834,6 +1837,7 @@ impl LocalDecode {
         Self {
             aperture: None,
             enabled: true,
+            svp_rom: false,
             rom_before: 0x70,
             rom_after: 0x74,
             rom_end: 0x2_0000,
@@ -3630,11 +3634,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
             && !X::OBSERVED
             && !X::STEPPED
             && !X::COUNTED
-            && !PBC
-            && E::PLAY_CENSUS
-            // The local-ROM slice never admits an SVP board. Avoid
-            // retrying the same board-level refusal at every CPU entry.
-            && !self.island.board.svp;
+            && self.play_composition();
         let mut play_blocked = None;
         loop {
             #[cfg(any(debug_assertions, feature = "calendar-verify"))]
@@ -4096,6 +4096,17 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
     }
 
     #[inline]
+    fn play_composition(&self) -> bool {
+        E::PLAY_CENSUS
+            && !PBC
+            && if self.island.board.svp {
+                !E::LIVE_CROSSINGS && self.decode.svp_rom
+            } else {
+                self.decode.enabled
+            }
+    }
+
+    #[inline]
     fn play_admit_after_cpus(&self, change: u64) -> bool {
         let board = &*self.island.board;
         let s = &board.state;
@@ -4107,8 +4118,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                 && !self.exec.audit()
                 && !self.exec.stopping()
                 && !self.exec.serial_stream()))
-            && (play::admission_mutated(1)
-                || (E::PLAY_CENSUS && !PBC && self.decode.enabled && !board.svp))
+            && (play::admission_mutated(1) || self.play_composition())
             && (play::admission_mutated(4)
                 || (self.pending_resets == 0
                     && (0..2).all(|i| s.reset[i].edge_id == s.decided[i])
@@ -4148,10 +4158,7 @@ impl<'a, 'b, E: Devices<N>, X: Exec, const N: usize, const PBC: bool>
                     || self.exec.stopping()
                     || self.exec.serial_stream(),
             ),
-            (
-                "md.p1.excluded.composition",
-                !E::PLAY_CENSUS || PBC || !self.decode.enabled || board.svp,
-            ),
+            ("md.p1.excluded.composition", !self.play_composition()),
             (
                 "md.p1.excluded.mode",
                 (0..2).any(|i| !self.play_cpu_ready(i)),

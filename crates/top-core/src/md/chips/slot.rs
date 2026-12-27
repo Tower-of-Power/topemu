@@ -83,7 +83,7 @@ impl SlotContents {
         Some(self.cart.native()?.shared_rom())
     }
 
-    pub(in crate::md) fn local_decode(&self) -> LocalDecode {
+    pub(in crate::md) fn local_decode(&self, strict: bool) -> LocalDecode {
         let Some(cart) = self.cart.native() else {
             return LocalDecode::default();
         };
@@ -99,9 +99,21 @@ impl SlotContents {
         } else {
             cart.device_window()
         };
+        // The 32X uses the cartridge bounds even when native local decode
+        // is disabled. Only Play's native kernel may use the SVP window.
+        // Both chips take the same normalized image. Decline if the
+        // cartridge backing acquired padding that the SVP does not drive.
+        let svp_rom = self.svp.as_ref().is_some_and(|svp| {
+            !strict
+                && !cart.rom_patched()
+                && svp
+                    .host_rom(0)
+                    .is_some_and(|bytes| bytes.len() == cart.shared_rom().0.len())
+        });
         LocalDecode {
             aperture: None,
             enabled: self.svp.is_none(),
+            svp_rom,
             rom_before: device.start,
             rom_after: device.end,
             rom_end: 0x40_0000,

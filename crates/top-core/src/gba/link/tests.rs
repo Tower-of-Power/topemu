@@ -500,3 +500,5 @@ fn seats_that_run_ahead_leave_the_state_of_lockstep() {
         assert!(pictures[0] == pictures[1], "{seed}");
     }
 }
+
+mod wireless;

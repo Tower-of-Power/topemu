@@ -287,12 +287,12 @@ fn open_boot_start_screen_savestate_restores_and_reaches_cartridge() {
 
         let mut saving = power_on(cart.clone(), JagStandard::Ntsc, execution);
         let period = saving.jag_timebase().system_period().get();
-        // About 1.5s into boot: past DRAM clear, inside the 1.5s tower screen.
-        let mid = run_to(&mut saving, (6 * QUARTER_CLOCKS) * period);
+        // About 0.75s into boot: past blitter DRAM clear, squarely inside the 1.5s tower screen.
+        let mid = run_to(&mut saving, (3 * QUARTER_CLOCKS) * period);
         assert_eq!(
             &saving.jag_dram()[RESULT_BASE..RESULT_BASE + 4],
             &[0; 4],
-            "handoff should still be on the start screen at 1.5s ({execution:?})"
+            "handoff should still be on the start screen at 0.75s ({execution:?})"
         );
 
         let mut slot = saving.slot();

@@ -92,13 +92,54 @@ fn alu_results_and_flags_follow_pages_94_to_104() {
 }
 
 #[test]
-fn only_the_additions_write_the_overflow_flag() {
-    let mut dsp = load(&[1 << 26, 4 << 26]);
-    dsp.flags |= control::V;
+fn overflow_flag_latches_across_arithmetic_until_control_read() {
+    use control::{C, S, V, Z};
+    // Exact R-07 probe: 7FFF_FFFF + 1 sets S | V, then 0 + 0 sets Z and keeps V.
+    let mut dsp = load(&[4 << 26 | TO_A, 1 << 17, 4 << 26 | TO_A]);
+    dsp.ac = 0x7FFF_FFFF;
+    dsp.p = 1;
     dsp.step();
-    assert_ne!(dsp.flags & control::V, 0);
+    assert_eq!(dsp.flags & (S | Z | C | V), S | V);
+    // Clear AC (NOP ALU) and set P = 0, then ADD 0 + 0.
     dsp.step();
-    assert_eq!(dsp.flags & control::V, 0);
+    dsp.p = 0;
+    dsp.step();
+    assert_eq!(dsp.flags & (S | Z | C | V), Z | V);
+
+    // Non-overflowing SUB (0 - 1) sets S | C and preserves latched V; reading
+    // PPAF clears V, after which 0 - 1 leaves V clear.
+    let mut dsp = load(&[5 << 26 | TO_A, 5 << 26 | TO_A, 6 << 26 | TO_A]);
+    dsp.flags |= V;
+    dsp.ac = 0;
+    dsp.p = 1;
+    dsp.step();
+    assert_eq!(dsp.flags & (S | Z | C | V), S | C | V);
+    assert_ne!(dsp.control_read() & V, 0);
+    assert_eq!(dsp.flags & V, 0);
+    dsp.ac = 0;
+    dsp.p = 1;
+    dsp.step();
+    assert_eq!(dsp.flags & (S | Z | C | V), S | C);
+
+    // R-07 contrast: 0000_FFFF_FFFF + 1 under AD2 clears Z despite zero low word.
+    dsp.ac = 0x0000_FFFF_FFFF;
+    dsp.p = 1;
+    dsp.step();
+    assert_eq!(dsp.ac, 0x0001_0000_0000);
+    assert_eq!(dsp.flags & (S | Z | C | V), 0);
+
+    // AD2 overflow latches V across subsequent non-overflowing AD2 and AND.
+    let mut dsp = load(&[6 << 26 | TO_A, 6 << 26 | TO_A, 1 << 26 | TO_A]);
+    dsp.ac = 0x7FFF_FFFF_FFFF;
+    dsp.p = 1;
+    dsp.step();
+    assert_eq!(dsp.flags & (S | Z | C | V), S | V);
+    dsp.ac = 0;
+    dsp.p = 0;
+    dsp.step();
+    assert_eq!(dsp.flags & (S | Z | C | V), Z | V);
+    dsp.step();
+    assert_eq!(dsp.flags & (S | Z | C | V), Z | V);
 }
 
 #[test]
@@ -181,11 +222,12 @@ fn conditional_jumps_look_at_the_selected_flags() {
 
 #[test]
 fn a_loop_body_runs_one_time_more_than_the_counter() {
-    // MOV 1,MC0 is the body, from TOP to BTM.
+    // MOV 1,MC0 is the body, from TOP to BTM. The final BTM sees LOP == 0,
+    // does not branch, and wraps LOP to FFFh (R-07 M6/Y4/F4).
     let mut dsp = load(&[mvi(10, 3), mov(11, 2), mov(0, 1), BTM, NOP, END]);
     finish(&mut dsp, 40);
     assert_eq!(dsp.ct[0], 4);
-    assert_eq!(dsp.lop, 0);
+    assert_eq!(dsp.lop, 0x0FFF);
     let mut dsp = load(&[mvi(10, 3), LPS, mov(0, 1), END]);
     assert_eq!(finish(&mut dsp, 40), 7);
     assert_eq!(dsp.ct[0], 4);
@@ -285,4 +327,96 @@ fn a_second_transfer_waits_for_the_first() {
     assert!(dsp.transfer_write(0));
     assert_eq!(dsp.step(), Event::Transfer);
     assert_eq!(dsp.pc, 2);
+}
+
+#[test]
+fn d1_store_into_a_bank_read_in_parallel_is_suppressed() {
+    // X reads M0 (no increment) while D1 attempts MOV 0x77,MC0 -> store suppressed.
+    let x_read_same = 1 << 25 | mov(0, 0x77);
+    // X reads MC0 (with increment) while D1 attempts MOV 0x77,MC0 -> store suppressed, CT0 advances once.
+    let x_inc_same = 1 << 25 | 4 << 20 | mov(0, 0x77);
+    // Y reads M1 while D1 attempts MOV 0x55,MC1 -> store suppressed.
+    let y_read_same = 1 << 19 | 1 << 14 | mov(1, 0x55);
+    // D1 reads MC2 and writes MC2 -> store suppressed, CT2 advances once.
+    let d1_self = 3 << 12 | 2 << 8 | 6;
+    // X reads M0 while D1 writes MC3 (different bank) -> store succeeds.
+    let diff_bank = 1 << 25 | mov(3, 0x33);
+
+    let mut dsp = load(&[x_read_same, x_inc_same, y_read_same, d1_self, diff_bank]);
+    dsp.data[0][0] = 0x1111_1111;
+    dsp.data[1][0] = 0x2222_2222;
+    dsp.data[2][0] = 0x3333_3333;
+    dsp.data[3][0] = 0x4444_4444;
+
+    dsp.step();
+    assert_eq!(dsp.rx, 0x1111_1111);
+    assert_eq!(dsp.data[0][0], 0x1111_1111);
+    assert_eq!(dsp.ct[0], 0);
+
+    dsp.step();
+    assert_eq!(dsp.data[0][0], 0x1111_1111);
+    assert_eq!(dsp.ct[0], 1);
+
+    dsp.step();
+    assert_eq!(dsp.ry, 0x2222_2222);
+    assert_eq!(dsp.data[1][0], 0x2222_2222);
+    assert_eq!(dsp.ct[1], 0);
+
+    dsp.step();
+    assert_eq!(dsp.data[2][0], 0x3333_3333);
+    assert_eq!(dsp.ct[2], 1);
+
+    dsp.step();
+    assert_eq!(dsp.data[3][0], 0x33);
+    assert_eq!(dsp.ct[3], 1);
+}
+
+#[test]
+fn d1_unused_source_returns_all_ones_and_unused_dest_advances_source_ct() {
+    // D1 move from unused source 8 to RX, from unused source 15 to PL, and
+    // from MC0 to unassigned destinations 8 and 9.
+    let mut dsp = load(&[
+        3 << 12 | 4 << 8 | 8,
+        3 << 12 | 5 << 8 | 15,
+        3 << 12 | 8 << 8 | 4,
+        3 << 12 | 9 << 8 | 4,
+    ]);
+    dsp.step();
+    assert_eq!(dsp.rx, u32::MAX);
+    dsp.step();
+    assert_eq!(dsp.p, 0xFFFF_FFFF_FFFF);
+    dsp.step();
+    assert_eq!(dsp.ct[0], 1);
+    dsp.step();
+    assert_eq!(dsp.ct[0], 2);
+}
+
+#[test]
+fn d1_wins_over_x_bus_on_simultaneous_rx_or_p_write() {
+    // MOV M0,X alongside MOV 0x2A,RX; MOV M0,P alongside MOV -2,PL (Mednafen M5).
+    let both_rx = 1 << 25 | mov(4, 0x2A);
+    let both_p = 3 << 23 | mov(5, 0xFE);
+    let mut dsp = load(&[both_rx, both_p]);
+    dsp.data[0][0] = 0x1234_5678;
+    dsp.step();
+    assert_eq!(dsp.rx, 0x2A);
+    dsp.step();
+    assert_eq!(dsp.p, 0xFFFF_FFFF_FFFE);
+}
+
+#[test]
+fn pause_and_resume_work_without_setting_execute_bit() {
+    let mut dsp = load(&[mov(0, 1), mov(0, 2), mov(0, 3)]);
+    dsp.step();
+    assert_eq!(dsp.ct[0], 1);
+    // Pause with EP alone (bit 16 clear).
+    dsp.control_write(control::PAUSE);
+    assert_eq!(dsp.control_read() & control::EXECUTE, 0);
+    dsp.step();
+    assert_eq!(dsp.ct[0], 1);
+    // Resume with PR alone (bit 16 clear).
+    dsp.control_write(control::PAUSE_RELEASE);
+    assert_ne!(dsp.control_read() & control::EXECUTE, 0);
+    dsp.step();
+    assert_eq!(dsp.ct[0], 2);
 }

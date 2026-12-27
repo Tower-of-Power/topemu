@@ -24,6 +24,7 @@
 //! | BIOS mask ROM, with the embedded open image | `top_gba::firmware` | board bus | no |
 //! | Serial port | `top_gba::sio` | `ports::{SioPins, SioDrive}` | no |
 //! | Link cable | `top_gba::link_cable` | one `SioPins` end per console | no |
+//! | Wireless Adapter pair | `top_gba::sio::rfu` | one private Normal32 link per console | no |
 //! | Game Pak with its mapper and backup chip | `top_cart::gba::cart`, `cart::{backup, flash, eeprom}` | `ports::{RomOp, ByteOp, PakBeat, CartSignals}` | no |
 //! | Game Pak GPIO devices: clock, sensors, rumble | `cart::{gpio, rtc, sensors}` | the pak's GPIO pins | no |
 //! | GBA Video pak | `cart::video_pak` | Game Pak slot | no |

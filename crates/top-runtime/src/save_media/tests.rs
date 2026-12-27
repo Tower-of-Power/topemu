@@ -5,6 +5,7 @@ use top_host_api::{
     CoreSession, DevicePath, SaveDecl, SaveId, Time,
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
+use top_session::save_set::{Lineage, SaveNotice};
 use top_test_pattern::TestPatternSession;
 
 use super::*;
@@ -302,44 +303,6 @@ fn a_write_that_failed_after_the_rename_is_not_taken_for_a_foreign_one() {
 }
 
 #[test]
-fn a_clock_retry_keeps_its_pair_and_commit_drains_the_next_confirmed_image() {
-    let dir = Scratch::new();
-    let mut session = start(&dir.0);
-    let pairs = Arc::new(Mutex::new(Vec::new()));
-    let seen = Arc::clone(&pairs);
-    let mut fail = true;
-    let mut media = session
-        .store
-        .take()
-        .unwrap()
-        .start_with(Box::new(move |path, bytes| {
-            if path.extension().unwrap() == "rtc" {
-                if std::mem::take(&mut fail) {
-                    return Err(io::Error::other("clock write failed"));
-                }
-                let memory = fs::read(path.with_extension("sav"))?;
-                seen.lock().unwrap().push((memory, bytes.to_vec()));
-            }
-            atomic_replace(path, bytes)
-        }))
-        .unwrap();
-    session.set.confirm(FLASH, &[1; 4]);
-    session.clock = Some(vec![10]);
-    assert!(media.commit(Duration::ZERO, &mut session).is_err());
-    session.set.confirm(FLASH, &[2; 4]);
-    session.clock = Some(vec![20]);
-    media.commit(Duration::ZERO, &mut session).unwrap();
-    assert_eq!(session.set.waiting().count(), 0);
-    media.close(&mut session).unwrap();
-    assert_eq!(
-        *pairs.lock().unwrap(),
-        [(vec![1; 4], vec![10]), (vec![2; 4], vec![20])]
-    );
-    assert_eq!(read(&dir.0, "b.sav"), [2; 4]);
-    assert_eq!(read(&dir.0, "b.rtc"), [20]);
-}
-
-#[test]
 fn the_clock_part_follows_the_memory_and_goes_at_a_commit() {
     let dir = Scratch::new();
     let mut session = start(&dir.0);
@@ -631,4 +594,347 @@ fn a_card_that_does_not_go_in_leaves_nothing_open() {
     assert_eq!(fs::read(&path).unwrap(), [4; 4]);
     drop(other);
     media.close(&mut session).unwrap();
+}
+
+/// A session that captures a clock/sidecar snapshot per confirmed revision,
+/// mirroring ADR-0070 §3.1 media with a `ClockPart::Beside` file.
+struct RevisionSession {
+    core: TestPatternSession,
+    set: SaveSet,
+    store: Option<SaveStore>,
+    live_clock: Option<Vec<u8>>,
+    snapshots: BTreeMap<u64, (Vec<u8>, Vec<u8>)>,
+    requested: Vec<(u64, Vec<u8>)>,
+}
+
+impl RevisionSession {
+    fn start(dir: &Path, sidecar: &[u8], initial_clock: Option<Vec<u8>>) -> Self {
+        let mut store = SaveStore::open(dir.to_owned()).unwrap();
+        let mut set = SaveSet::new();
+        let found = store
+            .attach(FLASH, &files("b", true), FileSize::Exactly(4))
+            .unwrap();
+        set.add_with_sidecar(FLASH, found.memory.as_deref().unwrap_or(&[0; 4]), sidecar);
+        if let Some(why) = found.detached {
+            set.detach(FLASH, why);
+        }
+        let mut snapshots = BTreeMap::new();
+        if let Some(clock) = initial_clock.clone() {
+            snapshots.insert(0, (sidecar.to_vec(), clock));
+        }
+        Self {
+            core: TestPatternSession::new(),
+            set,
+            store: Some(store),
+            live_clock: initial_clock,
+            snapshots,
+            requested: Vec::new(),
+        }
+    }
+
+    fn confirm(&mut self, image: &[u8], sidecar: &[u8], clock: Vec<u8>) {
+        self.live_clock = Some(clock.clone());
+        self.set.confirm_with_sidecar(FLASH, image, sidecar);
+        if self.set.detached(FLASH).is_none()
+            && let Some(revision) = self.set.revision(FLASH)
+        {
+            self.snapshots.insert(revision, (sidecar.to_vec(), clock));
+        }
+    }
+
+    fn touch_clock(&mut self, clock: Vec<u8>) {
+        self.live_clock = Some(clock.clone());
+        self.set.touch(FLASH);
+        if self.set.detached(FLASH).is_none()
+            && let Some(revision) = self.set.revision(FLASH)
+            && let Some(sidecar) = self.set.sidecar(FLASH).map(<[u8]>::to_vec)
+        {
+            self.snapshots.insert(revision, (sidecar, clock));
+        }
+    }
+}
+
+impl RuntimeSession for RevisionSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.core
+    }
+    fn cut(&self) -> Time {
+        Time::md(0)
+    }
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::MIN
+    }
+    fn saves(&mut self) -> Option<&mut SaveSet> {
+        Some(&mut self.set)
+    }
+    fn take_save_store(&mut self) -> Option<SaveStore> {
+        self.store.take()
+    }
+    fn save_clock(&mut self, _: SaveId, utc: u64) -> Option<Vec<u8>> {
+        assert!(utc > 1_600_000_000);
+        self.live_clock.clone()
+    }
+    fn save_clock_revision(
+        &mut self,
+        _: SaveId,
+        revision: u64,
+        sidecar: &[u8],
+        utc: u64,
+    ) -> Option<Vec<u8>> {
+        assert!(utc > 1_600_000_000);
+        self.requested.push((revision, sidecar.to_vec()));
+        let (expected_sidecar, clock) = self.snapshots.get(&revision)?;
+        assert_eq!(sidecar, expected_sidecar.as_slice());
+        Some(clock.clone())
+    }
+    fn save_kept(&mut self, _: SaveId, revision: u64) {
+        if let Some(clock) = self.live_clock.clone()
+            && let Some(sidecar) = self.set.sidecar(FLASH).map(<[u8]>::to_vec)
+        {
+            self.snapshots.insert(revision, (sidecar, clock));
+        }
+    }
+}
+
+#[test]
+fn a_retried_offer_pairs_with_its_original_clock_revision() {
+    let dir = Scratch::new();
+    let mut session = RevisionSession::start(&dir.0, &[0x00, 0x00], None);
+    let writes = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+    let seen = Arc::clone(&writes);
+    let mut fail_first_sav = true;
+    let store = session.store.take().unwrap();
+    let mut media = store
+        .start_with(Box::new(move |path, bytes| {
+            let ext = path.extension().unwrap().to_str().unwrap().to_owned();
+            seen.lock().unwrap().push((ext.clone(), bytes.to_vec()));
+            if ext == "sav" && std::mem::take(&mut fail_first_sav) {
+                return Err(io::Error::other("transient failure"));
+            }
+            atomic_replace(path, bytes)
+        }))
+        .unwrap();
+    let (events, _inbox) = crate::events::channel();
+
+    // Confirm revision 1 and start its write, which fails on the first attempt.
+    session.confirm(&[1; 4], &[0x11, 0x22], vec![10, 0x11, 0x22]);
+    media.poll(Duration::ZERO, &mut session, &events).unwrap();
+    media.poll(REST, &mut session, &events).unwrap();
+    assert!(media.under_way.contains(&FLASH.into()));
+
+    // Before revision 1 finishes, guest advances to revision 2.
+    session.confirm(&[2; 4], &[0x33, 0x44], vec![20, 0x33, 0x44]);
+    media.settle(REST, &mut session, &events);
+    assert_eq!(session.set.pending_revision(FLASH), Some(1));
+    assert_eq!(session.set.revision(FLASH), Some(2));
+
+    // Commit retries revision 1 with revision 1's clock, then writes revision 2.
+    media.commit(REST, &mut session).unwrap();
+    media.close(&mut session).unwrap();
+
+    assert_eq!(
+        session.requested,
+        [
+            (1, vec![0x11, 0x22]),
+            (1, vec![0x11, 0x22]),
+            (2, vec![0x33, 0x44]),
+        ]
+    );
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [
+            ("sav".to_owned(), vec![1; 4]),
+            ("sav".to_owned(), vec![1; 4]),
+            ("rtc".to_owned(), vec![10, 0x11, 0x22]),
+            ("sav".to_owned(), vec![2; 4]),
+            ("rtc".to_owned(), vec![20, 0x33, 0x44]),
+        ]
+    );
+    assert_eq!(read(&dir.0, "b.sav"), [2; 4]);
+    assert_eq!(read(&dir.0, "b.rtc"), [20, 0x33, 0x44]);
+}
+
+#[test]
+fn a_default_clock_encoder_suppresses_stale_clock_on_retry_and_preload_flush() {
+    let dir = Scratch::new();
+    let mut session = start(&dir.0);
+    let writes = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+    let seen = Arc::clone(&writes);
+    let mut fail_first_sav = true;
+    let store = session.store.take().unwrap();
+    let mut media = store
+        .start_with(Box::new(move |path, bytes| {
+            let ext = path.extension().unwrap().to_str().unwrap().to_owned();
+            seen.lock().unwrap().push((ext.clone(), bytes.to_vec()));
+            if ext == "sav" && std::mem::take(&mut fail_first_sav) {
+                return Err(io::Error::other("transient failure"));
+            }
+            atomic_replace(path, bytes)
+        }))
+        .unwrap();
+    let (events, _inbox) = crate::events::channel();
+
+    // Revision 1 fails while revision 2 moves the live clock forward.
+    session.set.confirm(FLASH, &[1; 4]);
+    session.clock = Some(vec![11]);
+    media.poll(Duration::ZERO, &mut session, &events).unwrap();
+    media.poll(REST, &mut session, &events).unwrap();
+    session.set.confirm(FLASH, &[2; 4]);
+    session.clock = Some(vec![22]);
+    media.settle(REST, &mut session, &events);
+
+    // Retry of revision 1 must not pair live clock [22] with RAM [1; 4];
+    // pass 1 then flushes revision 2 with [22].
+    media.commit(REST, &mut session).unwrap();
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [
+            ("sav".to_owned(), vec![1; 4]),
+            ("sav".to_owned(), vec![1; 4]),
+            ("sav".to_owned(), vec![2; 4]),
+            ("rtc".to_owned(), vec![22]),
+        ]
+    );
+
+    // Pre-load flush after foreign detach must not write the foreign live clock.
+    session.set.confirm(FLASH, &[3; 4]);
+    session.clock = Some(vec![33]);
+    session.set.restored(FLASH, &[9; 4], Lineage::Foreign);
+    session.clock = Some(vec![99]);
+    media.commit(REST, &mut session).unwrap();
+    media.close(&mut session).unwrap();
+
+    assert_eq!(read(&dir.0, "b.sav"), [3; 4]);
+    assert_eq!(read(&dir.0, "b.rtc"), [22]);
+}
+
+#[test]
+fn a_preload_flush_after_foreign_detach_uses_preload_clock_snapshot() {
+    let dir = Scratch::new();
+    fs::write(dir.0.join("b.sav"), [0; 4]).unwrap();
+    fs::write(dir.0.join("b.rtc"), [10, 0x00]).unwrap();
+    let mut session = RevisionSession::start(&dir.0, &[0x00], Some(vec![10, 0x00]));
+    let mut media = SaveMedia::take(&mut session).unwrap().unwrap();
+
+    // Pre-load confirmed change waits in SaveSet.
+    session.confirm(&[1; 4], &[0x11], vec![11, 0x11]);
+
+    // Foreign savestate loads and detaches before the pre-load write reaches disk.
+    session.live_clock = Some(vec![99, 0x99]);
+    session
+        .set
+        .restored_with_sidecar(FLASH, &[9; 4], &[0x99], Lineage::Foreign);
+    assert_eq!(session.set.detached(FLASH), Some(DetachReason::Loaded));
+
+    // Further detached gameplay must not overwrite the pre-load snapshot or disk.
+    session.confirm(&[8; 4], &[0x88], vec![88, 0x88]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(session.requested, [(1, vec![0x11])]);
+    assert_eq!(read(&dir.0, "b.sav"), [1; 4]);
+    assert_eq!(read(&dir.0, "b.rtc"), [11, 0x11]);
+
+    // Later commits keep disk frozen on the flushed pre-load state.
+    session.confirm(&[7; 4], &[0x77], vec![77, 0x77]);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    media.close(&mut session).unwrap();
+    assert_eq!(read(&dir.0, "b.sav"), [1; 4]);
+    assert_eq!(read(&dir.0, "b.rtc"), [11, 0x11]);
+}
+
+#[test]
+fn a_foreign_load_with_identical_ram_and_different_sidecar_leaves_host_sidecar_intact() {
+    let dir = Scratch::new();
+    let host_ram = [1; 4];
+    let host_settings = [0xAA, 0xBB, 0xCC, 0xDD];
+    let host_rtc = vec![10, 0xAA, 0xBB, 0xCC, 0xDD];
+    fs::write(dir.0.join("b.sav"), host_ram).unwrap();
+    fs::write(dir.0.join("b.rtc"), &host_rtc).unwrap();
+
+    let mut session = RevisionSession::start(&dir.0, &host_settings, Some(host_rtc.clone()));
+    let mut media = SaveMedia::take(&mut session).unwrap().unwrap();
+
+    // Imported state has identical RAM bytes but different SMPC settings bytes.
+    let foreign_settings = [0x01, 0x02, 0x03, 0x04];
+    session.live_clock = Some(vec![55, 0x01, 0x02, 0x03, 0x04]);
+    session
+        .set
+        .restored_with_sidecar(FLASH, &host_ram, &foreign_settings, Lineage::Foreign);
+    assert_eq!(session.set.detached(FLASH), Some(DetachReason::Loaded));
+    assert_eq!(
+        session.set.take_notice(),
+        Some(SaveNotice {
+            id: FLASH,
+            detached: DetachReason::Loaded,
+        })
+    );
+
+    // Committing while detached leaves both host RAM and host sidecar untouched.
+    session.confirm(
+        &[2; 4],
+        &[0x05, 0x06, 0x07, 0x08],
+        vec![66, 0x05, 0x06, 0x07, 0x08],
+    );
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    assert_eq!(read(&dir.0, "b.sav"), host_ram);
+    assert_eq!(read(&dir.0, "b.rtc"), host_rtc);
+
+    // Explicitly keeping the detached saves backs up and replaces both files.
+    assert!(session.set.keep(FLASH, &[2; 4]));
+    let kept_revision = session.set.revision(FLASH).unwrap();
+    session.save_kept(FLASH, kept_revision);
+    media.commit(Duration::ZERO, &mut session).unwrap();
+    media.close(&mut session).unwrap();
+
+    assert_eq!(read(&dir.0, "b.sav"), [2; 4]);
+    assert_eq!(read(&dir.0, "b.rtc"), [66, 0x05, 0x06, 0x07, 0x08]);
+}
+
+#[test]
+fn a_clock_touch_behind_a_failed_retry_writes_both_revisions_in_order() {
+    let dir = Scratch::new();
+    let mut session = RevisionSession::start(&dir.0, &[0x00], None);
+    let writes = Arc::new(Mutex::new(Vec::<(String, Vec<u8>)>::new()));
+    let seen = Arc::clone(&writes);
+    let mut fail_first_sav = true;
+    let store = session.store.take().unwrap();
+    let mut media = store
+        .start_with(Box::new(move |path, bytes| {
+            let ext = path.extension().unwrap().to_str().unwrap().to_owned();
+            seen.lock().unwrap().push((ext.clone(), bytes.to_vec()));
+            if ext == "sav" && std::mem::take(&mut fail_first_sav) {
+                return Err(io::Error::other("transient failure"));
+            }
+            atomic_replace(path, bytes)
+        }))
+        .unwrap();
+    let (events, _inbox) = crate::events::channel();
+
+    // Revision 1 starts writing and fails while a clock-only touch bumps to rev 2.
+    session.confirm(&[1; 4], &[0x11], vec![10, 0x11]);
+    media.poll(Duration::ZERO, &mut session, &events).unwrap();
+    media.poll(REST, &mut session, &events).unwrap();
+    session.touch_clock(vec![20, 0x11]);
+    media.settle(REST, &mut session, &events);
+    assert_eq!(session.set.pending_revision(FLASH), Some(1));
+    assert_eq!(session.set.revision(FLASH), Some(2));
+
+    // Commit retries revision 1 with rev 1's clock, then flushes rev 2's clock.
+    media.commit(REST, &mut session).unwrap();
+    media.close(&mut session).unwrap();
+
+    assert_eq!(
+        session.requested,
+        [(1, vec![0x11]), (1, vec![0x11]), (2, vec![0x11])]
+    );
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [
+            ("sav".to_owned(), vec![1; 4]),
+            ("sav".to_owned(), vec![1; 4]),
+            ("rtc".to_owned(), vec![10, 0x11]),
+            ("rtc".to_owned(), vec![20, 0x11]),
+        ]
+    );
+    assert_eq!(read(&dir.0, "b.sav"), [1; 4]);
+    assert_eq!(read(&dir.0, "b.rtc"), [20, 0x11]);
 }

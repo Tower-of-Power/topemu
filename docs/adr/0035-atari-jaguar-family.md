@@ -68,7 +68,7 @@ in machine identity. These are identification fingerprints. [Board] note 8,
 | `jag-console-boot` | Stubulator '93 / developer | 131,072 | `8377ff6c6527721e2e7f8458314d782925ce4590` | `e60277bb` |
 | `jag-console-boot` | Stubulator '94 / developer | 131,072 | `4f87982b6e16072e58a5653a3f763c8b4b3bffcc` | `8d15dbc6` |
 | `jag-console-boot` | User-supplied open boot ROM (budboot class), optional explicit replacement on `cart` | 131,072 | No stock hash. Bind the exact user file's SHA-256 at explicit selection. | — |
-| `jag-console-boot` | TopEmu open boot ROM, built from `firmware/jag-open` and carried by TopEmu | 131,072 | `3b40a1dd29970ca56a07356a2a0dc11f2e0eab3a` | — |
+| `jag-console-boot` | TopEmu open boot ROM, built from `firmware/jag-open` and carried by TopEmu | 131,072 | `205662bd61ba631f8d53874a45183d9e5af18ca9` | — |
 | `jag-cd-expansion` | Retail CD BIOS | 262,144 | `73883e7a6e9b132452436f7ab1aeaeb0776428e5` | `687068d5` |
 | `jag-cd-expansion` | Developer CD BIOS | 262,144 | `d61b7b5912118f114ef00cf44966a5ef62e455a5` | `55a0669c` |
 | `jag-jerry-wave` | Jerry's internal read-only wave ROM | 4,096 | `58117e11fd6478c521fbd3fdbe157f39567552f0` | `7a25ee5b` |

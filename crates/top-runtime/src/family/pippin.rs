@@ -148,6 +148,9 @@ pub struct Console {
     session: PippinSession,
     files: Option<SaveStore>,
     origin: ClockOrigin,
+    /// Only one RAM offer can be in flight. Its clock and UTC stamp must
+    /// survive retries even if the player keeps a different state meanwhile.
+    offered_clock: Option<(u64, Vec<u8>)>,
 }
 
 impl Console {
@@ -214,6 +217,7 @@ impl Console {
             session,
             files,
             origin,
+            offered_clock: None,
         })
     }
 }
@@ -269,6 +273,31 @@ impl RuntimeSession for Console {
         let (seconds, stamp) = self.session.clock_for_save(utc)?;
         let mut bytes = seconds.to_be_bytes().to_vec();
         bytes.extend(stamp.to_be_bytes());
+        Some(bytes)
+    }
+
+    fn save_clock_revision(
+        &mut self,
+        id: SaveId,
+        revision: u64,
+        sidecar: &[u8],
+        utc: u64,
+    ) -> Option<Vec<u8>> {
+        // The Cuda has no non-ticking sidecar bytes. The session keeps the
+        // confirmed clock of the target image even after a foreign load.
+        if id != PARAMETER_RAM || !sidecar.is_empty() {
+            return None;
+        }
+        if let Some((offered, bytes)) = &self.offered_clock
+            && *offered == revision
+        {
+            return Some(bytes.clone());
+        }
+        if self.session.saves().revision(id) != Some(revision) {
+            return None;
+        }
+        let bytes = self.save_clock(id, utc)?;
+        self.offered_clock = Some((revision, bytes.clone()));
         Some(bytes)
     }
 
@@ -432,6 +461,64 @@ mod tests {
         writer.close(&mut console).unwrap();
         assert_eq!(fs::read(&memory).unwrap(), [2; 256]);
         assert_eq!(on_disk(), (50, Some(25)));
+    }
+
+    #[test]
+    fn pippin_clock_retry_keeps_its_pair_and_commit_drains_the_kept_image() {
+        use std::sync::{Arc, Mutex};
+
+        let dir = Scratch::new();
+        let memory = dir.0.join("pippin-parameter-ram-atmark.sav");
+        let clock = memory.with_extension("rtc");
+        fs::write(&clock, 100_u32.to_be_bytes()).unwrap();
+        let mut console = start(&dir, HOST).unwrap();
+        let pairs = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&pairs);
+        let mut fail = true;
+        let mut writer = console
+            .take_save_store()
+            .unwrap()
+            .start_with(Box::new(move |path, bytes| {
+                if path.extension().unwrap() == "rtc" {
+                    if std::mem::take(&mut fail) {
+                        return Err(io::Error::other("clock write failed"));
+                    }
+                    let ram = fs::read(path.with_extension("sav"))?;
+                    seen.lock().unwrap().push((ram, read_clock(bytes)?));
+                }
+                crate::io_worker::atomic_replace(path, bytes)
+            }))
+            .unwrap();
+        let (events, _inbox) = crate::events::channel();
+        let now = Duration::from_secs(3);
+        console.session.saves().confirm(PARAMETER_RAM, &[1; 256]);
+        writer.poll(Duration::ZERO, &mut console, &events).unwrap();
+        writer.poll(now, &mut console, &events).unwrap();
+
+        // Load and keep a different battery while the first write still
+        // awaits acknowledgement. Commit must retry it before the new one.
+        let state = foreign_state([2; 256], 50);
+        console
+            .session
+            .load_bytes(StateContext::File, &state)
+            .unwrap();
+        console.session.follow_clock(25);
+        let saves = console.session.saves();
+        assert_eq!(saves.detached(PARAMETER_RAM), Some(DetachReason::Loaded));
+        assert!(saves.keep(PARAMETER_RAM, &[2; 256]));
+        assert_eq!(saves.pending_revision(PARAMETER_RAM), Some(1));
+        let revision = saves.revision(PARAMETER_RAM).unwrap();
+        assert_eq!(revision, 2);
+        console.save_kept(PARAMETER_RAM, revision);
+        writer.commit(now, &mut console).unwrap();
+        assert_eq!(console.session.saves().waiting().count(), 0);
+        writer.close(&mut console).unwrap();
+        let first = (vec![1; 256], (100, Some(15)));
+        let second = (vec![2; 256], (50, Some(25)));
+        assert_eq!(*pairs.lock().unwrap(), [first, second]);
+        assert_eq!(fs::read(memory).unwrap(), [2; 256]);
+        let written = read_clock(&fs::read(clock).unwrap()).unwrap();
+        assert_eq!(written, (50, Some(25)));
     }
 
     #[test]

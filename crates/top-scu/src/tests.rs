@@ -160,6 +160,8 @@ fn a_zero_count_is_the_maximum() {
 #[test]
 fn the_start_bit_acts_only_with_factor_seven() {
     let mut scu = scu();
+    scu.write(reg::DNR, 0x0200_0000);
+    scu.write(reg::DNW, 0x05C0_0000);
     assert_eq!(scu.write(0x10, 0x101), Effect::DmaStart(0));
     assert_eq!(scu.write(0x30, 0x100), Effect::None);
     scu.write(0x54, 3);
@@ -348,15 +350,70 @@ fn control_port_conditions_on_the_execute_flag() {
     let mut dsp = DspState::power_on();
     dsp.control_write(control::PAUSE);
     assert!(!dsp.paused);
+    // EP also bypasses EX when written while stopped, while LE still loads PC.
+    dsp.control_write(control::PAUSE | control::EXECUTE | control::LOAD | 0x33);
+    assert!(!dsp.executing() && !dsp.paused);
+    assert_eq!(dsp.pc, 0x33);
     dsp.control_write(control::LOAD | control::EXECUTE | 0x10);
     assert!(dsp.executing());
     assert_eq!(dsp.pc, 0x10);
     dsp.control_write(control::LOAD | control::EXECUTE | control::PAUSE | 0x20);
     assert_eq!((dsp.pc, dsp.paused), (0x10, true));
+    // Paused readback reports EX clear while keeping internal execution state.
+    assert_eq!(dsp.control_read(), 0x10);
+    assert!(dsp.executing() && dsp.paused);
+    // EP wins over PR when both bits are written together.
+    dsp.control_write(control::PAUSE | control::PAUSE_RELEASE);
+    assert!(dsp.executing() && dsp.paused);
+    // PR alone resumes without needing bit 16 set.
+    dsp.control_write(control::PAUSE_RELEASE);
+    assert!(dsp.executing() && !dsp.paused);
+    assert_eq!(dsp.control_read(), control::EXECUTE | 0x10);
+    // EP alone pauses without clearing internal execution state.
+    dsp.control_write(control::PAUSE);
+    assert!(dsp.executing() && dsp.paused);
+    assert_eq!(dsp.control_read(), 0x10);
     dsp.control_write(control::EXECUTE | control::PAUSE_RELEASE);
     assert!(!dsp.paused);
+    // Writing ES while running unpaused stops EX without arming a single step.
+    dsp.control_write(control::STEP);
+    assert!(!dsp.step && !dsp.executing());
+    // Once stopped, ES arms a single step.
     dsp.control_write(control::STEP);
     assert!(dsp.step && !dsp.executing());
+}
+
+#[test]
+fn running_ppd_and_pdd_accesses_are_blocked_while_pda_updates() {
+    let mut scu = scu();
+    scu.write(reg::PPAF, control::LOAD | 0x05);
+    scu.write(reg::PPD, 0x1234_5678);
+    scu.write(reg::PDA, 0x10);
+    scu.write(reg::PDD, 0xCAFE_BABE);
+    // Start executing at PC 0x20.
+    scu.write(reg::PPAF, control::LOAD | control::EXECUTE | 0x20);
+    assert!(scu.state().dsp.running());
+    // PPD and PDD writes are ignored and pointers do not advance.
+    scu.write(reg::PPD, 0xDEAD_BEEF);
+    assert_eq!(scu.state().dsp.pc, 0x20);
+    assert_eq!(scu.state().dsp.program[0x20], 0);
+    // PDA still updates while running.
+    scu.write(reg::PDA, 0x10);
+    assert_eq!(scu.state().dsp.data_address, 0x10);
+    scu.write(reg::PDD, 0x1111_2222);
+    assert_eq!(scu.state().dsp.data[0][0x10], 0xCAFE_BABE);
+    assert_eq!(scu.state().dsp.data_address, 0x10);
+    // Running PDD reads return all ones without advancing PDA.
+    assert_eq!(scu.read(reg::PDD), Some(u32::MAX));
+    assert_eq!(scu.state().dsp.data_address, 0x10);
+    // Once paused, EX reads clear and PPD/PDD access works again.
+    scu.write(reg::PPAF, control::PAUSE);
+    assert_eq!(scu.read(reg::PPAF), Some(0x20));
+    assert_eq!(scu.read(reg::PDD), Some(0xCAFE_BABE));
+    assert_eq!(scu.state().dsp.data_address, 0x11);
+    scu.write(reg::PPD, 0xAAAA_5555);
+    assert_eq!(scu.state().dsp.program[0x20], 0xAAAA_5555);
+    assert_eq!(scu.state().dsp.pc, 0x21);
 }
 
 #[test]
