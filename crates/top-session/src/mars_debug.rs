@@ -809,12 +809,8 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
         self.admit_s32x_debug()?;
         let chip = usize::from(chip(source)? - 3);
-        let view = self.system.inspect_32x();
-        let regs = view.sh[chip].regs;
-        Ok(sh_registers(
-            regs,
-            view.sh_private_clocks.map(|clocks| clocks[chip]),
-        ))
+        let (regs, clock) = self.system.debug_sh_registers()[chip];
+        Ok(sh_registers(regs, clock))
     }
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         self.admit_s32x_debug()?;
@@ -841,9 +837,8 @@ impl<const PEER: bool> Probe for NativeSession<top_core::S32xProfile<false, true
     }
     fn location(&self, source: SourceId) -> Result<Location, DebugError> {
         self.admit_s32x_debug()?;
-        let pc = self.system.inspect_32x().sh[usize::from(chip(source)? - 3)]
-            .regs
-            .pc;
+        let (regs, _) = self.system.debug_sh_registers()[usize::from(chip(source)? - 3)];
+        let pc = regs.pc;
         let bytes = self
             .listing(source, pc, 1)?
             .into_iter()
