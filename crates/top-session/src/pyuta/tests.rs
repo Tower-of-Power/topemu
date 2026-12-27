@@ -38,7 +38,9 @@ fn console(cart: Option<Vec<u8>>) -> PyutaSession {
     for (reg, addr) in (1_u16..).zip([0xe800, 0xea00, 0xec00, 0xee00, 0x4000, 0x8000, 0xa000]) {
         code.extend([0xd020 | (reg << 6), addr]);
     }
-    code.push(0x0340);
+    // LI R12,0 / SBO 0 / TB 0 / SBO -1 / IDLE. The final control
+    // strobe shares its address with the first external CRU bit.
+    code.extend([0x020c, 0, 0x1d00, 0x1f00, 0x1dff, 0x0340]);
     for (word, dest) in code.into_iter().zip(image[512..].chunks_exact_mut(2)) {
         dest.copy_from_slice(&word.to_be_bytes());
     }
@@ -387,6 +389,49 @@ fn pyuta_instruction_stop_keeps_the_pending_fetch_and_finishes_the_field_once() 
     assert!(!end.step_pending && end.field_finalized);
     assert_eq!(end.stops[0].rule_id, step);
     assert_eq!((session.digests().unwrap(), sound, pixels), expected);
+}
+
+#[test]
+fn pyuta_cru_stops_exclude_memory_and_control_strobes_at_the_same_address() {
+    let mut session = console(None);
+    let cpu = SourceId(0);
+    let cru = session.io_space(cpu).unwrap();
+    assert_eq!(session.io_address_mask(cpu), 0x7fff);
+    let rule = |kind, last| Rule {
+        source: cpu,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(cru),
+            addresses: 0..=last,
+            kind,
+            lanes: 1,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    };
+    assert!(session.set_rule(rule(AccessKind::Read, 0x8000)).is_err());
+    let write = session.set_rule(rule(AccessKind::Write, 0x7fff)).unwrap();
+    let read = session.set_rule(rule(AccessKind::Read, 0)).unwrap();
+    let start = session.save_bytes(StateContext::File).unwrap();
+    let expected = field(&mut console(None));
+    for _ in 0..2 {
+        session.load_bytes(StateContext::File, &start).unwrap();
+        for (id, bit, data) in [(write, 0, 1), (read, 0, 0), (write, 0x7fff, 1)] {
+            let RunOutcome::Stopped(stop) = run(&mut session, RUN).0 else {
+                panic!("missing CRU stop");
+            };
+            assert_eq!(stop.stops.len(), 1);
+            assert_eq!(stop.stops[0].rule_id, id);
+            assert!(matches!(
+                stop.stops[0].detail,
+                StopDetail::Access { address, value, space, .. }
+                    if address == bit && value == Some(data)
+                        && space == AccessSpace::Architectural(cru)
+            ));
+        }
+        assert_eq!(field(&mut session), expected);
+    }
 }
 
 #[test]

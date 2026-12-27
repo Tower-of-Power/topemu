@@ -68,6 +68,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use bus::CRU as CRU_TARGET;
 pub use input::{Contact, INPUT_CAPACITY, InputError};
 pub use output::FieldTarget;
 pub use run::{Pyuta, PyutaExt};

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Inspection never clocks the CPU or strobes a port. A watchpoint is a
-//! physical external memory byte, including either half of a word. The
+//! Inspection never clocks the CPU or strobes a port. Watchpoints observe
+//! external CRU bits and memory bytes, including either half of a word. The
 //! kernel replays the prefix up to the exclusive cut and resumes past
 //! matches it already reported. CRU bit addresses have their own space.
 
@@ -10,7 +10,7 @@ use top_core::{
     Apply, CycleKind, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RuleMatch, Slot,
     System, TableKind,
     av::{self, FrameSink, Retain},
-    pyuta::{LINE_TICKS, Machine, Pyuta, PyutaExt, Width},
+    pyuta::{CRU_TARGET, LINE_TICKS, Machine, Pyuta, PyutaExt, Width},
     run::StopWorkspace,
 };
 use top_host_api::{
@@ -30,9 +30,10 @@ const VRAM: AddressSpace = AddressSpace(3);
 #[derive(Default)]
 struct PyutaObserver {
     rules: Vec<(RuleId, Rule)>,
+    cru: bool,
 }
 
-fn hit(selector: &RuleSelector, event: &ProbeEvent) -> Option<StopDetail> {
+fn hit(selector: &RuleSelector, event: &ProbeEvent, cru: bool) -> Option<StopDetail> {
     match (selector, *event) {
         (RuleSelector::Instruction { pc }, ProbeEvent::Insn { pc: at, .. }) if *pc == at => {
             Some(StopDetail::Instruction { pc: at })
@@ -54,15 +55,18 @@ fn hit(selector: &RuleSelector, event: &ProbeEvent) -> Option<StopDetail> {
                 ..
             },
         ) => {
-            let access = match cycle {
-                CycleKind::Fetch | CycleKind::Read => AccessKind::Read,
-                CycleKind::Write => AccessKind::Write,
+            let (bus, access) = match cycle {
+                CycleKind::Fetch | CycleKind::Read => (MEMORY, AccessKind::Read),
+                CycleKind::Write => (MEMORY, AccessKind::Write),
+                CycleKind::IoRead if cru => (CRU, AccessKind::Read),
+                CycleKind::IoWrite if cru => (CRU, AccessKind::Write),
                 _ => return None,
             };
             let address = u64::from(addr);
             let data = u64::from(data);
             let result = result as u32;
-            (*kind == access
+            (*space == AccessSpace::Architectural(bus)
+                && *kind == access
                 && addresses.contains(&address)
                 && value.is_none_or(|v| v == data)
                 && status.is_none_or(|s| s == result))
@@ -86,7 +90,11 @@ impl Observer for PyutaObserver {
     const BUS_STREAMS: bool = false;
 
     fn event(&mut self, _: u8, _: &Event) {}
-    fn apply(&mut self, _: u16, _: &Apply) {}
+    fn apply(&mut self, target: u16, _: &Apply) {
+        // The machine emits Apply immediately before AfterWithStatus.
+        // External instructions also signal IoWrite at address zero.
+        self.cru = target == CRU_TARGET;
+    }
 
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
         let stops: Vec<_> = self
@@ -95,7 +103,7 @@ impl Observer for PyutaObserver {
             .filter_map(|(id, rule)| {
                 Some(RuleMatch {
                     rule_id: *id,
-                    reason: hit(&rule.selector, event)?,
+                    reason: hit(&rule.selector, event, self.cru)?,
                 })
             })
             .collect();
@@ -108,9 +116,13 @@ impl Observer for PyutaObserver {
 }
 
 impl Rewind for PyutaObserver {
-    type Mark = ();
-    fn mark(&mut self) {}
-    fn rewind(&mut self, (): &()) {}
+    type Mark = bool;
+    fn mark(&mut self) -> bool {
+        self.cru
+    }
+    fn rewind(&mut self, mark: &bool) {
+        self.cru = *mark;
+    }
 }
 
 struct Output<'a, 'field> {
@@ -177,7 +189,8 @@ impl Debugger {
         self.step = None;
         self.equality = None;
         if let Some(inspect) = &mut self.inspect {
-            inspect.resume = top_core::ResumeSet::new();
+            inspect.invalidate_history();
+            inspect.obs.cru = false;
         }
     }
 
@@ -388,14 +401,19 @@ impl Probe for PyutaSession {
         match &rule.selector {
             RuleSelector::Instruction { pc: 0..=0xffff } => {}
             RuleSelector::Access {
-                space: AccessSpace::Architectural(MEMORY),
+                space: AccessSpace::Architectural(space),
                 addresses,
                 kind: AccessKind::Read | AccessKind::Write,
                 lanes: 0 | 1,
                 phase: AccessPhase::Post,
                 action: RuleAction::Stop,
                 ..
-            } if !addresses.is_empty() && *addresses.end() <= 0xffff => {}
+            } if matches!(*space, MEMORY | CRU) => {
+                let last = if *space == CRU { 0x7fff } else { 0xffff };
+                if addresses.is_empty() || *addresses.end() > last {
+                    return Err(DebugError::InvalidTarget);
+                }
+            }
             _ => return Err(DebugError::Unsupported),
         }
         self.debug.next_id += 1;
@@ -421,6 +439,8 @@ impl Probe for PyutaSession {
         if rules.is_empty() {
             self.debug.inspect = None;
             self.debug.equality = None;
+        } else {
+            inspect.invalidate_rule(id);
         }
         Ok(())
     }

@@ -11,7 +11,7 @@ use top_content::{
     firmware::{Folder, Slot, images},
     pyuta::{CARTRIDGE, SYSTEM_SHA1, cartridge},
 };
-use top_core::pyuta::{Cartridge, FIELD_TICKS, Firmware};
+use top_core::pyuta::{Cartridge, FIELD_TICKS, Firmware, MediaError};
 use top_host_api::{CoreSession, DevicePath, FrameRef, PortSet, StateError, Time};
 use top_session::{
     FrameDigests, PyutaSession,
@@ -31,6 +31,7 @@ use crate::{
 };
 
 #[cfg(test)]
+#[path = "pyuta/tests.rs"]
 mod tests;
 
 pub static RUNTIME: &dyn FamilyRuntime = &PyutaJr;
@@ -104,7 +105,10 @@ fn plug_in(role: &str, Medium::Bytes(bytes): &Medium) -> Result<Cartridge, Start
     if role != CARTRIDGE {
         return Err(StartError::NoSlot { role: role.into() });
     }
-    cartridge(bytes.clone()).map_err(|_| invalid("Expected an 8, 16 or 32 KiB Pyūta Jr. cartridge"))
+    cartridge(bytes.clone()).map_err(|error| match error {
+        MediaError::AmbiguousBoard => invalid("The Pyūta Jr. system ROM belongs in the BIOS slot"),
+        _ => invalid("Expected an 8, 16 or 32 KiB Pyūta Jr. cartridge"),
+    })
 }
 
 fn slot(content: &Content) -> Result<Option<Cartridge>, StartError> {
