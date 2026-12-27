@@ -6,6 +6,7 @@
 //! ```text
 //! ADD/SUB/CMP    11:9 Dn    8 direction   7:6 size   5:0 EA
 //! MUL/DIV.W      11:9 Dn    8 signed      7:6 11     5:0 EA
+//! MUL/DIV.L      15:6 010011000{0,1} 5:0 EA; word 1: 0 Dl/Dq:3 s w 0000000 Dh/Dr:3
 //! AND/OR/EOR     11:9 Dn    8 direction   7:6 size   5:0 EA
 //! ADDA/SUBA/CMPA 11:9 An    8 long        7:6 11     5:0 EA
 //! ADDQ/SUBQ      11:9 count               7:6 size   5:0 EA
@@ -55,13 +56,32 @@
 //!    undefined. See [the division kernel](crate::kernel::muldiv) for
 //!    the modelled values. (Official \[1] pp. 4-92–4-99 and \[2] §6.1,
 //!    table 6-5. The undefined values have single-source support.)
+//! 8. Long multiply reads a 32-bit data EA once, multiplies by Dl, and
+//!    stores either the low 32 bits in Dl (setting V on signed or
+//!    unsigned 32-bit overflow and leaving Dh intact) or the 64-bit
+//!    product in Dh:Dl (clearing V and testing all 64 bits for N and Z).
+//!    When Dh equals Dl in a wide product, the high half is written last.
+//!    C clears and X survives; reserved bits in the second word are
+//!    ignored. (Official \[1] pp. 4-135–4-140 and \[2] §8.2.8. Aliased
+//!    write order has single-source support.)
+//! 9. Long divide reads a 32-bit data EA once and divides 32-bit Dq or
+//!    64-bit Dr:Dq. DIVUL.L, DIVSL.L and 64-bit DIVU.L/DIVS.L write the
+//!    remainder to Dr and quotient to Dq, with the quotient winning when
+//!    Dr equals Dq. Quotient overflow (including -2^31 / -1) sets V and
+//!    leaves Dr and Dq intact. Zero divisors leave Dr and Dq intact and
+//!    trap through vector 5 with format $2 saving the updated SR, next
+//!    PC and opcode address. C clears and X survives; undefined overflow
+//!    and zero-divide flags follow [the division kernel](crate::kernel::muldiv).
+//!    (Official \[1] pp. 4-92–4-99 and \[2] §6.1, table 6-5. The
+//!    undefined values have single-source support.)
 //!
 //! # Known unknowns
 //!
-//! U-4913 covers undefined division flags. U-4971 covers operand-dependent
-//! word multiply and divide times within the maxima in \[2] §8.2.8.
-//! U-4908 covers instruction timing and Chip RAM waits. Bus fault restart
-//! belongs to C-17.
+//! U-4913 covers undefined division flags and aliased wide long
+//! products. U-4965 covers reserved second-word bits. U-4971 and U-4972
+//! cover operand-dependent word and long multiply and divide times
+//! within the maxima in \[2] §8.2.8. U-4908 covers instruction timing
+//! and Chip RAM waits. Bus fault restart belongs to C-17.
 //!
 //! # References
 //!
@@ -75,13 +95,15 @@ use super::{
     Size, high_word, low_word, predec,
 };
 use crate::decode::Mnemonic::{
-    Add, Adda, Addi, Addq, Addx, And, Andi, Cmp, Cmpa, Cmpi, Cmpm, Divs, Divu, Eor, Eori, Muls,
-    Mulu, Neg, Negx, Not, Or, Ori, ShiftMemory, ShiftRegister, Sub, Suba, Subi, Subq, Subx, Tst,
+    Add, Adda, Addi, Addq, Addx, And, Andi, Cmp, Cmpa, Cmpi, Cmpm, DivLong, Divs, Divu, Eor, Eori,
+    MulLong, Muls, Mulu, Neg, Negx, Not, Or, Ori, ShiftMemory, ShiftRegister, Sub, Suba, Subi,
+    Subq, Subx, Tst,
 };
 use crate::exception::{Frame, Vector};
 use crate::kernel::logic::ShiftKind;
 use crate::kernel::muldiv::{self, Div};
 use crate::kernel::{arith, logic};
+use crate::second::LongArithmetic;
 
 /// Use the same width for consuming extensions, stepping an address
 /// register, transferring the operand and applying the operation.
@@ -93,6 +115,7 @@ pub(super) fn size(op: u16, mnemonic: Mnemonic) -> Option<Size> {
             Size::Long
         }),
         ShiftMemory | Mulu | Muls | Divu | Divs => Some(Size::Word),
+        MulLong | DivLong => Some(Size::Long),
         Add | Addi | Addq | Addx | Sub | Subi | Subq | Subx | Cmp | Cmpi | Cmpm | Neg | Negx
         | And | Andi | Or | Ori | Eor | Eori | Not | Tst | ShiftRegister => {
             Size::from_field(op >> 6)
@@ -112,6 +135,10 @@ fn shift_kind(field: u16) -> ShiftKind {
 
 impl Cpu {
     pub(super) fn alu(&mut self, op: u16, mnemonic: Mnemonic, size: Size) {
+        if matches!(mnemonic, MulLong | DivLong) {
+            self.long_muldiv(op, mnemonic);
+            return;
+        }
         let Some((target, dst, src)) = self.alu_operands(op, mnemonic, size) else {
             return;
         };
@@ -188,6 +215,62 @@ impl Cpu {
             }
             Effective::Memory(address) => self.write_operand(address, size, result),
             _ => self.sequencer.place = PLACE_UNSUPPORTED,
+        }
+    }
+
+    fn long_muldiv(&mut self, op: u16, mnemonic: Mnemonic) {
+        let Some(src) = self.read_effective(op, Size::Long) else {
+            return;
+        };
+        let spec = LongArithmetic::from_word(self.sequencer.words[1]);
+        let high_reg = usize::from(spec.high);
+        let low_reg = usize::from(spec.low);
+        let sr = self.registers.sr;
+        if mnemonic == MulLong {
+            let (high, low, ccr) =
+                muldiv::mul_l(src, self.registers.d[low_reg], spec.signed, spec.wide, sr);
+            muldiv::apply_mul_l(
+                &mut self.registers.d,
+                high_reg,
+                low_reg,
+                high,
+                low,
+                spec.wide,
+            );
+            self.registers.set_ccr(ccr);
+            self.retire();
+            return;
+        }
+        let keep_remainder = spec.wide || spec.high != spec.low;
+        let outcome = muldiv::div_l(
+            self.registers.d[high_reg],
+            self.registers.d[low_reg],
+            src,
+            spec.signed,
+            spec.wide,
+            keep_remainder,
+            sr,
+        );
+        match outcome {
+            Div::Ok { ccr, .. } => {
+                muldiv::apply_div_l(
+                    &mut self.registers.d,
+                    high_reg,
+                    low_reg,
+                    outcome,
+                    keep_remainder,
+                );
+                self.registers.set_ccr(ccr);
+                self.retire();
+            }
+            Div::Overflow { ccr } => {
+                self.registers.set_ccr(ccr);
+                self.retire();
+            }
+            Div::DivideByZero { ccr } => {
+                self.registers.set_ccr(ccr);
+                self.instruction_trap(Vector::ZERO_DIVIDE, Frame::InstructionAddress);
+            }
         }
     }
 

@@ -32,8 +32,8 @@
 //! [`cpu::Cpu::complete_waiting_transfer`], [`cpu::Cpu::autovector_interrupt`],
 //! [`cpu::Cpu::reject_interrupt`] or [`cpu::Cpu::reject_breakpoint`].
 //! It never receives a read or write callback. Dispatch currently covers
-//! [`kernel::data_move`], [`kernel::arith`], [`kernel::logic`], the word
-//! forms in [`kernel::muldiv`], [`exec_bit`], [`exec_bcd`],
+//! [`kernel::data_move`], [`kernel::arith`], [`kernel::logic`],
+//! [`kernel::muldiv`], [`exec_bit`], [`exec_bcd`],
 //! [`exec_control`], [`exec_atomic`], [`exec_sys`],
 //! module calls and returns, and the F-line path without a coprocessor.
 //! [`cpu::Cpu::unanswered_cpu_cycle`] exposes the CPU-space pins during
@@ -89,6 +89,7 @@
 //! - `U-4965`: ones in the reserved bits of a second word.
 //! - `U-4970`: stack frame written by a format error.
 //! - `U-4971`: operand-dependent word multiply and divide timing.
+//! - `U-4972`: operand-dependent long multiply and divide timing.
 //!
 //! # References
 //!
