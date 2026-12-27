@@ -171,6 +171,50 @@ pub struct MovemPlan {
     pub final_base: u32,
 }
 
+impl MovemStep {
+    /// Consume one mask bit and advance the separate address cursor. The
+    /// bus sequencer saves both across grants. The full plans below use
+    /// the same operation without any bus waits.
+    pub(crate) fn next(
+        mask: &mut u16,
+        cursor: &mut u32,
+        size: Size,
+        descending: bool,
+    ) -> Option<Self> {
+        if *mask == 0 {
+            return None;
+        }
+        let [bit, ..] = mask.trailing_zeros().to_le_bytes();
+        *mask &= *mask - 1;
+        let (reg_index, address) = if descending {
+            *cursor = cursor.wrapping_sub(size.bytes());
+            (15 - bit, *cursor)
+        } else {
+            let address = *cursor;
+            *cursor = cursor.wrapping_add(size.bytes());
+            (bit, address)
+        };
+        Some(Self {
+            reg_index,
+            address,
+            value: 0,
+        })
+    }
+
+    /// The base register retains its initial value until the list ends.
+    pub(crate) fn store_value(self, regs: &Registers, size: Size, predec: Option<u8>) -> u32 {
+        let reg = usize::from(self.reg_index & 7);
+        let raw = if self.reg_index < 8 {
+            regs.d[reg]
+        } else if predec == Some(self.reg_index - 8) {
+            regs.a[reg].wrapping_sub(size.bytes())
+        } else {
+            regs.a[reg]
+        };
+        raw & size.mask()
+    }
+}
+
 /// Plans `MOVEM.W/L <list>, <ea>`.
 ///
 /// Pass `predec = Some(n)` for `-(An)` (starting from `regs.a[n]`, using the
@@ -184,87 +228,36 @@ pub fn movem_store_plan(
     predec: Option<u8>,
     regs: &Registers,
 ) -> MovemPlan {
-    let step_bytes = size.bytes();
-    let initial_base = predec.map_or(base_address, |an| regs.a[usize::from(an & 7)]);
-    let mut address = initial_base;
-    let mut steps = [MovemStep {
-        reg_index: 0,
-        address: 0,
-        value: 0,
-    }; 16];
-    let mut count = 0;
-
-    for bit in 0u8..16 {
-        if mask & (1u16 << bit) == 0 {
-            continue;
-        }
-        let reg_index = if predec.is_some() { 15 - bit } else { bit };
-        let transfer_addr = if predec.is_some() {
-            address = address.wrapping_sub(step_bytes);
-            address
-        } else {
-            let current = address;
-            address = address.wrapping_add(step_bytes);
-            current
-        };
-        let raw = if reg_index < 8 {
-            regs.d[usize::from(reg_index)]
-        } else {
-            regs.a[usize::from(reg_index - 8)]
-        };
-        let adjusted = if let Some(base_reg) = predec {
-            if reg_index == 8 + (base_reg & 7) {
-                initial_base.wrapping_sub(step_bytes)
-            } else {
-                raw
-            }
-        } else {
-            raw
-        };
-        steps[count] = MovemStep {
-            reg_index,
-            address: transfer_addr,
-            value: adjusted & size.mask(),
-        };
-        count += 1;
+    let predec = predec.map(|reg| reg & 7);
+    let start = predec.map_or(base_address, |an| regs.a[usize::from(an)]);
+    let mut plan = movem_plan(mask, start, size, predec.is_some());
+    for step in &mut plan.steps[..plan.count] {
+        step.value = step.store_value(regs, size, predec);
     }
-
-    MovemPlan {
-        steps,
-        count,
-        final_base: address,
-    }
+    plan
 }
 
 /// Plans `MOVEM.W/L <ea>, <list>` addresses in ascending `D0..D7, A0..A7` order.
 #[must_use]
 pub fn movem_load_plan(mask: u16, base_address: u32, size: Size) -> MovemPlan {
-    let step_bytes = size.bytes();
-    let mut address = base_address;
+    movem_plan(mask, base_address, size, false)
+}
+
+fn movem_plan(mut mask: u16, mut cursor: u32, size: Size, descending: bool) -> MovemPlan {
     let mut steps = [MovemStep {
         reg_index: 0,
         address: 0,
         value: 0,
     }; 16];
     let mut count = 0;
-
-    for bit in 0u8..16 {
-        if mask & (1u16 << bit) == 0 {
-            continue;
-        }
-        steps[count] = MovemStep {
-            reg_index: bit,
-            address,
-            value: 0,
-        };
-        address = address.wrapping_add(step_bytes);
+    while let Some(step) = MovemStep::next(&mut mask, &mut cursor, size, descending) {
+        steps[count] = step;
         count += 1;
     }
-
     MovemPlan {
         steps,
         count,
-        final_base: address,
+        final_base: cursor,
     }
 }
 

@@ -13,6 +13,7 @@ mod atomic;
 mod cache;
 mod control;
 mod coprocessor;
+mod data_move;
 mod frames;
 mod interrupts;
 mod modules;
