@@ -987,13 +987,13 @@ impl Pokey {
         let mut left = clocks;
         if !init && st.audio.pipeline_empty() {
             while let Some((elapsed, pulses)) = st.timers.advance_slow_visit(st.audctl, left) {
-                if pulses != [false; 4] {
+                if pulses == [false; 4] {
+                    pending += elapsed;
+                } else {
                     // The visit is the first clock, the pulse the fourth.
                     st.noise.advance(false, pending + 4);
                     st.audio.isolated_pulses(pulses, &st.noise, st.audctl);
                     pending = elapsed - 4;
-                } else {
-                    pending += elapsed;
                 }
                 left -= elapsed;
             }
