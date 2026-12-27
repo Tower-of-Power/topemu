@@ -4618,7 +4618,9 @@ dependencies = [
 name = "top-maple"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-state",
+ "top-time",
 ]
 
 [[package]]

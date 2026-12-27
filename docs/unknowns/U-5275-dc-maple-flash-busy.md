@@ -13,4 +13,4 @@ filed_from: "[Maple research](../research/dc/maple.md) (#2908)"
 - **Why it matters** — An early next phase or final status check can change the result of a save.
 - **What the references say** — [R-06, reference 9](../research/dc/maple.md#visual-memory-and-memory-cards) (`single-source`). The US firmware sends an acknowledgement before masking interrupts during programming. The [read capture](../research/dc/maple.md#measurements-from-a-controller-with-vmu-and-jump-pack) does not measure write readiness.
 - **How it could be settled** — Use a dedicated test card and a synthetic file. Vary the gap before the next phase or command 13. Record request and response edges, timeouts, final error flags and readback equality for each gap.
-- **Current implementation choice** — No VMU model yet.
+- **Current implementation choice** — `top-maple::vmu::Vmu` handles consecutive write phases without an extra flash-programming busy lockout beyond Maple frame transport time, while still deferring commit and error reporting until command `0D` (`GetLastError`).

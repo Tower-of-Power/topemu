@@ -3,16 +3,18 @@
 
 use alloc::boxed::Box;
 use alloc::vec;
-use core::fmt;
+use core::{array, fmt};
 
 use top_aica::clock::Clock;
-use top_bus::av::FrameSink;
+use top_bus::av::{AuxSink, FrameSink};
 use top_bus::work::{Serial, Workers};
 use top_dc::board::Board;
 use top_dc::flash_image::{self, Settings};
 use top_dc::{ConsoleProfile, map};
 use top_disc::{DiscSet, LidAction, LidError, MediaFault};
-use top_maple::{Controller, ControllerCondition};
+use top_maple::{
+    Controller, ControllerCondition, VMU_FLASH_LEN, Vmu, VmuButtons, format_default_flash,
+};
 use top_sh7750::cpg::Reset;
 use top_sh7750::{Event, Op, Sh7750};
 use top_state::file::PowerOn;
@@ -20,8 +22,8 @@ use top_state::{MemBlock, MemClass, MemId};
 use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
 
-use crate::console::{Console, Memory};
-use crate::schedule::CORE;
+use crate::console::{Console, Memory, PORTS, SOCKETS};
+use crate::schedule::{self, CORE};
 use crate::state::Parameters;
 
 /// Levels of the mode pins MD7 to MD0 (U-5287): bus master, area 0 as a
@@ -99,6 +101,42 @@ impl fmt::Display for BuildError {
 
 impl core::error::Error for BuildError {}
 
+/// What to mount in a controller expansion socket (`0..2` of port `0..4`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VmuMount<'a> {
+    /// Leave the socket empty and clear its durable memory block.
+    Empty,
+    /// Attach a freshly formatted 128 KiB Visual Memory Unit.
+    Formatted,
+    /// Attach a Visual Memory Unit carrying an existing 128 KiB flash image.
+    Image(&'a [u8]),
+}
+
+/// Why a Visual Memory Unit mount was refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VmuError {
+    /// Port (`0..4`) or expansion socket (`0..2`) is out of range.
+    Socket,
+    /// Supplied flash image has this byte length instead of 128 KiB.
+    FlashSize(usize),
+}
+
+impl fmt::Display for VmuError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Socket => f.write_str("expansion socket is out of range"),
+            Self::FlashSize(size) => {
+                write!(
+                    f,
+                    "the VMU flash has {size} bytes instead of {VMU_FLASH_LEN}"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for VmuError {}
+
 /// Why the machine did not go on. Nothing of the next part has happened.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Halt {
@@ -136,6 +174,8 @@ pub struct Machine {
     pub(crate) next: u64,
     /// When the present step started.
     pub(crate) step: u64,
+    /// Last published run cut reached by this machine.
+    pub(crate) cut: u64,
     /// The tick of the next event. It follows from the rest.
     pub(crate) due: u64,
 }
@@ -202,12 +242,27 @@ impl Machine {
         let mut array = MemBlock::new(id, MemClass::Durable, flash.len());
         let _ = array.write(0, &flash);
         let params = Parameters::new(profile, &boot, &discs, power);
+        let vmu_flash = array::from_fn(|port| {
+            array::from_fn(|socket| {
+                let id = MemId {
+                    path: [
+                        5,
+                        u8::try_from(port + 1).unwrap_or(1),
+                        u8::try_from(socket + 1).unwrap_or(1),
+                        0,
+                    ],
+                    key: 1,
+                };
+                MemBlock::new(id, MemClass::Durable, VMU_FLASH_LEN)
+            })
+        });
         let memory = Memory {
             boot,
             flash: array,
             main: ram(MAIN, map::MAIN_RAM_LEN, power),
             texture: ram(TEXTURE, map::TEXTURE_RAM_LEN, power),
             sound: ram(SOUND, map::SOUND_RAM_LEN, power),
+            vmu_flash,
         };
         let mut machine = Self {
             params,
@@ -215,6 +270,7 @@ impl Machine {
             console: Console::new(profile, memory, discs),
             next: 0,
             step: 0,
+            cut: 0,
             due: 0,
         };
         machine.console.board.clock.set(date);
@@ -283,8 +339,16 @@ impl Machine {
         )?;
         machine.console.take_disc(&self.console.disc);
         machine.refresh(&Serial);
-        for port in 0..self.console.ports.len() {
+        for port in 0..PORTS {
             machine.set_controller(port, self.controller(port));
+            for socket in 0..SOCKETS {
+                if let Some(vmu) = self.vmu(port, socket) {
+                    let flash = self.console.memory.vmu_flash[port][socket].bytes();
+                    let _ = machine.console.memory.vmu_flash[port][socket].write(0, flash);
+                    machine.console.vmus[port][socket] = Some(vmu.power_cycled());
+                    machine.console.vmu_units[port][socket] = self.console.vmu_units[port][socket];
+                }
+            }
         }
         Ok(machine)
     }
@@ -302,6 +366,121 @@ impl Machine {
                 .set_input(input),
             None => *slot = None,
         }
+    }
+
+    /// The Visual Memory Unit docked in `port` (`0..4`), `socket` (`0..2`).
+    #[must_use]
+    pub fn vmu(&self, port: usize, socket: usize) -> Option<&Vmu> {
+        self.console.vmus.get(port)?.get(socket)?.as_ref()
+    }
+
+    /// The 128 KiB flash contents of the docked VMU at `(port, socket)`, if one
+    /// is attached.
+    #[must_use]
+    pub fn vmu_flash(&self, port: usize, socket: usize) -> Option<&[u8]> {
+        self.vmu(port, socket)?;
+        Some(self.console.memory.vmu_flash[port][socket].bytes())
+    }
+
+    /// The ADR-0070 T2 unit tag of the docked VMU at `(port, socket)`, if one
+    /// is attached (`[0; 32]` for an unnamed test unit).
+    #[must_use]
+    pub fn vmu_unit(&self, port: usize, socket: usize) -> Option<[u8; 32]> {
+        self.vmu(port, socket)?;
+        Some(self.console.vmu_units[port][socket])
+    }
+
+    /// Attaches, replaces or detaches an unnamed Visual Memory Unit in `port`
+    /// (`0..4`), `socket` (`0..2`) at the current cut (`ADR-0078`).
+    ///
+    /// # Errors
+    /// Refuses an out-of-range socket or a flash image whose length is not
+    /// [`VMU_FLASH_LEN`].
+    pub fn set_vmu(
+        &mut self,
+        port: usize,
+        socket: usize,
+        mount: VmuMount<'_>,
+    ) -> Result<(), VmuError> {
+        self.set_vmu_at(port, socket, self.cut, [0; 32], mount)
+    }
+
+    /// Attaches or replaces a Visual Memory Unit carrying ADR-0070 T2 unit tag
+    /// `unit` in `port` (`0..4`), `socket` (`0..2`) at the current cut.
+    /// [`VmuMount::Empty`] detaches the socket and clears its tag.
+    ///
+    /// # Errors
+    /// Refuses an out-of-range socket or a flash image whose length is not
+    /// [`VMU_FLASH_LEN`].
+    pub fn insert_vmu(
+        &mut self,
+        port: usize,
+        socket: usize,
+        unit: [u8; 32],
+        mount: VmuMount<'_>,
+    ) -> Result<(), VmuError> {
+        self.set_vmu_at(port, socket, self.cut, unit, mount)
+    }
+
+    pub(crate) fn set_vmu_at(
+        &mut self,
+        port: usize,
+        socket: usize,
+        at: u64,
+        unit: [u8; 32],
+        mount: VmuMount<'_>,
+    ) -> Result<(), VmuError> {
+        if port >= PORTS || socket >= SOCKETS {
+            return Err(VmuError::Socket);
+        }
+        let path = Console::vmu_path(port, socket);
+        let mut clock = self.console.board.clock;
+        clock.run(schedule::crystal_cycles(at).saturating_sub(self.console.schedule.crystal));
+        let date = clock.date().unwrap_or(CivilTime::Y2000);
+        match mount {
+            VmuMount::Empty => {
+                self.console.vmus[port][socket] = None;
+                self.console.vmu_units[port][socket] = [0; 32];
+                let _ = self.console.memory.vmu_flash[port][socket].fill(0, VMU_FLASH_LEN, 0);
+                self.console.aux_audio.discard_path(path);
+                Ok(())
+            }
+            VmuMount::Formatted => {
+                let flash = &mut self.console.memory.vmu_flash[port][socket];
+                let _ = format_default_flash(flash);
+                self.console.vmus[port][socket] = Some(Vmu::power_on(at, date));
+                self.console.vmu_units[port][socket] = unit;
+                self.console.aux_audio.discard_path(path);
+                Ok(())
+            }
+            VmuMount::Image(bytes) => {
+                if bytes.len() != VMU_FLASH_LEN {
+                    return Err(VmuError::FlashSize(bytes.len()));
+                }
+                let flash = &mut self.console.memory.vmu_flash[port][socket];
+                let _ = flash.write(0, bytes);
+                self.console.vmus[port][socket] = Some(Vmu::power_on(at, date));
+                self.console.vmu_units[port][socket] = unit;
+                self.console.aux_audio.discard_path(path);
+                Ok(())
+            }
+        }
+    }
+
+    /// Sets the docked buttons of the Visual Memory Unit at `(port, socket)`.
+    /// Returns `false` if no VMU is attached there.
+    pub fn set_vmu_buttons(&mut self, port: usize, socket: usize, buttons: VmuButtons) -> bool {
+        let Some(vmu) = self
+            .console
+            .vmus
+            .get_mut(port)
+            .and_then(|sockets| sockets.get_mut(socket))
+            .and_then(Option::as_mut)
+        else {
+            return false;
+        };
+        vmu.set_buttons(buttons);
+        true
     }
 
     /// Discs in the set of this launch.
@@ -361,11 +540,59 @@ impl Machine {
         sink: &mut impl FrameSink,
         caller: &mut impl Caller,
     ) -> Result<(), Halt> {
+        self.run_inner(target, sink, &mut (), false, caller)
+    }
+
+    /// Runs to `target` with main picture/sound for `sink` and docked
+    /// auxiliary-part screens/audio for `aux` (`ADR-0078`). The eight durable
+    /// 128 KiB VMU flash blocks are fixed at power-on (`ADR-0070` T6, zero cost
+    /// when unstamped); when no VMU is attached `aux` is never called and no
+    /// auxiliary PCM buffers are allocated or stepped. On `Err`, tentative
+    /// auxiliary output is discarded rather than published into `aux`.
+    ///
+    /// # Errors
+    /// Returns [`Halt`] when the machine cannot go on.
+    pub fn run_with_aux(
+        &mut self,
+        target: Time,
+        sink: &mut impl FrameSink,
+        aux: &mut impl AuxSink,
+        caller: &mut impl Caller,
+    ) -> Result<(), Halt> {
+        self.run_inner(target, sink, aux, true, caller)
+    }
+
+    pub(crate) const fn set_retain_aux(&mut self, retain: bool) {
+        self.console.retain_aux = retain;
+    }
+
+    pub(crate) fn clear_aux_audio(&mut self) {
+        self.console.aux_audio.clear();
+    }
+
+    pub(crate) fn deliver_retained_aux(&mut self, aux: &mut impl AuxSink) {
+        if self.console.has_vmu() {
+            self.console.deliver_aux(aux);
+        }
+        self.console.aux_audio.clear();
+    }
+
+    fn run_inner(
+        &mut self,
+        target: Time,
+        sink: &mut impl FrameSink,
+        aux: &mut impl AuxSink,
+        collect_aux: bool,
+        caller: &mut impl Caller,
+    ) -> Result<(), Halt> {
         if !DcTimebase.is_live(target) {
             return Err(Halt::Horizon);
         }
         let target = Self::normalize(target.edge);
         self.console.pending.wanted = sink.wants_pixels();
+        self.console.aux_audio.clear();
+        let keep_aux = collect_aux || self.console.retain_aux;
+        self.console.aux_collect = keep_aux && self.console.has_vmu();
         let mut result = Ok(());
         while self.next < target && result.is_ok() {
             result = self.part(target, caller.workers());
@@ -388,6 +615,17 @@ impl Machine {
         };
         self.console.sound_to(end);
         self.console.deliver(sink);
+        if self.console.has_vmu() {
+            self.console.advance_vmus(end);
+            if result.is_ok() && collect_aux {
+                self.console.deliver_aux(aux);
+            }
+        }
+        self.cut = self.cut.max(end);
+        self.console.aux_collect = false;
+        if result.is_err() || !self.console.retain_aux {
+            self.console.aux_audio.clear();
+        }
         self.console.pending.wanted = false;
         result
     }

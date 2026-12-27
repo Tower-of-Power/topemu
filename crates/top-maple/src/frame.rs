@@ -119,6 +119,8 @@ pub enum Command {
     GetLastError = 13,
     /// Host: set the condition of a function.
     SetCondition = 14,
+    /// Device: LCD write error (`-6`, US VMU firmware).
+    LcdError = 0xFA,
     /// Device: file error (`-5`).
     FileError = 0xFB,
     /// Device: send the request again (`-4`).
@@ -151,6 +153,7 @@ impl Command {
             12 => Self::BlockWrite,
             13 => Self::GetLastError,
             14 => Self::SetCondition,
+            0xFA => Self::LcdError,
             0xFB => Self::FileError,
             0xFC => Self::RequestResend,
             0xFD => Self::UnknownCommand,

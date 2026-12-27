@@ -6,6 +6,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::array;
 
+use top_bus::DevicePath;
+use top_bus::av::{AuxAudioBuffer, AuxPart, AuxSink};
 use top_bus::work::{Job, Workers};
 use top_dc::board::{Board, Memories};
 use top_dc::{ConsoleProfile, graphics, map};
@@ -14,7 +16,7 @@ use top_gdrom::Motion;
 use top_holly::bus_dma::Channel;
 use top_holly::core_regs::{FB_R_CTRL, FbRCtrl};
 use top_holly::render::Duration;
-use top_maple::Controller;
+use top_maple::{Controller, Vmu};
 use top_pvr2::scene::Snapshot;
 use top_pvr2::series::{Canvas, Series};
 use top_sh7750::chip::{BURST, External, Owed};
@@ -27,6 +29,10 @@ use crate::schedule::{self, Schedule};
 
 /// Channel of the processor's DMA controller that feeds the tile accelerator.
 pub const TA_CHANNEL: usize = 2;
+/// Controller ports on the console.
+pub const PORTS: usize = 4;
+/// Expansion sockets hosted by each controller.
+pub const SOCKETS: usize = 2;
 /// Tiles that one render job draws, and the most jobs in a batch. The result
 /// does not depend on either (crate note 19).
 const JOB_TILES: usize = 4;
@@ -38,6 +44,7 @@ pub struct Memory {
     pub main: MemBlock,
     pub texture: MemBlock,
     pub sound: MemBlock,
+    pub vmu_flash: [[MemBlock; SOCKETS]; PORTS],
 }
 
 impl Memory {
@@ -57,7 +64,10 @@ pub struct Console {
     pub board: Board,
     pub memory: Memory,
     pub profile: ConsoleProfile,
-    pub ports: [Option<Controller>; 4],
+    pub ports: [Option<Controller>; PORTS],
+    pub vmus: [[Option<Vmu>; SOCKETS]; PORTS],
+    /// ADR-0070 T2 unit tags of docked VMUs (zeros when empty or unnamed).
+    pub vmu_units: [[[u8; 32]; SOCKETS]; PORTS],
     pub schedule: Schedule,
     /// The motion of the drive that the schedule waits for.
     pub motion: Option<Motion>,
@@ -72,6 +82,13 @@ pub struct Console {
     pub sound: Sound,
     /// Picture and sound that the host has not taken yet.
     pub pending: Pending,
+    /// Auxiliary speaker PCM produced during the current run interval.
+    pub aux_audio: AuxAudioBuffer,
+    /// Whether the current run collects auxiliary PCM for delivery to an `AuxSink`.
+    pub aux_collect: bool,
+    /// Keeps collected auxiliary PCM across `retain_fault_prefix` replay so the
+    /// retained prefix can be published once after the final cut is committed.
+    pub retain_aux: bool,
     /// Work space of the renderer: its input and its tiles.
     frozen: Vec<u8>,
     canvases: Vec<Canvas>,
@@ -84,7 +101,9 @@ impl Console {
             board: Board::power_on(disc.drive(&discs)),
             memory,
             profile,
-            ports: [None; 4],
+            ports: [None; PORTS],
+            vmus: array::from_fn(|_| array::from_fn(|_| None)),
+            vmu_units: [[[0; 32]; SOCKETS]; PORTS],
             schedule: Schedule::power_on(),
             motion: None,
             discs,
@@ -94,8 +113,57 @@ impl Console {
             beam: Beam::default(),
             sound: Sound::SILENT,
             pending: Pending::default(),
+            aux_audio: AuxAudioBuffer::new(),
+            aux_collect: false,
+            retain_aux: false,
             frozen: vec![0; map::TEXTURE_RAM_LEN as usize],
             canvases: vec![Canvas::default(); JOBS * JOB_TILES],
+        }
+    }
+
+    /// Canonical `ADR-0078` device path for controller `port` (`0..4`),
+    /// expansion `socket` (`0..2`).
+    pub fn vmu_path(port: usize, socket: usize) -> DevicePath {
+        DevicePath {
+            port: u32::try_from(port).unwrap_or(0),
+            sockets: [u8::try_from(socket + 1).unwrap_or(1), 0, 0],
+        }
+    }
+
+    /// Whether any expansion socket currently holds a Visual Memory Unit.
+    pub fn has_vmu(&self) -> bool {
+        self.vmus.iter().flatten().any(Option::is_some)
+    }
+
+    /// Advances every attached VMU to host tick `at` in canonical `(port, socket)`
+    /// order, collecting mono piezo audio when [`Self::aux_collect`] is set.
+    pub fn advance_vmus(&mut self, at: u64) {
+        for (port, sockets) in self.vmus.iter_mut().enumerate() {
+            for (socket, slot) in sockets.iter_mut().enumerate() {
+                if let Some(vmu) = slot {
+                    let path = Self::vmu_path(port, socket);
+                    if self.aux_collect {
+                        vmu.advance_to(path, at, &mut self.aux_audio);
+                    } else {
+                        vmu.advance_to(path, at, &mut ());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Drains buffered auxiliary speaker PCM and delivers canonical screens for
+    /// all attached VMUs in canonical `DevicePath` order (`ADR-0078`).
+    pub fn deliver_aux(&mut self, aux: &mut impl AuxSink) {
+        let _ = self.aux_audio.drain_ordered(|batch| aux.aux_audio(batch));
+        if aux.wants_aux_screens() {
+            for (port, sockets) in self.vmus.iter().enumerate() {
+                for (socket, slot) in sockets.iter().enumerate() {
+                    if let Some(vmu) = slot {
+                        vmu.deliver_screen(Self::vmu_path(port, socket), aux);
+                    }
+                }
+            }
         }
     }
 

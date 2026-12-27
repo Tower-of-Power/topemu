@@ -15,3 +15,7 @@
 4443444b 1 dcff457bd798d4cb
 # AICA v2: per-slot two-pole low-pass filter history and fractional carry.
 44434149 2 4065e416fbeed9e4
+# Board v2: record the published cut tick alongside next/step.
+44434244 2 d2b89d83d24b2174
+# Maple VMU v1: protocol-level Visual Memory Unit state and ADR-0070 unit tag on [5, p, s, 0].
+4443564d 1 62243dbb8b2954e0

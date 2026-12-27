@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The exchange between the Maple host and a controller port (crate quirk 7).
 
+use top_bus::av::AuxPart;
 use top_holly::maple::{NO_RESPONSE, Pattern, Step};
-use top_maple::frame::{Header, MAX_PAYLOAD_WORDS};
+use top_maple::frame::{Address, Header, MAX_PAYLOAD_WORDS};
 use top_maple::{Command, Device};
 use top_state::Pod;
 
-use crate::console::Console;
+use crate::console::{Console, SOCKETS};
 use crate::schedule::{maple_delay, maple_frame, maple_pattern, maple_timeout};
 
 /// What the time in the schedule is spent on.
@@ -78,7 +79,7 @@ impl Console {
                     reply,
                 }),
             ) => {
-                let answered = self.request(port, address, reply);
+                let answered = self.request(port, address, words, reply, at);
                 let (exchange, time) = if let Some(words) = answered {
                     (Exchange::Reply, self.frame(words))
                 } else {
@@ -93,10 +94,22 @@ impl Console {
                 self.board.maple_done();
             }
             (Exchange::Pattern, Some(Step::Line { port, pattern })) => {
-                if pattern == Pattern::Reset
-                    && let Some(controller) = &mut self.ports[usize::from(port & 3)]
-                {
-                    controller.port_reset();
+                if pattern == Pattern::Reset {
+                    let port_idx = usize::from(port & 3);
+                    if let Some(controller) = &mut self.ports[port_idx] {
+                        controller.port_reset();
+                        for (socket, slot) in self.vmus[port_idx].iter_mut().enumerate() {
+                            if let Some(vmu) = slot {
+                                let path = Self::vmu_path(port_idx, socket);
+                                if self.aux_collect {
+                                    vmu.advance_to(path, at, &mut self.aux_audio);
+                                } else {
+                                    vmu.advance_to(path, at, &mut ());
+                                }
+                                vmu.port_reset();
+                            }
+                        }
+                    }
                 }
                 self.board.maple_done();
             }
@@ -106,26 +119,74 @@ impl Console {
         }
     }
 
-    /// Gives the frame at `address` to the device of `port` and stores the
-    /// reply. Returns its words, or `None` when nobody answers.
-    fn request(&mut self, port: u8, address: u32, reply: Option<u32>) -> Option<u32> {
+    /// Gives the frame at `address` (`words` transmitted words including the
+    /// header) to the main device or expansion socket of `port` and stores the
+    /// reply. Returns its words, or `None` when nobody answers or the header's
+    /// payload word count disagrees with the transmitted descriptor length.
+    fn request(
+        &mut self,
+        port: u8,
+        address: u32,
+        words: u32,
+        reply: Option<u32>,
+        at: u64,
+    ) -> Option<u32> {
+        let port_idx = usize::from(port & 3);
         let header = Header::from_word(self.load(address, 0));
-        let device = self.ports[usize::from(port & 3)].as_mut()?;
-        if !header.recipient.is_main() || header.recipient.port() != port {
+        if header.recipient.port() != port || self.ports[port_idx].is_none() {
+            return None;
+        }
+        let transmitted = usize::try_from(words.saturating_sub(1))
+            .unwrap_or(0)
+            .min(MAX_PAYLOAD_WORDS);
+        if transmitted != usize::from(header.words) {
             return None;
         }
         let mut payload = [0; MAX_PAYLOAD_WORDS];
-        let payload = &mut payload[..usize::from(header.words)];
+        let payload = &mut payload[..transmitted];
         for (at, word) in (address + 4..).step_by(4).zip(&mut *payload) {
             *word = self.board.read32(at, &mut self.memory.lend());
         }
         let mut data = [0; MAX_PAYLOAD_WORDS];
-        let answer = device.request(header.command, payload, &mut data);
+        let (answer, sender_mask) = if header.recipient.is_main() && header.recipient.sockets() == 0
+        {
+            let mut occupied = 0u8;
+            for (socket, slot) in self.vmus[port_idx].iter().enumerate() {
+                if slot.is_some() {
+                    occupied |= 1 << socket;
+                }
+            }
+            let controller = self.ports[port_idx].as_mut()?;
+            (
+                controller.request(header.command, payload, &mut data),
+                occupied,
+            )
+        } else {
+            let socket = header.recipient.socket_index()?;
+            let socket_idx = usize::from(socket);
+            if socket_idx >= SOCKETS {
+                return None;
+            }
+            let path = Self::vmu_path(port_idx, socket_idx);
+            let collect = self.aux_collect;
+            let vmu = self.vmus[port_idx][socket_idx].as_mut()?;
+            if collect {
+                vmu.advance_to(path, at, &mut self.aux_audio);
+            } else {
+                vmu.advance_to(path, at, &mut ());
+            }
+            let flash = &mut self.memory.vmu_flash[port_idx][socket_idx];
+            (
+                vmu.request_with_flash(header.command, payload, &mut data, flash),
+                0,
+            )
+        };
         if answer.command == Command::NoResponse {
             return None;
         }
-        let first = header.reply(answer.command, answer.words).to_word();
-        self.store(reply, 0, first);
+        let mut reply_header = header.reply(answer.command, answer.words);
+        reply_header.sender = Address(reply_header.sender.0 | sender_mask);
+        self.store(reply, 0, reply_header.to_word());
         for (n, &word) in (1..).zip(&data[..usize::from(answer.words)]) {
             self.store(reply, n, word);
         }

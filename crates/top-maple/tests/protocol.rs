@@ -48,6 +48,7 @@ fn command_codes() {
         (Command::UnknownCommand, -3),
         (Command::RequestResend, -4),
         (Command::FileError, -5),
+        (Command::LcdError, -6),
         (Command::SetCondition, 14),
     ] {
         assert_eq!(command.to_byte().cast_signed(), code);

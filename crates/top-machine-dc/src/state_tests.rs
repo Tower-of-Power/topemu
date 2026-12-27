@@ -211,6 +211,76 @@ fn aica_filter_history_survives_save_and_restore() {
 }
 
 #[test]
+fn vmu_scalars_and_validation_survive_save_and_restore() {
+    use top_bus::DevicePath;
+    use top_bus::av::AuxPart;
+    use top_maple::VmuButtons;
+
+    use crate::VmuMount;
+
+    let mut dc = machine(ConsoleProfile::default(), 0x1B, 0);
+    let unit_a = [0xAA; 32];
+    let unit_b = [0xBB; 32];
+    dc.set_controller(0, Some(top_maple::ControllerCondition::idle()));
+    dc.insert_vmu(0, 0, unit_a, VmuMount::Formatted).unwrap();
+    assert!(dc.set_vmu_buttons(0, 0, VmuButtons(!(VmuButtons::A | VmuButtons::UP))));
+
+    let cut = Time::dc(Machine::normalize(20 * SAMPLE));
+    dc.run_until(cut).unwrap();
+    let path = DevicePath {
+        port: 0,
+        sockets: [1, 0, 0],
+    };
+    let expected_screen = dc.vmu(0, 0).unwrap().screen(path).digest().unwrap();
+    let saved = dc.scalars();
+    Machine::validate_cut(&saved, dc.config(), cut).unwrap();
+
+    // A VMU scalar whose `at` disagrees with the cut must be refused.
+    let mut wrong_cut = saved;
+    wrong_cut.vmu_1_1 = Some(VmuScalars {
+        vmu: VmuState::power_on(0, CivilTime::Y2000),
+        unit: unit_a,
+    });
+    assert!(Machine::validate_cut(&wrong_cut, dc.config(), cut).is_err());
+
+    // ADR-0070 T2–T3: `admits_file` enforces matching unit tags across all sockets.
+    assert_eq!(dc.admits_file(&saved), Ok(()));
+    dc.insert_vmu(0, 0, unit_b, VmuMount::Formatted).unwrap();
+    assert_eq!(
+        dc.admits_file(&saved),
+        Err(StateError::IncompatibleOption(OTHER_VMU))
+    );
+    dc.set_vmu(0, 0, VmuMount::Empty).unwrap();
+    assert_eq!(
+        dc.admits_file(&saved),
+        Err(StateError::IncompatibleOption(OTHER_VMU))
+    );
+
+    // Hot-plugging into a restored empty configuration with `next > cut` anchors to `cut`.
+    let mut empty_machine = machine(ConsoleProfile::default(), 0x1B, 0);
+    empty_machine.run_until(cut).unwrap();
+    empty_machine.next = cut.edge + 2 * CORE;
+    let empty_saved = empty_machine.scalars();
+    Machine::validate_cut(&empty_saved, empty_machine.config(), cut).unwrap();
+    let mut restored_empty = machine(ConsoleProfile::default(), 0x1B, 0);
+    restored_empty.load_scalars(&empty_saved);
+    restored_empty.set_vmu(0, 0, VmuMount::Formatted).unwrap();
+    assert_eq!(restored_empty.vmu(0, 0).unwrap().state().at(), cut.edge);
+    Machine::validate_cut(&restored_empty.scalars(), restored_empty.config(), cut).unwrap();
+
+    // Restore scalars and verify VMU, buttons, unit tag and screen return identically.
+    dc.load_scalars(&saved);
+    assert_eq!(dc.vmu_unit(0, 0), Some(unit_a));
+    assert!(dc.vmu(0, 1).is_none());
+    let restored = dc.vmu(0, 0).unwrap();
+    assert_eq!(
+        restored.buttons(),
+        VmuButtons(!(VmuButtons::A | VmuButtons::UP) | 0xC0)
+    );
+    assert_eq!(restored.screen(path).digest(), Some(expected_screen));
+}
+
+#[test]
 fn an_impossible_state_is_refused() {
     let machine = stock();
     let check = |cut, change: fn(&mut Scalars)| {
@@ -219,11 +289,15 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::dc(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 13] = [
+    let refused: [fn(&mut Scalars); 14] = [
         |s| s.board.model[0] += 1,
         |s| s.board.next = 1,
         |s| s.board.next = LONGEST_STEP * CORE,
         |s| s.board.step = CORE,
+        |s| {
+            s.board.step = CORE;
+            s.board.next = CORE;
+        },
         |s| s.board.schedule.sample = SAMPLE - 1,
         |s| s.board.schedule.sample = 2 * SAMPLE,
         |s| s.board.schedule.raster = 1,
