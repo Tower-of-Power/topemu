@@ -366,6 +366,7 @@ impl Scalars {
         board.code = CodeWindow::NONE;
         let cartridge = &mut board.cartridge;
         cartridge.now = s.clock;
+        cartridge.karnak_ahead = 0;
         cartridge.registers = self.mapper;
         if let Some((_, eeprom)) = &mut cartridge.eeprom {
             eeprom.latches = self.save;

@@ -62,18 +62,21 @@ fn wswan_tables_identities_and_files() {
             0x7a6c_ef72_8c57_ef26,
             [
                 (
-                    0xc21e_4c73_5104_9602_f2af_bc27_3170_33d3,
-                    0xdb06_cf60_b091_6f99,
+                    0xa6c4_8a3a_f3bc_1d24_802b_ab3e_02cb_4a54,
+                    0x4bee_7157_fadf_040b,
                 ),
                 (
-                    0x4658_89f4_e1b4_209d_d566_7e5c_42b7_9f08,
-                    0x76d4_614d_f317_ae75,
+                    0x6dfe_de41_5449_a4dc_7b70_9fbe_557d_c7be,
+                    0x5874_2acd_83a1_e940,
                 ),
                 (
-                    0x97ed_62d6_45ec_dcfe_7fc1_554f_0065_6eef,
-                    0x9782_2c38_e401_b43a,
+                    0x505f_6a9b_4e2a_61e8_8de2_4fab_70fc_ca67,
+                    0xfe63_6967_518f_b89d,
                 ),
-                (0, 0),
+                (
+                    0x0adb_84b1_aff9_54c2_ed67_780d_4cea_d70b,
+                    0x6622_5512_6797_c471,
+                ),
             ],
         )
     );

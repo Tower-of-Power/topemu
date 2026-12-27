@@ -140,6 +140,9 @@ pub struct Cartridge {
     pub(crate) flash: Option<(Flash, MemBlock)>,
     /// Processor clocks from power-on to the start of the current step.
     pub(crate) now: u64,
+    /// Clocks already consumed by KARNAK inside the current processor step via
+    /// mid-step port catch-up; always zero at every step boundary.
+    pub(crate) karnak_ahead: u32,
 }
 
 /// Registers of the mapper chip.
@@ -255,6 +258,7 @@ impl Cartridge {
             rtc: Interface::new((mapper == Mapper::Bandai2003).then(new_clock)),
             flash: None,
             now: 0,
+            karnak_ahead: 0,
         }
     }
 
@@ -308,17 +312,33 @@ impl Cartridge {
         let _ = self.advance_with_pulse(clocks);
     }
 
+    /// Advances the KARNAK timer to `self.now + clock` within the current step
+    /// before a timed port access, returning `true` if a timer expiration
+    /// occurred in that sub-interval.
+    pub(crate) fn catch_up_karnak(&mut self, clock: u32) -> bool {
+        if !self.is_karnak() || clock <= self.karnak_ahead {
+            return false;
+        }
+        let divider = u64::from(timing::CARTRIDGE_CLOCK_DIVIDER);
+        let from = self.now + u64::from(self.karnak_ahead);
+        let to = self.now + u64::from(clock);
+        self.karnak_ahead = clock;
+        let cart_ticks = to / divider - from / divider;
+        self.registers.karnak.advance_cart_clocks(cart_ticks)
+    }
+
     /// Lets `clocks` processor clocks pass and reports whether a KARNAK timer
-    /// expiration pulse occurred during the interval.
+    /// expiration pulse occurred during the remaining interval of the step.
     pub(crate) fn advance_with_pulse(&mut self, clocks: u32) -> bool {
-        let before = self.now;
+        let from = self.now + u64::from(self.karnak_ahead);
         self.now += u64::from(clocks);
+        self.karnak_ahead = self.karnak_ahead.saturating_sub(clocks);
         let mut pulsed = false;
         if self.is_2003() {
             self.rtc.run(self.now);
-        } else if self.is_karnak() {
+        } else if self.is_karnak() && self.now > from {
             let divider = u64::from(timing::CARTRIDGE_CLOCK_DIVIDER);
-            let cart_ticks = self.now / divider - before / divider;
+            let cart_ticks = self.now / divider - from / divider;
             pulsed = self.registers.karnak.advance_cart_clocks(cart_ticks);
         }
         if let Some((flash, content)) = &mut self.flash {

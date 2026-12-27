@@ -1326,6 +1326,63 @@ fn karnak_multi_cycle_step_does_not_drop_short_timer_pulse() {
     assert_eq!(board.port_in(0xB4, 0), 0x00);
 }
 
+/// Mid-step writes to `0xD6` and `0xB6` synchronize KARNAK's timer to the
+/// access's clock offset so prior expirations are preserved and pre-enable
+/// clock edges are not counted.
+#[test]
+fn karnak_mid_step_control_writes_and_irq_acknowledge_order() {
+    let make_board = || {
+        let rom = vec![0u8; ROM_BYTES].into_boxed_slice();
+        Board::new(
+            Model::Aswan,
+            Cartridge::new(rom, Mapper::Karnak, SaveType::None),
+            None,
+        )
+    };
+
+    // Disable at clock offset 7 (now=15 -> clock 22) must preserve the clock-16 expiration.
+    let mut b1 = make_board();
+    write_ports(&mut b1, &[(0xB2, 0x04), (0xD6, 0x80)]);
+    b1.advance(15);
+    assert_eq!(b1.port_in(0xB4, 0), 0x00);
+    b1.port_out(0xD6, 0x00, 7);
+    b1.advance(7);
+    assert_eq!(b1.port_in(0xB4, 0), 0x04);
+    assert!(!b1.cartridge.interrupt());
+    b1.port_out(0xB6, 0x04, 0);
+    assert_eq!(b1.port_in(0xB4, 0), 0x00);
+
+    // Enable at clock offset 7 (now=15 -> clock 22) must not consume the clock-16 edge.
+    let mut b2 = make_board();
+    b2.port_out(0xB2, 0x04, 0);
+    b2.advance(15);
+    b2.port_out(0xD6, 0x80, 7);
+    b2.advance(7);
+    assert_eq!(b2.cartridge.karnak().unwrap().timer_counter(), 2);
+    assert_eq!(b2.port_in(0xB4, 0), 0x00);
+    b2.advance(9); // clock 31: 1 edge crossed (at 24), counter -> 1
+    assert_eq!(b2.port_in(0xB4, 0), 0x00);
+    b2.advance(1); // clock 32: 2nd edge crossed -> fires
+    assert_eq!(b2.port_in(0xB4, 0), 0x04);
+
+    // Mid-step 0xB6 acknowledge after the [16, 24) pulse clears it cleanly;
+    // mid-step 0xB6 inside [16, 24) re-latches because the level line still holds.
+    let mut b3 = make_board();
+    write_ports(&mut b3, &[(0xB2, 0x04), (0xD6, 0x80)]);
+    b3.advance(15);
+    b3.port_out(0xB6, 0x04, 10); // clock 25 (past [16, 24))
+    b3.advance(10);
+    assert_eq!(b3.port_in(0xB4, 0), 0x00);
+
+    let mut b4 = make_board();
+    write_ports(&mut b4, &[(0xB2, 0x04), (0xD6, 0x80)]);
+    b4.advance(15);
+    b4.port_out(0xB6, 0x04, 5); // clock 20 (inside [16, 24))
+    b4.advance(10); // ends at clock 25
+    assert_eq!(b4.port_in(0xB4, 0), 0x04);
+    assert!(!b4.cartridge.interrupt());
+}
+
 /// A V30MZ program services KARNAK timer interrupts, decodes ADPCM nibbles
 /// through `0xD8`/`0xD9` into Channel 2 voice mode, and stops cleanly when
 /// clearing `0xD6` bit 7.

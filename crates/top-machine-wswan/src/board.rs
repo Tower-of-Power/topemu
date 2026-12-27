@@ -341,6 +341,16 @@ impl Board {
         true
     }
 
+    fn catch_up_karnak(&mut self, clock: u32) {
+        if self.cartridge.catch_up_karnak(clock) {
+            self.irq.raise(Source::Cartridge);
+        }
+        if self.cartridge.mapper == top_wswan::cart::Mapper::Karnak {
+            self.irq
+                .set_level(Source::Cartridge, self.cartridge.interrupt());
+        }
+    }
+
     fn advance_units(&mut self, clocks: u32, linked: bool) {
         if self.cartridge.advance_with_pulse(clocks) {
             self.irq.raise(Source::Cartridge);
@@ -539,9 +549,15 @@ impl Board {
             0xA9 => (self.hblank_timer.counter() >> 8) as u8,
             0xAA => self.vblank_timer.counter() as u8,
             0xAB => (self.vblank_timer.counter() >> 8) as u8,
-            port::IRQ_VECTOR => self.irq.read_vector(),
+            port::IRQ_VECTOR => {
+                self.catch_up_karnak(clock);
+                self.irq.read_vector()
+            }
             port::IRQ_ENABLE => self.irq.enable(),
-            port::IRQ_STATUS => self.irq.pending(),
+            port::IRQ_STATUS => {
+                self.catch_up_karnak(clock);
+                self.irq.pending()
+            }
             port::KEYS => keys::read(self.key_select, self.held),
             port::SERIAL_DATA => self.serial.receive_buffer(),
             port::SERIAL_CONTROL => self.serial.status().0,
@@ -649,9 +665,15 @@ impl Board {
             0xA9 => (self.hblank_timer.counter() >> 8) as u8,
             0xAA => self.vblank_timer.counter() as u8,
             0xAB => (self.vblank_timer.counter() >> 8) as u8,
-            port::IRQ_VECTOR => self.irq.read_vector(),
+            port::IRQ_VECTOR => {
+                self.catch_up_karnak(clock);
+                self.irq.read_vector()
+            }
             port::IRQ_ENABLE => self.irq.enable(),
-            port::IRQ_STATUS => self.irq.pending(),
+            port::IRQ_STATUS => {
+                self.catch_up_karnak(clock);
+                self.irq.pending()
+            }
             port::KEYS => keys::read(self.key_select, self.held),
             port::SERIAL_DATA => {
                 let value = self.serial.read_data();
@@ -701,8 +723,18 @@ impl Board {
             0xA6 => self.vblank_timer.write_reload(false, value),
             0xA7 => self.vblank_timer.write_reload(true, value),
             port::IRQ_VECTOR => self.irq.write_base(value),
-            port::IRQ_ENABLE => self.irq.write_enable(value),
-            port::IRQ_ACKNOWLEDGE => self.irq.acknowledge(value),
+            port::IRQ_ENABLE => {
+                if value & Source::Cartridge.mask() != 0 {
+                    self.catch_up_karnak(clock);
+                }
+                self.irq.write_enable(value);
+            }
+            port::IRQ_ACKNOWLEDGE => {
+                if value & Source::Cartridge.mask() != 0 {
+                    self.catch_up_karnak(clock);
+                }
+                self.irq.acknowledge(value);
+            }
             port::KEYS => self.key_select = value & 0x70,
             port::SERIAL_DATA => {
                 self.serial.write_data(value, self.serial_test());
@@ -1015,6 +1047,9 @@ impl Bus for Board {
         match map::port_owner(number) {
             PortOwner::Soc => self.soc_write(index, value, clock),
             PortOwner::Cartridge => {
+                if index == port::CART_KARNAK_TIMER {
+                    self.catch_up_karnak(clock);
+                }
                 self.cartridge.write_port(index, value, clock);
                 if index == port::CART_KARNAK_TIMER {
                     self.irq
