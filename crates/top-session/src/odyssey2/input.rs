@@ -9,8 +9,8 @@
 //! | --- | --- |
 //! | `Pad`, port 0 | left joystick: directions, and B or A for the button |
 //! | `Pad`, port 1 | right joystick |
-//! | `Keys`, `DevicePath::CONSOLE` | matrix keys (`row * 8 + column`) and RESET (`48`) |
-//! | `ScKeyboard` (frozen, legacy recordings) | matrix rows 0..6 and RESET |
+//! | `Keys`, `DevicePath::CONSOLE` | matrix and RESET (48), including Videopac+ RETURN (64) |
+//! | `ScKeyboard` (frozen, legacy recordings) | base rows 0..6 and RESET, extra rows released |
 //! | `Reset(Soft)` | RESET key |
 //!
 //! `Keys` is the declared keyboard event (ADR-0067 §10). `ScKeyboard` remains
@@ -28,7 +28,10 @@ use top_host_api::{
     OptionCategory, OptionDef, OptionSet, OptionValue, PortDevice, PortSet, Time, keys::admit_keys,
 };
 
-use super::{Odyssey2Session, keys::ODYSSEY2_RESET};
+use super::{
+    Odyssey2Session,
+    keys::{ODYSSEY2_RESET, PLUS_KEYS},
+};
 
 /// The only device of both ports.
 pub const ODYSSEY2_JOYSTICK: u32 = 1;
@@ -111,10 +114,21 @@ impl Odyssey2Session {
         down: KeySet,
     ) -> Result<(), EventError> {
         admit_keys(&*self, self.cut(), at, path, &down)?;
+        self.apply_keys(down)
+    }
+
+    fn apply_keys(&mut self, down: KeySet) -> Result<(), EventError> {
         for key in Key::ALL {
             self.system
                 .odyssey2_set_key(key, down.contains(key.code()))
                 .map_err(|_| EventError::Refused)?;
+        }
+        if self.system.machine().plus_board().is_some() {
+            for &(contact, spec) in &PLUS_KEYS {
+                self.system
+                    .odyssey2_set_plus_key(contact, down.contains(spec.code))
+                    .map_err(|_| EventError::Refused)?;
+            }
         }
         let reset = down.contains(ODYSSEY2_RESET);
         // The key acts when it goes down.
@@ -127,24 +141,22 @@ impl Odyssey2Session {
 
     fn keyboard(&mut self, rows: &[u16; 7], reset: bool) -> Result<(), EventError> {
         let mut wired = [0; 7];
+        let mut down = KeySet::EMPTY;
         for key in Key::ALL {
-            wired[usize::from(key.row())] |= 1 << key.column();
+            let row = usize::from(key.row());
+            let bit = 1 << key.column();
+            wired[row] |= bit;
+            if rows[row] & bit != 0 {
+                down = down.with(key.code());
+            }
         }
         if rows.iter().zip(wired).any(|(row, keys)| row & !keys != 0) {
             return Err(EventError::Unsupported);
         }
-        for key in Key::ALL {
-            let down = rows[usize::from(key.row())] & (1 << key.column()) != 0;
-            self.system
-                .odyssey2_set_key(key, down)
-                .map_err(|_| EventError::Refused)?;
+        if reset {
+            down = down.with(ODYSSEY2_RESET);
         }
-        // The key acts when it goes down.
-        if reset && !self.held.reset {
-            self.press_reset()?;
-        }
-        self.held.reset = reset;
-        Ok(())
+        self.apply_keys(down)
     }
 
     pub(super) fn press_reset(&mut self) -> Result<(), EventError> {
@@ -195,7 +207,14 @@ impl PortSet for Odyssey2Session {
     }
 
     fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
-        (path == DevicePath::CONSOLE).then_some(&super::KEYBOARD)
+        if path != DevicePath::CONSOLE {
+            return None;
+        }
+        if self.system.machine().plus_board().is_some() {
+            Some(&super::PLUS_KEYBOARD)
+        } else {
+            Some(&super::KEYBOARD)
+        }
     }
 
     fn key_state(&self, path: DevicePath) -> Option<KeySet> {
@@ -205,6 +224,13 @@ impl PortSet for Odyssey2Session {
         for key in Key::ALL {
             if keyboard.pressed(key) {
                 set = set.with(key.code());
+            }
+        }
+        if let Some(board) = self.system.machine().plus_board() {
+            for &(contact, spec) in &PLUS_KEYS {
+                if board.pressed(contact) {
+                    set = set.with(spec.code);
+                }
             }
         }
         if self.held.reset {

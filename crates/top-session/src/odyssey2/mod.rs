@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Odyssey², Videopac G7000, C52 and Brazilian Odyssey host session: one
+//! Odyssey², Videopac, C52, Brazilian Odyssey and Videopac+ host session: one
 //! field per frame, two joysticks, the keyboard, and state files at a field
 //! boundary (ADR-0048).
 //!
@@ -16,9 +16,9 @@
 //!   program runs, and the program can write over it in the same field. A ROM
 //!   code changes what the cartridge answers. A state file holds neither: it
 //!   holds the bytes that RAM codes left, and loads whatever codes are active.
-//! - **ROMs.** [`Odyssey2Boot::original`] accepts only the dumps the model
-//!   needs, by content. The session itself runs whatever its boot holds, so
-//!   that tests can use programs of our own.
+//! - **ROMs.** [`Odyssey2Boot::original`] and [`VideopacPlusBoot::original`]
+//!   check board ROMs by content. The session itself runs whatever its boot
+//!   holds, so that tests can use programs of our own.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU16, NonZeroU64};
@@ -26,8 +26,7 @@ use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{
     Slot, System, av,
     odyssey2::{
-        CartridgePort, FieldTarget, HBLANK_START, LAST_PICTURE_LINE, Machine, Odyssey2,
-        Odyssey2Ext, VideoStandard,
+        FieldTarget, HBLANK_START, LAST_PICTURE_LINE, Machine, Odyssey2, Odyssey2Ext, VideoStandard,
     },
 };
 use top_host_api::{
@@ -57,9 +56,10 @@ mod tests;
 mod video_log;
 mod video_view;
 
-pub use boot::{Odyssey2Boot, Odyssey2Rom, Odyssey2RomError};
+use boot::Boot;
+pub use boot::{Odyssey2Boot, Odyssey2Rom, Odyssey2RomError, VideopacPlusBoot};
 pub use input::{ODYSSEY2_JOYSTICK, ODYSSEY2_SWAP_JOYSTICKS_KEY, option_schema};
-pub use keys::KEYBOARD;
+pub use keys::{KEYBOARD, PLUS_KEYBOARD};
 
 const MAGIC: &[u8; 8] = b"TOPODY2\x01";
 /// Size of the picture, in half dots and lines.
@@ -69,8 +69,8 @@ const LINES: u16 = LAST_PICTURE_LINE + 1;
 /// of the longest line.
 const FIELD_LINES: usize = 314;
 const LINE_CODES: usize = 456;
-/// The surface is allocated in cells of six ticks. This many ticks make room
-/// for every half dot, which has three or five.
+/// Allocate one cell per half dot in the surface's six-tick allocation units.
+/// The native aperture uses the board's actual period, up to 29,555 ticks.
 const SURFACE: [NonZeroU16; 2] = [
     NonZeroU16::new(COLUMNS * 6).unwrap(),
     NonZeroU16::new(LINES).unwrap(),
@@ -93,7 +93,7 @@ const CAPS: SessionCaps = SessionCaps {
 pub struct Odyssey2Session {
     system: System<Odyssey2>,
     recovery: Box<Slot<Machine>>,
-    boot: Odyssey2Boot,
+    boot: Boot,
     instance: NonZeroU64,
     capture: Capture,
     surface: Surface,
@@ -117,7 +117,22 @@ impl Odyssey2Session {
     /// # Errors
     /// Returns the kernel's error for a state layout it cannot represent.
     pub fn boot(boot: Odyssey2Boot, instance: NonZeroU64) -> Result<Self, top_state::StateError> {
-        let system = power_on(&boot, instance)?;
+        Self::start(Boot::Base(boot), instance)
+    }
+
+    /// Power on a Videopac+ G7400 or Jopac with both character generators.
+    ///
+    /// # Errors
+    /// Returns the kernel's error for a state layout it cannot represent.
+    pub fn boot_plus(
+        boot: VideopacPlusBoot,
+        instance: NonZeroU64,
+    ) -> Result<Self, top_state::StateError> {
+        Self::start(Boot::Plus(boot), instance)
+    }
+
+    fn start(boot: Boot, instance: NonZeroU64) -> Result<Self, top_state::StateError> {
+        let system = boot.power_on(instance)?;
         let period = half_dot(&system);
         let mut surface = Surface::new(SURFACE[0], SURFACE[1], aspect(&system));
         surface.set_native_aperture(period, period * usize::from(COLUMNS));
@@ -247,7 +262,7 @@ impl Odyssey2Session {
             .zip(pcm.digest())
             .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
         self.capture.projected.clear();
-        let info = crate::project(&captured, &mut self.capture.projected);
+        let info = crate::project_in_domain(&captured, &mut self.capture.projected, from.domain);
         self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
         self.debugger.expire_step(field.target, &mut stop);
         if let Some(stop) = &mut stop {
@@ -332,24 +347,8 @@ const fn check_context(context: StateContext) -> Result<(), StateError> {
     }
 }
 
-fn power_on(
-    boot: &Odyssey2Boot,
-    instance: NonZeroU64,
-) -> Result<System<Odyssey2>, top_state::StateError> {
-    Odyssey2::power_on(
-        boot.model,
-        boot.firmware.clone(),
-        boot.characters,
-        CartridgePort {
-            voice: boot.voice.clone(),
-            cartridge: boot.cartridge.clone(),
-        },
-        instance,
-    )
-}
-
 fn half_dot(system: &System<Odyssey2>) -> usize {
-    usize::try_from(system.machine().timebase().half_dot()).expect("a few ticks")
+    usize::try_from(system.machine().timebase().half_dot()).expect("at most 29,555 ticks")
 }
 
 /// Shape of the picture. A cell is square at 135/22 MHz on a 60 Hz raster
@@ -496,7 +495,10 @@ impl CoreSession for Odyssey2Session {
         if kind == ResetKind::Soft {
             return self.press_reset();
         }
-        self.system = power_on(&self.boot, self.instance).map_err(|_| EventError::Refused)?;
+        self.system = self
+            .boot
+            .power_on(self.instance)
+            .map_err(|_| EventError::Refused)?;
         cheats::install(&mut self.system, &self.cheats);
         *self.recovery = self.system.slot();
         self.held = input::Held::default();
