@@ -13,12 +13,12 @@ use top_content::{
     Family,
     firmware::{
         Folder, Slot, images,
-        odyssey2::{self as firmware, VOICE_SLOTS, firmware_slot},
+        odyssey2::{self as firmware, firmware_slot},
     },
     odyssey2,
 };
 pub use top_core::odyssey2::{Board, CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, Model};
-use top_core::odyssey2::{Cartridge, LaunchError, SpeechRomLength};
+use top_core::odyssey2::{Cartridge, ConsoleModel, LaunchError, SpeechRomLength};
 use top_host_api::{
     AchievementMemory, CoreSession, DevicePath, EnhancementClass, FrameRef, HostEvent,
     HostEventKind, OptionDef, OptionValue, PortSet, StateError, Time,
@@ -469,15 +469,11 @@ impl FamilyStart for Start {
 
     fn facts(&self) -> StartFacts {
         let voice = self.boot.voice.is_some();
-        let console = [firmware_slot(self.boot.model), Slot::Odyssey2Characters];
-        let module = VOICE_SLOTS.into_iter().filter(|_| voice);
         StartFacts {
             model: Some(model_name(self.boot.model)),
             modules: voice.then_some("The Voice").into_iter().collect(),
             // The ROMs are taken by content, so a log names them the same way.
-            firmware: console
-                .into_iter()
-                .chain(module)
+            firmware: firmware::slots(ConsoleModel::Base(self.boot.model), voice)
                 .map(|slot| (image(slot), None))
                 .collect(),
         }

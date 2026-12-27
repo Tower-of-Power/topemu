@@ -34,8 +34,8 @@
 //! Slots       Tmss, Mars68k/Master/Slave, CdUsa, CdEurope, CdJapan, Svp,
 //!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot, GbaBios,
 //!             GamecomInternal, GamecomSystem,
-//!             Odyssey2Firmware, C52Firmware, Odyssey2Characters,
-//!             VoiceInternal, VoiceSpeech,
+//!             Odyssey2Firmware, C52Firmware, G7400Firmware, JopacFirmware,
+//!             Odyssey2Characters, Ef9341Characters, VoiceInternal, VoiceSpeech,
 //!             IntvExec, IntvSearsExec, IntvTwoExec, IntvGrom, IntvSpeech,
 //!             PsxJapan, PsxAmerica, PsxEurope,
 //!             ChannelfFirst, ChannelfSecond,
@@ -387,8 +387,14 @@ pub enum Slot {
     Odyssey2Firmware,
     /// Processor ROM of the Videopac C52.
     C52Firmware,
-    /// Character ROM inside the video chip of all four consoles.
+    /// Processor ROM of the Videopac+ G7400.
+    G7400Firmware,
+    /// Processor ROM of the Brandt Jopac JO7400.
+    JopacFirmware,
+    /// Character ROM inside the 8244 or 8245 of every console.
     Odyssey2Characters,
+    /// Second character generator of the G7400 and Jopac.
+    Ef9341Characters,
     /// ROM inside the speech processor of The Voice.
     VoiceInternal,
     /// Serial speech ROM of The Voice.
@@ -473,7 +479,10 @@ impl Slot {
         Self::GamecomSystem,
         Self::Odyssey2Firmware,
         Self::C52Firmware,
+        Self::G7400Firmware,
+        Self::JopacFirmware,
         Self::Odyssey2Characters,
+        Self::Ef9341Characters,
         Self::VoiceInternal,
         Self::VoiceSpeech,
         Self::IntvExec,
@@ -524,7 +533,10 @@ impl Slot {
             Self::GamecomSystem => "gamecom-system",
             Self::Odyssey2Firmware => "odyssey2-firmware",
             Self::C52Firmware => "odyssey2-c52-firmware",
+            Self::G7400Firmware => "odyssey2-g7400-firmware",
+            Self::JopacFirmware => "odyssey2-jopac-firmware",
             Self::Odyssey2Characters => "odyssey2-characters",
+            Self::Ef9341Characters => "odyssey2-ef9341-characters",
             Self::VoiceInternal => "odyssey2-voice-processor",
             Self::VoiceSpeech => "odyssey2-voice-speech",
             Self::IntvExec => "intv-exec",
@@ -571,8 +583,12 @@ impl Slot {
             Self::A8XegsCombined => a8::COMBINED_LEN as u64,
             Self::GamecomInternal => gamecom::INTERNAL_LEN,
             Self::GamecomSystem => gamecom::SYSTEM_LEN,
-            Self::Odyssey2Firmware | Self::C52Firmware => odyssey2::FIRMWARE_LEN as u64,
+            Self::Odyssey2Firmware
+            | Self::C52Firmware
+            | Self::G7400Firmware
+            | Self::JopacFirmware => odyssey2::FIRMWARE_LEN as u64,
             Self::Odyssey2Characters => odyssey2::CHARACTER_ROM_LEN as u64,
+            Self::Ef9341Characters => odyssey2::EF_CHARACTER_ROM_LEN as u64,
             Self::VoiceInternal => odyssey2::VOICE_INTERNAL_LEN as u64,
             Self::VoiceSpeech => odyssey2::VOICE_ROM_LEN as u64,
             Self::ColecoBios | Self::ColecoPalBios | Self::IntvExec | Self::IntvSearsExec => 0x2000,
@@ -613,7 +629,10 @@ impl Slot {
             self,
             Self::Odyssey2Firmware
                 | Self::C52Firmware
+                | Self::G7400Firmware
+                | Self::JopacFirmware
                 | Self::Odyssey2Characters
+                | Self::Ef9341Characters
                 | Self::VoiceInternal
                 | Self::VoiceSpeech
         )

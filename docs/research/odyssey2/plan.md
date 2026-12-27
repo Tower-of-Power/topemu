@@ -86,11 +86,11 @@ code is copied or transliterated.
 | 13 | VDC6: sound shift register, noise, sound interrupt, output to `top-audio` | M | 8 |
 | 14 | BOARD0: `top-odyssey2` skeleton: models, port wiring, `MOVX` decode, external RAM, keyboard matrix, joysticks, timing | M | 4, 7 |
 | 15 | CART1: standard and A10-decoding boards, dump layouts, identification | S | 14 |
-| 16 | FW: firmware identities (four dumps) pinned from dumps, firmware slots per model | S | 14 |
+| 16 | FW: the [eight image identities](README.md#27-firmware) were measured from the owner's collection. Slots cover all six boards and optional Voice. Hardware provenance remains open in U-4180, U-4195 and U-4207. | S | 14 |
 | 17 | MACH0: `top-machine-odyssey2`: assembly, exact run loop, state, video and audio out | L | 6, 8, 14 |
 | 18 | INT: integration with numbers from the guardian: time domain, workspace members, core and facade registration, schema lock, standalone identities | M | 17 |
 | 19 | SESSION: session, save states, input mapping, joystick swap, cheats and achievement memory map. Done | M | 18 |
-| 20 | DESK: desktop entry, models, keyboard panel on screen, locale strings. The entry exists, for the four consoles and with one keyboard layout; **no original firmware has run in it (ticket FW)** | M | 19 |
+| 20 | DESK: desktop entry, models, keyboard panel on screen, locale strings. The entry launches the four base models with one keyboard layout. An original-firmware run remains to be demonstrated. | M | 19 |
 | 21 | DB: game database with one row per regional release (North America, Europe by Videopac number, Brazil with Portuguese names), board type per title. The board table and ADR-0066 step 11 are in. Regional names come from records in the separate games database (KERNEL-GAP 3). | M | 15 |
 | 22 | DBG: debugger family extension (section 7) and MCS-48 disassembler. In: disassembly, breakpoints, watchpoints, steps, edits, breakpoints per cartridge bank, registers, memories, the processor page (register banks, stack as return addresses, timer, interrupts, ports, bank), the video chip page, the register write log and the picture of its objects | M | 19 |
 | 23 | PAL: G7000 and C52 profiles, 8245 raster, palette. In: both PAL consoles match MAME instruction by instruction on the board programs and dot by dot on whole pictures (README section 8). The colour values stay open in U-4185 | M | 17 |

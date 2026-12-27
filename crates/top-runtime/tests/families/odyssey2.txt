@@ -2,7 +2,10 @@ family odyssey2 "Odyssey² / Videopac" frame-cut=1
 picker odyssey2 "Odyssey² / Videopac"
 firmware odyssey2-c52-firmware 1024
 firmware odyssey2-characters 512
+firmware odyssey2-ef9341-characters 2560
 firmware odyssey2-firmware 1024
+firmware odyssey2-g7400-firmware 1024
+firmware odyssey2-jopac-firmware 1024
 firmware odyssey2-voice-processor 2048
 firmware odyssey2-voice-speech 16384
 layout odyssey2_bindings game_odyssey2_bindings ports=2
