@@ -28,6 +28,9 @@ are out of scope.
   (1.03×–1.05× real time, 95.3%–97.3% of the 16.683 ms field budget, 11.09B
   host instructions/emulated second). That justifies a Play profile
   (`PLAY1` / `PLAY2`) for Milestone 5.
+- **COMPAT1 (row 89):** media-hash-keyed compatibility table at
+  [docs/compatibility/marty.md](../../compatibility/marty.md), distinguishing
+  synthetic verification on `main` from unverified retail firmware and media.
 
 ## 1. Decisions
 
@@ -280,7 +283,7 @@ Needs kernel gaps 1, 3, 4 and 5.
 | 86 | LIB1: disc and floppy identification, several discs per title | M | SESS1 |
 | 87 | TEST1: the public test discs, group by group, with their ranges as the contract | L | BOOT3, MACH2, CD4, CD6, SND3, SND5, SPR4, VID7 |
 | 88 | TEST2: comparison runs against the reference emulator | M | BOOT3 |
-| 89 | COMPAT1: compatibility table keyed by media hash | M | LIB1 |
+| 89 | COMPAT1: compatibility table keyed by media hash ([`docs/compatibility/marty.md`](../../compatibility/marty.md)) | M | LIB1 |
 | 90 | PERF1: cost measurement and the Play decision | S | BOOT3 |
 
 ### Milestone 4 — desktop and debugger
