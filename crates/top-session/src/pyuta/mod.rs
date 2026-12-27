@@ -4,7 +4,7 @@
 //! Contacts, pending transitions and mixer phase live in the machine.
 //! No host setting or presentation buffer changes its file identity.
 
-use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec};
 use core::num::{NonZeroU16, NonZeroU64};
 
 use top_core::{
@@ -46,8 +46,6 @@ const ASPECT: Ratio = Ratio {
     denominator: NonZeroU64::new(3).unwrap(),
 };
 const HEIGHT: NonZeroU16 = NonZeroU16::new(ACTIVE_LINES).unwrap();
-const LINE: NonZeroU16 = NonZeroU16::new(LINE_TICKS as u16).unwrap();
-const DOT: usize = DOT_TICKS as usize;
 
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
@@ -95,11 +93,16 @@ impl PyutaSession {
     /// Reports an invalid machine layout.
     pub fn boot(boot: PyutaBoot, instance: NonZeroU64) -> Result<Self, top_state::StateError> {
         let system = boot.start(instance)?;
-        let mut surface = Surface::new(LINE, HEIGHT, ASPECT);
+        let line = u16::try_from(LINE_TICKS)
+            .ok()
+            .and_then(NonZeroU16::new)
+            .ok_or(top_state::StateError::Layout)?;
+        let dot = usize::try_from(DOT_TICKS).map_err(|_| top_state::StateError::Layout)?;
+        let mut surface = Surface::new(line, HEIGHT, ASPECT);
         let width = usize::from(PICTURE_DOTS);
         let lines = usize::from(ACTIVE_LINES);
-        surface.set_native_aperture(DOT, DOT * width);
-        surface.start_grid(DOT);
+        surface.set_native_aperture(dot, dot * width);
+        surface.start_grid(dot);
         Ok(Self {
             recovery: Box::new(system.slot()),
             system,

@@ -2,6 +2,7 @@
 //! Authored TMS9995 instructions and synthetic metadata at the resolved
 //! socket boundary. The runtime checks real files separately.
 
+use alloc::vec::Vec;
 use top_core::pyuta::{FIRMWARE_LEN, FIRMWARE_SHA1, INPUT_CAPACITY};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, AudioSink, DeviceInput, DevicePath, Effect,
