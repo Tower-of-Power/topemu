@@ -140,7 +140,7 @@
 //! # References
 //!
 //! - \[1] 3DO survey, `crates/top-machine-tdo/src/pbus.rs:802-829`.
-//! - \[2] `docs/specs/tdo/fmv-cartridge.md:114-189,247-254`, §§6–7, citing
+//! - \[2] `docs/specs/tdo/fmv-cartridge.md:114-189,253-260`, §§6–7, citing
 //!   C-Cube, *CL450 MPEG Video Decoder User's Manual*, 90-1450-101 (1994),
 //!   §§4.1, 8.3.1, 8.3.3, 10.1–2, 11.4, 12.2–3, 13.2.3, 13.3.1 and 15.2,
 //!   tables 8-3, 8-4, 9-2 and 11-2. <https://bitsavers.org/components/c-cube/>

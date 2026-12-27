@@ -9,10 +9,10 @@ spec and its tests; the reference sources cited here may be read, never copied.
 
 - System / chip: `tdo` / cartridge on the 68-pin FMV connector (Woody bridge, C-Cube CL450, audio
   decoder, cartridge ROM)
-- Status: draft. The standalone CL450 interface is in `top-cl450`. No machine connects it yet. Issue #903.
+- Status: draft. Standalone Woody video input and CL450 interface. No machine connects them yet. Issue #903.
 - Sources: the survey in `crates/top-machine-tdo/src/pbus.rs` (register map section 8, behaviour
   section 11), the Panasonic FZ-1 Technical Guide and the C-Cube CL450 manual. Claims 1–14 use
-  the survey for vendor evidence. Claim 15 comes directly from the Portfolio video driver.
+  the survey for vendor evidence. Claims 15–16 come directly from the Portfolio FMV drivers.
 
 ## Behaviour
 
@@ -229,6 +229,12 @@ The driver establishes what the host writes. The program's conversion to a decod
 the missing high clock bit and picture reordering, remains open (U-3750). For the standalone
 model's dispatch contract see CL450 notes 13–14.
 
+For halfword-aligned video, the driver rounds the start down and the end up to four-byte
+boundaries (claim 16). It programs MADAM with the aligned byte count minus four. In `FMVCNTL`,
+bit 22 omits the leading halfword, bit 21 the trailing halfword, and bit 7 enables video input.
+The [standalone bridge](../../../crates/top-tdo/src/fmv.rs) takes the effective bits for each
+transfer. How the physical bridge latches them and accounts for padding is open (U-3752).
+
 ## Claims, citations and confidence
 
 "Survey" is `crates/top-machine-tdo/src/pbus.rs`, whose own references give the pinned files. "CL450"
@@ -253,6 +259,7 @@ CPD9310013G0 (<https://3dodev.com/documentation/manuals_and_schematics>).
 | 13 | Commands, queue, interrupts, early display of B pictures | CL450 §8.3.3, §11.4, table 11-2, §12.2, table 9-2, §15.3.2 | `official` |
 | 14 | Error recovery | CL450 §12.3 (ERR), §15.2 | `official` |
 | 15 | Video payload count, presentation time and command acceptance before DMA | Portfolio OS, [CL450 reference 6](../../../crates/top-cl450/src/lib.rs) | `official (vendor source)` |
+| 16 | MADAM length minus four, independent first and last halfword skips and video input enable | Portfolio OS, [Woody references 1–2](../../../crates/top-tdo/src/fmv.rs) | `official (vendor source)` |
 
 The CL450 manual covers program versions 2.00 to 2.FF. The version in the cartridge ROM is not
 known, so claims 10 and 12 to 14 describe the chip vendor's program and may not match it (U-3741).
@@ -279,6 +286,7 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
 - Timing comparison and damaged pictures → [U-3749](../../unknowns/U-3749-tdo-fmv-sync-errors.md)
 - Packet arguments and extrapolation → [U-3750](../../unknowns/U-3750-tdo-fmv-packet-timing.md)
 - Interrupt mask defaults, polarity and sampling → [U-3751](../../unknowns/U-3751-tdo-fmv-interrupt-mask.md)
+- Video padding, skip latches and FIFO occupancy → [U-3752](../../unknowns/U-3752-tdo-fmv-video-alignment.md)
 - Absent cartridge, identity values, `LFSRREG`, FIFO thresholds → [U-1077](../../unknowns/U-1077-tdo-fmv-cartridge-survey.md)
 
 ## Test expectations
@@ -298,6 +306,8 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
   check retries, dropped pictures, fractional periods and wrap against CL450 notes 10–11.
 - Packet commands: check all PTS fields, absent stamps, queue snapshots and retry after stamp
   storage fills. Compare the selected target with explicit packet timing (CL450 notes 13–14).
+- Woody video input: verify all four alignments and stalls at both FIFOs. Split a picture start
+  across aligned DMA transfers and check its byte offset, decode target and pixels (claim 16).
 - Interrupt mask changes follow CL450 note 12. Check command snapshots, the picture that permits
   dispatch, accumulated events and the status word across acknowledgement.
 - Decoding: `cargo test -p top-mpeg1` covers the standard. The rounding of the real chip needs a
