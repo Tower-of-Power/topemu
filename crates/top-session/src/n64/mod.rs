@@ -12,8 +12,31 @@
 //!    controllers and their paks in place.
 //! 4. **Start.** A controller is in the first port, with a Controller Pak.
 //! 5. **Media.** See [`saves`]. The host gets them through a [`SaveSet`].
-//! 6. **Rewind** is not offered. The state holds all of main memory, 4 or
-//!    8 MiB, and no measurement allows it yet (ADR-0071 §2.2).
+//! 6. **Rewind** is opt-in. The recovery slot doubles as the history mirror.
+//!    A restored field is redrawn from RDRAM, without a picture in the record.
+//!
+//! # Rewind budget (ADR-0071 §5.5)
+//!
+//! Both RDRAM sizes carry a ninth bit per byte, so even the 4 MiB console
+//! exceeds the 4 MiB threshold. Rewind stays off by default until measurements
+//! in play on both x86-64 and ARM64 meet the time and memory limits.
+//!
+//! Two synthetic runs of `top-bench n64-rewind --warmup 4 --fields 1200` at
+//! `3a6982dcb` in release mode on Shiki (Intel N100, x86-64 Linux, CPU 3).
+//! Each field took 16,715,111 ns of emulated time. Capture excludes the
+//! opening copy and packing. Both runs and sizes stamped and changed 159
+//! pages per field at both median and p99. Packed records took 6,882 bytes
+//! at the median and 6,891 at p99.
+//!
+//! | RDRAM | Run | Median capture (µs) | p99 (µs) | p99 of field | History (bytes) |
+//! | --- | --- | --- | --- | --- | --- |
+//! | 4 MiB | 1 | 213.286 | 266.505 | 1.59% | 15,523,880 |
+//! | 4 MiB | 2 | 221.326 | 412.183 | 2.47% | 15,523,880 |
+//! | 8 MiB | 1 | 211.790 | 421.257 | 2.52% | 20,242,532 |
+//! | 8 MiB | 2 | 217.566 | 392.474 | 2.35% | 20,242,532 |
+//!
+//! All 1,200 fields fit in 512 MiB in every run, including the mirror and
+//! joined records. The retained 20.058 seconds are a lower bound.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::{fmt, num::NonZeroU64};
@@ -38,6 +61,7 @@ use top_time::{N64Standard, N64Timebase};
 
 use crate::{
     Capture, FrameDigests,
+    history::History,
     save_set::{Lineage, SaveSet},
     state::{file_error, positional_error},
     system::{SAMPLE_RATE, stopped},
@@ -47,6 +71,7 @@ mod debug;
 mod input;
 mod options;
 mod present;
+mod rewind;
 mod saves;
 #[cfg(test)]
 mod tests;
@@ -158,7 +183,9 @@ const fn nominal_field(standard: Standard) -> u64 {
 /// A running console.
 pub struct N64Session {
     system: System<N64>,
-    recovery: Box<Slot<Machine>>,
+    recovery: Option<Box<Slot<Machine>>>,
+    history: Option<Box<History<Machine>>>,
+    speculative: bool,
     instance: NonZeroU64,
     workers: &'static dyn Workers,
     standard: Standard,
@@ -219,7 +246,9 @@ impl N64Session {
         capture.pcm.frames.reserve_exact(PCM_FRAMES);
         let dot = DOT_CLOCKS * timebase(standard).video_clock();
         let mut session = Self {
-            recovery: Box::new(system.slot()),
+            recovery: None,
+            history: None,
+            speculative: false,
             system,
             instance,
             workers,
@@ -290,8 +319,17 @@ impl N64Session {
 
     /// Run to the next end of a field. A field entered at a restored cut that
     /// is not a boundary comes out incomplete.
-    fn run_field(&mut self, show: bool) -> Result<(), StopReason> {
+    fn run_field(&mut self, ctl: RunControl) -> Result<(), StopReason> {
         let from = self.cut();
+        let shown = ctl.phase != ExecutionPhase::Speculative;
+        // A visible field on a speculative timeline is still provisional
+        // until we restore a confirmed cut.
+        self.speculative |= !shown;
+        let confirmed = !self.speculative;
+        if confirmed && self.history.as_deref().is_some_and(History::is_empty) {
+            // Only the opening cut. The driver spaces all completed fields.
+            self.capture_rewind().map_err(|_| stopped(from, from))?;
+        }
         self.digests = None;
         self.picture.forget();
         let pcm = &mut self.capture.pcm;
@@ -307,6 +345,14 @@ impl N64Session {
             exec: Play,
             workers: self.workers,
         };
+        // A recovery save may move the mirror several times before the
+        // next capture. Keep the last closed cut across all of them (M2).
+        let recovery = match self.history.as_deref_mut() {
+            Some(history) if confirmed => history.recovery(),
+            _ => self
+                .recovery
+                .get_or_insert_with(|| Box::new(self.system.slot())),
+        };
         // Each run passes the end of at least one line, and the interface
         // counts no more than `LINES` lines.
         loop {
@@ -316,7 +362,7 @@ impl N64Session {
             let outcome = self.system.run_n64_with_output(
                 &mut exec,
                 target,
-                &mut self.recovery,
+                recovery,
                 &mut av::AvSink {
                     video: &mut writer,
                     audio: &mut *pcm,
@@ -340,7 +386,7 @@ impl N64Session {
             .filter(|_| field.info.complete)
             .zip(pcm.digest())
             .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
-        if show {
+        if ctl.video && shown {
             self.picture.render(&field);
         }
         Ok(())
@@ -348,6 +394,11 @@ impl N64Session {
 
     /// Forget what belongs to the timeline that was left.
     fn after_restore(&mut self) {
+        self.speculative = false;
+        self.clear_output();
+    }
+
+    fn clear_output(&mut self) {
         self.picture.forget();
         self.digests = None;
         self.read_motors();
@@ -411,6 +462,7 @@ impl N64Session {
             }
             return Err(file_error(error));
         }
+        self.forget_rewind();
         self.after_restore();
         self.saves_restored(match context {
             StateContext::SameInstance => Lineage::Retained,
@@ -525,12 +577,12 @@ impl CoreSession for N64Session {
     ) -> RunOutcome {
         out.video = VideoOut::None;
         let shown = ctl.phase != ExecutionPhase::Speculative;
-        let ran = self.run_field(ctl.video && shown);
+        let ran = self.run_field(ctl);
         self.read_motors();
         if let Err(stop) = ran {
             return RunOutcome::Stopped(stop);
         }
-        if shown {
+        if !self.speculative {
             self.confirm_saves();
         }
         if ctl.audio && shown && self.capture.pcm.complete {
@@ -574,8 +626,13 @@ impl CoreSession for N64Session {
             ResetKind::PowerOn => {
                 self.system = N64::power_cycle(&self.system, self.instance)
                     .map_err(|_| EventError::Refused)?;
-                *self.recovery = self.system.slot();
-                self.after_restore();
+                self.recovery = None;
+                if let Some(history) = &mut self.history {
+                    history.restart(&self.system);
+                }
+                // Power cycling keeps the save media, including provisional
+                // writes. Only restoring a confirmed cut ends speculation.
+                self.clear_output();
                 Ok(())
             }
         }

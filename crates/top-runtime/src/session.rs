@@ -2992,6 +2992,56 @@ impl RuntimeSession for top_session::IntvSession {
     fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
         self.digests()
     }
+
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        Some(top_session::IntvSession::saves(self))
+    }
+}
+
+impl RuntimeSession for crate::launch::intv::Console {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.session
+    }
+
+    fn cut(&self) -> Time {
+        self.session.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::IntvSession::ticks_per_second()
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        self.session.state_hash()
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.session.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.session, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(&self.session, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.session.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.session.digests()
+    }
+
+    fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+        Some(self.session.saves())
+    }
+
+    fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+        self.files.take()
+    }
 }
 
 impl RuntimeSession for crate::launch::psx::Console {

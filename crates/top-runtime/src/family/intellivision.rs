@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The Intellivision: two hand controllers, wired to the console.
 
-use top_host_api::DevicePath;
-use top_session::intv::{HAND, INTV_HAND, KEYS};
+use top_host_api::{DevicePath, SaveDecl};
+use top_session::intv::{HAND, INTV_HAND, KEYS, SAVES};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
@@ -34,13 +34,20 @@ impl FamilyRuntime for Intellivision {
     fn ports(&self) -> &'static [PortDecl] {
         PORTS
     }
+
+    fn saves(&self) -> &'static [SaveDecl] {
+        &SAVES
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use top_host_api::CoreSession as _;
 
-    use super::{super::check_ports, *};
+    use super::{
+        super::{check_ports, check_saves},
+        *,
+    };
 
     #[test]
     fn the_list_is_what_the_session_answers() {
@@ -54,5 +61,10 @@ mod tests {
             let offered = session.ports().devices(port.path.port);
             assert_eq!(offered[0].label, device.label);
         }
+    }
+
+    #[test]
+    fn the_save_list_stands() {
+        assert_eq!(check_saves("intv", &SAVES), Ok(()));
     }
 }

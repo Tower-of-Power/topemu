@@ -31,7 +31,6 @@ error-intv-cart-description = O arquivo .cfg ao lado deste cartucho não pode se
 # Context: Launch-failure reason: the memory layout of the cartridge asks for more than the file has or uses addresses of the console. Room: a paragraph.
 error-intv-cart-map = O mapa de memória deste cartucho não combina com o arquivo ou com o console.
 # Context: Launch-failure reason: the cartridge is made for JLP, a modern cartridge board with extra memory. JLP is its name. Room: a paragraph.
-error-intv-cart-jlp = Este cartucho precisa da placa JLP, que ainda não é emulada.
 # Context: Intellivision setting: which console runs the game. The Executive ROM is the console's system ROM. Room: ~28 characters.
 option-intv-model = Console
     .help = O console em que o jogo roda. Cada um precisa da sua própria ROM Executive. Muda na próxima vez que o jogo começar.

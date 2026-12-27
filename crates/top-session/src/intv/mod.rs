@@ -27,6 +27,7 @@ use top_state::file::{self, Directory};
 
 use crate::{
     Capture, FrameDigests, Surface,
+    save_set::{Lineage, SaveSet},
     state::{file_error, positional_error},
     system::{SAMPLE_RATE, stopped},
     video::STIC_NTSC,
@@ -35,6 +36,7 @@ use crate::{
 mod debug;
 mod input;
 mod keys;
+mod saves;
 mod sound_view;
 mod stic_view;
 #[cfg(test)]
@@ -42,6 +44,7 @@ mod tests;
 
 pub use input::{HAND, INTV_HAND};
 pub use keys::KEYS;
+pub use saves::{JLP_FLASH_SAVE, SAVES};
 pub use top_core::intv::Units;
 
 const MAGIC: &[u8; 8] = b"TOPINTV\x01";
@@ -155,6 +158,7 @@ pub struct IntvSession {
     partial: Option<(FieldTarget, av::FieldPrefix)>,
     debugger: debug::Debugger,
     digests: Option<FrameDigests>,
+    saves: SaveSet,
     devices: Vec<PortDevice>,
     options: Vec<OptionDef>,
     info: CoreInfo,
@@ -181,6 +185,12 @@ impl IntvSession {
             FIRST_RASTER..FIRST_RASTER + FIELD_LINES,
         );
         let lines = usize::from(FIELD_LINES);
+        let flash = system
+            .machine()
+            .board()
+            .cartridge()
+            .and_then(top_core::intv::Cartridge::flash);
+        let saves = saves::set(flash);
         Ok(Self {
             recovery: Box::new(system.slot()),
             system,
@@ -191,6 +201,7 @@ impl IntvSession {
             partial: None,
             debugger: debug::Debugger::default(),
             digests: None,
+            saves,
             devices: input::devices(),
             options: intv_option_schema(),
             info: CoreInfo {
@@ -356,6 +367,10 @@ impl IntvSession {
             .intv_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
         self.after_restore();
+        self.restored_jlp_flash(match context {
+            StateContext::SameInstance => Lineage::Retained,
+            _ => Lineage::Foreign,
+        });
         Ok(())
     }
 
@@ -460,6 +475,9 @@ impl CoreSession for IntvSession {
             Err(stop) => return RunOutcome::Stopped(stop),
         };
         let shown = ctl.phase != ExecutionPhase::Speculative;
+        if shown {
+            self.confirm_jlp_flash();
+        }
         if ctl.video
             && shown
             && let Some(field) = self.capture.field()

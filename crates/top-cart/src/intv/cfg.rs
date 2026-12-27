@@ -18,7 +18,9 @@
 
 use alloc::{string::String, vec::Vec};
 
-use super::{MapDescription, RamRange, RomSegment, Width};
+use super::{
+    JLP_MAX_FLASH_SECTORS, JlpConfig, JlpMode, MapDescription, RamRange, RomSegment, Width,
+};
 
 /// Longest description accepted, in bytes.
 pub const MAX_BYTES: usize = 1 << 18;
@@ -28,7 +30,8 @@ pub const MAX_ENTRIES: usize = 1024;
 /// A description read from text.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Cfg {
-    /// The map. Its [`super::Features`] stay at their defaults.
+    /// The map, with JLP board variables from `[vars]` applied to its
+    /// [`super::Features`].
     pub map: MapDescription,
     /// The `[vars]` section, names and values as written.
     pub vars: Vec<(String, String)>,
@@ -83,6 +86,8 @@ pub fn parse(bytes: &[u8]) -> Result<Cfg, CfgError> {
     let mut cfg = Cfg::default();
     let mut current = Section::Other;
     let mut entries = 0;
+    let mut jlp_mode: Option<JlpMode> = None;
+    let mut jlp_flash: u16 = 0;
     for (index, raw) in bytes.split(|byte| *byte == b'\n').enumerate() {
         let line = index + 1;
         let content = raw.split(|byte| *byte == b';').next().unwrap_or(&[]);
@@ -108,15 +113,62 @@ pub fn parse(bytes: &[u8]) -> Result<Cfg, CfgError> {
             Section::Attributes => cfg.map.ram.extend(attribute(text, line)?),
             Section::Variables => {
                 let (name, value) = text.split_once('=').ok_or(CfgError::Malformed { line })?;
+                let name = name.trim();
                 let value = value.trim().trim_matches('"');
-                cfg.vars
-                    .push((String::from(name.trim()), String::from(value)));
+                if name.eq_ignore_ascii_case("jlp") || name.eq_ignore_ascii_case("jlp_accel") {
+                    let raw = var_u32(value).ok_or(CfgError::Malformed { line })?;
+                    let mode = u16::try_from(raw)
+                        .ok()
+                        .and_then(JlpMode::from_var)
+                        .ok_or(CfgError::Malformed { line })?;
+                    jlp_mode = Some(mode);
+                } else if name.eq_ignore_ascii_case("jlp_flash")
+                    || name.eq_ignore_ascii_case("jlpflash")
+                {
+                    let raw = var_u32(value).ok_or(CfgError::Malformed { line })?;
+                    let sectors = u16::try_from(raw)
+                        .ok()
+                        .filter(|&count| count <= JLP_MAX_FLASH_SECTORS)
+                        .ok_or(CfgError::BadRange { line })?;
+                    jlp_flash = sectors;
+                }
+                cfg.vars.push((String::from(name), String::from(value)));
             }
             Section::Intellicart => return Err(CfgError::Unsupported { line }),
             Section::Other => {}
         }
     }
+    let mode = match jlp_mode {
+        Some(mode) => mode,
+        None if jlp_flash > 0 => JlpMode::SwitchableOn,
+        None => JlpMode::Disabled,
+    };
+    cfg.map.features.jlp = JlpConfig {
+        mode,
+        flash_sectors: jlp_flash,
+    };
     Ok(cfg)
+}
+
+/// Parses an unsigned integer in `[vars]`: decimal by default, or hexadecimal
+/// with `$`, `0x` or `0X` prefix.
+fn var_u32(text: &str) -> Option<u32> {
+    let digits = text.trim();
+    if digits.starts_with('+') {
+        return None;
+    }
+    if let Some(hex) = digits
+        .strip_prefix('$')
+        .or_else(|| digits.strip_prefix("0x"))
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        if hex.starts_with('+') {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        digits.parse::<u32>().ok()
+    }
 }
 
 fn number(text: &str) -> Option<u32> {

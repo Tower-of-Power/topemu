@@ -3,8 +3,9 @@
 //!
 //! A `.rom` container describes itself. A plain image does not: it is looked
 //! up by hash, takes the map of a `.cfg` description if there is one, or gets
-//! the default map and is reported as [`MapSource::Default`]. A description
-//! that asks for the JLP board is refused.
+//! the default map and is reported as [`MapSource::Default`]. JLP board
+//! settings (`jlp`, `jlp_accel`, `jlp_flash`) in `[vars]` enable JLP RAM,
+//! accelerators and flash storage.
 
 use std::{
     fmt,
@@ -12,7 +13,10 @@ use std::{
 };
 
 use sha1::{Digest, Sha1};
-pub use top_cart::intv::{Features, MapError, Use, cfg::CfgError, rom::RomError};
+pub use top_cart::intv::{
+    Features, JLP_FLASH_SECTOR_BYTES, JlpConfig, JlpMode, MapError, Use, cfg::CfgError,
+    rom::RomError,
+};
 use top_cart::intv::{cfg, image_words, maps, rom::Intellicart};
 use top_core::intv::FirmwareImage;
 
@@ -53,8 +57,6 @@ pub enum ContentError {
     Description(CfgError),
     /// The map does not fit the image or the console.
     Map(MapError),
-    /// The cartridge needs the JLP board, which is not emulated.
-    JlpBoard,
 }
 
 impl fmt::Display for ContentError {
@@ -69,9 +71,6 @@ impl fmt::Display for ContentError {
             Self::Container(error) => write!(f, "the cartridge container is damaged: {error:?}"),
             Self::Description(error) => write!(f, "the .cfg file cannot be used: {error:?}"),
             Self::Map(error) => write!(f, "the memory map does not fit the image: {error:?}"),
-            Self::JlpBoard => {
-                f.write_str("the cartridge needs the JLP board, which is not emulated")
-            }
         }
     }
 }
@@ -148,25 +147,24 @@ pub fn cartridge(bytes: &[u8], description: Option<&[u8]>) -> Result<Content, Co
     let mut described = None;
     if let Some(text) = description {
         let read = cfg::parse(text).map_err(ContentError::Description)?;
-        let jlp = |(name, value): &(String, String)| {
-            name.eq_ignore_ascii_case("jlp") && value.trim() != "0"
-        };
-        if read.vars.iter().any(jlp) {
-            return Err(ContentError::JlpBoard);
-        }
         described = Some(read.map);
     }
     let (map, source) = match described {
         Some(map) if !map.rom.is_empty() => (map, MapSource::Description),
-        // A text that places nothing leaves the image to the table. The RAM it
-        // declares still counts.
+        // A text that places nothing leaves the image to the table. The RAM
+        // and JLP settings it declares still count.
         rest => {
             let (mut map, source) = maps::lookup(bytes).map_or_else(
                 || (maps::describe(bytes), MapSource::Default),
                 |map| (map, MapSource::Known),
             );
-            if let Some(rest) = rest.filter(|rest| !rest.ram.is_empty()) {
-                map.ram = rest.ram;
+            if let Some(rest) = rest {
+                if !rest.ram.is_empty() {
+                    map.ram = rest.ram;
+                }
+                if rest.features.jlp.enabled() {
+                    map.features.jlp = rest.features.jlp;
+                }
             }
             (map, source)
         }
@@ -287,11 +285,26 @@ mod tests {
         assert_eq!(content.map, MapSource::Description);
         assert_eq!(content.cartridge.read(0xd000), Some(0x0123));
         assert_eq!(content.cartridge.read(0x5000), None);
-        let text = b"[mapping]\n$0000 - $0FFF = $5000\n[vars]\njlp = 1\n";
+        let text = b"[mapping]\n$0000 - $0FFF = $5000\n[vars]\njlp = 1\njlp_flash = 2\n";
+        let mut content = cartridge(&bytes, Some(text)).unwrap();
+        assert_eq!(content.map, MapSource::Description);
         assert_eq!(
-            cartridge(&bytes, Some(text)).err(),
-            Some(ContentError::JlpBoard)
+            content.features.jlp,
+            JlpConfig {
+                mode: JlpMode::Enabled,
+                flash_sectors: 2,
+            }
         );
+        assert!(content.cartridge.has_jlp());
+        assert_eq!(content.cartridge.flash_bytes(), 2 * JLP_FLASH_SECTOR_BYTES);
+        content.cartridge.write(0x8040, 0x1234);
+        assert_eq!(content.cartridge.read(0x8040), Some(0x1234));
+        // JLP vars without a `[mapping]` still apply to the default map.
+        let jlp_only = b"[vars]\njlp_flash = 1\n";
+        let content = cartridge(&bytes, Some(jlp_only)).unwrap();
+        assert_eq!(content.map, MapSource::Default);
+        assert_eq!(content.features.jlp.mode, JlpMode::SwitchableOn);
+        assert_eq!(content.cartridge.flash_bytes(), JLP_FLASH_SECTOR_BYTES);
         // More words than the image has.
         let text = b"[mapping]\n$0000 - $1FFF = $D000\n";
         assert!(matches!(

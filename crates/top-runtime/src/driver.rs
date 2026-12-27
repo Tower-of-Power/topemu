@@ -1775,6 +1775,7 @@ impl Driver<'_> {
                 };
                 if plugged.is_ok() {
                     self.observe_devices();
+                    self.reopen_rewind();
                 }
                 Some(plugged)
             }
@@ -1838,6 +1839,10 @@ impl Driver<'_> {
             .diagnostics
             .as_ref()
             .and_then(|_| Buttons::from_event(&event.kind));
+        let device_change = matches!(
+            event.kind,
+            HostEventKind::Option { .. } | HostEventKind::Attach { .. }
+        );
         let unit_change = match event.kind {
             HostEventKind::Insert { .. } => true,
             HostEventKind::Attach { path, .. } => {
@@ -1849,6 +1854,10 @@ impl Driver<'_> {
         self.feed(event, source)?;
         if unit_change {
             self.end_rewind_history();
+        } else if device_change {
+            // A session can also drop its cuts when an option or a parent
+            // port changes a save unit in a socket (ADR-0070 U13).
+            self.reopen_rewind();
         }
         if self.session.cut().edge < before.edge {
             // A power switch that starts the time again. The cuts of the
@@ -2746,11 +2755,13 @@ impl Driver<'_> {
     /// A history that still holds a field is left alone, because
     /// configuring replaces it on some sessions.
     fn reopen_rewind(&mut self) {
-        let empty = self
-            .session
-            .rewind_session()
-            .is_some_and(|native| native.rewind_storage().0 == 0);
-        if empty && self.status.rewind_state == RewindState::On {
+        if self.status.rewind_state == RewindState::On
+            && self
+                .session
+                .rewind_session()
+                .is_some_and(|native| native.rewind_storage().0 == 0)
+        {
+            self.set_rewinding(false);
             self.configure_rewind();
         }
     }

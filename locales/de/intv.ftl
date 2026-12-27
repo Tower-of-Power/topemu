@@ -31,7 +31,6 @@ error-intv-cart-description = Die .cfg-Datei neben diesem Modul ist nicht verwen
 # Context: Launch-failure reason: the memory layout of the cartridge asks for more than the file has or uses addresses of the console. Room: a paragraph.
 error-intv-cart-map = Die Speicheraufteilung dieses Moduls passt nicht zur Datei oder zur Konsole.
 # Context: Launch-failure reason: the cartridge is made for JLP, a modern cartridge board with extra memory. JLP is its name. Room: a paragraph.
-error-intv-cart-jlp = Dieses Modul braucht die JLP-Platine, die noch nicht emuliert wird.
 # Context: Intellivision setting: which console runs the game. The Executive ROM is the console's system ROM. Room: ~28 characters.
 option-intv-model = Konsole
     .help = Die Konsole, auf der das Spiel läuft. Jede braucht ihr eigenes Executive-ROM. Die Änderung gilt ab dem nächsten Spielstart.

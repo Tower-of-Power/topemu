@@ -36,6 +36,7 @@ pub(crate) fn launch<'a>(config: Config, rom: &Arc<[u8]>) -> Launch<'a> {
     Launch {
         config,
         system_rom: Some(rom.clone()),
+        cartridge_rom: None,
         battery: None,
         now: CivilTime::Y2000,
         away: None,
@@ -349,6 +350,7 @@ fn every_instance_is_registered_in_path_order() {
             ([4, 1, 0, 0], *b"CIPT"),
             ([4, 2, 0, 0], *b"CIPT"),
             ([5, 0, 0, 0], *b"M48T"),
+            ([6, 1, 0, 0], *b"CIDV"),
             ([7, 0, 0, 0], *b"CIAU"),
         ]
     );

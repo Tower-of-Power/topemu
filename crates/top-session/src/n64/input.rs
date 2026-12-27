@@ -294,11 +294,15 @@ impl PortSet for N64Session {
             return Err(ControlError::Invalid);
         }
         if device != before {
+            let had_card = self.controller_pak(port).is_some();
             self.collect_cards();
             self.remove_transfer(port)?;
             self.system
                 .n64_set_controller(DevicePath::port(port), device == N64_CONTROLLER)
                 .map_err(|_| ControlError::Invalid)?;
+            if had_card {
+                self.forget_rewind();
+            }
             self.read_motors();
         }
         Ok(())

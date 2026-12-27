@@ -746,16 +746,16 @@ enum Classified {
     Archive(ArchiveFormat),
 }
 
-/// Use the same identification evidence as Open and read its normalized metadata.
-fn classify(
-    path: &Path,
-    open: Open<'_>,
-    choices: &Overrides,
-    systems: &Overrides,
-) -> io::Result<Option<Classified>> {
+enum MusicCheck {
+    NotMusic,
+    Ignore,
+    Track(Box<Listed>),
+}
+
+fn classify_music_track(path: &Path) -> MusicCheck {
     if is_spc_path(path) {
         let Ok(meta) = top_runtime::snes_spc::SpcFile::metadata_from_file(path) else {
-            return Ok(None);
+            return MusicCheck::Ignore;
         };
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let mut game = listed(Source::file(path), size, Some(Family::Snes), None);
@@ -763,11 +763,11 @@ fn classify(
         game.details.publisher = meta.artist;
         game.details.console_badge = Some("SPC".into());
         game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        return Ok(Some(Classified::Game(Box::new(game), false)));
+        return MusicCheck::Track(Box::new(game));
     }
     if is_nsf_path(path) {
         let Ok(meta) = top_runtime::nes_nsf::NsfFile::metadata_from_file(path) else {
-            return Ok(None);
+            return MusicCheck::Ignore;
         };
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let mut game = listed(Source::file(path), size, Some(Family::Nes), None);
@@ -776,11 +776,11 @@ fn classify(
         game.details.publisher = meta.artist;
         game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
         game.region = Some(meta.region.label().into());
-        return Ok(Some(Classified::Game(Box::new(game), false)));
+        return MusicCheck::Track(Box::new(game));
     }
     if is_gsf_path(path) {
         let Ok(meta) = top_runtime::gba_gsf::GsfTrackMetadata::from_file(path) else {
-            return Ok(None);
+            return MusicCheck::Ignore;
         };
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let mut game = listed(Source::file(path), size, Some(Family::GameBoyAdvance), None);
@@ -788,14 +788,29 @@ fn classify(
         game.details.publisher = meta.artist;
         game.details.console_badge = Some("GSF".into());
         game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
-        return Ok(Some(Classified::Game(Box::new(game), false)));
+        return MusicCheck::Track(Box::new(game));
     }
     // A shared library is only ever loaded by the tracks that name it.
     if path
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gsflib"))
     {
-        return Ok(None);
+        return MusicCheck::Ignore;
+    }
+    MusicCheck::NotMusic
+}
+
+/// Use the same identification evidence as Open and read its normalized metadata.
+fn classify(
+    path: &Path,
+    open: Open<'_>,
+    choices: &Overrides,
+    systems: &Overrides,
+) -> io::Result<Option<Classified>> {
+    match classify_music_track(path) {
+        MusicCheck::Track(game) => return Ok(Some(Classified::Game(game, false))),
+        MusicCheck::Ignore => return Ok(None),
+        MusicCheck::NotMusic => {}
     }
     if crate::launch::pcfx::is_huexe(path) {
         let size = fs::metadata(path).map_or(0, |m| m.len());
@@ -833,20 +848,18 @@ fn classify(
         });
         return Ok(Some(Classified::Game(Box::new(game), false)));
     }
-    if let Some(format) = ArchiveFormat::from_extension(path) {
-        return Ok(Some(Classified::Archive(format)));
-    }
-    classify_by_contents(path, open, choices, systems)
+    classify_by_extension_or_prefix(path, open, choices, systems)
 }
 
-/// Read the prefix once for archive detection, system overrides and
-/// cartridge metadata after the path-based checks have fallen through.
-fn classify_by_contents(
+fn classify_by_extension_or_prefix(
     path: &Path,
     open: Open<'_>,
     choices: &Overrides,
     systems: &Overrides,
 ) -> io::Result<Option<Classified>> {
+    if let Some(format) = ArchiveFormat::from_extension(path) {
+        return Ok(Some(Classified::Archive(format)));
+    }
     let (mut file, size) = open(path)?;
     let head = top_content::read_prefix(&mut file, size)?;
     if let Some(format) = ArchiveFormat::from_prefix(&head) {

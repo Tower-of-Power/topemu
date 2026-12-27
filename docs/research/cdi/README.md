@@ -3,7 +3,7 @@
 
 - **Date:** 2026-12-23
 - **Slug:** `cdi`. Unknown range: U-4600..U-4699.
-- **Status:** research note. No code. The plan is in [plan.md](plan.md); the processor is in [scc68070.md](scc68070.md) and the video cartridge in [dvc.md](dvc.md).
+- **Status:** research note. No code. The plan is in [plan.md](plan.md); the processor is in [scc68070.md](scc68070.md) and the video cartridge specification moved into [`crates/top-cdi/src/dvc.rs`](../../../crates/top-cdi/src/dvc.rs).
 - **First target:** the Mono-I board (CDI 210/00, CDI 220/20) with the 22ER9141 Digital Video Cartridge.
 
 **Provenance.** Written from documentation-class sources only: the Motorola and
@@ -243,7 +243,7 @@ MPEG-1 audio decoder (a gate array with a DSP56001), 1 MB of system RAM and
 512 KB of decoder RAM. At least one title uses the extra RAM without playing
 video \[D1]. Only technical summaries are public for the decoder chips, but
 they give the addresses and names of nearly all registers. The address map, the
-registers and the evidence for each are in [dvc.md](dvc.md); the bits depend on
+registers and the evidence for each are in [`crates/top-cdi/src/dvc.rs`](../../../crates/top-cdi/src/dvc.rs); the bits depend on
 reference behaviour. The open points are U-4680 to U-4684.
 
 ## Disc formats

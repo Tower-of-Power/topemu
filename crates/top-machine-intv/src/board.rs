@@ -358,7 +358,7 @@ impl Board {
         }
         self.cartridge
             .as_ref()
-            .is_some_and(|cartridge| cartridge.ram_target(address).is_some())
+            .is_some_and(|cartridge| cartridge.is_ram(address))
     }
 
     /// Stores a word in RAM without a bus access. Other addresses keep what
@@ -399,7 +399,9 @@ impl Board {
         &self.firmware
     }
 
-    pub(crate) const fn cartridge(&self) -> Option<&Cartridge> {
+    /// The plugged-in cartridge, if any.
+    #[must_use]
+    pub const fn cartridge(&self) -> Option<&Cartridge> {
         self.cartridge.as_ref()
     }
 
@@ -443,9 +445,13 @@ impl Board {
         Ok(())
     }
 
-    /// Arms the reset address for the next IAB phase.
+    /// Arms the reset address for the next IAB phase and resets volatile JLP
+    /// cartridge registers while keeping non-volatile flash intact.
     pub fn arm_reset(&mut self) {
         self.reset_vector = true;
+        if let Some(cartridge) = &mut self.cartridge {
+            cartridge.reset();
+        }
     }
 
     /// Request levels for the processor at this cycle.
@@ -497,7 +503,7 @@ impl Board {
                 .voice
                 .as_ref()
                 .and_then(|voice| voice.read(address))
-                .unwrap_or_else(|| self.read_cartridge(address)),
+                .unwrap_or_else(|| self.bus_read_cartridge(address)),
         }
     }
 
@@ -509,6 +515,13 @@ impl Board {
         self.cartridge
             .as_ref()
             .and_then(|cartridge| cartridge.read(address))
+            .unwrap_or(FLOATING_BUS)
+    }
+
+    fn bus_read_cartridge(&mut self, address: u16) -> u16 {
+        self.cartridge
+            .as_mut()
+            .and_then(|cartridge| cartridge.bus_read(address))
             .unwrap_or(FLOATING_BUS)
     }
 
