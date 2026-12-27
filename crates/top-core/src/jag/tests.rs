@@ -5306,10 +5306,10 @@ fn exact_dormant_cpu_skip_matches_observed_across_gpu_and_dsp_wake() {
         let (mut plain_scratch, mut plain_cache) = plain.hash_tools();
         let (mut fast_scratch, mut fast_cache) = fast.hash_tools();
 
-        // Single-pass run over 1400 clocks proves dormant entry, skip, wake,
+        // Single-pass run over 2200 clocks proves dormant entry, skip, wake,
         // and IRQ handler completion match observed Exact bit-for-bit.
-        run(&mut plain, &mut exact, 1400 * period);
-        run(&mut fast, &mut Play, 1400 * period);
+        run(&mut plain, &mut exact, 2200 * period);
+        run(&mut fast, &mut Play, 2200 * period);
         assert_eq!(
             fast.state_hash(&mut fast_scratch, &mut fast_cache).unwrap(),
             plain
@@ -5329,11 +5329,11 @@ fn exact_dormant_cpu_skip_matches_observed_across_gpu_and_dsp_wake() {
         let mut fast = make();
         let mut origin = fast.slot();
         fast.save(&mut origin).unwrap();
-        let mut cuts: Vec<u64> = (320..=1400)
-            .step_by(11)
+        let mut cuts: Vec<u64> = (320..=2200)
+            .step_by(17)
             .chain([
                 500, 501, 502, 503, 700, 701, 702, 703, 950, 951, 952, 953, 1150, 1151, 1152, 1153,
-                1400,
+                1450, 1451, 1452, 1453, 2200,
             ])
             .collect();
         cuts.sort_unstable();
