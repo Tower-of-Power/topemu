@@ -237,8 +237,18 @@ impl SoundPins {
         )
     }
 
-    /// Whether a saved form is one of these pins and of a processor at `now`,
-    /// on a board that has reached `tick`.
+    /// A stalled access is released by a new reset capture. The CPU may
+    /// resume ahead of its own clock only if it will take that capture
+    /// before executing another instruction or driving a bus request.
+    pub(crate) fn reset_matches(&self, cpu: &Scalars, now: u64) -> bool {
+        let pending = cpu.reset_seen() < self.reset.edge_id;
+        cpu.reset_seen() <= self.reset.edge_id
+            && (!self.hung || (!pending && !cpu.reset_output()))
+            && (now >= self.reset.since || (pending && !cpu.reset_output()))
+    }
+
+    /// Check the pin history against the processor and board clocks.
+    /// The board also checks the CPU's reset latches with `reset_matches`.
     #[must_use]
     pub fn fits(&self, time: SaturnTimebase, now: u64, tick: u64) -> bool {
         let period = time.sound_cpu_clock();
@@ -269,6 +279,7 @@ impl SoundPins {
             _ => false,
         };
         line && edge(reset.since)
+            && (reset.since <= now || reset.since == tick.div_ceil(period).saturating_mul(period))
             && history
             && (self.hung || ordered)
             && levels.into_iter().all(|level| level <= 7)

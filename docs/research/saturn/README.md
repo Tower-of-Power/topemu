@@ -484,7 +484,7 @@ Victor and Hitachi use Japan's area and timing with their own firmware.
 the SCSP drives /AVEC for automatic vectors (\[SCSP] p. 11, \[PAL] p. 17,
 \[MC] user's manual pp. 3-2, 5-1, 5-10, 10-26). This asynchronous input
 does not require the [Mega Drive's E-clock wait](../../../crates/top-m68000/src/lib.rs#L24-L26).
-The [Saturn sound bus](../../../crates/top-machine-saturn/src/sound.rs#L453-L460)
+The [Saturn sound bus](../../../crates/top-machine-saturn/src/sound.rs#L464-L471)
 handles interrupt acknowledge separately. Its [fixed ten clocks](../../../crates/top-machine-saturn/src/sound.rs#L93)
 are a model choice (U-4844). See [U-4847](../../unknowns/U-4847-saturn-sound-ipl.md)
 for the sampling phase and reset interactions of the interrupt pins.

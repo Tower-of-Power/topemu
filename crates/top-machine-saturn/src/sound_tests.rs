@@ -578,6 +578,45 @@ fn bytes_have_lanes_and_the_gap_is_empty() {
 }
 
 #[test]
+fn a_cpu_behind_ipl_requires_an_unseen_reset_outside_its_own_pulse() {
+    let image = rom(false, |_| {});
+    let mut board = machine(&image);
+    let time = board.devices.time;
+    let at = crate::processor::LocalTime::from_clocks(1024);
+    assert!(board.devices.reach(at, false));
+    request_level(&mut board, 7);
+    let tick = board.devices.hw.board.clock.origin().time_of(at).edge;
+
+    for pulse in [false, true] {
+        // Capture the CPU after reset 1, either running a branch or
+        // between the two pin writes of a RESET instruction.
+        let program = if pulse { [0x4E70, STAY] } else { [STAY; 2] };
+        let mut earlier = held(&image, &program);
+        earlier.devices.hw.board.sound.reset(time, true, 0);
+        let mut state = board.scalars();
+        for clock in 1..=256 {
+            sound_to(&mut earlier, clock);
+            let cpu = &earlier.devices.hw.sound_cpu;
+            cpu.save_scalars(&mut state.sound_cpu);
+            if pulse && state.sound_cpu.reset_output() {
+                break;
+            }
+        }
+        let now = earlier.devices.hw.sound_cpu.now();
+        assert!(now < tick);
+        assert_eq!(state.sound_cpu.reset_output(), pulse);
+        assert_eq!(state.sound_cpu.reset_seen(), 1);
+        // Moving the timestamp of an already seen reset does not move
+        // the CPU. A new capture can bridge the gap only if unmasked.
+        state.board.sound.reset(time, true, tick);
+        assert!(state.board.sound.fits(time, now, tick));
+        assert!(Machine::validate(&state, &board.params).is_err());
+        state.board.sound.reset(time, true, tick);
+        assert_eq!(Machine::validate(&state, &board.params).is_ok(), !pulse);
+    }
+}
+
+#[test]
 fn a_change_on_reset_after_an_unanswered_access_cannot_rewind_ipl() {
     // tst.w $200000 waits until the next reset.
     let mut machine = held(&rom(false, |_| {}), &[0x4A79, 0x0020, 0]);

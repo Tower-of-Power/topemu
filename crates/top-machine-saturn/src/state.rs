@@ -680,6 +680,7 @@ fn board_fits(s: &Scalars, time: SaturnTimebase) -> bool {
     lines
         && instants.into_iter().all(live)
         && board.sound.fits(time, sound.now(), tick)
+        && board.sound.reset_matches(&s.sound_cpu, sound.now())
         && running
         && units
         && board.b_bus_busy <= BUSY

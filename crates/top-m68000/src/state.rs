@@ -330,6 +330,20 @@ pod_struct!(Scalars {
 pub(crate) const INACTIVE_COND: u8 = Cond::Next.raw();
 
 impl Scalars {
+    /// Last external reset capture settled by this processor, including a
+    /// capture dismissed at the end of its own RESET pulse.
+    #[must_use]
+    pub const fn reset_seen(&self) -> u64 {
+        self.reset_seen
+    }
+
+    /// Whether the RESET instruction is driving the pin and deferring
+    /// external reset captures.
+    #[must_use]
+    pub const fn reset_output(&self) -> bool {
+        self.reset_pulse
+    }
+
     /// Key and timing accepted by the current post-start bus continuation.
     #[must_use]
     pub const fn active_grant(&self) -> Option<(u32, u64, Option<u64>)> {
