@@ -59,7 +59,7 @@ pub fn cross(driven: &[(u8, u64)]) -> impl Iterator<Item = (u8, u64)> {
 }
 
 impl Port {
-    fn link_rate(&self, test: bool) -> Option<u64> {
+    fn link_rate(self, test: bool) -> Option<u64> {
         let control = Control(self.control());
         (control.enable() && !test).then_some(u64::from(control.baud() == Baud::B38400))
     }
