@@ -1243,7 +1243,7 @@ fn kernel_trace_is_opt_in_bounded_and_follows_the_retained_timeline() {
     );
     let enable = FamilyCommand::Psx(PsxCommand::KernelTrace(Some(2)));
     assert!(!enable.requires_pause());
-    enable.apply(&mut session).unwrap();
+    enable.clone().apply(&mut session).unwrap();
     assert!(run(&mut session).0.is_none());
     let full = session.psx_kernel_trace().unwrap();
     assert!(full.total_recorded > 100);
