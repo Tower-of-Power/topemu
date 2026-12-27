@@ -866,15 +866,23 @@ impl<'a> FieldWriter<'a> {
         let n = u16::try_from(c.len()).ok()?;
         let end = self.nc.checked_add(c.len())?;
         let dst = self.codes.get_mut(self.nc..end)?;
-        let same_line = self.nl > 0 && self.lines[self.nl - 1].raster == s.raster;
-        let origin = if same_line {
-            self.lines[self.nl - 1].origin
-        } else {
-            line_origin.unwrap_or(s.start)
+        // A programmed beam can emit the same raster twice in succession
+        // (ADR-0005 §2.1). An explicit origin distinguishes the two rows.
+        let previous = self.lines[..self.nl]
+            .last()
+            .filter(|line| line.raster == s.raster);
+        let (same_line, origin) = match (previous, line_origin) {
+            (Some(line), Some(origin)) if origin != line.origin => {
+                let last = self.spans[..self.ns].last()?;
+                let elapsed = origin.checked_sub(line.origin)?.checked_sub(last.start)?;
+                if elapsed < last.period.checked_mul(u64::from(last.count))? {
+                    return None;
+                }
+                (false, origin)
+            }
+            (Some(line), _) => (true, line.origin),
+            (None, _) => (false, line_origin.unwrap_or(s.start)),
         };
-        if line_origin.is_some_and(|line_origin| line_origin != origin) {
-            return None;
-        }
         let start = s.start.checked_sub(origin)?;
         let merge = self.spans[..self.ns]
             .last()
@@ -1258,6 +1266,34 @@ mod tests {
             vec![SourceSpan::default(); spans],
             vec![PixelCode(0); codes],
         )
+    }
+
+    #[test]
+    fn consecutive_equal_rasters_keep_distinct_physical_origins() {
+        let (mut lines, mut spans, mut codes) = arenas(2, 2, 4);
+        let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        let span = |start| Span {
+            raster: 0,
+            start,
+            period: 2,
+        };
+        writer.raster_span(100, span(102), &[PixelCode(1)]);
+        writer.raster_span(100, span(104), &[PixelCode(2)]);
+        let prefix = writer.prefix();
+        for invalid in [99, 101, 105] {
+            writer.raster_span(invalid, span(106), &[PixelCode(3)]);
+            assert!(!writer.prefix().complete());
+            writer.resume(prefix);
+        }
+        writer.raster_span(106, span(106), &[PixelCode(3)]);
+        writer.span(span(108), &[PixelCode(4)]);
+        let field = writer.finish(INFO);
+        assert!(field.digest().is_some());
+        assert_eq!(field.lines.len(), 2);
+        assert_eq!((field.lines[0].origin, field.lines[1].origin), (100, 106));
+        assert_eq!(field.spans.len(), 2);
+        assert_eq!((field.spans[0].start, field.spans[0].count), (2, 2));
+        assert_eq!((field.spans[1].start, field.spans[1].count), (0, 2));
     }
 
     #[test]

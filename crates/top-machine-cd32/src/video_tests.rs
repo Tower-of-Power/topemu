@@ -5,7 +5,7 @@ use core::num::NonZeroU64;
 
 use top_aga::beam::{VARBEAMEN, VARVBEN};
 use top_aga::counter::PAL;
-use top_aga::lisa::{ECSENA, EXTBLKEN, HIRES, SHRES};
+use top_aga::lisa::{BRDRBLNK, BRDSPRT, ECSENA, EXTBLKEN, HIRES, SHRES};
 use top_aga::regs::Reg;
 use top_bus::av::{SourceLine, SourceSpan};
 use top_core::{Play, RunOutcome, System};
@@ -239,6 +239,62 @@ fn programmed_horizontal_blank_wraps_and_keeps_fractional_edges() {
 }
 
 #[test]
+fn only_a_visible_sprite_refines_the_border_clock() {
+    let sprite = PixelCode(0x2512_3456);
+    let black = PixelCode(0x2500_0000);
+    let mut storage = Storage::new(1);
+    for (line, position, border, code, period) in [
+        (35, 512, BRDSPRT, sprite, 1),
+        (35, 512, BRDRBLNK, black, 4),
+        (35, 128, BRDSPRT, BLANK, 4),
+        (35, 128, BRDRBLNK, BLANK, 4),
+        (5, 512, BRDSPRT, BLANK, 4),
+    ] {
+        let mut machine = Machine::new(launch(Standard::Pal)).unwrap();
+        machine.alice.counter.line = line - 1;
+        machine.alice.counter.clock = 1;
+        machine.lisa.counter = position;
+        machine.lisa.control[0] = ECSENA;
+        machine.lisa.control[3] |= border | (3 << 6); // SPRES = super-high
+        machine.lisa.palette.entry[0] = 0x00FF_FFFF;
+        machine.lisa.palette.entry[0x11] = 0x0012_3456;
+        machine.lisa.sprites.shifter_a[0] = u64::MAX;
+        machine.lisa.sprites.delay = 0x0001_0001_0001_0001;
+        let end = Time::cd32(machine.time().colour_clock());
+        let mut capture = Capture::new(&machine, Time::cd32(0), end, 0, storage.writer());
+        machine.run(end.edge, Some(&mut capture), |_| {});
+        let field = capture.finish(&machine);
+        assert_eq!(field.spans.len(), 1);
+        assert_eq!(field.spans[0].period, period * machine.time().crystal());
+        assert_eq!(field.codes.len() as u64, 8 / period);
+        assert!(field.codes.iter().all(|&sample| sample == code));
+    }
+}
+
+#[test]
+fn reset_starts_a_fresh_partial_raster_at_the_current_tick() {
+    let mut console = system(Standard::Pal);
+    let mut recovery = console.slot();
+    let mut storage = Storage::new(312);
+    let clock = console.machine().time().colour_clock();
+    let cut = Time::cd32(90 * clock);
+    assert_eq!(
+        console.run_until(&mut Play, cut, &mut recovery),
+        RunOutcome::Reached(cut)
+    );
+    console.cd32_reset().unwrap();
+    let field = console
+        .run_cd32_field(1, storage.writer(), &mut recovery)
+        .unwrap();
+    assert_eq!(field.info.start, cut.edge);
+    assert_eq!(field.info.start_cut, None);
+    assert!(!field.info.aligned);
+    assert!(field.info.complete);
+    assert_eq!(field.lines[0].origin, cut.edge);
+    assert_eq!(field.lines[1].origin, cut.edge + clock);
+}
+
+#[test]
 fn a_midline_cut_keeps_the_physical_origin_and_reports_a_missing_subslot() {
     let mut console = system(Standard::Pal);
     let clock = console.machine().time().colour_clock();
@@ -302,6 +358,11 @@ fn exhausted_storage_only_invalidates_the_picture() {
 
 #[test]
 fn a_changed_total_keeps_the_predicted_cut_and_marks_the_interval_unaligned() {
+    changed_total(1, [0, 1, 0, 1]);
+    changed_total(0, [0, 0, 0, 0]);
+}
+
+fn changed_total(total: u16, expected: [u16; 4]) {
     let mut machine = Machine::new(launch(Standard::Pal)).unwrap();
     machine.write_register(Reg::BEAMCON0, PAL | VARBEAMEN);
     machine.write_register(Reg::HTOTAL, 7);
@@ -315,15 +376,20 @@ fn a_changed_total_keeps_the_predicted_cut_and_marks_the_interval_unaligned() {
     let mut storage = Storage::new(4);
     let mut capture = Capture::new(&machine, start, target, 0, storage.writer());
     machine.run(8 * clock, Some(&mut capture), |_| {});
-    machine.write_register(Reg::VTOTAL, 1);
+    machine.write_register(Reg::VTOTAL, total);
     machine.run(target.edge, Some(&mut capture), |_| {});
     let field = capture.finish(&machine);
     assert!(field.info.complete);
     assert!(!field.info.aligned);
     assert_eq!(field.info.end, target.edge);
-    let rows: Vec<_> = field.lines.iter().map(|line| line.raster).collect();
-    assert_eq!(rows, [0, 1, 0, 1]);
-    assert_eq!(field.lines[2].origin, 16 * clock);
+    assert!(field.digest().is_some());
+    assert_eq!(field.lines.len(), expected.len());
+    for (i, (line, raster)) in field.lines.iter().zip(expected).enumerate() {
+        assert_eq!(line.raster, raster);
+        assert_eq!(line.origin, i as u64 * 8 * clock);
+        let span = field.spans[line.first_span as usize];
+        assert_eq!((span.start, span.count), (0, 16));
+    }
 }
 
 #[test]

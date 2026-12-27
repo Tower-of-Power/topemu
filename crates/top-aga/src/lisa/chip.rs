@@ -32,7 +32,8 @@
 //!
 //! 5. The output tap samples the colour and active resolution together,
 //!    after the writes due on this crystal edge. A selected sprite can
-//!    supply a finer grid than the planes. The border uses the plane grid.
+//!    supply a finer grid than the planes. Blanking masks the sprite too,
+//!    so blank intervals retain the plane clock.
 //!    (Output convention, ADR-0057 §6. See [`super::shift`] and
 //!    [`super::sprite`] for the two clocks.)
 //! 6. With `ECSENA` and `EXTBLKEN`, the low byte of `HBSTRT` / `HBSTOP`
@@ -78,8 +79,10 @@ pub const IDENTIFICATION: u16 = 0x00F8;
 pub struct Dot {
     /// Colour before blanking, in `0x00RR_GGBB` form.
     pub rgb: u32,
-    /// Native dot period in crystals (1, 2 or 4).
+    /// Native dot period in crystals (1, 2 or 4) while driving RGB.
     pub clocks: u8,
+    /// Plane period in crystals, including where blanking hides a sprite.
+    pub plane_clocks: u8,
     position: u16,
     programmed: bool,
 }
@@ -376,6 +379,7 @@ impl Lisa {
         Dot {
             rgb,
             clocks,
+            plane_clocks: planes.resolution.length(),
             position: counter,
             programmed: super::effective_bplcon3(bplcon0, bplcon3) & super::EXTBLKEN != 0,
         }

@@ -192,13 +192,12 @@ impl<'a> Capture<'a> {
         }
         let vertical_blank = alice.beam.blank(&alice.counter) != Blank::Outside;
         let samples = dots.map(|dot| {
-            let code = if vertical_blank || dot.hblank(&alice.beam) {
-                BLANK
+            if vertical_blank || dot.hblank(&alice.beam) {
+                (BLANK, dot.plane_clocks)
             } else {
                 let [_, r, g, b] = dot.rgb.to_be_bytes();
-                PixelCode::rgb888(SOURCE, Some([r, g, b]))
-            };
-            (code, dot.clocks)
+                (PixelCode::rgb888(SOURCE, Some([r, g, b])), dot.clocks)
+            }
         });
         let mut at = 0;
         while at < samples.len() {
