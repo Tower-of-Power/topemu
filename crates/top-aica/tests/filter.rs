@@ -130,7 +130,7 @@ fn low_pass_attenuates_nyquist_relative_to_dc() {
 fn higher_resonance_raises_impulse_peak_and_ringing() {
     let impulse = |q: u16| -> (Vec<i32>, i32) {
         let mut lp = LowPass::RESET;
-        let samples: Vec<i32> = (0..128)
+        let samples: Vec<i32> = (0..512)
             .map(|i| lp.step(if i == 0 { 0x4000 << SAMPLE_SHIFT } else { 0 }, 0x1400, q))
             .collect();
         let peak = samples.iter().copied().map(i32::abs).max().unwrap_or(0);
@@ -142,15 +142,16 @@ fn higher_resonance_raises_impulse_peak_and_ringing() {
     assert_eq!(&s0[..6], &[-63, -125, -186, -245, -303, -359]);
     assert_eq!(&s4[..6], &[-63, -126, -187, -247, -306, -364]);
     assert_eq!(&s31[..6], &[-63, -126, -189, -252, -315, -378]);
+    assert_eq!((p0, p4, p31), (1_801, 2_235, 3_856));
     assert!(p0 < p4 && p4 < p31, "peaks: {p0}, {p4}, {p31}");
-    // High Q rings significantly longer late in the impulse tail.
+    // High Q rings significantly longer past the first half-cycle (256..512).
     let tail_energy = |samples: &[i32]| -> i64 {
-        samples[64..]
+        samples[256..]
             .iter()
             .map(|&v| i64::from(v) * i64::from(v))
             .sum()
     };
-    assert!(tail_energy(&s31) > tail_energy(&s4) * 5);
+    assert!(tail_energy(&s31) > tail_energy(&s4) * 50);
 }
 
 /// Verifies `single-source (Flycast)` fractional carry propagation and
