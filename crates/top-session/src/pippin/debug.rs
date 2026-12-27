@@ -44,13 +44,15 @@ use top_core::pippin::{
 };
 use top_host_api::{
     AccessKind, AddressSpace, DebugCpu, DebugError, LastWriter, ListingLine, Location, PIPPIN_CPU,
-    PIPPIN_DATA, PIPPIN_INSTRUCTION, PIPPIN_PHYSICAL, PippinFault, PippinPath, PippinProbeExt,
-    PippinTranslation, Probe, Register, Rule, RuleId, RuleStatus, SourceId, StepUnit, Time,
+    PIPPIN_DATA, PIPPIN_INSTRUCTION, PIPPIN_PHYSICAL, PippinDevices, PippinFault, PippinPath,
+    PippinProbeExt, PippinTranslation, Probe, Register, Rule, RuleId, RuleStatus, SourceId,
+    StepUnit, Time,
 };
 
 use super::PippinSession;
 
 mod breaks;
+mod devices;
 mod registers;
 
 pub(super) use breaks::Debugger;
@@ -124,6 +126,10 @@ pub(super) fn translate(cpu: &Cpu, ea: u32, access: AccessKind) -> PippinTransla
 impl PippinProbeExt for PippinSession {
     fn pippin_translation(&self, effective: u32, access: AccessKind) -> PippinTranslation {
         translate(self.system.machine().cpu(), effective, access)
+    }
+
+    fn pippin_devices(&self) -> PippinDevices<'_> {
+        devices::snapshot(self)
     }
 }
 

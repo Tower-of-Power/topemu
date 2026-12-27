@@ -266,6 +266,13 @@ impl Channel {
         self.status & bits != 0
     }
 
+    /// Direction, next byte address and residual count of the current
+    /// input or output command. Ignore stale fields between descriptors.
+    #[must_use]
+    pub fn transfer(&self) -> Option<(Direction, u32, u32)> {
+        Some((self.direction()?, self.address, self.residual))
+    }
+
     /// The transfer in progress, if the command is one.
     const fn direction(&self) -> Option<Direction> {
         match (self.phase, self.operation >> 28) {

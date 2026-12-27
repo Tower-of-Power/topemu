@@ -96,6 +96,12 @@ impl InterruptController {
         self.events & self.mask != 0
     }
 
+    /// Event latches before the mask, for the debugger.
+    #[must_use]
+    pub const fn latched(&self) -> u32 {
+        self.events
+    }
+
     /// Read the register at `offset`; `None` when it has none to read.
     #[must_use]
     pub const fn read(&self, offset: u32) -> Option<u32> {
