@@ -284,11 +284,17 @@ impl Serial {
         let Some(at) = self.next else {
             return;
         };
+        if until <= at {
+            return;
+        }
+        let quiet = self.quiet_internal();
+        if quiet == 0 {
+            return;
+        }
         let period = self.half_period(system);
-        let edges = until
-            .saturating_sub(at)
+        let edges = (until - at)
             .div_ceil(period)
-            .min(u64::from(self.quiet_internal()))
+            .min(u64::from(quiet))
             .to_le_bytes()[0];
         if edges == 0 {
             return;

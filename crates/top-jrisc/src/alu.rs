@@ -80,11 +80,6 @@ pub(crate) fn condition(cc: u8, flags: u32) -> bool {
     cc & (if zero { 1 } else { 2 } | if other { 4 } else { 8 }) == 0
 }
 
-#[expect(
-    clippy::cast_possible_wrap,
-    clippy::cast_sign_loss,
-    reason = "the ISA reinterprets words as signed operands and results"
-)]
 pub(crate) fn execute(
     inst: Decoded,
     s: u32,
@@ -93,9 +88,26 @@ pub(crate) fn execute(
     modulo: u32,
     acc: i64,
 ) -> Option<Alu> {
+    execute_op(inst.op, inst.a, s, d, flags, modulo, acc)
+}
+
+#[expect(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "the ISA reinterprets words as signed operands and results"
+)]
+pub(crate) fn execute_op(
+    op: Op,
+    a: u8,
+    s: u32,
+    d: u32,
+    flags: u32,
+    modulo: u32,
+    acc: i64,
+) -> Option<Alu> {
     let carried = flags & u32::from(C) != 0;
-    let q = quick(inst.a);
-    let value = match inst.op {
+    let q = quick(a);
+    let value = match op {
         Op::Add => return Some(add(d, s, false, 0, true)),
         Op::Addc => return Some(add(d, s, carried, 0, true)),
         Op::Addq => return Some(add(d, q, false, 0, true)),
@@ -108,14 +120,14 @@ pub(crate) fn execute(
         Op::Subqmod => return Some(sub(d, q, false, modulo, ZN | C, true)),
         Op::Neg => return Some(sub(0, d, false, 0, ZN | C, true)),
         Op::Cmp => return Some(sub(d, s, false, 0, ZN | C, false)),
-        Op::Cmpq => return Some(sub(d, signed(inst.a) as u32, false, 0, ZN | C, false)),
+        Op::Cmpq => return Some(sub(d, signed(a) as u32, false, 0, ZN | C, false)),
         Op::And => d & s,
         Op::Or => d | s,
         Op::Xor => d ^ s,
         Op::Not => !d,
-        Op::Btst => return Some(result(d & (1 << inst.a), Z, false, false)),
-        Op::Bset => d | (1 << inst.a),
-        Op::Bclr => d & !(1 << inst.a),
+        Op::Btst => return Some(result(d & (1 << a), Z, false, false)),
+        Op::Bset => d | (1 << a),
+        Op::Bclr => d & !(1 << a),
         Op::Mult => (s & 0xffff) * (d & 0xffff),
         Op::Imult => product(s, d) as u32,
         Op::Imultn => return Some(result(product(s, d) as u32, ZN, false, false)),
@@ -127,11 +139,11 @@ pub(crate) fn execute(
                 true,
             ));
         }
-        Op::Sh | Op::Sha => return Some(shift(d, s as i32, inst.op == Op::Sha)),
-        Op::Shlq => return Some(shift(d, i32::from(inst.a) - 32, false)),
-        Op::Shrq | Op::Sharq => return Some(shift(d, q as i32, inst.op == Op::Sharq)),
+        Op::Sh | Op::Sha => return Some(shift(d, s as i32, op == Op::Sha)),
+        Op::Shlq => return Some(shift(d, i32::from(a) - 32, false)),
+        Op::Shrq | Op::Sharq => return Some(shift(d, q as i32, op == Op::Sharq)),
         Op::Ror | Op::Rorq => {
-            let count = if inst.op == Op::Ror { s } else { q };
+            let count = if op == Op::Ror { s } else { q };
             return Some(result(d.rotate_right(count), ZN | C, d >> 31 != 0, true));
         }
         Op::Sat8 => (d as i32).clamp(0, 0xff) as u32,
@@ -153,7 +165,7 @@ pub(crate) fn execute(
             }
         }
         Op::Pack => {
-            let value = if inst.a == 0 {
+            let value = if a == 0 {
                 ((d >> 10) & 0xf000) | ((d >> 5) & 0xf00) | (d & 0xff)
             } else {
                 ((d & 0xf000) << 10) | ((d & 0xf00) << 5) | (d & 0xff)

@@ -460,7 +460,7 @@ impl Stateful for JagMachine {
         }
         let s = &s.base;
         self.board.state = s.board;
-        self.bus.state = s.bus;
+        self.bus.restore_state(&s.bus);
         self.cpu.load_scalars(&s.cpu);
         self.board.tom = s.tom;
         self.board.ports = s.ports;

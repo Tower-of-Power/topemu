@@ -7,20 +7,20 @@ use super::{Arbiter, Board, CPU, DRAM_MASK, DSP};
 
 #[derive(Clone, Copy)]
 struct Geometry {
-    beat: u32,
+    beat_shift: u8,
     row_shift: usize,
 }
 
 const fn geometries() -> [Geometry; 16] {
     let mut table = [Geometry {
-        beat: 1,
+        beat_shift: 0,
         row_shift: 8,
     }; 16];
     let mut i = 0;
     while i < 16 {
         let shift = i >> 2;
         table[i] = Geometry {
-            beat: 1 << shift,
+            beat_shift: shift.to_le_bytes()[0],
             row_shift: 8 + (i & 3) + shift,
         };
         i += 1;
@@ -74,12 +74,13 @@ impl Arbiter {
         if (address + u32::from(width) - 1) >> geometry.row_shift != row {
             return None;
         }
-        let beat = if owner == DSP {
-            geometry.beat.min(2)
+        let shift = if owner == DSP {
+            geometry.beat_shift.min(1)
         } else {
-            geometry.beat
+            geometry.beat_shift
         };
-        let count = ((address & (beat - 1)) + u32::from(width)).div_ceil(beat);
+        let beat_mask = (1_u32 << shift) - 1;
+        let count = ((address & beat_mask) + u32::from(width) + beat_mask) >> shift;
         let hit = self.state.rows[bank].replace(row) == Some(row);
         let miss = [9, 9, 7, 5][self.dram_speed()];
         let clocks = 2 * u64::from(count)
@@ -90,16 +91,27 @@ impl Arbiter {
                 0
             };
 
-        let mut bytes = value.to_be_bytes();
-        let data = &mut bytes[8 - len..];
         if write {
-            let written = board.dram.write(start, data);
+            let bytes = value.to_be_bytes();
+            let written = board.dram.write(start, &bytes[8 - len..]);
             debug_assert!(written);
             Some((0, clocks))
         } else {
-            let mut bytes = [0; 8];
-            bytes[8 - len..].copy_from_slice(&board.dram.bytes()[start..start + len]);
-            Some((u64::from_be_bytes(bytes), clocks))
+            let slice = &board.dram.bytes()[start..start + len];
+            let data = match width {
+                1 => u64::from(slice[0]),
+                2 => u64::from(u16::from_be_bytes([slice[0], slice[1]])),
+                4 => u64::from(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]])),
+                8 => u64::from_be_bytes([
+                    slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+                ]),
+                _ => {
+                    let mut bytes = [0; 8];
+                    bytes[8 - len..].copy_from_slice(slice);
+                    u64::from_be_bytes(bytes)
+                }
+            };
+            Some((data, clocks))
         }
     }
 }

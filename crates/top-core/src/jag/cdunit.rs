@@ -157,11 +157,9 @@ impl CdUnit {
     pub fn advance_play_serial(&self, jerry: &mut top_jerry::Jerry, from: u64, until: u64) {
         if self.serial_listening(jerry)
             && let Some((at, period, run)) = self.serial_run(from, jerry)
+            && until > at
         {
-            let edges = until
-                .saturating_sub(at)
-                .div_ceil(period)
-                .min(u64::from(run.edges()));
+            let edges = (until - at).div_ceil(period).min(u64::from(run.edges()));
             if let Some(prefix) = run.prefix(edges.to_le_bytes()[0]) {
                 let advanced = jerry.advance_serial_run(prefix);
                 debug_assert!(advanced);

@@ -289,11 +289,10 @@ impl<H: Hooks, X: Exec, const QUIET: bool> Bus for Main<'_, '_, H, X, QUIET> {
         let clocks = clocks + wait;
         // The 68000 has a four-clock minimum, two clocks of controller
         // synchronisation, and ends each cycle on its own clock grid.
+        // `at` is already on the 2-system-clock 68000 grid.
         let system = self.bus.period;
-        let cpu = 2 * system;
-        let end = deadline(at, (clocks + 2).max(8), system)
-            .div_ceil(cpu)
-            .saturating_mul(cpu);
+        debug_assert_eq!(at % (2 * system), 0);
+        let end = deadline(at, ((clocks + 2).max(8) + 1) & !1, system);
         let sample = if req.kind == CycleKind::Iack {
             SampleAt::At(at)
         } else {
