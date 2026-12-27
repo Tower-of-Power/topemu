@@ -425,6 +425,40 @@ fn sound_cpu_programs_an_effect_visible_in_sound_ram_and_on_the_main_bus() {
 }
 
 #[test]
+fn a_restored_cd_pair_lasts_until_the_next_sample_and_the_effect_can_outlive_it() {
+    let image = rom(false, |_| {});
+    let mut machine = machine(&image);
+    // Supply the first period from a chip with a synthetic CD input.
+    // Step 127 negates EX1. Step zero of the next pass writes EFREG 0.
+    let mut chip = top_scsp::Scsp::new(top_scsp::Config);
+    chip.write(0x700, 0x8000);
+    chip.write(0x804, 0x1000);
+    chip.write(0xBFA, 0xAC40);
+    chip.write(0xBFC, 2);
+    chip.run_sample_with_input([0x1234, -7]);
+    until(&mut machine, |m| m.devices.hw.scsp.state().time == 1);
+    machine.devices.hw.scsp.load_scalars(chip.state());
+
+    let mut copy = restored(&machine, &image);
+    for console in [&mut machine, &mut copy] {
+        let period = console.timebase().sound_sample();
+        console
+            .run_until(Time::saturn(period + period / 2))
+            .unwrap();
+        let inputs = Access::read(0x05B0_0EE0, Width::Long);
+        let effect = Access::read(0x05B0_0EC0, Width::Word);
+        assert_eq!(console.devices.hw.read(inputs), 0x1234_FFF9);
+        assert_eq!(console.devices.hw.read(effect), 0);
+        until(console, |m| m.devices.hw.scsp.state().time == 2);
+        assert_eq!(console.devices.hw.read(inputs), 0);
+        assert_eq!(console.devices.hw.read(effect), 7);
+        until(console, |m| m.devices.hw.scsp.state().time == 3);
+        assert_eq!(console.devices.hw.read(effect), 0);
+    }
+    same(&machine, &copy);
+}
+
+#[test]
 fn sound_cpu_dma_keys_a_slot_and_interrupts_both_processors() {
     // Load the first seven words of slot 31 from RAM. Enable the
     // level-three autovector and the sound request before the transfer.

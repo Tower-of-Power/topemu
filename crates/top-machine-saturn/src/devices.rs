@@ -475,7 +475,9 @@ impl Devices {
         let pins = &mut hw.board.sound;
         sound::run(&mut hw.sound_cpu, pins, &mut hw.scsp, self.time, ticks[1]);
         for _ in 0..periods(self.time.sound_sample()) {
-            self.hw.scsp.run_sample();
+            // No disc source yet (CDB-06). Clock silence into EXTS here,
+            // before a CD block event on the same tick.
+            hw.scsp.run_sample();
         }
         if self.hw.board.cd_on {
             let clocks = periods(self.time.sound_cpu_clock());
