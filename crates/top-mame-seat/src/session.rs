@@ -114,9 +114,14 @@ impl MameSession {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "wire samples are finite and playback rounds and clamps to the i16 range"
+)]
 fn pcm(sample: f32) -> i16 {
-    // Rust's float-to-integer cast saturates at both PCM rails.
-    (sample * 32768.0).round() as i16
+    (sample * 32768.0)
+        .round()
+        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
 impl CoreSession for MameSession {
@@ -303,4 +308,16 @@ impl Seat for MameSession {
     fn restore(&mut self, _: &SeatImage) -> Result<(), StateError> {
         Err(StateError::Unsupported)
     }
+}
+
+#[test]
+fn playback_rounds_half_steps_and_clips_at_both_rails() {
+    let half_step = 0.5 / 32768.0;
+    assert_eq!(pcm(half_step), 1);
+    assert_eq!(pcm(-half_step), -1);
+    assert_eq!(pcm(0.0), 0);
+    assert_eq!(pcm(1.0), i16::MAX);
+    assert_eq!(pcm(-1.0), i16::MIN);
+    assert_eq!(pcm(f32::MAX), i16::MAX);
+    assert_eq!(pcm(f32::MIN), i16::MIN);
 }
