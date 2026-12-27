@@ -25,8 +25,8 @@
 //! ## Behaviour and quirks
 //!
 //! 1. **Order at one tick.** MCD212, timers, serial devices, CDIC, SLAVE,
-//!    calendar, then the effect of the bus cycle that ends, the interrupt
-//!    controller, DMA, and last the processor. A processor sample sees a
+//!    cartridge, calendar, then the effect of the bus cycle that ends, the
+//!    interrupt controller, DMA, and last the processor. A processor sample sees a
 //!    request that rose on its own tick. This is tie revision 1 of ADR-0054
 //!    §4 (`choice`), whose DMA and processor cycles are the ones that start
 //!    on the tick: a cycle that ends is a cause, and a cause comes before

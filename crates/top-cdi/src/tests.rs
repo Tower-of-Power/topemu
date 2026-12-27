@@ -516,6 +516,23 @@ fn dvc_video_latches_masked_retraces_until_a_status_read() {
 }
 
 #[test]
+fn dvc_state_needs_one_write_per_changed_control_register() {
+    let mut state = DvcState::RESET;
+    state.video_enable = 0x0800;
+    assert!(!state.is_valid());
+    state.register_writes = 1;
+    assert!(state.is_valid());
+    state.interrupt_control = 0x02d4;
+    assert!(!state.is_valid());
+    state.register_writes = 2;
+    assert!(state.is_valid());
+    state.pixel_clock = PixelClock::VideoCd;
+    assert!(!state.is_valid());
+    state.register_writes = 3;
+    assert!(state.is_valid());
+}
+
+#[test]
 fn in4_owner_latch_keeps_first_requester_until_it_drops() {
     let mut owner = In4Owner::None;
     assert!(!owner.update(false, false));

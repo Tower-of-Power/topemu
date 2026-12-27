@@ -14,6 +14,7 @@ use top_cdi::dvc::{
     self, DECODER_DRAM_BASE, DECODER_DRAM_BYTES, DECODER_DRAM_UNLOCK_WRITES, PixelClock,
     REGISTERS_BASE, ROM_BASE, ROM_BYTES, SYSTEM_RAM_BASE, SYSTEM_RAM_BYTES,
 };
+use top_scc68070::interrupts::Pin;
 use top_state::{StateError, Stateful};
 use top_time::Time;
 
@@ -345,6 +346,21 @@ fn shared_in4_keeps_the_first_vector_until_its_source_is_served() {
         assert_eq!(board.wires.in4, In4Owner::None);
         assert_eq!(board.wires.ipl.level, 0);
     }
+}
+
+#[test]
+fn saved_in4_must_match_the_fitted_devices_and_the_processor_pin() {
+    let invalid = Err(StateError::InvalidScalar);
+    let mut board = settled(HZ50);
+    assert_eq!(Board::validate(&board.scalars()), Ok(()));
+    board.wires.in4 = In4Owner::Cartridge;
+    assert_eq!(Board::validate(&board.scalars()), invalid);
+
+    // The processor and IPL agree, but neither device is requesting.
+    board.wires.in4 = In4Owner::None;
+    board.chip.interrupts.set_pin(Pin::In4, true);
+    board.wires.ipl.level = 4;
+    assert_eq!(Board::validate(&board.scalars()), invalid);
 }
 
 #[test]
