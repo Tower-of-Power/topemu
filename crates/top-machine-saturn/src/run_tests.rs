@@ -13,7 +13,7 @@ use top_saturn::profile::Profile;
 use top_smpc::rtc::Start;
 use top_smpc::{Area, reg};
 use top_state::file::{self, Compatibility, Directory, FileMachine};
-use top_state::{StateError, StateHash, Stateful, Synced};
+use top_state::{Pod, StateError, StateHash, Stateful, Synced};
 use top_time::Time;
 
 use crate::machine::{BootRomSize, ROOM};
@@ -274,6 +274,63 @@ fn a_held_button_replays_from_a_slot_and_a_file_before_the_third_blank() {
         assert_eq!(nmi_count(replay.machine()), 1);
         assert_eq!(hash(replay), expected);
     }
+}
+
+#[test]
+fn a_v2_scsp_file_preserves_playback_and_starts_the_missing_oscillators() {
+    let image = reset_button_rom(false);
+    let mut machine = crate::machine_tests::machine(&image);
+    machine.blocks_mut(crate::state::power_on);
+    let chip = &mut machine.devices.hw.scsp;
+    chip.write(0x12, 0x7C00); // Zero depth also reproduces v2 playback.
+    chip.write(0x06, 0x1000);
+    chip.write(0x00, 0x1820);
+    let params = machine.params.detached();
+    let mut identity = params.identity();
+    identity.behaviour_epoch = 3;
+    identity.fingerprint = machine.prior_file_fingerprint(3).unwrap();
+    let mut old = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
+    old.set_cut(Time::saturn(0));
+    let mut old = System::<Saturn>::from_synced(old);
+    let target = 27 * old.machine().timebase().sound_sample();
+    run_to(&mut old, target);
+    let mut expected = *old.machine().devices.hw.scsp.state();
+    assert_ne!(expected.lfo[0], top_scsp::Lfo::POWER_ON);
+    expected.lfo.fill(top_scsp::Lfo::POWER_ON);
+    let mut scratch = old.state_scratch();
+    let (size, count) = old.saturn_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; size];
+    let length = params.with_file_identity(|id| {
+        let prior = file::Identity { release: 3, ..*id };
+        file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
+    });
+    bytes.truncate(length);
+
+    // File format §§2, 5. Strip the appended array and reseal SASP v2.
+    let start = bytes
+        .windows(9)
+        .position(|key| key == b"SASP\x06\0\0\0\x01")
+        .unwrap();
+    let chunk = &mut bytes[start..];
+    let extra = 7 + <[top_scsp::Lfo; top_scsp::SLOTS]>::FILE_LEN;
+    let size =
+        u32::from_be_bytes(chunk[19..23].try_into().unwrap()) - u32::try_from(extra).unwrap();
+    let end = 23 + size as usize;
+    assert_eq!(&chunk[end..end + 3], &[0, 17, 10]);
+    chunk[9..11].copy_from_slice(&2_u16.to_be_bytes());
+    chunk[11..19].copy_from_slice(&0xb05c_5809_b275_733f_u64.to_be_bytes());
+    chunk[19..23].copy_from_slice(&size.to_be_bytes());
+    let seal = top_state::xxh64(0, &chunk[..end]);
+    chunk[end..end + 8].copy_from_slice(&seal.to_be_bytes());
+    bytes.drain(start + end + 8..start + end + 8 + extra);
+
+    let mut fresh = power_on(&image);
+    run_to(&mut fresh, old.cut().edge);
+    let report = fresh
+        .saturn_load_file(&bytes, &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Migrated);
+    assert_eq!(fresh.machine().devices.hw.scsp.state(), &expected);
 }
 
 #[test]

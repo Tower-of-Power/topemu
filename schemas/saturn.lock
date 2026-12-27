@@ -19,3 +19,5 @@
 53414244 5 065282bb9cfdc39e
 # SABD also saves the reset switch between SMPC samples.
 53414244 6 22ba7b528372935b
+# SASP saves the periodic phase and remaining divider count for each slot.
+53415350 3 66770a4d01fee413

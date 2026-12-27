@@ -95,6 +95,56 @@ fn run(session: &mut SaturnSession, phase: ExecutionPhase) {
 }
 
 #[test]
+fn a_guest_observes_pitch_modulation_across_session_restore_and_power_cycle() {
+    // At OCT 3 and FNS 512 a slot advances 12 words per sample. With
+    // positive square modulation it advances 13.4765625. Only the latter
+    // crosses address 2000h before the first NTSC field cut (~627 samples).
+    let start = |depth: u32| {
+        let mut image = vec![0; 512 * 1024];
+        image[..8].copy_from_slice(&[0, 0, 4, 0, 6, 0, 0x20, 0]);
+        let code: [u16; 13] = [
+            0xD107, 0xD208, 0xD308, 0xD409, 0xD509, // Load the five literals.
+            0x1124, // mov.l r2,@(16,r1) sets pitch and LFO control.
+            0xE0FF, 0x8113, // LEA = FFFFh.
+            0x2151, // Key on.
+            0x6030, 0x2400, 0xAFFC, 0x0009, // Copy monitor high byte to backup RAM.
+        ];
+        for (pair, word) in image[0x400..].chunks_exact_mut(2).zip(code) {
+            pair.copy_from_slice(&word.to_be_bytes());
+        }
+        let literals = [
+            0x25B0_0000,              // Slot zero.
+            0x1A00_5500 | depth << 5, // Square pitch, 24 samples per step.
+            0x25B0_0408,              // Monitor.
+            0x2018_0001,              // Backup byte zero.
+            0x1800,                   // KYONEX and KYONB.
+        ];
+        for (bytes, word) in image[0x420..].chunks_exact_mut(4).zip(literals) {
+            bytes.copy_from_slice(&word.to_be_bytes());
+        }
+        boot(&image, FIRST, SaveSet::new())
+    };
+    let mut plain = start(0);
+    let mut live = start(7);
+    run(&mut plain, ExecutionPhase::Retained);
+    run(&mut live, ExecutionPhase::Retained);
+    assert_eq!(plain.system.saturn_backup()[0], 0);
+    assert_eq!(live.system.saturn_backup()[0], 1);
+    let first = live.state_hash().unwrap();
+    let saved = live.save_file().unwrap();
+    run(&mut live, ExecutionPhase::Retained);
+    let second = live.state_hash().unwrap();
+    let mut replay = start(7);
+    replay.load_file(&saved).unwrap();
+    assert_eq!(replay.state_hash().unwrap(), first);
+    run(&mut replay, ExecutionPhase::Replay);
+    assert_eq!(replay.state_hash().unwrap(), second);
+    replay.reset(ResetKind::PowerOn).unwrap();
+    run(&mut replay, ExecutionPhase::Retained);
+    assert_eq!(replay.state_hash().unwrap(), first);
+}
+
+#[test]
 fn saturn_only_retained_fields_confirm_guest_ram_time_and_settings() {
     let image = program(true, &[(0x16, &DATE), (0x17, &SETTINGS)]);
     let mut session = boot(&image, FIRST, SaveSet::new());

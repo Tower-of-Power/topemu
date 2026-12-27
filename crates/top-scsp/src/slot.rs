@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Playback of a slot: phase, loops, samples and the envelope. The rules are
-//! in the crate header, quirks 1 to 3 and 9 to 11.
+//! in the crate header, quirks 1 to 4 and 9 to 11.
 
 use top_state::pod_struct;
 
@@ -203,7 +203,7 @@ impl SlotState {
         let phase = u32::from(self.phase) + step;
         let [_, _, high, low] = (phase & ((1 << PHASE_BITS) - 1)).to_be_bytes();
         self.phase = u16::from_be_bytes([high, low]);
-        // The highest step is 256 samples.
+        // Even at maximum positive modulation the step is under 288 samples.
         let samples = u16::try_from(phase >> PHASE_BITS).unwrap_or_default();
         self.address = if self.backward {
             self.address.wrapping_sub(samples)
@@ -228,12 +228,13 @@ impl SlotState {
         page << 7 | u16::from(self.stage) << 5 | self.audible_level(registers) >> 5
     }
 
-    /// Put the envelope and the total level on a sample.
-    fn attenuate(&self, registers: &SlotRegisters, sample: i16) -> i16 {
+    /// Combine the envelope, total level and amplitude LFO before clipping.
+    fn attenuate(&self, registers: &SlotRegisters, sample: i16, modulation: u16) -> i16 {
         if registers.direct() {
             return sample;
         }
-        let level = (self.audible_level(registers) + registers.total_level() * 4).min(LEVEL_MAX);
+        let level = self.audible_level(registers) + registers.total_level() * 4 + modulation;
+        let level = level.min(LEVEL_MAX);
         // 6 dB per 40h, straight lines in between.
         let scaled = i32::from(sample) * i32::from(level & 0x3F ^ 0x7F);
         i16::try_from(scaled >> ((level >> 6) + 7)).unwrap_or_default()
@@ -316,13 +317,19 @@ impl SlotRegisters {
             .min(0xF)
     }
 
-    /// Phase step in 1/4000h samples.
+    /// Unmodulated phase step in 1/4000h samples.
     #[must_use]
     pub fn phase_step(&self) -> u32 {
+        self.modulated_step(0)
+    }
+
+    fn modulated_step(&self, pitch: i32) -> u32 {
         // Bit 10 is not in \[1]; it takes away the leading one.
-        let mantissa = u32::from(self.words[8] & 0x7FF ^ 0x400);
+        let mantissa = i32::from(self.words[8] & 0x7FF ^ 0x400);
+        // Round a negative displacement down before scaling by OCT.
+        let delta = ((mantissa >> 4) * pitch) >> 6;
         let octave = u32::from(self.words[8] >> 11 & 0xF ^ 8);
-        mantissa << octave >> 4
+        u32::try_from(mantissa + delta).unwrap_or_default() << octave >> 4
     }
 
     /// The mask on sample numbers: with bit 15 of the pitch word a slot
@@ -358,23 +365,25 @@ impl Scsp {
         for number in 0..SLOTS {
             let registers = &s.slots[number];
             let slot = &mut s.playback[number];
+            let lfo = &mut s.lfo[number];
+            let control = registers.words[9];
+            let noise = s.noise.to_le_bytes()[0];
             let mut sample = match registers.source() {
-                Source::Noise => {
-                    let [_, _, _, low] = s.noise.to_be_bytes();
-                    signed(u16::from_be_bytes([low, 0]) ^ registers.reversed_bits())
-                }
+                Source::Noise => signed(u16::from_be_bytes([noise, 0]) ^ registers.reversed_bits()),
                 _ => signed(registers.reversed_bits()),
             };
             if slot.playing {
                 if registers.source() == Source::SoundRam {
                     sample = slot.read(registers, sound_ram);
                 }
-                slot.advance(registers.phase_step());
+                slot.advance(registers.modulated_step(lfo.pitch(control, noise)));
             }
+            lfo.advance(control);
             // A shift register of 17 bits, one step per slot.
             let feedback = (s.noise >> 5 ^ s.noise) & 1;
             s.noise = s.noise >> 1 | feedback << 16;
-            slot.output = slot.attenuate(registers, sample);
+            let modulation = lfo.amplitude(control, s.noise.to_le_bytes()[0]);
+            slot.output = slot.attenuate(registers, sample, modulation);
         }
     }
 }

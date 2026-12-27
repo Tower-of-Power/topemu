@@ -84,6 +84,43 @@ fn the_reset_line_starts_and_stops_the_processor() {
 }
 
 #[test]
+fn sound_cpu_lfo_writes_take_effect_on_the_scsp_sample_grid() {
+    // The sound processor comes out of reset after the first sample.
+    // Change to the fastest rate during the initial 1020-sample interval.
+    let program = [
+        set(0x0012, 0x7DEF), // Square waves, full depth.
+        set(0x0002, 0x2000),
+        set(0x0006, 8),
+        set(0x000A, 0x8000), // Envelope off.
+        set(0x0000, 0x1820),
+    ];
+    let mut program: Vec<u16> = program.into_iter().flatten().collect();
+    program.push(STAY);
+    let image = rom(false, |_| {});
+    let mut machine = held(&image, &program);
+    put(&mut machine, 0x2000, &[0x4000; 9]);
+    command(&mut machine, Command::Sndon);
+    until(&mut machine, |m| m.devices.hw.scsp.state().time == 1020);
+    let state = machine.devices.hw.scsp.state();
+    assert_eq!((state.lfo[0].phase, state.lfo[0].remaining), (1, 1));
+    assert_eq!(state.playback[0].output, 16_256);
+    let mut copy = restored(&machine, &image);
+    for console in [&mut machine, &mut copy] {
+        until(console, |m| m.devices.hw.scsp.state().time == 1146);
+        let state = console.devices.hw.scsp.state();
+        assert_eq!(state.lfo[0].phase, 127);
+        assert_eq!(state.playback[0].output, 16_256);
+        until(console, |m| m.devices.hw.scsp.state().time == 1147);
+        let state = console.devices.hw.scsp.state();
+        assert_eq!(state.lfo[0].phase, 128);
+        assert_eq!(state.playback[0].output, 1040);
+        // The unprogrammed neighbour is still on the slowest setting.
+        assert_eq!(state.lfo[1].phase, 2);
+    }
+    same(&machine, &copy);
+}
+
+#[test]
 fn a_timer_wakes_the_processor_with_its_automatic_vector() {
     let timer = set(0x0418, 0x00F0);
     // Timer A at level 3, then `stop #$2000` and back to it.

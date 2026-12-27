@@ -575,6 +575,9 @@ impl FileMachine for Machine {
                     &mut s.board,
                 )?;
             };
+            (scsp, $ty:ty, $path:expr, $chip:ty) => {
+                visitor.instance($path, &Scsp::SCHEMA, &mut s.scsp)?;
+            };
             (sound_cpu, $ty:ty, $path:expr, $chip:ty) => {
                 s.sound_cpu.visit_file($path, visitor)?;
             };
