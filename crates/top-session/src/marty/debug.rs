@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FM Towns Marty debugger probe and family extension (DBG1–DBG4).
+//! FM Towns Marty debugger probe and family extension (DBG1–DBG5).
 //!
 //! Covers processor register/mode/segment/debug-register views,
 //! side-effect-free memory and port peeks, linear-to-physical translation,
@@ -8,7 +8,8 @@
 //! watchpoints, and 16-bit I/O port watchpoints. [`tables`] inspects the
 //! processor's system tables and task state. [`video`] inspects the display
 //! controller, layers, palettes and sprites. [`sound`] inspects FM, PCM,
-//! wave memory and the mixer.
+//! wave memory and the mixer. [`io`] inspects the drives, timers, DMA and
+//! interrupt controllers.
 //!
 //! Host breakpoint and step state lives strictly outside the machine state and
 //! never alters canonical digests, savestates, or execution timing.
@@ -31,15 +32,16 @@ use top_host_api::{
     MARTY_LINEAR, MARTY_MAIN_RAM, MARTY_PORT_COUNT, MARTY_PORTS, MARTY_SETTINGS_RAM,
     MARTY_SPRITE_RAM, MARTY_VRAM, MARTY_WAVE_RAM, MartyAddress, MartyBreakpointKind,
     MartyBreakpointView, MartyCpuMode, MartyCpuView, MartyDebugRegsView, MartyDescriptorView,
-    MartyInterruptView, MartyPageWalkView, MartyPalettesView, MartyProbeExt, MartySegmentView,
-    MartySoundView, MartySpriteView, MartyStopEvent, MartyTableRegisterView, MartyTaskStateView,
-    MartyTranslationView, MartyVideoView, MartyWatchTarget, Probe, Register, RegisterFlag, Rule,
-    RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, StopReason, Time,
-    marty_linear_address, marty_physical_mask,
+    MartyInterruptView, MartyIoView, MartyPageWalkView, MartyPalettesView, MartyProbeExt,
+    MartySegmentView, MartySoundView, MartySpriteView, MartyStopEvent, MartyTableRegisterView,
+    MartyTaskStateView, MartyTranslationView, MartyVideoView, MartyWatchTarget, Probe, Register,
+    RegisterFlag, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail,
+    StopReason, Time, marty_linear_address, marty_physical_mask,
 };
 
 use super::MartySession;
 
+mod io;
 mod sound;
 mod tables;
 mod video;
@@ -853,6 +855,10 @@ impl MartyProbeExt for MartySession {
 
     fn marty_sound(&self) -> Result<MartySoundView, DebugError> {
         Ok(sound::snapshot(self.system().machine()))
+    }
+
+    fn marty_io(&self) -> Result<MartyIoView, DebugError> {
+        Ok(io::snapshot(self.system().machine()))
     }
 
     fn marty_breakpoints(&self) -> Result<Vec<MartyBreakpointView>, DebugError> {

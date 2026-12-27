@@ -3,7 +3,7 @@
 //! with their interrupt control, and what the computers do not all have, the
 //! free-running counter, the second interval timer and the wait port.
 
-use top_i8253::I8253;
+use top_i8253::{CounterSnapshot, I8253};
 use top_state::{Pod, StateError};
 
 use crate::clock::{MICROSECOND, SERIAL_TIMER, TIMER};
@@ -132,6 +132,20 @@ impl ChannelTimers {
     #[must_use]
     pub const fn request(&self) -> bool {
         self.timeouts & self.enables != 0
+    }
+
+    /// Both timer chips in board channel order, including unclocked channels.
+    #[must_use]
+    pub fn counters(&self) -> [CounterSnapshot; 6] {
+        let [irq0, irq1, buzzer] = self.low.counters();
+        let [reserved3, serial, reserved5] = self.high.counters();
+        [irq0, irq1, buzzer, reserved3, serial, reserved5]
+    }
+
+    /// Buzzer switch controlled by accesses to the FM-R window.
+    #[must_use]
+    pub const fn buzzer_switch(&self) -> bool {
+        self.switch
     }
 
     /// Output level of a channel, 0-5.
@@ -309,6 +323,17 @@ impl IntervalTimer {
     #[must_use]
     pub const fn request(&self) -> bool {
         self.request
+    }
+
+    /// Start and end ticks of the running interval, even with IRQ 0 pending.
+    #[must_use]
+    pub fn interval(&self) -> Option<(u64, u64)> {
+        self.enabled.then(|| {
+            (
+                self.started,
+                self.started.saturating_add(ticks(self.length)),
+            )
+        })
     }
 
     /// Read a port. The status read ends the request.

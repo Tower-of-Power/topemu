@@ -11,10 +11,12 @@ use crate::clock::{CD_SECTOR, MICROSECOND};
 
 mod deemphasis;
 mod drive;
+mod inspect;
 mod play;
 mod subcode;
 
 use drive::{ENTRY_SPIN_UP_TIME, LONGEST_ACCESS, PLAY_SPIN_UP_TIME, SPIN_UP_TIME};
+pub use inspect::{AudioPeek, CdPeek, SectorPeek};
 use play::Play;
 
 /// Status bit: the controller takes a command.

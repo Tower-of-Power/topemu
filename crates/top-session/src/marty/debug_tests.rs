@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Deterministic media-free tests for FM Towns Marty DBG1–DBG4. Processor view,
+//! Deterministic synthetic tests for FM Towns Marty DBG1–DBG5. Processor view,
 //! segments, modes, side-effect-free peeks, disassembly, single-step,
-//! breakpoints, watchpoints, system tables, video and sound.
+//! breakpoints, watchpoints, system tables, video, sound and board I/O.
 
-use top_core::marty::{
-    Battery, Buttons, FillProfile, Part, PowerOn, Roms, Start, Unit, blank_serial_rom,
-    cpu_regs::CR0_ET,
-};
+use top_core::marty::cpu_regs::CR0_ET;
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugError, FamilyCommand,
     MARTY_BACKUP_RAM, MARTY_BUS, MARTY_CPU, MARTY_LINEAR, MARTY_MAIN_RAM, MARTY_PORTS,
@@ -14,10 +11,11 @@ use top_host_api::{
     MartyBreakpointKind, MartyCommand, MartyCpuMode, MartyProbeExt, MartyWatchTarget, Probe, Rule,
     RuleSelector, SourceId, StepUnit, StopDetail, WorkspaceCommand,
 };
-use top_time::civil::CivilTime;
 
+use super::tests::boot_program as boot_with_floppy;
 use super::*;
 
+mod io;
 mod sound;
 mod tables;
 mod video;
@@ -41,32 +39,7 @@ impl top_host_api::EffectSink for NoEffects {
 }
 
 fn boot_program(program: &[u8]) -> MartySession {
-    let mut system = vec![0; Part::System.size()];
-    // Reset vector at F000:FFF0 (physical FFFFF0) -> far jump to F800:0000 (physical F8000).
-    system[0x3_fff0..][..5].copy_from_slice(&[0xea, 0x00, 0x00, 0x00, 0xf8]);
-    let code = &mut system[0x3_8000..];
-    code[..program.len()].copy_from_slice(program);
-    // CLI; HLT; JMP $-3
-    code[program.len()..][..4].copy_from_slice(&[0xfa, 0xf4, 0xeb, 0xfd]);
-    let zeros = vec![0; Part::Os.size()];
-    let roms = Roms::new(|part| match part {
-        Part::System => Some(&system[..]),
-        part => Some(&zeros[..part.size()]),
-    })
-    .unwrap();
-    let launch = Launch {
-        roms,
-        serial_rom: blank_serial_rom(),
-        battery: Battery::default(),
-        clock: Start::Date(CivilTime::Y2000),
-        floppy: None,
-        units: [Unit::Console(Buttons::NONE), Unit::Empty],
-        power: PowerOn {
-            seed: 0,
-            profile: FillProfile::Zeros,
-        },
-    };
-    MartySession::boot(launch, ClockSource::Host, NonZeroU64::MIN, SaveSet::new()).unwrap()
+    boot_with_floppy(program, None)
 }
 
 fn run_once(session: &mut MartySession) -> RunOutcome {

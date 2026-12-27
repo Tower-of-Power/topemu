@@ -22,12 +22,13 @@ fn boot(setting: u8, floppy: Option<u8>) -> MartySession {
     boot_program(&[0xba, 0, 0x30, 0xb0, setting, 0xee], floppy)
 }
 
-fn boot_program(program: &[u8], floppy: Option<u8>) -> MartySession {
+pub(super) fn boot_program(program: &[u8], floppy: Option<u8>) -> MartySession {
     let mut system = vec![0; Part::System.size()];
+    // Reset at physical FFFFF0h, then far jump to F800:0000.
     system[0x3_fff0..][..5].copy_from_slice(&[0xea, 0, 0, 0, 0xf8]);
     let code = &mut system[0x3_8000..];
     code[..program.len()].copy_from_slice(program);
-    code[program.len()..][..4].copy_from_slice(&[0xfa, 0xf4, 0xeb, 0xfd]);
+    code[program.len()..][..4].copy_from_slice(&[0xfa, 0xf4, 0xeb, 0xfd]); // CLI, HLT, JMP back to HLT
     let zeros = vec![0; Part::Os.size()];
     let roms = Roms::new(|part| match part {
         Part::System => Some(&system[..]),

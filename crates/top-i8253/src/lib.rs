@@ -685,6 +685,25 @@ pub struct I8253 {
 
 pod_struct!(I8253 { 1 => counters: [Counter; 3] });
 
+/// One counter and its independent read and write sequences.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CounterSnapshot {
+    /// Control bits 5–0 with mode aliases resolved. Zero before programming.
+    pub control: u8,
+    /// Numeric counts, with zero reloads expanded to the counter modulus.
+    pub count: u32,
+    pub reload: u32,
+    pub active_reload: u32,
+    pub output: bool,
+    /// Unconsumed latch in bus encoding, including packed decimal.
+    pub latch: Option<u16>,
+    /// First half of an unfinished word write.
+    pub low_byte: Option<u8>,
+    /// The next word read will take the high byte.
+    pub read_high: bool,
+    pub next_byte: u8,
+}
+
 impl Default for I8253 {
     fn default() -> Self {
         Self::new()
@@ -731,6 +750,24 @@ impl I8253 {
         self.counters
             .get(usize::from(address & ADDRESS_MASK))
             .map_or(0xff, |c| c.peek())
+    }
+
+    /// Inspect live counts even when a read would give a latched byte.
+    #[must_use]
+    pub fn counters(&self) -> [CounterSnapshot; 3] {
+        self.counters.map(|c| CounterSnapshot {
+            control: (c.bus.access as u8) << ACCESS_SHIFT
+                | (c.mode as u8) << MODE_SHIFT
+                | c.base as u8,
+            count: c.count,
+            reload: c.reload,
+            active_reload: c.active_reload,
+            output: c.out,
+            latch: c.bus.latched.then_some(c.bus.read_latch),
+            low_byte: c.bus.write_high.then_some(c.bus.low_byte),
+            read_high: c.bus.read_high,
+            next_byte: c.peek(),
+        })
     }
 
     /// Set a GATE input. An index outside 0–2 is ignored.
