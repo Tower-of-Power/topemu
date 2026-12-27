@@ -78,6 +78,51 @@ fn kernel_run_matches_the_plain_loop() {
     }
 }
 
+/// Note 13. Encode the contradiction with intact checksums and the right
+/// launch identity so that each reader must reach scalar validation.
+#[test]
+fn pending_prefetch_with_internal_rom_is_rejected_before_restore() {
+    use top_state::{StateError, file};
+
+    let mut system = power_on(media(&WAIT, &[]));
+    let set_prefetch = |system: &mut System<Gamecom>, pending| {
+        system
+            .access(&run::owner::KEY)
+            .edit(|machine| {
+                machine.board.memory.registers.mmu.boot_prefetch = pending;
+                Ok::<_, StateError>(((), true))
+            })
+            .unwrap();
+    };
+    set_prefetch(&mut system, true);
+    let mut slot = system.slot();
+    system.save(&mut slot).unwrap();
+    let mut scratch = system.state_scratch();
+    let (bytes, entries) = system.gamecom_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; bytes];
+    let len = system
+        .gamecom_save_file(&mut file, &mut scratch, &[])
+        .unwrap();
+    let mut image = vec![0; system.gamecom_positional_len()];
+    system.gamecom_encode(&mut image, &mut scratch).unwrap();
+
+    set_prefetch(&mut system, false);
+    run_to(&mut system, WARM_UP + 1_000);
+    let before = hash(&mut system);
+    let history = system.history_stamp();
+    let invalid = StateError::InvalidScalar;
+    assert_eq!(system.load(&mut slot), Err(invalid));
+    assert_eq!(hash(&mut system), before);
+    assert_eq!(system.gamecom_decode(&image, &mut scratch), Err(invalid));
+    assert_eq!(hash(&mut system), before);
+    assert_eq!(
+        system.gamecom_load_file(&file[..len], &mut scratch, &mut Directory::new(entries)),
+        Err(file::Error::Scalar(invalid))
+    );
+    assert_eq!(hash(&mut system), before);
+    assert!(system.history_stamp() == history);
+}
+
 /// Saves at a cut, by slot and by file, then compares both continuations
 /// with the run that never stopped.
 fn check_cut(images: &Media, cut: u64, end: u64, expected: StateHash) {
