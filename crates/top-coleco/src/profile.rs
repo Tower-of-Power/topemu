@@ -112,6 +112,8 @@ pub enum FirmwareRole {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LaunchError {
     Cartridge(CartridgeError),
+    /// The external A/V source needs its own powered cartridge board.
+    MissingExpansionUnit,
     UnsupportedModel,
     MissingFirmware {
         role: FirmwareRole,
@@ -127,6 +129,7 @@ impl fmt::Display for LaunchError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cartridge(error) => fmt::Display::fmt(error, out),
+            Self::MissingExpansionUnit => out.write_str("missing Expansion Module #1 board"),
             Self::UnsupportedModel => out.write_str("unsupported ColecoVision model"),
             Self::MissingFirmware { role } => write!(out, "missing {role:?} firmware"),
             Self::WrongFirmwareSize {

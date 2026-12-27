@@ -68,7 +68,10 @@ pub struct Scalars {
 }
 
 impl Machine {
-    pub(super) fn medium(&self) -> file::Medium {
+    /// Full cartridge identity (all games of a multicart), or the combined
+    /// tape and loader identity of a Supercharger.
+    #[must_use]
+    pub fn medium(&self) -> file::Medium {
         file::Medium {
             hash: self.medium.hash,
             len: self.medium.len,
@@ -106,10 +109,24 @@ pub(super) const FAST_LOAD_AND_ELF_FAST_IDENTITY: &[u8] =
 pub(super) fn with_identity<T>(
     config: Config,
     medium: file::Medium,
+    host: Option<super::CartridgeHost>,
     f: impl FnOnce(&Identity<'_>) -> T,
 ) -> T {
     let bytes = config_bytes(config);
+    let media = [
+        medium,
+        file::Medium {
+            hash: host.map_or([0; 32], |h| h.firmware_hash),
+            len: host.map_or(0, |h| h.firmware_len),
+        },
+    ];
+    // Keep the two optional fields at the ends. A standalone File starts
+    // with "composition" and keeps its original field order and bytes.
     let fields = [
+        IdentityField {
+            name: "cartridge host",
+            bytes: host.as_ref().map_or(&[], |h| &h.fingerprint),
+        },
         IdentityField {
             name: "composition",
             bytes: POLICY,
@@ -127,10 +144,11 @@ pub(super) fn with_identity<T>(
             },
         },
     ];
-    let used = if config.fast_tape_load || config.elf_fast {
-        3
+    let first = usize::from(host.is_none());
+    let end = if config.fast_tape_load || config.elf_fast {
+        4
     } else {
-        2
+        3
     };
     f(&Identity {
         major: 0,
@@ -139,8 +157,8 @@ pub(super) fn with_identity<T>(
             seed: config.seed,
             ..PowerOn::default()
         },
-        fields: &fields[..used],
-        manifest: &[medium],
+        fields: &fields[first..end],
+        manifest: if host.is_some() { &media } else { &media[..1] },
     })
 }
 

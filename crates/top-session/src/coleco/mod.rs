@@ -34,12 +34,14 @@ use crate::{
 
 mod debug;
 mod devices;
+mod em1;
 mod input;
 mod keys;
 #[cfg(test)]
 mod tests;
 
 pub use devices::{DRIVING, HAND, ROLLER, SUPER_ACTION};
+pub use em1::Em1Session;
 pub use input::{
     COLECO_DRIVING, COLECO_HAND, COLECO_NONE, COLECO_ROLLER, COLECO_SUPER_ACTION,
     MAX_STEPS_PER_FIELD,

@@ -76,6 +76,8 @@
 //!     the write effect tick. Completed pages survive power loss. A state
 //!     also retains the shift register, staged page and deadline (U-4006).
 //! 13. **Debugger.** Module [`debug`] has the events and the stops.
+//! 14. **Expansion Module #1.** [`em1`] selects the adapter's processor,
+//!     cartridge, jacks and A/V outputs for the whole power cycle (U-4013).
 //!
 //! ## Known unknowns
 //!
@@ -102,6 +104,7 @@ pub mod board;
 pub mod debug;
 #[cfg(test)]
 mod debug_tests;
+pub mod em1;
 mod input;
 mod machine;
 mod output;

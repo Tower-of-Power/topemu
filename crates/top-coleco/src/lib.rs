@@ -72,8 +72,9 @@
 //!    cartridge, `$55 $AA` starts it at once. \[4] (`official`,
 //!    second-hand). See [`cart::Header`].
 //! 7. **Cartridges and expansion.** See [`cart`] for the three cartridge
-//!    boards and [`sgm`] for the Super Game Module. Expansion Module #1 (the
-//!    2600 adapter) is a later, optional ticket of the plan (EM1).
+//!    boards and [`sgm`] for the Super Game Module. Expansion Module #1
+//!    selects an external picture and sound at the RF modulator. Its bus
+//!    and jacks belong to the adapter (see `top-machine-coleco`, `em1`).
 //! 8. **Controllers.** See [`controller`].
 //!
 //! # Known unknowns

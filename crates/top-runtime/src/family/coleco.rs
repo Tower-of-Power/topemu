@@ -15,7 +15,7 @@ use top_session::{
     ColecoSession, FrameDigests,
     coleco::{
         COLECO_DRIVING, COLECO_HAND, COLECO_NONE, COLECO_ROLLER, COLECO_SUPER_ACTION, DRIVING,
-        HAND, HAND_KEYS, ROLLER, ROLLER_KEYS, SUPER_ACTION, SUPER_ACTION_KEYS,
+        Em1Session, HAND, HAND_KEYS, ROLLER, ROLLER_KEYS, SUPER_ACTION, SUPER_ACTION_KEYS,
     },
     save_set::SaveSet,
 };
@@ -24,7 +24,7 @@ use super::{DeviceDecl, FamilyRuntime, PortDecl};
 use crate::{
     launch::coleco::{BOARD_KEY, CONTROLLERS_KEY, Console, MODULE_KEY, VIDEO_KEY},
     save_media::SaveStore,
-    session::RuntimeSession,
+    session::{FieldCadence, FixedVsyncField, RuntimeSession},
 };
 
 pub static RUNTIME: &dyn FamilyRuntime = &ColecoVision;
@@ -157,6 +157,61 @@ impl RuntimeSession for Console {
 
     fn take_save_store(&mut self) -> Option<SaveStore> {
         self.files.take()
+    }
+}
+
+/// Only the adapter's clock, detected fields and jacks reach the driver.
+impl RuntimeSession for Em1Session {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        self.unit().cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        RuntimeSession::ticks_per_second(self.unit())
+    }
+
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        RuntimeSession::fixed_vsync_field(self.unit())
+    }
+
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        let info = self.take_last_field()?;
+        Some(FieldCadence {
+            ticks: info.end.edge.saturating_sub(info.start.edge),
+            aligned: info.aligned,
+        })
+    }
+
+    fn state_hash(&mut self) -> Result<u64, StateError> {
+        Em1Session::state_hash(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        self.device(0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        self.device(1)
+    }
+
+    fn console_switches(&self) -> Option<top_session::ConsoleSwitches> {
+        Some(self.unit().console_switches())
+    }
+
+    fn restored_picture(&self) -> Option<FrameRef<'_>> {
+        self.unit().retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<FrameDigests> {
+        self.unit().digests()
     }
 }
 

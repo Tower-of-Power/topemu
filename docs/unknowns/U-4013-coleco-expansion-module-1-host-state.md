@@ -13,4 +13,4 @@ filed_from: "[top-coleco](../../crates/top-coleco/src/lib.rs) (issue #2818)"
 - **Why it matters** — It decides what the console side must keep running when the adapter is a hosted machine.
 - **What the references say** — The owner's documents describe a switch that hands picture and sound to the adapter. No source read says what the console processor does meanwhile. It cannot be seen from a 2600 program.
 - **How it could be settled** — A schematic of the adapter, or a probe on the expansion connector.
-- **Current implementation choice** — Not modelled; it is the optional plan ticket EM1.
+- **Current implementation choice** — Keep the console at its cold cut while the switch selects the adapter. Run only the adapter, using the matching 2600 television clock ([U-4016](U-4016-coleco-em1-jacks-and-regions.md)). The electrical level of the Z80 reset line remains unverified.
