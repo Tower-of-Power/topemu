@@ -406,18 +406,30 @@ mod tests {
     #[test]
     fn abandoned_cycle_during_reset_validates_and_roundtrips() {
         let mut rom = Box::new([0; CHESS_ROM_LEN]);
-        rom[0] = 0x18;
-        rom[1] = 0xfe; // JR $0000
+        rom[0] = 0xd3;
+        rom[1] = 0x00; // OUT ($00),A (4T M1 + 3T read + 4T I/O write)
+        rom[2] = 0x18;
+        rom[3] = 0xfe; // JR $0002
         let mut chess = Chess::new(rom);
 
-        // Edge 0 posts and grants a 4-T M1 fetch cycle (effect=2, end=4).
-        chess.step();
-        assert_eq!(chess.board.bus.phase(), RecordPhase::Granted);
+        // Advance until the 4-T IoWrite cycle is granted (sample = end - 1 <
+        // effect = end, so /RESET aborts before pending_effect applies).
+        let mut granted_io = false;
+        for _ in 0..12 {
+            chess.step();
+            assert_eq!(chess.scalars().validate(), Ok(()));
+            if chess.board.bus.phase() == RecordPhase::Granted
+                && chess.board.bus.req().kind == CycleKind::IoWrite
+            {
+                granted_io = true;
+                break;
+            }
+        }
+        assert!(granted_io, "expected OUT ($00),A to grant an IoWrite cycle");
         assert!(!chess.board.bus.is_abandoned());
-        assert_eq!(chess.scalars().validate(), Ok(()));
 
-        // Asserting /RESET while the M1 fetch is granted causes the CPU to
-        // abandon the cycle while the record remains live until its end edge.
+        // Asserting /RESET during the granted IoWrite abandons the cycle
+        // while keeping the record live until its effect edge.
         chess.write_p1(0);
         let mut saw_abandoned = false;
         for _ in 0..8 {
@@ -433,7 +445,7 @@ mod tests {
         }
         assert!(
             saw_abandoned,
-            "expected /RESET mid-fetch to leave an abandoned granted cycle"
+            "expected /RESET mid-IoWrite to leave an abandoned granted cycle"
         );
 
         // Release /RESET and verify every edge continues to validate cleanly.
