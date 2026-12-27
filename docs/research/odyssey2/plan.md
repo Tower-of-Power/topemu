@@ -98,7 +98,7 @@ code is copied or transliterated.
 | 25 | CART2: data-readable, latched 12/16 KiB and homebrew boards (U-4194). All are in: the homebrew board is the A10-decoding one with 4 KiB banks | M | 15 |
 | 26 | VOICE1: The Voice on `top-sp0256`: strobe, reset, T0 and the map of the speech ROMs are in `top-odyssey2` | S | 1 |
 | 27 | VOICE2: the slot module, SP0256, mix and state are in. The front end checks the two module ROMs and accepts the cartridge's own speech ROM as a separate attachment (#4195). The debugger shows reset, T0 and the serial ROM position. Crystal and level await hardware confirmation (U-4196). | M | 17, 26 |
-| 28 | CHESS: chess module part with `top-z80` (U-4197, service manual first) | M | 17 |
+| 28 | CHESS: chess module part (`top-odyssey2::chess` and `top-machine-odyssey2` with `top-z80`) is in from the pinned reference; schematic confirmation remains open (U-4197) | M | 17 |
 | 29 | PLUS1: `top-ef934x` from the data sheet | L | 1 |
 | 30 | PLUS2: G7400 and Jopac board variant: chip select, transparency mask, extra RAM, keyboard, firmware (U-4198) | M | 23, 29 |
 | 31 | PERF: measure Exact; decide on a Play engine (D6) | S | 19 |

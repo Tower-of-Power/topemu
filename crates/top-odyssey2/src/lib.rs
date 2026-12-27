@@ -128,6 +128,15 @@
 //!     cartridge behind the module gets the program bus and port 1 b0 and
 //!     b1, but no external reads or writes: boards that need those do not
 //!     work there. The crystal is 3.12 MHz. (Reference \[4], U-4196.)
+//! 12. **The C7010 chess module** sits in the cartridge slot with a 2 KiB
+//!     console ROM (`Board::Standard`), an 8 KiB ROM and 2 KiB of RAM for
+//!     its own NSC800 processor run at 4.433619 MHz (MAME's CPU clock;
+//!     divider open in U-4197), and two 8-bit communication latches. Port 1
+//!     b1 low holds the NSC800 in reset. With port 1 b0 and b4 low, a
+//!     console read with address bits 7 and 5 set reads the
+//!     module-to-console latch, and a write with address bit 7 set (and
+//!     port 1 b6 low) writes the console-to-module latch.
+//!     (Reference \[4], U-4197.)
 //!
 //! ## Known unknowns
 //!
@@ -137,6 +146,8 @@
 //! - U-4193 — which joystick is player 1; several keys at once.
 //! - U-4194 — dump layouts of cartridges and the boards with a latch.
 //! - U-4196 — The Voice: crystal, serial ROM part and level.
+//! - U-4197 — C7010 chess module: schematic confirmation of clock, map,
+//!   latches and handshake.
 //!
 //! ## References
 //!
@@ -156,13 +167,15 @@
 //!    `:908-932` (firmware identities); `src/devices/video/i8244.cpp:105-109`
 //!    (character ROM identity); `src/devices/bus/odyssey2/rom.cpp`,
 //!    `ktaa.cpp`, `4in1.cpp` and `rally.cpp` (cartridge boards);
-//!    `voice.cpp` (The Voice);
-//!    `hash/videopac.xml` (dump lengths per board, and The Voice speech ROM
-//!    identities). Read for behaviour; no code was taken.
+//!    `voice.cpp` (The Voice); `chess.cpp` (C7010 chess module);
+//!    `hash/videopac.xml` (dump lengths per board, The Voice speech ROM
+//!    identities, and the C7010 chess module identities). Read for
+//!    behaviour; no code was taken.
 #![no_std]
 #![forbid(unsafe_code)]
 
 pub mod cartridge;
+pub mod chess;
 pub mod controls;
 pub mod ports;
 pub mod profile;
