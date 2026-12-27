@@ -359,7 +359,7 @@ fn filter_envelope_sweeps_cutoff_and_releases_on_key_off() {
         (0x000C, 32),
         (0x0010, 31),
         // Hold amplitude during note, slow release so release filter sweep is audible.
-        (0x0014, (0xF << 10) | (31 << 5) | 12),
+        (0x0014, (0xF << 10) | (0x1F << 5) | 0x0C),
         (0x0024, 0x0F00),
         (0x0028, 4),              // Active filter, Q = 4.
         (0x002C, 0x0400),         // FLV0: very low cutoff.

@@ -363,7 +363,7 @@ fn filtered_aica_voice_is_deterministic_across_cuts_and_portable_state() {
             (0xA070_0008, 0),
             (0xA070_000C, 4),
             (0xA070_0010, 31),
-            (0xA070_0014, (0xF << 10) | (31 << 5) | 31),
+            (0xA070_0014, (0xF << 10) | (0x1F << 5) | 0x1F),
             (0xA070_0018, 0xE << 11),
             (0xA070_0024, 0x0F00),
             (0xA070_0028, 24),
@@ -372,8 +372,8 @@ fn filtered_aica_voice_is_deterministic_across_cuts_and_portable_state() {
             (0xA070_0034, 0x1000),
             (0xA070_0038, 0x1400),
             (0xA070_003C, 0x0200),
-            (0xA070_0040, (28 << 8) | 28),
-            (0xA070_0044, (28 << 8) | 28),
+            (0xA070_0040, 0x1C1C),
+            (0xA070_0044, 0x1C1C),
             (0xA070_0000, (1 << 15) | (1 << 14) | (1 << 9)),
         ])
         .halt();

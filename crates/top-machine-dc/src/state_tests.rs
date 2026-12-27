@@ -162,7 +162,7 @@ fn aica_filter_history_survives_save_and_restore() {
         (aica + 0x0008, 0),
         (aica + 0x000C, 4),
         (aica + 0x0010, 31),
-        (aica + 0x0014, (0xF << 10) | (31 << 5) | 31),
+        (aica + 0x0014, (0xF << 10) | (0x1F << 5) | 0x1F),
         (aica + 0x0018, 0xE << 11),
         (aica + 0x0024, 0x0F00),
         (aica + 0x0028, 24), // Active resonant filter, Q = 24.
@@ -171,8 +171,8 @@ fn aica_filter_history_survives_save_and_restore() {
         (aica + 0x0034, 0x1000),
         (aica + 0x0038, 0x1400),
         (aica + 0x003C, 0x0200),
-        (aica + 0x0040, (28 << 8) | 28),
-        (aica + 0x0044, (28 << 8) | 28),
+        (aica + 0x0040, 0x1C1C),
+        (aica + 0x0044, 0x1C1C),
         (aica + 0x0000, (1 << 15) | (1 << 14) | (1 << 9)),
     ] {
         console
