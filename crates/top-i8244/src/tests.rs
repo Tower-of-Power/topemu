@@ -663,3 +663,28 @@ fn validate_rejects_impossible_states() {
         );
     }
 }
+
+// Single-source (MAME), note 13. CX is independent of the display priority.
+#[test]
+fn cx_reports_both_collision_directions_and_a_separate_interrupt() {
+    for (mask, expected) in [(0, 0), (1, 0x40), (0x40, 1), (0x41, 0x41)] {
+        let mut chip = crowd(1);
+        chip.write(0xa2, mask);
+        run_to(&mut chip, 72, 122);
+        chip.assert_cx();
+        assert_eq!(chip.read(0xa2), expected);
+        assert_eq!(chip.read(0xa2), 0);
+        assert!(!chip.signals().int_low);
+        chip.write(0xa0, control::FOREGROUND | control::EXTERNAL);
+        chip.half_clock();
+        chip.assert_cx();
+        assert!(chip.signals().int_low);
+        assert!(I8244::validate(chip.registers(), &chip.model()).is_ok());
+        assert_ne!(chip.read(0xa1) & status::EXTERNAL_OVERLAP, 0);
+        assert!(!chip.signals().int_low);
+        assert_eq!(chip.read(0xa1) & status::EXTERNAL_OVERLAP, 0);
+        run_to(&mut chip, 72, 300);
+        chip.assert_cx();
+        assert!(!chip.signals().int_low);
+    }
+}

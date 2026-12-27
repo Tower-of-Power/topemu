@@ -9,7 +9,7 @@ use top_bus::av::{
 };
 use top_core::System;
 use top_i8244::{HBLANK_START, LAST_PICTURE_LINE};
-use top_odyssey2::profile::{Model, VideoStandard};
+use top_odyssey2::profile::{ConsoleModel, VideoStandard};
 use top_time::{Odyssey2Timebase, Time};
 
 use crate::{
@@ -106,7 +106,7 @@ pub(crate) struct Batches<'a, S: FrameSink> {
 }
 
 impl<'a, S: FrameSink> Batches<'a, S> {
-    pub(crate) fn new(sink: &'a mut S, model: Model) -> Self {
+    pub(crate) fn new(sink: &'a mut S, model: ConsoleModel) -> Self {
         Self {
             pixels: sink.wants_pixels(),
             sink,
@@ -234,7 +234,7 @@ pub(crate) fn finish_field<'a>(
     let grid = Machine::timebase(system.machine());
     let chip = video_model(model);
     let width = u64::from(chip.half_dots());
-    let position = field.start / grid.half_dot() + 1;
+    let position = field.start.div_ceil(grid.half_dot()) + 1;
     let line = position / width % u64::from(chip.lines());
     let mut captured = writer.finish(FieldInfo {
         index: field.index,

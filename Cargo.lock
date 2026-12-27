@@ -4906,6 +4906,7 @@ dependencies = [
 name = "top-odyssey2"
 version = "0.1.0"
 dependencies = [
+ "top-ef934x",
  "top-sp0256",
  "top-state",
 ]

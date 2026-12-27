@@ -21,7 +21,7 @@
 //! The pair outputs digital RGB plus the raw incrustation pin `I`
 //! (packed into pixel bits `0..=3`: `b0` red, `b1` green, `b2` blue, `b3`
 //! `I`). On the Videopac+ G7400 the EF9340/EF9341 share the video clock domain
-//! with the Intel 8245 (`3.546895 MHz` nominal, `3.5625 MHz` on Jopac); the
+//! with the Intel 8245 (`3.5468 MHz` nominal, `3.5625 MHz` on Jopac); the
 //! board mixer (`PLUS2`) combines `I`, cartridge pin `B`, colour masks and
 //! brightness separately.
 //!
@@ -180,8 +180,7 @@
 //!
 //! ## Known unknowns
 //!
-//! - U-4198 — Videopac+ G7400 board addressing, transparency latch, cell
-//!   grid and added keyboard matrix (`PLUS2`).
+//! - U-4198, U-4209 — Videopac+ wiring, clock phase and line timing.
 //! - U-4206 — EF9340/EF9341 `BUSY` duration, command cycle timing and
 //!   internal display sync vs external timing.
 //! - U-4207 — EF9341 internal character ROM verification (currently marked

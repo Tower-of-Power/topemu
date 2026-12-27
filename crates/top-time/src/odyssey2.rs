@@ -14,6 +14,10 @@ pub enum Odyssey2TimingProfile {
     Pal,
     /// Philips C52: the PAL board with a 17.812 MHz crystal.
     C52,
+    /// Videopac+ G7400 with independent 5.911 MHz CPU and 3.5468 MHz video.
+    G7400,
+    /// Jopac JO7400 with independent 5.911 MHz CPU and 3.5625 MHz video.
+    Jopac,
 }
 
 /// One board timeline. External streams must bind its profile as well as the
@@ -41,25 +45,32 @@ impl Odyssey2Timebase {
     const fn select(self, ntsc: u64, pal: u64) -> u64 {
         match self.profile {
             Odyssey2TimingProfile::Ntsc => ntsc,
-            Odyssey2TimingProfile::Pal | Odyssey2TimingProfile::C52 => pal,
+            _ => pal,
         }
     }
 
-    /// Ticks per second as a fraction: 3 ticks per crystal period on NTSC
-    /// and 2 on the others.
+    /// Ticks per second as a fraction. The Plus grids use the least common
+    /// multiple of the oscillator and twice the video frequency, so all
+    /// edges remain integral (see `top-odyssey2`, plus module, note 5).
     #[must_use]
     pub const fn rate(self) -> (u64, u64) {
         match self.profile {
             Odyssey2TimingProfile::Ntsc => (945_000_000, 44),
             Odyssey2TimingProfile::Pal => (35_468_950, 1),
             Odyssey2TimingProfile::C52 => (35_624_000, 1),
+            Odyssey2TimingProfile::G7400 => (5_911_000 * 35_468, 1),
+            Odyssey2TimingProfile::Jopac => (5_911_000 * 7_125, 1),
         }
     }
 
     /// Oscillator input of the 8048.
     #[must_use]
     pub const fn oscillator(self) -> u64 {
-        self.select(4, 6)
+        match self.profile {
+            Odyssey2TimingProfile::G7400 => 35_468,
+            Odyssey2TimingProfile::Jopac => 7_125,
+            _ => self.select(4, 6),
+        }
     }
 
     /// Machine cycle of the 8048.
@@ -71,7 +82,11 @@ impl Odyssey2Timebase {
     /// Half a dot of the video chip.
     #[must_use]
     pub const fn half_dot(self) -> u64 {
-        self.select(3, 5)
+        match self.profile {
+            Odyssey2TimingProfile::G7400 => 29_555,
+            Odyssey2TimingProfile::Jopac => 5_911,
+            _ => self.select(3, 5),
+        }
     }
 
     #[must_use]

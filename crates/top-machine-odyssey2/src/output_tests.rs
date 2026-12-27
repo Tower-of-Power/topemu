@@ -10,7 +10,7 @@ use top_i8244::CHARACTER_ROM_LEN;
 use top_state::{StateHash, file::Directory};
 
 use super::*;
-use crate::{CharacterRom, Odyssey2Ext};
+use crate::{CharacterRom, Model, Odyssey2Ext};
 
 const MODELS: [Model; 3] = [Model::Odyssey2, Model::VideopacG7000, Model::PhilipsC52];
 
@@ -117,7 +117,7 @@ fn every_field_after_power_on_is_whole() {
     for model in MODELS {
         let mut system = power_on(model, 0, 0, false);
         let grid = system.machine().timebase();
-        let width = usize::from(video_model(model).half_dots());
+        let width = usize::from(video_model(ConsoleModel::Base(model)).half_dots());
         let mut end = 0;
         // Five fields see every phase of the field against a machine cycle.
         for index in 0..6 {
@@ -302,4 +302,34 @@ fn a_field_target_from_another_cut_is_refused() {
             .odyssey2_finish_field(target, capture.writer())
             .is_none()
     );
+}
+
+#[test]
+fn videopac_plus_fields_cover_each_half_dot_between_unaligned_cuts() {
+    use crate::{PlusModel, ef934x};
+
+    for model in [PlusModel::VideopacG7400, PlusModel::Jopac] {
+        let mut system = Odyssey2::power_on_plus(
+            model,
+            Box::new([0; 1024]),
+            CharacterRom([0; 512]),
+            ef934x::CharacterRom::EMPTY,
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let grid = system.machine().timebase();
+        let mut count = 0;
+        for index in 0..4 {
+            let target = system.odyssey2_field_target().unwrap();
+            let mut capture = Capture::new();
+            let mut writer = capture.writer();
+            run(&mut system, target.target.edge, &mut writer);
+            let field = system.odyssey2_finish_field(target, writer).unwrap();
+            assert_eq!(field.info.complete, index > 0);
+            assert_eq!(field.info.index, index);
+            count += field.codes.len() as u64;
+            assert_eq!(count, field.info.end.div_ceil(grid.half_dot()));
+        }
+    }
 }

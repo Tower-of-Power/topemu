@@ -196,6 +196,10 @@ impl Keyboard {
         let Some(&keys) = self.rows.as_slice().get(row) else {
             return 0xff;
         };
+        Self::encode(keys)
+    }
+
+    pub(crate) fn encode(keys: u8) -> u8 {
         if keys == 0 {
             return 0xff;
         }

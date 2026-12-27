@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Magnavox Odyssey², Philips Videopac G7000 and C52, and Brazilian
-//! Philips Odyssey: the assembled console.
+//! Magnavox Odyssey², Philips Videopac G7000 and C52, Brazilian
+//! Philips Odyssey, Videopac+ G7400 and Brandt Jopac JO7400.
 //!
-//! **Used in** the four models of [`top_odyssey2::profile::Model`].
+//! **Used in** the boards of [`ConsoleModel`].
 //!
 //! ## Overview
 //!
 //! [`Machine`] wires an 8048 ([`top_mcs48`]) to an 8244 or 8245
-//! ([`top_i8244`]) through the board units of [`top_odyssey2`]. One crystal
-//! clocks both chips. Time is counted in ticks of the family grid
-//! (ADR-0048), from power-on.
+//! ([`top_i8244`]) through the board units of [`top_odyssey2`]. Base models
+//! use one crystal. Videopac+ boards use two. Time is counted in ticks
+//! of the family grid (ADR-0048), from power-on.
 //!
 //! ## Behaviour
 //!
@@ -19,13 +19,13 @@
 //!    are those of the processor's manual (`top-mcs48` note 13): the pins
 //!    are sampled after two states, `MOVX` acts at the end of its strobe,
 //!    and port changes come at their state. A state is 12 ticks on NTSC and
-//!    18 on PAL. A `MOVX` strobe that ends on the tick of the pin sample
-//!    comes first, so the pins show its effect. A half dot that starts on the
-//!    tick of an access is drawn before the access (U-4191).
+//!    18 on base PAL boards. A `MOVX` strobe that ends on the tick of the
+//!    pin sample comes first, so the pins show its effect. A half dot
+//!    that starts on the tick of an access is drawn first (U-4191).
 //! 2. **Undriven lines.** T0 is low without The Voice (`top-odyssey2`
 //!    note 11). An external read that nothing answers gives `$FF`.
-//! 3. **Luminance.** Port 1 b7 low makes every colour bright, from the
-//!    half dot after the change (`top-odyssey2` note 7).
+//! 3. **Luminance.** Port 1 b7 low makes every 8244 or 8245 colour bright
+//!    from the half dot after the change (`top-odyssey2` note 7).
 //! 4. **RESET.** The key resets the processor only. The video chip, the RAM
 //!    and the bank latch keep their contents. Because port 1 returns high,
 //!    reset also releases the C7010 chess module's `/RESET` line while
@@ -83,6 +83,14 @@
 //!     cartridge carries the module. The module is not intended to be
 //!     combined with The Voice (behind The Voice its external reads and
 //!     writes are unreachable, matching `data_offset` and `bank_latch`).
+//! 11. **Videopac+.** [`Machine::new_plus`] adds the EF9340/EF9341 and
+//!     8243 wiring of [`top_odyssey2::plus`] (single-source \[3]). The
+//!     board combines RGBI and supplies CX after each 8245 half dot,
+//!     before a coincident CPU strobe. The two grids use whole ticks per
+//!     oscillator period and half dot, with no rounding at CPU cuts.
+//!     The next video event is the first half-dot multiple at or after
+//!     the cut. The EF line is saved because page RAM can change after
+//!     its fetch. Board and chip paths are `[6,0,0,0]` and `[6,1,0,0]`.
 //!
 //! ## Known unknowns
 //!
@@ -92,12 +100,15 @@
 //!   latches and handshake.
 //! - U-4203 — sample point of T1 and length of interrupt entry.
 //! - U-4204 — level and coupling of the sound output.
+//! - U-4198, U-4209 — Videopac+ wiring, clock phase and line timing.
 //!
 //! ## References
 //!
 //! 1. `docs/adr/0048-odyssey2-family.md`, sections 2 to 5.
 //! 2. The specifications of the three crates named above, with their
 //!    citations.
+//! 3. MAME at `43299ee947b34307404b8c726a19cefd1357d1ad`,
+//!    `src/mame/philips/odyssey2.cpp:323-363,457-531,827-881` (Videopac+).
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -107,6 +118,7 @@ mod chess;
 pub mod debug;
 mod machine;
 mod output;
+mod plus;
 mod run;
 mod state;
 mod voice;
@@ -115,6 +127,8 @@ mod voice;
 mod chess_tests;
 #[cfg(test)]
 mod debug_tests;
+#[cfg(test)]
+mod plus_tests;
 #[cfg(test)]
 mod run_tests;
 #[cfg(test)]
@@ -139,7 +153,8 @@ pub use top_odyssey2::{
         CHESS_ROM_LEN, CHESS_ROM_SHA1, ChessBoard,
     },
     controls::{Key, stick},
-    profile::{CHARACTER_ROM_SHA1, Model, VideoStandard},
+    plus::{PlusBoard, PlusKey, ef934x},
+    profile::{CHARACTER_ROM_SHA1, ConsoleModel, Model, PlusModel, VideoStandard},
     voice::{
         CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1,
         VOICE_ROM_LEN, VOICE_ROM_SHA1, VoiceBoard,

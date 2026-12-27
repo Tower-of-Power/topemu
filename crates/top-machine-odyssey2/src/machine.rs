@@ -14,8 +14,9 @@ use top_odyssey2::{
     cartridge::Board,
     chess::{CHESS_CONSOLE_ROM_LEN, CHESS_ROM_LEN, ChessBoard},
     controls::{ExternalRam, Joysticks, Key, Keyboard},
+    plus::{PlusBoard, PlusKey, ef934x},
     ports::{ReadTarget, WriteTarget, p1, read_target, write_target},
-    profile::{Clock, Model, VideoStandard},
+    profile::{ConsoleModel, Model, PlusModel, VideoStandard},
     voice::{CARTRIDGE_SPEECH_MAX_LEN, VoiceBoard},
 };
 use top_sp0256::Sp0256;
@@ -26,12 +27,13 @@ use crate::{
     chess::{Chess, NEVER as CHESS_NEVER, chess_t_due},
     debug::{Access, Space},
     output::{Sound, volume},
+    plus::Plus,
     state::Parameters,
     voice::{CartridgePort, NEVER, Voice, sample_due},
 };
 
 /// States per machine cycle.
-const STATES: u32 = 5;
+const STATES: u64 = 5;
 /// Bytes of RAM inside the 8048.
 pub(crate) const INTERNAL_RAM_LEN: u8 = 64;
 /// Bright bit of a colour index.
@@ -44,6 +46,8 @@ pub type Firmware = [u8; FIRMWARE_LEN];
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Cartridge {
     board: Board,
+    /// Videopac+ cartridge contact B (plus note 4).
+    pin_b: bool,
     /// What the board reads: the dump with the ROM patches in it.
     dump: Vec<u8>,
     /// The dump itself, while there are patches.
@@ -64,6 +68,7 @@ impl Cartridge {
         if board.accepts(dump.len()) {
             Ok(Self {
                 board,
+                pin_b: false,
                 dump,
                 unpatched: None,
                 speech: None,
@@ -83,6 +88,7 @@ impl Cartridge {
     ) -> Self {
         Self {
             board: Board::Standard,
+            pin_b: false,
             dump: console_rom.to_vec(),
             unpatched: None,
             speech: None,
@@ -100,6 +106,14 @@ impl Cartridge {
             Some(board) => Self::new(board, dump),
             None => Err(LaunchError::CartridgeLength(dump.len())),
         }
+    }
+
+    /// Set the physical pin B connection for a Videopac+ cartridge.
+    /// Raw cartridges default to low (plus note 4).
+    #[must_use]
+    pub const fn with_pin_b(mut self, high: bool) -> Self {
+        self.pin_b = high;
+        self
     }
 
     /// The board.
@@ -197,7 +211,7 @@ pub trait Sink {
 
 /// Everything around the processor.
 pub(crate) struct Console {
-    clock: Clock,
+    pub(crate) plus: Option<Box<Plus>>,
     firmware: Box<Firmware>,
     cartridge: Option<Cartridge>,
     /// The Voice, between the console and the cartridge.
@@ -227,6 +241,14 @@ pub(crate) struct Console {
 }
 
 impl Console {
+    fn keyboard_pins(&self) -> u8 {
+        self.keyboard.port2_pins(self.port1, self.port2)
+            & self
+                .plus
+                .as_ref()
+                .map_or(0xff, |plus| plus.board.port2_pins(self.port1, self.port2))
+    }
+
     fn t0(&self) -> bool {
         self.voice.as_ref().is_some_and(Voice::t0)
     }
@@ -238,15 +260,28 @@ impl Console {
             let at = self.next_half_dot;
             self.run_voice(at, sink);
             self.run_chess(at);
-            self.next_half_dot += u64::from(self.clock.half_dot);
+            self.next_half_dot += self.grid.half_dot();
             let bright = if self.port1 & p1::LUMINANCE == 0 {
                 BRIGHT
             } else {
                 0
             };
-            let colour = self.video.half_clock().map(|colour| colour | bright);
+            let mut colour = self.video.half_clock().map(|colour| colour | bright);
             let position = self.video.registers();
-            sink.half_dot(at, position.line, position.half_dot, colour);
+            let (line, x) = (position.line, position.half_dot);
+            if let Some(plus) = &mut self.plus {
+                if x == 0 {
+                    plus.board.begin_line(&mut plus.chip, &plus.rom, line);
+                }
+                if let Some(video) = colour {
+                    let mixed = plus.board.mix(x, video, plus.pin_b);
+                    if mixed.cx {
+                        self.video.assert_cx();
+                    }
+                    colour = Some(mixed.colour);
+                }
+            }
+            sink.half_dot(at, line, x, colour);
             let signals = self.video.signals();
             if signals.sound != self.sound {
                 self.sound = signals.sound;
@@ -328,7 +363,7 @@ impl Console {
 
     /// Runs the video chip to a position in the current machine cycle.
     fn run_states(&mut self, states: u8, sink: &mut (impl Sink + ?Sized)) {
-        let ticks = u64::from(self.clock.machine_cycle / STATES) * u64::from(states);
+        let ticks = (self.grid.machine_cycle() / STATES) * u64::from(states);
         self.run_video(self.cycle + ticks, sink);
     }
 }
@@ -395,6 +430,9 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         if from_video {
             data &= console.video.read(address);
         }
+        if let Some(plus) = &mut console.plus {
+            data = plus.transfer(console.port1, address, data);
+        }
         // The processor reads the whole bus, whoever drives it.
         if from_ram.is_some() {
             self.report(Space::External, address.into(), data, false);
@@ -427,6 +465,9 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
                 }
             }
         }
+        if let Some(plus) = &mut console.plus {
+            plus.transfer(console.port1, address, data);
+        }
         if to_ram {
             self.report(Space::External, address.into(), data, true);
         }
@@ -449,7 +490,7 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         let console = &*self.console;
         match port {
             Port::P1 => 0xff,
-            Port::P2 => console.keyboard.port2_pins(console.port1, console.port2),
+            Port::P2 => console.keyboard_pins(),
         }
     }
 
@@ -471,13 +512,17 @@ impl<S: Sink + ?Sized> Bus for Wiring<'_, S> {
         self.report(Space::Port, address, latch, true);
     }
 
-    fn expander(&mut self, _: ExpanderOp, _: u8, _: u8) -> u8 {
-        // Only the Videopac+ has an expander.
+    fn expander(&mut self, op: ExpanderOp, port: u8, data: u8) -> u8 {
+        self.console.run_states(EXTERNAL_STATES, self.sink);
+        if let Some(plus) = &mut self.console.plus {
+            plus.expander(op, port, data);
+        }
+        // The low nibble is undriven on reads (plus note 3).
         0x0f
     }
 }
 
-/// An Odyssey², Videopac G7000, C52 or Brazilian Odyssey.
+/// An assembled base or Videopac+ console.
 pub struct Machine {
     pub(crate) params: Parameters,
     pub(crate) cpu: Mcs48,
@@ -485,16 +530,18 @@ pub struct Machine {
 }
 
 /// The clock grid of a model.
-pub(crate) const fn timebase(model: Model) -> Odyssey2Timebase {
+pub(crate) const fn timebase(model: ConsoleModel) -> Odyssey2Timebase {
     Odyssey2Timebase::new(match model {
-        Model::Odyssey2 | Model::OdysseyBrazil => Odyssey2TimingProfile::Ntsc,
-        Model::VideopacG7000 => Odyssey2TimingProfile::Pal,
-        Model::PhilipsC52 => Odyssey2TimingProfile::C52,
+        ConsoleModel::Base(Model::Odyssey2 | Model::OdysseyBrazil) => Odyssey2TimingProfile::Ntsc,
+        ConsoleModel::Base(Model::VideopacG7000) => Odyssey2TimingProfile::Pal,
+        ConsoleModel::Base(Model::PhilipsC52) => Odyssey2TimingProfile::C52,
+        ConsoleModel::Plus(PlusModel::VideopacG7400) => Odyssey2TimingProfile::G7400,
+        ConsoleModel::Plus(PlusModel::Jopac) => Odyssey2TimingProfile::Jopac,
     })
 }
 
 /// The video chip of a model.
-pub(crate) const fn video_model(model: Model) -> top_i8244::Model {
+pub(crate) const fn video_model(model: ConsoleModel) -> top_i8244::Model {
     match model.video_standard() {
         VideoStandard::Ntsc | VideoStandard::PalM => top_i8244::Model::I8244,
         VideoStandard::Pal => top_i8244::Model::I8245,
@@ -511,8 +558,45 @@ impl Machine {
         characters: CharacterRom,
         port: impl Into<CartridgePort>,
     ) -> Self {
+        Self::assemble(
+            ConsoleModel::Base(model),
+            firmware,
+            characters,
+            port.into(),
+            None,
+        )
+    }
+
+    /// Assemble a Videopac+ with the selected 8048 firmware and both
+    /// character ROMs. The extra ROM is mandatory even for base cartridges.
+    #[must_use]
+    pub fn new_plus(
+        model: PlusModel,
+        firmware: Box<Firmware>,
+        characters: CharacterRom,
+        ef_characters: ef934x::CharacterRom,
+        port: impl Into<CartridgePort>,
+    ) -> Self {
         let port = port.into();
-        let params = Parameters::new(model, &firmware, &characters, &port);
+        let pin_b = port.cartridge.as_ref().is_some_and(|cart| cart.pin_b);
+        let plus = Box::new(Plus::new(ef_characters, pin_b));
+        Self::assemble(
+            ConsoleModel::Plus(model),
+            firmware,
+            characters,
+            port,
+            Some(plus),
+        )
+    }
+
+    fn assemble(
+        model: ConsoleModel,
+        firmware: Box<Firmware>,
+        characters: CharacterRom,
+        port: CartridgePort,
+        plus: Option<Box<Plus>>,
+    ) -> Self {
+        let params = Parameters::new(model, &firmware, &characters, &port, plus.as_deref());
         let video = I8244::new(video_model(model), characters);
         let grid = timebase(model);
         let voice = port.voice.map(Voice::new);
@@ -527,7 +611,7 @@ impl Machine {
             params,
             cpu: Mcs48::new(top_mcs48::Model::I8048),
             console: Console {
-                clock: model.clock(),
+                plus,
                 firmware,
                 cartridge: port.cartridge,
                 next_sample: voice.as_ref().map_or(NEVER, |_| sample_due(grid, 0)),
@@ -579,7 +663,7 @@ impl Machine {
     #[must_use]
     pub fn port2_pins(&self) -> u8 {
         let console = &self.console;
-        console.port2 & console.keyboard.port2_pins(console.port1, console.port2)
+        console.port2 & console.keyboard_pins()
     }
 
     /// Reads both RAMs as one block: the RAM inside the processor, then the
@@ -606,7 +690,7 @@ impl Machine {
 
     /// The model.
     #[must_use]
-    pub const fn model(&self) -> Model {
+    pub const fn model(&self) -> ConsoleModel {
         self.params.model
     }
 
@@ -626,6 +710,25 @@ impl Machine {
     #[must_use]
     pub const fn video(&self) -> &I8244 {
         &self.console.video
+    }
+
+    /// The extra character generator and display controller on Videopac+.
+    #[must_use]
+    pub fn ef934x(&self) -> Option<&ef934x::Ef934x> {
+        Some(&self.console.plus.as_ref()?.chip)
+    }
+
+    /// The added keyboard, colour masks and glyph RAM on Videopac+.
+    #[must_use]
+    pub fn plus_board(&self) -> Option<&PlusBoard> {
+        Some(&self.console.plus.as_ref()?.board)
+    }
+
+    /// Press or release a Videopac+ contact. Base boards have no such row.
+    pub fn set_plus_key(&mut self, key: PlusKey, pressed: bool) {
+        if let Some(plus) = &mut self.console.plus {
+            plus.board.set_key(key, pressed);
+        }
     }
 
     /// The reset latch and serial ROM counters, without advancing the stream.
@@ -713,7 +816,7 @@ impl Machine {
         });
         // The end of this cycle is the start of the next, whose first half
         // dot belongs to the next.
-        self.console.cycle += u64::from(self.console.clock.machine_cycle);
+        self.console.cycle += self.console.grid.machine_cycle();
         self.console.run_video(self.console.cycle - 1, sink);
     }
 

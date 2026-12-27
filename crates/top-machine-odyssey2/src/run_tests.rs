@@ -105,7 +105,7 @@ pub(crate) fn hash(system: &mut System<Odyssey2>) -> StateHash {
     system.state_hash(&mut scratch, &mut cache).unwrap()
 }
 
-fn save_file(system: &System<Odyssey2>) -> (Vec<u8>, usize) {
+pub(crate) fn save_file(system: &System<Odyssey2>) -> (Vec<u8>, usize) {
     let mut scratch = system.state_scratch();
     let (bytes, entries) = system.odyssey2_file_requirements(&mut scratch).unwrap();
     let mut file = vec![0; bytes];
