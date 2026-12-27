@@ -5088,6 +5088,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-pyuta"
+version = "0.1.0"
+dependencies = [
+ "top-psg",
+ "top-tms9995",
+ "top-vdp",
+]
+
+[[package]]
 name = "top-qsound"
 version = "0.1.0"
 dependencies = [
