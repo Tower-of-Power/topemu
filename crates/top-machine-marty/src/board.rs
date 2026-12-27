@@ -25,6 +25,7 @@
 //! 7. **Sprites.** A cycle of the processor in sprite memory or linear video
 //!    memory holds the sprite engine back, one of the DMA controller does not.
 
+use top_marty::Model;
 use top_marty::bus::{Bus, Place};
 use top_marty::card::CardSlot;
 use top_marty::cd::Cd;
@@ -46,6 +47,7 @@ use top_marty::timers::{self, ChannelTimers, IntervalTimer};
 use top_marty::video::crtc::Raster;
 use top_marty::video::output::Colour;
 use top_marty::video::{access, field};
+use top_state::StateError;
 use top_state::file::PowerOn;
 use top_upd71071::{Step, Transfer};
 
@@ -92,7 +94,7 @@ impl Sink for () {
 pub struct Launch {
     /// Total fitted main memory. Fixed for this launch and its power cycles.
     pub ram: RamSize,
-    /// The firmware.
+    /// The firmware identifies the board. It stays fitted over power cycles.
     pub roms: Roms,
     /// The serial identification ROM.
     /// [`blank_serial_rom`](top_marty::system::blank_serial_rom) replaces a
@@ -108,6 +110,49 @@ pub struct Launch {
     pub units: [Unit; 2],
     /// What the memories hold.
     pub power: PowerOn,
+}
+
+impl Launch {
+    /// Check the fitted devices before opening any persistence units.
+    ///
+    /// # Errors
+    /// The car board has no drive and only the documented on-board RAM.
+    pub fn check_devices(
+        model: Model,
+        ram: RamSize,
+        floppy: Option<&Disk>,
+    ) -> Result<(), StateError> {
+        if !model.has_floppy() && floppy.is_some() {
+            return Err(StateError::IncompatibleOption(
+                "Car Marty has no floppy drive",
+            ));
+        }
+        if model == Model::Car && ram != RamSize::Standard {
+            return Err(StateError::IncompatibleOption(
+                "Car Marty requires 2 MiB RAM",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The controller and the place for the disk exist together, even when empty.
+pub(crate) struct Drive {
+    pub(crate) controller: Floppy,
+    pub(crate) disk: Disk,
+}
+
+impl Drive {
+    fn new(floppy: Option<Disk>) -> Self {
+        let mut controller = Floppy::POWER_ON;
+        if let Some(disk) = &floppy {
+            disk.insert_into(&mut controller);
+        }
+        Self {
+            controller,
+            disk: floppy.unwrap_or_else(Disk::none),
+        }
+    }
 }
 
 /// The board. The CD drive and the card slot are empty, and no keyboard is
@@ -130,8 +175,7 @@ pub struct Board {
     pub(crate) fm: Fm,
     pub(crate) pcm: Pcm,
     pub(crate) cd: Cd,
-    pub(crate) floppy: Floppy,
-    pub(crate) disk: Disk,
+    pub(crate) drive: Option<Drive>,
     pub(crate) pads: PadPorts,
     pub(crate) keyboard: KeyboardPort,
     pub(crate) card: CardSlot,
@@ -140,8 +184,12 @@ pub struct Board {
 
 impl Board {
     /// The board at power-on, tick 0.
-    #[must_use]
-    pub fn new(launch: Launch) -> Self {
+    ///
+    /// # Errors
+    /// Rejects media or a RAM card the board cannot take.
+    pub fn new(launch: Launch) -> Result<Self, StateError> {
+        let model = launch.roms.model();
+        Launch::check_devices(model, launch.ram, launch.floppy.as_ref())?;
         let mut board = Self {
             now: 0,
             wake: 0,
@@ -157,21 +205,32 @@ impl Board {
             fm: Fm::new(),
             pcm: Pcm::new(),
             cd: Cd::new(),
-            floppy: Floppy::POWER_ON,
-            disk: Disk::none(),
+            drive: model.has_floppy().then(|| Drive::new(launch.floppy)),
             pads: PadPorts::new(launch.units),
             keyboard: KeyboardPort::POWER_ON,
             card: CardSlot::POWER_ON,
             rtc: Rtc::new(launch.clock),
         };
         board.memory.put_back(&launch.battery);
-        if let Some(disk) = launch.floppy {
-            disk.insert_into(&mut board.floppy);
-            board.disk = disk;
-        }
         board.drive_lines(0);
         board.find_wake(0);
-        board
+        Ok(board)
+    }
+
+    /// Fitted board, independent of the current bank latches.
+    #[must_use]
+    pub const fn model(&self) -> Model {
+        self.memory.roms().model()
+    }
+
+    pub(crate) fn floppy(&self) -> Option<&Floppy> {
+        self.drive.as_ref().map(|drive| &drive.controller)
+    }
+
+    fn advance_drive(&mut self, now: u64) {
+        if let Some(drive) = &mut self.drive {
+            drive.controller.advance(now, &mut drive.disk.place);
+        }
     }
 
     /// The devices came from a state that was saved after a run through `now`:
@@ -286,7 +345,7 @@ impl Board {
         };
         let mut drives = Drives {
             cd: &mut self.cd,
-            floppy: &mut self.floppy,
+            floppy: self.drive.as_mut().map(|drive| &mut drive.controller),
         };
         self.dma.step(&mut self.memory, &mut windows, &mut drives)
     }
@@ -302,7 +361,7 @@ impl Board {
         }
         self.interval.advance(now);
         self.run_sound(now, sink);
-        self.floppy.advance(now, &mut self.disk.place);
+        self.advance_drive(now);
         self.keyboard.advance(now);
         self.now = now;
         self.drive_lines(now);
@@ -344,10 +403,11 @@ impl Board {
     /// Drive the interrupt lines and the DMA requests with the levels of the
     /// devices.
     fn drive_lines(&mut self, now: u64) {
+        let floppy_irq = self.floppy().is_some_and(Floppy::interrupt);
         let interrupts = &mut self.interrupts;
         interrupts.set_timers(&self.channels, &self.interval);
         interrupts.set_line(Line::Keyboard, self.keyboard.interrupt());
-        interrupts.set_line(Line::Floppy, self.floppy.interrupt());
+        interrupts.set_line(Line::Floppy, floppy_irq);
         interrupts.set_line(Line::Cd, self.cd.interrupt());
         interrupts.set_line(Line::Sound, sound::interrupt(&self.fm, &self.pcm));
         self.drive_requests();
@@ -355,8 +415,12 @@ impl Board {
     }
 
     fn drive_requests(&mut self) {
-        self.dma
-            .set_request(Source::Floppy, self.floppy.dma_request());
+        if let Some(drive) = &self.drive {
+            self.dma
+                .set_request(Source::Floppy, drive.controller.dma_request());
+        } else {
+            self.dma.disconnect_floppy();
+        }
         self.dma.set_request(Source::Cd, self.cd.dma_request());
     }
 
@@ -371,7 +435,7 @@ impl Board {
             self.fm.next_event(),
             self.pcm.next_event(),
             self.cd.next_event(),
-            self.floppy.next_event(),
+            self.floppy().and_then(Floppy::next_event),
             self.keyboard.next_event(),
         ];
         let next = events.into_iter().flatten().min();
@@ -401,7 +465,7 @@ impl Board {
 
     fn read_port(&mut self, port: u16, now: u64, sink: &mut impl Sink) -> u8 {
         self.catch_up(now, sink);
-        let device = port::decode(port);
+        let device = port::decode_for(self.model(), port);
         self.run_owner(device, now, sink);
         let value = match device {
             Device::PicMaster | Device::PicSlave => return self.interrupts.read(port),
@@ -423,7 +487,10 @@ impl Board {
             Device::TimerLow | Device::TimerHigh | Device::TimerControl => self.channels.read(port),
             Device::IntervalTimer => self.interval.read(port),
             Device::Dma => self.dma.read(port),
-            Device::Floppy => self.floppy.read(port),
+            Device::Floppy => self
+                .drive
+                .as_mut()
+                .map_or(0xff, |drive| drive.controller.read(port)),
             Device::Cd => self.cd.read(port),
             Device::Sound => match port {
                 0x04d8..=0x04de => self.fm.read(port),
@@ -450,7 +517,7 @@ impl Board {
 
     fn write_port(&mut self, port: u16, value: u8, now: u64, sink: &mut impl Sink) {
         self.catch_up(now, sink);
-        let device = port::decode(port);
+        let device = port::decode_for(self.model(), port);
         self.run_owner(device, now, sink);
         match device {
             Device::PicMaster | Device::PicSlave | Device::VideoInterrupt => {
@@ -478,8 +545,10 @@ impl Board {
                 self.settle(now);
             }
             Device::Floppy => {
-                self.floppy.write(port, value);
-                self.settle(now);
+                if let Some(drive) = &mut self.drive {
+                    drive.controller.write(port, value);
+                    self.settle(now);
+                }
             }
             Device::Cd => {
                 self.cd.write(port, value);
@@ -524,7 +593,7 @@ impl Board {
             | Device::Cd
             | Device::Sound => self.run_sound(now, sink),
             Device::IntervalTimer => self.interval.advance(now),
-            Device::Floppy => self.floppy.advance(now, &mut self.disk.place),
+            Device::Floppy => self.advance_drive(now),
             Device::Rtc => self.rtc.advance(now),
             _ => {}
         }
@@ -676,14 +745,14 @@ impl Windows for VideoAndCard<'_> {
 /// The data sides of the drives.
 struct Drives<'a> {
     cd: &'a mut Cd,
-    floppy: &'a mut Floppy,
+    floppy: Option<&'a mut Floppy>,
 }
 
 impl Devices for Drives<'_> {
     fn read(&mut self, source: Source, word: bool) -> u16 {
         match source {
             Source::Cd => self.cd.dma_read(word),
-            Source::Floppy => self.floppy.dma_read(),
+            Source::Floppy => self.floppy.as_deref_mut().map_or(0xffff, Floppy::dma_read),
         }
     }
 
@@ -691,7 +760,11 @@ impl Devices for Drives<'_> {
         match source {
             // It takes no data.
             Source::Cd => {}
-            Source::Floppy => self.floppy.dma_write(value),
+            Source::Floppy => {
+                if let Some(floppy) = &mut self.floppy {
+                    floppy.dma_write(value);
+                }
+            }
         }
     }
 }

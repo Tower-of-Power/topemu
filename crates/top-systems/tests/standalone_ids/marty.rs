@@ -7,8 +7,8 @@ use top_state::{
 use top_systems::{
     Play, RunOutcome, Time,
     marty::{
-        BEHAVIOUR_EPOCH, Battery, Buttons, Kept, Launch, MACHINE_TAG, Machine, Marty, MartyExt,
-        Part, RamSize, Roms, Start, Unit, blank_serial_rom,
+        BEHAVIOUR_EPOCH, Battery, Buttons, CAR_BEHAVIOUR_EPOCH, Kept, Launch, MACHINE_TAG, Machine,
+        Marty, MartyExt, Model, Part, RamSize, Roms, Start, Unit, blank_serial_rom,
     },
 };
 
@@ -29,12 +29,16 @@ const PROGRAM: [u8; 34] = [
 ];
 
 fn launch(power: PowerOn) -> Launch {
+    launch_model(power, Model::Console)
+}
+
+fn launch_model(power: PowerOn, model: Model) -> Launch {
     let mut system = vec![0; Part::System.size()];
     system[0x3_8000..][..PROGRAM.len()].copy_from_slice(&PROGRAM);
     // JMP F800:0000
     system[0x3_fff0..][..5].copy_from_slice(&[0xea, 0, 0, 0x00, 0xf8]);
     let empty = vec![0; Part::Os.size()];
-    let roms = Roms::new(|part| match part {
+    let roms = Roms::for_model(model, |part| match part {
         Part::System => Some(&system[..]),
         part => Some(&empty[..part.size()]),
     });
@@ -55,6 +59,46 @@ fn launch(power: PowerOn) -> Launch {
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
         power,
     }
+}
+
+#[test]
+fn marty_car_identity_adds_a_model_and_omits_the_drive() {
+    assert_eq!(CAR_BEHAVIOUR_EPOCH, 3);
+    let boot = |model| Marty::power_on(launch_model(PowerOn::default(), model), INSTANCE).unwrap();
+    let car = boot(Model::Car);
+    let mut home = boot(Model::Console);
+    assert_eq!(car.behaviour_epoch(), 3);
+    assert_eq!(home.behaviour_epoch(), 2);
+    assert_ne!(
+        car.machine().identity().fingerprint,
+        home.machine().identity().fingerprint
+    );
+    car.machine().config().with_file_identity(|id| {
+        let field = id.fields.last().unwrap();
+        assert_eq!(field.name, "board model");
+        assert_eq!(field.bytes, b"car");
+        assert_eq!(id.manifest.len(), 9);
+    });
+    let mut scratch = car.state_scratch();
+    let (bytes, entries) = car.marty_file_requirements(&mut scratch).unwrap();
+    let (_, home_entries) = home.marty_file_requirements(&mut scratch).unwrap();
+    assert_eq!(entries + 3, home_entries);
+    let mut file = vec![0; bytes];
+    let length = car.marty_save_file(&mut file, &mut scratch, &[]).unwrap();
+    let mut directory = Directory::new(home_entries);
+    assert!(
+        home.marty_load_file(&file[..length], &mut scratch, &mut directory)
+            .is_err()
+    );
+    let mut same = boot(Model::Car);
+    same.marty_load_file(&file[..length], &mut scratch, &mut directory)
+        .unwrap();
+    let mut again = vec![0; bytes];
+    let written = same.marty_save_file(&mut again, &mut scratch, &[]).unwrap();
+    assert_eq!(
+        (written, xxh64(0, &again[..written])),
+        (length, xxh64(0, &file[..length]))
+    );
 }
 
 #[test]

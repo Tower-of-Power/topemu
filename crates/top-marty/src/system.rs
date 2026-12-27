@@ -12,7 +12,7 @@ use top_state::{Pod, StateError};
 use crate::clock::MICROSECOND;
 use crate::map::RamSize;
 use crate::memory::Memory;
-use crate::port::{Device, RAM_SIZE, decode, settings_offset};
+use crate::port::{Device, RAM_SIZE, decode_for, settings_offset};
 
 /// Machine identification at `0030h` and `0031h`: an 80386SX console.
 pub const MACHINE_ID: u16 = 0x4a03;
@@ -220,7 +220,7 @@ impl System {
     #[must_use]
     pub fn peek(&self, port: u16, uptime: u64, memory: &Memory) -> Option<u8> {
         let state = &self.state;
-        let value = match decode(port) {
+        let value = match decode_for(memory.roms().model(), port) {
             Device::Reset if port == 0x0020 => state.reset_cause,
             Device::Capability => match port {
                 0x0024 => CAPABILITY,
@@ -258,7 +258,7 @@ impl System {
 
     /// Write a byte port. False: the port belongs to another device.
     pub fn write(&mut self, port: u16, value: u8, memory: &mut Memory) -> bool {
-        match decode(port) {
+        match decode_for(memory.roms().model(), port) {
             Device::Reset => {
                 self.state.power_off |= value & CONTROL_POWER_OFF != 0;
                 if port == 0x0020 {

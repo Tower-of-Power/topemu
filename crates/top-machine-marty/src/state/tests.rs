@@ -14,7 +14,7 @@ use crate::machine::tests::{assert_same, copies, everything, run, show, show_lau
 use crate::testing::{Code, Log, launch, peek};
 
 fn machine() -> Machine {
-    Machine::new(launch(&[(0, &Code::default())]))
+    Machine::new(launch(&[(0, &Code::default())])).unwrap()
 }
 
 #[test]
@@ -87,6 +87,82 @@ fn every_instance_is_registered_in_path_order() {
         let registered = |lock: &&str| lock.lines().any(|line| line == row);
         assert!(locks.iter().any(registered), "{rows:#?}");
     }
+    let car = Machine::new(crate::testing::launch_model(Model::Car, &[])).unwrap();
+    let mut car_seen = Witness::default();
+    car.visit_configured(&mut car.scalars(), &mut car_seen)
+        .unwrap();
+    seen.0[0].1 = *b"MTCB";
+    seen.0.retain(|(path, _)| path[0] != 8);
+    assert_eq!(car_seen.0, seen.0);
+    assert!(locks[0].lines().any(|line| line == row(&car_seen.1[0])));
+    car.blocks(|block| assert_ne!(block.id().path[0], 8));
+}
+
+#[test]
+fn car_marty_slots_and_files_are_bound_to_the_board_even_with_identical_images() {
+    let start = |model| {
+        let mut code = Code::default();
+        code.start().bytes(&[0xf4]);
+        let input = crate::testing::launch_model(model, &[(0, &code)]);
+        synced(Machine::new(input).unwrap())
+    };
+    for (model, other) in [(Model::Car, Model::Console), (Model::Console, Model::Car)] {
+        let mut source = start(model);
+        run_synced(&mut source, 500 * MICROSECOND, &mut Log::default());
+        assert!(source.sys.board.memory.volatile_mut()[0].set(0x500, 0x37));
+        let mut slot = Slot::new(&source, source.sys.scalars());
+        top_state::save(&mut source, &mut slot).unwrap();
+        let mut wrong = start(other);
+        let before = everything(&wrong.sys);
+        assert_eq!(
+            top_state::load(&mut wrong, &mut slot),
+            Err(StateError::Identity)
+        );
+        assert!(matches!(
+            restore_file(&source, &mut wrong),
+            Err(file::Error::Identity(_) | file::Error::Newer)
+        ));
+        assert_same(&everything(&wrong.sys), &before, "foreign board");
+        let mut same = start(model);
+        restore_file(&source, &mut same).unwrap();
+        assert_eq!(same.sys.main_ram()[0x500], 0x37);
+        assert!(same.sys.board.memory.volatile_mut()[0].set(0x500, 0));
+        top_state::load(&mut same, &mut slot).unwrap();
+        assert_eq!(same.sys.main_ram()[0x500], 0x37);
+        assert_eq!(same.sys.model(), model);
+    }
+}
+
+#[test]
+fn car_marty_refuses_a_disk_card_or_active_drive_state() {
+    let car = || crate::testing::launch_model(Model::Car, &[]);
+    let mut input = car();
+    input.floppy = Some(Disk::from(image(3)));
+    assert!(matches!(
+        Machine::new(input),
+        Err(StateError::IncompatibleOption(_))
+    ));
+    let mut input = car();
+    input.ram = RamSize::Expanded;
+    assert!(matches!(
+        Machine::new(input),
+        Err(StateError::IncompatibleOption(_))
+    ));
+    let machine = Machine::new(car()).unwrap();
+    let good = machine.scalars();
+    assert_eq!(Machine::validate(&good, &machine.params), Ok(()));
+    let mut changed = good;
+    changed.floppy.write(0x0202, 0x12);
+    assert_eq!(
+        Machine::validate(&changed, &machine.params),
+        Err(StateError::InvalidScalar)
+    );
+    let mut changed = good;
+    changed.disk = Disk::from(image(3)).scalars();
+    assert_eq!(
+        Machine::validate(&changed, &machine.params),
+        Err(StateError::InvalidScalar)
+    );
 }
 
 #[test]
@@ -137,7 +213,7 @@ fn ram_block_length_is_checked_even_when_the_file_claims_the_right_size() {
     let mut into = synced(machine());
     let mut input = launch(&[]);
     input.ram = RamSize::Expanded;
-    let mut writer = Machine::new(input);
+    let mut writer = Machine::new(input).unwrap();
     // A malformed file with valid chunk checksums. Only the identity claims
     // the standard configuration. The main block still contains 4 MiB.
     writer.params = into.sys.params.detached();
@@ -161,7 +237,7 @@ fn ram_slots_and_files_keep_the_last_word_and_refuse_another_size() {
     let start = |ram| {
         let mut input = launch(&[]);
         input.ram = ram;
-        synced(Machine::new(input))
+        synced(Machine::new(input).unwrap())
     };
     for (ram, other) in [
         (RamSize::Standard, RamSize::Expanded),
@@ -200,7 +276,7 @@ fn the_launch_is_part_of_the_identity() {
     let fingerprint = |change: fn(&mut Launch)| {
         let mut launch = launch(&[(0, &Code::default())]);
         change(&mut launch);
-        Machine::new(launch).identity().fingerprint
+        Machine::new(launch).unwrap().identity().fingerprint
     };
     let stock = fingerprint(|_| {});
     assert_eq!(stock, fingerprint(|_| {}));
@@ -239,7 +315,7 @@ fn the_launch_is_part_of_the_identity() {
 fn the_memories_hold_the_fill_of_the_launch() {
     let mut launch = launch(&[(0, &Code::default())]);
     launch.power = PowerOn::default();
-    let machine = Machine::new(launch);
+    let machine = Machine::new(launch).unwrap();
     let power = PowerOn::default();
     let video = machine.board.video.vram.bytes();
     assert_eq!(video[0x4_1234], power.byte([5, 0, 0, 0], 1, 1, 0x4_1234));
@@ -417,7 +493,7 @@ fn a_state_needs_the_floppy_that_it_had() {
     let start = |fill: Option<u8>, protected| {
         let mut launch = launch(&[(0, &Code::default())]);
         launch.floppy = fill.map(|fill| Disk::new(image(fill), protected));
-        Machine::new(launch)
+        Machine::new(launch).unwrap()
     };
     let fills = [None, Some(1), Some(2)].into_iter();
     let machines: Vec<_> = fills.map(|fill| start(fill, false)).collect();
@@ -466,7 +542,7 @@ fn a_file_of_another_floppy_is_refused_and_a_slot_load_ignores_the_tag() {
     let start = |fill: u8| {
         let mut launch = launch(&[(0, &Code::default())]);
         launch.floppy = Some(Disk::new(image(fill), false));
-        synced(Machine::new(launch))
+        synced(Machine::new(launch).unwrap())
     };
     let mut source = start(1);
     let mut scratch = Scratch::new(source.sys.scalars());
@@ -529,7 +605,7 @@ fn a_restored_write_is_the_same_write() {
 #[test]
 fn a_file_from_inside_a_write_goes_on_in_another_machine() {
     let mut source = synced(writing());
-    let written = source.sys.disk().writes();
+    let written = source.sys.disk().unwrap().writes();
     let mut scratch = Scratch::new(source.sys.scalars());
     let params = source.sys.params.detached();
     let (bytes, chunks) = params
@@ -543,7 +619,7 @@ fn a_file_from_inside_a_write_goes_on_in_another_machine() {
     assert!(!buffer[..length].windows(64).any(|bytes| bytes == [7; 64]));
 
     let mut start = writing_launch();
-    let mut other = synced(Machine::new(start));
+    let mut other = synced(Machine::new(start).unwrap());
     let mut directory = Directory::new(chunks);
     let mut load = |into: &mut Synced<Machine>| {
         params.with_file_identity(|id| {
@@ -552,7 +628,7 @@ fn a_file_from_inside_a_write_goes_on_in_another_machine() {
         })
     };
     load(&mut other).unwrap();
-    assert_eq!(other.sys.disk().writes(), written);
+    assert_eq!(other.sys.disk().unwrap().writes(), written);
     check_read(&mut other.sys);
     check_read(&mut source.sys);
     assert_same(&everything(&other.sys), &everything(&source.sys), "the end");
@@ -560,7 +636,7 @@ fn a_file_from_inside_a_write_goes_on_in_another_machine() {
     // An empty drive refuses it and stays as it was.
     start = writing_launch();
     start.floppy = None;
-    let mut empty = synced(Machine::new(start));
+    let mut empty = synced(Machine::new(start).unwrap());
     let before = everything(&empty.sys);
     assert!(load(&mut empty).is_err());
     assert_same(&everything(&empty.sys), &before, "refused");
@@ -664,7 +740,7 @@ fn a_state_file_opens_in_another_machine() {
         },
         away: 0,
     };
-    let mut other = synced(Machine::new(start));
+    let mut other = synced(Machine::new(start).unwrap());
     assert_eq!(same(&source), same(&other));
     assert_ne!(same(&source), params.fingerprint);
 
@@ -708,7 +784,7 @@ fn a_state_file_opens_in_another_machine() {
     assert_same(&other_log, &log, "picture and sound");
 
     // A console with another program refuses it.
-    let mut stranger = synced(Machine::new(launch(&[])));
+    let mut stranger = synced(Machine::new(launch(&[])).unwrap());
     let params = Parameters::new(&launch(&[]));
     assert!(load(&mut stranger, &params).is_err());
 }

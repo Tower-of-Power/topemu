@@ -42,7 +42,7 @@ pub struct Disk {
 }
 
 /// What a state has of the floppy beside the block of its writes.
-#[derive(Clone, Copy, Pod)]
+#[derive(Clone, Copy, PartialEq, Eq, Pod)]
 pub struct DiskScalars {
     #[id(1)]
     tag: [u8; 32],
@@ -180,6 +180,11 @@ impl Disk {
 }
 
 impl DiskScalars {
+    pub(crate) const EMPTY: Self = Self {
+        tag: [0; 32],
+        tracks: Tracks::UNTOUCHED,
+    };
+
     pub(crate) fn medium(&self) -> Option<[u8; 32]> {
         (self.tag != [0; 32]).then_some(self.tag)
     }

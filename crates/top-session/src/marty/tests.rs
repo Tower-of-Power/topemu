@@ -52,6 +52,11 @@ fn boot_with_ram(
     source: ClockSource,
     ram: RamSize,
 ) -> MartySession {
+    let launch = synthetic_launch(Model::Console, program, floppy, ram);
+    MartySession::boot(launch, source, NonZeroU64::MIN, SaveSet::new()).unwrap()
+}
+
+fn synthetic_launch(model: Model, program: &[u8], floppy: Option<Disk>, ram: RamSize) -> Launch {
     let mut system = vec![0; Part::System.size()];
     // Reset at physical FFFFF0h, then far jump to F800:0000.
     system[0x3_fff0..][..5].copy_from_slice(&[0xea, 0, 0, 0, 0xf8]);
@@ -59,12 +64,12 @@ fn boot_with_ram(
     code[..program.len()].copy_from_slice(program);
     code[program.len()..][..4].copy_from_slice(&[0xfa, 0xf4, 0xeb, 0xfd]); // CLI, HLT, JMP back to HLT
     let zeros = vec![0; Part::Os.size()];
-    let roms = Roms::new(|part| match part {
+    let roms = Roms::for_model(model, |part| match part {
         Part::System => Some(&system[..]),
         part => Some(&zeros[..part.size()]),
     })
     .unwrap();
-    let launch = Launch {
+    Launch {
         ram,
         roms,
         serial_rom: blank_serial_rom(),
@@ -76,8 +81,66 @@ fn boot_with_ram(
             seed: 0,
             profile: FillProfile::Zeros,
         },
+    }
+}
+
+#[test]
+fn marty_car_session_keeps_the_drive_absent_across_resets_and_state_loads() {
+    use top_host_api::{MARTY_PORTS, MartyProbeExt};
+
+    // Enable drive IRQ, request a sector and store the status word at 0500h.
+    let code = [
+        0x31, 0xc0, 0x8e, 0xd8, 0xba, 8, 2, 0xb0, 1, 0xee, 0xba, 0, 2, 0xb0, 0x80, 0xee, 0xed,
+        0xa3, 0, 5,
+    ];
+    let start = |model, floppy| {
+        MartySession::boot(
+            synthetic_launch(model, &code, floppy, RamSize::Standard),
+            ClockSource::Fixed,
+            NonZeroU64::MIN,
+            SaveSet::new(),
+        )
     };
-    MartySession::boot(launch, source, NonZeroU64::MIN, SaveSet::new()).unwrap()
+    assert!(matches!(
+        start(Model::Car, Some(disk(1, false))),
+        Err(StateError::IncompatibleOption(_))
+    ));
+    let mut car = start(Model::Car, None).unwrap();
+    let mut home = start(Model::Console, Some(disk(1, false))).unwrap();
+    run(&mut car, ExecutionPhase::Retained);
+    let file = car.save_bytes(StateContext::File).unwrap();
+    let other = home.save_bytes(StateContext::File).unwrap();
+    for (session, foreign) in [(&mut car, &other), (&mut home, &file)] {
+        let before = session.state_hash().unwrap();
+        let digests = session.digests();
+        let cut = session.cut();
+        assert_eq!(
+            session.load_bytes(StateContext::File, foreign),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(session.cut(), cut);
+        assert_eq!(session.state_hash().unwrap(), before);
+        assert_eq!(session.digests(), digests);
+    }
+    assert!(car.retained_picture().is_some());
+    assert!(home.saves().image(FLOPPY).is_some());
+    let before = car.state_hash().unwrap();
+    car.reset(ResetKind::PowerOn).unwrap();
+    car.load_bytes(StateContext::File, &file).unwrap();
+    assert_eq!(car.state_hash().unwrap(), before);
+    assert_eq!(car.options().value(MODEL_KEY), Some("car"));
+    assert_eq!(car.info().systems, ["FM Towns Car Marty"]);
+    assert!(car.info().content_types.is_empty());
+    assert!(car.system().machine().disk().is_none());
+    assert!(car.marty_io().unwrap().floppy.is_none());
+    assert_eq!(&car.system().machine().main_ram()[0x500..0x502], &[0xff; 2]);
+    let mut ports = [0; 15];
+    car.peek(MARTY_PORTS, 0x0200, &mut ports).unwrap();
+    assert_eq!(ports, [0xff; 15]);
+    assert!(car.saves().image(FLOPPY).is_none());
+    assert!(car.saves().offer(FLOPPY).is_none());
+    assert!(car.saves().image(SETTINGS).is_some());
+    assert!(car.saves().image(BACKUP).is_some());
 }
 
 #[test]
@@ -115,9 +178,12 @@ fn marty_floppy_rewind_confirms_only_retained_patches_and_flushes_before_detach(
     run(&mut session, ExecutionPhase::Retained);
     assert_eq!(session.saves().image(FLOPPY), Some(patch.as_slice()));
     assert_eq!(session.saves().detached(FLOPPY), None);
-    let revision = session.system().machine().disk().revision();
+    let revision = session.system().machine().disk().unwrap().revision();
     run(&mut session, ExecutionPhase::Retained);
-    assert_eq!(session.system().machine().disk().revision(), revision);
+    assert_eq!(
+        session.system().machine().disk().unwrap().revision(),
+        revision
+    );
     session.load_bytes(StateContext::File, &state).unwrap();
     assert_eq!(session.saves().detached(FLOPPY), None);
     session.load_bytes(StateContext::File, &original).unwrap();
@@ -145,9 +211,12 @@ fn marty_foreign_write_protection_alone_detaches_only_the_floppy() {
         let check = |session: &mut MartySession| {
             let machine = session.system().machine();
             let expected = [u8::from(protected), 1];
-            assert_eq!(machine.peek_io().floppy.drive().protected, protected);
-            assert_eq!(machine.disk().protected(), protected);
-            assert_eq!(machine.disk().overlay(), expected);
+            assert_eq!(
+                machine.peek_io().floppy.unwrap().drive().protected,
+                protected
+            );
+            assert_eq!(machine.disk().unwrap().protected(), protected);
+            assert_eq!(machine.disk().unwrap().overlay(), expected);
             let saves = session.saves();
             assert_eq!(saves.image(FLOPPY), Some(&expected[..]));
             assert_eq!(saves.detached(FLOPPY), Some(DetachReason::Loaded));
@@ -264,7 +333,14 @@ fn marty_fields_and_port_levels_replay_from_a_file() {
     assert_eq!(session.cut(), Time::marty(0));
     assert_eq!(session.system().machine().memory().setting(0), 0x53);
     assert_eq!(
-        session.system().machine().disk().image().unwrap().bytes()[0],
+        session
+            .system()
+            .machine()
+            .disk()
+            .unwrap()
+            .image()
+            .unwrap()
+            .bytes()[0],
         1
     );
     assert_eq!(session.device(1), Some(MOUSE));

@@ -51,7 +51,7 @@
 
 use top_core::marty::{
     Machine,
-    debug::{IoPeek, Medium, dma_address},
+    debug::{Floppy, IoPeek, Medium, dma_address},
 };
 use top_host_api::{
     MartyCdAudioView, MartyCdSectorView, MartyCdView, MartyCounterView, MartyDmaChannelView,
@@ -77,7 +77,7 @@ pub(super) fn snapshot(machine: &Machine) -> MartyIoView {
     MartyIoView {
         board_tick: io.now,
         cd: cd(&io),
-        floppy: floppy(&io),
+        floppy: io.floppy.map(floppy),
         timers: MartyTimersView {
             free_run: u16::from_le_bytes([machine.peek_port(0x26), machine.peek_port(0x27)]),
             channels: io.channels.counters().map(|c| MartyCounterView {
@@ -141,8 +141,7 @@ fn cd(io: &IoPeek<'_>) -> MartyCdView {
     }
 }
 
-fn floppy(io: &IoPeek<'_>) -> MartyFloppyView {
-    let floppy = io.floppy;
+fn floppy(floppy: &Floppy) -> MartyFloppyView {
     let drive = floppy.drive();
     MartyFloppyView {
         command: drive.chip.command(),

@@ -80,7 +80,7 @@ fn time(body: &[u8], count: u32, address: u32, port: u32) -> u32 {
     flat.bytes(&[8, 0]);
 
     let pieces = [(0, &boot), (0x100, &flat), (0x1000, &main)];
-    let mut machine = Machine::new(launch(&pieces));
+    let mut machine = Machine::new(launch(&pieces)).unwrap();
     let mut target = 0;
     while peek(machine.memory(), DONE) & 1 == 0 {
         target += clock::MICROSECOND * 1000;

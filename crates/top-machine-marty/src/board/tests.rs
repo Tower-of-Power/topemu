@@ -29,8 +29,7 @@ pub fn snapshot(board: &Board) -> Snapshot {
         fm,
         pcm,
         cd,
-        floppy,
-        disk,
+        drive,
         pads,
         keyboard,
         card,
@@ -49,6 +48,7 @@ pub fn snapshot(board: &Board) -> Snapshot {
         fm.chip().state(),
         pcm.state()
     );
+    let floppy = board.floppy();
     let slow = format!("{floppy:?} {pads:?} {keyboard:?} {card:?} {rtc:?}");
     let picture = format!(
         "{:?} {:?} {:?} {:?} {:?} {:?} {:?}",
@@ -64,7 +64,10 @@ pub fn snapshot(board: &Board) -> Snapshot {
         memory.sprite_ram().to_vec(),
         video.vram.bytes().to_vec(),
         pcm.wave().bytes().to_vec(),
-        disk.writes().unwrap_or_default(),
+        drive
+            .as_ref()
+            .and_then(|d| d.disk.writes())
+            .unwrap_or_default(),
     ];
     (core + &sound + &slow + &picture, blocks.into())
 }
@@ -107,7 +110,7 @@ pub fn with_sector(launch: Launch) -> (Board, u64) {
     // Clear the request and enable no interrupt.
     cd.write(0x04c0, 0xc0);
     cd.sound(now, |_, _| {});
-    let mut board = Board::new(launch);
+    let mut board = Board::new(launch).unwrap();
     board.finish(now, &mut Log::default());
     board.cd = cd;
     board.settle(now);
@@ -167,7 +170,7 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         Self {
-            board: Board::new(launch(&[(0, &Code::default())])),
+            board: Board::new(launch(&[(0, &Code::default())])).unwrap(),
             log: Log::default(),
             now: 100 * CPU,
         }
@@ -289,6 +292,59 @@ fn a_port_reaches_its_device() {
     for (port, value) in ports {
         assert_eq!(bench.input(port.into(), false), value.into(), "{port:04x}");
     }
+}
+
+// Single-source configuration, inferred open ports (quirk 98, U-4765).
+#[test]
+fn car_marty_has_no_drive_ports_interrupt_or_dma_request() {
+    let mut start = crate::testing::launch_model(Model::Car, &[]);
+    start.serial_rom[SERIAL_ROM_SIZE - 1] = 1;
+    let mut bench = Bench {
+        board: Board::new(start).unwrap(),
+        log: Log::default(),
+        now: 0,
+    };
+    assert!(bench.board.drive.is_none());
+    assert_eq!(bench.input(0x32, false), 1);
+    assert_eq!(bench.input(0x05e8, false), 0xff);
+    bench.write(0x20_0000, 0x1234, true);
+    assert_eq!(bench.read(0x20_0000, true), 0xffff);
+    for port in 0x0200..=0x020e {
+        assert_eq!(port::decode_for(Model::Car, port), Device::Open);
+        assert_eq!(port::decode_for(Model::Console, port), Device::Floppy);
+        bench.output(port, 0x5a);
+        assert_eq!(bench.input(port.into(), false), 0xff);
+    }
+    // Select, spin up, enable IRQ and issue a read-sector command.
+    for (port, value) in [(0x20c, 1), (0x208, 0x11), (0x200, 0x80)] {
+        bench.output(port, value);
+    }
+    bench.now = FIELD;
+    assert_eq!(bench.input(0x0200, true), 0xffff);
+    assert_eq!(bench.board.interrupts.controllers()[0].levels & 0x40, 0);
+    for polarity in [0x40, 0] {
+        bench.output(0xa8, polarity);
+        assert_eq!(bench.input(0xab, false) & 0x10, 0);
+    }
+    // A software request on channel 0 still transfers the open bus byte.
+    for (port, value) in [
+        (0xa0, 2),
+        (0xa1, 0),
+        (0xaa, SINGLE),
+        (0xa2, 0),
+        (0xa3, 0),
+        (0xa4, 0),
+        (0xa5, 5),
+        (0xa6, 0),
+        (0xa7, 0),
+        (0xaf, 0x0e),
+        (0xae, 1),
+    ] {
+        bench.output(port, value);
+    }
+    bench.now += 100 * MICROSECOND;
+    bench.board.finish(bench.now, &mut bench.log);
+    assert_eq!(peek(bench.board.memory(), 0x500), 0xff);
 }
 
 #[test]

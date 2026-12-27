@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! I/O map \[1, section 5]: which device answers at each byte port.
 
+use crate::Model;
+
 /// Only the optional RAM card responds here, and only on reads (quirk 97).
 /// The fixed board leaves it open, including for write timing.
 pub const RAM_SIZE: u16 = 0x05e8;
@@ -78,6 +80,12 @@ pub enum Device {
 /// not decode is still the device's: it answers with ones itself.
 #[must_use]
 pub const fn decode(port: u16) -> Device {
+    decode_for(Model::Console, port)
+}
+
+/// Byte-port ownership including the car unit's open drive bus (quirk 98).
+#[must_use]
+pub const fn decode_for(model: Model, port: u16) -> Device {
     match port {
         0x0000 | 0x0002 => Device::PicMaster,
         0x0010 | 0x0012 => Device::PicSlave,
@@ -93,7 +101,7 @@ pub const fn decode(port: u16) -> Device {
         0x006c => Device::Wait,
         0x0070 | 0x0080 => Device::Rtc,
         0x00a0..=0x00af => Device::Dma,
-        0x0200..=0x020e => Device::Floppy,
+        0x0200..=0x020e if model.has_floppy() => Device::Floppy,
         0x0400 => Device::Resolution,
         0x0404 | 0x0480 | 0x0484 | 0x0486 => Device::Mapping,
         0x0440 | 0x0442 | 0x0443 | 0x0448 | 0x044a | 0x044c | 0x0458..=0x045b => Device::Video,

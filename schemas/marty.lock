@@ -22,3 +22,5 @@
 4d545644 2 e34d367ee277cc26
 # The floppy in the drive: its tag, and how each track was written.
 4d54444b 1 949f3447ec4eef13
+# Car Marty board (MTCB), same board latches, no MTFD or MTDK instances.
+4d544342 1 77d6add62e95acd4

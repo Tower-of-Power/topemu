@@ -23,7 +23,7 @@ pub fn run(machine: &mut Machine, target: u64, log: &mut Log) {
 /// A console whose timer, field and FM interrupts change the picture and the
 /// sound.
 pub fn show() -> Machine {
-    Machine::new(show_launch())
+    Machine::new(show_launch()).unwrap()
 }
 
 pub fn show_launch() -> Launch {
@@ -185,7 +185,7 @@ fn a_halted_processor_wakes_at_the_event() {
     let mut field = Code::default();
     // MOV DX, 26h; IN AX, DX; MOV [502h], AX; HLT
     field.bytes(&[0xba, 0x26, 0, 0xed, 0xa3, 0x02, 0x05, 0xf4]);
-    let mut machine = Machine::new(launch(&[(0, &main), (0x100, &field)]));
+    let mut machine = Machine::new(launch(&[(0, &main), (0x100, &field)])).unwrap();
     let mut log = Log::default();
     run(&mut machine, FIELD, &mut log);
     assert_eq!(machine.steps.boundary(), Some(FIELD.next_multiple_of(CPU)));
@@ -207,7 +207,7 @@ fn restarts(starts: u8, again: &[u8]) -> Machine {
     // MOV [602h], AL and MOV [603h], AL
     main.input(0x0020).bytes(&[0xa2, 0x02, 0x06]);
     main.input(0x0404).bytes(&[0xa2, 0x03, 0x06, 0xf4]);
-    Machine::new(launch(&[(0, &main)]))
+    Machine::new(launch(&[(0, &main)])).unwrap()
 }
 
 #[test]

@@ -3,9 +3,9 @@
 //!
 //! A console keeps two memories across titles. The settings file has the
 //! clock beside it. Only this runtime reads host time and opens save files.
-//! The caller supplies the firmware and the disk for the fixed drive.
+//! [`Console::open_firmware`] identifies a supplied set for the selected board.
 //! [`Console::open`] fits the standard 2 MiB. [`Console::open_with_options`]
-//! takes the title's memory choice before the console's.
+//! takes the title's model and memory choices before the console's.
 //! Floppy differences follow the SHA-256 of one image across titles and
 //! containers (ADR-0066 F2, F5 and ADR-0070 W1–W4).
 
@@ -13,8 +13,8 @@ use std::{io, num::NonZeroU64};
 
 use top_content::floppy;
 use top_core::marty::{
-    BACKUP_RAM_SIZE, Battery, Buttons, Disk, FillProfile, KeptClock, Launch, PowerOn, RamSize,
-    Roms, SERIAL_ROM_SIZE, SETTINGS_RAM_SIZE, Start, Unit,
+    BACKUP_RAM_SIZE, Battery, Buttons, Disk, FillProfile, KeptClock, Launch, Model, PowerOn,
+    RamSize, Roms, SERIAL_ROM_SIZE, SETTINGS_RAM_SIZE, Start, Unit,
 };
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, PortSet, SaveDecl, SaveId, StateError, Time,
@@ -27,8 +27,8 @@ use top_host_api::{
 use top_session::{
     FrameDigests, MartySession,
     marty::{
-        BACKUP, EMPTY, FLOPPY, MOUSE, MOUSE_CONTROLS, PAD, PAD_CONTROLS, RAM_SIZES, SETTINGS,
-        SIX_BUTTON, SIX_CONTROLS,
+        BACKUP, EMPTY, FLOPPY, MODELS, MOUSE, MOUSE_CONTROLS, PAD, PAD_CONTROLS, RAM_SIZES,
+        SETTINGS, SIX_BUTTON, SIX_CONTROLS,
     },
     save_set::{DetachReason, SaveSet},
 };
@@ -44,7 +44,7 @@ use crate::{
 };
 
 // FamilyRuntime::options also publishes desktop settings. DESK1 owns that entry.
-pub use top_session::marty::{RAM_KEY, option_schema};
+pub use top_session::marty::{MODEL_KEY, RAM_KEY, option_schema};
 
 pub static RUNTIME: &dyn FamilyRuntime = &Marty;
 
@@ -90,7 +90,6 @@ const PORTS: &[PortDecl] = &[
     },
 ];
 
-const CONSOLE: &str = "console";
 const ROLE: &str = "settings";
 const SAVES: &[SaveDecl] = &[
     SaveDecl {
@@ -134,8 +133,8 @@ impl FamilyRuntime for Marty {
         SAVES
     }
 
-    fn console(&self, _config: &Config, _key: &str) -> &'static str {
-        CONSOLE
+    fn console(&self, config: &Config, key: &str) -> &'static str {
+        model(config, key).unwrap_or_default().id()
     }
 
     fn clocks(&self) -> &'static [ClockDecl] {
@@ -149,20 +148,40 @@ impl FamilyRuntime for Marty {
     }
 }
 
-fn names(id: SaveId) -> io::Result<SaveFiles> {
+fn model(config: &Config, key: &str) -> io::Result<Model> {
+    let selected = config
+        .game_options
+        .get(key)
+        .and_then(|game| game.get(MODEL_KEY))
+        .or_else(|| config.options.get(MODEL_KEY));
+    let Some(name) = selected else {
+        return Ok(Model::default());
+    };
+    MODELS
+        .into_iter()
+        .find(|model| model.id() == name.as_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Marty model"))
+}
+
+fn names(model: Model, id: SaveId) -> io::Result<SaveFiles> {
     save_files(
         "marty",
         SAVES,
         usize::from(id.decl),
-        Holder::Console(CONSOLE),
+        Holder::Console(model.id()),
     )
     .map_err(|why| io::Error::other(format!("Marty save name: {why:?}")))
 }
 
-fn attach(files: &mut Option<SaveStore>, id: SaveId, size: u32) -> io::Result<Attached> {
+fn attach(
+    files: &mut Option<SaveStore>,
+    model: Model,
+    id: SaveId,
+    size: u32,
+) -> io::Result<Attached> {
     match files {
         None => Ok(Attached::default()),
-        Some(store) => store.attach(id, &names(id)?, FileSize::Exactly(u64::from(size))),
+        Some(store) => store.attach(id, &names(model, id)?, FileSize::Exactly(u64::from(size))),
     }
 }
 
@@ -256,7 +275,37 @@ pub struct Console {
 }
 
 impl Console {
-    /// Switch on with the firmware parts of a console, its serial ROM and an
+    /// Identify files from one set, including the optional serial chip.
+    /// A foreign file cannot stand in for a missing or optional part.
+    ///
+    /// # Errors
+    /// Rejects unknown, mixed or incomplete sets before touching saves.
+    /// Otherwise returns the same errors as [`Self::open_with_options`].
+    pub fn open_firmware<'a>(
+        start: &StartRequest<'_>,
+        files: impl IntoIterator<Item = &'a [u8]>,
+        floppy: Option<Disk>,
+        choice: ClockChoice,
+        folder: Option<SaveFolder>,
+    ) -> io::Result<Self> {
+        let board = model(start.config, start.key)?;
+        let set = board.manifest().read(files);
+        if let Some(unknown) = set.unknown().first() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unknown firmware for {}: {unknown:?}", board.id()),
+            ));
+        }
+        let roms = set.roms().map_err(|part| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Missing firmware for {}: {part:?}", board.id()),
+            )
+        })?;
+        Self::open_with_options(start, roms, set.serial_rom(), floppy, choice, folder)
+    }
+
+    /// Switch on with preidentified firmware parts, their serial ROM and an
     /// optional mounted floppy. A missing folder gives a fresh console.
     /// `Disk::from(image)` restores the saved player switch. `Disk::new`
     /// explicitly sets it for this and subsequent launches.
@@ -273,10 +322,10 @@ impl Console {
         Self::open_with_ram(RamSize::default(), roms, serial_rom, floppy, choice, folder)
     }
 
-    /// As [`Self::open`], with the main memory selected at launch.
+    /// As [`Self::open`], checking the selected board and its main memory.
     ///
     /// # Errors
-    /// Rejects an unknown size before accessing console files. Otherwise
+    /// Rejects a model mismatch or unknown size before accessing console files. Otherwise
     /// returns the same errors as [`Self::open`].
     pub fn open_with_options(
         start: &StartRequest<'_>,
@@ -286,6 +335,12 @@ impl Console {
         choice: ClockChoice,
         folder: Option<SaveFolder>,
     ) -> io::Result<Self> {
+        if model(start.config, start.key)? != roms.model() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Firmware is for a different Marty model",
+            ));
+        }
         let key = start.option(RAM_KEY).unwrap_or(RAM_SIZES[0].0);
         let ram = RAM_SIZES
             .into_iter()
@@ -302,10 +357,13 @@ impl Console {
         choice: ClockChoice,
         folder: Option<SaveFolder>,
     ) -> io::Result<Self> {
+        let board = roms.model();
+        Launch::check_devices(board, ram, floppy.as_ref())
+            .map_err(|why| io::Error::new(io::ErrorKind::InvalidInput, format!("{why:?}")))?;
         let leave_unfit = folder.as_ref().is_some_and(|folder| folder.leave_unfit);
         let mut files = folder.map(SaveStore::open).transpose()?;
-        let mut settings = attach(&mut files, SETTINGS, SETTINGS_RAM_SIZE)?;
-        let backup = attach(&mut files, BACKUP, BACKUP_RAM_SIZE)?;
+        let mut settings = attach(&mut files, board, SETTINGS, SETTINGS_RAM_SIZE)?;
+        let backup = attach(&mut files, board, BACKUP, BACKUP_RAM_SIZE)?;
         let kept = settings.clock.as_deref().and_then(KeptClock::decode);
         if settings.clock.is_some() && kept.is_none() {
             if !leave_unfit {

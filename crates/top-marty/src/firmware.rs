@@ -10,7 +10,9 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 
 use sha1::{Digest, Sha1};
 
+use crate::Model;
 use crate::memory::Roms;
+use crate::system::{SERIAL_ROM_SIZE, blank_serial_rom};
 
 /// A part of the firmware.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +125,8 @@ pub const MASK_ROMS: [MaskRom; 2] = [
 /// The firmware of one model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Manifest {
+    /// Board for which these parts have been identified.
+    pub model: Model,
     /// SHA-1 digest of each part, by its discriminant. None: no source
     /// gives one, so the part counts only in a mask ROM whose own digest is
     /// listed.
@@ -133,6 +137,7 @@ pub struct Manifest {
 
 /// The console and the Marty 2.
 pub const CONSOLE: Manifest = Manifest {
+    model: Model::Console,
     sha1: [
         Some("7b1c97fa778986134104a6964c8fe13e3654f52e"),
         Some("99cd51c5677288ad8ef711b4ac25d981fd586884"),
@@ -151,6 +156,7 @@ pub const CONSOLE: Manifest = Manifest {
 /// The Car Marty: its system, extension and serial ROMs are others. Only split
 /// files are known.
 pub const CAR: Manifest = Manifest {
+    model: Model::Car,
     sha1: [
         Some("e6c359177e4e9fb5bbb7989c6bbf6e95c091fd88"),
         CONSOLE.sha1[Part::Os as usize],
@@ -183,8 +189,20 @@ pub enum Unknown {
 /// The parts that some files brought.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Firmware {
+    model: Model,
     parts: [Option<Box<[u8]>>; PARTS],
     unknown: Vec<Unknown>,
+}
+
+impl Model {
+    /// The parts and packagings admitted for this board alone.
+    #[must_use]
+    pub const fn manifest(self) -> &'static Manifest {
+        match self {
+            Self::Console => &CONSOLE,
+            Self::Car => &CAR,
+        }
+    }
 }
 
 impl Manifest {
@@ -193,6 +211,7 @@ impl Manifest {
     #[must_use]
     pub fn read<'a>(&self, files: impl IntoIterator<Item = &'a [u8]>) -> Firmware {
         let mut firmware = Firmware {
+            model: self.model,
             parts: [const { None }; PARTS],
             unknown: Vec::new(),
         };
@@ -225,7 +244,7 @@ impl Manifest {
 
     /// Take the parts out of a mask ROM. False when it is none that is known.
     fn read_mask_rom(&self, number: usize, file: &[u8], firmware: &mut Firmware) -> bool {
-        if file.len() != MASK_ROM_SIZE {
+        if self.mask_roms.is_empty() || file.len() != MASK_ROM_SIZE {
             return false;
         }
         let other = swapped(file);
@@ -302,12 +321,20 @@ impl Firmware {
         &self.unknown
     }
 
-    /// The images for the memory map.
+    /// The serial chip of the same set, with the family fallback if absent.
+    #[must_use]
+    pub fn serial_rom(&self) -> [u8; SERIAL_ROM_SIZE] {
+        self.part(Part::SerialId)
+            .and_then(|bytes| bytes.try_into().ok())
+            .unwrap_or_else(blank_serial_rom)
+    }
+
+    /// The images for the memory map, bound to the identifying manifest.
     ///
     /// # Errors
     /// The first required part that is missing. [`Self::missing`] has them all.
     pub fn roms(&self) -> Result<Roms, Part> {
-        Roms::new(|part| self.part(part))
+        Roms::for_model(self.model, |part| self.part(part))
     }
 }
 

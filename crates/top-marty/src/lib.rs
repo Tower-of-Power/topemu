@@ -638,6 +638,22 @@
 //!     | IN `05E8h` | `FFh` | `04h` (total MiB) |
 //!     | OUT `05E8h` | ignored | ignored |
 //!
+//! 98. **Car Marty.** The car unit has 2 MiB and no internal floppy
+//!     (\[8], \[1] §1, `single-source`). Its split ROM set shares the OS,
+//!     dictionary and font with the console. The system, all four extension
+//!     parts and optional serial ID differ (\[8], `single-source`). Until
+//!     measured, use the common address lines and identification ports
+//!     (\[8], `inferred`). The board ID in a launch is independent of the
+//!     guest's processor and model bytes. U-4765 covers these choices.
+//!
+//!     | Address or port | Car Marty |
+//!     |---|---|
+//!     | `200000h`–`5FFFFFh`, IN `05E8h` | open, no RAM card fitted |
+//!     | `680000h`–`87FFFFh` | Car extensions 0 to 3, 512 KiB each |
+//!     | `FC0000h`–`FFFFFFh`, boot alias at `F8000h` | Car system ROM |
+//!     | `0030h`–`0032h` | quirks 14 and 15 with the car serial ROM |
+//!     | `0200h`–`020Eh` | open, writes ignored, IRQ 6 and DREQ 0 idle |
+//!
 //! # Known unknowns
 //!
 //! - U-4701: which of two sprites covers the other.
@@ -655,6 +671,7 @@
 //! - U-4712: mirrors of the video memory views.
 //! - U-4713: ports `0487h`, `0488h`, `0494h` and `0496h`.
 //! - U-4714: extra hardware of the Car Marty.
+//! - U-4765: Car Marty address lines, ID ports and drive interface.
 //! - U-4716: which mask ROM digests belong to good dumps.
 //! - U-4722: where the console shows the 20-dot font.
 //! - U-4738: half brightness in output control.
@@ -732,6 +749,7 @@
 //! 6. Geartowns, commit `c2fcd462`, `src/system/machine_profiles.h:42,56-58,133`,
 //!    `src/geartowns_core.cpp:2861-2862`, `src/system/system_control.cpp:165-170,333-335`.
 //! 7. MAME, commit `938df4c2`, `src/mame/fujitsu/fmtowns.cpp:2854-2870`.
+//! 8. MAME, commit `938df4c2`, `src/mame/fujitsu/fmtowns.cpp:63,2030-2052,2986-2998,3012`.
 //!
 //! The sources were read for behaviour; no code is taken from them.
 
@@ -750,6 +768,32 @@ extern crate alloc;
 
 /// Tag of the machine in a state file (ADR-0055, section 3).
 pub const MACHINE_TAG: [u8; 4] = *b"MRTY";
+
+/// Board fitted at launch (quirk 98). The ID is independent of the ROM bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Model {
+    /// Marty, Marty 2 and TC Marty.
+    #[default]
+    Console,
+    /// Car Marty without the internal drive.
+    Car,
+}
+
+impl Model {
+    /// Stable model ID for launch options and console storage.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Console => "console",
+            Self::Car => "car",
+        }
+    }
+
+    #[must_use]
+    pub const fn has_floppy(self) -> bool {
+        matches!(self, Self::Console)
+    }
+}
 
 pub mod bus;
 pub mod card;
