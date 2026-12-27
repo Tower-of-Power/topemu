@@ -91,6 +91,7 @@
 //! - `U-4971`: operand-dependent word multiply and divide timing.
 //! - `U-4972`: operand-dependent long multiply and divide timing.
 //! - `U-4973`: bit and bit-field instruction timing.
+//! - `U-4974`: decimal instruction timing and undefined BCD flags.
 //!
 //! # References
 //!

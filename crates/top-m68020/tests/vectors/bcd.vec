@@ -50,3 +50,75 @@ group bcd
 confidence official
 note M68000PM p.4-196: 16-bit adjustment wraps after expanding nibbles
 kernel unpack FF F0F1 0000
+
+case bcd_abcd_zero_keeps_z_with_carry
+group bcd
+confidence official
+note M68000PM p.4-2: 0x99 + 0x00 + X=1 produces 0x00, sets C/X, preserves Z
+kernel abcd 99 00 0016 00 0015
+
+case bcd_abcd_zero_keeps_z_clear
+group bcd
+confidence official
+note M68000PM p.4-2: 0x99 + 0x00 + X=1 leaves Z=0 when incoming Z is 0
+kernel abcd 99 00 0012 00 0011
+
+case bcd_abcd_nonzero_clears_z
+group bcd
+confidence official
+note M68000PM p.4-2: 0x19 + 0x28 produces 0x47 and clears sticky Z
+kernel abcd 19 28 0006 47 0000
+
+case bcd_sbcd_zero_with_extend_borrows
+group bcd
+confidence official
+note M68000PM p.4-170: 0x00 - 0x00 - X=1 produces 0x99 with N, X, C set
+kernel sbcd 00 00 0016 99 0019
+
+case bcd_sbcd_exact_cancel_keeps_z
+group bcd
+confidence official
+note M68000PM p.4-170: 0x21 - 0x20 - X=1 produces 0x00 and preserves Z
+kernel sbcd 20 21 0016 00 0004
+
+case bcd_sbcd_invalid_high_nibble_keeps_z
+group bcd
+confidence single-source
+note kernel/bcd.rs quirk 2 (WinUAE 07491870): 0x00 - 0xA0 produces 0x00, C/X, keeps Z
+kernel sbcd A0 00 000E 00 0015
+
+case bcd_nbcd_zero_with_extend
+group bcd
+confidence official
+note M68000PM p.4-141: NBCD 0x00 with X=1 yields 0x99 with N, X, C set
+kernel nbcd 00 0016 99 0019
+
+case bcd_nbcd_99_with_extend_keeps_z
+group bcd
+confidence official
+note M68000PM p.4-141: NBCD 0x99 with X=1 yields 0x00, sets C/X, preserves Z
+kernel nbcd 99 0016 00 0015
+
+case bcd_pack_wrap_ffff_plus_one
+group bcd
+confidence official
+note M68000PM p.4-157: 0xFFFF + 0x0001 wraps to 0x0000 before packing
+kernel pack FFFF 0001 00
+
+case bcd_pack_negative_adjustment
+group bcd
+confidence official
+note M68000PM p.4-157: 0x3539 + 0xCFC7 wraps to 0x0500 and packs to 0x50
+kernel pack 3539 CFC7 50
+
+case bcd_unpack_low_to_high_carry
+group bcd
+confidence official
+note M68000PM p.4-196: expanded 0x000F + 0x00F1 carries into high byte 0x0100
+kernel unpack 0F 00F1 0100
+
+case bcd_unpack_ebcdic
+group bcd
+confidence official
+note M68000PM p.4-196: UNPK 0x59 with EBCDIC adjustment 0xF0F0 yields 0xF5F9
+kernel unpack 59 F0F0 F5F9
