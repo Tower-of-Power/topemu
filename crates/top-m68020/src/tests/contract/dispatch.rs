@@ -17,6 +17,7 @@ mod coprocessor;
 mod data_move;
 mod frames;
 mod interrupts;
+mod logic;
 mod modules;
 mod system;
 mod trace;

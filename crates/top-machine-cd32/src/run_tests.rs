@@ -57,17 +57,14 @@ fn resume_split_long(standard: Standard, code: &[u16], write: bool) -> System<Cd
             first.run_until(&mut Play, target, &mut recovery),
             RunOutcome::Reached(target)
         );
-        if first
-            .machine()
-            .cpu()
-            .bus
-            .transfer
-            .is_some_and(|t| t.write == write && t.address == 0x0010_0104 && t.bytes_left == 1)
-        {
+        if first.machine().cpu().bus.transfer.is_some_and(|t| {
+            t.size == 4 && t.write == write && t.address == 0x0010_0104 && t.bytes_left == 1
+        }) {
             break;
         }
     }
     let transfer = first.machine().cpu().bus.transfer.unwrap();
+    assert_eq!(transfer.size, 4);
     assert_eq!((transfer.address, transfer.bytes_left), (0x0010_0104, 1));
     assert_eq!(transfer.write, write);
     assert_eq!(
@@ -127,6 +124,31 @@ fn arithmetic_resumes_a_split_read_and_propagates_the_carry_in_chip_ram() {
         assert_eq!(regs.d[1], 0x15); // X, Z and C
         assert_eq!(regs.d[3], u32::MAX);
         assert_eq!(&second.machine().chip_ram()[0x10_0101..0x10_0105], &[0; 4]);
+    }
+}
+
+#[test]
+fn logical_write_resumes_in_chip_ram_and_rotates_through_extend() {
+    let code = [
+        0x207C, 0x0010, 0x0101, // MOVEA.L #$100101,A0
+        0x30BC, 0x7654, // MOVE.W #$7654,(A0)
+        0x317C, 0x3210, 2, // MOVE.W #$3210,2(A0)
+        0x0A98, 0xFFFF, 0xFFFF, // EORI.L #$FFFFFFFF,(A0)+
+        0xE5E0, // ROXL.W -(A0)
+        0x42C1, // MOVE CCR,D1
+        0xE290, // ROXR.L #1,D2
+        0x4E72, 0x2700, // STOP #$2700
+    ];
+    for standard in [Standard::Pal, Standard::Ntsc] {
+        let second = resume_split_long(standard, &code, true);
+        let regs = &second.machine().cpu().registers;
+        assert_eq!(regs.a[0], 0x0010_0103);
+        assert_eq!(regs.d[1], 0x19); // X, N and C
+        assert_eq!(regs.d[2], 0x8000_0000);
+        assert_eq!(
+            &second.machine().chip_ram()[0x10_0101..0x10_0105],
+            &[0x89, 0xAB, 0x9B, 0xDE]
+        );
     }
 }
 

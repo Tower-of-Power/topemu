@@ -31,7 +31,7 @@
 //! - \[2] Motorola, *M68000 Family Programmer's Reference Manual*,
 //!   M68000PM/AD Rev. 1.
 
-mod arithmetic;
+mod alu;
 mod atomic;
 mod control;
 mod coprocessor;
@@ -78,9 +78,14 @@ fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
         LineF, Link, LinkLong, Move, Movea, MovemToMemory, MovemToRegisters, Movep, Moveq, Nbcd,
         Pack, Pea, Rtd, Rtm, Rtr, Rts, Sbcd, Scc, Swap, Tas, Unlk, Unpk,
     };
-    if let Some(size) = arithmetic::size(op, mnemonic) {
+    if let Some(size) = alu::size(op, mnemonic) {
         return Some(match mnemonic {
-            Mnemonic::Addi | Mnemonic::Subi | Mnemonic::Cmpi => 2 + u8::from(size == Size::Long),
+            Mnemonic::Addi
+            | Mnemonic::Subi
+            | Mnemonic::Cmpi
+            | Mnemonic::Andi
+            | Mnemonic::Ori
+            | Mnemonic::Eori => 2 + u8::from(size == Size::Long),
             _ => 1,
         });
     }
@@ -166,6 +171,12 @@ impl Cpu {
             Mnemonic::LineF => coprocessor::restore_mode(op),
             // MOVEM walks the list itself, including an empty mask.
             Mnemonic::MovemToMemory | Mnemonic::MovemToRegisters => data_move::movem_mode(op),
+            // Immediate logic on Dn has its entire operand in the prefix.
+            // Keep it there: ORI.B #0,D0 has the same all-zero bits as
+            // the standalone EA marker in the resolver's operand latch.
+            Mnemonic::Andi | Mnemonic::Ori | Mnemonic::Eori => {
+                Mode::decode(op).filter(|mode| mode.is_memory())
+            }
             _ => operand(mnemonic, op).and(Mode::decode(op)),
         };
         if let Some(mode) = mode {
@@ -196,7 +207,7 @@ impl Cpu {
                 Mnemonic::Jmp | Mnemonic::Jsr | Mnemonic::Callm | Mnemonic::Lea | Mnemonic::Pea => {
                     Some(Size::Long)
                 }
-                _ => Some(arithmetic::size(op, mnemonic).unwrap_or(Size::Byte)),
+                _ => Some(alu::size(op, mnemonic).unwrap_or(Size::Byte)),
             };
             let Some(size) = size else {
                 self.sequencer.place = PLACE_UNSUPPORTED;
@@ -278,8 +289,8 @@ impl Cpu {
             _ => {
                 let op = self.sequencer.words[0];
                 let mnemonic = decode(op);
-                if let Some(size) = arithmetic::size(op, mnemonic) {
-                    self.arithmetic(op, mnemonic, size);
+                if let Some(size) = alu::size(op, mnemonic) {
+                    self.alu(op, mnemonic, size);
                     return true;
                 }
                 match mnemonic {
