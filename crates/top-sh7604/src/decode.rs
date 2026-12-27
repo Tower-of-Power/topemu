@@ -90,44 +90,14 @@
 //! owned by the 32X system is in `crates/top-core/src/x32/mod.rs` and its
 //! sibling module headers.
 
+/// Decoded SH-2 opcode forms, grouped into contiguous dispatch ranges for
+/// [`crate::master::Sh7604::quiet_run`] (`Illegal` stays last for `FORMS`).
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
 pub enum Instruction {
+    // Quiet register-only forms (0..=LAST_REGISTER).
     MovImm,
     Mov,
-    StoreB,
-    StoreW,
-    StoreL,
-    LoadB,
-    LoadW,
-    LoadL,
-    PushB,
-    PushW,
-    PushL,
-    PopB,
-    PopW,
-    PopL,
-    StoreIndexB,
-    StoreIndexW,
-    StoreIndexL,
-    LoadIndexB,
-    LoadIndexW,
-    LoadIndexL,
-    StoreDispB,
-    StoreDispW,
-    LoadDispB,
-    LoadDispW,
-    StoreDispL,
-    LoadDispL,
-    StoreGlobalB,
-    StoreGlobalW,
-    StoreGlobalL,
-    LoadGlobalB,
-    LoadGlobalW,
-    LoadGlobalL,
-    LoadPcW,
-    LoadPcL,
-    Mova,
     Movt,
     SwapB,
     SwapW,
@@ -144,10 +114,8 @@ pub enum Instruction {
     Eq,
     EqImm,
     Hs,
-    Ge,
-    Div1,
-    Dmulu,
     Hi,
+    Ge,
     Gt,
     Pz,
     Pl,
@@ -159,26 +127,16 @@ pub enum Instruction {
     Extsw,
     Div0u,
     Div0s,
-    Mulu,
-    Muls,
-    Mul,
-    Dmuls,
-    Macw,
-    Macl,
+    Div1,
     Tst,
     And,
     Xor,
     Or,
+    Not,
     Tsti,
     Andi,
     Xori,
     Ori,
-    TstByte,
-    AndByte,
-    XorByte,
-    OrByte,
-    Not,
-    Tas,
     Shll,
     Shlr,
     Shal,
@@ -193,6 +151,10 @@ pub enum Instruction {
     Shlr8,
     Shll16,
     Shlr16,
+    Clrt,
+    Sett,
+    Nop,
+    // Quiet branch forms (LAST_REGISTER + 1..=LAST_BRANCH).
     Bt,
     Bf,
     Bts,
@@ -204,37 +166,84 @@ pub enum Instruction {
     Jmp,
     Jsr,
     Rts,
-    Rte,
-    Trapa,
-    Clrt,
-    Sett,
+    // Quiet cached-load forms (LAST_BRANCH + 1..=LAST_LOAD).
+    LoadB,
+    LoadW,
+    LoadL,
+    PopB,
+    PopW,
+    PopL,
+    LoadIndexB,
+    LoadIndexW,
+    LoadIndexL,
+    LoadDispB,
+    LoadDispW,
+    LoadDispL,
+    LoadGlobalB,
+    LoadGlobalW,
+    LoadGlobalL,
+    LoadPcW,
+    LoadPcL,
+    // Quiet internal forms without interrupt deferral (FIRST_INTERNAL..FIRST_QUIET_DEFER).
+    Mulu,
+    Muls,
+    Mul,
+    Dmulu,
+    Dmuls,
     Clrmac,
-    Nop,
-    Sleep,
-    LdcSr,
-    LdcGbr,
-    LdcVbr,
-    PopSr,
-    PopGbr,
-    PopVbr,
+    // Quiet internal system-register transfers (FIRST_QUIET_DEFER..=LAST_QUIET).
     StcSr,
     StcGbr,
     StcVbr,
+    StsPr,
+    StsMach,
+    StsMacl,
+    LdcGbr,
+    LdcVbr,
+    LdsPr,
+    LdsMach,
+    LdsMacl,
+    // Forms that leave a quiet run (> LAST_QUIET): stores, system transfers
+    // with bus/SR effects, byte-RMW, MAC, exceptions, SLEEP and Illegal.
+    StoreB,
+    StoreW,
+    StoreL,
+    PushB,
+    PushW,
+    PushL,
+    StoreIndexB,
+    StoreIndexW,
+    StoreIndexL,
+    StoreDispB,
+    StoreDispW,
+    StoreDispL,
+    StoreGlobalB,
+    StoreGlobalW,
+    StoreGlobalL,
+    LdcSr,
+    PopSr,
+    PopGbr,
+    PopVbr,
     PushSr,
     PushGbr,
     PushVbr,
-    LdsMach,
-    LdsMacl,
-    LdsPr,
     PopMach,
     PopMacl,
     PopPr,
-    StsMach,
-    StsMacl,
-    StsPr,
     PushMach,
     PushMacl,
     PushPr,
+    Mova,
+    Macw,
+    Macl,
+    TstByte,
+    AndByte,
+    XorByte,
+    OrByte,
+    Tas,
+    Rte,
+    Trapa,
+    Sleep,
     Illegal,
 }
 #[allow(clippy::too_many_lines)]
@@ -418,6 +427,19 @@ const _: () = assert!(core::mem::size_of_val(&TABLE) == 64 * 1024);
 pub const fn decode(word: u16) -> Instruction {
     TABLE[word as usize]
 }
+/// Contiguous `Instruction as u8` bounds used by quiet runs to classify
+/// decoded opcodes without a second lookup table.
+pub(crate) mod range {
+    use super::Instruction as I;
+
+    pub const LAST_REGISTER: u8 = I::Nop as u8;
+    pub const LAST_BRANCH: u8 = I::Rts as u8;
+    pub const LAST_LOAD: u8 = I::LoadPcL as u8;
+    pub const FIRST_INTERNAL: u8 = I::Mulu as u8;
+    pub const FIRST_QUIET_DEFER: u8 = I::StcSr as u8;
+    pub const LAST_QUIET: u8 = I::LdsMacl as u8;
+}
+
 /// Facts the Play dispatch asks about every instruction, one bit each.
 pub(crate) mod class {
     pub const REGISTER: u8 = 1;
@@ -452,13 +474,32 @@ const fn class_of(op: Instruction) -> u8 {
 }
 
 // Every decoded instruction appears in TABLE, so walking the words fills
-// every row that a lookup can reach.
+// every row that a lookup can reach and verifies the quiet-run ranges.
 static CLASS: [u8; 256] = {
+    assert!(range::LAST_LOAD + 1 == range::FIRST_INTERNAL);
     let mut rows = [0; 256];
     let mut i = 0;
     while i < TABLE.len() {
         let op = TABLE[i];
-        rows[op as usize] = class_of(op);
+        let code = op as u8;
+        let kind = class_of(op);
+        assert!((code <= range::LAST_REGISTER) == (kind & class::REGISTER != 0));
+        assert!(
+            (code > range::LAST_REGISTER && code <= range::LAST_BRANCH)
+                == (kind & class::BRANCH != 0)
+        );
+        assert!(
+            (code > range::LAST_BRANCH && code <= range::LAST_LOAD) == (kind & class::LOAD != 0)
+        );
+        assert!(
+            (code >= range::FIRST_INTERNAL && code <= range::LAST_QUIET)
+                == (kind & class::INTERNAL != 0)
+        );
+        assert!(
+            code > range::LAST_QUIET
+                || (code >= range::FIRST_QUIET_DEFER) == (kind & class::SYSTEM_TRANSFER != 0)
+        );
+        rows[code as usize] = kind;
         i += 1;
     }
     rows
@@ -515,7 +556,36 @@ mod class_tests {
     fn class_rows_answer_the_same_as_their_predicates() {
         for word in 0..=u16::MAX {
             let op = decode(word);
-            assert_eq!(classes(op), class_of(op), "{word:04x}");
+            let kind = classes(op);
+            assert_eq!(kind, class_of(op), "{word:04x}");
+            let code = op as u8;
+            assert_eq!(
+                code <= range::LAST_REGISTER,
+                kind & class::REGISTER != 0,
+                "{word:04x}"
+            );
+            assert_eq!(
+                code > range::LAST_REGISTER && code <= range::LAST_BRANCH,
+                kind & class::BRANCH != 0,
+                "{word:04x}"
+            );
+            assert_eq!(
+                code > range::LAST_BRANCH && code <= range::LAST_LOAD,
+                kind & class::LOAD != 0,
+                "{word:04x}"
+            );
+            assert_eq!(
+                (range::FIRST_INTERNAL..=range::LAST_QUIET).contains(&code),
+                kind & class::INTERNAL != 0,
+                "{word:04x}"
+            );
+            if code <= range::LAST_QUIET {
+                assert_eq!(
+                    code >= range::FIRST_QUIET_DEFER,
+                    kind & class::SYSTEM_TRANSFER != 0,
+                    "{word:04x}"
+                );
+            }
         }
     }
 

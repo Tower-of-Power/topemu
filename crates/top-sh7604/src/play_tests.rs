@@ -780,7 +780,20 @@ fn quiet_products_and_frequent_exits_match_observed_turns() {
         0x6412, // MOV.L @R1,R4 (slot)
         0x2600, 0x0800, // pointer: cache-through SDRAM
     ];
-    for (name, program) in [("products", &products[..]), ("exits", &exits[..])] {
+    let byte_load = [
+        0xd102, // MOV.L pointer,R1
+        0x6010, // loop: MOV.B @R1,R0 (leaves the run after the slot)
+        0x7301, // ADD #1,R3
+        0xaffc, // BRA loop
+        0x041a, // STS MACL,R4 (slot)
+        0x0009, // padding
+        0x2600, 0x0800, // pointer: cache-through SDRAM
+    ];
+    for (name, program) in [
+        ("products", &products[..]),
+        ("exits", &exits[..]),
+        ("byte load", &byte_load[..]),
+    ] {
         let edge = 700 * TICK;
         let timer = (0, 0xffff, 0);
         let turn = quiet_program::<true>(program, 1500 * TICK, false, edge, timer);
@@ -834,6 +847,85 @@ fn quiet_exits_count_the_unfinished_issue_and_preserve_the_last_deferral() {
         assert_eq!((cpu.s.word, cpu.s.operand), (0x2142, 0));
         assert_eq!(cpu.s.irq_defer, !prefix);
     }
+}
+
+#[test]
+fn quiet_dispatch_preserves_the_exit_latches_for_every_word() {
+    // At the last word of the only resident line, even PC-relative loads
+    // miss. All other load bases use the cache-through alias.
+    let mut before = REGS;
+    before.r = [0x2600_0100; 16];
+    before.gbr = 0x2600_0200;
+    before.sr = 0x301;
+    before.pc = 0x0600_000e;
+    let (mut cpu, _) = machine(before.pc);
+    cpu.s.cache.play_fill(before.pc, 0);
+    let mut line = FetchLine::default();
+    for word in 0..=u16::MAX {
+        assert!(cpu.data.write(14, &word.to_be_bytes()));
+        let op = decode(word);
+        for slot in [None, Some(0x0600_1000)] {
+            cpu.s.regs = before;
+            cpu.s.slot = slot;
+            cpu.s.operand = 1;
+            cpu.s.irq_defer = true;
+            let retired = cpu.retired;
+            let (issued, phase) = cpu.quiet_run(&mut line, 1);
+            assert_eq!((issued, cpu.s.word, cpu.s.operand), (1, word, 0));
+            let mut expected = before;
+            if crate::isa::register_only(op)
+                || crate::isa::internal(op)
+                || (crate::isa::branch(op) && slot.is_none())
+            {
+                let action = expected.execute_decoded(op, word, slot, 0, [0; 2], CONFIG.isa);
+                let Action::Retire { slot_target, .. } = action else {
+                    panic!("unexpected action for {word:04x}");
+                };
+                assert!(phase == Phase::Issue, "{word:04x}");
+                assert_eq!(cpu.retired, retired + 1);
+                assert_eq!(cpu.s.slot, slot_target, "{word:04x}");
+                assert_eq!(cpu.s.irq_defer, crate::decode::system_transfer(op));
+            } else {
+                assert!(phase == Phase::Execute, "{word:04x}");
+                assert_eq!(cpu.retired, retired);
+                assert_eq!(cpu.s.slot, slot, "{word:04x}");
+                assert!(cpu.s.irq_defer);
+            }
+            assert_eq!(cpu.s.regs, expected, "{word:04x}");
+        }
+    }
+}
+
+#[test]
+fn quiet_exit_separates_the_retired_word_from_the_pending_slot() {
+    let pc = 0x0600_0000;
+    let (mut cpu, _) = machine(pc);
+    cpu.s.cache.play_fill(pc, 0);
+    cpu.s.regs.macl = 42;
+    cpu.s.regs.sr = 0xf0;
+    // BRA to +6, STS MACL,R4 in the slot, then an unheld store.
+    let code = [0xa0, 0x01, 0x04, 0x1a, 0x00, 0x09, 0x21, 0x42];
+    assert!(cpu.data.write(0, &code));
+    let mut line = FetchLine::default();
+    let (issued, phase) = cpu.quiet_run(&mut line, 3);
+    assert!(phase == Phase::Execute);
+    assert_eq!((issued, cpu.retired, cpu.s.regs.r[4]), (3, 2, 42));
+    assert_eq!(
+        (cpu.s.regs.pc, cpu.s.slot, cpu.s.word),
+        (pc + 6, None, 0x2142)
+    );
+    assert!(cpu.s.irq_defer);
+
+    // Conversely, LDC R0,SR in a delay slot must leave the branch's
+    // deferral clear, the target pending and the old interrupt mask intact.
+    cpu.s.regs.pc = pc;
+    assert!(cpu.data.write(2, &[0x40, 0x0e]));
+    let (issued, phase) = cpu.quiet_run(&mut line, 3);
+    assert!(phase == Phase::Execute);
+    assert_eq!((issued, cpu.retired, cpu.s.regs.sr), (2, 3, 0xf0));
+    assert_eq!((cpu.s.regs.pc, cpu.s.slot), (pc + 2, Some(pc + 6)));
+    assert_eq!(cpu.s.word, 0x400e);
+    assert!(!cpu.s.irq_defer);
 }
 
 #[test]
