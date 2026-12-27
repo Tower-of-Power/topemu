@@ -751,18 +751,36 @@ impl SaveMedia {
             let _ = self.receive(session, now)?;
         }
         self.waits.clear();
-        for Waiting { key, .. } in waiting(session) {
-            self.offer(session, key)?;
+        let mut result = Ok(());
+        let mut touched = BTreeSet::new();
+        // At most two passes: pass 0 flushes any failed pending retry (or the
+        // current waiting image), and pass 1 flushes a newer confirmed image
+        // that was waiting behind a retried pending write.
+        for pass in 0..2 {
+            let mut offered = false;
+            for Waiting { key, .. } in waiting(session) {
+                if pass == 1 && self.failed.contains_key(&key) {
+                    continue;
+                }
+                self.offer(session, key)?;
+                touched.insert(key);
+                offered = true;
+            }
+            if !offered {
+                break;
+            }
+            while !self.under_way.is_empty() {
+                result = result.and(self.receive(session, now)?);
+            }
         }
         for key in self.clocks.clone() {
             let attached = session
                 .saves()
                 .is_some_and(|set| set.image(key).is_some() && set.detached(key).is_none());
-            if attached && !self.under_way.contains(&key) {
+            if attached && !touched.contains(&key) {
                 self.send_clock(session, key)?;
             }
         }
-        let mut result = Ok(());
         while !self.under_way.is_empty() {
             result = result.and(self.receive(session, now)?);
         }
@@ -789,7 +807,7 @@ impl SaveMedia {
         let Some(offer) = session.saves().and_then(|set| set.offer(key)) else {
             return Ok(());
         };
-        let clock = self.clock(session, offer.key);
+        let clock = self.clock_for_offer(session, offer.key, offer.revision, &offer.sidecar);
         self.send(Job {
             key: offer.key,
             write: Some(offer.write),
@@ -817,6 +835,23 @@ impl SaveMedia {
             .contains(&key)
             .then(|| match key {
                 SaveKey::Place(id) => session.save_clock(id, utc()),
+                // No family has a unit with a clock part yet.
+                SaveKey::Unit(_) => None,
+            })
+            .flatten()
+    }
+
+    fn clock_for_offer(
+        &self,
+        session: &mut dyn RuntimeSession,
+        key: SaveKey,
+        revision: u64,
+        sidecar: &[u8],
+    ) -> Option<Vec<u8>> {
+        self.clocks
+            .contains(&key)
+            .then(|| match key {
+                SaveKey::Place(id) => session.save_clock_revision(id, revision, sidecar, utc()),
                 // No family has a unit with a clock part yet.
                 SaveKey::Unit(_) => None,
             })
