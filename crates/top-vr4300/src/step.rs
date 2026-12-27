@@ -33,13 +33,20 @@
 //!   instruction can read or write CP0. The final part accounts for its own
 //!   clocks, including exception entry (crate quirk 4 and [`crate::EXCEPTION_CLOCKS`]).
 //!
+//! [`Cpu::try_cached_instruction`] is the bus-free case of [`Cpu::part`].
+//! Between instructions, with no pending interrupt, a cached kernel window
+//! hit needs no port for integer execution, a CP0 read, or an aligned plain
+//! load or store that also hits there. Both paths use the same units, cache
+//! lanes and retirement. A refusal leaves the whole part to [`Cpu::part`],
+//! including any exception entry, eviction or wait.
+//!
 //! Not here yet: the watch exception, and coprocessor 2, whose instructions
 //! stop the step with [`Step::Unsupported`] when enabled.
 
 use top_state::pod_struct;
 
 use crate::blocks::{Decoded, DecodedBlocks};
-use crate::bus::{Bus, Port};
+use crate::bus::{Bus, Port, Timing};
 use crate::cache::{DataCache, InstructionCache, Place};
 use crate::cp0::{Register, status};
 use crate::decode::{AccessRule, Unit};
@@ -160,6 +167,7 @@ impl From<Exception> for Stop {
 }
 
 /// Where execution continues.
+#[derive(Clone, Copy)]
 enum Flow {
     Next,
     /// A branch: the delay state is already set.
@@ -333,6 +341,60 @@ impl Cpu {
         self.part_with_blocks(bus, None)
     }
 
+    /// Complete one instruction without a bus and return its clocks.
+    /// On `None` nothing changed. Call [`Self::part`] to run the part.
+    pub fn try_cached_instruction(&mut self) -> Option<u32> {
+        let pc = self.registers.pc;
+        if self.pending.fetched || pc & 3 != 0 || self.cp0.interrupt_pending() {
+            return None;
+        }
+        let place = self.kernel_window(pc).filter(|p| p.cached)?;
+        let word = self.instructions.peek(place)?;
+        let decoded = Decoded::new(word);
+        self.check_access(decoded.info.access).ok()?;
+        let next = self.next_pc();
+        let mut timing = Timing::default();
+        let flow = match decoded.info.unit {
+            Unit::Load | Unit::Store => {
+                self.cached_access(decoded, &mut timing)?;
+                Flow::Next
+            }
+            Unit::Other if matches!(decoded.info.op, Op::Mfc0 | Op::Dmfc0) => {
+                self.system(decoded.info.op, word);
+                Flow::Next
+            }
+            Unit::Other | Unit::FloatAccess => return None,
+            // Overflow and traps leave registers unchanged. The ordinary
+            // part takes the fault with the original PC and delay state.
+            _ => self.integer(decoded, next).ok()?,
+        };
+        Some(self.retire(decoded, next, flow, self.full(), &timing))
+    }
+
+    fn cached_access(&mut self, decoded: Decoded, timing: &mut Timing) -> Option<()> {
+        let Decoded { word, info } = decoded;
+        let bytes = memory::size(info.op)?;
+        if matches!(info.op, Op::Ll | Op::Lld | Op::Sc | Op::Scd) {
+            return None;
+        }
+        let address = memory::effective_address(&self.registers, word);
+        if address & (bytes - 1) != 0 {
+            return None;
+        }
+        let place = self.kernel_window(address).filter(|p| p.cached)?;
+        let at = self.data.hit(place)?;
+        timing.data_cache = true;
+        if info.unit == Unit::Load {
+            let raw = self.data.read_at(at, place.physical, bytes as u32);
+            self.registers.set(rt(word), memory::extend(info.op, raw));
+        } else {
+            let value = self.registers.get(rt(word));
+            self.data.write_at(at, place.physical, bytes as u32, value);
+            timing.stored = true;
+        }
+        Some(())
+    }
+
     /// One part as in [`Self::part`], optionally reusing the decode of an
     /// instruction cache line. No block can extend a part or defer a check.
     pub fn part_with_blocks(
@@ -365,30 +427,45 @@ impl Cpu {
                 {
                     blocks.fill(&self.instructions, place);
                 }
-                return self.wait(port.clocks);
+                return self.wait(port.timing.clocks);
             }
             match blocks {
                 Some(blocks) => blocks.at(&self.instructions, place, word),
                 None => Decoded::new(word),
             }
         };
-        let word = decoded.word;
-        let next = if self.registers.delay == Delay::Taken {
-            self.registers.branch_target
-        } else {
-            self.registers.pc.wrapping_add(4)
-        };
+        let next = self.next_pc();
         let full = self.full();
-        let mut own = u32::from(self.interlock.holds(word, full));
         let flow = match self.execute(&mut port, decoded, next) {
             Ok(flow) => flow,
-            Err(Stop::More) => return self.wait(port.clocks),
+            Err(Stop::More) => return self.wait(port.timing.clocks),
             Err(Stop::Fault(fault)) => return Part::End(self.enter(fault)),
             Err(Stop::Unsupported) => {
                 self.pending = Pending::default();
-                return Part::End(Step::Unsupported(word));
+                return Part::End(Step::Unsupported(decoded.word));
             }
         };
+        let clocks = self.retire(decoded, next, flow, full, &port.timing);
+        Part::End(Step::Done(clocks))
+    }
+
+    fn next_pc(&self) -> u64 {
+        if self.registers.delay == Delay::Taken {
+            self.registers.branch_target
+        } else {
+            self.registers.pc.wrapping_add(4)
+        }
+    }
+
+    /// The register layout is the one before execution, even for MTC0 Status.
+    fn retire(
+        &mut self,
+        decoded: Decoded,
+        next: u64,
+        flow: Flow,
+        full: bool,
+        timing: &Timing,
+    ) -> u32 {
         self.registers.pc = match flow {
             Flow::Branch { run_slot: true } => next,
             Flow::Branch { run_slot: false } => next.wrapping_add(4),
@@ -401,15 +478,16 @@ impl Cpu {
                 address
             }
         };
-        own += u32::from(self.interlock.stored && port.data_cache);
-        self.interlock = Interlock::after(word, full, port.stored);
+        let own = u32::from(self.interlock.holds(decoded.word, full))
+            + u32::from(self.interlock.stored && timing.data_cache);
+        self.interlock = Interlock::after(decoded.word, full, timing.stored);
         let clocks = u32::from(decoded.info.clocks)
             .saturating_add(own)
-            .saturating_add(port.clocks);
+            .saturating_add(timing.clocks);
         self.cp0.step_random();
         self.cp0.advance(clocks);
         self.pending = Pending::default();
-        Part::End(Step::Done(clocks))
+        clocks
     }
 
     /// Ends a part whose request took `clocks`.
@@ -464,19 +542,26 @@ impl Cpu {
     }
 
     fn translate(&mut self, address: u64, store: bool) -> Result<Place, Fault> {
-        // The two fixed windows of kernel mode, where most programs live.
+        if let Some(place) = self.kernel_window(address) {
+            return Ok(place);
+        }
+        self.translate_any(address, store)
+    }
+
+    /// The two fixed windows of kernel mode, where most programs live.
+    fn kernel_window(&self, address: u64) -> Option<Place> {
         let low = address as u32;
         if address == low as i32 as u64
             && low >> 30 == 2
             && Mode::from_status(self.cp0.status) == Mode::Kernel
         {
-            return Ok(Place {
+            return Some(Place {
                 index: low,
                 physical: low & 0x1fff_ffff,
                 cached: low >> 29 == 4 && self.cp0.config & 7 != K0_UNCACHED,
             });
         }
-        self.translate_any(address, store)
+        None
     }
 
     /// [`Cpu::translate`] for every address.
@@ -540,7 +625,7 @@ impl Cpu {
         bytes: u32,
     ) -> Result<u64, Stop> {
         if place.cached {
-            port.data_cache = true;
+            port.timing.data_cache = true;
             self.data.read(port, place, bytes).ok_or(Stop::More)
         } else {
             Ok(port.read(place.physical, bytes))
@@ -555,8 +640,8 @@ impl Cpu {
         value: u64,
     ) -> Result<(), Stop> {
         if place.cached {
-            port.data_cache = true;
-            port.stored = true;
+            port.timing.data_cache = true;
+            port.timing.stored = true;
             self.data.write(port, place, bytes, value).ok_or(Stop::More)
         } else {
             port.write(place.physical, bytes, value);
@@ -574,7 +659,7 @@ impl Cpu {
         match which {
             0 => self.instructions.operate(port, code, place, tag_lo),
             1 => {
-                port.data_cache = true;
+                port.timing.data_cache = true;
                 self.data.operate(port, code, place, tag_lo);
             }
             _ => {}
@@ -619,7 +704,24 @@ impl Cpu {
         let Decoded { word, info } = decoded;
         self.check_access(info.access)?;
         let op = info.op;
-        let full = self.full();
+        let known = match info.unit {
+            Unit::Load => self.load(port, op, word)?,
+            Unit::Store => self.store(port, op, word)?,
+            Unit::FloatAccess => self.float_access(port, op, word)?,
+            Unit::Other if opcode(word) == 17 => {
+                let full = self.full();
+                fpu::execute(&mut self.registers, full, op, word)?
+            }
+            Unit::Other => return self.control(port, op, word),
+            _ => return self.integer(decoded, next),
+        };
+        debug_assert!(known, "the unit of {op:?} does not know it");
+        Ok(Flow::Next)
+    }
+
+    fn integer(&mut self, decoded: Decoded, next: u64) -> Result<Flow, Stop> {
+        let Decoded { word, info } = decoded;
+        let op = info.op;
         // The branch module counts from the address before the delay slot.
         let origin = next.wrapping_sub(4);
         let known = match info.unit {
@@ -635,11 +737,7 @@ impl Cpu {
             Unit::Shift => alu::shift(&mut self.registers, op, word),
             Unit::Multiply => alu::multiply_divide(&mut self.registers, op, word),
             Unit::Trap => branch::trap(&self.registers, op, word)?,
-            Unit::Load => self.load(port, op, word)?,
-            Unit::Store => self.store(port, op, word)?,
-            Unit::FloatAccess => self.float_access(port, op, word)?,
-            Unit::Other if opcode(word) == 17 => fpu::execute(&mut self.registers, full, op, word)?,
-            Unit::Other => return self.control(port, op, word),
+            _ => unreachable!("not an integer unit"),
         };
         debug_assert!(known, "the unit of {op:?} does not know it");
         Ok(Flow::Next)

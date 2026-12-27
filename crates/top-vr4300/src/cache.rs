@@ -178,6 +178,16 @@ impl DataCache {
         (place.index / DATA_LINE) as usize % LINES
     }
 
+    /// Word position within a resident line, without a fill or write-back.
+    pub(crate) fn hit(&self, place: Place) -> Option<usize> {
+        let line = Self::line(place);
+        hits(self.tags[line], place).then(|| Self::position(place))
+    }
+
+    const fn position(place: Place) -> usize {
+        Self::line(place) * DATA_WORDS + (place.physical % DATA_LINE / 8) as usize
+    }
+
     /// Writes a line to memory when it differs from it. The line stays
     /// valid.
     fn clean(&mut self, port: &mut Port<'_, impl Bus>, line: usize) {
@@ -211,7 +221,7 @@ impl DataCache {
             );
             self.tags[line] = place.page() | VALID;
         }
-        Some(start + (place.physical % DATA_LINE / 8) as usize)
+        Some(Self::position(place))
     }
 
     /// Loads `bytes` bytes into the low bits of the result, or returns `None`
@@ -223,8 +233,12 @@ impl DataCache {
         bytes: u32,
     ) -> Option<u64> {
         let at = self.find(port, place)?;
-        let (shift, mask) = lane(place.physical, bytes);
-        Some(self.data[at] >> shift & mask)
+        Some(self.read_at(at, place.physical, bytes))
+    }
+
+    pub(crate) const fn read_at(&self, at: usize, physical: u32, bytes: u32) -> u64 {
+        let (shift, mask) = lane(physical, bytes);
+        self.data[at] >> shift & mask
     }
 
     /// Stores the low `bytes` bytes of `value`, or returns `None` as
@@ -237,10 +251,14 @@ impl DataCache {
         value: u64,
     ) -> Option<()> {
         let at = self.find(port, place)?;
-        let (shift, mask) = lane(place.physical, bytes);
+        self.write_at(at, place.physical, bytes, value);
+        Some(())
+    }
+
+    pub(crate) fn write_at(&mut self, at: usize, physical: u32, bytes: u32, value: u64) {
+        let (shift, mask) = lane(physical, bytes);
         self.data[at] = self.data[at] & !(mask << shift) | (value & mask) << shift;
         self.tags[at / DATA_WORDS] |= DIRTY;
-        Some(())
     }
 
     /// One `CACHE` operation, bits 20..18 of the instruction.

@@ -87,12 +87,9 @@ pub trait Bus {
     }
 }
 
-/// The bus during one part of an instruction, with the clocks spent waiting
-/// for it.
-pub(crate) struct Port<'a, B> {
-    bus: &'a mut B,
-    /// The one request of this part was made.
-    pub used: bool,
+/// What a part contributes to the timing and interlocks at retirement.
+#[derive(Default)]
+pub(crate) struct Timing {
     pub clocks: u32,
     /// The step used the data cache.
     pub data_cache: bool,
@@ -100,21 +97,28 @@ pub(crate) struct Port<'a, B> {
     pub stored: bool,
 }
 
+/// The bus during one part of an instruction.
+pub(crate) struct Port<'a, B> {
+    bus: &'a mut B,
+    /// The one request of this part was made.
+    pub used: bool,
+    pub timing: Timing,
+}
+
 impl<'a, B: Bus> Port<'a, B> {
-    pub const fn new(bus: &'a mut B) -> Self {
+    pub fn new(bus: &'a mut B) -> Self {
         Self {
             bus,
             used: false,
-            clocks: 0,
-            data_cache: false,
-            stored: false,
+            timing: Timing::default(),
         }
     }
 
     fn spend(&mut self, access: Access, physical: u32) {
         debug_assert!(!self.used, "a part makes one request");
         self.used = true;
-        self.clocks = self
+        self.timing.clocks = self
+            .timing
             .clocks
             .saturating_add(self.bus.clocks(access, physical));
     }

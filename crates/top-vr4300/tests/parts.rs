@@ -7,6 +7,8 @@ use top_vr4300::{Access, Bus, CPU_CHUNK, CPU_VERSION, Cpu, Delay, Exception, Par
 
 #[path = "parts/blocks.rs"]
 mod blocks;
+#[path = "parts/cached.rs"]
+mod cached;
 
 const CACHED: u64 = 0xffff_ffff_8000_0000;
 const UNCACHED: u64 = 0xffff_ffff_a000_0000;

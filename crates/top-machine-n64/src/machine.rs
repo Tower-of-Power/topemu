@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The machine: the units and the loop that runs them in order.
 //!
+//! On an ordinary unobserved, unstepped CPU part, try the VR4300's
+//! bus-free instruction before constructing a [`ProcessorBus`]. A hit
+//! still commits one part at its own tick. A restart, stop, decoded block
+//! or refusal keeps [`Machine::processor`]. Stepping selects the reference
+//! path even with warm caches.
+//!
 //! Proved processor turns (ADR-0059 §9 T, amended by ADR-0076) group
 //! consecutive iterations of [`Machine::run_processors`]. The guard requires
 //! an opt-in, an unobserved, unstepped caller and no pending restart. A turn
@@ -562,7 +568,19 @@ impl Machine {
                         break;
                     }
                 } else {
-                    let reached = self.processor(now, caller.workers());
+                    let reached = if C::GROUP_PARTS
+                        && !self.restart
+                        && self.decoded_blocks.is_none()
+                        && self.stop().is_none()
+                        && let Some(clocks) = self.cpu.try_cached_instruction()
+                    {
+                        self.board.time.now = now;
+                        let next = now.saturating_add(u64::from(clocks) * clock);
+                        self.schedule.set(Unit::Processor, next);
+                        false
+                    } else {
+                        self.processor(now, caller.workers())
+                    };
                     if reached {
                         self.arm(now);
                     }
