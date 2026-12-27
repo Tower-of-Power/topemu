@@ -221,12 +221,11 @@ impl Tms9995 {
     fn valid_run(&self) -> bool {
         let fetched = self.prefetched.is_some();
         let next = match self.run {
-            Run::End => return false,
             Run::Reset => return !fetched,
             Run::Start(irq) => return fetched || irq == Some(Interrupt::Reset),
             Run::Idle => return fetched && self.instruction.op == Op::Idle,
             Run::Delay(1..=27, next) => next,
-            Run::Delay(_, _) => return false,
+            Run::End | Run::Delay(_, _) => return false,
             Run::Transfer(transfer, next) => {
                 if !valid_transfer(transfer, next) {
                     return false;
