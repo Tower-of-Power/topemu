@@ -4,7 +4,7 @@
 
 use alloc::vec::Vec;
 
-use top_core::pippin::Machine;
+use top_core::pippin::{Machine, observe::History};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, DebugError, DebugStop, PIPPIN_CPU, PIPPIN_INSTRUCTION,
     PIPPIN_PHYSICAL, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleSelector, RuleStatus,
@@ -103,6 +103,7 @@ impl Step {
 
 #[derive(Default)]
 pub(crate) struct Debugger {
+    pub(crate) history: History,
     last_id: RuleId,
     rules: Vec<Breakpoint>,
     step: Option<Step>,
@@ -189,6 +190,7 @@ impl Debugger {
     }
 
     pub(crate) fn after_restore(&mut self) {
+        self.history.clear();
         self.cancel_step();
         for point in &mut self.rules {
             point.status = RuleStatus::default();

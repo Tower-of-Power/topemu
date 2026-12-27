@@ -10,7 +10,7 @@ use top_pippin::{
     memory::{Memory, MemoryError, MemoryIds},
     model::Model,
 };
-use top_ppc::{Cpu, Insn, Observer, Op, Registers, Step, cost};
+use top_ppc::{Cpu, Exception, Insn, Observer, Op, Registers, Step, cost};
 use top_state::MemId;
 use top_time::{PippinTimebase, Time, civil::CivilTime};
 
@@ -377,8 +377,16 @@ impl Machine {
                 return Ok(1);
             }
             Step::Executed(op) => self.rest(op, word.0),
-            Step::Traced(op) => self.rest(op, word.0) + EXCEPTION,
-            Step::Exception(_) => EXCEPTION,
+            Step::Traced(op) => {
+                self.board
+                    .history
+                    .exception(trace.at, Exception::Trace, &self.cpu.reg);
+                self.rest(op, word.0) + EXCEPTION
+            }
+            Step::Exception(cause) => {
+                self.board.history.exception(trace.at, cause, &self.cpu.reg);
+                EXCEPTION
+            }
             Step::Unimplemented(_) => return Err(Refusal::Instruction(word.0)),
             Step::Checkstop => {
                 self.halted = true;

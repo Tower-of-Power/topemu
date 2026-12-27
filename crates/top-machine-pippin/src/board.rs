@@ -18,7 +18,7 @@ use crate::{
     desktop::Desktop,
     disc::{Disc, TrayError},
     flash::Storage,
-    observe::{Trace, Transfer},
+    observe::{History, Trace, Transfer},
     output::Picture,
     reach::{Master, Reach, Refusal, reach},
     serial::Serial,
@@ -67,6 +67,8 @@ const SOUND_IN: usize = DmaChannel::AudioIn as usize;
 pub struct Board {
     pub(crate) memory: Memory,
     pub(crate) interrupts: InterruptController,
+    /// Events awaiting publication at the next retained cut.
+    pub(crate) history: History,
     pub(crate) channels: [Channel; CHANNELS],
     pub(crate) video: VideoController,
     pub(crate) generator: ClockGenerator,
@@ -174,6 +176,7 @@ impl Board {
         let mut board = Self {
             memory,
             interrupts: InterruptController::new(),
+            history: History::default(),
             channels: [const { Channel::new() }; CHANNELS],
             video: VideoController::new(),
             generator: ClockGenerator::new(),
@@ -190,7 +193,7 @@ impl Board {
             stored: [None; 2],
         };
         board.drive_disc_lines();
-        board.drive_serial_lines();
+        board.drive_serial_lines(0);
         board
     }
 
@@ -315,17 +318,24 @@ impl Board {
         self.run_desktop(now);
     }
 
+    fn drive_interrupt(&mut self, now: u64, source: Interrupt, active: bool) {
+        let before = self.interrupts;
+        self.interrupts.drive(source, active);
+        if self.interrupts != before {
+            self.history.level(now, source as u8, active);
+        }
+    }
+
     /// Runs the serial controller to a tick with no change of its own before
     /// it.
     fn run_serial(&mut self, now: u64) {
         self.serial.run(now);
-        self.drive_serial_lines();
+        self.drive_serial_lines(now);
     }
 
-    fn drive_serial_lines(&mut self) {
+    fn drive_serial_lines(&mut self, now: u64) {
         for (channel, output, _, interrupt) in SERIAL {
-            self.interrupts
-                .drive(interrupt, self.serial.interrupt(channel));
+            self.drive_interrupt(now, interrupt, self.serial.interrupt(channel));
             self.serial
                 .drive_status(channel, &mut self.channels[output as usize]);
         }
@@ -339,7 +349,7 @@ impl Board {
         }
         self.run_serial(self.now);
         let value = self.serial.read(unit, offset);
-        self.drive_serial_lines();
+        self.drive_serial_lines(self.now);
         value
     }
 
@@ -349,7 +359,7 @@ impl Board {
         }
         self.run_serial(self.now);
         let done = self.serial.write(unit, offset, value);
-        self.drive_serial_lines();
+        self.drive_serial_lines(self.now);
         done
     }
 
@@ -382,8 +392,11 @@ impl Board {
     }
 
     fn drive_disc_lines(&mut self) {
-        self.interrupts
-            .drive(Interrupt::ScsiFast, self.disc.controller().interrupt());
+        self.drive_interrupt(
+            self.disc.at,
+            Interrupt::ScsiFast,
+            self.disc.controller().interrupt(),
+        );
         self.disc.drive_status(&mut self.channels[DISC_CHANNEL]);
     }
 
@@ -413,8 +426,11 @@ impl Board {
     /// it. The raster is there.
     fn run_desktop(&mut self, now: u64) {
         self.desktop.run(now, &mut self.generator, &mut self.beam);
-        self.interrupts
-            .drive(Interrupt::Via, self.desktop.via.interrupt());
+        self.drive_via_line(now);
+    }
+
+    fn drive_via_line(&mut self, now: u64) {
+        self.drive_interrupt(now, Interrupt::Via, self.desktop.via.interrupt());
     }
 
     /// An access of the processor to the VIA, at the start of the present
@@ -425,8 +441,7 @@ impl Board {
         }
         self.run_desktop(self.now);
         let value = self.desktop.read(offset);
-        self.interrupts
-            .drive(Interrupt::Via, self.desktop.via.interrupt());
+        self.drive_via_line(self.now);
         Some(value)
     }
 
@@ -436,8 +451,7 @@ impl Board {
         }
         self.run_desktop(self.now);
         self.desktop.write(offset, value);
-        self.interrupts
-            .drive(Interrupt::Via, self.desktop.via.interrupt());
+        self.drive_via_line(self.now);
         true
     }
 
@@ -451,19 +465,18 @@ impl Board {
             self.beam.next_line(self.generator.clock());
             if self.beam.in_vertical_blank() && !blank {
                 self.video.enter_blank();
-                self.drive_video_line();
+                self.drive_video_line(self.beam.line_ticks().0);
             }
         }
     }
 
-    const fn drive_video_line(&mut self) {
-        self.interrupts
-            .drive(VIDEO_INTERRUPT, self.video.interrupt());
+    fn drive_video_line(&mut self, now: u64) {
+        self.drive_interrupt(now, VIDEO_INTERRUPT, self.video.interrupt());
     }
 
     fn write_video(&mut self, address: u32, offset: u32, size: Size, value: u32) {
         match self.video.write(offset, size, value) {
-            Ok(false) => self.drive_video_line(),
+            Ok(false) => self.drive_video_line(self.now),
             Ok(true) => {
                 let timing = self.video.timing();
                 if self.beam.program(self.now, timing, self.generator.clock()) {
@@ -495,7 +508,8 @@ impl Board {
         self.disc.reset();
         self.drive_disc_lines();
         self.serial.reset();
-        self.drive_serial_lines();
+        self.drive_serial_lines(self.now);
+        self.history.reset();
     }
 
     /// Lets every channel do one step, in the order of their numbers.
@@ -506,7 +520,8 @@ impl Board {
         mut stored: impl FnMut(u32, u32),
     ) {
         let (mut moved, mut sent) = (false, false);
-        for (number, channel) in self.channels.iter_mut().enumerate() {
+        for (number, &source) in SOURCES.iter().enumerate() {
+            let channel = &mut self.channels[number];
             let mut bus = ChannelBus {
                 memory: &mut self.memory,
                 refusal: &mut self.refusal,
@@ -516,7 +531,7 @@ impl Board {
             };
             match channel.step(&mut bus) {
                 Progress::Ran { interrupt: true } => {
-                    self.interrupts.drive(SOURCES[number], true);
+                    self.drive_interrupt(self.now, source, true);
                 }
                 Progress::Transfer(direction) if number == DISC_CHANNEL => {
                     match self.disc.transfer(self.now, direction, channel, &mut bus) {
@@ -553,7 +568,7 @@ impl Board {
             self.drive_disc_lines();
         }
         if sent {
-            self.drive_serial_lines();
+            self.drive_serial_lines(self.now);
         }
     }
 
@@ -573,7 +588,13 @@ impl Board {
         }
         let value = (value as u32).swap_bytes();
         let Some((number, register)) = channel_register(offset) else {
-            return self.interrupts.write(offset, value);
+            let before = self.interrupts;
+            let written = self.interrupts.write(offset, value);
+            if written {
+                self.history
+                    .write(self.now, offset, value, &before, &self.interrupts);
+            }
+            return written;
         };
         let stored = &mut self.stored;
         let mut bus = ChannelBus {
@@ -590,7 +611,7 @@ impl Board {
         };
         let requests = self.channels[number].write(&mut bus, register, value);
         if requests == Some(true) {
-            self.interrupts.drive(SOURCES[number], true);
+            self.drive_interrupt(self.now, SOURCES[number], true);
         }
         requests.is_some()
     }

@@ -60,6 +60,9 @@ use top_time::Time;
 
 use crate::Master;
 
+mod history;
+pub use history::{Event, EventKind, History};
+
 #[cfg(test)]
 #[path = "observe_tests.rs"]
 mod tests;

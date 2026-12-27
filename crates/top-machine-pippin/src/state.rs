@@ -394,6 +394,8 @@ impl Stateful for Machine {
         self.board.beam = s.video.beam;
         self.board.generator = s.generator;
         self.board.interrupts = s.io.interrupts;
+        // Recovery replays the retained prefix from here.
+        self.board.history.clear();
         self.board.channels = s.io.channels;
         let ports = Ports([s.port_1, s.port_2]);
         self.board.desktop.load(&s.via, &s.cuda, &ports);

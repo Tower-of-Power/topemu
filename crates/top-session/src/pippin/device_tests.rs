@@ -2,7 +2,7 @@
 //! P-7. Exercise the panels through the family extension at real session cuts.
 
 use super::*;
-use top_host_api::{KeySet, PippinDevices, PippinDmaDirection, PippinTransfer};
+use top_host_api::{KeySet, PippinDevices, PippinDmaDirection, PippinTraceKind, PippinTransfer};
 
 const IO: u32 = 0xf304_0000;
 const TAOS: u32 = 0xf080_0000;
@@ -228,6 +228,27 @@ fn pippin_panels_leave_mesh_fifo_and_asserted_interrupt_for_the_guest() {
     assert_eq!(view.dma[10].transfer, None);
     assert_eq!(view.interrupts.levels & (1 << 13), 0);
     assert_eq!(view.interrupts.events, 1 << 13);
+    let history = session.pippin_ext().unwrap().pippin_trace();
+    let kinds: Vec<_> = history.entries.iter().map(|event| event.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            PippinTraceKind::Mask {
+                before: 0,
+                after: 1 << 13,
+            },
+            PippinTraceKind::Level {
+                source: 13,
+                active: true,
+            },
+            PippinTraceKind::Level {
+                source: 13,
+                active: false,
+            },
+        ]
+    );
+    assert!(history.entries[1].at.edge < cut.edge);
+    assert!(history.entries[2].at.edge >= cut.edge);
     assert_eq!(session.state_hash().unwrap(), waiting);
 }
 

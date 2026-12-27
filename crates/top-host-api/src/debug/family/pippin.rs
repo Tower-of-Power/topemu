@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Pippin processor and board views (P-6 and P-7). All three address spaces span 32 bits.
+//! Pippin processor, board and trace views (P-6 through P-8).
+//! All three address spaces span 32 bits.
 //! The program counter and listing use the instruction space. Data loads
 //! and stores have their own translation enable, BAT pairs and TLB.
+
+use alloc::vec::Vec;
 
 use crate::{AccessKind, AddressSpace, DebugError, Probe, SourceId, Time};
 
@@ -59,6 +62,52 @@ pub struct PippinInterrupts {
     pub mask: u32,
     pub levels: u32,
     pub output: bool,
+}
+
+/// Registers written together on data storage and alignment exceptions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PippinDataFault {
+    pub dar: u32,
+    pub dsisr: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PippinTraceKind {
+    Exception {
+        /// Vector offset, independent of `MSR[IP]`.
+        vector: u32,
+        /// Effective entry address including the vector prefix.
+        handler: u32,
+        srr0: u32,
+        srr1: u32,
+        /// Absent when entry left DAR and DSISR untouched.
+        data: Option<PippinDataFault>,
+    },
+    /// Physical input edge, including masked pulses. The source is the
+    /// bit number in LEVELS. True asserts the line, false deasserts it.
+    Level { source: u8, active: bool },
+    /// Changed source bits are `before ^ after`. Bit 31 selects the mode.
+    Mask { before: u32, after: u32 },
+    /// A guest CLEAR write, before any resulting DMA lines fall.
+    Clear { value: u32 },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PippinTraceEvent {
+    /// Device edge or start of the processor part taking the exception.
+    pub at: Time,
+    pub kind: PippinTraceKind,
+}
+
+/// Retained events at the published cut, oldest first. Equal ticks keep
+/// observation order. Reset and successful state loads start a new history.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PippinTrace {
+    pub cut: Time,
+    pub capacity: usize,
+    /// Events evicted since the history was last cleared.
+    pub dropped: u64,
+    pub entries: Vec<PippinTraceEvent>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -234,21 +283,33 @@ pub trait PippinProbeExt: Probe {
 
     /// Inspect the board without advancing time or issuing any bus access.
     fn pippin_devices(&self) -> PippinDevices<'_>;
+
+    /// Snapshot exception entries and interrupt controller activity without
+    /// consuming any event or acknowledging an interrupt.
+    fn pippin_trace(&self) -> PippinTrace;
+
+    /// Forget debugger history only. Leaves the controller and CPU untouched.
+    fn clear_pippin_trace(&mut self);
 }
 
-/// Family views are read-only. CPU rules use the shared probe.
+/// CPU rules use the shared probe. No command edits the machine.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum PippinCommand {}
+pub enum PippinCommand {
+    ClearTrace,
+}
 
 impl PippinCommand {
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
-        match *self {}
+        false
     }
 
     /// # Errors
-    /// No family-specific commands are defined.
-    pub fn apply(self, _probe: &mut dyn PippinProbeExt) -> Result<(), DebugError> {
-        match self {}
+    /// Clearing debugger history always succeeds.
+    pub fn apply(self, probe: &mut dyn PippinProbeExt) -> Result<(), DebugError> {
+        match self {
+            Self::ClearTrace => probe.clear_pippin_trace(),
+        }
+        Ok(())
     }
 }

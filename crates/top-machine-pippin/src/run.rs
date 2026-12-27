@@ -22,7 +22,7 @@ use crate::{
     applejack::{Input, Unit},
     disc::TrayError,
     machine::{BuildError, Launch, Machine, Stop},
-    observe::{BusEvent, ignore},
+    observe::{BusEvent, History, ignore},
     output,
     reach::Refused,
     state::Scalars,
@@ -265,6 +265,10 @@ pub trait PippinExt {
         stop: &mut impl FnMut(&Machine) -> bool,
     ) -> RunOutcome<core::convert::Infallible>;
 
+    /// Append the events since the previous call to the debugger history.
+    /// Pass `None` to discard speculative execution or replay.
+    fn pippin_finish_trace(&mut self, retained: Option<&mut History>);
+
     /// The cut at which the present frame ends if the program leaves the
     /// video controller alone. `None` while the output is off and at the end
     /// of emulated time.
@@ -464,6 +468,11 @@ impl PippinExt for System<Pippin> {
             ignore,
             |m| m.cpu().at_boundary() && stop(m),
         )
+    }
+
+    fn pippin_finish_trace(&mut self, retained: Option<&mut History>) {
+        self.access(&owner::KEY)
+            .with_auxiliary(|machine| machine.board.history.finish(retained));
     }
 
     fn pippin_field_candidate(&self) -> Option<Time> {
