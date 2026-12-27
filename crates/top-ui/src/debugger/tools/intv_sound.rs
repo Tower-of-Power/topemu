@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The Intellivision sound debugger page: the AY-3-8914 programmable sound
-//! generator at `$01F0..$01FF` (channels, noise, envelope, controller ports
-//! and raw registers in bus address order).
+//! generator at `$01F0..$01FF` and the optional ECS chip at `$00F0..$00FF`.
 
 use egui::{Grid, Ui};
 use top_host_api::{IntvPsgView, IntvSoundChannelView, IntvSoundLevel, IntvSoundView};
@@ -25,6 +24,10 @@ pub(super) fn show(ui: &mut Ui, view: Option<&IntvSoundView>) {
         &t!("debug-intv-sound-main"),
         &view.main,
     );
+    if let Some(ecs) = &view.ecs {
+        ui.separator();
+        psg(ui, "intv-psg-ecs", "ECS AY-3-8917", ecs);
+    }
 }
 
 fn psg(ui: &mut Ui, id: &str, title: &str, chip: &IntvPsgView) {
@@ -226,6 +229,7 @@ mod tests {
 
     fn sample_view() -> IntvSoundView {
         IntvSoundView {
+            ecs: None,
             main: IntvPsgView {
                 base_address: 0x01f0,
                 clock_hz: 1_789_773,
@@ -289,7 +293,12 @@ mod tests {
     fn sound_page_draws_populated_and_empty_snapshots() {
         let ctx = Context::default();
         let view = sample_view();
-        for snapshot in [None, Some(&view)] {
+        let mut fitted = view.clone();
+        fitted.ecs = Some(IntvPsgView {
+            base_address: 0x00f0,
+            ..view.main
+        });
+        for snapshot in [None, Some(&view), Some(&fitted)] {
             let mut output = ctx.run_ui(RawInput::default(), |ui| show(ui, snapshot));
             assert!(!output.shapes.is_empty());
             output.textures_delta.clear();

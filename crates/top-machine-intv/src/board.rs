@@ -9,6 +9,7 @@ use top_cp1610::{Bus, Lines, Phase};
 use top_intv::{
     bus::{Access, Latch},
     controller::Contacts,
+    ecs::Region as EcsRegion,
     memory::{
         self, DECLE_MASK, EXECUTIVE_SIZE, EXTENSION_SIZE, FLOATING_BUS, INTERRUPT_ADDRESS,
         RESET_ADDRESS, Ram, Region,
@@ -32,6 +33,7 @@ use top_stic::{
 
 use crate::{
     Cartridge,
+    ecs::EcsUnit,
     output::{BoardSink, LineKind, RasterLine, Sound, line_kind},
     voice::{Voice, VoiceScalars},
 };
@@ -48,6 +50,8 @@ pub struct Firmware {
     pub grom: Box<[u8]>,
     /// 256 words, on boards that carry the extension ROM.
     pub extension: Option<Box<[u16]>>,
+    /// Three 4096-word ECS segments in $2000, $7000, $E000 order.
+    pub ecs_rom: Option<Box<[u16]>>,
 }
 
 /// An image file offered to a launch.
@@ -91,6 +95,10 @@ impl Firmware {
             executive: executive.into(),
             grom: grom.into(),
             extension: (!extension.is_empty()).then(|| extension.into()),
+            ecs_rom: profile
+                .ecs
+                .then(|| crate::ecs::rom_from_images(images))
+                .transpose()?,
         })
     }
 }
@@ -144,6 +152,7 @@ pub struct Board {
     /// Closed contacts of the two hand controllers.
     pub controllers: [Contacts; 2],
     firmware: Firmware,
+    ecs: Option<EcsUnit>,
     voice: Option<Voice>,
     cartridge: Option<Cartridge>,
     /// The next IAB phase answers with the reset address.
@@ -200,6 +209,10 @@ impl Board {
                 FirmwareRole::ExecutiveExtension,
             ));
         }
+        let ecs = profile
+            .ecs
+            .then(|| EcsUnit::new(firmware.ecs_rom.as_deref()))
+            .transpose()?;
         let voice = if profile.voice {
             let rom = units
                 .speech_rom
@@ -224,6 +237,7 @@ impl Board {
             mixer: Sound::COLD,
             controllers: [Contacts::RELEASED; 2],
             firmware,
+            ecs,
             voice,
             cartridge: units.cartridge,
             reset_vector: true,
@@ -284,6 +298,38 @@ impl Board {
         &self.sound
     }
 
+    /// The second sound chip, present when the ECS is attached.
+    #[must_use]
+    pub fn ecs_sound(&self) -> Option<&AyChip> {
+        self.ecs.as_ref().map(|ecs| &ecs.sound)
+    }
+
+    pub(crate) const fn ecs(&self) -> Option<&EcsUnit> {
+        self.ecs.as_ref()
+    }
+
+    pub(crate) const fn ecs_mut(&mut self) -> Option<&mut EcsUnit> {
+        self.ecs.as_mut()
+    }
+
+    /// Closed contacts by host port, console first, then ECS if fitted.
+    #[must_use]
+    pub fn controller(&self, port: usize) -> Option<Contacts> {
+        if port < 2 {
+            self.controllers.get(port).copied()
+        } else {
+            self.ecs.as_ref()?.unit.controllers.get(port - 2).copied()
+        }
+    }
+
+    pub(crate) fn controller_mut(&mut self, port: usize) -> Option<&mut Contacts> {
+        if port < 2 {
+            self.controllers.get_mut(port)
+        } else {
+            self.ecs.as_mut()?.unit.controllers.get_mut(port - 2)
+        }
+    }
+
     /// The attached Intellivoice unit, if any.
     #[must_use]
     pub const fn voice(&self) -> Option<&Voice> {
@@ -319,6 +365,11 @@ impl Board {
                 .voice
                 .as_ref()
                 .and_then(|voice| voice.read(address))
+                .or_else(|| {
+                    self.ecs
+                        .as_ref()?
+                        .peek(address, self.firmware.ecs_rom.as_deref())
+                })
                 .unwrap_or_else(|| self.read_cartridge(address)),
         }
     }
@@ -329,6 +380,7 @@ impl Board {
     pub fn cartridge_offset(&self, address: u16) -> Option<usize> {
         if stic_decode::read(address).is_some_and(|target| target != Target::ModeStrobe)
             || self.region(address).is_some()
+            || self.ecs_region(address).is_some()
             || self
                 .voice
                 .as_ref()
@@ -348,6 +400,9 @@ impl Board {
         }
         if let Some(region) = self.region(address) {
             return matches!(region, Region::ScratchRam(_) | Region::SystemRam(_));
+        }
+        if let Some(region) = self.ecs_region(address) {
+            return matches!(region, EcsRegion::Ram(_));
         }
         if self
             .voice
@@ -378,7 +433,11 @@ impl Board {
             Some(Region::SystemRam(offset)) => self.ram.write_system(offset, data),
             Some(_) => {}
             None => {
-                if let Some(cartridge) = &mut self.cartridge {
+                if let Some(ecs) = &mut self.ecs
+                    && let Some(EcsRegion::Ram(offset)) = ecs.unit.region(address)
+                {
+                    ecs.store(offset, data.to_le_bytes()[0]);
+                } else if let Some(cartridge) = &mut self.cartridge {
                     cartridge.store(address, data);
                 }
             }
@@ -449,6 +508,9 @@ impl Board {
     /// cartridge registers while keeping non-volatile flash intact.
     pub fn arm_reset(&mut self) {
         self.reset_vector = true;
+        if let Some(ecs) = &mut self.ecs {
+            ecs.unit.reset();
+        }
         if let Some(cartridge) = &mut self.cartridge {
             cartridge.reset();
         }
@@ -503,12 +565,21 @@ impl Board {
                 .voice
                 .as_ref()
                 .and_then(|voice| voice.read(address))
+                .or_else(|| {
+                    self.ecs
+                        .as_mut()?
+                        .read(address, self.firmware.ecs_rom.as_deref())
+                })
                 .unwrap_or_else(|| self.bus_read_cartridge(address)),
         }
     }
 
     const fn region(&self, address: u16) -> Option<Region> {
         memory::region(address, self.profile.model.has_extension())
+    }
+
+    fn ecs_region(&self, address: u16) -> Option<EcsRegion> {
+        self.ecs.as_ref()?.unit.region(address)
     }
 
     fn read_cartridge(&self, address: u16) -> u16 {
@@ -569,6 +640,9 @@ impl Board {
             Some(Region::SystemRam(offset)) => self.ram.write_system(offset, data),
             Some(Region::ExecutiveExtension(_) | Region::Executive(_)) | None => {}
         }
+        if let Some(ecs) = &mut self.ecs {
+            ecs.write(address, data);
+        }
         if let Some(voice) = &mut self.voice {
             voice.write(address, data);
         }
@@ -587,7 +661,13 @@ impl Board {
         let tick = self.cycles * NTSC_TICKS_PER_CYCLE;
         // The AY holds throughout a cycle. The speech converter can change
         // between its ends, so split the mix at that crystal's edge.
-        let mix = self.sound.output().mix;
+        // The mixer divides by three. With the ECS fitted average both
+        // held channel sums first, including across speech edges (U-4316).
+        let mut mix = self.sound.output().mix;
+        if let Some(ecs) = &mut self.ecs {
+            mix = u32::midpoint(mix, ecs.sound.output().mix);
+            ecs.sound.tick_clock(SOUND_CLOCKS);
+        }
         let delta = if let Some(voice) = &mut self.voice {
             if let Some((edge, previous)) = voice.advance_to(tick) {
                 self.mixer.hold_until(edge, mix, previous, output);
@@ -697,7 +777,7 @@ impl Board {
 
 /// Reads a sound chip register. A port set as input reads its hand
 /// controller.
-fn read_sound(sound: &mut AyChip, controllers: [Contacts; 2], offset: u16) -> u16 {
+pub(crate) fn read_sound(sound: &mut AyChip, controllers: [Contacts; 2], offset: u16) -> u16 {
     let Some(register) = psg::REGISTER_ORDER.as_slice().get(usize::from(offset)) else {
         return FLOATING_BUS;
     };

@@ -63,6 +63,7 @@ fn firmware() -> Firmware {
         executive: executive.into_boxed_slice(),
         grom: vec![0x5a; 2048].into_boxed_slice(),
         extension: None,
+        ecs_rom: None,
     }
 }
 
@@ -442,6 +443,7 @@ fn intellivoice_speaks_and_continues_identically_across_cuts() {
         executive: executive.into_boxed_slice(),
         grom: vec![0; 2048].into_boxed_slice(),
         extension: None,
+        ecs_rom: None,
     };
     let profile = BoardProfile {
         voice: true,
@@ -506,4 +508,77 @@ fn intellivoice_speaks_and_continues_identically_across_cuts() {
     let mut cycled = Intellivision::power_cycle(&whole, NonZeroU64::MIN).unwrap();
     assert!(cycled.machine().board().voice().is_some());
     assert_eq!(hash(&mut cycled), hash(&mut make()));
+}
+
+#[test]
+fn ecs_ram_pages_and_psg_survive_both_codecs_alongside_speech() {
+    use top_state::Form;
+
+    let boot = |rom_word| {
+        let mut fw = firmware();
+        let program = [
+            0x0001, 0x02b9, 0xff, 0x2f, // SDBD / MVII #$2FFF, R1
+            0x0001, 0x02b8, 0x51, 0x2a,   // SDBD / MVII #$2A51, R0
+            0x0248, // MVO@ R0, R1
+            0x02b8, 7, 0x0240, 0x00f0, // period 7
+            0x02b8, 0x3e, 0x0240, 0x00f8, // tone A
+            0x02b8, 15, 0x0240, 0x00fb, // maximum level
+            0x0220, 1, // B to itself
+        ];
+        fw.executive[..program.len()].copy_from_slice(&program);
+        fw.ecs_rom = Some(vec![rom_word; crate::ECS_ROM_WORDS].into());
+        let profile = BoardProfile {
+            ecs: true,
+            voice: true,
+            ..PROFILE
+        };
+        let units = Units {
+            cartridge: Some(ram_cartridge()),
+            speech_rom: Some(vec![0; 2048].into()),
+        };
+        Intellivision::power_on_with_units(profile, fw, units, NonZeroU64::MIN).unwrap()
+    };
+    let mut system = boot(0x221);
+    let mut held = Contacts::RELEASED;
+    held.set_key(Key::One, true);
+    system.intv_set_controller(3, held).unwrap();
+    assert!(system.intv_set_controller(4, held).is_err());
+    system
+        .intv_write_ram(&[(0x47ff, 0x1234), (0x9000, 7)])
+        .unwrap();
+    run_to(&mut system, 1003);
+    let board = system.machine().board();
+    assert_eq!(board.peek(0x2000), 0x221);
+    assert_eq!(board.peek(0x00fe), 0x7e);
+    assert_eq!(board.peek(0x00f0), 7);
+    assert_eq!(board.peek(0x47ff), 0x34);
+    assert!(system.intv_write_ram(&[(0x47ff, 1), (0x2000, 2)]).is_err());
+    assert_eq!(system.machine().board().peek(0x47ff), 0x34);
+
+    let at_cut = hash(&mut system);
+    let file = save_file(&system);
+    let mut wire = vec![0; top_state::size_bound(system.state())];
+    let mut scratch = system.state_scratch();
+    top_state::encode(system.state(), Form::Positional, &mut wire, &mut scratch).unwrap();
+    run_to(&mut system, 4000);
+    let end = hash(&mut system);
+    let mut restored = boot(0x221);
+    load_file(&mut restored, &file).unwrap();
+    assert_eq!(hash(&mut restored), at_cut);
+    run_to(&mut restored, 4000);
+    assert_eq!(hash(&mut restored), end);
+    restored
+        .access(&owner::KEY)
+        .replace_state(|state| top_state::decode(state, Form::Positional, &wire, &mut scratch))
+        .unwrap();
+    assert_eq!(hash(&mut restored), at_cut);
+    run_to(&mut restored, 4000);
+    assert_eq!(hash(&mut restored), end);
+
+    let mut foreign = boot(0x222);
+    let cold = hash(&mut foreign);
+    assert!(load_file(&mut foreign, &file).is_err());
+    assert_eq!(hash(&mut foreign), cold);
+    let mut cycled = Intellivision::power_cycle(&system, NonZeroU64::MIN).unwrap();
+    assert_eq!(hash(&mut cycled), hash(&mut boot(0x221)));
 }

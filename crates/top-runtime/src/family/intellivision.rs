@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The Intellivision: two hand controllers, wired to the console.
+//! The Intellivision has two hand controllers and room for two more on the ECS.
 
 use top_host_api::{DevicePath, SaveDecl};
 use top_session::intv::{HAND, INTV_HAND, KEYS, SAVES};
@@ -26,6 +26,16 @@ const PORTS: &[PortDecl] = &[
     PortDecl {
         path: DevicePath::port(1),
         label: "Right controller",
+        devices: DEVICES,
+    },
+    PortDecl {
+        path: DevicePath::port(2),
+        label: "ECS left controller",
+        devices: DEVICES,
+    },
+    PortDecl {
+        path: DevicePath::port(3),
+        label: "ECS right controller",
         devices: DEVICES,
     },
 ];

@@ -15,6 +15,32 @@ use crate::{
 };
 
 #[test]
+fn ecs_pages_respond_independently_and_reset_to_zero() {
+    use crate::ecs::{Ecs, Region::Rom};
+
+    let mut unit = Ecs::COLD;
+    let visible = |unit: &Ecs| [0x2000, 0x7000, 0xe000].map(|address| unit.region(address));
+    let cold = [None, Some(Rom(0x1000)), None];
+    assert_eq!(visible(&unit), cold);
+    for (address, data) in [(0x2ffe, 0x2a51), (0x2fff, 0x7a51), (0x7fff, 0x7a61)] {
+        unit.select(address, data);
+        assert_eq!(visible(&unit), cold);
+    }
+    unit.select(0x2fff, 0x2a51);
+    unit.select(0xefff, 0xea51);
+    assert_eq!(visible(&unit), [Some(Rom(0)), cold[1], Some(Rom(0x2000))]);
+    unit.select(0x7fff, 0x7a51);
+    assert_eq!(unit.region(0x7fff), None);
+    assert_eq!(unit.region(0xefff), Some(Rom(0x2fff)));
+    // Single-source: even page numbers above one deselect the ROM (U-4316).
+    unit.select(0xefff, 0xea5f);
+    assert_eq!(unit.region(0xefff), None);
+    assert_eq!(unit.region(0x2fff), Some(Rom(0x0fff)));
+    unit.reset();
+    assert_eq!(visible(&unit), cold);
+}
+
+#[test]
 fn controller_port_values() {
     let mut contacts = Contacts::RELEASED;
     assert_eq!(contacts.port(), 0xff);

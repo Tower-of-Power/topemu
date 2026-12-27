@@ -9,6 +9,7 @@ use top_cp1610::{Activity, Snapshot};
 use top_intv::{
     cartridge::JlpConfig,
     controller::Contacts,
+    ecs::Ecs,
     jlp::JlpScalars,
     profile::{BoardProfile, Model, NTSC_TICKS_PER_CYCLE, VideoStandard},
 };
@@ -26,6 +27,7 @@ use crate::{
     BEHAVIOUR_EPOCH, Cartridge, Firmware, LEFT, MACHINE_TAG, Machine, RIGHT,
     board::BoardScalars,
     cartridge::{JLP_PATH, JLP_SCHEMA, JLP_WIRING, LatchKind, Latches, SLOT_PATH},
+    ecs::{ECS_PATH, ECS_SCHEMA, ECS_WIRING, EcsScalars, EcsUnit, PSG_PATH},
     output::mixer_valid,
     run::valid_cut,
     voice::{
@@ -48,10 +50,12 @@ const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] =
     b"Intellivision CP1610/AY-3-8900/AY-3-8914; two hand controllers, cartridge slot";
 
-// Only a fitted module changes the saved PCM integral at a sub-cycle edge.
-// Consoles without it continue files from the original machine unchanged.
-const fn epoch(voice: bool) -> u16 {
-    if voice {
+// Preserve the original and speech-only launches. The ECS introduces the
+// six-channel mix, even on a board that also has speech.
+const fn epoch(voice: bool, ecs: bool) -> u16 {
+    if ecs {
+        BEHAVIOUR_EPOCH + 2
+    } else if voice {
         BEHAVIOUR_EPOCH + 1
     } else {
         BEHAVIOUR_EPOCH
@@ -69,11 +73,12 @@ const POWER: PowerOn = PowerOn {
 pub struct Parameters {
     latches: LatchKind,
     /// Digest and length of the Executive, the graphics ROM, the Executive
-    /// extension, the cartridge image, and (when attached) the Intellivoice
-    /// resident speech ROM. One that is absent has length zero.
-    media: [([u8; 32], u64); 5],
+    /// extension, the cartridge image, then the attached speech and ECS ROMs.
+    /// The three ECS segments form one image in bus address order.
+    media: [([u8; 32], u64); 6],
     media_len: usize,
     voice: bool,
+    ecs: bool,
     jlp: JlpConfig,
     /// Model, attached units, cartridge form, then the digest of the
     /// cartridge's memory map.
@@ -100,7 +105,7 @@ impl Parameters {
         cartridge: Option<&Cartridge>,
         voice_unit: Option<&Voice>,
     ) -> Self {
-        let mut media = [([0; 32], 0); 5];
+        let mut media = [([0; 32], 0); 6];
         media[0] = words(&firmware.executive);
         media[1] = (
             Sha256::digest(&firmware.grom).into(),
@@ -112,6 +117,10 @@ impl Parameters {
         let voice = voice_unit.is_some();
         if let Some(unit) = voice_unit {
             media[media_len] = (Sha256::digest(unit.rom()).into(), unit.rom().len() as u64);
+            media_len += 1;
+        }
+        if profile.ecs {
+            media[media_len] = words(firmware.ecs_rom.as_deref().expect("validated ECS firmware"));
             media_len += 1;
         }
         let latches = cartridge.map_or(LatchKind::None, Cartridge::latch_kind);
@@ -140,7 +149,7 @@ impl Parameters {
         hash.update(geometry);
         hash.update(tables.to_be_bytes());
         hash.update(NTSC_TICKS_PER_CYCLE.to_be_bytes());
-        hash.update(epoch(voice).to_be_bytes());
+        hash.update(epoch(voice, profile.ecs).to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
         for (digest, len) in &media[..media_len] {
             hash.update(digest);
@@ -152,6 +161,9 @@ impl Parameters {
         if jlp.enabled() {
             hash.update(JLP_WIRING);
         }
+        if profile.ecs {
+            hash.update(ECS_WIRING);
+        }
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
@@ -159,6 +171,7 @@ impl Parameters {
             media,
             media_len,
             voice,
+            ecs: profile.ecs,
             jlp,
             geometry,
             tables,
@@ -190,6 +203,10 @@ impl Parameters {
                 name: "",
                 bytes: &[],
             },
+            IdentityField {
+                name: "",
+                bytes: &[],
+            },
         ];
         let mut field_len = 3;
         if self.jlp.enabled() {
@@ -206,10 +223,17 @@ impl Parameters {
             };
             field_len += 1;
         }
+        if self.ecs {
+            fields[field_len] = IdentityField {
+                name: "ECS",
+                bytes: ECS_WIRING,
+            };
+            field_len += 1;
+        }
         let manifest = self.media.map(|(hash, len)| Medium { hash, len });
         f(&Identity {
             major: 0,
-            release: u32::from(epoch(self.voice)),
+            release: u32::from(epoch(self.voice, self.ecs)),
             power: POWER,
             fields: &fields[..field_len],
             manifest: &manifest[..self.media_len],
@@ -251,17 +275,20 @@ pub struct Scalars {
     /// Present exactly when the cartridge carries a JLP board.
     #[id(10)]
     jlp: Option<JlpScalars>,
+    #[id(11)]
+    ecs: Option<EcsScalars>,
 }
 
 /// Visits every instance in ADR-0050 §3 path order.
 macro_rules! instances {
-    ($visit:ident, $jlp:block, $voice:block) => {
+    ($visit:ident, $jlp:block, $ecs:block, $voice:block) => {
         $visit!(board, BoardScalars, BOARD_PATH, BOARD_CHUNK, BOARD_VERSION);
         $visit!(cpu, Snapshot, CPU_PATH, *b"IVCP", 1_u16);
         $visit!(video, VideoScalars, VIDEO_PATH, *b"IVST", 1_u16);
         $visit!(sound, AySnapshot, SOUND_PATH, *b"AY38", 1_u16);
         $visit!(slot, Latches, SLOT_PATH, *b"IVSL", 1_u16);
         $jlp
+        $ecs
         $voice
         $visit!(left, Contacts, LEFT_PATH, *b"IVHC", 1_u16);
         $visit!(right, Contacts, RIGHT_PATH, *b"IVHC", 1_u16);
@@ -278,8 +305,8 @@ macro_rules! always_present {
     (@get $s:ident $io:ident $($field:ident)*) => { $($s.$field.get($io)?;)* };
 }
 
-/// Describes every instance in path order, with optional JLP and Intellivoice.
-fn describe<W: Put>(w: &mut W, jlp: bool, voice: bool) {
+/// Describes every instance in path order, including fitted expansions.
+fn describe<W: Put>(w: &mut W, jlp: bool, ecs: bool, voice: bool) {
     fn instance<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
         w.put(&path);
         w.put(&tag);
@@ -300,6 +327,13 @@ fn describe<W: Put>(w: &mut W, jlp: bool, voice: bool) {
             }
         },
         {
+            if ecs {
+                let Schema { tag, version, .. } = ECS_SCHEMA;
+                instance::<Ecs, W>(w, ECS_PATH, tag, version);
+                instance::<AySnapshot, W>(w, PSG_PATH, *b"AY38", 1);
+            }
+        },
+        {
             if voice {
                 let Schema { tag, version, .. } = VOICE_SCHEMA;
                 instance::<VoiceModuleScalars, W>(w, VOICE_PATH, tag, version);
@@ -316,7 +350,7 @@ impl Machine {
     pub const fn identity(&self) -> MachineIdentity<'static> {
         MachineIdentity {
             fingerprint: self.params().fingerprint,
-            behaviour_epoch: epoch(self.params().voice) as u32,
+            behaviour_epoch: epoch(self.params().voice, self.params().ecs) as u32,
             tables: self.params().tables,
             continuations: &[],
             host_event_capacity: 0,
@@ -341,6 +375,7 @@ impl Machine {
             audio: board.mixer(),
             voice: board.voice().map(Voice::scalars),
             jlp: board.cartridge().and_then(Cartridge::jlp),
+            ecs: board.ecs().map(EcsUnit::scalars),
         }
     }
 }
@@ -375,6 +410,10 @@ impl Stateful for Machine {
             .expect("validated sound chip");
         board.controllers[LEFT] = s.left;
         board.controllers[RIGHT] = s.right;
+        if let (Some(ecs), Some(saved)) = (board.ecs_mut(), &s.ecs) {
+            ecs.unit = saved.unit;
+            ecs.sound.restore(&saved.sound).expect("validated ECS PSG");
+        }
         if let Some(cartridge) = board.cartridge_mut() {
             cartridge.set_latches(s.slot);
             cartridge.set_jlp(s.jlp);
@@ -386,6 +425,12 @@ impl Stateful for Machine {
         s.video.registers.validate()?;
         s.video.frame.validate(&Timing::NTSC)?;
         s.sound.validate_for(AyVariant::Ay38914)?;
+        if let Some(ecs) = &s.ecs {
+            ecs.sound.validate_for(AyVariant::Ay38914)?;
+            if !ecs.unit.is_valid() || ecs.sound.prescaler != s.sound.prescaler {
+                return Err(StateError::InvalidScalar);
+            }
+        }
         if let Some(voice) = &s.voice {
             voice.validate()?;
         }
@@ -397,6 +442,7 @@ impl Stateful for Machine {
         let micro = s.cpu.micro;
         let vector_due = micro.activity == Activity::Reset && micro.step <= 1;
         if s.voice.is_some() != params.voice
+            || s.ecs.is_some() != params.ecs
             || s.jlp.is_some() != params.jlp.enabled()
             || s.board.reset_vector != vector_due
             || !params.latches.allows(&s.slot)
@@ -426,26 +472,33 @@ impl Stateful for Machine {
         Ok(())
     }
 
-    fn blocks<F: FnMut(&MemBlock)>(&self, f: F) {
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         if let Some(cartridge) = self.board().cartridge() {
-            cartridge.visit_blocks(f);
+            cartridge.visit_blocks(&mut f);
+        }
+        if let Some(ecs) = self.board().ecs() {
+            f(&ecs.ram);
         }
     }
 
-    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         if let Some(cartridge) = self.board_mut().cartridge_mut() {
-            cartridge.visit_blocks_mut(f);
+            cartridge.visit_blocks_mut(&mut f);
+        }
+        if let Some(ecs) = self.board_mut().ecs_mut() {
+            f(&mut ecs.ram);
         }
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe(w, false, false);
+        describe(w, false, false, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(&MACHINE_TAG);
         POSITIONAL_REVISION.put(w);
-        describe(w, self.params().jlp.enabled(), self.params().voice);
+        let p = self.params();
+        describe(w, p.jlp.enabled(), p.ecs, p.voice);
     }
 
     fn positional_scalar_len(&self) -> usize {
@@ -459,9 +512,18 @@ impl Stateful for Machine {
         } else {
             0
         };
-        Scalars::WIRE_LEN - <Option<VoiceScalars>>::WIRE_LEN - <Option<JlpScalars>>::WIRE_LEN
+        let fitted_ecs = if self.params().ecs {
+            EcsScalars::WIRE_LEN
+        } else {
+            0
+        };
+        Scalars::WIRE_LEN
+            - <Option<VoiceScalars>>::WIRE_LEN
+            - <Option<JlpScalars>>::WIRE_LEN
+            - <Option<EcsScalars>>::WIRE_LEN
             + fitted_voice
             + fitted_jlp
+            + fitted_ecs
     }
 
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -471,6 +533,9 @@ impl Stateful for Machine {
         }
         if let Some(voice) = &s.voice {
             voice.put(w);
+        }
+        if let Some(ecs) = &s.ecs {
+            ecs.put(w);
         }
     }
 
@@ -483,6 +548,10 @@ impl Stateful for Machine {
         s.voice = self.board().voice().map(Voice::scalars);
         if let Some(voice) = &mut s.voice {
             voice.get(r)?;
+        }
+        s.ecs = self.board().ecs().map(EcsUnit::scalars);
+        if let Some(ecs) = &mut s.ecs {
+            ecs.get(r)?;
         }
         Ok(())
     }
@@ -499,6 +568,14 @@ impl Stateful for Machine {
                 if let Some(jlp) = &s.jlp {
                     let (path, tag) = (JLP_PATH, JLP_SCHEMA.tag);
                     f(path, tag, top_state::scalar_hash(path, tag, jlp));
+                }
+            },
+            {
+                if let Some(ecs) = &s.ecs {
+                    let (path, tag) = (ECS_PATH, ECS_SCHEMA.tag);
+                    f(path, tag, top_state::scalar_hash(path, tag, &ecs.unit));
+                    let (path, tag) = (PSG_PATH, *b"AY38");
+                    f(path, tag, top_state::scalar_hash(path, tag, &ecs.sound));
                 }
             },
             {
@@ -533,6 +610,20 @@ impl FileMachine for Machine {
             {
                 if let Some(jlp) = &mut s.jlp {
                     visitor.instance(JLP_PATH, &JLP_SCHEMA, jlp)?;
+                }
+            },
+            {
+                if let Some(ecs) = &mut s.ecs {
+                    visitor.instance(ECS_PATH, &ECS_SCHEMA, &mut ecs.unit)?;
+                    visitor.instance(
+                        PSG_PATH,
+                        &Schema {
+                            tag: *b"AY38",
+                            version: 1,
+                            previous: None,
+                        },
+                        &mut ecs.sound,
+                    )?;
                 }
             },
             {

@@ -217,9 +217,9 @@ pub struct IntvPsgView {
     pub port_a_output: bool,
     /// Port B is configured as an output (`R7` bit 7).
     pub port_b_output: bool,
-    /// Value visible on Port A (`$01FE`: right hand controller when input).
+    /// Port A at base + 14, the right controller when configured for input.
     pub port_a: u8,
-    /// Value visible on Port B (`$01FF`: left hand controller when input).
+    /// Port B at base + 15, the left controller when configured for input.
     pub port_b: u8,
     /// Combined channel sum (`0..=98_301`).
     pub mix: u32,
@@ -230,6 +230,8 @@ pub struct IntvPsgView {
 pub struct IntvSoundView {
     /// The console board's AY-3-8914 at `$01F0..$01FF`.
     pub main: IntvPsgView,
+    /// The optional ECS AY-3-8917 at `$00F0..$00FF`.
+    pub ecs: Option<IntvPsgView>,
 }
 
 /// One cut of the optional Intellivoice module.
@@ -265,7 +267,7 @@ pub trait IntvProbeExt: Probe {
     /// Returns `Unavailable` when the session has no chip to show.
     fn intv_stic(&self) -> Result<IntvSticView, DebugError>;
 
-    /// The sound chip and its registers in bus address order, without side
+    /// The sound chips and their registers in bus address order, without side
     /// effects.
     ///
     /// # Errors

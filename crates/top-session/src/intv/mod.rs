@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Intellivision host session: one field per frame, two hand controllers and
+//! Intellivision host session: one field per frame, up to four controllers and
 //! state files at a cut (ADR-0045, ADR-0050).
 //!
 //! The first field after power-on is short, because a field ends below the
