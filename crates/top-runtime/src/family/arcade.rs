@@ -139,10 +139,7 @@ fn refused(error: Error) -> StartError {
     StartError::Content(Box::new(error))
 }
 fn check_program(game: &GameDef) -> Result<(), Error> {
-    if game.driver.board_id == BoardId::Cps2
-        && top_core::arcade::drivers::cps2::wiring(game)
-            .is_none_or(|(profile, _)| !profile.supported())
-    {
+    if top_core::arcade::drivers::cps2::inventory_only(game) {
         return Err(Error::UnsupportedCps2Program(game.set.set_name));
     }
     Ok(())
@@ -626,6 +623,26 @@ mod tests {
             let mut loaded = start.boot(Some(root.0.clone().into())).unwrap();
             assert_eq!(loaded.session.saves().image(id).unwrap(), &[0x6d; 128]);
         }
+    }
+
+    #[test]
+    fn cps2_inventory_name_alone_does_not_claim_a_folder_or_automatic_launch() {
+        let root = Scratch::new();
+        let path = root.0.join("1944");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("unrelated.md"), b"other content").unwrap();
+        assert!(RUNTIME.scan_set(&path).is_none());
+        let config = Config::default();
+        assert!(RUNTIME.whole_set(&path, &root.0, &config, false).is_none());
+        let Some(Err(StartError::Content(error))) =
+            RUNTIME.whole_set(&path, &root.0, &config, true)
+        else {
+            panic!("explicit cabinet audit should diagnose missing media");
+        };
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::Rom(arcade::RomError::Missing("dl-1425.bin")))
+        ));
     }
 
     #[test]

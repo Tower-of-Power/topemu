@@ -141,6 +141,13 @@ pub fn wiring(game: &GameDef) -> Option<(Profile, Panel)> {
         .map(|&(_, panel)| (Profile::Protected, panel))
 }
 
+/// Inventory entries may be audited, but cannot claim a source by name or boot.
+#[must_use]
+pub fn inventory_only(game: &GameDef) -> bool {
+    game.driver.board_id == BoardId::Cps2
+        && wiring(game).is_none_or(|(profile, _)| !profile.supported())
+}
+
 pub struct Cabinet {
     pub(crate) params: Parameters,
     pub(crate) board: Board,

@@ -249,6 +249,51 @@ fn arcade_mvs_import_requires_verified_cabinet_firmware() {
 }
 
 #[test]
+fn cps2_discovery_requires_local_programs_and_prefers_a_verified_merged_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let driver = REGISTRY.game("ssf2").unwrap().driver;
+    let inventory = |name| GameDef {
+        title: "Synthetic inventory",
+        driver,
+        set: registry().game(name).unwrap().set,
+    };
+    let catalog = Box::leak(Box::new(DriverRegistry {
+        games: Box::leak(Box::new([inventory("parent"), inventory("clone")])),
+        auxiliary: registry().auxiliary,
+    }));
+
+    let folder = root.join("parent");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("renamed"), b"main").unwrap();
+    fs::write(folder.join("common"), b"fake").unwrap();
+    assert!(scan(catalog, &folder).is_none());
+    fs::write(folder.join("common"), b"both").unwrap();
+    assert_eq!(scan(catalog, &folder).unwrap().set.set_name, "parent");
+
+    let archive = root.join("PARENT.zip");
+    zip(&archive, &[("common", b"both"), ("bios", b"boot")]);
+    assert!(scan(catalog, &archive).is_none());
+    zip(&archive, &[("renamed", b"copy")]);
+    assert_eq!(scan(catalog, &archive).unwrap().set.set_name, "clone");
+    zip(
+        &archive,
+        &[
+            ("first", b"main"),
+            ("second", b"both"),
+            ("clone/first", b"copy"),
+            ("firmware", b"boot"),
+            ("device", b"part"),
+        ],
+    );
+    assert_eq!(scan(catalog, &archive).unwrap().set.set_name, "parent");
+    for (selection, expected) in [(None, "parent"), (Some("clone"), "clone")] {
+        let result = resolve(catalog, &archive, root, selection).unwrap();
+        assert_eq!(result.game.set.set_name, expected);
+    }
+}
+
+#[test]
 fn cps2_split_inventory_requires_the_production_device_from_firmware() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -256,7 +301,7 @@ fn cps2_split_inventory_requires_the_production_device_from_firmware() {
     fs::create_dir(&bios).unwrap();
     let archive = root.join("SSF2.zip");
     zip(&archive, &[("nested/dsp", &[0; 20])]);
-    assert_eq!(scan(&REGISTRY, &archive).unwrap().set.set_name, "ssf2");
+    assert!(scan(&REGISTRY, &archive).is_none());
     assert!(matches!(
         resolve(&REGISTRY, &archive, &bios, Some("ssf2u")),
         Err(Error::Rom(RomError::Missing("dl-1425.bin")))
