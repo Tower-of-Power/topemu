@@ -80,7 +80,7 @@ fn valid_bus(record: &Transaction, cpu: &Z80State, now: u64, clock: u64) -> bool
         || req.master != CHESS_MASTER
         || req.request.domain != DomainId::Odyssey2
         || req.request.edge >= clock
-        || !record.pending_effect().is_some_and(|at| at >= clock)
+        || record.pending_effect().is_none_or(|at| at < clock)
         || !expected.grant(0, schedule, cost)
     {
         return false;
@@ -397,4 +397,50 @@ pub(crate) fn expected_chess_clock(grid: Odyssey2Timebase, tick: u64) -> u64 {
         u128::from(parts * u64::from(CHESS_CLOCK_HZ)),
     );
     u64::try_from(u128::from(before) * den / rate + 1).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abandoned_cycle_during_reset_validates_and_roundtrips() {
+        let mut rom = Box::new([0; CHESS_ROM_LEN]);
+        rom[0] = 0x18;
+        rom[1] = 0xfe; // JR $0000
+        let mut chess = Chess::new(rom);
+
+        // Edge 0 posts and grants a 4-T M1 fetch cycle (effect=2, end=4).
+        chess.step();
+        assert_eq!(chess.board.bus.phase(), RecordPhase::Granted);
+        assert!(!chess.board.bus.is_abandoned());
+        assert_eq!(chess.scalars().validate(), Ok(()));
+
+        // Asserting /RESET while the M1 fetch is granted causes the CPU to
+        // abandon the cycle while the record remains live until its end edge.
+        chess.write_p1(0);
+        let mut saw_abandoned = false;
+        for _ in 0..8 {
+            chess.step();
+            let scalars = chess.scalars();
+            assert_eq!(scalars.validate(), Ok(()));
+            if chess.board.bus.is_abandoned() {
+                saw_abandoned = true;
+            }
+            let mut restored = Chess::new(Box::new([0; CHESS_ROM_LEN]));
+            restored.load_scalars(&scalars);
+            assert_eq!(restored.scalars(), scalars);
+        }
+        assert!(
+            saw_abandoned,
+            "expected /RESET mid-fetch to leave an abandoned granted cycle"
+        );
+
+        // Release /RESET and verify every edge continues to validate cleanly.
+        chess.write_p1(0xff);
+        for _ in 0..8 {
+            chess.step();
+            assert_eq!(chess.scalars().validate(), Ok(()));
+        }
+    }
 }

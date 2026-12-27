@@ -35,10 +35,7 @@ fn with_voice(cartridge: Option<Cartridge>, fill: u8) -> Machine {
 }
 
 fn with_chess(fill: u8) -> Machine {
-    let cart = Cartridge::chess(
-        Box::new([0; CHESS_CONSOLE_ROM_LEN]),
-        Box::new([fill; CHESS_ROM_LEN]),
-    );
+    let cart = Cartridge::chess(&[0; CHESS_CONSOLE_ROM_LEN], Box::new([fill; CHESS_ROM_LEN]));
     machine(Model::VideopacG7000, Some(cart), 0)
 }
 

@@ -78,7 +78,7 @@ impl Cartridge {
     /// paired with the module's 8 KiB NSC800 ROM (note 10).
     #[must_use]
     pub fn chess(
-        console_rom: Box<[u8; CHESS_CONSOLE_ROM_LEN]>,
+        console_rom: &[u8; CHESS_CONSOLE_ROM_LEN],
         module_rom: Box<[u8; CHESS_ROM_LEN]>,
     ) -> Self {
         Self {

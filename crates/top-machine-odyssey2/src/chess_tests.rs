@@ -69,7 +69,7 @@ fn handshake_module_rom() -> Box<[u8; CHESS_ROM_LEN]> {
 }
 
 fn chess_cartridge() -> Cartridge {
-    Cartridge::chess(Box::new([0; CHESS_CONSOLE_ROM_LEN]), handshake_module_rom())
+    Cartridge::chess(&[0; CHESS_CONSOLE_ROM_LEN], handshake_module_rom())
 }
 
 #[test]
@@ -205,7 +205,7 @@ fn chess_copy_and_address_mask_gating_on_machine() {
         0x18, 0xfe, // $0004: JR $0004
     ];
     module_rom[..z80_program.len()].copy_from_slice(z80_program);
-    let cart = Cartridge::chess(Box::new([0; CHESS_CONSOLE_ROM_LEN]), module_rom);
+    let cart = Cartridge::chess(&[0; CHESS_CONSOLE_ROM_LEN], module_rom);
 
     let mut firmware = Box::new([0; 1024]);
     let program: &[u8] = &[
@@ -246,7 +246,7 @@ fn voice_blocks_external_chess_latch_accesses() {
         0x18, 0xfe, // $0004: JR $0004
     ];
     module_rom[..z80_program.len()].copy_from_slice(z80_program);
-    let cart = Cartridge::chess(Box::new([0; CHESS_CONSOLE_ROM_LEN]), module_rom);
+    let cart = Cartridge::chess(&[0; CHESS_CONSOLE_ROM_LEN], module_rom);
 
     let mut firmware = Box::new([0; 1024]);
     let program: &[u8] = &[
