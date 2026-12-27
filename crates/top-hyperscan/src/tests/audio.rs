@@ -5,7 +5,8 @@
 
 use super::alloc::vec;
 use super::alloc::vec::Vec;
-use super::{AUDIO_PERIOD, Beat, HyperScan, Master, Memory, Reply, emit, store};
+use super::{Beat, HyperScan, Master, Memory, Reply, emit, store};
+use crate::AUDIO_PERIOD;
 use top_score7::{Boundary, Cause, RESET};
 use top_spg290::CLOCK;
 use top_spg290::audio::SPU;
