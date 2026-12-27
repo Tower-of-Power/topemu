@@ -95,7 +95,7 @@ fn saturn_tables_identities_and_files() {
                     0x0eab_b3d1_60de_6e76_79e0_7c73_4ed7_c6c3,
                     0x0ec2_ba19_8ff2_e93c_91ac_286d_98e1_248d,
                     0x7b76_224c_eee1_e549_27c1_0b27_0db2_5218,
-                    0x2edf_1ece_ea0c_dfa3,
+                    0x13eb_b8ce_cb7d_e8ea,
                 ),
                 (
                     0xce78_7e84_c504_5592_84fc_4655_e2a8_ca22,
@@ -104,7 +104,7 @@ fn saturn_tables_identities_and_files() {
                     0x4cde_816f_762a_642e_a9f6_1bdb_efef_196e,
                     0x1fc1_2122_4755_2c7e_e13f_54e3_c47d_4d29,
                     0x35a8_36c0_f67a_3a9b_3d4a_e721_0ad2_e153,
-                    0xb846_d855_725a_4e55,
+                    0x623e_5023_482c_fc7c,
                 ),
             ]
         )
