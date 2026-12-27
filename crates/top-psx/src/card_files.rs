@@ -251,6 +251,7 @@ fn has_stand_ins(card: &[u8; CARD_LEN]) -> bool {
 
 /// Borrow the blocks of a file for raw export, or refuse the entire file
 /// when its directory cannot establish the exact contents (quirk 7).
+#[must_use]
 pub fn export_blocks<'a>(
     card: &'a [u8; CARD_LEN],
     key: FileKey<'_>,
