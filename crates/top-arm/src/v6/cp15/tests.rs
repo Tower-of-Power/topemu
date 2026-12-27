@@ -25,6 +25,9 @@ fn call(opcode: u32) -> CoprocessorCall {
 #[test]
 fn only_the_user_operations_answer() {
     let cp15 = Cp15::default();
+    let disabled = Cp15 {
+        block_transfers_disabled: true,
+    };
     // Vary bits 23:16 and 7:0 independently, including CDP and both directions.
     for fields in 0..=0xFFFF {
         let op = 0xEE00_0F00 | ((fields & 0xFF00) << 8) | (fields & 0xFF);
@@ -33,6 +36,8 @@ fn only_the_user_operations_answer() {
             .then_some([0; 2]);
         let mut request = call(op);
         assert_eq!(cp15.access(request), expected, "{op:08x}");
+        // RV leaves all single-register operations, including status and stop, alone.
+        assert_eq!(disabled.access(request), expected, "{op:08x}");
         request.privileged = true;
         assert_eq!(cp15.access(request), expected, "{op:08x}");
     }
@@ -41,7 +46,11 @@ fn only_the_user_operations_answer() {
         let expected = [CLEAN, PREFETCH_I, PREFETCH_D]
             .contains(&op)
             .then_some([0; 2]);
-        assert_eq!(cp15.access(call(op)), expected, "{op:08x}");
+        let mut request = call(op);
+        assert_eq!(cp15.access(request), expected, "{op:08x}");
+        assert_eq!(disabled.access(request), None, "{op:08x}");
+        request.privileged = true;
+        assert_eq!(cp15.access(request), expected, "{op:08x}");
     }
 }
 
