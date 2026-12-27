@@ -161,6 +161,12 @@ impl Bus {
         }
     }
 
+    /// Latest tick at which the processor released the bus hold.
+    #[must_use]
+    pub const fn allowed(&self) -> u64 {
+        self.allowed
+    }
+
     /// The processor allows a hold of the bus, or stops to.
     pub const fn set_hold(&mut self, allowed: bool, now: u64) {
         self.hold = allowed;

@@ -324,7 +324,7 @@ pub fn translate<B: Bus>(
     access: Access,
 ) -> Result<Span, Fault> {
     if registers.cr0 & CR0_PG == 0 {
-        return Ok(linear.into());
+        return Ok(Span::from(linear).with_linear(linear));
     }
     let cr3 = registers.cr3;
     let mut page = |address| {
@@ -340,10 +340,10 @@ pub fn translate<B: Bus>(
     };
     let first = physical(page(linear)?, linear);
     if linear % PAGE + bytes <= PAGE {
-        return Ok(first.into());
+        return Ok(Span::from(first).with_linear(linear));
     }
     let second = page((linear & FRAME).wrapping_add(PAGE))?;
-    Ok(Span::new(first, second))
+    Ok(Span::new(first, second).with_linear(linear))
 }
 
 /// Frame of the page of a linear address, from the cache or from the tables.

@@ -27,6 +27,8 @@ use crate::step::{Board as StepBoard, Progress};
 pub enum AccessEvent {
     Read {
         address: u32,
+        /// Exact linear address of the cycle when translated from one.
+        linear: Option<u32>,
         word: bool,
         value: u16,
         purpose: Purpose,
@@ -34,6 +36,8 @@ pub enum AccessEvent {
     },
     Write {
         address: u32,
+        /// Exact linear address of the cycle when translated from one.
+        linear: Option<u32>,
         word: bool,
         value: u16,
         purpose: Purpose,
@@ -55,36 +59,43 @@ pub enum AccessEvent {
 
 /// Callback sink for [`Machine::run_observed`].
 pub trait DebugObserver {
-    /// Whether [`Self::before_step`] needs the side-effect-free physical
-    /// address of `CS:EIP` (translated through the TLB and page tables when
-    /// paging is enabled).
+    /// Whether [`Self::before_step`] and [`Self::after_step`] need the
+    /// side-effect-free physical address of `CS:EIP` (translated through the
+    /// TLB and page tables when paging is enabled).
     fn wants_physical_pc(&self) -> bool {
         false
     }
 
-    /// Whether [`Self::refresh_translations`] should be called before each step
-    /// to resolve linear/segmented data watchpoints under paging.
-    fn wants_linear_translations(&self) -> bool {
-        false
-    }
-
-    /// Called before each step when [`Self::wants_linear_translations`] is true.
-    fn refresh_translations(&mut self, _translate: impl Fn(u32) -> Option<u32>) {}
-
     /// Called at each instruction boundary before the step executes. Return
     /// `true` to stop at `boundary` before executing the instruction.
-    fn before_step(&mut self, _cpu: &Cpu, _boundary: u64, _physical_pc: Option<u32>) -> bool {
+    ///
+    /// `reset_pending` is true when a board-requested processor reset will
+    /// replace the processor state before executing at `boundary`.
+    fn before_step(
+        &mut self,
+        _cpu: &Cpu,
+        _boundary: u64,
+        _physical_pc: Option<u32>,
+        _reset_pending: bool,
+    ) -> bool {
         false
     }
 
     /// Called after each new bus access reaches the board (never for replayed
-    /// accesses of an open step). Return `true` to stop once the step finishes.
+    /// accesses of an open step). Return `true` to stop immediately at
+    /// `at + 1` with the triggering call recorded (ADR-0055 §5).
     fn on_access(&mut self, _event: AccessEvent) -> bool {
         false
     }
 
     /// Called after a step completes. Return `true` to stop at `boundary`.
-    fn after_step(&mut self, _cpu: &Cpu, _event: Event, _boundary: u64) -> bool {
+    fn after_step(
+        &mut self,
+        _cpu: &Cpu,
+        _event: Event,
+        _boundary: u64,
+        _physical_pc: Option<u32>,
+    ) -> bool {
         false
     }
 }
@@ -101,7 +112,7 @@ pub enum RunDebugStop {
 struct ObservedCycles<'a, S, O> {
     inner: Cycles<'a, S>,
     observer: &'a mut O,
-    access_hit: bool,
+    stop_target: Option<u64>,
 }
 
 impl<S: Sink, O: DebugObserver> StepBoard<Access> for ObservedCycles<'_, S, O> {
@@ -110,6 +121,10 @@ impl<S: Sink, O: DebugObserver> StepBoard<Access> for ObservedCycles<'_, S, O> {
     }
 
     fn call(&mut self, access: Access, at: u64) -> crate::step::Answer {
+        self.call_linear(access, None, at)
+    }
+
+    fn call_linear(&mut self, access: Access, linear: Option<u32>, at: u64) -> crate::step::Answer {
         let answer = self.inner.call(access, at);
         let event = match access {
             Access::Read {
@@ -118,6 +133,7 @@ impl<S: Sink, O: DebugObserver> StepBoard<Access> for ObservedCycles<'_, S, O> {
                 purpose,
             } => Some(AccessEvent::Read {
                 address,
+                linear,
                 word,
                 value: answer.value,
                 purpose,
@@ -130,6 +146,7 @@ impl<S: Sink, O: DebugObserver> StepBoard<Access> for ObservedCycles<'_, S, O> {
                 purpose,
             } => Some(AccessEvent::Write {
                 address,
+                linear,
                 word,
                 value,
                 purpose,
@@ -149,10 +166,16 @@ impl<S: Sink, O: DebugObserver> StepBoard<Access> for ObservedCycles<'_, S, O> {
             }),
             Access::Hold { .. } | Access::Acknowledge { .. } => None,
         };
-        if let Some(event) = event {
-            self.access_hit |= self.observer.on_access(event);
+        if let Some(event) = event
+            && self.observer.on_access(event)
+        {
+            self.stop_target = Some(at.saturating_add(1));
         }
         answer
+    }
+
+    fn stop_after(&mut self) -> bool {
+        self.stop_target.is_some()
     }
 }
 
@@ -315,8 +338,33 @@ impl Machine {
         Some(self.peek_memory(physical))
     }
 
+    /// Side-effect-free physical address of `CS:EIP`, if mapped.
+    fn peek_pc_physical(&self) -> Option<u32> {
+        let r = &self.steps.processor().registers;
+        let linear = r.seg[top_i386::Seg::Cs as usize].base.wrapping_add(r.eip);
+        self.peek_translate(linear).physical
+    }
+
+    /// Whether a closed cut at `boundary` satisfies `Bus::validate`
+    /// (`bus.allowed <= boundary - 1`).
+    const fn can_stop_closed(&self, boundary: u64) -> bool {
+        boundary == self.reached || boundary > self.board.bus.allowed()
+    }
+
+    /// Advance the board through `stop_at - 1` and publish `self.reached = stop_at`.
+    fn finish_stop(&mut self, stop_at: u64, sink: &mut impl Sink) {
+        if stop_at > self.reached {
+            self.board.finish(stop_at - 1, sink);
+            self.reached = stop_at;
+        }
+    }
+
     /// Run until `target` or until `observer` requests a stop. Returns the
     /// reason the run ended.
+    ///
+    /// Closed stops are published only when `boundary == self.reached` or
+    /// `boundary > bus.allowed()` so savestates always satisfy `Bus::validate`.
+    /// Access stops land at `access_tick + 1` (ADR-0055 §5) with the step open.
     ///
     /// # Errors
     /// The machine hit a missing processor feature or an emulator defect.
@@ -335,21 +383,22 @@ impl Machine {
             .boundary()
             .is_none_or(|boundary| boundary < target)
         {
-            if let Some(boundary) = self.steps.boundary() {
-                let physical_pc = observer.wants_physical_pc().then(|| {
-                    let r = &self.steps.processor().registers;
-                    let linear = r.seg[top_i386::Seg::Cs as usize].base.wrapping_add(r.eip);
-                    self.peek_translate(linear).physical
-                });
-                if observer.before_step(self.steps.processor(), boundary, physical_pc.flatten()) {
-                    if boundary > self.reached {
-                        self.board.finish(boundary - 1, sink);
-                        self.reached = boundary;
-                    }
+            if let Some(boundary) = self.steps.boundary()
+                && self.can_stop_closed(boundary)
+            {
+                let physical_pc = observer
+                    .wants_physical_pc()
+                    .then(|| self.peek_pc_physical())
+                    .flatten();
+                let reset_pending = self.board.system.reset_pending();
+                if observer.before_step(
+                    self.steps.processor(),
+                    boundary,
+                    physical_pc,
+                    reset_pending,
+                ) {
+                    self.finish_stop(boundary, sink);
                     return Ok((RunDebugStop::Observer, completed));
-                }
-                if observer.wants_linear_translations() {
-                    observer.refresh_translations(|linear| self.peek_translate(linear).physical);
                 }
             }
             let at = self.steps.boundary().unwrap_or(0).max(self.reached);
@@ -364,39 +413,45 @@ impl Machine {
                     sink,
                 },
                 observer,
-                access_hit: false,
+                stop_target: None,
             };
             let progress = self.steps.run(level, self.reached, target, &mut cycles);
-            let access_hit = cycles.access_hit;
+            let stop_target = cycles.stop_target;
             match progress.map_err(|defect| stopped(Fault::Defect(defect)))? {
-                Progress::Open => break,
+                Progress::Open => {
+                    if let Some(stop_at) = stop_target {
+                        self.finish_stop(stop_at.min(target), sink);
+                        return Ok((RunDebugStop::Observer, completed));
+                    }
+                    break;
+                }
                 Progress::Complete(event) => {
                     completed += 1;
                     match event {
                         Event::Instruction | Event::Interrupt(_) => {}
-                        Event::Halted => {
-                            self.steps.rest_until(self.board.wake().min(target));
-                        }
+                        Event::Halted => self.steps.rest_until(self.board.wake().min(target)),
                         Event::Shutdown => self.board.shut_down(),
-                        Event::Missing(feature) => {
-                            return Err(stopped(Fault::Missing(feature)));
-                        }
+                        Event::Missing(feature) => return Err(stopped(Fault::Missing(feature))),
                     }
-                    let step_hit =
-                        observer.after_step(self.steps.processor(), event, self.step_start());
-                    if access_hit || step_hit {
-                        let stop_at = self.steps.boundary().unwrap_or(target).min(target);
-                        if stop_at > self.reached {
-                            self.board.finish(stop_at - 1, sink);
-                            self.reached = stop_at;
-                        }
+                    let end_boundary = self.steps.boundary().unwrap_or(target).min(target);
+                    let end_phys_pc = (observer.wants_physical_pc()
+                        && matches!(event, Event::Instruction | Event::Interrupt(_)))
+                    .then(|| self.peek_pc_physical())
+                    .flatten();
+                    let step_hit = observer.after_step(
+                        self.steps.processor(),
+                        event,
+                        end_boundary,
+                        end_phys_pc,
+                    );
+                    if step_hit && self.can_stop_closed(end_boundary) {
+                        self.finish_stop(end_boundary, sink);
                         return Ok((RunDebugStop::Observer, completed));
                     }
                 }
             }
         }
-        self.board.finish(target - 1, sink);
-        self.reached = target;
+        self.finish_stop(target, sink);
         Ok((RunDebugStop::Target, completed))
     }
 }

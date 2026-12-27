@@ -183,6 +183,12 @@ impl System {
         self.state.reset_pending = true;
     }
 
+    /// Whether a processor reset is queued for the next boundary.
+    #[must_use]
+    pub const fn reset_pending(&self) -> bool {
+        self.state.reset_pending
+    }
+
     /// Whether the owner must reset the processor now. Clears the request and
     /// puts the low view back, so the reset vector is in the ROM.
     pub fn take_reset(&mut self, memory: &mut Memory) -> bool {

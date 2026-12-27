@@ -403,8 +403,13 @@ pub struct MartyStopEvent {
     pub kind: MartyBreakpointKind,
     /// Machine grid tick of the boundary (execute) or bus access (watchpoint).
     pub at: u64,
-    /// Physical address or port number of the matching event.
+    /// Physical address or port number of the matching event. For paged execute
+    /// hits whose page is absent, falls back to the linear address; inspect
+    /// [`Self::physical_address`] to distinguish mapped from unmapped.
     pub address: u32,
+    /// Exact 24-bit physical address of the matching memory/execute event, or
+    /// `None` for port watchpoints and unmapped paged execute hits.
+    pub physical_address: Option<u32>,
     /// Bus payload for memory/port reads and writes, or `None` for execute.
     pub value: Option<u16>,
     /// True when the matching bus access was 16-bit.

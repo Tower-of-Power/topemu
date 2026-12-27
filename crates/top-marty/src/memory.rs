@@ -341,7 +341,6 @@ impl Memory {
         }
     }
 
-    /// Read port `05C8h`: ones if the text window was written since the last
     /// Read the text-window write flag without clearing it.
     #[must_use]
     pub const fn peek_text_written(&self) -> u8 {
@@ -365,6 +364,7 @@ impl Memory {
         }
     }
 
+    /// Read port `05C8h`: ones if the text window was written since the last
     /// read. U-4745.
     pub fn take_text_written(&mut self) -> u8 {
         if core::mem::take(&mut self.latches.text_written) {

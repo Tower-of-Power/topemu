@@ -206,14 +206,25 @@ impl Registers {
     }
 }
 
-/// Physical place of an operand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Physical place of an operand, optionally carrying its source linear address
+/// for debugger watchpoints. Equality compares only the physical span.
+#[derive(Clone, Copy, Debug)]
 pub struct Span {
     /// Address of the first byte.
     first: u32,
     /// Address of the page that follows the one of the first byte.
     next: u32,
+    /// Exact linear address of the first byte, when translated from one.
+    linear: Option<u32>,
 }
+
+impl PartialEq for Span {
+    fn eq(&self, other: &Self) -> bool {
+        self.first == other.first && self.next == other.next
+    }
+}
+
+impl Eq for Span {}
 
 impl Span {
     /// Bits of the offset in a page.
@@ -223,7 +234,18 @@ impl Span {
     /// page, at `next`.
     #[must_use]
     pub const fn new(first: u32, next: u32) -> Self {
-        Self { first, next }
+        Self {
+            first,
+            next,
+            linear: None,
+        }
+    }
+
+    /// Attach the linear address of the first byte to this span.
+    #[must_use]
+    pub const fn with_linear(mut self, linear: u32) -> Self {
+        self.linear = Some(linear);
+        self
     }
 
     /// Address of the byte that would be at `address` if the pages followed
@@ -559,7 +581,12 @@ impl<'a, B: Bus> Port<'a, B> {
         self.keep(address, width, true);
         for cycle in cycles(address, width.bytes()) {
             let at = span.place(cycle.address) & ADDRESS_MASK;
-            let reply = self.bus.read(at, cycle.word, purpose, self.clock);
+            let linear_at = span
+                .linear
+                .map(|lin| lin.wrapping_add(cycle.address.wrapping_sub(address)));
+            let reply = self
+                .bus
+                .read_linear(at, linear_at, cycle.word, purpose, self.clock);
             self.finish(reply.wait);
             let part = if cycle.word { 0xffff } else { 0xff } & u32::from(reply.value);
             value |= part << (8 * cycle.address.wrapping_sub(address));
@@ -580,9 +607,14 @@ impl<'a, B: Bus> Port<'a, B> {
         self.free = self.clock;
         for cycle in cycles(address, width.bytes()) {
             let at = span.place(cycle.address) & ADDRESS_MASK;
+            let linear_at = span
+                .linear
+                .map(|lin| lin.wrapping_add(cycle.address.wrapping_sub(address)));
             let part = value >> (8 * cycle.address.wrapping_sub(address));
             let part = part as u16 & if cycle.word { 0xffff } else { 0xff };
-            let wait = self.bus.write(at, part, cycle.word, purpose, self.free);
+            let wait = self
+                .bus
+                .write_linear(at, linear_at, part, cycle.word, purpose, self.free);
             self.free += CYCLE_CLOCKS + wait;
             self.waits += wait;
             self.foreign += wait;

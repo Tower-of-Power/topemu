@@ -392,6 +392,10 @@ fn marty_dbg1_memory_and_port_watchpoints() {
         panic!("expected write watchpoint");
     };
     assert_eq!(stop.stops[0].rule_id, wp_write);
+    assert!(!stop.stops[0].pending);
+    assert_eq!(stop.cut.edge, stop.stops[0].at.edge + 1);
+    assert!(session.marty_cpu().unwrap().open_step);
+    let _saved_mid_step = session.save_bytes(StateContext::File).unwrap();
     assert_eq!(
         stop.stops[0].detail,
         StopDetail::Access {
@@ -406,6 +410,7 @@ fn marty_dbg1_memory_and_port_watchpoints() {
     );
     let hit = session.marty_last_hit().unwrap();
     assert_eq!(hit.id, wp_write);
+    assert_eq!(hit.physical_address, Some(0x0100));
     assert_eq!(hit.value, Some(0x42));
 
     // 2. RAM read [0100h] == 42h.
@@ -420,6 +425,9 @@ fn marty_dbg1_memory_and_port_watchpoints() {
         panic!("expected port write watchpoint");
     };
     assert_eq!(stop.stops[0].rule_id, wp_port_out);
+    assert!(!stop.stops[0].pending);
+    assert_eq!(stop.cut.edge, stop.stops[0].at.edge + 1);
+    assert_eq!(session.marty_last_hit().unwrap().physical_address, None);
     assert_eq!(
         stop.stops[0].detail,
         StopDetail::Access {
@@ -538,4 +546,241 @@ fn marty_dbg1_load_and_reset_clear_transient_hit_state_and_keep_rules() {
     assert_eq!(session.marty_breakpoints().unwrap().len(), 1);
     assert!(matches!(run_once(&mut session), RunOutcome::Stopped(_)));
     assert_eq!(session.marty_last_hit().unwrap().id, bp);
+}
+
+#[test]
+fn marty_dbg1_real_mode_segmented_breakpoint_matches_aliased_linear_address() {
+    // Jump from F800:0000 to F800:0010 (physical F8010), then NOP.
+    let mut program = vec![0xEA, 0x10, 0x00, 0x00, 0xF8]; // jmp far F800:0010
+    program.resize(0x10, 0x90);
+    program.push(0x90);
+    let mut session = boot_program(&program);
+
+    // Install segmented breakpoint using alias F801:0000 (also linear F8010).
+    let bp = session
+        .marty_add_breakpoint(
+            MartyAddress::Segmented {
+                selector: 0xF801,
+                offset: 0x0000,
+            },
+            MartyBreakpointKind::Execute,
+            1,
+        )
+        .unwrap();
+
+    let RunOutcome::Stopped(stop) = run_once(&mut session) else {
+        panic!("expected aliased real-mode segmented breakpoint");
+    };
+    assert_eq!(stop.stops[0].rule_id, bp);
+    assert_eq!(session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x0010));
+    assert_eq!(
+        session.marty_last_hit().unwrap().physical_address,
+        Some(0x000F_8010)
+    );
+}
+
+#[test]
+fn marty_dbg1_wrapping_watch_ranges_and_paged_linear_alias_isolation() {
+    use super::debug::{
+        DecodedAccess, MartyDebugger, RunObserver, linear_ranges_overlap, physical_ranges_overlap,
+        port_ranges_overlap,
+    };
+
+    // 24-bit physical, 32-bit linear, and 16-bit port wrap-around.
+    assert!(physical_ranges_overlap(0x00FF_FFFF, 2, 0x0000_0000, 1));
+    assert!(physical_ranges_overlap(0x0000_0000, 1, 0x00FF_FFFF, 2));
+    assert!(!physical_ranges_overlap(0x00FF_FFFE, 2, 0x0000_0000, 1));
+    assert!(linear_ranges_overlap(0xFFFF_FFFF, 2, 0x0000_0000, 1));
+    assert!(port_ranges_overlap(0xFFFF, 2, 0x0000, 1));
+    assert!(!port_ranges_overlap(0xFFFE, 2, 0x0000, 1));
+
+    // Paged linear watchpoint on 0x0040_1000 must NOT match aliased linear
+    // 0x0050_1000 even when both translate to physical 0x0020_1000, and must
+    // NOT match physical-only cycles with `linear: None`.
+    let session = boot_program(&[0x90]);
+    let mut dbg = MartyDebugger::new();
+    let rule = top_host_api::MartyBreakpointView {
+        id: 1,
+        target: MartyWatchTarget::Linear(0x0040_1000),
+        kind: MartyBreakpointKind::Write,
+        len: 1,
+    };
+    let mut observer = RunObserver::new(&mut dbg, session.system().machine());
+    observer.set_paging_for_test(true);
+    let make = |linear| DecodedAccess {
+        is_port: false,
+        is_write: true,
+        address: 0x0020_1000,
+        linear,
+        word: false,
+        value: 0x77,
+        at: 10,
+    };
+    assert!(observer.rule_matches_access(&rule, make(Some(0x0040_1000))));
+    assert!(!observer.rule_matches_access(&rule, make(Some(0x0050_1000))));
+    assert!(!observer.rule_matches_access(&rule, make(None)));
+}
+
+#[test]
+fn marty_dbg1_halted_step_and_breakpoint_do_not_report_phantom_execution() {
+    // Program immediately executes CLI; HLT (the trailing bytes appended by boot_program).
+    let mut session = boot_program(&[]);
+    // Step 1: JMP far F800:0000
+    session
+        .step(StepUnit::Instruction { master: MARTY_CPU })
+        .unwrap();
+    assert!(matches!(run_once(&mut session), RunOutcome::Stopped(_)));
+    // Step 2: CLI
+    session
+        .step(StepUnit::Instruction { master: MARTY_CPU })
+        .unwrap();
+    assert!(matches!(run_once(&mut session), RunOutcome::Stopped(_)));
+    // Step 3: HLT (retires HLT and enters halted state).
+    session
+        .step(StepUnit::Instruction { master: MARTY_CPU })
+        .unwrap();
+    assert!(matches!(run_once(&mut session), RunOutcome::Stopped(_)));
+    assert!(session.marty_cpu().unwrap().halted);
+
+    // Arm a breakpoint on the byte after HLT and a single step while halted.
+    session
+        .marty_add_breakpoint(
+            MartyAddress::Physical(0x000F_8002),
+            MartyBreakpointKind::Execute,
+            1,
+        )
+        .unwrap();
+    session
+        .step(StepUnit::Instruction { master: MARTY_CPU })
+        .unwrap();
+    // No interrupt arrives, so no instruction retires and no phantom stop fires.
+    assert_eq!(run_once(&mut session), RunOutcome::FrameDone);
+    assert!(session.marty_cpu().unwrap().halted);
+}
+
+#[test]
+fn marty_dbg1_run_to_reports_step_pending_when_interrupted_by_breakpoint() {
+    // NOP; NOP; NOP; NOP
+    let mut session = boot_program(&[0x90, 0x90, 0x90, 0x90]);
+    let bp = session
+        .marty_add_breakpoint(
+            MartyAddress::Physical(0x000F_8001),
+            MartyBreakpointKind::Execute,
+            1,
+        )
+        .unwrap();
+    let run_to = session
+        .step(StepUnit::RunTo {
+            master: MARTY_CPU,
+            pc: 0x000F_8003,
+        })
+        .unwrap();
+
+    // First stop hits the regular breakpoint while RunTo is still pending.
+    let RunOutcome::Stopped(stop) = run_once(&mut session) else {
+        panic!("expected breakpoint stop");
+    };
+    assert_eq!(stop.stops[0].rule_id, bp);
+    assert!(stop.step_pending);
+
+    // Continuing completes RunTo and clears step_pending.
+    let RunOutcome::Stopped(stop) = run_once(&mut session) else {
+        panic!("expected RunTo stop");
+    };
+    assert_eq!(stop.stops[0].rule_id, run_to);
+    assert!(!stop.step_pending);
+    assert_eq!(session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x0003));
+}
+
+#[test]
+fn marty_dbg1_rejects_unsupported_generic_access_rule_fields() {
+    let mut session = boot_program(&[0x90]);
+    let base = |lanes, phase, value, status, action| Rule {
+        source: MARTY_CPU,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(MARTY_BUS),
+            addresses: 0x0100..=0x0100,
+            kind: AccessKind::Write,
+            lanes,
+            phase,
+            value,
+            status,
+            action,
+        },
+    };
+    for rule in [
+        base(
+            1,
+            AccessPhase::Post,
+            None,
+            None,
+            top_host_api::RuleAction::Stop,
+        ),
+        base(
+            0,
+            AccessPhase::Pre,
+            None,
+            None,
+            top_host_api::RuleAction::Stop,
+        ),
+        base(
+            0,
+            AccessPhase::Post,
+            Some(0x42),
+            None,
+            top_host_api::RuleAction::Stop,
+        ),
+        base(
+            0,
+            AccessPhase::Post,
+            None,
+            Some(1),
+            top_host_api::RuleAction::Stop,
+        ),
+        base(
+            0,
+            AccessPhase::Post,
+            None,
+            None,
+            top_host_api::RuleAction::Mark,
+        ),
+    ] {
+        assert_eq!(session.set_rule(rule), Err(DebugError::Unsupported));
+    }
+}
+
+#[test]
+fn marty_dbg1_failed_linear_peek_leaves_caller_buffer_untouched() {
+    // Enable paging with page 0 (0x0000_0000) and code page (0x000F_8000)
+    // mapped present, and page 1 (0x0000_1000) absent.
+    let program = [
+        0xB8, 0x00, 0x10, // mov ax, 1000h
+        0x8E, 0xD8, // mov ds, ax
+        0x66, 0xC7, 0x06, 0x00, 0x00, 0x07, 0x10, 0x01, 0x00, // PDE[0] = 0x0001_1007
+        0x66, 0xC7, 0x06, 0x00, 0x10, 0x07, 0x00, 0x00, 0x00, // PTE[0] = 0x0000_0007
+        0x66, 0xC7, 0x06, 0xE0, 0x13, 0x07, 0x80, 0x0F, 0x00, // PTE[0xF8] = 0x000F_8007
+        0x66, 0xB8, 0x00, 0x00, 0x01, 0x00, // mov eax, 0001_0000h
+        0x0F, 0x22, 0xD8, // mov cr3, eax
+        0x0F, 0x20, 0xC0, // mov eax, cr0
+        0x66, 0x0D, 0x01, 0x00, 0x00, 0x80, // or eax, 8000_0001h
+        0x0F, 0x22, 0xC0, // mov cr0, eax
+        0xEB, 0x00, // jmp $+2
+    ];
+    let mut session = boot_program(&program);
+    assert_eq!(run_once(&mut session), RunOutcome::FrameDone);
+    assert!(session.marty_cpu().unwrap().paging);
+    assert_eq!(
+        session.marty_translate(0x0000_0FFF).physical,
+        Some(0x0000_0FFF)
+    );
+    assert_eq!(session.marty_translate(0x0000_1000).physical, None);
+
+    // Cross-page peek from present byte 0x0FFF into absent byte 0x1000 must
+    // return Unavailable without overwriting the caller's buffer.
+    let mut buf = [0xAAu8, 0xBBu8];
+    assert_eq!(
+        session.peek(MARTY_LINEAR, 0x0000_0FFF, &mut buf),
+        Err(DebugError::Unavailable)
+    );
+    assert_eq!(buf, [0xAA, 0xBB]);
 }

@@ -66,6 +66,18 @@ pub trait Board<A> {
 
     /// Do what the processor asks for, at a tick.
     fn call(&mut self, access: A, at: u64) -> Answer;
+
+    /// Like [`Self::call`], also carrying the exact linear address of a memory
+    /// cycle when known.
+    fn call_linear(&mut self, access: A, _linear: Option<u32>, at: u64) -> Answer {
+        self.call(access, at)
+    }
+
+    /// Return `true` after [`Self::call`] or [`Self::call_linear`] to stop the
+    /// step open immediately after the recorded call (for debugger access stops).
+    fn stop_after(&mut self) -> bool {
+        false
+    }
 }
 
 /// A processor that can be copied.
@@ -188,6 +200,15 @@ impl<B> Attempt<'_, B> {
     where
         B: Board<A>,
     {
+        self.call_linear(access, None, clock)
+    }
+
+    /// Pass a call on with an optional source linear address, `clock` clocks
+    /// after the start of the step.
+    pub fn call_linear<A: Access>(&mut self, access: A, linear: Option<u32>, clock: u32) -> Answer
+    where
+        B: Board<A>,
+    {
         if self.stop.is_some() {
             return Answer::default();
         }
@@ -224,7 +245,7 @@ impl<B> Attempt<'_, B> {
             return self.defect(Defect::Backwards);
         }
         let delay = u32::try_from((granted - at) / self.clock).unwrap_or(u32::MAX);
-        let mut answer = self.board.call(access, granted);
+        let mut answer = self.board.call_linear(access, linear, granted);
         answer.wait = answer.wait.saturating_add(delay);
         self.calls.push(Call {
             kind,
@@ -232,7 +253,11 @@ impl<B> Attempt<'_, B> {
             delay,
             answer,
         });
-        self.answer(answer, granted)
+        let result = self.answer(answer, granted);
+        if self.stop.is_none() && self.board.stop_after() {
+            self.stop = Some(Stop::Target);
+        }
+        result
     }
 
     /// Pass the answer to the call at a tick on.

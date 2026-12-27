@@ -29,8 +29,8 @@ use top_host_api::{
     MARTY_SPRITE_RAM, MARTY_VRAM, MARTY_WAVE_RAM, MartyAddress, MartyBreakpointKind,
     MartyBreakpointView, MartyCpuMode, MartyCpuView, MartyDebugRegsView, MartyProbeExt,
     MartySegmentView, MartyStopEvent, MartyTableRegisterView, MartyTranslationView,
-    MartyWatchTarget, Probe, Register, RegisterFlag, Rule, RuleId, RuleSelector, SourceId,
-    StepUnit, StopDetail, StopReason, Time, marty_linear_address, marty_physical_mask,
+    MartyWatchTarget, Probe, Register, RegisterFlag, Rule, RuleAction, RuleId, RuleSelector,
+    SourceId, StepUnit, StopDetail, StopReason, Time, marty_linear_address, marty_physical_mask,
 };
 
 use super::MartySession;
@@ -185,45 +185,30 @@ pub(super) struct RunObserver<'a> {
     /// Snapshot of `(selector, base)` for the six segment registers at the
     /// current instruction boundary, used to resolve segmented data watchpoints.
     segments: [(u16, u32); 6],
+    mode: CpuMode,
     paging: bool,
-    has_phys_exec: bool,
-    has_linear_data: bool,
-    /// Translated physical byte addresses `(rule_id, phys_byte)` for active
-    /// linear/segmented data watchpoints when paging is enabled.
-    translated_bytes: Vec<(RuleId, u32)>,
-    hit_detail: Option<(RuleId, StopDetail, Option<MartyStopEvent>)>,
+    hit_detail: Option<(RuleId, u64, bool, StopDetail, Option<MartyStopEvent>)>,
 }
 
 impl<'a> RunObserver<'a> {
     pub(super) fn new(dbg: &'a mut MartyDebugger, machine: &Machine) -> Self {
-        let has_phys_exec = dbg
-            .pending_step
-            .is_some_and(|s| matches!(s, PendingStep::RunTo { .. }))
-            || dbg.rules.iter().any(|rule| {
-                rule.kind == MartyBreakpointKind::Execute
-                    && matches!(rule.target, MartyWatchTarget::Physical(_))
-            });
-        let has_linear_data = dbg.rules.iter().any(|rule| {
-            (rule.kind.matches_read() || rule.kind.matches_write())
-                && matches!(
-                    rule.target,
-                    MartyWatchTarget::Linear(_) | MartyWatchTarget::Segmented { .. }
-                )
-        });
         let r = &machine.processor().registers;
         Self {
             dbg,
             segments: segment_pairs(r),
+            mode: r.mode(),
             paging: r.cr0 & CR0_PG != 0,
-            has_phys_exec,
-            has_linear_data,
-            translated_bytes: Vec::new(),
             hit_detail: None,
         }
     }
 
+    #[cfg(test)]
+    pub(super) const fn set_paging_for_test(&mut self, paging: bool) {
+        self.paging = paging;
+    }
+
     pub(super) fn finish(self, cut: Time, field_target: Time) -> Option<StopReason> {
-        let (rule_id, detail, hit) = self.hit_detail?;
+        let (rule_id, at_tick, pending, detail, hit) = self.hit_detail?;
         if let Some(event) = hit {
             self.dbg.last_hit = Some(event);
         }
@@ -231,16 +216,16 @@ impl<'a> RunObserver<'a> {
             cut,
             stops: vec![DebugStop {
                 source: MARTY_CPU,
-                at: cut,
+                at: Time::marty(at_tick),
                 occurrence: 0,
                 rule_id,
-                pending: true,
+                pending,
                 detail,
                 location: None,
                 activity: None,
             }],
             device_errors: Vec::new(),
-            step_pending: false,
+            step_pending: self.dbg.pending_step.is_some(),
             field_target,
             field_finalized: false,
         })
@@ -253,13 +238,19 @@ impl<'a> RunObserver<'a> {
     ) -> Option<(RuleId, MartyWatchTarget)> {
         let cs = r.seg[Seg::Cs as usize];
         let linear_pc = marty_linear_address(cs.base, r.eip);
+        let protected = r.mode() == CpuMode::Protected;
         for rule in &self.dbg.rules {
             if rule.kind != MartyBreakpointKind::Execute {
                 continue;
             }
             let matched = match rule.target {
                 MartyWatchTarget::Segmented { selector, offset } => {
-                    cs.selector == selector && r.eip == offset
+                    if protected {
+                        cs.selector == selector && r.eip == offset
+                    } else {
+                        let target_linear = (u32::from(selector) << 4).wrapping_add(offset);
+                        linear_pc == target_linear
+                    }
                 }
                 MartyWatchTarget::Linear(addr) => linear_pc == addr,
                 MartyWatchTarget::Physical(addr) => physical_pc == Some(marty_physical_mask(addr)),
@@ -272,7 +263,11 @@ impl<'a> RunObserver<'a> {
         None
     }
 
-    fn rule_matches_access(&self, rule: &MartyBreakpointView, access: DecodedAccess) -> bool {
+    pub(super) fn rule_matches_access(
+        &self,
+        rule: &MartyBreakpointView,
+        access: DecodedAccess,
+    ) -> bool {
         let kind_ok = if access.is_write {
             rule.kind.matches_write()
         } else {
@@ -285,51 +280,63 @@ impl<'a> RunObserver<'a> {
         if access.is_port {
             return match rule.target {
                 MartyWatchTarget::Port(port) => {
-                    ranges_overlap(access.address, access_bytes, u32::from(port), 1)
+                    let port_addr = u16::try_from(access.address).unwrap_or(0);
+                    let port_len = if access.word { 2 } else { 1 };
+                    port_ranges_overlap(port_addr, port_len, port, 1)
                 }
                 _ => false,
             };
         }
         let len = u32::from(rule.len.max(1));
         match rule.target {
-            MartyWatchTarget::Physical(target) => ranges_overlap(
-                access.address,
-                access_bytes,
-                marty_physical_mask(target),
-                len,
-            ),
+            MartyWatchTarget::Physical(target) => {
+                physical_ranges_overlap(access.address, access_bytes, target, len)
+            }
             MartyWatchTarget::Linear(target) => {
+                let Some(effective_linear) = self.effective_linear(access) else {
+                    return false;
+                };
                 if self.paging {
-                    self.translated_bytes.iter().any(|&(rule_id, phys)| {
-                        rule_id == rule.id && ranges_overlap(access.address, access_bytes, phys, 1)
-                    })
+                    linear_ranges_overlap(effective_linear, access_bytes, target, len)
                 } else {
-                    ranges_overlap(
-                        access.address,
-                        access_bytes,
-                        marty_physical_mask(target),
-                        len,
-                    )
+                    physical_ranges_overlap(effective_linear, access_bytes, target, len)
                 }
             }
             MartyWatchTarget::Segmented { selector, offset } => {
-                if self.paging {
-                    self.translated_bytes.iter().any(|&(rule_id, phys)| {
-                        rule_id == rule.id && ranges_overlap(access.address, access_bytes, phys, 1)
-                    })
-                } else {
+                let Some(effective_linear) = self.effective_linear(access) else {
+                    return false;
+                };
+                if self.mode == CpuMode::Protected {
                     self.segments.iter().any(|&(sel, base)| {
                         sel == selector
-                            && ranges_overlap(
-                                access.address,
+                            && linear_ranges_overlap(
+                                effective_linear,
                                 access_bytes,
-                                marty_physical_mask(marty_linear_address(base, offset)),
+                                marty_linear_address(base, offset),
                                 len,
                             )
                     })
+                } else {
+                    let target_linear = (u32::from(selector) << 4).wrapping_add(offset);
+                    if self.paging {
+                        linear_ranges_overlap(effective_linear, access_bytes, target_linear, len)
+                    } else {
+                        physical_ranges_overlap(effective_linear, access_bytes, target_linear, len)
+                    }
                 }
             }
             MartyWatchTarget::Port(_) => false,
+        }
+    }
+
+    /// Resolve the linear address of a memory cycle for watchpoint matching.
+    /// When paging is active, cycles without a source linear address (such as
+    /// physical page-table walks) never match linear or segmented watchpoints.
+    fn effective_linear(&self, access: DecodedAccess) -> Option<u32> {
+        if self.paging {
+            access.linear
+        } else {
+            Some(access.linear.unwrap_or(access.address))
         }
     }
 
@@ -365,30 +372,33 @@ impl<'a> RunObserver<'a> {
             value: Some(u64::from(access.value)),
             status: None,
         };
+        let physical_address = (!access.is_port).then_some(access.address);
         let hit = MartyStopEvent {
             id: rule.id,
             target: rule.target,
             kind: rule.kind,
             at: access.at,
             address: access.address,
+            physical_address,
             value: Some(access.value),
             word: access.word,
         };
         if self.hit_detail.is_none() {
-            self.hit_detail = Some((rule.id, detail, Some(hit)));
+            self.hit_detail = Some((rule.id, access.at, false, detail, Some(hit)));
         }
         true
     }
 }
 
 #[derive(Clone, Copy)]
-struct DecodedAccess {
-    is_port: bool,
-    is_write: bool,
-    address: u32,
-    word: bool,
-    value: u16,
-    at: u64,
+pub(super) struct DecodedAccess {
+    pub(super) is_port: bool,
+    pub(super) is_write: bool,
+    pub(super) address: u32,
+    pub(super) linear: Option<u32>,
+    pub(super) word: bool,
+    pub(super) value: u16,
+    pub(super) at: u64,
 }
 
 fn decode_access_event(event: AccessEvent) -> Option<DecodedAccess> {
@@ -399,6 +409,7 @@ fn decode_access_event(event: AccessEvent) -> Option<DecodedAccess> {
         } => None,
         AccessEvent::Read {
             address,
+            linear,
             word,
             value,
             at,
@@ -407,12 +418,14 @@ fn decode_access_event(event: AccessEvent) -> Option<DecodedAccess> {
             is_port: false,
             is_write: false,
             address: marty_physical_mask(address),
+            linear,
             word,
             value,
             at,
         }),
         AccessEvent::Write {
             address,
+            linear,
             word,
             value,
             at,
@@ -421,6 +434,7 @@ fn decode_access_event(event: AccessEvent) -> Option<DecodedAccess> {
             is_port: false,
             is_write: true,
             address: marty_physical_mask(address),
+            linear,
             word,
             value,
             at,
@@ -434,6 +448,7 @@ fn decode_access_event(event: AccessEvent) -> Option<DecodedAccess> {
             is_port: true,
             is_write: false,
             address: u32::from(port),
+            linear: None,
             word,
             value,
             at,
@@ -447,6 +462,7 @@ fn decode_access_event(event: AccessEvent) -> Option<DecodedAccess> {
             is_port: true,
             is_write: true,
             address: u32::from(port),
+            linear: None,
             word,
             value,
             at,
@@ -456,51 +472,24 @@ fn decode_access_event(event: AccessEvent) -> Option<DecodedAccess> {
 
 impl DebugObserver for RunObserver<'_> {
     fn wants_physical_pc(&self) -> bool {
-        self.has_phys_exec
+        self.dbg.is_active()
     }
 
-    fn wants_linear_translations(&self) -> bool {
-        self.paging && self.has_linear_data
-    }
-
-    fn refresh_translations(&mut self, translate: impl Fn(u32) -> Option<u32>) {
-        self.translated_bytes.clear();
-        for rule in &self.dbg.rules {
-            if !(rule.kind.matches_read() || rule.kind.matches_write()) {
-                continue;
-            }
-            let len = u32::from(rule.len.max(1));
-            match rule.target {
-                MartyWatchTarget::Linear(base) => {
-                    for delta in 0..len {
-                        if let Some(phys) = translate(base.wrapping_add(delta)) {
-                            self.translated_bytes.push((rule.id, phys));
-                        }
-                    }
-                }
-                MartyWatchTarget::Segmented { selector, offset } => {
-                    for &(sel, seg_base) in &self.segments {
-                        if sel != selector {
-                            continue;
-                        }
-                        let base = marty_linear_address(seg_base, offset);
-                        for delta in 0..len {
-                            if let Some(phys) = translate(base.wrapping_add(delta)) {
-                                self.translated_bytes.push((rule.id, phys));
-                            }
-                        }
-                    }
-                }
-                MartyWatchTarget::Physical(_) | MartyWatchTarget::Port(_) => {}
-            }
-        }
-    }
-
-    fn before_step(&mut self, cpu: &Cpu, boundary: u64, physical_pc: Option<u32>) -> bool {
+    fn before_step(
+        &mut self,
+        cpu: &Cpu,
+        boundary: u64,
+        physical_pc: Option<u32>,
+        reset_pending: bool,
+    ) -> bool {
         let r = &cpu.registers;
         self.segments = segment_pairs(r);
+        self.mode = r.mode();
         self.paging = r.cr0 & CR0_PG != 0;
 
+        if reset_pending || cpu.is_halted() || cpu.is_shutdown() {
+            return false;
+        }
         if let Some(PendingStep::Instruction { .. }) = self.dbg.pending_step {
             self.dbg.skip_first_exec_bp = false;
             return false;
@@ -516,11 +505,14 @@ impl DebugObserver for RunObserver<'_> {
                 kind: MartyBreakpointKind::Execute,
                 at: boundary,
                 address: pc,
+                physical_address: Some(pc),
                 value: None,
                 word: false,
             };
             self.hit_detail = Some((
                 id,
+                boundary,
+                true,
                 StopDetail::Step(StepUnit::RunTo {
                     master: MARTY_CPU,
                     pc,
@@ -535,19 +527,20 @@ impl DebugObserver for RunObserver<'_> {
         }
         if let Some((id, target)) = self.match_execute(r, physical_pc) {
             self.dbg.skip_first_exec_bp = true;
-            let pc = physical_pc.unwrap_or_else(|| {
-                marty_physical_mask(marty_linear_address(r.seg[Seg::Cs as usize].base, r.eip))
-            });
+            let linear_pc = marty_linear_address(r.seg[Seg::Cs as usize].base, r.eip);
+            let address = physical_pc.unwrap_or(linear_pc);
             let hit = MartyStopEvent {
                 id,
                 target,
                 kind: MartyBreakpointKind::Execute,
                 at: boundary,
-                address: pc,
+                address,
+                physical_address: physical_pc,
                 value: None,
                 word: false,
             };
-            self.hit_detail = Some((id, StopDetail::Instruction { pc }, Some(hit)));
+            let detail = StopDetail::Instruction { pc: address };
+            self.hit_detail = Some((id, boundary, true, detail, Some(hit)));
             return true;
         }
         false
@@ -557,7 +550,16 @@ impl DebugObserver for RunObserver<'_> {
         self.match_access(event)
     }
 
-    fn after_step(&mut self, cpu: &Cpu, _event: CpuEvent, boundary: u64) -> bool {
+    fn after_step(
+        &mut self,
+        cpu: &Cpu,
+        event: CpuEvent,
+        boundary: u64,
+        physical_pc: Option<u32>,
+    ) -> bool {
+        if !matches!(event, CpuEvent::Instruction | CpuEvent::Interrupt(_)) {
+            return false;
+        }
         if let Some(PendingStep::Instruction { id }) = self.dbg.pending_step {
             self.dbg.pending_step = None;
             if self.hit_detail.is_some() {
@@ -565,7 +567,7 @@ impl DebugObserver for RunObserver<'_> {
             }
             let r = &cpu.registers;
             let linear = marty_linear_address(r.seg[Seg::Cs as usize].base, r.eip);
-            let pc = marty_physical_mask(linear);
+            let address = physical_pc.unwrap_or(linear);
             let hit = MartyStopEvent {
                 id,
                 target: MartyWatchTarget::Segmented {
@@ -574,12 +576,15 @@ impl DebugObserver for RunObserver<'_> {
                 },
                 kind: MartyBreakpointKind::Execute,
                 at: boundary,
-                address: pc,
+                address,
+                physical_address: physical_pc,
                 value: None,
                 word: false,
             };
             self.hit_detail = Some((
                 id,
+                boundary,
+                true,
                 StopDetail::Step(StepUnit::Instruction { master: MARTY_CPU }),
                 Some(hit),
             ));
@@ -589,15 +594,42 @@ impl DebugObserver for RunObserver<'_> {
     }
 }
 
-const fn ranges_overlap(
+pub(super) fn physical_ranges_overlap(
     first_start: u32,
     first_len: u32,
     second_start: u32,
     second_len: u32,
 ) -> bool {
-    let first_end = first_start.saturating_add(first_len);
-    let second_end = second_start.saturating_add(second_len);
-    first_start < second_end && second_start < first_end
+    (0..first_len).any(|first_delta| {
+        let first_byte = marty_physical_mask(first_start.wrapping_add(first_delta));
+        (0..second_len).any(|second_delta| {
+            first_byte == marty_physical_mask(second_start.wrapping_add(second_delta))
+        })
+    })
+}
+
+pub(super) fn linear_ranges_overlap(
+    first_start: u32,
+    first_len: u32,
+    second_start: u32,
+    second_len: u32,
+) -> bool {
+    (0..first_len).any(|first_delta| {
+        let first_byte = first_start.wrapping_add(first_delta);
+        (0..second_len).any(|second_delta| first_byte == second_start.wrapping_add(second_delta))
+    })
+}
+
+pub(super) fn port_ranges_overlap(
+    first_start: u16,
+    first_len: u16,
+    second_start: u16,
+    second_len: u16,
+) -> bool {
+    (0..first_len).any(|first_delta| {
+        let first_port = first_start.wrapping_add(first_delta);
+        (0..second_len).any(|second_delta| first_port == second_start.wrapping_add(second_delta))
+    })
 }
 
 const fn segment_pairs(r: &CpuRegisters) -> [(u16, u32); 6] {
@@ -912,6 +944,8 @@ impl Probe for MartySession {
                 let delta = u32::try_from(index).unwrap_or(0);
                 *slot = machine.peek_memory(cursor.wrapping_add(delta));
             }
+            // Listing addresses are 24-bit physical bus offsets; convert to
+            // CS-relative EIP for relative branch formatting under the current D bit.
             let offset = cursor.wrapping_sub(cs_phys_base);
             let (len, text) = match disassemble(&buf, offset, cs.big) {
                 Some(line) => (usize::from(line.length()), line.to_string()),
@@ -1018,11 +1052,13 @@ impl Probe for MartySession {
             }
             MARTY_LINEAR => {
                 let start = check_range(address, out.len(), LINEAR_BYTES)?;
-                for (offset, byte) in out.iter_mut().enumerate() {
+                let mut tmp = Vec::with_capacity(out.len());
+                for offset in 0..out.len() {
                     let addr = u32::try_from(start + offset as u64)
                         .map_err(|_| DebugError::InvalidTarget)?;
-                    *byte = machine.peek_linear(addr).ok_or(DebugError::Unavailable)?;
+                    tmp.push(machine.peek_linear(addr).ok_or(DebugError::Unavailable)?);
                 }
+                out.copy_from_slice(&tmp);
                 Ok(())
             }
             MARTY_MAIN_RAM => copy_slice(machine.main_ram(), address, out),
@@ -1060,8 +1096,20 @@ impl Probe for MartySession {
                 space: AccessSpace::Architectural(space),
                 addresses,
                 kind,
-                ..
+                lanes,
+                phase,
+                value,
+                status,
+                action,
             } => {
+                if phase != AccessPhase::Post
+                    || lanes != 0
+                    || value.is_some()
+                    || status.is_some()
+                    || action != RuleAction::Stop
+                {
+                    return Err(DebugError::Unsupported);
+                }
                 let start = *addresses.start();
                 let end = *addresses.end();
                 if end < start {
