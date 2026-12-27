@@ -34,7 +34,7 @@ impl Registers {
     pub(crate) fn condition(&self, code: usize) -> bool {
         let flags = self.cr[1];
         let ge = (flags & N != 0) == (flags & V != 0);
-        let positive = match code & 14 {
+        let positive = match code & 0x0e {
             0 => flags & C != 0,
             2 => flags & (C | Z) == C,
             4 => flags & Z != 0,

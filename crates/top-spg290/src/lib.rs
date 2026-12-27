@@ -183,7 +183,7 @@ fn edge(phase: &mut u64, rate: u64) -> bool {
 }
 
 impl Spg290 {
-    /// Set all 40 external levels. Internal timer and GPIO levels are ORed in.
+    /// Combine the 40 external levels with the internal timer and GPIO requests.
     pub fn set_irqs(&mut self, sources: u64) {
         self.interrupts.external = sources & ((1 << 40) - 1);
     }
@@ -269,7 +269,7 @@ impl Spg290 {
         let mut count = limit
             .min((TICKS_PER_SECOND - self.pclk_phase).div_ceil(27_000_000))
             .min((TICKS_PER_SECOND - self.slow_phase).div_ceil(32_768));
-        if self.reset != Reset::None || (self.clocks[0] & 14 != 6 && self.pending() != 0) {
+        if self.reset != Reset::None || (self.clocks[0] & 0x0e != 6 && self.pending() != 0) {
             count = 1;
         } else if rate != 0 {
             count = count.min((TICKS_PER_SECOND - self.cpu_phase).div_ceil(rate));
@@ -301,7 +301,7 @@ impl Spg290 {
                 ..Edges::default()
             };
         }
-        if self.clocks[0] & 14 != 6 && self.pending() != 0 {
+        if self.clocks[0] & 0x0e != 6 && self.pending() != 0 {
             self.clocks[0] = 7;
         }
         let rate = self.cpu_hz();
@@ -393,7 +393,7 @@ impl Spg290 {
         match (address & !0xffff, offset) {
             (IRQ, 8) => self.interrupts.group = value & 255,
             (IRQ, 16..=28) => {
-                self.interrupts.ranks[(offset as usize - 16) / 4] = value & 0x00ff_ffff
+                self.interrupts.ranks[(offset as usize - 16) / 4] = value & 0x00ff_ffff;
             }
             (TIMER, _) => {
                 let index = (offset >> 12) as usize;
@@ -409,7 +409,7 @@ impl Spg290 {
                 }
             }
             (GPIO, 0x14..=0x20) => {
-                self.pins.tft[(offset as usize - 0x14) / 4] = value & 0x000f_ffff
+                self.pins.tft[(offset as usize - 0x14) / 4] = value & 0x000f_ffff;
             }
             (GPIO, 0x24) => self.pins.csi = value & 0x1fff_1fff,
             (GPIO, 0x28) => self.pins.pull = value & 0x1fff_1fff,

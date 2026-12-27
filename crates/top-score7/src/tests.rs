@@ -490,7 +490,7 @@ fn masked_irq_between_compacts_and_nested_nmi_restore_both_stacks() {
     retire(&mut cpu, &mut bus, Width::Compact);
     exception(cpu.clock(&mut bus, 6).unwrap(), Cause::Interrupt);
     assert_eq!((cpu.regs.pc, cpu.regs.cr[5]), (RESET + 0x260, RESET + 2));
-    assert_eq!(cpu.regs.cr[2], (6 << 18) | 20);
+    assert_eq!(cpu.regs.cr[2], (6 << 18) | 0x14);
     cpu.regs.cr[1] |= 7;
     cpu.request_nmi();
     exception(step(&mut cpu, &mut bus), Cause::Nmi);
