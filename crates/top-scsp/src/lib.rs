@@ -723,7 +723,7 @@ impl Stateful for Scsp {
 
     fn validate(scalars: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
         let ok = scalars.playback.iter().all(SlotState::valid)
-            && scalars.lfo.iter().all(Lfo::valid)
+            && scalars.lfo.iter().copied().all(Lfo::valid)
             && scalars.noise >> 17 == 0
             && scalars.reload.iter().all(|reload| reload >> 9 == 0);
         if ok {

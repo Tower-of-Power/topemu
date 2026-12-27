@@ -34,7 +34,7 @@ impl Lfo {
         remaining: 1,
     };
 
-    pub(crate) fn valid(&self) -> bool {
+    pub(crate) fn valid(self) -> bool {
         // A live frequency write can leave a longer interval in progress.
         (1..=interval(0)).contains(&self.remaining)
     }
