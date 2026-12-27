@@ -2,6 +2,7 @@
 //! One colour clock of the machine, in the order of ADR-0057 §4 (crate note 1).
 
 use top_aga::alice::Decision;
+use top_aga::beam::refresh_register;
 use top_aga::blit::ChipRam;
 use top_aga::regs::Reg;
 use top_aga::slot::Owner;
@@ -41,6 +42,12 @@ pub(crate) fn write_ram(block: &mut MemBlock, address: u32, bytes: &[u8]) {
 
 /// Runs one colour clock and returns who had its slot.
 pub(crate) fn step(machine: &mut Machine) -> Owner {
+    step_with_pixels(machine).0
+}
+
+/// Runs one colour clock and returns both the slot owner and the eight
+/// super-high-resolution `0x00RR_GGBB` pixels Lisa produced during it.
+pub(crate) fn step_with_pixels(machine: &mut Machine) -> (Owner, [u32; 8]) {
     // 1. Beam.
     let edge = machine.alice.begin(machine.board.fire & PEN_PIN != 0);
 
@@ -69,6 +76,7 @@ pub(crate) fn step(machine: &mut Machine) -> Owner {
         .blitter
         .clock(decision.blitter, &mut Ram(&mut machine.ram));
     machine.paula.run(1);
+    let pixels = machine.lisa.step_slot();
 
     // 6. Interrupts.
     let requests = machine.alice.interrupts(decision, finished);
@@ -88,7 +96,7 @@ pub(crate) fn step(machine: &mut Machine) -> Owner {
     let board = &mut machine.board;
     board.e_phase = (board.e_phase + 1) % E_CLOCK;
     board.next += machine.params.time().colour_clock();
-    decision.owner
+    (decision.owner, pixels)
 }
 
 /// Item 2: adapters, save chip, and what a line ends.
@@ -165,7 +173,16 @@ fn transfer(machine: &mut Machine, decision: Decision) -> (u32, Port) {
         }
         Owner::Disk => disk_word(machine, decision.slot),
         Owner::Processor => return machine.slot_access(),
-        Owner::Free | Owner::Refresh | Owner::Copper | Owner::CopperLost | Owner::Blitter => {}
+        Owner::Refresh => {
+            if let Some(strobe) = refresh_register(
+                decision.slot,
+                &machine.alice.counter,
+                machine.alice.totals(),
+            ) {
+                machine.lisa.write(strobe, 0);
+            }
+        }
+        Owner::Free | Owner::Copper | Owner::CopperLost | Owner::Blitter => {}
     }
     (0, Port::Long)
 }

@@ -234,7 +234,7 @@ macro_rules! instances {
         $visit!(board, Board, BOARD, BOARD_CHUNK, BOARD_VERSION);
         $visit!(cpu, Cpu, [1, 0, 0, 0], *b"M020", 1_u16);
         $visit!(alice, Alice, [2, 0, 0, 0], *b"ALIC", 2_u16);
-        $visit!(lisa, Lisa, [3, 0, 0, 0], *b"LISA", 1_u16);
+        $visit!(lisa, Lisa, [3, 0, 0, 0], *b"LISA", 2_u16);
         $visit!(paula, PaulaState, [4, 0, 0, 0], *b"PAUL", 1_u16);
         $visit!(cia_a, CiaState, [5, 1, 0, 0], *b"C852", 1_u16);
         $visit!(cia_b, CiaState, [5, 2, 0, 0], *b"C852", 1_u16);
@@ -333,6 +333,7 @@ impl Stateful for Machine {
             && steps % u64::from(E_CLOCK) == u64::from(s.board.e_phase)
             && s.board.fire | 0xC0 == 0xC0
             && s.alice.ntsc == (params.standard() == Standard::Ntsc)
+            && s.lisa.is_valid()
             && s.save_chip.chip.writing() == (s.save_chip.left > 0)
             && s.save_chip.left <= write_steps(params.time())
             && transfer_is_valid(s)

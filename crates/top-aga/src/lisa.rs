@@ -72,9 +72,10 @@
 //!
 //! In super-high-resolution pixels. Zero is the pixel at which the
 //! horizontal counter, in low-resolution pixels, is `2c - 6`, where `c` is
-//! the colour clock of the slot that carries the write. The zero point is
-//! derived here from the counter reset by the line strobe in slot `$01`; it
-//! only serves to keep every delay positive.
+//! the colour clock of the slot that carries the write. The zero point
+//! follows from the closing line strobe (`STREQU`, `STRVBL` or `STRHOR`) in
+//! the last slot of a line (`$E2` or `$E3`), which resets the counter 4
+//! colour clocks later at slot `$03`, keeping every delay positive.
 //!
 //! ```text
 //! delay  register                    what changes
@@ -117,6 +118,9 @@
 pub mod chip;
 pub mod collision;
 pub mod color;
+pub mod pipeline;
+#[cfg(test)]
+mod pipeline_tests;
 pub mod priority;
 pub mod shift;
 pub mod sprite;
@@ -270,9 +274,16 @@ impl Palette {
         Some(low | if transparent { 0x8000 } else { 0 })
     }
 
+    /// The table entry number (0 to 255) that `BANK` and a register number
+    /// select (quirk 2).
+    #[must_use]
+    pub fn index(bplcon3: u16, register: u8) -> u8 {
+        bank(bplcon3) * 32 + (register & 31)
+    }
+
     /// The entry that `BANK` and a register number select (quirk 2).
     fn slot(bplcon3: u16, index: u8) -> usize {
-        usize::from(bank(bplcon3)) * 32 + usize::from(index & 31)
+        usize::from(Self::index(bplcon3, index))
     }
 
     /// The 24-bit colour of table entry `index`, without the

@@ -98,12 +98,18 @@ impl Mode {
     /// The mode of `BPLCON0` and `BPLCON2`, by the table above.
     #[must_use]
     pub fn new(bplcon0: u16, bplcon2: u16) -> Self {
+        Self::with_ehb(bplcon0, plane_count(bplcon0) == 6 && bplcon2 & KILLEHB == 0)
+    }
+
+    /// The mode of `BPLCON0` with a separately delayed extra-half-brite state.
+    #[must_use]
+    pub fn with_ehb(bplcon0: u16, ehb: bool) -> Self {
         let planes = plane_count(bplcon0);
         if bplcon0 & HAM != 0 {
             if planes >= 7 { Self::Ham8 } else { Self::Ham6 }
         } else if bplcon0 & DPF != 0 {
             Self::Dual
-        } else if planes == 6 && bplcon2 & KILLEHB == 0 {
+        } else if ehb {
             Self::HalfBrite
         } else {
             Self::Indexed
@@ -157,9 +163,21 @@ impl Look {
     /// Decodes the registers.
     #[must_use]
     pub fn new(bplcon0: u16, bplcon2: u16, bplcon3: u16, bplcon4: u16) -> Self {
+        Self::with_ehb(
+            bplcon0,
+            bplcon2,
+            bplcon3,
+            bplcon4,
+            plane_count(bplcon0) == 6 && bplcon2 & KILLEHB == 0,
+        )
+    }
+
+    /// Decodes the registers with a separately delayed extra-half-brite flag.
+    #[must_use]
+    pub fn with_ehb(bplcon0: u16, bplcon2: u16, bplcon3: u16, bplcon4: u16, ehb: bool) -> Self {
         let [mask, _] = bplcon4.to_be_bytes();
         Self {
-            mode: Mode::new(bplcon0, bplcon2),
+            mode: Mode::with_ehb(bplcon0, ehb),
             second_in_front: bplcon2 & PF2PRI != 0,
             offset: match (bplcon3 >> 10) & 7 {
                 0 => 0,
@@ -178,35 +196,49 @@ impl Look {
         }
     }
 
-    /// The colour of `pixel`, `0x00RR_GGBB`. `held` is the colour of the pixel
-    /// before it and becomes that of this one, in every mode, so that HAM can
-    /// start anywhere in a line.
-    pub fn color(self, pixel: u8, palette: &Palette, held: &mut u32) -> u32 {
+    /// The colour of `pixel`, `0x00RR_GGBB`, looking up palette entries
+    /// through `rgb`. `held` is the colour of the pixel before it and becomes
+    /// that of this one, in every mode, so that HAM can start anywhere in a
+    /// line.
+    pub fn color_with(self, pixel: u8, mut rgb: impl FnMut(u8) -> u32, held: &mut u32) -> u32 {
         let entry = self.mask
             ^ match self.mode {
                 Mode::Dual => self.dual(pixel),
                 _ => pixel,
             };
         *held = match self.mode {
-            Mode::Indexed | Mode::Dual => palette.rgb(entry),
-            Mode::HalfBrite if entry & 0x20 == 0 => palette.rgb(entry),
-            Mode::HalfBrite => (palette.rgb(entry & 0x1F) >> 1) & 0x007F_7F7F,
+            Mode::Indexed | Mode::Dual => rgb(entry),
+            Mode::HalfBrite if entry & 0x20 == 0 => rgb(entry),
+            Mode::HalfBrite => (rgb(entry & 0x1F) >> 1) & 0x007F_7F7F,
             Mode::Ham6 => match (entry >> 4) & 3 {
-                0 => palette.rgb(entry),
+                0 => rgb(entry),
                 code => modify(*held, code, (entry & 0x0F) * 0x11, 0),
             },
             Mode::Ham8 => match entry & 3 {
-                0 => palette.rgb(entry >> 2),
+                0 => rgb(entry >> 2),
                 code => modify(*held, code, entry & 0xFC, 3),
             },
         };
         *held
     }
 
+    /// The colour of `pixel`, `0x00RR_GGBB`. `held` is the colour of the pixel
+    /// before it and becomes that of this one, in every mode, so that HAM can
+    /// start anywhere in a line.
+    pub fn color(self, pixel: u8, palette: &Palette, held: &mut u32) -> u32 {
+        self.color_with(pixel, |entry| palette.rgb(entry), held)
+    }
+
+    /// The colour of the border from an already resolved background colour
+    /// (quirk 2).
+    pub fn border_with(rgb0: u32, held: &mut u32) -> u32 {
+        *held = rgb0;
+        *held
+    }
+
     /// The colour of the border, which HAM keeps for the first pixel of the
     /// window (quirk 2).
     pub fn border(palette: &Palette, held: &mut u32) -> u32 {
-        *held = palette.rgb(0);
-        *held
+        Self::border_with(palette.rgb(0), held)
     }
 }

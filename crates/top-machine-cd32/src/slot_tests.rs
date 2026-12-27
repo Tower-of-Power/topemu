@@ -433,9 +433,19 @@ fn run_plane_line(fmode: u16, ddfstop: u16, start_ptr: u16, modulo: u16) -> (Vec
         write_register(machine, reg, value);
     }
     let mut fetched = Vec::new();
+    let mut pending_samples: Vec<u8> = Vec::new();
     until(machine, |machine, owner| {
+        for remaining in &mut pending_samples {
+            *remaining -= 1;
+            if *remaining == 0 {
+                fetched.push(machine.lisa.shifters.data[0]);
+            }
+        }
+        pending_samples.retain(|&remaining| remaining > 0);
         if owner == Owner::Plane(0) {
-            fetched.push(machine.lisa.shifters.data[0]);
+            // BPL1DAT lands in Lisa's shifters after DELAY_BPL_DATA = 16 SHRES
+            // pixels (two colour clocks).
+            pending_samples.push(2);
         }
         position(machine) == (0x82, 0x10)
     });
@@ -585,4 +595,118 @@ fn sixty_four_pixel_and_double_cas_sprites_follow_fmode_alignment() {
     until(machine, |machine, _| position(machine) == (0x3C, 0x50));
     assert_eq!(machine.lisa.sprites.data_a[0], 0x1357_1357_0000_0000);
     assert_eq!(machine.lisa.sprites.data_b[0], 0xACE0_ACE0_0000_0000);
+}
+
+/// Copper mid-line colour and control writes render at exact R-5 pixel delays
+/// on both PAL (227 clocks) and NTSC (alternating 227/228 clocks), while Lisa's
+/// horizontal counter stays locked to `2c - 6` low-resolution pixels.
+#[test]
+fn copper_midline_color_and_control_writes_land_at_r5_pixel_boundaries() {
+    use top_aga::lisa::pipeline::{
+        DELAY_BPLAM, DELAY_COLOR, DELAY_EHB, DELAY_SPRITE_BANK, WriteKind,
+    };
+    use top_aga::lisa::{BPLCON3_RESET, KILLEHB, LOCT};
+
+    for standard in [Standard::Pal, Standard::Ntsc] {
+        let machine = &mut console(standard);
+        // Active line $50: wait for H=$46, change COLOR00 high+low, BPLCON4, BPLCON2.
+        let (end_hi, end_lo) = Instruction::END;
+        let list = [
+            0x5047,
+            0xFFFE, // WAIT V=$50, H=$46
+            Reg::color(0).offset(),
+            0x0F00, // COLOR00 high -> 0x00FF_0000
+            Reg::BPLCON3.offset(),
+            BPLCON3_RESET | LOCT,
+            Reg::color(0).offset(),
+            0x0123, // COLOR00 low -> 0x00F1_0203
+            Reg::BPLCON4.offset(),
+            0x4021, // ESPRM=2 at +6, BPLAM=0x40 at +14
+            Reg::BPLCON2.offset(),
+            KILLEHB, // control[2] at +16, EHB kill at +18
+            end_hi,
+            end_lo,
+        ];
+        store(machine, LIST, &list);
+        for (reg, value) in [
+            (Reg::COP1LCH, 0),
+            (Reg::COP1LCL, 0x1000),
+            (Reg::BPLCON0, 0x6000),
+            (Reg::DMACON, SET_CLR | DMAEN | COPEN),
+            (Reg::COPJMP1, 0),
+        ] {
+            write_register(machine, reg, value);
+        }
+
+        // Advance to line $50 slot $03 (counter == 6) and check counter alignment.
+        until(machine, |machine, _| position(machine) == (0x50, 0x06));
+        assert_eq!(machine.lisa.counter, 8);
+
+        // Record every pixel of the active middle of line $50 together with the
+        // exact start-of-slot Lisa counter of each Copper write.
+        let mut line_pixels = Vec::new();
+        let mut writes = Vec::new();
+        let mut bplcon4_bank_at = None;
+        let mut bplcon4_bplam_at = None;
+        let mut ehb_killed_at = None;
+        let start_h = machine.lisa.counter;
+
+        for _ in 0..120 {
+            let h_before = machine.lisa.counter;
+            let (owner, pixels) = step_with_pixels(machine);
+            if let Some(last) = (owner == Owner::Copper)
+                .then(|| machine.lisa.pipeline.active().last())
+                .flatten()
+                .filter(|entry| entry.elapsed == 8)
+            {
+                writes.push((last.kind, h_before));
+            }
+            line_pixels.extend_from_slice(&pixels);
+            if bplcon4_bank_at.is_none() && (machine.lisa.control[4] & 0x00FF) == 0x0021 {
+                bplcon4_bank_at = Some(h_before);
+            }
+            if bplcon4_bplam_at.is_none() && (machine.lisa.control[4] & 0xFF00) == 0x4000 {
+                bplcon4_bplam_at = Some(h_before);
+            }
+            if ehb_killed_at.is_none() && !machine.lisa.ehb() {
+                ehb_killed_at = Some(h_before);
+            }
+        }
+
+        // Five Copper writes: COLOR00 hi, BPLCON3, COLOR00 lo, BPLCON4, BPLCON2.
+        assert_eq!(
+            writes.iter().map(|&(kind, _)| kind).collect::<Vec<_>>(),
+            [
+                WriteKind::Color,
+                WriteKind::BplCon3,
+                WriteKind::Color,
+                WriteKind::BplCon4,
+                WriteKind::BplCon2,
+            ]
+        );
+        let idx = |h: u16| usize::from(h - start_h);
+        let c0_hi = idx(writes[0].1) + usize::from(DELAY_COLOR);
+        let c0_lo = idx(writes[2].1) + usize::from(DELAY_COLOR);
+        assert_eq!(line_pixels[c0_hi - 1], 0x0000_0000);
+        assert_eq!(line_pixels[c0_hi], 0x00FF_0000);
+        assert_eq!(line_pixels[c0_lo - 1], 0x00FF_0000);
+        assert_eq!(line_pixels[c0_lo], 0x00F1_0203);
+
+        // BPLCON4 sprite bank (delay 6) lands in the write's own colour clock,
+        // BPLAM (delay 14) one slot later, and KILLEHB (delay 18) two slots later.
+        let slot_of = |delay: u8| u16::from(delay / 8) * 8;
+        assert_eq!(
+            bplcon4_bank_at,
+            Some(writes[3].1 + slot_of(DELAY_SPRITE_BANK))
+        );
+        assert_eq!(bplcon4_bplam_at, Some(writes[3].1 + slot_of(DELAY_BPLAM)));
+        assert_eq!(ehb_killed_at, Some(writes[4].1 + slot_of(DELAY_EHB)));
+
+        // Verify horizontal counter wraps cleanly across subsequent lines (including
+        // NTSC alternating 227- and 228-clock lines).
+        until(machine, |machine, _| position(machine) == (0x52, 0x06));
+        assert_eq!(machine.lisa.counter, 8);
+        until(machine, |machine, _| position(machine) == (0x53, 0x06));
+        assert_eq!(machine.lisa.counter, 8);
+    }
 }

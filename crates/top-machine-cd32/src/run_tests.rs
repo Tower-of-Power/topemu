@@ -400,3 +400,190 @@ fn wide_fmode_dma_restores_deterministically_across_a_state_file() {
         assert_eq!(copy.alice.sprites.pointer[0], 0x2030);
     }
 }
+
+/// Cutting a run while Lisa has in-flight colour and control writes in its
+/// pipeline restores both the exact pixel transition and subsequent machine
+/// state deterministically on PAL and NTSC.
+#[test]
+fn midline_lisa_pipeline_restores_deterministically_across_state_file() {
+    use top_aga::lisa::{BPLCON3_RESET, KILLEHB, LOCT};
+    use top_paula::SET_CLR;
+
+    for standard in [Standard::Pal, Standard::Ntsc] {
+        let mut machine = console(standard);
+        let (end_hi, end_lo) = top_aga::copper::Instruction::END;
+        store(
+            &mut machine,
+            0x1000,
+            &[
+                0x4041,
+                0xFFFE,
+                Reg::color(0).offset(),
+                0x0A50,
+                Reg::BPLCON3.offset(),
+                BPLCON3_RESET | LOCT,
+                Reg::color(0).offset(),
+                0x0123,
+                Reg::BPLCON4.offset(),
+                0x8032,
+                Reg::BPLCON2.offset(),
+                KILLEHB,
+                end_hi,
+                end_lo,
+            ],
+        );
+        for (reg, value) in [
+            (Reg::COP1LCH, 0),
+            (Reg::COP1LCL, 0x1000),
+            (Reg::BPLCON0, 0x6000),
+            (Reg::DMACON, SET_CLR | DMAEN | COPEN),
+            (Reg::COPJMP1, 0),
+        ] {
+            write_register(&mut machine, reg, value);
+        }
+
+        // Stop on the first step in line $40 that leaves an in-flight COLOR00
+        // write inside Lisa's pipeline.
+        for _ in 0..313 * 228 {
+            slot::step(&mut machine);
+            if machine.alice.counter.line == 0x40
+                && !machine.lisa.pipeline.is_empty()
+                && machine.lisa.palette.rgb(0) == 0x00AA_5500
+            {
+                break;
+            }
+        }
+        assert!(!machine.lisa.pipeline.is_empty());
+        assert_eq!(machine.lisa.visible_rgb(0), 0);
+
+        let mut copy = restored(&machine, standard);
+        let mut pixels_first = Vec::new();
+        let mut pixels_second = Vec::new();
+        for _ in 0..32 {
+            let (o1, p1) = slot::step_with_pixels(&mut machine);
+            let (o2, p2) = slot::step_with_pixels(&mut copy);
+            assert_eq!(o1, o2);
+            assert_eq!(p1, p2);
+            pixels_first.extend_from_slice(&p1);
+            pixels_second.extend_from_slice(&p2);
+        }
+        assert_eq!(pixels_first, pixels_second);
+        assert!(pixels_first.contains(&0x00AA_5500));
+        assert!(pixels_first.contains(&0x00A1_5203));
+        assert_eq!(copy.lisa.control[4], 0x8032);
+        assert!(!copy.lisa.ehb());
+        assert_eq!(hashes(&machine), hashes(&copy));
+    }
+}
+
+/// Full `cd32_save_file` / `cd32_load_file` round-trip while Lisa holds an
+/// in-flight `COLOR00` write in its pipeline, driven by a real 68EC020 program.
+#[test]
+fn in_flight_lisa_pipeline_round_trips_through_state_file() {
+    let make_image = |standard| {
+        let mut image = launch(standard);
+        program(
+            &mut image,
+            0x100,
+            &[
+                0x50F9, 0x00DF, 0xF180, // ST COLOR00 -> 0xFFFF (0x00FF_FFFF)
+                0x50F9, 0x00DF, 0xF10C, // ST BPLCON4 -> 0xFFFF
+                0x4E72, 0x2700, // STOP #$2700
+            ],
+        );
+        image
+    };
+    for standard in [Standard::Pal, Standard::Ntsc] {
+        let mut first = Cd32::power_on(make_image(standard), INSTANCE).unwrap();
+        let clock = first.machine().time().colour_clock();
+        let mut cut_step = 0_u64;
+        for step_index in 1..=120_u64 {
+            run(&mut first, Time::cd32(step_index * clock));
+            if !first.machine().lisa().pipeline.is_empty()
+                && first.machine().lisa().palette.rgb(0) == 0x00FF_FFFF
+            {
+                cut_step = step_index;
+                break;
+            }
+        }
+        assert_ne!(cut_step, 0);
+        assert_eq!(first.machine().lisa().visible_rgb(0), 0);
+
+        let mut scratch = first.state_scratch();
+        let (bytes, entries) = first.cd32_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; bytes];
+        let length = first.cd32_save_file(&mut file, &mut scratch).unwrap();
+
+        let mut second = Cd32::power_on(make_image(standard), INSTANCE).unwrap();
+        second
+            .cd32_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
+            .unwrap();
+        assert_eq!(
+            second.machine().lisa().pipeline,
+            first.machine().lisa().pipeline
+        );
+        assert_eq!(second.machine().lisa().visible_rgb(0), 0);
+
+        let end = Time::cd32((cut_step + 40) * clock);
+        run(&mut first, end);
+        run(&mut second, end);
+        assert_eq!(hashes(first.machine()), hashes(second.machine()));
+        assert_eq!(second.machine().lisa().visible_rgb(0), 0x00FF_FFFF);
+        assert_eq!(second.machine().lisa().control[4], 0xFFFF);
+        assert!(second.machine().cpu().registers.stopped);
+    }
+}
+
+/// Short programmed lines (`HTOTAL` 0 to 3) produce overlapping closing line
+/// strobes within Lisa's 32-SHRES-pixel reset delay; every counter reset and
+/// `Window::begin_line` fires and survives savestate restoration.
+#[test]
+fn short_programmed_lines_preserve_overlapping_lisa_resets_across_restore() {
+    use top_aga::beam::VARBEAMEN;
+    use top_aga::counter::PAL;
+
+    for htotal in 0_u16..=3 {
+        let period = usize::from(htotal) + 1;
+        let mut machine = console(Standard::Pal);
+        write_register(&mut machine, Reg::HTOTAL, htotal);
+        write_register(&mut machine, Reg::BEAMCON0, VARBEAMEN | PAL);
+        // Run past the 8-bit horizontal wrap and several short lines so the
+        // line-reset shift mask reaches steady state.
+        for _ in 0..300 {
+            slot::step(&mut machine);
+        }
+        assert!(u16::from(machine.alice.counter.clock) <= htotal);
+        assert_ne!(machine.lisa.line_reset, 0);
+        if htotal < 3 {
+            assert!(
+                machine.lisa.line_reset.count_ones() >= 2,
+                "htotal {htotal} mask {:#x}",
+                machine.lisa.line_reset
+            );
+        }
+
+        let mut copy = restored(&machine, Standard::Pal);
+        let mut resets = 0_usize;
+        let span = 4 * period;
+        for _ in 0..span {
+            machine.lisa.window.planes = true;
+            copy.lisa.window.planes = true;
+            slot::step(&mut machine);
+            slot::step(&mut copy);
+            assert_eq!(machine.lisa.counter, copy.lisa.counter);
+            assert_eq!(machine.lisa.line_reset, copy.lisa.line_reset);
+            assert_eq!(machine.lisa.window.planes, copy.lisa.window.planes);
+            assert!(
+                usize::from(machine.lisa.counter) <= period * 8,
+                "htotal {htotal} counter {}",
+                machine.lisa.counter
+            );
+            if !machine.lisa.window.planes {
+                assert_eq!(machine.lisa.counter, 8);
+                resets += 1;
+            }
+        }
+        assert_eq!(resets, 4, "htotal {htotal}");
+        assert_eq!(hashes(&machine), hashes(&copy));
+    }
+}

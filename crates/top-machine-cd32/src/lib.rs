@@ -83,7 +83,7 @@
 //!
 //! # What is not written yet
 //!
-//! - Picture (tickets L-12, L-15) and sound output (M-8).
+//! - Picture output (ticket L-15) and sound output (M-8).
 //! - Remaining instruction dispatch and general bus faults in the CPU.
 //! - The drive and the interrupt of Akiko (K series), the keyboard and the
 //!   expansion connector.
@@ -125,6 +125,6 @@ pub use top_cd32::port::{Device, Held, direction};
 pub use top_cd32::{MACHINE_TAG, Standard, firmware};
 
 /// Epoch of machine behaviour for savestate compatibility (ADR-0057 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 3;
+pub const BEHAVIOUR_EPOCH: u16 = 4;
 /// Revision of the order of a step (ADR-0057 §4).
 pub const TIE_REVISION: u16 = 1;
