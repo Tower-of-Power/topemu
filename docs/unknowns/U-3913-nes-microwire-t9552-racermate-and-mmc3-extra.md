@@ -20,24 +20,30 @@ numbered references below match each linked module header.
 
 - [T9552 4.5](../../crates/top-cart/src/nes/tier2/t9552.rs) [2] documents
   `$5000` power-on as `0` and `$5000 = 2` as ROM order, but does not confirm
-  whether console reset clears `$5000` or leaves it latched. Clear only MMC3
-  IRQ state on M2-only reset and retain the `$5000` latch; fixed banks `$3E`
-  and `$3F` stay invariant across all four PRG patterns.
+  whether console reset clears `$5000`, whether `$5000` aliases interact with
+  PRG-RAM, or whether CHR-RAM boards exist. Clear only MMC3 IRQ state on
+  M2-only reset and retain the `$5000` latch; fixed banks `$3E` and `$3F` stay
+  invariant across all four PRG patterns.
 - [PEC-9588 / cy2000-3 (164) and YC-03-09 (558)](../../crates/top-cart/src/nes/tier2/microwire_93c66.rs)
   [2, 3, 5] document 93C66 `ORG = GND` commands and `$5500` readback polarity
   but not the exact M2 write-busy polling delay or `$5500` behaviour without an
-  EEPROM. Complete `WRITE`, `ERASE`, `WRAL` and `ERAL` immediately so `DO = 1`
-  (ready), ignore the unpopulated second EEPROM CS bit on 164, return open bus
-  on `$5500` when no 93C66 is populated on 558, and clear banking registers on
+  EEPROM. On 558, the wiki ASCII bit diagram (`.... .AB.`) conflicts with its
+  prose (`$5300.0` swap, `$5300.2` PRG A15/A16, `$07` dump register); follow
+  the prose and shared 162/163 ASIC bit layout. Complete `WRITE`, `ERASE`,
+  `WRAL` and `ERAL` immediately on the 8th data clock so `DO = 1` (ready),
+  ignore the unpopulated second EEPROM CS bit on 164, return open bus on
+  `$5500` when no 93C66 is populated on 558, and clear banking registers on
   reset while retaining EEPROM contents and `EWEN`. Apply 1 bpp substitution
   on 164 to both PPU reads and writes as on PEC-586.
 - [RacerMate Challenge II (168)](../../crates/top-cart/src/nes/tier2/racermate.rs)
   [2] reports five reworked production boards using `D2` rather than the
   original `A7` trace for IRQ disable and RAM unlock, and documents the
   exercise-bike peripheral separately. Model `D2` as the control bit, return the
-  low PPU address byte on protected battery CHR-RAM reads, keep RAM protection
-  across console reset, and restart the M2 IRQ counter enabled at zero. The
-  exercise-bike expansion device (`0x2C`) remains unimplemented.
+  low PPU address byte on protected battery CHR-RAM reads (gating the entire
+  battery-backed region, including U1 under the J1+J4 64 KiB battery jumper),
+  keep RAM protection across console reset, and restart the M2 IRQ counter
+  enabled at zero. The exercise-bike expansion device (`0x2C`) remains
+  unimplemented.
 - [Waixing 178.1](../../crates/top-cart/src/nes/tier2/waixing.rs) documents
   the `$5000-$5FFF` IR sensor read bit and `$6000-$7FFF` bit-7 IRQ enable
   (set at power-on) without a live IR peripheral or reset rule. Return bit 0

@@ -381,7 +381,7 @@ fn mapper_206_submapper_1_requires_32_kib_and_other_submappers_stay_refused() {
 
 #[test]
 fn mapper_4_refuses_unknown_submappers() {
-    for submapper in [2, 5, 15] {
+    for submapper in [2, 6, 15] {
         assert!(matches!(
             System::<Nes>::nes_power_on_ines(
                 NesConfig::ntsc(), &image(4, submapper, true, 0), INSTANCE
