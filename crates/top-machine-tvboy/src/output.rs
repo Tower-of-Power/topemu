@@ -123,7 +123,7 @@ impl FieldTarget {
         })
     }
 
-    pub(crate) fn finish<'a>(self, cut: Time, writer: FieldWriter<'a>) -> Option<Field<'a>> {
+    pub(crate) fn finish(self, cut: Time, writer: FieldWriter<'_>) -> Option<Field<'_>> {
         if cut != self.target || Self::next(Time::pcfx(self.start))? != self {
             return None;
         }
