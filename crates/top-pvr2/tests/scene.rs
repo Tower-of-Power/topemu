@@ -128,6 +128,34 @@ fn object_list_follows_its_links() {
 }
 
 #[test]
+fn inspection_and_drawing_share_the_word_cursor_and_polygon_keys() {
+    let jump = 0xE000_0000 | (LISTS + 32);
+    let strip = (0b10_0101 << 25) | 0x20_0010;
+    let triangles = 0x8360_0000;
+    let quads = 0xA260_0010;
+    let memory = Memory::new(&[
+        (LISTS, &[strip, 0xC000_0000, jump]),
+        (LISTS + 32, &[triangles, quads, END, strip]),
+    ]);
+    let scene = memory.snapshot(Registers::default());
+    let mut list = scene.objects(ListPointer(LISTS));
+    assert_eq!(list.next(), Some(ObjectEntry::parse(strip)));
+    let (at, raw, code) = list.next_word().unwrap();
+    assert_eq!((at, raw), (LISTS + 4, 0xC000_0000));
+    assert_eq!(code, ObjectEntry::Undocumented(raw));
+    assert_eq!(list.next_word().unwrap().1, jump);
+    assert_eq!(list.next(), Some(ObjectEntry::parse(triangles)));
+    assert_eq!(list.next_word().unwrap().0, LISTS + 36);
+    assert_eq!(list.next_word().unwrap().1, END);
+    assert_eq!(list.next(), None);
+    for raw in [strip, triangles, quads, jump, 0xC000_0000, END] {
+        let primitives = scene.primitives(ObjectEntry::parse(raw));
+        let keys = primitives.clone().keys();
+        assert!(keys.eq(primitives.map(|polygon| (polygon.tag, polygon.quad))));
+    }
+}
+
+#[test]
 fn walks_without_an_end_stop() {
     let link = 0xE000_0000 | LISTS;
     let memory = Memory::new(&[(LISTS, &[0x8020_0000, link])]);

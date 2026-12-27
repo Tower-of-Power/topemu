@@ -15,6 +15,7 @@ use top_time::civil::CivilTime;
 use super::*;
 
 mod debug;
+mod graphics;
 mod vmu;
 
 const RETAIN: RunControl = RunControl {
@@ -80,10 +81,19 @@ const OFFSETS: [u32; 9] = [
 
 /// Stores longwords, then sleeps.
 fn program(stores: &[(u32, u32)]) -> Box<[u8]> {
+    program_with_bursts(stores, &[])
+}
+
+/// After the scalar stores, send each complete unit through store queue 0.
+/// The caller programs QACR0 with the destination area.
+fn program_with_bursts(stores: &[(u32, u32)], units: &[[u32; 8]]) -> Box<[u8]> {
     const POOL: usize = 0x300;
     let mut rom = vec![0; 0x20_0000];
     let mut code = Vec::new();
-    for (n, &(address, value)) in stores.iter().enumerate() {
+    let bursts = units
+        .iter()
+        .flat_map(|unit| (0xE000_0000_u32..).step_by(4).zip(*unit));
+    for (n, (address, value)) in stores.iter().copied().chain(bursts).enumerate() {
         for (register, word) in [(0, value), (1, address)] {
             let place = POOL + 8 * n + 4 * register;
             rom[place..place + 4].copy_from_slice(&word.to_le_bytes());
@@ -92,6 +102,9 @@ fn program(stores: &[(u32, u32)]) -> Box<[u8]> {
             code.push(0xD000 | u16::try_from(register).unwrap() << 8 | distance);
         }
         code.push(0x2102); // mov.l r0,@r1
+        if n >= stores.len() && address == 0xE000_001C {
+            code.push(0x0183); // pref @r1
+        }
     }
     code.extend([0x001B, 0xAFFD, 0x0009]); // sleep; bra to it; nop
     assert!(2 * code.len() <= POOL);

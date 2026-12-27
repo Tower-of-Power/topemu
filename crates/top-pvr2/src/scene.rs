@@ -34,7 +34,7 @@
 //! See the crate root.
 
 use top_pvr2_format::bit;
-use top_pvr2_format::region::{ListPointer, ObjectEntry, RegionEntry};
+pub use top_pvr2_format::region::{ListPointer, ObjectEntry, RegionEntry, TILE_PIXELS};
 use top_pvr2_format::texture::{SIZE, view32_to_view64};
 
 /// Words in the texture memory.
@@ -194,6 +194,12 @@ impl<'a> Regions<'a> {
     pub(crate) const fn position(&self) -> (u32, u32) {
         (self.next, self.left)
     }
+
+    /// Byte address of the next header on the 32-bit path, before mirroring.
+    #[must_use]
+    pub const fn address(&self) -> u32 {
+        self.next
+    }
 }
 
 impl Iterator for Regions<'_> {
@@ -225,20 +231,38 @@ pub struct Objects<'a> {
     left: u32,
 }
 
+impl Objects<'_> {
+    /// Advance one word, including links, the end marker and unknown codes.
+    /// Returns its 32-bit path byte address, raw word and interpretation.
+    /// This and the drawing iterator share the cursor and walk limit.
+    ///
+    /// # Panics
+    /// When the memory of the snapshot is shorter than 8 MiB.
+    pub fn next_word(&mut self) -> Option<(u32, u32, ObjectEntry)> {
+        self.left = self.left.checked_sub(1)?;
+        let address = self.next;
+        let word = self.snapshot.word(address);
+        let entry = ObjectEntry::parse(word);
+        self.next = address.wrapping_add(4);
+        match entry {
+            ObjectEntry::Link {
+                end_of_list: true, ..
+            } => self.left = 0,
+            ObjectEntry::Link { next, .. } => self.next = next,
+            _ => {}
+        }
+        Some((address, word, entry))
+    }
+}
+
 impl Iterator for Objects<'_> {
     type Item = ObjectEntry;
 
     fn next(&mut self) -> Option<ObjectEntry> {
         loop {
-            self.left = self.left.checked_sub(1)?;
-            let entry = ObjectEntry::parse(self.snapshot.word(self.next));
-            self.next = self.next.wrapping_add(4);
+            let (_, _, entry) = self.next_word()?;
             match entry {
-                ObjectEntry::Link {
-                    end_of_list: true, ..
-                } => self.left = 0,
-                ObjectEntry::Link { next, .. } => self.next = next,
-                ObjectEntry::Undocumented(_) => {}
+                ObjectEntry::Link { .. } | ObjectEntry::Undocumented(_) => {}
                 _ => return Some(entry),
             }
         }
