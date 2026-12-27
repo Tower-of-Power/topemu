@@ -534,6 +534,8 @@ pub enum SourceId {
     /// FM Towns Marty output control, after its palettes, as RGB888
     /// (ADR-0055 §6).
     MartyVideo = 36,
+    /// Amiga CD32 Lisa output, RGB888 (ADR-0057 §6).
+    AgaLisa = 37,
     /// Bandai `WonderSwan` panel: a 12-bit colour, or a grey level of the
     /// monochrome chip in all three components (ADR-0051 §3).
     WswanLcd = 38,
@@ -566,6 +568,7 @@ impl SourceId {
             | Self::PippinVideo
             | Self::DcHolly
             | Self::MartyVideo
+            | Self::AgaLisa
             | Self::SaturnVdp2 => PixelLayout::Rgb888,
             Self::VbVip | Self::OdysseySummer => PixelLayout::Light,
             Self::MegaDrive
@@ -863,15 +866,23 @@ impl<'a> FieldWriter<'a> {
         let n = u16::try_from(c.len()).ok()?;
         let end = self.nc.checked_add(c.len())?;
         let dst = self.codes.get_mut(self.nc..end)?;
-        let same_line = self.nl > 0 && self.lines[self.nl - 1].raster == s.raster;
-        let origin = if same_line {
-            self.lines[self.nl - 1].origin
-        } else {
-            line_origin.unwrap_or(s.start)
+        // A programmed beam can emit the same raster twice in succession
+        // (ADR-0005 §2.1). An explicit origin distinguishes the two rows.
+        let previous = self.lines[..self.nl]
+            .last()
+            .filter(|line| line.raster == s.raster);
+        let (same_line, origin) = match (previous, line_origin) {
+            (Some(line), Some(origin)) if origin != line.origin => {
+                let last = self.spans[..self.ns].last()?;
+                let elapsed = origin.checked_sub(line.origin)?.checked_sub(last.start)?;
+                if elapsed < last.period.checked_mul(u64::from(last.count))? {
+                    return None;
+                }
+                (false, origin)
+            }
+            (Some(line), _) => (true, line.origin),
+            (None, _) => (false, line_origin.unwrap_or(s.start)),
         };
-        if line_origin.is_some_and(|line_origin| line_origin != origin) {
-            return None;
-        }
         let start = s.start.checked_sub(origin)?;
         let merge = self.spans[..self.ns]
             .last()
@@ -1255,6 +1266,34 @@ mod tests {
             vec![SourceSpan::default(); spans],
             vec![PixelCode(0); codes],
         )
+    }
+
+    #[test]
+    fn consecutive_equal_rasters_keep_distinct_physical_origins() {
+        let (mut lines, mut spans, mut codes) = arenas(2, 2, 4);
+        let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        let span = |start| Span {
+            raster: 0,
+            start,
+            period: 2,
+        };
+        writer.raster_span(100, span(102), &[PixelCode(1)]);
+        writer.raster_span(100, span(104), &[PixelCode(2)]);
+        let prefix = writer.prefix();
+        for invalid in [99, 101, 105] {
+            writer.raster_span(invalid, span(106), &[PixelCode(3)]);
+            assert!(!writer.prefix().complete());
+            writer.resume(prefix);
+        }
+        writer.raster_span(106, span(106), &[PixelCode(3)]);
+        writer.span(span(108), &[PixelCode(4)]);
+        let field = writer.finish(INFO);
+        assert!(field.digest().is_some());
+        assert_eq!(field.lines.len(), 2);
+        assert_eq!((field.lines[0].origin, field.lines[1].origin), (100, 106));
+        assert_eq!(field.spans.len(), 2);
+        assert_eq!((field.spans[0].start, field.spans[0].count), (2, 2));
+        assert_eq!((field.spans[1].start, field.spans[1].count), (0, 2));
     }
 
     #[test]
@@ -1744,7 +1783,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 38] = [
+        const SOURCES: [SourceId; 39] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1781,6 +1820,7 @@ mod tests {
             SourceId::PippinVideo,
             SourceId::DcHolly,
             SourceId::MartyVideo,
+            SourceId::AgaLisa,
             SourceId::WswanLcd,
             SourceId::SaturnVdp2,
         ];
@@ -1795,7 +1835,7 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 38, 39
+                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39
             ]
         );
     }
@@ -1836,6 +1876,8 @@ mod tests {
             (SourceId::DcHolly, 0xa300_0000),
             (SourceId::MartyVideo, 0x2412_3456),
             (SourceId::MartyVideo, 0xa400_0000),
+            (SourceId::AgaLisa, 0x2512_3456),
+            (SourceId::AgaLisa, 0xa500_0000),
             (SourceId::WswanLcd, 0x2600_0fff),
             (SourceId::SaturnVdp2, 0x2712_3456),
             (SourceId::SaturnVdp2, 0xa700_0000),

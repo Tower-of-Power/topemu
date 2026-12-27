@@ -170,6 +170,23 @@ impl BeamWrite {
         vertical: false,
         value: 0,
     };
+
+    /// Apply a pending write after the counters move (quirk 1).
+    fn advance(&mut self, counter: &mut Counter) -> bool {
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        if self.left != 0 {
+            return false;
+        }
+        if self.vertical {
+            counter.write_vposw(self.value);
+        } else {
+            counter.write_vhposw(self.value);
+        }
+        true
+    }
 }
 
 impl Default for BeamWrite {
@@ -314,6 +331,20 @@ impl Alice {
         }
     }
 
+    /// Beam positions at successive calls to [`Self::begin`] if there are no
+    /// further writes. A write already in flight still takes effect.
+    pub fn projected_beam(&self) -> impl Iterator<Item = (Counter, Edge)> {
+        let totals = self.totals();
+        let lace = self.bplcon0[0] & LACE != 0;
+        let mut counter = self.counter;
+        let mut write = self.beam_write;
+        core::iter::from_fn(move || {
+            let edge = counter.step(totals, lace);
+            write.advance(&mut counter);
+            Some((counter, edge))
+        })
+    }
+
     /// Moves the beam to the next colour clock. `pen_pin` is the level of the
     /// light-pen pin.
     pub fn begin(&mut self, pen_pin: bool) -> Edge {
@@ -324,18 +355,7 @@ impl Alice {
 
         let totals = self.totals();
         let edge = self.counter.step(totals, self.bplcon0[0] & LACE != 0);
-        if self.beam_write.left > 0 {
-            self.beam_write.left -= 1;
-            if self.beam_write.left == 0 {
-                let value = self.beam_write.value;
-                if self.beam_write.vertical {
-                    self.counter.write_vposw(value);
-                } else {
-                    self.counter.write_vhposw(value);
-                }
-                self.window.changed = true;
-            }
-        }
+        self.window.changed |= self.beam_write.advance(&mut self.counter);
         if edge.vertical || self.window.changed {
             let last = totals.last_line(self.counter.long_field);
             let closes =

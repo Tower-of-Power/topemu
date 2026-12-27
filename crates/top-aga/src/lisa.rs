@@ -162,6 +162,8 @@ pub const LOCT: u16 = 0x0200;
 pub const BRDRBLNK: u16 = 0x0020;
 /// `BPLCON3`: sprites are shown in the border.
 pub const BRDSPRT: u16 = 0x0002;
+/// `BPLCON3`: select programmed blanking.
+pub const EXTBLKEN: u16 = 0x0001;
 
 /// `BPLCON3`: the bits that need `ECSENA` (quirk 6).
 const NEEDS_ECSENA: u16 = 0x0037;

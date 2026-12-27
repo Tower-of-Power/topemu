@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The console on the kernel: composition, power on and host access at a cut.
 
-use core::num::NonZeroU64;
+use core::{convert::Infallible, num::NonZeroU64};
 
 use top_bus::DevicePath;
+use top_bus::av::{Field, FieldWriter};
 use top_cd32::port::{Device, Held};
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, RunFault, System,
-    TableKind,
+    Composition, Exec, Execution, MachineOwner, Play, Resource, ResourceTable, RunFault,
+    RunOutcome, System, TableKind,
 };
 use top_state::file::{self, Directory, LoadReport, MediaPolicy};
-use top_state::{Scratch, StateError, Synced, xxh64};
+use top_state::{Scratch, Slot, StateError, Synced, xxh64};
 use top_time::{DomainId, Time};
 
 use crate::machine::{Launch, LaunchError, Machine, PathError};
 use crate::state::Scalars;
+use crate::video::{self, Capture};
 
 /// The processor. The board arbitrates the other users of its bus itself.
 const CPU: u8 = 0;
@@ -88,16 +90,24 @@ impl Composition for Cd32 {
         _: u64,
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
-        machine.run(exec.target(), |tick| {
-            exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
-            exec.note_commit(CPU, tick);
-        });
+        execute(machine, exec, None);
         Ok(())
     }
 
     fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
         unreachable!("this composition runs through run_interval")
     }
+}
+
+fn execute<X: Exec>(
+    machine: &mut Machine,
+    exec: &mut Execution<'_, X>,
+    output: Option<&mut Capture<'_>>,
+) {
+    machine.run(exec.target(), output, |tick| {
+        exec.count(|counters| counters.masters[usize::from(CPU)].steps += 1);
+        exec.note_commit(CPU, tick);
+    });
 }
 
 pub(crate) mod owner {
@@ -120,6 +130,24 @@ impl Machine {
 /// Host access to a CD32 at its published cut. A controller port is
 /// `DevicePath::port(0)` or `port(1)`.
 pub trait Cd32Ext {
+    /// Next exclusive field cut with the current beam programming, or
+    /// `None` if it is beyond the time horizon.
+    fn cd32_next_field_cut(&self) -> Option<Time>;
+
+    /// Run to the predicted cut, capturing Lisa in caller-owned storage.
+    /// The caller supplies the interval index. A short arena yields an
+    /// incomplete field without interrupting the machine.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, incompatible recovery slot or a
+    /// target beyond the live horizon.
+    fn run_cd32_field<'a>(
+        &mut self,
+        index: u64,
+        writer: FieldWriter<'a>,
+        recovery: &mut Slot<Machine>,
+    ) -> Result<Field<'a>, RunOutcome<Infallible>>;
+
     /// Plugs a device into a controller port, or takes out what is there.
     ///
     /// # Errors
@@ -183,6 +211,34 @@ pub trait Cd32Ext {
 }
 
 impl Cd32Ext for System<Cd32> {
+    fn cd32_next_field_cut(&self) -> Option<Time> {
+        video::next_cut(self.machine(), self.cut())
+    }
+
+    fn run_cd32_field<'a>(
+        &mut self,
+        index: u64,
+        writer: FieldWriter<'a>,
+        recovery: &mut Slot<Machine>,
+    ) -> Result<Field<'a>, RunOutcome<Infallible>> {
+        self.state()
+            .canonical()
+            .and_then(|()| recovery.check(self.state()))
+            .map_err(RunOutcome::StateError)?;
+        let target = self
+            .cd32_next_field_cut()
+            .ok_or(RunOutcome::InvalidTarget)?;
+        let mut capture = Capture::new(self.machine(), self.cut(), target, index, writer);
+        let mut access = self.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        let mut play = Play;
+        let mut run = Execution::new_reference(&mut play, target, &TABLE);
+        execute(pass.machine_mut(), &mut run, Some(&mut capture));
+        let field = capture.finish(pass.machine_mut());
+        pass.commit(target);
+        Ok(field)
+    }
+
     fn cd32_plug(&mut self, path: DevicePath, device: Option<Device>) -> Result<(), HostError> {
         self.access(&owner::KEY)
             .admit(|machine| Ok(machine.plug(path, device)?))
