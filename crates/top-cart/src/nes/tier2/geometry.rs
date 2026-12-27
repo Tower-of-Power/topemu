@@ -71,7 +71,7 @@ impl Profile {
             219 if !matches!(prg / KIB, 128 | 512) => {
                 return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
             }
-            219 if chr != prg => {
+            117 | 219 if chr != prg => {
                 return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
             }
             263 if prg + chr != 384 * KIB => {
@@ -101,6 +101,7 @@ impl Profile {
             || (mapper == 262 && mirroring != Nametables::Fixed(Mirroring::FourScreen))
             || ((super::mmc3_variants::handles(mapper)
                 || (mapper, submapper) == (91, 1)
+                || matches!(mapper, 104 | 117 | 257 | 514 | 560)
                 || matches!(mapper, 14 | 116 | 158 | 292 | 298 | 516 | 523 | 542 | 544))
                 && matches!(
                     mirroring,
@@ -146,6 +147,11 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         158 | 298 => (1, (128, 128, 128), (128, 128, true)),
         516 | 523 => (1, (512, 512, 512), (512, 512, true)),
         542 | 544 => (1, (256, 256, 256), (512, 512, true)),
+        104 => (1, (1280, 1280, 1280), (8, 0, false)),
+        117 => (1, (128, 128, 256), (128, 256, true)),
+        257 => (4, (512, 512, 512), (8, 0, false)),
+        514 => (1, (1024, 1024, 1024), (8, 0, false)),
+        560 => (3, (64, 64, 64), (128, 128, true)),
         105 => (1, (256, 256, 256), (8, 0, false)),
         555 => (1, (512, 512, 512), (256, 256, true)),
         65 | 80 | 207 => (1, (32, 8, 512), (1, 256, true)),
@@ -290,7 +296,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
     matches!(
         (mapper, submapper),
-        (12 | 14 | 16 | 18 | 27 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=116 | 118 | 119 | 121 | 123 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156..=159 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 198 | 199 | 207 | 215 | 219 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 263 | 264 | 268 | 285 | 292 | 298 | 422 | 512 | 516 | 518 | 519 | 534 | 542 | 544 | 547 | 552 | 555, _) | (32, 0) | (91, 1) | (210, 2)
+        (12 | 14 | 16 | 18 | 27 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=119 | 121 | 123 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156..=159 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 198 | 199 | 207 | 215 | 219 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 257 | 263 | 264 | 268 | 285 | 292 | 298 | 422 | 512 | 514 | 516 | 518 | 519 | 534 | 542 | 544 | 547 | 552 | 555, _) | (32, 0) | (91, 1) | (210, 2)
     )
 }
 
@@ -305,7 +311,7 @@ pub(in crate::nes) const fn memory_aperture(
         (552, _) => return Some((0x6000, 0x1400, 5 * KIB)),
         (246, _) => return Some((0x6800, 0x0800, 2 * KIB)),
         // Only the battery chip at $6000 belongs to the save aperture on 198.
-        (190 | 198 | 497 | 512 | 523 | 544, _) => 8 * KIB,
+        (190 | 198 | 257 | 497 | 512 | 514 | 523 | 544 | 560, _) => 8 * KIB,
         (199, _) => return Some((0x5000, 0x3000, 32 * KIB)),
         (176, 2) => return Some((0x5000, 0x3000, 32 * KIB)),
         (16, 0 | 5) => 256,
@@ -352,11 +358,11 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (547, _) => ram == 8 * KIB && nvram == 8 * KIB && board.battery.value,
         (552, _) => capacity == 5 * KIB,
         (27 | 96 | 244 | 285 | 481 | 521 | 533 | 553, _) => capacity == 0 && !board.battery.value,
-        (14 | 116 | 292, _) | (91, 1) => capacity == 0 && !board.battery.value,
+        (14 | 104 | 116 | 117 | 292, _) | (91, 1) => capacity == 0 && !board.battery.value,
         (123 | 158 | 219 | 262 | 263 | 298 | 516 | 542, _) => capacity == 0 && !board.battery.value,
         (198, _) => ram == 4 * KIB && nvram == 8 * KIB && board.battery.value,
         (512 | 523 | 544, _) => ram == 0 && nvram == 8 * KIB && board.battery.value,
-        (497, _) => ram == 8 * KIB && nvram == 0 && !board.battery.value,
+        (257 | 497 | 514 | 560, _) => ram == 8 * KIB && nvram == 0 && !board.battery.value,
         (555, _) => ram == 16 * KIB && !board.battery.value,
         (210, 1) => matches!(capacity, 0 | 2048),
         (83, 2) => matches!(capacity, 0 | 8192 | 32768),

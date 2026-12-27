@@ -1038,6 +1038,8 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (95 | 158 | 544, _, _) => Mirroring::OneScreenLow,
         (83 | 264, _, _) => Mirroring::Vertical,
         (156, _, _) => Mirroring::OneScreenLow,
+        (104 | 117 | 257 | 560, _, _) => Mirroring::Vertical,
+        (514, _, _) => Mirroring::Horizontal,
         (518, _, _) => Mirroring::Vertical,
         (519, _, _) => Mirroring::Vertical,
         (41, _, _) => Mirroring::Vertical,
@@ -1489,6 +1491,14 @@ fn resolve_submapper(inputs: &Inputs<'_>, input: &Parsed<'_>, mapper: u16) -> Re
         let inferred = Provenance::Inferred(Inference::SubmapperZero);
         match mapper {
             16 | 94 | 180 => submapper.provenance = inferred,
+            257 => {
+                submapper.value = if input.chips.prg_len() < 512 * KIB {
+                    1
+                } else {
+                    2
+                };
+                submapper.provenance = inferred;
+            }
             78 => {
                 let holy_diver = input.container == NesContainer::Ines1
                     && inputs.header.mirroring == Some(Nametables::Fixed(Mirroring::FourScreen));
@@ -1616,6 +1626,7 @@ fn tier2_legacy_memory(
         (159, _) => (0, 128),
         (16, 5) if legacy => (0, usize::from(battery) * 256),
         (80 | 207, _) if legacy => split_memory(128, battery),
+        (514, _) => (8 * KIB, 0),
         (552, _) => split_memory(5 * KIB, battery),
         (153, _) if legacy => (0, 8 * KIB),
         (73, _) if legacy => split_memory(8 * KIB, battery),
@@ -1650,6 +1661,10 @@ fn tier2_legacy_memory(
     {
         hints.prg_ram_bytes = None;
         hints.prg_nvram_bytes = None;
+    }
+    // The Subor Karaoke census header omits the board's work RAM.
+    if mapper == 514 && hints.prg_ram_bytes == Some(0) {
+        hints.prg_ram_bytes = None;
     }
     if mapper == 552 {
         x1_017_memory_hints(&mut hints);

@@ -752,13 +752,14 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
     let variant =
         |mapper, submapper| LoadError::UnsupportedSubmapper { mapper, submapper }.to_string();
     assert_eq!(
-        board(117, 0),
-        "NES cartridge refused: Future Media, mapper 117.0 is unsupported"
+        board(164, 0),
+        "NES cartridge refused: Dongda PEC-9588 / Yancheng cy2000-3, mapper 164.0 is unsupported"
     );
     for mapper in [90, 209, 211] {
         assert!(board(mapper, 0).contains("J.Y. Company ASIC"));
     }
     assert!(board(515, 0).contains("Family Noraebang"));
+    assert!(variant(257, 1).contains("Russian"));
     assert!(variant(116, 3).contains("Huang-1 reset multicart"));
     assert!(variant(163, 1).contains("NJ-YUYIN0106"));
     assert!(variant(178, 1).contains("infrared"));
@@ -1638,8 +1639,8 @@ fn tf1201_unif_uses_vrc4b_wiring_and_no_work_ram() {
     assert!(board.prg_ram_block().is_none());
 }
 
-// Single-source chip pairs and assignments from tier2/huang.rs.
-fn huang_image(mapper: u16, sub: u8, prg: u8, chr: u8) -> Vec<u8> {
+// Synthetic NES 2.0 image with ROM sizes in header units.
+fn board_image(mapper: u16, sub: u8, prg: u8, chr: u8) -> Vec<u8> {
     let [low, high] = mapper.to_le_bytes();
     let mut image = ines(true);
     image[4..9].copy_from_slice(&[prg, chr, low << 4, (low & 0xf0) | 8, high | (sub << 4)]);
@@ -1660,7 +1661,7 @@ fn huang_bmw_and_ej_mount_exact_populations_without_work_ram() {
         (116, 2, 8, 16),
         (292, 0, 8, 64),
     ] {
-        let image = huang_image(mapper, sub, prg, chr);
+        let image = board_image(mapper, sub, prg, chr);
         let resolved = cart(loader::load(&image, &EMPTY));
         let board = resolved.to_tier2().unwrap();
         let [lo, hi] = mapper.to_le_bytes();
@@ -1712,20 +1713,20 @@ fn huang_bmw_and_ej_refuse_other_chips_and_unimplemented_variants() {
         (292, 0, 16, 64),
         (292, 0, 8, 32),
     ] {
-        let image = huang_image(mapper, sub, prg, chr);
+        let image = board_image(mapper, sub, prg, chr);
         assert!(matches!(
             loader::load(&image, &EMPTY),
             Err(LoadError::Geometry(_))
         ));
     }
     for (mapper, submapper) in [(14, 1), (91, 2), (116, 3), (292, 1)] {
-        let image = huang_image(mapper, submapper, 8, 64);
+        let image = board_image(mapper, submapper, 8, 64);
         assert_eq!(
             loader::load(&image, &EMPTY),
             Err(LoadError::UnsupportedSubmapper { mapper, submapper })
         );
     }
-    let old = huang_image(91, 0, 16, 64);
+    let old = board_image(91, 0, 16, 64);
     assert!(cart(loader::load(&old, &EMPTY)).to_tier2().is_ok());
 }
 
@@ -1740,9 +1741,103 @@ fn sl1632_and_dragonfighter_unif_names_select_the_same_wiring() {
         chunk(&mut image, *b"PRG0", &vec![0; usize::from(prg) * 16 * KIB]);
         chunk(&mut image, *b"CHR0", &vec![0; 512 * KIB]);
         let board = cart(loader::load(&image, &EMPTY)).to_tier2().unwrap();
-        let header = huang_image(mapper, 0, prg, 64);
+        let header = board_image(mapper, 0, prg, 64);
         let other = cart(loader::load(&header, &EMPTY)).to_tier2().unwrap();
         assert_eq!(board.board_identity_bytes(), other.board_identity_bytes());
         assert_eq!(board.save_state(), other.save_state());
     }
+}
+
+#[test]
+fn pegasus_future_and_education_mount_only_the_documented_chips() {
+    for (mapper, sub, prg, chr, ram, cram) in [
+        (104u16, 0, 80, 0, 0, 7),
+        (117, 0, 8, 16, 0, 0),
+        (117, 0, 16, 32, 0, 0),
+        (257, 2, 32, 0, 7, 7),
+        (514, 0, 64, 0, 0, 7),
+        (514, 0, 64, 0, 7, 7),
+        (560, 0, 4, 16, 7, 0),
+        (560, 1, 4, 16, 7, 0),
+    ] {
+        let mut image = board_image(mapper, sub, prg, chr);
+        image[6] |= u8::from(!matches!(mapper, 117 | 514));
+        image[10] = ram;
+        image[11] = cram;
+        let resolved = cart(loader::load(&image, &EMPTY));
+        let board = resolved.to_tier2().unwrap();
+        let [lo, hi] = mapper.to_le_bytes();
+        let mirror = u8::from(mapper != 514);
+        assert_eq!(
+            board.board_identity_bytes(),
+            [b'T', lo, hi, sub, mirror, 0, 0]
+        );
+        assert_eq!(board.prg_ram_len(), if mapper >= 257 { 8192 } else { 0 });
+        assert!(resolved.battery_ram().is_none());
+
+        for (byte, bad) in [
+            (4, prg - 1),
+            (4, prg + 1),
+            (5, if chr == 0 { 2 } else { chr - 1 }),
+            (5, chr + 1),
+            (6, image[6] | 2),
+            (6, image[6] | 8),
+            (10, 6),
+            (10, 0x70),
+            (11, 6),
+            (11, 0x70),
+        ] {
+            let mut other = image.clone();
+            other[byte] = bad;
+            other.resize(
+                16 + (usize::from(other[4]) * 16 + usize::from(other[5]) * 8) * KIB,
+                0,
+            );
+            assert!(
+                loader::load(&other, &EMPTY).is_err(),
+                "{mapper}.{sub} byte {byte} = {bad}"
+            );
+        }
+        image[8] = 0xf0 | hi;
+        assert_eq!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::UnsupportedSubmapper {
+                mapper,
+                submapper: 15
+            })
+        );
+    }
+    for (prg, chr) in [(8, 32), (16, 16)] {
+        let wrong_pair = board_image(117, 0, prg, chr);
+        assert!(matches!(
+            loader::load(&wrong_pair, &EMPTY),
+            Err(LoadError::Geometry(GeometryError::ChrRom { .. }))
+        ));
+    }
+}
+
+#[test]
+fn pec586_size_inference_keeps_the_russian_variant_refused() {
+    for (sub, prg) in [(0, 8), (1, 8), (1, 32)] {
+        let image = board_image(257, sub, prg, 0);
+        assert_eq!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::UnsupportedSubmapper {
+                mapper: 257,
+                submapper: 1
+            })
+        );
+    }
+    let mut image = board_image(257, 0, 32, 0);
+    image[10..12].fill(7);
+    let inferred = cart(loader::load(&image, &EMPTY));
+    assert_eq!(inferred.board.submapper.value, 2);
+    assert_eq!(
+        inferred.board.submapper.provenance,
+        Provenance::Inferred(Inference::SubmapperZero)
+    );
+    let id = inferred.to_tier2().unwrap().board_identity_bytes();
+    image[8] |= 0x20;
+    let explicit = cart(loader::load(&image, &EMPTY));
+    assert_eq!(explicit.to_tier2().unwrap().board_identity_bytes(), id);
 }
