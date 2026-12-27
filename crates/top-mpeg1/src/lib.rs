@@ -35,7 +35,7 @@
 //! 01-AF   slice, code = row + 1       BA      pack header
 //! B2      user data, ignored          BB      system header, passed over
 //! B3      sequence header             BC      reserved stream
-//! B4      sequence error, ignored     BD, BF  private streams 1 and 2
+//! B4      sequence error              BD, BF  private streams 1 and 2
 //! B5      extension, ignored          BE      padding
 //! B7      sequence end                C0-DF   audio streams 0 to 31
 //! B8      group of pictures           E0-EF   video streams 0 to 15
@@ -104,6 +104,11 @@
 //!     most recent reference picture, or painted black (16, 128, 128) if there
 //!     is none. [`PictureInfo::concealed`] counts them. The bytes given to the
 //!     decoder decide the result, never the way they were split.
+//!     [`Video::step`] ignores sequence error codes. [`Video::step_or_hold`]
+//!     instead rejects a picture ending at such a code, or one with an
+//!     invalid header of known type, a slice error or missing macroblocks.
+//!     A rejected reference breaks the prediction chain. A rejected B
+//!     leaves it intact. The caller chooses which reference to hold.
 //! 11. **D pictures** (`picture_coding_type` 4) are reported and dropped. They
 //!     cannot appear together with the other types \[1] §2.4.3.4.
 //! 12. **System stream** \[3] §2.4.3. A packet header holds up to 16 stuffing
@@ -153,6 +158,6 @@ mod video;
 mod tests;
 
 pub use video::{
-    CODED_BYTES, FRAME_BYTES, Frame, Group, MAX_MACROBLOCKS, PictureInfo, PictureKind, Sequence,
-    Skip, Step, Video, VideoState,
+    CODED_BYTES, FRAME_BYTES, Frame, Group, MAX_MACROBLOCKS, PictureInfo, PictureKind, Reference,
+    Sequence, Skip, Step, Video, VideoState,
 };

@@ -61,9 +61,11 @@ impl Picture<'_> {
     }
 
     /// Decodes every slice in `unit` (coded data after the picture header)
-    /// into `target`, and returns how many macroblocks had to be concealed.
-    pub(crate) fn decode(&self, unit: &[u8], target: &mut [u8]) -> u16 {
+    /// into `target`. A malformed slice can occur even after all macroblocks
+    /// have been delivered, so report it separately from the loss count.
+    pub(crate) fn decode(&self, unit: &[u8], target: &mut [u8]) -> (u16, bool) {
         let mut done = [false; MAX_MACROBLOCKS];
+        let mut malformed = false;
         let mut at = next_start_code(unit, 0);
         while let Some(start) = at {
             let body = start + 4;
@@ -72,11 +74,7 @@ impl Picture<'_> {
             if (FIRST_SLICE..=LAST_SLICE).contains(&code) {
                 let data = &unit[body..at.unwrap_or(unit.len())];
                 let row = usize::from(code - FIRST_SLICE);
-                if row < self.rows {
-                    // A damaged slice ends early. Its lost macroblocks are
-                    // concealed below, so there is nothing else to report.
-                    let _ = self.slice(data, row, target, &mut done);
-                }
+                malformed |= row >= self.rows || self.slice(data, row, target, &mut done).is_err();
             }
         }
         let mut lost = 0;
@@ -94,7 +92,7 @@ impl Picture<'_> {
             self.store(target, address, &pixels);
             lost += 1;
         }
-        lost
+        (lost, malformed)
     }
 
     fn slice(

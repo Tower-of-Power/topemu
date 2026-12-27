@@ -24,7 +24,7 @@ use crate::tables::{
     ADDRESS, BACKWARD, COEFFICIENT_LONG, COEFFICIENT_SHORT, Code, DC_SIZE, DEFAULT_INTER,
     DEFAULT_INTRA, FORWARD, INTRA, MOTION, PATTERN, PATTERNS, QUANT, TYPES, ZIGZAG,
 };
-use crate::{CODED_BYTES, PictureKind, Skip, Step, Video, VideoState};
+use crate::{CODED_BYTES, PictureKind, Reference, Skip, Step, Video, VideoState};
 
 // ---- inverse transform -------------------------------------------------
 
@@ -1058,6 +1058,189 @@ fn lost_macroblocks_are_concealed() {
         (frame.luma[0], frame.luma[16], frame.luma[16 * 32]),
         (90, 200, 16)
     );
+}
+
+#[test]
+fn recovery_after_a_damaged_reference_survives_restore_until_the_next_intra() {
+    let random = &mut Random(38);
+    for kind in [I, P] {
+        let mut w = Writer::default();
+        write_sequence(&mut w, 32, 16, [None; 2]);
+        write_picture(&mut w, &flat(I, 10, 2), 2, random);
+        write_picture(&mut w, &flat(P, 30, 2), 2, random);
+        let offset = w.bytes.len() as u64;
+        // Only half of the new reference arrives. Its first macroblock
+        // overwrites part of the store that held the first I picture.
+        write_picture(&mut w, &flat(kind, 90, 1), 2, random);
+        write_picture(&mut w, &flat(P, 40, 2), 2, random);
+        write_picture(&mut w, &flat(B, 50, 2), 2, random);
+        write_picture(&mut w, &flat(I, 60, 2), 2, random);
+        write_picture(&mut w, &flat(B, 70, 2), 2, random);
+        write_picture(&mut w, &flat(P, 80, 2), 2, random);
+        w.start(0xb7);
+
+        let step = |v: &mut Video| v.step_or_hold(Reference::Earlier);
+        let mut video = Video::new();
+        video.push(&w.bytes);
+        assert_eq!(step(&mut video), Step::Sequence);
+        assert!(matches!(
+            step(&mut video),
+            Step::Picture { shows: false, .. }
+        ));
+        assert!(matches!(
+            step(&mut video),
+            Step::Picture { shows: true, .. }
+        ));
+        assert_eq!(video.shown().unwrap().luma, [10; 512]);
+        assert_eq!(
+            step(&mut video),
+            Step::Skipped {
+                reason: Skip::DamagedPicture(kind),
+                stream_offset: offset,
+            }
+        );
+        let mut copy = restore(&video);
+        assert!(same_state(&video, &copy));
+        for v in [&mut video, &mut copy] {
+            for _ in 0..2 {
+                assert_eq!(reasons(&[step(v)]), [Skip::MissingReference]);
+                assert_eq!(v.shown().unwrap().luma, [30; 512]);
+            }
+            assert!(matches!(step(v), Step::Picture { shows: false, .. }));
+            assert_eq!(reasons(&[step(v)]), [Skip::MissingReference]);
+            assert!(matches!(step(v), Step::Picture { shows: true, .. }));
+            assert_eq!(v.shown().unwrap().luma, [60; 512]);
+            assert_eq!(step(v), Step::Flush);
+            assert_eq!(v.shown().unwrap().luma, [80; 512]);
+            assert_eq!(step(v), Step::End);
+        }
+        assert!(same_state(&video, &copy));
+    }
+}
+
+#[test]
+fn damaged_b_holds_either_reference_and_preserves_both_predictions() {
+    let random = &mut Random(39);
+    let mut w = Writer::default();
+    write_sequence(&mut w, 16, 16, [None; 2]);
+    write_picture(&mut w, &flat(I, 20, 1), 1, random);
+    write_picture(&mut w, &flat(P, 80, 1), 1, random);
+    write_picture(&mut w, &flat(B, 90, 1), 1, random);
+    write_picture(&mut w, &flat(B, 100, 1), 1, random);
+    // Scale zero is illegal even though the previous slice filled the frame.
+    w.start(1);
+    w.put(0, 8);
+    let mut predicted = flat(B, 0, 1);
+    predicted.macroblocks[0] = Macroblock {
+        slice: Some(1),
+        forward: Some([0; 2]),
+        backward: Some([0; 2]),
+        ..Macroblock::default()
+    };
+    write_picture(&mut w, &predicted, 1, random);
+    w.start(0xb7);
+    for (nearest, sample) in [(Reference::Earlier, 20), (Reference::Later, 80)] {
+        let mut video = Video::new();
+        video.push(&w.bytes);
+        assert_eq!(video.step_or_hold(nearest), Step::Sequence);
+        for _ in 0..3 {
+            assert!(matches!(video.step_or_hold(nearest), Step::Picture { .. }));
+        }
+        assert_eq!(video.shown().unwrap().luma, [90; 256]);
+        assert_eq!(
+            reasons(&[video.step_or_hold(nearest)]),
+            [Skip::DamagedPicture(B)]
+        );
+        assert_eq!(video.shown().unwrap().luma, [sample; 256]);
+        assert!(matches!(
+            video.step_or_hold(nearest),
+            Step::Picture { shows: true, .. }
+        ));
+        assert_eq!(video.shown().unwrap().luma, [50; 256]);
+        assert_eq!(video.step_or_hold(nearest), Step::Flush);
+        assert_eq!(video.shown().unwrap().luma, [80; 256]);
+        assert_eq!(video.step_or_hold(nearest), Step::End);
+    }
+}
+
+#[test]
+fn malformed_picture_headers_preserve_the_known_prediction_role() {
+    let random = &mut Random(40);
+    let mut w = Writer::default();
+    write_sequence(&mut w, 16, 16, [None; 2]);
+    write_group(&mut w, true, false);
+    write_picture(&mut w, &flat(I, 55, 1), 1, random);
+    for kind in [B, P] {
+        w.start(0);
+        w.put(kind as u32, 13); // No vbv_delay or vector fields.
+    }
+    write_picture(&mut w, &flat(P, 99, 1), 1, random);
+    w.start(0xb7);
+    let mut video = Video::new();
+    video.push(&w.bytes);
+    let mut step = || video.step_or_hold(Reference::Earlier);
+    assert_eq!(step(), Step::Sequence);
+    assert!(matches!(step(), Step::Picture { .. }));
+    assert_eq!(reasons(&[step()]), [Skip::DamagedPicture(B)]);
+    assert_eq!(reasons(&[step()]), [Skip::DamagedPicture(P)]);
+    assert_eq!(reasons(&[step()]), [Skip::MissingReference]);
+    assert_eq!(step(), Step::End);
+    assert_eq!(video.shown().unwrap().luma, [55; 256]);
+}
+
+#[test]
+fn sequence_error_rejection_is_opt_in_and_independent_of_chunking() {
+    let random = &mut Random(41);
+    let mut w = Writer::default();
+    write_sequence(&mut w, 16, 16, [None; 2]);
+    write_picture(&mut w, &flat(I, 90, 1), 1, random);
+    w.start(0xb4);
+    let next = w.bytes.len();
+    write_picture(&mut w, &flat(I, 40, 1), 1, random);
+    w.start(0xb7);
+    let mut ordinary = Video::new();
+    ordinary.push(&w.bytes);
+    assert_eq!(ordinary.step(), Step::Sequence);
+    assert!(matches!(
+        ordinary.step(),
+        Step::Picture { shows: false, .. }
+    ));
+    assert!(matches!(ordinary.step(), Step::Picture { shows: true, .. }));
+    assert_eq!(ordinary.shown().unwrap().luma, [90; 256]);
+
+    let decode = |split| {
+        let mut video = Video::new();
+        let mut steps = Vec::new();
+        for part in w.bytes.chunks(split) {
+            video.push(part);
+            loop {
+                let step = video.step_or_hold(Reference::Later);
+                if step == Step::NeedInput {
+                    break;
+                }
+                if matches!(step, Step::Skipped { .. }) {
+                    assert!(video.shown().is_none());
+                }
+                steps.push(step);
+            }
+        }
+        (video, steps)
+    };
+    let (a, steps) = decode(1);
+    let (b, whole) = decode(w.bytes.len());
+    assert_eq!(steps, whole);
+    assert!(same_state(&a, &b));
+    assert!(matches!(
+        steps.as_slice(),
+        [
+            Step::Sequence,
+            Step::Skipped { reason: Skip::DamagedPicture(I), stream_offset: 12 },
+            Step::Picture { decoded, shows: false },
+            Step::Flush,
+            Step::End,
+        ] if decoded.stream_offset == next as u64
+    ));
+    assert_eq!(a.shown().unwrap().luma, [40; 256]);
 }
 
 #[test]

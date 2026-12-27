@@ -34,6 +34,7 @@ const FRAMES: [MemId; 3] = [id(2), id(3), id(4)];
 const PICTURE_START: u8 = 0x00;
 const USER_DATA: u8 = 0xb2;
 const SEQUENCE_HEADER: u8 = 0xb3;
+const SEQUENCE_ERROR: u8 = 0xb4;
 const EXTENSION: u8 = 0xb5;
 const SEQUENCE_END: u8 = 0xb7;
 const GROUP_START: u8 = 0xb8;
@@ -45,6 +46,13 @@ pub enum PictureKind {
     Intra = 1,
     Predicted = 2,
     Bidirectional = 3,
+}
+
+/// Which reference to hold if a B picture between two references is lost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reference {
+    Earlier,
+    Later,
 }
 
 /// Fields of the last accepted sequence header \[1] §2.4.3.2.
@@ -260,6 +268,8 @@ pub enum Skip {
     BrokenLink,
     /// A D picture, or a reserved or malformed picture header.
     UnsupportedPicture,
+    /// [`Video::step_or_hold`] rejected a damaged picture of this type.
+    DamagedPicture(PictureKind),
     /// A header or picture larger than [`CODED_BYTES`].
     TooLarge,
 }
@@ -397,6 +407,19 @@ impl Video {
 
     /// Consumes buffered data up to the next event, at most one picture.
     pub fn step(&mut self) -> Step {
+        self.step_inner(None)
+    }
+
+    /// Like [`Self::step`], but discard damaged pictures instead of using
+    /// concealed samples for presentation or prediction (crate note 10).
+    /// [`Self::shown`] holds the last good reference if one exists. For a
+    /// damaged B with two references, `nearest` selects which one to hold.
+    /// This does not consume the pending presentation of the later one.
+    pub fn step_or_hold(&mut self, nearest: Reference) -> Step {
+        self.step_inner(Some(nearest))
+    }
+
+    fn step_inner(&mut self, hold: Option<Reference>) -> Step {
         loop {
             let (code, start, end) = match self.next_unit() {
                 Unit::Complete(code, start, end) => (code, start, end),
@@ -432,7 +455,7 @@ impl Video {
                     self.state.group_references = 0;
                     self.consume(length);
                 }
-                _ => return self.picture(length),
+                _ => return self.picture(length, hold),
             }
         }
     }
@@ -539,31 +562,57 @@ impl Video {
         Step::Sequence
     }
 
-    fn picture(&mut self, length: usize) -> Step {
+    fn reject(&mut self, kind: PictureKind, length: usize, nearest: Reference) -> Step {
+        let state = &mut self.state;
+        if kind == PictureKind::Bidirectional {
+            state.shown = if state.references == 2 && nearest == Reference::Earlier {
+                1 - state.newer
+            } else {
+                state.newer
+            };
+        } else {
+            // The older store may already contain partially decoded samples.
+            // Keep the last complete reference for display only. With no
+            // predictors left, only an I picture can restart the chain.
+            self.flush();
+            self.forget_references();
+        }
+        self.skip(Skip::DamagedPicture(kind), length)
+    }
+
+    fn picture(&mut self, length: usize, hold: Option<Reference>) -> Step {
         let state = &self.state;
         if state.sequence.width == 0 {
             return self.skip(Skip::NoSequence, length);
         }
         let unit = &self.coded.bytes()[4..length];
-        let Some((mut info, vectors, header)) = picture_header(unit) else {
+        let Some(kind) = picture_kind(unit) else {
             return self.skip(Skip::UnsupportedPicture, length);
         };
-        info.stream_offset = state.offset;
-        let missing = match info.kind {
-            PictureKind::Intra => false,
-            PictureKind::Predicted => state.references == 0,
-            PictureKind::Bidirectional if state.group_references == 1 => {
-                if state.group.broken_link {
-                    return self.skip(Skip::BrokenLink, length);
-                }
-                state.references < 2 && !state.group.closed
+        let leading = state.group_references == 1;
+        let prediction = match kind {
+            PictureKind::Predicted if state.references == 0 => Some(Skip::MissingReference),
+            PictureKind::Bidirectional if leading && state.group.broken_link => {
+                Some(Skip::BrokenLink)
             }
-            PictureKind::Bidirectional => state.references < 2,
+            PictureKind::Bidirectional if leading && state.group.closed => None,
+            PictureKind::Bidirectional if state.references < 2 => Some(Skip::MissingReference),
+            _ => None,
         };
-        if missing {
-            return self.skip(Skip::MissingReference, length);
-        }
 
+        // Keep the ordinary header diagnostic. When recovering, pass over
+        // pictures lacking predictors without reporting another data error.
+        // next_unit has already buffered the four bytes of the delimiter.
+        let (mut info, vectors, header) = match (hold, picture_header(unit, kind), prediction) {
+            (None, None, _) => return self.skip(Skip::UnsupportedPicture, length),
+            (_, _, Some(reason)) => return self.skip(reason, length),
+            (Some(nearest), _, _) if self.coded.bytes()[length + 3] == SEQUENCE_ERROR => {
+                return self.reject(kind, length + 4, nearest);
+            }
+            (Some(nearest), None, _) => return self.reject(kind, length, nearest),
+            (_, Some(header), _) => header,
+        };
+        info.stream_offset = state.offset;
         let (newer, older) = (state.newer, 1 - state.newer);
         let bidirectional = info.kind == PictureKind::Bidirectional;
         let target = if bidirectional {
@@ -590,9 +639,13 @@ impl Video {
             references: [&forward.bytes()[..samples], &backward.bytes()[..samples]],
             conceal: (state.references != 0).then(|| &backward.bytes()[..samples]),
         };
+        let mut malformed = false;
         let _ = output.update(0, samples, |output| {
-            info.concealed = picture.decode(&unit[header..], output);
+            (info.concealed, malformed) = picture.decode(&unit[header..], output);
         });
+        if let Some(nearest) = hold.filter(|_| malformed || info.concealed != 0) {
+            return self.reject(kind, length, nearest);
+        }
 
         let state = &mut self.state;
         state.pictures[usize::from(target)] = info;
@@ -620,16 +673,22 @@ impl Video {
 
 type Header = (PictureInfo, [(bool, u8); 2], usize);
 
+/// Three bits after the ten-bit temporal reference, even if the remaining
+/// header is damaged.
+fn picture_kind(unit: &[u8]) -> Option<PictureKind> {
+    match (unit.get(1)? >> 3) & 7 {
+        1 => Some(PictureKind::Intra),
+        2 => Some(PictureKind::Predicted),
+        3 => Some(PictureKind::Bidirectional),
+        _ => None,
+    }
+}
+
 /// Parses the picture header \[1] §2.4.2.5 and returns its length in bytes.
-fn picture_header(unit: &[u8]) -> Option<Header> {
+fn picture_header(unit: &[u8], kind: PictureKind) -> Option<Header> {
     let mut bits = Bits::new(unit);
     let temporal_reference = u16::try_from(bits.take(10)).ok()?;
-    let kind = match bits.take(3) {
-        1 => PictureKind::Intra,
-        2 => PictureKind::Predicted,
-        3 => PictureKind::Bidirectional,
-        _ => return None,
-    };
+    bits.skip(3);
     let vbv_delay = u16::try_from(bits.take(16)).ok()?;
     let mut vectors = [(false, 0); 2];
     let used = match kind {
