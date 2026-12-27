@@ -721,7 +721,7 @@ fn psx_link_cable_and_seat_contract_checks() {
     );
 
     // Pad and console device events plus port/console release.
-    let mut pad_console = seat(ntsc(), Program::start());
+    let mut input_seat = seat(ntsc(), Program::start());
     let press_cross = HostEvent {
         at: None,
         kind: HostEventKind::Device {
@@ -732,14 +732,16 @@ fn psx_link_cable_and_seat_contract_checks() {
             },
         },
     };
-    pad_console.admit(&[press_cross.clone()]).unwrap();
-    assert_eq!(pad_console.machine().buttons(0), Some(button::CROSS));
-    pad_console.release_port(0).unwrap();
-    assert_eq!(pad_console.machine().buttons(0), Some(0));
-    assert_eq!(pad_console.release_port(2), Err(EventError::Unsupported));
+    input_seat
+        .admit(std::slice::from_ref(&press_cross))
+        .unwrap();
+    assert_eq!(input_seat.machine().buttons(0), Some(button::CROSS));
+    input_seat.release_port(0).unwrap();
+    assert_eq!(input_seat.machine().buttons(0), Some(0));
+    assert_eq!(input_seat.release_port(2), Err(EventError::Unsupported));
     assert_eq!(
-        pad_console.admit(&[press_cross.clone(), press_cross]),
+        input_seat.admit(&[press_cross.clone(), press_cross]),
         Err(EventError::Unsupported)
     );
-    pad_console.release_console().unwrap();
+    input_seat.release_console().unwrap();
 }
