@@ -523,7 +523,10 @@ fn profiling_keeps_cel_batches_and_counts_the_same_beats_as_single_steps() {
         );
         CEL_STEPS_ONE_BY_ONE.set(false);
         assert_eq!(outcome, RunOutcome::Reached(target));
-        assert!(output.dots.0 == expected.dots.0);
+        assert!(
+            output.dots.0.iter().eq(&expected.dots.0),
+            "scanout differs with single steps set to {single}"
+        );
         assert_eq!(output.pcm.frames, expected.pcm.frames);
         assert_eq!(digest(&sys), digest(&plain));
         assert!(scanout.get() > 0);
