@@ -18,7 +18,7 @@ use alloc::{
 
 use top_core::marty::{
     AccessEvent, BACKUP_RAM_SIZE, Cpu, CpuEvent, CpuMode, CpuRegisters, DebugObserver,
-    MAIN_RAM_SIZE, Machine, MartyExt, Purpose, SETTINGS_RAM_SIZE, Seg, Segment,
+    MAIN_RAM_SIZE, Machine, Purpose, SETTINGS_RAM_SIZE, Seg, Segment,
     cpu_regs::{CR0_PG, gpr},
     disassemble,
 };
@@ -131,7 +131,7 @@ impl MartyDebugger {
         }
     }
 
-    pub(super) const fn is_active(&self) -> bool {
+    pub(super) fn is_active(&self) -> bool {
         !self.rules.is_empty() || self.pending_step.is_some()
     }
 
@@ -272,122 +272,185 @@ impl<'a> RunObserver<'a> {
         None
     }
 
-    fn match_access(&mut self, event: AccessEvent) -> bool {
-        let (is_port, is_write, address, word, value, at) = match event {
-            AccessEvent::Read {
-                purpose: Purpose::Fetch,
-                ..
-            } => return false,
-            AccessEvent::Read {
-                address,
-                word,
-                value,
-                at,
-                ..
-            } => (false, false, marty_physical_mask(address), word, value, at),
-            AccessEvent::Write {
-                address,
-                word,
-                value,
-                at,
-                ..
-            } => (false, true, marty_physical_mask(address), word, value, at),
-            AccessEvent::PortIn {
-                port,
-                word,
-                value,
-                at,
-            } => (true, false, u32::from(port), word, value, at),
-            AccessEvent::PortOut {
-                port,
-                word,
-                value,
-                at,
-            } => (true, true, u32::from(port), word, value, at),
+    fn rule_matches_access(&self, rule: &MartyBreakpointView, access: DecodedAccess) -> bool {
+        let kind_ok = if access.is_write {
+            rule.kind.matches_write()
+        } else {
+            rule.kind.matches_read()
         };
-        let access_bytes = if word { 2u32 } else { 1u32 };
-        let lanes = if word { 0b11 } else { 0b01 };
-        for rule in &self.dbg.rules {
-            let kind_ok = if is_write {
-                rule.kind.matches_write()
-            } else {
-                rule.kind.matches_read()
-            };
-            if !kind_ok {
-                continue;
-            }
-            let matched = if is_port {
-                match rule.target {
-                    MartyWatchTarget::Port(port) => {
-                        let port_addr = u32::from(port);
-                        ranges_overlap(address, access_bytes, port_addr, 1)
-                    }
-                    _ => false,
-                }
-            } else {
-                let len = u32::from(rule.len.max(1));
-                match rule.target {
-                    MartyWatchTarget::Physical(target) => {
-                        ranges_overlap(address, access_bytes, marty_physical_mask(target), len)
-                    }
-                    MartyWatchTarget::Linear(target) if !self.paging => {
-                        ranges_overlap(address, access_bytes, marty_physical_mask(target), len)
-                    }
-                    MartyWatchTarget::Segmented { selector, offset } if !self.paging => {
-                        self.segments.iter().any(|&(sel, base)| {
-                            sel == selector
-                                && ranges_overlap(
-                                    address,
-                                    access_bytes,
-                                    marty_physical_mask(marty_linear_address(base, offset)),
-                                    len,
-                                )
-                        })
-                    }
-                    MartyWatchTarget::Linear(_) | MartyWatchTarget::Segmented { .. } => {
-                        self.translated_bytes.iter().any(|&(rule_id, phys)| {
-                            rule_id == rule.id && ranges_overlap(address, access_bytes, phys, 1)
-                        })
-                    }
-                    MartyWatchTarget::Port(_) => false,
-                }
-            };
-            if matched {
-                let space = if is_port {
-                    AccessSpace::Architectural(MARTY_PORTS)
-                } else {
-                    AccessSpace::Architectural(MARTY_BUS)
-                };
-                let access_kind = if is_write {
-                    AccessKind::Write
-                } else {
-                    AccessKind::Read
-                };
-                let detail = StopDetail::Access {
-                    space,
-                    address: u64::from(address),
-                    kind: access_kind,
-                    lanes,
-                    phase: AccessPhase::Post,
-                    value: Some(u64::from(value)),
-                    status: None,
-                };
-                let hit = MartyStopEvent {
-                    id: rule.id,
-                    target: rule.target,
-                    kind: rule.kind,
-                    at,
-                    address,
-                    value: Some(value),
-                    word,
-                };
-                if self.hit_detail.is_none() {
-                    self.hit_detail = Some((rule.id, detail, Some(hit)));
-                }
-                return true;
-            }
+        if !kind_ok {
+            return false;
         }
-        false
+        let access_bytes = if access.word { 2u32 } else { 1u32 };
+        if access.is_port {
+            return match rule.target {
+                MartyWatchTarget::Port(port) => {
+                    ranges_overlap(access.address, access_bytes, u32::from(port), 1)
+                }
+                _ => false,
+            };
+        }
+        let len = u32::from(rule.len.max(1));
+        match rule.target {
+            MartyWatchTarget::Physical(target) => ranges_overlap(
+                access.address,
+                access_bytes,
+                marty_physical_mask(target),
+                len,
+            ),
+            MartyWatchTarget::Linear(target) => {
+                if !self.paging {
+                    ranges_overlap(
+                        access.address,
+                        access_bytes,
+                        marty_physical_mask(target),
+                        len,
+                    )
+                } else {
+                    self.translated_bytes.iter().any(|&(rule_id, phys)| {
+                        rule_id == rule.id && ranges_overlap(access.address, access_bytes, phys, 1)
+                    })
+                }
+            }
+            MartyWatchTarget::Segmented { selector, offset } => {
+                if !self.paging {
+                    self.segments.iter().any(|&(sel, base)| {
+                        sel == selector
+                            && ranges_overlap(
+                                access.address,
+                                access_bytes,
+                                marty_physical_mask(marty_linear_address(base, offset)),
+                                len,
+                            )
+                    })
+                } else {
+                    self.translated_bytes.iter().any(|&(rule_id, phys)| {
+                        rule_id == rule.id && ranges_overlap(access.address, access_bytes, phys, 1)
+                    })
+                }
+            }
+            MartyWatchTarget::Port(_) => false,
+        }
+    }
+
+    fn match_access(&mut self, event: AccessEvent) -> bool {
+        let Some(access) = decode_access_event(event) else {
+            return false;
+        };
+        let lanes = if access.word { 0b11 } else { 0b01 };
+        let Some(rule) = self
+            .dbg
+            .rules
+            .iter()
+            .find(|rule| self.rule_matches_access(rule, access))
+        else {
+            return false;
+        };
+        let space = if access.is_port {
+            AccessSpace::Architectural(MARTY_PORTS)
+        } else {
+            AccessSpace::Architectural(MARTY_BUS)
+        };
+        let access_kind = if access.is_write {
+            AccessKind::Write
+        } else {
+            AccessKind::Read
+        };
+        let detail = StopDetail::Access {
+            space,
+            address: u64::from(access.address),
+            kind: access_kind,
+            lanes,
+            phase: AccessPhase::Post,
+            value: Some(u64::from(access.value)),
+            status: None,
+        };
+        let hit = MartyStopEvent {
+            id: rule.id,
+            target: rule.target,
+            kind: rule.kind,
+            at: access.at,
+            address: access.address,
+            value: Some(access.value),
+            word: access.word,
+        };
+        if self.hit_detail.is_none() {
+            self.hit_detail = Some((rule.id, detail, Some(hit)));
+        }
+        true
+    }
+}
+
+#[derive(Clone, Copy)]
+struct DecodedAccess {
+    is_port: bool,
+    is_write: bool,
+    address: u32,
+    word: bool,
+    value: u16,
+    at: u64,
+}
+
+fn decode_access_event(event: AccessEvent) -> Option<DecodedAccess> {
+    match event {
+        AccessEvent::Read {
+            purpose: Purpose::Fetch,
+            ..
+        } => None,
+        AccessEvent::Read {
+            address,
+            word,
+            value,
+            at,
+            ..
+        } => Some(DecodedAccess {
+            is_port: false,
+            is_write: false,
+            address: marty_physical_mask(address),
+            word,
+            value,
+            at,
+        }),
+        AccessEvent::Write {
+            address,
+            word,
+            value,
+            at,
+            ..
+        } => Some(DecodedAccess {
+            is_port: false,
+            is_write: true,
+            address: marty_physical_mask(address),
+            word,
+            value,
+            at,
+        }),
+        AccessEvent::PortIn {
+            port,
+            word,
+            value,
+            at,
+        } => Some(DecodedAccess {
+            is_port: true,
+            is_write: false,
+            address: u32::from(port),
+            word,
+            value,
+            at,
+        }),
+        AccessEvent::PortOut {
+            port,
+            word,
+            value,
+            at,
+        } => Some(DecodedAccess {
+            is_port: true,
+            is_write: true,
+            address: u32::from(port),
+            word,
+            value,
+            at,
+        }),
     }
 }
 

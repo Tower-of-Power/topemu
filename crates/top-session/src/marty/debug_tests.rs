@@ -8,11 +8,11 @@ use top_core::marty::{
     cpu_regs::CR0_ET,
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, DebugError, FamilyCommand, MARTY_BACKUP_RAM, MARTY_BUS,
-    MARTY_CPU, MARTY_LINEAR, MARTY_MAIN_RAM, MARTY_PORTS, MARTY_SETTINGS_RAM, MARTY_SPRITE_RAM,
-    MARTY_VRAM, MARTY_WAVE_RAM, MartyAddress, MartyBreakpointKind, MartyCommand, MartyCpuMode,
-    MartyProbeExt, MartyWatchTarget, Probe, Rule, RuleSelector, SourceId, StepUnit, StopDetail,
-    WorkspaceCommand,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugError, FamilyCommand,
+    MARTY_BACKUP_RAM, MARTY_BUS, MARTY_CPU, MARTY_LINEAR, MARTY_MAIN_RAM, MARTY_PORTS,
+    MARTY_SETTINGS_RAM, MARTY_SPRITE_RAM, MARTY_VRAM, MARTY_WAVE_RAM, MartyAddress,
+    MartyBreakpointKind, MartyCommand, MartyCpuMode, MartyProbeExt, MartyWatchTarget, Probe, Rule,
+    RuleSelector, SourceId, StepUnit, StopDetail, WorkspaceCommand,
 };
 use top_time::civil::CivilTime;
 
