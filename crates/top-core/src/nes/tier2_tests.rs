@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 mod datach;
 mod event2;
+mod huang;
 mod karaoke;
 mod mmc3_variants;
 mod oeka;

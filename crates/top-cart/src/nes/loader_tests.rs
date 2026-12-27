@@ -752,14 +752,14 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
     let variant =
         |mapper, submapper| LoadError::UnsupportedSubmapper { mapper, submapper }.to_string();
     assert_eq!(
-        board(116, 0),
-        "NES cartridge refused: Gouder SOMARI-P, mapper 116.0 is unsupported"
+        board(117, 0),
+        "NES cartridge refused: Future Media, mapper 117.0 is unsupported"
     );
     for mapper in [90, 209, 211] {
         assert!(board(mapper, 0).contains("J.Y. Company ASIC"));
     }
     assert!(board(515, 0).contains("Family Noraebang"));
-    assert!(variant(91, 1).contains("EJ-006-1"));
+    assert!(variant(116, 3).contains("Huang-1 reset multicart"));
     assert!(variant(163, 1).contains("NJ-YUYIN0106"));
     assert!(variant(178, 1).contains("infrared"));
     assert!(variant(178, 2).contains("LPC speech"));
@@ -1636,4 +1636,113 @@ fn tf1201_unif_uses_vrc4b_wiring_and_no_work_ram() {
     let board = resolved.to_tier2().unwrap();
     assert_eq!(board.cold_mirroring(), Mirroring::Vertical);
     assert!(board.prg_ram_block().is_none());
+}
+
+// Single-source chip pairs and assignments from tier2/huang.rs.
+fn huang_image(mapper: u16, sub: u8, prg: u8, chr: u8) -> Vec<u8> {
+    let [low, high] = mapper.to_le_bytes();
+    let mut image = ines(true);
+    image[4..9].copy_from_slice(&[prg, chr, low << 4, (low & 0xf0) | 8, high | (sub << 4)]);
+    image[11] = 0;
+    image.resize(16 + (usize::from(prg) * 16 + usize::from(chr) * 8) * KIB, 0);
+    image
+}
+
+#[test]
+fn huang_bmw_and_ej_mount_exact_populations_without_work_ram() {
+    for (mapper, sub, prg, chr) in [
+        (14u16, 0, 16, 64),
+        (91, 1, 8, 64),
+        (116, 0, 8, 32),
+        (116, 0, 8, 64),
+        (116, 0, 16, 32),
+        (116, 1, 16, 32),
+        (116, 2, 8, 16),
+        (292, 0, 8, 64),
+    ] {
+        let image = huang_image(mapper, sub, prg, chr);
+        let resolved = cart(loader::load(&image, &EMPTY));
+        let board = resolved.to_tier2().unwrap();
+        let [lo, hi] = mapper.to_le_bytes();
+        let id = [b'T', lo, hi, sub, Mirroring::Horizontal as u8, 0, 0];
+        assert_eq!(board.board_identity_bytes(), id);
+        assert!(board.prg_ram_block().is_none());
+        assert!(board.chr_ram_block().is_none());
+        assert!(resolved.battery_ram().is_none());
+        if matches!((mapper, sub), (14 | 116, 0)) {
+            let mut legacy = image.clone();
+            legacy[7] &= 0xf0;
+            let old = cart(loader::load(&legacy, &EMPTY)).to_tier2().unwrap();
+            assert_eq!(old.board_identity_bytes(), id);
+        }
+        for (byte, bits) in [(6, 2), (6, 8), (10, 7), (10, 0x70), (11, 7), (11, 0x70)] {
+            let mut invalid = image.clone();
+            invalid[byte] |= bits;
+            assert!(loader::load(&invalid, &EMPTY).is_err());
+        }
+        for fields in [
+            HardwareFields {
+                mirroring: Some(Nametables::Fixed(Mirroring::OneScreenHigh)),
+                ..EMPTY
+            },
+            HardwareFields {
+                bus_conflicts: Some(true),
+                ..EMPTY
+            },
+        ] {
+            assert!(matches!(
+                loader::load(&image, &fields),
+                Err(LoadError::Geometry(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn huang_bmw_and_ej_refuse_other_chips_and_unimplemented_variants() {
+    for (mapper, sub, prg, chr) in [
+        (14, 0, 8, 64),
+        (14, 0, 16, 32),
+        (91, 1, 16, 64),
+        (91, 1, 8, 32),
+        (116, 0, 16, 64),
+        (116, 0, 8, 48),
+        (116, 1, 8, 32),
+        (116, 2, 16, 32),
+        (292, 0, 16, 64),
+        (292, 0, 8, 32),
+    ] {
+        let image = huang_image(mapper, sub, prg, chr);
+        assert!(matches!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::Geometry(_))
+        ));
+    }
+    for (mapper, submapper) in [(14, 1), (91, 2), (116, 3), (292, 1)] {
+        let image = huang_image(mapper, submapper, 8, 64);
+        assert_eq!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::UnsupportedSubmapper { mapper, submapper })
+        );
+    }
+    let old = huang_image(91, 0, 16, 64);
+    assert!(cart(loader::load(&old, &EMPTY)).to_tier2().is_ok());
+}
+
+#[test]
+fn sl1632_and_dragonfighter_unif_names_select_the_same_wiring() {
+    for (name, mapper, prg) in [("UNL-SL1632", 14, 16), ("UNL-DRAGONFIGHTER", 292, 8)] {
+        let mut image = unif();
+        let mut label = name.as_bytes().to_vec();
+        label.push(0);
+        chunk(&mut image, *b"MAPR", &label);
+        chunk(&mut image, *b"MIRR", &[0]);
+        chunk(&mut image, *b"PRG0", &vec![0; usize::from(prg) * 16 * KIB]);
+        chunk(&mut image, *b"CHR0", &vec![0; 512 * KIB]);
+        let board = cart(loader::load(&image, &EMPTY)).to_tier2().unwrap();
+        let header = huang_image(mapper, 0, prg, 64);
+        let other = cart(loader::load(&header, &EMPTY)).to_tier2().unwrap();
+        assert_eq!(board.board_identity_bytes(), other.board_identity_bytes());
+        assert_eq!(board.save_state(), other.save_state());
+    }
 }

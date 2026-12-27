@@ -209,7 +209,8 @@ impl Tier2Board {
         match self.config.mapper {
             547 => regs.qta_prg_bank(slot),
             555 => self.event2_prg_bank(slot),
-            118 | 119 => self.state.mmc3.prg_bank(slot, count),
+            14 | 116 => self.state.huang_prg(slot, count),
+            118 | 119 | 292 => self.state.mmc3.prg_bank(slot, count),
             165 => self.state.mmc3.prg_bank(slot, count),
             37 => self.multicart37_prg_bank(slot),
             47 => self.multicart47_prg_bank(slot),

@@ -83,8 +83,8 @@
 //! # Loader rules (`TopEmu policy`)
 //!
 //! An iNES 1.0 image of mapper `156` has 8 KiB of PRG-RAM, and so has a UNIF
-//! image of `518`. Mapper `91` has none. Submapper 1 of `91` stays refused: its
-//! counter is a different circuit.
+//! image of `518`. Mapper `91` has none. See `huang.rs` for the different
+//! counter and address decode of submapper 1.
 //!
 //! # Known unknowns
 //!
