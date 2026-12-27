@@ -40,8 +40,8 @@ pub use top_core::gamecom::{Cartridge, CartridgeError, EXTENDED_RAM_LEN, Firmwar
 use top_core::{
     Slot, System,
     gamecom::{
-        FIRMWARE, FirmwareRole, Gamecom, GamecomExt, Inputs, Machine, Media, Pointer, PowerOnError,
-        TICKS_PER_SECOND,
+        FIRMWARE, FirmwareRole, Gamecom, GamecomExt, GamecomTimebase, Inputs, Machine, Media,
+        NOMINAL_FIELD_TICKS, Pointer, PowerOnError, SCREEN_HEIGHT, SCREEN_WIDTH, TICKS_PER_SECOND,
     },
 };
 use top_host_api::{
@@ -70,15 +70,16 @@ pub use movie::GamecomMovie;
 pub use present::GamecomPalette;
 
 /// Ticks between two frame cuts (note 1).
-pub const GAMECOM_FIELD_TICKS: u64 = 264_960;
+pub const GAMECOM_FIELD_TICKS: u64 = NOMINAL_FIELD_TICKS;
 /// The console model. It takes effect at the next launch.
 pub const GAMECOM_MODEL_KEY: &str = "gamecom_model";
 /// The colours of the panel's levels.
 pub const GAMECOM_PALETTE_KEY: &str = "gamecom_palette";
 
 const HZ: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
-const WIDTH: u32 = 200;
-const HEIGHT: u32 = 160;
+const WIDTH: u32 = SCREEN_WIDTH as u32;
+const HEIGHT: u32 = SCREEN_HEIGHT as u32;
+const FPS: Ratio = ratio(TICKS_PER_SECOND, GAMECOM_FIELD_TICKS);
 const PCM_RATE: Ratio = ratio(48_000, 1);
 /// The one device of port 0.
 pub const GAMECOM_CONSOLE: u32 = 1;
@@ -93,9 +94,13 @@ const CAPS: SessionCaps = SessionCaps {
 };
 
 const fn ratio(numerator: u64, denominator: u64) -> Ratio {
+    let (mut divisor, mut rest) = (numerator, denominator);
+    while rest != 0 {
+        (divisor, rest) = (rest, divisor % rest);
+    }
     Ratio {
-        numerator,
-        denominator: NonZeroU64::new(denominator).unwrap(),
+        numerator: numerator / divisor,
+        denominator: NonZeroU64::new(denominator / divisor).unwrap(),
     }
 }
 
@@ -328,7 +333,7 @@ impl GamecomSession {
         GunGeometry {
             source: [WIDTH, HEIGHT],
             active: [0, 0, WIDTH, HEIGHT],
-            beam: [200, 160],
+            beam: [SCREEN_WIDTH, SCREEN_HEIGHT],
         }
     }
 
@@ -357,15 +362,17 @@ impl GamecomSession {
     /// Runs to the next cut of the grid (note 1).
     fn advance(&mut self) -> Result<(), StopReason> {
         let from = self.cut();
-        let mut target = (from.edge / GAMECOM_FIELD_TICKS + 1) * GAMECOM_FIELD_TICKS;
+        let mut ticks = GAMECOM_FIELD_TICKS - from.edge % GAMECOM_FIELD_TICKS;
         if let Some(playback) = &mut self.playback {
             let due = playback.due(from);
-            target = target.min(playback.movie.end().edge);
+            ticks = ticks.min(playback.movie.end().edge.saturating_sub(from.edge));
             for input in due {
                 self.apply(input).map_err(|_| stopped(from, from))?;
             }
         }
-        let target = Time::gamecom(target);
+        let target = GamecomTimebase
+            .checked_deadline(from, ticks)
+            .ok_or_else(|| stopped(from, from))?;
         if target == from {
             return Err(stopped(from, from));
         }
@@ -431,7 +438,7 @@ impl CoreSession for GamecomSession {
             max_width: WIDTH,
             max_height: HEIGHT,
             aspect: present::ASPECT,
-            fps: ratio(1_920, 23),
+            fps: FPS,
             sample_rate: PCM_RATE,
         }
     }

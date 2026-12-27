@@ -320,6 +320,58 @@ fn sound_does_not_depend_on_the_cuts() {
     assert_eq!(play(&[4_000, 8_999, 9_000, 20_000]), whole);
 }
 
+/// A state can place a cut anywhere on the public grid, including where
+/// multiplying an absolute tick by five would overflow.
+#[test]
+fn gamecom_audio_keeps_sample_indices_and_phase_near_the_horizon() {
+    let play = |start: u64| {
+        let mut audio = present::Audio::new();
+        let mut video = present::Picture::new(GamecomPalette::Grey);
+        audio.restore(start, 15);
+        audio.begin(start + GAMECOM_FIELD_TICKS);
+        let mut output = present::Output {
+            video: &mut video,
+            audio: &mut audio,
+        };
+        output.sound(start + 1, 200);
+        output.sound(start + 923, 0);
+        audio.finish(start + GAMECOM_FIELD_TICKS);
+        (audio.first, audio.frames)
+    };
+    let fields = GamecomTimebase::HORIZON / GAMECOM_FIELD_TICKS - 2;
+    let (early, expected) = play(675);
+    let (late, actual) = play(fields * GAMECOM_FIELD_TICKS + 675);
+    assert_eq!(early, 1);
+    assert_eq!(late, 575 * fields + 1);
+    assert_eq!(actual.len(), 575);
+    assert!(actual.iter().any(|&sample| sample != [0; 2]));
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn gamecom_session_reports_the_facade_grid_for_both_models() {
+    for model in [Model::Original, Model::PocketPro] {
+        let mut session = GamecomSession::boot_media(
+            model,
+            show_and_play(0x27),
+            GamecomPalette::Grey,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let av = session.av_info();
+        assert_eq!((av.width, av.height), (200, 160));
+        assert_eq!(av.aspect, ratio(5, 4));
+        assert_eq!(av.fps, ratio(1_920, 23));
+        assert_eq!(av.sample_rate, ratio(48_000, 1));
+        assert_eq!(GamecomSession::ticks_per_second().get(), 22_118_400);
+        assert_eq!(GamecomSession::gun_geometry().beam, [200, 160]);
+        let pcm = run(&mut session, 2);
+        assert_eq!(session.cut(), Time::gamecom(529_920));
+        assert_eq!(pcm.first, [0, 575]);
+        assert_eq!(pcm.frames.len(), 1_150);
+    }
+}
+
 /// Note 5.
 #[test]
 fn an_unknown_instruction_stops_until_a_reset() {

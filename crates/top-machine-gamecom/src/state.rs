@@ -12,12 +12,11 @@ use top_state::{
         self, FileMachine, FillProfile, Identity, IdentityField, Medium, PowerOn, Schema, Visitor,
     },
 };
-use top_time::Time;
+use top_time::{GamecomTimebase, Time};
 
 use crate::{
     BEHAVIOUR_EPOCH,
     machine::{Machine, Media, TICKS_PER_PERIOD, TICKS_PER_SECOND},
-    run::valid_cut,
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"GCBD";
@@ -33,6 +32,7 @@ const POWER: PowerOn = PowerOn {
 /// No instruction takes more cycles than its 8-bit count, and no cycle is
 /// longer than one on the sub oscillator.
 const LONGEST_STEP: u64 = u8::MAX as u64 * HALF_TICKS_PER_SUB_PERIOD as u64 * TICKS_PER_PERIOD;
+const _: () = assert!(LONGEST_STEP <= u64::MAX - (GamecomTimebase::HORIZON - 1));
 
 /// Launch inputs a state must agree with.
 pub struct Parameters {
@@ -247,7 +247,7 @@ impl Stateful for Machine {
     fn validate_cut(s: &Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, params)?;
         let ahead = s.board.now.checked_sub(cut.edge);
-        if valid_cut(cut) && ahead.is_some_and(|ticks| ticks < LONGEST_STEP) {
+        if GamecomTimebase.is_live(cut) && ahead.is_some_and(|ticks| ticks < LONGEST_STEP) {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)

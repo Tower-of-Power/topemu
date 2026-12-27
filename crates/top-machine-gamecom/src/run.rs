@@ -14,15 +14,12 @@ use top_state::{
     file::{self, Directory, LoadReport, MediaPolicy, SessionChunk},
     xxh64,
 };
-use top_time::{DomainId, Time};
+use top_time::{DomainId, GamecomTimebase, Time};
 
 use crate::{
     machine::{LaunchError, Machine, Media, Sink},
     state::Scalars,
 };
-
-/// Room kept after the last cut for the longest instruction.
-const MAX_CUT: u64 = u64::MAX - 0x10_0000;
 
 /// The processor, the only master.
 const CPU: u8 = 0;
@@ -99,7 +96,7 @@ fn execute<X: Exec>(
 
 impl Composition for Gamecom {
     type Machine = Machine;
-    const REFERENCE_DOMAIN: DomainId = DomainId::Gamecom;
+    const REFERENCE_DOMAIN: DomainId = GamecomTimebase::REFERENCE_DOMAIN;
 
     fn table(_: TableKind) -> &'static ResourceTable {
         &TABLE
@@ -115,10 +112,7 @@ impl Composition for Gamecom {
     }
 
     fn reference_bounds(_: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
-        (from.domain == DomainId::Gamecom
-            && target.domain == DomainId::Gamecom
-            && (from.edge..=MAX_CUT).contains(&target.edge))
-        .then_some((from.edge, target.edge))
+        GamecomTimebase.reference_bounds(from, target)
     }
 
     fn run_interval<X: Exec>(
@@ -142,11 +136,6 @@ pub(crate) mod owner {
 
 impl MachineOwner for Gamecom {
     type Key = owner::Key;
-}
-
-/// Whether a cut leaves room for the longest instruction.
-pub(crate) const fn valid_cut(cut: Time) -> bool {
-    matches!(cut.domain, DomainId::Gamecom) && cut.edge <= MAX_CUT
 }
 
 impl Machine {
