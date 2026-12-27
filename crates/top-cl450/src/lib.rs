@@ -13,7 +13,8 @@
 //! command interface \[3]. This slice starts after program loading and
 //! covers command delivery, interrupt masking and service, coded input, sequence
 //! defaults, picture recovery and synchronized decoding from packet time
-//! stamps. Other command effects and pixel output remain to be implemented.
+//! stamps, including the `NewPacket` format used by Portfolio. Other
+//! command effects and pixel output remain to be implemented.
 //!
 //! # Register / port map
 //!
@@ -95,9 +96,8 @@
 //!     \[4]. Count only elementary video bytes, using the first byte of
 //!     the start code even if the code crosses a packet boundary. Before
 //!     the first stamp, decode freely. For a missing stamp, add a picture
-//!     period to the preceding target \[2] claim 12. The input here is
-//!     the payload length and an optional decode target after interpreting
-//!     `NewPacket`. The command's argument layout remains open (U-3750).
+//!     period to the preceding target \[2] claim 12. Supply lengths and
+//!     targets directly or dispatch the commands described in note 13.
 //! 11. Model choices (U-3750). Advance once per consumed picture in coded
 //!     order, including a late B or a rejected picture. A retry consumes
 //!     neither a stamp nor a period. Use the preceding picture's rate
@@ -111,6 +111,19 @@
 //!     accepted command. Sample the mask when an event occurs. Thus a
 //!     picture that permits dispatch uses the old mask. A mask change
 //!     leaves accumulated events, published status and the pin alone.
+//! 13. Portfolio sends `NewPacket` (0408) before video DMA and waits for
+//!     acceptance. Word 1 counts elementary bytes before DMA alignment.
+//!     Word 2 bit 15 marks a valid presentation time stamp (PTS). Bits 1:0
+//!     of that word carry PTS bits 31:30. Words 3 and 4 carry bits 29:15
+//!     and 14:0 in their low 15 bits. Unstamped packets still supply a
+//!     length. Confidence: `official (vendor source)` for the host writes
+//!     \[6]. The driver supplies no separate decode time stamp.
+//! 14. Model choices (U-3750). At queued dispatch, read only those fields
+//!     from the accepted snapshot. The caller maps a valid 32-bit PTS to
+//!     a 33-bit decode target once per nonempty packet. A lack of stamp
+//!     storage leaves the command queued and the timeline unchanged.
+//!     Dispatch before decoding the packet's bytes. Acceptance alone
+//!     neither advances the timeline nor schedules a decode.
 //!
 //! # Known unknowns
 //!
@@ -121,13 +134,13 @@
 //! - U-3747 — which bitstream errors the program detects.
 //! - U-3748 — command service times, queue depth and status location.
 //! - U-3749 — timing comparison versus error detection on damaged pictures.
-//! - U-3750 — packet arguments, time stamp selection and extrapolation.
+//! - U-3750 — PTS conversion, packet service and extrapolation.
 //! - U-3751 — initial interrupt mask, polarity and order of mask changes.
 //!
 //! # References
 //!
 //! - \[1] 3DO survey, `crates/top-machine-tdo/src/pbus.rs:802-829`.
-//! - \[2] `docs/specs/tdo/fmv-cartridge.md:115-190,235-245`, §§6–7, citing
+//! - \[2] `docs/specs/tdo/fmv-cartridge.md:114-189,247-254`, §§6–7, citing
 //!   C-Cube, *CL450 MPEG Video Decoder User's Manual*, 90-1450-101 (1994),
 //!   §§4.1, 8.3.1, 8.3.3, 10.1–2, 11.4, 12.2–3, 13.2.3, 13.3.1 and 15.2,
 //!   tables 8-3, 8-4, 9-2 and 11-2. <https://bitsavers.org/components/c-cube/>
@@ -137,6 +150,10 @@
 //! - \[5] Picture rates, `crates/top-mpeg1/src/video.rs:139-154`,
 //!   ISO/IEC 11172-2:1993 §2.4.3.2. Both ISO citations follow the decoder
 //!   spec (single source, section numbers unverified).
+//! - \[6] The 3DO Company, Portfolio OS, `trapexit/portfolio_os` at
+//!   `bee7b0c8e4287083c73cb5497b658880c9e7af8e`, under `src/drivers/fmv/`:
+//!   `FMVVideoDriver.c:405-417,458-504` (payload and DMA), `CL450.h:172`
+//!   (opcode), `CL450.c:118-158,799-844` (host words and handshake).
 
 #![no_std]
 #![forbid(unsafe_code)]
