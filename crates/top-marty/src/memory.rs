@@ -68,6 +68,7 @@ pub trait Windows {
 }
 
 /// Firmware images that the map shows.
+#[derive(Clone)]
 pub struct Roms {
     system: Box<[u8]>,
     os: Box<[u8]>,

@@ -173,6 +173,8 @@ pub use lynx_link::{
 };
 pub use persistence::LynxSaveStore;
 pub use top_core::lynx::link::LynxSeat;
+pub mod marty;
+pub use marty::MartySession;
 mod mars;
 mod mars_debug;
 mod sh_listing;

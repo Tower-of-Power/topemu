@@ -52,7 +52,6 @@
 //! - A disc, an IC card and a keyboard.
 //! - A change of the floppy while the console runs.
 //! - A reset of the whole board. Only the processor can be reset.
-//! - The session.
 //!
 //! # References
 //!
@@ -89,12 +88,15 @@ pub use run::{Marty, MartyExt, PowerOnError};
 pub use top_floppy::{FloppyImage, ImageError};
 pub use top_marty::{
     MACHINE_TAG,
-    firmware::Part,
+    firmware::{CONSOLE, Firmware, Part},
+    map::{BACKUP_RAM_SIZE, SETTINGS_RAM_SIZE},
     memory::{Battery, Roms},
-    pad::{Buttons, Unit},
+    pad::{Buttons, Mouse, Unit},
     rtc::{Kept, KeptClock, Start},
-    system::blank_serial_rom,
+    system::{SERIAL_ROM_SIZE, blank_serial_rom},
 };
+
+pub use top_state::file::{FillProfile, PowerOn};
 
 #[cfg(test)]
 mod testing;
