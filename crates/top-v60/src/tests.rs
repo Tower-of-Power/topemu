@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Original instruction streams. ISA expectations are single-source (crate
-//! references 3–9). Strobe grouping and resumption test the board contract.
+//! references 3–10). Strobe grouping and resumption test the board contract.
 
 extern crate std;
 
 use super::*;
 use std::{collections::BTreeMap, vec::Vec};
 use top_state::{Pod, Put, StateError, Stateful, file};
+
+mod decimal;
 
 const SMALL: Variant = Variant::Upd70615;
 const LARGE: Variant = Variant::Upd70632;

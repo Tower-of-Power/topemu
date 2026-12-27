@@ -60,6 +60,12 @@ fn binary(op: u8, sub: u8) -> Option<(Spec, Spec)> {
             24 | 26 => (Address, chars, Read, chars),
             _ => return None,
         },
+        0x59 => match sub {
+            0..=2 => (Read, 1, Modify, 1),
+            0x10 => (Read, 1, Write, 2),
+            0x18 => (Read, 2, Write, 1),
+            _ => return None,
+        },
         0x5c => match sub {
             0 => (Read, 4, Read, 4),
             8..=10 => (Read, 4, Write, 4),
@@ -158,6 +164,7 @@ impl State {
         let f = &self.flight;
         match f.op {
             0x58 | 0x5a => !f.second || f.format & 31 < 24,
+            0x59 => f.second,
             0x5d => f.second == (f.format & 31 >= 24),
             _ => false,
         }
@@ -198,14 +205,22 @@ impl State {
                 self.request(Phase::Pointer, self.flight.args[slot].address, 4, 0);
             }
             Phase::Pointer => self.memory(word),
-            Phase::Load => self.loaded(data),
+            Phase::Load => {
+                self.flight.args[slot].value = data;
+                self.next_operand();
+            }
             Phase::Length => {
                 self.flight.args[slot].length = if byte & 128 == 0 {
                     word
                 } else {
                     self.regs.r[usize::from(byte & 31)]
                 };
-                self.next_operand();
+                let arg = self.flight.args[slot];
+                if self.spec().is_some_and(Spec::loads) && arg.register.is_none() {
+                    self.request(Phase::Load, arg.address, self.width(), 0);
+                } else {
+                    self.next_operand();
+                }
             }
             _ => self.stop(),
         }
@@ -360,7 +375,11 @@ impl State {
             base.wrapping_add(offset)
         };
         arg.address = address;
-        if spec.loads() {
+        if spec.loads() && self.has_length() {
+            // Decimal arithmetic resolves the destination address, then
+            // fetches the pattern before reading the accumulator byte.
+            self.fetch(Phase::Length, 1);
+        } else if spec.loads() {
             let width = if matches!(self.flight.op, 0x86 | 0x96) && slot == 1 {
                 4
             } else {
