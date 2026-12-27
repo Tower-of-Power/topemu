@@ -25,8 +25,8 @@
 //! ## Behaviour and quirks
 //!
 //! 1. **Order at one tick.** MCD212, timers, serial devices, CDIC, SLAVE,
-//!    calendar, then the effect of the bus cycle that ends, the interrupt
-//!    controller, DMA, and last the processor. A processor sample sees a
+//!    cartridge, calendar, then the effect of the bus cycle that ends, the
+//!    interrupt controller, DMA, and last the processor. A processor sample sees a
 //!    request that rose on its own tick. This is tie revision 1 of ADR-0054
 //!    §4 (`choice`), whose DMA and processor cycles are the ones that start
 //!    on the tick: a cycle that ends is a cause, and a cause comes before
@@ -53,10 +53,13 @@
 //!    registers without a described read, write-only or unimplemented
 //!    cartridge registers, and on-chip addresses without a register
 //!    (`choice`; U-4608, U-4624, U-4672, U-4680).
-//! 6. **Interrupts.** The wiring is quirk 3 of `top-cdi`. The CDIC gives its
-//!    own vector, the SLAVE is autovectored, and on-chip sources answer
-//!    56 plus the level. A request that has gone by the acknowledge cycle
-//!    gives the spurious vector.
+//! 6. **Interrupts.** The wiring is quirk 3 of `top-cdi`. The first device
+//!    to assert `IN4` supplies the vector until it releases the line. A
+//!    waiting request then takes over without a low pulse. The CDIC wins a
+//!    tie from idle (`choice`, U-4605). Acknowledge clears neither source.
+//!    The SLAVE is autovectored and on-chip sources answer 56 plus the
+//!    level. A request gone by the acknowledge cycle gives the spurious
+//!    vector.
 //! 7. **Serial port.** The UART's external clock is 4.9152 MHz and its
 //!    clear-to-send input is held active, as in the reference \[1] (U-4606).
 //!    Its edges come from the tick alone, so no remainder is saved. Nothing
@@ -164,6 +167,12 @@
 //!     states (U-4684). A SLAVE reset resets the cartridge registers and
 //!     re-locks decoder DRAM while keeping RAM contents (`choice`, matching
 //!     note 8; U-4680).
+//! 23. **Cartridge interrupt.** The start of MCD212 vertical retrace sets
+//!     the cartridge's video `VSYNC` flag once per field. This follows the
+//!     blanking event of the reference (single source, `top-cdi::dvc`
+//!     quirk 6, U-4681). The event precedes the effect of a status read
+//!     ending on that tick. A board reset clears the registers and generates
+//!     no field edge. The audio decoder has no interrupt source yet.
 //!
 //! ## Known unknowns
 //!
@@ -179,6 +188,7 @@
 //! - U-4678 — what the CDIC gets outside the program area and from a lead-in.
 //! - U-4679 — order, steps and filters of the audio path after the CDIC.
 //! - U-4680 — which register opens the cartridge's decoder DRAM window.
+//! - U-4681 — video decoder registers and phase of the sync pulse.
 //! - U-4684 — wait states and presence of the cartridge's 1 MiB system RAM.
 //! - U-4685 — how the software learns of a change of disc.
 //!
@@ -230,9 +240,9 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 3 adds the pluggable Digital Video Cartridge RAM, ROM and register
-/// windows (`CIDV` instance at path `[6, 1, 0, 0]`, note 22).
-pub const BEHAVIOUR_EPOCH: u16 = 3;
+/// Epoch 4 wires the cartridge's video interrupt to the shared IN4 line
+/// and saves its owner (notes 6 and 23).
+pub const BEHAVIOUR_EPOCH: u16 = 4;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";

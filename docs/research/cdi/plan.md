@@ -177,7 +177,7 @@ says otherwise. 96 tickets.
 | ID | Ticket | Size | Depends on |
 | --- | --- | --- | --- |
 | F1 | `top-cdi` skeleton: memory map, DRAM, ROM, timing constants, profiles | S | A5 |
-| F2 | Bus decode and interrupt wiring | M | F1, C11, D5 |
+| F2 | Bus decode and interrupt wiring, including shared CDIC and cartridge `IN4` (written, `top-cdi`, `top-machine-cdi`) | M | F1, C11, D5 |
 | F3 | `top-m48t08` and NVRAM persistence | M | B6 |
 | F4 | High-level SLAVE: channels, messages, interrupt | M | A6 |
 | F5 | Pointing devices: relative, maneuvering, absolute, screen | M | F4, B7 |
@@ -196,7 +196,7 @@ says otherwise. 96 tickets.
 | --- | --- | --- | --- |
 | G1 | `top-mpeg1-audio`: layer I and II decoder | L | — |
 | G2 | Cartridge part: RAM extension and ROM mapping (written, `top-cdi::dvc`, `top-machine-cdi`) | M | F2, A7 |
-| G3 | Video decoder register model on `top-mpeg1` | L | G2 |
+| G3 | Video decoder register model on `top-mpeg1` (F2 implements `VIER`, `VISR`, `ICR` and the vertical blank input) | L | G2 |
 | G4 | Audio decoder register model | M | G1, G2 |
 | G5 | Stream delivery from the CD interface to the cartridge | M | G3, E8 |
 | G6 | Picture output keyed behind the MCD212 planes | M | G3, D13 |

@@ -35,7 +35,11 @@ supplies no vector for the other two. No DMA request line is modelled there.
 
 ## Current behaviour
 
-`top-machine-cdi` drives the three inputs that `top_cdi::board` names from the MCD212, the CDIC and the SLAVE.
+`top-machine-cdi` drives the three inputs from the MCD212, the CDIC, the SLAVE and the
+optional cartridge. The CDIC and cartridge share `IN4`. The first requester keeps the
+acknowledge until it releases the line, as in the same reference at
+`src/mame/philips/cdi.cpp:378-434` (single source). The CDIC wins simultaneous requests
+from idle by choice. The board saves the owner when both are pending.
 
 ## How to resolve
 

@@ -487,6 +487,12 @@ impl State {
         predictors: [Predictor::RESET; 2],
     };
 
+    /// Level of the interrupt output in a saved state (quirk 12).
+    #[must_use]
+    pub const fn interrupt(&self) -> bool {
+        (self.audio_buffer | self.extra_buffer) & FLAG != 0
+    }
+
     fn stop_drive(&mut self) {
         self.reading = 0;
         self.seek_periods = 0;
@@ -613,7 +619,7 @@ impl Cdic {
     /// Level of the interrupt output (quirk 12).
     #[must_use]
     pub const fn interrupt(&self) -> bool {
-        (self.state.audio_buffer | self.state.extra_buffer) & FLAG != 0
+        self.state.interrupt()
     }
 
     /// Vector for the interrupt acknowledge cycle.

@@ -32,12 +32,17 @@ Still open, because the bits are only known from MAME and CDi_MiSTer, which are 
 3. the slow-motion factor: MAME multiplies by the value, CDi_MiSTer documents the value plus one;
 4. video command bit 5: MAME shows the picture, CDi_MiSTer does nothing;
 5. the countdown at `0x0AC`: MAME returns what was written, CDi_MiSTer counts it down per field.
+6. the phase of the sync interrupt relative to the blanking interval, and which flags
+   a byte access to the status register clears.
 
 ## Current behaviour
 
-Nothing is implemented.
+The video interrupt registers and vertical blank input follow the single-source
+contract in [quirk 6](../../crates/top-cdi/src/dvc.rs). The board supplies one event at
+the start of each MCD212 retrace. A byte read of either half of the status word
+clears the whole word. The other decoder events and commands remain open.
 
 ## How to resolve
 
 The complete data sheet, MCD251/D, which the summary names. Without it, the accesses of the cartridge
-ROM in a trace, and test programs on a real player for points 3 to 5.
+ROM in a trace, and test programs on a real player for points 3 to 6.

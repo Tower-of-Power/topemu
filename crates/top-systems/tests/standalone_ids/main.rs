@@ -5,6 +5,7 @@ mod a2600;
 mod a8;
 mod arcade;
 mod cd32;
+mod cdi;
 mod coleco;
 mod common;
 mod cps_changer;
