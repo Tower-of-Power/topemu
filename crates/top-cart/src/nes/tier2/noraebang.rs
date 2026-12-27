@@ -14,7 +14,7 @@
 //! `$C000–$FFFF` to the final 16 KiB bank of the 1 MiB internal ROM) with a
 //! `GAL16V8` decoder, 8 KiB of unbanked CHR-RAM, fixed vertical or horizontal
 //! solder-pad mirroring, a `K-663A` Yamaha `YM2413` (OPLL) clone FM synthesizer
-//! clocked at 3.579545 MHz, and a GoldStar `GM0832` (`ADC0832`-compatible)
+//! clocked at 3.579545 MHz, and a `GoldStar` `GM0832` (`ADC0832`-compatible)
 //! serial successive-approximation microphone ADC \[1]\[2]\[3].
 //!
 //! To respect TopEmu's chip-layer boundary (`top-cart` must not depend on
@@ -100,7 +100,7 @@
 //! 2. `NESdev` Forums,
 //!    [Family Noraebang thread (`t=16124`)](https://forums.nesdev.org/viewtopic.php?t=16124)
 //!    (krzysiobal PCB schematic, `GAL16V8` equations, `YM2413` swap test;
-//!    lidnariq `GAL16V8` pinout and `GM0832` datasheet pinout; NewRisingSun
+//!    lidnariq `GAL16V8` pinout and `GM0832` datasheet pinout; `NewRisingSun`
 //!    `NintendulatorNRS` mapper 515 rhythm-mode and expansion-cart notes).
 //! 3. `NewRisingSun`,
 //!    [NES 2.0 database](https://github.com/Eggmansworld/Eggmans_NRSVault_Mini/blob/main/files/nes20db.xml),
@@ -178,19 +178,19 @@ impl Registers {
     }
 }
 
+pub(super) const fn peek_noraebang_cpu(addr: u16) -> Option<CpuReadResult> {
+    if addr & 0xe003 == 0x6003 {
+        Some(MIC_ADC_IDLE)
+    } else {
+        None
+    }
+}
+
 impl Tier2Board {
     /// Whether this Tier-2 board owns a sibling `YM2413` (`K-663A`) synthesizer.
     #[must_use]
     pub const fn has_ym2413_audio(&self) -> bool {
         self.config.mapper == 515
-    }
-
-    pub(super) fn peek_noraebang_cpu(&self, addr: u16) -> Option<CpuReadResult> {
-        if addr & 0xe003 == 0x6003 {
-            Some(MIC_ADC_IDLE)
-        } else {
-            None
-        }
     }
 
     pub(super) fn write_noraebang(&mut self, addr: u16, value: u8) -> Option<AudioStrobe> {

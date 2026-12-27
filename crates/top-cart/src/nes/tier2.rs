@@ -2670,7 +2670,7 @@ impl Tier2Board {
             return Some(karaoke::IDLE);
         }
         if self.config.mapper == 515 {
-            return self.peek_noraebang_cpu(addr);
+            return noraebang::peek_noraebang_cpu(addr);
         }
         if self.config.mapper == 553 && (0x8000..0xc000).contains(&addr) {
             return Some(CpuReadResult::Driven(0x3a));
