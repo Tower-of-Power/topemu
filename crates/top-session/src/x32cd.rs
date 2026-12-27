@@ -61,7 +61,8 @@ pub struct Staging {
     pub(crate) pcb: Option<PcbBatterySave>,
     pub(crate) states: crate::state::X32CdStates,
     fired_video_hacks: u16,
-    debugger: Option<MarsDebugger<S32xCdMachine>>,
+    debugger: Option<MarsDebugger<S32xCdMachine, true>>,
+    spaces: Vec<(top_host_api::AddressSpace, &'static str)>,
     pending_pcb: BTreeSet<usize>,
     pub(crate) prefix: Option<(FieldInterval, top_core::av::FieldPrefix, bool)>,
 }
@@ -85,8 +86,8 @@ impl Staging {
                 .map(|_| PcbBatterySave::default()),
             states: crate::state::X32CdStates::default(),
             fired_video_hacks: 0,
-            debugger: (system.x32cd_profile() == S32xCdProfile::Exact)
-                .then(|| MarsDebugger::new(TableKind::Exact, debug::source)),
+            debugger: (system.x32cd_profile() == S32xCdProfile::Exact).then(MarsDebugger::default),
+            spaces: debug::spaces(system),
             pending_pcb: BTreeSet::new(),
             prefix: None,
         }
@@ -321,7 +322,7 @@ impl NativeSession<S32xCd> {
         let crop_active = settings.value(APERTURE_KEY) == Some("active");
         let mut surface = Surface::md();
         surface.release_pixels();
-        let probe = system.x32cd_profile() == S32xCdProfile::Exact;
+        let probe = !system.has_graphics_board();
         Self {
             staging: Box::new(system.staging(())),
             system,
@@ -1172,7 +1173,8 @@ impl CoreSession for NativeSession<S32xCd> {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        self.attach_x32cd_debugger().ok()
+        self.admit_x32cd_inspection().ok()?;
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
@@ -1388,6 +1390,7 @@ mod tests {
     fn x32cd_graphics_board_refuses_every_state_as_unsupported() {
         let mut session = graphics_board();
         assert!(session.has_graphics_board() && !session.slot_ready());
+        assert!(!session.caps().probe && session.probe().is_none());
         let refused = HostStateError::Unsupported;
         assert_eq!(session.save_slot("slot"), Err(refused));
         assert_eq!(session.load_slot(&[]), Err(refused));
@@ -1491,7 +1494,8 @@ mod tests {
         for session in [&mut stepped, &mut plain] {
             assert_eq!(debug_frame(session), HostOutcome::FrameDone);
         }
-        let cpus = stepped.attach_x32cd_debugger().unwrap().cpus().to_vec();
+        assert!(stepped.caps().probe);
+        let cpus = stepped.probe().unwrap().cpus().to_vec();
         assert_eq!(
             cpus.iter().map(|cpu| cpu.source).collect::<Vec<_>>(),
             [
@@ -1504,14 +1508,16 @@ mod tests {
         );
         let mut target = None;
         for cpu in cpus {
-            let probe = stepped.attach_x32cd_debugger().unwrap();
+            let probe = stepped.probe().unwrap();
             let regs = probe.registers(cpu.source).unwrap();
             assert!(regs.iter().any(|reg| reg.name == "PC"), "{}", cpu.name);
             let location = probe.location(cpu.source).unwrap();
             assert!(!location.bytes.is_empty());
+            let listing = probe.listing(cpu.source, location.pc, 1).unwrap();
+            assert_eq!(listing[0].pc, location.pc);
             assert_eq!(
-                probe.listing(cpu.source, location.pc, 1).unwrap()[0].pc,
-                location.pc
+                probe.disassemble(cpu.source, location.pc, &location.bytes),
+                Some(listing[0].text.clone())
             );
             let unit = StepUnit::Instruction { master: cpu.source };
             let id = probe.step(unit).unwrap();
@@ -1549,7 +1555,13 @@ mod tests {
         assert_eq!(debug_frame(&mut session), HostOutcome::FrameDone);
         let hash = session.x32cd_state_hash().unwrap();
         let cut = session.cut();
-        let probe = session.attach_x32cd_debugger().unwrap();
+        let probe = session.probe().unwrap();
+        assert!(
+            !probe
+                .address_spaces()
+                .iter()
+                .any(|&(id, _)| id == debug::ROM_SPACE)
+        );
         for (space, addr, expected) in [
             (M68K_SPACE, 0x200, [0x33, 0xfc]),
             (M68K_SPACE, 0xff_0000, [0, 0]),
@@ -1557,6 +1569,7 @@ mod tests {
             (top_host_api::AddressSpace(3), 16, [0x70, 1]),
             (top_host_api::AddressSpace(4), 16, [0x70, 1]),
             (crate::SUB_68K_SPACE, 8, [0x70, 1]),
+            (debug::PRG_RAM_SPACE, 8, [0x70, 1]),
             (crate::WORD_RAM_SPACE, 0, [0, 0]),
         ] {
             let mut out = [0xff; 2];
@@ -1585,7 +1598,7 @@ mod tests {
     fn x32cd_debugger_keeps_a_step_pending_at_a_breakpoint_and_field_horizon() {
         use top_host_api::{Rule, RuleSelector, StepUnit};
         let mut session = exact(&[0x60, 0xfe]); // Main loops while the Sub stays in reset.
-        let probe = session.attach_x32cd_debugger().unwrap();
+        let probe = session.probe().unwrap();
         let step_id = probe
             .step(StepUnit::Instruction {
                 master: crate::SUB_68K,
@@ -1612,6 +1625,114 @@ mod tests {
         assert!(probe.armed());
         probe.clear_rule(step_id).unwrap();
         assert!(!probe.armed());
+    }
+
+    // Both 68000s repeatedly store and load a word. The Z80 does the same
+    // with a byte. Use the same offset on three different CPU buses.
+    fn watch_program() -> Vec<u8> {
+        let mut code = vec![
+            0x33fc_u16, 0x100, 0x00a1, 0x1100, // Request the Z80 bus.
+            0x33fc, 0x100, 0x00a1, 0x1200, // Release reset and poll BUSACK.
+            0x3039, 0x00a1, 0x1100, 0x0800, 8, 0x66f4,
+        ];
+        let sound = [0x3e, 0x5a, 0x32, 0, 0x10, 0x3a, 0, 0x10, 0x18, 0xf8];
+        for (offset, byte) in (0_u16..).zip(sound) {
+            code.extend([0x13fc, byte, 0x00a0, offset]);
+        }
+        code.extend([0x33fc, 0, 0x00a1, 0x1100, 0x13fc, 2, 0x00a1, 0x2001]);
+        let sub = [
+            7, 0xfff0, 0, 8, // SP and PC
+            0x33fc, 0x5678, 0, 0x1000, 0x3039, 0, 0x1000, 0x60f0,
+        ];
+        for (offset, word) in (0_u16..).step_by(2).zip(sub) {
+            code.extend([0x33fc, word, 2, offset]);
+        }
+        code.extend([0x13fc, 1, 0x00a1, 0x2001]); // Release the Sub CPU.
+        code.extend([0x33fc, 0x1234, 0xff, 0x1000, 0x3039, 0xff, 0x1000, 0x60f0]);
+        code.into_iter().flat_map(u16::to_be_bytes).collect()
+    }
+
+    #[test]
+    fn x32cd_debugger_watches_main_sound_and_sub_without_losing_the_field() {
+        use top_host_api::{
+            AccessKind, AccessPhase, AccessSpace, DebugError, Rule, RuleAction, RuleSelector,
+            StopDetail,
+        };
+        let program = watch_program();
+        let mut session = exact(&program);
+        let mut plain = exact(&program);
+        for s in [&mut session, &mut plain] {
+            assert_eq!(debug_frame(s), HostOutcome::FrameDone);
+        }
+        for (source, address, value, lanes) in [
+            (crate::M68K, 0xff_1000, 0x1234, 3),
+            (crate::SUB_68K, 0x1000, 0x5678, 3),
+            (crate::Z80, 0x1000, 0x5a, 1),
+        ] {
+            for kind in [AccessKind::Write, AccessKind::Read] {
+                let probe = session.probe().unwrap();
+                let cpu = probe
+                    .cpus()
+                    .iter()
+                    .find(|cpu| cpu.source == source)
+                    .unwrap();
+                let space = AccessSpace::Architectural(cpu.space);
+                assert_eq!(
+                    probe.ram_write_watch(source),
+                    Some((0..=cpu.address_mask(), lanes))
+                );
+                // Watch only the low byte, but filter on the full transfer.
+                let byte = address + u64::from(lanes == 3);
+                let watch = |mask| Rule {
+                    source,
+                    selector: RuleSelector::Access {
+                        space,
+                        addresses: byte..=byte,
+                        kind,
+                        lanes: mask,
+                        phase: AccessPhase::Post,
+                        value: Some(value),
+                        status: None,
+                        action: RuleAction::Stop,
+                    },
+                };
+                let id = probe.set_rule(watch(1)).unwrap();
+                assert_eq!(
+                    probe.replace_rule(id, watch(4)),
+                    Err(DebugError::InvalidTarget)
+                );
+                let HostOutcome::Stopped(reason) = debug_frame(&mut session) else {
+                    panic!("no {kind:?} for {source:?}");
+                };
+                assert!(!reason.field_finalized);
+                let stop = &reason.stops[0];
+                assert_eq!((stop.source, stop.rule_id), (source, id));
+                let StopDetail::Access {
+                    space: bus,
+                    address: at,
+                    kind: access,
+                    value: data,
+                    lanes: mask,
+                    ..
+                } = stop.detail
+                else {
+                    panic!("unexpected stop {stop:?}");
+                };
+                assert_eq!(
+                    (bus, at, access, data, mask),
+                    (space, address, kind, Some(value), lanes)
+                );
+                session.probe().unwrap().clear_rule(id).unwrap();
+            }
+        }
+        assert_eq!(debug_frame(&mut session), HostOutcome::FrameDone);
+        assert_eq!(debug_frame(&mut plain), HostOutcome::FrameDone);
+        assert_eq!(session.cut(), plain.cut());
+        assert_eq!(
+            session.x32cd_state_hash().unwrap(),
+            plain.x32cd_state_hash().unwrap()
+        );
+        assert_eq!(session.digests(), plain.digests());
     }
 
     #[test]
@@ -1657,8 +1778,33 @@ mod tests {
             actual.attach_x32cd_debugger(),
             Err(DebugError::Refused)
         ));
-        assert!(actual.probe().is_none());
-        assert!(!actual.caps().probe);
+        assert!(actual.caps().probe);
+        let probe = actual.probe().unwrap();
+        assert_eq!(probe.pause(), Ok(cut));
+        assert!(!probe.steps_fields());
+        assert!(probe.trace_cpus().is_empty());
+        assert!(probe.searchable_spaces().is_empty());
+        assert!(probe.ram_write_watch(crate::SH_MASTER).is_none());
+        for cpu in probe.cpus() {
+            assert!(!probe.registers(cpu.source).unwrap().is_empty());
+        }
+        for space in [debug::SDRAM_SPACE, debug::WORK_RAM_SPACE] {
+            let mut out = vec![0xff; 65536];
+            probe.peek(space, 0, &mut out).unwrap();
+            assert!(out.iter().all(|&byte| byte == 0));
+        }
+        assert_eq!(
+            probe.step(top_host_api::StepUnit::Field),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(
+            probe.set_rule(top_host_api::Rule {
+                source: crate::M68K,
+                selector: top_host_api::RuleSelector::Instruction { pc: 0x200 },
+            }),
+            Err(DebugError::Refused)
+        );
+        assert!(!probe.armed());
         assert_eq!(actual.cut(), cut);
         assert_eq!(actual.digests(), digest);
         assert_eq!(actual.x32cd_state_hash().unwrap(), hash);
@@ -2130,6 +2276,9 @@ mod tests {
                 debug::SDRAM_SPACE,
                 debug::PRG_RAM_SPACE,
                 debug::CD_BRAM_SPACE,
+                debug::FRAMEBUFFER_0,
+                debug::FRAMEBUFFER_1,
+                debug::PALETTE_SPACE,
             ]
         );
         assert!(probe.editable_spaces().is_empty());

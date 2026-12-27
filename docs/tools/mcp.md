@@ -234,7 +234,7 @@ debugger tools depend on the system:
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
 | Mega CD | Main 68000, Z80 and sub 68000: breakpoints, watchpoints, instruction and field steps, trace and memory writes to RAM. No code and data log. Mega LD has no debugger. |
 | 32X cartridge | Both SH-2s support breakpoints, read and write watchpoints, steps and bounded instruction trace. Memory writes to SDRAM and the frame buffer page being drawn. No code and data log. |
-| 32X CD | The Exact profile supports breakpoints and steps on the main 68000, the Z80, the sub 68000 and both SH-2s. Both SH-2s support read and write watchpoints and bounded instruction trace. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. No code and data log or memory writes. |
+| 32X CD | Exact supports breakpoints, read and write watchpoints and steps on the main 68000, Z80, sub 68000 and both SH-2s. Both SH-2s support bounded instruction trace. A cache miss can stop on a neighbouring address as the processor fills a 16-byte line. Legacy Play allows passive inspection only. Integrity mode and CartFX-HUR disable the probe. No code and data log or memory writes. |
 | SNES | S-CPU and SPC700: breakpoints, watchpoints, steps, trace, code and data log, except `line`, `beam` and `source` steps. Cartridge processors: execution breakpoints on all but the SGB's, steps on the DSP-n, Cx4 and ST018, `run_to` also on the Super FX, and trace on the SA-1. |
 | NES, Famicom Disk System | Breakpoints, watchpoints, steps, trace, code and data log. A memory write needs the processor between instructions, so step one instruction first. |
 | 3DO | The ARM60 and the DSPP: breakpoints, watchpoints, steps, disassembly, trace, code and data log, last writer, memory writes, memory search and freezes. No conditions. DSPP breakpoints and watchpoints take word addresses, and its memory views take byte offsets. |
@@ -243,6 +243,15 @@ On both 32X systems, an SH-2 cache hit reports the processor's data read
 at its original address, with the size and value it read. A watch can match
 any byte in the access range. The value filter compares the whole transfer.
 DMA does not trigger these watchpoints.
+
+On 32X CD, including cartridge boot with a paired disc (Mode 1), read
+`SH-2 SDRAM` and `68000 work RAM` from offset zero. For example,
+`memory.read {"memory":"SH-2 SDRAM","address":0,"length":65536}`
+returns the first 64 KiB of physical SDRAM, independent of the two caches.
+`Sub 68000 PRG RAM`, `Word RAM (physical)`, `32X framebuffer 0`,
+`32X framebuffer 1` and `32X palette` also use physical offsets.
+`Cartridge ROM` appears when a program is mounted. For a watchpoint,
+choose the issuing CPU and its bus address instead.
 
 Within a row, each processor decides which watch shapes, conditions and step
 modes it accepts. For example, `line` and `source` steps and `over`, `out` and

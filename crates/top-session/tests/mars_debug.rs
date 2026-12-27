@@ -239,3 +239,104 @@ fn exact_cd_traces_and_watches_both_sh2s() {
     check_trace(&mut session);
     check_watches(&mut session);
 }
+
+#[test]
+fn x32cd_mode1_probe_reads_named_storage_without_changing_the_cut() {
+    use top_core::{CdToc, CdTrack};
+    use top_session::X32CdMode1Content;
+
+    let cart = fixture::cartridge();
+    let disc = CdToc::try_new(
+        Box::new([CdTrack {
+            start: 0,
+            index_one: 150,
+            data: true,
+        }]),
+        151,
+    )
+    .unwrap()
+    .with_fingerprint([7; 32]);
+    let cd = CdBios::new(
+        vec![0; CD_BIOS_LEN].into(),
+        CdRegion::Usa,
+        CdModel::Model1,
+        CdBiosStatus::Candidate,
+    )
+    .unwrap();
+    let mut session = MdSettings::default()
+        .load_x32cd_mode1(X32CdMode1Content {
+            bytes: &cart,
+            tmss: Box::default(),
+            firmware: S32xCdFirmware {
+                cd,
+                adapter: firmware(),
+            },
+            discs: vec![disc],
+            inserted: Some(0),
+            instance: NonZeroU64::MIN,
+            save: None,
+        })
+        .unwrap();
+    assert!(session.caps().probe);
+    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    let hash = session.x32cd_state_hash().unwrap();
+    let cut = session.cut();
+    let digests = session.digests().unwrap();
+    let probe = session.probe().expect("paired debugger");
+    let names = probe.cpus().iter().map(|cpu| cpu.name).collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "Main 68000",
+            "Z80",
+            "SH-2 master",
+            "SH-2 slave",
+            "Sub 68000"
+        ]
+    );
+    let read = |name: &str, len, address, count| {
+        let &(space, _) = probe
+            .address_spaces()
+            .iter()
+            .find(|&&(_, n)| n == name)
+            .unwrap();
+        assert_eq!(probe.memory_len(space), Some(len));
+        let mut bytes = vec![0xcd; count];
+        probe.peek(space, address, &mut bytes).unwrap();
+        let mut overrun = [0xaa; 2];
+        assert_eq!(
+            probe.peek(space, len - 1, &mut overrun),
+            Err(DebugError::InvalidTarget)
+        );
+        assert_eq!(overrun, [0xaa; 2]);
+        bytes
+    };
+    // Both CPUs write a known value through the uncached SDRAM alias.
+    let sdram = read("SH-2 SDRAM", 0x4_0000, 0, 65536);
+    for offset in [0x1010, 0x2010] {
+        assert_eq!(sdram[offset..offset + 4], VALUE.to_be_bytes());
+    }
+    let main = read("68000 work RAM", 0x1_0000, 0, 65536);
+    assert_eq!(main[..2], [0x13, 0xfc]);
+    assert_eq!(read("Sub 68000 PRG RAM", 0x8_0000, 0, 2), [0; 2]);
+    assert_eq!(read("Word RAM (physical)", 0x4_0000, 0, 2), [0; 2]);
+    assert_eq!(read("32X framebuffer 0", 0x2_0000, 0x200, 2), [0; 2]);
+    assert_eq!(read("32X framebuffer 1", 0x2_0000, 0x200, 2), [1; 2]);
+    assert_eq!(read("32X palette", 512, 2, 2), [0x83, 0xe0]);
+    assert_eq!(
+        read("Cartridge ROM", cart.len() as u64, 0, cart.len()),
+        cart
+    );
+    for (space, address) in [
+        (probe.cpus()[0].space, 0xa1_5202),
+        (SH_MASTER_SPACE, 0x2000_4202),
+    ] {
+        let mut word = [0; 2];
+        probe.peek(space, address, &mut word).unwrap();
+        assert_eq!(word, [0x83, 0xe0]);
+    }
+    assert!(!probe.armed());
+    assert_eq!(session.cut(), cut);
+    assert_eq!(session.digests(), Some(digests));
+    assert_eq!(session.x32cd_state_hash().unwrap(), hash);
+}

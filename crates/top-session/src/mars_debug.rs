@@ -11,11 +11,12 @@
 use crate::{
     NativeSession,
     debug::{memory_search::Search, trace::TraceBuffer},
+    mdcd::debug as cd,
 };
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use top_core::{
     CycleKind, DebugWriteMemoryError, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
-    S32xMachine, Size, Slot, System, TableKind,
+    S32xCd, Size, Slot, System, TableKind,
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, DebugStop,
@@ -156,23 +157,35 @@ pub(crate) fn chip(source: SourceId) -> Result<u8, DebugError> {
     }
 }
 
-pub(crate) struct Breakpoints {
-    source: fn(u8) -> Option<SourceId>,
+pub(crate) struct Breakpoints<const CD: bool> {
     rules: BTreeMap<RuleId, Rule>,
     step: Option<(RuleId, StepUnit)>,
     next: RuleId,
     pub(crate) writers: Option<crate::mdcd::WordWriters>,
     trace: Option<Journal>,
 }
-impl Observer for Breakpoints {
+impl<const CD: bool> Breakpoints<CD> {
+    fn source(master: u8) -> Option<SourceId> {
+        let id = if CD {
+            S32xCd::debugger_source(master)?
+        } else {
+            master
+        };
+        Some(SourceId(u32::from(id)))
+    }
+}
+
+impl<const CD: bool> Observer for Breakpoints<CD> {
     const ENABLED: bool = true;
-    const BUS_PROBES: u8 = top_core::bus_probes::NONE;
+    // Keep the cartridge observer SH-only. The tower also needs the completed
+    // MD data cycles, including cycle status on the main 68000.
+    const BUS_PROBES: u8 = if CD {
+        top_core::bus_probes::READ | top_core::bus_probes::WRITE | top_core::bus_probes::RMW_WRITE
+    } else {
+        top_core::bus_probes::NONE
+    };
     const SH2_DATA: bool = true;
-    /// The rules here match instruction, instruction-end and handler-entry
-    /// probes only. `RULE_EVENTS` is for observers that also fold announced
-    /// handlers and batched MD events (`md_announced_handler`, `md_finish`),
-    /// and it adds register samples to the MD loops. This observer implements
-    /// none of those, on the 32X and on 32X CD alike.
+    // No batched MD events or register samples are needed for these rules.
     const RULE_EVENTS: bool = false;
     type Reason = Vec<RuleMatch<StopDetail>>;
     fn event(&mut self, _: u8, _: &top_core::Event) {}
@@ -187,7 +200,7 @@ impl Observer for Breakpoints {
     fn probe(&mut self, p: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
         let matches = match *p {
             ProbeEvent::Insn { master, pc, at } => {
-                let Some(source) = (self.source)(master) else {
+                let Some(source) = Self::source(master) else {
                     return Flow::Continue;
                 };
                 let pc = if matches!(master, 0 | 7) {
@@ -228,7 +241,7 @@ impl Observer for Breakpoints {
                 .step
                 .filter(|(_, unit)| {
                     matches!(unit, StepUnit::Instruction { master: src }
-                    if Some(*src) == (self.source)(master))
+                    if Some(*src) == Self::source(master))
                 })
                 .map(|(id, unit)| RuleMatch {
                     rule_id: id,
@@ -236,6 +249,15 @@ impl Observer for Breakpoints {
                 })
                 .into_iter()
                 .collect(),
+            ProbeEvent::AfterWithStatus {
+                master,
+                addr,
+                size,
+                data,
+                kind,
+                status,
+                ..
+            } if CD => cd::watch_access(&self.rules, master, addr, size, kind, data, Some(status)),
             ProbeEvent::After {
                 master,
                 addr,
@@ -244,19 +266,23 @@ impl Observer for Breakpoints {
                 kind,
                 ..
             } if !self.rules.is_empty() => {
-                let Some(access) = (self.source)(master)
-                    .and_then(|source| Access::new(source, addr, size, kind, data))
-                else {
-                    return Flow::Continue;
-                };
-                self.rules
-                    .iter()
-                    .filter(|(_, rule)| access.matches(rule))
-                    .map(|(&rule_id, _)| RuleMatch {
-                        rule_id,
-                        reason: access.detail(),
-                    })
-                    .collect()
+                if CD && !matches!(master, 3 | 4) {
+                    cd::watch_access(&self.rules, master, addr, size, kind, data, None)
+                } else {
+                    let Some(access) = Self::source(master)
+                        .and_then(|source| Access::new(source, addr, size, kind, data))
+                    else {
+                        return Flow::Continue;
+                    };
+                    self.rules
+                        .iter()
+                        .filter(|(_, rule)| access.matches(rule))
+                        .map(|(&rule_id, _)| RuleMatch {
+                            rule_id,
+                            reason: access.detail(),
+                        })
+                        .collect()
+                }
             }
             _ => return Flow::Continue,
         };
@@ -267,7 +293,7 @@ impl Observer for Breakpoints {
         }
     }
 }
-impl Rewind for Breakpoints {
+impl<const CD: bool> Rewind for Breakpoints<CD> {
     type Mark = (Option<crate::mdcd::WordWriterMark>, usize);
 
     fn mark(&mut self) -> Self::Mark {
@@ -287,8 +313,8 @@ impl Rewind for Breakpoints {
     }
 }
 
-pub(crate) struct MarsDebugger<M: top_state::Stateful> {
-    pub(crate) exec: Inspect<Breakpoints>,
+pub(crate) struct MarsDebugger<M: top_state::Stateful, const CD: bool = false> {
+    pub(crate) exec: Inspect<Breakpoints<CD>>,
     pub(crate) ceiling: Option<Slot<M>>,
     trace: Option<TraceBuffer>,
     trace_epoch: u64,
@@ -296,24 +322,21 @@ pub(crate) struct MarsDebugger<M: top_state::Stateful> {
     pub(crate) search: Option<Search>,
 }
 
-impl<const PEER: bool> Default for MarsDebugger<S32xMachine<false, true, PEER>> {
+impl<M: top_state::Stateful, const CD: bool> Default for MarsDebugger<M, CD> {
     fn default() -> Self {
-        Self::new(TableKind::Fast, |id| Some(SourceId(u32::from(id))))
-    }
-}
-
-impl<M: top_state::Stateful> MarsDebugger<M> {
-    pub(crate) fn new(table: TableKind, source: fn(u8) -> Option<SourceId>) -> Self {
         let mut exec = Inspect::trace(
             Breakpoints {
-                source,
                 rules: BTreeMap::new(),
                 step: None,
                 next: 0,
                 writers: None,
                 trace: None,
             },
-            table,
+            if CD {
+                TableKind::Exact
+            } else {
+                TableKind::Fast
+            },
         );
         exec.stopping = true;
         Self {
@@ -325,7 +348,9 @@ impl<M: top_state::Stateful> MarsDebugger<M> {
             search: None,
         }
     }
+}
 
+impl<M: top_state::Stateful, const CD: bool> MarsDebugger<M, CD> {
     pub(crate) fn clear_search(&mut self) {
         self.search = None;
     }
@@ -463,7 +488,11 @@ impl<M: top_state::Stateful> MarsDebugger<M> {
     }
 
     pub(crate) fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
-        validate(&rule)?;
+        if CD && chip(rule.source).is_err() {
+            cd::validate(&rule)?;
+        } else {
+            validate(&rule)?;
+        }
         let obs = &mut self.exec.obs;
         obs.next += 1;
         obs.rules.insert(obs.next, rule);
@@ -521,7 +550,7 @@ impl<M: top_state::Stateful> MarsDebugger<M> {
             let top_core::SourceId::Master(id) = hit.source else {
                 continue;
             };
-            let Some(source) = (self.exec.obs.source)(id) else {
+            let Some(source) = Breakpoints::<CD>::source(id) else {
                 continue;
             };
             if self.exec.obs.step.is_some_and(|(id, _)| id == hit.rule_id) {
@@ -548,7 +577,7 @@ impl<M: top_state::Stateful> MarsDebugger<M> {
     }
 }
 
-/// Instruction rules fit every processor. Access rules are for the SH-2s.
+/// The SH-2s have a 32-bit bus. The other tower CPUs use the Mega CD validator.
 fn validate(rule: &Rule) -> Result<(), DebugError> {
     match &rule.selector {
         RuleSelector::Instruction { .. } => Ok(()),
@@ -1032,7 +1061,7 @@ fn unarmed_sh2_debugger_leaves_play_unobserved() {
         assert!(!Play::OBSERVED);
         assert!(!<<Play as Exec>::Obs as Observer>::SH2_DATA);
     };
-    let mut debug = MarsDebugger::<S32xMachine>::default();
+    let mut debug = MarsDebugger::<top_core::S32xMachine>::default();
     assert!(!debug.active());
     let id = debug
         .set_rule(Rule {

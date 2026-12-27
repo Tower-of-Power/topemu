@@ -130,14 +130,17 @@ impl System<S32xCd> {
                             .ok()
                             .map(|value| value.to_le_bytes()[0])
                     }
+                    MdSelect::X32(Select::Adapter) => {
+                        m.slot.island.debug_video_byte(address, false)
+                    }
                     _ => None,
                 },
             ),
-            3 | 4 => {
-                m.slot
-                    .island
-                    .debug_sh_storage(&m.md, self.next_md_tick().edge, master, address)
-            }
+            3 | 4 => m
+                .slot
+                .island
+                .debug_sh_storage(&m.md, self.next_md_tick().edge, master, address)
+                .or_else(|| m.slot.island.debug_video_byte(address, true)),
             7 => m.expansion.island.debug_sub_byte(address),
             _ => None,
         }
@@ -146,7 +149,47 @@ impl System<S32xCd> {
     /// Byte offset in physical Word RAM, independent of the current bank and owner.
     #[must_use]
     pub fn debug_word_byte(&self, offset: usize) -> Option<u8> {
-        self.machine().expansion.island.debug_word_byte(offset)
+        self.debug_word_ram().get(offset).copied()
+    }
+
+    /// Physical Word RAM before bank selection and cell mapping.
+    #[must_use]
+    pub fn debug_word_ram(&self) -> &[u8] {
+        self.machine().expansion.island.debug_word_ram()
+    }
+
+    /// Z80 storage independent of the current bus grant.
+    #[must_use]
+    pub fn sound_ram(&self) -> &[u8] {
+        self.machine().md.sound_ram()
+    }
+
+    /// Physical SDRAM independent of either SH-2 cache.
+    #[must_use]
+    pub fn sdram(&self) -> &[u8] {
+        self.machine().slot.island.debug_sdram()
+    }
+
+    /// Physical page zero or one, independent of the draw/display selection.
+    #[must_use]
+    pub fn debug_framebuffer(&self, page: usize) -> Option<&[u8]> {
+        self.machine().slot.island.debug_framebuffer(page)
+    }
+
+    /// The shared 32X palette in bus byte order.
+    #[must_use]
+    pub fn debug_palette(&self) -> &[u8] {
+        self.machine().slot.island.debug_palette()
+    }
+
+    /// The full Mode 1 image. A disc boot has no cartridge program.
+    #[must_use]
+    pub fn debug_cart_rom(&self) -> Option<&[u8]> {
+        let md = &self.machine().md;
+        if let Some(pro) = md.pro() {
+            return pro.debug_program();
+        }
+        md.debug_cart_rom().filter(|rom| !rom.is_empty())
     }
 
     /// Compare a reported stop cut with an MD field target on the joint timeline.

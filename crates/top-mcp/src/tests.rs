@@ -23,6 +23,9 @@ const SIZE: usize = 0x100;
 const NOP: [u8; 2] = [0x4e, 0x71];
 
 struct Fake {
+    cpus: Vec<DebugCpu>,
+    spaces: Vec<(AddressSpace, &'static str)>,
+    storage: std::collections::BTreeMap<u32, Vec<u8>>,
     pc: u32,
     fields: u64,
     memory: Vec<u8>,
@@ -40,6 +43,15 @@ struct Fake {
 impl Fake {
     fn new() -> Self {
         Self {
+            cpus: vec![DebugCpu {
+                source: CPU,
+                name: "68000",
+                address_digits: 6,
+                space: BUS,
+                ram_start: 0,
+            }],
+            spaces: vec![(BUS, "68000 bus")],
+            storage: std::collections::BTreeMap::new(),
             pc: 0x20,
             fields: 0,
             memory: vec![0; SIZE],
@@ -167,16 +179,16 @@ impl Probe for Fake {
         Ok(self.time())
     }
     fn cpus(&self) -> &[DebugCpu] {
-        &[DebugCpu {
-            source: CPU,
-            name: "68000",
-            address_digits: 6,
-            space: BUS,
-            ram_start: 0,
-        }]
+        &self.cpus
     }
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(BUS, "68000 bus")]
+        &self.spaces
+    }
+    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        Some(self.storage.get(&space.0)?.len() as u64)
+    }
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        Vec::new()
     }
     fn location(&self, _: SourceId) -> std::result::Result<Location, DebugError> {
         Ok(Location {
@@ -204,13 +216,15 @@ impl Probe for Fake {
     }
     fn peek(
         &self,
-        _: AddressSpace,
+        space: AddressSpace,
         address: u64,
         out: &mut [u8],
     ) -> std::result::Result<(), DebugError> {
         let start = usize::try_from(address).unwrap();
         let bytes = self
-            .memory
+            .storage
+            .get(&space.0)
+            .unwrap_or(&self.memory)
             .get(start..start + out.len())
             .ok_or(DebugError::Unavailable)?;
         out.copy_from_slice(bytes);
@@ -218,10 +232,13 @@ impl Probe for Fake {
     }
     fn edit_memory(
         &mut self,
-        _: AddressSpace,
+        space: AddressSpace,
         address: u64,
         bytes: &[u8],
     ) -> std::result::Result<(), DebugError> {
+        if self.storage.contains_key(&space.0) {
+            return Err(DebugError::Unsupported);
+        }
         let start = usize::try_from(address).unwrap();
         self.memory
             .get_mut(start..start + bytes.len())
@@ -451,6 +468,46 @@ impl Opener for FakeOpener {
     }
 }
 
+// Model the catalog at the MCP boundary. The session tests exercise the
+// matching hardware, including the contents of both physical RAMs.
+struct TowerOpener;
+
+impl Opener for TowerOpener {
+    fn open(&mut self, _: &LoadRequest) -> Result<Box<dyn Machine>> {
+        let mut machine = Fake::new();
+        machine.cpus = [
+            (1, "Main 68000", 0, 6, 0xff_0000),
+            (2, "Z80", 1, 4, 0),
+            (3, "SH-2 master", 3, 8, 0x0600_0000),
+            (4, "SH-2 slave", 4, 8, 0x0600_0000),
+            (8, "Sub 68000", 5, 6, 0),
+        ]
+        .map(|(id, name, bus, address_digits, ram_start)| DebugCpu {
+            source: SourceId(id),
+            name,
+            space: AddressSpace(bus),
+            address_digits,
+            ram_start,
+        })
+        .into();
+        machine.spaces.clear();
+        for (id, name, size) in [
+            (6, "Word RAM (physical)", 0x4_0000),
+            (7, "68000 work RAM", 0x1_0000),
+            (9, "SH-2 SDRAM", 0x4_0000),
+            (10, "Sub 68000 PRG RAM", 0x8_0000),
+            (16, "Cartridge ROM", 0x1000),
+        ] {
+            let space = AddressSpace(id);
+            machine.spaces.push((space, name));
+            machine
+                .storage
+                .insert(id, vec![u8::try_from(id).unwrap(); size]);
+        }
+        Ok(Box::new(machine))
+    }
+}
+
 /// Call a tool and return its result, or its error text.
 #[allow(clippy::needless_pass_by_value)] // Callers build the arguments in place.
 fn call(server: &mut Server, tool: &str, arguments: Value) -> std::result::Result<Value, String> {
@@ -478,6 +535,61 @@ fn open() -> Server {
     assert_eq!(loaded["session"], "session-1");
     assert_eq!(loaded["cpus"], json!(["m68k"]));
     server
+}
+
+#[test]
+fn x32cd_mcp_resolves_five_cpus_and_reads_physical_ram_by_name_and_handle() {
+    let mut server = Server::new(Box::new(TowerOpener));
+    let loaded = call(
+        &mut server,
+        "session.load_rom",
+        json!({"path":"tower", "system":"32xcd"}),
+    )
+    .unwrap();
+    assert_eq!(loaded["debugger"], true);
+    let ids = ["m68k", "z80", "sh2-master", "sh2-slave", "mcd-m68k"];
+    assert_eq!(loaded["cpus"], json!(ids));
+    let cpus = call(&mut server, "cpu.list", json!({})).unwrap();
+    for (i, cpu) in [
+        "Main 68000",
+        "Z80",
+        "Master SH-2",
+        "Slave SH-2",
+        "Sub 68000",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(cpus["cpus"][i]["id"], ids[i]);
+        let regs = call(&mut server, "cpu.registers", json!({"cpu":cpu})).unwrap();
+        assert_eq!(regs["cpu"], ids[i]);
+    }
+    let list = call(&mut server, "memory.list", json!({})).unwrap();
+    let memories = list["memories"].as_array().unwrap();
+    for (name, alias, value, size) in [
+        ("SH-2 SDRAM", "sh2sdram", 9, 0x4_0000),
+        ("68000 work RAM", "68000 Main RAM", 7, 0x1_0000),
+        ("Sub 68000 PRG RAM", "Mega CD PRG RAM", 10, 0x8_0000),
+        ("Word RAM (physical)", "Mega CD Word RAM", 6, 0x4_0000),
+        ("Cartridge ROM", "32X ROM", 16, 0x1000),
+    ] {
+        let row = memories.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!(row["size"], size);
+        assert_eq!(row["writable"], false);
+        for memory in [name, alias, row["handle"].as_str().unwrap()] {
+            let length = if memory == "SH-2 SDRAM" { 65536 } else { 2 };
+            let read = call(
+                &mut server,
+                "memory.read",
+                json!({"memory":memory,"address":0,"length":length}),
+            )
+            .unwrap();
+            assert_eq!(read["memory"], name);
+            let bytes = read["bytes"].as_array().unwrap();
+            assert_eq!(bytes.len(), length);
+            assert!(bytes.iter().all(|byte| byte == value));
+        }
+    }
 }
 
 #[test]

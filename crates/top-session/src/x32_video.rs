@@ -495,7 +495,7 @@ pub(crate) fn debug_field<const PEER: bool>(
 #[allow(clippy::too_many_arguments)] // The armed entry uses the same sinks and recovery slot as Play.
 pub(crate) fn debug_x32cd_field(
     sys: &mut System<S32xCd>,
-    debug: &mut crate::mars_debug::MarsDebugger<S32xCdMachine>,
+    debug: &mut crate::mars_debug::MarsDebugger<S32xCdMachine, true>,
     interval: FieldInterval,
     index: u64,
     recovery: &mut Slot<S32xCdMachine>,
