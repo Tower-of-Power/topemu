@@ -321,11 +321,9 @@ mod tests {
         cart.reset(origin);
         let at = |count: u64| origin + count * DECODER_CLOCK;
         assert_eq!(cart.read_register(audio(0x12), at(50)), Some(0));
-        for wrap in [1_u64 << 16, 1 << 32] {
-            let before = if wrap == 1 << 16 { 0 } else { 0xffff };
+        for (wrap, before, after) in [(1_u64 << 16, 0, 1), (1 << 32, 0xffff, 0)] {
             assert_eq!(cart.read_register(audio(0x10), at(wrap) - 1), Some(before));
             assert_eq!(cart.read_register(audio(0x12), at(wrap)), Some(0xffff));
-            let after = if wrap == 1 << 16 { 1 } else { 0 };
             assert_eq!(cart.read_register(audio(0x11), at(wrap + 9)), Some(after));
             assert_eq!(cart.read_register(audio(0x13), at(wrap + 10)), Some(9));
         }
