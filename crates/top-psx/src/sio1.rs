@@ -672,15 +672,15 @@ impl SerialTransceiver {
             }
 
             // Skip clocks where neither active shifter reaches zero.
-            let tx_skip = if self.tx_phase != PHASE_IDLE {
+            let tx_skip = if self.tx_phase == PHASE_IDLE {
+                left
+            } else {
                 u64::from(self.tx_clocks_left - 1)
-            } else {
-                left
             };
-            let rx_skip = if self.rx_phase != PHASE_IDLE {
-                u64::from(self.rx_clocks_left - 1)
-            } else {
+            let rx_skip = if self.rx_phase == PHASE_IDLE {
                 left
+            } else {
+                u64::from(self.rx_clocks_left - 1)
             };
             let skip = left.min(tx_skip).min(rx_skip);
             if skip > 0 {
