@@ -15,6 +15,7 @@ pub mod controller;
 pub mod controller_peripherals;
 pub mod keyboard;
 pub mod mmu;
+pub mod open_os;
 pub mod pia_wiring;
 pub mod profile;
 pub mod timing;

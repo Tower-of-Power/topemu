@@ -7,6 +7,7 @@
 use std::{error::Error, fmt};
 
 use sha1::{Digest, Sha1};
+pub use top_core::a8::OPEN_OS;
 
 use super::{Known, Slot};
 
@@ -23,6 +24,8 @@ pub enum OsProfile {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Boot {
     Normal,
+    /// External cartridge with BASIC off. Only this start has an OS fallback.
+    Cartridge,
     Basic,
     BuiltInGame,
 }
@@ -242,8 +245,10 @@ fn mapped(kind: ImageKind, os: &[u8]) -> MappedFirmware<'_> {
     }
 }
 
-/// Verify and resolve the stock images needed for the selected boot path.
+/// Verify and resolve the images needed for the selected boot path.
 /// Explicitly supplied BASIC or game slices take precedence over combined slices.
+/// An empty OS slot can use the bundled cartridge OS. Any supplied OS must
+/// pass stock verification, even when booting a cartridge.
 ///
 /// # Errors
 /// Returns a typed firmware refusal for an absent required role, wrong size,
@@ -253,11 +258,15 @@ pub fn resolve(
     boot: Boot,
     images: Images<'_>,
 ) -> Result<MappedFirmware<'_>, FirmwareError> {
-    let os = images
-        .os
-        .ok_or(FirmwareError::MissingFirmware { role: Role::Os })?;
-    let kind = verify(profile, Role::Os, os)?;
-    let mut result = mapped(kind, os);
+    let mut result = match images.os {
+        Some(os) => mapped(verify(profile, Role::Os, os)?, os),
+        None if boot == Boot::Cartridge => MappedFirmware {
+            os: &OPEN_OS,
+            basic: None,
+            built_in_game: None,
+        },
+        None => return Err(FirmwareError::MissingFirmware { role: Role::Os }),
+    };
     if let Some(basic) = images.basic {
         verify(profile, Role::Basic, basic)?;
         result.basic = Some(basic);

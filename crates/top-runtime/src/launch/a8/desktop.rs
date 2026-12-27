@@ -16,7 +16,7 @@ use top_core::a8::{BoardProfile, Boot, ControllerKind, Model, PowerOnError, Vide
 use top_host_api::{CoreSession as _, EventError, HostEvent, HostEventKind, Time, a8};
 use top_session::a8::{A8Boot, A8Session};
 
-use super::{Images, LaunchError, boot_identified, stock_firmware};
+use super::{Images, LaunchError, boot_identified, resolve_firmware};
 
 /// How long the power-on keeps its console keys closed, so that the firmware
 /// has read them.
@@ -101,7 +101,7 @@ fn start_inputs(start: Start, keyboard: bool, release: u64) -> Vec<(u64, a8::Inp
     inputs
 }
 
-/// Power on for the desktop with verified stock firmware. The library has
+/// Power on with verified stock firmware or the bundled cartridge OS. The library has
 /// already given the file to this console, so only the XEGS cartridge types
 /// are considered.
 ///
@@ -113,7 +113,7 @@ pub fn boot_desktop(
     cartridge: Option<&[u8]>,
 ) -> Result<A8Session, LaunchError> {
     let boot = config(setup)?;
-    let (mapped, origin) = stock_firmware(boot, images)?;
+    let (mapped, origin) = resolve_firmware(boot, images, cartridge.is_some())?;
     let cartridge = match (setup.start, cartridge) {
         (Start::Cartridge { chosen }, Some(image)) => Some(
             cart::resolve(image, chosen, &[])
