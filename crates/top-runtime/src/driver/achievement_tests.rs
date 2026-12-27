@@ -505,6 +505,77 @@ fn hardcore_enforces_pause_rate_limit_run_field_load_and_rewind_while_allowing_s
 }
 
 #[test]
+fn psx_confirmed_hook_reads_cheats_and_hardcore_refuses_both_install_paths() {
+    use top_cheats::{Patch, Patches, Support};
+
+    let clock = VirtualClock::default();
+    let state = Arc::new(Mutex::new(HookState {
+        hardcore: true,
+        ..HookState::default()
+    }));
+    let mut driver = driver_with(
+        &clock,
+        crate::launch::psx::tests::session(),
+        Arc::clone(&state),
+    );
+    let patch = Patch::RamByte {
+        address: 0,
+        value: 0x5a,
+    };
+    let patches = Patches::from_patches([patch]);
+    let before = driver.session.state_hash().unwrap();
+    assert!(matches!(
+        driver.command(Command::SetCheats(patches.clone())),
+        Ok(Reply::Cheats(Support::NONE))
+    ));
+    let event = HostEvent {
+        at: None,
+        kind: HostEventKind::Cheats {
+            codes: vec![patch.to_string()],
+        },
+    };
+    assert!(matches!(
+        driver.command(Command::Input(event)),
+        Err(CommandError::Input(EventError::Refused))
+    ));
+    driver.command(Command::Pause).unwrap();
+    assert!(matches!(
+        driver.command(Command::Workspace(top_host_api::WorkspaceCommand::Write(
+            top_host_api::AddressSpace(1),
+            0,
+            vec![0x99],
+        ))),
+        Err(CommandError::Debug(DebugError::Refused))
+    ));
+    assert!(driver.session.enabled_cheats().unwrap().is_empty());
+    assert_eq!(driver.session.state_hash().unwrap(), before);
+    driver.debug_status();
+    assert!(!driver.status.debug_modified);
+    assert!(driver.integrity_active());
+
+    state.lock().unwrap().hardcore = false;
+    assert!(matches!(
+        driver.command(Command::SetCheats(patches.clone())),
+        Ok(Reply::Cheats(Support {
+            ram: true,
+            rom: false
+        }))
+    ));
+    assert_eq!(driver.session.enabled_cheats(), Some(&patches));
+    driver.debug_status();
+    assert!(driver.status.debug_modified);
+    assert!(admit_hardcore(&mut *driver.session, &[]).is_err());
+    let memory = driver.session.achievement_memory().unwrap();
+    assert_eq!(memory.achievement_console(), None);
+    assert_eq!(memory.achievement_map_id(), Some(12));
+    assert_eq!(memory.read_achievement_byte(0), Some(0));
+    driver.command(Command::RunField).unwrap();
+    let hook = state.lock().unwrap();
+    assert_eq!(hook.confirmed_frames, 1);
+    assert_eq!(hook.last_byte, Some(0x5a));
+}
+
+#[test]
 fn hook_only_hardcore_propagates_to_status_integrity() {
     let clock = VirtualClock::default();
     let state = Arc::new(Mutex::new(HookState {

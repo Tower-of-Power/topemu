@@ -67,7 +67,7 @@ use top_core::{
     Slot, System, TableKind, Time,
     av::{self, FrameSink, Retain},
     psx::{
-        Machine, Psx, PsxExt, card_files,
+        Machine, Psx, PsxExt, RAM_LEN, RAM_WINDOW, SCRATCHPAD_BASE, SCRATCHPAD_LEN, card_files,
         debug::{
             CPU as MASTER, CdEvent, Disassembly, ENTRY_REGISTERS, EXECUTED, FLOW, InstructionWord,
             REGISTER_NAMES, Register as CoreRegister, Sinks, Space, TtyWrite, is_call, mode2,
@@ -104,12 +104,6 @@ const PASS_HEADROOM: usize = 64;
 const WORD_LANES: u8 = 0x0f;
 /// Size of the 32-bit processor address space in bytes.
 const BUS_BYTES: u64 = 1 << 32;
-/// Main RAM length (2 MiB) and its mirrored window (8 MiB).
-const RAM_LEN: u32 = 0x0020_0000;
-const RAM_WINDOW: u32 = 0x0080_0000;
-/// Scratchpad physical range (not mapped in `KSEG1`).
-const SCRATCHPAD_BASE: u32 = 0x1f80_0000;
-const SCRATCHPAD_LEN: u32 = 0x0000_0400;
 /// Mapped physical bus address ranges in the three bus segments (`KUSEG`, `KSEG0`, `KSEG1`).
 const PHYSICAL_LIMIT: u32 = 0x2000_0000;
 const KSEG0_BASE: u32 = 0x8000_0000;
@@ -119,7 +113,7 @@ const KSEG1_BASE: u32 = 0xa000_0000;
 /// pairs bit 4 with `CPUS[0]`).
 const R3000_TRACE: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
 
-const BUS: AddressSpace = AddressSpace(0);
+pub(super) const BUS: AddressSpace = AddressSpace(0);
 const RAM: AddressSpace = AddressSpace(1);
 const SCRATCHPAD: AddressSpace = AddressSpace(2);
 const FIRMWARE: AddressSpace = AddressSpace(3);
@@ -1510,7 +1504,16 @@ impl PsxSession {
         }
     }
 
+    const fn admit_debug(&self) -> Result<(), DebugError> {
+        if self.gate.forced {
+            Err(DebugError::Refused)
+        } else {
+            Ok(())
+        }
+    }
+
     fn install(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
         let (trigger, once) = Trigger::new(self.machine(), &rule)?;
         if let Some(old) = old {
             self.remove(old)?;
@@ -1605,6 +1608,7 @@ impl PsxSession {
         address: u64,
         bytes: &[u8],
     ) -> Result<(), DebugError> {
+        self.admit_debug()?;
         if space == BUS {
             address
                 .checked_add(bytes.len() as u64)
@@ -1633,6 +1637,9 @@ impl PsxSession {
                     .psx_write_memory(backing, at, &bytes[start..start + len])
                     .map_err(|_| DebugError::Refused)?;
             }
+            if !bytes.is_empty() {
+                self.gate.record_outside_write();
+            }
             return Ok(());
         }
         let backing = storage_space(space).ok_or(DebugError::InvalidTarget)?;
@@ -1647,7 +1654,11 @@ impl PsxSession {
         let offset = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
         self.system
             .psx_write_memory(backing, offset, bytes)
-            .map_err(|_| DebugError::Refused)
+            .map_err(|_| DebugError::Refused)?;
+        if !bytes.is_empty() {
+            self.gate.record_outside_write();
+        }
+        Ok(())
     }
 }
 
@@ -1680,6 +1691,7 @@ fn sector_view(raw: &[u8; mode2::SECTOR_BYTES]) -> PsxSectorView<'_> {
 
 impl PsxProbeExt for PsxSession {
     fn load_psx_executable(&mut self, image: &[u8], symbols: &str) -> Result<(), DebugError> {
+        self.admit_debug()?;
         let table = Symbols::parse(symbols)?;
         let epoch = self.system.debug_epoch();
         self.system.psx_load_executable(image).map_err(|error| {
@@ -1689,6 +1701,7 @@ impl PsxProbeExt for PsxSession {
                 DebugError::Refused
             }
         })?;
+        self.gate.record_outside_write();
         if self.system.debug_epoch() != epoch {
             self.debugger.timeline_changed();
         }
@@ -1788,6 +1801,9 @@ impl PsxProbeExt for PsxSession {
     }
 
     fn set_psx_cd_trace(&mut self, capacity: Option<usize>) -> Result<(), DebugError> {
+        if capacity.is_some() {
+            self.admit_debug()?;
+        }
         if capacity.is_some_and(|n| !(1..=MAX_TRACE_CAPACITY).contains(&n)) {
             return Err(DebugError::InvalidTarget);
         }
@@ -1824,6 +1840,9 @@ impl PsxProbeExt for PsxSession {
     }
 
     fn set_psx_tty_trace(&mut self, capacity: Option<usize>) -> Result<(), DebugError> {
+        if capacity.is_some() {
+            self.admit_debug()?;
+        }
         if capacity.is_some_and(|n| !(1..=PSX_MAX_TTY_CALLS).contains(&n)) {
             return Err(DebugError::InvalidTarget);
         }
@@ -1852,6 +1871,9 @@ impl PsxProbeExt for PsxSession {
     }
 
     fn set_psx_kernel_trace(&mut self, capacity: Option<usize>) -> Result<(), DebugError> {
+        if capacity.is_some() {
+            self.admit_debug()?;
+        }
         if capacity.is_some_and(|n| !(1..=MAX_TRACE_CAPACITY).contains(&n)) {
             return Err(DebugError::InvalidTarget);
         }
@@ -2076,6 +2098,7 @@ impl Probe for PsxSession {
     }
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
         let goal = self.goal(unit)?;
         let id = self.debugger.next_id();
         let watch = self.debugger.watch();
@@ -2277,6 +2300,7 @@ impl Probe for PsxSession {
     }
 
     fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.admit_debug()?;
         let mut edits = Vec::with_capacity(pokes.len());
         for poke in pokes {
             check_cpu(poke.master)?;
@@ -2286,7 +2310,11 @@ impl Probe for PsxSession {
         }
         self.system
             .psx_write_registers(&edits)
-            .map_err(|_| DebugError::Refused)
+            .map_err(|_| DebugError::Refused)?;
+        if !edits.is_empty() {
+            self.gate.record_outside_write();
+        }
+        Ok(())
     }
 
     fn trace_cpus(&self) -> TraceCpuMask {
@@ -2309,6 +2337,7 @@ impl Probe for PsxSession {
             self.debugger.release_idle();
             return Ok(());
         };
+        self.admit_debug()?;
         if config.capture_registers {
             return Err(DebugError::Unsupported);
         }

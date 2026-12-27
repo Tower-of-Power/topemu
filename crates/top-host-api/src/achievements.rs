@@ -58,10 +58,18 @@ impl AchievementConsole {
 /// cut, or active integrity claim, and stop cleanly at unmapped or end-of-map
 /// boundaries.
 pub trait AchievementMemory {
-    /// Returns the `RetroAchievements` console ID for this session, or `None`
-    /// when the system has no supported console ID (for example Mega LD).
+    /// Console supported for game identification and evaluation, if any.
     #[must_use]
     fn achievement_console(&self) -> Option<AchievementConsole>;
+
+    /// Numeric `rcheevos` console ID describing the flattened memory map.
+    /// A session can expose its map for inspection before the frontend
+    /// supports game identification for that console (ADR-0022 §4).
+    #[must_use]
+    fn achievement_map_id(&self) -> Option<u32> {
+        self.achievement_console()
+            .map(AchievementConsole::console_id)
+    }
 
     /// Copies available bytes starting at the flattened `RetroAchievements`
     /// `address` into `out` and returns the exact number of bytes copied.
@@ -125,6 +133,7 @@ mod tests {
     #[test]
     fn default_read_byte_delegates_to_memory_read() {
         let mem = StubMemory(&[0x12, 0x34]);
+        assert_eq!(mem.achievement_map_id(), Some(25));
         assert_eq!(mem.read_achievement_byte(0), Some(0x12));
         assert_eq!(mem.read_achievement_byte(1), Some(0x34));
         assert_eq!(mem.read_achievement_byte(2), None);

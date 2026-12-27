@@ -321,6 +321,9 @@ pub enum System {
     Nes,
     /// 3DO Interactive Multiplayer. Raw byte and big-endian halfword RAM cheats.
     Tdo,
+    /// `PlayStation`. Raw `ADDRESS:VALUE` bytes and little-endian halfwords in
+    /// physical main RAM or scratchpad. No bus mirrors or segment aliases.
+    Psx,
     /// PC Engine and TurboGrafx-16. RAM codes are `ADDRESS:VALUE` over the
     /// 8 KiB work RAM, at its usual logical window (`$2000..=$3FFF`, MPR1 =
     /// `$F8`) or its physical address (`$1F0000..=$1F1FFF`); words are
@@ -364,6 +367,7 @@ impl System {
             Self::Snes => "snes",
             Self::Nes => "nes",
             Self::Tdo => "tdo",
+            Self::Psx => "psx",
             Self::PcEngine => "pce",
             Self::GameBoyAdvance => "gba",
             Self::VirtualBoy => "vb",
@@ -389,6 +393,7 @@ impl System {
             "snes" => Some(Self::Snes),
             "nes" => Some(Self::Nes),
             "tdo" => Some(Self::Tdo),
+            "psx" => Some(Self::Psx),
             "pce" => Some(Self::PcEngine),
             "gba" => Some(Self::GameBoyAdvance),
             "vb" => Some(Self::VirtualBoy),
@@ -657,6 +662,7 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             | System::NeoGeoPocket
             | System::Lynx
             | System::Tdo
+            | System::Psx
             | System::PcEngine
             | System::VirtualBoy
             | System::ChannelF,
@@ -927,6 +933,10 @@ fn in_ram(system: System, address: u32, last: u32) -> bool {
         System::Tdo => {
             address <= last && last <= 0x001F_FFFF
                 || (0x0020_0000..=last).contains(&address) && last <= 0x002F_FFFF
+        }
+        System::Psx => {
+            address <= last && last <= 0x001F_FFFF
+                || (0x1F80_0000..=last).contains(&address) && last <= 0x1F80_03FF
         }
         System::VirtualBoy => {
             (0x0500_0000..=last).contains(&address) && last <= 0x0500_FFFF
@@ -1479,7 +1489,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
         | System::Odyssey2
         | System::Lynx
         | System::Nes => !address_text.is_empty() && address_text.len() <= 4,
-        System::Tdo | System::VirtualBoy | System::ChannelF => {
+        System::Tdo | System::Psx | System::VirtualBoy | System::ChannelF => {
             !address_text.is_empty() && address_text.len() <= 8
         }
         System::GameBoyAdvance => false,
@@ -1712,6 +1722,7 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
                     | System::Nes
                     | System::PcEngine
                     | System::GameBoyAdvance
+                    | System::Psx
                     | System::VirtualBoy
                     | System::ChannelF => value.to_le_bytes(),
                 };

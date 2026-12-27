@@ -314,8 +314,8 @@ impl Board {
     #[must_use]
     pub fn memory(&self, space: Space) -> &[u8] {
         match space {
-            Space::Ram => self.ram.bytes(),
-            Space::Scratchpad => self.scratchpad.bytes(),
+            Space::Ram => self.ram(),
+            Space::Scratchpad => self.scratchpad(),
             Space::Firmware => self.firmware(),
             Space::Video => self.video_memory.block().bytes(),
             Space::Sound => self.sound_memory.block().bytes(),

@@ -1113,6 +1113,11 @@ impl Driver<'_> {
     }
 
     fn cheats_command(&mut self, patches: top_cheats::Patches) -> Reply {
+        // A Hardcore hook can hold the gate even on a session without a
+        // native claim. Refuse before changing rewind or recording an event.
+        if self.integrity_active() {
+            return Reply::Cheats(top_cheats::Support::NONE);
+        }
         let cut = self.session.cut();
         let event = self.movie.recorder().map(|_| HostEvent {
             at: None,
@@ -1260,13 +1265,15 @@ impl Driver<'_> {
             .map_err(CommandError::Debug)
     }
 
+    fn hook_hardcore(&self) -> bool {
+        self.io
+            .achievement_hook
+            .as_ref()
+            .is_some_and(|hook| hook.is_hardcore())
+    }
+
     fn integrity_active(&mut self) -> bool {
-        self.session.debugger_status().0
-            || self
-                .io
-                .achievement_hook
-                .as_ref()
-                .is_some_and(|hook| hook.is_hardcore())
+        self.session.debugger_status().0 || self.hook_hardcore()
     }
 
     fn poll_achievements_idle(&mut self, now: Duration) -> Option<Duration> {
@@ -1608,7 +1615,7 @@ impl Driver<'_> {
         addr: std::net::SocketAddr,
         config: crate::gdb::GdbConfig,
     ) -> Result<std::net::SocketAddr, CommandError> {
-        if self.session.core().local_play_only() {
+        if self.hook_hardcore() || self.session.core().local_play_only() {
             return Err(CommandError::Debug(DebugError::Refused));
         }
         let target = self
@@ -1789,6 +1796,9 @@ impl Driver<'_> {
             } else {
                 Err(EventError::Refused)
             }),
+            HostEventKind::Cheats { .. } if self.integrity_active() => {
+                Some(Err(EventError::Refused))
+            }
             HostEventKind::Cheats { codes } => {
                 let Some(patches) = crate::movie::patches(codes) else {
                     return Some(Err(EventError::Unsupported));
@@ -1935,6 +1945,9 @@ impl Driver<'_> {
     }
 
     fn probe(&mut self) -> Result<&mut dyn Probe, CommandError> {
+        if self.integrity_active() {
+            return Err(CommandError::Debug(DebugError::Refused));
+        }
         crate::session::debug_probe(self.session.core()).map_err(CommandError::Debug)
     }
 

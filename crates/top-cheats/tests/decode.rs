@@ -10,6 +10,86 @@ use top_cheats::{
 };
 
 #[test]
+fn psx_raw_codes_accept_only_whole_physical_ram_and_scratchpad_writes() {
+    #[derive(Default)]
+    struct Writes(Vec<(u32, u8)>);
+    impl Memory for Writes {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            self.0.push((address, value));
+        }
+    }
+
+    let system = System::Psx;
+    assert_eq!(system.key(), "psx");
+    assert_eq!(System::from_key("psx"), Some(system));
+    for code in [
+        "0:12",
+        "001ffffe:1234",
+        "001fffff:ff",
+        "0x1f800000 = 5678",
+        "1f8003fe:abcd",
+        "1f8003ff:80",
+    ] {
+        let patch = decode(system, Kind::Ram, code).unwrap();
+        assert_eq!(validate(system, patch), Ok(()));
+        assert_eq!(patch.to_string().parse::<Patch>(), Ok(patch));
+    }
+    // Both physical mirrors and cached/uncached segment aliases are excluded.
+    for address in [
+        0x0020_0000,
+        0x007f_ffff,
+        0x8000_0000,
+        0xa000_0000,
+        0x1f7f_ffff,
+        0x1f80_0400,
+        0x1f80_1810,
+        0x1fc0_0000,
+        0x9f80_0000,
+        0xbf80_0000,
+        u32::MAX,
+    ] {
+        assert!(validate(system, Patch::RamByte { address, value: 1 }).is_err());
+    }
+    for address in [0x001f_ffff, 0x1f7f_ffff, 0x1f80_03ff, u32::MAX] {
+        assert!(validate(system, Patch::RamWord { address, value: 1 }).is_err());
+    }
+    for kind in [Kind::GameGenie, Kind::Par, Kind::Rom] {
+        assert!(decode(system, kind, "00000000:12").is_err());
+    }
+    assert_eq!(
+        decode(system, Kind::Ram, "000000000:12"),
+        Err(DecodeError::AddressTooWide)
+    );
+
+    let patches = Patches::from_patches(
+        [
+            "0:0a",
+            "00000001:1234",
+            "001ffffe:5678",
+            "1f8003fe:abcd",
+            "1f8003ff:ff",
+        ]
+        .map(|code| decode(system, Kind::Ram, code).unwrap()),
+    );
+    assert_eq!(patches.validate_for(system), Ok(()));
+    let mut writes = Writes::default();
+    apply_ram(system, &patches, &mut writes);
+    assert_eq!(
+        writes.0,
+        [
+            (0, 0x0a),
+            (1, 0x34),
+            (2, 0x12),
+            (0x001f_fffe, 0x78),
+            (0x001f_ffff, 0x56),
+            (0x1f80_03fe, 0xcd),
+            (0x1f80_03ff, 0xab),
+            (0x1f80_03ff, 0xff),
+        ]
+    );
+}
+
+#[test]
 fn tdo_ram_codes_use_canonical_addresses_and_big_endian_halfwords() {
     #[derive(Default)]
     struct Writes(Vec<(u32, u8)>);

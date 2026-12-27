@@ -13,6 +13,8 @@ use top_host_api::{
 
 use super::*;
 
+#[path = "cheat_tests.rs"]
+mod cheats;
 #[path = "homebrew_tests.rs"]
 mod homebrew;
 

@@ -120,6 +120,7 @@ fn kinds(system: System) -> &'static [(Kind, &'static str)] {
         | System::NeoGeoPocket
         | System::PcEngine
         | System::Tdo
+        | System::Psx
         | System::VirtualBoy
         | System::ChannelF => &RAM_KINDS,
     }
@@ -394,6 +395,7 @@ mod tests {
             System::NeoGeoPocket,
             System::PcEngine,
             System::Tdo,
+            System::Psx,
             System::VirtualBoy,
             System::ChannelF,
         ] {
