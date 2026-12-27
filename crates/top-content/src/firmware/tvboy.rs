@@ -34,13 +34,12 @@ pub(super) const MASK: Known = Known {
 #[must_use]
 pub fn decode(mask: &[u8; MASK_LEN]) -> CharacterRows {
     let mut glyphs = [[0; 7]; 64];
-    for (column, plane) in mask.chunks_exact(56).enumerate() {
-        for (row, group) in plane.chunks_exact(8).enumerate() {
-            for (byte, octet) in group.iter().zip(glyphs.chunks_exact_mut(8)) {
-                for (offset, glyph) in octet.iter_mut().enumerate() {
-                    if byte & (0x80 >> offset) != 0 {
-                        glyph[row] |= 1 << column;
-                    }
+    for (column, plane) in mask.as_chunks::<56>().0.iter().enumerate() {
+        for (row, group) in plane.as_chunks::<8>().0.iter().enumerate() {
+            let bits = u64::from_be_bytes(*group);
+            for (code, glyph) in glyphs.iter_mut().enumerate() {
+                if bits & (1_u64 << (63 - code)) != 0 {
+                    glyph[row] |= 1 << column;
                 }
             }
         }
