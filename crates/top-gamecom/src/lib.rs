@@ -109,6 +109,18 @@
 //!     input it stays at the idle level, high (`inferred`). Reset clears
 //!     the UART but leaves an external drive in place. The connector has
 //!     no state of its own. No cable or accessory is fitted (U-4455).
+//! 14. **Cartridge icon.** For image inspection the kit numbers 16 KiB
+//!     banks from the start of the file and takes a 64 x 64 square at
+//!     the header's (x, y) in an upright 256 x 256 bank (`single-source`
+//!     \[15]). Each column occupies 64 bytes. Bits 7..6 hold the top
+//!     pixel of each group of four, then 5..4, 3..2 and 1..0 \[16].
+//!     Thus the first DMA coordinate runs down the picture and the
+//!     second runs across it (`inferred` from \[16]\[17]). Keep the raw
+//!     two-bit indices before any palette or LCD level conversion.
+//!     Only a complete bank and an in-bounds square give a preview.
+//!     This is a reader policy. How the launcher maps the bank onto
+//!     the bus in quirk 2 remains open (U-4453). The firmware makes
+//!     its own decision about the cartridge (U-4450).
 //!
 //! # Known unknowns
 //!
@@ -116,6 +128,7 @@
 //! - U-4446: the reading with several select lines low.
 //! - U-4450: what the firmware checks in a cartridge.
 //! - U-4451: whether other RAM is kept by the cell.
+//! - U-4453: how the launcher addresses icons in mirrored or partial ROMs.
 //! - U-4455: connector wiring, link settings and protocols.
 //!
 //! # References
@@ -144,6 +157,13 @@
 //! 13. Serial port on the two models, `docs/research/gamecom/README.md:208-215`
 //!     (`single-source` for the Pocket Pro).
 //! 14. SM8521 pin names and timer divider, `crates/top-sm8521/src/lib.rs:189-197`.
+//! 15. `GameComHDK` at \[12], under `TpotSSL.GameComSuite/TpotSSL.GameComTools/`,
+//!     `GameComRom.cs:251-259,306-310,323-326` and `GameComImage.cs:191-214`
+//!     (bank numbering and rectangle).
+//! 16. Same kit and directory, `GameComImage.cs:93-94,351-358,371-381,416-420`
+//!     (pixel packing and orientation).
+//! 17. SM8521 frame and copy layout, `crates/top-sm8521/src/lib.rs:119-123,141-150`
+//!     and `crates/top-sm8521/src/dma.rs:90-97,130-135`.
 
 #![no_std]
 #![forbid(unsafe_code)]

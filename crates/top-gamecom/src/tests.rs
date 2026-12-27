@@ -6,8 +6,8 @@ use alloc::{vec, vec::Vec};
 use crate::{
     board::{Board, FirmwareError, SerialPins, Unsupported},
     cartridge::{
-        Cartridge, CartridgeError, HEADER_ADDRESS, HEADER_LEN, HEADER_MARK, Header, MAX_ROM_LEN,
-        PARTIAL_ROM_LEN,
+        Cartridge, CartridgeError, HEADER_ADDRESS, HEADER_LEN, HEADER_MARK, Header, ICON_SIDE,
+        MAX_ROM_LEN, PARTIAL_ROM_LEN,
     },
     input::{Inputs, Key, Pointer, STYLUS_DOWN, TOUCH_COLUMNS, TOUCH_ROWS, Zone, sense, zone},
     map::{Region, VIDEO_RAM_LEN, WINDOW_LEN, WINDOWS, region, window_offset},
@@ -252,6 +252,115 @@ fn cartridge_header() {
         rom[start..start + HEADER_LEN].copy_from_slice(&header);
         let cartridge = Cartridge::new(rom.into_boxed_slice()).unwrap();
         assert_eq!(cartridge.header(), Some(expected), "{len:x}");
+    }
+}
+
+/// Only the mark and the three icon fields are set. No test relies on
+/// the firmware accepting this header.
+fn marked_image(len: usize, location: [u8; 3]) -> Vec<u8> {
+    let mut image = vec![0; len];
+    let start = if len > HEADER_ADDRESS && len != PARTIAL_ROM_LEN {
+        HEADER_ADDRESS
+    } else {
+        0
+    };
+    image[start + 5..start + 14].copy_from_slice(&HEADER_MARK);
+    image[start + 14..start + 17].copy_from_slice(&location);
+    image
+}
+
+/// Quirk 14, single-source \[15]\[16]. Start one pixel into a byte.
+#[test]
+fn icon_unpacks_vertical_groups_from_an_unaligned_origin() {
+    let mut image = marked_image(0x8000, [1, 2, 1]);
+    image[0x4080] = 0b11_00_01_10;
+    image[0x4081] = 0b11_00_00_00;
+    image[0x40c0] = 0b00_10_00_00;
+    let cart = Cartridge::new(image.into_boxed_slice()).unwrap();
+    let icon = cart.icon().unwrap();
+    assert_eq!(&icon[0][..2], &[0, 2]);
+    assert_eq!([icon[1][0], icon[2][0], icon[3][0]], [1, 2, 3]);
+}
+
+/// Quirk 14. File-relative bank numbers follow the kit (single-source \[15]).
+#[test]
+fn icon_includes_the_last_pixel_of_the_last_image_bank() {
+    for (len, bank) in [
+        (0x4000, 0),
+        (0x8000, 1),
+        (0x8_0000, 31),
+        (PARTIAL_ROM_LEN, 111),
+        (MAX_ROM_LEN, 127),
+    ] {
+        let mut image = marked_image(len, [bank, 192, 192]);
+        image[len - 1] = 0x03;
+        let cart = Cartridge::new(image.into_boxed_slice()).unwrap();
+        let mut expected = [[0; ICON_SIDE]; ICON_SIDE];
+        expected[63][63] = 3;
+        assert_eq!(cart.icon().unwrap(), expected, "{len:x}");
+    }
+}
+
+/// Quirk 14. Reader bounds for the kit's square (single-source \[15]).
+#[test]
+fn icon_needs_a_mark_a_complete_bank_and_an_in_bounds_square() {
+    let mut unmarked = marked_image(0x8000, [1, 0, 0]);
+    unmarked[5] ^= 1;
+    let cart = Cartridge::new(unmarked.into_boxed_slice()).unwrap();
+    assert!(cart.icon().is_none());
+    for (len, location) in [
+        (0x2000, [0, 0, 0]),
+        (0x4000, [1, 0, 0]),
+        (0x8000, [2, 0, 0]),
+        (0x8000, [0, 193, 0]),
+        (0x8000, [0, 0, 193]),
+        (0x8000, [0, 255, 255]),
+        (PARTIAL_ROM_LEN, [112, 0, 0]),
+        (MAX_ROM_LEN, [0x80, 0, 0]),
+    ] {
+        let cart = Cartridge::new(marked_image(len, location).into_boxed_slice()).unwrap();
+        assert!(cart.header().is_some());
+        assert!(cart.icon().is_none(), "{location:?}");
+    }
+}
+
+/// Quirk 14. In a full image bank 24h has the same number on the bus.
+/// Select slot two, copy to VRAM in HALT and scan the result on the LCD.
+#[test]
+fn cartridge_icon_matches_external_dma_and_lcd_scanout() {
+    let mut image = marked_image(MAX_ROM_LEN, [0x24, 37, 91]);
+    for (index, byte) in image[0x9_0000..0x9_4000].iter_mut().enumerate() {
+        let [lo, hi] = u16::try_from(index).unwrap().to_le_bytes();
+        *byte = lo ^ hi.wrapping_mul(17);
+    }
+    let cart = Cartridge::new(image.into_boxed_slice()).unwrap();
+    let icon = cart.icon().unwrap();
+    let header = cart.header().unwrap();
+    let writes = [
+        set(0x23, 0x80),
+        set(0x17, 0x80),
+        set(0x30, 0x80), // Display on, page zero.
+        set(0x32, 0x20), // 200 columns.
+        set(0x3c, header.icon_bank),
+        set(0x35, header.icon_y),
+        set(0x36, header.icon_x),
+        set(0x37, 63),
+        set(0x38, 63),
+        set(0x3b, 0xe4), // Identity palette.
+        set(0x34, 0x83), // External to video RAM, overwrite zero too.
+    ];
+    let mut program = writes.concat();
+    program.push(0xf1); // HALT
+    let mut board = console(&program, &[]);
+    assert!(board.set_cartridge(1, Some(cart)));
+    steps(&mut board, writes.len() + 2);
+    assert_eq!(board.memory.registers.read(0x34), 0x03); // START cleared.
+    let lcd = board.memory.registers.lcd;
+    for x in 0..ICON_SIDE {
+        let column = lcd.column(board.memory.video.bytes(), x);
+        for (y, row) in icon.iter().enumerate() {
+            assert_eq!(column[y], lcd.levels()[usize::from(row[x])], "({x},{y})");
+        }
     }
 }
 

@@ -18,6 +18,12 @@ pub const HEADER_ADDRESS: usize = 0x4_0000;
 pub const HEADER_LEN: usize = 32;
 /// The mark at byte 5 of a header.
 pub const HEADER_MARK: [u8; 9] = *b"TigerDMGC";
+/// Width and height of a cartridge icon in pixels (crate header, quirk 14).
+pub const ICON_SIDE: usize = 64;
+/// A ROM bank holds a square picture, four vertical pixels to a byte.
+const BANK_SIDE: usize = 256;
+const COLUMN_BYTES: usize = BANK_SIDE / 4;
+const BANK_BYTES: usize = BANK_SIDE * COLUMN_BYTES;
 
 /// The fields of a cartridge header (crate header, quirk 12).
 ///
@@ -123,6 +129,32 @@ impl Cartridge {
     pub fn header(&self) -> Option<Header> {
         Header::parse(&core::array::from_fn(|offset| {
             self.read(HEADER_ADDRESS + offset)
+        }))
+    }
+
+    /// Preview the marked header's icon as rows of two-bit pixel indices.
+    ///
+    /// Like the homebrew kit, count banks from the start of the image
+    /// (crate header, quirk 14). The launcher's bank mapping is unknown
+    /// (U-4453). Return `None` if the mark or a full bank
+    /// is missing, or the square extends beyond the bank. This says
+    /// nothing about firmware validation or slot selection.
+    #[must_use]
+    pub fn icon(&self) -> Option<[[u8; ICON_SIDE]; ICON_SIDE]> {
+        let header = self.header()?;
+        let left = usize::from(header.icon_x);
+        let top = usize::from(header.icon_y);
+        if left + ICON_SIDE > BANK_SIDE || top + ICON_SIDE > BANK_SIDE {
+            return None;
+        }
+        let start = usize::from(header.icon_bank) * BANK_BYTES;
+        let bank = self.rom.get(start..start + BANK_BYTES)?;
+        Some(core::array::from_fn(|row| {
+            let y = top + row;
+            core::array::from_fn(|column| {
+                let byte = bank[(left + column) * COLUMN_BYTES + y / 4];
+                (byte >> (6 - 2 * (y % 4))) & 3
+            })
         }))
     }
 
