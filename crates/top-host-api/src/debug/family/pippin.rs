@@ -373,7 +373,7 @@ pub struct PippinMacLowMemory {
 pub struct PippinMacEmulatorContext {
     /// 68k vector 10 (`0x0028`): A-line trap dispatcher address.
     pub a_line_vector: Option<u32>,
-    /// 68k vector 11 (`0x002C`): F-line / Mixed Mode vector address.
+    /// 68k vector 11 (`0x002C`): line-1111 emulator vector address.
     pub f_line_vector: Option<u32>,
     /// `ExpandMemRec` header when `ExpandMem` is non-zero and readable.
     pub expand_mem: Option<PippinMacExpandMem>,

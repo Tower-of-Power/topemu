@@ -449,15 +449,29 @@ fn pippin_mac_zone_bounds_corrupted_blocks_modern_heaps_and_truncation() {
         write_block_32(&mut words, 0x2c34 + i * 0x10, 0x40, 0, 0, 0x10, 0x2c00);
     }
 
+    // 0x2E00: 24-bit zone with an invalid 8-byte block (< 12-byte minimum).
+    write_zone_header(&mut words, 0x2e00, 0x2e3c, 0, 8, 0x00);
+    write_block_24(&mut words, 0x2e34, 0x00, 8, 0);
+
+    // 0x2F00: 24-bit zone with a valid minimum 12-byte free block.
+    write_zone_header(&mut words, 0x2f00, 0x2f40, 0, 12, 0x00);
+    write_block_24(&mut words, 0x2f34, 0x00, 12, 0);
+
     let mut session = run_to_end(words);
     let hash = session.state_hash().unwrap();
     let ext = session.pippin_ext().unwrap();
 
-    for bad in [0x2000, 0x2200, 0x2400, 0x2800] {
+    for bad in [0x2000, 0x2200, 0x2400, 0x2800, 0x2e00] {
         let z = ext.pippin_mac_zone(bad, 32);
         assert_eq!(z.stop, PippinMacZoneStop::MalformedBlock, "zone {bad:#x}");
         assert!(z.blocks.is_empty());
     }
+
+    let min_24 = ext.pippin_mac_zone(0x2f00, 32);
+    assert_eq!(min_24.format, Some(PippinMacHeapFormat::Bit24));
+    assert_eq!(min_24.stop, PippinMacZoneStop::Complete);
+    assert_eq!(min_24.blocks.len(), 1);
+    assert_eq!((min_24.free_bytes, min_24.blocks[0].logical_size), (12, 4));
 
     let overshoot = ext.pippin_mac_zone(0x2600, 32);
     assert_eq!(overshoot.stop, PippinMacZoneStop::MalformedBlock);

@@ -10,7 +10,7 @@
 //!
 //! Low-memory addresses (`0x0000..0x1DFF`):
 //! - `0x0028` (4): 68k vector 10 (A-line trap dispatcher) \[2]
-//! - `0x002C` (4): 68k vector 11 (F-line / Mixed Mode vector) \[2]
+//! - `0x002C` (4): 68k vector 11 (line-1111 emulator) \[2]
 //! - `0x0108` (4): `MemTop`, `0x010C` (4): `BufPtr`, `0x0114` (4): `HeapEnd`,
 //!   `0x0118` (4): `TheZone`, `0x012F` (1): `CPUFlag`, `0x0130` (4): `ApplLimit`,
 //!   `0x016A` (4): `Ticks`, `0x020C` (4): `Time`, `0x0210` (2): `BootDrive`,
@@ -46,11 +46,12 @@
 //!    miss registers or board devices (policy).
 //! 2. `CurApName` clamps lengths above 31 to the 31-byte `Str31` buffer while
 //!    preserving `raw_len` so malformed RAM is visible without panicking.
-//! 3. Heap zone walks enforce strict monotonicity (`physical_size >= header_size`,
-//!    even size, `size_correction` within payload, `next <= bk_lim`) and hard
-//!    caps (`PIPPIN_MAC_MAX_ZONE_BLOCKS`). `hFstFree` walks track visited
-//!    addresses and cap length at `PIPPIN_MAC_MAX_FREE_MP_WALK` so cycles
-//!    terminate immediately.
+//! 3. Heap zone walks enforce strict monotonicity (`physical_size >= 12`,
+//!    even size, `size_correction` within payload, `next <= bk_lim`, stopping
+//!    at the `bkLim` trailer block without counting it) and hard caps
+//!    (`PIPPIN_MAC_MAX_ZONE_BLOCKS`). `hFstFree` walks track visited addresses
+//!    and cap length at `PIPPIN_MAC_MAX_FREE_MP_WALK` so cycles terminate
+//!    immediately.
 //! 4. Modern Memory Manager zones (`heapType & 0x02 != 0`) report their
 //!    documented `Zone` header and stop with `UnsupportedFormat` rather than
 //!    guessing undocumented internal block layouts.
@@ -74,7 +75,7 @@
 //!   `_Unimplemented` `$A89F`, `ExpandMemRec`).
 //! - \[3] Apple Computer, *`MacsBug` Reference and Debugging Guide* (24-bit and
 //!   32-bit heap block header formats).
-//! - \[4] `crates/top-session/src/pippin/debug.rs:180-200` (passive page peek).
+//! - \[4] `crates/top-session/src/pippin/debug.rs:195-215` (passive page peek).
 
 use alloc::{collections::BTreeSet, vec::Vec};
 
@@ -135,10 +136,12 @@ const ROM_WINDOW_BYTES: u32 = 4 * 1024 * 1024;
 
 const ZONE_HEADER_LEN: usize = 0x34;
 const ZONE_HEADER_BYTES: u32 = 0x34;
-const BLOCK_HEADER_24_LEN: usize = 8;
+const MIN_CLASSIC_BLOCK_BYTES: u32 = 12;
 const BLOCK_HEADER_24: u32 = 8;
-const BLOCK_HEADER_32_LEN: usize = 12;
+const BLOCK_HEADER_24_LEN: usize = 8;
 const BLOCK_HEADER_32: u32 = 12;
+const BLOCK_HEADER_32_LEN: usize = 12;
+const _: () = assert!(MIN_CLASSIC_BLOCK_BYTES >= BLOCK_HEADER_32);
 
 const HEAP_32BIT: u8 = 0x01;
 const HEAP_NEW_STYLE: u8 = 0x02;
@@ -353,7 +356,7 @@ fn decode_block(
         }
         PippinMacHeapFormat::Modern => return None,
     };
-    if physical_size < header_size || physical_size & 1 != 0 {
+    if physical_size < MIN_CLASSIC_BLOCK_BYTES || physical_size & 1 != 0 {
         return None;
     }
     let overhead = header_size.checked_add(u32::from(size_correction))?;
@@ -451,29 +454,28 @@ pub(super) fn zone(session: &PippinSession, address: u32, max_blocks: usize) -> 
             stop: PippinMacZoneStop::InvalidHeader,
         };
     }
-    if format == PippinMacHeapFormat::Modern {
-        return PippinMacZone {
-            address,
-            header: Some(header),
-            format: Some(format),
-            blocks: Vec::new(),
-            free_bytes: 0,
-            allocated_bytes: 0,
-            free_master_pointers: None,
-            stop: PippinMacZoneStop::UnsupportedFormat,
-        };
-    }
+    let header_len = match format {
+        PippinMacHeapFormat::Bit24 => BLOCK_HEADER_24_LEN,
+        PippinMacHeapFormat::Bit32 => BLOCK_HEADER_32_LEN,
+        PippinMacHeapFormat::Modern => {
+            return PippinMacZone {
+                address,
+                header: Some(header),
+                format: Some(format),
+                blocks: Vec::new(),
+                free_bytes: 0,
+                allocated_bytes: 0,
+                free_master_pointers: None,
+                stop: PippinMacZoneStop::UnsupportedFormat,
+            };
+        }
+    };
     let free_master_pointers = Some(walk_free_master_pointers(
         session,
         header.h_fst_free,
         first_block,
         header.bk_lim,
     ));
-    let (header_bytes, header_len) = match format {
-        PippinMacHeapFormat::Bit24 => (BLOCK_HEADER_24, BLOCK_HEADER_24_LEN),
-        PippinMacHeapFormat::Bit32 => (BLOCK_HEADER_32, BLOCK_HEADER_32_LEN),
-        PippinMacHeapFormat::Modern => unreachable!("modern format returns above"),
-    };
     let limit = max_blocks.min(PIPPIN_MAC_MAX_ZONE_BLOCKS);
     let mut blocks = Vec::new();
     let mut free_bytes: u64 = 0;
@@ -488,7 +490,7 @@ pub(super) fn zone(session: &PippinSession, address: u32, max_blocks: usize) -> 
             break PippinMacZoneStop::Truncated;
         }
         if current
-            .checked_add(header_bytes)
+            .checked_add(MIN_CLASSIC_BLOCK_BYTES)
             .is_none_or(|end| end > header.bk_lim)
         {
             break PippinMacZoneStop::MalformedBlock;
