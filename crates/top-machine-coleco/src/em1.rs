@@ -220,6 +220,10 @@ mod tests {
                 ..module
             },
             a2600::Config {
+                fast_tape_load: true,
+                ..module
+            },
+            a2600::Config {
                 scheme: a2600::Scheme::Ar,
                 ..module
             },
@@ -228,6 +232,14 @@ mod tests {
                 ..module
             },
         ] {
+            assert_eq!(
+                boot(config, firmware(), other),
+                Some(Error::UnsupportedEquipment)
+            );
+        }
+        for jack in [a2600::Controller::SaveKey, a2600::Controller::AtariVox] {
+            let mut other = module;
+            other.controllers[1] = jack;
             assert_eq!(
                 boot(config, firmware(), other),
                 Some(Error::UnsupportedEquipment)

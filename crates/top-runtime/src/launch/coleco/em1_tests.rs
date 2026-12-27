@@ -2,7 +2,7 @@
 //! Synthetic 6507 programs on the switch-selected module. The adapter
 //! implementation is single-source for the fitted chips (U-4016).
 
-use top_core::a2600::{A2600Ext, LINE_TICKS, Scheme};
+use top_core::a2600::{A2600Ext, Controller, LINE_TICKS, Scheme};
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, EffectSink, EventError, ExecutionPhase,
     FrameOutputs, HostEvent, HostEventKind, PcmBatch, PortSet, ResetKind, RunControl, RunOutcome,
@@ -196,6 +196,10 @@ fn em1_hand_controllers_and_panel_reach_the_module_only() {
         session.device_state(DevicePath::port(0)).unwrap().actions,
         0x11
     );
+    assert_eq!(
+        session.device_state(DevicePath::port(1)).unwrap().actions,
+        0x80
+    );
     assert!(session.keys(DevicePath::port(0)).is_none());
     assert_eq!(
         session.host().board().controllers(),
@@ -291,6 +295,33 @@ fn em1_rejects_bad_media_and_unwired_contacts() {
     assert!(open_em1(&cartridge(67), &firmware, None, Some(Scheme::F8), INSTANCE).is_err());
     let mut session = start();
     let before = session.state_hash().unwrap();
+    for kind in [
+        HostEventKind::Pad {
+            port: 0,
+            buttons: 1,
+        },
+        HostEventKind::Keys {
+            path: DevicePath::port(0),
+            down: top_host_api::KeySet([1, 0, 0, 0]),
+        },
+    ] {
+        assert_eq!(
+            session.push_event(HostEvent { at: None, kind }),
+            Err(EventError::Unsupported)
+        );
+    }
+    for jack in [Controller::SaveKey, Controller::AtariVox] {
+        let device = jack.code();
+        assert!(session.set_device(1, device.into()).is_err());
+        assert!(
+            session
+                .push_event(HostEvent {
+                    at: None,
+                    kind: HostEventKind::AtariAttach { port: 1, device },
+                })
+                .is_err()
+        );
+    }
     for (port, actions) in [(2, 1), (0, 1 << 8)] {
         let event = HostEventKind::Device {
             path: DevicePath::port(port),
@@ -309,4 +340,37 @@ fn em1_rejects_bad_media_and_unwired_contacts() {
         );
     }
     assert_eq!(session.state_hash().unwrap(), before);
+}
+
+#[test]
+fn em1_live_paddle_swap_changes_only_the_right_jack() {
+    let mut session = start();
+    play(&mut session);
+    let cut = session.cut();
+    let path = DevicePath::port(1);
+    session.set_device(1, top_session::A2600_PADDLES).unwrap();
+    assert_eq!(session.cut(), cut);
+    assert_eq!(
+        session.controls(path),
+        Some(&top_session::A2600_PADDLE_PAIR)
+    );
+    let mut input = DeviceInput {
+        actions: 1,
+        ..DeviceInput::default()
+    };
+    input.axes[..2].copy_from_slice(&[1000, 50_000]);
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Device { path, input },
+        })
+        .unwrap();
+    play(&mut session);
+    assert_eq!(session.device_state(path), Some(input));
+    assert_eq!(session.system().a2600_peek(0x80), 0xf7);
+    assert_eq!(session.port_one_device(), Some(top_session::A2600_JOYSTICK));
+    session.set_device(1, top_session::A2600_JOYSTICK).unwrap();
+    play(&mut session);
+    assert_eq!(session.device_state(path), Some(DeviceInput::default()));
+    assert_eq!(session.system().a2600_peek(0x80), 0xff);
 }

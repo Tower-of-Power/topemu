@@ -106,11 +106,12 @@ fn em1_has_a_distinct_identity_and_the_2600_bus_trace() {
     rom[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
     let module = Module::default();
     let mut stock = A2600::power_on(module, rom.clone().into(), INSTANCE).unwrap();
-    let boot = || {
-        let host = Config {
+    let boot = |seed_delta: u64| {
+        let mut host = Config {
             expansion: Expansion::Module1,
             ..Config::default()
         };
+        host.power.seed ^= seed_delta;
         ExpansionModule1::power_on(
             host,
             Some(vec![0; 8192].into()),
@@ -123,7 +124,7 @@ fn em1_has_a_distinct_identity_and_the_2600_bus_trace() {
     };
     assert_eq!(PATH, [5, 2, 0, 0]);
     let ids = KINDS.map(|kind| {
-        let (host, mut unit) = boot();
+        let (host, mut unit) = boot(0);
         let fingerprint = unit.state().identity_fingerprint();
         assert_ne!(fingerprint, stock.state().identity_fingerprint());
         assert_ne!(fingerprint, host.identity().fingerprint);
@@ -137,10 +138,25 @@ fn em1_has_a_distinct_identity_and_the_2600_bus_trace() {
         let length = unit.a2600_save_file(&mut file, &mut tools).unwrap();
         let bytes = &file[..length];
         assert!(stock.a2600_load_file(bytes, &mut tools).is_err());
-        let (_, mut restored) = boot();
+        // Same media and module, different power-on seed on the cold host.
+        let (_, mut other) = boot(1);
+        assert_eq!(other.load(&mut slot), Err(top_state::StateError::Identity));
+        let mut positional = vec![0; unit.a2600_positional_len()];
+        let mut scratch = unit.state_scratch();
+        unit.a2600_encode(&mut positional, &mut scratch).unwrap();
+        assert_eq!(
+            other.a2600_decode(&positional, &mut scratch),
+            Err(top_state::StateError::Identity)
+        );
+        assert!(matches!(
+            other.a2600_load_file(bytes, &mut tools),
+            Err(top_state::file::Error::Identity("cartridge host"))
+        ));
+        let (_, mut restored) = boot(0);
         restored.a2600_load_file(bytes, &mut tools).unwrap();
         assert_eq!(restored.cut(), unit.cut());
-        (fingerprint, xxh64(0, bytes))
+        (u128::from_be_bytes(fingerprint), xxh64(0, bytes))
     });
     assert_eq!(ids, [ids[0]; 3]);
+    println!("EM1 fingerprint and File digest: {:x?}", ids[0]);
 }
