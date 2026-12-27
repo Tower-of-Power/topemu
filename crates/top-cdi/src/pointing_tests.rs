@@ -68,10 +68,18 @@ fn absolute_4_byte_packets_round_trip_and_clamp() {
         [
             SYNC | BUTTON_1 | 0b1010,
             PEN_DOWN | 0b1101,
-            0b100101,
-            0b011011,
+            0b10_0101,
+            0b01_1011,
         ]
     );
+    let b2_only = Absolute {
+        button_1: false,
+        button_2: true,
+        pen_down: false,
+        x: 0,
+        y: 0,
+    };
+    assert_eq!(b2_only.encode(), [SYNC | BUTTON_2, 0, 0, 0]);
 
     // Coordinates above 1023 clamp to 1023 instead of wrapping to 0.
     let overflow = Absolute {
