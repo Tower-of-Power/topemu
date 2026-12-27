@@ -105,8 +105,10 @@
 //!     is none. [`PictureInfo::concealed`] counts them. The bytes given to the
 //!     decoder decide the result, never the way they were split.
 //!     [`Video::step`] ignores sequence error codes. [`Video::step_or_hold`]
-//!     instead rejects a picture ending at such a code, or one with an
-//!     invalid header of known type, a slice error or missing macroblocks.
+//!     checks I, P and B pictures with the required references. It drops a
+//!     picture if a sequence error code ends it, its header or a slice is
+//!     invalid, or macroblocks are missing. An unreadable type gives
+//!     [`Skip::UnsupportedPicture`].
 //!     A rejected reference breaks the prediction chain. A rejected B
 //!     leaves it intact. The caller chooses which reference to hold.
 //! 11. **D pictures** (`picture_coding_type` 4) are reported and dropped. They

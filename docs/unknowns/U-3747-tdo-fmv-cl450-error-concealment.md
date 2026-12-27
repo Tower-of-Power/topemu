@@ -32,9 +32,11 @@ Play streams with chosen damage on a console and capture the pictures and interr
 
 ## Current implementation choice
 
-The standalone chip rejects a picture terminated by a sequence error code.
-For I, P and B pictures it also uses the shared decoder's header and slice
-errors and any missing macroblocks as evidence of damage (FMV spec §8).
-This is a testable detection policy. The exact set on silicon remains open.
+For I, P and B pictures eligible for decoding, the standalone chip treats
+a terminating sequence error code, header or slice errors and missing
+macroblocks as evidence of damage (FMV spec §8). If the type itself is
+unreadable, the decoder reports an unsupported picture even at a sequence
+error code. The exact set of detected errors and the recovery rule for
+unreadable types remain open on silicon.
 Out-of-bounds motion vectors still use edge samples. The display timeline
 must identify the nearest reference for a damaged B picture.

@@ -819,9 +819,13 @@ fn input_splits_and_restores_do_not_change_anything() {
 }
 
 fn drain(video: &mut Video) -> Vec<Step> {
+    drain_with(video, Video::step)
+}
+
+fn drain_with(video: &mut Video, decode: fn(&mut Video) -> Step) -> Vec<Step> {
     let mut steps = Vec::new();
     loop {
-        let step = video.step();
+        let step = decode(video);
         if step == Step::NeedInput {
             return steps;
         }
@@ -1170,6 +1174,8 @@ fn malformed_picture_headers_preserve_the_known_prediction_role() {
     write_sequence(&mut w, 16, 16, [None; 2]);
     write_group(&mut w, true, false);
     write_picture(&mut w, &flat(I, 55, 1), 1, random);
+    w.start(0);
+    w.start(0xb4); // No coding type to identify a reference or a B picture.
     for kind in [B, P] {
         w.start(0);
         w.put(kind as u32, 13); // No vbv_delay or vector fields.
@@ -1181,6 +1187,7 @@ fn malformed_picture_headers_preserve_the_known_prediction_role() {
     let mut step = || video.step_or_hold(Reference::Earlier);
     assert_eq!(step(), Step::Sequence);
     assert!(matches!(step(), Step::Picture { .. }));
+    assert_eq!(reasons(&[step()]), [Skip::UnsupportedPicture]);
     assert_eq!(reasons(&[step()]), [Skip::DamagedPicture(B)]);
     assert_eq!(reasons(&[step()]), [Skip::DamagedPicture(P)]);
     assert_eq!(reasons(&[step()]), [Skip::MissingReference]);
@@ -1264,8 +1271,7 @@ fn an_endless_picture_is_dropped() {
     assert_eq!(video.shown().unwrap().luma, [10; 256]);
 }
 
-#[test]
-fn damaged_streams_stay_deterministic_and_valid() {
+fn check_damaged_streams(decode: fn(&mut Video) -> Step) {
     let clean = random_stream(55, 48, 48, &[I, P, B, P, B]).bytes;
     let random = &mut Random(1234);
     for _ in 0..60 {
@@ -1279,9 +1285,9 @@ fn damaged_streams_stay_deterministic_and_valid() {
             let mut steps = Vec::new();
             for part in bytes.chunks(chunk) {
                 assert_eq!(video.push(part), part.len());
-                steps.extend(drain(&mut video));
+                steps.extend(drain_with(&mut video, decode));
+                Video::validate(&state_of(&video), &()).unwrap();
             }
-            Video::validate(&state_of(&video), &()).unwrap();
             (video, steps)
         };
         let (a, steps) = run(4096);
@@ -1289,6 +1295,17 @@ fn damaged_streams_stay_deterministic_and_valid() {
         assert_eq!(steps, others);
         assert!(same_state(&a, &b));
     }
+}
+
+#[test]
+fn damaged_streams_stay_deterministic_and_valid() {
+    check_damaged_streams(Video::step);
+}
+
+#[test]
+fn damaged_stream_recovery_is_deterministic_and_valid() {
+    check_damaged_streams(|video| video.step_or_hold(Reference::Earlier));
+    check_damaged_streams(|video| video.step_or_hold(Reference::Later));
 }
 
 #[test]

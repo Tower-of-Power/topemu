@@ -63,9 +63,10 @@
 //!    another I. The nearest good reference stays on display \[2] claim
 //!    14. For a B between two references the caller identifies the nearer
 //!    one in presentation time. No display clock is inferred here.
-//!    We count a sequence error code ending a picture, an invalid header
-//!    of known type, a rejected slice or missing macroblocks as damage.
-//!    This detection set is a project choice (U-3747).
+//!    For I, P and B pictures eligible for decoding, we count a terminating
+//!    sequence error code, a malformed header, a rejected slice or missing
+//!    macroblocks as damage. Without a readable type the decoder reports
+//!    an unsupported picture. This detection set is a project choice (U-3747).
 //! 7. At an explicit decode event, data error, sequence end, successful
 //!    picture decode and sequence header contribute bits 0, 5, 6 and 9
 //!    respectively, subject to the supplied enables \[2] claim 13.
