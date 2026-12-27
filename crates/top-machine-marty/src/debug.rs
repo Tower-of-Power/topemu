@@ -7,10 +7,18 @@
 //! [`Machine::run_observed`] runs the exact same step and board schedule as
 //! [`Machine::run`], adding optional pre-step, bus-access, and post-step
 //! callbacks without altering guest timing or savestate layout.
+//!
+//! System table reads use the same SX cycles as the processor. Each aligned
+//! word fits in one page, even when the operand spans two pages. Page entries
+//! themselves are aligned physical doublewords (official, Intel 80386
+//! Programmer's Reference Manual, pp. 5-7–5-11). See the bus split and wave
+//! memory lane in `crates/top-i386/src/bus.rs:105–131` (U-4721) and
+//! `crates/top-marty/src/lib.rs:87–91` (single-source).
 
 use top_i386::regs::ADDRESS_MASK;
 use top_i386::translate::{PeekTranslation, peek_translate};
 use top_i386::{Cpu, Event, Purpose};
+pub use top_i386::{descriptor, paging};
 use top_marty::map::Region;
 use top_marty::port::{self, Device};
 use top_marty::sound;
@@ -327,6 +335,14 @@ impl Machine {
         u16::from_le_bytes([low, high])
     }
 
+    /// Read the aligned physical page directory or table entry containing
+    /// `address`, with the same word lanes as a processor page walk.
+    #[must_use]
+    pub fn peek_page_entry(&self, address: u32) -> u32 {
+        let at = address & !3;
+        u32::from(self.peek_bus_word(at)) | (u32::from(self.peek_bus_word(at + 2)) << 16)
+    }
+
     /// Translate a 32-bit linear address without side effects, masking any
     /// resulting physical address to the 24-bit 80386SX bus.
     #[must_use]
@@ -335,18 +351,7 @@ impl Machine {
             &self.processor().registers,
             self.processor().tlb(),
             linear,
-            |at| {
-                let mut value = 0u32;
-                for cycle in top_i386::cycles(at, 4) {
-                    let part = if cycle.word {
-                        u32::from(self.peek_bus_word(cycle.address))
-                    } else {
-                        u32::from(self.peek_memory(cycle.address))
-                    };
-                    value |= part << (8 * cycle.address.wrapping_sub(at));
-                }
-                value
-            },
+            |at| self.peek_page_entry(at),
         );
         translated.physical = translated.physical.map(|addr| addr & ADDRESS_MASK);
         translated
@@ -357,6 +362,24 @@ impl Machine {
     pub fn peek_linear(&self, linear: u32) -> Option<u8> {
         let physical = self.peek_translate(linear).physical?;
         Some(self.peek_memory(physical))
+    }
+
+    /// Read a system table field through the current mapping. A narrow
+    /// field is a zero-extended word, a wide field a doubleword. An absent
+    /// page anywhere in the operand leaves the whole field unavailable.
+    #[must_use]
+    pub fn peek_system_field(&self, linear: u32, wide: bool) -> Option<u32> {
+        let mut value = 0;
+        for cycle in top_i386::cycles(linear, if wide { 4 } else { 2 }) {
+            let physical = self.peek_translate(cycle.address).physical?;
+            let part = if cycle.word {
+                u32::from(self.peek_bus_word(physical))
+            } else {
+                u32::from(self.peek_memory(physical))
+            };
+            value |= part << (8 * cycle.address.wrapping_sub(linear));
+        }
+        Some(value)
     }
 
     /// Side-effect-free physical address of `CS:EIP`, if mapped.

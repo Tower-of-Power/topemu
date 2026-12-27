@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! FM Towns Marty debugger probe and family extension implementation (DBG1).
+//! FM Towns Marty debugger probe and family extension (DBG1 and DBG2).
 //!
 //! Covers processor register/mode/segment/debug-register views,
 //! side-effect-free memory and port peeks, linear-to-physical translation,
 //! disassembly listing, single-step (`StepUnit::Instruction` and
 //! `StepUnit::RunTo`), segmented/linear/physical execute breakpoints, memory
-//! watchpoints, and 16-bit I/O port watchpoints.
+//! watchpoints, and 16-bit I/O port watchpoints. [`tables`] inspects the
+//! processor's system tables and task state.
 //!
 //! Host breakpoint and step state lives strictly outside the machine state and
 //! never alters canonical digests, savestates, or execution timing.
@@ -27,13 +28,16 @@ use top_host_api::{
     LastWriter, ListingLine, Location, MARTY_BACKUP_RAM, MARTY_BUS, MARTY_BUS_BYTES, MARTY_CPU,
     MARTY_LINEAR, MARTY_MAIN_RAM, MARTY_PORT_COUNT, MARTY_PORTS, MARTY_SETTINGS_RAM,
     MARTY_SPRITE_RAM, MARTY_VRAM, MARTY_WAVE_RAM, MartyAddress, MartyBreakpointKind,
-    MartyBreakpointView, MartyCpuMode, MartyCpuView, MartyDebugRegsView, MartyProbeExt,
-    MartySegmentView, MartyStopEvent, MartyTableRegisterView, MartyTranslationView,
-    MartyWatchTarget, Probe, Register, RegisterFlag, Rule, RuleAction, RuleId, RuleSelector,
-    SourceId, StepUnit, StopDetail, StopReason, Time, marty_linear_address, marty_physical_mask,
+    MartyBreakpointView, MartyCpuMode, MartyCpuView, MartyDebugRegsView, MartyDescriptorView,
+    MartyInterruptView, MartyPageWalkView, MartyProbeExt, MartySegmentView, MartyStopEvent,
+    MartyTableRegisterView, MartyTaskStateView, MartyTranslationView, MartyWatchTarget, Probe,
+    Register, RegisterFlag, Rule, RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail,
+    StopReason, Time, marty_linear_address, marty_physical_mask,
 };
 
 use super::MartySession;
+
+mod tables;
 
 const SPRITE_RAM_SIZE: u64 = 0x2_0000;
 const VRAM_SIZE: u64 = 0x8_0000;
@@ -812,6 +816,22 @@ impl MartyProbeExt for MartySession {
             writable: translated.writable,
             dirty: translated.dirty,
         })
+    }
+
+    fn marty_descriptor(&self, selector: u16) -> Result<MartyDescriptorView, DebugError> {
+        tables::descriptor(self.system().machine(), selector)
+    }
+
+    fn marty_interrupt(&self, vector: u8) -> Result<MartyInterruptView, DebugError> {
+        tables::interrupt(self.system().machine(), vector)
+    }
+
+    fn marty_task_state(&self) -> Result<MartyTaskStateView, DebugError> {
+        tables::task_state(self.system().machine())
+    }
+
+    fn marty_page_walk(&self, linear: u32) -> Result<MartyPageWalkView, DebugError> {
+        tables::page_walk(self.system().machine(), linear)
     }
 
     fn marty_breakpoints(&self) -> Result<Vec<MartyBreakpointView>, DebugError> {
