@@ -12,9 +12,12 @@ proven with programs written for it and with the refusal below.
 ## What starts
 
 - **Library and File → Open.** Cartridges appear under the **Game.com**
-  (`GCOM`) sidebar row. `.tgc` files are recognised by name, and a file of any
-  name when it starts with the cartridge header. Another `.bin` file opens
-  after **Game.com** is chosen as its system.
+  (`GCOM`) sidebar row. The `.tgc` extension identifies the family. For a
+  `.bin` file, the scanner looks for the header at the start of a small or
+  1.75 MiB image, and at offset `0x40000` in 512 KiB, 1 MiB and 2 MiB images.
+  For an unmarked `.bin` file, choose **Game.com** as its system.
+  The SHA-256 covers the entire cartridge image, including bytes outside the
+  header. Renaming a file or extracting it from an archive keeps its identity.
 - **Console.** **Game.com** or **Game.com Pocket Pro**, read when the game
   starts.
 - **Controls.** The D-pad, `A` to `D`, `Menu`, `Pause`, `Sound` and `Power`.
@@ -37,8 +40,8 @@ without them is refused and names each missing image.
 
 - The stylus was not tried with a real touch screen or a pen, only with a
   mouse.
-- The console's own memory (scores, names, the calendar) is kept in a saved
-  state only, not between two starts of a game
+- Each model keeps its own 8 KiB of console memory across cartridge changes.
+  How much the cell retains on hardware is unverified
   ([U-4451](../unknowns/U-4451-gamecom-battery-ram.md)).
 - There is no debugger, cheat engine or link cable for this console.
 

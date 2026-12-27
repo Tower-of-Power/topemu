@@ -722,7 +722,7 @@ fn missing_member() -> io::Error {
 }
 
 /// Read the ordinary scan prefix, extending it when cartridge identification
-/// requires a complete digest or the footer.
+/// requires a complete digest, a later header or the footer.
 ///
 /// # Errors
 /// Returns an I/O error if the requested bytes cannot be read.
@@ -737,7 +737,11 @@ pub fn read_prefix(reader: &mut dyn Read, size: u64) -> io::Result<Vec<u8>> {
     {
         size
     } else {
-        count.max(top_cart::a7800::probe_length(&prefix, size))
+        let gamecom =
+            usize::try_from(size).map_or(0, top_core::gamecom::Cartridge::header_prefix_len);
+        count
+            .max(top_cart::a7800::probe_length(&prefix, size))
+            .max(gamecom as u64)
     };
     reader.take(required - count).read_to_end(&mut prefix)?;
     if prefix.len() as u64 != required {
@@ -1156,6 +1160,107 @@ mod tests {
         io::{Cursor, Write},
     };
     use zip::{ZipWriter, write::SimpleFileOptions};
+
+    /// Board quirks 2 and 12. The system ROM hides the first 256 KiB of a
+    /// large image. A partial dump has already omitted those bytes.
+    #[test]
+    fn gamecom_scans_find_the_same_header_as_the_cartridge_bus() {
+        use crate::{Family, FamilyProvenance};
+        use top_core::gamecom::Cartridge;
+
+        let path = Path::new("program.bin");
+        for (len, offset) in [
+            (0x2000, 0),
+            (0x8000, 0),
+            (0x1_0000, 0),
+            (0x2_0000, 0),
+            (0x4_0000, 0),
+            (0x8_0000, 0x4_0000),
+            (0x10_0000, 0x4_0000),
+            (0x1c_0000, 0),
+            (0x20_0000, 0x4_0000),
+        ] {
+            let size = len as u64;
+            let mut image = vec![0; len];
+            image[offset + 5..offset + 14].copy_from_slice(b"TigerDMGC");
+            image[offset + 26..offset + 28].copy_from_slice(&0x1234_u16.to_be_bytes());
+            let prefix = read_prefix(&mut image.as_slice(), size).unwrap();
+            for bytes in [&prefix[..], &image[..]] {
+                let hints = identify_family(Some(path), bytes, size, None).unwrap();
+                let found = hints.resolve(FamilyChoice::Auto).unwrap();
+                assert_eq!(found.family, Family::Gamecom, "{len:x}");
+                assert_eq!(found.provenance, FamilyProvenance::Header);
+                assert!(!found.conflicting_hints);
+                let foreign = Foreign::OtherSystem(Family::Gamecom.label());
+                assert_eq!(identify(path, bytes, size), Err(foreign));
+                assert_eq!(
+                    hints.resolve_launch(FamilyChoice::Auto, true),
+                    Err(FamilyError::Foreign(foreign))
+                );
+            }
+            let cart = Cartridge::new(image.into()).unwrap();
+            assert_eq!(cart.header().unwrap().id, 0x1234);
+        }
+    }
+
+    #[test]
+    fn gamecom_scan_reads_only_through_the_late_header_when_no_digest_is_due() {
+        let size = 0x20_0000;
+        let mut bytes = vec![0; 0x4_0021];
+        bytes[0x4_0020] = 0x55;
+        let mut reader = bytes.as_slice();
+        let prefix = read_prefix(&mut reader, size).unwrap();
+        assert_eq!(prefix.len(), 0x4_0020);
+        assert_eq!(reader, &[0x55]);
+        assert_eq!(
+            read_prefix(&mut &bytes[..0x4_001f], size)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        for len in [0x1c_0000, 0x20_0001, u64::MAX] {
+            let mut reader = bytes.as_slice();
+            assert_eq!(read_prefix(&mut reader, len).unwrap().len(), HEAD);
+        }
+    }
+
+    #[test]
+    fn gamecom_late_header_survives_zip_selection_and_reopening() {
+        use crate::{Family, FamilyProvenance};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut image = vec![0; 0x10_0000];
+        image[0x4_0005..0x4_000e].copy_from_slice(b"TigerDMGC");
+        image[0xf_ffff] = 0xa5;
+        let loose = dir.path().join("loose.bin");
+        fs::write(&loose, &image).unwrap();
+        let archive = dir.path().join("cartridges.zip");
+        let mut zip = ZipWriter::new(File::create(&archive).unwrap());
+        zip.start_file("nested/program.BIN", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&image).unwrap();
+        zip.finish().unwrap();
+
+        let scan = ArchiveFormat::Zip
+            .scan_library(File::open(&archive).unwrap(), || false)
+            .unwrap();
+        assert!(scan.errors.is_empty());
+        assert_eq!(scan.members.len(), 1);
+        let member = &scan.members[0];
+        let prefix_hash: [u8; 32] = Sha256::digest(&image[..HEAD]).into();
+        assert_eq!(member.prefix_sha256, prefix_hash);
+        let auto = FamilyChoice::Auto;
+        let found = member.family.unwrap().resolve(auto).unwrap();
+        assert_eq!(found.family, Family::Gamecom);
+        assert_eq!(found.provenance, FamilyProvenance::Header);
+        let id = &member.id;
+        let listed = Source::archive_member(archive.clone(), id.index(), id.name().to_owned());
+        for source in [Source::file(loose), Source::file(archive), listed] {
+            let (bytes, _, resolved) = source.read_family(auto, None).unwrap();
+            assert_eq!(resolved, found);
+            assert_eq!(bytes, image);
+        }
+    }
 
     #[test]
     fn nes_scan_reads_whole_catalogue_sizes_without_claiming_unknown_payloads() {

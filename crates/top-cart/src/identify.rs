@@ -1014,9 +1014,8 @@ impl FamilyCandidates {
     }
 
     /// The header mark names the family under any file name. The name stands
-    /// for an image whose mark is not there: a Game.com header may lie behind
-    /// the prefix, and Nintendo 64 homebrew may have other first bytes. The
-    /// console's own loader checks the image.
+    /// for an image whose mark is absent, as in some Nintendo 64 homebrew.
+    /// The console's own loader checks the image.
     fn resolve_marked(
         self,
         family: Family,
@@ -1874,8 +1873,9 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
     })
 }
 
-/// Read cartridge hints from the ordinary prefix or a complete hash candidate. A path is
-/// optional and a declaration can come from the caller's manifest.
+/// Read cartridge hints from a scan prefix or a complete hash candidate.
+/// A header can lie beyond [`HEAD`], as on large Game.com cartridges.
+/// A declaration can come from the caller's manifest.
 ///
 /// # Errors
 /// Returns identification errors encountered while collecting hints.
@@ -1904,8 +1904,9 @@ pub fn identify_family(
     let nes = nes_evidence(head, len);
     let known_md_board = known_board(head, len);
     let intv = intv_evidence(head, len);
-    let count = usize::try_from(len).unwrap_or(usize::MAX).min(HEAD);
-    let head = &head[..head.len().min(count)];
+    let count = usize::try_from(len).unwrap_or(usize::MAX).min(head.len());
+    let (declared_marked, declared_marked_second) = declared_marks(&head[..count], len);
+    let head = &head[..count.min(HEAD)];
     let legacy = identify_md(name, head, len);
     let gb_header = gb_header_family(head, len, name.extension);
     let fds_header =
@@ -1944,7 +1945,6 @@ pub fn identify_family(
     if cart_header.is_some() && name.has_extension("car") {
         extension = None;
     }
-    let (declared_marked, declared_marked_second) = declared_marks(head, len);
     let shared_extension = shared_extension_claimants(name);
     Ok(FamilyCandidates {
         jaguar: jaguar::classify(name.extension, head, len).is_some(),
@@ -2338,6 +2338,54 @@ mod tests {
                 "Pocket Challenge V2"
             )))
         ));
+    }
+
+    #[test]
+    fn gamecom_only_claims_the_mark_at_the_mapped_address() {
+        let name = FileName {
+            extension: Some("bin"),
+            ..FileName::default()
+        };
+        let auto = FamilyChoice::Auto;
+        let claims = |head: &[u8], len| {
+            identify_family(name, head, len, None)
+                .and_then(|hints| hints.resolve(auto))
+                .is_ok_and(|found| found.family == Family::Gamecom)
+        };
+        let mut bytes = vec![0; 0x4_000e];
+        bytes[5..14].copy_from_slice(b"TigerDMGC");
+        assert!(claims(&bytes[..14], 0x1c_0000));
+        assert!(!claims(&bytes, 0x20_0000));
+        assert!(!claims(&bytes, 0x8001));
+        bytes[5] ^= 1;
+        bytes[0x4_0005..].copy_from_slice(b"TigerDMGC");
+        assert!(!claims(&bytes, 0x1c_0000));
+        assert!(!claims(&bytes, 0x20_0001));
+        assert!(!claims(&bytes[..0x4_000d], 0x20_0000));
+        assert!(claims(&bytes, 0x20_0000));
+        bytes[0x4_000d] ^= 1;
+        assert!(!claims(&bytes, 0x20_0000));
+    }
+
+    #[test]
+    fn gamecom_late_mark_competes_with_other_declared_families() {
+        let mut bytes = vec![0; 0x4_0020];
+        let arcade = Family::Arcade.claims().marks[0].bytes;
+        bytes[..arcade.len()].copy_from_slice(arcade);
+        bytes[0x4_0005..0x4_000e].copy_from_slice(b"TigerDMGC");
+        let hints = identify_family(FileName::default(), &bytes, 0x10_0000, None).unwrap();
+        assert_eq!(
+            hints.resolve(FamilyChoice::Auto),
+            Err(FamilyError::Ambiguous {
+                first: Family::Arcade,
+                second: Family::Gamecom,
+            })
+        );
+        for family in [Family::Arcade, Family::Gamecom] {
+            let found = hints.resolve(FamilyChoice::Explicit(family)).unwrap();
+            assert_eq!(found.family, family);
+            assert_eq!(found.provenance, FamilyProvenance::Explicit);
+        }
     }
 
     #[test]

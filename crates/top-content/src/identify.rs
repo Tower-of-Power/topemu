@@ -35,7 +35,7 @@ pub fn identify(path: &Path, head: &[u8], len: u64) -> Result<Option<[u8; 0x200]
     cartridge::identify(file_name(path), head, len)
 }
 
-/// Read cartridge hints from the ordinary prefix or a complete hash candidate.
+/// Read cartridge hints from [`crate::read_prefix`] or a complete image.
 ///
 /// # Errors
 /// Returns identification errors encountered while collecting hints.
