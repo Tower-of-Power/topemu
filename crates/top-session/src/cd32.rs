@@ -16,18 +16,22 @@
 //! 1. Take a fixed 4:3 window from the board standard, independent of
 //!    guest writes. Use the normal display start ($81, $2C) and 320 low
 //!    resolution dots by 256 PAL or 200 NTSC rasters. This is a presentation
-//!    choice based on the playfield examples in \[1] (official), not a
-//!    measurement of television overscan. The capture origin is Alice's
-//!    slot 2. Lisa counts from slot 3, so add eight crystals to the
-//!    horizontal coordinate on both short and long lines (model \[2]).
+//!    choice based on the playfield examples in \[1] (official).
+//!    Alice's H counter leads the DMA slot by three clocks. At the
+//!    normal capture origin (H = 2) the closing refresh strobe is on
+//!    the bus. Lisa resets at slot 3 (H = 6), 32 crystals later \[2].
 //! 2. Place the last occurrence of each raster at its numbered row.
 //!    Undriven cells and missing rows are black, including the missing
 //!    prefix after a cut. A span already measures time from its physical
 //!    line origin. Applying the cut offset again would shift the picture.
-//! 3. Only driven dots inside the window choose the grid. A black RGB
+//! 3. The window ends at crystal 1828. The next strobe arrives at
+//!    crystal 1816 or 1824, so the final 12 or 4 crystals come from
+//!    the next captured raster, before Lisa resets. Use physical
+//!    origins even when the beam totals change (model \[2]).
+//! 4. Only driven dots inside the window choose the grid. A black RGB
 //!    sample counts, blanking does not. Mixed periods share whole cells
 //!    down to one crystal. An entirely blank picture uses 320 columns.
-//! 4. Pass both interlace parities through at field height. The host
+//! 5. Pass both interlace parities through at field height. The host
 //!    deinterlaces them (default bob). No previous picture, crop or colour
 //!    conversion enters the machine or the canonical digest. See \[3].
 //!
@@ -41,6 +45,7 @@
 //! - \[1] Commodore-Amiga, *Amiga Hardware Reference Manual*, third
 //!   edition, chapter 3, playfield hardware and the display window.
 //! - \[2] `crates/top-aga/src/counter.rs:23-25`,
+//!   `crates/top-aga/src/beam.rs:29-51,284-286`,
 //!   `crates/top-aga/src/lisa/pipeline.rs:8-28`,
 //!   `crates/top-machine-cd32/src/video.rs:26-45`.
 //! - \[3] ADR-0005 §§3, 5 and ADR-0063 §§4–6.
@@ -71,7 +76,7 @@ pub const ASPECT: Ratio = Ratio {
 const PAL_ROWS: u32 = 256;
 const NTSC_ROWS: u32 = 200;
 const TOP: u16 = 0x2C;
-const LEFT: u64 = 8 + 4 * 0x81;
+const LEFT: u64 = video::LINE_RESET_CRYSTALS + 4 * 0x81;
 
 /// Session-owned storage, sized once for the longest programmable
 /// capture and the widest host field (ADR-0005 §5.1).
@@ -142,18 +147,13 @@ impl Screen {
         // predicted cut. Select rows before computing the common grid.
         let mut rows = [None; PAL_ROWS as usize];
         let rows = &mut rows[..height as usize];
-        for line in field.lines {
+        for (index, line) in field.lines.iter().enumerate() {
             let y = line.raster.checked_sub(TOP).map(usize::from);
             if let Some(row) = y.and_then(|y| rows.get_mut(y)) {
-                *row = Some(line);
+                *row = Some(index);
             }
         }
-        let spans = |line: &SourceLine| {
-            let first = line.first_span as usize;
-            field.spans[first..first + line.span_count as usize]
-                .iter()
-                .copied()
-        };
+        let spans = |index| row_spans(field, index, crystal);
         let visible = rows
             .iter()
             .flatten()
@@ -166,7 +166,7 @@ impl Screen {
         pixels.fill([0; 4]);
         for (row, line) in pixels.chunks_exact_mut(width as usize).zip(rows) {
             if let Some(line) = line {
-                grid.paint(spans(line), field.codes, row, xrgb);
+                grid.paint(spans(*line), field.codes, row, xrgb);
             }
         }
         self.info = Some(FieldInfo {
@@ -190,6 +190,40 @@ impl Screen {
             field: self.info.as_ref(),
         })
     }
+}
+
+/// Join the two parts only in the host view. The following raster can
+/// be outside the vertical window, including below its very last row.
+fn row_spans<'a>(
+    field: &'a Field<'_>,
+    index: usize,
+    crystal: u64,
+) -> impl Iterator<Item = SourceSpan> + 'a {
+    let spans = move |line: &SourceLine| {
+        let first = line.first_span as usize;
+        field.spans[first..first + line.span_count as usize]
+            .iter()
+            .copied()
+    };
+    let line = &field.lines[index];
+    let reset = video::LINE_RESET_CRYSTALS * crystal;
+    let following = field
+        .lines
+        .get(index + 1)
+        .filter(|next| next.origin > line.origin);
+    let tail = following.into_iter().flat_map(move |next| {
+        let offset = next.origin - line.origin;
+        spans(next)
+            .take_while(move |span| span.start < reset)
+            .map(move |mut span| {
+                // Every native period divides the reset delay exactly.
+                let remaining = (reset - span.start) / span.period;
+                span.count = span.count.min(u16::try_from(remaining).unwrap_or(u16::MAX));
+                span.start += offset;
+                span
+            })
+    });
+    spans(line).chain(tail)
 }
 
 /// A run can contain both blank and driven codes at the same period.

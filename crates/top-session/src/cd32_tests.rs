@@ -40,7 +40,7 @@ fn pixel(frame: FrameRef<'_>, x: u32, y: u32) -> u32 {
 }
 
 /// Raster number, start and period in crystals, and the codes on the wire.
-/// The host window is [524, 1804) in these coordinates.
+/// The host window is [548, 1828) in these coordinates.
 fn show<'a>(
     screen: &'a mut Screen,
     capture: CaptureInfo,
@@ -58,8 +58,9 @@ fn show<'a>(
     let mut origin = capture.start - capture.start_cut.map_or(0, |cut| cut.offset);
     let mut previous = None;
     for &(raster, start, period, samples) in runs {
-        if previous.is_some_and(|last| last != raster) {
-            origin += 1816 * crystal;
+        if let Some(last) = previous.filter(|&last| last != raster) {
+            let long = capture.standard == VideoStandard::Ntsc && last % 2 == 0;
+            origin += if long { 1824 } else { 1816 } * crystal;
         }
         writer.raster_span(
             origin,
@@ -92,10 +93,11 @@ fn native_dot_widths_keep_the_same_four_edges_and_aspect() {
                 &mut screen,
                 info(standard),
                 &[
-                    (43, 524, 1, &[RED]),
-                    (44, 524 - period, period, &[RED, COLOUR]),
-                    (bottom - 1, 1804 - period, period, &[COLOUR, RED]),
-                    (bottom, 524, 1, &[RED]),
+                    (43, 548, 1, &[RED]),
+                    (44, 548 - period, period, &[RED, COLOUR]),
+                    (bottom - 1, 548, period, &[BLACK]),
+                    (bottom, 12 - period, period, &[COLOUR, RED]),
+                    (bottom, 548, 1, &[RED]),
                 ],
             );
             assert_eq!((frame.width, frame.height), (width, height));
@@ -114,13 +116,72 @@ fn native_dot_widths_keep_the_same_four_edges_and_aspect() {
 }
 
 #[test]
+fn a_fine_dot_in_the_next_raster_finishes_each_ntsc_row() {
+    let mut screen = Screen::default();
+    let frame = show(
+        &mut screen,
+        info(VideoStandard::Ntsc),
+        &[
+            (44, 548, 4, &[COLOUR]),
+            (45, 0, 4, &[RED]),
+            (45, 548, 4, &[COLOUR]),
+            (46, 0, 4, &[COLOUR, BLACK]),
+            (46, 8, 1, &[RED, BLANK, BLANK, COLOUR, RED]),
+        ],
+    );
+    assert_eq!(frame.width, 1280);
+    // The long line needs four crystals from the following raster.
+    assert_eq!(pixel(frame, 1275, 0), 0);
+    assert_eq!(pixel(frame, 1276, 0), 0x00FF_0000);
+    assert_eq!(pixel(frame, 1279, 0), 0x00FF_0000);
+    // The short line needs twelve, including a change in its last dot.
+    assert_eq!(pixel(frame, 1268, 1), RGB);
+    assert_eq!(pixel(frame, 1272, 1), 0);
+    assert_eq!(pixel(frame, 1276, 1), 0x00FF_0000);
+    assert_eq!(pixel(frame, 1277, 1), 0);
+    assert_eq!(pixel(frame, 1279, 1), RGB);
+    assert_eq!(pixel(frame, 0, 2), 0);
+}
+
+#[test]
+fn a_short_programmed_line_can_only_borrow_until_the_lisa_reset() {
+    let mut screen = Screen::default();
+    let crystal = 14_143;
+    let mut lines = [SourceLine::default(); 2];
+    let mut spans = [SourceSpan::default(); 2];
+    let mut codes = [BLANK; 12];
+    let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+    let capture = info(VideoStandard::Pal);
+    for (raster, offset, start, dots) in [(44, 0, 548, 1), (45, 1600, 0, 11)] {
+        let origin = capture.start + offset * crystal;
+        writer.raster_span(
+            origin,
+            Span {
+                raster,
+                start: origin + start * crystal,
+                period: 4 * crystal,
+            },
+            &[COLOUR; 11][..dots],
+        );
+    }
+    let mut field = writer.finish(capture);
+    field.source = LISA;
+    let frame = software(&screen.show(&field));
+    assert_eq!(frame.width, 320);
+    assert_eq!(pixel(frame, 263, 0), RGB);
+    assert_eq!(pixel(frame, 270, 0), RGB);
+    assert_eq!(pixel(frame, 271, 0), 0);
+    assert_eq!(pixel(frame, 319, 0), 0);
+}
+
+#[test]
 fn mixed_lines_and_a_sub_dot_change_share_whole_cells() {
     let mut screen = Screen::default();
     let capture = info(VideoStandard::Pal);
     let coarse = show(
         &mut screen,
         capture,
-        &[(44, 524, 4, &[COLOUR]), (45, 528, 2, &[RED])],
+        &[(44, 548, 4, &[COLOUR]), (45, 552, 2, &[RED])],
     );
     assert_eq!(coarse.width, 640);
     assert_eq!(pixel(coarse, 1, 0), RGB);
@@ -131,10 +192,10 @@ fn mixed_lines_and_a_sub_dot_change_share_whole_cells() {
         &mut screen,
         capture,
         &[
-            (44, 524, 4, &[COLOUR]),
-            (44, 528, 2, &[RED]),
-            (44, 530, 1, &[BLANK, COLOUR]),
-            (45, 528, 2, &[COLOUR]),
+            (44, 548, 4, &[COLOUR]),
+            (44, 552, 2, &[RED]),
+            (44, 554, 1, &[BLANK, COLOUR]),
+            (45, 552, 2, &[COLOUR]),
         ],
     );
     assert_eq!(fine.width, 1280);
@@ -157,18 +218,18 @@ fn only_driven_samples_inside_the_window_set_resolution() {
         &mut screen,
         capture,
         &[
-            (44, 523, 1, &[RED, BLANK, BLANK]),
-            (44, 528, 4, &[COLOUR]),
-            (44, 1803, 1, &[BLANK, RED]),
-            (45, 524, 2, &[BLANK; 16]),
+            (44, 547, 1, &[RED, BLANK, BLANK]),
+            (44, 552, 4, &[COLOUR]),
+            (45, 3, 1, &[BLANK, RED]),
+            (45, 548, 2, &[BLANK; 16]),
         ],
     );
     assert_eq!(frame.width, 320);
     assert_eq!(pixel(frame, 1, 0), RGB);
-    let frame = show(&mut screen, capture, &[(44, 524, 1, &[BLACK])]);
+    let frame = show(&mut screen, capture, &[(44, 548, 1, &[BLACK])]);
     assert_eq!(frame.width, 1280);
     assert!(frame.pixels.iter().all(|&byte| byte == 0));
-    let frame = show(&mut screen, capture, &[(44, 524, 1, &[BLANK])]);
+    let frame = show(&mut screen, capture, &[(44, 548, 1, &[BLANK])]);
     assert_eq!(frame.width, 320);
     assert!(frame.pixels.iter().all(|&byte| byte == 0));
 }
@@ -182,9 +243,9 @@ fn the_last_raster_replaces_the_whole_row_including_its_resolution() {
         &mut screen,
         capture,
         &[
-            (44, 524, 1, &[RED; 20]),
-            (45, 524, 4, &[COLOUR]),
-            (44, 528, 4, &[COLOUR]),
+            (44, 548, 1, &[RED; 20]),
+            (45, 548, 4, &[COLOUR]),
+            (44, 552, 4, &[COLOUR]),
         ],
     );
     assert_eq!(frame.width, 320);
@@ -213,11 +274,11 @@ fn interlace_and_partial_cuts_survive_without_weaving_or_shifting() {
             capture.aligned = false;
             capture.start_cut = Some(FieldCut {
                 raster: 44,
-                offset: 528 * 14_014 - 1,
+                offset: 552 * 14_014 - 1,
                 line_ticks: 1824 * 14_014,
             });
         }
-        let start = if capture.complete { 524 } else { 528 };
+        let start = if capture.complete { 548 } else { 552 };
         let frame = show(&mut screen, capture, &[(44, start, 4, &[COLOUR])]);
         assert_eq!((frame.width, frame.height), (320, 200));
         assert_eq!(pixel(frame, 0, 0), if capture.complete { RGB } else { 0 });
@@ -239,9 +300,49 @@ fn console(standard: Standard) -> System<Cd32> {
     let mut kickstart = vec![0; ROM_BYTES];
     kickstart[..4].copy_from_slice(&0x0010_0000_u32.to_be_bytes());
     kickstart[4..8].copy_from_slice(&0x00F8_0100_u32.to_be_bytes());
-    // ST COLOR00 (both byte lanes), then STOP #$2700.
-    kickstart[0x100..0x10A]
-        .copy_from_slice(&[0x50, 0xF9, 0x00, 0xDF, 0xF1, 0x80, 0x4E, 0x72, 0x27, 0x00]);
+
+    // The CPU copies a table of words from ROM via D0. Light only the
+    // first and last bits of one 320-dot plane, reused on every active
+    // raster. An offset error now shows the black border at either edge.
+    let mut program = Vec::new();
+    let mut data = 0x0400_u16;
+    let mut write = |high, low, value: u16| {
+        let at = usize::from(data);
+        kickstart[at..at + 2].copy_from_slice(&value.to_be_bytes());
+        program.extend([0x0E79, 0x0000, 0x00F8, data]); // MOVES.W (abs.l),D0
+        program.extend([0x0E79, 0x0800, high, low]); // MOVES.W D0,(abs.l)
+        data += 2;
+    };
+    for word in 0..20 {
+        let bits = match word {
+            0 => 0x8000,
+            19 => 1,
+            _ => 0,
+        };
+        write(0x0010, 0x3000 + word * 2, bits);
+    }
+    let stop = match standard {
+        Standard::Pal => 0x2CC1,
+        Standard::Ntsc => 0xF4C1,
+    };
+    for (register, value) in [
+        (0xF08E, 0x2C81), // DIWSTRT
+        (0xF090, stop),   // DIWSTOP
+        (0xF092, 0x0038), // DDFSTRT
+        (0xF094, 0x00D0), // DDFSTOP
+        (0xF0E0, 0x0010), // BPL1PTH
+        (0xF0E2, 0x3000), // BPL1PTL
+        (0xF108, 0xFFD8), // BPL1MOD = -40
+        (0xF100, 0x1200), // BPLCON0
+        (0xF182, 0x0FFF), // COLOR01
+        (0xF096, 0x8300), // DMACON, bit planes and master
+    ] {
+        write(0x00DF, register, value);
+    }
+    program.extend([0x4E72, 0x2700]); // STOP #$2700
+    for (dst, word) in kickstart[0x100..0x400].chunks_exact_mut(2).zip(program) {
+        dst.copy_from_slice(&word.to_be_bytes());
+    }
     Cd32::power_on(
         Launch {
             standard,
@@ -262,6 +363,7 @@ fn machine_fields_publish_native_evidence_and_the_host_window_together() {
         let opening = system.cd32_next_field_cut().unwrap();
         let (boot, output) = video.run_field(&mut system, 0, &mut recovery).unwrap();
         assert_eq!(system.cut(), opening);
+        assert!(system.machine().cpu().registers.stopped);
         assert!(!boot.info.aligned);
         assert_eq!(software(&output).field.unwrap().end, opening);
 
@@ -279,8 +381,12 @@ fn machine_fields_publish_native_evidence_and_the_host_window_together() {
         assert_eq!(host.start, opening);
         assert_eq!(host.end, system.cut());
         assert_eq!((frame.width, frame.height), (320, height));
-        assert_eq!(pixel(frame, 0, 0), 0x00FF_FFFF);
-        assert_eq!(pixel(frame, 319, height - 1), 0x00FF_FFFF);
+        for y in [0, 1, height - 1] {
+            assert_eq!(pixel(frame, 0, y), 0x00FF_FFFF);
+            assert_eq!(pixel(frame, 1, y), 0);
+            assert_eq!(pixel(frame, 318, y), 0);
+            assert_eq!(pixel(frame, 319, y), 0x00FF_FFFF);
+        }
 
         system.load(&mut saved).unwrap();
         let (again, output) = video.run_field(&mut system, 1, &mut recovery).unwrap();
