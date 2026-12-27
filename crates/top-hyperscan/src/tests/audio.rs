@@ -65,7 +65,7 @@ fn setup_mixed_scene() -> (HyperScan, Vec<u8>, [u8; 4]) {
     write(&mut board, SPU + 0x1034, 0x12cb); // SoftCh=1, NoInt=1, VolSel=11, Init=1, MixerSel=LR
 
     // Voice 0: IMA ADPCM panned hard left, loop to PCM at word 0x0204.
-    write(&mut board, SPU + 0x0000, 0x0200);
+    write(&mut board, SPU, 0x0200);
     write(&mut board, SPU + 0x0008, 0x0204);
     write(&mut board, SPU + 0x0004, 0xe000); // ADPCM=1, 16M=1, auto-repeat
     write(&mut board, SPU + 0x000c, 64); // Pan=0 (hard left), Vol=64
@@ -77,11 +77,15 @@ fn setup_mixed_scene() -> (HyperScan, Vec<u8>, [u8; 4]) {
     (board, ram, image)
 }
 
-fn run_scene(
-    cuts: &[u64],
-    total_ticks: u64,
-    by_tick: bool,
-) -> (HyperScan, Vec<u8>, Vec<(u64, [i16; 2])>, Vec<Beat>) {
+#[derive(Debug, PartialEq, Eq)]
+struct SceneRun {
+    board: HyperScan,
+    ram: Vec<u8>,
+    audio: Vec<(u64, [i16; 2])>,
+    spu_beats: Vec<Beat>,
+}
+
+fn run_scene(cuts: &[u64], total_ticks: u64, by_tick: bool) -> SceneRun {
     let (mut board, mut ram, image) = setup_mixed_scene();
     let mut audio = Vec::new();
     let mut spu_beats = Vec::new();
@@ -112,7 +116,12 @@ fn run_scene(
                 }
             }
             if remaining_total == 0 {
-                return (board, ram, audio, spu_beats);
+                return SceneRun {
+                    board,
+                    ram,
+                    audio,
+                    spu_beats,
+                };
             }
         }
         // Checkpoint and restore full board + RAM state at every cut boundary.
@@ -158,7 +167,7 @@ fn cut_invariant_48khz_resampling_matches_across_arbitrary_partitions() {
 
     // Confirm stereo samples are indexed sequentially, with Voice 0 driving hard left
     // on interval 0 before the first stereo DMA frame arrives at tick 2,878,848.
-    let samples = &whole.2;
+    let samples = &whole.audio;
     assert_eq!(samples.len(), 6);
     assert_eq!(samples[0].0, 0);
     assert!(
@@ -176,7 +185,10 @@ fn cut_invariant_48khz_resampling_matches_across_arbitrary_partitions() {
         assert!(pair[0] > 0, "left channel should be positive: {pair:?}");
         assert!(pair[1] < 0, "right channel should be negative: {pair:?}");
     }
-    assert!(!whole.3.is_empty(), "SPU SDRAM beats must have retired");
+    assert!(
+        !whole.spu_beats.is_empty(),
+        "SPU SDRAM beats must have retired"
+    );
 }
 
 #[test]
