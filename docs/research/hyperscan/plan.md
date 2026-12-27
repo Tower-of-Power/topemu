@@ -197,13 +197,18 @@ distinct.
    speculative execution must never publish speculative data.
 5. **Record.** The current movie driver refuses `InsertUnit` while
    recording. Keep that refusal until ADR-0070 step 13 under #3287.
-   Then bind initial `unit@<path>` tags and durable images and replay admitted events in
-   order. ADR-0070 M4 permits removing and reinserting the initial unit,
-   using its shelved state. A seek while it is out starts at the last
-   anchor with the unit in. Refuse an unseen starting image. Recording
-   a character-to-modifier swap needs a shared movie decision for
-   predeclared external images and seek reconstruction. No private file
-   references or embedded card data. Live swaps can ship independently.
+   At power-on, bind each present unit's tag in `boot` as `unit@<path>`.
+   If its contents differ from its declared first image, include the
+   starting bytes, role and SHA-256 in `durable` for replay from power-on
+   (ADR-0042 §2.4, ADR-0070 M1 and M3).
+6. **Replay swaps.** Keep file paths and card bytes out of swap events.
+   Replay admitted events in order. ADR-0070 M4 permits removing and
+   reinserting the initial unit using the latest image reconstructed
+   on the session shelf. A seek while it is out starts at the last
+   anchor with the unit in. Refuse to record insertion of a new card
+   absent at the start. Recording a character-to-modifier swap needs
+   a shared movie contract for additional images and seeking. Live
+   swaps can ship independently.
 
 **Imported cards only.** At the surveyed base,
 `crates/top-runtime/src/save_units.rs:53–86` requires a fixed size and
