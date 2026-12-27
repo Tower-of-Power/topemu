@@ -23,7 +23,7 @@ commercial disc has been run.
 | `top-disc`, `top-content`, `top-app` | Read-only Apple partition map and HFS identification (S-8), system and profile key `apple.pippin`, library rows for disc images and playlists (P-1) |
 | `top-content`, `top-runtime` | M-3. Choose `pippin.rom` per console or game (`golden-master`, `1.0`, `1.2`, `1.3`). The BIOS folder holds the selected image or all four 1.0 chips, loose or in ZIP files. The runtime verifies each SHA-1 before opening saves. |
 | `top-session`, `top-runtime` | M-13. Choose `pippin.expansion` per console or game at launch (`none` by default, `2mib`, `4mib`, `8mib`, `16mib`). The module adds to the Atmark's 5 MiB of main RAM. Synthetic programs probe the banks. Verification of the ROM's own sizing routine remains part of M-5 (U-5022). |
-| `top-session`, `top-runtime` | M-12. The shared TOPM recorder starts at power-on or a saved cut. Replay checks state hashes, including after ADB input, tray changes and resets. It uses the movie's original saves and clock with the selected local ROM and ordered disc set. Synthetic tests compare the field cuts, picture and sound digests and detect changed input at turn 600. |
+| `top-session`, `top-runtime` | M-12. The shared TOPM recorder starts at power-on or a saved cut. Replay checks state hashes, including after ADB input, tray changes and resets. It uses the movie's original saves and clock with the selected local ROM and ordered disc set. Synthetic tests compare the field cuts, picture and sound digests and detect changed input at the first periodic anchor. |
 
 What comes next:
 

@@ -252,13 +252,22 @@ fn pippin_movie_detects_changed_input_at_the_first_periodic_anchor() {
     let make = |pressed, fields| {
         let mut game = rig(&clock, console(), None);
         record(&mut game, false);
+        // The shared driver test covers the 600-turn cadence. Keep the
+        // power-on anchor and shorten the interval for the emulated 603.
+        let recorder = game.driver.movie.recorder().unwrap();
+        *recorder = Recorder::resume(
+            recorder.movie().clone(),
+            recorder.position(),
+            NonZeroU64::new(2).unwrap(),
+        )
+        .unwrap();
         send(&mut game, motion(pressed, 1));
         game.run(fields);
         game.stop()
     };
-    let mut movie = make(1, 601);
-    assert_eq!(movie.anchors.len(), 3);
-    assert_eq!(movie.anchors[1].at.turns, 600);
+    let mut movie = make(1, 3);
+    let turns: Vec<_> = movie.anchors.iter().map(|anchor| anchor.at.turns).collect();
+    assert_eq!(turns, [0, 2, 3]);
     let mut player = rig(&clock, replay(&movie).unwrap(), None);
     player.play(&movie).unwrap();
     assert_eq!(player.paused_by(), REPRODUCED);
@@ -271,6 +280,7 @@ fn pippin_movie_detects_changed_input_at_the_first_periodic_anchor() {
     };
     assert_eq!(error.at, movie.anchors[1].at);
     assert_eq!(error.last_match, Some(movie.anchors[0].at));
+    assert_eq!(changed.driver.field, 2);
     assert_ne!(error.expected.unwrap().state, error.actual.unwrap().state);
 }
 
