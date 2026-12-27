@@ -365,7 +365,7 @@ impl VideoController {
             None
         } else if self.registers[SCAN] >> 30 != 0 {
             Some(Unmodelled::Interlaced)
-        } else if index == CONTROL && !self.shape().is_valid() {
+        } else if index == CONTROL && !self.programmed_timing().is_valid() {
             Some(Unmodelled::Timing)
         } else {
             None
@@ -381,10 +381,13 @@ impl VideoController {
     /// is off.
     #[must_use]
     pub fn timing(&self) -> Option<Timing> {
-        self.is_on().then(|| self.shape())
+        self.is_on().then(|| self.programmed_timing())
     }
 
-    fn shape(&self) -> Timing {
+    /// Timing fields as written, even while incomplete or waiting for the
+    /// next control write. Only the running raster requires valid bounds.
+    #[must_use]
+    pub fn programmed_timing(&self) -> Timing {
         let field = |register: usize| (self.registers[register] >> 20) as u16;
         Timing {
             pixels: field(HPIX),
@@ -417,17 +420,30 @@ impl VideoController {
         whole(offset, size)
     }
 
-    /// Converts shown line `line`, counted from the first shown one, into
-    /// `out`. Returns `false` when the frame buffer does not hold all of it.
+    /// First byte, row stride in bytes and format used at the next scan-out.
     #[must_use]
-    pub fn scan_out(&self, memory: &[u8], line: u16, out: &mut [[u8; 3]]) -> bool {
+    pub const fn layout(&self) -> (usize, usize, Depth) {
         let depth = if self.registers[DEPTH] >> 31 == 0 {
             Depth::Indexed8
         } else {
             Depth::Direct15
         };
         let first = first_pixel(self.registers[ADDRESS]);
-        let offset = first + usize::from(line) * row_bytes(self.registers[ROW]);
+        (first, row_bytes(self.registers[ROW]), depth)
+    }
+
+    /// The DAC entries in RGB order.
+    #[must_use]
+    pub const fn colours(&self) -> &[[u8; 3]; 256] {
+        &self.table.entry
+    }
+
+    /// Converts shown line `line`, counted from the first shown one, into
+    /// `out`. Returns `false` when the frame buffer does not hold all of it.
+    #[must_use]
+    pub fn scan_out(&self, memory: &[u8], line: u16, out: &mut [[u8; 3]]) -> bool {
+        let (first, stride, depth) = self.layout();
+        let offset = first + usize::from(line) * stride;
         scan_out_line(memory, offset, depth, &self.table, out)
     }
 }

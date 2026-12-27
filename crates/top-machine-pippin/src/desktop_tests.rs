@@ -467,3 +467,27 @@ fn cuda_polls_a_keyboard_and_mouse_on_the_same_wire() {
     assert_eq!(ask(&mut machine, &[0, 0x3C], 5), [0, 0x80, 0x3C, 4, 0xFE]);
     assert_eq!(ask(&mut machine, &[0, 0x2C], 5), [0, 0x82, 0x2C]);
 }
+
+#[test]
+fn pippin_adb_observation_tracks_listen_and_unanswered_talk_until_reset() {
+    let mut machine = start(&mut Program::new());
+    assert!(machine.board.desktop.ports.plug(1, Unit::AppleJack));
+    assert_eq!(ask(&mut machine, &[0, 0x3b, 0, 0x46], 100), [0, 0x80, 0x3b]);
+    let desktop = machine.board().desktop();
+    let event = desktop.last_adb().unwrap();
+    assert_eq!(event.command, 0x3b);
+    assert_eq!(event.bytes(), [0, 0x46]);
+    assert_eq!(desktop.ports().link(1).unwrap().0.handler, 0x46);
+    let at = event.at;
+    assert_eq!(ask(&mut machine, &[0, 0x2c], 100), [0, 0x82, 0x2c]);
+    let talk = machine.board().desktop().last_adb().unwrap();
+    assert!(talk.at.edge > at.edge);
+    assert_eq!(talk.command, 0x2c);
+    assert!(talk.bytes().is_empty());
+    machine.reset();
+    assert_eq!(machine.board().desktop().last_adb(), None);
+    assert_eq!(
+        machine.board().desktop().ports().link(1).unwrap().0.handler,
+        0x46
+    );
+}

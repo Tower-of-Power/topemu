@@ -217,6 +217,23 @@ impl Board {
         &self.video
     }
 
+    /// Pixel rate in Hz as a numerator and denominator.
+    #[must_use]
+    pub const fn pixel_clock(&self) -> (u64, u64) {
+        let clock = self.generator.clock();
+        (clock.hertz, clock.divider)
+    }
+
+    /// Passive Taos readback, including the live tray and blanking pins.
+    #[must_use]
+    pub fn video_register(&self, offset: u32, size: Size) -> Option<u32> {
+        let pins = Pins {
+            blank: self.beam.in_vertical_blank(),
+            tray_open: self.disc.tray().is_open(),
+        };
+        self.video.read(offset, size, pins)
+    }
+
     /// The position of the raster.
     #[must_use]
     pub const fn beam(&self) -> &Beam {
@@ -592,13 +609,7 @@ impl Board {
             Reach::Bridge => return self.memory.read(address, size, kind),
             Reach::IoController => lanes(offset, size, |word| self.io_register(word)),
             Reach::Sound => lanes(offset, size, |word| self.sound.read(word)),
-            Reach::Video => {
-                let pins = Pins {
-                    blank: self.beam.in_vertical_blank(),
-                    tray_open: self.disc.tray().is_open(),
-                };
-                self.video.read(offset, size, pins).map(u64::from)
-            }
+            Reach::Video => self.video_register(offset, size).map(u64::from),
             Reach::ColourTable => self.video.read_colour(offset, size).map(u64::from),
             Reach::Via => self.via_read(offset, size).map(u64::from),
             Reach::Disc => self.disc_read(offset, size).map(u64::from),

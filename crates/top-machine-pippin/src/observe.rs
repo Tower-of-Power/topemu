@@ -42,7 +42,14 @@
 //! - \[3] `crates/top-pippin/src/dma.rs:35-68,279-324,367-437`.
 //! - \[4] `crates/top-ppc/src/bus.rs:2-25`, `crates/top-ppc/src/exec.rs:659-763`.
 
-pub use top_pippin::map::{Region, Unit};
+pub use top_awacs::Register as AwacsRegister;
+pub use top_mesh::Direction as MeshDirection;
+pub use top_pippin::{
+    dma::{Direction as DmaDirection, register as dma_register},
+    interrupt,
+    map::{Region, Unit},
+    video::Timing as VideoTiming,
+};
 pub use top_ppc::{
     Access, BusFault, Cpu, Exception, Fault, Size, disassemble,
     exception::isi,
@@ -56,6 +63,24 @@ use crate::Master;
 #[cfg(test)]
 #[path = "observe_tests.rs"]
 mod tests;
+
+/// Last transaction dispatched by Cuda, including auto-polls. The data
+/// crossed the bus in either direction. Observing it issues no new Talk.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AdbTransaction {
+    pub at: Time,
+    pub command: u8,
+    pub(crate) data: Option<top_adb::Data>,
+    pub service_request: bool,
+}
+
+impl AdbTransaction {
+    /// Talk reply or Listen payload, empty if the transaction had no data.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        self.data.as_ref().map_or(&[], top_adb::Data::as_slice)
+    }
+}
 
 /// One transfer as seen on the physical bus.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

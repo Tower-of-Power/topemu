@@ -19,10 +19,10 @@ use top_adb::Data;
 use top_cuda::{Answer, CLOCK_HZ, Cuda, Pins, clocks_from_us};
 use top_pippin::clock::{BUS_ADDRESS, ClockGenerator};
 use top_state::Pod;
-use top_time::PippinTimebase;
+use top_time::{PippinTimebase, Time};
 use top_via6522::{PORT_B, Register, Via};
 
-use crate::{applejack::Ports, beam::Beam, clock::Clock};
+use crate::{applejack::Ports, beam::Beam, clock::Clock, observe::AdbTransaction};
 
 const TREQ: u8 = 0x08;
 const BYTEACK: u8 = 0x10;
@@ -96,6 +96,7 @@ struct Around<'a> {
     via: &'a mut Via,
     wires: &'a mut Wires,
     ports: &'a mut Ports,
+    last_adb: &'a mut Option<AdbTransaction>,
     generator: &'a mut ClockGenerator,
     beam: &'a mut Beam,
     now: u64,
@@ -119,6 +120,12 @@ impl top_cuda::Board for Around<'_> {
     fn desktop_bus(&mut self, command: u8, data: &[u8]) -> Answer {
         // A Listen carries 2 to 8 bytes. With another length none is sent.
         let outcome = self.ports.transact(command, Data::new(data));
+        *self.last_adb = Some(AdbTransaction {
+            at: Time::pippin(self.now),
+            command,
+            data: outcome.data,
+            service_request: outcome.service_request,
+        });
         let mut answer = Answer {
             service: outcome.service_request,
             clocks: clocks_from_us(outcome.duration_us()),
@@ -207,6 +214,8 @@ pub struct Desktop {
     pub(crate) cuda: Cuda,
     wires: Wires,
     pub(crate) ports: Ports,
+    /// Debugger observation only. Excluded from the saved scalars.
+    last_adb: Option<AdbTransaction>,
     at: u64,
     pub(crate) off: bool,
     /// Tick of the next change that either can make on its own, or an
@@ -221,6 +230,7 @@ impl Desktop {
             cuda: Cuda::new(),
             wires: Wires::IDLE,
             ports: Ports::new(),
+            last_adb: None,
             at: 0,
             off: false,
             next: 0,
@@ -245,6 +255,18 @@ impl Desktop {
         &self.ports
     }
 
+    /// Most recent transaction since reset or state restoration.
+    #[must_use]
+    pub const fn last_adb(&self) -> Option<&AdbTransaction> {
+        self.last_adb.as_ref()
+    }
+
+    /// VIA registers without clearing flags or clocking the shifter.
+    #[must_use]
+    pub fn via_registers(&self) -> [u8; 16] {
+        core::array::from_fn(|index| self.via.peek(Register::from_select(index as u8)))
+    }
+
     /// Whether the program has switched the machine off (crate note 22).
     #[must_use]
     pub const fn is_off(&self) -> bool {
@@ -265,6 +287,7 @@ impl Desktop {
         self.cuda = scalars.cuda;
         self.wires = scalars.wires;
         self.ports = *ports;
+        self.last_adb = None;
         self.at = scalars.at;
         self.off = scalars.off;
         self.plan();
@@ -308,6 +331,7 @@ impl Desktop {
             via: &mut self.via,
             wires: &mut self.wires,
             ports: &mut self.ports,
+            last_adb: &mut self.last_adb,
             generator,
             beam,
             now,
@@ -339,13 +363,15 @@ impl Desktop {
     }
 
     /// TIP and BYTEACK. A pin that the VIA does not drive is high.
-    const fn host_lines(&self) -> (bool, bool) {
+    #[must_use]
+    pub const fn host_lines(&self) -> (bool, bool) {
         let pins = self.via.pins(PORT_B);
         (pins & TIP != 0, pins & BYTEACK != 0)
     }
 
     /// The reset line of the board (crate notes 9 and 22).
     pub(crate) fn reset(&mut self) {
+        self.last_adb = None;
         self.wires = Wires::IDLE;
         self.off = false;
         self.cuda.reset();

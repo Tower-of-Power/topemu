@@ -413,6 +413,14 @@ impl Ports {
         self.port(port).map(Port::kind)
     }
 
+    /// Live address and handler, and whether the unit has a report waiting.
+    /// An empty port has no link on the bus.
+    #[must_use]
+    pub fn link(&self, port: usize) -> Option<(&Link, bool)> {
+        let device = self.port(port).filter(|slot| slot.plugged)?;
+        Some((device.link(), device.wants_service()))
+    }
+
     /// The switches held on an `AppleJack`.
     #[must_use]
     pub fn switches(&self, port: usize) -> Option<u32> {
