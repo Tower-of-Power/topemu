@@ -171,6 +171,9 @@ fn plugging_in_starts_a_new_unit() {
     assert!(!ports.input(0, Input::default()));
     assert!(!ports.plug(2, Unit::Empty) && !ports.input(2, Input::default()));
     assert_eq!((ports.unit(0), ports.unit(2)), (Some(Unit::Empty), None));
+    assert_eq!(ports.switches(2), None);
+    assert_eq!(ports.keys(2), None);
+    assert_eq!(ports.mouse_button(2), None);
 }
 
 #[test]

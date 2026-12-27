@@ -399,17 +399,20 @@ impl Ports {
         Self([Port::empty(0), Port::empty(1)])
     }
 
+    fn port(&self, index: usize) -> Option<&Port> {
+        self.0.as_slice().get(index)
+    }
+
     /// What stands in a port. `None` for a port that does not exist.
     #[must_use]
     pub fn unit(&self, port: usize) -> Option<Unit> {
-        self.0.get(port).map(Port::kind)
+        self.port(port).map(Port::kind)
     }
 
     /// The switches held on an `AppleJack`.
     #[must_use]
     pub fn switches(&self, port: usize) -> Option<u32> {
-        self.0
-            .get(port)
+        self.port(port)
             .filter(|p| p.kind() == Unit::AppleJack)
             .map(|p| p.unit.held)
     }
@@ -417,13 +420,13 @@ impl Ports {
     /// Held ADB contacts by seven-bit code, low word first.
     #[must_use]
     pub fn keys(&self, port: usize) -> Option<[u64; 2]> {
-        Some(self.0.get(port)?.keyboard.as_ref()?.held())
+        Some(self.port(port)?.keyboard.as_ref()?.held())
     }
 
     /// The current mouse button level.
     #[must_use]
     pub fn mouse_button(&self, port: usize) -> Option<bool> {
-        Some(self.0.get(port)?.mouse.as_ref()?.pressed())
+        Some(self.port(port)?.mouse.as_ref()?.pressed())
     }
 
     /// Repeating the same attachment preserves the device and its link.
