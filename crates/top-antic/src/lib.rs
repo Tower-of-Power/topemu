@@ -745,11 +745,13 @@
 //! [`Antic::memory_run_len`] bounds consecutive [`Antic::memory_pins`]
 //! and [`Antic::advance_memory_slot`] calls. These combine
 //! `begin_slot`, `complete_pre_cpu`, `odd_an` and `finish_slot` for a board
-//! that can supply the final bus byte without touching chip registers. From
-//! C10 through C104 the only line strobes are refresh requests. With a clean
-//! schedule and no pending font writes, neither those requests nor comparator
-//! captures change the current address. No such slot can dirty the schedule
-//! or queue a font write. Both AN clocks precede consumption of
+//! that can supply the final bus byte without touching chip registers.
+//! C10 through C112 exclude NMI, special DMA and the line wrap. With a clean
+//! schedule and no pending font writes, refresh, comparator captures and
+//! the C109 row test cannot change the current address. Preview RDY with the
+//! C105 WSYNC release included, but commit that release only when advancing
+//! the slot. No such slot can dirty the schedule or queue a font write.
+//! Both AN clocks precede consumption of
 //! the byte, and the slot closes without exposing intermediate latches.
 //! `an_pair` shares one reload and aperture lookup across the two calls to
 //! `an`. With no repeat pending, a hires shifter holding more than two bits
@@ -1501,14 +1503,14 @@ impl Antic {
     #[must_use]
     pub fn memory_run_len(&self) -> u8 {
         let s = &self.s;
-        if !(10..=104).contains(&s.cycle)
+        if !(10..SLOTS_PER_LINE - 1).contains(&s.cycle)
             || self.dirty
             || s.active.phase != Phase::Closed
             || s.font_writes != [None; 2]
         {
             return 0;
         }
-        105 - s.cycle
+        SLOTS_PER_LINE - 1 - s.cycle
     }
 
     /// Preview this slot inside a run bounded by [`Self::memory_run_len`].
@@ -1525,7 +1527,7 @@ impl Antic {
         let refresh = plan & REFRESH != 0;
         let start = SlotStart {
             halt: refresh || dma::is_real(plan),
-            rdy: s.wsync_line.is_none() || s.wsync_grace,
+            rdy: s.wsync_line.is_none() || s.wsync_grace || s.releases_wsync(),
             refresh,
             nmi: false,
             special_address: None,

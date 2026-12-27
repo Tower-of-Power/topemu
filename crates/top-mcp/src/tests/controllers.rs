@@ -1,0 +1,646 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Exercise the JSON tools against real sessions with synthetic blank images.
+//! Sample each completed field before the tool has a chance to release a key.
+
+use std::{cell::RefCell, fs, num::NonZeroU64, rc::Rc};
+
+use serde_json::json;
+use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2};
+use top_host_api::{
+    AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
+    FrameOutputs, HostEvent, KeySet, PcmBatch, RunControl, RunOutcome, StopReason, Time, VideoOut,
+};
+use top_session::{
+    A8Session, A2600Session, A2600Settings, A5200Seed, A5200Session, ColecoSession, IntvSession,
+    Odyssey2Session,
+    a8::{A8Boot, A8FirmwareOrigin},
+    coleco::ColecoBoot,
+    intv::IntvBoot,
+    odyssey2::{MODELS, ODYSSEY2_MODEL_KEY, Odyssey2Boot},
+};
+
+use super::call;
+use crate::{
+    AvSummary, LoadRequest, Machine, MachineInfo, Opener, OptionSummary, Picture, ProbeOperation,
+    Result, Server, ToolError,
+};
+
+const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
+const LEFT: DevicePath = DevicePath::port(0);
+
+#[derive(Default, Clone, Copy)]
+struct Sample {
+    stick: DeviceInput,
+    keys: KeySet,
+    switches: u8,
+    reset: bool,
+}
+
+#[derive(Default)]
+struct Readings {
+    now: Sample,
+    fields: Vec<Sample>,
+}
+
+type Record = Rc<RefCell<Readings>>;
+
+struct Host(Record);
+
+struct Board<C> {
+    system: &'static str,
+    core: RefCell<C>,
+    clock: fn(&C) -> Time,
+    record: Record,
+}
+
+struct Sink;
+
+impl AudioSink for Sink {
+    fn push(&mut self, _: PcmBatch<'_>) {}
+}
+
+impl EffectSink for Sink {
+    fn stage(&mut self, _: Effect) {}
+}
+
+fn read(core: &mut dyn CoreSession, address: u64) -> u8 {
+    let probe = core.probe().unwrap();
+    let mut byte = [0];
+    probe
+        .peek(probe.cpus()[0].space, address, &mut byte)
+        .unwrap();
+    byte[0]
+}
+
+fn sample(core: &mut dyn CoreSession, system: &str) -> Sample {
+    let switches = match system {
+        "Atari 2600" => read(core, 0x0282),
+        "Atari XEGS" => read(core, 0xd01f),
+        _ => 0,
+    };
+    let path = if system == "Odyssey² / Videopac" {
+        DevicePath::CONSOLE
+    } else {
+        LEFT
+    };
+    Sample {
+        switches,
+        reset: system == "Atari XEGS"
+            && core
+                .ports()
+                .device_state(DevicePath::CONSOLE)
+                .is_some_and(|panel| panel.actions & (1 << 16) != 0),
+        keys: core.ports().key_state(path).unwrap_or_default(),
+        stick: core.ports().device_state(LEFT).unwrap_or_default(),
+    }
+}
+
+impl<C: CoreSession> Machine for Board<C> {
+    fn info(&self) -> MachineInfo {
+        MachineInfo {
+            system: self.system.into(),
+            game: "fixture".into(),
+        }
+    }
+
+    fn cut(&self) -> Time {
+        (self.clock)(&self.core.borrow())
+    }
+
+    fn av_info(&self) -> Option<AvSummary> {
+        let av = self.core.borrow().av_info();
+        Some(AvSummary {
+            width: av.width,
+            height: av.height,
+            fps_num: av.fps.numerator,
+            fps_den: av.fps.denominator.get(),
+            ..AvSummary::default()
+        })
+    }
+
+    fn available_options(&self) -> Vec<OptionSummary> {
+        let mut core = self.core.borrow_mut();
+        let options = core.options();
+        options
+            .schema()
+            .iter()
+            .map(|def| OptionSummary {
+                key: def.key.clone(),
+                label: def.label.clone(),
+                current: options.value(&def.key).map(str::to_owned),
+                default: def.default.clone(),
+                values: def.values.iter().map(|value| value.key.clone()).collect(),
+                takes_effect_on_load: def.takes_effect_on_load,
+            })
+            .collect()
+    }
+
+    fn input(&mut self, event: HostEvent) -> Result<()> {
+        let core = self.core.get_mut();
+        core.push_event(event)
+            .map_err(|error| ToolError(format!("Input({error:?})")))?;
+        self.record.borrow_mut().now = sample(core, self.system);
+        Ok(())
+    }
+
+    fn probe(&mut self, operation: ProbeOperation) -> Result<()> {
+        operation(self.core.get_mut().probe().unwrap());
+        Ok(())
+    }
+
+    fn run_field(&mut self) -> Result<Option<StopReason>> {
+        let core = self.core.get_mut();
+        let control = RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        };
+        let outcome = core.run_frame(
+            control,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut Sink,
+                effects: &mut Sink,
+            },
+        );
+        let reading = sample(core, self.system);
+        self.record.borrow_mut().fields.push(reading);
+        match outcome {
+            RunOutcome::FrameDone => Ok(None),
+            RunOutcome::Stopped(reason) => Ok(Some(reason)),
+        }
+    }
+
+    fn picture(&mut self) -> Result<Picture> {
+        unreachable!()
+    }
+    fn save_state(&mut self) -> Result<Vec<u8>> {
+        unreachable!()
+    }
+    fn load_state(&mut self, _: Vec<u8>) -> Result<()> {
+        unreachable!()
+    }
+}
+
+fn xegs(request: &LoadRequest) -> Result<A8Session> {
+    let image = if request.path.as_os_str() == "-" {
+        None
+    } else {
+        Some(
+            top_content::Source::file(&request.path)
+                .read_xegs_cartridge()?
+                .0,
+        )
+    };
+    let cart_type = request
+        .a8
+        .as_ref()
+        .and_then(|v| v["cart_type"].as_u64())
+        .and_then(|id| u32::try_from(id).ok());
+    let cart = image
+        .as_deref()
+        .map(|bytes| cartridge::a8::resolve(bytes, cart_type, &[]).unwrap());
+    let mut os = vec![2; 0x4000];
+    os[0x3ffc..0x3ffe].copy_from_slice(&0xd800_u16.to_le_bytes());
+    let mut session = A8Session::boot(
+        A8Boot {
+            ports: [a8::ControllerKind::Joystick, a8::ControllerKind::Empty],
+            ..A8Boot::default()
+        },
+        a8::RomImages {
+            os: Some(os.into()),
+            ..a8::RomImages::default()
+        },
+        A8FirmwareOrigin::Test,
+        cart.as_ref(),
+        INSTANCE,
+    )
+    .unwrap();
+    if cart.is_some() {
+        assert_eq!(read(&mut session, 0xa000), 0x5a);
+    }
+    Ok(session)
+}
+
+impl Host {
+    fn board<C: CoreSession + 'static>(
+        &self,
+        system: &'static str,
+        core: C,
+        clock: fn(&C) -> Time,
+    ) -> Box<dyn Machine> {
+        Box::new(Board {
+            system,
+            core: RefCell::new(core),
+            clock,
+            record: self.0.clone(),
+        })
+    }
+}
+
+impl Opener for Host {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        Ok(match request.system.as_deref().unwrap() {
+            "a26" => {
+                let mut blank = vec![2; 4096];
+                blank[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
+                let config = a2600::Config {
+                    colour: false,
+                    left_difficulty_a: false,
+                    ..a2600::Config::default()
+                };
+                let core =
+                    A2600Session::new(A2600Settings::new(config), blank.into(), None, INSTANCE)
+                        .unwrap();
+                self.board("Atari 2600", core, A2600Session::cut)
+            }
+            "a52" => {
+                let core = A5200Session::boot(
+                    &cartridge::a5200::resolve(&[0; 4096], None).unwrap(),
+                    a5200::Config::default(),
+                    a5200::FirmwareRole::Testboot,
+                    Some(&[0; 2048]),
+                    A5200Seed::Default,
+                    INSTANCE,
+                )
+                .unwrap();
+                self.board("Atari 5200", core, A5200Session::cut)
+            }
+            "a8" => self.board("Atari XEGS", xegs(request)?, A8Session::cut),
+            "coleco" => {
+                let mut core = ColecoSession::boot(
+                    ColecoBoot {
+                        config: coleco::Config::default(),
+                        firmware: Some(vec![0; 8192].into()),
+                        cartridge: coleco::Cartridge::Empty,
+                    },
+                    INSTANCE,
+                )
+                .unwrap();
+                core.ports()
+                    .set_device(1, top_session::coleco::COLECO_DRIVING)
+                    .unwrap();
+                self.board("ColecoVision", core, ColecoSession::cut)
+            }
+            "intv" => {
+                let core = IntvSession::boot(
+                    IntvBoot {
+                        profile: intv::BoardProfile::default(),
+                        firmware: intv::Firmware {
+                            executive: vec![0; 4096].into(),
+                            grom: vec![0; 2048].into(),
+                            extension: None,
+                        },
+                        units: intv::Units::default(),
+                    },
+                    INSTANCE,
+                )
+                .unwrap();
+                self.board("Intellivision", core, IntvSession::cut)
+            }
+            "odyssey2" => {
+                let model = request
+                    .options
+                    .get(ODYSSEY2_MODEL_KEY)
+                    .map_or(odyssey2::Model::Odyssey2, |value| {
+                        MODELS.iter().find(|(_, key, _)| *key == value).unwrap().0
+                    });
+                let core = Odyssey2Session::boot(
+                    Odyssey2Boot {
+                        model,
+                        firmware: Box::new([0; odyssey2::FIRMWARE_LEN]),
+                        characters: odyssey2::CharacterRom([0; odyssey2::CHARACTER_ROM_LEN]),
+                        voice: None,
+                        cartridge: None,
+                    },
+                    INSTANCE,
+                )
+                .unwrap();
+                self.board("Odyssey² / Videopac", core, Odyssey2Session::cut)
+            }
+            _ => unreachable!(),
+        })
+    }
+}
+
+fn open(system: &str) -> (Server, Record) {
+    let record = Record::default();
+    let mut server = Server::new(Box::new(Host(record.clone())));
+    call(
+        &mut server,
+        "session.load_rom",
+        json!({"system":system,"path":"-"}),
+    )
+    .unwrap();
+    (server, record)
+}
+
+#[test]
+fn directional_samples_reach_real_controllers_and_report_the_board_clock() {
+    for (system, clock) in [
+        ("a52", "Atari5200"),
+        ("a8", "Atari8Bit"),
+        ("coleco", "Coleco"),
+        ("intv", "Intv"),
+    ] {
+        let (mut server, record) = open(system);
+        let status = call(&mut server, "run.status", json!({})).unwrap();
+        assert_eq!(status["clock_domain"], clock);
+        for buttons in [json!({"up":true}), json!(["up"])] {
+            call(
+                &mut server,
+                "input.set",
+                json!({"port":0,"buttons":buttons}),
+            )
+            .unwrap();
+            let stick = record.borrow().now.stick;
+            match system {
+                "a52" => assert_eq!(&stick.axes[..2], &[128, 0]),
+                "intv" => assert_eq!(&stick.axes[..2], &[0, -127]),
+                _ => assert_eq!(stick.actions, 1 << 4),
+            }
+        }
+        call(&mut server, "input.set", json!({"buttons":[]})).unwrap();
+        let stick = record.borrow().now.stick;
+        assert_eq!(stick.actions, 0);
+        assert_eq!(stick.axes[1], if system == "a52" { 128 } else { 0 });
+        assert!(
+            call(
+                &mut server,
+                "input.set",
+                json!({"buttons":["up"],"port":99})
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn keypad_contacts_and_fire_buttons_are_independent() {
+    for system in ["a52", "coleco", "intv"] {
+        let (mut server, record) = open(system);
+        let (buttons, expected) = match system {
+            "a52" => (
+                json!([
+                    "fire",
+                    "upper-fire",
+                    "*",
+                    "#",
+                    "0",
+                    "start",
+                    "pause",
+                    "reset"
+                ]),
+                0x7888,
+            ),
+            "coleco" => (json!(["fire", "right-fire", "*", "#", "0"]), 0xc01),
+            _ => (
+                json!(["top", "bottom-left", "bottom-right", "clear", "enter", "0"]),
+                0xe00,
+            ),
+        };
+        call(&mut server, "input.set", json!({"buttons":buttons})).unwrap();
+        let now = record.borrow().now;
+        assert_eq!(
+            now.stick.actions,
+            if system == "intv" { 0x103 } else { 0x101 }
+        );
+        assert_eq!(now.keys.0[0], expected, "{system}");
+        for digit in 0..=9 {
+            call(
+                &mut server,
+                "input.set",
+                json!({"buttons":[digit.to_string()]}),
+            )
+            .unwrap();
+            assert_eq!(record.borrow().now.keys.0[0].count_ones(), 1);
+        }
+        call(&mut server, "input.set", json!({"buttons":[]})).unwrap();
+        assert_eq!(record.borrow().now.keys, KeySet::EMPTY);
+    }
+}
+
+#[test]
+fn coleco_driving_pedal_does_not_require_a_keypad() {
+    let (mut server, _) = open("coleco");
+    let pedal = json!({"port":1,"buttons":["fire"]});
+    call(&mut server, "input.set", pedal).unwrap();
+    assert!(call(&mut server, "input.key", json!({"port":1,"key":"1"})).is_err());
+    let held = call(&mut server, "input.get", json!({})).unwrap();
+    assert_eq!(held["pads"][0]["mask"], 1);
+    call(&mut server, "input.set", json!({"port":1,"buttons":[]})).unwrap();
+}
+
+#[test]
+fn disc_reaches_every_sector_and_accepts_diagonals() {
+    let (mut server, record) = open("intv");
+    for (direction, axes) in [
+        "n", "nne", "ne", "ene", "e", "ese", "se", "sse", "s", "ssw", "sw", "wsw", "w", "wnw",
+        "nw", "nnw",
+    ]
+    .into_iter()
+    .zip(top_session::intv::DISC_POSITIONS)
+    {
+        call(&mut server, "input.set", json!({"buttons":[direction]})).unwrap();
+        assert_eq!(record.borrow().now.stick.axes[..2], axes);
+    }
+    call(&mut server, "input.set", json!({"buttons":["up","right"]})).unwrap();
+    assert_eq!(record.borrow().now.stick.axes[..2], [90, -90]);
+    assert!(call(&mut server, "input.set", json!({"buttons":["nne","sw"]})).is_err());
+}
+
+#[test]
+fn swchb_goes_low_during_each_pulse_then_releases_without_changing_latches() {
+    let (mut server, record) = open("a26");
+    assert_eq!(
+        call(&mut server, "run.status", json!({})).unwrap()["clock_domain"],
+        "Atari2600"
+    );
+    for (action, count) in [("reset", 1), ("select", 2)] {
+        let out = call(
+            &mut server,
+            "input.console",
+            json!({"action":action,"step_frames":count}),
+        )
+        .unwrap();
+        assert_eq!(out["frames"], count);
+        call(&mut server, "run.step_frames", json!({"frames":1})).unwrap();
+    }
+    let pins: Vec<_> = record
+        .borrow()
+        .fields
+        .iter()
+        .map(|s| s.switches & 0xcb)
+        .collect();
+    assert_eq!(pins, [0x82, 0x83, 0x81, 0x81, 0x83]);
+}
+
+#[test]
+fn cx52_pulses_restore_the_held_controller() {
+    let (mut server, record) = open("a52");
+    call(
+        &mut server,
+        "input.set",
+        json!({"buttons":["up","fire","1"]}),
+    )
+    .unwrap();
+    for (action, bit) in [("start", 3), ("pause", 7), ("reset", 11)] {
+        call(
+            &mut server,
+            "input.console",
+            json!({"action":action,"step_frames":1}),
+        )
+        .unwrap();
+        let sample = *record.borrow().fields.last().unwrap();
+        assert_eq!(sample.keys.0[0], 1 | (1 << bit));
+        assert_eq!(sample.stick.axes[..2], [128, 0]);
+        assert_eq!(sample.stick.actions, 1);
+        assert_eq!(record.borrow().now.keys.0[0], 1);
+    }
+}
+
+#[test]
+fn xegs_joystick_and_active_low_console_keys_work_together() {
+    let (mut server, record) = open("a8");
+    // Let the power-on Option contact release before driving the panel.
+    call(&mut server, "run.step_frames", json!({"frames":10})).unwrap();
+    call(
+        &mut server,
+        "input.set",
+        json!({"buttons":["left","fire","option"]}),
+    )
+    .unwrap();
+    assert_eq!(record.borrow().now.stick.actions, 0x41);
+    for (action, bits) in [("start", 2), ("select", 1)] {
+        call(
+            &mut server,
+            "input.console",
+            json!({"action":action,"step_frames":1}),
+        )
+        .unwrap();
+        assert_eq!(record.borrow().fields.last().unwrap().switches & 7, bits);
+        assert_eq!(record.borrow().now.switches & 7, 3);
+    }
+    call(&mut server, "input.set", json!({"buttons":[]})).unwrap();
+    assert_eq!(record.borrow().now.switches & 7, 7);
+    call(&mut server, "input.console", json!({"action":"option"})).unwrap();
+    assert_eq!(record.borrow().fields.last().unwrap().switches & 7, 3);
+    assert_eq!(record.borrow().now.switches & 7, 7);
+    call(&mut server, "input.console", json!({"action":"reset"})).unwrap();
+    assert!(record.borrow().fields.last().unwrap().reset);
+    assert!(!record.borrow().now.reset);
+    assert!(call(&mut server, "input.set", json!({"port":1,"buttons":["up"]})).is_err());
+}
+
+#[test]
+fn zero_frames_is_only_valid_for_cabinet_commands() {
+    let mut cabinet = Server::new(Box::new(super::CompareOpener));
+    call(&mut cabinet, "session.load_rom", json!({"path":"ng"})).unwrap();
+    let coin = call(
+        &mut cabinet,
+        "input.console",
+        json!({"action":"coin1","step_frames":0}),
+    )
+    .unwrap();
+    assert_eq!(coin["frames"], 0);
+    let (mut server, record) = open("a26");
+    assert!(
+        call(
+            &mut server,
+            "input.console",
+            json!({"action":"reset","step_frames":0})
+        )
+        .is_err()
+    );
+    assert!(record.borrow().fields.is_empty());
+}
+
+#[test]
+fn unhandled_console_actions_never_step_or_report_acceptance() {
+    for system in ["a26", "a52", "a8", "coleco", "intv", "odyssey2"] {
+        let (mut server, record) = open(system);
+        let action = if system == "a8" { "pause" } else { "option" };
+        assert!(call(&mut server, "input.console", json!({"action":action})).is_err());
+        assert!(record.borrow().fields.is_empty());
+    }
+    let mut server = super::open();
+    assert!(call(&mut server, "input.console", json!({"action":"reset"})).is_err());
+    assert_eq!(
+        call(&mut server, "run.status", json!({})).unwrap()["clock_domain"],
+        "Md"
+    );
+}
+
+#[test]
+fn videopac_model_rate_and_real_keyboard_matrix() {
+    let (mut server, record) = open("odyssey2");
+    let ntsc = call(&mut server, "session.info", json!({})).unwrap();
+    assert!(ntsc["av"]["fps"].as_f64().unwrap() > 59.0);
+    for model in ["g7000", "pal"] {
+        let loaded = call(
+            &mut server,
+            "session.load_rom",
+            json!({
+                "system":"odyssey2","path":"-","options":{"odyssey2.model":model}
+            }),
+        )
+        .unwrap();
+        assert_eq!(loaded["av"]["fps"], json!(49.7015));
+        let options = call(&mut server, "session.options", json!({})).unwrap();
+        let row = options["options"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["key"] == "odyssey2.model")
+            .unwrap();
+        assert_eq!(row["current"], "g7000");
+        assert_eq!(row["default"], "odyssey2");
+        assert_eq!(row["takes_effect_on_load"], true);
+        assert!(row["values"].as_array().unwrap().contains(&json!("g7000")));
+    }
+    for digit in 0..=9 {
+        call(
+            &mut server,
+            "input.set",
+            json!({"buttons":[digit.to_string()]}),
+        )
+        .unwrap();
+        assert_eq!(record.borrow().now.keys, KeySet::EMPTY.with(digit));
+    }
+    call(&mut server, "input.key", json!({"key":"ENTER"})).unwrap();
+    assert_eq!(record.borrow().now.keys, KeySet::EMPTY.with(9).with(47));
+    call(&mut server, "input.key", json!({"key":"9","pressed":false})).unwrap();
+    assert_eq!(record.borrow().now.keys, KeySet::EMPTY.with(47));
+    call(&mut server, "input.set", json!({"buttons":[]})).unwrap();
+    assert_eq!(record.borrow().now.keys, KeySet::EMPTY);
+    assert!(
+        call(
+            &mut server,
+            "session.load_rom",
+            json!({
+                "system":"odyssey2","path":"-","options":{"odyssey2.model":"unknown"}
+            })
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn xegs_loads_a_nested_zip_cartridge_and_refuses_a_broken_archive() {
+    let mut server = Server::new(Box::new(Host(Record::default())));
+    let path = std::env::temp_dir().join(format!("top-mcp-xegs-{}.zip", std::process::id()));
+    let archive = top_content::jag_host::encode(&[
+        ("note.txt".into(), vec![0; 7]),
+        ("folder/game.rom".into(), vec![0x5a; 8192]),
+    ])
+    .unwrap();
+    let args = json!({"system":"a8","path":path,"a8":{"cart_type":1}});
+    fs::write(&path, &archive).unwrap();
+    let loaded = call(&mut server, "session.load_rom", args.clone());
+    fs::write(&path, &archive[..10]).unwrap();
+    let broken = call(&mut server, "session.load_rom", args);
+    fs::remove_file(path).unwrap();
+    assert_eq!(loaded.unwrap()["system"], "Atari XEGS");
+    assert!(broken.is_err());
+}

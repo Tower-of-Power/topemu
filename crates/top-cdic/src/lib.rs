@@ -75,9 +75,14 @@
 //!    in CMD and the bit falls at once. A write with bit 14 clear stops the
 //!    drive and drops a pending sector interrupt.
 //! 4. **Start position.** TIME is the absolute disc time. When bit 7 of the
-//!    frame byte is set the frame counts as 0. The first sector arrives
-//!    after [`SEEK_PERIODS`] sector periods; the reference picked the number
-//!    to keep software running, it is not a measured seek time.
+//!    frame byte is set the frame counts as 0. A new read or seek captures
+//!    TIME and skips the next six 75 Hz edges. The **seventh** edge requests
+//!    that frame, then each edge requests another. The clock runs from chip
+//!    reset, so the first delay depends on command phase, not seek distance.
+//!    Another read or seek starts the wait over. UPDATE and the two reset
+//!    commands during a read leave it alone. STOP cancels it. This is the
+//!    reference contract \[3] (single source), with a compatibility delay
+//!    chosen by the reference author. Physical timing is unknown ([U-4643]).
 //! 5. **Sector selection.** In mode 2 the file number must match FILE. Then
 //!    a sector with end of file, trigger or end of record always passes; a
 //!    sector with none of data, audio and video never does; the rest pass
@@ -125,6 +130,7 @@
 //!   unused bits, seek time, commands with no effect here.
 //! - [U-4641]: second source for the interrupt causes.
 //! - [U-4642]: DMA handshake and processor stall.
+//! - [U-4643]: actual seek and spin-up times and the phase after reset.
 //!
 //! ## References
 //!
@@ -134,12 +140,15 @@
 //!   `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`. Behaviour read; no code
 //!   taken.
 //! - \[3] MAME, `src/mame/philips/cdicdic.cpp`, same commit: audio pace
-//!   498–571 and 717–761, selection 636–687, storage 1014–1051, registers
-//!   1053–1268, commands 1280–1360, reset 1431–1476.
+//!   498–571 and 717–761, selection 636–679, storage 1014–1051, registers
+//!   1053–1268, commands 1274–1360, reset 1431–1476.
+//!   In particular, `cdicdic.cpp:680-706` (sector edges), `:1240-1256`
+//!   (DBUF), `:1274-1328` (command effects), `:1464-1465` (timer phase).
 //!
 //! [U-4640]: ../../../docs/unknowns/U-4640-cdi-cdic-register-bits.md
 //! [U-4641]: ../../../docs/unknowns/U-4641-cdi-cdic-interrupt.md
 //! [U-4642]: ../../../docs/unknowns/U-4642-cdi-cdic-dma-and-stall.md
+//! [U-4643]: ../../../docs/unknowns/U-4643-cdi-cdic-seek-timing.md
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -273,7 +282,7 @@ const NO_MAP: u16 = 0xffff;
 /// Coding byte that ends a map.
 const MAP_END: u8 = 0xff;
 
-/// Sector periods between a read command and its first sector (quirk 4).
+/// Sector clock edges skipped before the first request (quirk 4).
 pub const SEEK_PERIODS: u8 = 6;
 /// Sector periods the audio of a CD-DA frame occupies the decoder.
 const CDDA_PERIODS: u8 = 2;

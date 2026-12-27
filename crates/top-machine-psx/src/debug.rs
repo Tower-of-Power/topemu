@@ -65,6 +65,7 @@ use crate::{
     run::{execute, is_live},
 };
 
+mod executable;
 pub mod tty;
 pub use tty::TtyWrite;
 

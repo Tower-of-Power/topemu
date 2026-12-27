@@ -782,6 +782,60 @@ fn wave_channels() {
     );
 }
 
+/// Quirks 14 and 16. A write ending just before, on or after the
+/// third reload changes the duration of the first sample starting at
+/// or after the write. It never stretches a sample already in progress.
+#[test]
+fn wave_constant_is_sampled_at_reload_on_both_channels() {
+    for (bank, timer, level, enable) in [(0x60, 0x46, 0x42, 0x81), (0x70, 0x48, 0x44, 0x82)] {
+        let mut start = RegisterFile::reset();
+        start.write(bank, 0x21);
+        start.write(bank + 1, 0x43);
+        start.write(bank + 2, 0x65);
+        start.write(timer + 1, 5); // Four periods per sample.
+        start.write(level, 1);
+        start.write(0x40, enable);
+        start.play(0, |tick, value| assert_eq!((tick, value), (0, 257)));
+        for end in [11, 12, 13] {
+            let mut file = start;
+            let before = file.wave_data();
+            file.write(timer, 1);
+            file.write(timer + 1, 3); // Now 258 periods.
+            let mut heard = Vec::new();
+            file.play_from(&before, end, |at, value| heard.push((at, value)));
+            file.play(280 - end, |at, value| heard.push((end + at, value)));
+            let mut expected = vec![(4, 258), (8, 259), (12, 260)];
+            if end > 12 {
+                expected.extend([(16, 261), (274, 262)]);
+            } else {
+                expected.push((270, 261));
+            }
+            assert_eq!(heard, expected, "bank {bank:x}, write ends at {end}");
+        }
+    }
+}
+
+/// U-4440. A forbidden constant holds the current sample and position.
+/// A valid constant resumes at the next nibble once the write ends.
+#[test]
+fn held_wave_keeps_its_sample_until_the_write_ends() {
+    for constant in [0, 1] {
+        let mut file = RegisterFile::reset();
+        file.write(0x60, 0x21);
+        file.write(0x61, 0x43);
+        file.write(0x42, 1);
+        file.write(0x47, constant);
+        file.write(0x40, 0x81);
+        assert_eq!(changes(&mut file, 20, 1), [(1, 257)]);
+        let before = file.wave_data();
+        file.write(0x47, 5);
+        file.play_from(&before, 10, |_, _| {
+            panic!("sample advanced during the write")
+        });
+        assert_eq!(changes(&mut file, 8, 1), [(0, 258), (4, 259)]);
+    }
+}
+
 /// Quirk 15: a sum beyond the converter stops at its ends.
 #[test]
 fn mixer_limits() {

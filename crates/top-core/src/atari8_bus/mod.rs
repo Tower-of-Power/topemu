@@ -18,12 +18,13 @@
 //! always dispatch the edges separately.
 //!
 //! On the 5200, `memory_run` also combines consecutive `open_slot` and
-//! `transfer` calls inside ANTIC's C10–104 window. Each transfer and its
+//! `transfer` calls inside ANTIC's C10–112 window. Each transfer and its
 //! completion must precede the next cut or input. Only memory strobes and
 //! already latched RDY reads qualify. No chip register can change, so the
 //! existing constant POKEY span bounds the run and its IRQ level. ANTIC
 //! cannot raise NMI here. SALLY can consume each grant without retaining a
 //! receipt, and two identical HALT samples have the effect of one hold.
+//! The C105 preview includes WSYNC release even when DMA wins that slot.
 //! Neither AN clock can end a raster or publish the previous one. Stage the
 //! codes and charge the deferred clocks together, then resume normal dispatch
 //! at the first unconsumed slot. Inspect disables all three batches.
@@ -526,18 +527,18 @@ impl Arbiter {
                 board.drive_held_read();
                 None
             } else {
-                let Some(request) = board.cpu().proposal() else {
+                let Some((id, address, direction)) = board.cpu().proposed_pins() else {
                     break;
                 };
-                if !start.rdy && request.would_read_now() {
+                if !start.rdy && direction == Direction::Read {
                     break;
                 }
-                let Some(selected) = B::memory_select(request.pin_address) else {
+                let Some(selected) = B::memory_select(address) else {
                     break;
                 };
                 board.clear_held_read();
-                let data = board.cpu_bus(phi2, selected, request.pin_address, request.direction);
-                Some((request.id, data))
+                let data = board.cpu_bus(phi2, selected, address, direction);
+                Some((id, data))
             };
             board.capture_opening(start, None);
             let bus = board.shared_bus();

@@ -279,6 +279,52 @@ fn cdda_packs_replace_the_first_words() {
 }
 
 #[test]
+fn replacement_seek_skips_six_edges_at_any_distance() {
+    for (time, frame) in [(0x0002_0100, 151), (0x6400_0000, 288_000)] {
+        let mut chip = Cdic::new();
+        run(&mut chip, command::READ_MODE_2, 0x0002_0000);
+        for _ in 0..5 {
+            assert_eq!(chip.tick().request, None);
+        }
+        run(&mut chip, command::SEEK, time);
+        // Rewrite TIME before each command. None replaces the latched seek.
+        for code in [
+            command::UPDATE,
+            command::RESET_MODE_1,
+            command::RESET_MODE_2,
+        ] {
+            run(&mut chip, code, 0);
+            for _ in 0..2 {
+                assert_eq!(chip.next_request(), None);
+                assert_eq!(chip.tick().request, None);
+            }
+        }
+        let first = SectorRequest {
+            kind: ReadKind::Mode1,
+            frame,
+        };
+        assert_eq!(chip.next_request(), Some(first));
+        assert_eq!(chip.tick().request, Some(first));
+        deliver(&mut chip, &mode_2(1, 0, DATA, 0));
+        assert_eq!(chip.tick().request.unwrap().frame, frame + 1);
+    }
+}
+
+#[test]
+fn stopping_a_seek_cancels_the_pending_request() {
+    let mut chip = Cdic::new();
+    run(&mut chip, command::SEEK, 0x0002_0000);
+    for _ in 0..6 {
+        assert_eq!(chip.tick().request, None);
+    }
+    assert!(chip.next_request().is_some());
+    run(&mut chip, command::STOP, 0);
+    assert_eq!(chip.tick().request, None);
+    run(&mut chip, command::READ_MODE_1, 0x0003_0000);
+    assert_eq!(first_request(&mut chip).unwrap().frame, 225);
+}
+
+#[test]
 fn reset_commands_read_one_sector_when_idle() {
     let mut chip = Cdic::new();
     run(&mut chip, command::RESET_MODE_1, 0x0002_0000);

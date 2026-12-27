@@ -245,6 +245,16 @@ impl Cpu {
         self.s.slot_taken = false;
     }
 
+    /// Start freshly installed code at a debugger cut. Retire the old
+    /// program's last load before the loader sets the entry registers.
+    /// No instruction from the replaced image may survive in the cache.
+    pub fn start_program(&mut self, address: u32) {
+        let pending = self.s.load.take();
+        self.retire_load(pending, None);
+        self.set_pc(address);
+        self.s.cache = icache::ICache::EMPTY;
+    }
+
     /// Whether the next instruction is in a delay slot, and whether the branch
     /// before it was taken.
     #[must_use]

@@ -420,8 +420,8 @@ in a pull request that also changes every caller. None of these steps does.
 | 5 | The ARMv6 instructions in ARM and Thumb state, unaligned and big-endian data | `arm-v4t` |
 | 6 | The exclusive monitor, `cost`, the chunk `ARV6`, the disassembler joined to the present one | `arm-v4t` |
 | 7 | CP15 for a user program of the ARM1136 as a register file | all three |
-| 8 | `Arm920T`: the files of `top-arm920t` move, the crate goes, `trap`, `skip`, `deliver` | `arm-v4t`; **with the N-Gage** |
-| 9 | Abort delivery | `arm-v4t`; **after #3071** |
+| 8 | [#4791](https://github.com/Tower-of-Power/topemu/issues/4791) · `Arm920T`: the files of `top-arm920t` move, the crate goes, `trap`, `skip`, `deliver` | `arm-v4t`; **with the N-Gage** |
+| 9 | [#4792](https://github.com/Tower-of-Power/topemu/issues/4792) · Abort delivery | `arm-v4t`; **after #3071** |
 
 - The first Zeebo machine needs steps 2 to 7.
 - `tools/arm_v6_decode_compare.py` and the links to the crate move with step 4.

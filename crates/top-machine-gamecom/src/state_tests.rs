@@ -37,6 +37,10 @@ fn every_instance_is_registered_in_path_order() {
     }
 
     let machine = machine(Model::Original, media(&[], &[]));
+    assert_eq!(machine.identity().behaviour_epoch, 4);
+    machine
+        .params
+        .with_file_identity(|id| assert_eq!(id.release, 4));
     let mut seen = Witness(Vec::new(), Vec::new());
     Machine::visit(&mut machine.scalars(), &mut seen).unwrap();
     assert_eq!(

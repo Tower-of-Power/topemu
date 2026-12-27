@@ -3,3 +3,4 @@
 [crates.top-mcp]
 foundation = true
 deps = ["top-enhance", "top-host-api", "top-mame-seat", "top-media", "top-probe", "top-session", "top-systems"]
+test_only_deps = ["top-content"]

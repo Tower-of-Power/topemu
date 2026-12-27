@@ -22,7 +22,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use top_core::odyssey2::{Key, Odyssey2Ext, stick};
+use top_core::odyssey2::{ConsoleModel, Key, Model, Odyssey2Ext, PlusModel, stick};
 use top_host_api::{
     ControlError, DeviceKeys, DevicePath, EnhancementClass, EventError, HostEventKind, KeySet,
     OptionCategory, OptionDef, OptionSet, OptionValue, PortDevice, PortSet, Time, keys::admit_keys,
@@ -32,6 +32,68 @@ use super::{
     Odyssey2Session,
     keys::{ODYSSEY2_RESET, PLUS_KEYS},
 };
+
+/// Which console runs the cartridges.
+pub const ODYSSEY2_MODEL_KEY: &str = "odyssey2.model";
+pub const MODELS: [(Model, &str, &str); 4] = [
+    (Model::Odyssey2, "odyssey2", "Magnavox Odyssey² (NTSC)"),
+    (
+        Model::VideopacG7000,
+        "g7000",
+        "Philips Videopac G7000 (PAL)",
+    ),
+    (Model::PhilipsC52, "c52", "Philips C52 (PAL, France)"),
+    (
+        Model::OdysseyBrazil,
+        "brazil",
+        "Philips Odyssey (PAL-M, Brazil)",
+    ),
+];
+
+/// The launcher and the base consoles share these power-on choices.
+#[must_use]
+pub fn model_option() -> OptionDef {
+    OptionDef {
+        key: ODYSSEY2_MODEL_KEY.into(),
+        label: "Console".into(),
+        description: "The library prefers titles from the console's region. The Brazilian Odyssey uses Odyssey² timing and firmware. The C52 has its own firmware."
+            .into(),
+        category: None,
+        values: MODELS
+            .into_iter()
+            .map(|(_, key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: "odyssey2".into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
+}
+
+/// Only a session started with the extra character ROM can report a Plus
+/// model. Keep the two-ROM launcher's choices limited to the base boards.
+const fn plus_identity(model: PlusModel) -> (&'static str, &'static str) {
+    match model {
+        PlusModel::VideopacG7400 => ("g7400", "Philips Videopac+ G7400 (PAL)"),
+        PlusModel::Jopac => ("jopac", "Brandt Jopac JO7400 (PAL)"),
+    }
+}
+
+pub(super) fn session_options(model: ConsoleModel) -> Vec<OptionDef> {
+    let mut options = option_schema();
+    let mut console = model_option();
+    if let ConsoleModel::Plus(board) = model {
+        let (key, label) = plus_identity(board);
+        console.values.push(OptionValue {
+            key: key.into(),
+            label: label.into(),
+        });
+    }
+    options.push(console);
+    options
+}
 
 /// The only device of both ports.
 pub const ODYSSEY2_JOYSTICK: u32 = 1;
@@ -65,7 +127,7 @@ pub(super) fn devices() -> Vec<PortDevice> {
 
 const SWITCH: [(&str, &str); 2] = [("off", "Off"), ("on", "On")];
 
-/// The options a running session has.
+/// Options that can change while the session runs.
 #[must_use]
 pub fn option_schema() -> Vec<OptionDef> {
     vec![OptionDef {
@@ -250,6 +312,15 @@ impl OptionSet for Odyssey2Session {
     }
 
     fn value(&self, key: &str) -> Option<&str> {
+        if key == ODYSSEY2_MODEL_KEY {
+            return match self.system.machine().model() {
+                ConsoleModel::Base(board) => MODELS
+                    .iter()
+                    .find(|(model, ..)| *model == board)
+                    .map(|&(_, name, _)| name),
+                ConsoleModel::Plus(board) => Some(plus_identity(board).0),
+            };
+        }
         (key == ODYSSEY2_SWAP_JOYSTICKS_KEY).then_some(SWITCH[usize::from(self.swapped)].0)
     }
 }

@@ -182,6 +182,18 @@ impl fmt::Display for Immediate {
 }
 
 impl Disassembly {
+    /// Static destination of a branch or jump, excluding register jumps.
+    #[must_use]
+    pub const fn direct_target(&self) -> Option<u32> {
+        match form(decode(self.word)).1 {
+            Operands::BranchPair | Operands::Branch | Operands::BranchCondition => {
+                Some(self.branch_target())
+            }
+            Operands::Jump => Some(self.jump_target()),
+            _ => None,
+        }
+    }
+
     /// The target of a relative branch at this address.
     #[must_use]
     pub const fn branch_target(&self) -> u32 {

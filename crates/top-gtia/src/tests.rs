@@ -707,6 +707,32 @@ fn state_layout_is_locked() {
 }
 
 #[test]
+fn plain_spans_keep_the_last_resolution_marker_in_every_byte_position() {
+    let base = chip(&[(W_COLPF1, 0x0e), (W_COLPF2, 0x46)]);
+    for len in 1..=33 {
+        for last in 0..len {
+            let mut codes = [0xff; 33];
+            codes[0] = 0xfb;
+            codes[last] = 0xfa;
+            let mut single = base.clone();
+            // Start past the HPOS matches at zero and end at the window.
+            let start = 34 - u8::try_from(len).unwrap();
+            for x in 0..start {
+                single.clock(x, 3);
+            }
+            let mut packed = single.clone();
+            for (x, &code) in (start..34).zip(&codes) {
+                single.clock(x, code);
+            }
+            let mut words = [[0; 2]; 33];
+            packed.clock_packed(start, &codes[..len], &mut words, ColourClock::codes);
+            assert_eq!(packed.snapshot(), single.snapshot(), "{len}, {last}");
+            assert_eq!(packed.clock(34, 5), single.clock(34, 5));
+        }
+    }
+}
+
+#[test]
 fn packed_spans_stop_at_shared_and_repositioned_triggers_after_restore() {
     let mut model = chip(&[
         (W_COLPF1, 0x0e),

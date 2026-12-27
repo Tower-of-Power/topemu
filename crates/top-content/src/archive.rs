@@ -415,6 +415,7 @@ enum ReadKind {
     Legacy(CartridgeKind),
     Family(FamilyChoice, Option<DeclaredSystem>),
     Gba(FamilyChoice),
+    Xegs,
     Library,
 }
 
@@ -428,6 +429,12 @@ impl ReadKind {
             Self::Gba(choice) => identify_family(Some(id.path()), head, size, None)
                 .and_then(|candidate| candidate.resolve(choice))
                 .is_ok_and(|resolution| resolution.family == crate::Family::GameBoyAdvance),
+            Self::Xegs => {
+                let header = if head.starts_with(b"CART") { 16 } else { 0 };
+                crate::a8::Scheme::ALL
+                    .iter()
+                    .any(|scheme| scheme.geometry().bytes as u64 + header == size)
+            }
             Self::Library => {
                 family_candidate(id.path(), head, size, FamilyChoice::Auto, None).is_some()
             }
@@ -438,6 +445,7 @@ impl ReadKind {
         match self {
             Self::Legacy(kind) => kind.name(),
             Self::Gba(_) => "Game Boy Advance",
+            Self::Xegs => "Atari XEGS",
             Self::Family(..) | Self::Library => "supported",
         }
     }
@@ -603,6 +611,15 @@ impl Source {
         )
     }
 
+    /// Read a loose cartridge or the first XEGS-sized raw or CART member.
+    /// The caller still resolves the board and checks the member's family.
+    ///
+    /// # Errors
+    /// Returns an I/O or archive error if no eligible member can be read.
+    pub fn read_xegs_cartridge(&self) -> io::Result<(Vec<u8>, Self)> {
+        self.read_kind(ReadKind::Xegs, Some(MAX_MEMBER))
+    }
+
     fn read_kind(&self, kind: ReadKind, max_loose: Option<u64>) -> io::Result<(Vec<u8>, Self)> {
         let mut file = File::open(&self.path)?;
         let mut bytes = Vec::new();
@@ -637,7 +654,7 @@ impl Source {
         let mode = match kind {
             ReadKind::Legacy(_) => ScanMode::Legacy,
             ReadKind::Family(..) => ScanMode::Families,
-            ReadKind::Gba(_) | ReadKind::Library => ScanMode::Library,
+            ReadKind::Gba(_) | ReadKind::Xegs | ReadKind::Library => ScanMode::Library,
         };
         let errors = format.visit(
             file,

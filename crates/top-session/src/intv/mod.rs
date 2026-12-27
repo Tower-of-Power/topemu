@@ -43,7 +43,7 @@ mod stic_view;
 #[cfg(test)]
 mod tests;
 
-pub use input::{HAND, INTV_HAND};
+pub use input::{DISC_POSITIONS, HAND, INTV_HAND};
 pub use keys::KEYS;
 pub use saves::{JLP_FLASH_SAVE, SAVES};
 pub use top_core::intv::Units;

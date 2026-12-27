@@ -705,6 +705,11 @@
 //! [`Cpu::complete_uninterrupted`]. This checks the pending request and
 //! arbitration pins and produces the same continuation without storing
 //! an intermediate receipt. Cuts through a cycle use the staged protocol.
+//! SALLY memory runs can take just the identity and pins of [`Cpu::proposal`]
+//! via [`Cpu::proposed_pins`]. Fetch, operand, absolute high, implied and
+//! branch dummy cycles read the full PC. Other phases use the same address
+//! and direction decoding as the full proposal. Reset and occupied cycles
+//! suppress both forms.
 //!
 //! At e the board commits a write once or captures the read byte before
 //! applying any read-to-clear effect once. Keep the captured result in the

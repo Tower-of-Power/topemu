@@ -369,6 +369,13 @@ pub trait PsxExt {
     /// cause registers keep their value.
     fn psx_write_registers(&mut self, edits: &[(Register, u32)]) -> Result<(), StateError>;
 
+    /// Install a homebrew `PS-X EXE` as one debugger edit at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine, malformed image or inaccessible RAM
+    /// without changing memory, registers or debugger history.
+    fn psx_load_executable(&mut self, file: &[u8]) -> Result<(), StateError>;
+
     /// The cut at which the present field ends if the display mode stays as
     /// it is. A run to it may leave the field unfinished if the mode changes.
     /// `None` at the end of emulated time.
@@ -601,6 +608,11 @@ impl PsxExt for System<Psx> {
     fn psx_write_registers(&mut self, edits: &[(Register, u32)]) -> Result<(), StateError> {
         self.access(&owner::KEY)
             .admit(|machine| machine.write_registers(edits))
+    }
+
+    fn psx_load_executable(&mut self, file: &[u8]) -> Result<(), StateError> {
+        self.access(&owner::KEY)
+            .edit(|machine| Ok(((), machine.load_executable(file)?)))
     }
 
     fn psx_field_candidate(&self) -> Option<Time> {

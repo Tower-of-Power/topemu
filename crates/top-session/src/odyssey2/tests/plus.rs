@@ -60,6 +60,31 @@ fn hold(down: KeySet) -> HostEventKind {
 }
 
 #[test]
+fn running_model_matches_the_board_without_extending_the_base_launcher() {
+    let launcher = model_option();
+    assert_eq!(launcher.values.len(), 4);
+    for (model, key, _) in crate::odyssey2::MODELS {
+        let base = session(model);
+        assert_eq!(base.value(ODYSSEY2_MODEL_KEY), Some(key));
+        assert!(base.schema().contains(&launcher));
+    }
+    for (model, key) in BOARDS.into_iter().zip(["g7400", "jopac"]) {
+        assert!(!launcher.values.iter().any(|value| value.key == key));
+        let mut plus = start(launch(model));
+        let option = plus
+            .schema()
+            .iter()
+            .find(|option| option.key == ODYSSEY2_MODEL_KEY)
+            .unwrap();
+        assert!(option.takes_effect_on_load);
+        assert!(option.values.iter().any(|value| value.key == key));
+        assert_eq!(plus.value(ODYSSEY2_MODEL_KEY), Some(key));
+        plus.reset(ResetKind::PowerOn).unwrap();
+        assert_eq!(plus.value(ODYSSEY2_MODEL_KEY), Some(key));
+    }
+}
+
+#[test]
 fn plus_fields_use_the_supplied_font_and_model_clock() {
     for (model, pixels_per_second) in BOARDS.into_iter().zip([7_093_600_u64, 7_125_000]) {
         let mut session = start(launch(model));

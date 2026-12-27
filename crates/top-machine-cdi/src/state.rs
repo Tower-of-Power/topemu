@@ -74,7 +74,7 @@ pub struct BoardScalars {
 
 macro_rules! instances {
     ($visit:ident $(, $processor:expr)?) => {
-        $visit!(wires, BOARD_PATH, *b"CIBD", 3);
+        $visit!(wires, BOARD_PATH, *b"CIBD", 4);
         $($processor;)?
         $visit!(on_chip, ON_CHIP_PATH, *b"CICH", 1);
         $visit!(video, VIDEO_PATH, Mcd212::CHUNK, Mcd212::VERSION);
@@ -134,9 +134,19 @@ fn granted_valid(
 fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64, cartridge: &dvc::State) -> bool {
     let clock = grid.processor_clock();
     let at = &wires.at;
+    // The CDIC and cartridge see reset immediately. The processor sees
+    // it on its next edge. The cut is live, so alignment has room.
+    let Some(elapsed) = cut.checked_sub(at.sector_origin) else {
+        return false;
+    };
+    let reset = &wires.reset;
+    let origin = (reset.edge_id != 0 || at.sector_origin == 0)
+        && reset.since == at.sector_origin.next_multiple_of(clock)
+        && (!cartridge.installed || cartridge.clock_origin == at.sector_origin);
     // The grids run by themselves; the other devices may lag behind.
-    let positions = at.timer == passed(cut, grid.timer_tick())
-        && at.sector == passed(cut, CdiTimebase::DISC_SECTOR)
+    let positions = origin
+        && at.timer == passed(cut, grid.timer_tick())
+        && at.sector == passed(elapsed, CdiTimebase::DISC_SECTOR)
         && at.poll == passed(cut, POLL_PERIOD)
         && at.second == passed(cut, CdiTimebase::TICKS_PER_SECOND)
         && at.video <= passed(cut, grid.video_crystal())
@@ -159,7 +169,6 @@ fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64, cartridge: &dvc::Stat
             // The processor takes a result on the tick it appears.
             RecordPhase::Effected => false,
         };
-    let reset = &wires.reset;
     let release = match wires.release {
         Some(release) => {
             reset.level == 1 && reset.released.is_none() && release >= cut && due(Some(release))
@@ -169,7 +178,6 @@ fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64, cartridge: &dvc::Stat
     positions
         && cycle
         && release
-        && reset.since % clock == 0
         && wires.ipl.level <= 7
         && wires.ipl.since <= cut
         && wires
@@ -350,7 +358,7 @@ impl Stateful for Machine {
     type Config = Parameters;
 
     const CHUNK: [u8; 4] = *b"CIBD";
-    const VERSION: u16 = 3;
+    const VERSION: u16 = 4;
 
     fn config(&self) -> &Parameters {
         &self.params

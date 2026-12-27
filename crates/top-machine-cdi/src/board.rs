@@ -178,7 +178,7 @@ pub(crate) struct DmaCycle {
     pub(crate) fault: bool,
 }
 
-/// How far each device has run, in its own periods since power on.
+/// How far each device has run, in its own periods since power on unless noted.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(crate) struct Positions {
     /// Periods of the video crystal.
@@ -189,6 +189,7 @@ pub(crate) struct Positions {
     /// Processor clocks seen by the UART and the I²C interface.
     #[id(3)]
     pub(crate) serial: u64,
+    /// CDIC sector and audio map edges since `sector_origin`.
     #[id(4)]
     pub(crate) sector: u64,
     #[id(5)]
@@ -200,6 +201,9 @@ pub(crate) struct Positions {
     /// Fields started since power on, and resets, which start one too.
     #[id(8)]
     pub(crate) field: u64,
+    /// Tick of the last board reset, before processor alignment (note 14).
+    #[id(9)]
+    pub(crate) sector_origin: u64,
 }
 
 impl Positions {
@@ -212,6 +216,7 @@ impl Positions {
         poll: 0,
         second: 0,
         field: 0,
+        sector_origin: 0,
     };
 }
 
@@ -722,7 +727,8 @@ impl Board {
 
     /// Tick of the next sector period of the CDIC.
     pub(crate) const fn next_sector(&self) -> u64 {
-        (self.wires.at.sector + 1) * CdiTimebase::DISC_SECTOR
+        let at = &self.wires.at;
+        at.sector_origin + (at.sector + 1) * CdiTimebase::DISC_SECTOR
     }
 
     /// Reads the sector that the CDIC takes at [`Self::next_sector`]. It
@@ -911,6 +917,8 @@ impl Board {
         self.video.reset();
         self.wires.at.field += 1;
         self.cdic.reset();
+        self.wires.at.sector_origin = at;
+        self.wires.at.sector = 0;
         if let Some(dvc) = &mut self.cartridge {
             dvc.state.reset(at);
         }

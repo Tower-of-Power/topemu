@@ -26,8 +26,8 @@ use top_host_api::{
 use top_session::{
     FrameDigests, Odyssey2Session,
     odyssey2::{
-        KEYBOARD, ODYSSEY2_JOYSTICK, ODYSSEY2_SWAP_JOYSTICKS_KEY, Odyssey2Boot, Odyssey2Rom,
-        Odyssey2RomError, option_schema,
+        KEYBOARD, MODELS, ODYSSEY2_JOYSTICK, ODYSSEY2_SWAP_JOYSTICKS_KEY, Odyssey2Boot,
+        Odyssey2Rom, Odyssey2RomError, model_option, option_schema,
     },
 };
 
@@ -42,25 +42,9 @@ use crate::{
     },
 };
 
-/// Which console runs the cartridges.
-pub const ODYSSEY2_MODEL_KEY: &str = "odyssey2.model";
+pub use top_session::odyssey2::ODYSSEY2_MODEL_KEY;
 /// Whether The Voice is plugged in at power-on: `off` or `on`.
 pub const ODYSSEY2_VOICE_KEY: &str = "odyssey2.voice";
-
-const MODELS: [(Model, &str, &str); 4] = [
-    (Model::Odyssey2, "odyssey2", "Magnavox Odyssey² (NTSC)"),
-    (
-        Model::VideopacG7000,
-        "g7000",
-        "Philips Videopac G7000 (PAL)",
-    ),
-    (Model::PhilipsC52, "c52", "Philips C52 (PAL, France)"),
-    (
-        Model::OdysseyBrazil,
-        "brazil",
-        "Philips Odyssey (PAL-M, Brazil)",
-    ),
-];
 
 pub static RUNTIME: &dyn FamilyRuntime = &Odyssey2;
 
@@ -183,23 +167,7 @@ impl FamilyRuntime for Odyssey2 {
     }
 
     fn options(&self) -> Vec<OptionDef> {
-        let mut rows = vec![OptionDef {
-            key: ODYSSEY2_MODEL_KEY.into(),
-            label: "Console".into(),
-            description: "The library prefers titles from the console's region. The Brazilian Odyssey uses Odyssey² timing and firmware. The C52 has its own firmware."
-                .into(),
-            category: None,
-            values: MODELS
-                .into_iter()
-                .map(|(_, key, label)| OptionValue {
-                    key: key.into(),
-                    label: label.into(),
-                })
-                .collect(),
-            default: "odyssey2".into(),
-            takes_effect_on_load: true,
-            enhancement: Some(EnhancementClass::Configuration),
-        }];
+        let mut rows = vec![model_option()];
         rows.push(OptionDef {
             key: ODYSSEY2_VOICE_KEY.into(),
             label: "The Voice".into(),

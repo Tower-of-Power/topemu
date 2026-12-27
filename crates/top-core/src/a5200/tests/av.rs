@@ -814,6 +814,13 @@ fn a5200_antic_runs_match_exact_on_blank_wide_and_midline_rasters() {
             e(10, 104),
             g(11, 105),
             g(12, 105) + 1,
+            g(13, 106) + 1,
+            e(14, 107),
+            g(15, 109) + 1,
+            g(16, 113) - 1,
+            g(17, 113),
+            g(18, 113) + 1,
+            g(19, 0),
             g(56, 0),
         ] {
             capture(&mut play, &mut Play, edge, &mut actual);

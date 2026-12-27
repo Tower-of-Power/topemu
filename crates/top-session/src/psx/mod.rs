@@ -39,6 +39,7 @@ use crate::{
 mod debug;
 mod input;
 mod present;
+mod symbols;
 #[cfg(test)]
 mod tests;
 

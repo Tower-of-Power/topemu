@@ -58,7 +58,10 @@ mod video_view;
 
 use boot::Boot;
 pub use boot::{Odyssey2Boot, Odyssey2Rom, Odyssey2RomError, VideopacPlusBoot};
-pub use input::{ODYSSEY2_JOYSTICK, ODYSSEY2_SWAP_JOYSTICKS_KEY, option_schema};
+pub use input::{
+    MODELS, ODYSSEY2_JOYSTICK, ODYSSEY2_MODEL_KEY, ODYSSEY2_SWAP_JOYSTICKS_KEY, model_option,
+    option_schema,
+};
 pub use keys::{KEYBOARD, PLUS_KEYBOARD};
 
 const MAGIC: &[u8; 8] = b"TOPODY2\x01";
@@ -137,6 +140,7 @@ impl Odyssey2Session {
         let mut surface = Surface::new(SURFACE[0], SURFACE[1], aspect(&system));
         surface.set_native_aperture(period, period * usize::from(COLUMNS));
         surface.start_grid(period);
+        let options = input::session_options(system.machine().model());
         Ok(Self {
             recovery: Box::new(system.slot()),
             system,
@@ -152,7 +156,7 @@ impl Odyssey2Session {
             held: input::Held::default(),
             swapped: false,
             devices: input::devices(),
-            options: input::option_schema(),
+            options,
             info: CoreInfo {
                 name: "TopEmu Odyssey²".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
