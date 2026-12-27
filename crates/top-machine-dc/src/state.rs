@@ -25,7 +25,7 @@ use top_holly::spg::Spg;
 use top_holly::ta_bin::TileAccelerator;
 use top_holly::ta_dma::TaDma;
 use top_holly::yuv::YuvConverter;
-use top_maple::Controller;
+use top_maple::{Controller, Vmu, VmuState};
 use top_sh7750::Sh7750;
 use top_state::file::{
     self, FileMachine, Identity, IdentityField, Medium, PowerOn, Schema, Visitor,
@@ -42,7 +42,7 @@ use crate::{BEHAVIOUR_EPOCH, MACHINE_TAG, TIE_REVISION};
 const BOARD_CHUNK: [u8; 4] = *b"DCBD";
 const BOARD_VERSION: u16 = 1;
 const POSITIONAL_REVISION: u16 = 1;
-const WIRING: &[u8] = b"Dreamcast; 16 MiB main RAM, 8 MiB texture RAM, 2 MiB sound RAM, 128 KiB flash ROM, 2 MiB boot ROM, GD-ROM drive, controllers in four ports";
+const WIRING: &[u8] = b"Dreamcast; 16 MiB main RAM, 8 MiB texture RAM, 2 MiB sound RAM, 128 KiB flash ROM, 2 MiB boot ROM, GD-ROM drive, controllers in four ports with two expansion sockets each";
 /// More core clocks than any step takes.
 const LONGEST_STEP: u64 = 0x1_0000;
 
@@ -246,6 +246,22 @@ pub struct Scalars {
     output: Output,
     #[id(15)]
     disc: Disc,
+    #[id(16)]
+    vmu_1_1: Option<VmuState>,
+    #[id(17)]
+    vmu_1_2: Option<VmuState>,
+    #[id(18)]
+    vmu_2_1: Option<VmuState>,
+    #[id(19)]
+    vmu_2_2: Option<VmuState>,
+    #[id(20)]
+    vmu_3_1: Option<VmuState>,
+    #[id(21)]
+    vmu_3_2: Option<VmuState>,
+    #[id(22)]
+    vmu_4_1: Option<VmuState>,
+    #[id(23)]
+    vmu_4_2: Option<VmuState>,
 }
 
 macro_rules! instances {
@@ -267,9 +283,17 @@ macro_rules! instances {
         $visit!(drive, DriveState, [4, 0, 0, 0], *b"DCGD", 1_u16);
         $visit!(disc, Disc, [4, 1, 0, 0], *b"DCDK", 1_u16);
         $visit!(port_1, Option<Controller>, [5, 1, 0, 0], *b"DCCT", 1_u16);
+        $visit!(vmu_1_1, Option<VmuState>, [5, 1, 1, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_1_2, Option<VmuState>, [5, 1, 2, 0], *b"DCVM", 1_u16);
         $visit!(port_2, Option<Controller>, [5, 2, 0, 0], *b"DCCT", 1_u16);
+        $visit!(vmu_2_1, Option<VmuState>, [5, 2, 1, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_2_2, Option<VmuState>, [5, 2, 2, 0], *b"DCVM", 1_u16);
         $visit!(port_3, Option<Controller>, [5, 3, 0, 0], *b"DCCT", 1_u16);
+        $visit!(vmu_3_1, Option<VmuState>, [5, 3, 1, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_3_2, Option<VmuState>, [5, 3, 2, 0], *b"DCVM", 1_u16);
         $visit!(port_4, Option<Controller>, [5, 4, 0, 0], *b"DCCT", 1_u16);
+        $visit!(vmu_4_1, Option<VmuState>, [5, 4, 1, 0], *b"DCVM", 1_u16);
+        $visit!(vmu_4_2, Option<VmuState>, [5, 4, 2, 0], *b"DCVM", 1_u16);
         $visit!(flash, Flash, [6, 0, 0, 0], *b"DCFL", 1_u16);
         $visit!(output, Output, [9, 0, 0, 0], *b"DCAU", 1_u16);
     };
@@ -307,6 +331,11 @@ impl Machine {
         let board = &console.board;
         let (chip, arm) = board.sound.state();
         let [port_1, port_2, port_3, port_4] = console.ports;
+        let vmu = |port: usize, socket: usize| {
+            console.vmus[port][socket]
+                .as_ref()
+                .map(|unit| *unit.state())
+        };
         Scalars {
             board: BoardScalars {
                 model: self.params.profile.code(),
@@ -342,8 +371,25 @@ impl Machine {
             beam: console.beam,
             output: console.sound,
             disc: console.disc,
+            vmu_1_1: vmu(0, 0),
+            vmu_1_2: vmu(0, 1),
+            vmu_2_1: vmu(1, 0),
+            vmu_2_2: vmu(1, 1),
+            vmu_3_1: vmu(2, 0),
+            vmu_3_2: vmu(2, 1),
+            vmu_4_1: vmu(3, 0),
+            vmu_4_2: vmu(3, 1),
         }
     }
+}
+
+fn vmu_states(s: &Scalars) -> [[Option<VmuState>; 2]; 4] {
+    [
+        [s.vmu_1_1, s.vmu_1_2],
+        [s.vmu_2_1, s.vmu_2_2],
+        [s.vmu_3_1, s.vmu_3_2],
+        [s.vmu_4_1, s.vmu_4_2],
+    ]
 }
 
 /// The board of a state, when its chips can be in it.
@@ -408,17 +454,35 @@ impl Stateful for Machine {
         console.schedule = s.board.schedule;
         console.motion = console.board.drive.motion();
         console.ports = [s.port_1, s.port_2, s.port_3, s.port_4];
+        let saved_vmus = vmu_states(s);
+        for (dst_port, src_port) in console.vmus.iter_mut().zip(saved_vmus) {
+            for (dst, src) in dst_port.iter_mut().zip(src_port) {
+                *dst = src.map(|state| {
+                    let Ok(unit) = Vmu::from_state(&state) else {
+                        unreachable!("the kernel validates a state before it loads it");
+                    };
+                    unit
+                });
+            }
+        }
         console.now = s.board.next;
         console.touched = false;
         console.beam = s.beam;
         console.sound = s.output;
         console.disc = s.disc;
         console.pending.clear();
+        console.aux_audio.clear();
+        console.aux_collect = false;
         self.due = console.due(&self.chip);
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         board_of(s)?;
+        let vmus_valid = vmu_states(s)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .all(|vmu| vmu.is_valid());
         let BoardScalars {
             model, next, step, ..
         } = s.board;
@@ -427,6 +491,7 @@ impl Stateful for Machine {
             && step % CORE == 0
             && step <= next
             && s.disc.is_valid(params.discs())
+            && vmus_valid
         {
             Ok(())
         } else {
@@ -436,6 +501,11 @@ impl Stateful for Machine {
 
     fn validate_cut(s: &Scalars, params: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, params)?;
+        let vmus_at_cut = vmu_states(s)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .all(|vmu| vmu.is_valid_at(cut.edge));
         let ahead = s.board.next.checked_sub(cut.edge);
         if DcTimebase.is_live(cut)
             && cut.edge % CORE == 0
@@ -443,6 +513,7 @@ impl Stateful for Machine {
             && s.board.schedule.is_valid(cut.edge)
             && s.beam.is_valid(s.board.schedule.raster)
             && s.output.is_valid(cut.edge)
+            && vmus_at_cut
         {
             Ok(())
         } else {
@@ -455,6 +526,11 @@ impl Stateful for Machine {
         f(&memory.main);
         f(&memory.texture);
         f(&memory.sound);
+        for port in &memory.vmu_flash {
+            for block in port {
+                f(block);
+            }
+        }
         f(&memory.flash);
     }
 
@@ -463,6 +539,11 @@ impl Stateful for Machine {
         f(&mut memory.main);
         f(&mut memory.texture);
         f(&mut memory.sound);
+        for port in &mut memory.vmu_flash {
+            for block in port {
+                f(block);
+            }
+        }
         f(&mut memory.flash);
     }
 

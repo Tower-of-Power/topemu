@@ -51,8 +51,10 @@
 //! 7. **Maple.** A device answers when the request has been sent. The reply is
 //!    in memory at that moment, and the transfer goes on after the time the
 //!    reply takes. A port that does not answer gets its word when the time-out
-//!    is over. The two patterns around a frame count no time. (`choice`,
-//!    U-5271)
+//!    is over. The two patterns around a frame count no time. A controller
+//!    reports its occupied expansion sockets (`0..2`) in the sender address of
+//!    its replies and routes sub-device frames to any docked Visual Memory Unit
+//!    (`MPL-05`, `MPL-06`, `MPL-07`, `ADR-0078`). (`choice`, U-5271)
 //! 8. **Clock ratios.** The processor keeps the ratios 1, 1/2 and 1/4 of its
 //!    core, bus and module clock, whatever FRQCR says. The standby modes act
 //!    like sleep. (simplification)
@@ -125,15 +127,15 @@ pub mod run;
 mod schedule;
 pub mod state;
 
-pub use machine::{BuildError, Halt, Machine, Setup};
+pub use machine::{BuildError, Halt, Machine, Setup, VmuError, VmuMount};
 pub use run::{Dc, DcExt, HostError, PowerOnError};
 pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language, firmware};
 pub use top_disc::{DiscSet, LidAction, LidError};
-pub use top_maple::ControllerCondition;
+pub use top_maple::{ControllerCondition, VMU_FLASH_LEN, Vmu, VmuButtons};
 
 /// Behaviour of the machine as saved states see it. A change that a state
 /// could notice is a new epoch.
-pub const BEHAVIOUR_EPOCH: u16 = 9;
+pub const BEHAVIOUR_EPOCH: u16 = 10;
 /// Machine tag of saved states (ADR-0060 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"DCST";
 /// Order of events on one tick (ADR-0060 §4). A change is a new revision.

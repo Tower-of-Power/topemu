@@ -11,7 +11,9 @@ description = "Sega Maple bus frames and peripheral devices for TopEmu"
 workspace = true
 
 [dependencies]
+top-bus = { path = "../top-bus" }
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 
 [package.metadata.top-arch]
 layer = "chip"

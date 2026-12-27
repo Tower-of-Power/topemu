@@ -64,6 +64,11 @@ impl Reply {
         command: Command::FunctionNotSupported,
         words: 0,
     };
+    /// Ask the host to resend a malformed request.
+    pub const RESEND: Self = Self {
+        command: Command::RequestResend,
+        words: 0,
+    };
 }
 
 /// A Maple device: a main device on a port or a sub-device in a socket.

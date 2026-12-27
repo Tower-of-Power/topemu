@@ -4,7 +4,7 @@
 use core::num::NonZeroU64;
 
 use top_bus::DevicePath;
-use top_bus::av::{Field, FieldWriter, FrameSink};
+use top_bus::av::{AuxSink, Field, FieldWriter, FrameSink};
 use top_bus::work::Workers;
 use top_core::run::RunMark;
 use top_core::{
@@ -12,12 +12,12 @@ use top_core::{
     RunOutcome, System, TableKind,
 };
 use top_disc::{LidAction, LidError};
-use top_maple::ControllerCondition;
+use top_maple::{ControllerCondition, VmuButtons};
 use top_state::file::{self, Directory, LoadReport, MediaPolicy};
 use top_state::{Scratch, Slot, StateError, Synced};
 use top_time::{DcTimebase, DomainId, Time};
 
-use crate::machine::{BuildError, Caller, Halt, Machine, Setup};
+use crate::machine::{BuildError, Caller, Halt, Machine, Setup, VmuError, VmuMount};
 use crate::output;
 use crate::state::{Scalars, TABLE};
 
@@ -40,14 +40,25 @@ pub enum PowerOnError {
 /// Why the machine did not take what the host asked for. Nothing changed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HostError {
-    /// The path is not one of the four ports.
+    /// The path is not a valid controller port or expansion socket.
     Path,
+    /// A VMU flash image had the wrong byte length.
+    FlashSize(usize),
     State(StateError),
 }
 
 impl From<StateError> for HostError {
     fn from(error: StateError) -> Self {
         Self::State(error)
+    }
+}
+
+impl From<VmuError> for HostError {
+    fn from(error: VmuError) -> Self {
+        match error {
+            VmuError::Socket => Self::Path,
+            VmuError::FlashSize(size) => Self::FlashSize(size),
+        }
     }
 }
 
@@ -101,16 +112,26 @@ impl<X: Exec> Caller for Pass<'_, '_, X> {
     }
 }
 
+struct RunSinks<'a, F, A> {
+    frame: &'a mut F,
+    aux: &'a mut A,
+    collect_aux: bool,
+}
+
 /// Runs the machine to the exclusive target of the pass, or to an instruction
 /// that is not there, or to where the host cannot read the disc (crate notes 15
 /// and 17).
-fn execute<X: Exec>(
+fn execute<X: Exec, F: FrameSink, A: AuxSink>(
     machine: &mut Machine,
     exec: &mut Execution<'_, X>,
-    sink: &mut impl FrameSink,
+    sinks: &mut RunSinks<'_, F, A>,
 ) -> Result<(), (Time, RunFault)> {
     let target = Time::dc(exec.target());
-    let result = machine.run(target, sink, &mut Pass(exec));
+    let result = if sinks.collect_aux {
+        machine.run_with_aux(target, sinks.frame, sinks.aux, &mut Pass(exec))
+    } else {
+        machine.run(target, sinks.frame, &mut Pass(exec))
+    };
     match result {
         Ok(()) => Ok(()),
         Err(Halt::Unimplemented(_)) => Err((
@@ -157,7 +178,14 @@ impl Composition for Dc {
         _: u64,
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
-        execute(machine, exec, &mut ())
+        let mut frame = ();
+        let mut aux = ();
+        let mut sinks = RunSinks {
+            frame: &mut frame,
+            aux: &mut aux,
+            collect_aux: false,
+        };
+        execute(machine, exec, &mut sinks)
     }
 
     fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
@@ -188,6 +216,24 @@ pub trait DcExt {
         input: Option<ControllerCondition>,
     ) -> Result<(), HostError>;
 
+    /// Attaches, replaces or detaches a Visual Memory Unit in a controller
+    /// expansion socket (`DevicePath { port: 0..4, sockets: [1..=2, 0, 0] }`).
+    ///
+    /// # Errors
+    /// Refuses a non-socket path, a wrong-sized flash image, or a provisional
+    /// machine.
+    fn dc_set_vmu(&mut self, path: DevicePath, mount: VmuMount<'_>) -> Result<(), HostError>;
+
+    /// Sets the active-low buttons of the docked Visual Memory Unit at `path`.
+    ///
+    /// # Errors
+    /// Refuses a non-socket path, an empty socket, or a provisional machine.
+    fn dc_set_vmu_buttons(
+        &mut self,
+        path: DevicePath,
+        buttons: VmuButtons,
+    ) -> Result<(), HostError>;
+
     /// Does one thing to the lid or the disc under it (crate note 16).
     ///
     /// # Errors
@@ -204,6 +250,19 @@ pub trait DcExt {
         target: Time,
         recovery: &mut Slot<Machine>,
         output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// Same as [`Self::run_dc_with_output`], plus canonical auxiliary-part
+    /// screens and mono speaker PCM into `aux` (`ADR-0078`).
+    fn run_dc_with_aux<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        aux: &mut impl AuxSink,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
@@ -253,6 +312,71 @@ pub trait DcExt {
     ) -> Result<LoadReport, file::Error>;
 }
 
+fn vmu_slot(path: DevicePath) -> Option<(usize, usize)> {
+    if path.port < PORTS
+        && (1..=2).contains(&path.sockets[0])
+        && path.sockets[1] == 0
+        && path.sockets[2] == 0
+    {
+        Some((path.port as usize, usize::from(path.sockets[0] - 1)))
+    } else {
+        None
+    }
+}
+
+fn run_dc_inner<X: Exec, F: FrameSink, A: AuxSink>(
+    system: &mut System<Dc>,
+    exec: &mut X,
+    target: Time,
+    recovery: &mut Slot<Machine>,
+    sinks: &mut RunSinks<'_, F, A>,
+) -> RunOutcome<<X::Obs as Observer>::Reason>
+where
+    X::Obs: Rewind,
+{
+    let from = system.cut();
+    let Some(target) = Dc::normalize_target(system.machine(), target) else {
+        return RunOutcome::InvalidTarget;
+    };
+    if DcTimebase.reference_bounds(from, target).is_none() {
+        return RunOutcome::InvalidTarget;
+    }
+    if exec.stopping() {
+        return RunOutcome::InvalidPolicy;
+    }
+    if let Err(error) = system
+        .state()
+        .canonical()
+        .and_then(|()| recovery.check(system.state()))
+    {
+        return RunOutcome::StateError(error);
+    }
+    if from == target {
+        return RunOutcome::Reached(from);
+    }
+    if let Err(error) = system.save(recovery) {
+        return RunOutcome::StateError(error);
+    }
+    let entry = RunMark::take(exec);
+    let mut access = system.access(&owner::KEY);
+    let mut pass = access.begin_pass();
+    let mut run = Execution::new_reference(exec, target, &TABLE);
+    let fault = match execute(pass.machine_mut(), &mut run, sinks) {
+        Ok(()) => {
+            pass.commit(target);
+            return RunOutcome::Reached(target);
+        }
+        Err(fault) => fault,
+    };
+    match access.retain_fault_prefix(exec, &TABLE, recovery, &entry, from, fault) {
+        Ok((cut, RunFault::UnknownHardware(evidence))) => {
+            RunOutcome::UnknownHardware { cut, evidence }
+        }
+        Ok((cut, RunFault::Media(fault))) => RunOutcome::MediaFault { cut, fault },
+        Err(error) => RunOutcome::StateError(error),
+    }
+}
+
 impl DcExt for System<Dc> {
     fn dc_set_controller(
         &mut self,
@@ -265,6 +389,34 @@ impl DcExt for System<Dc> {
         self.access(&owner::KEY).admit(|machine| {
             machine.set_controller(path.port as usize, input);
             Ok(())
+        })
+    }
+
+    fn dc_set_vmu(&mut self, path: DevicePath, mount: VmuMount<'_>) -> Result<(), HostError> {
+        let Some((port, socket)) = vmu_slot(path) else {
+            return Err(HostError::Path);
+        };
+        self.access(&owner::KEY).admit(|machine| {
+            machine
+                .set_vmu(port, socket, mount)
+                .map_err(HostError::from)
+        })
+    }
+
+    fn dc_set_vmu_buttons(
+        &mut self,
+        path: DevicePath,
+        buttons: VmuButtons,
+    ) -> Result<(), HostError> {
+        let Some((port, socket)) = vmu_slot(path) else {
+            return Err(HostError::Path);
+        };
+        self.access(&owner::KEY).admit(|machine| {
+            if machine.set_vmu_buttons(port, socket, buttons) {
+                Ok(())
+            } else {
+                Err(HostError::Path)
+            }
         })
     }
 
@@ -283,47 +435,32 @@ impl DcExt for System<Dc> {
     where
         X::Obs: Rewind,
     {
-        let from = self.cut();
-        let Some(target) = Dc::normalize_target(self.machine(), target) else {
-            return RunOutcome::InvalidTarget;
+        let mut aux = ();
+        let mut sinks = RunSinks {
+            frame: output,
+            aux: &mut aux,
+            collect_aux: false,
         };
-        if DcTimebase.reference_bounds(from, target).is_none() {
-            return RunOutcome::InvalidTarget;
-        }
-        if exec.stopping() {
-            return RunOutcome::InvalidPolicy;
-        }
-        if let Err(error) = self
-            .state()
-            .canonical()
-            .and_then(|()| recovery.check(self.state()))
-        {
-            return RunOutcome::StateError(error);
-        }
-        if from == target {
-            return RunOutcome::Reached(from);
-        }
-        if let Err(error) = self.save(recovery) {
-            return RunOutcome::StateError(error);
-        }
-        let entry = RunMark::take(exec);
-        let mut access = self.access(&owner::KEY);
-        let mut pass = access.begin_pass();
-        let mut run = Execution::new_reference(exec, target, &TABLE);
-        let fault = match execute(pass.machine_mut(), &mut run, output) {
-            Ok(()) => {
-                pass.commit(target);
-                return RunOutcome::Reached(target);
-            }
-            Err(fault) => fault,
+        run_dc_inner(self, exec, target, recovery, &mut sinks)
+    }
+
+    fn run_dc_with_aux<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        aux: &mut impl AuxSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let mut sinks = RunSinks {
+            frame: output,
+            aux,
+            collect_aux: true,
         };
-        match access.retain_fault_prefix(exec, &TABLE, recovery, &entry, from, fault) {
-            Ok((cut, RunFault::UnknownHardware(evidence))) => {
-                RunOutcome::UnknownHardware { cut, evidence }
-            }
-            Ok((cut, RunFault::Media(fault))) => RunOutcome::MediaFault { cut, fault },
-            Err(error) => RunOutcome::StateError(error),
-        }
+        run_dc_inner(self, exec, target, recovery, &mut sinks)
     }
 
     fn dc_field_candidate(&self) -> Option<Time> {

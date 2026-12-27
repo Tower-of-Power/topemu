@@ -211,6 +211,47 @@ fn aica_filter_history_survives_save_and_restore() {
 }
 
 #[test]
+fn vmu_scalars_and_validation_survive_save_and_restore() {
+    use top_bus::DevicePath;
+    use top_bus::av::AuxPart;
+    use top_maple::VmuButtons;
+    use top_maple::vmu::State as VmuState;
+
+    use crate::VmuMount;
+
+    let mut dc = machine(ConsoleProfile::default(), 0x1B, 0);
+    dc.set_controller(0, Some(top_maple::ControllerCondition::idle()));
+    dc.set_vmu(0, 0, VmuMount::Formatted).unwrap();
+    assert!(dc.set_vmu_buttons(0, 0, VmuButtons(!(VmuButtons::A | VmuButtons::UP))));
+
+    let cut = Time::dc(Machine::normalize(20 * SAMPLE));
+    dc.run_until(cut).unwrap();
+    let path = DevicePath {
+        port: 0,
+        sockets: [1, 0, 0],
+    };
+    let expected_screen = dc.vmu(0, 0).unwrap().screen(path).digest().unwrap();
+    let saved = dc.scalars();
+    Machine::validate_cut(&saved, dc.config(), cut).unwrap();
+
+    // A VMU scalar whose `at` disagrees with the cut must be refused.
+    let mut wrong_cut = saved;
+    wrong_cut.vmu_1_1 = Some(VmuState::power_on(0, CivilTime::Y2000));
+    assert!(Machine::validate_cut(&wrong_cut, dc.config(), cut).is_err());
+
+    // Detach, restore scalars, and verify the VMU returns identically.
+    dc.set_vmu(0, 0, VmuMount::Empty).unwrap();
+    assert!(dc.vmu(0, 0).is_none());
+    dc.load_scalars(&saved);
+    let restored = dc.vmu(0, 0).unwrap();
+    assert_eq!(
+        restored.buttons(),
+        VmuButtons(!(VmuButtons::A | VmuButtons::UP) | 0xC0)
+    );
+    assert_eq!(restored.screen(path).digest(), Some(expected_screen));
+}
+
+#[test]
 fn an_impossible_state_is_refused() {
     let machine = stock();
     let check = |cut, change: fn(&mut Scalars)| {

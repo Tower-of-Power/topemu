@@ -15,7 +15,8 @@
 //! system chip crate; this crate holds what travels: the table entry and
 //! frame codec ([`frame`]), the function codes and the device status block
 //! ([`function`]), the device contract with the controller condition
-//! ([`device`]), and the standard controller ([`controller`]).
+//! ([`device`]), the standard controller ([`controller`]), and the
+//! protocol-level Visual Memory Unit ([`vmu`]).
 //!
 //! ## Frame format
 //!
@@ -34,7 +35,8 @@
 //! and one bit per expansion socket in bits 4..0. The host's address is the
 //! port number with bits 5..0 clear. Official \[2] §3.2.3 figs. 3-4 to 3-7.
 //!
-//! Codes 1–14 and error codes `FE` to `FB` follow \[2] §§6.1–2 (official).
+//! Codes 1–14 and error codes `FE` to `FA` follow \[2] §§6.1–2 (official) and
+//! US VMU firmware observations \[7] (`FA` LCD error).
 //! Command 13 (`0D`) is missing from \[3]. It asks for the result of the
 //! last storage operation at the specified partition and block. The device
 //! acknowledges success or returns a file error (\[2] §6.1.13 and FT1
@@ -62,14 +64,16 @@
 //!
 //! ## Known unknowns
 //!
-//! - U-5270: whether a protocol-level memory unit is indistinguishable from
-//!   the real unit, whose replies may come from its own firmware.
+//! - U-5270: protocol-level memory unit vs docked LC86K87 firmware details
+//!   (resolved for US v1.05 firmware; preserved by deferred block-write
+//!   completion on command 13).
 //! - U-5271: frame duration on the wire, reply latency, and what happens
 //!   when a transfer started at vertical blank runs past the next one.
 //! - U-5272: the condition formats of the special controllers (fishing
 //!   controller, maracas controller, twin stick).
 //! - U-5274: byte order of two status fields, the free status, and replies
 //!   to malformed requests.
+//! - U-5275: flash-programming busy interval after a VMU phase acknowledge.
 //!
 //! ## References
 //!
@@ -80,14 +84,21 @@
 //!    *Function Type Specifications* FT0–FT9, respectively revisions 0.90,
 //!    0.80, 0.81, 0.80, 1.00, 0.75, 0.90, 0.85, 0.80 and 0.91.
 //! 3. Marcus Comstedt, "Dreamcast Programming: Maple bus",
-//!    <https://mc.pp.se/dc/maplebus.html> and the controller page
-//!    <https://mc.pp.se/dc/controller.html>.
+//!    <https://mc.pp.se/dc/maplebus.html>, the controller page
+//!    <https://mc.pp.se/dc/controller.html>, and the VMU flash page
+//!    <https://mc.pp.se/dc/vms/flashmem.html>.
 //! 4. `KallistiOS` at `bc311e9a9c470a6c61df24e86e1465867d629c6d`,
-//!    `kernel/arch/dreamcast/include/dc/maple.h:134–181,269–275`.
+//!    `kernel/arch/dreamcast/include/dc/maple.h:134–181,269–275`,
+//!    `kernel/arch/dreamcast/hardware/maple/vmu.c:346–419`, and
+//!    `kernel/arch/dreamcast/include/dc/maple/vmu.h:405–465`.
 //! 5. Sega, *Function Type Specifications FT0: Controller Function*,
 //!    revision 0.90, developer documentation.
 //! 6. Sega, *Maple Bus 1.0 Peripheral Hardware Specifications: Dreamcast
 //!    Controller*, revision 1.00, 21 May 1998, developer documentation.
+//! 7. `gyrovorbis/vmu-bios-disassembly` at
+//!    `33343542c051ec85c93835fc770c02b55c42a527`, `american_v1.05.s`
+//!    (US VMU BIOS v1.05 analysis, MD5 `322054c6d7b7ea5fd0388eee7b636fb0`,
+//!    summarised in `docs/research/dc/maple.md`).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -96,8 +107,13 @@ pub mod controller;
 pub mod device;
 pub mod frame;
 pub mod function;
+pub mod vmu;
 
 pub use controller::Controller;
 pub use device::{ControllerCondition, Device, Reply};
 pub use frame::{Address, Command, Header, MAX_PAYLOAD_WORDS, TableEntry, TablePattern};
 pub use function::{DeviceInfo, FunctionSet};
+pub use vmu::{
+    Buttons as VmuButtons, FLASH_LEN as VMU_FLASH_LEN, FlashStorage as VmuFlash,
+    SCREEN_DESC as VMU_SCREEN_DESC, State as VmuState, Vmu, format_default_flash,
+};

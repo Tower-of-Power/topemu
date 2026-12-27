@@ -15,3 +15,5 @@
 4443444b 1 dcff457bd798d4cb
 # AICA v2: per-slot two-pole low-pass filter history and fractional carry.
 44434149 2 4065e416fbeed9e4
+# Maple VMU v1: protocol-level Visual Memory Unit state on expansion sockets [5, p, s, 0].
+4443564d 1 6cc32441ae8f3341

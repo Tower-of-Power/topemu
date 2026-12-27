@@ -1,0 +1,555 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Protocol-level Visual Memory Unit (`FT1` storage, `FT2` LCD, `FT3` clock,
+//! buttons and buzzer, and `ADR-0078` `AuxPart` contract).
+
+use top_bus::DevicePath;
+use top_bus::av::{AuxAudioBuffer, AuxPart, AuxPixelFormat, AuxRotation, AuxScreenRef};
+use top_maple::frame::{Command, MAX_PAYLOAD_WORDS};
+use top_maple::function::FunctionSet;
+use top_maple::vmu::{
+    AUDIO_RATE, BLOCK_BYTES, Buttons, ERR_BLOCK, ERR_LENGTH, ERR_PARTITION, ERR_PHASE, FLASH_LEN,
+    ICON_FLASH, LCD_BYTES, LCD_DEFINITION, PHASE_BYTES, SCREEN_DESC, STORAGE_DEFINITION, State,
+    TIMER_DEFINITION, Vmu, format_default_flash,
+};
+use top_state::{Pod, StateError};
+use top_time::DcTimebase;
+use top_time::civil::{Civil, CivilTime};
+
+const VMU_PATH: DevicePath = DevicePath {
+    port: 0,
+    sockets: [1, 0, 0],
+};
+
+fn ft1() -> u32 {
+    FunctionSet::STORAGE.to_wire()
+}
+
+fn ft2() -> u32 {
+    FunctionSet::LCD.to_wire()
+}
+
+fn ft3() -> u32 {
+    FunctionSet::TIMER.to_wire()
+}
+
+fn location(partition: u8, phase: u8, block: u16) -> u32 {
+    let [hi, lo] = block.to_be_bytes();
+    u32::from_le_bytes([partition, phase, hi, lo])
+}
+
+fn ask(vmu: &mut Vmu, flash: &mut [u8], command: Command, payload: &[u32]) -> (Command, Vec<u32>) {
+    let mut out = [0u32; MAX_PAYLOAD_WORDS];
+    let reply = vmu.request_with_flash(command.to_byte(), payload, &mut out, flash);
+    (reply.command, out[..usize::from(reply.words)].to_vec())
+}
+
+fn words_to_bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+fn running_vmu() -> (Vmu, Vec<u8>) {
+    let mut vmu = Vmu::power_on(0, CivilTime::Y2000);
+    let mut flash = vec![0u8; FLASH_LEN];
+    assert!(format_default_flash(flash.as_mut_slice()));
+    let (cmd, _) = ask(&mut vmu, &mut flash, Command::DeviceRequest, &[]);
+    assert_eq!(cmd, Command::DeviceStatus);
+    (vmu, flash)
+}
+
+#[test]
+fn device_status_all_status_and_lifecycle() {
+    let mut vmu = Vmu::power_on(0, CivilTime::Y2000);
+    let mut flash = vec![0u8; FLASH_LEN];
+    for cmd in [
+        Command::AllStatusRequest,
+        Command::DeviceReset,
+        Command::DeviceKill,
+        Command::GetCondition,
+        Command::GetMediaInfo,
+    ] {
+        let (reply, data) = ask(&mut vmu, &mut flash, cmd, &[ft3()]);
+        assert_eq!((reply, data), (Command::NoResponse, Vec::new()));
+    }
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::DeviceRequest, &[0]).0,
+        Command::RequestResend
+    );
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::GetCondition, &[ft3()]).0,
+        Command::NoResponse
+    );
+
+    let (cmd, words) = ask(&mut vmu, &mut flash, Command::DeviceRequest, &[]);
+    assert_eq!(cmd, Command::DeviceStatus);
+    assert_eq!(words.len(), 28);
+    let bytes = words_to_bytes(&words);
+    assert_eq!(bytes[0..4], [0x00, 0x00, 0x00, 0x0E]);
+    assert_eq!(bytes[4..8], TIMER_DEFINITION.to_be_bytes());
+    assert_eq!(bytes[8..12], LCD_DEFINITION.to_be_bytes());
+    assert_eq!(bytes[12..16], STORAGE_DEFINITION.to_be_bytes());
+    assert_eq!(bytes[16..18], [0xFF, 0x00]);
+    assert_eq!(&bytes[18..48], b"Visual Memory                 ");
+    assert!(bytes[48..108].starts_with(b"Produced By or Under License From SEGA ENTERPRISES,LTD."));
+    assert_eq!(bytes[108..112], [0x7C, 0x00, 0x82, 0x00]);
+
+    let (all_cmd, all_words) = ask(&mut vmu, &mut flash, Command::AllStatusRequest, &[]);
+    assert_eq!(all_cmd, Command::DeviceAllStatus);
+    assert_eq!(all_words.len(), 48);
+    assert_eq!(all_words[..28], words[..]);
+    let all_bytes = words_to_bytes(&all_words);
+    assert!(
+        all_bytes[112..].starts_with(b"Version 1.005,1999/10/26,315-6208-05,SEGA Visual Memory")
+    );
+
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::DeviceReset, &[]).0,
+        Command::DeviceReply
+    );
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::GetCondition, &[ft3()]).0,
+        Command::NoResponse
+    );
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::DeviceRequest, &[]).0,
+        Command::DeviceStatus
+    );
+
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::DeviceKill, &[]).0,
+        Command::DeviceReply
+    );
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::DeviceRequest, &[]).0,
+        Command::NoResponse
+    );
+    vmu.port_reset();
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::DeviceRequest, &[]).0,
+        Command::DeviceStatus
+    );
+}
+
+#[test]
+fn ft1_media_info_reads_formatted_root_and_defaults() {
+    let (mut vmu, mut flash) = running_vmu();
+    let (cmd, words) = ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft1(), 0]);
+    assert_eq!(cmd, Command::DataTransfer);
+    assert_eq!(words.len(), 7);
+    let bytes = words_to_bytes(&words);
+    assert_eq!(bytes[..4], [0x00, 0x00, 0x00, 0x02]);
+    let halfwords: Vec<u16> = bytes[4..]
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    assert_eq!(
+        halfwords,
+        vec![255, 0, 255, 254, 1, 253, 13, 0, 200, 31, 0, 128]
+    );
+
+    let root = 255 * BLOCK_BYTES;
+    flash[root + 0x50..root + 0x52].copy_from_slice(&196u16.to_le_bytes());
+    let (cmd, words) = ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft1(), 0]);
+    assert_eq!(cmd, Command::DataTransfer);
+    let bytes = words_to_bytes(&words);
+    assert_eq!(u16::from_le_bytes([bytes[4 + 16], bytes[4 + 17]]), 196);
+
+    flash[root] = 0x00;
+    let (cmd, words) = ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft1(), 0]);
+    assert_eq!(cmd, Command::DataTransfer);
+    let bytes = words_to_bytes(&words);
+    assert_eq!(u16::from_le_bytes([bytes[4 + 16], bytes[4 + 17]]), 200);
+
+    let (cmd, words) = ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft1(), 1]);
+    assert_eq!(cmd, Command::FileError);
+    assert_eq!(words, vec![u32::from_le_bytes([0, 0, 0, ERR_PARTITION])]);
+}
+
+#[test]
+fn ft1_four_phase_write_commits_only_on_command_13() {
+    let (mut vmu, mut flash) = running_vmu();
+    let block_num: u16 = 37;
+    let block_offset = usize::from(block_num) * BLOCK_BYTES;
+    let pattern: Vec<u8> = (0..BLOCK_BYTES)
+        .map(|index| u8::try_from((index * 13 + 7) & 0xFF).unwrap())
+        .collect();
+
+    for phase in 0..4u8 {
+        let mut payload = vec![ft1(), location(0, phase, block_num)];
+        let slice = &pattern[usize::from(phase) * PHASE_BYTES..][..PHASE_BYTES];
+        for chunk in slice.chunks_exact(4) {
+            payload.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+        let (cmd, words) = ask(&mut vmu, &mut flash, Command::BlockWrite, &payload);
+        assert_eq!((cmd, words), (Command::DeviceReply, Vec::new()));
+        assert_eq!(vmu.icons() & ICON_FLASH, ICON_FLASH);
+        assert!(
+            flash[block_offset..block_offset + BLOCK_BYTES]
+                .iter()
+                .all(|&byte| byte == 0),
+            "phase {phase} must not commit before command 13"
+        );
+    }
+
+    let final_loc = location(0, 4, block_num);
+    assert_eq!(final_loc.to_le_bytes(), [0x00, 0x04, 0x00, 0x25]);
+    let (cmd, words) = ask(
+        &mut vmu,
+        &mut flash,
+        Command::GetLastError,
+        &[ft1(), final_loc],
+    );
+    assert_eq!((cmd, words), (Command::DeviceReply, Vec::new()));
+    assert_eq!(vmu.icons() & ICON_FLASH, 0);
+    assert_eq!(
+        &flash[block_offset..block_offset + BLOCK_BYTES],
+        &pattern[..]
+    );
+
+    let read_loc = location(0, 0, block_num);
+    let (cmd, words) = ask(&mut vmu, &mut flash, Command::BlockRead, &[ft1(), read_loc]);
+    assert_eq!(cmd, Command::DataTransfer);
+    assert_eq!(words.len(), 130);
+    assert_eq!(words[0], ft1());
+    assert_eq!(words[1], read_loc);
+    assert_eq!(words_to_bytes(&words[2..]), pattern);
+}
+
+#[test]
+fn ft1_write_errors_and_interleaved_queries_preserve_flash() {
+    let (mut vmu, mut flash) = running_vmu();
+    let block_num: u16 = 37;
+    let block_offset = usize::from(block_num) * BLOCK_BYTES;
+    flash[block_offset..block_offset + BLOCK_BYTES].fill(0xA5);
+    let original = flash[block_offset..block_offset + BLOCK_BYTES].to_vec();
+    let final_loc = location(0, 4, block_num);
+
+    // Out-of-order phase: phase 0 then phase 2 acks, then Command 13 reports ERR_PHASE.
+    let mut bad = vec![ft1(), location(0, 0, block_num)];
+    bad.extend([0xDEAD_BEEF_u32; 32]);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
+        Command::DeviceReply
+    );
+    bad[1] = location(0, 2, block_num);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
+        Command::DeviceReply
+    );
+    let (cmd, words) = ask(
+        &mut vmu,
+        &mut flash,
+        Command::GetLastError,
+        &[ft1(), final_loc],
+    );
+    assert_eq!(cmd, Command::FileError);
+    assert_eq!(words, vec![u32::from_le_bytes([0, 0, 0, ERR_PHASE])]);
+    assert_eq!(flash[block_offset..block_offset + BLOCK_BYTES], original);
+
+    // Interleaving GetMediaInfo resets expected_phase, causing later phases to fail.
+    bad[1] = location(0, 0, block_num);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
+        Command::DeviceReply
+    );
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft1(), 0]).0,
+        Command::DataTransfer
+    );
+    bad[1] = location(0, 1, block_num);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
+        Command::DeviceReply
+    );
+    let (cmd, words) = ask(
+        &mut vmu,
+        &mut flash,
+        Command::GetLastError,
+        &[ft1(), final_loc],
+    );
+    assert_eq!(cmd, Command::FileError);
+    assert_ne!(words[0].to_le_bytes()[3] & ERR_PHASE, 0);
+
+    // Block change mid-write flags ERR_BLOCK; bad BlockRead reports all bad bits.
+    bad[1] = location(0, 0, 10);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
+        Command::DeviceReply
+    );
+    bad[1] = location(0, 1, 11);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &bad).0,
+        Command::DeviceReply
+    );
+    let (cmd, words) = ask(
+        &mut vmu,
+        &mut flash,
+        Command::GetLastError,
+        &[ft1(), location(0, 4, 11)],
+    );
+    assert_eq!(cmd, Command::FileError);
+    assert_ne!(words[0].to_le_bytes()[3] & ERR_BLOCK, 0);
+
+    let (cmd, words) = ask(
+        &mut vmu,
+        &mut flash,
+        Command::BlockRead,
+        &[ft1(), location(1, 2, 300)],
+    );
+    assert_eq!(cmd, Command::FileError);
+    assert_eq!(
+        words[0].to_le_bytes()[3],
+        ERR_PARTITION | ERR_PHASE | ERR_BLOCK
+    );
+}
+
+#[test]
+fn ft2_lcd_media_info_write_errors_and_aux1_screen() {
+    let (mut vmu, mut flash) = running_vmu();
+    let (cmd, words) = ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft2(), 0]);
+    assert_eq!(cmd, Command::DataTransfer);
+    assert_eq!(
+        words,
+        vec![ft2(), u32::from_le_bytes([0x2F, 0x1F, 0x10, 0x02])]
+    );
+
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockRead, &[ft2(), 0]).0,
+        Command::FunctionNotSupported
+    );
+
+    let (cmd, words) = ask(
+        &mut vmu,
+        &mut flash,
+        Command::BlockWrite,
+        &[ft2(), location(1, 1, 2), 0],
+    );
+    assert_eq!(cmd, Command::LcdError);
+    assert_eq!(
+        words[0].to_le_bytes()[3],
+        ERR_PARTITION | ERR_PHASE | ERR_BLOCK | ERR_LENGTH
+    );
+
+    let mut bitmap = [0u8; LCD_BYTES];
+    bitmap[0] = 0x80;
+    bitmap[LCD_BYTES - 1] = 0x01;
+    let mut payload = vec![ft2(), 0];
+    for chunk in bitmap.chunks_exact(4) {
+        payload.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &payload),
+        (Command::DeviceReply, Vec::new())
+    );
+    assert_eq!(vmu.lcd_raw(), &bitmap);
+
+    let screen: AuxScreenRef<'_> = vmu.screen(VMU_PATH);
+    assert_eq!(screen.desc, SCREEN_DESC);
+    assert_eq!(screen.desc.format, AuxPixelFormat::Mono);
+    assert_eq!(screen.desc.mounting, AuxRotation::R180);
+    assert!(screen.is_valid());
+    assert_eq!(screen.pixels[0], 1);
+    assert_eq!(screen.pixels[1], 0);
+    assert_eq!(screen.pixels[48 * 32 - 1], 1);
+    let before = screen.digest().unwrap();
+
+    vmu.port_reset();
+    let after = vmu.screen(VMU_PATH).digest().unwrap();
+    assert_ne!(before, after);
+    assert!(vmu.screen(VMU_PATH).pixels.iter().all(|&dot| dot == 0));
+}
+
+#[test]
+fn ft3_calendar_and_buttons() {
+    let (mut vmu, mut flash) = running_vmu();
+
+    vmu.set_buttons(Buttons(!(Buttons::UP | Buttons::A)));
+    let (cmd, words) = ask(&mut vmu, &mut flash, Command::GetCondition, &[ft3()]);
+    assert_eq!(cmd, Command::DataTransfer);
+    assert_eq!(
+        words,
+        vec![
+            ft3(),
+            u32::from_le_bytes([!(Buttons::UP | Buttons::A) | 0xC0, 0, 0, 0])
+        ]
+    );
+
+    let set_words = [
+        ft3(),
+        0,
+        u32::from_le_bytes([0xE8, 0x07, 2, 29]),
+        u32::from_le_bytes([23, 59, 58, 5]),
+    ];
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &set_words).0,
+        Command::DeviceReply
+    );
+    let bad_date = [
+        ft3(),
+        0,
+        u32::from_le_bytes([0xE8, 0x07, 2, 30]),
+        u32::from_le_bytes([0, 0, 0, 0]),
+    ];
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &bad_date).0,
+        Command::RequestResend
+    );
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockRead, &[ft3(), 1]).0,
+        Command::RequestResend
+    );
+
+    vmu.advance_to(VMU_PATH, 3 * DcTimebase::TICKS_PER_SECOND, &mut ());
+    let (cmd, words) = ask(&mut vmu, &mut flash, Command::BlockRead, &[ft3(), 0]);
+    assert_eq!(cmd, Command::DataTransfer);
+    assert_eq!(
+        words,
+        vec![
+            ft3(),
+            u32::from_le_bytes([0xE8, 0x07, 3, 1]),
+            u32::from_le_bytes([0, 0, 1, 0])
+        ]
+    );
+    assert_eq!(
+        vmu.calendar(),
+        CivilTime::from_civil(&Civil {
+            year: 2024,
+            month: 3,
+            day: 1,
+            weekday: 0,
+            hour: 0,
+            minute: 0,
+            second: 1,
+        })
+        .unwrap()
+    );
+}
+
+#[test]
+fn ft3_buzzer_pwm_is_split_and_rollback_invariant() {
+    let (vmu, mut flash) = running_vmu();
+    let start_tick = 100 * DcTimebase::HOST_SAMPLE;
+    let end_tick = start_tick + 600 * DcTimebase::HOST_SAMPLE;
+    let beep = u32::from_le_bytes([200, 100, 0, 0]);
+
+    let mut straight = vmu.clone();
+    straight.advance_to(VMU_PATH, start_tick, &mut ());
+    assert_eq!(
+        ask(
+            &mut straight,
+            &mut flash,
+            Command::SetCondition,
+            &[ft3(), beep]
+        )
+        .0,
+        Command::DeviceReply
+    );
+    assert!(straight.buzzer_active());
+    let mut straight_buf = AuxAudioBuffer::new();
+    straight.advance_to(VMU_PATH, end_tick, &mut straight_buf);
+    let mut straight_digest = Vec::new();
+    let mut sample_count = 0usize;
+    let mut saw_pos = false;
+    let mut saw_neg = false;
+    assert!(straight_buf.drain_ordered(|batch| {
+        assert_eq!(batch.path, VMU_PATH);
+        assert_eq!(batch.rate, AUDIO_RATE);
+        sample_count += batch.samples.len();
+        saw_pos |= batch.samples.iter().any(|&sample| sample > 0);
+        saw_neg |= batch.samples.iter().any(|&sample| sample < 0);
+        straight_digest.push((batch.first, batch.digest().unwrap()));
+    }));
+    assert_eq!(sample_count, 600);
+    assert!(saw_pos && saw_neg, "buzzer must oscillate symmetrically");
+
+    let mut split = vmu;
+    split.advance_to(VMU_PATH, start_tick, &mut ());
+    assert_eq!(
+        ask(
+            &mut split,
+            &mut flash,
+            Command::SetCondition,
+            &[ft3(), beep]
+        )
+        .0,
+        Command::DeviceReply
+    );
+    let mut split_buf = AuxAudioBuffer::new();
+    let mid = start_tick + 173 * DcTimebase::HOST_SAMPLE + 123_456;
+    split.advance_to(VMU_PATH, mid, &mut split_buf);
+    let saved_state = *split.state();
+    let mark = split_buf.mark();
+    split.advance_to(VMU_PATH, mid + 95 * DcTimebase::HOST_SAMPLE, &mut split_buf);
+    split = Vmu::from_state(&saved_state).unwrap();
+    split_buf.resume(mark);
+    for step in [250, 411, 600] {
+        split.advance_to(
+            VMU_PATH,
+            start_tick + step * DcTimebase::HOST_SAMPLE,
+            &mut split_buf,
+        );
+    }
+    let mut split_digest = Vec::new();
+    assert!(split_buf.drain_ordered(|batch| {
+        split_digest.push((batch.first, batch.digest().unwrap()));
+    }));
+    assert_eq!(split_digest, straight_digest);
+    assert_eq!(split, straight);
+
+    assert_eq!(
+        ask(&mut split, &mut flash, Command::SetCondition, &[ft3(), 0]).0,
+        Command::DeviceReply
+    );
+    assert!(!split.buzzer_active());
+    let mut silent_buf = AuxAudioBuffer::new();
+    split.advance_to(
+        VMU_PATH,
+        end_tick + 100 * DcTimebase::HOST_SAMPLE,
+        &mut silent_buf,
+    );
+    assert!(silent_buf.is_empty());
+}
+
+#[test]
+fn state_pod_round_trip_and_invalid_state_rejection() {
+    struct Buf(Vec<u8>);
+    impl top_state::Put for Buf {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+
+    let (mut vmu, mut flash) = running_vmu();
+    let mut bitmap = [0u8; LCD_BYTES];
+    bitmap[5] = 0xAA;
+    let mut payload = vec![ft2(), 0];
+    for chunk in bitmap.chunks_exact(4) {
+        payload.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::BlockWrite, &payload).0,
+        Command::DeviceReply
+    );
+    vmu.advance_to(VMU_PATH, 123_456_789, &mut ());
+
+    let original = *vmu.state();
+    let mut encoded = Buf(Vec::new());
+    original.put_file(&mut encoded);
+    assert_eq!(encoded.0.len(), State::FILE_LEN);
+    let mut decoded = State::default();
+    let mut cursor = encoded.0.as_slice();
+    decoded.get_file(&mut cursor).unwrap();
+    assert!(cursor.is_empty());
+    assert_eq!(decoded, original);
+    assert_eq!(Vmu::from_state(&decoded).unwrap(), vmu);
+
+    assert!(original.is_valid_at(123_456_789));
+    assert!(!original.is_valid_at(123_456_790));
+
+    let mut bad_state = encoded.0.clone();
+    // Field 3 (next_sample) begins at byte 30 after fields 1 (7+1) and 2 (7+8) plus its 7-byte header.
+    bad_state[37] ^= 0x01;
+    let mut corrupt = State::default();
+    let mut cursor = bad_state.as_slice();
+    corrupt.get_file(&mut cursor).unwrap();
+    assert_eq!(Vmu::from_state(&corrupt), Err(StateError::InvalidScalar));
+}
