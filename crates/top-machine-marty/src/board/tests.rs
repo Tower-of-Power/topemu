@@ -17,6 +17,7 @@ pub fn snapshot(board: &Board) -> Snapshot {
     let Board {
         now,
         wake: _,
+        enhancements,
         bus,
         memory,
         system,
@@ -36,7 +37,7 @@ pub fn snapshot(board: &Board) -> Snapshot {
         rtc,
     } = board;
     let core = format!(
-        "{now} {bus:?} {:?} {:?} {interrupts:?} {channels:?} {interval:?} {dma:?} {:?} {:?}",
+        "{now} {enhancements:?} {bus:?} {:?} {:?} {interrupts:?} {channels:?} {interval:?} {dma:?} {:?} {:?}",
         memory.latches,
         system.state,
         mixer.state(),
