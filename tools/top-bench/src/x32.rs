@@ -317,6 +317,27 @@ fn restore(s: &mut Session, depth: u32) -> Value {
         "speculative_amortized_restore_ns_per_field":load_ns})
 }
 
+// The cooperative profile has no debugger. Report unavailable timings as
+// null without hiding a failed attach on sessions that advertise a probe.
+fn debugger_timings(session: &mut Session) -> (Option<u128>, Option<u128>) {
+    if !session.caps().probe {
+        return (None, None);
+    }
+    let timer = Instant::now();
+    let rule = top_host_api::Probe::set_rule(
+        session,
+        top_host_api::Rule {
+            source: top_session::SH_MASTER,
+            selector: top_host_api::RuleSelector::Instruction { pc: 0xffff_fffe },
+        },
+    )
+    .unwrap();
+    let attach_ns = timer.elapsed().as_nanos();
+    let timer = Instant::now();
+    top_host_api::Probe::clear_rule(session, rule).unwrap();
+    (Some(attach_ns), Some(timer.elapsed().as_nanos()))
+}
+
 #[allow(clippy::too_many_lines)] // Keep the READY/DONE boundary visible in one function.
 fn run() {
     let args: Vec<_> = env::args().collect();
@@ -444,19 +465,7 @@ fn run() {
             retirements[1]
         );
     }
-    let timer = Instant::now();
-    let rule = top_host_api::Probe::set_rule(
-        &mut session,
-        top_host_api::Rule {
-            source: top_session::SH_MASTER,
-            selector: top_host_api::RuleSelector::Instruction { pc: 0xffff_fffe },
-        },
-    )
-    .unwrap();
-    let attach_ns = timer.elapsed().as_nanos();
-    let timer = Instant::now();
-    top_host_api::Probe::clear_rule(&mut session, rule).unwrap();
-    let detach_ns = timer.elapsed().as_nanos();
+    let (attach_ns, detach_ns) = debugger_timings(&mut session);
     let mut report = json!({"row":row,"identities_sha1":identities,"profile":if PEER {"S32xPeer/unwired/default-board/default-hacks/empty-tmss/instance-1"} else {"S32x/unwired/default-board/default-hacks/empty-tmss/instance-1"},
         "input_movie": if matches!(row.as_str(), "brutal" | "virtua-racing") {"empty (attract)"} else {"Start 600/602; A 660/662,690/692"},
         "warmup_fields":warmup,"fields":fields,"start":start,"end":session.cut().edge,
@@ -511,6 +520,15 @@ fn main() {
         return;
     }
     run();
+}
+
+#[test]
+fn debugger_timings_follow_the_session_capability() {
+    let (mut session, _) = load("synthetic");
+    let probe = session.caps().probe;
+    let (attach, detach) = debugger_timings(&mut session);
+    assert_eq!(attach.is_some(), probe);
+    assert_eq!(detach.is_some(), probe);
 }
 
 #[cfg(all(test, feature = "x32-counted"))]
