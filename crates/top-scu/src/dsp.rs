@@ -249,15 +249,22 @@ impl DspState {
         self.executing() && !self.paused
     }
 
-    /// Value of the control port: flags and the program counter. The read
-    /// clears V and E, official \[1] pp. 51..52, so this is a bus read,
-    /// never a debugger peek. Reports EX clear while paused (R-07 consensus).
-    pub fn control_read(&mut self) -> u32 {
+    /// Value of the control port without clearing V and E, for passive
+    /// debugger inspection. Reports EX clear while paused (R-07 consensus).
+    #[must_use]
+    pub const fn control_peek(&self) -> u32 {
         let mut flags = self.flags & control::FLAGS;
         if self.paused {
             flags &= !control::EXECUTE;
         }
-        let value = flags | u32::from(self.pc);
+        flags | self.pc as u32
+    }
+
+    /// Value of the control port: flags and the program counter. The read
+    /// clears V and E, official \[1] pp. 51..52, so this is a bus read,
+    /// never a debugger peek. Reports EX clear while paused (R-07 consensus).
+    pub fn control_read(&mut self) -> u32 {
+        let value = self.control_peek();
         self.flags &= !(control::V | control::E);
         value
     }
@@ -318,6 +325,17 @@ impl DspState {
         self.data_address = self.data_address.wrapping_add(1);
     }
 
+    /// Passive read of the data RAM port without advancing the data address.
+    /// Returns all ones while the DSP is running (official \[1] p. 54, R-07 \[3]).
+    #[must_use]
+    pub fn data_port_peek(&self) -> u32 {
+        if self.running() {
+            return u32::MAX;
+        }
+        let (page, word) = self.data_cell();
+        self.data[page][word]
+    }
+
     /// Read of the data RAM port: returns the addressed word and advances
     /// the data address. Returns all ones without advancing the address while
     /// the DSP is running (official \[1] p. 54, R-07 \[3]).
@@ -325,9 +343,9 @@ impl DspState {
         if self.running() {
             return u32::MAX;
         }
-        let (page, word) = self.data_cell();
+        let value = self.data_port_peek();
         self.data_address = self.data_address.wrapping_add(1);
-        self.data[page][word]
+        value
     }
 
     fn data_cell(&self) -> (usize, usize) {

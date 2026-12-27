@@ -333,3 +333,19 @@ fn saturn_clock_codec_checks_dates_flags_lengths_and_optional_stamp() {
     commit(open(true).unwrap());
     assert_eq!(fs::read(dir.join(RAM)).unwrap(), [1]);
 }
+
+#[test]
+fn saturn_runtime_console_exposes_passive_probe_and_saturn_extension() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut console = start(temp.path(), host(NOW));
+    let core = console.core();
+    assert!(core.caps().probe);
+    let probe = core.probe().expect("Saturn runtime console exposes probe");
+    let ext = probe.saturn_ext().expect("SaturnProbeExt implemented");
+    let view = ext.saturn_view();
+    assert_eq!(view.at, Time::saturn(0));
+    assert!(!view.master.reset_held);
+    assert!(view.slave.reset_held);
+    assert!(view.sound_cpu.reset_held);
+    assert_eq!(ext.saturn_memory_regions().len(), 12);
+}
