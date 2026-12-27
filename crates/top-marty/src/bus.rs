@@ -10,7 +10,7 @@
 use top_state::{Pod, StateError};
 
 use crate::clock::CPU;
-use crate::map::{Location, Region};
+use crate::map::{Location, RamSize, Region};
 
 /// Clocks of a bus cycle without waits.
 const CYCLE: u64 = 2;
@@ -216,11 +216,11 @@ impl Bus {
         (!self.kept).then(|| now + clocks * CPU)
     }
 
-    /// Check a loaded state against the time of its machine.
+    /// Check a loaded state against the time and fitted RAM of its machine.
     ///
     /// # Errors
     /// No sequence of cycles leads to the state.
-    pub fn validate(&self, now: u64) -> Result<(), StateError> {
+    pub fn validate(&self, now: u64, ram: RamSize) -> Result<(), StateError> {
         let valid = self.refreshes <= now / REFRESH_PERIOD
             && self.free <= now.saturating_add(DMA_UNIT)
             && self.ready <= now.saturating_add(DMA_UNIT)
@@ -228,7 +228,7 @@ impl Bus {
             // An earlier unit was made.
             && self.next_unit().is_none_or(|unit| unit >= now)
             && (self.request || !self.kept)
-            && (self.row == NONE || self.row < 0x100_0000 >> ROW_BITS)
+            && (self.row == NONE || self.row < ram.bytes() >> ROW_BITS)
             && (self.next == NONE || self.next <= 0x100_0000);
         valid.then_some(()).ok_or(StateError::InvalidScalar)
     }

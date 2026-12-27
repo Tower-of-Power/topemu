@@ -124,6 +124,23 @@ fn the_cd_fills_main_memory() {
 }
 
 #[test]
+fn dma_crosses_into_the_card_only_when_fitted() {
+    use crate::map::RamSize;
+
+    for (ram, second) in [(RamSize::Standard, 0xffff), (RamSize::Expanded, 0x0302)] {
+        let mut memory = crate::memory::tests::with_ram(ram);
+        let (mut video, mut ends) = (Video::default(), Ends::default());
+        let mut dma = Dma::POWER_ON;
+        program(&mut dma, 3, TO_MEMORY | WORD, 0x1f_fffe, 2);
+        dma.set_request(Source::Cd, true);
+        run(&mut dma, &mut memory, &mut video, &mut ends);
+        assert_eq!(memory.read(0x1f_fffe, true, &mut video), 0x0100);
+        assert_eq!(memory.read(0x20_0000, true, &mut video), second);
+        assert_eq!(memory.read(0, true, &mut video), 0);
+    }
+}
+
+#[test]
 fn a_high_byte_sends_the_data_to_video_memory() {
     let (mut dma, mut memory) = (Dma::POWER_ON, memory());
     let (mut video, mut ends) = (Video::default(), Ends::default());

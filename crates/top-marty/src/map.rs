@@ -3,8 +3,30 @@
 
 use top_state::Pod;
 
-/// Main memory of the console, 2 MiB. Whether it can be expanded is U-4711.
+/// On-board memory, irrespective of the card.
 pub const MAIN_RAM_SIZE: u32 = 0x20_0000;
+
+/// Total main memory fitted at power-on (quirk 97).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RamSize {
+    /// The 2 MiB on the board alone.
+    #[default]
+    Standard,
+    /// Another 2 MiB on the card.
+    Expanded,
+}
+
+impl RamSize {
+    /// Size in bytes, also the first open address above main memory.
+    #[must_use]
+    pub const fn bytes(self) -> u32 {
+        match self {
+            Self::Standard => MAIN_RAM_SIZE,
+            Self::Expanded => 2 * MAIN_RAM_SIZE,
+        }
+    }
+}
+
 /// Video memory.
 pub const VRAM_SIZE: u32 = 0x8_0000;
 /// Sprite memory. The text windows at `C8000h` show its start.
@@ -153,16 +175,21 @@ const fn at(region: Region, offset: u32) -> Location {
     Location { region, offset }
 }
 
-/// Decode a physical address. Bits above 23 do not exist on this processor.
+/// Decode a physical address on the standard board.
 #[must_use]
 pub const fn decode(address: u32, switches: Switches) -> Location {
+    decode_with_ram(address, switches, RamSize::Standard)
+}
+
+/// Bits above 23 do not exist on this processor.
+pub(crate) const fn decode_with_ram(address: u32, switches: Switches, ram: RamSize) -> Location {
     let address = address & 0x00ff_ffff;
     match address {
         0x0c_0000..=0x0e_ffff if !switches.main_ram => low_windows(address, switches),
         0x0f_8000..=0x0f_ffff if !switches.boot_ram => {
             at(Region::SystemRom, 0x3_8000 + (address - 0x0f_8000))
         }
-        0x00_0000..=0x1f_ffff => at(Region::MainRam, address),
+        _ if address < ram.bytes() => at(Region::MainRam, address),
         0x60_0000..=0x67_ffff => at(Region::OsRom, address - 0x60_0000),
         0x68_0000..=0x87_ffff => at(Region::ExtensionRom, address - 0x68_0000),
         // Each view repeats inside its own 1 MiB block (U-4712).

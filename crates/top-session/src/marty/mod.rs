@@ -11,14 +11,15 @@ use core::num::NonZeroU64;
 
 use top_core::{
     Play, Slot, System, av,
-    marty::{Launch, Machine, Marty, MartyDebugRun, MartyExt},
+    marty::{Launch, Machine, Marty, MartyDebugRun, MartyExt, RamSize},
 };
 use top_host_api::{
-    AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
-    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
-    StateToken, StopReason, Time, VideoOut, clock::ClockSource,
+    AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase, FrameOutputs,
+    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    clock::ClockSource,
 };
 use top_state::file::{self, Directory};
 use top_time::MartyTimebase as Grid;
@@ -76,6 +77,7 @@ pub struct MartySession {
     system: System<Marty>,
     recovery: Box<Slot<Machine>>,
     instance: NonZeroU64,
+    options: Vec<OptionDef>,
     picture: Picture,
     pcm: Pcm,
     digests: Option<FrameDigests>,
@@ -113,6 +115,7 @@ impl MartySession {
         saves.add(BACKUP, backup.bytes());
         let floppy_revision = saves::mount_floppy(&mut saves, system.machine());
         Ok(Self {
+            options: option_schema(),
             floppy_revision,
             recovery: Box::new(system.slot()),
             picture: Picture::new(),
@@ -468,17 +471,51 @@ impl CoreSession for MartySession {
     }
 }
 
+/// Total main memory, including the 2 MiB on the board.
+pub const RAM_KEY: &str = "marty.ram";
+
+/// Stable launch keys in display order, standard console first.
+pub const RAM_SIZES: [(&str, RamSize); 2] =
+    [("2mib", RamSize::Standard), ("4mib", RamSize::Expanded)];
+
+/// The launch choices a host can display before starting a session.
+#[must_use]
+pub fn option_schema() -> Vec<OptionDef> {
+    vec![OptionDef {
+        key: RAM_KEY.into(),
+        label: "Main memory".into(),
+        description: "The console has 2 MiB. The optional card adds another 2 MiB.".into(),
+        category: None,
+        values: RAM_SIZES
+            .into_iter()
+            .map(|(key, ram)| OptionValue {
+                key: key.into(),
+                label: alloc::format!("{} MiB", ram.bytes() >> 20),
+            })
+            .collect(),
+        default: RAM_SIZES[0].0.into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }]
+}
+
 impl OptionSet for MartySession {
     fn categories(&self) -> &[OptionCategory] {
         &[]
     }
 
     fn schema(&self) -> &[OptionDef] {
-        &[]
+        &self.options
     }
 
-    fn value(&self, _: &str) -> Option<&str> {
-        None
+    fn value(&self, key: &str) -> Option<&str> {
+        if key != RAM_KEY {
+            return None;
+        }
+        let fitted = self.system.machine().memory().ram_size();
+        RAM_SIZES
+            .into_iter()
+            .find_map(|(name, ram)| (ram == fitted).then_some(name))
     }
 }
 

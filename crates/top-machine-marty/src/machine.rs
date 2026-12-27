@@ -183,6 +183,7 @@ impl Machine {
         }
         let [settings, backup] = self.memory().battery_backed();
         Ok(Launch {
+            ram: self.memory().ram_size(),
             roms: self.memory().roms().clone(),
             serial_rom: self.board.system.serial_rom(),
             battery: crate::Battery {

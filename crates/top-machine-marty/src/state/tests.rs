@@ -109,6 +109,92 @@ fn the_blocks_are_the_memories_of_the_console() {
     assert_eq!(blocks.iter().map(|block| block.2).sum::<usize>() >> 20, 4);
 }
 
+fn restore_file(source: &Synced<Machine>, into: &mut Synced<Machine>) -> Result<(), file::Error> {
+    let mut scratch = Scratch::new(source.sys.scalars());
+    let (file, chunks) = source.sys.params.with_file_identity(|id| {
+        let (bytes, chunks) = file::buffer_requirements(source, id, &mut scratch).unwrap();
+        let mut file = vec![0; bytes];
+        let len = file::encode(source, id, &mut file, &mut scratch).unwrap();
+        file.truncate(len);
+        (file, chunks)
+    });
+    let mut directory = Directory::new(chunks);
+    into.sys.params.detached().with_file_identity(|id| {
+        file::decode(
+            into,
+            id,
+            &file,
+            &mut scratch,
+            &mut directory,
+            MediaPolicy::Require,
+        )
+        .map(|_| ())
+    })
+}
+
+#[test]
+fn ram_block_length_is_checked_even_when_the_file_claims_the_right_size() {
+    let mut into = synced(machine());
+    let mut input = launch(&[]);
+    input.ram = RamSize::Expanded;
+    let mut writer = Machine::new(input);
+    // A malformed file with valid chunk checksums. Only the identity claims
+    // the standard configuration. The main block still contains 4 MiB.
+    writer.params = into.sys.params.detached();
+    assert!(writer.board.memory.volatile_mut()[0].set(0, 0x42));
+    let source = synced(writer);
+    let main = file::Key {
+        tag: *b"MEM\x01",
+        path: [0; 4],
+        kind: 2,
+    };
+    assert_eq!(
+        restore_file(&source, &mut into),
+        Err(file::Error::Payload(main, StateError::Layout))
+    );
+    assert_eq!(into.sys.main_ram()[0], 0);
+    assert_eq!(into.sys.main_ram().len(), 0x20_0000);
+}
+
+#[test]
+fn ram_slots_and_files_keep_the_last_word_and_refuse_another_size() {
+    let start = |ram| {
+        let mut input = launch(&[]);
+        input.ram = ram;
+        synced(Machine::new(input))
+    };
+    for (ram, other) in [
+        (RamSize::Standard, RamSize::Expanded),
+        (RamSize::Expanded, RamSize::Standard),
+    ] {
+        let mut source = start(ram);
+        let last = ram.bytes() - 2;
+        let [main, _] = source.sys.board.memory.volatile_mut();
+        assert!(main.write(0, &[0x35]));
+        assert!(main.write(last as usize, &[0xcd, 0xab]));
+        let mut slot = Slot::new(&source, source.sys.scalars());
+        top_state::save(&mut source, &mut slot).unwrap();
+        let mut wrong = start(other);
+        assert_eq!(
+            top_state::load(&mut wrong, &mut slot),
+            Err(StateError::Identity)
+        );
+        assert_eq!(
+            restore_file(&source, &mut wrong),
+            Err(file::Error::Identity("composition"))
+        );
+        assert!(wrong.sys.main_ram().iter().all(|byte| *byte == 0));
+        assert_eq!(wrong.sys.main_ram().len(), other.bytes() as usize);
+
+        let mut same = start(ram);
+        restore_file(&source, &mut same).unwrap();
+        assert_eq!(peek(same.sys.memory(), last), 0xabcd);
+        assert!(same.sys.board.memory.volatile_mut()[0].write(last as usize, &[0; 2]));
+        top_state::load(&mut same, &mut slot).unwrap();
+        assert_eq!(peek(same.sys.memory(), last), 0xabcd);
+    }
+}
+
 #[test]
 fn the_launch_is_part_of_the_identity() {
     let fingerprint = |change: fn(&mut Launch)| {

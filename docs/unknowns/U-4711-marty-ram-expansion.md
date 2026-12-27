@@ -17,4 +17,7 @@ filed_from: "[research note](../research/marty/README.md)"
 
 **How it could be settled** — A period catalogue, or a photograph of the card.
 
-**Current implementation choice** — 2 MB; 4 MB is not offered until a source is found.
+**Current implementation choice** — The standard console has 2 MiB. RAM1 offers
+the 4 MiB configuration of the two references as an explicit launch choice.
+An [aftermarket report](U-4764-marty-ram-card-decode.md) supports the existence
+of expanded consoles but leaves Fujitsu's involvement unresolved.

@@ -21,8 +21,8 @@ use alloc::{
 };
 
 use top_core::marty::{
-    AccessEvent, BACKUP_RAM_SIZE, Cpu, CpuEvent, CpuMode, CpuRegisters, DebugObserver,
-    MAIN_RAM_SIZE, Machine, Purpose, SETTINGS_RAM_SIZE, Seg, Segment,
+    AccessEvent, BACKUP_RAM_SIZE, Cpu, CpuEvent, CpuMode, CpuRegisters, DebugObserver, Machine,
+    Purpose, SETTINGS_RAM_SIZE, Seg, Segment,
     cpu_regs::{CR0_PG, gpr},
     disassemble,
 };
@@ -941,7 +941,7 @@ impl Probe for MartySession {
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
         match space {
             MARTY_BUS => Some(MARTY_BUS_BYTES),
-            MARTY_MAIN_RAM => Some(u64::from(MAIN_RAM_SIZE)),
+            MARTY_MAIN_RAM => Some(self.system().machine().main_ram().len() as u64),
             MARTY_VRAM => Some(VRAM_SIZE),
             MARTY_SPRITE_RAM => Some(SPRITE_RAM_SIZE),
             MARTY_SETTINGS_RAM => Some(u64::from(SETTINGS_RAM_SIZE)),

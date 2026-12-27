@@ -122,6 +122,7 @@ pub fn launch(pieces: &[(usize, &Code)]) -> Launch {
         part => Some(&empty[..part.size()]),
     });
     Launch {
+        ram: crate::RamSize::default(),
         roms: roms.unwrap_or_else(|part| panic!("{part:?}")),
         serial_rom: blank_serial_rom(),
         battery: Battery::default(),

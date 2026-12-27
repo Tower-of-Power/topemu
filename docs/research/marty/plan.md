@@ -300,7 +300,7 @@ Optional; decided after PERF1 and TEST1.
 |---|---|---|---|
 | 99 | PLAY1: Play profile: predecoded blocks for the processor | L | PERF1 |
 | 100 | PLAY2: Play profile: line renderer with fallback to the exact one | L | PERF1 |
-| 101 | RAM1: RAM expansion and its option | S | DESK1 |
+| 101 | RAM1: RAM expansion and its option | S | SESS1 |
 | 102 | CAR1: Car Marty: map, ROM set, absent floppy | M | BOOT2 |
 | 103 | PCC1: IC card images and card modem research | M | ICC1 |
 | 104 | CDS1: measured seek curve and drive sounds | S | CD5 |
@@ -320,7 +320,10 @@ outside the workspace. The INT0 tickets make them members.
 ## 6. Debugger and desktop
 
 - Debugger: `CS:EIP` stepping, breakpoints by segmented, linear and physical address, port watchpoints, descriptor and page tables, task state, interrupt controllers, timers and DMA, layers, palettes and sprites, FM and PCM channels with wave RAM, CD command log and buffer. Family commands go in `crates/top-host-api/src/debug/family/marty.rs`.
-- Desktop: one sidebar entry; firmware set screen; CD and floppy drives with swap while running; pad with Run, Select and Zoom, six-button pad, mouse, keyboard. The RAM size option waits for RAM1 and U-4711.
+- Desktop: one sidebar entry; firmware set screen; CD and floppy drives with swap while running; pad with Run, Select and Zoom, six-button pad, mouse, keyboard.
+- RAM1 exposes `marty.ram` to `Console::open_with_options` and the running session.
+  The choices are `2mib` (default) and `4mib` (with the card, U-4711 and U-4764).
+  DESK1 can publish the same schema when the desktop starts the family.
 - Strings: `locales/<lang>/marty.ftl`.
 
 ## 7. Risks

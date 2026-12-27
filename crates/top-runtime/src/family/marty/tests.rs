@@ -45,6 +45,91 @@ fn commit(mut console: Console) {
 }
 
 #[test]
+fn marty_ram_launch_uses_title_then_console_then_standard() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = top_content::Profile::from_key("fujitsu.marty").unwrap();
+    let content = crate::start::Content::new(profile, []);
+    let mut config = Config::default();
+    let boot = |config: &Config| {
+        Console::open_with_options(
+            &StartRequest {
+                config,
+                key: "title",
+                content: &content,
+                firmware: dir.path(),
+            },
+            firmware(0, &[0xfa, 0xf4]),
+            blank_serial_rom(),
+            None,
+            host(NOW),
+            None,
+        )
+        .unwrap()
+    };
+    let rows = option_schema();
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.key, RAM_KEY);
+    assert_eq!(row.default, "2mib");
+    assert!(row.takes_effect_on_load && row.allowed_in_integrity_mode());
+    assert_eq!(row.values.len(), 2);
+    assert!(of(Family::Marty).unwrap().options().is_empty());
+    let check = |mut console: Console, key: &str, bytes| {
+        let options = console.core().options();
+        assert_eq!(options.schema(), rows);
+        assert_eq!(options.value(RAM_KEY), Some(key));
+        assert_eq!(options.value("other"), None);
+        let machine = console.session.system().machine();
+        assert_eq!(machine.main_ram().len(), bytes);
+        assert_eq!(machine.vram().len(), 0x8_0000);
+    };
+    check(start(dir.path(), host(NOW), 0), "2mib", 0x20_0000);
+    check(boot(&config), "2mib", 0x20_0000);
+    for (value, bytes) in row.values.iter().zip([0x20_0000, 0x40_0000]) {
+        config.options.insert(row.key.clone(), value.key.clone());
+        check(boot(&config), &value.key, bytes);
+    }
+    config
+        .game_options
+        .entry("title".into())
+        .or_default()
+        .insert(RAM_KEY.into(), "2mib".into());
+    check(boot(&config), "2mib", 0x20_0000);
+}
+
+#[test]
+fn marty_invalid_ram_stops_before_touching_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let saves = dir.path().join("saves");
+    let profile = top_content::Profile::from_key("fujitsu.marty").unwrap();
+    let mut config = Config::default();
+    config.options.insert(RAM_KEY.into(), "4mib".into());
+    config
+        .game_options
+        .entry("title".into())
+        .or_default()
+        .insert(RAM_KEY.into(), "8mib".into());
+    let error = Console::open_with_options(
+        &StartRequest {
+            config: &config,
+            key: "title",
+            content: &crate::start::Content::new(profile, []),
+            firmware: dir.path(),
+        },
+        firmware(0, &[0xfa, 0xf4]),
+        blank_serial_rom(),
+        None,
+        host(NOW),
+        Some(saves.clone().into()),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("RAM"));
+    assert!(!saves.exists());
+}
+
+#[test]
 fn marty_runtime_declarations_match_every_unit_and_both_console_memories() {
     let dir = tempfile::tempdir().unwrap();
     let mut console = start(dir.path(), host(NOW), 0);

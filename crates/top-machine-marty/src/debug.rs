@@ -252,7 +252,7 @@ impl Machine {
         self.steps.is_open()
     }
 
-    /// Console main RAM (2 MiB).
+    /// All fitted main RAM, including memory under the low windows.
     #[must_use]
     pub fn main_ram(&self) -> &[u8] {
         self.board.memory.volatile()[0].bytes()
@@ -428,7 +428,7 @@ impl Machine {
     fn peek_bus_word(&self, address: u32) -> u16 {
         let address = address & ADDRESS_MASK;
         let low = self.peek_memory(address);
-        let region = top_marty::map::decode(address, self.board.memory.latches.switches).region;
+        let region = self.board.memory.decode(address).region;
         let high = if region == Region::WaveRam {
             0
         } else {
