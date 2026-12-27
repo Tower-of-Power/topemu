@@ -624,14 +624,20 @@ fn mono_2k_dma_ring_unaligned_base_fault_and_stale_grant_invalidation() {
     clock_27m(&mut soc, &ram, 1);
     assert_eq!(soc.vector(), 63);
 
-    // Bus fault on audio DMA halts further DMA requests without re-enabling CPU FIFO mode.
+    // Bus fault on audio DMA halts further DMA requests and half/wrap IRQs without
+    // silently re-enabling CPU FIFO mode.
+    write(&mut soc, SPU + SOFT_CTRL, 0xc001); // Clear prior wrap IRQ
     write(&mut soc, SPU + SOFT_BASE_LO, 0x0000);
+    let held_before_fault = soc.audio_output();
     let fault_req = soc.spu_request().unwrap();
     soc.spu_reply(fault_req, None);
     assert_eq!(soc.spu_request(), None);
-    // Writing WaveInL while DMA is faulted must not silently push into CPU FIFO mode.
+    // Writing WaveInL while DMA is faulted must not push into the FIFO or alter output,
+    // and clocking past a full half-buffer must not raise further DMA IRQs.
     write(&mut soc, SPU + WAVE_IN_L, 1234);
-    assert_eq!(soc.read(SPU + CTRL_FLAGS).unwrap() & 0x20, 0);
+    clock_27m(&mut soc, &ram, 512 * 2);
+    assert_eq!(soc.audio_output(), held_before_fault);
+    assert_eq!(soc.vector(), 0);
 }
 
 #[test]

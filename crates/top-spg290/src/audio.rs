@@ -77,8 +77,9 @@
 //!    using `PhaseAcc` \[1] pp. 120, 124, 144.
 //! 3. **Wave formats, `ToneMode`, and loops.** `ToneMode = 00` is software
 //!    mode (no automatic SDRAM fetch; `WDD` is CPU-written and overflow
-//!    shifts `WDD0 <- WDD`), `01` is hardware one-shot auto-end on end code,
-//!    and `10`/`11` are hardware auto-repeat \[1] pp. 135–137. 8-bit PCM
+//!    shifts `WDD0 <- WDD`, comparing the prior `WDD0` with `WDD` for
+//!    zero-cross envelope updates), `01` is hardware one-shot auto-end on end
+//!    code, and `10`/`11` are hardware auto-repeat \[1] pp. 135–137. 8-bit PCM
 //!    carries unsigned bytes (`0x80` midpoint, low byte first, `0xFF` end
 //!    code); 16-bit PCM carries unsigned words (`0x8000` midpoint, `0xFFFF`
 //!    end code). Standard 4-bit ADPCM unpacks four low-nibble-first codes
@@ -1315,16 +1316,14 @@ impl Audio {
             if self.voices[ch].is_adpcm() && !keep_adpcm {
                 self.voices[ch].mode &= !MODE_ADPCM;
             }
-            if !word_end_code {
-                if self.voices[ch].sample_shift == 0 {
-                    self.voices[ch].sample_shift = 8;
-                } else {
-                    self.voices[ch].sample_shift = 0;
-                    self.advance_voice_word(ch);
-                }
-            } else {
+            if word_end_code {
                 self.voices[ch].sample_shift = 0;
                 self.voices[ch].a36_remaining = 0;
+                self.advance_voice_word(ch);
+            } else if self.voices[ch].sample_shift == 0 {
+                self.voices[ch].sample_shift = 8;
+            } else {
+                self.voices[ch].sample_shift = 0;
                 self.advance_voice_word(ch);
             }
             self.step_voice_sample(ch);
