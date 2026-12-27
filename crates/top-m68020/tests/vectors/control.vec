@@ -198,8 +198,8 @@ out.mem 000207FC:CAFEBABE
 
 case control_link_a7_and_unlk_a7
 group control
-confidence single-source
-note U-4975: LINK.W A7 pushes pre-decrement A7; UNLK A7 restores popped value directly
+confidence synthetic
+note U-4975 provisional choice: LINK.W A7 pushes pre-decrement A7; UNLK A7 restores popped value directly
 in.pc 00001000
 in.a7 00000800
 in.sr 2700
@@ -210,8 +210,8 @@ out.mem 000007FC:00000800
 
 case control_odd_bsr_address_error
 group control
-confidence official
-note M68020UM §6.1.3: odd BSR pushes return PC before stacking format $A address error
+confidence synthetic
+note M68020UM §6.1.3 (odd BSR pushes return PC before vector 3) + frames.rs format $A SSW $3000 layout
 in.pc 00001000
 in.a7 00000800
 in.vbr 00002000

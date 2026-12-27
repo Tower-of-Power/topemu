@@ -235,6 +235,7 @@ fn bra_and_bcc_extreme_displacements_wrap_and_untaken_odd_never_faults() {
     memory.write_word(0x1000, 0x60fe);
     memory.write_word(0x1002, 0x4e71);
     let mut started = false;
+    let mut completed = false;
     for _ in 0..128 {
         if let Some(transfer) = cpu.waiting_transfer() {
             let data = memory.read_cycle(transfer, Port::Long);
@@ -244,12 +245,13 @@ fn bra_and_bcc_extreme_displacements_wrap_and_untaken_odd_never_faults() {
                 started = true;
             }
             if started && cpu.sequencer == crate::cpu::Sequencer::idle() {
+                completed = true;
                 break;
             }
             cpu.run(1);
         }
     }
-    assert!(started);
+    assert!(started && completed);
     assert_eq!(cpu.registers.pc, 0x1000);
     assert_eq!(cpu.bus.pipe, Pipe::empty(0x1000));
 
@@ -804,7 +806,7 @@ fn odd_rtr_and_rtd_commit_ccr_and_stack_adjustment_before_address_error() {
 }
 
 #[test]
-fn trace_t0_and_t1_distinguish_taken_transfers_from_fallthrough_and_frames() {
+fn trace_t0_distinguishes_taken_transfers_from_fallthrough_and_frames() {
     // T0 traces taken transfers: BRA.L, BSR.W, taken DBcc (even to fall-through), JMP, JSR, RTS, RTR, RTD.
     let taken_cases: [(&[u16], u32, u32); 8] = [
         (&[0x60ff, 0x0000, 0x0020], 0x1022, 0x7f4), // BRA.L
@@ -856,8 +858,11 @@ fn trace_t0_and_t1_distinguish_taken_transfers_from_fallthrough_and_frames() {
     let _ = program(&mut cpu, &mut memory, &nontrace, Port::Word);
     assert_eq!(cpu.registers.pc, 0x101e);
     assert_eq!(cpu.registers.a[7], 0x800);
+}
 
-    // T1 traces LINK.L after its long push completes, and does not trace an odd RTR fault.
+#[test]
+fn trace_t1_covers_link_and_odd_rtr_suppresses_trace() {
+    // T1 traces LINK.L after its long push completes.
     let mut cpu = Cpu::new(0x1000);
     let mut memory = Memory::new();
     cpu.registers.a[6] = 0x1234_5678;
@@ -878,4 +883,27 @@ fn trace_t0_and_t1_distinguish_taken_transfers_from_fallthrough_and_frames() {
     assert_eq!(memory.read_long(0x7e2), 0x1006);
     assert_eq!(memory.read_word(0x7e6), 0x2024);
     assert_eq!(memory.read_long(0x7e8), 0x1000);
+
+    // Odd RTR under T1 or T0 takes address error (vector 3) without queuing a trace exception.
+    for trace_mode in [SR_T1, SR_T0] {
+        let mut cpu = Cpu::new(0x1000);
+        let mut memory = Memory::new();
+        cpu.registers.a[7] = 0x800;
+        cpu.registers.set_sr(SR_S | trace_mode | N);
+        memory.write_word(0x800, 0xffe0 | X | C);
+        memory.write_long(0x802, 0x1701);
+        memory.write_long(12, 0x3000); // Vector 3 (ADDRESS_ERROR)
+        memory.write_long(36, 0x2000); // Vector 9 (TRACE)
+        run_to(
+            &mut cpu,
+            &mut memory,
+            &[0x4e77],
+            Port::Word,
+            Some(0x3000),
+            None,
+        );
+        assert_eq!(cpu.registers.a[7], 0x7e6);
+        assert!(!cpu.pending.trace_pending);
+        check_address_error_frame(&mut memory, 0x7e6, SR_S | trace_mode | X | C, 0x1701);
+    }
 }
