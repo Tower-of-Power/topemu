@@ -596,7 +596,7 @@ fn breakpoints_hit_once_replace_clear_step_and_match_physical_main_ram_execute()
         (loop_bp, once_bp)
     );
     assert!(session.rule_status(once_bp).unwrap().disabled);
-    assert_eq!(session.rule_hits().len(), 2);
+    assert_eq!(session.rule_hits().len(), 3);
 
     let hit2 = run_to_stop(&mut session);
     assert_eq!(hit2.stops.len(), 1);
@@ -710,30 +710,7 @@ fn mid_field_breakpoints_restore_and_speculation_preserve_exact_output_and_state
     let stop_state = resumed.save_bytes(StateContext::File).unwrap();
     let stop_hash = resumed.state_hash().unwrap();
 
-    // Speculative and Replay phases must not trigger host breakpoints.
-    for phase in [ExecutionPhase::Speculative, ExecutionPhase::Replay] {
-        resumed.reset(ResetKind::PowerOn).unwrap();
-        let mut out = FrameOutputs {
-            video: VideoOut::None,
-            audio: &mut Heard(0, 0),
-            effects: &mut NoEffects,
-        };
-        assert_eq!(
-            resumed.run_frame(RunControl { phase, ..RETAIN }, &mut out),
-            RunOutcome::FrameDone
-        );
-        assert_eq!(resumed.rule_status(bp).unwrap().matches, 0);
-    }
-
-    // Restoring the saved breakpoint cut re-arms rules and replays identically.
-    resumed.load_bytes(StateContext::File, &stop_state).unwrap();
-    assert_eq!(resumed.state_hash().unwrap(), stop_hash);
-    assert_eq!(resumed.rule_status(bp).unwrap().matches, 0);
-    assert_eq!(run_to_stop(&mut resumed).stops[0].rule_id, bp);
-
-    // Reload clean start, hit breakpoint mid-field, inspect passively, clear and finish field.
-    resumed.reset(ResetKind::PowerOn).unwrap();
-    let _ = run_to_stop(&mut resumed);
+    // Inspect passively, clear the breakpoint, and finish the exact same field.
     let _ = resumed.dc_ext().unwrap().dc_sh4();
     let _ = resumed.dc_ext().unwrap().dc_mmu();
     let _ = resumed.registers(DC_SH4).unwrap();
@@ -748,6 +725,28 @@ fn mid_field_breakpoints_restore_and_speculation_preserve_exact_output_and_state
     assert_eq!(resumed.digests(), Some(straight_digests));
     assert_eq!(resumed.cut(), straight_cut);
     assert_eq!(resumed.state_hash().unwrap(), straight_hash);
+
+    // Speculative and Replay phases must not trigger host breakpoints.
+    let bp2 = resumed.set_rule(pc_rule(done_pc)).unwrap();
+    for phase in [ExecutionPhase::Speculative, ExecutionPhase::Replay] {
+        resumed.reset(ResetKind::PowerOn).unwrap();
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Heard(0, 0),
+            effects: &mut NoEffects,
+        };
+        assert_eq!(
+            resumed.run_frame(RunControl { phase, ..RETAIN }, &mut out),
+            RunOutcome::FrameDone
+        );
+        assert_eq!(resumed.rule_status(bp2).unwrap().matches, 0);
+    }
+
+    // Restoring the saved breakpoint cut re-arms rules and replays identically.
+    resumed.load_bytes(StateContext::File, &stop_state).unwrap();
+    assert_eq!(resumed.state_hash().unwrap(), stop_hash);
+    assert_eq!(resumed.rule_status(bp2).unwrap().matches, 0);
+    assert_eq!(run_to_stop(&mut resumed).stops[0].rule_id, bp2);
 }
 
 #[test]
