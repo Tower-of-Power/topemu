@@ -252,7 +252,7 @@ impl PlusBoard {
     pub fn mix(&self, half_dot: u16, video: u8, pin_b: bool) -> Mixed {
         let raw = half_dot
             .checked_sub(15)
-            .and_then(|x| self.line.get(usize::from(x)))
+            .and_then(|x| self.line.as_slice().get(usize::from(x)))
             .copied()
             .unwrap_or(0);
         let hue = raw & pixel::COLOUR_MASK;
