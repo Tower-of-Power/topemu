@@ -103,7 +103,7 @@ impl FrameSink for CaptureSink {
         false
     }
 
-    fn raster_span(&mut self, _: u64, _: Span, _: &[PixelCode]) {}
+    fn span(&mut self, _: Span, _: &[PixelCode]) {}
 
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.console_pcm.extend_from_slice(batch.frames);
