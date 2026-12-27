@@ -269,6 +269,7 @@ fn marked_image(len: usize, location: [u8; 3]) -> Vec<u8> {
     image
 }
 
+/// Quirk 14, single-source \[15]\[16]. Start one pixel into a byte.
 #[test]
 fn icon_unpacks_vertical_groups_from_an_unaligned_origin() {
     let mut image = marked_image(0x8000, [1, 2, 1]);
@@ -281,9 +282,11 @@ fn icon_unpacks_vertical_groups_from_an_unaligned_origin() {
     assert_eq!([icon[1][0], icon[2][0], icon[3][0]], [1, 2, 3]);
 }
 
+/// Quirk 14. File-relative bank numbers follow the kit (single-source \[15]).
 #[test]
 fn icon_includes_the_last_pixel_of_the_last_image_bank() {
     for (len, bank) in [
+        (0x4000, 0),
         (0x8000, 1),
         (0x8_0000, 31),
         (PARTIAL_ROM_LEN, 111),
@@ -298,6 +301,7 @@ fn icon_includes_the_last_pixel_of_the_last_image_bank() {
     }
 }
 
+/// Quirk 14. Reader bounds for the kit's square (single-source \[15]).
 #[test]
 fn icon_needs_a_mark_a_complete_bank_and_an_in_bounds_square() {
     let mut unmarked = marked_image(0x8000, [1, 0, 0]);
@@ -306,10 +310,12 @@ fn icon_needs_a_mark_a_complete_bank_and_an_in_bounds_square() {
     assert!(cart.icon().is_none());
     for (len, location) in [
         (0x2000, [0, 0, 0]),
+        (0x4000, [1, 0, 0]),
         (0x8000, [2, 0, 0]),
         (0x8000, [0, 193, 0]),
         (0x8000, [0, 0, 193]),
         (0x8000, [0, 255, 255]),
+        (PARTIAL_ROM_LEN, [112, 0, 0]),
         (MAX_ROM_LEN, [0x80, 0, 0]),
     ] {
         let cart = Cartridge::new(marked_image(len, location).into_boxed_slice()).unwrap();
@@ -348,6 +354,7 @@ fn cartridge_icon_matches_external_dma_and_lcd_scanout() {
     let mut board = console(&program, &[]);
     assert!(board.set_cartridge(1, Some(cart)));
     steps(&mut board, writes.len() + 2);
+    assert_eq!(board.memory.registers.read(0x34), 0x03); // START cleared.
     let lcd = board.memory.registers.lcd;
     for x in 0..ICON_SIDE {
         let column = lcd.column(board.memory.video.bytes(), x);

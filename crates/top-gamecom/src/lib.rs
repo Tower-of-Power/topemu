@@ -118,8 +118,9 @@
 //!     second runs across it (`inferred` from \[16]\[17]). Keep the raw
 //!     two-bit indices before any palette or LCD level conversion.
 //!     Only a complete bank and an in-bounds square give a preview.
-//!     This is a reader policy. The firmware still sees the bus in
-//!     quirk 2 and makes its own decision about the cartridge (U-4450).
+//!     This is a reader policy. How the launcher maps the bank onto
+//!     the bus in quirk 2 remains open (U-4453). The firmware makes
+//!     its own decision about the cartridge (U-4450).
 //!
 //! # Known unknowns
 //!

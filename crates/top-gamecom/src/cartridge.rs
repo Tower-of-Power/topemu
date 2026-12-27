@@ -135,7 +135,8 @@ impl Cartridge {
     /// Preview the marked header's icon as rows of two-bit pixel indices.
     ///
     /// Like the homebrew kit, count banks from the start of the image
-    /// (crate header, quirk 14). Return `None` if the mark or a full bank
+    /// (crate header, quirk 14). The launcher's bank mapping is unknown
+    /// (U-4453). Return `None` if the mark or a full bank
     /// is missing, or the square extends beyond the bank. This says
     /// nothing about firmware validation or slot selection.
     #[must_use]
