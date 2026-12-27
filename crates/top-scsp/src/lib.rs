@@ -68,6 +68,13 @@
 //! MPRO word 0 holds program bits 63..48. In TEMP, MEMS and MIXS the low part
 //! comes first: bits 7..0 of a 24-bit value in the first word and bits 23..8
 //! in the second; for the 20-bit MIXS, bits 3..0 and then bits 19..4.
+//!
+//! MPRO controls by word, local bit numbers (single-source \[10]\[11]):
+//! 0  14..8 TRA, 7 TWT, 6..0 TWA
+//! 1  15 XSEL, 14..13 YSEL, 11..6 IRA, 5 IWT, 4..0 IWA
+//! 2  15 TABLE, 14 MWT, 13 MRD, 12 EWT, 11..8 EWA, 7 ADRL, 6 FRCL,
+//!    5..4 SHIFT, 3 YRL, 2 NEGB, 1 ZERO, 0 BSEL
+//! 3  14..9 COEF, 8 NOFL, 6..2 MASA, 1 ADREB, 0 NXADR
 //! ```
 //!
 //! ## Behaviour and quirks
@@ -128,13 +135,42 @@
 //!      Slot 31 sees slot 0 after its advance. The phase accumulators
 //!      themselves are unaffected. Single-source \[8], derived in \[9].
 //!      Ymir drops an odd sum bit and wraps before the carry (U-4842).
-//! 6. **DSP.** Each sample period runs the 128 steps of MPRO. Inputs come
-//!    from MEMS (delay memory reads), MIXS (slot sends) and EXTS (external
-//!    input); results go to TEMP, to delay memory through MADRS and the ring
-//!    buffer position, and to EFREG, which feeds the output mixer. Delay
-//!    memory words use a 16-bit floating format. Official \[1] for the
-//!    structure; the step encoding as decoded here is a reading to be
-//!    confirmed, and the number format and saturation points are U-4843.
+//! 6. **Effect DSP.** Run all 128 steps each sample, even when muted.
+//!    Storage and signal widths are official \[1] pp. 11, 31–33, 103,
+//!    106–107. The following timing and arithmetic use \[10] (single-source,
+//!    Mednafen), derived in \[11]. See U-4843 for unresolved cases.
+//!    - Consume the previous MIXS, then clear it for the new slot outputs.
+//!      IMXL 0 mutes. Otherwise accumulate each signed slot word times 16
+//!      divided by 2^(7 − IMXL), rounded down, on bus ISEL modulo 2^20.
+//!      CPU accesses see that sum between passes. EXTS reads expose the
+//!      external words, writes have no effect. COEF uses bits 15..3.
+//!    - IRA selects MEMS (00..1Fh), MIXS × 16 (20..2Fh), EXTS × 256
+//!      (30..31h) or the held input. X selects TEMP or this input. Y
+//!      selects the fraction, coefficient, saved input bits 23..11 or
+//!      its bits 15..4 with a leading zero. YRL saves input for later.
+//!      Add floor(X × Y / 4096), signed 24 by 13 bits, to TEMP or the
+//!      previous accumulator, optionally negated. ZERO overrides both
+//!      B controls. Keep the signed low 26 bits of the sum.
+//!    - SHIFT uses the previous accumulator. Modes 1 and 2 double it.
+//!      Modes 0 and 1 saturate to signed 24 bits, 2 and 3 wrap. TWT
+//!      stores this output and EWT stores its upper word. FRCL and ADRL
+//!      latch the low and high 12 bits in mode 3. Otherwise latch output
+//!      bits 23..11 and the signed high byte of input. Both take effect
+//!      on the next step. TEMP indices include the descending counter.
+//!    - Delay addresses start at MADRS plus optional signed 12-bit address
+//!      and optional one. TABLE wraps at 65536 words. Ring mode adds
+//!      the counter and wraps at 8192 × 2^RBL words. Add RBP × 4096
+//!      modulo 2^19. Only the lower half has RAM. The counter starts at
+//!      zero and counts down once per pass, reloading at zero from RBL.
+//!    - Service requests one step later. IWT copies the last read result
+//!      after input selection and before servicing RAM, so latency is two
+//!      steps even across passes. A simultaneous read wins and leaves
+//!      a write pending on the shared address latch (U-4843).
+//!    - NOFL transfers the upper word with zero fill on expansion. Float
+//!      words hold sign, four-bit exponent and eleven payload bits. Count
+//!      up to twelve repeated sign bits below the sign for the exponent.
+//!      Omit the next opposite bit and truncate to eleven bits. At twelve
+//!      keep the low eleven directly. Larger exponents decode as twelve.
 //! 7. **Timers.** Three 8-bit up-counters, each clocked every 1, 2, 4 .. 128
 //!    samples. A write of the count takes effect at the next clock of the
 //!    timer. Bits 6, 7 and 8 of the pending registers are set when a counter
@@ -154,7 +190,7 @@
 //! 10. **Attenuation.** Add the envelope, four times TL and amplitude
 //!     modulation, up to 3FFh. 40h is 6 dB and the steps between are
 //!     linear. SDIR bypasses this sum. Reading of \[3]\[6].
-//! 11. **Sample period.** The timers run first, then all envelopes, key
+//! 11. **Sample period.** The timers and DSP run first, then all envelopes, key
 //!     requests and loop points, then the sample of each slot in turn. The
 //!     noise source is a 17-bit shift register that moves once per slot.
 //!     Reading of \[3]. The hardware spreads the slots over the period.
@@ -180,7 +216,7 @@
 //! - U-4840: envelope rate tables and key rate scaling.
 //! - U-4841: divider timing across reset and frequency writes, noise polarity.
 //! - U-4842: FM rounding and the reverse-loop carry from slot 0 into slot 31.
-//! - U-4843: DSP number format, step encoding details and saturation.
+//! - U-4843: DSP bus arbitration, RAM collisions and unused exponent codes.
 //! - U-4845: mixer rounding, clipping order and the low bits of the DAC.
 //!
 //! ## References
@@ -203,6 +239,11 @@
 //!    `1556–1617,1628–1655,1677` (stack, displacement and interpolation).
 //! 9. Tower of Power, `docs/research/saturn/scsp.md` (R-08, FM displacement).
 //!    Ymir at the revision of \[5], `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:1204–1227,1240–1257,1279`.
+//! 10. Mednafen 1.32.1, `src/ss/scsp.inc:40–44,176–180,538–544,800–943,`
+//!     `1158–1406,1452–1455,1662–1670` (DSP ports, pipeline and sends).
+//! 11. Tower of Power, `docs/research/saturn/scsp.md` (R-08, Effect DSP).
+//!     Ymir at the revision of \[5], `libs/ymir-core/include/ymir/hw/scsp/`
+//!     `scsp_dsp_instr.hpp:7–45`, `scsp_dsp.hpp:21–182`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -211,11 +252,13 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 
+mod dsp;
 mod lfo;
 mod mix;
 mod slot;
 mod timer;
 
+pub use dsp::Dsp;
 pub use lfo::Lfo;
 pub use mix::DacSample;
 pub use slot::{LEVEL_MAX, SlotState, stage};
@@ -243,6 +286,7 @@ pub const COMMON_WORDS: usize = 24;
 pub mod reg {
     /// First common register.
     pub const COMMON: u32 = 0x400;
+    pub const RING: u32 = 0x402;
     pub const MIDI_IN: u32 = 0x404;
     pub const MIDI_OUT: u32 = 0x406;
     pub const MONITOR: u32 = 0x408;
@@ -453,10 +497,12 @@ pub struct ScspState {
     pub lfo: [Lfo; SLOTS],
     /// Two banks of SOUS words. The low bit of time selects the next bank.
     pub stack: [u16; 64],
+    /// Delay requests and arithmetic latches between MPRO passes.
+    pub dsp: Dsp,
 }
 
-// The v2 file ends at KYONEX, v3 at the oscillators. Share the common
-// prefix so a migration cannot accidentally drop a slot or a timer.
+// The v2 file ends at KYONEX, v3 at the oscillators and v4 at the sound
+// stack. Keep the saved work memories even when migrating an idle DSP.
 macro_rules! scsp_versions {
     ($($id:literal => $name:ident: $ty:ty,)+) => {
         #[derive(Clone, Copy)]
@@ -479,10 +525,24 @@ macro_rules! scsp_versions {
             17 => lfo: [Lfo; SLOTS]; since(3),
         });
 
+        #[derive(Clone, Copy)]
+        struct ScspV4 {
+            $($name: $ty,)+
+            lfo: [Lfo; SLOTS],
+            stack: [u16; 64],
+        }
+
+        pod_struct!(ScspV4 {
+            $($id => $name: $ty,)+
+            17 => lfo: [Lfo; SLOTS]; since(3),
+            18 => stack: [u16; 64]; since(4),
+        });
+
         pod_struct!(ScspState {
             $($id => $name: $ty,)+
             17 => lfo: [Lfo; SLOTS]; since(3),
             18 => stack: [u16; 64]; since(4),
+            19 => dsp: Dsp; since(5),
         });
 
         fn migrate_v2(prior: file::Prior<'_>, out: &mut ScspV3) -> Result<(), file::Error> {
@@ -493,14 +553,26 @@ macro_rules! scsp_versions {
             Ok(())
         }
 
-        fn migrate_v3(prior: file::Prior<'_>, out: &mut ScspState) -> Result<(), file::Error> {
+        fn migrate_v3(prior: file::Prior<'_>, out: &mut ScspV4) -> Result<(), file::Error> {
             let mut old = ScspV3 { $($name: out.$name,)+ lfo: out.lfo };
             prior.decode(&file::Schema {
                 tag: Scsp::CHUNK, version: 3, previous: Some(migrate_v2),
             }, &mut old)?;
             // No SOUS history was recorded. The last four slot outputs
             // are already available for the writes due next period.
-            *out = ScspState { $($name: old.$name,)+ lfo: old.lfo, stack: [0; 64] };
+            *out = ScspV4 { $($name: old.$name,)+ lfo: old.lfo, stack: [0; 64] };
+            Ok(())
+        }
+
+        fn migrate_v4(prior: file::Prior<'_>, out: &mut ScspState) -> Result<(), file::Error> {
+            let mut old = ScspV4 { $($name: out.$name,)+ lfo: out.lfo, stack: out.stack };
+            prior.decode(&file::Schema {
+                tag: Scsp::CHUNK, version: 4, previous: Some(migrate_v3),
+            }, &mut old)?;
+            // Earlier versions stored the program but never ran a step.
+            *out = ScspState {
+                $($name: old.$name,)+ lfo: old.lfo, stack: old.stack, dsp: Dsp::POWER_ON,
+            };
             Ok(())
         }
     };
@@ -551,6 +623,7 @@ impl ScspState {
             key_execute: false,
             lfo: [Lfo::POWER_ON; SLOTS],
             stack: [0; 64],
+            dsp: Dsp::POWER_ON,
         }
     }
 
@@ -653,7 +726,7 @@ impl Scsp {
     pub const SCHEMA: file::Schema<ScspState> = file::Schema {
         tag: Self::CHUNK,
         version: Self::VERSION,
-        previous: Some(migrate_v3),
+        previous: Some(migrate_v4),
     };
 
     /// A chip with cleared sound RAM. The power-on contents are undefined on
@@ -688,11 +761,13 @@ impl Scsp {
     }
 
     /// Run [`CLOCKS_PER_SAMPLE`] clocks and return this period's stereo
-    /// output. The mixer reads the current EFREG and EXTS words. DSP
-    /// execution and CD audio input are not modelled yet.
+    /// output. The DSP consumes the preceding slot sends and supplies
+    /// this sample's effect returns. CD audio input is still pending.
     pub fn run_sample(&mut self) -> DacSample {
         self.state.run_timers();
+        self.state.run_dsp(&mut self.sound_ram);
         self.run_slots();
+        self.state.collect_sends();
         self.state.time = self.state.time.wrapping_add(1);
         self.state.mix()
     }
@@ -704,8 +779,8 @@ impl Scsp {
 
     /// Write the bits `lanes` of a register: `FFFFh` for a word, `FF00h` for
     /// the byte at the even address and `00FFh` for the one at the odd
-    /// address. Writes to the DSP work memories (TEMP, MEMS, MIXS, EFREG,
-    /// EXTS) and the start of a DMA are not modelled yet (SCSP-07, SCSP-09).
+    /// address. The external input pair is read-only. Starting a DMA
+    /// remains unmodelled (SCSP-09).
     pub fn write_lanes(&mut self, offset: u32, value: u16, lanes: u16) {
         let s = &mut *self.state;
         let merge = |old: u16| old & !lanes | value & lanes;
@@ -717,20 +792,21 @@ impl Scsp {
             }
             Target::Common(_) => s.write_common(offset & !1, value, lanes),
             Target::Stack(index) => s.stack[index] = merge(s.stack[index]),
-            Target::Coef(index) => s.coef[index] = merge(s.coef[index]),
+            Target::Coef(index) => s.coef[index] = merge(s.coef[index]) & 0xFFF8,
             Target::Madrs(index) => s.madrs[index] = merge(s.madrs[index]),
             Target::Mpro(step, word) => s.mpro[step][word] = merge(s.mpro[step][word]),
-            Target::Efreg(_)
-            | Target::Exts(_)
-            | Target::Temp(..)
-            | Target::Mems(..)
-            | Target::Mixs(..)
-            | Target::None => {}
+            Target::Temp(i, half) => dsp::write_part(&mut s.temp[i], half, 8, value, lanes),
+            Target::Mems(i, half) => dsp::write_part(&mut s.mems[i], half, 8, value, lanes),
+            Target::Mixs(i, half) => dsp::write_part(&mut s.mixs[i], half, 4, value, lanes),
+            Target::Efreg(index) => {
+                let word = merge(u16::from_be_bytes(s.efreg[index].to_be_bytes()));
+                s.efreg[index] = i16::from_be_bytes(word.to_be_bytes());
+            }
+            Target::Exts(_) | Target::None => {}
         }
     }
 
-    /// Word read. Unmodelled DSP memories and offsets with no register
-    /// return `None` (U-4801, U-4843).
+    /// Word read. Offsets with no register return `None` (U-4801).
     #[must_use]
     pub fn read(&self, offset: u32) -> Option<u16> {
         let s = &*self.state;
@@ -738,12 +814,15 @@ impl Scsp {
             Target::Slot(slot, word) => Some(s.slots[slot].words[word]),
             Target::Common(_) => Some(s.read_common(offset & !1)),
             Target::Stack(index) => Some(s.stack[index]),
-            Target::Coef(index) => Some(s.coef[index]),
+            Target::Coef(index) => Some(s.coef[index] & 0xFFF8),
             Target::Madrs(index) => Some(s.madrs[index]),
             Target::Mpro(step, word) => Some(s.mpro[step][word]),
+            Target::Temp(i, half) => Some(dsp::read_part(s.temp[i], half, 8)),
+            Target::Mems(i, half) => Some(dsp::read_part(s.mems[i], half, 8)),
+            Target::Mixs(i, half) => Some(dsp::read_part(s.mixs[i], half, 4)),
             Target::Efreg(index) => Some(u16::from_be_bytes(s.efreg[index].to_be_bytes())),
             Target::Exts(index) => Some(u16::from_be_bytes(s.exts[index].to_be_bytes())),
-            Target::Temp(..) | Target::Mems(..) | Target::Mixs(..) | Target::None => None,
+            Target::None => None,
         }
     }
 }
@@ -752,7 +831,7 @@ impl Stateful for Scsp {
     type Scalars = ScspState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SASP";
-    const VERSION: u16 = 4;
+    const VERSION: u16 = 5;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -768,6 +847,7 @@ impl Stateful for Scsp {
 
     fn validate(scalars: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
         let ok = scalars.playback.iter().all(SlotState::valid)
+            && scalars.valid_dsp()
             && scalars.lfo.iter().copied().all(Lfo::valid)
             && scalars.noise >> 17 == 0
             && scalars.reload.iter().all(|reload| reload >> 9 == 0);
@@ -781,6 +861,8 @@ impl Stateful for Scsp {
     ordered_blocks!(sound_ram => SOUND_RAM_ID);
 }
 
+#[cfg(test)]
+mod dsp_tests;
 #[cfg(test)]
 mod fm_tests;
 #[cfg(test)]
