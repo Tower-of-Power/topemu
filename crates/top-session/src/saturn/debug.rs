@@ -35,14 +35,14 @@ use alloc::{string::String, vec::Vec};
 
 use top_core::saturn::machine::Machine;
 use top_host_api::{
-    AddressSpace, BeamPosition, CoreSession, DebugCpu, DebugError, LastWriter, ListingLine,
-    Location, Probe, Register, RegisterFlag, Rule, RuleId, SATURN_BACKUP_RAM, SATURN_BOOT_ROM,
-    SATURN_M68K, SATURN_M68K_BUS, SATURN_MASTER_CACHE_RAM, SATURN_SH2_MASTER,
-    SATURN_SH2_MASTER_BUS, SATURN_SH2_SLAVE, SATURN_SH2_SLAVE_BUS, SATURN_SLAVE_CACHE_RAM,
-    SATURN_SOUND_RAM, SATURN_VDP1_DISPLAY_FB, SATURN_VDP1_DRAW_FB, SATURN_VDP1_VRAM,
-    SATURN_VDP2_CRAM, SATURN_VDP2_VRAM, SATURN_WORK_RAM_HIGH, SATURN_WORK_RAM_LOW, SaturnBusView,
-    SaturnClockMode, SaturnM68kView, SaturnMemoryRegion, SaturnProbeExt, SaturnSh2Role,
-    SaturnSh2View, SaturnView, SourceId, StepUnit, Time,
+    AddressSpace, BeamPosition, DebugCpu, DebugError, LastWriter, ListingLine, Location, Probe,
+    Register, RegisterFlag, Rule, RuleId, SATURN_BACKUP_RAM, SATURN_BOOT_ROM, SATURN_M68K,
+    SATURN_M68K_BUS, SATURN_MASTER_CACHE_RAM, SATURN_SH2_MASTER, SATURN_SH2_MASTER_BUS,
+    SATURN_SH2_SLAVE, SATURN_SH2_SLAVE_BUS, SATURN_SLAVE_CACHE_RAM, SATURN_SOUND_RAM,
+    SATURN_VDP1_DISPLAY_FB, SATURN_VDP1_DRAW_FB, SATURN_VDP1_VRAM, SATURN_VDP2_CRAM,
+    SATURN_VDP2_VRAM, SATURN_WORK_RAM_HIGH, SATURN_WORK_RAM_LOW, SaturnBusView, SaturnClockMode,
+    SaturnM68kView, SaturnMemoryRegion, SaturnProbeExt, SaturnSh2Role, SaturnSh2View, SaturnView,
+    SourceId, StepUnit, Time,
 };
 use top_probe::listing::{self, Cpu};
 use top_time::SaturnClock;
@@ -384,7 +384,7 @@ fn m68k_listing(machine: &Machine, pc: u32, rows: usize) -> Vec<ListingLine> {
             bytes: row.bytes.to_vec(),
             text: row.instruction,
             label: None,
-            target: row.relative_target,
+            target: None,
         });
         let Some(next) = current.checked_add(len).filter(|&addr| addr < 0x0100_0000) else {
             break;
@@ -399,8 +399,9 @@ impl SaturnSession {
         let vdp2 = self.system.machine().vdp2().state();
         BeamPosition {
             frame: self.next_field,
-            line: u32::from(vdp2.line),
-            clock: u32::from(vdp2.dot),
+            line: vdp2.line,
+            clock: vdp2.dot,
+            held: false,
         }
     }
 }

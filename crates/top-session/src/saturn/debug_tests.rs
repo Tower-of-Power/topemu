@@ -4,7 +4,7 @@
 use super::*;
 use top_core::saturn::{Area, Launch, Profile};
 use top_host_api::{
-    AddressSpace, CoreSession, DebugError, Probe, SATURN_BACKUP_RAM, SATURN_BOOT_ROM, SATURN_M68K,
+    AddressSpace, CoreSession, DebugError, SATURN_BACKUP_RAM, SATURN_BOOT_ROM, SATURN_M68K,
     SATURN_M68K_BUS, SATURN_MASTER_CACHE_RAM, SATURN_SH2_MASTER, SATURN_SH2_MASTER_BUS,
     SATURN_SH2_SLAVE, SATURN_SH2_SLAVE_BUS, SATURN_SLAVE_CACHE_RAM, SATURN_SOUND_RAM,
     SATURN_VDP1_DISPLAY_FB, SATURN_VDP1_DRAW_FB, SATURN_VDP1_VRAM, SATURN_VDP2_CRAM,
@@ -304,12 +304,12 @@ fn running_all_three_processors_populates_views_registers_and_listings() {
     assert!(view.slave.pc >= SLAVE_ENTRY);
     assert!(view.slave.retired > 0);
 
-    // Sound 68EC000: released by SNDON, D0 == 0x2A, looping at 0x000104.
+    // Sound 68EC000: released by SNDON, D0 == 0x2A, looping at 0x0000_0104.
     assert!(!view.sound_cpu.reset_held);
     assert!(!view.sound_cpu.hung);
     assert!(view.sound_cpu.supervisor());
     assert_eq!(view.sound_cpu.d[0], 0x2A);
-    assert_eq!(view.sound_cpu.pc, Some(0x000104));
+    assert_eq!(view.sound_cpu.pc, Some(0x0000_0104));
 
     // Probe::registers agrees with SaturnView for all three CPUs.
     let master_regs = probe.registers(SATURN_SH2_MASTER).unwrap();
@@ -330,7 +330,7 @@ fn running_all_three_processors_populates_views_registers_and_listings() {
     assert!(
         m68k_regs
             .iter()
-            .any(|r| r.name == "PC" && r.value == 0x000104)
+            .any(|r| r.name == "PC" && r.value == 0x0000_0104)
     );
     assert_eq!(
         probe.registers(SourceId(99)),
@@ -353,19 +353,20 @@ fn running_all_three_processors_populates_views_registers_and_listings() {
     let slave_loc = probe.location(SATURN_SH2_SLAVE).unwrap();
     assert!(slave_loc.complete && slave_loc.bytes.len() == 2);
     let m68k_loc = probe.location(SATURN_M68K).unwrap();
-    assert_eq!(m68k_loc.pc, 0x000104);
+    assert_eq!(m68k_loc.pc, 0x0000_0104);
     assert_eq!(m68k_loc.bytes, [0x60, 0xFE]);
 
     let sh_lines = probe.listing(SATURN_SH2_SLAVE, SLAVE_ENTRY, 4).unwrap();
     assert_eq!(sh_lines.len(), 4);
     assert_eq!(sh_lines[0].pc, SLAVE_ENTRY);
-    let m68k_lines = probe.listing(SATURN_M68K, 0x000100, 3).unwrap();
+    let m68k_lines = probe.listing(SATURN_M68K, 0x0000_0100, 3).unwrap();
     assert_eq!(m68k_lines.len(), 3);
-    assert_eq!(m68k_lines[0].pc, 0x000100);
-    assert_eq!(m68k_lines[1].pc, 0x000102);
+    assert_eq!(m68k_lines[0].pc, 0x0000_0100);
+    assert_eq!(m68k_lines[1].pc, 0x0000_0102);
     assert_eq!(m68k_lines[1].text, "NOP");
-    assert_eq!(m68k_lines[2].pc, 0x000104);
-    assert_eq!(m68k_lines[2].target, Some(0x000104));
+    assert_eq!(m68k_lines[2].pc, 0x0000_0104);
+    assert_eq!(m68k_lines[2].bytes, [0x60, 0xFE]);
+    assert_eq!(m68k_lines[2].target, None);
     assert_eq!(
         probe.listing(SATURN_M68K, 0x0100_0000, 1),
         Err(DebugError::InvalidTarget)
