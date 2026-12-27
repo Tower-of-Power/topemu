@@ -92,7 +92,7 @@ pub struct Hardware {
     pub ram_low: MemBlock,
     pub ram_high: MemBlock,
     pub backup: MemBlock,
-    boot_rom: Box<[u8]>,
+    pub(crate) boot_rom: Box<[u8]>,
     /// An input capture pulse for the master and the slave.
     pub pulses: [Option<LocalTime>; 2],
     /// The blank sampler can request NMI on the same tick a command ends.

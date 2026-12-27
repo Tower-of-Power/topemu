@@ -211,7 +211,7 @@ pub(crate) fn power_on(block: &mut MemBlock) {
 
 /// Launch inputs that a state must agree with.
 pub struct Parameters {
-    profile: Profile,
+    pub(crate) profile: Profile,
     boot_rom: Medium,
     tables: u64,
     /// The entry table of the sound processor. The main processors save the

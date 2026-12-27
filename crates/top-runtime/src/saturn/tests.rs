@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: MPL-2.0
+//! File and driver tests using an authored SH-2 program and a supplied clock.
+
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use top_host_api::{
+    ResetKind,
+    clock::{ClockNotice, ClockValue, HostInstant},
+};
+
+use super::*;
+use crate::{Command, Event, MonotonicClock, Runtime, atomic_replace};
+
+const NOW: u64 = 946_684_800;
+const ORIGINAL: Battery = Battery {
+    clock_set: true,
+    clock: [0x20, 0x00, 0x61, 0x01, 0, 0, 0],
+    memory: [1, 2, 3, 4],
+};
+const OTHER: Battery = Battery {
+    memory: [7, 6, 5, 4],
+    ..ORIGINAL
+};
+const DATE: [u8; 7] = [0x20, 0x01, 0x11, 0x01, 0x12, 0, 0];
+const RAM: &str = "saturn-backup-jp.sav";
+const RTC: &str = "saturn-backup-jp.rtc";
+
+fn host(utc: u64) -> ClockChoice {
+    ClockChoice::Host(HostInstant {
+        utc,
+        offset_seconds: 0,
+    })
+}
+
+/// Set the first backup byte and load the seven date registers. SETTIME
+/// finishes while the processor sleeps. Nothing requires a disc.
+fn program() -> Vec<u8> {
+    let mut image = vec![0; 512 * 1024];
+    image[..4].copy_from_slice(&0x400_u32.to_be_bytes());
+    image[4..8].copy_from_slice(&0x0600_2000_u32.to_be_bytes());
+    let mut code = vec![0xD11F, 0xD220, 0xD320, 0xE05A, 0x2300];
+    for byte in DATE {
+        code.extend([0xE000 | u16::from(byte), 0x2100, 0x7102]);
+    }
+    code.extend([0xE016, 0x2200, 0x001B, 0xAFFD, 0x0009]);
+    for (bytes, word) in image[0x400..0x480].chunks_exact_mut(2).zip(code) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    let addresses = [0x2010_0001_u32, 0x2010_001F, 0x2018_0001];
+    for (bytes, address) in image[0x480..].chunks_exact_mut(4).zip(addresses) {
+        bytes.copy_from_slice(&address.to_be_bytes());
+    }
+    image
+}
+
+fn start(dir: &Path, choice: ClockChoice) -> Console {
+    Console::start(
+        Profile { area: Area::Japan },
+        &program(),
+        choice,
+        Some(dir.to_owned().into()),
+    )
+    .unwrap()
+}
+
+fn seed(dir: &Path, battery: Battery) {
+    fs::write(dir.join(RAM), vec![0x42; BACKUP_RAM_BYTES as usize]).unwrap();
+    fs::write(dir.join(RTC), encode((battery, NOW))).unwrap();
+}
+
+fn commit(mut console: Console) {
+    let mut media = console.take_save_store().unwrap().start().unwrap();
+    media.commit(Duration::ZERO, &mut console).unwrap();
+    media.close(&mut console).unwrap();
+}
+
+fn foreign(battery: Battery) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    seed(dir.path(), battery);
+    start(dir.path(), host(NOW)).save_user("").unwrap()
+}
+
+#[test]
+fn saturn_region_files_share_one_console_role_and_catch_up_once_at_start() {
+    crate::family::check_saves("saturn", SAVES).unwrap();
+    assert_eq!(BACKUP.role(SAVES), CLOCKS[0].role);
+    let mut paths = BTreeSet::new();
+    for area in [
+        Area::Japan,
+        Area::AsiaNtsc,
+        Area::NorthAmerica,
+        Area::CentralSouthAmericaNtsc,
+        Area::Korea,
+        Area::AsiaPal,
+        Area::EuropePal,
+        Area::CentralSouthAmericaPal,
+    ] {
+        let files = names(area).unwrap();
+        assert!(paths.insert(files.memory.unwrap()));
+        assert!(paths.insert(files.clock.unwrap()));
+    }
+    assert_eq!(
+        names(Model::Victor.profile().area).unwrap(),
+        names(Area::Japan).unwrap()
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    seed(dir, ORIGINAL);
+    let mut console = start(dir, host(NOW + 37));
+    assert_eq!(console.clock_readings()[0].origin.unwrap().away, Some(37));
+    let expected = CivilTime::new(NOW + 37);
+    assert_eq!(
+        console.clock_readings()[0].value,
+        ClockValue::Date(expected)
+    );
+    console.core().reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(
+        console.clock_readings()[0].value,
+        ClockValue::Date(expected)
+    );
+    assert_eq!(console.session.battery().memory, ORIGINAL.memory);
+    assert!(console.session.saves().offer(BACKUP).is_none());
+    commit(console);
+    let bytes = fs::read(dir.join(RTC)).unwrap();
+    assert_eq!(decode(&bytes).unwrap().1, Some(NOW + 37));
+    let later = start(dir, host(NOW + 42));
+    assert_eq!(later.session.battery().clock[6], 0x42);
+    assert_eq!(later.origin.away, Some(5));
+}
+
+#[test]
+fn saturn_foreign_settings_leave_both_files_alone_until_driver_keep_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    seed(dir, ORIGINAL);
+    let before = fs::read(dir.join(RTC)).unwrap();
+    let folder = dir.to_owned();
+    let (runtime, _frames) = Runtime::spawn(MonotonicClock::default(), None, move |_| {
+        Ok(start(&folder, host(NOW)))
+    })
+    .unwrap();
+    let command = |command| {
+        runtime.send(1, command).unwrap();
+        loop {
+            if let Event::Command { tag, result } = runtime.events().recv().unwrap() {
+                assert_eq!(tag, 1);
+                result.unwrap();
+                break;
+            }
+        }
+    };
+    command(Command::Load(foreign(OTHER)));
+    runtime.commit_save().unwrap().recv().unwrap().unwrap();
+    assert_eq!(fs::read(dir.join(RTC)).unwrap(), before);
+    command(Command::KeepSave(BACKUP));
+    runtime.shutdown().unwrap();
+    assert_eq!(fs::read(dir.join(RAM)).unwrap(), vec![0x42; 32 * 1024]);
+    assert_eq!(decode(&fs::read(dir.join(RTC)).unwrap()).unwrap().0, OTHER);
+    assert!(
+        fs::read_dir(dir.join("backups"))
+            .unwrap()
+            .any(|entry| { fs::read(entry.unwrap().path()).unwrap() == before })
+    );
+}
+
+#[test]
+fn saturn_failed_sidecar_retries_its_exact_clock_before_flushing_the_newer_cut() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    seed(dir, ORIGINAL);
+    let mut console = start(dir, host(NOW));
+    console.session.load_file(&foreign(OTHER)).unwrap();
+    console.session.follow_clock(NOW);
+    assert!(console.session.keep_backup());
+
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let writes = Arc::clone(&attempts);
+    let mut media = console
+        .take_save_store()
+        .unwrap()
+        .start_with(Box::new(move |path, bytes| {
+            if path.ends_with(RTC) {
+                let mut writes = writes.lock().unwrap();
+                writes.push(bytes.to_vec());
+                if writes.len() == 1 {
+                    return Err(io::Error::other("transient clock failure"));
+                }
+            }
+            atomic_replace(path, bytes)
+        }))
+        .unwrap();
+    assert!(media.commit(Duration::ZERO, &mut console).is_err());
+    let old = console.session.saves().pending_revision(BACKUP).unwrap();
+    console.session.run_field(0).unwrap();
+    console.session.follow_clock(NOW + 12);
+    assert!(console.session.saves().revision(BACKUP).unwrap() > old);
+    assert_eq!(console.session.battery().clock, DATE);
+    // Both the pending and queued writes must survive a later foreign load.
+    console.load_user(&foreign(ORIGINAL)).unwrap();
+    assert_eq!(
+        console.session.saves().detached(BACKUP),
+        Some(DetachReason::Loaded)
+    );
+    media.commit(Duration::ZERO, &mut console).unwrap();
+    media.close(&mut console).unwrap();
+
+    let latest = Battery {
+        clock: DATE,
+        ..OTHER
+    };
+    let expected = encode((latest, NOW + 12));
+    let first = encode((OTHER, NOW));
+    assert_eq!(
+        *attempts.lock().unwrap(),
+        [first.clone(), first, expected.clone()]
+    );
+    assert_eq!(fs::read(dir.join(RTC)).unwrap(), expected);
+    let mut ram = vec![0x42; 32 * 1024];
+    ram[0] = 0x5A;
+    assert_eq!(fs::read(dir.join(RAM)).unwrap(), ram);
+    let mut restarted = start(dir, host(NOW + 12));
+    assert_eq!(restarted.session.battery(), latest);
+    assert_eq!(restarted.session.saves().image(BACKUP).unwrap(), ram);
+}
+
+#[test]
+fn saturn_entered_date_writes_the_first_pair_and_resumes_from_its_stamp() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let mut console = start(dir, ClockChoice::Entered(CivilTime::Y2000));
+    let first = console.session.saves().image(BACKUP).unwrap().to_vec();
+    assert_eq!(first.len(), 32 * 1024);
+    assert_eq!(console.session.saves().waiting().count(), 1);
+    commit(console);
+    assert_eq!(fs::read(dir.join(RAM)).unwrap(), first);
+    let bytes = fs::read(dir.join(RTC)).unwrap();
+    let (battery, stamp) = decode(&bytes).unwrap();
+    assert_eq!(battery.clock, ORIGINAL.clock);
+    assert_eq!(battery.memory, [0; 4]);
+    let later = start(dir, host(stamp.unwrap() + 8));
+    assert_eq!(later.origin.away, Some(8));
+    assert_eq!(later.session.battery().clock[6], 8);
+}
+
+#[test]
+fn saturn_restoring_a_retained_cut_changes_the_reading_before_the_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut console = start(temp.path(), host(NOW));
+    let before = console.save_user("").unwrap();
+    console.session.run_field(0).unwrap();
+    console
+        .core()
+        .load_state(StateContext::SameInstance, StateSource::Bytes(&before))
+        .unwrap();
+    assert_eq!(
+        console.clock_readings()[0].value,
+        ClockValue::Date(Some(CivilTime::Y2000))
+    );
+    assert_eq!(console.session.battery().clock, DATE);
+    assert_eq!(console.session.saves().detached(BACKUP), None);
+}
+
+#[test]
+fn saturn_fixed_clock_preserves_the_sidecar_while_guest_ram_persists() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    seed(dir, ORIGINAL);
+    let before = fs::read(dir.join(RTC)).unwrap();
+    let mut console = start(dir, ClockChoice::Fixed(CivilTime::Y2000));
+    console.session.run_field(0).unwrap();
+    assert_eq!(console.session.battery().clock, DATE);
+    commit(console);
+    assert_eq!(fs::read(dir.join(RAM)).unwrap()[0], 0x5A);
+    assert_eq!(fs::read(dir.join(RTC)).unwrap(), before);
+}
+
+#[test]
+fn saturn_clock_codec_checks_dates_flags_lengths_and_optional_stamp() {
+    let mut bytes = encode((ORIGINAL, NOW));
+    assert_eq!(bytes.len(), 24);
+    assert_eq!(decode(&bytes), Some((ORIGINAL, Some(NOW))));
+    for size in 0..bytes.len() {
+        assert_eq!(decode(&bytes[..size]).is_some(), size == 16);
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    fs::write(dir.join(RTC), &bytes[..16]).unwrap();
+    let console = start(dir, host(NOW + 300));
+    assert_eq!(console.origin.notice, Some(ClockNotice::NoStamp));
+    assert_eq!(console.session.battery(), ORIGINAL);
+    drop(console);
+    bytes[4] = 2;
+    assert!(decode(&bytes).is_none());
+    bytes[4] = 0;
+    assert!(!decode(&bytes).unwrap().0.clock_set);
+    bytes[11] = 0x60;
+    assert!(decode(&bytes).is_none());
+    fs::write(dir.join(RTC), &bytes).unwrap();
+    let open = |leave_unfit| {
+        Console::start(
+            Profile { area: Area::Japan },
+            &program(),
+            host(NOW),
+            Some(SaveFolder {
+                path: dir.to_owned(),
+                leave_unfit,
+            }),
+        )
+    };
+    let Err(error) = open(false) else {
+        panic!("invalid SMPC date accepted")
+    };
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        crate::save_error_path(&error),
+        Some(dir.join(RTC).as_path())
+    );
+    let mut detached = open(true).unwrap();
+    assert_eq!(
+        detached.session.saves().detached(BACKUP),
+        Some(DetachReason::Unfit)
+    );
+    commit(detached);
+    assert_eq!(fs::read(dir.join(RTC)).unwrap(), bytes);
+    fs::write(dir.join(RAM), [1]).unwrap();
+    assert!(matches!(open(false), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+    commit(open(true).unwrap());
+    assert_eq!(fs::read(dir.join(RAM)).unwrap(), [1]);
+}

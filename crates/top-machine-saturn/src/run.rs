@@ -12,7 +12,7 @@ use top_saturn::profile::{FirmwareError, Model, Profile};
 use top_smpc::rtc::{Battery, Start};
 use top_state::file::{self, Directory, LoadReport, MediaPolicy};
 use top_state::{Scratch, Slot, StateError, Stateful, Synced, xxh64};
-use top_time::{DomainId, Time};
+use top_time::{DomainId, SaturnTimebase, Time, civil::CivilTime};
 
 use crate::machine::{BootRomSize, Machine, ROOM};
 use crate::state::{Scalars, power_on};
@@ -174,6 +174,18 @@ impl MachineOwner for Saturn {
 }
 
 impl Machine {
+    /// The fixed tick grid for this console, including its video standard.
+    #[must_use]
+    pub const fn timebase(&self) -> SaturnTimebase {
+        self.params.time()
+    }
+
+    /// Nominal field length in board ticks.
+    #[must_use]
+    pub fn field_ticks(&self) -> u64 {
+        self.timebase().line() * u64::from(self.devices.hw.vdp2.field_lines())
+    }
+
     /// The one static table of this board.
     #[must_use]
     pub const fn resource_table() -> &'static ResourceTable {
@@ -183,6 +195,13 @@ impl Machine {
 
 /// Host access to a Saturn system at its published cut.
 pub trait SaturnExt {
+    /// Switch off and on without a time away. Keep the same firmware,
+    /// switches and battery, including unsaved changes in a detached console.
+    ///
+    /// # Errors
+    /// Reports a failure to construct the replacement system.
+    fn saturn_power_cycle(&self) -> Result<System<Saturn>, PowerOnError>;
+
     /// The next V-blank-in cut if timing registers stay as they are.
     fn saturn_next_field_cut(&self) -> Time;
 
@@ -255,6 +274,31 @@ pub trait SaturnExt {
 }
 
 impl SaturnExt for System<Saturn> {
+    fn saturn_power_cycle(&self) -> Result<System<Saturn>, PowerOnError> {
+        self.state().canonical().map_err(PowerOnError::State)?;
+        let machine = self.machine();
+        let launch = Launch {
+            profile: machine.params.profile,
+            boot_rom: &machine.devices.hw.boot_rom,
+            start: Start {
+                // The SMPC takes its own date when both kept and away are present.
+                now: CivilTime::Y2000,
+                away: Some(0),
+                kept: Some(machine.clock_battery()),
+            },
+            backup: Some(machine.backup()),
+        };
+        let instance = NonZeroU64::new(self.state().instance()).expect("nonzero launch instance");
+        let mut next = Saturn::power_on(launch, instance)?;
+        for (port, pressed) in machine.devices.hw.board.pads.into_iter().enumerate() {
+            next.saturn_set_pad(port, pressed)
+                .map_err(PowerOnError::State)?;
+        }
+        next.saturn_set_reset_button(machine.reset_button())
+            .map_err(PowerOnError::State)?;
+        Ok(next)
+    }
+
     fn saturn_next_field_cut(&self) -> Time {
         video::next_cut(self)
     }
