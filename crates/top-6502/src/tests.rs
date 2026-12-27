@@ -116,9 +116,18 @@ fn sally_granted_slots_match_split_cycles_for_every_opcode() {
                     so_low: slot % 2 == 0,
                 };
                 if let Some(id) = split.occupied() {
+                    assert_eq!(split.proposed_pins(), None);
                     split.complete(id, at).unwrap();
                 }
                 let proposal = split.proposal().unwrap();
+                assert_eq!(
+                    split.proposed_pins(),
+                    Some((proposal.id, proposal.pin_address, proposal.direction))
+                );
+                assert_eq!(
+                    proposal.would_read_now(),
+                    proposal.direction == Direction::Read
+                );
                 if slot % 7 == 2 || slot % 7 == 3 && proposal.would_read_now() {
                     if let Some(id) = combined.occupied() {
                         combined.complete(id, at).unwrap();
@@ -157,6 +166,22 @@ fn sally_granted_slots_match_split_cycles_for_every_opcode() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn sally_proposed_pins_follow_reset_and_release() {
+    let mut cpu = Cpu::<Sally>::new(AT);
+    cpu.reset(true);
+    assert_eq!(cpu.proposed_pins(), None);
+    cpu.reset(false);
+    for tick in 0..7 {
+        let p = cpu.proposal().unwrap();
+        assert_eq!(
+            cpu.proposed_pins(),
+            Some((p.id, p.pin_address, p.direction))
+        );
+        cycle(&mut cpu, 3 * tick, 0, Lines::default());
     }
 }
 

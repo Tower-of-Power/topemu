@@ -7,6 +7,9 @@
 //! position-independent packer may reuse the eight colours of such a span.
 //! The trigger bitmap indexes the same HPOS matches as `step_objects` and
 //! is rebuilt with the other derived object inputs on restore.
+//! After `latch_resolution` samples the first clock, no other window can
+//! start inside a plain span. Only its last AN 2 or 3 affects the next
+//! window. `last_marker` checks eight independent codes per word.
 
 use top_state::{MemBlock, Pod, StateError, Stateful};
 
@@ -19,6 +22,20 @@ pub const LINE_CLOCKS: u8 = 228;
 /// First and one past the last colour clock of the displayable window.
 const WINDOW_FIRST: u8 = 34;
 const WINDOW_END: u8 = 222;
+
+fn last_marker(mut codes: &[u8]) -> Option<u8> {
+    while let Some((rest, tail)) = codes.split_last_chunk::<8>() {
+        // AN 2 and 3 have bit 1 set and bit 2 clear. Masking after the
+        // shift keeps each test within one byte, even for unmasked inputs.
+        let word = u64::from_le_bytes(*tail);
+        let markers = word & !(word >> 1) & 0x0202_0202_0202_0202;
+        if markers != 0 {
+            return Some(tail[7 - markers.leading_zeros() as usize / 8]);
+        }
+        codes = rest;
+    }
+    codes.iter().copied().rfind(|code| code & 6 == 2)
+}
 
 /// Delayed effects in flight. Board traffic needs at most nine: one register
 /// write and one DMA byte per machine cycle over three cycles.
@@ -692,7 +709,7 @@ impl Gtia {
         let count = codes.len().to_le_bytes()[0];
         let end = x + count;
         // Later markers affect only the next window. Keep the last one.
-        if let Some(&marker) = codes.iter().rfind(|&&code| code & 6 == 2) {
+        if let Some(marker) = last_marker(codes) {
             self.state.blank_hires = marker & 1 != 0;
         }
         self.state.codes = [

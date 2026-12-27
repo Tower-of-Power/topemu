@@ -482,6 +482,33 @@ pub struct Cpu<P: Profile> {
     profile: PhantomData<P>,
 }
 
+impl Cpu<Sally> {
+    /// Request identity and driven pins for a board that needs no access
+    /// classification. Every SALLY read is eligible for an RDY hold.
+    #[inline]
+    #[must_use]
+    pub fn proposed_pins(&self) -> Option<(u64, u16, Direction)> {
+        let s = &self.state;
+        if !self.offers(s.id) {
+            return None;
+        }
+        // These phases always read PC, even on a discarded opcode fetch.
+        // SALLY drives all sixteen bits and only IndexDummy can redirect pins.
+        if matches!(
+            s.phase,
+            Phase::Fetch
+                | Phase::Operand
+                | Phase::AbsoluteHigh
+                | Phase::Implied
+                | Phase::BranchDummy
+        ) {
+            return Some((s.id, s.registers.pc, Direction::Read));
+        }
+        let (address, direction, _) = self.request_access();
+        Some((s.id, self.driven_address(address), direction))
+    }
+}
+
 impl<P: Profile> Cpu<P> {
     /// Start at an instruction boundary with inactive input lines.
     /// For cold entry supply board-selected power-on values, then assert reset.
