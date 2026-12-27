@@ -222,6 +222,25 @@ pub enum Acknowledge {
     Mcs80Mode,
 }
 
+/// Registers and priority resolution independent of the current read selector.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PicSnapshot {
+    pub initialized: bool,
+    pub vector_base: u8,
+    pub levels: u8,
+    pub irr: u8,
+    pub imr: u8,
+    pub isr: u8,
+    pub lowest_priority: u8,
+    /// Input currently driving INT, if any.
+    pub request: Option<u8>,
+    /// Pending poll response, including an empty poll.
+    pub poll: Option<u8>,
+    /// Line frozen between INTA pulses, including default IR7.
+    pub acknowledge: Option<u8>,
+    pub spurious: bool,
+}
+
 /// Programmable state and input pins of one Intel 8259A.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct I8259 {
@@ -407,6 +426,24 @@ impl I8259 {
     #[must_use]
     pub fn poll_pending(&self) -> bool {
         self.poll != Poll::Idle
+    }
+
+    /// Inspect the inputs and both stages of service without acknowledging.
+    #[must_use]
+    pub fn snapshot(&self) -> PicSnapshot {
+        PicSnapshot {
+            initialized: self.init == Init::Ready,
+            vector_base: self.vector_base,
+            levels: self.levels,
+            irr: self.irr(),
+            imr: self.imr,
+            isr: self.isr,
+            lowest_priority: self.lowest,
+            request: self.request(),
+            poll: self.poll_pending().then(|| self.peek(false)),
+            acknowledge: (self.inta != Inta::Idle).then_some(self.inta_line),
+            spurious: self.inta == Inta::Default,
+        }
     }
 
     /// Reports the current active-high interrupt output (quirks 2–5, 7).

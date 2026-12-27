@@ -633,6 +633,12 @@ impl Mb8877 {
         }
     }
 
+    /// Last accepted command, including the flag bits hidden by status reads.
+    #[must_use]
+    pub const fn command(&self) -> u8 {
+        self.command
+    }
+
     /// Status without acknowledging INTRQ.
     #[must_use]
     pub fn status(&self) -> u8 {

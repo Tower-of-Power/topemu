@@ -31,6 +31,32 @@ fn end_of_interrupt(lines: &mut Interrupts, vector: u8) {
 }
 
 #[test]
+fn marty_dbg5_both_pic_acknowledgements_survive_inspection() {
+    let mut lines = started();
+    lines.set_line(Line::Cd, true);
+    lines.first_acknowledge();
+    lines.set_line(Line::Floppy, true);
+    let before = lines;
+    let [master, slave] = lines.controllers();
+    assert_eq!(master.acknowledge, Some(7));
+    assert_eq!(slave.acknowledge, Some(1));
+    assert!(!master.spurious && !slave.spurious);
+    assert_eq!((master.isr, slave.isr), (0x80, 2));
+    assert_eq!((master.request, slave.request), (Some(6), None));
+    assert_eq!((slave.levels, slave.irr), (2, 0));
+    assert_eq!(lines, before);
+    assert_eq!(lines.second_acknowledge(), 0x49);
+    assert!(lines.controllers().iter().all(|p| p.acknowledge.is_none()));
+
+    let mut empty = started();
+    empty.first_acknowledge();
+    let [master, slave] = empty.controllers();
+    assert!(master.spurious && slave.spurious);
+    assert_eq!((master.isr, slave.isr), (0, 0));
+    assert_eq!(empty.second_acknowledge(), 0x4f);
+}
+
+#[test]
 fn every_source_raises_its_line() {
     for (line, vector) in [
         (Line::Keyboard, 0x41),

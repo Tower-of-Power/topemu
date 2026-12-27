@@ -340,6 +340,18 @@ impl Channel {
     }
 }
 
+/// Both register banks of a channel, before any board address extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelSnapshot {
+    pub base_address: u32,
+    pub current_address: u32,
+    pub base_count: u16,
+    pub current_count: u16,
+    pub mode: u8,
+    /// Address after the controller's word alignment.
+    pub bus_address: u32,
+}
+
 /// Complete serializable controller state, including in-progress DMA service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmaState {
@@ -440,6 +452,25 @@ impl DmaState {
             end_low: self.end_low,
             ..Self::new()
         };
+    }
+
+    /// Bus width set by the write-only initialization register.
+    #[must_use]
+    pub const fn word_bus(&self) -> bool {
+        self.word_bus
+    }
+
+    /// Inspect every channel without changing the register window.
+    #[must_use]
+    pub fn channels(&self) -> [ChannelSnapshot; 4] {
+        self.channels.map(|c| ChannelSnapshot {
+            base_address: c.base_address,
+            current_address: c.current_address,
+            base_count: c.base_count,
+            current_count: c.current_count,
+            mode: c.mode,
+            bus_address: c.address(c.width(self.word_bus)),
+        })
     }
 
     /// Read a register byte. Reading status clears the TC and END flags.

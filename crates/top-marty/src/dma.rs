@@ -156,6 +156,12 @@ impl Dma {
         self.chip.bus_request()
     }
 
+    /// The controller and the four board address extensions in channel order.
+    #[must_use]
+    pub const fn controller(&self) -> (&DmaState, [u8; 4]) {
+        (&self.chip, self.high)
+    }
+
     /// Advance the controller by one unit, or through the idle boundary after
     /// it gives the bus back. The result has the channel, the controller's own
     /// 24-bit address, the clocks and the terminal count.

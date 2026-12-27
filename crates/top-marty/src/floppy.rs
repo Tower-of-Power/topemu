@@ -59,6 +59,19 @@ impl From<Kind> for Medium {
     }
 }
 
+/// Drive signals and write-only latches behind the status ports.
+pub struct DrivePeek<'a> {
+    pub chip: &'a Mb8877,
+    pub control: u8,
+    pub select: u8,
+    pub selected: bool,
+    pub protected: bool,
+    /// Tick at which the loaded head can read, absent while lifted.
+    pub head_at: Option<u64>,
+    /// Speed of a turning disk, absent with no disk or the motor off.
+    pub rpm: Option<u16>,
+}
+
 /// Controller, drive and disk. Times are grid ticks since power-on.
 ///
 /// The owner calls [`Self::advance`] before each access, DMA step and save,
@@ -162,6 +175,20 @@ impl Floppy {
     #[must_use]
     pub const fn medium(&self) -> Medium {
         self.medium
+    }
+
+    /// Inspect the mounted disk and controller without touching a track cell.
+    #[must_use]
+    pub fn drive(&self) -> DrivePeek<'_> {
+        DrivePeek {
+            chip: &self.chip,
+            control: self.control,
+            select: self.select,
+            selected: self.selected(),
+            protected: self.protected,
+            head_at: self.head_loaded.then_some(self.head_at),
+            rpm: self.turns().then(|| self.rpm()),
+        }
     }
 
     /// Run up to `now` with the disk in the drive.

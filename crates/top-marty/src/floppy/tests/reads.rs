@@ -76,6 +76,30 @@ pub(super) fn seek_with(floppy: &mut Floppy, disk: &mut FloppyDisk, track: u8) -
 }
 
 #[test]
+fn marty_dbg5_floppy_data_inspection_preserves_the_dma_request() {
+    let bytes = dump(655_360);
+    let mut disk = open(&bytes);
+    let mut floppy = insert(&mut disk, FORMAT_2DD);
+    floppy.write(0x0204, 2);
+    floppy.write(0x0200, 0x80);
+    while !floppy.dma_request() {
+        let at = floppy.next_event().unwrap();
+        assert!(at < 2000 * MS);
+        floppy.advance(at, &mut disk);
+    }
+    let before = floppy;
+    let drive = floppy.drive();
+    assert_eq!(drive.rpm, Some(300));
+    assert!(drive.head_at.is_some_and(|at| at <= floppy.now));
+    assert_eq!(drive.chip.command(), 0x80);
+    assert!(drive.chip.drq());
+    assert_eq!(floppy.peek(0x0206), bytes[512]);
+    assert_eq!(floppy, before);
+    assert_eq!(floppy.dma_read(), u16::from(bytes[512]));
+    assert!(!floppy.dma_request());
+}
+
+#[test]
 fn each_format_reads_back() {
     for (size, cylinders, sectors, length, control) in [
         (655_360, 80_usize, 8_usize, 512_usize, FORMAT_2DD),
