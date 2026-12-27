@@ -112,11 +112,13 @@ mod alu;
 mod bus;
 mod execute;
 mod memory;
+mod state;
 #[cfg(test)]
 mod tests;
 
 pub use bus::{Bus, Kind, Reply, Request};
 use memory::{Access, Cache, Phase, WriteBuffer};
+pub use state::{CACHE_BYTES, RequestState, Snapshot};
 
 pub const RESET: u32 = 0x9f00_0000;
 

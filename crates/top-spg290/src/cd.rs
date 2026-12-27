@@ -221,7 +221,7 @@ pub struct CdRequest {
     pub address: u32,
     pub data: u32,
     pub mask: u32,
-    sequence: u64,
+    pub(crate) sequence: u64,
 }
 
 /// Mechanical drive state pins observed by the SPG290A servo bridge.
@@ -295,7 +295,7 @@ pub struct SectorArrival {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum StreamState {
+pub(crate) enum StreamState {
     #[default]
     Idle,
     Seeking {
@@ -307,66 +307,66 @@ enum StreamState {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct StagedFrame {
-    bytes: Vec<u8>,
-    cursor: usize,
-    sequence: u64,
+pub(crate) struct StagedFrame {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) cursor: usize,
+    pub(crate) sequence: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct PendingBridge {
-    is_read: bool,
-    addr: u16,
-    data: u8,
-    remaining_clocks: u8,
+pub(crate) struct PendingBridge {
+    pub(crate) is_read: bool,
+    pub(crate) addr: u16,
+    pub(crate) data: u8,
+    pub(crate) remaining_clocks: u8,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Cd {
+pub(crate) struct Cd {
     // 8051 bridge registers (+0x00..=+0x0C)
-    if51_config: u8,
-    if51_addr: u16,
-    if51_data: u8,
-    pending_bridge: Option<PendingBridge>,
+    pub(crate) if51_config: u8,
+    pub(crate) if51_addr: u16,
+    pub(crate) if51_data: u8,
+    pub(crate) pending_bridge: Option<PendingBridge>,
 
     // Servo internal registers and DSP program memory
-    speed: u8,
-    skip_count: u16,
-    dsp_reply: u16,
-    dsp_regs: [u8; 10],
-    dsp_memory: BTreeMap<u16, u32>,
-    lfsr: u32,
-    q_subchannel: [u8; 12],
-    flags: u8,
+    pub(crate) speed: u8,
+    pub(crate) skip_count: u16,
+    pub(crate) dsp_reply: u16,
+    pub(crate) dsp_regs: [u8; 10],
+    pub(crate) dsp_memory: BTreeMap<u16, u32>,
+    pub(crate) lfsr: u32,
+    pub(crate) q_subchannel: [u8; 12],
+    pub(crate) flags: u8,
 
     // CDDSP registers (+0x40..=+0x54)
-    dsp_config: u32,
-    dsp_control: u32,
-    seek_mm: u8,
-    seek_ss: u8,
-    seek_ff: u8,
-    dsp_status: u32,
+    pub(crate) dsp_config: u32,
+    pub(crate) dsp_control: u32,
+    pub(crate) seek_mm: u8,
+    pub(crate) seek_ss: u8,
+    pub(crate) seek_ff: u8,
+    pub(crate) dsp_status: u32,
 
     // CD DMA registers (+0x60..=+0x80) and MIU base
-    buf_btm: u32,
-    buf_top: u32,
-    write_ptr: u32,
-    frame_size: u16,
-    frame_cnt: u16,
-    irq_mask: u32,
-    irq_sts: u32,
-    aux_ctrl: u32,
-    miu_base: u32,
+    pub(crate) buf_btm: u32,
+    pub(crate) buf_top: u32,
+    pub(crate) write_ptr: u32,
+    pub(crate) frame_size: u16,
+    pub(crate) frame_cnt: u16,
+    pub(crate) irq_mask: u32,
+    pub(crate) irq_sts: u32,
+    pub(crate) aux_ctrl: u32,
+    pub(crate) miu_base: u32,
 
     // Runtime state
-    drive: DriveStatus,
-    stream: StreamState,
-    batch_remaining: Option<u8>,
-    staged: Option<StagedFrame>,
-    dma_seq: u64,
-    commands: [Option<ServoCommand>; COMMAND_QUEUE_CAP],
-    cmd_head: u8,
-    cmd_len: u8,
+    pub(crate) drive: DriveStatus,
+    pub(crate) stream: StreamState,
+    pub(crate) batch_remaining: Option<u8>,
+    pub(crate) staged: Option<StagedFrame>,
+    pub(crate) dma_seq: u64,
+    pub(crate) commands: [Option<ServoCommand>; COMMAND_QUEUE_CAP],
+    pub(crate) cmd_head: u8,
+    pub(crate) cmd_len: u8,
 }
 
 const FLAG_Q_READY: u8 = 1 << 0;

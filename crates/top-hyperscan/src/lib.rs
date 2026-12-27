@@ -110,11 +110,13 @@
 extern crate alloc;
 
 pub mod cd;
+pub mod state;
 
 pub use cd::{
     CD_SECTOR_1X_TICKS, CDDA_SAMPLE_TICKS, CdDrive, DrivePhase, SEEK_BASE_TICKS, SEEK_MAX_TICKS,
     SPIN_UP_TICKS,
 };
+pub use state::{BoardState, CDDA_BYTES, DriveState};
 pub use top_disc::{DiscSet, Lid, LidAction, LidError, MediaFault};
 
 use top_score7::{Boundary, Bus, Kind, Reply, Request, Score7};
@@ -132,6 +134,37 @@ const _: () = assert!(TICKS_PER_SECOND % AUDIO_RATE_HZ == 0);
 #[cfg(test)]
 mod tests;
 
+/// Word-addressed volatile SDRAM backing for [`HyperScan`].
+pub trait Ram {
+    /// Read one aligned 32-bit little-endian word at byte `offset`.
+    fn read_word(&self, offset: usize) -> Option<u32>;
+    /// Write one aligned 32-bit little-endian word at byte `offset`.
+    fn write_word(&mut self, offset: usize, word: u32) -> bool;
+}
+
+impl Ram for &mut [u8] {
+    fn read_word(&self, offset: usize) -> Option<u32> {
+        let word = self.get(offset..offset + 4)?;
+        Some(u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+    }
+
+    fn write_word(&mut self, offset: usize, word: u32) -> bool {
+        let Some(dst) = self.get_mut(offset..offset + 4) else {
+            return false;
+        };
+        dst.copy_from_slice(&word.to_le_bytes());
+        true
+    }
+}
+
+/// Caller-owned sockets backed by a generic [`Ram`] implementation (such as a
+/// dirty-tracked memory block).
+pub struct Sockets<'a, R: Ram> {
+    pub ram: R,
+    pub parallel: &'a [u8],
+    pub internal: &'a [u8],
+}
+
 /// Caller-owned sockets. Empty or short buffers leave the remaining
 /// addresses undecoded. RAM is supplied in physical byte order.
 pub struct Memory<'a> {
@@ -147,22 +180,25 @@ fn read(bytes: &[u8], offset: usize) -> Reply {
     Reply::Ready(u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
 }
 
-impl Memory<'_> {
+impl<R: Ram> Sockets<'_, R> {
     fn respond(&mut self, soc: &mut Spg290, request: Request) -> Reply {
         let address = request.physical();
         let write = request.kind == Kind::Store;
         match address {
             0..=0x00ff_ffff => {
                 let offset = address as usize;
-                let reply = read(self.ram, offset);
+                let Some(old) = self.ram.read_word(offset) else {
+                    return Reply::Error;
+                };
                 if write {
-                    if let Reply::Ready(old) = reply {
-                        self.ram[offset..offset + 4]
-                            .copy_from_slice(&request.merge(old).to_le_bytes());
-                        return Reply::Ready(0);
+                    if self.ram.write_word(offset, request.merge(old)) {
+                        Reply::Ready(0)
+                    } else {
+                        Reply::Error
                     }
+                } else {
+                    Reply::Ready(old)
                 }
-                reply
             }
             0x0800_0000..=0x0824_ffff => {
                 if write {
@@ -211,11 +247,11 @@ pub struct Event {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct StereoResampler {
-    index: u64,
-    at: u64,
-    sum: [i64; 2],
-    held: [i16; 2],
+pub(crate) struct StereoResampler {
+    pub(crate) index: u64,
+    pub(crate) at: u64,
+    pub(crate) sum: [i64; 2],
+    pub(crate) held: [i16; 2],
 }
 
 impl StereoResampler {
@@ -249,21 +285,21 @@ impl StereoResampler {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Grant {
-    master: Master,
-    request: Request,
-    waits: u8,
-    picture: Option<PpuRequest>,
-    audio: Option<SpuRequest>,
-    cd: Option<CdRequest>,
+pub(crate) struct Grant {
+    pub(crate) master: Master,
+    pub(crate) request: Request,
+    pub(crate) waits: u8,
+    pub(crate) picture: Option<PpuRequest>,
+    pub(crate) audio: Option<SpuRequest>,
+    pub(crate) cd: Option<CdRequest>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct Arbiter {
-    extra_waits: u8,
-    held: Option<Grant>,
-    queued: Option<Request>,
-    next: usize,
+pub(crate) struct Arbiter {
+    pub(crate) extra_waits: u8,
+    pub(crate) held: Option<Grant>,
+    pub(crate) queued: Option<Request>,
+    pub(crate) next: usize,
 }
 
 impl Arbiter {
@@ -327,7 +363,7 @@ impl Arbiter {
         });
     }
 
-    fn complete(&mut self, soc: &mut Spg290, memory: &mut Memory<'_>) -> Option<Beat> {
+    fn complete<R: Ram>(&mut self, soc: &mut Spg290, memory: &mut Sockets<'_, R>) -> Option<Beat> {
         let grant = self.held.as_mut()?;
         if let Some(picture) = grant.picture {
             if !soc.ppu_owns(picture) {
@@ -464,6 +500,12 @@ impl HyperScan {
         self.now
     }
 
+    /// Zero-based index of the next canonical 48 kHz stereo pair.
+    #[must_use]
+    pub const fn audio_position(&self) -> u64 {
+        self.audio.index
+    }
+
     /// The new delay applies only to subsequent grants.
     pub fn set_waits(&mut self, edges: u8) {
         self.arbiter.extra_waits = edges;
@@ -486,7 +528,12 @@ impl HyperScan {
     /// Discard the result only when no trace, audio sample, or DMA response is required.
     #[must_use]
     pub fn tick(&mut self, memory: &mut Memory<'_>) -> Event {
-        self.tick_inner(memory, None).unwrap_or_default()
+        let mut sockets = Sockets {
+            ram: &mut *memory.ram,
+            parallel: memory.parallel,
+            internal: memory.internal,
+        };
+        self.tick_with_ram(&mut sockets, None).unwrap_or_default()
     }
 
     /// Advance one grid tick with an attached host [`DiscSet`].
@@ -500,12 +547,23 @@ impl HyperScan {
         memory: &mut Memory<'_>,
         discs: &DiscSet,
     ) -> Result<Event, MediaFault> {
-        self.tick_inner(memory, Some(discs))
+        let mut sockets = Sockets {
+            ram: &mut *memory.ram,
+            parallel: memory.parallel,
+            internal: memory.internal,
+        };
+        self.tick_with_ram(&mut sockets, Some(discs))
     }
 
-    fn tick_inner(
+    /// Advance one grid tick against a generic [`Ram`] backing and optional
+    /// [`DiscSet`].
+    ///
+    /// # Errors
+    /// Propagates a fatal host [`MediaFault`] when the frame source fails to
+    /// supply a sector.
+    pub fn tick_with_ram<R: Ram>(
         &mut self,
-        memory: &mut Memory<'_>,
+        sockets: &mut Sockets<'_, R>,
         discs: Option<&DiscSet>,
     ) -> Result<Event, MediaFault> {
         self.cd.drain_commands(&mut self.soc, discs);
@@ -513,7 +571,7 @@ impl HyperScan {
             .hold(mix_stereo(self.soc.audio_output(), self.cd.audio_output()));
         let edges = self.soc.tick();
         self.now += 1;
-        self.finish(memory, discs, 1, edges)
+        self.finish(sockets, discs, 1, edges)
     }
 
     /// Run to the next clock edge, canonical 48 kHz audio boundary, or caller
@@ -521,7 +579,13 @@ impl HyperScan {
     /// retain the remaining budget.
     #[must_use]
     pub fn advance(&mut self, memory: &mut Memory<'_>, limit: u64) -> (u64, Event) {
-        self.advance_inner(memory, None, limit).unwrap_or_default()
+        let mut sockets = Sockets {
+            ram: &mut *memory.ram,
+            parallel: memory.parallel,
+            internal: memory.internal,
+        };
+        self.advance_with_ram(&mut sockets, None, limit)
+            .unwrap_or_default()
     }
 
     /// Run to the next clock edge, canonical 48 kHz audio boundary, optical
@@ -537,12 +601,23 @@ impl HyperScan {
         discs: &DiscSet,
         limit: u64,
     ) -> Result<(u64, Event), MediaFault> {
-        self.advance_inner(memory, Some(discs), limit)
+        let mut sockets = Sockets {
+            ram: &mut *memory.ram,
+            parallel: memory.parallel,
+            internal: memory.internal,
+        };
+        self.advance_with_ram(&mut sockets, Some(discs), limit)
     }
 
-    fn advance_inner(
+    /// Run to the next clock edge, canonical 48 kHz audio boundary, optical
+    /// drive event, or caller cut against a generic [`Ram`] backing.
+    ///
+    /// # Errors
+    /// Propagates a fatal host [`MediaFault`] when the frame source fails to
+    /// supply a sector.
+    pub fn advance_with_ram<R: Ram>(
         &mut self,
-        memory: &mut Memory<'_>,
+        sockets: &mut Sockets<'_, R>,
         discs: Option<&DiscSet>,
         limit: u64,
     ) -> Result<(u64, Event), MediaFault> {
@@ -558,13 +633,13 @@ impl HyperScan {
             .min(self.cd.next_deadline());
         let (elapsed, edges) = self.soc.advance(budget);
         self.now += elapsed;
-        let event = self.finish(memory, discs, elapsed, edges)?;
+        let event = self.finish(sockets, discs, elapsed, edges)?;
         Ok((elapsed, event))
     }
 
-    fn finish(
+    fn finish<R: Ram>(
         &mut self,
-        memory: &mut Memory<'_>,
+        sockets: &mut Sockets<'_, R>,
         discs: Option<&DiscSet>,
         elapsed: u64,
         edges: Edges,
@@ -576,7 +651,7 @@ impl HyperScan {
         } else {
             None
         };
-        let mut event = self.service(memory, edges);
+        let mut event = self.service(sockets, edges);
         if edges.reset == Reset::System {
             self.cd.on_system_reset(&mut self.soc);
         } else {
@@ -588,7 +663,7 @@ impl HyperScan {
         Ok(event)
     }
 
-    fn service(&mut self, memory: &mut Memory<'_>, edges: Edges) -> Event {
+    fn service<R: Ram>(&mut self, sockets: &mut Sockets<'_, R>, edges: Edges) -> Event {
         let mut event = Event {
             reset: edges.reset,
             video: edges.video,
@@ -610,7 +685,7 @@ impl HyperScan {
         }
         let available = edges.ahb && self.arbiter.held.is_none();
         if edges.ahb && !available {
-            event.beat = self.arbiter.complete(&mut self.soc, memory);
+            event.beat = self.arbiter.complete(&mut self.soc, sockets);
         }
         if edges.cpu {
             let mut port = Port {
