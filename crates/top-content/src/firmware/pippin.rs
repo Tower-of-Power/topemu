@@ -113,9 +113,11 @@ fn load_parts(folder: &Path, hashes: &[&str]) -> io::Result<Box<[u8]>> {
             if hashes.len() == 1 {
                 rom.copy_from_slice(image.bytes);
             } else {
-                for (word, pair) in rom.chunks_exact_mut(8).zip(image.bytes.chunks_exact(2)) {
-                    word[2 * lane] = pair[1];
-                    word[2 * lane + 1] = pair[0];
+                let (words, _) = rom.as_chunks_mut::<8>();
+                let (pairs, _) = image.bytes.as_chunks::<2>();
+                for (word, &[low, high]) in words.iter_mut().zip(pairs) {
+                    word[2 * lane] = high;
+                    word[2 * lane + 1] = low;
                 }
             }
         },
