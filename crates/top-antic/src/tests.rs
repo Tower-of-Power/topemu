@@ -836,6 +836,55 @@ fn refresh_holds_cpu_writes_through_the_whole_slot() {
 }
 
 #[test]
+fn memory_run_includes_late_strobes_but_stops_before_wrap() {
+    // At C105 a write on C103 releases RDY, while one on C104 leaves
+    // the following line selected and only the single grace slot free.
+    for strobe in [103, 104] {
+        let mut split = at_line(8, 0x23);
+        split.write(4, 2);
+        split.s.scan = 0x2000;
+        let read = |address| if address == 0 { 0x12 } else { 0x55 };
+        for cycle in 0..105 {
+            step(
+                &mut split,
+                cycle,
+                read,
+                (cycle == strobe).then_some((10, 0)),
+            );
+        }
+        let mut fast = restore(&split);
+        assert_eq!(fast.memory_run_len(), 8);
+        for cycle in 105..113 {
+            let before = fast.s;
+            let (start, address) = fast.memory_pins();
+            assert_eq!(fast.s, before);
+            let expected = step(&mut split, cycle, read, None);
+            assert_eq!(start, expected.start);
+            assert_eq!(address, expected.playfield);
+            assert_eq!(start.rdy, strobe == 103 || cycle == 105);
+            if cycle == 105 {
+                assert!(address.is_some());
+            } else if cycle == 106 {
+                assert!(start.refresh);
+            }
+            let sample = if start.refresh {
+                0xa5
+            } else {
+                address.map_or(cycle, read)
+            };
+            assert_eq!(fast.advance_memory_slot(sample), expected.an);
+            assert_eq!(fast.s, split.s, "strobe {strobe}, cycle {cycle}");
+        }
+        assert_eq!(fast.memory_slot(), None);
+        assert_eq!(
+            step(&mut fast, 0, read, None),
+            step(&mut split, 0, read, None)
+        );
+        assert_eq!(fast.s, split.s);
+    }
+}
+
+#[test]
 fn memory_slots_match_split_dma_in_every_mode() {
     let mut real_fetches = 0;
     let mut virtual_fetches = 0;
