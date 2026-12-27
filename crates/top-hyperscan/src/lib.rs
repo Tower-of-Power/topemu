@@ -12,10 +12,12 @@
 //! A 27 MHz reference supplies the video PLL. A separate slow reference
 //! feeds the watchdog and optionally the timers. The board connects
 //! [`Score7`] to [`Spg290`], borrowed memory sockets and one competing
-//! DMA request. Outputs include TV samples, bus transactions and CPU
-//! boundaries. See [`top_spg290::video`] for the encoder registers.
-//! [`HyperScan::advance`] stops at each edge or earlier cut (\[2], \[4]). Capture
-//! the board and RAM at the same tick, and keep the same read-only sockets.
+//! DMA request. Outputs include TV samples, canonical 48 kHz stereo audio
+//! pairs, bus transactions and CPU boundaries. See [`top_spg290::video`]
+//! for the encoder registers and [`top_spg290::audio`] for the SPU.
+//! [`HyperScan::advance`] stops at each edge, audio boundary, or earlier
+//! cut (\[2], \[4]). Capture the board and RAM at the same tick, and keep
+//! the same read-only sockets.
 //!
 //! # Register / port map
 //!
@@ -61,9 +63,10 @@
 //!    See [`top_spg290::video::layers`] for the pixel and latch rules.
 //! 6. SPU voice and audio DMA reads use the same SDRAM grants via
 //!    [`top_spg290::audio::SpuRequest`]. An exact integer box resampler
-//!    integrates the held stereo SPU output over half-open intervals of
-//!    [`AUDIO_PERIOD`] grid ticks (48 kHz canonical stereo pairs) so
-//!    arbitrary simulation cuts and checkpoints produce identical samples.
+//!    integrates the stereo SPU output held at the start of each grid tick
+//!    over half-open intervals of [`AUDIO_PERIOD`] ticks (48 kHz canonical
+//!    stereo pairs, closing before any tied edge change) so arbitrary
+//!    simulation cuts and checkpoints produce identical samples.
 //!
 //! # Known unknowns
 //!
@@ -72,7 +75,10 @@
 //! memory, Q3 clock straps and same-edge ordering, Q4 chip selects and
 //! aliases. Do not wrap small sockets or infer an internal boot path.
 //! Q6 covers TV fetch deadlines, pointer sampling and contention with
-//! the picture producer. The DMA port accepts individual physical beats.
+//! the picture producer. Q7 covers SPU DAC clock basis, analogue output
+//! filtering (the 48 kHz integer box filter here is a deterministic digital
+//! projection rather than a measured analogue stage), and SPU/CPU bus
+//! pacing. The DMA port accepts individual physical beats.
 //! No real firmware boot has been established.
 //!
 //! # References

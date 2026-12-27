@@ -146,22 +146,26 @@
 //!   scaling and fixed 8-word block size follow MAME `SPG2xx` and \[5]
 //!   (`single-source`); `PointNum` is retained for readback but first-frame
 //!   short-block truncation and loop predictor carry-over need silicon traces.
-//! - **MIU vs `SoftChBase` precedence and SPU reset.** When `SoftChBaseL/H`
-//!   has been written, its low 24 bits form the SDRAM ring base; otherwise
-//!   `MIU + 0x54` supplies the base. SPU reset (`CLOCK + 0x3C` bit 1 low)
-//!   preserves `MIU + 0x54` (owned by the MIU block) but disarms DMA until
-//!   software reconfigures the SPU or rewrites `MIU + 0x54`.
+//! - **MIU vs `SoftChBase` precedence, disarm, and SPU reset.** When
+//!   `SoftChBaseL/H` has been written, its low 24 bits form the SDRAM ring
+//!   base; otherwise `MIU + 0x54` supplies the base. Writing `Init = 1` while
+//!   `SoftCh = 0` or asserting SPU reset (`CLOCK + 0x3C` bit 1 low) disarms
+//!   DMA and returns `SoftCh = 1` to CPU-fed FIFO mode while preserving
+//!   `MIU + 0x54` (owned by the MIU block). Rising `SoftCh` (`0 -> 1`) or
+//!   writing `Init = 1` resets FIFO and DMA ring cursors.
 //! - **Direct/FIFO sample encoding, compressor, and 4-band EQ.** Direct
 //!   `WaveInL/R` and CPU-pushed manual FIFO samples are treated as signed
 //!   16-bit PCM (silent at reset value 0, per \[5]), while SDRAM audio DMA
 //!   words are unsigned 16-bit (`^ 0x8000`); whether hardware shares one
 //!   encoding across both paths is unverified. Compressor and 4-band EQ
 //!   registers are stored for readback without modifying the digital mix.
-//! - **FIFO underflow and bus faults.** An empty FIFO holds its last latched
-//!   frame without synthetic analogue decay; a bus fault on a voice read
-//!   stops that channel cleanly, and a bus fault on audio DMA halts further
-//!   DMA fetches cleanly (without switching back to CPU FIFO mode) until
-//!   DMA is restarted.
+//! - **FIFO underflow, bus stalls, and bus faults.** An empty FIFO holds its
+//!   last latched frame without synthetic analogue decay; if a voice's phase
+//!   accumulator overflows again while a previous SDRAM fetch is still
+//!   pending, the pending step coalesces rather than queuing multiple words;
+//!   a bus fault on a voice read stops that channel cleanly, and a bus fault
+//!   on audio DMA halts further DMA fetches and half/wrap IRQs (without
+//!   switching back to CPU FIFO mode) until DMA is restarted.
 //!
 //! # References
 //!
@@ -1075,6 +1079,9 @@ impl Audio {
             self.soft_held = frame;
         }
         if self.dma_state & DMA_CONFIGURED != 0 {
+            if self.dma_state & DMA_FAULTED != 0 {
+                return;
+            }
             let stride = if self.dma_stereo() { 4 } else { 2 };
             let ring = self.dma_ring_bytes();
             let half = ring / 2;
@@ -1153,8 +1160,10 @@ impl Audio {
         voice.pitch_frame = 0;
         let offset = voice.phase_ctrl & 0x0fff;
         if voice.phase_ctrl & (1 << 12) == 0 {
-            voice.phase = voice.phase.saturating_add(offset).min(voice.target_phase);
-        } else {
+            if voice.phase < voice.target_phase {
+                voice.phase = voice.phase.saturating_add(offset).min(voice.target_phase);
+            }
+        } else if voice.phase > voice.target_phase {
             voice.phase = voice.phase.saturating_sub(offset).max(voice.target_phase);
         }
     }
@@ -1237,29 +1246,31 @@ impl Audio {
 
     fn step_voice_sample(&mut self, ch: usize) {
         let tone_mode = self.voices[ch].tone_mode();
-        if tone_mode == 0 {
+        let prev_wdd = if tone_mode == 0 {
             let voice = &mut self.voices[ch];
+            let prev = voice.wdd0;
             voice.wdd0 = voice.wdd;
-            return;
-        }
-
-        let byte_addr = Voice::byte_addr(self.bank_addr, self.voices[ch].cur_waddr);
-        let Some(word) = self.voices[ch].read_cached_word(byte_addr) else {
-            let voice = &mut self.voices[ch];
-            voice.flags |= VF_NEEDS_WORD | VF_STEP_PENDING;
-            return;
-        };
-
-        let prev_wdd = self.voices[ch].wdd;
-        if self.voices[ch].is_adpcm36() {
-            self.step_adpcm36(ch, word);
-        } else if self.voices[ch].is_adpcm() {
-            self.step_ima_adpcm(ch, word);
-        } else if self.voices[ch].is_16bit() {
-            self.step_pcm16(ch, word);
+            prev
         } else {
-            self.step_pcm8(ch, word);
-        }
+            let byte_addr = Voice::byte_addr(self.bank_addr, self.voices[ch].cur_waddr);
+            let Some(word) = self.voices[ch].read_cached_word(byte_addr) else {
+                let voice = &mut self.voices[ch];
+                voice.flags |= VF_NEEDS_WORD | VF_STEP_PENDING;
+                return;
+            };
+
+            let prev = self.voices[ch].wdd;
+            if self.voices[ch].is_adpcm36() {
+                self.step_adpcm36(ch, word);
+            } else if self.voices[ch].is_adpcm() {
+                self.step_ima_adpcm(ch, word);
+            } else if self.voices[ch].is_16bit() {
+                self.step_pcm16(ch, word);
+            } else {
+                self.step_pcm8(ch, word);
+            }
+            prev
+        };
 
         if self.voices[ch].active() && self.voices[ch].flags & VF_ENV_ZC_WAIT != 0 {
             let prev_sign = prev_wdd >= 0x8000;
@@ -1299,11 +1310,12 @@ impl Audio {
         self.voices[ch].flags |= VF_LOOPED_THIS_STEP;
 
         if self.ch_tone_release & bit != 0 {
+            let word_end_code = self.voices[ch].is_adpcm() || self.voices[ch].is_16bit();
             self.voices[ch].flags |= VF_TONE_RELEASING;
             if self.voices[ch].is_adpcm() && !keep_adpcm {
                 self.voices[ch].mode &= !MODE_ADPCM;
             }
-            if !self.voices[ch].is_adpcm() && !self.voices[ch].is_16bit() {
+            if !word_end_code {
                 if self.voices[ch].sample_shift == 0 {
                     self.voices[ch].sample_shift = 8;
                 } else {
@@ -1715,7 +1727,9 @@ impl Spg290 {
     }
 
     /// Validate a held SPU bus transfer before committing its reply, including
-    /// across SPU reset, channel stop, or DMA restart.
+    /// across SPU reset, channel stop, or DMA restart. A full `Reset::System`
+    /// resets the entire chip (including sequence numbering) and callers must
+    /// discard held grants on `Reset::System`.
     #[must_use]
     pub fn spu_owns(&self, request: SpuRequest) -> bool {
         self.clocks[0x3c / 4] & 2 != 0 && self.audio.owns(request)
