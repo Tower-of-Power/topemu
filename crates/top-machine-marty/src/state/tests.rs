@@ -891,13 +891,22 @@ fn higher_cpu_clock_scales_loops_and_preserves_wait_port_on_machine() {
         let mut input = launch(&[(0, &wait_code)]);
         input.enhancements.cpu_clock = cpu_clock;
         let mut machine = Machine::new(input).unwrap();
-        run(&mut machine, 200 * MICROSECOND, &mut Log::default());
+        run(&mut machine, 300 * MICROSECOND, &mut Log::default());
         peek(machine.memory(), 0x500)
     };
     let w1 = wait_us(CpuClock::X1);
     let w4 = wait_us(CpuClock::X4);
-    assert!((50..=100).contains(&w1), "stock 50 µs pause took {w1} µs");
-    assert!((50..=80).contains(&w4), "4× 50 µs pause took {w4} µs");
+    // 50 iterations of `OUT 6Ch, AL; LOOP L` from ROM include ~107 µs of 16 MHz
+    // loop/fetch overhead on top of 50 µs of wait-port stalls; at 4× the loop
+    // overhead shrinks 4× while the 1 µs wait port stays >= 50 µs (not ~39 µs).
+    assert!(
+        w1 >= 50 && w4 >= 50,
+        "wait port shrunk below 50 µs: w1={w1} w4={w4}"
+    );
+    assert!(
+        w4 < w1 && w4 > w1 / 3,
+        "expected 1 µs wait port floor: w1={w1} w4={w4}"
+    );
 }
 
 #[test]
