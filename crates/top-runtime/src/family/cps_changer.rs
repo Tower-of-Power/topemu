@@ -57,6 +57,9 @@ impl FamilyRuntime for Home {
     fn scan_set(&self, path: &Path) -> Option<SetInfo> {
         let game = arcade::scan(&REGISTRY, path)?;
         Some(SetInfo {
+            set_name: game.set.set_name,
+            board: game.driver.board_id.key(),
+            parent_set: game.set.parent.or(game.set.archive_parent),
             title: game.title,
             descriptor: game.set.set_name.as_bytes(),
         })

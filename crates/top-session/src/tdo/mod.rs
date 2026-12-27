@@ -37,12 +37,15 @@ use top_host_api::{
 };
 
 use crate::{
-    FrameDigests, IntegrityClaim, IntegrityGate, state::positional_error, system::profiled_play,
+    FrameDigests, IntegrityClaim, IntegrityGate,
+    state::positional_error,
+    system::{profile_hooks, profiled_play},
 };
 
 mod cdl;
 mod cheats;
 mod debug;
+mod enhance;
 mod faults;
 mod input;
 mod movie;
@@ -63,20 +66,22 @@ pub use movie::TdoMovie;
 pub use nvram::{TdoLaunchError, TdoNvramProfiles, TdoNvramStatus, tdo_nvram_filename};
 pub use options::{
     ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
-    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_EXECUTION_KEY,
-    TDO_FAST_CD_WARNING, TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL,
-    TDO_PATCHED_NORSA_CLAIM_REFUSAL, TDO_PLAY_PROFILE_CLAIM_REFUSAL,
-    TDO_PLAY_PROFILE_DEBUG_REFUSAL, TDO_RUN_AHEAD_CLAIM_REFUSAL, TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL,
-    TdoReplayIdentity, tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option,
-    tdo_option_schema,
+    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_RESOLUTION_CLAIM_REFUSAL,
+    TDO_CEL_RESOLUTION_KEY, TDO_CEL_SPEED_KEY, TDO_EXECUTION_KEY, TDO_FAST_CD_WARNING,
+    TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
+    TDO_PLAY_PROFILE_CLAIM_REFUSAL, TDO_PLAY_PROFILE_DEBUG_REFUSAL, TDO_RUN_AHEAD_CLAIM_REFUSAL,
+    TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL, TdoReplayIdentity, tdo_arm_clock_option,
+    tdo_cd_speed_option, tdo_cel_resolution_option, tdo_cel_speed_option, tdo_option_schema,
 };
 pub use presentation::{TDO_RGB_REVISION, TdoPresentation};
 pub use state::TdoCheckpoint;
 
 use debug::LiveDebug;
+use enhance::CelEnhance;
 use input::{Port, control_error, initial_ports, port_slot};
 use movie::Playback;
 use nvram::Nvram;
+use options::{cel_resolution_key, parse_cel_resolution};
 use presentation::{ASPECT, Capture, Pcm, dimensions, new_image};
 
 const CLAIM_CHEATS: &str = "Cheats are machine-altering and refused under 3DO claims.";
@@ -102,10 +107,13 @@ pub struct TdoSession {
     attached: [Port; PBUS_SLOTS],
     capture: Capture,
     capture_open: bool,
+    capture_unenhanced: bool,
     picture: Option<TdoPresentation>,
     predicted: Option<TdoPresentation>,
     predictor: Option<Predictor>,
     run_ahead: Option<NonZeroU8>,
+    cel_resolution: Option<top_enhance::Scale>,
+    cel_enhance: Option<Box<CelEnhance>>,
     cheats: top_cheats::Patches,
     digests: Option<FrameDigests>,
     cadence: Option<(u64, bool)>,
@@ -177,6 +185,35 @@ struct Predictor {
     capture: Capture,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FieldMode {
+    Retained { record: bool },
+    Replay,
+    Debug { record: bool },
+    Speculative,
+}
+
+impl FieldMode {
+    const fn record(self) -> bool {
+        match self {
+            Self::Retained { record } | Self::Debug { record } => record,
+            Self::Replay | Self::Speculative => false,
+        }
+    }
+
+    const fn is_debug(self) -> bool {
+        matches!(self, Self::Debug { .. })
+    }
+
+    const fn is_speculative(self) -> bool {
+        matches!(self, Self::Speculative)
+    }
+
+    const fn allows_enhance(self) -> bool {
+        matches!(self, Self::Retained { .. })
+    }
+}
+
 impl TdoSession {
     /// Cold boots the resolved profile with an optional disc and raw 32 KiB save.
     ///
@@ -216,10 +253,13 @@ impl TdoSession {
             pending: VecDeque::new(),
             attached: initial_ports(),
             capture_open: false,
+            capture_unenhanced: false,
             picture: None,
             predicted: None,
             predictor: None,
             run_ahead: None,
+            cel_resolution: None,
+            cel_enhance: None,
             cheats: top_cheats::Patches::new(),
             digests: None,
             cadence: None,
@@ -435,6 +475,11 @@ impl TdoSession {
                 "3DO guest-fault detectors are enabled.",
             ));
         }
+        if self.cel_resolution.is_some() {
+            return Err(DebugError::IntegrityOption(
+                TDO_CEL_RESOLUTION_CLAIM_REFUSAL,
+            ));
+        }
         if let Some(reason) = self.settings.claim_refusal_reason(claim) {
             return Err(DebugError::IntegrityOption(reason));
         }
@@ -480,6 +525,21 @@ impl TdoSession {
         }
     }
 
+    const fn active_cel_scale(&self) -> Option<top_enhance::Scale> {
+        if self.integrity_mode() {
+            None
+        } else {
+            self.cel_resolution
+        }
+    }
+
+    fn sync_cel_enhance(&mut self) {
+        let scale = self.active_cel_scale();
+        if self.cel_enhance.as_deref().map(CelEnhance::scale) != scale {
+            self.cel_enhance = scale.map(|scale| Box::new(CelEnhance::new(scale)));
+        }
+    }
+
     /// Start a field. `log` keeps what the host writes for the last writer.
     fn open_capture(&mut self, log: bool) {
         if !self.capture_open {
@@ -491,6 +551,7 @@ impl TdoSession {
             self.capture
                 .reset(field, self.system.tdo_audio().output_index);
             self.capture_open = true;
+            self.capture_unenhanced = false;
         }
     }
 
@@ -517,7 +578,11 @@ impl TdoSession {
         if target != self.cut() {
             self.debug.moved();
             self.open_capture(false);
-            self.advance(target, !self.private, false)?;
+            self.capture_unenhanced = true;
+            if let Some(cel) = &mut self.cel_enhance {
+                cel.forget();
+            }
+            self.advance(target, !self.private, false, false)?;
         }
         Ok(())
     }
@@ -529,6 +594,7 @@ impl TdoSession {
         target: Time,
         record: bool,
         debug: bool,
+        enhance: bool,
     ) -> Result<Vec<Stop>, StateError> {
         // Plain intervals already open a scheduler scope in profiled_play!.
         let _scope = self
@@ -550,7 +616,7 @@ impl TdoSession {
                 let stops = if debug {
                     self.advance_debugged(stop, record)?
                 } else {
-                    self.advance_plain(stop, record)?;
+                    self.advance_plain(stop, record, enhance)?;
                     Vec::new()
                 };
                 if let Some(hooks) = self.profiling {
@@ -575,20 +641,53 @@ impl TdoSession {
         Ok(Vec::new())
     }
 
-    fn advance_plain(&mut self, stop: Time, record: bool) -> Result<(), StateError> {
+    fn advance_plain(&mut self, stop: Time, record: bool, enhance: bool) -> Result<(), StateError> {
         let (mut video, pcm) = self.capture.sinks();
-        let captures = Captures {
-            faults: self.faults.as_deref_mut().filter(|_| record),
-            resolve: self.portfolio_swi_resolver.filter(|_| record),
-            swi: &mut self.portfolio_swi,
-        };
+        let faults = self.faults.as_deref_mut().filter(|_| record);
+        let resolve = self.portfolio_swi_resolver.filter(|_| record);
         let system = &mut self.system;
         let recovery = &mut self.states.recovery;
-        let result = if let Some(hooks) = self.profiling {
-            profiled_play!(hooks, |exec| captures
-                .run(exec, system, stop, recovery, &mut video, pcm))
+        let result = if let Some(cel) = self
+            .cel_enhance
+            .as_deref_mut()
+            .filter(|_| enhance && faults.is_none() && resolve.is_none())
+        {
+            match self.profiling {
+                Some(hooks) => profile_hooks!(hooks, |hooks| {
+                    system.run_tdo_until_av(
+                        &mut top_core::Tapped {
+                            obs: cel.tap(),
+                            hooks,
+                        },
+                        stop,
+                        recovery,
+                        &mut video,
+                        pcm,
+                    )
+                }),
+                None => system.run_tdo_until_av(
+                    &mut top_core::Tapped {
+                        obs: cel.tap(),
+                        hooks: (),
+                    },
+                    stop,
+                    recovery,
+                    &mut video,
+                    pcm,
+                ),
+            }
         } else {
-            captures.run(&mut Play, system, stop, recovery, &mut video, pcm)
+            let captures = Captures {
+                faults,
+                resolve,
+                swi: &mut self.portfolio_swi,
+            };
+            if let Some(hooks) = self.profiling {
+                profiled_play!(hooks, |exec| captures
+                    .run(exec, system, stop, recovery, &mut video, pcm))
+            } else {
+                captures.run(&mut Play, system, stop, recovery, &mut video, pcm)
+            }
         };
         if !matches!(result, top_core::RunOutcome::Reached(reached) if reached == stop) {
             return Err(StateError::Invalid);
@@ -654,19 +753,31 @@ impl TdoSession {
 
     /// Run to the end of the field and render it. With `debug`, a stop can
     /// come first. The field stays open unless the stop stands on its end.
-    fn finish_field(
-        &mut self,
-        show: bool,
-        record: bool,
-        debug: bool,
-    ) -> Result<Vec<Stop>, StateError> {
+    fn finish_field(&mut self, show: bool, mode: FieldMode) -> Result<Vec<Stop>, StateError> {
+        let record = mode.record();
+        let debug = mode.is_debug();
+        let predicting = mode.is_speculative();
+        if !self.capture_open && !predicting {
+            self.sync_cel_enhance();
+        }
         self.open_capture(debug);
+        let enhance = show
+            && mode.allows_enhance()
+            && !self.capture_unenhanced
+            && self.cel_enhance.is_some()
+            && !(record && (self.faults.is_some() || self.portfolio_swi_resolver.is_some()));
+        if enhance && let Some(cel) = &mut self.cel_enhance {
+            cel.begin_field();
+        } else if !predicting {
+            self.capture_unenhanced = true;
+        }
         let field = self.capture.field;
-        let stops = self.advance(field.target, record, debug)?;
+        let stops = self.advance(field.target, record, debug, enhance)?;
         if self.cut() != field.target {
             return Ok(stops);
         }
         self.capture_open = false;
+        self.capture_unenhanced = false;
         let _scope = self.profiling.map(|hooks| hooks.scope(Stage::Video));
         let dot = u64::from(self.system.tdo_timebase().dot());
         let (writer, pcm) = self.capture.sinks();
@@ -686,11 +797,21 @@ impl TdoSession {
                 info: None,
             });
             picture.render(&video, dot);
+            if let Some(cel) = &mut self.cel_enhance {
+                if enhance {
+                    cel.finish(&video, dot, picture);
+                } else if !predicting {
+                    cel.forget();
+                }
+            }
             if let Some(hooks) = self.profiling {
                 hooks.work(Stage::Video, u64::from(width) * u64::from(height));
             }
         } else {
             self.picture = None;
+            if !predicting && let Some(cel) = &mut self.cel_enhance {
+                cel.forget();
+            }
         }
         Ok(stops)
     }
@@ -713,7 +834,7 @@ impl TdoSession {
         core::mem::swap(&mut self.capture, &mut predictor.capture);
         core::mem::swap(&mut self.picture, &mut self.predicted);
         let predicted = (0..depth.get()).all(|index| {
-            let result = self.finish_field(index + 1 == depth.get(), false, false);
+            let result = self.finish_field(index + 1 == depth.get(), FieldMode::Speculative);
             if result.is_ok() {
                 self.nvram
                     .finish_frame(&self.system, TdoFrameDisposition::Speculative);
@@ -737,10 +858,14 @@ impl TdoSession {
 
     fn clear_output(&mut self) {
         self.capture_open = false;
+        self.capture_unenhanced = false;
         self.picture = None;
         self.predicted = None;
         self.digests = None;
         self.cadence = None;
+        if let Some(cel) = &mut self.cel_enhance {
+            cel.forget();
+        }
     }
 
     fn stopped(&self, field_target: Time, stops: Vec<DebugStop>) -> RunOutcome {
@@ -786,8 +911,8 @@ impl CoreSession for TdoSession {
         AvInfo {
             width,
             height,
-            max_width: 768,
-            max_height: 288,
+            max_width: 768 * 4,
+            max_height: 288 * 4,
             aspect: ASPECT,
             fps: Ratio {
                 numerator,
@@ -835,6 +960,20 @@ impl CoreSession for TdoSession {
             } else {
                 Err(EventError::Unsupported)
             };
+        }
+        if let HostEventKind::Option { ref key, ref value } = event.kind
+            && key == TDO_CEL_RESOLUTION_KEY
+        {
+            if at != cut {
+                return Err(EventError::Unsupported);
+            }
+            self.gate.check()?;
+            let scale = parse_cel_resolution(value)?;
+            self.cel_resolution = scale;
+            if scale.is_none() && !self.capture_open {
+                self.cel_enhance = None;
+            }
+            return Ok(());
         }
         // A host can poll both pad seats even when a pointer or no device is attached.
         if let HostEventKind::Pad { port, .. } = event.kind {
@@ -888,7 +1027,13 @@ impl CoreSession for TdoSession {
             self.debug.state.forget_cut();
             self.debug.interrupt_writers();
         }
-        let Ok(stops) = self.finish_field(show, confirmed, debug) else {
+        let mode = match ctl.phase {
+            ExecutionPhase::Retained if debug => FieldMode::Debug { record: confirmed },
+            ExecutionPhase::Retained => FieldMode::Retained { record: confirmed },
+            ExecutionPhase::Replay => FieldMode::Replay,
+            ExecutionPhase::Speculative => FieldMode::Speculative,
+        };
+        let Ok(stops) = self.finish_field(show, mode) else {
             return self.stopped(target, Vec::new());
         };
         let mut stops = self.debug_stops(&stops);
@@ -919,14 +1064,23 @@ impl CoreSession for TdoSession {
             predicted = rendered;
         }
         if show {
-            let picture = if predicted {
-                &self.predicted
+            out.video = if predicted {
+                self.predicted.as_ref().map_or(VideoOut::None, |picture| {
+                    VideoOut::Software(picture.frame())
+                })
+            } else if let Some(picture) = self.picture.as_ref() {
+                let frame = (ctl.phase == ExecutionPhase::Retained)
+                    .then(|| {
+                        self.cel_enhance
+                            .as_deref()
+                            .and_then(|cel| cel.frame(picture.info.as_ref()))
+                    })
+                    .flatten()
+                    .unwrap_or_else(|| picture.frame());
+                VideoOut::Software(frame)
             } else {
-                &self.picture
+                VideoOut::None
             };
-            out.video = picture.as_ref().map_or(VideoOut::None, |picture| {
-                VideoOut::Software(picture.frame())
-            });
         }
         if stops.is_empty() {
             RunOutcome::FrameDone
@@ -1026,6 +1180,20 @@ impl CoreSession for TdoSession {
             report
                 .enhancements
                 .push(EnhancementClass::InformedPresentation);
+        }
+        if let Some(scale) = self.active_cel_scale() {
+            report.options.push((
+                TDO_CEL_RESOLUTION_KEY.into(),
+                cel_resolution_key(Some(scale)).into(),
+            ));
+            if !report
+                .enhancements
+                .contains(&EnhancementClass::InformedPresentation)
+            {
+                report
+                    .enhancements
+                    .push(EnhancementClass::InformedPresentation);
+            }
         }
         if machine_altering {
             report.enhancements.push(EnhancementClass::MachineAltering);
@@ -1128,6 +1296,9 @@ impl OptionSet for TdoSession {
     }
 
     fn value(&self, key: &str) -> Option<&str> {
+        if key == TDO_CEL_RESOLUTION_KEY {
+            return Some(cel_resolution_key(self.cel_resolution));
+        }
         self.settings.value(key)
     }
 }

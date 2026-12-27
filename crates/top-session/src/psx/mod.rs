@@ -17,7 +17,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_core::{
-    Play, Slot, System, av,
+    Slot, System, av,
     psx::{CARD_LEN, ConsoleProfile, DiscSet, Machine, OTHER_CARD, PowerOnError, Psx, PsxExt},
 };
 use top_host_api::{
@@ -33,9 +33,10 @@ use crate::{
     FrameDigests, Pcm,
     save_set::{ImageDigest, Lineage, SaveSet, UnitTag},
     state::{file_error, positional_error},
-    system::{SAMPLE_RATE, cd_outcome, stopped},
+    system::{SAMPLE_RATE, stopped},
 };
 
+mod debug;
 mod input;
 mod present;
 #[cfg(test)]
@@ -59,7 +60,7 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 const PCM_RATE: Ratio = ratio(SAMPLE_RATE as u64, 1);
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -100,6 +101,10 @@ pub struct PsxSession {
     picture: Picture,
     screen: Screen,
     pcm: Pcm,
+    /// The field that a debugger stop interrupted, with the completed field
+    /// count before it started and the captured lines so far.
+    partial: Option<(u64, av::FieldPrefix)>,
+    debugger: debug::Debugger,
     digests: Option<FrameDigests>,
     /// Discs in the set of this launch.
     discs: u32,
@@ -155,6 +160,8 @@ impl PsxSession {
                 frames: Vec::with_capacity(PCM_FRAMES),
                 complete: true,
             },
+            partial: None,
+            debugger: debug::Debugger::default(),
             digests: None,
             discs: count,
             devices: input::devices(),
@@ -267,59 +274,76 @@ impl PsxSession {
         self.screen.frame()
     }
 
-    /// Runs to the end of the present field, and draws it if it is to be
-    /// shown.
-    fn run_field(&mut self, show: bool) -> Result<(), StopReason> {
-        self.digests = None;
-        let pcm = &mut self.pcm;
-        pcm.first = self.system.psx_audio_position();
-        pcm.frames.clear();
-        pcm.complete = true;
+    /// Runs to the end of the present field, or to an earlier debugger stop,
+    /// and draws a completed field if it is to be shown.
+    fn run_field(&mut self, show: bool) -> Result<Option<StopReason>, StopReason> {
+        let open = self.partial.take();
+        if open.is_none() {
+            self.digests = None;
+            self.pcm.first = self.system.psx_audio_position();
+            self.pcm.frames.clear();
+            self.pcm.complete = true;
+        }
+        let before = open.map_or_else(|| self.system.psx_fields_completed(), |(before, _)| before);
         let mut writer = self.picture.begin();
-        let before = self.system.psx_fields_completed();
+        if let Some((_, prefix)) = open {
+            writer.resume(prefix);
+        }
+        let mut stop = None;
         while self.system.psx_fields_completed() == before {
             let cut = self.system.cut();
             let Some(target) = self.system.psx_field_candidate() else {
+                self.partial = Some((before, writer.prefix()));
                 return Err(stopped(cut, cut));
             };
-            let outcome = self.system.run_psx_with_output(
-                &mut Play,
+            if let Err(mut reason) = debug::play(
+                &mut self.system,
+                &mut self.debugger,
+                show,
                 target,
                 &mut self.recovery,
-                &mut av::AvSink {
-                    video: &mut writer,
-                    audio: &mut *pcm,
-                },
-            );
-            cd_outcome(
-                outcome,
-                self.system.cut(),
-                target,
-                av::SourceId::PsxGpu as u8,
-            )?;
+                &mut writer,
+                &mut self.pcm,
+            ) {
+                if self.system.psx_fields_completed() == before {
+                    self.partial = Some((before, writer.prefix()));
+                    self.locate(&mut reason);
+                    return Err(reason);
+                }
+                stop = Some(reason);
+                break;
+            }
         }
         let Some(field) = self.system.psx_finish_field(writer) else {
             let cut = self.system.cut();
             return Err(stopped(cut, cut));
         };
-        pcm.complete &= pcm.first + pcm.frames.len() as u64 == self.system.psx_audio_position();
+        self.pcm.complete &=
+            self.pcm.first + self.pcm.frames.len() as u64 == self.system.psx_audio_position();
         self.digests = field
             .info
             .complete
             .then(|| field.digest())
             .flatten()
-            .zip(pcm.digest())
+            .zip(self.pcm.digest())
             .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
         if show {
             let time = self.system.machine().board().timebase();
             self.screen.show(&field, time.video_clock());
+            self.debugger.field_ended(self.system.cut(), &mut stop);
+            if let Some(stop) = &mut stop {
+                stop.field_finalized = true;
+                self.locate(stop);
+            }
         }
-        Ok(())
+        Ok(stop)
     }
 
     /// Forgets what belongs to the timeline that was left.
-    const fn after_restore(&mut self) {
+    fn after_restore(&mut self) {
         self.screen.clear();
+        self.partial = None;
+        self.debugger.timeline_changed();
         self.digests = None;
     }
 
@@ -489,9 +513,10 @@ impl CoreSession for PsxSession {
     ) -> RunOutcome {
         out.video = VideoOut::None;
         let shown = ctl.phase != ExecutionPhase::Speculative;
-        if let Err(stop) = self.run_field(shown) {
-            return RunOutcome::Stopped(stop);
-        }
+        let stop = match self.run_field(shown) {
+            Ok(stop) => stop,
+            Err(stop) => return RunOutcome::Stopped(stop),
+        };
         if shown {
             self.confirm_cards();
         }
@@ -505,7 +530,7 @@ impl CoreSession for PsxSession {
         out.video = self
             .retained_picture()
             .map_or(VideoOut::None, VideoOut::Software);
-        RunOutcome::FrameDone
+        stop.map_or(RunOutcome::FrameDone, RunOutcome::Stopped)
     }
 
     fn save_state(
@@ -530,10 +555,15 @@ impl CoreSession for PsxSession {
     /// console off and on, with everything left where it is.
     fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
         match kind {
-            ResetKind::Soft => self
-                .system
-                .psx_reset(&mut ())
-                .map_err(|_| EventError::Refused),
+            ResetKind::Soft => {
+                self.system
+                    .psx_reset(&mut ())
+                    .map_err(|_| EventError::Refused)?;
+                // Soft reset restarts the active field immediately (crate note 16).
+                self.partial = None;
+                self.debugger.end_step();
+                Ok(())
+            }
             ResetKind::PowerOn => {
                 self.system = Psx::power_cycle(&self.system, self.instance)
                     .map_err(|_| EventError::Refused)?;
@@ -549,7 +579,7 @@ impl CoreSession for PsxSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

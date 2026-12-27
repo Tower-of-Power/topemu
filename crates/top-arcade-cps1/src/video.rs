@@ -37,6 +37,11 @@
 //!    Scroll enables occupy D1..3 on B-01/04/21 and D3..5 on B-11.
 //!    B-18 uses 1c, descending masks 1a..14 and enables D4, D3, D1.
 //!    Single-source \[6]. All offsets are hexadecimal bytes.
+//! 6. The M-series conversions reverse OBJ priority within the same active
+//!    list. Find its end in ascending address order before scanning back.
+//!    The reference describes direction with bit 6 of the board setting
+//!    0x41, independently of the fixed page and map origins. It is not a
+//!    CPU register. Single-source \[7].
 //!
 //! ## Known unknowns
 //! - U-5600: invalid bases have no backing.
@@ -55,8 +60,13 @@
 //! - \[5] cps1_v.cpp:2478-2557,2577-2578,2976-3042 and
 //!   src/emu/tilemap.cpp:569-583.
 //! - \[6] cps1_v.cpp:485-498,1780-1788,1821-1838,1889,2015,2353-2358.
+//! - \[7] cps1_v.cpp:1920-1923,1928-1929,2292-2300,2690-2719,2774-2790.
 
-use crate::{Pal, Profile, Source, profile::Ports, state::ram};
+use crate::{
+    Pal, Profile, Source,
+    profile::{Ports, VideoWiring},
+    state::ram,
+};
 use top_state::{MemBlock, Pod};
 
 pub const WIDTH: usize = 384;
@@ -86,6 +96,7 @@ pub(crate) struct Video {
     pub frame: MemBlock,
     ports: Ports,
     pal: Pal,
+    wiring: VideoWiring,
     row: Option<usize>,
     sprites: [usize; WIDTH],
 }
@@ -116,6 +127,21 @@ fn base(value: u16, alignment: usize) -> usize {
     (usize::from(value) << 8) & (0x4_0000 - alignment)
 }
 
+fn object_records(bytes: &[u8], reverse: bool) -> impl Iterator<Item = &[u8]> {
+    let mut records = bytes.chunks_exact(8);
+    if reverse && let Some(end) = records.clone().position(|record| record[6] == 0xff) {
+        records = bytes[..end * 8].chunks_exact(8);
+    }
+    core::iter::from_fn(move || {
+        if reverse {
+            records.next_back()
+        } else {
+            records.next()
+        }
+    })
+    .take_while(|record| record[6] != 0xff)
+}
+
 fn tile_index(column: usize, row: usize, size: usize) -> usize {
     let height = 256 / size;
     (row / height * 64 + column) * height + row % height
@@ -131,6 +157,7 @@ impl Video {
             frame: ram(6, WIDTH * HEIGHT * 3),
             ports: profile.layout().ports(),
             pal: profile.pal(),
+            wiring: profile.video_wiring(),
             row: None,
             sprites: [CLEAR; WIDTH],
         }
@@ -187,7 +214,8 @@ impl Video {
     }
 
     pub fn latch(&mut self) {
-        let start = base(self.control.a[0], 0x800);
+        let page = self.wiring.fixed_obj_page.unwrap_or(self.control.a[0]);
+        let start = base(page, 0x800);
         if let Some(list) = self.gfx.bytes().get(start..start + 0x800) {
             assert!(self.objects.write(0, list));
         } else {
@@ -199,11 +227,8 @@ impl Video {
     fn object_row(&mut self, rom: &[u8], y: usize) {
         self.row = Some(y);
         self.sprites.fill(CLEAR);
-        for record in self.objects.bytes().chunks_exact(8) {
+        for record in object_records(self.objects.bytes(), self.wiring.reverse_obj_order) {
             let attr = usize::from(word(record, 6));
-            if attr >> 8 == 0xff {
-                break;
-            }
             let height = ((attr >> 12) + 1) * 16;
             let dy = y.wrapping_sub(usize::from(word(record, 2))) & 511;
             if dy >= height {
@@ -247,7 +272,8 @@ impl Video {
             0
         };
         let size = 4 << layer;
-        let sx = x + usize::from(a[4 + 2 * layer]) + delta;
+        let origin = self.wiring.scroll_origins[layer - 1];
+        let sx = (x + usize::from(a[4 + 2 * layer]) + delta).wrapping_sub(origin);
         let sy = y + usize::from(a[5 + 2 * layer]);
         let column = (sx / size) & 63;
         let tile = tile_index(column, (sy / size) & 63, size);

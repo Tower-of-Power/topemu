@@ -28,3 +28,13 @@ option-tdo-execution = Perfil de execução
 option-tdo-execution-exact = Exact
 # Context: Execution profile choice, also shown in the board's status detail.
 option-tdo-execution-play = Play
+
+# Context: 3DO Video tab, higher-internal-resolution CEL edge rendering. Room: ~24 characters.
+option-tdo-cel-resolution = Resolução interna CEL
+    .help = Desenha as bordas CEL do MADAM em maior resolução interna. Apenas apresentação; desligada por padrão e bloqueada durante uma validação de integridade.
+# Context: CEL internal resolution choice: disabled (native picture). Room: ~16 characters.
+option-tdo-cel-resolution-off = Desligada
+# Context: CEL internal resolution choice: 2x samples per native dot. Room: ~16 characters.
+option-tdo-cel-resolution-2x = 2×
+# Context: CEL internal resolution choice: 4x samples per native dot. Room: ~16 characters.
+option-tdo-cel-resolution-4x = 4×

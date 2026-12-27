@@ -102,6 +102,7 @@ const fn console_memory_len(console: AchievementConsole) -> usize {
         AchievementConsole::NeoGeoPocket => 0x00_4000,
         AchievementConsole::Atari2600 => 0x00_0080,
         AchievementConsole::Odyssey2 => 0x00_0140,
+        AchievementConsole::ChannelF => 0x01_0c40,
         AchievementConsole::Sg1000 => 0x00_6000,
         AchievementConsole::AtariLynx | AchievementConsole::NeoGeoCd => 0x01_0000,
     }

@@ -10,7 +10,8 @@ use top_core::{
         tdo_cd_speed_qualification,
     },
 };
-use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
+use top_enhance::Scale;
+use top_host_api::{EnhancementClass, EventError, OptionCategory, OptionDef, OptionValue};
 
 use crate::IntegrityClaim;
 
@@ -20,6 +21,8 @@ pub const TDO_CD_SPEED_KEY: &str = "tdo_cd_speed";
 pub const TDO_ARM_CLOCK_KEY: &str = "tdo_arm_clock";
 /// Stable option key for 3DO MADAM CEL timing policy (ADR-0026).
 pub const TDO_CEL_SPEED_KEY: &str = "tdo_cel_speed";
+/// Stable option key for higher-internal-resolution 3DO CEL rendering (ADR-0044).
+pub const TDO_CEL_RESOLUTION_KEY: &str = "tdo_cel_resolution";
 
 /// Key of the execution profile in the settings and in the integrity report.
 /// The report lists it only for Play: a movie recorded on Exact has no such
@@ -48,6 +51,8 @@ pub const TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL: &str = "The TopEmu open boot ROM lo
 /// Explicit claim refusal reason when run-ahead, movies, or a detached/private timeline is active.
 pub const TDO_RUN_AHEAD_CLAIM_REFUSAL: &str =
     "3DO stock claims require a live timeline without prediction or movies.";
+/// Explicit claim refusal reason when higher-internal-resolution CEL rendering is enabled.
+pub const TDO_CEL_RESOLUTION_CLAIM_REFUSAL: &str = "CEL internal resolution is an informed presentation enhancement and is refused under Hardcore, Ranked, and Verify.";
 
 /// Immutable cold-boot settings resolved for a live 3DO session (ADR-0026, ADR-0005).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -208,17 +213,25 @@ pub fn tdo_option_schema(
     profile: TdoProfile,
     firmware_class: TdoFirmwareClass,
 ) -> (Vec<OptionCategory>, Vec<OptionDef>) {
-    let categories = vec![OptionCategory {
-        key: "general".into(),
-        label: "General".into(),
-        description:
-            "3DO CD speed, ARM60 clock multiplier, and MADAM CEL timing (changes require reboot)."
-                .into(),
-    }];
+    let categories = vec![
+        OptionCategory {
+            key: "general".into(),
+            label: "General".into(),
+            description:
+                "3DO CD speed, ARM60 clock multiplier, and MADAM CEL timing (changes require reboot)."
+                    .into(),
+        },
+        OptionCategory {
+            key: "video".into(),
+            label: "Video".into(),
+            description: "3DO presentation enhancements.".into(),
+        },
+    ];
     let defs = vec![
         tdo_cd_speed_option(profile, firmware_class),
         tdo_arm_clock_option(),
         tdo_cel_speed_option(),
+        tdo_cel_resolution_option(),
     ];
     (categories, defs)
 }
@@ -294,5 +307,50 @@ pub fn tdo_cel_speed_option() -> OptionDef {
         default: TdoCelSpeed::Exact.key().into(),
         takes_effect_on_load: true,
         enhancement: Some(EnhancementClass::Configuration),
+    }
+}
+
+/// Option definition for higher-internal-resolution 3DO CEL rendering (ADR-0044).
+#[must_use]
+pub fn tdo_cel_resolution_option() -> OptionDef {
+    OptionDef {
+        key: TDO_CEL_RESOLUTION_KEY.into(),
+        label: "CEL internal resolution".into(),
+        description: "Renders MADAM CEL edges at a higher internal resolution. Presentation-only; off by default and locked while an integrity claim is active.".into(),
+        category: Some("video".into()),
+        values: vec![
+            OptionValue {
+                key: "off".into(),
+                label: "Off".into(),
+            },
+            OptionValue {
+                key: "2x".into(),
+                label: "2×".into(),
+            },
+            OptionValue {
+                key: "4x".into(),
+                label: "4×".into(),
+            },
+        ],
+        default: "off".into(),
+        takes_effect_on_load: false,
+        enhancement: Some(EnhancementClass::InformedPresentation),
+    }
+}
+
+pub(super) fn parse_cel_resolution(value: &str) -> Result<Option<Scale>, EventError> {
+    match value {
+        "off" => Ok(None),
+        "2x" => Ok(Some(Scale::Two)),
+        "4x" => Ok(Some(Scale::Four)),
+        _ => Err(EventError::Unsupported),
+    }
+}
+
+pub(super) const fn cel_resolution_key(scale: Option<Scale>) -> &'static str {
+    match scale {
+        None => "off",
+        Some(Scale::Two) => "2x",
+        Some(Scale::Four) => "4x",
     }
 }

@@ -71,7 +71,19 @@ cabinet!(
     SF2UE,
     "Street Fighter II: The World Warrior (USA, revision E)"
 );
-cabinet!(SF2CE, "Street Fighter II: Champion Edition");
+cabinet!(SF2CE, "Street Fighter II': Champion Edition");
+
+cabinet!(SF2HF, "Street Fighter II': Hyper Fighting");
+cabinet!(SF2RB, "Street Fighter II': Champion Edition (Rainbow)");
+cabinet!(SF2M4, "Street Fighter II': Champion Edition (M4)");
+cabinet!(SF2M5, "Street Fighter II': Champion Edition (M5)");
+cabinet!(SF2M6, "Street Fighter II': Champion Edition (M6)");
+cabinet!(SF2M7, "Street Fighter II': Champion Edition (M7)");
+cabinet!(SF2YYC, "Street Fighter II': Champion Edition (YYC)");
+cabinet!(
+    SF2KORYU,
+    "Street Fighter II': Champion Edition (Xiang Long)"
+);
 
 pub struct Cabinet {
     pub(crate) params: Parameters,
@@ -91,7 +103,10 @@ impl Cabinet {
             "sf2" => Profile::Sf2,
             "sf2ee" => Profile::Sf2ee,
             "sf2ue" => Profile::Sf2ue,
-            "sf2ce" => Profile::Sf2ce,
+            "sf2ce" | "sf2hf" => Profile::Sf2ce,
+            "sf2rb" => Profile::Rainbow,
+            "sf2m4" => Profile::Sf2M4,
+            "sf2m5" | "sf2m6" | "sf2m7" | "sf2yyc" | "sf2koryu" => Profile::Sf2M,
             _ => return Err(StateError::Identity),
         };
         let get = |id| regions.get(id).map(Box::from).ok_or(StateError::Identity);

@@ -145,14 +145,14 @@ pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSea
 pub mod tdo;
 pub use tdo::{
     ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
-    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_EXECUTION_KEY,
-    TDO_FAST_CD_WARNING, TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL,
-    TDO_PATCHED_NORSA_CLAIM_REFUSAL, TDO_PLAY_PROFILE_CLAIM_REFUSAL,
-    TDO_PLAY_PROFILE_DEBUG_REFUSAL, TDO_RGB_REVISION, TDO_RUN_AHEAD_CLAIM_REFUSAL,
-    TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL, TdoCheckpoint, TdoInput, TdoLaunchError, TdoMovie,
-    TdoMovieEntry, TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoReplayIdentity,
-    TdoSession, tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option,
-    tdo_nvram_filename, tdo_option_schema,
+    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_RESOLUTION_CLAIM_REFUSAL,
+    TDO_CEL_RESOLUTION_KEY, TDO_CEL_SPEED_KEY, TDO_EXECUTION_KEY, TDO_FAST_CD_WARNING,
+    TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
+    TDO_PLAY_PROFILE_CLAIM_REFUSAL, TDO_PLAY_PROFILE_DEBUG_REFUSAL, TDO_RGB_REVISION,
+    TDO_RUN_AHEAD_CLAIM_REFUSAL, TDO_TOPEMU_OPEN_ROM_CLAIM_REFUSAL, TdoCheckpoint, TdoInput,
+    TdoLaunchError, TdoMovie, TdoMovieEntry, TdoNvramProfiles, TdoNvramStatus, TdoPresentation,
+    TdoReplayIdentity, TdoSession, tdo_arm_clock_option, tdo_cd_speed_option,
+    tdo_cel_resolution_option, tdo_cel_speed_option, tdo_nvram_filename, tdo_option_schema,
 };
 pub use top_core::tdo::{
     TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError,
@@ -663,20 +663,44 @@ impl AudioSink for Pcm {
 const MD_VIDEO: SourceId = SourceId(top_core::av::SourceId::MegaDrive as u32);
 
 fn project(field: &top_core::av::Field<'_>, projected: &mut Vec<Line>) -> top_host_api::FieldInfo {
+    project_in_domain(field, projected, top_host_api::DomainId::Md)
+}
+
+fn project_in_domain(
+    field: &top_core::av::Field<'_>,
+    projected: &mut Vec<Line>,
+    domain: top_host_api::DomainId,
+) -> FieldInfo {
     projected.extend(field.lines.iter().map(|line| Line {
         source: SourceId(field.source as u32),
         raster: line.raster,
-        origin: top_host_api::Time::md(line.origin),
+        origin: top_host_api::Time {
+            domain,
+            edge: line.origin,
+        },
         spans: line.first_span..line.first_span + line.span_count,
     }));
-    project_info(field.info)
+    project_info_in_domain(field.info, domain)
 }
 
 fn project_info(info: top_core::av::FieldInfo) -> FieldInfo {
+    project_info_in_domain(info, top_host_api::DomainId::Md)
+}
+
+fn project_info_in_domain(
+    info: top_core::av::FieldInfo,
+    domain: top_host_api::DomainId,
+) -> FieldInfo {
     FieldInfo {
         index: info.index,
-        start: top_host_api::Time::md(info.start),
-        end: top_host_api::Time::md(info.end),
+        start: top_host_api::Time {
+            domain,
+            edge: info.start,
+        },
+        end: top_host_api::Time {
+            domain,
+            edge: info.end,
+        },
         parity: info.parity,
         aligned: info.aligned,
         start_cut: info.start_cut,

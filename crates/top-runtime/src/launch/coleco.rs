@@ -5,8 +5,9 @@
 //! replacement to fall back to. Keep the chosen profile with its verified
 //! image from staging through power-on.
 //!
-//! Both connectors hold a Hand Controller. Choosing another unit, and reading
-//! the host's, wait for the declared controls of ADR-0065.
+//! The controller bay, expansion and cartridge overrides apply at power-on.
+//! The program header identifies a 64 KiB Activision board but does not
+//! identify an EEPROM or require a Super Game Module (U-4006, plan D6).
 
 use std::{
     fmt, io,
@@ -15,12 +16,79 @@ use std::{
     sync::Arc,
 };
 
+use sha2::{Digest, Sha256};
 use top_content::firmware::{Folder, Slot};
+use top_core::coleco::{BoardChoice, Config, ControllerBay, EepromPart, Expansion, Model, Roller};
 pub use top_core::coleco::{BoardKind, BoardProfile, Cartridge, CartridgeError, VideoStandard};
-use top_core::coleco::{Config, Model};
-use top_session::{ColecoSession, coleco::ColecoBoot};
+use top_session::{
+    ColecoSession,
+    coleco::{COLECO_HAND, COLECO_ROLLER, ColecoBoot, EEPROM_SAVE},
+};
+
+use crate::{
+    family::COLECO_SAVES,
+    save_media::{Attached, FileSize, SaveFolder, SaveStore},
+    save_names::{Holder, save_files},
+};
 
 pub const VIDEO_KEY: &str = "coleco.video";
+
+pub const MODULE_KEY: &str = "coleco.sgm";
+pub const CONTROLLERS_KEY: &str = "coleco.controllers";
+pub const BOARD_KEY: &str = "coleco.board";
+
+/// Optional hardware selected for this launch. The default is a stock console.
+#[derive(Clone, Copy, Default)]
+pub struct Hardware {
+    expansion: Expansion,
+    controllers: ControllerBay,
+    board: Option<BoardChoice>,
+}
+
+impl Hardware {
+    #[must_use]
+    pub fn from_options<'a>(value: impl Fn(&str) -> Option<&'a str>) -> Self {
+        let activision = |eeprom| {
+            Some(BoardChoice {
+                kind: BoardKind::Activision,
+                eeprom,
+            })
+        };
+        Self {
+            expansion: match value(MODULE_KEY) {
+                Some("on") => Expansion::SuperGameModule,
+                _ => Expansion::None,
+            },
+            controllers: match value(CONTROLLERS_KEY) {
+                Some("roller") => ControllerBay::Roller(Roller::RELEASED),
+                _ => ControllerBay::default(),
+            },
+            board: match value(BOARD_KEY) {
+                Some("activision") => activision(None),
+                Some("24c02") => activision(Some(EepromPart::C24c02)),
+                Some("24c08") => activision(Some(EepromPart::C24c08)),
+                Some("24c16") => activision(Some(EepromPart::C24c16)),
+                Some("24c256") => activision(Some(EepromPart::C24c256)),
+                _ => None,
+            },
+        }
+    }
+
+    /// The two declared device IDs for a controls page before power-on.
+    #[must_use]
+    pub const fn ports(self) -> [u32; 2] {
+        match self.controllers {
+            ControllerBay::Roller(_) => [COLECO_ROLLER; 2],
+            ControllerBay::Separate(_) => [COLECO_HAND; 2],
+        }
+    }
+
+    /// # Errors
+    /// A named board still has to fit the image.
+    pub fn cartridge(self, image: &[u8]) -> Result<Cartridge, CartridgeError> {
+        Cartridge::from_image(image.into(), self.board)
+    }
+}
 
 /// Existing settings without a selection keep the original 60 Hz board.
 #[must_use]
@@ -109,7 +177,7 @@ pub fn firmware(
 /// # Errors
 /// Refuses an image that fits no known board.
 pub fn cartridge(image: &[u8]) -> Result<Cartridge, CartridgeError> {
-    Cartridge::from_image(image.into(), None)
+    Hardware::default().cartridge(image)
 }
 
 /// Power the console on.
@@ -121,24 +189,88 @@ pub fn boot_session(
     firmware: &SelectedFirmware,
     instance: NonZeroU64,
 ) -> io::Result<ColecoSession> {
-    let cartridge = cartridge(image).map_err(io::Error::other)?;
-    ColecoSession::boot(
+    Ok(open(image, firmware, Hardware::default(), None, instance)?.session)
+}
+
+/// The running console and any locked save file, until the driver takes it.
+pub struct Console {
+    pub session: ColecoSession,
+    pub(crate) files: Option<SaveStore>,
+}
+
+/// Start a selected board. Only a fitted EEPROM can acquire a save file.
+///
+/// # Errors
+/// Refuses a bad board, unreadable or mismatched save, or unusable firmware.
+pub fn open(
+    image: &[u8],
+    firmware: &SelectedFirmware,
+    hardware: Hardware,
+    saves: Option<SaveFolder>,
+    instance: NonZeroU64,
+) -> io::Result<Console> {
+    let cartridge = hardware.cartridge(image).map_err(io::Error::other)?;
+    let (files, found) = if let Some((folder, part)) = saves.zip(cartridge.eeprom()) {
+        let mut store = SaveStore::open(folder)?;
+        let holder = Holder::Content(Sha256::digest(image).into());
+        let names = save_files("coleco", COLECO_SAVES, EEPROM_SAVE.decl.into(), holder)
+            .map_err(|error| io::Error::other(format!("Save file name: {error:?}")))?;
+        let found = store.attach(
+            EEPROM_SAVE,
+            &names,
+            FileSize::Exactly(part.capacity() as u64),
+        )?;
+        (Some(store), found)
+    } else {
+        (None, Attached::default())
+    };
+    let mut session = ColecoSession::boot_with_save(
         ColecoBoot {
             config: Config {
                 profile: firmware.profile,
+                expansion: hardware.expansion,
+                controllers: hardware.controllers,
                 ..Config::default()
             },
             firmware: Some(Arc::clone(&firmware.bytes)),
             cartridge,
         },
         instance,
+        found.memory.as_deref(),
     )
-    .map_err(|error| io::Error::other(format!("ColecoVision launch: {error:?}")))
+    .map_err(|error| io::Error::other(format!("ColecoVision launch: {error:?}")))?;
+    if let Some(reason) = found.detached {
+        session.saves().detach(EEPROM_SAVE, reason);
+    }
+    Ok(Console { session, files })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activision_header_selects_the_board_but_only_an_override_fits_memory() {
+        let mut image = vec![0; 65536];
+        assert!(cartridge(&image).is_err());
+        for (setting, capacity) in [
+            ("activision", None),
+            ("24c02", Some(256)),
+            ("24c08", Some(1024)),
+            ("24c16", Some(2048)),
+            ("24c256", Some(32768)),
+        ] {
+            let setup = Hardware::from_options(|key| (key == BOARD_KEY).then_some(setting));
+            let board = setup.cartridge(&image).unwrap();
+            assert_eq!(board.kind(), Some(BoardKind::Activision));
+            assert_eq!(board.eeprom().map(EepromPart::capacity), capacity);
+            assert!(setup.cartridge(&image[..32768]).is_err());
+        }
+        image[..2].copy_from_slice(&[0x55, 0xaa]);
+        let board = cartridge(&image).unwrap();
+        assert_eq!(board.kind(), Some(BoardKind::Activision));
+        assert_eq!(board.eeprom(), None);
+    }
 
     #[test]
     fn selected_profile_reaches_the_session_with_262_or_313_lines() {
@@ -182,3 +314,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod guest_tests;

@@ -47,10 +47,22 @@ fn run(board: &mut Board, cartridge: &mut impl Cartridge, panel: Panel, clocks: 
 }
 
 #[test]
-fn only_the_first_ntsc_board_has_timing() {
-    assert_eq!(Model::FirstNtsc.timing(), Some(Timing::FIRST_NTSC));
-    for model in [Model::SecondNtsc, Model::FirstPal, Model::SecondPal] {
-        assert_eq!(model.timing(), None);
+fn single_source_mame_profiles_wrap_after_the_partial_pal_row() {
+    assert_eq!(Model::FirstNtsc.timing(), Timing::FIRST_NTSC);
+    assert_eq!(Model::SecondNtsc.timing(), Timing::FIRST_NTSC);
+    for model in [Model::FirstPal, Model::SecondPal] {
+        let timing = model.timing();
+        assert_eq!(timing.tick_rate, 16_000_000);
+        assert_eq!(timing.ticks_per_phi, 8);
+        assert_eq!(timing.phi_per_line, 128);
+        assert_eq!(timing.ticks_per_line(), 1024);
+        assert_eq!(timing.ticks_per_frame(), 319_488);
+        let mut video = Video::new(timing, CELLS_ID);
+        for line in 0_u16..312 {
+            assert_eq!(u16::from(video.row_counter()), line / 5);
+            assert_eq!(video.end_line(WriteLatches::default()), line == 311);
+        }
+        assert_eq!(video.row_counter(), 0);
     }
     // 60.5307 frames a second: 161,079,525 Hz over 2,661,120 ticks.
     let timing = Timing::FIRST_NTSC;

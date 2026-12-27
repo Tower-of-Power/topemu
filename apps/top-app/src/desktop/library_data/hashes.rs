@@ -171,9 +171,7 @@ fn lookup_with(
     }
     #[cfg(test)]
     PAYLOAD_READS.set(PAYLOAD_READS.get() + 1);
-    let bytes = if job.source.member.is_none()
-        && let Some((_, set)) = top_runtime::family::scan_set(&job.source.path)
-    {
+    let bytes = if let Some((_, set)) = top_runtime::family::source_set(&job.source) {
         set.descriptor.to_vec()
     } else {
         job.source.read_library_payload_bounded()?.0
@@ -497,8 +495,7 @@ impl<'a> Saves<'a> {
                 family @ (Family::Gamecom
                 | Family::Odyssey2
                 | Family::Intellivision
-                | Family::Channelf
-                | Family::Coleco),
+                | Family::Channelf),
             ) => self
                 .states
                 .contains(&(family.key().to_owned(), key.to_owned())),

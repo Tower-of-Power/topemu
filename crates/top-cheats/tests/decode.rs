@@ -1640,3 +1640,26 @@ fn the_notation_of_a_patch_reads_back() {
         assert!(text.parse::<Patch>().is_err(), "{text}");
     }
 }
+
+#[test]
+fn channel_f_codes_are_bytes_on_the_flat_achievement_map() {
+    let system = System::ChannelF;
+    assert_eq!(System::from_key(system.key()), Some(system));
+    let admit = |kind, code| decode(system, kind, code).and_then(|patch| validate(system, patch));
+    for code in ["003f:ff", "3040:12", "10840:01", "10c3f:00"] {
+        assert_eq!(admit(Kind::Ram, code), Ok(()));
+    }
+    for code in [
+        "40:01",
+        "0840:01",
+        "103f:01",
+        "10c40:01",
+        "10840:02",
+        "0010:abcd",
+    ] {
+        assert!(admit(Kind::Ram, code).is_err());
+    }
+    for kind in [Kind::Rom, Kind::GameGenie, Kind::Par] {
+        assert!(admit(kind, "0010:ff").is_err());
+    }
+}

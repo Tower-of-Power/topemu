@@ -230,7 +230,7 @@ impl<X: Exec, O: BoardSink> CpuBus<'_, '_, X, O> {
         let driven = match (Target::of(req.kind), req.kind.is_write()) {
             (Target::Memory, false) => self.board.drive_memory(address(&req)),
             (Target::Memory, true) => {
-                self.board.write_memory(address(&req), byte);
+                self.board.write_memory_at(at, address(&req), byte);
                 Some(byte)
             }
             (Target::Port, false) => self
@@ -513,7 +513,10 @@ impl Machine {
                 bus.run_cpu(&mut self.cpu);
             }
         }
-        // Sound events at the cut stay pending, like every other.
+        // A programming completion at the exclusive cut is still pending.
+        if let Some(chip) = &mut bus.board.eeprom {
+            chip.advance(bus.exec.target().saturating_sub(1));
+        }
         bus.board.advance_sound(bus.exec.target(), bus.output);
     }
 
@@ -586,7 +589,28 @@ impl Coleco {
         cartridge: Cartridge,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
-        let machine = Machine::new(config, firmware, cartridge).map_err(PowerOnError::Launch)?;
+        Self::power_on_with_save(config, firmware, cartridge, None, instance)
+    }
+
+    /// Power on with the programmed bytes of the cartridge's serial memory.
+    ///
+    /// # Errors
+    /// As for [`Self::power_on`], also refusing a mismatched save.
+    pub fn power_on_with_save(
+        config: Config,
+        firmware: Option<Firmware>,
+        cartridge: Cartridge,
+        saved: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<System<Self>, PowerOnError> {
+        let mut machine =
+            Machine::new(config, firmware, cartridge).map_err(PowerOnError::Launch)?;
+        if let Some(bytes) = saved {
+            machine
+                .board
+                .import_eeprom(bytes)
+                .map_err(|error| PowerOnError::Launch(LaunchError::Cartridge(error)))?;
+        }
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::md(0));

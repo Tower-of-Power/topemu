@@ -12,7 +12,7 @@ const PAD: PadColumn = PadColumn {
 };
 
 impl Rig<'_> {
-    fn roll(&mut self, command: RollCommand) -> Box<RollPage> {
+    pub(super) fn roll(&mut self, command: RollCommand) -> Box<RollPage> {
         let reply = self.movie(MovieCommand::Roll(command)).unwrap();
         let Reply::Roll(page) = reply else {
             panic!("no input roll")

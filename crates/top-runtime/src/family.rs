@@ -45,6 +45,7 @@ use crate::{
 
 include!(concat!(env!("OUT_DIR"), "/family.rs"));
 
+pub(crate) use coleco::SAVES as COLECO_SAVES;
 pub(crate) use psx::{CARD as PSX_CARD, SAVES as PSX_SAVES, SLOTS as PSX_SLOTS};
 pub(crate) use virtual_boy::SAVES as VB_SAVES;
 /// The answers of a family, if it has any.
@@ -62,6 +63,9 @@ pub fn starting(family: Family) -> Option<&'static dyn FamilyRuntime> {
 
 /// Stable primary medium for library identification, independent of packaging.
 pub struct SetInfo {
+    pub set_name: &'static str,
+    pub board: &'static str,
+    pub parent_set: Option<&'static str>,
     pub title: &'static str,
     pub descriptor: &'static [u8],
 }
@@ -72,6 +76,16 @@ pub fn scan_set(path: &Path) -> Option<(Family, SetInfo)> {
     FAMILIES
         .iter()
         .find_map(|&(family, runtime)| runtime.scan_set(path).map(|name| (family, name)))
+}
+
+/// Identify the whole set selected by a library row, including merged children.
+#[must_use]
+pub fn source_set(source: &top_content::Source) -> Option<(Family, SetInfo)> {
+    if source.member.is_none() {
+        scan_set(&source.path)
+    } else {
+        arcade::selected(source).map(|info| (Family::Arcade, info))
+    }
 }
 
 pub trait FamilyRuntime: Sync {

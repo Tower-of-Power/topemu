@@ -5,6 +5,9 @@
 //! Layout evidence: docs/research/cps1/plan.md:82-118 and README.md §7.
 //! The audio socket stays contiguous: the board maps the upper half itself.
 
+mod conversions;
+pub use conversions::*;
+
 use super::{LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef};
 use RegionId::{AudioCpu, Graphics, MainCpu, Samples};
 

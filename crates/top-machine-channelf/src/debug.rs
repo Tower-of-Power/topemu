@@ -12,7 +12,7 @@ use top_core::{Composition, Slot, System};
 use top_f8::{Cycle, PsuPins, ROM_LEN};
 use top_time::Time;
 
-use crate::{ChannelF, Machine, machine::TICKS_PER_PHI, output::Batches, run::owner};
+use crate::{ChannelF, Machine, output::Batches, run::owner};
 
 pub use top_channelf::{ports::PORT0_CONTROLLER_DISABLE, video::WriteLatches};
 pub use top_f8::{AddressRegisters, Instruction, Op, Romc, decode};
@@ -244,7 +244,10 @@ impl Machine {
             _ => None,
         };
         BusCycle {
-            at: Time::md(end_phi * TICKS_PER_PHI),
+            at: Time {
+                domain: ChannelF::reference_domain(self),
+                edge: end_phi * u64::from(self.timing().ticks_per_phi),
+            },
             end_phi,
             cycle,
             source,
@@ -278,6 +281,7 @@ pub fn run(
     let mut access = system.access(&owner::KEY);
     let mut pass = access.begin_pass();
     let machine = pass.machine_mut();
+    let period = u64::from(machine.timing().ticks_per_phi);
     let mut batches = Batches::new(sink);
     while machine.now() < target.edge {
         let mut event = machine.pending_cycle();
@@ -285,14 +289,17 @@ pub fn run(
             machine.run_until(target.edge, &mut batches);
             break;
         }
-        machine.run_until(event.at.edge + TICKS_PER_PHI, &mut batches);
+        machine.run_until(event.at.edge + period, &mut batches);
         event.data = machine.board.state().bus;
         if stop(machine, event) {
             break;
         }
     }
     batches.finish();
-    let cut = Time::md(machine.now());
+    let cut = Time {
+        edge: machine.now(),
+        ..target
+    };
     pass.commit(cut);
     Ok(())
 }
@@ -303,6 +310,8 @@ mod tests {
     use crate::{Firmware, Image, Model};
     use alloc::vec;
     use top_cart::channelf::Board;
+
+    const TICKS_PER_PHI: u64 = crate::Timing::FIRST_NTSC.ticks_per_phi as u64;
 
     #[test]
     fn channelf_fetch_uses_the_answering_device_even_when_pc0_copies_diverge() {

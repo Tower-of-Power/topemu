@@ -211,7 +211,7 @@ pub use board::{
     Board, HeaderRule, Lane, Mapper, ParallelKind, ParallelSave, ProfileReason, Provenance, Save,
     SaveGate, Selection, SelectionError,
 };
-pub use eeprom::{Eeprom, Eeprom24c, Part, Wiring};
+pub use eeprom::{Eeprom, Eeprom24c, Part, Serial as Eeprom24cState, Wiring};
 pub use flash::{Flash, FlashBank, SectorRegion};
 pub use image::{
     Format, HEADER_PREFIX, Header, Image, ImageError, Territories, header_from_prefix,

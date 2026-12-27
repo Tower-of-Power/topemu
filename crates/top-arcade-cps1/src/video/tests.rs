@@ -130,12 +130,13 @@ fn object_buffer_terminator_low_nibble_wrap_and_screen_flip() {
     assert_eq!(v.compose(&rom, 64, 16), 0xbff);
 }
 
-const PRIORITY_PROFILES: [Profile; 6] = [
+const PRIORITY_PROFILES: [Profile; 7] = [
     Profile::Ffight,
     Profile::Sf2,
     Profile::Sf2ee,
     Profile::Sf2ue,
     Profile::Sf2ce,
+    Profile::Rainbow,
     Profile::Sfzch,
 ];
 
@@ -368,4 +369,81 @@ fn all_pal_window_ends_holes_and_bank_selection() {
         Pal::Sfz63B.address(Source::Scroll3, 0xffff),
         Some(0x7f_fe00)
     );
+}
+
+#[test]
+fn cps1_m_series_fixed_reverse_objects_and_scroll_origins() {
+    let mut rom = vec![0; 0x60_0000];
+    for profile in [Profile::Sf2M, Profile::Sf2M4] {
+        let mut v = Video::new(profile);
+        if profile == Profile::Sf2M4 {
+            assert_eq!(v.ports.layer, 0x14);
+            assert_eq!(v.ports.palette, 0x0a);
+            assert_eq!(v.ports.priority, Some([0x12, 0x10, 0x0e, 0x0c]));
+            assert_eq!(v.ports.enables, [14; 3]);
+        } else {
+            assert_eq!(v.ports.layer, 0x26);
+        }
+        v.control.a[0] = 0x9000;
+        object(&mut v, 0, [0, 0, 0, 0xff00]);
+        let page = 0x1_0000 / 8;
+        object(&mut v, page, [64, 16, 0, 1]);
+        object(&mut v, page + 1, [64, 16, 1, 2]);
+        object(&mut v, page + 2, [0, 0, 0, 0xff00]);
+        v.latch();
+        assert_eq!(v.compose(&rom, 64, 16), 32);
+        v.control.a[17] = 12;
+        v.control.b[v.ports.layer / 2] = 14;
+        for (layer, source, code, origin) in [
+            (1, Source::Scroll1, 0x4000, 12),
+            (2, Source::Scroll2, 0x2800, 14),
+            (3, Source::Scroll3, 0x400, 16),
+        ] {
+            assert!(v.gfx.set16(0, code));
+            let address = v.pal.address(source, code).unwrap();
+            rom[address] = 0x80;
+            assert_eq!(
+                v.scroll(&rom, layer, origin, 0),
+                Some((layer * 512 + 1, false))
+            );
+            assert_eq!(
+                v.scroll(&rom, layer, origin + 1, 0),
+                Some((layer * 512, false))
+            );
+        }
+    }
+}
+
+#[test]
+fn cps1_reverse_obj_order_respects_transparency_terminator_and_screen_flip() {
+    let mut rom = vec![0; 256];
+    rom[128..132].fill(0x40); // Pen 15 at the second pixel of cell 1.
+    for (profile, first) in [
+        (Profile::Sf2ce, 16),
+        (Profile::Rainbow, 16),
+        (Profile::Sf2M, 32),
+        (Profile::Sf2M4, 32),
+    ] {
+        let mut v = Video::new(profile);
+        v.control.a[0] = 0x9100;
+        let page = 0x1_0000 / 8;
+        object(&mut v, page, [64, 16, 0, 1]);
+        object(&mut v, page + 1, [64, 16, 1, 2]);
+        object(&mut v, page + 2, [0, 0, 0, 0xff1f]);
+        object(&mut v, page + 255, [64, 16, 0, 3]);
+        v.latch();
+        assert_eq!(v.compose(&rom, 64, 16), first, "{profile:?}");
+        assert_eq!(v.compose(&rom, 65, 16), 16);
+        v.control.a[17] = 0x8000;
+        assert_eq!(v.compose(&rom, 447, 239), first);
+        assert_eq!(v.compose(&rom, 446, 239), 16);
+
+        // A full list includes slot 255. An empty list draws no stale data.
+        object(&mut v, page + 2, [0; 4]);
+        v.latch();
+        assert_eq!(v.compose(&rom, 447, 239), if first == 32 { 48 } else { 16 });
+        object(&mut v, page, [0, 0, 0, 0xff00]);
+        v.latch();
+        assert_eq!(v.compose(&rom, 447, 239), 0xbff);
+    }
 }
