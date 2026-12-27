@@ -36,6 +36,7 @@ impl Tier2Board {
                 regs.prg[0] = value & 15;
                 self.set_mirroring(hv(value & 0x80 == 0));
             }
+            188 if addr >= 0x8000 => regs.latch_karaoke(value),
             185 if addr >= 0x8000 => regs.chr[0] = value & 3,
             87 | 140 | 184 if (0x6000..0x8000).contains(&addr) => match mapper {
                 87 => regs.chr[0] = ((value & 1) << 1) | ((value & 2) >> 1),
@@ -157,6 +158,7 @@ impl Tier2Board {
             73 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             180 => (if upper { bank } else { 0 }, prg16),
             167 => (self.mapper167_prg_bank(upper), prg16),
+            188 => (self.karaoke_bank(upper)?, prg16),
             519 => (self.mapper519_prg_bank(upper), prg16),
             232 => (
                 usize::from(regs.outer) * 4 + if upper { 3 } else { bank },

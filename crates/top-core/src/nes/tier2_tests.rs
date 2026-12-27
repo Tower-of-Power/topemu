@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod datach;
+mod karaoke;
 mod qta;
 
 use alloc::{vec, vec::Vec};
