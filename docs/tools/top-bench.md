@@ -213,6 +213,55 @@ time). These headless scenes give no reason to add a Play path. Reconsider
 Play if a representative add-on or desktop workload exceeds the budget on a
 target host.
 
+## FM Towns Marty
+
+`marty` runs a synthetic 256 KiB System ROM on the standard 2 MiB FM Towns
+Marty console (`Model::Console`, `Enhancements::STOCK`). It needs no retail
+firmware, disc image or floppy image.
+
+The reset stub switches the 16 MHz 80386SX into 32-bit flat protected mode,
+copies the program into Main RAM (`01_0000h`), and drives all major
+subsystems simultaneously:
+
+- **CRTC two-layer video:** 15 kHz 256 × 240 active scanout (`HST = 1819`
+  clocks at 315/11 MHz) compositing a 16-colour Layer 0 vertical-stripe
+  background (scrolling `FA0` one unit per field) behind a 16-bit Layer 1
+  sprite page.
+- **Sprite engine:** 64 non-overlapping 16 × 16 sprites (`entries 960..1024`)
+  alternating 4-bit colour-table and direct 16-bit `FLIP_X` patterns, with
+  double-buffered half clears and flips every field, global X offset updates
+  and live Sprite RAM attribute toggles.
+- **FM and PCM sound:** YM3438 sustained 4-operator Algorithm 4 FM synthesis
+  with per-field F-num modulation plus RF5C68 stereo two-channel PCM
+  (651 Hz left-heavy and 977 Hz right-heavy), mixed through the board gates
+  and filters to 48 kHz stereo output.
+- **Active 386SX main loop:** continuous 16-dword Main RAM ALU slices and
+  free-running microsecond counter (`0026h`) polls between vertical sync
+  pulses (`FDA0h` bit 0); the processor never halts.
+
+```sh
+taskset -c 3 target/release/top-bench marty --warmup 120 --fields 600 --json marty.json
+taskset -c 3 target/release/top-bench marty --warmup 120 --fields 600 --compare marty.json --json marty-repeat.json
+```
+
+Each Exact row measures one pass through `MartySession` with 256 × 240
+software video and 48 kHz stereo PCM (800.8 frames per field). Each
+television field spans 262.5 lines, or 576,576,000 ticks at
+34,560,000,000 Hz (exact `1001/60,000` s = 16.683 ms/field; 600 fields =
+345,945,600,000 ticks or 10.01 emulated seconds). The report records the
+synthetic System ROM SHA-1 in both `sha1` and `firmware_sha1`, counts
+elapsed ticks as work and hashes the machine at the last measured cut,
+outside the timed interval.
+
+Divide the nominal field budget (16.683 ms) by `plain_ms_per_field` for the
+multiple of real time. Divide the row's `host_instructions` by `fields` for
+instructions per field. `--wall-only` skips the hardware counters that
+`--compare` needs.
+
+### PERF1 results and Play decision
+
+Pending Shiki CPU 3 release measurement.
+
 ## Neo Geo Pocket
 
 `top-bench ngpc` and `top-bench ngp` run the synthetic Pocket fixture on the Color and monochrome boards (ADR-0019). They go through `NgpSession::run_frame` with video and PCM delivery, as the desktop does, and use the same protocol, report layout, `--json`, `--compare` and `--threshold` as the Mega Drive rows. Two things differ. Each pass boots a fresh machine and warms it up, instead of restoring a saved slot, so the plain, instruction-counted and timed passes cover the same interval. The field is the Pocket's: the cut at each entry into line 152, 199 lines of 1,030 ticks at the 12.288 MHz board grid. The report's `vdp_columns` is `0` and `firmware_sha1` is the SHA-1 of the synthetic BIOS image.
