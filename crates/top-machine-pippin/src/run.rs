@@ -75,12 +75,18 @@ impl Pippin {
     }
 }
 
-/// Runs the machine to the exclusive target of the pass.
+fn never_stop(_: &Machine) -> bool {
+    false
+}
+
+/// Runs the machine to the exclusive target of the pass. The plain
+/// entries specialize the boundary predicate away.
 fn execute<X: Exec, const FIELD: bool>(
     machine: &mut Machine,
     exec: &mut Execution<'_, X>,
     sink: &mut impl FrameSink,
     record: &mut impl FnMut(BusEvent),
+    stop: &mut impl FnMut(&Machine) -> bool,
 ) -> Result<Time, (Time, RunFault)> {
     let mut target = exec.target();
     machine.board.picture.wanted = sink.wants_pixels();
@@ -102,6 +108,10 @@ fn execute<X: Exec, const FIELD: bool>(
             target = target.min(end.next_multiple_of(PippinTimebase::CORE_CLOCK));
         }
         if now.edge >= target {
+            break;
+        }
+        if stop(machine) {
+            target = now.edge;
             break;
         }
         match machine.advance_with(record) {
@@ -171,7 +181,7 @@ impl Composition for Pippin {
         _: u64,
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
-        execute::<_, false>(machine, exec, &mut (), &mut ignore).map(|_| ())
+        execute::<_, false>(machine, exec, &mut (), &mut ignore, &mut never_stop).map(|_| ())
     }
 
     fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
@@ -240,6 +250,19 @@ pub trait PippinExt {
         limit: Time,
         recovery: &mut Slot<Machine>,
         output: &mut impl FrameSink,
+    ) -> RunOutcome<core::convert::Infallible>;
+
+    /// Like [`Self::run_pippin_field`], with an earlier exclusive target
+    /// when the debugger selects a processor boundary. The predicate is
+    /// evaluated before the next round of DMA and interrupt sampling.
+    /// Only a successful `Reached` publishes that stop. Device and media
+    /// faults take precedence during settlement.
+    fn run_pippin_debug(
+        &mut self,
+        limit: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        stop: &mut impl FnMut(&Machine) -> bool,
     ) -> RunOutcome<core::convert::Infallible>;
 
     /// The cut at which the present frame ends if the program leaves the
@@ -371,7 +394,7 @@ impl PippinExt for System<Pippin> {
     where
         X::Obs: Rewind,
     {
-        run_output::<_, false>(self, exec, target, recovery, output, ignore)
+        run_output::<_, false>(self, exec, target, recovery, output, ignore, never_stop)
     }
 
     fn run_pippin_observed<X: Exec>(
@@ -386,9 +409,15 @@ impl PippinExt for System<Pippin> {
         X::Obs: Rewind,
     {
         let start = events.len();
-        let outcome = run_output::<_, false>(self, exec, target, recovery, output, |event| {
-            events.push(event);
-        });
+        let outcome = run_output::<_, false>(
+            self,
+            exec,
+            target,
+            recovery,
+            output,
+            |event| events.push(event),
+            never_stop,
+        );
         // Fault recovery replays without this sink and can shorten the
         // prefix again. Keep only the original events before the final cut.
         match &outcome {
@@ -408,7 +437,33 @@ impl PippinExt for System<Pippin> {
         recovery: &mut Slot<Machine>,
         output: &mut impl FrameSink,
     ) -> RunOutcome<core::convert::Infallible> {
-        run_output::<_, true>(self, &mut top_core::Play, limit, recovery, output, ignore)
+        run_output::<_, true>(
+            self,
+            &mut top_core::Play,
+            limit,
+            recovery,
+            output,
+            ignore,
+            never_stop,
+        )
+    }
+
+    fn run_pippin_debug(
+        &mut self,
+        limit: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        stop: &mut impl FnMut(&Machine) -> bool,
+    ) -> RunOutcome<core::convert::Infallible> {
+        run_output::<_, true>(
+            self,
+            &mut top_core::Play,
+            limit,
+            recovery,
+            output,
+            ignore,
+            |m| m.cpu().at_boundary() && stop(m),
+        )
     }
 
     fn pippin_field_candidate(&self) -> Option<Time> {
@@ -524,6 +579,7 @@ fn run_output<X: Exec, const FIELD: bool>(
     recovery: &mut Slot<Machine>,
     output: &mut impl FrameSink,
     mut record: impl FnMut(BusEvent),
+    mut stop: impl FnMut(&Machine) -> bool,
 ) -> RunOutcome<<X::Obs as Observer>::Reason>
 where
     X::Obs: Rewind,
@@ -544,7 +600,9 @@ where
     {
         return RunOutcome::StateError(error);
     }
-    if from == target {
+    // At the published cut no device needs to run again. In particular
+    // the debugger can stop before the very first instruction.
+    if from == target || (system.machine().now() == from && stop(system.machine())) {
         return RunOutcome::Reached(from);
     }
     if let Err(error) = system.save(recovery) {
@@ -554,7 +612,14 @@ where
     let mut access = system.access(&owner::KEY);
     let mut pass = access.begin_pass();
     let mut run = Execution::new_reference(exec, target, &TABLE);
-    match execute::<_, FIELD>(pass.machine_mut(), &mut run, output, &mut record) {
+    let mut later = |m: &Machine| m.now() != from && stop(m);
+    match execute::<_, FIELD>(
+        pass.machine_mut(),
+        &mut run,
+        output,
+        &mut record,
+        &mut later,
+    ) {
         Ok(target) => {
             pass.commit(target);
             RunOutcome::Reached(target)

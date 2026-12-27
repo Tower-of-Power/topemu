@@ -9,6 +9,9 @@ use top_core::{
 };
 use top_host_api::{ControlError, DeviceInput, DevicePath};
 
+#[path = "debug_tests.rs"]
+mod debugger;
+
 const RETAIN: RunControl = RunControl {
     video: true,
     audio: true,

@@ -656,17 +656,25 @@ impl Cpu {
         }
     }
 
-    fn fetch<B: Bus>(&mut self, bus: &mut B, pc: u32) -> Result<u32, Fault> {
+    /// Resolve a fetch, including the guarded storage check, without
+    /// reading the bus. Like [`Self::translate`], this updates the TLB
+    /// replacement state and miss registers. Inspect a clone for debugging.
+    ///
+    /// # Errors
+    /// The instruction storage or instruction TLB miss exception.
+    pub fn fetch_address(&mut self, pc: u32) -> Result<u32, Fault> {
         // Guarded memory cannot be executed \[1] table 5-3.
-        let physical = match self.resolve(pc, Access::Fetch, mmu::PTE_G) {
-            Err(Fault::Attributes) => {
-                return Err(Exception::Isi {
-                    srr1: isi::NO_EXECUTE,
-                }
-                .into());
+        match self.resolve(pc, Access::Fetch, mmu::PTE_G) {
+            Err(Fault::Attributes) => Err(Exception::Isi {
+                srr1: isi::NO_EXECUTE,
             }
-            other => other?,
-        };
+            .into()),
+            other => other,
+        }
+    }
+
+    fn fetch<B: Bus>(&mut self, bus: &mut B, pc: u32) -> Result<u32, Fault> {
+        let physical = self.fetch_address(pc)?;
         // Note 5.
         bus.read(physical, Size::Word, Access::Fetch)
             .map(|word| word as u32)
