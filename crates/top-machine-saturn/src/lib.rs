@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 7 executes SCSP sound RAM DMA and signals transfer completion.
-pub const BEHAVIOUR_EPOCH: u16 = 7;
+/// Epoch 8 qualifies SCSP interrupt levels on the 68EC000 clock.
+pub const BEHAVIOUR_EPOCH: u16 = 8;
 
 mod devices;
 pub mod machine;

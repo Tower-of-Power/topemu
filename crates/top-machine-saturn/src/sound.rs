@@ -5,38 +5,72 @@
 //! domain that has [`SaturnTimebase::sound_cpu_clock`] ticks to a clock, so its
 //! time needs no conversion.
 //!
+//! # Address map
+//!
+//! The CPU drives 24 address bits and two byte strobes on a 16-bit bus.
+//! The high byte is even. Each half of a long access decodes separately.
+//! The installed RAM and the interrupt wiring are official \[1, 2].
+//! The window limits and the register mirrors follow \[3] (single-source).
+//!
+//! ```text
+//! 000000–07FFFF  Shared sound RAM, including initial SSP and PC at 0 and 4
+//! 080000–0FFFFF  Unpopulated, reads zero and discards writes
+//! 100000–1FFFFF  SCSP ports, repeated every 1000h, holes read zero
+//! 200000–FFFFFF  No response to memory accesses, wait for reset
+//! ```
+//!
 //! # Rules
 //!
-//! 1. **Memory.** Sound RAM from 0, the registers of the SCSP from `10_0000h`.
-//!    The rest of the first MiB reads 0 and takes no write. Nothing answers
-//!    from `20_0000h` up: the access never ends, and only a reset helps.
+//! 1. **Memory.** The SH-2s can load the RAM and program the SCSP while
+//!    the sound CPU is in reset. The upper half of the SH-2 RAM window
+//!    mirrors the chip on that bus only (board map, U-4801).
 //! 2. **Time.** An access takes six clocks, which is two waits, and carries out
 //!    its effect at its start. What the other owners of the sound RAM take away
 //!    is not counted (U-4844).
-//! 3. **Interrupts** have automatic vectors (official \[1] table 2.1). The level
-//!    follows the SCSP after each sample and after each write to a register.
+//! 3. **Interrupts.** The highest enabled pending level drives the three
+//!    IPL pins together after an SCSP sample or register write. Zero is
+//!    inactive. The acknowledge uses the accepted level, even if the
+//!    source changes. The SCSP supplies /AVEC, selecting vector 24 plus
+//!    the level, without clearing SCIPD (official \[1, 2], priority \[3]).
+//!    The ten acknowledge clocks are a model choice (U-4844).
 //! 4. **Order.** The processor runs before the sample that ends at the same
 //!    tick, so the SCSP has seen each write that began before the sample ended.
 //!    A request to the SCU reaches it with the next device event, which is at
 //!    most one sample later.
 //! 5. **Reset.** The line follows `SNDON` and `SNDOFF` of the SMPC, and each of
 //!    them starts a reset, also if the processor is already on or off. The
-//!    `RESET` instruction resets the processor itself and not the SCSP.
+//!    `RESET` instruction restarts the processor alone. A held SMPC
+//!    reset still holds it when that pulse ends. Official \[4] for the
+//!    commands, single-source \[3] for restarts, overlap a choice (U-4847).
+//! 6. **Reception.** Two consecutive equal sound clocks qualify a level.
+//!    A coincident drive or qualification is too late for that edge's
+//!    sample. Count entries into level seven at the receiver, even during
+//!    a bus cycle. STOP polls on every clock. Reset consumes the count
+//!    already received when it releases. This applies the shared CPU
+//!    contract \[5] to the EC part (choice, U-4847).
 //!
 //! # References
 //!
-//! 1. SCSP User's Manual, ST-077-R2-052594.
-//! 2. Mednafen, `ss/sound.cpp` and `ss/smpc.cpp`: rules 1, 2 and 5 are readings
-//!    of it.
+//! 1. Sega, SCSP User's Manual, ST-077-R2-052594, pp. 11, 95–100.
+//! 2. Saturn PAL service manual, pp. 17–18, Motorola MC68000 User's
+//!    Manual, pp. 3-2, 5-1, 5-10, 10-26 (docs/research/saturn/README.md §13).
+//! 3. Mednafen at `f0ee9d595db68ad5247ba5ac6a8367fdced9c3fc`,
+//!    `src/ss/scsp.inc:64–90,353–372,694–735`, `src/ss/sound.cpp:421–586`
+//!    and `src/ss/smpc.cpp:452–468,1153–1163`.
+//! 4. Sega, SMPC User's Manual, ST-169-R1-072694, table 1.1 and pp. 25–26.
+//! 5. ADR-0002 §6, ADR-0004 §3.4 and §7, `crates/top-m68000/src/lib.rs:131–135,189`
+//!    (consensus on the two samples), `crates/top-m68000/src/engine.rs:922–940,1653–1685`.
 
 use core::num::NonZeroU64;
 
 use top_bus::{Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit};
-use top_bus::{Master, MasterId, Received, SampleAt, Size, Stop};
+use top_bus::{
+    EdgeRule, Filter, Master, MasterId, Received, Receiver, Receiving, SampleAt, Size, Stop,
+};
 use top_m68000::{Config, Inputs, M68000, Registers, Scalars};
 use top_scsp::Scsp;
 use top_state::Pod;
-use top_time::{ClockDef, DomainId, Ratio, SaturnTimebase};
+use top_time::{ClockDef, DomainId, Ratio, SaturnTimebase, Time};
 
 /// The number of the processor on its own bus.
 const MASTER: MasterId = 0;
@@ -55,11 +89,9 @@ const AUTOVECTORS: u32 = 24;
 /// More clocks than the longest step of the processor.
 const STEP_CLOCKS: u64 = 512;
 
-/// The input pins of the processor, and whether it waits for an answer that
-/// never comes.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub struct SoundPins {
-    /// The interrupt level.
+/// SABD v5 and v6 recorded only the last level presented to the CPU.
+#[derive(Clone, Copy, Pod)]
+pub(crate) struct OldSoundPins {
     #[id(1)]
     ipl: Received,
     #[id(2)]
@@ -68,14 +100,46 @@ pub struct SoundPins {
     hung: bool,
 }
 
+impl OldSoundPins {
+    pub(crate) fn upgrade(self) -> SoundPins {
+        // The old level was already visible. Seed a settled receiver with
+        // the same history so a held seven does not create another edge.
+        let Received {
+            level,
+            since,
+            edge_id,
+        } = self.ipl;
+        let mut ipl = Receiving::new(level, Time::saturn(since), Filter::EqualSamples);
+        ipl.tap_edge = since;
+        ipl.seen_at = since;
+        ipl.was_at = since;
+        ipl.edge_id = edge_id;
+        SoundPins {
+            reset: self.reset,
+            hung: self.hung,
+            ipl,
+        }
+    }
+}
+
+/// The input pins of the processor, and whether it waits for an answer that
+/// never comes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[retired(1)]
+pub struct SoundPins {
+    #[id(2)]
+    reset: AsyncIn,
+    #[id(3)]
+    hung: bool,
+    #[id(4)]
+    #[since(7)]
+    ipl: Receiving<1>,
+}
+
 impl SoundPins {
     /// Held in reset since power on.
     pub const HELD: Self = Self {
-        ipl: Received {
-            level: 0,
-            since: 0,
-            edge_id: 0,
-        },
+        ipl: Receiving::new(0, Time::saturn(0), Filter::EqualSamples),
         reset: AsyncIn {
             level: 1,
             edge_id: 0,
@@ -85,10 +149,15 @@ impl SoundPins {
         hung: false,
     };
 
-    const fn inputs(&self) -> Inputs {
-        Inputs {
-            ipl: self.ipl,
+    pub(crate) const fn legacy(&self) -> OldSoundPins {
+        OldSoundPins {
+            ipl: Received {
+                level: self.ipl.seen,
+                since: self.ipl.seen_at,
+                edge_id: self.ipl.edge_id,
+            },
             reset: self.reset,
+            hung: self.hung,
         }
     }
 
@@ -111,14 +180,47 @@ impl SoundPins {
         self.hung = false;
     }
 
-    fn set_level(&mut self, level: u8, at: u64) {
-        let ipl = &mut self.ipl;
-        if ipl.level != level {
-            // Level 7 is taken on its edge.
-            ipl.edge_id = ipl.edge_id.wrapping_add(u64::from(level == 7));
-            ipl.level = level;
-            ipl.since = at;
+    /// Drive the source at the effect of a write or the end of a sample.
+    pub(crate) fn drive(&mut self, time: SaturnTimebase, scsp: &Scsp, at: u64) {
+        let level = u8::try_from(scsp.sound_interrupt()).unwrap_or(7);
+        if self.ipl.level != level {
+            self.ipl
+                .drive(&time, &receiver(time), level, Time::saturn(at));
         }
+    }
+
+    // Two clocks after the last drive the tap is settled. Stop there so
+    // the saved position is independent of how the run was split.
+    fn advance(&mut self, time: SaturnTimebase, at: u64) {
+        let line = &mut self.ipl;
+        if line.seen != line.level || line.taps != [line.level] {
+            let period = time.sound_cpu_clock();
+            let settled = (line.changed_at.edge / period + 2) * period;
+            line.advance(&time, &receiver(time), Time::saturn(at.min(settled)));
+        }
+    }
+
+    /// A CPU run takes constant inputs. Stop before the first poll that
+    /// could see another code, including a STOP poll after qualification.
+    fn inputs(&mut self, time: SaturnTimebase, at: u64, until: u64) -> (Inputs, u64) {
+        self.advance(time, at);
+        let receiver = receiver(time);
+        let ipl = self.ipl.sample(&time, &receiver, at);
+        let transition = if ipl.level != self.ipl.seen {
+            Some(at)
+        } else if self.ipl.level != self.ipl.seen {
+            self.ipl.next_transition(&time, &receiver)
+        } else {
+            None
+        };
+        let end = transition.map_or(until, |edge| until.min(edge + time.sound_cpu_clock()));
+        (
+            Inputs {
+                ipl,
+                reset: self.reset,
+            },
+            end,
+        )
     }
 
     /// Whether a saved form is one of these pins and of a processor at `now`,
@@ -138,9 +240,29 @@ impl SoundPins {
         // difference.
         let ahead = now.saturating_sub(tick) <= STEP_CLOCKS * period;
         let behind = tick.saturating_sub(now) <= time.sound_sample();
+        let ipl = &self.ipl;
+        let levels = [ipl.level, ipl.prev, ipl.taps[0], ipl.seen, ipl.was];
+        let driven = ipl.changed_at.edge / period;
+        let sampled = ipl.tap_edge / period;
+        let history = match sampled.checked_sub(driven) {
+            Some(0) => true,
+            Some(1) => ipl.taps == [ipl.level],
+            Some(2) => ipl.taps == [ipl.level] && ipl.seen == ipl.level,
+            _ => false,
+        };
         line && edge(reset.since)
-            && self.ipl.level <= 7
-            && edge(self.ipl.since)
+            && history
+            && levels.into_iter().all(|level| level <= 7)
+            && time.is_live(ipl.changed_at)
+            && ipl.changed_at.edge <= tick
+            && [ipl.was_at, ipl.seen_at, ipl.tap_edge]
+                .into_iter()
+                .all(edge)
+            && ipl.was_at <= ipl.seen_at
+            && ipl.seen_at <= ipl.tap_edge
+            && ipl.tap_edge <= tick
+            && ipl.edge_id <= ipl.seen_at / period + 1
+            && (ipl.edge_id != 0 || (ipl.seen != 7 && ipl.was != 7))
             && now < time.horizon()
             && ahead
             && (behind || self.hung || reset.since >= tick)
@@ -164,9 +286,7 @@ pub(crate) fn seed() -> Scalars {
     M68000::scalar_seed(ZERO, 0)
 }
 
-/// The processor at power on, held in reset.
-#[must_use]
-pub fn processor(time: SaturnTimebase) -> M68000 {
+fn receiver(time: SaturnTimebase) -> Receiver {
     let period = NonZeroU64::new(time.sound_cpu_clock()).unwrap_or(NonZeroU64::MIN);
     let clock = ClockDef {
         domain: DomainId::Saturn,
@@ -174,6 +294,17 @@ pub fn processor(time: SaturnTimebase) -> M68000 {
         phase: 0,
         cost: Ratio::IDENTITY,
     };
+    Receiver {
+        clock,
+        filter: Filter::EqualSamples,
+        edge_rule: EdgeRule::Into(7),
+    }
+}
+
+/// The processor at power on, held in reset.
+#[must_use]
+pub fn processor(time: SaturnTimebase) -> M68000 {
+    let clock = receiver(time).clock;
     let master = MASTER;
     M68000::power_on_held(Config { master, clock }, ZERO, 0)
 }
@@ -199,41 +330,60 @@ pub(crate) fn run_seen(
     until: u64,
     seen: &mut impl FnMut(&CycleReq),
 ) {
+    let period = time.sound_cpu_clock();
+    // A caller running the audio pair alone may have changed the SCSP
+    // between calls. The board drives its changes at their bus instants.
+    if cpu.now() < until && !pins.hung {
+        pins.drive(time, scsp, cpu.now());
+    }
     while !pins.hung && cpu.now() < until {
-        let level = u8::try_from(scsp.sound_interrupt()).unwrap_or(7);
-        pins.set_level(level, cpu.now());
+        // A posted access can leave the core far behind the board. Its
+        // first new input is the reset that cancels the outstanding wait.
+        let at = cpu.now().max(pins.reset.since);
+        if at >= until {
+            break;
+        }
+        let (inputs, end) = pins.inputs(time, at, until);
         let mut bus = SoundBus {
             scsp,
-            period: time.sound_cpu_clock(),
-            leave: false,
+            period,
+            written: None,
             restart: None,
             seen,
         };
-        let steps = u32::MAX;
-        let stop = cpu.run(&mut bus, &pins.inputs(), Limit { until, steps });
-        if let Some(at) = bus.restart {
+        let limit = Limit {
+            until: end,
+            steps: u32::MAX,
+        };
+        let stop = cpu.run(&mut bus, &inputs, limit);
+        if let Some(at) = bus.written {
+            pins.drive(time, bus.scsp, at);
+        }
+        if let Some(at) = bus.restart
+            && !pins.is_held()
+        {
             pins.reset(time, true, at);
         }
         match stop {
             Stop::Bound => {}
             Stop::Blocked => {
-                // A reset at `until` or later has not been taken yet.
-                pins.hung = pins.reset.since < until;
-                return;
+                pins.hung = true;
             }
             Stop::Dormant => {
-                cpu.skip_to(until);
-                return;
+                // Every poll before the exclusive limit saw these inputs.
+                // The next one must not move back to before a board write.
+                cpu.skip_to(end.div_ceil(period) * period);
             }
         }
     }
+    pins.advance(time, until);
 }
 
 struct SoundBus<'a, F> {
     scsp: &'a mut Scsp,
     period: u64,
-    /// The pins may have changed, so the processor has to stop.
-    leave: bool,
+    /// The instant of a register write that may change the pins.
+    written: Option<u64>,
     /// The end of a pulse of the `RESET` instruction.
     restart: Option<u64>,
     seen: &'a mut F,
@@ -277,7 +427,6 @@ impl<F> SoundBus<'_, F> {
             };
             let value = u16::from_be_bytes(value);
             self.scsp.write_lanes(address & 0xFFE, value, lanes);
-            self.leave = true;
         }
     }
 }
@@ -294,6 +443,9 @@ impl<F: FnMut(&CycleReq)> Bus for SoundBus<'_, F> {
             CycleKind::RmwRead => (LOCKED_READ_CLOCKS, self.read(address, request.size)),
             kind if kind.is_write() => {
                 self.write(address, request.size, request.data);
+                if address >= REGISTERS {
+                    self.written = Some(request.request.edge);
+                }
                 (ACCESS_CLOCKS, request.data)
             }
             _ => (ACCESS_CLOCKS, self.read(address, request.size)),
@@ -302,7 +454,6 @@ impl<F: FnMut(&CycleReq)> Bus for SoundBus<'_, F> {
         let end = start.saturating_add(clocks * self.period);
         if request.kind == CycleKind::Pin && request.data == 0 {
             self.restart = Some(end);
-            self.leave = true;
         }
         Access::Done(Cycle {
             grant: start,
@@ -330,7 +481,11 @@ impl<F: FnMut(&CycleReq)> Bus for SoundBus<'_, F> {
     }
 
     fn until(&self) -> u64 {
-        if self.leave { 0 } else { u64::MAX }
+        if self.written.is_some() || self.restart.is_some() {
+            0
+        } else {
+            u64::MAX
+        }
     }
 
     fn charge(&mut self, nominal: u16) -> u32 {

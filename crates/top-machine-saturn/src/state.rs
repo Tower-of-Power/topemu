@@ -27,7 +27,7 @@ use crate::machine::{
     Machine, ROOM, dma_start, latest, processor_config, program_position, runs, waiting_transfer,
 };
 use crate::processor::{Line, LocalTime, NmiLine, ResetLine, SystemClock};
-use crate::sound::{self, SoundPins};
+use crate::sound::{self, OldSoundPins, SoundPins};
 use crate::{BEHAVIOUR_EPOCH, MACHINE_TAG};
 
 /// The instance paths of the board, the processors, the sound processor and
@@ -39,14 +39,28 @@ const SOUND_CPU_PATH: [u8; 4] = [6, 1, 0, 0];
 pub(crate) const BACKUP_PATH: [u8; 4] = [9, 0, 0, 0];
 
 pub const BOARD_CHUNK: [u8; 4] = *b"SABD";
-pub const BOARD_VERSION: u16 = 6;
+pub const BOARD_VERSION: u16 = 7;
 
-// Keep the v5 layout intact. Its SMPC always sampled an open switch.
+// The v5 SMPC always sampled an open switch. Neither v5 nor v6 kept
+// the history of the sound processor's interrupt receiver.
 macro_rules! board_versions {
     ($($(#[$attr:meta])* pub $field:ident: $ty:ty,)+) => {
         #[derive(Clone, Copy, Pod)]
         struct BoardV5 {
             $($(#[$attr])* $field: $ty,)+
+            #[id(21)]
+            sound: OldSoundPins,
+        }
+
+        #[allow(clippy::struct_excessive_bools, reason = "independent signals")]
+        #[derive(Clone, Copy, Pod)]
+        struct BoardV6 {
+            $($(#[$attr])* $field: $ty,)+
+            #[id(21)]
+            sound: OldSoundPins,
+            #[id(22)]
+            #[since(6)]
+            reset_button: bool,
         }
 
         /// The scalars of the board itself. The two entries of a pair are the
@@ -55,16 +69,40 @@ macro_rules! board_versions {
         #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
         pub struct BoardScalars {
             $($(#[$attr])* pub $field: $ty,)+
+            /// The reset input, bus wait and clocked IPL receiver.
+            #[id(21)]
+            pub sound: SoundPins,
             /// Live switch level, independent of the last V-blank sample.
             #[id(22)]
             #[since(6)]
             pub reset_button: bool,
         }
 
-        fn migrate_v5(prior: file::Prior<'_>, out: &mut BoardScalars) -> Result<(), file::Error> {
-            let mut old = BoardV5 { $($field: out.$field,)+ };
+        fn migrate_v5(prior: file::Prior<'_>, out: &mut BoardV6) -> Result<(), file::Error> {
+            let mut old = BoardV5 { $($field: out.$field,)+ sound: out.sound };
             prior.decode(&Schema { tag: BOARD_CHUNK, version: 5, previous: None }, &mut old)?;
-            *out = BoardScalars { $($field: old.$field,)+ reset_button: false };
+            *out = BoardV6 { $($field: old.$field,)+ sound: old.sound, reset_button: false };
+            Ok(())
+        }
+
+        fn board_v6(board: &BoardScalars) -> BoardV6 {
+            BoardV6 {
+                $($field: board.$field,)+
+                sound: board.sound.legacy(),
+                reset_button: board.reset_button,
+            }
+        }
+
+        fn migrate_v6(prior: file::Prior<'_>, out: &mut BoardScalars) -> Result<(), file::Error> {
+            let mut old = board_v6(out);
+            prior.decode(&Schema {
+                tag: BOARD_CHUNK, version: 6, previous: Some(migrate_v5),
+            }, &mut old)?;
+            *out = BoardScalars {
+                $($field: old.$field,)+
+                sound: old.sound.upgrade(),
+                reset_button: old.reset_button,
+            };
             Ok(())
         }
     };
@@ -126,13 +164,14 @@ board_versions! {
     /// The closed switches of the two pads.
     #[id(20)]
     pub pads: [u16; 2],
-    /// The input pins of the sound processor. Version 2 had only the reset
-    /// line, with number 16, and version 3 had the pins one level deeper.
-    #[id(21)]
-    pub sound: SoundPins,
 }
 
 impl BoardScalars {
+    #[cfg(test)]
+    pub(crate) fn write_v6(&self, out: &mut impl Put) {
+        board_v6(self).put_file(out);
+    }
+
     /// The board after power-on: the master starts, the slave and the sound
     /// processor wait for the SMPC, and the CD block runs.
     #[must_use]
@@ -570,7 +609,7 @@ impl FileMachine for Machine {
                     &Schema::<$ty> {
                         tag: $tag,
                         version: $version,
-                        previous: Some(migrate_v5),
+                        previous: Some(migrate_v6),
                     },
                     &mut s.board,
                 )?;

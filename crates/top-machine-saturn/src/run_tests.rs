@@ -131,7 +131,7 @@ fn an_epoch_one_file_recovers_live_pins_from_the_saved_switches() {
     });
     bytes.truncate(length);
     // Both earlier layouts must migrate in the same load.
-    restore_board_v5_layout(&mut bytes);
+    restore_board_v5_layout(&mut bytes, &old);
     restore_scsp_v2_layout(&mut bytes);
 
     let mut fresh = power_on(&program);
@@ -357,7 +357,33 @@ fn restore_scsp_v2_layout(bytes: &mut Vec<u8>) {
     );
 }
 
-fn restore_board_v5_layout(bytes: &mut Vec<u8>) {
+fn restore_board_v6_layout(bytes: &mut Vec<u8>, system: &System<Saturn>) {
+    struct Payload(Vec<u8>);
+    impl top_state::Put for Payload {
+        fn put(&mut self, data: &[u8]) {
+            self.0.extend_from_slice(data);
+        }
+    }
+
+    let mut payload = Payload(Vec::new());
+    system.machine().devices.hw.board.write_v6(&mut payload);
+    let start = bytes
+        .windows(9)
+        .position(|k| k == b"SABD\0\0\0\0\x01")
+        .unwrap();
+    let header = &mut bytes[start..start + 23];
+    let length = u32::from_be_bytes(header[19..23].try_into().unwrap()) as usize;
+    header[9..11].copy_from_slice(&6_u16.to_be_bytes());
+    header[11..19].copy_from_slice(&0x22ba_7b52_8372_935b_u64.to_be_bytes());
+    header[19..23].copy_from_slice(&u32::try_from(payload.0.len()).unwrap().to_be_bytes());
+    let end = start + 23 + payload.0.len();
+    bytes.splice(start + 23..start + 23 + length, payload.0);
+    let seal = top_state::xxh64(0, &bytes[start..end]);
+    bytes[end..end + 8].copy_from_slice(&seal.to_be_bytes());
+}
+
+fn restore_board_v5_layout(bytes: &mut Vec<u8>, system: &System<Saturn>) {
+    restore_board_v6_layout(bytes, system);
     remove_last_field(
         bytes,
         b"SABD\0\0\0\0\x01",
@@ -553,7 +579,7 @@ fn a_v5_board_file_restores_the_reset_switch_released() {
     let len = system.saturn_save_file(&mut file, &mut scratch).unwrap();
     file.truncate(len);
 
-    restore_board_v5_layout(&mut file);
+    restore_board_v5_layout(&mut file, &system);
 
     system.saturn_set_reset_button(true).unwrap();
     sample_button(&mut system);
