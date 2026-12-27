@@ -990,8 +990,11 @@ fn warm_dipir_second_latch_rereads_only_metadata_and_preserves_kernel_ram() {
     let sector = usize::try_from(SECTOR).unwrap();
     let top = usize::try_from(STACK_TOP).unwrap();
     let after = system.tdo_dram();
-    assert!(after[..sector] == before[..sector]);
-    assert!(after[top..] == before[top..]);
+    // Report the first changed address without printing the entire DRAM.
+    let changed = (0..sector)
+        .chain(top..before.len())
+        .find(|&at| before[at] != after[at]);
+    assert_eq!(changed, None, "write outside the DIPIR buffer and stack");
     assert_eq!(&after[sector..sector + 2048], &blocks[1]);
 }
 
