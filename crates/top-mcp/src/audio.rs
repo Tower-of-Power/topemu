@@ -192,20 +192,29 @@ pub(crate) struct AudioStats {
     pub rms_l_db: f64,
     pub rms_r_db: f64,
     pub rms_mono_db: f64,
+    pub ac_rms_l_db: f64,
+    pub ac_rms_r_db: f64,
+    pub ac_rms_mono_db: f64,
     pub peak_l: u16,
     pub peak_r: u16,
     pub peak_db: f64,
+    pub ac_peak_l: u16,
+    pub ac_peak_r: u16,
+    pub ac_peak_db: f64,
     pub dc_offset_l: f64,
     pub dc_offset_r: f64,
     pub silence_ratio: f64,
+    pub ac_silence_ratio: f64,
     pub clipping_samples: u64,
     pub channel_mode: &'static str,
+    pub ac_channel_mode: &'static str,
     pub stereo_correlation: f64,
     pub zcr_hz_l: f64,
     pub zcr_hz_r: f64,
     pub bands: BandEnergy,
     pub dominant_hz: Option<f64>,
     pub envelope_db: Vec<f64>,
+    pub ac_envelope_db: Vec<f64>,
 }
 
 impl AudioStats {
@@ -218,14 +227,22 @@ impl AudioStats {
             "rms_l_db": round2(self.rms_l_db),
             "rms_r_db": round2(self.rms_r_db),
             "rms_mono_db": round2(self.rms_mono_db),
+            "ac_rms_l_db": round2(self.ac_rms_l_db),
+            "ac_rms_r_db": round2(self.ac_rms_r_db),
+            "ac_rms_mono_db": round2(self.ac_rms_mono_db),
             "peak_l": self.peak_l,
             "peak_r": self.peak_r,
             "peak_db": round2(self.peak_db),
+            "ac_peak_l": self.ac_peak_l,
+            "ac_peak_r": self.ac_peak_r,
+            "ac_peak_db": round2(self.ac_peak_db),
             "dc_offset_l": round4(self.dc_offset_l),
             "dc_offset_r": round4(self.dc_offset_r),
             "silence_ratio": round4(self.silence_ratio),
+            "ac_silence_ratio": round4(self.ac_silence_ratio),
             "clipping_samples": self.clipping_samples,
             "channel_mode": self.channel_mode,
+            "ac_channel_mode": self.ac_channel_mode,
             "stereo_correlation": round4(self.stereo_correlation),
             "zero_crossing_hz_l": round1(self.zcr_hz_l),
             "zero_crossing_hz_r": round1(self.zcr_hz_r),
@@ -246,6 +263,12 @@ impl AudioStats {
                 .map(|&db| round2(db))
                 .collect::<Vec<_>>()
                 .into();
+            value["ac_envelope_db"] = self
+                .ac_envelope_db
+                .iter()
+                .map(|&db| round2(db))
+                .collect::<Vec<_>>()
+                .into();
         }
         value
     }
@@ -256,6 +279,27 @@ fn db(amp: f64) -> f64 {
         -120.0
     } else {
         (20.0 * amp.log10()).max(-120.0)
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn peak_to_u16(norm_peak: f64) -> u16 {
+    (norm_peak * 32768.0)
+        .round()
+        .clamp(0.0, f64::from(u16::MAX)) as u16
+}
+
+fn classify_channel_mode(rms_l: f64, rms_r: f64, rms_m: f64, rms_diff: f64) -> &'static str {
+    if rms_l < 1e-4 && rms_r < 1e-4 {
+        "silent"
+    } else if rms_l >= 1e-4 && rms_r < 1e-4 {
+        "left_only"
+    } else if rms_r >= 1e-4 && rms_l < 1e-4 {
+        "right_only"
+    } else if rms_diff <= rms_m * 0.02 {
+        "mono"
+    } else {
+        "stereo"
     }
 }
 
@@ -285,14 +329,22 @@ pub(crate) fn analyze_pcm(samples: &[[i16; 2]]) -> AudioStats {
             rms_l_db: -120.0,
             rms_r_db: -120.0,
             rms_mono_db: -120.0,
+            ac_rms_l_db: -120.0,
+            ac_rms_r_db: -120.0,
+            ac_rms_mono_db: -120.0,
             peak_l: 0,
             peak_r: 0,
             peak_db: -120.0,
+            ac_peak_l: 0,
+            ac_peak_r: 0,
+            ac_peak_db: -120.0,
             dc_offset_l: 0.0,
             dc_offset_r: 0.0,
             silence_ratio: 1.0,
+            ac_silence_ratio: 1.0,
             clipping_samples: 0,
             channel_mode: "silent",
+            ac_channel_mode: "silent",
             stereo_correlation: 0.0,
             zcr_hz_l: 0.0,
             zcr_hz_r: 0.0,
@@ -306,6 +358,7 @@ pub(crate) fn analyze_pcm(samples: &[[i16; 2]]) -> AudioStats {
             },
             dominant_hz: None,
             envelope_db: Vec::new(),
+            ac_envelope_db: Vec::new(),
         };
     }
 
@@ -364,12 +417,22 @@ pub(crate) fn analyze_pcm(samples: &[[i16; 2]]) -> AudioStats {
     let mut cov = 0.0f64;
     let mut var_l = 0.0f64;
     let mut var_r = 0.0f64;
+    let mut var_m = 0.0f64;
+    let mut var_diff = 0.0f64;
+    let mut ac_peak_l_norm = 0.0f64;
+    let mut ac_peak_r_norm = 0.0f64;
     for &[l_i, r_i] in samples {
         let dl = f64::from(l_i) * scale - mean_l;
         let dr = f64::from(r_i) * scale - mean_r;
+        let dm = f64::midpoint(dl, dr);
+        let ddiff = dl - dr;
         cov += dl * dr;
         var_l += dl * dl;
         var_r += dr * dr;
+        var_m += dm * dm;
+        var_diff += ddiff * ddiff;
+        ac_peak_l_norm = ac_peak_l_norm.max(dl.abs());
+        ac_peak_r_norm = ac_peak_r_norm.max(dr.abs());
     }
     let denom = (var_l * var_r).sqrt();
     let stereo_correlation = if denom > 1e-12 {
@@ -377,35 +440,40 @@ pub(crate) fn analyze_pcm(samples: &[[i16; 2]]) -> AudioStats {
     } else {
         0.0
     };
+    let ac_rms_l = (var_l / nf).sqrt();
+    let ac_rms_r = (var_r / nf).sqrt();
+    let ac_rms_m = (var_m / nf).sqrt();
+    let ac_rms_diff = (var_diff / nf).sqrt();
+    let ac_peak_l = peak_to_u16(ac_peak_l_norm);
+    let ac_peak_r = peak_to_u16(ac_peak_r_norm);
+    let ac_peak_norm = ac_peak_l_norm.max(ac_peak_r_norm);
 
-    let channel_mode = if rms_l < 1e-4 && rms_r < 1e-4 {
-        "silent"
-    } else if rms_l >= 1e-4 && rms_r < 1e-4 {
-        "left_only"
-    } else if rms_r >= 1e-4 && rms_l < 1e-4 {
-        "right_only"
-    } else if rms_diff <= rms_m * 0.02 {
-        "mono"
-    } else {
-        "stereo"
-    };
+    let channel_mode = classify_channel_mode(rms_l, rms_r, rms_m, rms_diff);
+    let ac_channel_mode = classify_channel_mode(ac_rms_l, ac_rms_r, ac_rms_m, ac_rms_diff);
+
+    let mean_m = f64::midpoint(mean_l, mean_r);
 
     // Silence ratio over 10 ms windows (480 frames).
     let win = (CAPTURE_RATE as usize) / 100;
     let mut silent_windows = 0usize;
+    let mut ac_silent_windows = 0usize;
     let mut total_windows = 0usize;
     for chunk in samples.chunks(win.max(1)) {
         total_windows += 1;
-        let sq: f64 = chunk
-            .iter()
-            .map(|&[l, r]| {
-                let mono = f64::midpoint(f64::from(l), f64::from(r)) * scale;
-                mono * mono
-            })
-            .sum();
-        let w_rms = (sq / chunk.len() as f64).sqrt();
-        if w_rms < 1e-3 {
+        let mut sq = 0.0f64;
+        let mut ac_sq = 0.0f64;
+        for &[l, r] in chunk {
+            let mono = f64::midpoint(f64::from(l), f64::from(r)) * scale;
+            let ac_mono = mono - mean_m;
+            sq += mono * mono;
+            ac_sq += ac_mono * ac_mono;
+        }
+        let len_f = chunk.len() as f64;
+        if (sq / len_f).sqrt() < 1e-3 {
             silent_windows += 1;
+        }
+        if (ac_sq / len_f).sqrt() < 1e-3 {
+            ac_silent_windows += 1;
         }
     }
     let silence_ratio = if total_windows == 0 {
@@ -413,23 +481,30 @@ pub(crate) fn analyze_pcm(samples: &[[i16; 2]]) -> AudioStats {
     } else {
         silent_windows as f64 / total_windows as f64
     };
+    let ac_silence_ratio = if total_windows == 0 {
+        1.0
+    } else {
+        ac_silent_windows as f64 / total_windows as f64
+    };
 
-    // Coarse loudness envelope: up to 40 equal buckets.
+    // Coarse loudness envelopes: up to 40 equal buckets (raw and DC-blocked).
     let bucket_count = 40usize.min(n).max(1);
     let bucket_len = n.div_ceil(bucket_count);
-    let envelope_db: Vec<f64> = samples
-        .chunks(bucket_len.max(1))
-        .map(|chunk| {
-            let sq: f64 = chunk
-                .iter()
-                .map(|&[l, r]| {
-                    let mono = f64::midpoint(f64::from(l), f64::from(r)) * scale;
-                    mono * mono
-                })
-                .sum();
-            db((sq / chunk.len() as f64).sqrt())
-        })
-        .collect();
+    let mut envelope_db = Vec::with_capacity(bucket_count);
+    let mut ac_envelope_db = Vec::with_capacity(bucket_count);
+    for chunk in samples.chunks(bucket_len.max(1)) {
+        let mut sq = 0.0f64;
+        let mut ac_sq = 0.0f64;
+        for &[l, r] in chunk {
+            let mono = f64::midpoint(f64::from(l), f64::from(r)) * scale;
+            let ac_mono = mono - mean_m;
+            sq += mono * mono;
+            ac_sq += ac_mono * ac_mono;
+        }
+        let len_f = chunk.len() as f64;
+        envelope_db.push(db((sq / len_f).sqrt()));
+        ac_envelope_db.push(db((ac_sq / len_f).sqrt()));
+    }
 
     let (bands, dominant_hz) = spectral_summary(samples);
     let duration_s = nf / f64::from(CAPTURE_RATE);
@@ -441,14 +516,22 @@ pub(crate) fn analyze_pcm(samples: &[[i16; 2]]) -> AudioStats {
         rms_l_db: db(rms_l),
         rms_r_db: db(rms_r),
         rms_mono_db: db(rms_m),
+        ac_rms_l_db: db(ac_rms_l),
+        ac_rms_r_db: db(ac_rms_r),
+        ac_rms_mono_db: db(ac_rms_m),
         peak_l,
         peak_r,
         peak_db: db(f64::from(peak) * scale),
+        ac_peak_l,
+        ac_peak_r,
+        ac_peak_db: db(ac_peak_norm),
         dc_offset_l: mean_l,
         dc_offset_r: mean_r,
         silence_ratio,
+        ac_silence_ratio,
         clipping_samples: clipping,
         channel_mode,
+        ac_channel_mode,
         stereo_correlation,
         zcr_hz_l: if duration_s > 0.0 {
             0.5 * zc_l as f64 / duration_s
@@ -463,6 +546,7 @@ pub(crate) fn analyze_pcm(samples: &[[i16; 2]]) -> AudioStats {
         bands,
         dominant_hz,
         envelope_db,
+        ac_envelope_db,
     }
 }
 
@@ -657,10 +741,17 @@ pub(crate) fn compare_pcm(
     let stats_a = analyze_pcm(a);
     let stats_b = analyze_pcm(b);
 
-    // Compute 20 ms RMS envelopes to estimate loudness correlation and lag.
-    let env_a = rms_envelope(a, 20);
-    let env_b = rms_envelope(b, 20);
+    // Compute 20 ms RMS envelopes (raw and DC-blocked) to estimate loudness
+    // correlation and lag.
+    let env_a = rms_envelope(a, 20, 0.0);
+    let env_b = rms_envelope(b, 20, 0.0);
     let env_match = envelope_correlation(&env_a, &env_b, 20.0);
+
+    let dc_mono_a = f64::midpoint(stats_a.dc_offset_l, stats_a.dc_offset_r);
+    let dc_mono_b = f64::midpoint(stats_b.dc_offset_l, stats_b.dc_offset_r);
+    let ac_env_a = rms_envelope(a, 20, dc_mono_a);
+    let ac_env_b = rms_envelope(b, 20, dc_mono_b);
+    let ac_env_match = envelope_correlation(&ac_env_a, &ac_env_b, 20.0);
 
     json!({
         "a": stats_a.to_json(native_a, false),
@@ -670,9 +761,15 @@ pub(crate) fn compare_pcm(
             "rms_mono_db": round2(stats_b.rms_mono_db - stats_a.rms_mono_db),
             "rms_l_db": round2(stats_b.rms_l_db - stats_a.rms_l_db),
             "rms_r_db": round2(stats_b.rms_r_db - stats_a.rms_r_db),
+            "ac_rms_mono_db": round2(stats_b.ac_rms_mono_db - stats_a.ac_rms_mono_db),
+            "ac_rms_l_db": round2(stats_b.ac_rms_l_db - stats_a.ac_rms_l_db),
+            "ac_rms_r_db": round2(stats_b.ac_rms_r_db - stats_a.ac_rms_r_db),
             "peak_db": round2(stats_b.peak_db - stats_a.peak_db),
+            "ac_peak_db": round2(stats_b.ac_peak_db - stats_a.ac_peak_db),
             "silence_ratio": round4(stats_b.silence_ratio - stats_a.silence_ratio),
+            "ac_silence_ratio": round4(stats_b.ac_silence_ratio - stats_a.ac_silence_ratio),
             "channel_mode_match": stats_a.channel_mode == stats_b.channel_mode,
+            "ac_channel_mode_match": stats_a.ac_channel_mode == stats_b.ac_channel_mode,
             "bands_db": {
                 "sub_bass": round2(stats_b.bands.sub_bass - stats_a.bands.sub_bass),
                 "bass": round2(stats_b.bands.bass - stats_a.bands.bass),
@@ -683,12 +780,14 @@ pub(crate) fn compare_pcm(
             },
             "envelope_correlation": env_match.map(|(corr, _)| round4(corr)),
             "envelope_best_lag_ms": env_match.map(|(_, lag)| round1(lag)),
+            "ac_envelope_correlation": ac_env_match.map(|(corr, _)| round4(corr)),
+            "ac_envelope_best_lag_ms": ac_env_match.map(|(_, lag)| round1(lag)),
         }
     })
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn rms_envelope(samples: &[[i16; 2]], window_ms: usize) -> Vec<f64> {
+fn rms_envelope(samples: &[[i16; 2]], window_ms: usize, dc_offset_mono: f64) -> Vec<f64> {
     let win = ((CAPTURE_RATE as usize) * window_ms / 1000).max(1);
     let scale = 1.0 / 32768.0;
     samples
@@ -697,7 +796,7 @@ fn rms_envelope(samples: &[[i16; 2]], window_ms: usize) -> Vec<f64> {
             let sq: f64 = chunk
                 .iter()
                 .map(|&[l, r]| {
-                    let mono = f64::midpoint(f64::from(l), f64::from(r)) * scale;
+                    let mono = f64::midpoint(f64::from(l), f64::from(r)) * scale - dc_offset_mono;
                     mono * mono
                 })
                 .sum();

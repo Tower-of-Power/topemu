@@ -278,3 +278,7 @@ Known differences:
   applied on the native picture.
 - Captured audio is resampled deterministically to 48 kHz stereo for `audio.*`
   and `compare.audio` while reporting each system's native sample rate.
+  `audio.analyze` and `compare.audio` report both raw PCM metrics and
+  DC-blocked (mean-subtracted `ac_*`) loudness, silence, channel-mode and
+  envelope metrics so consoles with non-zero DAC DC bias can be compared
+  cleanly against centered PCM.

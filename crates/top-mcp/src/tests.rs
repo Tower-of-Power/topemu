@@ -1347,6 +1347,537 @@ fn audio_capture_ignores_non_finite_sample_rates() {
     assert_eq!(cap.native_rate_hz, Some(48_000.0));
 }
 
+fn assert_close(actual: f64, expected: f64, tol: f64, label: &str) {
+    assert!(
+        (actual - expected).abs() <= tol,
+        "{label}: expected {expected} +/- {tol}, got {actual}"
+    );
+}
+
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn stereo_sine_frames(
+    frames: usize,
+    freq_hz: f64,
+    amp_l: f64,
+    amp_r: f64,
+    dc_l: i16,
+    dc_r: i16,
+) -> Vec<[i16; 2]> {
+    let rate = f64::from(crate::audio::CAPTURE_RATE);
+    (0..frames)
+        .map(|i| {
+            let phase = 2.0 * std::f64::consts::PI * freq_hz * (i as f64) / rate;
+            let s = phase.sin();
+            let l = ((amp_l * s).round() as i32 + i32::from(dc_l))
+                .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            let r = ((amp_r * s).round() as i32 + i32::from(dc_r))
+                .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            [l, r]
+        })
+        .collect()
+}
+
+#[test]
+fn audio_analyze_pure_dc_offset_reports_ac_silence_and_preserves_raw() {
+    // Mega Drive YM2612/PSG silent-screen hardware DAC DC bias (~0.0154 full scale).
+    let genesis_dc = vec![[505i16, 505i16]; 48_000];
+    let stats = crate::audio::analyze_pcm(&genesis_dc);
+    let out = stats.to_json(Some(53_267.0), true);
+
+    // Raw metrics remain 100% backward-compatible and preserve the DC bias.
+    assert_close(out["dc_offset_l"].as_f64().unwrap(), 0.0154, 1e-4, "dc_l");
+    assert_close(out["dc_offset_r"].as_f64().unwrap(), 0.0154, 1e-4, "dc_r");
+    assert_close(out["rms_l_db"].as_f64().unwrap(), -36.24, 0.02, "rms_l_db");
+    assert_close(out["rms_r_db"].as_f64().unwrap(), -36.24, 0.02, "rms_r_db");
+    assert_close(
+        out["rms_mono_db"].as_f64().unwrap(),
+        -36.24,
+        0.02,
+        "rms_mono_db",
+    );
+    assert_eq!(out["peak_l"], 505);
+    assert_eq!(out["peak_r"], 505);
+    assert_close(out["peak_db"].as_f64().unwrap(), -36.24, 0.02, "peak_db");
+    assert_close(
+        out["silence_ratio"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "silence_ratio",
+    );
+    assert_eq!(out["channel_mode"], "mono");
+    assert_close(
+        out["zero_crossing_hz_l"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "zcr_l",
+    );
+    assert_close(
+        out["zero_crossing_hz_r"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "zcr_r",
+    );
+    let raw_env = out["envelope_db"].as_array().unwrap();
+    assert_eq!(raw_env.len(), 40);
+    for v in raw_env {
+        assert_close(v.as_f64().unwrap(), -36.24, 0.02, "raw envelope_db");
+    }
+
+    // DC-blocked (AC) metrics report silence matching the -120.0 dBFS floor convention.
+    assert_close(
+        out["ac_rms_l_db"].as_f64().unwrap(),
+        -120.0,
+        1e-6,
+        "ac_rms_l_db",
+    );
+    assert_close(
+        out["ac_rms_r_db"].as_f64().unwrap(),
+        -120.0,
+        1e-6,
+        "ac_rms_r_db",
+    );
+    assert_close(
+        out["ac_rms_mono_db"].as_f64().unwrap(),
+        -120.0,
+        1e-6,
+        "ac_rms_mono_db",
+    );
+    assert_eq!(out["ac_peak_l"], 0);
+    assert_eq!(out["ac_peak_r"], 0);
+    assert_close(
+        out["ac_peak_db"].as_f64().unwrap(),
+        -120.0,
+        1e-6,
+        "ac_peak_db",
+    );
+    assert_close(
+        out["ac_silence_ratio"].as_f64().unwrap(),
+        1.0,
+        1e-6,
+        "ac_silence_ratio",
+    );
+    assert_eq!(out["ac_channel_mode"], "silent");
+    let ac_env = out["ac_envelope_db"].as_array().unwrap();
+    assert_eq!(ac_env.len(), 40);
+    for v in ac_env {
+        assert_close(v.as_f64().unwrap(), -120.0, 1e-6, "ac_envelope_db");
+    }
+}
+
+#[test]
+fn audio_analyze_asymmetric_dc_and_empty_pcm_report_ac_silence() {
+    // Asymmetric L/R DC bias over a prime sample count stays silent in AC.
+    let asym_dc = vec![[505i16, -300i16]; 997];
+    let asym_out = crate::audio::analyze_pcm(&asym_dc).to_json(None, true);
+    assert_close(
+        asym_out["dc_offset_l"].as_f64().unwrap(),
+        0.0154,
+        1e-4,
+        "asym dc_l",
+    );
+    assert_close(
+        asym_out["dc_offset_r"].as_f64().unwrap(),
+        -0.0092,
+        1e-4,
+        "asym dc_r",
+    );
+    assert_close(
+        asym_out["ac_rms_l_db"].as_f64().unwrap(),
+        -120.0,
+        1e-6,
+        "asym ac_rms_l_db",
+    );
+    assert_close(
+        asym_out["ac_rms_r_db"].as_f64().unwrap(),
+        -120.0,
+        1e-6,
+        "asym ac_rms_r_db",
+    );
+    assert_close(
+        asym_out["ac_rms_mono_db"].as_f64().unwrap(),
+        -120.0,
+        1e-6,
+        "asym ac_rms_mono_db",
+    );
+    assert_eq!(asym_out["ac_peak_l"], 0);
+    assert_eq!(asym_out["ac_peak_r"], 0);
+    assert_eq!(asym_out["ac_channel_mode"], "silent");
+    assert_close(
+        asym_out["ac_silence_ratio"].as_f64().unwrap(),
+        1.0,
+        1e-6,
+        "asym ac_silence_ratio",
+    );
+
+    // Empty PCM initializes all AC fields to silence defaults.
+    let empty_out = crate::audio::analyze_pcm(&[]).to_json(None, true);
+    assert_close(
+        empty_out["ac_rms_mono_db"].as_f64().unwrap(),
+        -120.0,
+        1e-6,
+        "empty ac_rms_mono_db",
+    );
+    assert_eq!(empty_out["ac_peak_l"], 0);
+    assert_eq!(empty_out["ac_peak_r"], 0);
+    assert_close(
+        empty_out["ac_peak_db"].as_f64().unwrap(),
+        -120.0,
+        1e-6,
+        "empty ac_peak_db",
+    );
+    assert_close(
+        empty_out["ac_silence_ratio"].as_f64().unwrap(),
+        1.0,
+        1e-6,
+        "empty ac_silence_ratio",
+    );
+    assert_eq!(empty_out["ac_channel_mode"], "silent");
+    assert!(empty_out["ac_envelope_db"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn audio_compare_dc_biased_ac_sine_matches_centered_ac_sine() {
+    // 0.5 s at 48 kHz = 24,000 frames = 220 exact cycles of 440 Hz.
+    let centered = stereo_sine_frames(24_000, 440.0, 8_000.0, 4_000.0, 0, 0);
+    let dc_biased = stereo_sine_frames(24_000, 440.0, 8_000.0, 4_000.0, 505, 505);
+    let cmp = crate::audio::compare_pcm(&dc_biased, Some(53_267.0), &centered, Some(48_000.0));
+
+    // Raw metrics reflect the DC bias on session A.
+    assert_close(
+        cmp["a"]["dc_offset_l"].as_f64().unwrap(),
+        0.0154,
+        1e-4,
+        "a dc_offset_l",
+    );
+    assert_close(
+        cmp["a"]["dc_offset_r"].as_f64().unwrap(),
+        0.0154,
+        1e-4,
+        "a dc_offset_r",
+    );
+    assert_close(
+        cmp["b"]["dc_offset_l"].as_f64().unwrap(),
+        0.0,
+        1e-4,
+        "b dc_offset_l",
+    );
+    assert_eq!(cmp["a"]["peak_l"], 8_505);
+    assert_eq!(cmp["b"]["peak_l"], 8_000);
+    assert_eq!(cmp["a"]["peak_r"], 4_505);
+    assert_eq!(cmp["b"]["peak_r"], 4_000);
+    assert!(
+        cmp["delta"]["rms_mono_db"].as_f64().unwrap() < -0.01,
+        "raw rms_mono_db delta should reflect DC inflation on A"
+    );
+    assert!(
+        cmp["delta"]["rms_r_db"].as_f64().unwrap() < -0.1,
+        "raw rms_r_db delta should reflect DC inflation on A"
+    );
+
+    // DC-blocked AC metrics match identically between DC-biased and centered PCM.
+    assert_eq!(cmp["a"]["ac_peak_l"], 8_000);
+    assert_eq!(cmp["b"]["ac_peak_l"], 8_000);
+    assert_eq!(cmp["a"]["ac_peak_r"], 4_000);
+    assert_eq!(cmp["b"]["ac_peak_r"], 4_000);
+    assert_close(
+        cmp["a"]["ac_rms_mono_db"].as_f64().unwrap(),
+        cmp["b"]["rms_mono_db"].as_f64().unwrap(),
+        1e-6,
+        "a ac_rms_mono_db vs b raw rms_mono_db",
+    );
+    assert_close(
+        cmp["delta"]["ac_rms_mono_db"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "delta ac_rms_mono_db",
+    );
+    assert_close(
+        cmp["delta"]["ac_rms_l_db"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "delta ac_rms_l_db",
+    );
+    assert_close(
+        cmp["delta"]["ac_rms_r_db"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "delta ac_rms_r_db",
+    );
+    assert_close(
+        cmp["delta"]["ac_peak_db"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "delta ac_peak_db",
+    );
+    assert_close(
+        cmp["delta"]["ac_silence_ratio"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "delta ac_silence_ratio",
+    );
+    assert_eq!(cmp["a"]["ac_channel_mode"], "stereo");
+    assert_eq!(cmp["b"]["ac_channel_mode"], "stereo");
+    assert_eq!(cmp["delta"]["ac_channel_mode_match"], true);
+
+    // Left-only AC tone on top of symmetric DC bias classifies as left_only in AC.
+    let left_only_dc = stereo_sine_frames(24_000, 440.0, 4_000.0, 0.0, 505, 505);
+    let left_stats = crate::audio::analyze_pcm(&left_only_dc);
+    assert_eq!(left_stats.channel_mode, "stereo");
+    assert_eq!(left_stats.ac_channel_mode, "left_only");
+}
+
+#[test]
+fn audio_compare_dc_biased_envelope_and_lag_parity() {
+    // Five 200 ms segments (9,600 frames each = 88 exact cycles of 440 Hz):
+    // silent, quiet (400), medium (900), quiet (400), silent.
+    let segment_amps = [0.0, 400.0, 900.0, 400.0, 0.0];
+    let mut centered = Vec::with_capacity(48_000);
+    let mut dc_biased = Vec::with_capacity(48_000);
+    for amp in segment_amps {
+        centered.extend(stereo_sine_frames(9_600, 440.0, amp, amp, 0, 0));
+        dc_biased.extend(stereo_sine_frames(9_600, 440.0, amp, amp, 505, 505));
+    }
+
+    let cmp = crate::audio::compare_pcm(&dc_biased, Some(53_267.0), &centered, Some(48_000.0));
+    assert_close(
+        cmp["a"]["silence_ratio"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "raw a silence_ratio",
+    );
+    assert_close(
+        cmp["b"]["silence_ratio"].as_f64().unwrap(),
+        0.4,
+        1e-6,
+        "raw b silence_ratio",
+    );
+    assert_close(
+        cmp["delta"]["silence_ratio"].as_f64().unwrap(),
+        0.4,
+        1e-6,
+        "raw delta silence_ratio",
+    );
+    assert_close(
+        cmp["a"]["ac_silence_ratio"].as_f64().unwrap(),
+        0.4,
+        1e-6,
+        "ac a silence_ratio",
+    );
+    assert_close(
+        cmp["b"]["ac_silence_ratio"].as_f64().unwrap(),
+        0.4,
+        1e-6,
+        "ac b silence_ratio",
+    );
+    assert_close(
+        cmp["delta"]["ac_silence_ratio"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "ac delta silence_ratio",
+    );
+    assert_close(
+        cmp["delta"]["ac_rms_mono_db"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "ac delta rms_mono_db",
+    );
+    assert_close(
+        cmp["delta"]["ac_peak_db"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "ac delta peak_db",
+    );
+    assert_close(
+        cmp["delta"]["ac_envelope_correlation"].as_f64().unwrap(),
+        1.0,
+        1e-4,
+        "ac_envelope_correlation",
+    );
+    assert_close(
+        cmp["delta"]["ac_envelope_best_lag_ms"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "ac_envelope_best_lag_ms",
+    );
+    // Raw envelope correlation is degraded by sqrt(E^2 + DC^2) warping.
+    let raw_corr = cmp["delta"]["envelope_correlation"].as_f64().unwrap();
+    assert!(
+        raw_corr < 0.99,
+        "expected DC bias to warp raw envelope correlation below 0.99, got {raw_corr}"
+    );
+
+    // A 40 ms (1,920 frames) delayed centered burst still recovers exact +40 ms lag in AC.
+    let mut delayed = vec![[0i16, 0i16]; 1_920];
+    delayed.extend_from_slice(&centered[..centered.len() - 1_920]);
+    let cmp_lag = crate::audio::compare_pcm(&dc_biased, Some(53_267.0), &delayed, Some(48_000.0));
+    assert!(
+        cmp_lag["delta"]["ac_envelope_correlation"]
+            .as_f64()
+            .unwrap()
+            > 0.999
+    );
+    assert_close(
+        cmp_lag["delta"]["ac_envelope_best_lag_ms"]
+            .as_f64()
+            .unwrap(),
+        40.0,
+        1e-6,
+        "delayed ac_envelope_best_lag_ms",
+    );
+}
+
+#[test]
+fn audio_compare_pure_dc_silence_matches_centered_silence_in_ac() {
+    // Pure Genesis silent DC bias vs centered PC silence matches completely in AC.
+    let silent_dc = vec![[505i16, 505i16]; 48_000];
+    let silent_pc = vec![[0i16, 0i16]; 48_000];
+    let cmp_silent =
+        crate::audio::compare_pcm(&silent_dc, Some(53_267.0), &silent_pc, Some(48_000.0));
+    assert_eq!(cmp_silent["delta"]["channel_mode_match"], false);
+    assert_eq!(cmp_silent["delta"]["ac_channel_mode_match"], true);
+    assert_close(
+        cmp_silent["delta"]["rms_mono_db"].as_f64().unwrap(),
+        -83.76,
+        0.02,
+        "silent raw rms_mono_db delta",
+    );
+    assert_close(
+        cmp_silent["delta"]["ac_rms_mono_db"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "silent ac_rms_mono_db delta",
+    );
+    assert_close(
+        cmp_silent["delta"]["ac_peak_db"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "silent ac_peak_db delta",
+    );
+    assert_close(
+        cmp_silent["delta"]["ac_silence_ratio"].as_f64().unwrap(),
+        0.0,
+        1e-6,
+        "silent ac_silence_ratio delta",
+    );
+    assert!(cmp_silent["delta"]["envelope_correlation"].is_null());
+    assert!(cmp_silent["delta"]["ac_envelope_correlation"].is_null());
+    assert!(cmp_silent["delta"]["ac_envelope_best_lag_ms"].is_null());
+}
+
+const AUDIO_STATS_KEYS: &[&str] = &[
+    "frames",
+    "sample_rate",
+    "native_sample_rate",
+    "duration_ms",
+    "rms_l_db",
+    "rms_r_db",
+    "rms_mono_db",
+    "ac_rms_l_db",
+    "ac_rms_r_db",
+    "ac_rms_mono_db",
+    "peak_l",
+    "peak_r",
+    "peak_db",
+    "ac_peak_l",
+    "ac_peak_r",
+    "ac_peak_db",
+    "dc_offset_l",
+    "dc_offset_r",
+    "silence_ratio",
+    "ac_silence_ratio",
+    "clipping_samples",
+    "channel_mode",
+    "ac_channel_mode",
+    "stereo_correlation",
+    "zero_crossing_hz_l",
+    "zero_crossing_hz_r",
+    "dominant_hz",
+    "bands_db",
+];
+
+const COMPARE_AUDIO_DELTA_KEYS: &[&str] = &[
+    "duration_ms",
+    "rms_mono_db",
+    "rms_l_db",
+    "rms_r_db",
+    "ac_rms_mono_db",
+    "ac_rms_l_db",
+    "ac_rms_r_db",
+    "peak_db",
+    "ac_peak_db",
+    "silence_ratio",
+    "ac_silence_ratio",
+    "channel_mode_match",
+    "ac_channel_mode_match",
+    "bands_db",
+    "envelope_correlation",
+    "envelope_best_lag_ms",
+    "ac_envelope_correlation",
+    "ac_envelope_best_lag_ms",
+];
+
+fn assert_keys_present(obj: &Value, keys: &[&str], label: &str) {
+    for &key in keys {
+        assert!(
+            obj.get(key).is_some(),
+            "{label} missing expected key `{key}`"
+        );
+    }
+}
+
+#[test]
+fn audio_analyze_and_compare_mcp_json_backward_compatibility() {
+    let mut server = Server::new(Box::new(CompareOpener));
+    call(
+        &mut server,
+        "session.load_rom",
+        json!({"path": "ng", "name": "neogeo"}),
+    )
+    .unwrap();
+    call(
+        &mut server,
+        "session.load_rom",
+        json!({"path": "32x", "name": "32x"}),
+    )
+    .unwrap();
+    call(
+        &mut server,
+        "compare.step",
+        json!({"a": "neogeo", "b": "32x", "frames": 6}),
+    )
+    .unwrap();
+
+    let analysis = call(&mut server, "audio.analyze", json!({"session": "32x"})).unwrap();
+    assert_keys_present(&analysis, AUDIO_STATS_KEYS, "audio.analyze");
+    assert_keys_present(
+        &analysis,
+        &["envelope_db", "ac_envelope_db"],
+        "audio.analyze",
+    );
+    assert_eq!(
+        analysis["envelope_db"].as_array().unwrap().len(),
+        analysis["ac_envelope_db"].as_array().unwrap().len()
+    );
+
+    let compared = call(
+        &mut server,
+        "compare.audio",
+        json!({"a": "neogeo", "b": "32x"}),
+    )
+    .unwrap();
+    for side in ["a", "b"] {
+        let stats = &compared["comparison"][side];
+        assert_keys_present(stats, AUDIO_STATS_KEYS, &format!("compare.audio {side}"));
+        assert!(stats.get("envelope_db").is_none());
+        assert!(stats.get("ac_envelope_db").is_none());
+    }
+    assert_keys_present(
+        &compared["comparison"]["delta"],
+        COMPARE_AUDIO_DELTA_KEYS,
+        "compare.audio delta",
+    );
+}
+
 pub(crate) mod native;
 
 #[test]
