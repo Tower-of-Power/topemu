@@ -307,18 +307,22 @@ impl FlatSamples {
         let sampler = &self.0;
         let time_leaf = first || !sampler.pending.get();
         sampler.pending.set(time_leaf);
+        let boundary = sampler.callbacks.boundary;
         if time_leaf {
             sampler.remaining.set(0);
+            boundary(Stage::Scheduler, true);
+            Some(TimedLeaf { boundary, stage })
         } else {
+            // Closing a gap must not construct a guard. Its destructor would
+            // restart the timer and charge the whole countdown to Scheduler.
             // Vary the distance to avoid locking onto a guest loop. A Jaguar
             // field can have hundreds of thousands of component visits.
             let sequence = sampler.sequence.get().wrapping_add(0x9e37_79b9);
             sampler.sequence.set(sequence);
             sampler.remaining.set(512 + (sequence >> 22));
+            boundary(Stage::Scheduler, false);
+            None
         }
-        let boundary = sampler.callbacks.boundary;
-        boundary(Stage::Scheduler, time_leaf);
-        time_leaf.then_some(TimedLeaf { boundary, stage })
     }
 
     pub(crate) fn finish(self) {
@@ -476,6 +480,12 @@ mod tests {
             let timed = guard.is_some();
             drop(guard);
             assert_eq!(PENDING.load(Relaxed), timed);
+            if visit == 1 || visit == 2 {
+                // Open leaf, switch to its gap, close it. No leaf exit on
+                // the untimed visit, and no callbacks during the countdown.
+                assert_eq!(CALLS.load(Relaxed), 3);
+                assert_eq!(LEAVES.load(Relaxed), 1);
+            }
             if visit == 3 {
                 assert!(!timed && samples.0.remaining.get() >= 512);
             }

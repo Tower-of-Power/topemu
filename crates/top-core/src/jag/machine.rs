@@ -217,15 +217,17 @@ impl Board {
     ) {
         if !D::ENABLED {
             let hooks = run.exec.hooks();
-            if (X::OBSERVED || hints.blitter_local) && self.blitter.local_tick_due(at) {
-                let _blitter = hooks.scope(Stage::JagBlitter);
+            if X::OBSERVED || hints.blitter_local {
+                let _blitter = enter(hooks, Stage::JagBlitter, || self.blitter.local_tick_due(at));
                 self.blitter.effects(at, signals);
             }
             if X::OBSERVED || hints.effect {
                 bus.effect_observed(at, self, run, debug);
             }
-            if self.blitter.waits_for_bus() && bus.dma_result_ready(BLITTER) {
-                let _blitter = hooks.scope(Stage::JagBlitter);
+            if X::OBSERVED || self.blitter.waits_for_bus() {
+                let _blitter = enter(hooks, Stage::JagBlitter, || {
+                    self.blitter.waits_for_bus() && bus.dma_result_ready(BLITTER)
+                });
                 let was = self.blitter.sequence();
                 self.blitter.finish_bus(bus, signals);
                 let transfers = self.blitter.sequence().wrapping_sub(was);
@@ -493,12 +495,13 @@ impl JagMachine {
 
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug, hints);
         board.tom.effects(at, &mut signals);
-        if video_edge && board.op.engine.pixels_due() {
-            let _objects = hooks.scope(Stage::JagObjects);
+        if video_edge && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
+            let _objects = enter(hooks, Stage::JagObjects, || board.op.engine.pixels_due());
             board.tick_pixels(at, run, debug);
         }
-        if board.op.waits_for_bus() && self.bus.dma_result_ready(OP) {
-            let _objects = hooks.scope(Stage::JagObjects);
+        if D::ENABLED || X::OBSERVED || board.op.waits_for_bus() {
+            let ready = || board.op.waits_for_bus() && self.bus.dma_result_ready(OP);
+            let _objects = enter(hooks, Stage::JagObjects, ready);
             let was = board.op.sequence();
             let stage = board.op.finish_bus::<X::Obs, _>(
                 &mut self.bus,

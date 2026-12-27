@@ -56,6 +56,8 @@ impl Device for ObjectProcessor {
         }
     }
 
+    // As with the blitter, keep the DMA post out of the plain scheduler loop.
+    #[inline(never)]
     fn post(&mut self, at: u64, bus: &mut Arbiter, hooks: impl Hooks) {
         if self.posted_at.is_none()
             && let Some(req) = self.request(at)

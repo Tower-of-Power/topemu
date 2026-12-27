@@ -64,6 +64,9 @@ impl Device for Blitter {
         }
     }
 
+    // Keep request construction out of the per-clock loop even when the
+    // plain Play specialization erases the timing hooks.
+    #[inline(never)]
     fn post(&mut self, at: u64, bus: &mut Arbiter, hooks: impl Hooks) {
         if self.posted_at.is_some() || self.next_local.is_some_and(|due| at < due) {
             return;
