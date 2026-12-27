@@ -770,10 +770,10 @@ fn marty_dbg1_failed_linear_peek_leaves_caller_buffer_untouched() {
     assert_eq!(run_once(&mut session), RunOutcome::FrameDone);
     assert!(session.marty_cpu().unwrap().paging);
     assert_eq!(
-        session.marty_translate(0x0000_0FFF).physical,
+        session.marty_translate(0x0000_0FFF).unwrap().physical,
         Some(0x0000_0FFF)
     );
-    assert_eq!(session.marty_translate(0x0000_1000).physical, None);
+    assert_eq!(session.marty_translate(0x0000_1000).unwrap().physical, None);
 
     // Cross-page peek from present byte 0x0FFF into absent byte 0x1000 must
     // return Unavailable without overwriting the caller's buffer.
