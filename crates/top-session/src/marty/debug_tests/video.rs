@@ -60,6 +60,34 @@ fn marty_dbg3_sync_runs_without_the_crtc_and_the_single_layer_is_opaque() {
 }
 
 #[test]
+fn marty_dbg3_high_rate_counters_start_late_and_continue_after_blanking() {
+    // At 31 kHz the counters start 22 TV lines into the field. Clearing
+    // CR0.START blanks output while timing continues (single-source Geartowns).
+    let mut code = Vec::new();
+    crtc(&mut code, 4, 799);
+    crtc(&mut code, 8, 1049);
+    crtc(&mut code, 0x1d, 2);
+    crtc(&mut code, 0x1c, 0x8000);
+    out(&mut code, 0x0448, 0);
+    crtc(&mut code, 0x1c, 0);
+    let mut session = boot_program(&code);
+    session
+        .marty_add_port_watch(0x0448, MartyBreakpointKind::Write)
+        .unwrap();
+    assert!(matches!(run_once(&mut session), RunOutcome::Stopped(_)));
+    let early = session.marty_video().unwrap();
+    assert!(early.board_tick < 22 * Grid::LINE);
+    assert!(early.started && early.interlaced);
+    assert_eq!(early.timing.unwrap().clocks_per_line, 800);
+    assert_eq!(early.position, None);
+    assert_eq!(run_once(&mut session), RunOutcome::FrameDone);
+    let blank = session.marty_video().unwrap();
+    assert!(!blank.started);
+    assert_eq!(blank.timing, early.timing);
+    assert!(blank.position.is_some());
+}
+
+#[test]
 fn marty_dbg3_programmed_and_latched_layer_state_follow_different_boundaries() {
     // Timing, origin latches and window clipping are single-source (Geartowns).
     let mut code = Vec::new();
@@ -232,6 +260,11 @@ fn marty_dbg3_sprite_entries_use_wrapped_offsets_and_reject_bad_indices() {
     assert!(!engine.enabled());
     assert_eq!(engine.first(), 1023);
     assert_eq!(engine.offsets(), [3, 257]);
+    // A caller can also construct a snapshot with reserved bits set.
+    let mut raw = engine;
+    raw.registers[3] = 0xfe;
+    raw.registers[5] = 0xff;
+    assert_eq!(raw.offsets(), engine.offsets());
     assert_eq!((engine.index, engine.registers[6]), (6, 0x11));
     let first = ext.marty_sprite(0).unwrap();
     assert_eq!((first.x, first.y), (5, 0));

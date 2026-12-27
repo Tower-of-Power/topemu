@@ -49,8 +49,8 @@
 //! 1. Chiba N., *FM TOWNS Technical Databook*, 3rd revised ed., ASCII, 1994,
 //!    pp. 85–150, 155–162. <https://archive.org/details/3FmTowns>
 //! 2. Console research, `docs/research/marty/README.md:227–292,484–493`.
-//! 3. Display and palette specification, `crates/top-marty/src/lib.rs:136–142,173–237,334–342`.
-//! 4. Sprite specification, `crates/top-marty/src/lib.rs:313–328,357–376`.
+//! 3. Display and palette specification, `crates/top-marty/src/lib.rs:136–142,173–236,334–342`.
+//! 4. Sprite specification, `crates/top-marty/src/lib.rs:313–328,357–377`.
 
 use top_core::marty::{
     Machine,

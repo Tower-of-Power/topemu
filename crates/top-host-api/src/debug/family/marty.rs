@@ -648,8 +648,8 @@ impl MartySpriteEngineView {
     pub const fn offsets(self) -> [u16; 2] {
         let r = self.registers;
         [
-            u16::from_le_bytes([r[2], r[3]]),
-            u16::from_le_bytes([r[4], r[5]]),
+            u16::from_le_bytes([r[2], r[3] & 1]),
+            u16::from_le_bytes([r[4], r[5] & 1]),
         ]
     }
 }
