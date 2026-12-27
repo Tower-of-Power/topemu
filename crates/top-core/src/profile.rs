@@ -217,7 +217,7 @@ impl SampleState {
     }
 
     #[inline]
-    fn sample(&self, previous: Stage, first: bool) -> bool {
+    fn sample(&self, previous: Stage, first: bool) {
         let remaining = self.remaining.get();
         let sample = remaining == 0 || first;
         if self.pending.replace(sample) || sample {
@@ -232,7 +232,6 @@ impl SampleState {
         } else {
             self.remaining.set(remaining - 1);
         }
-        sample
     }
 
     /// Flush the last core segment and all exact deterministic work counts.
@@ -290,12 +289,36 @@ impl Drop for SampleScope<'_> {
 }
 
 /// For schedules whose component scopes are all direct children of Scheduler.
-/// Count both boundaries on entry. Only selected visits need an exit hook.
+/// Count both boundaries on entry. Between timed pairs there is just a visit
+/// count and a countdown. In particular no pending flag changes on those edges.
 pub(crate) struct FlatSamples(SampleState);
 
 impl FlatSamples {
     pub(crate) fn new(callbacks: SampleCallbacks) -> Self {
         Self(SampleState::new(callbacks))
+    }
+
+    /// A zero countdown means either start a leaf or close the preceding
+    /// scheduler gap. Keep it zero until that gap ends, so the common path
+    /// need not read the pending flag. First visits always get a sample,
+    /// including when two new components appear back to back.
+    #[cold]
+    fn boundary(&self, stage: Stage, first: bool) -> Option<TimedLeaf> {
+        let state = &self.0;
+        let time_leaf = first || !state.pending.get();
+        state.pending.set(time_leaf);
+        if time_leaf {
+            state.remaining.set(0);
+        } else {
+            // Vary the distance to avoid locking onto a guest loop. A Jaguar
+            // field can have hundreds of thousands of component visits.
+            let sequence = state.sequence.get().wrapping_add(0x9e37_79b9);
+            state.sequence.set(sequence);
+            state.remaining.set(512 + (sequence >> 22));
+        }
+        let boundary = state.callbacks.boundary;
+        boundary(Stage::Scheduler, time_leaf);
+        time_leaf.then_some(TimedLeaf { boundary, stage })
     }
 
     pub(crate) fn finish(self) {
@@ -327,15 +350,14 @@ impl Hooks for &FlatSamples {
     fn scope(self, stage: Stage) -> Self::Guard {
         debug_assert_ne!(stage, Stage::Scheduler);
         let count = &self.0.segments[stage as usize];
-        let first = count.get() == 0;
-        count.set(count.get() + 1);
-        if !self.0.sample(Stage::Scheduler, first) {
-            return None;
+        let visits = count.get();
+        count.set(visits + 1);
+        let remaining = self.0.remaining.get();
+        if visits == 0 || remaining == 0 {
+            return self.boundary(stage, visits == 0);
         }
-        Some(TimedLeaf {
-            boundary: self.0.callbacks.boundary,
-            stage,
-        })
+        self.0.remaining.set(remaining - 1);
+        None
     }
 
     #[inline]
@@ -412,6 +434,49 @@ mod tests {
     }
     fn work(_: Stage, n: u64) {
         WORK.fetch_add(usize::try_from(n).unwrap(), Ordering::Relaxed);
+    }
+
+    #[test]
+    fn flat_samples_time_rare_leaves_and_close_each_gap_at_the_next_entry() {
+        use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+        static PENDING: AtomicBool = AtomicBool::new(false);
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static LEAVES: AtomicUsize = AtomicUsize::new(0);
+        let samples = FlatSamples::new(SampleCallbacks {
+            boundary: |previous, next| {
+                CALLS.fetch_add(1, Relaxed);
+                if previous != Stage::Scheduler {
+                    assert!(PENDING.load(Relaxed) && next);
+                    LEAVES.fetch_add(1, Relaxed);
+                }
+                PENDING.store(next, Relaxed);
+            },
+            totals: |stage, segments, work| match stage {
+                Stage::Scheduler => assert_eq!((segments, work), (65_540, 0)),
+                Stage::JagGpu => assert_eq!((segments, work), (65_536, 65_536)),
+                Stage::JagDsp | Stage::JagObjects | Stage::JagBlitter => {
+                    assert_eq!((segments, work), (1, 0));
+                }
+                _ => assert_eq!((segments, work), (0, 0)),
+            },
+        });
+        for _ in 0..65_536 {
+            let guard = samples.scope(Stage::JagGpu);
+            samples.work(Stage::JagGpu, 1);
+            let timed = guard.is_some();
+            drop(guard);
+            assert_eq!(PENDING.load(Relaxed), timed);
+        }
+        // Rare leaves interrupt the countdown and can arrive consecutively.
+        for stage in [Stage::JagDsp, Stage::JagObjects, Stage::JagBlitter] {
+            assert!(samples.scope(stage).is_some());
+        }
+        assert!(PENDING.load(Relaxed));
+        samples.finish();
+        assert!(!PENDING.load(Relaxed));
+        assert!(LEAVES.load(Relaxed) > 40);
+        assert!(CALLS.load(Relaxed) < 400);
     }
 
     #[test]

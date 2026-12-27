@@ -2649,6 +2649,10 @@ fn measured_stages_change_nothing_and_count_the_work_of_each_component() {
         let cells = core::array::from_fn(|_| core::cell::Cell::default());
         let measured = field(&mut ProfiledPlay(Stages(&cells)), faults);
         assert!(measured == field(&mut Play, faults), "faults {faults}");
+        assert!(
+            cells[Stage::Video as usize].get().1,
+            "scanout, faults {faults}"
+        );
         for stage in [Stage::TdoArm, Stage::TdoCel, Stage::TdoDspp] {
             let (work, entered) = cells[stage as usize].get();
             assert!(work > 0 && entered, "faults {faults} {}", stage.label());

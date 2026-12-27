@@ -478,6 +478,64 @@ fn a_run_of_cel_beats_takes_the_same_steps_as_single_ones() {
 }
 
 #[test]
+fn profiling_keeps_cel_batches_and_counts_the_same_beats_as_single_steps() {
+    use top_core::{
+        ProfiledPlay,
+        profile::{Hooks, Stage},
+    };
+
+    #[derive(Clone, Copy)]
+    struct Counts<'a>(&'a Cell<u64>, &'a Cell<u64>, &'a Cell<u64>);
+
+    impl Hooks for Counts<'_> {
+        type Guard = ();
+        fn scope(self, stage: Stage) {
+            match stage {
+                Stage::TdoCel => self.0.set(self.0.get() + 1),
+                Stage::Video => self.1.set(self.1.get() + 1),
+                _ => {}
+            }
+        }
+        fn work(self, stage: Stage, count: u64) {
+            if stage == Stage::TdoCel {
+                self.2.set(self.2.get() + count);
+            }
+        }
+    }
+
+    let make = || boot(false, TdoExecutionProfile::Play);
+    let mut plain = make();
+    let target = plain.next_tdo_field_cut();
+    let mut expected = Output::default();
+    expected.run(&mut plain, target.edge);
+    let measure = |single| {
+        let mut sys = make();
+        let mut slot = sys.slot();
+        let mut output = Output::default();
+        let (visits, scanout, beats) = (Cell::new(0), Cell::new(0), Cell::new(0));
+        CEL_STEPS_ONE_BY_ONE.set(single);
+        let outcome = sys.run_tdo_until_av(
+            &mut ProfiledPlay(Counts(&visits, &scanout, &beats)),
+            target,
+            &mut slot,
+            &mut output.dots,
+            &mut output.pcm,
+        );
+        CEL_STEPS_ONE_BY_ONE.set(false);
+        assert_eq!(outcome, RunOutcome::Reached(target));
+        assert!(output.dots.0 == expected.dots.0);
+        assert_eq!(output.pcm.frames, expected.pcm.frames);
+        assert_eq!(digest(&sys), digest(&plain));
+        assert!(scanout.get() > 0);
+        (visits.get(), beats.get())
+    };
+    let (batches, beats) = measure(false);
+    let (steps, reference) = measure(true);
+    assert!(beats > 0 && batches > 0 && batches < steps);
+    assert_eq!(beats, reference);
+}
+
+#[test]
 fn a_cut_does_not_show_how_long_dots_waited() {
     for move_raster in [false, true] {
         let run = |flush| {
