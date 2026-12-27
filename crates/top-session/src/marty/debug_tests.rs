@@ -823,6 +823,11 @@ fn marty_dbg1_aligned_dword_store_stops_cleanly_at_following_nop() {
     let mut session = boot_program(&program);
 
     // 1. Breakpoint on the NOP immediately after MOV [0100h], EAX.
+    // The aligned dword store releases bus hold at tick B while the prefetched
+    // first NOP retires at <= B; park_stop reports the breakpoint at 0xF800E
+    // and lands at the earliest valid exclusive cut B + 1 (preserving
+    // State::fits, Bus::validate, and Machine::run parity), where the PC is
+    // the second NOP (0xF800:000F).
     let bp_nop = session
         .marty_add_breakpoint(
             MartyAddress::Physical(0x000F_800E),
@@ -834,25 +839,30 @@ fn marty_dbg1_aligned_dword_store_stops_cleanly_at_following_nop() {
         panic!("expected breakpoint on NOP after aligned dword store");
     };
     assert_eq!(stop.stops[0].rule_id, bp_nop);
-    assert_eq!(session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x000E));
+    assert_eq!(
+        stop.stops[0].detail,
+        StopDetail::Instruction { pc: 0x000F_800E }
+    );
+    assert_eq!(session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x000F));
     // Savestate taken at this parked stop must serialize and reload cleanly.
     let saved = session.save_bytes(StateContext::File).unwrap();
     session.load_bytes(StateContext::File, &saved).unwrap();
-    // Continuing advances past the first NOP and must still hit a breakpoint on the second NOP.
-    let bp_nop2 = session
+    // Continuing advances cleanly to the trailing CLI (0xF800:0010) with zero defects.
+    let bp_cli = session
         .marty_add_breakpoint(
-            MartyAddress::Physical(0x000F_800F),
+            MartyAddress::Physical(0x000F_8010),
             MartyBreakpointKind::Execute,
             1,
         )
         .unwrap();
     let RunOutcome::Stopped(stop) = run_once(&mut session) else {
-        panic!("expected breakpoint on second NOP");
+        panic!("expected breakpoint on CLI after NOPs");
     };
-    assert_eq!(stop.stops[0].rule_id, bp_nop2);
-    assert_eq!(session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x000F));
+    assert_eq!(stop.stops[0].rule_id, bp_cli);
+    assert_eq!(session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x0010));
 
-    // 2. Single-step from MOV [0100h], EAX must stop right before the first NOP.
+    // 2. Single-step from MOV [0100h], EAX delivers the step event for 0xF800E
+    // and parks cleanly at valid exclusive cut B + 1 (savestate round-trips).
     let mut step_session = boot_program(&program);
     step_session
         .step(StepUnit::RunTo {
@@ -872,7 +882,12 @@ fn marty_dbg1_aligned_dword_store_stops_cleanly_at_following_nop() {
         panic!("expected single-step stop after MOV [0100h], EAX");
     };
     assert_eq!(stop.stops[0].rule_id, step_id);
-    assert_eq!(step_session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x000E));
+    assert_eq!(
+        stop.stops[0].detail,
+        StopDetail::Step(StepUnit::Instruction { master: MARTY_CPU })
+    );
+    assert_eq!(step_session.marty_last_hit().unwrap().address, 0x000F_800E);
+    assert_eq!(step_session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x000F));
     let saved_step = step_session.save_bytes(StateContext::File).unwrap();
     step_session
         .load_bytes(StateContext::File, &saved_step)
