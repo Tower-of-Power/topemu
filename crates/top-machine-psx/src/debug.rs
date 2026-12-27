@@ -24,6 +24,11 @@
 //!   deeper, as an exception does. `jr ra` returns after its delay slot, and
 //!   `RFE` returns from an exception. Other code that returns through a
 //!   register looks like a jump.
+//! - For an observer requesting registers at this PC, six consecutive
+//!   synthetic `After` events at [`ENTRY_REGISTERS`] carry the four argument
+//!   registers, return address and function selector as they stood on entry.
+//!   They follow all ordinary events, so enabling them cannot change the
+//!   occurrence of a watchpoint. Interrupts and failed fetches have no sample.
 //!
 //! These make no event: instruction fetches, accesses while the data cache is
 //! isolated, those to the cache control word, those that end in a bus error,
@@ -61,6 +66,16 @@ pub const CPU: u8 = 0;
 pub const FLOW: u32 = 0xffff_fff0;
 /// Event address of an instruction that has run.
 pub const EXECUTED: u32 = 0xffff_fff4;
+
+/// Unmapped event addresses for `a0..a3`, `ra`, then `t1` (in that order).
+pub const ENTRY_REGISTERS: [u32; 6] = [
+    0xffff_ffd0,
+    0xffff_ffd4,
+    0xffff_ffd8,
+    0xffff_ffdc,
+    0xffff_ffe0,
+    0xffff_ffe4,
+];
 
 /// `ra`, which has the return address.
 const RETURN_ADDRESS: u8 = 31;
@@ -371,6 +386,16 @@ impl Machine {
         let branch = (self.cpu.delay_slot() == Some(true))
             .then(|| self.instruction_word(self.cpu.pc().wrapping_sub(4)))
             .flatten();
+        // The vector itself may overwrite any of these registers. Snapshot
+        // before the step, but publish only after the instruction runs.
+        let pc = self.cpu.pc();
+        let entry = run
+            .observe(|obs| obs.wants_pc_registers(CPU, pc))
+            .unwrap_or(false)
+            .then(|| {
+                let r = self.cpu.registers();
+                [r[4], r[5], r[6], r[7], r[31], r[9]]
+            });
         self.cpu.set_irq(self.board.cpu_line());
         let mut bus = Watched {
             board: &mut self.board,
@@ -414,6 +439,20 @@ impl Machine {
         let change = level_change(&step, branch, taken);
         if change != 0 {
             report(FLOW, Size::Long, u32::from(change > 0), CycleKind::Write);
+        }
+        // A failed fetch leaves step.word zero. A real zero (NOP) cannot
+        // itself cause an address exception, unlike a faulting load.
+        if let Some(registers) = entry
+            && !interrupted
+            && !step.exception.is_some_and(|exception| {
+                use top_r3000::cop0::Excode;
+                exception.code == Excode::BusFetch
+                    || (exception.code == Excode::AddressLoad && step.word == 0)
+            })
+        {
+            for (addr, value) in ENTRY_REGISTERS.into_iter().zip(registers) {
+                report(addr, Size::Long, value, CycleKind::Fetch);
+            }
         }
     }
 }

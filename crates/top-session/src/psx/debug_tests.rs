@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic, media-free tests for the `PlayStation` debugger session and
-//! `PsxProbeExt` CPU / COP0 / GTE inspection views.
+//! `PsxProbeExt` register views, kernel call trace and VRAM inspection.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -1083,4 +1083,344 @@ fn resets_and_savestate_load_keep_rules_and_update_timeline_state() {
     let after_load = session.trace_log().unwrap();
     assert!(after_load.entries.is_empty());
     assert!(after_load.epoch > before_load_epoch);
+}
+
+/// Call each vector through a different segment. The JALR delay slot sets
+/// `t1`, the vector immediately overwrites it, and its return slot increments `a0`.
+fn kernel_session() -> PsxSession {
+    let mut code = INIT_RAM.to_vec();
+    code.extend([0x2404_0010, 0x2405_0020, 0x2406_0030, 0x2407_0040]);
+    for (segment, vector, selector) in [(0, 0xa0, 0x3f), (0x8000, 0xb0, 8), (0xa000, 0xc0, 2)] {
+        code.extend([
+            0x3c08_0000u32 | segment,
+            0x3508_0000u32 | vector,
+            0x0100_f809, // JALR ra, t0
+            0x2409_0000u32 | selector,
+        ]);
+    }
+    code.extend([0x1000_fff3, 0]); // repeat all three
+    let mut session = boot(encode_firmware(&code, &[]));
+    for vector in [0xa0, 0xb0, 0xc0] {
+        let routine = [0x2409_007fu32, 0x03e0_0008, 0x2484_0001];
+        for (addr, word) in (vector..).step_by(4).zip(routine) {
+            session.edit_memory(RAM, addr, &word.to_le_bytes()).unwrap();
+        }
+    }
+    session
+}
+
+#[test]
+fn kernel_calls_capture_entry_registers_once_across_stops_and_resume() {
+    let mut session = kernel_session();
+    session.set_psx_kernel_trace(Some(3)).unwrap();
+    session
+        .set_trace_logging(Some(TraceConfig::for_cpus(R3000_TRACE)))
+        .unwrap();
+    let bp = session.set_rule(breakpoint(0x8000_00a0)).unwrap();
+    stop(&mut session);
+    assert_eq!(pc(&session), 0xa0);
+    assert_eq!(session.psx_kernel_trace().unwrap().total_recorded, 0);
+    stop(&mut session);
+    let trace = session.psx_kernel_trace().unwrap();
+    assert_eq!((trace.total_recorded, trace.dropped), (3, 0));
+    let instructions = session.trace_log().unwrap();
+    let expected = [
+        (0xa0, PsxKernelTable::A0, 0x3f, "printf", 0x34, 0x10),
+        (0x8000_00b0, PsxKernelTable::B0, 8, "OpenEvent", 0x44, 0x11),
+        (
+            0xa000_00c0,
+            PsxKernelTable::C0,
+            2,
+            "SysEnqIntRP",
+            0x54,
+            0x12,
+        ),
+    ];
+    assert_eq!(trace.entries.len(), expected.len());
+    for (call, (vector, table, selector, name, offset, arg)) in trace.entries.iter().zip(expected) {
+        assert_eq!(
+            (call.pc, call.table, call.selector),
+            (vector, table, selector)
+        );
+        assert_eq!(call.name(), Some(name));
+        assert_eq!(call.return_pc, BASE + offset);
+        assert_eq!(call.arguments, [arg, 0x20, 0x30, 0x40]);
+        let entry = instructions
+            .entries
+            .iter()
+            .find(|row| row.pc == vector)
+            .unwrap();
+        assert_eq!(call.at, entry.cut);
+    }
+    session.clear_rule(bp).unwrap();
+    session.set_trace_logging(None).unwrap();
+    assert!(session.armed());
+    session.step(StepUnit::Instruction { master: CPU }).unwrap();
+    stop(&mut session);
+    assert_eq!(session.psx_cpu().unwrap().gpr[9], 0x7f);
+    let trace = session.psx_kernel_trace().unwrap();
+    assert_eq!((trace.total_recorded, trace.dropped), (4, 1));
+    assert_eq!(trace.entries[2].selector, 0x3f);
+    assert!(session.armed());
+}
+
+#[test]
+fn kernel_trace_rewinds_a_full_pass_ring_including_evictions() {
+    let mut observer = PsxObserver::default();
+    observer.kernel.reset(1);
+    let record = |observer: &mut PsxObserver, at, selector| {
+        for (addr, data) in ENTRY_REGISTERS.into_iter().zip([1, 2, 3, 4, 5, selector]) {
+            let flow = observer.probe(
+                &ProbeEvent::After {
+                    master: MASTER,
+                    addr,
+                    pc: Some(0x8060_00a0),
+                    at,
+                    data,
+                    kind: CycleKind::Fetch,
+                    size: Size::Long,
+                },
+                false,
+            );
+            assert!(matches!(flow, Flow::Continue));
+        }
+    };
+    let start = observer.mark();
+    record(&mut observer, 1, 0x13f);
+    let full = observer.mark();
+    for at in 2..100 {
+        record(&mut observer, at, 0x3f);
+    }
+    observer.rewind(&full);
+    let restored = observer.kernel.view(0).unwrap();
+    assert_eq!((restored.total_recorded, restored.dropped), (1, 0));
+    assert_eq!(restored.entries[0].selector, 0x13f);
+    assert_eq!(restored.entries[0].name(), None);
+    assert_eq!(restored.entries[0].at, Time::psx(1));
+    observer.rewind(&start);
+    assert!(observer.kernel.entries.is_empty());
+    assert_eq!(observer.kernel.total, 0);
+}
+
+#[test]
+fn kernel_trace_ignores_interrupt_entry_at_a_vector() {
+    let mut session = kernel_session();
+    session.set_psx_kernel_trace(Some(1)).unwrap();
+    let bp = session.set_rule(breakpoint(0xa0)).unwrap();
+    stop(&mut session);
+    session.clear_rule(bp).unwrap();
+    session
+        .poke_registers(&[
+            RegisterPoke {
+                master: CPU,
+                name: "sr",
+                value: 0x0040_0101,
+            },
+            RegisterPoke {
+                master: CPU,
+                name: "cause",
+                value: 0x0100,
+            },
+        ])
+        .unwrap();
+    session.step(StepUnit::Instruction { master: CPU }).unwrap();
+    stop(&mut session);
+    assert_eq!(pc(&session), HANDLER);
+    assert_eq!(session.psx_cpu().unwrap().cop0.epc, 0xa0);
+    assert_eq!(session.psx_kernel_trace().unwrap().total_recorded, 0);
+}
+
+#[test]
+fn kernel_trace_distinguishes_a_failed_fetch_from_a_faulting_vector_load() {
+    for (vector, bad_address, calls) in [(0x8000_00a0u32, 0x8000_00a0, 0), (0xa0, 1, 1)] {
+        let mut session = kernel_session();
+        do_step(
+            &mut session,
+            StepUnit::RunTo {
+                master: CPU,
+                pc: 0xa0,
+            },
+        );
+        // In user mode the high alias faults on fetch. The low alias
+        // executes LW t1, 1(zero) and faults on the unaligned data address.
+        session
+            .edit_memory(RAM, 0xa0, &0x8c09_0001u32.to_le_bytes())
+            .unwrap();
+        session
+            .poke_registers(&[
+                RegisterPoke {
+                    master: CPU,
+                    name: "pc",
+                    value: u64::from(vector),
+                },
+                RegisterPoke {
+                    master: CPU,
+                    name: "sr",
+                    value: 0x0040_0002,
+                },
+            ])
+            .unwrap();
+        session.set_psx_kernel_trace(Some(1)).unwrap();
+        session.step(StepUnit::Instruction { master: CPU }).unwrap();
+        stop(&mut session);
+        let cop0 = session.psx_cpu().unwrap().cop0;
+        assert_eq!(cop0.exception_code(), 4);
+        assert_eq!(cop0.epc, vector);
+        assert_eq!(cop0.badvaddr, bad_address);
+        assert_eq!(session.psx_kernel_trace().unwrap().total_recorded, calls);
+    }
+}
+
+#[test]
+fn kernel_trace_is_opt_in_bounded_and_follows_the_retained_timeline() {
+    use top_host_api::{FamilyCommand, PsxCommand};
+
+    let mut session = kernel_session();
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(session.psx_kernel_trace(), None);
+    assert_eq!(
+        session.clear_psx_kernel_trace(),
+        Err(DebugError::Unavailable)
+    );
+    let enable = FamilyCommand::Psx(PsxCommand::KernelTrace(Some(2)));
+    assert!(!enable.requires_pause());
+    enable.clone().apply(&mut session).unwrap();
+    assert!(run(&mut session).0.is_none());
+    let full = session.psx_kernel_trace().unwrap();
+    assert!(full.total_recorded > 100);
+    assert_eq!(full.dropped, full.total_recorded - 2);
+    assert_eq!(full.entries.len(), 2);
+    assert!(full.entries[0].at.edge < full.entries[1].at.edge);
+    for invalid in [0, MAX_TRACE_CAPACITY + 1] {
+        assert_eq!(
+            session.set_psx_kernel_trace(Some(invalid)),
+            Err(DebugError::InvalidTarget)
+        );
+    }
+    enable.apply(&mut session).unwrap();
+    assert_eq!(session.psx_kernel_trace().unwrap(), full);
+    FamilyCommand::Psx(PsxCommand::ClearKernelTrace)
+        .apply(&mut session)
+        .unwrap();
+    let clear = session.psx_kernel_trace().unwrap();
+    assert!(clear.epoch > full.epoch);
+    assert_eq!((clear.total_recorded, clear.dropped), (0, 0));
+    let before = session.cut();
+    let _ = run_with_phase(&mut session, ExecutionPhase::Speculative);
+    assert_ne!(before, session.cut());
+    assert_eq!(session.psx_kernel_trace().unwrap(), clear);
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    let loaded = session.psx_kernel_trace().unwrap();
+    assert_eq!(loaded.capacity, 2);
+    assert!(loaded.epoch > clear.epoch);
+    assert!(run(&mut session).0.is_none());
+    assert_eq!(session.psx_kernel_trace().unwrap().entries, full.entries);
+    session.reset(ResetKind::PowerOn).unwrap();
+    let power = session.psx_kernel_trace().unwrap();
+    assert!(power.epoch > loaded.epoch);
+    assert!(power.entries.is_empty());
+    session.set_psx_kernel_trace(None).unwrap();
+    assert_eq!(session.psx_kernel_trace(), None);
+    assert!(!session.armed());
+}
+
+#[test]
+fn kernel_trace_and_vram_inspection_preserve_execution_and_canonical_state() {
+    let mut plain = kernel_session();
+    let mut watched = kernel_session();
+    watched.set_psx_kernel_trace(Some(1)).unwrap();
+    for _ in 0..2 {
+        let (stop_plain, frames_plain) = run(&mut plain);
+        let (stop_watched, frames_watched) = run(&mut watched);
+        assert!(stop_plain.is_none() && stop_watched.is_none());
+        assert_eq!(frames_plain, frames_watched);
+        assert!(watched.psx_kernel_trace().unwrap().dropped > 0);
+        let vram = watched.psx_vram();
+        assert!(vram.texel(vram.page, 0, 0, 0).is_some());
+        assert_eq!(plain.cut(), watched.cut());
+        assert_eq!(plain.psx_cpu(), watched.psx_cpu());
+        assert_eq!(plain.digests().unwrap(), watched.digests().unwrap());
+        assert_eq!(plain.state_hash().unwrap(), watched.state_hash().unwrap());
+        // Report the first differing offset without dumping both savestates.
+        let expected = plain.save_bytes(StateContext::File).unwrap();
+        let actual = watched.save_bytes(StateContext::File).unwrap();
+        assert_eq!(expected.len(), actual.len());
+        assert_eq!(expected.iter().zip(&actual).position(|(a, b)| a != b), None);
+    }
+}
+
+#[test]
+fn vram_view_tracks_draw_mode_and_resolves_wrapped_pages_and_cluts() {
+    let mut code = INIT_RAM.to_vec();
+    code.extend([
+        0x3c08_1f80, // LUI t0, 0x1f80
+        0x3c09_e100, // draw mode
+        0x3529_009f, // 8 bpp, x=960, y=256
+        0xad09_1810, // SW t1, GP0
+        0x1000_ffff,
+        0,
+    ]);
+    let mut session = boot(encode_firmware(&code, &[]));
+    assert!(run(&mut session).0.is_none());
+    let mut put = |x: u64, y: u64, word: u16| {
+        session
+            .edit_memory(VIDEO, (y * 1024 + x) * 2, &word.to_le_bytes())
+            .unwrap();
+    };
+    put(0, 0, 0x3210);
+    put(1, 0, 0xfedc);
+    put(0, 256, 0xff10);
+    put(0, 511, 0x8000);
+    put(239, 511, 0x1234);
+    put(1008, 511, 0);
+    put(1009, 511, 0x801f);
+    put(1011, 511, 0x03e0);
+    put(1023, 511, 0xfc00);
+    let before = session.state_hash().unwrap();
+    let view = session.psx_ext().unwrap().psx_vram();
+    assert_eq!(view.bytes.len(), 1024 * 512 * 2);
+    assert_eq!(view.word(0, 0), Some(0x3210));
+    assert_eq!(view.word(1023, 511), Some(0xfc00));
+    assert_eq!(view.word(1024, 0), None);
+    assert_eq!(view.word(0, 512), None);
+    let clut = 0x7fff;
+    assert_eq!(view.page, PsxTexturePage(0x9f));
+    assert_eq!(view.texel(view.page, clut, 128, 0), Some(0x8000));
+    assert_eq!(view.texel(view.page, clut, 129, 0), Some(0x1234));
+    let four = PsxTexturePage(0);
+    assert_eq!(view.texel(four, clut, 0, 0), Some(0));
+    assert_eq!(view.texel(four, clut, 1, 0), Some(0x801f));
+    assert_eq!(view.texel(four, clut, 3, 0), Some(0x03e0));
+    assert_eq!(view.texel(four, clut, 7, 0), Some(0xfc00));
+    assert_eq!(view.texel(PsxTexturePage(0x11f), 0, 64, 255), Some(0x8000));
+    assert_eq!(
+        view.texel(PsxTexturePage(0x19f), clut, 63, 255),
+        Some(0xfc00)
+    );
+    assert_eq!(session.state_hash().unwrap(), before);
+}
+
+#[test]
+fn kernel_entry_store_keeps_the_same_watchpoint_and_committed_cut() {
+    let mut plain = kernel_session();
+    let mut traced = kernel_session();
+    traced.set_psx_kernel_trace(Some(1)).unwrap();
+    for session in [&mut plain, &mut traced] {
+        // Replace the first vector instruction with SW a0, 0x1000(zero).
+        session
+            .edit_memory(RAM, 0xa0, &0xac04_1000u32.to_le_bytes())
+            .unwrap();
+        session
+            .set_rule(watch(bus_filter(0x1000..=0x1003, AccessKind::Write)))
+            .unwrap();
+    }
+    let plain_stop = stop(&mut plain);
+    let traced_stop = stop(&mut traced);
+    assert_eq!(plain_stop.stops, traced_stop.stops);
+    assert_eq!(plain.cut(), traced.cut());
+    assert_eq!(plain.state_hash().unwrap(), traced.state_hash().unwrap());
+    let trace = traced.psx_kernel_trace().unwrap();
+    assert_eq!(trace.total_recorded, 1);
+    assert_eq!(trace.entries[0].name(), Some("printf"));
+    assert_eq!(trace.entries[0].at.edge + 1, traced.cut().edge);
 }
