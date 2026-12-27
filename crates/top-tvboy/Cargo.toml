@@ -10,11 +10,12 @@ description = "Gakken Compact Vision TV Boy cartridge and NTSC console board"
 [dependencies]
 top-m6801 = { path = "../top-m6801" }
 top-mc6847 = { path = "../top-mc6847" }
+top-state = { path = "../top-state" }
 
 [lints]
 workspace = true
 
 [package.metadata.top-arch]
 layer = "family"
-foundation = []
+foundation = ["top-state"]
 deps = ["top-m6801", "top-mc6847"]

@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "Motorola MC6847 / MC6847Y Video Display Generator (VDG) for TopEmu"
 
+[dependencies]
+top-state = { path = "../top-state" }
+
 [lints]
 workspace = true
 

@@ -10,7 +10,7 @@ use crate::{DECAY_TICKS, SAMPLE_TICKS};
 /// Unit amplitude in Q24. Both a complete sample area and gain × 100 fit u64.
 pub const FULL_GAIN: u64 = 1 << 24;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Sound {
     gate: bool,
     wave: bool,
@@ -20,7 +20,37 @@ pub struct Sound {
     area: u64,
 }
 
+top_state::pod_struct!(Sound {
+    1 => gate: bool,
+    2 => wave: bool,
+    3 => gain: u64,
+    4 => decay: Option<u64>,
+    5 => sample: u64,
+    6 => area: u64,
+});
+
 impl Sound {
+    pub(crate) fn valid(&self, tick: u64, p1: u8) -> bool {
+        // At the exclusive deadline the entire old sample is still pending.
+        let sample = tick.max(1).next_multiple_of(SAMPLE_TICKS);
+        let elapsed = tick - (sample - SAMPLE_TICKS);
+        let envelope = if self.gate {
+            self.gain == FULL_GAIN && self.decay.is_none()
+        } else if self.gain == 0 {
+            self.decay.is_none()
+        } else {
+            self.gain < FULL_GAIN
+                && self
+                    .decay
+                    .is_some_and(|end| (tick..=tick + DECAY_TICKS).contains(&end))
+        };
+        envelope
+            && self.gate == (p1 & 0x20 != 0)
+            && self.wave == (p1 & 0x40 != 0)
+            && self.sample == sample
+            && self.area <= FULL_GAIN * elapsed
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             gate: false,

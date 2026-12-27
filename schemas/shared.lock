@@ -126,3 +126,6 @@
 45463933 1 d2593424dabcc3ba
 # CD32 Lisa display pipeline delays, horizontal counter and line reset (L-12, ADR-0057).
 4c495341 2 29824c9467d3b604
+# Motorola MC6801U4 / Hitachi HD6801V0P and MC6847 (ADR-0081 §3).
+4d363831 1 7b01a4fc81aa419e
+36383437 1 aa9058b119795ff7

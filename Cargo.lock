@@ -4240,6 +4240,9 @@ dependencies = [
 [[package]]
 name = "top-m6801"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-m68020"
@@ -4566,6 +4569,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-machine-tvboy"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "top-audio",
+ "top-bus",
+ "top-core",
+ "top-m6801",
+ "top-mc6847",
+ "top-state",
+ "top-time",
+ "top-tvboy",
+]
+
+[[package]]
 name = "top-machine-vb"
 version = "0.1.0"
 dependencies = [
@@ -4674,6 +4692,9 @@ dependencies = [
 [[package]]
 name = "top-mc6847"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-mcd"
@@ -5511,6 +5532,7 @@ dependencies = [
  "top-machine-psx",
  "top-machine-saturn",
  "top-machine-tdo",
+ "top-machine-tvboy",
  "top-machine-vb",
  "top-machine-wswan",
  "top-state",
@@ -5584,6 +5606,7 @@ version = "0.1.0"
 dependencies = [
  "top-m6801",
  "top-mc6847",
+ "top-state",
 ]
 
 [[package]]

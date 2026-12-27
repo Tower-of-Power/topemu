@@ -19,6 +19,15 @@ pub struct Registers {
     pub cc: u8,
 }
 
+top_state::pod_struct!(Registers {
+    1 => a: u8,
+    2 => b: u8,
+    3 => x: u16,
+    4 => sp: u16,
+    5 => pc: u16,
+    6 => cc: u8,
+});
+
 impl Registers {
     #[must_use]
     pub const fn d(self) -> u16 {

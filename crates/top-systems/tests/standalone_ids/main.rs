@@ -16,5 +16,6 @@ mod odyssey;
 mod odyssey2;
 mod saturn;
 mod tdo;
+mod tvboy;
 mod vb;
 mod wswan;

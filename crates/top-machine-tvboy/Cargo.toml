@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-machine-tvboy"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Gakken Compact Vision TV Boy machine assembly for TopEmu"
+
+[lints]
+workspace = true
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+top-audio = { path = "../top-audio" }
+top-bus = { path = "../top-bus" }
+top-core = { path = "../top-core", default-features = false }
+top-m6801 = { path = "../top-m6801" }
+top-mc6847 = { path = "../top-mc6847" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+top-tvboy = { path = "../top-tvboy" }
+
+[package.metadata.top-arch]
+layer = "machine"
+deps = ["top-audio", "top-core", "top-m6801", "top-mc6847", "top-tvboy"]

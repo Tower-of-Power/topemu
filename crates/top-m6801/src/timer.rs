@@ -9,13 +9,13 @@ const COMPARE: u8 = 8;
 const CAPTURE: u8 = 0x40;
 const PRIMARY: u8 = CAPTURE | COMPARE | OVERFLOW;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Timer {
     pub count: u16,
     low: u8,
     compare: [u16; 3],
     capture: [u16; 2],
-    captured_low: Option<(u8, u8)>,
+    captured_low: Option<[u8; 2]>,
     control: u8,
     enable: u8,
     status: u8,
@@ -26,7 +26,41 @@ pub(crate) struct Timer {
     pending: u8,
 }
 
+top_state::pod_struct!(Timer {
+    1 => count: u16,
+    2 => low: u8,
+    3 => compare: [u16; 3],
+    4 => capture: [u16; 2],
+    5 => captured_low: Option<[u8; 2]>,
+    6 => control: u8,
+    7 => enable: u8,
+    8 => status: u8,
+    9 => seen: u8,
+    10 => inhibit: u8,
+    11 => levels: u8,
+    12 => previous: Option<u8>,
+    13 => pending: u8,
+});
+
 impl Timer {
+    pub(crate) fn valid(&self, part: Variant) -> bool {
+        let expanded = part == Variant::Mc6801U4;
+        let inputs = if expanded { 3 } else { 1 };
+        let outputs = if expanded { 7 } else { 1 };
+        let flags = if expanded { 0xfc } else { PRIMARY };
+        (self.status | self.enable) & !flags == 0
+            && self.seen & !self.status == 0
+            && (self.inhibit | self.levels) & !outputs == 0
+            && (self.pending | self.previous.unwrap_or(0)) & !inputs == 0
+            && self
+                .captured_low
+                .is_none_or(|[channel, _]| channel <= u8::from(expanded))
+            && (expanded
+                || (self.control & !9 == 0x20
+                    && self.compare[1..] == [0xffff; 2]
+                    && self.capture[1] == 0))
+    }
+
     pub fn reset() -> Self {
         Self {
             count: 0,
@@ -159,17 +193,17 @@ impl Timer {
                 let index = u8::from(address == 0x1e);
                 self.clear(CAPTURE << index);
                 let [high, low] = self.capture[usize::from(index)].to_be_bytes();
-                self.captured_low = Some((index, low));
+                self.captured_low = Some([index, low]);
                 high
             }
             0x0e | 0x1f => {
                 let index = u8::from(address == 0x1f);
                 self.captured_low
                     .take()
-                    .filter(|&(channel, _)| channel == index)
+                    .filter(|&[channel, _]| channel == index)
                     .map_or_else(
                         || self.capture[usize::from(index)].to_le_bytes()[0],
-                        |(_, low)| low,
+                        |[_, low]| low,
                     )
             }
             0x17 => self.control,
