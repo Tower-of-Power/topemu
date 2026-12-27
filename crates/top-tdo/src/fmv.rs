@@ -71,8 +71,9 @@
 //!    Confidence: `official (vendor source)` for the driver accesses and
 //!    `SBOF` reset state. Model contracts (U-3742, U-3743): the caller
 //!    supplies the initial control word, both `FMVCNTL` offsets return the
-//!    latched word, `UNC_SYSBITS` discards writes, and reset, GPIO,
-//!    resampling and dither side effects remain unmodelled.
+//!    latched word, `UNC_SYSBITS` discards writes, and remaining `FMVCNTL`
+//!    reset, GPIO, resampling and dither side effects beyond note 12 remain
+//!    unmodelled.
 //! 7. To read cartridge ROM (up to 2 MiB when `UNC_NOROM` is clear),
 //!    Portfolio writes the byte address to `ADDRREG`, writes `address >> 1`
 //!    to `LFSRREG` and reads `ROMREG` bits `7:0` without auto-increment
@@ -115,11 +116,15 @@
 //! 12. Audio DMA completions signal CLIO `INT1` bit 6 (`DEXTW`) and bit 7
 //!     (`DEXTR`) \[3, 7, 10]. Audio decoder events share `INT1` bit 2
 //!     (`PDINT`), cleared in Woody by pulsing `GPIO0` (bit 17) high then low
-//!     with `GPIODIR0` (bit 14) set \[10, 11]. Hard audio reset uses
-//!     `FMVCNTL` bit 2 (`RESETAUDIO`, or subsystem bit 1 `RESETFMV`) \[2, 11].
+//!     with `GPIODIR0` (bit 14) set \[10, 11]. For hard audio reset,
+//!     Portfolio writes `1` to `FMVCNTL_S` bit 2 (`RESETAUDIO`) without
+//!     clearing it (and likewise sets `RESETVIDEO` without clearing it;
+//!     bit 1 `RESETFMV` was left unused due to a clock-sync bug) \[2, 8, 11].
 //!     Confidence: `official` for CLIO `INT1` assignments,
-//!     `official (vendor source)` for the `GPIO0` pulse and reset writes;
-//!     exact silicon timing and polarity remain open in U-3743 and U-3754.
+//!     `official (vendor source)` for the `GPIO0` pulse and set-only reset
+//!     writes; [`Woody`] models bits 2 and 1 as self-clearing write-1
+//!     strobes consumed by [`Woody::sync_audio_reset`], while exact silicon
+//!     readback and timing remain open in U-3743 and U-3754.
 //!
 //! # Known unknowns
 //!
@@ -152,8 +157,8 @@
 //!   `FMVDriver.c:262` (`FMVCNTL_C` readback), `CL450.c:986` (`FMVCNTL_S`
 //!   readback) and `src/app/oper/ramdevice.c:254-260` (boot probe and 2 MiB ROM).
 //! - \[9] Same revision as \[1], `FMVROM.c:40-57` (byte-wise ROM word reads).
-//! - \[10] Same revision as \[1], `FMVAudioDriver.c:287-288,636-659,677-680,793-910,933-1094,1182-1184`
-//!   (audio DMA setup, alignment, pausing, completion and interrupt handlers).
+//! - \[10] Same revision as \[1], `FMVAudioDriver.c:167-177,287-288,636-659,677-680,793-910,933-1094,1182-1184`
+//!   (FIFO burst overview, audio DMA setup, alignment, pausing, completion and interrupt handlers).
 //! - \[11] Same revision as \[1], `AV110.c:121-127,220-261,374-379,419-433`
 //!   (audio reset, 16-bit MSB-first PCM setup and `GPIO0` interrupt clear).
 

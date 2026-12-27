@@ -249,22 +249,26 @@ transfer. How the physical bridge latches them and accounts for padding is open 
 
 Coded audio writes (`RAMtoEXTERNAL`, `0x0330_04E0`) follow the same halfword alignment rule using
 `FMVCNTL` bit 24 (skip first audio halfword), bit 23 (skip last audio halfword) and bit 5 (audio
-DMA in enable), through Woody's 16-byte audio write FIFO (claim 18). Zero-length writes start no
-DMA and act as end-of-stream / reset signals.
+DMA in enable, set after programming MADAM), through Woody's 16-byte audio write FIFO (claim 18).
+Zero-length writes start no DMA and act as end-of-stream / reset signals.
 
 Decoded PCM reads (`EXTERNALtoRAM`, `0x0330_0560`) program 4-byte-aligned buffers with length
-minus four and enable `FMVCNTL` bit 4 (audio DMA out enable). Portfolio configures the audio
-decoder for 16-bit MSB-first stereo PCM (1,152 stereo pairs = 4,608 bytes per Layer II access
-unit), leaves bit 4 enabled between consecutive reads so Woody's 16-byte read FIFO keeps buffering
-decoded PCM, and temporarily clears bit 4 to pause an active read while waiting for coded writes
-(claim 18). DMA completions fire CLIO `INT1` bits 6 (`DEXTW`) and 7 (`DEXTR`); decoder events share
-`INT1` bit 2 (`PDINT`), cleared in Woody by enabling `GPIODIR0` (bit 14) and pulsing `GPIO0` (bit
-17) high then low, while hard audio reset uses `FMVCNTL` bit 2 (`RESETAUDIO`, claim 18).
+minus four and enable `FMVCNTL` bit 4 (audio DMA out enable). Portfolio's driver overview notes
+that write DMA bursts (4 × 4 bytes) run when the input FIFO is empty and read DMA bursts (4 × 4
+bytes) run when the output FIFO is full. Portfolio configures the audio decoder for 16-bit
+MSB-first stereo PCM (1,152 stereo pairs = 4,608 bytes per Layer II access unit), leaves bit 4
+enabled between consecutive reads so Woody's 16-byte read FIFO keeps buffering decoded PCM, and
+temporarily clears bit 4 to pause an active read while waiting for coded writes (claim 18). DMA
+completions fire CLIO `INT1` bits 6 (`DEXTW`) and 7 (`DEXTR`); decoder events share `INT1` bit 2
+(`PDINT`), cleared in Woody by enabling `GPIODIR0` (bit 14) and pulsing `GPIO0` (bit 17) high then
+low, while hard audio reset writes `1` to `FMVCNTL_S` bit 2 (`RESETAUDIO`) without clearing it
+(claim 18).
 
 The [standalone audio DMA path](../../../crates/top-tdo/src/fmv/audio.rs) connects those Woody
-FIFOs directly to `top-mpeg1-audio::Audio` through a 2,304-sample-pair PCM ring. Chip-specific
-`AUDREG` registers (`0x18`) remain open in U-3744, and exact hardware skip-latch, `SBOF`, reset
-and `GPIO0` edge timing remain open in U-3743 and U-3754.
+FIFOs directly to `top-mpeg1-audio::Audio` through a 2,304-sample-pair PCM ring, modelling
+`RESETAUDIO`/`RESETFMV` as self-clearing write-1 strobes. Chip-specific `AUDREG` registers (`0x18`)
+remain open in U-3744, and exact hardware skip-latch, burst-threshold, `SBOF`, reset readback and
+`GPIO0` edge timing remain open in U-3743 and U-3754.
 
 ## Claims, citations and confidence
 

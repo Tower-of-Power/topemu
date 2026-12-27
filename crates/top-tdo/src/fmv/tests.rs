@@ -629,11 +629,13 @@ fn synthetic_layer2_stereo_48khz(left_code: u32, right_code: u32) -> Vec<u8> {
     writer.finish()
 }
 
-// Synthetic MPEG-1 Layer II mono frame: 32 kbit/s (TABLE_8), 48 kHz (96 bytes) or 44.1 kHz
-// (104 bytes). Passing `granule_code = 31` yields an out-of-range shared code (damaged frame).
-fn synthetic_layer2_mono(sample_hz_code: u32, granule_code: u32) -> Vec<u8> {
-    let frame_bytes = if sample_hz_code == 0 { 104 } else { 96 };
-    let header = 0xfffd_10c0 | (sample_hz_code << 10);
+// Synthetic MPEG-1 Layer II mono frame: 32 kbit/s (TABLE_8), 48 kHz (96 bytes), 44.1 kHz
+// (104 bytes), or 44.1 kHz padded (105 bytes). Passing `granule_code = 31` yields an
+// out-of-range shared code (damaged frame).
+fn synthetic_layer2_mono_padded(sample_hz_code: u32, padding: bool, granule_code: u32) -> Vec<u8> {
+    let base_bytes = if sample_hz_code == 0 { 104 } else { 96 };
+    let frame_bytes = base_bytes + usize::from(padding);
+    let header = 0xfffd_10c0 | (sample_hz_code << 10) | (u32::from(padding) << 9);
     let mut writer = BitWriter::new(header, frame_bytes);
     for band in 0..8 {
         let width = if band < 2 { 4 } else { 3 };
@@ -650,6 +652,10 @@ fn synthetic_layer2_mono(sample_hz_code: u32, granule_code: u32) -> Vec<u8> {
         writer.push_bits(code, 5);
     }
     writer.finish()
+}
+
+fn synthetic_layer2_mono(sample_hz_code: u32, granule_code: u32) -> Vec<u8> {
+    synthetic_layer2_mono_padded(sample_hz_code, false, granule_code)
 }
 
 // Synthetic MPEG-1 Layer I mono frame: 32 kbit/s, 48 kHz, 32 bytes -> 384 stereo pairs.
@@ -1122,13 +1128,102 @@ fn woody_audio_coded_buffer_pcm_ring_and_read_fifo_stalls_resume() {
 }
 
 #[test]
+fn audio_coded_handoff_stalls_with_one_free_byte_without_splitting_halfword() {
+    let mut woody = Woody::new(0x0300_0001, 0).unwrap();
+    let mut host = Host::<1>::after_load([0; 16], VIDEO_INTERRUPT_STATUS, 0).unwrap();
+    let mut audio = AudioPath::new();
+
+    // 42 padded 44.1 kHz Layer II mono frames (105 bytes each = 4,410 bytes total).
+    let odd_frame = synthetic_layer2_mono_padded(0, true, 26);
+    assert_eq!(odd_frame.len(), 105);
+    let mut stream = Vec::with_capacity(42 * 105);
+    for _ in 0..42 {
+        stream.extend_from_slice(&odd_frame);
+    }
+    let expected = reference_decode_pcm_words(&stream);
+
+    // Fill all 4,096 bytes, decode Frame 0 (-105 -> 3,991), then push 104 bytes -> 4,095
+    // buffered (exactly 1 free byte in top-mpeg1-audio's coded buffer).
+    woody_dma_write_audio_chunk(
+        &mut woody,
+        &mut host,
+        &mut audio,
+        &stream[..4096],
+        false,
+        false,
+    );
+    assert_eq!(audio.take_dma_interrupts(), AUDIO_DMA_IN_INT1_BIT);
+    assert_eq!(audio.decoder_buffered_bytes(), AUDIO_CODED_BYTES);
+
+    let mut actual = Vec::new();
+    let AudioDecodeStep::Frame(f0) = audio.step_decode() else {
+        panic!("expected frame 0");
+    };
+    assert_eq!(f0.header.sample_hz, 44_100);
+    assert!(!f0.damaged);
+    assert_eq!(audio.decoder_buffered_bytes(), 3991);
+
+    woody_dma_write_audio_chunk(
+        &mut woody,
+        &mut host,
+        &mut audio,
+        &stream[4096..4200],
+        false,
+        false,
+    );
+    assert_eq!(audio.take_dma_interrupts(), AUDIO_DMA_IN_INT1_BIT);
+    assert_eq!(audio.decoder_buffered_bytes(), AUDIO_CODED_BYTES - 1);
+
+    // Queue the next 4 stream bytes into Woody's write FIFO: handoff must stall at 1 free byte
+    // rather than splitting a halfword.
+    woody.write_word(0x10, AUDIO_DMA_IN_BIT, &mut host).unwrap();
+    assert_eq!(woody.start_audio_input(&mut audio, 0), Some(4));
+    assert!(woody.push_audio_word(&mut audio, stream[4200..4204].try_into().unwrap()));
+    assert_eq!(audio.take_dma_interrupts(), AUDIO_DMA_IN_INT1_BIT);
+    assert!(!audio.transfer_coded_halfword());
+    assert_eq!(audio.write_fifo_bytes(), 4);
+    assert_eq!(audio.decoder_buffered_bytes(), AUDIO_CODED_BYTES - 1);
+
+    // Decoding Frame 1 frees 105 bytes and lets both queued halfwords cross intact.
+    assert!(matches!(audio.step_decode(), AudioDecodeStep::Frame(_)));
+    assert!(audio.transfer_coded_halfword());
+    assert!(audio.transfer_coded_halfword());
+    assert!(!audio.transfer_coded_halfword());
+    assert_eq!(audio.write_fifo_bytes(), 0);
+
+    woody_dma_drain_pcm_words(
+        &mut woody,
+        &mut host,
+        &mut audio,
+        AUDIO_MAX_SAMPLES * 2,
+        &mut actual,
+    );
+    woody_dma_write_audio_chunk(
+        &mut woody,
+        &mut host,
+        &mut audio,
+        &stream[4204..],
+        false,
+        true,
+    );
+    assert_eq!(audio.take_dma_interrupts(), AUDIO_DMA_IN_INT1_BIT);
+
+    while let AudioDecodeStep::Frame(info) = audio.step_decode() {
+        assert!(!info.damaged);
+        woody_dma_drain_pcm_words(&mut woody, &mut host, &mut audio, info.samples, &mut actual);
+    }
+    assert_eq!(audio.decoder_buffered_bytes(), 0);
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn woody_audio_reset_clears_fifos_decoder_ring_transfers_and_irqs() {
     let mut woody = Woody::new(0x0300_0001, 0).unwrap();
     let mut host = Host::<1>::after_load([0; 16], VIDEO_INTERRUPT_STATUS, 0).unwrap();
     let mut audio = AudioPath::new();
     audio.set_irq_enable(AudioStatus::DECODER_EVENTS);
 
-    // Populate decoder, PCM ring, read FIFO, write FIFO, active DMAs and IRQ latches.
+    // Populate decoder, PCM ring, read FIFO, write FIFO, active DMAs, GPIO0 pulse and IRQ latches.
     let mut two_frames = synthetic_layer2_mono(1, 26);
     two_frames.extend_from_slice(&synthetic_layer2_mono(1, 26));
     woody_dma_write_audio_chunk(&mut woody, &mut host, &mut audio, &two_frames, false, false);
@@ -1137,10 +1232,25 @@ fn woody_audio_reset_clears_fifos_decoder_ring_transfers_and_irqs() {
     assert!(audio.interrupt_asserted());
 
     woody
-        .write_word(0x10, AUDIO_DMA_IN_BIT | AUDIO_DMA_OUT_BIT, &mut host)
+        .write_word(
+            0x10,
+            AUDIO_DMA_IN_BIT | AUDIO_DMA_OUT_BIT | AUDIO_GPIODIR0_BIT,
+            &mut host,
+        )
         .unwrap();
     assert_eq!(woody.start_audio_input(&mut audio, 4), Some(8));
     assert!(woody.push_audio_word(&mut audio, [1, 2, 3, 4]));
+    assert_eq!(woody.start_audio_output(&mut audio, 4), Some(8));
+
+    // Mid-stream abort cancels active descriptors without flushing queued data or decoder state.
+    audio.abort_input();
+    audio.abort_output();
+    assert!(!audio.input_active() && !audio.output_active());
+    assert_eq!(audio.write_fifo_bytes(), 4);
+    assert_eq!(audio.read_fifo_bytes(), 4);
+
+    // Restart active transfers to exercise soft and hard resets.
+    assert_eq!(woody.start_audio_input(&mut audio, 4), Some(8));
     assert_eq!(woody.start_audio_output(&mut audio, 4), Some(8));
 
     // Soft decoder reset flushes decoder, PCM ring and read FIFO while keeping IRQ enable
@@ -1151,21 +1261,21 @@ fn woody_audio_reset_clears_fifos_decoder_ring_transfers_and_irqs() {
     assert_eq!(audio.pcm_ring_samples(), 0);
     assert_eq!(audio.read_fifo_bytes(), 0);
     assert_eq!(audio.irq_enable(), AudioStatus::DECODER_EVENTS);
-    assert!(audio.input_active());
-    assert!(audio.output_active());
+    assert!(audio.input_active() && audio.output_active());
     assert_eq!(audio.write_fifo_bytes(), 4);
 
-    // Hard audio reset via FMVCNTL bit 2 blocks DMA and clears everything on sync.
+    // Latch an unconsumed GPIO0 clear pulse, then issue Portfolio's set-only RESETAUDIO write.
+    pulse_woody_gpio0(&mut woody, &mut host);
     woody.write_word(0x10, AUDIO_RESET_BIT, &mut host).unwrap();
-    assert!(woody.audio_reset_asserted());
+    assert_eq!(woody.control() & AUDIO_RESET_BIT, 0); // Self-clearing write-1 strobe.
+    assert!(woody.audio_reset_pending());
     assert!(!woody.push_audio_word(&mut audio, [5, 6, 7, 8]));
     assert_eq!(woody.pop_audio_word(&mut audio), None);
     assert!(woody.sync_audio_reset(&mut audio));
-    assert_eq!(woody.start_audio_input(&mut audio, 0), None);
-    assert_eq!(woody.start_audio_output(&mut audio, 0), None);
+    assert!(!woody.audio_reset_pending());
+    assert!(!woody.sync_audio_reset(&mut audio));
 
-    assert!(!audio.input_active());
-    assert!(!audio.output_active());
+    assert!(!audio.input_active() && !audio.output_active());
     assert_eq!(audio.write_fifo_bytes(), 0);
     assert_eq!(audio.read_fifo_bytes(), 0);
     assert_eq!(audio.decoder_buffered_bytes(), 0);
@@ -1176,16 +1286,23 @@ fn woody_audio_reset_clears_fifos_decoder_ring_transfers_and_irqs() {
     assert!(!audio.interrupt_asserted());
     assert_eq!(audio.take_dma_interrupts(), 0);
 
-    // Subsystem reset (FMVCNTL bit 1) also gates and resets the audio path.
-    woody.write_word(0x14, AUDIO_RESET_BIT, &mut host).unwrap();
-    assert!(!woody.audio_reset_asserted());
-    assert!(!woody.sync_audio_reset(&mut audio));
-    woody.write_word(0x10, FMV_RESET_BIT, &mut host).unwrap();
-    assert!(woody.audio_reset_asserted());
-    assert!(woody.sync_audio_reset(&mut audio));
-    woody.write_word(0x14, FMV_RESET_BIT, &mut host).unwrap();
+    // The earlier unconsumed GPIO0 pulse was discarded by reset and cannot swallow a new IRQ.
+    audio.set_irq_enable(AudioStatus::OUTPUT_UNDERFLOW);
+    assert_eq!(woody.start_audio_output(&mut audio, 0), Some(4));
+    assert_eq!(woody.pop_audio_word(&mut audio), None);
+    assert!(audio.interrupt_asserted());
+    assert!(!woody.acknowledge_audio_interrupt(&mut audio));
+    assert!(audio.interrupt_asserted());
 
-    // Clean decode after reset release matches reference output.
+    // Set-only subsystem reset (FMVCNTL bit 1) also self-clears and resets cleanly.
+    woody.write_word(0x10, FMV_RESET_BIT, &mut host).unwrap();
+    assert_eq!(woody.control() & FMV_RESET_BIT, 0);
+    assert!(woody.audio_reset_pending());
+    assert_eq!(woody.start_audio_input(&mut audio, 0), None);
+    assert_eq!(woody.start_audio_output(&mut audio, 0), None);
+    assert!(woody.sync_audio_reset(&mut audio));
+
+    // Clean decode immediately after set-only reset without writing FMVCNTL_C.
     let expected = reference_decode_pcm_words(&two_frames);
     woody_dma_write_audio_chunk(&mut woody, &mut host, &mut audio, &two_frames, false, false);
     assert_eq!(audio.take_dma_interrupts(), AUDIO_DMA_IN_INT1_BIT);
@@ -1207,11 +1324,34 @@ fn woody_audio_gpio0_pulse_and_shared_pdint_handshake() {
 
     audio.set_irq_enable(AudioStatus::OUTPUT_UNDERFLOW);
 
-    // Output underflow latches peripheral PDINT until Woody's GPIO0 clear pulse.
+    // Pause on an empty read FIFO must NOT raise OUTPUT_UNDERFLOW; popping while enabled does,
+    // including mid-transfer after an earlier word succeeded.
+    let mut frames = synthetic_layer2_mono(1, 26);
+    frames.extend_from_slice(&synthetic_layer2_mono(1, 26));
+    woody_dma_write_audio_chunk(&mut woody, &mut host, &mut audio, &frames, false, false);
+    assert!(matches!(audio.step_decode(), AudioDecodeStep::Frame(_)));
+    assert!(audio.transfer_pcm_to_read_fifo());
+
     woody
         .write_word(0x10, AUDIO_DMA_OUT_BIT, &mut host)
         .unwrap();
-    assert_eq!(woody.start_audio_output(&mut audio, 0), Some(4));
+    assert_eq!(woody.start_audio_output(&mut audio, 4), Some(8));
+    assert!(woody.pop_audio_word(&mut audio).is_some());
+    assert_eq!(audio.read_fifo_bytes(), 0);
+    assert_eq!(audio.output_remaining(), 4);
+
+    // Clearing ADMA_OUT while read FIFO is empty pauses cleanly with no underflow.
+    woody
+        .write_word(0x14, AUDIO_DMA_OUT_BIT, &mut host)
+        .unwrap();
+    assert_eq!(woody.pop_audio_word(&mut audio), None);
+    assert!(!audio.status().contains(AudioStatus::OUTPUT_UNDERFLOW));
+    assert!(!audio.interrupt_asserted());
+
+    // Re-enabling ADMA_OUT with an empty read FIFO triggers mid-transfer OUTPUT_UNDERFLOW.
+    woody
+        .write_word(0x10, AUDIO_DMA_OUT_BIT, &mut host)
+        .unwrap();
     assert_eq!(woody.pop_audio_word(&mut audio), None);
     assert_eq!(audio.output_remaining(), 4);
     assert!(audio.status().contains(AudioStatus::OUTPUT_UNDERFLOW));
@@ -1227,11 +1367,13 @@ fn woody_audio_gpio0_pulse_and_shared_pdint_handshake() {
     assert!(!woody.acknowledge_audio_interrupt(&mut audio));
     assert!(audio.interrupt_asserted());
 
-    // Portfolio GPIO0 clear sequence (GPIODIR0 set, GPIO0 pulsed high then low) releases PDINT.
+    // Clearing GPIO0 and GPIODIR0 in one FMVCNTL_C write still latches the clear pulse.
     woody
-        .write_word(0x10, AUDIO_GPIODIR0_BIT, &mut host)
+        .write_word(0x10, AUDIO_GPIODIR0_BIT | AUDIO_GPIO0_BIT, &mut host)
         .unwrap();
-    pulse_woody_gpio0(&mut woody, &mut host);
+    woody
+        .write_word(0x14, AUDIO_GPIODIR0_BIT | AUDIO_GPIO0_BIT, &mut host)
+        .unwrap();
     assert!(woody.acknowledge_audio_interrupt(&mut audio));
     assert!(!audio.interrupt_asserted());
     clio.set_pdint(woody.interrupt_asserted_with_audio(&host, &audio));
@@ -1239,6 +1381,9 @@ fn woody_audio_gpio0_pulse_and_shared_pdint_handshake() {
 
     // Shared PDINT: Audio + Woody VSync + CL450 all active must stay asserted until
     // all three sources are acknowledged independently.
+    woody
+        .write_word(0x10, AUDIO_GPIODIR0_BIT, &mut host)
+        .unwrap();
     assert_eq!(woody.pop_audio_word(&mut audio), None);
     assert!(audio.interrupt_asserted());
     woody.write_word(0x10, 1, &mut host).unwrap();
@@ -1295,8 +1440,9 @@ fn woody_audio_dma_completion_damaged_stream_and_sample_rate_irqs() {
 
     // Input DMA completion fires CLIO INT1 bit 6 (DEXTW).
     woody_dma_write_audio_chunk(&mut woody, &mut host, &mut audio, &mixed, false, false);
-    assert_eq!(audio.take_dma_interrupts(), AUDIO_DMA_IN_INT1_BIT);
-    assert_clio_edge_irq(&mut clio, AUDIO_DMA_IN_INT1_BIT);
+    let in_mask = audio.take_dma_interrupts();
+    assert_eq!(in_mask, AUDIO_DMA_IN_INT1_BIT);
+    assert_clio_edge_irq(&mut clio, in_mask);
 
     // Frame 0 decodes at 48 kHz (FRAME_DECODED masked); output DMA fires CLIO INT1 bit 7 (DEXTR).
     let AudioDecodeStep::Frame(f0) = audio.step_decode() else {
@@ -1312,8 +1458,9 @@ fn woody_audio_dma_completion_damaged_stream_and_sample_rate_irqs() {
     assert!(audio.transfer_pcm_to_read_fifo());
     assert!(woody.pop_audio_word(&mut audio).is_some());
     assert!(!audio.output_active());
-    assert_eq!(audio.take_dma_interrupts(), AUDIO_DMA_OUT_INT1_BIT);
-    assert_clio_edge_irq(&mut clio, AUDIO_DMA_OUT_INT1_BIT);
+    let out_mask = audio.take_dma_interrupts();
+    assert_eq!(out_mask, AUDIO_DMA_OUT_INT1_BIT);
+    assert_clio_edge_irq(&mut clio, out_mask);
 
     let mut discard = Vec::new();
     woody_dma_drain_pcm_words(

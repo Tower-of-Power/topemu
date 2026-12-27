@@ -42,14 +42,19 @@
 //!    four-byte boundary (adding 2 to the length and setting `FMVCNTL` bit
 //!    24), rounds an odd-halfword length up to a four-byte boundary (adding 2
 //!    and setting bit 23), programs MADAM with `aligned_length - 4`, and
-//!    enables `FMVCNTL` bit 5 \[2, 10]. Zero-length writes start no transfer
-//!    and instead act as end-of-stream / reset signals \[10]. Woody's audio
-//!    write FIFO holds 16 bytes (8 halfwords) \[2]. Confidence:
-//!    `official (vendor source)` for the programming sequence and FIFO size.
-//!    Model contract (U-3754): sample bits 24 and 23 once per transfer,
-//!    require space for every retained halfword of a RAM word before
-//!    accepting it, and allow a new input transfer once all RAM words have
-//!    been queued even while buffered halfwords drain into the decoder.
+//!    enables `FMVCNTL` bit 5 last \[2, 10]. Zero-length writes start no
+//!    transfer and instead act as end-of-stream / reset signals \[10].
+//!    Woody's audio write FIFO holds 16 bytes (8 halfwords), and Portfolio's
+//!    overview notes that write DMA bursts (4 × 4 bytes) fire when the input
+//!    FIFO is empty \[2, 10]. Confidence: `official (vendor source)` for the
+//!    programming sequence, FIFO size and burst note. Model contract
+//!    (U-3754, matching U-3752): Portfolio sets bits 24 and 23 without
+//!    explicitly clearing them between writes, whereas the standalone bridge
+//!    leaves `FMVCNTL` unchanged and expects the caller to supply the
+//!    effective bits once `ADMA_IN` is enabled; each RAM word is accepted
+//!    individually when space exists for every retained halfword, and a new
+//!    input transfer may start once all RAM words have been queued even while
+//!    buffered halfwords drain into the decoder.
 //! 2. **Coded handoff to `top-mpeg1-audio`.** Each transfer event moves one
 //!    halfword (2 bytes) in ascending RAM address order from Woody's 16-byte
 //!    write FIFO into [`top_mpeg1_audio::Audio`]'s 4,096-byte coded buffer.
@@ -62,21 +67,24 @@
 //!    configures the audio decoder for 16-bit MSB-first stereo PCM and
 //!    accounts 1,152 stereo pairs × 4 bytes = 4,608 bytes per Layer II access
 //!    unit \[10, 11]. Woody's audio read FIFO holds 16 bytes (4 stereo
-//!    32-bit words) \[2]. Portfolio enables `FMVCNTL` bit 4 for
-//!    `EXTERNALtoRAM` transfers, leaves bit 4 enabled between consecutive
-//!    reads so the bridge buffers decoded PCM, and temporarily clears bit 4
-//!    to pause an in-progress read when no write request is pending \[10].
-//!    Confidence: `official (vendor source)` for the driver sequence, 16-bit
-//!    MSB-first setup and 16-byte read FIFO. Model contract (U-3744, U-3754):
-//!    decoded frames land in a 2,304-sample-pair (`2 * MAX_SAMPLES`) PCM
-//!    ring; [`AudioPath::step_decode`] stalls with
-//!    [`AudioDecodeStep::OutputStalled`] whenever fewer than `MAX_SAMPLES`
-//!    pairs are free; each read-FIFO transfer packs one stereo pair into a
-//!    big-endian 32-bit word `[left_hi, left_lo, right_hi, right_lo]`.
+//!    32-bit words), and Portfolio's overview notes that read DMA bursts
+//!    (4 × 4 bytes) fire when the output FIFO is full \[2, 10]. Portfolio
+//!    programs MADAM before enabling `FMVCNTL` bit 4, leaves bit 4 enabled
+//!    between consecutive reads so the bridge buffers decoded PCM, and
+//!    temporarily clears bit 4 to pause an in-progress read when no write
+//!    request is pending \[10]. Confidence: `official (vendor source)` for
+//!    the driver sequence, 16-bit MSB-first setup, 16-byte read FIFO and
+//!    burst note. Model contract (U-3744, U-3754): decoded frames land in a
+//!    2,304-sample-pair (`2 * MAX_SAMPLES`) PCM ring;
+//!    [`AudioPath::step_decode`] stalls with [`AudioDecodeStep::OutputStalled`]
+//!    whenever fewer than `MAX_SAMPLES` pairs are free; each read-FIFO
+//!    transfer packs one stereo pair into a big-endian 32-bit word
+//!    `[left_hi, left_lo, right_hi, right_lo]` and callers pop single words
+//!    rather than mandatory 4-word bursts.
 //! 4. **DMA completion and peripheral interrupts.** MADAM signals
 //!    `RAMtoEXTERNAL` completion on CLIO `INT1` bit 6 (`DEXTW`) and
 //!    `EXTERNALtoRAM` completion on CLIO `INT1` bit 7 (`DEXTR`) \[3, 5, 7,
-//!    10]. Audio decoder events (such as sampling-rate change and output
+//!    10]. Audio decoder events (such as sampling-rate change and PCM output
 //!    underflow) share the level-sensitive peripheral interrupt line
 //!    (`UNCINT-` -> CLIO `INT1` bit 2 `PDINT`), and Portfolio clears Woody's
 //!    audio interrupt latch by enabling `GPIODIR0` (bit 14) and pulsing
@@ -85,36 +93,50 @@
 //!    clear sequence. Model contract (U-3744, U-3754): [`AudioStatus`]
 //!    exposes decoder and DMA completion flags; enabled decoder events latch
 //!    [`AudioPath::interrupt_asserted`] until released explicitly or through
-//!    [`super::Woody::acknowledge_audio_interrupt`]; popping from an empty
-//!    read FIFO during an active output DMA raises
-//!    [`AudioStatus::OUTPUT_UNDERFLOW`] without advancing the DMA count.
-//! 5. **Reset behaviour.** Portfolio pulses `FMVCNTL` bit 2 (`RESETAUDIO`)
-//!    for hard audio reset and issues a chip-side reset write on
-//!    end-of-stream or output underflow; `FMVCNTL` bit 1 (`RESETFMV`) was
-//!    left unused in shipping Portfolio due to a silicon clock-sync bug
-//!    \[2, 10, 11]. Confidence: `official (vendor source)` for the driver
-//!    writes. Model contract (U-3743, U-3754): [`AudioPath::reset`] performs
-//!    a full hard reset of FIFOs, active DMA state, `top-mpeg1-audio`, PCM
-//!    ring, status flags and interrupt enables; [`AudioPath::reset_decoder`]
-//!    flushes the decoder, PCM ring and read FIFO while preserving interrupt
-//!    enables and any in-progress DMA descriptors.
+//!    [`super::Woody::acknowledge_audio_interrupt`]. On hardware,
+//!    `INT_OUT_UFLOW` is raised by the audio decoder while an empty Woody
+//!    read FIFO simply withholds `EXTREQR`; as a standalone model mapping,
+//!    calling [`AudioPath::pop_pcm_word`] with an empty read FIFO while an
+//!    output transfer is active raises [`AudioStatus::OUTPUT_UNDERFLOW`]
+//!    without advancing the DMA count (callers that poll without signalling
+//!    underflow should check [`AudioPath::read_fifo_bytes`] first).
+//! 5. **Reset and transfer abort behaviour.** Portfolio writes `1` to
+//!    `FMVCNTL_S` bit 2 (`RESETAUDIO`) without clearing it during hard audio
+//!    reset (and likewise sets `RESETVIDEO` without clearing it), issues a
+//!    chip-side reset write on end-of-stream or output underflow, and leaves
+//!    `FMVCNTL` bit 1 (`RESETFMV`) unused due to a silicon clock-sync bug
+//!    \[2, 8, 10, 11]. Confidence: `official (vendor source)` for the driver
+//!    writes. Model contract (U-3743, U-3754): [`super::Woody`] treats writes
+//!    to `FMVCNTL_S` bits 2 and 1 as self-clearing write-1 strobes that block
+//!    audio DMA until [`super::Woody::sync_audio_reset`] applies
+//!    [`AudioPath::reset`] (full reset of FIFOs, active DMA state,
+//!    `top-mpeg1-audio`, PCM ring, status flags and interrupt enables);
+//!    [`AudioPath::reset_decoder`] flushes the decoder, PCM ring and read
+//!    FIFO while preserving interrupt enables and active DMA descriptors;
+//!    [`AudioPath::abort_input`] and [`AudioPath::abort_output`] cancel an
+//!    active transfer mid-stream without resetting the decoder.
 //!
 //! # Known unknowns
 //!
 //! - U-1037 — channel-specific MADAM length masks and completion.
 //! - U-3743 — DMA request thresholds, `SBOF` gating and `FMVCNTL` reset polarity.
 //! - U-3744 — TMS320AV110 and L64111 register maps (`AUDREG`) and PCM packing.
-//! - U-3754 — audio skip latch timing, FIFO stall rules, PCM buffer depth and
-//!   `GPIO0` interrupt clear edge.
+//! - U-3754 — audio skip latch timing, FIFO burst/stall rules, underflow
+//!   mapping, PCM buffer depth, reset strobe readback and `GPIO0` clear edge.
 //!
 //! # References
 //!
-//! - \[2] Portfolio OS `Woody.h:122-146,183-184`, `Woody.c:12-19,99-117,198-214`.
+//! - \[2] The 3DO Company, Portfolio OS, `trapexit/portfolio_os` at
+//!   `bee7b0c8e4287083c73cb5497b658880c9e7af8e`, under `src/drivers/fmv/`:
+//!   `Woody.h:122-146,183-184`, `Woody.c:12-19,99-117,198-214`.
 //! - \[3] `crates/top-machine-tdo/src/pbus.rs:280-307` (register and DMA map).
 //! - \[5] `crates/top-madam/src/lib.rs:211-223,803-819` (DMA stack and length sign).
 //! - \[7] `crates/top-clio/src/lib.rs:257-270` (`INT1` bits 2, 6 and 7).
-//! - \[10] Portfolio OS `FMVAudioDriver.c:287-288,636-659,677-680,793-910,933-1094,1182-1184`.
-//! - \[11] Portfolio OS `AV110.c:121-127,220-261,374-379,419-433`.
+//! - \[8] Same revision as \[2], `Woody.c:283` (set-only `RESETVIDEO` write).
+//! - \[10] Same revision as \[2], `FMVAudioDriver.c:167-177,287-288,636-659,677-680,793-910,933-1094,1182-1184`
+//!   (FIFO burst overview, PCM size, DMA setup, alignment, pausing, completion and interrupts).
+//! - \[11] Same revision as \[2], `AV110.c:121-127,220-261,374-379,419-433`
+//!   (set-only `RESETAUDIO` write, 16-bit MSB-first PCM setup and `GPIO0` clear).
 
 use core::fmt;
 
@@ -346,6 +368,15 @@ impl AudioPath {
         Some(total - padding)
     }
 
+    /// Cancel an active `RAMtoEXTERNAL` coded input transfer mid-stream
+    /// without flushing already-queued FIFO bytes or resetting the decoder
+    /// (note 5). Does not raise [`AudioStatus::INPUT_DMA_COMPLETE`].
+    pub fn abort_input(&mut self) {
+        self.input_remaining = 0;
+        self.skip_first = false;
+        self.skip_last = false;
+    }
+
     /// True until the final RAM word of the active `RAMtoEXTERNAL` transfer is
     /// accepted.
     #[must_use]
@@ -540,6 +571,13 @@ impl AudioPath {
         let total = dma_length + 4;
         self.output_remaining = total;
         Some(total)
+    }
+
+    /// Cancel an active `EXTERNALtoRAM` PCM output transfer mid-stream without
+    /// flushing the PCM ring or read FIFO (note 5). Does not raise
+    /// [`AudioStatus::OUTPUT_DMA_COMPLETE`].
+    pub fn abort_output(&mut self) {
+        self.output_remaining = 0;
     }
 
     /// True until the final PCM word of the active `EXTERNALtoRAM` transfer is
