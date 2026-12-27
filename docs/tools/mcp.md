@@ -279,6 +279,9 @@ Known differences:
 - Captured audio is resampled deterministically to 48 kHz stereo for `audio.*`
   and `compare.audio` while reporting each system's native sample rate.
   `audio.analyze` and `compare.audio` report both raw PCM metrics and
-  DC-blocked (mean-subtracted `ac_*`) loudness, silence, channel-mode and
-  envelope metrics so consoles with non-zero DAC DC bias can be compared
-  cleanly against centered PCM.
+  DC-blocked (`ac_*`) loudness, silence, channel-mode and envelope metrics
+  computed by subtracting each channel's mean over the selected capture window,
+  so consoles with non-zero DAC DC bias can be compared cleanly against
+  centered PCM. Centering asymmetric waveforms can yield `ac_peak_l`/`ac_peak_r`
+  above `32768` and `ac_peak_db` above `0.0`, while `clipping_samples` and
+  `bands_db` remain raw.

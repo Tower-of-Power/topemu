@@ -1536,6 +1536,48 @@ fn audio_analyze_asymmetric_dc_and_empty_pcm_report_ac_silence() {
 }
 
 #[test]
+fn audio_analyze_single_frame_and_extreme_asymmetric_ac_peaks() {
+    // A single frame has zero AC variance regardless of DC bias.
+    let single_frame = [[505i16, -300i16]];
+    let single_out = crate::audio::analyze_pcm(&single_frame).to_json(None, true);
+    assert_close(
+        single_out["ac_rms_mono_db"].as_f64().unwrap(),
+        -120.0,
+        1e-6,
+        "single ac_rms_mono_db",
+    );
+    assert_eq!(single_out["ac_peak_l"], 0);
+    assert_eq!(single_out["ac_peak_r"], 0);
+    assert_close(
+        single_out["ac_silence_ratio"].as_f64().unwrap(),
+        1.0,
+        1e-6,
+        "single ac_silence_ratio",
+    );
+    assert_eq!(single_out["ac_channel_mode"], "silent");
+    assert_eq!(single_out["ac_envelope_db"], json!([-120.0]));
+
+    // Extreme asymmetric [MIN, MAX, MAX]: mean = 10,922, peak deviation = 43,690 (+2.50 dBFS).
+    let extreme = [
+        [i16::MIN, i16::MIN],
+        [i16::MAX, i16::MAX],
+        [i16::MAX, i16::MAX],
+    ];
+    let extreme_out = crate::audio::analyze_pcm(&extreme).to_json(None, false);
+    assert_eq!(extreme_out["peak_l"], 32_768);
+    assert_eq!(extreme_out["peak_r"], 32_768);
+    assert_eq!(extreme_out["clipping_samples"], 6);
+    assert_eq!(extreme_out["ac_peak_l"], 43_690);
+    assert_eq!(extreme_out["ac_peak_r"], 43_690);
+    assert_close(
+        extreme_out["ac_peak_db"].as_f64().unwrap(),
+        2.50,
+        0.01,
+        "extreme ac_peak_db",
+    );
+}
+
+#[test]
 fn audio_compare_dc_biased_ac_sine_matches_centered_ac_sine() {
     // 0.5 s at 48 kHz = 24,000 frames = 220 exact cycles of 440 Hz.
     let centered = stereo_sine_frames(24_000, 440.0, 8_000.0, 4_000.0, 0, 0);
@@ -1727,6 +1769,41 @@ fn audio_compare_dc_biased_envelope_and_lag_parity() {
 }
 
 #[test]
+fn audio_analyze_dc_biased_envelope_buckets_match_centered_raw() {
+    let segment_amps = [0.0, 400.0, 900.0, 400.0, 0.0];
+    let mut centered = Vec::with_capacity(48_000);
+    let mut dc_biased = Vec::with_capacity(48_000);
+    for amp in segment_amps {
+        centered.extend(stereo_sine_frames(9_600, 440.0, amp, amp, 0, 0));
+        dc_biased.extend(stereo_sine_frames(9_600, 440.0, amp, amp, 505, 505));
+    }
+
+    let centered_stats = crate::audio::analyze_pcm(&centered);
+    let biased_stats = crate::audio::analyze_pcm(&dc_biased);
+    assert_eq!(centered_stats.envelope_db.len(), 40);
+    assert_eq!(biased_stats.ac_envelope_db.len(), 40);
+    assert!(
+        biased_stats
+            .ac_envelope_db
+            .iter()
+            .any(|&db| db > -40.0 && db < -30.0)
+    );
+    assert!(
+        biased_stats
+            .ac_envelope_db
+            .iter()
+            .any(|&db| (db + 120.0).abs() <= 1e-6)
+    );
+    for (ac_db, raw_db) in biased_stats
+        .ac_envelope_db
+        .iter()
+        .zip(&centered_stats.envelope_db)
+    {
+        assert_close(*ac_db, *raw_db, 1e-4, "40-bucket ac_envelope_db parity");
+    }
+}
+
+#[test]
 fn audio_compare_pure_dc_silence_matches_centered_silence_in_ac() {
     // Pure Genesis silent DC bias vs centered PC silence matches completely in AC.
     let genesis_silent_dc = vec![[505i16, 505i16]; 48_000];
@@ -1820,11 +1897,22 @@ const COMPARE_AUDIO_DELTA_KEYS: &[&str] = &[
     "ac_envelope_best_lag_ms",
 ];
 
+const BAND_KEYS: &[&str] = &["sub_bass", "bass", "low_mid", "mid", "high_mid", "treble"];
+
 fn assert_keys_present(obj: &Value, keys: &[&str], label: &str) {
     for &key in keys {
         assert!(
             obj.get(key).is_some(),
             "{label} missing expected key `{key}`"
+        );
+    }
+}
+
+fn assert_bands_numeric(bands: &Value, label: &str) {
+    for &key in BAND_KEYS {
+        assert!(
+            bands.get(key).and_then(Value::as_f64).is_some(),
+            "{label}.bands_db missing numeric key `{key}`"
         );
     }
 }
@@ -1858,6 +1946,12 @@ fn audio_analyze_and_compare_mcp_json_backward_compatibility() {
         &["envelope_db", "ac_envelope_db"],
         "audio.analyze",
     );
+    assert_bands_numeric(&analysis["bands_db"], "audio.analyze");
+    assert!(analysis["rms_mono_db"].is_f64());
+    assert!(analysis["ac_rms_mono_db"].is_f64());
+    assert!(analysis["ac_peak_l"].is_u64());
+    assert!(analysis["ac_peak_r"].is_u64());
+    assert!(analysis["ac_channel_mode"].is_string());
     assert_eq!(
         analysis["envelope_db"].as_array().unwrap().len(),
         analysis["ac_envelope_db"].as_array().unwrap().len()
@@ -1871,15 +1965,22 @@ fn audio_analyze_and_compare_mcp_json_backward_compatibility() {
     .unwrap();
     for side in ["a", "b"] {
         let stats = &compared["comparison"][side];
-        assert_keys_present(stats, AUDIO_STATS_KEYS, &format!("compare.audio {side}"));
+        let label = format!("compare.audio {side}");
+        assert_keys_present(stats, AUDIO_STATS_KEYS, &label);
+        assert_bands_numeric(&stats["bands_db"], &label);
+        assert!(stats["ac_rms_mono_db"].is_f64());
+        assert!(stats["ac_channel_mode"].is_string());
         assert!(stats.get("envelope_db").is_none());
         assert!(stats.get("ac_envelope_db").is_none());
     }
-    assert_keys_present(
-        &compared["comparison"]["delta"],
-        COMPARE_AUDIO_DELTA_KEYS,
-        "compare.audio delta",
-    );
+    let delta = &compared["comparison"]["delta"];
+    assert_keys_present(delta, COMPARE_AUDIO_DELTA_KEYS, "compare.audio delta");
+    assert_bands_numeric(&delta["bands_db"], "compare.audio delta");
+    assert!(delta["ac_rms_mono_db"].is_f64());
+    assert!(delta["ac_peak_db"].is_f64());
+    assert!(delta["ac_silence_ratio"].is_f64());
+    assert!(delta["channel_mode_match"].is_boolean());
+    assert!(delta["ac_channel_mode_match"].is_boolean());
 }
 
 pub(crate) mod native;
