@@ -264,7 +264,7 @@ mod reference_contract {
         assert_eq!(chip.read(false, false, &charset, &ex), 0x69);
 
         // Extended memory slice 12 passes low 4 bits (0x03A5C) and wraps NT to 3.
-        send_cmd(&mut chip, m::WRITE_SLICE | 12, cmd::LOAD_M);
+        send_cmd(&mut chip, m::WRITE_SLICE | 0x0c, cmd::LOAD_M);
         chip.write(false, false, 0x5a, &mut ex);
         chip.write(false, true, 0, &mut ex);
         assert_eq!(ex.read(0x03a5c), 0x5a);
