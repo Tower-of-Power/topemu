@@ -89,12 +89,21 @@
 //! 6. **Strings and fields** \[4]\[5]\[8]. A length after an operand is a
 //!    literal or, with bit 7 set, a register selected by the low five bits.
 //!    Move at most the shorter length, from high indices for descending
-//!    moves. Fill uses r26. Searches report address and index and set Z
-//!    on exhaustion. Bit-field displacement or index counts bits, low bit
+//!    moves. Fill uses r26. Bit-field displacement or index counts bits, low bit
 //!    first. The pointer displacement still counts bytes.
-//!    Opcodes 58/5A implement compare (00/02), move (08–0C), forward
-//!    search and skip (18/1A). Fill-compare and reverse search/skip
-//!    are unsupported pending work-register and access-order evidence.
+//!    Opcodes 58/5A implement compare (00/02), move (08–0C), search
+//!    (18/19, stop on equal) and skip (1A/1B, stop on unequal).
+//!    Fill-compare remains unsupported.
+//!    **Character scans** (single-source \[8], U-5724). Resolve the
+//!    comparison value once. Forward scans cover indices 0 through
+//!    length minus one. Descending byte scans include index length,
+//!    while descending halfword scans begin at length minus one.
+//!    The descending index is signed and stops before a negative read.
+//!    Return the final index in r27 and its address in r28, even if the
+//!    scan ran past the end. Only Z changes. It tests r27 against the
+//!    supplied length for equality in both directions. Thus a descending
+//!    byte scan sets Z on an immediate hit and clears it on exhaustion.
+//!    This asymmetry follows the reference execution, pending pin tests.
 //! 7. **Floating point** \[9]. 5C operates on binary32, 5F converts to and
 //!    from signed words. Compare orders destination against source. Use
 //!    5C subcodes 00 for compare, 08–0A for move/negate/absolute and
@@ -140,7 +149,8 @@
 //! 6. `op12.hxx:269-409,446-747,790-1221,1222-1665,1710-2332`.
 //! 7. `op3.hxx:3-349,397-573`, `op4.hxx:7-354`, `op5.hxx:7-87`,
 //!    `op6.hxx:7-254`.
-//! 8. `op7a.hxx:31-159,162-227,296-487,568-612,660-699,1104-1167`.
+//! 8. `op7a.hxx:9-14,31-159,162-227,296-547,568-612,660-699,1104-1167`
+//!    and `v60d.cpp:802-805,816-819,870-873,942-945`.
 //! 9. `op2.hxx:19-262,275-359`.
 //! 10. `v60d.cpp:531-551,880-914` and
 //!     `op7a.hxx:110-135,805-965,992-1026,1202-1207`.
