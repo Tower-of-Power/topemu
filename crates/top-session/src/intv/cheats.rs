@@ -25,7 +25,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **RetroAchievements Console 45 layout** (official `rcheevos` `v12.5.0`
+//! 1. **`RetroAchievements` Console 45 layout** (official `rcheevos` `v12.5.0`
 //!    contract \[1]\[2]). `$000000..=$00007F` holds 128 zero bytes of
 //!    compatibility padding so system memory starts at `$000080`. Each CP1610
 //!    word address `w` in `$0000..=$FFFF` occupies four little-endian bytes at
