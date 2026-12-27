@@ -170,103 +170,45 @@ fn single_bit_memory_immediate_and_pc_relative_forms_follow_byte_rules() {
 }
 
 #[test]
-fn bitfield_register_all_eight_ops_cover_wrap_flags_and_bfffo_zero() {
+fn bitfield_register_wrap_and_flags_cover_all_ops() {
+    let ext = |reg| bf_word(reg, false, 28, false, 8);
     let cases: [(u16, u16, u32, u32, u32, u32, u16); 8] = [
         // (opcode, ext, d2_in, d4_in, d2_out, d3_out, flags)
         // BFEXTU D2{28:8},D3 -> 0xaf with N=1 even though bit 31 of D3 is 0
-        (
-            0xe9c2,
-            bf_word(3, false, 28, false, 8),
-            0xf000_000a,
-            0,
-            0xf000_000a,
-            0x0000_00af,
-            N,
-        ),
+        (0xe9c2, ext(3), 0xf000_000a, 0, 0xf000_000a, 0x0000_00af, N),
         // BFEXTS D2{28:8},D3 -> sign-extended 0xffffffaf, N=1
-        (
-            0xebc2,
-            bf_word(3, false, 28, false, 8),
-            0xf000_000a,
-            0,
-            0xf000_000a,
-            0xffff_ffaf,
-            N,
-        ),
+        (0xebc2, ext(3), 0xf000_000a, 0, 0xf000_000a, 0xffff_ffaf, N),
         // BFTST D2{28:8} -> leaves D2 intact, N=1
-        (
-            0xe8c2,
-            bf_word(0, false, 28, false, 8),
-            0xf000_000a,
-            0,
-            0xf000_000a,
-            0,
-            N,
-        ),
+        (0xe8c2, ext(0), 0xf000_000a, 0, 0xf000_000a, 0, N),
         // BFCHG D2{28:8} -> tests old 0xaf (N=1), flips to 0x50 -> D2 = 0x0000_0005
-        (
-            0xeac2,
-            bf_word(0, false, 28, false, 8),
-            0xf000_000a,
-            0,
-            0x0000_0005,
-            0,
-            N,
-        ),
+        (0xeac2, ext(0), 0xf000_000a, 0, 0x0000_0005, 0, N),
         // BFCLR D2{28:8} -> tests old 0x50 (N=0,Z=0), clears -> D2 = 0
-        (
-            0xecc2,
-            bf_word(0, false, 28, false, 8),
-            0x0000_0005,
-            0,
-            0,
-            0,
-            0,
-        ),
+        (0xecc2, ext(0), 0x0000_0005, 0, 0, 0, 0),
         // BFSET D2{28:8} -> tests old 0 (Z=1), sets -> D2 = 0xf000_000f
-        (
-            0xeec2,
-            bf_word(0, false, 28, false, 8),
-            0,
-            0,
-            0xf000_000f,
-            0,
-            Z,
-        ),
+        (0xeec2, ext(0), 0, 0, 0xf000_000f, 0, Z),
         // BFINS D4,D2{28:8} with D4 = 0xffff_ff00 -> inserted 8 bits are 0 -> Z=1
-        (
-            0xefc2,
-            bf_word(4, false, 28, false, 8),
-            0xf000_000f,
-            0xffff_ff00,
-            0,
-            0,
-            Z,
-        ),
+        (0xefc2, ext(4), 0xf000_000f, 0xffff_ff00, 0, 0, Z),
         // BFINS D4,D2{28:8} with D4 = 0x0000_0081 -> inserted 8 bits have MSB=1 -> N=1
-        (
-            0xefc2,
-            bf_word(4, false, 28, false, 8),
-            0,
-            0x0000_0081,
-            0x1000_0008,
-            0,
-            N,
-        ),
+        (0xefc2, ext(4), 0, 0x0000_0081, 0x1000_0008, 0, N),
     ];
     for extend in [0, X] {
-        for (op, ext, d2_in, d4_in, d2_out, d3_out, flags) in cases {
+        for (op, field_word, d2_in, d4_in, d2_out, d3_out, flags) in cases {
             let mut cpu = Cpu::new(0x1000);
             cpu.registers.d[2] = d2_in;
             cpu.registers.d[4] = d4_in;
             cpu.registers.set_ccr(extend | N | Z | V | C);
-            assert!(program(&mut cpu, &mut Memory::new(), &[op, ext], Port::Long).is_empty());
+            assert!(
+                program(&mut cpu, &mut Memory::new(), &[op, field_word], Port::Long).is_empty()
+            );
             assert_eq!(cpu.registers.d[2], d2_out, "{op:#06x}");
             assert_eq!(cpu.registers.d[3], d3_out, "{op:#06x}");
             assert_eq!(cpu.registers.sr, 0x2700 | extend | flags, "{op:#06x}");
         }
     }
+}
 
+#[test]
+fn bitfield_register_bfffo_handles_zero_fields_and_unmasked_offsets() {
     // BFFFO on Dn: all-zero scan returns offset + width; unmasked 32-bit register offsets
     // (negative and wrapping u32::MAX) and width register 0 / 0xffff_ffe0 -> 32.
     for (value, offset, width_reg, expected, flags) in [
