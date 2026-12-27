@@ -71,6 +71,7 @@ extern crate alloc;
 pub const BEHAVIOUR_EPOCH: u16 = 1;
 
 pub mod board;
+pub mod debug;
 pub mod disk;
 pub mod machine;
 pub mod output;
@@ -81,15 +82,20 @@ pub mod step;
 mod video;
 
 pub use board::Launch;
+pub use debug::{AccessEvent, DebugObserver, RunDebugStop};
 pub use disk::Disk;
 pub use machine::Machine;
 pub use output::{FIELD_CODES, FIELD_ROWS, FieldTarget};
-pub use run::{Marty, MartyExt, PowerOnError};
+pub use run::{Marty, MartyDebugRun, MartyExt, PowerOnError};
 pub use top_floppy::{FloppyImage, ImageError};
+pub use top_i386::{
+    Cpu, Event as CpuEvent, Mode as CpuMode, Purpose, Registers as CpuRegisters, Seg, Segment,
+    disassemble, regs as cpu_regs, translate::PeekTranslation,
+};
 pub use top_marty::{
     MACHINE_TAG,
     firmware::{CONSOLE, Firmware, Part},
-    map::{BACKUP_RAM_SIZE, SETTINGS_RAM_SIZE},
+    map::{BACKUP_RAM_SIZE, MAIN_RAM_SIZE, SETTINGS_RAM_SIZE},
     memory::{Battery, Roms},
     pad::{Buttons, Mouse, Unit},
     rtc::{Kept, KeptClock, Start},

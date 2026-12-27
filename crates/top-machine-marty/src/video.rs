@@ -191,6 +191,20 @@ impl Video {
         debug_assert!(self.line_end.is_none_or(|end| end > now));
     }
 
+    /// Read a port at `now` without side effects. Does not clear the digital
+    /// palette write latch on port `044Ch`.
+    #[must_use]
+    pub fn peek_port(&self, port: u16, now: u64) -> u8 {
+        match port {
+            0x0440..=0x0443 => self.crtc.read(port, now),
+            0x044c => u8::from(self.output.digital_written()) << 7 | self.sprites.status(),
+            0x0450..=0x0452 => self.sprites.read(port),
+            0x0458..=0x045b => self.mask.read_port(port),
+            0xfda0 => Beam::at(now).sync_status(),
+            _ => self.output.read(port),
+        }
+    }
+
     /// Read a port at `now`. The caller has called [`Self::run`].
     pub fn read_port(&mut self, port: u16, now: u64) -> u8 {
         match port {

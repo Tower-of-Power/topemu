@@ -130,6 +130,12 @@ impl Output {
         self.readback
     }
 
+    /// Read bit 7 of port `044Ch` without clearing it.
+    #[must_use]
+    pub const fn digital_written(&self) -> bool {
+        self.digital_written
+    }
+
     /// Bit 7 of port `044Ch`: whether the digital palette was written since the
     /// last call.
     pub fn take_digital_written(&mut self) -> bool {

@@ -11,7 +11,7 @@ use core::num::NonZeroU64;
 
 use top_core::{
     Play, Slot, System, av,
-    marty::{Launch, Machine, Marty, MartyExt},
+    marty::{Launch, Machine, Marty, MartyDebugRun, MartyExt},
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
@@ -30,6 +30,9 @@ use crate::{
     system::{SAMPLE_RATE, cd_outcome, stopped},
 };
 
+mod debug;
+#[cfg(test)]
+mod debug_tests;
 mod input;
 mod present;
 mod saves;
@@ -60,7 +63,7 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 const PCM_RATE: Ratio = ratio(SAMPLE_RATE as u64, 1);
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -85,6 +88,7 @@ pub struct MartySession {
     /// None after stepping back across a date write.
     date_writes: Option<u64>,
     detached_clock: Option<ConfirmedClock>,
+    debugger: debug::MartyDebugger,
     info: CoreInfo,
 }
 
@@ -113,6 +117,7 @@ impl MartySession {
             clock_offset: 0,
             date_writes: Some(system.machine().clock().date_writes()),
             detached_clock: None,
+            debugger: debug::MartyDebugger::new(),
             saves,
             system,
             instance,
@@ -176,15 +181,40 @@ impl MartySession {
         pcm.frames.clear();
         pcm.complete = true;
         let (mut writer, painter) = self.picture.begin();
-        let outcome = self.system.run_marty_with_output(
-            &mut Play,
-            field.target,
-            &mut self.recovery,
-            &mut av::AvSink {
-                video: &mut writer,
-                audio: pcm,
-            },
-        );
+        let outcome = if self.debugger.is_active() {
+            let mut observer = debug::RunObserver::new(&mut self.debugger, self.system.machine());
+            let run = self.system.run_marty_debug(
+                &mut Play,
+                field.target,
+                &mut self.recovery,
+                &mut av::AvSink {
+                    video: &mut writer,
+                    audio: pcm,
+                },
+                &mut observer,
+            );
+            match run {
+                MartyDebugRun::Done(outcome) => outcome,
+                MartyDebugRun::StoppedAt(cut) => {
+                    self.picture.clear();
+                    self.digests = None;
+                    let reason = observer
+                        .finish(cut, field.target)
+                        .unwrap_or_else(|| stopped(cut, field.target));
+                    return Err(reason);
+                }
+            }
+        } else {
+            self.system.run_marty_with_output(
+                &mut Play,
+                field.target,
+                &mut self.recovery,
+                &mut av::AvSink {
+                    video: &mut writer,
+                    audio: pcm,
+                },
+            )
+        };
         let cut = self.system.cut();
         cd_outcome(outcome, cut, field.target, av::SourceId::MartyVideo as u8)?;
         let Some(captured) = self.system.marty_finish_field(field, writer) else {
@@ -207,6 +237,7 @@ impl MartySession {
     fn after_restore(&mut self) {
         self.picture.clear();
         self.digests = None;
+        self.debugger.after_restore();
     }
 
     /// Encode the machine for a file.
@@ -420,7 +451,7 @@ impl CoreSession for MartySession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

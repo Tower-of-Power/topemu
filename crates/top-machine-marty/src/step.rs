@@ -374,6 +374,12 @@ impl<P: Processor> Steps<P> {
         }
     }
 
+    /// Whether a step is currently open (partially executed across cuts).
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.state.open
+    }
+
     /// Tick at which the board looks at what waits for the processor. None
     /// while a step is open: the board has looked already.
     #[must_use]

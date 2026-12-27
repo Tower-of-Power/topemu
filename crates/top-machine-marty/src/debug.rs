@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Side-effect-free inspection and observed execution for the Marty debugger.
+//!
+//! Peek methods never advance time, modify the TLB, update page-table accessed
+//! or dirty bits, or clear interrupt/status latches.
+//!
+//! [`Machine::run_observed`] runs the exact same step and board schedule as
+//! [`Machine::run`], adding optional pre-step, bus-access, and post-step
+//! callbacks without altering guest timing or savestate layout.
+
+use top_i386::regs::ADDRESS_MASK;
+use top_i386::translate::{PeekTranslation, peek_translate};
+use top_i386::{Cpu, Event, Purpose};
+use top_marty::map::Region;
+use top_marty::port::{self, Device};
+use top_marty::sound;
+use top_marty::timers;
+use top_marty::video::access;
+
+use crate::board::{Cycles, Sink};
+use crate::machine::{Fault, Machine, Stopped};
+use crate::processor::Access;
+use crate::step::{Board as StepBoard, Progress};
+
+/// One completed bus cycle reported to a [`DebugObserver`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessEvent {
+    Read {
+        address: u32,
+        word: bool,
+        value: u16,
+        purpose: Purpose,
+        at: u64,
+    },
+    Write {
+        address: u32,
+        word: bool,
+        value: u16,
+        purpose: Purpose,
+        at: u64,
+    },
+    PortIn {
+        port: u16,
+        word: bool,
+        value: u16,
+        at: u64,
+    },
+    PortOut {
+        port: u16,
+        word: bool,
+        value: u16,
+        at: u64,
+    },
+}
+
+/// Callback sink for [`Machine::run_observed`].
+pub trait DebugObserver {
+    /// Whether [`Self::before_step`] needs the side-effect-free physical
+    /// address of `CS:EIP` (translated through the TLB and page tables when
+    /// paging is enabled).
+    fn wants_physical_pc(&self) -> bool {
+        false
+    }
+
+    /// Whether [`Self::refresh_translations`] should be called before each step
+    /// to resolve linear/segmented data watchpoints under paging.
+    fn wants_linear_translations(&self) -> bool {
+        false
+    }
+
+    /// Called before each step when [`Self::wants_linear_translations`] is true.
+    fn refresh_translations(&mut self, _translate: impl Fn(u32) -> Option<u32>) {}
+
+    /// Called at each instruction boundary before the step executes. Return
+    /// `true` to stop at `boundary` before executing the instruction.
+    fn before_step(&mut self, _cpu: &Cpu, _boundary: u64, _physical_pc: Option<u32>) -> bool {
+        false
+    }
+
+    /// Called after each new bus access reaches the board (never for replayed
+    /// accesses of an open step). Return `true` to stop once the step finishes.
+    fn on_access(&mut self, _event: AccessEvent) -> bool {
+        false
+    }
+
+    /// Called after a step completes. Return `true` to stop at `boundary`.
+    fn after_step(&mut self, _cpu: &Cpu, _event: Event, _boundary: u64) -> bool {
+        false
+    }
+}
+
+/// Reason [`Machine::run_observed`] returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunDebugStop {
+    /// Reached the exclusive target tick without an observer stop.
+    Target,
+    /// Stopped because the observer requested a break at [`Machine::time`].
+    Observer,
+}
+
+struct ObservedCycles<'a, S, O> {
+    inner: Cycles<'a, S>,
+    observer: &'a mut O,
+    access_hit: bool,
+}
+
+impl<S: Sink, O: DebugObserver> StepBoard<Access> for ObservedCycles<'_, S, O> {
+    fn grant(&mut self, access: Access, at: u64, target: u64) -> Option<u64> {
+        self.inner.grant(access, at, target)
+    }
+
+    fn call(&mut self, access: Access, at: u64) -> crate::step::Answer {
+        let answer = self.inner.call(access, at);
+        let event = match access {
+            Access::Read {
+                address,
+                word,
+                purpose,
+            } => Some(AccessEvent::Read {
+                address,
+                word,
+                value: answer.value,
+                purpose,
+                at,
+            }),
+            Access::Write {
+                address,
+                value,
+                word,
+                purpose,
+            } => Some(AccessEvent::Write {
+                address,
+                word,
+                value,
+                purpose,
+                at,
+            }),
+            Access::PortIn { port, word } => Some(AccessEvent::PortIn {
+                port: port as u16,
+                word,
+                value: answer.value,
+                at,
+            }),
+            Access::PortOut { port, value, word } => Some(AccessEvent::PortOut {
+                port: port as u16,
+                word,
+                value,
+                at,
+            }),
+            Access::Hold { .. } | Access::Acknowledge { .. } => None,
+        };
+        if let Some(event) = event {
+            self.access_hit |= self.observer.on_access(event);
+        }
+        answer
+    }
+}
+
+impl Machine {
+    /// Last grid tick seen by the board devices.
+    const fn board_now(&self) -> u64 {
+        self.reached.saturating_sub(1)
+    }
+
+    /// Whether the current cut falls inside an open (partially executed) step.
+    #[must_use]
+    pub const fn is_open_step(&self) -> bool {
+        self.steps.is_open()
+    }
+
+    /// Console main RAM (2 MiB).
+    #[must_use]
+    pub fn main_ram(&self) -> &[u8] {
+        self.board.memory.volatile()[0].bytes()
+    }
+
+    /// Sprite RAM (128 KiB).
+    #[must_use]
+    pub fn sprite_ram(&self) -> &[u8] {
+        self.board.memory.volatile()[1].bytes()
+    }
+
+    /// Battery-backed settings RAM (8 KiB).
+    #[must_use]
+    pub fn settings_ram(&self) -> &[u8] {
+        self.board.memory.battery_backed()[0].bytes()
+    }
+
+    /// Battery-backed backup RAM (24 KiB).
+    #[must_use]
+    pub fn backup_ram(&self) -> &[u8] {
+        self.board.memory.battery_backed()[1].bytes()
+    }
+
+    /// Video memory (512 KiB).
+    #[must_use]
+    pub fn vram(&self) -> &[u8] {
+        self.board.video.vram.bytes()
+    }
+
+    /// PCM wave memory (64 KiB).
+    #[must_use]
+    pub fn wave_ram(&self) -> &[u8] {
+        self.board.pcm.wave().bytes()
+    }
+
+    /// Read the FM-R text/kanji/buzzer register at an offset from `CFF80h`
+    /// without side effects.
+    fn peek_text_register(&self, offset: u16) -> u8 {
+        let board = &self.board;
+        let readback = board.video.output.readback();
+        match offset {
+            0x14..=0x17 | 0x19 | 0x1c..=0x1e => board.memory.peek_font_register(offset, readback),
+            0x18 => board.channels.peek(timers::BUZZER_SWITCH),
+            // Quirk 91.
+            0x20 => 0,
+            _ => board
+                .video
+                .planes
+                .read_register(offset, self.board_now(), readback),
+        }
+    }
+
+    /// Side-effect-free read of a byte on the 24-bit physical address bus.
+    #[must_use]
+    pub fn peek_memory(&self, address: u32) -> u8 {
+        let address = address & ADDRESS_MASK;
+        let board = &self.board;
+        board
+            .memory
+            .peek_byte(address, |location| match location.region {
+                Region::VramPlanes => {
+                    board
+                        .video
+                        .planes
+                        .read(&board.video.vram, location.offset, false) as u8
+                }
+                Region::IcCard => board.card.read(location.offset, false, None) as u8,
+                Region::WaveRam => board.pcm.read_wave(location.offset as u16),
+                Region::TextRegisters => self.peek_text_register(location.offset as u16),
+                _ => access::locate(location).map_or(0xff, |place| {
+                    access::read(&board.video.vram, place, false) as u8
+                }),
+            })
+    }
+
+    /// Side-effect-free read of a 16-bit I/O port.
+    #[must_use]
+    pub fn peek_port(&self, port: u16) -> u8 {
+        let board = &self.board;
+        let now = self.board_now();
+        match port::decode(port) {
+            Device::PicMaster | Device::PicSlave => board.interrupts.peek(port),
+            Device::FreeRunCounter => timers::free_run(port, now),
+            Device::Wait => timers::WAIT_READ,
+            Device::Rtc => board.rtc.read(port),
+            // Quirk 91.
+            Device::Resolution => 0xfe,
+            Device::Video | Device::Sprite | Device::Palette => board.video.peek_port(port, now),
+            Device::IcCard => board.card.peek_port(port, None),
+            Device::Pad => board.pads.read(port),
+            Device::VideoInterrupt if port == 0x05c8 => board.memory.peek_text_written(),
+            Device::VideoInterrupt => 0xff,
+            Device::TextRegisters => self.peek_text_register(port::text_register(port)),
+            Device::TimerLow | Device::TimerHigh | Device::TimerControl => {
+                board.channels.peek(port)
+            }
+            Device::IntervalTimer => board.interval.peek(port),
+            Device::Dma => board.dma.peek(port),
+            Device::Floppy => board.floppy.peek(port),
+            Device::Cd => board.cd.peek(port),
+            Device::Sound => match port {
+                0x04d8..=0x04de => board.fm.peek(port),
+                0x04e9 => sound::cause(&board.fm, &board.pcm),
+                0x04ea | 0x04eb | 0x04f0..=0x04f8 => board.pcm.peek(port),
+                _ => board.mixer.peek(port),
+            },
+            Device::Keyboard => board.keyboard.peek(port),
+            Device::Reset
+            | Device::Capability
+            | Device::MachineId
+            | Device::SerialId
+            | Device::Mapping
+            | Device::Latch
+            | Device::Expansion
+            | Device::SettingsRam
+            | Device::Open => board.system.peek(port, now, &board.memory).unwrap_or(0xff),
+        }
+    }
+
+    /// Translate a 32-bit linear address without side effects, masking any
+    /// resulting physical address to the 24-bit 80386SX bus.
+    #[must_use]
+    pub fn peek_translate(&self, linear: u32) -> PeekTranslation {
+        let mut translated = peek_translate(
+            &self.processor().registers,
+            self.processor().tlb(),
+            linear,
+            |at| {
+                let mut bytes = [0u8; 4];
+                for (index, byte) in bytes.iter_mut().enumerate() {
+                    *byte = self.peek_memory(at.wrapping_add(index as u32));
+                }
+                u32::from_le_bytes(bytes)
+            },
+        );
+        translated.physical = translated.physical.map(|addr| addr & ADDRESS_MASK);
+        translated
+    }
+
+    /// Side-effect-free read of a byte at a 32-bit linear address.
+    #[must_use]
+    pub fn peek_linear(&self, linear: u32) -> Option<u8> {
+        let physical = self.peek_translate(linear).physical?;
+        Some(self.peek_memory(physical))
+    }
+
+    /// Run until `target` or until `observer` requests a stop. Returns the
+    /// reason the run ended.
+    ///
+    /// # Errors
+    /// The machine hit a missing processor feature or an emulator defect.
+    pub fn run_observed(
+        &mut self,
+        target: u64,
+        sink: &mut impl Sink,
+        observer: &mut impl DebugObserver,
+    ) -> Result<(RunDebugStop, u64), Stopped> {
+        let mut completed = 0;
+        if target <= self.reached {
+            return Ok((RunDebugStop::Target, completed));
+        }
+        while self
+            .steps
+            .boundary()
+            .is_none_or(|boundary| boundary < target)
+        {
+            if let Some(boundary) = self.steps.boundary() {
+                let physical_pc = observer.wants_physical_pc().then(|| {
+                    let r = &self.steps.processor().registers;
+                    let linear = r.seg[top_i386::Seg::Cs as usize].base.wrapping_add(r.eip);
+                    self.peek_translate(linear).physical
+                });
+                if observer.before_step(self.steps.processor(), boundary, physical_pc.flatten()) {
+                    if boundary > self.reached {
+                        self.board.finish(boundary - 1, sink);
+                        self.reached = boundary;
+                    }
+                    return Ok((RunDebugStop::Observer, completed));
+                }
+                if observer.wants_linear_translations() {
+                    observer.refresh_translations(|linear| self.peek_translate(linear).physical);
+                }
+            }
+            let at = self.steps.boundary().unwrap_or(0).max(self.reached);
+            let stopped = |fault| Stopped { at, fault };
+            let level = self
+                .steps
+                .boundary()
+                .is_some_and(|boundary| self.look(boundary, sink));
+            let mut cycles = ObservedCycles {
+                inner: Cycles {
+                    board: &mut self.board,
+                    sink,
+                },
+                observer,
+                access_hit: false,
+            };
+            let progress = self.steps.run(level, self.reached, target, &mut cycles);
+            let access_hit = cycles.access_hit;
+            match progress.map_err(|defect| stopped(Fault::Defect(defect)))? {
+                Progress::Open => break,
+                Progress::Complete(event) => {
+                    completed += 1;
+                    match event {
+                        Event::Instruction | Event::Interrupt(_) => {}
+                        Event::Halted => {
+                            self.steps.rest_until(self.board.wake().min(target));
+                        }
+                        Event::Shutdown => self.board.shut_down(),
+                        Event::Missing(feature) => {
+                            return Err(stopped(Fault::Missing(feature)));
+                        }
+                    }
+                    let step_hit =
+                        observer.after_step(self.steps.processor(), event, self.step_start());
+                    if access_hit || step_hit {
+                        let stop_at = self.steps.boundary().unwrap_or(target).min(target);
+                        if stop_at > self.reached {
+                            self.board.finish(stop_at - 1, sink);
+                            self.reached = stop_at;
+                        }
+                        return Ok((RunDebugStop::Observer, completed));
+                    }
+                }
+            }
+        }
+        self.board.finish(target - 1, sink);
+        self.reached = target;
+        Ok((RunDebugStop::Target, completed))
+    }
+}

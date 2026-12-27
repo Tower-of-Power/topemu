@@ -245,6 +245,42 @@ impl Cpu {
             && self.queue.valid()
     }
 
+    /// Whether the processor is halted waiting for an interrupt.
+    #[must_use]
+    pub const fn is_halted(&self) -> bool {
+        matches!(self.activity, Activity::Halted)
+    }
+
+    /// Whether the processor is in shutdown waiting for reset or NMI.
+    #[must_use]
+    pub const fn is_shutdown(&self) -> bool {
+        matches!(self.activity, Activity::Shutdown)
+    }
+
+    /// Whether an edge on the non-maskable interrupt input is pending.
+    #[must_use]
+    pub const fn nmi_pending(&self) -> bool {
+        self.nmi
+    }
+
+    /// Whether a non-maskable interrupt handler is currently active.
+    #[must_use]
+    pub const fn in_nmi(&self) -> bool {
+        self.in_nmi
+    }
+
+    /// Pending `DR6` cause bits of a debug trap queued for the next boundary.
+    #[must_use]
+    pub const fn trap_pending(&self) -> u32 {
+        self.trap
+    }
+
+    /// The translation cache, for side-effect-free inspection.
+    #[must_use]
+    pub const fn tlb(&self) -> &Tlb {
+        &self.tlb
+    }
+
     /// A rising edge on the non-maskable interrupt input.
     pub const fn nmi(&mut self) {
         self.nmi = true;

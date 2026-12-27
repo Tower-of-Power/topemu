@@ -109,6 +109,8 @@ fn a_probe_without_the_extension_is_unsupported() {
     let probe: &mut dyn Probe = &mut Bare;
     assert!(probe.jag_ext().is_none());
     assert!(probe.jag_ext_mut().is_none());
+    assert!(probe.marty_ext().is_none());
+    assert!(probe.marty_ext_mut().is_none());
     assert!(probe.wswan_ext().is_none());
     assert!(probe.wswan_ext_mut().is_none());
     assert!(probe.test_double_ext().is_none());

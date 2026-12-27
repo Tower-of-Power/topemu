@@ -1,0 +1,631 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Debugger extension of the Fujitsu FM Towns Marty family.
+//!
+//! Covers DBG1 (processor view, operating mode, hidden segment caches, debug
+//! registers, side-effect-free linear-to-physical translation, segmented/linear/
+//! physical breakpoints and memory/port watchpoints).
+//!
+//! All snapshot views and address translations are pure reads at the current
+//! cut: they never advance time, modify the TLB, update page-table accessed or
+//! dirty bits, clear interrupt/status latches, or touch guest RAM.
+
+use alloc::vec::Vec;
+
+use crate::{AddressSpace, DebugError, Probe, RuleId, SourceId};
+
+/// Processor source identifier of the Intel 80386SX.
+pub const MARTY_CPU: SourceId = SourceId(0);
+
+/// 24-bit physical address bus (`0x00_0000..=0xFF_FFFF`, 16 MiB).
+pub const MARTY_BUS: AddressSpace = AddressSpace(0);
+/// Console main RAM (2 MiB).
+pub const MARTY_MAIN_RAM: AddressSpace = AddressSpace(1);
+/// Video memory (512 KiB).
+pub const MARTY_VRAM: AddressSpace = AddressSpace(2);
+/// Sprite RAM (128 KiB).
+pub const MARTY_SPRITE_RAM: AddressSpace = AddressSpace(3);
+/// Battery-backed settings RAM (8 KiB).
+pub const MARTY_SETTINGS_RAM: AddressSpace = AddressSpace(4);
+/// Battery-backed backup RAM (24 KiB).
+pub const MARTY_BACKUP_RAM: AddressSpace = AddressSpace(5);
+/// PCM wave RAM (64 KiB).
+pub const MARTY_WAVE_RAM: AddressSpace = AddressSpace(6);
+/// Side-effect-free 16-bit I/O port space (`0x0000..=0xFFFF`).
+pub const MARTY_PORTS: AddressSpace = AddressSpace(7);
+/// 32-bit linear address space resolved without mutating the TLB or page tables.
+pub const MARTY_LINEAR: AddressSpace = AddressSpace(8);
+
+/// 24-bit physical address mask of the 80386SX bus.
+pub const MARTY_PHYSICAL_MASK: u32 = 0x00FF_FFFF;
+/// Bytes in the 24-bit physical address space.
+pub const MARTY_BUS_BYTES: u64 = 0x0100_0000;
+/// Number of 16-bit I/O ports (`0x0000..=0xFFFF`).
+pub const MARTY_PORT_COUNT: u64 = 0x1_0000;
+
+/// Compute a 32-bit linear address from a segment base and offset.
+#[must_use]
+pub const fn marty_linear_address(base: u32, offset: u32) -> u32 {
+    base.wrapping_add(offset)
+}
+
+/// Mask a physical address to the 24-bit 80386SX bus.
+#[must_use]
+pub const fn marty_physical_mask(address: u32) -> u32 {
+    address & MARTY_PHYSICAL_MASK
+}
+
+/// Operating mode of the 80386SX processor.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MartyCpuMode {
+    /// Real address mode (`CR0.PE == 0`).
+    #[default]
+    Real,
+    /// Protected mode (`CR0.PE == 1`, `EFLAGS.VM == 0`).
+    Protected,
+    /// Virtual 8086 mode (`CR0.PE == 1`, `EFLAGS.VM == 1`).
+    Virtual8086,
+}
+
+impl MartyCpuMode {
+    /// Short lowercase display name for debugger readouts.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Real => "real",
+            Self::Protected => "protected",
+            Self::Virtual8086 => "v8086",
+        }
+    }
+}
+
+/// Visible selector and hidden descriptor cache of one 80386SX segment register.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MartySegmentView {
+    pub selector: u16,
+    pub base: u32,
+    pub limit: u32,
+    pub access: u8,
+    /// D/B bit: 32-bit default operand/address size for code, `ESP` for stack.
+    pub big: bool,
+}
+
+impl MartySegmentView {
+    /// Present bit (access bit 7).
+    #[must_use]
+    pub const fn present(self) -> bool {
+        self.access & 0x80 != 0
+    }
+
+    /// Descriptor privilege level (access bits 6..=5).
+    #[must_use]
+    pub const fn dpl(self) -> u8 {
+        (self.access >> 5) & 3
+    }
+
+    /// Non-system descriptor bit (access bit 4).
+    #[must_use]
+    pub const fn is_code_or_data(self) -> bool {
+        self.access & 0x10 != 0
+    }
+
+    /// Code segment bit (access bit 3) for non-system descriptors.
+    #[must_use]
+    pub const fn is_code(self) -> bool {
+        self.is_code_or_data() && (self.access & 0x08 != 0)
+    }
+
+    /// Conforming bit (code) or expand-down bit (data), access bit 2.
+    #[must_use]
+    pub const fn is_conforming_or_expand_down(self) -> bool {
+        self.is_code_or_data() && (self.access & 0x04 != 0)
+    }
+
+    /// Readable (code) or writable (data) bit, access bit 1.
+    #[must_use]
+    pub const fn is_readable_or_writable(self) -> bool {
+        self.is_code_or_data() && (self.access & 0x02 != 0)
+    }
+
+    /// Accessed bit (access bit 0) for non-system descriptors.
+    #[must_use]
+    pub const fn is_accessed(self) -> bool {
+        self.is_code_or_data() && (self.access & 0x01 != 0)
+    }
+
+    /// Table indicator in the visible selector (bit 2: 0 = GDT, 1 = LDT).
+    #[must_use]
+    pub const fn selector_is_ldt(self) -> bool {
+        self.selector & 0x04 != 0
+    }
+
+    /// Requested privilege level in the visible selector (bits 1..=0).
+    #[must_use]
+    pub const fn selector_rpl(self) -> u8 {
+        (self.selector & 3) as u8
+    }
+
+    /// Linear address of `offset` relative to this segment's cached base.
+    #[must_use]
+    pub const fn linear(self, offset: u32) -> u32 {
+        marty_linear_address(self.base, offset)
+    }
+}
+
+/// Linear base and byte limit of `GDTR` or `IDTR`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MartyTableRegisterView {
+    pub base: u32,
+    pub limit: u16,
+}
+
+/// Hardware debug breakpoint condition encoded in `DR7` (`R/W0..R/W3`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MartyHwBreakpointKind {
+    /// Instruction execution only (`00b`).
+    #[default]
+    Execute,
+    /// Data write only (`01b`).
+    Write,
+    /// Reserved / never matches (`10b`).
+    Reserved,
+    /// Data read or write (`11b`).
+    ReadWrite,
+}
+
+/// Decoded view of one hardware breakpoint slot (`DR0..DR3` + `DR7` fields).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MartyHwBreakpointView {
+    pub slot: u8,
+    pub address: u32,
+    pub local_enable: bool,
+    pub global_enable: bool,
+    pub kind: MartyHwBreakpointKind,
+    /// Match width in bytes: `1`, `2`, or `4`.
+    pub length_bytes: u8,
+}
+
+impl MartyHwBreakpointView {
+    /// Whether either the local (`L`) or global (`G`) enable bit is set.
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        self.local_enable || self.global_enable
+    }
+}
+
+/// Hardware debug registers (`DR0..DR3`, `DR6`, `DR7`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MartyDebugRegsView {
+    pub dr: [u32; 4],
+    pub dr6: u32,
+    pub dr7: u32,
+}
+
+impl MartyDebugRegsView {
+    /// Decode one hardware breakpoint slot (`0..4`).
+    #[must_use]
+    pub const fn breakpoint(self, slot: usize) -> Option<MartyHwBreakpointView> {
+        if slot >= 4 {
+            return None;
+        }
+        let enable_bits = (self.dr7 >> (2 * slot)) & 3;
+        let control = (self.dr7 >> (16 + 4 * slot)) & 0x0F;
+        let kind = match control & 3 {
+            0 => MartyHwBreakpointKind::Execute,
+            1 => MartyHwBreakpointKind::Write,
+            2 => MartyHwBreakpointKind::Reserved,
+            _ => MartyHwBreakpointKind::ReadWrite,
+        };
+        let length_bytes = match (control >> 2) & 3 {
+            0 => 1,
+            1 => 2,
+            2 => 1, // Reserved on 386; treated as 1 byte (U-4736).
+            _ => 4,
+        };
+        Some(MartyHwBreakpointView {
+            slot: slot as u8,
+            address: self.dr[slot],
+            local_enable: enable_bits & 1 != 0,
+            global_enable: enable_bits & 2 != 0,
+            kind,
+            length_bytes,
+        })
+    }
+
+    /// Local exact data breakpoint enable (`DR7.LE`, bit 8).
+    #[must_use]
+    pub const fn local_exact(self) -> bool {
+        self.dr7 & (1 << 8) != 0
+    }
+
+    /// Global exact data breakpoint enable (`DR7.GE`, bit 9).
+    #[must_use]
+    pub const fn global_exact(self) -> bool {
+        self.dr7 & (1 << 9) != 0
+    }
+
+    /// General detect (`DR7.GD`, bit 13).
+    #[must_use]
+    pub const fn general_detect(self) -> bool {
+        self.dr7 & (1 << 13) != 0
+    }
+}
+
+/// Complete 80386SX processor snapshot at the current cut.
+#[allow(clippy::struct_excessive_bools)] // Independent 80386SX status flags.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MartyCpuView {
+    pub eax: u32,
+    pub ecx: u32,
+    pub edx: u32,
+    pub ebx: u32,
+    pub esp: u32,
+    pub ebp: u32,
+    pub esi: u32,
+    pub edi: u32,
+    pub eip: u32,
+    pub eflags: u32,
+    pub mode: MartyCpuMode,
+    pub cpl: u8,
+    pub iopl: u8,
+    pub paging: bool,
+    pub es: MartySegmentView,
+    pub cs: MartySegmentView,
+    pub ss: MartySegmentView,
+    pub ds: MartySegmentView,
+    pub fs: MartySegmentView,
+    pub gs: MartySegmentView,
+    pub ldtr: MartySegmentView,
+    pub tr: MartySegmentView,
+    pub gdtr: MartyTableRegisterView,
+    pub idtr: MartyTableRegisterView,
+    pub cr0: u32,
+    pub cr2: u32,
+    pub cr3: u32,
+    pub debug: MartyDebugRegsView,
+    pub tr6: u32,
+    pub tr7: u32,
+    /// Linear address of `CS:EIP` (`cs.base + eip`).
+    pub linear_pc: u32,
+    /// 24-bit physical address of `CS:EIP`, or `None` when paging is enabled
+    /// and the page is not present.
+    pub physical_pc: Option<u32>,
+    pub halted: bool,
+    pub shutdown: bool,
+    pub nmi_pending: bool,
+    pub in_nmi: bool,
+    /// True when the cut sits inside an open (partially executed) instruction.
+    pub open_step: bool,
+    /// Pending `DR6` bits of a debug trap queued for the next boundary.
+    pub trap_pending: u32,
+    /// Machine grid tick at this cut.
+    pub tick: u64,
+}
+
+impl MartyCpuView {
+    /// Visible `(CS, EIP)` program counter pair.
+    #[must_use]
+    pub const fn cs_eip(&self) -> (u16, u32) {
+        (self.cs.selector, self.eip)
+    }
+
+    /// True when the code segment uses 32-bit default operand and address size.
+    #[must_use]
+    pub const fn code_is_32bit(&self) -> bool {
+        self.cs.big
+    }
+}
+
+/// Side-effect-free translation of one linear address at the current cut.
+#[allow(clippy::struct_excessive_bools)] // Independent page-table attribute flags.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MartyTranslationView {
+    pub linear: u32,
+    /// 24-bit physical address on the SX bus, or `None` if unmapped.
+    pub physical: Option<u32>,
+    pub paging_enabled: bool,
+    /// True when resolved from the processor's TLB without walking tables.
+    pub from_tlb: bool,
+    pub user_allowed: bool,
+    pub writable: bool,
+    pub dirty: bool,
+}
+
+/// Memory address form accepted by Marty debugger breakpoints and watchpoints.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MartyAddress {
+    /// Segmented address resolved against the active mode / selector cache.
+    ///
+    /// When installed while in real or virtual 8086 mode, matches linear
+    /// `(selector << 4) + offset`. In protected mode, matches `CS:offset`
+    /// (or the named segment register if cached in `ES..GS`) when the selector
+    /// matches at the boundary/access.
+    Segmented { selector: u16, offset: u32 },
+    /// 32-bit linear address (before paging).
+    Linear(u32),
+    /// 24-bit physical address on the 80386SX bus (masked with `0x00FF_FFFF`).
+    Physical(u32),
+}
+
+/// Target of an installed Marty breakpoint or port watchpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MartyWatchTarget {
+    Segmented { selector: u16, offset: u32 },
+    Linear(u32),
+    Physical(u32),
+    Port(u16),
+}
+
+/// Access kind matched by a Marty breakpoint or watchpoint.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum MartyBreakpointKind {
+    #[default]
+    Execute,
+    Read,
+    Write,
+    ReadWrite,
+}
+
+impl MartyBreakpointKind {
+    /// Whether this kind matches read accesses.
+    #[must_use]
+    pub const fn matches_read(self) -> bool {
+        matches!(self, Self::Read | Self::ReadWrite)
+    }
+
+    /// Whether this kind matches write accesses.
+    #[must_use]
+    pub const fn matches_write(self) -> bool {
+        matches!(self, Self::Write | Self::ReadWrite)
+    }
+}
+
+/// Description of one installed Marty host breakpoint or port watchpoint.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyBreakpointView {
+    pub id: RuleId,
+    pub target: MartyWatchTarget,
+    pub kind: MartyBreakpointKind,
+    /// Match length in bytes (`1`, `2`, or `4` for memory; `1` or `2` for ports).
+    pub len: u8,
+}
+
+/// Details captured when a Marty host breakpoint or port watchpoint stops execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyStopEvent {
+    pub id: RuleId,
+    pub target: MartyWatchTarget,
+    pub kind: MartyBreakpointKind,
+    /// Machine grid tick of the boundary (execute) or bus access (watchpoint).
+    pub at: u64,
+    /// Physical address or port number of the matching event.
+    pub address: u32,
+    /// Bus payload for memory/port reads and writes, or `None` for execute.
+    pub value: Option<u16>,
+    /// True when the matching bus access was 16-bit.
+    pub word: bool,
+}
+
+/// Debugger extension of the FM Towns Marty family.
+pub trait MartyProbeExt: Probe {
+    /// Full 80386SX processor snapshot including mode, hidden segment caches,
+    /// descriptor table registers, control/debug/test registers and `CS:EIP`
+    /// linear/physical addresses, read without side effects.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when the session cannot be inspected.
+    fn marty_cpu(&self) -> Result<MartyCpuView, DebugError>;
+
+    /// Side-effect-free translation of a 32-bit linear address through the
+    /// live TLB and page tables (if `CR0.PG` is set).
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when the session cannot be inspected.
+    fn marty_translate(&self, linear: u32) -> Result<MartyTranslationView, DebugError>;
+
+    /// List all installed host breakpoints and port watchpoints.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when the session cannot be inspected.
+    fn marty_breakpoints(&self) -> Result<Vec<MartyBreakpointView>, DebugError>;
+
+    /// Install a host breakpoint or memory watchpoint on a segmented, linear,
+    /// or physical address.
+    ///
+    /// # Errors
+    /// Returns `InvalidTarget` if `len` is not `1`, `2`, or `4` (or `0` for
+    /// execute breakpoints).
+    fn marty_add_breakpoint(
+        &mut self,
+        address: MartyAddress,
+        kind: MartyBreakpointKind,
+        len: u8,
+    ) -> Result<RuleId, DebugError>;
+
+    /// Install a host watchpoint on a 16-bit I/O port.
+    ///
+    /// # Errors
+    /// Returns `InvalidTarget` if `kind` is [`MartyBreakpointKind::Execute`].
+    fn marty_add_port_watch(
+        &mut self,
+        port: u16,
+        kind: MartyBreakpointKind,
+    ) -> Result<RuleId, DebugError>;
+
+    /// Remove one installed host breakpoint or port watchpoint by ID.
+    ///
+    /// # Errors
+    /// Returns `UnknownRule` when no rule with `id` exists.
+    fn marty_remove_breakpoint(&mut self, id: RuleId) -> Result<(), DebugError>;
+
+    /// Remove all installed host breakpoints and port watchpoints.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` when the session cannot be inspected.
+    fn marty_clear_breakpoints(&mut self) -> Result<(), DebugError>;
+
+    /// Last breakpoint or watchpoint hit captured on stop, if any.
+    fn marty_last_hit(&self) -> Option<MartyStopEvent>;
+}
+
+/// Debugger commands of the FM Towns Marty family.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MartyCommand {
+    /// Install a segmented, linear, or physical breakpoint or memory watchpoint.
+    AddBreakpoint {
+        address: MartyAddress,
+        kind: MartyBreakpointKind,
+        len: u8,
+    },
+    /// Install an I/O port watchpoint.
+    AddPortWatch {
+        port: u16,
+        kind: MartyBreakpointKind,
+    },
+    /// Remove a breakpoint or watchpoint by ID.
+    RemoveBreakpoint(RuleId),
+    /// Remove all breakpoints and watchpoints.
+    ClearBreakpoints,
+}
+
+impl MartyCommand {
+    /// Whether the command is admitted only at a stable pause.
+    #[must_use]
+    pub const fn requires_pause(&self) -> bool {
+        false
+    }
+
+    /// Apply the command to a session that implements the Marty extension.
+    ///
+    /// # Errors
+    /// Forwards the session's debugger admission errors.
+    pub fn apply(self, probe: &mut dyn MartyProbeExt) -> Result<(), DebugError> {
+        match self {
+            Self::AddBreakpoint { address, kind, len } => {
+                probe.marty_add_breakpoint(address, kind, len).map(|_| ())
+            }
+            Self::AddPortWatch { port, kind } => probe.marty_add_port_watch(port, kind).map(|_| ()),
+            Self::RemoveBreakpoint(id) => probe.marty_remove_breakpoint(id),
+            Self::ClearBreakpoints => probe.marty_clear_breakpoints(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marty_address_and_segment_helpers_match_386sx_rules() {
+        assert_eq!(marty_linear_address(0xFFFF_0000, 0xFFF0), 0xFFFF_FFF0);
+        assert_eq!(marty_linear_address(0xFFFF_FFF0, 0x0020), 0x0000_0010);
+        assert_eq!(marty_physical_mask(0xFFFF_FFF0), 0x00FF_FFF0);
+        assert_eq!(marty_physical_mask(0x0123_4567), 0x0023_4567);
+
+        let code = MartySegmentView {
+            selector: 0x001B,
+            base: 0x0010_0000,
+            limit: 0xFFFF,
+            access: 0xFA, // P=1, DPL=3, S=1, code, conforming=0, readable=1, A=0
+            big: true,
+        };
+        assert!(code.present());
+        assert_eq!(code.dpl(), 3);
+        assert!(code.is_code_or_data());
+        assert!(code.is_code());
+        assert!(!code.is_conforming_or_expand_down());
+        assert!(code.is_readable_or_writable());
+        assert!(!code.is_accessed());
+        assert!(!code.selector_is_ldt());
+        assert_eq!(code.selector_rpl(), 3);
+        assert_eq!(code.linear(0x42), 0x0010_0042);
+
+        let data = MartySegmentView {
+            selector: 0x0015,
+            base: 0x0020_0000,
+            limit: 0x0FFF,
+            access: 0x97, // P=1, DPL=0, S=1, data, expand-down=1, writable=1, A=1
+            big: false,
+        };
+        assert!(data.present());
+        assert_eq!(data.dpl(), 0);
+        assert!(!data.is_code());
+        assert!(data.is_conforming_or_expand_down());
+        assert!(data.is_readable_or_writable());
+        assert!(data.is_accessed());
+        assert!(data.selector_is_ldt());
+        assert_eq!(data.selector_rpl(), 1);
+    }
+
+    #[test]
+    fn marty_debug_registers_decode_enable_kind_and_length() {
+        let regs = MartyDebugRegsView {
+            dr: [0x1000, 0x2000, 0x3000, 0x4000],
+            dr6: 0x4005,
+            // Slot 0: L0=1, R/W=00 (exec), LEN=00 (1B)
+            // Slot 1: G1=1, R/W=01 (write), LEN=01 (2B)
+            // Slot 2: L2=0,G2=0, R/W=10 (reserved), LEN=10 (1B)
+            // Slot 3: L3=1,G3=1, R/W=11 (rw), LEN=11 (4B)
+            // Plus LE=1 (bit 8), GE=1 (bit 9), GD=1 (bit 13)
+            dr7: 0x0001 | 0x0008 | 0x00C0 | (1 << 8) | (1 << 9) | (1 << 13) | 0xFA50_0000,
+        };
+        let b0 = regs.breakpoint(0).unwrap();
+        assert!(b0.enabled() && b0.local_enable && !b0.global_enable);
+        assert_eq!(b0.address, 0x1000);
+        assert_eq!(b0.kind, MartyHwBreakpointKind::Execute);
+        assert_eq!(b0.length_bytes, 1);
+
+        let b1 = regs.breakpoint(1).unwrap();
+        assert!(b1.enabled() && !b1.local_enable && b1.global_enable);
+        assert_eq!(b1.kind, MartyHwBreakpointKind::Write);
+        assert_eq!(b1.length_bytes, 2);
+
+        let b2 = regs.breakpoint(2).unwrap();
+        assert!(!b2.enabled());
+        assert_eq!(b2.kind, MartyHwBreakpointKind::Reserved);
+        assert_eq!(b2.length_bytes, 1);
+
+        let b3 = regs.breakpoint(3).unwrap();
+        assert!(b3.enabled() && b3.local_enable && b3.global_enable);
+        assert_eq!(b3.kind, MartyHwBreakpointKind::ReadWrite);
+        assert_eq!(b3.length_bytes, 4);
+
+        assert_eq!(regs.breakpoint(4), None);
+        assert!(regs.local_exact());
+        assert!(regs.global_exact());
+        assert!(regs.general_detect());
+    }
+
+    #[test]
+    fn marty_mode_and_command_helpers() {
+        assert_eq!(MartyCpuMode::Real.label(), "real");
+        assert_eq!(MartyCpuMode::Protected.label(), "protected");
+        assert_eq!(MartyCpuMode::Virtual8086.label(), "v8086");
+
+        assert!(MartyBreakpointKind::Read.matches_read());
+        assert!(!MartyBreakpointKind::Read.matches_write());
+        assert!(!MartyBreakpointKind::Write.matches_read());
+        assert!(MartyBreakpointKind::Write.matches_write());
+        assert!(MartyBreakpointKind::ReadWrite.matches_read());
+        assert!(MartyBreakpointKind::ReadWrite.matches_write());
+        assert!(!MartyBreakpointKind::Execute.matches_read());
+        assert!(!MartyBreakpointKind::Execute.matches_write());
+
+        assert!(!MartyCommand::ClearBreakpoints.requires_pause());
+        assert!(!MartyCommand::RemoveBreakpoint(1).requires_pause());
+        assert!(
+            !MartyCommand::AddPortWatch {
+                port: 0x04C0,
+                kind: MartyBreakpointKind::Write
+            }
+            .requires_pause()
+        );
+        assert!(
+            !MartyCommand::AddBreakpoint {
+                address: MartyAddress::Physical(0x0010_0000),
+                kind: MartyBreakpointKind::Execute,
+                len: 1,
+            }
+            .requires_pause()
+        );
+    }
+}
