@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host events to the contacts of the two hand controllers.
+//! Host events to the console's two hand controllers and the optional ECS pair.
 //!
 //! The disc and the action buttons are the declared device [`HAND`] and take
 //! `Device`; `Pad` is refused (ADR-0065). The twelve keys are
@@ -16,7 +16,7 @@
 //! | `AtariKeypad` | keypad, with Clear for `*` and Enter for `#` |
 //!
 //! Which bottom button is which contact is U-4307. Port 0 is the left hand
-//! controller.
+//! controller. Ports 2 and 3 repeat that order on the ECS.
 //!
 //! The disc is a ring of contacts and not a stick: the console sees a direction
 //! and no distance. Every position away from the centre therefore presses it.
@@ -33,7 +33,7 @@ use top_host_api::{
 
 use super::{IntvSession, KEYS, keys::held_set};
 
-/// The only unit: the hand controllers are wired to the console.
+/// The hand controller, on either sound chip.
 pub const INTV_HAND: u32 = 1;
 
 /// The end of each disc axis. The centre is 0.
@@ -186,10 +186,7 @@ fn hold_keypad(contacts: &mut Contacts, rows: [u8; 4]) {
 
 /// The controller at a path.
 fn hand(path: DevicePath) -> Option<usize> {
-    [0, 1]
-        .into_iter()
-        .find(|&port| path == DevicePath::port(port))
-        .map(|port| port as usize)
+    (path == DevicePath::port(path.port)).then_some(path.port as usize)
 }
 
 impl IntvSession {
@@ -231,8 +228,7 @@ impl IntvSession {
 
     /// The contacts the machine holds closed now.
     fn held(&self, index: usize) -> Option<Contacts> {
-        let board = self.system.machine().board();
-        board.controllers.get(index).copied()
+        self.system.machine().board().controller(index)
     }
 
     fn hold(&mut self, index: usize, contacts: Contacts) -> Result<(), EventError> {
@@ -244,15 +240,19 @@ impl IntvSession {
 
 impl PortSet for IntvSession {
     fn devices(&self, port: u32) -> &[PortDevice] {
-        if port < 2 { &self.devices } else { &[] }
+        if self.device(port).is_some() {
+            &self.devices
+        } else {
+            &[]
+        }
     }
 
     fn device(&self, port: u32) -> Option<u32> {
-        (port < 2).then_some(INTV_HAND)
+        self.held(port as usize).map(|_| INTV_HAND)
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if port < 2 && device == INTV_HAND {
+        if self.device(port) == Some(device) {
             Ok(())
         } else {
             Err(ControlError::Invalid)
@@ -260,7 +260,7 @@ impl PortSet for IntvSession {
     }
 
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
-        hand(path).map(|_| &HAND)
+        self.held(hand(path)?).map(|_| &HAND)
     }
 
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
@@ -268,7 +268,7 @@ impl PortSet for IntvSession {
     }
 
     fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
-        hand(path).map(|_| &KEYS)
+        self.held(hand(path)?).map(|_| &KEYS)
     }
 
     fn key_state(&self, path: DevicePath) -> Option<KeySet> {

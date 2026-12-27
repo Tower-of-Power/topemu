@@ -61,6 +61,7 @@ fn delayed(picture: bool, delay: u16) -> System<Intellivision> {
         executive: executive.into_boxed_slice(),
         grom: vec![CARD; 2048].into_boxed_slice(),
         extension: None,
+        ecs_rom: None,
     };
     Intellivision::power_on(PROFILE, firmware, None, NonZeroU64::MIN).unwrap()
 }

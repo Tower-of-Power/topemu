@@ -24,6 +24,7 @@ fn launch(profile: BoardProfile, cartridge: Option<Cartridge>, fill: u8) -> Mach
         executive: vec![0; 4096].into_boxed_slice(),
         grom: vec![fill; 2048].into_boxed_slice(),
         extension: Some(vec![0; 256].into_boxed_slice()),
+        ecs_rom: None,
     };
     Machine::power_on(profile, firmware, cartridge).unwrap()
 }
@@ -176,6 +177,7 @@ fn launch_voice(speech_fill: u8) -> Machine {
         executive: vec![0; 4096].into_boxed_slice(),
         grom: vec![0; 2048].into_boxed_slice(),
         extension: None,
+        ecs_rom: None,
     };
     let profile = BoardProfile {
         voice: true,
@@ -255,6 +257,7 @@ fn voice_launch_identity_differs_from_stock_and_checks_rom() {
         executive: vec![0; 4096].into_boxed_slice(),
         grom: vec![0; 2048].into_boxed_slice(),
         extension: None,
+        ecs_rom: None,
     };
     let voice_profile = BoardProfile {
         voice: true,
@@ -325,6 +328,7 @@ fn launch_jlp(mode: JlpMode, flash_sectors: u16, voice: bool) -> Machine {
         executive: vec![0; 4096].into_boxed_slice(),
         grom: vec![0; 2048].into_boxed_slice(),
         extension: None,
+        ecs_rom: None,
     };
     let profile = BoardProfile { voice, ..PROFILE };
     Machine::power_on_with_units(
@@ -449,6 +453,7 @@ fn jlp_roundtrip_firmware() -> Firmware {
         executive: executive.into_boxed_slice(),
         grom: vec![0; 2048].into_boxed_slice(),
         extension: None,
+        ecs_rom: None,
     }
 }
 
@@ -530,4 +535,47 @@ fn jlp_launch_identity_validation_and_file_roundtrip() {
     assert_eq!(restored.read(jlp::REG_CRC_ACCUM), Some(expected_crc));
     assert_eq!(restored.read(jlp::REG_RNG), Some(next_rng));
     assert_eq!(&restored.flash().unwrap()[0..4], &[0x42, 0x42, 0x99, 0x88]);
+}
+
+#[test]
+fn ecs_instances_and_validation_with_all_slot_units() {
+    let firmware = Firmware {
+        executive: vec![0; 4096].into(),
+        grom: vec![0; 2048].into(),
+        extension: None,
+        ecs_rom: Some(vec![0; crate::ECS_ROM_WORDS].into()),
+    };
+    let profile = BoardProfile {
+        ecs: true,
+        voice: true,
+        ..PROFILE
+    };
+    let units = crate::Units {
+        cartridge: Some(jlp_cartridge(JlpMode::Enabled, 1)),
+        speech_rom: Some(vec![0; 2048].into()),
+    };
+    let machine = Machine::power_on_with_units(profile, firmware, units).unwrap();
+    file::assert_locked_layout(ECS_SCHEMA.tag, ECS_SCHEMA.version, file::layout::<Ecs>());
+    let mut seen = Vec::new();
+    Machine::scalar_instances(&machine.scalars(), |path, tag, _| seen.push((path, tag)));
+    assert_eq!(
+        &seen[5..10],
+        &[
+            ([4, 1, 0, 0], *b"IVJL"),
+            ([5, 0, 0, 0], *b"IVEC"),
+            ([5, 1, 0, 0], *b"AY38"),
+            ([6, 0, 0, 0], *b"IVVO"),
+            ([6, 1, 0, 0], *b"S256"),
+        ]
+    );
+    refused(&machine, |s| s.ecs = None);
+    refused(&machine, |s| s.ecs.as_mut().unwrap().unit.pages[1] = 16);
+    refused(&machine, |s| {
+        s.ecs.as_mut().unwrap().unit.controllers[1].disc = 17;
+    });
+    refused(&machine, |s| s.ecs.as_mut().unwrap().sound.variant = 0);
+    refused(&machine, |s| s.ecs.as_mut().unwrap().sound.prescaler ^= 2);
+    refused(&launch(PROFILE, None, 0), |s| {
+        s.ecs = Some(EcsScalars::default());
+    });
 }

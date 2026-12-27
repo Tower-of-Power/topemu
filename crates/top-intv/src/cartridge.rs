@@ -8,3 +8,14 @@ pub use top_cart::intv::{
     JLP_FLASH_SECTOR_WORDS, JLP_MAX_FLASH_BYTES, JLP_MAX_FLASH_SECTORS, JlpConfig, JlpMode,
     MapDescription, MapError, RamRange, RomSegment, Use, Width, cfg, rom,
 };
+
+/// Mattel page write shared by a cartridge and the ECS. Both the address
+/// and the key must name the same segment (see [`crate::ecs`], note 1).
+#[must_use]
+pub const fn page_select(address: u16, data: u16) -> Option<u8> {
+    if address & 0x0fff == 0x0fff && data & 0xfff0 == address & 0xf000 | 0x0a50 {
+        Some(data.to_le_bytes()[0] & 0x0f)
+    } else {
+        None
+    }
+}

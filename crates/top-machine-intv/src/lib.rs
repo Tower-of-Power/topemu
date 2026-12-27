@@ -83,10 +83,12 @@
 //!     `[6, 0, 0, 0]` and the shared `S256` v1 at `[6, 1, 0, 0]` only when
 //!     attached, keeping launches without it bit-identical.
 //! 12. **Debugger.** Module [`debug`] has the events and the stops.
-//!
-//! ## Not yet wired (explicit, not silent)
-//!
-//! - ECS unit (plan ticket H3).
+//! 13. **ECS.** The optional expansion answers before the cartridge, with
+//!     a second synchronous PSG, a pair of controllers, RAM and three ROM
+//!     windows (see `top_intv::ecs`). Its page latches and contacts are
+//!     `IVEC` at [5, 0, 0, 0], its RAM is block 1 there and the second
+//!     `AY38` is at [5, 1, 0, 0] (ADR-0050 §3). It can coexist with
+//!     Intellivoice and JLP.
 //!
 //! ## Provenance
 //!
@@ -101,6 +103,7 @@ extern crate alloc;
 mod board;
 mod cartridge;
 pub mod debug;
+mod ecs;
 mod machine;
 mod output;
 mod run;
@@ -118,6 +121,7 @@ pub use machine::Machine;
 pub use output::{BORDER, FIELD_LINES, FIRST_RASTER, FieldTarget, LINE_CODES};
 pub use run::{Intellivision, IntellivisionExt, PowerOnError};
 pub use state::{Parameters, Scalars};
+pub use top_ay::AyChip;
 pub use top_intv::{
     MACHINE_TAG,
     cartridge::{
@@ -126,6 +130,7 @@ pub use top_intv::{
         MapDescription,
     },
     controller::{Action, Contacts, Key},
+    ecs::{PSG_BASE as ECS_PSG_BASE, ROM_WORDS as ECS_ROM_WORDS},
     jlp,
     profile::{
         BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
@@ -136,5 +141,5 @@ pub use top_stic as stic;
 pub use voice::{Voice, speech_rom_from_images};
 
 /// Base revision of the machine's timing and behaviour. The Intellivoice
-/// configuration has one additional revision for the speech clock edge.
+/// configuration adds the speech clock edge. ECS launches use revision 3.
 pub const BEHAVIOUR_EPOCH: u16 = 1;
