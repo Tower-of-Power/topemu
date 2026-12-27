@@ -2957,7 +2957,11 @@ impl<const GRID: bool, const PEER: bool, const SPLIT: bool, const PRO: bool>
                 ));
             }
             let (local_peer, x_floor) = if PEER {
-                let next = self.x.pair.cooperative_frontier(from);
+                let next = if X::OBSERVED {
+                    self.x.pair.cooperative_frontier(from)
+                } else {
+                    self.x.pair.board_frontier(from)
+                };
                 (next, next)
             } else if m_floor > from {
                 self.x.pair.certified_frontiers(exec, from)
