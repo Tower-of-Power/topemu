@@ -205,7 +205,7 @@ at the end are not counted.
 |---|---|---|---|
 | R-01 | Re-read every `recalled` table of the research page against its document; correct the page | M | - |
 | R-02 | SH-4: instruction timing table and the exception priority table, as data | M | - |
-| R-03 | PowerVR2: the reference's rounding and sorting rules, in our words ([spec](pvr2-rounding-and-sorting.md), [source note](pvr2.md), U-5220..U-5243) | L | - |
+| R-03 | PowerVR2: the reference's rounding and sorting rules, in our words ([spec](pvr2-rounding-and-sorting.md), [source note](pvr2.md), U-5220..U-5245) | L | - |
 | R-04 | AICA: envelope, filter and ADPCM rules; the ARM clock (U-5250, U-5252) | M | - |
 | R-05 | GD-ROM: command replies, status phases, drive timing, the disc check ([findings](../../../crates/top-gdrom/src/lib.rs), U-5260..U-5265) | M | - |
 | R-06 | Maple: frame timing, device replies per function, special controllers (U-5270..U-5272) | M | - |
