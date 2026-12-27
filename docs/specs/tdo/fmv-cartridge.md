@@ -198,7 +198,7 @@ Recommendations for the implementation issue, not hardware facts.
    belong in chip crates of their own.
 2. The [U-3741 decision](https://github.com/Tower-of-Power/topemu/issues/903#issuecomment-8010484877)
    sets the boundary at the command interface of section 6. The [standalone chip](../../../crates/top-cl450/src/lib.rs)
-   models command delivery, interrupts, coded input, sequence defaults, picture recovery and
+   models command delivery, interrupt masking and service, coded input, sequence defaults, recovery and
    synchronized decoding from packet lengths and decode targets. The caller applies the sequence part of
    Reset at an explicit execution event. Program loading, other command effects and guest
    scheduling remain open. The cartridge's program version is still unknown.
@@ -265,6 +265,7 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
 - Command service and host memory layout → [U-3748](../../unknowns/U-3748-tdo-fmv-command-service.md)
 - Timing comparison and damaged pictures → [U-3749](../../unknowns/U-3749-tdo-fmv-sync-errors.md)
 - Packet arguments and extrapolation → [U-3750](../../unknowns/U-3750-tdo-fmv-packet-timing.md)
+- Interrupt mask defaults, polarity and sampling → [U-3751](../../unknowns/U-3751-tdo-fmv-interrupt-mask.md)
 - Absent cartridge, identity values, `LFSRREG`, FIFO thresholds → [U-1077](../../unknowns/U-1077-tdo-fmv-cartridge-survey.md)
 
 ## Test expectations
@@ -282,6 +283,8 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
   both predictors after a late B and the absence of a picture-decoded event in both cases.
 - Packet timing: split a start code across packets, put several pictures in one packet and
   check retries, dropped pictures, fractional periods and wrap against CL450 notes 10–11.
+- Interrupt mask changes follow CL450 note 12. Check command snapshots, the picture that permits
+  dispatch, accumulated events and the status word across acknowledgement.
 - Decoding: `cargo test -p top-mpeg1` covers the standard. The rounding of the real chip needs a
   capture (U-3746).
 - End to end: a synthetic program that drives the window directly can test the device without the

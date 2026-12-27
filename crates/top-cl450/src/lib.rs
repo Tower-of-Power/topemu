@@ -11,7 +11,7 @@
 //! The chip has a nominal 40 MHz clock, an active-low interrupt, a DMA
 //! request and a pixel bus \[2]. The modelling boundary is the documented
 //! command interface \[3]. This slice starts after program loading and
-//! covers command delivery, interrupt service, coded input, sequence
+//! covers command delivery, interrupt masking and service, coded input, sequence
 //! defaults, picture recovery and synchronized decoding from packet time
 //! stamps. Other command effects and pixel output remain to be implemented.
 //!
@@ -46,8 +46,8 @@
 //! 3. Enabled events accumulate by OR. The program publishes a batch in
 //!    host memory and asserts the pin only with the previous status clear.
 //!    The host reads that word, zeros it, then acknowledges on `HOST_control`
-//!    \[2] claim 13. The caller identifies the status word and supplies
-//!    already enabled events. Publication is a separate program event.
+//!    \[2] claim 13. The caller supplies the status word location and the
+//!    initial mask. Publication is a separate program event.
 //! 4. A 16-word FIFO feeds a 47,104-byte coded buffer. A full buffer stops
 //!    transfer from the FIFO. DMA still requests input while enabled and
 //!    the FIFO has space \[2] claim 11. We count the unconsumed elementary
@@ -69,7 +69,7 @@
 //!    an unsupported picture. This detection set is a project choice (U-3747).
 //! 7. At an explicit decode event, data error, sequence end, successful
 //!    picture decode and sequence header contribute bits 0, 5, 6 and 9
-//!    respectively, subject to the supplied enables \[2] claim 13.
+//!    respectively, subject to the active mask \[2] claim 13.
 //!    Making a frame available does not clock the display or publish an
 //!    interrupt. Waiting for more bytes alone does not establish underflow.
 //! 8. After program load, Reset or a sequence end, the decoder waits for
@@ -105,6 +105,12 @@
 //!     in quarter ticks, dropping them only for comparison. An explicit
 //!     stamp replaces the prediction. A sequence end or an unknown rate
 //!     stops extrapolation without discarding stamps for later pictures.
+//! 12. `SetInterruptMask` (0104) is queued. The defined sources occupy
+//!     bits 0–6 and 8–11 \[2] claim 13. In this model (U-3751), dispatch
+//!     replaces the enables with the set bits in argument word 1 of the
+//!     accepted command. Sample the mask when an event occurs. Thus a
+//!     picture that permits dispatch uses the old mask. A mask change
+//!     leaves accumulated events, published status and the pin alone.
 //!
 //! # Known unknowns
 //!
@@ -116,6 +122,7 @@
 //! - U-3748 — command service times, queue depth and status location.
 //! - U-3749 — timing comparison versus error detection on damaged pictures.
 //! - U-3750 — packet arguments, time stamp selection and extrapolation.
+//! - U-3751 — initial interrupt mask, polarity and order of mask changes.
 //!
 //! # References
 //!
