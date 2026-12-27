@@ -34,7 +34,7 @@ picture period to one eighth (`:1000`). The chip has 524,288 bytes for the input
 How the board derives the 45 kHz clock is not documented either. The MCD270 makes 90 kHz from the
 disc clock (its summary, page 2-239), and the MCD251 takes 90 kHz on a pin. Notes on a real player say
 that the audio counter follows the disc. That points at the disc crystal. More in
-[the cartridge specification](../research/cdi/dvc.md).
+[the cartridge specification](../../crates/top-cdi/src/dvc.rs).
 
 ## Current behaviour
 

@@ -32,5 +32,11 @@ Play streams with chosen damage on a console and capture the pictures and interr
 
 ## Current implementation choice
 
-The cartridge is not implemented. The shared decoder `top-mpeg1` uses its own documented choice,
-which a CL450 model may have to replace.
+For I, P and B pictures eligible for decoding, the standalone chip treats
+a terminating sequence error code, header or slice errors and missing
+macroblocks as evidence of damage (FMV spec §8). If the type itself is
+unreadable, the decoder reports an unsupported picture even at a sequence
+error code. The exact set of detected errors and the recovery rule for
+unreadable types remain open on silicon.
+Out-of-bounds motion vectors still use edge samples. The display timeline
+must identify the nearest reference for a damaged B picture.

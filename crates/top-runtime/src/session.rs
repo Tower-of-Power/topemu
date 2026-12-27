@@ -698,6 +698,41 @@ pub trait RuntimeSession {
         None
     }
 
+    /// The clock part for a specific confirmed
+    /// [`SaveOffer::revision`](top_session::save_set::SaveOffer::revision) and
+    /// paired [`SaveOffer::sidecar`](top_session::save_set::SaveOffer::sidecar),
+    /// for the host's time in seconds since 1970. `None` leaves the clock file
+    /// as it is (ADR-0070 C3).
+    ///
+    /// Families whose clock or sidecar file accompanies a
+    /// [`SaveSet`](top_session::save_set::SaveSet) medium should override this
+    /// so retried writes and pre-load flushes after a foreign detach encode the
+    /// exact confirmed snapshot of `revision` (paired with `sidecar`) rather
+    /// than the live machine state.
+    ///
+    /// The default delegates to [`Self::save_clock`] only while the medium is
+    /// still attached and `revision` matches its current target revision; stale
+    /// retries and pre-load flushes after a foreign detach return `None` rather
+    /// than pairing newer or foreign clock data with older RAM.
+    fn save_clock_revision(
+        &mut self,
+        id: top_host_api::SaveId,
+        revision: u64,
+        _sidecar: &[u8],
+        utc: u64,
+    ) -> Option<Vec<u8>> {
+        let live = self
+            .saves()
+            .is_some_and(|set| set.detached(id).is_none() && set.revision(id) == Some(revision));
+        if live { self.save_clock(id, utc) } else { None }
+    }
+
+    /// Called after the player re-attaches a detached medium with *Keep these
+    /// saves* (ADR-0070 T5), giving the session the new [`SaveSet`](top_session::save_set::SaveSet)
+    /// `revision` so it can snapshot the live clock or sidecar state for that
+    /// revision.
+    fn save_kept(&mut self, _id: top_host_api::SaveId, _revision: u64) {}
+
     fn neogeo_status(&self) -> Option<crate::NeoGeoStatus> {
         None
     }

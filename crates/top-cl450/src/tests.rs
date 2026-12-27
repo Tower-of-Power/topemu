@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic transactions against the official protocol in crate notes 1–5.
+//! Synthetic transactions against the protocol in crate notes 1–7.
 //! Status slot 12 and queue depth two are test inputs only (U-3748).
 
-use top_mpeg1::{PictureKind, Step, Video};
+use top_mpeg1::{PictureKind, Reference, Skip, Step, Video};
 
 use crate::{
     Acceptance, CODED_CAPACITY, CodedInput, Decision, Host, HostError, Opcode, ReferenceClock,
@@ -254,16 +254,18 @@ fn dram_backpressure_and_fifo_dma_are_independent() {
     assert!(fifo.dma_request(true));
 }
 
+// ISO/IEC 11172-2. One 16x16 macroblock, first luma DC difference +1,
+// all other differences zero, no AC coefficients. Pad the last word.
+const INTRA_STREAM: [u8; 34] = [
+    0, 0, 1, 0xb3, 1, 0, 0x10, 0x13, 0xff, 0xff, 0xe0, 0xa0, // sequence
+    0, 0, 1, 0, 0, 0x0f, 0xff, 0xf8, // I picture
+    0, 0, 1, 1, 0x0b, 0x34, 0xa5, 0x22, 0x20, // slice
+    0, 0, 1, 0xb7, 0, // sequence end
+];
+
 #[test]
 fn coded_port_delivers_a_synthetic_intra_picture_across_fifo_wrap() {
-    // ISO/IEC 11172-2. One 16x16 macroblock, first luma DC difference +1,
-    // all other differences zero, no AC coefficients. Pad the last word.
-    let stream = [
-        0, 0, 1, 0xb3, 1, 0, 0x10, 0x13, 0xff, 0xff, 0xe0, 0xa0, // sequence
-        0, 0, 1, 0, 0, 0x0f, 0xff, 0xf8, // I picture
-        0, 0, 1, 1, 0x0b, 0x34, 0xa5, 0x22, 0x20, // slice
-        0, 0, 1, 0xb7, 0, // sequence end
-    ];
+    let stream = INTRA_STREAM;
     for control in [0, 0x20] {
         let mut fifo = CodedInput::new(control);
         let mut video = Video::new();
@@ -298,6 +300,96 @@ fn coded_port_delivers_a_synthetic_intra_picture_across_fifo_wrap() {
         assert_eq!(picture.cr, &[128; 64]);
         assert_eq!(video.step(), Step::End);
     }
+}
+
+#[test]
+fn coded_sequence_error_waits_for_the_marker_and_interrupt_service() {
+    let mut host = running();
+    let mut fifo = CodedInput::new(0);
+    let mut video = Video::new();
+    let mut stream = INTRA_STREAM;
+    stream[32] = 0xb4; // Error immediately after a complete, decodable slice.
+    for pair in stream[..32].chunks_exact(2) {
+        assert!(fifo.push([pair[0], pair[1]]));
+    }
+    while fifo.transfer(&mut video) {}
+    host.write(0x88, STATUS).unwrap();
+    let decode =
+        |host: &mut Host<2>, video: &mut Video| host.decode(video, Reference::Later, u16::MAX);
+    assert_eq!(decode(&mut host, &mut video), Step::Sequence);
+    assert_eq!(decode(&mut host, &mut video), Step::NeedInput);
+    assert!(!host.interrupt_asserted());
+    host.publish_interrupt();
+    assert_eq!(host.read(0x8c), Ok(1 << 9));
+    assert!(fifo.push([stream[32], stream[33]]));
+    assert!(fifo.transfer(&mut video));
+    assert_eq!(
+        decode(&mut host, &mut video),
+        Step::Skipped {
+            reason: Skip::DamagedPicture(PictureKind::Intra),
+            stream_offset: 12,
+        }
+    );
+    assert!(video.shown().is_none());
+    assert_eq!(video.buffered(), 1);
+    host.publish_interrupt();
+    assert_eq!(host.read(0x8c), Ok(1 << 9));
+    host.write(0x8c, 0).unwrap();
+    host.write(0x90, 0x80).unwrap();
+    assert!(!host.interrupt_asserted());
+    host.publish_interrupt();
+    host.write(0x88, STATUS).unwrap();
+    assert_eq!(host.read(0x8c), Ok(1));
+    assert!(host.interrupt_asserted());
+}
+
+#[test]
+fn recovery_respects_event_enables_and_leaves_playback_commands_queued() {
+    let mut host = running();
+    submit(&mut host, &[0x000e]); // Pause at the next successful decode.
+    assert_eq!(host.accept(), Ok(Acceptance::Queued));
+    let mut video = Video::new();
+    video.push(&INTRA_STREAM[..20]); // I header with no slice.
+    video.push(&[0, 0, 1, 0, 0, 0x57, 0xff, 0xf8, 0x80]); // P without a reference.
+    video.push(&INTRA_STREAM[12..]);
+    let decode =
+        |host: &mut Host<2>, video: &mut Video| host.decode(video, Reference::Earlier, u16::MAX);
+    assert_eq!(
+        host.decode(&mut video, Reference::Earlier, 0),
+        Step::Sequence
+    );
+    assert!(matches!(
+        host.decode(&mut video, Reference::Earlier, !1),
+        Step::Skipped {
+            reason: Skip::DamagedPicture(PictureKind::Intra),
+            ..
+        }
+    ));
+    assert!(matches!(
+        decode(&mut host, &mut video),
+        Step::Skipped {
+            reason: Skip::MissingReference,
+            ..
+        }
+    ));
+    host.publish_interrupt();
+    assert!(!host.interrupt_asserted());
+    assert!(matches!(
+        decode(&mut host, &mut video),
+        Step::Picture { shows: false, .. }
+    ));
+    assert_eq!(
+        host.dispatch(Service::PictureDecoded).unwrap().opcode,
+        Opcode::Pause
+    );
+    assert_eq!(decode(&mut host, &mut video), Step::Flush);
+    assert_eq!(video.shown().unwrap().luma, [129; 256]);
+    assert_eq!(decode(&mut host, &mut video), Step::End);
+    assert_eq!(decode(&mut host, &mut video), Step::NeedInput);
+    assert!(!host.interrupt_asserted());
+    host.publish_interrupt();
+    host.write(0x88, STATUS).unwrap();
+    assert_eq!(host.read(0x8c), Ok((1 << 6) | (1 << 5)));
 }
 
 #[test]

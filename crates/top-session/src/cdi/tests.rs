@@ -68,6 +68,7 @@ fn launched(standard: CdiStandard, rom: Arc<[u8]>, count: u32) -> CdiSession {
     let machine = Machine::new(Launch {
         config: Config { standard },
         system_rom: Some(rom),
+        cartridge_rom: None,
         battery: None,
         now: CivilTime::Y2000,
         away: None,

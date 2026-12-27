@@ -175,6 +175,7 @@ fn decode_is_addressed_again_after_map_changes() {
     let decode = LocalDecode {
         aperture: None,
         enabled: true,
+        svp_rom: false,
         rom_before: 0x20_0000,
         rom_after: 0x20_0004,
         rom_end: 0x40_0000,
