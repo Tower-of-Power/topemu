@@ -4056,6 +4056,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-hyperscan"
+version = "0.1.0"
+dependencies = [
+ "top-score7",
+ "top-spg290",
+]
+
+[[package]]
 name = "top-i18n"
 version = "0.1.0"
 dependencies = [
@@ -5282,6 +5290,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-score7"
+version = "0.1.0"
+
+[[package]]
 name = "top-scsi"
 version = "0.1.0"
 
@@ -5475,6 +5487,10 @@ version = "0.1.0"
 dependencies = [
  "top-state",
 ]
+
+[[package]]
+name = "top-spg290"
+version = "0.1.0"
 
 [[package]]
 name = "top-sppu"
