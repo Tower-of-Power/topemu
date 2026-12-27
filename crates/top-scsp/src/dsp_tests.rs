@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SCSP-07. Synthetic MPRO words from rule 6 and the R-08 derivations.
 //! Step timing, collisions and exact arithmetic are single-source
-//! (Mednafen), pending the hardware probes in U-4843.
+//! (Mednafen), pending the hardware probes in U-4843 and U-4849.
 
 use super::*;
 
@@ -47,9 +47,66 @@ fn work_memory_ports_preserve_the_other_half_and_ignore_unused_bits() {
     chip.write(reg::EFREG + 30, 0xFFFF);
     chip.write_lanes(reg::EFREG + 30, 0x8000, 0xFF00);
     assert_eq!(chip.state().efreg[15], -32_513);
-    chip.state.exts[1] = -2;
+    chip.run_sample_with_input([0, -2]);
     chip.write(reg::EXTS + 2, 0);
     assert_eq!(chip.read(reg::EXTS + 2), Some(0xFFFE));
+}
+
+#[test]
+fn external_words_reach_the_dsp_and_dry_sends_in_the_same_period() {
+    let mut chip = Scsp::new(Config);
+    // Invert EX0 at the start and EX1 at the end of the pass. The
+    // following steps return them through EFREG 0 and 1 respectively.
+    chip.write(reg::COEF, 0x8000);
+    instruction(&mut chip, 0, [0, 0xAC00, 2, 0]);
+    instruction(&mut chip, 1, [0, 0, 0x1000, 0]);
+    instruction(&mut chip, 126, [0, 0xAC40, 2, 0]);
+    instruction(&mut chip, 127, [0, 0, 0x1100, 0]);
+    chip.write(0x016, 0xFF);
+    chip.write(0x036, 0xEF);
+    // Even with MVOL and both dry sends off, the DSP gets full scale.
+    // Negating -32768 saturates in the DSP shifter.
+    let muted = chip.run_sample_with_input([i16::MIN, i16::MAX]);
+    assert_eq!(muted, DacSample::Bits16([0; 2]));
+    assert_eq!(chip.state().efreg[..2], [i16::MAX, -i16::MAX]);
+    chip.write(reg::COMMON, 15);
+    let wet = chip.run_sample_with_input([43, -257]);
+    assert_eq!(wet, DacSample::Bits16([-43, 257]));
+
+    // The dry pair cancels its inverse even across a discontinuity.
+    chip.write(0x216, 0xFF);
+    chip.write(0x236, 0xEF);
+    for pair in [[-5000, 0], [0, 313], [101, -5]] {
+        assert_eq!(chip.run_sample_with_input(pair), DacSample::Bits16([0; 2]));
+        assert_eq!(chip.state().efreg[..2], [-pair[0], -pair[1]]);
+        assert_eq!(chip.state().mixs, [0; 16]);
+    }
+    assert_eq!(chip.run_sample(), DacSample::Bits16([0; 2]));
+    assert_eq!(chip.state().efreg[..2], [0; 2]);
+    assert_eq!(chip.state().exts, [0; 2]);
+}
+
+#[test]
+fn the_dsp_mixes_current_cd_audio_with_the_previous_slot_send() {
+    let mut chip = Scsp::new(Config);
+    // Alternate 100 and -200 on MIXS 0. Only EFREG 0 reaches the DAC.
+    assert!(chip.write_sound_ram(0, &[0, 100, 0xFF, 0x38]));
+    chip.write(6, 2);
+    chip.write(0x0C, 0x100);
+    chip.write(0x14, 7);
+    chip.write(0x16, 0xE0);
+    chip.write(0, 0x1820);
+    chip.write(reg::COMMON, 15);
+    // Accumulate both operands with gain -1 and return the sum.
+    chip.write(reg::COEF, 0x8000);
+    instruction(&mut chip, 0, [0, 0xA800, 2, 0]);
+    instruction(&mut chip, 1, [0, 0xAC00, 1, 0]);
+    instruction(&mut chip, 2, [0, 0, 0x1000, 0]);
+    let first = chip.run_sample_with_input([11, 0]);
+    let second = chip.run_sample_with_input([22, 0]);
+    assert_eq!(first, DacSample::Bits16([-11; 2]));
+    assert_eq!(second, DacSample::Bits16([-122; 2]));
+    assert_eq!(chip.run_sample(), DacSample::Bits16([200; 2]));
 }
 
 #[test]
@@ -151,12 +208,11 @@ fn signed_products_round_down_and_fraction_writes_take_effect_one_step_later() {
 #[test]
 fn saved_y_slices_and_unassigned_inputs_hold_the_previous_operand() {
     let mut chip = Scsp::new(Config);
-    chip.state.exts = [i16::MIN, 16];
     instruction(&mut chip, 0, [0, 0x0C00, 8, 0]); // YRL from EXTS 0
     instruction(&mut chip, 1, [0, 0xCC40, 10, 0]); // X = EXTS 1, old Y high
     instruction(&mut chip, 2, [0x81, 0xEFC0, 2, 0]); // IRA 3Fh, saved low
     instruction(&mut chip, 3, [0x82, 0, 0, 0]);
-    chip.run_sample();
+    chip.run_sample_with_input([i16::MIN, 16]);
     assert_eq!(chip.state().temp[1..3], [-4096, 256]);
 }
 

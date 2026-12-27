@@ -78,7 +78,7 @@ fn a_block_uses_the_dsp_port_masks_and_ignores_writes_to_external_inputs() {
     chip.write(reg::DMEAL, 6);
     chip.write(reg::DGATE, 0x3006);
     assert_eq!(&chip.sound_ram()[6..12], [0, 14, 0x81, 2, 0xAB, 0xCD]);
-    chip.state.exts = [42, -7];
+    chip.run_sample_with_input([42, -7]);
     chip.write(reg::DMEAH, 0xEDE);
     chip.write(reg::DGATE, 0x1006);
     assert_eq!(chip.read(reg::EFREG + 30), Some(14));

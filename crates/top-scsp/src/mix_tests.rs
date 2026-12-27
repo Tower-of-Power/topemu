@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SCSP routing from \[1] tables 4.27–4.31. Exact levels, clipping order and
 //! the two low bits of a wide word check the reference model (U-4845).
+//! CD latch timing and readback follow Mednafen (single-source, U-4849).
 
 use super::*;
 use DacSample::{Bits16, Bits18};
@@ -56,7 +57,6 @@ fn effect_controls_route_sixteen_returns_then_two_external_inputs() {
     for (value, word) in (1_i16..).zip(&mut chip.state.efreg) {
         *word = value;
     }
-    chip.state.exts = [-17, -18];
     for slot in 0..32_u32 {
         let address = SLOT_STRIDE * slot + 0x16;
         let left = match slot {
@@ -66,9 +66,58 @@ fn effect_controls_route_sixteen_returns_then_two_external_inputs() {
             _ => 0,
         };
         chip.write(address, 0x00FF);
-        assert_eq!(chip.run_sample(), Bits16([left, 0]), "slot {slot}");
+        let output = chip.run_sample_with_input([-17, -18]);
+        assert_eq!(output, Bits16([left, 0]), "slot {slot}");
         chip.write(address, 0);
     }
+}
+
+#[test]
+fn cd_audio_latches_signed_stereo_even_when_the_external_sends_are_muted() {
+    let mut chip = Scsp::new(Config);
+    chip.write(reg::COMMON, 15);
+    chip.write(0x216, 0xFF00); // Only the slot's direct send.
+    chip.write(0x236, 0xEF00);
+    let pair = [i16::MIN, i16::MAX];
+    assert_eq!(chip.run_sample_with_input(pair), Bits16([0; 2]));
+    chip.write(reg::EXTS, 0);
+    chip.write_lanes(reg::EXTS + 3, 0, 0xFF);
+    assert_eq!(chip.read(reg::EXTS), Some(0x8000));
+    assert_eq!(chip.read(reg::EXTS + 2), Some(0x7FFF));
+
+    chip.write(0x216, 0xFF);
+    chip.write(0x236, 0xEF);
+    assert_eq!(chip.run_sample_with_input(pair), Bits16(pair));
+    chip.write(0x216, 0xEF);
+    chip.write(0x236, 0xFF);
+    assert_eq!(chip.run_sample_with_input([17, -9]), Bits16([-9, 17]));
+    // At half level with 3 dB off the left, EX0 contributes [6, 8].
+    // At quarter level with 6 dB off the right, EX1 adds [-3, -2].
+    chip.write(0x216, 0xC1);
+    chip.write(0x236, 0xB2);
+    assert_eq!(chip.run_sample_with_input([17, -9]), Bits16([3, 6]));
+    assert_eq!(chip.state().exts, [17, -9]);
+    assert_eq!(chip.run_sample(), Bits16([0; 2]));
+    assert_eq!(chip.state().exts, [0; 2]);
+    assert_eq!(chip.state().time, 5);
+}
+
+#[test]
+fn cd_and_slot_outputs_share_headroom_until_master_volume() {
+    let mut chip = Scsp::new(Config);
+    // Slots 16 and 17 can still play PCM through their upper send bytes.
+    play(&mut chip, 16, &[24_000], 0xFFFF);
+    play(&mut chip, 17, &[-24_000], 0xEFEF);
+    let pair = [24_000, -24_000];
+    chip.write(reg::COMMON, 13);
+    assert_eq!(chip.run_sample_with_input(pair), Bits16(pair));
+    chip.write(reg::COMMON, 15);
+    assert_eq!(
+        chip.run_sample_with_input(pair),
+        Bits16([i16::MAX, i16::MIN])
+    );
+    assert_eq!(chip.run_sample_with_input([0; 2]), Bits16(pair));
+    assert_eq!(chip.run_sample(), Bits16(pair));
 }
 
 #[test]
@@ -124,11 +173,10 @@ fn all_fifty_inputs_can_cancel_before_the_master_gain() {
     }
     // Another 18 negative returns. Each pair leaves -1 in the sum.
     chip.state.efreg.fill(i16::MIN);
-    chip.state.exts.fill(i16::MIN);
     chip.write(reg::COMMON, 15);
-    assert_eq!(chip.run_sample(), Bits16([-25; 2]));
+    assert_eq!(chip.run_sample_with_input([i16::MIN; 2]), Bits16([-25; 2]));
     chip.write(reg::COMMON, 14);
-    assert_eq!(chip.run_sample(), Bits16([-19; 2]));
+    assert_eq!(chip.run_sample_with_input([i16::MIN; 2]), Bits16([-19; 2]));
 }
 
 #[test]
@@ -148,11 +196,10 @@ fn a_saved_loop_replays_the_same_stereo_words_and_chip_state() {
     chip.write(reg::COMMON, 0x010F);
     play(&mut chip, 31, &[1000, -100, 0], 0xEF00);
     chip.state.efreg[15] = -300;
-    chip.state.exts = [500, 250];
     chip.write(15 * SLOT_STRIDE + 0x16, 0xFF);
     chip.write(16 * SLOT_STRIDE + 0x16, 0xFF);
     chip.write(17 * SLOT_STRIDE + 0x16, 0xEF);
-    assert_eq!(chip.run_sample(), Bits18([800, 5000]));
+    assert_eq!(chip.run_sample_with_input([500, 250]), Bits18([800, 5000]));
 
     let mut saved = ScspState::power_on();
     chip.save_scalars(&mut saved);
@@ -160,10 +207,17 @@ fn a_saved_loop_replays_the_same_stereo_words_and_chip_state() {
     Scsp::validate(&saved, other.config()).unwrap();
     assert!(other.write_sound_ram(0, chip.sound_ram()));
     other.load_scalars(&saved);
-    for right in [600, 1000, 5000, 600] {
-        let sample = chip.run_sample();
-        assert_eq!(sample, Bits18([800, right]));
-        assert_eq!(other.run_sample(), sample);
+    assert_eq!(other.state().exts, [500, 250]);
+    for (input, expected) in [
+        ([500, 250], [800, 600]),
+        ([0, 0], [-1200, 0]),
+        ([-500, -250], [-3200, 3000]),
+    ] {
+        let sample = chip.run_sample_with_input(input);
+        assert_eq!(sample, Bits18(expected));
+        assert_eq!(other.run_sample_with_input(input), sample);
     }
+    assert_eq!(chip.run_sample(), Bits18([-1200, -400]));
+    assert_eq!(other.run_sample(), Bits18([-1200, -400]));
     assert_eq!(other.state(), chip.state());
 }

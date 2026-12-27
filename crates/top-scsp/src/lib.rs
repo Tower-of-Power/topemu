@@ -66,7 +66,7 @@
 //! 700  COEF, 64 words (13 bits used)   780  MADRS, 32 words
 //! 800  MPRO, 128 steps of 4 words      C00  TEMP, 128 entries of 2 words
 //! E00  MEMS, 32 entries of 2 words     E80  MIXS, 16 entries of 2 words
-//! EC0  EFREG, 16 words                 EE0  EXTS, 2 words
+//! EC0  EFREG, 16 words                 EE0  EXTS, EX0 (left), EX1 (right)
 //!
 //! MPRO word 0 holds program bits 63..48. In TEMP, MEMS and MIXS the low part
 //! comes first: bits 7..0 of a 24-bit value in the first word and bits 23..8
@@ -193,8 +193,8 @@
 //! 10. **Attenuation.** Add the envelope, four times TL and amplitude
 //!     modulation, up to 3FFh. 40h is 6 dB and the steps between are
 //!     linear. SDIR bypasses this sum. Reading of \[3]\[6].
-//! 11. **Sample period.** MIDI, timers and DSP run first, then all envelopes, key
-//!     requests and loop points, then the sample of each slot in turn. The
+//! 11. **Sample period.** Latch EXTS, run MIDI, timers and DSP, then all
+//!     envelopes, key requests and loop points, then each slot in turn. The
 //!     noise source is a 17-bit shift register that moves once per slot.
 //!     Reading of \[3]. The hardware spreads the slots over the period.
 //! 12. **Write-only registers** of the common block read as 0. Official
@@ -253,6 +253,18 @@
 //!       phase zero. This follows \[14] at 31,360 bit/s. The nominal
 //!       31,250 bit/s in \[1] would give different polling times (U-4848).
 //!       Reference \[15] sends packets to a host instead.
+//! 18. **External input.** EXTS holds two 16-bit digital inputs. The
+//!     low bytes of words 216h and 236h set EFSDL and EFPAN for separate
+//!     paths to the output mixer (official \[1] pp. 80, 87–88, 107).
+//!     These controls leave the DSP operands in rule 6 at full level.
+//!     - On Saturn, latch one signed CD-DA pair per 44.1 kHz period,
+//!       left in EX0 and right in EX1, or two zeros with no input.
+//!       DSP step zero and the mixer see the same pair, even when the
+//!       previous slot sends are still in MIXS. Single-source \[16].
+//!       Reference \[17] loads the next pair after output. Both apply
+//!       rule 14 to the combined sum (U-4849).
+//!     - The manual calls EXTS inaccessible. As in \[16], expose the
+//!       last pair for reads between samples and ignore writes (U-4849).
 //!
 //! ## Known unknowns
 //!
@@ -264,6 +276,7 @@
 //! - U-4845: mixer rounding, clipping order and the low bits of the DAC.
 //! - U-4846: DMA completion, address limits and slot monitor timing.
 //! - U-4848: MIDI bit clock and the edge that frees an output entry.
+//! - U-4849: CD input latch phase, port visibility and overload.
 //!
 //! ## References
 //!
@@ -299,6 +312,10 @@
 //! 15. Ymir at the revision of \[5],
 //!     `libs/ymir-core/include/ymir/hw/scsp/scsp.hpp:779–826` and
 //!     `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:314–356`.
+//! 16. Mednafen at the revision of \[4], `src/ss/cdb.cpp:2100–2120,2514–2525`,
+//!     `src/ss/sound.cpp:257–263` and `src/ss/scsp.inc:938–943,1275,1452,1666–1699`.
+//! 17. Ymir at the revision of \[5],
+//!     `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:989–1058`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -537,6 +554,7 @@ pub struct ScspState {
     pub mems: [i32; 32],
     pub mixs: [i32; 16],
     pub efreg: [i16; 16],
+    /// External left and right words latched for the last sample period.
     pub exts: [i16; 2],
     /// Timer counters A, B and C.
     pub timers: [u8; 3],
@@ -818,10 +836,18 @@ impl Scsp {
             .write((address as usize) & (SOUND_RAM_BYTES - 1), bytes)
     }
 
-    /// Run [`CLOCKS_PER_SAMPLE`] clocks and return this period's stereo
-    /// output. The DSP consumes the preceding slot sends and supplies
-    /// this sample's effect returns. CD audio input is still pending.
+    /// Run one period without external audio. Silence replaces both
+    /// words, even if the previous period carried CD audio.
     pub fn run_sample(&mut self) -> DacSample {
+        self.run_sample_with_input([0; 2])
+    }
+
+    /// Run [`CLOCKS_PER_SAMPLE`] clocks with one 44.1 kHz stereo pair
+    /// from the CD block, in left, right order. The DSP consumes this
+    /// pair alongside the preceding period's slot sends. The mixer uses
+    /// the same pair and this period's effect returns.
+    pub fn run_sample_with_input(&mut self, external: [i16; 2]) -> DacSample {
+        self.state.exts = external;
         self.state.run_midi();
         self.state.run_timers();
         self.state.run_dsp(&mut self.sound_ram);
