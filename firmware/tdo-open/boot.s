@@ -64,6 +64,7 @@
         .equ    MEI_SPINDLE,     0x20
         .equ    MEI_ERROR,       0x10
         .equ    MEI_READY,       0x01
+        .equ    POLL_TIMEOUT,    0x00080000     @ bounded poll budget (~300 ms at 12.5 MHz)
 
         .equ    BOOT_NO_DISC,      1            @ spec 3.4: no disc / door open / drive error
         .equ    BOOT_NOT_3DO_DISC, 2            @ spec 3.4: audio / multi-track / multisession
@@ -364,7 +365,7 @@ load_system:
         str     r0, [r8, r1]
         bne     1b
 
-@ Helper code: one file.
+@ Helper code: one file, then a zero word (spec 4.1).
         cmp     r2, #0
         beq     2f
         cmp     r3, #TRAILER_LEN + 12
@@ -374,6 +375,12 @@ load_system:
         sub     r1, r1, #TRAILER_LEN
         mov     r2, r8
         bl      parse_file
+        cmp     r3, #0
+        bne     load_bad
+        add     r3, r0, #4
+        cmp     r3, r1
+        bhi     load_bad
+        ldr     r3, [r0]
         cmp     r3, #0
         bne     load_bad
 
@@ -404,6 +411,8 @@ load_system:
         cmp     r1, #0
         bne     15f
         ldrb    r1, [r0, #KERNEL_VERSION]
+        ldrb    r2, [r0, #KERNEL_REVISION]
+        orr     r1, r1, r2
         cmp     r1, #0
         bne     load_bad
 15:
@@ -872,7 +881,7 @@ bd_set_mode:
         mov     r2, #10
         bl      mei_cmd
         cmp     r0, #0
-        bne     bd_not_3do
+        bne     bd_no_disc
         add     r4, sp, #BD_REPLY
         ldrb    r0, [r4, #3]            @ track number
         cmp     r0, #1
@@ -896,14 +905,15 @@ bd_set_mode:
         mov     r2, #8
         bl      mei_cmd
         cmp     r0, #0
-        bne     bd_not_3do
+        bne     bd_no_disc
         add     r4, sp, #BD_REPLY
         ldrb    r0, [r4, #1]            @ validity bit 7: multisession
         tst     r0, #0x80
         bne     bd_not_3do
 
 @ Volume label search (spec 3.1): First, First + 225, First, First + 225 +
-@ 32786. Only a read error advances to the next position.
+@ 32786. Only a read error advances to the next position; media change or
+@ poll timeout stops immediately.
         mov     r4, #0
         adr     r7, label_offsets
 bd_lbl_search:
@@ -916,6 +926,8 @@ bd_lbl_search:
         bl      read_blocks
         cmp     r0, #0
         beq     bd_check_label
+        cmp     r0, #2
+        beq     bd_no_disc
         add     r4, r4, #1
         cmp     r4, #4
         bcc     bd_lbl_search
@@ -961,6 +973,8 @@ bd_check_label:
         mov     r1, #1
         ldr     r2, bd_sector_buf_lit
         bl      read_blocks
+        cmp     r0, #2
+        beq     bd_no_disc
         cmp     r0, #0
         bne     bd_bad_table
 
@@ -1085,6 +1099,8 @@ bd_place_scratch:
         mov     r1, r4
         mov     r2, r8
         bl      read_blocks
+        cmp     r0, #2
+        beq     bd_no_disc
         cmp     r0, #0
         bne     bd_bad_comp
 
@@ -1098,6 +1114,8 @@ bd_place_scratch:
         mov     r1, r5
         mov     r2, r10
         bl      read_blocks
+        cmp     r0, #2
+        beq     bd_no_disc
         cmp     r0, #0
         bne     bd_bad_comp
 
@@ -1111,9 +1129,6 @@ bd_enter_loader:
         ldr     r3, [sp, #BD_H10_SIZE]
         mov     r4, r8                  @ lowest scratch address
         bl      load_system
-        ldr     r0, bd_boot_data_lit
-        mov     r1, #0
-        str     r1, [r0, #8]
         mov     r0, #BOOT_LOAD_FAILED
         b       bd_return
 
@@ -1135,6 +1150,14 @@ bd_missing_comp:
 bd_bad_comp:
         mov     r0, #BOOT_BAD_COMP
 bd_return:
+        ldr     r1, bd_boot_data_lit
+        mov     r2, #0
+        str     r2, [r1, #8]
+        ldr     r1, bd_label_lit
+        mov     r3, #LABEL_LEN
+1:      str     r2, [r1], #4
+        subs    r3, r3, #4
+        bne     1b
         add     sp, sp, #BD_FRAME
         ldmfd   sp!, {r4-r11, pc}
 
@@ -1184,26 +1207,40 @@ msf_to_frame:
 
 @ mei_cmd: R0 = 7-byte command, R1 = 32-byte reply buffer, R2 = expected
 @ reply length, R11 = CLIO. Returns R0 = 0 and R1 = final status byte on
-@ success, or R0 = 1 on error/short reply. Keeps R4-R11.
+@ success, R0 = 1 on command/framing error, or R0 = 2 on media change
+@ (POLL_MEDIA) or poll timeout. Keeps R4-R11.
 mei_cmd:
-        stmfd   sp!, {r4-r6, lr}
+        stmfd   sp!, {r4-r7, lr}
+        mov     r7, #32
 1:      ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_MEDIA
+        bne     6f
         tst     r3, #POLL_STAT_VALID
-        ldrne   r3, [r11, #XBUS_CMD]
+        beq     8f
+        ldr     r3, [r11, #XBUS_CMD]
+        subs    r7, r7, #1
         bne     1b
-        mov     r4, #0
+        b       6f
+8:      mov     r4, #0
 2:      ldrb    r3, [r0, r4]
         str     r3, [r11, #XBUS_CMD]
         add     r4, r4, #1
         cmp     r4, #7
         bne     2b
+        mov     r7, #POLL_TIMEOUT
 3:      ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_MEDIA
+        bne     6f
         tst     r3, #POLL_STAT_VALID
-        beq     3b
-        mov     r4, #0
+        bne     7f
+        subs    r7, r7, #1
+        bne     3b
+        b       6f
+7:      mov     r4, #0
 4:      ldr     r3, [r11, #XBUS_CMD]
         cmp     r4, #32
-        strccb  r3, [r1, r4]
+        bcs     5f
+        strb    r3, [r1, r4]
         add     r4, r4, #1
         ldr     r5, [r11, #XBUS_POLL]
         tst     r5, #POLL_STAT_VALID
@@ -1220,14 +1257,18 @@ mei_cmd:
         beq     5f
         mov     r0, #0
         mov     r1, r3
-        ldmfd   sp!, {r4-r6, pc}
+        ldmfd   sp!, {r4-r7, pc}
 5:      mov     r0, #1
         mov     r1, r3
-        ldmfd   sp!, {r4-r6, pc}
+        ldmfd   sp!, {r4-r7, pc}
+6:      mov     r0, #2
+        mov     r1, #0
+        ldmfd   sp!, {r4-r7, pc}
 
 @ read_blocks: R0 = start absolute frame, R1 = block count (>= 1), R2 = DRAM
 @ destination, R11 = CLIO. Reads 2048-byte sectors via XBUS PIO and verifies
-@ the completion status. Returns R0 = 0 on success, 1 on error. Keeps R4-R11.
+@ the completion status. Returns R0 = 0 on success, 1 on read error, or 2 on
+@ media change (POLL_MEDIA) or poll timeout. Keeps R4-R11.
 read_blocks:
         stmfd   sp!, {r4-r7, lr}
         cmp     r1, #0
@@ -1235,11 +1276,17 @@ read_blocks:
         ldr     r3, bd_max_frames_lit
         cmp     r0, r3
         bcs     rb_err
+        mov     r7, #32
 1:      ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_MEDIA
+        bne     rb_media
         tst     r3, #POLL_STAT_VALID
-        ldrne   r3, [r11, #XBUS_CMD]
+        beq     8f
+        ldr     r3, [r11, #XBUS_CMD]
+        subs    r7, r7, #1
         bne     1b
-        mov     r4, #0                  @ M
+        b       rb_media
+8:      mov     r4, #0                  @ M
         ldr     r7, bd_fpm_lit          @ 4500 frames/min
 2:      cmp     r0, r7
         subcs   r0, r0, r7
@@ -1265,25 +1312,39 @@ read_blocks:
         and     r3, r1, #0xFF
         str     r3, [r11, #XBUS_CMD]
         mov     r4, r1, lsl #11
+        mov     r7, #POLL_TIMEOUT
 4:      ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_MEDIA
+        bne     rb_media
         tst     r3, #POLL_DATA_VALID
         bne     5f
         tst     r3, #POLL_STAT_VALID
-        beq     4b
-        b       rb_drain_err
+        bne     rb_drain_err
+        subs    r7, r7, #1
+        bne     4b
+        b       rb_media
 5:      ldr     r3, [r11, #XBUS_DATA]
         strb    r3, [r2], #1
+        mov     r7, #POLL_TIMEOUT
         subs    r4, r4, #1
         bne     4b
+        mov     r7, #POLL_TIMEOUT
 6:      ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_MEDIA
+        bne     rb_media
         tst     r3, #POLL_STAT_VALID
-        beq     6b
-        mov     r4, #0
+        bne     9f
+        subs    r7, r7, #1
+        bne     6b
+        b       rb_media
+9:      mov     r4, #0
         mov     r5, #0
 7:      ldr     r6, [r11, #XBUS_CMD]
         cmp     r4, #0
         moveq   r5, r6
         add     r4, r4, #1
+        cmp     r4, #32
+        bcs     rb_err
         ldr     r3, [r11, #XBUS_POLL]
         tst     r3, #POLL_STAT_VALID
         bne     7b
@@ -1298,12 +1359,18 @@ read_blocks:
         mov     r0, #0
         ldmfd   sp!, {r4-r7, pc}
 rb_drain_err:
-        ldr     r3, [r11, #XBUS_CMD]
+        mov     r7, #32
+10:     ldr     r3, [r11, #XBUS_CMD]
+        subs    r7, r7, #1
+        beq     rb_err
         ldr     r3, [r11, #XBUS_POLL]
         tst     r3, #POLL_STAT_VALID
-        bne     rb_drain_err
+        bne     10b
 rb_err:
         mov     r0, #1
+        ldmfd   sp!, {r4-r7, pc}
+rb_media:
+        mov     r0, #2
         ldmfd   sp!, {r4-r7, pc}
 
 bd_clio_lit:

@@ -77,10 +77,13 @@ records before it, takes the first subsystem `0x0F` record for each of
 component offsets and sizes against both the volume block count and disc
 lead-out without overflow (§4.7), reads the components via XBUS PIO into
 upper DRAM top-down from `0x00200000` (bounded at or above `0x000A0000`),
-and calls `load_system`.
+and calls `load_system`. Every XBUS poll loop checks `POLL_MEDIA` (`MDAFF`)
+and uses a bounded iteration timeout so a mid-boot tray open or stalled
+device never hangs or triggers a `CLIOT` abort.
 
-When no bootable disc is present or validation fails, `boot_disc` returns a
-reason code in `R0` and cold boot parks:
+When no bootable disc is present or validation fails, `boot_disc` clears
+`res_label` and `res_boot_data + 8`, returns a reason code in `R0`, and
+cold boot parks:
 
 | `R0` | Constant | Condition |
 | --- | --- | --- |
