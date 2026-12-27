@@ -223,10 +223,10 @@ The reset stub switches the 16 MHz 80386SX into 32-bit flat protected mode,
 copies the program into Main RAM (`01_0000h`), and drives all major
 subsystems simultaneously:
 
-- **CRTC two-layer video:** 15 kHz 256 × 240 active scanout (`HST = 1819`
-  clocks at 315/11 MHz) compositing a 16-colour Layer 0 vertical-stripe
-  background (scrolling `FA0` one unit per field) behind a 16-bit Layer 1
-  sprite page.
+- **CRTC two-layer video:** 15 kHz 256 × 240 active scanout (`HST = 1819`,
+  1,820 clocks/line at 315/11 MHz) compositing a 4-bit Layer 0 repeating
+  16-pixel vertical stripe pattern (scrolling `FA0` one unit per field) behind
+  a 16-bit Layer 1 sprite page.
 - **Sprite engine:** 64 non-overlapping 16 × 16 sprites (`entries 960..1024`)
   alternating 4-bit colour-table and direct 16-bit `FLIP_X` patterns, with
   double-buffered half clears and flips every field, global X offset updates

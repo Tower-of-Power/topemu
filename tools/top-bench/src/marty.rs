@@ -13,11 +13,13 @@
 //!    0, Layer 1 in 16-bit RGB555 + bit-15 transparency on Page 1) with Layer 1
 //!    in front (`reg 1 = 01h`, Layer 0 palette bank 0) and both layers enabled
 //!    (`FDA0h = 0Fh`). The CRTC (`0440h`/`0442h`/`0443h`) drives a 15 kHz
-//!    256 × 240 active window (`HST = 1819` clocks at 315/11 MHz, exact
-//!    television line; `HDS = 300..556`, `VDS = 30..510`, `LO0 = 20h`,
-//!    `LO1 = 80h`, `CR0 = 8030h`). Layer 0 (`A0_0000h`) holds repeating
-//!    16-pixel vertical stripes in four palette colours (`FD90h`–`FD96h`) and
-//!    scrolls horizontally by one 4-byte unit (`FA0`) each field.
+//!    256 × 240 active window (`HST = 1819`, 1,820 clocks/line at 315/11 MHz,
+//!    exact television line; `HDS = 300..556`, `VDS = 30..510`, `LO0 = 20h`,
+//!    `LO1 = 80h`, `CR0 = 8030h`). Layer 0 (`A0_0000h`) holds a 16-pixel
+//!    repeating vertical stripe pattern (8 pixels alternating colours 0/1, then
+//!    8 pixels alternating colours 2/3) in four palette colours
+//!    (`FD90h`–`FD96h`) and scrolls horizontally by one 4-byte unit (`FA0`)
+//!    each field.
 //! 3. **Sprites.** Both halves of Page 1 (`A4_0000h` and `A6_0000h`) start with
 //!    two transparent (`8000h`) clear-pattern lines (U-4702). Sprite RAM
 //!    (`C0_0000h`) holds 64 non-overlapping 16 × 16 entries (`960..1024`,
@@ -47,19 +49,19 @@
 //!
 //! # References
 //!
-//! - `crates/top-session/src/marty/mod.rs:42-55,93-155,189-269,366-399`.
+//! - `crates/top-session/src/marty/mod.rs:52-65,109-160,213-295,409-440`.
 //! - `crates/top-session/src/marty/present.rs:97-149`.
 //! - `crates/top-machine-marty/src/board.rs:344-419,561-715`,
 //!   `crates/top-machine-marty/src/video.rs:144-347`.
 //! - `crates/top-marty/src/clock.rs:8-44`, `crates/top-marty/src/map.rs:28-40,175-215`,
 //!   `crates/top-marty/src/port.rs:88-127`.
-//! - `crates/top-marty/src/video/crtc.rs:14-60,227-490`,
+//! - `crates/top-marty/src/video/crtc.rs:14-60,227-575`,
 //!   `crates/top-marty/src/video/output.rs:116-270`,
 //!   `crates/top-marty/src/sprite.rs:19-62,191-365`,
 //!   `crates/top-marty/src/sprite/entry.rs:18-145`.
 //! - `crates/top-marty/src/fm.rs:11-26,144-169`,
 //!   `crates/top-marty/src/pcm.rs:101-190`,
-//!   `crates/top-marty/src/mixer.rs:18-40,360-470`.
+//!   `crates/top-marty/src/mixer.rs:18-40,360-520`.
 
 use std::{collections::BTreeMap, hint::black_box, num::NonZeroU64};
 
@@ -90,6 +92,7 @@ const HOST_SAMPLE_TICKS: u64 = 720_000;
 /// ROM window at `0F_8000h`–`0F_FFFFh` maps to System ROM offset `3_8000h`–`3_FFFFh`.
 const ROM_WINDOW_OFFSET: usize = 0x3_8000;
 const PROGRAM_ROM_OFFSET: usize = ROM_WINDOW_OFFSET + 0x1000;
+#[cfg(test)]
 const PROGRAM_LOAD_ADDR: u32 = 0x0001_0000;
 const PROGRAM_MAX_BYTES: usize = 0x800;
 
@@ -479,7 +482,6 @@ fn emit_video_setup(asm: &mut Asm32) {
     asm.out8(0x044a, 0x1d);
     asm.out8(0x0448, 0x01);
     asm.out8(0x044a, 0x01);
-    asm.out8(0xff81, 0x0f);
 
     // Layer 0 palette entries 0..3 (ports FD92h = B, FD94h = R, FD96h = G).
     for (index, blue, red, green) in [
@@ -495,7 +497,7 @@ fn emit_video_setup(asm: &mut Asm32) {
     }
 
     // Fill 244 lines of Layer 0 VRAM (31,232 bytes = 1,952 × 16-byte groups)
-    // with repeating 16-pixel vertical stripes (colours 0/1 then 2/3).
+    // with a 16-pixel repeating pattern (8 px alternating 0/1, then 8 px 2/3).
     asm.mov_r32_imm32(EDI, 0x00a0_0000);
     asm.mov_r32_imm32(ECX, 1_952);
     asm.mov_r32_imm32(EAX, 0x1010_1010);
@@ -913,9 +915,9 @@ mod tests {
         let expected_ms = FIELD_TICKS as f64 * 1000.0 / fps.numerator as f64;
         assert!((FIELD_MS - expected_ms).abs() < 1e-12);
 
-        // Two warmup fields: field 0 runs setup and enables sprites; field 1
-        // draws the first 64-sprite half so field 2 displays it on Layer 1.
-        fields(&mut session, &mut Audio::default(), 2, false).unwrap();
+        // Three warmup fields guarantee setup, the first 64-sprite half draw,
+        // and the first half-flip have completed before sampling Layer 1.
+        fields(&mut session, &mut Audio::default(), 3, false).unwrap();
 
         let mut digests = Vec::new();
         let mut corner_colours = Vec::new();
@@ -960,9 +962,10 @@ mod tests {
             let cpu = machine.processor();
             assert_eq!(cpu.registers.mode(), CpuMode::Protected);
             assert!(!cpu.is_halted());
+            let program_end = PROGRAM_LOAD_ADDR
+                + u32::try_from(PROGRAM_MAX_BYTES).expect("program window fits in u32");
             assert!(
-                (PROGRAM_LOAD_ADDR..PROGRAM_LOAD_ADDR + PROGRAM_MAX_BYTES as u32)
-                    .contains(&cpu.registers.eip),
+                (PROGRAM_LOAD_ADDR..program_end).contains(&cpu.registers.eip),
                 "unexpected EIP {:#010x}",
                 cpu.registers.eip
             );
@@ -982,7 +985,7 @@ mod tests {
                 .state()
                 .operators
                 .iter()
-                .filter(|op| op.key && op.attenuation == 0)
+                .filter(|op| op.key && op.level == 0 && op.attenuation == u16::from(op.tl) * 8)
                 .count();
             assert_eq!(keyed_ops, 4);
             assert!(sound_state.pcm.chip().on());
@@ -1005,7 +1008,7 @@ mod tests {
         let path = dir.path().join("report.json");
         let opts = Options {
             workload: "marty".into(),
-            warmup: 2,
+            warmup: 3,
             fields: 2,
             json: Some(path.clone()),
             baseline: None,
@@ -1028,21 +1031,21 @@ mod tests {
         let expected_sha1 = format!("{:x}", Sha1::digest(&rom));
         assert_eq!(first.sha1, expected_sha1);
         assert_eq!(first.firmware_sha1.as_deref(), Some(expected_sha1.as_str()));
-        assert_eq!((first.warmup, first.fields, first.width), (2, 2, WIDTH));
+        assert_eq!((first.warmup, first.fields, first.width), (3, 2, WIDTH));
         assert_eq!(
             (first.hz, first.ticks),
             (MartySession::ticks_per_second().get(), 2 * FIELD_TICKS)
         );
 
         let mut reference = boot(&rom).unwrap();
-        for _ in 0..4 {
+        for _ in 0..5 {
             crate::frame(&mut reference).unwrap();
         }
         let expected_digests = reference.digests().unwrap();
         assert_eq!(first.state, reference.state_hash().unwrap());
 
         let mut parity = boot(&system_rom()).unwrap();
-        for _ in 0..4 {
+        for _ in 0..5 {
             crate::frame(&mut parity).unwrap();
         }
         assert_eq!(parity.digests(), Some(expected_digests));
