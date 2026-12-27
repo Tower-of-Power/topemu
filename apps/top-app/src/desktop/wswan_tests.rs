@@ -118,11 +118,11 @@ fn choose(app: &mut Desktop, time: &mut f64, tab: &str, name: &str, value: &str)
 
 fn assert_left_turn(normal: &[u8], turned: &[u8]) {
     // The test program writes a different shade in each half of the scan.
-    let pixel = |x, y| 3 * (y * 224 + x);
-    assert_ne!(normal[pixel(80, 36)], normal[pixel(80, 108)]);
-    for (index, rgb) in turned.chunks_exact(3).enumerate() {
-        let at = pixel(223 - index / 144, index % 144);
-        assert_eq!(rgb, &normal[at..at + 3]);
+    let normal = normal.as_chunks::<3>().0;
+    let pixel = |x, y| normal[y * 224 + x];
+    assert_ne!(pixel(80, 36), pixel(80, 108));
+    for (index, &rgb) in turned.as_chunks::<3>().0.iter().enumerate() {
+        assert_eq!(rgb, pixel(223 - index / 144, index % 144));
     }
 }
 
@@ -204,7 +204,7 @@ fn wswan_settings_and_both_control_previews_follow_the_interface_language() {
         let locale = top_i18n::LocaleSnapshot::for_tag(tag);
         app.bridge.set_locale(locale.clone());
         let options = app.options.for_system(System::Wswan);
-        top_i18n::with_locale(&locale, || {
+        let () = top_i18n::with_locale(&locale, || {
             for (key, tab) in [(ORIENTATION_KEY, "video"), (OUTPUT_KEY, "audio")] {
                 let row = options.schema().iter().find(|row| row.key == key).unwrap();
                 assert_eq!(row.category.as_deref(), Some(tab));
