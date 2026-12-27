@@ -54,8 +54,8 @@
 //!    bit-field, decimal, program control, atomic, bounds-check,
 //!    system-control, module and F-line instructions. Other families stay
 //!    at the head of the pipe until their executors are connected. See
-//!    also the timing limits in `U-4908`, `U-4971`, `U-4972`, `U-4973`
-//!    and `U-4974`.
+//!    also the timing limits in `U-4908`, `U-4971`, `U-4972`, `U-4973`,
+//!    `U-4974` and `U-4975`.
 
 mod cache;
 mod dispatch;

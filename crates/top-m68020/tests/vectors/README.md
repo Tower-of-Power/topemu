@@ -64,7 +64,7 @@ separators; `code`, `mem`, and `out.mem` use packed hexadecimal byte pairs.
 | `data-move` | C-5 | Format ready; populated in #3278 |
 | `arith` | C-6 | Format ready; populated in #3285 |
 | `logic-shift` | C-7 | Format ready; populated in #3495 |
-| `control` | C-12 | Format ready; populated in part 2 |
+| `control` | C-12 | Runs `control.vec` end-to-end through `Cpu` and `TestBus` |
 | `cas-chk` | C-13 | Format ready; populated in part 2 |
 | `system` | C-14 | Format ready; populated in part 2 |
 | `callm-rtm` | C-15 | Format ready; populated in part 2 |

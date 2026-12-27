@@ -40,8 +40,9 @@
 //!
 //! # Known unknowns
 //!
-//! None for the operand semantics; odd-`A7` data-stack bus faults belong
-//! to C-17.
+//! - `U-4975`: program-control instruction timing, pipeline-refill overlap,
+//!   and MC68EC020 silicon verification of the value pushed by `LINK A7`.
+//! - Odd-`A7` data-stack bus faults belong to C-17.
 //!
 //! # References
 //!
@@ -393,7 +394,7 @@ where
         Mnemonic::Rtd => {
             let disp = displacement.ok_or(ControlExecError::MissingDisplacement)?;
             let addr = pop_long(registers, &mut access);
-            registers.a[7] = registers.a[7].wrapping_add(u32::from_be_bytes(disp.to_be_bytes()));
+            registers.a[7] = registers.a[7].wrapping_add_signed(disp);
             Ok(set_pc_checked(registers, addr, op_pc))
         }
         Mnemonic::Link | Mnemonic::LinkLong => {
