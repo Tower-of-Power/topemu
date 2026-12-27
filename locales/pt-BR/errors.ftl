@@ -410,7 +410,7 @@ jaguar-mouse-amiga = Mouse de Amiga
 # Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
 jaguar-mouse-amiga-st-adapter = Mouse de Amiga no adaptador ST
 # Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
--jaguar-launch-options = topemu --jaguar --console ARQUIVO --wave ARQUIVO [--cart ARQUIVO] [--boot k|m|stub93|stub94|open|topemu] [--cd ARQUIVO] [--cd-eeprom ARQUIVO] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+-jaguar-launch-options = topemu --jaguar --console ARQUIVO --wave ARQUIVO [--cart ARQUIVO] [--boot k|m|stub93|stub94|open|topemu] [--cd ARQUIVO] [--cd-eeprom ARQUIVO] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--sideload ARQUIVO --sideload-ready 0xPC]
 # Context: Jaguar cartridge and CD command-line help. Keep the profile keys literal. The exact-only form is for builds without Fastest.
 jaguar-launch-usage = { -jaguar-launch-options } [--execution-profile exact|fast]
     .exact-only = { -jaguar-launch-options } [--execution-profile exact]

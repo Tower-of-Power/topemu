@@ -411,15 +411,16 @@ fn cartridge_board_source(config: &Config, key: &str, resolution: FamilyResoluti
 }
 
 fn board_status(
+    config: &Config,
     name: &str,
     detail: &str,
     profile: ExecutionProfile,
     source: BoardSource,
 ) -> BoardStatus {
-    let execution = match profile {
-        ExecutionProfile::Exact => t!("option-jag-execution-profile-exact"),
-        ExecutionProfile::Play => t!("option-jag-execution-profile-play"),
-    };
+    let execution = super::launch_locale(config).t(match profile {
+        ExecutionProfile::Exact => "option-jag-execution-profile-exact",
+        ExecutionProfile::Play => "option-jag-execution-profile-play",
+    });
     BoardStatus {
         short: format!("{name} · {execution}"),
         full: format!("{detail} · {execution}"),
@@ -1159,7 +1160,13 @@ fn staged(config: &Config, folders: &Folders, staging: Staging) -> Result<Staged
         locator: source.into(),
         key,
         files,
-        board: board_status(&name, &full, machine_options.execution, board_source),
+        board: board_status(
+            config,
+            &name,
+            &full,
+            machine_options.execution,
+            board_source,
+        ),
         svp_cartridge_boot: false,
         family: top_content::Family::Jaguar,
         disc_targets: Vec::new(),
@@ -1653,6 +1660,7 @@ impl Args {
             key,
             files,
             board: board_status(
+                config,
                 &name,
                 &format!("{name} · {}", region.to_ascii_uppercase()),
                 self.machine_options.execution,
@@ -2154,26 +2162,20 @@ mod tests {
             cartridge_board_source(&config, "other", header),
             BoardSource::Header
         );
-        assert_eq!(
-            board_status(
-                "Jaguar",
-                "Jaguar",
-                ExecutionProfile::Exact,
-                BoardSource::Detected
-            )
-            .source,
-            BoardSource::Detected
-        );
-        assert_eq!(
-            board_status(
-                "Jaguar",
-                "Jaguar",
-                ExecutionProfile::Exact,
-                BoardSource::Explicit
-            )
-            .source,
-            BoardSource::Explicit
-        );
+        config.language = "de".into();
+        for (profile, source, label) in [
+            (ExecutionProfile::Exact, BoardSource::Detected, "Präzise"),
+            (
+                ExecutionProfile::Play,
+                BoardSource::Explicit,
+                "Am schnellsten",
+            ),
+        ] {
+            let board = board_status(&config, "Jaguar", "Jaguar · PAL", profile, source);
+            assert_eq!(board.source, source);
+            assert_eq!(board.short, format!("Jaguar · {label}"));
+            assert_eq!(board.full, format!("Jaguar · PAL · {label}"));
+        }
     }
 
     #[test]
@@ -2330,6 +2332,8 @@ mod tests {
         for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
             let locale = top_i18n::LocaleSnapshot::for_tag(tag);
             let help = top_i18n::with_locale(&locale, usage);
+            assert!(help.contains("[--sideload "), "{tag}");
+            assert!(help.contains("--sideload-ready 0xPC]"), "{tag}");
             let (_, choices) = help.split_once("[--execution-profile ").unwrap();
             let (choices, _) = choices.split_once(']').unwrap();
             for key in ["exact", "play", "fast"] {

@@ -172,15 +172,18 @@ fn tab_list<T: Copy + Eq>(
         });
         if active {
             *focus = Some(response.id);
-            if clicked.is_none() && (reveal || moved) {
+        }
+        // A later click replaces any scroll target from a simultaneous key.
+        let click = response.clicked();
+        if click || (active && clicked.is_none()) {
+            if reveal || moved {
                 response.scroll_to_me(None);
-                if moved || take_focus {
-                    response.request_focus();
-                }
+            }
+            if click || moved || take_focus {
+                response.request_focus();
             }
         }
-        if response.clicked() {
-            response.request_focus();
+        if click {
             clicked = Some(response.id);
             choice = *key;
         }

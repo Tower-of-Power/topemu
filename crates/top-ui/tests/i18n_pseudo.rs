@@ -1398,6 +1398,20 @@ fn settings_narrow_rail_keeps_both_selections_visible() {
         .collect();
     assert_eq!(selected.len(), 2);
     assert_laid_out("Selected tabs in the narrow rail", &selected, area);
+
+    // A simultaneous Home must not scroll the clicked last page out of view.
+    let name = System::MegaDrive.info().short;
+    let mut events = key(Key::Home);
+    events.push(frame.click(Role::Tab, name));
+    scene.pass(&fixture, events);
+    for _ in 0..30 {
+        scene.pass(&fixture, Vec::new());
+    }
+    let frame = scene.pass(&fixture, Vec::new());
+    let (id, tab) = frame.node(Role::Tab, name);
+    assert_eq!(frame.tree.focus, id);
+    assert_eq!(tab.is_selected(), Some(true));
+    assert_laid_out("Clicked page", &[(name.to_owned(), bounds(tab))], area);
 }
 
 /// The footer fits beside a game even with expanded translations. The

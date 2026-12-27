@@ -1715,6 +1715,11 @@ pub(crate) fn prepare_cartridge_pro(
     )
 }
 
+/// The staging worker runs outside the desktop's localized UI pass.
+fn launch_locale(config: &Config) -> top_i18n::LocaleSnapshot {
+    top_i18n::LocaleSnapshot::resolve(top_i18n::LanguageSetting::from_config(&config.language))
+}
+
 fn stage_x32cd(
     config: &Config,
     folders: &crate::folders::Folders,
@@ -1736,10 +1741,7 @@ fn stage_x32cd(
         states
     };
     let slots = crate::folders::GameFiles::numbered_slots(&states, &key);
-    // The staging worker runs outside the desktop's localized UI pass.
-    let locale =
-        top_i18n::LocaleSnapshot::resolve(top_i18n::LanguageSetting::from_config(&config.language));
-    let profile = locale.t(match media.profile() {
+    let profile = launch_locale(config).t(match media.profile() {
         top_session::S32xCdProfile::Exact => "option-32xcd-profile-exact",
         top_session::S32xCdProfile::Play => "option-32xcd-profile-play",
     });
