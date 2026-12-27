@@ -210,6 +210,83 @@ fn settings_sidebar_game_overrides_follow_the_paused_machine() {
 }
 
 #[test]
+fn settings_sidebar_hdr_separates_game_overrides_from_global_video() {
+    use top_gfx::hdr::AutoHdrMode;
+    use top_ui::settings::HdrEdit;
+    let scratch = Scratch::new("sidebar-game-hdr");
+    let mut app = flow_running(&scratch, b'V');
+    app.shell.library.view.toolbar_in_play = true;
+    let key = game(&mut app).key.clone();
+    let (frame, _) = flow_pass(&mut app, false, vec![]);
+    let open = flow_click(&frame, Role::Button, "Open game settings");
+    flow_pass(&mut app, false, vec![open]);
+    let (frame, _) = flow_pass(&mut app, false, vec![]);
+    let video = click_system_tab(frame.accessibility.as_ref().unwrap(), "Video");
+    flow_pass(&mut app, false, vec![video]);
+    let (frame, _) = flow_pass(&mut app, false, vec![]);
+    assert_eq!(app.settings_window.game(), Some(key.as_str()));
+    for label in ["Auto HDR", "Paper white", "Peak brightness"] {
+        let name = format!("Use global for {label}");
+        assert!(flow_node(&frame, Role::CheckBox, &name).is_some(), "{name}");
+    }
+
+    // Pin Off, even though it currently equals the global preference.
+    let toggle = |app: &mut Desktop, frame: &UiFrame, inherit| {
+        let click = flow_click(frame, Role::CheckBox, "Use global for Auto HDR");
+        flow_pass(app, false, vec![click]);
+        let edits = app.settings_window.take_edits();
+        assert_eq!(
+            edits,
+            [SettingsEdit::GameHdr {
+                game: key.clone(),
+                edit: HdrEdit::Mode(AutoHdrMode::Off),
+                inherit,
+            }]
+        );
+        app.settings_edits(edits);
+    };
+    toggle(&mut app, &frame, false);
+    let page = app.video_page().game_hdr.unwrap();
+    assert!(page.mode_overridden);
+    assert!(!page.paper_white_overridden && !page.peak_overridden);
+
+    let global = click_page(&frame, "Video");
+    flow_pass(&mut app, false, vec![global]);
+    let (frame, _) = flow_pass(&mut app, false, vec![]);
+    assert!(app.settings_window.game().is_none());
+    assert!(flow_node(&frame, Role::CheckBox, "Use global for Auto HDR").is_none());
+    let click = sms_ui_click(frame.accessibility.as_ref().unwrap(), "Auto HDR");
+    flow_pass(&mut app, false, click);
+    let (menu, _) = flow_pass(&mut app, false, vec![]);
+    let choice = sms_ui_click(menu.accessibility.as_ref().unwrap(), "Vivid");
+    flow_pass(&mut app, false, choice);
+    let edits = app.settings_window.take_edits();
+    assert_eq!(
+        edits,
+        [SettingsEdit::Hdr(HdrEdit::Mode(AutoHdrMode::Vivid))]
+    );
+    app.settings_edits(edits);
+    assert_eq!(app.video_page().hdr.mode, AutoHdrMode::Vivid);
+    assert_eq!(app.display_hdr().mode, AutoHdrMode::Off);
+    assert!(app.video_page().hdr_note.is_none());
+
+    let (frame, _) = flow_pass(&mut app, false, vec![]);
+    let back = click_page(&frame, System::MegaDrive.info().short);
+    flow_pass(&mut app, false, vec![back]);
+    let (frame, _) = flow_pass(&mut app, false, vec![]);
+    assert_eq!(
+        app.video_page().game_hdr.unwrap().settings.mode,
+        AutoHdrMode::Off
+    );
+    toggle(&mut app, &frame, true);
+    let page = app.video_page();
+    assert_eq!(page.game_hdr.unwrap().settings, page.hdr);
+    assert_eq!(app.display_hdr(), page.hdr);
+    assert!(page.hdr_note.unwrap().contains("SDR"));
+    app.close().unwrap();
+}
+
+#[test]
 fn settings_sidebar_releases_only_the_quick_menu_pause() {
     for player_paused in [false, true] {
         let scratch = Scratch::new("sidebar-quick-menu");
@@ -309,6 +386,9 @@ fn settings_sidebar_preserves_library_targets_and_bios_recovery() {
     assert_eq!(app.selected_settings_system(), Some(System::MasterSystem));
     assert!(sidebar_tabs(&library).contains(&("Game settings", true)));
     assert!(paused(&mut app));
+    app.config.settings.auto_hdr = top_gfx::hdr::AutoHdrMode::Balanced;
+    assert!(app.hdr_output_note().is_some());
+    assert!(app.video_page().hdr_note.is_none());
     app.session_command(ShellCommand::ReturnToGame).unwrap();
     pump(&mut app);
     let opener = flow_pass(&mut app, false, Vec::new()).0;
@@ -387,6 +467,18 @@ fn settings_sidebar_hosted_core_uses_libretro_controls_and_toggles_closed() {
     assert_eq!(tabs.last(), Some(&("Core options", true)));
     assert!(tabs.contains(&("Controls", false)));
     assert!(!tabs.iter().any(|(label, _)| *label == "Mega Drive"));
+    assert!(flow_node(&frame, Role::CheckBox, "Use global for Auto HDR").is_some());
+    assert!(
+        !frame
+            .accessibility
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| {
+                node.value().or(node.label()) == Some("No settings on this page.")
+            })
+    );
     let toggle = flow_click(&frame, Role::Button, "Open settings");
     flow_pass(&mut app, false, vec![toggle]);
     assert!(!app.settings_window.is_open());

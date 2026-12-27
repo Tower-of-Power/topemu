@@ -1321,6 +1321,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.patch_file = None;
         self.reset_movie_ui();
         self.game.take().map_or(Ok(()), |mut game| {
+            // A game-only preset must release the window for library HDR.
+            self.refresh_shader();
             let was_ngcd = game.ngcd;
             if game.is_tdo() {
                 self.update_library_systems();

@@ -364,17 +364,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Vec::new()
         };
         let (living_integer, living_shader) = self.living_room_display();
-        let hdr_note = if living_game && self.session.quick_menu_open() {
-            self.hdr_output_note()
+        let (auto_hdr, hdr_game, hdr_note) = if living_game && self.session.quick_menu_open() {
+            // Like the shader row, step the layer that supplies the value.
+            let owner = self.game.as_ref().and_then(Running::hdr_key).filter(|key| {
+                self.config
+                    .settings
+                    .game_options
+                    .get(*key)
+                    .and_then(top_runtime::config::game_hdr_mode)
+                    .is_some()
+            });
+            (Some(self.display_hdr().mode), owner, self.hdr_output_note())
         } else {
-            None
+            (None, None, None)
         };
         let living_model = LivingRoomModel {
             players: &living_players,
             display: DisplayModel {
                 integer_scaling: living_integer,
                 shader: Some(&living_shader),
-                auto_hdr: Some(self.config.settings.auto_hdr),
+                auto_hdr,
+                hdr_game,
                 hdr_note: hdr_note.as_deref(),
             },
             ..self.living_room_model()

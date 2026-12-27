@@ -26,6 +26,13 @@ pub(super) struct HeldPresent {
     feedback: PresentFeedback,
 }
 
+impl super::Running {
+    pub(super) fn hdr_key(&self) -> Option<&str> {
+        (!self.no_disc && !self.hosted.as_ref().is_some_and(|core| core.no_game))
+            .then_some(self.key.as_str())
+    }
+}
+
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn reset_viewer_textures(&mut self) {
         self.vdp_viewers.reset_device();
@@ -84,7 +91,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         self.sync_presenter(window);
         if !self.shader_needs_sdr() {
-            redraw |= self.sync_hdr(window, self.config.settings.hdr_settings())?;
+            redraw |= self.sync_hdr(window, self.display_hdr())?;
         }
         Ok(redraw)
     }
@@ -110,13 +117,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn wanted_shader(&self) -> Option<&'static str> {
+        // Keep the game preset warm behind the library unless it would
+        // prevent the window from returning to the user's HDR default.
+        let preset =
+            if self.session.in_library() && self.config.settings.auto_hdr != AutoHdrMode::Off {
+                shading::chosen(&self.config.settings, None, None)
+            } else {
+                self.shader
+            };
+        let off = self.shader_off.as_ref().map(|(preset, _)| *preset);
+        preset.filter(|name| Some(*name) != off)
+    }
+
     fn shader_needs_sdr(&self) -> bool {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            let off = self.shader_off.as_ref().map(|(preset, _)| *preset);
-            self.gl_active()
-                || self.builds.retains_context()
-                || (self.shader.is_some() && self.shader != off)
+            self.gl_active() || self.builds.retains_context() || self.wanted_shader().is_some()
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         false
@@ -134,8 +152,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return;
         }
         self.builds.reap();
-        let off = self.shader_off.as_ref().map(|(preset, _)| *preset);
-        let want = self.shader.filter(|name| off != Some(*name));
+        let want = self.wanted_shader();
         if let Some(preset) = self.builds.current() {
             if want != Some(preset) {
                 // Kept until its worker ends; what it builds is dropped then.
@@ -590,9 +607,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         None
     }
 
+    /// The quick menu still shows the game. Back to library keeps its
+    /// session alive but gives the window back to the global preferences.
+    fn display_hdr_game(&self) -> Option<&str> {
+        self.game
+            .as_ref()
+            .filter(|_| !self.session.in_library())
+            .and_then(super::Running::hdr_key)
+    }
+
+    pub(super) fn display_hdr(&self) -> HdrSettings {
+        self.config
+            .settings
+            .hdr_settings_for(self.display_hdr_game())
+    }
+
     pub(super) fn hdr_output_note(&self) -> Option<String> {
         hdr_note(
-            self.config.settings.hdr_settings(),
+            self.display_hdr(),
             self.shader_needs_sdr(),
             self.presenter.backend.hdr_status(),
         )
@@ -600,6 +632,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Keep the requested settings visible alongside the negotiated output.
     pub(super) fn video_page(&self) -> top_ui::settings::VideoPage {
+        use top_runtime::config::{AUTO_HDR, HDR_PAPER_WHITE, HDR_PEAK};
+        let config = &self.config.settings;
+        let target = self.settings_window.game().filter(|key| {
+            !self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.key == *key && game.hdr_key().is_none())
+        });
+        let game_hdr = target.map(|key| {
+            let saved = config.game_options.get(key);
+            let overridden = |field: &str| saved.is_some_and(|options| options.contains_key(field));
+            top_ui::settings::GameHdr {
+                settings: config.hdr_settings_for(Some(key)),
+                mode_overridden: overridden(AUTO_HDR),
+                paper_white_overridden: overridden(HDR_PAPER_WHITE),
+                peak_overridden: overridden(HDR_PEAK),
+            }
+        });
         // The custom preset has its own error line on this page.
         let shader_off = self
             .shader_off
@@ -618,8 +668,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.compare.is_some(),
                 self.vsync_refused,
             ),
-            hdr: self.config.settings.hdr_settings(),
-            hdr_note: self.hdr_output_note(),
+            hdr: config.hdr_settings(),
+            game_hdr,
+            hdr_note: if target.is_none() || target == self.display_hdr_game() {
+                self.hdr_output_note()
+            } else {
+                None
+            },
             shader_file: Some(top_ui::settings::ShaderFilePage {
                 path: self
                     .config

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The desktop and living room share the same HDR values and edits.
-use super::{ComboBox, SettingsEdit, Ui, VideoPage, focus_ring, text};
+use super::{ComboBox, SettingsEdit, Ui, VideoPage, focus_ring, text, use_global};
 use top_gfx::hdr::{AutoHdrMode, HdrSettings};
 use top_i18n::t;
 
@@ -12,6 +12,25 @@ pub enum HdrEdit {
     Peak(Option<u16>),
 }
 
+/// A saved value equal to the global preference is still an override.
+#[derive(Clone, Copy, Debug)]
+pub struct GameHdr {
+    pub settings: HdrSettings,
+    pub mode_overridden: bool,
+    pub paper_white_overridden: bool,
+    pub peak_overridden: bool,
+}
+
+impl GameHdr {
+    fn inherited(self, row: HdrEdit) -> bool {
+        !match row {
+            HdrEdit::Mode(_) => self.mode_overridden,
+            HdrEdit::PaperWhite(_) => self.paper_white_overridden,
+            HdrEdit::Peak(_) => self.peak_overridden,
+        }
+    }
+}
+
 pub(crate) fn rows(settings: HdrSettings) -> [HdrEdit; 3] {
     [
         HdrEdit::Mode(settings.mode),
@@ -21,6 +40,17 @@ pub(crate) fn rows(settings: HdrSettings) -> [HdrEdit; 3] {
 }
 
 impl HdrEdit {
+    pub(crate) fn scoped(self, game: Option<&str>, inherit: bool) -> SettingsEdit {
+        match game {
+            Some(key) => SettingsEdit::GameHdr {
+                game: key.to_owned(),
+                edit: self,
+                inherit,
+            },
+            None => SettingsEdit::Hdr(self),
+        }
+    }
+
     pub(crate) fn label(self) -> String {
         match self {
             Self::Mode(_) => t!("option-auto-hdr"),
@@ -93,32 +123,51 @@ fn levels(values: &[u16], now: Option<u16>, make: fn(Option<u16>) -> HdrEdit) ->
     choices
 }
 
-pub(super) fn show(ui: &mut Ui, page: &VideoPage, edits: &mut Vec<SettingsEdit>) {
-    for (index, row) in rows(page.hdr).into_iter().enumerate() {
-        let mut picked = row;
+pub(super) fn show(
+    ui: &mut Ui,
+    page: &VideoPage,
+    game: Option<(&str, GameHdr)>,
+    edits: &mut Vec<SettingsEdit>,
+) {
+    let settings = game.map_or(page.hdr, |(_, hdr)| hdr.settings);
+    let key = game.map(|(key, _)| key);
+    for (index, row) in rows(settings).into_iter().enumerate() {
+        let mut picked = None;
         ui.horizontal_wrapped(|ui| {
-            let caption = ui.label(text::label(row.label()));
-            let response = ComboBox::from_id_salt(("auto hdr", index))
+            let label = row.label();
+            let caption = ui.label(text::label(&label));
+            let response = ComboBox::from_id_salt(("auto hdr", key, index))
                 .selected_text(row.value())
                 .show_ui(ui, |ui| {
                     for choice in row.choices() {
-                        ui.selectable_value(&mut picked, choice, choice.value());
+                        if ui.selectable_label(choice == row, choice.value()).clicked()
+                            && (choice != row || game.is_some_and(|(_, hdr)| hdr.inherited(row)))
+                        {
+                            picked = Some(choice.scoped(key, false));
+                        }
                     }
                 })
                 .response
                 .labelled_by(caption.id);
             focus_ring(ui, &response);
+            if let Some((_, hdr)) = game
+                && let Some(inherit) = use_global(ui, &label, hdr.inherited(row), None)
+            {
+                picked = Some(row.scoped(key, inherit));
+            }
         });
-        if picked != row {
-            edits.push(SettingsEdit::Hdr(picked));
+        if let Some(edit) = picked {
+            edits.push(edit);
         }
-        if index == 0
+        if game.is_some()
+            && index == 0
             && let Some(note) = &page.hdr_note
         {
             ui.label(text::help(note.as_str()));
         }
         ui.label(text::help(row.help()));
-        if page.hdr.mode == AutoHdrMode::Off {
+        // A game can reset its calibration even while its mode is Off.
+        if game.is_none() && settings.mode == AutoHdrMode::Off {
             break;
         }
     }

@@ -971,6 +971,7 @@ fn controllers_and_display_change_the_running_game() {
             integer_scaling: false,
             shader: Some("Scanlines"),
             auto_hdr: Some(AutoHdrMode::Balanced),
+            hdr_game: None,
             hdr_note: Some("SDR fallback"),
         },
         ..Front::new(3)
