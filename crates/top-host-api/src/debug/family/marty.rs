@@ -3,7 +3,8 @@
 //!
 //! Covers DBG1 (processor view, operating mode, hidden segment caches, debug
 //! registers, side-effect-free linear-to-physical translation, segmented/linear/
-//! physical breakpoints and memory/port watchpoints).
+//! physical breakpoints and memory/port watchpoints) and DBG2 (descriptor
+//! tables, interrupt vectors, saved task state and page tables).
 //!
 //! All snapshot views and address translations are pure reads at the current
 //! cut: they never advance time, modify the TLB, update page-table accessed or
@@ -336,6 +337,177 @@ pub struct MartyTranslationView {
     pub dirty: bool,
 }
 
+/// Decoded fields of an eight-byte descriptor. Limits are scaled to bytes.
+/// A wide gate uses a 32-bit offset. A wide TSS uses the 386 layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MartyDescriptorKind {
+    Data {
+        base: u32,
+        limit: u32,
+        big: bool,
+        expand_down: bool,
+        writable: bool,
+    },
+    Code {
+        base: u32,
+        limit: u32,
+        big: bool,
+        conforming: bool,
+        readable: bool,
+    },
+    Ldt {
+        base: u32,
+        limit: u32,
+    },
+    Tss {
+        base: u32,
+        limit: u32,
+        wide: bool,
+        busy: bool,
+    },
+    CallGate {
+        selector: u16,
+        offset: u32,
+        wide: bool,
+        parameters: u8,
+    },
+    TaskGate {
+        selector: u16,
+    },
+    InterruptGate {
+        selector: u16,
+        offset: u32,
+        wide: bool,
+    },
+    TrapGate {
+        selector: u16,
+        offset: u32,
+        wide: bool,
+    },
+    Reserved,
+}
+
+/// One GDT, LDT or IDT slot as stored, including invalid encodings.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyDescriptorView {
+    /// Linear address of the slot.
+    pub linear: u32,
+    pub raw: u64,
+    pub kind: MartyDescriptorKind,
+}
+
+impl MartyDescriptorView {
+    #[must_use]
+    pub const fn access(self) -> u8 {
+        self.raw.to_le_bytes()[5]
+    }
+
+    #[must_use]
+    pub const fn present(self) -> bool {
+        self.access() & 0x80 != 0
+    }
+
+    #[must_use]
+    pub const fn dpl(self) -> u8 {
+        (self.access() >> 5) & 3
+    }
+}
+
+/// One vector at the current IDTR base, decoded according to the CPU mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MartyInterruptView {
+    Real {
+        linear: u32,
+        cs: u16,
+        ip: u16,
+    },
+    /// Also used in virtual 8086 mode.
+    Protected(MartyDescriptorView),
+}
+
+/// Stack for a privilege change, stored in the TSS.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyTaskStack {
+    pub ss: u16,
+    pub esp: u32,
+}
+
+/// Fixed part of the TSS named by the cached task register. The saved
+/// registers may differ from the live CPU. In a 286 TSS, words are
+/// zero-extended and the fields found only in the 386 layout are absent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyTaskStateView {
+    pub tr: MartySegmentView,
+    pub backlink: u16,
+    /// In order of privilege levels 0, 1, 2.
+    pub stacks: [MartyTaskStack; 3],
+    pub cr3: Option<u32>,
+    pub eip: u32,
+    pub eflags: u32,
+    /// EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI.
+    pub gpr: [u32; 8],
+    pub es: u16,
+    pub cs: u16,
+    pub ss: u16,
+    pub ds: u16,
+    pub fs: Option<u16>,
+    pub gs: Option<u16>,
+    pub ldtr: u16,
+    pub trap: Option<bool>,
+    pub io_map_base: Option<u16>,
+}
+
+/// One physical page directory or page table entry. When P is clear, the
+/// remaining bits are available to software and have no translation meaning.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyPageEntryView {
+    /// 24-bit address of the entry itself.
+    pub physical: u32,
+    pub raw: u32,
+}
+
+impl MartyPageEntryView {
+    #[must_use]
+    pub const fn present(self) -> bool {
+        self.raw & 1 != 0
+    }
+
+    #[must_use]
+    pub const fn writable(self) -> bool {
+        self.raw & 2 != 0
+    }
+
+    #[must_use]
+    pub const fn user(self) -> bool {
+        self.raw & 4 != 0
+    }
+
+    #[must_use]
+    pub const fn accessed(self) -> bool {
+        self.raw & 0x20 != 0
+    }
+
+    /// Bit 6 has this meaning only on the leaf page table entry.
+    #[must_use]
+    pub const fn dirty(self) -> bool {
+        self.raw & 0x40 != 0
+    }
+}
+
+/// A fresh walk of both levels in memory, independent of cached translations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MartyPageWalkView {
+    pub linear: u32,
+    pub directory: MartyPageEntryView,
+    /// Absent only when the directory entry has P clear.
+    pub table: Option<MartyPageEntryView>,
+    /// Final 24-bit bus address if both entries have P set.
+    pub physical: Option<u32>,
+    /// Effective permissions for privilege level 3.
+    pub user_readable: bool,
+    pub user_writable: bool,
+}
+
 /// Memory address form accepted by Marty debugger breakpoints and watchpoints.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MartyAddress {
@@ -432,6 +604,34 @@ pub trait MartyProbeExt: Probe {
     /// # Errors
     /// Returns `Unavailable` when the session cannot be inspected.
     fn marty_translate(&self, linear: u32) -> Result<MartyTranslationView, DebugError>;
+
+    /// Inspect a GDT or LDT slot by selector, ignoring RPL. Global slot
+    /// zero can be inspected even though the CPU cannot load it as a segment.
+    ///
+    /// # Errors
+    /// `InvalidTarget` outside the limit, `Unavailable` for an unloaded LDT
+    /// or an unmapped part of the entry.
+    fn marty_descriptor(&self, selector: u16) -> Result<MartyDescriptorView, DebugError>;
+
+    /// Inspect the real-mode vector or protected-mode IDT descriptor.
+    ///
+    /// # Errors
+    /// `InvalidTarget` outside the limit, `Unavailable` for an unmapped entry.
+    fn marty_interrupt(&self, vector: u8) -> Result<MartyInterruptView, DebugError>;
+
+    /// Read the saved image of the current task through the cached TR.
+    ///
+    /// # Errors
+    /// `Unavailable` for an unloaded TR or unmapped fields, `InvalidTarget`
+    /// for a TSS too short to hold its fixed part.
+    fn marty_task_state(&self) -> Result<MartyTaskStateView, DebugError>;
+
+    /// Inspect page tables in memory even on a TLB hit. Compare with
+    /// [`Self::marty_translate`] to see the translation the CPU would use.
+    ///
+    /// # Errors
+    /// `Unavailable` when paging is disabled. A missing page is a valid result.
+    fn marty_page_walk(&self, linear: u32) -> Result<MartyPageWalkView, DebugError>;
 
     /// List all installed host breakpoints and port watchpoints.
     ///
