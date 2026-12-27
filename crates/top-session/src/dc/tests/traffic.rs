@@ -3,8 +3,8 @@
 //! sends a packet and PIO data. All log controls go through the public probe.
 
 use top_host_api::{
-    DC_MAX_LOG_ENTRIES, DcCommand, DcGdCommand, DcMapleHeader, DcMapleTransfer, DcProbeExt,
-    DebugError, FamilyCommand, WorkspaceCommand,
+    DC_MAX_LOG_ENTRIES, DC_SH4_BUS, DcCommand, DcGdCommand, DcMapleHeader, DcMapleTransfer,
+    DcProbeExt, DebugError, FamilyCommand, WorkspaceCommand,
 };
 
 use super::*;
@@ -179,6 +179,12 @@ fn drive_log_preserves_admission_task_file_and_packet_without_acknowledging_irq(
     let drive = &session.system().machine().board().drive;
     assert_eq!(drive.read_speed(), 3);
     assert!(drive.interrupt());
+    let status = drive.state().regs.status;
+    let mut bytes = [0; 4];
+    inspect(&mut session)
+        .peek(DC_SH4_BUS, u64::from(COMMAND), &mut bytes)
+        .unwrap();
+    assert_eq!(bytes, [status, 0, 0, 0]);
     let log = inspect(&mut session).dc_gdrom_log().unwrap();
     let ata = |opcode, accepted| DcGdCommand::Ata { opcode, accepted };
     assert_eq!(

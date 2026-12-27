@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # Maple frames and GD-ROM commands (DBG-05)
+//! # Peripheral journals and processor traces (DBG-05, DBG-06)
 //!
 //! ## Overview
 //!
-//! These optional journals observe writes and exchanges on the live board.
+//! These optional journals observe instructions and exchanges on the live board.
 //! The machine supplies the tick and the session retains only committed work.
-//! Neither journal participates in device decisions or saved state.
+//! No journal participates in device decisions or saved state.
 //!
 //! ## Register and port map
 //!
@@ -31,10 +31,14 @@
 //!    phase submits it. Ordinary PIO data and polling add no commands.
 //!    Keep the task file as it was immediately before each submission, since
 //!    a reset can replace it. (official \[3], high, busy exceptions per \[4])
+//! 4. The SH-4 issues a word at a time, including a separate delay slot.
+//!    Only a new fetch reaches its bus when a step resumes. The ARM issues
+//!    the first word of its pipeline after the interrupt check. Instructions
+//!    run in order at the tick of the sound sample. (model \[5], high)
 //!
 //! ## Known unknowns
 //!
-//! Timing follows U-5261 and U-5271. Protected replies and malformed requests
+//! Timing follows U-5204, U-5250, U-5261 and U-5271. Protected replies and malformed requests
 //! follow the existing model (U-5273, U-5274).
 //!
 //! ## References
@@ -46,11 +50,23 @@
 //!    `crates/top-machine-dc/src/maple.rs:60–185`,
 //!    `crates/top-holly/src/maple.rs:372–413`,
 //!    `crates/top-gdrom/src/drive.rs:352–406,476–484,609–636`.
+//! 5. `TopEmu` at `a26a85a13742783f953901aeb85ffaaf7246885d`,
+//!    `crates/top-sh7750/src/cpu.rs:294–383,540–581`,
+//!    `crates/top-arm/src/armv3/core.rs:633–669,773–808,1255–1300`,
+//!    `crates/top-machine-dc/src/events.rs:21–31`.
 
 use alloc::{boxed::Box, collections::VecDeque};
 
 pub use top_gdrom::Submission;
 use top_gdrom::{GdRom, Register};
+
+/// One instruction in a processor's own issue order.
+#[derive(Debug)]
+pub struct Instruction {
+    pub tick: u64,
+    pub pc: u32,
+    pub opcode: u32,
+}
 
 #[derive(Debug)]
 pub struct DriveCommand {
@@ -157,20 +173,42 @@ impl<T> Log<T> {
 pub struct Traffic {
     pub maple: Log<MapleEvent>,
     pub gdrom: Log<DriveCommand>,
+    pub sh4: Log<Instruction>,
+    pub arm: Log<Instruction>,
     /// Current tick in the owner's time domain.
     pub tick: u64,
 }
 
 impl Traffic {
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        self.maple.capacity() != 0
+            || self.gdrom.capacity() != 0
+            || self.sh4.capacity() != 0
+            || self.arm.capacity() != 0
+    }
+
+    /// Begin an empty pass with the same limits as the retained history.
+    pub fn begin(&mut self, history: &Self) {
+        self.maple.reset(history.maple.capacity());
+        self.gdrom.reset(history.gdrom.capacity());
+        self.sh4.reset(history.sh4.capacity());
+        self.arm.reset(history.arm.capacity());
+    }
+
     pub fn clear(&mut self) {
         self.maple.reset(self.maple.capacity());
         self.gdrom.reset(self.gdrom.capacity());
+        self.sh4.reset(self.sh4.capacity());
+        self.arm.reset(self.arm.capacity());
     }
 
     /// Append the retained pass, including any evictions within that pass.
     pub fn append(&mut self, pass: &mut Self) {
         self.maple.append(&mut pass.maple);
         self.gdrom.append(&mut pass.gdrom);
+        self.sh4.append(&mut pass.sh4);
+        self.arm.append(&mut pass.arm);
     }
 
     pub(crate) fn write(&mut self, drive: &mut GdRom, register: Register, value: u16) {

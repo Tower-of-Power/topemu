@@ -16,6 +16,7 @@ use super::*;
 
 mod debug;
 mod graphics;
+mod trace;
 mod traffic;
 mod vmu;
 

@@ -30,6 +30,7 @@
 
 use core::mem::size_of;
 
+use top_aica::Side;
 use top_gdrom::Register;
 use top_holly::bus_dma::Channel;
 use top_holly::core_regs as reg;
@@ -198,6 +199,31 @@ impl Board {
 
     fn read_register(&mut self, target: Target) -> u32 {
         match target {
+            Target::GdRom(at) => Register::from_offset(at).map_or(0, |register| {
+                self.with_drive(|drive| drive.read(register)).into()
+            }),
+            Target::AicaRegisters(at) => {
+                let value = self.sound.read(at & !3);
+                self.update_lines();
+                value.into()
+            }
+            Target::Modem(_) | Target::Expansion(_) => {
+                self.irq.raise_error(error::G2_CPU_ACCESS_TIME_OUT);
+                u32::MAX
+            }
+            Target::Unmapped(at) => {
+                self.check_inhibited(at);
+                0
+            }
+            _ => self.peek_register(target),
+        }
+    }
+
+    /// The register word at the current cut. Poll a detached task file so
+    /// even the data and status ports preserve the transfer and IRQ line.
+    #[must_use]
+    pub fn peek_register(&self, target: Target) -> u32 {
+        match target {
             Target::SystemBus(at) => {
                 let at = at & !3;
                 self.irq
@@ -208,9 +234,8 @@ impl Board {
                     .unwrap_or(0)
             }
             Target::Maple(at) => self.maple.read(at & !3),
-            Target::GdRom(at) => Register::from_offset(at).map_or(0, |register| {
-                self.with_drive(|drive| drive.read(register)).into()
-            }),
+            Target::GdRom(at) => Register::from_offset(at)
+                .map_or(0, |register| self.drive.clone().read(register).into()),
             Target::G1Control(at) => self.bus_dma.read(at & !3).unwrap_or(0),
             Target::G2Control(at) => self.bus_dma.read(G2 | at & !3).unwrap_or(0),
             Target::GraphicsDma(at) => self.bus_dma.read(GRAPHICS | at & !3).unwrap_or(0),
@@ -218,20 +243,9 @@ impl Board {
                 reg::SPG_STATUS => self.spg.status(&self.core),
                 at => self.core.read(at),
             },
-            Target::AicaRegisters(at) => {
-                let value = self.sound.read(at & !3);
-                self.update_lines();
-                value.into()
-            }
+            Target::AicaRegisters(at) => self.sound.chip().peek(Side::Main, at & !3).into(),
             Target::AicaClock(at) => self.clock.read(at & !3).unwrap_or(0).into(),
-            Target::Modem(_) | Target::Expansion(_) => {
-                self.irq.raise_error(error::G2_CPU_ACCESS_TIME_OUT);
-                u32::MAX
-            }
-            Target::Unmapped(at) => {
-                self.check_inhibited(at);
-                0
-            }
+            Target::Modem(_) | Target::Expansion(_) => u32::MAX,
             _ => 0,
         }
     }

@@ -1,18 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Dreamcast sound, graphics and peripheral inspection at the session's current cut.
+//! Dreamcast processor, sound, graphics and peripheral inspection at the session's current cut.
 //! Display lists use the 32-bit texture memory path, textures the 64-bit
 //! path. Addresses are byte offsets before mirroring unless given in words.
 
 use alloc::{boxed::Box, vec::Vec};
 
-use crate::{AddressSpace, DebugError, Probe, SourceId, Time};
+use crate::{AddressSpace, DebugError, Probe, SourceId, Time, TraceEntry};
 
-/// ARM7DI in the AICA. The low ID zero is reserved for the SH-4.
+/// Main processor.
+pub const DC_SH4: SourceId = SourceId(0x4443_0000);
+/// ARM7DI in the AICA.
 pub const DC_ARM: SourceId = SourceId(0x4443_0001);
+/// Logical SH-4 data addresses, including on-chip and board registers.
+/// A data translation fault reads as zero in the debugger.
+pub const DC_SH4_BUS: AddressSpace = AddressSpace(0x4443_0000);
 /// Logical ARM7DI byte addresses, including AICA register readback.
 pub const DC_ARM_BUS: AddressSpace = AddressSpace(0x4443_0001);
 /// Physical wave RAM, before address mirroring and bus inhibits.
 pub const DC_WAVE_RAM: AddressSpace = AddressSpace(0x4443_0002);
+/// Physical main RAM, before mirroring.
+pub const DC_MAIN_RAM: AddressSpace = AddressSpace(0x4443_0003);
+/// Physical texture RAM in 64-bit path order.
+pub const DC_TEXTURE_RAM: AddressSpace = AddressSpace(0x4443_0004);
 /// Slots numbered 0 through 63.
 pub const DC_AICA_SLOTS: usize = 64;
 
@@ -322,11 +331,11 @@ pub struct DcPaletteView {
     pub entries: Vec<DcTexel>,
 }
 
-/// Maximum record count per device log. A Maple payload has at most 255 words.
+/// Maximum record count per device or processor log.
 pub const DC_MAX_LOG_ENTRIES: usize = 4096;
 
 /// Retained events in bus order, oldest first. A successful load or power
-/// cycle clears both histories and preserves the recording settings.
+/// cycle clears all histories and preserves the recording settings.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DcLog<T> {
     pub capacity: usize,
@@ -396,7 +405,34 @@ pub struct DcGdEvent {
 }
 
 /// Passive views of the Dreamcast hardware and controls for debugger storage.
+/// Use [`Probe::peek`] with [`DC_SH4_BUS`] or [`DC_ARM_BUS`] for logical memory,
+/// or [`DC_MAIN_RAM`], [`DC_TEXTURE_RAM`] and [`DC_WAVE_RAM`] for physical bytes.
 pub trait DcProbeExt: Probe {
+    /// Issued instructions in order since the last start or clear, or
+    /// `None` while disabled. Sequence numbers start at zero per processor.
+    /// An SH-4 delay slot has its own entry. ARM instructions in the same
+    /// sample share a tick. The bytes are the actual little-endian opcodes.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] for an unknown processor.
+    fn dc_trace_log(&self, source: SourceId) -> Result<Option<DcLog<TraceEntry>>, DebugError>;
+
+    /// Start a fresh trace for [`DC_SH4`] or [`DC_ARM`], or disable it with `None`.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] for an unknown processor or a
+    /// capacity outside `1..=DC_MAX_LOG_ENTRIES`.
+    fn set_dc_trace_log(
+        &mut self,
+        source: SourceId,
+        capacity: Option<usize>,
+    ) -> Result<(), DebugError>;
+
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] for an unknown processor and
+    /// [`DebugError::Unavailable`] while its trace is disabled.
+    fn clear_dc_trace_log(&mut self, source: SourceId) -> Result<(), DebugError>;
+
     fn dc_arm(&self) -> DcArmView;
 
     /// Inspect any voice without switching the hardware monitor.
@@ -477,6 +513,11 @@ pub trait DcProbeExt: Probe {
 /// These commands affect only debugger storage.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DcCommand {
+    TraceLog {
+        source: SourceId,
+        capacity: Option<usize>,
+    },
+    ClearTraceLog(SourceId),
     MapleLog(Option<usize>),
     ClearMapleLog,
     GdRomLog(Option<usize>),
@@ -495,6 +536,8 @@ impl DcCommand {
     /// Forwards the session's admission errors.
     pub fn apply(self, probe: &mut dyn DcProbeExt) -> Result<(), DebugError> {
         match self {
+            Self::TraceLog { source, capacity } => probe.set_dc_trace_log(source, capacity),
+            Self::ClearTraceLog(source) => probe.clear_dc_trace_log(source),
             Self::MapleLog(capacity) => probe.set_dc_maple_log(capacity),
             Self::ClearMapleLog => probe.clear_dc_maple_log(),
             Self::GdRomLog(capacity) => probe.set_dc_gdrom_log(capacity),

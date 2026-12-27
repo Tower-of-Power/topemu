@@ -3,7 +3,7 @@
 //!
 //! See [`graphics`] for the tile accelerator and polygon inspector (DBG-03),
 //! [`texture`] for stored textures and palette RAM (DBG-04) and [`traffic`]
-//! for the Maple and drive logs (DBG-05).
+//! for peripheral logs and instruction traces (DBG-05 and DBG-06).
 //!
 //! ## Overview
 //!
@@ -58,11 +58,12 @@ use alloc::{
 
 use top_core::dc::{AICA_SLOTS, Arm60Mode, ArmInstruction, SampleFormat, filter_bypassed};
 use top_host_api::{
-    AddressSpace, DC_AICA_SLOTS, DC_ARM, DC_ARM_BUS, DC_WAVE_RAM, DcAicaSlotView, DcArmView,
-    DcEnvelope, DcGdEvent, DcList, DcListWord, DcLog, DcMapleEvent, DcPaletteView, DcPolygonId,
-    DcPolygonView, DcProbeExt, DcRegionView, DcSampleFormat, DcSampleSource, DcTaView,
-    DcTextureSource, DcTextureView, DcTileMask, DebugCpu, DebugError, LastWriter, ListingLine,
-    Location, Probe, Register, Rule, RuleId, SourceId, StepUnit, Time,
+    AddressSpace, DC_AICA_SLOTS, DC_ARM, DC_ARM_BUS, DC_MAIN_RAM, DC_SH4, DC_SH4_BUS,
+    DC_TEXTURE_RAM, DC_WAVE_RAM, DcAicaSlotView, DcArmView, DcEnvelope, DcGdEvent, DcList,
+    DcListWord, DcLog, DcMapleEvent, DcPaletteView, DcPolygonId, DcPolygonView, DcProbeExt,
+    DcRegionView, DcSampleFormat, DcSampleSource, DcTaView, DcTextureSource, DcTextureView,
+    DcTileMask, DebugCpu, DebugError, LastWriter, ListingLine, Location, Probe, Register, Rule,
+    RuleId, SourceId, StepUnit, Time, TraceEntry,
 };
 
 use super::DcSession;
@@ -72,13 +73,32 @@ mod texture;
 mod traffic;
 
 const _: () = assert!(AICA_SLOTS == DC_AICA_SLOTS);
-const ARM_BYTES: u64 = 1 << 32;
-const ARM_REGISTERS: [&str; 17] = [
+const BUS_BYTES: u64 = 1 << 32;
+const GENERAL_REGISTERS: [&str; 16] = [
     "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
-    "r15", "cpsr",
+    "r15",
 ];
 
 impl DcProbeExt for DcSession {
+    fn dc_trace_log(&self, source: SourceId) -> Result<Option<DcLog<TraceEntry>>, DebugError> {
+        traffic::trace(&self.traffic.history, source)
+    }
+
+    fn set_dc_trace_log(
+        &mut self,
+        source: SourceId,
+        capacity: Option<usize>,
+    ) -> Result<(), DebugError> {
+        traffic::configure(
+            traffic::trace_mut(&mut self.traffic.history, source)?,
+            capacity,
+        )
+    }
+
+    fn clear_dc_trace_log(&mut self, source: SourceId) -> Result<(), DebugError> {
+        traffic::clear(traffic::trace_mut(&mut self.traffic.history, source)?)
+    }
+
     fn dc_arm(&self) -> DcArmView {
         use Arm60Mode::{Abt32, Fiq32, Irq32, Svc32, Und32, Usr32};
 
@@ -222,28 +242,42 @@ impl Probe for DcSession {
     }
 
     fn cpus(&self) -> &[DebugCpu] {
-        &[DebugCpu {
-            source: DC_ARM,
-            name: "ARM7DI",
-            address_digits: 8,
-            space: DC_ARM_BUS,
-            ram_start: 0,
-        }]
+        &[
+            DebugCpu {
+                source: DC_SH4,
+                name: "SH-4",
+                address_digits: 8,
+                space: DC_SH4_BUS,
+                ram_start: 0x0C00_0000,
+            },
+            DebugCpu {
+                source: DC_ARM,
+                name: "ARM7DI",
+                address_digits: 8,
+                space: DC_ARM_BUS,
+                ram_start: 0,
+            },
+        ]
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
-        &[(DC_ARM, "ARM7DI")]
+        &[(DC_SH4, "SH-4"), (DC_ARM, "ARM7DI")]
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(DC_ARM_BUS, "ARM7DI bus"), (DC_WAVE_RAM, "AICA wave RAM")]
+        &[
+            (DC_SH4_BUS, "SH-4 bus"),
+            (DC_ARM_BUS, "ARM7DI bus"),
+            (DC_MAIN_RAM, "Main RAM"),
+            (DC_TEXTURE_RAM, "Texture RAM"),
+            (DC_WAVE_RAM, "AICA wave RAM"),
+        ]
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
         match space {
-            DC_ARM_BUS => Some(ARM_BYTES),
-            DC_WAVE_RAM => Some(self.system.machine().sound_memory().len() as u64),
-            _ => None,
+            DC_SH4_BUS | DC_ARM_BUS => Some(BUS_BYTES),
+            _ => physical(self.system.machine(), space).map(|memory| memory.len() as u64),
         }
     }
 
@@ -251,26 +285,32 @@ impl Probe for DcSession {
         Vec::new()
     }
 
+    fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        alloc::vec![DC_MAIN_RAM, DC_TEXTURE_RAM, DC_WAVE_RAM]
+    }
+
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         let machine = self.system.machine();
-        let memory = machine.sound_memory();
+        if let Some(memory) = physical(machine, space) {
+            let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+            let bytes = memory
+                .get(start..)
+                .and_then(|tail| tail.get(..out.len()))
+                .ok_or(DebugError::InvalidTarget)?;
+            out.copy_from_slice(bytes);
+            return Ok(());
+        }
+        let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        if out.len() as u64 > BUS_BYTES - address {
+            return Err(DebugError::InvalidTarget);
+        }
         match space {
+            DC_SH4_BUS => machine.peek_sh4(start, out),
             DC_ARM_BUS => {
-                let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
-                if out.len() as u64 > ARM_BYTES - address {
-                    return Err(DebugError::InvalidTarget);
-                }
+                let memory = machine.sound_memory();
                 for (at, byte) in (start..=u32::MAX).zip(out) {
                     *byte = machine.board().sound.peek_arm_byte(at, memory);
                 }
-            }
-            DC_WAVE_RAM => {
-                let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
-                let bytes = memory
-                    .get(start..)
-                    .and_then(|tail| tail.get(..out.len()))
-                    .ok_or(DebugError::InvalidTarget)?;
-                out.copy_from_slice(bytes);
             }
             _ => return Err(DebugError::InvalidTarget),
         }
@@ -278,25 +318,38 @@ impl Probe for DcSession {
     }
 
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
-        if master != DC_ARM {
-            return Err(DebugError::InvalidTarget);
+        match master {
+            DC_SH4 => {
+                let regs = &self.system.machine().processor().cpu.regs;
+                Ok(registers(regs.r, [("pc", regs.pc), ("sr", regs.sr)]))
+            }
+            DC_ARM => {
+                let mut arm = self.dc_arm();
+                if let Some(pc) = arm.pc {
+                    arm.r[15] = pc;
+                }
+                Ok(registers(arm.r, [("cpsr", arm.cpsr)]))
+            }
+            _ => Err(DebugError::InvalidTarget),
         }
-        let mut arm = self.dc_arm();
-        if let Some(pc) = arm.pc {
-            arm.r[15] = pc;
-        }
-        Ok(ARM_REGISTERS
-            .into_iter()
-            .zip(arm.r.into_iter().chain([arm.cpsr]))
-            .map(|(name, value)| Register {
-                name,
-                value: u64::from(value),
-                bits: 32,
-            })
-            .collect())
     }
 
     fn location(&self, master: SourceId) -> Result<Location, DebugError> {
+        if master == DC_SH4 {
+            let machine = self.system.machine();
+            let pc = machine.processor().cpu.regs.pc;
+            let word = machine
+                .processor()
+                .pending_opcode()
+                .or_else(|| machine.sh4_opcode(pc))
+                .ok_or(DebugError::Unavailable)?;
+            return Ok(Location {
+                pc,
+                bytes: word.to_le_bytes().to_vec(),
+                complete: true,
+                label: None,
+            });
+        }
         if master != DC_ARM {
             return Err(DebugError::InvalidTarget);
         }
@@ -323,21 +376,31 @@ impl Probe for DcSession {
         pc: u32,
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
-        if master != DC_ARM {
-            return Err(DebugError::InvalidTarget);
-        }
+        let width: u32 = match master {
+            DC_SH4 => 2,
+            DC_ARM => 4,
+            _ => return Err(DebugError::InvalidTarget),
+        };
         let mut lines = Vec::new();
-        for address in core::iter::successors(Some(pc & !3), |at| at.checked_add(4)).take(rows) {
-            let mut bytes = [0; 4];
-            self.peek(DC_ARM_BUS, u64::from(address), &mut bytes)?;
-            let instruction = ArmInstruction {
-                opcode: u32::from_le_bytes(bytes),
-                address,
+        let start = pc & !(width - 1);
+        for address in core::iter::successors(Some(start), |at| at.checked_add(width)).take(rows) {
+            let bytes = if master == DC_SH4 {
+                let Some(word) = self.system.machine().sh4_opcode(address) else {
+                    break;
+                };
+                word.to_le_bytes().to_vec()
+            } else {
+                let mut bytes = [0; 4];
+                self.peek(DC_ARM_BUS, u64::from(address), &mut bytes)?;
+                bytes.to_vec()
             };
+            let text = self
+                .disassemble(master, address, &bytes)
+                .ok_or(DebugError::Unavailable)?;
             lines.push(ListingLine {
                 pc: address,
-                bytes: bytes.to_vec(),
-                text: instruction.to_string(),
+                bytes,
+                text,
                 label: None,
                 target: None,
             });
@@ -346,14 +409,20 @@ impl Probe for DcSession {
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
-        if master != DC_ARM {
-            return None;
+        match master {
+            DC_SH4 => {
+                let word = u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?);
+                Some(self.system.machine().sh4_instruction(pc, word).to_string())
+            }
+            DC_ARM => Some(
+                ArmInstruction {
+                    opcode: u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?),
+                    address: pc,
+                }
+                .to_string(),
+            ),
+            _ => None,
         }
-        let instruction = ArmInstruction {
-            opcode: u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?),
-            address: pc,
-        };
-        Some(instruction.to_string())
     }
 
     fn pause(&mut self) -> Result<Time, DebugError> {
@@ -383,4 +452,29 @@ impl Probe for DcSession {
     fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+}
+
+fn physical(machine: &top_core::dc::Machine, space: AddressSpace) -> Option<&[u8]> {
+    match space {
+        DC_MAIN_RAM => Some(machine.main_memory()),
+        DC_TEXTURE_RAM => Some(machine.texture_memory()),
+        DC_WAVE_RAM => Some(machine.sound_memory()),
+        _ => None,
+    }
+}
+
+fn registers<const N: usize>(
+    general: [u32; 16],
+    status: [(&'static str, u32); N],
+) -> Vec<Register> {
+    GENERAL_REGISTERS
+        .into_iter()
+        .zip(general)
+        .chain(status)
+        .map(|(name, value)| Register {
+            name,
+            value: u64::from(value),
+            bits: 32,
+        })
+        .collect()
 }

@@ -10,6 +10,7 @@ use top_bus::av::{AuxSink, FrameSink};
 use top_bus::work::{Serial, Workers};
 use top_dc::board::Board;
 use top_dc::flash_image::{self, Settings};
+use top_dc::traffic::Instruction;
 use top_dc::{ConsoleProfile, map};
 use top_disc::{DiscSet, LidAction, LidError, MediaFault};
 use top_maple::{
@@ -650,10 +651,18 @@ impl Machine {
             }
         }
         self.console.now = start;
-        match self.chip.part(&mut self.console) {
+        let (event, issued) = self.chip.part_with_fetch(&mut self.console);
+        match event {
             None => self.next = start + CORE,
             Some(Event::Unimplemented(op)) => return Err(Halt::Unimplemented(op)),
             Some(_) => self.next = start.max(self.step + self.clocks()),
+        }
+        if let Some((pc, word)) = issued {
+            self.console.board.traffic.sh4.record(|| Instruction {
+                tick: start,
+                pc,
+                opcode: u32::from(word),
+            });
         }
         if self.console.touched {
             self.refresh(workers);

@@ -360,9 +360,75 @@ impl Sh7750 {
     /// Runs the step up to and including its next access; `None` when the step
     /// goes on with another part ([`Cpu::part`]).
     pub fn part<E: External + ?Sized>(&mut self, external: &mut E) -> Option<Event> {
-        self.run(external, |ubc, cpu, inside, asid| {
-            ubc.part(cpu, inside, asid)
+        self.part_with_fetch(external).0
+    }
+
+    /// Like [`Self::part`], also reporting the logical PC and word of a newly
+    /// issued instruction. Replayed accesses stay inside the core. A break
+    /// before a delay slot can cancel its issue after the fetch.
+    pub fn part_with_fetch<E: External + ?Sized>(
+        &mut self,
+        external: &mut E,
+    ) -> (Option<Event>, Option<(u32, u16)>) {
+        let mut fetched = None;
+        let event = self.run(external, |ubc, cpu, inside, asid| {
+            let event = ubc.part(cpu, inside, asid);
+            if event != Some(Event::Exception(Exception::UserBreakBefore)) {
+                fetched = inside.fetched;
+            }
+            event
+        });
+        (event, fetched)
+    }
+
+    /// Inspect the instruction path without filling the ITLB or changing its
+    /// replacement order. A misaligned address or a TLB fault gives no word.
+    pub fn peek_instruction(&self, pc: u32, external: impl FnOnce(u32) -> u16) -> Option<u16> {
+        if pc & 1 != 0 {
+            return None;
+        }
+        let mut mmu = self.on_chip.mmu;
+        let user = !self.cpu.regs.privileged();
+        Some(match Inside::<()>::instruction(&mut mmu, pc, user).ok()? {
+            Target::External(address) => external(address),
+            _ => 0,
         })
+    }
+
+    /// The word at the visible PC if the current step is in progress.
+    #[must_use]
+    pub fn pending_opcode(&self) -> Option<u16> {
+        self.cpu.pending().first().map(|word| *word as u16)
+    }
+
+    /// Inspect logical data bytes at the current cut. The board supplies
+    /// passive reads for external addresses. TLB faults leave a zero in the
+    /// view. Module reads see the latched values without advancing clocks.
+    pub fn peek_data(&self, address: u32, out: &mut [u8], external: impl Fn(u32) -> u8) {
+        let mut modules = self.on_chip;
+        let mut inside = Inside {
+            external: &mut (),
+            user: !self.cpu.regs.privileged(),
+            causes: Causes::of(&self.cpu),
+            ubc: self.ubc,
+            on_chip: &mut modules,
+            late: [None; 2],
+            touched: false,
+            fetched: None,
+        };
+        for (at, byte) in (address..=u32::MAX).zip(out) {
+            *byte = match inside.data(at, Access::Read) {
+                Ok(Target::External(physical)) => external(physical),
+                Ok(Target::Ram(offset)) => self.on_chip.cache.ram_read8(offset),
+                Ok(Target::Register(place)) => {
+                    // Discard both translation counters and read side effects,
+                    // even between adjacent lanes of a single register.
+                    *inside.on_chip = self.on_chip;
+                    inside.register_value(place) as u8
+                }
+                Ok(Target::Nothing) | Err(_) => 0,
+            };
+        }
     }
 
     fn run<E: External + ?Sized, R: Copy + Into<Option<Event>>>(
@@ -379,6 +445,7 @@ impl Sh7750 {
             on_chip: &mut self.on_chip,
             late: [None; 2],
             touched: false,
+            fetched: None,
         };
         let event = run(&mut self.ubc, &mut self.cpu, &mut inside, asid);
         let Inside { late, touched, .. } = inside;
@@ -619,7 +686,7 @@ enum Target {
 }
 
 /// The memory system as the core sees it during one step.
-struct Inside<'a, E: External + ?Sized> {
+struct Inside<'a, E: ?Sized> {
     external: &'a mut E,
     on_chip: &'a mut OnChip,
     user: bool,
@@ -630,9 +697,11 @@ struct Inside<'a, E: External + ?Sized> {
     late: [Option<(u32, u32)>; 2],
     /// A register was used: a request line may have changed.
     touched: bool,
+    /// At most one new bus access per part.
+    fetched: Option<(u32, u16)>,
 }
 
-impl<E: External + ?Sized> Inside<'_, E> {
+impl<E: ?Sized> Inside<'_, E> {
     /// The target of an external address that the program names itself.
     const fn direct(address: u32) -> Target {
         let physical = address & EXTERNAL_MASK;
@@ -650,6 +719,20 @@ impl<E: External + ?Sized> Inside<'_, E> {
         } else {
             Target::External(physical)
         }
+    }
+
+    fn instruction(mmu: &mut Mmu, address: u32, user: bool) -> Result<Target, Fault> {
+        Ok(match address >> 29 {
+            4 | 5 => Self::direct(address),
+            7 => Target::Nothing,
+            _ if mmu.on() => {
+                let physical = mmu
+                    .fetch(address, user)
+                    .map_err(|exception| Fault { exception, address })?;
+                Self::direct(physical)
+            }
+            _ => Self::direct(address),
+        })
     }
 
     fn data(&mut self, address: u32, access: Access) -> Result<Target, Fault> {
@@ -697,6 +780,23 @@ impl<E: External + ?Sized> Inside<'_, E> {
         self.translate(address, access).map(Some)
     }
 
+    fn register_value(&mut self, address: u32) -> u32 {
+        let place = address & !3;
+        let value = match place {
+            TEA => self.causes.tea,
+            TRA => self.causes.tra,
+            EXPEVT => self.causes.expevt,
+            INTEVT => self.causes.intevt,
+            _ => match self.ubc.read(place) {
+                Some(value) => value,
+                None => self.on_chip.read(place),
+            },
+        };
+        value >> (8 * (address & 3))
+    }
+}
+
+impl<E: External + ?Sized> Inside<'_, E> {
     /// Brings the modules up to date before the first use of a register.
     fn touch(&mut self) {
         if self.touched {
@@ -715,18 +815,7 @@ impl<E: External + ?Sized> Inside<'_, E> {
 
     fn register(&mut self, address: u32) -> u32 {
         self.touch();
-        let place = address & !3;
-        let value = match place {
-            TEA => self.causes.tea,
-            TRA => self.causes.tra,
-            EXPEVT => self.causes.expevt,
-            INTEVT => self.causes.intevt,
-            _ => match self.ubc.read(place) {
-                Some(value) => value,
-                None => self.on_chip.read(place),
-            },
-        };
-        value >> (8 * (address & 3))
+        self.register_value(address)
     }
 
     /// `logical` is the address that the program used.
@@ -778,23 +867,13 @@ impl<E: External + ?Sized> Inside<'_, E> {
 
 impl<E: External + ?Sized> Bus for Inside<'_, E> {
     fn fetch(&mut self, address: u32) -> Result<u16, Fault> {
-        let target = match address >> 29 {
-            4 | 5 => Self::direct(address),
-            7 => Target::Nothing,
-            _ if self.on_chip.mmu.on() => {
-                let physical = self
-                    .on_chip
-                    .mmu
-                    .fetch(address, self.user)
-                    .map_err(|exception| Fault { exception, address })?;
-                Self::direct(physical)
-            }
-            _ => Self::direct(address),
-        };
-        Ok(match target {
+        let target = Self::instruction(&mut self.on_chip.mmu, address, self.user)?;
+        let word = match target {
             Target::External(address) => self.external.read16(address),
             _ => 0,
-        })
+        };
+        self.fetched = Some((address, word));
+        Ok(word)
     }
 
     fn read8(&mut self, address: u32) -> Result<u8, Fault> {

@@ -3,8 +3,8 @@
 //! goes through the same trait objects a host receives from the session.
 
 use top_host_api::{
-    AddressSpace, DC_AICA_SLOTS, DC_ARM, DC_ARM_BUS, DC_WAVE_RAM, DcSampleFormat, DebugError,
-    SourceId, StepUnit,
+    AddressSpace, DC_AICA_SLOTS, DC_ARM, DC_ARM_BUS, DC_SH4, DC_SH4_BUS, DC_WAVE_RAM,
+    DcSampleFormat, DebugError, SourceId, StepUnit,
 };
 
 use super::*;
@@ -45,10 +45,12 @@ fn reset_exposes_passive_sound_inspection_without_execution_controls() {
     assert!(session.caps().probe);
     let probe = session.probe().unwrap();
     assert_eq!(probe.pause(), Ok(cut));
-    assert_eq!(probe.cpus().len(), 1);
-    let cpu = probe.cpus()[0];
+    assert_eq!(probe.cpus().len(), 2);
+    let main = probe.cpus()[0];
+    assert_eq!((main.source, main.space), (DC_SH4, DC_SH4_BUS));
+    let cpu = probe.cpus()[1];
     assert_eq!((cpu.source, cpu.space), (DC_ARM, DC_ARM_BUS));
-    assert_eq!(probe.sources(), &[(DC_ARM, cpu.name)]);
+    assert_eq!(probe.sources(), &[(DC_SH4, main.name), (DC_ARM, cpu.name)]);
     assert_eq!(cpu.address_mask(), u64::from(u32::MAX));
     assert_eq!(probe.memory_len(DC_ARM_BUS), Some(1 << 32));
     assert_eq!(probe.memory_len(DC_WAVE_RAM), Some(0x20_0000));
@@ -269,6 +271,7 @@ fn slot_views_distinguish_programmed_keys_from_playback_without_acknowledging_lo
     assert_eq!((slot.filter.stage, slot.filter.level), (0, 0x1234));
     for _ in 0..2 {
         assert_eq!(peek(probe, DC_ARM_BUS, 0x80_2810), [0, 0xA0, 0, 0]);
+        assert_eq!(peek(probe, DC_SH4_BUS, 0xA070_2810), [0, 0xA0, 0, 0]);
         assert_eq!(
             u32::from_le_bytes(peek(probe, DC_ARM_BUS, 0x80_2814)),
             slot.position

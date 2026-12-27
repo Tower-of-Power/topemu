@@ -213,7 +213,12 @@ impl Board {
     /// Runs the sound chip and its processor for one output sample. `disc` is
     /// the sample of the drive, left and right; so is the result.
     pub fn sample(&mut self, disc: [i16; 2], memory: &mut Memories<'_>) -> [i16; 2] {
-        let output = self.sound.sample(disc, memory.sound);
+        let output = self.sound.sample_with_trace(
+            disc,
+            memory.sound,
+            self.traffic.tick,
+            &mut self.traffic.arm,
+        );
         self.update_lines();
         output
     }

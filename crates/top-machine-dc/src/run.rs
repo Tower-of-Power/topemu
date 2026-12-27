@@ -133,8 +133,7 @@ impl<F, A: AuxSink> RunSinks<'_, F, A> {
     fn begin(&mut self, machine: &mut Machine) {
         machine.set_retain_aux(self.aux.is_some());
         if let Some(log) = &mut self.traffic {
-            log.pass.maple.reset(log.history.maple.capacity());
-            log.pass.gdrom.reset(log.history.gdrom.capacity());
+            log.pass.begin(&log.history);
             core::mem::swap(&mut machine.console.board.traffic, &mut log.pass);
         }
     }
@@ -317,7 +316,7 @@ pub trait DcExt {
         X::Obs: Rewind;
 
     /// Like [`Self::run_dc_with_output`], with optional auxiliary output and
-    /// independent Maple and GD-ROM journals. The caller owns the histories.
+    /// independent processor and device journals. The caller owns the histories.
     fn run_dc_with_sinks<X: Exec>(
         &mut self,
         exec: &mut X,
