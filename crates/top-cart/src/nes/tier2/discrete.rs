@@ -36,6 +36,7 @@ impl Tier2Board {
                 regs.prg[0] = value & 15;
                 self.set_mirroring(hv(value & 0x80 == 0));
             }
+            96 if addr >= 0x8000 => regs.latch_oeka(value),
             188 if addr >= 0x8000 => regs.latch_karaoke(value),
             185 if addr >= 0x8000 => regs.chr[0] = value & 3,
             87 | 140 | 184 if (0x6000..0x8000).contains(&addr) => match mapper {
@@ -166,7 +167,7 @@ impl Tier2Board {
             ),
             234 => (self.maxi15_prg_bank(), 32 * KIB),
             79 | 87 | 113 | 140 | 148 | 184 => (bank, 32 * KIB),
-            77 => (bank, 32 * KIB),
+            77 | 96 => (bank, 32 * KIB),
             72 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             86 => (bank, 32 * KIB),
             137..=139 | 141 | 150 | 243 => (usize::from(regs.chr[5]), 32 * KIB),
@@ -198,6 +199,7 @@ impl Tier2Board {
         let regs = &self.state.regs;
         match self.config.mapper {
             547 => regs.qta_prg_bank(slot),
+            555 => self.event2_prg_bank(slot),
             118 | 119 => self.state.mmc3.prg_bank(slot, count),
             165 => self.state.mmc3.prg_bank(slot, count),
             37 => self.multicart37_prg_bank(slot),

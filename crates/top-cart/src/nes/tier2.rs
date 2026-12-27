@@ -19,6 +19,8 @@
 //! tier of NES / Famicom cartridge hardware. The matrix below lists the boards
 //! specified in this header; a board added later in its own file under `tier2/`
 //! has its specification in the header of that file.
+//! See `oeka.rs` for mapper 96's PPU latch and `event2.rs` for mapper 555's
+//! competition timer and MMC3 wiring.
 //! Every board plugs into the existing closed-enum `NesBoard` seam defined in
 //! `ADR-0029` §6.1 without changing CPU/PPU bus signatures: `observe_cpu`,
 //! `read_cpu` (`Driven` / `Partial` / `OpenBus`), `write_cpu` (with board
@@ -1335,6 +1337,7 @@ pub use datach::DatachState;
 mod discrete;
 mod enhanced_mmc3;
 mod event;
+mod event2;
 pub(super) mod geometry;
 mod ing022;
 mod irq;
@@ -1352,6 +1355,7 @@ mod mmc3_boards;
 mod mmc3_clones;
 mod mmc3_wirings;
 mod namco;
+mod oeka;
 mod qta;
 mod sachen;
 mod small_asics;
@@ -1470,9 +1474,11 @@ impl Registers {
         let bank = self.prg[0];
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
         match mapper {
+            96 => self.valid_oeka(),
             157 => self.valid_datach(),
             188 => self.valid_karaoke(),
             547 => self.valid_qta(),
+            555 => self.valid_event2(),
             16 | 159 => simple && bank <= 15 && self.outer == 0 && self.ram_control == 0,
             153 => {
                 simple
@@ -1631,6 +1637,8 @@ impl Tier2State {
             && (self.mapper != 105 || event::request_valid(&self.regs, self.irq))
             && if matches!(self.mapper, 118 | 119) {
                 self.mmc3.valid_tier2() && self.regs == Self::cold().regs
+            } else if self.mapper == 555 {
+                self.mmc3.valid_tier2() && self.mmc3.mirroring != Mirroring::FourScreen as u8
             } else if matches!(self.mapper, 37 | 47) {
                 // The outer latch is the only register outside the MMC3.
                 let mut regs = self.regs;
@@ -1710,7 +1718,7 @@ impl Tier2Board {
             188 => regs.latch_karaoke(0x30),
             246 => regs.outer = unlicensed::LAST_BANK_246,
             184 => regs.chr[1] = 4,
-            118 | 119 => {
+            118 | 119 | 555 => {
                 state.mmc3 = Mmc3State::cold(config.mirroring);
                 regs = Tier2State::cold().regs;
             }
@@ -1836,6 +1844,7 @@ impl Tier2Board {
     #[must_use]
     pub const fn protected_prg_ram(&self) -> bool {
         self.config.mapper == 105
+            || self.config.mapper == 555
             || self.config.mapper == 547
             || self.config.mapper == 552
             || self.config.mapper == 246
@@ -1862,7 +1871,7 @@ impl Tier2Board {
             176 => 0x6000,
             191 | 194 | 245 => 0x6000,
             224 | 268 => 0x6000,
-            105 => 0x6000,
+            105 | 555 => 0x6000,
             _ => return false,
         };
         (start..0x8000).contains(&addr)
@@ -1951,6 +1960,7 @@ impl Tier2Board {
                 | 250
                 | 422
                 | 534
+                | 555
         ) || matches!(mapper, 121 | 176 | 195 | 199 | 224 | 268)
             || matches!(mapper, 12 | 187 | 191 | 194 | 245))
         .then_some(self.state.mmc3);
@@ -1982,7 +1992,7 @@ impl Tier2Board {
     pub const fn peek_a12_filter(&self) -> Option<(bool, u8, bool)> {
         match self.config.mapper {
             48 | 64 => self.state.irq.a12_filter(self.config.mapper),
-            118 | 119 => Some((
+            118 | 119 | 555 => Some((
                 (self.state.mmc3.signals & 1) != 0,
                 self.state.mmc3.a12_low_edges,
                 self.state.mmc3.a12_low_edges == 3,
@@ -2044,7 +2054,7 @@ impl Tier2Board {
             79 | 113 | 140 | 148 => [false, false, false, false],
             234 => [false, false, false, false],
             137..=139 | 141 | 150 | 243 => [false, false, false, false],
-            77 => [false, false, false, false],
+            77 | 96 => [false, false, false, false],
             72 => [false, false, true, true],
             86 => [false, false, false, false],
             92 => [true, true, false, false],
@@ -2061,7 +2071,7 @@ impl Tier2Board {
             216 => [false, false, false, false],
             519 => [false, false, false, false],
             87 | 184 => [true, true, true, true],
-            118 | 119 | 165 => {
+            118 | 119 | 165 | 555 => {
                 let swap = (self.state.mmc3.select & 0x40) != 0;
                 [swap, false, !swap, true]
             }
@@ -2152,6 +2162,9 @@ impl Tier2Board {
     }
 
     fn ram_offset(&self, addr: u16, write: bool) -> Option<usize> {
+        if self.config.mapper == 555 && (0x5000..0x5800).contains(&addr) {
+            return Some(8 * KIB + usize::from(addr - 0x5000));
+        }
         if self.config.mapper == 199 {
             return self.fs309_ram_offset(addr);
         }
@@ -2180,7 +2193,7 @@ impl Tier2Board {
             177 | 227 | 240 | 241 | 242 => true,
             190 => true,
             246 => (0x6800..0x7000).contains(&addr),
-            118 | 165 => self.state.mmc3.tier2_ram_enabled(write),
+            118 | 165 | 555 => self.state.mmc3.tier2_ram_enabled(write),
             74 | 192 => self.state.mmc3.tier2_ram_enabled(write),
             195 => self.state.mmc3.tier2_ram_enabled(write),
             191 | 194 | 245 => self.state.mmc3.tier2_ram_enabled(write),
@@ -2239,6 +2252,8 @@ impl Tier2Board {
             33 | 48 => self.tc_chr_bank(slot),
             80 | 207 => paired_chr_bank(regs.chr, slot),
             547 => return Some((true, regs.qta_chr_base(slot))),
+            555 => return Some(self.event2_chr_location(slot)),
+            96 => regs.oeka_chr_bank(slot),
             552 => self.x1_017_chr_bank(slot),
             137..=139 | 141 | 150 | 243 => self.sachen_chr_bank(slot),
             162 | 163 => self.waixing_chr_bank(slot),
@@ -2324,7 +2339,7 @@ impl Tier2Board {
             224 | 268 => KIB,
             76 => 2 * KIB,
             165 => 4 * KIB,
-            552 => KIB,
+            552 | 555 => KIB,
             162 | 163 => 4 * KIB,
             137 => KIB,
             138 | 139 | 141 => 2 * KIB,
@@ -2339,7 +2354,7 @@ impl Tier2Board {
             518 | 547 => 4 * KIB,
             190 | 193 | 246 => 2 * KIB,
             83 => KIB,
-            13 => 4 * KIB,
+            13 | 96 => 4 * KIB,
             _ => 8 * KIB,
         }
     }
@@ -2401,6 +2416,7 @@ impl NesBoardTrait for Tier2Board {
             73 => self.write_vrc3(addr, value),
             64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
             105 => self.write_event(addr, value),
+            555 => self.write_event2(addr, value),
             36 | 132 | 136 | 147 | 172 | 173 => self.write_txc(addr, value),
             83 | 264 => self.write_yoko(addr, value),
             91 | 156 | 518 => self.write_small_asic(addr, value),
@@ -2434,6 +2450,7 @@ impl NesBoardTrait for Tier2Board {
 
     fn observe_ppu_addr(&mut self, addr14: u16, m2_cycle: u64) {
         match self.config.mapper {
+            96 => self.state.regs.observe_oeka(addr14),
             157 => self.datach_select(addr14, m2_cycle),
             48 | 64 => self
                 .state
@@ -2442,7 +2459,7 @@ impl NesBoardTrait for Tier2Board {
             83 | 264 => self.observe_yoko(addr14),
             91 => self.state.irq.observe_mapper91(addr14),
             518 => self.observe_dance2000(addr14),
-            118 | 119 => self
+            118 | 119 | 555 => self
                 .state
                 .mmc3
                 .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
@@ -2485,6 +2502,7 @@ impl NesBoardTrait for Tier2Board {
             16 | 159 => self.advance_eeprom(m2_cycle),
             68 => self.state.regs.rom_timer = self.state.regs.rom_timer.saturating_sub(1),
             105 => self.tick_event(),
+            555 => self.tick_event2(),
             83 | 264 => self.tick_yoko(),
             118 | 119 | 165 => self.state.mmc3.tick_a12_low(),
             37 | 47 => self.state.mmc3.tick_a12_low(),
@@ -2502,6 +2520,11 @@ impl NesBoardTrait for Tier2Board {
     }
 
     fn reset_m2_only(&mut self) {
+        if self.config.mapper == 555 {
+            self.state.regs = Tier2State::cold().regs;
+            self.state.mmc3 = Mmc3State::cold(self.config.mirroring);
+            return;
+        }
         if self.config.mapper == 547 {
             // VRC5 retains its M2 counter and bank latches on console reset.
             return;
@@ -2571,6 +2594,9 @@ impl NesBoardTrait for Tier2Board {
     }
 
     fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
+        if self.config.mapper == 555 && (0x5800..0x6000).contains(&addr) {
+            return CpuReadResult::Driven(self.state.regs.event2_status());
+        }
         if self.config.mapper == 547 && matches!(addr, 0xdc00 | 0xdd00) {
             return CpuReadResult::Driven(self.state.regs.qta_translation(addr));
         }
@@ -2702,7 +2728,7 @@ impl NesBoardTrait for Tier2Board {
 
     fn mirroring(&self) -> Mirroring {
         let raw = match self.config.mapper {
-            119 | 165 => self.state.mmc3.mirroring,
+            119 | 165 | 555 => self.state.mmc3.mirroring,
             37 | 47 => self.state.mmc3.mirroring,
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.state.mmc3.mirroring,
             121 | 195 | 199 => self.state.mmc3.mirroring,

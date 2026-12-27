@@ -13,7 +13,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
     Some(match mapper {
         14 => "Gouder SL-1632",
         90 | 209 | 211 => "J.Y. Company ASIC",
-        96 => "Bandai Oeka Kids tablet board",
         99 => "Nintendo Vs. System",
         104 => "Pegasus Golden Five",
         116 => "Gouder SOMARI-P",
@@ -51,7 +50,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         542 => "VRC4 variant with CIRAM banking",
         544 => "Waixing FS306",
         553 => "Sachen 3013",
-        555 => "Nintendo Campus Challenge 1991",
         558 => "Yancheng YC-03-09",
         560 => "C/E BASIC",
         _ => return None,
