@@ -6,20 +6,24 @@
 //! image puts them. A change of the ROM source moves the pinned digest and
 //! may move the two resident addresses below.
 
-use alloc::{boxed::Box, format, vec, vec::Vec};
+use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use sha2::{Digest as _, Sha256};
 use top_bus::av::SourceId;
 use top_clio::VdlDmaControl;
-use top_core::{RunOutcome, System};
+use top_core::{
+    CdMedia, CdSector, CdTrack, Frame, FrameSource, MediaFault, RunOutcome, SectorKind, System,
+};
 use top_madam::mctl;
 
 use super::{
-    ROM_LEN, Tdo, TdoConfig, TdoFirmware, TdoFirmwareClass, TdoProfile,
+    DriveMotion, PREGAP_FRAMES, ROM_LEN, Tdo, TdoConfig, TdoDisc, TdoFirmware, TdoFirmwareClass,
+    TdoProfile, frame_to_msf,
     prelude::*,
     tests::{run_to, tamper},
     video_tests::DotLog,
+    xbus::SENSE_OK,
 };
 
 /// Address of the service table (spec §6).
@@ -132,6 +136,7 @@ fn cold_boot_sets_the_low_words_and_parks() {
     assert_eq!(system.tdo_peek_word(0x0000_02A8), 0x0000_02B0);
     // The resident part ends below the limit that fixed kernels impose.
     let registers = system.tdo_registers();
+    assert_eq!(registers.r[0], BOOT_NO_DISC);
     assert_eq!(registers.r[13], 0x0000_0B34);
     assert!(registers.r[13] <= 0xD800);
     let park = rom_address(PARK);
@@ -233,18 +238,25 @@ fn kernel_can_enable_video_and_draw_to_both_ends_of_the_frame() {
     }
 }
 
-// --- Loader and kernel entry on synthetic systems -------------------------
+// --- Direct loader and kernel-entry fixtures on synthetic components ------
 //
-// The drive reader does not exist yet, so nothing in the ROM calls
-// `load_system`. These tests patch a copy of the image: the parked branch
-// goes to a stub in unused ROM space, which loads the arguments and enters
-// the loader. The two system components sit in ROM space too, which stands
-// for the scratch area. The patched image is a fixture (class
-// `OpenFirmware`), never the project ROM.
+// Alongside the end-to-end synthetic disc boot tests below, these isolated
+// fixtures patch a copy of the image so the parked branch (reached with no
+// disc mounted) jumps to a stub that invokes `load_system` directly with
+// components in unused ROM space. That keeps edge-case placement and module
+// checks fast and decoupled from CD timing. The patched image is a fixture
+// (class `OpenFirmware`), never the project ROM.
 
 /// ROM offsets of two labels of `boot.s`. They move with the ROM source.
-const PARK: usize = 0x9F4;
-const LOAD_SYSTEM: u32 = 0x0300_0A6C;
+const PARK: usize = 0x9F8;
+const LOAD_SYSTEM: u32 = 0x0300_0A70;
+const BOOT_NO_DISC: u32 = 1;
+const BOOT_NOT_3DO_DISC: u32 = 2;
+const BOOT_BAD_LABEL: u32 = 3;
+const BOOT_BAD_TABLE: u32 = 4;
+const BOOT_MISSING_COMP: u32 = 5;
+const BOOT_BAD_COMP: u32 = 6;
+const BOOT_LOAD_FAILED: u32 = 7;
 const ROM_BASE: u32 = 0x0300_0000;
 const STUB: usize = 0x4_0000;
 const OS_COMPONENT: usize = 0x8_0000;
@@ -331,7 +343,7 @@ fn system_image(version: (u8, u8), relocatable: bool) -> Box<[u8]> {
         rom[FILESYSTEM_IMAGE + NAME..][..10].copy_from_slice(b"FILESYSTEM");
     }
     let os_len = u32::try_from(at + 4 + 64 - OS_COMPONENT).unwrap();
-    // Component 0x10: header, one file, signature trailer.
+    // Component 0x10: header, one file, terminator, signature trailer.
     let at = put_file(
         &mut rom,
         HELPER_COMPONENT + 8,
@@ -341,7 +353,7 @@ fn system_image(version: (u8, u8), relocatable: bool) -> Box<[u8]> {
         0,
         MARKERS[0],
     );
-    let helper_len = u32::try_from(at + 64 - HELPER_COMPONENT).unwrap();
+    let helper_len = u32::try_from(at + 4 + 64 - HELPER_COMPONENT).unwrap();
     // Five literal loads and a call. A rejected load returns to the spin
     // with its error in R0. Successful loads never return.
     for (index, word) in [
@@ -436,6 +448,11 @@ fn relocatable_helper_must_stay_in_reserved_memory() {
     // Clear of all images and stacks, but the kernel frees this page.
     put(&mut rom, HELPER_COMPONENT + 8, 0x3_C000);
     assert_rejected(rom, "helper above filesystem");
+
+    // Non-zero word in the helper component's terminator position (spec §4.1).
+    let mut unterminated = system_image((24, 225), true);
+    put(&mut unterminated, HELPER_COMPONENT + 8 + 8 + FILE_BYTES, 1);
+    assert_rejected(unterminated, "unterminated helper component");
 }
 
 #[test]
@@ -516,4 +533,1077 @@ fn fixed_kernel_gets_the_old_form() {
     assert_eq!(system.tdo_peek_word(0x0001_DFFC), 0);
     assert_eq!(system.tdo_peek_word(0x0001_FFFC), 0);
     assert_eq!(system.tdo_peek_word(0x0002_7FFC), 0);
+}
+
+// --- End-to-end unpatched open ROM boot from synthetic OperaFS discs ------
+
+fn power_on_with_disc(disc: TdoDisc) -> System<Tdo> {
+    System::<Tdo>::tdo_power_on_with_disc(
+        TdoConfig::stock(TdoProfile::Fz1Usa),
+        TdoFirmware::topemu_open_rom(),
+        disc,
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+fn wrap_mode1_sector(lba: u32, payload: &[u8; 2048]) -> CdSector {
+    let mut raw = [0u8; 2352];
+    raw[0..12].copy_from_slice(&[
+        0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
+    ]);
+    let (m, s, f) = frame_to_msf(lba + PREGAP_FRAMES);
+    raw[12] = ((m / 10) << 4) | (m % 10);
+    raw[13] = ((s / 10) << 4) | (s % 10);
+    raw[14] = ((f / 10) << 4) | (f % 10);
+    raw[15] = 0x01;
+    raw[16..2064].copy_from_slice(payload);
+    CdSector {
+        raw,
+        subcode: [0; 96],
+    }
+}
+
+fn write_volume_label(block: &mut [u8; 2048], vol_blocks: u32, vol_id: &[u8]) {
+    block.fill(0);
+    block[0] = 0x01;
+    block[1..6].copy_from_slice(&[0x5A; 5]);
+    block[6] = 0x01;
+    let id_len = vol_id.len().min(32);
+    block[0x28..0x28 + id_len].copy_from_slice(&vol_id[..id_len]);
+    put(block, 0x4C, 2048);
+    put(block, 0x50, vol_blocks);
+}
+
+#[derive(Clone, Copy)]
+struct BootRec {
+    subsys: u8,
+    kind: u8,
+    offset: u32,
+    size: u32,
+    extra0: u32,
+}
+
+fn write_boot_record(table: &mut [u8; 2048], index: usize, rec: BootRec) {
+    let base = index * 32;
+    table[base..base + 32].fill(0);
+    table[base] = rec.subsys;
+    table[base + 1] = rec.kind;
+    put(table, base + 8, rec.offset);
+    put(table, base + 12, rec.size);
+    put(table, base + 16, rec.extra0);
+}
+
+fn build_os_component(version: (u8, u8), relocatable: bool) -> (Vec<u8>, u32) {
+    let stored = if relocatable { RELOCATABLE } else { FIXED };
+    let mut buf = vec![0u8; 2048];
+    let mut at = 8;
+    at = put_file(&mut buf, at, stored[1], relocatable, version, 0, MARKERS[1]);
+    let op_image = at + 8;
+    at = put_file(
+        &mut buf,
+        at,
+        stored[2],
+        relocatable,
+        version,
+        0x1000,
+        MARKERS[2],
+    );
+    let fs_image = at + 8;
+    at = put_file(&mut buf, at, stored[3], relocatable, version, 0, MARKERS[3]);
+    if relocatable {
+        buf[op_image + NAME..][..8].copy_from_slice(b"oPeRaToR");
+        buf[fs_image + NAME..][..10].copy_from_slice(b"FILESYSTEM");
+    }
+    let size = u32::try_from(at + 4 + 64).unwrap();
+    (buf, size)
+}
+
+fn build_helper_component(version: (u8, u8), relocatable: bool) -> (Vec<u8>, u32) {
+    let stored = if relocatable { RELOCATABLE } else { FIXED };
+    let mut buf = vec![0u8; 2048];
+    let at = put_file(&mut buf, 8, stored[0], relocatable, version, 0, MARKERS[0]);
+    let size = u32::try_from(at + 4 + 64).unwrap();
+    (buf, size)
+}
+
+fn put_big_file(buf: &mut [u8], offset: usize, address: u32, stack: u32, marker: u32) -> usize {
+    const BIG_FILE: usize = 0x704;
+    const BIG_MEM: u32 = 0x800;
+    put(buf, offset, address);
+    put(buf, offset + 4, u32::try_from(BIG_FILE).unwrap());
+    let image = offset + 8;
+    put(buf, image, SPIN);
+    put(buf, image + 0x04, 0xEB00_0000);
+    put(buf, image + 0x14, BIG_MEM - 0x100);
+    put(buf, image + 0x18, 0);
+    put(buf, image + 0x20, 0x100);
+    put(buf, image + 0x28, address);
+    buf[image + 0x94] = 24;
+    buf[image + 0x95] = 225;
+    put(buf, image + 0xA8, stack);
+    put(buf, image + 0x100, marker);
+    put(buf, image + BIG_FILE - 4, marker ^ 0xFFFF_FFFF);
+    image + BIG_FILE
+}
+
+fn build_multi_sector_os_component() -> (Vec<[u8; 2048]>, u32) {
+    let mut raw = vec![0u8; 3 * 2048];
+    let mut at = 8;
+    at = put_big_file(&mut raw, at, RELOCATABLE[1], 0, MARKERS[1]);
+    let op_image = at + 8;
+    at = put_big_file(&mut raw, at, RELOCATABLE[2], 0x1000, MARKERS[2]);
+    let fs_image = at + 8;
+    at = put_big_file(&mut raw, at, RELOCATABLE[3], 0, MARKERS[3]);
+    raw[op_image + NAME..][..8].copy_from_slice(b"Operator");
+    raw[fs_image + NAME..][..10].copy_from_slice(b"FileSystem");
+    let size = u32::try_from(at + 4 + 64).unwrap();
+    assert!(size > 4096 && size <= 3 * 2048);
+    let mut blocks = vec![[0u8; 2048]; 3];
+    for (idx, block) in blocks.iter_mut().enumerate() {
+        block.copy_from_slice(&raw[idx * 2048..(idx + 1) * 2048]);
+    }
+    (blocks, size)
+}
+
+fn blocks_to_sectors(blocks: &[[u8; 2048]]) -> Vec<CdSector> {
+    let total = usize::try_from(PREGAP_FRAMES).unwrap() + blocks.len();
+    let mut sectors = Vec::with_capacity(total);
+    for _ in 0..PREGAP_FRAMES {
+        sectors.push(CdSector {
+            raw: [0; 2352],
+            subcode: [0; 96],
+        });
+    }
+    for (idx, payload) in blocks.iter().enumerate() {
+        let lba = u32::try_from(idx).unwrap();
+        sectors.push(wrap_mode1_sector(lba, payload));
+    }
+    sectors
+}
+
+fn single_track_disc(blocks: &[[u8; 2048]], data: bool) -> TdoDisc {
+    let vol_blocks = u32::try_from(blocks.len()).unwrap();
+    let lead_out = PREGAP_FRAMES + vol_blocks;
+    let tracks = vec![CdTrack {
+        start: 0,
+        index_one: PREGAP_FRAMES,
+        data,
+    }]
+    .into_boxed_slice();
+    let media = CdMedia::try_new(tracks, lead_out)
+        .unwrap()
+        .with_sectors(blocks_to_sectors(blocks).into_boxed_slice())
+        .unwrap();
+    TdoDisc::from_media(media).unwrap()
+}
+
+fn make_boot_disc_blocks(
+    version: (u8, u8),
+    relocatable: bool,
+    vol_id: &[u8],
+    permissions: Option<u32>,
+) -> Vec<[u8; 2048]> {
+    let mut blocks = vec![[0u8; 2048]; 8];
+    write_volume_label(&mut blocks[0], 8, vol_id);
+    let (os_buf, os_size) = build_os_component(version, relocatable);
+    let (helper_buf, helper_size) = build_helper_component(version, relocatable);
+    blocks[3].copy_from_slice(&os_buf);
+    blocks[5].copy_from_slice(&helper_buf);
+    write_boot_record(
+        &mut blocks[1],
+        0,
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x07,
+            offset: 2,
+            size: os_size,
+            extra0: 0,
+        },
+    );
+    write_boot_record(
+        &mut blocks[1],
+        1,
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x10,
+            offset: 4,
+            size: helper_size,
+            extra0: 0,
+        },
+    );
+    if let Some(perm) = permissions {
+        write_boot_record(
+            &mut blocks[1],
+            2,
+            BootRec {
+                subsys: 0x0F,
+                kind: 0x17,
+                offset: 0,
+                size: 0,
+                extra0: perm,
+            },
+        );
+    }
+    blocks
+}
+
+fn assert_disc_rejected(disc: TdoDisc, expected_code: u32, case: &str) -> System<Tdo> {
+    let mut system = power_on_with_disc(disc);
+    let untouched = vec![0xA5; 0x3_0000];
+    assert!(system.tdo_write_host_ram(0x1_0000, &untouched));
+    // Under reset SLTIME = 0, a 4-sector late rejection (optical latency plus
+    // PIO ROM fetches) takes ~150-170 ms; 500 ms leaves ample headroom.
+    let budget = system.tdo_timebase().ticks_per_second() / 2;
+    run_to(&mut system, budget);
+    let regs = system.tdo_registers();
+    let park = rom_address(PARK);
+    assert!((park..=park + 8).contains(&regs.r[15]), "{case}");
+    assert_eq!(regs.r[0], expected_code, "{case}");
+    assert_eq!(regs.r[13], 0x0000_0B34, "{case}");
+    assert_eq!(regs.cpsr & 0xDF, 0xD3, "{case}");
+    assert_eq!(system.tdo_peek_word(0x10), 0, "{case}");
+    assert_eq!(system.tdo_peek_word(0x20), 0, "{case}");
+    assert_eq!(system.tdo_peek_word(0x24), 0, "{case}");
+    assert_eq!(system.tdo_peek_word(0x28), 0, "{case}");
+    assert_eq!(system.tdo_peek_word(OS_VERSION), 0, "{case}");
+    assert_eq!(system.tdo_peek_word(BOOT_DATA + 8), 0, "{case}");
+    let label_off = usize::try_from(LABEL).unwrap();
+    assert_eq!(
+        &system.tdo_dram()[label_off..label_off + 132],
+        &[0u8; 132],
+        "{case}"
+    );
+    assert_display_handoff(&system);
+    assert!(system.tdo_dram()[0x1_0000..0x4_0000] == untouched, "{case}");
+    system
+}
+
+struct SparseDiscSource {
+    label: [u8; 2048],
+    table: [u8; 2048],
+}
+
+impl FrameSource for SparseDiscSource {
+    fn identity(&self) -> [u8; 32] {
+        [0x53; 32]
+    }
+
+    fn media_digest(&self) -> [u8; 32] {
+        [0x54; 32]
+    }
+
+    fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
+        let payload = if frame == PREGAP_FRAMES {
+            &self.label
+        } else if frame == PREGAP_FRAMES + 1 {
+            &self.table
+        } else {
+            &[0u8; 2048]
+        };
+        let sector = wrap_mode1_sector(frame.saturating_sub(PREGAP_FRAMES), payload);
+        out.raw.copy_from_slice(&sector.raw);
+        out.subcode.copy_from_slice(&sector.subcode);
+        out.kind = SectorKind::Mode1;
+        Ok(())
+    }
+}
+
+struct FaultingDiscSource {
+    fail_frame: u32,
+    sectors: Vec<CdSector>,
+}
+
+impl FrameSource for FaultingDiscSource {
+    fn identity(&self) -> [u8; 32] {
+        [0x3D; 32]
+    }
+
+    fn media_digest(&self) -> [u8; 32] {
+        [0xD0; 32]
+    }
+
+    fn read(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
+        if frame == self.fail_frame {
+            return Err(MediaFault {
+                frame,
+                container: String::from("synthetic"),
+                path: String::new(),
+                code: 1,
+                reason: String::from("injected sector read fault"),
+            });
+        }
+        let idx = usize::try_from(frame).unwrap();
+        let sector = &self.sectors[idx];
+        out.raw.copy_from_slice(&sector.raw);
+        out.subcode.copy_from_slice(&sector.subcode);
+        out.kind = SectorKind::Mode1;
+        Ok(())
+    }
+}
+
+#[test]
+fn disc_boot_enters_relocatable_v24_kernel_with_label_and_permissions() {
+    let mut blocks = vec![[0u8; 2048]; 10];
+    write_volume_label(&mut blocks[0], 10, b"TOPEMU_V24_DISC");
+    let (os_buf, os_size) = build_os_component((24, 225), true);
+    let (helper_buf, helper_size) = build_helper_component((24, 225), true);
+    blocks[4].copy_from_slice(&os_buf);
+    blocks[6].copy_from_slice(&helper_buf);
+    // Subsystem 0x10 must be ignored; first matching 0x0F record must win.
+    for (idx, rec) in [
+        BootRec {
+            subsys: 0x10,
+            kind: 0x07,
+            offset: 99,
+            size: 9999,
+            extra0: 0,
+        },
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x07,
+            offset: 3,
+            size: os_size,
+            extra0: 0,
+        },
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x07,
+            offset: 99,
+            size: 9999,
+            extra0: 0,
+        },
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x10,
+            offset: 5,
+            size: helper_size,
+            extra0: 0,
+        },
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x17,
+            offset: 0,
+            size: 0,
+            extra0: 1,
+        },
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x17,
+            offset: 0,
+            size: 0,
+            extra0: 0xDEAD_BEEF,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write_boot_record(&mut blocks[1], idx, rec);
+    }
+
+    let mut system = power_on_with_disc(single_track_disc(&blocks, true));
+    // Start from non-default speed (1x) and wire sector length (2352 bytes) so
+    // the 0x09 mode commands are proven to take effect before reads and handoff.
+    tamper(&mut system, |m| {
+        let mut st = *m.bus.drive.state();
+        st.double_speed = false;
+        st.mode_pages[3][0] = 0x00;
+        st.mode_pages[0] = [0x00, 0x09, 0x30, 0x00, 0x00];
+        m.bus.drive.load_state(st).unwrap();
+    });
+    let budget = system.tdo_timebase().ticks_per_second();
+    run_to(&mut system, budget);
+
+    assert_entered(&system, RELOCATABLE, 0x101, BOOT_DATA);
+    assert_eq!(system.tdo_peek_word(OS_VERSION), 24 * 256 + 225);
+    assert_eq!(system.tdo_peek_word(BOOT_DATA + 8), 1);
+    let label_off = usize::try_from(LABEL).unwrap();
+    assert_eq!(
+        &system.tdo_dram()[label_off..label_off + 132],
+        &blocks[0][..132]
+    );
+    // Spec §8.2: spinning, double speed, 2048-byte Mode 1, idle, FIFOs empty,
+    // cold media-access cleared and no active DIPIR latches.
+    let drive = system.tdo_drive();
+    assert_eq!(drive.peek_motion(), DriveMotion::Ready);
+    assert!(drive.peek_spindle_up());
+    assert!(drive.peek_double_speed());
+    assert_eq!(drive.state().mode_pages[0], [0x00, 0x08, 0x00, 0x00, 0x00]);
+    assert_eq!(drive.state().mode_pages[3][0], 0x80);
+    assert_eq!(drive.state().cmd_len, 0);
+    assert!(!drive.state().read_active);
+    assert_eq!(drive.peek_status_len(), 0);
+    assert_eq!(drive.peek_data_len(), 0);
+    assert!(!drive.peek_media_access());
+    assert_eq!(system.tdo_clio().peek_word(0x0410) & 0x8000, 0);
+    assert_eq!(system.tdo_clio().peek_word(0x0414) & 0x8000, 0);
+}
+
+#[test]
+fn disc_boot_enters_fixed_v20_and_relocatable_v23_and_spins_up_stopped_drive() {
+    for (version, relocatable, placed) in [((20, 20), false, FIXED), ((23, 10), true, RELOCATABLE)]
+    {
+        let blocks = make_boot_disc_blocks(version, relocatable, b"OLD_FORM_DISC", None);
+        let mut system = power_on_with_disc(single_track_disc(&blocks, true));
+        // Exercise the 0x02 spin-up path on a closed tray with stopped spindle.
+        tamper(&mut system, |m| {
+            let mut st = *m.bus.drive.state();
+            st.spindle_up = false;
+            st.motion = DriveMotion::Stopped;
+            m.bus.drive.load_state(st).unwrap();
+        });
+        let budget = system.tdo_timebase().ticks_per_second();
+        run_to(&mut system, budget);
+
+        assert_entered(&system, placed, 0x100, LABEL);
+        assert_eq!(
+            system.tdo_peek_word(OS_VERSION),
+            u32::from(version.0) * 256 + u32::from(version.1)
+        );
+        assert_eq!(system.tdo_peek_word(BOOT_DATA + 8), 0);
+    }
+}
+
+#[test]
+fn disc_boot_old_form_0x0f_only_boots_kernel_0_0_and_rejects_newer() {
+    let mut blocks_0_0 = vec![[0u8; 2048]; 6];
+    write_volume_label(&mut blocks_0_0[0], 6, b"KERNEL_ZERO");
+    let (os_buf, os_size) = build_os_component((0, 0), false);
+    blocks_0_0[3].copy_from_slice(&os_buf);
+    write_boot_record(
+        &mut blocks_0_0[1],
+        0,
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x07,
+            offset: 2,
+            size: os_size,
+            extra0: 0,
+        },
+    );
+    write_boot_record(
+        &mut blocks_0_0[1],
+        1,
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x0F,
+            offset: 4,
+            size: 256,
+            extra0: 0,
+        },
+    );
+
+    let mut system = power_on_with_disc(single_track_disc(&blocks_0_0, true));
+    let budget = system.tdo_timebase().ticks_per_second();
+    run_to(&mut system, budget);
+
+    assert_display_handoff(&system);
+    let regs = system.tdo_registers();
+    assert_eq!(regs.r[6], 0x100);
+    assert_eq!(regs.r[7], LABEL);
+    assert_eq!(regs.r[8], 0);
+    assert_eq!(regs.r[13], 0x0000_0B34);
+    assert_eq!(regs.r[15] & !0xF, FIXED[1]);
+    assert_eq!(regs.cpsr & 0xDF, 0xD3);
+    assert_eq!(system.tdo_peek_word(0x28), FIXED[1]);
+    assert_eq!(system.tdo_peek_word(OS_VERSION), 0);
+    assert_eq!(system.tdo_peek_word(FIXED[1] + 0x100), MARKERS[1]);
+    assert_eq!(system.tdo_peek_word(FIXED[2] + 0x100), MARKERS[2]);
+    assert_eq!(system.tdo_peek_word(FIXED[3] + 0x100), MARKERS[3]);
+
+    // Same 0x0F-only table with any non-0.0 kernel (0.1 or 20.20) must be refused.
+    for (version, case) in [
+        ((0, 1), "0x0F-only with kernel 0.1"),
+        ((20, 20), "0x0F-only with kernel 20.20"),
+    ] {
+        let mut blocks_bad = vec![[0u8; 2048]; 6];
+        write_volume_label(&mut blocks_bad[0], 6, b"KERNEL_NONZERO");
+        let (os_bad_buf, os_bad_size) = build_os_component(version, false);
+        blocks_bad[3].copy_from_slice(&os_bad_buf);
+        write_boot_record(
+            &mut blocks_bad[1],
+            0,
+            BootRec {
+                subsys: 0x0F,
+                kind: 0x07,
+                offset: 2,
+                size: os_bad_size,
+                extra0: 0,
+            },
+        );
+        write_boot_record(
+            &mut blocks_bad[1],
+            1,
+            BootRec {
+                subsys: 0x0F,
+                kind: 0x0F,
+                offset: 4,
+                size: 256,
+                extra0: 0,
+            },
+        );
+        assert_disc_rejected(single_track_disc(&blocks_bad, true), BOOT_LOAD_FAILED, case);
+    }
+}
+
+fn make_multi_sector_boot_blocks() -> Vec<[u8; 2048]> {
+    let (os_blocks, os_size) = build_multi_sector_os_component();
+    let (helper_buf, helper_size) = build_helper_component((24, 225), true);
+    let mut blocks = vec![[0u8; 2048]; 10];
+    write_volume_label(&mut blocks[0], 10, b"MULTI_SECTOR_OS");
+    blocks[3].copy_from_slice(&os_blocks[0]);
+    blocks[4].copy_from_slice(&os_blocks[1]);
+    blocks[5].copy_from_slice(&os_blocks[2]);
+    blocks[7].copy_from_slice(&helper_buf);
+    write_boot_record(
+        &mut blocks[1],
+        0,
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x07,
+            offset: 2,
+            size: os_size,
+            extra0: 0,
+        },
+    );
+    write_boot_record(
+        &mut blocks[1],
+        1,
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x10,
+            offset: 6,
+            size: helper_size,
+            extra0: 0,
+        },
+    );
+    blocks
+}
+
+#[test]
+fn disc_boot_multi_sector_component_and_mid_component_fault() {
+    let blocks = make_multi_sector_boot_blocks();
+
+    // 1. Successful multi-sector OS component load across three 2 KiB sectors.
+    let mut system = power_on_with_disc(single_track_disc(&blocks, true));
+    let budget = system.tdo_timebase().ticks_per_second();
+    run_to(&mut system, budget);
+    assert_display_handoff(&system);
+    let regs = system.tdo_registers();
+    assert_eq!(regs.r[6], 0x101);
+    assert_eq!(regs.r[7], BOOT_DATA);
+    assert_eq!(regs.r[8], RELOCATABLE[0]);
+    assert_eq!(regs.r[15] & !0xF, RELOCATABLE[1]);
+    for (idx, dest) in RELOCATABLE[1..].iter().copied().enumerate() {
+        let marker = MARKERS[idx + 1];
+        assert_eq!(system.tdo_peek_word(dest + 0x100), marker);
+        assert_eq!(system.tdo_peek_word(dest + 0x700), marker ^ 0xFFFF_FFFF);
+    }
+
+    // 2. Fault on the second sector of the 3-sector OS component -> BOOT_BAD_COMP.
+    let lead_out = PREGAP_FRAMES + 10;
+    let tracks = vec![CdTrack {
+        start: 0,
+        index_one: PREGAP_FRAMES,
+        data: true,
+    }]
+    .into_boxed_slice();
+    let fault_media = CdMedia::try_new(tracks, lead_out)
+        .unwrap()
+        .with_frame_source(Arc::new(FaultingDiscSource {
+            fail_frame: PREGAP_FRAMES + 4,
+            sectors: blocks_to_sectors(&blocks),
+        }))
+        .unwrap();
+    assert_disc_rejected(
+        TdoDisc::from_media(fault_media).unwrap(),
+        BOOT_BAD_COMP,
+        "mid-component sector fault",
+    );
+}
+
+#[test]
+fn disc_boot_mid_read_tray_open_exits_cleanly_without_hanging() {
+    let disc = single_track_disc(&make_multi_sector_boot_blocks(), true);
+    let mut tray_sys = power_on_with_disc(disc);
+    let untouched = vec![0xA5; 0x3_0000];
+    assert!(tray_sys.tdo_write_host_ram(0x1_0000, &untouched));
+    let tps = tray_sys.tdo_timebase().ticks_per_second();
+    // Advance in 2 ms slices until the 3-sector OS read at LBA 3 (frame 153)
+    // is active and its first sector has begun draining into scratch RAM
+    // (0x200000 - 4 * 2048 = 0x1FE000).
+    let step = tps / 500;
+    let mut edge = 0u64;
+    let mut saw_os_sector0 = false;
+    for _ in 0..200 {
+        edge += step;
+        run_to(&mut tray_sys, edge);
+        let st = tray_sys.tdo_drive().state();
+        if st.read_active
+            && st.read_next_frame >= PREGAP_FRAMES + 4
+            && st.read_remaining > 0
+            && tray_sys.tdo_peek_word(0x001F_E008) == RELOCATABLE[1]
+        {
+            saw_os_sector0 = true;
+            break;
+        }
+    }
+    assert!(
+        saw_os_sector0,
+        "expected active OS read with sector 0 in scratch"
+    );
+    tray_sys.tdo_schedule_tray_open(edge + 1000);
+    run_to(&mut tray_sys, edge + tps / 20);
+    let tray_regs = tray_sys.tdo_registers();
+    let park = rom_address(PARK);
+    assert!((park..=park + 8).contains(&tray_regs.r[15]));
+    assert_eq!(tray_regs.r[0], BOOT_NO_DISC);
+    assert_eq!(tray_regs.r[13], 0x0000_0B34);
+    assert_eq!(tray_regs.cpsr & 0xDF, 0xD3);
+    assert_eq!(tray_sys.tdo_drive().peek_motion(), DriveMotion::Open);
+    assert_eq!(tray_sys.tdo_peek_word(0x10), 0);
+    assert_eq!(tray_sys.tdo_peek_word(0x28), 0);
+    assert_eq!(tray_sys.tdo_peek_word(BOOT_DATA + 8), 0);
+    let label_off = usize::try_from(LABEL).unwrap();
+    assert_eq!(
+        &tray_sys.tdo_dram()[label_off..label_off + 132],
+        &[0u8; 132]
+    );
+    assert_eq!(tray_sys.tdo_dram()[0x1_0000..0x4_0000], untouched);
+}
+
+#[test]
+fn disc_boot_mid_command_tray_open_recovers_from_cliot_abort() {
+    let disc = single_track_disc(
+        &make_boot_disc_blocks((24, 225), true, b"MID_CMD", None),
+        true,
+    );
+    let mut sys = power_on_with_disc(disc);
+    let tps = sys.tdo_timebase().ticks_per_second();
+    // Step in fine increments until the ROM is mid-way through writing a
+    // 7-byte MEI command, then open the tray so the next WR_COM triggers CLIOT.
+    let step = u64::from(sys.tdo_timebase().dspp()) * 200;
+    let mut edge = 0u64;
+    let mut caught_mid_cmd = false;
+    for _ in 0..1000 {
+        edge += step;
+        run_to(&mut sys, edge);
+        if sys.tdo_drive().state().cmd_len > 0 {
+            caught_mid_cmd = true;
+            break;
+        }
+    }
+    assert!(
+        caught_mid_cmd,
+        "expected to observe mid-command transmission"
+    );
+    sys.tdo_open_tray();
+    run_to(&mut sys, edge + tps / 20);
+    let regs = sys.tdo_registers();
+    let park = rom_address(PARK);
+    assert!((park..=park + 8).contains(&regs.r[15]));
+    assert_eq!(regs.r[0], BOOT_NO_DISC);
+    assert_eq!(regs.r[13], 0x0000_0B34);
+    assert_eq!(regs.cpsr & 0xDF, 0xD3);
+    // DIPIR1 bit 15 latched on unit 0 proves the blocked WR_COM actually hit
+    // the CLIOT abort path and bd_abort_handler cleared MADAM.ABORT.
+    assert_eq!(sys.tdo_clio().peek_word(0x0410), 0x8000);
+    assert_eq!(sys.tdo_madam().peek_word(0x20), 0);
+    assert_eq!(sys.tdo_peek_word(0x10), 0);
+}
+
+#[test]
+fn disc_boot_tray_open_during_placement_aborts_kernel_entry() {
+    let disc = single_track_disc(
+        &make_boot_disc_blocks((24, 225), true, b"PLACEMENT_OPEN", Some(1)),
+        true,
+    );
+    let mut sys = power_on_with_disc(disc);
+    let tps = sys.tdo_timebase().ticks_per_second();
+    // Advance until load_system has copied the first destination file (helper)
+    // while kernel handoff word 0x28 is still zero (mid copy/clear).
+    let step = tps / 200;
+    let mut edge = 0u64;
+    let mut saw_mid_placement = false;
+    for _ in 0..100 {
+        edge += step;
+        run_to(&mut sys, edge);
+        if sys.tdo_peek_word(RELOCATABLE[0] + 0x100) == MARKERS[0] && sys.tdo_peek_word(0x28) == 0 {
+            saw_mid_placement = true;
+            break;
+        }
+    }
+    assert!(
+        saw_mid_placement,
+        "expected to observe mid-placement window"
+    );
+    sys.tdo_open_tray();
+    run_to(&mut sys, edge + tps / 2);
+    let regs = sys.tdo_registers();
+    let park = rom_address(PARK);
+    assert!((park..=park + 8).contains(&regs.r[15]));
+    assert_eq!(regs.r[0], BOOT_NO_DISC);
+    assert_eq!(regs.r[13], 0x0000_0B34);
+    assert_eq!(regs.cpsr & 0xDF, 0xD3);
+    assert_eq!(sys.tdo_peek_word(0x28), 0);
+    assert_eq!(sys.tdo_peek_word(OS_VERSION), 0);
+    assert_eq!(sys.tdo_peek_word(BOOT_DATA + 8), 0);
+    let label_off = usize::try_from(LABEL).unwrap();
+    assert_eq!(&sys.tdo_dram()[label_off..label_off + 132], &[0u8; 132]);
+}
+
+#[test]
+fn disc_boot_stalled_drive_exits_via_poll_timeout() {
+    let disc = single_track_disc(
+        &make_boot_disc_blocks((24, 225), true, b"STALLED", None),
+        true,
+    );
+    let mut sys = power_on_with_disc(disc);
+    let tps = sys.tdo_timebase().ticks_per_second();
+    let step = tps / 500;
+    let mut edge = 0u64;
+    let mut armed = false;
+    for _ in 0..100 {
+        edge += step;
+        run_to(&mut sys, edge);
+        let st = sys.tdo_drive().state();
+        if st.read_active && st.read_remaining > 0 {
+            armed = true;
+            break;
+        }
+    }
+    assert!(armed, "expected active label read");
+    tamper(&mut sys, |m| {
+        let mut st = *m.bus.drive.state();
+        st.next_sector_at = edge + 10 * tps;
+        m.bus.drive.load_state(st).unwrap();
+    });
+    // POLL_TIMEOUT (65,536 iterations) expires in ~1.21 s on empty data polling
+    // under reset SLTIME = 0.
+    run_to(&mut sys, edge + 2 * tps);
+    let regs = sys.tdo_registers();
+    let park = rom_address(PARK);
+    assert!((park..=park + 8).contains(&regs.r[15]));
+    assert_eq!(regs.r[0], BOOT_NO_DISC);
+    assert_eq!(regs.r[13], 0x0000_0B34);
+    assert_eq!(sys.tdo_peek_word(0x10), 0);
+}
+
+#[test]
+fn disc_boot_falls_back_to_offset_225_only_on_read_error() {
+    let vol_blocks = 232usize;
+    let mut blocks = vec![[0u8; 2048]; vol_blocks];
+    write_volume_label(
+        &mut blocks[225],
+        u32::try_from(vol_blocks).unwrap(),
+        b"FALLBACK_225",
+    );
+    let (os_buf, os_size) = build_os_component((24, 225), true);
+    let (helper_buf, helper_size) = build_helper_component((24, 225), true);
+    blocks[228].copy_from_slice(&os_buf);
+    blocks[230].copy_from_slice(&helper_buf);
+    write_boot_record(
+        &mut blocks[226],
+        0,
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x07,
+            offset: 2,
+            size: os_size,
+            extra0: 0,
+        },
+    );
+    write_boot_record(
+        &mut blocks[226],
+        1,
+        BootRec {
+            subsys: 0x0F,
+            kind: 0x10,
+            offset: 4,
+            size: helper_size,
+            extra0: 0,
+        },
+    );
+
+    // Case A: read error at track 1 start advances to First + 225.
+    let lead_out = PREGAP_FRAMES + u32::try_from(vol_blocks).unwrap();
+    let tracks = vec![CdTrack {
+        start: 0,
+        index_one: PREGAP_FRAMES,
+        data: true,
+    }]
+    .into_boxed_slice();
+    let fault_media = CdMedia::try_new(tracks, lead_out)
+        .unwrap()
+        .with_frame_source(Arc::new(FaultingDiscSource {
+            fail_frame: PREGAP_FRAMES,
+            sectors: blocks_to_sectors(&blocks),
+        }))
+        .unwrap();
+    let mut system = power_on_with_disc(TdoDisc::from_media(fault_media).unwrap());
+    let budget = system.tdo_timebase().ticks_per_second();
+    run_to(&mut system, budget);
+    assert_entered(&system, RELOCATABLE, 0x101, BOOT_DATA);
+
+    // Case B: readable garbage at First stops immediately without trying +225.
+    blocks[0][0] = 0xFF;
+    assert_disc_rejected(
+        single_track_disc(&blocks, true),
+        BOOT_BAD_LABEL,
+        "readable garbage at First must not fall back",
+    );
+}
+
+#[test]
+fn disc_boot_rejects_open_tray_and_non_3do_discs() {
+    let valid = single_track_disc(
+        &make_boot_disc_blocks((24, 225), true, b"VALID", None),
+        true,
+    );
+    let mut open_sys = power_on_with_disc(valid);
+    open_sys.tdo_open_tray();
+    let budget = open_sys.tdo_timebase().ticks_per_second() / 20;
+    run_to(&mut open_sys, budget);
+    let open_regs = open_sys.tdo_registers();
+    let park = rom_address(PARK);
+    assert!((park..=park + 8).contains(&open_regs.r[15]));
+    assert_eq!(open_regs.r[0], BOOT_NO_DISC);
+
+    // Single audio track.
+    let audio_blocks = [[0u8; 2048]; 4];
+    assert_disc_rejected(
+        single_track_disc(&audio_blocks, false),
+        BOOT_NOT_3DO_DISC,
+        "audio track 1",
+    );
+
+    // Two-track disc.
+    let lead_out = PREGAP_FRAMES + 8;
+    let tracks = vec![
+        CdTrack {
+            start: 0,
+            index_one: PREGAP_FRAMES,
+            data: true,
+        },
+        CdTrack {
+            start: PREGAP_FRAMES + 4,
+            index_one: PREGAP_FRAMES + 4,
+            data: false,
+        },
+    ]
+    .into_boxed_slice();
+    let multi_blocks = [[0u8; 2048]; 8];
+    let multi_media = CdMedia::try_new(tracks, lead_out)
+        .unwrap()
+        .with_sectors(blocks_to_sectors(&multi_blocks).into_boxed_slice())
+        .unwrap();
+    assert_disc_rejected(
+        TdoDisc::from_media(multi_media).unwrap(),
+        BOOT_NOT_3DO_DISC,
+        "two-track disc",
+    );
+}
+
+#[test]
+fn disc_boot_rejects_malformed_labels_tables_and_components() {
+    // Bad label: wrong structure version and wrong block size.
+    let mut bad_ver = make_boot_disc_blocks((24, 225), true, b"BAD_VER", None);
+    bad_ver[0][6] = 2;
+    assert_disc_rejected(
+        single_track_disc(&bad_ver, true),
+        BOOT_BAD_LABEL,
+        "label version",
+    );
+
+    let mut bad_blk = make_boot_disc_blocks((24, 225), true, b"BAD_BLK", None);
+    put(&mut bad_blk[0], 0x4C, 4096);
+    assert_disc_rejected(
+        single_track_disc(&bad_blk, true),
+        BOOT_BAD_LABEL,
+        "label block size",
+    );
+
+    // Bad table: fewer than 2 records; no terminator before byte 1952.
+    let mut short_tbl = make_boot_disc_blocks((24, 225), true, b"SHORT_TBL", None);
+    short_tbl[1][32..64].fill(0);
+    assert_disc_rejected(
+        single_track_disc(&short_tbl, true),
+        BOOT_BAD_TABLE,
+        "one record",
+    );
+
+    let mut no_term = make_boot_disc_blocks((24, 225), true, b"NO_TERM", Some(1));
+    for rec in 0..61 {
+        no_term[1][rec * 32] = 0x0F;
+        if rec > 2 {
+            no_term[1][rec * 32 + 1] = 0x08;
+        }
+    }
+    assert_disc_rejected(
+        single_track_disc(&no_term, true),
+        BOOT_BAD_TABLE,
+        "unterminated table",
+    );
+
+    // Missing required component: no 0x07; 0x07 without 0x10 or 0x0F.
+    let mut no_os = make_boot_disc_blocks((24, 225), true, b"NO_OS", Some(1));
+    no_os[1][1] = 0x14;
+    assert_disc_rejected(
+        single_track_disc(&no_os, true),
+        BOOT_MISSING_COMP,
+        "missing 0x07",
+    );
+
+    let mut no_helper = make_boot_disc_blocks((24, 225), true, b"NO_HELPER", Some(1));
+    no_helper[1][32 + 1] = 0x14;
+    assert_disc_rejected(
+        single_track_disc(&no_helper, true),
+        BOOT_MISSING_COMP,
+        "missing helper",
+    );
+
+    // Load failure: relocatable OS missing Operator module name.
+    let mut bad_os = make_boot_disc_blocks((24, 225), true, b"BAD_OS", Some(1));
+    let op_name_off = 8 + (8 + FILE_BYTES) + 8 + NAME;
+    bad_os[3][op_name_off] = 0;
+    assert_disc_rejected(
+        single_track_disc(&bad_os, true),
+        BOOT_LOAD_FAILED,
+        "bad OS name",
+    );
+}
+
+fn sparse_disc(vol_blocks: u32, recs: &[BootRec]) -> TdoDisc {
+    let mut label = [0u8; 2048];
+    write_volume_label(&mut label, vol_blocks, b"SPARSE_DISC");
+    let mut table = [0u8; 2048];
+    for (idx, &rec) in recs.iter().enumerate() {
+        write_boot_record(&mut table, idx, rec);
+    }
+    let tracks = vec![CdTrack {
+        start: 0,
+        index_one: PREGAP_FRAMES,
+        data: true,
+    }]
+    .into_boxed_slice();
+    let media = CdMedia::try_new(tracks, PREGAP_FRAMES + vol_blocks)
+        .unwrap()
+        .with_frame_source(Arc::new(SparseDiscSource { label, table }))
+        .unwrap();
+    TdoDisc::from_media(media).unwrap()
+}
+
+#[test]
+fn disc_boot_rejects_out_of_bounds_and_oversized_component_records() {
+    let assert_parser_rejected = |disc: TdoDisc, case: &str| {
+        let sys = assert_disc_rejected(disc, BOOT_BAD_COMP, case);
+        // Prove the parser rejected before issuing any component 0x10 read.
+        assert_eq!(
+            sys.tdo_drive().peek_head_frame(),
+            PREGAP_FRAMES + 1,
+            "{case}"
+        );
+        assert_eq!(sys.tdo_drive().peek_last_sense(), SENSE_OK, "{case}");
+    };
+
+    let mut off_zero = make_boot_disc_blocks((24, 225), true, b"OFF_ZERO", Some(1));
+    put(&mut off_zero[1], 8, 0);
+    assert_parser_rejected(single_track_disc(&off_zero, true), "offset 0");
+
+    let mut tiny_comp = make_boot_disc_blocks((24, 225), true, b"TINY", Some(1));
+    put(&mut tiny_comp[1], 12, 75);
+    assert_parser_rejected(single_track_disc(&tiny_comp, true), "size < 76");
+
+    // Past volume block count while still inside disc lead-out.
+    let mut past_vol = make_boot_disc_blocks((24, 225), true, b"PAST_VOL", Some(1));
+    put(&mut past_vol[0], 0x50, 5);
+    assert_parser_rejected(
+        single_track_disc(&past_vol, true),
+        "past volume block count",
+    );
+
+    // Past disc lead-out while still inside declared volume block count.
+    let mut past_lead_out = make_boot_disc_blocks((24, 225), true, b"PAST_LO", Some(1));
+    put(&mut past_lead_out[0], 0x50, 64);
+    put(&mut past_lead_out[1], 8, 7);
+    assert_parser_rejected(single_track_disc(&past_lead_out, true), "past lead-out");
+
+    let mut wrap_off = make_boot_disc_blocks((24, 225), true, b"WRAP_OFF", Some(1));
+    put(&mut wrap_off[1], 8, u32::MAX);
+    assert_parser_rejected(single_track_disc(&wrap_off, true), "wrapping offset");
+
+    // Wrapping size (u32::MAX): without the individual size <= SCRATCH_LIMIT
+    // guard in check_comp_range, (u32::MAX + 2047) >> 11 would wrap to 0 blocks
+    // and bypass both range and aggregate scratch checks.
+    assert_parser_rejected(
+        sparse_disc(
+            2000,
+            &[
+                BootRec {
+                    subsys: 0x0F,
+                    kind: 0x07,
+                    offset: 2,
+                    size: u32::MAX,
+                    extra0: 0,
+                },
+                BootRec {
+                    subsys: 0x0F,
+                    kind: 0x10,
+                    offset: 800,
+                    size: 256,
+                    extra0: 0,
+                },
+            ],
+        ),
+        "wrapping size > scratch limit",
+    );
+
+    // Individual component larger than SCRATCH_LIMIT (0x160000) while fitting
+    // comfortably inside both volume block count and disc lead-out.
+    assert_parser_rejected(
+        sparse_disc(
+            2000,
+            &[
+                BootRec {
+                    subsys: 0x0F,
+                    kind: 0x07,
+                    offset: 2,
+                    size: 0x0016_0001,
+                    extra0: 0,
+                },
+                BootRec {
+                    subsys: 0x0F,
+                    kind: 0x10,
+                    offset: 800,
+                    size: 256,
+                    extra0: 0,
+                },
+            ],
+        ),
+        "size > scratch limit",
+    );
+
+    // Combined OS + helper exceeds SCRATCH_LIMIT while each individually fits.
+    assert_parser_rejected(
+        sparse_disc(
+            2000,
+            &[
+                BootRec {
+                    subsys: 0x0F,
+                    kind: 0x07,
+                    offset: 2,
+                    size: 0x0010_0000,
+                    extra0: 0,
+                },
+                BootRec {
+                    subsys: 0x0F,
+                    kind: 0x10,
+                    offset: 520,
+                    size: 0x0007_0000,
+                    extra0: 0,
+                },
+            ],
+        ),
+        "combined OS + helper > scratch limit",
+    );
 }
