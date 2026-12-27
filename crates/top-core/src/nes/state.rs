@@ -5,6 +5,7 @@
 //! Portable and positional images use the NESB family (ADR-0029 §7).
 //! Family BASIC adds an optional NESK chunk and working tape memory.
 //! Datach adds NDAT for the reader, leaving NESC unchanged on every board.
+//! J.Y. Company ASIC boards add NJYC, leaving NESC unchanged on every board.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
@@ -33,8 +34,8 @@ use top_time::{DomainId, NesTimebase, Time};
 use crate::System;
 
 use super::{
-    CassetteKey, DatachState, FamilyBasicKey, FdsBoard, FdsDiskEvent, NESC_CHUNK, NESC_VERSION,
-    Nes, NesBoard, NesBoardTrait, NesCartState, RicohCpu, apu_stub,
+    CassetteKey, DatachState, FamilyBasicKey, FdsBoard, FdsDiskEvent, JyCompanyState, NESC_CHUNK,
+    NESC_VERSION, Nes, NesBoard, NesBoardTrait, NesCartState, RicohCpu, apu_stub,
     dma::DmaState,
     ext::{NesExt, NesStateExt},
     machine::{NesBoardScalars, NesMachine, NesPowerOnError},
@@ -48,6 +49,10 @@ use super::{
 const DATACH_PATH: [u8; 4] = [8, 0, 0, 0];
 const DATACH_CHUNK: [u8; 4] = *b"NDAT";
 const DATACH_VERSION: u16 = 1;
+
+const JY_PATH: [u8; 4] = [9, 0, 0, 0];
+const JY_CHUNK: [u8; 4] = *b"NJYC";
+const JY_VERSION: u16 = 1;
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
 const CORE1_VERSION: u16 = 6;
@@ -135,6 +140,9 @@ impl Stateful for NesMachine {
         if let (NesBoard::Tier2(board), Some(state)) = (&mut self.cart, src.datach) {
             board.restore_datach(state);
         }
+        if let (NesBoard::Tier2(board), Some(state)) = (&mut self.cart, src.jy) {
+            board.restore_jy(state);
+        }
     }
 
     fn validate(s: &NesSnapshotScalars, config: &NesConfig) -> Result<(), StateError> {
@@ -196,6 +204,12 @@ impl Stateful for NesMachine {
             DATACH_VERSION.put(w);
             DatachState::describe(w);
         }
+        if self.cart.jy_state().is_some() {
+            w.put(&JY_PATH);
+            w.put(&JY_CHUNK);
+            JY_VERSION.put(w);
+            JyCompanyState::describe(w);
+        }
     }
 
     fn positional_scalar_len(&self) -> usize {
@@ -210,6 +224,11 @@ impl Stateful for NesMachine {
             } else {
                 0
             }
+            + if self.cart.jy_state().is_some() {
+                JyCompanyState::WIRE_LEN
+            } else {
+                0
+            }
     }
 
     fn put_positional<W: Put>(&self, scalars: &NesSnapshotScalars, w: &mut W) {
@@ -218,6 +237,9 @@ impl Stateful for NesMachine {
             scalars.family_basic.put(w);
         }
         if let Some(state) = &scalars.datach {
+            state.put(w);
+        }
+        if let Some(state) = &scalars.jy {
             state.put(w);
         }
     }
@@ -249,6 +271,13 @@ impl Stateful for NesMachine {
                 top_state::scalar_hash(DATACH_PATH, DATACH_CHUNK, state),
             );
         }
+        if let Some(state) = &scalars.jy {
+            f(
+                JY_PATH,
+                JY_CHUNK,
+                top_state::scalar_hash(JY_PATH, JY_CHUNK, state),
+            );
+        }
     }
 
     fn get_positional<R: Get>(
@@ -263,6 +292,10 @@ impl Stateful for NesMachine {
         }
         scalars.datach = self.cart.datach_state();
         if let Some(state) = &mut scalars.datach {
+            state.get(r)?;
+        }
+        scalars.jy = self.cart.jy_state();
+        if let Some(state) = &mut scalars.jy {
             state.get(r)?;
         }
         self.validate_mounted(scalars)
@@ -332,6 +365,9 @@ impl NesMachine {
         if let NesBoard::Tier2(board) = &self.cart
             && !board.valid_datach_pins(&scalars.bus.core.cart.tier2, scalars.datach.as_ref())
         {
+            return Err(StateError::InvalidScalar);
+        }
+        if scalars.jy.is_some() != self.cart.jy_state().is_some() {
             return Err(StateError::InvalidScalar);
         }
         if scalars.bus.host.events.iter().any(|event| {
@@ -1234,11 +1270,15 @@ pub struct NesSnapshotScalars {
     family_basic: FamilyBasicState,
     #[id(3)]
     datach: Option<DatachState>,
+    #[id(4)]
+    jy: Option<JyCompanyState>,
 }
 
 impl NesSnapshotScalars {
     fn validate_devices(&self, config: NesConfig, edge: u64) -> Result<(), StateError> {
-        if !self.bus.core.cart.tier2.valid_datach(self.datach.as_ref()) {
+        if !self.bus.core.cart.tier2.valid_datach(self.datach.as_ref())
+            || !self.bus.core.cart.tier2.valid_jy(self.jy.as_ref())
+        {
             return Err(StateError::InvalidScalar);
         }
         if config.family_basic
@@ -1263,6 +1303,7 @@ impl NesMachine {
                     .map(super::vrc7_audio::Vrc7Audio::save_state),
             },
             datach: self.cart.datach_state(),
+            jy: self.cart.jy_state(),
             family_basic: self
                 .family_basic
                 .as_ref()
@@ -1624,6 +1665,12 @@ impl FileMachine for NesMachine {
         }
         if let Some(state) = &mut s.datach {
             visit(v, DATACH_PATH, DATACH_CHUNK, DATACH_VERSION, state)?;
+        }
+        if s.jy.is_some() != self.cart.jy_state().is_some() {
+            return Err(Error::Scalar(StateError::InvalidScalar));
+        }
+        if let Some(state) = &mut s.jy {
+            visit(v, JY_PATH, JY_CHUNK, JY_VERSION, state)?;
         }
         self.validate_mounted(s)?;
         Ok(())

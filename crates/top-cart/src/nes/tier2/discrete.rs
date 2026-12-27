@@ -182,6 +182,7 @@ impl Tier2Board {
             190 => (if upper { 0 } else { bank }, prg16),
             228 | 246 => return self.unlicensed_prg_offset(addr),
             83 | 264 => return Some(self.yoko_prg_offset(addr)),
+            90 | 209 | 211 => return Some(self.jy_prg_offset(addr)),
             13 => (0, 32 * KIB),
             89 => (if upper { len / prg16 - 1 } else { bank }, prg16),
             97 => (if upper { bank } else { len / prg16 - 1 }, prg16),

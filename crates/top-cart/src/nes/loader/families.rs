@@ -11,7 +11,6 @@
 /// Name of the hardware behind an unsupported mapper number.
 pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
     Some(match mapper {
-        90 | 209 | 211 => "J.Y. Company ASIC",
         99 => "Nintendo Vs. System",
         328 => "RT-01 test cartridge",
         329 => "Keyboard Transformer",

@@ -97,6 +97,14 @@ impl NesBoard {
         }
     }
 
+    pub(super) fn jy_state(&self) -> Option<super::JyCompanyState> {
+        if let Self::Tier2(board) = self {
+            board.jy_state()
+        } else {
+            None
+        }
+    }
+
     pub(super) fn tick_ppu_dot(&mut self) {
         if let Self::Tier2(board) = self {
             board.tick_ppu_dot();

@@ -42,3 +42,5 @@
 4e455342 7 d6528b32b6bbbd9e
 # Bandai Datach reader and main-unit EEPROM, mapper 157 (#2131).
 4e444154 1 293327ad34aec3d7
+# J.Y. Company ASIC state, mappers 90, 209 and 211 (#2131).
+4e4a5943 1 e91ec04bb1f69a52
