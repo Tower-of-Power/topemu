@@ -294,7 +294,7 @@ fn spu_reset_cancels_held_bus_grant_and_resampler_tracks_saturation() {
     write(&mut board, SPU + 0x002c, 0xffff); // +32767
     write(&mut board, SPU + 0x1040, 0x7fff); // WaveInL = +32767 -> saturates L
     write(&mut board, SPU + 0x0044, 0x4000); // ch1 S/W mode
-    write(&mut board, SPU + 0x004c, (127 << 8) | 127); // hard right
+    write(&mut board, SPU + 0x004c, 0x7f7f); // hard right
     write(&mut board, SPU + 0x0054, 127);
     write(&mut board, SPU + 0x006c, 0x0000); // -32768
     write(&mut board, SPU + 0x1044, 0x8000); // WaveInR = -32768 -> saturates R

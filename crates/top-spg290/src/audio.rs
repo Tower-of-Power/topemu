@@ -116,12 +116,12 @@
 //! # Known unknowns
 //!
 //! No ledger range allocated. Q7 \[2] tracks physical audio verification:
-//! - **SoftCh clock basis.** \[1] pp. 35, 129 and \[5] specify 27 MHz for
+//! - **`SoftCh` clock basis.** \[1] pp. 35, 129 and \[5] specify 27 MHz for
 //!   `PhaseSoft`, whereas \[6] (`single-source`) uses 54 MHz (yielding
 //!   44,117.65 Hz at divisor 1223). This model follows the official 27 MHz
 //!   register guide until measured on hardware.
 //! - **ADPCM36 predictor and `PointNum`.** The first-order 6-bit filter
-//!   scaling and fixed 8-word block size follow MAME SPG2xx and \[5]
+//!   scaling and fixed 8-word block size follow MAME `SPG2xx` and \[5]
 //!   (`single-source`); `PointNum` is retained for readback but first-frame
 //!   short-block truncation and loop predictor carry-over need silicon traces.
 //! - **MIU vs `SoftChBase` precedence.** When `SoftChBaseL/H` has been
@@ -148,7 +148,7 @@
 //!    `src/devices/machine/spg2xx_audio.cpp:900–1390`.
 //! 5. [Flick](https://github.com/vs-sr-dev/flick/tree/6e357336fb2c4ab1ab62abad62b3114466bf0393),
 //!    `src/spu.c:7–28,118–260`.
-//! 6. [HyperScanEmu](https://github.com/AloysHF/HyperScanEmu/tree/107eec31cd4abd5b24dac30bc9b8387755fdff90),
+//! 6. [`HyperScanEmu`](https://github.com/AloysHF/HyperScanEmu/tree/107eec31cd4abd5b24dac30bc9b8387755fdff90),
 //!    `docs/Hardware.md:94–145`.
 
 use top_ima_adpcm::Decoder as ImaDecoder;
@@ -442,6 +442,7 @@ impl Voice {
     }
 
     fn sample_pair(&self, no_interp: bool) -> [i64; 2] {
+        const SCALE: i64 = 127 * 127 * 127;
         if !self.active() || self.edd == 0 || self.volume == 0 {
             return [0, 0];
         }
@@ -460,7 +461,6 @@ impl Voice {
             ((127 - pan) * 2 * vol, 127 * vol)
         };
         let env = i64::from(self.edd);
-        const SCALE: i64 = 127 * 127 * 127;
         [
             (sample * env * pan_l) / SCALE,
             (sample * env * pan_r) / SCALE,

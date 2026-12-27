@@ -188,7 +188,7 @@ fn pcm_ramp_interpolation_and_pcm8_auto_repeat_with_tone_release() {
     write(&mut soc, ch_attr(0, ATTR_WADDR), 0);
     write(&mut soc, ch_attr(0, ATTR_LOOP), 1); // LoopAddr = word 1 (byte 2 = 0xB0)
     write(&mut soc, ch_attr(0, ATTR_MODE), 0x2000); // 8-bit PCM, auto-repeat (10)
-    write(&mut soc, ch_attr(0, ATTR_PAN), (127 << 8) | 127); // Hard right
+    write(&mut soc, ch_attr(0, ATTR_PAN), 0x7f7f); // Hard right
     write(&mut soc, ch_attr(0, ATTR_ENV_DATA), 127);
     write(&mut soc, ch_attr(0, ATTR_WDD0), 0x8000);
     write(&mut soc, ch_attr(0, ATTR_WDD), 0x8000);
@@ -295,8 +295,8 @@ fn ima_adpcm_and_adpcm36_predictor_vectors_and_loops() {
     for shift in [0_u32, 4, 8, 12] {
         let nib = (a36_word >> shift) & 0xf;
         let residual = i32::from(i16::from_le_bytes((nib << 12).to_le_bytes()) >> 4);
-        let pred = (i32::from(prev) * 16 + 32) >> 12;
-        prev = i16::try_from(residual + pred).unwrap();
+        let forecast = (i32::from(prev) * 16 + 32) >> 12;
+        prev = i16::try_from(residual + forecast).unwrap();
         a36_expected.push(prev);
     }
 
@@ -304,7 +304,7 @@ fn ima_adpcm_and_adpcm36_predictor_vectors_and_loops() {
     write(&mut soc, ch_attr(1, ATTR_LOOP), base_word);
     write(&mut soc, ch_attr(1, ATTR_MODE), 0xe000); // ADPCM=1, 16M=1, ToneMode=10 (ADPCM36->ADPCM36)
     write(&mut soc, ch_attr(1, ATTR_ADPCM_SEL), 0x8000); // ADPCM36=1
-    write(&mut soc, ch_attr(1, ATTR_PAN), (127 << 8) | 127); // Hard right
+    write(&mut soc, ch_attr(1, ATTR_PAN), 0x7f7f); // Hard right
     write(&mut soc, ch_attr(1, ATTR_ENV_DATA), 127);
     write(&mut soc, ch_phase(1, PHASE_RATE), 0x4_0000);
     write(&mut soc, ch_phase(1, PHASE_ACC), 0x4_0000);
@@ -468,7 +468,7 @@ fn twenty_four_voice_mix_volsel_saturation_beat_and_envelope_irqs() {
     write(&mut soc, SPU + CH_STOP_HI, 0x00ff);
     write(&mut soc, SPU + CTRL_FLAGS, 0x82c0); // W1C Saturate
     assert_eq!(soc.read(SPU + CTRL_FLAGS).unwrap() & 0x8000, 0);
-    write(&mut soc, ch_attr(0, ATTR_PAN), (127 << 8) | 127); // Hard right
+    write(&mut soc, ch_attr(0, ATTR_PAN), 0x7f7f); // Hard right
     write(&mut soc, ch_attr(0, ATTR_WDD), 0x0000); // -32768
     write(&mut soc, SPU + WAVE_IN_R, 0x8000); // -32768 signed
     write(&mut soc, SPU + CH_EN_LO, 1);
@@ -496,7 +496,7 @@ fn twenty_four_voice_mix_volsel_saturation_beat_and_envelope_irqs() {
     write_u16s(&mut ram, 0, &[0x7f01, 0x0000]); // Next Env0/Env1 at Eaddr=0
     write(&mut soc, SPU + CH_ZC_LO, 0); // Disable zero-cross wait on ch0
     write(&mut soc, SPU + CH_ENV_MODE_LO, 1); // Auto envelope on ch0
-    write(&mut soc, ch_attr(0, ATTR_ENV0), (100 << 8) | 10); // Target=100, positive, inc=10
+    write(&mut soc, ch_attr(0, ATTR_ENV0), 0x640a); // Target=100, positive, inc=10
     write(&mut soc, ch_attr(0, ATTR_ENV_DATA), 90); // EnvCnt=0, EDD=90
     write(&mut soc, ch_attr(0, ATTR_ENV1), 0); // EnvLoad=0
     write(&mut soc, ch_attr(0, ATTR_ENV_ADDR_HI), (2 << 7) | 0x40); // Fire at Eaoffset=2, IrqEn=1
