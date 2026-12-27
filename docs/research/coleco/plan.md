@@ -103,7 +103,7 @@ reach the machine through `top-systems`).
 | T1 | M | M1 | Project-authored test cartridges (decode, mirrors, latch, spinner pulse, bank latches, module detection) and their expectations. **Done in #3525**: `testroms/coleco`. |
 | CAT1 | S | CART3, SGM1 | Catalogue rows: board, EEPROM part, required controller and module per hash. |
 | EM1 (optional) | L | gap 4 | Expansion Module #1 as a hosted 2600 unit (U-4013). |
-| PERF1 (optional) | S | M3 | Census entry; Play paths only if the numbers ask. |
+| PERF1 (optional) | S | M3 | [Exact session census](../../tools/top-bench.md#colecovision) for both field rates with and without the Super Game Module. Play paths only if measurements show a need. |
 
 Parallel after M1: {M2, M3, M4, SGM1, PAL1, DBG1, T1}. Before M1: {R0, K1,
 K2, B2, C1, CART1, CART2} are independent of each other.
