@@ -7,7 +7,8 @@
 //!
 //! # Overview
 //!
-//! The encoder reads external DRAM independently of the picture producer.
+//! The encoder reads external DRAM independently of the picture producer
+//! described in [`layers`].
 //! On the 27 MHz reference, emit one native sample per visible pixel and
 //! one completion per field. Samples precede fade, filtering and the DAC.
 //! The parent arbitrates word reads. A missed word leaves two missing
@@ -27,7 +28,8 @@
 //!                 RGB 8, NTSC type 7:6, size 3:2, PAL 1, interlace 0
 //!           0C RW fade   18/1C RW match Y/X   20 R line   40 RW IRQ enables
 //! 08070000  00/04/08 RW TV bases 23:8
-//! 08090000  04 RW TV/PPU routing 7:6/5:4   18/20 RW PPU/TV selectors
+//! 08090000  04 RW TV/PPU routing 7:6/5:4   0C/10/14 RW text selectors
+//!           18/20 RW PPU/TV selectors
 //!           2C/34 R producer/TV counts, write resets   30 W producer count +1
 //!           3C RW producer/consumer selection 2:1, PPU-to-TV enable 0
 //! 08210000  20/30 RW PPU/TV reset 1 (low resets), clock 0 (high runs)
@@ -85,6 +87,9 @@
 //! 4. Same SDK, `examples/hyperscan/all/testing2/main.c:55,66–85`.
 
 use super::Spg290;
+
+pub mod layers;
+pub use layers::PpuRequest;
 
 pub const PPU: u32 = 0x0801_0000;
 pub const TV: u32 = 0x0803_0000;
@@ -156,6 +161,7 @@ fn width(size: u32) -> u32 {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Buffers {
     bases: [u32; 3],
+    text: [u32; 3],
     routing: u32,
     p2t: u32,
     producer: u32,
@@ -185,6 +191,7 @@ impl Buffers {
         let automatic = self.automatic();
         match offset {
             4 => self.routing = value & 0xf0,
+            0x0c..=0x14 => self.text[(offset as usize - 12) / 4] = value & 3,
             0x18 if !automatic => self.producer = value & 3,
             0x20 if !automatic => self.display = value & 3,
             0x2c => self.frames = 0,
@@ -275,6 +282,8 @@ impl Raster {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Ppu {
+    layers: layers::Layers,
+    frame: Option<layers::Frame>,
     mode: u32,
     bases: [u32; 3],
     extra: u32,
@@ -283,7 +292,8 @@ struct Ppu {
 }
 
 impl Ppu {
-    fn step(&mut self, pal: bool) {
+    fn step(&mut self, pal: bool) -> bool {
+        let first = self.raster.is_none();
         let raster = self
             .raster
             .get_or_insert_with(|| Raster::new(pal, self.mode, self.extra));
@@ -291,7 +301,9 @@ impl Ppu {
         if raster.ended() {
             self.irq.flags |= BLANK_END;
             *raster = Raster::new(pal, self.mode, self.extra);
+            return true;
         }
+        first
     }
 }
 
@@ -384,17 +396,36 @@ impl Tv {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Video {
     ppu: Ppu,
+    sequence: u64,
     tv: Tv,
     buffers: Buffers,
 }
 
 impl Video {
+    fn target(&self) -> Option<Buffer> {
+        let buffers = &self.buffers;
+        let slot = buffers.producer;
+        let visible = self.tv.active.and_then(|(field, _)| field.buffer);
+        if self.ppu.mode & ENABLE == 0
+            || buffers.ready
+            || (buffers.automatic()
+                && (buffers.display == 3 || visible.is_some_and(|buffer| buffer.slot == slot)))
+        {
+            return None;
+        }
+        Some(Buffer {
+            slot,
+            base: *self.ppu.bases.get(slot as usize)?,
+        })
+    }
+
     pub(super) fn pending(&self) -> u64 {
         self.tv.irq.levels(8, 16) | self.ppu.irq.levels(10, 17)
     }
 
     pub(super) fn reset(&mut self, offset: u32) {
         if offset == 0x20 {
+            self.cancel();
             self.ppu = Ppu::default();
             self.buffers.ready = false;
         } else {
@@ -413,6 +444,7 @@ impl Video {
             (PPU, 0x90) => self.ppu.extra,
             (PPU, 0x94) => self.ppu.raster.map_or(0, |r| r.line & 1023),
             (PPU, 0xc4..=0xcc) => self.ppu.bases[(offset as usize - 0xc4) / 4],
+            (PPU, _) => return self.ppu.layers.read(offset),
             (TV, 0) => self.tv.mode,
             (TV, 0x0c) => self.tv.fade,
             (TV, 0x18) => self.tv.irq.y,
@@ -421,6 +453,7 @@ impl Video {
             (TV, 0x40) => self.tv.irq.enable,
             (MIU, 0..=8) => buffers.bases[offset as usize / 4],
             (BUFCTL, 4) => buffers.routing,
+            (BUFCTL, 0x0c..=0x14) => buffers.text[(offset as usize - 12) / 4],
             (BUFCTL, 0x18) => buffers.producer,
             (BUFCTL, 0x20) => buffers.display,
             (BUFCTL, 0x2c) => buffers.frames,
@@ -434,7 +467,11 @@ impl Video {
     pub(super) fn write(&mut self, page: u32, offset: u32, value: u32, driven: u32) -> bool {
         match (page, offset) {
             (PPU, 0) => {
-                self.ppu.mode = value & (ENABLE | 3);
+                let mode = value & (ENABLE | 3);
+                if self.ppu.mode != mode {
+                    self.cancel();
+                }
+                self.ppu.mode = mode;
                 if self.ppu.mode & ENABLE == 0 {
                     self.ppu.raster = None;
                 }
@@ -445,6 +482,7 @@ impl Video {
             (PPU, 0x8c) => self.ppu.irq.x = value & 1023,
             (PPU, 0x90) => self.ppu.extra = value & 1023,
             (PPU, 0xc4..=0xcc) => self.ppu.bases[(offset as usize - 0xc4) / 4] = value,
+            (PPU, _) => return self.ppu.layers.write(offset, value),
             (TV, 0) => {
                 self.tv.mode = value & 0x1fcf;
                 if self.tv.mode & ENABLE == 0 {
@@ -461,8 +499,20 @@ impl Video {
                 self.tv.irq.flags &= self.tv.irq.enable;
             }
             (MIU, 0..=8) => self.buffers.bases[offset as usize / 4] = value & 0x00ff_ff00,
-            (BUFCTL, _) => return self.buffers.write(offset, value),
+            (BUFCTL, _) => {
+                if !self.buffers.write(offset, value) {
+                    return false;
+                }
+            }
             _ => return false,
+        }
+        if self
+            .ppu
+            .frame
+            .as_ref()
+            .is_some_and(|frame| self.target() != Some(frame.target))
+        {
+            self.cancel();
         }
         true
     }
@@ -471,14 +521,18 @@ impl Video {
 impl Spg290 {
     pub(super) fn video_clock(&mut self) -> Option<VideoEvent> {
         let video = &mut self.video;
-        if self.clocks[0x20 / 4] == 3 && video.ppu.mode & ENABLE != 0 {
-            video.ppu.step(video.tv.mode & PAL != 0);
-        }
-        if self.clocks[0x30 / 4] == 3 && video.tv.mode & ENABLE != 0 {
+        let start = self.clocks[0x20 / 4] == 3
+            && video.ppu.mode & ENABLE != 0
+            && video.ppu.step(video.tv.mode & PAL != 0);
+        let event = if self.clocks[0x30 / 4] == 3 && video.tv.mode & ENABLE != 0 {
             video.tv.step(&mut video.buffers)
         } else {
             None
+        };
+        if start {
+            self.start_picture();
         }
+        event
     }
 
     /// The current display latch, including during vertical blank.
@@ -511,26 +565,16 @@ impl Spg290 {
     /// waits for the encoder, or while its slot is still on display.
     #[must_use]
     pub fn ppu_target(&self) -> Option<Buffer> {
-        let buffers = &self.video.buffers;
-        let slot = buffers.producer;
-        let visible = self.tv_field().and_then(|field| field.buffer);
-        if self.clocks[0x20 / 4] != 3
-            || self.video.ppu.mode & ENABLE == 0
-            || buffers.ready
-            || (buffers.automatic()
-                && (buffers.display == 3 || visible.is_some_and(|buffer| buffer.slot == slot)))
-        {
-            return None;
+        if self.clocks[0x20 / 4] == 3 {
+            self.video.target()
+        } else {
+            None
         }
-        Some(Buffer {
-            slot,
-            base: *self.video.ppu.bases.get(slot as usize)?,
-        })
     }
 
     /// Signal the producer's final committed write. Reject obsolete targets.
     pub fn complete_ppu_frame(&mut self, target: Buffer) -> bool {
-        if self.ppu_target() != Some(target) {
+        if self.video.ppu.frame.is_some() || self.ppu_target() != Some(target) {
             return false;
         }
         let buffers = &mut self.video.buffers;
