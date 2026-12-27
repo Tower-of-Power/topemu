@@ -479,6 +479,17 @@ fn coleco_uses_the_entire_image_and_keeps_each_winning_source() {
     );
     assert_eq!(facts.board_choice().unwrap().eeprom, None);
 
+    // A board correction leaves the part's evidence intact, but a
+    // standard board has nowhere to fit it.
+    catalogue.user = table(&row("coleco", &key, "board = 'standard'"));
+    let corrected = catalogue.coleco(&image);
+    assert_eq!(corrected.board.unwrap().origin, user);
+    assert_eq!(corrected.eeprom.unwrap().origin, reviewed);
+    assert_eq!(corrected.eeprom.unwrap().value, Some(EepromPart::C24c08));
+    let choice = corrected.board_choice().unwrap();
+    assert_eq!(choice.kind, BoardKind::Standard);
+    assert_eq!(choice.eeprom, None);
+
     catalogue.user = Table::default();
     let original = catalogue.coleco(&image);
     assert_eq!(
