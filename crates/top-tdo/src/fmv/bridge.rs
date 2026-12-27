@@ -87,7 +87,7 @@ impl Woody {
         Some(Self {
             fmvid,
             address: 0,
-            control,
+            control: control & !(AUDIO_RESET_BIT | FMV_RESET_BIT),
             size: 0,
             vid1: 0,
             vid2: 0,
@@ -123,8 +123,9 @@ impl Woody {
 
     /// Apply and consume a pending `RESETAUDIO` or `RESETFMV` write-1 strobe on
     /// `audio` at a caller-scheduled reset event (note 12, U-3754). Also clears
-    /// any unconsumed `GPIO0` interrupt-acknowledge pulse. Returns `true` if
-    /// `audio` was reset.
+    /// any unconsumed `GPIO0` interrupt-acknowledge pulse. Only resets `audio`;
+    /// video components (`VideoInput`, `top-cl450::Host`) are reset separately.
+    /// Returns `true` if `audio` was reset.
     #[must_use]
     pub fn sync_audio_reset(&mut self, audio: &mut AudioPath) -> bool {
         if !self.audio_reset_pending {

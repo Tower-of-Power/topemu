@@ -23,7 +23,8 @@
 //! 0340_C010/14  FMVCNTL_S/C   R/W  set/clear: 24/23 skip first/last audio halfword,
 //!                                  22/21 skip first/last video halfword, 20 SBOF,
 //!                                  17 GPIO0, 14 GPIODIR0, 7 video DMA in enable,
-//!                                  5/4 audio DMA in/out enable, 2/1 audio/FMV reset,
+//!                                  5/4 audio DMA in/out enable,
+//!                                  2/1 audio/FMV reset (write-1 strobes, read 0),
 //!                                  0 Woody vertical sync interrupt enable
 //! 0340_C018     AUDREG        R/W  indirect audio decoder register (unmodelled, U-3744)
 //! 0340_C01C     VIDREG        R/W  indirect CL450 register (low 16 bits) or low DRAM

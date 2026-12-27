@@ -82,7 +82,8 @@ pauses `Woody::pop_audio_word` without raising underflow; as a deliberate standa
 calling `pop_pcm_word` on an empty read FIFO while an output transfer is active latches
 `AudioStatus::OUTPUT_UNDERFLOW` (callers avoiding spurious underflow check `read_fifo_bytes() > 0`
 first). `Woody` models `FMVCNTL_S` bits 2 (`RESETAUDIO`) and 1 (`RESETFMV`) as self-clearing
-write-1 strobes that read back 0, clear any unconsumed `GPIO0` pulse and block audio DMA until
-`sync_audio_reset` consumes the strobe and resets `AudioPath`. `AudioPath::abort_input` and
+write-1 strobes that read back 0 (also masked in `Woody::new`), clear any unconsumed `GPIO0` pulse
+and block audio DMA until `sync_audio_reset` consumes the strobe and resets `AudioPath` (leaving
+`VideoInput` and `top-cl450::Host` reset handling separate). `AudioPath::abort_input` and
 `abort_output` support mid-stream transfer cancellation without resetting the decoder. `SBOF`
 gating and `AUDREG` remain unmodelled, and no machine connects the bridge yet.

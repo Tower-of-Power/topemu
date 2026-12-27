@@ -1198,6 +1198,20 @@ fn audio_coded_handoff_stalls_with_one_free_byte_without_splitting_halfword() {
         AUDIO_MAX_SAMPLES * 2,
         &mut actual,
     );
+    // Decode and drain 2 more frames (210 coded bytes) so the remaining 206 bytes fit cleanly.
+    for _ in 0..2 {
+        let AudioDecodeStep::Frame(info) = audio.step_decode() else {
+            panic!("expected buffered odd-length frame");
+        };
+        assert!(!info.damaged);
+    }
+    woody_dma_drain_pcm_words(
+        &mut woody,
+        &mut host,
+        &mut audio,
+        AUDIO_MAX_SAMPLES * 2,
+        &mut actual,
+    );
     woody_dma_write_audio_chunk(
         &mut woody,
         &mut host,
@@ -1264,16 +1278,26 @@ fn woody_audio_reset_clears_fifos_decoder_ring_transfers_and_irqs() {
     assert!(audio.input_active() && audio.output_active());
     assert_eq!(audio.write_fifo_bytes(), 4);
 
-    // Latch an unconsumed GPIO0 clear pulse, then issue Portfolio's set-only RESETAUDIO write.
+    // Latch an unconsumed GPIO0 clear pulse, then issue Portfolio's set-only RESETAUDIO write
+    // alongside another control bit: RESETAUDIO self-clears while ADMA_IN stays latched.
     pulse_woody_gpio0(&mut woody, &mut host);
-    woody.write_word(0x10, AUDIO_RESET_BIT, &mut host).unwrap();
-    assert_eq!(woody.control() & AUDIO_RESET_BIT, 0); // Self-clearing write-1 strobe.
+    woody
+        .write_word(0x10, AUDIO_RESET_BIT | AUDIO_DMA_IN_BIT, &mut host)
+        .unwrap();
+    assert_eq!(woody.control() & AUDIO_RESET_BIT, 0);
+    assert_ne!(woody.control() & AUDIO_DMA_IN_BIT, 0);
     assert!(woody.audio_reset_pending());
     assert!(!woody.push_audio_word(&mut audio, [5, 6, 7, 8]));
     assert_eq!(woody.pop_audio_word(&mut audio), None);
     assert!(woody.sync_audio_reset(&mut audio));
     assert!(!woody.audio_reset_pending());
     assert!(!woody.sync_audio_reset(&mut audio));
+
+    // Writing reset bits to FMVCNTL_C never triggers a reset strobe.
+    woody
+        .write_word(0x14, AUDIO_RESET_BIT | FMV_RESET_BIT, &mut host)
+        .unwrap();
+    assert!(!woody.audio_reset_pending());
 
     assert!(!audio.input_active() && !audio.output_active());
     assert_eq!(audio.write_fifo_bytes(), 0);

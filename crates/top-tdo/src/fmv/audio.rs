@@ -26,8 +26,8 @@
 //! FMVCNTL bit 14  W/R  GPIODIR0 (enables GPIO0 output for audio IRQ clear)
 //! FMVCNTL bit 5   W/R  enable audio DMA in (RAMtoEXTERNAL)
 //! FMVCNTL bit 4   W/R  enable audio DMA out (EXTERNALtoRAM)
-//! FMVCNTL bit 2   W/R  reset audio decoder
-//! FMVCNTL bit 1   W/R  reset FMV subsystem
+//! FMVCNTL bit 2   W1   reset audio decoder (write-1 strobe, reads 0)
+//! FMVCNTL bit 1   W1   reset FMV subsystem (write-1 strobe, reads 0)
 //! 0330_04E0       DMA  RAMtoEXTERNAL: aligned source, byte length minus four
 //! 0330_0560       DMA  EXTERNALtoRAM: aligned destination, byte length minus four
 //! CLIO INT1 bit 2      PDINT: level-sensitive shared peripheral interrupt
