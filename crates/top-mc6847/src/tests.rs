@@ -551,10 +551,10 @@ fn semigraphics_4_quadrants_and_all_eight_colours() {
 fn semigraphics_6_six_blocks_and_both_css_sets() {
     let mut ram = [0u8; 512];
     // Cells 0..6 isolate bits L5..L0 (TL, TR, ML, MR, BL, BR) across colour pairs 0..3.
-    for i in 0..6usize {
+    for (i, slot) in ram.iter_mut().enumerate().take(6) {
         let pair = u8::try_from(i & 3).expect("pair fits u8");
         let bit = 1u8 << (5 - i);
-        ram[i] = (pair << 6) | bit;
+        *slot = (pair << 6) | bit;
     }
 
     for (css, palette) in [
