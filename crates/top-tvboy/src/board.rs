@@ -189,6 +189,11 @@ impl Board {
     }
 
     #[must_use]
+    pub fn program(&self) -> &Rom {
+        self.slot.image()
+    }
+
+    #[must_use]
     pub const fn vdg(&self) -> &Mc6847 {
         &self.vdg
     }
@@ -219,6 +224,12 @@ impl Board {
     #[must_use]
     pub const fn irq1_low(&self) -> bool {
         self.irq_end.is_some()
+    }
+
+    /// Absolute tick of the pending release, including a release due at this cut.
+    #[must_use]
+    pub const fn irq1_release(&self) -> Option<u64> {
+        self.irq_end
     }
 
     /// Physical address held between falling AS and falling E.

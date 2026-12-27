@@ -14,7 +14,7 @@ pub(crate) struct Timer {
     pub count: u16,
     low: u8,
     compare: [u16; 3],
-    capture: [u16; 2],
+    pub(crate) capture: [u16; 2],
     captured_low: Option<[u8; 2]>,
     control: u8,
     enable: u8,

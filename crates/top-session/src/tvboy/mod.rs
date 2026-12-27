@@ -30,6 +30,7 @@ use crate::{
     system::{SAMPLE_RATE, stopped},
 };
 
+mod debug;
 mod input;
 mod picture;
 mod state;
@@ -46,7 +47,7 @@ const HZ: NonZeroU64 = NonZeroU64::new(TICKS_PER_SECOND).unwrap();
 const PERIOD: NonZeroU64 = NonZeroU64::new(FIELD_TICKS).unwrap();
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -161,6 +162,8 @@ impl TvBoySession {
     }
 
     fn clear_output(&mut self) {
+        self.capture.view = None;
+        self.capture.projected.clear();
         self.shown = None;
         self.digests = None;
     }
@@ -205,7 +208,10 @@ impl TvBoySession {
             .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
         if draw {
             picture::draw(&mut self.picture, &captured);
-            self.shown = Some(crate::project_info_in_domain(captured.info, from.domain));
+            let info =
+                crate::project_in_domain(&captured, &mut self.capture.projected, from.domain);
+            self.capture.view = Some((info, captured.spans.len(), captured.codes.len()));
+            self.shown = Some(info);
         }
         Ok(())
     }
@@ -334,7 +340,7 @@ impl CoreSession for TvBoySession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

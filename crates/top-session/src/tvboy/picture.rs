@@ -19,7 +19,7 @@ const LEFT: usize = video::VISIBLE_START_DOT as usize;
 const WIDTH: u32 = (video::VISIBLE_END_DOT - video::VISIBLE_START_DOT) as u32;
 const HEIGHT: u32 = video::VBLANK_START_LINE as u32;
 const PITCH: u32 = WIDTH * 4;
-const RGB: [u32; 12] = [
+pub(super) const RGB: [u32; 12] = [
     0, 0, 0x20_ed46, 0xff_e642, 0x35_58f4, 0xee_3632, 0xff_f1d3, 0x28_dede, 0xe9_48d5, 0xff_9329,
     0x07_3514, 0x43_210b,
 ];

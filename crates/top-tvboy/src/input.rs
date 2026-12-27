@@ -17,6 +17,12 @@ pub enum Button {
 pub struct Inputs(pub(crate) u8);
 
 impl Inputs {
+    /// Closed contacts, in the bit positions of [`Button`].
+    #[must_use]
+    pub const fn contacts(self) -> u8 {
+        self.0
+    }
+
     pub fn set_button(&mut self, button: Button, pressed: bool) {
         if pressed {
             self.0 |= button as u8;
