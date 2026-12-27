@@ -4,7 +4,7 @@
 use top_mpeg1::PictureKind;
 
 const DIVIDER: u64 = 444;
-const PERIOD: u64 = 1 << 33;
+pub(crate) const PERIOD: u64 = 1 << 33;
 const WINDOW: u64 = 3000;
 
 /// Action at a picture timing comparison.

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CL450 synchronization (crate notes 5, 7 and 9, `official` for the
-//! comparison, U-3749 for error priority). The caller supplies targets.
+//! comparison, U-3749 for error priority). Packet cases use notes 10–11.
 
 use super::{INTRA_STREAM, STATUS, running, submit};
 use crate::{Acceptance, Host, Opcode, ReferenceClock, Service};
 use top_mpeg1::{PictureKind, Reference, Skip, Step, Video};
+
+mod packets;
 
 // Extend the 16 × 16 I picture with a P at display position 3 and two
 // intervening B pictures. One macroblock per slice, zero displacement,

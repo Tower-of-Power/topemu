@@ -12,8 +12,8 @@
 //! request and a pixel bus \[2]. The modelling boundary is the documented
 //! command interface \[3]. This slice starts after program loading and
 //! covers command delivery, interrupt service, coded input, sequence
-//! defaults, picture recovery and synchronized decoding. Other command effects
-//! and pixel output remain to be implemented.
+//! defaults, picture recovery and synchronized decoding from packet time
+//! stamps. Other command effects and pixel output remain to be implemented.
 //!
 //! # Register / port map
 //!
@@ -56,8 +56,8 @@
 //! 5. The 33-bit reference counter advances once per 444 chip clocks.
 //!    More than 3000 counts early repeats the previous picture. More than
 //!    3000 late skips only B pictures \[2] claim 12. Compare modulo the
-//!    counter range for distances below half a period. The caller supplies
-//!    the target, including any extrapolation from an earlier time stamp.
+//!    counter range for distances below half a period. The caller can supply
+//!    individual targets or describe packets (note 10).
 //! 6. A detected error abandons the current picture. A damaged B leaves
 //!    both predictors usable. After a damaged I or P, decoding waits for
 //!    another I. The nearest good reference stays on display \[2] claim
@@ -86,11 +86,25 @@
 //!    and retry the same target one picture time later. A late B leaves
 //!    the buffer without replacing the shown picture or either predictor.
 //!    Neither case completes a decode or raises bit 6 (\[2] claim 13).
-//!    The caller advances guest time and looks up targets by the picture
+//!    The caller advances guest time. Target lookup uses the picture
 //!    start offset \[4]. The decoder checks the header, predictors and
 //!    terminating error code before comparison. This order, including
 //!    passing over slice errors in skipped pictures, is a model choice
 //!    pending evidence on error priority (U-3749).
+//! 10. A packet stamp belongs to the first picture starting in its payload
+//!     \[4]. Count only elementary video bytes, using the first byte of
+//!     the start code even if the code crosses a packet boundary. Before
+//!     the first stamp, decode freely. For a missing stamp, add a picture
+//!     period to the preceding target \[2] claim 12. The input here is
+//!     the payload length and an optional decode target after interpreting
+//!     `NewPacket`. The command's argument layout remains open (U-3750).
+//! 11. Model choices (U-3750). Advance once per consumed picture in coded
+//!     order, including a late B or a rejected picture. A retry consumes
+//!     neither a stamp nor a period. Use the preceding picture's rate
+//!     \[5] and the MPEG time base of 90,000 ticks/s \[4]. Carry fractions
+//!     in quarter ticks, dropping them only for comparison. An explicit
+//!     stamp replaces the prediction. A sequence end or an unknown rate
+//!     stops extrapolation without discarding stamps for later pictures.
 //!
 //! # Known unknowns
 //!
@@ -101,6 +115,7 @@
 //! - U-3747 — which bitstream errors the program detects.
 //! - U-3748 — command service times, queue depth and status location.
 //! - U-3749 — timing comparison versus error detection on damaged pictures.
+//! - U-3750 — packet arguments, time stamp selection and extrapolation.
 //!
 //! # References
 //!
@@ -110,8 +125,11 @@
 //!   §§4.1, 8.3.1, 8.3.3, 10.1–2, 11.4, 12.2–3, 13.2.3, 13.3.1 and 15.2,
 //!   tables 8-3, 8-4, 9-2 and 11-2. <https://bitsavers.org/components/c-cube/>
 //! - \[3] U-3741 decision, <https://github.com/Tower-of-Power/topemu/issues/903#issuecomment-8010484877>.
-//! - \[4] Elementary stream offsets, `crates/top-mpeg1/src/lib.rs:121-123`,
-//!   citing ISO/IEC 11172-1:1993 §2.4.3. Target lookup is a caller contract.
+//! - \[4] Packet association and time base, `crates/top-mpeg1/src/lib.rs:121-123`
+//!   and `crates/top-mpeg1/src/system.rs:44-56`, ISO/IEC 11172-1:1993 §2.4.3.
+//! - \[5] Picture rates, `crates/top-mpeg1/src/video.rs:139-154`,
+//!   ISO/IEC 11172-2:1993 §2.4.3.2. Both ISO citations follow the decoder
+//!   spec (single source, section numbers unverified).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -120,10 +138,12 @@
 mod clock;
 mod host;
 mod input;
+mod packet;
 
 pub use clock::{Decision, ReferenceClock};
 pub use host::{Acceptance, Command, Host, HostError, Opcode, Service, reset_sequence};
 pub use input::{CODED_CAPACITY, CodedInput};
+pub use packet::PacketTiming;
 
 #[cfg(test)]
 mod tests;
