@@ -889,11 +889,26 @@ mod tests {
         let dir = Scratch::new();
         let profile = top_content::Profile::from_key("apple.pippin").unwrap();
         let content = crate::start::Content::new(profile, []);
-        let request = |config: &Config| StartRequest {
-            config,
-            key: "disc",
-            content: &content,
-            firmware: &dir.0,
+        let selected_model = |config: &Config| {
+            model(&StartRequest {
+                config,
+                key: "disc",
+                content: &content,
+                firmware: &dir.0,
+            })
+            .unwrap()
+        };
+        let selected_module = |config: &Config, chosen: Model| {
+            module_mib(
+                &StartRequest {
+                    config,
+                    key: "disc",
+                    content: &content,
+                    firmware: &dir.0,
+                },
+                chosen,
+            )
+            .unwrap()
         };
 
         let rows = option_schema();
@@ -911,21 +926,21 @@ mod tests {
 
         let mut config = Config::default();
         assert_eq!(RUNTIME.console(&config, "disc"), "atmark");
-        assert_eq!(model(&request(&config)).unwrap(), Model::Atmark);
-        assert_eq!(module_mib(&request(&config), Model::Atmark).unwrap(), 0);
-        assert_eq!(module_mib(&request(&config), Model::AtWorld).unwrap(), 0);
-        assert_eq!(module_mib(&request(&config), Model::Kmp2000).unwrap(), 2);
+        assert_eq!(selected_model(&config), Model::Atmark);
+        assert_eq!(selected_module(&config, Model::Atmark), 0);
+        assert_eq!(selected_module(&config, Model::AtWorld), 0);
+        assert_eq!(selected_module(&config, Model::Kmp2000), 2);
 
         config.options.insert(MODEL_KEY.into(), "kmp2000".into());
         assert_eq!(RUNTIME.console(&config, "disc"), "kmp2000");
-        assert_eq!(model(&request(&config)).unwrap(), Model::Kmp2000);
+        assert_eq!(selected_model(&config), Model::Kmp2000);
         config
             .game_options
             .entry("disc".into())
             .or_default()
             .insert(MODEL_KEY.into(), "atworld".into());
         assert_eq!(RUNTIME.console(&config, "disc"), "atworld");
-        assert_eq!(model(&request(&config)).unwrap(), Model::AtWorld);
+        assert_eq!(selected_model(&config), Model::AtWorld);
 
         // Explicit expansion overrides KMP 2000's stock 2 MiB module.
         config
@@ -933,13 +948,13 @@ mod tests {
             .get_mut("disc")
             .unwrap()
             .insert(EXPANSION_KEY.into(), "none".into());
-        assert_eq!(module_mib(&request(&config), Model::Kmp2000).unwrap(), 0);
+        assert_eq!(selected_module(&config, Model::Kmp2000), 0);
         config
             .game_options
             .get_mut("disc")
             .unwrap()
             .insert(EXPANSION_KEY.into(), "8mib".into());
-        assert_eq!(module_mib(&request(&config), Model::Kmp2000).unwrap(), 8);
+        assert_eq!(selected_module(&config, Model::Kmp2000), 8);
 
         // Unknown model falls back to Atmark for console() inspection.
         config
