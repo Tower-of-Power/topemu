@@ -163,6 +163,7 @@ impl Tier2Board {
             180 => (if upper { bank } else { 0 }, prg16),
             167 => (self.mapper167_prg_bank(upper), prg16),
             188 => (self.karaoke_bank(upper)?, prg16),
+            515 => return self.noraebang_prg_offset(addr),
             519 => (self.mapper519_prg_bank(upper), prg16),
             232 => (
                 usize::from(regs.outer) * 4 + if upper { 3 } else { bank },

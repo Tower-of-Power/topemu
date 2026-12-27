@@ -44,3 +44,5 @@
 4e444154 1 293327ad34aec3d7
 # J.Y. Company ASIC state, mappers 90, 209 and 211 (#2131).
 4e4a5943 1 e91ec04bb1f69a52
+# Family Noraebang YM2413-clone (K-663A) independent resonator and OPLL state, mapper 515 (#2131).
+4e4f504c 1 496c74bfc2bc5c89

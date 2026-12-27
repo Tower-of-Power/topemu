@@ -6,6 +6,7 @@ mod huang;
 mod jy_company;
 mod karaoke;
 mod mmc3_variants;
+mod noraebang;
 mod oeka;
 mod qta;
 mod simple_latches;

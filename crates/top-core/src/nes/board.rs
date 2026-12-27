@@ -312,6 +312,10 @@ impl NesBoard {
         }
     }
 
+    pub(super) const fn has_ym2413_audio(&self) -> bool {
+        matches!(self, Self::Tier2(board) if board.has_ym2413_audio())
+    }
+
     #[cfg_attr(test, allow(clippy::match_same_arms))]
     pub(super) fn extra_prg_ram_block(&self) -> Option<&MemBlock> {
         match self {
@@ -595,12 +599,10 @@ impl NesBoard {
             Self::Fme7(board) => board.has_expansion_audio() || sample == 0,
             Self::Vrc7(board) => board.has_expansion_audio() || sample == 0,
             Self::Nrom(_) | Self::N163(_) => true,
-            Self::Discrete(_)
-            | Self::Mmc3(_)
-            | Self::Mmc1(_)
-            | Self::Mmc24(_)
-            | Self::Vrc24(_)
-            | Self::Tier2(_) => sample == 0,
+            Self::Discrete(_) | Self::Mmc3(_) | Self::Mmc1(_) | Self::Mmc24(_) | Self::Vrc24(_) => {
+                sample == 0
+            }
+            Self::Tier2(board) => board.has_ym2413_audio() || sample == 0,
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => true,
         };

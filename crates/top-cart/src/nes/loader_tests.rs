@@ -755,7 +755,6 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
         board(328, 0),
         "NES cartridge refused: RT-01 test cartridge, mapper 328.0 is unsupported"
     );
-    assert!(board(515, 0).contains("Family Noraebang"));
     assert!(variant(257, 1).contains("Russian"));
     assert!(variant(116, 3).contains("Huang-1 reset multicart"));
     assert!(variant(163, 1).contains("NJ-YUYIN0106"));
@@ -1991,4 +1990,73 @@ fn jy_company_boards_validate_geometry_saves_and_mirroring() {
     // Large 2048 KiB PRG + 2040 KiB non-power-of-two CHR on Mapper 90.0.
     let large90 = board_image(90, 0, 128, 255);
     assert!(cart(loader::load(&large90, &EMPTY)).to_tier2().is_ok());
+}
+
+#[test]
+fn noraebang_515_validates_geometry_expansion_audio_and_mirroring() {
+    // Family Noraebang (515.0): 1024..=3072 KiB PRG (16 KiB steps), 8 KiB CHR-RAM,
+    // fixed V/H mirroring, no PRG-RAM/battery, no bus conflicts, expansion audio enabled.
+    for prg_16k in [64u8, 72, 96, 192] {
+        let mut image = board_image(515, 0, prg_16k, 0);
+        image[6] |= 1; // vertical mirroring
+        image[11] = 7; // 8 KiB CHR-RAM
+        let resolved = cart(loader::load(&image, &EMPTY));
+        assert!(resolved.board.expansion_audio.value);
+        assert_eq!(resolved.console.value, Console::Famicom);
+        assert_eq!(resolved.board.chr_ram_bytes.value, 8 * KIB);
+        assert!(resolved.to_tier2().is_ok());
+    }
+
+    // Refuse unsupported submapper 1.
+    let mut bad_sub = board_image(515, 1, 64, 0);
+    bad_sub[11] = 7;
+    assert!(matches!(
+        loader::load(&bad_sub, &EMPTY),
+        Err(LoadError::UnsupportedSubmapper {
+            mapper: 515,
+            submapper: 1
+        })
+    ));
+
+    // Refuse PRG < 1024 KiB and PRG > 3072 KiB.
+    let mut too_small = board_image(515, 0, 63, 0);
+    too_small[11] = 7;
+    assert!(matches!(
+        loader::load(&too_small, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::PrgRom { .. }))
+    ));
+    let mut too_large = board_image(515, 0, 193, 0);
+    too_large[11] = 7;
+    assert!(matches!(
+        loader::load(&too_large, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::PrgRom { .. }))
+    ));
+
+    // Refuse CHR-ROM, PRG-RAM, battery, and four-screen mirroring.
+    let bad_chr = board_image(515, 0, 64, 1);
+    assert!(matches!(
+        loader::load(&bad_chr, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::ChrRom { .. }))
+    ));
+    let mut bad_wram = board_image(515, 0, 64, 0);
+    bad_wram[10] = 0x07;
+    bad_wram[11] = 7;
+    assert!(matches!(
+        loader::load(&bad_wram, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::PrgMemory { .. }))
+    ));
+    let mut bad_battery = board_image(515, 0, 64, 0);
+    bad_battery[6] |= 2;
+    bad_battery[11] = 7;
+    assert!(matches!(
+        loader::load(&bad_battery, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::PrgMemory { .. }))
+    ));
+    let mut bad_mir = board_image(515, 0, 64, 0);
+    bad_mir[6] |= 8;
+    bad_mir[11] = 7;
+    assert!(matches!(
+        loader::load(&bad_mir, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::Mirroring(_)))
+    ));
 }

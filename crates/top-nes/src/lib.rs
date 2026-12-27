@@ -17,3 +17,4 @@ pub mod nsf;
 pub mod profile;
 pub mod sunsoft5b;
 pub mod vrc7_audio;
+pub mod ym2413_audio;

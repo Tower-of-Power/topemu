@@ -1521,8 +1521,9 @@ fn nes_standalone_identity_and_file_round_trip() {
         RunOutcome, Time,
         nes::{
             DatachState, ExpansionAudioRouting, FamilyBasicState, JyCompanyState, NESC_CHUNK,
-            NESC_VERSION, NVRC_CHUNK, NVRC_VERSION, Nes, NesCartState, NesConfig, NesContinuation,
-            NesHostEvent, NesMachine, PowerOnRamPattern, Vrc7AudioState,
+            NESC_VERSION, NOPL_CHUNK, NOPL_VERSION, NVRC_CHUNK, NVRC_VERSION, Nes, NesCartState,
+            NesConfig, NesContinuation, NesHostEvent, NesMachine, PowerOnRamPattern,
+            Vrc7AudioState, Ym2413AudioState,
         },
     };
     use top_state::{Stateful, file};
@@ -1544,6 +1545,11 @@ fn nes_standalone_identity_and_file_round_trip() {
     let jy_layout = file::layout::<JyCompanyState>();
     assert_eq!(jy_layout, 0xe91e_c04b_b1f6_9a52);
     file::assert_locked_layout(*b"NJYC", 1, jy_layout);
+
+    assert_eq!((NOPL_CHUNK, NOPL_VERSION), (*b"NOPL", 1));
+    let ym2413_layout = file::layout::<Ym2413AudioState>();
+    assert_eq!(ym2413_layout, 0x496c_74bf_c2bc_5c89);
+    file::assert_locked_layout(*b"NOPL", 1, ym2413_layout);
 
     let family_basic_layout = file::layout::<FamilyBasicState>();
     assert_eq!(family_basic_layout, 0x8caa_a594_3ec4_246e);
@@ -1794,6 +1800,70 @@ fn nes_jy_company_standalone_identity_and_file_round_trip() {
             Some(0x5a)
         );
     }
+}
+
+#[test]
+fn nes_noraebang_515_standalone_identity_and_file_round_trip() {
+    use top_core::nes::{
+        NOPL_CHUNK, NOPL_VERSION, Nes, NesConfig, NesConsoleProfile, NesMemory, Ym2413AudioState,
+        prelude::*,
+    };
+
+    // 1024 KiB PRG (64 x 16 KiB internal banks), 8 KiB CHR-RAM, vertical mirroring.
+    let mut rom = vec![0u8; 16 + 64 * 0x4000];
+    rom[..4].copy_from_slice(b"NES\x1a");
+    rom[4] = 64;
+    rom[5] = 0;
+    let [lo, hi] = 515u16.to_le_bytes();
+    rom[6] = (lo << 4) | 1;
+    rom[7] = (lo & 0xf0) | 0x08;
+    rom[8] = hi;
+    rom[11] = 7;
+    // Tag internal bank 3 byte $8000 with $42.
+    rom[16 + 3 * 0x4000] = 0x42;
+    // Fixed last bank ($C000): select internal bank 3 ($83 -> $8000), write YM2413 $30/$10/$20, loop.
+    let last = 16 + 63 * 0x4000;
+    let code: &[u8] = &[
+        0xa9, 0x83, 0x8d, 0x00, 0x80, // LDA #$83; STA $8000
+        0xa9, 0x30, 0x8d, 0x00, 0x60, // LDA #$30; STA $6000
+        0xea, 0xea, 0xea, 0xea, // wait
+        0xa9, 0x30, 0x8d, 0x01, 0x60, // LDA #$30; STA $6001
+        0x4c, 0x13, 0xc0, // JMP $C013
+    ];
+    rom[last..last + code.len()].copy_from_slice(code);
+    rom[last + 0x3ffc..last + 0x3ffe].copy_from_slice(&[0x00, 0xc0]);
+
+    let cfg = NesConfig::new(NesConsoleProfile::FamicomRf);
+    let boot = |image: &[u8]| System::<Nes>::nes_power_on_ines(cfg, image, INSTANCE).unwrap();
+    let mut source = boot(&rom);
+    let identity = source.nes_state_identity();
+    assert_eq!(identity.1, 20);
+    let cut = Time::nes(4_000);
+    assert_eq!(
+        source.nes_run_until_video(&mut Play, cut, &mut ()),
+        RunOutcome::Reached(cut)
+    );
+    assert_eq!(source.nes_state_identity(), identity);
+
+    let mut tools = source.nes_file_tools().unwrap();
+    let mut bytes = vec![0u8; tools.size_bound()];
+    let len = source.nes_save_file(&mut bytes, &mut tools).unwrap();
+    bytes.truncate(len);
+    let chunks = file_chunks(&bytes);
+    assert!(chunks.contains(&(*b"NESC", 13, 0x5cd7_4390_2226_0545)));
+    assert!(chunks.contains(&(
+        NOPL_CHUNK,
+        NOPL_VERSION,
+        top_state::file::layout::<Ym2413AudioState>()
+    )));
+
+    let mut restored = boot(&rom);
+    restored.nes_load_file(&bytes, &mut tools).unwrap();
+    assert_eq!(restored.cut(), cut);
+    assert_eq!(
+        restored.nes_debug_view().peek(NesMemory::CpuBus, 0x8000),
+        Some(0x42)
+    );
 }
 
 fn file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
