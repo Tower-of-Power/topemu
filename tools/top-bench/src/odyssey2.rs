@@ -43,7 +43,7 @@
 //! - `crates/top-i8244/src/lib.rs:30-65,70-197`,
 //!   `crates/top-odyssey2/src/ports.rs:6-26`,
 //!   `crates/top-odyssey2/src/plus.rs:17-59`.
-//! - `crates/top-ef934x/src/lib.rs:34-105`,
+//! - `crates/top-ef934x/src/lib.rs:36-112,130-135,142-146`,
 //!   `crates/top-time/src/odyssey2.rs:56-100`.
 
 use std::{collections::BTreeMap, hint::black_box, num::NonZeroU64};
