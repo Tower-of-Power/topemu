@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Translate MCP names into the samples each session admits. The first
-//! sixteen mask bits keep their RetroPad positions across all host layouts.
+//! sixteen mask bits keep their `RetroPad` positions across all host layouts.
 //! Additional contacts travel with the pad through comparison and checkpoints.
 
 use serde_json::{Value, json};
