@@ -138,6 +138,7 @@ impl Dsp {
             && signed(self.address, 12) == self.address
             && signed(self.read_value, 24) == self.read_value
             && self.ram_word <= 0x7_FFFF
+            && (self.ram_word == 0 || self.read_linear.is_some() || self.write_word.is_some())
     }
 
     fn delay_address(&self, ring: u16, base: u16, table: bool, modifiers: u16) -> u32 {

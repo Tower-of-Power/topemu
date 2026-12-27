@@ -45,8 +45,9 @@ TEMP and MEMS while increasing the number of DSP writes per pass.
 ## Current implementation choice
 
 [The DSP](../../crates/top-scsp/src/dsp.rs) runs a complete pass at
-the sample edge before collecting the next MIXS sums. The CPU sees
-those sums between passes and can read and write TEMP, MEMS and EFREG.
+the sample edge before collecting the next MIXS sums. Between passes
+the CPU can read and write TEMP, MEMS, MIXS and EFREG. A CPU write
+to MIXS changes the input to the next pass.
 There is no sub-step CPU arbitration. EXTS is read-only. Exponents
 13–15 expand like 12.
 

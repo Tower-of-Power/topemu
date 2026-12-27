@@ -324,9 +324,30 @@ fn saved_pipeline_and_work_memories_reject_out_of_range_values() {
     state.dsp.fraction = 4096;
     invalid(&state);
     state.dsp = Dsp::POWER_ON;
+    state.dsp.input = -0x80_0001;
+    invalid(&state);
+    state.dsp = Dsp::POWER_ON;
+    state.dsp.saved_y = 0x80_0000;
+    invalid(&state);
+    state.dsp = Dsp::POWER_ON;
+    state.dsp.read_value = -0x80_0001;
+    invalid(&state);
+    state.dsp = Dsp::POWER_ON;
+    // An idle port clears its address. Either pending operation can
+    // retain the last word of the 19-bit address space.
+    state.dsp.ram_word = 0x7_FFFF;
+    invalid(&state);
+    state.dsp.read_linear = Some(false);
+    Scsp::validate(&state, &Config).unwrap();
+    state.dsp.read_linear = None;
+    state.dsp.write_word = Some(0);
+    Scsp::validate(&state, &Config).unwrap();
     state.dsp.ram_word = 0x8_0000;
     invalid(&state);
     state.dsp = Dsp::POWER_ON;
+    state.temp[127] = -0x80_0001;
+    invalid(&state);
+    state.temp[127] = 0x7F_FFFF;
     state.mems[31] = 0x80_0000;
     invalid(&state);
     state.mems[31] = -0x80_0000;
