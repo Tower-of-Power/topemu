@@ -16,9 +16,10 @@
 //!
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
-//! [`CoreSession::probe`] offers passive memory and instruction views for both
-//! processors, AICA, display list, texture and palette inspection, plus optional
-//! execution traces and Maple and GD-ROM logs.
+//! [`CoreSession::probe`] offers passive memory, register, FPU bank, TLB and
+//! instruction views for both processors, SH-4 breakpoints and stepping, AICA,
+//! display list, texture and palette inspection, plus optional execution traces
+//! and Maple and GD-ROM logs.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
@@ -116,7 +117,9 @@ pub struct DcSession {
     /// Fields in a second of the usual mode for the cable.
     refresh: Ratio,
     picture: Picture,
+    partial: Option<av::FieldPrefix>,
     screen: Screen,
+    debugger: debug::Debugger,
     aux: AuxBank,
     pcm: Pcm,
     digests: Option<FrameDigests>,
@@ -162,7 +165,9 @@ impl DcSession {
             workers,
             refresh,
             picture: Picture::new(),
+            partial: None,
             screen: Screen::new(),
+            debugger: debug::Debugger::default(),
             aux: AuxBank::new(),
             pcm: Pcm {
                 first: 0,
@@ -266,16 +271,21 @@ impl DcSession {
         self.screen.frame()
     }
 
-    /// Runs to the end of the present field, and draws it if it is to be
-    /// shown.
-    fn run_field(&mut self, show: bool) -> Result<(), StopReason> {
+    /// Runs to the end of the present field, or pauses at an armed SH-4
+    /// debugger stop, and draws the completed field if it is to be shown.
+    fn run_field(&mut self, show: bool, debug: bool) -> Result<(), StopReason> {
         self.digests = None;
         let pcm = &mut self.pcm;
-        pcm.first = self.system.dc_audio_position();
-        pcm.frames.clear();
-        pcm.complete = true;
         let mut writer = self.picture.begin();
-        let (system, recovery) = (&mut self.system, &mut self.recovery);
+        if let Some(prefix) = self.partial.take() {
+            writer.resume(prefix);
+        } else {
+            pcm.first = self.system.dc_audio_position();
+            pcm.frames.clear();
+            pcm.complete = true;
+        }
+        let (system, recovery, debugger) =
+            (&mut self.system, &mut self.recovery, &mut self.debugger);
         let mut exec = WithWorkers {
             exec: Play,
             workers: self.workers,
@@ -284,8 +294,10 @@ impl DcSession {
         let record = show && self.traffic.history.enabled();
         let audio = self.aux.audio_buffer();
         let mark = audio.mark();
+        let before = system.dc_fields_completed();
+        let mut hit = false;
+        let mut stop_target = system.cut();
         let result = self.floats.run(system.cut(), || {
-            let before = system.dc_fields_completed();
             while system.dc_fields_completed() == before {
                 let cut = system.cut();
                 let Some(target) = system.dc_field_candidate() else {
@@ -300,8 +312,27 @@ impl DcSession {
                     aux: collect.then_some(&mut *audio),
                     traffic: record.then_some(&mut self.traffic),
                 };
-                let outcome = system.run_dc_with_sinks(&mut exec, target, recovery, sinks);
-                cd_outcome(outcome, system.cut(), target, av::SourceId::DcHolly as u8)?;
+                hit = false;
+                let outcome = if debug && debugger.armed() {
+                    system.run_dc_debug(&mut exec, target, recovery, sinks, &mut |machine| {
+                        hit = debugger.matches(machine);
+                        hit
+                    })
+                } else {
+                    system.run_dc_with_sinks(&mut exec, target, recovery, sinks)
+                };
+                if let Err(reason) =
+                    cd_outcome(outcome, system.cut(), target, av::SourceId::DcHolly as u8)
+                {
+                    if debug {
+                        debugger.cancel_step();
+                    }
+                    return Err(reason);
+                }
+                if hit {
+                    stop_target = target;
+                    return Ok(());
+                }
             }
             Ok(())
         });
@@ -310,12 +341,19 @@ impl DcSession {
         if !self.floats.usable() {
             audio.resume(mark);
             self.traffic.history.clear();
+            self.debugger.cancel_step();
         } else if collect {
             vmu::publish(system, &mut self.aux);
         } else if !show {
             self.aux.invalidate_all();
         }
         result?;
+        if hit {
+            if self.system.dc_fields_completed() == before {
+                self.partial = Some(writer.prefix());
+            }
+            return Err(self.debugger.finish(self.system.machine(), stop_target));
+        }
         let Some(field) = self.system.dc_finish_field(writer) else {
             let cut = self.system.cut();
             return Err(stopped(cut, cut));
@@ -340,6 +378,8 @@ impl DcSession {
     /// Forgets what belongs to the timeline that was left.
     fn after_restore(&mut self) {
         self.floats.restored();
+        self.partial = None;
+        self.debugger.after_restore();
         self.traffic.history.clear();
         self.screen.clear();
         self.digests = None;
@@ -503,7 +543,8 @@ impl CoreSession for DcSession {
     ) -> RunOutcome {
         out.video = VideoOut::None;
         let shown = ctl.phase != ExecutionPhase::Speculative;
-        if let Err(stop) = self.run_field(shown) {
+        let debug = ctl.phase == ExecutionPhase::Retained;
+        if let Err(stop) = self.run_field(shown, debug) {
             return RunOutcome::Stopped(stop);
         }
         if ctl.audio && shown && self.pcm.complete {

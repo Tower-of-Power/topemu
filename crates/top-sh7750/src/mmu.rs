@@ -150,7 +150,8 @@ impl Entry {
     };
 
     /// Address bits inside the page.
-    const fn offset_mask(self) -> u32 {
+    #[must_use]
+    pub const fn offset_mask(self) -> u32 {
         match (self.ptel & (1 << 7) != 0, self.ptel & (1 << 4) != 0) {
             (false, false) => 0x3FF,
             (false, true) => 0xFFF,
@@ -298,6 +299,48 @@ impl Mmu {
     #[must_use]
     pub const fn asid(&self) -> u32 {
         self.pteh & PTEH_ASID
+    }
+
+    /// Raw `PTEH` control register.
+    #[must_use]
+    pub const fn pteh(&self) -> u32 {
+        self.pteh
+    }
+
+    /// Raw `PTEL` control register.
+    #[must_use]
+    pub const fn ptel(&self) -> u32 {
+        self.ptel
+    }
+
+    /// Raw `PTEA` control register.
+    #[must_use]
+    pub const fn ptea(&self) -> u32 {
+        self.ptea
+    }
+
+    /// Raw `TTB` control register.
+    #[must_use]
+    pub const fn ttb(&self) -> u32 {
+        self.ttb
+    }
+
+    /// Raw `MMUCR` control register.
+    #[must_use]
+    pub const fn mmucr(&self) -> u32 {
+        self.mmucr
+    }
+
+    /// All 64 unified TLB entries, in array index order.
+    #[must_use]
+    pub const fn unified(&self) -> &[Entry; UNIFIED] {
+        &self.unified
+    }
+
+    /// All 4 instruction TLB entries, in array index order.
+    #[must_use]
+    pub const fn instruction(&self) -> &[Entry; INSTRUCTION] {
+        &self.instruction
     }
 
     /// Notes the address of an address error or TLB exception in PTEH.

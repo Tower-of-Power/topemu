@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # Dreamcast ARM7DI and AICA inspection (DBG-02)
+//! # Dreamcast processor and sound inspection (DBG-01 and DBG-02)
 //!
-//! See [`graphics`] for the tile accelerator and polygon inspector (DBG-03),
-//! [`texture`] for stored textures and palette RAM (DBG-04) and [`traffic`]
-//! for peripheral logs and instruction traces (DBG-05 and DBG-06).
+//! See [`sh4`] for SH-4 registers, FPU banks, TLB arrays and breakpoints
+//! (DBG-01), [`graphics`] for the tile accelerator and polygon inspector
+//! (DBG-03), [`texture`] for stored textures and palette RAM (DBG-04) and
+//! [`traffic`] for peripheral logs and instruction traces (DBG-05 and DBG-06).
 //!
 //! ## Overview
 //!
@@ -60,17 +61,21 @@ use top_core::dc::{AICA_SLOTS, Arm60Mode, ArmInstruction, SampleFormat, filter_b
 use top_host_api::{
     AddressSpace, DC_AICA_SLOTS, DC_ARM, DC_ARM_BUS, DC_MAIN_RAM, DC_SH4, DC_SH4_BUS,
     DC_TEXTURE_RAM, DC_WAVE_RAM, DcAicaSlotView, DcArmView, DcEnvelope, DcGdEvent, DcList,
-    DcListWord, DcLog, DcMapleEvent, DcPaletteView, DcPolygonId, DcPolygonView, DcProbeExt,
-    DcRegionView, DcSampleFormat, DcSampleSource, DcTaView, DcTextureSource, DcTextureView,
-    DcTileMask, DebugCpu, DebugError, LastWriter, ListingLine, Location, Probe, Register, Rule,
-    RuleId, SourceId, StepUnit, Time, TraceEntry,
+    DcListWord, DcLog, DcMapleEvent, DcMmuView, DcPaletteView, DcPolygonId, DcPolygonView,
+    DcProbeExt, DcRegionView, DcSampleFormat, DcSampleSource, DcSh4View, DcTaView, DcTextureSource,
+    DcTextureView, DcTileMask, DebugCpu, DebugError, LastWriter, ListingLine, Location, Probe,
+    Register, RegisterFlag, Rule, RuleHit, RuleId, RuleStatus, SourceId, StepUnit, Time,
+    TraceEntry,
 };
 
 use super::DcSession;
 
 mod graphics;
+mod sh4;
 mod texture;
 mod traffic;
+
+pub(super) use sh4::Debugger;
 
 const _: () = assert!(AICA_SLOTS == DC_AICA_SLOTS);
 const BUS_BYTES: u64 = 1 << 32;
@@ -80,6 +85,14 @@ const GENERAL_REGISTERS: [&str; 16] = [
 ];
 
 impl DcProbeExt for DcSession {
+    fn dc_sh4(&self) -> DcSh4View {
+        sh4::view(self.system.machine())
+    }
+
+    fn dc_mmu(&self) -> DcMmuView {
+        sh4::mmu(self.system.machine())
+    }
+
     fn dc_trace_log(&self, source: SourceId) -> Result<Option<DcLog<TraceEntry>>, DebugError> {
         traffic::trace(&self.traffic.history, source)
     }
@@ -319,10 +332,7 @@ impl Probe for DcSession {
 
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
         match master {
-            DC_SH4 => {
-                let regs = &self.system.machine().processor().cpu.regs;
-                Ok(registers(regs.r, [("pc", regs.pc), ("sr", regs.sr)]))
-            }
+            DC_SH4 => Ok(sh4::registers(self.system.machine())),
             DC_ARM => {
                 let mut arm = self.dc_arm();
                 if let Some(pc) = arm.pc {
@@ -331,6 +341,14 @@ impl Probe for DcSession {
                 Ok(registers(arm.r, [("cpsr", arm.cpsr)]))
             }
             _ => Err(DebugError::InvalidTarget),
+        }
+    }
+
+    fn register_flags(&self, master: SourceId, register: &str) -> &'static [RegisterFlag] {
+        if master == DC_SH4 {
+            sh4::register_flags(register)
+        } else {
+            &[]
         }
     }
 
@@ -425,7 +443,12 @@ impl Probe for DcSession {
         }
     }
 
+    fn armed(&self) -> bool {
+        self.debugger.armed()
+    }
+
     fn pause(&mut self) -> Result<Time, DebugError> {
+        self.debugger.cancel_step();
         Ok(self.cut())
     }
 
@@ -433,16 +456,32 @@ impl Probe for DcSession {
         false
     }
 
-    fn step(&mut self, _: StepUnit) -> Result<RuleId, DebugError> {
-        Err(DebugError::Unsupported)
+    fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        self.debugger.step(unit, self.system.machine())
     }
 
-    fn set_rule(&mut self, _: Rule) -> Result<RuleId, DebugError> {
-        Err(DebugError::Unsupported)
+    fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        self.debugger.install(None, rule)
     }
 
-    fn clear_rule(&mut self, _: RuleId) -> Result<(), DebugError> {
-        Err(DebugError::UnknownRule)
+    fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
+        self.debugger.install(Some(id), rule)
+    }
+
+    fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        self.debugger.clear(id)
+    }
+
+    fn rules(&self) -> Vec<(RuleId, Rule)> {
+        self.debugger.rules()
+    }
+
+    fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
+        self.debugger.status(id)
+    }
+
+    fn rule_hits(&self) -> Vec<RuleHit> {
+        self.debugger.hits()
     }
 
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {

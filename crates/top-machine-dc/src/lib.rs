@@ -136,6 +136,11 @@ pub use top_arm::armv3::{Arm60Mode, ArmInstruction};
 pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language, firmware, traffic};
 pub use top_disc::{DiscSet, LidAction, LidError};
 pub use top_maple::{ControllerCondition, Header as MapleHeader, VMU_FLASH_LEN, Vmu, VmuButtons};
+pub use top_sh7750::mmu::{
+    Entry as Sh4TlbEntry, INSTRUCTION as SH4_ITLB_ENTRIES, UNIFIED as SH4_UTLB_ENTRIES,
+};
+pub use top_sh7750::peripherals::ccn as sh4_ccn;
+pub use top_sh7750::regs::{Registers as Sh4Registers, fpscr as sh4_fpscr, sr as sh4_sr};
 
 /// Read-only access to the board's display list and the renderer's decoders.
 pub mod graphics {

@@ -276,3 +276,26 @@ fn invalidation_and_resets() {
     mmu.reset();
     assert_eq!((valid(&mmu), mmu.on()), ([false; 2], false));
 }
+
+#[test]
+fn accessors_expose_control_registers_and_both_tlb_arrays() {
+    let mut mmu = on();
+    set(&mut mmu, TTB, 0x8C02_0000);
+    set(&mut mmu, PTEA, 0xB);
+    set(&mut mmu, PTEH, 0x0001_0000 | 0x19);
+    set(&mut mmu, PTEL, 0x0C00_4000 | OPEN | KB4);
+    mmu.load();
+    assert_eq!(mmu.fetch(0x0001_0010, true), Ok(0x0C00_4010));
+
+    let before = mmu;
+    assert_eq!(mmu.ttb(), 0x8C02_0000);
+    assert_eq!(mmu.ptea(), 0xB);
+    assert_eq!(mmu.pteh(), 0x0001_0000 | 0x19);
+    assert_eq!(mmu.ptel(), 0x0C00_4000 | OPEN | KB4);
+    assert_eq!(mmu.mmucr(), mmu.read(MMUCR).unwrap());
+    let u0 = mmu.unified()[0];
+    assert_eq!(u0.offset_mask(), 0xFFF);
+    assert_eq!(u0.ptea, 0xB);
+    assert!(mmu.instruction().iter().any(|entry| entry.ptel & V != 0));
+    assert_eq!(mmu, before);
+}

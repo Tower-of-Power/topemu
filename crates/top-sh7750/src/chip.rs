@@ -395,6 +395,21 @@ impl Sh7750 {
         })
     }
 
+    /// Resolve a logical instruction address to its 29-bit external address
+    /// without filling the ITLB or changing its replacement order.
+    #[must_use]
+    pub fn peek_instruction_address(&self, pc: u32) -> Option<u32> {
+        if pc & 1 != 0 || (pc >= 0x8000_0000 && !self.cpu.regs.privileged()) {
+            return None;
+        }
+        let mut mmu = self.on_chip.mmu;
+        let user = !self.cpu.regs.privileged();
+        match Inside::<()>::instruction(&mut mmu, pc, user).ok()? {
+            Target::External(address) => Some(address),
+            _ => None,
+        }
+    }
+
     /// The word at the visible PC if the current step is in progress.
     #[must_use]
     pub fn pending_opcode(&self) -> Option<u16> {

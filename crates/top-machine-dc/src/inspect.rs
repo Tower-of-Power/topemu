@@ -61,6 +61,17 @@ impl Machine {
         })
     }
 
+    /// Physical main-RAM byte offset of a logical instruction address, if
+    /// accessible and mapped into main RAM without changing TLB state.
+    #[must_use]
+    pub fn sh4_main_ram_pc(&self, pc: u32) -> Option<u32> {
+        let external = self.processor().peek_instruction_address(pc)?;
+        match decode(external) {
+            Target::MainRam(offset) => Some(offset),
+            _ => None,
+        }
+    }
+
     /// Interpret a word with the FPU mode at this cut.
     #[must_use]
     pub fn sh4_instruction(&self, address: u32, word: u16) -> Disassembly {

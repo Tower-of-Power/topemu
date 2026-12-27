@@ -156,17 +156,22 @@ impl<F, A: AuxSink> RunSinks<'_, F, A> {
     }
 }
 
+const fn never_stop(_: &Machine) -> bool {
+    false
+}
+
 /// Runs the machine to the exclusive target of the pass, or to an instruction
-/// that is not there, or to where the host cannot read the disc (crate notes 15
-/// and 17).
+/// boundary selected by `stop`, or to an instruction that is not there, or to
+/// where the host cannot read the disc (crate notes 15 and 17).
 fn execute<X: Exec, F: FrameSink>(
     machine: &mut Machine,
     exec: &mut Execution<'_, X>,
     frame: &mut F,
-) -> Result<(), (Time, RunFault)> {
+    stop: &mut impl FnMut(&Machine) -> bool,
+) -> Result<Time, (Time, RunFault)> {
     let target = Time::dc(exec.target());
-    match machine.run(target, frame, &mut Pass(exec)) {
-        Ok(()) => Ok(()),
+    match machine.run_with_stop(target, frame, &mut Pass(exec), stop) {
+        Ok(reached) => Ok(reached),
         Err(Halt::Unimplemented(_)) => Err((
             machine.now(),
             RunFault::UnknownHardware("SH-4 instruction that is not implemented"),
@@ -212,7 +217,7 @@ impl Composition for Dc {
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
         let mut frame = ();
-        execute(machine, exec, &mut frame)
+        execute(machine, exec, &mut frame, &mut never_stop).map(|_| ())
     }
 
     fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
@@ -327,6 +332,21 @@ pub trait DcExt {
     where
         X::Obs: Rewind;
 
+    /// Like [`Self::run_dc_with_sinks`], stopping early before the next SH-4
+    /// instruction boundary where `stop` returns `true`. Only a successful
+    /// `Reached` publishes that stop; media and unimplemented-instruction
+    /// faults take precedence.
+    fn run_dc_debug<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        sinks: RunSinks<'_, impl FrameSink, impl AuxSink>,
+        stop: &mut impl FnMut(&Machine) -> bool,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
     /// The first cut after the end of the present field, if the program leaves
     /// the video registers alone. `None` at the end of emulated time.
     fn dc_field_candidate(&self) -> Option<Time>;
@@ -390,6 +410,7 @@ fn run_dc_inner<X: Exec, F: FrameSink, A: AuxSink>(
     target: Time,
     recovery: &mut Slot<Machine>,
     sinks: &mut RunSinks<'_, F, A>,
+    stop: &mut impl FnMut(&Machine) -> bool,
 ) -> RunOutcome<<X::Obs as Observer>::Reason>
 where
     X::Obs: Rewind,
@@ -411,7 +432,13 @@ where
     {
         return RunOutcome::StateError(error);
     }
-    if from == target {
+    // At the published cut no device needs to run again. In particular
+    // the debugger can stop before the very first instruction.
+    if from == target
+        || (system.machine().now() == from
+            && !system.machine().processor().cpu.mid_step()
+            && stop(system.machine()))
+    {
         return RunOutcome::Reached(from);
     }
     if let Err(error) = system.save(recovery) {
@@ -422,11 +449,12 @@ where
     access.with_auxiliary(|machine| sinks.begin(machine));
     let mut pass = access.begin_pass();
     let mut run = Execution::new_reference(exec, target, &TABLE);
-    let fault = match execute(pass.machine_mut(), &mut run, sinks.frame) {
-        Ok(()) => {
-            pass.commit(target);
+    let mut later = |machine: &Machine| machine.now() != from && stop(machine);
+    let fault = match execute(pass.machine_mut(), &mut run, sinks.frame, &mut later) {
+        Ok(reached) => {
+            pass.commit(reached);
             access.with_auxiliary(|machine| sinks.finish(machine, true));
-            return RunOutcome::Reached(target);
+            return RunOutcome::Reached(reached);
         }
         Err(fault) => fault,
     };
@@ -563,7 +591,21 @@ impl DcExt for System<Dc> {
     where
         X::Obs: Rewind,
     {
-        run_dc_inner(self, exec, target, recovery, &mut sinks)
+        run_dc_inner(self, exec, target, recovery, &mut sinks, &mut never_stop)
+    }
+
+    fn run_dc_debug<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        mut sinks: RunSinks<'_, impl FrameSink, impl AuxSink>,
+        stop: &mut impl FnMut(&Machine) -> bool,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        run_dc_inner(self, exec, target, recovery, &mut sinks, stop)
     }
 
     fn dc_field_candidate(&self) -> Option<Time> {
