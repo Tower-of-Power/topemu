@@ -22,8 +22,8 @@ use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use crate::firmware::Part;
 use crate::glyph::Glyph;
 use crate::map::{
-    BACKUP_RAM_SIZE, Location, MAIN_RAM_SIZE, Region, SETTINGS_RAM_SIZE, SPRITE_RAM_SIZE, Switches,
-    decode,
+    BACKUP_RAM_SIZE, Location, RamSize, Region, SETTINGS_RAM_SIZE, SPRITE_RAM_SIZE, Switches,
+    decode_with_ram,
 };
 
 const MAIN: MemId = id(1);
@@ -202,6 +202,7 @@ impl Latches {
 
 /// The memories, their latches and the firmware.
 pub struct Memory {
+    ram: RamSize,
     main: MemBlock,
     sprite: MemBlock,
     settings: MemBlock,
@@ -212,22 +213,42 @@ pub struct Memory {
 }
 
 impl Memory {
-    /// Memories and latches at power-on.
+    /// Memories and latches of a standard console at power-on.
     #[must_use]
     pub fn new(roms: Roms, power: PowerOn) -> Self {
+        Self::with_ram(roms, power, RamSize::default())
+    }
+
+    /// Switch on with the fitted main memory. The card shares its fill and
+    /// state block with the on-board memory.
+    #[must_use]
+    pub fn with_ram(roms: Roms, power: PowerOn, ram: RamSize) -> Self {
         let block = |id, class, size: u32| {
             let mut block = MemBlock::new(id, class, size as usize);
             power_on_fill(&mut block, power);
             block
         };
         Self {
-            main: block(MAIN, MemClass::Volatile, MAIN_RAM_SIZE),
+            ram,
+            main: block(MAIN, MemClass::Volatile, ram.bytes()),
             sprite: block(SPRITE, MemClass::Volatile, SPRITE_RAM_SIZE),
             settings: block(SETTINGS, MemClass::Durable, SETTINGS_RAM_SIZE),
             backup: block(BACKUP, MemClass::Durable, BACKUP_RAM_SIZE),
             roms,
             latches: Latches::POWER_ON,
         }
+    }
+
+    /// Main memory fitted at power-on.
+    #[must_use]
+    pub const fn ram_size(&self) -> RamSize {
+        self.ram
+    }
+
+    /// The same physical map for bus timing, processor, DMA and inspection.
+    #[must_use]
+    pub const fn decode(&self, address: u32) -> Location {
+        decode_with_ram(address, self.latches.switches, self.ram)
     }
 
     /// Put back what the battery kept, at power-on.
@@ -352,7 +373,7 @@ impl Memory {
     /// answered by `window`.
     #[must_use]
     pub fn peek_byte(&self, address: u32, window: impl Fn(Location) -> u8) -> u8 {
-        let location = decode(address, self.latches.switches);
+        let location = self.decode(address);
         match location.region {
             Region::VramPlanes
             | Region::VramTwoLayers
@@ -377,7 +398,7 @@ impl Memory {
     /// One read cycle. `address` is even when `word` is set.
     pub fn read(&self, address: u32, word: bool, windows: &mut impl Windows) -> u16 {
         debug_assert!(!word || address & 1 == 0);
-        let location = decode(address, self.latches.switches);
+        let location = self.decode(address);
         match location.region {
             Region::VramPlanes
             | Region::VramTwoLayers
@@ -405,7 +426,7 @@ impl Memory {
     /// One write cycle. `address` is even when `word` is set.
     pub fn write(&mut self, address: u32, value: u16, word: bool, windows: &mut impl Windows) {
         debug_assert!(!word || address & 1 == 0);
-        let location = decode(address, self.latches.switches);
+        let location = self.decode(address);
         match location.region {
             Region::VramPlanes
             | Region::VramTwoLayers

@@ -43,6 +43,15 @@ fn boot_disk(floppy: Option<Disk>) -> MartySession {
 }
 
 fn boot_with_disk(program: &[u8], floppy: Option<Disk>, source: ClockSource) -> MartySession {
+    boot_with_ram(program, floppy, source, RamSize::default())
+}
+
+fn boot_with_ram(
+    program: &[u8],
+    floppy: Option<Disk>,
+    source: ClockSource,
+    ram: RamSize,
+) -> MartySession {
     let mut system = vec![0; Part::System.size()];
     // Reset at physical FFFFF0h, then far jump to F800:0000.
     system[0x3_fff0..][..5].copy_from_slice(&[0xea, 0, 0, 0, 0xf8]);
@@ -56,6 +65,7 @@ fn boot_with_disk(program: &[u8], floppy: Option<Disk>, source: ClockSource) -> 
     })
     .unwrap();
     let launch = Launch {
+        ram,
         roms,
         serial_rom: blank_serial_rom(),
         battery: Battery::default(),
@@ -258,6 +268,60 @@ fn marty_fields_and_port_levels_replay_from_a_file() {
         1
     );
     assert_eq!(session.device(1), Some(MOUSE));
+}
+
+#[test]
+fn marty_fitted_ram_survives_power_cycles_and_foreign_states_are_atomic() {
+    use top_host_api::{DebugError, MARTY_BUS, MARTY_MAIN_RAM, MARTY_PORTS};
+
+    // OUT 05E8h, 0 via DX, then read the size and its open neighbour into AX.
+    // Store both bytes at 0500h so the guest and the probe can be compared.
+    let program = [
+        0x31, 0xc0, 0x8e, 0xd8, 0xba, 0xe8, 0x05, 0xee, 0xed, 0xa3, 0, 5,
+    ];
+    let start = |ram| boot_with_ram(&program, None, ClockSource::Fixed, ram);
+    for (ram, other, key, size, port) in [
+        (
+            RamSize::Standard,
+            RamSize::Expanded,
+            "2mib",
+            0x20_0000,
+            0xff,
+        ),
+        (RamSize::Expanded, RamSize::Standard, "4mib", 0x40_0000, 4),
+    ] {
+        let mut session = start(ram);
+        run(&mut session, ExecutionPhase::Retained);
+        let mut bytes = [0; 2];
+        session.peek(MARTY_PORTS, 0x05e8, &mut bytes).unwrap();
+        assert_eq!(bytes, [port, 0xff]);
+        session.peek(MARTY_MAIN_RAM, 0x500, &mut bytes).unwrap();
+        assert_eq!(bytes, [port, 0xff]);
+        assert_eq!(session.memory_len(MARTY_MAIN_RAM), Some(size));
+        session.peek(MARTY_BUS, size - 1, &mut bytes).unwrap();
+        assert_eq!(bytes, [0, 0xff]);
+        assert_eq!(
+            session.peek(MARTY_MAIN_RAM, size - 1, &mut bytes),
+            Err(DebugError::InvalidTarget)
+        );
+        let before = session.state_hash().unwrap();
+        let digests = session.digests().unwrap();
+        let file = session.save_bytes(StateContext::File).unwrap();
+        let foreign = start(other).save_bytes(StateContext::File).unwrap();
+        assert_eq!(
+            session.load_bytes(StateContext::File, &foreign),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(session.state_hash().unwrap(), before);
+        assert_eq!(session.digests(), Some(digests));
+        assert!(session.retained_picture().is_some());
+
+        session.reset(ResetKind::PowerOn).unwrap();
+        assert_eq!(session.options().value(RAM_KEY), Some(key));
+        assert_eq!(session.memory_len(MARTY_MAIN_RAM), Some(size));
+        session.load_bytes(StateContext::File, &file).unwrap();
+        assert_eq!(session.state_hash().unwrap(), before);
+    }
 }
 
 #[test]

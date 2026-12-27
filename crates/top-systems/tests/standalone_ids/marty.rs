@@ -8,7 +8,7 @@ use top_systems::{
     Play, RunOutcome, Time,
     marty::{
         BEHAVIOUR_EPOCH, Battery, Buttons, Kept, Launch, MACHINE_TAG, Machine, Marty, MartyExt,
-        Part, Roms, Start, Unit, blank_serial_rom,
+        Part, RamSize, Roms, Start, Unit, blank_serial_rom,
     },
 };
 
@@ -39,6 +39,7 @@ fn launch(power: PowerOn) -> Launch {
         part => Some(&empty[..part.size()]),
     });
     Launch {
+        ram: RamSize::default(),
         roms: roms.unwrap_or_else(|part| panic!("{part:?}")),
         serial_rom: blank_serial_rom(),
         battery: Battery::default(),
@@ -80,6 +81,17 @@ fn marty_tables_identities_and_files() {
         boot()
             .marty_load_file(&file[..length], &mut scratch, &mut Directory::new(entries))
             .unwrap();
+        let mut expanded = launch(PowerOn { seed: 0, profile });
+        expanded.ram = RamSize::Expanded;
+        let mut expanded = Marty::power_on(expanded, INSTANCE).unwrap();
+        assert_ne!(
+            expanded.machine().identity().fingerprint,
+            system.machine().identity().fingerprint
+        );
+        assert!(matches!(
+            expanded.marty_load_file(&file[..length], &mut scratch, &mut Directory::new(entries)),
+            Err(top_state::file::Error::Identity("composition"))
+        ));
         (
             u128::from_be_bytes(system.machine().identity().fingerprint),
             xxh64(0, &file[..length]),

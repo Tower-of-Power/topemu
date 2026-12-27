@@ -36,9 +36,10 @@
 //!    pairs to a [`board::Sink`]. The rules are in `video` and in
 //!    [`top_marty::mixer`]. [`output`] turns them into the fields of ADR-0063.
 //! 4. **State.** A state can be taken between any two runs, also inside an
-//!    instruction. Its blocks are 5 MiB, 2.2 MiB of them for the writes on a
-//!    floppy. By ADR-0071 section 5.4 rewind is off by default until the family has
-//!    its row of section 5.5. The rules are in [`state`].
+//!    instruction. Its blocks take about 5 MiB (7 MiB with the RAM card),
+//!    including 2.2 MiB for the writes on a floppy. By ADR-0071 section 5.4
+//!    rewind is off by default until the family has its row of section 5.5.
+//!    The rules are in [`state`].
 //! 5. **Battery.** [`Launch`] takes what the battery kept of the settings memory,
 //!    the backup memory and the clock. At a cut [`machine::Machine::memory`] and
 //!    [`machine::Machine::clock`] give it back. None of it is part of the
@@ -96,7 +97,7 @@ pub use top_i386::{
 pub use top_marty::{
     MACHINE_TAG,
     firmware::{CONSOLE, Firmware, Part},
-    map::{BACKUP_RAM_SIZE, MAIN_RAM_SIZE, SETTINGS_RAM_SIZE},
+    map::{BACKUP_RAM_SIZE, MAIN_RAM_SIZE, RamSize, SETTINGS_RAM_SIZE},
     memory::{Battery, Roms},
     pad::{Buttons, Mouse, Unit},
     rtc::{Kept, KeptClock, Start},

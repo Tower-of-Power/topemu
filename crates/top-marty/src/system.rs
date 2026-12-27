@@ -10,8 +10,9 @@
 use top_state::{Pod, StateError};
 
 use crate::clock::MICROSECOND;
+use crate::map::RamSize;
 use crate::memory::Memory;
-use crate::port::{Device, decode, settings_offset};
+use crate::port::{Device, RAM_SIZE, decode, settings_offset};
 
 /// Machine identification at `0030h` and `0031h`: an 80386SX console.
 pub const MACHINE_ID: u16 = 0x4a03;
@@ -247,6 +248,8 @@ impl System {
             Device::Expansion if port == 0x05c0 => u8::from(state.expansion_nmi) << 3,
             Device::Expansion => 0,
             Device::SettingsRam => memory.setting(settings_offset(port)),
+            // The card drives the total size in MiB on an otherwise open port.
+            Device::Open if port == RAM_SIZE && memory.ram_size() == RamSize::Expanded => 4,
             Device::Reset | Device::Open => 0xff,
             _ => return None,
         };

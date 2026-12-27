@@ -17,6 +17,10 @@
 //!    any disk that fits the saved drive. On a mismatch it distinguishes a
 //!    missing or different disk from an inconsistent state of the same disk.
 //!    The rules are in [`disk`](crate::disk).
+//! 5. **Main memory.** The composition already names the total MiB. Both the
+//!    slot fingerprint and the file identity use that same description. The
+//!    main block keeps its key and the codec checks its exact fitted length
+//!    before importing any block. No RAM setting is restored from scalars.
 
 use sha2::{Digest, Sha256};
 use top_core::{Resource, ResourceTable};
@@ -50,18 +54,35 @@ use top_state::file::{
 use top_state::{MachineIdentity, MemBlock, Pod, Put, StateError, Stateful, xxh64};
 use top_time::{MartyTimebase, Time};
 
-use crate::BEHAVIOUR_EPOCH;
 use crate::board::Launch;
 use crate::disk::DiskScalars;
 use crate::machine::Machine;
 use crate::step::State as Steps;
 use crate::video::{Given, LINES};
+use crate::{BEHAVIOUR_EPOCH, RamSize};
 
 const BOARD_CHUNK: [u8; 4] = *b"MTBD";
 /// 2: the floppy and the block of its writes.
 const POSITIONAL_REVISION: u16 = 2;
-const WIRING: &[u8] = b"FM Towns Marty; i386SX 16 MHz, 2 MiB main memory, 512 KiB video memory, \
-    YM3438, RF5C68, two MB87078, CD, floppy, IC card slot";
+
+/// Keep the original composition bytes for every standard console.
+const fn wiring(ram: RamSize) -> &'static [u8] {
+    macro_rules! board {
+        ($mib:literal) => {
+            concat!(
+                "FM Towns Marty; i386SX 16 MHz, ",
+                $mib,
+                " MiB main memory, 512 KiB video memory, ",
+                "YM3438, RF5C68, two MB87078, CD, floppy, IC card slot"
+            )
+            .as_bytes()
+        };
+    }
+    match ram {
+        RamSize::Standard => board!(2),
+        RamSize::Expanded => board!(4),
+    }
+}
 
 /// Images in the manifest: the ROMs of the memory map and the serial ROM.
 const IMAGES: usize = 9;
@@ -76,6 +97,7 @@ static TABLE: ResourceTable =
 /// Launch inputs a state must agree with.
 pub struct Parameters {
     images: [Medium; IMAGES],
+    ram: RamSize,
     pub(crate) power: PowerOn,
     tables: u64,
     fingerprint: [u8; 16],
@@ -95,7 +117,7 @@ impl Parameters {
         let tables = TABLE.fingerprint();
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
-        hash.update(WIRING);
+        hash.update(wiring(launch.ram));
         hash.update(tables.to_be_bytes());
         hash.update(MartyTimebase::REVISION.to_be_bytes());
         hash.update([power.profile as u8]);
@@ -110,6 +132,7 @@ impl Parameters {
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             images,
+            ram: launch.ram,
             power,
             tables,
             fingerprint,
@@ -136,7 +159,7 @@ impl Parameters {
             fields: &[
                 IdentityField {
                     name: "composition",
-                    bytes: WIRING,
+                    bytes: wiring(self.ram),
                 },
                 IdentityField {
                     name: "timebase revision",
@@ -473,13 +496,13 @@ impl Stateful for Machine {
         self.board.resume(s.board.now());
     }
 
-    fn validate(s: &Scalars, _: &Parameters) -> Result<(), StateError> {
+    fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
         let reached = s.board.reached;
         require(MartyTimebase.is_live(Time::marty(reached)))?;
         let now = s.board.now();
         s.board.latches.validate()?;
         s.board.system.validate()?;
-        s.board.bus.validate(now)?;
+        s.board.bus.validate(now, params.ram)?;
         require(s.cpu.valid())?;
         s.steps.validate::<Cpu>()?;
         require(s.steps.fits::<Cpu>(reached))?;

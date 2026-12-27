@@ -4,6 +4,8 @@
 //! A console keeps two memories across titles. The settings file has the
 //! clock beside it. Only this runtime reads host time and opens save files.
 //! The caller supplies the firmware and the disk for the fixed drive.
+//! [`Console::open`] fits the standard 2 MiB. [`Console::open_with_options`]
+//! takes the title's memory choice before the console's.
 //! Floppy differences follow the SHA-256 of one image across titles and
 //! containers (ADR-0066 F2, F5 and ADR-0070 W1–W4).
 
@@ -11,8 +13,8 @@ use std::{io, num::NonZeroU64};
 
 use top_content::floppy;
 use top_core::marty::{
-    BACKUP_RAM_SIZE, Battery, Buttons, Disk, FillProfile, KeptClock, Launch, PowerOn, Roms,
-    SERIAL_ROM_SIZE, SETTINGS_RAM_SIZE, Start, Unit,
+    BACKUP_RAM_SIZE, Battery, Buttons, Disk, FillProfile, KeptClock, Launch, PowerOn, RamSize,
+    Roms, SERIAL_ROM_SIZE, SETTINGS_RAM_SIZE, Start, Unit,
 };
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, PortSet, SaveDecl, SaveId, StateError, Time,
@@ -25,8 +27,8 @@ use top_host_api::{
 use top_session::{
     FrameDigests, MartySession,
     marty::{
-        BACKUP, EMPTY, FLOPPY, MOUSE, MOUSE_CONTROLS, PAD, PAD_CONTROLS, SETTINGS, SIX_BUTTON,
-        SIX_CONTROLS,
+        BACKUP, EMPTY, FLOPPY, MOUSE, MOUSE_CONTROLS, PAD, PAD_CONTROLS, RAM_SIZES, SETTINGS,
+        SIX_BUTTON, SIX_CONTROLS,
     },
     save_set::{DetachReason, SaveSet},
 };
@@ -38,7 +40,11 @@ use crate::{
     config::Config,
     save_media::{Attached, FileSize, SaveFolder, SaveStore, utc},
     save_names::{Holder, SaveFiles, save_files},
+    start::StartRequest,
 };
+
+// FamilyRuntime::options also publishes desktop settings. DESK1 owns that entry.
+pub use top_session::marty::{RAM_KEY, option_schema};
 
 pub static RUNTIME: &dyn FamilyRuntime = &Marty;
 
@@ -260,6 +266,38 @@ impl Console {
     pub fn open(
         roms: Roms,
         serial_rom: [u8; SERIAL_ROM_SIZE],
+        floppy: Option<Disk>,
+        choice: ClockChoice,
+        folder: Option<SaveFolder>,
+    ) -> io::Result<Self> {
+        Self::open_with_ram(RamSize::default(), roms, serial_rom, floppy, choice, folder)
+    }
+
+    /// As [`Self::open`], with the main memory selected at launch.
+    ///
+    /// # Errors
+    /// Rejects an unknown size before accessing console files. Otherwise
+    /// returns the same errors as [`Self::open`].
+    pub fn open_with_options(
+        start: &StartRequest<'_>,
+        roms: Roms,
+        serial_rom: [u8; SERIAL_ROM_SIZE],
+        floppy: Option<Disk>,
+        choice: ClockChoice,
+        folder: Option<SaveFolder>,
+    ) -> io::Result<Self> {
+        let key = start.option(RAM_KEY).unwrap_or(RAM_SIZES[0].0);
+        let ram = RAM_SIZES
+            .into_iter()
+            .find_map(|(name, ram)| (key == name).then_some(ram))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Marty RAM size"))?;
+        Self::open_with_ram(ram, roms, serial_rom, floppy, choice, folder)
+    }
+
+    fn open_with_ram(
+        ram: RamSize,
+        roms: Roms,
+        serial_rom: [u8; SERIAL_ROM_SIZE],
         mut floppy: Option<Disk>,
         choice: ClockChoice,
         folder: Option<SaveFolder>,
@@ -282,6 +320,7 @@ impl Console {
         let (clock, origin) = clock_start(choice, kept)?;
         let (detached, changed) = mount_floppy(files.as_mut(), floppy.as_mut(), leave_unfit)?;
         let launch = Launch {
+            ram,
             roms,
             serial_rom,
             battery: Battery {

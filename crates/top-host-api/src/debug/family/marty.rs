@@ -21,7 +21,7 @@ pub const MARTY_CPU: SourceId = SourceId(0);
 
 /// 24-bit physical address bus (`0x00_0000..=0xFF_FFFF`, 16 MiB).
 pub const MARTY_BUS: AddressSpace = AddressSpace(0);
-/// Console main RAM (2 MiB).
+/// Fitted main RAM (2 MiB or 4 MiB).
 pub const MARTY_MAIN_RAM: AddressSpace = AddressSpace(1);
 /// Video memory (512 KiB).
 pub const MARTY_VRAM: AddressSpace = AddressSpace(2);

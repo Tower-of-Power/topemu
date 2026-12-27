@@ -33,7 +33,7 @@ use top_marty::floppy::Floppy;
 use top_marty::fm::Fm;
 use top_marty::interrupt::{Interrupts, Line};
 use top_marty::keyboard::KeyboardPort;
-use top_marty::map::{Location, Region, decode};
+use top_marty::map::{Location, RamSize, Region};
 use top_marty::memory::{Battery, Memory, Roms, Windows};
 use top_marty::mixer::Mixer;
 use top_marty::pad::{PadPorts, Unit};
@@ -90,6 +90,8 @@ impl Sink for () {
 
 /// What the console gets when it is switched on.
 pub struct Launch {
+    /// Total fitted main memory. Fixed for this launch and its power cycles.
+    pub ram: RamSize,
     /// The firmware.
     pub roms: Roms,
     /// The serial identification ROM.
@@ -144,7 +146,7 @@ impl Board {
             now: 0,
             wake: 0,
             bus: Bus::POWER_ON,
-            memory: Memory::new(launch.roms, launch.power),
+            memory: Memory::with_ram(launch.roms, launch.power, launch.ram),
             system: System::new(launch.serial_rom),
             interrupts: Interrupts::new(),
             channels: ChannelTimers::new(),
@@ -385,10 +387,7 @@ impl Board {
     /// Take the bus for a cycle of the processor. Returns the clocks that the
     /// board adds.
     fn length(&mut self, access: Access, now: u64) -> u32 {
-        let memory = |address| {
-            let location = decode(address, self.memory.latches.switches);
-            Place::Memory(location, address)
-        };
+        let memory = |address| Place::Memory(self.memory.decode(address), address);
         let (place, word, write) = match access {
             Access::Read { address, word, .. } => (memory(address), word, false),
             Access::Write { address, word, .. } => (memory(address), word, true),
@@ -566,7 +565,7 @@ impl Board {
 
     /// The place that a memory cycle reaches, with its device at `now`.
     fn reach(&mut self, address: u32, write: bool, now: u64, sink: &mut impl Sink) -> Location {
-        let location = decode(address, self.memory.latches.switches);
+        let location = self.memory.decode(address);
         match location.region {
             Region::VramPlanes
             | Region::VramTwoLayers

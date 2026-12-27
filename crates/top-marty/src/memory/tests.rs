@@ -30,6 +30,10 @@ fn pattern(part: Part, offset: usize) -> u8 {
 }
 
 pub(crate) fn memory() -> Memory {
+    with_ram(RamSize::default())
+}
+
+pub(crate) fn with_ram(ram: RamSize) -> Memory {
     let images: Vec<Vec<u8>> = Part::ALL
         .iter()
         .map(|part| (0..part.size()).map(|i| pattern(*part, i)).collect())
@@ -41,7 +45,7 @@ pub(crate) fn memory() -> Memory {
         seed: 0,
         profile: FillProfile::Zeros,
     };
-    Memory::new(roms, power)
+    Memory::with_ram(roms, power, ram)
 }
 
 /// The font port at a row of a character.
@@ -169,6 +173,44 @@ fn words_are_little_endian_and_open_bus_reads_ones() {
         assert_eq!(m.read(address, false, &mut log), 0xff);
     }
     assert!(log.reads.is_empty() && log.writes.is_empty());
+}
+
+#[test]
+fn ram_card_extends_the_bus_without_mirroring_the_board() {
+    for (ram, size, first, last) in [
+        (RamSize::Standard, 0x20_0000, 0xffff, 0xffff),
+        (RamSize::Expanded, 0x40_0000, 0x1234, 0x5678),
+    ] {
+        let mut m = with_ram(ram);
+        assert_eq!(m.volatile()[0].len(), size);
+        let mut log = Log::default();
+        for (address, value) in [
+            (0, 0x0102),
+            (0x1f_fffe, 0x0304),
+            (0x20_0000, 0x1234),
+            (0x3f_fffe, 0x5678),
+            (0x40_0000, 0xaabb),
+            (0x5f_fffe, 0xccdd),
+        ] {
+            m.write(address, value, true, &mut log);
+        }
+        m.latches.processor_reset();
+        for (address, value) in [
+            (0, 0x0102),
+            (0x1f_fffe, 0x0304),
+            (0x20_0000, first),
+            (0x3f_fffe, last),
+            (0x40_0000, 0xffff),
+            (0x5f_fffe, 0xffff),
+        ] {
+            assert_eq!(m.read(address, true, &mut log), value);
+            // The 386SX drives only 24 address bits.
+            assert_eq!(m.read(address | 0x100_0000, true, &mut log), value);
+            assert_eq!(m.peek_byte(address + 1, |_| 0), value.to_le_bytes()[1]);
+        }
+        assert_eq!(read(&m, 0x60_0000), pattern(Part::Os, 0));
+        assert!(log.reads.is_empty() && log.writes.is_empty());
+    }
 }
 
 // `single-source (FMT)`.

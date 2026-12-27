@@ -10,9 +10,9 @@
 //! # Overview
 //!
 //! The console is a reduced FM Towns computer: a 16 MHz 80386SX with 2 MiB of
-//! memory, 512 KiB of video memory, a sprite engine that draws into video
-//! memory, an FM chip, an eight-channel PCM chip, a CD-ROM drive, a floppy
-//! drive and an IC card slot. The picture is always a television field. The
+//! memory (4 MiB with the card), 512 KiB of video memory, a sprite engine that
+//! draws into video memory, an FM chip, an eight-channel PCM chip, a CD-ROM
+//! drive, a floppy drive and an IC card slot. The picture is always a television field. The
 //! processor, the support chips and the FM chip are separate crates that know
 //! nothing about this board.
 //!
@@ -624,6 +624,20 @@
 //!     not end in cascade mode, or in demand mode with automatic start, keeps
 //!     the processor off the bus for ever, `inferred`.
 //!
+//! 97. **Main memory card.** The standard board has 2 MiB. Both references
+//!     offer 4 MiB total \[6]\[7]. This is evidence for an optional configuration,
+//!     with the origin of the card still open (U-4711). The processor and DMA
+//!     see the same additional bytes, with no wrap at 2 MiB. The usual RAM
+//!     waits apply to the extra rows, `inferred` (U-4764). Only the card
+//!     answers the size port, `single-source (Geartowns)` \[6].
+//!
+//!     | Address or port | Standard | With card |
+//!     |---|---|---|
+//!     | `200000h`–`3FFFFFh` | open | main RAM, read/write |
+//!     | `400000h`–`5FFFFFh` | open | open |
+//!     | IN `05E8h` | `FFh` | `04h` (total MiB) |
+//!     | OUT `05E8h` | ignored | ignored |
+//!
 //! # Known unknowns
 //!
 //! - U-4701: which of two sprites covers the other.
@@ -637,6 +651,7 @@
 //! - U-4708: seek, spin-up and rotation of the CD drive.
 //! - U-4709: purpose of CD commands `81h`, `86h`, `1Fh` and `9Fh`.
 //! - U-4711: memory expansion.
+//! - U-4764: card address lines, waits and size reporting on hardware.
 //! - U-4712: mirrors of the video memory views.
 //! - U-4713: ports `0487h`, `0488h`, `0494h` and `0496h`.
 //! - U-4714: extra hardware of the Car Marty.
@@ -714,6 +729,9 @@
 //!    `rtl/mainboard/towns_rs232.sv`.
 //! 5. MAME, commit `938df4c2`: `fujitsu/fmtowns.cpp`, console memory map,
 //!    clock chip ports and firmware digests.
+//! 6. Geartowns, commit `c2fcd462`, `src/system/machine_profiles.h:42,56-58,133`,
+//!    `src/geartowns_core.cpp:2861-2862`, `src/system/system_control.cpp:165-170,333-335`.
+//! 7. MAME, commit `938df4c2`, `src/mame/fujitsu/fmtowns.cpp:2854-2870`.
 //!
 //! The sources were read for behaviour; no code is taken from them.
 

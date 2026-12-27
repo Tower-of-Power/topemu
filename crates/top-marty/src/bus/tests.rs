@@ -185,7 +185,12 @@ fn impossible_states_are_refused() {
     good.set_request(true, FAR);
     good.unit(FAR, true);
     good.cycle(at(Region::MainRam, 0x1f_fffe), true, false, FAR + DMA_UNIT);
-    assert_eq!(good.validate(FAR + DMA_UNIT), Ok(()));
+    assert_eq!(good.validate(FAR + DMA_UNIT, RamSize::Standard), Ok(()));
+    let card = Bus {
+        row: 0x3f_ffff >> ROW_BITS,
+        ..good
+    };
+    assert_eq!(card.validate(FAR + DMA_UNIT, RamSize::Expanded), Ok(()));
     for bad in [
         Bus {
             refreshes: 6,
@@ -212,16 +217,17 @@ fn impossible_states_are_refused() {
             request: true,
             ..Bus::POWER_ON
         },
-        Bus {
-            row: 0x4000,
-            ..good
-        },
+        card,
         Bus {
             next: 0x100_0002,
             ..good
         },
     ] {
         let refused = Err(StateError::InvalidScalar);
-        assert_eq!(bad.validate(FAR + DMA_UNIT), refused, "{bad:?}");
+        assert_eq!(
+            bad.validate(FAR + DMA_UNIT, RamSize::Standard),
+            refused,
+            "{bad:?}"
+        );
     }
 }

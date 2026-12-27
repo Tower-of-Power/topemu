@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! I/O map \[1, section 5]: which device answers at each byte port.
 
-/// Owner of a port.
+/// Only the optional RAM card responds here, and only on reads (quirk 97).
+/// The fixed board leaves it open, including for write timing.
+pub const RAM_SIZE: u16 = 0x05e8;
+
+/// Owner of a port on the fixed board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Device {
     /// Interrupt controller for lines 0-7.
@@ -70,7 +74,7 @@ pub enum Device {
     Open,
 }
 
-/// Owner of a byte port. A port inside a device's block that the device does
+/// Fixed owner of a byte port. A port inside a device's block that the device does
 /// not decode is still the device's: it answers with ones itself.
 #[must_use]
 pub const fn decode(port: u16) -> Device {
