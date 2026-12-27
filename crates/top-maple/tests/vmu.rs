@@ -967,4 +967,49 @@ fn state_rejects_active_write_paired_with_staging_clearing_replies() {
             "active write + LastReplyKind({kind}) must be rejected"
         );
     }
+
+    // Active write at expected_phase == 0 with out-of-range block (256) and only ERR_LENGTH
+    // (missing ERR_BLOCK) must be rejected.
+    let mut bad_block = open_encoded;
+    bad_block[field_value_offset(17)] = 0;
+    bad_block[field_value_offset(18)..field_value_offset(18) + 2]
+        .copy_from_slice(&256u16.to_be_bytes());
+    bad_block[field_value_offset(19)] = ERR_LENGTH;
+    bad_block[field_value_offset(20)..field_value_offset(20) + BLOCK_BYTES].fill(0);
+    let state = decode_state(&bad_block).expect("out-of-range block mutation stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    // FileError combining ERR_VERIFY with a protocol flag (ERR_PHASE) is unreachable and rejected.
+    let (mut err_vmu, mut err_flash) = running_vmu();
+    let _ = ask(
+        &mut err_vmu,
+        &mut err_flash,
+        Command::GetLastError,
+        &[ft1(), location(0, 4, 7)],
+    );
+    let mut bad_verify = encode_state(err_vmu.state());
+    let w0_off = field_value_offset(22);
+    bad_verify[w0_off..w0_off + 4]
+        .copy_from_slice(&u32::from(ERR_VERIFY | ERR_PHASE).to_be_bytes());
+    let state = decode_state(&bad_verify).expect("combined FileError flags stay in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    // Partial sample at ceramic cycle 1 cannot have sample_active == true with zero accumulator.
+    let (mut buzz_vmu, mut buzz_flash) = running_vmu();
+    assert_eq!(
+        ask(
+            &mut buzz_vmu,
+            &mut buzz_flash,
+            Command::SetCondition,
+            &[ft3(), u32::from_le_bytes([40, 20, 0, 0])]
+        )
+        .0,
+        Command::DeviceReply
+    );
+    buzz_vmu.advance_to(VMU_PATH, CERAMIC_TICK, &mut ());
+    let mut bad_accum = encode_state(buzz_vmu.state());
+    bad_accum[field_value_offset(14)..field_value_offset(14) + 2]
+        .copy_from_slice(&0i16.to_be_bytes());
+    let state = decode_state(&bad_accum).expect("zero accumulator stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
 }

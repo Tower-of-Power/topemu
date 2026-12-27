@@ -24,7 +24,7 @@ use top_machine_dc::{
 };
 use top_maple::frame::{Address, Command, Header};
 use top_maple::function::FunctionSet;
-use top_maple::vmu::{AUDIO_RATE, BLOCK_BYTES, ICON_FLASH, LCD_BYTES, PHASE_BYTES};
+use top_maple::vmu::{AUDIO_RATE, BLOCK_BYTES, ERR_PHASE, ICON_FLASH, LCD_BYTES, PHASE_BYTES};
 use top_state::StateError;
 use top_state::file::{self, Directory};
 use top_time::civil::{Civil, CivilTime};
@@ -1301,6 +1301,7 @@ fn truncated_maple_dma_descriptors_do_not_consume_untransmitted_bytes() {
     assert_eq!(word(&machine, 0x2200), u32::MAX);
     assert_eq!(word(&machine, 0x2280), u32::MAX);
     assert_eq!(word(&machine, 0x2300).to_le_bytes(), [0xFB, 0x00, 0x01, 1]);
+    assert_eq!(word(&machine, 0x2304).to_le_bytes(), [0, 0, 0, ERR_PHASE]);
 
     let start = usize::from(block_num) * BLOCK_BYTES;
     assert!(

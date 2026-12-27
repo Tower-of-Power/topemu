@@ -207,10 +207,9 @@ const PHASE_END: u8 = WRITE_PHASES + 1;
 /// Block count as `u16` for bounds checks without casts.
 const BLOCKS_U16: u16 = 256;
 
-/// Valid error bits accumulated during `FT1` `BlockWrite` staging.
+/// Valid protocol error bits for `FT1` `BlockWrite` staging and `FileError`
+/// replies (excluding standalone `ERR_VERIFY`).
 const FT1_WRITE_ERR_MASK: u8 = ERR_PARTITION | ERR_PHASE | ERR_BLOCK | ERR_LENGTH;
-/// Valid error bits in an `FT1` `FileError` reply.
-const FT1_REPLY_ERR_MASK: u8 = FT1_WRITE_ERR_MASK | ERR_VERIFY;
 /// Valid error bits in an `FT2` `LcdError` reply.
 const FT2_ERR_MASK: u8 = ERR_PARTITION | ERR_PHASE | ERR_BLOCK | ERR_LENGTH;
 
@@ -594,7 +593,7 @@ impl State {
         let partial = (self.at / CERAMIC_TICK) % u64::from(CERAMIC_CYCLES_PER_SAMPLE);
         let accum_abs = u64::from(self.buzzer_accum.unsigned_abs());
         let sample_ok = if self.sample_active {
-            partial > 0 && accum_abs <= partial
+            partial > 0 && accum_abs <= partial && (partial > 1 || accum_abs == 1)
         } else {
             self.buzzer_accum == 0
         };
@@ -615,6 +614,7 @@ impl State {
         let write_ok = if self.write_active {
             let phase_and_block_ok = if self.expected_phase == 0 {
                 self.write_errors != 0
+                    && (self.write_block < BLOCKS_U16 || self.write_errors & ERR_BLOCK != 0)
             } else {
                 self.write_block < BLOCKS_U16
             };
@@ -718,8 +718,9 @@ fn last_reply_valid(kind: LastReplyKind, w0: u32, w1: u32) -> bool {
         }
         LastReplyKind::FileError => {
             w1 == 0
-                && u8::try_from(w0)
-                    .is_ok_and(|flags| flags != 0 && flags & !FT1_REPLY_ERR_MASK == 0)
+                && u8::try_from(w0).is_ok_and(|flags| {
+                    flags == ERR_VERIFY || (flags != 0 && flags & !FT1_WRITE_ERR_MASK == 0)
+                })
         }
         LastReplyKind::LcdError => {
             w1 == 0 && u8::try_from(w0).is_ok_and(|flags| flags != 0 && flags & !FT2_ERR_MASK == 0)
