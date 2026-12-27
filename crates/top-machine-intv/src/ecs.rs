@@ -19,11 +19,11 @@ pub(crate) const ECS_PATH: [u8; 4] = [5, 0, 0, 0];
 pub(crate) const PSG_PATH: [u8; 4] = [5, 1, 0, 0];
 pub(crate) const ECS_SCHEMA: Schema<Ecs> = Schema {
     tag: *b"IVEC",
-    version: 1,
+    version: 2,
     previous: None,
 };
 pub(crate) const ECS_WIRING: &[u8] =
-    b"ECS; 2:1 7:0 E:1, 2KiB RAM, AY-3-8917 at $00F0, two controllers, six equal channels";
+    b"ECS; 2:1 7:0 E:1, 2KiB RAM, AY-3-8917 at $00F0, controllers or keyboards, six equal channels";
 
 /// Each segment must independently match its assigned digest and length.
 /// The order in which the user supplies them does not matter.
@@ -98,7 +98,7 @@ impl EcsUnit {
         match self.unit.region(address)? {
             Region::Psg(offset) => Some(read_sound(
                 &mut { self.sound },
-                self.unit.controllers,
+                self.unit.pins(self.sound.registers()),
                 offset,
             )),
             Region::Ram(offset) => self.ram.get(offset).map(u16::from),
@@ -108,7 +108,8 @@ impl EcsUnit {
 
     pub(crate) fn read(&mut self, address: u16, rom: Option<&[u16]>) -> Option<u16> {
         if let Some(Region::Psg(offset)) = self.unit.region(address) {
-            return Some(read_sound(&mut self.sound, self.unit.controllers, offset));
+            let pins = self.unit.pins(self.sound.registers());
+            return Some(read_sound(&mut self.sound, pins, offset));
         }
         self.peek(address, rom)
     }

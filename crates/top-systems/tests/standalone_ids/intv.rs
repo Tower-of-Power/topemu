@@ -37,8 +37,8 @@ fn intv_optional_units_preserve_existing_launch_identities() {
         [
             (1, 0x9519_035c_96cf_5a39_2e7e_6ee7_29a8_7c6e),
             (2, 0x4257_b7e0_45da_4d08_77ae_23e8_d464_68b7),
-            (3, 0xe134_9148_b782_4c7e_2914_58d6_ba59_d9ca),
-            (3, 0xb3e2_0087_07fd_00ae_a914_4e67_debd_5139),
+            (4, 0xaea7_b223_6f6b_1366_a9f0_473c_44fc_486e),
+            (4, 0x26bc_97ff_ef60_7a6d_3565_ca1c_3bfe_dc6f),
         ]
     );
 }

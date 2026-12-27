@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Intellivision host session: one field per frame, up to four controllers and
-//! state files at a cut (ADR-0045, ADR-0050).
+//! Intellivision host session: one field per frame, hand controllers,
+//! optional ECS keyboards and state files at a cut (ADR-0045, ADR-0050).
 //!
 //! The first field after power-on is short, because a field ends below the
 //! picture and the console starts at the interrupt (`top-machine-intv` note
@@ -34,6 +34,7 @@ use crate::{
 };
 
 mod debug;
+mod ecs_keys;
 mod input;
 mod keys;
 mod saves;
@@ -43,7 +44,8 @@ mod stic_view;
 #[cfg(test)]
 mod tests;
 
-pub use input::{DISC_POSITIONS, HAND, INTV_HAND};
+pub use ecs_keys::{COMPUTER_KEYS, MUSIC_KEYS};
+pub use input::{DISC_POSITIONS, HAND, INTV_COMPUTER, INTV_HAND, INTV_MUSIC};
 pub use keys::KEYS;
 pub use saves::{JLP_FLASH_SAVE, SAVES};
 pub use top_core::intv::Units;
@@ -160,7 +162,7 @@ pub struct IntvSession {
     debugger: debug::Debugger,
     digests: Option<FrameDigests>,
     saves: SaveSet,
-    devices: Vec<PortDevice>,
+    devices: [PortDevice; 3],
     options: Vec<OptionDef>,
     info: CoreInfo,
 }

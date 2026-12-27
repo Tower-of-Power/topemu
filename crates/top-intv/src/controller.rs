@@ -48,6 +48,12 @@ pub const DISC_PATTERNS: [u8; 16] = [
 /// Number of disc directions.
 pub const DISC_DIRECTIONS: u8 = 16;
 
+/// The two controller sockets in AY port order, A then B.
+#[must_use]
+pub fn pins([left, right]: [Contacts; 2]) -> [u8; 2] {
+    [right.port(), left.port()]
+}
+
 /// The closed contacts of one hand controller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
 pub struct Contacts {

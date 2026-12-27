@@ -50,11 +50,11 @@ const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] =
     b"Intellivision CP1610/AY-3-8900/AY-3-8914; two hand controllers, cartridge slot";
 
-// Preserve the original and speech-only launches. The ECS introduces the
-// six-channel mix, even on a board that also has speech.
+// Preserve the original and speech-only launches. Revision 3 added ECS
+// sound and controllers. Revision 4 adds the two ECS keyboards.
 const fn epoch(voice: bool, ecs: bool) -> u16 {
     if ecs {
-        BEHAVIOUR_EPOCH + 2
+        BEHAVIOUR_EPOCH + 3
     } else if voice {
         BEHAVIOUR_EPOCH + 1
     } else {

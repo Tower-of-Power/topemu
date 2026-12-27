@@ -15,3 +15,5 @@
 49564a4c 1 9e7932cb043345d1
 # ECS page selectors and two hand controllers. The second PSG uses AY38.
 49564543 1 47e5c94b0b66181b
+# ECS socket selection and held keyboard contacts.
+49564543 2 78e775bd89361ee5

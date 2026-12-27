@@ -84,11 +84,11 @@
 //!     attached, keeping launches without it bit-identical.
 //! 12. **Debugger.** Module [`debug`] has the events and the stops.
 //! 13. **ECS.** The optional expansion answers before the cartridge, with
-//!     a second synchronous PSG, a pair of controllers, RAM and three ROM
-//!     windows (see `top_intv::ecs`). Its page latches and contacts are
-//!     `IVEC` at [5, 0, 0, 0], its RAM is block 1 there and the second
-//!     `AY38` is at [5, 1, 0, 0] (ADR-0050 §3). It can coexist with
-//!     Intellivoice and JLP.
+//!     a second synchronous PSG, two controllers or one keyboard, RAM and
+//!     three ROM windows (see `top_intv::ecs`). Its page latches, device
+//!     and contacts are `IVEC` v2 at [5, 0, 0, 0]. Its RAM is block 1
+//!     there and the second `AY38` is at [5, 1, 0, 0] (ADR-0050 §3).
+//!     It can coexist with Intellivoice and JLP.
 //!
 //! ## Provenance
 //!
@@ -130,7 +130,7 @@ pub use top_intv::{
         MapDescription,
     },
     controller::{Action, Contacts, Key},
-    ecs::{PSG_BASE as ECS_PSG_BASE, ROM_WORDS as ECS_ROM_WORDS},
+    ecs::{EcsInput, PSG_BASE as ECS_PSG_BASE, ROM_WORDS as ECS_ROM_WORDS},
     jlp,
     profile::{
         BoardProfile, FIRMWARE, FirmwareIdentity, FirmwareRole, LaunchError, Model, VideoStandard,
@@ -141,5 +141,5 @@ pub use top_stic as stic;
 pub use voice::{Voice, speech_rom_from_images};
 
 /// Base revision of the machine's timing and behaviour. The Intellivoice
-/// configuration adds the speech clock edge. ECS launches use revision 3.
+/// configuration adds the speech clock edge. ECS launches use revision 4.
 pub const BEHAVIOUR_EPOCH: u16 = 1;
