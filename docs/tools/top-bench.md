@@ -213,6 +213,82 @@ time). These headless scenes give no reason to add a Play path. Reconsider
 Play if a representative add-on or desktop workload exceeds the budget on a
 target host.
 
+## FM Towns Marty
+
+`marty` runs a synthetic 256 KiB System ROM on the standard 2 MiB FM Towns
+Marty console (`Model::Console`, `Enhancements::STOCK`). It needs no retail
+firmware, disc image or floppy image.
+
+The reset stub switches the 16 MHz 80386SX into 32-bit flat protected mode,
+copies the program into Main RAM (`01_0000h`), and drives all major
+subsystems simultaneously:
+
+- **CRTC two-layer video:** 15 kHz 256 × 240 active scanout (`HST = 1819`,
+  1,820 clocks/line at 315/11 MHz) compositing a 4-bit Layer 0 repeating
+  16-pixel vertical stripe pattern (scrolling `FA0` one unit per field) behind
+  a 16-bit Layer 1 sprite page.
+- **Sprite engine:** 64 non-overlapping 16 × 16 sprites (`entries 960..1024`)
+  alternating 4-bit colour-table and direct 16-bit `FLIP_X` patterns, with
+  double-buffered half clears and flips every field, global X offset updates
+  and live Sprite RAM attribute toggles.
+- **FM and PCM sound:** YM3438 sustained 4-operator Algorithm 4 FM synthesis
+  with per-field F-num modulation plus RF5C68 stereo two-channel PCM
+  (651 Hz left-heavy and 977 Hz right-heavy), mixed through the board gates
+  and filters to 48 kHz stereo output.
+- **Active 386SX main loop:** continuous 16-dword Main RAM ALU slices and
+  free-running microsecond counter (`0026h`) polls between vertical sync
+  pulses (`FDA0h` bit 0); the processor never halts.
+
+```sh
+taskset -c 3 target/release/top-bench marty --warmup 120 --fields 600 --json marty.json
+taskset -c 3 target/release/top-bench marty --warmup 120 --fields 600 --compare marty.json --json marty-repeat.json
+```
+
+Each Exact row measures one pass through `MartySession` with 256 × 240
+software video and 48 kHz stereo PCM (800.8 frames per field). Each
+television field spans 262.5 lines, or 576,576,000 ticks at
+34,560,000,000 Hz (exact `1001/60,000` s = 16.683 ms/field; 600 fields =
+345,945,600,000 ticks or 10.01 emulated seconds). The report records the
+synthetic System ROM SHA-1 in both `sha1` and `firmware_sha1`, counts
+elapsed ticks as work and hashes the machine at the last measured cut,
+outside the timed interval.
+
+Divide the nominal field budget (16.683 ms) by `plain_ms_per_field` for the
+multiple of real time. Divide the row's `host_instructions` by `fields` for
+instructions per field. `--wall-only` skips the hardware counters that
+`--compare` needs.
+
+### PERF1 results and Play decision
+
+On 2026-12-27 Shiki ran the commands above in sequence on logical CPU 3 of
+an Intel N100, with Linux 7.3.10-6-omarchy x86-64 and rustc 1.98.1. The
+locked release build used commit `242599605` (synthetic System ROM SHA-1
+`3c17fa57c80a16d014dd4c9d3e36f97f6bcd7b15`). Each 600-field measured window
+covered 345,945,600,000 ticks (10.01 emulated seconds at 34,560,000,000 Hz,
+nominal field budget 16.683 ms).
+
+| Workload | Run | ms/field | × real time | Host instructions/field | Host instr/emu s |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `marty` | Baseline | 15.9067 | 1.05 | 184,979,139 | 11,087,660,671 |
+| `marty` | Repeat | 16.2259 | 1.03 | 184,978,961 | 11,087,650,002 |
+
+The repeat passed `--compare` at the default 3% threshold (`-0.000096%`
+instruction delta) and matched the baseline's final state hash,
+`f8c7f6e0a943fa92` (`17926568286544460434`).
+
+**Build a Play profile (`PLAY1` / `PLAY2`), keeping Exact as the reference
+engine.** Even headlessly with a 256 × 240 15 kHz scene and no CD-ROM DMA
+or desktop presentation overhead, Exact consumed 95.3%–97.3% of the
+16.683 ms field budget on Intel N100 (1.03×–1.05× real time, leaving only
+0.46–0.78 ms/field of margin). That leaves no headroom for desktop video
+presentation, audio pacing, 640 × 480 high-rate modes, CD-ROM transfers, or
+heavier retail titles. `PLAY1` (predecoded 386SX blocks) and `PLAY2` (line
+renderer with fallback to Exact) are justified for Milestone 5 under
+`docs/process/FAST-PATHS.md`: derived from the Exact model, guarded, and
+tested against Exact before being offered. Exact remains the reference
+engine and the required profile for Hardcore, Ranked, and Verify integrity
+claims.
+
 ## Neo Geo Pocket
 
 `top-bench ngpc` and `top-bench ngp` run the synthetic Pocket fixture on the Color and monochrome boards (ADR-0019). They go through `NgpSession::run_frame` with video and PCM delivery, as the desktop does, and use the same protocol, report layout, `--json`, `--compare` and `--threshold` as the Mega Drive rows. Two things differ. Each pass boots a fresh machine and warms it up, instead of restoring a saved slot, so the plain, instruction-counted and timed passes cover the same interval. The field is the Pocket's: the cut at each entry into line 152, 199 lines of 1,030 ticks at the 12.288 MHz board grid. The report's `vdp_columns` is `0` and `firmware_sha1` is the SHA-1 of the synthetic BIOS image.
