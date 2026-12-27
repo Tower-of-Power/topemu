@@ -50,6 +50,14 @@ pub struct Texture {
     pub modulated: bool,
 }
 
+impl Texture {
+    /// Only the first bank has a chip on retail boards (note 18).
+    pub(crate) fn mapped(&self) -> bool {
+        self.page.1 < crate::HEIGHT as u32
+            && (self.depth == Depth::Direct || self.palette.1 < crate::HEIGHT as u32)
+    }
+}
+
 /// How a pixel mixes with the one below it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Blend {

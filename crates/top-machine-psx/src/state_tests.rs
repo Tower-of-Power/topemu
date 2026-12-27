@@ -96,6 +96,40 @@ fn the_launch_is_part_of_the_identity() {
 }
 
 #[test]
+fn the_gpu_revision_is_bound_even_when_board_and_region_match() {
+    use crate::GpuGeneration;
+
+    let build = |gpu| {
+        let profile = ConsoleProfile {
+            gpu,
+            ..ConsoleProfile::new(Board::Pu8Early, ConsoleRegion::Japan)
+        };
+        Machine::new(
+            profile,
+            vec![0; FIRMWARE_LEN as usize].into(),
+            DiscSet::default(),
+        )
+        .unwrap()
+    };
+    let mut early = build(GpuGeneration::Early);
+    let mut later = build(GpuGeneration::Later);
+    assert_ne!(early.identity().fingerprint, later.identity().fingerprint);
+    assert!(Machine::validate(&early.scalars(), &later.params).is_err());
+    assert!(Machine::validate(&later.scalars(), &early.params).is_err());
+    for (machine, revision) in [(&mut early, 0), (&mut later, 2)] {
+        machine.params.with_file_identity(|id| {
+            let field = id.fields.iter().find(|f| f.name == "GPU revision").unwrap();
+            assert_eq!(field.bytes, &[revision]);
+        });
+        machine.reset();
+        assert_eq!(machine.board().gpu().generation() as u8, revision);
+        let cold = machine.switched_on();
+        assert_eq!(cold.board().gpu().generation() as u8, revision);
+        assert_eq!(machine.identity().fingerprint, cold.identity().fingerprint);
+    }
+}
+
+#[test]
 fn the_discs_are_part_of_the_identity() {
     let fingerprint = |discs: Vec<CdMedia>| {
         let profile = ConsoleProfile::new(Board::Pu18, ConsoleRegion::Japan);

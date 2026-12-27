@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sony PlayStation graphics chip (GPU).
+//! Sony PlayStation graphics chip (CXD8514Q and CXD8561 family).
 //!
 //! # Used in
 //!
-//! - The first Sony PlayStation, every console model, in two generations:
-//!   the 160-pin chip of the first boards and the later 208-pin chip
-//!   ([`Generation`]).
+//! - GPU-0 (160 pins, dual-port VRAM) on PU-7 and early PU-8 boards.
+//! - GPU-2 (208 pins, DRAM) from late PU-8 through PSone. Both expose
+//!   1 MiB on retail boards. The arcade prototype is outside this model \[7].
 //!
 //! # Overview
 //!
@@ -71,7 +71,7 @@
 //! | `06` | horizontal range: 11..0 first, 23..12 last, in video clocks |
 //! | `07` | vertical range: 9..0 first, 19..10 last, in lines |
 //! | `08` | display mode, see [`Gpu::read_status`] |
-//! | `09` | later chip, bit 0: 2 MiB addressing; stored only |
+//! | `09` | later chip, bit 0: enable the second video memory chip select |
 //! | `10`..`1f` | latch an environment register for port 0 reads |
 //!
 //! Status:
@@ -112,8 +112,11 @@
 //!    9..4 and the width is rounded up after the cut to 10 bits. A width or
 //!    height of zero fills nothing. The colour loses the lower three bits
 //!    of each part, the mask bit is written as zero and the mask settings
-//!    are ignored. The early chip has a defect when x bits 3..0 are all
-//!    ones; it is not modelled (U-4522).
+//!    are ignored. On GPU-0 only, if the original x ends in hexadecimal F,
+//!    odd columns land normally and even columns land 16 pixels to the
+//!    right. This reproduces the two published 32 by 4 fills \[7]. Applying
+//!    the same displacement at other widths and across the right edge is
+//!    inferred (U-4527).
 //! 6. **Copies.** Positions are cut to 1024 x 512. Size zero means 1024 or
 //!    512. The mask settings act on both kinds of write. A copy from the
 //!    CPU with an odd pixel count ends in a half word that is ignored; one
@@ -129,8 +132,9 @@
 //!    both are clear during a copy to the CPU is a `choice` (U-4521).
 //! 10. **Register read.** Index 2 to 5 latches `e2` to `e5`, without the
 //!     command byte. The later chip gives its version, 2, for index 7 and
-//!     zero for index 8. Other indices keep the old value. The early chip
-//!     uses three index bits, the later one four.
+//!     zero for index 8. The early chip leaves the latch alone for index 7,
+//!     even if it already holds a nonzero value. Other unimplemented indices
+//!     also keep the old value. GPU-0 uses three index bits, GPU-2 four \[7].
 //! 11. A display reset does not change the 2 MiB setting.
 //!
 //! ## Drawing
@@ -172,15 +176,22 @@
 //! 18. **Texture.** Coordinates pass the texture window, then address the
 //!     page. Four- and eight-bit texels are an index into the palette. The
 //!     value zero is not drawn at all. Reads wrap at the edges of video
-//!     memory. See note 28 for the cache.
+//!     memory. GPU-0 takes nine palette row bits. GPU-2 takes ten and
+//!     normally wraps at 512. With GP1(09).0 set, page bit 11 selects an
+//!     unwired bank on retail boards and the texture disappears \[7].
+//!     Treating a high palette row the same way and charging no reads for
+//!     absent textures are choices (U-4528). See note 28 for the cache.
 //! 19. **Modulation.** The later chip computes `colour * texel / 16`, the
 //!     early one `(colour / 8) * texel / 2`, both on an 8-bit scale, with
-//!     colour `0x80` as one. The texel keeps its bit 15.
+//!     colour `0x80` as one. GPU-0 drops the three low colour bits after
+//!     interpolation and before multiplication. Dither still applies \[7].
+//!     The texel keeps its bit 15.
 //! 20. **Semi-transparency** works on 5-bit parts: `B/2 + F/2`, `B + F`,
 //!     `B - F` or `B + F/4`, limited to 0..31. The first is half of the sum
 //!     and the last drops the remainder of the quarter
 //!     (`single-source (Mednafen)`). A textured pixel mixes only if bit 15
-//!     of its texel is set.
+//!     of its texel is set. Both revisions use these rules after modulation
+//!     and dithering. No separate GPU-0 blend equation is documented \[7].
 //! 21. **Dither.** An offset by line and column modulo 4 is added to the
 //!     8-bit parts, which are limited to 0..255 and cut to five bits. It
 //!     applies to shaded or modulated polygons and to all lines, never to
@@ -244,6 +255,8 @@
 //! - U-4524: contents of the texture cache after video memory changed.
 //! - U-4525: textured rectangles with an odd first u.
 //! - U-4526: how a 15-bit colour reaches the 24-bit output.
+//! - U-4527: GPU-0 fill displacement at other widths and the right edge.
+//! - U-4528: GPU-2 palette and cache behaviour with the second bank selected.
 //!
 //! # References
 //!
@@ -263,6 +276,11 @@
 //!    `gpu_raster.h:412-440,475-499`. Setup figures are estimates.
 //! 6. Same revision, `gpu_common.h:506-529,603-639` and
 //!    `gpu_raster.h:162-183,222-265,497,576,630`. Confidence: medium.
+//! 7. psx-spx, [GPU Versions](https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-versions),
+//!    including the shaded texture and fill examples. Also "Clut Attribute",
+//!    GP0(E1h), GP1(09h), GP1(10h) and "Semi-transparency" in \[1].
+//!    High confidence for register widths and the illustrated fills, medium
+//!    for modulation and retail chip selection.
 
 #![no_std]
 #![forbid(unsafe_code)]

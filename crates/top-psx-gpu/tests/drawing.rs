@@ -322,6 +322,71 @@ fn modulation_differs_between_the_generations() {
 }
 
 #[test]
+fn shaded_polygons_reduce_colour_before_applying_the_page_blend_mode() {
+    // Red interpolates from 64 to 92 in four columns. At x=1 the
+    // multiplier is 71, giving 10 on GPU-0 and 11 on GPU-2. Only this
+    // texel mixes with the destination red of 13. At x=2 it is 78.
+    for (generation, mixed, opaque, high) in [
+        (Generation::Early, [11, 23, 3, 15], 11, 0),
+        (Generation::Later, [12, 24, 2, 15], 12, 0x3800),
+    ] {
+        let mut screen = Screen::new(generation);
+        screen.set(65, 0, 0x8015);
+        screen.set(66, 0, 0x0015);
+        for (mode, expected) in (0..4).zip(mixed) {
+            screen.send(&[0x6000_0068, 0, at(4, 1), 0xe100_3000]);
+            let page = 0x0901 | mode << 5;
+            screen.send(&[
+                0x3600_0040,
+                at(0, 0),
+                0,
+                92,
+                at(4, 0),
+                page << 16 | 4,
+                64,
+                at(0, 2),
+                0,
+            ]);
+            assert_eq!(
+                [0, 1, 2, 3].map(|x| screen.at(x, 0)),
+                [13, 0x8000 | expected, opaque, 13],
+                "{generation:?} {mode}"
+            );
+            assert_eq!(screen.gpu.environment().draw_mode, high | 0x101 | mode << 5);
+        }
+    }
+}
+
+#[test]
+fn only_the_later_chip_can_select_the_unwired_texture_bank() {
+    for generation in [Generation::Early, Generation::Later] {
+        let mut screen = Screen::new(generation);
+        screen.set(64, 0, 1);
+        screen.set(32, 0, 0x1234);
+        screen.set(33, 0, 0x4321);
+        for (y, enable) in [(1, 0), (2, 1), (3, 0)] {
+            screen.gpu.write_port1(0x0900_0000 | enable);
+            // Direct colour ignores the palette, including its high bit.
+            // The high page wraps unless GP1(09) enables the other bank.
+            let palette = 0x8002_0000;
+            screen.send(&[0xe100_0101, 0x6d00_0000, at(0, y), palette]);
+            screen.send(&[0xe100_0901, 0x6d00_0000, at(1, y), 0]);
+            // A missing indexed page must not even draw palette entry 0.
+            screen.send(&[0xe100_0801, 0x6d00_0000, at(2, y), 2 << 16]);
+            screen.send(&[0xe100_0001, 0x6d00_0000, at(3, y), palette]);
+            let unbacked = generation == Generation::Later && enable == 1;
+            assert_eq!(screen.gpu.display().large_memory, unbacked);
+            let expected = if unbacked {
+                [1, 0, 0, 0]
+            } else {
+                [1, 1, 0x4321, 0x4321]
+            };
+            assert_eq!([0, 1, 2, 3].map(|x| screen.at(x, y as usize)), expected);
+        }
+    }
+}
+
+#[test]
 fn mixing_rules() {
     let (old, new) = (0x7c0a, 0x0013);
     for (mode, expected) in [(0, 0x3c0e), (1, 0x7c1d), (2, 0x7c00), (3, 0x7c0e)] {
@@ -356,16 +421,17 @@ fn the_mask_settings_apply_to_drawing() {
 
 #[test]
 fn rectangles_flip_on_the_later_chip() {
-    for (generation, expected) in [
-        (Generation::Later, [8, 7, 6, 5]),
-        (Generation::Early, [7, 8, 9, 10]),
+    for (generation, first, second) in [
+        (Generation::Later, [24, 23, 22, 21], [8, 7, 6, 5]),
+        (Generation::Early, [23, 24, 25, 26], [39, 40, 41, 42]),
     ] {
         let mut screen = Screen::new(generation);
-        for u in 0..16 {
-            screen.set(64 + u, 0, u as u16 + 1);
+        for i in 0..48 {
+            screen.set(64 + i % 16, i / 16, i as u16 + 1);
         }
-        screen.send(&[0xe100_1101, 0x65ff_ffff, at(0, 9), 6, at(4, 1)]);
-        assert_eq!([0, 1, 2, 3].map(|x| screen.at(x, 9)), expected);
+        screen.send(&[0xe100_3101, 0x65ff_ffff, at(0, 9), 0x0106, at(4, 2)]);
+        assert_eq!([0, 1, 2, 3].map(|x| screen.at(x, 9)), first);
+        assert_eq!([0, 1, 2, 3].map(|x| screen.at(x, 10)), second);
     }
 }
 

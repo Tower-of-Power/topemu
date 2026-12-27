@@ -324,6 +324,58 @@ fn texture_window_and_page() {
 }
 
 #[test]
+fn early_fill_displaces_only_even_columns_at_the_last_x_in_a_group() {
+    // Each bit represents a pixel, with x=0 at the low end. The first
+    // and last groups in the GPU-0 example have opposite parity.
+    for (generation, x, footprint) in [
+        (Generation::Early, 14, 0x0000_ffff_ffff_u64),
+        (Generation::Early, 15, 0x5555_ffff_aaaa),
+        (Generation::Early, 31, 0x5555_ffff_aaaa_0000),
+        (Generation::Later, 15, 0x0000_ffff_ffff),
+        (Generation::Later, 31, 0xffff_ffff_0000),
+    ] {
+        let (mut gpu, mut vram) = (Gpu::new(generation), memory());
+        send(
+            &mut gpu,
+            &mut vram,
+            &[0xe600_0003, 0x0200_00f8, x, 0x0004_0020],
+        );
+        for y in 0..4 {
+            for column in 0..64 {
+                let expected = 31 * u16::from(footprint & (1 << column) != 0);
+                assert_eq!(
+                    vram.get(at(column, y)),
+                    expected,
+                    "{generation:?} {x} {column}"
+                );
+            }
+        }
+        assert_eq!(vram.iter().filter(|&p| p != 0).count(), 128);
+    }
+}
+
+#[test]
+fn an_unfinished_early_fill_keeps_its_revision_and_wraps_within_the_row() {
+    let (mut early, mut vram) = (Gpu::new(Generation::Early), memory());
+    send(&mut early, &mut vram, &[0x0200_00ff, 0x01ff_03ff]);
+    let mut other = later();
+    let before = *other.state();
+    assert!(other.restore(early.state()).is_err());
+    assert_eq!(other.state(), &before);
+
+    let mut resumed = Gpu::new(Generation::Early);
+    resumed.restore(early.state()).unwrap();
+    // Width 1 rounds to 16. The displaced half wraps to x=0..14.
+    send(&mut resumed, &mut vram, &[0x0001_0001]);
+    for x in 0..16 {
+        let (low, high) = if x % 2 == 0 { (31, 0) } else { (0, 31) };
+        assert_eq!(vram.get(at(x, 511)), low);
+        assert_eq!(vram.get(at(1008 + x, 511)), high);
+    }
+    assert_eq!(vram.iter().filter(|&p| p != 0).count(), 16);
+}
+
+#[test]
 fn fill_alignment() {
     let (mut gpu, mut vram) = (later(), memory());
     // The mask settings are ignored.
@@ -515,6 +567,36 @@ struct Bytes(Vec<u8>);
 impl Put for Bytes {
     fn put(&mut self, bytes: &[u8]) {
         self.0.extend_from_slice(bytes);
+    }
+}
+
+#[test]
+fn an_early_state_rejects_later_register_bits_even_with_a_matching_tag() {
+    let mut early = Gpu::new(Generation::Early);
+    let before = *early.state();
+    for word in [
+        0xe100_0800,
+        0xe100_3000,
+        0xe308_0000,
+        0xe408_0000,
+        0x0900_0001,
+    ] {
+        let mut gpu = later();
+        if word == 0x0900_0001 {
+            gpu.write_port1(word);
+        } else {
+            send(&mut gpu, &mut memory(), &[word]);
+        }
+        let mut bytes = Bytes(Vec::new());
+        gpu.state().put(&mut bytes);
+        // Field 18 is the final byte in the positional encoding.
+        let tag = bytes.0.last_mut().unwrap();
+        assert_eq!(*tag, 2);
+        *tag = 0;
+        let mut forged = State::default();
+        forged.get(&mut bytes.0.as_slice()).unwrap();
+        assert!(early.restore(&forged).is_err(), "{word:x}");
+        assert_eq!(early.state(), &before);
     }
 }
 
