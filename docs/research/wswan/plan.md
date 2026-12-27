@@ -26,7 +26,7 @@ split into one issue per crate; its numbers come with the integration ADR.
 | D10 | The picture leaves the core as panel-neutral values (4-bit shade or 12-bit colour). Panel tint, STN persistence and the icon segments are presentation: the icons are reported as status, never drawn into the picture. | Baking a panel look into the frame. |
 | D11 | Sound is produced at the native 24 000 Hz from the exact divider chain. Both outputs are modelled: speaker (mono, 8-bit, shifted) and headphones (stereo, 16-bit, with Hyper Voice). The headphone output is the default; the speaker is a machine option. | Speaker only: stereo and Hyper Voice would never be heard. |
 | D12 | Keep Exact as the only profile. Both [PERF1 workloads](../../tools/top-bench.md#wonderswan) ran above 15× real time on an Intel N100. | Adding a Play profile without a measured need. |
-| D13 | The serial port is a connection: link cable between two machines on the bench (ADR-0040); the infrared and network adapters are researched later. | A private link implementation. |
+| D13 | The serial port is a connection: link cable between two machines on the bench (ADR-0040); the infrared, network, sonar and robot accessories are documented in [accessories.md](accessories.md) (`ACC1`). | A private link implementation. |
 | D14 | The internal EEPROM (owner data, settings, counters) is console storage shared by all games of one model; the cartridge EEPROM, save RAM and clock are cartridge storage. | Per-game internal EEPROM: games read the owner's name and exchange data through it. |
 | D15 | Real-time clock reads the session's deterministic clock source, like the other clock cartridges. | Host wall clock inside the core (forbidden). |
 | D16 | Unknowns never block: where the documentation is silent the code follows the reference emulator's behaviour as contract, records the unknown and names the test that would settle it. | Waiting for hardware measurements. |
@@ -106,7 +106,7 @@ one group can run in parallel once the group above is merged.
 | 42 | TEST1: run of the public test programs and general check | M | 35 |
 | 43 | PERF1: [Exact session costs and the Play decision](../../tools/top-bench.md#wonderswan) | S | 35 |
 | 44 | CART6: KARNAK and the Pocket Challenge V2 variant (optional) | M | 35 |
-| 45 | ACC1: research of the infrared, network, sonar and robot accessories (optional) | S | |
+| 45 | ACC1: [research of the infrared, network, sonar and robot accessories](accessories.md) (optional) | S | |
 
 ## 5. Execution profiles
 
