@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0081 — Gakken Compact Vision TV Boy standalone machine
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-27
-- Deciders: Owner or delegated architecture guardian after independent review
+- Deciders: Architecture guardian under the owner's delegation, 2026-12-27
 - Inputs: ADR-0003, ADR-0046 §2, ADR-0063, ADR-0076, [hardware survey](../research/tvboy/README.md), [plan](../research/tvboy/plan.md)
 
 ## Context
