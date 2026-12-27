@@ -918,6 +918,8 @@ impl NeoGeoSession {
         self.system.neogeo_controller()
     }
 
+    /// Board oscillator and device clocks. Use [`Self::field_ticks`] and
+    /// [`Self::field_rate`] for the active video standard.
     #[must_use]
     pub fn grid(&self) -> NeoGeoTimebase {
         self.system.neogeo_grid()

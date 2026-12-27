@@ -1150,9 +1150,8 @@ fn a_clock_event_is_admitted_recorded_and_replayed() {
     }
 }
 
-#[test]
-fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
-    let pal_sys = System::neogeo_boot_variant(
+fn synthetic_aes_pal_system() -> System<NeoGeo> {
+    System::neogeo_boot_variant(
         top_core::neogeo::BoardVariant::AesPal,
         synthetic_firmware_exec(Board::Aes),
         Some(synthetic_cartridge()),
@@ -1160,8 +1159,35 @@ fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
         &CardBoot::default(),
         NonZeroU64::MIN,
     )
-    .unwrap();
-    let mut pal = NeoGeoSession::from_neogeo_system(pal_sys);
+    .unwrap()
+}
+
+#[test]
+fn pal_rewind_captures_each_field_once_and_restores_adjacent_cuts() {
+    let mut pal = NeoGeoSession::from_neogeo_system(synthetic_aes_pal_system());
+    assert!(pal.configure_rewind(pal.positional_len() * 8, 8));
+    let mut hashes = Vec::new();
+    for field in 1..=3 {
+        assert_eq!(run_one_field(&mut pal).0, RunOutcome::FrameDone);
+        assert_eq!(pal.cut().edge, field * 7_667_712_000);
+        hashes.push(pal.state_hash().unwrap());
+        assert!(pal.capture_rewind().unwrap().is_some());
+        assert!(pal.capture_rewind().unwrap().is_none());
+    }
+    assert_eq!(pal.rewind_available(), 2);
+    for index in [1, 0] {
+        pal.rewind(1).unwrap();
+        assert_eq!(pal.rewind_available(), index);
+        assert_eq!(pal.state_hash().unwrap(), hashes[index]);
+        assert_eq!(pal.retained_picture().unwrap().height, 256);
+    }
+    assert_eq!(run_one_field(&mut pal).0, RunOutcome::FrameDone);
+    assert_eq!(pal.state_hash().unwrap(), hashes[1]);
+}
+
+#[test]
+fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
+    let mut pal = NeoGeoSession::from_neogeo_system(synthetic_aes_pal_system());
     assert_eq!(pal.tv_standard(), TvStandard::Pal);
     assert_eq!(pal.field_ticks(), 7_667_712_000);
     assert_eq!(pal.field_rate(), (8_055_943, 159_744));
@@ -1225,17 +1251,8 @@ fn unqualified_aes_pal_refuses_all_claims_and_preserves_specific_bios_reasons() 
             DIAGNOSTIC_CLAIM_REFUSAL,
         ),
     ] {
-        let system = System::neogeo_boot_variant(
-            top_core::neogeo::BoardVariant::AesPal,
-            synthetic_firmware_exec(Board::Aes),
-            Some(synthetic_cartridge()),
-            &CabinetBoot::default(),
-            &CardBoot::default(),
-            NonZeroU64::MIN,
-        )
-        .unwrap();
         let mut session = NeoGeoSession::from_neogeo_system_with_saves(
-            system,
+            synthetic_aes_pal_system(),
             None,
             None,
             None,
@@ -1243,6 +1260,12 @@ fn unqualified_aes_pal_refuses_all_claims_and_preserves_specific_bios_reasons() 
         );
         assert_eq!(session.resolved_settings().firmware_class, class);
         assert_eq!(session.replay_identity().firmware_class, class);
+        assert!(
+            session
+                .integrity()
+                .options
+                .contains(&("neogeo_firmware_class".into(), class.as_str().into()))
+        );
         for claim in [
             IntegrityClaim::Hardcore,
             IntegrityClaim::Ranked,

@@ -496,7 +496,7 @@ impl crate::NeoGeoSession {
     /// Refuses a provisional or invalid checkpoint.
     pub fn capture_rewind(&mut self) -> Result<Option<RewindCapture>, StateError> {
         let cut = self.cut();
-        let field = self.grid().field();
+        let field = self.field_ticks();
         let Some(history) = &mut self.states.rewind else {
             return Ok(None);
         };
