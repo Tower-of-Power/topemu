@@ -120,3 +120,5 @@
 53483220 8 7a4724cc43d78a72
 # CD32 Alice programmed beam, Paula DMA, strobe history and light pen (ADR-0057).
 414c4943 2 4a4fba598f9bc843
+# ARM1136 standalone CPU and local exclusive monitor (ADR-0072 §8).
+41525636 1 867a007e366ba7ea

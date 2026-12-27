@@ -12,7 +12,7 @@
 
 use super::decode::{Added, lookup_arm};
 use super::{bits, mul, psr, sat, simd};
-use crate::bus::{Bus, Kind};
+use crate::bus::{Bus, CostClass, Kind};
 use crate::coprocessor::CoprocessorCall;
 use crate::cpu::{ArmCore, BIT_F, BIT_I, BIT_T, Mode};
 use crate::level::{Arch, Level};
@@ -57,7 +57,9 @@ impl<L: Level> ArmCore<L> {
             Added::MulHalf => self.mul_half(bus, op),
             Added::Double if op & (1 << 12) == 0 => self.double(bus, op),
             Added::CoprocessorPair => self.coprocessor_pair(bus, op),
+            Added::Exclusive => self.exclusive(bus, op),
             Added::Umaal => {
+                self.record_cost(CostClass::LongMultiply);
                 let (rd_hi, rd_lo) = (field(op, 16), field(op, 12));
                 let (rm, rs) = (self.state.r[field(op, 0)], self.state.r[field(op, 8)]);
                 let (lo, hi) = bits::umaal(rm, rs, self.state.r[rd_lo], self.state.r[rd_hi]);
@@ -98,8 +100,7 @@ impl<L: Level> ArmCore<L> {
                 self.advance(bus, Kind::S);
                 self.write_pc_or_reg(bus, rd, value);
             }
-            // What is left is a reserved field, `Added::Exclusive` (step 6 of ADR-0072), or
-            // `Added::CoprocessorMemory` (undefined per ADR-0072 §3 C3).
+            // Reserved fields and coprocessor memory (undefined per ADR-0072 §3 C3).
             _ => self.undefined(bus),
         }
     }
@@ -119,6 +120,11 @@ impl<L: Level> ArmCore<L> {
             Some(Added::Preload) => self.advance(bus, Kind::S),
             Some(Added::Coprocessor) => self.arm_coprocessor(bus, op),
             Some(Added::CoprocessorPair) => self.coprocessor_pair(bus, op),
+            // Only CLREX has an unconditional exclusive row, starting at ARMv6K.
+            Some(Added::Exclusive) => {
+                self.clear_monitor();
+                self.advance(bus, Kind::S);
+            }
             Some(Added::Endian) => {
                 self.advance(bus, Kind::S);
                 self.set_flag(psr::E, op & (1 << 9) != 0);
@@ -235,11 +241,13 @@ impl<L: Level> ArmCore<L> {
         let swap = op & (1 << 5) != 0;
         self.advance(bus, Kind::S);
         if long {
+            self.record_cost(CostClass::LongMultiply);
             let (lo, hi) =
                 mul::smlald(rm, rs, (self.state.r[ra], self.state.r[rd]), swap, subtract);
             self.write_pc_or_reg(bus, ra, lo);
             self.write_pc_or_reg(bus, rd, hi);
         } else {
+            self.record_cost(CostClass::Multiply);
             let acc = if ra == 15 { 0 } else { self.state.r[ra] };
             let (value, q) = mul::smlad(rm, rs, acc, swap, subtract);
             self.saturated(q);
@@ -249,6 +257,7 @@ impl<L: Level> ArmCore<L> {
 
     /// Most-significant-word multiplies (`SMMUL`, `SMMLA`, `SMMLS`).
     fn mul_high<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        self.record_cost(CostClass::Multiply);
         let (rd, ra) = (field(op, 16), field(op, 12));
         let (rm, rs) = (self.state.r[field(op, 0)], self.state.r[field(op, 8)]);
         let subtract = op & (1 << 6) != 0;
@@ -301,6 +310,7 @@ impl<L: Level> ArmCore<L> {
                 return;
             }
             let (addr, final_base) = pair_addrs(base);
+            self.record_block_cost(2);
             let pc = self.read_word_data(bus, Kind::N, addr);
             let new_cpsr = self.read_word_data(bus, Kind::S, addr.wrapping_add(4));
             if writeback {
@@ -315,6 +325,7 @@ impl<L: Level> ArmCore<L> {
                 return;
             }
             if let (Some(target_mode), Some(spsr)) = (Mode::from_bits(op & 0x1F), self.spsr()) {
+                self.record_block_cost(2);
                 let base = self.reg_in(target_mode, 13);
                 let (addr, final_base) = pair_addrs(base);
                 let lr = self.state.r[14];
@@ -329,6 +340,7 @@ impl<L: Level> ArmCore<L> {
 
     /// The signed multiplies on halfwords. Bit 5 is `x` and bit 6 is `y`.
     fn mul_half<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        self.record_cost(CostClass::Multiply);
         let (rd, rn) = (field(op, 16), field(op, 12));
         let (rm, rs) = (self.state.r[field(op, 0)], self.state.r[field(op, 8)]);
         let acc = self.state.r[rn];
@@ -339,6 +351,7 @@ impl<L: Level> ArmCore<L> {
             (1, false) => mul::smlaw_y(rm, rs, y, acc),
             (1, true) => (mul::smulw_y(rm, rs, y), false),
             (2, _) => {
+                self.record_cost(CostClass::LongMultiply);
                 let (lo, hi) = mul::smlal_xy(rm, x, rs, y, (acc, self.state.r[rd]));
                 self.write_pc_or_reg(bus, rn, lo);
                 (hi, false)
@@ -370,6 +383,7 @@ impl<L: Level> ArmCore<L> {
         let addr = if pre { moved } else { base };
         let next = addr.wrapping_add(4);
         if op & (1 << 5) == 0 {
+            self.record_cost(CostClass::Load);
             self.advance(bus, Kind::S);
             let low = self.read_word_data(bus, Kind::N, addr);
             let high = self.read_word_data(bus, Kind::S, next);
@@ -379,6 +393,7 @@ impl<L: Level> ArmCore<L> {
             self.state.r[rd] = low;
             self.write_pc_or_reg(bus, rd + 1, high);
         } else {
+            self.record_cost(CostClass::Store);
             let (low, high) = (self.state.r[rd], self.state.r[rd + 1]);
             self.advance(bus, Kind::N);
             self.write_word_data(bus, Kind::N, addr, low);
@@ -404,6 +419,7 @@ impl<L: Level> ArmCore<L> {
             self.undefined(bus);
             return;
         };
+        self.record_cost(CostClass::Coprocessor);
         self.advance(bus, Kind::S);
         if call.is_read() {
             self.write_pc_or_reg(bus, rd, low);
