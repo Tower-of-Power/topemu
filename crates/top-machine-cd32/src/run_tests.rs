@@ -136,7 +136,7 @@ fn logical_write_resumes_in_chip_ram_and_rotates_through_extend() {
         0x0A98, 0xFFFF, 0xFFFF, // EORI.L #$FFFFFFFF,(A0)+
         0xE5E0, // ROXL.W -(A0)
         0x42C1, // MOVE CCR,D1
-        0xE290, // ROXR.L #1,D2
+        0xE292, // ROXR.L #1,D2
         0x4E72, 0x2700, // STOP #$2700
     ];
     for standard in [Standard::Pal, Standard::Ntsc] {
