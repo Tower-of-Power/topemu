@@ -203,9 +203,11 @@ fn alice_routes_independent_bitplane_and_sprite_fetch_modes() {
     alice.write(Reg::bitplane_pointer_low(0), 0x3006);
     alice.write(Reg::BPL1MOD, 2);
     alice.write(Reg::sprite_pointer_low(0), 0x2002);
-    // Clear late-write windows before direct fetches.
-    alice.planes.late.step();
-    alice.sprites.late.step();
+    // Advance two slots past the writes so LateWrite windows expire (age 2 -> 0).
+    for _ in 0..2 {
+        alice.planes.late.step();
+        alice.sprites.late.step();
+    }
 
     assert_eq!(alice.plane(0, true), (0x3006, FetchMode::Wide64));
     assert_eq!(alice.planes.pointer[0], 0x3008);

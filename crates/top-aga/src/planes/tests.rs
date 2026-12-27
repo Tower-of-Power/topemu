@@ -332,17 +332,18 @@ fn wide_fetch_modes_suppress_pointer_and_modulo_carries() {
     // Final fetch at 0x3_1024 + 8 - 4 drops the carry from bit 2 -> 0x3_1020.
     assert_eq!(dma.pointer[1], 0x3_1020);
 
-    // A late modulo write in 64-bit mode still uses the previous modulo with
-    // carry suppression.
+    // A late modulo write in 64-bit mode (slot n+1, age 1) still uses the
+    // previous modulo with carry suppression.
     let mut dma = PlaneDma {
         pointer: [0x4_0006; 8],
         modulo: [2, 0],
         ..PlaneDma::default()
     };
     dma.write_modulo(0, 0x0010);
+    dma.late.step();
     assert_eq!(dma.fetch(0, FetchMode::Wide64, Some(0)), 0x4_0006);
     assert_eq!(dma.pointer[0], 0x4_0008);
-    // The next fetch sees the written modulo.
+    // The next slot (n+2, age 0) sees the written modulo.
     dma.late.step();
     assert_eq!(dma.fetch(0, FetchMode::Wide64, Some(0)), 0x4_0008);
     assert_eq!(dma.pointer[0], 0x4_0020);
