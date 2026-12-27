@@ -27,6 +27,7 @@
 //! | [`card`] | the memory card |
 //! | [`card_files`] | the files on a memory card, for a host |
 //! | [`sio1`] | the serial port |
+//! | [`link`] | the two-console serial link cable (`SCPH-1040`) |
 //! | [`expansion`] | parallel port, boot status register, debug serial chip |
 //! | [`firmware`] | the known firmware images |
 //! | [`clock`] | oscillators, dividers, line and frame lengths, console profiles |
@@ -64,6 +65,7 @@ pub mod dma;
 pub mod expansion;
 pub mod firmware;
 pub mod irq;
+pub mod link;
 pub mod map;
 pub mod memctl;
 pub mod pad;
@@ -78,10 +80,11 @@ pub use dma::{Channel, Device, Direction, Dma, Plan, SyncMode};
 pub use expansion::{Expansion2, ParallelPort};
 pub use firmware::{Firmware, FirmwareError};
 pub use irq::{InterruptController, Source};
+pub use link::SerialPins;
 pub use map::{Access, Region, Segment, decode, segment, translate};
 pub use memctl::{AccessTime, CommonDelay, DelaySize, MemoryControl, RamBanks, Register};
 pub use pad::DigitalPad;
 pub use sio0::ControllerPort;
-pub use sio1::SerialPort;
+pub use sio1::{SerialPort, SerialTransceiver};
 pub use sockets::{FrontLines, FrontSockets};
 pub use timers::{ClockSource, Gate, Hits, Timer, Timers, Which};

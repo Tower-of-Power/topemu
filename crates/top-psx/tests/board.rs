@@ -5,9 +5,10 @@ use top_psx::clock::{self, Board, ConsoleProfile, ConsoleRegion, GpuGeneration};
 use top_psx::dma::{self, Device, Dma, Plan};
 use top_psx::expansion::{self, Expansion2, ParallelPort};
 use top_psx::firmware::{self, FIRMWARE, FirmwareError};
+use top_psx::link::{self, SerialPins};
 use top_psx::memctl::{AccessTime, CommonDelay, DelaySize};
 use top_psx::sio0::{self, ControllerPort};
-use top_psx::sio1::SerialPort;
+use top_psx::sio1::{SerialPort, SerialTransceiver};
 use top_psx::timers::{self, Timer, Timers, Which};
 use top_psx::{Access, InterruptController, MemoryControl, RamBanks, Region, Register, Source};
 use top_state::{Pod, Put};
@@ -1000,6 +1001,176 @@ fn serial_port_with_nothing_attached() {
     assert_eq!(port.read_data(), 0);
     port.write_control(0x0040);
     assert_eq!(port, SerialPort::new());
+}
+
+#[test]
+fn serial_link_pins_and_crossing() {
+    assert_eq!(SerialPins::IDLE.encode(), 0b001);
+    for raw in 0..=7 {
+        let decoded = SerialPins::decode(raw).unwrap();
+        assert_eq!(decoded.encode(), raw);
+    }
+    assert_eq!(SerialPins::decode(8), None);
+    assert_eq!(SerialPins::decode(u64::MAX), None);
+
+    let crossed: Vec<_> = link::cross(&[(0, 0b101), (1, 0b010)]).collect();
+    assert_eq!(crossed, [(0, 0b010), (1, 0b101)]);
+    let single: Vec<_> = link::cross(&[(0, 0b111)]).collect();
+    assert_eq!(single, [(1, 0b111)]);
+}
+
+#[test]
+fn serial_transceiver_step_chunking_matches_single_clock() {
+    let setup = || {
+        let mut tx = SerialTransceiver::new();
+        tx.write_mode(0x00de); // MUL16, 8-bit, even parity, 2 stop bits
+        tx.write_baud(2); // 32 clocks/bit
+        tx.write_control(0x0c27); // TXEN, DTR, RXEN, RTS, TX_IRQ, RX_IRQ
+        tx.set_inputs(SerialPins {
+            data: true,
+            flow: true,
+            ready: true,
+        });
+        tx.write_data(0x5a);
+        tx
+    };
+
+    // Run bulk chunks vs 1 clock at a time through TX + RX + baud wrap.
+    let mut bulk = setup();
+    let mut single = setup();
+    let mut bulk_events = Vec::new();
+    let mut single_events = Vec::new();
+    // Feed a second byte mid-frame after 100 clocks, and drive RX low to start reception.
+    bulk.step_clocks(100, |off, pins| bulk_events.push((off, pins)));
+    for c in 1..=100 {
+        single.step_clocks(1, |_, pins| single_events.push((c, pins)));
+    }
+    assert_eq!(bulk, single);
+    assert_eq!(bulk_events, single_events);
+    assert!(bulk.is_valid());
+
+    bulk.write_data(0xa5);
+    single.write_data(0xa5);
+    let rx_low = SerialPins {
+        data: false,
+        flow: true,
+        ready: true,
+    };
+    bulk.set_inputs(rx_low);
+    single.set_inputs(rx_low);
+    bulk.step_clocks(48, |off, pins| bulk_events.push((100 + off, pins)));
+    for c in 101..=148 {
+        single.step_clocks(1, |_, pins| single_events.push((c, pins)));
+    }
+    assert_eq!(bulk, single);
+    assert_eq!(bulk_events, single_events);
+    assert!(bulk.is_valid());
+
+    let rx_high = SerialPins {
+        data: true,
+        flow: true,
+        ready: true,
+    };
+    bulk.set_inputs(rx_high);
+    single.set_inputs(rx_high);
+    bulk.step_clocks(900, |off, pins| bulk_events.push((148 + off, pins)));
+    for c in 149..=1048 {
+        single.step_clocks(1, |_, pins| single_events.push((c, pins)));
+    }
+    assert_eq!(bulk, single);
+    assert_eq!(bulk_events, single_events);
+    assert!(bulk.is_valid());
+
+    let mut copy = SerialTransceiver::new();
+    round_trip(&bulk, &mut copy);
+    assert_eq!(copy, bulk);
+    assert!(copy.is_valid());
+}
+
+#[test]
+fn serial_transceiver_back_to_back_framing_overrun_and_flags() {
+    // Wire helper: step two transceivers lockstep with 1-clock propagation.
+    let step_pair = |a: &mut SerialTransceiver, b: &mut SerialTransceiver, clocks: u64| {
+        for _ in 0..clocks {
+            let a_out = a.output_pins();
+            let b_out = b.output_pins();
+            a.step_clocks(1, |_, _| {});
+            b.step_clocks(1, |_, _| {});
+            a.set_inputs(b_out);
+            b.set_inputs(a_out);
+        }
+    };
+
+    // Exercise 5N1, 6O1.5, 7E2, and 8N1 formats across MUL1/MUL16.
+    for (mode, baud, sent, mask) in [
+        (0x0041_u16, 4_u16, 0x15_u8, 0x1f_u8), // MUL1, 5N1
+        (0x00b5_u16, 8_u16, 0x2b_u8, 0x3f_u8), // MUL1, 6O1.5
+        (0x00da_u16, 1_u16, 0x6d_u8, 0x7f_u8), // MUL16, 7E2
+        (0x004e_u16, 1_u16, 0xc3_u8, 0xff_u8), // MUL16, 8N1
+    ] {
+        let mut a = SerialTransceiver::new();
+        let mut b = SerialTransceiver::new();
+        for port in [&mut a, &mut b] {
+            port.write_mode(mode);
+            port.write_baud(baud);
+            port.write_control(0x0027); // TXEN, DTR, RXEN, RTS
+        }
+        step_pair(&mut a, &mut b, 2);
+        a.write_data(sent);
+        step_pair(&mut a, &mut b, 400);
+        assert_eq!(b.rx_count(), 1, "mode {mode:#06x}");
+        assert_eq!(b.read_status() & 0x38, 0, "mode {mode:#06x}");
+        assert_eq!(b.read_data() & 0xff, u32::from(sent & mask));
+        assert_eq!(b.rx_count(), 0);
+    }
+
+    // 8-byte FIFO, 4-byte preview, RX IRQ threshold = 4, and 9th-byte overrun.
+    let mut tx = SerialTransceiver::new();
+    let mut rx = SerialTransceiver::new();
+    for port in [&mut tx, &mut rx] {
+        port.write_mode(0x004d); // MUL1, 8N1
+        port.write_baud(4); // 4 clocks/bit
+    }
+    tx.write_control(0x0021); // TXEN, RTS
+    rx.write_control(0x0a26); // DTR, RXEN, RTS, RX_IRQ_MODE=2 (4 bytes), RX_IRQ_EN
+    step_pair(&mut tx, &mut rx, 2);
+    for (idx, byte) in (0x11_u8..=0x99).step_by(0x11).enumerate() {
+        tx.write_data(byte);
+        step_pair(&mut tx, &mut rx, 60);
+        if idx < 3 {
+            assert!(!rx.interrupt(), "threshold 4 not reached at byte {idx}");
+        } else {
+            assert!(rx.interrupt(), "threshold 4 reached at byte {idx}");
+        }
+    }
+    assert_eq!(rx.rx_count(), 8);
+    assert_ne!(rx.read_status() & (1 << 4), 0, "overrun flag set");
+    // 4-byte preview shows oldest four unread bytes while popping one.
+    assert_eq!(rx.read_data(), 0x4433_2211);
+    let mut rest = Vec::new();
+    while rx.rx_count() > 0 {
+        rest.push(rx.read_data().to_le_bytes()[0]);
+    }
+    assert_eq!(rest, [0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x99]);
+    // ACK clears overrun and IRQ once FIFO is below threshold.
+    rx.write_control(0x0a36);
+    assert_eq!(rx.read_status() & (1 << 4 | 1 << 9), 0);
+
+    // TX invert (CTRL bit 3) drives stop bit low -> BAD_STOP + RX_INPUT_LEVEL.
+    tx.write_control(0x0029); // TXEN | TX_INVERT | RTS
+    tx.write_data(0x55);
+    step_pair(&mut tx, &mut rx, 60);
+    let status = rx.read_status();
+    assert_ne!(status & (1 << 5), 0, "bad stop bit");
+    assert_ne!(status & (1 << 6), 0, "rx input level inverted");
+
+    // Disabling RXEN clears RX FIFO; RESET preserves incoming pins.
+    rx.write_control(0x0022); // RXEN=0
+    assert_eq!(rx.rx_count(), 0);
+    let inputs_before = rx.input_pins();
+    rx.write_control(0x0040); // RESET
+    assert_eq!(rx.input_pins(), inputs_before);
+    assert_eq!(rx.output_pins(), SerialPins::IDLE);
 }
 
 /// Quirk 1 of the memory control: the firmware runs before it sets its own

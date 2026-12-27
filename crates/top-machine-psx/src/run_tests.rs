@@ -10,12 +10,12 @@ use core::{
 use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
 use top_core::{Play, RunOutcome, System};
 use top_disc::{CdMedia, DiscSet, Frame, FrameSource, LidAction, MediaFault, SectorKind};
-use top_psx::{Board, ConsoleProfile, ConsoleRegion, DigitalPad, pad::button};
-use top_state::{Slot, StateHash, file::Directory};
+use top_psx::{Board, ConsoleProfile, ConsoleRegion, DigitalPad, SerialPins, pad::button};
+use top_state::{Slot, StateError, StateHash, file::Directory};
 use top_time::Time;
 
 use crate::{
-    Machine, Psx, PsxExt,
+    LinkedPsx, Machine, Psx, PsxExt,
     debug::tests as debug,
     run::owner,
     tests::{Program, card_of, data_disc},
@@ -481,4 +481,64 @@ fn the_power_switch_leaves_what_is_plugged_in() {
     let mut slot = again.slot();
     again.save(&mut slot).unwrap();
     again.load(&mut slot).unwrap();
+}
+
+#[test]
+fn linked_psx_refuses_psone_and_non_zero_cut() {
+    let psone = ConsoleProfile::new(Board::Pm41, ConsoleRegion::NorthAmerica);
+    let system = Psx::power_on(psone, busy().image(), DiscSet::default(), NonZeroU64::MIN).unwrap();
+    assert_eq!(
+        LinkedPsx::new(system).err(),
+        Some(StateError::InvalidScalar)
+    );
+
+    let mut moved = power_on();
+    run_to(&mut moved, 100);
+    assert_eq!(LinkedPsx::new(moved).err(), Some(StateError::InvalidScalar));
+}
+
+#[test]
+fn linked_psx_checkpoint_rejects_damage_and_foreign_profile() {
+    let mut linked = LinkedPsx::new(power_on()).unwrap();
+    let tick = linked.timebase().system_clock();
+    let mut drives = Vec::new();
+    linked.advance(Time::psx(10 * tick), &mut drives).unwrap();
+    let saved = linked.checkpoint().unwrap();
+    let digest = linked.digest().unwrap();
+
+    // Truncated and bad checksum.
+    assert_eq!(linked.restore(&saved[..4]), Err(StateError::Truncated));
+    let mut bad_sum = saved.clone();
+    *bad_sum.last_mut().unwrap() ^= 1;
+    assert_eq!(linked.restore(&bad_sum), Err(StateError::Envelope));
+
+    // Bad magic with valid checksum.
+    let mut bad_magic = saved.clone();
+    bad_magic[0] ^= 1;
+    let body_len = bad_magic.len() - 8;
+    let sum = top_state::xxh64(0, &bad_magic[..body_len]).to_be_bytes();
+    bad_magic[body_len..].copy_from_slice(&sum);
+    assert_eq!(linked.restore(&bad_magic), Err(StateError::Envelope));
+
+    // Invalid wire_out (> 7) with valid checksum.
+    let mut bad_wire = saved.clone();
+    bad_wire[8] = 8;
+    let sum = top_state::xxh64(0, &bad_wire[..body_len]).to_be_bytes();
+    bad_wire[body_len..].copy_from_slice(&sum);
+    assert_eq!(linked.restore(&bad_wire), Err(StateError::InvalidScalar));
+
+    // Foreign console profile is rejected as Identity mismatch.
+    let ntsc = ConsoleProfile::new(Board::Pu18, ConsoleRegion::NorthAmerica);
+    let foreign = LinkedPsx::new(
+        Psx::power_on(ntsc, busy().image(), DiscSet::default(), NonZeroU64::MIN).unwrap(),
+    )
+    .unwrap();
+    let foreign_cp = foreign.checkpoint().unwrap();
+    assert_eq!(linked.restore(&foreign_cp), Err(StateError::Identity));
+
+    // Original state remained intact after every refusal.
+    assert_eq!(linked.digest().unwrap(), digest);
+    linked.receive(SerialPins::IDLE).unwrap();
+    linked.restore(&saved).unwrap();
+    assert_eq!(linked.digest().unwrap(), digest);
 }
