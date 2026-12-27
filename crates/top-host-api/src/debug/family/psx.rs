@@ -7,6 +7,8 @@
 //! (the `CW33300` / `R3000A` core, its coprocessor 0 registers, the cache
 //! control register and the interrupt controller) and coprocessor 2, the
 //! Geometry Transformation Engine (GTE), at a published cut \[1]\[2].
+//! Observes kernel calls and exposes video memory with texture page and
+//! palette overlays \[3]\[4].
 //!
 //! # Register / port map
 //!
@@ -31,8 +33,9 @@
 //!
 //! 1. Kernel names describe the retail ABI \[3] (community documentation).
 //!    A program can replace a vector or reach it by fall-through. The trace
-//!    reports entry with the original register values and makes no inference
-//!    about the code installed there or whether it will return.
+//!    reports the registers visible to the vector's first instruction. A
+//!    pending load in the jump delay slot has yet to retire \[2]. The trace
+//!    makes no inference about the code installed there or whether it returns.
 //! 2. A page is 256 × 256 texels. Packed indices start at the least
 //!    significant bits. Page and palette columns wrap within a row \[4]
 //!    (high confidence, matches the GPU model). Inspection shows storage,

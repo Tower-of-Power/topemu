@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic, media-free tests for the `PlayStation` debugger session and
-//! `PsxProbeExt` CPU / COP0 / GTE inspection views.
+//! `PsxProbeExt` register views, kernel call trace and VRAM inspection.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -1228,6 +1228,47 @@ fn kernel_trace_ignores_interrupt_entry_at_a_vector() {
     assert_eq!(pc(&session), HANDLER);
     assert_eq!(session.psx_cpu().unwrap().cop0.epc, 0xa0);
     assert_eq!(session.psx_kernel_trace().unwrap().total_recorded, 0);
+}
+
+#[test]
+fn kernel_trace_distinguishes_a_failed_fetch_from_a_faulting_vector_load() {
+    for (vector, bad_address, calls) in [(0x8000_00a0u32, 0x8000_00a0, 0), (0xa0, 1, 1)] {
+        let mut session = kernel_session();
+        do_step(
+            &mut session,
+            StepUnit::RunTo {
+                master: CPU,
+                pc: 0xa0,
+            },
+        );
+        // In user mode the high alias faults on fetch. The low alias
+        // executes LW t1, 1(zero) and faults on the unaligned data address.
+        session
+            .edit_memory(RAM, 0xa0, &0x8c09_0001u32.to_le_bytes())
+            .unwrap();
+        session
+            .poke_registers(&[
+                RegisterPoke {
+                    master: CPU,
+                    name: "pc",
+                    value: u64::from(vector),
+                },
+                RegisterPoke {
+                    master: CPU,
+                    name: "sr",
+                    value: 0x0040_0002,
+                },
+            ])
+            .unwrap();
+        session.set_psx_kernel_trace(Some(1)).unwrap();
+        session.step(StepUnit::Instruction { master: CPU }).unwrap();
+        stop(&mut session);
+        let cop0 = session.psx_cpu().unwrap().cop0;
+        assert_eq!(cop0.exception_code(), 4);
+        assert_eq!(cop0.epc, vector);
+        assert_eq!(cop0.badvaddr, bad_address);
+        assert_eq!(session.psx_kernel_trace().unwrap().total_recorded, calls);
+    }
 }
 
 #[test]
