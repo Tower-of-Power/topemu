@@ -113,10 +113,11 @@ pub mod delim {
     pub const UNDERLINE: u8 = 0x04;
 }
 
-/// Output pixel bits (`b0` red, `b1` green, `b2` blue, `b3` incrustation `I`).
+/// Output pixel bits (`b0` red, `b1` green, `b2` blue, `b3` raw pin `I`).
+/// Board-level opacity, priority and brightness belong to the caller (`PLUS2`).
 pub mod pixel {
     /// Three-bit RGB colour mask.
     pub const COLOUR_MASK: u8 = 0x07;
-    /// Digital incrustation / non-transparent pin `I`.
+    /// Raw digital incrustation pin `I` output from the EF9340.
     pub const INCRUSTATION: u8 = 0x08;
 }

@@ -5,11 +5,20 @@
 use top_state::{MemBlock, Pod, StateError, Stateful};
 
 use crate::{
-    CHUNK, DISPLAY_WIDTH, HEIGHT_50HZ, HEIGHT_60HZ, PAGE_RAM_LEN, REGULAR_ROWS, SERVICE_ROW,
-    SERVICE_ROW_HEIGHT, VERSION,
+    CHUNK, COLUMNS, DISPLAY_WIDTH, HEIGHT_50HZ, HEIGHT_60HZ, PAGE_RAM_LEN, REGULAR_ROWS,
+    SERVICE_ROW, SERVICE_ROW_HEIGHT, VERSION,
     charset::{CharacterRom, ExtendedMemory},
     regs::{attr, cmd, delim, m, pixel, r, status, y0},
 };
+
+/// Buffer validation error returned by [`Ef934x::render_field`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenderError {
+    /// `stride` is smaller than [`DISPLAY_WIDTH`] (320 pixels).
+    StrideTooSmall,
+    /// `out` cannot hold the full visible field without overlap or overflow.
+    BufferTooSmall,
+}
 
 /// Serialized scalar and page RAM state for the EF9340/EF9341 pair.
 ///
@@ -40,7 +49,8 @@ pub struct Registers {
     /// Access mode and slice counter register `M`.
     #[id(7)]
     pub m: u8,
-    /// Command status `BUSY` flag (note 2, U-4206).
+    /// Command status `BUSY` flag (note 2, U-4206). Always `false` between
+    /// transfers in v1; validation rejects `true`.
     #[id(8)]
     pub busy: bool,
     /// Current flash phase toggled by `tick_frame`.
@@ -79,6 +89,56 @@ impl Registers {
         ram_a: [0; PAGE_RAM_LEN],
         ram_b: [0; PAGE_RAM_LEN],
     };
+}
+
+/// Decoded role of one page RAM `(attribute, code)` cell.
+enum CellKind {
+    /// Semigraphic glyph (`A.b7 = 1`, `B & $E0 != $80`).
+    Graphic { fg: u8, bg: u8, code: u8 },
+    /// Illegal semigraphic code (`A.b7 = 1`, `B & $E0 == $80`).
+    IllegalGraphic,
+    /// Serial attribute delimiter (`A.b7 = 0`, `B & $E0 == $80`).
+    Delimiter { fg: u8, bg: u8, flags: u8 },
+    /// Alphanumeric glyph (`A.b7 = 0`, `B & $E0 != $80`).
+    Alphanumeric {
+        fg: u8,
+        code: u8,
+        double_height: bool,
+        double_width: bool,
+        inverted: bool,
+    },
+}
+
+/// Per-scanline serial display state carried from column 0 to column 39.
+struct RowState {
+    fg: u8,
+    bg: u8,
+    conceal: bool,
+    boxed: bool,
+    underline: bool,
+    /// Right half of a double-width glyph pending for the next column.
+    pending_right_half: Option<u8>,
+    saw_double_height: bool,
+}
+
+impl RowState {
+    const fn start(r_reg: u8) -> Self {
+        Self {
+            fg: 0,
+            bg: 0,
+            conceal: false,
+            boxed: r_reg & r::BOXING != 0,
+            underline: false,
+            pending_right_half: None,
+            saw_double_height: false,
+        }
+    }
+
+    fn apply_delimiter(&mut self, flags: u8, r_reg: u8) {
+        self.conceal = (flags & delim::CONCEAL != 0) && (r_reg & r::CONCEAL != 0);
+        self.boxed = (flags & delim::UNBOX == 0) && (r_reg & r::BOXING != 0);
+        self.underline = flags & delim::UNDERLINE != 0;
+    }
 }
 
 /// Thomson EF9340 (VIN) + EF9341 (GEN) display controller pair.
@@ -206,7 +266,14 @@ impl Ef934x {
 
     /// Renders one scanline (`vpos`, zero-based from the top service row) into
     /// `out` (up to [`DISPLAY_WIDTH`] = 320 pixels). Each output byte packs
-    /// `b0` red, `b1` green, `b2` blue and `b3` incrustation `I` (note 10).
+    /// `b0` red, `b1` green, `b2` blue and `b3` raw pin `I` (note 10).
+    ///
+    /// **Ordering contract.** Callers must invoke `render_scanline`
+    /// sequentially once per scanline from `vpos = 0` through the field height
+    /// because vertical double-height parity (`h_parity`) resets at `vpos = 0`
+    /// and updates at the end of odd scanlines that finish slice 9 of a
+    /// regular row. Skipping or repeating those boundary lines will alter
+    /// subsequent double-height rows.
     pub fn render_scanline(
         &mut self,
         vpos: u16,
@@ -214,6 +281,72 @@ impl Ef934x {
         charset: &CharacterRom,
         exram: &impl ExtendedMemory,
     ) {
+        if vpos == 0 {
+            self.state.h_parity = false;
+        }
+
+        let (slice, y_row_opt) = self.locate_scanline(vpos);
+        let line = out.iter_mut().take(DISPLAY_WIDTH);
+
+        if self.state.r & r::DISPLAY_ENABLE == 0 || vpos >= self.visible_height() {
+            for px in line {
+                *px = 0;
+            }
+            self.update_vertical_parity(vpos, slice, false);
+            return;
+        }
+
+        let Some(y_row) = y_row_opt else {
+            // Disabled service row outputs black with raw I asserted.
+            for px in line {
+                *px = pixel::INCRUSTATION;
+            }
+            return;
+        };
+
+        let saw_dh = self.render_row(y_row, slice, out, charset, exram);
+        self.update_vertical_parity(vpos, slice, saw_dh);
+    }
+
+    /// Validates `stride` and `out` capacity, then renders the entire visible
+    /// field (`0..self.visible_height()`) row by row into `out`, returning the
+    /// number of scanlines rendered (250 for 50 Hz, 210 for 60 Hz).
+    ///
+    /// Does not modify chip state on error and does not call
+    /// [`Self::tick_frame`]; call it once per frame so blink timing stays
+    /// explicit.
+    ///
+    /// # Errors
+    /// Returns [`RenderError::StrideTooSmall`] if `stride < DISPLAY_WIDTH`, or
+    /// [`RenderError::BufferTooSmall`] if the required buffer length overflows
+    /// or exceeds `out.len()`.
+    pub fn render_field(
+        &mut self,
+        out: &mut [u8],
+        stride: usize,
+        charset: &CharacterRom,
+        exram: &impl ExtendedMemory,
+    ) -> Result<u16, RenderError> {
+        if stride < DISPLAY_WIDTH {
+            return Err(RenderError::StrideTooSmall);
+        }
+        let height = self.visible_height();
+        let required = usize::from(height - 1)
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(DISPLAY_WIDTH))
+            .ok_or(RenderError::BufferTooSmall)?;
+        if out.len() < required {
+            return Err(RenderError::BufferTooSmall);
+        }
+        for vpos in 0..height {
+            let start = usize::from(vpos) * stride;
+            let row = &mut out[start..start + DISPLAY_WIDTH];
+            self.render_scanline(vpos, row, charset, exram);
+        }
+        Ok(height)
+    }
+
+    fn locate_scanline(&self, vpos: u16) -> (u8, Option<u8>) {
         let zoom_2x = (self.state.y0 & y0::ZOOM_2X != 0) && vpos >= SERVICE_ROW_HEIGHT;
         let slice = if zoom_2x {
             ((vpos - SERVICE_ROW_HEIGHT) % 20) / 2
@@ -221,63 +354,24 @@ impl Ef934x {
             vpos % 10
         };
         let slice_u8 = u8::try_from(slice).unwrap_or(0);
-
-        if vpos == 0 {
-            self.state.h_parity = false;
+        if vpos < SERVICE_ROW_HEIGHT {
+            let row = if self.state.r & r::SERVICE_ROW != 0 {
+                Some(SERVICE_ROW)
+            } else {
+                None
+            };
+            return (slice_u8, row);
         }
-
-        let max_vpos = self.visible_height();
-        let line = out.iter_mut().take(DISPLAY_WIDTH);
-
-        if self.state.r & r::DISPLAY_ENABLE == 0 || vpos >= max_vpos {
-            for px in line {
-                *px = 0;
-            }
-            self.finish_line_parity(vpos, slice_u8, false);
-            return;
-        }
-
-        let y_row = if vpos < SERVICE_ROW_HEIGHT {
-            if self.state.r & r::SERVICE_ROW == 0 {
-                for px in line {
-                    *px = pixel::INCRUSTATION;
-                }
-                return;
-            }
-            SERVICE_ROW
-        } else {
-            let row_step = if zoom_2x { 20 } else { 10 };
-            let offset = u8::try_from((vpos - SERVICE_ROW_HEIGHT) / row_step).unwrap_or(0);
-            ((self.state.y0 & y0::ORIGIN_MASK) + offset) % REGULAR_ROWS
-        };
-
-        let dh = self.render_row(y_row, slice_u8, out, charset, exram);
-        self.finish_line_parity(vpos, slice_u8, dh);
+        let row_step = if zoom_2x { 20 } else { 10 };
+        let offset = u8::try_from((vpos - SERVICE_ROW_HEIGHT) / row_step).unwrap_or(0);
+        let y_row = ((self.state.y0 & y0::ORIGIN_MASK) + offset) % REGULAR_ROWS;
+        (slice_u8, Some(y_row))
     }
 
-    /// Renders an entire field (`0..self.visible_height()`) into `out`,
-    /// advancing `stride` bytes per scanline, and returns the number of
-    /// scanlines rendered (250 for 50 Hz, 210 for 60 Hz).
-    ///
-    /// Does not call [`Self::tick_frame`]; call it once per frame so blink
-    /// timing stays explicit.
-    pub fn render_field(
-        &mut self,
-        out: &mut [u8],
-        stride: usize,
-        charset: &CharacterRom,
-        exram: &impl ExtendedMemory,
-    ) -> u16 {
-        let height = self.visible_height();
-        for vpos in 0..height {
-            let start = usize::from(vpos).saturating_mul(stride);
-            if let Some(row) = out.get_mut(start..) {
-                self.render_scanline(vpos, row, charset, exram);
-            } else {
-                break;
-            }
+    fn update_vertical_parity(&mut self, vpos: u16, slice: u8, saw_double_height: bool) {
+        if vpos >= SERVICE_ROW_HEIGHT && (vpos & 1 != 0) && slice == 9 {
+            self.state.h_parity = saw_double_height && !self.state.h_parity;
         }
-        height
     }
 
     fn exec_command(&mut self, opcode: u8) {
@@ -373,16 +467,6 @@ impl Ef934x {
         }
     }
 
-    fn finish_line_parity(&mut self, vpos: u16, slice: u8, seen_dh: bool) {
-        if vpos >= SERVICE_ROW_HEIGHT && (vpos & 1 != 0) && slice == 9 {
-            if seen_dh {
-                self.state.h_parity = !self.state.h_parity;
-            } else {
-                self.state.h_parity = false;
-            }
-        }
-    }
-
     fn render_row(
         &self,
         y_row: u8,
@@ -391,110 +475,204 @@ impl Ef934x {
         charset: &CharacterRom,
         exram: &impl ExtendedMemory,
     ) -> bool {
-        let mut seen_dh = false;
-        let mut char_data = 0u16;
-        let mut fg = 0u8;
-        let mut bg = 0u8;
-        let mut conceal = false;
-        let mut box_active = self.state.r & r::BOXING != 0;
-        let mut underline = false;
-        let mut w_parity = false;
-        let mut cells = out.chunks_mut(8).take(crate::COLUMNS);
+        let mut row = RowState::start(self.state.r);
+        let mut cells = out.chunks_mut(8).take(COLUMNS);
 
         for x in 0..40u8 {
-            let mut s = slice;
             let addr = page_addr(x, y_row);
             let attr_byte = self.state.ram_a[addr];
             let code_byte = self.state.ram_b[addr];
-            let is_delim_code = code_byte & delim::MASK == delim::TAG;
-            let mut blink = (self.state.r & r::BLINK != 0) && self.state.blink;
-            let cursor =
+            let kind = decode_cell(attr_byte, code_byte);
+            let on_cursor =
                 (self.state.r & r::CURSOR != 0) && x == self.state.x && y_row == self.state.y;
-            let mut invert = cursor && !blink;
-            let mut dw = false;
-            let mut is_delim = false;
+            let blink_enabled = self.state.r & r::BLINK != 0;
+            let mut blink_active = blink_enabled && self.state.blink;
+            let mut invert = on_cursor && !blink_active;
+            let mut pending_delim = None;
+            let mut next_half = None;
 
-            if attr_byte & attr::GRAPHICS != 0 {
-                if is_delim_code {
-                    char_data = 0x00ff;
-                } else {
-                    fg = attr_byte & attr::FG_MASK;
-                    bg = (attr_byte & attr::BG_MASK) >> 4;
-                    char_data = if code_byte & 0x80 != 0 {
-                        u16::from(exram.read(exram_addr(attr_byte, code_byte, s)))
-                    } else {
-                        u16::from(charset.slice(code_byte | 0x80, s))
-                    };
+            let mut pattern = match kind {
+                CellKind::IllegalGraphic => 0xff,
+                CellKind::Graphic { fg, bg, code } => {
+                    row.fg = fg;
+                    row.bg = bg;
+                    fetch_graphic_slice(attr_byte, code, slice, charset, exram)
                 }
-            } else if is_delim_code {
-                fg = attr_byte & attr::FG_MASK;
-                bg = (attr_byte & attr::BG_MASK) >> 4;
-                char_data = 0x00ff;
-                is_delim = true;
-            } else {
-                if attr_byte & attr::DOUBLE_HEIGHT != 0 {
-                    seen_dh = true;
-                    if self.state.h_parity {
-                        s += 10;
-                    }
-                    if s > 0 {
-                        s = (s - 1) / 2;
-                    }
-                }
-                fg = attr_byte & attr::FG_MASK;
-                let glyph = if code_byte & 0x80 != 0 {
-                    exram.read(exram_addr(attr_byte, code_byte, s))
-                } else if s == 9 && underline {
+                CellKind::Delimiter { fg, bg, flags } => {
+                    row.fg = fg;
+                    row.bg = bg;
+                    pending_delim = Some(flags);
                     0xff
-                } else {
-                    charset.slice(code_byte & 0x7f, s)
-                };
-                dw = attr_byte & attr::DOUBLE_WIDTH != 0;
-                if dw {
-                    if !w_parity {
-                        char_data = double_width_expand(glyph);
+                }
+                CellKind::Alphanumeric {
+                    fg,
+                    code,
+                    double_height,
+                    double_width,
+                    inverted,
+                } => {
+                    row.fg = fg;
+                    if double_height {
+                        row.saw_double_height = true;
                     }
-                } else {
-                    char_data = u16::from(glyph);
+                    if inverted {
+                        invert = !invert;
+                        blink_active = blink_enabled && !self.state.blink;
+                    }
+                    if double_width {
+                        if let Some(right_half) = row.pending_right_half.take() {
+                            right_half
+                        } else {
+                            let scaled_slice =
+                                scale_slice(slice, double_height, self.state.h_parity);
+                            let glyph = fetch_alpha_slice(
+                                attr_byte,
+                                code,
+                                scaled_slice,
+                                row.underline,
+                                charset,
+                                exram,
+                            );
+                            let (left, right) = split_double_width(glyph);
+                            next_half = Some(right);
+                            left
+                        }
+                    } else {
+                        let scaled_slice = scale_slice(slice, double_height, self.state.h_parity);
+                        fetch_alpha_slice(
+                            attr_byte,
+                            code,
+                            scaled_slice,
+                            row.underline,
+                            charset,
+                            exram,
+                        )
+                    }
                 }
-                if attr_byte & attr::INVERT != 0 {
-                    invert = !invert;
-                    blink = (self.state.r & r::BLINK != 0) && !self.state.blink;
-                }
-            }
+            };
 
-            if blink && !cursor && !is_delim_code && (attr_byte & attr::STEADY == 0) {
-                char_data &= !0x00ff;
+            let is_delim_code =
+                matches!(kind, CellKind::Delimiter { .. } | CellKind::IllegalGraphic);
+            if blink_active && !on_cursor && !is_delim_code && (attr_byte & attr::STEADY == 0) {
+                pattern = 0;
             }
             if invert {
-                char_data ^= 0x00ff;
+                pattern = !pattern;
             }
-            w_parity = dw && !w_parity;
+
+            row.pending_right_half = next_half;
 
             if let Some(cell) = cells.next() {
-                let incrust = if box_active { 0 } else { pixel::INCRUSTATION };
-                for px in cell {
-                    let colour = if conceal || box_active {
-                        0
-                    } else if char_data & 1 != 0 {
-                        fg
-                    } else {
-                        bg
-                    };
-                    *px = colour | incrust;
-                    char_data >>= 1;
-                }
-            } else {
-                char_data >>= 8;
+                emit_cell(cell, pattern, &row);
             }
-
-            if is_delim {
-                conceal = (code_byte & delim::CONCEAL != 0) && (self.state.r & r::CONCEAL != 0);
-                box_active = (code_byte & delim::UNBOX == 0) && (self.state.r & r::BOXING != 0);
-                underline = code_byte & delim::UNDERLINE != 0;
+            if let Some(flags) = pending_delim {
+                row.apply_delimiter(flags, self.state.r);
             }
         }
-        seen_dh
+        row.saw_double_height
+    }
+}
+
+const fn decode_cell(attr_byte: u8, code_byte: u8) -> CellKind {
+    let fg = attr_byte & attr::FG_MASK;
+    let bg = (attr_byte & attr::BG_MASK) >> 4;
+    let is_delim_code = code_byte & delim::MASK == delim::TAG;
+    if attr_byte & attr::GRAPHICS != 0 {
+        if is_delim_code {
+            CellKind::IllegalGraphic
+        } else {
+            CellKind::Graphic {
+                fg,
+                bg,
+                code: code_byte,
+            }
+        }
+    } else if is_delim_code {
+        CellKind::Delimiter {
+            fg,
+            bg,
+            flags: code_byte,
+        }
+    } else {
+        CellKind::Alphanumeric {
+            fg,
+            code: code_byte,
+            double_height: attr_byte & attr::DOUBLE_HEIGHT != 0,
+            double_width: attr_byte & attr::DOUBLE_WIDTH != 0,
+            inverted: attr_byte & attr::INVERT != 0,
+        }
+    }
+}
+
+const fn scale_slice(slice: u8, double_height: bool, h_parity: bool) -> u8 {
+    if !double_height {
+        return slice;
+    }
+    let adjusted = if h_parity { slice + 10 } else { slice };
+    if adjusted > 0 { (adjusted - 1) / 2 } else { 0 }
+}
+
+fn fetch_graphic_slice(
+    attr_byte: u8,
+    code_byte: u8,
+    slice: u8,
+    charset: &CharacterRom,
+    exram: &impl ExtendedMemory,
+) -> u8 {
+    if code_byte & 0x80 != 0 {
+        exram.read(exram_addr(attr_byte, code_byte, slice))
+    } else {
+        charset.slice(code_byte | 0x80, slice)
+    }
+}
+
+fn fetch_alpha_slice(
+    attr_byte: u8,
+    code_byte: u8,
+    slice: u8,
+    underline: bool,
+    charset: &CharacterRom,
+    exram: &impl ExtendedMemory,
+) -> u8 {
+    if code_byte & 0x80 != 0 {
+        exram.read(exram_addr(attr_byte, code_byte, slice))
+    } else if slice == 9 && underline {
+        0xff
+    } else {
+        charset.slice(code_byte & 0x7f, slice)
+    }
+}
+
+/// Expands an 8-pixel glyph row into left and right 8-pixel double-width halves
+/// (bit 0 is leftmost in both halves).
+const fn split_double_width(byte: u8) -> (u8, u8) {
+    let mut left = 0u8;
+    let mut right = 0u8;
+    let mut i = 0u8;
+    while i < 4 {
+        if (byte >> i) & 1 != 0 {
+            left |= 0b11 << (i * 2);
+        }
+        if (byte >> (i + 4)) & 1 != 0 {
+            right |= 0b11 << (i * 2);
+        }
+        i += 1;
+    }
+    (left, right)
+}
+
+fn emit_cell(pixels: &mut [u8], pattern: u8, row: &RowState) {
+    let incrust = if row.boxed { 0 } else { pixel::INCRUSTATION };
+    let blank_rgb = row.conceal || row.boxed;
+    for (bit, px) in pixels.iter_mut().enumerate() {
+        let colour = if blank_rgb {
+            0
+        } else if (pattern >> bit) & 1 != 0 {
+            row.fg
+        } else {
+            row.bg
+        };
+        *px = colour | incrust;
     }
 }
 
@@ -516,20 +694,6 @@ pub const fn page_addr(x: u8, y: u8) -> usize {
 #[must_use]
 pub const fn exram_addr(attr_byte: u8, code_byte: u8, slice: u8) -> u32 {
     ((attr_byte as u32) << 12) | ((code_byte as u32) << 4) | (slice as u32 & 0x0f)
-}
-
-/// Doubles each bit of an 8-pixel glyph row into a 16-pixel double-width row,
-/// keeping bit 0 as the leftmost pixel.
-const fn double_width_expand(byte: u8) -> u16 {
-    let mut out = 0u16;
-    let mut bit = 0u32;
-    while bit < 8 {
-        if (byte >> bit) & 1 != 0 {
-            out |= 0b11 << (bit * 2);
-        }
-        bit += 1;
-    }
-    out
 }
 
 impl Stateful for Ef934x {
@@ -554,7 +718,7 @@ impl Stateful for Ef934x {
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
 
     fn validate(s: &Registers, _config: &()) -> Result<(), StateError> {
-        if s.x >= 64 || s.y >= 32 || s.y0 > y0::VALID_MASK || s.blink_prescaler >= 32 {
+        if s.busy || s.x >= 64 || s.y >= 32 || s.y0 > y0::VALID_MASK || s.blink_prescaler >= 32 {
             return Err(StateError::InvalidScalar);
         }
         Ok(())

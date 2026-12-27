@@ -15,22 +15,23 @@
 //! per-cell attributes and RAM `B` holds character or delimiter codes. An
 //! optional extended character memory (RAM or ROM, addressed through
 //! [`ExtendedMemory`]) supplies user-defined 8×10 pixel glyphs for codes
-//! `$80–$FF` (read/write slice access targets `$A0–$FF`).
+//! `$A0–$FF` (codes `$80–$9F` are reserved for delimiters in alphanumeric
+//! mode and illegal codes in semigraphic mode).
 //!
-//! The pair outputs digital RGB plus an incrustation/transparency pin `I`
+//! The pair outputs digital RGB plus the raw incrustation pin `I`
 //! (packed into pixel bits `0..=3`: `b0` red, `b1` green, `b2` blue, `b3`
 //! `I`). On the Videopac+ G7400 the EF9340/EF9341 share the video clock domain
-//! with the Intel 8245 (`3.546895 MHz` nominal, `3.5625 MHz` on Jopac) and
-//! draw a layer behind the 8245 picture controlled by an external colour mix
-//! latch (`PLUS2`).
+//! with the Intel 8245 (`3.546895 MHz` nominal, `3.5625 MHz` on Jopac); the
+//! board mixer (`PLUS2`) combines `I`, cartridge pin `B`, colour masks and
+//! brightness separately.
 //!
-//! Evidence. The Thomson-EFCIS EF9340/EF9341 data sheet \[1] describes the
-//! architecture, registers and command set. Where timing details, internal
-//! ROM contents or edge cases are omitted or not yet verified against a
-//! captured data sheet copy, the behaviour of the pinned reference emulator
-//! MAME \[2] is the contract (`single-source (MAME)`). Confidence levels
-//! follow `docs/process/CLEAN-ROOM.md`. Everything here is written in our own
-//! words and structure.
+//! Evidence. The Thomson-EFCIS EF9340/EF9341 data sheet \[1] exists but has
+//! not yet been extracted into page-level citations in this repository (see
+//! `docs/research/odyssey2/README.md` §2.11). Until page-level datasheet
+//! citations are verified, every behavioural rule below is contracted to the
+//! pinned reference emulator MAME \[2] (`single-source (MAME)`). Confidence
+//! levels follow `docs/process/CLEAN-ROOM.md`. Everything here is written in
+//! our own words and structure.
 //!
 //! ## Register / port map
 //!
@@ -117,7 +118,7 @@
 //!    write to `TB`, and RAM/slice transfers execute on a data-mode write or
 //!    read of `TB`. On a data-mode read of `TB`, the previous `TB` value is
 //!    returned while the newly fetched pair replaces `TA` and `TB`
-//!    (`official` \[1], `single-source (MAME)` \[2]).
+//!    (`single-source (MAME)` \[2]).
 //! 2. **Busy status and timing.** Command status reads return bit 7 for
 //!    `BUSY`. On real silicon transfers take finite clock cycles, and the
 //!    EF9340 also provides internal sync timing; here `BUSY` clears
@@ -166,11 +167,13 @@
 //!    blink phase; inverted alphanumeric cells (`A.b6`) reverse the blink
 //!    phase. A cursor (`R.b4` set at `(X, Y)`) inverts the cell when not in
 //!    the blink-off phase (`single-source (MAME)` \[2], U-4208).
-//! 10. **Incrustation (`I`) output.** Bit 3 (`PIXEL_INCRUSTATION = $08`) is
-//!     cleared when the display is disabled (`R.b0 = 0` or past visible
+//! 10. **Raw incrustation (`I`) output.** Bit 3 (`pixel::INCRUSTATION = $08`)
+//!     is the chip's raw `I` pin output, not a board-level opacity verdict.
+//!     It is cleared when the display is disabled (`R.b0 = 0` or past visible
 //!     height) or inside an active boxed region (`box = true`), and set
 //!     otherwise. Inside concealed or boxed pixels the RGB bits are forced
-//!     to 0 (`single-source (MAME)` \[2]).
+//!     to 0. Board-level priority, opacity, brightness and collision routing
+//!     belong to the G7400 mixer in `PLUS2` (`single-source (MAME)` \[2]).
 //! 11. **Savestate identity.** The standalone chunk `EF93` v1 stores all
 //!     internal registers, blink/parity state and both 1 KiB page RAM banks
 //!     in `schemas/shared.lock`.
@@ -189,7 +192,8 @@
 //! ## References
 //!
 //! 1. Thomson-EFCIS, *EF9340 / EF9341 Semi-Graphic CRT Display Processor*
-//!    data sheet and application note (basic display unit / page memory).
+//!    data sheet and application note (cited as background; revision and page
+//!    citations pending extraction).
 //! 2. MAME at commit `43299ee947b34307404b8c726a19cefd1357d1ad`:
 //!    `src/devices/video/ef9340_1.h:1-119`,
 //!    `src/devices/video/ef9340_1.cpp:1-498` (registers, commands, page RAM
@@ -213,7 +217,7 @@ pub use charset::{
     CHAR_HEIGHT, CHAR_WIDTH, CHARACTER_COUNT, CHARACTER_ROM_LEN, CHARACTER_ROM_SHA1, CharacterRom,
     ExtendedMemory, NoExtendedMemory,
 };
-pub use chip::{Ef934x, Registers, exram_addr, page_addr};
+pub use chip::{Ef934x, Registers, RenderError, exram_addr, page_addr};
 pub use regs::{attr, cmd, delim, m, pixel, r, status, y0};
 
 /// Bytes per internal page RAM bank (RAM `A` for attributes, RAM `B` for codes).
