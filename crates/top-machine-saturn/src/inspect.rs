@@ -417,7 +417,7 @@ impl Machine {
                     .state()
                     .peripherals
                     .serial_register(usize::from(address.to_be_bytes()[3] & 7)),
-                0xFFFF_FE00..=0xFFFF_FFFF => 0,
+                0xFFFF_FE06..=0xFFFF_FE91 | 0xFFFF_FE93..=0xFFFF_FFFF => 0,
                 _ => self.peek_board_byte(address),
             },
         }

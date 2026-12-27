@@ -173,7 +173,7 @@ fn physical_memory_slices_and_bus_peeks_agree_without_mutating_state() {
 fn special_bus_peeks_cover_scsp_mirror_cd_repeat_and_rgb888_cram() {
     let rom = boot_image(&[0xAFFE, 0x0009], &[]);
     let mut machine = Machine::new(Profile { area: Area::Japan }, &rom, START).unwrap();
-    machine.devices.hw.scsp.write(0x400, 0x020F);
+    machine.devices.hw.scsp.write(0x41E, 0x05A5); // SCIEB (readable)
     machine.devices.hw.vdp2.write(vdp2_reg::RAMCTL, 0x2000);
     assert!(machine.devices.hw.vdp2.write_colour_ram(0x00, 0x8012));
     assert!(machine.devices.hw.vdp2.write_colour_ram(0x02, 0x3456));
@@ -182,10 +182,10 @@ fn special_bus_peeks_cover_scsp_mirror_cd_repeat_and_rgb888_cram() {
     // Sound bus mirrors SCSP registers every 0x1000 bytes across 0x10_0000..=0x1F_FFFF.
     let mut scsp = [0_u8; 2];
     let mut mirror = [0_u8; 2];
-    machine.peek_sound_bus(0x10_0400, &mut scsp);
-    machine.peek_sound_bus(0x10_1400, &mut mirror);
-    assert_eq!(scsp, mirror);
-    assert_eq!(u16::from_be_bytes(scsp) & 0x020F, 0x020F);
+    machine.peek_sound_bus(0x10_041E, &mut scsp);
+    machine.peek_sound_bus(0x10_141E, &mut mirror);
+    assert_eq!(scsp, 0x05A5_u16.to_be_bytes());
+    assert_eq!(mirror, scsp);
 
     // CD block second halfword repeats the first halfword on a 32-bit read.
     let mut cd_word = [0_u8; 4];
