@@ -194,6 +194,41 @@ fn wswan_sidebar_turns_the_paused_picture_and_controls_and_switches_the_jack() {
 }
 
 #[test]
+fn wswan_global_controls_preview_keeps_its_grip_while_a_game_turns() {
+    let scratch = Scratch::new("wswan-global-controls");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = cartridge(false, 2);
+    let key = game_key(&rom);
+    let path = write(&scratch.0, "portrait.ws", &rom);
+    let settings = &mut app.config.settings;
+    settings
+        .options
+        .insert(ORIENTATION_KEY.into(), "horizontal".into());
+    settings
+        .game_options
+        .entry(key.clone())
+        .or_default()
+        .insert(ORIENTATION_KEY.into(), "auto".into());
+    app.open(&path).unwrap();
+    let before = settle(&mut app);
+    let id = game(&mut app).id;
+    app.refresh_game();
+    open_sms_game_settings(&mut app, &key);
+    let live = app.controls_page();
+    assert_eq!(live.ports[0].title, "Keys · Vertical");
+    open_system_controls(&mut app, System::Wswan);
+    let global = app.controls_page();
+    assert_eq!(global.ports[0].title, "Keys · Horizontal");
+    let up = &global.ports[0].rows[0];
+    let turned = &live.ports[0].rows[7];
+    assert_eq!(up.keyboard, turned.keyboard);
+    assert_eq!(up.controller, turned.controller);
+    picture(&mut app, true);
+    assert_kept(&mut app, id, &before);
+    app.close().unwrap();
+}
+
+#[test]
 fn wswan_settings_and_both_control_previews_follow_the_interface_language() {
     use top_ui::settings::option_text::{option_help, option_label, value_label};
 

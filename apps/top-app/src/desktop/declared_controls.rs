@@ -668,14 +668,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         })
     }
 
-    /// Preview a forced grip even before launch. While playing, the panel
-    /// knows both the cartridge default and the game's current request.
+    /// Only the running game's controls follow the panel. Global settings
+    /// and other games preview their own orientation preference.
     fn binding_ports(&self, scope: &Scope) -> &'static [PortDecl] {
         if scope.system == System::Wswan {
             let panel = self
                 .game
                 .as_ref()
-                .filter(|game| scope.game.as_ref().is_none_or(|key| key == &game.key))
+                .filter(|_| scope.running)
                 .and_then(|game| game.core.runtime.status().wswan_panel);
             let vertical = panel.map_or_else(
                 || {

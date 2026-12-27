@@ -15,7 +15,10 @@ pub enum Output {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(clippy::struct_excessive_bools)] // Each segment lights independently.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each panel segment lights independently"
+)]
 pub struct Panel {
     /// The picture and control layout after applying any player override.
     pub orientation: Orientation,
