@@ -21,6 +21,8 @@ use crate::{
     Wswan, WswanExt,
 };
 
+mod programs;
+
 const LINE: u64 = 1_024;
 const FRAME: u64 = 159 * LINE;
 const ROM_BYTES: usize = 0x8_0000;

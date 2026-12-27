@@ -162,6 +162,7 @@ pub use top_wswan::{
     timing::MASTER_HZ,
 };
 
-/// Behaviour profile of the console (ADR-0051 §3). Bumped to 2 when the
-/// cartridge clock moved onto `top-s3511a` (`WSRT 2`).
-pub const BEHAVIOUR_EPOCH: u16 = 2;
+/// Behaviour profile of the console (ADR-0051 §3). Epoch 2 moved the clock
+/// to `top-s3511a`. Epoch 3 corrects stopped timers and sweep period writes
+/// without changing the saved fields.
+pub const BEHAVIOUR_EPOCH: u16 = 3;

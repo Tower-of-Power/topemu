@@ -8,6 +8,7 @@ use top_host_api::{
     AudioSink, DeviceInput, DevicePath, Effect, EffectSink, HostEvent, HostEventKind, PcmBatch,
     Probe, ResetKind, StateError, Time, VideoOut, WSWAN_RAM, WswanProbeExt,
     clock::{CivilTime, ClockChoice},
+    wswan::Orientation,
 };
 use top_runtime::bench::{WSWAN_UART, WswanLinkSeat, wswan_link_cable};
 use top_session::{
@@ -158,6 +159,35 @@ fn same_bytes(left: &[u8], right: &[u8]) {
     assert_eq!(left.len(), right.len());
     let mismatch = left.iter().zip(right).position(|(a, b)| a != b);
     assert_eq!(mismatch, None, "first differing byte");
+}
+
+/// An ASWAN sends a direction icon to a `SwanCrystal`. The receiver changes
+/// shade on arrival so a rotation of the scan would move a visible edge.
+#[test]
+fn wswan_link_turns_only_the_receiving_panel() {
+    let rx = [
+        0xb0, 0x80, 0xe6, 0xb3, // enable UART
+        0xe4, 0xb3, 0xa8, 1, 0x74, 0xfa, // wait for the byte
+        0xe4, 0xb1, 0xe6, 0x15, // forward it to the icon register
+        0xb0, 0x0f, 0xe6, 0x1c, // turn the backdrop black
+    ];
+    let directions = [(2, Orientation::Vertical), (4, Orientation::Horizontal)];
+    let scans = directions.map(|(icon, turn_to)| {
+        let tx = [0xb0, 0x80, 0xe6, 0xb3, 0xb0, icon, 0xe6, 0xb1];
+        let mut pair = bench(&tx, &rx, Schedule::Lockstep);
+        let mut host = Host::default();
+        turn(&mut pair, &mut host);
+        let panel = |seat| pair.seat(seat).unwrap().session().panel();
+        assert_eq!(panel(LEFT).orientation, Orientation::Horizontal);
+        assert_eq!(panel(RIGHT).orientation, turn_to);
+        assert_eq!(panel(RIGHT).vertical, icon == 2);
+        assert_eq!(panel(RIGHT).horizontal, icon == 4);
+        let scan = host.0[1].pictures.pop().unwrap();
+        assert_eq!(scan.len(), 224 * 144 * 4);
+        assert_ne!(scan[..4], scan[scan.len() - 4..]);
+        scan
+    });
+    same_bytes(&scans[0], &scans[1]);
 }
 
 /// U-4378, U-4385. Both ends send on the same tick. The two schedules
