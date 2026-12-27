@@ -363,6 +363,10 @@ impl RuntimeSession for Console {
 }
 
 #[cfg(test)]
+#[path = "gamecom/input_tests.rs"]
+mod input_tests;
+
+#[cfg(test)]
 mod tests {
     use std::path::Path;
 
@@ -384,7 +388,7 @@ mod tests {
     static IMAGE: [u8; 0x8000] = [0xa1; 0x8000];
 
     /// Firmware with HALT at the reset address.
-    fn media() -> Media {
+    pub(super) fn media() -> Media {
         let mut internal = vec![0xff; 0x1000];
         // HALT, then BR T back to it.
         internal[0x20..][..3].copy_from_slice(&[0xf1, 0xd8, 0xfd]);

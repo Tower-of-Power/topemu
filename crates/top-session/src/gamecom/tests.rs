@@ -551,6 +551,109 @@ fn declared_keys_are_the_keys_of_the_pad() {
     }
 }
 
+/// ADR-0065 E2 and R2. A rejected event cannot release a key, move the
+/// stylus or get into the recording, even when it contains a valid part.
+#[test]
+fn gamecom_rejects_bad_samples_before_changing_either_input() {
+    let mut session = session(program(&[0xf1, 0xd8, 0xfd]));
+    run(&mut session, 1);
+    let path = DevicePath::port(0);
+    let device = |path, input| HostEventKind::Device { path, input };
+    let keys = DeviceInput {
+        actions: 1 << 8,
+        ..DeviceInput::default()
+    };
+    let cut = session.cut();
+    session
+        .push_event(HostEvent {
+            at: Some(cut),
+            kind: device(path, keys),
+        })
+        .unwrap();
+    push(&mut session, stylus(199, 159, true)).unwrap();
+    let before = file(&session);
+    session.begin_movie().unwrap();
+    let release = device(path, DeviceInput::default());
+    for (at, error) in [
+        (Time::gamecom(cut.edge - 1), EventError::Past),
+        (Time::gamecom(cut.edge + 1), EventError::Refused),
+        (Time::md(cut.edge), EventError::Refused),
+    ] {
+        let result = session.push_event(HostEvent {
+            at: Some(at),
+            kind: release.clone(),
+        });
+        assert_eq!(result, Err(error));
+    }
+    let gap = DevicePath {
+        sockets: [0, 1, 0],
+        ..path
+    };
+    let mut axis = keys;
+    axis.axes[7] = 1;
+    let mut extra = keys;
+    extra.actions |= 1 << 31;
+    for kind in [device(gap, keys), device(path, axis), device(path, extra)] {
+        assert_eq!(push(&mut session, kind), Err(EventError::Refused));
+    }
+    for (port, secondary) in [(0, true), (1, false)] {
+        let kind = HostEventKind::Gun {
+            port,
+            secondary,
+            input: GunInput::default(),
+        };
+        assert_eq!(push(&mut session, kind), Err(EventError::Unsupported));
+    }
+    assert!(session.finish_movie().unwrap().events.is_empty());
+    assert_eq!(file(&session), before);
+}
+
+/// A movie can end immediately after a lift, before another frame is
+/// requested. Both the keys and the exact sample must match at that cut.
+#[test]
+fn gamecom_movie_applies_the_last_key_and_stylus_changes_at_its_end() {
+    let boot = || session(program(&[0xf1, 0xd8, 0xfd]));
+    for fields in [0, 2] {
+        let mut live = boot();
+        live.begin_movie().unwrap();
+        push(&mut live, stylus(192, 144, true)).unwrap();
+        let pad = HostEventKind::Pad {
+            port: 0,
+            buttons: 1,
+        };
+        push(&mut live, pad).unwrap();
+        run(&mut live, fields);
+        let release = HostEventKind::Device {
+            path: DevicePath::port(0),
+            input: DeviceInput::default(),
+        };
+        for kind in [stylus(199, 159, true), release, stylus(199, 159, false)] {
+            push(&mut live, kind.clone()).unwrap();
+            push(&mut live, kind).unwrap();
+        }
+        let movie = live.finish_movie().unwrap();
+        assert_eq!(movie.events.len(), 5);
+        let encoded = movie.encode().unwrap();
+        let mut player = boot();
+        player
+            .play_movie(Arc::new(GamecomMovie::decode(&encoded).unwrap()))
+            .unwrap();
+        run(&mut player, fields);
+        assert!(player.movie_finished());
+        assert_eq!(player.cut(), live.cut());
+        assert_eq!(file(&player), file(&live));
+        assert_eq!(
+            push(&mut player, stylus(1, 2, true)),
+            Err(EventError::Refused)
+        );
+        assert!(matches!(
+            frame(&mut player, &mut Pcm::default()),
+            RunOutcome::Stopped(_)
+        ));
+        assert_eq!(file(&player), file(&live));
+    }
+}
+
 /// Note 4.
 #[test]
 fn keys_and_stylus() {
@@ -563,7 +666,7 @@ fn keys_and_stylus() {
     assert_eq!((held.pointer.x, held.pointer.y), (199, 3));
     assert_eq!(held.pointer.buttons, STYLUS_DOWN);
     // All keys can be reached, each from its own button.
-    assert_eq!(keys(u16::MAX), 0x0fff);
+    assert_eq!(devices::keys(u16::MAX.into()), 0x0fff);
     run(&mut session, 1);
     assert_eq!(session.inputs(), held);
 

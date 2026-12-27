@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Recorded input: a state file and every change of keys and stylus at its
 //! cut. The stylus is kept in picture pixels, so playback does not depend
-//! on the size of the host's window.
+//! on the size of the host's window. Changes made after the last frame
+//! belong to the ending cut, even if the recording spans no frames.
 
 use alloc::{sync::Arc, vec::Vec};
 
@@ -26,20 +27,6 @@ pub struct GamecomMovie {
 pub(super) struct Playback {
     pub(super) movie: Arc<GamecomMovie>,
     cursor: usize,
-}
-
-impl Playback {
-    /// The inputs of this cut, in their order.
-    pub(super) fn due(&mut self, cut: Time) -> Vec<Input> {
-        let rest = &self.movie.events[self.cursor..];
-        let due: Vec<_> = rest
-            .iter()
-            .take_while(|(at, _)| at.edge <= cut.edge)
-            .map(|&(_, input)| input)
-            .collect();
-        self.cursor += due.len();
-        due
-    }
 }
 
 fn split<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], StateError> {
@@ -185,6 +172,34 @@ impl GamecomSession {
         self.restore(StateContext::File, &movie.checkpoint)?;
         self.forget_rewind();
         self.playback = Some(Playback { movie, cursor: 0 });
+        self.replay_end()
+    }
+
+    /// Apply changes in recording order. Advance the cursor only once the
+    /// machine has accepted each change.
+    pub(super) fn replay_inputs(&mut self) -> Result<(), StateError> {
+        let cut = self.cut();
+        while let Some(playback) = &self.playback {
+            let Some(&(at, input)) = playback.movie.events.get(playback.cursor) else {
+                break;
+            };
+            if at.edge > cut.edge {
+                break;
+            }
+            self.apply(input).map_err(|_| StateError::Refused)?;
+            if let Some(playback) = &mut self.playback {
+                playback.cursor += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// No next frame will start at this cut to consume a final release.
+    pub(super) fn replay_end(&mut self) -> Result<(), StateError> {
+        let cut = self.cut();
+        if self.playback.as_ref().is_some_and(|p| p.movie.end == cut) {
+            self.replay_inputs()?;
+        }
         Ok(())
     }
 
