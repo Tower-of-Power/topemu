@@ -253,9 +253,9 @@ fn render_display_disable_and_service_row() {
     write_cell(&mut chip, 0, SERVICE_ROW, attr::STEADY | 0x01, 0x01);
     chip.render_scanline(0, &mut line, &charset, &ex);
     // Pattern 0b0101_0101: bit 0 is leftmost -> [red, black, red, black, ...] | I.
-    for i in 0..8 {
-        let expected = if i % 2 == 0 { 0x01 } else { 0x00 } | pixel::INCRUSTATION;
-        assert_eq!(line[i], expected, "pixel {i}");
+    for (i, &px) in line.iter().enumerate().take(8) {
+        let expected = u8::from(i % 2 == 0) | pixel::INCRUSTATION;
+        assert_eq!(px, expected, "pixel {i}");
     }
 
     // Past visible height in 60 Hz mode (line 210) outputs 0x00.
@@ -318,9 +318,9 @@ fn render_delimiters_conceal_box_underline_and_graphics() {
     send_cmd(&mut chip, r::DISPLAY_ENABLE, cmd::LOAD_R);
     write_cell(&mut chip, 0, 1, attr::GRAPHICS | 0x25, 0x01);
     chip.render_scanline(20, &mut line, &charset, &ex);
-    for i in 0..8 {
+    for (i, &px) in line.iter().enumerate().take(8) {
         let expected = if (0xccu8 >> i) & 1 != 0 { 5 } else { 2 } | pixel::INCRUSTATION;
-        assert_eq!(line[i], expected, "semigraphic pixel {i}");
+        assert_eq!(px, expected, "semigraphic pixel {i}");
     }
 }
 
