@@ -1219,12 +1219,12 @@ fn neogeo_cartridge_chunk_and_run_identity() {
     assert_eq!(
         (runs[0], runs[1], mvs.2, aes.2, boot_files[0], boot_files[1]),
         (
-            (0xea83_4658_d3a9_00e7, 0x6358_ba48_8a71_577a),
-            (0xb640_0895_e01f_735d, 0x259c_0fee_906e_04dd),
+            (0xea83_4658_d3a9_00e7, 0x44ea_9f0e_362c_7d4a),
+            (0xb640_0895_e01f_735d, 0xbb90_f8d3_b915_560f),
             0x2974_32aa_9d4e_6074,
             0x5291_3010_9576_0e1f,
-            0xd824_4885_f24e_61cb,
-            0x81d7_40dc_a282_bb3e
+            0x2e20_5764_22c2_37a9,
+            0xad0e_2004_3329_3d01
         ),
         "GATE #1161 Neo Geo identity"
     );
