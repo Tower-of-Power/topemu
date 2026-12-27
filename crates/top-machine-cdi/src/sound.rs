@@ -8,13 +8,10 @@ use alloc::vec::Vec;
 
 use top_audio::CdResampler;
 use top_cdi::slave::ATTENUATION_SILENT;
-use top_cdic::MAX_FRAMES;
+use top_cdic::{AudioSector, MAX_FRAMES};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::CdiTimebase;
-use top_xa_adpcm::{
-    Coding,
-    resample::{MAX_OUTPUTS, Resampler},
-};
+use top_xa_adpcm::resample::{MAX_OUTPUTS, Resampler};
 
 use crate::board::Attenuator;
 
@@ -243,14 +240,14 @@ impl Sound {
     }
 
     /// An ADPCM sector starts to play, in place of what still does.
-    pub(crate) fn start_adpcm(&mut self, coding: u8, pairs: &[[i16; 2]]) {
-        let Some(coding) = Coding::from_byte(coding) else {
-            return;
-        };
+    pub(crate) fn start_adpcm(&mut self, audio: AudioSector, pairs: &[[i16; 2]]) {
+        if audio.first_in_map {
+            self.state.filters = [FilterMemory::SILENT; 2];
+        }
         self.start(pairs);
         self.state.disc = false;
-        self.state.low_rate = coding.low_rate;
-        self.state.emphasis = coding.emphasis;
+        self.state.low_rate = audio.coding.low_rate;
+        self.state.emphasis = audio.coding.emphasis;
     }
 
     /// A sector of CD audio, in words with the high byte first, starts to

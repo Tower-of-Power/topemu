@@ -6,6 +6,7 @@ extern crate std;
 use std::boxed::Box;
 
 use top_state::Stateful;
+use top_xa_adpcm::Coding;
 
 use crate::{
     ADPCM_BUFFER_0, ADPCM_BUFFER_1, AUDCTL_FINISHED, AUDCTL_PLAY, AUDCTL_PLAYING, AudioSector,
@@ -304,7 +305,8 @@ fn rejected_sectors_advance_only_the_read_position() {
         deliver(&mut chip, &audio),
         Playback::Adpcm(AudioSector {
             address: ADPCM_BUFFER_0 + 12,
-            coding: 0x11,
+            coding: Coding::from_byte(0x11).unwrap(),
+            first_in_map: false,
         })
     );
     assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO);
@@ -368,7 +370,8 @@ fn direct_audio_goes_to_the_adpcm_buffer() {
         deliver(&mut chip, &raw),
         Playback::Adpcm(AudioSector {
             address: ADPCM_BUFFER_1 + 12,
-            coding: 0x01
+            coding: Coding::from_byte(0x01).unwrap(),
+            first_in_map: false,
         })
     );
     assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO | DBUF_BUFFER);
@@ -486,7 +489,8 @@ fn a_live_reset_waits_for_a_selected_sector_before_stopping() {
                 deliver(&mut chip, &audio),
                 Playback::Adpcm(AudioSector {
                     address: DATA_BUFFER_1 + 12,
-                    coding: 0x11,
+                    coding: Coding::from_byte(0x11).unwrap(),
+                    first_in_map: false,
                 })
             );
             assert_eq!(chip.tick().request, None);
@@ -664,22 +668,70 @@ fn audio_pace() {
 }
 
 #[test]
+fn disc_and_map_route_the_same_coding_fields_without_rewriting_ram() {
+    // CDIC quirk 16 (single source). In particular, bit 7 does not make
+    // a valid XA sector silent. Only a map interprets FF as a terminator.
+    for byte in 0..=u8::MAX {
+        let expected = Coding::from_byte(byte & 0x7f);
+        let mut chip = reading();
+        let raw = mode_2(1, 0, FORM_2_AUDIO, byte);
+        let direct = match deliver(&mut chip, &raw) {
+            Playback::Adpcm(audio) => Some(audio.coding),
+            Playback::None => None,
+            Playback::Cdda => panic!("Mode 2 read"),
+        };
+        assert_eq!(direct, expected, "disc {byte:02x}");
+        assert_eq!(chip.peek(AUDCTL), 0);
+        assert_eq!(chip.read(XBUF), FLAG);
+        // Replay the very bank just filled by the drive.
+        put(&mut chip, AUDCTL, ADPCM_BUFFER_1);
+        let mapped = chip.tick().audio.map(|audio| audio.coding);
+        assert_eq!(mapped, expected, "map {byte:02x}");
+        assert_eq!(chip.peek(AUDCTL) & AUDCTL_FINISHED != 0, byte == 0xff);
+        assert_eq!(chip.peek(ADPCM_BUFFER_1 + 10), 0x2400 | u16::from(byte));
+        assert_eq!(chip.read(ABUF), 0);
+    }
+}
+
+#[test]
+fn timed_non_adpcm_maps_turn_over_without_feeding_the_decoder() {
+    // Quirks 10, 12 and 16. The timer counts 16-bit and 44.1 kHz
+    // formats (single source). Their audio is unknown (U-4645).
+    for (byte, periods) in [(0x21, 2), (0x0d, 4), (0x30, 0)] {
+        let mut chip = Cdic::new();
+        put(&mut chip, ADPCM_BUFFER_0 + 10, byte);
+        put(&mut chip, ADPCM_BUFFER_1 + 10, 0x11);
+        put(&mut chip, AUDCTL, ADPCM_BUFFER_0);
+        assert_eq!(chip.tick().audio, None);
+        for _ in 1..periods {
+            assert_eq!(chip.tick().audio, None);
+            assert!(!chip.interrupt());
+        }
+        let next = chip.tick().audio.unwrap();
+        assert_eq!(next.address, ADPCM_BUFFER_1 + 12);
+        assert!(!next.first_in_map);
+        assert_eq!(chip.read(ABUF), if periods == 0 { 0 } else { FLAG });
+    }
+}
+
+#[test]
 fn audio_map_alternates_and_ends() {
     let mut chip = Cdic::new();
     put(&mut chip, ADPCM_BUFFER_0 + 10, 0x0011);
     put(&mut chip, ADPCM_BUFFER_1 + 10, 0x0011);
     put(&mut chip, AUDCTL, AUDCTL_PLAY | ADPCM_BUFFER_0);
-    let played = |buffer: u16| {
+    let played = |buffer: u16, first_in_map| {
         Some(AudioSector {
             address: buffer + 12,
-            coding: 0x11,
+            coding: Coding::from_byte(0x11).unwrap(),
+            first_in_map,
         })
     };
-    assert_eq!(chip.tick().audio, played(ADPCM_BUFFER_0));
+    assert_eq!(chip.tick().audio, played(ADPCM_BUFFER_0, true));
     assert!(!chip.interrupt());
     assert_ne!(chip.read(AUDCTL) & AUDCTL_PLAYING, 0);
     assert_eq!(chip.tick().audio, None);
-    assert_eq!(chip.tick().audio, played(ADPCM_BUFFER_1));
+    assert_eq!(chip.tick().audio, played(ADPCM_BUFFER_1, false));
     assert_eq!(chip.read(ABUF), FLAG);
     assert!(!chip.interrupt());
 
@@ -703,6 +755,8 @@ fn a_stopped_map_resumes_with_the_buffer_that_was_due() {
     put(&mut chip, AUDCTL, AUDCTL_PLAY | ADPCM_BUFFER_0);
     let audio = chip.tick().audio.expect("plays");
     assert_eq!(audio.address, ADPCM_BUFFER_1 + 12);
+    assert!(audio.first_in_map);
+    assert_eq!(chip.read(ABUF), 0);
 }
 
 #[test]
@@ -805,6 +859,64 @@ fn update_keeps_playing_from_the_unsplit_data_buffer() {
         assert_eq!(next, out);
         assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO);
         assert_eq!(chip.memory_word(ADPCM_BUFFER_0 + 10), 0x2401);
+    }
+}
+
+#[test]
+fn all_eighteen_groups_play_the_same_from_disc_and_processor_memory() {
+    // Green Book IV.3, filter zero with range zero. Each group has a
+    // different left/right pair. In mono the units follow one another.
+    for (byte, frames) in [
+        (0x10, 2016),
+        (0x11, 1008),
+        (0x00, 4032),
+        (0x01, 2016),
+        (0x04, 4032),
+        (0x05, 2016),
+    ] {
+        let mut raw = mode_2(1, 0, FORM_2_AUDIO, byte);
+        raw[19] = 0xff; // The first copy must never end the map.
+        let mut expected = Box::new([[0; 2]; MAX_FRAMES]);
+        let mut samples = expected[..frames].chunks_exact_mut(frames / 18);
+        for (index, group) in raw[24..2328].chunks_exact_mut(128).enumerate() {
+            let level = u8::try_from(index % 7 + 1).unwrap();
+            group[..16].fill(0);
+            let pair = if byte & 0x10 != 0 {
+                for word in group[16..].chunks_exact_mut(2) {
+                    word.copy_from_slice(&[level, level.wrapping_neg()]);
+                }
+                i16::from(level) * 256
+            } else {
+                group[16..].fill(level | (level.wrapping_neg() << 4));
+                i16::from(level) * 4096
+            };
+            for (unit, block) in samples.next().unwrap().chunks_exact_mut(28).enumerate() {
+                block.fill(if byte & 1 != 0 {
+                    [pair, -pair]
+                } else if unit % 2 == 0 {
+                    [pair; 2]
+                } else {
+                    [-pair; 2]
+                });
+            }
+        }
+        let mut chip = reading();
+        let Playback::Adpcm(audio) = deliver(&mut chip, &raw) else {
+            panic!("direct audio {byte:02x}");
+        };
+        let mut out = Box::new([[0; 2]; MAX_FRAMES]);
+        assert_eq!(chip.decode(audio, &mut out), frames);
+        assert!(out == expected, "disc {byte:02x}");
+
+        let mut map = Cdic::new();
+        for (offset, word) in (ADPCM_BUFFER_0..).step_by(2).zip(raw[12..].chunks_exact(2)) {
+            put(&mut map, offset, u16::from_be_bytes([word[0], word[1]]));
+        }
+        put(&mut map, AUDCTL, ADPCM_BUFFER_0);
+        let audio = map.tick().audio.unwrap();
+        out.fill([0; 2]);
+        assert_eq!(map.decode(audio, &mut out), frames);
+        assert!(out == expected, "map {byte:02x}");
     }
 }
 

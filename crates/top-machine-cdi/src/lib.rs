@@ -197,6 +197,14 @@
 //!     clock divides the board grid exactly at 9,408,000 ticks (ADR-0054 §2).
 //!     The transfer request stays in the audio command register pending
 //!     stream delivery (G5).
+//! 25. **ADPCM handover.** Each sector edge consumes the due sound map
+//!     buffer before the drive can write either bank. Direct audio on
+//!     the same edge inherits the resulting predictors and replaces the
+//!     samples (CDIC quirks 14 and 16, U-4645). The reference clears
+//!     de-emphasis when arming a map \[1] (single source). Here filtering
+//!     runs as samples leave the buffer, so the first map buffer starts
+//!     with clear filters. Samples already playing keep their history
+//!     until that edge. The converters run continuously.
 //!
 //! ## Known unknowns
 //!
@@ -207,6 +215,7 @@
 //! - U-4642 — handshake of the CDIC with DMA, and its own wait states.
 //! - U-4643 — physical seek delay and sector clock phase after reset.
 //! - U-4644 — arithmetic of the ADPCM decoder and its rate conversion.
+//! - U-4645 — decoder handover between sound maps and direct disc audio.
 //! - U-4675 — processor clocks of a DRAM and of a ROM access.
 //! - U-4676 — what the reset line reaches, and for how long.
 //! - U-4677 — the years that system software accepts from the clock.
@@ -226,7 +235,7 @@
 //!   `src/mame/philips/cdidvc.cpp:83-89`, `185-206`,
 //!   `src/devices/video/mcd251.cpp:288-291`, `968-973`, `1106-1121`,
 //!   `src/devices/sound/gsc38gg307.cpp:410-480`,
-//!   `src/mame/philips/cdicdic.cpp:351-558`, `:680-706`, `:1180-1218`,
+//!   `src/mame/philips/cdicdic.cpp:351-558`, `:680-706`, `:819-836`, `:1180-1232`,
 //!   `:1274-1328`, `:1431-1465` (CDIC reset and both timers);
 //!   `src/mame/philips/mcd212.cpp:1148-1189`;
 //!   `src/mame/philips/cdislavehle.cpp:38-46`, `245-306`, `498-528`. Behaviour read;
@@ -271,9 +280,9 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 9 distinguishes IVEC reads from acknowledge and retires CDIC
-/// DMA requests on channel termination or replacement (note 2).
-pub const BEHAVIOUR_EPOCH: u16 = 9;
+/// Epoch 10 applies the CDIC coding mask and starts sound maps with
+/// fresh de-emphasis history (note 25).
+pub const BEHAVIOUR_EPOCH: u16 = 10;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";

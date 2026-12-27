@@ -113,12 +113,15 @@
 //! 8. **Buffer switch.** The buffer number in DBUF bit 0 flips before each
 //!    stored sector; bit 2 says the audio went to the ADPCM buffer. Bit 14
 //!    is set again by every stored sector.
-//! 9. **Audio map.** Setting AUDCTL bit 13 plays sectors the processor put
-//!    in the ADPCM buffers, starting at the address in bits 13, 12, 11 and 9
-//!    and alternating between the two. ABUF bit 15 is set at each buffer
-//!    after the first. A coding byte of `FF` ends the map and sets AUDCTL
-//!    bit 0. Clearing bit 13 stops the map; the next start goes on with the
-//!    buffer that was due.
+//! 9. **Audio map.** Setting AUDCTL bit 13 arms the next 75 Hz edge. A new
+//!    map starts at the address in bits 13, 12, 11 and 9. Each fetch reads
+//!    the coding byte at offset 11 and the sound groups at offset 12 from
+//!    chip RAM, then alternates banks (`2800` and `3200` for the usual
+//!    pair). The processor may refill the other bank during playback.
+//!    A coding byte of `FF` ends the map and sets AUDCTL bit 0. Clearing
+//!    bit 13 stops further fetches but keeps the next address for a resume.
+//!    Reasserting play while running leaves the sequence alone. Single
+//!    source \[2]\[3].
 //! 10. **Audio pace.** One stored audio sector lasts a whole number of
 //!     sector periods, [`sector_periods`]: 2 for level A stereo, doubled for
 //!     4-bit samples, for the low rate and for mono.
@@ -140,8 +143,9 @@
 //!     byte address at 16 KiB (choice, [U-4642]). The reference moves
 //!     words in one block and gives no handshake or stall timing.
 //! 14. **Decoder.** The arithmetic is that of `top-xa-adpcm`, with ranges
-//!     13–15 treated as 12. The two predictors are cleared when a map starts
-//!     and kept from one direct sector to the next.
+//!     13–15 treated as 12. A map start or resume clears both predictors
+//!     and de-emphasis histories. Successive sectors share predictors,
+//!     even across a switch from a map to direct sound. Single source \[3].
 //! 15. **Completion samples CMD again.** The active read determines the
 //!     filter, sound and subcode. After a sector is stored, either reset
 //!     code in the live CMD word ends that read, even without a new DBUF
@@ -149,6 +153,15 @@
 //!     with UPDATE before delivery lets its unfiltered read continue.
 //!     The last buffer and XBUF interrupt remain available. Single source
 //!     \[3], low confidence ([U-4640]).
+//! 16. **Routing.** Both sources use the second coding byte. Bit 7 is
+//!     reserved \[4] and ignored by the decoder \[2]\[3]. The byte in RAM
+//!     stays intact. The sector timer also counts 16-bit and 44.1 kHz
+//!     formats \[3]. They produce no ADPCM here (choice, [U-4645]).
+//!     A selected direct sector takes the decoder and discards the map
+//!     cursor even if its coding cannot play. Other sectors leave the map
+//!     alone. At a shared edge the map is decoded before disc delivery
+//!     can overwrite its RAM. The direct sector then supplies the samples
+//!     (ordering inferred from \[3], [U-4645]).
 //!
 //! ## Known unknowns
 //!
@@ -157,6 +170,7 @@
 //! - [U-4641]: second source for the interrupt causes.
 //! - [U-4642]: DMA handshake and processor stall.
 //! - [U-4643]: actual seek and spin-up times and the phase after reset.
+//! - [U-4645]: decoder handover and nonstandard audio coding on hardware.
 //! - [U-4696]: which subheader copy wins on damaged media.
 //!
 //! ## References
@@ -175,11 +189,17 @@
 //!   (command effects), `:1464-1465` (timer phase). For interrupts and
 //!   DMA, `cdicdic.cpp:530-568`, `:1045-1047`, `:1087-1122`, `:1170-1202`,
 //!   `:1235-1238`, `:1449`, `:1491-1494`.
+//!   For sound maps and direct audio, `cdicdic.h:85-104`, `:122-140`,
+//!   `cdicdic.cpp:319-349`, `:369-428`, `:496-560`, `:708-761`, `:819-836`,
+//!   `:1105-1112`, `:1204-1232`, `:1464-1465`.
+//! - \[4] Philips, *CD-i Full Functional Specification* (Green Book),
+//!   chapter IV §3.2.4. <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap4>
 //!
 //! [U-4640]: ../../../docs/unknowns/U-4640-cdi-cdic-register-bits.md
 //! [U-4641]: ../../../docs/unknowns/U-4641-cdi-cdic-interrupt.md
 //! [U-4642]: ../../../docs/unknowns/U-4642-cdi-cdic-dma-and-stall.md
 //! [U-4643]: ../../../docs/unknowns/U-4643-cdi-cdic-seek-timing.md
+//! [U-4645]: ../../../docs/unknowns/U-4645-cdi-cdic-audio-handover.md
 //! [U-4696]: ../../../docs/unknowns/U-4696-cdi-subheader-copies.md
 
 #![no_std]
@@ -389,8 +409,10 @@ pub struct Sector<'a> {
 pub struct AudioSector {
     /// Chip address of the first sound group; the 18 groups follow.
     pub address: u16,
-    /// Coding information byte.
-    pub coding: u8,
+    /// Format shared by the decoder and the board's output stage.
+    pub coding: Coding,
+    /// The board starts de-emphasis from silence for this buffer (quirk 14).
+    pub first_in_map: bool,
 }
 
 /// What a delivered sector plays.
@@ -412,8 +434,8 @@ pub struct Tick {
     pub request: Option<SectorRequest>,
 }
 
-/// Sector periods one stored audio sector lasts (quirk 10); 0 for a coding
-/// byte the chip cannot play.
+/// Sector timer duration (quirks 10 and 16). Some timed formats are
+/// outside the ADPCM decoder's range.
 #[must_use]
 pub const fn sector_periods(coding: u8) -> u8 {
     let width = match (coding >> 4) & 3 {
@@ -474,7 +496,7 @@ pub struct State {
     frame: u32,
     /// Periods left of the sector that is playing.
     audio_periods: u8,
-    /// The last map buffer had a playable coding byte.
+    /// The last map buffer occupied the sector timer.
     map_started: bool,
     map_playing: bool,
     map_address: u16,
@@ -592,7 +614,19 @@ impl State {
     /// Ends a map because audio from the disc takes the decoder.
     fn drop_map(&mut self) {
         self.map_playing = false;
+        self.map_started = false;
         self.map_address = NO_MAP;
+    }
+
+    /// The timer and the ADPCM decoder see the same coding fields, but
+    /// the timer also counts non-ADPCM formats (quirk 16).
+    fn route_audio(&mut self, buffer: u16, byte: u8, first_in_map: bool) -> Option<AudioSector> {
+        self.audio_periods = sector_periods(byte);
+        Some(AudioSector {
+            address: buffer + BUFFER_SOUND,
+            coding: Coding::from_byte(byte & 0x7f)?,
+            first_in_map,
+        })
     }
 
     fn write_audio_control(&mut self) {
@@ -816,6 +850,9 @@ impl Cdic {
     /// Quirks 9 and 10.
     fn tick_audio(&mut self) -> Option<AudioSector> {
         let state = &mut self.state;
+        // A start or resume arms one edge. An untimed buffer also leaves
+        // map_started clear, but has no countdown.
+        let first = !state.map_started && state.audio_periods == 1;
         state.audio_periods = state.audio_periods.saturating_sub(1);
         if state.audio_periods != 0 || !state.map_playing {
             return None;
@@ -838,12 +875,9 @@ impl Cdic {
             state.audio_control |= AUDCTL_FINISHED;
             return None;
         }
-        state.audio_periods = sector_periods(coding);
+        let audio = state.route_audio(buffer, coding, first);
         state.map_started = state.audio_periods != 0;
-        state.map_started.then_some(AudioSector {
-            address: buffer | BUFFER_SOUND,
-            coding,
-        })
+        audio
     }
 
     /// Takes the sector asked for by the last [`Cdic::tick`] (quirks 5–8).
@@ -884,15 +918,9 @@ impl Cdic {
         state.extra_buffer |= FLAG;
         let playback = if mode2 && audio {
             state.drop_map();
-            state.audio_periods = sector_periods(subheader[3]);
-            if state.audio_periods == 0 {
-                Playback::None
-            } else {
-                Playback::Adpcm(AudioSector {
-                    address: payload + BUFFER_SOUND,
-                    coding: subheader[3],
-                })
-            }
+            state
+                .route_audio(payload, subheader[3], false)
+                .map_or(Playback::None, Playback::Adpcm)
         } else if kind == ReadKind::Cdda {
             state.drop_map();
             state.audio_periods = CDDA_PERIODS;
@@ -914,11 +942,8 @@ impl Cdic {
     /// Decodes a sector that starts to play, into left and right samples at
     /// the sector's own rate, and returns the number of frames. Call it once
     /// per [`AudioSector`], in order: the predictors carry over (quirk 14).
-    /// A coding byte the decoder does not know gives no frames.
     pub fn decode(&mut self, audio: AudioSector, out: &mut [[i16; 2]; MAX_FRAMES]) -> usize {
-        let Some(coding) = Coding::from_byte(audio.coding) else {
-            return 0;
-        };
+        let coding = audio.coding;
         let units = coding.width.units();
         let channels = if coding.stereo { 2 } else { 1 };
         let mut frames = 0;

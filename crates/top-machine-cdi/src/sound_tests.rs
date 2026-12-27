@@ -5,8 +5,11 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
-use top_cdic::{MAX_FRAMES, command, sector_periods};
+use top_cdic::{
+    AUDCTL_FINISHED, AUDCTL_PLAYING, AudioSector, FLAG, MAX_FRAMES, command, sector_periods,
+};
 use top_core::{Play, RunOutcome};
+use top_disc::mode2;
 use top_time::{CdiTimebase, Time};
 use top_xa_adpcm::Coding;
 
@@ -14,9 +17,11 @@ use super::*;
 use crate::{
     board::Attenuator,
     drive_tests::{FIRST, PROGRAM, SECTOR, changed, disc, player, reads, set},
-    machine_tests::{Player, hash, run_to},
+    machine_tests::{Player, hash, load_file, run_to, save_file},
     sound::{Deemphasis, FilterMemory, Sound},
-    tests::{CDIC, HZ50, HZ60, LINE, SLAVE, Seen, script, settled, write, write_byte},
+    tests::{
+        Asm, CDIC, CLOCK, HZ50, HZ60, LINE, SLAVE, Seen, read, script, settled, write, write_byte,
+    },
 };
 
 const SOURCE: u64 = CdiTimebase::AUDIO_SAMPLE;
@@ -29,6 +34,14 @@ fn listen(player: &mut Player, to: u64, seen: &mut Seen) {
 }
 
 // The path by itself
+
+fn direct(coding: Coding) -> AudioSector {
+    AudioSector {
+        address: 0,
+        coding,
+        first_in_map: false,
+    }
+}
 
 #[test]
 fn the_attenuator_mixes_both_sides_in_steps_of_a_decibel() {
@@ -85,7 +98,7 @@ fn an_adpcm_sector_fills_its_periods() {
         for turn in 0..2 {
             let start = turn * ticks;
             sound.advance(start);
-            sound.start_adpcm(code, &vec![[LEVEL, -LEVEL]; frames]);
+            sound.start_adpcm(direct(coding), &vec![[LEVEL, -LEVEL]; frames]);
             sound.advance(start + ticks - SECTOR);
             assert!(sound.state.played < sound.state.frames, "{code:02x}");
             sound.advance(start + ticks);
@@ -100,15 +113,27 @@ fn an_adpcm_sector_fills_its_periods() {
     }
 }
 
+// Behind the CDIC
+
 #[test]
 fn a_coding_that_nobody_plays_leaves_the_sound_alone() {
-    let mut sound = Sound::new();
-    sound.start_adpcm(0, &[[LEVEL; 2]; 100]);
-    sound.start_adpcm(0xff, &[]);
-    assert_eq!(sound.state.frames, 100);
+    for code in [0x21, 0x30, 0xff] {
+        let mut board = settled(HZ50);
+        let ops = [
+            write(CDIC + 0x280a, 0x11),
+            write(CDIC + 0x320a, code),
+            write(CDIC + 0x3ffa, 0x2800),
+        ];
+        let middle = SECTOR + SECTOR / 2;
+        script(&mut board, LINE, middle, &ops, &mut Seen::default());
+        // Stop and resume, fetching the other bank one period early.
+        let resume = [write(CDIC + 0x3ffa, 0), write(CDIC + 0x3ffa, 0x2800)];
+        let end = 2 * SECTOR + 1;
+        script(&mut board, middle, end, &resume, &mut Seen::default());
+        assert_eq!(board.sound.state.frames, 1008);
+        assert_eq!(board.sound.state.played, 505);
+    }
 }
-
-// Behind the CDIC
 
 #[test]
 fn a_disc_plays_on_the_grid_of_the_host() {
@@ -198,6 +223,169 @@ fn an_audio_map_plays_and_ends_with_its_sector() {
 }
 
 #[test]
+fn a_map_samples_its_next_bank_before_a_write_ending_on_the_edge() {
+    // CDIC quirk 9 (single source) and the board's device-before-bus order.
+    for lead in [CLOCK, 0] {
+        let mut board = settled(HZ50);
+        let setup = [
+            write(CDIC + 0x280a, 0x11),
+            write(CDIC + 0x320a, 0x11),
+            write(CDIC + 0x321c, 0x1234),
+            write(CDIC + 0x3ffa, 0x2800),
+        ];
+        let edge = 3 * SECTOR;
+        let from = edge - lead - 4 * CLOCK;
+        script(&mut board, LINE, from, &setup, &mut Seen::default());
+        assert_eq!(board.cdic.peek(0x3ff4), 0);
+        let fill = [write_byte(CDIC + 0x321c, 0x56)];
+        let done = script(&mut board, from, edge + 1, &fill, &mut Seen::default());
+        assert_eq!(done[0].end, edge - lead);
+        assert_eq!(board.cdic.peek(0x321c), 0x5634);
+        let left = if lead == 0 { 0x12 } else { 0x56 };
+        assert_eq!(&board.sound.samples.bytes()[..4], &[0, left, 0, 0x34]);
+        assert_eq!(board.cdic.peek(0x3ff4), FLAG);
+    }
+}
+
+#[test]
+fn a_resumed_map_clears_deemphasis_but_an_active_play_write_does_not() {
+    // Machine note 25, single source. The first bank ends with a pulse.
+    // Its converter tail is common to both runs. Only an uninterrupted
+    // sequence filters the second bank with the first bank's history.
+    let play = |resume: bool| {
+        let mut board = settled(HZ50);
+        let setup = [
+            write(CDIC + 0x280a, 0x11),
+            write(CDIC + 0x310a, 0x10f0),
+            write(CDIC + 0x320a, 0x51),
+            write(CDIC + 0x3ffa, 0x2800),
+        ];
+        let mut seen = Seen::default();
+        let from = 2 * SECTOR;
+        script(&mut board, LINE, from, &setup, &mut seen);
+        let control = [write(CDIC + 0x3ffa, 0), write(CDIC + 0x3ffa, 0x2800)];
+        let ops = if resume { &control[..] } else { &control[1..] };
+        script(&mut board, from, 4 * SECTOR, ops, &mut seen);
+        assert!(board.sound.state.emphasis);
+        assert_eq!(board.cdic.peek(0x3ff4) == FLAG, !resume);
+        seen.sound
+    };
+    let continuous = play(false);
+    let resumed = play(true);
+    let edge = 3 * 640;
+    assert_eq!(continuous[..edge], resumed[..edge]);
+    assert!(resumed[edge..].iter().any(|pair| *pair != [0; 2]));
+    assert_ne!(continuous[edge..], resumed[edge..]);
+}
+
+#[test]
+fn a_selected_disc_sector_takes_over_after_the_same_edge_map_fetch() {
+    // CDIC quirks 6, 14 and 16 (single source, tie inferred, U-4645).
+    let media = changed(&disc(0, 1, 0), |sector| {
+        sector.raw[16..24].copy_from_slice(&[1, 0, 0x64, 0x91, 1, 0, 0x64, 0x91]);
+        sector.raw[24..].fill(0);
+        sector.raw[28..30].fill(0x10); // filter 1, no residual
+        mode2::seal_form2(&mut sector.raw);
+    });
+    for selected in [false, true] {
+        let mut board = settled(HZ50);
+        board.load_discs(set(&[&media]));
+        let setup = [
+            write(CDIC + 0x3c06, 0x0100),
+            write(CDIC + 0x3c02, 0x0002),
+            write(CDIC + 0x3c00, command::READ_MODE_2.into()),
+            write(CDIC + 0x3c0c, u32::from(selected)),
+            write(CDIC + 0x3ffe, 0xc000),
+            write(CDIC + 0x280a, 0x11),
+            write(CDIC + 0x320a, 0x11),
+            write(CDIC + 0x3ffa, 0x2800),
+        ];
+        // The seventh edge turns onto bank 1 just as the drive wants it.
+        let edge = FIRST * SECTOR;
+        let from = edge - SECTOR;
+        script(&mut board, LINE, from, &setup, &mut Seen::default());
+        let refill = [read(CDIC + 0x3ff4), write(CDIC + 0x3b0a, 0x10f0)];
+        script(&mut board, from, edge + 1, &refill, &mut Seen::default());
+        assert_eq!(board.cdic.peek(0x3ff4), FLAG);
+        assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+        assert_eq!(board.cdic.peek(0x3ffa) & AUDCTL_PLAYING != 0, !selected);
+        let pcm = board.sound.samples.bytes();
+        if selected {
+            assert_eq!(board.cdic.peek(0x3b0a), 0);
+            // The map's last pair was +/-4096. Filter 1 keeps 15/16.
+            assert_eq!(&pcm[..4], &[0, 0x0f, 0, 0xf1]);
+        } else {
+            assert_eq!(board.cdic.peek(0x3b0a), 0x10f0);
+            assert_eq!(&pcm[1007 * 4..1008 * 4], &[0, 0x10, 0, 0xf0]);
+        }
+    }
+}
+
+#[test]
+fn a_saved_map_keeps_its_samples_predictors_and_refill_interrupt() {
+    // CDIC quirks 9, 10, 12 and 14 (single source). Start with level A
+    // stereo and finish with level C stereo. The interrupt handler marks
+    // the consumed bank as the end of the map.
+    let handler = 0x0040_0100;
+    let mut program = Asm::default()
+        .move_long(handler, 4 * 0x81)
+        .move_word(0x81, CDIC + 0x3ffc)
+        .move_word(0x11, CDIC + 0x280a)
+        .move_word(0x10f0, CDIC + 0x310a) // last pair of bank 0
+        .move_word(0xc5, CDIC + 0x320a) // low rate, emphasis, bit 7 set
+        .move_word(0x1010, CDIC + 0x3210) // filter 1 on both sides
+        .move_word(0x2800, CDIC + 0x3ffa)
+        .words(&[0x4e72, 0x2000]);
+    while program.here() < handler {
+        program = program.words(&[0x4e71]);
+    }
+    let rom = program
+        .words(&[0x33f9]) // MOVE.W ABUF to DRAM, releasing IN4
+        .long(CDIC + 0x3ff4)
+        .long(0x2000)
+        .move_word(0xff, CDIC + 0x280a)
+        .words(&[0x4e72, 0x2700])
+        .rom();
+    let boot = |id| player(id, rom.clone(), DiscSet::default());
+    let mut source = boot(1);
+    run_to(&mut source, 2 * SECTOR + 5 * SOURCE);
+    let mut slot = source.slot();
+    source.save(&mut slot).unwrap();
+    let mut from_slot = boot(2);
+    from_slot.load(&mut slot).unwrap();
+    let mut from_file = boot(3);
+    assert!(load_file(&mut from_file, &save_file(&source)));
+
+    let finish = |machine: &mut Player| {
+        let mut seen = Seen::default();
+        listen(machine, 3 * SECTOR + 1, &mut seen);
+        let board = machine.machine().board();
+        assert_eq!(board.cdic.peek(0x3ff4), FLAG);
+        assert_eq!(board.sound.state.frames, 2016);
+        assert!(board.sound.state.emphasis);
+        assert_eq!(&board.sound.samples.bytes()[..4], &[0, 0x0f, 0, 0xf1]);
+        listen(machine, 11 * SECTOR, &mut seen);
+        let board = machine.machine().board();
+        assert_eq!(board.peek_dram(0x2000), Some(FLAG));
+        assert_eq!(board.cdic.peek(0x3ff4), 0);
+        assert_eq!(board.cdic.peek(0x280a), 0xff);
+        assert_eq!(board.sound.state.played, 2016);
+        assert!(seen.sound.iter().any(|pair| pair[0] > 0 && pair[1] < 0));
+        listen(machine, 11 * SECTOR + 1, &mut seen);
+        let board = machine.machine().board();
+        assert_eq!(board.cdic.peek(0x3ffa), 0x2000 | AUDCTL_FINISHED);
+        assert_eq!(board.cdic.peek(0x3ff4), FLAG);
+        (seen.sound, hash(machine))
+    };
+    let (samples, state) = finish(&mut source);
+    for (name, machine) in [("slot", &mut from_slot), ("file", &mut from_file)] {
+        let (heard, restored) = finish(machine);
+        assert_eq!(restored, state, "{name} restore changed the state");
+        assert!(heard == samples, "{name} restore changed the samples");
+    }
+}
+
+#[test]
 fn an_audio_map_uses_the_board_reset_tick_before_processor_alignment() {
     let mut board = settled(HZ60);
     let line = board.line_ticks();
@@ -230,7 +418,7 @@ fn an_audio_map_uses_the_board_reset_tick_before_processor_alignment() {
 #[test]
 fn a_reset_ends_the_sound_and_opens_the_attenuator() {
     let mut sound = Sound::new();
-    sound.start_adpcm(0, &[[LEVEL; 2]; 1_000]);
+    sound.start_adpcm(direct(Coding::from_byte(0).unwrap()), &[[LEVEL; 2]; 1_000]);
     sound.state.attenuator.muted = true;
     sound.advance(100 * SOURCE);
     sound.reset();

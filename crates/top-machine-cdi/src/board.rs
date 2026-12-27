@@ -817,7 +817,7 @@ impl Board {
     fn play(&mut self, audio: AudioSector) {
         let mut pairs = [[0; 2]; MAX_FRAMES];
         let count = self.cdic.decode(audio, &mut pairs);
-        self.sound.start_adpcm(audio.coding, &pairs[..count]);
+        self.sound.start_adpcm(audio, &pairs[..count]);
     }
 
     /// Hands out the sound that is made.
