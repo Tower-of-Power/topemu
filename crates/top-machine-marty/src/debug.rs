@@ -401,15 +401,19 @@ impl Machine {
     }
 
     /// Stop at `boundary` if it is a valid closed cut; otherwise advance to the
-    /// earliest valid exclusive cut (`next_valid_cut`) with plain `Cycles` so
-    /// posted writes and hold releases stay strictly before the cut while
-    /// preserving `State::fits`, `Bus::validate`, and `Machine::run` parity.
+    /// earliest valid exclusive cut (`next_valid_cut`) using `ObservedCycles`
+    /// so watchpoints are never silently consumed. Zero-call prefetched
+    /// instructions that would retire inside the posted write's shadow are
+    /// parked open at `boundary` with zero recorded calls so the stop stays at
+    /// their PC while preserving `State::fits`, `Bus::validate`, and
+    /// `Machine::run` parity.
     fn park_stop(
         &mut self,
         boundary: u64,
-        last_call: Option<u64>,
+        mut last_call: Option<u64>,
         target: u64,
         sink: &mut impl Sink,
+        observer: &mut impl DebugObserver,
     ) -> Result<u64, Stopped> {
         if self.can_stop_closed(boundary, last_call) {
             self.finish_stop(boundary, sink);
@@ -424,14 +428,35 @@ impl Machine {
                 .steps
                 .boundary()
                 .is_some_and(|next| self.look(next, sink));
-            let mut cycles = Cycles {
-                board: &mut self.board,
-                sink,
+            let before_cpu = *self.steps.processor();
+            let before_state = self.steps.state();
+            let prev_call = last_call;
+            let mut cycles = ObservedCycles {
+                inner: Cycles {
+                    board: &mut self.board,
+                    sink,
+                },
+                observer,
+                last_call,
+                stop_target: None,
             };
             let progress = self.steps.run(level, self.reached, park_at, &mut cycles);
+            last_call = cycles.last_call;
+            let made_new_call = last_call != prev_call;
+            let stop_target = cycles.stop_target;
             match progress.map_err(|defect| stopped(Fault::Defect(defect)))? {
-                Progress::Open => break,
+                Progress::Open => {
+                    if let Some(stop_at) = stop_target {
+                        self.finish_stop(stop_at.min(park_at), sink);
+                        return Ok(extra);
+                    }
+                    break;
+                }
                 Progress::Complete(event) => {
+                    if !made_new_call && !before_state.open {
+                        self.steps.restore(before_cpu, before_state.opened(level));
+                        break;
+                    }
                     extra += 1;
                     match event {
                         Event::Instruction | Event::Interrupt(_) => {}
@@ -485,7 +510,7 @@ impl Machine {
                     physical_pc,
                     reset_pending,
                 ) {
-                    completed += self.park_stop(boundary, last_call, target, sink)?;
+                    completed += self.park_stop(boundary, last_call, target, sink, observer)?;
                     return Ok((RunDebugStop::Observer, completed));
                 }
             }
@@ -530,7 +555,8 @@ impl Machine {
                     .flatten();
                     if observer.after_step(self.steps.processor(), event, end_boundary, end_phys_pc)
                     {
-                        completed += self.park_stop(end_boundary, last_call, target, sink)?;
+                        completed +=
+                            self.park_stop(end_boundary, last_call, target, sink, observer)?;
                         return Ok((RunDebugStop::Observer, completed));
                     }
                 }

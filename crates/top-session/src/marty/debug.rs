@@ -103,8 +103,13 @@ pub(super) struct MartyDebugger {
     /// Skip checking execute breakpoints on the very first instruction after an
     /// execute breakpoint stop so continuing advances past it.
     skip_first_exec_bp: bool,
+    /// Watchpoint hit captured while parking a preceding execute/step stop at
+    /// a posted-write boundary; delivered before advancing on the next run.
+    deferred_hit: Option<PendingHit>,
     last_hit: Option<MartyStopEvent>,
 }
+
+type PendingHit = (RuleId, u64, bool, StopDetail, Option<MartyStopEvent>);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PendingStep {
@@ -127,12 +132,42 @@ impl MartyDebugger {
             rules: Vec::new(),
             pending_step: None,
             skip_first_exec_bp: false,
+            deferred_hit: None,
             last_hit: None,
         }
     }
 
     pub(super) fn is_active(&self) -> bool {
-        !self.rules.is_empty() || self.pending_step.is_some()
+        !self.rules.is_empty() || self.pending_step.is_some() || self.deferred_hit.is_some()
+    }
+
+    /// Deliver a watchpoint hit captured during a preceding `park_stop`, if any.
+    pub(super) fn take_deferred_hit(
+        &mut self,
+        cut: Time,
+        field_target: Time,
+    ) -> Option<StopReason> {
+        let (rule_id, at_tick, pending, detail, hit) = self.deferred_hit.take()?;
+        if let Some(event) = hit {
+            self.last_hit = Some(event);
+        }
+        Some(StopReason {
+            cut,
+            stops: vec![DebugStop {
+                source: MARTY_CPU,
+                at: Time::marty(at_tick),
+                occurrence: 0,
+                rule_id,
+                pending,
+                detail,
+                location: None,
+                activity: None,
+            }],
+            device_errors: Vec::new(),
+            step_pending: self.pending_step.is_some(),
+            field_target,
+            field_finalized: false,
+        })
     }
 
     /// Forget transient hit/step state after a state load or reset while
@@ -140,6 +175,7 @@ impl MartyDebugger {
     pub(super) fn after_restore(&mut self) {
         self.pending_step = None;
         self.skip_first_exec_bp = false;
+        self.deferred_hit = None;
         self.last_hit = None;
     }
 
@@ -383,6 +419,8 @@ impl<'a> RunObserver<'a> {
         };
         if self.hit_detail.is_none() {
             self.hit_detail = Some((rule.id, access.at, false, detail, Some(hit)));
+        } else if self.dbg.deferred_hit.is_none() {
+            self.dbg.deferred_hit = Some((rule.id, access.at, false, detail, Some(hit)));
         }
         true
     }

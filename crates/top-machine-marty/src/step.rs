@@ -319,6 +319,19 @@ impl State {
         }
     }
 
+    /// Mark this closed boundary state as open with zero recorded calls and the
+    /// sampled interrupt line level.
+    #[must_use]
+    pub const fn opened(self, level: bool) -> Self {
+        Self {
+            start: self.start,
+            boundary: self.boundary,
+            open: true,
+            level,
+            recorded: 0,
+        }
+    }
+
     /// Whether a processor can have this state.
     ///
     /// # Errors

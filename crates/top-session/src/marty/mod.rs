@@ -176,6 +176,9 @@ impl MartySession {
         let Some(field) = self.system.marty_field_target() else {
             return Err(stopped(from, from));
         };
+        if let Some(reason) = self.debugger.take_deferred_hit(from, field.target) {
+            return Err(reason);
+        }
         let pcm = &mut self.pcm;
         pcm.first = position(from);
         pcm.frames.clear();
