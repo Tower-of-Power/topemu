@@ -364,24 +364,7 @@ impl DcSession {
             }
             stop = Some(reason);
         }
-        let Some(field) = self.system.dc_finish_field(writer) else {
-            let cut = self.system.cut();
-            return Err(stopped(cut, cut));
-        };
-        let heard = pcm.first + pcm.frames.len() as u64;
-        pcm.complete &= heard == self.system.dc_audio_position();
-        self.digests = field
-            .info
-            .complete
-            .then(|| field.digest())
-            .flatten()
-            .zip(pcm.digest())
-            .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
-        // Every shown field is drawn, even if the host skips it: the next one
-        // may hold only the other lines.
-        if show {
-            self.screen.show(&field);
-        }
+        self.digests = finish_field(&self.system, writer, &mut self.pcm, &mut self.screen, show)?;
         if let Some(reason) = &mut stop {
             reason.field_finalized = true;
         }
@@ -459,6 +442,34 @@ impl DcSession {
             .state_hash(&mut scratch, &mut cache)
             .map_err(positional_error)
     }
+}
+
+fn finish_field(
+    system: &System<Dc>,
+    writer: av::FieldWriter<'_>,
+    pcm: &mut Pcm,
+    screen: &mut Screen,
+    show: bool,
+) -> Result<Option<FrameDigests>, StopReason> {
+    let Some(field) = system.dc_finish_field(writer) else {
+        let cut = system.cut();
+        return Err(stopped(cut, cut));
+    };
+    let heard = pcm.first + pcm.frames.len() as u64;
+    pcm.complete &= heard == system.dc_audio_position();
+    let digests = field
+        .info
+        .complete
+        .then(|| field.digest())
+        .flatten()
+        .zip(pcm.digest())
+        .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
+    // Every shown field is drawn, even if the host skips it: the next one
+    // may hold only the other lines.
+    if show {
+        screen.show(&field);
+    }
+    Ok(digests)
 }
 
 const fn check_context(context: StateContext) -> Result<(), StateError> {
