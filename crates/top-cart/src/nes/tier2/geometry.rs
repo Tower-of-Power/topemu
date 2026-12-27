@@ -80,9 +80,6 @@ impl Profile {
             263 if prg + chr != 384 * KIB => {
                 return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
             }
-            (208, 0) if prg > 128 * KIB => {
-                return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
-            }
             _ => {}
         }
         if matches!(board.mapper.value, 83 | 264) {

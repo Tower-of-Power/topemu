@@ -107,28 +107,24 @@ const CHR_SOURCE_BITS: [[u8; 6]; 8] = [
     [2, 5, 6, 7, 3, 4], // pattern 7
 ];
 
-const fn scramble_prg(bank: usize, pattern: u8) -> usize {
+fn scramble_prg(bank: usize, pattern: u8) -> usize {
     let sources = PRG_SOURCE_BITS[usize::from(pattern & 3)];
     let mut out = bank & !0x1e;
-    let mut idx = 0;
-    while idx < 4 {
-        if (bank >> sources[idx]) & 1 != 0 {
+    for (idx, &src) in sources.iter().enumerate() {
+        if (bank >> src) & 1 != 0 {
             out |= 1 << (idx + 1);
         }
-        idx += 1;
     }
     out
 }
 
-const fn scramble_chr(bank: usize, pattern: u8) -> usize {
+fn scramble_chr(bank: usize, pattern: u8) -> usize {
     let sources = CHR_SOURCE_BITS[usize::from(pattern & 7)];
     let mut out = bank & !0xfc;
-    let mut idx = 0;
-    while idx < 6 {
-        if (bank >> sources[idx]) & 1 != 0 {
+    for (idx, &src) in sources.iter().enumerate() {
+        if (bank >> src) & 1 != 0 {
             out |= 1 << (idx + 2);
         }
-        idx += 1;
     }
     out
 }
