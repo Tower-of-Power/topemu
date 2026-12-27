@@ -72,6 +72,11 @@ use crate::{Machine, Standard};
 const SOURCE: SourceId = SourceId::AgaLisa;
 const BLANK: PixelCode = PixelCode::rgb888(SOURCE, None);
 
+/// Crystals from the closing refresh strobe at the normal raster origin
+/// to Lisa's horizontal counter reset. The preceding picture continues
+/// during this prefix, even though Alice has advanced the raster number.
+pub const LINE_RESET_CRYSTALS: u64 = top_aga::lisa::pipeline::DELAY_LINE_RESET as u64;
+
 /// Longest programmable field plus one line, in colour clocks. The
 /// counters have 11 and 8 bits and saturate the long-period extension.
 pub const FIELD_MAX: usize = (2048 + 1) * 256;

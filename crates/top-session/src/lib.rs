@@ -114,6 +114,7 @@ pub use gb::GbSession;
 pub use gba::{GbaSession, link::GbaLinkSession};
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
+pub mod cd32;
 mod cd_rewind;
 pub mod cdi;
 pub use cdi::CdiSession;
