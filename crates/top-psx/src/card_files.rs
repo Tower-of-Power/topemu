@@ -18,12 +18,13 @@
 //! | Byte of a directory frame | Holds |
 //! |---|---|
 //! | `0x00` | `0x51` first block of a file, `0x52` middle, `0x53` last; `0xa0`..=`0xa3` free |
+//! | `0x04`, 4 bytes | length in bytes in the first entry, little endian |
 //! | `0x08`, 2 bytes | the next block of the file, minus 1; `0xffff` for the last |
 //! | `0x0a`, 21 bytes | name, ASCII, ends with 0 |
 //! | `0x7f` | the exclusive or of the others |
 //!
-//! The first frame of a file has `SC`, and at byte 4 a title of 64 bytes in
-//! Shift JIS.
+//! The first frame of a file has `SC`, an icon flag at byte 2, a 64-byte
+//! Shift JIS title at byte 4 and 16 little-endian palette words at byte 96.
 //!
 //! # Behaviour and quirks
 //!
@@ -38,12 +39,23 @@
 //!    copied from or to such a card, instead of copying the broken sector.
 //! 5. Deleting a file changes the states `0x51`, `0x52` and `0x53` to `0xa1`,
 //!    `0xa2` and `0xa3`, and nothing else.
+//! 6. Flags `0x11` through `0x13` select one to three consecutive icon
+//!    frames after the title. Each holds 16 rows of 16 four-bit indices,
+//!    left pixel in the low nibble. Preserve all colour bits so transparent
+//!    zero and opaque black (`0x8000`) stay distinct \[1]\[2] (high confidence).
+//! 7. Raw export includes the title and icons, then all remaining bytes in
+//!    chain order. Require matching block roles and declared length as well
+//!    as a complete, exclusive chain with no stand-ins. This is a host
+//!    integrity check. Browsing can still show a damaged file's header.
 //!
 //! # References
 //!
 //! 1. `psx-spx`, "Controllers and Memory Cards" (memory card data format),
 //!    <https://psx-spx.consoledev.net/controllersandmemorycards/>. Community
 //!    specification.
+//! 2. `psx-spx`, "Graphics Processing Unit (GPU)", texture formats,
+//!    <https://psx-spx.consoledev.net/graphicsprocessingunitgpu/>.
+//!    See also `top-psx-gpu/src/cache.rs:70-99` for four-bit fetch order.
 
 use crate::card::{CARD_LEN, FRAME_LEN};
 
@@ -114,6 +126,27 @@ pub fn files(card: &[u8; CARD_LEN]) -> impl Iterator<Item = CardFile<'_>> {
             blocks: u8::try_from(chain(card, first, frame).len).unwrap_or(FILE_BLOCKS),
         })
     })
+}
+
+/// Decode the icon frames of a first block in display order. A missing
+/// title or an unknown flag leaves the file without an icon (quirk 6).
+pub fn icon_frames(card: &[u8; CARD_LEN], first: u8) -> impl Iterator<Item = [u16; 256]> + '_ {
+    let start = usize::from(first) * BLOCK_LEN;
+    let data = card.get(start..start + BLOCK_LEN).unwrap_or_default();
+    let count = match data {
+        [b'S', b'C', flag @ 0x11..=0x13, ..] if first != 0 => usize::from(*flag & 3),
+        _ => 0,
+    };
+    data.chunks_exact(FRAME_LEN)
+        .skip(1)
+        .take(count)
+        .map(move |frame| {
+            core::array::from_fn(|pixel| {
+                let index = (frame[pixel / 2] >> (4 * (pixel % 2))) & 15;
+                let offset = 96 + 2 * usize::from(index);
+                u16::from_le_bytes([data[offset], data[offset + 1]])
+            })
+        })
 }
 
 /// The blocks of a file, in order.
@@ -214,6 +247,33 @@ fn has_stand_ins(card: &[u8; CARD_LEN]) -> bool {
         usize::try_from(sector)
             .is_ok_and(|sector| (BLOCK_LEN / FRAME_LEN..CARD_LEN / FRAME_LEN).contains(&sector))
     })
+}
+
+/// Borrow the blocks of a file for raw export, or refuse the entire file
+/// when its directory cannot establish the exact contents (quirk 7).
+pub fn export_blocks<'a>(
+    card: &'a [u8; CARD_LEN],
+    key: FileKey<'_>,
+) -> Option<impl Iterator<Item = &'a [u8]>> {
+    let (frame, chain) = find(card, key).ok()?;
+    let size = u32::from_le_bytes(frame[4..8].try_into().ok()?);
+    if !is_formatted(card)
+        || !chain.whole
+        || has_stand_ins(card)
+        || usize::try_from(size).ok()? != chain.len * BLOCK_LEN
+    {
+        return None;
+    }
+    for (index, &block) in chain.blocks().iter().enumerate().skip(1) {
+        let expected = if index + 1 == chain.len { 0x53 } else { 0x52 };
+        if card[usize::from(block) * FRAME_LEN] != expected {
+            return None;
+        }
+    }
+    Some(chain.blocks.into_iter().take(chain.len).map(move |block| {
+        let start = usize::from(block) * BLOCK_LEN;
+        &card[start..start + BLOCK_LEN]
+    }))
 }
 
 fn seal(card: &mut [u8; CARD_LEN], block: u8) {
@@ -421,6 +481,63 @@ mod tests {
         }
         title(&mut card, 2, b"First\0");
         card
+    }
+
+    #[test]
+    fn card_icons_use_the_title_palette_and_low_nibble_first() {
+        let mut card = formatted();
+        title(&mut card, 15, b"Icon");
+        let start = 15 * BLOCK_LEN;
+        card[start + 98..start + 100].copy_from_slice(&0x8000_u16.to_le_bytes());
+        card[start + 126..start + 128].copy_from_slice(&0x1234_u16.to_le_bytes());
+        card[start + FRAME_LEN] = 0xf1;
+        card[start + 2 * FRAME_LEN + 8] = 0x0f;
+        card[start + 4 * FRAME_LEN - 1] = 0x10;
+        for (flag, count) in [(0, 0), (0x11, 1), (0x12, 2), (0x13, 3), (0x14, 0)] {
+            card[start + 2] = flag;
+            assert_eq!(icon_frames(&card, 15).count(), count);
+        }
+        card[start + 2] = 0x13;
+        let frames: Vec<_> = icon_frames(&card, 15).collect();
+        assert_eq!(frames[0][..3], [0x8000, 0x1234, 0]);
+        assert_eq!(frames[1][16], 0x1234);
+        assert_eq!(frames[2][255], 0x8000);
+        card[start] = 0;
+        for block in [0, 15, 16, u8::MAX] {
+            assert_eq!(icon_frames(&card, block).count(), 0);
+        }
+    }
+
+    #[test]
+    fn card_export_follows_the_chain_and_refuses_ambiguous_data() {
+        let mut card = with_three_blocks();
+        let file = key(2, b"ONE");
+        // The three blocks need a matching byte count for export.
+        assert!(export_blocks(&card, file).is_none());
+        card[2 * FRAME_LEN + 4..][..4].copy_from_slice(&0x6000_u32.to_le_bytes());
+        seal(&mut card, 2);
+        let blocks: Vec<_> = export_blocks(&card, file).unwrap().collect();
+        for (bytes, block) in blocks.iter().zip([2, 5, 3]) {
+            assert_eq!(*bytes, &card[block * BLOCK_LEN..][..BLOCK_LEN]);
+        }
+        assert_eq!(blocks.len(), 3);
+        assert!(export_blocks(&card, key(2, b"OTHER")).is_none());
+
+        for (block, state, next) in [
+            (5, 0x53, 2),      // premature last block
+            (3, 0x52, 0xffff), // missing last block
+            (3, 0x53, 1),      // cycle
+            (7, 0x51, 4),      // another chain shares block 5
+        ] {
+            let mut damaged = card.clone();
+            entry(&mut damaged, block, state, next, b"");
+            assert!(export_blocks(&damaged, file).is_none());
+        }
+        let mut damaged = card.clone();
+        damaged[5 * FRAME_LEN + 127] ^= 1;
+        assert!(export_blocks(&damaged, file).is_none());
+        card[16 * FRAME_LEN..][..4].copy_from_slice(&0x140_u32.to_le_bytes());
+        assert!(export_blocks(&card, file).is_none());
     }
 
     #[test]

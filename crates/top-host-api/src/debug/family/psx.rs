@@ -9,7 +9,7 @@
 //! Geometry Transformation Engine (GTE), at a published cut \[1]\[2].
 //! Observes kernel calls and exposes video memory with texture page and
 //! palette overlays \[3]\[4]. Inspects the sound and CD units at the
-//! same cut \[5]\[6].
+//! same cut \[5]\[6]. Browses the inserted memory cards \[8].
 //!
 //! # Register / port map
 //!
@@ -58,6 +58,10 @@
 //!    writes to descriptor 1. It leaves formatting and terminal processing
 //!    to the guest. Internal calls can bypass or nest vectors (U-4590).
 //!    High confidence for the documented interface \[3]\[7].
+//! 6. A card directory describes up to 15 files. Titles stay in Shift JIS
+//!    and each icon frame retains all 16 bits of its palette colours.
+//!    Export borrows only complete files at the same cut as the directory.
+//!    High confidence for the storage format \[8].
 //!
 //! # References
 //!
@@ -74,6 +78,8 @@
 //! 6. `top-psx-cdc/src/controller.rs:421-479`, `drive.rs:506-555`,
 //!    `top-disc/src/mode2.rs:5-35` (Green Book II.4).
 //! 7. `top-machine-psx/src/debug/tty.rs:10-37`, firmware console ABI.
+//! 8. `top-psx/src/card_files.rs:7-57`, directory, title and icon frames,
+//!    and `top-machine-psx/src/machine.rs:206-211`, inserted card storage.
 
 use alloc::vec::Vec;
 
@@ -863,8 +869,47 @@ impl PsxVramView<'_> {
     }
 }
 
+/// The inserted card at a single cut. Unformatted cards report no free
+/// blocks and an empty directory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PsxCardDirectory<'a> {
+    pub formatted: bool,
+    pub free_blocks: u8,
+    /// Live files in first-block order, including recognizable damaged files.
+    pub files: Vec<PsxCardFile<'a>>,
+}
+
+/// One memory card directory entry and its contents at the same cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PsxCardFile<'a> {
+    /// Physical block number, 1..=15.
+    pub first_block: u8,
+    /// Directory name and Shift JIS title without terminators.
+    pub name: &'a [u8],
+    pub title: &'a [u8],
+    /// Number of reachable blocks, even when the chain ends in damage.
+    pub blocks: u8,
+    /// Zero to three 16 × 16 row-major BGR555 frames in playback order.
+    /// Zero is transparent, `0x8000` is opaque black.
+    pub icons: Vec<[u16; 256]>,
+    /// Borrowed 8 KiB blocks in file order, absent if export is unsafe.
+    pub data: Option<Vec<&'a [u8]>>,
+}
+
+impl PsxCardFile<'_> {
+    /// Copy the raw save including its title and icons, without directory
+    /// frames or a host container. A damaged chain yields no partial data.
+    #[must_use]
+    pub fn export(&self) -> Option<Vec<u8>> {
+        Some(self.data.as_ref()?.concat())
+    }
+}
+
 /// Debugger methods of the Sony `PlayStation` family.
 pub trait PsxProbeExt: Probe {
+    /// Browse slot 0 or 1. Empty and out-of-range slots return `None`.
+    fn psx_card_directory(&self, slot: usize) -> Option<PsxCardDirectory<'_>>;
+
     /// Inspect all voice decoders and the mixer.
     fn psx_spu(&self) -> PsxSpuView;
 
