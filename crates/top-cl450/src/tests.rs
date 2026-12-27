@@ -214,14 +214,17 @@ fn interrupt_batches_survive_status_read_clear_and_acknowledgement() {
     host.signal(1 << 6); // Picture decoded.
     host.publish_interrupt();
     assert_eq!(host.read(0x8c), Ok(1 << 9));
-    assert_eq!(host.write(0x90, 0x80), Err(HostError::UnsupportedAccess));
+    assert_eq!(host.write(0x90, 0), Err(HostError::UnsupportedAccess));
+    assert_eq!(host.read(0x90), Ok(0));
     host.write(0x8c, 0).unwrap();
     host.signal(1 << 6 | 1 << 1); // Duplicate plus picture shown.
     host.publish_interrupt();
     assert!(host.interrupt_asserted());
     host.write(0x88, STATUS).unwrap();
     assert_eq!(host.read(0x8c), Ok(0));
+    assert_eq!(host.read(0x90), Ok(0));
     host.write(0x90, 0x80).unwrap();
+    assert_eq!(host.read(0x90), Ok(0x80));
     assert!(!host.interrupt_asserted());
     host.publish_interrupt();
     assert!(host.interrupt_asserted());
@@ -230,6 +233,36 @@ fn interrupt_batches_survive_status_read_clear_and_acknowledgement() {
     host.write(0x90, 0x80).unwrap();
     host.publish_interrupt();
     assert!(!host.interrupt_asserted());
+}
+
+#[test]
+fn releasing_the_pin_before_clearing_underflow_preserves_the_next_batch() {
+    // Portfolio leaves the status word occupied until more input is sent
+    // (note 16). Exercise this with a command waiting for acceptance.
+    let mut host = running();
+    host.signal(1 << 8);
+    assert_eq!(host.read(0x90), Ok(0x80));
+    host.publish_interrupt();
+    submit(&mut host, &[0x0103, 512]);
+    host.write(0x88, STATUS).unwrap();
+    assert_eq!(host.read(0x8c), Ok(1 << 8));
+    assert_eq!(host.read(0x90), Ok(0));
+    host.signal(1 << 6);
+    host.write(0x90, 0x80).unwrap();
+    assert!(!host.interrupt_asserted());
+    host.signal(1 << 1);
+    host.publish_interrupt();
+    assert_eq!(host.read(0x90), Ok(0x80));
+    assert_eq!(host.read(0x8c), Ok(1 << 8));
+    host.write(0x8c, 0).unwrap();
+    assert!(!host.interrupt_asserted());
+    host.publish_interrupt();
+    assert!(host.interrupt_asserted());
+    host.write(0x88, STATUS).unwrap();
+    assert_eq!(host.read(0x8c), Ok(0x42));
+    assert_eq!(host.read(0x56), Ok(1));
+    assert_eq!(host.accept(), Ok(Acceptance::Queued));
+    assert_eq!(host.dispatch(Service::Idle).unwrap().words[1], 512);
 }
 
 #[test]

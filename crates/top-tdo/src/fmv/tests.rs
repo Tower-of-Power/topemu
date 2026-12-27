@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Portfolio write protocol (note 1) and explicit transfer events (U-3752).
 
-use super::VideoInput;
+use super::{VIDEO_INTERRUPT_STATUS, VideoInput};
 use top_cl450::{Acceptance, CodedInput, Host, PacketTiming, ReferenceClock, Service};
+use top_clio::{Clio, ClioRevision, ClioStandard, ClioWriteOutcome};
 use top_mpeg1::{PictureKind, Reference, Step, Video};
 
 #[test]
@@ -110,6 +111,25 @@ fn video_dma_retries_whole_beats_across_fifo_wrap_and_chip_stalls() {
     assert!(!bridge.transfer(&mut chip));
 }
 
+// Portfolio's pin-first acknowledgement (note 5). Only the decoder
+// drives PDINT in this fixture. Clearing a CLIO edge cannot silence it.
+fn service_video_interrupt(host: &mut Host<1>, clio: &mut Clio, expected: u16) {
+    host.publish_interrupt();
+    clio.set_pdint(host.interrupt_asserted());
+    assert_eq!(clio.int1_pending_effective(), 1 << 2);
+    assert_eq!(clio.write_word(0x64, 1 << 2), ClioWriteOutcome::Done);
+    assert!(clio.fiq_asserted());
+    host.write(0x88, 10).unwrap();
+    assert_eq!(host.read(0x8c), Ok(expected));
+    let control = host.read(0x90).unwrap();
+    assert_eq!(control & 0x80, 0);
+    host.write(0x90, control | 0x80).unwrap();
+    clio.set_pdint(host.interrupt_asserted());
+    assert!(!clio.fiq_asserted());
+    assert_eq!(host.read(0x8c), Ok(expected));
+    host.write(0x8c, 0).unwrap();
+}
+
 #[test]
 fn aligned_video_packets_preserve_a_split_picture_start_and_its_target() {
     // Synthetic MPEG-1, 16 × 16 at 25 Hz. The second packet contains
@@ -130,7 +150,7 @@ fn aligned_video_packets_preserve_a_split_picture_start_and_its_target() {
         (22, 0, 0x0020_0080, rest),
     ];
     let mut bridge = VideoInput::default();
-    let mut host = Host::<1>::after_load([0; 16], 12, 1 << 6).unwrap();
+    let mut host = Host::<1>::after_load([0; 16], VIDEO_INTERRUPT_STATUS, 0x42).unwrap();
     host.program_ready();
     let mut timing = PacketTiming::<1>::default();
     let mut chip = CodedInput::new(0);
@@ -161,28 +181,40 @@ fn aligned_video_packets_preserve_a_split_picture_start_and_its_target() {
         assert!(!bridge.active());
     }
     assert_eq!(video.buffered(), 36);
-    let mut step = |video: &mut Video, count| {
+    let mut step = |host: &mut Host<1>, video: &mut Video, count| {
         let clock = ReferenceClock::from_count(count);
         host.decode_with_packets(video, Reference::Earlier, &clock, &mut timing)
     };
-    assert_eq!(step(&mut video, 5999), Step::Sequence);
-    assert_eq!(step(&mut video, 5999), Step::Deferred { stream_offset: 12 });
+    assert_eq!(step(&mut host, &mut video, 5999), Step::Sequence);
+    assert_eq!(
+        step(&mut host, &mut video, 5999),
+        Step::Deferred { stream_offset: 12 }
+    );
+    host.publish_interrupt();
+    assert!(!host.interrupt_asserted());
     let Step::Picture {
         decoded,
         shows: false,
-    } = step(&mut video, 6000)
+    } = step(&mut host, &mut video, 6000)
     else {
         panic!("expected the delayed intra frame");
     };
     assert_eq!(decoded.kind, PictureKind::Intra);
     assert_eq!(decoded.stream_offset, 12);
     assert_eq!(decoded.concealed, 0);
-    assert_eq!(step(&mut video, 6000), Step::Flush);
-    let frame = video.shown().unwrap();
+    let mut clio = Clio::power_on(ClioRevision::Green, ClioStandard::Ntsc);
+    assert_eq!(clio.write_word(0x68, 1 << 2), ClioWriteOutcome::Done);
+    service_video_interrupt(&mut host, &mut clio, 1 << 6);
+    assert_eq!(step(&mut host, &mut video, 6000), Step::Flush);
+    let frame = host.present(&video).unwrap();
+    assert_eq!(frame.info, decoded);
     assert_eq!(frame.luma, [129; 256]);
     assert_eq!(frame.cb, [128; 64]);
     assert_eq!(frame.cr, [128; 64]);
-    assert_eq!(step(&mut video, 6000), Step::End);
+    service_video_interrupt(&mut host, &mut clio, 1 << 1);
+    assert_eq!(step(&mut host, &mut video, 6000), Step::End);
+    host.publish_interrupt();
+    assert!(!host.interrupt_asserted());
     assert_eq!(video.stream_offset(), 36);
     assert_eq!(video.buffered(), 0);
 }

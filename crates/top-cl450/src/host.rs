@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host memory and program service events. See crate notes 1–3, 5–9 and 12–14.
+//! Host memory and program service events. See crate notes 1–3, 5–9 and 12–16.
 
-use top_mpeg1::{PictureAction, PictureInfo, Reference, Skip, Step, Video};
+use top_mpeg1::{Frame, PictureAction, PictureInfo, Reference, Skip, Step, Video};
 
 use crate::{Decision, PacketTiming, ReferenceClock};
 
@@ -9,6 +9,7 @@ const NEW_COMMAND: u8 = 0x56;
 const ADDRESS: u8 = 0x88;
 const DATA: u8 = 0x8c;
 const CONTROL: u8 = 0x90;
+const INTERRUPT_INACTIVE: u16 = 1 << 7;
 const WORDS: usize = 16;
 const READY: usize = WORDS - 1;
 const MASK_ARGUMENT: usize = 1;
@@ -129,6 +130,7 @@ pub struct Host<const N: usize> {
     interrupt_mask: u16,
     events: u16,
     interrupt: bool,
+    display_ready: bool,
 }
 
 impl<const N: usize> Host<N> {
@@ -151,6 +153,7 @@ impl<const N: usize> Host<N> {
             interrupt_mask: interrupt_mask & EVENT_BITS,
             events: 0,
             interrupt: false,
+            display_ready: false,
         })
     }
 
@@ -169,6 +172,8 @@ impl<const N: usize> Host<N> {
     pub fn read(&self, offset: u8) -> Result<u16, HostError> {
         match offset {
             NEW_COMMAND => Ok(u16::from(self.phase == Phase::Pending)),
+            CONTROL if self.interrupt => Ok(0),
+            CONTROL => Ok(INTERRUPT_INACTIVE),
             DATA => self
                 .memory
                 .get(self.address)
@@ -198,7 +203,9 @@ impl<const N: usize> Host<N> {
                 Phase::Ready => self.phase = Phase::Pending,
                 Phase::Pending => return Err(HostError::Busy),
             },
-            CONTROL if value & 0x80 != 0 && self.memory[self.status] == 0 => self.interrupt = false,
+            // Portfolio releases the pin while the status word is still
+            // occupied. Publication waits for both acknowledgements.
+            CONTROL if value & INTERRUPT_INACTIVE != 0 => self.interrupt = false,
             _ => return Err(HostError::UnsupportedAccess),
         }
         Ok(())
@@ -286,6 +293,7 @@ impl<const N: usize> Host<N> {
     /// The caller supplies the nearest reference in display order for
     /// B picture recovery. Only a successful [`Step::Picture`] is a
     /// [`Service::PictureDecoded`] opportunity.
+    /// Call [`Self::present`] at the display event before the next decode.
     /// Command dispatch and interrupt publication remain separate events.
     #[must_use]
     pub fn decode(&mut self, video: &mut Video, nearest: Reference) -> Step {
@@ -327,6 +335,7 @@ impl<const N: usize> Host<N> {
             reset_sequence(video);
         }
         let step = video.step_or_hold_with(nearest, select);
+        self.display_ready = matches!(step, Step::Picture { shows: true, .. } | Step::Flush);
         let event = match step {
             Step::Skipped {
                 reason: Skip::DamagedPicture(_),
@@ -342,6 +351,21 @@ impl<const N: usize> Host<N> {
         };
         self.signal(event);
         step
+    }
+
+    /// Take the next frame in display order at a guest display event and
+    /// signal a new picture under the current mask (note 15). Pass the
+    /// same [`Video`] used for decoding. Each decode step offers at most
+    /// one frame, valid until the next step. A held picture remains
+    /// readable through [`Video::shown`] without signalling another event.
+    #[must_use]
+    pub fn present<'a>(&mut self, video: &'a Video) -> Option<Frame<'a>> {
+        if !core::mem::take(&mut self.display_ready) {
+            return None;
+        }
+        let frame = video.shown()?;
+        self.signal(1 << 1);
+        Some(frame)
     }
 
     /// Sample raw event sources against the current mask. Later changes

@@ -13,8 +13,9 @@
 //! command interface \[3]. This slice starts after program loading and
 //! covers command delivery, interrupt masking and service, coded input, sequence
 //! defaults, picture recovery and synchronized decoding from packet time
-//! stamps, including the `NewPacket` format used by Portfolio. Other
-//! command effects and pixel output remain to be implemented.
+//! stamps, including the `NewPacket` format used by Portfolio. The display
+//! event hands off a frame in presentation order. Other command effects
+//! and the pixel bus remain to be implemented.
 //!
 //! # Register / port map
 //!
@@ -27,7 +28,7 @@
 //! 84  CMEM_dmactrl       FIFO space and DMA enable (logical signals only)
 //! 88  HOST_raddr      W  select one of 16 words
 //! 8C  HOST_rdata    R/W  selected word, advance on write
-//! 90  HOST_control    W  bit 7 acknowledges the interrupt
+//! 90  HOST_control  R/W  bit 7 reads low on interrupt, write 1 to release
 //! ```
 //!
 //! # Behaviour and quirks
@@ -46,9 +47,9 @@
 //!    leaves the transaction unconsumed and specifies no bus response.
 //! 3. Enabled events accumulate by OR. The program publishes a batch in
 //!    host memory and asserts the pin only with the previous status clear.
-//!    The host reads that word, zeros it, then acknowledges on `HOST_control`
-//!    \[2] claim 13. The caller supplies the status word location and the
-//!    initial mask. Publication is a separate program event.
+//!    The standard sequence clears the word before releasing the pin
+//!    \[2] claim 13. Portfolio reverses those writes (note 16). The caller
+//!    supplies the status word and initial mask. Publication is separate.
 //! 4. A 16-word FIFO feeds a 47,104-byte coded buffer. A full buffer stops
 //!    transfer from the FIFO. DMA still requests input while enabled and
 //!    the FIFO has space \[2] claim 11. We count the unconsumed elementary
@@ -124,6 +125,20 @@
 //!     storage leaves the command queued and the timeline unchanged.
 //!     Dispatch before decoding the packet's bytes. Acceptance alone
 //!     neither advances the timeline nor schedules a decode.
+//! 15. Showing a new picture contributes bit 1, distinct from decoding
+//!     one (bit 6) \[2] claim 13, \[7]. At a caller-scheduled display event,
+//!     take the frame in display order \[8] once and sample the current
+//!     mask. A decoded reference may release the previous reference. A B
+//!     picture releases itself. A flush supplies the last reference.
+//!     Repeats and error holds supply no new picture. This whole-frame
+//!     interface lasts until the next decode step. It cannot yet model
+//!     starting B output during slice decoding \[2] §7 (U-3753).
+//! 16. Portfolio reads host word 10, reads `HOST_control` and writes it
+//!     back with bit 7 set to release the pin. It clears the status word
+//!     separately, delaying that write on underflow. Confidence:
+//!     `official (vendor source)` for the register fields and accesses
+//!     \[7]. In either order both the pin and word must be clear before
+//!     the next publication. Neither write discards accumulated events.
 //!
 //! # Known unknowns
 //!
@@ -132,10 +147,11 @@
 //! - U-3743 — bridge DMA thresholds and control signals.
 //! - U-3745 — clock source and picture decoding cost.
 //! - U-3747 — which bitstream errors the program detects.
-//! - U-3748 — command service times, queue depth and status location.
+//! - U-3748 — command service times, queue depth and other program layouts.
 //! - U-3749 — timing comparison versus error detection on damaged pictures.
 //! - U-3750 — PTS conversion, packet service and extrapolation.
 //! - U-3751 — initial interrupt mask, polarity and order of mask changes.
+//! - U-3753 — display interrupt phase, repeats and held references.
 //!
 //! # References
 //!
@@ -154,6 +170,10 @@
 //!   `bee7b0c8e4287083c73cb5497b658880c9e7af8e`, under `src/drivers/fmv/`:
 //!   `FMVVideoDriver.c:405-417,458-504` (payload and DMA), `CL450.h:172`
 //!   (opcode), `CL450.c:118-158,799-844` (host words and handshake).
+//! - \[7] Same revision, `FMVVideoDriverImp.h:28-40` (event bits),
+//!   `FMVVideoDriver.c:352-375,506-511,549-621` (DMA and interrupt service),
+//!   `CL450.h:82-86,111-115` (fields), `CL450.c:911-934,971-975` (accesses).
+//! - \[8] Decoder contract, `crates/top-mpeg1/src/video.rs:292-309,429-432`.
 
 #![no_std]
 #![forbid(unsafe_code)]
