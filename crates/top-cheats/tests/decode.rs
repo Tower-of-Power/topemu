@@ -11,6 +11,14 @@ use top_cheats::{
 
 #[test]
 fn psx_raw_codes_accept_only_whole_physical_ram_and_scratchpad_writes() {
+    #[derive(Default)]
+    struct Writes(Vec<(u32, u8)>);
+    impl Memory for Writes {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            self.0.push((address, value));
+        }
+    }
+
     let system = System::Psx;
     assert_eq!(system.key(), "psx");
     assert_eq!(System::from_key("psx"), Some(system));
@@ -52,14 +60,6 @@ fn psx_raw_codes_accept_only_whole_physical_ram_and_scratchpad_writes() {
         decode(system, Kind::Ram, "000000000:12"),
         Err(DecodeError::AddressTooWide)
     );
-
-    #[derive(Default)]
-    struct Writes(Vec<(u32, u8)>);
-    impl Memory for Writes {
-        fn write_byte(&mut self, address: u32, value: u8) {
-            self.0.push((address, value));
-        }
-    }
 
     let patches = Patches::from_patches(
         [
