@@ -692,9 +692,16 @@ mod tests {
                 let collisions = board.ram().read_system(0x0103);
                 let work = board.ram().read_system(0x0100);
                 let left_port = board.ram().read_system(0x0101);
+                // PAL's 6,400-cycle VBlank interrupt hold outlasts the cold-boot
+                // setup (~6,170 cycles) so field 0's interrupt fires on EIS;
+                // NTSC's 2,907-cycle hold ends before EIS so the first ISR runs
+                // on field 1.
+                let expected_fields = match workload {
+                    Workload::Ntsc | Workload::EcsNtsc => 2 + step,
+                    Workload::Pal => 3 + step,
+                };
                 assert_eq!(
-                    field_count,
-                    2 + step,
+                    field_count, expected_fields,
                     "{workload:?} field_count={field_count}"
                 );
                 assert_ne!(
