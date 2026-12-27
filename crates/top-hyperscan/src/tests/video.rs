@@ -12,6 +12,7 @@ const PAL: u64 = 2_540_160_000;
 const REFERENCE: u64 = 4704;
 const QVGA: u32 = 0x1100;
 const VGA: u32 = 0x1105;
+const VGA_PAL: u32 = 0x1107;
 const HVGA_PAL: u32 = 0x110a;
 const SECOND: u32 = 0x30000;
 const THIRD: u32 = 0x60000;
@@ -189,13 +190,14 @@ fn vga_weaves_alternate_rows_then_pal_hvga_restarts_progressive() {
     };
     let mut board = start(VGA);
     assert_eq!(scan(&mut board, &mut memory, NTSC, 640), even);
+    write(&mut board, TV, VGA_PAL);
     assert_eq!(wrap(&mut board, &mut memory).parity, Parity::Even);
     write(&mut board, TV, HVGA_PAL);
     write(&mut board, TV + 0x0c, 0x1a5);
-    assert_eq!(scan(&mut board, &mut memory, NTSC, 640), odd);
+    assert_eq!(scan(&mut board, &mut memory, PAL, 640), odd);
     let finished = wrap(&mut board, &mut memory);
     assert_eq!(finished.parity, Parity::Odd);
-    assert_eq!(finished.mode, VGA);
+    assert_eq!(finished.mode, VGA_PAL);
     assert_eq!(finished.fade, 0);
     let progressive = paint(memory.ram, 640, 1280, 0xf81f);
     assert_eq!(scan(&mut board, &mut memory, PAL, 640), progressive);
@@ -294,10 +296,14 @@ fn word_retiring_on_the_pixel_edge_cannot_leak_into_the_next_pair() {
 
 #[test]
 fn coordinate_match_and_vertical_blank_wake_score_at_their_vectors() {
-    let mut image = [0; 12];
-    emit(&mut image, 0, 0x027c_0002); // ldi r7, 1
-    emit(&mut image, 4, 0x0c70_0000); // mtcr r7, cr0
-    emit(&mut image, 8, 0x0c00_00c4); // sleep
+    let mut image = [0; 28];
+    emit(&mut image, 0, 0x0a4d_1002); // ldis r4, 8801 (uncached PPU)
+    emit(&mut image, 4, 0x025c_000e); // ldi r5, 7
+    emit(&mut image, 8, 0x2852_008c); // sw r5, [r4, 8c] (match X)
+    emit(&mut image, 12, 0x2062_008c); // lw r6, [r4, 8c]
+    emit(&mut image, 16, 0x027c_0002); // ldi r7, 1
+    emit(&mut image, 20, 0x0c70_0000); // mtcr r7, cr0
+    emit(&mut image, 24, 0x0c00_00c4); // sleep
     for (enable, vector, clock) in [(4, 46, 436 + 7 * 4), (1, 55, 240 * 1716)] {
         let mut board = start(QVGA);
         let mut memory = Memory {
@@ -306,12 +312,12 @@ fn coordinate_match_and_vertical_blank_wake_score_at_their_vectors() {
             internal: &[],
         };
         write(&mut board, PPU, 0x1000);
-        write(&mut board, PPU + 0x8c, 7);
         write(&mut board, PPU + 0x80, enable & 4);
         write(&mut board, TV + 0x40, enable & 1);
         run(&mut board, &mut memory, clock - 1);
         assert_eq!(board.soc.pending(), 0);
-        assert_eq!(board.cpu().registers().pc, RESET + 12);
+        assert_eq!(board.cpu().registers().gpr[6], 7);
+        assert_eq!(board.cpu().registers().pc, RESET + 28);
         let event = run(&mut board, &mut memory, 1);
         assert!(matches!(
             event.boundary,
@@ -321,6 +327,6 @@ fn coordinate_match_and_vertical_blank_wake_score_at_their_vectors() {
             })
         ));
         assert_eq!(board.cpu().registers().pc, RESET + 0x200 + vector * 4);
-        assert_eq!(board.cpu().registers().cr[5], RESET + 12);
+        assert_eq!(board.cpu().registers().cr[5], RESET + 28);
     }
 }

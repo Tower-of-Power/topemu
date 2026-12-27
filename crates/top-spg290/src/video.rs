@@ -30,7 +30,7 @@
 //! 08090000  04 RW TV/PPU routing 7:6/5:4   18/20 RW PPU/TV selectors
 //!           2C/34 R producer/TV counts, write resets   30 W producer count +1
 //!           3C RW producer/consumer selection 2:1, PPU-to-TV enable 0
-//! 08210000  20/30 RW PPU/TV reset and clock, both active low
+//! 08210000  20/30 RW PPU/TV reset 1 (low resets), clock 0 (high runs)
 //! ```
 //!
 //! # Behaviour and quirks
@@ -62,11 +62,12 @@
 //! clocks, visible pixel coordinates, one word of lookahead, and byte
 //! order within each 16-bit sample. On entry to automatic mode with equal
 //! selectors, assign slot 1 to the producer if displaying slot 0, otherwise
-//! slot 0. Only software and PPU-to-TV routing are modelled. Count TV
-//! fields, start interlace even and alternate parity across interlaced
-//! mode changes. The PPU service clock follows nominal TV timing plus
-//! programmed blank lines
-//! until independent render timing is known. Its 10-bit line read wraps.
+//! slot 0. Only software and PPU-to-TV routing are modelled. In automatic
+//! mode a selector write raises a bus error. Check whether hardware
+//! silently ignores it. Count TV fields, start interlace even and
+//! alternate parity across interlaced mode changes. Until independent
+//! render timing is known, the PPU service clock follows nominal TV
+//! timing plus programmed blank lines. Its 10-bit line read wraps.
 //! TV +40 conflicts with a second SDK map. Use the interrupt definition,
 //! latch enabled events and release each level when its enable clears.
 //! Verify acknowledgement, field latch order, HVGA origin, underflow,

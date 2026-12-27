@@ -30,7 +30,7 @@
 //! 08200000  14..20 RW TFT data/OE/pulls   24/28 RW CSI data:OE/pulls
 //!           64/68 R TFT/CSI input          84 RW CSI edges and enables
 //! 08210000  00/04 CPU gate/reset and clock   08/0C AHB gate and divider
-//!           10 MIU gate   20/30 PPU/TV gates (see [`video`])
+//!           10 MIU gate   20/30 PPU/TV gates (see video module)
 //!           6C..80 timer gates   84 watchdog gate
 //!           B4/B8 video PLL enable/select   BC audio PLL enable/select
 //!           E4 source bits 13:8 and divider 7:0   E8 watchdog cause
