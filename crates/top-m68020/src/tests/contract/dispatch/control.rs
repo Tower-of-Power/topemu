@@ -255,19 +255,23 @@ fn bra_and_bcc_extreme_displacements_wrap_and_untaken_odd_never_faults() {
     assert_eq!(cpu.registers.pc, 0x1000);
     assert_eq!(cpu.bus.pipe, Pipe::empty(0x1000));
 
-    // Untaken BNE.W #1 and BNE.L #1 keep the next prefetched word and do not fault.
-    for (code, next_pc) in [
-        (&[0x6600, 0x0001][..], 0x1004_u32),
-        (&[0x66ff, 0x0000, 0x0001], 0x1006),
-    ] {
-        let mut cpu = Cpu::new(0x1000);
-        let mut memory = Memory::new();
-        cpu.registers.set_ccr(Z);
-        memory.write_word(next_pc, 0x4e71); // NOP prefetched behind untaken BNE
-        assert!(program(&mut cpu, &mut memory, code, Port::Long).is_empty());
-        assert_eq!(cpu.registers.pc, next_pc);
-        assert_eq!(cpu.bus.pipe.peek(), Some((0x4e71, next_pc)));
-    }
+    // Untaken BNE.W #1 (word-aligned so successor is already queued in the pipe) and
+    // BNE.L #1 (long-aligned so successor stays in the holding register) do not flush or fault.
+    let mut cpu = Cpu::new(0x1002);
+    let mut memory = Memory::new();
+    cpu.registers.set_ccr(Z);
+    memory.write_word(0x1006, 0x4e71); // NOP already queued in pipe behind untaken BNE.W
+    assert!(program(&mut cpu, &mut memory, &[0x6600, 0x0001], Port::Long).is_empty());
+    assert_eq!(cpu.registers.pc, 0x1006);
+    assert_eq!(cpu.bus.pipe.peek(), Some((0x4e71, 0x1006)));
+
+    let mut cpu = Cpu::new(0x1000);
+    let mut memory = Memory::new();
+    cpu.registers.set_ccr(Z);
+    memory.write_word(0x1006, 0x4e71); // NOP held in holding register behind untaken BNE.L
+    assert!(program(&mut cpu, &mut memory, &[0x66ff, 0x0000, 0x0001], Port::Long).is_empty());
+    assert_eq!(cpu.registers.pc, 0x1006);
+    assert_eq!(cpu.bus.pipe.holding_word(0x1006), Some(0x4e71));
 }
 
 #[test]
@@ -327,25 +331,26 @@ fn bsr_sizes_and_rts_handle_dynamic_ports_odd_sp_and_privilege_stacks() {
 
 #[test]
 fn dbcc_all_conditions_wrap_ffff_and_preserve_pipe_when_not_taken() {
-    // Condition true: Dn untouched, pipe kept, odd displacement ignored.
+    // Condition true: Dn untouched, queued successor kept, odd displacement ignored.
+    // Start at $1002 so the second long fetch ($1004..$1008) queues the successor NOP at $1006.
     for condition in 0_u16..16 {
         for ccr in [0, Z, C | N | V] {
             let cond_holds = cond::test(condition, ccr);
-            let mut cpu = Cpu::new(0x1000);
+            let mut cpu = Cpu::new(0x1002);
             let mut memory = Memory::new();
             cpu.registers.set_ccr(ccr);
             cpu.registers.d[2] = 0xabcd_0003;
-            memory.write_word(0x1004, 0x4e71);
+            memory.write_word(0x1006, 0x4e71);
             let disp: u16 = if cond_holds { 0x0001 } else { 0x0008 };
-            let end = if cond_holds { 0x1004 } else { 0x100a };
+            let end = if cond_holds { 0x1006 } else { 0x100c };
             let code = [0x50ca | (condition << 8), disp];
             assert!(run_to(&mut cpu, &mut memory, &code, Port::Word, Some(end), None).is_empty());
             if cond_holds {
                 assert_eq!(cpu.registers.d[2], 0xabcd_0003);
-                assert_eq!(cpu.bus.pipe.peek(), Some((0x4e71, 0x1004)));
+                assert_eq!(cpu.bus.pipe.peek(), Some((0x4e71, 0x1006)));
             } else {
                 assert_eq!(cpu.registers.d[2], 0xabcd_0002);
-                assert_eq!(cpu.bus.pipe, Pipe::empty(0x100a));
+                assert_eq!(cpu.bus.pipe, Pipe::empty(0x100c));
             }
             assert_eq!(cpu.registers.sr, 0x2700 | ccr);
         }
@@ -369,13 +374,13 @@ fn dbcc_all_conditions_wrap_ffff_and_preserve_pipe_when_not_taken() {
     assert_eq!(cpu.registers.d[4], 0x55aa_fffe);
     assert_eq!(cpu.bus.pipe, Pipe::empty(0x1004));
 
-    let mut cpu = Cpu::new(0x1000);
+    let mut cpu = Cpu::new(0x1002);
     let mut memory = Memory::new();
     cpu.registers.d[4] = 0x55aa_0000;
-    memory.write_word(0x1004, 0x4e71);
+    memory.write_word(0x1006, 0x4e71);
     assert!(program(&mut cpu, &mut memory, &[0x51cc, 0x0001], Port::Long).is_empty());
     assert_eq!(cpu.registers.d[4], 0x55aa_ffff);
-    assert_eq!(cpu.bus.pipe.peek(), Some((0x4e71, 0x1004)));
+    assert_eq!(cpu.bus.pipe.peek(), Some((0x4e71, 0x1006)));
 }
 
 #[test]
@@ -493,13 +498,9 @@ fn jsr_covers_pc_indirect_and_evaluates_a7_before_push() {
             Some(0x1504),
             None,
         );
-        assert_eq!(
-            cycles,
-            [
-                (0x1012, false, 4, expected_ptr_fc),
-                (0x7fc, true, 4, expected_stack_fc),
-            ]
-        );
+        let mut expected = split_cycles(0x1012, 4, false, Port::Long, expected_ptr_fc);
+        expected.push((0x7fc, true, 4, expected_stack_fc));
+        assert_eq!(cycles, expected);
         assert_eq!(memory.read_long(0x7fc), 0x1008);
     }
 
@@ -662,7 +663,9 @@ fn link_word_long_and_unlk_cover_extremes_ports_user_mode_and_a7_aliasing() {
     assert_eq!(memory.read_long(0x8f0), 0x8f4);
     assert_eq!(cpu.registers.a[7], 0x7f0);
     // UNLK A7 reads saved value from (A7) and sets A7 = saved without +4.
+    // Clear the pipe so the newly written UNLK word at $100A is fetched fresh.
     cpu.registers.a[7] = 0x8fc;
+    cpu.bus.pipe = Pipe::empty(cpu.registers.pc);
     let unlk_cycles = program(&mut cpu, &mut memory, &[0x4e5f], Port::Long);
     assert_eq!(unlk_cycles, [(0x8fc, false, 4, FC_USER_DATA)]);
     assert_eq!(cpu.registers.a[7], 0x900);
