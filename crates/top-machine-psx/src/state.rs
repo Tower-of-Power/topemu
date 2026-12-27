@@ -122,6 +122,27 @@ impl Parameters {
         self.media.len() - 1
     }
 
+    /// SHA-256 digest of the firmware and disc manifest for bench identity.
+    #[must_use]
+    pub(crate) fn media_digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update((self.media.len() as u64).to_be_bytes());
+        for medium in &*self.media {
+            hash.update(medium.hash);
+            hash.update(medium.len.to_be_bytes());
+        }
+        hash.finalize().into()
+    }
+
+    /// SHA-256 digest of model, region and GPU revision for bench identity.
+    #[must_use]
+    pub(crate) fn options_digest(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        hash.update(model(&self.profile));
+        hash.update([generation(&self.profile) as u8]);
+        hash.finalize().into()
+    }
+
     /// Passes the launch identity to the state file codec.
     pub fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {
