@@ -1028,7 +1028,7 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (105, _, _) => Mirroring::OneScreenLow,
         (152, _, _) => Mirroring::OneScreenLow,
         // The console RAM follows PPU A10, whatever the header says.
-        (77, _, _) => Mirroring::Vertical,
+        (77 | 96, _, _) => Mirroring::Vertical,
         // Both chips start with their nametable register at zero.
         (67 | 112, _, _) => Mirroring::Vertical,
         (154, _, _) => Mirroring::OneScreenLow,
@@ -1049,7 +1049,7 @@ fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirrori
         (167 | 188, _, _) => Mirroring::Horizontal,
         (234, _, _) => Mirroring::Vertical,
         (252 | 253, _, _) => Mirroring::Vertical,
-        (552, _, _) => Mirroring::Horizontal,
+        (552 | 555, _, _) => Mirroring::Horizontal,
         (137..=139 | 141 | 150 | 243, _, _) => Mirroring::Vertical,
         (_, _, Nametables::Fixed(mirroring)) => mirroring,
         (_, _, Nametables::MapperControlled) => Mirroring::Vertical,
@@ -1405,6 +1405,7 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
             )) {
         match mapper.value {
             13 => 16 * KIB,
+            96 => 32 * KIB,
             74 | 191 | 194 | 252 | 253 => 2 * KIB,
             165 | 192 => 4 * KIB,
             224 | 268 => 256 * KIB,
@@ -1741,7 +1742,7 @@ const fn default_mirroring(mapper: u16, submapper: u8) -> Nametables {
     if mapper == 32 && submapper == 1 {
         return Nametables::Fixed(Mirroring::OneScreenLow);
     }
-    if mapper == 13 {
+    if matches!(mapper, 13 | 96) {
         return Nametables::Fixed(Mirroring::Vertical);
     }
     if super::tier2::geometry::mapper_mirroring(mapper, submapper) {

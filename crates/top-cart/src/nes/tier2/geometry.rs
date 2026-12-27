@@ -72,6 +72,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
     let (submappers, prg, chr) = match mapper {
         16 => (0x31, (32, 16, 256), (1, 256, true)),
         157 => (1, (32, 16, 256), (8, 0, false)),
+        96 => (1, (128, 128, 128), (8, 0, false)),
         188 => (1, (128, 128, 256), (8, 0, false)),
         159 => (1, (32, 16, 256), (1, 256, true)),
         153 => (1, (512, 16, 512), (8, 0, false)),
@@ -86,6 +87,7 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         48 => (3, (32, 8, 512), (1, 512, true)),
         64 => (1, (32, 8, 2048), (1, 256, true)),
         105 => (1, (256, 256, 256), (8, 0, false)),
+        555 => (1, (512, 512, 512), (256, 256, true)),
         65 | 80 | 207 => (1, (32, 8, 512), (1, 256, true)),
         547 => (1, (640, 8, 640), (128, 128, true)),
         552 => (1, (32, 8, 512), (1, 256, true)),
@@ -208,7 +210,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
         148 => true,
         13 => true,
         89 => true,
-        185 | 188 => true,
+        96 | 185 | 188 => true,
         41 | 144 | 149 => true,
         234 => true,
         _ => false,
@@ -218,7 +220,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
     matches!(
         (mapper, submapper),
-        (12 | 16 | 18 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156 | 157 | 159 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 199 | 207 | 215 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 264 | 268 | 422 | 518 | 519 | 534 | 547 | 552, _) | (32, 0) | (210, 2)
+        (12 | 16 | 18 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156 | 157 | 159 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 199 | 207 | 215 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 264 | 268 | 422 | 518 | 519 | 534 | 547 | 552 | 555, _) | (32, 0) | (210, 2)
     )
 }
 
@@ -229,7 +231,7 @@ pub(in crate::nes) const fn memory_aperture(
 ) -> Option<(u16, u16, usize)> {
     let capacity = match (mapper, submapper) {
         (80 | 207, _) => return Some((0x7f00, 0x0100, 128)),
-        (547, _) => 16 * KIB,
+        (547 | 555, _) => 16 * KIB,
         (552, _) => return Some((0x6000, 0x1400, 5 * KIB)),
         (246, _) => return Some((0x6800, 0x0800, 2 * KIB)),
         (190, _) => 8 * KIB,
@@ -278,6 +280,8 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (80 | 207, _) => matches!(capacity, 0 | 128),
         (547, _) => ram == 8 * KIB && nvram == 8 * KIB && board.battery.value,
         (552, _) => capacity == 5 * KIB,
+        (96, _) => capacity == 0 && !board.battery.value,
+        (555, _) => ram == 16 * KIB && !board.battery.value,
         (210, 1) => matches!(capacity, 0 | 2048),
         (83, 2) => matches!(capacity, 0 | 8192 | 32768),
         (162 | 163 | 551, _) => matches!(capacity, 0 | 8192),
@@ -312,6 +316,7 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
     let nvram = board.chr_nvram_bytes.value;
     let valid = match (board.mapper.value, chr) {
         (13, _) => ram == 16 * KIB,
+        (96, _) => ram == 32 * KIB,
         (28, 0) => matches!(ram, 8192 | 16384 | 32768),
         (74, _) => ram == 2 * KIB,
         (77, _) => ram == 8 * KIB,
@@ -324,7 +329,7 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
         (252 | 253, _) => ram == 2 * KIB,
         (224 | 268, 0) => ram.is_power_of_two() && (8 * KIB..=256 * KIB).contains(&ram),
         (126 | 422 | 534, 0) => ram.is_power_of_two() && (8 * KIB..=256 * KIB).contains(&ram),
-        (119 | 547, _) | (_, 0) => ram == 8 * KIB,
+        (119 | 547 | 555, _) | (_, 0) => ram == 8 * KIB,
         (_, 1..) => ram == 0,
     };
     if !valid || nvram != 0 {

@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 120 tier-2 mapper IDs. Together with the
+The staged loader and core implement 122 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-144 cartridge mapper IDs.
+146 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -119,6 +119,7 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | --- | --- |
 | Bandai FCG and LZ93D50 | 16.0/4/5, 153.0, 159.0 |
 | Bandai Datach Joint ROM System | 157.0 |
+| Bandai Oeka Kids | 96.0 |
 | Bandai Karaoke Studio | 188.0 |
 | Konami QTa adapter (VRC5) | 547.0 |
 | MMC3 TxSROM and TQROM | 118.0, 119.0 |
@@ -127,6 +128,7 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Nintendo CPROM | 13.0 |
 | Nintendo CNROM with CHR-ROM disable | 185.4/5/6/7 |
 | Nintendo NES-EVENT | 105.0 |
+| Nintendo NES-EVENT2 (retroUSB) | 555.0 |
 | Irem IF-12 and Jaleco JF-16 | 78.0/1/3 |
 | Action 53 | 28.0 |
 | Jaleco SS 88006, JF-05/10 and JF-11/14 | 18.0, 87.0, 140.0 |
@@ -167,8 +169,8 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 ## Accepted mappers and submappers
 
 The loader (`crates/top-cart/src/nes/loader.rs`) and
-tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 144
-mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 120 Tier 2
+tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 146
+mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 122 Tier 2
 IDs. Mapper 148.0 (reported in [#2131](https://github.com/Tower-of-Power/topemu/issues/2131))
 uses the [tier-2 latch](../../crates/top-cart/src/nes/tier2.rs) added by
 [#2142](https://github.com/Tower-of-Power/topemu/pull/2142). The public
@@ -198,7 +200,7 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 | 37 (0), 38 (0), 41 (0), 45 (0), 47 (0), 48 (0–1), 64 (0), 65 (0) |
 | 67 (0), 68 (0–1), 70 (0), 72 (0), 73 (0), 74 (0), 75 (0), 76 (0) |
 | 77 (0), 78 (0–1, 3), 79 (0), 80 (0), 81 (0), 83 (0–3), 86 (0), 87 (0) |
-| 88 (0), 89 (0), 91 (0), 92 (0), 93 (0), 94 (0–2), 95 (0), 97 (0) |
+| 88 (0), 89 (0), 91 (0), 92 (0), 93 (0), 94 (0–2), 95 (0), 96 (0), 97 (0) |
 | 105 (0), 107 (0), 112 (0), 113 (0), 114 (0–1), 115 (0), 118 (0), 119 (0) |
 | 121 (0), 126 (0), 132 (0), 133 (0), 136 (0), 137 (0), 138 (0), 139 (0) |
 | 140 (0), 141 (0), 143 (0), 144 (0), 145 (0), 147 (0), 148 (0), 149 (0) |
@@ -208,7 +210,7 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 | 194 (0), 195 (0), 199 (0), 207 (0), 210 (0–2), 215 (0–1), 216 (0), 224 (0) |
 | 227 (0), 228 (0), 232 (0–1), 234 (0), 240 (0), 241 (0), 242 (0), 243 (0) |
 | 245 (0), 246 (0), 250 (0), 252 (0), 253 (0), 264 (0), 268 (0–3), 422 (0–1) |
-| 518 (0), 519 (0), 534 (0–1), 547 (0), 551 (0), 552 (0) |
+| 518 (0), 519 (0), 534 (0–1), 547 (0), 551 (0), 552 (0), 555 (0) |
 
 [Datach 157.0](../../crates/top-cart/src/nes/tier2/datach.rs) covers seven
 licensed entries. The reader has 8 KiB of unbanked CHR-RAM and a shared
@@ -233,6 +235,18 @@ cassette appended. An empty slot returns open bus. The tethered microphone
 reads idle with both buttons released. Live input is unavailable and retail
 operation is unverified. [U-3905](../unknowns/U-3905-nes-karaoke-reset.md) covers
 startup and reset.
+
+[Bandai Oeka Kids 96.0](../../crates/top-cart/src/nes/tier2/oeka.rs)
+covers two licensed cartridges. It switches 32 KiB PRG banks and selects
+rows of pattern RAM on PPU address transitions. The loader preserves the
+tablet hint. The separate DA-15 drawing tablet is unimplemented.
+[U-3906](../unknowns/U-3906-nes-oeka-latches.md) covers the initial latches.
+
+[NES-EVENT2 555.0](../../crates/top-cart/src/nes/tier2/event2.rs)
+covers the NES 2.0 entry for the retroUSB reproduction of Nintendo Campus
+Challenge 1991. It combines MMC3 banking and IRQs with a polled M2 timer
+at switch setting 4. [U-3907](../unknowns/U-3907-nes-event2-wiring.md)
+records the wiring assumptions. Both boards have synthetic tests only.
 
 Submapper `185.0` is intentionally refused because iNES 1.0 headers do not
 state which value enables CHR-ROM.
@@ -263,15 +277,11 @@ These counts measure header coverage only.
 
 | Category | Total entries | `console type="0"` entries | Missing mappers (`type="0"`) | Missing entries (`type="0"`) |
 | --- | ---: | ---: | ---: | ---: |
-| Licensed | 3281 | 3212 | 2 | 3 |
+| Licensed | 3281 | 3212 | 0 | 0 |
 | Unlicensed | 1091 | 1083 | 46 | 92 |
 
-### Missing licensed mappers (`console type="0"`)
-
-| Mapper | Entries | Dumps | Board family | Blocker |
-| ---: | ---: | ---: | --- | --- |
-| 96 | 2 | 2 | Bandai Oeka Kids tablet board | Tablet peripheral, PPU-address CHR latch |
-| 555 | 1 | 1 | Nintendo Campus Challenge 1991 (retroUSB) | Register documentation for the retroUSB board |
+Every licensed standard-console mapper ID in this census now has a board
+implementation. Submapper coverage and peripheral support are separate.
 
 ### Missing unlicensed mappers (`console type="0"`)
 

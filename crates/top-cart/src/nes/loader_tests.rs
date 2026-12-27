@@ -752,8 +752,8 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
     let variant =
         |mapper, submapper| LoadError::UnsupportedSubmapper { mapper, submapper }.to_string();
     assert_eq!(
-        board(96, 0),
-        "NES cartridge refused: Bandai Oeka Kids tablet board, mapper 96.0 is unsupported"
+        board(116, 0),
+        "NES cartridge refused: Gouder SOMARI-P, mapper 116.0 is unsupported"
     );
     for mapper in [90, 209, 211] {
         assert!(board(mapper, 0).contains("J.Y. Company ASIC"));
@@ -1229,4 +1229,75 @@ fn karaoke_rejects_partial_chips_extra_memory_and_unknown_variants() {
         loader::load(&image, &EMPTY),
         Err(LoadError::Geometry(GeometryError::ChrRom { .. }))
     ));
+}
+
+#[test]
+fn oeka_infers_legacy_pattern_ram_and_preserves_the_tablet_hint() {
+    for nes2 in [false, true] {
+        let mut image = ines(nes2);
+        image[4] = 8;
+        image[7] |= 0x60;
+        if nes2 {
+            image[6] = 1;
+            image[11] = 9;
+            image[15] = 0x17;
+        }
+        image.resize(16 + 128 * KIB, 0);
+        let resolved = cart(loader::load(&image, &EMPTY));
+        assert_eq!(resolved.board.default_expansion_device.value, image[15]);
+        let board = resolved.to_tier2().unwrap();
+        assert_eq!(board.board_identity_bytes(), [b'T', 96, 0, 0, 1, 1, 0]);
+        assert_eq!(board.prg_ram_len(), 0);
+        assert_eq!(board.chr_ram_block().unwrap().len(), 32 * KIB);
+        assert!(resolved.battery_ram().is_none());
+    }
+}
+
+#[test]
+fn event2_mounts_both_pattern_chips_and_volatile_work_ram() {
+    let mut image = ines(true);
+    image[4..9].copy_from_slice(&[32, 32, 0xb0, 0x28, 2]);
+    image[10] = 8;
+    image.resize(16 + 768 * KIB, 0);
+    let resolved = cart(loader::load(&image, &EMPTY));
+    let board = resolved.to_tier2().unwrap();
+    assert_eq!(board.board_identity_bytes(), [b'T', 0x2b, 2, 0, 0, 0, 0]);
+    assert_eq!(board.prg_ram_len(), 16 * KIB);
+    assert_eq!(board.chr_len(), 256 * KIB);
+    assert_eq!(board.chr_ram_block().unwrap().len(), 8 * KIB);
+    assert!(resolved.battery_ram().is_none());
+}
+
+#[test]
+fn oeka_and_event2_refuse_incompatible_chip_sizes_and_variants() {
+    for (header, ram, chr_ram) in [([8, 0, 1, 0x68, 0], 0, 9), ([32, 32, 0xb0, 0x28, 2], 8, 7)] {
+        let mut image = ines(true);
+        image[4..9].copy_from_slice(&header);
+        image[10] = ram;
+        image[11] = chr_ram;
+        for (index, bad) in [
+            (4, header[0] / 2),
+            (5, header[1] + 1),
+            (6, header[2] | 8),
+            (6, header[2] | 2),
+            (8, header[4] | 0x10),
+            (10, 7),
+            (10, 0x80),
+            (11, 0),
+            (11, 8),
+            (11, chr_ram | 0x70),
+        ] {
+            let saved = image[index];
+            image[index] = bad;
+            image.resize(
+                16 + (usize::from(image[4]) * 16 + usize::from(image[5]) * 8) * KIB,
+                0,
+            );
+            assert!(
+                loader::load(&image, &EMPTY).is_err(),
+                "{header:?} byte {index} = {bad}"
+            );
+            image[index] = saved;
+        }
+    }
 }

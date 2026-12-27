@@ -92,8 +92,7 @@
 //! - [U-3475](../../../../../docs/unknowns/U-3475-nes-event-connected-mmc1-pins.md): `MMC1` pins that still have a connection.
 //! - [U-3476](../../../../../docs/unknowns/U-3476-nes-event-reset-line.md): what the reset line initializes.
 //!
-//! Mapper 555, the 1991 event cartridge, is not implemented: its public page \[4]
-//! names the cartridge and gives no register.
+//! For the MMC3-based 1991 reproduction (mapper 555), see `event2.rs`.
 //!
 //! # References
 //!
@@ -102,8 +101,6 @@
 //! 2. Kevin Horton, `NES-EVENT` board study,
 //!    <http://kevtris.org/mappers/nes_custom/NES_EVENT.html>.
 //! 3. `NESdev` Wiki, `MMC1`, <https://www.nesdev.org/wiki/MMC1> (revision `24550`).
-//! 4. `NESdev` Wiki, NES 2.0 Mapper 555,
-//!    <https://www.nesdev.org/wiki/NES_2.0_Mapper_555> (revision `8198`).
 //!
 //! # Provenance
 //!

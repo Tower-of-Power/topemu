@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 mod datach;
+mod event2;
 mod karaoke;
+mod oeka;
 mod qta;
 
 use alloc::{vec, vec::Vec};
@@ -3464,7 +3466,7 @@ fn event_serial(cart: &mut NesBoard, addr: u16, value: u8) {
     }
 }
 
-/// Set the 30-bit counter of the event board, the last field of the registers.
+/// Set the elapsed M2 count shared by the two event boards in the register layout.
 fn event_timer(cart: &mut NesBoard, count: u32) -> Result<(), StateError> {
     struct Bytes(Vec<u8>);
     impl top_state::Put for Bytes {
