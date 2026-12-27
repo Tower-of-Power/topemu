@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `PlayStation` debugger session: the `R3000A` and `GTE` registers, code
 //! disassembly, memories, breakpoints, watchpoints, steps and bounded
-//! instruction, kernel call and CD controller traces. VRAM, sound RAM and
+//! instruction, kernel call, TTY and CD traces. VRAM, sound RAM and
 //! CD sector views borrow storage directly without accessing device ports.
 //!
 //! - **Addresses.** The first address space is the 32-bit processor bus.
@@ -37,6 +37,9 @@
 //! - **Kernel calls.** The observer requests entry registers only at the
 //!   three firmware vectors. It records the register sample after execution,
 //!   never predicts a call at a breakpoint or substitutes a host operation.
+//! - **TTY.** The machine samples console arguments at the same vectors.
+//!   The bounded call history follows the retained pass independently of
+//!   the kernel log. See [`top_core::psx::debug::tty`] for the interface.
 //! - **Edits** reach writable storage (`Main RAM`, `Scratchpad`, `Video RAM`,
 //!   `Sound RAM`, and writable regions of the `Processor bus`) and the editable
 //!   processor registers (`at`..`ra`, `hi`, `lo`, `pc`, `sr`, `cause`),
@@ -61,21 +64,22 @@ use top_core::{
         Machine, Psx, PsxExt,
         debug::{
             CPU as MASTER, CdEvent, Disassembly, ENTRY_REGISTERS, EXECUTED, FLOW, InstructionWord,
-            REGISTER_NAMES, Register as CoreRegister, Space, is_call, mode2, storage,
-            storage_address,
+            REGISTER_NAMES, Register as CoreRegister, Sinks, Space, TtyWrite, is_call, mode2,
+            storage, storage_address,
         },
     },
     run::StopWorkspace,
 };
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, DebugCpu,
-    DebugError, DebugStop, ListingLine, Location, MAX_TRACE_BYTES, MAX_TRACE_CAPACITY, Probe,
-    PsxAdsrPhase, PsxCdEvent, PsxCdTrace, PsxCop0View, PsxCpuView, PsxDelaySlot, PsxGteView,
-    PsxKernelCall, PsxKernelTable, PsxKernelTrace, PsxLoadDelayView, PsxProbeExt, PsxSectorView,
-    PsxSoundRam, PsxSpuView, PsxTexturePage, PsxTrace, PsxVoiceView, PsxVramView, PsxXaSubheader,
-    Register, RegisterFlag, RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId,
-    RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
-    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
+    DebugError, DebugStop, ListingLine, Location, MAX_TRACE_BYTES, MAX_TRACE_CAPACITY,
+    PSX_MAX_TTY_CALLS, Probe, PsxAdsrPhase, PsxCdEvent, PsxCdTrace, PsxCop0View, PsxCpuView,
+    PsxDelaySlot, PsxGteView, PsxKernelCall, PsxKernelTable, PsxKernelTrace, PsxLoadDelayView,
+    PsxProbeExt, PsxSectorView, PsxSoundRam, PsxSpuView, PsxTexturePage, PsxTrace, PsxTtyTrace,
+    PsxTtyWrite, PsxVoiceView, PsxVramView, PsxXaSubheader, Register, RegisterFlag, RegisterPoke,
+    Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus,
+    RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
+    TraceLogView,
 };
 
 use super::PsxSession;
@@ -785,6 +789,7 @@ pub(super) struct ObserverMark {
     first_at: Option<u64>,
     trace: PassTraceMark,
     kernel: EventRing<PsxKernelCall>,
+    tty: EventRing<PsxTtyWrite>,
     cd: EventRing<PsxCdEvent>,
     registers: [u32; 6],
 }
@@ -801,6 +806,7 @@ pub(super) struct PsxObserver {
     /// Pass-local trace entries collected when tracing is enabled.
     pass_trace: PassTrace,
     kernel: EventRing<PsxKernelCall>,
+    tty: EventRing<PsxTtyWrite>,
     cd: EventRing<PsxCdEvent>,
     registers: [u32; 6],
 }
@@ -824,6 +830,16 @@ fn cd_entry(event: &CdEvent) -> PsxCdEvent {
 }
 
 impl PsxObserver {
+    fn record_tty(&mut self, write: TtyWrite) {
+        self.tty.record(PsxTtyWrite {
+            at: write.at,
+            pc: write.pc,
+            selector: write.selector,
+            bytes: write.bytes,
+            truncated: write.truncated,
+        });
+    }
+
     fn record_cd(&mut self, event: &CdEvent) {
         self.cd.record(cd_entry(event));
     }
@@ -839,6 +855,7 @@ impl PsxObserver {
         self.stopping()
             || self.pass_trace.capacity > 0
             || self.kernel.capacity > 0
+            || self.tty.capacity > 0
             || self.cd.capacity > 0
     }
 }
@@ -852,7 +869,9 @@ impl Observer for PsxObserver {
     fn apply(&mut self, _: u16, _: &Apply) {}
 
     fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
-        self.kernel.capacity != 0 && master == MASTER && kernel_table(pc).is_some()
+        (self.kernel.capacity != 0 || self.tty.capacity != 0)
+            && master == MASTER
+            && kernel_table(pc).is_some()
     }
 
     /// The kernel drops matches that the last stop already reported.
@@ -951,6 +970,7 @@ impl Rewind for PsxObserver {
             first_at: self.first_at,
             trace: self.pass_trace.mark(),
             kernel: self.kernel.clone(),
+            tty: self.tty.clone(),
             cd: self.cd.clone(),
             registers: self.registers,
         }
@@ -961,6 +981,7 @@ impl Rewind for PsxObserver {
         self.first_at = mark.first_at;
         self.pass_trace.rewind(mark.trace);
         self.kernel.clone_from(&mark.kernel);
+        self.tty.clone_from(&mark.tty);
         self.cd.clone_from(&mark.cd);
         self.registers = mark.registers;
     }
@@ -977,8 +998,10 @@ pub(super) struct Debugger {
     trace_epoch: u64,
     trace_next_seq: u64,
     kernel: EventRing<PsxKernelCall>,
+    tty: EventRing<PsxTtyWrite>,
     cd: EventRing<PsxCdEvent>,
     kernel_epoch: u64,
+    tty_epoch: u64,
     cd_epoch: u64,
 }
 
@@ -988,6 +1011,14 @@ impl Debugger {
         self.kernel.reset(capacity);
         if let Some(inspect) = &mut self.inspect {
             inspect.obs.kernel.reset(capacity);
+        }
+    }
+
+    fn reset_tty(&mut self, capacity: usize) {
+        self.tty_epoch = self.tty_epoch.wrapping_add(1);
+        self.tty.reset(capacity);
+        if let Some(inspect) = &mut self.inspect {
+            inspect.obs.tty.reset(capacity);
         }
     }
 
@@ -1015,6 +1046,7 @@ impl Debugger {
     fn release_idle(&mut self) {
         if self.trace.is_none()
             && self.kernel.capacity == 0
+            && self.tty.capacity == 0
             && self.cd.capacity == 0
             && self
                 .inspect
@@ -1031,6 +1063,9 @@ impl Debugger {
         self.hits.clear();
         if self.cd.capacity != 0 {
             self.reset_cd(self.cd.capacity);
+        }
+        if self.tty.capacity != 0 {
+            self.reset_tty(self.tty.capacity);
         }
         if self.kernel.capacity != 0 {
             self.reset_kernel(self.kernel.capacity);
@@ -1050,6 +1085,7 @@ impl Debugger {
                 inspect.obs.pass_trace.reset(trace.config.capacity);
             }
             inspect.obs.kernel.reset(self.kernel.capacity);
+            inspect.obs.tty.reset(self.tty.capacity);
             inspect.obs.cd.reset(self.cd.capacity);
         }
         self.release_idle();
@@ -1061,6 +1097,7 @@ impl Debugger {
             let mut inspect = Box::new(new_inspect());
             inspect.obs.pass_trace.reset(trace_cap);
             inspect.obs.kernel.reset(self.kernel.capacity);
+            inspect.obs.tty.reset(self.tty.capacity);
             inspect.obs.cd.reset(self.cd.capacity);
             inspect
         });
@@ -1206,18 +1243,21 @@ fn run_segment(
         .trace
         .as_ref()
         .map_or(0, |trace| trace.config.capacity);
-    let cd: Option<fn(&mut PsxObserver, &CdEvent)> =
-        (debugger.cd.capacity != 0).then_some(PsxObserver::record_cd);
+    let sinks = Sinks::<PsxObserver> {
+        cd: (debugger.cd.capacity != 0).then_some(PsxObserver::record_cd),
+        tty: (debugger.tty.capacity != 0).then_some(PsxObserver::record_tty),
+    };
     match &mut debugger.inspect {
         Some(inspect) if inspect.obs.stopping() => {
             inspect.obs.pass_trace.reset(trace_cap);
             inspect.obs.kernel.reset(debugger.kernel.capacity);
+            inspect.obs.tty.reset(debugger.tty.capacity);
             inspect.obs.cd.reset(debugger.cd.capacity);
             let equality = debugger
                 .equality
                 .get_or_insert_with(|| Box::new(system.slot()));
             inspect.stopping = true;
-            let outcome = system.run_psx_stoppable_observed(
+            let outcome = system.run_psx_stoppable_with_sinks(
                 &mut **inspect,
                 target,
                 StopWorkspace {
@@ -1226,7 +1266,7 @@ fn run_segment(
                     receipts: None,
                 },
                 output,
-                cd,
+                &sinks,
             );
             let committed = matches!(
                 outcome,
@@ -1239,6 +1279,7 @@ fn run_segment(
                     trace.commit(&mut inspect.obs.pass_trace);
                 }
                 debugger.kernel.commit(&mut inspect.obs.kernel);
+                debugger.tty.commit(&mut inspect.obs.tty);
                 debugger.cd.commit(&mut inspect.obs.cd);
             }
             match outcome {
@@ -1256,10 +1297,11 @@ fn run_segment(
         Some(inspect) if inspect.obs.observing() => {
             inspect.obs.pass_trace.reset(trace_cap);
             inspect.obs.kernel.reset(debugger.kernel.capacity);
+            inspect.obs.tty.reset(debugger.tty.capacity);
             inspect.obs.cd.reset(debugger.cd.capacity);
             inspect.stopping = false;
             let outcome =
-                system.run_psx_with_output_observed(&mut **inspect, target, recovery, output, cd);
+                system.run_psx_with_sinks(&mut **inspect, target, recovery, output, &sinks);
             let committed = matches!(
                 outcome,
                 top_core::RunOutcome::Reached(_) | top_core::RunOutcome::MediaFault { .. }
@@ -1269,6 +1311,7 @@ fn run_segment(
                     trace.commit(&mut inspect.obs.pass_trace);
                 }
                 debugger.kernel.commit(&mut inspect.obs.kernel);
+                debugger.tty.commit(&mut inspect.obs.tty);
                 debugger.cd.commit(&mut inspect.obs.cd);
             }
             cd_outcome(outcome, system.cut(), target, av::SourceId::PsxGpu as u8)?;
@@ -1721,6 +1764,34 @@ impl PsxProbeExt for PsxSession {
             bytes: board.memory(Space::Video),
             page: PsxTexturePage(low_u16(board.gpu().environment().draw_mode)),
         }
+    }
+
+    fn psx_tty_trace(&self) -> Option<PsxTtyTrace> {
+        self.debugger.tty.view(self.debugger.tty_epoch)
+    }
+
+    fn set_psx_tty_trace(&mut self, capacity: Option<usize>) -> Result<(), DebugError> {
+        if capacity.is_some_and(|n| !(1..=PSX_MAX_TTY_CALLS).contains(&n)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let capacity = capacity.unwrap_or(0);
+        if self.debugger.tty.capacity != capacity {
+            self.debugger.reset_tty(capacity);
+            if capacity != 0 {
+                self.debugger.watch();
+            }
+            self.debugger.release_idle();
+        }
+        Ok(())
+    }
+
+    fn clear_psx_tty_trace(&mut self) -> Result<(), DebugError> {
+        let capacity = self.debugger.tty.capacity;
+        if capacity == 0 {
+            return Err(DebugError::Unavailable);
+        }
+        self.debugger.reset_tty(capacity);
+        Ok(())
     }
 
     fn psx_kernel_trace(&self) -> Option<PsxKernelTrace> {

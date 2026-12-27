@@ -1204,8 +1204,9 @@ fn kernel_trace_rewinds_a_full_pass_ring_including_evictions() {
 
 #[test]
 fn kernel_trace_ignores_interrupt_entry_at_a_vector() {
-    let mut session = kernel_session();
+    let mut session = tty_session(&[(0xa0, 0x3c, [65, 0, 0])]);
     session.set_psx_kernel_trace(Some(1)).unwrap();
+    session.set_psx_tty_trace(Some(1)).unwrap();
     let bp = session.set_rule(breakpoint(0xa0)).unwrap();
     stop(&mut session);
     session.clear_rule(bp).unwrap();
@@ -1228,12 +1229,13 @@ fn kernel_trace_ignores_interrupt_entry_at_a_vector() {
     assert_eq!(pc(&session), HANDLER);
     assert_eq!(session.psx_cpu().unwrap().cop0.epc, 0xa0);
     assert_eq!(session.psx_kernel_trace().unwrap().total_recorded, 0);
+    assert_eq!(session.psx_tty_trace().unwrap().total_recorded, 0);
 }
 
 #[test]
 fn kernel_trace_distinguishes_a_failed_fetch_from_a_faulting_vector_load() {
     for (vector, bad_address, calls) in [(0x8000_00a0u32, 0x8000_00a0, 0), (0xa0, 1, 1)] {
-        let mut session = kernel_session();
+        let mut session = tty_session(&[(0xa0, 0x3c, [65, 0, 0])]);
         do_step(
             &mut session,
             StepUnit::RunTo {
@@ -1261,6 +1263,7 @@ fn kernel_trace_distinguishes_a_failed_fetch_from_a_faulting_vector_load() {
             ])
             .unwrap();
         session.set_psx_kernel_trace(Some(1)).unwrap();
+        session.set_psx_tty_trace(Some(1)).unwrap();
         session.step(StepUnit::Instruction { master: CPU }).unwrap();
         stop(&mut session);
         let cop0 = session.psx_cpu().unwrap().cop0;
@@ -1268,6 +1271,7 @@ fn kernel_trace_distinguishes_a_failed_fetch_from_a_faulting_vector_load() {
         assert_eq!(cop0.epc, vector);
         assert_eq!(cop0.badvaddr, bad_address);
         assert_eq!(session.psx_kernel_trace().unwrap().total_recorded, calls);
+        assert_eq!(session.psx_tty_trace().unwrap().total_recorded, calls);
     }
 }
 
@@ -1423,6 +1427,179 @@ fn kernel_entry_store_keeps_the_same_watchpoint_and_committed_cut() {
     assert_eq!(trace.total_recorded, 1);
     assert_eq!(trace.entries[0].name(), Some("printf"));
     assert_eq!(trace.entries[0].at.edge + 1, traced.cut().edge);
+}
+
+/// Dispatch through RAM aliases and idle after the last return. The delay
+/// slot supplies the full selector. Each vector immediately clobbers t1.
+fn tty_session(calls: &[(u32, u32, [u32; 3])]) -> PsxSession {
+    let mut code = INIT_RAM.to_vec();
+    for &(vector, selector, args) in calls {
+        let registers = [4u32, 5, 6, 8];
+        for (reg, value) in registers.into_iter().zip(args.into_iter().chain([vector])) {
+            code.extend([
+                0x3c00_0000 | (reg << 16) | (value >> 16),
+                0x3400_0000 | (reg << 21) | (reg << 16) | (value & 0xffff),
+            ]);
+        }
+        code.extend([
+            0x3c09_0000 | (selector >> 16),
+            0x0100_f809, // JALR ra, t0
+            0x3529_0000 | (selector & 0xffff),
+        ]);
+    }
+    code.extend([0x1000_ffff, 0]);
+    let mut session = boot(encode_firmware(&code, &[]));
+    for vector in [0xa0, 0xb0, 0xc0] {
+        let routine = [0x2409_007fu32, 0x03e0_0008, 0];
+        for (addr, word) in (vector..).step_by(4).zip(routine) {
+            session.edit_memory(RAM, addr, &word.to_le_bytes()).unwrap();
+        }
+    }
+    session
+}
+
+#[test]
+fn tty_captures_raw_console_arguments_and_filters_other_dispatches() {
+    let calls = [
+        (0x8060_00a0, 0x3e, [0xa000_1000, 0, 0]),
+        (0xa000_00b0, 0x35, [1, 0x8020_1000, 4]),
+        (0xc0, 0xbd, [0xffff_ff81, 0, 0]),
+        (0xa0, 9, [10, 1, 0]),
+        (0xb0, 0x3f, [0, 0, 0]),
+        (0xa0, 3, [2, 0x1000, 4]),
+        (0xb0, 0x3b, [65, 0, 0]),
+        (0xb0, 0x1_003d, [65, 1, 0]),
+        (0xa0, 0x3f, [0x1000, 0, 0]), // printf format
+    ];
+    let mut session = tty_session(&calls);
+    session.edit_memory(RAM, 0x1000, b"%s\0!").unwrap();
+    session.set_psx_kernel_trace(Some(calls.len())).unwrap();
+    session.set_psx_tty_trace(Some(8)).unwrap();
+    assert!(run(&mut session).0.is_none());
+    let trace = session.psx_tty_trace().unwrap();
+    let kernel = session.psx_kernel_trace().unwrap();
+    assert_eq!(kernel.entries.len(), calls.len());
+    assert_eq!((trace.total_recorded, trace.dropped), (5, 0));
+    let expected: [&[u8]; 5] = [b"%s", b"%s\0!", b"\x81", b"\n", b"<NULL>"];
+    for ((write, call), bytes) in trace.entries.iter().zip(kernel.entries).zip(expected) {
+        assert_eq!(
+            (write.at, write.pc, write.selector),
+            (call.at, call.pc, call.selector)
+        );
+        assert_eq!(write.bytes, bytes);
+        assert!(!write.truncated);
+    }
+}
+
+#[test]
+fn tty_samples_before_vector_store_and_publishes_once_at_watchpoint() {
+    let calls = [(0xa0, 0x3e, [0x1000, 0, 0])];
+    let mut plain = tty_session(&calls);
+    let mut traced = tty_session(&calls);
+    traced.set_psx_tty_trace(Some(1)).unwrap();
+    for session in [&mut plain, &mut traced] {
+        session.edit_memory(RAM, 0x1000, b"Hi\0").unwrap();
+        // SB zero, 0x1000(zero) on entry.
+        session
+            .edit_memory(RAM, 0xa0, &0xa000_1000u32.to_le_bytes())
+            .unwrap();
+        session.set_rule(breakpoint(0xa0)).unwrap();
+        session
+            .set_rule(watch(bus_filter(0x1000..=0x1000, AccessKind::Write)))
+            .unwrap();
+    }
+    assert_eq!(stop(&mut plain).stops, stop(&mut traced).stops);
+    assert_eq!(traced.psx_tty_trace().unwrap().total_recorded, 0);
+    assert_eq!(stop(&mut plain).stops, stop(&mut traced).stops);
+    assert_eq!(plain.cut(), traced.cut());
+    let trace = traced.psx_tty_trace().unwrap();
+    assert_eq!(trace.total_recorded, 1);
+    assert_eq!(trace.entries[0].bytes, b"Hi");
+    assert_eq!(trace.entries[0].at.edge + 1, traced.cut().edge);
+    assert_eq!(traced.machine().board().peek(0x1000), Some(0));
+    assert_eq!(plain.state_hash().unwrap(), traced.state_hash().unwrap());
+    assert!(run(&mut traced).0.is_none());
+    assert!(run(&mut plain).0.is_none());
+    assert_eq!(traced.psx_tty_trace().unwrap(), trace);
+    assert_eq!(plain.state_hash().unwrap(), traced.state_hash().unwrap());
+}
+
+#[test]
+fn tty_bounds_long_or_unreadable_sources_without_accessing_ports() {
+    let calls = [
+        (0xb0, 0x3f, [0x1000, 0, 0]),
+        (0xa0, 0x3e, [0x1001, 0, 0]),
+        (0xa0, 3, [1, 0x1000, u32::MAX]),
+        (0xa0, 3, [1, 0x1f80_03fe, 4]),
+        (0xa0, 3, [1, 0x1f80_1801, 1]),
+        (0xa0, 3, [1, 0x1f80_1801, 0]),
+    ];
+    let mut session = tty_session(&calls);
+    session.edit_memory(RAM, 0x1000, &[b'A'; 4097]).unwrap();
+    session.edit_memory(RAM, 0x2001, &[0]).unwrap();
+    session.edit_memory(BUS, 0x1f80_03fe, b"XY").unwrap();
+    session.set_psx_tty_trace(Some(6)).unwrap();
+    session
+        .set_rule(watch(bus_filter(
+            0x1f80_1801..=0x1f80_1801,
+            AccessKind::Read,
+        )))
+        .unwrap();
+    assert!(run(&mut session).0.is_none());
+    let writes = session.psx_tty_trace().unwrap().entries;
+    assert_eq!(writes.len(), calls.len());
+    for (write, clipped) in writes.iter().zip([true, false, true, true, true, false]) {
+        assert_eq!(write.truncated, clipped);
+    }
+    for write in &writes[..3] {
+        assert_eq!(write.bytes, [b'A'; 4096]);
+    }
+    assert_eq!(writes[3].bytes, b"XY");
+    assert!(writes[4].bytes.is_empty() && writes[5].bytes.is_empty());
+}
+
+#[test]
+fn tty_history_is_independent_bounded_and_follows_the_retained_timeline() {
+    use top_host_api::{FamilyCommand, PsxCommand};
+
+    let mut session = tty_session(&[(0xa0, 0x3c, [65, 0, 0]), (0xb0, 0x3b, [66, 1, 0])]);
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(session.psx_tty_trace(), None);
+    assert_eq!(session.clear_psx_tty_trace(), Err(DebugError::Unavailable));
+    let enable = FamilyCommand::Psx(PsxCommand::TtyTrace(Some(1)));
+    assert!(!enable.requires_pause());
+    enable.clone().apply(&mut session).unwrap();
+    assert!(session.armed());
+    assert!(run(&mut session).0.is_none());
+    let full = session.psx_tty_trace().unwrap();
+    assert_eq!((full.total_recorded, full.dropped), (2, 1));
+    assert_eq!(full.entries[0].bytes, b"B");
+    assert!(session.psx_kernel_trace().is_none());
+    for invalid in [0, PSX_MAX_TTY_CALLS + 1] {
+        assert_eq!(
+            session.set_psx_tty_trace(Some(invalid)),
+            Err(DebugError::InvalidTarget)
+        );
+    }
+    enable.apply(&mut session).unwrap();
+    assert_eq!(session.psx_tty_trace().unwrap(), full);
+    FamilyCommand::Psx(PsxCommand::ClearTtyTrace)
+        .apply(&mut session)
+        .unwrap();
+    let clear = session.psx_tty_trace().unwrap();
+    assert!(clear.epoch > full.epoch && clear.entries.is_empty());
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    let loaded = session.psx_tty_trace().unwrap();
+    assert!(loaded.epoch > clear.epoch);
+    let _ = run_with_phase(&mut session, ExecutionPhase::Speculative);
+    assert_eq!(session.psx_tty_trace().unwrap(), loaded);
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    assert!(run(&mut session).0.is_none());
+    assert_eq!(session.psx_tty_trace().unwrap().entries, full.entries);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert!(session.psx_tty_trace().unwrap().entries.is_empty());
+    session.set_psx_tty_trace(None).unwrap();
+    assert!(!session.armed());
 }
 
 fn sound_session() -> PsxSession {
