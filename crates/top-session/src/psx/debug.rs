@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `PlayStation` debugger session: the `R3000A` and `GTE` registers, code
 //! disassembly, memories, breakpoints, watchpoints, steps and bounded
-//! instruction trace.
+//! instruction and kernel call traces. VRAM inspection borrows the video
+//! memory directly, without accessing the GPU ports.
 //!
 //! - **Addresses.** The first address space is the 32-bit processor bus.
 //!   Breakpoints, `RunTo` and bus watchpoints compare addresses through
@@ -33,6 +34,9 @@
 //!   retaining little-endian instruction words without affecting emulation or
 //!   leaking speculative or rewound passes. Per-instruction register snapshots
 //!   (`capture_registers`) are unsupported.
+//! - **Kernel calls.** The observer requests entry registers only at the
+//!   three firmware vectors. It records the register sample after execution,
+//!   never predicts a call at a breakpoint or substitutes a host operation.
 //! - **Edits** reach writable storage (`Main RAM`, `Scratchpad`, `Video RAM`,
 //!   `Sound RAM`, and writable regions of the `Processor bus`) and the editable
 //!   processor registers (`at`..`ra`, `hi`, `lo`, `pc`, `sr`, `cause`),
@@ -56,19 +60,20 @@ use top_core::{
     psx::{
         Machine, Psx, PsxExt,
         debug::{
-            CPU as MASTER, Disassembly, EXECUTED, FLOW, InstructionWord, REGISTER_NAMES,
-            Register as CoreRegister, Space, is_call, storage, storage_address,
+            CPU as MASTER, Disassembly, ENTRY_REGISTERS, EXECUTED, FLOW, InstructionWord,
+            REGISTER_NAMES, Register as CoreRegister, Space, is_call, storage, storage_address,
         },
     },
     run::StopWorkspace,
 };
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, DebugCpu,
-    DebugError, DebugStop, ListingLine, Location, MAX_TRACE_BYTES, Probe, PsxCop0View, PsxCpuView,
-    PsxDelaySlot, PsxGteView, PsxLoadDelayView, PsxProbeExt, Register, RegisterFlag, RegisterPoke,
-    Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus,
-    RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
-    TraceLogView,
+    DebugError, DebugStop, ListingLine, Location, MAX_TRACE_BYTES, MAX_TRACE_CAPACITY, Probe,
+    PsxCop0View, PsxCpuView, PsxDelaySlot, PsxGteView, PsxKernelCall, PsxKernelTable,
+    PsxKernelTrace, PsxLoadDelayView, PsxProbeExt, PsxTexturePage, PsxVramView, Register,
+    RegisterFlag, RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleOptions,
+    RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, TraceConfig,
+    TraceCpuMask, TraceEntry, TraceLogView,
 };
 
 use super::PsxSession;
@@ -704,11 +709,71 @@ impl TraceRing {
     }
 }
 
-#[derive(Clone, Copy)]
+fn kernel_table(pc: u32) -> Option<PsxKernelTable> {
+    match storage_address(pc)? {
+        0xa0 => Some(PsxKernelTable::A0),
+        0xb0 => Some(PsxKernelTable::B0),
+        0xc0 => Some(PsxKernelTable::C0),
+        _ => None,
+    }
+}
+
+/// One bounded ring for the published history and one for the current pass.
+/// Only the latter is checkpointed. Discovery starts empty, and a tie pass
+/// can roll back even an eviction from a full ring of one.
+#[derive(Clone, Default)]
+struct KernelRing {
+    capacity: usize,
+    entries: VecDeque<PsxKernelCall>,
+    total: u64,
+}
+
+impl KernelRing {
+    fn reset(&mut self, capacity: usize) {
+        self.total = 0;
+        self.entries.clear();
+        if capacity < self.capacity {
+            self.entries.shrink_to(capacity);
+        }
+        self.capacity = capacity;
+    }
+
+    fn record(&mut self, call: PsxKernelCall) {
+        if self.capacity == 0 {
+            return;
+        }
+        if self.entries.len() == self.capacity {
+            self.entries.pop_front();
+        }
+        self.entries.push_back(call);
+        self.total = self.total.saturating_add(1);
+    }
+
+    fn commit(&mut self, pass: &mut Self) {
+        let room = self.capacity.saturating_sub(pass.entries.len());
+        let evicted = self.entries.len().saturating_sub(room);
+        self.entries.drain(..evicted);
+        self.entries.append(&mut pass.entries);
+        self.total = self.total.saturating_add(core::mem::take(&mut pass.total));
+    }
+
+    fn view(&self, epoch: u64) -> Option<PsxKernelTrace> {
+        (self.capacity != 0).then(|| PsxKernelTrace {
+            capacity: self.capacity,
+            entries: self.entries.iter().copied().collect(),
+            total_recorded: self.total,
+            dropped: self.total.saturating_sub(self.entries.len() as u64),
+            epoch,
+        })
+    }
+}
+
 pub(super) struct ObserverMark {
     level: i32,
     first_at: Option<u64>,
     trace: PassTraceMark,
+    kernel: KernelRing,
+    registers: [u32; 6],
 }
 
 #[derive(Default)]
@@ -722,6 +787,8 @@ pub(super) struct PsxObserver {
     first_at: Option<u64>,
     /// Pass-local trace entries collected when tracing is enabled.
     pass_trace: PassTrace,
+    kernel: KernelRing,
+    registers: [u32; 6],
 }
 
 impl PsxObserver {
@@ -733,7 +800,7 @@ impl PsxObserver {
 
     /// Whether a run needs observation at all (stops or trace).
     fn observing(&self) -> bool {
-        self.stopping() || self.pass_trace.capacity > 0
+        self.stopping() || self.pass_trace.capacity > 0 || self.kernel.capacity > 0
     }
 }
 
@@ -744,6 +811,10 @@ impl Observer for PsxObserver {
 
     fn event(&mut self, _: u8, _: &Event) {}
     fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        self.kernel.capacity != 0 && master == MASTER && kernel_table(pc).is_some()
+    }
 
     /// The kernel drops matches that the last stop already reported.
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
@@ -763,6 +834,32 @@ impl Observer for PsxObserver {
                 ..
             } => {
                 self.pass_trace.record(at, pc, data);
+                return Flow::Continue;
+            }
+            ProbeEvent::After {
+                addr,
+                pc: Some(pc),
+                data,
+                at,
+                kind: CycleKind::Fetch,
+                ..
+            } => {
+                if let Some(index) = ENTRY_REGISTERS.iter().position(|&slot| slot == addr) {
+                    self.registers[index] = data;
+                    if index == ENTRY_REGISTERS.len() - 1
+                        && let Some(table) = kernel_table(pc)
+                    {
+                        let [a0, a1, a2, a3, return_pc, selector] = self.registers;
+                        self.kernel.record(PsxKernelCall {
+                            at: Time::psx(at),
+                            pc,
+                            table,
+                            selector,
+                            arguments: [a0, a1, a2, a3],
+                            return_pc,
+                        });
+                    }
+                }
                 return Flow::Continue;
             }
             ProbeEvent::InsnEnd { at, .. } if self.step.is_some() && self.first_at.is_none() => {
@@ -814,6 +911,8 @@ impl Rewind for PsxObserver {
             level: self.level,
             first_at: self.first_at,
             trace: self.pass_trace.mark(),
+            kernel: self.kernel.clone(),
+            registers: self.registers,
         }
     }
 
@@ -821,6 +920,8 @@ impl Rewind for PsxObserver {
         self.level = mark.level;
         self.first_at = mark.first_at;
         self.pass_trace.rewind(mark.trace);
+        self.kernel.clone_from(&mark.kernel);
+        self.registers = mark.registers;
     }
 }
 
@@ -834,13 +935,38 @@ pub(super) struct Debugger {
     trace: Option<TraceRing>,
     trace_epoch: u64,
     trace_next_seq: u64,
+    kernel: KernelRing,
+    kernel_epoch: u64,
 }
 
 impl Debugger {
+    fn reset_kernel(&mut self, capacity: usize) {
+        self.kernel_epoch = self.kernel_epoch.wrapping_add(1);
+        self.kernel.reset(capacity);
+        if let Some(inspect) = &mut self.inspect {
+            inspect.obs.kernel.reset(capacity);
+        }
+    }
+
+    fn release_idle(&mut self) {
+        if self.trace.is_none()
+            && self.kernel.capacity == 0
+            && self
+                .inspect
+                .as_ref()
+                .is_some_and(|inspect| inspect.obs.rules.is_empty() && inspect.obs.step.is_none())
+        {
+            self.inspect = None;
+        }
+    }
+
     /// Forget what belongs to a timeline that was left. Rules and trace
     /// configuration stay; trace history clears and its epoch advances.
     pub(super) fn timeline_changed(&mut self) {
         self.hits.clear();
+        if self.kernel.capacity != 0 {
+            self.reset_kernel(self.kernel.capacity);
+        }
         if let Some(trace) = &mut self.trace {
             self.trace_epoch = self.trace_epoch.wrapping_add(1);
             trace.clear(self.trace_epoch);
@@ -855,10 +981,9 @@ impl Debugger {
             if let Some(trace) = &self.trace {
                 inspect.obs.pass_trace.reset(trace.config.capacity);
             }
-            if inspect.obs.rules.is_empty() && self.trace.is_none() {
-                self.inspect = None;
-            }
+            inspect.obs.kernel.reset(self.kernel.capacity);
         }
+        self.release_idle();
     }
 
     fn watch(&mut self) -> &mut PsxObserver {
@@ -866,6 +991,7 @@ impl Debugger {
         let inspect = self.inspect.get_or_insert_with(|| {
             let mut inspect = Box::new(new_inspect());
             inspect.obs.pass_trace.reset(trace_cap);
+            inspect.obs.kernel.reset(self.kernel.capacity);
             inspect
         });
         &mut inspect.obs
@@ -879,10 +1005,8 @@ impl Debugger {
         if let Some(inspect) = &mut self.inspect {
             inspect.obs.step = None;
             inspect.obs.first_at = None;
-            if inspect.obs.rules.is_empty() && self.trace.is_none() {
-                self.inspect = None;
-            }
         }
+        self.release_idle();
     }
 
     const fn next_id(&mut self) -> RuleId {
@@ -1015,6 +1139,7 @@ fn run_segment(
     match &mut debugger.inspect {
         Some(inspect) if inspect.obs.stopping() => {
             inspect.obs.pass_trace.reset(trace_cap);
+            inspect.obs.kernel.reset(debugger.kernel.capacity);
             let equality = debugger
                 .equality
                 .get_or_insert_with(|| Box::new(system.slot()));
@@ -1035,8 +1160,11 @@ fn run_segment(
                     | top_core::RunOutcome::Stopped { .. }
                     | top_core::RunOutcome::MediaFault { .. }
             );
-            if committed && let Some(trace) = &mut debugger.trace {
-                trace.commit(&mut inspect.obs.pass_trace);
+            if committed {
+                if let Some(trace) = &mut debugger.trace {
+                    trace.commit(&mut inspect.obs.pass_trace);
+                }
+                debugger.kernel.commit(&mut inspect.obs.kernel);
             }
             match outcome {
                 top_core::RunOutcome::Reached(cut) if cut == target => Ok(Vec::new()),
@@ -1052,14 +1180,18 @@ fn run_segment(
         }
         Some(inspect) if inspect.obs.observing() => {
             inspect.obs.pass_trace.reset(trace_cap);
+            inspect.obs.kernel.reset(debugger.kernel.capacity);
             inspect.stopping = false;
             let outcome = system.run_psx_with_output(&mut **inspect, target, recovery, output);
             let committed = matches!(
                 outcome,
                 top_core::RunOutcome::Reached(_) | top_core::RunOutcome::MediaFault { .. }
             );
-            if committed && let Some(trace) = &mut debugger.trace {
-                trace.commit(&mut inspect.obs.pass_trace);
+            if committed {
+                if let Some(trace) = &mut debugger.trace {
+                    trace.commit(&mut inspect.obs.pass_trace);
+                }
+                debugger.kernel.commit(&mut inspect.obs.kernel);
             }
             cd_outcome(outcome, system.cut(), target, av::SourceId::PsxGpu as u8)?;
             Ok(Vec::new())
@@ -1392,6 +1524,42 @@ impl PsxSession {
 }
 
 impl PsxProbeExt for PsxSession {
+    fn psx_vram(&self) -> PsxVramView<'_> {
+        let board = self.machine().board();
+        PsxVramView {
+            bytes: board.memory(Space::Video),
+            page: PsxTexturePage(low_u16(board.gpu().environment().draw_mode)),
+        }
+    }
+
+    fn psx_kernel_trace(&self) -> Option<PsxKernelTrace> {
+        self.debugger.kernel.view(self.debugger.kernel_epoch)
+    }
+
+    fn set_psx_kernel_trace(&mut self, capacity: Option<usize>) -> Result<(), DebugError> {
+        if capacity.is_some_and(|n| !(1..=MAX_TRACE_CAPACITY).contains(&n)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let capacity = capacity.unwrap_or(0);
+        if self.debugger.kernel.capacity != capacity {
+            self.debugger.reset_kernel(capacity);
+            if capacity != 0 {
+                self.debugger.watch();
+            }
+            self.debugger.release_idle();
+        }
+        Ok(())
+    }
+
+    fn clear_psx_kernel_trace(&mut self) -> Result<(), DebugError> {
+        let capacity = self.debugger.kernel.capacity;
+        if capacity == 0 {
+            return Err(DebugError::Unavailable);
+        }
+        self.debugger.reset_kernel(capacity);
+        Ok(())
+    }
+
     fn psx_cpu(&self) -> Result<PsxCpuView, DebugError> {
         let machine = self.machine();
         let cpu = machine.cpu();
@@ -1559,16 +1727,7 @@ impl Probe for PsxSession {
             return Ok(());
         }
         self.remove(id)?;
-        if self.debugger.step().is_none()
-            && self.debugger.trace.is_none()
-            && self
-                .debugger
-                .inspect
-                .as_ref()
-                .is_some_and(|inspect| inspect.obs.rules.is_empty())
-        {
-            self.debugger.inspect = None;
-        }
+        self.debugger.release_idle();
         Ok(())
     }
 
@@ -1797,10 +1956,8 @@ impl Probe for PsxSession {
             }
             if let Some(inspect) = &mut self.debugger.inspect {
                 inspect.obs.pass_trace.reset(0);
-                if inspect.obs.rules.is_empty() && inspect.obs.step.is_none() {
-                    self.debugger.inspect = None;
-                }
             }
+            self.debugger.release_idle();
             return Ok(());
         };
         if config.capture_registers {
