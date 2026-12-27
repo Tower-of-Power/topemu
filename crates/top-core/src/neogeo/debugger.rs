@@ -278,8 +278,11 @@ impl NeoGeoDebugExt for System<NeoGeo> {
         self.debug_epoch()
     }
 
-    fn neogeo_debug_sprite_lines(&self) -> [u16; top_lspc::HEIGHT] {
-        self.machine().memory.video.eligible_sprites_per_line()
+    fn neogeo_debug_sprite_lines(&self) -> Vec<u16> {
+        let video = &self.machine().memory.video;
+        let mut counts = alloc::vec![0; video.surface().height()];
+        video.count_eligible_sprites(&mut counts);
+        counts
     }
 
     fn neogeo_debug_work_offset(&self, address: u32) -> Option<usize> {

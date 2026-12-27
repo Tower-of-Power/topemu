@@ -71,7 +71,8 @@ fn gg_view(mut frame: FrameRef<'_>, view: top_ui::shell::GgView) -> FrameRef<'_>
 /// `aspect` is preserved at 4:3 (arcade CRT display aspect ratio).
 fn neogeo_view(mut frame: FrameRef<'_>, crop_304: bool) -> FrameRef<'_> {
     if !crop_304
-        || [frame.width, frame.height] != [320, 224]
+        || frame.width != 320
+        || !matches!(frame.height, 224 | 256)
         || frame.format != top_host_api::PixelFormat::Xrgb8888
     {
         return frame;
@@ -1598,6 +1599,26 @@ mod upload_tests {
         .into()
     }
 
+    #[test]
+    fn neogeo_crop_preserves_both_pal_borders_and_the_source_pitch() {
+        let source = picture(9, 256);
+        let frame = source.as_frame();
+        let full = neogeo_view(frame, false);
+        assert_eq!((full.width, full.height), (320, 256));
+        let cropped = neogeo_view(frame, true);
+        assert_eq!(
+            (cropped.width, cropped.height, cropped.pitch),
+            (304, 256, 1280)
+        );
+        for y in [0, 255] {
+            let start = y * 1280;
+            assert_eq!(
+                &cropped.pixels[start..start + 304 * 4],
+                &frame.pixels[start + 32..start + 312 * 4]
+            );
+        }
+    }
+
     struct Screen<B> {
         presenter: Presenter<B>,
         bridge: top_ui::UiBridge,
@@ -1647,7 +1668,7 @@ mod upload_tests {
                 .picture
                 .as_ref()
                 .map_or(144, |picture| picture.as_frame().height);
-            let width = if height == 224 && presenter.neogeo_crop_304 {
+            let width = if matches!(height, 224 | 256) && presenter.neogeo_crop_304 {
                 304
             } else {
                 320

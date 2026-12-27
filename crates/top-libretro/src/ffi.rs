@@ -1381,7 +1381,8 @@ exports! {
                     nes.session.system().nes_config().profile,
                     top_core::nes::NesConsoleProfile::PalNes | top_core::nes::NesConsoleProfile::Dendy
                 ),
-                Session::Ngcd(_) | Session::NeoGeo(_) | Session::Pcfx(_) => false,
+                Session::NeoGeo(session) => session.tv_standard() == top_core::neogeo::TvStandard::Pal,
+                Session::Ngcd(_) | Session::Pcfx(_) => false,
             };
             if pal {
                 abi::RETRO_REGION_PAL

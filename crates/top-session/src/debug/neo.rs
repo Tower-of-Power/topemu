@@ -89,7 +89,7 @@
 //! and the watchdog. Collection is read-only: the same run ends in the same state,
 //! digests and PCM with the panel on or off. The facts rewind with the observer.
 //!
-//! **Cartridge extension point.** `System<NeoGeo>` plugs in with [`NeoBoard::BUS`]
+//! **Cartridge extension point.** `System<NeoGeo>` plugs in with [`NeoBoard::bus_profile`]
 //! and [`NeoBoard::bus_time`], and by emitting the same facts from its own run loop (see
 //! `top-core`'s NGCD telemetry module header for the list). No cartridge type is
 //! named here.
@@ -102,7 +102,7 @@
 //! retained run, and they read no state the run does not already commit. **Cartridge
 //! extension points:** [`NeoBoard::CDL_SPACES`] and [`NeoBoard::cdl_target`] (the P ROM
 //! and M1 ROM blocks, with the bank latch and NEO-ZMC windows applied),
-//! [`NeoBoard::BANKED`] (profile rows qualified by bank), [`NeoBoard::FAULTS`] and
+//! [`NeoBoard::BANKED`] (profile rows qualified by bank), [`NeoBoard::fault_profile`] and
 //! [`NeoBoard::sprite_lines`] (the detectors' board inputs).
 //! # Line × dot events (T-NEO-DBG4)
 //!
@@ -113,7 +113,7 @@
 //! observer keeps only what an enabled panel folds. Collection is read-only, as for the
 //! bus panel, and the facts rewind with the observer.
 //!
-//! **Cartridge extension point.** `System<NeoGeo>` plugs in with [`NeoBoard::EVENTS`], its
+//! **Cartridge extension point.** `System<NeoGeo>` plugs in with [`NeoBoard::events_profile`], its
 //! raster grid and name, and by emitting the same facts (`LspcWrite`, `PaletteWrite`,
 //! `YmWrite`, and the interrupt and mailbox facts of the bus panel). A board that leaves
 //! it at `None` answers `Unsupported` and shows no panel.
@@ -350,10 +350,12 @@ pub trait NeoBoard {
     const FREEZABLE: &'static [AddressSpace];
     /// What the "Bus / IRQ" panel needs to know of this board: its name, its
     /// watchdog period and which waits it can have.
-    const BUS: NeoBusProfile;
+    fn bus_profile(&self) -> NeoBusProfile;
     /// What the line × dot event viewer needs to know of this board: its name and its
     /// raster grid. `None` (the default) is a board without the viewer.
-    const EVENTS: Option<NeoEventsProfile> = None;
+    fn events_profile(&self) -> Option<NeoEventsProfile> {
+        None
+    }
 
     /// The windows of the 68000 map where a peek answers storage, in ascending
     /// address order without overlap (see [`NeoMapRegion`]). The cartridge
@@ -368,10 +370,12 @@ pub trait NeoBoard {
     /// and NEO-ZMC windows). The Neo Geo CD has none.
     const BANKED: bool = false;
     /// What the guest-fault detectors need of the board.
-    const FAULTS: NeoFaultProfile = NeoFaultProfile::NONE;
+    fn fault_profile(&self) -> NeoFaultProfile {
+        NeoFaultProfile::NONE
+    }
 
     /// The board's time at a grid edge, for the telemetry records.
-    fn bus_time(edge: u64) -> Time;
+    fn bus_time(&self) -> fn(u64) -> Time;
 
     /// The physical block and byte offset a CPU access at `address` reaches, for the
     /// blocks of [`Self::CDL_SPACES`] (T-NEO-DBG7). This is the cartridge extension point:
@@ -1536,7 +1540,7 @@ impl NeoDebugger {
 
     /// Turn the telemetry on or off. Turning it on starts an empty epoch; the
     /// run that follows anchors it.
-    pub(crate) fn set_bus_tracking<B: NeoBoard>(&mut self, enabled: bool, cut: Time) {
+    pub(crate) fn set_bus_tracking<B: NeoBoard>(&mut self, board: &B, enabled: bool, cut: Time) {
         if enabled == self.bus.is_some() {
             return;
         }
@@ -1545,7 +1549,7 @@ impl NeoDebugger {
             return;
         }
         self.bus_epoch = self.bus_epoch.wrapping_add(1);
-        let mut log = NeoBusLog::new(B::BUS, B::bus_time, self.bus_epoch);
+        let mut log = NeoBusLog::new(board.bus_profile(), board.bus_time(), self.bus_epoch);
         if self.observed_until == Some(cut) {
             // The run that ended here was observed: continuity holds from this cut.
             log.gap();
@@ -1567,8 +1571,8 @@ impl NeoDebugger {
 
     /// A trace, logger, profiler or detector was turned on or off: refresh what the
     /// observer stages and whether it collects the board's bus facts.
-    pub(crate) fn analysis_changed<B: NeoBoard>(&mut self) {
-        self.analysis.refresh::<B>(&mut self.exec.obs.stage);
+    pub(crate) fn analysis_changed<B: NeoBoard>(&mut self, board: &B) {
+        self.analysis.refresh(board, &mut self.exec.obs.stage);
         self.exec.obs.bus_on = self.bus.is_some() || self.analysis.wants_bus();
         if !self.exec.obs.events_on && !self.exec.obs.bus_on {
             self.exec.obs.bus_events.clear();
@@ -1602,9 +1606,10 @@ impl NeoDebugger {
     /// that follows anchors it.
     ///
     /// # Errors
-    /// `Unsupported` when the board has no event viewer ([`NeoBoard::EVENTS`]).
+    /// `Unsupported` when the board has no event viewer ([`NeoBoard::events_profile`]).
     pub(crate) fn set_events_tracking<B: NeoBoard>(
         &mut self,
+        board: &B,
         enabled: bool,
         cut: Time,
     ) -> Result<(), DebugError> {
@@ -1615,9 +1620,9 @@ impl NeoDebugger {
             self.set_events_off();
             return Ok(());
         }
-        let profile = B::EVENTS.ok_or(DebugError::Unsupported)?;
+        let profile = board.events_profile().ok_or(DebugError::Unsupported)?;
         self.events_epoch = self.events_epoch.wrapping_add(1);
-        let mut log = NeoEventsLog::new(profile, B::bus_time, self.events_epoch);
+        let mut log = NeoEventsLog::new(profile, board.bus_time(), self.events_epoch);
         if self.observed_until == Some(cut) {
             // The run that ended here was observed: continuity holds from this cut.
             log.gap();

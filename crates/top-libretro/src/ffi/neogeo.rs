@@ -37,7 +37,7 @@
 //!   `neogeo_dip_freeze` (SW8).
 //! - `neogeo_run_ahead`: `0` | `1` | `2` (refused under an active integrity
 //!   claim).
-//! - `neogeo_crop_304`: `off` | `on` (presentation-only 304×224 horizontal
+//! - `neogeo_crop_304`: `off` | `on` (presentation-only 304-pixel horizontal
 //!   crop trimming 8 px per side; core raster, timing, and digests stay
 //!   unchanged per ADR-0005).
 //!
@@ -71,7 +71,7 @@
 //! 2. **AES firmware roles.** AES rows load `BIOS` and `L0` only and never open
 //!    or require `SM1` or `SFIX` (S-NG-SYS quirk 12).
 //! 3. **Tightly packed crop buffer.** When `neogeo_crop_304` is enabled, the
-//!    middle 304×224 pixels are copied into a contiguous `304 * 4` pitch buffer
+//!    middle 304 pixels of each line are copied into a contiguous `304 * 4` pitch buffer
 //!    so frontends that read `height * pitch` linearly never overrun the frame
 //!    slice.
 //! 4. **`RC_CONSOLE_ARCADE` (27) has no built-in region table in `rcheevos`
@@ -122,8 +122,8 @@ use top_core::neogeo::prelude::*;
 use top_core::{
     System,
     neogeo::{
-        Board, BoardVariant, CabinetBoot, CardBoot, Firmware, VIDEO_HEIGHT, VIDEO_WIDTH,
-        mvs::BACKUP_RAM_BASE,
+        Board, BoardVariant, CabinetBoot, CardBoot, Firmware, VIDEO_HEIGHT, VIDEO_PAL_HEIGHT,
+        VIDEO_WIDTH, mvs::BACKUP_RAM_BASE,
     },
 };
 use top_host_api::clock::{ClockChoice, HostInstant};
@@ -362,21 +362,24 @@ pub(super) fn crop_304_enabled(environment: Environment) -> bool {
     options::variable(environment, NEOGEO_CROP_304_KEY).as_deref() == Some("on")
 }
 
-/// Copy the middle 304×224 pixels of a 320×224 `Xrgb8888` frame into `scratch`
-/// with tightly packed `304 * 4` byte rows. Returns the original frame if its
-/// layout is not a standard 320×224 `Xrgb8888` surface.
+/// Pack the middle 304 pixels of every NTSC or PAL line into `scratch`.
+/// Leave frames with an unexpected layout untouched.
 pub(super) fn crop_304<'a>(frame: FrameRef<'a>, scratch: &'a mut Vec<u8>) -> FrameRef<'a> {
-    if frame.width as usize != VIDEO_WIDTH || frame.height as usize != VIDEO_HEIGHT {
+    let height = frame.height as usize;
+    if frame.width as usize != VIDEO_WIDTH
+        || !matches!(height, VIDEO_HEIGHT | VIDEO_PAL_HEIGHT)
+        || frame.format != top_host_api::PixelFormat::Xrgb8888
+    {
         return frame;
     }
     let src_pitch = frame.pitch as usize;
     let dst_pitch = CROP_WIDTH * 4;
     let x_offset = CROP_MARGIN_PX * 4;
-    let required = VIDEO_HEIGHT.saturating_mul(src_pitch);
+    let required = height.saturating_mul(src_pitch);
     if frame.pixels.len() < required || src_pitch < x_offset + dst_pitch {
         return frame;
     }
-    scratch.resize(VIDEO_HEIGHT * dst_pitch, 0);
+    scratch.resize(height * dst_pitch, 0);
     for (row_idx, dst_row) in scratch.chunks_exact_mut(dst_pitch).enumerate() {
         let src_start = row_idx * src_pitch + x_offset;
         dst_row.copy_from_slice(&frame.pixels[src_start..src_start + dst_pitch]);
@@ -1107,7 +1110,10 @@ mod tests {
             resolve_variant(Some("mv-1c"), false).unwrap(),
             BoardVariant::Mv1C
         );
-        assert!(resolve_variant(Some("aes-pal"), false).is_err());
+        assert_eq!(
+            resolve_variant(Some("aes-pal"), false).unwrap(),
+            BoardVariant::AesPal
+        );
         assert_eq!(
             resolve_variant(Some("mv-2f"), false).unwrap(),
             BoardVariant::Mv2F
@@ -1146,8 +1152,8 @@ mod tests {
 
     #[test]
     fn crop_304_packs_middle_columns_without_overrun() {
-        let mut pixels = vec![0u8; VIDEO_HEIGHT * VIDEO_WIDTH * 4];
-        for y in 0..VIDEO_HEIGHT {
+        let mut pixels = vec![0u8; VIDEO_PAL_HEIGHT * VIDEO_WIDTH * 4];
+        for y in 0..VIDEO_PAL_HEIGHT {
             for x in 0..VIDEO_WIDTH {
                 let off = (y * VIDEO_WIDTH + x) * 4;
                 pixels[off] = u8::try_from(x & 0xff).unwrap();
@@ -1170,13 +1176,19 @@ mod tests {
             field: None,
         };
         let mut scratch = Vec::new();
-        let cropped = crop_304(frame, &mut scratch);
-        assert_eq!(cropped.width, 304);
-        assert_eq!(cropped.height, 224);
-        assert_eq!(cropped.pitch, 304 * 4);
-        assert_eq!(cropped.pixels.len(), 224 * 304 * 4);
-        assert_eq!(cropped.pixels[0], 8);
-        assert_eq!(cropped.pixels[1], 0);
+        for height in [256, 224] {
+            let cropped = crop_304(FrameRef { height, ..frame }, &mut scratch);
+            assert_eq!(cropped.width, 304);
+            assert_eq!(cropped.height, height);
+            assert_eq!(cropped.pitch, 304 * 4);
+            assert_eq!(cropped.pixels.len(), height as usize * 304 * 4);
+            assert_eq!(&cropped.pixels[..2], &[8, 0]);
+            let last = cropped.pixels.len() - 4;
+            assert_eq!(
+                &cropped.pixels[last..last + 2],
+                &[55, u8::try_from(height - 1).unwrap()]
+            );
+        }
     }
 
     #[test]
@@ -1193,6 +1205,12 @@ mod tests {
                 MEMCARD_BYTES,
                 0,
                 8_055_943.0_f64 / 135_168.0,
+            ),
+            (
+                BoardVariant::AesPal,
+                MEMCARD_BYTES,
+                0,
+                8_055_943.0_f64 / 159_744.0,
             ),
             (
                 BoardVariant::Mv1Fz,
@@ -1237,6 +1255,13 @@ mod tests {
             assert!(core.install_session(Session::NeoGeo(Box::new(session)), true));
             let loaded = core.loaded.as_ref().unwrap();
             assert!((loaded.av.timing.fps - expected_fps).abs() < 1e-10);
+            let height = if variant == BoardVariant::AesPal {
+                256
+            } else {
+                224
+            };
+            assert_eq!(loaded.av.geometry.base_height, height);
+            assert_eq!(loaded.av.geometry.max_height, height);
             assert_eq!(
                 loaded.mirrors.size(abi::RETRO_MEMORY_SYSTEM_RAM),
                 WORK_RAM_LEN

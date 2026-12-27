@@ -413,7 +413,7 @@ pub fn neogeo_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         opt(
             NEOGEO_CROP_304_KEY,
             "304 px crop",
-            "Crop 8 pixels from each side for the 304×224 arcade viewport. Presentation only (ADR-0005); core raster and timing stay unchanged.",
+            "Crop 8 pixels from each side while keeping all 224 NTSC or 256 PAL lines. Core raster and timing stay unchanged.",
             "video",
             on_off(),
             "off",
@@ -814,6 +814,7 @@ impl NeoGeoSession {
         let (option_categories, option_defs) = settings.option_schema();
         let board_label = match board {
             Board::Mvs => "Neo Geo MVS",
+            Board::Aes if system.neogeo_tv_standard() == TvStandard::Pal => "Neo Geo AES-PAL",
             Board::Aes => "Neo Geo AES",
         };
         let identity = NeoGeoReplayIdentity {
@@ -1828,6 +1829,7 @@ impl CoreSession for NeoGeoSession {
                 "neogeo_board".into(),
                 match self.board() {
                     Board::Mvs => "mvs",
+                    Board::Aes if self.tv_standard() == TvStandard::Pal => "aes-pal",
                     Board::Aes => "aes",
                 }
                 .into(),

@@ -625,6 +625,26 @@ fn pal_active_window_renders_256_lines_and_all_32_fix_rows() {
 }
 
 #[test]
+fn pal_sprite_inspection_includes_both_borders_without_shifting_ntsc() {
+    for (grid, expected) in [
+        (BoardGrid::new_pal(DomainId::NgAes, 16_000), 1),
+        (BoardGrid::new(DomainId::NgAes, 16_000), 0),
+    ] {
+        let mut chip = Lspc::with_grid(grid);
+        // Two 16-line sprites at logical Y = 0 and 240.
+        chip.port_write(0, 0x8201, 0);
+        chip.port_write(2, 1, 0);
+        chip.port_write(0, 0x8202, 0);
+        chip.port_write(2, ((512 - 240) << 7) | 1, 0);
+        let mut counts = [u16::MAX; 256];
+        chip.count_eligible_sprites(&mut counts);
+        assert_eq!(counts[..16], [expected; 16]);
+        assert_eq!(counts[16..240], [0; 224]);
+        assert_eq!(counts[240..], [expected; 16]);
+    }
+}
+
+#[test]
 fn pal_timer_stop_pauses_48_lines_and_toggles_cleanly_mid_field() {
     let grid = BoardGrid::new_pal(DomainId::NgAes, 16_000);
     let dot = grid.dot();

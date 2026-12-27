@@ -1523,8 +1523,14 @@ mod tests {
             (NeoGeoBoardVariant::Aes, true)
         );
         config.game_boards.insert("game".into(), "aes-pal".into());
+        assert_eq!(
+            resolve_variant(&config, "game", false).unwrap(),
+            (NeoGeoBoardVariant::AesPal, false)
+        );
+        assert!(board_choices().contains(&("aes-pal".into(), "AES-PAL (AES)".into())));
+        config.game_boards.insert("game".into(), "mv-1t".into());
         let problem = resolve_variant(&config, "game", false).unwrap_err();
-        assert!(problem.summary.contains("AES-PAL"));
+        assert!(problem.summary.contains("MV-1T"));
         assert!(problem.summary.contains("not available"));
     }
 

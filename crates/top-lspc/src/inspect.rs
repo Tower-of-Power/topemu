@@ -8,20 +8,31 @@
 //! reads the VRAM words the renderer reads, changes nothing, and is never part of
 //! state, a digest or a savestate.
 
-use super::{FIRST_VISIBLE_LINE, HEIGHT, Lspc};
+use super::{HEIGHT, Lspc};
 
 impl Lspc {
+    /// Fixed-size view for the NTSC Neo Geo CD debugger.
+    #[must_use]
+    pub fn eligible_sprites_per_line(&self) -> [u16; HEIGHT] {
+        let mut counts = [0; HEIGHT];
+        self.count_eligible_sprites(&mut counts);
+        counts
+    }
+
     /// For each displayed line, how many of sprites 1 through 381 are vertically
     /// eligible, counted on the current sprite list and with no limit.
+    /// The first visible line corresponds to logical Y 16 on NTSC and 0 on PAL
+    /// (§9.7). A short buffer receives a prefix, a longer one a zeroed tail.
     ///
     /// A sprite with the sticky bit set inherits the vertical position and height of
     /// the sprite before it, as the renderer does, and a height of zero covers no line.
     /// The count is the whole list on one cut, not what a mid-field write left on a
     /// line that was already prepared. A count above 96 is a line on which the chip
     /// drops sprites.
-    #[must_use]
-    pub fn eligible_sprites_per_line(&self) -> [u16; HEIGHT] {
-        let mut counts = [0_u16; HEIGHT];
+    pub fn count_eligible_sprites(&self, counts: &mut [u16]) {
+        counts.fill(0);
+        let first_y = self.grid.first_visible_line() - self.grid.logical_y_offset();
+        let lines = counts.len().min(self.grid.active_height());
         let (mut y, mut height) = (0_usize, 0_usize);
         for sprite in 1..=381 {
             let control = self.vram_word(0x8200 + sprite);
@@ -32,13 +43,12 @@ impl Lspc {
             if height == 0 {
                 continue;
             }
-            for (line, count) in counts.iter_mut().enumerate() {
-                let relative = (512 + FIRST_VISIBLE_LINE + line - 8 - y) & 511;
+            for (line, count) in counts.iter_mut().take(lines).enumerate() {
+                let relative = (512 + first_y + line - y) & 511;
                 if relative < 16 * height {
                     *count = count.saturating_add(1);
                 }
             }
         }
-        counts
     }
 }

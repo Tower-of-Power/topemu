@@ -11,8 +11,8 @@
 //!
 //! Each [`BoardVariant`] row records the hardware facts settled by our merged
 //! specifications without guessing missing entries. Rows that lack required
-//! facts in S-NG-SYS / S-NG-MVS or require unimplemented PAL timing (#975)
-//! stay [`Availability::Unavailable`] with a clear reason string. The
+//! facts in S-NG-SYS / S-NG-MVS stay [`Availability::Unavailable`] with
+//! a clear reason string. The
 //! multi-slot boards (`MV-2B` through `MV-6F`) became available with
 //! I-NG-SLOTS1 (#927).
 //!
@@ -35,8 +35,8 @@
 //! - **Audio output class**: `top-opnb` §8.6 specifies that the core's digital
 //!   output is the unit-weight sum for every board; stereo vs mono is a
 //!   presentation-layer profile (U-2477) \[6].
-//! - **PAL timing**: `AesPal` is registered in the matrix as unavailable; PAL
-//!   timing belongs to #975 (U-2469) \[5].
+//! - **PAL timing**: only `AesPal` straps the LSPC2-A2 to PAL. Firmware
+//!   region selection leaves this board input alone \[5].
 //!
 //! # Variant table
 //!
@@ -44,7 +44,7 @@
 //! Key         Name      Board  TV    Slots  Chipset       Card     Audio        Lockouts  Coins34  Mahjong  8-pin  LEDs  Marquee  Available
 //! aes         AES       AES    NTSC  1      LSPC2-A2      BuiltIn  Stereo       no        no       no       no     no    no       yes
 //! aes-early   AES-early AES    NTSC  1      LSPC-A0       BuiltIn  Stereo       no        no       no       no     no    no       yes
-//! aes-pal     AES-PAL   AES    PAL   1      LSPC2-A2      BuiltIn  Stereo       no        no       no       no     no    no       no (#975)
+//! aes-pal     AES-PAL   AES    PAL   1      LSPC2-A2      BuiltIn  Stereo       no        no       no       no     no    no       yes
 //! mv-1        MV-1      MVS    NTSC  1      LSPC-A0       Header   Stereo       yes       no       yes (2)  no     yes   no       yes
 //! mv-1f       MV-1F     MVS    NTSC  1      LSPC2-A2      None     Stereo       yes       no       yes (2)  no     yes   no       yes
 //! mv-1fz      MV-1FZ    MVS    NTSC  1      LSPC2-A2      None     Mono         yes       no       no       no     no    no       yes
@@ -65,8 +65,8 @@
 //! # Behaviour and quirks
 //!
 //! 1. **Chipset generations.** `LSPC-A0 + PRO-B0 + PRO-C0` (Gen 1) carries no
-//!    PAL status pin; `LSPC2-A2 + NEO-B1` (Gen 2) adds the PAL flag pin
-//!    (documented only, #975). `NEO-GRC2` (`MV-1B`) and `NEO-GRZ` (`MV-1C`)
+//!    PAL status pin. `LSPC2-A2 + NEO-B1` (Gen 2) adds the PAL flag pin.
+//!    `NEO-GRC2` (`MV-1B`) and `NEO-GRZ` (`MV-1C`)
 //!    integrate the sprite serializer \[1]\[5].
 //! 2. **MV-1B SM1 and MV-1C 512 KiB BIOS.** S-NG-SYS notes `MV-1B` has no SM1
 //!    ROM and `MV-1C` uses a 512 KiB mask-ROM BIOS, but CORPUS0 holds only the
@@ -94,6 +94,13 @@
 //!    that default rather than individual board measurements; boards not
 //!    covered by it stay [`AudioOutput::Unspecified`] (`U-2477`). All boards
 //!    share the same unit-weight digital sum \[6].
+//! 7. **AES-PAL.** The reset strap sets bit 3 on reads of `$3C0006` and
+//!    extends the field to 312 lines at the same 384 dots per line. The
+//!    256 visible lines include both 16-line borders (consensus, \[5]).
+//!    At the wrap to `$0C8`, the board takes the vertical interrupt and
+//!    the mode-bit-6 timer reload from the LSPC. With bit 0 of `$3C000E`
+//!    set, the timer pauses for 48 lines (single die-traced lineage,
+//!    U-2469, \[5]). CPU, sound and watchdog clocks stay on the AES grid.
 //!
 //! # Known unknowns
 //!
@@ -104,7 +111,7 @@
 //! - [U-2411] — Chipset revision differences at the system level
 //! - [U-2440] — MV-1T, MV-1ACH and MV-6F board variant facts
 //! - [U-2468] — LSPC-A0 differences from LSPC2-A2
-//! - [U-2469] — LSPC2 PAL timing and flag polarity (#975)
+//! - [U-2469] — PAL timer-stop window and sync, interrupt and reload phases
 //! - [U-2477] — Board audio mixer gains and mono/stereo classification
 //!
 //! # References
@@ -117,8 +124,8 @@
 //!    (card-slot presence and open-bus rule without a card connector).
 //! 4. S-NG-MVS slots, `crates/top-neogeo/src/slots.rs:16-26`
 //!    (multi-slot counts, LED displays and EL marquee).
-//! 5. S-NG-AV LSPC, `crates/top-lspc/src/lib.rs` §§9.5–9.7
-//!    (serializer placement, LSPC-A0 contract, PAL documented only).
+//! 5. S-NG-AV LSPC, `crates/top-lspc/src/lib.rs:1009-1141` §§9.5–9.7
+//!    (serializer placement, LSPC-A0 contract, PAL strap and timing).
 //! 6. S-NG-AV OPNB, `crates/top-opnb/src/lib.rs` §8.6
 //!    (stereo vs mono presentation profiles, unit-weight digital sum).
 
@@ -132,7 +139,7 @@ use top_state::pod_enum;
 pub enum Chipset {
     /// Generation 1: `LSPC-A0 + PRO-B0 + PRO-C0` (uses LSPC2-A2 contract; U-2468).
     LspcA0 = 0,
-    /// Generation 2: `LSPC2-A2 + NEO-B1` (PAL flag pin documented only; U-2469).
+    /// Generation 2: `LSPC2-A2 + NEO-B1` with PAL flag pin (U-2469).
     Lspc2A2 = 1,
     /// Generation 3: `NEO-MGA + NEO-GRC`.
     NeoMgaGrc = 2,
@@ -158,7 +165,7 @@ impl Chipset {
         }
     }
 
-    /// Whether the video chip exposes a PAL status pin (documented only; #975) \[1]\[5].
+    /// Whether the video chip exposes a PAL status pin \[1]\[5].
     #[must_use]
     pub const fn has_pal_flag_pin(self) -> bool {
         matches!(self, Self::Lspc2A2)
@@ -219,7 +226,7 @@ impl AudioOutput {
     }
 }
 
-/// Broadcast timing standard. PAL timing is unimplemented (#975, U-2469) \[5].
+/// Broadcast timing selected by the board's video strap at reset \[5].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum TvStandard {
@@ -236,8 +243,6 @@ pub enum Availability {
     Unavailable(&'static str),
 }
 
-const UNAVAIL_PAL: Availability =
-    Availability::Unavailable("PAL timing is not implemented yet (#975, U-2469)");
 const UNAVAIL_MV1T: Availability = Availability::Unavailable(
     "MV-1T chipset, card-slot, audio and connector differences are not documented in S-NG-SYS/S-NG-MVS (U-2440)",
 );
@@ -287,7 +292,7 @@ pub enum BoardVariant {
     Aes = 0,
     /// Early NTSC AES revision with first-generation LSPC-A0 chipset (`top-lspc` §9.6).
     AesEarly = 1,
-    /// PAL AES home console (unavailable until #975).
+    /// PAL AES home console with the LSPC2-A2 PAL strap set.
     AesPal = 2,
     /// Single-slot MV-1 with LSPC-A0, card header, lockouts, mahjong ports and LEDs.
     #[default]
@@ -465,7 +470,7 @@ const VARIANT_SPECS: [VariantSpec; 18] = [
         Fit::JAMMA_NO_LOCKOUT,
         0,
         VariantFlags::SOLDERED_BIOS,
-        UNAVAIL_PAL,
+        Availability::Available,
     ),
     row(
         "mv-1",
@@ -796,7 +801,7 @@ const _: () = {
     assert!(BoardVariant::ALL.len() == VARIANT_SPECS.len());
     assert!(BoardVariant::default_for(Board::Aes).is_available());
     assert!(BoardVariant::default_for(Board::Mvs).is_available());
-    assert!(!BoardVariant::AesPal.is_available());
+    assert!(BoardVariant::AesPal.is_available());
     assert!(!BoardVariant::Mv1T.is_available());
     assert!(!BoardVariant::Mv1Ach.is_available());
     assert!(BoardVariant::Mv2B.is_available());
@@ -1012,13 +1017,19 @@ mod tests {
     }
 
     #[test]
+    fn only_aes_pal_selects_the_pal_strap() {
+        for variant in BoardVariant::ALL {
+            assert_eq!(
+                variant.spec().tv == TvStandard::Pal,
+                variant == BoardVariant::AesPal
+            );
+        }
+        assert_eq!(BoardVariant::AesPal.unavailable_reason(), None);
+        assert_eq!(BoardVariant::default_for(Board::Aes), BoardVariant::Aes);
+    }
+
+    #[test]
     fn unavailable_variants_carry_clear_reasons() {
-        assert!(
-            BoardVariant::AesPal
-                .unavailable_reason()
-                .unwrap()
-                .contains("#975")
-        );
         assert!(
             BoardVariant::Mv1T
                 .unavailable_reason()

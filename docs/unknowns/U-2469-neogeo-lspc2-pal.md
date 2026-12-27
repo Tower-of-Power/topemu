@@ -3,7 +3,7 @@ system: neogeo
 component: "LSPC2 PAL"
 question: "What are the PAL timing, flag polarity, timer-stop window and border behaviour of the LSPC2-A2 when its PAL pin is set at reset?"
 impact: low
-impact_note: "PAL AES only; no cartridge profile ships PAL"
+impact_note: "PAL AES timer and interrupt timing"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2469 — LSPC2 PAL
@@ -18,7 +18,7 @@ What are the PAL timing, flag polarity, timer-stop window and border behaviour o
 
 ## Why it matters
 
-PAL AES consoles and PAL-only software would need it. Issue #975 tracks the later row.
+The `aes-pal` board exposes the two extra borders. Software that uses raster interrupts can depend on the exact timer-stop and reload phases.
 
 ## What the references say
 
@@ -38,4 +38,4 @@ A hardware capture on a PAL AES confirming: (1) whether `REG_TIMERSTOP` pauses f
 
 ## Current implementation choice
 
-Implemented behind `BoardGrid::new_pal` / `TvStandard::Pal` using the die-traced LSPC2-A2 model (`$0C8..=$1FF` = 312 lines, 320×256 active `$100..=$1FF`, `LSPCMODE` bit 3 = `1`, `REG_TIMERSTOP` 48-line window `$0D0..=$0FF`, field cut at `$0C8`). `REG_TIMERSTOP` bit 0 is saved on both standards in `LSPC` v2 (`schemas/shared.lock`) with automatic migration from v1 (`timer_stop = false`). `BoardVariant::AesPal` remains unavailable at variant resolution until the desktop follow-up for #975.
+`BoardVariant::AesPal` selects `TvStandard::Pal` and the die-traced LSPC2-A2 model (`$0C8..=$1FF` = 312 lines, 320×256 active `$100..=$1FF`, `LSPCMODE` bit 3 = `1`, `REG_TIMERSTOP` 48-line window `$0D0..=$0FF`, field cut at `$0C8`). `REG_TIMERSTOP` bit 0 is saved on both standards in `LSPC` v2 (`schemas/shared.lock`) with automatic migration from v1 (`timer_stop = false`). Booting this variant establishes no new hardware evidence for the disputed edges.
