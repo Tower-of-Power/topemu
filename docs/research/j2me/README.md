@@ -3,8 +3,8 @@
 
 **Research proposal, 2026-12-27.** For Java 2 Platform, Micro Edition (J2ME),
 start with one offline MIDlet suite, a CLDC 1.1 interpreter and a 240×320
-keypad phone. The first playable test is
-a project-authored 2D game that can pause, save a score, rewind across the
+keypad phone. The first playable test is a project-authored 2D game
+that can pause, save a score, rewind across the
 write and resume with the same picture and input history. The [ticket
 plan](plan.md) ends with two distinct 3D interfaces.
 
@@ -24,7 +24,7 @@ mirror attribution. `unknown` identifies an unsettled observation. No
 hardware measurement or emulator consensus is claimed. TopEmu rules cite
 the decision and section. All new choices, arithmetic examples, ticket
 targets and priorities are **proposals, UNVERIFIED**. No VM, handset,
-emulator, game or external media was run. See [sources](#8-sources-and-reference-policy).
+emulator or game was run. See [sources](#8-sources-and-reference-policy).
 
 ## 1. Which programs and APIs
 
@@ -36,7 +36,7 @@ application environment [Suite] (`official`).
 | --- | --- |
 | CLDC 1.0, JSR-30 | The original limited-device configuration. Gate out floating-point operations and classes. The JCP marks this version superseded for certification. Preserve it as a compatibility target. `official` [30], [139] §2.1 and [Float] since tag. |
 | CLDC 1.1, JSR-139 | Adds floating point. Implement Java `float` and `double` with IEEE-754 binary32 and binary64 semantics. Include weak references and the 1.1 interrupt surface. Keep configuration and profile versions separate. `official` [139], [Float], [Double], [WeakReference], [Thread] `interrupt`. |
-| MIDP 1.0, JSR-37 | MIDlet management, LCDUI including low-level Canvas, connections and persistent record stores. This is the compatibility floor for earlier games. `official` [37], [MIDlet], [Canvas], [RMS] since tags, [N] Sound. |
+| MIDP 1.0, JSR-37 | MIDlet management, LCDUI including low-level Canvas, connections and persistent record stores. This is the compatibility floor for earlier games. `official` [37], [MIDlet], [Canvas], [RMS] since tags. Nokia Sound is a separate vendor extension [N]. |
 | MIDP 2.0, JSR-118 | Adds the game package, full-screen Canvas, an audio subset, security domains and explicit RMS sharing. RMS and the lifecycle already exist in 1.0. `official` [118], [Suite], [Game], [Canvas] `setFullScreenMode`, [Media], [RMS]. |
 | MIDP 2.1 | Maintenance release of 118. Give it its own conformance cases. For example, validate reinsertion into a layer manager before removing the old layer. With two layers, moving an existing one to index 2 must fail without disturbing either. `official` [MR] changes 2–3, [Layers] `insert`. |
 
@@ -124,24 +124,29 @@ result, network, messaging, host file system or device identity.
 
 ### Identity and selection
 
-Apply [ADR-0066](../../adr/0066-content-identity-and-media-list.md) §§2.3–2.6
+Apply [ADR-0066](../../adr/0066-content-identity-and-media-list.md) §§2.3–2.10
 and [ADR-0077](../../adr/0077-content-facts.md) decisions 1–3 and 6.
 The following projection needs approval. The existing facts module [T1]
 has no J2ME resolver.
 
-- **Medium.** Propose one `program` row, scheme 1, SHA-256 and length of the
-  original JAR. Keep a JAD's byte hash for local provenance only. A rename,
-  transport location or formatting change outside the effective attributes changes
-  no key. Treat the JAD as a description under I5. Account for its actual
-  effect on execution even when the JAR is identical.
+- **Media.** Put `program` (the JAR) first and, if supplied, `descriptor`
+  (the JAD) second. Both use scheme 1, SHA-256 and length of the original
+  bytes. A JAD can supply arbitrary strings to `getAppProperty`, beyond the
+  wiring description of I5. Index both media by digest. A bare JAR uses K2
+  and a pair uses the ordered set key K3. Even a formatting-only JAD edit
+  changes that set key. Moving unchanged bytes together preserves it.
+  Settings follow the entry, state and movie bind the full ordered list,
+  and private RMS follows only `program` (ADR-0070 N2).
 - **Boot.** Bind the selected ordinal and class, configuration, profile,
   permissions and a digest of every effective application-visible property
   including vendor and JAD-only values. Specify a versioned domain prefix,
   count and length-prefixed UTF-8 name/value pairs sorted by name bytes.
   Preserve decoded case and values, including a URL if observable. Do not
-  add a resolved host path. Reconstruct from supplied content and reject
-  mismatches before replay or state mutation. A missing JAD with different
-  effective properties must fail this check. Store original media externally.
+  add a resolved host path. For replay or peer startup, find each required
+  row independently by digest, reapply installation rules, then compare
+  the boot values before mutation. Reject a missing JAD even if the JAR
+  alone launches. Report the missing role, size and digest under B6–B7
+  and M4. Never substitute a nearby file. Media stay external.
 - **Facts.** Add a typed JAR-hash section to `top-content`, reviewed and
   user tables separate. Resolve each field in order from explicit launch,
   user row, validated package evidence, verified family inventory, reviewed
@@ -229,23 +234,28 @@ work, must be derived, guarded, compared and switchable under
    remainder [Ops] §6. No host math library, implicit fusion or contraction.
    Save the 48-bit state per `Random`. Its no-argument seed uses the guest
    clock [Random] (`official`). No host entropy.
-4. **Allocate.** Fix arena sizes at construction. Assign generation-checked
-   handles, a monotonic allocation serial for default identity hashes, and
-   deterministic first-fit blocks in address order. Hashes must survive a
-   save/load. Java overrides still dispatch normally. Clear reused storage,
-   account separately for object headers, arrays, stacks and native backing
-   stores, and expose consistent `Runtime.freeMemory` and `totalMemory`.
+4. **Allocate.** Apply ADR-0071 §2.1 and ADR-0062 §10 to each allocator
+   arena. Bind capacity in machine identity. Start at zero in every power-on
+   profile. Keep the allocation table in scalars or a separate small block.
+   Derive free ranges from that table alone. Write no header into free space.
+   Choose the lowest address that fits. Assign generation-checked handles
+   and a monotonic allocation serial for stable default identity hashes.
+   Java overrides still dispatch normally. Account separately for live
+   headers, arrays, stacks and native backing stores and expose consistent
+   `Runtime.freeMemory` and `totalMemory`.
    [Object] `hashCode` and [Runtime] define the public contract (`official`).
 5. **Collect.** At an allocation failure or explicit collection request,
    suspend mutators at an instruction boundary. Mark in stable root and field
    order from statics, class initialization, interned roots, live frame slots,
    native continuations, held monitors, blocked threads, queued callbacks
    and retained UI/media objects. Handle weak referents separately [WeakReference].
-   Clear weak-only links before sweeping in slot order, coalesce, retry once,
-   then raise the guest memory failure with reserved exception space. Bound
-   and charge each scan step. Preserve worklist, phase, cursor and pending
-   allocation across a cut. Clock, input and audio edges still occur. Never
-   consult host memory pressure or hash iteration order.
+   Clear weak-only links before sweeping in slot order. Zero each dead range
+   with bounded, tick-charged block fills before releasing its allocation
+   record or returning from free. Preserve the clearing cursor and reserved
+   range if cut partway. Retry a failed allocation once, then raise the
+   guest memory failure with reserved exception space. Charge each scan and
+   save the worklist, phase and pending allocation. Clock, input and audio
+   edges still occur. Never consult host memory pressure or hash iteration order.
 
 ### Time, concurrency and cuts
 
@@ -278,30 +288,43 @@ about how often a MIDlet paints or how many bytecodes a handset executes.
   A cut during the charge sees the committed step and its busy-until tick.
   A blocked VM jumps only to the earliest pending edge or cut. A spin loop
   still spends ticks.
-- **Same tick, tie revision 1.** Sample the last posted display and the
-  audio pair from pre-edge state. Enqueue audio completions by player ID,
-  then accepted input and lifecycle events in recorded order, then expired
-  deadlines by due tick and registration serial. Apply changes before the
-  next VM start. A wait expiring on the tick a bytecode calls `notify` has
-  already left the wait set. The notification cannot wake it twice.
+- **Output at a cut.** For a frame step [A, B), return the field from the
+  last completed post strictly before B. This is a pure read of state at
+  the closing cut. The call ending at B delivers it once. Audio pairs have
+  timestamps divisible by 256 in [A, B). The pair at B belongs to the next
+  interval. A debugger cut inside a step does not close the field.
+- **Same tick, tie revision 1.** Sample due audio from pre-edge state.
+  Apply accepted host changes first, in acceptance order (ADR-0002 §3.6
+  rule 5, ADR-0003 §10), including input, lifecycle and recorded clock
+  edits (ADR-0069 §4 A5–A7, tag 45). Reevaluate outstanding absolute dates
+  against the edited calendar. Keep relative deadlines unchanged. Queue
+  audio completions in player-ID order, then expired deadlines by due tick
+  and registration serial. Only then dispatch the next VM step. This
+  distinguishes pre-edge audio sampling from the callback queue mutation.
+  A wait expiring on the tick of `notify` has left the wait set already.
 - **Green threads.** One virtual CPU. Yield or block cooperatively and
   preempt at the first step boundary after a charged quantum (initial test
   value 1 ms). Pick the highest runnable priority, FIFO within it. A newly
-  ready higher priority preempts at the next boundary. Rotate equal priority
-  on yield or quantum expiry. Save remaining budget on higher-priority
-  preemption and on every cut. Include UI and Timer workers. Log starvation
-  and deadlocks instead of changing priorities based on host load.
+  ready higher priority preempts at the next boundary. On yield or quantum
+  expiry, requeue behind peers awakened that tick. Save remaining budget
+  on higher-priority preemption and on every cut. Include UI and Timer
+  workers. Log starvation and deadlocks. Host load never affects priority.
 - **Monitors.** Store owner, recursion depth, entry queue and wait set per
   monitor. `synchronized` methods lock the receiver or class and unwind on
   normal or exceptional return. `wait` checks ownership, releases that
-  monitor fully, and restores depth after reacquisition. Zero timeout waits
-  indefinitely. Choose the oldest waiter for `notify`, move all in order
-  for `notifyAll`. Neither transfers ownership. Timeout and interrupt also
-  require reacquisition before return or throwing. Serialize removal once
-  by wait generation. Preserve interrupt and pending exception state.
+  monitor fully, and restores depth after reacquisition. Only zero total
+  duration waits indefinitely. For valid `wait(millis, nanos)` round a
+  positive fractional millisecond up in this profile. Use FIFO for entry
+  and reacquisition, with no barging. Choose the oldest waiter for
+  `notify`. Move all in order for `notifyAll`. Neither transfers ownership.
+  Timeout and interrupt also require reacquisition before return or
+  throwing. Serialize removal once by wait generation. Preserve interrupt
+  and pending exception state.
 - **Sleep and tasks.** `Thread.sleep` retains locks. Schedule a positive
   delay from the current tick, reject negative delays and model zero as a
-  yield. `join` waits for termination. A `Timer` has one sequential worker.
+  yield. `join` waits for termination. CLDC 1.1 owns clock and queue
+  primitives. For this configuration `top-midp` supplies `java.util.Timer`
+  and `TimerTask` [Timer]. A timer has one sequential worker.
   Fixed-delay repetition uses actual start, fixed-rate uses the previous
   scheduled deadline and can catch up. Serialize cancellation, task being
   executed and pending invocations. Use calendar time for absolute dates
@@ -314,11 +337,13 @@ policy for outstanding dates and tie order are model decisions. Handset
 values remain `unknown`.
 
 **Worked cut.** A step starting at tick 204,798 costs six ticks and publishes
-a picture. A cut at 204,800 includes that post, excludes the edge itself and
-saves 204,804 as the next possible VM start. Resuming samples the picture
-once at 204,800, even while the VM is busy. In a separate run, a post
-starting at 204,800 first appears at 409,600. Compare both against execution
-in single steps, including cuts immediately before and after the edge.
+a picture. The first `run_frame` closes [0, 204,800) at 204,800. It delivers
+that picture and 800 pairs at ticks 0, 256, …, 204,544. The checkpoint
+holds 204,804 as the next possible VM start. Resuming at 204,800 takes
+the next interval's first audio sample and applies that tick's events.
+It never emits the previous field again. In a separate run with the VM
+free, a post starting at 204,800 first appears at 409,600. Compare both
+with single steps and cuts immediately before, at and after the boundary.
 
 ## 4. What a running game observes
 
@@ -339,13 +364,20 @@ callbacks. Never let a host window callback re-enter the VM.
 declare 0–9, star, pound and left/right softkeys as one keypad on the console.
 Use `Keys` (tag 44) for the held set, derive changes in declared order,
 releases first, repeat from guest time. Use [ADR-0065 §§2–4, 9](../../adr/0065-controls-pointers-and-vibration.md)
-for D-pad, fire and single `Contact` pointer (tag 5) in picture coordinates.
-Resolve scaling, rotation and letterboxing once in the runtime. In the
-machine map panel coordinates to the current content rectangle and clip.
+for D-pad, fire and a single `Contact` pointer (tag 5) on port 0. The host
+pointer route skips the console path [T7]. Present both orientations
+upright. Resolve scaling and letterboxing once in the runtime [T8]. A
+rotated presentation needs the shared inverse transform in ADR-0065 P1.
+In the machine map panel coordinates to the current content rectangle and clip.
 Queue press, drag and release, synthesize no clicks from a lifted pointer.
 Record accepted samples, held state, repeat deadlines and focus transitions.
 Sub-cut taps can be lost before sampling. Test the host latch independently
 of game-key latching.
+
+For supported [Display] `vibrate` and `flashBacklight` calls, keep the
+level and its guest-time expiry in state. Apply the latest retained level
+to the host and reassert it after load under ADR-0006 §1.7 and ADR-0065 §8.
+Host hardware availability cannot change a guest return value.
 
 **Key semantics.** [Canvas] *Key Codes* and *Game Actions*, and [GC]
 constructor and `getKeyStates` are `official`. Standard digit, star and pound
@@ -376,8 +408,11 @@ animated indirections [Tiles]. Layer zero is nearest the viewer [Layers].
 Test overlapping layers under a scrolled view. These game-package rules
 are `official`.
 
-**Presentation.** Under [ADR-0063 §§5, 12](../../adr/0063-video-frame-contract-views-interlace-rasters.md),
-freeze progressive panel geometry at launch. A title bar, command strip,
+**Presentation.** Under [ADR-0063 §§5–6, 12](../../adr/0063-video-frame-contract-views-interlace-rasters.md),
+freeze progressive panel geometry at launch. Request a display `SourceId`
+with `PixelLayout::Rgb888` for the canonical output. For narrower RGB
+channels repeat each channel's high bits to fill eight, as in ADR-0062
+§7.3. Keep the original precision for guest reads. A title bar, command strip,
 full-screen change or `sizeChanged` affects the drawable rectangle inside
 it. Preserve the last completed post. Each grid edge emits the last picture
 strictly before it, starting from a defined blank. Even with zero posts,
@@ -419,33 +454,48 @@ In-session rewind follows retained lineage without detachment.
 
 **Checkpoint inventory** under [ADR-0003 §§2–7, 10](../../adr/0003-state-model.md),
 [ADR-0042 §2.4](../../adr/0042-movie-container.md) and
-[ADR-0071 §§2–7](../../adr/0071-large-states.md).
+[ADR-0071 §§2–8](../../adr/0071-large-states.md).
 
 | Category | Required representation |
 | --- | --- |
 | Binding before load | Media and effective boot values from §2, fitted limits, execution profile, personality, behaviour epoch, cost, clock-grid and tie revisions, fonts and instrument bank digests. Session clock start is input. Mutable RMS bytes are state. |
-| VM | Fixed-size paged arenas and typed scalars. Save object and array contents, handles and generations, free lists, hash serials, GC, intern pool, class statics, initialization and resolution state, exceptions, stacks, monitors, scheduler and native continuations. |
+| VM | Fixed-size paged arenas and typed scalars. Save object and array contents, handles and generations, allocation table, hash serials, GC, intern pool, class statics, initialization and resolution state, exceptions, stacks, monitors, scheduler and native continuations. |
 | Peripherals | Lifecycle, timers, event serials and queues, input latches, damage, current and pending paint, image and framebuffer bytes, last post, RMS working image and transaction, decoder, synthesizer and 3D state from §5. |
 | Derived only | Rebuild immutable class decode caches and resource indexes from the matched package. Retain all costs and guest-observable resolution failures. No host pointers, thread handles, wall time, file handles or graphics objects in a checkpoint. |
 
-Validate lengths, IDs, ranges, generations, queue membership, reference
-types and continuations **before** mutation. Use ordinary page stamps and
-the shared mirror and undo records. No second heap snapshotter. Bound
-collection write amplification and measure restore latency. Two 360×640
-32-bit images alone require 1,843,200 bytes before heap or depth buffers.
-Qualify rewind by measured byte budget. Above 4 MiB leave run-ahead and
-rollback unavailable pending measurement. Use Slots for internal cuts and
-frame-boundary user files. Append changed layouts in `schemas/j2me.lock`
-or `schemas/shared.lock` as appropriate, bump chunk version or behaviour
-epoch, and pin standalone identity tests.
+Validate lengths, IDs, allocation bounds and overlaps, generations, queue
+membership, reference types and continuations **before** mutation.
+Use in-memory `Slot` for internal cuts, including the shared rewind mirror
+with page stamps and undo records. Use `File` for user saves and movie
+anchors. Preserve continuations at any canonical cut. Follow ADR-0003's v1
+user policy of waiting for a frame boundary. Its §10 separately describes
+partial output at an internal mid-frame cut. Under ADR-0071 §8 the runtime
+seals disk slots longer than 1 MiB in `TOPZ`. Other disk slots stay `TOPS`.
+Movie anchors remain plain. Append changed layouts in `schemas/j2me.lock`
+or `schemas/shared.lock`, bump chunk version or behaviour epoch as applicable
+and pin standalone identity tests.
+
+**Qualification.** Two 360×640 32-bit images alone require 1,843,200 bytes
+before heap or depth buffers. Use total block capacity, including empty
+arenas. At up to 4 MiB default rewind to ten seconds. Above it default to
+off until the ADR-0071 §5.5 row passes, then ten seconds. Users can opt in
+under the runtime guards. Publish measurements in the family header for
+at least 1,200 fields in play on both x86-64 and ARM64. Require p99 capture
+at most 5% of a field and at least five seconds in 512 MiB. Separately
+apply ADR-0003 §11 and ADR-0071 §7 to speculation. Above 4 MiB offer at
+most one frame of run-ahead after qualification. Greater depth needs a
+second slot and its own measurement. Require eight replayed frames in one
+display interval for rollback. Include save, load, advances and presentation
+at p99 on both hosts.
 
 ## 5. Media and software 3D
 
 ### Audio
 
 MIDP 2.0 provides a compatible audio subset. WAV support is conditional
-on sampled audio. The Mobile Media API (MMAPI) adds capability-dependent controls. Query content
-types and protocols and model failures for unsupported combinations.
+on sampled audio. The Mobile Media API (MMAPI) adds capability-dependent
+controls. Query content types and protocols and model failures for
+unsupported combinations.
 Do not infer a decoder list from a JSR number. [Media] scenarios 2–3,
 [Manager], [Player], [Listener], [Tone], [135] and [MM] are `official`.
 
@@ -504,8 +554,11 @@ sampling, alpha and blending per API. Preserve specified order, use a
 stable submission serial for unspecified ties and publish to the bound
 guest image. Save bindings, command cursor, mutable vertices, texture,
 colour and depth memory and in-progress draws. Reuse [T6] through the
-machine only where parity tests demonstrate matching rules. No assumption
-that GLES 1.x implements either API wholesale. GPU presentation must never
+machine only where parity tests demonstrate matching rules. If a reused
+component uses `top-hostfloat`, require ADR-0068 §2.3's `FloatMode` checks
+at session start, run entry and exit, and each worker batch. Suppress
+invalid results and stop on failure. Check GLES 1.x coverage separately
+for each API. GPU presentation must never
 determine readback, collision, canonical pixels or completion time.
 
 ## 6. Decisions needed before integration
@@ -521,7 +574,7 @@ An accepted rule does not establish that the implementation is complete.
 | Shared decision | J2ME action or remaining gap |
 | --- | --- |
 | [#3417](https://github.com/Tower-of-Power/topemu/issues/3417), ADR-0062 §§1–4 | Request a family ADR and extend the OS component discussion to a managed VM. Agree on versioned costs, substitutions, no firmware by design, refusal on mismatch and integrity reporting. Layer declarations already exist. Do not invent a private integrity category. |
-| ADR-0066, ADR-0077 | Approve the JAR/JAD projection, property digest, fact fields and effective boot encoding. Exercise identical JARs with different descriptors. Allocate permanent tags only with the guardian. |
+| ADR-0066, ADR-0077 | Approve the ordered program and optional descriptor media, property digest, fact fields and effective boot encoding. Exercise identical JARs with different descriptors and library lookup by digest. Allocate permanent tags only with the guardian. |
 | [#3341](https://github.com/Tower-of-Power/topemu/issues/3341), [#3321](https://github.com/Tower-of-Power/topemu/issues/3321) | Exercise the shared keypad, fixed controls and contact pointer together. Validate orientation and simultaneous transitions through the movie wire. A demonstrated need for sub-cut edges would require a shared change. |
 | [#3230](https://github.com/Tower-of-Power/topemu/issues/3230), ADR-0063 §§5, 12 | Use the accepted post rule. Prove 640 portrait rows, per-launch AV bounds, partial flush, repeat after skipped video and restore. Dynamic orientation within a run needs a separate mapping decision. |
 | [#3388](https://github.com/Tower-of-Power/topemu/issues/3388), ADR-0071 | This is general large-state work. Add managed-heap workloads, dirty-page and latency measurements. No VM-specific wire format assumed. |
@@ -544,7 +597,7 @@ without [registration](../../process/HACKS.md).
 | R5 high | RMS overhead, update preservation, sharing and enumeration order [RMS]. | Fill to quota, delete, reopen, change suite bytes, compare permissions and IDs. Keep upgrades isolated pending evidence. |
 | R6 medium | Polyphony loss, simultaneous effects, mixer gain and end-event ordering [Mix], [RB]. | Compare synthetic overlapping voices, a muted channel and a loop boundary. Report substitutions and disabled formats. |
 | R7 high | M3G precision and buffer preservation, Mascot resource variants and queued-state capture [G3], [Micro], [MC]. | Mutate pose after queuing, share an edge between triangles, restore before flush and read back pixels. Limit claims per API and version. |
-| R8 medium | Which other OEM and carrier APIs are essential, including Vodafone and DoJa [V], [J]. | Separate optional probes from blocking calls in the survey. Keep unrelated profiles unavailable. |
+| R8 medium | Binary formats and observable call differences among Vodafone, DoJa and Micro3D [J], [Micro]. | Test equivalent synthetic scenes with each API. Keep catalog frequency in the survey and scope decisions in the ADR. |
 
 ## 8. Sources and reference policy
 
@@ -599,7 +652,7 @@ timing or fidelity oracles.
 | --- | --- | --- |
 | CLDC bytecode, verification, exceptions | JSR-30/139, then [SquirrelJME][SQ] for overlapping VM behaviour only | [FreeJ2ME][F] and [J2ME Loader][L] for application outcomes. Neither establishes a KVM cycle count. |
 | MIDP LCDUI, RMS, Nokia UI and media | JSR-37/118/135 and Nokia docs, then [J2ME Loader][L] | [FreeJ2ME][F] for common calls and named handset probes for disputed limits |
-| M3G and Mascot v3 | [G3] and [Micro], then [J2ME Loader][L] | [JL-Mod][JL] for regression comparison only. Seek an independent handset capture. |
+| M3G and Mascot v3 | [G3] and [Micro], then [J2ME Loader][L] | [JL-Mod][JL] shares Loader's lineage. Agreement counts as one voice. Seek an independent handset capture. |
 
 **Pins and licence findings** (`single-source`, each project's declarations).
 Only documentation, notices, metadata and public reports were used. No
@@ -630,6 +683,8 @@ These are readings of existing interfaces, with no J2ME integration tested.
 | [T4] | `crates/top-smf/src/lib.rs:2–18`, sequence timing only |
 | [T5] | `crates/top-mpeg1-audio/src/layer3.rs:2–12`, MP3 state between calls |
 | [T6] | `crates/top-gles1/src/lib.rs:2–36`, pipeline, memory, raster and readback |
+| [T7] | `crates/top-runtime/src/input/declared.rs:2000–2017`, pointer routing |
+| [T8] | `crates/top-gfx/src/viewport.rs:77–108`, mapping to active coordinates |
 
 [30]: https://jcp.org/en/jsr/detail?id=30
 [37]: https://jcp.org/en/jsr/detail?id=37
@@ -715,3 +770,5 @@ These are readings of existing interfaces, with no J2ME integration tested.
 [T4]: ../../../crates/top-smf/src/lib.rs#L2-L18
 [T5]: ../../../crates/top-mpeg1-audio/src/layer3.rs#L2-L12
 [T6]: ../../../crates/top-gles1/src/lib.rs#L2-L36
+[T7]: ../../../crates/top-runtime/src/input/declared.rs#L2000-L2017
+[T8]: ../../../crates/top-gfx/src/viewport.rs#L77-L108
