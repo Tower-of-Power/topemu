@@ -133,6 +133,7 @@ pub(crate) enum Want {
 pub(crate) struct Watch {
     want: Want,
     journal: Vec<ProbeEvent>,
+    pub(crate) cd: Vec<super::CdEvent>,
 }
 
 impl Observer for Watch {
@@ -170,14 +171,15 @@ impl Observer for Watch {
 }
 
 impl Rewind for Watch {
-    type Mark = usize;
+    type Mark = (usize, usize);
 
-    fn mark(&mut self) -> usize {
-        self.journal.len()
+    fn mark(&mut self) -> Self::Mark {
+        (self.journal.len(), self.cd.len())
     }
 
-    fn rewind(&mut self, mark: &usize) {
-        self.journal.truncate(*mark);
+    fn rewind(&mut self, mark: &Self::Mark) {
+        self.journal.truncate(mark.0);
+        self.cd.truncate(mark.1);
     }
 }
 
@@ -185,6 +187,7 @@ pub(crate) fn watch(want: Want) -> Inspect<Watch> {
     let watch = Watch {
         want,
         journal: Vec::new(),
+        cd: Vec::new(),
     };
     Inspect::trace(watch, TableKind::Exact)
 }
@@ -209,7 +212,13 @@ pub(crate) fn seek(
         equality: &mut equality,
         receipts: None,
     };
-    system.run_psx_stoppable(inspect, Time::psx(tick), workspace, log)
+    system.run_psx_stoppable_observed(
+        inspect,
+        Time::psx(tick),
+        workspace,
+        log,
+        Some(|watch, event| watch.cd.push(*event)),
+    )
 }
 
 /// Runs to a stop and returns it.

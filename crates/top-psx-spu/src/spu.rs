@@ -102,6 +102,18 @@ impl State {
         noise_clock: 0,
     };
 
+    /// Voice decoders and envelopes in register order.
+    #[must_use]
+    pub const fn voices(&self) -> &[Voice; VOICES] {
+        &self.voices
+    }
+
+    /// Current byte offset in the reverb work area.
+    #[must_use]
+    pub const fn reverb_address(&self) -> u32 {
+        self.reverb.address * 2
+    }
+
     /// The shift register of the noise generator.
     #[must_use]
     pub const fn noise(&self) -> u16 {

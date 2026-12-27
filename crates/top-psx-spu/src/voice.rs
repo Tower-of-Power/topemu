@@ -99,6 +99,18 @@ impl Voice {
             && self.envelope.is_valid()
     }
 
+    /// Byte offset of the next decoder read in sound memory.
+    #[must_use]
+    pub const fn current_address(&self) -> u32 {
+        self.address * 2
+    }
+
+    /// Attack, decay, sustain and release are numbered 0 through 3.
+    #[must_use]
+    pub const fn envelope_phase(&self) -> u8 {
+        self.envelope.phase()
+    }
+
     /// Software writes the repeat address.
     pub(crate) const fn hold_repeat(&mut self, value: u16) {
         self.repeat = value;

@@ -8,7 +8,8 @@
 //! control register and the interrupt controller) and coprocessor 2, the
 //! Geometry Transformation Engine (GTE), at a published cut \[1]\[2].
 //! Observes kernel calls and exposes video memory with texture page and
-//! palette overlays \[3]\[4].
+//! palette overlays \[3]\[4]. Inspects the sound and CD units at the
+//! same cut \[5]\[6].
 //!
 //! # Register / port map
 //!
@@ -28,6 +29,10 @@
 //! - **VRAM**: 1024 × 512 little-endian words. Draw mode bits 0..3 select
 //!   the column in units of 64 words, bit 4 the half and bits 7..8 the depth.
 //!   The primitive's CLUT selects a column in units of 16 and a row.
+//! - **SPU**: 24 voice blocks at `0x1f80_1c00 + 16n`, mixer and status
+//!   from offset `0x180`, current volume pairs from `0x200`.
+//! - **CD-ROM**: command and response at `0x1f80_1801`, interrupt type
+//!   in bits 0..2 at `0x1f80_1803` (bank 1).
 //!
 //! # Behaviour and quirks
 //!
@@ -40,6 +45,14 @@
 //!    significant bits. Page and palette columns wrap within a row \[4]
 //!    (high confidence, matches the GPU model). Inspection shows storage,
 //!    before texture windowing and independently of cached samples.
+//! 3. SPU addresses here count bytes. Start and repeat registers count
+//!    eight-byte units, the decoder cursor counts halfwords. Voice 0 has
+//!    no modulation source. High confidence for the implemented mixer \[5].
+//! 4. CD events follow the sub-CPU accepting a command and delivering
+//!    each response, including masked interrupts. The viewer borrows raw
+//!    data in the drive pipeline before correction. Equal Mode 2 subheader
+//!    copies identify XA by project convention. A mismatch remains visible
+//!    as formless data, since a damaged copy is ambiguous \[6].
 //!
 //! # References
 //!
@@ -52,6 +65,9 @@
 //! 4. `psx-spx`, "Graphics Processing Unit (GPU)",
 //!    <https://psx-spx.consoledev.net/graphicsprocessingunitgpu/>,
 //!    `top-psx-gpu/src/setup.rs:138-148`, `cache.rs:48-99`, `vram.rs:63-65`.
+//! 5. `top-psx-spu/src/lib.rs:26-68`, `spu.rs:410-450`, `voice.rs:55-68`.
+//! 6. `top-psx-cdc/src/controller.rs:421-479`, `drive.rs:506-555`,
+//!    `top-disc/src/mode2.rs:5-35` (Green Book II.4).
 
 use alloc::vec::Vec;
 
@@ -575,12 +591,141 @@ impl PsxKernelCall {
 /// Committed entries, oldest first. A clear, a configuration change or
 /// leaving the timeline starts a new epoch.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PsxKernelTrace {
+pub struct PsxTrace<T> {
     pub capacity: usize,
-    pub entries: Vec<PsxKernelCall>,
+    pub entries: Vec<T>,
     pub total_recorded: u64,
     pub dropped: u64,
     pub epoch: u64,
+}
+
+/// Firmware dispatch history.
+pub type PsxKernelTrace = PsxTrace<PsxKernelCall>;
+
+/// The actual envelope generator phase. A silent released voice remains
+/// in release until the next key on.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PsxAdsrPhase {
+    Attack,
+    Decay,
+    Sustain,
+    Release,
+}
+
+/// One voice. Stereo pairs are in left, right order. All addresses are
+/// byte offsets in sound RAM.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsxVoiceView {
+    pub pitch: u16,
+    /// Programmed volume or sweep settings.
+    pub volume: [u16; 2],
+    pub current_volume: [i16; 2],
+    pub adsr: [u16; 2],
+    pub phase: PsxAdsrPhase,
+    pub level: i16,
+    pub start: u32,
+    /// Next halfword to decode, which can run ahead of playback.
+    pub current: u32,
+    pub repeat: u32,
+    pub reverb: bool,
+    pub noise: bool,
+    pub pitch_modulated: bool,
+}
+
+/// Sound unit at a published cut. Stereo pairs are left, right.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsxSpuView {
+    pub voices: [PsxVoiceView; 24],
+    pub control: u16,
+    pub status: u16,
+    pub master_volume: [u16; 2],
+    pub current_master_volume: [i16; 2],
+    pub reverb_volume: [i16; 2],
+    /// Work area start and current byte offsets.
+    pub reverb_base: u32,
+    pub reverb_current: u32,
+}
+
+impl PsxSpuView {
+    #[must_use]
+    pub const fn enabled(&self) -> bool {
+        self.control & 0x8000 != 0
+    }
+
+    #[must_use]
+    pub const fn muted(&self) -> bool {
+        self.control & 0x4000 == 0
+    }
+
+    #[must_use]
+    pub const fn reverb_writes(&self) -> bool {
+        self.control & 0x80 != 0
+    }
+}
+
+/// All 512 KiB, borrowed without using the SPU transfer port.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsxSoundRam<'a> {
+    pub bytes: &'a [u8],
+}
+
+impl PsxSoundRam<'_> {
+    /// Little-endian halfword at a byte offset. Never wraps at the end.
+    #[must_use]
+    pub fn word(&self, offset: usize) -> Option<u16> {
+        let bytes = self.bytes.get(offset..)?.first_chunk::<2>()?;
+        Some(u16::from_le_bytes(*bytes))
+    }
+}
+
+/// Controller activity at its device edge, independent of CPU accesses.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PsxCdEvent {
+    Command {
+        at: Time,
+        number: u8,
+        parameters: Vec<u8>,
+    },
+    Interrupt {
+        at: Time,
+        /// INT1 through INT5, before the mask is applied.
+        kind: u8,
+        response: Vec<u8>,
+    },
+}
+
+/// Retained CD controller history.
+pub type PsxCdTrace = PsxTrace<PsxCdEvent>;
+
+/// One four-byte XA subheader.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsxXaSubheader {
+    pub file: u8,
+    pub channel: u8,
+    pub submode: u8,
+    pub coding: u8,
+}
+
+/// One data sector in the drive pipeline. No host read or FIFO access.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PsxSectorView<'a> {
+    pub raw: &'a [u8; 2352],
+    /// Minute, second, frame (BCD), and mode.
+    pub header: [u8; 4],
+    /// Both candidates in disc order for Mode 2, even if they differ.
+    pub subheaders: Option<[PsxXaSubheader; 2]>,
+    /// User bytes without correction codes, or all 2336 bytes for formless
+    /// Mode 2. Unrecognised formats have no decoded payload.
+    pub payload: Option<&'a [u8]>,
+}
+
+impl PsxSectorView<'_> {
+    /// XA by the equal-copy convention.
+    #[must_use]
+    pub fn xa(&self) -> Option<PsxXaSubheader> {
+        let [first, second] = self.subheaders?;
+        (first == second).then_some(first)
+    }
 }
 
 /// Dimensions in 16-bit cells.
@@ -695,6 +840,31 @@ impl PsxVramView<'_> {
 
 /// Debugger methods of the Sony `PlayStation` family.
 pub trait PsxProbeExt: Probe {
+    /// Inspect all voice decoders and the mixer.
+    fn psx_spu(&self) -> PsxSpuView;
+
+    /// Borrow sound RAM without advancing the transfer cursor.
+    fn psx_sound_ram(&self) -> PsxSoundRam<'_>;
+
+    /// Inspect the newest (0) or preceding (1) raw sector in flight.
+    /// Empty slots, audio and out-of-range ages return `None`.
+    fn psx_cd_sector(&self, age: usize) -> Option<PsxSectorView<'_>>;
+
+    /// Retained controller events, or `None` while disabled.
+    fn psx_cd_trace(&self) -> Option<PsxCdTrace>;
+
+    /// Enable with a bounded capacity or disable with `None`.
+    ///
+    /// # Errors
+    /// Returns `InvalidTarget` outside `1..=MAX_TRACE_CAPACITY`.
+    fn set_psx_cd_trace(&mut self, capacity: Option<usize>) -> Result<(), DebugError>;
+
+    /// Start a fresh trace epoch without changing capacity.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` while disabled.
+    fn clear_psx_cd_trace(&mut self) -> Result<(), DebugError>;
+
     /// Borrow the live VRAM surface without reading a GPU port.
     fn psx_vram(&self) -> PsxVramView<'_>;
 
@@ -735,6 +905,10 @@ pub enum PsxCommand {
     KernelTrace(Option<usize>),
     /// Discard retained calls.
     ClearKernelTrace,
+    /// Start or disable CD command and interrupt capture.
+    CdTrace(Option<usize>),
+    /// Discard retained controller events.
+    ClearCdTrace,
 }
 
 impl PsxCommand {
@@ -752,6 +926,8 @@ impl PsxCommand {
         match self {
             Self::KernelTrace(capacity) => probe.set_psx_kernel_trace(capacity),
             Self::ClearKernelTrace => probe.clear_psx_kernel_trace(),
+            Self::CdTrace(capacity) => probe.set_psx_cd_trace(capacity),
+            Self::ClearCdTrace => probe.clear_psx_cd_trace(),
         }
     }
 }

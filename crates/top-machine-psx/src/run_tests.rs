@@ -394,13 +394,17 @@ fn a_frame_that_cannot_be_read_stops_the_run() {
     // A debugger that waits for something else keeps the same interval.
     system.load(&mut slot).unwrap();
     let mut heard = debug::Log::default();
-    let outcome = debug::seek(
-        &mut system,
-        &mut debug::watch(debug::Want::Nothing),
-        end.edge,
-        &mut heard,
-    );
+    let mut inspect = debug::watch(debug::Want::Nothing);
+    let outcome = debug::seek(&mut system, &mut inspect, end.edge, &mut heard);
     assert_eq!(outcome, RunOutcome::MediaFault { cut, fault });
+    // The failed pass and the retained replay both reach GetID. Keep one
+    // command and its first response, with the latter still pending.
+    assert!(matches!(
+        inspect.obs.cd.as_slice(),
+        [crate::debug::CdEvent::Command(at, request), crate::debug::CdEvent::Interrupt(reply, snapshot)]
+            if request.number == 0x1a && snapshot.response().0 == 3
+                && at.edge < reply.edge && reply.edge < cut.edge
+    ));
     assert_eq!(hash(&mut system), stopped);
     assert_eq!(heard.heard(), log.frames.len());
 

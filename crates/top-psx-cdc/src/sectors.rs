@@ -47,6 +47,15 @@ impl SectorMemory {
         self.put(PIPE + slot % PIPE_LEN, raw);
     }
 
+    pub(crate) fn peek_raw(&self, slot: usize) -> Option<&[u8; SECTOR_BYTES]> {
+        let start = (PIPE + slot % PIPE_LEN) * SLOT;
+        self.0
+            .bytes()
+            .get(start..start + SECTOR_BYTES)?
+            .try_into()
+            .ok()
+    }
+
     pub(crate) fn raw(&self, slot: usize) -> [u8; SECTOR_BYTES] {
         let start = (PIPE + slot % PIPE_LEN) * SLOT;
         let mut raw = [0; SECTOR_BYTES];

@@ -85,6 +85,11 @@ impl Envelope {
         self.phase <= phase::RELEASE
     }
 
+    /// Attack, decay, sustain and release are numbered 0 through 3.
+    pub(crate) const fn phase(self) -> u8 {
+        self.phase
+    }
+
     /// Key on.
     pub(crate) const fn start(&mut self) {
         *self = Self {
