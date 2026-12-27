@@ -426,7 +426,6 @@ fn inspect_disc(
         Err(error) => return Err(error),
     };
     let mut sega = false;
-    // The first disc of a playlist says whether it is a set of these systems.
     let mut other = None;
     for (index, member) in paths.into_iter().enumerate() {
         if primary.as_ref().is_some_and(|(path, _)| *path == member) {
@@ -451,17 +450,10 @@ fn inspect_disc(
             }
         };
         if playlist && index == 0 {
-            other = match evidence.identification {
-                DiscIdentification::Identified(DiscFamily::PcFx) => Some(ListedDisc::PcFx),
-                DiscIdentification::Identified(DiscFamily::PlayStation) => Some(ListedDisc::Psx),
-                DiscIdentification::Identified(DiscFamily::Dreamcast) => Some(ListedDisc::Dc),
-                DiscIdentification::Identified(DiscFamily::Marty) => Some(ListedDisc::Marty),
-                DiscIdentification::Identified(DiscFamily::Pippin) => {
-                    game.details.header_name = pippin_title(&evidence);
-                    Some(ListedDisc::Pippin)
-                }
-                _ => None,
-            };
+            other = playlist_disc(evidence.identification);
+            if other == Some(ListedDisc::Pippin) {
+                game.details.header_name = pippin_title(&evidence);
+            }
         }
         if other == Some(ListedDisc::Marty)
             && !top_content::marty::accepts_disc(index, evidence.identification)
@@ -489,6 +481,14 @@ fn inspect_disc(
     }
     game.disc = Some(ListedDisc::MegaCd);
     Ok(Some(game))
+}
+
+/// These systems identify a playlist by its first disc. Mega CD checks
+/// every member for compatibility with the tray.
+fn playlist_disc(identification: top_content::DiscIdentification) -> Option<ListedDisc> {
+    use ListedDisc::{Dc, Marty, PcFx, Pippin, Psx};
+
+    listed_disc(identification).filter(|disc| matches!(disc, PcFx | Psx | Dc | Marty | Pippin))
 }
 
 /// Classic HFS does not store a script in the volume name. Use the
@@ -836,6 +836,17 @@ fn classify(
     if let Some(format) = ArchiveFormat::from_extension(path) {
         return Ok(Some(Classified::Archive(format)));
     }
+    classify_by_contents(path, open, choices, systems)
+}
+
+/// Read the prefix once for archive detection, system overrides and
+/// cartridge metadata after the path-based checks have fallen through.
+fn classify_by_contents(
+    path: &Path,
+    open: Open<'_>,
+    choices: &Overrides,
+    systems: &Overrides,
+) -> io::Result<Option<Classified>> {
     let (mut file, size) = open(path)?;
     let head = top_content::read_prefix(&mut file, size)?;
     if let Some(format) = ArchiveFormat::from_prefix(&head) {
