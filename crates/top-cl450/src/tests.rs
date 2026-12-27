@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic transactions against the protocol in crate notes 1–7.
+//! Synthetic transactions against the protocol in crate notes 1–8.
 //! Status slot 12 and queue depth two are test inputs only (U-3748).
 
 use top_mpeg1::{PictureKind, Reference, Skip, Step, Video};
@@ -390,6 +390,29 @@ fn recovery_respects_event_enables_and_leaves_playback_commands_queued() {
     host.publish_interrupt();
     host.write(0x88, STATUS).unwrap();
     assert_eq!(host.read(0x8c), Ok((1 << 6) | (1 << 5)));
+}
+
+#[test]
+fn rejected_sequence_size_does_not_activate_the_startup_format() {
+    let mut host = running();
+    let mut video = Video::new();
+    let mut stream = INTRA_STREAM;
+    stream[4] = 0; // Width zero.
+    video.push(&stream);
+    for (reason, stream_offset) in [(Skip::UnsupportedSize, 0), (Skip::NoSequence, 12)] {
+        assert_eq!(
+            host.decode(&mut video, Reference::Later, u16::MAX),
+            Step::Skipped {
+                reason,
+                stream_offset
+            }
+        );
+        assert!(video.sequence().is_none());
+    }
+    host.publish_interrupt();
+    assert!(!host.interrupt_asserted());
+    assert_eq!(host.decode(&mut video, Reference::Later, 0), Step::End);
+    assert_eq!(video.sequence().unwrap().macroblocks(), (22, 15));
 }
 
 #[test]

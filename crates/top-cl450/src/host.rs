@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host memory and program service events. See crate notes 1–3 and 6–7.
+//! Host memory and program service events. See crate notes 1–3 and 6–8.
 
 use top_mpeg1::{Reference, Skip, Step, Video};
 
@@ -9,6 +9,15 @@ const DATA: u8 = 0x8c;
 const CONTROL: u8 = 0x90;
 const WORDS: usize = 16;
 const READY: usize = WORDS - 1;
+
+/// Apply the sequence part of [`Opcode::Reset`] at the program execution
+/// event (crate note 8). Input disposal, queue and pin effects are outside
+/// this operation. The same defaults apply at startup and sequence end.
+pub fn reset_sequence(video: &mut Video) {
+    // MPEG-1 picture rate code 5 is exactly 30 pictures per second.
+    let installed = video.begin_sequence(352, 240, 5);
+    debug_assert!(installed);
+}
 
 /// Commands of the standard program \[2] table 11-2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -232,13 +241,21 @@ impl<const N: usize> Host<N> {
     /// Command dispatch and interrupt publication remain separate events.
     #[must_use]
     pub fn decode(&mut self, video: &mut Video, nearest: Reference, enabled_events: u16) -> Step {
+        // A rejected size also leaves the decoder without a format, but
+        // that stream has already consumed a header. Do not reinterpret it.
+        if video.stream_offset() == 0 && video.sequence().is_none() {
+            reset_sequence(video);
+        }
         let step = video.step_or_hold(nearest);
         let event = match step {
             Step::Skipped {
                 reason: Skip::DamagedPicture(_),
                 ..
             } => 1,
-            Step::End => 1 << 5,
+            Step::End => {
+                reset_sequence(video);
+                1 << 5
+            }
             Step::Picture { .. } => 1 << 6,
             Step::Sequence => 1 << 9,
             Step::Flush | Step::NeedInput | Step::Skipped { .. } => 0,

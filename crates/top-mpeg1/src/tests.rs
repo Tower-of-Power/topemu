@@ -1007,6 +1007,85 @@ fn sizes_outside_the_frame_stores_are_refused() {
 }
 
 #[test]
+fn invalid_out_of_band_formats_leave_the_prediction_chain_untouched() {
+    let mut w = Writer::default();
+    write_sequence(&mut w, 16, 16, [None; 2]);
+    write_picture(&mut w, &flat(I, 100, 1), 1, &mut Random(42));
+    w.start(0xb7);
+    let mut video = Video::new();
+    video.push(&w.bytes);
+    assert_eq!(video.step(), Step::Sequence);
+    assert!(matches!(video.step(), Step::Picture { shows: false, .. }));
+    let before = restore(&video);
+    for (width, height, rate) in [
+        (0, 16, 5),
+        (16, 0, 5),
+        (784, 16, 5),
+        (352, 304, 5),
+        (16, 16, 0),
+        (16, 16, 9),
+    ] {
+        assert!(!video.begin_sequence(width, height, rate));
+        assert!(same_state(&video, &before));
+    }
+    assert_eq!(video.step(), Step::Flush);
+    assert_eq!(video.shown().unwrap().luma, [100; 256]);
+}
+
+#[test]
+fn out_of_band_format_replaces_matrices_and_survives_restore_mid_picture() {
+    let random = &mut Random(43);
+    let mut w = Writer::default();
+    write_sequence(&mut w, 16, 16, [Some(&[29; 64]), Some(&[30; 64])]);
+    write_group(&mut w, true, false);
+    write_picture(&mut w, &flat(I, 10, 1), 1, random);
+    write_picture(&mut w, &flat(P, 20, 1), 1, random);
+    let restart = w.bytes.len();
+    write_picture(&mut w, &flat(P, 30, 1), 1, random);
+    let intra = w.bytes.len();
+    write_picture(&mut w, &flat(I, 40, 1), 1, random);
+    let split = w.bytes.len();
+    w.start(0xb7);
+
+    let mut video = Video::new();
+    video.push(&w.bytes[..split]);
+    assert_eq!(video.step(), Step::Sequence);
+    assert_eq!(video.sequence().unwrap().intra_matrix, [29; 64]);
+    assert_eq!(video.sequence().unwrap().inter_matrix, [30; 64]);
+    assert!(matches!(video.step(), Step::Picture { shows: false, .. }));
+    assert!(matches!(video.step(), Step::Picture { shows: true, .. }));
+    assert!(video.group().closed);
+    assert!(video.shown().is_some());
+    assert!(video.begin_sequence(16, 16, 5));
+    assert_eq!(video.stream_offset(), restart as u64);
+    assert_eq!(video.buffered(), split - restart);
+    assert!(video.shown().is_none());
+    assert!(!video.group().closed);
+    let sequence = video.sequence().unwrap();
+    assert_eq!(sequence.intra_matrix, DEFAULT_INTRA);
+    assert_eq!(sequence.inter_matrix, DEFAULT_INTER);
+    assert_eq!(sequence.picture_rate(), Some((30, 1)));
+    assert_eq!(reasons(&[video.step()]), [Skip::MissingReference]);
+    assert_eq!(video.step(), Step::NeedInput);
+    let mut copy = restore(&video);
+    for v in [&mut video, &mut copy] {
+        v.push(&w.bytes[split..]);
+        let Step::Picture {
+            decoded,
+            shows: false,
+        } = v.step()
+        else {
+            panic!("expected a fresh reference");
+        };
+        assert_eq!(decoded.stream_offset, intra as u64);
+        assert_eq!(v.step(), Step::Flush);
+        assert_eq!(v.shown().unwrap().luma, [40; 256]);
+        assert_eq!(v.step(), Step::End);
+    }
+    assert!(same_state(&video, &copy));
+}
+
+#[test]
 fn a_change_of_size_flushes_the_old_picture_first() {
     let random = &mut Random(6);
     let mut w = Writer::default();

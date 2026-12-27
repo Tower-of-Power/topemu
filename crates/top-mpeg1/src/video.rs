@@ -55,10 +55,11 @@ pub enum Reference {
     Later,
 }
 
-/// Fields of the last accepted sequence header \[1] §2.4.3.2.
+/// Active sequence parameters \[1] §2.4.3.2. With an out-of-band format,
+/// fields absent from [`Video::begin_sequence`] are zero or false.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct Sequence {
-    /// Displayed size in luminance samples. Both are 0 before the first header.
+    /// Displayed size in luminance samples. Both are 0 without a format.
     #[id(1)]
     pub width: u16,
     #[id(2)]
@@ -346,6 +347,29 @@ impl Video {
         }
     }
 
+    /// Start a new prediction chain with the default quantizer matrices
+    /// and an out-of-band format (crate note 14). Discard any pending or
+    /// shown picture, keeping buffered input and its original offsets.
+    /// Returns false without changing anything for an unsupported size or
+    /// a reserved or forbidden MPEG-1 picture rate code.
+    #[must_use]
+    pub fn begin_sequence(&mut self, width: u16, height: u16, rate_code: u8) -> bool {
+        let sequence = Sequence {
+            width,
+            height,
+            rate_code,
+            ..Sequence::NONE
+        };
+        if !sequence.supported() || sequence.picture_rate().is_none() {
+            return false;
+        }
+        self.forget_references();
+        self.state.pending = false;
+        self.state.shown = NOTHING;
+        self.state.sequence = sequence;
+        true
+    }
+
     /// Buffers as much of `data` as fits and returns that length.
     ///
     /// A unit ends where the next start code begins, so the last picture is
@@ -365,7 +389,13 @@ impl Video {
         self.fill()
     }
 
-    /// The last accepted sequence header.
+    /// Number of elementary stream bytes consumed since construction or reset.
+    #[must_use]
+    pub const fn stream_offset(&self) -> u64 {
+        self.state.offset
+    }
+
+    /// The active format from a sequence header or [`Self::begin_sequence`].
     #[must_use]
     pub const fn sequence(&self) -> Option<&Sequence> {
         if self.state.sequence.width == 0 {
