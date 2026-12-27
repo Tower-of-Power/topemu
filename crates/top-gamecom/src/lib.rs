@@ -116,7 +116,7 @@
 //!     (`official` \[3] pp. 23, 31, 47..50). With nothing driving the
 //!     input it stays at the idle level, high (`inferred`). Reset clears
 //!     the UART but leaves an external drive in place. The connector has
-//!     no state of its own. No cable or accessory is fitted (U-4455).
+//!     no state of its own. The bench can fit a [cable](link).
 //! 14. **Cartridge icon.** For image inspection the kit numbers 16 KiB
 //!     banks from the start of the file and takes a 64 x 64 square at
 //!     the header's (x, y) in an upright 256 x 256 bank (`single-source`
@@ -138,6 +138,7 @@
 //! - U-4451: which bytes the cell keeps and whether the Pocket Pro differs.
 //! - U-4453: how the launcher addresses icons in mirrored or partial ROMs.
 //! - U-4455: connector wiring, link settings and protocols.
+//! - U-4456: serial sampling phase and error behaviour.
 //!
 //! # References
 //!
@@ -189,6 +190,7 @@ pub const MACHINE_TAG: [u8; 4] = *b"GCOM";
 pub mod board;
 pub mod cartridge;
 pub mod input;
+pub mod link;
 pub mod map;
 pub mod profile;
 

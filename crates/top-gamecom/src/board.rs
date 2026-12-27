@@ -337,16 +337,34 @@ impl Board {
         budget: u32,
         mut tx: impl FnMut(u32, bool),
     ) -> Result<Elapsed, Unsupported> {
+        let elapsed = self.step_except_timer0(budget, |high| tx(0, high))?;
+        if elapsed.main {
+            self.memory.registers.run_timer0(elapsed.periods, tx);
+        }
+        Ok(elapsed)
+    }
+
+    /// Run one step except for timer 0 and the UART. Report a change
+    /// driven by the CPU or a reset at the start of the step. The caller
+    /// must run timer 0 for the elapsed main periods before the next step.
+    ///
+    /// # Errors
+    /// Stops on an instruction that is not established.
+    pub fn step_except_timer0(
+        &mut self,
+        budget: u32,
+        tx: impl FnOnce(bool),
+    ) -> Result<Elapsed, Unsupported> {
         let before = self.serial_pins().tx;
         let elapsed = self.begin_step(budget)?;
         let high = self.serial_pins().tx;
         if high != before {
-            tx(0, high);
+            tx(high);
         }
         if elapsed.periods != 0 {
             self.memory
                 .registers
-                .run_with_serial(elapsed.periods, elapsed.main, tx);
+                .run_except_timer0(elapsed.periods, elapsed.main);
         }
         Ok(elapsed)
     }

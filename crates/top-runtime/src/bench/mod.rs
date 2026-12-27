@@ -59,6 +59,7 @@ use crate::{
 
 #[cfg(any(unix, windows))]
 pub mod compare;
+mod gamecom;
 mod gb_phone;
 mod history;
 mod input;
@@ -72,6 +73,7 @@ mod slots;
 mod stage;
 mod wswan;
 
+pub use gamecom::{GAMECOM_UART, GamecomLinkSeat, gamecom_link_cable};
 pub use gb_phone::{GbPhoneSeat, PHONE_JACK, gb_phone_line};
 pub use slots::BenchSlots;
 pub use wswan::{WSWAN_UART, WswanLinkSeat, wswan_link_cable};

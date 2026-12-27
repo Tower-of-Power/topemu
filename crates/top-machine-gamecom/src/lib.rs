@@ -58,11 +58,14 @@
 //!    ascending CPU address order, before the first step. It belongs to
 //!    the saved state and is independent of cartridge identity. This is
 //!    the persistence policy of \[4], subject to U-4451.
-//! 9. **Serial connector.** Receive changes apply at the next step
+//! 9. **Serial connector.** Standalone receive changes apply at the next step
 //!    boundary, like the keys. A CPU write drives the transmit pin before
 //!    the peripherals advance, at the start of that step (ADR-0052 §4,
 //!    U-4421). Each subsequent transition is timed to the timer 0 match
 //!    that shifts the bit, even within a single instruction \[3].
+//!    On the bench, [`LinkedGamecom`] holds timer 0 and the UART at the
+//!    exclusive cut. An arriving level precedes a coincident timer match.
+//!    A step that changes the clock finishes at its old rate \[1].
 //! 10. **Wave timing.** Each sample lasts the time constant less one in
 //!     main periods \[5]. A reload inside a writing instruction still uses
 //!     the previous constant. The current sample finishes its interval.
@@ -102,7 +105,8 @@
 //! - U-4430: LCD timing.
 //! - U-4440: wave frequency and phase after a time constant write.
 //! - U-4451: extent of the battery-backed memory on each model.
-//! - U-4455: cable wiring and protocols. No accessory is connected.
+//! - U-4455: cable wiring and protocols.
+//! - U-4456: serial sampling phase and error behaviour.
 //!
 //! # References
 //!
@@ -132,6 +136,7 @@
 
 extern crate alloc;
 
+mod link;
 mod machine;
 mod run;
 #[cfg(test)]
@@ -140,6 +145,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use link::{LinkError, LinkedGamecom};
 pub use machine::{
     LCD_SOURCE, LaunchError, Machine, Media, NOMINAL_FIELD_TICKS, Sink, TICKS_PER_PERIOD,
     TICKS_PER_SECOND, lcd_pixels,
@@ -151,6 +157,7 @@ pub use top_gamecom::{
     board::{EXTENDED_RAM_LEN, FirmwareError, SerialPins, Unsupported},
     cartridge::{Cartridge, CartridgeError},
     input::{Inputs, Key, Pointer, STYLUS_DOWN},
+    link as serial_link,
     profile::{FIRMWARE, Firmware, FirmwareRole, Model, SCREEN_HEIGHT, SCREEN_WIDTH},
 };
 pub use top_sm8521::{lcd::ROWS, sound::MAX_LEVEL};
