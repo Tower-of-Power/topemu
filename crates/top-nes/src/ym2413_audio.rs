@@ -361,10 +361,10 @@ mod tests {
             Err(StateError::InvalidScalar)
         );
 
-        let mut bad_stem = valid;
-        bad_stem.held_stem = 3; // Not a multiple of YM2413_GAIN.
+        let mut unaligned_sample = valid;
+        unaligned_sample.held_stem = 3; // Not a multiple of YM2413_GAIN.
         assert_eq!(
-            bad_stem.validate_shape(timing),
+            unaligned_sample.validate_shape(timing),
             Err(StateError::InvalidScalar)
         );
 
