@@ -66,10 +66,14 @@ impl fmt::Display for Instruction {
         }
         // A missing addition must not be reinterpreted by the GBA's coarser
         // decoder (e.g. LDRD with an odd destination would look like STRH).
-        if opcode >> 28 == 15 || class_of(opcode) == Class::Undefined {
+        if opcode >> 28 == 15 {
             return f.write_str("undefined");
         }
-        Arm7Instruction { opcode, address }.fmt(f)
+        match class_of(opcode) {
+            Class::Undefined => f.write_str("undefined"),
+            Class::MsrReg | Class::MsrImm => disasm::Arm::msr(f, opcode),
+            _ => Arm7Instruction { opcode, address }.fmt(f),
+        }
     }
 }
 

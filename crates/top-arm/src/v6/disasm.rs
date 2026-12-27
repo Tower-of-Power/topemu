@@ -101,6 +101,29 @@ fn offset(f: &mut fmt::Formatter<'_>, word: u32, amount: u32) -> fmt::Result {
 }
 
 impl Arm {
+    /// MSR selects status bytes by bits 19:16, in flags, status, extension,
+    /// control order (ARM DDI 0100I, A4, MSR). Do not name an empty field set.
+    pub(crate) fn msr(f: &mut fmt::Formatter<'_>, w: u32) -> fmt::Result {
+        let immediate = bit(w, 25);
+        if field(w, 12, 4) != 15 || field(w, 16, 4) == 0 || (!immediate && field(w, 4, 8) != 0) {
+            return write!(f, ".word {w:#010x}");
+        }
+        let cond = CONDITIONS[(w >> 28) as usize];
+        let psr = if bit(w, 22) { "spsr" } else { "cpsr" };
+        write!(f, "msr{cond} {psr}_")?;
+        for (at, name) in [(19, "f"), (18, "s"), (17, "x"), (16, "c")] {
+            if bit(w, at) {
+                f.write_str(name)?;
+            }
+        }
+        if immediate {
+            let value = field(w, 0, 8).rotate_right(2 * field(w, 8, 4));
+            write!(f, ", #{value:#x}")
+        } else {
+            write!(f, ", {}", reg(w, 0))
+        }
+    }
+
     /// `CPS` and its two interrupt forms (bits 19:18 imod, bit 17 mode change).
     fn cps(f: &mut fmt::Formatter<'_>, w: u32) -> fmt::Result {
         let mode = field(w, 0, 5);

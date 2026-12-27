@@ -345,6 +345,34 @@ fn combined_disassembler_gives_every_addition_precedence() {
 }
 
 #[test]
+fn combined_msr_preserves_status_fields_and_rotated_immediates() {
+    use crate::disasm::{Arm7Instruction, Instruction};
+
+    for (opcode, text) in [
+        (0xE128_F000, "msr cpsr_f, r0"),
+        (0xE121_F000, "msr cpsr_c, r0"),
+        (0x016F_F00E, "msreq spsr_fsxc, lr"),
+        (0xE328_F102, "msr cpsr_f, #0x80000000"),
+        (0x1366_F0FF, "msrne spsr_sx, #0xff"),
+        (0xE120_F001, ".word 0xe120f001"), // empty mask
+        (0xE128_F100, ".word 0xe128f100"), // reserved register bits
+    ] {
+        let instruction = Instruction {
+            opcode,
+            address: ADDRESS,
+            thumb: false,
+            level: Arch::V6,
+        };
+        assert_eq!(instruction.to_string(), text, "{opcode:08x}");
+    }
+    let legacy = Arm7Instruction {
+        opcode: 0xE128_F000,
+        address: ADDRESS,
+    };
+    assert_eq!(legacy.to_string(), "msr cpsr, r0");
+}
+
+#[test]
 fn combined_disassembler_falls_back_only_for_base_instructions() {
     use crate::disasm::Instruction;
     use crate::{ArmCore, Cpu, V6};
