@@ -207,7 +207,7 @@ fn reset_cancels_a_held_store_and_failed_writes_never_publish() {
 fn sdram_dma_changes_only_pattern_words_that_have_yet_to_retire() {
     let mut image = [0; 4];
     emit(&mut image, 0, 0x0c00_00c4);
-    let mut ram = vec![0; BACK as usize + 16];
+    let mut ram = vec![0; BACK as usize + 32];
     ram[64..72].fill(0x11);
     let mut memory = Memory {
         ram: &mut ram,
@@ -245,5 +245,6 @@ fn sdram_dma_changes_only_pattern_words_that_have_yet_to_retire() {
         let beat = transfer(&mut board, &mut memory);
         assert_eq!(beat.master, Master::Ppu);
         assert_eq!(beat.request, store(BACK + 4 * index, pixels, u32::MAX));
+        assert_eq!(beat.reply, Reply::Ready(0));
     }
 }
