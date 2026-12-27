@@ -77,6 +77,7 @@ pub struct History {
 impl History {
     pub const CAPACITY: usize = 256;
 
+    #[must_use]
     pub fn events(&self) -> impl ExactSizeIterator<Item = &Event> {
         self.events.iter()
     }
