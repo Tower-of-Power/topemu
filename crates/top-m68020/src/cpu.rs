@@ -49,8 +49,9 @@
 //!
 //! 1. A resolve step costs one clock more when it overlaps a transfer;
 //!    C-21 replaces these counts.
-//! 2. Dispatch covers data movement, bit, bit-field, decimal, program control, atomic,
-//!    bounds-check, system-control, module and F-line instructions. Other
+//! 2. Dispatch covers data movement, integer arithmetic and comparisons,
+//!    bit, bit-field, decimal, program control, atomic, bounds-check,
+//!    system-control, module and F-line instructions. Other
 //!    families stay at the head of the pipe until their executors are
 //!    connected. See also the timing limits in `U-4908`.
 
@@ -528,6 +529,13 @@ impl Cpu {
         }
     }
 
+    fn postincrement(&mut self, register: u8, size: Size) -> u32 {
+        let base = &mut self.registers.a[usize::from(register)];
+        let address = *base;
+        *base = address.wrapping_add(ea::step_bytes(register, size));
+        address
+    }
+
     fn compute_effective(&mut self) {
         let Some(mode) = Mode::decode(u16::from(self.sequencer.mode_field)) else {
             self.sequencer.place = PLACE_DONE;
@@ -540,10 +548,7 @@ impl Cpu {
                 self.sequencer.address = self.registers.a[usize::from(register)];
             }
             Mode::PostIncrement(register) => {
-                let address = self.registers.a[usize::from(register)];
-                self.sequencer.address = address;
-                self.registers.a[usize::from(register)] =
-                    address.wrapping_add(ea::step_bytes(register, size));
+                self.sequencer.address = self.postincrement(register, size);
             }
             Mode::PreDecrement(register) => {
                 let address = self.registers.a[usize::from(register)]

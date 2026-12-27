@@ -9,6 +9,7 @@ use crate::cpu::Sequencer;
 use crate::state::{CCR_C as C, CCR_N as N, CCR_V as V, CCR_X as X, CCR_Z as Z};
 use crate::tests::std::vec::Vec;
 
+mod arithmetic;
 mod atomic;
 mod cache;
 mod control;

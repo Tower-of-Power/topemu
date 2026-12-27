@@ -31,6 +31,7 @@
 //! - \[2] Motorola, *M68000 Family Programmer's Reference Manual*,
 //!   M68000PM/AD Rev. 1.
 
+mod arithmetic;
 mod atomic;
 mod control;
 mod coprocessor;
@@ -77,6 +78,12 @@ fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
         LineF, Link, LinkLong, Move, Movea, MovemToMemory, MovemToRegisters, Movep, Moveq, Nbcd,
         Pack, Pea, Rtd, Rtm, Rtr, Rts, Sbcd, Scc, Swap, Tas, Unlk, Unpk,
     };
+    if let Some(size) = arithmetic::size(op, mnemonic) {
+        return Some(match mnemonic {
+            Mnemonic::Addi | Mnemonic::Subi | Mnemonic::Cmpi => 2 + u8::from(size == Size::Long),
+            _ => 1,
+        });
+    }
     match mnemonic {
         Btst | Bchg | Bclr | Bset => Some(if op & 0x0100 == 0 { 2 } else { 1 }),
         Bra | Bsr | Bcc => Some(match op & 0xff {
@@ -162,11 +169,16 @@ impl Cpu {
             _ => operand(mnemonic, op).and(Mode::decode(op)),
         };
         if let Some(mode) = mode {
-            let extension = if count == 2 {
+            let extension = if count >= 2 {
                 self.sequencer.words[1]
             } else {
                 0
             };
+            // A long immediate and a full EA need eight words in total.
+            // Save the third prefix word outside the five EA slots.
+            if count == 3 {
+                self.pending.cas_update = u32::from(self.sequencer.words[2]);
+            }
             let size = match mnemonic {
                 Mnemonic::Cas => exec_atomic::cas_size(op),
                 Mnemonic::Chk2Cmp2 => Size::from_field(op >> 9),
@@ -184,7 +196,7 @@ impl Cpu {
                 Mnemonic::Jmp | Mnemonic::Jsr | Mnemonic::Callm | Mnemonic::Lea | Mnemonic::Pea => {
                     Some(Size::Long)
                 }
-                _ => Some(Size::Byte),
+                _ => Some(arithmetic::size(op, mnemonic).unwrap_or(Size::Byte)),
             };
             let Some(size) = size else {
                 self.sequencer.place = PLACE_UNSUPPORTED;
@@ -215,8 +227,12 @@ impl Cpu {
         next.words[0] = op;
         next.words[1] = low_word(prefix);
         next.word_addresses[0] = pc;
-        if count == 2 {
+        if count >= 2 {
             next.word_addresses[1] = pc.wrapping_add(2);
+        }
+        if count == 3 {
+            next.words[2] = low_word(core::mem::take(&mut self.pending.cas_update));
+            next.word_addresses[2] = pc.wrapping_add(4);
         }
         next.word_count = count;
         next.mode_field = EXECUTE;
@@ -262,6 +278,10 @@ impl Cpu {
             _ => {
                 let op = self.sequencer.words[0];
                 let mnemonic = decode(op);
+                if let Some(size) = arithmetic::size(op, mnemonic) {
+                    self.arithmetic(op, mnemonic, size);
+                    return true;
+                }
                 match mnemonic {
                     Mnemonic::Move | Mnemonic::Movea => self.move_operand(op),
                     Mnemonic::MovemToMemory | Mnemonic::MovemToRegisters => {
@@ -332,6 +352,20 @@ impl Cpu {
             Some(Mode::Immediate) => Effective::Immediate(self.sequencer.operand),
             _ => Effective::Memory(self.sequencer.address),
         }
+    }
+
+    /// Return the resolved value, or open its one operand read. The
+    /// caller resumes with the value once the last piece has arrived.
+    fn read_effective(&mut self, op: u16, size: Size) -> Option<u32> {
+        Some(match self.target(op) {
+            Effective::DataRegister(reg) => self.registers.d[usize::from(reg)],
+            Effective::AddressRegister(reg) => self.registers.a[usize::from(reg)],
+            Effective::Memory(address) if self.sequencer.mode_field == EXECUTE => {
+                self.read_operand(address, size, self.operand_space(op), READ_OPERAND);
+                return None;
+            }
+            Effective::Memory(_) | Effective::Immediate(_) => self.sequencer.operand,
+        })
     }
 
     fn operand_space(&self, op: u16) -> u8 {

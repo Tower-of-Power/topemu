@@ -32,7 +32,8 @@
 //! [`cpu::Cpu::complete_waiting_transfer`], [`cpu::Cpu::autovector_interrupt`],
 //! [`cpu::Cpu::reject_interrupt`] or [`cpu::Cpu::reject_breakpoint`].
 //! It never receives a read or write callback. Dispatch currently covers
-//! [`kernel::data_move`], [`exec_bit`], [`exec_bcd`], [`exec_control`], [`exec_atomic`], [`exec_sys`],
+//! [`kernel::data_move`], [`kernel::arith`], [`exec_bit`], [`exec_bcd`],
+//! [`exec_control`], [`exec_atomic`], [`exec_sys`],
 //! module calls and returns, and the F-line path without a coprocessor.
 //! [`cpu::Cpu::unanswered_cpu_cycle`] exposes the CPU-space pins during
 //! the failed access to an absent peripheral.
