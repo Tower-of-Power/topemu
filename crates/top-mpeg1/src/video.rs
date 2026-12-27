@@ -256,6 +256,16 @@ impl VideoState {
     };
 }
 
+/// A device's choice before slice decoding (crate note 15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureAction {
+    Decode,
+    /// Leave the picture buffered, including its start code.
+    Defer,
+    /// Discard a B picture. Decode an I or P picture normally.
+    SkipB,
+}
+
 /// Why a picture or header was discarded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skip {
@@ -271,6 +281,8 @@ pub enum Skip {
     UnsupportedPicture,
     /// [`Video::step_or_hold`] rejected a damaged picture of this type.
     DamagedPicture(PictureKind),
+    /// The caller discarded a B picture before slice decoding.
+    DiscardedB,
     /// A header or picture larger than [`CODED_BYTES`].
     TooLarge,
 }
@@ -280,6 +292,8 @@ pub enum Skip {
 pub enum Step {
     /// No complete unit is buffered. Push more data.
     NeedInput,
+    /// [`Video::step_or_hold_with`] left a complete picture at this offset.
+    Deferred { stream_offset: u64 },
     /// A sequence header was accepted.
     Sequence,
     /// A picture was decoded. If `shows` is set, [`Video::shown`] now returns
@@ -437,7 +451,7 @@ impl Video {
 
     /// Consumes buffered data up to the next event, at most one picture.
     pub fn step(&mut self) -> Step {
-        self.step_inner(None)
+        self.step_inner(None, |_| PictureAction::Decode)
     }
 
     /// Like [`Self::step`], but discard damaged pictures instead of using
@@ -446,10 +460,26 @@ impl Video {
     /// damaged B with two references, `nearest` selects which one to hold.
     /// This does not consume the pending presentation of the later one.
     pub fn step_or_hold(&mut self, nearest: Reference) -> Step {
-        self.step_inner(Some(nearest))
+        self.step_or_hold_with(nearest, |_| PictureAction::Decode)
     }
 
-    fn step_inner(&mut self, hold: Option<Reference>) -> Step {
+    /// Like [`Self::step_or_hold`], but let the device select what to do
+    /// with a complete picture before writing any samples (crate note 15).
+    /// The header already has its stream offset. Its concealed count is
+    /// still zero. The same picture is offered again after [`Step::Deferred`].
+    pub fn step_or_hold_with(
+        &mut self,
+        nearest: Reference,
+        select: impl FnOnce(&PictureInfo) -> PictureAction,
+    ) -> Step {
+        self.step_inner(Some(nearest), select)
+    }
+
+    fn step_inner(
+        &mut self,
+        hold: Option<Reference>,
+        select: impl FnOnce(&PictureInfo) -> PictureAction,
+    ) -> Step {
         loop {
             let (code, start, end) = match self.next_unit() {
                 Unit::Complete(code, start, end) => (code, start, end),
@@ -485,7 +515,7 @@ impl Video {
                     self.state.group_references = 0;
                     self.consume(length);
                 }
-                _ => return self.picture(length, hold),
+                _ => return self.picture(length, hold, select),
             }
         }
     }
@@ -610,7 +640,12 @@ impl Video {
         self.skip(Skip::DamagedPicture(kind), length)
     }
 
-    fn picture(&mut self, length: usize, hold: Option<Reference>) -> Step {
+    fn picture(
+        &mut self,
+        length: usize,
+        hold: Option<Reference>,
+        select: impl FnOnce(&PictureInfo) -> PictureAction,
+    ) -> Step {
         let state = &self.state;
         if state.sequence.width == 0 {
             return self.skip(Skip::NoSequence, length);
@@ -643,8 +678,17 @@ impl Video {
             (_, Some(header), _) => header,
         };
         info.stream_offset = state.offset;
-        let (newer, older) = (state.newer, 1 - state.newer);
         let bidirectional = info.kind == PictureKind::Bidirectional;
+        match select(&info) {
+            PictureAction::Defer => {
+                return Step::Deferred {
+                    stream_offset: state.offset,
+                };
+            }
+            PictureAction::SkipB if bidirectional => return self.skip(Skip::DiscardedB, length),
+            PictureAction::Decode | PictureAction::SkipB => {}
+        }
+        let (newer, older) = (state.newer, 1 - state.newer);
         let target = if bidirectional {
             BIDIRECTIONAL_STORE
         } else {

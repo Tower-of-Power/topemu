@@ -199,9 +199,9 @@ Recommendations for the implementation issue, not hardware facts.
 2. The [U-3741 decision](https://github.com/Tower-of-Power/topemu/issues/903#issuecomment-8010484877)
    sets the boundary at the command interface of section 6. The [standalone chip](../../../crates/top-cl450/src/lib.rs)
    models command delivery, interrupts, coded input, sequence defaults, picture recovery and
-   clock comparison. The caller applies the sequence part of Reset at an explicit execution
-   event. Program loading, other command effects and guest scheduling remain open. The
-   cartridge's program version is still unknown.
+   synchronized decoding with caller-supplied targets. The caller applies the sequence part of
+   Reset at an explicit execution event. Program loading, other command effects and guest
+   scheduling remain open. The cartridge's program version is still unknown.
 3. What `top-mpeg1` provides and what the CL450 model adds:
 
 | Topic | `top-mpeg1` | To add for the CL450 |
@@ -209,7 +209,7 @@ Recommendations for the implementation issue, not hardware facts.
 | Coded data buffer | 64 KiB, no pacing | Schedule the FIFO and 47,104-byte limit implemented by `top-cl450` |
 | End of a picture | found at the next start code | same data dependency, decode time to be charged |
 | Pictures without a sequence header | accepts an explicit format, otherwise drops them before the first header | the standalone chip supplies the defaults of section 6 |
-| Time stamps | `PictureInfo::stream_offset` | Match NewPacket time stamps to pictures and drive the chip's counter |
+| Time stamps | picture start offset before slice decoding | Supply NewPacket targets, extrapolate missing stamps and schedule retries in guest time |
 | Reordering | done | one more display delay if the program has one |
 | Pixels | 4:2:0 planes | window, border, conversion to RGB, resampling, dither |
 | Rounding | own transform | unknown, U-3746 |
@@ -263,6 +263,7 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
 - Transform rounding → [U-3746](../../unknowns/U-3746-tdo-fmv-cl450-transform-rounding.md)
 - Limits of error detection → [U-3747](../../unknowns/U-3747-tdo-fmv-cl450-error-concealment.md)
 - Command service and host memory layout → [U-3748](../../unknowns/U-3748-tdo-fmv-command-service.md)
+- Timing comparison and damaged pictures → [U-3749](../../unknowns/U-3749-tdo-fmv-sync-errors.md)
 - Absent cartridge, identity values, `LFSRREG`, FIFO thresholds → [U-1077](../../unknowns/U-1077-tdo-fmv-cartridge-survey.md)
 
 ## Test expectations
@@ -276,7 +277,8 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
   Check that the preceding picture flushes at its own size, the next picture keeps its byte
   offset and only an actual header contributes interrupt bit 9 (section 6, `official`).
 - Synchronization: early, on time and late pictures against the 3000-count window, with a late P
-  picture that must not be skipped, tagged `official`.
+  picture that must not be skipped, tagged `official`. Check the buffered offset on retry,
+  both predictors after a late B and the absence of a picture-decoded event in both cases.
 - Decoding: `cargo test -p top-mpeg1` covers the standard. The rounding of the real chip needs a
   capture (U-3746).
 - End to end: a synthetic program that drives the window directly can test the device without the
