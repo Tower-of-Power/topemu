@@ -13,11 +13,15 @@ use serde::Deserialize;
 
 mod coleco;
 mod n64;
+mod odyssey2;
 mod psx;
 mod tvboy;
 
 pub use coleco::{COLECO_REVIEWED, ColecoController, ColecoFacts};
 pub use n64::{Accessory, Expansion, N64Facts, N64Hardware};
+pub use odyssey2::{
+    ODYSSEY2_REVIEWED, Odyssey2Facts, Odyssey2Region, Odyssey2Release, VideopacPlus,
+};
 pub use psx::{DiscMembership, Pad, PsxFacts};
 
 /// Evidence levels from the clean-room policy. Omit an unknown field.
@@ -76,6 +80,7 @@ pub struct Catalogue {
 pub struct Table {
     coleco: BTreeMap<[u8; 20], Row<coleco::Fields>>,
     n64: BTreeMap<[u8; 20], Row<n64::Fields>>,
+    odyssey2: BTreeMap<[u8; 20], Row<odyssey2::Fields>>,
     psx: BTreeMap<[u8; 20], Row<psx::Fields>>,
     tvboy: BTreeMap<[u8; 20], Row<tvboy::Fields>>,
 }
@@ -88,6 +93,8 @@ struct File {
     coleco: Vec<Row<coleco::Fields>>,
     #[serde(default)]
     n64: Vec<Row<n64::Fields>>,
+    #[serde(default)]
+    odyssey2: Vec<Row<odyssey2::Fields>>,
     #[serde(default)]
     psx: Vec<Row<psx::Fields>>,
     #[serde(default)]
@@ -129,6 +136,7 @@ impl Table {
         Ok(Self {
             coleco: index("coleco", file.coleco, coleco::Fields::validate)?,
             n64: index("n64", file.n64, n64::Fields::validate)?,
+            odyssey2: index("odyssey2", file.odyssey2, odyssey2::Fields::validate)?,
             psx: index("psx", file.psx, psx::Fields::validate)?,
             tvboy: index("tvboy", file.tvboy, |_| Ok(()))?,
         })
