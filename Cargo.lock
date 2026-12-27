@@ -4596,6 +4596,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mame-seat"
+version = "0.1.0"
+dependencies = [
+ "top-host-api",
+ "top-workbench",
+]
+
+[[package]]
 name = "top-maple"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
+"""Independent MS01 peer. The system name selects a synthetic failure mode."""
+
+import os
+import struct
+import sys
+import time
+from pathlib import Path
+
+mode = sys.argv[1]
+assert Path("boot.lua").is_file()
+assert sys.argv[sys.argv.index("-pluginspath") + 1] == "."
+assert "-noreadconfig" in sys.argv and "-noautosave" in sys.argv
+assert Path(sys.argv[sys.argv.index("-rompath") + 1]).resolve() != Path.cwd()
+# A second seat sharing the working tree would fail here.
+Path("private").touch(exist_ok=False)
+source, sink = sys.stdin.buffer, sys.stdout.buffer
+period = (10 if mode == "fast" else 20) * 10**15
+generation = None
+sequence = edge = first = 0
+
+
+def text(value):
+    return bytes([len(value)]) + value.encode("ascii")
+
+
+def guest_time():
+    return divmod(61 * 10**18 + 990 * 10**15 + edge * period, 10**18)
+
+
+def stamp():
+    return struct.pack("<QQQ", 42 + edge, *guest_time())
+
+
+def grid():
+    rate_change = mode == "drift" and edge > 0
+    return struct.pack("<QIII", period + int(rate_change), 2, 1, 48000)
+
+
+def hello():
+    version = "0.288" if mode == "old" else "0.289"
+    return b"".join(map(text, ("mame", version, "synthetic", mode, ":screen"))) + stamp() + grid()
+
+
+def block(size, pair):
+    global first
+    header = struct.pack("<QQQI", *guest_time(), first + int(mode == "gap"), size)
+    first += size
+    return header + struct.pack("<ff", *pair) * size
+
+
+def field(body):
+    global edge
+    soft, left, right = struct.unpack("<BHH", body)
+    edge += 2 if mode == "jump" else 1
+    pixels = struct.pack("<HBBHBB", left, soft, 0, right, edge % 256, 0)
+    data = stamp() + grid() + pixels
+    if mode == "silent" or (mode == "fast" and edge % 2):
+        return data + struct.pack("<I", 0)
+    data += struct.pack("<I", 2) + block(2, (0.25, -0.5))
+    data += block(958, (float("nan") if mode == "nan" else 2.0, -2.0))
+    return data + (b"!" if mode == "trailing" else b"")
+
+
+while prefix := source.read(4):
+    size, = struct.unpack("<I", prefix)
+    if mode == "hangload" and size > 65536:
+        time.sleep(60)
+    data = source.read(size)
+    magic, op, nonce, seq, cut = struct.unpack("<4sBQQQ", data[:29])
+    header, body = data[:29], data[29:]
+    if generation is None:
+        assert op == 1
+        generation = nonce
+    sequence += 1
+    assert (magic, nonce, seq, cut) == (b"MS01", generation, sequence, edge)
+    status = 0
+    if op == 1:
+        if mode == "hangopen":
+            time.sleep(60)
+        assert body == (
+            text(":mono") + b"\x00" + text(":mono") + b"\x00\x02"
+            + b"\x00\x02" + text(":SYSTEM") + struct.pack("<I", 1) + text("COIN1")
+            + b"\x01\x08" + text(":P2") + struct.pack("<I", 128) + text("P2_BUTTON1")
+        )
+        result = hello()
+    elif op == 2:
+        if mode == "crash":
+            os._exit(9)
+        if mode == "hang":
+            time.sleep(60)
+        if mode == "oversize":
+            sink.write(b"\xff" * 4)
+            sink.flush()
+            break
+        if mode == "stale":
+            header = header[:5] + struct.pack("<Q", nonce ^ 1) + header[13:]
+        if mode == "sequence":
+            header = header[:13] + struct.pack("<Q", seq - 1) + header[21:]
+        result = field(body)
+    elif op == 3:
+        assert not body
+        edge = first = 0
+        result = hello()
+    elif op == 4:
+        assert not body
+        result = stamp() + b"opaque\x00" + (bytes(2**21) if mode == "hangload" else b"")
+        if mode == "nosave":
+            status, result = 1, b""
+    elif op == 5:
+        edge, frame, sec, attos, first = struct.unpack("<5Q", body[:40])
+        assert body[40:] == b"opaque\x00"
+        assert frame == 42 + edge and (sec, attos) == guest_time()
+        if mode == "badload":
+            edge += 1
+        result = stamp()
+    elif op == 6 and body == text(":cpu") + text("PC"):
+        result = struct.pack("<Q", edge + 0x1234)
+    elif op == 7 and body == text(":cpu") + text("program") + struct.pack("<IH", 100, 3):
+        result = b"\x00\xff\x01"
+    else:
+        status, result = 1, b""
+    response = header + bytes([status]) + result
+    sink.write(struct.pack("<I", len(response)))
+    sink.write(response[:11])
+    sink.flush()
+    if mode == "partial" and op == 2:
+        break
+    sink.write(response[11:])
+    sink.flush()

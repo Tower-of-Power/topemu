@@ -1,0 +1,223 @@
+-- SPDX-License-Identifier: MPL-2.0
+-- MS01, private MAME 0.289 plugin bootstrap. See wire.rs and ADR-0079.
+-- Only FIELD and HARD return control to the running scheduler.
+local pack, unpack = string.pack, string.unpack
+local OPEN, FIELD, HARD, SAVE, LOAD, REGISTER, RAM = 1, 2, 3, 4, 5, 6, 7
+local generation, sequence, edge = nil, 0, 0
+local header, pending, ended
+local bindings, speakers, screen = {}, {}, nil
+local blocks, samples, first = {}, 0, 0
+local reset_seen, need_reset, levels
+local reset = emu.add_machine_reset_notifier(function()
+    reset_seen = true
+end)
+
+local function receive()
+    local prefix = io.stdin:read(4)
+    if not prefix then return end
+    local len = unpack("<I4", prefix)
+    assert(len >= 29 and len <= 32 * 1024 * 1024 + 69)
+    local data = assert(io.stdin:read(len))
+    assert(#data == len)
+    local magic, op, id, seq, cut, pos = unpack("<c4BI8I8I8", data)
+    assert(magic == "MS01" and seq == sequence + 1 and cut == edge)
+    assert((generation == nil and op == OPEN) or (id == generation and op ~= OPEN))
+    generation, sequence, header = id, seq, data:sub(1, pos - 1)
+    return op, data:sub(pos)
+end
+
+local function reply(data)
+    local status = data and 0 or 1
+    data = data or ""
+    assert(io.stdout:write(pack("<I4", #header + 1 + #data), header, pack("B", status), data))
+    assert(io.stdout:flush())
+end
+
+local function configure(body)
+    local pos = 1
+    for i = 1, 2 do
+        local tag, index
+        tag, index, pos = unpack("<s1B", body, pos)
+        speakers[i] = {tag = tag, channel = index + 1}
+    end
+    local count
+    count, pos = unpack("B", body, pos)
+    for i = 1, count do
+        local port, bit, tag, mask, token
+        port, bit, tag, mask, token, pos = unpack("<BBs1I4s1", body, pos)
+        bindings[i] = {port = port + 1, bit = bit, tag = tag, mask = mask, token = token}
+    end
+    assert(pos == #body + 1)
+end
+
+local function apply(pads)
+    local ioport = manager.machine.ioport
+    for _, b in ipairs(bindings) do
+        local field = assert(ioport.ports[b.tag]:field(b.mask))
+        assert(field.mask == b.mask and field.enabled and not field.is_analog and not field.toggle)
+        assert(field.type_class == "controller" or field.type_class == "misc")
+        assert(ioport:input_type_to_token(field.type, field.player) == b.token)
+        field:set_value((pads[b.port] >> b.bit) & 1)
+    end
+end
+
+local function bind()
+    local machine = manager.machine
+    assert(#machine.screens == 1)
+    screen = assert(machine.screens:at(1))
+    assert(screen.screen_type == "raster" or screen.screen_type == "lcd")
+    for _, tap in ipairs(speakers) do
+        local sound = assert(machine.sounds[tap.tag])
+        assert(sound.speaker and tap.channel <= sound.inputs)
+        sound.hook = true
+    end
+    apply(levels)
+end
+
+local function stamp()
+    local frame = screen.frame_number
+    if type(frame) == "function" then frame = screen:frame_number() end
+    local now = manager.machine.time
+    return pack("<I8I8I8", frame, now.seconds, now.attoseconds)
+end
+
+local function grid()
+    return pack("<I8I4I4I4", screen.refresh_attoseconds, screen.width, screen.height,
+                manager.machine.samplerate)
+end
+
+local function hello()
+    levels, edge, first = {0, 0}, 0, 0
+    bind()
+    reply(pack("<s1s1s1s1s1", emu.app_name(), emu.app_version(), emu.app_build(),
+               manager.machine.system.name, screen.tag) .. stamp() .. grid())
+end
+
+local function audio(data)
+    if pending ~= FIELD then return end
+    local function channel(tap)
+        return assert(data[tap.tag][tap.channel])
+    end
+    local left, right = channel(speakers[1]), channel(speakers[2])
+    local n = #left
+    assert(n == #right and samples + n <= 8192 and #blocks < 64)
+    if n == 0 then return end
+    local now = manager.machine.time
+    local raw = {pack("<I8I8I8I4", now.seconds, now.attoseconds, first, n)}
+    for i = 1, n do raw[i + 1] = pack("<ff", left[i], right[i]) end
+    blocks[#blocks + 1] = table.concat(raw)
+    samples, first = samples + n, first + n
+end
+
+local function finish_field()
+    assert(reset_seen == need_reset)
+    if need_reset then bind() end
+    local pixels, w, h = screen:pixels()
+    assert(w == screen.width and h == screen.height and #pixels == 4 * w * h)
+    edge = edge + 1
+    reply(stamp() .. grid() .. pixels .. pack("<I4", #blocks) .. table.concat(blocks))
+end
+
+local function inspect(op, body)
+    local tag, name, pos = unpack("<s1s1", body)
+    local dev = manager.machine.devices[tag]
+    if not dev then return end
+    if op == REGISTER then
+        local reg = dev.state[name]
+        if reg then return pack("<I8", reg.value) end
+        return
+    end
+    local base, size = unpack("<I4I2", body, pos)
+    local last = base + size - 1
+    local space = dev.spaces[name]
+    if not space or space.shift ~= 0 or space.data_width ~= 8 or last > space.address_mask
+        or size < 1 or size > 4096 then return end
+    local found = false
+    for _, entry in pairs(space.map.entries) do
+        if entry.address_start <= last and entry.address_end >= base then
+            if found or entry.read.handlertype ~= "ram" or entry.address_mirror ~= 0
+                or entry.address_start > base or entry.address_end < last then return end
+            found = true
+        end
+    end
+    if not found then return end
+    local result = {}
+    for i = 1, size do result[i] = string.char(space:read_direct_u8(base + i - 1)) end
+    return table.concat(result)
+end
+
+local function control(op, body)
+    local machine = manager.machine
+    if op == OPEN then
+        configure(body)
+        hello()
+    elseif op == SAVE then
+        local before = stamp()
+        local ok, bytes = pcall(function() return machine:buffer_save() end)
+        assert(stamp() == before)
+        if ok and #bytes > 0 and #bytes <= 32 * 1024 * 1024 then
+            reply(before .. bytes)
+        else
+            reply(nil)
+        end
+    elseif op == LOAD then
+        local saved_edge, frame, sec, attos, index, pos = unpack("<I8I8I8I8I8", body)
+        assert(machine:buffer_load(body:sub(pos)))
+        assert(stamp() == pack("<I8I8I8", frame, sec, attos))
+        edge, first = saved_edge, index
+        reply(stamp())
+    elseif op == REGISTER or op == RAM then
+        local ok, data = pcall(inspect, op, body)
+        reply(ok and data)
+    else
+        error("unknown operation")
+    end
+end
+
+local function park()
+    if ended or manager.machine.paused then return end
+    assert(reset.is_active)
+    if pending == FIELD then
+        finish_field()
+    elseif pending == HARD then
+        assert(reset_seen)
+        hello()
+    end
+    pending, blocks, samples = nil, {}, 0
+    while true do
+        local op, body = receive()
+        if not op then
+            ended = true
+            manager.machine:exit()
+            return
+        elseif op == FIELD then
+            local soft, a, b = unpack("<BI2I2", body)
+            levels, need_reset, reset_seen = {a, b}, soft == 1, false
+            apply(levels)
+            pending = FIELD
+            if need_reset then manager.machine:soft_reset() end
+            return
+        elseif op == HARD then
+            pending, screen, reset_seen = HARD, nil, false
+            manager.machine:hard_reset()
+            return
+        end
+        control(op, body)
+    end
+end
+
+-- A callback exception must not leave the guest free-running.
+local function guarded(callback)
+    return function(...)
+        if ended then return end
+        local ok, reason = pcall(callback, ...)
+        if not ok then
+            ended = true
+            manager.machine:exit()
+            emu.print_error(tostring(reason))
+        end
+    end
+end
+
+emu.register_sound_update(guarded(audio))
+emu.register_frame_done(guarded(park))
