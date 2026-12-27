@@ -790,8 +790,8 @@ fn a_state_file_opens_in_another_machine() {
 }
 
 #[test]
-fn enhancements_act_individually_and_bind_machine_and_file_identity() {
-    use crate::{CdSpeed, CpuClock};
+fn sprite_limit_off_and_faster_cd_act_individually_on_machine() {
+    use crate::CdSpeed;
 
     // 1. Sprite limit off: program enables 300 sprites (first = 724).
     // On stock hardware 300 entries take > 1 field so busy stays set at 2 * FIELD - 1;
@@ -822,16 +822,10 @@ fn enhancements_act_individually_and_bind_machine_and_file_identity() {
     // 04C0h/04C2h for SEEK_FINISHED (04h), recording free-running counter µs at [0500h].
     let mut cd_code = Code::default();
     cd_code.start();
-    // Send 8 zero parameters, then command 60h (SEEK | WITH_ANSWER | WITH_INTERRUPT).
     for _ in 0..8 {
         cd_code.out(0x04c4, 0);
     }
     cd_code.out(0x04c2, 0x60);
-    // Poll until a packet arrives whose first byte is 04h (SEEK_FINISHED):
-    // L: IN AL, 04C0h; TEST AL, 2; JZ L
-    //    IN AL, 04C2h; MOV BL, AL; read remaining 3 bytes of packet
-    //    CMP BL, 4; JNE L
-    //    IN AX, 0026h; MOV [0500h], AX; HLT
     cd_code.bytes(&[
         0xba, 0xc0, 0x04, 0xec, 0xa8, 0x02, 0x74, 0xfb, // poll ANSWER bit
         0xba, 0xc2, 0x04, 0xec, 0x88, 0xc3, // BL = pkt[0]
@@ -854,9 +848,12 @@ fn enhancements_act_individually_and_bind_machine_and_file_identity() {
     let s8 = seek_micros(CdSpeed::X8);
     assert!(s1 > s2 && s2 > s4 && s4 > s8, "{s1} {s2} {s4} {s8}");
     assert!(s8 > 0);
+}
 
-    // 3. Higher processor clock: counting loop executes proportionally more iterations
-    // in a fixed board-time window while 006Ch pause stays anchored to 1 µs.
+#[test]
+fn higher_cpu_clock_scales_loops_and_preserves_wait_port_on_machine() {
+    use crate::CpuClock;
+
     let mut cpu_code = Code::default();
     cpu_code
         .start()
@@ -901,9 +898,18 @@ fn enhancements_act_individually_and_bind_machine_and_file_identity() {
     let w4 = wait_us(CpuClock::X4);
     assert!((50..=100).contains(&w1), "stock 50 µs pause took {w1} µs");
     assert!((50..=80).contains(&w4), "4× 50 µs pause took {w4} µs");
+}
 
-    // 4. Identity separation, atomic cross-config refusal (slots & files),
-    // odd-clock savestate validation, and power-cycle preservation.
+#[test]
+fn enhancements_bind_identity_and_refuse_cross_config_restores() {
+    use crate::{CdSpeed, CpuClock};
+
+    let mut cpu_code = Code::default();
+    cpu_code
+        .start()
+        .store(0x500, 0)
+        .increment(0x500)
+        .bytes(&[0xeb, 0xfa]);
     let configs = [
         Enhancements::STOCK,
         Enhancements {
@@ -937,7 +943,6 @@ fn enhancements_act_individually_and_bind_machine_and_file_identity() {
         let mut slot = Slot::new(&src, src.sys.scalars());
         top_state::save(&mut src, &mut slot).unwrap();
 
-        // Same config restores cleanly and continues bit-identically.
         let mut same = boot_cfg(cfg);
         restore_file(&src, &mut same).unwrap();
         assert_same(&everything(&same.sys), &everything(&src.sys), "file");
@@ -945,10 +950,8 @@ fn enhancements_act_individually_and_bind_machine_and_file_identity() {
         run_synced(&mut src, end, &mut Log::default());
         run_synced(&mut same, end, &mut Log::default());
         assert_same(&everything(&same.sys), &everything(&src.sys), "after run");
-        // Power cycle preserves enhancements.
         assert_eq!(same.sys.power_cycle().unwrap().enhancements, cfg);
 
-        // Every other config has a distinct fingerprint and refuses atomically.
         for (j, &other_cfg) in configs.iter().enumerate() {
             if i == j {
                 continue;
