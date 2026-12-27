@@ -323,5 +323,8 @@ fn capturing_both_buses_leaves_state_files_hashes_and_output_unchanged() {
     assert_eq!(recorded.cut(), cut);
     assert_eq!(recorded.digests(), Some(digests));
     assert_eq!(recorded.state_hash().unwrap(), hash);
-    assert!(recorded.save_bytes(StateContext::File).unwrap() == file);
+    let captured = recorded.save_bytes(StateContext::File).unwrap();
+    assert_eq!(captured.len(), file.len());
+    let difference = captured.iter().zip(&file).position(|(a, b)| a != b);
+    assert_eq!(difference, None, "first differing state file offset");
 }
