@@ -590,13 +590,21 @@ impl State {
     /// (`ADR-0003` §2.2).
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        let partial = (self.at / CERAMIC_TICK) % u64::from(CERAMIC_CYCLES_PER_SAMPLE);
-        let accum_abs = u64::from(self.buzzer_accum.unsigned_abs());
-        let sample_ok = if self.sample_active {
-            partial > 0 && accum_abs <= partial && (partial > 1 || accum_abs == 1)
-        } else {
-            self.buzzer_accum == 0
-        };
+        let expected_icons = if self.write_active { ICON_FLASH } else { 0 };
+        self.calendar_seconds < CALENDAR_END
+            && self.calendar_subticks < SUBTICKS_END
+            && self.next_sample == self.at / DcTimebase::HOST_SAMPLE
+            && self.buttons & Buttons::FORCED_RELEASED == Buttons::FORCED_RELEASED
+            && self.powered
+            && self.icons == expected_icons
+            && self.buzzer_and_sample_valid()
+            && self.write_stage_valid()
+            && self.last_reply_valid()
+    }
+
+    fn buzzer_and_sample_valid(&self) -> bool {
+        let total_cycles = self.at / CERAMIC_TICK;
+        let partial = total_cycles % u64::from(CERAMIC_CYCLES_PER_SAMPLE);
         let buzzer_silent = self.buzzer_period == 0
             && self.buzzer_compare == 0
             && self.buzzer_counter == 0
@@ -610,58 +618,165 @@ impl State {
             Mode::Running => buzzer_silent || buzzer_running,
             Mode::Waiting | Mode::Killed => buzzer_silent,
         };
-        let expected_icons = if self.write_active { ICON_FLASH } else { 0 };
-        let write_ok = if self.write_active {
-            let phase_and_block_ok = if self.expected_phase == 0 {
-                self.write_errors != 0
-                    && (self.write_block < BLOCKS_U16 || self.write_errors & ERR_BLOCK != 0)
-            } else {
-                self.write_block < BLOCKS_U16
-            };
-            matches!(self.mode, Mode::Running)
-                && self.expected_phase < PHASE_END
-                && self.write_errors & !FT1_WRITE_ERR_MASK == 0
-                && phase_and_block_ok
-                && trailing_stage_zero(&self.write_stage, self.expected_phase)
+        if !buzzer_ok {
+            return false;
+        }
+
+        let (mandatory, mandatory_sum) = if buzzer_running {
+            let reload = 255 - self.buzzer_period;
+            let offset = u64::from(self.buzzer_counter - reload) * u64::from(BUZZER_DIV_END)
+                + u64::from(self.buzzer_div);
+            if offset > total_cycles {
+                return false;
+            }
+            let mandatory = offset.min(partial);
+            let start = offset - mandatory;
+            let low_cycles = u64::from(self.buzzer_compare) * u64::from(BUZZER_DIV_END);
+            let low_count = offset.min(low_cycles).saturating_sub(start);
+            let high_count = mandatory - low_count;
+            let sum =
+                i32::try_from(high_count).unwrap_or(0) - i32::try_from(low_count).unwrap_or(0);
+            (mandatory, sum)
         } else {
-            self.expected_phase == 0
+            (0, 0)
+        };
+
+        if !self.sample_active {
+            return mandatory == 0 && self.buzzer_accum == 0;
+        }
+        if partial == 0 {
+            return false;
+        }
+        let Ok(free) = i32::try_from(partial - mandatory) else {
+            return false;
+        };
+        let prev = i32::from(self.buzzer_accum) - mandatory_sum;
+        if total_cycles < u64::from(CERAMIC_CYCLES_PER_SAMPLE) {
+            // Sample 0 begins silent; any active buzzer spends at least 6
+            // ceramic cycles below its compare threshold (-1) before emitting +1.
+            let max_prev = if mandatory > 0 {
+                (free - 12).max(0)
+            } else if free < 12 {
+                -1
+            } else {
+                free - 12
+            };
+            (-free..=max_prev).contains(&prev)
+        } else if mandatory == 0 && free == 1 {
+            prev == -1 || prev == 1
+        } else {
+            (-free..=free).contains(&prev)
+        }
+    }
+
+    fn write_stage_valid(&self) -> bool {
+        if !self.write_active {
+            return self.expected_phase == 0
                 && self.write_block == 0
                 && self.write_errors == 0
-                && trailing_stage_zero(&self.write_stage, 0)
-        };
-        let reply_ok = match self.mode {
-            Mode::Waiting | Mode::Killed => {
-                matches!(self.last_reply_kind, LastReplyKind::None)
-                    && self.last_reply_w0 == 0
-                    && self.last_reply_w1 == 0
+                && trailing_stage_zero(&self.write_stage, 0);
+        }
+        if !matches!(self.mode, Mode::Running)
+            || self.expected_phase >= PHASE_END
+            || self.write_errors & !FT1_WRITE_ERR_MASK != 0
+            || !trailing_stage_zero(&self.write_stage, self.expected_phase)
+        {
+            return false;
+        }
+        let phase_and_errors_ok = match self.expected_phase {
+            0 if self.write_block >= BLOCKS_U16 => self.write_errors & ERR_BLOCK != 0,
+            0 => self.write_errors & (ERR_PARTITION | ERR_PHASE | ERR_LENGTH) != 0,
+            1..WRITE_PHASES => self.write_block < BLOCKS_U16,
+            WRITE_PHASES => {
+                self.write_block < BLOCKS_U16
+                    && (self.write_errors & (ERR_PARTITION | ERR_BLOCK) == 0
+                        || self.write_errors & ERR_PHASE != 0)
             }
-            Mode::Running => {
-                last_reply_valid(self.last_reply_kind, self.last_reply_w0, self.last_reply_w1)
-            }
+            _ => false,
         };
-        let write_reply_ok = !self.write_active
-            || !matches!(
-                self.last_reply_kind,
-                LastReplyKind::None
-                    | LastReplyKind::DeviceStatus
-                    | LastReplyKind::DeviceAllStatus
-                    | LastReplyKind::Ft1MediaInfo
-                    | LastReplyKind::Ft1BlockRead
-                    | LastReplyKind::Ft2MediaInfo
-                    | LastReplyKind::FileError
-            );
-        self.calendar_seconds < CALENDAR_END
-            && self.calendar_subticks < SUBTICKS_END
-            && self.next_sample == self.at / DcTimebase::HOST_SAMPLE
-            && self.buttons & Buttons::FORCED_RELEASED == Buttons::FORCED_RELEASED
-            && self.powered
-            && self.icons == expected_icons
-            && self.buzzer_div < BUZZER_DIV_END
-            && sample_ok
-            && buzzer_ok
-            && write_ok
-            && reply_ok
-            && write_reply_ok
+        let write_reply_ok = !matches!(
+            self.last_reply_kind,
+            LastReplyKind::None
+                | LastReplyKind::DeviceStatus
+                | LastReplyKind::DeviceAllStatus
+                | LastReplyKind::Ft1MediaInfo
+                | LastReplyKind::Ft1BlockRead
+                | LastReplyKind::Ft2MediaInfo
+                | LastReplyKind::FileError
+        );
+        phase_and_errors_ok && write_reply_ok
+    }
+
+    fn last_reply_valid(&self) -> bool {
+        if !matches!(self.mode, Mode::Running) {
+            return matches!(self.last_reply_kind, LastReplyKind::None)
+                && self.last_reply_w0 == 0
+                && self.last_reply_w1 == 0;
+        }
+        let (w0, w1) = (self.last_reply_w0, self.last_reply_w1);
+        match self.last_reply_kind {
+            LastReplyKind::None => false,
+            LastReplyKind::DeviceStatus
+            | LastReplyKind::DeviceAllStatus
+            | LastReplyKind::Ack
+            | LastReplyKind::Ft1MediaInfo
+            | LastReplyKind::Ft2MediaInfo
+            | LastReplyKind::FunctionNotSupported
+            | LastReplyKind::UnknownCommand
+            | LastReplyKind::RequestResend => w0 == 0 && w1 == 0,
+            LastReplyKind::Ft1BlockRead => {
+                let (partition, phase, block) = decode_location(w0);
+                w1 == 0 && partition == 0 && phase == 0 && block < BLOCKS_U16
+            }
+            LastReplyKind::Ft3Condition => {
+                let [buttons, b1, b2, b3] = w0.to_le_bytes();
+                w1 == 0
+                    && buttons & Buttons::FORCED_RELEASED == Buttons::FORCED_RELEASED
+                    && b1 == 0
+                    && b2 == 0
+                    && b3 == 0
+            }
+            LastReplyKind::Ft3Calendar => self.cached_calendar_valid(w0, w1),
+            LastReplyKind::FileError => {
+                w1 == 0
+                    && u8::try_from(w0).is_ok_and(|flags| {
+                        flags == ERR_VERIFY || (flags != 0 && flags & !FT1_WRITE_ERR_MASK == 0)
+                    })
+            }
+            LastReplyKind::LcdError => {
+                w1 == 0
+                    && u8::try_from(w0).is_ok_and(|flags| flags != 0 && flags & !FT2_ERR_MASK == 0)
+            }
+        }
+    }
+
+    fn cached_calendar_valid(&self, w0: u32, w1: u32) -> bool {
+        let [year_lo, year_hi, month, day] = w0.to_le_bytes();
+        let [hour, minute, second, weekday] = w1.to_le_bytes();
+        if weekday != 0 {
+            return false;
+        }
+        let Some(reply_time) = CivilTime::from_civil(&Civil {
+            year: u16::from_le_bytes([year_lo, year_hi]),
+            month,
+            day,
+            weekday: 0,
+            hour,
+            minute,
+            second,
+        }) else {
+            return false;
+        };
+        let reply_secs = reply_time.seconds();
+        if reply_secs > self.calendar_seconds {
+            return false;
+        }
+        let elapsed_secs = self.calendar_seconds - reply_secs;
+        let second_ticks = u128::from(DcTimebase::TICKS_PER_SECOND);
+        let min_ticks =
+            u128::from(elapsed_secs) * second_ticks + u128::from(self.calendar_subticks);
+        let max_ticks = (second_ticks - 1) + u128::from(self.at);
+        min_ticks <= max_ticks
     }
 
     /// Checks invariants against a machine cut tick `cut`.
@@ -676,56 +791,6 @@ fn trailing_stage_zero(stage: &[u8; BLOCK_BYTES], expected_phase: u8) -> bool {
     stage
         .get(used..)
         .is_some_and(|rest| rest.iter().all(|&b| b == 0))
-}
-
-fn last_reply_valid(kind: LastReplyKind, w0: u32, w1: u32) -> bool {
-    match kind {
-        LastReplyKind::None => false,
-        LastReplyKind::DeviceStatus
-        | LastReplyKind::DeviceAllStatus
-        | LastReplyKind::Ack
-        | LastReplyKind::Ft1MediaInfo
-        | LastReplyKind::Ft2MediaInfo
-        | LastReplyKind::FunctionNotSupported
-        | LastReplyKind::UnknownCommand
-        | LastReplyKind::RequestResend => w0 == 0 && w1 == 0,
-        LastReplyKind::Ft1BlockRead => {
-            let (partition, phase, block) = decode_location(w0);
-            w1 == 0 && partition == 0 && phase == 0 && block < BLOCKS_U16
-        }
-        LastReplyKind::Ft3Condition => {
-            let [buttons, b1, b2, b3] = w0.to_le_bytes();
-            w1 == 0
-                && buttons & Buttons::FORCED_RELEASED == Buttons::FORCED_RELEASED
-                && b1 == 0
-                && b2 == 0
-                && b3 == 0
-        }
-        LastReplyKind::Ft3Calendar => {
-            let [year_lo, year_hi, month, day] = w0.to_le_bytes();
-            let [hour, minute, second, weekday] = w1.to_le_bytes();
-            weekday == 0
-                && CivilTime::from_civil(&Civil {
-                    year: u16::from_le_bytes([year_lo, year_hi]),
-                    month,
-                    day,
-                    weekday: 0,
-                    hour,
-                    minute,
-                    second,
-                })
-                .is_some()
-        }
-        LastReplyKind::FileError => {
-            w1 == 0
-                && u8::try_from(w0).is_ok_and(|flags| {
-                    flags == ERR_VERIFY || (flags != 0 && flags & !FT1_WRITE_ERR_MASK == 0)
-                })
-        }
-        LastReplyKind::LcdError => {
-            w1 == 0 && u8::try_from(w0).is_ok_and(|flags| flags != 0 && flags & !FT2_ERR_MASK == 0)
-        }
-    }
 }
 
 /// Protocol-level Sega Dreamcast Visual Memory Unit.

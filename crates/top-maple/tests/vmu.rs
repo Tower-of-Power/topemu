@@ -970,13 +970,22 @@ fn state_rejects_active_write_paired_with_staging_clearing_replies() {
 
     // Active write at expected_phase == 0 with out-of-range block (256) and only ERR_LENGTH
     // (missing ERR_BLOCK) must be rejected.
-    let mut bad_block = open_encoded;
+    let mut bad_block = open_encoded.clone();
     bad_block[field_value_offset(17)] = 0;
     bad_block[field_value_offset(18)..field_value_offset(18) + 2]
         .copy_from_slice(&256u16.to_be_bytes());
     bad_block[field_value_offset(19)] = ERR_LENGTH;
     bad_block[field_value_offset(20)..field_value_offset(20) + BLOCK_BYTES].fill(0);
     let state = decode_state(&bad_block).expect("out-of-range block mutation stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    // Active write at expected_phase == 0 with an in-range block and only ERR_BLOCK is unreachable.
+    let mut phase0_block_only = open_encoded;
+    phase0_block_only[field_value_offset(17)] = 0;
+    phase0_block_only[field_value_offset(19)] = ERR_BLOCK;
+    phase0_block_only[field_value_offset(20)..field_value_offset(20) + BLOCK_BYTES].fill(0);
+    let state =
+        decode_state(&phase0_block_only).expect("phase-0 ERR_BLOCK mutation stays in wire range");
     assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
 
     // FileError combining ERR_VERIFY with a protocol flag (ERR_PHASE) is unreachable and rejected.
@@ -993,8 +1002,76 @@ fn state_rejects_active_write_paired_with_staging_clearing_replies() {
         .copy_from_slice(&u32::from(ERR_VERIFY | ERR_PHASE).to_be_bytes());
     let state = decode_state(&bad_verify).expect("combined FileError flags stay in wire range");
     assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+}
 
-    // Partial sample at ceramic cycle 1 cannot have sample_active == true with zero accumulator.
+#[test]
+fn state_validates_ft1_phase_error_transitions() {
+    // Reachable phase-0 error state combining ERR_LENGTH and ERR_BLOCK validates cleanly.
+    let (mut zero_vmu, mut zero_flash) = running_vmu();
+    let _ = ask(
+        &mut zero_vmu,
+        &mut zero_flash,
+        Command::BlockWrite,
+        &[ft1(), location(0, 0, 7)],
+    );
+    let mut changed_block = vec![ft1(), location(0, 0, 8)];
+    changed_block.extend([0u32; 32]);
+    let _ = ask(
+        &mut zero_vmu,
+        &mut zero_flash,
+        Command::BlockWrite,
+        &changed_block,
+    );
+    let zero_decoded = decode_state(&encode_state(zero_vmu.state())).unwrap();
+    assert_eq!(Vmu::from_state(&zero_decoded).unwrap(), zero_vmu);
+
+    // Active write at expected_phase == 4 rejects ERR_BLOCK or ERR_PARTITION without ERR_PHASE,
+    // while accepting standalone ERR_LENGTH (missing location) and ERR_PHASE | ERR_BLOCK.
+    let (mut four_vmu, mut four_flash) = running_vmu();
+    for phase in 0..4u8 {
+        let mut req = vec![ft1(), location(0, phase, 7)];
+        req.extend([u32::from(phase); 32]);
+        assert_eq!(
+            ask(&mut four_vmu, &mut four_flash, Command::BlockWrite, &req).0,
+            Command::DeviceReply
+        );
+    }
+    let four_encoded = encode_state(four_vmu.state());
+    for bad_errs in [ERR_BLOCK, ERR_PARTITION, ERR_BLOCK | ERR_LENGTH] {
+        let mut bytes = four_encoded.clone();
+        bytes[field_value_offset(19)] = bad_errs;
+        let state = decode_state(&bytes).expect("phase-4 error mutation stays in wire range");
+        assert_eq!(
+            Vmu::from_state(&state),
+            Err(StateError::InvalidScalar),
+            "phase-4 write_errors={bad_errs:#x} without ERR_PHASE must be rejected"
+        );
+    }
+    let _ = ask(
+        &mut four_vmu,
+        &mut four_flash,
+        Command::BlockWrite,
+        &[ft1()],
+    );
+    let len_decoded = decode_state(&encode_state(four_vmu.state())).unwrap();
+    assert_eq!(Vmu::from_state(&len_decoded).unwrap(), four_vmu);
+    let mut extra_write = vec![ft1(), location(0, 4, 8)];
+    extra_write.extend([0u32; 32]);
+    let _ = ask(
+        &mut four_vmu,
+        &mut four_flash,
+        Command::BlockWrite,
+        &extra_write,
+    );
+    let phase_decoded = decode_state(&encode_state(four_vmu.state())).unwrap();
+    assert_eq!(Vmu::from_state(&phase_decoded).unwrap(), four_vmu);
+}
+
+#[test]
+fn state_validates_pwm_mandatory_cycles() {
+    // Partial sample at ceramic cycle 1 with period=40, compare=20, counter=215, div=1
+    // necessarily contributed -1 with sample_active=true: 0, +1, sample_active=false and
+    // offset > total_cycles must all be rejected.
     let (mut buzz_vmu, mut buzz_flash) = running_vmu();
     assert_eq!(
         ask(
@@ -1007,9 +1084,102 @@ fn state_rejects_active_write_paired_with_staging_clearing_replies() {
         Command::DeviceReply
     );
     buzz_vmu.advance_to(VMU_PATH, CERAMIC_TICK, &mut ());
-    let mut bad_accum = encode_state(buzz_vmu.state());
-    bad_accum[field_value_offset(14)..field_value_offset(14) + 2]
+    let buzz_encoded = encode_state(buzz_vmu.state());
+    for bad_accum in [0i16, 1i16] {
+        let mut bytes = buzz_encoded.clone();
+        bytes[field_value_offset(14)..field_value_offset(14) + 2]
+            .copy_from_slice(&bad_accum.to_be_bytes());
+        let state = decode_state(&bytes).expect("accumulator mutation stays in wire range");
+        assert_eq!(
+            Vmu::from_state(&state),
+            Err(StateError::InvalidScalar),
+            "cycle-1 accumulator {bad_accum} must be rejected"
+        );
+    }
+    let mut inactive_buzz = buzz_encoded.clone();
+    inactive_buzz[field_value_offset(14)..field_value_offset(14) + 2]
         .copy_from_slice(&0i16.to_be_bytes());
-    let state = decode_state(&bad_accum).expect("zero accumulator stays in wire range");
+    inactive_buzz[field_value_offset(15)] = 0;
+    let state = decode_state(&inactive_buzz).expect("sample_active=false stays in wire range");
     assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    let mut impossible_offset = buzz_encoded;
+    impossible_offset[field_value_offset(12)] = 220;
+    let state = decode_state(&impossible_offset).expect("counter mutation stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    // A buzzer silenced after 5 cycles in sample 0 still cannot hold a positive accumulator.
+    let (mut sample0_vmu, mut sample0_flash) = running_vmu();
+    let _ = ask(
+        &mut sample0_vmu,
+        &mut sample0_flash,
+        Command::SetCondition,
+        &[ft3(), u32::from_le_bytes([10, 1, 0, 0])],
+    );
+    sample0_vmu.advance_to(VMU_PATH, 5 * CERAMIC_TICK, &mut ());
+    let _ = ask(
+        &mut sample0_vmu,
+        &mut sample0_flash,
+        Command::SetCondition,
+        &[ft3(), 0],
+    );
+    let mut bad_sample0 = encode_state(sample0_vmu.state());
+    bad_sample0[field_value_offset(14)..field_value_offset(14) + 2]
+        .copy_from_slice(&1i16.to_be_bytes());
+    let state = decode_state(&bad_sample0).expect("sample-0 positive accum stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    // A buzzer running across a sample boundary into its high phase (+1 at cycle 1 of sample 1)
+    // validates cleanly, while flipping its accumulator to -1 is rejected.
+    buzz_vmu.advance_to(VMU_PATH, 126 * CERAMIC_TICK, &mut ());
+    let high_encoded = encode_state(buzz_vmu.state());
+    let high_decoded = decode_state(&high_encoded).unwrap();
+    assert_eq!(Vmu::from_state(&high_decoded).unwrap(), buzz_vmu);
+    let mut flipped_high = high_encoded;
+    flipped_high[field_value_offset(14)..field_value_offset(14) + 2]
+        .copy_from_slice(&(-1i16).to_be_bytes());
+    let state = decode_state(&flipped_high).expect("flipped high accum stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+}
+
+#[test]
+fn state_validates_cached_ft3_calendar_bounds() {
+    // Cached FT3 calendar reply cannot lie in the future or older than elapsed emulated time,
+    // while a 1-tick rollover after power-cycle fractional preservation validates cleanly.
+    let (mut cal_vmu, mut cal_flash) = running_vmu();
+    let _ = ask(
+        &mut cal_vmu,
+        &mut cal_flash,
+        Command::BlockRead,
+        &[ft3(), 0],
+    );
+    let cal_encoded = encode_state(cal_vmu.state());
+    let w0_off = field_value_offset(22);
+
+    let mut future_cal = cal_encoded.clone();
+    let w0_2100 = u32::from_le_bytes([0x34, 0x08, 1, 1]); // 2100-01-01
+    future_cal[w0_off..w0_off + 4].copy_from_slice(&w0_2100.to_be_bytes());
+    let state = decode_state(&future_cal).expect("future calendar stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    let mut stale_cal = cal_encoded;
+    let next_sec = CivilTime::Y2000.seconds() + 1;
+    stale_cal[field_value_offset(2)..field_value_offset(2) + 8]
+        .copy_from_slice(&500u64.to_be_bytes());
+    stale_cal[field_value_offset(4)..field_value_offset(4) + 8]
+        .copy_from_slice(&next_sec.to_be_bytes());
+    stale_cal[field_value_offset(5)..field_value_offset(5) + 8]
+        .copy_from_slice(&600u64.to_be_bytes());
+    let state = decode_state(&stale_cal).expect("stale calendar stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    let mut rollover_vmu = running_vmu().0;
+    rollover_vmu.advance_to(VMU_PATH, DcTimebase::TICKS_PER_SECOND - 1, &mut ());
+    let mut cycled = rollover_vmu.power_cycled();
+    let _ = ask(&mut cycled, &mut cal_flash, Command::DeviceRequest, &[]);
+    let _ = ask(&mut cycled, &mut cal_flash, Command::BlockRead, &[ft3(), 0]);
+    cycled.advance_to(VMU_PATH, 1, &mut ());
+    assert_eq!(cycled.calendar().seconds(), CivilTime::Y2000.seconds() + 1);
+    let rollover_decoded = decode_state(&encode_state(cycled.state())).unwrap();
+    assert_eq!(Vmu::from_state(&rollover_decoded).unwrap(), cycled);
 }
