@@ -8,6 +8,8 @@ use top_host_api::{AchievementMemory as _, ControlError};
 
 use super::*;
 
+mod plus;
+
 const RETAIN: RunControl = RunControl {
     video: true,
     audio: true,
@@ -134,6 +136,9 @@ fn a_field_has_a_picture_and_its_sound() {
             let start = session.cut().edge;
             let (size, pixels, sound) = run(&mut session);
             let info = session.av_info();
+            let field = session.retained_picture().unwrap().field.unwrap();
+            assert_eq!(field.start, Time::odyssey2(start));
+            assert_eq!(field.end, session.cut());
             assert_eq!(size, [365, 243]);
             assert_eq!([info.width, info.height], size);
             assert_eq!(pixels.len(), 365 * 243);

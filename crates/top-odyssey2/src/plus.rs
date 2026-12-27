@@ -166,6 +166,13 @@ impl PlusBoard {
         }
     }
 
+    /// State of a contact before the encoder resolves simultaneous presses.
+    #[must_use]
+    pub const fn pressed(&self, key: PlusKey) -> bool {
+        let code = key as u8 - 48;
+        self.keys[(code / 8) as usize] & (1 << (code % 8)) != 0
+    }
+
     /// Additional inputs sharing the base keyboard's encoder.
     #[must_use]
     pub fn port2_pins(&self, port1: u8, port2: u8) -> u8 {
@@ -373,6 +380,7 @@ mod tests {
             PlusKey::Escape,
         ]) {
             board.set_key(key, true);
+            assert!(board.pressed(key));
             assert!(board.is_valid());
             assert_eq!(board.port2_pins(0xff, code / 8), 0xff);
             assert_eq!(
@@ -381,6 +389,7 @@ mod tests {
             );
             assert_eq!(board.port2_pins(0xfb, 5), 0xff);
             board.set_key(key, false);
+            assert!(!board.pressed(key));
             assert_eq!(board.port2_pins(0xfb, code / 8), 0xff);
         }
         board.keys[1] = 8;

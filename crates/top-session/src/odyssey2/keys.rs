@@ -6,15 +6,30 @@
 //! [`HostEventKind::Keys`](top_host_api::HostEventKind::Keys). Legacy
 //! recordings that carry [`HostEventKind::ScKeyboard`](top_host_api::HostEventKind::ScKeyboard)
 //! remain accepted in [`super::input`].
+//!
+//! ## Videopac+ contacts
+//!
+//! 1. P2 selects two more rows, 6 (all columns) and 7 (0–2 and 7).
+//!    Each contact is a level, including those hidden by a higher column.
+//!    This is single-source (MAME), pending U-4198. \[1\]
+//! 2. Host codes and bindings for the original six rows and RESET stay
+//!    fixed. RETURN occupies matrix position 48, already RESET in movies,
+//!    so RETURN gets host code 64. The other added codes equal their
+//!    matrix positions. Host Escape leaves typing mode (ADR-0067 §10).
+//!
+//! ## References
+//!
+//! 1. MAME at `43299ee947b34307404b8c726a19cefd1357d1ad`,
+//!    `src/mame/philips/odyssey2.cpp:707-722`. See `top-odyssey2`, plus note 6.
 
-use top_core::odyssey2::Key;
+use top_core::odyssey2::{Key, PlusKey};
 use top_host_api::{
     DeviceKeys,
     controls::Hint,
     keys::{Cap, KeySize, KeySpec},
 };
 
-/// The code of RESET, after the 48 places of the matrix.
+/// The code of RESET, after the 48 places of the base matrix.
 pub(super) const ODYSSEY2_RESET: u8 = 48;
 
 /// The keys as printed on the console. A code is `row × 8 + column` of the
@@ -173,6 +188,84 @@ const fn digit(place: Key, name: &'static str, label: &'static str, usage: u16) 
         ..key(place, name, label, usage)
     }
 }
+
+/// The two extra panel rows, with modifiers first (ADR-0067).
+pub(super) const PLUS_KEYS: [(PlusKey, KeySpec); 12] = [
+    extra(PlusKey::Shift, "shift", "SHIFT", 0xe1),
+    extra(PlusKey::Control, "control", "CTRL", 0xe0),
+    extra(PlusKey::Lock, "lock", "LOCK", 0x39),
+    extra(PlusKey::Break, "break", "BREAK", 0x48),
+    extra(PlusKey::Escape, "escape", "ESC", 0),
+    extra(PlusKey::Return, "return", "RETURN", 0x58),
+    extra(PlusKey::Colon, "colon", ":", 0x33),
+    extra(PlusKey::Bar, "bar", "|", 0x31),
+    extra(PlusKey::Bracket, "bracket", "]", 0x30),
+    extra(PlusKey::Diaeresis, "diaeresis", "¨", 0x34),
+    extra(PlusKey::Comma, "comma", ",", 0x36),
+    extra(PlusKey::Less, "less", "<", 0x64),
+];
+
+const fn extra(
+    contact: PlusKey,
+    name: &'static str,
+    label: &'static str,
+    usage: u16,
+) -> (PlusKey, KeySpec) {
+    let code = match contact {
+        PlusKey::Return => 64,
+        _ => contact as u8,
+    };
+    let spec = KeySpec {
+        code,
+        key: name,
+        label,
+        usage: [usage, 0],
+        hint: Hint::None,
+        quick: false,
+        modifier: matches!(contact, PlusKey::Shift | PlusKey::Control),
+    };
+    (contact, spec)
+}
+
+const fn extra_row(start: usize) -> [Cap; 6] {
+    let mut row = [Cap::Gap { width: 4 }; 6];
+    let mut i = 0;
+    while i < row.len() {
+        let spec = PLUS_KEYS[start + i].1;
+        row[i] = cap(spec.label, spec.code);
+        i += 1;
+    }
+    row
+}
+
+const fn plus_keys() -> [KeySpec; PLUS_KEYS.len() + KEYBOARD.keys.len()] {
+    let mut keys = [PLUS_KEYS[0].1; PLUS_KEYS.len() + KEYBOARD.keys.len()];
+    let mut i = 0;
+    while i < keys.len() {
+        keys[i] = if i < PLUS_KEYS.len() {
+            PLUS_KEYS[i].1
+        } else {
+            KEYBOARD.keys[i - PLUS_KEYS.len()]
+        };
+        i += 1;
+    }
+    keys
+}
+
+/// The G7400 and Jopac expose the same base contacts and twelve more.
+pub const PLUS_KEYBOARD: DeviceKeys = DeviceKeys {
+    rows: &[
+        KEYBOARD.rows[0],
+        KEYBOARD.rows[1],
+        KEYBOARD.rows[2],
+        KEYBOARD.rows[3],
+        KEYBOARD.rows[4],
+        &extra_row(0),
+        &extra_row(6),
+    ],
+    keys: &plus_keys(),
+    ..KEYBOARD
+};
 
 #[cfg(test)]
 mod tests {
