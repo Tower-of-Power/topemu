@@ -404,14 +404,17 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn session() -> IntvSession {
+    pub(crate) fn session(ecs: bool) -> IntvSession {
         let boot = IntvBoot {
-            profile: BoardProfile::default(),
+            profile: BoardProfile {
+                ecs,
+                ..BoardProfile::default()
+            },
             firmware: Firmware {
                 executive: vec![0; 0x1000].into(),
                 grom: vec![0; 0x800].into(),
                 extension: None,
-                ecs_rom: None,
+                ecs_rom: ecs.then(|| vec![0; ECS_ROM_WORDS].into()),
             },
             units: top_core::intv::Units::default(),
         };
@@ -430,7 +433,7 @@ pub(crate) mod tests {
 
     #[test]
     fn keys_and_a_direction_pad_drive_the_hand_controllers_without_a_table_here() {
-        let mut session = session();
+        let mut session = session(false);
         let mut hold = |held| {
             hold(&mut session, held);
             [0, 1].map(|port| {
@@ -455,8 +458,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_extra_gamepads_only_drive_the_ecs_pair() {
+        let mut session = session(true);
+        hold(
+            &mut session,
+            vec![
+                Control::Gamepad(2, Button::B),
+                Control::Gamepad(3, Button::Y),
+            ],
+        );
+        let actions = [0, 1, 2, 3].map(|port| {
+            session
+                .ports()
+                .device_state(DevicePath::port(port))
+                .unwrap()
+                .actions
+        });
+        assert_eq!(actions, [0, 0, 1, 2]);
+    }
+
+    #[test]
     fn the_number_row_and_the_numeric_keypad_play_one_keypad_each() {
-        let mut session = session();
+        let mut session = session(false);
         // `1` to `9`, `[`, `0` and `]`, and the same places of the numeric
         // keypad, in the order of the console's keys.
         let row = (0x1e..=0x26).chain([0x2f, 0x27, 0x30]);

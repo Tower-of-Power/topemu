@@ -240,9 +240,11 @@ impl IntvSession {
 
 impl PortSet for IntvSession {
     fn devices(&self, port: u32) -> &[PortDevice] {
-        // The family declares every possible port. Only fitted ports have a
-        // device, accept events or supply live control and key declarations.
-        if port < 4 { &self.devices } else { &[] }
+        if self.device(port).is_some() {
+            &self.devices
+        } else {
+            &[]
+        }
     }
 
     fn device(&self, port: u32) -> Option<u32> {

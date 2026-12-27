@@ -665,9 +665,12 @@ fn ecs_players_reach_the_second_psg_and_restore_with_its_audio() {
     let left = DevicePath::port(2);
     let right = DevicePath::port(3);
     for path in [left, right] {
+        assert!(bare.devices(path.port).is_empty());
         assert_eq!(bare.device(path.port), None);
         assert!(bare.controls(path).is_none());
         assert!(bare.keys(path).is_none());
+        assert!(bare.device_state(path).is_none());
+        assert!(bare.key_state(path).is_none());
         assert_eq!(fitted.set_device(path.port, INTV_HAND), Ok(()));
         assert_eq!(fitted.controls(path).unwrap().key, HAND.key);
         assert_eq!(fitted.keys(path).unwrap().key, KEYS.key);
