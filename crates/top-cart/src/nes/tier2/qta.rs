@@ -94,11 +94,11 @@ pub(super) struct Adapter {
 
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 impl Adapter {
-    pub(super) fn new() -> super::Box<Self> {
-        super::Box::new(Self {
+    pub(super) fn new() -> Self {
+        Self {
             work: super::ram_block(3, false, 8 * KIB).expect("nonempty work RAM"),
             shadow: super::ram_block(4, false, 2 * KIB).expect("nonempty QTRAM"),
-        })
+        }
     }
 }
 
@@ -155,17 +155,17 @@ impl Registers {
             return (row << 7) | ((column & 31) << 2) | (position & 3);
         }
         let strip = column >> 5;
-        let band = row >> 4;
+        let row_group = row >> 4;
         let within = (row & 15) >> 1;
-        let bank = match (band, strip) {
+        let bank = match (row_group, strip) {
             (0 | 1, _) | (_, 0) => within,
             (2, _) => [0, 0, 8, 4][usize::from(strip)] + (within & 3),
             (7, 3) => 52 + (within & 3),
             _ => {
-                let base = if band < 5 {
-                    16 + (band - 3) * 24
+                let base = if row_group < 5 {
+                    16 + (row_group - 3) * 24
                 } else {
-                    (band - 5) * 24
+                    (row_group - 5) * 24
                 };
                 base + (strip - 1) * 8 + within
             }

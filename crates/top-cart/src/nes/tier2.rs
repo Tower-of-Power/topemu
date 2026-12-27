@@ -1762,7 +1762,7 @@ impl Tier2Board {
         let chr_ram = ram_block(2, false, config.chr_ram);
         let confirmed_prg = confirmed(prg_ram.as_ref(), config.prg_battery);
         Ok(Self {
-            qta: (config.mapper == 547).then(qta::Adapter::new),
+            qta: (config.mapper == 547).then(|| Box::new(qta::Adapter::new())),
             datach: (config.mapper == 157).then(datach::Datach::new),
             config,
             state,
