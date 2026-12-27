@@ -82,7 +82,7 @@ impl RomFlags {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RomEntry {
     pub name: &'static str,
     pub region: RegionId,
@@ -242,6 +242,7 @@ impl MemberSource for [(&str, &[u8])] {
 
 pub struct LoadedRegions {
     regions: BTreeMap<RegionId, Vec<u8>>,
+    recipe: Recipe,
     pub digest: [u8; 32],
 }
 
@@ -250,12 +251,21 @@ impl core::fmt::Debug for LoadedRegions {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("LoadedRegions")
             .field("regions", &self.regions.keys())
+            .field("loads", &self.recipe.loads.len())
             .field("digest", &self.digest)
             .finish()
     }
 }
 
 impl LoadedRegions {
+    /// Check the exact socket requirements and placement used by the loader.
+    /// Set labels and the public digest alone cannot establish which program
+    /// was audited. The region bytes and the recipe are immutable to callers.
+    #[must_use]
+    pub fn assembled_from(&self, layout: &Layout) -> bool {
+        self.recipe == layout.recipe && self.digest == region_digest(&self.regions, &layout.disks)
+    }
+
     /// Require exactly the supplied socket population, including empty regions.
     #[must_use]
     pub fn matches_regions(&self, expected: &[RomRegion]) -> bool {
@@ -279,7 +289,7 @@ impl LoadedRegions {
 
 /// A complete load including any continuations. A clone replaces its
 /// parent's whole chain at the same region, base and byte lane.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Load {
     pub entry: &'static RomEntry,
     tail: &'static [RomEntry],
@@ -323,15 +333,20 @@ impl Load {
 #[derive(Debug)]
 pub struct Layout {
     pub sets: Vec<&'static RomSetDef>,
-    loads: Vec<Load>,
     pub disks: Vec<&'static ChdEntry>,
+    recipe: Recipe,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Recipe {
+    loads: Vec<Load>,
     regions: BTreeMap<RegionId, RomRegion>,
 }
 
 impl Layout {
     #[must_use]
     pub fn loads(&self) -> &[Load] {
-        &self.loads
+        &self.recipe.loads
     }
     pub(crate) fn new(sets: Vec<&'static RomSetDef>) -> Result<Self, RomError> {
         let mut regions = BTreeMap::new();
@@ -390,9 +405,8 @@ impl Layout {
         }
         Ok(Self {
             sets,
-            loads,
             disks,
-            regions,
+            recipe: Recipe { loads, regions },
         })
     }
 }
@@ -445,11 +459,12 @@ pub fn assemble_regions(
     source: &(impl MemberSource + ?Sized),
 ) -> Result<LoadedRegions, RomError> {
     let mut regions: BTreeMap<_, _> = layout
+        .recipe
         .regions
         .iter()
         .map(|(&id, r)| (id, vec![r.erased; r.length]))
         .collect();
-    for &load in &layout.loads {
+    for &load in layout.loads() {
         let head = load.entry;
         let data = load.read(source)?;
         let mut cursor = 0;
@@ -474,6 +489,7 @@ pub fn assemble_regions(
     }
     Ok(LoadedRegions {
         digest: region_digest(&regions, &layout.disks),
+        recipe: layout.recipe.clone(),
         regions,
     })
 }

@@ -294,6 +294,24 @@ fn cps2_discovery_requires_local_programs_and_prefers_a_verified_merged_parent()
 }
 
 #[test]
+fn cps2_phoenix_names_cannot_claim_unrelated_media_or_supply_missing_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for name in ["ssf2ud", "progearud"] {
+        let archive = root.join(format!("{name}.zip"));
+        zip(&archive, &[("phoenix.key", &[0x59; 20])]);
+        assert!(scan(&REGISTRY, &archive).is_none());
+        assert!(matches!(
+            resolve(&REGISTRY, &archive, root, None),
+            Err(Error::Rom(RomError::Missing("dl-1425.bin")))
+        ));
+        let folder = root.join(name);
+        fs::create_dir(&folder).unwrap();
+        assert!(scan(&REGISTRY, &folder).is_none());
+    }
+}
+
+#[test]
 fn cps2_split_inventory_requires_the_production_device_from_firmware() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

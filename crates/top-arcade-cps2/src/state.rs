@@ -69,7 +69,7 @@ const VERSIONS: [u16; 5] = [
 #[derive(Clone, Copy)]
 pub struct Config {
     pub(super) panel: Panel,
-    profile: Profile,
+    pub(super) profile: Profile,
     timing: [u64; 4],
     hashes: [u64; 5],
 }
@@ -208,7 +208,22 @@ impl Board {
         timing: EepromTiming,
         retained: &[u8; 128],
     ) -> Result<Self, RegionError> {
-        let (media, hashes) = regions.prepare(profile)?;
+        Ok(Self::power_on(
+            profile,
+            panel,
+            regions.prepare(profile)?,
+            timing,
+            retained,
+        ))
+    }
+
+    pub(super) fn power_on(
+        profile: Profile,
+        panel: Panel,
+        (media, hashes): (crate::media::Media, [u64; 5]),
+        timing: EepromTiming,
+        retained: &[u8; 128],
+    ) -> Self {
         let config = Config {
             panel,
             profile,
@@ -220,7 +235,7 @@ impl Board {
             ],
             hashes,
         };
-        Ok(Self {
+        Self {
             config,
             media,
             regs: Registers {
@@ -248,7 +263,7 @@ impl Board {
             shared: ram(2, 0x1000),
             private: ram(3, 0x1000),
             video: Video::new(),
-        })
+        }
     }
 
     /// Cabinet reset retains memory, held switches, volume and meter totals.

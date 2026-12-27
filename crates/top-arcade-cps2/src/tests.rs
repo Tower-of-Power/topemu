@@ -3,7 +3,7 @@
 //! single-source comparison in docs/research/cps2/README.md §§2–8.
 
 use super::*;
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_bus::Transaction;
 use top_state::{
@@ -592,10 +592,20 @@ fn reset_and_state_validation_at_arbitrary_cpu_edges() {
 #[test]
 fn profiles_device_length_and_whole_member_identity_are_distinct() {
     let build = |profile, r| Board::new(profile, Panel::Jamma, r, TIMING, &[0; 128]);
-    for profile in [Profile::Protected, Profile::Phoenix] {
+    assert_eq!(
+        build(Profile::Protected, regions()).err(),
+        Some(RegionError::UnsupportedProfile(Profile::Protected))
+    );
+    for profile in [Profile::Unprotected, Profile::Phoenix] {
+        let mut missing = regions();
+        missing.device = Box::default();
+        assert_eq!(
+            build(profile, missing).err(),
+            Some(RegionError::DeviceLength)
+        );
         assert_eq!(
             build(profile, regions()).err(),
-            Some(RegionError::UnsupportedProfile(profile))
+            Some(RegionError::DeviceSignature)
         );
     }
     let mut r = regions();
@@ -603,10 +613,6 @@ fn profiles_device_length_and_whole_member_identity_are_distinct() {
     assert_eq!(
         build(Profile::Synthetic, r).err(),
         Some(RegionError::DeviceLength)
-    );
-    assert_eq!(
-        build(Profile::Unprotected, regions()).err(),
-        Some(RegionError::DeviceSignature)
     );
     let b = build(Profile::Synthetic, regions()).unwrap();
     let mut r = regions();
@@ -630,6 +636,104 @@ fn profiles_device_length_and_whole_member_identity_are_distinct() {
         Board::validate(&b.scalars(), board().config()),
         Err(StateError::Identity)
     );
+}
+
+// Exercise the address decoder with project-authored programs downstream
+// of the device check. Board::new must reject this DSP on a real cabinet.
+fn phoenix_fixture(profile: Profile) -> Board {
+    let mut r = regions();
+    words(&mut r.program, 0, &[0xff, 0xf000, 0, 0x100]);
+    words(&mut r.program, 0x70, &[0, 0x180]);
+    words(
+        &mut r.program,
+        0x100,
+        &[
+            0x3039, 0, 0x100, // read this opcode as data
+            0x33c0, 0xff, 0xfff4, // write D0 to the upper OBJ decode
+            0x33f9, 0x40, 4, 0xff, 0, // copy its lower decode to work RAM
+            0x46fc, 0x2000, 0x60fe, 0x4e71,
+        ],
+    );
+    words(&mut r.program, 0x180, &[0x5279, 0xff, 2, 0x4e73]);
+    Board::power_on(
+        profile,
+        Panel::SixButton,
+        r.prepare(Profile::Synthetic).unwrap(),
+        TIMING,
+        &[0xff; 128],
+    )
+}
+
+#[test]
+fn phoenix_plain_fetch_data_and_autovector_replay_from_reset() {
+    let start = || phoenix_fixture(Profile::Phoenix);
+    let mut live = synced(start());
+    assert_eq!(live.sys.config().wiring(), [4, 2]);
+    live.sys.write_main(0x80_4150, true, 1);
+    live.sys.write_main(0x40_0008, true, 0x1234);
+    advance(&mut live.sys, 1);
+    let events = replay(&mut live, start(), 2 * LINE_TICKS);
+    let mut reads = Vec::new();
+    let mut vectors = Vec::new();
+    for event in events {
+        match event {
+            Event::Bus {
+                sound: false,
+                address: 0x100,
+                kind,
+                data,
+                ..
+            } => reads.push((kind, data)),
+            Event::Bus {
+                sound: false,
+                kind: CycleKind::Iack,
+                data,
+                ..
+            } => vectors.push(data),
+            Event::DspFault(f) => panic!("{f:?}"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        reads,
+        [(CycleKind::Fetch, 0x3039), (CycleKind::Read, 0x3039)]
+    );
+    assert_eq!(live.sys.peek_word(0x100), 0x3039);
+    assert_eq!(live.sys.peek_word(0xff_0000), 0x3039);
+    assert_eq!(vectors, [28]);
+    assert_eq!(live.sys.peek_word(0xff_0002), 1);
+    assert_eq!(live.sys.peek_word(0xff_fff8), 0x1234);
+    replay(&mut live, start(), 500);
+    let other = phoenix_fixture(Profile::Synthetic);
+    assert_eq!(
+        Board::validate(&live.sys.scalars(), other.config()),
+        Err(StateError::Identity)
+    );
+}
+
+#[test]
+fn phoenix_output_alias_preserves_lanes_and_adjacent_work_ram() {
+    let mut b = phoenix_fixture(Profile::Phoenix);
+    for i in (0..12).step_by(2) {
+        b.write_main(0x40_0000 + i, true, 0x1234);
+        assert_eq!(b.peek_word(0xff_fff0 + i), 0x1234);
+        b.write_main(0xff_fff1 + i, false, 0x56);
+        assert_eq!(b.peek_word(0x40_0000 + i), 0x1256);
+        b.write_main(0xff_fff0 + i, false, 0x78);
+        assert_eq!(b.peek_word(0x40_0000 + i), 0x7856);
+    }
+    assert_eq!(&b.work.bytes()[0xfff0..0xfffc], &[0; 12]);
+    for addr in [0xff_ffee, 0xff_fffc, 0xff_fffe] {
+        b.write_main(addr, true, 0x5678);
+        assert_eq!(b.peek_word(addr), 0x5678);
+    }
+    b.reset();
+    assert_eq!(b.peek_word(0xff_fff4), 0);
+    assert_eq!(b.peek_word(0xff_fffc), 0x5678);
+    let mut ordinary = board();
+    ordinary.write_main(0xff_fff4, true, 0x1234);
+    assert_eq!(ordinary.peek_word(0x40_0004), 0);
+    assert_eq!(ordinary.peek_word(0xff_fff4), 0x1234);
 }
 
 #[test]

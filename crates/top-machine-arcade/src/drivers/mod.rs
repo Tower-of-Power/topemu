@@ -82,6 +82,8 @@ pub static REGISTRY: DriverRegistry = DriverRegistry {
         cps2::NINETEEN_44,
         cps2::GIGAWING,
         cps2::SPF2T,
+        cps2::SSF2UD,
+        cps2::PROGEARUD,
         cps3::TEST,
         cps3::SFIII3,
         cps3::SFIII3N,
@@ -134,7 +136,7 @@ impl ArcadeMachine {
         match self {
             Self::TestBoard(_) => &test_board::GAME,
             Self::Cps1(c) => c.game,
-            Self::Cps2(_) => &cps2::GAME,
+            Self::Cps2(c) => c.game,
             Self::Cps3(_) => &cps3::TEST,
             Self::Frogger(c) => c.game,
             Self::System32(c) => c.game,

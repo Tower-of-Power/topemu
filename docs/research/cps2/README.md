@@ -513,12 +513,25 @@ cover the 13 sets above plus `1944`, `ddtod`, `dstlk`, `gigawing`, `msh` and
 Automatic discovery requires the set's own program sockets to match, even in a
 named directory or archive. An explicit audit can also diagnose missing members
 of an incomplete named set. Arcade resolves the separate `qsound` device and
-refuses execution before attaching saves. Only `cps2_test` starts, with its own DSP.
-Production EEPROM timing and original firmware operation remain unverified.
+refuses execution of these sets before attaching saves. The independent
+`cps2_test` diagnostic uses its own DSP and EEPROM timings.
 
-Phoenix conversions, the single PCB, link and rotary cabinets require separate
-profiles. The keyless `gigaman2` bootleg uses different sound hardware
-(MCU and OKI, single-source [D 4900–4916]). None of these variants is registered.
+**Digital Phoenix cabinets** (single-source [D 1378–1403, 1867–1872,
+11050–11059, 11877–11904, 11958–11992, 12865, 12904]). The distinct
+`ssf2ud` and `progearud` recipes replace every main program member of
+`ssf2` and `progear`, respectively. The former also replaces the Z80
+socket. Both require the exact 20-byte `phoenix.key` for the media audit
+and the complete original DL-1425 device. The board sees only the already
+plain program. Instruction and data cycles read the same words. FFFFF0..FFFFFB
+selects the six OBJ output words at 400000..40000B on this profile alone.
+CPU-space acknowledges retain their normal meaning.
+
+Startup uses the generic ×16 EEPROM delays from the comparison model
+([D 1835], same revision, `src/devices/machine/eeprom.cpp:42–45`, single-source).
+Production timings, original firmware operation and playability remain
+unverified. Other conversions, single PCB, link and rotary cabinets are
+unregistered. The keyless `gigaman2` bootleg has different sound hardware
+(MCU and OKI, single-source [D 4900–4916]).
 
 ## 10. Known unknowns
 

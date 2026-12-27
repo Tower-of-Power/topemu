@@ -434,7 +434,8 @@ fn cps2_refuses_wrong_board_media_dips_and_battery_before_execution() {
     regions.digest[0] ^= 1;
     assert!(Arcade::from_game(&GAME, &regions, &[], None, id).is_err());
     for name in [
-        "ssf2ud",
+        "ssf2tbd",
+        "ecofghtrd",
         "ssf2tb",
         "mvscjsing",
         "gigaman2",

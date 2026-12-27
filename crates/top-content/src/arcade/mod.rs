@@ -313,7 +313,7 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     let candidate = named(registry, path);
     if let Some(game) = candidate
         && !matches!(game.set.set_name, TEST | CPS3_TEST)
-        && !cps2::inventory_only(game)
+        && !cps2::requires_program_match(game)
     {
         return Some(game);
     }
@@ -353,7 +353,7 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     });
     // A verified name disambiguates a merged parent. An unrelated folder
     // must stay traversable, and a renamed archive can still match by content.
-    if let Some(hint) = candidate.filter(|g| cps2::inventory_only(g)) {
+    if let Some(hint) = candidate.filter(|g| cps2::requires_program_match(g)) {
         if matches.clone().any(|g| std::ptr::eq(g, hint)) {
             return Some(hint);
         }
@@ -441,7 +441,7 @@ pub fn resolve(
     // Explicit audits still diagnose incomplete named sets. If discovery
     // identified a different archive by signature, keep that selection.
     let base = match named(registry, path) {
-        Some(game) if !cps2::inventory_only(game) => Some(game),
+        Some(game) if !cps2::requires_program_match(game) => Some(game),
         hint => scan(registry, path).or(hint),
     };
     let game = match selection {

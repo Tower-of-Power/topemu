@@ -653,7 +653,7 @@ mod tests {
             .filter(|g| g.driver.board_id == BoardId::Cps2)
         {
             let name = entry.set.set_name;
-            if name == "cps2_test" {
+            if matches!(name, "cps2_test" | "ssf2ud" | "progearud") {
                 assert_eq!(game(descriptor(entry)).unwrap().set.set_name, name);
                 assert!(cabinet_save(entry).is_some());
                 continue;
@@ -667,7 +667,8 @@ mod tests {
                 Some(Error::UnsupportedCps2Program(set)) if *set == name
             ));
         }
-        assert!(game(b"ssf2ud").is_err());
+        assert!(game(b"ssf2tbd").is_err());
+        assert!(game(b"ecofghtrd").is_err());
         assert!(game(b"qsound").is_err());
     }
 
