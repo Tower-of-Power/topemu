@@ -9,14 +9,14 @@
 //!
 //! | Ports | Contents |
 //! |---|---|
-//! | 0440h, 0442h–0443h | CRTC index and 32 words, including live FR high |
-//! | 0448h, 044Ah | Output index and four bytes |
-//! | 044Ch | Digital palette write latch, sprite busy and drawing half |
-//! | 0450h, 0452h | Sprite index and data |
-//! | 0458h, 045Ah–045Bh | VRAM write mask selector and selected word |
-//! | FD90h–FD96h, FD98h–FD9Fh | Colour index, blue, red, green and digital palette |
-//! | FDA0h | Layer enables on write, television syncs on read |
-//! | FF82h | FM-R plane mask and display half of page zero |
+//! | `0440h`, `0442h`–`0443h` | CRTC index and 32 words, including live FR high |
+//! | `0448h`, `044Ah` | Output index and four bytes |
+//! | `044Ch` | Digital palette write latch, sprite busy and drawing half |
+//! | `0450h`, `0452h` | Sprite index and data |
+//! | `0458h`, `045Ah`–`045Bh` | VRAM write mask selector and selected word |
+//! | `FD90h`–`FD96h`, `FD98h`–`FD9Fh` | Colour index, blue, red, green and digital palette |
+//! | `FDA0h` | Layer enables on write, television syncs on read |
+//! | `FF82h` | FM-R plane mask and display half of page zero |
 //!
 //! # Behaviour and quirks
 //!

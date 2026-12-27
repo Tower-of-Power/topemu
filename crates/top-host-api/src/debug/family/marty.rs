@@ -551,7 +551,7 @@ pub enum MartyPixelFormat {
 pub struct MartyLayerView {
     /// Output format before the layer enable mask. None for an unused layer.
     pub format: Option<MartyPixelFormat>,
-    /// Format selected and enabled at FDA0h, independent of CRTC blanking.
+    /// Format selected and enabled at `FDA0h`, independent of CRTC blanking.
     pub enabled: bool,
     pub window: Option<MartyWindow>,
     /// Latched start in address units and first fetch in dot clocks.
@@ -576,10 +576,10 @@ pub struct MartyVideoView {
     pub field: u64,
     /// Television clocks since the start of this field.
     pub field_clock: u32,
-    /// FDA0h read value (bit 0 vertical sync, bit 1 outside horizontal sync).
+    /// `FDA0h` read value (bit 0 vertical sync, bit 1 outside horizontal sync).
     pub sync_status: u8,
     pub crtc_index: u8,
-    /// Written words, including FR at 1Eh.
+    /// Written words, including FR at `1Eh`.
     pub crtc: [u16; 32],
     /// Live high byte of FR, regardless of the current selector.
     pub fr_status: u8,
@@ -590,7 +590,7 @@ pub struct MartyVideoView {
     pub position: Option<MartyPosition>,
     pub output_index: u8,
     pub output: [u8; 4],
-    /// Byte written to FDA0h, even when guest readback is off.
+    /// Byte written to `FDA0h`, even when guest readback is off.
     pub layer_enable: u8,
     /// None in one-layer mode, where layer 0 is opaque.
     pub front_layer: Option<u8>,
@@ -600,12 +600,12 @@ pub struct MartyVideoView {
     pub mask_index: u8,
     /// All four bytes in VRAM order.
     pub write_mask: [u8; 4],
-    /// Port 044Ch, including the digital palette flag without consuming it.
+    /// Port `044Ch`, including the digital palette flag without consuming it.
     pub status: u8,
     pub sprites: MartySpriteEngineView,
 }
 
-/// Analogue colours as 00RRGGBB, with narrow components expanded as on
+/// Analogue colours as `00RRGGBB`, with narrow components expanded as on
 /// display. The FM-R digital entries retain their four-bit values.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MartyPalettesView {
