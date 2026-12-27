@@ -120,7 +120,7 @@ fn an_impossible_state_is_refused() {
     ] {
         assert_eq!(check(&machine, cut, |_| {}), valid);
     }
-    let refused: [fn(&mut Scalars); 7] = [
+    let refused: [fn(&mut Scalars); 9] = [
         |s| s.board.next += 1,
         |s| s.board.e_phase = (s.board.e_phase + 1) % 5,
         |s| s.board.fire = 1,
@@ -128,6 +128,22 @@ fn an_impossible_state_is_refused() {
         |s| s.alice.access.open = true,
         |s| s.alice.ntsc = true,
         |s| s.save_chip.left = 1,
+        |s| {
+            s.lisa.pipeline.entries[0] = top_aga::lisa::pipeline::PipelineEntry {
+                kind: top_aga::lisa::pipeline::WriteKind::Color,
+                index: 0,
+                elapsed: top_aga::lisa::pipeline::DELAY_COLOR + 1,
+                data: 0,
+            };
+            s.lisa.pipeline.len = 1;
+        },
+        |s| {
+            s.lisa.pipeline.entries[1] = top_aga::lisa::pipeline::PipelineEntry::word(
+                top_aga::lisa::pipeline::WriteKind::BplCon1,
+                0,
+                1,
+            );
+        },
     ];
     for change in refused {
         assert!(!check(&machine, next, change));

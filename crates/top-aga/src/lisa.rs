@@ -117,6 +117,9 @@
 pub mod chip;
 pub mod collision;
 pub mod color;
+pub mod pipeline;
+#[cfg(test)]
+mod pipeline_tests;
 pub mod priority;
 pub mod shift;
 pub mod sprite;
@@ -270,9 +273,16 @@ impl Palette {
         Some(low | if transparent { 0x8000 } else { 0 })
     }
 
+    /// The table entry number (0 to 255) that `BANK` and a register number
+    /// select (quirk 2).
+    #[must_use]
+    pub fn index(bplcon3: u16, register: u8) -> u8 {
+        bank(bplcon3) * 32 + (register & 31)
+    }
+
     /// The entry that `BANK` and a register number select (quirk 2).
     fn slot(bplcon3: u16, index: u8) -> usize {
-        usize::from(bank(bplcon3)) * 32 + usize::from(index & 31)
+        usize::from(Self::index(bplcon3, index))
     }
 
     /// The 24-bit colour of table entry `index`, without the

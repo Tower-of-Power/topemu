@@ -124,3 +124,5 @@
 41525636 1 867a007e366ba7ea
 # Thomson EF9340 / EF9341 display controller pair (Odyssey²/Videopac+ M3, PLUS1).
 45463933 1 d2593424dabcc3ba
+# CD32 Lisa display pipeline delays, horizontal counter and line reset (L-12, ADR-0057).
+4c495341 2 42bac45e0c4ba445

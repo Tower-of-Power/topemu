@@ -400,3 +400,78 @@ fn wide_fmode_dma_restores_deterministically_across_a_state_file() {
         assert_eq!(copy.alice.sprites.pointer[0], 0x2030);
     }
 }
+
+/// Cutting a run while Lisa has in-flight colour and control writes in its
+/// pipeline restores both the exact pixel transition and subsequent machine
+/// state deterministically on PAL and NTSC.
+#[test]
+fn midline_lisa_pipeline_restores_deterministically_across_state_file() {
+    use top_aga::lisa::{BPLCON3_RESET, KILLEHB, LOCT};
+    use top_paula::SET_CLR;
+
+    for standard in [Standard::Pal, Standard::Ntsc] {
+        let mut machine = console(standard);
+        let (end_hi, end_lo) = top_aga::copper::Instruction::END;
+        store(
+            &mut machine,
+            0x1000,
+            &[
+                0x4041,
+                0xFFFE,
+                Reg::color(0).offset(),
+                0x0A50,
+                Reg::BPLCON3.offset(),
+                BPLCON3_RESET | LOCT,
+                Reg::color(0).offset(),
+                0x0123,
+                Reg::BPLCON4.offset(),
+                0x8032,
+                Reg::BPLCON2.offset(),
+                KILLEHB,
+                end_hi,
+                end_lo,
+            ],
+        );
+        for (reg, value) in [
+            (Reg::COP1LCH, 0),
+            (Reg::COP1LCL, 0x1000),
+            (Reg::BPLCON0, 0x6000),
+            (Reg::DMACON, SET_CLR | DMAEN | COPEN),
+            (Reg::COPJMP1, 0),
+        ] {
+            write_register(&mut machine, reg, value);
+        }
+
+        // Stop on the first step in line $40 that leaves an in-flight COLOR00
+        // write inside Lisa's pipeline.
+        for _ in 0..313 * 228 {
+            slot::step(&mut machine);
+            if machine.alice.counter.line == 0x40
+                && !machine.lisa.pipeline.is_empty()
+                && machine.lisa.palette.rgb(0) == 0x00AA_5500
+            {
+                break;
+            }
+        }
+        assert!(!machine.lisa.pipeline.is_empty());
+        assert_eq!(machine.lisa.visible_rgb(0), 0);
+
+        let mut copy = restored(&machine, standard);
+        let mut pixels_first = Vec::new();
+        let mut pixels_second = Vec::new();
+        for _ in 0..32 {
+            let (o1, p1) = slot::step_with_pixels(&mut machine);
+            let (o2, p2) = slot::step_with_pixels(&mut copy);
+            assert_eq!(o1, o2);
+            assert_eq!(p1, p2);
+            pixels_first.extend_from_slice(&p1);
+            pixels_second.extend_from_slice(&p2);
+        }
+        assert_eq!(pixels_first, pixels_second);
+        assert!(pixels_first.contains(&0x00AA_5500));
+        assert!(pixels_first.contains(&0x00A1_5203));
+        assert_eq!(copy.lisa.control[4], 0x8032);
+        assert!(!copy.lisa.ehb());
+        assert_eq!(hashes(&machine), hashes(&copy));
+    }
+}
