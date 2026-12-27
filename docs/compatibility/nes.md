@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 155 tier-2 mapper IDs. Together with the
+The staged loader and core implement 158 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-179 cartridge mapper IDs.
+182 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -137,6 +137,7 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Irem board with split nametable RAM (77) | 77.0 |
 | Cony and Yoko boards | 83.0/1/2/3, 264.0 |
 | J.Y. Company JY830623C, Daou DIS23C01 and Subor DANCE2000 | 91.0, 156.0, 518.0 |
+| J.Y. Company ASIC | 90.0, 209.0, 211.0 |
 | Taito TC0190, TC0690, X1-005, X1-005A and X1-017 | 33.0, 48.0/1, 80.0, 207.0, 552.0 |
 | Tengen RAMBO-1 and 800037 | 64.0, 158.0 |
 | Pegasus Golden Five and Future Media | 104.0, 117.0 |
@@ -179,8 +180,8 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 ## Accepted mappers and submappers
 
 The loader (`crates/top-cart/src/nes/loader.rs`) and
-tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 179
-mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 155 Tier 2
+tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 182
+mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 158 Tier 2
 IDs. Mapper 148.0 (reported in [#2131](https://github.com/Tower-of-Power/topemu/issues/2131))
 uses the [tier-2 latch](../../crates/top-cart/src/nes/tier2.rs) added by
 [#2142](https://github.com/Tower-of-Power/topemu/pull/2142). The public
@@ -210,18 +211,35 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 | 37 (0), 38 (0), 41 (0), 45 (0), 47 (0), 48 (0–1), 64 (0), 65 (0) |
 | 67 (0), 68 (0–1), 70 (0), 72 (0), 73 (0), 74 (0), 75 (0), 76 (0) |
 | 77 (0), 78 (0–1, 3), 79 (0), 80 (0), 81 (0), 83 (0–3), 86 (0), 87 (0) |
-| 88 (0), 89 (0), 91 (0–1), 92 (0), 93 (0), 94 (0–2), 95 (0), 96 (0), 97 (0) |
+| 88 (0), 89 (0), 90 (0), 91 (0–1), 92 (0), 93 (0), 94 (0–2), 95 (0), 96 (0), 97 (0) |
 | 104 (0), 105 (0), 107 (0), 112 (0), 113 (0), 114 (0–1), 115 (0), 116 (0–2), 117 (0), 118 (0), 119 (0) |
 | 121 (0), 123 (0), 126 (0), 132 (0), 133 (0), 136 (0), 137 (0), 138 (0), 139 (0) |
 | 140 (0), 141 (0), 143 (0), 144 (0), 145 (0), 147 (0), 148 (0), 149 (0) |
 | 150 (0), 152 (0), 153 (0), 154 (0), 156 (0), 157 (0), 158 (0), 159 (0), 162 (0), 163 (0) |
 | 164 (0), 165 (0), 167 (0), 168 (0), 172 (0), 173 (0), 176 (0–5), 177 (0), 178 (0–1), 180 (0–2) |
 | 184 (0), 185 (4–7), 187 (0), 188 (0), 189 (0), 190 (0), 191 (0–1), 192 (0), 193 (0) |
-| 194 (0), 195 (0), 198 (0), 199 (0), 207 (0), 208 (0–1), 210 (0–2), 215 (0–1), 216 (0), 219 (0), 224 (0) |
+| 194 (0), 195 (0), 198 (0), 199 (0), 207 (0), 208 (0–1), 209 (0), 210 (0–2), 211 (0), 215 (0–1), 216 (0), 219 (0), 224 (0) |
 | 227 (0), 228 (0), 232 (0–1), 234 (0), 240 (0), 241 (0), 242 (0), 243 (0), 244 (0) |
 | 245 (0), 246 (0), 250 (0), 252 (0), 253 (0), 257 (2), 262 (0), 263 (0), 264 (0), 268 (0–3), 285 (1), 292 (0), 298 (0), 422 (0–1) |
 | 481 (0), 497 (0), 512 (0), 513 (0), 514 (0), 516 (0), 518 (0), 519 (0), 521 (0), 523 (0), 533 (0), 534 (0–1) |
 | 542 (0), 544 (0), 547 (0), 551 (0), 552 (0), 553 (0), 555 (0), 558 (0), 560 (0–1) |
+
+[J.Y. Company ASIC](../../crates/top-cart/src/nes/tier2/jy_company.rs)
+(`90.0`, `209.0`, `211.0`) covers 18 unlicensed entries (plus larger multicart
+populations up to 2048 KiB PRG-ROM and 2048 KiB CHR-ROM, optional 8 KiB
+PRG-RAM/NVRAM, or 8 KiB CHR-RAM). All three mapper wirings share PRG modes
+0–3 (including Mode 3 bit reversal and 512 KiB outer blocks), CHR modes 0–3
+with 256 KiB outer blocks, the 8×8 hardware multiplier, scratch RAM, and the
+prescaled IRQ counter (M2, unfiltered PPU A12 rise, PPU read, and CPU write).
+Mapper `90.0` restricts nametables to standard `$D001` mirroring, `209.0`
+gates extended/ROM nametables on `$D000.5` and enables MMC2-style 4 KiB CHR
+latches, and `211.0` enables extended/ROM nametables unconditionally; PPU
+writes to ROM-mapped nametable quadrants continue to update underlying CIRAM.
+Extra ASIC registers serialize in an optional `NJYC` v1 chunk so `NESC` v13
+and all existing board identities remain unchanged.
+[U-3914](../unknowns/U-3914-nes-jy-company-asic.md) records the remaining
+outer-bank, `$5802`, funky IRQ and reset questions. Tests use synthetic images
+only.
 
 [Waixing T9552](../../crates/top-cart/src/nes/tier2/t9552.rs),
 [the 93C66 Microwire boards](../../crates/top-cart/src/nes/tier2/microwire_93c66.rs),
@@ -356,7 +374,7 @@ These counts measure header coverage only.
 | Category | Total entries | `console type="0"` entries | Missing mappers (`type="0"`) | Missing entries (`type="0"`) |
 | --- | ---: | ---: | ---: | ---: |
 | Licensed | 3281 | 3212 | 0 | 0 |
-| Unlicensed | 1091 | 1083 | 13 | 34 |
+| Unlicensed | 1091 | 1083 | 10 | 16 |
 
 Every licensed standard-console mapper ID in this census now has a board
 implementation. Submapper coverage and peripheral support are separate.
@@ -365,10 +383,7 @@ implementation. Submapper coverage and peripheral support are separate.
 
 | Mapper | Entries | Dumps | Board family / notes |
 | ---: | ---: | ---: | --- |
-| 90 | 13 | 13 | J.Y. Company ASIC (with 209, 211: 18 entries); extra saved state |
 | 515 | 5 | 5 | Korean karaoke board (microphone ADC, YM2413 clone) |
-| 209 | 3 | 3 | J.Y. Company ASIC (with 90, 211: 18 entries); ROM nametables |
-| 211 | 2 | 2 | J.Y. Company ASIC (with 90, 209: 18 entries) |
 | 258, 355 | 2 each | 1–2 each | Two-entry boards |
 | 170, 328, 329, 440, 442, 517, 559 | 1 each | 1 each | Unlicensed single-entry boards |
 
@@ -394,21 +409,19 @@ implementation. Submapper coverage and peripheral support are separate.
 ## Remaining cartridge tranches for #2131
 
 The [earlier plan](https://github.com/Tower-of-Power/topemu/issues/2131#issuecomment-7997367981)
-has landed through licensed tranche I. Of U1–U11, U9 (J.Y. Company)
-remains. The other groups have profiles for their mapper numbers, with
-variant and peripheral gaps listed above. The patched 1.8 header alone
-does not establish a new board.
+has landed through licensed tranche I and all eleven unlicensed groups
+U1–U11 (with the variant and peripheral gaps listed above). The patched 1.8
+header alone does not establish a new board.
 
 For unlicensed releases, each comma-separated ID below gets its own PR.
 Take the highest counts first within a group. The submapper counts are
-separate from the 34 entries.
+separate from the 16 entries.
 
 | Order | Mappers or variants | Scope and dependencies |
 | --- | --- | --- |
-| 1 | 90, 209, 211 | Establish the J.Y. IRQ and nametable state on 90 first. Reuse it for the two wirings, 18 entries in all. |
-| 2 | 515 | Isolate the microphone ADC and YM2413-clone FM chip on 515. |
-| 3 | 355 | Account for the PIC16C54 MCU and Misc ROM on 355. |
-| 4 | 329, 440, 442, 517, 163.1, 178.2 | Peripheral and educational boards, then separate ADPCM and LPC speech implementations. |
+| 1 | 515 | Isolate the microphone ADC and YM2413-clone FM chip on 515. |
+| 2 | 355 | Account for the PIC16C54 MCU and Misc ROM on 355. |
+| 3 | 329, 440, 442, 517, 163.1, 178.2 | Peripheral and educational boards, then separate ADPCM and LPC speech implementations. |
 | Research first | 258, 170, 257.1, 328, 559 | Confirm the tentative 258 assignment, obtain register evidence for 170, 257.1 and 559, and establish what drives RT-01 reads. Keep unresolved boards refused. |
 
 For each PR, document the hardware and open questions, exercise synthetic

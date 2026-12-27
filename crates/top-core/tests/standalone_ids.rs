@@ -1520,9 +1520,9 @@ fn nes_standalone_identity_and_file_round_trip() {
     use top_core::{
         RunOutcome, Time,
         nes::{
-            DatachState, ExpansionAudioRouting, FamilyBasicState, NESC_CHUNK, NESC_VERSION,
-            NVRC_CHUNK, NVRC_VERSION, Nes, NesCartState, NesConfig, NesContinuation, NesHostEvent,
-            NesMachine, PowerOnRamPattern, Vrc7AudioState,
+            DatachState, ExpansionAudioRouting, FamilyBasicState, JyCompanyState, NESC_CHUNK,
+            NESC_VERSION, NVRC_CHUNK, NVRC_VERSION, Nes, NesCartState, NesConfig, NesContinuation,
+            NesHostEvent, NesMachine, PowerOnRamPattern, Vrc7AudioState,
         },
     };
     use top_state::{Stateful, file};
@@ -1540,6 +1540,10 @@ fn nes_standalone_identity_and_file_round_trip() {
     let datach_layout = file::layout::<DatachState>();
     assert_eq!(datach_layout, 0x2933_27ad_34ae_c3d7);
     file::assert_locked_layout(*b"NDAT", 1, datach_layout);
+
+    let jy_layout = file::layout::<JyCompanyState>();
+    assert_eq!(jy_layout, 0xe91e_c04b_b1f6_9a52);
+    file::assert_locked_layout(*b"NJYC", 1, jy_layout);
 
     let family_basic_layout = file::layout::<FamilyBasicState>();
     assert_eq!(family_basic_layout, 0x8caa_a594_3ec4_246e);
@@ -1729,6 +1733,66 @@ fn nes_mapper_547_standalone_identity_and_file_round_trip() {
         assert!(other.nes_load_file(&bytes, &mut other_tools).is_err());
         assert_eq!(other.cut(), Time::nes(0));
         image[16 + offset] ^= 1;
+    }
+}
+
+#[test]
+fn nes_jy_company_standalone_identity_and_file_round_trip() {
+    use top_core::nes::{JyCompanyState, Nes, NesConfig, NesMemory, prelude::*};
+
+    for mapper in [90u16, 209, 211] {
+        // 32 KiB PRG (2 x 16 KiB), 8 KiB CHR (1 x 8 KiB).
+        let mut rom = vec![0; 16 + 0x8000 + 0x2000];
+        rom[..4].copy_from_slice(b"NES\x1a");
+        rom[4] = 2;
+        rom[5] = 1;
+        let [lo, hi] = mapper.to_le_bytes();
+        rom[6] = lo << 4;
+        rom[7] = (lo & 0xf0) | 0x08;
+        rom[8] = hi;
+        // Write multiplier factors ($5800 = 6, $5801 = 7) and scratch ($5803 = $5A), then loop.
+        rom[16..16 + 19].copy_from_slice(&[
+            0xa9, 0x06, 0x8d, 0x00, 0x58, // LDA #$06; STA $5800
+            0xa9, 0x07, 0x8d, 0x01, 0x58, // LDA #$07; STA $5801
+            0xa9, 0x5a, 0x8d, 0x03, 0x58, // LDA #$5A; STA $5803
+            0x4c, 0x0f, 0x80, // JMP $800F
+            0xea,
+        ]);
+        // Reset vector at $FFFC -> $8000 (cold Mode 0 maps last 32 KiB at $8000-$FFFF).
+        rom[16 + 0x7ffc..16 + 0x7ffe].copy_from_slice(&[0x00, 0x80]);
+
+        let boot = |image: &[u8]| {
+            System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), image, INSTANCE).unwrap()
+        };
+        let mut source = boot(&rom);
+        let identity = source.nes_state_identity();
+        assert_eq!(identity.1, 20);
+        let cut = Time::nes(1234);
+        assert_eq!(
+            source.nes_run_until_video(&mut Play, cut, &mut ()),
+            RunOutcome::Reached(cut)
+        );
+        assert_eq!(source.nes_state_identity(), identity);
+
+        let mut tools = source.nes_file_tools().unwrap();
+        let mut bytes = vec![0; tools.size_bound()];
+        let len = source.nes_save_file(&mut bytes, &mut tools).unwrap();
+        bytes.truncate(len);
+        let chunks = file_chunks(&bytes);
+        assert!(chunks.contains(&(*b"NESC", 13, 0x5cd7_4390_2226_0545)));
+        assert!(chunks.contains(&(*b"NJYC", 1, top_state::file::layout::<JyCompanyState>())));
+
+        let mut restored = boot(&rom);
+        restored.nes_load_file(&bytes, &mut tools).unwrap();
+        assert_eq!(restored.cut(), cut);
+        assert_eq!(
+            restored.nes_debug_view().peek(NesMemory::CpuBus, 0x5800),
+            Some(42)
+        );
+        assert_eq!(
+            restored.nes_debug_view().peek(NesMemory::CpuBus, 0x5803),
+            Some(0x5a)
+        );
     }
 }
 
