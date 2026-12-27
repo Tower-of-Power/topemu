@@ -16,6 +16,7 @@ use super::*;
 
 mod debug;
 mod graphics;
+mod traffic;
 mod vmu;
 
 const RETAIN: RunControl = RunControl {
@@ -87,6 +88,15 @@ fn program(stores: &[(u32, u32)]) -> Box<[u8]> {
 /// After the scalar stores, send each complete unit through store queue 0.
 /// The caller programs QACR0 with the destination area.
 fn program_with_bursts(stores: &[(u32, u32)], units: &[[u32; 8]]) -> Box<[u8]> {
+    program_with_access(stores, units, |code, _, _| code.push(0x2102))
+}
+
+/// Load value and address into r0 and r1, then emit the bus access.
+fn program_with_access(
+    stores: &[(u32, u32)],
+    units: &[[u32; 8]],
+    access: impl Fn(&mut Vec<u16>, u32, u32),
+) -> Box<[u8]> {
     const POOL: usize = 0x300;
     let mut rom = vec![0; 0x20_0000];
     let mut code = Vec::new();
@@ -101,7 +111,7 @@ fn program_with_bursts(stores: &[(u32, u32)], units: &[[u32; 8]]) -> Box<[u8]> {
             let distance = u16::from(u8::try_from((place - base) / 4).unwrap());
             code.push(0xD000 | u16::try_from(register).unwrap() << 8 | distance);
         }
-        code.push(0x2102); // mov.l r0,@r1
+        access(&mut code, address, value);
         if n >= stores.len() && address == 0xE000_001C {
             code.push(0x0183); // pref @r1
         }

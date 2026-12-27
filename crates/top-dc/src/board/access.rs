@@ -246,7 +246,8 @@ impl Board {
                 let [low, high, ..] = value.to_le_bytes();
                 if let Some(register) = Register::from_offset(at) {
                     let value = u16::from_le_bytes([low, high]);
-                    self.with_drive(|drive| drive.write(register, value));
+                    self.traffic.write(&mut self.drive, register, value);
+                    self.update_lines();
                 }
             }
             Target::G1Control(at) => {

@@ -259,7 +259,7 @@ pub mod reply;
 pub mod sector;
 pub mod sense;
 
-pub use drive::{DriveState, GdRom, Motion, Wait};
+pub use drive::{DriveState, GdRom, Motion, Submission, Wait};
 pub use modes::Identity;
 pub use packet::{PACKET_LEN, PacketCommand};
 pub use regs::{AtaCommand, DiscFormat, DriveStatus, GdRomState, Register};

@@ -59,6 +59,7 @@ use top_state::{MemBlock, Pod};
 
 use crate::flash::Flash;
 use crate::sound::Sound;
+use crate::traffic::Traffic;
 
 /// The memories of the board. Their sizes are in [`crate::map`]. A shorter
 /// boot or flash ROM reads `FF` past its end, main and sound memory read 0.
@@ -130,6 +131,8 @@ pub struct Board {
     pub flash: Flash,
     pub drive: GdRom,
     pub drive_unit: DriveUnit,
+    /// Optional debugger output. Guest reset leaves the owner's journal alone.
+    pub traffic: Traffic,
     requests: Requests,
 }
 
@@ -154,6 +157,7 @@ impl Board {
             flash: Flash::default(),
             drive,
             drive_unit: DriveUnit::default(),
+            traffic: Traffic::default(),
             requests: Requests::default(),
         }
     }
@@ -163,6 +167,7 @@ impl Board {
         *self = Self {
             now: self.now,
             clock: self.clock,
+            traffic: core::mem::take(&mut self.traffic),
             ..Self::power_on(drive)
         };
     }

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Dreamcast ARM7DI and AICA inspection (DBG-02)
 //!
-//! See [`graphics`] for the tile accelerator and polygon inspector (DBG-03)
-//! and [`texture`] for stored textures and palette RAM (DBG-04).
+//! See [`graphics`] for the tile accelerator and polygon inspector (DBG-03),
+//! [`texture`] for stored textures and palette RAM (DBG-04) and [`traffic`]
+//! for the Maple and drive logs (DBG-05).
 //!
 //! ## Overview
 //!
@@ -58,16 +59,17 @@ use alloc::{
 use top_core::dc::{AICA_SLOTS, Arm60Mode, ArmInstruction, SampleFormat, filter_bypassed};
 use top_host_api::{
     AddressSpace, DC_AICA_SLOTS, DC_ARM, DC_ARM_BUS, DC_WAVE_RAM, DcAicaSlotView, DcArmView,
-    DcEnvelope, DcList, DcListWord, DcPaletteView, DcPolygonId, DcPolygonView, DcProbeExt,
-    DcRegionView, DcSampleFormat, DcSampleSource, DcTaView, DcTextureSource, DcTextureView,
-    DcTileMask, DebugCpu, DebugError, LastWriter, ListingLine, Location, Probe, Register, Rule,
-    RuleId, SourceId, StepUnit, Time,
+    DcEnvelope, DcGdEvent, DcList, DcListWord, DcLog, DcMapleEvent, DcPaletteView, DcPolygonId,
+    DcPolygonView, DcProbeExt, DcRegionView, DcSampleFormat, DcSampleSource, DcTaView,
+    DcTextureSource, DcTextureView, DcTileMask, DebugCpu, DebugError, LastWriter, ListingLine,
+    Location, Probe, Register, Rule, RuleId, SourceId, StepUnit, Time,
 };
 
 use super::DcSession;
 
 mod graphics;
 mod texture;
+mod traffic;
 
 const _: () = assert!(AICA_SLOTS == DC_AICA_SLOTS);
 const ARM_BYTES: u64 = 1 << 32;
@@ -183,6 +185,30 @@ impl DcProbeExt for DcSession {
 
     fn dc_palette(&self) -> DcPaletteView {
         texture::palette(graphics::scene(self.system.machine()))
+    }
+
+    fn dc_maple_log(&self) -> Option<DcLog<DcMapleEvent>> {
+        traffic::view(&self.traffic.history.maple, traffic::maple)
+    }
+
+    fn set_dc_maple_log(&mut self, capacity: Option<usize>) -> Result<(), DebugError> {
+        traffic::configure(&mut self.traffic.history.maple, capacity)
+    }
+
+    fn clear_dc_maple_log(&mut self) -> Result<(), DebugError> {
+        traffic::clear(&mut self.traffic.history.maple)
+    }
+
+    fn dc_gdrom_log(&self) -> Option<DcLog<DcGdEvent>> {
+        traffic::view(&self.traffic.history.gdrom, traffic::gdrom)
+    }
+
+    fn set_dc_gdrom_log(&mut self, capacity: Option<usize>) -> Result<(), DebugError> {
+        traffic::configure(&mut self.traffic.history.gdrom, capacity)
+    }
+
+    fn clear_dc_gdrom_log(&mut self) -> Result<(), DebugError> {
+        traffic::clear(&mut self.traffic.history.gdrom)
     }
 }
 

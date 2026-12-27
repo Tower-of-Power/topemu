@@ -2,6 +2,7 @@
 //! The exchange between the Maple host and a controller port (crate quirk 7).
 
 use top_bus::av::AuxPart;
+use top_dc::traffic::{MapleEvent, MapleTransfer};
 use top_holly::maple::{NO_RESPONSE, Pattern, Step};
 use top_maple::frame::{Address, Header, MAX_PAYLOAD_WORDS};
 use top_maple::{Command, Device};
@@ -89,7 +90,22 @@ impl Console {
                 };
                 self.set_exchange(exchange, Some(at + time));
             }
-            (Exchange::Silence, Some(Step::Frame { reply, .. })) => {
+            (
+                Exchange::Silence,
+                Some(Step::Frame {
+                    port,
+                    address,
+                    reply,
+                    ..
+                }),
+            ) => {
+                self.board.traffic.maple.record(|| MapleEvent {
+                    tick: at,
+                    port,
+                    address,
+                    reply,
+                    transfer: MapleTransfer::Timeout,
+                });
                 self.store(reply, 0, NO_RESPONSE);
                 self.board.maple_done();
             }
@@ -133,19 +149,33 @@ impl Console {
     ) -> Option<u32> {
         let port_idx = usize::from(port & 3);
         let header = Header::from_word(self.load(address, 0));
-        if header.recipient.port() != port || self.ports[port_idx].is_none() {
-            return None;
-        }
         let transmitted = usize::try_from(words.saturating_sub(1))
             .unwrap_or(0)
             .min(MAX_PAYLOAD_WORDS);
-        if transmitted != usize::from(header.words) {
-            return None;
-        }
+        let valid = header.recipient.port() == port
+            && self.ports[port_idx].is_some()
+            && transmitted == usize::from(header.words);
         let mut payload = [0; MAX_PAYLOAD_WORDS];
         let payload = &mut payload[..transmitted];
-        for (at, word) in (address + 4..).step_by(4).zip(&mut *payload) {
-            *word = self.board.read32(at, &mut self.memory.lend());
+        if valid {
+            for (at, word) in (address + 4..).step_by(4).zip(&mut *payload) {
+                *word = self.board.read32(at, &mut self.memory.lend());
+            }
+        }
+        let payload = &*payload;
+        self.board.traffic.maple.record(|| MapleEvent {
+            tick: at,
+            port,
+            address,
+            reply,
+            transfer: MapleTransfer::Request {
+                header: header.to_word(),
+                words,
+                payload: valid.then(|| payload.into()),
+            },
+        });
+        if !valid {
+            return None;
         }
         let mut data = [0; MAX_PAYLOAD_WORDS];
         let (answer, sender_mask) = if header.recipient.is_main() && header.recipient.sockets() == 0
@@ -186,8 +216,19 @@ impl Console {
         }
         let mut reply_header = header.reply(answer.command, answer.words);
         reply_header.sender = Address(reply_header.sender.0 | sender_mask);
+        let data = &data[..usize::from(answer.words)];
+        self.board.traffic.maple.record(|| MapleEvent {
+            tick: at,
+            port,
+            address,
+            reply,
+            transfer: MapleTransfer::Reply {
+                header: reply_header.to_word(),
+                payload: data.into(),
+            },
+        });
         self.store(reply, 0, reply_header.to_word());
-        for (n, &word) in (1..).zip(&data[..usize::from(answer.words)]) {
+        for (n, &word) in (1..).zip(data) {
             self.store(reply, n, word);
         }
         Some(u32::from(answer.words) + 1)

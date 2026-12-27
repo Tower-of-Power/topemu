@@ -102,6 +102,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 pub mod board;
 pub mod firmware;
 pub mod flash;
@@ -111,6 +113,7 @@ pub mod map;
 pub mod profile;
 pub mod sound;
 pub mod timing;
+pub mod traffic;
 
 pub use board::{Board, Memories};
 pub use map::{Target, decode};

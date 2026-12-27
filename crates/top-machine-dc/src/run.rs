@@ -11,6 +11,7 @@ use top_core::{
     Composition, Exec, Execution, MachineOwner, Observer, ResourceTable, Rewind, RunFault,
     RunOutcome, System, TableKind,
 };
+use top_dc::traffic::Traffic;
 use top_disc::{LidAction, LidError};
 use top_maple::{ControllerCondition, VmuButtons};
 use top_state::file::{self, Directory, LoadReport, MediaPolicy};
@@ -113,10 +114,47 @@ impl<X: Exec> Caller for Pass<'_, '_, X> {
     }
 }
 
-struct RunSinks<'a, F, A> {
-    frame: &'a mut F,
-    aux: &'a mut A,
-    collect_aux: bool,
+/// Session-owned device histories and reusable storage for one pass.
+#[derive(Default)]
+pub struct TrafficLog {
+    pub history: Traffic,
+    pass: Traffic,
+}
+
+/// Output destinations for a run. Only the frame sink can receive
+/// provisional output. The other two receive the retained prefix once.
+pub struct RunSinks<'a, F, A> {
+    pub frame: &'a mut F,
+    pub aux: Option<&'a mut A>,
+    pub traffic: Option<&'a mut TrafficLog>,
+}
+
+impl<F, A: AuxSink> RunSinks<'_, F, A> {
+    fn begin(&mut self, machine: &mut Machine) {
+        machine.set_retain_aux(self.aux.is_some());
+        if let Some(log) = &mut self.traffic {
+            log.pass.maple.reset(log.history.maple.capacity());
+            log.pass.gdrom.reset(log.history.gdrom.capacity());
+            core::mem::swap(&mut machine.console.board.traffic, &mut log.pass);
+        }
+    }
+
+    fn finish(&mut self, machine: &mut Machine, publish: bool) {
+        machine.set_retain_aux(false);
+        if let Some(aux) = self.aux.as_deref_mut().filter(|_| publish) {
+            machine.deliver_retained_aux(aux);
+        } else {
+            machine.clear_aux_audio();
+        }
+        if let Some(log) = &mut self.traffic {
+            core::mem::swap(&mut machine.console.board.traffic, &mut log.pass);
+            if publish {
+                log.history.append(&mut log.pass);
+            } else {
+                log.pass.clear();
+            }
+        }
+    }
 }
 
 /// Runs the machine to the exclusive target of the pass, or to an instruction
@@ -278,6 +316,18 @@ pub trait DcExt {
     where
         X::Obs: Rewind;
 
+    /// Like [`Self::run_dc_with_output`], with optional auxiliary output and
+    /// independent Maple and GD-ROM journals. The caller owns the histories.
+    fn run_dc_with_sinks<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        sinks: RunSinks<'_, impl FrameSink, impl AuxSink>,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
     /// The first cut after the end of the present field, if the program leaves
     /// the video registers alone. `None` at the end of emulated time.
     fn dc_field_candidate(&self) -> Option<Time>;
@@ -370,35 +420,21 @@ where
     }
     let entry = RunMark::take(exec);
     let mut access = system.access(&owner::KEY);
-    access.with_auxiliary(|machine| machine.set_retain_aux(sinks.collect_aux));
+    access.with_auxiliary(|machine| sinks.begin(machine));
     let mut pass = access.begin_pass();
     let mut run = Execution::new_reference(exec, target, &TABLE);
     let fault = match execute(pass.machine_mut(), &mut run, sinks.frame) {
         Ok(()) => {
             pass.commit(target);
-            access.with_auxiliary(|machine| {
-                machine.set_retain_aux(false);
-                if sinks.collect_aux {
-                    machine.deliver_retained_aux(sinks.aux);
-                } else {
-                    machine.clear_aux_audio();
-                }
-            });
+            access.with_auxiliary(|machine| sinks.finish(machine, true));
             return RunOutcome::Reached(target);
         }
         Err(fault) => fault,
     };
     drop(pass);
     let retained = access.retain_fault_prefix(exec, &TABLE, recovery, &entry, from, fault);
-    let publish = sinks.collect_aux && matches!(&retained, Ok((cut, _)) if *cut != from);
-    access.with_auxiliary(|machine| {
-        machine.set_retain_aux(false);
-        if publish {
-            machine.deliver_retained_aux(sinks.aux);
-        } else {
-            machine.clear_aux_audio();
-        }
-    });
+    let publish = matches!(&retained, Ok((cut, _)) if *cut != from);
+    access.with_auxiliary(|machine| sinks.finish(machine, publish));
     match retained {
         Ok((cut, RunFault::UnknownHardware(evidence))) => {
             RunOutcome::UnknownHardware { cut, evidence }
@@ -491,13 +527,12 @@ impl DcExt for System<Dc> {
     where
         X::Obs: Rewind,
     {
-        let mut aux = ();
-        let mut sinks = RunSinks {
+        let sinks = RunSinks {
             frame: output,
-            aux: &mut aux,
-            collect_aux: false,
+            aux: None::<&mut ()>,
+            traffic: None,
         };
-        run_dc_inner(self, exec, target, recovery, &mut sinks)
+        self.run_dc_with_sinks(exec, target, recovery, sinks)
     }
 
     fn run_dc_with_aux<X: Exec>(
@@ -511,11 +546,24 @@ impl DcExt for System<Dc> {
     where
         X::Obs: Rewind,
     {
-        let mut sinks = RunSinks {
+        let sinks = RunSinks {
             frame: output,
-            aux,
-            collect_aux: true,
+            aux: Some(aux),
+            traffic: None,
         };
+        self.run_dc_with_sinks(exec, target, recovery, sinks)
+    }
+
+    fn run_dc_with_sinks<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        mut sinks: RunSinks<'_, impl FrameSink, impl AuxSink>,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
         run_dc_inner(self, exec, target, recovery, &mut sinks)
     }
 

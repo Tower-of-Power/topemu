@@ -17,7 +17,7 @@
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
 //! [`CoreSession::probe`] offers passive ARM7DI, AICA, display list, texture
-//! and palette inspection.
+//! and palette inspection, plus optional Maple and GD-ROM logging.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
@@ -27,6 +27,7 @@ use top_core::{
     dc::{
         Broadcast, Cable, ConsoleProfile, Dc, DcExt, DiscSet, LidAction, Machine, PowerOnError,
         Setup,
+        run::{RunSinks, TrafficLog},
     },
     work::Workers,
 };
@@ -107,6 +108,7 @@ impl core::error::Error for BootError {}
 pub struct DcSession {
     system: System<Dc>,
     recovery: Box<Slot<Machine>>,
+    traffic: TrafficLog,
     instance: NonZeroU64,
     floats: FloatMode,
     workers: &'static dyn Workers,
@@ -152,6 +154,7 @@ impl DcSession {
         let system = Dc::power_on(setup, instance).map_err(BootError::Machine)?;
         let mut session = Self {
             recovery: Box::new(system.slot()),
+            traffic: TrafficLog::default(),
             system,
             instance,
             floats,
@@ -277,6 +280,8 @@ impl DcSession {
             workers: self.workers,
         };
         let collect = show && !self.aux.surfaces().is_empty();
+        let history = &self.traffic.history;
+        let record = show && (history.maple.capacity() != 0 || history.gdrom.capacity() != 0);
         let audio = self.aux.audio_buffer();
         let mark = audio.mark();
         let result = self.floats.run(system.cut(), || {
@@ -290,11 +295,12 @@ impl DcSession {
                     video: &mut writer,
                     audio: &mut *pcm,
                 };
-                let outcome = if collect {
-                    system.run_dc_with_aux(&mut exec, target, recovery, &mut sink, audio)
-                } else {
-                    system.run_dc_with_output(&mut exec, target, recovery, &mut sink)
+                let sinks = RunSinks {
+                    frame: &mut sink,
+                    aux: collect.then_some(&mut *audio),
+                    traffic: record.then_some(&mut self.traffic),
                 };
+                let outcome = system.run_dc_with_sinks(&mut exec, target, recovery, sinks);
                 cd_outcome(outcome, system.cut(), target, av::SourceId::DcHolly as u8)?;
             }
             Ok(())
@@ -303,6 +309,7 @@ impl DcSession {
         // A failed floating-point check disqualifies the entire pass.
         if !self.floats.usable() {
             audio.resume(mark);
+            self.traffic.history.clear();
         } else if collect {
             vmu::publish(system, &mut self.aux);
         } else if !show {
@@ -333,6 +340,7 @@ impl DcSession {
     /// Forgets what belongs to the timeline that was left.
     fn after_restore(&mut self) {
         self.floats.restored();
+        self.traffic.history.clear();
         self.screen.clear();
         self.digests = None;
         self.aux.audio_buffer().clear();

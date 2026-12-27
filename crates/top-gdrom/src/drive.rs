@@ -25,6 +25,14 @@ use crate::{FAD_OFFSET, IDENTIFY_LEN};
 /// The features value that sets a transfer mode.
 const FEATURE_TRANSFER_MODE: u8 = 0x83;
 
+/// Command activity caused by one task file write. A packet is reported
+/// separately from the ATA command that requested it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Submission {
+    Ata { opcode: u8, accepted: bool },
+    Packet([u8; PACKET_LEN]),
+}
+
 /// What the electronics are doing.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
@@ -372,11 +380,28 @@ impl GdRom {
 
     /// Writes a register. Only the data register uses the high byte.
     pub fn write(&mut self, register: Register, value: u16) {
+        let _ = self.write_observed(register, value);
+    }
+
+    /// Performs the same write as [`Self::write`] and reports any command
+    /// at the point where the drive decides whether to accept it.
+    pub fn write_observed(&mut self, register: Register, value: u16) -> Option<Submission> {
         let [low, _] = value.to_le_bytes();
         let regs = &mut self.s.regs;
         match register {
-            Register::Data => self.write_data(value),
-            Register::StatusCommand => self.write_command(low),
+            Register::Data => {
+                let packet = self.s.phase == Phase::Packet;
+                self.write_data(value);
+                if packet && self.s.phase == Phase::Execute {
+                    return Some(Submission::Packet(self.s.regs.packet));
+                }
+            }
+            Register::StatusCommand => {
+                return Some(Submission::Ata {
+                    opcode: low,
+                    accepted: self.write_command(low),
+                });
+            }
             Register::AlternateStatus => regs.control = low,
             Register::ErrorFeatures => regs.features = low,
             Register::ReasonCount => regs.sector_count = low,
@@ -387,22 +412,25 @@ impl GdRom {
             }
             Register::DriveSelect => regs.drive_select = low,
         }
+        None
     }
 
-    fn write_command(&mut self, value: u8) {
+    fn write_command(&mut self, value: u8) -> bool {
         let command = AtaCommand::from_byte(value);
         if command == Some(AtaCommand::SoftReset) {
-            return self.soft_reset();
+            self.soft_reset();
+            return true;
         }
         let busy = self.s.regs.status & STATUS_BSY != 0;
         let taken = !busy || command == Some(AtaCommand::Nop) && self.s.phase != Phase::Reset;
         if !taken {
-            return;
+            return false;
         }
         self.abandon();
         self.s.command = value;
         self.busy(Phase::Command);
         self.s.regs.interrupt = false;
+        true
     }
 
     /// Drops the transfer of a command that did not finish.
