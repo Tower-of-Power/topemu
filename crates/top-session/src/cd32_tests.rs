@@ -27,11 +27,11 @@ fn info(standard: VideoStandard) -> CaptureInfo {
     }
 }
 
-fn software(output: VideoOut<'_>) -> FrameRef<'_> {
+fn software<'a>(output: &VideoOut<'a>) -> FrameRef<'a> {
     let VideoOut::Software(frame) = output else {
         panic!("a scanned field supplies a software picture");
     };
-    frame
+    *frame
 }
 
 fn pixel(frame: FrameRef<'_>, x: u32, y: u32) -> u32 {
@@ -76,7 +76,7 @@ fn show<'a>(
     field.source = LISA;
     assert_eq!(field.info.complete, capture.complete);
     let digest = field.digest();
-    let frame = software(screen.show(&field));
+    let frame = software(&screen.show(&field));
     assert_eq!(field.digest(), digest);
     assert_eq!(digest.is_some(), capture.complete);
     frame
@@ -263,7 +263,7 @@ fn machine_fields_publish_native_evidence_and_the_host_window_together() {
         let (boot, output) = video.run_field(&mut system, 0, &mut recovery).unwrap();
         assert_eq!(system.cut(), opening);
         assert!(!boot.info.aligned);
-        assert_eq!(software(output).field.unwrap().end, opening);
+        assert_eq!(software(&output).field.unwrap().end, opening);
 
         let mut saved = system.slot();
         system.save(&mut saved).unwrap();
@@ -272,7 +272,7 @@ fn machine_fields_publish_native_evidence_and_the_host_window_together() {
         assert_eq!(field.lines.len(), rows);
         assert_eq!(field.codes[0], BLANK);
         let digest = field.digest().unwrap();
-        let frame = software(output);
+        let frame = software(&output);
         let host = frame.field.unwrap();
         assert_eq!(host.index, 1);
         assert!(host.aligned && host.complete);
@@ -285,7 +285,7 @@ fn machine_fields_publish_native_evidence_and_the_host_window_together() {
         system.load(&mut saved).unwrap();
         let (again, output) = video.run_field(&mut system, 1, &mut recovery).unwrap();
         assert_eq!(again.digest(), Some(digest));
-        assert_eq!(pixel(software(output), 319, height - 1), 0x00FF_FFFF);
+        assert_eq!(pixel(software(&output), 319, height - 1), 0x00FF_FFFF);
 
         let cut = Time::cd32(system.cut().edge + 1);
         assert_eq!(
@@ -294,7 +294,7 @@ fn machine_fields_publish_native_evidence_and_the_host_window_together() {
         );
         let (partial, output) = video.run_field(&mut system, 2, &mut recovery).unwrap();
         assert_eq!(partial.digest(), None);
-        let host = software(output).field.unwrap();
+        let host = software(&output).field.unwrap();
         assert_eq!(host.start, cut);
         assert!(!host.complete && !host.aligned);
     }
