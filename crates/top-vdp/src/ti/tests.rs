@@ -955,3 +955,50 @@ fn flag_pending_from_an_earlier_frame_reads_as_set_at_the_edge() {
     assert_eq!(port(&mut vdp, edge, PortAccess::ReadStatus), Some(FRAME));
     assert_eq!(port(&mut vdp, edge, PortAccess::ReadStatus), Some(31));
 }
+
+// Provisional select conversion (U-5829). Each width ends at the supplied
+// tick. An eight-quarter-dot stretch changes eligibility by exactly two dots.
+#[test]
+fn short_and_stretched_selects_preserve_raster_and_slot_deadlines() {
+    for (width, write, read) in [(8, 150, 218), (16, 90, 158), (18, 75, 143)] {
+        for (access, delay) in [
+            (PortAccess::WriteData(42), write),
+            (PortAccess::ReadData, read),
+        ] {
+            let mut vdp = chip();
+            vdp.config.port.select_to_sample = width;
+            port(&mut vdp, 600, access);
+            assert_eq!(vdp.next_event(), 630);
+            assert_eq!(vdp.state.transfer.unwrap().ready, 600 + delay);
+            TiVdp::validate(&vdp.scalars(), vdp.config()).unwrap();
+            advance(&mut vdp, 600 + delay + 120);
+            assert!(vdp.state.transfer.is_none());
+        }
+    }
+}
+
+#[test]
+fn status_sample_and_release_have_distinct_frame_boundaries() {
+    // At width 8 the last retained age is 5 q. F appears at 11 q,
+    // or 13 q when sampling two quarters ahead of release.
+    for lead in [0, 2] {
+        let seen = 83 + u64::from(lead) * 15 / 2;
+        for (age, returned, retained) in [
+            (37, 0, FRAME),
+            (38, 0, 0),
+            (seen - 1, 0, 0),
+            (seen, FRAME, 0),
+        ] {
+            let mut vdp = chip();
+            vdp.config.port = PortTiming {
+                select_to_sample: 8 - lead,
+                sample_to_release: lead,
+            };
+            let status = port(&mut vdp, FRAME_EDGE + age, PortAccess::ReadStatus).unwrap();
+            assert_eq!(
+                (status & FRAME, vdp.peek_status() & FRAME),
+                (returned, retained)
+            );
+        }
+    }
+}

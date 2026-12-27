@@ -23,8 +23,8 @@ impl Context {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Frame {
-    context: Context,
-    saved: Registers,
+    pub(super) context: Context,
+    pub(super) saved: Registers,
 }
 
 impl Tms9995 {

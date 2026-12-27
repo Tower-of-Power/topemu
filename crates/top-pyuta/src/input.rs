@@ -50,6 +50,25 @@ pub struct Inputs {
 }
 
 impl Inputs {
+    /// Contact levels in ascending port order, E800 through EE00.
+    #[must_use]
+    pub const fn rows(&self) -> [u8; 4] {
+        [self.pads[0], self.functions, self.movement, self.pads[1]]
+    }
+
+    /// Restore the four electrical rows. Bits zero and one are undriven.
+    #[must_use]
+    pub const fn from_rows([one, functions, movement, two]: [u8; 4]) -> Option<Self> {
+        if (one | functions | movement | two) & 3 != 0 {
+            return None;
+        }
+        Some(Self {
+            pads: [one, two],
+            functions,
+            movement,
+        })
+    }
+
     #[must_use]
     pub const fn read(&self, row: Row) -> u8 {
         match row {

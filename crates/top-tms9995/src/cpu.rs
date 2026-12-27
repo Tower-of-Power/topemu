@@ -5,6 +5,8 @@
 mod context;
 mod execute;
 mod serial;
+mod state;
+pub use state::Scalars;
 #[cfg(test)]
 mod tests;
 
@@ -154,6 +156,44 @@ impl Tms9995 {
         self.chip.mid
     }
 
+    /// Pins for the coming clock with HOLD and RESET inactive. Instruction
+    /// dispatch can begin a transfer without an intervening compute clock.
+    /// Preview only that dispatch, without sampling a line or touching a bus.
+    /// Interrupts waking IDLE begin with internal clocks.
+    #[must_use]
+    pub fn next_transfer(&self) -> Option<(crate::Access, crate::Phase)> {
+        let run = if let Run::Start(irq) = self.run {
+            let mut preview = self.clone();
+            preview.dispatch(irq);
+            preview.run
+        } else {
+            self.run
+        };
+        match run {
+            Run::Transfer(t, _) => Some((t.access(), t.phase)),
+            _ => None,
+        }
+    }
+
+    /// The next clock starts a prefetched instruction with these pins.
+    #[must_use]
+    pub const fn starting_instruction(&self) -> bool {
+        matches!(self.run, Run::Start(None))
+    }
+
+    #[must_use]
+    pub const fn automatic_wait(&self) -> bool {
+        self.auto_wait
+    }
+
+    fn dispatch(&mut self, irq: Option<Interrupt>) {
+        if let Some(irq) = irq {
+            self.interrupt(irq);
+        } else {
+            self.start();
+        }
+    }
+
     /// Advance exactly one CLKOUT. The callback runs once, even during
     /// idle and hold. Only [`crate::Phase::Start`] initiates a bus effect.
     /// On [`Cycle::Release`] the returned READY chooses automatic waits.
@@ -186,8 +226,7 @@ impl Tms9995 {
                 };
                 self.interrupt(irq);
             }
-            Run::Start(Some(irq)) => self.interrupt(irq),
-            Run::Start(None) => self.start(),
+            Run::Start(irq) => self.dispatch(irq),
             _ => {}
         }
         if self.current == Boundary::Interrupt(Interrupt::Mid) {

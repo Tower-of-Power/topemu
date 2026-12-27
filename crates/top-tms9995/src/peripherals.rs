@@ -45,7 +45,7 @@ impl Interrupt {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Peripherals {
     ram: [u8; 256],
     pub flags: u16,
@@ -57,7 +57,16 @@ pub(crate) struct Peripherals {
     nmi_serviced: bool,
 }
 
+top_state::pod_struct!(Peripherals {
+    1 => ram: [u8; 256], 2 => flags: u16, 3 => mid: bool, 4 => count: u16,
+    5 => reload: u16, 6 => divider: u8 => 0..4, 7 => int4: bool, 8 => nmi_serviced: bool,
+});
+
 impl Peripherals {
+    pub fn valid(&self) -> bool {
+        self.divider < 4 && self.count <= self.reload && (self.count == 0) == (self.reload == 0)
+    }
+
     pub fn new() -> Self {
         Self {
             ram: [0; 256],

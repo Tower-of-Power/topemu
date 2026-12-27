@@ -39,6 +39,12 @@ impl Firmware {
         Ok(Self(rom))
     }
 
+    /// The original socket contents for the launch identity.
+    #[must_use]
+    pub fn image(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic(bytes: &[u8; FIRMWARE_LEN]) -> Self {
         Self(Arc::new(*bytes))
