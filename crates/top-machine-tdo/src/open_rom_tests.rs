@@ -569,6 +569,7 @@ fn write_volume_label(block: &mut [u8; 2048], vol_blocks: u32, vol_id: &[u8]) {
     put(block, 0x50, vol_blocks);
 }
 
+#[derive(Clone, Copy)]
 struct BootRec {
     subsys: u8,
     kind: u8,
