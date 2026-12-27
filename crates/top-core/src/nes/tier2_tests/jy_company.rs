@@ -156,8 +156,21 @@ fn jy90_prg_modes_outer_blocks_wram_and_multiplier() {
         assert_eq!(board.debug_snapshot().wram, Tier2WramStatus::FixedRom);
     });
     check_snapshot_and_round_trip(&mut sys, &rom, true);
-    // Corrupt irq_flags (last field in NJYC) to pending without enabled.
+}
+
+#[test]
+fn jy_njyc_validation_rejects_out_of_range_fields() {
+    let rom = jy_rom(90, 16, 32, 0, 0);
+    let mut sys = boot(&rom);
+    // Reject invalid NJYC fields: pending without enabled, stray irq_mode bits,
+    // out-of-range mode[1] (including bit 3 on mapper 90), non-default chr_latch
+    // on mapper 90, and prg > 0x7f.
     corrupt_njyc_and_verify_refused(&mut sys, 1, 0x02);
+    corrupt_njyc_and_verify_refused(&mut sys, 1 + 5 * 8, 0x10);
+    let mode1_offset = 1 + 7 * 8 + (7 + 2) + 2;
+    corrupt_njyc_and_verify_refused(&mut sys, mode1_offset, 0x08);
+    corrupt_njyc_and_verify_refused(&mut sys, mode1_offset + 2 + 7 + 1, 0x02);
+    corrupt_njyc_and_verify_refused(&mut sys, JyCompanyState::FILE_LEN - 7, 0x80);
 }
 
 #[test]
@@ -188,6 +201,15 @@ fn jy90_chr_modes_outer_blocks_mirroring_and_chr_ram() {
         // chr_low[0] = 1 -> (1 | 64) * 4 = 260; chr_low[4] = 13 -> (13 | 64) * 4 = 308.
         assert_eq!(chr_page(cart, 0x0000), Some(260));
         assert_eq!(chr_page(cart, 0x1000), Some(308));
+
+        // CHR Mode 2 (2 KiB) and Mode 3 (1 KiB) with 256 KiB block mode ON ($D003 = 0x01, block 1).
+        write(cart, 0xd000, 0x10);
+        // chr_low[0] = 1 -> ((1 & 0x7f) | (1 << 7)) << 1 = 129 * 2 = 258.
+        assert_eq!(chr_page(cart, 0x0000), Some(258));
+        write(cart, 0xd000, 0x18);
+        // chr_low[0] = 1 -> (1 | 256) = 257; chr_low[5] = 16 -> (16 | 256) = 272.
+        assert_eq!(chr_page(cart, 0x0000), Some(257));
+        assert_eq!(chr_page(cart, 0x1400), Some(272));
 
         // CHR Mode 2 (2 KiB) with block mode OFF ($D003.5 = 1): uses full 16-bit reg.
         write(cart, 0xd003, 0x20);
@@ -262,6 +284,18 @@ fn jy209_extended_rom_nametables_ciram_writes_and_chr_latches() {
         assert_eq!(cart.mirroring(), Mirroring::Horizontal);
         assert_eq!(cart.peek_ppu(0x2410, &ciram), 0xe1);
         assert_eq!(cart.peek_ppu(0x2810, &ciram), 0xe2);
+
+        // $D001.3 = 1 with $D000.5 = 0 enables per-quadrant CIRAM-only mirroring (no ROM NT).
+        write(cart, 0xb000, 0x81); // Q0 -> CIRAM page 1 (bit 7 ignored without $D000.5)
+        write(cart, 0xb001, 0x80); // Q1 -> CIRAM page 0
+        write(cart, 0xb002, 0x01); // Q2 -> CIRAM page 1
+        write(cart, 0xb003, 0x00); // Q3 -> CIRAM page 0
+        write(cart, 0xd001, 0x08);
+        assert_eq!(cart.peek_ppu(0x2010, &ciram), 0xe2);
+        assert_eq!(cart.peek_ppu(0x2410, &ciram), 0xe1);
+        assert_eq!(cart.peek_ppu(0x2810, &ciram), 0xe2);
+        assert_eq!(cart.peek_ppu(0x2c10, &ciram), 0xe1);
+        write(cart, 0xd001, 1);
 
         // MMC2-style latch switching on Mapper 209 takes effect AFTER reading $0FE8 / $1FE8.
         assert_eq!(chr_page(cart, 0x0000), Some(4));
@@ -360,8 +394,9 @@ fn jy_irq_all_four_sources_prescaler_xor_and_reset() {
         let cart = &mut m.cart;
 
         // 1) CPU cycle (M2, source 0), 3-bit prescaler, count UP, XOR reload.
+        // Upper prescaler bits (0xA0) must remain intact across 3-bit wraps.
         write(cart, 0xc006, 0x55); // irq_xor = 0x55
-        write(cart, 0xc004, 0x06 ^ 0x55); // prescaler = 6 (upper bits 0, low 3 bits = 6)
+        write(cart, 0xc004, 0xa6 ^ 0x55); // prescaler = 0xA6 (upper 0xA0, low 3 bits = 6)
         write(cart, 0xc005, 0xfe ^ 0x55); // counter = 0xFE
         write(cart, 0xc001, 0x44); // dir=up (01), small 3-bit prescaler (bit 2), source=M2 (0)
         write(cart, 0xc003, 0); // enable IRQ
@@ -372,6 +407,10 @@ fn jy_irq_all_four_sources_prescaler_xor_and_reset() {
         }
         cart.tick_m2(10);
         assert!(cart.irq_asserted());
+        let NesBoard::Tier2(board) = &*cart else {
+            panic!("expected Tier2Board");
+        };
+        assert_eq!(board.debug_snapshot().irq.unwrap().divider, 0xa0);
         // Acknowledge and disable via $C002.
         write(cart, 0xc002, 0);
         assert!(!cart.irq_asserted());

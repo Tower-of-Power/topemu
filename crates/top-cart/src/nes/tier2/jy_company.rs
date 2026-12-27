@@ -58,7 +58,8 @@
 //! $C007        W    FFFFFFFF  IRQ funky-mode register
 //! $D000        W    ERNCCLPB  E=PRG ROM at $6000, R=ROM-only NT, N=extended NT enable,
 //!                             CC=CHR mode (0..3), L=last PRG switchable, PB=PRG mode (0..3)
-//! $D001        W    ......MM  Standard mirroring: 0=V, 1=H, 2=1A, 3=1B
+//! $D001        W    ....X.MM  X=extended CIRAM-only NT on 209 (when $D000.5=0),
+//!                             MM=standard mirroring: 0=V, 1=H, 2=1A, 3=1B
 //! $D002        W    R.......  Extended NT CIRAM select polarity (matches $B000..3 bit 7)
 //! $D003        W    M.DCCHPB  M=CHR reg 2/3 mirror 0/1 in 1K/2K mode, D=disable 256K CHR
 //!                             block mode (0=block mode on), CC=CHR block bits 2..1 (bits 4..3),
@@ -86,19 +87,21 @@
 //!      (`$D000.2 == 0`); `$6000` maps `prg[3] & 0x3F`.
 //!    - Mode `3` (`8 KiB` bit-reversed): identical to Mode `2`, except each
 //!      `prg[i]` passes through 7-bit reversal `(v & 0x7F).reverse_bits() >> 1`
-//!      (reversing bits `6..0` while keeping bit `3` in place, matching \[3]\[4];
-//!      \[1]\[2] omit bit `3` — recorded in `U-3914`).
+//!      (reversing bits `6..0`, matching \[3]\[4]\[5]; \[1]\[2] drop bit `3` —
+//!      recorded in `U-3914`).
 //!    - When `$D000.7 == 0`, `$6000–$7FFF` exposes optional 8 KiB PRG-RAM if
 //!      populated, or CPU open bus otherwise \[4].
 //! 2. **CHR banking, outer blocks, and Mapper 209 latches (`consensus` \[1]\[2]\[3]\[4],
 //!    `U-3914`).**
 //!    - Modes `0..=3` select 8 KiB (`reg[0]`), 4 KiB (`reg[latch[0]]` and
 //!      `reg[latch[1]]`), 2 KiB (`reg[0, 2, 4, 6]`), and 1 KiB (`reg[0..8]`).
-//!    - When `$D003` bit `5` is `0` (power-on default), inner bank registers
-//!      are masked to a 256 KiB window and prefixed with the 3-bit outer block
-//!      `((d003 & 0x18) >> 2) | (d003 & 0x01)` (`0..=7`, up to `2048 KiB`).
-//!      When `$D003` bit `5` is `1`, full 16-bit `(chr_high << 8) | chr_low`
-//!      bank values are used directly \[1]\[2]\[3].
+//!    - When `$D003` bit `5` is `0` (cold zero policy; \[1] starts with block
+//!      mode off, `U-3914`), inner bank registers are masked to a 256 KiB
+//!      window and prefixed with the 3-bit outer block
+//!      `((d003 & 0x18) >> 2) | (d003 & 0x01)` (`0..=7`, up to `2048 KiB`),
+//!      derived from the bit layout in \[5]. When `$D003` bit `5` is `1`, full
+//!      16-bit `(chr_high << 8) | chr_low` bank values are used directly
+//!      \[1]\[2]\[3].
 //!    - When `$D003` bit `7` is `1` and `chr_mode >= 2` (2 KiB or 1 KiB),
 //!      CHR registers `2` and `3` mirror registers `0` and `1` \[1]\[3]
 //!      (`U-3914` records \[4]'s alternate `$D003.7` latch-enable wiring).
@@ -106,11 +109,13 @@
 //!      `$0FD8–$0FDF` set `chr_latch[0] = 0`, `$0FE8–$0FEF` set
 //!      `chr_latch[0] = 2`, `$1FD8–$1FDF` set `chr_latch[1] = 4`, and
 //!      `$1FE8–$1FEF` set `chr_latch[1] = 6` after the read completes (matching
-//!      MMC2/MMC4 latch timing in \[2]\[4]; \[1] latches on address change and
-//!      masks `$2FF8`, `U-3914`). Power-on latches are `[0, 4]`.
+//!      MMC2/MMC4 post-read timing in \[2]\[4]; \[1] latches on address change
+//!      before the read, `U-3914`). Power-on latches are `[0, 4]`.
 //! 3. **Extended and ROM nametables (`consensus` \[1]\[2]\[3]\[4]\[5], `U-3914`).**
-//!    - Active on Mapper `211` always, on Mapper `209` when `$D000.5 == 1`, and
-//!      never on Mapper `90`.
+//!    - Full extended mode (CIRAM or CHR-ROM per quadrant) is active on Mapper
+//!      `211` always, on Mapper `209` when `$D000.5 == 1`, and never on Mapper
+//!      `90`. On Mapper `209` with `$D000.5 == 0` and `$D001.3 == 1`, per-quadrant
+//!      CIRAM selection (`nt_low[q] & 1`) is enabled without ROM nametables \[4]\[5].
 //!    - For each quadrant `q` (`0..=3`), a **PPU read** comes from 1 KiB CHR
 //!      page `(nt_high[q] << 8) | nt_low[q]` when `$D000.6 == 1` or
 //!      `(nt_low[q] & 0x80) != ($D002 & 0x80)`. Otherwise it reads CIRAM page
@@ -144,10 +149,10 @@
 //! # Known unknowns
 //!
 //! - `U-3914` (`docs/unknowns/U-3914-nes-jy-company-asic.md`): `$D003` outer
-//!   PRG/CHR bits and bit-7 meaning, `$5802` adder and `$5000` DIP mask,
-//!   `$C001.3`/`$C007` funky IRQ mode, prescaler down-wrap and disable gating,
-//!   ROM nametable outer-block wrapping, Mapper 209 latch timing, and reset
-//!   behaviour.
+//!   PRG/CHR bits and bit-7 meaning, `$D002.6` CHR-RAM write enable, `$5802`
+//!   adder and `$5000` DIP decode, `$C001.3`/`$C007` funky IRQ mode, prescaler
+//!   down-wrap and disable gating, ROM nametable outer-block wrapping,
+//!   Mapper `209` latch timing, and power-on/reset behaviour.
 //!
 //! # References
 //!
@@ -251,9 +256,10 @@ impl JyCompanyState {
         } else {
             self.chr_latch == [0, 4]
         };
+        let mode1_mask = if mapper == 209 { 0x0b } else { 0x03 };
         self.prg.iter().all(|&bank| bank <= 0x7f)
             && latch_ok
-            && self.mode[1] <= 3
+            && self.mode[1] & !mode1_mask == 0
             && self.mode[2] & !0x80 == 0
             && self.mode[3] & 0x40 == 0
             && self.irq_mode & 0x30 == 0
@@ -279,6 +285,10 @@ impl JyCompanyState {
             209 => self.mode[0] & 0x20 != 0,
             _ => false,
         }
+    }
+
+    const fn extended_ciram(&self, mapper: u16) -> bool {
+        self.extended_nt(mapper) || (mapper == 209 && self.mode[1] & 0x08 != 0)
     }
 
     const fn disable_nt_ram(&self) -> bool {
@@ -454,17 +464,17 @@ impl JyCompanyState {
     }
 
     fn nt_ciram_page(&self, mapper: u16, addr14: u16) -> usize {
-        if self.extended_nt(mapper) {
+        if self.extended_ciram(mapper) {
             let quadrant = usize::from((addr14 >> 10) & 3);
             usize::from(self.nt_low[quadrant] & 1)
         } else {
-            ciram_index(addr14, vh_screen(self.mode[1])) / KIB
+            ciram_index(addr14, vh_screen(self.mode[1] & 3)) / KIB
         }
     }
 
     fn mirroring(&self, mapper: u16) -> Mirroring {
-        if !self.extended_nt(mapper) {
-            return vh_screen(self.mode[1]);
+        if !self.extended_ciram(mapper) {
+            return vh_screen(self.mode[1] & 3);
         }
         match [
             self.nt_low[0] & 1,
@@ -476,7 +486,7 @@ impl JyCompanyState {
             [0, 0, 1, 1] => Mirroring::Horizontal,
             [0, 0, 0, 0] => Mirroring::OneScreenLow,
             [1, 1, 1, 1] => Mirroring::OneScreenHigh,
-            _ => vh_screen(self.mode[1]),
+            _ => vh_screen(self.mode[1] & 3),
         }
     }
 
@@ -666,7 +676,14 @@ impl Tier2Board {
             0xc006 => state.irq_xor = value,
             0xc007 => state.irq_funky = value,
             0xd000 | 0xd004 => state.mode[0] = value,
-            0xd001 | 0xd005 => state.mode[1] = value & 3,
+            0xd001 | 0xd005 => {
+                let mask = if self.config.mapper == 209 {
+                    0x0b
+                } else {
+                    0x03
+                };
+                state.mode[1] = value & mask;
+            }
             0xd002 | 0xd006 => state.mode[2] = value & 0x80,
             0xd003 | 0xd007 => state.mode[3] = value & 0xbf,
             _ => {}
