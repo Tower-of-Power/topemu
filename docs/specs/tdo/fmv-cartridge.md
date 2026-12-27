@@ -198,16 +198,17 @@ Recommendations for the implementation issue, not hardware facts.
    belong in chip crates of their own.
 2. The [U-3741 decision](https://github.com/Tower-of-Power/topemu/issues/903#issuecomment-8010484877)
    sets the boundary at the command interface of section 6. The [standalone chip](../../../crates/top-cl450/src/lib.rs)
-   models command delivery, interrupts, coded input, picture recovery and clock comparison.
-   Program loading, command effects and guest scheduling remain open. The cartridge's program
-   version is still unknown.
+   models command delivery, interrupts, coded input, sequence defaults, picture recovery and
+   clock comparison. The caller applies the sequence part of Reset at an explicit execution
+   event. Program loading, other command effects and guest scheduling remain open. The
+   cartridge's program version is still unknown.
 3. What `top-mpeg1` provides and what the CL450 model adds:
 
 | Topic | `top-mpeg1` | To add for the CL450 |
 |---|---|---|
 | Coded data buffer | 64 KiB, no pacing | Schedule the FIFO and 47,104-byte limit implemented by `top-cl450` |
 | End of a picture | found at the next start code | same data dependency, decode time to be charged |
-| Pictures without a sequence header | dropped | assume the defaults of section 6 |
+| Pictures without a sequence header | accepts an explicit format, otherwise drops them before the first header | the standalone chip supplies the defaults of section 6 |
 | Time stamps | `PictureInfo::stream_offset` | Match NewPacket time stamps to pictures and drive the chip's counter |
 | Reordering | done | one more display delay if the program has one |
 | Pixels | 4:2:0 planes | window, border, conversion to RGB, resampling, dither |
@@ -271,6 +272,9 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
   `official (vendor source)`.
 - CL450 host interface: ready word, command handshake, address increment, interrupt accumulation
   and FIFO status, as unit tests from section 6, tagged `official`.
+- Sequence defaults: decode an I picture without a header after startup, Reset and sequence end.
+  Check that the preceding picture flushes at its own size, the next picture keeps its byte
+  offset and only an actual header contributes interrupt bit 9 (section 6, `official`).
 - Synchronization: early, on time and late pictures against the 3000-count window, with a late P
   picture that must not be skipped, tagged `official`.
 - Decoding: `cargo test -p top-mpeg1` covers the standard. The rounding of the real chip needs a
