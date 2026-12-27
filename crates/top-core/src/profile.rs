@@ -304,19 +304,19 @@ impl FlatSamples {
     /// including when two new components appear back to back.
     #[cold]
     fn boundary(&self, stage: Stage, first: bool) -> Option<TimedLeaf> {
-        let state = &self.0;
-        let time_leaf = first || !state.pending.get();
-        state.pending.set(time_leaf);
+        let sampler = &self.0;
+        let time_leaf = first || !sampler.pending.get();
+        sampler.pending.set(time_leaf);
         if time_leaf {
-            state.remaining.set(0);
+            sampler.remaining.set(0);
         } else {
             // Vary the distance to avoid locking onto a guest loop. A Jaguar
             // field can have hundreds of thousands of component visits.
-            let sequence = state.sequence.get().wrapping_add(0x9e37_79b9);
-            state.sequence.set(sequence);
-            state.remaining.set(512 + (sequence >> 22));
+            let sequence = sampler.sequence.get().wrapping_add(0x9e37_79b9);
+            sampler.sequence.set(sequence);
+            sampler.remaining.set(512 + (sequence >> 22));
         }
-        let boundary = state.callbacks.boundary;
+        let boundary = sampler.callbacks.boundary;
         boundary(Stage::Scheduler, time_leaf);
         time_leaf.then_some(TimedLeaf { boundary, stage })
     }
