@@ -247,7 +247,22 @@ const OPEN_PARAMS: &[Param] = &[
     Param::new(
         "bindings",
         Kind::Any,
-        "MAME digital fields [{port, button, tag, mask, token}]. Zero-based pad bits.",
+        "MAME digital fields [{port, button, tag, mask, token, key?}]. Zero-based pad bits; optional `key` names a keyboard/button binding for input.key.",
+    ),
+    Param::new(
+        "media",
+        Kind::StringMap,
+        "Optional MAME media slots mapping a validated slot name (e.g. cart, flop1, cass, quik) to a file path or softlist item.",
+    ),
+    Param::new(
+        "rotate",
+        Kind::Integer,
+        "Optional MAME frame clockwise rotation in degrees (0, 90, 180, or 270; default 0). Mutually exclusive with upright.",
+    ),
+    Param::new(
+        "upright",
+        Kind::Boolean,
+        "Optional MAME upright orientation transform using screen:orientation() (default false). Mutually exclusive with rotate.",
     ),
     Param::new("cwd", Kind::Text, "Native working directory."),
     Param::new(
@@ -806,9 +821,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "input.key",
-        "Press or release one Odyssey² keyboard key or CX52, ColecoVision or Intellivision keypad key without changing the other held controls.",
+        "Press, release, or tap one Odyssey² keyboard key, CX52/ColecoVision/Intellivision keypad key, or MAME keyboard/digital binding without changing the other held controls.",
         &[
-            Param::new("key", Kind::Text, "Key label, for example 1 or ENTER.").required(),
+            Param::new(
+                "key",
+                Kind::Text,
+                "Key label (e.g. 1 or ENTER), or on MAME a bound `key`, MAME `token`, or RetroPad name.",
+            )
+            .required(),
             Param::new(
                 "pressed",
                 Kind::Boolean,
@@ -818,7 +838,17 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "port",
                 Kind::Integer,
-                "Port, from 0. Use 0 for the keyboard.",
+                "Port, from 0. Use 0 for console keyboards; omit on MAME to match an unambiguous binding across ports.",
+            ),
+            Param::new(
+                "hold_frames",
+                Kind::Integer,
+                "Optional frames (1 to 600) to hold the key before releasing it while keeping other held controls.",
+            ),
+            Param::new(
+                "wait_frames",
+                Kind::Integer,
+                "Optional frames (0 to 10000) to run after releasing a `hold_frames` key tap.",
             ),
         ],
         input::key_input,

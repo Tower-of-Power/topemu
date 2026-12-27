@@ -13,6 +13,13 @@ assert Path("boot.lua").is_file()
 assert sys.argv[sys.argv.index("-pluginspath") + 1] == "."
 assert "-noreadconfig" in sys.argv and "-noautosave" in sys.argv
 assert Path(sys.argv[sys.argv.index("-rompath") + 1]).resolve() != Path.cwd()
+if mode == "media":
+    noread = sys.argv.index("-noreadconfig")
+    cart = sys.argv.index("-cart")
+    flop1 = sys.argv.index("-flop1")
+    assert cart < flop1 < noread
+    assert sys.argv[cart + 1] == "frogger"
+    assert sys.argv[flop1 + 1] == "/roms/frogger.d64"
 # A second seat sharing the working tree would fail here.
 Path("private").touch(exist_ok=False)
 source = open("/dev/fd/3", "rb")
@@ -37,12 +44,20 @@ def stamp():
 
 def grid():
     rate_change = mode == "drift" and edge > 0
+    if mode == "rot90":
+        return struct.pack("<QIII", period, 3, 2, 48000)
     return struct.pack("<QIII", period + int(rate_change), 2, 1, 48000)
 
 
 def hello():
     version = "0.288" if mode == "old" else "0.289"
-    return b"".join(map(text, ("mame", version, "synthetic", mode, ":screen"))) + stamp() + grid()
+    orient = b"\x01" if mode == "rot90" else b"\x00"
+    return (
+        b"".join(map(text, ("mame", version, "synthetic", mode, ":screen")))
+        + stamp()
+        + grid()
+        + orient
+    )
 
 
 def block(size, pair):
@@ -56,7 +71,12 @@ def field(body):
     global edge
     soft, left, right = struct.unpack("<BHH", body)
     edge += 2 if mode == "jump" else 1
-    pixels = struct.pack("<HBBHBB", left, soft, 0, right, edge % 256, 0)
+    if mode == "rot90":
+        pixels = b"".join(
+            struct.pack("<BBBB", i, i + 10, i + 20, 0) for i in range(1, 7)
+        )
+    else:
+        pixels = struct.pack("<HBBHBB", left, soft, 0, right, edge % 256, 0)
     data = stamp() + grid() + pixels
     if mode == "silent" or (mode == "fast" and edge % 2):
         return data + struct.pack("<I", 0)
@@ -81,11 +101,12 @@ while prefix := source.read(4):
     if op == 1:
         if mode == "hangopen":
             time.sleep(60)
-        assert body == (
-            text(":mono") + b"\x00" + text(":mono") + b"\x00\x02"
-            + b"\x00\x02" + text(":SYSTEM") + struct.pack("<I", 1) + text("COIN1")
-            + b"\x01\x08" + text(":P2") + struct.pack("<I", 128) + text("P2_BUTTON1")
-        )
+        if mode != "keyboard":
+            assert body == (
+                text(":mono") + b"\x00" + text(":mono") + b"\x00\x02"
+                + b"\x00\x02" + text(":SYSTEM") + struct.pack("<I", 1) + text("COIN1")
+                + b"\x01\x08" + text(":P2") + struct.pack("<I", 128) + text("P2_BUTTON1")
+            )
         result = hello()
     elif op == 2:
         if mode == "refusal":

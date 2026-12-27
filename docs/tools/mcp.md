@@ -148,14 +148,17 @@ completed [ADR-0079 qualification](../adr/0079-mame-workbench-seat.md).
 | `rompath` | Required absolute path to a single directory. Its resolved path must contain neither `;` nor `$`. |
 | `driver` | Required short name, 1–255 ASCII letters, digits or underscores. |
 | `speakers` | Required array of exactly two objects in left, right order. Each has a speaker `tag` and an integer `channel` from 0 to 255. Repeat a channel for mono. |
-| `bindings` | Optional array of up to 32 digital fields. Defaults to no input. Each object has integer `port` (0 or 1), integer `button` (0–15), input port `tag`, single-bit unsigned 32-bit integer `mask` and exact MAME `token`. Both (port, button) and (tag, mask) must be unique. |
+| `bindings` | Optional array of up to 32 digital fields (`controller`, `misc` or `keyboard`). Defaults to no input. Each object has integer `port` (0 or 1), integer `button` (0–15), input port `tag`, single-bit unsigned 32-bit integer `mask`, exact MAME `token`, and an optional unique-per-port `key` label for `input.key`. Both (port, button) and (tag, mask) must be unique. |
+| `media` | Optional object mapping up to 16 validated MAME media slot names (e.g. `cart`, `flop1`, `cass`, `quik`) to local file paths or softlist item names. Rejects non-media flags, leading `-`, control characters and `..` path traversal. |
+| `rotate` | Optional clockwise frame rotation in degrees: `0`, `90`, `180` or `270` (default `0`, raw driver orientation). Mutually exclusive with `upright`. |
+| `upright` | Optional boolean (default `false`). When `true`, transforms frames to upright using MAME's `screen:orientation()`. Mutually exclusive with `rotate`. |
 | `timeout_ms` | Optional deadline per exchange, 1–600000 milliseconds. Defaults to 30000. |
 | `name`, `keep_open` | Optional unique session alias and boolean. Existing sessions stay open by default. |
 
 Tags begin with `:`. Tags and tokens use 1–255 printable ASCII characters
-without spaces. The two nested object shapes accept only the keys shown.
+without spaces. The nested object shapes accept only the keys shown.
 Process overrides (`args`, `cwd`, `env`), `core`, `bios`, `base_dir`, `options`
-and `a8` are refused. The driver must have one raster or LCD screen at a
+and `a8` are refused. The driver must have one raster, LCD or SVG screen at a
 fixed rate up to 1000 Hz.
 
 With a console or TPB1 session named `ours` open, try these calls in order.
@@ -173,25 +176,32 @@ mem.read           {"session":"ref","cpu":":maincpu","memory":"program","address
 session.close      {"session":"ref"}
 ```
 
-- `session.info` gives the build, screen, bindings and guest preroll origin.
+- `session.info` gives the build, screen, screen/applied orientation, media
+  slots (when configured), bindings and guest preroll origin.
   Frame zero is the first parked callback. Run at least one field for a
   picture. Use `run.step_frames`, `run.step_until` or `run.step` /
   `run.step_device` with `"mode":"field"` and optional `count`. The latter
   two accept no processor or frame limit. `run.status` includes the guest
-  stamp and local field count. `video.*` uses the original raster and
-  `audio.*` captures the 48 kHz stereo samples actually delivered. A field
+  stamp and local field count. `video.*` uses the raw raster by default (or
+  the rotated/upright raster when `rotate` or `upright: true` is configured)
+  and `audio.*` captures the 48 kHz stereo samples actually delivered. A field
   can have zero or several sound blocks.
 - `input.set`, `input.get`, `input.tap` and comparison inputs use pad bits
   0–15 in order `b y select start up down left right a x l r l2 r2 l3 r3`.
-  Unmapped presses are refused. `input.console {"action":"coin1"}` pulses
-  one unambiguous mapped token for one field and restores held levels.
-  `session.reset {"kind":"soft"}` applies on the next field. Reopen for power-on.
+  Unmapped presses are refused. `input.key` presses, releases (`pressed: false`)
+  or taps (`hold_frames`, optional `wait_frames`) one bound MAME key by its
+  binding `key`, `token` or RetroPad name without changing other held controls.
+  `input.console {"action":"coin1"}` pulses one unambiguous mapped token for
+  one field and restores held levels. `session.reset {"kind":"soft"}` applies
+  on the next field. Reopen for power-on.
 - Inspection is read-only at a parked cut. Give a device tag in `cpu`
   (alias `device`) and an exact integer `register` name. For `mem.read`,
   `memory.read` or `cpu.read_memory`, supply `cpu`, an address space name in
   `memory` and a 32-bit `address`. The range (1–4096 bytes, default 16) must
-  lie in an unambiguous named 8-bit RAM share. Reads observe backing bytes.
-  There is no processor probe, command console, expression evaluation or write access.
+  lie in an unambiguous named 8-bit RAM share (including mirrored pure RAM
+  shares whose mirror bits do not overlap any non-RAM handler). Reads observe
+  backing bytes directly. There is no processor probe, command console,
+  expression evaluation or write access.
 - `state.save` and `state.load` offer experimental, same-instance memory
   slots only. A driver may refuse them. Use `restore_best: false` to search
   without checkpoints. If a driver refuses a checkpoint partway through

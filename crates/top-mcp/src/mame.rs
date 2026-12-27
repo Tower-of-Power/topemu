@@ -2,7 +2,7 @@
 //! ADR-0079 headless observation. Only the seat owns the process and MS01.
 //! No debugger expressions, arbitrary arguments, file states or replay evidence.
 
-use std::{path::Path, time::Duration};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use serde_json::{Value, json};
 use top_host_api::{
@@ -10,7 +10,10 @@ use top_host_api::{
     RunControl, RunOutcome, StateContext, StateError, StateSink, StateSource, StopReason, Time,
     VideoOut,
 };
-use top_mame_seat::{Binding, Fault, Launch, MameSession, Speaker, Stamp};
+use top_mame_seat::{
+    Binding, Fault, FrameTransform, Launch, MameSession, Orientation, Rotation, Speaker, Stamp,
+    validate_media,
+};
 
 use crate::{
     AudioChunk, AvSummary, Machine, MachineInfo, Picture, ProbeOperation, Result, ToolError,
@@ -18,10 +21,16 @@ use crate::{
     server::{Output, Session},
 };
 
+struct MameBinding {
+    binding: Binding,
+    key: Option<String>,
+}
+
 pub(crate) struct Mame {
     seat: MameSession,
     driver: String,
-    bindings: Vec<Binding>,
+    media: BTreeMap<String, String>,
+    bindings: Vec<MameBinding>,
     picture: Option<Picture>,
     audio: Audio,
 }
@@ -54,16 +63,85 @@ fn name(value: &Value, key: &str) -> Result<String> {
         .ok_or_else(|| invalid(key))
 }
 
-fn binding(value: &Value) -> Result<Binding> {
-    if value.as_object().is_none_or(|o| o.len() != 5) {
+fn binding(value: &Value) -> Result<MameBinding> {
+    let Some(obj) = value.as_object() else {
+        return Err(invalid("bindings"));
+    };
+    let has_key = obj.contains_key("key");
+    let expected_len = if has_key { 6 } else { 5 };
+    if obj.len() != expected_len {
         return Err(invalid("bindings"));
     }
-    Ok(Binding {
-        port: field(value, "port")?,
-        button: field(value, "button")?,
-        tag: name(value, "tag")?,
-        mask: field(value, "mask")?,
-        token: name(value, "token")?,
+    let key = if has_key {
+        let label = name(value, "key")?;
+        if label.is_empty()
+            || label.len() > 64
+            || label.trim() != label
+            || label.chars().any(char::is_control)
+        {
+            return Err(invalid("bindings"));
+        }
+        Some(label)
+    } else {
+        None
+    };
+    Ok(MameBinding {
+        binding: Binding {
+            port: field(value, "port")?,
+            button: field(value, "button")?,
+            tag: name(value, "tag")?,
+            mask: field(value, "mask")?,
+            token: name(value, "token")?,
+        },
+        key,
+    })
+}
+
+fn media(args: &Args) -> Result<BTreeMap<String, String>> {
+    let Some(value) = args.any("media") else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(obj) = value.as_object() else {
+        return Err(invalid("media"));
+    };
+    let mut out = BTreeMap::new();
+    for (slot, val) in obj {
+        let Some(text) = val.as_str() else {
+            return Err(invalid("media"));
+        };
+        out.insert(slot.clone(), text.to_owned());
+    }
+    validate_media(&out).map_err(|_| invalid("media"))?;
+    Ok(out)
+}
+
+fn transform(args: &Args) -> Result<FrameTransform> {
+    if args.has("rotate") && args.has("upright") {
+        return Err(ToolError::new(
+            "Give at most one of `rotate` and `upright`.",
+        ));
+    }
+    if args.has("rotate") {
+        return match args.int("rotate") {
+            Some(0) => Ok(FrameTransform::Raw),
+            Some(90) => Ok(FrameTransform::Rotate(Rotation::Deg90)),
+            Some(180) => Ok(FrameTransform::Rotate(Rotation::Deg180)),
+            Some(270) => Ok(FrameTransform::Rotate(Rotation::Deg270)),
+            _ => Err(invalid("rotate")),
+        };
+    }
+    if args.flag("upright", false) {
+        Ok(FrameTransform::Upright)
+    } else {
+        Ok(FrameTransform::Raw)
+    }
+}
+
+fn orientation_json(orientation: Orientation) -> Value {
+    json!({
+        "rotation": orientation.rotation.degrees(),
+        "flip_x": orientation.flip_x,
+        "flip_y": orientation.flip_y,
     })
 }
 
@@ -77,7 +155,7 @@ fn speaker(value: &Value) -> Result<Speaker> {
     })
 }
 
-fn launch(path: &Path, args: &Args) -> Result<Launch> {
+fn launch(path: &Path, args: &Args) -> Result<(Launch, Vec<MameBinding>)> {
     if ["args", "cwd", "env", "options", "bios", "base_dir", "a8"]
         .iter()
         .any(|key| args.has(key))
@@ -97,25 +175,43 @@ fn launch(path: &Path, args: &Args) -> Result<Launch> {
     else {
         return Err(invalid("speakers"));
     };
-    let bindings = match args.any("bindings") {
+    let mame_bindings: Vec<MameBinding> = match args.any("bindings") {
         None => Vec::new(),
         Some(Value::Array(rows)) if rows.len() <= 32 => {
             rows.iter().map(binding).collect::<Result<_>>()?
         }
         _ => return Err(invalid("bindings")),
     };
-    Ok(Launch {
+    for (i, row) in mame_bindings.iter().enumerate() {
+        if let Some(label) = row.key.as_deref()
+            && mame_bindings[..i].iter().any(|prev| {
+                prev.binding.port == row.binding.port
+                    && prev
+                        .key
+                        .as_deref()
+                        .is_some_and(|other| other.eq_ignore_ascii_case(label))
+            })
+        {
+            return Err(invalid("bindings"));
+        }
+    }
+    let media = media(args)?;
+    let transform = transform(args)?;
+    let config = Launch {
         executable: path.into(),
         rom_path: rom_path.into(),
         system: text(args, "driver")?.into(),
-        bindings,
+        bindings: mame_bindings.iter().map(|b| b.binding.clone()).collect(),
         speakers: [speaker(left)?, speaker(right)?],
         timeout: Duration::from_millis(args.count("timeout_ms", 30_000, 600_000)?),
+        media,
+        transform,
         // Unknown. MCP never places this instance on a bench or exports an identity.
         media_digest: [0; 32],
         options_digest: [0; 32],
         law_digest: [0; 16],
-    })
+    };
+    Ok((config, mame_bindings))
 }
 
 fn stamp(stamp: Stamp) -> Value {
@@ -143,7 +239,7 @@ pub(crate) fn step(session: &mut Session, args: &Args, count: u64) -> Result<Out
 
 impl Mame {
     pub fn open(path: &Path, args: &Args) -> Result<Self> {
-        let config = launch(path, args)?;
+        let (config, bindings) = launch(path, args)?;
         let seat = MameSession::launch(&config, None).map_err(error)?;
         // Bound conversion from milliseconds to credits, as for TPB1.
         let rate = seat.av_info().fps;
@@ -153,7 +249,8 @@ impl Mame {
         Ok(Self {
             seat,
             driver: config.system,
-            bindings: config.bindings,
+            media: config.media,
+            bindings,
             picture: None,
             audio: Audio::default(),
         })
@@ -174,14 +271,24 @@ impl Mame {
         out["version"] = info.version.as_str().into();
         out["build"] = info.build_id.as_str().into();
         out["screen"] = self.seat.screen().into();
+        out["orientation"] = orientation_json(self.seat.orientation());
+        out["applied_orientation"] = orientation_json(self.seat.applied_orientation());
         out["origin"] = stamp(self.seat.origin());
+        if !self.media.is_empty() {
+            out["media"] = json!(self.media);
+        }
         out["bindings"] = self
             .bindings
             .iter()
-            .map(|b| {
-                json!({
+            .map(|row| {
+                let b = &row.binding;
+                let mut entry = json!({
                     "port":b.port,"button":b.button,"tag":b.tag,"mask":b.mask,"token":b.token,
-                })
+                });
+                if let Some(key) = &row.key {
+                    entry["key"] = key.as_str().into();
+                }
+                entry
             })
             .collect();
     }
@@ -190,14 +297,67 @@ impl Mame {
         let mut matches = self
             .bindings
             .iter()
-            .filter(|b| b.token.eq_ignore_ascii_case(action));
+            .filter(|b| b.binding.token.eq_ignore_ascii_case(action));
         let b = matches.next().ok_or_else(|| invalid("action"))?;
         if matches.next().is_some() {
             return Err(ToolError::new(
                 "Ambiguous MAME token. Use input.tap with a port.",
             ));
         }
-        Ok((b.port.into(), 1 << b.button))
+        Ok((b.binding.port.into(), 1 << b.binding.button))
+    }
+
+    pub fn key(&self, name: &str, port: Option<u32>) -> Result<(u32, u64)> {
+        if name.is_empty() {
+            return Err(invalid("key"));
+        }
+        let matches_port =
+            |row: &MameBinding| port.is_none_or(|p| u32::from(row.binding.port) == p);
+        let pick = |rows: Vec<&MameBinding>| -> Result<Option<(u32, u64)>> {
+            match rows.as_slice() {
+                [] => Ok(None),
+                [only] => Ok(Some((
+                    only.binding.port.into(),
+                    1u64 << only.binding.button,
+                ))),
+                _ => Err(ToolError(format!(
+                    "Ambiguous MAME key `{name}`. Pass `port` or assign distinct `key` names in `bindings`."
+                ))),
+            }
+        };
+        if let Some(found) = pick(
+            self.bindings
+                .iter()
+                .filter(|row| {
+                    matches_port(row)
+                        && row
+                            .key
+                            .as_deref()
+                            .is_some_and(|k| k.eq_ignore_ascii_case(name))
+                })
+                .collect(),
+        )? {
+            return Ok(found);
+        }
+        if let Some(found) = pick(
+            self.bindings
+                .iter()
+                .filter(|row| matches_port(row) && row.binding.token.eq_ignore_ascii_case(name))
+                .collect(),
+        )? {
+            return Ok(found);
+        }
+        if let Some(pad_idx) = crate::input::pad_button_index(name)
+            && let Some(found) = pick(
+                self.bindings
+                    .iter()
+                    .filter(|row| matches_port(row) && usize::from(row.binding.button) == pad_idx)
+                    .collect(),
+            )?
+        {
+            return Ok(found);
+        }
+        Err(ToolError(format!("No MAME key binding named `{name}`.")))
     }
 
     pub fn register(&mut self, args: &Args) -> Result<Value> {
@@ -314,7 +474,7 @@ impl Machine for Mame {
         let (RunOutcome::FrameDone, VideoOut::Software(frame)) = (outcome, output.video) else {
             return Err(error(self.seat.fault().unwrap_or(Fault::BadCut)));
         };
-        // Tight little-endian XRGB8888. Keep the driver's original orientation.
+        // Tight little-endian XRGB8888, after any configured orientation transform.
         self.picture = Some(Picture {
             width: frame.width,
             height: frame.height,

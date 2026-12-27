@@ -64,12 +64,41 @@ fn explicit_trust_and_strict_schema_before_replacing_a_session() {
         ("claim", json!("Hardcore")),
         ("system", json!("native")),
         ("system", json!("md")),
+        ("media", json!({"video": "opengl"})),
+        ("media", json!({"-cart": "frogger"})),
+        ("media", json!({"cart": "-console"})),
+        ("media", json!({"cart": "../escape.bin"})),
+        ("media", json!({"cart": "bad\0name"})),
+        ("rotate", json!(45)),
+        ("rotate", json!(360)),
     ] {
         let mut args = launch("slow");
         args["keep_open"] = false.into();
         args[key] = bad;
         assert!(call(&mut s, "session.open", args).is_err(), "{key}");
     }
+    let mut both = launch("slow");
+    both["rotate"] = json!(90);
+    both["upright"] = json!(true);
+    assert!(call(&mut s, "session.open", both).is_err());
+    for key in ["media", "rotate", "upright"] {
+        let mut non_mame = json!({"path":"ng", "keep_open":true});
+        non_mame[key] = match key {
+            "media" => json!({"cart": "frogger"}),
+            "rotate" => json!(90),
+            _ => json!(true),
+        };
+        assert!(call(&mut s, "session.open", non_mame).is_err(), "{key}");
+    }
+    let mut extra_binding = launch("slow");
+    extra_binding["bindings"][0]["extra"] = json!(1);
+    assert!(call(&mut s, "session.open", extra_binding).is_err());
+    let mut dup_key = launch("slow");
+    dup_key["bindings"] = json!([
+        {"port":0,"button":0,"tag":":A","mask":1,"token":"KEYBOARD","key":"1"},
+        {"port":0,"button":1,"tag":":A","mask":2,"token":"KEYBOARD","key":"1"}
+    ]);
+    assert!(call(&mut s, "session.open", dup_key).is_err());
     let mut args = launch("slow");
     args["bindings"][1]["button"] = json!(256);
     assert!(call(&mut s, "session.open", args).is_err());
@@ -334,4 +363,170 @@ fn lua_bootstrap_inspection_and_unsupported_checkpoints_fail_closed() {
     assert_eq!(found["start_frame"], 1);
     assert_eq!(found["frames_searched"], 2);
     assert_eq!(found["restored_frame"], Value::Null);
+}
+
+#[test]
+fn media_keyboard_and_rotation_work_over_mcp() {
+    let mut s = server();
+
+    // 1. Validated media slots pass cleanly and appear in session metadata.
+    let mut media_args = launch("media");
+    media_args["name"] = "home".into();
+    media_args["media"] = json!({"cart": "frogger", "flop1": "/roms/frogger.d64"});
+    let opened = call(&mut s, "session.open", media_args).unwrap();
+    assert_eq!(
+        opened["media"],
+        json!({"cart": "frogger", "flop1": "/roms/frogger.d64"})
+    );
+
+    // 2. input.key presses, releases, and taps MAME keyboard bindings without disturbing other keys.
+    let mut kbd_args = launch("keyboard");
+    kbd_args["name"] = "kbd".into();
+    kbd_args["bindings"] = json!([
+        {"port":0,"button":0,"tag":":ROW0","mask":1,"token":"KEYBOARD","key":"1"},
+        {"port":0,"button":1,"tag":":ROW0","mask":2,"token":"KEYBOARD","key":"ENTER"},
+        {"port":1,"button":4,"tag":":ROW1","mask":16,"token":"KEYBOARD","key":"SPACE"}
+    ]);
+    let kbd_opened = call(&mut s, "session.open", kbd_args).unwrap();
+    assert_eq!(kbd_opened["bindings"][0]["key"], "1");
+    call(&mut s, "input.key", json!({"key": "1", "pressed": true})).unwrap();
+    call(
+        &mut s,
+        "input.key",
+        json!({"key": "enter", "pressed": true}),
+    )
+    .unwrap();
+    let pads = call(&mut s, "input.get", json!({})).unwrap();
+    assert_eq!(pads["pads"][0]["mask"], 3);
+    call(&mut s, "input.key", json!({"key": "1", "pressed": false})).unwrap();
+    let pads = call(&mut s, "input.get", json!({})).unwrap();
+    assert_eq!(pads["pads"][0]["mask"], 2);
+    let tapped = call(
+        &mut s,
+        "input.key",
+        json!({"key": "space", "hold_frames": 2, "wait_frames": 1}),
+    )
+    .unwrap();
+    assert_eq!(tapped["port"], 1);
+    assert_eq!(tapped["frames"], 3);
+    assert_eq!(tapped["pressed"], false);
+    assert_eq!(tapped["canonical"], false);
+    let pads = call(&mut s, "input.get", json!({})).unwrap();
+    assert_eq!(pads["pads"][0]["mask"], 2);
+    assert_eq!(pads["pads"][1]["mask"], 0);
+    // Ambiguous token, unknown key, and invalid hold/wait combinations fail cleanly.
+    assert!(call(&mut s, "input.key", json!({"key": "KEYBOARD"})).is_err());
+    assert!(call(&mut s, "input.key", json!({"key": "UNKNOWN"})).is_err());
+    assert!(
+        call(
+            &mut s,
+            "input.key",
+            json!({"key": "1", "pressed": false, "hold_frames": 1})
+        )
+        .is_err()
+    );
+    assert!(call(&mut s, "input.key", json!({"key": "1", "wait_frames": 1})).is_err());
+
+    // 3. Raw default vs upright vs explicit rotate on a 3x2 rot90 screen.
+    let mut raw_args = launch("rot90");
+    raw_args["name"] = "raw".into();
+    let raw = call(&mut s, "session.open", raw_args).unwrap();
+    assert_eq!(raw["av"]["width"], 3);
+    assert_eq!(raw["av"]["height"], 2);
+    assert_eq!(raw["orientation"]["rotation"], 90);
+    assert_eq!(raw["applied_orientation"]["rotation"], 0);
+    call(&mut s, "run.step_frames", json!({"session": "raw"})).unwrap();
+
+    let mut up_args = launch("rot90");
+    up_args["name"] = "up".into();
+    up_args["upright"] = true.into();
+    let up = call(&mut s, "session.open", up_args).unwrap();
+    assert_eq!(up["av"]["width"], 2);
+    assert_eq!(up["av"]["height"], 3);
+    assert_eq!(up["orientation"]["rotation"], 90);
+    assert_eq!(up["applied_orientation"]["rotation"], 90);
+    call(&mut s, "run.step_frames", json!({"session": "up"})).unwrap();
+
+    let mut r270_args = launch("rot90");
+    r270_args["name"] = "r270".into();
+    r270_args["rotate"] = 270.into();
+    let r270 = call(&mut s, "session.open", r270_args).unwrap();
+    assert_eq!(r270["av"]["width"], 2);
+    assert_eq!(r270["av"]["height"], 3);
+    assert_eq!(r270["applied_orientation"]["rotation"], 270);
+    call(&mut s, "run.step_frames", json!({"session": "r270"})).unwrap();
+
+    // Pixel (0,0) in XRGB8888 [b, g, r, 0] -> RGB [r, g, b]:
+    // raw(0,0) = pixel 1 -> [21, 11, 1]
+    // up(0,0)  = pixel 4 -> [24, 14, 4]
+    // r270(0,0)= pixel 3 -> [23, 13, 3]
+    let cmp_raw_up = call(
+        &mut s,
+        "compare.pixel",
+        json!({"a": "raw", "b": "up", "x": 0, "y": 0}),
+    )
+    .unwrap();
+    assert_eq!(cmp_raw_up["a"], json!([21, 11, 1]));
+    assert_eq!(cmp_raw_up["b"], json!([24, 14, 4]));
+    let cmp_up_r270 = call(
+        &mut s,
+        "compare.pixel",
+        json!({"a": "up", "b": "r270", "x": 0, "y": 0}),
+    )
+    .unwrap();
+    assert_eq!(cmp_up_r270["a"], json!([24, 14, 4]));
+    assert_eq!(cmp_up_r270["b"], json!([23, 13, 3]));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lua_bootstrap_mirrored_ram_keyboard_and_svg_work_over_mcp() {
+    let mut s = server();
+    let mut args = launch("synthetic");
+    args["path"] = json!(Path::new(args["rompath"].as_str().unwrap()).join("machine.lua"));
+    args["bindings"] = json!([
+        {"port":0,"button":0,"tag":":KBD1","mask":4,"token":"KEYBOARD","key":"1"},
+        {"port":1,"button":1,"tag":":KBD2","mask":8,"token":"KEYBOARD","key":"ENTER"}
+    ]);
+    call(&mut s, "session.open", args).unwrap();
+    let mirrored = call(
+        &mut s,
+        "mem.read",
+        json!({"cpu":":cpu","memory":"mirrored","address":"0x8008","length":4}),
+    )
+    .unwrap();
+    assert_eq!(mirrored["bytes"], json!([240, 241, 242, 243]));
+    let wrapped = call(
+        &mut s,
+        "mem.read",
+        json!({"cpu":":cpu","memory":"mirrored","address":"0x4002","length":4}),
+    )
+    .unwrap();
+    assert_eq!(wrapped["bytes"], json!([30, 40, 10, 20]));
+    assert!(
+        call(
+            &mut s,
+            "mem.read",
+            json!({"cpu":":cpu","memory":"mirrored","address":"0xd100","length":2})
+        )
+        .is_err()
+    );
+    call(&mut s, "input.key", json!({"key":"1","pressed":true})).unwrap();
+    call(&mut s, "input.key", json!({"key":"ENTER","hold_frames":1})).unwrap();
+
+    let mut svg = launch("svg");
+    svg["name"] = "vfd".into();
+    svg["path"] = json!(Path::new(svg["rompath"].as_str().unwrap()).join("machine.lua"));
+    let opened = call(&mut s, "session.open", svg).unwrap();
+    assert_eq!(opened["av"]["width"], 4);
+    assert_eq!(opened["av"]["height"], 2);
+    call(&mut s, "run.step_frames", json!({"session":"vfd"})).unwrap();
+    let shot = call(
+        &mut s,
+        "video.screenshot",
+        json!({"session":"vfd","inline":false}),
+    )
+    .unwrap();
+    assert_eq!(shot["width"], 4);
+    assert_eq!(shot["height"], 2);
 }

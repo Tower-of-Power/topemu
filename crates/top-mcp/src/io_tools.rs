@@ -90,9 +90,11 @@ fn open_machine(
         }
         return Mame::open(path, args).map(Box::new).map(Backend::Mame);
     }
-    if ["driver", "rompath", "speakers", "bindings"]
-        .iter()
-        .any(|key| args.has(key))
+    if [
+        "driver", "rompath", "speakers", "bindings", "media", "rotate", "upright",
+    ]
+    .iter()
+    .any(|key| args.has(key))
     {
         return Err(ToolError::new("MAME arguments require system mame."));
     }

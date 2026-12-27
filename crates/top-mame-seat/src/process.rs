@@ -3,9 +3,11 @@
 //! the pipes, so the same deadline covers a full pipe and a silent child.
 
 use std::{
+    collections::BTreeMap,
+    ffi::OsString,
     fs,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -13,6 +15,169 @@ use std::{
 };
 
 use crate::{Fault, Launch, wire};
+
+const MAX_MEDIA_SLOTS: usize = 16;
+const MAX_MEDIA_VALUE_LEN: usize = 4096;
+
+/// Standard MAME image device slot stems (brief and full instance names).
+/// Disjoint from all MAME global CLI options so `media` cannot smuggle
+/// arbitrary command-line overrides (ADR-0079).
+const MEDIA_SLOT_STEMS: &[&str] = &[
+    "bitb",
+    "bitbanger",
+    "cart",
+    "cartridge",
+    "cass",
+    "cassette",
+    "cdrm",
+    "cdrom",
+    "cyln",
+    "cylinder",
+    "dump",
+    "flop",
+    "floppydisk",
+    "hard",
+    "harddisk",
+    "magt",
+    "magtape",
+    "memc",
+    "memcard",
+    "midiin",
+    "midiout",
+    "min",
+    "mout",
+    "parl",
+    "parallel",
+    "pcrd",
+    "punchcard",
+    "prin",
+    "printout",
+    "ptap",
+    "punchtape",
+    "quik",
+    "quickload",
+    "rom",
+    "romimage",
+    "sasi",
+    "sasihd",
+    "serl",
+    "serial",
+    "snapshot",
+];
+
+const FIXED_FLAGS: &[&str] = &[
+    "-noreadconfig",
+    "-noautosave",
+    "-skip_gameinfo",
+    "-nothrottle",
+    "-noautoframeskip",
+    "-frameskip",
+    "0",
+    "-video",
+    "none",
+    "-sound",
+    "none",
+    "-samplerate",
+    "48000",
+    "-plugins",
+    "-pluginspath",
+    ".",
+    "-inipath",
+    ".",
+    "-homepath",
+    ".",
+    "-cfg_directory",
+    "cfg",
+    "-nvram_directory",
+    "nvram",
+    "-input_directory",
+    "inp",
+    "-state_directory",
+    "sta",
+    "-snapshot_directory",
+    "snap",
+    "-diff_directory",
+    "diff",
+    "-keyboardprovider",
+    "none",
+    "-joystickprovider",
+    "none",
+    "-mouseprovider",
+    "none",
+    "-lightgunprovider",
+    "none",
+];
+
+fn valid_media_slot(slot: &str) -> bool {
+    if slot.is_empty()
+        || !slot
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    {
+        return false;
+    }
+    let split = slot
+        .bytes()
+        .position(|b| b.is_ascii_digit())
+        .unwrap_or(slot.len());
+    let (stem, suffix) = slot.split_at(split);
+    if !MEDIA_SLOT_STEMS.contains(&stem) {
+        return false;
+    }
+    if suffix.is_empty() {
+        return true;
+    }
+    suffix.len() <= 2 && suffix.bytes().all(|b| b.is_ascii_digit()) && !suffix.starts_with('0')
+}
+
+fn valid_media_value(value: &str) -> bool {
+    if value.is_empty()
+        || value.len() > MAX_MEDIA_VALUE_LEN
+        || value.trim() != value
+        || value.starts_with('-')
+        || value.starts_with('.')
+        || value.contains('\\')
+        || value.chars().any(char::is_control)
+    {
+        return false;
+    }
+    !Path::new(value)
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+}
+
+/// Validate a map of MAME media slots (`cart`, `flop1`, `cass`, `quik`, ...)
+/// to local file paths or softlist item names.
+///
+/// # Errors
+/// Returns [`Fault::Configuration`] if any slot name is not an allowed MAME
+/// media slot or any value could inject a CLI flag, control character or
+/// parent-directory traversal.
+pub fn validate_media(media: &BTreeMap<String, String>) -> Result<(), Fault> {
+    if media.len() > MAX_MEDIA_SLOTS {
+        return Err(Fault::Configuration);
+    }
+    for (slot, value) in media {
+        if !valid_media_slot(slot) || !valid_media_value(value) {
+            return Err(Fault::Configuration);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn command_args(launch: &Launch, roms: &Path) -> Result<Vec<OsString>, Fault> {
+    validate_media(&launch.media)?;
+    let mut args = Vec::with_capacity(3 + launch.media.len() * 2 + FIXED_FLAGS.len());
+    args.push(OsString::from(&launch.system));
+    args.push(OsString::from("-rompath"));
+    args.push(roms.as_os_str().to_owned());
+    for (slot, value) in &launch.media {
+        args.push(OsString::from(format!("-{slot}")));
+        args.push(OsString::from(value));
+    }
+    args.extend(FIXED_FLAGS.iter().map(OsString::from));
+    Ok(args)
+}
 
 struct PrivateDir(PathBuf);
 
@@ -63,6 +228,7 @@ impl Peer {
         if !roms.is_dir() || roms.to_string_lossy().contains([';', '$']) {
             return Err(Fault::Configuration);
         }
+        let args = command_args(launch, &roms)?;
         // Move the pipes to inherited descriptors before MAME starts. Its
         // own stdio (including hard-reset summaries) cannot reach MS01.
         // The script is constant. Paths and flags are separate arguments,
@@ -75,51 +241,7 @@ impl Peer {
             ])
             .arg(launch.executable.canonicalize()?)
             .current_dir(&directory.0)
-            .arg(&launch.system)
-            .arg("-rompath")
-            .arg(roms)
-            .args([
-                "-noreadconfig",
-                "-noautosave",
-                "-skip_gameinfo",
-                "-nothrottle",
-                "-noautoframeskip",
-                "-frameskip",
-                "0",
-                "-video",
-                "none",
-                "-sound",
-                "none",
-                "-samplerate",
-                "48000",
-                "-plugins",
-                "-pluginspath",
-                ".",
-                "-inipath",
-                ".",
-                "-homepath",
-                ".",
-                "-cfg_directory",
-                "cfg",
-                "-nvram_directory",
-                "nvram",
-                "-input_directory",
-                "inp",
-                "-state_directory",
-                "sta",
-                "-snapshot_directory",
-                "snap",
-                "-diff_directory",
-                "diff",
-                "-keyboardprovider",
-                "none",
-                "-joystickprovider",
-                "none",
-                "-mouseprovider",
-                "none",
-                "-lightgunprovider",
-                "none",
-            ])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -246,5 +368,139 @@ fn transfer(
         }
         1 if len == 0 => Err(Fault::Unavailable),
         _ => Err(Fault::Protocol),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FrameTransform, Speaker};
+
+    fn sample_launch(media: BTreeMap<String, String>) -> Launch {
+        let mono = Speaker {
+            tag: ":mono".into(),
+            channel: 0,
+        };
+        Launch {
+            executable: PathBuf::from("/usr/bin/mame"),
+            rom_path: PathBuf::from("/roms"),
+            system: "c64".into(),
+            media_digest: [0; 32],
+            options_digest: [0; 32],
+            law_digest: [0; 16],
+            bindings: Vec::new(),
+            speakers: [mono.clone(), mono],
+            timeout: Duration::from_secs(5),
+            media,
+            transform: FrameTransform::Raw,
+        }
+    }
+
+    #[test]
+    fn media_validation_accepts_standard_slots_and_safe_values() {
+        let mut media = BTreeMap::new();
+        media.insert("cart".into(), "/roms/ti99/frogger.rpk".into());
+        media.insert("flop1".into(), "sys603.zip/system tools.img".into());
+        media.insert("cass".into(), "frogger".into());
+        media.insert("quik".into(), "c64_quik:frogger".into());
+        media.insert("flop12".into(), "/roms/Frogger (1983).d64".into());
+        assert_eq!(validate_media(&media), Ok(()));
+    }
+
+    #[test]
+    fn media_validation_rejects_cli_flags_and_unsafe_slots() {
+        for bad_slot in [
+            "",
+            "-cart",
+            "--cart",
+            "video",
+            "sound",
+            "autoboot_script",
+            "plugins",
+            "pluginspath",
+            "rompath",
+            "readconfig",
+            "debug",
+            "console",
+            "bios",
+            "cart0",
+            "cart01",
+            "cart100",
+            "cart1a",
+            "CART",
+            "cart_1",
+            "flop 1",
+        ] {
+            let mut media = BTreeMap::new();
+            media.insert(bad_slot.into(), "frogger".into());
+            assert_eq!(
+                validate_media(&media),
+                Err(Fault::Configuration),
+                "{bad_slot}"
+            );
+        }
+    }
+
+    #[test]
+    fn media_validation_rejects_flag_injection_control_chars_and_traversal() {
+        for bad_value in [
+            "",
+            "   ",
+            " frogger",
+            "frogger ",
+            "-video",
+            "--help",
+            ".",
+            "..",
+            "./frogger.d64",
+            "../frogger.d64",
+            "/roms/../etc/passwd",
+            "a/../b",
+            "a\\b.d64",
+            "frogger\0.d64",
+            "frogger\n-video",
+            "frogger\r",
+            &"x".repeat(MAX_MEDIA_VALUE_LEN + 1),
+        ] {
+            let mut media = BTreeMap::new();
+            media.insert("cart".into(), bad_value.into());
+            assert_eq!(
+                validate_media(&media),
+                Err(Fault::Configuration),
+                "{bad_value:?}"
+            );
+        }
+        let mut too_many = BTreeMap::new();
+        for i in 1..=17 {
+            too_many.insert(format!("flop{i}"), format!("disk{i}.d64"));
+        }
+        assert_eq!(validate_media(&too_many), Err(Fault::Configuration));
+    }
+
+    #[test]
+    fn command_args_places_media_deterministically_before_fixed_flags() {
+        let mut media = BTreeMap::new();
+        media.insert("flop1".into(), "/roms/frogger.d64".into());
+        media.insert("cart".into(), "frogger".into());
+        let launch = sample_launch(media);
+        let args = command_args(&launch, Path::new("/roms")).unwrap();
+        let strings: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            &strings[..7],
+            &[
+                "c64",
+                "-rompath",
+                "/roms",
+                "-cart",
+                "frogger",
+                "-flop1",
+                "/roms/frogger.d64",
+            ]
+        );
+        assert_eq!(strings[7], "-noreadconfig");
+        assert!(strings.ends_with(&["-lightgunprovider".into(), "none".into()]));
     }
 }

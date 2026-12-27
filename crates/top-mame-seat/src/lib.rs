@@ -10,13 +10,16 @@ mod session;
 mod state;
 mod wire;
 
-use std::{hash::RandomState, io, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, hash::RandomState, io, path::PathBuf, time::Duration};
 
 use top_host_api::{IntegrityClaim, PortDevice};
 use top_workbench::SeatIdentity;
 
 use process::Peer;
-pub use wire::{GuestTime, SpeakerBlock, Stamp};
+pub use process::validate_media;
+pub use wire::{
+    FrameTransform, GuestTime, Orientation, Rotation, SpeakerBlock, Stamp, transform_xrgb8888,
+};
 use wire::{Hello, Position, Reader};
 
 /// Exact plugin bytes installed in each private working directory. A live
@@ -57,6 +60,11 @@ pub struct Launch {
     /// Left then right. Select the same channel twice for mono.
     pub speakers: [Speaker; 2],
     pub timeout: Duration,
+    /// Optional validated MAME media slots (e.g. `cart`, `flop1`, `cass`,
+    /// `quik`) mapped to local file paths or softlist item names.
+    pub media: BTreeMap<String, String>,
+    /// Optional host-side frame orientation transform (raw by default).
+    pub transform: FrameTransform,
 }
 
 impl Launch {
@@ -107,6 +115,7 @@ impl Inputs {
 pub struct MameSession {
     peer: Peer,
     hello: Hello,
+    applied: Orientation,
     identity: SeatIdentity,
     position: Position,
     devices: [PortDevice; 1],
@@ -136,6 +145,7 @@ impl MameSession {
             .exchange(wire::OPEN, 0, &config, 2048)
             .inspect_err(|_| peer.retire())?;
         let hello = wire::hello(&reply, &launch.system)?;
+        let applied = launch.transform.resolve(hello.orientation);
         let identity = SeatIdentity {
             system: format!("mame:{}", launch.system),
             media: launch.media_digest,
@@ -146,6 +156,7 @@ impl MameSession {
             peer,
             position: Position::initial(hello.origin),
             hello,
+            applied,
             identity,
             devices: [PortDevice {
                 id: 1,
@@ -194,6 +205,18 @@ impl MameSession {
         &self.hello.screen
     }
 
+    /// Screen orientation reported by MAME (`screen:orientation()`).
+    #[must_use]
+    pub const fn orientation(&self) -> Orientation {
+        self.hello.orientation
+    }
+
+    /// Orientation transform applied to outgoing `XRGB8888` rasters.
+    #[must_use]
+    pub const fn applied_orientation(&self) -> Orientation {
+        self.applied
+    }
+
     /// Unclipped observations from the last successful field, even when
     /// playback was disabled.
     #[must_use]
@@ -218,6 +241,7 @@ impl MameSession {
         if hello.info != self.hello.info
             || hello.screen != self.hello.screen
             || hello.grid != self.hello.grid
+            || hello.orientation != self.hello.orientation
         {
             return Err(Fault::Configuration);
         }
