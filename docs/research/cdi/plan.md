@@ -162,7 +162,7 @@ says otherwise. 96 tickets.
 | E3 | ADPCM vectors computed from the Green Book equations (written, `top-xa-adpcm`) | S | E1 |
 | E4 | `top-cdic` skeleton: buffers, register file, state | S | A4 |
 | E5 | Drive model: seek, spin, read at 75 Hz through `top-disc` | M | B1, E4 |
-| E6 | Sector filter on file and channel masks; buffer selection | M | E5 |
+| E6 | Sector filter on file and channel masks; buffer selection (written, `top-cdic`, including the live command during playback) | M | E5 |
 | E7 | Commands: read, seek, stop, table of contents, CD-DA play | L | E6 |
 | E8 | Interrupts and the DMA request to the processor | M | E7, C15 |
 | E9 | Audio sector routing to the ADPCM decoder; sound maps from memory | M | E7, E1 |

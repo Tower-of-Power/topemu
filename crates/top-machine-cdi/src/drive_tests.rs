@@ -233,6 +233,79 @@ fn a_data_read_brings_the_sectors_of_the_disc() {
 }
 
 #[test]
+fn a_channel_write_on_the_sector_edge_applies_to_the_following_sector() {
+    // CDIC quirk 5 (single source) and the board's device-before-bus order.
+    let disc = disc(0x5a, 2, 0);
+    for lead in [0, CLOCK] {
+        let mut board = settled(HZ50);
+        board.load_discs(set(&[&disc]));
+        let setup = [
+            write(CDIC + 0x3c06, 0x0100),
+            write(CDIC + 0x3c02, 0x0002),
+            write(CDIC + 0x3c00, command::READ_MODE_2.into()),
+            write(CDIC + 0x3c0a, 0),
+            write(CDIC + 0x3ffe, 0xc000),
+        ];
+        let edge = FIRST * SECTOR;
+        let from = edge - lead - 4 * CLOCK;
+        script(&mut board, LINE, from, &setup, &mut Seen::default());
+        let select = [write_byte(CDIC + 0x3c0b, 1)];
+        let after = edge + CLOCK;
+        let done = script(&mut board, from, after, &select, &mut Seen::default());
+        assert_eq!(done[0].end, edge - lead);
+        assert_eq!(board.cdic.interrupt(), lead != 0);
+        let next = edge + SECTOR;
+        script(&mut board, after, next + 1, &[], &mut Seen::default());
+        assert!(board.cdic.interrupt());
+        // The first accepted sector takes buffer 1. Its frame byte says
+        // whether it was the first or the second frame of the read.
+        let first = if lead == 0 { 0x0102 } else { 0x0002 };
+        assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + 2), first);
+        let other = if lead == 0 { 0 } else { 0x0102 };
+        assert_eq!(board.cdic.memory_word(DATA_BUFFER_0 + 2), other);
+    }
+}
+
+#[test]
+fn a_saved_update_keeps_the_mode_two_read_and_plays_from_the_data_buffer() {
+    // CDIC quirk 6 (single source). The program changes CMD after the
+    // read starts, before the first sector. Save just before delivery.
+    let disc = changed(&disc(0, 1, 0), |sector| {
+        sector.raw[16..24].copy_from_slice(&[1, 0, 0x64, 1, 1, 0, 0x64, 1]);
+        sector.raw[24..].fill(0);
+        sector.raw[24..40].fill(0x0c);
+        sector.raw[40..152].fill(0x21);
+        mode2::seal_form2(&mut sector.raw);
+    });
+    let rom = Asm::default()
+        .move_word(0x0100, CDIC + 0x3c06)
+        .move_long(0x0002_0000, CDIC + 0x3c02)
+        .move_word(command::READ_MODE_2.into(), CDIC + 0x3c00)
+        .move_word(0xc000, CDIC + 0x3ffe)
+        .move_word(command::UPDATE.into(), CDIC + 0x3c00)
+        .move_word(0xc000, CDIC + 0x3ffe)
+        .words(&[0x4e72, 0x2700])
+        .rom();
+    let boot = |id| player(id, rom.clone(), set(&[&disc]));
+    let mut source = boot(1);
+    let edge = FIRST * SECTOR;
+    run_to(&mut source, edge);
+    let mut restored = boot(2);
+    assert!(load_file(&mut restored, &save_file(&source)));
+    for machine in [&mut source, &mut restored] {
+        run_to(machine, edge + 1);
+        let board = machine.machine().board();
+        assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING | DBUF_BUFFER);
+        assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + 10), 0x6401);
+        assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + Q), 0x41);
+        assert_eq!((board.wires.ipl.level, board.wires.ipl.since), (4, edge));
+        assert_eq!(board.sound.state.frames, 2016);
+        assert_eq!(&board.sound.samples.bytes()[..4], &[1, 0, 2, 0]);
+    }
+    assert_eq!(hash(&mut restored), hash(&mut source));
+}
+
+#[test]
 fn an_audio_frame_reaches_the_chip_as_words() {
     let disc = disc(0, 2, 4);
     let mut player = player(1, reads(command::PLAY_CDDA, PROGRAM + 2), set(&[&disc]));
