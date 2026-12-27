@@ -15,6 +15,7 @@
 //! 162.0   2 MiB, 32 KiB banks   8 KiB RAM, auto 4 KiB  header     8 KiB, one bank
 //! 163.0   2 MiB, 32 KiB banks   8 KiB RAM, auto 4 KiB  header     8 KiB, one bank
 //! 178.0   8 MiB, 16/32 KiB      8 KiB RAM              register   up to 32 KiB, 8 KiB banks
+//! 178.1   8 MiB, 16/32 KiB      8 KiB RAM              register   none (IR sensor at $5000/$6000)
 //! 551.0   8 MiB, 16/32 KiB      ROM, 8 KiB banks       header     8 KiB, one bank
 //! ```
 //!
@@ -84,8 +85,10 @@
 //! # Known unknowns
 //!
 //! - `U-3478`: the address decode of mappers `178` and `551`.
-//! - Submapper `1` of mapper `163` (ADPCM) and submappers `1` to `3` of mapper
-//!   `178` (infrared sensor, speech chip, solder pads) are refused.
+//! - Submapper `1` of mapper `163` (ADPCM) and submappers `2` to `3` of mapper
+//!   `178` (speech chip, solder pads) are refused. Submapper `1` of mapper `178`
+//!   mounts with its `$6000-$7FFF` IR IRQ enable latch (bit 7, set at power-on)
+//!   and `$5000-$5FFF` bit-0 sensor readback held idle (`0`, `U-3913`).
 //!
 //! # References
 //!
@@ -113,15 +116,21 @@ const PPU_A13: u8 = 1;
 const LATCHED_A9: u8 = 2;
 
 impl Registers {
-    pub(super) fn valid_waixing(self, mapper: u16) -> bool {
+    pub(super) fn valid_waixing(self, mapper: u16, submapper: u8) -> bool {
         let two_way = self.mirroring == Mirroring::Horizontal as u8
             || self.mirroring == Mirroring::Vertical as u8;
+        let ir_control = if (mapper, submapper) == (178, 1) {
+            self.ram_control & !0x80 == 0
+        } else {
+            self.ram_control == 0
+        };
         let rest_cold = Self {
             prg: [0; 3],
             chr: [0; 8],
             select: 0,
             outer: 0,
             mode: 0,
+            ram_control: 0,
             ..self
         }
         .only_latches(0, [0, 0]);
@@ -139,7 +148,7 @@ impl Registers {
             178 => low <= 7 && second == 0 && self.mode <= 7 && self.chr[0] == 0,
             _ => low <= 7 && second == 0 && self.mode & !6 == 0 && self.select == 0,
         };
-        two_way && rest_cold && own && third == 0 && self.chr[1..] == [0; 7]
+        two_way && ir_control && rest_cold && own && third == 0 && self.chr[1..] == [0; 7]
     }
 }
 
@@ -148,6 +157,10 @@ impl Tier2Board {
         let mapper = self.config.mapper;
         let regs = &mut self.state.regs;
         if matches!(mapper, 178 | 551) {
+            if mapper == 178 && self.config.submapper == 1 && (0x6000..0x8000).contains(&addr) {
+                regs.ram_control = value & 0x80;
+                return;
+            }
             match addr {
                 0x4800 if mapper == 178 => {
                     regs.mode = value & 7;
@@ -182,6 +195,11 @@ impl Tier2Board {
     pub(super) fn waixing_feedback(&self, addr: u16) -> Option<u8> {
         (self.config.mapper == 163 && addr & 0xf300 == 0x5100)
             .then_some(!self.state.regs.prg[1] & FEEDBACK)
+    }
+
+    /// Bit 0 of the data bus at `$5000-$5FFF` on mapper `178.1` (idle IR sensor).
+    pub(super) const fn waixing_ir_sensor(&self, addr: u16) -> bool {
+        self.config.mapper == 178 && self.config.submapper == 1 && matches!(addr, 0x5000..0x6000)
     }
 
     /// A console reset clears the registers. The PPU address tracker stays.

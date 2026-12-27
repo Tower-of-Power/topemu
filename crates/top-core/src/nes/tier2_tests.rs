@@ -8,6 +8,7 @@ mod mmc3_variants;
 mod oeka;
 mod qta;
 mod simple_latches;
+mod unlicensed_tranche6;
 mod wired_boards;
 
 use alloc::{vec, vec::Vec};

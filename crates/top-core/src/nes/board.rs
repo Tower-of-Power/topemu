@@ -70,18 +70,19 @@ impl NesBoard {
     /// # Errors
     /// Refuses unimplemented boards and incompatible cartridge geometry.
     pub fn from_resolved(resolved: &ResolvedCartridge<'_>) -> Result<Self, LoadError> {
-        match resolved.board.mapper.value {
-            0 => resolved.to_nrom().map(Self::Nrom),
-            1 | 155 => resolved.to_mmc1().map(Self::Mmc1),
-            4 | 206 => resolved.to_mmc3().map(Self::Mmc3),
-            5 => resolved.to_mmc5().map(Self::Mmc5),
-            2 | 3 | 7 | 11 | 34 | 66 | 71 => resolved.to_discrete().map(Self::Discrete),
-            69 => resolved.to_fme7().map(Self::Fme7),
-            9 | 10 => resolved.to_mmc24().map(Self::Mmc24),
-            19 => resolved.to_n163().map(Self::N163),
-            21 | 22 | 23 | 25 => resolved.to_vrc24().map(Self::Vrc24),
-            24 | 26 => resolved.to_vrc6().map(Self::Vrc6),
-            85 => resolved.to_vrc7().map(Self::Vrc7),
+        match (resolved.board.mapper.value, resolved.board.submapper.value) {
+            (0, _) => resolved.to_nrom().map(Self::Nrom),
+            (1 | 155, _) => resolved.to_mmc1().map(Self::Mmc1),
+            (4, 5) => resolved.to_tier2().map(Self::Tier2),
+            (4 | 206, _) => resolved.to_mmc3().map(Self::Mmc3),
+            (5, _) => resolved.to_mmc5().map(Self::Mmc5),
+            (2 | 3 | 7 | 11 | 34 | 66 | 71, _) => resolved.to_discrete().map(Self::Discrete),
+            (69, _) => resolved.to_fme7().map(Self::Fme7),
+            (9 | 10, _) => resolved.to_mmc24().map(Self::Mmc24),
+            (19, _) => resolved.to_n163().map(Self::N163),
+            (21 | 22 | 23 | 25, _) => resolved.to_vrc24().map(Self::Vrc24),
+            (24 | 26, _) => resolved.to_vrc6().map(Self::Vrc6),
+            (85, _) => resolved.to_vrc7().map(Self::Vrc7),
             // The tier-2 profile table lists the remaining boards and refuses
             // every other number.
             _ => resolved.to_tier2().map(Self::Tier2),

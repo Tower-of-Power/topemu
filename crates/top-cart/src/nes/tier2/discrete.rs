@@ -145,7 +145,7 @@ impl Tier2Board {
         let len = self.prg.len();
         let prg16 = 16 * KIB;
         let (bank, bytes) = match self.config.mapper {
-            16 | 70 | 78 | 93 | 94 | 152 | 157 | 159 => {
+            16 | 70 | 78 | 93 | 94 | 152 | 157 | 159 | 168 => {
                 (if upper { len / prg16 - 1 } else { bank }, prg16)
             }
             153 => (
@@ -187,6 +187,8 @@ impl Tier2Board {
             97 => (if upper { bank } else { len / prg16 - 1 }, prg16),
             185 => (0, 32 * KIB),
             162 | 163 | 178 | 551 => return Some(self.waixing_prg_offset(addr)),
+            164 | 558 => return Some(self.microwire_prg_offset(addr)),
+            208 => (self.prg_bank_208(), 32 * KIB),
             177 | 240 | 241 => (bank, 32 * KIB),
             27 | 497 | 533 => (0, 32 * KIB),
             244 | 560 => (bank, 32 * KIB),
@@ -212,6 +214,8 @@ impl Tier2Board {
         match self.config.mapper {
             547 => regs.qta_prg_bank(slot),
             555 => self.event2_prg_bank(slot),
+            4 => self.t9552_prg_bank(slot),
+            513 => self.prg_bank_513(slot),
             14 | 116 => self.state.huang_prg(slot, count),
             118 | 119 | 292 => self.state.mmc3.prg_bank(slot, count),
             165 => self.state.mmc3.prg_bank(slot, count),

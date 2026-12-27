@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 150 tier-2 mapper IDs. Together with the
+The staged loader and core implement 155 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-174 cartridge mapper IDs.
+179 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -158,7 +158,10 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Camerica Quattro | 232.0/1 |
 | Mi Hun Che, C&E Decathlon, JY-066, Subor 045N and LOGO, DREAMTECH01, Sachen 3014 and 3013 | 27.0, 244.0, 285.1, 481.0, 497.0, 521.0, 533.0, 553.0 |
 | Small unlicensed latch boards | 38.0, 41.0, 107.0, 133.0, 143.0, 144.0, 145.0, 149.0, 193.0 |
-| Waixing FS304 and FS305, Nanjing FC-001, Jncota | 162.0, 178.0, 163.0, 551.0 |
+| Waixing FS304 and FS305, Nanjing FC-001, Jncota | 162.0, 178.0/1, 163.0, 551.0 |
+| Dongda PEC-9588 / Yancheng cy2000-3 and Yancheng YC-03-09 (93C66) | 164.0, 558.0 |
+| RacerMate Challenge II | 168.0 |
+| Waixing MMC3 + T9552, Gouder Street Fighter IV / JJ-01 and Sachen SA-9602B | 4.5, 208.0/1, 513.0 |
 | Sachen 8259A/B/C/D | 141.0, 138.0, 139.0, 137.0 |
 | Sachen SA-015/SA-630 and SA-020A | 150.0, 243.0 |
 | TXC 05-00002-010 and JV001 boards | 36.0, 132.0, 173.0, 136.0, 147.0, 172.0 |
@@ -176,8 +179,8 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 ## Accepted mappers and submappers
 
 The loader (`crates/top-cart/src/nes/loader.rs`) and
-tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 174
-mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 150 Tier 2
+tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 179
+mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 155 Tier 2
 IDs. Mapper 148.0 (reported in [#2131](https://github.com/Tower-of-Power/topemu/issues/2131))
 uses the [tier-2 latch](../../crates/top-cart/src/nes/tier2.rs) added by
 [#2142](https://github.com/Tower-of-Power/topemu/pull/2142). The public
@@ -194,7 +197,7 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 | 1 | 0, 5 | 11 | 0–2 | 26 | 0 |
 | 2 | 0–2 | 19 | 0, 2–5 | 34 | 0–2 |
 | 3 | 0–2 | 21 | 0–2 | 66 | 0–2 |
-| 4 | 0–1, 3–4 | 22 | 0 | 69 | 0–2 |
+| 4 | 0–1, 3–5 | 22 | 0 | 69 | 0–2 |
 | 5 | 0 | 23 | 0–3 | 71 | 0–1 |
 | 7 | 0–2 | 24 | 0 | 85 | 0–2 |
 | 9 | 0 | 155 | 0 | 206 | 0–1 |
@@ -203,7 +206,7 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 
 | Accepted mappers and submappers |
 | --- |
-| 12 (0), 13 (0), 14 (0), 16 (0, 4–5), 18 (0), 27 (0), 28 (0), 32 (0–1), 33 (0), 36 (0) |
+| 4 (5), 12 (0), 13 (0), 14 (0), 16 (0, 4–5), 18 (0), 27 (0), 28 (0), 32 (0–1), 33 (0), 36 (0) |
 | 37 (0), 38 (0), 41 (0), 45 (0), 47 (0), 48 (0–1), 64 (0), 65 (0) |
 | 67 (0), 68 (0–1), 70 (0), 72 (0), 73 (0), 74 (0), 75 (0), 76 (0) |
 | 77 (0), 78 (0–1, 3), 79 (0), 80 (0), 81 (0), 83 (0–3), 86 (0), 87 (0) |
@@ -212,13 +215,30 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 | 121 (0), 123 (0), 126 (0), 132 (0), 133 (0), 136 (0), 137 (0), 138 (0), 139 (0) |
 | 140 (0), 141 (0), 143 (0), 144 (0), 145 (0), 147 (0), 148 (0), 149 (0) |
 | 150 (0), 152 (0), 153 (0), 154 (0), 156 (0), 157 (0), 158 (0), 159 (0), 162 (0), 163 (0) |
-| 165 (0), 167 (0), 172 (0), 173 (0), 176 (0–5), 177 (0), 178 (0), 180 (0–2) |
+| 164 (0), 165 (0), 167 (0), 168 (0), 172 (0), 173 (0), 176 (0–5), 177 (0), 178 (0–1), 180 (0–2) |
 | 184 (0), 185 (4–7), 187 (0), 188 (0), 189 (0), 190 (0), 191 (0–1), 192 (0), 193 (0) |
-| 194 (0), 195 (0), 198 (0), 199 (0), 207 (0), 210 (0–2), 215 (0–1), 216 (0), 219 (0), 224 (0) |
+| 194 (0), 195 (0), 198 (0), 199 (0), 207 (0), 208 (0–1), 210 (0–2), 215 (0–1), 216 (0), 219 (0), 224 (0) |
 | 227 (0), 228 (0), 232 (0–1), 234 (0), 240 (0), 241 (0), 242 (0), 243 (0), 244 (0) |
 | 245 (0), 246 (0), 250 (0), 252 (0), 253 (0), 257 (2), 262 (0), 263 (0), 264 (0), 268 (0–3), 285 (1), 292 (0), 298 (0), 422 (0–1) |
-| 481 (0), 497 (0), 512 (0), 514 (0), 516 (0), 518 (0), 519 (0), 521 (0), 523 (0), 533 (0), 534 (0–1) |
-| 542 (0), 544 (0), 547 (0), 551 (0), 552 (0), 553 (0), 555 (0), 560 (0–1) |
+| 481 (0), 497 (0), 512 (0), 513 (0), 514 (0), 516 (0), 518 (0), 519 (0), 521 (0), 523 (0), 533 (0), 534 (0–1) |
+| 542 (0), 544 (0), 547 (0), 551 (0), 552 (0), 553 (0), 555 (0), 558 (0), 560 (0–1) |
+
+[Waixing T9552](../../crates/top-cart/src/nes/tier2/t9552.rs),
+[the 93C66 Microwire boards](../../crates/top-cart/src/nes/tier2/microwire_93c66.rs),
+[RacerMate Challenge II](../../crates/top-cart/src/nes/tier2/racermate.rs),
+[Waixing 178.1](../../crates/top-cart/src/nes/tier2/waixing.rs), and
+[Gouder 208 and Sachen SA-9602B](../../crates/top-cart/src/nes/tier2/mmc3_extra.rs)
+cover 28 unlicensed entries across seven board families (plus the documented
+`208.1` variant). Mapper `4.5` mounts in `Tier2Board` so Tier 1 `MMC3` state is
+unchanged. Mappers `164.0` and `558.0` share the 512-byte 93C66 (`ORG = GND`)
+Microwire EEPROM engine; `164.0` also supports simultaneous volatile 2 or 8 KiB
+work RAM and 1 bpp pattern-table addressing, while `558.0` distinguishes 512-byte
+EEPROM and 8 KiB battery SRAM populations by PRG-NVRAM size. Mappers `168.0`
+and `513.0` (`UNL-SA-9602B`) track durable CHR-NVRAM; RacerMate's exercise-bike
+peripheral (`0x2C`) and `178.1`'s live infrared receiver remain unimplemented.
+[U-3913](../unknowns/U-3913-nes-microwire-t9552-racermate-and-mmc3-extra.md)
+records the remaining reset, timing and wiring assumptions. Tests use synthetic
+images only.
 
 [Pegasus Golden Five](../../crates/top-cart/src/nes/tier2/pegasus.rs),
 [Future Media](../../crates/top-cart/src/nes/tier2/future_media.rs) and
@@ -336,7 +356,7 @@ These counts measure header coverage only.
 | Category | Total entries | `console type="0"` entries | Missing mappers (`type="0"`) | Missing entries (`type="0"`) |
 | --- | ---: | ---: | ---: | ---: |
 | Licensed | 3281 | 3212 | 0 | 0 |
-| Unlicensed | 1091 | 1083 | 18 | 51 |
+| Unlicensed | 1091 | 1083 | 13 | 34 |
 
 Every licensed standard-console mapper ID in this census now has a board
 implementation. Submapper coverage and peripheral support are separate.
@@ -346,20 +366,16 @@ implementation. Submapper coverage and peripheral support are separate.
 | Mapper | Entries | Dumps | Board family / notes |
 | ---: | ---: | ---: | --- |
 | 90 | 13 | 13 | J.Y. Company ASIC (with 209, 211: 18 entries); extra saved state |
-| 558 | 10 | 10 | Yancheng YC-03-09; 93C66 EEPROM on some boards |
 | 515 | 5 | 5 | Korean karaoke board (microphone ADC, YM2413 clone) |
-| 164 | 4 | 5 | Dongda PEC-9588 / Yancheng cy2000-3, 93C66 EEPROM |
 | 209 | 3 | 3 | J.Y. Company ASIC (with 90, 211: 18 entries); ROM nametables |
 | 211 | 2 | 2 | J.Y. Company ASIC (with 90, 209: 18 entries) |
 | 258, 355 | 2 each | 1–2 each | Two-entry boards |
-| 168, 170, 208, 328, 329, 440, 442, 513, 517, 559 | 1 each | 1 each (6 for 168) | Unlicensed single-entry boards (168 is RacerMate Challenge II) |
+| 170, 328, 329, 440, 442, 517, 559 | 1 each | 1 each | Unlicensed single-entry boards |
 
 ### Missing submappers of mounted mappers (`console type="0"`)
 
 | Mapper.submapper | Category | Entries | Dumps | Notes |
 | --- | --- | ---: | ---: | --- |
-| 4.5 | Unlicensed | 9 | 9 | MMC3 with the T9552 scrambling chip |
-| 178.1 | Unlicensed | 2 | 4 | Infrared sensor IRQ |
 | 1.8 | Licensed | 1 | 1 | Single patched dump |
 | 163.1 | Unlicensed | 1 | 1 | Nanjing NJ-YUYIN0106 with ADPCM |
 | 178.2 | Unlicensed | 1 | 1 | LPC speech |
@@ -385,15 +401,14 @@ does not establish a new board.
 
 For unlicensed releases, each comma-separated ID below gets its own PR.
 Take the highest counts first within a group. The submapper counts are
-separate from the 51 entries.
+separate from the 34 entries.
 
 | Order | Mappers or variants | Scope and dependencies |
 | --- | --- | --- |
 | 1 | 90, 209, 211 | Establish the J.Y. IRQ and nametable state on 90 first. Reuse it for the two wirings, 18 entries in all. |
-| 2 | 558, 4.5, 515, 164 | Start the 93C66 model on 558 and reuse it on 164. Isolate T9552 wiring and the microphone ADC and FM chip on 515. |
-| 3 | 355, 178.1 | Two entries each. Account for the PIC on 355 and sensor on 178.1. |
-| 4 | 208, 513 | One entry each. Check the underlying chip's IRQ, memory wiring and bank layout against each variant. |
-| 5 | 168, 329, 440, 442, 517, 163.1, 178.2 | Peripheral and educational boards, then separate ADPCM and LPC speech implementations. |
+| 2 | 515 | Isolate the microphone ADC and YM2413-clone FM chip on 515. |
+| 3 | 355 | Account for the PIC16C54 MCU and Misc ROM on 355. |
+| 4 | 329, 440, 442, 517, 163.1, 178.2 | Peripheral and educational boards, then separate ADPCM and LPC speech implementations. |
 | Research first | 258, 170, 257.1, 328, 559 | Confirm the tentative 258 assignment, obtain register evidence for 170, 257.1 and 559, and establish what drives RT-01 reads. Keep unresolved boards refused. |
 
 For each PR, document the hardware and open questions, exercise synthetic
