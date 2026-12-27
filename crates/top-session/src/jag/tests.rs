@@ -109,7 +109,7 @@ fn play_refuses_breakpoints_without_changing_pc_or_state() {
         ..Default::default()
     });
     let initial = native(&session);
-    let pc = session.location(GPU).unwrap().pc;
+    let pc = session.system.jag_debug_gpu().pc();
     let refusal = DebugError::RefusedBecause(TIMING_DEBUGGER_REQUIRES_EXACT);
     assert_eq!(
         session.set_rule(Rule {
@@ -125,8 +125,15 @@ fn play_refuses_breakpoints_without_changing_pc_or_state() {
     assert_eq!(session.set_profiler(true), Err(refusal));
     assert!(!session.armed());
     assert!(session.rules().is_empty());
-    assert_eq!(session.location(GPU).unwrap().pc, pc);
-    assert!(!session.listing(GPU, pc, 1).unwrap().is_empty());
+    assert_eq!(session.system.jag_debug_gpu().pc(), pc);
+    assert_eq!(session.location(GPU), Err(refusal));
+    assert_eq!(session.listing(GPU, pc, 1), Err(refusal));
+    assert_eq!(session.registers(GPU), Err(refusal));
+    assert_eq!(session.peek(GPU_SPACE, 0, &mut [0]), Err(refusal));
+    assert_eq!(session.memory_search_clear(), Err(refusal));
+    assert_eq!(session.set_kdebug_console(true), Err(refusal));
+    assert!(session.jag_ext().is_none());
+    assert!(session.jag_audio_view().is_none());
     assert_eq!(native(&session), initial);
 }
 
@@ -333,6 +340,10 @@ fn a_movie_with_live_device_changes_replays_identically() {
 }
 
 fn cd(order: [u32; 2]) -> JagSession {
+    cd_with_options(order, JagOptions::default())
+}
+
+fn cd_with_options(order: [u32; 2], options: JagOptions) -> JagSession {
     let discs = order.map(|lead_out| {
         top_core::CdMedia::new(
             alloc::vec![top_core::CdTrack {
@@ -346,16 +357,75 @@ fn cd(order: [u32; 2]) -> JagSession {
         .unwrap()
     });
     let console = &[0, 0x20, 0, 0, 0, 0xe0, 0, 8, 0x60, 0xfe, 0x4e, 0x71];
-    JagSession::boot_with_discs(
+    JagSession::boot_with_options(
         Firmware::synthetic_cd(console, &[]),
         None,
         Arc::from(discs),
         0,
         NonZeroU64::MIN,
-        "Jaguar CD",
-        &Default::default(),
+        ("Jaguar CD", &Default::default()),
+        options,
     )
     .unwrap()
+}
+
+#[test]
+fn cartridge_and_cd_bind_the_schedule_before_movie_peer_and_claim_admission() {
+    use top_host_api::ExecutionReport;
+
+    for with_cd in [false, true] {
+        let start = |options| {
+            if with_cd {
+                cd_with_options([152, 153], options)
+            } else {
+                boot(options)
+            }
+        };
+        let mut exact = start(JagOptions::default());
+        let mut play = start(JagOptions {
+            execution: top_core::jag::ExecutionProfile::Play,
+            ..Default::default()
+        });
+        assert_eq!(exact.execution(), Some(ExecutionReport::EXACT));
+        let report = play.execution().unwrap();
+        assert_eq!(report.identity.tag(), "jag-play");
+        assert_eq!(report.selected, top_host_api::ExecutionProfile::Fast);
+        let offer = exact.lighter_execution().unwrap();
+        assert_eq!(offer.report, report);
+        assert_eq!(offer.differences, ["execution-fast-note-jag"]);
+        assert!(play.lighter_execution().is_none());
+        let before = native(&play);
+        assert!(play.probe().is_none());
+        assert!(!play.caps().probe);
+        assert_eq!(play.netplay_identity(), Err(StateError::Refused));
+        let mut peer = exact.netplay_identity().unwrap();
+        peer.execution = report;
+        assert_eq!(exact.check_peer(&peer), Err(StateError::Refused));
+        peer.machine = play.replay_identity();
+        assert_eq!(play.check_peer(&peer), Err(StateError::Refused));
+        assert_eq!(
+            play.save_state(StateContext::Netplay, &mut Buffer(Vec::new())),
+            Err(StateError::Refused)
+        );
+        assert_eq!(
+            play.load_state(StateContext::Netplay, StateSource::Bytes(&[])),
+            Err(StateError::Refused)
+        );
+        assert_eq!(play.begin_movie(), Err(StateError::Refused));
+        let matched = Arc::new(play.movie_checkpoint().unwrap());
+        assert_eq!(play.play_movie(matched), Err(StateError::Refused));
+        exact.begin_movie().unwrap();
+        let movie = Arc::new(exact.finish_movie().unwrap());
+        assert_eq!(play.play_movie(movie), Err(StateError::Refused));
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            assert!(play.enter_integrity_claim(claim).is_err());
+        }
+        assert_eq!(native(&play), before);
+    }
 }
 
 #[test]
@@ -1289,43 +1359,55 @@ fn skunkboard_typed_line_file_and_console_survive_state_and_movie() {
             .unwrap()
         };
         let mut live = start();
-        live.set_kdebug_console(false).unwrap();
-        assert!(!live.kdebug_console().unwrap().enabled);
-        assert_eq!(live.jag_host_view(true).unwrap().input_space, Some(4));
-        live.set_kdebug_console(true).unwrap();
-        live.begin_movie().unwrap();
-        assert_eq!(
-            live.jag_skunkboard_line("bad\n"),
-            Err(DebugError::InvalidTarget)
-        );
-        WorkspaceCommand::Family(FamilyCommand::Jag(JagCommand::SkunkboardLine("OK".into())))
-            .apply(&mut live)
-            .unwrap();
-        assert_eq!(live.jag_host_view(false).unwrap().input_space, Some(3));
-        assert!(live.jag_host_view(false).unwrap().files.is_none());
+        if execution == ExecutionProfile::Exact {
+            live.set_kdebug_console(false).unwrap();
+            assert!(!live.kdebug_console().unwrap().enabled);
+            assert_eq!(live.jag_host_view(true).unwrap().input_space, Some(4));
+            live.set_kdebug_console(true).unwrap();
+            live.begin_movie().unwrap();
+            assert_eq!(
+                live.jag_skunkboard_line("bad\n"),
+                Err(DebugError::InvalidTarget)
+            );
+            WorkspaceCommand::Family(FamilyCommand::Jag(JagCommand::SkunkboardLine("OK".into())))
+                .apply(&mut live)
+                .unwrap();
+            assert_eq!(live.jag_host_view(false).unwrap().input_space, Some(3));
+            assert!(live.jag_host_view(false).unwrap().files.is_none());
+        } else {
+            assert!(live.jag_host_view(true).is_none());
+            assert!(live.jag_skunkboard_line("OK").is_err());
+            assert_eq!(live.begin_movie(), Err(StateError::Refused));
+            // Exercise the state codec with queued input without attaching a debugger.
+            live.enqueue_input(live.cut(), Input::skunkboard_line(b"OK").unwrap())
+                .unwrap();
+        }
         let pending = image(&mut live, StateContext::File);
         let positional = image(&mut live, StateContext::SameBinary);
         frame(&mut live);
-        let movie = live.finish_movie().unwrap().encode().unwrap();
+        let movie = live.finish_movie();
         let expected = native(&live);
         let check = |session: &JagSession| {
             assert_eq!(
-                session.jag_host_view(true).unwrap().files.unwrap(),
+                session.system.jag_host_files().unwrap(),
                 alloc::vec![(String::from("x"), b"OK".to_vec())]
             );
-            let console = session.kdebug_console().unwrap();
+            let console = session.console.as_ref().unwrap().view();
             assert_eq!(console.lines.len(), 1);
             assert_eq!(console.lines[0].text.as_ref(), "OK");
             assert_eq!(native(session), expected);
         };
         check(&live);
-        let mut replay = start();
-        let decoded = replay.decode_movie(&movie).unwrap();
-        replay.play_movie(Arc::new(decoded)).unwrap();
-        assert_eq!(replay.jag_skunkboard_line("NO"), Err(DebugError::Refused));
-        frame(&mut replay);
-        assert!(replay.movie_finished());
-        check(&replay);
+        assert_eq!(movie.is_some(), execution == ExecutionProfile::Exact);
+        if let Some(movie) = movie {
+            let mut replay = start();
+            let decoded = replay.decode_movie(&movie.encode().unwrap()).unwrap();
+            replay.play_movie(Arc::new(decoded)).unwrap();
+            assert_eq!(replay.jag_skunkboard_line("NO"), Err(DebugError::Refused));
+            frame(&mut replay);
+            assert!(replay.movie_finished());
+            check(&replay);
+        }
         for (context, bytes) in [
             (StateContext::File, pending),
             (StateContext::SameBinary, positional),
@@ -1337,13 +1419,15 @@ fn skunkboard_typed_line_file_and_console_survive_state_and_movie() {
             frame(&mut restored);
             check(&restored);
         }
-        for _ in 0..4 {
-            live.jag_skunkboard_line("").unwrap();
+        if execution == ExecutionProfile::Exact {
+            for _ in 0..4 {
+                live.jag_skunkboard_line("").unwrap();
+            }
+            assert_eq!(
+                live.jag_skunkboard_line("extra"),
+                Err(DebugError::QueueFull)
+            );
         }
-        assert_eq!(
-            live.jag_skunkboard_line("extra"),
-            Err(DebugError::QueueFull)
-        );
     }
 }
 

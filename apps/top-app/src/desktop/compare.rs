@@ -568,13 +568,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(refusal) => {
                 self.refuse_compare(
                     source,
-                    vec![refusal.problem.summary, refusal.problem.detail],
+                    vec![
+                        refusal.problem.message_in(self.bridge.locale()),
+                        refusal.problem.detail,
+                    ],
                 );
                 return;
             }
         };
         if let Some(reason) = conflict(game, &staged) {
             self.refuse_compare(source, vec![reason]);
+            return;
+        }
+        if let Some(refusal) = self.profile_conflict(&staged) {
+            self.refuse_compare(
+                source,
+                vec![refusal.problem.message_in(self.bridge.locale())],
+            );
             return;
         }
         if self.bench().is_some() {

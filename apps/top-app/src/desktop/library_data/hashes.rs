@@ -440,14 +440,33 @@ impl<'a> Saves<'a> {
         }
     }
 
-    fn has_mars_save(&self, key: &str) -> bool {
-        let states = self.folders.path(DataFolder::States, self.config);
-        crate::folders::GameFiles::profile_slots(&states, key, "exact")
-            .is_ok_and(|slots| slots.iter().any(|path| path.is_file()))
-            || self
-                .folders
-                .library_save_files(self.config, key)
-                .is_some_and(|files| files.save.is_file())
+    fn profiled_save(&self, job: &Job, key: &str) -> Option<bool> {
+        let battery = || {
+            self.folders.library_has_battery(
+                self.config,
+                key,
+                self.named.get(key).map(String::as_str),
+            )
+        };
+        if job.family == Some(Family::S32x) || crate::launch::x32cd_game_key(key) {
+            return Some(
+                battery()
+                    || crate::launch::mars_library_slots(self.folders, self.config, key)
+                        .is_some_and(|slots| slots.iter().any(|p| p.is_file())),
+            );
+        }
+        // Only Exact can fall through to the unscoped, indexed slots.
+        if (job.family == Some(Family::Jaguar) || job.disc == Some(DiscKind::JaguarCd))
+            && let Some(tag) = crate::launch::jag::library_slot_profile(self.config, key)
+        {
+            let states = self.folders.path(DataFolder::States, self.config);
+            return Some(
+                battery()
+                    || crate::folders::GameFiles::profile_slots(&states, key, tag)
+                        .is_ok_and(|slots| slots.iter().any(|p| p.is_file())),
+            );
+        }
+        None
     }
 
     fn has(&mut self, job: &Job, key: &str) -> bool {
@@ -458,13 +477,8 @@ impl<'a> Saves<'a> {
         if job.disc == Some(DiscKind::Tdo) {
             return self.tdo.has_slot(self.folders, self.config, key);
         }
-        if job.family == Some(Family::S32x) || crate::launch::x32cd_game_key(key) {
-            return self.has_mars_save(key);
-        }
-        if (job.family == Some(Family::Jaguar) || job.disc == Some(DiscKind::JaguarCd))
-            && crate::launch::jag::has_play_slots(self.folders, self.config, key)
-        {
-            return true;
+        if let Some(found) = self.profiled_save(job, key) {
+            return found;
         }
         match job.family {
             Some(

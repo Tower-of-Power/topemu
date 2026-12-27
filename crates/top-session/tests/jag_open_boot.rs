@@ -245,12 +245,48 @@ fn states_movies_and_netplay_do_not_cross_between_open_and_other_boot_roms() {
 }
 
 #[test]
+fn fast_start_screen_state_continues_without_a_debugger() {
+    let boot = |id| {
+        boot_session(
+            Firmware::synthetic_topemu(JagStandard::Ntsc),
+            Some(synthetic_cart(0)),
+            JagOptions {
+                execution: ExecutionProfile::Play,
+                ..Default::default()
+            },
+            id,
+        )
+    };
+    let mut live = boot(10);
+    for _ in 0..40 {
+        step_frame(&mut live);
+    }
+    assert!(live.probe().is_none());
+    let file = save_bytes(&mut live, StateContext::File);
+    let positional = save_bytes(&mut live, StateContext::SameBinary);
+    step_frame(&mut live);
+    let expected = save_bytes(&mut live, StateContext::SameBinary);
+    for (context, bytes) in [
+        (StateContext::File, file),
+        (StateContext::SameBinary, positional),
+    ] {
+        let mut restored = boot(20);
+        restored
+            .load_state(context, StateSource::Bytes(&bytes))
+            .unwrap();
+        step_frame(&mut restored);
+        assert_eq!(
+            save_bytes(&mut restored, StateContext::SameBinary),
+            expected
+        );
+    }
+}
+
+#[test]
 fn session_start_screen_savestate_restores_and_reaches_cartridge() {
     let cart = synthetic_cart(0);
-    let options = JagOptions {
-        execution: ExecutionProfile::Play,
-        ..Default::default()
-    };
+    // Reading the handoff registers through the probe requires Accurate.
+    let options = JagOptions::default();
 
     let mut live = boot_session(
         Firmware::synthetic_topemu(JagStandard::Ntsc),

@@ -39,9 +39,11 @@ pub const TDO_ARM_OVERCLOCK_CLAIM_REFUSAL: &str = "ARM60 overclock is a machine-
 /// Explicit claim refusal reason when Fast CEL is enabled (even with zero CEL draws).
 pub const TDO_FAST_CEL_CLAIM_REFUSAL: &str = "Fast CEL is a machine-altering enhancement and is refused under Hardcore, Ranked, and Verify even before any CEL draw occurs.";
 /// Explicit claim refusal reason when the machine runs the Play execution profile.
-pub const TDO_PLAY_PROFILE_CLAIM_REFUSAL: &str = "The Play execution profile services devices on a coarser schedule and is refused under Hardcore, Ranked, and Verify.";
+pub const TDO_PLAY_PROFILE_CLAIM_REFUSAL: &str =
+    "Fastest services devices on a coarser schedule. Hardcore, Ranked and Verify require Accurate.";
 /// Refusal of a debugger operation that needs the Exact schedule (ADR-0026).
-pub const TDO_PLAY_PROFILE_DEBUG_REFUSAL: &str = "The 3DO debugger needs the Exact execution profile, and this game runs on Play. Set Execution profile to Exact for this game and open it again.";
+pub const TDO_PLAY_PROFILE_DEBUG_REFUSAL: &str =
+    "The 3DO debugger requires Accurate. Choose Accurate in Game settings and reopen the game.";
 /// Explicit claim refusal reason when `-norsa` patched firmware is loaded.
 pub const TDO_PATCHED_NORSA_CLAIM_REFUSAL: &str = "PatchedNoRsa firmware is machine-altering for claim admission and is refused under Hardcore, Ranked, and Verify.";
 /// Explicit claim refusal reason when non-stock `OpenFirmware` / synthetic firmware is loaded.

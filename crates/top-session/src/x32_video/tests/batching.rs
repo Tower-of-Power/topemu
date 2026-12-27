@@ -127,7 +127,7 @@ fn cartridge_line_batching_replays_port_movies_both_ways() {
     compare(
         |batch| {
             let mut session = crate::MdSettings::default()
-                .load_s32x(
+                .load_s32x_profile::<true>(
                     &black_through_cartridge(),
                     crate::Format::Raw,
                     Box::default(),
@@ -159,7 +159,7 @@ fn cartridge_line_batching_replays_port_movies_both_ways() {
 fn cd_line_batching_replays_port_movies_both_ways() {
     compare(
         |batch| {
-            let mut cd = cd_system(true, 0x1f, S32xCdProfile::Play);
+            let mut cd = cd_system(true, 0x1f, S32xCdProfile::Exact);
             cd.set_32x_line_batching(batch);
             NativeSession::new_x32cd(cd)
         },

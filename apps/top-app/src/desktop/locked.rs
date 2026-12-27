@@ -386,6 +386,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn restage(&self, running: &Running) -> Result<launch::Staged, String> {
         let other = || t!("shell-notice-lock-media", title = running.title.clone());
         if running.hosted.is_some()
+            || running.lighter_execution()
             || running.linked
             || running.xband.is_some()
             || running.live_m92
@@ -395,10 +396,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let mut staged = self
             .stage(&running.locator)
-            .map_err(|refusal| refusal.problem.summary)?;
+            .map_err(|refusal| refusal.problem.message_in(self.bridge.locale()))?;
         // It runs, so the player has left out a save that does not fit.
         staged.leave_unfit_save();
         let same = staged.key == running.key
+            && staged
+                .staged_profile()
+                .is_none_or(|profile| profile == top_host_api::ExecutionProfile::Exact)
             && !staged.is_libretro()
             && super::game_switch::staged_disc(&staged).is_some() == running.cd.is_some()
             && super::game_switch::staged_mdplus(&staged).is_some() == running.mdplus.is_some();
@@ -517,6 +521,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return;
             }
         };
+        // A replacement on a locked bench must meet the same Exact
+        // requirement as the two retained seats checked by restage.
+        if let Some(refusal) = two
+            .as_ref()
+            .and_then(|staged| self.profile_conflict(staged))
+        {
+            self.lock_refused(refusal.problem.message_in(self.bridge.locale()));
+            return;
+        }
+        if lock
+            && two
+                .as_ref()
+                .and_then(launch::Staged::staged_profile)
+                .is_some_and(|profile| profile != top_host_api::ExecutionProfile::Exact)
+        {
+            self.lock_refused(self.bridge.locale().t("execution-locked"));
+            return;
+        }
         let mut kept = Vec::new();
         for (screen, title) in Screen::BOTH.into_iter().zip(titles) {
             if screen == Screen::Two && !keeps {

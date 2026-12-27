@@ -234,6 +234,37 @@ fn only_a_qualified_successor_can_offer_a_live_or_cold_switch() {
 }
 
 #[test]
+fn exact_can_offer_a_direct_cold_fast_restart_only_when_the_board_agrees() {
+    use std::num::NonZeroU64;
+    use top_core::tdo::{ROM_LEN, TdoConfig, TdoExecutionProfile, TdoFirmware};
+    use top_session::TdoSession;
+
+    let boot = |profile| {
+        TdoSession::boot(
+            TdoConfig::default().with_execution(profile),
+            TdoFirmware::synthetic(vec![0; ROM_LEN].into_boxed_slice(), None).unwrap(),
+            None,
+            NonZeroU64::MIN,
+            None,
+        )
+        .unwrap()
+    };
+    let serial = boot(TdoExecutionProfile::Exact);
+    let fast = boot(TdoExecutionProfile::Play);
+    let request = ProfileWatch {
+        next: Fast,
+        ..watch()
+    };
+    assert!(watch().candidate(&serial).is_none());
+    let next = request.candidate(&serial).unwrap();
+    assert_eq!(next.saving, "execution-fast-saving");
+    assert_eq!(next.differences, ["execution-fast-note-tdo"]);
+    assert_ne!(next.report.identity, request.current.identity);
+    assert_eq!(Some(next.report), fast.execution());
+    assert!(request.candidate(&fast).is_none());
+}
+
+#[test]
 fn stepping_discards_a_partial_window_even_between_two_continuous_fields() {
     let clock = crate::tests::VirtualClock::default();
     let mut driver = crate::driver::cheat_tests::driver(&clock, crate::tests::native(None));

@@ -31,6 +31,9 @@ impl PortMovie {
     /// # Errors
     /// The File reader refuses incompatible content, machine or schema.
     pub fn restore_start(&self, session: &mut impl CoreSession) -> Result<(), StateError> {
+        if session.local_play_only() {
+            return Err(StateError::Refused);
+        }
         session.load_state(StateContext::File, StateSource::Bytes(&self.checkpoint))
     }
 }
@@ -46,6 +49,9 @@ where
     where
         Self: CoreSession,
     {
+        if self.local_play_only() {
+            return Err(StateError::Refused);
+        }
         let mut checkpoint = Buffer(Vec::new());
         self.save_state(StateContext::File, &mut checkpoint)?;
         self.port_movie = Some(PortMovie {
@@ -79,6 +85,9 @@ where
     where
         Self: CoreSession,
     {
+        if self.local_play_only() {
+            return Err(ControlError::Refused);
+        }
         if self.cut() != change.at {
             return Err(ControlError::Invalid);
         }

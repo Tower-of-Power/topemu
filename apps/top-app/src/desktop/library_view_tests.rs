@@ -1116,14 +1116,20 @@ fn paired_32x_cartridge_shows_only_qualified_choices_before_its_first_start() {
     let pair = crate::pairing::Mode1::new(&source, Vec::new()).unwrap();
     crate::pairing::Mode1::write(&mut app.config.settings, &key, Some(&pair)).unwrap();
     assert!(!offered(&mut app));
-    assert!(app.profile_page(System::S32x, Some(&key)).is_none());
+    let choices = [top_host_api::ExecutionProfile::Exact, top_host_api::ExecutionProfile::Fast];
+    assert_eq!(app.profile_page(System::S32x, Some(&key)).unwrap().choices, choices);
     app.config.settings.set_profile_muted(System::X32Cd, true);
     let page = app.profile_page(System::S32x, Some(&key)).unwrap();
     assert_eq!(page.system, System::X32Cd);
+    assert_eq!(page.fast_note, Some(app.bridge.locale().t("execution-fast-note-x32cd")));
     assert!(page.muted);
-    assert_eq!(page.choices, [top_host_api::ExecutionProfile::Exact]);
+    assert_eq!(page.choices, choices);
     crate::pairing::Mode1::write(&mut app.config.settings, &key, None).unwrap();
-    assert!(app.profile_page(System::S32x, Some(&key)).is_none());
+    let page = app.profile_page(System::S32x, Some(&key)).unwrap();
+    assert_eq!(page.system, System::S32x);
+    assert_eq!(page.fast_note, Some(app.bridge.locale().t("execution-fast-note-s32x")));
+    assert_eq!(page.choices, choices);
+    assert!(!page.muted);
     assert!(!offered(&mut app));
 }
 

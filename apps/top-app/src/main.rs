@@ -629,7 +629,12 @@ fn configure_settings(mut settings: MdSettings, config: &Config, key: &str) -> M
     }
     if top_host_api::OptionSet::value(&settings, top_session::X32CD_PROFILE_KEY).is_some() {
         let profile = config.launch_profile(top_ui::game_list::System::X32Cd, key);
-        let _ = settings.select(top_session::X32CD_PROFILE_KEY, profile.key());
+        // The native row and existing files retain the schedule's original spelling.
+        let schedule = match profile {
+            top_host_api::ExecutionProfile::Fast => "play",
+            top_host_api::ExecutionProfile::Exact | top_host_api::ExecutionProfile::Play => "exact",
+        };
+        let _ = settings.select(top_session::X32CD_PROFILE_KEY, schedule);
     }
     // An unknown board key, from a newer edition, stays in the file and
     // runs as "Auto".

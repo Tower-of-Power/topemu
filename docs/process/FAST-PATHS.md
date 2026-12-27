@@ -61,20 +61,29 @@ integrity claims and when the host may suggest a change.
 
 ## Launch audit (ADR-0076 §7.2)
 
-The desktop starts in Exact. No lighter profile has qualified yet. The
-following implementations retain their old identities for compatibility
-and experiments. Their old names do not qualify them for the selector.
+The desktop starts in Exact (Accurate). The 32X cartridge, 32X CD, 3DO,
+Jaguar and Jaguar CD also offer Fast (Fastest). Their selectors and
+slowdown offers disclose the approximations below. Each can offer Fast
+directly from Exact while Play (Balanced) remains unqualified.
+
+The existing schedules keep their published tags and parameters. The
+cartridge uses `32x-play`, the CD tower uses `32xcd-play`, 3DO uses
+`tdo-play`, and both Jaguar boards use `jag-play`. The old name in a
+fingerprint identifies a schedule. A stored `play` preference is preserved
+with a warning and falls back to Exact. Only an explicit `fast` preference
+selects these approximations. A change requires a cold boot with separate
+slots. Strict video and wired SCI require the serial board.
 
 | System | Evidence and remaining work before Play |
 | --- | --- |
-| 32X and 32X CD | The cooperative cartridge board differs from serial on TAS and FRC (U-0599, `crates/top-core/tests/support/x32_serial.rs`, one winner and 23/23 against two and 23/67). During autofill the cooperative path drops MD draw-page writes outside the filled range that serial accepts (#4611, U-0050 and U-0055). Resolve both gaps and qualify each board independently. |
+| 32X and 32X CD | Cooperative SH turns omit direct SDRAM waits, changing FRC readings and TAS winners (U-0599). During autofill the cooperative path drops MD draw-page writes outside the filled range that serial accepts (#4611, U-0050 and U-0055). `crates/top-core/tests/support/x32_qualification.rs` compares the same inputs on cartridge and both CD boot modes. Resolve the differences and qualify each board independently. |
 | Jaguar and Jaguar CD | `crates/top-core/src/jag/play/mod.rs` documents approximate ordering and inline timing at 64-clock turns. Establish the missing contention and mid-pass timing bounds. |
 | 3DO | `crates/top-machine-tdo/src/machine/play.rs` uses 64-tick device turns and synthesizes CEL wait slots from averages (U-1023). Check DMA and CPU service against the model. |
 | Nintendo 64 | ADR-0059 §9 C delays interrupts by up to seven instructions. This belongs in Fast. Qualify T and R independently before exposing them. |
 | Mega CD | The line slices in `crates/top-core/src/mcd/play.rs` are internal to the kernel policy. No separate player-selectable schedule is qualified. Audit bus ordering before proposing one. |
 
-The first Fast path still needs ADR-0076 §7.4 evidence. For an older path,
-start with its module header and compare the same inputs against the model.
+The selector reuses these schedules unchanged. For new optimisations,
+follow ADR-0076 §7.4 and compare the same inputs against the model.
 
 ## What is not a fast path
 

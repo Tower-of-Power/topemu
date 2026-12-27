@@ -175,7 +175,7 @@ fn check_access(
 #[test]
 fn cartridge_traces_and_watches_both_sh2s_and_writes_at_the_stop() {
     let mut session = MdSettings::default()
-        .load_s32x(
+        .load_s32x_profile::<true>(
             &fixture::cartridge(),
             Format::Raw,
             Box::default(),

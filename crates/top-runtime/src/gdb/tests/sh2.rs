@@ -12,11 +12,9 @@ use super::super::{
     server::{Handler, PacketAction},
 };
 
-#[allow(dead_code)] // The session tests use the rest of this fixture.
-#[path = "../../../../top-session/tests/support/mars_cartridge.rs"]
-mod fixture;
+use crate::tests::mars as fixture;
 
-type Session = NativeSession<top_core::S32x>;
+type Session = NativeSession<top_core::S32xPeer>;
 
 struct Silent;
 impl AudioSink for Silent {
@@ -32,7 +30,7 @@ fn session() -> Session {
 
 fn session_with(firmware: top_session::S32xFirmware) -> Session {
     MdSettings::default()
-        .load_s32x(
+        .load_s32x_profile::<true>(
             &fixture::cartridge(),
             Format::Raw,
             Box::default(),
@@ -48,6 +46,25 @@ fn reply(handler: &mut Handler, session: &mut Session, packet: &str) -> String {
         PacketAction::Reply(reply) => reply,
         _ => panic!("expected a reply for {packet}"),
     }
+}
+
+#[test]
+fn cooperative_cartridge_refuses_gdb_before_attachment() {
+    use crate::{RuntimeSession, gdb::GdbTarget};
+
+    let mut fast = MdSettings::default()
+        .load_s32x(
+            &fixture::cartridge(),
+            Format::Raw,
+            Box::default(),
+            fixture::firmware(),
+            std::num::NonZeroU64::MIN,
+            None,
+        )
+        .unwrap();
+    assert!(!fast.permits_gdb());
+    assert!(fast.gdb_target().is_none());
+    assert!(session().permits_gdb());
 }
 
 #[test]

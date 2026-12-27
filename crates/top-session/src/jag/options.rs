@@ -124,9 +124,10 @@ impl JagSession {
     /// Private peer handshake. Keep the published movie header unchanged.
     ///
     /// # Errors
-    /// Requires an untouched launch with no pending events or playback.
+    /// Requires an untouched Exact launch with no pending events or playback.
     pub fn netplay_identity(&self) -> Result<PeerEvidence<JagReplayIdentity>, StateError> {
-        if self.cut().edge != 0
+        if self.local_play_only()
+            || self.cut().edge != 0
             || self.private
             || self.field.is_some()
             || self.recording.is_some()
@@ -149,6 +150,9 @@ impl JagSession {
     /// # Errors
     /// Reject mismatched machine, execution, save or opening-state evidence.
     pub fn check_peer(&self, peer: &PeerEvidence<JagReplayIdentity>) -> Result<(), StateError> {
+        if self.local_play_only() || peer.execution != top_host_api::ExecutionReport::EXACT {
+            return Err(StateError::Refused);
+        }
         self.check_replay_identity(peer.machine)?;
         self.netplay_identity()?.check(Some(peer), false)
     }

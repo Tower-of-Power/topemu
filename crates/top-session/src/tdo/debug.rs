@@ -602,26 +602,38 @@ impl TdoSession {
 
 impl Probe for TdoSession {
     fn tdo_ext(&self) -> Option<&dyn top_host_api::TdoProbeExt> {
+        self.admit_debug().ok()?;
         Some(self)
     }
 
     fn tdo_ext_mut(&mut self) -> Option<&mut dyn top_host_api::TdoProbeExt> {
+        self.admit_debug().ok()?;
         Some(self)
     }
 
     fn cpus(&self) -> &[DebugCpu] {
+        if self.admit_debug().is_err() {
+            return &[];
+        }
         &CPUS
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
+        if self.admit_debug().is_err() {
+            return &[];
+        }
         &SOURCES
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        if self.admit_debug().is_err() {
+            return &[];
+        }
         &SPACES
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        self.admit_debug().ok()?;
         match space {
             ARM60_BUS => Some(1 << 32),
             DSPP_PROGRAM | DSPP_DATA => Some(DSPP_BYTES),
@@ -633,15 +645,19 @@ impl Probe for TdoSession {
     }
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
+        if self.admit_debug().is_err() {
+            return Vec::new();
+        }
         [DRAM, VRAM, DSPP_PROGRAM].into()
     }
 
     fn ram_write_watch(&self, master: SourceId) -> Option<(RangeInclusive<u64>, u8)> {
+        self.admit_debug().ok()?;
         (master == ARM60).then_some((0..=u64::from(u32::MAX), 0))
     }
 
     fn supports_navigation(&self, master: SourceId) -> bool {
-        cpu(master).is_ok()
+        self.admit_debug().is_ok() && cpu(master).is_ok()
     }
 
     fn steps_fields(&self) -> bool {
@@ -868,6 +884,7 @@ impl Probe for TdoSession {
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
+        self.admit_debug().ok()?;
         match cpu(master).ok()? {
             Cpu::Arm => decode::arm(pc, bytes).map(|row| row.text),
             Cpu::Dspp => {
@@ -878,7 +895,8 @@ impl Probe for TdoSession {
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {
-        (!self.integrity_mode()).then_some(self.debug.writers.is_some())
+        self.admit_debug().ok()?;
+        Some(self.debug.writers.is_some())
     }
 
     fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
@@ -892,6 +910,7 @@ impl Probe for TdoSession {
     }
 
     fn last_writer_storage(&self, space: AddressSpace, start: u64) -> Option<(AddressSpace, u64)> {
+        self.admit_debug().ok()?;
         if space == ARM60_BUS {
             let (block, offset) = DebugState::ram_at(&self.system, u32::try_from(start).ok()?)?;
             let space = match block {
@@ -1116,10 +1135,14 @@ impl Probe for TdoSession {
     }
 
     fn trace_cpus(&self) -> TraceCpuMask {
+        if self.admit_debug().is_err() {
+            return TraceCpuMask::NONE;
+        }
         ARM60_TRACE.union(DSPP_TRACE)
     }
 
     fn cdl_config(&self) -> Option<CdlConfig> {
+        self.admit_debug().ok()?;
         self.debug.cdl.as_ref().map(PhysicalCdl::config)
     }
 
@@ -1183,6 +1206,7 @@ impl Probe for TdoSession {
     }
 
     fn trace_config(&self) -> Option<TraceConfig> {
+        self.admit_debug().ok()?;
         self.debug.trace.as_ref().map(TraceBuffer::config)
     }
 

@@ -89,6 +89,9 @@ pub fn seat_manifest(
     system: &str,
     content: &[Entry],
 ) -> Option<SeatManifest> {
+    if session.core().local_play_only() {
+        return None;
+    }
     let law = session.replay_law()?;
     let consoles = session.manifest_consoles()?;
     let inspected = Inspected::of(session, content);

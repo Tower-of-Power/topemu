@@ -22,6 +22,17 @@ use crate::{
     neogeo_desktop::NeoGeoDesktop,
 };
 
+/// A board may expose passive reads internally without permitting a host
+/// debugger. Keep ordinary pause and settings inspection available either way.
+pub(crate) fn debug_probe(
+    core: &mut dyn CoreSession,
+) -> Result<&mut dyn top_host_api::Probe, top_host_api::DebugError> {
+    if core.local_play_only() {
+        return Err(top_host_api::DebugError::Refused);
+    }
+    core.probe().ok_or(top_host_api::DebugError::Unsupported)
+}
+
 /// What a session says about its own settings, read at one command boundary.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Inspected {
@@ -1267,11 +1278,7 @@ impl<const PEER: bool> RuntimeSession
     for top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>
 {
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
-        if self.has_accelerator() {
-            None
-        } else {
-            Some(self)
-        }
+        if self.caps().probe { Some(self) } else { None }
     }
 
     fn diagnostic_machine(&mut self) -> Option<&mut dyn top_core::DiagnosticMachine> {

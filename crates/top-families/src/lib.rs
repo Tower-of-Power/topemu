@@ -33,7 +33,10 @@ pub enum DeclaredProfile {
 
 const fn valid_profiles(profiles: &[DeclaredProfile]) -> bool {
     use DeclaredProfile::{Exact, Fast, Play};
-    matches!(profiles, [Exact] | [Exact, Play] | [Exact, Play, Fast])
+    matches!(
+        profiles,
+        [Exact] | [Exact, Play | Fast] | [Exact, Play, Fast]
+    )
 }
 
 /// One row of the library.
@@ -51,7 +54,7 @@ pub struct SystemDecl {
     pub colour: Colour,
     /// Whether it has a settings page and stands in the pickers.
     pub settings: bool,
-    /// Only the implemented, qualified prefix. Further boards can narrow it.
+    /// Qualified profiles in order. A board may omit an unqualified Play.
     pub execution_profiles: &'static [DeclaredProfile],
 }
 
@@ -272,7 +275,7 @@ const _: () = {
         let system = SYSTEM_DECLS[at];
         assert!(
             valid_profiles(system.execution_profiles),
-            "execution profiles must be a nonempty prefix of Exact, Play, Fast"
+            "execution profiles must start with Exact and follow cost order without repeats"
         );
         assert!(!system.key.is_empty(), "a system has no key");
         assert!(!system.label.is_empty(), "a system has no label");

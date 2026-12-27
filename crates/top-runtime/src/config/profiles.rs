@@ -26,7 +26,7 @@ fn stored<'a>(layer: &'a BTreeMap<String, String>, system: System, key: &str) ->
 }
 
 impl Config {
-    /// The same hardware bound for launch, Settings and the desktop banner.
+    /// Choices that Settings and the desktop banner may offer on this hardware.
     #[must_use]
     pub fn profile_ceiling(&self, system: System, game: Option<&str>) -> ExecutionProfile {
         let strict = game
@@ -40,9 +40,12 @@ impl Config {
         }
     }
 
+    /// Resolve the requested constructor before hardware preflight. In
+    /// particular a conflict with strict video must reach the 32X launcher
+    /// so it can refuse the combination instead of silently changing boards.
     #[must_use]
     pub fn launch_profile(&self, system: System, game: &str) -> ExecutionProfile {
-        self.execution_profile(system, Some(game), self.profile_ceiling(system, Some(game)))
+        self.execution_profile(system, Some(game), crate::execution::launch_limit(system))
     }
 
     /// Resolve the game before the system. An unsupported winner means
@@ -169,9 +172,15 @@ mod tests {
     #[test]
     fn launch_settings_and_suggestions_share_constructor_and_strict_hardware_limits() {
         let mut config = Config::default();
-        for system in [Jaguar, JaguarCd, Tdo, X32Cd] {
-            assert_eq!(config.profile_ceiling(system, None), Play);
+        for system in [Jaguar, JaguarCd, Tdo, S32x, X32Cd] {
+            assert_eq!(config.profile_ceiling(system, None), Fast);
+            assert_eq!(profiles(system, Fast), [Exact, Fast]);
+            assert_eq!(profiles(system, Play), [Exact]);
+            assert_eq!(profiles(system, Exact), [Exact]);
+            assert_eq!(requested(system, Fast, "play"), None);
+            assert_eq!(requested(system, Fast, "fast"), Some(Fast));
             assert_eq!(config.launch_profile(system, "g"), Exact);
+            assert!(config.set_launch_profile(system, None, Fast, Some(Fast)));
         }
         config.options.insert("md_strict_video".into(), "on".into());
         config
@@ -179,10 +188,19 @@ mod tests {
             .entry("g".into())
             .or_default()
             .insert("md_strict_video".into(), "off".into());
-        assert_eq!(config.profile_ceiling(S32x, None), Exact);
-        assert_eq!(config.profile_ceiling(X32Cd, None), Exact);
-        assert_eq!(config.profile_ceiling(X32Cd, Some("g")), Play);
-        assert_eq!(config.profile_ceiling(Tdo, None), Play);
+        for system in [S32x, X32Cd] {
+            assert_eq!(config.profile_ceiling(system, None), Exact);
+            assert_eq!(config.profile_ceiling(system, Some("g")), Fast);
+            assert_eq!(
+                requested(system, config.profile_ceiling(system, None), "fast"),
+                None
+            );
+            // Keep the conflict for preflight to refuse.
+            assert_eq!(config.launch_profile(system, "strict"), Fast);
+        }
+        for system in [Tdo, Jaguar, JaguarCd] {
+            assert_eq!(config.profile_ceiling(system, None), Fast);
+        }
     }
 
     #[test]
@@ -245,6 +263,38 @@ tdo_execution = "play"
         assert!(!last.settings.profile_muted(S32x));
         assert!(last.settings.profile_muted(X32Cd));
         assert_eq!(last.settings.options, file.settings.options);
+    }
+
+    #[test]
+    fn game_and_system_preferences_are_independent_across_heavy_boards() {
+        let systems = [S32x, X32Cd, Tdo, Jaguar, JaguarCd];
+        for system in systems {
+            let mut config = Config::default();
+            assert!(config.set_launch_profile(system, None, Fast, Some(Fast)));
+            for other in systems {
+                let expected = if other == system { Fast } else { Exact };
+                assert_eq!(config.launch_profile(other, "g"), expected);
+            }
+            assert!(config.set_launch_profile(system, Some("g"), Fast, Some(Exact)));
+            assert_eq!(config.launch_profile(system, "g"), Exact);
+            assert_eq!(config.launch_profile(system, "other"), Fast);
+            assert!(!config.set_launch_profile(system, Some("g"), Fast, Some(Play)));
+            assert_eq!(config.launch_profile(system, "g"), Exact);
+            assert!(config.set_launch_profile(system, Some("g"), Fast, None));
+            assert!(!config.has_game_profile(system, "g"));
+            assert_eq!(config.launch_profile(system, "g"), Fast);
+            if let Some(legacy) = legacy_key(system) {
+                config
+                    .game_options
+                    .entry("g".into())
+                    .or_default()
+                    .insert(legacy.into(), "play".into());
+                assert_eq!(config.launch_profile(system, "g"), Exact);
+                assert!(config.set_launch_profile(system, Some("g"), Fast, Some(Fast)));
+                assert_eq!(config.launch_profile(system, "g"), Fast);
+                assert_eq!(config.game_options["g"][legacy], "play");
+            }
+        }
     }
 
     #[test]

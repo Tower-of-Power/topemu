@@ -130,8 +130,8 @@ fn state_key(game: &str, machine: &TdoConfig, system: [u8; 32], kanji: Option<[u
 fn execution(config: &Config, game: &str) -> TdoExecutionProfile {
     use top_host_api::ExecutionProfile;
     match config.launch_profile(System::Tdo, game) {
-        ExecutionProfile::Play => TdoExecutionProfile::Play,
-        ExecutionProfile::Exact | ExecutionProfile::Fast => TdoExecutionProfile::Exact,
+        ExecutionProfile::Fast => TdoExecutionProfile::Play,
+        ExecutionProfile::Exact | ExecutionProfile::Play => TdoExecutionProfile::Exact,
     }
 }
 
@@ -739,6 +739,10 @@ pub(super) struct Media {
 }
 
 impl Media {
+    pub(super) fn uses_play_schedule(&self) -> bool {
+        self.launch.config.execution == TdoExecutionProfile::Play
+    }
+
     /// # Errors
     /// Returns startup, profile disk, or input configuration errors.
     pub(super) fn spawn(
@@ -753,10 +757,12 @@ impl Media {
         let directory = save.parent().map(Path::to_owned);
         Runtime::spawn_with(clock, None, options, move |_| {
             let mut runtime = TdoRuntimeSession::open(launch, directory.as_deref())?;
-            runtime
-                .session()
-                .set_tdo_faults(guest_faults)
-                .map_err(|error| io::Error::other(format!("3DO guest faults: {error:?}")))?;
+            if guest_faults {
+                runtime
+                    .session()
+                    .set_tdo_faults(true)
+                    .map_err(|error| io::Error::other(format!("3DO guest faults: {error:?}")))?;
+            }
             for (port, device) in [0, 1].into_iter().zip(ports) {
                 runtime
                     .session()
@@ -791,7 +797,7 @@ impl Media {
             firmware: self.diagnostic_firmware(),
             execution_profile: Some(match self.launch.config.execution {
                 TdoExecutionProfile::Exact => "Exact",
-                TdoExecutionProfile::Play => "Play",
+                TdoExecutionProfile::Play => "Fast",
             }),
             ..crate::diagnostic_log::Media::default()
         }
@@ -825,6 +831,13 @@ pub(crate) fn stage(
         |choice| disc_key(&choice.probe.disc),
     );
     let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
+    let guest_faults = option(config, &key, FAULTS) == Some("on");
+    if guest_faults && execution(config, &key) == TdoExecutionProfile::Play {
+        return Err(refuse(
+            crate::load_error::LaunchMessage::new("tdo-debugger-requires-exact")
+                .problem("3DO guest-fault detectors require Accurate."),
+        ));
+    }
     let default = folders.default_bios();
     let folder = bios::path(config, bios::FOLDER).unwrap_or(&default);
     let (machine, firmware, model) =
@@ -858,7 +871,6 @@ pub(crate) fn stage(
     )
     .map_err(|error| refuse(Problem::new(error.to_string(), NAME)))?;
     let ports = ports(config, &key);
-    let guest_faults = option(config, &key, FAULTS) == Some("on");
     let board = BoardStatus {
         short: model,
         full: detail,
@@ -959,6 +971,45 @@ mod tests {
             .or_default()
             .insert(EXECUTION.into(), "play".into());
         assert_eq!(execution(&config, game), TdoExecutionProfile::Exact);
+    }
+
+    #[test]
+    fn fast_refuses_a_saved_guest_fault_probe_before_opening_firmware() {
+        use top_host_api::ExecutionProfile::Fast;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_owned());
+        let mut config = Config::default();
+        assert!(config.set_launch_profile(System::Tdo, None, Fast, Some(Fast)));
+        config.options.insert(FAULTS.into(), "on".into());
+        let source = Source::file(dir.path().join("tdo"));
+        let refusal = stage(&config, &folders, &source, None, &Trace::default())
+            .err()
+            .unwrap();
+        assert!(refusal.problem.detail.contains("guest-fault detectors"));
+    }
+
+    #[test]
+    fn fast_is_an_explicit_opt_in_for_the_native_tdo_play_schedule() {
+        use top_host_api::ExecutionProfile::{Exact, Fast};
+        let mut config = Config {
+            language: "de".into(),
+            ..Config::default()
+        };
+        let locale = top_i18n::LocaleSnapshot::for_tag("de");
+        let key = top_runtime::content_key::tdo_disc([1; 32]);
+        assert!(config.set_launch_profile(System::Tdo, None, Fast, Some(Fast)));
+        assert_eq!(execution(&config, &key), TdoExecutionProfile::Play);
+        assert_eq!(
+            execution_label(&config, execution(&config, &key)),
+            locale.t("execution-fast")
+        );
+        assert!(config.set_launch_profile(System::Tdo, Some(&key), Fast, Some(Exact)));
+        assert_eq!(execution(&config, &key), TdoExecutionProfile::Exact);
+        assert_eq!(
+            execution_label(&config, execution(&config, &key)),
+            locale.t("execution-exact")
+        );
     }
 
     /// Slot N of each profile is a file of its own, so a save under Play

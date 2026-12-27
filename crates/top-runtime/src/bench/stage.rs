@@ -1510,10 +1510,8 @@ impl<'a> Stage<'a> {
                     if self.mame.is_some() {
                         mame::mark_observation(&mut inspected);
                     }
-                    read(
-                        machine.session.core().probe().map(|probe| &*probe),
-                        inspected,
-                    );
+                    let probe = crate::session::debug_probe(machine.session.core()).ok();
+                    read(probe.map(|probe| &*probe), inspected);
                 }
             }
             Message::Mld(operation) => operation(None),
@@ -1597,10 +1595,8 @@ impl<'a> Stage<'a> {
     }
 
     fn probe(&mut self, seat: SeatIndex) -> Result<&mut dyn Probe, CommandError> {
-        self.machines
-            .get(seat)
-            .and_then(|machine| machine.session.core().probe())
-            .ok_or_else(unsupported)
+        let machine = self.machines.get(seat).ok_or_else(unsupported)?;
+        crate::session::debug_probe(machine.session.core()).map_err(CommandError::Debug)
     }
 
     /// Refuse what would change a machine, or run the bench, while some seat

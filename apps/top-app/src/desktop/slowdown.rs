@@ -11,7 +11,7 @@ use top_runtime::{
 };
 use top_ui::settings::{ExecutionEdit, ProfileAction, ProfileBanner};
 
-use super::{Desktop, Pending, settings_ui::running_system};
+use super::{Desktop, settings_ui::running_system};
 
 #[derive(Default)]
 pub(super) struct Suggestions {
@@ -28,7 +28,7 @@ fn successor(choices: &[ExecutionProfile], current: ExecutionProfile) -> Option<
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
-    fn profile_watch(&self, focused: bool, visible: bool) -> Option<ProfileWatch> {
+    pub(super) fn profile_watch(&self, focused: bool, visible: bool) -> Option<ProfileWatch> {
         let game = self.game.as_ref()?;
         let system = running_system(game);
         if system.info().execution_profiles.len() < 2 {
@@ -59,8 +59,6 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             || config.profile_muted(system)
             || game.hosted.is_some()
             || game.patched.is_some()
-            || self.show_debugger
-            || self.debugger.memory_windows_open()
             || self.shell.game_only()
             || self.ui_owns_input()
             || self.starting.is_some()
@@ -68,10 +66,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             || game.paused()
             || holds.fast_forward
             || holds.rewind
-            || game
-                .pending
-                .values()
-                .any(|p| matches!(p, Pending::Debug(_)))
+            || self.profile_requires_hardcore(system)
             || self.profile_locked()
             || !game.core.runtime.status().profile_play()
         {

@@ -114,8 +114,9 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
         let execution = if PEER || settings.value("md_strict_video") == Some("on") {
             top_host_api::ExecutionReport::EXACT
         } else {
-            crate::execution::legacy_play("32x-play", system.behaviour_epoch(), &[10, 50])
+            cooperative_report(system.behaviour_epoch())
         };
+        let probe = !accelerated && execution == top_host_api::ExecutionReport::EXACT;
         Self {
             staging: Box::new(system.staging(execution)),
             system,
@@ -139,7 +140,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
                 ],
             },
             caps: SessionCaps {
-                probe: !accelerated,
+                probe,
                 layers: true,
                 timestamped_input: true,
                 determinism_claim: !accelerated,
@@ -267,7 +268,7 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
         if self.has_accelerator() {
             return Err(DebugError::IntegrityOption(
-                "Live PRO boards require the Play profile.",
+                "Live PRO boards require Fastest with strict video off.",
             ));
         }
         if self
@@ -325,11 +326,14 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     /// the mutation gate without minting an [`IntegrityClaim`].
     ///
     /// # Errors
-    /// Refuses live PRO boards or fast cartridge ROM hacks.
+    /// Refuses cooperative timing, live PRO boards or fast cartridge ROM hacks.
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled && self.local_play_only() {
+            return Err(crate::execution::ClaimRefusal::ExactRequired.into());
+        }
         if enabled && self.has_accelerator() {
             return Err(DebugError::IntegrityOption(
-                "Live PRO boards require the Play profile.",
+                "Live PRO boards require Fastest with strict video off.",
             ));
         }
         if enabled
@@ -412,9 +416,27 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
     }
 }
 
+fn cooperative_report(epoch: u32) -> top_host_api::ExecutionReport {
+    crate::execution::fast_report("32x-play", epoch, &[10, 50])
+}
+
 impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false, true, PEER>> {
     fn execution(&self) -> Option<top_host_api::ExecutionReport> {
         Some(self.staging.execution.clone())
+    }
+
+    fn local_play_only(&self) -> bool {
+        self.staging.execution != top_host_api::ExecutionReport::EXACT
+    }
+
+    fn lighter_execution(&self) -> Option<top_host_api::ExecutionAlternative> {
+        if !PEER {
+            return None;
+        }
+        Some(crate::execution::fast_alternative(
+            cooperative_report(self.system.cooperative_epoch()?),
+            &["execution-fast-note-s32x"],
+        ))
     }
 
     fn info(&self) -> &CoreInfo {
@@ -744,11 +766,17 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         ctx: StateContext,
         sink: &mut dyn StateSink,
     ) -> Result<StateToken, StateError> {
+        if ctx == StateContext::Netplay && self.local_play_only() {
+            return Err(StateError::Refused);
+        }
         self.save_bytes(ctx, sink)?;
         Ok(StateToken::Unmanaged)
     }
 
     fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        if ctx == StateContext::Netplay && self.local_play_only() {
+            return Err(StateError::Refused);
+        }
         self.load_bytes(ctx, src)
     }
     fn release_state(&mut self, _: StateToken) {}
@@ -764,7 +792,8 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         let mut report =
             self.settings
                 .integrity(self.profile.id, hacks, false, self.integrity_gate.forced);
-        if self.outside_writes() != 0
+        if self.local_play_only()
+            || self.outside_writes() != 0
             || hacks.used(top_core::HackId::X32FastCartridgeRom)
             || self.has_accelerator()
         {
@@ -783,10 +812,7 @@ impl<const PEER: bool> CoreSession for NativeSession<top_core::S32xProfile<false
         self.system.take_guest_diagnostics()
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        if self.has_accelerator() {
-            return None;
-        }
-        self.integrity_gate.check().ok()?;
+        self.admit_s32x_debug().ok()?;
         Some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

@@ -297,7 +297,7 @@ impl RuntimeSession for JagRuntime {
     }
 
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
-        if self.session.integrity_mode() {
+        if self.session.local_play_only() || self.session.integrity_mode() {
             None
         } else {
             Some(&mut self.session)
@@ -534,10 +534,7 @@ mod tests {
             .unwrap();
     }
 
-    fn exercise_gamedrive() {
-        use top_core::jag::HostFileImage;
-        use top_host_api::{DebugError, JagProbeExt};
-
+    fn gamedrive_program() -> Vec<u8> {
         // The 68000 calls the stand-in GDBIOS table at $E01000. Read "in"
         // into DRAM, print that string, then copy its four bytes to "out".
         let mut rom = vec![0; 0x1000];
@@ -559,6 +556,14 @@ mod tests {
         rom[0x800..0x802].copy_from_slice(b"in");
         rom[0x810..0x813].copy_from_slice(b"out");
         rom.extend_from_slice(&top_cart::gamedrive::gdbios::block());
+        rom
+    }
+
+    fn exercise_gamedrive() {
+        use top_core::jag::HostFileImage;
+        use top_host_api::{DebugError, JagProbeExt};
+
+        let rom = gamedrive_program();
         let dir = tempfile::tempdir().unwrap();
         for execution in [ExecutionProfile::Exact, ExecutionProfile::Play] {
             let open = |data: &[u8]| {
@@ -579,18 +584,30 @@ mod tests {
                 .unwrap()
             };
             let mut live = open(b"GD\n\0");
-            assert_eq!(
-                live.session.jag_skunkboard_line("no"),
-                Err(DebugError::Unavailable)
-            );
-            live.session.begin_movie().unwrap();
+            let exact = execution == ExecutionProfile::Exact;
+            assert_eq!(live.gdb_target().is_some(), exact);
+            if exact {
+                assert_eq!(
+                    live.session.jag_skunkboard_line("no"),
+                    Err(DebugError::Unavailable)
+                );
+                live.session.begin_movie().unwrap();
+            } else {
+                assert!(live.session.jag_skunkboard_line("no").is_err());
+                assert_eq!(live.session.begin_movie(), Err(StateError::Refused));
+            }
             run_field(&mut live);
-            let movie = live.session.finish_movie().unwrap().encode().unwrap();
+            let movie = live.session.finish_movie().map(|m| m.encode().unwrap());
+            assert_eq!(movie.is_some(), exact);
             let mut state = Snapshot::default();
             live.session
                 .save_state(StateContext::File, &mut state)
                 .unwrap();
             let exported = |runtime: &JagRuntime| {
+                if !exact {
+                    assert!(runtime.session.jag_host_view(true).is_none());
+                    return;
+                }
                 let view = runtime.session.jag_host_view(true).unwrap();
                 assert_eq!(view.input_space, None);
                 assert_eq!(
@@ -602,15 +619,20 @@ mod tests {
                 );
             };
             let check_text_and_close = |runtime: JagRuntime| {
-                let text = runtime.session.kdebug_console().unwrap();
-                assert_eq!(text.lines.len(), 1);
-                assert_eq!(text.lines[0].text.as_ref(), "GD");
+                let text = runtime.session.kdebug_console();
+                assert_eq!(text.is_some(), exact);
+                if let Some(text) = text {
+                    assert_eq!(text.lines.len(), 1);
+                    assert_eq!(text.lines[0].text.as_ref(), "GD");
+                }
                 runtime.close_stores();
             };
             exported(&live);
             check_text_and_close(live);
             let mut other = open(b"NO\n\0");
-            assert!(other.session.decode_movie(&movie).is_err());
+            if let Some(bytes) = &movie {
+                assert!(other.session.decode_movie(bytes).is_err());
+            }
             assert!(
                 other
                     .session
@@ -624,12 +646,16 @@ mod tests {
                 .load_state(StateContext::File, StateSource::Bytes(&state.0))
                 .unwrap();
             exported(&replay);
-            let decoded = replay.session.decode_movie(&movie).unwrap();
-            replay.session.play_movie(Arc::new(decoded)).unwrap();
-            run_field(&mut replay);
-            assert!(replay.session.movie_finished());
-            exported(&replay);
-            check_text_and_close(replay);
+            if let Some(bytes) = movie {
+                let decoded = replay.session.decode_movie(&bytes).unwrap();
+                replay.session.play_movie(Arc::new(decoded)).unwrap();
+                run_field(&mut replay);
+                assert!(replay.session.movie_finished());
+                exported(&replay);
+                check_text_and_close(replay);
+            } else {
+                replay.close_stores();
+            }
         }
     }
 

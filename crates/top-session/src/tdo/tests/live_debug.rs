@@ -451,7 +451,26 @@ fn the_play_profile_refuses_the_debugger_and_runs_on() {
     assert_eq!(session.set_rule(rule).err(), refused);
     assert_eq!(session.step(into).err(), refused);
     assert_eq!(session.registers(ARM60).err(), refused);
+    assert!(session.tdo_ext().is_none());
+    assert!(session.tdo_ext_mut().is_none());
+    assert!(session.cpus().is_empty());
+    assert!(session.sources().is_empty());
+    assert!(session.address_spaces().is_empty());
+    assert!(session.editable_spaces().is_empty());
+    assert!(session.memory_len(ARM60_BUS).is_none());
+    assert!(session.last_writer_tracking().is_none());
+    assert_eq!(session.trace_cpus(), TraceCpuMask::NONE);
+    assert_eq!(session.set_tdo_faults(true).err(), refused);
+    assert_eq!(
+        top_host_api::TdoProbeExt::set_tdo_faults(&mut session, true).err(),
+        refused
+    );
+    assert_eq!(session.tdo_faults_view().err(), refused);
+    assert_eq!(session.clear_tdo_faults().err(), refused);
+    assert!(!session.tdo_faults_enabled());
     assert_eq!(session.record_portfolio_swi(true).err(), refused);
+    assert_eq!(session.portfolio_view().err(), refused);
+    assert_eq!(session.portfolio_trace().err(), refused);
     assert!(!session.armed());
     assert_eq!(session.pause().unwrap(), session.cut());
     assert_eq!(

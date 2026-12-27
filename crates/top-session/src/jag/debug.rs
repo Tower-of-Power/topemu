@@ -27,9 +27,9 @@ use crate::{
     debug::{byte_console::ByteConsole, m68k_registers, memory_search::Search},
 };
 
-/// Timing observation requires relaunching the Jaguar in Exact.
+/// Debugger access requires relaunching the Jaguar in Exact.
 pub const TIMING_DEBUGGER_REQUIRES_EXACT: &str =
-    "Jaguar Play uses batched timing. Select Exact and reopen the game to use timing controls.";
+    "The Jaguar debugger requires Accurate. Choose Accurate and reopen the game.";
 
 pub(super) const DRAM: AddressSpace = AddressSpace(u32::from_be_bytes(*b"DRAM"));
 pub const GPU: SourceId = SourceId(u32::from_be_bytes(*b"JGPU"));
@@ -156,8 +156,8 @@ fn decode_risc(cpu: &RiscCpu, pc: u32, words: &[u16]) -> Option<Disassembly> {
 }
 
 impl JagSession {
-    fn admit_timing_debugger(&self, enable: bool) -> Result<(), DebugError> {
-        if enable && !self.system.jag_timing_debugger_supported() {
+    fn admit_debugger(&self) -> Result<(), DebugError> {
+        if !self.system.jag_timing_debugger_supported() {
             return Err(DebugError::RefusedBecause(TIMING_DEBUGGER_REQUIRES_EXACT));
         }
         Ok(())
@@ -181,10 +181,12 @@ impl JagSession {
 
 impl JagProbeExt for JagSession {
     fn jag_cd_bios_view(&self) -> Option<JagCdBiosView> {
+        self.admit_debugger().ok()?;
         self.cd_bios_view()
     }
 
     fn jag_host_view(&self, export: bool) -> Option<JagHostView> {
+        self.admit_debugger().ok()?;
         self.system.jag_host_files_generation()?;
         Some(JagHostView {
             input_space: if self.playback.is_none() {
@@ -201,6 +203,7 @@ impl JagProbeExt for JagSession {
     }
 
     fn jag_skunkboard_line(&mut self, line: &str) -> Result<(), DebugError> {
+        self.admit_debugger()?;
         if self.playback.is_some() {
             return Err(DebugError::Refused);
         }
@@ -220,6 +223,9 @@ impl JagProbeExt for JagSession {
 
 impl Probe for JagSession {
     fn cpus(&self) -> &[DebugCpu] {
+        if self.admit_debugger().is_err() {
+            return &[];
+        }
         &CPUS
     }
 
@@ -228,6 +234,7 @@ impl Probe for JagSession {
     }
 
     fn kdebug_console(&self) -> Option<ConsoleView> {
+        self.admit_debugger().ok()?;
         self.system.jag_sends_text().then(|| {
             self.console
                 .as_ref()
@@ -236,6 +243,7 @@ impl Probe for JagSession {
     }
 
     fn set_kdebug_console(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debugger()?;
         if !self.system.jag_sends_text() {
             return Err(DebugError::Unavailable);
         }
@@ -246,6 +254,7 @@ impl Probe for JagSession {
     }
 
     fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        self.admit_debugger()?;
         *self.console.as_mut().ok_or(DebugError::Unavailable)? = ByteConsole::default();
         Ok(())
     }
@@ -255,6 +264,9 @@ impl Probe for JagSession {
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
+        if self.admit_debugger().is_err() {
+            return &[];
+        }
         &[
             (M68K, "68000"),
             (GPU, "GPU"),
@@ -273,12 +285,16 @@ impl Probe for JagSession {
     }
 
     fn ram_write_watch(&self, master: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
+        self.admit_debugger().ok()?;
         CPUS.iter()
             .any(|cpu| cpu.source == master)
             .then_some((0..=u64::from(MAX_ADDRESS), 0))
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        if self.admit_debugger().is_err() {
+            return &[];
+        }
         &[
             (M68K_SPACE, "68000"),
             (GPU_SPACE, "GPU"),
@@ -288,6 +304,7 @@ impl Probe for JagSession {
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        self.admit_debugger().ok()?;
         match space {
             DRAM => Some(self.system.jag_dram().len() as u64),
             M68K_SPACE | GPU_SPACE | DSP_SPACE => Some(ADDRESS_LEN),
@@ -300,6 +317,9 @@ impl Probe for JagSession {
     }
 
     fn searchable_spaces(&self) -> Vec<AddressSpace> {
+        if self.admit_debugger().is_err() {
+            return Vec::new();
+        }
         alloc::vec![DRAM]
     }
 
@@ -307,6 +327,7 @@ impl Probe for JagSession {
         &mut self,
         request: MemorySearchRequest,
     ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debugger()?;
         if request.space != DRAM {
             return Err(DebugError::InvalidTarget);
         }
@@ -320,6 +341,7 @@ impl Probe for JagSession {
         &mut self,
         refinement: MemorySearchRefinement,
     ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_debugger()?;
         let cut = self.cut();
         let search = self.debug.search.as_mut().ok_or(DebugError::Unavailable)?;
         search.refine(refinement, cut, self.system.jag_dram())
@@ -330,11 +352,13 @@ impl Probe for JagSession {
         offset: usize,
         limit: usize,
     ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_debugger()?;
         let search = self.debug.search.as_ref();
         search.ok_or(DebugError::Unavailable)?.page(offset, limit)
     }
 
     fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_debugger()?;
         self.debug.search = None;
         Ok(())
     }
@@ -346,6 +370,7 @@ impl Probe for JagSession {
     }
 
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
+        self.admit_debugger()?;
         if space == DRAM {
             let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
             let bytes = self
@@ -377,7 +402,7 @@ impl Probe for JagSession {
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
-        self.admit_timing_debugger(true)?;
+        self.admit_debugger()?;
         let space = source_space(rule.source)?;
         match &rule.selector {
             RuleSelector::Instruction { pc } => validate_pc(*pc)?,
@@ -413,6 +438,7 @@ impl Probe for JagSession {
     }
 
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        self.admit_debugger()?;
         if self.debug.remove(id) {
             Ok(())
         } else {
@@ -421,7 +447,7 @@ impl Probe for JagSession {
     }
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
-        self.admit_timing_debugger(true)?;
+        self.admit_debugger()?;
         let in_irq = match unit {
             StepUnit::Instruction { master: M68K } => self.system.jag_debug_m68k_in_irq(),
             StepUnit::Instruction { master } | StepUnit::BranchAndDelaySlot { master } => self
@@ -436,6 +462,7 @@ impl Probe for JagSession {
     }
 
     fn registers(&self, source: SourceId) -> Result<Vec<Register>, DebugError> {
+        self.admit_debugger()?;
         match source {
             M68K => {
                 let (registers, pc) = self.system.jag_debug_m68k();
@@ -449,6 +476,7 @@ impl Probe for JagSession {
     }
 
     fn location(&self, master: SourceId) -> Result<Location, DebugError> {
+        self.admit_debugger()?;
         let pc = match master {
             M68K => self
                 .system
@@ -466,6 +494,7 @@ impl Probe for JagSession {
         mut pc: u32,
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
+        self.admit_debugger()?;
         let mut lines = Vec::new();
         for _ in 0..rows {
             let (location, text) = self.instruction(master, pc)?;
@@ -486,6 +515,7 @@ impl Probe for JagSession {
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
+        self.admit_debugger().ok()?;
         let cpu = self.risc(master)?;
         let mut words = [0; 3];
         let mut len = 0;
@@ -503,7 +533,7 @@ impl Probe for JagSession {
     }
 
     fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
-        self.admit_timing_debugger(enabled)?;
+        self.admit_debugger()?;
         if enabled != self.debug.profile.is_some() {
             self.debug.profile_epoch = self.debug.profile_epoch.wrapping_add(1);
             self.debug.profile = enabled.then(|| {
@@ -518,6 +548,7 @@ impl Probe for JagSession {
     }
 
     fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
+        self.admit_debugger()?;
         Ok(self
             .debug
             .profile
@@ -527,6 +558,7 @@ impl Probe for JagSession {
     }
 
     fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        self.admit_debugger()?;
         let cut = self.cut();
         let profile = self.debug.profile.as_mut().ok_or(DebugError::Unavailable)?;
         self.debug.profile_epoch = self.debug.profile_epoch.wrapping_add(1);
@@ -541,7 +573,7 @@ impl Probe for JagSession {
     }
 
     fn set_jag_load(&mut self, enabled: bool) -> Result<(), DebugError> {
-        self.admit_timing_debugger(enabled)?;
+        self.admit_debugger()?;
         if enabled != self.debug.load.is_some() {
             self.debug.load =
                 enabled.then(|| Box::new(Load::new(self.cut(), self.system.jag_debug_bus_hold())));
@@ -550,6 +582,7 @@ impl Probe for JagSession {
     }
 
     fn jag_load_view(&self) -> Result<JagLoadView, DebugError> {
+        self.admit_debugger()?;
         self.debug
             .load
             .as_ref()
@@ -558,11 +591,12 @@ impl Probe for JagSession {
     }
 
     fn jag_devices(&self) -> Option<bool> {
+        self.admit_debugger().ok()?;
         Some(self.system.jag_profile().board == top_core::jag::Board::Cd)
     }
 
     fn set_jag_device_capture(&mut self, page: Option<JagDeviceCapture>) -> Result<(), DebugError> {
-        self.admit_timing_debugger(page.is_some())?;
+        self.admit_debugger()?;
         if matches!(page, Some(JagDeviceCapture::Cd | JagDeviceCapture::CdBios))
             && self.jag_devices() != Some(true)
         {
@@ -573,26 +607,32 @@ impl Probe for JagSession {
     }
 
     fn jag_ext(&self) -> Option<&dyn JagProbeExt> {
+        self.admit_debugger().ok()?;
         Some(self)
     }
 
     fn jag_ext_mut(&mut self) -> Option<&mut dyn JagProbeExt> {
+        self.admit_debugger().ok()?;
         Some(self)
     }
 
     fn jag_audio_view(&self) -> Option<JagAudioView> {
+        self.admit_debugger().ok()?;
         Some(self.audio_view())
     }
 
     fn jag_cd_view(&self) -> Option<JagCdView> {
+        self.admit_debugger().ok()?;
         self.cd_view()
     }
 
     fn jag_save_view(&self, device: JagSaveDevice) -> Option<JagSaveView> {
+        self.admit_debugger().ok()?;
         self.save_view(device)
     }
 
     fn jag_ports_view(&self) -> Option<JagPortsView> {
+        self.admit_debugger().ok()?;
         Some(self.ports_view())
     }
 
@@ -601,7 +641,7 @@ impl Probe for JagSession {
     }
 
     fn set_jag_bus_timeline(&mut self, enabled: bool) -> Result<(), DebugError> {
-        self.admit_timing_debugger(enabled)?;
+        self.admit_debugger()?;
         if enabled != self.debug.bus_timeline.is_some() {
             let cut = self.cut();
             self.debug.bus_timeline = enabled.then(|| {
@@ -613,6 +653,7 @@ impl Probe for JagSession {
     }
 
     fn jag_bus_timeline(&self, address: Option<u32>) -> Result<JagBusView, DebugError> {
+        self.admit_debugger()?;
         Ok(JagBusView {
             field: self
                 .debug
@@ -635,7 +676,7 @@ impl Probe for JagSession {
     }
 
     fn set_jag_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
-        self.admit_timing_debugger(enabled)?;
+        self.admit_debugger()?;
         if enabled {
             if self.integrity_mode() {
                 return Err(DebugError::Refused);
@@ -648,6 +689,7 @@ impl Probe for JagSession {
     }
 
     fn jag_faults_view(&self) -> Result<top_host_api::GuestFaultsView, DebugError> {
+        self.admit_debugger()?;
         let faults = self.debug.faults.as_ref().ok_or(DebugError::Unavailable)?;
         Ok(top_host_api::GuestFaultsView {
             found: faults.found.clone(),
@@ -656,6 +698,7 @@ impl Probe for JagSession {
     }
 
     fn clear_jag_faults(&mut self) -> Result<(), DebugError> {
+        self.admit_debugger()?;
         let faults = self.debug.faults.as_mut().ok_or(DebugError::Unavailable)?;
         faults.clear();
         Ok(())
@@ -668,7 +711,7 @@ impl Probe for JagSession {
     }
 
     fn set_jag_video(&mut self, enabled: bool) -> Result<(), DebugError> {
-        self.admit_timing_debugger(enabled)?;
+        self.admit_debugger()?;
         if enabled != self.debug.video.is_some() {
             self.debug.video = enabled.then(Recorder::default);
         }
@@ -676,12 +719,14 @@ impl Probe for JagSession {
     }
 
     fn clear_jag_video(&mut self) -> Result<(), DebugError> {
+        self.admit_debugger()?;
         let video = self.debug.video.as_mut().ok_or(DebugError::Unavailable)?;
         *video = Recorder::default();
         Ok(())
     }
 
     fn jag_video_view(&self, request: JagVideoRequest) -> Result<JagVideoView, DebugError> {
+        self.admit_debugger()?;
         Ok(self.video_view(request))
     }
 
@@ -692,7 +737,7 @@ impl Probe for JagSession {
     }
 
     fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
-        self.admit_timing_debugger(enabled)?;
+        self.admit_debugger()?;
         let cut = self.cut();
         self.debug.track_writes = enabled;
         self.debug.sync_writes(cut);
@@ -704,6 +749,7 @@ impl Probe for JagSession {
         space: AddressSpace,
         address: u64,
     ) -> Option<(AddressSpace, u64)> {
+        self.admit_debugger().ok()?;
         let address = u32::try_from(address)
             .ok()
             .filter(|address| *address <= MAX_ADDRESS)?;
@@ -718,6 +764,7 @@ impl Probe for JagSession {
     }
 
     fn last_writer(&self, space: AddressSpace, address: u64) -> Result<LastWriter, DebugError> {
+        self.admit_debugger()?;
         let (_, offset) = self
             .last_writer_storage(space, address)
             .ok_or(DebugError::InvalidTarget)?;

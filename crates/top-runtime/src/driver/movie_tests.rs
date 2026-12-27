@@ -673,6 +673,70 @@ fn a_playback_stops_at_the_first_anchor_that_differs() {
     assert_eq!(player.paused_by(), MovieEvent::Ended(diverged));
 }
 
+fn fast_tdo(clock: &VirtualClock) -> Rig<'_> {
+    use top_core::tdo::{ROM_LEN, TdoConfig, TdoExecutionProfile, TdoFirmware};
+
+    let board = top_session::TdoSession::boot(
+        TdoConfig::default().with_execution(TdoExecutionProfile::Play),
+        TdoFirmware::synthetic(vec![0; ROM_LEN].into_boxed_slice(), None).unwrap(),
+        None,
+        NonZeroU64::MIN,
+        None,
+    )
+    .unwrap();
+    rig(clock, crate::TdoRuntimeSession::from(board), None)
+}
+
+#[test]
+fn fast_board_refuses_debugger_and_gdb_but_allows_user_pause() {
+    let clock = VirtualClock::default();
+    let mut player = fast_tdo(&clock);
+    let driver = &mut player.driver;
+    let before = driver.session.cut();
+    driver.command(Command::UserPause).unwrap();
+    assert!(matches!(
+        driver.probe(),
+        Err(CommandError::Debug(DebugError::Refused))
+    ));
+    assert!(matches!(
+        driver.start_gdb(([127, 0, 0, 1], 0).into(), crate::gdb::GdbConfig::default()),
+        Err(CommandError::Debug(DebugError::Refused))
+    ));
+    assert!(driver.live_gdb.is_none());
+    assert_eq!(driver.session.cut(), before);
+}
+
+#[test]
+fn fast_board_refuses_record_checked_and_unchecked_playback_before_mutation() {
+    let clock = VirtualClock::default();
+    let mut recorder = pattern(&clock);
+    recorder.record();
+    recorder.run(1);
+    let movie = recorder.stop();
+    let mut player = fast_tdo(&clock);
+    let before = player.driver.session.cut();
+    let record = MovieCommand::RecordFromPowerOn {
+        system: "tdo".into(),
+    };
+    assert_eq!(refusal(player.movie(record)), MovieRefusal::CannotRecord);
+    let roll = MovieCommand::Roll(crate::movie::RollCommand::Open);
+    assert_eq!(refusal(player.movie(roll)), MovieRefusal::CannotRecord);
+    let bind = MovieCommand::Bind {
+        movie: Box::new(movie.clone()),
+        system: "tdo".into(),
+    };
+    assert_eq!(refusal(player.movie(bind)), MovieRefusal::CannotRecord);
+    for unchecked in [false, true] {
+        let play = MovieCommand::Play {
+            movie: Box::new(movie.clone()),
+            unchecked,
+        };
+        assert_eq!(refusal(player.movie(play)), MovieRefusal::CannotRecord);
+        assert_eq!(player.mode(), None);
+        assert_eq!(player.driver.session.cut(), before);
+    }
+}
+
 #[test]
 fn another_law_plays_only_unchecked() {
     let clock = VirtualClock::default();
