@@ -727,3 +727,50 @@ fn a_saved_drive_goes_on_in_the_middle_of_a_block() {
     assert_eq!(rest[0], rest[1]);
     assert_eq!(rest[0].0.len(), 500 - 123);
 }
+
+#[test]
+fn observed_writes_report_only_submitted_packets_and_distinguish_busy_exceptions() {
+    use top_gdrom::Submission;
+
+    let mut drive = GdRom::new(Identity::BLANK, None);
+    let ata = |opcode, accepted| Some(Submission::Ata { opcode, accepted });
+    assert_eq!(
+        drive.write_observed(Register::StatusCommand, 0),
+        ata(0, false)
+    );
+    drive.elapse(None).unwrap();
+    assert_eq!(
+        drive.write_observed(Register::StatusCommand, 0xA0),
+        ata(0xA0, true)
+    );
+    drive.elapse(None).unwrap();
+    for word in 0..5 {
+        assert_eq!(drive.write_observed(Register::Data, word), None);
+    }
+    // Abort before the final word, then submit a fresh packet.
+    assert_eq!(
+        drive.write_observed(Register::StatusCommand, 8),
+        ata(8, true)
+    );
+    assert_eq!(drive.write_observed(Register::Data, 0xFFFF), None);
+    drive.elapse(None).unwrap();
+    drive.write(Register::StatusCommand, 0xA0);
+    drive.elapse(None).unwrap();
+    for _ in 0..5 {
+        drive.write(Register::Data, 0x4241);
+    }
+    assert_eq!(
+        drive.write_observed(Register::Data, 0x4443),
+        Some(Submission::Packet(*b"ABABABABABCD"))
+    );
+    assert_eq!(drive.write_observed(Register::Data, 0), None);
+    assert_eq!(
+        drive.write_observed(Register::StatusCommand, 0x90),
+        ata(0x90, false)
+    );
+    assert_eq!(
+        drive.write_observed(Register::StatusCommand, 0),
+        ata(0, true)
+    );
+    assert_eq!(drive.wait(), Some(Wait::Command));
+}

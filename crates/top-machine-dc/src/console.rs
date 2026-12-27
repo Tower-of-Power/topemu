@@ -179,6 +179,7 @@ impl Console {
     /// Gives the parts that count without events their time up to `tick`.
     pub fn settle(&mut self, tick: u64) {
         self.board.now = schedule::nanoseconds(tick);
+        self.board.traffic.tick = tick;
         let schedule = &mut self.schedule;
         let cycles = schedule::crystal_cycles(tick);
         self.board.clock.run(cycles - schedule.crystal);

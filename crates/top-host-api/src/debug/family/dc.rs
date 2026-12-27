@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Dreamcast sound and graphics inspection at the session's current cut.
+//! Dreamcast sound, graphics and peripheral inspection at the session's current cut.
 //! Display lists use the 32-bit texture memory path, textures the 64-bit
 //! path. Addresses are byte offsets before mirroring unless given in words.
 
 use alloc::{boxed::Box, vec::Vec};
 
-use crate::{AddressSpace, DebugError, Probe, SourceId};
+use crate::{AddressSpace, DebugError, Probe, SourceId, Time};
 
 /// ARM7DI in the AICA. The low ID zero is reserved for the SH-4.
 pub const DC_ARM: SourceId = SourceId(0x4443_0001);
@@ -322,7 +322,80 @@ pub struct DcPaletteView {
     pub entries: Vec<DcTexel>,
 }
 
-/// Passive views of the Dreamcast hardware.
+/// Maximum record count per device log. A Maple payload has at most 255 words.
+pub const DC_MAX_LOG_ENTRIES: usize = 4096;
+
+/// Retained events in bus order, oldest first. A successful load or power
+/// cycle clears both histories and preserves the recording settings.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcLog<T> {
+    pub capacity: usize,
+    /// Records evicted since the last start or clear.
+    pub dropped: u64,
+    pub entries: Vec<T>,
+}
+
+/// Header fields in wire order, including unknown command bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DcMapleHeader {
+    pub command: u8,
+    pub recipient: u8,
+    pub sender: u8,
+    /// Payload count declared by the header.
+    pub words: u8,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DcMapleTransfer {
+    Request {
+        header: DcMapleHeader,
+        /// DMA descriptor length including the header.
+        words: u32,
+        /// Words in SH-4 order. Absent if routing or length checks
+        /// rejected the header before fetching the payload.
+        payload: Option<Vec<u32>>,
+    },
+    Reply {
+        header: DcMapleHeader,
+        payload: Vec<u32>,
+    },
+    /// The transport timed out and supplied its no-response word.
+    Timeout,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcMapleEvent {
+    /// Request end, reply generation (same tick), or timeout.
+    pub at: Time,
+    /// Physical port 0–3, independent of the addresses in the header.
+    pub port: u8,
+    /// Physical address of the request header.
+    pub address: u32,
+    /// Receive buffer, absent when DMA protection inhibits storage.
+    pub reply: Option<u32>,
+    pub transfer: DcMapleTransfer,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DcGdCommand {
+    /// Admission by the task file. An accepted opcode can still fail later.
+    Ata { opcode: u8, accepted: bool },
+    /// Complete packet in byte order, including the opcode at index zero.
+    Packet([u8; 12]),
+}
+
+/// Task file just before a command write or the last packet word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DcGdEvent {
+    pub at: Time,
+    pub command: DcGdCommand,
+    pub status: u8,
+    pub features: u8,
+    pub sector_count: u8,
+    pub byte_count: u16,
+}
+
+/// Passive views of the Dreamcast hardware and controls for debugger storage.
 pub trait DcProbeExt: Probe {
     fn dc_arm(&self) -> DcArmView;
 
@@ -373,23 +446,59 @@ pub trait DcProbeExt: Probe {
 
     /// Inspect raw and decoded entries under the current `PAL_RAM_CTRL`.
     fn dc_palette(&self) -> DcPaletteView;
+
+    /// Requests, replies and timeouts, or `None` while disabled.
+    fn dc_maple_log(&self) -> Option<DcLog<DcMapleEvent>>;
+
+    /// Start a fresh Maple log or disable it with `None`.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] outside `1..=DC_MAX_LOG_ENTRIES`.
+    fn set_dc_maple_log(&mut self, capacity: Option<usize>) -> Result<(), DebugError>;
+
+    /// # Errors
+    /// Returns [`DebugError::Unavailable`] while disabled.
+    fn clear_dc_maple_log(&mut self) -> Result<(), DebugError>;
+
+    /// ATA writes and submitted packets, or `None` while disabled.
+    fn dc_gdrom_log(&self) -> Option<DcLog<DcGdEvent>>;
+
+    /// Start a fresh drive log or disable it with `None`.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] outside `1..=DC_MAX_LOG_ENTRIES`.
+    fn set_dc_gdrom_log(&mut self, capacity: Option<usize>) -> Result<(), DebugError>;
+
+    /// # Errors
+    /// Returns [`DebugError::Unavailable`] while disabled.
+    fn clear_dc_gdrom_log(&mut self) -> Result<(), DebugError>;
 }
 
-/// Inspection has no mutating commands.
+/// These commands affect only debugger storage.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum DcCommand {}
+pub enum DcCommand {
+    MapleLog(Option<usize>),
+    ClearMapleLog,
+    GdRomLog(Option<usize>),
+    ClearGdRomLog,
+}
 
 impl DcCommand {
     #[must_use]
     pub const fn requires_pause(&self) -> bool {
-        match *self {}
+        false
     }
 
     /// Apply a Dreamcast debugger command.
     ///
     /// # Errors
     /// Forwards the session's admission errors.
-    pub fn apply(self, _probe: &mut dyn DcProbeExt) -> Result<(), DebugError> {
-        match self {}
+    pub fn apply(self, probe: &mut dyn DcProbeExt) -> Result<(), DebugError> {
+        match self {
+            Self::MapleLog(capacity) => probe.set_dc_maple_log(capacity),
+            Self::ClearMapleLog => probe.clear_dc_maple_log(),
+            Self::GdRomLog(capacity) => probe.set_dc_gdrom_log(capacity),
+            Self::ClearGdRomLog => probe.clear_dc_gdrom_log(),
+        }
     }
 }

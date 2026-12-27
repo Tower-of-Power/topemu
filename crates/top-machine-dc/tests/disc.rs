@@ -374,3 +374,50 @@ fn a_run_goes_on_when_the_disc_can_be_read_again() {
     }
     assert_eq!(hash(&mut system), hash(&mut whole));
 }
+
+#[test]
+fn drive_log_commits_only_the_replayed_prefix_and_preserves_it_on_retry() {
+    use top_machine_dc::run::{RunSinks, TrafficLog};
+    use top_machine_dc::traffic::Submission;
+
+    let (mut system, lost) = loose(true);
+    let mut log = TrafficLog::default();
+    log.history.gdrom.reset(3);
+    let mut recovery = system.slot();
+    let mut attempt = |log: &mut TrafficLog| {
+        let sinks = RunSinks {
+            frame: &mut (),
+            aux: None::<&mut ()>,
+            traffic: Some(log),
+        };
+        system.run_dc_with_sinks(&mut Play, Time::dc(READ), &mut recovery, sinks)
+    };
+    let RunOutcome::MediaFault { cut, .. } = attempt(&mut log) else {
+        panic!("missing media fault");
+    };
+    let commands = |log: &TrafficLog| {
+        log.history
+            .gdrom
+            .entries()
+            .map(|event| (event.tick, event.command))
+            .collect::<Vec<_>>()
+    };
+    let first = commands(&log);
+    assert_eq!((first.len(), log.history.gdrom.dropped()), (3, 1));
+    assert_eq!(first[0].1, Submission::Packet([0; 12]));
+    assert_eq!(
+        first[1].1,
+        Submission::Ata {
+            opcode: 0xA0,
+            accepted: true
+        }
+    );
+    assert!(matches!(first[2].1, Submission::Packet([0x30, 0x20, ..])));
+    assert!(first[2].0 < cut.edge);
+    assert!(matches!(attempt(&mut log), RunOutcome::MediaFault { cut: at, .. } if at == cut));
+    lost.store(false, Ordering::Relaxed);
+    assert!(matches!(attempt(&mut log), RunOutcome::Reached(_)));
+    assert_eq!(commands(&log), first);
+    assert_eq!(log.history.gdrom.dropped(), 1);
+    assert_eq!(system.machine().main_memory()[0x1FFF], b'd');
+}

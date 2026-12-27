@@ -470,7 +470,7 @@ impl Stateful for Machine {
     }
 
     fn load_scalars(&mut self, s: &Scalars) {
-        let Ok(board) = board_of(s) else {
+        let Ok(mut board) = board_of(s) else {
             unreachable!("the kernel validates a state before it loads it");
         };
         self.chip = s.processor;
@@ -479,6 +479,10 @@ impl Stateful for Machine {
         self.cut = s.board.cut;
         let saved_vmus = vmu_states(s);
         let console = &mut self.console;
+        // A fault can replay the pass more than once. Keep the requested
+        // capacities, discard every record from the abandoned attempt.
+        board.traffic = core::mem::take(&mut console.board.traffic);
+        board.traffic.clear();
         console.board = board;
         console.schedule = s.board.schedule;
         console.motion = console.board.drive.motion();
