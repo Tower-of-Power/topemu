@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0079 — An external MAME reference seat on a native Workbench
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-27
-- Deciders: Owner or the architecture guardian under the owner's delegation
+- Deciders: Architecture guardian under the owner's delegation, 2026-12-27
 - Inputs: [MAME in the Workbench](../research/mame-in-workbench.md),
   [ADR-0006](0006-frontend-core-contract-and-video-backends.md) §§1.6–2,
   [ADR-0042](0042-movie-container.md) §2
