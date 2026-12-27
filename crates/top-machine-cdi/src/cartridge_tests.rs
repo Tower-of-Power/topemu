@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Digital Video Cartridge (G2 and F2): memory, DMA, shared interrupts
+//! Digital Video Cartridge (G2, F2 and G4): memory, DMA, shared interrupts
 //! and save states. The interrupt tests follow the single-source contract
-//! in `top-cdi::dvc` quirks 4 and 6.
+//! in `top-cdi::dvc` quirks 4 and 6–8.
 
 extern crate alloc;
 
@@ -31,6 +31,12 @@ use crate::{
 
 const PIXEL_CLOCK_REG: u32 = REGISTERS_BASE + 0x1000;
 const AUDIO_REG: u32 = REGISTERS_BASE + 0x3000;
+const AUDIO_VECTOR: u32 = AUDIO_REG + 0x0c;
+const AUDIO_STATUS: u32 = AUDIO_REG + 0x1a;
+const AUDIO_ENABLE: u32 = AUDIO_REG + 0x1c;
+const VIDEO_TIMER: u32 = REGISTERS_BASE + 0x4064;
+const TIMER_RELOAD: u32 = REGISTERS_BASE + 0x40ae;
+const POLL_EDGE: u64 = 56 * 8 * dvc::DECODER_CLOCK;
 const VIDEO_GCR: u32 = REGISTERS_BASE + 0x40da;
 const VIDEO_ENABLE: u32 = REGISTERS_BASE + 0x4060;
 const VIDEO_STATUS: u32 = REGISTERS_BASE + 0x4062;
@@ -206,7 +212,7 @@ fn dvc_decoder_dram_unlocks_after_64_register_writes_and_tracks_pixel_clock() {
         let addr = if i & 1 == 0 {
             VIDEO_GCR | mirror
         } else {
-            AUDIO_REG | mirror
+            (AUDIO_REG + 4) | mirror
         };
         ops.push(write(addr, u32::from(i)));
     }
@@ -267,7 +273,14 @@ fn dvc_slave_reset_relocks_decoder_dram_and_keeps_ram() {
     assert_eq!(board.cartridge_state().pixel_clock, PixelClock::VideoCd);
 
     board.reset(3 * LINE);
-    assert_eq!(board.cartridge_state(), dvc::State::RESET);
+    assert_eq!(
+        board.cartridge_state(),
+        dvc::State {
+            clock_origin: 3 * LINE,
+            timer_start: 3 * LINE,
+            ..dvc::State::RESET
+        }
+    );
     assert!(!board.cartridge_state().decoder_dram_unlocked());
     // Both RAM banks keep their contents across board reset (note 8).
     let ram = board.cartridge_ram().unwrap();
@@ -335,13 +348,13 @@ fn shared_in4_keeps_the_first_vector_until_its_source_is_served() {
         assert_eq!(done[0].end, from + 4 * CLOCK);
         assert_eq!(done[1].data, vectors[0]);
         assert_eq!(done[2].data, vectors[0]);
-        assert_eq!(done[3].data, if cdic_first { 0x8000 } else { 0x0800 });
+        assert_eq!(done[3].data, if cdic_first { 0x8000 } else { 0x0900 });
         assert_eq!(done[4].data, vectors[1]);
         assert_eq!(board.wires.ipl.level, 4);
         assert_eq!(board.wires.ipl.since, field.min(done[0].end));
         let ops = [read(second), iack(4)];
         let done = script(&mut board, at, at + LINE, &ops, &mut Seen::default());
-        assert_eq!(done[0].data, if cdic_first { 0x0800 } else { 0x8000 });
+        assert_eq!(done[0].data, if cdic_first { 0x0900 } else { 0x8000 });
         assert_eq!(done[1].status, CycleStatus::BusError);
         assert_eq!(board.wires.in4, In4Owner::None);
         assert_eq!(board.wires.ipl.level, 0);
@@ -376,7 +389,7 @@ fn a_status_read_ending_at_retrace_takes_the_new_flag() {
         iack(4),
     ];
     let done = script(&mut board, from, edge + LINE, &ops, &mut Seen::default());
-    assert_eq!((done[0].end, done[0].data), (edge, 8));
+    assert_eq!((done[0].end, done[0].data), (edge, 9));
     assert_eq!(done[1].data, 0);
     assert_eq!(done[2].status, CycleStatus::BusError);
     assert_eq!(board.wires.ipl.since, 0);
@@ -387,7 +400,14 @@ fn a_status_read_ending_at_retrace_takes_the_new_flag() {
     script(&mut board, next, next + 1, &[], &mut Seen::default());
     assert_eq!(board.wires.in4, In4Owner::Cartridge);
     board.reset(next + 1);
-    assert_eq!(board.cartridge_state(), dvc::State::RESET);
+    assert_eq!(
+        board.cartridge_state(),
+        dvc::State {
+            clock_origin: next + 1,
+            timer_start: next + 1,
+            ..dvc::State::RESET
+        }
+    );
     assert_eq!(board.wires.in4, In4Owner::None);
     assert_eq!(board.wires.ipl.level, 0);
 }
@@ -420,7 +440,7 @@ fn a_cartridge_interrupt_wakes_the_scc68070_and_selects_its_handler() {
     );
     run_to(&mut player, at + 2 * LINE);
     let board = player.machine().board();
-    assert_eq!(&board.cartridge_ram().unwrap()[..4], &[8, 0, 0xca, 0xfe]);
+    assert_eq!(&board.cartridge_ram().unwrap()[..4], &[9, 0, 0xca, 0xfe]);
     assert_eq!(board.wires.in4, In4Owner::None);
 }
 
@@ -672,4 +692,186 @@ fn dvc_power_cycle_and_state_validation() {
         Board::validate_cut(HZ50, &forged.board, fresh.cut()),
         Ok(())
     );
+}
+
+#[test]
+fn masked_audio_poll_can_take_the_vector_while_video_holds_in4() {
+    let mut board = board_with_cartridge(Some(sample_cartridge_rom()));
+    let setup = [
+        write(VIDEO_CONTROL, 0x02d4),
+        write(VIDEO_ENABLE, 0x0100),
+        write_byte(AUDIO_VECTOR | 0x1_0000, 0xaa),
+        write_byte(AUDIO_VECTOR + 1, 0x62),
+    ];
+    let from = board.align(POLL_EDGE + 1);
+    script(&mut board, LINE, POLL_EDGE, &setup, &mut Seen::default());
+    assert_eq!(board.wires.in4, In4Owner::None);
+    script(&mut board, POLL_EDGE, from, &[], &mut Seen::default());
+    assert_eq!(board.wires.in4, In4Owner::Cartridge);
+    assert_eq!(board.wires.ipl.since, POLL_EDGE);
+    let ops = [
+        iack(4),
+        read(AUDIO_VECTOR | 0x3_0000),
+        write_byte(AUDIO_ENABLE | 0x2_0000, 1),
+        iack(4),
+        iack(4),
+        read_byte(AUDIO_STATUS + 1), // low byte also clears POLL
+        read(AUDIO_STATUS),
+        iack(4),
+        read(VIDEO_STATUS),
+        iack(4),
+    ];
+    let done = script(&mut board, from, from + LINE, &ops, &mut Seen::default());
+    assert!(done[..9].iter().all(|op| op.status == CycleStatus::Ok));
+    assert_eq!(done[0].data, 0x5a);
+    assert_eq!(done[1].data, 0xaa62);
+    assert_eq!((done[3].data, done[4].data), (0x62, 0x62));
+    assert_eq!((done[5].data, done[6].data), (0, 0));
+    assert_eq!(done[7].data, 0x5a);
+    assert_eq!(done[8].data, 0x0100);
+    assert_eq!(done[9].status, CycleStatus::BusError);
+    assert_eq!(board.wires.in4, In4Owner::None);
+}
+
+#[test]
+fn reloaded_timer_polls_before_a_bus_read_on_the_same_tick() {
+    let mut board = board_with_cartridge(Some(sample_cartridge_rom()));
+    // A period of 24 decoder clocks is exactly 8000 processor clocks.
+    let setup = [
+        read(VIDEO_TIMER),
+        write_byte(VIDEO_TIMER + 1, 2),
+        read(VIDEO_TIMER),
+        write(AUDIO_ENABLE, 0x0100),
+        write(TIMER_RELOAD, 0xffff),
+    ];
+    let period = 8_000 * CLOCK;
+    let edge = LINE + 20 * CLOCK + period;
+    let from = edge - 4 * CLOCK;
+    let done = script(&mut board, LINE, from, &setup, &mut Seen::default());
+    assert_eq!((done[0].data, done[2].data), (55, 2));
+    assert_eq!(done[4].end + period, edge);
+    assert_eq!(board.cartridge_state().next_timer(), edge);
+    assert_eq!(board.wires.ipl.level, 0);
+    let ops = [
+        read_byte(AUDIO_STATUS | 0x3_0000),
+        read(AUDIO_STATUS),
+        read(VIDEO_STATUS),
+    ];
+    let done = script(&mut board, from, edge + period, &ops, &mut Seen::default());
+    assert_eq!((done[0].end, done[0].data), (edge, 1));
+    assert_eq!((done[1].data, done[2].data), (0, 0x100));
+    assert_eq!(board.wires.ipl.since, 0);
+    script(
+        &mut board,
+        edge + period,
+        edge + period + 1,
+        &[],
+        &mut Seen::default(),
+    );
+    assert_eq!(board.wires.ipl.level, 4);
+    assert_eq!(board.wires.ipl.since, edge + period);
+    board.reset(edge + period + 1);
+    assert_eq!(board.wires.ipl.level, 0);
+    assert_eq!(
+        board.cartridge_state().next_timer(),
+        edge + period + 1 + POLL_EDGE
+    );
+}
+
+#[test]
+fn cartridge_timer_validation_catches_missed_or_future_periods() {
+    let mut board = board_with_cartridge(Some(sample_cartridge_rom()));
+    script(&mut board, LINE, POLL_EDGE + 1, &[], &mut Seen::default());
+    let cut = Time::cdi(POLL_EDGE + 1);
+    assert_eq!(Board::validate_cut(HZ50, &board.scalars(), cut), Ok(()));
+    for start in [0, POLL_EDGE * 2] {
+        let mut bad = board.scalars();
+        bad.cartridge.timer_start = start;
+        assert_eq!(
+            Board::validate_cut(HZ50, &bad, cut),
+            Err(StateError::InvalidScalar)
+        );
+    }
+    let mut cart = dvc::State::RESET;
+    cart.reset(top_time::CdiTimebase::HORIZON - 1);
+    cart.write_register(
+        dvc::Target::VideoRegister { offset: 0x64 },
+        0xffff,
+        0xffff,
+        cart.clock_origin,
+    );
+    assert_eq!(cart.next_timer(), u64::MAX);
+}
+
+#[test]
+fn saved_audio_poll_wakes_the_processor_and_resumes_a_partial_dsp_command() {
+    let handler = 0x0040_0200;
+    let port = AUDIO_REG + 0x22;
+    let data = AUDIO_REG + 0x24;
+    let mut program = Asm::default()
+        .move_long(handler, 4 * 0x62)
+        .move_word(0x62, AUDIO_VECTOR)
+        .move_word(0x0100, AUDIO_ENABLE)
+        .move_word(1, port)
+        .move_word(0x93, data)
+        .move_word(7, port)
+        .move_word(0x11, data)
+        .words(&[0x4e71; 80])
+        .words(&[0x33f9]) // MOVE.W AVRH to RAM, latching AVRL
+        .long(AUDIO_REG + 0x10)
+        .long(SYSTEM_RAM_BASE)
+        .words(&[0x4e72, 0x2000]) // STOP with interrupts enabled
+        .move_word(0xcafe, SYSTEM_RAM_BASE + 6)
+        .spin();
+    while program.here() < handler {
+        program = program.words(&[0x4e71]);
+    }
+    let rom = program
+        .words(&[0x33f9])
+        .long(AUDIO_STATUS)
+        .long(SYSTEM_RAM_BASE + 2)
+        .words(&[0x33f9])
+        .long(AUDIO_REG + 0x12)
+        .long(SYSTEM_RAM_BASE + 4)
+        .move_word(0x22, data)
+        .words(&[0x4e73]) // RTE
+        .rom()
+        .into();
+    let boot = |id| dvc_player(id, &rom, Some(sample_cartridge_rom()));
+    let mut player = boot(1);
+    run_to(&mut player, POLL_EDGE);
+    assert_eq!(player.machine().board().wires.ipl.level, 0);
+    let mut slot = player.slot();
+    player.save(&mut slot).unwrap();
+    run_to(&mut player, POLL_EDGE + 1);
+    let board = player.machine().board();
+    assert_eq!(board.wires.in4, In4Owner::Cartridge);
+    let mut cart = board.cartridge_state();
+    let held = cart
+        .read_register(dvc::Target::AudioRegister { offset: 0x12 }, POLL_EDGE)
+        .unwrap();
+    assert!((1..448).contains(&held));
+    let file = save_file(&player);
+    let end = POLL_EDGE + 2 * LINE;
+    run_to(&mut player, end);
+    let expected = hash(&mut player);
+    let board = player.machine().board();
+    let [high, low] = held.to_be_bytes();
+    assert_eq!(
+        &board.cartridge_ram().unwrap()[..8],
+        &[0, 0, 1, 0, high, low, 0xca, 0xfe]
+    );
+    assert_eq!(
+        board.cartridge_state().audio.attenuation(),
+        [0x11, 0x22, 0x80, 0]
+    );
+    assert_eq!(board.wires.in4, In4Owner::None);
+    let mut before = boot(2);
+    before.load(&mut slot).unwrap();
+    let mut after = boot(3);
+    assert!(load_file(&mut after, &file));
+    for loaded in [&mut before, &mut after] {
+        run_to(loaded, end);
+        assert_eq!(hash(loaded), expected);
+    }
 }

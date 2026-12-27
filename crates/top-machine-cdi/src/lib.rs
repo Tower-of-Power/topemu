@@ -17,8 +17,9 @@
 //! board with its own processor, `Cpu<Scc68070>`, and [`Cdi`] runs it on the
 //! kernel. That profile has the SCC68070's addresses, frames and printed
 //! times. **Not written yet:** the rerun of a refused cycle (note 20) and the
-//! cartridge's MPEG-1 video and audio decoders (plan tickets G3–G10; RAM, ROM
-//! and register windows are in note 22). No system ROM has been run on it.
+//! cartridge's MPEG stream and playback paths (G3, G5–G10). The cartridge
+//! map and audio register interface are in notes 22–24. No system ROM has
+//! been run on it.
 //! State files work, but none is meant to last while the machine is
 //! incomplete.
 //!
@@ -172,7 +173,16 @@
 //!     blanking event of the reference (single source, `top-cdi::dvc`
 //!     quirk 6, U-4681). The event precedes the effect of a status read
 //!     ending on that tick. A board reset clears the registers and generates
-//!     no field edge. The audio decoder has no interrupt source yet.
+//!     no field edge.
+//! 24. **Cartridge audio poll.** A fitted cartridge runs its timer from
+//!     reset, independent of the MCD212 field rate. Each period sets video
+//!     `TIM` and audio `POLL` before bus effects (note 1). The audio vector
+//!     wins within the cartridge while an enabled audio flag is pending.
+//!     The CDIC still competes with the cartridge as a whole (note 6).
+//!     Single source, `top-cdi::dvc` quirks 4, 7 and 8, \[1]. The decoder
+//!     clock divides the board grid exactly at 9,408,000 ticks (ADR-0054 §2).
+//!     The transfer request stays in the audio command register pending
+//!     stream delivery (G5).
 //!
 //! ## Known unknowns
 //!
@@ -189,6 +199,8 @@
 //! - U-4679 — order, steps and filters of the audio path after the CDIC.
 //! - U-4680 — which register opens the cartridge's decoder DRAM window.
 //! - U-4681 — video decoder registers and phase of the sync pulse.
+//! - U-4682 — audio register constants and DSP interface.
+//! - U-4683 — clock source, timer phase and decoder buffering.
 //! - U-4684 — wait states and presence of the cartridge's 1 MiB system RAM.
 //! - U-4685 — how the software learns of a change of disc.
 //!
@@ -196,6 +208,9 @@
 //!
 //! - \[1] MAME at commit `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`:
 //!   `src/mame/philips/cdi.cpp:99-114`, `200-217`, `246-263`, `380-434`;
+//!   `src/mame/philips/cdidvc.cpp:83-89`, `185-206`,
+//!   `src/devices/video/mcd251.cpp:288-291`, `968-973`, `1106-1121`,
+//!   `src/devices/sound/gsc38gg307.cpp:410-418`,
 //!   `src/mame/philips/cdicdic.cpp:351-558`, `1180-1218`;
 //!   `src/mame/philips/mcd212.cpp:1148-1189`;
 //!   `src/mame/philips/cdislavehle.cpp:38-46`, `245-306`, `498-528`. Behaviour read;
@@ -240,9 +255,8 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 4 wires the cartridge's video interrupt to the shared IN4 line
-/// and saves its owner (notes 6 and 23).
-pub const BEHAVIOUR_EPOCH: u16 = 4;
+/// Epoch 5 adds cartridge audio registers and the shared timer (note 24).
+pub const BEHAVIOUR_EPOCH: u16 = 5;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";

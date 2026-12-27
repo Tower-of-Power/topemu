@@ -40,7 +40,8 @@ Still open, because the bits are only known from MAME and CDi_MiSTer, which are 
 The video interrupt registers and vertical blank input follow the single-source
 contract in [quirk 6](../../crates/top-cdi/src/dvc.rs). The board supplies one event at
 the start of each MCD212 retrace. A byte read of either half of the status word
-clears the whole word. The other decoder events and commands remain open.
+clears the whole word. The video timer also supplies the audio poll
+([U-4683](U-4683-cdi-dvc-buffering.md)). The other decoder events and commands remain open.
 
 ## How to resolve
 

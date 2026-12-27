@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The pluggable Digital Video Cartridge (`22ER9141/20`, VMPEG): 1 MiB system
 //! RAM, 128 KiB ROM, 512 KiB video decoder DRAM, pixel clock select and
-//! decoder DRAM gate (plan ticket G2; ADR-0054 §3 path `[6, 1, 0, 0]`).
+//! decoder registers (ADR-0054 §3 path `[6, 1, 0, 0]`).
 
 extern crate alloc;
 
@@ -64,12 +64,6 @@ impl Cartridge {
         Self::new(Arc::clone(&self.rom))
     }
 
-    /// Resets register state on a board reset; RAM keeps its contents (note 8
-    /// of the crate header).
-    pub(crate) fn reset(&mut self) {
-        self.state.reset();
-    }
-
     #[must_use]
     pub(crate) fn rom(&self) -> &[u8] {
         &self.rom
@@ -83,11 +77,6 @@ impl Cartridge {
     #[must_use]
     pub(crate) fn decoder_dram(&self) -> &[u8] {
         self.decoder_dram.bytes()
-    }
-
-    #[must_use]
-    pub(crate) const fn state(&self) -> dvc::State {
-        self.state
     }
 
     pub(crate) fn read_byte(&self, target: dvc::Target) -> u8 {
@@ -113,10 +102,6 @@ impl Cartridge {
             }
             _ => {}
         }
-    }
-
-    pub(crate) fn write_register(&mut self, target: dvc::Target, value: u16, lanes: u16) {
-        self.state.write_register(target, value, lanes);
     }
 
     pub(crate) fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
