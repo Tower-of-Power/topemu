@@ -490,18 +490,15 @@ impl Stateful for Machine {
             .zip(saved_vmus)
         {
             for ((dst, dst_unit), src) in dst_port.iter_mut().zip(dst_units).zip(src_port) {
-                match src {
-                    Some(slot) => {
-                        let Ok(unit) = Vmu::from_state(&slot.vmu) else {
-                            unreachable!("the kernel validates a state before it loads it");
-                        };
-                        *dst = Some(unit);
-                        *dst_unit = slot.unit;
-                    }
-                    None => {
-                        *dst = None;
-                        *dst_unit = [0; 32];
-                    }
+                if let Some(slot) = src {
+                    let Ok(unit) = Vmu::from_state(&slot.vmu) else {
+                        unreachable!("the kernel validates a state before it loads it");
+                    };
+                    *dst = Some(unit);
+                    *dst_unit = slot.unit;
+                } else {
+                    *dst = None;
+                    *dst_unit = [0; 32];
                 }
             }
         }
