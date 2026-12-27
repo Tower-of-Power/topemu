@@ -21,6 +21,11 @@
 //! | MMU control | `PTEH`, `PTEL`, `PTEA`, `TTB`, `MMUCR` |
 //! | TLB arrays | 4-entry ITLB (`0..4`), 64-entry UTLB (`0..64`) |
 //!
+//! `Probe::registers(DC_SH4)` emits the 77 32-bit architectural registers
+//! (live `R0..R15`, both `R0..R7` banks, control/system registers and
+//! `FR0..FR15`/`XF0..XF15`); `DR`/`XD` pairs, core cause registers and the MMU
+//! arrays are exposed through `DcProbeExt::{dc_sh4, dc_mmu}`.
+//!
 //! ## Behaviour and quirks
 //!
 //! 1. **General register banks.** Instructions see bank 1 only when `SR.MD`

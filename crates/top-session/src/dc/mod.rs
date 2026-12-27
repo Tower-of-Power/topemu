@@ -117,7 +117,7 @@ pub struct DcSession {
     /// Fields in a second of the usual mode for the cable.
     refresh: Ratio,
     picture: Picture,
-    partial: Option<av::FieldPrefix>,
+    partial: Option<(Time, av::FieldPrefix)>,
     screen: Screen,
     debugger: debug::Debugger,
     aux: AuxBank,
@@ -280,13 +280,15 @@ impl DcSession {
         self.digests = None;
         let pcm = &mut self.pcm;
         let mut writer = self.picture.begin();
-        if let Some(prefix) = self.partial.take() {
+        let mut resume_target = if let Some((target, prefix)) = self.partial.take() {
             writer.resume(prefix);
+            Some(target)
         } else {
             pcm.first = self.system.dc_audio_position();
             pcm.frames.clear();
             pcm.complete = true;
-        }
+            None
+        };
         let (system, recovery, debugger) =
             (&mut self.system, &mut self.recovery, &mut self.debugger);
         let mut exec = WithWorkers {
@@ -303,7 +305,11 @@ impl DcSession {
         let result = self.floats.run(system.cut(), || {
             while system.dc_fields_completed() == before {
                 let cut = system.cut();
-                let Some(target) = system.dc_field_candidate() else {
+                let Some(target) = resume_target
+                    .take()
+                    .filter(|target| target.edge > cut.edge)
+                    .or_else(|| system.dc_field_candidate())
+                else {
                     return Err(stopped(cut, cut));
                 };
                 let mut sink = av::AvSink {
@@ -359,7 +365,7 @@ impl DcSession {
         if hit {
             let reason = self.debugger.finish(self.system.machine(), stop_target);
             if self.system.dc_fields_completed() == before {
-                self.partial = Some(writer.prefix());
+                self.partial = Some((stop_target, writer.prefix()));
                 return Err(reason);
             }
             stop = Some(reason);
