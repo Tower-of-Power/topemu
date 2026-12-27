@@ -143,9 +143,14 @@ pub struct FloppyDisk {
     /// The written tracks, as the difference (XOR) to what the image gives at
     /// the settings of the write. Zero for a track that was not written.
     patch: MemBlock,
+    /// Host bookkeeping only. A restore invalidates the last export too.
+    revision: u64,
 }
 
 impl FloppyDisk {
+    /// Maximum length of a rule 12 patch, including the version byte.
+    pub const MAX_PATCH: usize = 1 + PLACES * (TRACK_HEADER + STRIDE);
+
     /// The disk as the image has it, or an empty drive. The block of the writes
     /// gets the name `id`.
     #[must_use]
@@ -154,6 +159,7 @@ impl FloppyDisk {
             image,
             tracks: Tracks::UNTOUCHED,
             patch: MemBlock::new(id, MemClass::Durable, PLACES * STRIDE),
+            revision: 0,
         }
     }
 
@@ -173,6 +179,7 @@ impl FloppyDisk {
     /// is for this image. The bytes come with [`Self::block_mut`].
     pub const fn restore(&mut self, tracks: Tracks) {
         self.tracks = tracks;
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// What was written, without a byte of the image.
@@ -181,9 +188,17 @@ impl FloppyDisk {
         &self.patch
     }
 
-    /// For a load of a state.
+    /// For a load of a state, paired with [`Self::restore`]. The kernel also
+    /// visits this block to change page stamps at every cut. Only restoring
+    /// the tracks invalidates an export during a load.
     pub const fn block_mut(&mut self) -> &mut MemBlock {
         &mut self.patch
+    }
+
+    /// Changes on writes or restores, local to this instance of the drive.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Something was written.
@@ -196,9 +211,20 @@ impl FloppyDisk {
     /// has the layout.
     #[must_use]
     pub fn export(&self) -> Vec<u8> {
-        let mut bytes = Vec::from([VERSION]);
+        let mut bytes = Vec::new();
+        self.append_tracks(&mut bytes, false);
+        bytes
+    }
+
+    /// Append the canonical differences for a save overlay (rule 12).
+    pub fn append_patch(&self, bytes: &mut Vec<u8>) {
+        self.append_tracks(bytes, true);
+    }
+
+    fn append_tracks(&self, bytes: &mut Vec<u8>, differences: bool) {
+        bytes.push(VERSION);
         let Some(image) = &self.image else {
-            return bytes;
+            return;
         };
         for (place, track) in self.tracks.tracks.iter().enumerate() {
             if *track == Track::UNTOUCHED {
@@ -213,15 +239,26 @@ impl FloppyDisk {
             let rate = if head.high_rate { HIGH_RATE } else { 0 };
             bytes.extend([head.cylinder, head.side, density | rate]);
             bytes.extend(head.rpm.to_le_bytes());
-            let cells = 0..head.kept(image.kind());
-            let cells: Vec<_> = cells.map(|at| self.cell(head, at)).collect();
+            let count = head.kept(image.kind());
+            if differences {
+                let track = &self.patch.bytes()[place * STRIDE..][..STRIDE];
+                bytes.extend_from_slice(&track[..count]);
+                bytes.extend_from_slice(&track[LONGEST..][..count.div_ceil(8)]);
+                // Ignore unused bits even if the block came from a state file.
+                if count % 8 != 0
+                    && let Some(last) = bytes.last_mut()
+                {
+                    *last &= (1 << (count % 8)) - 1;
+                }
+                continue;
+            }
+            let cells: Vec<_> = (0..count).map(|at| self.cell(head, at)).collect();
             bytes.extend(cells.iter().map(|cell| cell.value));
             bytes.extend(cells.chunks(8).map(|cells| {
                 let bits = cells.iter().rev();
                 bits.fold(0, |all, cell| all << 1 | u8::from(cell.missing_clock))
             }));
         }
-        bytes
     }
 
     /// Replace all writes by those that [`Self::export`] gave for a disk with
@@ -231,29 +268,57 @@ impl FloppyDisk {
     /// The bytes are no writes to a disk of this kind, or the drive is empty.
     /// Nothing changes then.
     pub fn import(&mut self, bytes: &[u8]) -> Result<(), ImageError> {
+        self.replace_tracks(bytes, false)
+    }
+
+    /// Apply a rule 12 patch after the owner has checked the base image.
+    ///
+    /// # Errors
+    /// Refuses a malformed patch or an empty drive without changing the disk.
+    pub fn import_patch(&mut self, bytes: &[u8]) -> Result<(), ImageError> {
+        self.replace_tracks(bytes, true)
+    }
+
+    fn replace_tracks(&mut self, bytes: &[u8], differences: bool) -> Result<(), ImageError> {
         let (&version, mut rest) = bytes.split_first().ok_or(ImageError::Unknown)?;
         if version != VERSION {
             return Err(ImageError::Unknown);
         }
         let kind = self.image.as_ref().ok_or(ImageError::Inconsistent)?.kind();
-        let mut written: Vec<(usize, Head, Vec<Cell>)> = Vec::new();
+        let mut written: Vec<(usize, TrackBytes<'_>)> = Vec::new();
         while !rest.is_empty() {
-            let (head, cells, after) = read_track(rest, kind)?;
-            let place = head.place().ok_or(ImageError::Inconsistent)?;
+            let (track, after) = read_track(rest, kind)?;
+            let place = track.head.place().ok_or(ImageError::Inconsistent)?;
             // In the order of the export, each once.
             if written.last().is_some_and(|(last, ..)| *last >= place) {
                 return Err(ImageError::Inconsistent);
             }
-            written.push((place, head, cells));
+            written.push((place, track));
             rest = after;
         }
-        self.tracks = Tracks::UNTOUCHED;
+        self.restore(Tracks::UNTOUCHED);
         let cleared = self.patch.fill(0, PLACES * STRIDE, 0);
         debug_assert!(cleared, "the whole block");
-        for (place, head, cells) in written {
+        for (place, track) in written {
+            let TrackBytes {
+                head,
+                values,
+                clocks,
+            } = track;
             self.tracks.tracks[place] = Track::of(head);
-            for (at, cell) in cells.into_iter().enumerate() {
-                self.patch(place, head, at, cell);
+            if differences {
+                let start = place * STRIDE;
+                let stored =
+                    self.patch.write(start, values) && self.patch.write(start + LONGEST, clocks);
+                debug_assert!(stored, "a validated track");
+            } else {
+                for (at, &value) in values.iter().enumerate() {
+                    let cell = Cell {
+                        value,
+                        missing_clock: clocks[at / 8] >> (at % 8) & 1 != 0,
+                    };
+                    self.patch(place, head, at, cell);
+                }
             }
         }
         Ok(())
@@ -294,6 +359,7 @@ impl FloppyDisk {
             return;
         };
         let kept = head.kept(image.kind());
+        self.revision = self.revision.wrapping_add(1);
         let before = self.tracks.tracks[place];
         if before != Track::of(head) {
             self.tracks.tracks[place] = Track::of(head);
@@ -348,8 +414,14 @@ fn original(image: &FloppyImage, head: Head, at: usize) -> Cell {
     image.cell(place, head.double_density, head.cells(), at)
 }
 
+struct TrackBytes<'a> {
+    head: Head,
+    values: &'a [u8],
+    clocks: &'a [u8],
+}
+
 /// One exported track and the bytes after it.
-fn read_track(bytes: &[u8], kind: Kind) -> Result<(Head, Vec<Cell>, &[u8]), ImageError> {
+fn read_track(bytes: &[u8], kind: Kind) -> Result<(TrackBytes<'_>, &[u8]), ImageError> {
     let (header, rest) = super::cut(bytes, TRACK_HEADER)?;
     let head = Head {
         cylinder: header[0],
@@ -368,10 +440,12 @@ fn read_track(bytes: &[u8], kind: Kind) -> Result<(Head, Vec<Cell>, &[u8]), Imag
     if count % 8 != 0 && clocks.last().is_some_and(|last| last >> (count % 8) != 0) {
         return Err(ImageError::Inconsistent);
     }
-    let cell = |(at, value): (usize, &u8)| Cell {
-        value: *value,
-        missing_clock: clocks[at / 8] >> (at % 8) & 1 != 0,
-    };
-    let cells = values.iter().enumerate().map(cell).collect();
-    Ok((head, cells, rest))
+    Ok((
+        TrackBytes {
+            head,
+            values,
+            clocks,
+        },
+        rest,
+    ))
 }

@@ -40,7 +40,7 @@ mod saves;
 mod tests;
 
 pub use input::{EMPTY, MOUSE, MOUSE_CONTROLS, PAD, PAD_CONTROLS, SIX_BUTTON, SIX_CONTROLS};
-pub use saves::{BACKUP, ConfirmedClock, SETTINGS};
+pub use saves::{BACKUP, ConfirmedClock, FLOPPY, SETTINGS};
 
 use present::{MAX_HEIGHT, MAX_WIDTH, Picture};
 
@@ -81,6 +81,8 @@ pub struct MartySession {
     digests: Option<FrameDigests>,
     devices: Vec<PortDevice>,
     saves: SaveSet,
+    /// Last confirmed floppy export in this power cycle.
+    floppy_revision: Option<u64>,
     clock: ConfirmedClock,
     persist_clock: bool,
     /// Elapsed clock ticks in earlier power cycles of this session.
@@ -109,7 +111,9 @@ impl MartySession {
         let [settings, backup] = system.machine().memory().battery_backed();
         saves.add(SETTINGS, settings.bytes());
         saves.add(BACKUP, backup.bytes());
+        let floppy_revision = saves::mount_floppy(&mut saves, system.machine());
         Ok(Self {
+            floppy_revision,
             recovery: Box::new(system.slot()),
             picture: Picture::new(),
             clock: ConfirmedClock::at(&system),
@@ -445,6 +449,7 @@ impl CoreSession for MartySession {
             self.date_writes = None;
         }
         self.system = next;
+        self.floppy_revision = None;
         *self.recovery = self.system.slot();
         self.after_restore();
         Ok(())

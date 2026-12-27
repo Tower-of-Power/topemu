@@ -16,6 +16,9 @@
 //!    and then costs a file only its map of pages, 72 bytes (ADR-0071 O1).
 //! 3. **Protection.** The image or the player protects a floppy. The switch is in
 //!    the state of the drive, so a state brings its own.
+//! 4. **Save file.** The host keeps the player's switch and the rule 12
+//!    differences together. The original D88 protection is part of the base
+//!    image alone (ADR-0066 F2, F5). Whole tracks are for local copies only.
 
 use alloc::vec::Vec;
 
@@ -34,7 +37,8 @@ pub struct Disk {
     /// SHA-256 of the image, or zeros.
     tag: [u8; 32],
     pub(crate) place: FloppyDisk,
-    pub(crate) protected: bool,
+    /// None takes the player's switch from a save, initially off.
+    protected: Option<bool>,
 }
 
 /// What a state has of the floppy beside the block of its writes.
@@ -46,14 +50,27 @@ pub struct DiskScalars {
     tracks: Tracks,
 }
 
-impl Disk {
-    /// A floppy as its image has it. `protected` is the switch of the player.
-    #[must_use]
-    pub fn new(image: FloppyImage, protected: bool) -> Self {
+impl From<FloppyImage> for Disk {
+    fn from(image: FloppyImage) -> Self {
         Self {
             tag: Sha256::digest(image.bytes()).into(),
             place: FloppyDisk::new(WRITES, Some(image)),
-            protected,
+            protected: None,
+        }
+    }
+}
+
+impl Disk {
+    /// Largest possible family body in an ADR-0070 writes file.
+    pub const MAX_PATCH: u32 = FloppyDisk::MAX_PATCH as u32;
+
+    /// Mount with an explicit player switch. Use `Disk::from(image)` to
+    /// inherit a saved switch at launch instead.
+    #[must_use]
+    pub fn new(image: FloppyImage, protected: bool) -> Self {
+        Self {
+            protected: Some(protected),
+            ..Self::from(image)
         }
     }
 
@@ -61,7 +78,7 @@ impl Disk {
         Self {
             tag: [0; 32],
             place: FloppyDisk::new(WRITES, None),
-            protected: false,
+            protected: None,
         }
     }
 
@@ -79,6 +96,47 @@ impl Disk {
         self.place.changed().then(|| self.place.export())
     }
 
+    /// Whether this disk already carries changes to the base image.
+    #[must_use]
+    pub fn has_writes(&self) -> bool {
+        self.place.changed()
+    }
+
+    /// The player's switch, independent of protection in a D88 header.
+    #[must_use]
+    pub const fn protected(&self) -> bool {
+        matches!(self.protected, Some(true))
+    }
+
+    /// Changes when a save might need a new patch, within this power cycle.
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.place.revision()
+    }
+
+    /// Session image. The first byte goes in the envelope, the rest is
+    /// the canonical XOR body.
+    #[must_use]
+    pub fn overlay(&self) -> Vec<u8> {
+        let mut bytes = Vec::from([u8::from(self.protected())]);
+        self.place.append_patch(&mut bytes);
+        bytes
+    }
+
+    /// Load a verified base's overlay before inserting the disk. An explicit
+    /// switch at launch wins over the one in the envelope.
+    ///
+    /// # Errors
+    /// Invalid switch or track data leaves the disk unchanged.
+    pub fn load_overlay(&mut self, bytes: &[u8]) -> Result<(), ImageError> {
+        let [switch @ 0..=1, patch @ ..] = bytes else {
+            return Err(ImageError::Inconsistent);
+        };
+        self.place.import_patch(patch)?;
+        self.protected.get_or_insert(*switch != 0);
+        Ok(())
+    }
+
     /// The image, or `None` for an empty drive.
     #[must_use]
     pub const fn image(&self) -> Option<&FloppyImage> {
@@ -86,7 +144,7 @@ impl Disk {
     }
 
     pub(crate) fn insert_into(&self, drive: &mut Floppy) {
-        drive.insert(&self.place, self.protected);
+        drive.insert(&self.place, self.protected());
     }
 
     pub(crate) const fn scalars(&self) -> DiskScalars {

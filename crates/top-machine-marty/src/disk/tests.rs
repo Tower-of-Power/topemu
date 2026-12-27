@@ -133,6 +133,27 @@ fn a_program_writes_a_sector_and_the_next_start_has_it() {
 }
 
 #[test]
+fn marty_sector_writes_survive_an_overlay_mount_and_power_cycle() {
+    let mut machine = writing();
+    check_read(&mut machine);
+    let overlay = machine.disk().overlay();
+    assert_eq!(&overlay[..2], &[0, 1]);
+    // Cell 1500 lies inside the untouched second sector. A zero written
+    // over a 7 in sector one legitimately gives an XOR byte of 7.
+    let intact = 1500;
+    let track = machine.disk().writes().unwrap();
+    assert_eq!(&track[6 + intact..][..32], &[7; 32]);
+    assert_eq!(&overlay[7 + intact..][..32], &[0; 32]);
+    let mut disk = Disk::from(image(7));
+    disk.load_overlay(&overlay).unwrap();
+    let mounted = Machine::new(console(Some(disk), false));
+    let mut next = Machine::new(mounted.power_cycle().unwrap());
+    check_read(&mut next);
+    assert_eq!(next.disk().overlay(), overlay);
+    assert_eq!(next.disk().image(), Some(&image(7)));
+}
+
+#[test]
 fn a_protected_floppy_stays_as_it_is() {
     let mut machine = Machine::new(console(Some(Disk::new(image(7), true)), true));
     finish(&mut machine, READ_STATUS);

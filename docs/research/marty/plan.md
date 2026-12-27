@@ -13,8 +13,10 @@ are out of scope.
   boot-sector evidence, ordered disc playlists and floppy identification.
   Desktop launch and live media changes belong to DESK1.
 - MACH4 (row 80) saves settings RAM, backup RAM and the clock per console.
-  Floppy writes survive a state load and power cycle. Their file overlay
-  still needs step 9 of [ADR-0070](../../adr/0070-save-media.md).
+  Floppy writes and the player's protection switch follow the individual
+  image across launches in `marty-floppy-<sha256>.topw`. The family body
+  stores track and clock-bit differences ([ADR-0070](../../adr/0070-save-media.md)
+  §2.6). Only the disk mounted at launch is connected.
 - **Without a row yet:** a disc, an IC card and a keyboard connected to the machine
   (`top-marty` has the devices), and a change of floppy while the machine runs.
 - **Accepted limit:** a state has up to 5 MiB of memory, above the 4 MiB of
