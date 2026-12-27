@@ -2,6 +2,8 @@
 -- MS01, private MAME 0.289 plugin bootstrap. See wire.rs and ADR-0079.
 -- Only FIELD and HARD return control to the running scheduler.
 local pack, unpack = string.pack, string.unpack
+local requests = assert(io.open("/dev/fd/3", "rb"))
+local replies = assert(io.open("/dev/fd/4", "wb"))
 local OPEN, FIELD, HARD, SAVE, LOAD, REGISTER, RAM = 1, 2, 3, 4, 5, 6, 7
 local generation, sequence, edge = nil, 0, 0
 local header, pending, ended
@@ -13,11 +15,11 @@ local reset = emu.add_machine_reset_notifier(function()
 end)
 
 local function receive()
-    local prefix = io.stdin:read(4)
+    local prefix = requests:read(4)
     if not prefix then return end
     local len = unpack("<I4", prefix)
     assert(len >= 29 and len <= 32 * 1024 * 1024 + 69)
-    local data = assert(io.stdin:read(len))
+    local data = assert(requests:read(len))
     assert(#data == len)
     local magic, op, id, seq, cut, pos = unpack("<c4BI8I8I8", data)
     assert(magic == "MS01" and seq == sequence + 1 and cut == edge)
@@ -29,8 +31,8 @@ end
 local function reply(data)
     local status = data and 0 or 1
     data = data or ""
-    assert(io.stdout:write(pack("<I4", #header + 1 + #data), header, pack("B", status), data))
-    assert(io.stdout:flush())
+    assert(replies:write(pack("<I4", #header + 1 + #data), header, pack("B", status), data))
+    assert(replies:flush())
 end
 
 local function configure(body)
@@ -61,14 +63,21 @@ local function apply(pads)
     end
 end
 
+local function raster()
+    local pixels, w, h = screen:pixels()
+    assert(w == screen.width and h == screen.height and #pixels == 4 * w * h)
+    return pixels
+end
+
 local function bind()
     local machine = manager.machine
-    assert(#machine.screens == 1)
+    assert(#machine.screens == 1 and #machine.vector_devices == 0)
     screen = assert(machine.screens:at(1))
+    -- The pinned 0.289 binding exposes this property. See ADR-0079 §4.
     assert(screen.screen_type == "raster" or screen.screen_type == "lcd")
     for _, tap in ipairs(speakers) do
         local sound = assert(machine.sounds[tap.tag])
-        assert(sound.speaker and tap.channel <= sound.inputs)
+        assert(sound.device.tag == tap.tag and sound.speaker and tap.channel <= sound.inputs)
         sound.hook = true
     end
     apply(levels)
@@ -89,6 +98,7 @@ end
 local function hello()
     levels, edge, first = {0, 0}, 0, 0
     bind()
+    raster() -- validate the preroll bitmap without publishing it
     reply(pack("<s1s1s1s1s1", emu.app_name(), emu.app_version(), emu.app_build(),
                manager.machine.system.name, screen.tag) .. stamp() .. grid())
 end
@@ -100,8 +110,9 @@ local function audio(data)
     end
     local left, right = channel(speakers[1]), channel(speakers[2])
     local n = #left
-    assert(n == #right and samples + n <= 8192 and #blocks < 64)
+    assert(n == #right)
     if n == 0 then return end
+    assert(samples + n <= 8192 and #blocks < 64)
     local now = manager.machine.time
     local raw = {pack("<I8I8I8I4", now.seconds, now.attoseconds, first, n)}
     for i = 1, n do raw[i + 1] = pack("<ff", left[i], right[i]) end
@@ -112,8 +123,7 @@ end
 local function finish_field()
     assert(reset_seen == need_reset)
     if need_reset then bind() end
-    local pixels, w, h = screen:pixels()
-    assert(w == screen.width and h == screen.height and #pixels == 4 * w * h)
+    local pixels = raster()
     edge = edge + 1
     reply(stamp() .. grid() .. pixels .. pack("<I4", #blocks) .. table.concat(blocks))
 end
@@ -123,8 +133,10 @@ local function inspect(op, body)
     local dev = manager.machine.devices[tag]
     if not dev then return end
     if op == REGISTER then
-        local reg = dev.state[name]
-        if reg then return pack("<I8", reg.value) end
+        local reg = dev.state and dev.state[name]
+        if not reg or reg.is_float then return end
+        local value = reg.value
+        if math.type(value) == "integer" then return pack("<i8", value) end
         return
     end
     local base, size = unpack("<I4I2", body, pos)
@@ -132,17 +144,25 @@ local function inspect(op, body)
     local space = dev.spaces[name]
     if not space or space.shift ~= 0 or space.data_width ~= 8 or last > space.address_mask
         or size < 1 or size > 4096 then return end
-    local found = false
-    for _, entry in pairs(space.map.entries) do
+    -- Resolve an unambiguous backing share. Never call a bus handler or
+    -- interpret a failed direct pointer read as a byte of zero.
+    local map = space.map
+    if not map or (map.global_mask ~= 0 and map.global_mask ~= space.address_mask) then return end
+    local found
+    for _, entry in pairs(map.entries) do
+        if entry.address_mirror ~= 0 or entry.address_mask ~= 0 then return end
         if entry.address_start <= last and entry.address_end >= base then
-            if found or entry.read.handlertype ~= "ram" or entry.address_mirror ~= 0
+            if found or entry.read.handlertype ~= "ram" or not entry.share
                 or entry.address_start > base or entry.address_end < last then return end
-            found = true
+            found = entry
         end
     end
     if not found then return end
+    local share = map.device:memshare(found.share)
+    local offset = base - found.address_start
+    if not share or share.bytewidth ~= 1 or offset + size > share.size then return end
     local result = {}
-    for i = 1, size do result[i] = string.char(space:read_direct_u8(base + i - 1)) end
+    for i = 1, size do result[i] = string.char(share:read_u8(offset + i - 1)) end
     return table.concat(result)
 end
 
@@ -155,7 +175,7 @@ local function control(op, body)
         local before = stamp()
         local ok, bytes = pcall(function() return machine:buffer_save() end)
         assert(stamp() == before)
-        if ok and #bytes > 0 and #bytes <= 32 * 1024 * 1024 then
+        if ok and type(bytes) == "string" and #bytes > 0 and #bytes <= 32 * 1024 * 1024 then
             reply(before .. bytes)
         else
             reply(nil)

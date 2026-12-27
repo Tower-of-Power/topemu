@@ -32,6 +32,7 @@ pub struct Binding {
 
 #[derive(Clone, Debug)]
 pub struct Speaker {
+    /// Absolute MAME device tag, including the leading colon.
     pub tag: String,
     /// Zero-based index within this speaker.
     pub channel: u8,
@@ -101,6 +102,7 @@ pub struct MameSession {
     blocks: Vec<SpeakerBlock>,
     delivered: u64,
     fault: Option<Fault>,
+    reset_epoch: u64,
     state_check: RandomState,
 }
 
@@ -116,7 +118,9 @@ impl MameSession {
         }
         let (config, masks) = wire::configuration(launch)?;
         let mut peer = Peer::spawn(launch)?;
-        let reply = peer.exchange(wire::OPEN, 0, &config, 2048)?;
+        let reply = peer
+            .exchange(wire::OPEN, 0, &config, 2048)
+            .inspect_err(|_| peer.retire())?;
         let hello = wire::hello(&reply, &launch.system)?;
         let identity = SeatIdentity {
             system: format!("mame:{}", launch.system),
@@ -139,6 +143,7 @@ impl MameSession {
             blocks: Vec::new(),
             delivered: 0,
             fault: None,
+            reset_epoch: 0,
             state_check: RandomState::new(),
         })
     }
@@ -202,7 +207,7 @@ impl MameSession {
         self.pixels.clear();
         self.blocks.clear();
         self.delivered = 0;
-        self.state_check = RandomState::new();
+        self.reset_epoch = self.reset_epoch.checked_add(1).ok_or(Fault::Protocol)?;
         Ok(self)
     }
 
@@ -218,7 +223,9 @@ impl MameSession {
         self.validate(Reader(&reply).number())
     }
 
-    /// Read up to 4096 bytes of directly mapped 8-bit RAM.
+    /// Read up to 4096 bytes of a named 8-bit RAM share covering a range
+    /// in the configured address map. This observes the backing storage,
+    /// independently of any dynamic handlers installed over the range.
     ///
     /// # Errors
     /// Refuses unknown, non-RAM or ambiguous ranges and invalid lengths.
@@ -249,9 +256,7 @@ impl MameSession {
             return Err(fault);
         }
         let result = self.peer.exchange(op, self.position.edge, body, limit);
-        if matches!(op, wire::REGISTER | wire::RAM | wire::SAVE)
-            && matches!(result, Err(Fault::Unavailable))
-        {
+        if matches!(result, Err(Fault::Unavailable)) {
             return result;
         }
         self.validate(result)

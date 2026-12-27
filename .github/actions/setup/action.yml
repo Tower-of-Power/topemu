@@ -39,6 +39,13 @@ runs:
           libasound2-dev libpipewire-0.3-dev libpulse-dev libudev-dev \
           libdbus-1-dev libibus-1.0-dev libdecor-0-dev
 
+    - name: Provide the interpreter for the media-free MAME bootstrap test
+      if: >-
+        runner.os == 'Linux' && env.SELECT == 'blocking' &&
+        (env.SELECTION == 'all()' || contains(env.SELECTION, 'package(=top-mame-seat)'))
+      shell: bash
+      run: sudo apt-get install -qy --no-install-recommends lua5.4
+
     - name: Provide software Vulkan for the SDL GPU shader comparison
       if: >-
         runner.os == 'Linux' && env.SELECT == 'blocking' &&

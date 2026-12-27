@@ -44,8 +44,12 @@ claim follows from agreement between two emulators.
    directory, disabled physical inputs, no config import and an isolated
    plugin path. The process boundary contains crashes, but grants no file
    sandbox. Review licensing and distribution before shipping either artifact.
-3. **Transport.** One blocking stdin/stdout pipe pair per child. A fixed
-   command vocabulary carries data only. Diagnostics stay off the protocol.
+3. **Transport.** One blocking pipe pair per child. A fixed POSIX shell
+   command moves the inherited pipes to descriptors 3 and 4, redirects
+   standard streams to `/dev/null` and replaces itself with the executable.
+   The executable and its arguments never enter the script text. Lua opens
+   the pipes through `/dev/fd`. Diagnostics stay off the protocol even
+   during hard reset. A fixed command vocabulary carries data only.
    Check the version, generation, request sequence, expected edge, sizes and
    reply kind. Limit each operation and bound the whole exchange including
    writes. A parked callback sleeps in a read and exits on EOF. A timeout,
@@ -63,15 +67,22 @@ claim follows from agreement between two emulators.
    channels can coincide for mono. A 50 Hz sound hook may supply zero or
    several blocks in a field. Never manufacture samples to fill a field.
    Playback converts once to signed stereo PCM and counts delivered samples.
+   Require a single raster or LCD and check the preroll bitmap's length.
+   The manual omits `screen_type`. The pinned 0.289 binding exposes the
+   [property](https://github.com/mamedev/mame/blob/f34f02505e32c1993c6a782b6814232cbfc74e36/src/frontend/mame/luaengine.cpp#L1894)
+   and [string values](https://github.com/mamedev/mame/blob/f34f02505e32c1993c6a782b6814232cbfc74e36/src/frontend/mame/luaengine.cpp#L446-L454)
+   (single-source). A different or missing type fails closed.
 5. **Commands.** Validate an entire event batch before changing any latch.
    Accept only mapped, untimed pads and soft reset. A soft reset is staged
    until the next credit and must be observed through the reset notifier
    before completion. Hard reset consumes the session, reacquires machine
    objects and establishes a new origin. Power-on requires a fresh launch.
-   Read-only inspection is limited to named state and direct reads of
-   unambiguous byte-addressed RAM at a parked cut. No console or expressions.
+   Read-only inspection at a parked cut is limited to integer registers and
+   named 8-bit RAM shares selected through the configured address map.
+   These report backing bytes independently of runtime bus handlers.
+   Reject masked or mirrored aliases. No console or expressions.
    Same-instance buffer save/load is experimental. Bind opaque bytes to the
-   instance, restore the cut and controls, and check the returned guest time
+   instance and reset epoch, restore the cut and controls, and check guest time
    and frame. A failed foreign load can lose the session. No portable state,
    managed tokens, bench checkpoint or state-preservation guarantee.
 6. **Integrity and evidence.** Every reference and derivative is permanently
@@ -111,6 +122,12 @@ Check every core method, empty and multiple sound blocks, raw and clipped
 samples, reset and load boundaries, malformed lengths, stale replies,
 deadline and crash isolation. Pass the ordinary integrity report through
 `entry_list` and `refused_class` for all three claims.
+
+On Linux, run the packaged bootstrap under Lua 5.4 with a synthetic
+machine that drives the actual callbacks. Exercise diagnostics on stdout,
+signed register bits, floating-point refusal, ambiguous maps, nil and
+failed saves, soft reset, restore and machine recreation. The standalone
+interpreter is a test dependency only.
 
 ## Unverified and open questions
 

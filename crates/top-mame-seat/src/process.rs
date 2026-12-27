@@ -63,7 +63,17 @@ impl Peer {
         if !roms.is_dir() || roms.to_string_lossy().contains([';', '$']) {
             return Err(Fault::Configuration);
         }
-        let child = Command::new(launch.executable.canonicalize()?)
+        // Move the pipes to inherited descriptors before MAME starts. Its
+        // own stdio (including hard-reset summaries) cannot reach MS01.
+        // The script is constant. Paths and flags are separate arguments,
+        // and exec preserves the PID the watchdog owns.
+        let child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"exec 3<&0 4>&1 </dev/null >/dev/null && exec "$@""#,
+                "mame-pipes",
+            ])
+            .arg(launch.executable.canonicalize()?)
             .current_dir(&directory.0)
             .arg(&launch.system)
             .arg("-rompath")
@@ -167,12 +177,19 @@ impl Peer {
             .ok_or(gone)?
             .send((request, limit))
             .map_err(|_| gone)?;
-        self.replies
+        let reply = self
+            .replies
             .recv_timeout(self.timeout)
             .map_err(|error| match error {
                 mpsc::RecvTimeoutError::Timeout => Fault::Timeout,
                 mpsc::RecvTimeoutError::Disconnected => gone,
-            })?
+            })?;
+        match reply {
+            Err(Fault::Unavailable) if !matches!(op, wire::REGISTER | wire::RAM | wire::SAVE) => {
+                Err(Fault::Protocol)
+            }
+            other => other,
+        }
     }
 
     pub fn retire(&mut self) {

@@ -134,6 +134,7 @@ pub fn put_name(body: &mut Vec<u8>, value: &str) -> Result<(), Fault> {
 
 pub fn configuration(launch: &Launch) -> Result<(Vec<u8>, [u16; 2]), Fault> {
     if launch.system.is_empty()
+        || launch.system.len() > usize::from(u8::MAX)
         || !launch
             .system
             .bytes()
@@ -145,6 +146,9 @@ pub fn configuration(launch: &Launch) -> Result<(Vec<u8>, [u16; 2]), Fault> {
     }
     let mut body = Vec::new();
     for speaker in &launch.speakers {
+        if !speaker.tag.starts_with(':') {
+            return Err(Fault::Configuration);
+        }
         put_name(&mut body, &speaker.tag)?;
         body.push(speaker.channel);
     }
@@ -155,6 +159,7 @@ pub fn configuration(launch: &Launch) -> Result<(Vec<u8>, [u16; 2]), Fault> {
             .get_mut(usize::from(binding.port))
             .ok_or(Fault::Configuration)?;
         if binding.button >= 16
+            || !binding.tag.starts_with(':')
             || *mask & (1 << binding.button) != 0
             || !binding.mask.is_power_of_two()
             || launch.bindings[..i]

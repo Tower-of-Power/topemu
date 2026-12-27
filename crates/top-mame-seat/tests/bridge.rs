@@ -2,7 +2,7 @@
 //! Media-free tests of the child process, the core contract and the bench.
 #![cfg(all(unix, target_endian = "little"))]
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use top_host_api::{
     AudioSink, ControlError, CoreSession, Effect, EffectSink, EnhancementClass, EventError,
@@ -25,13 +25,14 @@ const RUN: RunControl = RunControl {
 const SAME: StateContext = StateContext::SameInstance;
 
 fn launch(mode: &str) -> Launch {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mono = Speaker {
         tag: ":mono".into(),
         channel: 0,
     };
     Launch {
-        executable: "tests/peer.py".into(),
-        rom_path: ".".into(),
+        executable: root.join("tests/peer.py"),
+        rom_path: root.to_owned(),
         system: mode.into(),
         media_digest: [1; 32],
         options_digest: [2; 32],
@@ -315,7 +316,7 @@ fn inspection_and_same_instance_buffers_preserve_the_cut_and_staged_input() {
         Err(StateError::Invalid)
     );
     let mut corrupt = image.0.clone();
-    corrupt[13] ^= 1;
+    corrupt[21] ^= 1;
     assert_eq!(
         session.load_state(SAME, StateSource::Bytes(&corrupt)),
         Err(StateError::Incompatible)
@@ -346,6 +347,7 @@ fn unsupported_save_is_recoverable_but_an_uncertain_restore_retires_the_peer() {
     );
     assert_eq!(session.fault(), None);
     assert!(image.0.is_empty());
+    assert_eq!(session.register(":cpu", "PC"), Ok(0x1234));
     let mut session = open("badload");
     session.save_state(SAME, &mut image).unwrap();
     assert_eq!(
@@ -358,6 +360,16 @@ fn unsupported_save_is_recoverable_but_an_uncertain_restore_retires_the_peer() {
 
 #[test]
 fn wrong_build_and_invalid_mapping_are_refused_before_any_credit() {
+    let mut relative = launch("fast");
+    relative.speakers[1].tag = "mono".into();
+    assert!(matches!(
+        MameSession::launch(&relative, None),
+        Err(Fault::Configuration)
+    ));
+    assert!(matches!(
+        MameSession::launch(&launch(&"x".repeat(256)), None),
+        Err(Fault::Configuration)
+    ));
     assert!(matches!(
         MameSession::launch(&launch("old"), None),
         Err(Fault::Configuration)
@@ -378,7 +390,7 @@ fn wrong_build_and_invalid_mapping_are_refused_before_any_credit() {
 fn stale_malformed_and_dead_peers_never_publish_or_retry_a_field() {
     for mode in [
         "crash", "partial", "stale", "sequence", "oversize", "jump", "drift", "nan", "gap",
-        "trailing",
+        "trailing", "refusal",
     ] {
         let mut session = open(mode);
         let mut out = Capture::default();
@@ -397,6 +409,10 @@ fn stale_malformed_and_dead_peers_never_publish_or_retry_a_field() {
             _ => Fault::Protocol,
         };
         assert_eq!(session.fault(), Some(fault), "{mode}");
+        assert_eq!(
+            session.save_state(SAME, &mut Image::default()),
+            Err(StateError::Invalid)
+        );
     }
 }
 
@@ -515,4 +531,43 @@ fn a_reference_fault_stops_the_bench_without_a_fictitious_completion() {
     ));
     assert_eq!(bench.status(), BenchStatus::Faulted(SeatIndex(0)));
     assert_eq!(bench.seat(SeatIndex(0)).unwrap().cut().edge, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn packaged_bootstrap_drives_a_synthetic_lua_machine() {
+    let mut config = launch("synthetic");
+    config.executable = config.rom_path.join("tests/machine.lua");
+    let mut session = MameSession::launch(&config, None).unwrap();
+    assert_eq!(session.register(":cpu", "WIDE"), Ok(u64::MAX));
+    assert_eq!(session.register(":cpu", "FLOAT"), Err(Fault::Unavailable));
+    assert_eq!(session.ram(":cpu", "program", 101, 2), Ok(vec![241, 242]));
+    assert_eq!(
+        session.ram(":cpu", "ambiguous", 100, 2),
+        Err(Fault::Unavailable)
+    );
+    let mut out = Capture::default();
+    let mut image = Image::default();
+    for _ in 0..3 {
+        assert_eq!(
+            session.save_state(SAME, &mut image),
+            Err(StateError::Unsupported)
+        );
+    }
+    session.push_event(pad(0, 4)).unwrap();
+    session.save_state(SAME, &mut image).unwrap();
+    session.push_event(pad(1, 256)).unwrap();
+    session.reset(ResetKind::Soft).unwrap();
+    assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+    assert_eq!(out.pictures[0], [1, 1, 1, 0, 1, 0, 0, 0]);
+    assert_eq!(out.audio.0[0].1[0], [-16384, -16384]);
+    session
+        .load_state(SAME, StateSource::Bytes(&image.0))
+        .unwrap();
+    assert_eq!(out.run(&mut session, RUN), RunOutcome::FrameDone);
+    assert_eq!(out.pictures[1], [1, 0, 0, 0, 1, 0, 0, 0]);
+    assert_eq!(session.speaker_blocks()[0].first, 0);
+    let mut fresh = session.hard_reset().unwrap();
+    assert_eq!(out.run(&mut fresh, RUN), RunOutcome::FrameDone);
+    assert_eq!(out.pictures[2], [0, 0, 0, 0, 1, 0, 0, 0]);
 }

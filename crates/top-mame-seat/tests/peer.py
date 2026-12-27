@@ -15,7 +15,9 @@ assert "-noreadconfig" in sys.argv and "-noautosave" in sys.argv
 assert Path(sys.argv[sys.argv.index("-rompath") + 1]).resolve() != Path.cwd()
 # A second seat sharing the working tree would fail here.
 Path("private").touch(exist_ok=False)
-source, sink = sys.stdin.buffer, sys.stdout.buffer
+source = open("/dev/fd/3", "rb")
+sink = open("/dev/fd/4", "wb")
+print("Synthetic startup diagnostics", flush=True)
 period = (10 if mode == "fast" else 20) * 10**15
 generation = None
 sequence = edge = first = 0
@@ -86,6 +88,11 @@ while prefix := source.read(4):
         )
         result = hello()
     elif op == 2:
+        if mode == "refusal":
+            header += b"\x01"
+            sink.write(struct.pack("<I", len(header)) + header)
+            sink.flush()
+            continue
         if mode == "crash":
             os._exit(9)
         if mode == "hang":
@@ -101,6 +108,7 @@ while prefix := source.read(4):
         result = field(body)
     elif op == 3:
         assert not body
+        print("Synthetic teardown diagnostics", flush=True)
         edge = first = 0
         result = hello()
     elif op == 4:

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Ephemeral host buffers only. No TOPB or native state layout. The keyed
-//! checksum catches corrupt buffers and separates successive hard resets.
+//! checksum catches corrupt buffers. Each hard reset increments the epoch.
 //! As with the executable, the same-instance caller must be trusted.
 
 use std::hash::BuildHasher;
@@ -9,8 +9,8 @@ use top_host_api::{StateContext, StateError, StateSink, StateSource, StateToken}
 
 use crate::{Fault, Inputs, MameSession, Position, Reader, wire};
 
-// Generation, staged controls, position and checksum, excluding the opaque buffer.
-const OVERHEAD: usize = 8 + 5 + 40 + 8;
+// Generation, reset epoch, staged controls, position and checksum.
+const OVERHEAD: usize = 8 + 8 + 5 + 40 + 8;
 
 impl MameSession {
     pub(super) fn save(
@@ -42,6 +42,7 @@ impl MameSession {
 
         let mut image = Vec::new();
         image.extend(self.peer.generation().to_le_bytes());
+        image.extend(self.reset_epoch.to_le_bytes());
         image.extend(self.inputs.encode());
         self.position.encode(&mut image);
         image.extend(reader.0);
@@ -65,6 +66,7 @@ impl MameSession {
         let (image, check) = bytes.split_at(bytes.len() - 8);
         let mut reader = Reader(image);
         if reader.number() != Ok(self.peer.generation())
+            || reader.number() != Ok(self.reset_epoch)
             || self.state_check.hash_one(image).to_le_bytes() != check
         {
             return Err(StateError::Incompatible);
