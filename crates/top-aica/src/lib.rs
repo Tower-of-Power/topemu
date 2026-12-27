@@ -2,10 +2,11 @@
 //! # Yamaha AICA sound chip
 //!
 //! Part of the Dreamcast plan (`docs/research/dc/plan.md`). [`chip`] joins the
-//! sample playback of the slots ([`play`]), their envelopes ([`envelope`]) and
-//! oscillators ([`lfo`]), the mixer ([`mixer`]), the effects DSP ([`dsp`]), and
-//! the interrupts and timers ([`common`]). The clock ([`clock`]) stands alone.
-//! The low-pass filter and the noise source do not exist yet.
+//! sample playback of the slots ([`play`]), their envelopes ([`envelope`]),
+//! two-pole low-pass filter ([`filter`]) and oscillators ([`lfo`]), the mixer
+//! ([`mixer`]), the effects DSP ([`dsp`]), and the interrupts and timers
+//! ([`common`]). The clock ([`clock`]) stands alone. The noise source does not
+//! exist yet.
 //!
 //! ## Overview
 //!
@@ -66,8 +67,8 @@
 //!   exception (nothing on the board can abort).
 //! - U-5252: the exact envelope and filter arithmetic, and the rounding of
 //!   the ADPCM decoder.
-//! - U-5253: read-back of write-only registers, and details of the ARM's
-//!   interrupt request.
+//! - U-5253: read-back of write-only registers, register `28` bit 6
+//!   attenuation bypass, and details of the ARM's interrupt request.
 //! - U-5258: memory and effect write timing and DSP state at sample boundaries.
 //!
 //! ## References
@@ -82,9 +83,10 @@
 //!    §§4.2.2–3 (memory map and RTC), 8.1.1 (sound functions) and
 //!    8.4.5 (AICA registers).
 //! 6. Flycast at `6c97987589022eb883dcdc02c02ed69f1c44d247`, under
-//!    `core/hw/aica/`: `sgc_if.cpp:326–331,664–670,893–919` (bypass),
-//!    `dsp.cpp:67–96` (step fields), `dsp_interp.cpp:33–87,163–187`
-//!    (memory read timing).
+//!    `core/hw/aica/`:
+//!    `sgc_if.cpp:108–117,326–331,488–505,617–684,730–740,890–931,1309–1355,1444–1453`
+//!    (filter, bypass and cutoff motion), `dsp.cpp:67–96` (step fields),
+//!    `dsp_interp.cpp:33–87,163–187` (memory read timing).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -95,6 +97,7 @@ pub mod clock;
 pub mod common;
 pub mod dsp;
 pub mod envelope;
+pub mod filter;
 pub mod lfo;
 pub mod mixer;
 pub mod play;
@@ -105,6 +108,7 @@ pub use chip::Chip;
 pub use clock::Clock;
 pub use common::{CommonRegs, Effect, Interrupt};
 pub use dsp::SoundMemory;
+pub use filter::LowPass;
 pub use play::Playback;
 pub use slot::{SLOTS, SampleFormat, SlotRegs};
 

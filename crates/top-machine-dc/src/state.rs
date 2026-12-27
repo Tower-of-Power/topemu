@@ -261,7 +261,7 @@ macro_rules! instances {
         $visit!(holly, HollyScalars, [2, 0, 0, 0], *b"DCHO", 1_u16);
         $visit!(render, RenderControl, [2, 1, 0, 0], *b"DCRE", 1_u16);
         $visit!(beam, Beam, [2, 2, 0, 0], *b"DCBM", 1_u16);
-        $visit!(sound, SoundScalars, [3, 0, 0, 0], *b"DCAI", 1_u16);
+        $visit!(sound, SoundScalars, [3, 0, 0, 0], *b"DCAI", 2_u16);
         // The chunk of the processor crate, in `schemas/shared.lock`.
         $visit!(arm, Arm60State, [3, 1, 0, 0], *b"AR60", 1_u16);
         $visit!(drive, DriveState, [4, 0, 0, 0], *b"DCGD", 1_u16);
