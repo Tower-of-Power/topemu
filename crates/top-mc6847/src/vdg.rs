@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Core MC6847 state machine, bus interface, sync edge generation and raster stepping.
 
+mod state;
+pub use state::Snapshot;
+
 use crate::{
     ACTIVE_END_DOT, ACTIVE_START_DOT, CharacterRom, Colour, DOTS_PER_FIELD, DOTS_PER_LINE,
     DOTS_PER_LINE_U16, LINES_PER_FIELD, LINES_PER_FIELD_U16, ModePins, VISIBLE_HEIGHT,

@@ -219,5 +219,5 @@ pub use timing::{
 };
 pub use vdg::{
     ADDRESS_BITS, ADDRESS_MASK, ADDRESS_SPACE, ClockOutput, DotOutput, FetchRequest, FetchSample,
-    FnBus, Mc6847, Signals, SliceBus, VideoBus,
+    FnBus, Mc6847, Signals, SliceBus, Snapshot, VideoBus,
 };

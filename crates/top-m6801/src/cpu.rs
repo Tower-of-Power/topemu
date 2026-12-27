@@ -77,13 +77,17 @@ enum Step {
     Stopped,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, top_state::Pod)]
+#[repr(u8)]
 enum Nmi {
-    Disarmed,
-    Held,
-    Armed,
-    Pending,
+    Disarmed = 0,
+    Held = 1,
+    Armed = 2,
+    Pending = 3,
 }
+
+mod state;
+pub(crate) use state::Continuation;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Core {

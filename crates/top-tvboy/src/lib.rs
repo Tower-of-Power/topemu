@@ -110,7 +110,9 @@ mod sound;
 #[cfg(test)]
 mod tests;
 
-pub use board::{Board, Cartridge, MediaError, Output, TimeError, VRAM_LEN};
+pub use board::{
+    Board, BoardState, Cartridge, Contacts, MediaError, Output, Scalars, TimeError, VRAM_LEN,
+};
 pub use input::{Button, Inputs};
 pub use sound::{FULL_GAIN, Sound};
 pub use top_m6801::Variant;

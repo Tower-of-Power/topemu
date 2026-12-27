@@ -14,7 +14,7 @@ pub enum Button {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Inputs(u8);
+pub struct Inputs(pub(crate) u8);
 
 impl Inputs {
     pub fn set_button(&mut self, button: Button, pressed: bool) {
