@@ -497,6 +497,51 @@ fn main_bus_dma_replays_a_staged_command_and_reset_keeps_the_copied_words() {
 }
 
 #[test]
+fn midi_empty_wakes_the_sound_cpu_and_reaches_the_scu_until_refilled() {
+    // Select level 4 for the shared group and enable only MIDI output.
+    let mut program = set(0x0428, 0x80).to_vec();
+    program.extend(set(0x041E, 0x200));
+    program.extend(set(0x042A, 0x200));
+    // Write first the unused lane, then two bytes through the low lane.
+    // With two bytes queued the interrupt cannot arrive before STOP.
+    program.extend([
+        0x13FC, 0xFF, 0x0010, 0x0406, // move.b #$ff, $100406
+        0x31F9, 0x0010, 0x0404, 0x1010, // move.w $100404, $1010.w
+        0x13FC, 0x55, 0x0010, 0x0407, // move.b #$55, $100407
+        0x13FC, 0xAA, 0x0010, 0x0407, // move.b #$aa, $100407
+        0x4E72, 0x2000, STAY,
+    ]);
+    let mut machine = held(&rom(false, |_| {}), &program);
+    put(&mut machine, 4 * 28, &[0, 0x0600]);
+    let mut handler = set(0x0422, 0x200).to_vec();
+    handler.extend([0x52B8, 0x1008, 0x4E73]);
+    put(&mut machine, 0x600, &handler);
+    command(&mut machine, Command::Sndon);
+    samples(&mut machine, 5);
+    assert_eq!(count(&machine, 0x1010) >> 16, 0x0900);
+    assert_eq!(count(&machine, INTERRUPTS), 0);
+    assert!(!machine.devices.hw.board.sound_line);
+    samples(&mut machine, 20);
+    assert_eq!(count(&machine, INTERRUPTS), 1);
+    let devices = &mut machine.devices;
+    assert_eq!(devices.hw.scsp.sound_interrupt(), 0);
+    assert!(devices.hw.board.sound_line);
+    let source = top_scu::Source::SoundRequest.bit();
+    assert_ne!(devices.scu.state().status & source, 0);
+    let flags = Access::read(0x05B0_0404, Width::Byte);
+    assert_eq!(devices.transact(flags, 0), 9);
+    devices.transact(Access::write(0x05B0_0406, Width::Byte), 0);
+    assert!(devices.hw.board.sound_line);
+    devices.transact(Access::write(0x05B0_0407, Width::Byte), 0);
+    assert!(!devices.hw.board.sound_line);
+    assert_eq!(devices.transact(flags, 0), 1);
+    devices.reset_chips();
+    assert_eq!(devices.transact(flags, 0), 9);
+    assert_eq!(devices.hw.scsp.read(0x42C), Some(0));
+    assert_eq!(devices.hw.scsp.read(0x420), Some(0));
+}
+
+#[test]
 fn a_timer_wakes_the_processor_with_its_automatic_vector() {
     let timer = set(0x0418, 0x00F0);
     // Timer A at level 3, then `stop #$2000` and back to it.

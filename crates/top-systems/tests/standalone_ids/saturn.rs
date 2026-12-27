@@ -29,7 +29,7 @@ const PROGRAM: [u16; 8] = [
 fn saturn_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"SATN");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SABD", 7));
-    assert_eq!(BEHAVIOUR_EPOCH, 8);
+    assert_eq!(BEHAVIOUR_EPOCH, 9);
     let mut rom = vec![0; 0x8_0000];
     // The entry and the stack.
     rom[..8].copy_from_slice(&[0, 0, 4, 0, 6, 0, 0x20, 0]);
@@ -81,6 +81,7 @@ fn saturn_tables_identities_and_files() {
             u128::from_be_bytes(system.machine().prior_file_fingerprint(5).unwrap()),
             u128::from_be_bytes(system.machine().prior_file_fingerprint(6).unwrap()),
             u128::from_be_bytes(system.machine().prior_file_fingerprint(7).unwrap()),
+            u128::from_be_bytes(system.machine().prior_file_fingerprint(8).unwrap()),
             u128::from_be_bytes(system.machine().config().identity().fingerprint),
             xxh64(0, &file[..length]),
         )
@@ -99,6 +100,7 @@ fn saturn_tables_identities_and_files() {
                     0x7b76_224c_eee1_e549_27c1_0b27_0db2_5218,
                     0xd8ab_2dda_1a47_3778_f865_3b9e_3f2b_d049,
                     0xfa59_d2e8_72f9_e6f8_234e_2088_81a5_a658,
+                    0,
                     0x9fce_214e_3f8a_b94d,
                 ),
                 (
@@ -110,6 +112,7 @@ fn saturn_tables_identities_and_files() {
                     0x35a8_36c0_f67a_3a9b_3d4a_e721_0ad2_e153,
                     0x7753_cdfe_417b_85b3_2b14_5ef7_044f_8a99,
                     0x5535_fab6_a0eb_768a_bc98_b655_4553_5022,
+                    0,
                     0xce5f_125d_3e06_cd34,
                 ),
             ]

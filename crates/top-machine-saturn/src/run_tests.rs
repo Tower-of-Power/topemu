@@ -304,26 +304,28 @@ fn remove_last_field(
     bytes.drain(start + end + 8..start + end + 8 + extra);
 }
 
-// Versions 2 through 5 kept every bit written to the DMA registers.
-// Include the ignored low bits, reserved bit and inert DEXE in each
-// fixture before stripping any fields missing in the earlier versions.
-fn restore_scsp_v5_layout(bytes: &mut [u8]) {
+// Versions 2 through 6 stored writes to both MIDI ports. Through
+// version 5 the DMA registers also kept every written bit.
+fn restore_scsp_common(bytes: &mut [u8], version: u16) {
     let key = b"SASP\x06\0\0\0\x01";
     let start = bytes.windows(9).position(|k| k == key).unwrap();
     let chunk = &mut bytes[start..];
     let end = 23 + u32::from_be_bytes(chunk[19..23].try_into().unwrap()) as usize;
     let common = 23 + 7 + <[top_scsp::SlotRegisters; top_scsp::SLOTS]>::FILE_LEN + 7;
-    chunk[common + 0x13] |= 1;
-    chunk[common + 0x15] |= 1;
-    chunk[common + 0x16] |= 0x90;
-    chunk[common + 0x17] |= 1;
-    chunk[9..11].copy_from_slice(&5_u16.to_be_bytes());
+    chunk[common + 4..common + 8].fill(0xFF);
+    if version == 5 {
+        chunk[common + 0x13] |= 1;
+        chunk[common + 0x15] |= 1;
+        chunk[common + 0x16] |= 0x90;
+        chunk[common + 0x17] |= 1;
+    }
+    chunk[9..11].copy_from_slice(&version.to_be_bytes());
     let seal = top_state::xxh64(0, &chunk[..end]);
     chunk[end..end + 8].copy_from_slice(&seal.to_be_bytes());
 }
 
 fn restore_scsp_v4_layout(bytes: &mut Vec<u8>) {
-    restore_scsp_v5_layout(bytes);
+    restore_scsp_common(bytes, 5);
     remove_last_field(
         bytes,
         b"SASP\x06\0\0\0\x01",
@@ -491,6 +493,11 @@ fn a_v5_scsp_file_keeps_the_dsp_and_does_not_replay_a_stale_dma_start() {
     migrate_scsp_file(6);
 }
 
+#[test]
+fn a_v6_scsp_file_discards_stale_midi_writes_and_recovers_the_idle_phase() {
+    migrate_scsp_file(8);
+}
+
 /// A cut on the sample edge can leave that edge as the next event.
 /// Cut halfway to the following sample to observe the completed writes.
 fn after_samples(system: &mut System<Saturn>, samples: u32) {
@@ -551,7 +558,8 @@ fn migrate_scsp_file(epoch: u32) {
         3 => restore_scsp_v2_layout(&mut bytes),
         4 => restore_scsp_v3_layout(&mut bytes),
         5 => restore_scsp_v4_layout(&mut bytes),
-        6 => restore_scsp_v5_layout(&mut bytes),
+        6 => restore_scsp_common(&mut bytes, 5),
+        8 => restore_scsp_common(&mut bytes, 6),
         _ => unreachable!(),
     }
 
@@ -562,6 +570,44 @@ fn migrate_scsp_file(epoch: u32) {
         .unwrap();
     assert_eq!(report.compatibility, Compatibility::Migrated);
     assert_eq!(fresh.machine().devices.hw.scsp.state(), &expected);
+}
+
+#[test]
+fn a_saturn_file_resumes_midi_with_a_byte_in_flight_and_another_queued() {
+    let image = reset_button_rom(false);
+    let mut machine = crate::machine_tests::machine(&image);
+    machine.blocks_mut(crate::state::power_on);
+    for byte in [0x12, 0x34] {
+        machine
+            .devices
+            .transact(Access::write(0x05B0_0407, Width::Byte), byte);
+    }
+    let params = machine.params.detached();
+    let mut synced = Synced::new(machine, NonZeroU64::MIN, &params.identity()).unwrap();
+    synced.set_cut(Time::saturn(0));
+    let mut live = System::<Saturn>::from_synced(synced);
+    after_samples(&mut live, 7);
+    let mut scratch = live.state_scratch();
+    let (size, count) = live.saturn_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; size];
+    let len = live.saturn_save_file(&mut bytes, &mut scratch).unwrap();
+    let mut fresh = power_on(&image);
+    let report = fresh
+        .saturn_load_file(&bytes[..len], &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Exact);
+    for system in [&mut live, &mut fresh] {
+        after_samples(system, 15);
+        let chip = &system.machine().devices.hw.scsp;
+        assert_eq!(chip.read(0x404), Some(0x0100));
+        assert_eq!(chip.read(0x420), Some(0x400));
+        after_samples(system, 16);
+        let chip = &system.machine().devices.hw.scsp;
+        assert_eq!(chip.read(0x404), Some(0x0900));
+        assert_eq!(chip.read(0x420), Some(0x600));
+        assert_eq!(chip.read(0x42C), Some(0x600));
+    }
+    assert_eq!(hash(&mut live), hash(&mut fresh));
 }
 
 #[test]

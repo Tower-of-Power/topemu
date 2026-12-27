@@ -62,8 +62,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 8 qualifies SCSP interrupt levels on the 68EC000 clock.
-pub const BEHAVIOUR_EPOCH: u16 = 8;
+/// Epoch 9 clocks the SCSP MIDI output FIFO and its empty interrupts.
+pub const BEHAVIOUR_EPOCH: u16 = 9;
 
 mod devices;
 pub mod machine;
