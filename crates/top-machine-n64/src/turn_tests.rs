@@ -36,6 +36,87 @@ fn straight_line(enabled: bool) -> Machine {
     machine
 }
 
+/// A cached store hits, then a conflicting load writes the line back.
+/// The loop counts its completed iterations in the branch delay slot.
+fn evictions(expansion_pak: bool) -> System<N64> {
+    let mut launch = Program::default().launch();
+    launch.expansion_pak = expansion_pak;
+    let mut machine = Machine::new(launch).unwrap();
+    let cached = 0xffff_ffff_8000_0000;
+    machine.cpu.registers.pc = cached;
+    machine.cpu.registers.set(2, cached + 0x1000);
+    let ram = &mut machine.board.ram;
+    ram.boot();
+    ram.write(0x1000, &[0; 16]);
+    let words = [
+        0x8c43_0000_u32, // LW r3, 0(r2)
+        0x2463_0001,     // ADDIU r3, r3, 1
+        0xac43_0000,     // SW r3, 0(r2)
+        0x8c44_2000,     // LW r4, 0x2000(r2)
+        0x400a_4800,     // MFC0 r10, Count
+        0x0401_fffa,     // BGEZ r0, back to the first load
+        0x24c6_0001,     // ADDIU r6, r6, 1
+    ];
+    for (address, word) in (0..).step_by(4).zip(words) {
+        ram.write(address, &word.to_be_bytes());
+    }
+    N64::start(machine, NonZeroU64::MIN).unwrap()
+}
+
+#[test]
+fn cached_parts_match_stepping_and_rewind_dirty_evictions() {
+    use top_core::{Inspect, Silent};
+
+    for expanded in [false, true] {
+        let mut live = evictions(expanded);
+        let mut reference = evictions(expanded);
+        let mut stepped = Inspect::trace(Silent, TableKind::Exact);
+        let mut recovery = reference.slot();
+        let mut mirror = live.slot();
+        let clock = live.machine().time().cpu_clock();
+        // The first SW retires at 91. Its dirty line leaves at 92.
+        let before = Time::n64(92 * clock);
+        let wait = Time::n64(before.edge + 1);
+        // First iteration takes 177 clocks including the instruction
+        // fill. The next two cost 129 each.
+        let end = Time::n64((177 + 2 * 129) * clock);
+        let mut run = |live: &mut System<N64>, mirror: &mut Slot<Machine>, target| {
+            assert_eq!(
+                live.run_n64_with_output(&mut Play, target, mirror, &mut ()),
+                RunOutcome::Reached(target)
+            );
+            assert_eq!(
+                reference.run_n64_with_output(&mut stepped, target, &mut recovery, &mut ()),
+                RunOutcome::Reached(target)
+            );
+            assert_eq!(live.machine().stop(), None);
+            assert_eq!(
+                live.machine().cpu().registers.get(6),
+                reference.machine().cpu().registers.get(6)
+            );
+            assert_eq!(hash(live), hash(&mut reference));
+        };
+        run(&mut live, &mut mirror, before);
+        assert_eq!(live.machine().board.ram.bytes()[0x1003], 0);
+        let dirty = hash(&mut live);
+        live.save(&mut mirror).unwrap();
+        mirror.hold();
+        run(&mut live, &mut mirror, wait);
+        assert!(!live.machine().cpu().between_instructions());
+        assert_eq!(live.machine().board.ram.bytes()[0x1003], 1);
+        run(&mut live, &mut mirror, end);
+        assert_eq!(live.machine().cpu().registers.get(6), 3);
+        let expected = hash(&mut live);
+        let record = live.save_with_undo(&mut mirror).unwrap();
+        assert_eq!(record.pages(), 2); // RDRAM and the corresponding ninth bits.
+        live.undo(&mut mirror, &record).unwrap();
+        live.load(&mut mirror).unwrap();
+        assert_eq!(hash(&mut live), dirty);
+        run_to(&mut live, end.edge);
+        assert_eq!(hash(&mut live), expected);
+    }
+}
+
 #[test]
 fn turns_group_commits_at_the_clock_boundary_and_respect_the_caller() {
     let mut exact = straight_line(false);
