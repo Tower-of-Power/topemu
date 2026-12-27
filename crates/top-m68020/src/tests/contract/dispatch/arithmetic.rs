@@ -118,6 +118,20 @@ fn long_immediate_survives_a_full_indirect_ea_and_split_writeback() {
 
 #[test]
 fn cmpi_relative_to_pc_reads_after_the_immediate_and_never_writes() {
+    // The short forms count from $1004, the long form from $1006.
+    for (code, width) in [
+        (&[0x0c3a, 0xab89, 32][..], 1), // CMPI.B #$89,(32,PC)
+        (&[0x0c7a, 0x89ab, 32][..], 2), // CMPI.W #$89ab,(32,PC)
+    ] {
+        let mut cpu = Cpu::new(0x1000);
+        let mut memory = Memory::new();
+        cpu.registers.set_ccr(X);
+        memory.write_word(0x1024, 0x89ab);
+        let cycles = program(&mut cpu, &mut memory, code, Port::Word);
+        assert_eq!(cycles, [(0x1024, false, width, PROGRAM)]);
+        assert_eq!(cpu.registers.sr & 31, X | Z);
+    }
+
     let mut cpu = Cpu::new(0x1000);
     let mut memory = Memory::new();
     cpu.registers.set_ccr(X);
@@ -130,6 +144,34 @@ fn cmpi_relative_to_pc_reads_after_the_immediate_and_never_writes() {
         [(0x1026, false, 2, PROGRAM), (0x1028, false, 2, PROGRAM)]
     );
     assert_eq!(cpu.registers.sr & 31, X | Z);
+}
+
+#[test]
+fn byte_immediates_update_the_stack_once_per_operand() {
+    let mut cpu = Cpu::new(0x1000);
+    let mut memory = Memory::new();
+    cpu.registers.a[7] = 0x200;
+    memory.bytes[0x200..0x204].copy_from_slice(&[0xff, 0x55, 0, 0xaa]);
+    let code = [
+        0x061f, 0xab02, // ADDI.B #2,(A7)+
+        0x061f, 1, // ADDI.B #1,(A7)+
+        0x0427, 0xcd02, // SUBI.B #2,-(A7)
+    ];
+    let cycles = program(&mut cpu, &mut memory, &code, Port::Long);
+    assert_eq!(
+        cycles,
+        [
+            (0x200, false, 1, DATA),
+            (0x200, true, 1, DATA),
+            (0x202, false, 1, DATA),
+            (0x202, true, 1, DATA),
+            (0x202, false, 1, DATA),
+            (0x202, true, 1, DATA),
+        ]
+    );
+    assert_eq!(cpu.registers.a[7], 0x202);
+    assert_eq!(&memory.bytes[0x200..0x204], &[1, 0x55, 0xff, 0xaa]);
+    assert_eq!(cpu.registers.sr & 31, X | N | C);
 }
 
 #[test]
