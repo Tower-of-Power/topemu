@@ -147,8 +147,11 @@ fn cpu_and_dma_see_the_retained_ram_on_the_first_run() {
         assert_eq!(fresh.identity().fingerprint, next.identity().fingerprint);
         assert!(fresh.extended_ram().iter().all(|&byte| byte == 0));
         assert_eq!(next.extended_ram(), kept);
-        next.run_until(WARM_UP + LINE, &mut ()).unwrap();
+        // At the reset divider one line spans only 20 CPU cycles. Allow
+        // the program to reach HALT and the pending copy to complete.
+        next.run_until(WARM_UP + PICTURE, &mut ()).unwrap();
         assert_eq!(next.board().memory.ram.bytes()[1], 0xe4);
+        assert_eq!(next.board().memory.registers.dma.control, 0x05);
         assert_eq!(&next.board().memory.video.bytes()[..2], &[0xe4, 0x1b]);
         next.reset();
         assert_eq!(next.extended_ram(), kept);
