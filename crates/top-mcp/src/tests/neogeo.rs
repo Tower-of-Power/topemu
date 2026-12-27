@@ -289,13 +289,15 @@ fn mcp_neogeo_lspc_counters_readback_is_passive_and_preserves_mmio_refusal() {
         assert_eq!(lspc["mode_read"].as_u64().unwrap() & 7, want_anim);
 
         // cpu.read_memory MUST still refuse MMIO at 0x3c0006.
+        let mmio_err = call(
+            &mut server,
+            "cpu.read_memory",
+            json!({"session": "aes", "cpu": "m68k", "address": "0x3c0006", "length": 2}),
+        )
+        .unwrap_err();
         assert!(
-            call(
-                &mut server,
-                "cpu.read_memory",
-                json!({"session": "aes", "cpu": "m68k", "address": "0x3c0006", "length": 2}),
-            )
-            .is_err()
+            mmio_err.contains("0x3c0006") && mmio_err.contains("side effects"),
+            "unexpected MMIO error: {mmio_err}"
         );
         assert_eq!(step_inspected["digests"], step_ref["digests"]);
     }
@@ -373,14 +375,16 @@ fn mcp_neogeo_m68k_trace_stepped_execution_and_registers() {
     )
     .unwrap();
     let entries = trace["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 13);
-    assert_eq!(trace["lines"].as_array().unwrap().len(), 13);
+    // Each 68000 `StepUnit::Instruction` commits at `T + 1`, so the next
+    // instruction has already opened at `T` (13 retired + 1 opened = 14 entries).
+    assert_eq!(entries.len(), 14);
+    assert_eq!(trace["lines"].as_array().unwrap().len(), 14);
     let pcs: Vec<u64> = entries.iter().map(|e| e["pc"].as_u64().unwrap()).collect();
     assert_eq!(
         pcs,
         [
             0xc0_0100, 0xc0_0106, 0xc0_010e, 0x120, 0x124, 0x12c, 0x12e, 0x134, 0x136, 0x138,
-            0x13e, 0x134, 0x136,
+            0x13e, 0x134, 0x136, 0x138,
         ]
     );
     assert!(entries.windows(2).all(|pair| {
@@ -429,11 +433,13 @@ fn mcp_neogeo_m68k_trace_stepped_execution_and_registers() {
     )
     .unwrap();
     let cd_entries = cd_trace["entries"].as_array().unwrap();
-    assert_eq!(cd_entries.len(), 5);
+    assert_eq!(cd_entries.len(), 6);
     assert_eq!(cd_entries[3]["pc"], 0xc0_010e);
     assert_eq!(cd_entries[3]["registers"]["d0"], 0);
     assert_eq!(cd_entries[4]["pc"], 0xc0_0110);
     assert_eq!(cd_entries[4]["registers"]["d0"], 1);
+    assert_eq!(cd_entries[5]["pc"], 0xc0_0116);
+    assert_eq!(cd_entries[5]["registers"]["d0"], 1);
 }
 
 #[test]

@@ -1755,12 +1755,15 @@ fn m68k_trace_captures_ordered_pc_clock_and_registers() {
         ));
     }
     let log = traced.probe().unwrap().trace_log().unwrap();
+    // Each `StepUnit::Instruction` on the 68000 commits at `T + 1`, so the next
+    // instruction has already opened at `T` (13 retired + 1 opened = 14 entries,
+    // with zero duplicates across consecutive steps).
     let pcs: Vec<u32> = log.entries.iter().map(|e| e.pc).collect();
     assert_eq!(
         pcs,
         [
             0xc0_0100, 0xc0_0106, 0xc0_010e, 0x120, 0x124, 0x12c, 0x12e, 0x134, 0x136, 0x138,
-            0x13e, 0x134, 0x136,
+            0x13e, 0x134, 0x136, 0x138,
         ]
     );
     assert!(
@@ -1779,6 +1782,85 @@ fn m68k_trace_captures_ordered_pc_clock_and_registers() {
     );
     assert_eq!(regs_at(8).0[0], 1);
     assert_eq!(regs_at(12).0[0], 2);
+    assert_eq!(regs_at(13).0[0], 2);
+}
+
+#[test]
+fn m68k_trace_breakpoint_stop_and_resume_keeps_registers_without_duplicates() {
+    use crate::debug::neo::NEO_M68K;
+    use top_host_api::{Rule, RuleSelector, TraceConfig, TraceCpuMask, TraceRegisters};
+
+    let mut session = boot_aes_lspc_trace();
+    let probe = session.probe().unwrap();
+    probe
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 32,
+            cpus: TraceCpuMask::M68K,
+            capture_registers: true,
+        }))
+        .unwrap();
+    let bp = probe
+        .set_rule(Rule {
+            source: NEO_M68K,
+            selector: RuleSelector::Instruction { pc: 0x134 },
+        })
+        .unwrap();
+
+    // First stop at $134: because `ProbeRules::ORDINARY` cuts at `T + 1` after the
+    // previous instruction's commit at `T`, $134 has already opened with its starting
+    // registers (D0 = 0) and is recorded once.
+    assert!(matches!(
+        run_one_field(&mut session).0,
+        RunOutcome::Stopped(_)
+    ));
+    let before = session.probe().unwrap().trace_log().unwrap();
+    assert_eq!(
+        before.entries.iter().map(|e| e.pc).collect::<Vec<_>>(),
+        [
+            0xc0_0100, 0xc0_0106, 0xc0_010e, 0x120, 0x124, 0x12c, 0x12e, 0x134,
+        ]
+    );
+    assert!(
+        before
+            .entries
+            .iter()
+            .all(|e| matches!(e.registers, Some(TraceRegisters::M68k { .. })))
+    );
+
+    // Resume to the next hit of $134: $134 is NOT duplicated on resume, and the second
+    // hit opens with D0 = 1 and full M68k registers on every entry.
+    assert!(matches!(
+        run_one_field(&mut session).0,
+        RunOutcome::Stopped(_)
+    ));
+    session.probe().unwrap().clear_rule(bp).unwrap();
+    let after = session.probe().unwrap().trace_log().unwrap();
+    assert_eq!(
+        after.entries.iter().map(|e| e.pc).collect::<Vec<_>>(),
+        [
+            0xc0_0100, 0xc0_0106, 0xc0_010e, 0x120, 0x124, 0x12c, 0x12e, 0x134, 0x136, 0x138,
+            0x13e, 0x134,
+        ]
+    );
+    assert!(
+        after
+            .entries
+            .iter()
+            .all(|e| matches!(e.registers, Some(TraceRegisters::M68k { .. })))
+    );
+    let Some(TraceRegisters::M68k { d: d_first_134, .. }) = after.entries[7].registers else {
+        panic!("expected M68k registers at first $134");
+    };
+    let Some(TraceRegisters::M68k { d: d_at_136, .. }) = after.entries[8].registers else {
+        panic!("expected M68k registers at $136");
+    };
+    let Some(TraceRegisters::M68k {
+        d: d_second_134, ..
+    }) = after.entries[11].registers
+    else {
+        panic!("expected M68k registers at second $134");
+    };
+    assert_eq!((d_first_134[0], d_at_136[0], d_second_134[0]), (0, 1, 1));
 }
 
 #[test]

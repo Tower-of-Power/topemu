@@ -215,7 +215,7 @@ session.close      {"session":"ref"}
 | Native ports | `native.inspect` |
 | Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
 | Watchpoints | `watchpoint.create`, `watchpoint.list`, `watchpoint.delete`, and `watch.create`, `watch.list`, `watch.clear`, `watch.delete` |
-| Instruction trace | `trace.enable`, `trace.get`, `trace.clear`, `trace.disable` |
+| Instruction trace | `trace.enable`, `trace.get` (ordered `pc`, `masterClock`/`cycle`, and structured `registers` when enabled), `trace.clear`, `trace.disable` |
 | Time window | `trace.start`, `trace.stop`, `trace.list` |
 | Code and data log | `cdl.start`, `cdl.stop`, `cdl.clear`, `cdl.status`, `cdl.get`, `cdl.export` |
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
