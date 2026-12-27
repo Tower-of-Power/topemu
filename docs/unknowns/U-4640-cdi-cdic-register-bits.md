@@ -26,13 +26,20 @@ its register description section unwritten. It lists the register names and offs
 MAME, `src/mame/philips/cdicdic.cpp` at commit
 `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a` (emulator, single source) gives reset
 values, flag bits and nine command codes. The `top-cdic` header states them in its register
-map, command table and quirks. It leaves DSEL, the unused bits and the real seek time open, and
-treats three commands as having no distinct effect.
+map, command table and quirks. DSEL, the unused bits and the real seek time remain open.
 
 ## Current behaviour
 
-`top_cdic::Cdic` follows the reference. The question stays open until a second source confirms it.
+`top_cdic::Cdic` follows the reference for the register bits and commands.
+For buffer selection it uses the live CMD word, even if a
+different read is running. The reference checks the active mode to play a
+sector (`cdicdic.cpp:819-837`) and CMD to choose where to store it
+(`:1016-1036`). UPDATE leaves the active read in place (`:1131-1134`,
+`:1274-1328`). A second source has yet to confirm this distinction.
 
 ## How to resolve
 
-Take the documented behaviour of a reference emulator as the contract, register by register, and confirm with a logic capture on a real board where the references disagree.
+Trace register accesses on a real board. In particular, write UPDATE
+during a Mode 2 audio read. Compare DBUF bit 2,
+the data and ADPCM buffers and the sound with a run that leaves CMD alone.
+Repeat with and without starting UPDATE through DBUF bit 15.

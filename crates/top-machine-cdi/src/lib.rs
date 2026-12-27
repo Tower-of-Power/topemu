@@ -263,8 +263,8 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 6 restarts the CDIC sector and audio map clocks on board reset (note 14).
-pub const BEHAVIOUR_EPOCH: u16 = 6;
+/// Epoch 7 separates live CDIC buffer selection from the active read (CDIC quirk 6).
+pub const BEHAVIOUR_EPOCH: u16 = 7;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";
