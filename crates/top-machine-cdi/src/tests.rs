@@ -37,7 +37,7 @@ const START: usize = 8;
 const ROM: u32 = 0x0040_0000;
 pub(crate) const CDIC: u32 = 0x0030_0000;
 pub(crate) const SLAVE: u32 = 0x0031_0000;
-const CSR1: u32 = 0x004f_fff0;
+pub(crate) const CSR1: u32 = 0x004f_fff0;
 pub(crate) const DCR1: u32 = 0x004f_fff2;
 /// DCR1 bit of a 30 MHz crystal.
 pub(crate) const CF: u32 = 0x4000;
@@ -88,7 +88,7 @@ impl Asm {
         self
     }
 
-    fn long(self, value: u32) -> Self {
+    pub(crate) fn long(self, value: u32) -> Self {
         let [a, b, c, d] = value.to_be_bytes();
         self.words(&[u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])])
     }
@@ -109,7 +109,7 @@ impl Asm {
         self.words(&[0x13f9]).long(from).long(to)
     }
 
-    fn spin(self) -> Self {
+    pub(crate) fn spin(self) -> Self {
         self.words(&[0x60fe])
     }
 
@@ -165,10 +165,10 @@ pub(crate) struct Script {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Done {
-    grant: u64,
-    end: u64,
+    pub(crate) grant: u64,
+    pub(crate) end: u64,
     pub(crate) data: u32,
-    status: CycleStatus,
+    pub(crate) status: CycleStatus,
 }
 
 const fn op(kind: CycleKind, addr: u32, size: Size, data: u32) -> CycleReq {
@@ -186,7 +186,7 @@ const fn op(kind: CycleKind, addr: u32, size: Size, data: u32) -> CycleReq {
     }
 }
 
-const fn read(addr: u32) -> CycleReq {
+pub(crate) const fn read(addr: u32) -> CycleReq {
     op(CycleKind::Read, addr, Size::Word, 0)
 }
 

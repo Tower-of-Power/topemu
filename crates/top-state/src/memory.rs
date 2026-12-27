@@ -104,6 +104,12 @@ impl MemBlock {
         self.data.is_empty()
     }
 
+    /// Pages that a fresh snapshot must copy from this block (ADR-0071 §2).
+    #[must_use]
+    pub fn committed_pages(&self) -> usize {
+        self.stamp.iter().filter(|&&stamp| stamp != 0).count()
+    }
+
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.data

@@ -41,11 +41,14 @@ transparent or debug mode (Motorola, MCD251TS/D, host interface; the MCD270 summ
 the same). Neither names the register. The recorded start of the driver writes 1 and then 4 to
 `0xE040DA` (CDi_MiSTer, `doc/scratchpad/Notes.md:145`), and the MCD270 has its global control register
 at that offset, so it is the first candidate. The whole map is in
-[the cartridge specification](../research/cdi/dvc.md).
+[the cartridge specification](../../crates/top-cdi/src/dvc.rs).
 
 ## Current behaviour
 
-Nothing is implemented.
+`top-cdi::dvc` and `top-machine-cdi` implement the address map above (1 MiB system RAM at
+`0xD00000`, 64 KiB register space repeated across `0xE00000–0xE3FFFF`, mirrored 128 KiB ROM across
+`0xE40000–0xE7FFFF`, and 512 KiB decoder DRAM at `0xE80000–0xEFFFFF`) and unlock the decoder DRAM
+after 64 writes to the register space, returning a bus error before then.
 
 ## How to resolve
 

@@ -1233,16 +1233,22 @@ impl Driver<'_> {
     /// file that another session still has detaches it once more.
     fn keep_save(&mut self, id: top_host_api::SaveId) -> Result<(), CommandError> {
         let unsupported = || CommandError::State(StateError::Unsupported);
-        let set = self.session.saves().ok_or_else(unsupported)?;
-        let image = set.image(id).ok_or_else(unsupported)?.to_vec();
-        if set.detached(id).is_none() {
-            return Ok(());
+        let has_media = self.media.is_some();
+        let revision = {
+            let set = self.session.saves().ok_or_else(unsupported)?;
+            let image = set.image(id).ok_or_else(unsupported)?.to_vec();
+            if set.detached(id).is_none() {
+                return Ok(());
+            }
+            if !(has_media && set.keep(id, &image)) {
+                return Err(unsupported());
+            }
+            set.revision(id)
+        };
+        if let Some(revision) = revision {
+            self.session.save_kept(id, revision);
         }
-        if self.media.is_some() && set.keep(id, &image) {
-            Ok(())
-        } else {
-            Err(unsupported())
-        }
+        Ok(())
     }
 
     fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {
@@ -1769,6 +1775,7 @@ impl Driver<'_> {
                 };
                 if plugged.is_ok() {
                     self.observe_devices();
+                    self.reopen_rewind();
                 }
                 Some(plugged)
             }
@@ -1832,6 +1839,10 @@ impl Driver<'_> {
             .diagnostics
             .as_ref()
             .and_then(|_| Buttons::from_event(&event.kind));
+        let device_change = matches!(
+            event.kind,
+            HostEventKind::Option { .. } | HostEventKind::Attach { .. }
+        );
         let unit_change = match event.kind {
             HostEventKind::Insert { .. } => true,
             HostEventKind::Attach { path, .. } => {
@@ -1843,6 +1854,10 @@ impl Driver<'_> {
         self.feed(event, source)?;
         if unit_change {
             self.end_rewind_history();
+        } else if device_change {
+            // A session can also drop its cuts when an option or a parent
+            // port changes a save unit in a socket (ADR-0070 U13).
+            self.reopen_rewind();
         }
         if self.session.cut().edge < before.edge {
             // A power switch that starts the time again. The cuts of the
@@ -2740,11 +2755,13 @@ impl Driver<'_> {
     /// A history that still holds a field is left alone, because
     /// configuring replaces it on some sessions.
     fn reopen_rewind(&mut self) {
-        let empty = self
-            .session
-            .rewind_session()
-            .is_some_and(|native| native.rewind_storage().0 == 0);
-        if empty && self.status.rewind_state == RewindState::On {
+        if self.status.rewind_state == RewindState::On
+            && self
+                .session
+                .rewind_session()
+                .is_some_and(|native| native.rewind_storage().0 == 0)
+        {
+            self.set_rewinding(false);
             self.configure_rewind();
         }
     }
@@ -3428,6 +3445,152 @@ mod tests {
         let bytes = fs::read(&path).unwrap();
         assert_eq!(&bytes[..4096], &[0x34; 4096]);
         assert_eq!(&bytes[4096..], &[0x56; 4096]);
+    }
+
+    struct KeepFixture {
+        core: top_test_pattern::TestPatternSession,
+        set: top_session::save_set::SaveSet,
+        store: Option<crate::save_media::SaveStore>,
+        kept: Arc<Mutex<Vec<(top_host_api::SaveId, u64)>>>,
+    }
+
+    impl RuntimeSession for KeepFixture {
+        fn core(&mut self) -> &mut dyn CoreSession {
+            &mut self.core
+        }
+        fn cut(&self) -> Time {
+            Time::md(0)
+        }
+        fn ticks_per_second(&self) -> std::num::NonZeroU64 {
+            std::num::NonZeroU64::MIN
+        }
+        fn saves(&mut self) -> Option<&mut top_session::save_set::SaveSet> {
+            Some(&mut self.set)
+        }
+        fn take_save_store(&mut self) -> Option<crate::save_media::SaveStore> {
+            self.store.take()
+        }
+        fn save_kept(&mut self, id: top_host_api::SaveId, revision: u64) {
+            self.kept.lock().unwrap().push((id, revision));
+        }
+    }
+
+    struct KeepRig<'a> {
+        driver: Driver<'a>,
+        kept: Arc<Mutex<Vec<(top_host_api::SaveId, u64)>>>,
+        _events: crate::EventReceiver,
+        _commands: mpsc::Sender<Message>,
+        _frames: crate::FrameReceiver,
+    }
+
+    fn make_keep_rig<'a>(
+        clock: &'a VirtualClock,
+        id: top_host_api::SaveId,
+        set: top_session::save_set::SaveSet,
+        dir: Option<&Path>,
+    ) -> KeepRig<'a> {
+        use crate::{
+            save_media::{FileSize, SaveStore},
+            save_names::SaveFiles,
+        };
+
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let store = dir.map(|dir| {
+            let mut store = SaveStore::open(dir.to_owned()).unwrap();
+            let files = SaveFiles {
+                memory: Some("b.sav".into()),
+                clock: Some("b.rtc".into()),
+            };
+            store.attach(id, &files, FileSize::Exactly(4)).unwrap();
+            store
+        });
+        let kept_hook = Arc::clone(&kept);
+        let (commands, inbox) = mpsc::channel();
+        let (outbox, events) = crate::events::channel();
+        let (video, frames) = crate::video::frames();
+        let (driver, _) = setup(
+            clock,
+            Ok(None),
+            move |_| {
+                Ok(KeepFixture {
+                    core: top_test_pattern::TestPatternSession::new(),
+                    set,
+                    store,
+                    kept: kept_hook,
+                })
+            },
+            Endpoints {
+                input: None,
+                inbox,
+                outbox,
+                video,
+                status: Arc::default(),
+                playback: PlaybackConfig::default(),
+                meganet_server: None,
+                content: Vec::new(),
+                achievement_hook: None,
+            },
+            Box::<crate::NullAudioDevice>::default(),
+            AudioConfig::default(),
+        )
+        .unwrap();
+        KeepRig {
+            driver,
+            kept,
+            _events: events,
+            _commands: commands,
+            _frames: frames,
+        }
+    }
+
+    #[test]
+    fn keep_save_notifies_save_kept_only_when_reattaching_a_detached_medium() {
+        use top_host_api::{DevicePath, SaveId};
+        use top_session::save_set::{DetachReason, Lineage, SaveSet};
+
+        const BACKUP: SaveId = SaveId {
+            console: 0,
+            decl: 0,
+            at: DevicePath::CONSOLE,
+        };
+
+        // 1. Attached medium: Ok(()), save_kept is not called.
+        let dir = Scratch::new();
+        let clock = VirtualClock::default();
+        let mut set = SaveSet::new();
+        set.add_with_sidecar(BACKUP, &[1; 4], &[0xAA]);
+        let mut rig = make_keep_rig(&clock, BACKUP, set, Some(&dir.0));
+        rig.driver.keep_save(BACKUP).unwrap();
+        assert!(rig.kept.lock().unwrap().is_empty());
+
+        // 2. Detached medium with media store: save_kept fires once with post-keep revision.
+        rig.driver.session.saves().unwrap().restored_with_sidecar(
+            BACKUP,
+            &[1; 4],
+            &[0xBB],
+            Lineage::Foreign,
+        );
+        rig.driver.keep_save(BACKUP).unwrap();
+        assert_eq!(*rig.kept.lock().unwrap(), [(BACKUP, 1)]);
+        rig.driver.close_saves(true).unwrap();
+
+        // 3. Detached medium without a SaveStore (has_media == false): Err, save_kept not called.
+        let mut set = SaveSet::new();
+        set.add_with_sidecar(BACKUP, &[1; 4], &[0xAA]);
+        set.restored_with_sidecar(BACKUP, &[1; 4], &[0xBB], Lineage::Foreign);
+        let mut rig = make_keep_rig(&clock, BACKUP, set, None);
+        assert!(rig.driver.keep_save(BACKUP).is_err());
+        assert!(rig.kept.lock().unwrap().is_empty());
+
+        // 4. Sealed SaveSet: Err, save_kept not called.
+        let mut sealed = SaveSet::sealed();
+        sealed.add_with_sidecar(BACKUP, &[1; 4], &[0xAA]);
+        sealed.detach(BACKUP, DetachReason::Loaded);
+        let dir_sealed = Scratch::new();
+        let mut rig = make_keep_rig(&clock, BACKUP, sealed, Some(&dir_sealed.0));
+        assert!(rig.driver.keep_save(BACKUP).is_err());
+        assert!(rig.kept.lock().unwrap().is_empty());
+        rig.driver.close_saves(true).unwrap();
     }
 
     #[cfg(target_os = "linux")]

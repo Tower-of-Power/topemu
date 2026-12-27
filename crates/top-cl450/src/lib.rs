@@ -11,8 +11,9 @@
 //! The chip has a nominal 40 MHz clock, an active-low interrupt, a DMA
 //! request and a pixel bus \[2]. The modelling boundary is the documented
 //! command interface \[3]. This slice starts after program loading and
-//! covers command delivery, interrupt service, coded input and clock
-//! comparison. Command effects and pixel output remain to be implemented.
+//! covers command delivery, interrupt service, coded input, picture
+//! recovery and clock comparison. Command effects and pixel output remain
+//! to be implemented.
 //!
 //! # Register / port map
 //!
@@ -57,6 +58,20 @@
 //!    3000 late skips only B pictures \[2] claim 12. Compare modulo the
 //!    counter range for distances below half a period. The caller supplies
 //!    the target, including any extrapolation from an earlier time stamp.
+//! 6. A detected error abandons the current picture. A damaged B leaves
+//!    both predictors usable. After a damaged I or P, decoding waits for
+//!    another I. The nearest good reference stays on display \[2] claim
+//!    14. For a B between two references the caller identifies the nearer
+//!    one in presentation time. No display clock is inferred here.
+//!    For I, P and B pictures eligible for decoding, we count a terminating
+//!    sequence error code, a malformed header, a rejected slice or missing
+//!    macroblocks as damage. Without a readable type the decoder reports
+//!    an unsupported picture. This detection set is a project choice (U-3747).
+//! 7. At an explicit decode event, data error, sequence end, successful
+//!    picture decode and sequence header contribute bits 0, 5, 6 and 9
+//!    respectively, subject to the supplied enables \[2] claim 13.
+//!    Making a frame available does not clock the display or publish an
+//!    interrupt. Waiting for more bytes alone does not establish underflow.
 //!
 //! # Known unknowns
 //!
@@ -64,14 +79,15 @@
 //! - U-3741 — cartridge program version and deviations from the standard.
 //! - U-3743 — bridge DMA thresholds and control signals.
 //! - U-3745 — clock source and picture decoding cost.
+//! - U-3747 — which bitstream errors the program detects.
 //! - U-3748 — command service times, queue depth and status location.
 //!
 //! # References
 //!
 //! - \[1] 3DO survey, `crates/top-machine-tdo/src/pbus.rs:802-829`.
-//! - \[2] `docs/specs/tdo/fmv-cartridge.md:115-190,233-243`, §§6–7, citing
+//! - \[2] `docs/specs/tdo/fmv-cartridge.md:115-190,234-244`, §§6–7, citing
 //!   C-Cube, *CL450 MPEG Video Decoder User's Manual*, 90-1450-101 (1994),
-//!   §§4.1, 8.3.1, 8.3.3, 10.1–2, 11.4, 12.2, 13.2.3 and 13.3.1,
+//!   §§4.1, 8.3.1, 8.3.3, 10.1–2, 11.4, 12.2–3, 13.2.3, 13.3.1 and 15.2,
 //!   tables 8-3, 8-4, 9-2 and 11-2. <https://bitsavers.org/components/c-cube/>
 //! - \[3] U-3741 decision, <https://github.com/Tower-of-Power/topemu/issues/903#issuecomment-8010484877>.
 

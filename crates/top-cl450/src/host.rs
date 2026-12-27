@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host memory and program service events. See crate notes 1–3.
+//! Host memory and program service events. See crate notes 1–3 and 6–7.
+
+use top_mpeg1::{Reference, Skip, Step, Video};
 
 const NEW_COMMAND: u8 = 0x56;
 const ADDRESS: u8 = 0x88;
@@ -221,6 +223,28 @@ impl<const N: usize> Host<N> {
         let command = self.queue.first_mut()?.take()?;
         self.queue.rotate_left(1);
         Some(command)
+    }
+
+    /// Run one decoder event and accumulate its enabled interrupt source.
+    /// The caller supplies the mask in effect at this event and the nearest
+    /// reference in display order for B picture recovery. Only a successful
+    /// [`Step::Picture`] is a [`Service::PictureDecoded`] opportunity.
+    /// Command dispatch and interrupt publication remain separate events.
+    #[must_use]
+    pub fn decode(&mut self, video: &mut Video, nearest: Reference, enabled_events: u16) -> Step {
+        let step = video.step_or_hold(nearest);
+        let event = match step {
+            Step::Skipped {
+                reason: Skip::DamagedPicture(_),
+                ..
+            } => 1,
+            Step::End => 1 << 5,
+            Step::Picture { .. } => 1 << 6,
+            Step::Sequence => 1 << 9,
+            Step::Flush | Step::NeedInput | Step::Skipped { .. } => 0,
+        };
+        self.signal(event & enabled_events);
+        step
     }
 
     /// Accumulate enabled events. Bits 0–6 and 8–11 have defined sources.

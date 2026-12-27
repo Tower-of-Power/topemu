@@ -13,16 +13,19 @@
 //!    and give 32 bits; AD2 adds the 48-bit `AC` and `P`. S and Z follow the
 //!    result. C is cleared by the logical operations, is the carry or borrow
 //!    of the additions and SUB, and the bit shifted out of the shifts; RL8
-//!    puts input bit 24 in it. V is written by ADD, SUB and AD2 only (pp. 94
-//!    to 104).
+//!    puts input bit 24 in it (pp. 94 to 104). ADD, SUB and AD2 latch signed
+//!    overflow into V until cleared by reading PPAF (R-07 consensus; pp. 97
+//!    to 99 describe V as zero otherwise, U-4832).
 //! 3. **Sign extension.** A move to `P` or `A` from data RAM extends the sign
 //!    into the upper 16 bits (pp. 109, 115).
 //! 4. **Prefetch.** The instruction after a taken jump, a loop bottom or a
 //!    move to `PC` has been fetched and still runs (pp. 85, 86). A move to
 //!    `PC` saves the address of that instruction in `TOP`, so it runs again
 //!    after the subroutine (p. 122).
-//! 5. **Loops.** BTM returns to `TOP` and decrements `LOP` while `LOP` is not
-//!    zero (p. 154). LPS runs the next instruction `LOP` + 1 times (p. 155).
+//! 5. **Loops.** BTM returns to `TOP` while `LOP` is not zero and decrements
+//!    `LOP` modulo `1000h`, wrapping zero to `FFFh` without branching (R-07
+//!    consensus vs p. 154, U-4832). LPS runs the next instruction `LOP` + 1
+//!    times (p. 155).
 //! 6. **End.** END and ENDI clear EX, and the program counter stays at the
 //!    following address (p. 88). ENDI also sets E. When E was already set no
 //!    interrupt is raised (*SCU Final Specifications*, item 26).
@@ -34,7 +37,15 @@
 //! ## This model's choices (U-4832)
 //!
 //! - A page counter moves by one even when several fields increment it.
-//! - A D1-bus write to a register or counter wins over the other fields.
+//! - A D1 store into a data RAM bank read in parallel in the same instruction
+//!   (including a D1 move reading and writing the same bank) is suppressed,
+//!   along with its own counter increment (R-07 M5–M6/Y3–Y4 for parallel
+//!   suppression; D1 self-bank and counter side effects remain U-4832).
+//! - A D1-bus write to a register or counter wins over the other fields
+//!   (R-07 M5; Ymir and MiSTer protect X, U-4832).
+//! - Unused D1 sources supply `FFFF_FFFFh`; unassigned D1 destinations (8, 9)
+//!   discard the write while still advancing the source counter (R-07
+//!   consensus).
 //! - The upper 16 bits of a 32-bit ALU result are those of `AC`. An ALU field
 //!   of 0 or an undefined code passes `AC` through.
 //! - A move to `PL` over the D1-bus or by MVI extends the sign as rule 3.
@@ -98,12 +109,12 @@ const fn flag(set: bool, bit: u32) -> u32 {
     if set { bit } else { 0 }
 }
 
-/// Rules 1 and 2 of the module header.
+/// Rules 1 and 2 of the module header. Signed overflow latches V until PPAF
+/// read rather than clearing it on non-overflowing arithmetic (R-07 consensus).
 fn alu(operation: Alu, ac: u64, p: u64) -> AluResult {
     let (a, b) = (low(ac), low(p));
-    let shift_flags = control::S | control::Z | control::C;
-    let add_flags = shift_flags | control::V;
-    let (result, carry, overflow, written) = match operation {
+    let written = control::S | control::Z | control::C;
+    let (result, carry, overflow) = match operation {
         Alu::Nop | Alu::Undefined(_) => {
             return AluResult {
                 value: ac,
@@ -121,27 +132,27 @@ fn alu(operation: Alu, ac: u64, p: u64) -> AluResult {
                     | flag(value == 0, control::Z)
                     | flag(sum > WIDE_MASK, control::C)
                     | flag(overflow, control::V),
-                written: add_flags,
+                written,
             };
         }
-        Alu::And => (a & b, false, false, shift_flags),
-        Alu::Or => (a | b, false, false, shift_flags),
-        Alu::Xor => (a ^ b, false, false, shift_flags),
+        Alu::And => (a & b, false, false),
+        Alu::Or => (a | b, false, false),
+        Alu::Xor => (a ^ b, false, false),
         Alu::Add => {
             let (sum, carry) = a.overflowing_add(b);
             let overflow = !(a ^ b) & (a ^ sum) & 0x8000_0000 != 0;
-            (sum, carry, overflow, add_flags)
+            (sum, carry, overflow)
         }
         Alu::Sub => {
             let (difference, borrow) = a.overflowing_sub(b);
             let overflow = (a ^ b) & (a ^ difference) & 0x8000_0000 != 0;
-            (difference, borrow, overflow, add_flags)
+            (difference, borrow, overflow)
         }
-        Alu::Sr => (a >> 1 | a & 0x8000_0000, a & 1 != 0, false, shift_flags),
-        Alu::Rr => (a.rotate_right(1), a & 1 != 0, false, shift_flags),
-        Alu::Sl => (a << 1, a & 0x8000_0000 != 0, false, shift_flags),
-        Alu::Rl => (a.rotate_left(1), a & 0x8000_0000 != 0, false, shift_flags),
-        Alu::Rl8 => (a.rotate_left(8), a & 0x0100_0000 != 0, false, shift_flags),
+        Alu::Sr => (a >> 1 | a & 0x8000_0000, a & 1 != 0, false),
+        Alu::Rr => (a.rotate_right(1), a & 1 != 0, false),
+        Alu::Sl => (a << 1, a & 0x8000_0000 != 0, false),
+        Alu::Rl => (a.rotate_left(1), a & 0x8000_0000 != 0, false),
+        Alu::Rl8 => (a.rotate_left(8), a & 0x0100_0000 != 0, false),
     };
     AluResult {
         value: ac & ACH_MASK | u64::from(result),
@@ -248,8 +259,9 @@ impl DspState {
                 Event::None
             }
             Instruction::LoopBottom => {
-                if self.lop != 0 {
-                    self.lop -= 1;
+                let branch = self.lop != 0;
+                self.lop = self.lop.wrapping_sub(1) & 0x0FFF;
+                if branch {
                     self.jump(self.top);
                 }
                 Event::None
@@ -292,15 +304,16 @@ impl DspState {
         };
         // Every read comes first, so that no field sees another one's write.
         let mut increments = [false; DATA_PAGES];
+        let mut read_banks = [false; DATA_PAGES];
         let result = alu(operation, self.ac, self.p);
         let product = multiply(self.rx, self.ry);
         let x_word = if load_x || p == PLoad::Source {
-            self.fetch(x_source, &mut increments)
+            self.fetch(x_source, &mut increments, &mut read_banks)
         } else {
             0
         };
         let y_word = if load_y || a == ALoad::Source {
-            self.fetch(y_source, &mut increments)
+            self.fetch(y_source, &mut increments, &mut read_banks)
         } else {
             0
         };
@@ -310,9 +323,10 @@ impl DspState {
             D1::Move {
                 destination,
                 source,
-            } => self
-                .d1_source(source, result.value, &mut increments)
-                .map(|value| (destination, value)),
+            } => Some((
+                destination,
+                self.d1_source(source, result.value, &mut increments, &mut read_banks),
+            )),
         };
         if load_x {
             self.rx = x_word;
@@ -332,7 +346,9 @@ impl DspState {
             ALoad::Source => self.ac = extend(y_word),
         }
         self.flags = self.flags & !result.written | result.flags;
-        if let Some((Destination::Mc(page), value)) = moved {
+        if let Some((Destination::Mc(page), value)) = moved
+            && !read_banks[usize::from(page & 3)]
+        {
             self.store(page, value, &mut increments);
         }
         self.advance(increments);
@@ -347,9 +363,15 @@ impl DspState {
         self.branch_target = address;
     }
 
-    /// The word a RAM operand selects; notes the increment it asks for.
-    fn fetch(&self, operand: Ram, increments: &mut Increments) -> u32 {
+    /// The word a RAM operand selects; notes the bank read and any increment.
+    fn fetch(
+        &self,
+        operand: Ram,
+        increments: &mut Increments,
+        read_banks: &mut [bool; DATA_PAGES],
+    ) -> u32 {
         let page = usize::from(operand.page & 3);
+        read_banks[page] = true;
         increments[page] |= operand.increment;
         self.data[page][usize::from(self.ct[page] & 0x3F)]
     }
@@ -366,12 +388,18 @@ impl DspState {
         }
     }
 
-    fn d1_source(&self, source: D1Source, alu: u64, increments: &mut Increments) -> Option<u32> {
+    fn d1_source(
+        &self,
+        source: D1Source,
+        alu: u64,
+        increments: &mut Increments,
+        read_banks: &mut [bool; DATA_PAGES],
+    ) -> u32 {
         match source {
-            D1Source::Ram(operand) => Some(self.fetch(operand, increments)),
-            D1Source::AluLow => Some(low(alu)),
-            D1Source::AluHigh => Some(low(alu >> 16)),
-            D1Source::Undefined(_) => None,
+            D1Source::Ram(operand) => self.fetch(operand, increments, read_banks),
+            D1Source::AluLow => low(alu),
+            D1Source::AluHigh => low(alu >> 16),
+            D1Source::Undefined(_) => u32::MAX,
         }
     }
 
@@ -418,7 +446,9 @@ impl DspState {
         let mut increments = [false; DATA_PAGES];
         let count = match count {
             DmaCount::Immediate(count) => count,
-            DmaCount::Ram(operand) => self.fetch(operand, &mut increments).to_be_bytes()[3],
+            DmaCount::Ram(operand) => self
+                .fetch(operand, &mut increments, &mut [false; DATA_PAGES])
+                .to_be_bytes()[3],
         };
         self.advance(increments);
         let ram = match ram {

@@ -134,6 +134,66 @@ fn a_cheat_set_does_not_turn_rewind_on() {
 }
 
 #[test]
+fn n64_rewind_stops_at_a_controller_pak_change_while_paused() {
+    use top_session::n64::{N64_NO_PAK, N64_NOTHING, N64_PORT_KEYS, card_medium};
+
+    let clock = VirtualClock::default();
+    let mut driver = driver_of(
+        &clock,
+        PlaybackConfig::default(),
+        crate::launch::n64::tests::game,
+    );
+    assert_eq!(driver.status.rewind_state, RewindState::OffByDefault);
+    driver
+        .command(Command::SetPlayback(PlaybackConfig {
+            rewind_enabled: Some(true),
+            ..PlaybackConfig::default()
+        }))
+        .unwrap();
+    let option = |value: &str| {
+        Command::Input(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: N64_PORT_KEYS[0].into(),
+                value: value.into(),
+            },
+        })
+    };
+    for remove in [
+        option("controller"),
+        Command::Input(HostEvent {
+            at: None,
+            kind: HostEventKind::Attach {
+                path: card_medium(0).at,
+                device: N64_NO_PAK,
+            },
+        }),
+        Command::SetPortDevice {
+            port: 0,
+            device: N64_NOTHING,
+        },
+    ] {
+        driver.command(option("controller-pak")).unwrap();
+        driver.command(Command::RunField).unwrap();
+        assert!(driver.status.paused);
+        assert_eq!(driver.status.rewind_fields, 1);
+        driver.command(Command::RewindHold(true)).unwrap();
+        // Selecting the same device leaves the hold and history alone.
+        driver.command(option("controller-pak")).unwrap();
+        assert!(driver.status.rewinding);
+        assert_eq!(driver.status.rewind_fields, 1);
+        driver.command(remove).unwrap();
+        assert!(!driver.status.rewinding);
+        assert_eq!(driver.status.rewind_state, RewindState::On);
+        assert_eq!(driver.status.rewind_fields, 0);
+        // Only the opening cut with the new devices survives.
+        assert_eq!(driver.status.rewind_storage.0, 1);
+    }
+    driver.command(Command::RunField).unwrap();
+    driver.command(Command::Rewind { fields: 1 }).unwrap();
+}
+
+#[test]
 fn rewind_memory_applies_while_the_game_runs() {
     let clock = VirtualClock::default();
     let wide = PlaybackConfig::default();

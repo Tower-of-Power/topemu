@@ -151,11 +151,16 @@ impl N64Session {
         &mut self.saves
     }
 
-    /// Takes the contents of the cards that are plugged in.
+    /// Keep only confirmed contents when a card leaves the machine.
     pub(super) fn collect_cards(&mut self) {
         let machine = self.system.machine();
         for (port, card) in (0..).zip(&mut self.cards) {
-            if let Some(bytes) = machine.pak(connector(port)) {
+            let contents = if self.speculative {
+                self.saves.image(card_medium(port))
+            } else {
+                machine.pak(connector(port))
+            };
+            if let Some(bytes) = contents {
                 card.copy_from_slice(bytes);
             }
         }
@@ -217,7 +222,8 @@ impl N64Session {
             return Err(ControlError::Invalid);
         }
         self.remove_transfer(port)?;
-        if choice == self.choice(port) {
+        let before = self.choice(port);
+        if choice == before {
             return Ok(());
         }
         if choice == PortChoice::Nothing {
@@ -233,6 +239,9 @@ impl N64Session {
         self.system
             .n64_set_pak(connector(port), pak)
             .map_err(|_| ControlError::Invalid)?;
+        if before == PortChoice::ControllerPak || choice == PortChoice::ControllerPak {
+            self.forget_rewind();
+        }
         self.read_motors();
         Ok(())
     }

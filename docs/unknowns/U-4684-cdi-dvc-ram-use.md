@@ -27,7 +27,9 @@ behaviour). No official text was found.
 
 ## Current behaviour
 
-Nothing is implemented.
+`top-machine-cdi` maps the 1 MiB system RAM at `0xD00000–0xDFFFFF` only when a Digital Video
+Cartridge ROM is fitted at launch, and gives accesses a plain bus cycle (`BUS_CYCLE` plus the MMU
+clock when enabled) without MCD212 DRAM wait states.
 
 ## How to resolve
 

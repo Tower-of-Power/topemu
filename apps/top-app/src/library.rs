@@ -810,6 +810,15 @@ fn classify(
         });
         return Ok(Some(Classified::Game(Box::new(game), false)));
     }
+    classify_by_extension_or_prefix(path, open, choices, systems)
+}
+
+fn classify_by_extension_or_prefix(
+    path: &Path,
+    open: Open<'_>,
+    choices: &Overrides,
+    systems: &Overrides,
+) -> io::Result<Option<Classified>> {
     if let Some(format) = ArchiveFormat::from_extension(path) {
         return Ok(Some(Classified::Archive(format)));
     }
