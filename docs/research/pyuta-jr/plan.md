@@ -4,7 +4,7 @@
 - **Date** 2026-12-27
 - **Status** Proposal for an epic. Ticket keys below are local to this plan.
 - **Input** [Hardware research](README.md), especially §§3–6 for behaviour, §7 for reuse, §8 for pins and §9 for the open questions. Their citations and confidence levels apply here.
-- **Target** Family `pyuta`, system `pyuta.jr`, Japan, NTSC. Three new crates. No implementation or performance result is claimed.
+- **Target** Family `pyuta`, system `tomy.pyuta_jr`, Japan, NTSC. Three new crates. No implementation or performance result is claimed.
 
 ## 1. Goal and scope
 
@@ -27,7 +27,7 @@ criteria. No computer profile is needed to finish this epic.
 | D2 | Use the reference split in [§8](README.md#8-proposed-reference-rows). | MAME's Jr. has no active controller rows. Check both players against ePyuTa and MiSTer. Record all disputed expectations by source. |
 | D3 | Use `DomainId::Md` at 161,079,525 Hz. | Integer periods of 15, 30, 45 and 60 ticks cover the crystal, dot, sound input and CPU. Require 2,688,120 ticks per field. |
 | D4 | Model a resumable CPU and one board bus. | Expose each external byte, bit and READY sample. Internal RAM, prefetch and the timer belong to the CPU. Test a cut between the bytes of a word. |
-| D5 | Use the TI discrete chips unchanged. | Select 9918A and SN76489A. Keep interrupt routing, READY synchronization and the PCM path in the assembly. Compare standalone and assembled strobes. |
+| D5 | Reuse the TI discrete chips and make the VDP port timing reference explicit. | Select 9918A and SN76489A. The current VDP timestamps a Z80 access 18 quarter dots after T2 begins. AV1 must separate that convention from the 9995 bus. Keep interrupt routing, READY synchronization and PCM in the assembly. |
 | D6 | Start with ROM boards of 8, 16 and 32 KiB and an empty slot. | Select by reviewed board evidence and unambiguous length. Preserve the digest of the original file across address mirroring. No per-title behaviour. |
 | D7 | One execution profile, Exact. | Benchmark the complete machine before proposing a second profile under [ADR-0076](../../adr/0076-execution-profiles-and-downgrade.md) and [FAST-PATHS.md](../../process/FAST-PATHS.md). |
 
@@ -57,7 +57,14 @@ independent test groups. A dependency names the output needed to start.
 
 | Key | Size | Needs | Deliverable and acceptance |
 |---|---|---|---|
-| R0 | S | — | Obtain an accepted [family ADR](../../adr/README.md) for scope, grid, layers, profile, state identity and event order. Review the proposed reference rows, check current allocations, reserve a [range](../../unknowns/RANGES.md) and file Q1–Q9 individually with owners and measurement plans. Update the policy and ledger only in that follow-up. Leave the generated index alone. |
+| R0 | M | — | Obtain an accepted [family ADR](../../adr/README.md) for scope, grid, layers, shared TI port timing, profile, state identity and event order. Review the proposed reference rows, check current allocations, reserve a [range](../../unknowns/RANGES.md) and file Q1–Q10 individually with owners and measurement plans. Update the policy and ledger only in that follow-up. Leave the generated index alone. |
+
+This survey uses the requested console directory `docs/research/pyuta-jr/`.
+When R0 adopts the family slug, move the dossier to `docs/research/pyuta/`
+and update incoming links in that follow-up, before family registration.
+Use `pyuta` for the file stem, family key, schema, locale and research
+directory under [ADR-0064 §2.4](../../adr/0064-family-declaration.md#24-names-that-follow-from-key).
+The permanent system key is separate.
 
 ### M1 — TMS9995 and instruction vectors
 
@@ -83,9 +90,9 @@ gets a minimal reproducible vector and an evidence decision.
 | B1 | M | R0 | Add `top-pyuta` profile, clock constants, required 16 KiB socket, memory and CRU decode. Exhaust the 64 KiB address space in both directions. Check empty slot, holes, adjacent odd bytes and exclusions for CPU storage. Validate time conversions over many fields. |
 | CART1 | M | B1 | Implement three ROM geometries. Use synthetic address patterns to check every seam and mirror in §6, unchanged reset vectors, read-only behaviour and fixed Jr. selection across `$E108/$E10C`. Reject truncated, unexpected and ambiguous media explicitly. |
 | INPUT1 | M | B1 | Model one paired plug with independent players and a fixed 12-key panel. Check every one of the 24 closures, release, simultaneous players, both fires and diagonals. Reproduce the `$C4/$18` example from §5. Confirm that controller moves do not press panel keys. |
-| AV1 | M | B1 | Start the bus half of `top-machine-pyuta`. Drive real `TiVdp` accesses through `$E000/$E002`. Test interrupted control pairs, prefetch, wrap, sprite flags and status reads around the frame edge. Assert the proposed disconnected CPU lines separately from VDP INT. |
-| AV2 | M | B1, CPU1 | Drive the discrete PSG at `$E200` and sample its proposed READY circuit. Check one write per strobe, divider phase, noise, back-to-back writes and progress of video and timer while stalled. Compare integrated PCM against the same timed writes to the shared chip. |
-| B2 | M | CPU5, CART1, INPUT1, AV1, AV2 | Connect CPU requests to board responses. Execute synthetic firmware with and without a cartridge, sample four rows, fill VRAM, acknowledge a frame and sound a tone. Compare first fetches, strobe order and lengths against the earlier unit vectors. |
+| AV1 | L | B1, CPU1 | Start the bus half of `top-machine-pyuta`. Parameterise the shared VDP's select, sample and release timing for `$E000/$E002` as in §7. Preserve the existing Z80 defaults and regression traces. Exercise a synthetic eight-quarter-dot byte cycle and stretched cycles. Check control pairs, prefetch, wrap, sprite flags, short access spacing and status reads across frame start. Label position assumptions Q10. Test VDP INT separately from CPU routing. |
+| AV2 | M | AV1 | Drive the discrete PSG at `$E200` with synthetic bus clocks. Check one write per strobe, divider phase, noise, consecutive writes, the proposed READY waveform and continued video progress. Compare integrated PCM against the same timed writes to the shared chip. |
+| B2 | M | CPU5, CART1, INPUT1, AV2 | Connect CPU requests to board responses. Execute synthetic firmware with and without a cartridge, sample four rows, fill VRAM, acknowledge a frame and sound a tone. Verify dynamic READY at the CPU pins and timer progress through a PSG stall. Compare first fetches, strobe order and lengths against the earlier unit vectors. |
 
 **Exit.** Run each geometry from reset without a host UI. Log the first
 difference against the selected references on an authored program. Record
@@ -96,15 +103,31 @@ external firmware belongs in the optional media lane. CI needs no such file.
 
 | Key | Size | Needs | Deliverable and acceptance |
 |---|---|---|---|
-| MACH1 | L | B2 | Register the assembly, resources, identity and Exact execution through `top-systems`. Use the shared time domain. Stop before events at the requested tick. Confirm equal traces for a long run, single-clock steps and irregular partitions through video and READY edges. |
-| STATE1 | M | MACH1 | Implement [§7](README.md#7-what-topemu-already-has) state responsibilities and append family layouts. Add `crates/top-systems/tests/standalone_ids/pyuta.rs`. Round-trip a partial command, pending VRAM transfer, mid-CRU, timer expiry, partial PCM area, queued button release and stalled PSG write. Reject mismatched media or impossible deadlines before mutation. |
-| SESSION1 | M | STATE1 | Add `top-session` support, canonical fields, 48 kHz mono on both outputs, reset, deterministic input queue and movie replay. Use declared `Device` inputs for the handsets and `Keys` for the panel. Validate paths and simultaneous transitions. Compare state, field and sample hashes after restore. |
-| CAT1 | M | CART1 | Declare `pyuta` in `crates/top-families/src/family/pyuta.rs`. Resolve reviewed cartridge facts and media roles through the content layer. Distinguish sets, regions and clones. Keep unknown generic binary files ambiguous until the family is selected. Test split sizes, duplicates, explicit overrides and empty media. |
-| FW1 | S | CAT1 | Declare the required Jr. ROM slot and known identity from §6. Test missing, short, computer-sized, unknown and matching images with synthetic data or metadata. Keep filenames out of identity and diagnostics structured. |
+| MACH1 | L | B2 | Implement the [§7](README.md#7-what-topemu-already-has) state layout and timed input queue with the assembly. Register resources, identity and Exact execution through `top-systems`. Create `schemas/pyuta.lock` and `crates/top-systems/tests/standalone_ids/pyuta.rs`. Stop before events at the cut. Compare long runs, single clocks and irregular partitions through video and READY edges. |
+| STATE1 | M | MACH1 | Verify the locked layouts and standalone identities with every board and the empty slot. Round-trip a partial command, pending VRAM transfer, mid-CRU, timer expiry, partial PCM area, queued button release and stalled PSG write. Reject mismatched media or impossible deadlines before mutation. |
+| CAT1 | M | STATE1 | Declare `pyuta` in `crates/top-families/src/family/pyuta.rs` together with the locale files and family snapshots below. Resolve reviewed cartridge facts and media roles through the content layer. Distinguish sets, regions and clones. Keep unknown generic binary files ambiguous until the family is selected. Test supported sizes, duplicates, explicit overrides and empty media. |
+| SESSION1 | M | CAT1 | Add `top-session` support, canonical fields, 48 kHz mono on both outputs, reset, deterministic input queue and movie replay. Use declared `Device` inputs for the handsets and `Keys` for the panel. Validate paths and simultaneous transitions. Compare state, field and sample hashes after restore. |
+| FW1 | M | CAT1 | Register the required Jr. image from §6 in the current `top-content` firmware `Slot` enum, inventory, key, size and digest lookup, plus both sets of firmware snapshots. Test missing, short, computer-sized, unknown and matching images with synthetic data or metadata. Reject unlisted identities. Keep filenames out of identity and diagnostics structured. |
 | RUN1 | M | SESSION1, FW1 | Implement `FamilyRuntime::starts`, `prepare` and `RuntimeSession` in `crates/top-runtime/src/family/pyuta.rs`. Exercise empty and populated starts, bad selections and `FirmwareFault::Missing` in runtime tests. Verify `top-run --family pyuta` and firmware discovery. |
 | DESK1 | M | RUN1 | Launch via `Launch::Family`. Present firmware selection, independent bindings for both players and a 12-key panel matching the legends in §5. Verify key release on loss of focus and separate cursor and disc inputs. Add `apps/top-app/src/family/pyuta.rs` only for family-specific surfaces. Localise family text in `locales/<lang>/pyuta.ftl` and sync and lint it. |
 | DBG1 | M | SESSION1 | Register `crates/top-host-api/src/debug/family/pyuta.rs` and the session extension. Show WP, PC, ST, workspace words, prefetch, flags, timer, memory versus CRU, pin levels, panel, cartridge windows, VDP and PSG. Test watchpoints on either byte and side-effect-free status and timer inspection. Keep family commands off the common probe and workspace enums. |
 | QA1 | M | RUN1, DBG1, DESK1 | Add headless synthetic boot, input movie, output, restore and debugger regressions. Run the optional hash-only catalogue probes from §6 with `compat-sweep`. Record coverage and skips separately. Add a reproducible synthetic `top-bench` case and publish the Exact speed and workload. |
+
+**CAT1 is one registration change.** Include `locales/<lang>/pyuta.ftl` in
+every locale, run the translation lock and lint, and add both
+`crates/top-runtime/tests/families/pyuta.txt` and
+`apps/top-app/tests/families/pyuta.txt`. Include a synthetic `sample` row
+recognised by the declared family evidence, for example a dedicated
+`.pyuta` extension with a supported size. Verify the healthy cartridge
+settings page. Keep existing families' rows stable. Refresh the new rows
+as firmware, runtime options and desktop support land. At the surveyed
+revision these files cover the relevant checks and registry.
+
+- `crates/top-families/src/tests.rs:108–132`
+- `crates/top-runtime/tests/family_tables.rs:125–171`
+- `apps/top-app/src/desktop/family_tables_tests.rs:125–186`
+- `apps/top-app/src/desktop/settings_ui_tests.rs:501–560`
+- `crates/top-content/src/firmware.rs:354–378,469,520,577,731`
 
 **Exit.** A synthetic program exercises the same launch, session, controls
 and restore routes as a retail cartridge. On an authorised media host, boot
@@ -115,12 +138,24 @@ unverified even with a green synthetic suite.
 
 ## 5. Foundations and risks
 
-No shared kernel change is presently required. MACH1 must demonstrate this
+No shared kernel change is presently required. The machine must implement
+`Stateful` when it first joins `Composition`
+(`crates/top-core/src/exec.rs:277–279`), so MACH1 owns the initial layouts.
+MACH1 must demonstrate the bus contract
 with two checks on the public transaction API. First, hold a write across
 a cut after its one side effect and before retirement. Second, suspend a
 multi-bit CRU access between bits while the timer and video continue. If
 either fails, isolate the missing operation in a focused proposal before
 changing a shared contract. See the [source survey](README.md#7-what-topemu-already-has).
+
+For the provisional PSG delay, compute the release sample from the divider
+phase at grant. Supply a closed transaction with grant before effect and
+effect at or before end. A valid open wait has neither an effect nor an
+end. If release is only known later, record the strobe separately on the
+board and retain its applied flag across cuts. Close the transaction before
+calling `apply_effect` and never send the byte twice. Exercise both sides
+of the effect and the last READY sample. See
+`crates/top-bus/src/record.rs:100–134,182–198,255–274,280–298`.
 
 Proposed tie order for the ADR, subject to Q1–Q3. Advance the VDP and
 sound clocks through the strobe tick, apply due host transitions in recorded
@@ -132,7 +167,7 @@ can refine that order without a game-specific exception.
 | Risk | Owner | Evidence that changes the decision |
 |---|---|---|
 | Q1, Q6. Reset timing or CPU revision changes instruction traces. | CPU5 | Measured fetch widths, vector order and count readback on an identified part. |
-| Q2, Q3, Q9. VDP route, PSG wait or analogue levels differ. | AV1, AV2 | Pin trace with clocks and strobes, then a separate output measurement. |
+| Q2, Q3, Q9, Q10. VDP route or access phase, PSG wait or analogue levels differ. | AV1, AV2 | Pin trace with clocks and strobes, then a separate output measurement. |
 | Q4, Q7. A program boots but the player cannot start. | INPUT1, QA1 | Raw switch samples and a repeatable prompt sequence on matching firmware. |
 | Q5, Q8. A cartridge aliases differently or needs additional hardware. | CART1 | Address and chip-select capture by board revision. Add an explicit board only with its own tests. |
 

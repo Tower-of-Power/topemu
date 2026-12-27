@@ -81,8 +81,11 @@ from the most significant end. Masks below use their numeric values.
 2. **Bus.** An external word needs consecutive even high-byte then odd
    low-byte transfers on the eight data lines. A byte needs only its own
    address. IAQ identifies opcode acquisition. HOLD cannot split a word or
-   a CRU bit. An internal word uses one cycle, still signals an access
-   externally and ignores READY. Its read data stays internal. \[C pp. 8–12]
+   a CRU bit. TI describes an internal word as one externally visible memory
+   cycle, ignoring READY. The read data pins float and write data is
+   unspecified. Follow that manual's memory strobes, with no external data
+   responder for these addresses. Check MEMEN on the fitted part under Q1.
+   \[C pp. 8–12, 29, table 5]
 3. **Timing.** Count CLKOUT cycles. The next opcode can be fetched before
    the current result is stored. Preserve that word across a self-modifying
    write. Apply operand address costs per operand and waits per external byte.
@@ -206,6 +209,17 @@ identification and capacity per source, `official` signal distinction).
    reserves INT4 for tape, as the Tutor account does for INT4 \[D]. Model
    status polling and expose the pin to tracing. Leave the CPU connection
    open pending a Jr. continuity test (`unknown`). Never borrow Coleco NMI.
+4. **Port timing depends on the bus.** In the current shared chip, a quarter
+   dot is one q. The access timestamp is the end of a four-T-state Z80 I/O
+   cycle, 18 q after T2 begins. Relative to that timestamp, a VRAM write
+   first qualifies for a slot after 10 q and a read after 19 q. The
+   overspeed rules and the 9918A's 15 q and 21 q frame-flag read boundaries
+   use that convention too. The latter delimit a window in which a read
+   can clear a newly set flag without returning it. \[R1] (existing model,
+   fitted position, evidence from MSX). A no-wait 9995 byte lasts **8 q**
+   in total (§2). Its VDP select, sampling and release offsets are
+   `unknown` on Jr. \[C pp. 9–10, Q10]. A plain substitution of the CPU
+   cycle end would import Z80 timing into both VRAM and status reads.
 
 ### Sound
 
@@ -349,10 +363,21 @@ assessment is based on interfaces and layouts, **unverified** by a build.
 
 | Component | Proposed use | Evidence |
 |---|---|---|
-| `top-vdp` (Rust path `top_vdp::ti`) | `TiVdp`, `Config::new` with `TiPart::Tms9918a` and 15 ticks per input. Feed decoded `PortAccess` strobes to `access`. Use `peek_status` for inspection and `irq_asserted` for the pin. The part choice changes status sampling close to the frame edge. | \[R1] |
+| `top-vdp` (Rust path `top_vdp::ti`) | Reuse `TiVdp`, `TiPart::Tms9918a`, 15 ticks per input, the raster, VRAM and decoded `PortAccess` operations. Use `peek_status` for inspection and `irq_asserted` for the pin. Qualify port timing separately as described below. | \[R1] |
 | `top-psg` | `Psg::power_on`, `PsgConfig` with `Variant::Sn76489A`. Advance in board ticks with `advance_master_ticks`, write once with `write`. Keep the READY deadline on the board. The chip already divides the 45-tick input. | \[R2, R3] |
 | `top-audio` and field output | Integrate `output_milli` with `PsgMixer` and the PSG-only route at 48 kHz. Deliver native fields with `SourceId::DiscreteTiVdp`. | \[R3, R4] |
 | `top-time`, `top-bus`, `top-state`, `top-core` | Existing `DomainId::Md` rate, one master, one pending transfer, separate memory and CRU decode, exclusive cuts and tracked memory. | \[R3, R4] |
+
+**Shared chip work.** Give the TI port interface an explicit timing
+reference for read and write select edges, data sample and release. Keep
+the current Z80 convention as the existing callers' default. Derive slot
+eligibility, overspeed windows and status sampling in the same time
+coordinates. Use the 9995 bus waveforms as provisional inputs until Q10
+is measured. Do not shift the whole VDP forward to a future Z80 cycle end
+or apply a second delay in the board. Preserve pending edges across cuts.
+Prove existing SG-1000, SC-3000 and Coleco results unchanged. Review this
+shared interface in the ADR and version any changed persisted layout.
+\[C figs. 9–10, R1, R3]
 
 **Three new crates.** `top-tms9995` is a chip with a resumable external
 interface. Keep video, media and Tomy constants out of it. A Geneve can use
@@ -363,7 +388,8 @@ cartridge and ROM sockets. `top-machine-pyuta` owns the chip instances, bus,
 line sampling, event order, output and kernel assembly. Follow the layer split
 in \[R3] without a dependency on another family.
 
-**Kernel gaps.** None identified for the base console. A CRU bit is a
+**Kernel gaps.** None identified for the base console. The VDP timing work
+is at the chip and assembly boundary. A CRU bit is a
 processor bus operation. A stretched transfer can retain its effect tick,
 sample and completion in the assembly. Prove that a cut can interrupt either
 byte of a word, a CRU string and a PSG wait before closing this question.
@@ -417,7 +443,7 @@ entries. Each row gives the impact, interim evidence and a discriminating test.
 
 | Key | Impact and interim evidence | How to settle it |
 |---|---|---|
-| Q1 | High. Oscillator phase, reset READY polarity and automatic waits affect every fetch. TI and MAME disagree \[C pp. 13–14, M2, M7]. | Record RESET, READY, CLKOUT, IAQ and MEMEN through the first vector reads. Count byte intervals on ROM and on-chip execution. Test both straps on a socketed CPU rig. |
+| Q1 | High. Clock phase, internal bus strobes and automatic waits affect bus traces. TI and MAME disagree on reset READY polarity \[C pp. 12–14, 29, M2, M7]. | Record RESET, READY, CLKOUT, IAQ and MEMEN through the first vector reads. Compare MEMEN and byte intervals on ROM and on-chip execution. Test both straps on a socketed CPU rig. |
 | Q2 | High. No confirmed Jr. route for VDP INT, NMI or external CRU sense \[M5, E2, F1, D]. | Trace continuity, enable frame IRQ, poll internal request flags and observe INT1/INT4, CRUIN and vector fetches before and after a status read. Keep event mode off. |
 | Q3 | High. Sound stall and release phase change the speed of write loops. Only the FPGA models the return path here \[S, F1, F2, M5, E2]. | Capture PSG CE, WE, READY, CPU READY and CLKOUT on consecutive writes at different phases. Compare completion and following fetch. |
 | Q4 | High. Pad polarity, SL/SR order, P2, diagonal isolation and CRU aliases \[J, T, M4, E1, F3]. | Read all four memory rows and the computer CRU range at rest and for each switch, both buttons, diagonals and simultaneous players. Repeat with the plug removed. |
@@ -426,6 +452,7 @@ entries. Each row gives the impact, interim evidence and a discriminating test.
 | Q7 | Medium. Exact firmware revisions, power-on RAM, controller-dependent prompts and Japanese text \[J, L, M1, M6]. | Hash authorised images locally, compare repeated cold starts and record menu, input and gameplay outcomes by hash and board revision. |
 | Q8 | Medium for expansions. TP 2501 tape signaling, RAM cartridge selects and MegaROM latch \[J, L, D]. | Trace each identified peripheral separately. Check slot lines, accessible ranges and tape interrupt gating before adding a profile. |
 | Q9 | Low. RF audio gain, filtering and colour transfer \[J, S, V §3.6]. | Measure level steps and test colours before modulation and at the receiver. Keep presentation choices separate from chip state. |
+| Q10 | High. Jr. VDP select and CPU sampling offsets can change lost writes, read-ahead and frame polling. The current model uses a Z80 time reference \[C figs. 9–10, V §2.1, R1]. | Sweep adjacent accesses and status reads across frame start. Capture CLKOUT, DBIN, WE, VDP read/write selects, INT and data. Align CPU sample and VRAM service separately, including a wait. |
 
 ## References
 
@@ -471,7 +498,7 @@ F references use [TomyTutor MiSTer at `62907aa50eaa16a780187bd58c7c49b4ae6f6b70`
 
 ### TopEmu at the revision in §7
 
-- \[R1] `crates/top-vdp/src/lib.rs:1408`, `crates/top-vdp/src/ti.rs:9–30,89–98,241–321,425–447,478–575,639–691,794–795,842–846`.
+- \[R1] `crates/top-vdp/src/lib.rs:1408`, `crates/top-vdp/src/ti.rs:9–30,85–110,237–321,425–447,478–688,794–795,842–846`.
 - \[R2] `crates/top-psg/src/lib.rs:198–200,215–232,254–265,351–356,607–625,783–814,865–889,1158–1188,1230–1231`.
 - \[R3] [ADR-0045](../../adr/0045-colecovision-family.md) §§1–4, `crates/top-coleco/src/timing.rs:78–105`, `crates/top-machine-coleco/src/lib.rs:6–59`, `crates/top-machine-coleco/src/board.rs:54–95,250–261,492–541`, `crates/top-audio/src/psg.rs:32–152`.
 - \[R4] `crates/top-machine-coleco/src/run.rs:112–162,346–398,463–531,623–644`, `crates/top-machine-coleco/src/state.rs:51–93,140–169,293–341,434–500`, `crates/top-machine-coleco/src/output.rs:24–39,128–155`.
