@@ -13,15 +13,15 @@ use top_core::{
     Slot, System, av,
     intv::{
         BoardProfile, FIELD_LINES, FieldTarget, Firmware, Intellivision, IntellivisionExt,
-        LINE_CODES, Machine, Model, PowerOnError, VideoStandard, first_raster,
+        LINE_CODES, Machine, Model, PowerOnError, SYSTEM_SIZE, VideoStandard, first_raster,
     },
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase, FrameOutputs,
-    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
-    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch,
-    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
-    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap,
+    OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch, PortDevice, PortSet, Probe, Ratio,
+    ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
+    StateSource, StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory};
 
@@ -33,6 +33,7 @@ use crate::{
     video::STIC_NTSC,
 };
 
+mod cheats;
 mod debug;
 mod ecs_keys;
 mod input;
@@ -159,6 +160,10 @@ pub struct IntvSession {
     /// The field that a debugger stop interrupted, and its picture so far.
     partial: Option<(FieldTarget, av::FieldPrefix)>,
     debugger: debug::Debugger,
+    cheats: top_cheats::Patches,
+    gate: crate::IntegrityGate,
+    /// Big-endian byte mirror of 16-bit system RAM for [`MemoryMap::view`].
+    system_ram_view: Box<[u8; SYSTEM_SIZE * 2]>,
     digests: Option<FrameDigests>,
     saves: SaveSet,
     devices: [PortDevice; 3],
@@ -197,7 +202,7 @@ impl IntvSession {
             .cartridge()
             .and_then(top_core::intv::Cartridge::flash);
         let saves = saves::set(flash);
-        Ok(Self {
+        let mut session = Self {
             recovery: Box::new(system.slot()),
             system,
             instance,
@@ -206,6 +211,9 @@ impl IntvSession {
             shown: false,
             partial: None,
             debugger: debug::Debugger::default(),
+            cheats: top_cheats::Patches::new(),
+            gate: crate::IntegrityGate::default(),
+            system_ram_view: Box::new([0; SYSTEM_SIZE * 2]),
             digests: None,
             saves,
             devices: input::devices(),
@@ -217,7 +225,9 @@ impl IntvSession {
                 systems: vec!["Intellivision".into()],
                 content_types: vec!["int".into(), "bin".into(), "rom".into()],
             },
-        })
+        };
+        session.sync_system_ram();
+        Ok(session)
     }
 
     pub(super) const fn video(&self) -> VideoStandard {
@@ -277,6 +287,9 @@ impl IntvSession {
         let from = self.cut();
         let open = self.partial.take();
         if open.is_none() {
+            if self.apply_cheats().is_err() {
+                return Err(stopped(from, from));
+            }
             self.digests = None;
             self.capture.view = None;
             self.shown = false;
@@ -308,6 +321,7 @@ impl IntvSession {
             pcm,
         );
         let mut stop = result.err();
+        self.sync_system_ram();
         if self.system.cut() != field.target {
             self.partial = Some((field, writer.prefix()));
             let mut stop = stop.unwrap_or_else(|| stopped(self.system.cut(), field.target));
@@ -337,6 +351,7 @@ impl IntvSession {
 
     /// Forget what belongs to the timeline that was left.
     fn after_restore(&mut self) {
+        self.sync_system_ram();
         self.capture.view = None;
         self.shown = false;
         self.partial = None;
@@ -372,6 +387,9 @@ impl IntvSession {
     /// # Errors
     /// Refuses foreign or damaged states and unsupported contexts.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
+        if self.gate.check().is_err() {
+            return Err(StateError::Refused);
+        }
         check_context(context)?;
         let bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
         if file::image_epoch(bytes).map_err(file_error)? != self.system.behaviour_epoch() {
@@ -383,9 +401,11 @@ impl IntvSession {
             .intv_file_requirements(&mut scratch)
             .map_err(file_error)?;
         let mut directory = Directory::try_new(chunks).map_err(file_error)?;
-        self.system
+        let report = self
+            .system
             .intv_load_file(bytes, &mut scratch, &mut directory)
             .map_err(file_error)?;
+        self.gate.record_load_report(report);
         self.after_restore();
         self.restored_jlp_flash(match context {
             StateContext::SameInstance => Lineage::Retained,
@@ -541,10 +561,17 @@ impl CoreSession for IntvSession {
     /// The reset button, and the power switch with the cartridge left in.
     fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
         match kind {
-            ResetKind::Soft => self.system.intv_reset().map_err(|_| EventError::Refused),
+            ResetKind::Soft => {
+                self.system.intv_reset().map_err(|_| EventError::Refused)?;
+                self.sync_system_ram();
+                Ok(())
+            }
             ResetKind::PowerOn => {
+                self.gate.check()?;
                 self.system = Intellivision::power_cycle(&self.system, self.instance)
                     .map_err(|_| EventError::Refused)?;
+                self.gate = crate::IntegrityGate::default();
+                self.taint_for_cheats();
                 *self.recovery = self.system.slot();
                 self.after_restore();
                 Ok(())
@@ -553,10 +580,15 @@ impl CoreSession for IntvSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport::default()
+        let mut report = IntegrityReport::default();
+        if self.gate.outside_writes != 0 {
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        report
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
+        self.gate.check().ok()?;
         Some(self)
     }
 
@@ -583,15 +615,5 @@ impl OptionSet for IntvSession {
             INTV_VOICE_KEY => Some(if profile.voice { "on" } else { "off" }),
             _ => None,
         }
-    }
-}
-
-impl MemoryMap for IntvSession {
-    fn descriptors(&self) -> &[MemoryDescriptor] {
-        &[]
-    }
-
-    fn view(&self, _: usize) -> Option<&[u8]> {
-        None
     }
 }

@@ -213,6 +213,53 @@ time). These headless scenes give no reason to add a Play path. Reconsider
 Play if a representative add-on or desktop workload exceeds the budget on a
 target host.
 
+## Mattel Intellivision
+
+`intv-ntsc` runs a synthetic 1,024-word cartridge and Executive/GROM stub on the
+stock NTSC Master Component (CP1610 + STIC AY-3-8900 + AY-3-8914). `intv-pal`
+runs the same program on the PAL Master Component (4 MHz crystal, 312 lines × 64
+cycles). `intv-ecs-ntsc` attaches the Entertainment Computer System (second
+AY-3-8917 PSG at `$00F0..=$00FF` and 2 KiB RAM at `$4000..=$47FF`). None of the
+three workloads needs retail firmware, GROM, ECS ROM or external media.
+
+All three workloads populate all 240 BACKTAB cells (`$0200..=$02EF`) in Colour
+Stack mode with alternating GROM and custom GRAM cards, animate all eight
+moving objects (`$0000..=$0017`, mixing GROM/GRAM cards, double width/height,
+flips and behind-background priority) with active MOB-to-MOB and
+MOB-to-background collisions (`$0018..=$001F`), sweep horizontal delay
+(`$0030`) and BACKTAB cell 0 every vertical blank, drive all three tone
+channels on the main PSG (plus all three channels on the ECS PSG and ECS RAM
+writes at `$4040` on `intv-ecs-ntsc`), and continuously poll both controller
+ports in the main loop.
+
+```sh
+taskset -c 3 target/release/top-bench intv-ntsc --warmup 120 --fields 600 --json intv-ntsc.json
+taskset -c 3 target/release/top-bench intv-ntsc --warmup 120 --fields 600 --compare intv-ntsc.json --json intv-ntsc-repeat.json
+taskset -c 3 target/release/top-bench intv-pal --warmup 120 --fields 600 --json intv-pal.json
+taskset -c 3 target/release/top-bench intv-pal --warmup 120 --fields 600 --compare intv-pal.json --json intv-pal-repeat.json
+taskset -c 3 target/release/top-bench intv-ecs-ntsc --warmup 120 --fields 600 --json intv-ecs-ntsc.json
+taskset -c 3 target/release/top-bench intv-ecs-ntsc --warmup 120 --fields 600 --compare intv-ecs-ntsc.json --json intv-ecs-ntsc-repeat.json
+```
+
+Each Exact row measures one pass through `IntvSession` with 189 × 240 software
+video, 48 kHz stereo PCM and field digests. Warm-up absorbs the initial short
+power-on field (24 lines before the first boundary). Nominal field budgets are
+16.688 ms (`intv-ntsc` and `intv-ecs-ntsc`: 2,688,120 ticks/field at
+161,079,525 Hz; 1,612,872,000 ticks or 10.013 emulated seconds over 600 fields)
+and 19.968 ms (`intv-pal`: 319,488 ticks/field at 16,000,000 Hz; 191,692,800
+ticks or 11.981 emulated seconds over 600 fields). The report records the
+synthetic Executive stub in `firmware_sha1`, counts elapsed ticks as work, and
+hashes the machine at the last measured cut, outside the timed interval.
+
+Divide the nominal field budget (16.688 ms or 19.968 ms) by `plain_ms_per_field`
+for the multiple of real time. Divide the row's `host_instructions` by `fields`
+for instructions per field. Use a separate baseline for each workload.
+`--wall-only` skips the hardware counters that `--compare` needs.
+
+### I5 results and Play decision
+
+Pending Shiki measurement on logical CPU 3 (epic `#2861`, ticket I5).
+
 ## Neo Geo Pocket
 
 `top-bench ngpc` and `top-bench ngp` run the synthetic Pocket fixture on the Color and monochrome boards (ADR-0019). They go through `NgpSession::run_frame` with video and PCM delivery, as the desktop does, and use the same protocol, report layout, `--json`, `--compare` and `--threshold` as the Mega Drive rows. Two things differ. Each pass boots a fresh machine and warms it up, instead of restoring a saved slot, so the plain, instruction-counted and timed passes cover the same interval. The field is the Pocket's: the cut at each entry into line 152, 199 lines of 1,030 ticks at the 12.288 MHz board grid. The report's `vdp_columns` is `0` and `firmware_sha1` is the SHA-1 of the synthetic BIOS image.

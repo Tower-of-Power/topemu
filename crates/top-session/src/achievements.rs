@@ -38,6 +38,8 @@
 //! NgpSession                           14           $000000..=$003FFF   Work + Shared RAM (linear; ngp/achievements.rs)
 //! PsxSession (memory map only)          12           $000000..=$1FFFFF   Main RAM (linear; psx/cheats.rs)
 //!                                                   $200000..=$2003FF   Scratchpad $1F800000 (linear)
+//! IntvSession (memory map only)         45           $000000..=$00007F   Compatibility padding (zeros; intv/cheats.rs)
+//!                                                   $000080..=$04007F   CP1610 bus $0000..=$FFFF (4 B LE per word)
 //! MldSession                           None         (unmapped; always returns 0)
 //! GbaSession                           5            $000000..=$007FFF   IWRAM $03000000 (linear)
 //!                                                   $008000..=$047FFF   EWRAM $02000000 (linear)

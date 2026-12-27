@@ -10,6 +10,115 @@ use top_cheats::{
 };
 
 #[test]
+fn intv_raw_codes_use_word_addresses_and_respect_eight_bit_scratch_ram() {
+    #[derive(Default)]
+    struct Writes(Vec<(u32, Option<u8>, Option<[u8; 2]>)>);
+    impl Memory for Writes {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            self.0.push((address, Some(value), None));
+        }
+
+        fn write_word(&mut self, address: u32, bytes: [u8; 2]) {
+            self.0.push((address, None, Some(bytes)));
+        }
+    }
+
+    let system = System::Intv;
+    assert_eq!(system.key(), "intv");
+    assert_eq!(System::from_key("intv"), Some(system));
+    for code in [
+        "0100:42",
+        "01ef:ff",
+        "0200:05",
+        "0200:1234",
+        "0x035f = abcd",
+        "0400:12",
+        "2000:3456",
+        "4000:78",
+        "8040:9abc",
+        "ffff:01",
+        "ffff:def0",
+    ] {
+        let patch = decode(system, Kind::Ram, code).unwrap();
+        assert_eq!(validate(system, patch), Ok(()), "{code}");
+        assert_eq!(patch.to_string().parse::<Patch>(), Ok(patch));
+    }
+
+    // 8-bit scratch RAM refuses 16-bit word writes.
+    for address in [0x0100, 0x01ef] {
+        assert_eq!(
+            validate(system, Patch::RamWord { address, value: 1 }),
+            Err(DecodeError::OutOfRange("the 8-bit scratch RAM"))
+        );
+    }
+
+    // STIC registers, Intellivoice/ECS I/O, PSG, unused holes, Executive ROM,
+    // GROM/GRAM and addresses past $FFFF are refused for both bytes and words.
+    for address in [
+        0x0000,
+        0x003f,
+        0x007f,
+        0x0080,
+        0x00ff,
+        0x01f0,
+        0x01ff,
+        0x0360,
+        0x03ff,
+        0x1000,
+        0x1fff,
+        0x3000,
+        0x37ff,
+        0x3800,
+        0x3fff,
+        0x1_0000,
+        u32::MAX,
+    ] {
+        assert!(
+            validate(system, Patch::RamByte { address, value: 1 }).is_err(),
+            "{address:#x}"
+        );
+        assert!(
+            validate(system, Patch::RamWord { address, value: 1 }).is_err(),
+            "{address:#x}"
+        );
+    }
+    for kind in [Kind::GameGenie, Kind::Par, Kind::Rom] {
+        assert!(decode(system, kind, "0200:12").is_err());
+    }
+    assert_eq!(
+        decode(system, Kind::Ram, "10000:12"),
+        Err(DecodeError::AddressTooWide)
+    );
+    assert!(
+        validate(
+            system,
+            Patch::RomWord {
+                address: 0x5000,
+                value: 1,
+            }
+        )
+        .is_err()
+    );
+
+    let patches = Patches::from_patches(
+        ["0100:aa", "0200:05", "035f:1234", "8040:beef"]
+            .map(|code| decode(system, Kind::Ram, code).unwrap()),
+    );
+    assert_eq!(patches.validate_for(system), Ok(()));
+    let mut writes = Writes::default();
+    apply_ram(system, &patches, &mut writes);
+    assert_eq!(
+        writes.0,
+        [
+            (0x0100, Some(0xaa), None),
+            (0x0200, Some(0x05), None),
+            (0x035f, None, Some([0x12, 0x34])),
+            (0x8040, None, Some([0xbe, 0xef])),
+        ]
+    );
+}
+
+#[test]
 fn psx_raw_codes_accept_only_whole_physical_ram_and_scratchpad_writes() {
     #[derive(Default)]
     struct Writes(Vec<(u32, u8)>);

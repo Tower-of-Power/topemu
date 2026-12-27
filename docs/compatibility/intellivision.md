@@ -5,28 +5,53 @@
 
 Automated sweep: **No sweep yet**.
 
-The desktop starts Intellivision cartridges and plays them with the disc, the
-side buttons and the keypad of both hand controllers. No retail game has been run:
-the console's ROM images were not available to this project, so the launch is
-proven with test programs in the session and with the refusals below.
+The emulator runs Mattel Intellivision cartridges on an Exact, cycle-stepped
+CP1610/STIC/AY-3-8914 machine with optional Intellivoice, ECS and JLP hardware.
+No retail game has been run in an automated sweep yet: the console's proprietary
+ROM images are not in the project firmware pool, so launch, peripherals,
+debugger, cheats and performance are proven with synthetic programs and unit
+tests.
 
-## What starts
+## What works
 
 - **Library and File → Open.** Cartridges appear under the **Intellivision**
   (`INTV`) sidebar row. `.int` and `.itv` files are recognised by name. A
   `.bin` or `.rom` file is recognised when it is an Intellicart container, or a
-  known image of up to 32 KiB. Another one opens after **Intellivision** is
+  known image of up to 32 KiB. Another image opens after **Intellivision** is
   chosen as its system.
-- **Memory map.** A plain image does not say where its parts go. The map comes
-  from a `.cfg` file with the same name in the same folder, or from the table of
-  known images. Any other image gets the most common map, and the status of the
-  game says so. The `.cfg` file is not read from inside an archive.
-- **Console.** **Intellivision**, **Sears Super Video Arcade** or
-  **Intellivision II**, read when the game starts.
+- **Cartridge maps and boards.**
+  - Plain `.bin` / `.int` / `.itv` images resolve their address map from a
+    sidecar `.cfg` file with the same stem in the same folder, or from the
+    built-in hash table of original-era cartridge maps; unknown images fall back
+    to the standard map and report that in game status. (`.cfg` sidecars are not
+    read from inside archives.)
+  - `.rom` Intellicart containers support windowed memory attributes and bank
+    switching; 4K page flipping is supported on mapped ROMs.
+  - **JLP** cartridges (`.cfg` `[vars]` `jlp`, `jlp_accel`, `jlp_flash`) support
+    16-bit extra RAM (`$8040..=$9F7F`), multiply/divide/CRC-16/PRNG hardware
+    accelerators (`$9F80..=$9FFF`) and persistent row/sector flash save files
+    (`intv-<key>.jlp`, ADR-0070).
+  - Device-bound encrypted LTO Flash images are refused with a clear error.
+- **Console models and television standards.**
+  - **Intellivision** (Master Component), **Sears Super Video Arcade** and
+    **Intellivision II** (with its 256-word Executive extension at
+    `$0400..=$04FF`).
+  - **NTSC** (3.579545 MHz crystal, 262 lines × 57 cycles, 59.92 Hz on the
+    161,079,525 Hz grid) and **PAL** (4 MHz crystal, 312 lines × 64 cycles,
+    50.08 Hz on the 16 MHz grid; see [U-4305](../unknowns/U-4305-intv-pal-secam-timing-and-palette.md)
+    and [U-4318](../unknowns/U-4318-intv-pal-stic-windows-busrq-and-audio.md)).
+- **Peripherals.**
+  - **Intellivoice:** SP0256-012 speech processor and SPB640 64-decle FIFO
+    (`$0080..=$0081`), clocked from the 3.12 MHz speech rate and mixed into
+    48 kHz PCM.
+  - **Entertainment Computer System (ECS):** second AY-3-8917 PSG
+    (`$00F0..=$00FF`), 2 KiB RAM (`$4000..=$47FF`), three paged 4K ROM windows
+    (`$2000`, `$7000`, `$E000`), two extra hand controllers, and the ECS
+    computer and 49-key music synthesizer keyboards (for console games that scan
+    them; BASIC computer cassette/printer peripherals are out of scope).
 - **Controls.** The first player has the left hand controller and the second
-  player the right one. They cannot be changed in the settings yet: the pages
-  come with a later step of
-  [ADR-0065](../adr/0065-controls-pointers-and-vibration.md).
+  player the right one (with ECS ports 2 and 3 mapped to additional gamepads
+  when ECS is fitted in controller mode).
 
   | Hand controller | Controller | Keys, player 1 | Keys, player 2 |
   | --- | --- | --- | --- |
@@ -35,9 +60,8 @@ proven with test programs in the session and with the refusals below.
   | Bottom left button | bottom face button | S | M |
   | Bottom right button | right face button | D | full stop |
 
-- **Keypad.** Keyboard keys only. The keypad on the screen, keys on a controller
-  and a page to change them come with later steps of
-  [ADR-0067](../adr/0067-keypads-and-keyboards.md).
+- **Keypad.** Keyboard keys only until the on-screen keypad with user overlay
+  images (F3 / [ADR-0067](../adr/0067-keypads-and-keyboards.md)) lands.
 
   | Keypad | Player 1 | Player 2 |
   | --- | --- | --- |
@@ -45,38 +69,73 @@ proven with test programs in the session and with the refusals below.
   | Clear | `[` | numeric `.` |
   | Enter | `]` | numeric Enter |
 
-  These are places on a US keyboard. Two keys of player 2, the full
-  stop (bottom right button) and the numeric `.` (Clear), are also the shortcut
-  that advances one frame. Change that shortcut in the settings when
-  the second player uses the keyboard.
+  These are places on a US keyboard. Two keys of player 2, the full stop (bottom
+  right button) and the numeric `.` (Clear), are also the default shortcut that
+  advances one frame; rebind that shortcut in Settings when player 2 uses the
+  keyboard.
+- **Debugger.** CP1610 registers, flags (`S`, `Z`, `O`, `C`, `I`, `D`),
+  `SDBD`-aware disassembly, breakpoints, word-oriented bus watchpoints,
+  instruction/over/out/line/field stepping, memory views (Bus, System RAM,
+  Scratch RAM, GRAM, GROM), STIC viewer (BACKTAB, GROM/GRAM cards, MOBs,
+  collisions, frame schedule), sound viewer (main + ECS PSG) and Intellivoice
+  microcode/FIFO viewer.
+- **Cheats and RetroAchievements memory map.**
+  - Raw RAM cheats (`intv` key, `ADDRESS:VALUE` in CP1610 word addresses) target
+    8-bit Scratch RAM (`$0100..=$01EF`, byte values only), 16-bit System RAM
+    (`$0200..=$035F`, byte or 16-bit word values), 8-bit ECS RAM
+    (`$4000..=$47FF` when attached, byte values only), and mounted cartridge or
+    active JLP RAM respecting cell width. Enabled cheats apply once at field
+    entry and are refused under Hardcore, Ranked and Verify integrity gates.
+  - Read-only `MemoryMap` views expose Scratch RAM, System RAM, GRAM and
+    optional ECS RAM.
+  - `AchievementMemory` implements the `rcheevos` `v12.5.0` Console 45
+    (`RC_CONSOLE_INTELLIVISION`) flattened memory layout (128-byte zero padding
+    at `$000000..=$00007F`, followed by the 64K-word bus as 4-byte little-endian
+    words at `0x80 + addr * 4`). `achievement_map_id()` reports `Some(45)` while
+    `achievement_console()` stays `None` until desktop cartridge identification
+    and capture support land ([ADR-0022](../adr/0022-retroachievements.md) §4).
+- **Performance.** Measured with `top-bench` Exact workloads (`intv-ntsc`,
+  `intv-pal`, `intv-ecs-ntsc`); see
+  [docs/tools/top-bench.md](../tools/top-bench.md#mattel-intellivision).
 
 ## ROM images
 
-Two are required, and there is no replacement: the Executive of the chosen
-console and the graphics ROM. Choose them in **Settings → BIOS**, or put them
-in the BIOS folder under any name. A launch without them is refused and names
-each missing image.
+Two images are required for every launch (there is no high-level Executive
+replacement): the Executive of the chosen console and the graphics ROM (GROM).
+Intellivoice and ECS require their own ROM images only when attached. Choose
+them in **Settings → BIOS**, or put them in the BIOS folder under any name. A
+launch without required images is refused and names each missing image by length
+and SHA-1.
 
-| Slot | Console | Bytes | SHA-1 |
-| --- | --- | --- | --- |
+| Slot / Role | Console / Unit | Bytes | SHA-1 |
+| --- | --- | ---: | --- |
 | `intv-exec` | Intellivision | 8,192 | `5a65b922b562cb1f57dab51b73151283f0e20c7a` |
 | `intv-exec-sears` | Sears Super Video Arcade | 8,192 | `834339de056d42a35571cae7fd5b04d1344001e9` |
 | `intv-exec-2` | Intellivision II | 8,704 | `fb821a643b7714ed4c812553cd3f668766fd44ab` |
-| `intv-grom` | all | 2,048 | `f9608bb4ad1cfe3640d02844c7ad8e0bcd974917` |
+| `intv-grom` | All consoles | 2,048 | `f9608bb4ad1cfe3640d02844c7ad8e0bcd974917` |
+| `intv-speech` | Intellivoice (optional) | 2,048 | `618563e512ff5665183664f52270fa9606c9d289` |
+| ECS `$2000` | ECS (optional) | 8,192 | `083a3e7405b8f8b4b8a5003ca9c31b8d824b535c` |
+| ECS `$7000` | ECS (optional) | 8,192 | `eda44a8476fdada1ae90fba0d0287611e2efa074` |
+| ECS `$E000` | ECS (optional) | 8,192 | `b3c14955f56c57e6f0d8fbb695771946cfcf6582` |
 
-The digests are published ones and were not checked against an image
+The Intellivision II combined image digest is a published value awaiting
+confirmation against an owner-supplied image
 ([U-4304](../unknowns/U-4304-intv-firmware-image-identities.md)).
 
 ## Known limits
 
-- No keypad on the screen and no page to change the controls (see above).
-- The Intellivoice, the Entertainment Computer System and the JLP board are not
-  emulated. The PAL and SECAM consoles do not run.
-- There is no rewind, debugger or cheat engine for this console.
+- No automated retail sweep yet (no proprietary firmware or cartridges in the
+  project pool).
+- No on-screen keypad with user overlay images yet (F3).
+- No optional free boot stub / free GROM for Executive-independent homebrew yet
+  (I4).
+- No rewind ring, desktop cheat panel wiring, or desktop RetroAchievements game
+  identification/submission yet (`achievement_console()` remains `None`).
+- SECAM console standard is not yet modelled.
 
 ## How to report
 
 Emulator bugs belong on
 [this repository's tracker](https://github.com/Tower-of-Power/topemu/issues).
-Name the console, the build and the cartridge by SHA-1. Never attach a
+Name the console, peripherals, build and cartridge by SHA-1. Never attach a
 cartridge or console ROM.

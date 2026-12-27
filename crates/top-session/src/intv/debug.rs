@@ -63,7 +63,10 @@ const MAX_HITS: usize = 128;
 const WORD_LANES: u8 = 3;
 
 /// The bus of the processor. As the space of a rule it takes word addresses.
-const BUS: AddressSpace = AddressSpace(0);
+pub(super) const BUS: AddressSpace = AddressSpace(0);
+pub(super) const SYSTEM_RAM: AddressSpace = AddressSpace(2);
+pub(super) const SCRATCH_RAM: AddressSpace = AddressSpace(3);
+pub(super) const GRAM: AddressSpace = AddressSpace(4);
 
 const CPUS: &[DebugCpu] = &[DebugCpu {
     source: CPU,
@@ -87,9 +90,9 @@ struct View {
 const SPACES: &[(AddressSpace, &str)] = &[
     (BUS, "Bus $0000-$7FFF"),
     (AddressSpace(1), "Bus $8000-$FFFF"),
-    (AddressSpace(2), "System RAM"),
-    (AddressSpace(3), "Scratch RAM"),
-    (AddressSpace(4), "Graphics RAM"),
+    (SYSTEM_RAM, "System RAM"),
+    (SCRATCH_RAM, "Scratch RAM"),
+    (GRAM, "Graphics RAM"),
     (AddressSpace(5), "Graphics ROM"),
 ];
 
@@ -658,7 +661,16 @@ impl IntvSession {
         }
     }
 
+    const fn admit_debug(&self) -> Result<(), DebugError> {
+        if self.gate.forced {
+            Err(DebugError::Refused)
+        } else {
+            Ok(())
+        }
+    }
+
     fn install(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
         let (trigger, once) = Trigger::new(&rule)?;
         if let Some(old) = old {
             self.remove(old)?;
@@ -728,6 +740,7 @@ impl IntvSession {
         address: u64,
         bytes: &[u8],
     ) -> Result<(), DebugError> {
+        self.admit_debug()?;
         let view = View::find(space)?;
         if !view.editable {
             return Err(DebugError::Refused);
@@ -746,7 +759,12 @@ impl IntvSession {
         }
         self.system
             .intv_write_ram(&writes)
-            .map_err(|_| DebugError::Refused)
+            .map_err(|_| DebugError::Refused)?;
+        if !bytes.is_empty() {
+            self.gate.record_outside_write();
+            self.sync_system_ram();
+        }
+        Ok(())
     }
 }
 
@@ -910,6 +928,7 @@ impl Probe for IntvSession {
     }
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
         let goal = self.goal(unit)?;
         let id = self.debugger.next_id();
         let start = self.cut().edge;
@@ -1053,6 +1072,7 @@ impl Probe for IntvSession {
     }
 
     fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.admit_debug()?;
         if !self.machine().between_instructions() {
             return Err(DebugError::Unavailable);
         }
@@ -1082,7 +1102,11 @@ impl Probe for IntvSession {
         }
         self.system
             .intv_edit_registers(&registers)
-            .map_err(|_| DebugError::Refused)
+            .map_err(|_| DebugError::Refused)?;
+        if !pokes.is_empty() {
+            self.gate.record_outside_write();
+        }
+        Ok(())
     }
 }
 

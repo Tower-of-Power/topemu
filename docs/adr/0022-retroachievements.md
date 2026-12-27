@@ -107,9 +107,15 @@ All IDs, hashing rules, and memory regions below are verified directly against `
 the frontend can identify its games. `AchievementMemory::achievement_map_id`
 defaults to the ID of `achievement_console()`. For PlayStation (U4 of #2805)
 the map ID is 12 and `achievement_console()` stays `None` until game identification
-and desktop capture support land. The map alone grants no integrity claim.
-See `crates/top-session/src/psx/cheats.rs` for the two backing stores and the
-published addresses (`rc_consoles.h:27`, `consoleinfo.c:805–812`).
+and desktop capture support land. For Mattel Intellivision (I5 of #2861) the
+map ID is 45 (`RC_CONSOLE_INTELLIVISION`, `rc_consoles.h:60`,
+`consoleinfo.c:542–581`: 128-byte zero compatibility padding at
+`$000000..=$00007F` followed by the 64K-word bus as 4-byte little-endian words
+at `0x80 + addr * 4`) and `achievement_console()` likewise stays `None` until
+cartridge hashing and desktop capture support land. The map alone grants no
+integrity claim. See `crates/top-session/src/psx/cheats.rs` and
+`crates/top-session/src/intv/cheats.rs` for the backing stores and published
+addresses (`rc_consoles.h:27,60`, `consoleinfo.c:542–581,805–812`).
 
 | TopEmu system | RA Console ID (`rc_consoles.h`) | `rc_console_name` | Hashing method (`hash.c` / `hash_disc.c`) | RA memory map (`consoleinfo.c`) | Byte order for `AchievementMemory` | Notes / status |
 |---|---:|---|---|---|---|---|
