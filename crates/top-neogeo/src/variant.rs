@@ -124,7 +124,7 @@
 //!    (card-slot presence and open-bus rule without a card connector).
 //! 4. S-NG-MVS slots, `crates/top-neogeo/src/slots.rs:16-26`
 //!    (multi-slot counts, LED displays and EL marquee).
-//! 5. S-NG-AV LSPC, `crates/top-lspc/src/lib.rs:1009-1141` §§9.5–9.7
+//! 5. S-NG-AV LSPC, `crates/top-lspc/src/lib.rs:1009-1142` §§9.5–9.7
 //!    (serializer placement, LSPC-A0 contract, PAL strap and timing).
 //! 6. S-NG-AV OPNB, `crates/top-opnb/src/lib.rs` §8.6
 //!    (stereo vs mono presentation profiles, unit-weight digital sum).

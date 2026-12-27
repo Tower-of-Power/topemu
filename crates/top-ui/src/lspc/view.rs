@@ -16,8 +16,7 @@ use egui::{
 };
 use std::sync::Arc;
 use top_host_api::{
-    LSPC_FIX_COLUMNS, LSPC_FIX_ROWS, LSPC_VISIBLE_LINES, LspcFixBanking, LspcFixSource,
-    LspcSpriteStore, LspcView,
+    LSPC_FIX_COLUMNS, LSPC_FIX_ROWS, LspcFixBanking, LspcFixSource, LspcSpriteStore, LspcView,
 };
 
 /// Which page is showing.
@@ -152,8 +151,8 @@ impl Viewer {
         ui.label("381 sprite control blocks");
         ui.weak("Sticky strips inherit Y and height. A line past 96 drops the later sprites.");
         let rows = decode::strips(&view.vram);
-        let counts = decode::line_counts(&rows);
-        let line = usize::from(self.line).min(LSPC_VISIBLE_LINES - 1);
+        let counts = decode::line_counts(&rows, view.mode_read);
+        let line = usize::from(self.line).min(counts.len() - 1);
         self.line = u16::try_from(line).unwrap_or(0);
         let summary = decode::describe_line(self.line, counts[line]);
         if counts[line] > 96 {
@@ -165,7 +164,7 @@ impl Viewer {
         let response = self.chart.show(ui, &chart, 2.);
         if let Some(pointer) = response.interact_pointer_pos() {
             let x = (pointer.x - response.rect.min.x) / 2.;
-            if (0. ..LSPC_VISIBLE_LINES as f32).contains(&x) {
+            if (0. ..counts.len() as f32).contains(&x) {
                 self.line = x as u16;
             }
         }
@@ -222,7 +221,12 @@ impl Viewer {
         ui.label("Fix map");
         ui.label(fix_source(view));
         ui.label(fix_banking(view.fix_banking));
-        ui.weak("40 by 32 cells. Rows 2–29 are the visible aperture. Colour is the bank.");
+        let lines = decode::visible_lines(view.mode_read);
+        ui.weak(format!(
+            "40 by 32 cells. Rows {}–{} are the visible aperture. Colour is the bank.",
+            lines.start / 8,
+            (lines.end - 1) / 8
+        ));
         let image = fix_image(view, self.fix_column, self.fix_row);
         let response = self.map.show(ui, &image, 1.);
         if let Some(pointer) = response.interact_pointer_pos() {
@@ -490,9 +494,9 @@ fn step_u32(ui: &mut Ui, what: &str, value: &mut u32, count: u32) {
     });
 }
 
-fn line_chart(counts: &[u16; LSPC_VISIBLE_LINES], selected: usize) -> ColorImage {
+fn line_chart(counts: &[u16], selected: usize) -> ColorImage {
     let height = 48;
-    let mut image = ColorImage::filled([LSPC_VISIBLE_LINES, height], Color32::from_rgb(24, 24, 28));
+    let mut image = ColorImage::filled([counts.len(), height], Color32::from_rgb(24, 24, 28));
     for (x, &count) in counts.iter().enumerate() {
         let over = count > 96;
         let bar = if count == 0 {
@@ -506,7 +510,7 @@ fn line_chart(counts: &[u16; LSPC_VISIBLE_LINES], selected: usize) -> ColorImage
             Color32::from_rgb(72, 128, 196)
         };
         for y in (height - bar)..height {
-            image.pixels[y * LSPC_VISIBLE_LINES + x] = color;
+            image.pixels[y * counts.len() + x] = color;
         }
         if x == selected {
             image.pixels[x] = Color32::WHITE;

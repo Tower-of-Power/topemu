@@ -96,6 +96,25 @@ enum Session {
 }
 
 impl Session {
+    fn region(&self) -> u32 {
+        let pal = match self {
+            Self::Md(session) => session.is_pal(),
+            Self::Mars(session) => session.is_pal(),
+            Self::Sms(session) => session.board().is_pal(),
+            Self::Nes(nes) => matches!(
+                nes.session.system().nes_config().profile,
+                top_core::nes::NesConsoleProfile::PalNes | top_core::nes::NesConsoleProfile::Dendy
+            ),
+            Self::NeoGeo(session) => session.tv_standard() == top_core::neogeo::TvStandard::Pal,
+            Self::Ngcd(_) | Self::Pcfx(_) => false,
+        };
+        if pal {
+            abi::RETRO_REGION_PAL
+        } else {
+            abi::RETRO_REGION_NTSC
+        }
+    }
+
     fn md_settings(&self) -> Option<&MdSettings> {
         match self {
             Self::Md(s) => Some(s.settings()),
@@ -1372,24 +1391,7 @@ exports! {
     }
     fn retro_unload_game(): UnloadGame { core(Core::unload); }
     fn retro_get_region() -> u32: GetRegion {
-        core(|state| state.loaded.as_ref().map_or(abi::RETRO_REGION_NTSC, |loaded| {
-            let pal = match &loaded.session {
-                Session::Md(session) => session.is_pal(),
-                Session::Mars(session) => session.is_pal(),
-                Session::Sms(session) => session.board().is_pal(),
-                Session::Nes(nes) => matches!(
-                    nes.session.system().nes_config().profile,
-                    top_core::nes::NesConsoleProfile::PalNes | top_core::nes::NesConsoleProfile::Dendy
-                ),
-                Session::NeoGeo(session) => session.tv_standard() == top_core::neogeo::TvStandard::Pal,
-                Session::Ngcd(_) | Session::Pcfx(_) => false,
-            };
-            if pal {
-                abi::RETRO_REGION_PAL
-            } else {
-                abi::RETRO_REGION_NTSC
-            }
-        }))
+        core(|state| state.loaded.as_ref().map_or(abi::RETRO_REGION_NTSC, |loaded| loaded.session.region()))
     }
     fn retro_get_memory_data(id: u32) -> *mut c_void: GetMemoryData {
         core(|state| state.loaded.as_ref().and_then(|loaded| loaded.mirrors.data(id)))

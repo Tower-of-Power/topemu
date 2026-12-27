@@ -251,13 +251,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         );
         status_model.saves_detached = saves_detached;
         status_model.clock = self.game.is_some() && self.clocks.any();
-        self.presenter.neogeo_crop_304 = self
-            .game
-            .as_ref()
-            .filter(|game| game.hosted.is_none() && game.family == top_content::Family::NeoGeo)
-            .is_some_and(|game| {
-                crate::launch::neogeo::crop_304_enabled(&self.config.settings, Some(&game.key))
-            });
+        self.presenter.neogeo_crop_304 = self.neogeo_crop_304();
         status_model.mars_view = self
             .game
             .as_ref()

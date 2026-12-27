@@ -1736,6 +1736,11 @@ mod upload_tests {
             // The surface in memory is a new renderer after a resize.
             (Step::Resize([660, 240]), 1),
             (Step::Repeat, 0),
+            (Step::Resize([660, 256]), 1),
+            (Step::Field(9, 256), 1),
+            (Step::Crop(true), 1),
+            (Step::Repeat, 0),
+            (Step::Crop(false), 1),
         ]
         .into_iter()
         .enumerate()

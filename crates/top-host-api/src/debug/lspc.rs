@@ -18,9 +18,9 @@ pub const LSPC_SPRITES: usize = 381;
 pub const LSPC_LINE_LIMIT: u16 = 96;
 /// Fix map columns.
 pub const LSPC_FIX_COLUMNS: usize = 40;
-/// Fix map rows. The visible aperture is rows 2 through 29.
+/// Fix map rows. NTSC displays rows 2 through 29 and PAL displays all rows.
 pub const LSPC_FIX_ROWS: usize = 32;
-/// Output lines of the 320 by 224 aperture.
+/// Output lines of the 320 by 224 NTSC aperture.
 pub const LSPC_VISIBLE_LINES: usize = 224;
 
 /// Where the fix tiles are read from.

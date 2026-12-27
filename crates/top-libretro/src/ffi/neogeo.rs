@@ -1255,11 +1255,12 @@ mod tests {
             assert!(core.install_session(Session::NeoGeo(Box::new(session)), true));
             let loaded = core.loaded.as_ref().unwrap();
             assert!((loaded.av.timing.fps - expected_fps).abs() < 1e-10);
-            let height = if variant == BoardVariant::AesPal {
-                256
+            let (height, region) = if variant == BoardVariant::AesPal {
+                (256, abi::RETRO_REGION_PAL)
             } else {
-                224
+                (224, abi::RETRO_REGION_NTSC)
             };
+            assert_eq!(loaded.session.region(), region);
             assert_eq!(loaded.av.geometry.base_height, height);
             assert_eq!(loaded.av.geometry.max_height, height);
             assert_eq!(
