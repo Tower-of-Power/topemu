@@ -683,14 +683,10 @@ macro_rules! scsp_versions {
             prior.decode(&file::Schema {
                 tag: Scsp::CHUNK, version: 4, previous: Some(migrate_v3),
             }, &mut old)?;
-            // Earlier versions stored the program without masking COEF bits 2..0
-            // and never ran a DSP step.
+            // Earlier versions stored the program but never ran a DSP step.
             *out = ScspState {
                 $($name: old.$name,)+ lfo: old.lfo, stack: old.stack, dsp: Dsp::POWER_ON,
             };
-            for word in &mut out.coef {
-                *word &= 0xFFF8;
-            }
             Ok(())
         }
     };
@@ -825,7 +821,8 @@ pub const fn target(offset: u32) -> Target {
 
 /// Version 7 shares the v8 layout; v8 tightens validation of slot strobes,
 /// COEF low bits, interrupt registers, timer reload flags, loop direction and
-/// the nonzero noise shift register.
+/// the nonzero noise shift register. Normalize inherited unmasked COEF low
+/// bits that v5–v7 files could retain after migrating from v2–v4.
 fn migrate_v7(prior: file::Prior<'_>, out: &mut ScspState) -> Result<(), file::Error> {
     prior.decode(
         &file::Schema {
@@ -834,7 +831,11 @@ fn migrate_v7(prior: file::Prior<'_>, out: &mut ScspState) -> Result<(), file::E
             previous: Some(midi::migrate_v6),
         },
         out,
-    )
+    )?;
+    for word in &mut out.coef {
+        *word &= 0xFFF8;
+    }
+    Ok(())
 }
 
 /// Board identity of the fitted SCSP. Nothing varies between consoles that

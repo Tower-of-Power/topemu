@@ -304,14 +304,18 @@ fn remove_last_field(
     bytes.drain(start + end + 8..start + end + 8 + extra);
 }
 
-// Versions 2 through 6 stored writes to both MIDI ports. Through
-// version 5 the DMA registers also kept every written bit.
+// Versions 2 through 7 could retain unmasked COEF low bits (written in v2–v4
+// and inherited when re-saved as v5–v7). Versions 2 through 6 stored writes
+// to both MIDI ports. Through version 5 the DMA registers kept every bit.
 fn restore_scsp_common(bytes: &mut [u8], version: u16) {
     let key = b"SASP\x06\0\0\0\x01";
     let start = bytes.windows(9).position(|k| k == key).unwrap();
     let chunk = &mut bytes[start..];
     let end = 23 + u32::from_be_bytes(chunk[19..23].try_into().unwrap()) as usize;
     let common = 23 + 7 + <[top_scsp::SlotRegisters; top_scsp::SLOTS]>::FILE_LEN + 7;
+    let coef = common + <[u16; top_scsp::COMMON_WORDS]>::FILE_LEN + 7;
+    assert_eq!(&chunk[coef - 7..coef - 4], &[0, 3, 10]);
+    chunk[coef + 1] |= 7;
     if version <= 6 {
         chunk[common + 4..common + 8].fill(0xFF);
     }
@@ -327,13 +331,6 @@ fn restore_scsp_common(bytes: &mut [u8], version: u16) {
 }
 
 fn restore_scsp_v4_layout(bytes: &mut Vec<u8>) {
-    // Versions 2 through 4 did not mask COEF low bits on write.
-    let key = b"SASP\x06\0\0\0\x01";
-    let start = bytes.windows(9).position(|k| k == key).unwrap();
-    let common = 23 + 7 + <[top_scsp::SlotRegisters; top_scsp::SLOTS]>::FILE_LEN + 7;
-    let coef = common + <[u16; top_scsp::COMMON_WORDS]>::FILE_LEN + 7;
-    assert_eq!(&bytes[start + coef - 7..start + coef - 4], &[0, 3, 10]);
-    bytes[start + coef + 1] |= 7;
     restore_scsp_common(bytes, 5);
     remove_last_field(
         bytes,
