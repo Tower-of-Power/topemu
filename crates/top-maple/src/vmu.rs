@@ -950,7 +950,6 @@ impl Vmu {
     fn rebuild_last_reply(&self, out: &mut [u32; MAX_PAYLOAD_WORDS], flash: &[u8]) -> Reply {
         let (w0, w1) = (self.state.last_reply_w0, self.state.last_reply_w1);
         match self.state.last_reply_kind {
-            LastReplyKind::None => Reply::UNKNOWN,
             LastReplyKind::DeviceStatus => self.encode_device_status(out),
             LastReplyKind::DeviceAllStatus => self.encode_all_status(out),
             LastReplyKind::Ack => Reply::ACK,
@@ -981,7 +980,7 @@ impl Vmu {
                 error_reply(Command::LcdError, u8::try_from(w0).unwrap_or(0), out)
             }
             LastReplyKind::FunctionNotSupported => Reply::UNSUPPORTED,
-            LastReplyKind::UnknownCommand => Reply::UNKNOWN,
+            LastReplyKind::None | LastReplyKind::UnknownCommand => Reply::UNKNOWN,
             LastReplyKind::RequestResend => Reply::RESEND,
         }
     }
