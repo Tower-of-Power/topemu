@@ -68,11 +68,8 @@ impl Gamecom {
         extended_ram: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
-        let mut machine = Machine::new(model, media).map_err(PowerOnError::Launch)?;
-        if let Some(kept) = extended_ram {
-            let filled = machine.fill_extended_ram(kept);
-            filled.map_err(PowerOnError::Launch)?;
-        }
+        let machine =
+            Machine::new_kept(model, media, extended_ram).map_err(PowerOnError::Launch)?;
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::gamecom(0));

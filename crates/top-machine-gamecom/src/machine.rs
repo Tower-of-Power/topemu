@@ -91,12 +91,32 @@ impl Machine {
     /// Refuses a firmware image of the wrong length and a cartridge in a
     /// slot that the model does not have.
     pub fn new(model: Model, media: Media) -> Result<Self, LaunchError> {
+        Self::new_kept(model, media, None)
+    }
+
+    /// Switches on with the console memory from a previous run, or with
+    /// zeroed RAM for a new console (note 8).
+    ///
+    /// # Errors
+    /// As for [`Self::new`]. A supplied image must contain exactly
+    /// [`crate::EXTENDED_RAM_LEN`] bytes.
+    pub fn new_kept(
+        model: Model,
+        media: Media,
+        extended_ram: Option<&[u8]>,
+    ) -> Result<Self, LaunchError> {
         let params = Parameters::new(model, &media);
         let mut board = Board::new(model, media.internal_rom, media.system_rom)
             .map_err(LaunchError::Firmware)?;
         for (slot, cartridge) in (0..).zip(media.cartridges) {
             if cartridge.is_some() && !board.set_cartridge(slot, cartridge) {
                 return Err(LaunchError::NoSlot(slot));
+            }
+        }
+        if let Some(kept) = extended_ram {
+            let ram = &mut board.memory.extended;
+            if kept.len() != ram.len() || !ram.write(0, kept) {
+                return Err(LaunchError::ExtendedRam(kept.len()));
             }
         }
         Ok(Self {
@@ -107,13 +127,10 @@ impl Machine {
         })
     }
 
-    /// Gives the extended RAM what its cell has kept. Before the first step.
-    pub(crate) fn fill_extended_ram(&mut self, kept: &[u8]) -> Result<(), LaunchError> {
-        let ram = &mut self.board.memory.extended;
-        if kept.len() != ram.len() || !ram.write(0, kept) {
-            return Err(LaunchError::ExtendedRam(kept.len()));
-        }
-        Ok(())
+    /// The console memory in address order for the next power-on (note 8).
+    #[must_use]
+    pub fn extended_ram(&self) -> &[u8] {
+        self.board.memory.extended.bytes()
     }
 
     /// The model.

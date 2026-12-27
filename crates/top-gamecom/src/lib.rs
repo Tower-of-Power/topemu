@@ -69,9 +69,16 @@
 //!    frame layout and the timing are in `top-sm8521` (U-4430).
 //! 6. **Firmware.** The internal ROM of the microcomputer and the system
 //!    ROM are both required and are matched by SHA-1 \[6].
-//! 7. **Save memory.** Scores and the built-in applications' data stay
-//!    in the console, kept by a lithium cell \[8]. The reference has 8 KiB
-//!    of extended RAM at `E000h` for it \[11] (U-4451).
+//! 7. **Save memory.** A lithium cell keeps scores and application data
+//!    in the console across cartridge changes (`second-hand` \[18]).
+//!    Sharp assigns `E000h..FFFFh` to extended I/O and RAM (`official`
+//!    \[3] pp. 20, 46, 55). We model all 8 KiB as one read/write block.
+//!    CPU address `E000h` and DMA offset zero reach the same byte.
+//!    DMA modes 2 and 3 read and write this block respectively, wrapping
+//!    after offset `1FFFh` (`single-source (MAME)` \[19], \[17]).
+//!    The reference disables file persistence because of a startup
+//!    message \[19]. We retain the block on reset and save it per model
+//!    under ADR-0070 \[20]. The physical extent is unverified (U-4451).
 //! 8. **Reads of video RAM.** The core can only write there \[3] p. 20 and
 //!    reads zero \[11]; the LCD controller and the DMA unit read it.
 //! 9. **Standby.** Any enabled request ends HALT and STOP, accepted or
@@ -128,7 +135,7 @@
 //! - U-4445: the touch reading with two zones pressed.
 //! - U-4446: the reading with several select lines low.
 //! - U-4450: what the firmware checks in a cartridge.
-//! - U-4451: whether other RAM is kept by the cell.
+//! - U-4451: which bytes the cell keeps and whether the Pocket Pro differs.
 //! - U-4453: how the launcher addresses icons in mirrored or partial ROMs.
 //! - U-4455: connector wiring, link settings and protocols.
 //!
@@ -164,7 +171,12 @@
 //! 16. Same kit and directory, `GameComImage.cs:93-94,351-358,371-381,416-420`
 //!     (pixel packing and orientation).
 //! 17. SM8521 frame and copy layout, `crates/top-sm8521/src/lib.rs:119-123,141-150`
-//!     and `crates/top-sm8521/src/dma.rs:90-97,130-135`.
+//!     and `crates/top-sm8521/src/dma.rs:90-97,124-146`.
+//! 18. Console data and cell, `docs/research/gamecom/README.md:192-195`.
+//! 19. MAME at \[11], `src/mame/tiger/gamecom.cpp:26,54,266` (map and
+//!     persistence) and `src/mame/tiger/gamecom_m.cpp:483-484,507-516`
+//!     (DMA masks and endpoints).
+//! 20. Console save policy, `docs/adr/0070-save-media.md:703,829-835`.
 
 #![no_std]
 #![forbid(unsafe_code)]

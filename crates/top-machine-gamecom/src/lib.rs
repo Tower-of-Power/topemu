@@ -38,8 +38,11 @@
 //!    layouts are in `schemas/gamecom.lock`. The UART in `GCMC` already
 //!    holds the receive level and both shifts in progress. The connector
 //!    and the plain ROM cartridges have no additional state.
-//! 8. **Power-on.** All memory starts at zero, so that a run is
-//!    reproducible. The extended RAM can start with what its cell kept.
+//! 8. **Power-on.** Internal and video RAM start at zero. The console's
+//!    extended RAM starts at zero or with the complete 8 KiB image in
+//!    ascending CPU address order, before the first step. It belongs to
+//!    the saved state and is independent of cartridge identity. This is
+//!    the persistence policy of \[4], subject to U-4451.
 //! 9. **Serial connector.** Receive changes apply at the next step
 //!    boundary, like the keys. A CPU write drives the transmit pin before
 //!    the peripherals advance, at the start of that step (ADR-0052 §4,
@@ -48,14 +51,14 @@
 //!
 //! # Not here yet
 //!
-//! Debugger stops and bus events. The session checks the firmware digests,
-//! makes the 48 kHz sound and offers the extended RAM to a file (U-4451).
+//! Debugger stops and bus events.
 //!
 //! # Known unknowns
 //!
 //! - U-4421: instruction lengths.
 //! - U-4422: instructions without a source.
 //! - U-4430: LCD timing.
+//! - U-4451: extent of the battery-backed memory on each model.
 //! - U-4455: cable wiring and protocols. No accessory is connected.
 //!
 //! # References
@@ -65,6 +68,8 @@
 //!    citations.
 //! 3. Sharp SM8521 UART timing, `crates/top-sm8521/src/lib.rs:189-197`
 //!    (`official`).
+//! 4. Board quirk 7, `crates/top-gamecom/src/lib.rs:72-81`, and console
+//!    file policy, `docs/adr/0070-save-media.md:703,829-835`.
 
 #![no_std]
 #![forbid(unsafe_code)]
