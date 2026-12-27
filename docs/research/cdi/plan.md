@@ -170,7 +170,7 @@ says otherwise. 96 tickets.
 | E11 | Attenuator and mixer | S | E9 |
 | E12 | Audio output through `top-audio` | S | E11 |
 | E13 | Error paths: unreadable sectors, mode mismatch, lid open | M | E7 |
-| E14 | CDIC timing calibration against the reference contract (U-4643) | M | E8 |
+| E14 | CDIC timing calibration against the reference contract (written, `top-cdic` and `top-machine-cdi`, U-4643) | M | E8 |
 
 ### F. Board and machine (13)
 

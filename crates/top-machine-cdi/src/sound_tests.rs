@@ -16,7 +16,7 @@ use crate::{
     drive_tests::{FIRST, PROGRAM, SECTOR, changed, disc, player, reads, set},
     machine_tests::{Player, hash, run_to},
     sound::{Deemphasis, FilterMemory, Sound},
-    tests::{CDIC, HZ50, LINE, SLAVE, Seen, script, settled, write, write_byte},
+    tests::{CDIC, HZ50, HZ60, LINE, SLAVE, Seen, script, settled, write, write_byte},
 };
 
 const SOURCE: u64 = CdiTimebase::AUDIO_SAMPLE;
@@ -195,6 +195,36 @@ fn an_audio_map_plays_and_ends_with_its_sector() {
     );
     let state = board.sound.state;
     assert_eq!(usize::from(state.played), MAX_FRAMES);
+}
+
+#[test]
+fn an_audio_map_uses_the_board_reset_tick_before_processor_alignment() {
+    let mut board = settled(HZ60);
+    let line = board.line_ticks();
+    let reset = SECTOR + 5;
+    script(&mut board, line, reset, &[], &mut Seen::default());
+    board.reset(reset);
+    assert!(board.wires.reset.since > reset);
+    let from = board.align(reset + line);
+    script(&mut board, reset, from, &[], &mut Seen::default());
+    let ops = [write(CDIC + 0x280a, 0), write(CDIC + 0x3ffa, 0x2800)];
+    let edge = reset + SECTOR;
+    script(&mut board, from, edge, &ops, &mut Seen::default());
+    assert_eq!(board.sound.state.frames, 0);
+    let cut = Time::cdi(edge);
+    let saved = board.scalars();
+    assert_eq!(Board::validate_cut(HZ60, &saved, cut), Ok(()));
+    let mut early = saved;
+    early.wires.at.sector += 1;
+    assert!(Board::validate_cut(HZ60, &early, cut).is_err());
+    let mut late = saved;
+    late.wires.at.sector_origin -= 1;
+    assert!(Board::validate_cut(HZ60, &late, cut).is_err());
+    let mut future = saved;
+    future.wires.at.sector_origin = u64::MAX;
+    assert!(Board::validate_cut(HZ60, &future, cut).is_err());
+    script(&mut board, edge, edge + 1, &[], &mut Seen::default());
+    assert_eq!(usize::from(board.sound.state.frames), MAX_FRAMES);
 }
 
 #[test]
