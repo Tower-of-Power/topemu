@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Mattel `HyperScan` K4386 main board, Sunplus SPG290A.
+//!
+//! # Used in
+//!
+//! North American console, sixth main-board design, U7 processor, U1
+//! parallel program device and U5/U6 SDRAM. Board wiring is official
+//! for the drawing \[1]. The fitted ROM geometry remains unknown.
+//!
+//! # Overview
+//!
+//! A 27 MHz reference supplies the video PLL. A separate slow reference
+//! feeds the watchdog and optionally the timers. The board connects
+//! [`Score7`] to [`Spg290`], borrowed memory sockets and one competing
+//! DMA request. Outputs are bus transactions, CPU boundaries and reset.
+//! [`HyperScan::advance`] stops at each edge or earlier cut (\[2], \[4]). Capture
+//! the board and RAM at the same tick, and keep the same read-only sockets.
+//!
+//! # Register / port map
+//!
+//! Physical byte addresses in hex. Official ranges \[2] pp. 53–55, \[3]
+//! pp. 20–22. Fitted SDRAM size from \[1] and \[5].
+//!
+//! ```text
+//! 00000000..00FFFFFF RW two x16 SDRAM devices, four byte enables
+//! 080A0000           RW peripheral interrupt controller
+//! 08160000..08165FFF RW timers 0..5      08170000 RW watchdog
+//! 08200000           RW GPIO             08210000 RW clock control
+//! 0B000000..0B007FFF R  optional internal ROM
+//! 1E000000..1EFFFFFF R  external program window
+//! 1F000000..1FFFFFFF R  boot select, parallel program device
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. Reset at virtual 9F000000 selects parallel offset zero. Decode
+//!    each ROM within its fitted extent. Boot selection follows the board
+//!    survey (single-source \[5]). The CPU owns the uncached and cached
+//!    aliases, including instruction visibility after DMA. \[2] pp. 53–54.
+//! 2. A grant holds ownership through all extra wait edges. Complete
+//!    one word on the following eligible AHB edge, merging only selected
+//!    lanes. Reject holes, undersized sockets and ROM writes before any
+//!    effect. A queued DMA beat wins a fresh tie. This ordering is a
+//!    testable model assumption \[4], not a measured MIU priority.
+//! 3. Admit pin changes before a tick. Advance clocks and device levels,
+//!    sample IRQ at an instruction boundary and complete granted transfers.
+//!    A CPU reset cancels CPU ownership. System reset also clears pending
+//!    DMA, leaving external SDRAM intact (provisional \[4]).
+//!
+//! # Known unknowns
+//!
+//! No ledger range allocated. Questions in \[5] apply here. Q1 covers
+//! CPU latency, Q2 fitted mirrors, SDRAM refresh, arbitration and local
+//! memory, Q3 clock straps and same-edge ordering, Q4 chip selects and
+//! aliases. Do not wrap small sockets or infer an internal boot path.
+//! The DMA port accepts individual physical beats, with no servo or
+//! display engine yet. No real firmware boot has been established.
+//!
+//! # References
+//!
+//! 1. [Main board drawings](https://github.com/ppcasm/score-sdk/tree/c382097edc0888a44f22c3116db9c153142a31cd/documentation/hyperscan/schematics),
+//!    25 July 2006, sheets 2–3, 5–7, surveyed in \[5].
+//! 2. Sunplus, *SPG290 Register Guide* v1.0, pp. 35–37, 49–50, 53–55.
+//! 3. Sunplus, *SPG290 Programming Guide* v0.5, pp. 20–22.
+//!    [Manuals](https://github.com/ppcasm/score-sdk/tree/c382097edc0888a44f22c3116db9c153142a31cd/documentation/score7).
+//! 4. `docs/research/hyperscan/plan.md:85–126,135–146`.
+//! 5. `docs/research/hyperscan/README.md:36–58,91–149,155–165,195–203`.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+use top_score7::{Boundary, Bus, Kind, Reply, Request, Score7};
+use top_spg290::{Edges, Reset, Spg290};
+
+#[cfg(test)]
+mod tests;
+
+/// Caller-owned sockets. Empty or short buffers leave the remaining
+/// addresses undecoded. RAM is supplied in physical byte order.
+pub struct Memory<'a> {
+    pub ram: &'a mut [u8],
+    pub parallel: &'a [u8],
+    pub internal: &'a [u8],
+}
+
+fn read(bytes: &[u8], offset: usize) -> Reply {
+    let Some(word) = bytes.get(offset..offset + 4) else {
+        return Reply::Error;
+    };
+    Reply::Ready(u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
+}
+
+impl Memory<'_> {
+    fn respond(&mut self, soc: &mut Spg290, request: Request) -> Reply {
+        let address = request.physical();
+        let write = request.kind == Kind::Store;
+        match address {
+            0..=0x00ff_ffff => {
+                let offset = address as usize;
+                let reply = read(self.ram, offset);
+                if write {
+                    if let Reply::Ready(old) = reply {
+                        self.ram[offset..offset + 4]
+                            .copy_from_slice(&request.merge(old).to_le_bytes());
+                        return Reply::Ready(0);
+                    }
+                }
+                reply
+            }
+            0x0800_0000..=0x0824_ffff => {
+                if write {
+                    if soc.write(address, request.data, request.mask) {
+                        Reply::Ready(0)
+                    } else {
+                        Reply::Error
+                    }
+                } else {
+                    soc.read(address).map_or(Reply::Error, Reply::Ready)
+                }
+            }
+            0x0b00_0000..=0x0b00_7fff if !write => read(self.internal, (address & 0x7fff) as usize),
+            0x1e00_0000..=0x1fff_ffff if !write => {
+                read(self.parallel, (address & 0x00ff_ffff) as usize)
+            }
+            _ => Reply::Error,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Master {
+    Cpu,
+    Dma,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Beat {
+    pub master: Master,
+    pub request: Request,
+    pub reply: Reply,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Event {
+    pub beat: Option<Beat>,
+    pub boundary: Option<Boundary>,
+    pub reset: Reset,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Grant {
+    master: Master,
+    request: Request,
+    waits: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Arbiter {
+    extra_waits: u8,
+    held: Option<Grant>,
+    queued: Option<Request>,
+}
+
+impl Arbiter {
+    fn grant(&mut self, master: Master, request: Request) {
+        self.held = Some(Grant {
+            master,
+            request,
+            waits: self.extra_waits,
+        });
+    }
+
+    fn complete(&mut self, soc: &mut Spg290, memory: &mut Memory<'_>) -> Option<Beat> {
+        let grant = self.held.as_mut()?;
+        if grant.request.physical() < 0x0100_0000 && !soc.memory_enabled() {
+            return None;
+        }
+        if grant.waits > 0 {
+            grant.waits -= 1;
+            return None;
+        }
+        let Grant {
+            master, request, ..
+        } = self.held.take()?;
+        let reply = memory.respond(soc, request);
+        Some(Beat {
+            master,
+            request,
+            reply,
+        })
+    }
+}
+
+struct Port<'a> {
+    arbiter: &'a mut Arbiter,
+    completed: Option<Beat>,
+    available: bool,
+}
+
+impl Bus for Port<'_> {
+    fn transfer(&mut self, request: Request) -> Reply {
+        if let Some(beat) = self.completed {
+            if beat.master == Master::Cpu {
+                debug_assert_eq!(beat.request, request);
+                return beat.reply;
+            }
+        } else if self.available && self.arbiter.held.is_none() {
+            self.arbiter.grant(Master::Cpu, request);
+        }
+        Reply::Wait
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HyperScan {
+    cpu: Score7,
+    pub soc: Spg290,
+    arbiter: Arbiter,
+}
+
+impl HyperScan {
+    #[must_use]
+    pub fn cpu(&self) -> &Score7 {
+        &self.cpu
+    }
+
+    /// The new delay applies only to subsequent grants.
+    pub fn set_waits(&mut self, edges: u8) {
+        self.arbiter.extra_waits = edges;
+    }
+
+    /// Offer a physical SDRAM beat, returning false under backpressure
+    /// or for a request outside the external memory aperture.
+    pub fn queue_dma(&mut self, request: Request) -> bool {
+        if self.arbiter.queued.is_some()
+            || request.address >= 0x0100_0000
+            || request.kind == Kind::Fetch
+        {
+            return false;
+        }
+        self.arbiter.queued = Some(request);
+        true
+    }
+
+    /// Discard the result only when no trace or DMA response is required.
+    #[must_use]
+    pub fn tick(&mut self, memory: &mut Memory<'_>) -> Event {
+        let edges = self.soc.tick();
+        self.service(memory, edges)
+    }
+
+    /// Run to the next clock edge or caller cut, whichever comes first.
+    /// Report ticks consumed so the caller can retain the remaining budget.
+    #[must_use]
+    pub fn advance(&mut self, memory: &mut Memory<'_>, limit: u64) -> (u64, Event) {
+        let (elapsed, edges) = self.soc.advance(limit);
+        (elapsed, self.service(memory, edges))
+    }
+
+    fn service(&mut self, memory: &mut Memory<'_>, edges: Edges) -> Event {
+        let mut event = Event {
+            reset: edges.reset,
+            ..Event::default()
+        };
+        if edges.reset != Reset::None {
+            self.cpu.reset();
+            if edges.reset == Reset::System {
+                self.arbiter.queued = None;
+                self.arbiter.held = None;
+            } else if self
+                .arbiter
+                .held
+                .is_some_and(|grant| grant.master == Master::Cpu)
+            {
+                self.arbiter.held = None;
+            }
+        }
+        if edges.ahb {
+            if self.arbiter.held.is_none() {
+                if let Some(request) = self.arbiter.queued.take() {
+                    self.arbiter.grant(Master::Dma, request);
+                }
+            } else {
+                event.beat = self.arbiter.complete(&mut self.soc, memory);
+            }
+        }
+        if edges.cpu {
+            let mut port = Port {
+                arbiter: &mut self.arbiter,
+                completed: event.beat,
+                available: edges.ahb,
+            };
+            event.boundary = self.cpu.clock(&mut port, self.soc.vector());
+        }
+        event
+    }
+}
