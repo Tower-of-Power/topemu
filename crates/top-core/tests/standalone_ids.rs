@@ -1676,6 +1676,62 @@ fn nes_mapper_148_standalone_identity_and_file_round_trip() {
     }
 }
 
+#[test]
+fn nes_mapper_547_standalone_identity_and_file_round_trip() {
+    use top_core::nes::{Nes, NesConfig, NesMemory, prelude::*};
+
+    let mut image = vec![0; 16 + 768 * 1024];
+    image[..12].copy_from_slice(b"NES\x1a\x28\x10\x32\x28\x02\x00\x77\x07");
+    let last = 16 + 79 * 8192;
+    image[last..last + 18].copy_from_slice(&[
+        0xa9, 0x40, 0x8d, 0x00, 0xd2, // Select cartridge PRG at $8000.
+        0xa9, 0x09, 0x8d, 0x00, 0xd0, // High adapter RAM at $6000.
+        0xa9, 0x73, 0x8d, 0x00, 0x60, // Write a marker to volatile RAM.
+        0x4c, 0x0f, 0xe0, // JMP $E00F.
+    ]);
+    image[last + 0x1ffd] = 0xe0;
+    image[16 + 128 * 1024] = 0xad;
+    let boot =
+        |rom: &[u8]| System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), rom, INSTANCE).unwrap();
+    let mut source = boot(&image);
+    let identity = source.nes_state_identity();
+    assert_eq!(identity.1, 20);
+    let cut = Time::nes(1234);
+    assert_eq!(
+        source.nes_run_until_video(&mut Play, cut, &mut ()),
+        RunOutcome::Reached(cut)
+    );
+    assert_eq!(source.nes_state_identity(), identity);
+    let mut tools = source.nes_file_tools().unwrap();
+    let mut bytes = vec![0; tools.size_bound()];
+    let len = source.nes_save_file(&mut bytes, &mut tools).unwrap();
+    bytes.truncate(len);
+    assert!(file_chunks(&bytes).contains(&(*b"NESC", 13, 0x5cd7_4390_2226_0545)));
+    let mut restored = boot(&image);
+    restored.nes_load_file(&bytes, &mut tools).unwrap();
+    assert_eq!(restored.cut(), cut);
+    assert_eq!(
+        restored.nes_debug_view().peek(NesMemory::CpuBus, 0x8000),
+        Some(0xad)
+    );
+    assert_eq!(
+        restored.nes_debug_view().peek(NesMemory::CpuBus, 0x6000),
+        Some(0x73)
+    );
+    assert_eq!(restored.nes_battery_ram().unwrap()[0], 0);
+
+    // Every ROM chip participates in identity, including the adapter font.
+    for offset in [0, 128 * 1024, 640 * 1024] {
+        image[16 + offset] ^= 1;
+        let mut other = boot(&image);
+        assert_ne!(other.nes_state_identity().0, identity.0);
+        let mut other_tools = other.nes_file_tools().unwrap();
+        assert!(other.nes_load_file(&bytes, &mut other_tools).is_err());
+        assert_eq!(other.cut(), Time::nes(0));
+        image[16 + offset] ^= 1;
+    }
+}
+
 fn file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
     // Skip the 22-byte TOPS envelope (MAGIC:4, FORMAT:2, epoch:4, schema:8, reserved:4).
     let mut rest = &bytes[22..];

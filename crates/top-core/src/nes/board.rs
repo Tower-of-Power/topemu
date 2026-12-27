@@ -318,7 +318,7 @@ impl NesBoard {
             | Self::Vrc6(_)
             | Self::Fds(_)
             | Self::Vrc7(_) => None,
-            Self::Tier2(board) => board.datach_memory(),
+            Self::Tier2(board) => board.datach_memory().or_else(|| board.qta_work()),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
         }
@@ -339,23 +339,28 @@ impl NesBoard {
             | Self::Vrc6(_)
             | Self::Fds(_)
             | Self::Vrc7(_) => None,
+            Self::Tier2(board) if board.qta_work().is_some() => board.qta_work_mut(),
             Self::Tier2(board) => board.datach_memory_mut(),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
         }
     }
 
-    pub(super) const fn exram_block(&self) -> Option<&MemBlock> {
+    pub(super) fn exram_block(&self) -> Option<&MemBlock> {
         if let Self::Mmc5(board) = self {
             Some(board.exram_block())
+        } else if let Self::Tier2(board) = self {
+            board.qtram()
         } else {
             None
         }
     }
 
-    pub(super) const fn exram_block_mut(&mut self) -> Option<&mut MemBlock> {
+    pub(super) fn exram_block_mut(&mut self) -> Option<&mut MemBlock> {
         if let Self::Mmc5(board) = self {
             Some(board.exram_block_mut())
+        } else if let Self::Tier2(board) = self {
+            board.qtram_mut()
         } else {
             None
         }
@@ -640,6 +645,10 @@ impl NesBoardTrait for NesBoard {
 
     fn read_ppu(&mut self, addr14: u16, ciram: &[u8; 2048], m2_cycle: u64) -> u8 {
         dispatch_board!(self, read_ppu(addr14, ciram, m2_cycle))
+    }
+
+    fn read_background(&mut self, addr14: u16, ciram: &[u8; 2048], m2_cycle: u64) -> u8 {
+        dispatch_board!(self, read_background(addr14, ciram, m2_cycle))
     }
 
     fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], m2_cycle: u64) {

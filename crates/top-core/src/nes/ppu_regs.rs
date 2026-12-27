@@ -326,6 +326,12 @@ impl<B: NesBoardTrait> PpuBus for BoardPpuBus<'_, B> {
         self.board.read_ppu(addr, window, self.m2_cycle)
     }
 
+    fn read_background(&mut self, addr14: u16) -> u8 {
+        let addr = addr14 & 0x3fff;
+        self.board
+            .read_background(addr, ciram_window(self.ciram, addr), self.m2_cycle)
+    }
+
     fn write_vram(&mut self, addr14: u16, value: u8) {
         let addr = addr14 & 0x3fff;
         let start = ciram_window_start(self.ciram, addr);

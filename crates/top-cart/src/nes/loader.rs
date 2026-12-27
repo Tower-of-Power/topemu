@@ -1021,6 +1021,7 @@ impl ResolvedCartridge<'_> {
 )]
 fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirroring {
     match (mapper, submapper, hint) {
+        (547, _, _) => Mirroring::Vertical,
         (28, _, _) => Mirroring::OneScreenLow,
         (32, 1, _) => Mirroring::OneScreenLow,
         (78, 0 | 1, _) => Mirroring::OneScreenLow,
