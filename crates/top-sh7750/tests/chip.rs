@@ -168,6 +168,27 @@ impl Bench {
 const PAGE: u32 = 1 << 8 | 1 << 2 | 3 << 5 | 1 << 4;
 
 #[test]
+fn inspecting_code_and_data_preserves_both_tlbs_and_replacement_counters() {
+    let mut bench = Bench::new();
+    bench.set(MMUCR, 1);
+    bench.map(0x0040_0000, DATA | PAGE);
+    bench.pins.poke(DATA, &[9, 0, 0xCD, 0xAB]);
+    let before = bench.chip;
+    let mut bytes = [0xFF; 4];
+    let read = |address| bench.pins.peek::<1>(address)[0];
+    bench.chip.peek_data(0x0040_0000, &mut bytes, read);
+    assert_eq!(bytes, [9, 0, 0xCD, 0xAB]);
+    let word = bench.chip.peek_instruction(0x0040_0000, |address| {
+        u16::from_le_bytes(bench.pins.peek(address))
+    });
+    assert_eq!(word, Some(9));
+    bench.chip.peek_data(0x0050_0000, &mut bytes, read);
+    assert_eq!(bytes, [0; 4]);
+    assert_eq!(bench.chip.peek_instruction(0x0050_0000, |_| 1), None);
+    assert_eq!(bench.chip, before);
+}
+
+#[test]
 fn segments_reach_the_same_memory() {
     let mut bench = Bench::new();
     for (n, segment) in [0, 0x8000_0000, 0xA000_0000, 0xC000_0000]

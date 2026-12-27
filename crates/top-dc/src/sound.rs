@@ -36,9 +36,11 @@
 
 use top_aica::arm_bus::{register_byte, with_register_byte};
 use top_aica::{ArmClock, ArmTarget, Chip, Effect, Side, SoundMemory};
-use top_arm::armv3::{Arm60, Arm60Config, Arm60State};
+use top_arm::armv3::{Arm60, Arm60Config, Arm60Observer, Arm60State};
 use top_arm::{Bus, Cycle, Dir, Kind, Lines, Size, arm7di};
 use top_state::{StateError, Stateful, pod_struct};
+
+use crate::traffic::{Instruction, Log};
 
 /// The processor. It is the only master of its bus.
 const ARM: Arm60Config = arm7di::aica(0);
@@ -173,10 +175,20 @@ impl Sound {
         external: [i16; 2],
         memory: &mut M,
     ) -> [i16; 2] {
+        self.sample_with_trace(external, memory, 0, &mut Log::default())
+    }
+
+    pub(crate) fn sample_with_trace<M: SoundMemory + ?Sized>(
+        &mut self,
+        external: [i16; 2],
+        memory: &mut M,
+        tick: u64,
+        log: &mut Log<Instruction>,
+    ) -> [i16; 2] {
         if self.chip.common.arm_reset {
             self.hold();
         } else {
-            self.run_arm(memory);
+            self.run_arm(memory, tick, log);
         }
         self.chip.sample(external, memory)
     }
@@ -187,7 +199,12 @@ impl Sound {
         self.ahead = 0;
     }
 
-    fn run_arm<M: SoundMemory + ?Sized>(&mut self, memory: &mut M) {
+    fn run_arm<M: SoundMemory + ?Sized>(
+        &mut self,
+        memory: &mut M,
+        tick: u64,
+        log: &mut Log<Instruction>,
+    ) {
         let mut arm = self.arm_snapshot();
         let mut bus = ArmBus {
             chip: &mut self.chip,
@@ -199,10 +216,51 @@ impl Sound {
                 irq: false,
                 fiq: bus.chip.common.arm_interrupt(),
             };
-            arm.step_bus(&mut bus, lines);
+            if log.capacity() == 0 {
+                arm.step_bus(&mut bus, lines);
+            } else {
+                let mut issued = Issued::default();
+                let mut fetch = Fetch {
+                    bus: &mut bus,
+                    opcode: arm.synchronous_opcode(),
+                };
+                arm.step_bus_observed(&mut fetch, lines, &mut issued);
+                if let (Some(pc), Some(opcode)) = (issued.pc, fetch.opcode) {
+                    log.record(|| Instruction { tick, pc, opcode });
+                }
+            }
         }
         self.ahead = bus.clocks - CLOCKS;
         self.arm = *arm.state();
+    }
+}
+
+/// Interrupt entry can replace the instruction at the head of the pipeline.
+#[derive(Default)]
+struct Issued {
+    pc: Option<u32>,
+}
+
+impl Arm60Observer for Issued {
+    fn insn(&mut self, pc: u32, _: u64) {
+        self.pc = Some(pc);
+    }
+}
+
+/// Normally the word is already prefetched. On release from reset the first
+/// fetch of the initial refill supplies it during the step itself.
+struct Fetch<'a, B> {
+    bus: &'a mut B,
+    opcode: Option<u32>,
+}
+
+impl<B: Bus> Bus for Fetch<'_, B> {
+    fn cycle(&mut self, cycle: Cycle, value: u32) -> u32 {
+        let result = self.bus.cycle(cycle, value);
+        if cycle.fetch {
+            self.opcode.get_or_insert(result);
+        }
+        result
     }
 }
 

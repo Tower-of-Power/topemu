@@ -120,6 +120,7 @@ extern crate alloc;
 mod console;
 mod disc;
 mod events;
+mod inspect;
 pub mod machine;
 mod maple;
 mod output;

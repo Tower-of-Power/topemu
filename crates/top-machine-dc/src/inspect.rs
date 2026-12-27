@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # SH-4 debugger memory views (DBG-06)
+//!
+//! ## Overview
+//!
+//! The processor resolves logical addresses on a private copy of its modules.
+//! The board supplies latched values and the actual memory at the cut. No
+//! read advances time, changes a request line or writes a tracked page.
+//!
+//! ## Address map
+//!
+//! | Physical range | View |
+//! |---|---|
+//! | `00000000..0021FFFF` | Boot and flash, subject to drive DMA |
+//! | `005F6800..0071000B` | Board registers and holes |
+//! | `00800000..009FFFFF` | Sound memory with the main-side inhibit |
+//! | `04000000`, `05000000` | Wide and narrow texture paths |
+//! | `0C000000..0FFFFFFF` | Four images of main RAM |
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. Code and data use their respective TLBs. A pending step already has
+//!    its first word, even if its backing storage changed. (model \[1], high)
+//! 2. Use the board decoder for images and byte lanes. A flash status read
+//!    toggles bits on a copy. Reading the drive or AICA leaves transfers,
+//!    interrupts and the monitored loop latch alone. (model \[2], high)
+//!
+//! ## Known unknowns
+//!
+//! Open bus and reserved addresses follow U-5211, U-5283 and U-5286.
+//! The debugger displays zero for a data translation fault.
+//!
+//! ## References
+//!
+//! `TopEmu` at `a26a85a13742783f953901aeb85ffaaf7246885d`
+//! 1. `crates/top-sh7750/src/chip.rs:635–731,779–807`,
+//!    `crates/top-sh7750/src/cpu.rs:294–321`.
+//! 2. `crates/top-dc/src/map.rs:72–114`, `crates/top-dc/src/board/access.rs:128–147,190–237`,
+//!    `crates/top-dc/src/flash.rs:268–286`, `crates/top-aica/src/chip.rs:121–150`,
+//!    `crates/top-gdrom/src/drive.rs:360–379`.
+
+use top_dc::{Target, decode};
+use top_holly::bus_dma::Channel;
+use top_holly::vram::Path;
+use top_sh7750::{Disassembly, FpuMode, regs::fpscr};
+
+use crate::Machine;
+
+impl Machine {
+    /// Logical data bytes, up to the end of the 32-bit address space.
+    pub fn peek_sh4(&self, address: u32, out: &mut [u8]) {
+        self.processor()
+            .peek_data(address, out, |at| self.peek_board(at));
+    }
+
+    /// The word at a logical instruction address, if accessible.
+    #[must_use]
+    pub fn sh4_opcode(&self, pc: u32) -> Option<u16> {
+        self.processor().peek_instruction(pc, |at| {
+            u16::from_le_bytes([self.peek_board(at), self.peek_board(at + 1)])
+        })
+    }
+
+    /// Interpret a word with the FPU mode at this cut.
+    #[must_use]
+    pub fn sh4_instruction(&self, address: u32, word: u16) -> Disassembly {
+        let fpscr = self.processor().cpu.regs.fpscr;
+        Disassembly {
+            address,
+            word,
+            mode: FpuMode {
+                double: fpscr & fpscr::PR != 0,
+                pair: fpscr & fpscr::SZ != 0,
+            },
+        }
+    }
+
+    fn peek_board(&self, address: u32) -> u8 {
+        let board = self.board();
+        match decode(address) {
+            Target::MainRam(at) => self.main_memory()[at as usize],
+            Target::Texture64(at) => self.texture_memory()[Path::Wide.place(at)],
+            Target::Texture32(at) => self.texture_memory()[Path::Narrow.place(at)],
+            Target::SoundRam(at) => board.sound.read_memory(at, self.sound_memory()),
+            Target::BootRom(_) | Target::Flash(_) if board.bus_dma.busy(Channel::Drive) => 0,
+            Target::BootRom(at) => self.console.memory.boot[at as usize],
+            Target::Flash(at) => {
+                let mut flash = board.flash;
+                flash.read(board.now, at, self.flash())
+            }
+            target => board.peek_register(target).to_le_bytes()[address as usize & 3],
+        }
+    }
+}

@@ -16,8 +16,9 @@
 //!
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
-//! [`CoreSession::probe`] offers passive ARM7DI, AICA, display list, texture
-//! and palette inspection, plus optional Maple and GD-ROM logging.
+//! [`CoreSession::probe`] offers passive memory and instruction views for both
+//! processors, AICA, display list, texture and palette inspection, plus optional
+//! execution traces and Maple and GD-ROM logs.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};
@@ -280,8 +281,7 @@ impl DcSession {
             workers: self.workers,
         };
         let collect = show && !self.aux.surfaces().is_empty();
-        let history = &self.traffic.history;
-        let record = show && (history.maple.capacity() != 0 || history.gdrom.capacity() != 0);
+        let record = show && self.traffic.history.enabled();
         let audio = self.aux.audio_buffer();
         let mark = audio.mark();
         let result = self.floats.run(system.cut(), || {
