@@ -36,7 +36,7 @@ impl Mmu {
 impl Mmu {
     /// Only a write to MMU0 can change its reset page or arm the overlap.
     /// That same write selects external memory until reset (quirk 9).
-    pub(crate) const fn is_valid(&self) -> bool {
+    pub(crate) const fn is_valid(self) -> bool {
         self.external_boot || (self.registers[0] == 0 && !self.boot_prefetch)
     }
 
