@@ -15,15 +15,15 @@ use std::{io, num::NonZeroU64};
 use top_content::firmware::pippin::{CATALOG, Revision};
 use top_core::pippin::{DiscSet, Kept, Launch, Model, PippinExt};
 use top_host_api::{
-    CoreSession, DevicePath, FrameRef, OptionDef, SaveDecl, SaveId, Time,
+    CoreSession, DevicePath, FrameRef, SaveDecl, SaveId, Time,
     clock::{self, CivilTime, ClockChoice, ClockDecl, ClockKind, ClockOrigin, ClockSource},
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
     FrameDigests, PippinSession,
     pippin::{
-        ADB_KEYBOARD, ADB_MOUSE, APPLEJACK, CONTROLS, EMPTY, EXPANSION_KEY, FLASH, KEYBOARD,
-        MODULES, MOUSE, PARAMETER_RAM, option_schema,
+        ADB_KEYBOARD, ADB_MOUSE, APPLEJACK, CONTROLS, EMPTY, FLASH, KEYBOARD, MODULES, MOUSE,
+        PARAMETER_RAM,
     },
     save_set::{DetachReason, SaveSet},
 };
@@ -36,6 +36,10 @@ use crate::{
     save_names::{Holder, save_files},
     start::StartRequest,
 };
+
+// Callers of Console::open can query the launch options directly. Publishing
+// them through FamilyRuntime::options also adds them to desktop settings (P-2).
+pub use top_session::pippin::{EXPANSION_KEY, option_schema};
 
 pub static RUNTIME: &dyn FamilyRuntime = &Pippin;
 
@@ -141,10 +145,6 @@ const PORTS: &[PortDecl] = &[
 ];
 
 impl FamilyRuntime for Pippin {
-    fn options(&self) -> Vec<OptionDef> {
-        option_schema()
-    }
-
     fn ports(&self) -> &'static [PortDecl] {
         PORTS
     }
@@ -468,7 +468,7 @@ mod tests {
         };
         let mut config = Config::default();
         assert_eq!(selected(&config), 0);
-        let rows = RUNTIME.options();
+        let rows = option_schema();
         let row = rows.iter().find(|row| row.key == EXPANSION_KEY).unwrap();
         assert_eq!(row.default, "none");
         assert!(row.takes_effect_on_load);
