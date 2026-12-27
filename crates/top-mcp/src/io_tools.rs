@@ -355,6 +355,11 @@ pub(crate) fn info(server: &mut Server, _: &Args) -> Result<Output> {
         Backend::Mame(reference) => reference.describe(&mut value),
         Backend::Host(_) => {}
     }
+    if matches!(session.machine, Backend::Host(_))
+        && let Ok(Some(counters)) = session.probe(|probe| Ok(crate::inspect::lspc_counters(probe)))
+    {
+        value["lspc"] = crate::inspect::lspc_json(counters);
+    }
     if let Some(av) = session.av_json() {
         value["av"] = av;
     }

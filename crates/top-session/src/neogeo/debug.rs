@@ -29,9 +29,9 @@ use top_host_api::{
     LastWriter, ListingLine, Location, LspcView, MdProfilerView, MemorySearchPage,
     MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision, MemorySearchSummary,
     MutationChange, MutationOrigin, NeoBeamGrid, NeoBusProfile, NeoBusView, NeoEventsProfile,
-    NeoEventsView, NeoFaultsView, NeoSystemDebug, Probe, Register, RegisterPoke, Rule, RuleId,
-    SourceId, SourceView, StepUnit, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
-    Ym2610Debug, Ym2610MixControl, Ym2610VgmCapture,
+    NeoEventsView, NeoFaultsView, NeoGeoLspcCounters, NeoGeoProbeExt, NeoSystemDebug, Probe,
+    Register, RegisterPoke, Rule, RuleId, SourceId, SourceView, StepUnit, Time, TraceConfig,
+    TraceCpuMask, TraceLogView, TranscriptView, Ym2610Debug, Ym2610MixControl, Ym2610VgmCapture,
 };
 
 use super::NeoGeoSession;
@@ -399,7 +399,22 @@ impl NeoBoard for System<NeoGeo> {
     }
 }
 
+impl NeoGeoProbeExt for NeoGeoSession {
+    fn neogeo_lspc_counters(&self) -> Option<NeoGeoLspcCounters> {
+        self.admit_debug().ok()?;
+        Some(crate::debug::lspc::cartridge_lspc_counters(&self.system))
+    }
+}
+
 impl Probe for NeoGeoSession {
+    fn neogeo_ext(&self) -> Option<&dyn NeoGeoProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+    fn neogeo_ext_mut(&mut self) -> Option<&mut dyn NeoGeoProbeExt> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

@@ -271,11 +271,24 @@ impl<X: Exec> Bus for Port<'_, '_, X> {
     const OBSERVED: bool = X::OBSERVED;
     const COUNT_STEPS: bool = X::COUNTED;
     const STACK_BOUNDARIES: bool = X::OBSERVED && X::Obs::STACK_BOUNDARIES;
+    const RULE_REGISTERS: bool = X::OBSERVED && X::Obs::RULE_EVENTS;
 
     fn stack_boundary(&mut self, event: top_bus::observe::StackBoundary) {
         // Neither CPU banks its stack, so the bank slot of the shared channel is zero.
         if let Some(observer) = self.exec.policy_mut().observer() {
             observer.md_stack(self.master, event, 0);
+        }
+    }
+
+    fn wants_pc_registers(&self, master: u8, pc: u32) -> bool {
+        Self::RULE_REGISTERS && self.exec.policy().wants_pc_registers(master, pc)
+    }
+
+    fn pc_registers(&mut self, registers: top_bus::observe::RegisterSample) {
+        if Self::RULE_REGISTERS
+            && let Some(observer) = self.exec.policy_mut().observer()
+        {
+            observer.md_registers(Some(registers));
         }
     }
 

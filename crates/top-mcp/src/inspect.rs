@@ -4,7 +4,9 @@
 use std::path::Path;
 
 use serde_json::{Map, Value, json};
-use top_host_api::{LastWriter, Probe, RegisterPoke, WriterOrigin};
+use top_host_api::{
+    DebugError, LastWriter, NeoGeoLspcCounters, NeoGeoProbeExt, Probe, RegisterPoke, WriterOrigin,
+};
 
 use crate::{
     Result, Server, ToolError,
@@ -406,6 +408,47 @@ pub(crate) fn track_writers(server: &mut Server, args: &Args) -> Result<Output> 
         .session()?
         .probe(move |probe| Ok(probe.set_last_writer_tracking(enabled)?))?;
     Ok(json!({"enabled": enabled}).into())
+}
+
+pub(crate) fn lspc_counters(probe: &dyn Probe) -> Option<NeoGeoLspcCounters> {
+    if let Some(counters) = probe
+        .neogeo_ext()
+        .and_then(NeoGeoProbeExt::neogeo_lspc_counters)
+    {
+        return Some(counters);
+    }
+    probe.lspc().map(|view| NeoGeoLspcCounters {
+        animation: view.animation,
+        animation_divider: view.animation_divider,
+        animation_speed: view.animation_speed,
+        substitution_disabled: view.substitution_disabled,
+        mode_read: view.mode_read,
+        beam_line: view.beam_line,
+        beam_dot: view.beam_dot,
+        vblank: view.vblank,
+    })
+}
+
+pub(crate) fn lspc_json(counters: NeoGeoLspcCounters) -> Value {
+    let mode_read = counters.mode_read;
+    json!({
+        "animation": counters.animation,
+        "animation_divider": counters.animation_divider,
+        "animation_speed": counters.animation_speed,
+        "substitution_disabled": counters.substitution_disabled,
+        "mode_read": mode_read,
+        "mode_read_hex": format!("0x{mode_read:04x}"),
+        "beam_line": counters.beam_line,
+        "beam_dot": counters.beam_dot,
+        "vblank": counters.vblank,
+    })
+}
+
+pub(crate) fn lspc(server: &mut Server, _: &Args) -> Result<Output> {
+    let counters = server.session()?.probe(|probe| {
+        lspc_counters(probe).ok_or_else(|| ToolError::from(DebugError::Unsupported))
+    })?;
+    Ok(lspc_json(counters).into())
 }
 
 pub(crate) fn last_writer(server: &mut Server, args: &Args) -> Result<Output> {

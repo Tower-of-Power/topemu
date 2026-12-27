@@ -2146,6 +2146,7 @@ mod controllers;
 #[cfg(all(unix, target_endian = "little"))]
 mod mame;
 pub(crate) mod native;
+mod neogeo;
 
 #[test]
 fn libretro_requires_explicit_session_open_and_host_support() {

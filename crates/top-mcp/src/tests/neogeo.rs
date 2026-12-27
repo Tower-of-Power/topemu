@@ -1,0 +1,553 @@
+// SPDX-License-Identifier: MPL-2.0
+//! End-to-end MCP tests against real Neo Geo AES and Neo Geo CD sessions
+//! with synthetic project-authored firmware and cartridges:
+//! - Side-effect-free LSPC animation counter readback (`video.lspc` and
+//!   `session.info`) while preserving MMIO refusal at `0x3c0006`.
+//! - Rolling `m68k` instruction trace (`trace.enable` / `trace.get` /
+//!   `trace.disable`) with and without registers, across stepped execution,
+//!   ring-buffer wrap, and deterministic parity vs an untraced twin.
+
+use std::cell::RefCell;
+
+use serde_json::{Value, json};
+use top_core::{
+    neogeo::{Board as NeoBoard, Cartridge, Firmware as NeoFirmware},
+    ngcd::{
+        Board as NgcdBoard, Firmware as NgcdFirmware, Profile as NgcdProfile, Region as NgcdRegion,
+        SYSTEM_ROM_LEN, ZOOM_ROM_LEN,
+    },
+};
+use top_host_api::{
+    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent, PcmBatch,
+    RunControl, RunOutcome, StateContext, StateError, StateSink, StateSource, StopReason, Time,
+    VideoOut,
+};
+use top_session::{FrameDigests, NeoGeoSession, NgcdSession};
+
+use super::call;
+use crate::{
+    LoadRequest, Machine, MachineInfo, Opener, Picture, ProbeOperation, Result, Server, ToolError,
+};
+
+struct Silent;
+
+impl AudioSink for Silent {
+    fn push(&mut self, _: PcmBatch<'_>) {}
+}
+
+impl EffectSink for Silent {
+    fn stage(&mut self, _: Effect) {}
+}
+
+struct BytesSink(Vec<u8>);
+
+impl StateSink for BytesSink {
+    fn write(&mut self, bytes: &[u8]) -> std::result::Result<(), StateError> {
+        self.0.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+struct NeoMachine<C> {
+    system: &'static str,
+    core: RefCell<C>,
+    cut_of: fn(&C) -> Time,
+    digests_of: fn(&C) -> Option<FrameDigests>,
+}
+
+impl<C: CoreSession> Machine for NeoMachine<C> {
+    fn info(&self) -> MachineInfo {
+        MachineInfo {
+            system: self.system.into(),
+            game: "synthetic".into(),
+        }
+    }
+
+    fn cut(&self) -> Time {
+        (self.cut_of)(&self.core.borrow())
+    }
+
+    fn field_digests(&self) -> Option<(u64, u64)> {
+        (self.digests_of)(&self.core.borrow()).map(|d| (d.vid2, d.aud1))
+    }
+
+    fn input(&mut self, event: HostEvent) -> Result<()> {
+        self.core
+            .get_mut()
+            .push_event(event)
+            .map_err(|error| ToolError(format!("Input({error:?})")))
+    }
+
+    fn probe(&mut self, operation: ProbeOperation) -> Result<()> {
+        let probe = self
+            .core
+            .get_mut()
+            .probe()
+            .ok_or_else(|| ToolError::new("No debugger probe available."))?;
+        operation(probe);
+        Ok(())
+    }
+
+    fn run_field(&mut self) -> Result<Option<StopReason>> {
+        let control = RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        };
+        let outcome = self.core.get_mut().run_frame(
+            control,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut Silent,
+                effects: &mut Silent,
+            },
+        );
+        match outcome {
+            RunOutcome::FrameDone => Ok(None),
+            RunOutcome::Stopped(reason) => Ok(Some(reason)),
+        }
+    }
+
+    fn picture(&mut self) -> Result<Picture> {
+        Ok(Picture {
+            width: 320,
+            height: 224,
+            rgb: vec![0; 320 * 224 * 3],
+        })
+    }
+
+    fn save_state(&mut self) -> Result<Vec<u8>> {
+        let mut sink = BytesSink(Vec::new());
+        self.core
+            .get_mut()
+            .save_state(StateContext::File, &mut sink)
+            .map_err(|error| ToolError(format!("SaveState({error:?})")))?;
+        Ok(sink.0)
+    }
+
+    fn load_state(&mut self, state: Vec<u8>) -> Result<()> {
+        self.core
+            .get_mut()
+            .load_state(StateContext::File, StateSource::Bytes(&state))
+            .map_err(|error| ToolError(format!("LoadState({error:?})")))
+    }
+}
+
+fn words(out: &mut [u8], at: usize, code: &[u16]) {
+    for (i, word) in code.iter().enumerate() {
+        out[at + 2 * i..at + 2 * i + 2].copy_from_slice(&word.to_be_bytes());
+    }
+}
+
+fn synthetic_aes_session() -> NeoGeoSession {
+    let mut bios = vec![0; 0x2_0000];
+    bios[..8].copy_from_slice(&[0x00, 0x10, 0xf3, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    words(
+        &mut bios,
+        0x100,
+        &[
+            0x5279, 0x0010, 0x0004, // ADDQ.W #1,$100004.l
+            0x13fc, 0x0000, 0x003a, 0x0013, // MOVE.B #0,$3A0013.l (cartridge vectors)
+            0x4ef9, 0x0000, 0x0120, // JMP $000120.l
+        ],
+    );
+    let firmware = NeoFirmware::new(
+        NeoBoard::Aes,
+        bios.into_boxed_slice(),
+        None,
+        None,
+        vec![0; 0x1_0000].into_boxed_slice(),
+    )
+    .unwrap();
+
+    let mut p = vec![0; 0x10_0000];
+    p[0x100..0x107].copy_from_slice(b"NEO-GEO");
+    words(
+        &mut p,
+        0x120,
+        &[
+            0x46fc, 0x2700, // MOVE #$2700,SR
+            0x33fc, 0x0200, 0x003c, 0x0006, // MOVE.W #$0200,$3C0006.l (animation_speed = 2)
+            0x7000, // MOVEQ #0,D0
+            0x41f9, 0x0010, 0x0000, // LEA $100000.l,A0
+            0x5280, // loop ($134): ADDQ.L #1,D0
+            0x3080, // MOVE.W D0,(A0)
+            0x13c0, 0x0030, 0x0001, // MOVE.B D0,$300001.l (kick watchdog)
+            0x60f4, // BRA.S $134
+        ],
+    );
+    let mut z80 = vec![0; 0x1_0000];
+    z80[..4].copy_from_slice(&[0x3e, 0x00, 0x76, 0x18]);
+    let cart = Cartridge {
+        p: p.into_boxed_slice(),
+        s: vec![0; 0x2_0000].into_boxed_slice(),
+        m1: z80.into_boxed_slice(),
+        va: vec![0; 0x100].into_boxed_slice(),
+        vb: Some(vec![0; 0x100].into_boxed_slice()),
+        c: vec![0; 0x100].into_boxed_slice(),
+        ..Cartridge::default()
+    };
+    NeoGeoSession::boot(NeoBoard::Aes, firmware, Some(cart)).unwrap()
+}
+
+fn synthetic_ngcd_session() -> NgcdSession {
+    let mut system = vec![0; SYSTEM_ROM_LEN];
+    system[..8].copy_from_slice(&[0x00, 0x10, 0xd0, 0x00, 0x00, 0xc0, 0x01, 0x00]);
+    words(
+        &mut system,
+        0x100,
+        &[
+            0x46fc, 0x2700, // MOVE #$2700,SR
+            0x33fc, 0x0300, 0x003c, 0x0006, // MOVE.W #$0300,$3C0006.l (animation_speed = 3)
+            0x7000, // MOVEQ #0,D0
+            0x5280, // loop ($c0010e): ADDQ.L #1,D0
+            0x33c0, 0x0010, 0x0000, // MOVE.W D0,$100000.l
+            0x60f6, // BRA.S $c0010e
+        ],
+    );
+    let firmware =
+        NgcdFirmware::from_normalized(system.into(), vec![0; ZOOM_ROM_LEN].into()).unwrap();
+    let profile = NgcdProfile {
+        board: NgcdBoard::EarlyTop,
+        region: NgcdRegion::Japan,
+    };
+    NgcdSession::boot(profile, firmware, None, Box::default(), None).unwrap()
+}
+
+struct NeoOpener;
+
+impl Opener for NeoOpener {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        match request.system.as_deref() {
+            Some("neogeo") => Ok(Box::new(NeoMachine {
+                system: "Neo Geo",
+                core: RefCell::new(synthetic_aes_session()),
+                cut_of: NeoGeoSession::cut,
+                digests_of: NeoGeoSession::digests,
+            })),
+            Some("ngcd") => Ok(Box::new(NeoMachine {
+                system: "Neo Geo CD",
+                core: RefCell::new(synthetic_ngcd_session()),
+                cut_of: NgcdSession::cut,
+                digests_of: NgcdSession::digests,
+            })),
+            other => Err(ToolError(format!("Unexpected test system `{other:?}`."))),
+        }
+    }
+}
+
+fn open_neo_session(server: &mut Server, system: &str, name: &str) {
+    call(
+        server,
+        "session.open",
+        json!({"path": name, "system": system, "name": name}),
+    )
+    .unwrap();
+}
+
+#[test]
+fn mcp_neogeo_lspc_counters_readback_is_passive_and_preserves_mmio_refusal() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "neogeo", "aes");
+    open_neo_session(&mut server, "neogeo", "aes_ref");
+    open_neo_session(&mut server, "ngcd", "cd");
+
+    let initial = call(&mut server, "video.lspc", json!({"session": "aes"})).unwrap();
+    assert_eq!(
+        (
+            initial["animation"].as_u64(),
+            initial["animation_divider"].as_u64(),
+            initial["animation_speed"].as_u64(),
+        ),
+        (Some(0), Some(0), Some(0))
+    );
+
+    for (want_anim, want_div, want_speed) in [(1u64, 2u64, 2u64), (1, 1, 2), (1, 0, 2), (2, 2, 2)] {
+        let step_inspected = call(
+            &mut server,
+            "run.step_frames",
+            json!({"session": "aes", "frames": 1}),
+        )
+        .unwrap();
+        let step_ref = call(
+            &mut server,
+            "run.step_frames",
+            json!({"session": "aes_ref", "frames": 1}),
+        )
+        .unwrap();
+
+        let lspc = call(&mut server, "video.lspc", json!({"session": "aes"})).unwrap();
+        let again = call(&mut server, "video.lspc", json!({"session": "aes"})).unwrap();
+        let info = call(&mut server, "session.info", json!({"session": "aes"})).unwrap();
+        assert_eq!(lspc, again, "passive readback is idempotent");
+        assert_eq!(info["lspc"], lspc, "session.info mirrors video.lspc");
+        assert_eq!(lspc["animation"], want_anim);
+        assert_eq!(lspc["animation_divider"], want_div);
+        assert_eq!(lspc["animation_speed"], want_speed);
+        assert_eq!(lspc["substitution_disabled"], false);
+        assert_eq!(lspc["mode_read"].as_u64().unwrap() & 7, want_anim);
+
+        // cpu.read_memory MUST still refuse MMIO at 0x3c0006.
+        let mmio_err = call(
+            &mut server,
+            "cpu.read_memory",
+            json!({"session": "aes", "cpu": "m68k", "address": "0x3c0006", "length": 2}),
+        )
+        .unwrap_err();
+        assert!(
+            mmio_err.contains("0x3c0006") && mmio_err.contains("side effects"),
+            "unexpected MMIO error: {mmio_err}"
+        );
+        assert_eq!(step_inspected["digests"], step_ref["digests"]);
+    }
+
+    let regs_inspected = call(
+        &mut server,
+        "cpu.registers",
+        json!({"session": "aes", "cpu": "m68k"}),
+    )
+    .unwrap();
+    let regs_reference = call(
+        &mut server,
+        "cpu.registers",
+        json!({"session": "aes_ref", "cpu": "m68k"}),
+    )
+    .unwrap();
+    assert_eq!(
+        (&regs_inspected["d0"], &regs_inspected["pc"]),
+        (&regs_reference["d0"], &regs_reference["pc"])
+    );
+
+    // Neo Geo CD also exposes passive LSPC counters; non-Neo-Geo systems refuse it.
+    call(
+        &mut server,
+        "run.step_frames",
+        json!({"session": "cd", "frames": 1}),
+    )
+    .unwrap();
+    let cd = call(&mut server, "video.lspc", json!({"session": "cd"})).unwrap();
+    assert_eq!(
+        (
+            &cd["animation"],
+            &cd["animation_divider"],
+            &cd["animation_speed"]
+        ),
+        (&json!(1), &json!(3), &json!(3))
+    );
+
+    let mut fake = super::open();
+    assert!(call(&mut fake, "video.lspc", json!({})).is_err());
+    assert!(
+        call(&mut fake, "session.info", json!({}))
+            .unwrap()
+            .get("lspc")
+            .is_none()
+    );
+}
+
+#[test]
+fn mcp_neogeo_m68k_trace_stepped_execution_and_registers() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "neogeo", "aes");
+    open_neo_session(&mut server, "ngcd", "cd");
+
+    let enabled = call(
+        &mut server,
+        "trace.enable",
+        json!({"session": "aes", "cpu": "m68k", "length": 32, "registers": true}),
+    )
+    .unwrap();
+    assert_eq!(enabled, json!({"enabled": true, "length": 32}));
+
+    let stepped = call(
+        &mut server,
+        "run.step",
+        json!({"session": "aes", "cpu": "m68k", "mode": "instruction", "count": 13}),
+    )
+    .unwrap();
+    assert_eq!(stepped["completed"], true);
+
+    let trace = call(
+        &mut server,
+        "trace.get",
+        json!({"session": "aes", "cpu": "m68k", "limit": 32}),
+    )
+    .unwrap();
+    let entries = trace["entries"].as_array().unwrap();
+    // Each 68000 `StepUnit::Instruction` commits at `T + 1`, so the next
+    // instruction has already opened at `T` (13 retired + 1 opened = 14 entries).
+    assert_eq!(entries.len(), 14);
+    assert_eq!(trace["lines"].as_array().unwrap().len(), 14);
+    let pcs: Vec<u64> = entries.iter().map(|e| e["pc"].as_u64().unwrap()).collect();
+    assert_eq!(
+        pcs,
+        [
+            0xc0_0100, 0xc0_0106, 0xc0_010e, 0x120, 0x124, 0x12c, 0x12e, 0x134, 0x136, 0x138,
+            0x13e, 0x134, 0x136, 0x138,
+        ]
+    );
+    assert!(entries.windows(2).all(|pair| {
+        pair[0]["seq"].as_u64().unwrap() < pair[1]["seq"].as_u64().unwrap()
+            && pair[0]["masterClock"].as_u64().unwrap() < pair[1]["masterClock"].as_u64().unwrap()
+    }));
+    for entry in entries {
+        assert_eq!(entry["cpu"], "m68k");
+        assert_eq!(entry["masterClock"], entry["cycle"]);
+        assert!(entry["text"].is_string());
+        let regs = entry["registers"].as_object().unwrap();
+        for key in [
+            "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "a0", "a1", "a2", "a3", "a4", "a5",
+            "a6", "a7", "sr",
+        ] {
+            assert!(regs.contains_key(key), "missing register {key}");
+        }
+    }
+    assert_eq!(entries[7]["registers"]["d0"], 0);
+    assert_eq!(entries[7]["registers"]["a0"], 0x10_0000);
+    assert_eq!(entries[7]["registers"]["a7"], 0x10_f300);
+    assert_eq!(
+        entries[7]["registers"]["sr"].as_u64().unwrap() & 0x2700,
+        0x2700
+    );
+    assert_eq!(entries[8]["registers"]["d0"], 1);
+    assert_eq!(entries[12]["registers"]["d0"], 2);
+
+    // Neo Geo CD shares the same m68k trace + registers path over MCP.
+    call(
+        &mut server,
+        "trace.enable",
+        json!({"session": "cd", "cpu": "m68k", "length": 16, "registers": true}),
+    )
+    .unwrap();
+    call(
+        &mut server,
+        "run.step",
+        json!({"session": "cd", "cpu": "m68k", "mode": "instruction", "count": 5}),
+    )
+    .unwrap();
+    let cd_trace = call(
+        &mut server,
+        "trace.get",
+        json!({"session": "cd", "cpu": "m68k", "limit": 16}),
+    )
+    .unwrap();
+    let cd_entries = cd_trace["entries"].as_array().unwrap();
+    assert_eq!(cd_entries.len(), 6);
+    assert_eq!(cd_entries[3]["pc"], 0xc0_010e);
+    assert_eq!(cd_entries[3]["registers"]["d0"], 0);
+    assert_eq!(cd_entries[4]["pc"], 0xc0_0110);
+    assert_eq!(cd_entries[4]["registers"]["d0"], 1);
+    assert_eq!(cd_entries[5]["pc"], 0xc0_0116);
+    assert_eq!(cd_entries[5]["registers"]["d0"], 1);
+}
+
+#[test]
+fn mcp_neogeo_m68k_trace_wrap_disable_and_deterministic_parity() {
+    let mut server = Server::new(Box::new(NeoOpener));
+    open_neo_session(&mut server, "neogeo", "traced");
+    open_neo_session(&mut server, "neogeo", "plain");
+
+    // 1. Ring-buffer wrap with registers: false on frame 1.
+    call(
+        &mut server,
+        "trace.enable",
+        json!({"session": "traced", "cpu": "m68k", "length": 8, "registers": false}),
+    )
+    .unwrap();
+    let traced_first = call(
+        &mut server,
+        "run.step_frames",
+        json!({"session": "traced", "frames": 1}),
+    )
+    .unwrap();
+    let plain_first = call(
+        &mut server,
+        "run.step_frames",
+        json!({"session": "plain", "frames": 1}),
+    )
+    .unwrap();
+    assert_eq!(traced_first["digests"], plain_first["digests"]);
+
+    let wrapped = call(
+        &mut server,
+        "trace.get",
+        json!({"session": "traced", "cpu": "m68k", "limit": 8}),
+    )
+    .unwrap();
+    let entries = wrapped["entries"].as_array().unwrap();
+    assert_eq!(wrapped["returned"], 8);
+    assert_eq!(wrapped["retained"], 8);
+    let total = wrapped["total_recorded"].as_u64().unwrap();
+    assert!(total > 8);
+    assert_eq!(wrapped["dropped"], total - 8);
+    assert!(entries.iter().all(|e| e["registers"] == Value::Null));
+    assert!(entries.windows(2).all(|pair| {
+        pair[0]["seq"].as_u64().unwrap() + 1 == pair[1]["seq"].as_u64().unwrap()
+            && pair[0]["masterClock"].as_u64().unwrap() < pair[1]["masterClock"].as_u64().unwrap()
+    }));
+
+    // 2. Deterministic parity with registers: true on frame 2, then trace.disable.
+    call(
+        &mut server,
+        "trace.enable",
+        json!({"session": "traced", "cpu": "m68k", "length": 16, "registers": true}),
+    )
+    .unwrap();
+    let traced_second = call(
+        &mut server,
+        "run.step_frames",
+        json!({"session": "traced", "frames": 1}),
+    )
+    .unwrap();
+    let plain_second = call(
+        &mut server,
+        "run.step_frames",
+        json!({"session": "plain", "frames": 1}),
+    )
+    .unwrap();
+    assert_eq!(traced_second["digests"], plain_second["digests"]);
+    assert_eq!(
+        traced_second["status"]["masterClock"],
+        plain_second["status"]["masterClock"]
+    );
+
+    let with_regs = call(
+        &mut server,
+        "trace.get",
+        json!({"session": "traced", "cpu": "m68k", "limit": 16}),
+    )
+    .unwrap();
+    assert_eq!(with_regs["entries"].as_array().unwrap().len(), 16);
+    assert!(
+        with_regs["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["registers"].is_object())
+    );
+
+    call(&mut server, "trace.disable", json!({"session": "traced"})).unwrap();
+    assert!(
+        call(&mut server, "trace.get", json!({"session": "traced"}))
+            .unwrap_err()
+            .contains("trace.enable")
+    );
+
+    let regs_traced = call(
+        &mut server,
+        "cpu.registers",
+        json!({"session": "traced", "cpu": "m68k"}),
+    )
+    .unwrap();
+    let regs_plain = call(
+        &mut server,
+        "cpu.registers",
+        json!({"session": "plain", "cpu": "m68k"}),
+    )
+    .unwrap();
+    assert_eq!(
+        (&regs_traced["d0"], &regs_traced["pc"]),
+        (&regs_plain["d0"], &regs_plain["pc"])
+    );
+}
