@@ -64,7 +64,7 @@ use crate::disk::DiskScalars;
 use crate::machine::Machine;
 use crate::step::State as Steps;
 use crate::video::{Given, LINES};
-use crate::{BEHAVIOUR_EPOCH, CAR_BEHAVIOUR_EPOCH, Model, RamSize};
+use crate::{BEHAVIOUR_EPOCH, CAR_BEHAVIOUR_EPOCH, Enhancements, Model, RamSize};
 
 const BOARD_CHUNK: [u8; 4] = *b"MTBD";
 const CAR_CHUNK: [u8; 4] = *b"MTCB";
@@ -120,6 +120,7 @@ pub struct Parameters {
     model: Model,
     ram: RamSize,
     pub(crate) power: PowerOn,
+    pub(crate) enhancements: Enhancements,
     tables: u64,
     fingerprint: [u8; 16],
 }
@@ -136,12 +137,17 @@ impl Parameters {
             }
         });
         let power = launch.power;
+        let enhancements = launch.enhancements;
         let tables = TABLE.fingerprint();
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
         hash.update(wiring(model, launch.ram));
         if model == Model::Car {
             hash.update(model.id().as_bytes());
+        }
+        if !enhancements.is_stock() {
+            hash.update(b"enhancements");
+            hash.update(enhancements.identity_bytes());
         }
         hash.update(tables.to_be_bytes());
         hash.update(MartyTimebase::REVISION.to_be_bytes());
@@ -160,6 +166,7 @@ impl Parameters {
             model,
             ram: launch.ram,
             power,
+            enhancements,
             tables,
             fingerprint,
         }
@@ -178,32 +185,51 @@ impl Parameters {
 
     /// Passes the launch identity to the state file codec.
     pub fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
-        let fields = [
+        let timebase = MartyTimebase::REVISION.to_be_bytes();
+        let tables = self.tables.to_be_bytes();
+        let enhancements = self.enhancements.identity_bytes();
+        let mut fields = [
             IdentityField {
                 name: "composition",
                 bytes: wiring(self.model, self.ram),
             },
             IdentityField {
                 name: "timebase revision",
-                bytes: &MartyTimebase::REVISION.to_be_bytes(),
+                bytes: &timebase,
             },
             IdentityField {
                 name: "Exact table",
-                bytes: &self.tables.to_be_bytes(),
+                bytes: &tables,
             },
             IdentityField {
-                name: "board model",
-                bytes: self.model.id().as_bytes(),
+                name: "",
+                bytes: &[],
+            },
+            IdentityField {
+                name: "",
+                bytes: &[],
             },
         ];
+        let mut len = 3;
+        if self.model == Model::Car {
+            fields[len] = IdentityField {
+                name: "board model",
+                bytes: self.model.id().as_bytes(),
+            };
+            len += 1;
+        }
+        if !self.enhancements.is_stock() {
+            fields[len] = IdentityField {
+                name: "enhancements",
+                bytes: &enhancements,
+            };
+            len += 1;
+        }
         f(&Identity {
             major: 0,
             release: u32::from(epoch(self.model)),
             power: self.power,
-            fields: match self.model {
-                Model::Console => &fields[..3],
-                Model::Car => &fields,
-            },
+            fields: &fields[..len],
             manifest: &self.images,
         })
     }
@@ -547,13 +573,17 @@ impl Stateful for Machine {
         s.board.bus.validate(now, params.ram)?;
         require(s.cpu.valid())?;
         s.steps.validate::<Cpu>()?;
-        require(s.steps.fits::<Cpu>(reached))?;
+        require(
+            s.steps
+                .fits_clock(reached, params.enhancements.cpu_clock.period()),
+        )?;
         require(s.interrupts.valid())?;
         s.timers.channels.validate(now)?;
         s.timers.interval.validate(now)?;
         require(s.dma.valid())?;
         s.video.validate(now)?;
-        s.sprites.validate(now)?;
+        s.sprites
+            .validate_with_limit(now, params.enhancements.sprite_limit_off)?;
         Mixer::validate(&[s.volume0, s.volume1], &s.sound.mixer, now)?;
         Fm::validate(&s.opn2, &s.sound.fm, now)?;
         s.pcm.validate(now)?;

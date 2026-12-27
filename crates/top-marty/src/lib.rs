@@ -40,6 +40,7 @@
 //! | [`sound`] | interrupt line that the two sound chips share |
 //! | [`video`] | television field generator, display controller, pixels of a layer, output control and palettes, access to video memory |
 //! | [`firmware`] | parts, packagings, a manifest per model |
+//! | [`enhance`] | opt-in enhancements: sprite limit off, faster CD, higher processor clock |
 //!
 //! # Behaviour and quirks
 //!
@@ -766,6 +767,8 @@
 
 extern crate alloc;
 
+pub use enhance::{CdSpeed, CpuClock, Enhancements};
+
 /// Tag of the machine in a state file (ADR-0055, section 3).
 pub const MACHINE_TAG: [u8; 4] = *b"MRTY";
 
@@ -800,6 +803,7 @@ pub mod card;
 pub mod cd;
 pub mod clock;
 pub mod dma;
+pub mod enhance;
 pub mod firmware;
 pub mod floppy;
 pub mod fm;

@@ -9,7 +9,7 @@
 
 use top_state::{Pod, StateError};
 
-use crate::clock::CPU;
+use crate::clock::{CPU, MICROSECOND};
 use crate::map::{Location, RamSize, Region};
 
 /// Clocks of a bus cycle without waits.
@@ -106,6 +106,20 @@ impl Bus {
     /// A cycle of the processor starts at a tick. Returns the clocks that the
     /// board adds.
     pub fn cycle(&mut self, place: Place, word: bool, write: bool, now: u64) -> u32 {
+        self.cycle_with_clock(place, word, write, now, CPU)
+    }
+
+    /// Like [`Self::cycle`], using `cpu_clock` grid ticks per processor clock
+    /// cycle. The 1 µs wait port (`006Ch`) and DRAM refresh stay on real board
+    /// time.
+    pub fn cycle_with_clock(
+        &mut self,
+        place: Place,
+        word: bool,
+        write: bool,
+        now: u64,
+        cpu_clock: u64,
+    ) -> u32 {
         // An idle bus, and the DMA controller, end a run of cycles.
         let behind = now == self.end;
         let mut refresh = 0;
@@ -117,27 +131,27 @@ impl Bus {
                     next = address + 1 + u32::from(word);
                 }
                 if region == Region::MainRam {
-                    refresh = self.refresh(now);
+                    refresh = self.refresh(now, cpu_clock);
                     stored = write;
                     self.main_memory(offset >> ROW_BITS, write, behind)
                 } else {
                     memory_wait(region, word, write, follows)
                 }
             }
-            Place::Port(port) => port_wait(port, write),
+            Place::Port(port) => port_wait_for(port, write, cpu_clock),
             Place::Acknowledge => ACKNOWLEDGE_WAIT,
         };
         (self.next, self.wrote) = (next, stored);
         let wait = wait + u32::from(self.rest);
         self.rest = wait as u8;
         let wait = refresh + (wait >> 8);
-        self.end = now + (CYCLE + u64::from(wait)) * CPU;
+        self.end = now + (CYCLE + u64::from(wait)) * cpu_clock;
         wait
     }
 
     /// Clocks until the end of a refresh that has the bus at `now`. A refresh
     /// closes the row.
-    fn refresh(&mut self, now: u64) -> u32 {
+    fn refresh(&mut self, now: u64, cpu_clock: u64) -> u32 {
         let refreshes = now / REFRESH_PERIOD;
         if refreshes == self.refreshes {
             return 0;
@@ -145,7 +159,7 @@ impl Bus {
         self.refreshes = refreshes;
         self.row = NONE;
         let end = refreshes * REFRESH_PERIOD + REFRESH;
-        end.saturating_sub(now).div_ceil(CPU) as u32
+        end.saturating_sub(now).div_ceil(cpu_clock) as u32
     }
 
     /// Wait of a cycle in a row of main memory.
@@ -212,8 +226,14 @@ impl Bus {
     /// if it keeps the bus.
     #[must_use]
     pub fn free_from(&self, now: u64) -> Option<u64> {
-        let clocks = self.free.saturating_sub(now).div_ceil(CPU);
-        (!self.kept).then(|| now + clocks * CPU)
+        self.free_from_clock(now, CPU)
+    }
+
+    /// Like [`Self::free_from`], aligned to `cpu_clock` grid ticks per clock.
+    #[must_use]
+    pub fn free_from_clock(&self, now: u64, cpu_clock: u64) -> Option<u64> {
+        let clocks = self.free.saturating_sub(now).div_ceil(cpu_clock);
+        (!self.kept).then(|| now + clocks * cpu_clock)
     }
 
     /// Check a loaded state against the time and fitted RAM of its machine.
@@ -268,10 +288,13 @@ const fn memory_wait(region: Region, word: bool, write: bool, follows: bool) -> 
 }
 
 /// Wait of a cycle at a port.
-const fn port_wait(port: u16, write: bool) -> u32 {
+const fn port_wait_for(port: u16, write: bool, cpu_clock: u64) -> u32 {
     let (read, written) = match port {
         // A write lasts 1 µs, with the two clocks of the cycle.
-        0x006c => (1649, 14 << 8),
+        0x006c => (
+            1649,
+            ((MICROSECOND / cpu_clock).saturating_sub(CYCLE) as u32) << 8,
+        ),
         0x0060 => (1649 + 748, 1308 + 748),
         0x0200..=0x020f | 0x04d0..=0x04d7 | 0x0600..=0x0605 => (1649, 1308 - 212),
         0x0448..=0x044b => (1649, 1308 + 1029),

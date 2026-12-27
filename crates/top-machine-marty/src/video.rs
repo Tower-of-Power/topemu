@@ -111,6 +111,8 @@ pub struct Video {
     pub planes: Planes,
     pub mask: WriteMask,
     pub sprites: Sprites,
+    /// Opt-in enhancement lifting sprite-RAM-time limits and contention.
+    pub sprite_limit_off: bool,
     /// The first place of the running field that is not made.
     pub drawn: Scan,
     /// The last television line that the running field gave.
@@ -122,7 +124,7 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn new(power: PowerOn) -> Self {
+    pub fn new(power: PowerOn, sprite_limit_off: bool) -> Self {
         let mut vram = MemBlock::new(VRAM, MemClass::Volatile, VRAM_SIZE);
         power_on_fill(&mut vram, power);
         Self {
@@ -132,6 +134,7 @@ impl Video {
             planes: Planes::default(),
             mask: WriteMask::default(),
             sprites: Sprites::POWER_ON,
+            sprite_limit_off,
             drawn: TOP,
             given: Given::NONE,
             line_end: None,
@@ -179,9 +182,10 @@ impl Video {
 
     fn run_sprites(&mut self, now: u64, ram: &[u8]) {
         let (crtc, formats) = (&self.crtc, self.output.formats());
-        self.sprites.advance(now, ram, &mut self.vram, |time| {
-            crtc.next_fetch(time, formats)
-        });
+        self.sprites
+            .advance_with_limit(now, ram, &mut self.vram, self.sprite_limit_off, |time| {
+                crtc.next_fetch(time, formats)
+            });
     }
 
     /// Find the next end of a line after `now`.

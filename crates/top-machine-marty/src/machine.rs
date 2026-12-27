@@ -66,9 +66,10 @@ impl Machine {
     /// # Errors
     /// Returns the board's error for unsupported hardware or media.
     pub fn new(launch: Launch) -> Result<Self, top_state::StateError> {
+        let clock = launch.enhancements.cpu_clock.period();
         Ok(Self {
             params: Parameters::new(&launch),
-            steps: Steps::new(Cpu::reset(), 0, RECORD),
+            steps: Steps::with_clock(Cpu::reset(), 0, clock, RECORD),
             board: Board::new(launch)?,
             reached: 0,
         })
@@ -78,6 +79,12 @@ impl Machine {
     #[must_use]
     pub const fn model(&self) -> crate::Model {
         self.board.model()
+    }
+
+    /// The opt-in enhancements selected at launch.
+    #[must_use]
+    pub const fn enhancements(&self) -> crate::Enhancements {
+        self.board.enhancements()
     }
 
     /// Run until just before a tick. Does nothing if an earlier run went as far.
@@ -205,6 +212,7 @@ impl Machine {
             floppy,
             units: pads.units,
             power: self.params.power,
+            enhancements: self.params.enhancements,
         })
     }
 

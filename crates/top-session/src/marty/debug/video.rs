@@ -155,12 +155,14 @@ fn engine(video: &VideoPeek<'_>) -> MartySpriteEngineView {
         index: sprites.read(0x0450),
         registers: sprites.registers(),
         work_half: sprites.status() & 1 != 0,
-        transfer: sprites.transfer().map(|t| MartySpriteTransferView {
-            first: t.first,
-            elapsed: t.elapsed,
-            held: t.held,
-            entry: t.entry.map(|(index, words)| entry(index, words)),
-        }),
+        transfer: sprites
+            .transfer_with_limit(video.sprite_limit_off)
+            .map(|t| MartySpriteTransferView {
+                first: t.first,
+                elapsed: t.elapsed,
+                held: t.held,
+                entry: t.entry.map(|(index, words)| entry(index, words)),
+            }),
     }
 }
 

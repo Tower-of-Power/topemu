@@ -51,6 +51,7 @@ pub struct VideoPeek<'a> {
     pub mask: &'a access::WriteMask,
     pub planes: &'a Planes,
     pub sprites: &'a Sprites,
+    pub sprite_limit_off: bool,
 }
 
 /// Sound devices at the last board tick, including channels hidden by
@@ -294,6 +295,7 @@ impl Machine {
             mask: &video.mask,
             planes: &video.planes,
             sprites: &video.sprites,
+            sprite_limit_off: video.sprite_limit_off,
         }
     }
 

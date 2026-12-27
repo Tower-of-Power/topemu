@@ -158,6 +158,23 @@ impl MartySession {
             })
             .map_err(|_| EventError::Refused)
     }
+
+    pub(super) fn apply_port_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        let current = self.device(port).ok_or(ControlError::Invalid)?;
+        if device == current {
+            return Ok(());
+        }
+        let next = match device {
+            EMPTY => Unit::Empty,
+            PAD => Unit::Console(Buttons::NONE),
+            SIX_BUTTON => Unit::SixButton(Buttons::NONE),
+            MOUSE => Unit::Mouse(Mouse::IDLE),
+            _ => return Err(ControlError::Invalid),
+        };
+        self.system
+            .marty_change_unit(port as usize, |unit| *unit = next)
+            .map_err(|_| ControlError::Refused)
+    }
 }
 
 impl PortSet for MartySession {
@@ -175,20 +192,8 @@ impl PortSet for MartySession {
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        let current = self.device(port).ok_or(ControlError::Invalid)?;
-        if device == current {
-            return Ok(());
-        }
-        let next = match device {
-            EMPTY => Unit::Empty,
-            PAD => Unit::Console(Buttons::NONE),
-            SIX_BUTTON => Unit::SixButton(Buttons::NONE),
-            MOUSE => Unit::Mouse(Mouse::IDLE),
-            _ => return Err(ControlError::Invalid),
-        };
-        self.system
-            .marty_change_unit(port as usize, |unit| *unit = next)
-            .map_err(|_| ControlError::Refused)
+        crate::verify::check_live_port(self.gate.active_claim())?;
+        self.apply_port_device(port, device)
     }
 
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {

@@ -231,3 +231,42 @@ fn impossible_states_are_refused() {
         );
     }
 }
+
+#[test]
+fn higher_cpu_clock_scales_cycles_and_preserves_one_microsecond_wait_port() {
+    use crate::enhance::CpuClock;
+
+    for clock in CpuClock::ALL {
+        let period = clock.period();
+        let mut bus = Bus::POWER_ON;
+        // Normal ROM read scales proportionally to the CPU clock period.
+        let rom_wait = bus.cycle_with_clock(at(Region::SystemRom, 0), true, false, FAR, period);
+        assert_eq!(bus.end - FAR, (CYCLE + u64::from(rom_wait)) * period);
+        if clock == CpuClock::X1 {
+            let mut stock = Bus::POWER_ON;
+            assert_eq!(
+                stock.cycle(at(Region::SystemRom, 0), true, false, FAR),
+                rom_wait
+            );
+            assert_eq!(stock.end, bus.end);
+        }
+
+        // Port 006Ch write stays at exact 1 µs (MICROSECOND) regardless of CPU multiplier.
+        let mut wait_bus = Bus::POWER_ON;
+        let port_wait = wait_bus.cycle_with_clock(Place::Port(0x006c), false, true, FAR, period);
+        assert_eq!(
+            wait_bus.end - FAR,
+            MICROSECOND,
+            "{clock:?} wait_clocks={port_wait}"
+        );
+
+        // DMA free_from_clock aligns to exact multiples of the CPU clock period.
+        let mut dma_bus = Bus::POWER_ON;
+        dma_bus.set_request(true, FAR);
+        dma_bus.unit(FAR, false);
+        let granted = dma_bus.free_from_clock(FAR + period, period).unwrap();
+        assert_eq!((granted - (FAR + period)) % period, 0);
+        assert!(granted >= FAR + DMA_CYCLE);
+        assert!(granted - (FAR + DMA_CYCLE) < period);
+    }
+}

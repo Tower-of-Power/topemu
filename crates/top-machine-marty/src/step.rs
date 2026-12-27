@@ -349,12 +349,19 @@ impl State {
     /// processor is at the target, or it rests until its first clock behind it.
     #[must_use]
     pub const fn fits<P: Processor>(&self, target: u64) -> bool {
+        self.fits_clock(target, P::CLOCK)
+    }
+
+    /// Like [`Self::fits`], checking alignment against an explicit `clock`
+    /// period in grid ticks.
+    #[must_use]
+    pub const fn fits_clock(&self, target: u64, clock: u64) -> bool {
         let boundary = self.boundary;
-        self.start % P::CLOCK == 0
+        self.start % clock == 0
             && if self.open {
                 boundary < target
             } else {
-                boundary >= target && boundary - target < P::CLOCK
+                boundary >= target && boundary - target < clock
             }
     }
 }
@@ -372,6 +379,8 @@ pub enum Progress<E> {
 pub struct Steps<P> {
     processor: P,
     state: State,
+    /// Grid ticks per processor clock cycle (stock `P::CLOCK` by default).
+    clock: u64,
     /// The record between two runs.
     record: MemBlock,
     /// The record during a run.
@@ -386,10 +395,22 @@ impl<P: Processor> Steps<P> {
     /// block of the record.
     #[must_use]
     pub fn new(processor: P, tick: u64, record: MemId) -> Self {
+        Self::with_clock(processor, tick, P::CLOCK, record)
+    }
+
+    /// Like [`Self::new`], with an explicit processor clock period in grid
+    /// ticks.
+    ///
+    /// # Panics
+    /// Panics if `clock` is zero.
+    #[must_use]
+    pub fn with_clock(processor: P, tick: u64, clock: u64, record: MemId) -> Self {
         const { assert!(P::LONGEST_STEP <= u16::MAX as usize) }
+        assert!(clock != 0, "processor clock period must be non-zero");
         Self {
             processor,
             state: State::at(tick),
+            clock,
             record: MemBlock::new(record, MemClass::Volatile, Self::RECORD_SIZE),
             calls: Vec::with_capacity(P::LONGEST_STEP),
         }
@@ -457,7 +478,7 @@ impl<P: Processor> Steps<P> {
             recorded,
             capacity: P::LONGEST_STEP,
             start: self.state.start,
-            clock: P::CLOCK,
+            clock: self.clock,
             from,
             target,
             last: self.state.boundary,
@@ -470,7 +491,7 @@ impl<P: Processor> Steps<P> {
         if stop.is_none() && repeated < recorded {
             stop = Some(Stop::Defect(Defect::Mismatch));
         }
-        let end = position(self.state.start, clocks, P::CLOCK);
+        let end = position(self.state.start, clocks, self.clock);
         if stop.is_none() && end <= target {
             self.processor = processor;
             self.forget();
@@ -493,10 +514,10 @@ impl<P: Processor> Steps<P> {
         if self.state.open || tick <= self.state.start {
             return;
         }
-        let clocks = (tick - self.state.start).div_ceil(P::CLOCK);
+        let clocks = (tick - self.state.start).div_ceil(self.clock);
         self.processor
             .rest(u32::try_from(clocks).unwrap_or(u32::MAX));
-        let time = clocks.saturating_mul(P::CLOCK);
+        let time = clocks.saturating_mul(self.clock);
         self.state.start = self.state.start.saturating_add(time);
         self.state.boundary = self.state.boundary.max(self.state.start);
     }

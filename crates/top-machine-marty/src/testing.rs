@@ -134,6 +134,7 @@ pub fn launch_model(model: crate::Model, pieces: &[(usize, &Code)]) -> Launch {
         floppy: None,
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
         power: ZEROS,
+        enhancements: crate::Enhancements::STOCK,
     }
 }
 

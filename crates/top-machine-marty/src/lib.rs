@@ -98,7 +98,7 @@ pub use top_i386::{
     disassemble, regs as cpu_regs, translate::PeekTranslation,
 };
 pub use top_marty::{
-    MACHINE_TAG, Model,
+    CdSpeed, CpuClock, Enhancements, MACHINE_TAG, Model,
     firmware::{CAR, CONSOLE, Firmware, Part},
     map::{BACKUP_RAM_SIZE, MAIN_RAM_SIZE, RamSize, SETTINGS_RAM_SIZE},
     memory::{Battery, Roms},

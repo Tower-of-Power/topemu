@@ -152,6 +152,14 @@ impl MartyDebugger {
         !self.rules.is_empty() || self.pending_step.is_some() || self.deferred_hit.is_some()
     }
 
+    pub(super) fn clear_all(&mut self) {
+        self.clear_rules();
+        self.pending_step = None;
+        self.skip_first_exec_bp = false;
+        self.deferred_hit = None;
+        self.last_hit = None;
+    }
+
     /// Deliver a watchpoint hit captured during a preceding `park_stop`, if any.
     pub(super) fn take_deferred_hit(
         &mut self,
@@ -871,6 +879,9 @@ impl MartyProbeExt for MartySession {
         kind: MartyBreakpointKind,
         len: u8,
     ) -> Result<RuleId, DebugError> {
+        if self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         let len = valid_watch_len(kind, len)?;
         let target = match address {
             MartyAddress::Segmented { selector, offset } => {
@@ -887,6 +898,9 @@ impl MartyProbeExt for MartySession {
         port: u16,
         kind: MartyBreakpointKind,
     ) -> Result<RuleId, DebugError> {
+        if self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         if kind == MartyBreakpointKind::Execute {
             return Err(DebugError::InvalidTarget);
         }
@@ -1168,6 +1182,9 @@ impl Probe for MartySession {
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        if self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         check_cpu(rule.source)?;
         match rule.selector {
             RuleSelector::Instruction { pc } => self.marty_add_breakpoint(
@@ -1234,6 +1251,9 @@ impl Probe for MartySession {
     }
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        if self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
         match unit {
             StepUnit::Instruction { master } => {
                 check_cpu(master)?;
