@@ -8,6 +8,7 @@ extern crate alloc;
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 pub mod achievements;
+pub mod aux;
 mod av;
 pub mod clock;
 pub mod controls;
@@ -25,6 +26,10 @@ pub mod saves;
 pub mod wire;
 
 pub use achievements::{AchievementConsole, AchievementMemory};
+pub use aux::{
+    AuxAudioSink, AuxCorner, AuxDeclarationError, AuxPicture, AuxPlacement, AuxSide,
+    AuxSurfaceInfo, AuxTap, AuxView,
+};
 pub use av::*;
 pub use controls::{DeviceControls, DeviceInput};
 pub use debug::*;
@@ -171,6 +176,11 @@ pub trait CoreSession {
     }
     fn probe(&mut self) -> Option<&mut dyn Probe>;
     fn layers(&mut self) -> Option<&mut dyn LayerTap>;
+    /// Docked parts that own their own auxiliary screen and/or speaker
+    /// (ADR-0078). Sessions without such parts return `None`.
+    fn aux(&mut self) -> Option<&mut dyn AuxTap> {
+        None
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
