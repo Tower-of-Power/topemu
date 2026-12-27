@@ -197,7 +197,7 @@ pub struct ClockOutput {
 }
 
 /// Motorola MC6847 non-interlaced NTSC Video Display Generator state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Mc6847 {
     line: u16,
     dot: u16,
@@ -254,6 +254,9 @@ impl Mc6847 {
     }
 
     /// Resets the VDG deterministically to power-on state.
+    ///
+    /// This also clears stored external inputs (`pins` and `ms_low`), so a
+    /// family board must reapply any strapped or latched pin levels afterward.
     pub fn reset(&mut self) {
         *self = Self::power_on();
     }
@@ -418,6 +421,11 @@ impl Mc6847 {
     }
 
     /// Advances the VDG by one full colour clock (`CLK` period = 2 dots).
+    ///
+    /// Normally called when [`Self::dot`] is even (aligned to a `CLK` edge);
+    /// if called on an odd dot, the two stepped dots span adjacent colour
+    /// clocks (and across a line boundary at dot 455) while preserving every
+    /// edge flag from both dots.
     pub fn step_clock(&mut self, bus: &mut impl VideoBus, rom: &impl CharacterRom) -> ClockOutput {
         let d0 = self.step_dot(bus, rom);
         let d1 = self.step_dot(bus, rom);
@@ -434,8 +442,10 @@ impl Mc6847 {
         }
     }
 
-    /// Steps one complete scanline (`456` dots), writing each emitted dot into
-    /// `out[dot]`, and returns the scanline index of the first stepped dot.
+    /// Steps `456` dots (one scanline duration), writing each emitted dot into
+    /// `out[step.dot]`, and returns the scanline index of the first stepped dot.
+    ///
+    /// For a single unsplit scanline, call with [`Self::dot`] == `0`.
     pub fn render_scanline(
         &mut self,
         bus: &mut impl VideoBus,
@@ -450,8 +460,10 @@ impl Mc6847 {
         first_line
     }
 
-    /// Steps one complete 262-line NTSC field (`119,472` dots), filling every
+    /// Steps `119,472` dots (one 262-line NTSC field duration), filling every
     /// `(line, dot)` slot in `out` including borders and blanking.
+    ///
+    /// For a single unsplit field, call with `(line, dot) == (0, 0)`.
     pub fn render_field(
         &mut self,
         bus: &mut impl VideoBus,
@@ -464,9 +476,11 @@ impl Mc6847 {
         }
     }
 
-    /// Steps one complete 262-line NTSC field (`119,472` dots) and writes the
+    /// Steps `119,472` dots (one 262-line NTSC field duration) and writes the
     /// canonical 372 × 243 visible aperture (left/right/top/bottom borders
     /// around the 256 × 192 active area) into `out`.
+    ///
+    /// For a single unsplit field, call with `(line, dot) == (0, 0)`.
     pub fn render_visible_field(
         &mut self,
         bus: &mut impl VideoBus,

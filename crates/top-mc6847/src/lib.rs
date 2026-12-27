@@ -3,7 +3,8 @@
 //!
 //! # Used in
 //!
-//! - Gakken Compact Vision TV Boy (MC6847P, non-interlaced NTSC; single-source \[2]).
+//! - Gakken Compact Vision TV Boy (MC6847P, non-interlaced NTSC; VDG type
+//!   official \[1] p. 1, board fit single-source \[2]).
 //! - Reuse candidates sharing the base VDG silicon: TRS-80 Color Computer 1/2,
 //!   Dragon 32/64, Acorn Atom, `VTech` Laser 200, TRS-80 MC-10 and Matra Alice
 //!   (single-source \[5]). Console-specific address masking, latch wiring,
@@ -72,78 +73,94 @@
 //!
 //! 1. **NTSC horizontal raster (228 vs 227.5 clocks).** Motorola's data sheet
 //!    lists 227.5 nominal colour periods per line (128 active, 42 horizontal
-//!    blanking, `~HS` width 16.5 clocks) \[1] Figs. 8, 10, 13–14. Computer
-//!    and TV Boy timing evidence uses 228 integer colour clocks (456 dots) per
-//!    line: 18 back porch, 29 left border (58 dots), 128 active (256 dots),
-//!    29 right border (58 dots), 8 front porch and 16 `~HS` low (final 16 of
-//!    228 clocks measured from `~HS` rise), giving 42 clocks (84 dots) of
-//!    horizontal blanking and a 372-dot visible line (single-source \[2]\[3],
-//!    TV Boy Q6).
+//!    blanking, `~HS` width 16.5 clocks) (official \[1] Figs. 8, 10, 13–14).
+//!    Computer and TV Boy timing evidence uses 228 integer colour clocks (456
+//!    dots) per line: 18 back porch, 29 left border (58 dots), 128 active
+//!    (256 dots), 29 right border (58 dots), 8 front porch and 16 `~HS` low
+//!    (final 16 of 228 clocks measured from `~HS` rise), giving 42 clocks
+//!    (84 dots) of horizontal blanking and a 372-dot visible line
+//!    (single-source \[2]\[3], TV Boy Q6).
 //! 2. **NTSC vertical raster (262 lines, 243 visible).** Counting from the
 //!    first top border line: 25 top border, 192 active picture, 26 bottom
 //!    border, 6 vertical retrace and 13 vertical blanking lines = 262 lines
-//!    per non-interlaced field \[1] Fig. 13, \[3]. The visible sum is 243
-//!    lines (even though Figure 13 also prints 242), placing the 256 × 192
-//!    active area at `(58, 25)` inside the 372 × 243 visible aperture \[2]\[3].
+//!    per non-interlaced field (official \[1] Fig. 13; visible 243-line sum
+//!    single-source \[3] where Figure 13 also prints 242). This places the
+//!    256 × 192 active area at `(58, 25)` inside the 372 × 243 visible
+//!    aperture (single-source \[2]\[3]).
 //! 3. **Field Sync (`~FS`) and Row Preset (`~RP`).** `~FS` asserts low at the
 //!    end of the 192nd active line (entering bottom border line 217) and stays
 //!    low for 32 lines (26 bottom border + 6 retrace, lines 217..249),
-//!    providing a fetch-free window for CPU RAM access \[1] pp. 8, 13, 22,
-//!    Fig. 13. `~RP` pulses low during horizontal sync after the last scanline
-//!    of each 12-line character/semigraphics row to reset an external 4-bit row
-//!    counter, and stays high in graphics modes \[1].
+//!    providing a fetch-free window for CPU RAM access (official \[1] pp. 8,
+//!    13, 22, Fig. 13; exact sub-line edge alignment is part of TV Boy Q6).
+//!    `~RP` pulses low during horizontal sync after the last scanline of each
+//!    12-line character/semigraphics row to reset an external 4-bit row
+//!    counter, and stays high in graphics modes (official \[1] pp. 5, 20).
 //! 4. **Fetch lead and row reloading.** Each display byte spans 4 colour
 //!    clocks (8 dots) in 32-byte/row modes (`AI`, `AE`, `SG4`, `SG6`, `CG2`,
 //!    `CG3`, `CG6`, `RG6`) or 8 colour clocks (16 dots) in 16-byte/row modes
 //!    (`CG1`, `RG1`, `RG2`, `RG3`). The first byte of each active line is
 //!    fetched one such interval ahead of the active window, and each
-//!    subsequent byte is fetched one interval ahead of its display slot \[1]
-//!    Figs. 6, 21–22. For repeated scanlines within a row, the 13-bit address
-//!    counter reloads to the row start so mid-row RAM writes appear on
-//!    subsequent scanlines \[1]\[2].
-//! 5. **Internal and external character generators.** In internal alphanumeric
+//!    subsequent byte is fetched one interval ahead of its display slot
+//!    (official \[1] Figs. 6, 21–22). For repeated scanlines within a row,
+//!    the 13-bit address counter reloads to the row start so mid-row RAM
+//!    writes appear on subsequent scanlines (official \[1] pp. 20–22, \[3]).
+//!    The 13-bit mask (`0x1FFF`) on counter increments is defensive: under
+//!    normal 262-line fields the counter resets on `~FS` fall and peaks at
+//!    6,144 (`0x1800`).
+//! 5. **Pin-change latency and end-of-line row accounting.** Border dots sample
+//!    the live mode pins on every dot. Active display elements latch the mode
+//!    pins together with each fetched byte one element interval (8 or 16 dots)
+//!    ahead of display, so a pin change affects the border immediately and
+//!    first affects the next active element fetched after the change. At the
+//!    end of an active scanline (dot 349), `lines_per_row` and `~RP` gating
+//!    read the live pins (working choice for mid-line changes; exact silicon
+//!    sub-dot pin latching is unmeasured and tracked with TV Boy Q4/Q6).
+//! 6. **Internal and external character generators.** In internal alphanumeric
 //!    mode, 64 glyphs (`DD5..DD0`) of 5 × 7 dots sit inside each 8 × 12 cell,
 //!    shifted 2 dot columns right (columns 2..=6 active, columns 0, 1 and 7
 //!    blank) and 3 scanlines down (rows 3..=9 active, rows 0..=2 and 10..=11
-//!    blank) \[1] Fig. 19, p. 20. No copyrighted Motorola font ROM is bundled
-//!    in this crate; callers provide glyphs through [`CharacterRom`] (e.g.
-//!    [`CharacterRows`] or [`BlankCharacterRom`]). In external alphanumeric
-//!    mode (`INT/EXT = 1`), `DD7..DD0` directly supply the 8 dots of the
-//!    current scanline (`DD7` leftmost), with the current cell row `0..12`
-//!    exposed in [`FetchRequest::row_in_cell`].
-//! 6. **Semigraphics block order.** `SG4` splits the 8 × 12 cell into 2 × 2
+//!    blank) (official \[1] Fig. 19, p. 20). No copyrighted Motorola font ROM
+//!    is bundled in this crate; callers provide glyphs through [`CharacterRom`]
+//!    (e.g. [`CharacterRows`] or [`BlankCharacterRom`]). In external
+//!    alphanumeric mode (`INT/EXT = 1`), `DD7..DD0` directly supply the 8 dots
+//!    of the current scanline (`DD7` leftmost) (official \[1] p. 20, Fig. 20),
+//!    with the current cell row `0..12` exposed in [`FetchRequest::row_in_cell`].
+//! 7. **Semigraphics block order.** `SG4` splits the 8 × 12 cell into 2 × 2
 //!    blocks of 4 × 6 dots: `DD3` top-left, `DD2` top-right, `DD1`
 //!    bottom-left, `DD0` bottom-right; bits `DD6..DD4` choose one of all 8
-//!    colours for lit blocks and unlit blocks are black \[1] p. 20. `SG6`
-//!    splits the cell into 2 × 3 blocks of 4 × 4 dots: `DD5`/`DD4` top
+//!    colours for lit blocks and unlit blocks are black (official \[1] p. 20).
+//!    `SG6` splits the cell into 2 × 3 blocks of 4 × 4 dots: `DD5`/`DD4` top
 //!    left/right, `DD3`/`DD2` middle left/right, `DD1`/`DD0` bottom
 //!    left/right; `CSS` together with bits `DD7..DD6` chooses one of 4
-//!    colours per set and unlit blocks are black \[1] p. 20.
-//! 7. **Native colours and borders.** Graphics modes select 4 colours per
+//!    colours per set and unlit blocks are black (official \[1] p. 20).
+//! 8. **Native colours and borders.** Graphics modes select 4 colours per
 //!    `CSS` set (`Green`, `Yellow`, `Blue`, `Red` for `CSS = 0`; `Buff`,
 //!    `Cyan`, `Magenta`, `Orange` for `CSS = 1`) in `CG*`, and `Green`/`Buff`
 //!    on `Black` in `RG*`. Alphanumeric modes use `Green`/`DarkGreen`
 //!    (`CSS = 0`) or `Orange`/`DarkOrange` (`CSS = 1`), swapped by `INV`.
 //!    Borders are `Black` in alphanumeric and semigraphics modes, and `Green`
-//!    (`CSS = 0`) or `Buff` (`CSS = 1`) in graphics modes \[1] pp. 9, 11, 14,
-//!    20–22. Composite NTSC colour artefacts and TV RGB decoding stay outside
-//!    the chip.
-//! 8. **Address bus release (`~MS`).** Pulling `~MS` low tri-states
+//!    (`CSS = 0`) or `Buff` (`CSS = 1`) in graphics modes (official \[1] pp.
+//!    9, 11, 14, 20–22). Composite NTSC colour artefacts and TV RGB decoding
+//!    stay outside the chip.
+//! 9. **Address bus release (`~MS`).** Pulling `~MS` low tri-states
 //!    `DA0..DA12` ([`Mc6847::address_bus`] returns `None` and
 //!    [`FetchRequest::address_driven`] is `false`) while the internal raster
-//!    and address counters keep advancing \[1] pp. 5, 13–14.
-//! 9. **Deterministic power-on and reset.** Power-on and [`Mc6847::reset`]
-//!    start deterministically at line 0, dot 0, all mode pins low
-//!    ([`ModePins::POWER_ON`]), `~MS` high, and zeroed internal latches
-//!    (working choice for TV Boy Q2).
+//!    and address counters keep advancing (official \[1] pp. 5, 13–14).
+//! 10. **Deterministic power-on and reset.** Power-on and [`Mc6847::reset`]
+//!     start deterministically at line 0, dot 0, all mode pins low
+//!     ([`ModePins::POWER_ON`]), `~MS` high, and zeroed internal latches
+//!     (working choice for TV Boy Q2). Because [`Mc6847::reset`] resets the
+//!     stored pin inputs too, a family board must reapply any strapped or
+//!     latched pins after calling `reset()`.
 //!
 //! # Known unknowns
 //!
-//! No `U-NNNN` numbers are allocated for the `tvboy` family yet; the open
-//! questions below refer to `docs/research/tvboy/README.md` §7:
+//! No `U-NNNN` numbers are allocated for the `tvboy` family yet (pending
+//! REF0); the open questions below refer to `docs/research/tvboy/README.md` §7:
 //!
-//! - **Q4** — TV Boy physical `GM2` strap, external character wiring, and the
-//!   exact internal 280-byte character mask fitted in retail consoles.
+//! - **Q4** — TV Boy physical `GM2` strap, external character wiring, mid-line
+//!   pin-change latching, and the exact internal 280-byte character mask
+//!   fitted in retail consoles.
 //! - **Q5** — Measured TV Boy composite/RGB levels and composite artefacts.
 //! - **Q6** — 227.5 vs 228 colour clocks per line, `CLK`-to-`E` phase, exact
 //!   `~HS` polarity/width and sub-line `~FS` falling edge alignment.
@@ -152,16 +169,17 @@
 //!
 //! # References
 //!
-//! 1. Motorola, *MC6847 / MC6847Y Video Display Generator*, DS9823-R1, 1984,
-//!    pp. 1, 5–14, 18–23, Table 1, Figs. 6, 8, 10, 13–14, 19, 21–22.
-//! 2. MAME `801aa73f243cf457d6fb1b2c6e82e7b2387ebadd`,
+//! 1. Motorola, [MC6847 / MC6847Y Video Display Generator](https://colorcomputerarchive.com/repo/Documents/Datasheets/MC6847%20MOS%20Video%20Display%20Generator%20%28Motorola%29.pdf),
+//!    DS9823-R1, 1984, pp. 1, 5–14, 18–23, Table 1, Figs. 6, 8, 10, 13–14, 19–22.
+//! 2. [MAME `801aa73f243cf457d6fb1b2c6e82e7b2387ebadd`](https://github.com/mamedev/mame/tree/801aa73f243cf457d6fb1b2c6e82e7b2387ebadd),
 //!    `src/mame/misc/ctvboy.cpp:101–113,121–164,210–224` (board wiring and
 //!    TV Boy latch mapping).
-//! 3. MAME at \[2], `src/devices/video/mc6847.cpp:37–69,110–113,133–162,231–236,311–338,671–678,742–750,770–806,814–818,889–910,1289–1300,1469–1492`
+//! 3. MAME (same commit as \[2]),
+//!    `src/devices/video/mc6847.cpp:37–69,110–113,133–162,231–236,311–338,671–678,742–750,770–806,814–818,889–910,1289–1300,1469–1492`
 //!    and `src/devices/video/mc6847.h:428–444` (228-clock raster, border
-//!    extents, `~HS` width and 280-byte mask digest).
-//! 4. tanam, `yaTVBOY`, Common Source Code Project
-//!    `cbca8ae3dc05cedac257c33bf07d5c9f1d21ca4b`,
+//!    extents, `~HS` width, row reloading and 280-byte mask digest).
+//! 4. tanam, [`yaTVBOY`](https://github.com/medamap/CommonSourceCodeProject/tree/cbca8ae3dc05cedac257c33bf07d5c9f1d21ca4b/src/vm/tvboy),
+//!    Common Source Code Project `cbca8ae3dc05cedac257c33bf07d5c9f1d21ca4b`,
 //!    `src/vm/tvboy/tvboy.cpp:35–59`, `src/vm/tvboy/memory.cpp:28–75,83–120`.
 //! 5. `TopEmu`, `docs/research/tvboy/README.md` §§2, 4–7 and
 //!    `docs/research/tvboy/plan.md` §§2, 4–5.

@@ -27,6 +27,10 @@ fn blank_visible() -> Box<[[Colour; VISIBLE_WIDTH]; VISIBLE_HEIGHT]> {
         .expect("exact visible height")
 }
 
+// Confidence note: tests verifying the 228-clock integer NTSC raster, 58/25
+// border extents, 16-clock ~HS width and mid-line pin-change latency cover
+// `single-source` working choices from `docs/research/tvboy/README.md` §§2, 7.
+
 #[test]
 fn timing_constants_and_datasheet_discrepancy() {
     // Working integer timing uses 228 colour clocks (456 dots) per line,
@@ -856,6 +860,92 @@ fn mid_line_width_switch_cg2_to_cg1_completes_cleanly() {
     }
     // Right border starts on schedule at ACTIVE_END_DOT.
     assert_eq!(line_colours[usize::from(ACTIVE_END_DOT)], Colour::Green);
+}
+
+#[test]
+fn second_field_resets_counters_and_step_dot_edges_align() {
+    // Field 1 switches from AlphanumericInternal to CG2 mid-field so row_line
+    // is mid-row before ~FS falls; field 2 must still fetch (address 0, row 0).
+    let mut vdg = Mc6847::power_on();
+    vdg.set_pins(ModePins::from_mode(
+        Mode::AlphanumericInternal,
+        false,
+        false,
+    ));
+
+    let ram = [0u8; 2048];
+    let mut slice_bus = SliceBus::new(&ram);
+    for i in 0..DOTS_PER_FIELD {
+        if i == DOTS_PER_FIELD / 2 {
+            vdg.set_pins(ModePins::from_mode(Mode::Cg2, false, false));
+        }
+        let out = vdg.step_dot(&mut slice_bus, &BlankCharacterRom);
+        if i == u32::from(HSYNC_START_DOT) {
+            assert!(out.hs_fell);
+            assert!(!out.hs_rose);
+        }
+        if i == u32::from(DOTS_PER_LINE_U16) {
+            assert!(out.hs_rose);
+            assert!(!out.hs_fell);
+        }
+        if out.line == FS_LOW_START_LINE && out.dot == 0 {
+            assert!(out.fs_fell);
+            assert!(!out.fs_rose);
+        }
+        if out.line == FS_LOW_END_LINE && out.dot == 0 {
+            assert!(out.fs_rose);
+            assert!(!out.fs_fell);
+        }
+    }
+
+    let mut first_fetch_field2 = None;
+    {
+        let mut bus = FnBus(|req: FetchRequest| {
+            if first_fetch_field2.is_none() {
+                first_fetch_field2 = Some((req.address, req.row_in_cell));
+            }
+            FetchSample::new(0, req.pins)
+        });
+        for _ in 0..(DOTS_PER_LINE * usize::from(ACTIVE_START_LINE + 1)) {
+            vdg.step_dot(&mut bus, &BlankCharacterRom);
+        }
+    }
+    assert_eq!(first_fetch_field2, Some((0, 0)));
+}
+
+#[test]
+fn alphanumeric_external_inv_and_per_byte_as_override() {
+    let mut vdg = Mc6847::power_on();
+    vdg.set_pins(ModePins::from_mode(Mode::AlphanumericExternal, false, true));
+
+    // Cell 0: external text with INV=true (0x80 -> dot 0 DarkGreen, dots 1..8 Green).
+    // Cell 1: per-byte override switches to SG4 (A/S=1, INT/EXT=0) with Red top-left block.
+    let mut bus = FnBus(|req: FetchRequest| {
+        if req.address == 0 {
+            FetchSample::new(0x80, req.pins)
+        } else if req.address == 1 {
+            let sg4_pins = req.pins.with_as(true).with_int_ext(false);
+            FetchSample::new((3 << 4) | 0b1000, sg4_pins)
+        } else {
+            FetchSample::new(0, req.pins)
+        }
+    });
+
+    let mut visible = blank_visible();
+    vdg.render_visible_field(&mut bus, &BlankCharacterRom, &mut visible);
+
+    let x0 = LEFT_BORDER_DOTS;
+    let y0 = usize::from(TOP_BORDER_LINES);
+    assert_eq!(visible[y0][x0], Colour::DarkGreen);
+    for c in 1..8 {
+        assert_eq!(visible[y0][x0 + c], Colour::Green);
+    }
+    for r in 0..6 {
+        for c in 0..4 {
+            assert_eq!(visible[y0 + r][x0 + 8 + c], Colour::Red);
+            assert_eq!(visible[y0 + r][x0 + 12 + c], Colour::Black);
+        }
+    }
 }
 
 #[test]

@@ -16,6 +16,9 @@ pub const INTERNAL_GLYPH_WIDTH: u8 = 5;
 /// Height in scanlines of each internal character glyph (\[1] Fig. 19).
 pub const INTERNAL_GLYPH_HEIGHT: usize = 7;
 
+const INTERNAL_GLYPH_HEIGHT_U8: u8 = 7;
+const _: () = assert!(INTERNAL_GLYPH_HEIGHT == INTERNAL_GLYPH_HEIGHT_U8 as usize);
+
 /// Width in dots of an alphanumeric / semigraphics character cell (\[1] Fig. 19).
 pub const CELL_WIDTH_DOTS: u8 = 8;
 
@@ -137,8 +140,9 @@ pub fn decode_dot(
     match pins.mode() {
         Mode::AlphanumericInternal => {
             let col = element_dot & 0x07;
-            let in_glyph_row =
-                (INTERNAL_GLYPH_TOP_OFFSET..INTERNAL_GLYPH_TOP_OFFSET + 7).contains(&row_in_cell);
+            let in_glyph_row = (INTERNAL_GLYPH_TOP_OFFSET
+                ..INTERNAL_GLYPH_TOP_OFFSET + INTERNAL_GLYPH_HEIGHT_U8)
+                .contains(&row_in_cell);
             let in_glyph_col = (INTERNAL_GLYPH_LEFT_OFFSET
                 ..INTERNAL_GLYPH_LEFT_OFFSET + INTERNAL_GLYPH_WIDTH)
                 .contains(&col);
