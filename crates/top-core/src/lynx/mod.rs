@@ -354,7 +354,7 @@ mod video;
 
 pub use board::{
     Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxInput, LynxModel, Machine,
-    check_lynx_claim,
+    check_lynx_claim, check_lynx_hle_claim,
 };
 pub use cart::{LynxDurableSnapshot, LynxSaveError};
 pub use debug::{
@@ -373,6 +373,7 @@ pub use state::LynxFileTools;
 pub use system::{FIELD_MAX, LynxField};
 use top_lynx::audio;
 pub use top_lynx::audio::{MIXER_REV, boundary as lynx_pcm_boundary};
+pub use top_lynx::hle::{HleBootError, HleCartLayout, HleDirectoryEntry};
 pub use top_mikey::{
     AudioChannelView, AudioDebugView, MikeyDebugView, MikeyTimerView, UartDebugView,
 };

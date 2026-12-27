@@ -208,6 +208,7 @@ mod tests {
                 model: LynxModel::LynxII,
                 seed: 0x414,
                 bll_direct_load: true,
+                hle_boot: false,
             },
             LynxBoot::synthetic(rom),
             &resolved,

@@ -24,8 +24,8 @@ use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
     launch::lynx::{
-        self as rt, LYNX_BLL_DIRECT_LOAD_KEY, LYNX_GEOMETRY_KEY, LYNX_MODEL_KEY, LynxLaunchParams,
-        LynxModel,
+        self as rt, LYNX_BLL_DIRECT_LOAD_KEY, LYNX_GEOMETRY_KEY, LYNX_HLE_BOOT_KEY, LYNX_MODEL_KEY,
+        LynxLaunchParams, LynxModel,
     },
 };
 use top_session::{LynxInitialSaves, LynxSession};
@@ -54,6 +54,7 @@ pub(crate) struct LynxStart {
     boot_path: Option<PathBuf>,
     boot_sha1: Option<String>,
     bll_active: bool,
+    hle_active: bool,
 }
 
 impl LynxStart {
@@ -66,6 +67,12 @@ impl LynxStart {
             return crate::diagnostic_log::Firmware::Known(
                 "BLL direct load (HACK-0029)".into(),
                 "Direct DRAM executable load without stock boot ROM".into(),
+            );
+        }
+        if self.hle_active {
+            return crate::diagnostic_log::Firmware::Known(
+                "Atari Lynx HLE boot".into(),
+                "Optional clean-room HLE boot without stock boot ROM (refused under Hardcore, Ranked and Verify)".into(),
             );
         }
         match (&self.boot_path, &self.boot_sha1) {
@@ -267,15 +274,18 @@ pub(super) fn stage(
             "HACK-0029 disabled by lynx.bll_direct_load=off",
         )));
     }
+    let hle_boot = rt::hle_boot_enabled(option(config, &key, LYNX_HLE_BOOT_KEY));
 
-    let (boot_bytes, boot_path, boot_sha1) = if bll_active {
-        (None, None, None)
+    let (boot_bytes, boot_path, boot_sha1, hle_active) = if bll_active {
+        (None, None, None, false)
+    } else if hle_boot {
+        (None, None, None, true)
     } else {
         let bios_dir = folders.path(DataFolder::Bios, config);
         let explicit_bios = crate::bios::path(config, Slot::LynxBoot.key());
         let boot = rt::resolve_firmware(explicit_bios, &bios_dir)
             .map_err(|error| refuse(Problem::lynx_firmware(error)))?;
-        (Some(boot.bytes), Some(boot.path), Some(boot.sha1))
+        (Some(boot.bytes), Some(boot.path), Some(boot.sha1), false)
     };
 
     let model = rt::resolve_model(&resolved, option(config, &key, LYNX_MODEL_KEY));
@@ -283,6 +293,7 @@ pub(super) fn stage(
     let params = LynxLaunchParams {
         model,
         bll_direct_load,
+        hle_boot: hle_active,
         boot_bytes,
         geometry,
         presentation,
@@ -342,7 +353,7 @@ pub(super) fn stage(
         notice: None,
     };
 
-    let board = build_board_status(resolution, &resolved, model, bll_active);
+    let board = build_board_status(resolution, &resolved, model, bll_active, hle_active);
     let start = LynxStart {
         params,
         eeprom_path,
@@ -350,6 +361,7 @@ pub(super) fn stage(
         boot_path,
         boot_sha1,
         bll_active,
+        hle_active,
     };
 
     Ok(Staged {
@@ -378,6 +390,7 @@ fn build_board_status(
     resolved: &Resolved<'_>,
     model: LynxModel,
     bll_active: bool,
+    hle_active: bool,
 ) -> BoardStatus {
     let mut status = system_status(resolution);
     let format_label = match resolved.format() {
@@ -398,6 +411,10 @@ fn build_board_status(
     }
     if bll_active {
         detail.push_str(" Uses BLL direct load (HACK-0029).");
+    } else if hle_active {
+        detail.push_str(
+            " Using the optional HLE boot (skips the stock boot ROM; refused under Hardcore, Ranked and Verify).",
+        );
     }
     status.full = detail;
     status
@@ -454,6 +471,8 @@ pub(crate) fn cartridge_status(config: &Config, key: &str, bytes: &[u8]) -> (Str
             }
             if bll_active {
                 text.push_str(" · BLL direct load (HACK-0029)");
+            } else if rt::hle_boot_enabled(option(config, key, LYNX_HLE_BOOT_KEY)) {
+                text.push_str(" · HLE boot (refused under integrity claims)");
             }
             (text, false)
         }
@@ -503,20 +522,24 @@ pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<Lyn
             "BLL direct load (HACK-0029) is disabled by lynx.bll_direct_load=off.",
         ));
     }
-    let boot_bytes = if bll_active {
-        None
+    let hle_boot = rt::hle_boot_enabled(option(config, key, LYNX_HLE_BOOT_KEY));
+    let (boot_bytes, hle_active) = if bll_active {
+        (None, false)
+    } else if hle_boot {
+        (None, true)
     } else {
         let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
         let explicit_bios = crate::bios::path(config, Slot::LynxBoot.key());
         let boot = rt::resolve_firmware(explicit_bios, bios_dir)
             .map_err(|error| io::Error::other(Problem::lynx_firmware(error).summary))?;
-        Some(boot.bytes)
+        (Some(boot.bytes), false)
     };
     let model = rt::resolve_model(&resolved, option(config, key, LYNX_MODEL_KEY));
     let presentation = rt::resolve_presentation(&resolved, |name| option(config, key, name));
     let params = LynxLaunchParams {
         model,
         bll_direct_load,
+        hle_boot: hle_active,
         boot_bytes,
         geometry,
         presentation,
@@ -693,6 +716,81 @@ mod tests {
         assert_eq!(
             (portrait.av_info().width, portrait.av_info().height),
             (102, 160)
+        );
+    }
+
+    fn sample_cc65_lnx() -> Vec<u8> {
+        let code = [0xa9u8, 0x42, 0x85, 0x80, 0x80, 0xfe];
+        let mut header = [0u8; 64];
+        header[0..4].copy_from_slice(b"LYNX");
+        header[4..6].copy_from_slice(&1024u16.to_le_bytes());
+        header[8..10].copy_from_slice(&1u16.to_le_bytes());
+        let mut bank0 = vec![0u8; 1024];
+        bank0[0] = 0xff;
+        bank0[0x00cb] = 0;
+        bank0[0x00cc..0x00ce].copy_from_slice(&0x00d3u16.to_le_bytes());
+        bank0[0x00ce] = 0x88;
+        bank0[0x00cf..0x00d1].copy_from_slice(&0x0200u16.to_le_bytes());
+        let len = u16::try_from(code.len()).unwrap();
+        bank0[0x00d1..0x00d3].copy_from_slice(&len.to_le_bytes());
+        bank0[0x00d3..0x00d3 + code.len()].copy_from_slice(&code);
+        let mut bytes = header.to_vec();
+        bytes.extend_from_slice(&bank0);
+        bytes
+    }
+
+    #[test]
+    fn hle_boot_toggle_stages_and_boots_headless_without_firmware_and_defaults_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_path_buf());
+        let mut config = Config::default();
+        let rom_path = dir.path().join("homebrew.lnx");
+        let bytes = sample_cc65_lnx();
+        fs::write(&rom_path, &bytes).unwrap();
+        let key = crate::game_key(&bytes);
+
+        // Off by default: missing lynx-boot must still refuse.
+        let refusal = stage(
+            &config,
+            &folders,
+            Source::file(&rom_path),
+            key.clone(),
+            bytes.clone(),
+            lynx_resolution(),
+        )
+        .err()
+        .expect("stock cart with default lynx.hle_boot=off must refuse without firmware");
+        assert!(refusal.problem.firmware);
+
+        // Opting in via lynx.hle_boot=on stages and boots headless without lynx-boot.
+        config.options.insert(LYNX_HLE_BOOT_KEY.into(), "on".into());
+        let staged = stage(
+            &config,
+            &folders,
+            Source::file(&rom_path),
+            key.clone(),
+            bytes.clone(),
+            lynx_resolution(),
+        )
+        .expect("cart with lynx.hle_boot=on stages without lynx-boot");
+        assert!(staged.board.full.contains("HLE boot"));
+        let Launch::Lynx(start) = &staged.launch else {
+            panic!("expected Launch::Lynx");
+        };
+        assert!(start.hle_active);
+        assert!(matches!(
+            start.diagnostic_firmware(),
+            crate::diagnostic_log::Firmware::Known(label, _) if label.contains("HLE boot")
+        ));
+
+        let mut session = headless(&config, &key, &bytes).expect("HLE headless boots");
+        assert_eq!(session.options().value(LYNX_HLE_BOOT_KEY), Some("on"));
+        let report = session.integrity();
+        assert!(report.hacks.is_empty());
+        assert!(
+            report
+                .enhancements
+                .contains(&top_host_api::EnhancementClass::MachineAltering)
         );
     }
 }

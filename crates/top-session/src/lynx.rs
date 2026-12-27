@@ -46,11 +46,18 @@ pub use present::{LYNX_DAC_REVISION, LynxPresentation};
 /// ADR-0027 §5 exclusive predicted vertical cut.
 pub const LYNX_FRAME_CUT: u8 = 1;
 
+/// Optional clean-room HLE boot alternative for users without a stock 512-byte
+/// Atari Lynx boot ROM (`lynx-boot`). Machine-altering, off by default, read at
+/// boot, refused under `Hardcore`, `Ranked`, and `Verify`.
+pub const LYNX_HLE_BOOT_KEY: &str = "lynx.hle_boot";
+
 const CLAIM_CHEATS: &str = "Cheats are machine-altering and refused under Atari Lynx claims.";
+pub(crate) const CLAIM_HLE: &str = "The HLE boot enhancement is refused under Hardcore, Ranked, and Verify. Supply a verified stock Atari Lynx boot ROM to enter an integrity claim.";
 
 /// Cold-boot media, firmware, durable and hardware identity values for one
 /// Atari Lynx console, used to build a movie manifest (ADR-0042 §2.4).
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent cold-boot provenance flags.
 pub struct LynxManifestData {
     pub payload_sha256: [u8; 32],
     pub payload_len: u64,
@@ -59,6 +66,7 @@ pub struct LynxManifestData {
     pub initial_nvram: Option<Vec<u8>>,
     pub config: LynxConfig,
     pub stock_boot: bool,
+    pub hle_boot: bool,
     pub format: Format,
     pub geometry: Geometry,
     pub eeprom: Eeprom,
@@ -101,6 +109,7 @@ impl LynxManifestData {
             initial_nvram,
             config,
             stock_boot: system.lynx_stock_boot(),
+            hle_boot: system.lynx_hle_active(),
             format: resolved.format(),
             geometry: board.geometry,
             eeprom: board.eeprom,
@@ -217,11 +226,13 @@ impl LynxSession {
         instance: NonZeroU64,
     ) -> Result<Self, LynxLaunchError> {
         if let Some(claim) = claim {
-            check_lynx_claim(
-                core_claim(claim),
-                matches!(resolved.boot_mode(), BootMode::BllDirectLoad { .. }),
-            )
-            .map_err(LynxLaunchError::Machine)?;
+            let is_bll = matches!(resolved.boot_mode(), BootMode::BllDirectLoad { .. });
+            check_lynx_claim(core_claim(claim), is_bll).map_err(LynxLaunchError::Machine)?;
+            if !is_bll && boot.is_none() && config.hle_boot {
+                return Err(LynxLaunchError::Integrity(DebugError::IntegrityOption(
+                    CLAIM_HLE,
+                )));
+            }
         }
         let mut system =
             System::lynx_power_on_resolved_optional_boot(config, boot, resolved, instance)
@@ -397,8 +408,11 @@ impl LynxSession {
     }
 
     /// # Errors
-    /// Refuses active cheats, a non-cold boot or machine-altering options.
+    /// Refuses active cheats, HLE boot, a non-cold boot or machine-altering options.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if self.system.lynx_hle_active() {
+            return Err(DebugError::IntegrityOption(CLAIM_HLE));
+        }
         if !self.patches.is_empty() {
             return Err(DebugError::IntegrityOption(CLAIM_CHEATS));
         }
@@ -984,7 +998,11 @@ impl CoreSession for LynxSession {
 
     fn integrity(&self) -> IntegrityReport {
         let mut enhancements = vec![EnhancementClass::FinalPresentation];
-        if self.system.lynx_bll_active() || !self.patches.is_empty() || self.outside_writes() != 0 {
+        if self.system.lynx_bll_active()
+            || self.system.lynx_hle_active()
+            || !self.patches.is_empty()
+            || self.outside_writes() != 0
+        {
             enhancements.push(EnhancementClass::MachineAltering);
         }
         if self.informed
@@ -1049,7 +1067,8 @@ const fn toggle(enabled: bool) -> &'static str {
     if enabled { "on" } else { "off" }
 }
 
-const OPTION_KEYS: [&str; 4] = [
+const OPTION_KEYS: [&str; 5] = [
+    LYNX_HLE_BOOT_KEY,
     "lynx.rotation",
     "lynx.lcd.ghosting",
     "lynx.lcd.follow_flip",
@@ -1063,30 +1082,48 @@ fn option_schema() -> Vec<OptionDef> {
         ("cw90", "Clockwise"),
         ("ccw90", "Counterclockwise"),
     ];
-    [
-        (OPTION_KEYS[0], "Display rotation", &rotation[..], "none"),
-        (OPTION_KEYS[1], "LCD ghosting", &switches[..], "off"),
-        (OPTION_KEYS[2], "Follow the flip", &switches[..], "off"),
-        (OPTION_KEYS[3], "Lynx II backlight", &switches[..], "on"),
-    ]
-    .into_iter()
-    .map(|(key, label, values, default)| OptionDef {
-        key: key.into(),
-        label: label.into(),
-        description: String::new(),
-        category: None,
-        values: values
+    let mut rows = vec![OptionDef {
+        key: LYNX_HLE_BOOT_KEY.into(),
+        label: "HLE boot".into(),
+        description: "Boot cartridges without a stock 512-byte Atari Lynx boot ROM by initializing Mikey and loading the cartridge directory entry directly. Off by default. Refused under Hardcore, Ranked and Verify.".into(),
+        category: Some("general".into()),
+        values: switches
             .iter()
             .map(|&(key, label)| OptionValue {
                 key: key.into(),
                 label: label.into(),
             })
             .collect(),
-        default: default.into(),
-        takes_effect_on_load: false,
-        enhancement: Some(EnhancementClass::FinalPresentation),
-    })
-    .collect()
+        default: "off".into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::MachineAltering),
+    }];
+    rows.extend(
+        [
+            (OPTION_KEYS[1], "Display rotation", &rotation[..], "none"),
+            (OPTION_KEYS[2], "LCD ghosting", &switches[..], "off"),
+            (OPTION_KEYS[3], "Follow the flip", &switches[..], "off"),
+            (OPTION_KEYS[4], "Lynx II backlight", &switches[..], "on"),
+        ]
+        .into_iter()
+        .map(|(key, label, values, default)| OptionDef {
+            key: key.into(),
+            label: label.into(),
+            description: String::new(),
+            category: None,
+            values: values
+                .iter()
+                .map(|&(key, label)| OptionValue {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            default: default.into(),
+            takes_effect_on_load: false,
+            enhancement: Some(EnhancementClass::FinalPresentation),
+        }),
+    );
+    rows
 }
 
 impl OptionSet for LynxSession {
@@ -1098,6 +1135,7 @@ impl OptionSet for LynxSession {
     }
     fn value(&self, key: &str) -> Option<&str> {
         Some(match key {
+            LYNX_HLE_BOOT_KEY => toggle(self.system.lynx_hle_active()),
             "lynx.rotation" => match self.presentation.rotation {
                 Rotation::None => "none",
                 Rotation::Cw90 => "cw90",
