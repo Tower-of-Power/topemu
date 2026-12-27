@@ -129,7 +129,7 @@ fn chess_synthetic_handshake_between_8048_and_nsc800() {
     assert!(board.reset_held());
     assert_eq!(machine.chess_ram().unwrap().len(), CHESS_RAM_LEN);
     assert_eq!(machine.chess_ram().unwrap()[0x10], 0x42);
-    assert!(machine.chess_cpu().unwrap().state().held_in_reset());
+    assert!(machine.chess_cpu().unwrap().held_in_reset());
 
     // Pressing the console RESET key brings port 1 high, releasing the
     // NSC800 from reset while preserving the latches and RAM.
@@ -145,7 +145,7 @@ fn chess_synthetic_handshake_between_8048_and_nsc800() {
     let after_reset = machine.now();
     machine.run_until(after_reset + 180, &mut Quiet);
     assert!(!machine.chess_board().unwrap().reset_held());
-    assert!(!machine.chess_cpu().unwrap().state().held_in_reset());
+    assert!(!machine.chess_cpu().unwrap().held_in_reset());
     assert_eq!(machine.chess_board().unwrap().to_console(), 0x84);
 }
 
