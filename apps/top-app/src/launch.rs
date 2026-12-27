@@ -1616,8 +1616,8 @@ fn stage_sega_disc_set(
             && settings.x32cd_profile() == top_session::S32xCdProfile::Play
         {
             let mut problem = Problem::new(
-                "32X CD Play requires Strict video to be off. Select Exact or turn off Strict video in Settings.",
-                "Strict video requires the Exact profile.",
+                top_i18n::t!("md-32xcd-strict-conflict"),
+                top_i18n::t!("md-32xcd-strict-profile"),
             );
             problem.mega_cd_retry =
                 stage_disc_boot(config, folders, source, imported, initial, region, trace).is_ok();
@@ -1764,7 +1764,10 @@ fn stage_x32cd(
                 },
                 |slot| format!("32X CD · Battery {}", slot.number()),
             ),
-            full: media.status(),
+            full: media.status_with_profile_label(&match media.profile() {
+                top_session::S32xCdProfile::Exact => top_i18n::t!("option-32xcd-profile-exact"),
+                top_session::S32xCdProfile::Play => top_i18n::t!("option-32xcd-profile-play"),
+            }),
             source: BoardSource::Explicit,
             sms_profile: None,
         },
@@ -4258,7 +4261,7 @@ pub(crate) mod tests {
             rom[0x180] = b'A' + revision;
             fs::write(&path, rom).unwrap();
             let refusal = stage(&config, &scratch.0, &path).err().unwrap();
-            assert!(refusal.problem.summary.contains("Play"));
+            assert!(refusal.problem.summary.contains("Balanced"));
         }
         fs::remove_file(model).unwrap();
         assert!(!stage(&config, &scratch.0, &path).unwrap().live_m92());
@@ -5214,7 +5217,7 @@ pub(crate) mod no_disc_tests {
             .insert(top_session::X32CD_PROFILE_KEY.into(), "play".into());
         let exact = stage_game(&config, &folders, &source, None).unwrap();
         assert!(!exact.x32cd_play());
-        assert!(exact.board.full.contains("Exact"));
+        assert!(exact.board.full.contains("Accurate"));
         let Launch::X32Cd(launch) = exact.launch else {
             panic!("expected 32X CD media");
         };

@@ -23,11 +23,11 @@ option-tdo-interlace-single = 単一フィールド
 
 # Context: 3DO General tab (advanced), the execution profile. Room: ~24 characters.
 option-tdo-execution = 実行プロファイル
-    .help = プレイは高速で、普段のプレイに適していますが、画像が1フィールド早くまたは遅く表示されることがあります。正確はハードウェアのタイミングを一つずつ再現するため大幅に遅くなりますが、デバッガーと整合性の認証に必要です。ステートスロットはプロファイルごとに分かれています。設定はゲームを開いたときに適用されます。
+    .help = 「バランス」は処理時間を短縮しますが、画像が1フィールド早くまたは遅く表示されることがあります。「高精度」はハードウェアのタイミングを一つずつ再現するため大幅に遅くなりますが、デバッガーと整合性の認証に必要です。ステートスロットはプロファイルごとに分かれています。設定はゲームを開いたときに適用されます。
 # Context: Execution profile choice, also shown in the board's status detail.
-option-tdo-execution-exact = 正確
+option-tdo-execution-exact = 高精度
 # Context: Execution profile choice, also shown in the board's status detail.
-option-tdo-execution-play = プレイ
+option-tdo-execution-play = バランス
 
 # Context: 3DO Video tab, higher-internal-resolution CEL edge rendering. Room: ~24 characters.
 option-tdo-cel-resolution = CEL内部解像度

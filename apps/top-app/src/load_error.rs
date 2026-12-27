@@ -1638,8 +1638,15 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
             top_session::ProLoadError::RendererPlayOnly
             | top_session::ProLoadError::LiveM92PlayOnly => {
                 return Problem::new(
-                    pro.to_string(),
-                    top_i18n::t!("execution-unavailable", profile = "Play"),
+                    if *pro == top_session::ProLoadError::LiveM92PlayOnly {
+                        top_i18n::t!("md-m92-requires-play")
+                    } else {
+                        top_i18n::t!("md-pro-requires-play")
+                    },
+                    top_i18n::t!(
+                        "execution-unavailable",
+                        profile = top_i18n::t!("execution-play")
+                    ),
                 );
             }
             top_session::ProLoadError::ProgramTooLarge => {
@@ -1863,8 +1870,8 @@ pub(crate) mod tests {
     fn m92_play_only_refusal_explains_unavailable_profile() {
         let error = io::Error::other(top_session::ProLoadError::LiveM92PlayOnly);
         let problem = from_start(&error, Path::new(""));
-        assert!(problem.summary.contains("Play profile"));
-        assert!(problem.detail.contains("Exact"));
+        assert!(problem.summary.contains("Balanced profile"));
+        assert!(problem.detail.contains("Accurate"));
     }
 
     #[cfg(any(unix, windows))]

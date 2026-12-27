@@ -1551,7 +1551,10 @@ impl Args {
             Some(top_host_api::ExecutionProfile::Play) => Ok(ExecutionProfile::Play),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                t!("execution-unavailable", profile = key),
+                t!(
+                    "execution-unavailable",
+                    profile = top_ui::settings::profile_key_label(key)
+                ),
             )),
         }
     }

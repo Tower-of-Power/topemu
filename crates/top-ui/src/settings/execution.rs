@@ -97,12 +97,24 @@ impl ExecutionPage {
     }
 }
 
-fn profile_label(profile: ExecutionProfile) -> String {
+/// The localized name shared by Settings, suggestions and launch errors.
+#[must_use]
+pub fn profile_label(profile: ExecutionProfile) -> String {
     match profile {
         ExecutionProfile::Exact => t!("execution-exact"),
         ExecutionProfile::Play => t!("execution-play"),
         ExecutionProfile::Fast => t!("execution-fast"),
     }
+}
+
+/// Keep unrecognized preferences visible so a player can identify the value.
+#[must_use]
+pub fn profile_key_label(key: &str) -> String {
+    use ExecutionProfile::{Exact, Fast, Play};
+    [Exact, Play, Fast]
+        .into_iter()
+        .find(|profile| profile.key() == key)
+        .map_or_else(|| key.to_owned(), profile_label)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -261,6 +273,35 @@ mod tests {
     }
 
     #[test]
+    fn localized_profiles_keep_their_keys_and_match_family_labels() {
+        use ExecutionProfile::{Exact, Fast, Play};
+        for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
+            let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+            let labels = top_i18n::with_locale(&locale, || {
+                assert_eq!(profile_key_label("future"), "future");
+                [(Exact, "exact"), (Play, "play"), (Fast, "fast")].map(|(profile, key)| {
+                    assert_eq!(profile.key(), key);
+                    let label = profile_label(profile);
+                    assert_eq!(profile_key_label(key), label);
+                    if profile != Fast {
+                        for prefix in [
+                            "option-32xcd-profile",
+                            "option-jag-execution-profile",
+                            "option-tdo-execution",
+                        ] {
+                            assert_eq!(locale.t(&format!("{prefix}-{key}")), label, "{tag}");
+                        }
+                    }
+                    label
+                })
+            });
+            if tag == "en-US" {
+                assert_eq!(labels, ["Accurate", "Balanced", "Fastest"]);
+            }
+        }
+    }
+
+    #[test]
     fn banner_buttons_require_an_explicit_restart_or_deferral_only_for_a_cold_switch() {
         let mut bridge = UiBridge::default();
         bridge.set_locale(top_i18n::LocaleSnapshot::source());
@@ -276,7 +317,7 @@ mod tests {
         for (button, action) in [
             ("Not now", ProfileAction::NotNow),
             ("Do not ask me again", ProfileAction::Mute),
-            ("Switch to Play", ProfileAction::SwitchLive),
+            ("Switch to Balanced", ProfileAction::SwitchLive),
         ] {
             assert_eq!(click(&mut bridge, &banner, button), Some(action));
         }
@@ -286,14 +327,14 @@ mod tests {
         banner.differences = &["execution-play", "execution-exact"];
         frame(&mut bridge, &banner, None);
         let (tree, _) = frame(&mut bridge, &banner, None);
-        for difference in ["• Play", "• Exact"] {
+        for difference in ["• Balanced", "• Accurate"] {
             assert!(
                 tree.nodes
                     .iter()
                     .any(|(_, n)| n.label().or(n.value()) == Some(difference))
             );
         }
-        assert_eq!(click(&mut bridge, &banner, "Switch to Fast"), None);
+        assert_eq!(click(&mut bridge, &banner, "Switch to Fastest"), None);
         assert_eq!(
             click(&mut bridge, &banner, "Apply on next launch"),
             Some(ProfileAction::NextLaunch)

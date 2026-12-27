@@ -20,11 +20,11 @@ option-tdo-interlace-single = Single field
 
 # Context: 3DO General tab (advanced), the execution profile. Room: ~24 characters.
 option-tdo-execution = Execution profile
-    .help = Play is faster and is the right choice for playing, but a picture can appear one field early or late. Exact follows the hardware timing step by step: it is much slower, and the debugger and integrity claims need it. Each profile has its own save slots. Applies when the game is opened.
+    .help = Balanced uses less processing time, but a picture can appear one field early or late. Accurate follows the hardware timing step by step. It is slower and is required for debugging and integrity claims. Each profile has its own save slots. Applies when the game is opened.
 # Context: Execution profile choice, also shown in the board's status detail.
-option-tdo-execution-exact = Exact
+option-tdo-execution-exact = Accurate
 # Context: Execution profile choice, also shown in the board's status detail.
-option-tdo-execution-play = Play
+option-tdo-execution-play = Balanced
 
 # Context: 3DO Video tab, higher-internal-resolution CEL edge rendering. Room: ~24 characters.
 option-tdo-cel-resolution = CEL internal resolution

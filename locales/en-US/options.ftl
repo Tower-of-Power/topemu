@@ -48,13 +48,13 @@ option-md-tmss = TMSS firmware
 # Context: Mega Drive Video tab, switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
 option-md-strict-video = Strict video
 
-# Context: 32X CD General tab (advanced), the execution profile: Play (fast) or Exact (debugger). Room: ~24 characters.
+# Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = Execution profile
-    .help = Exact enables the debugger. Changing the profile takes effect when the disc is opened again.
+    .help = Accurate enables the debugger. Changing the profile takes effect when the disc is opened again.
 # Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-play = Play
+option-32xcd-profile-play = Balanced
 # Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-exact = Exact
+option-32xcd-profile-exact = Accurate
 
 # Context: General tab, run-ahead (a predicted picture that hides input lag). Room: ~24 characters.
 option-run-ahead = Run-ahead
@@ -1290,13 +1290,13 @@ option-jag-port-2-mouse-amiga-st = Amiga mouse on ST adapter
 # Context: System settings, profile selector. Room: ~28 characters.
 execution-profile = Execution profile
 # Context: Reference model. Room: ~12 characters.
-execution-exact = Exact
+execution-exact = Accurate
 # Context: Qualified lighter profile. Room: ~12 characters.
-execution-play = Play
+execution-play = Balanced
 # Context: Lightest profile. Room: ~12 characters.
-execution-fast = Fast
+execution-fast = Fastest
 # Context: System settings, below the profile selector.
-execution-help = Exact runs the reference model. Lighter profiles use less processing time. Changes apply at the next start.
+execution-help = Accurate runs the reference model. Balanced reduces processing time. Fastest can save more time but may affect accuracy. Changes apply at the next start.
 # Context: Disabled selector or stale request during a locked session.
 execution-locked = Exit Hardcore, movie recording or playback, and linked play before changing profiles.
 # Context: Warning before a cold restart. Only durable in-game saves survive.
@@ -1308,9 +1308,9 @@ execution-next = Apply on next launch
 # Context: System-wide checkbox. $system is the console name.
 execution-mute = Do not suggest lighter profiles for { $system }
 # Context: Explicit launch refusal. $profile is the requested profile.
-execution-unavailable = The { $profile } profile is unavailable for this hardware in this build. Choose Exact or use a compatible build.
-# Context: Config warning. $profile is the stored value and $key is the setting key.
-execution-fallback = The saved profile “{ $profile }” for { $key } is unavailable. The preference was kept. Exact will be used.
+execution-unavailable = The { $profile } profile is unavailable for this hardware in this build. Choose Accurate or use a compatible build.
+# Context: Config warning. $profile is the localized profile name or an unknown stored value and $key is the setting key.
+execution-fallback = The saved profile “{ $profile }” for { $key } is unavailable. The preference was kept. Accurate will be used.
 # Context: Banner during play after sustained slowdown or audio underruns.
 execution-slowdown = The game is struggling to run at full speed.
 # Context: Button proposing the next lighter profile. $profile is its localized name.

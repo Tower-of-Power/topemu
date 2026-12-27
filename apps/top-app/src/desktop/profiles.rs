@@ -12,7 +12,7 @@ use top_runtime::{
 };
 use top_ui::{
     game_list::System,
-    settings::{ExecutionEdit, ExecutionPage},
+    settings::{ExecutionEdit, ExecutionPage, profile_key_label, profile_label},
 };
 
 use super::{
@@ -29,7 +29,7 @@ pub(super) fn warnings(file: &ConfigFile) -> Vec<String> {
                     t!(
                         "execution-fallback",
                         key = key.clone(),
-                        profile = value.clone()
+                        profile = profile_key_label(value)
                     )
                 }
                 _ => warning.to_string(),
@@ -126,7 +126,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 if !proposed.set_launch_profile(system, game.as_deref(), limit, choice) {
                     return Err(io::Error::other(t!(
                         "execution-unavailable",
-                        profile = choice.unwrap_or_default().key()
+                        profile = profile_label(choice.unwrap_or_default())
                     )));
                 }
                 if !restart {

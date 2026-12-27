@@ -19,7 +19,9 @@ fn profile_deferral_changes_only_the_next_launch_and_a_failed_restart_keeps_the_
         restart,
     };
     assert!(app.profile_page(MegaDrive, Some(&key)).is_none());
-    assert!(app.edit_profile(edit(Some(Play), true)).is_err());
+    let error = app.edit_profile(edit(Some(Play), true)).unwrap_err();
+    assert!(error.to_string().contains("Balanced"));
+    assert!(error.to_string().contains("Accurate"));
     assert!(!app.config.settings.has_game_profile(MegaDrive, &key));
     app.edit_profile(edit(Some(Exact), false)).unwrap();
     assert_kept(&mut app, id, &before);
@@ -81,7 +83,7 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
         open_sms_game_settings(app, key);
         app.refresh_cartridge_page();
         sms_ui(app, time, vec![], None);
-        // Game settings opens on the system's General page. The strip
+        // Game settings opens on the system's General page. The rail
         // also has an emulator-wide General tab.
         sms_ui(app, time, vec![], None)
     };

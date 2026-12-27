@@ -1678,13 +1678,13 @@ mod settings {
             game.node(Role::Tab, "Mega Drive").1.is_selected(),
             Some(true)
         );
-        // The system also has an Audio category below the main tab strip.
+        // Choose the global page even though the game also has an Audio category.
+        let pages = game.node(Role::TabList, "Settings").1;
         let (id, _) = game
             .tree
             .nodes
             .iter()
-            .filter(|(_, node)| node.role() == Role::Tab && node.label() == Some("Audio"))
-            .min_by(|(_, a), (_, b)| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0))
+            .find(|(id, node)| pages.children().contains(id) && node.label() == Some("Audio"))
             .unwrap();
         s.frame([UiEvent::Accessibility(ActionRequest {
             action: Action::Click,
@@ -1826,7 +1826,7 @@ mod settings {
         let options = s.schema.options.clone();
         for tab in top_ui::settings::SettingsTab::ALL {
             page = s.click(&page, Role::Tab, tab.label());
-            // The Player view folds purist and developer options (UX-A5).
+            // Both views fold purist and developer options (UX-A5).
             if let Some((id, _)) = page.find(Role::DisclosureTriangle, "Show advanced options") {
                 s.frame([UiEvent::Accessibility(ActionRequest {
                     action: Action::Click,
@@ -1939,9 +1939,7 @@ mod settings {
         );
     }
 
-    /// UX-A5: purist and developer options sit under "Show advanced
-    /// options" in their tab, folded in the Player view and open in the
-    /// Developer view; both views reach every option.
+    /// UX-A5 keeps secondary options accessible on demand in both views.
     #[test]
     fn settings_advanced_options_fold_by_audience() {
         use top_ui::shell::Audience;
@@ -1965,20 +1963,16 @@ mod settings {
                         .is_some(),
                     "{audience:?}: no fold beside {everyday}"
                 );
-                assert_eq!(
-                    state.shows(advanced),
-                    audience.is_developer(),
-                    "{audience:?}: {advanced}"
-                );
+                assert!(!state.shows(advanced), "{audience:?}: {advanced}");
             }
-            // The fold opens on demand, so the Player view still reaches
-            // every option.
-            if !audience.is_developer() {
-                let general = s.click(&audio, Role::Tab, "General");
-                let opened = s.click(&general, Role::DisclosureTriangle, "Show advanced options");
-                assert!(opened.shows("Console board"));
-                assert!(opened.shows("TMSS firmware"));
-            }
+            let general = s.click(&audio, Role::Tab, "General");
+            assert!(!general.shows("Hack choice"));
+            let opened = s.click(&general, Role::DisclosureTriangle, "Show advanced options");
+            assert!(opened.shows("Console board"));
+            assert!(opened.shows("TMSS firmware"));
+            assert!(!opened.shows("Hack choice"));
+            let hacks = s.click(&opened, Role::DisclosureTriangle, "Accuracy workarounds");
+            assert!(hacks.shows("Hack choice"));
         }
     }
 
@@ -2130,6 +2124,61 @@ mod settings {
                 apply: ApplySetting::Stored,
             }]
         );
+    }
+
+    #[test]
+    fn settings_vertical_lists_move_focus_and_selection_independently() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let focused = |state: &State, name: &str| {
+            let (id, tab) = state.node(Role::Tab, name);
+            assert_eq!(state.tree.focus, id, "{name}");
+            assert_eq!(tab.is_selected(), Some(true));
+        };
+        focused(&library, "Library");
+        s.frame(key(Key::ArrowDown, Modifiers::NONE));
+        let system = s.frame([]);
+        focused(&system, "Mega Drive");
+        for (list, first, second) in [
+            ("Settings", "Library", "Mega Drive"),
+            ("Mega Drive settings", "General", "Controls"),
+        ] {
+            let tabs = system.node(Role::TabList, list).1;
+            assert_eq!(
+                tabs.orientation(),
+                Some(egui::accesskit::Orientation::Vertical)
+            );
+            let bounds = |name| {
+                let (id, tab) = system.node(Role::Tab, name);
+                assert!(tabs.children().contains(&id));
+                tab.bounds().unwrap()
+            };
+            let (a, b) = (bounds(first), bounds(second));
+            assert!(a.y1 <= b.y0 && (a.x0 - b.x0).abs() < 1.);
+            assert!(b.x1 <= system.node(Role::ComboBox, "Region").1.bounds().unwrap().x0);
+        }
+        s.frame(key(Key::Tab, Modifiers::NONE));
+        focused(&s.frame([]), "General");
+        for (direction, name) in [
+            (Key::ArrowDown, "Controls"),
+            (Key::End, "Audio"),
+            (Key::ArrowUp, "Video"),
+            (Key::Home, "General"),
+        ] {
+            s.frame(key(direction, Modifiers::NONE));
+            let state = s.frame([]);
+            focused(&state, name);
+            assert_eq!(
+                state.node(Role::Tab, "Mega Drive").1.is_selected(),
+                Some(true)
+            );
+        }
+        s.frame(key(Key::Tab, Modifiers::SHIFT));
+        focused(&s.frame([]), "Mega Drive");
+        s.frame(key(Key::ArrowUp, Modifiers::NONE));
+        focused(&s.frame([]), "Library");
     }
 
     #[test]

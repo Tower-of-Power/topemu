@@ -465,7 +465,7 @@ fn mode1_saved_pairing_keeps_the_board_the_cartridge_declares() {
     let refusal = super::super::stage(&config, root.path(), &rom)
         .err()
         .unwrap();
-    assert!(refusal.problem.summary.contains("Play"));
+    assert!(refusal.problem.summary.contains("Balanced"));
 }
 
 #[test]
@@ -485,7 +485,7 @@ fn mode1_cartfx_hur_finds_its_data_disc_in_cd() {
     let refusal = super::super::stage(&config, root.path(), &path)
         .err()
         .unwrap();
-    assert!(refusal.problem.summary.contains("Play"));
+    assert!(refusal.problem.summary.contains("Balanced"));
 }
 
 // Optional end-to-end smoke test with owner media. Samples native frames

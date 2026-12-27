@@ -106,3 +106,16 @@ md-pro-sd-error = No se pudo asignar la carpeta de la SD virtual
 md-pro-state-mismatch = La ranura { $slot } requiere la misma tarjeta SD virtual de Mega EverDrive PRO. Restaura el contenido original de la carpeta, comprueba la carpeta en los ajustes del juego y vuelve a iniciar el juego.
 # Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
 md-pro-slot-invalid = Ranura de batería no válida. Elige una del 1 al 9.
+
+# Context: Notice when opening the 32X CD debugger with a lighter profile.
+md-32xcd-debugger-profile = El depurador de 32X CD requiere el perfil Preciso. Selecciona Preciso en los ajustes del juego y vuelve a abrir el disco.
+# Context: 32X CD launch refusal when Strict video conflicts with the selected execution profile.
+md-32xcd-strict-conflict = Para usar Equilibrado en 32X CD, desactiva Vídeo estricto en los ajustes o cambia a Preciso.
+# Context: Detail explaining the 32X CD launch refusal.
+md-32xcd-strict-profile = Vídeo estricto requiere el perfil Preciso.
+# Context: Launch refusal detail for a CartFX-HUR board that needs the older schedule.
+md-cartfx-requires-play = CartFX-HUR requiere la temporización anterior de Equilibrado.
+# Context: Launch refusal for a Mega EverDrive PRO graphics accelerator.
+md-pro-requires-play = El acelerador gráfico PRO requiere el perfil Equilibrado con Vídeo estricto desactivado.
+# Context: Launch refusal for the live Irem M92 board on 32X.
+md-m92-requires-play = Irem M92 en tiempo real requiere el perfil Equilibrado de 32X con Vídeo estricto desactivado.

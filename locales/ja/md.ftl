@@ -106,3 +106,16 @@ md-pro-sd-error = 仮想 SD カードのフォルダーを設定できません�
 md-pro-state-mismatch = スロット { $slot } には保存時と同じ Mega EverDrive PRO 仮想 SD カードが必要です。フォルダーの内容を元に戻し、ゲーム設定でフォルダーを確認してからゲームを再起動してください。
 # Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
 md-pro-slot-invalid = バッテリースロットが無効です。1 ～ 9 から選択してください。
+
+# Context: Notice when opening the 32X CD debugger with a lighter profile.
+md-32xcd-debugger-profile = 32X CD のデバッガーには「高精度」が必要です。ゲーム設定で「高精度」を選び、ディスクを開き直してください。
+# Context: 32X CD launch refusal when Strict video conflicts with the selected execution profile.
+md-32xcd-strict-conflict = 32X CD で「バランス」を使うには、設定で「厳密な映像」をオフにしてください。または「高精度」に切り替えてください。
+# Context: Detail explaining the 32X CD launch refusal.
+md-32xcd-strict-profile = 「厳密な映像」には「高精度」プロファイルが必要です。
+# Context: Launch refusal detail for a CartFX-HUR board that needs the older schedule.
+md-cartfx-requires-play = CartFX-HUR には旧バージョンの「バランス」のタイミングが必要です。
+# Context: Launch refusal for a Mega EverDrive PRO graphics accelerator.
+md-pro-requires-play = PRO グラフィックアクセラレーターを使うには「バランス」を選び、「厳密な映像」をオフにしてください。
+# Context: Launch refusal for the live Irem M92 board on 32X.
+md-m92-requires-play = Irem M92 をリアルタイムで動かすには 32X で「バランス」を選び、「厳密な映像」をオフにしてください。

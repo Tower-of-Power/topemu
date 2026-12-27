@@ -196,9 +196,14 @@ impl X32CdMedia {
 
     #[must_use]
     pub fn status(&self) -> String {
-        let profile = self.profile();
+        self.status_with_profile_label(&format!("{:?}", self.profile()))
+    }
+
+    /// The desktop supplies the same translated name as the profile selector.
+    #[must_use]
+    pub fn status_with_profile_label(&self, profile: &str) -> String {
         let mut status = format!(
-            "{}\n{profile:?} · Disc acceptance unverified",
+            "{}\n{profile} · Disc acceptance unverified",
             self.cd.status_for("32X CD")
         );
         if let Some((pcb, _)) = self.pcb.as_ref() {

@@ -410,8 +410,8 @@ pub(super) fn stage(
         && settings.x32cd_profile() == S32xCdProfile::Play
     {
         return Err(refuse(Problem::new(
-            "32X CD Play requires Strict video to be off. Select Exact or turn off Strict video in Settings.",
-            "Strict video requires the Exact profile.",
+            top_i18n::t!("md-32xcd-strict-conflict"),
+            top_i18n::t!("md-32xcd-strict-profile"),
         )));
     }
     if settings.value(top_session::X32_FAST_CARTRIDGE_ROM_KEY) == Some("on") {
@@ -426,8 +426,11 @@ pub(super) fn stage(
     let discs = load_discs(source, tray, &streaming)?;
     if model == Some(ProFpgaModel::CartFxHur) {
         return Err(refuse(Problem::new(
-            top_i18n::t!("execution-unavailable", profile = "Play"),
-            "CartFX-HUR requires the legacy Play schedule.",
+            top_i18n::t!(
+                "execution-unavailable",
+                profile = top_i18n::t!("execution-play")
+            ),
+            top_i18n::t!("md-cartfx-requires-play"),
         )));
     }
     let (firmware, dump) = crate::bios::attached_x32cd_firmware(

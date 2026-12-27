@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0076 — Execution profiles and when to suggest a lighter one
 
-- Status: Accepted
+- Status: Accepted (see the [2026-12-27 amendment](#amendment-2026-12-27))
 - Date: 2026-12-26
 - Deciders: the owner, with acceptance delegated to the architecture guardian
 - Inputs: [Vision](../VISION.md), [Fast paths](../process/FAST-PATHS.md),
@@ -14,6 +14,22 @@
   (Opt-in Play execution profile), and
   [ADR-0059 §9](0059-nintendo-64-family.md#9-play-profile)
   (profile names, defaults and claim eligibility as set out below).
+
+## Amendment 2026-12-27
+
+The owner chose these English labels for Settings, suggestions and messages.
+The names in the decision below remain the variants of both `ExecutionProfile`
+and `DeclaredProfile`.
+
+| Player label | Variant | Config and CLI key |
+| --- | --- | --- |
+| Accurate | `Exact` | `exact` |
+| Balanced | `Play` | `play` |
+| Fastest | `Fast` | `fast` |
+
+Only the labels are translated, in `locales/<lang>/options.ftl`.
+The mapping in `crates/top-ui/src/settings/execution.rs` leaves availability,
+defaults, wire values, identity tags and saved states unchanged (§§1–3, 6).
 
 ## Context
 

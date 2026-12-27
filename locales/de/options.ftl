@@ -40,13 +40,13 @@ option-md-tmss = TMSS-Firmware
 # Context: Mega Drive Video tab, switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
 option-md-strict-video = Strenges Video
 
-# Context: 32X CD General tab (advanced), the execution profile: Play (fast) or Exact (debugger). Room: ~24 characters.
+# Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = Ausführungsprofil
-    .help = Exakt aktiviert den Debugger. Eine Profiländerung wirkt, sobald die Disc neu geöffnet wird.
+    .help = Präzise aktiviert den Debugger. Eine Profiländerung wirkt, sobald die Disc neu geöffnet wird.
 # Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-play = Spielen
+option-32xcd-profile-play = Ausgewogen
 # Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-exact = Exakt
+option-32xcd-profile-exact = Präzise
 
 # Context: General tab, run-ahead (a predicted picture that hides input lag). Room: ~24 characters.
 option-run-ahead = Run-Ahead
@@ -1280,13 +1280,13 @@ option-jag-run-ahead-2 = 2 Halbbilder
 # Context: System settings, profile selector. Room: ~28 characters.
 execution-profile = Ausführungsprofil
 # Context: Reference model. Room: ~12 characters.
-execution-exact = Exakt
+execution-exact = Präzise
 # Context: Qualified lighter profile. Room: ~12 characters.
-execution-play = Spielen
+execution-play = Ausgewogen
 # Context: Lightest profile. Room: ~12 characters.
-execution-fast = Schnell
+execution-fast = Am schnellsten
 # Context: System settings, below the profile selector.
-execution-help = Exakt verwendet das Referenzmodell. Leichtere Profile brauchen weniger Rechenzeit. Änderungen gelten ab dem nächsten Start.
+execution-help = Präzise verwendet das Referenzmodell. Ausgewogen braucht weniger Rechenzeit. Am schnellsten kann noch mehr Zeit sparen, aber die Genauigkeit beeinträchtigen. Änderungen gelten ab dem nächsten Start.
 # Context: Disabled selector or stale request during a locked session.
 execution-locked = Beende zuerst den Hardcore-Modus, die Filmaufnahme oder -wiedergabe und das vernetzte Spiel.
 # Context: Warning before a cold restart. Only durable in-game saves survive.
@@ -1298,9 +1298,9 @@ execution-next = Beim nächsten Start anwenden
 # Context: System-wide checkbox. $system is the console name.
 execution-mute = Keine leichteren Profile für { $system } vorschlagen
 # Context: Explicit launch refusal. $profile is the requested profile.
-execution-unavailable = Das Profil „{ $profile }“ ist in dieser Version für diese Hardware nicht verfügbar. Wähle Exakt oder eine kompatible Version.
-# Context: Config warning. $profile is the stored value and $key is the setting key.
-execution-fallback = Das gespeicherte Profil „{ $profile }“ für { $key } ist nicht verfügbar. Die Einstellung bleibt erhalten. Exakt wird verwendet.
+execution-unavailable = Das Profil „{ $profile }“ ist in dieser Version für diese Hardware nicht verfügbar. Wähle Präzise oder eine kompatible Version.
+# Context: Config warning. $profile is the localized profile name or an unknown stored value and $key is the setting key.
+execution-fallback = Das gespeicherte Profil „{ $profile }“ für { $key } ist nicht verfügbar. Die Einstellung bleibt erhalten. Präzise wird verwendet.
 # Context: Banner during play after sustained slowdown or audio underruns.
 execution-slowdown = Das Spiel läuft zu langsam.
 # Context: Button proposing the next lighter profile. $profile is its localized name.

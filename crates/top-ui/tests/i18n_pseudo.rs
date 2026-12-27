@@ -1373,8 +1373,35 @@ fn settings_controls_bios_guided_setup_and_conflict_are_translated_in_pseudo_loc
     assert_translated("Settings BIOS", &bios.strings(), &fixture.data());
 }
 
+/// A short, narrow dock keeps both selected tabs above the footer, even
+/// when long translations wrap and the pages must scroll.
+#[test]
+fn settings_narrow_rail_keeps_both_selections_visible() {
+    let fixture = SettingsFixture::new();
+    let mut scene = SettingsScene::new(Opener::Global);
+    scene.script.size = [512, 640];
+    scene.settle(&fixture, Vec::new());
+    scene.pass(&fixture, key(Key::End));
+    for _ in 0..30 {
+        scene.pass(&fixture, Vec::new());
+    }
+    let frame = scene.pass(&fixture, Vec::new());
+    let mut area = window(scene.script.size);
+    area.min.x = area.width() * 0.45;
+    area.max.y = bounds(frame.node(Role::Button, &pseudo().t("settings-done")).1).top();
+    let selected: Vec<_> = frame
+        .tree
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.role() == Role::Tab && node.is_selected() == Some(true))
+        .map(|(_, node)| (node.label().unwrap().to_owned(), bounds(node)))
+        .collect();
+    assert_eq!(selected.len(), 2);
+    assert_laid_out("Selected tabs in the narrow rail", &selected, area);
+}
+
 /// The footer fits beside a game even with expanded translations. The
-/// tab strip scrolls from the first to the last label without clipping it.
+/// page list scrolls from the first to the last label without clipping it.
 #[test]
 fn settings_footer_and_page_list_fit_in_pseudo_locale() {
     settings_footer_and_page_list_fit(&pseudo());

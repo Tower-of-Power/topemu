@@ -740,10 +740,10 @@ shell-menu-achievements-signed-out-reason = Inicia sesión en Ajustes → RetroA
 
 # Context: Quiet line in the Debug menu while a Mega CD game runs: what that session cannot do. Room: one line.
 shell-debugger-notice-mega-cd = Rebobinar, run-ahead y depurador no disponibles.
-# Context: Quiet line in the Debug menu while a 32X CD game runs with the Exact core. Room: one line.
+# Context: Quiet line in the Debug menu while a 32X CD game runs with the Accurate profile. Room: one line.
 shell-debugger-notice-32x-cd = Rebobinar y run-ahead no disponibles.
-# Context: Quiet line in the Debug menu while a 32X CD game runs without the Exact core. Exact is the name of an accuracy setting. Room: one line.
-shell-debugger-notice-32x-cd-exact = El depurador de 32X CD requiere Exacto.
+# Context: Quiet line in the Debug menu while a 32X CD game runs without the Accurate profile. Accurate is the name of an accuracy setting. Room: one line.
+shell-debugger-notice-32x-cd-exact = El depurador de 32X CD requiere Preciso.
 # Context: Quiet line in the Debug menu while a Mega LD game runs. Room: one line.
 shell-debugger-notice-mega-ld = Depurador de Mega LD no disponible.
 # Context: Debug menu item and command palette row that opens the video chip's colour palette viewer. VDP is a chip name, never translated. Room: ~32 characters.

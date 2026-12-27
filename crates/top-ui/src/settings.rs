@@ -8,11 +8,14 @@ mod achievements;
 mod bios;
 mod controls;
 mod execution;
-pub use execution::{ExecutionEdit, ExecutionPage, ProfileAction, ProfileBanner};
+pub use execution::{
+    ExecutionEdit, ExecutionPage, ProfileAction, ProfileBanner, profile_key_label, profile_label,
+};
 pub mod controls_model;
 pub(crate) mod hdr;
 mod library;
 mod libretro;
+mod navigation;
 pub mod option_text;
 mod vibration;
 
@@ -45,7 +48,7 @@ use crate::game_list::System;
 use crate::shell::Audience;
 use egui::{
     Align, Button, Checkbox, CollapsingHeader, ComboBox, FocusDirection, Id, IdSalt, Key, Layout,
-    Modifiers, Response, RichText, Role, ScrollArea, Sense, Ui, vec2,
+    Modifiers, Response, RichText, Role, ScrollArea, Ui, vec2,
 };
 use top_host_api::{EnhancementClass, HostEvent, HostEventKind, OptionDef, OptionSet, OptionValue};
 use top_i18n::t;
@@ -124,8 +127,7 @@ pub struct SettingsModel<'a> {
     pub achievements: Option<&'a AchievementsSettingsPage>,
     /// The "Libretro cores" page of the global settings, if configured.
     pub libretro: Option<&'a LibretroSettingsPage>,
-    /// The interface's view, chosen in the footer. Developer opens the
-    /// advanced folds, such as "Accuracy workarounds", by default.
+    /// The interface's view, chosen in the footer. Each view remembers its own folds.
     pub audience: Audience,
 }
 
@@ -581,6 +583,8 @@ struct OpenSettings {
     tab: SettingsTab,
     /// The selected page's button, the page list's one Tab stop.
     nav: Option<Id>,
+    /// The selected category in the second list, when the page has one.
+    category_nav: Option<Id>,
     done: Option<Id>,
     /// Clicking the live picture returns controls to the player.
     game_input: bool,
@@ -965,6 +969,7 @@ impl SettingsWindow {
             return_focus: opener.ctx.memory(egui::Memory::focused).or(Some(opener.id)),
             tab: SettingsTab::General,
             nav: None,
+            category_nav: None,
             done: None,
             game_input: false,
             first_pass: true,
@@ -1159,68 +1164,28 @@ impl OpenSettings {
         self.heading(ui, model);
         let mut changes = Vec::new();
         let previous = self.page;
-        if !self.cartridge_only {
-            self.pages(ui, model, last_system_tabs);
-        }
         design::divider(ui, space::XS);
         let rows = if ui.available_width() < 340. { 5. } else { 3. };
         let footer =
             rows * size::CONTROL + (rows + 2.) * ui.spacing().item_spacing.y + 2. * space::SM;
         let height = (ui.available_height() - footer).max(0.);
-        // Most rows stack at narrow widths. A wide binding or file name
-        // can still scroll horizontally without moving the tab strip.
-        ScrollArea::both()
-            .id_salt(("settings page", self.page, self.tab))
-            .min_scrolled_height(0.)
-            .max_height(height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                if previous != self.page
-                    && matches!(
-                        self.page,
-                        Page::System(_) | Page::Game | Page::Controls(_) | Page::Bios(_)
-                    )
-                {
-                    // The host resolves the schema and overrides before layout.
-                    // Never show the previous scope under a newly chosen tab.
-                    ui.ctx().request_repaint();
-                    return;
-                }
-                if self.game().is_some() {
-                    if !self.cartridge_only
-                        && let Some(system) = model.game_system
-                        && self
-                            .session
-                            .as_ref()
-                            .is_none_or(|(_, _, active)| *active == Some(system))
-                    {
-                        let button = ui.button(t!(
-                            "settings-edit-system-defaults",
-                            system = system.info().short
-                        ));
-                        focus_ring(ui, &button);
-                        if button.clicked() {
-                            self.controls.leave();
-                            self.target = None;
-                            self.page = Page::System(system);
-                            self.first_pass = true;
-                            last_system_tabs.insert(system, self.tab);
-                            ui.ctx().request_repaint();
-                            return;
-                        }
-                    }
-                    self.draw_game(ui, model, edits, &mut changes, last_tab);
-                } else if model.options.schema().is_empty()
-                    && self.extra_pages(model).is_empty()
-                    && model.systems.is_empty()
-                {
-                    ui.label(RichText::new(t!("settings-none")).strong());
-                    ui.label(RichText::new(t!("settings-none-help")).weak());
-                } else {
-                    self.draw_selected(ui, model, edits, &mut changes, last_system_tabs, last_tab);
-                }
+        let body = vec2(ui.available_width(), height);
+        ui.allocate_ui_with_layout(body, Layout::left_to_right(Align::Min), |ui| {
+            if !self.cartridge_only {
+                self.navigation(ui, model, last_system_tabs, last_tab);
+            }
+            // Let wide bindings and file names scroll without moving either list.
+            ui.vertical(|ui| {
+                ScrollArea::both()
+                    .id_salt(("settings page", self.page, self.tab))
+                    .min_scrolled_height(0.)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                        self.draw_page(ui, model, previous, edits, &mut changes, last_system_tabs);
+                    });
             });
+        });
         design::divider(ui, space::XS);
         ui.horizontal_wrapped(|ui| audience_selector(ui, model.audience, edits));
         ui.horizontal_wrapped(|ui| {
@@ -1236,6 +1201,61 @@ impl OpenSettings {
         }
         focus_ring(ui, &done);
         (done.clicked(), changes)
+    }
+
+    fn draw_page(
+        &mut self,
+        ui: &mut Ui,
+        model: &SettingsModel<'_>,
+        previous: Page,
+        edits: &mut Vec<SettingsEdit>,
+        changes: &mut Vec<SettingsChange>,
+        last_system_tabs: &mut BTreeMap<System, SettingsTab>,
+    ) {
+        if previous != self.page
+            && matches!(
+                self.page,
+                Page::System(_) | Page::Game | Page::Controls(_) | Page::Bios(_)
+            )
+        {
+            // The host resolves the schema and overrides before layout.
+            // Never show the previous scope under a newly chosen tab.
+            ui.ctx().request_repaint();
+            return;
+        }
+        if self.game().is_some() {
+            if !self.cartridge_only
+                && let Some(system) = model.game_system
+                && self
+                    .session
+                    .as_ref()
+                    .is_none_or(|(_, _, active)| *active == Some(system))
+            {
+                let button = ui.button(t!(
+                    "settings-edit-system-defaults",
+                    system = system.info().short
+                ));
+                focus_ring(ui, &button);
+                if button.clicked() {
+                    self.controls.leave();
+                    self.target = None;
+                    self.page = Page::System(system);
+                    self.first_pass = true;
+                    last_system_tabs.insert(system, self.tab);
+                    ui.ctx().request_repaint();
+                    return;
+                }
+            }
+            self.draw_game(ui, model, edits, changes);
+        } else if model.options.schema().is_empty()
+            && self.extra_pages(model).is_empty()
+            && model.systems.is_empty()
+        {
+            ui.label(RichText::new(t!("settings-none")).strong());
+            ui.label(RichText::new(t!("settings-none-help")).weak());
+        } else {
+            self.draw_selected(ui, model, edits, changes);
+        }
     }
 
     /// Emulator-wide pages first, in the owner's fixed order.
@@ -1374,95 +1394,6 @@ impl OpenSettings {
         pages
     }
 
-    fn pages(
-        &mut self,
-        ui: &mut Ui,
-        model: &SettingsModel<'_>,
-        last_system_tabs: &BTreeMap<System, SettingsTab>,
-    ) {
-        let pages = self.available_pages(model);
-        if !pages.iter().any(|(key, _)| *key == self.page)
-            && let Some((key, _)) = pages.first()
-        {
-            self.page = *key;
-        }
-        // A single Tab stop in a potentially long list. The wheel, drag,
-        // arrows and Home/End reach every system without shrinking its name.
-        let current = pages
-            .iter()
-            .position(|(key, _)| *key == self.page)
-            .unwrap_or(0);
-        let last = pages.len().saturating_sub(1);
-        let mut moved = false;
-        if self.nav.is_some_and(|id| ui.memory(|m| m.has_focus(id))) {
-            let mut target = current;
-            ui.input_mut(|input| {
-                for (key, to) in [
-                    (Key::ArrowLeft, current.saturating_sub(1)),
-                    (Key::ArrowUp, current.saturating_sub(1)),
-                    (Key::ArrowRight, (current + 1).min(last)),
-                    (Key::ArrowDown, (current + 1).min(last)),
-                    (Key::Home, 0),
-                    (Key::End, last),
-                ] {
-                    if input.consume_key(Modifiers::NONE, key) {
-                        target = to;
-                        moved = true;
-                    }
-                }
-            });
-            if moved && let Some((next, _)) = pages.get(target) {
-                ui.memory_mut(|m| m.move_focus(FocusDirection::None));
-                self.select_page(*next, last_system_tabs);
-            }
-        }
-        ScrollArea::horizontal()
-            .id_salt("settings tabs")
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
-                        n.set_role(Role::TabList);
-                        n.set_label(t!("settings-title"));
-                    });
-                    for (key, label) in pages {
-                        let selected = self.page == key;
-                        let response = ui.add(
-                            Button::new(label)
-                                .wrap_mode(egui::TextWrapMode::Extend)
-                                .min_size(vec2(0., size::CONTROL))
-                                .frame_when_inactive(selected)
-                                .selected(selected)
-                                .sense(if selected {
-                                    Sense::click()
-                                } else {
-                                    Sense::CLICK
-                                }),
-                        );
-                        ui.ctx().accesskit_node_builder(response.id, |n| {
-                            n.set_role(Role::Tab);
-                            n.set_selected(selected);
-                        });
-                        if selected {
-                            self.nav = Some(response.id);
-                            if moved || (self.first_pass && !ui.is_sizing_pass()) {
-                                response.scroll_to_me(None);
-                                if moved || self.page != Page::Game {
-                                    response.request_focus();
-                                    self.first_pass = false;
-                                }
-                            }
-                        }
-                        if response.clicked() {
-                            response.request_focus();
-                            self.select_page(key, last_system_tabs);
-                        }
-                        focus_ring(ui, &response);
-                    }
-                });
-            });
-    }
-
     fn select_page(&mut self, page: Page, last_system_tabs: &BTreeMap<System, SettingsTab>) {
         if self.page != page {
             self.controls.leave();
@@ -1486,21 +1417,18 @@ impl OpenSettings {
         model: &SettingsModel<'_>,
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
-        last_tab: &mut SettingsTab,
     ) {
         if self.cartridge_only {
             self.draw_cartridge_section(ui, model, edits, changes);
             return;
         }
-        if model.game_system.is_none()
-            && (!model.options.schema().is_empty() || matches!(self.session, Some((_, _, None))))
-        {
+        if self.hosted_game(model) {
             self.draw_hosted_core_options(ui, model, changes);
             self.draw_game_hdr(ui, model, edits);
             return;
         }
         let system = model.game_system.unwrap_or(System::MegaDrive);
-        self.draw_system_tabs(ui, system, model, edits, changes, None, last_tab);
+        self.draw_system_page(ui, system, model, edits, changes);
     }
 
     fn has_game_hdr(&self, model: &SettingsModel<'_>) -> bool {
@@ -1685,8 +1613,6 @@ impl OpenSettings {
         model: &SettingsModel<'_>,
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
-        last_system_tabs: &mut BTreeMap<System, SettingsTab>,
-        last_tab: &mut SettingsTab,
     ) {
         if !matches!(
             self.page,
@@ -1775,19 +1701,9 @@ impl OpenSettings {
                     }
                 }
                 ui.label(text::title(system.info().short));
-                self.draw_system_tabs(
-                    ui,
-                    system,
-                    model,
-                    edits,
-                    changes,
-                    Some(last_system_tabs),
-                    last_tab,
-                );
+                self.draw_system_page(ui, system, model, edits, changes);
             }
-            (Page::Game | Page::CartridgeOnly, _) => {
-                self.draw_game(ui, model, edits, changes, last_tab);
-            }
+            (Page::Game | Page::CartridgeOnly, _) => self.draw_game(ui, model, edits, changes),
             (Page::Library, None) => {}
         }
     }
@@ -1982,64 +1898,18 @@ impl OpenSettings {
         tabs
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_system_tabs(
+    fn draw_system_page(
         &mut self,
         ui: &mut Ui,
         system: System,
         model: &SettingsModel<'_>,
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
-        mut last_system_tabs: Option<&mut BTreeMap<System, SettingsTab>>,
-        last_tab: &mut SettingsTab,
     ) {
-        let tabs = self.available_tabs(model);
-        if tabs.is_empty() {
+        if self.category_nav.is_none() {
             ui.label(RichText::new(t!("settings-page-empty")).strong());
             return;
         }
-        if !tabs.contains(&self.tab) {
-            self.tab = tabs[0];
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
-                n.set_role(Role::TabList);
-                n.set_label(t!("settings-system-tabs", system = system.info().short));
-            });
-            for tab in &tabs {
-                let selected = self.tab == *tab;
-                let response = ui.add(
-                    Button::new(tab.display_label())
-                        .min_size(vec2(72., size::CONTROL))
-                        .frame_when_inactive(selected)
-                        .selected(selected),
-                );
-                if selected && self.game().is_some() && self.first_pass && !ui.is_sizing_pass() {
-                    response.request_focus();
-                    self.first_pass = false;
-                }
-                ui.ctx().accesskit_node_builder(response.id, |n| {
-                    n.set_role(Role::Tab);
-                    n.set_selected(selected);
-                });
-                focus_ring(ui, &response);
-                let clicked = response.clicked();
-                if clicked {
-                    response.request_focus();
-                }
-                if clicked && self.tab != *tab {
-                    self.controls.leave();
-                    self.tab = *tab;
-                    self.focus_bios = false;
-                    *last_tab = *tab;
-                    if let Some(map) = last_system_tabs.as_deref_mut() {
-                        map.insert(system, *tab);
-                    }
-                }
-            }
-        });
-        design::divider(ui, space::SM);
-
         if self.tab != SettingsTab::Controls {
             self.controls.leave();
         }
@@ -2196,11 +2066,9 @@ impl OpenSettings {
             if wrote_section {
                 design::divider(ui, space::SM);
             }
-            // Folded in the Player view, open in the Developer view. The
-            // view is part of the id, so switching it applies the default.
             CollapsingHeader::new(option_text::category_label("hacks", "Accuracy workarounds"))
                 .id_salt(("accuracy workarounds", system, model.audience))
-                .default_open(model.audience.is_developer())
+                .default_open(false)
                 .show(ui, |ui| {
                     for (index, option) in hacks.iter().enumerate() {
                         if index > 0 {
@@ -2212,10 +2080,8 @@ impl OpenSettings {
         }
     }
 
-    /// The "Show advanced options" fold of one system tab (UX-A5): closed
-    /// in the Player view, open in the Developer view. The view is part of
-    /// the id, so switching it applies that default; every option inside
-    /// stays reachable in both views.
+    /// Both views start with advanced options folded. Each remembers
+    /// what the player has expanded for this system and tab.
     fn advanced_fold(
         &self,
         ui: &mut Ui,
@@ -2227,7 +2093,7 @@ impl OpenSettings {
     ) {
         CollapsingHeader::new(top_i18n::t!("settings-show-advanced"))
             .id_salt(("advanced options", system, tab, model.audience))
-            .default_open(model.audience.is_developer())
+            .default_open(false)
             .show(ui, |ui| {
                 for (index, option) in options.iter().enumerate() {
                     if index > 0 {
@@ -4121,6 +3987,7 @@ impl<'m, 'a> GlobalTree<'m, 'a> {
                 page: Page::Library,
                 tab: SettingsTab::General,
                 nav: None,
+                category_nav: None,
                 done: None,
                 game_input: false,
                 first_pass: false,

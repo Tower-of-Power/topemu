@@ -40,13 +40,13 @@ option-md-tmss = TMSS ファームウェア
 # Context: Mega Drive Video tab, switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
 option-md-strict-video = 厳密な映像
 
-# Context: 32X CD General tab (advanced), the execution profile: Play (fast) or Exact (debugger). Room: ~24 characters.
+# Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = 実行プロファイル
-    .help = 「正確」でデバッガーが使えます。プロファイルの変更はディスクを開き直したときに反映されます。
+    .help = 「高精度」でデバッガーが使えます。プロファイルの変更はディスクを開き直したときに反映されます。
 # Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-play = プレイ
+option-32xcd-profile-play = バランス
 # Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-exact = 正確
+option-32xcd-profile-exact = 高精度
 
 # Context: General tab, run-ahead (a predicted picture that hides input lag). Room: ~24 characters.
 option-run-ahead = ランアヘッド
@@ -1280,13 +1280,13 @@ option-jag-run-ahead-2 = 2 フィールド
 # Context: System settings, profile selector. Room: ~28 characters.
 execution-profile = 実行プロファイル
 # Context: Reference model. Room: ~12 characters.
-execution-exact = 正確
+execution-exact = 高精度
 # Context: Qualified lighter profile. Room: ~12 characters.
-execution-play = プレイ
+execution-play = バランス
 # Context: Lightest profile. Room: ~12 characters.
-execution-fast = 高速
+execution-fast = 最速
 # Context: System settings, below the profile selector.
-execution-help = 「正確」は基準モデルを使用します。軽量なプロファイルでは処理時間が短くなります。変更は次回起動時に反映されます。
+execution-help = 「高精度」は基準モデルを使用します。「バランス」は処理時間を短縮します。「最速」はさらに高速ですが、精度が下がることがあります。変更は次回起動時に反映されます。
 # Context: Disabled selector or stale request during a locked session.
 execution-locked = プロファイルを変更する前に、ハードコアモード、ムービーの記録や再生、通信プレイを終了してください。
 # Context: Warning before a cold restart. Only durable in-game saves survive.
@@ -1298,9 +1298,9 @@ execution-next = 次回起動時に適用
 # Context: System-wide checkbox. $system is the console name.
 execution-mute = { $system } で軽量なプロファイルを提案しない
 # Context: Explicit launch refusal. $profile is the requested profile.
-execution-unavailable = このバージョンでは、このハードウェアで「{ $profile }」を使用できません。「正確」を選ぶか、対応するバージョンを使用してください。
-# Context: Config warning. $profile is the stored value and $key is the setting key.
-execution-fallback = { $key } に保存された「{ $profile }」は使用できません。設定を保持したまま「正確」で実行します。
+execution-unavailable = このバージョンでは、このハードウェアで「{ $profile }」を使用できません。「高精度」を選ぶか、対応するバージョンを使用してください。
+# Context: Config warning. $profile is the localized profile name or an unknown stored value and $key is the setting key.
+execution-fallback = { $key } に保存された「{ $profile }」は使用できません。設定を保持したまま「高精度」で実行します。
 # Context: Banner during play after sustained slowdown or audio underruns.
 execution-slowdown = ゲームの処理が追いついていません。
 # Context: Button proposing the next lighter profile. $profile is its localized name.

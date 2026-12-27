@@ -17,24 +17,24 @@ jaguar-need-development-boot = This is a Jaguar program file, not a cartridge. I
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Execution profile
-    .help = Play is faster and is the right choice for playing. Exact follows the hardware timing step by step: it is much slower, and the timing debugger and integrity claims need it. Applies when the game is opened.
+    .help = Balanced uses less processing time. Accurate follows the hardware timing step by step. It is slower and is required for the timing debugger and integrity claims. Applies when the game is opened.
 # Context: Execution profile choice, also shown in the board's status detail.
-option-jag-execution-profile-exact = Exact
+option-jag-execution-profile-exact = Accurate
 # Context: Execution profile choice, also shown in the board's status detail.
-option-jag-execution-profile-play = Play
+option-jag-execution-profile-play = Balanced
 
-# Context: An integrity claim was attempted while running the Play profile.
-jaguar-claim-play = Integrity claims require the Exact Jaguar profile.
+# Context: An integrity claim was attempted while running the Balanced profile.
+jaguar-claim-play = Integrity claims require the Accurate Jaguar profile.
 # Context: A savestate needs a different execution profile. The slot is a number.
-jaguar-state-requires-exact = Slot { $slot } requires the Exact Jaguar profile. Select Exact and reopen the game.
-# Context: A savestate needs the Play schedule. The slot is a number.
-jaguar-state-requires-play = Slot { $slot } requires the Play Jaguar profile. Select Play and reopen the game.
+jaguar-state-requires-exact = Slot { $slot } requires the Accurate Jaguar profile. Select Accurate and reopen the game.
+# Context: A savestate needs the Balanced schedule. The slot is a number.
+jaguar-state-requires-play = Slot { $slot } requires the Balanced Jaguar profile. Select Balanced and reopen the game.
 
-# Context: A timing debugger command was refused in the Play profile.
-jaguar-debugger-requires-exact = Jaguar Play uses batched timing. Select Exact and reopen the game to use timing controls.
+# Context: A timing debugger command was refused in the Balanced profile.
+jaguar-debugger-requires-exact = The Balanced profile groups Jaguar timing events. Select Accurate and reopen the game to use timing controls.
 
-# Context: A savestate requires the older Play build that created it. The slot is a number.
-jaguar-state-requires-older-play = Slot { $slot } requires the earlier Jaguar Play build that saved it.
+# Context: A savestate requires the older Balanced build that created it. The slot is a number.
+jaguar-state-requires-older-play = Slot { $slot } requires the earlier Jaguar build that saved it with the Balanced profile.
 
 ## CD BIOS call trace
 
