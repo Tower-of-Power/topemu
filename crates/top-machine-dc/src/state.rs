@@ -532,7 +532,7 @@ impl Stateful for Machine {
             && cut % CORE == 0
             && next % CORE == 0
             && step % CORE == 0
-            && step <= next
+            && step <= cut
             && ahead.is_some_and(|ticks| ticks < LONGEST_STEP * CORE)
             && s.disc.is_valid(params.discs())
             && vmus_valid

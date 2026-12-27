@@ -591,18 +591,22 @@ impl State {
     #[must_use]
     pub fn is_valid(&self) -> bool {
         let expected_icons = if self.write_active { ICON_FLASH } else { 0 };
-        self.calendar_seconds < CALENDAR_END
+        if !(self.calendar_seconds < CALENDAR_END
             && self.calendar_subticks < SUBTICKS_END
             && self.next_sample == self.at / DcTimebase::HOST_SAMPLE
             && self.buttons & Buttons::FORCED_RELEASED == Buttons::FORCED_RELEASED
             && self.powered
-            && self.icons == expected_icons
-            && self.buzzer_and_sample_valid()
-            && self.write_stage_valid()
-            && self.last_reply_valid()
+            && self.icons == expected_icons)
+        {
+            return false;
+        }
+        let Some(locked_cycles) = self.last_reply_locked_cycles() else {
+            return false;
+        };
+        self.buzzer_and_sample_valid(locked_cycles) && self.write_stage_valid()
     }
 
-    fn buzzer_and_sample_valid(&self) -> bool {
+    fn buzzer_and_sample_valid(&self, locked_cycles: u64) -> bool {
         let total_cycles = self.at / CERAMIC_TICK;
         let partial = total_cycles % u64::from(CERAMIC_CYCLES_PER_SAMPLE);
         let buzzer_silent = self.buzzer_period == 0
@@ -622,32 +626,42 @@ impl State {
             return false;
         }
 
-        let (mandatory, mandatory_sum) = if buzzer_running {
+        let (mandatory, mandatory_sum, free_cycles) = if buzzer_running {
             let reload = 255 - self.buzzer_period;
-            let offset = u64::from(self.buzzer_counter - reload) * u64::from(BUZZER_DIV_END)
-                + u64::from(self.buzzer_div);
-            if offset > total_cycles {
+            let div_end = u64::from(BUZZER_DIV_END);
+            let period_cycles = (u64::from(self.buzzer_period) + 1) * div_end;
+            let low_cycles = u64::from(self.buzzer_compare) * div_end;
+            let offset =
+                u64::from(self.buzzer_counter - reload) * div_end + u64::from(self.buzzer_div);
+            let min_run = if offset >= locked_cycles {
+                offset
+            } else {
+                let wraps = (locked_cycles - offset).div_ceil(period_cycles);
+                let Some(run) = wraps
+                    .checked_mul(period_cycles)
+                    .and_then(|added| offset.checked_add(added))
+                else {
+                    return false;
+                };
+                run
+            };
+            if min_run > total_cycles {
                 return false;
             }
-            let mandatory = offset.min(partial);
-            let start = offset - mandatory;
-            let low_cycles = u64::from(self.buzzer_compare) * u64::from(BUZZER_DIV_END);
-            let low_count = offset.min(low_cycles).saturating_sub(start);
-            let high_count = mandatory - low_count;
-            let sum =
-                i32::try_from(high_count).unwrap_or(0) - i32::try_from(low_count).unwrap_or(0);
-            (mandatory, sum)
+            let mandatory = min_run.min(partial);
+            let sum = pwm_tail_sum(offset, mandatory, period_cycles, low_cycles);
+            (mandatory, sum, partial - mandatory)
         } else {
-            (0, 0)
+            (0, 0, partial.saturating_sub(locked_cycles))
         };
 
         if !self.sample_active {
             return mandatory == 0 && self.buzzer_accum == 0;
         }
-        if partial == 0 {
+        if mandatory == 0 && free_cycles == 0 {
             return false;
         }
-        let Ok(free) = i32::try_from(partial - mandatory) else {
+        let Ok(free) = i32::try_from(free_cycles) else {
             return false;
         };
         let prev = i32::from(self.buzzer_accum) - mandatory_sum;
@@ -707,14 +721,18 @@ impl State {
         phase_and_errors_ok && write_reply_ok
     }
 
-    fn last_reply_valid(&self) -> bool {
+    /// Validates `last_reply_*` and returns the minimum number of completed
+    /// ceramic cycles since the cached reply during which no Maple command
+    /// (including buzzer `SetCondition`) could have executed.
+    fn last_reply_locked_cycles(&self) -> Option<u64> {
         if !matches!(self.mode, Mode::Running) {
-            return matches!(self.last_reply_kind, LastReplyKind::None)
+            return (matches!(self.last_reply_kind, LastReplyKind::None)
                 && self.last_reply_w0 == 0
-                && self.last_reply_w1 == 0;
+                && self.last_reply_w1 == 0)
+                .then_some(0);
         }
         let (w0, w1) = (self.last_reply_w0, self.last_reply_w1);
-        match self.last_reply_kind {
+        let ok = match self.last_reply_kind {
             LastReplyKind::None => false,
             LastReplyKind::DeviceStatus
             | LastReplyKind::DeviceAllStatus
@@ -736,7 +754,7 @@ impl State {
                     && b2 == 0
                     && b3 == 0
             }
-            LastReplyKind::Ft3Calendar => self.cached_calendar_valid(w0, w1),
+            LastReplyKind::Ft3Calendar => return self.cached_calendar_locked_cycles(w0, w1),
             LastReplyKind::FileError => {
                 w1 == 0
                     && u8::try_from(w0).is_ok_and(|flags| {
@@ -747,16 +765,17 @@ impl State {
                 w1 == 0
                     && u8::try_from(w0).is_ok_and(|flags| flags != 0 && flags & !FT2_ERR_MASK == 0)
             }
-        }
+        };
+        ok.then_some(0)
     }
 
-    fn cached_calendar_valid(&self, w0: u32, w1: u32) -> bool {
+    fn cached_calendar_locked_cycles(&self, w0: u32, w1: u32) -> Option<u64> {
         let [year_lo, year_hi, month, day] = w0.to_le_bytes();
         let [hour, minute, second, weekday] = w1.to_le_bytes();
         if weekday != 0 {
-            return false;
+            return None;
         }
-        let Some(reply_time) = CivilTime::from_civil(&Civil {
+        let reply_time = CivilTime::from_civil(&Civil {
             year: u16::from_le_bytes([year_lo, year_hi]),
             month,
             day,
@@ -764,19 +783,19 @@ impl State {
             hour,
             minute,
             second,
-        }) else {
-            return false;
-        };
+        })?;
         let reply_secs = reply_time.seconds();
         if reply_secs > self.calendar_seconds {
-            return false;
+            return None;
         }
         let elapsed_secs = self.calendar_seconds - reply_secs;
         let second_ticks = u128::from(DcTimebase::TICKS_PER_SECOND);
         let min_ticks =
             u128::from(elapsed_secs) * second_ticks + u128::from(self.calendar_subticks);
-        let max_ticks = (second_ticks - 1) + u128::from(self.at);
-        min_ticks <= max_ticks
+        let min_delta = min_ticks.saturating_sub(second_ticks - 1);
+        let min_delta = u64::try_from(min_delta).ok()?;
+        let max_t_read = self.at.checked_sub(min_delta)?;
+        Some((self.at / CERAMIC_TICK) - (max_t_read / CERAMIC_TICK))
     }
 
     /// Checks invariants against a machine cut tick `cut`.
@@ -784,6 +803,26 @@ impl State {
     pub fn is_valid_at(&self, cut: u64) -> bool {
         self.is_valid() && self.at == cut
     }
+}
+
+fn phase_range_sum(start: u64, end: u64, low_cycles: u64) -> i32 {
+    let low = end.min(low_cycles).saturating_sub(start);
+    let high = (end - start) - low;
+    i32::try_from(high).unwrap_or(0) - i32::try_from(low).unwrap_or(0)
+}
+
+fn pwm_tail_sum(offset: u64, count: u64, period_cycles: u64, low_cycles: u64) -> i32 {
+    let tail = count.min(offset);
+    let mut sum = phase_range_sum(offset - tail, offset, low_cycles);
+    let rem = count - tail;
+    if rem > 0 {
+        let full_periods = rem / period_cycles;
+        let full_sum = phase_range_sum(0, period_cycles, low_cycles);
+        let wrap_tail = rem % period_cycles;
+        sum += i32::try_from(full_periods).unwrap_or(0) * full_sum;
+        sum += phase_range_sum(period_cycles - wrap_tail, period_cycles, low_cycles);
+    }
+    sum
 }
 
 fn trailing_stage_zero(stage: &[u8; BLOCK_BYTES], expected_phase: u8) -> bool {

@@ -289,11 +289,15 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::dc(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 13] = [
+    let refused: [fn(&mut Scalars); 14] = [
         |s| s.board.model[0] += 1,
         |s| s.board.next = 1,
         |s| s.board.next = LONGEST_STEP * CORE,
         |s| s.board.step = CORE,
+        |s| {
+            s.board.step = CORE;
+            s.board.next = CORE;
+        },
         |s| s.board.schedule.sample = SAMPLE - 1,
         |s| s.board.schedule.sample = 2 * SAMPLE,
         |s| s.board.schedule.raster = 1,

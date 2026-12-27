@@ -1047,14 +1047,15 @@ fn state_validates_ft1_phase_error_transitions() {
             "phase-4 write_errors={bad_errs:#x} without ERR_PHASE must be rejected"
         );
     }
+    let mut four_len_vmu = four_vmu.clone();
     let _ = ask(
-        &mut four_vmu,
+        &mut four_len_vmu,
         &mut four_flash,
         Command::BlockWrite,
         &[ft1()],
     );
-    let len_decoded = decode_state(&encode_state(four_vmu.state())).unwrap();
-    assert_eq!(Vmu::from_state(&len_decoded).unwrap(), four_vmu);
+    let len_decoded = decode_state(&encode_state(four_len_vmu.state())).unwrap();
+    assert_eq!(Vmu::from_state(&len_decoded).unwrap(), four_len_vmu);
     let mut extra_write = vec![ft1(), location(0, 4, 8)];
     extra_write.extend([0u32; 32]);
     let _ = ask(
@@ -1182,4 +1183,91 @@ fn state_validates_cached_ft3_calendar_bounds() {
     assert_eq!(cycled.calendar().seconds(), CivilTime::Y2000.seconds() + 1);
     let rollover_decoded = decode_state(&encode_state(cycled.state())).unwrap();
     assert_eq!(Vmu::from_state(&rollover_decoded).unwrap(), cycled);
+}
+
+#[test]
+fn state_enforces_cached_calendar_and_pwm_consistency() {
+    let mut flash = vec![0u8; FLASH_LEN];
+    let power_cycled_at_rollover = |flash: &mut [u8]| {
+        let mut base = running_vmu().0;
+        base.advance_to(VMU_PATH, DcTimebase::TICKS_PER_SECOND - 1, &mut ());
+        let mut cycled = base.power_cycled();
+        let _ = ask(&mut cycled, flash, Command::DeviceRequest, &[]);
+        cycled
+    };
+
+    // 1. Silent buzzer across 4 calendar-locked ceramic cycles cannot claim partial-sample activity.
+    let mut silent = power_cycled_at_rollover(&mut flash);
+    let _ = ask(&mut silent, &mut flash, Command::BlockRead, &[ft3(), 0]);
+    silent.advance_to(VMU_PATH, 4 * CERAMIC_TICK, &mut ());
+    let silent_encoded = encode_state(silent.state());
+    let silent_decoded = decode_state(&silent_encoded).unwrap();
+    assert_eq!(Vmu::from_state(&silent_decoded).unwrap(), silent);
+    for bad_accum in [-4i16, -1i16] {
+        let mut bytes = silent_encoded.clone();
+        bytes[field_value_offset(14)..field_value_offset(14) + 2]
+            .copy_from_slice(&bad_accum.to_be_bytes());
+        bytes[field_value_offset(15)] = 1;
+        let state = decode_state(&bytes).expect("silent-calendar mutation stays in wire range");
+        assert_eq!(
+            Vmu::from_state(&state),
+            Err(StateError::InvalidScalar),
+            "silent calendar-locked state must reject sample_active with accum={bad_accum}"
+        );
+    }
+
+    // 2. Running non-wrapping buzzer across 4 calendar-locked cycles cannot hold offset < 4.
+    let mut running = power_cycled_at_rollover(&mut flash);
+    let _ = ask(
+        &mut running,
+        &mut flash,
+        Command::SetCondition,
+        &[ft3(), u32::from_le_bytes([40, 20, 0, 0])],
+    );
+    let _ = ask(&mut running, &mut flash, Command::BlockRead, &[ft3(), 0]);
+    running.advance_to(VMU_PATH, 4 * CERAMIC_TICK, &mut ());
+    let running_encoded = encode_state(running.state());
+    let running_decoded = decode_state(&running_encoded).unwrap();
+    assert_eq!(Vmu::from_state(&running_decoded).unwrap(), running);
+    let mut short_offset = running_encoded;
+    short_offset[field_value_offset(13)] = 1;
+    let state = decode_state(&short_offset).expect("short-offset mutation stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    // 3. Running wrapping buzzer (period=1, compare=1 -> 12-cycle period) across 15 and 135
+    // calendar-locked ceramic cycles must match its exact wrapped mandatory sum and phase.
+    let mut wrap = power_cycled_at_rollover(&mut flash);
+    let _ = ask(
+        &mut wrap,
+        &mut flash,
+        Command::SetCondition,
+        &[ft3(), u32::from_le_bytes([1, 1, 0, 0])],
+    );
+    let _ = ask(&mut wrap, &mut flash, Command::BlockRead, &[ft3(), 0]);
+    wrap.advance_to(VMU_PATH, 15 * CERAMIC_TICK, &mut ());
+    let wrap15_encoded = encode_state(wrap.state());
+    let wrap15_decoded = decode_state(&wrap15_encoded).unwrap();
+    assert_eq!(Vmu::from_state(&wrap15_decoded).unwrap(), wrap);
+
+    let mut bad_wrap_accum = wrap15_encoded.clone();
+    bad_wrap_accum[field_value_offset(14)..field_value_offset(14) + 2]
+        .copy_from_slice(&(-5i16).to_be_bytes());
+    let state = decode_state(&bad_wrap_accum).expect("wrapped accum mutation stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    let mut bad_wrap_phase = wrap15_encoded;
+    bad_wrap_phase[field_value_offset(13)] = 2;
+    let state = decode_state(&bad_wrap_phase).expect("wrapped phase mutation stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
+
+    wrap.advance_to(VMU_PATH, 135 * CERAMIC_TICK, &mut ());
+    let wrap135_encoded = encode_state(wrap.state());
+    let wrap135_decoded = decode_state(&wrap135_encoded).unwrap();
+    assert_eq!(Vmu::from_state(&wrap135_decoded).unwrap(), wrap);
+    let mut bad_cross_sample = wrap135_encoded;
+    bad_cross_sample[field_value_offset(14)..field_value_offset(14) + 2]
+        .copy_from_slice(&0i16.to_be_bytes());
+    let state =
+        decode_state(&bad_cross_sample).expect("cross-sample accum mutation stays in wire range");
+    assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
 }
