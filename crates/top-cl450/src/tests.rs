@@ -11,6 +11,8 @@ use crate::{
 
 const STATUS: u16 = 12;
 
+mod sync;
+
 fn running() -> Host<2> {
     let mut host = Host::after_load([0; 16], STATUS).unwrap();
     host.program_ready();

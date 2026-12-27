@@ -12,7 +12,7 @@
 //! request and a pixel bus \[2]. The modelling boundary is the documented
 //! command interface \[3]. This slice starts after program loading and
 //! covers command delivery, interrupt service, coded input, sequence
-//! defaults, picture recovery and clock comparison. Other command effects
+//! defaults, picture recovery and synchronized decoding. Other command effects
 //! and pixel output remain to be implemented.
 //!
 //! # Register / port map
@@ -80,6 +80,17 @@
 //!    been returned with its original dimensions. A rejected header is
 //!    not a sequence boundary. The caller supplies the Reset execution
 //!    event separately from command acceptance (U-3748).
+//! 9. At a synchronized decode event, compare the target for the buffered
+//!    picture before decoding its slices (note 5, \[2] claim 12). An early
+//!    picture stays in the coded buffer. Keep showing the previous picture
+//!    and retry the same target one picture time later. A late B leaves
+//!    the buffer without replacing the shown picture or either predictor.
+//!    Neither case completes a decode or raises bit 6 (\[2] claim 13).
+//!    The caller advances guest time and looks up targets by the picture
+//!    start offset \[4]. The decoder checks the header, predictors and
+//!    terminating error code before comparison. This order, including
+//!    passing over slice errors in skipped pictures, is a model choice
+//!    pending evidence on error priority (U-3749).
 //!
 //! # Known unknowns
 //!
@@ -89,6 +100,7 @@
 //! - U-3745 — clock source and picture decoding cost.
 //! - U-3747 — which bitstream errors the program detects.
 //! - U-3748 — command service times, queue depth and status location.
+//! - U-3749 — timing comparison versus error detection on damaged pictures.
 //!
 //! # References
 //!
@@ -98,6 +110,8 @@
 //!   §§4.1, 8.3.1, 8.3.3, 10.1–2, 11.4, 12.2–3, 13.2.3, 13.3.1 and 15.2,
 //!   tables 8-3, 8-4, 9-2 and 11-2. <https://bitsavers.org/components/c-cube/>
 //! - \[3] U-3741 decision, <https://github.com/Tower-of-Power/topemu/issues/903#issuecomment-8010484877>.
+//! - \[4] Elementary stream offsets, `crates/top-mpeg1/src/lib.rs:121-123`,
+//!   citing ISO/IEC 11172-1:1993 §2.4.3. Target lookup is a caller contract.
 
 #![no_std]
 #![forbid(unsafe_code)]

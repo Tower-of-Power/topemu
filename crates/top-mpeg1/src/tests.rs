@@ -24,7 +24,7 @@ use crate::tables::{
     ADDRESS, BACKWARD, COEFFICIENT_LONG, COEFFICIENT_SHORT, Code, DC_SIZE, DEFAULT_INTER,
     DEFAULT_INTRA, FORWARD, INTRA, MOTION, PATTERN, PATTERNS, QUANT, TYPES, ZIGZAG,
 };
-use crate::{CODED_BYTES, PictureKind, Reference, Skip, Step, Video, VideoState};
+use crate::{CODED_BYTES, PictureAction, PictureKind, Reference, Skip, Step, Video, VideoState};
 
 // ---- inverse transform -------------------------------------------------
 
@@ -779,6 +779,7 @@ fn check(stream: &Stream, chunk: usize, restoring: bool) -> Video {
             Step::Picture { decoded, .. } => assert_eq!(decoded.concealed, 0),
             Step::Sequence => {}
             Step::End => break,
+            Step::Deferred { .. } => panic!("ordinary decoding cannot defer a picture"),
             Step::Skipped { reason, .. } => panic!("{reason:?}"),
         }
     }
@@ -1201,6 +1202,17 @@ fn recovery_after_a_damaged_reference_survives_restore_until_the_next_intra() {
     }
 }
 
+fn write_average_b(w: &mut Writer, random: &mut Random) {
+    let mut predicted = flat(B, 0, 1);
+    predicted.macroblocks[0] = Macroblock {
+        slice: Some(1),
+        forward: Some([0; 2]),
+        backward: Some([0; 2]),
+        ..Macroblock::default()
+    };
+    write_picture(w, &predicted, 1, random);
+}
+
 #[test]
 fn damaged_b_holds_either_reference_and_preserves_both_predictions() {
     let random = &mut Random(39);
@@ -1213,14 +1225,7 @@ fn damaged_b_holds_either_reference_and_preserves_both_predictions() {
     // Scale zero is illegal even though the previous slice filled the frame.
     w.start(1);
     w.put(0, 8);
-    let mut predicted = flat(B, 0, 1);
-    predicted.macroblocks[0] = Macroblock {
-        slice: Some(1),
-        forward: Some([0; 2]),
-        backward: Some([0; 2]),
-        ..Macroblock::default()
-    };
-    write_picture(&mut w, &predicted, 1, random);
+    write_average_b(&mut w, random);
     w.start(0xb7);
     for (nearest, sample) in [(Reference::Earlier, 20), (Reference::Later, 80)] {
         let mut video = Video::new();
@@ -1244,6 +1249,87 @@ fn damaged_b_holds_either_reference_and_preserves_both_predictions() {
         assert_eq!(video.shown().unwrap().luma, [80; 256]);
         assert_eq!(video.step_or_hold(nearest), Step::End);
     }
+}
+
+#[test]
+fn deferred_pictures_resume_identically_after_restore() {
+    let stream = random_stream(46, 48, 32, &[I, P, B, P, B]);
+    let mut video = Video::new();
+    video.push(&stream.bytes);
+    assert_eq!(video.step(), Step::Sequence);
+    let mut normal = restore(&video);
+    for kind in [I, P, B, P, B] {
+        let expected = normal.step_or_hold(Reference::Later);
+        let Step::Picture { decoded, .. } = expected else {
+            panic!("expected {kind:?}, got {expected:?}");
+        };
+        assert_eq!(decoded.kind, kind);
+        // The first picture follows a group header. A retry must find
+        // the picture's own offset even after consuming that header.
+        let deferred = Step::Deferred {
+            stream_offset: decoded.stream_offset,
+        };
+        let defer = |v: &mut Video| {
+            v.step_or_hold_with(Reference::Later, |info| {
+                assert_eq!(*info, decoded);
+                PictureAction::Defer
+            })
+        };
+        assert_eq!(defer(&mut video), deferred);
+        assert_eq!(video.stream_offset(), decoded.stream_offset);
+        let mut copy = restore(&video);
+        assert_eq!(defer(&mut copy), deferred);
+        assert!(same_state(&video, &copy));
+        video = copy;
+        assert_eq!(video.step_or_hold(Reference::Later), expected);
+        assert!(same_state(&video, &normal));
+    }
+    assert_eq!(video.step(), Step::Flush);
+    assert_eq!(video.step(), Step::End);
+}
+
+#[test]
+fn discarding_a_b_preserves_the_shown_b_and_both_predictors() {
+    let random = &mut Random(47);
+    let mut w = Writer::default();
+    write_sequence(&mut w, 16, 16, [None; 2]);
+    write_picture(&mut w, &flat(I, 20, 1), 1, random);
+    write_picture(&mut w, &flat(P, 80, 1), 1, random);
+    write_picture(&mut w, &flat(B, 90, 1), 1, random);
+    let offset = w.bytes.len() as u64;
+    write_picture(&mut w, &flat(B, 100, 1), 1, random);
+    let next = w.bytes.len() as u64;
+    write_average_b(&mut w, random);
+    w.start(0xb7);
+
+    let mut video = Video::new();
+    video.push(&w.bytes);
+    let skip_b = |v: &mut Video| v.step_or_hold_with(Reference::Later, |_| PictureAction::SkipB);
+    assert_eq!(skip_b(&mut video), Step::Sequence);
+    for kind in [I, P] {
+        assert!(
+            matches!(skip_b(&mut video), Step::Picture { decoded, .. } if decoded.kind == kind)
+        );
+    }
+    assert!(matches!(video.step(), Step::Picture { .. }));
+    assert_eq!(video.shown().unwrap().luma, [90; 256]);
+    assert_eq!(
+        skip_b(&mut video),
+        Step::Skipped {
+            reason: Skip::DiscardedB,
+            stream_offset: offset,
+        }
+    );
+    assert_eq!(video.stream_offset(), next);
+    assert_eq!(video.shown().unwrap().luma, [90; 256]);
+    assert!(matches!(
+        video.step_or_hold(Reference::Later),
+        Step::Picture { .. }
+    ));
+    assert_eq!(video.shown().unwrap().luma, [50; 256]);
+    assert_eq!(video.step(), Step::Flush);
+    assert_eq!(video.shown().unwrap().luma, [80; 256]);
+    assert_eq!(video.step(), Step::End);
 }
 
 #[test]

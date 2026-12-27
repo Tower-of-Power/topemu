@@ -127,6 +127,13 @@
 //!     bytes or header event. A subsequent sequence header takes precedence.
 //!     Without this call, pictures before the first header still yield
 //!     [`Skip::NoSequence`].
+//! 15. **Picture selection** (project contract). [`Video::step_or_hold_with`]
+//!     exposes a complete picture's header and start offset after the checks
+//!     in note 10 that precede slice decoding. The device may defer any
+//!     picture or discard a B picture. B pictures never serve as predictors
+//!     (note 3, \[1] §2.4.1). Neither operation writes a frame store, rotates
+//!     references or changes which picture is shown. Deferral retains the
+//!     coded picture for a later call. The decoder owns no timing policy.
 //!
 //! # Not implemented
 //!
@@ -166,6 +173,6 @@ mod video;
 mod tests;
 
 pub use video::{
-    CODED_BYTES, FRAME_BYTES, Frame, Group, MAX_MACROBLOCKS, PictureInfo, PictureKind, Reference,
-    Sequence, Skip, Step, Video, VideoState,
+    CODED_BYTES, FRAME_BYTES, Frame, Group, MAX_MACROBLOCKS, PictureAction, PictureInfo,
+    PictureKind, Reference, Sequence, Skip, Step, Video, VideoState,
 };

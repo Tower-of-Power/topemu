@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host memory and program service events. See crate notes 1–3 and 6–8.
+//! Host memory and program service events. See crate notes 1–3 and 5–9.
 
-use top_mpeg1::{Reference, Skip, Step, Video};
+use top_mpeg1::{PictureAction, PictureInfo, Reference, Skip, Step, Video};
+
+use crate::{Decision, ReferenceClock};
 
 const NEW_COMMAND: u8 = 0x56;
 const ADDRESS: u8 = 0x88;
@@ -241,12 +243,46 @@ impl<const N: usize> Host<N> {
     /// Command dispatch and interrupt publication remain separate events.
     #[must_use]
     pub fn decode(&mut self, video: &mut Video, nearest: Reference, enabled_events: u16) -> Step {
+        self.decode_with(video, nearest, enabled_events, |_| PictureAction::Decode)
+    }
+
+    /// Like [`Self::decode`], with the synchronization rule in notes 5 and 9.
+    /// Look up the picture's target in reference counts by its start offset,
+    /// including any extrapolation. Return `None` before synchronization.
+    /// On [`Step::Deferred`], repeat the previous picture for one picture
+    /// time and retry with the same target and an advanced guest clock.
+    /// A late B yields [`Skip::DiscardedB`]. Neither is a decode completion.
+    #[must_use]
+    pub fn decode_timed(
+        &mut self,
+        video: &mut Video,
+        nearest: Reference,
+        enabled_events: u16,
+        clock: &ReferenceClock,
+        target: impl FnOnce(&PictureInfo) -> Option<u64>,
+    ) -> Step {
+        self.decode_with(video, nearest, enabled_events, |info| {
+            match clock.decision(target(info), info.kind) {
+                Decision::Decode => PictureAction::Decode,
+                Decision::Repeat => PictureAction::Defer,
+                Decision::Skip => PictureAction::SkipB,
+            }
+        })
+    }
+
+    fn decode_with(
+        &mut self,
+        video: &mut Video,
+        nearest: Reference,
+        enabled_events: u16,
+        select: impl FnOnce(&PictureInfo) -> PictureAction,
+    ) -> Step {
         // A rejected size also leaves the decoder without a format, but
         // that stream has already consumed a header. Do not reinterpret it.
         if video.stream_offset() == 0 && video.sequence().is_none() {
             reset_sequence(video);
         }
-        let step = video.step_or_hold(nearest);
+        let step = video.step_or_hold_with(nearest, select);
         let event = match step {
             Step::Skipped {
                 reason: Skip::DamagedPicture(_),
@@ -258,7 +294,7 @@ impl<const N: usize> Host<N> {
             }
             Step::Picture { .. } => 1 << 6,
             Step::Sequence => 1 << 9,
-            Step::Flush | Step::NeedInput | Step::Skipped { .. } => 0,
+            Step::Flush | Step::NeedInput | Step::Deferred { .. } | Step::Skipped { .. } => 0,
         };
         self.signal(event & enabled_events);
         step
