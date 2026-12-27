@@ -421,7 +421,7 @@ impl Machine {
         let addr = address & SOUND_ADDRESS_MASK;
         if addr < SOUND_RAM_LIMIT {
             self.devices.hw.scsp.sound_ram()[addr as usize]
-        } else if addr < SOUND_REGISTERS_START || addr >= SOUND_SILENCE_START {
+        } else if !(SOUND_REGISTERS_START..SOUND_SILENCE_START).contains(&addr) {
             0
         } else {
             self.devices
