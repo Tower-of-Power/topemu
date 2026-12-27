@@ -228,7 +228,8 @@ fn cartridge_fallback_preserves_pinned_and_invalid_firmware_errors() {
         boot_session(boot, &Folder::default(), hashes, cart, instance),
         Err(LaunchError::FirmwareHashMissing { role: Role::Os, .. })
     ));
-    for os in [OPEN_OS.as_slice(), &[0; 0x8000]] {
+    let invalid_combined = vec![0; 0x8000];
+    for os in [OPEN_OS.as_slice(), invalid_combined.as_slice()] {
         let images = Images {
             os: Some(os),
             ..Images::default()
