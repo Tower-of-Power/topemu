@@ -46,6 +46,12 @@ impl ScspState {
     pub(crate) fn write_common(&mut self, offset: u32, value: u16, lanes: u16) {
         let word = self.common_mut(offset);
         match offset {
+            reg::MIDI_IN => {}
+            reg::MIDI_OUT => {
+                if lanes & 0xFF != 0 {
+                    self.write_midi();
+                }
+            }
             reg::SCIPD | reg::MCIPD => *word |= value & lanes & interrupt::MANUAL,
             reg::SCIRE => *self.common_mut(reg::SCIPD) &= !(value & lanes),
             reg::MCIRE => *self.common_mut(reg::MCIPD) &= !(value & lanes),
@@ -65,7 +71,7 @@ impl ScspState {
     /// Official \[1] p. 35 and the register descriptions.
     pub(crate) const fn read_common(&self, offset: u32) -> u16 {
         let readable = match offset {
-            reg::MIDI_IN => 0x1FFF,
+            reg::MIDI_IN => return self.midi_status(),
             reg::MONITOR => 0x07FF,
             reg::DGATE => 0x7000,
             reg::SCIEB | reg::SCIPD | reg::MCIPD => interrupt::ALL,

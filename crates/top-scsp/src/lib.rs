@@ -47,7 +47,8 @@
 //! Common, from 400h:
 //! 400  bit 9 MEM4MB, bit 8 DAC18B, bits 7..4 VER, bits 3..0 MVOL
 //! 402  bits 8..7 RBL, bits 6..0 RBP (DSP ring buffer length and position)
-//! 404  MIDI input buffer and flags      406  MIDI output buffer
+//! 404  read MOFULL 12, MOEMP 11, MIOVF 10, MIFULL 9, MIEMP 8, MIBUF 7..0
+//! 406  write MOBUF 7..0 (MIDI output)
 //! 408  write MSLC 15..11, read CA 10..7, stage 6..5 and level 4..0
 //! 412  DMEA 15..1 (sound RAM byte address, write only)
 //! 414  DMEA 19..16 in 15..12, DRGA 11..1 (register byte address, write only)
@@ -192,7 +193,7 @@
 //! 10. **Attenuation.** Add the envelope, four times TL and amplitude
 //!     modulation, up to 3FFh. 40h is 6 dB and the steps between are
 //!     linear. SDIR bypasses this sum. Reading of \[3]\[6].
-//! 11. **Sample period.** The timers and DSP run first, then all envelopes, key
+//! 11. **Sample period.** MIDI, timers and DSP run first, then all envelopes, key
 //!     requests and loop points, then the sample of each slot in turn. The
 //!     noise source is a 17-bit shift register that moves once per slot.
 //!     Reading of \[3]. The hardware spreads the slots over the period.
@@ -238,6 +239,20 @@
 //!     and envelope bypass, before TL and amplitude modulation. A change
 //!     of selection leaves the old reading until the next sample.
 //!     Single-source \[12]. Reference \[13] reads live state (U-4846).
+//! 17. **MIDI on a console without a connector.** No input ever arrives.
+//!     The input FIFO stays empty and never raises interrupt 3. The output
+//!     FIFO holds four bytes. Writing the low byte of MOBUF queues one byte
+//!     and cancels interrupt 9 on both sides. When the FIFO becomes empty,
+//!     both pending registers latch bit 9. Official \[1] pp. 90–92, 97–98.
+//!     - Power on with both empty flags set, zero input data and no
+//!       interrupt. Ignore writes to a full FIFO. The transmitter takes
+//!       a byte at the start of its ten-bit frame, freeing a FIFO entry
+//!       immediately. Acknowledging an empty request clears it until the
+//!       next transition to empty. Single-source \[14].
+//!     - Clock 32 bit periods per 45 samples, even at idle, starting at
+//!       phase zero. This follows \[14] at 31,360 bit/s. The nominal
+//!       31,250 bit/s in \[1] would give different polling times (U-4848).
+//!       Reference \[15] sends packets to a host instead.
 //!
 //! ## Known unknowns
 //!
@@ -248,6 +263,7 @@
 //! - U-4844: waits on the sound processor bus during DMA.
 //! - U-4845: mixer rounding, clipping order and the low bits of the DAC.
 //! - U-4846: DMA completion, address limits and slot monitor timing.
+//! - U-4848: MIDI bit clock and the edge that frees an output entry.
 //!
 //! ## References
 //!
@@ -278,6 +294,11 @@
 //!     `622–673,958–1003,1540–1562,1615–1634,1658–1659` (DMA and monitor).
 //! 13. Ymir at the revision of \[5], `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:849–869`
 //!     and `libs/ymir-core/include/ymir/hw/scsp/scsp.hpp:747–771,977–1064`.
+//! 14. Mednafen at the revision of \[4], `src/ss/scsp.h:208–215` and
+//!     `src/ss/scsp.inc:155,184–187,199–224,249–318,550–578,714–717,758–761,1419`.
+//! 15. Ymir at the revision of \[5],
+//!     `libs/ymir-core/include/ymir/hw/scsp/scsp.hpp:779–826` and
+//!     `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:314–356`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -289,6 +310,7 @@ use alloc::boxed::Box;
 mod dma;
 mod dsp;
 mod lfo;
+mod midi;
 mod mix;
 mod slot;
 mod timer;
@@ -506,6 +528,7 @@ impl SlotRegisters {
 pub struct ScspState {
     pub slots: [SlotRegisters; SLOTS],
     /// Common registers, word `i` at offset `400h + 2 * i`.
+    /// The write-only MIDI output word holds its divider and bits left.
     pub common: [u16; COMMON_WORDS],
     pub coef: [u16; 64],
     pub madrs: [u16; 32],
@@ -761,7 +784,7 @@ impl Scsp {
     pub const SCHEMA: file::Schema<ScspState> = file::Schema {
         tag: Self::CHUNK,
         version: Self::VERSION,
-        previous: Some(dma::migrate_v5),
+        previous: Some(midi::migrate_v6),
     };
 
     /// A chip with cleared sound RAM. The power-on contents are undefined on
@@ -799,6 +822,7 @@ impl Scsp {
     /// output. The DSP consumes the preceding slot sends and supplies
     /// this sample's effect returns. CD audio input is still pending.
     pub fn run_sample(&mut self) -> DacSample {
+        self.state.run_midi();
         self.state.run_timers();
         self.state.run_dsp(&mut self.sound_ram);
         self.run_slots();
@@ -872,7 +896,7 @@ impl Stateful for Scsp {
     type Scalars = ScspState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SASP";
-    const VERSION: u16 = 6;
+    const VERSION: u16 = 7;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -889,6 +913,7 @@ impl Stateful for Scsp {
     fn validate(scalars: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
         let ok = scalars.playback.iter().all(SlotState::valid)
             && scalars.valid_dma()
+            && scalars.valid_midi()
             && scalars.valid_dsp()
             && scalars.lfo.iter().copied().all(Lfo::valid)
             && scalars.noise >> 17 == 0
@@ -909,6 +934,8 @@ mod dma_tests;
 mod dsp_tests;
 #[cfg(test)]
 mod fm_tests;
+#[cfg(test)]
+mod midi_tests;
 #[cfg(test)]
 mod mix_tests;
 #[cfg(test)]
