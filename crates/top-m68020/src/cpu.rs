@@ -50,10 +50,11 @@
 //! 1. A resolve step costs one clock more when it overlaps a transfer;
 //!    C-21 replaces these counts.
 //! 2. Dispatch covers data movement, integer arithmetic and comparisons,
-//!    logic, shifts, rotates, bit, bit-field, decimal, program control,
-//!    atomic, bounds-check, system-control, module and F-line instructions. Other
-//!    families stay at the head of the pipe until their executors are
-//!    connected. See also the timing limits in `U-4908`.
+//!    word multiply and divide, logic, shifts, rotates, bit, bit-field,
+//!    decimal, program control, atomic, bounds-check, system-control,
+//!    module and F-line instructions. Other families stay at the head of
+//!    the pipe until their executors are connected. See also the timing
+//!    limits in `U-4908` and `U-4971`.
 
 mod cache;
 mod dispatch;

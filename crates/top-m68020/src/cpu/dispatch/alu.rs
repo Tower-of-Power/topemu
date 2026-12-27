@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! ADD/SUB/CMP    11:9 Dn    8 direction   7:6 size   5:0 EA
+//! MUL/DIV.W      11:9 Dn    8 signed      7:6 11     5:0 EA
 //! AND/OR/EOR     11:9 Dn    8 direction   7:6 size   5:0 EA
 //! ADDA/SUBA/CMPA 11:9 An    8 long        7:6 11     5:0 EA
 //! ADDQ/SUBQ      11:9 count               7:6 size   5:0 EA
@@ -42,11 +43,25 @@
 //!    Neither they nor logical writes assert RMC. See the flag rules
 //!    in [the logic kernel](crate::kernel::logic). (Official \[1]
 //!    pp. 4-21–4-24, 4-113–4-115, 4-160–4-165 and \[2] §§5.3.3, 8.2.12.)
+//! 6. Word multiply and divide read a data EA once. Multiply uses the
+//!    low word of Dn and replaces all of Dn. Divide uses all of Dn and
+//!    puts the remainder above the quotient. N and Z test the product
+//!    or the word quotient. V clears on success, C always clears and X
+//!    survives. (Official \[1] pp. 4-92–4-99, 4-135–4-140.)
+//! 7. A quotient outside the signed or unsigned word range sets V and
+//!    retires without changing Dn. Zero divisors also leave Dn intact
+//!    but trap through vector 5. Format $2 saves the updated SR, next PC
+//!    and opcode address. N/Z on overflow and N/Z/V on zero divide are
+//!    undefined. See [the division kernel](crate::kernel::muldiv) for
+//!    the modelled values. (Official \[1] pp. 4-92–4-99 and \[2] §6.1,
+//!    table 6-5. The undefined values have single-source support.)
 //!
 //! # Known unknowns
 //!
-//! U-4908 covers instruction timing and Chip RAM waits. Bus fault
-//! restart belongs to C-17.
+//! U-4913 covers undefined division flags. U-4971 covers operand-dependent
+//! word multiply and divide times within the maxima in \[2] §8.2.8.
+//! U-4908 covers instruction timing and Chip RAM waits. Bus fault restart
+//! belongs to C-17.
 //!
 //! # References
 //!
@@ -60,10 +75,12 @@ use super::{
     Size, high_word, low_word, predec,
 };
 use crate::decode::Mnemonic::{
-    Add, Adda, Addi, Addq, Addx, And, Andi, Cmp, Cmpa, Cmpi, Cmpm, Eor, Eori, Neg, Negx, Not, Or,
-    Ori, ShiftMemory, ShiftRegister, Sub, Suba, Subi, Subq, Subx, Tst,
+    Add, Adda, Addi, Addq, Addx, And, Andi, Cmp, Cmpa, Cmpi, Cmpm, Divs, Divu, Eor, Eori, Muls,
+    Mulu, Neg, Negx, Not, Or, Ori, ShiftMemory, ShiftRegister, Sub, Suba, Subi, Subq, Subx, Tst,
 };
+use crate::exception::{Frame, Vector};
 use crate::kernel::logic::ShiftKind;
+use crate::kernel::muldiv::{self, Div};
 use crate::kernel::{arith, logic};
 
 /// Use the same width for consuming extensions, stepping an address
@@ -75,7 +92,7 @@ pub(super) fn size(op: u16, mnemonic: Mnemonic) -> Option<Size> {
         } else {
             Size::Long
         }),
-        ShiftMemory => Some(Size::Word),
+        ShiftMemory | Mulu | Muls | Divu | Divs => Some(Size::Word),
         Add | Addi | Addq | Addx | Sub | Subi | Subq | Subx | Cmp | Cmpi | Cmpm | Neg | Negx
         | And | Andi | Or | Ori | Eor | Eori | Not | Tst | ShiftRegister => {
             Size::from_field(op >> 6)
@@ -125,6 +142,24 @@ impl Cpu {
             Subx => arith::subx(dst, src, size, sr),
             Neg => arith::neg(dst, size, sr),
             Negx => arith::negx(dst, size, sr),
+            Mulu | Muls => muldiv::mul_w(low_word(src), low_word(dst), mnemonic == Muls, sr),
+            Divu | Divs => match muldiv::div_w(dst, low_word(src), mnemonic == Divs, sr) {
+                Div::Ok {
+                    quotient,
+                    remainder,
+                    ccr,
+                } => (muldiv::pack_div_w(quotient, remainder), ccr),
+                Div::Overflow { ccr } => {
+                    self.registers.set_ccr(ccr);
+                    self.retire();
+                    return;
+                }
+                Div::DivideByZero { ccr } => {
+                    self.registers.set_ccr(ccr);
+                    self.instruction_trap(Vector::ZERO_DIVIDE, Frame::InstructionAddress);
+                    return;
+                }
+            },
             And | Andi => logic::and(dst, src, size, sr),
             Or | Ori => logic::or(dst, src, size, sr),
             Eor | Eori => logic::eor(dst, src, size, sr),
@@ -194,7 +229,9 @@ impl Cpu {
                 value,
             ),
             Add | Sub | And | Or | Eor if op & 0x0100 != 0 => (target, value, data),
-            Add | Sub | Cmp | Addx | Subx | And | Or => (Effective::DataRegister(reg), data, value),
+            Add | Sub | Cmp | Addx | Subx | And | Or | Mulu | Muls | Divu | Divs => {
+                (Effective::DataRegister(reg), data, value)
+            }
             Addq | Subq => (target, value, arith::quick_imm(op >> 9)),
             Addi | Subi | Cmpi | Andi | Ori | Eori => {
                 let [_, first, second, ..] = self.sequencer.words;

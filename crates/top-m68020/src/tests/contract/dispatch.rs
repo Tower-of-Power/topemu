@@ -19,6 +19,7 @@ mod frames;
 mod interrupts;
 mod logic;
 mod modules;
+mod muldiv;
 mod system;
 mod trace;
 
