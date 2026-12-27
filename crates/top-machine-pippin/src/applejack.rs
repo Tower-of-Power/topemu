@@ -388,6 +388,10 @@ impl Device for Port {
     fn activator_pressed(&self) -> bool {
         dispatch!(self, activator_pressed())
     }
+
+    fn self_test(&mut self) {
+        dispatch!(self, self_test());
+    }
 }
 
 /// Both ports, by index from 0.

@@ -376,6 +376,33 @@ mod tests {
     });
 
     #[test]
+    fn pippin_defaults_bind_host_mouse_motion_and_both_sides_of_shift_and_control() {
+        use crate::input::{AxisSource, Control, HostSource, edit};
+        use top_host_api::controls::Axis;
+
+        let device = |id| DEVICES.iter().find(|d| d.id == id).unwrap();
+        let mouse = DevicePath::port(0);
+        let keys = DevicePath::port(1);
+        let plugged = [(mouse, device(ADB_MOUSE)), (keys, device(ADB_KEYBOARD))];
+        let sources = edit::default_sources(&plugged, mouse, &[]);
+        for (row, axis) in [(1, Axis::X), (2, Axis::Y)] {
+            assert!(sources[row].contains(&HostSource::Axis(AxisSource::Mouse(axis).into())));
+        }
+
+        let bindings = edit::default_key_sources(&plugged, keys, &[]);
+        for (code, usages) in [(0x36, [0xe0, 0xe4]), (0x38, [0xe1, 0xe5])] {
+            let row = KEYBOARD
+                .keys
+                .iter()
+                .position(|key| key.code == code)
+                .unwrap();
+            for usage in usages {
+                assert!(bindings[row].contains(&HostSource::Control(Control::Key(usage))));
+            }
+        }
+    }
+
+    #[test]
     fn pippin_rom_choice_is_explicit_and_a_disc_override_wins() {
         let dir = Scratch::new();
         let profile = top_content::Profile::from_key("apple.pippin").unwrap();

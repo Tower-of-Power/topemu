@@ -16,11 +16,17 @@ use top_host_api::{
 };
 
 const fn key(code: u8, key: &'static str, label: &'static str, usage: u16) -> KeySpec {
+    // Both sides of the host keyboard drive the same ADB contact.
+    let other = match usage {
+        0xe0 => 0xe4, // Control
+        0xe1 => 0xe5, // Shift
+        _ => 0,
+    };
     KeySpec {
         code,
         key,
         label,
-        usage: [usage, 0],
+        usage: [usage, other],
         hint: Hint::None,
         quick: false,
         modifier: matches!(code, 0x36..=0x3a),

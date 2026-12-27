@@ -40,20 +40,29 @@ const BUTTONS: [(u8, u32, &str, &str); 13] = [
     (16, switch::TRIANGLE, "triangle", "Triangle"),
 ];
 
-const fn trackball(key: &'static str, label: &'static str, slot: u8, axis: Axis) -> ControlSpec {
+const fn motion(
+    key: &'static str,
+    label: &'static str,
+    slot: u8,
+    axis: Axis,
+    per_turn: u16,
+) -> ControlSpec {
     ControlSpec {
         key,
         label,
-        kind: ControlKind::Relative {
-            slot,
-            per_turn: COUNTS_PER_INCH,
-        },
+        kind: ControlKind::Relative { slot, per_turn },
         hint: Hint::Stick { index: 0, axis },
     }
 }
 
 const SPECS: [ControlSpec; BUTTONS.len() + 2] = {
-    let x = trackball("ball-x", "Trackball left and right", 0, Axis::X);
+    let x = motion(
+        "ball-x",
+        "Trackball left and right",
+        0,
+        Axis::X,
+        COUNTS_PER_INCH,
+    );
     let mut specs = [x; BUTTONS.len() + 2];
     let mut i = 0;
     while i < BUTTONS.len() {
@@ -69,7 +78,13 @@ const SPECS: [ControlSpec; BUTTONS.len() + 2] = {
         };
         i += 1;
     }
-    specs[i + 1] = trackball("ball-y", "Trackball up and down", 1, Axis::Y);
+    specs[i + 1] = motion(
+        "ball-y",
+        "Trackball up and down",
+        1,
+        Axis::Y,
+        COUNTS_PER_INCH,
+    );
     specs
 };
 
@@ -91,24 +106,8 @@ pub const MOUSE: DeviceControls = DeviceControls {
             },
             hint: Hint::Pad(0),
         },
-        ControlSpec {
-            key: "x",
-            label: "Left and right",
-            kind: ControlKind::Relative {
-                slot: 0,
-                per_turn: MOUSE_COUNTS_PER_INCH,
-            },
-            hint: Hint::None,
-        },
-        ControlSpec {
-            key: "y",
-            label: "Up and down",
-            kind: ControlKind::Relative {
-                slot: 1,
-                per_turn: MOUSE_COUNTS_PER_INCH,
-            },
-            hint: Hint::None,
-        },
+        motion("x", "Left and right", 0, Axis::X, MOUSE_COUNTS_PER_INCH),
+        motion("y", "Up and down", 1, Axis::Y, MOUSE_COUNTS_PER_INCH),
     ],
     motors: &[],
 };
