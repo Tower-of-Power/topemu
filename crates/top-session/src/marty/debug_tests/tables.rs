@@ -17,18 +17,18 @@ fn store(code: &mut Vec<u8>, at: u16, value: u32) {
     code.extend(value.to_le_bytes());
 }
 
-fn entry(code: &mut Vec<u8>, at: u16, low: u32, high: u32) {
+pub(super) fn entry(code: &mut Vec<u8>, at: u16, low: u32, high: u32) {
     store(code, at, low);
     store(code, at + 4, high);
 }
 
-fn load_table(code: &mut Vec<u8>, base: u32, limit: u16, instruction: u8) {
+pub(super) fn load_table(code: &mut Vec<u8>, base: u32, limit: u16, instruction: u8) {
     store(code, 0x80, u32::from(limit));
     store(code, 0x82, base);
     code.extend([0x66, 0x0f, 0x01, instruction, 0x80, 0x00]); // LGDT or LIDT
 }
 
-fn protected(code: &mut Vec<u8>, flags: u32) {
+pub(super) fn protected(code: &mut Vec<u8>, flags: u32) {
     code.extend([0x0f, 0x20, 0xc0, 0x66, 0x0d]); // MOV EAX, CR0 then OR EAX, imm32
     code.extend((flags | 1).to_le_bytes());
     code.extend([0x0f, 0x22, 0xc0, 0xeb, 0x00]); // MOV CR0, EAX then JMP $+2

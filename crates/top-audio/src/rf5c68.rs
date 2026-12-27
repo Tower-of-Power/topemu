@@ -131,6 +131,24 @@ impl Rf5c68 {
         self.on
     }
 
+    /// Channel behind registers 0 to 6, retained across bank selections.
+    #[must_use]
+    pub const fn selected_channel(&self) -> u8 {
+        self.selected
+    }
+
+    /// Bank in the 4 KiB wave window, retained across channel selections.
+    #[must_use]
+    pub const fn wave_bank(&self) -> u8 {
+        self.bank
+    }
+
+    /// Register 8, one bit per disabled channel, independent of global enable.
+    #[must_use]
+    pub const fn channel_off(&self) -> u8 {
+        self.off
+    }
+
     /// Registers and address of each channel.
     #[must_use]
     pub const fn channels(&self) -> &[Channel; 8] {
