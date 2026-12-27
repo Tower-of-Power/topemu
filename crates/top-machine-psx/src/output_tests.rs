@@ -12,6 +12,9 @@ use top_psx::{Board, ConsoleProfile, ConsoleRegion};
 use super::*;
 use crate::{PsxExt, tests::Program};
 
+#[path = "raster_tests.rs"]
+mod raster;
+
 const GP0: u32 = 0x1f80_1810;
 const GP1: u32 = 0x1f80_1814;
 /// First line of the display range.
