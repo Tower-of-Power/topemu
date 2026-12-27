@@ -268,10 +268,10 @@ fn mid_packet_savestate_round_trip_and_scalar_validation() {
             .cdi_connect_pointer(PointerPort::Two, Some(DeviceClass::Absolute))
             .unwrap();
         player
-            .cdi_set_maneuvering(PointerPort::One, 15, -10, [true, false])
+            .cdi_set_maneuvering(PointerPort::One, [15, -10], [true, false])
             .unwrap();
         player
-            .cdi_set_absolute_pointer(PointerPort::Two, 700, 300, true, [false, true])
+            .cdi_set_absolute_pointer(PointerPort::Two, [700, 300], true, [false, true])
             .unwrap();
         player
     };
