@@ -802,18 +802,18 @@ fn run_bitfield_kernel(name: &str, parts: &[&str]) -> bool {
             assert_eq!(val, parse_hex_u32(0, exp_val).unwrap(), "{name}");
             assert_eq!(got_ccr, parse_hex_u16(0, exp_ccr).unwrap(), "{name}");
         }
-        ["bf_reg", reg, offset, width, replace, exp_field, exp_reg] => {
-            let reg_val = parse_hex_u32(0, reg).unwrap();
-            let off_val = parse_hex_u32(0, offset).unwrap();
-            let wid_val = parse_hex_u8(0, width).unwrap();
-            let rep_val = parse_hex_u32(0, replace).unwrap();
+        ["bf_reg", reg, off, wid, replace, exp_field, exp_reg] => {
+            let register = parse_hex_u32(0, reg).unwrap();
+            let offset = parse_hex_u32(0, off).unwrap();
+            let width = parse_hex_u8(0, wid).unwrap();
+            let replacement = parse_hex_u32(0, replace).unwrap();
             assert_eq!(
-                bitfield::register_field(reg_val, off_val, wid_val),
+                bitfield::register_field(register, offset, width),
                 parse_hex_u32(0, exp_field).unwrap(),
                 "{name}"
             );
             assert_eq!(
-                bitfield::replace_register_field(reg_val, off_val, wid_val, rep_val),
+                bitfield::replace_register_field(register, offset, width, replacement),
                 parse_hex_u32(0, exp_reg).unwrap(),
                 "{name}"
             );
