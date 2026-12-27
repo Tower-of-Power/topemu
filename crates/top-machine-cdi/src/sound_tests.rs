@@ -203,7 +203,7 @@ fn slave_attenuator_routing_mute_and_restore_round_trip() {
     let set_route = [
         write_byte(SLAVE + 5, 0xc0),
         write_byte(SLAVE + 5, 6),
-        write_byte(SLAVE + 5, ATTENUATION_MUTE),
+        write_byte(SLAVE + 5, ATTENUATION_MUTE.into()),
         write_byte(SLAVE + 5, 20),
         write_byte(SLAVE + 5, 0),
         write_byte(SLAVE + 5, 0x82),
