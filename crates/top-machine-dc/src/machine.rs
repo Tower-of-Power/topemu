@@ -23,7 +23,7 @@ use top_time::civil::CivilTime;
 use top_time::{DcTimebase, Time};
 
 use crate::console::{Console, Memory, PORTS, SOCKETS};
-use crate::schedule::CORE;
+use crate::schedule::{self, CORE};
 use crate::state::Parameters;
 
 /// Levels of the mode pins MD7 to MD0 (U-5287): bus master, area 0 as a
@@ -174,6 +174,8 @@ pub struct Machine {
     pub(crate) next: u64,
     /// When the present step started.
     pub(crate) step: u64,
+    /// Last published run cut reached by this machine.
+    pub(crate) cut: u64,
     /// The tick of the next event. It follows from the rest.
     pub(crate) due: u64,
 }
@@ -268,6 +270,7 @@ impl Machine {
             console: Console::new(profile, memory, discs),
             next: 0,
             step: 0,
+            cut: 0,
             due: 0,
         };
         machine.console.board.clock.set(date);
@@ -388,11 +391,23 @@ impl Machine {
         socket: usize,
         mount: VmuMount<'_>,
     ) -> Result<(), VmuError> {
+        self.set_vmu_at(port, socket, self.cut, mount)
+    }
+
+    pub(crate) fn set_vmu_at(
+        &mut self,
+        port: usize,
+        socket: usize,
+        at: u64,
+        mount: VmuMount<'_>,
+    ) -> Result<(), VmuError> {
         if port >= PORTS || socket >= SOCKETS {
             return Err(VmuError::Socket);
         }
         let path = Console::vmu_path(port, socket);
-        let date = self.console.board.clock.date().unwrap_or(CivilTime::Y2000);
+        let mut clock = self.console.board.clock;
+        clock.run(schedule::crystal_cycles(at).saturating_sub(self.console.schedule.crystal));
+        let date = clock.date().unwrap_or(CivilTime::Y2000);
         match mount {
             VmuMount::Empty => {
                 self.console.vmus[port][socket] = None;
@@ -403,7 +418,7 @@ impl Machine {
             VmuMount::Formatted => {
                 let flash = &mut self.console.memory.vmu_flash[port][socket];
                 let _ = format_default_flash(flash);
-                self.console.vmus[port][socket] = Some(Vmu::power_on(self.next, date));
+                self.console.vmus[port][socket] = Some(Vmu::power_on(at, date));
                 self.console.aux_audio.discard_path(path);
                 Ok(())
             }
@@ -413,7 +428,7 @@ impl Machine {
                 }
                 let flash = &mut self.console.memory.vmu_flash[port][socket];
                 let _ = flash.write(0, bytes);
-                self.console.vmus[port][socket] = Some(Vmu::power_on(self.next, date));
+                self.console.vmus[port][socket] = Some(Vmu::power_on(at, date));
                 self.console.aux_audio.discard_path(path);
                 Ok(())
             }
@@ -556,6 +571,7 @@ impl Machine {
                 self.console.deliver_aux(aux);
             }
         }
+        self.cut = self.cut.max(end);
         self.console.aux_collect = false;
         self.console.aux_audio.clear();
         self.console.pending.wanted = false;

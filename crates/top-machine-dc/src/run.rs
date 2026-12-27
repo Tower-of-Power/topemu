@@ -396,9 +396,10 @@ impl DcExt for System<Dc> {
         let Some((port, socket)) = vmu_slot(path) else {
             return Err(HostError::Path);
         };
+        let cut = self.cut().edge;
         self.access(&owner::KEY).admit(|machine| {
             machine
-                .set_vmu(port, socket, mount)
+                .set_vmu_at(port, socket, cut, mount)
                 .map_err(HostError::from)
         })
     }

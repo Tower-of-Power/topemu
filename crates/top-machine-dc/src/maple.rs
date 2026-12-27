@@ -79,7 +79,7 @@ impl Console {
                     reply,
                 }),
             ) => {
-                let answered = self.request(port, address, reply);
+                let answered = self.request(port, address, reply, at);
                 let (exchange, time) = if let Some(words) = answered {
                     (Exchange::Reply, self.frame(words))
                 } else {
@@ -122,7 +122,7 @@ impl Console {
     /// Gives the frame at `address` to the main device or expansion socket of
     /// `port` and stores the reply. Returns its words, or `None` when nobody
     /// answers.
-    fn request(&mut self, port: u8, address: u32, reply: Option<u32>) -> Option<u32> {
+    fn request(&mut self, port: u8, address: u32, reply: Option<u32>, at: u64) -> Option<u32> {
         let port_idx = usize::from(port & 3);
         let header = Header::from_word(self.load(address, 0));
         if header.recipient.port() != port || self.ports[port_idx].is_none() {
@@ -153,13 +153,12 @@ impl Console {
                 return None;
             }
             let path = Self::vmu_path(port_idx, socket_idx);
-            let now = self.now;
             let collect = self.aux_collect;
             let vmu = self.vmus[port_idx][socket_idx].as_mut()?;
             if collect {
-                vmu.advance_to(path, now, &mut self.aux_audio);
+                vmu.advance_to(path, at, &mut self.aux_audio);
             } else {
-                vmu.advance_to(path, now, &mut ());
+                vmu.advance_to(path, at, &mut ());
             }
             let flash = &mut self.memory.vmu_flash[port_idx][socket_idx];
             (

@@ -449,12 +449,18 @@ impl Stateful for Machine {
         self.chip = s.processor;
         self.next = s.board.next;
         self.step = s.board.step;
+        let saved_vmus = vmu_states(s);
+        self.cut = saved_vmus
+            .iter()
+            .flatten()
+            .flatten()
+            .next()
+            .map_or(s.board.next, VmuState::at);
         let console = &mut self.console;
         console.board = board;
         console.schedule = s.board.schedule;
         console.motion = console.board.drive.motion();
         console.ports = [s.port_1, s.port_2, s.port_3, s.port_4];
-        let saved_vmus = vmu_states(s);
         for (dst_port, src_port) in console.vmus.iter_mut().zip(saved_vmus) {
             for (dst, src) in dst_port.iter_mut().zip(src_port) {
                 *dst = src.map(|state| {

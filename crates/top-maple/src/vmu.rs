@@ -353,21 +353,16 @@ pub fn format_default_flash<F: FlashStorage + ?Sized>(flash: &mut F) -> bool {
 }
 
 /// Maple command lifecycle mode of a docked VMU (quirk 1).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 enum Mode {
     /// Waiting for `DeviceRequest` (`01`).
+    #[default]
     Waiting = 0,
     /// Initialised and accepting commands.
     Running = 1,
     /// Shut down by `DeviceKill` (`04`) until port reset.
     Killed = 2,
-}
-
-impl Default for Mode {
-    fn default() -> Self {
-        Self::Waiting
-    }
 }
 
 pod_enum!(Mode: u8 { Waiting = 0, Running = 1, Killed = 2 });
@@ -464,6 +459,12 @@ impl State {
             write_errors: 0,
             write_stage: [0; BLOCK_BYTES],
         }
+    }
+
+    /// Last host tick to which this unit has been caught up.
+    #[must_use]
+    pub const fn at(&self) -> u64 {
+        self.at
     }
 
     /// Checks cross-field invariants that a saved state must satisfy on load.

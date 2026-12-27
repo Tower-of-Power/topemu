@@ -240,9 +240,14 @@ fn vmu_scalars_and_validation_survive_save_and_restore() {
     assert!(Machine::validate_cut(&wrong_cut, dc.config(), cut).is_err());
 
     // Detach, restore scalars, and verify the VMU returns identically.
+    dc.next = cut.edge + 2 * CORE;
+    dc.set_vmu(0, 1, VmuMount::Formatted).unwrap();
+    assert_eq!(dc.vmu(0, 1).unwrap().state().at(), cut.edge);
+    Machine::validate_cut(&dc.scalars(), dc.config(), cut).unwrap();
     dc.set_vmu(0, 0, VmuMount::Empty).unwrap();
     assert!(dc.vmu(0, 0).is_none());
     dc.load_scalars(&saved);
+    assert!(dc.vmu(0, 1).is_none());
     let restored = dc.vmu(0, 0).unwrap();
     assert_eq!(
         restored.buttons(),
