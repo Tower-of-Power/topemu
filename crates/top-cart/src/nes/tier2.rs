@@ -1868,7 +1868,7 @@ impl Tier2Board {
             },
             qta: (config.mapper == 547).then(|| Box::new(qta::Adapter::new())),
             datach: (config.mapper == 157).then(datach::Datach::new),
-            jy: jy_company::handles(config.mapper).then(jy_company::JyCompany::new),
+            jy: jy_company::handles(config.mapper).then(|| Box::new(jy_company::JyCompany::new())),
             config,
             state,
             prg,
@@ -2046,7 +2046,7 @@ impl Tier2Board {
     /// Side-effect-free mapper, register, IRQ, and window snapshot for debugger panels.
     #[must_use]
     pub fn debug_snapshot(&self) -> Tier2DebugSnapshot {
-        let regs = &self.state.regs;
+        let regs = self.jy_debug_regs(self.state.regs);
         let mapper = self.config.mapper;
         let wram = if mapper == 542 || self.jy_prg_at_6000() {
             Tier2WramStatus::FixedRom
@@ -2124,27 +2124,17 @@ impl Tier2Board {
         } else {
             irq::has_counter(mapper).then_some(self.state.irq.debug())
         };
-        let (prg_regs, chr_regs, select, outer, mode, ram_control, nametables) =
-            self.jy_debug_registers().unwrap_or((
-                regs.prg,
-                regs.chr,
-                regs.select,
-                regs.outer,
-                regs.mode,
-                regs.ram_control,
-                regs.nametables,
-            ));
         Tier2DebugSnapshot {
             mapper,
             submapper: self.config.submapper,
             bus_conflicts: self.config.conflicts,
-            prg_regs,
-            chr_regs,
-            select,
-            outer,
-            mode,
-            ram_control,
-            nametables,
+            prg_regs: regs.prg,
+            chr_regs: regs.chr,
+            select: regs.select,
+            outer: regs.outer,
+            mode: regs.mode,
+            ram_control: regs.ram_control,
+            nametables: regs.nametables,
             rom_timer: regs.rom_timer,
             wram,
             prg_fixed,

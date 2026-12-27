@@ -1945,7 +1945,10 @@ fn tranche6_boards_validate_geometry_saves_and_unif_mapping() {
     assert_eq!(resolved_u513.board.mapper.value, 513);
     assert_eq!(resolved_u513.board.chr_nvram_bytes.value, 32 * KIB);
     assert!(resolved_u513.to_tier2().is_ok());
+}
 
+#[test]
+fn jy_company_boards_validate_geometry_saves_and_mirroring() {
     // J.Y. Company ASIC (90.0, 209.0, 211.0): PRG up to 2048 KiB, CHR ROM up to 2048 KiB
     // or 8 KiB CHR-RAM, optional 8 KiB PRG-RAM/NVRAM, mapper-controlled mirroring.
     for mapper in [90, 209, 211] {

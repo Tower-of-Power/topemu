@@ -242,7 +242,7 @@ fn jy90_chr_modes_outer_blocks_mirroring_and_chr_ram() {
 }
 
 #[test]
-fn jy209_and_jy211_extended_rom_nametables_ciram_writes_and_chr_latches() {
+fn jy209_extended_rom_nametables_ciram_writes_and_chr_latches() {
     // 128 KiB PRG, 256 KiB CHR-ROM (256 x 1 KiB; each 1K bank is filled with its bank index).
     let rom209 = jy_rom(209, 8, 32, 0, 0);
     let mut sys209 = boot(&rom209);
@@ -323,7 +323,10 @@ fn jy209_and_jy211_extended_rom_nametables_ciram_writes_and_chr_latches() {
         );
     });
     check_snapshot_and_round_trip(&mut sys209, &rom209, false);
+}
 
+#[test]
+fn jy211_forced_extended_nametables_and_no_chr_latch() {
     // Mapper 211: extended nametables are ALWAYS active even when $D000.5 == 0,
     // and MMC2-style CHR latches are disabled.
     let rom211 = jy_rom(211, 16, 32, 0, 0);

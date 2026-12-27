@@ -166,12 +166,11 @@
 //!    <https://forums.nesdev.org/viewtopic.php?t=17198> (ROM nametable write
 //!    redirection to CIRAM).
 
-#[cfg(any(feature = "board-exceptions", feature = "identify"))]
-use alloc::boxed::Box;
 use top_state::Pod;
 
 use super::{
-    CpuReadResult, KIB, Mirroring, Tier2Board, Tier2IrqDebug, Tier2State, ciram_index, vh_screen,
+    CpuReadResult, KIB, Mirroring, Registers, Tier2Board, Tier2IrqDebug, Tier2State, ciram_index,
+    vh_screen,
 };
 
 const JY_IRQ_ENABLED: u8 = 1 << 0;
@@ -519,10 +518,10 @@ pub(super) struct JyCompany {
 
 impl JyCompany {
     #[cfg(any(feature = "board-exceptions", feature = "identify"))]
-    pub(super) fn new() -> Box<Self> {
-        Box::new(Self {
+    pub(super) const fn new() -> Self {
+        Self {
             state: JyCompanyState::cold(),
-        })
+        }
     }
 }
 
@@ -745,16 +744,20 @@ impl Tier2Board {
         self.jy.as_ref().map(|unit| unit.state.irq_debug())
     }
 
-    pub(super) fn jy_debug_registers(&self) -> Option<([u8; 3], [u8; 8], u8, u8, u8, u8, [u8; 2])> {
-        let state = &self.jy.as_ref()?.state;
-        Some((
-            [state.prg[0], state.prg[1], state.prg[2]],
-            state.chr_low,
-            state.prg[3],
-            state.mode[3],
-            state.mode[0],
-            state.scratch,
-            [state.nt_low[0], state.nt_low[1]],
-        ))
+    pub(super) fn jy_debug_regs(&self, base: Registers) -> Registers {
+        let Some(unit) = &self.jy else {
+            return base;
+        };
+        let state = &unit.state;
+        Registers {
+            prg: [state.prg[0], state.prg[1], state.prg[2]],
+            chr: state.chr_low,
+            select: state.prg[3],
+            outer: state.mode[3],
+            mode: state.mode[0],
+            ram_control: state.scratch,
+            nametables: [state.nt_low[0], state.nt_low[1]],
+            ..base
+        }
     }
 }
