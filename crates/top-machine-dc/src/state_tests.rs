@@ -173,7 +173,7 @@ fn aica_filter_history_survives_save_and_restore() {
         (aica + 0x003C, 0x0200),
         (aica + 0x0040, 0x1C1C),
         (aica + 0x0044, 0x1C1C),
-        (aica + 0x0000, (1 << 15) | (1 << 14) | (1 << 9)),
+        (aica, (1 << 15) | (1 << 14) | (1 << 9)),
     ] {
         console
             .board
