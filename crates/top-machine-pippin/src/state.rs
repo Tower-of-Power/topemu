@@ -141,6 +141,16 @@ impl Parameters {
         }
     }
 
+    /// The console model of this launch.
+    #[must_use]
+    pub const fn model(&self) -> Model {
+        match self.model {
+            0 => Model::Atmark,
+            1 => Model::AtWorld,
+            _ => Model::Kmp2000,
+        }
+    }
+
     /// A copy that outlives a mutable borrow of the machine.
     pub(crate) fn detached(&self) -> Self {
         let copy = |medium: &Medium| Medium {

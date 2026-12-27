@@ -66,12 +66,13 @@ pub struct Launch<'a> {
 }
 
 impl Launch<'_> {
-    /// A new console without a memory module.
+    /// A new console with its stock memory expansion (`0` MiB on `Atmark`
+    /// and `@WORLD`; `2` MiB on `Kmp2000`, giving 8 MiB combined).
     #[must_use]
     pub fn new(model: Model, rom: Box<[u8]>, now: CivilTime) -> Self {
         Self {
             model,
-            module_mib: 0,
+            module_mib: model.default_expansion_mib(),
             rom,
             discs: DiscSet::default(),
             tray: None,
@@ -221,6 +222,11 @@ impl Machine {
             refused: None,
             broken: false,
         })
+    }
+
+    #[must_use]
+    pub const fn model(&self) -> Model {
+        self.params.model()
     }
 
     #[must_use]

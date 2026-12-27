@@ -143,6 +143,11 @@ impl PippinSession {
     }
 
     #[must_use]
+    pub const fn model(&self) -> Model {
+        self.model
+    }
+
+    #[must_use]
     pub const fn cut(&self) -> Time {
         self.system.cut()
     }
@@ -492,6 +497,12 @@ impl CoreSession for PippinSession {
 /// The size of the module alone, excluding on-board RAM and video memory.
 pub const EXPANSION_KEY: &str = "pippin.expansion";
 
+/// Console hardware model (`Atmark`, `@WORLD`, or `KMP 2000`).
+pub const MODEL_KEY: &str = "pippin.model";
+
+/// Stable model list in display order, default first.
+pub const MODELS: [Model; 3] = Model::ALL;
+
 /// Stable setting keys and the corresponding `Launch::module_mib` values.
 pub const MODULES: [(&str, usize); 5] = [
     ("none", 0),
@@ -504,27 +515,46 @@ pub const MODULES: [(&str, usize); 5] = [
 /// The same choices before launch and in the running session.
 #[must_use]
 pub fn option_schema() -> Vec<OptionDef> {
-    vec![OptionDef {
-        key: EXPANSION_KEY.into(),
-        label: "Memory expansion".into(),
-        description: "Adds RAM to the Atmark's 5 MiB of main memory. Video memory stays at 1 MiB."
-            .into(),
-        category: None,
-        values: MODULES
-            .into_iter()
-            .map(|(key, mib)| OptionValue {
-                key: key.into(),
-                label: if mib == 0 {
-                    "None".into()
-                } else {
-                    format!("{mib} MiB")
-                },
-            })
-            .collect(),
-        default: MODULES[0].0.into(),
-        takes_effect_on_load: true,
-        enhancement: Some(EnhancementClass::Configuration),
-    }]
+    vec![
+        OptionDef {
+            key: EXPANSION_KEY.into(),
+            label: "Memory expansion".into(),
+            description: "Adds RAM to the console's 5 MiB of on-board main memory. Video memory stays at 1 MiB."
+                .into(),
+            category: None,
+            values: MODULES
+                .into_iter()
+                .map(|(key, mib)| OptionValue {
+                    key: key.into(),
+                    label: if mib == 0 {
+                        "None".into()
+                    } else {
+                        format!("{mib} MiB")
+                    },
+                })
+                .collect(),
+            default: MODULES[0].0.into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        },
+        OptionDef {
+            key: MODEL_KEY.into(),
+            label: "Model".into(),
+            description: "Selects the Pippin console profile (Atmark, @WORLD, or KMP 2000). KMP 2000 defaults to a 2 MiB memory expansion (8 MiB combined)."
+                .into(),
+            category: None,
+            values: MODELS
+                .into_iter()
+                .map(|model| OptionValue {
+                    key: model.id().into(),
+                    label: model.label().into(),
+                })
+                .collect(),
+            default: Model::Atmark.id().into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        },
+    ]
 }
 
 impl OptionSet for PippinSession {
@@ -537,12 +567,13 @@ impl OptionSet for PippinSession {
     }
 
     fn value(&self, key: &str) -> Option<&str> {
-        if key != EXPANSION_KEY {
-            return None;
+        match key {
+            MODEL_KEY => Some(self.model.id()),
+            EXPANSION_KEY => MODULES
+                .into_iter()
+                .find_map(|(name, mib)| (mib == self.module_mib).then_some(name)),
+            _ => None,
         }
-        MODULES
-            .into_iter()
-            .find_map(|(name, mib)| (mib == self.module_mib).then_some(name))
     }
 }
 

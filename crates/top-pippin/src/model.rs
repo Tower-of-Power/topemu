@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Apple Pippin models and the Atmark memory expansion slot.
+//! Apple Pippin models (`Atmark`, `@WORLD`, `KMP 2000`) and memory expansion.
 //!
 //! # Memory map
 //!
@@ -14,25 +14,54 @@
 //! 0x0300_0000    3     second bank of the module
 //! ```
 //!
+//! # Models
+//!
+//! | Model | Id | Region | TV standard | Stock RAM + FB | Shipped ROM | External SCSI |
+//! |---|---|---|---|---|---|---|
+//! | Bandai Pippin Atmark | `atmark` | Japan | NTSC (525/59.94) | 5 + 1 = 6 MiB | `1.0`, `1.2` | No |
+//! | Bandai Pippin @WORLD | `atworld` | United States | NTSC (525/59.94) | 5 + 1 = 6 MiB | `1.2` | No |
+//! | Katz Media KMP 2000 | `kmp2000` | Europe / Canada | PAL (625/50) | 7 + 1 = 8 MiB (`2 MiB` module) | `1.3` | Optional 50-pin |
+//!
+//! All three retail consoles share the Mitsubishi/Bandai Apple Pippin logic
+//! board (66 MHz `PowerPC` 603, Aspen host bridge, Grand Central I/O
+//! controller, Taos video with 1 MiB frame buffer, Brooktree `Bt856` encoder,
+//! AWACS audio codec, 128 KiB `Am29F010` flash, Cuda + VIA, and 4 MiB plug-in
+//! ROM socket) \[1].
+//!
 //! # Behaviour and quirks
 //!
 //! 1. Module capacities are 2, 4, 8 and 16 MiB (secondary, \[1]). The
 //!    references have no 2 MiB bank size. The model splits that module
 //!    between two 1 MiB banks and fits each larger module in bank 2
 //!    alone (deduction, U-5022).
-//! 2. A module is fitted at launch. Writes to the size register at
+//! 2. The KMP 2000 shipped with 8 MiB combined RAM/VRAM and expanded to 14
+//!    or 22 MiB with 8 or 16 MiB modules (secondary, \[1]). On the reference
+//!    board that corresponds to the standard 5 MiB on-board banks plus a
+//!    stock 2 MiB expansion module (`[4, 1, 1, 1]` MiB); hardware chip
+//!    verification remains open (U-5022).
+//! 3. A module is fitted at launch. Writes to the size register at
 //!    `0xF800_0018` do not change which addresses answer (reference, \[2]).
 //!    The board's probe aliases and unanswered accesses apply to these
 //!    windows too (crate notes 1 and 3).
+//! 4. Plug-in 4 MiB ROM boards are physically interchangeable across models;
+//!    [`Model::shipped_rom_keys`] records what each model shipped with while
+//!    the host's explicit ROM choice always applies (plan decision D6).
+//! 5. Progressive VGA (`Output::Vga`) stays the active video output until
+//!    interlaced television scan-out is modelled (U-5040, U-5041).
 //!
 //! # Known unknowns
 //!
-//! U-5022 covers the bank wiring, aliases and other models' on-board RAM.
-//! U-5025 covers the bus response when a bank is absent.
+//! - U-5022 covers the bank wiring, aliases and board-photo confirmation of
+//!   `@WORLD` and `KMP 2000` on-board RAM.
+//! - U-5025 covers the bus response when a bank is absent.
+//! - U-5083 covers undocumented silicon or strap differences between models
+//!   (Aspen board ID/revision/GPIO pins, Taos version, PVR revision, and
+//!   KMP 2000 external SCSI wiring).
 //!
 //! # References
 //!
-//! - \[1] `docs/research/pippin/README.md` §§2.2–2.3, sources R1, R7 and R14.
+//! - \[1] `docs/research/pippin/README.md` §§2.2, 2.4, 2.6, 2.9–2.10,
+//!   sources R1, R6, R7, R11 and R14.
 //! - \[2] Board references 2 and 3, MAME `43299ee9`
 //!   `src/mame/apple/pippin.cpp:99-140` and `DingusPPC` `82aa59be`
 //!   `devices/memctrl/aspen.cpp:28-178`. See also `crate::bridge`, note 4.
@@ -48,9 +77,10 @@ pub const EXPANSION_MIB: [usize; 4] = [2, 4, 8, 16];
 pub const BANK_MIB: [usize; 4] = [1, 4, 8, 16];
 
 /// The three consoles. No Macintosh model belongs here.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Model {
     /// Bandai Pippin Atmark, Japan.
+    #[default]
     Atmark,
     /// Bandai Pippin @WORLD, United States.
     AtWorld,
@@ -59,19 +89,95 @@ pub enum Model {
 }
 
 impl Model {
-    /// The two on-board RAM banks in bytes, where a source states them.
-    /// `None` is U-5022. The frame buffer is not part of them.
+    /// All three console models in display order, default first.
+    pub const ALL: [Self; 3] = [Self::Atmark, Self::AtWorld, Self::Kmp2000];
+
+    /// Stable lowercase identifier for settings, save files and movies.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Atmark => "atmark",
+            Self::AtWorld => "atworld",
+            Self::Kmp2000 => "kmp2000",
+        }
+    }
+
+    /// Resolve a stable identifier produced by [`Self::id`].
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "atmark" => Some(Self::Atmark),
+            "atworld" => Some(Self::AtWorld),
+            "kmp2000" => Some(Self::Kmp2000),
+            _ => None,
+        }
+    }
+
+    /// Human-readable retail name.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Atmark => "Pippin Atmark",
+            Self::AtWorld => "Pippin @WORLD",
+            Self::Kmp2000 => "Katz Media KMP 2000",
+        }
+    }
+
+    /// Regional television standard for the console's primary market.
+    /// The Brooktree `Bt856` encoder on the board supports both standards
+    /// when selected by the rear switch (U-5040, U-5041).
+    #[must_use]
+    pub const fn tv_standard(self) -> TvStandard {
+        match self {
+            Self::Atmark | Self::AtWorld => TvStandard::Ntsc,
+            Self::Kmp2000 => TvStandard::Pal,
+        }
+    }
+
+    /// Expansion module size fitted in a stock console, in mebibytes.
+    /// The KMP 2000 shipped with 8 MiB combined (5 MiB on-board RAM +
+    /// 2 MiB module + 1 MiB video memory; U-5022).
+    #[must_use]
+    pub const fn default_expansion_mib(self) -> usize {
+        match self {
+            Self::Atmark | Self::AtWorld => 0,
+            Self::Kmp2000 => 2,
+        }
+    }
+
+    /// Firmware catalogue keys shipped on retail units of this model
+    /// (`docs/research/pippin/README.md` §§2.9–2.10). Plug-in ROM boards
+    /// remain interchangeable across models.
+    #[must_use]
+    pub const fn shipped_rom_keys(self) -> &'static [&'static str] {
+        match self {
+            Self::Atmark => &["1.0", "1.2"],
+            Self::AtWorld => &["1.2"],
+            Self::Kmp2000 => &["1.3"],
+        }
+    }
+
+    /// Whether this model offered an external 50-pin SCSI connector
+    /// (`docs/research/pippin/README.md` §§2.6, 2.10; external devices are
+    /// not modelled yet, U-5055 / U-5083).
+    #[must_use]
+    pub const fn has_external_scsi(self) -> bool {
+        matches!(self, Self::Kmp2000)
+    }
+
+    /// The two on-board RAM banks in bytes (4 MiB + 1 MiB on the reference
+    /// board; board-photo confirmation for `@WORLD` and `KMP 2000` is
+    /// U-5022). The 1 MiB frame buffer is separate.
     #[must_use]
     pub const fn onboard_banks(self) -> Option<[u32; 2]> {
         match self {
-            Self::Atmark => Some([4 * MIB as u32, MIB as u32]),
-            Self::AtWorld | Self::Kmp2000 => None,
+            Self::Atmark | Self::AtWorld | Self::Kmp2000 => Some([4 * MIB as u32, MIB as u32]),
         }
     }
 
     /// All four banks in bytes with a module of `module_mib` mebibytes in
     /// the expansion slot, 0 for none. `None` for a module that does not
-    /// exist, and where [`Self::onboard_banks`] does not know.
+    /// exist.
     #[must_use]
     pub const fn banks(self, module_mib: usize) -> Option<[u32; 4]> {
         let Some([first, second]) = self.onboard_banks() else {

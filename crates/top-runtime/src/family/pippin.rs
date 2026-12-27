@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Apple Pippin firmware, ports and console storage. Only the Atmark has
-//! known RAM banks (U-5022). The caller supplies the imported disc set.
-//! Per-game choices of ROM and memory module take precedence over the
-//! console settings. The expansion slot defaults to empty. The ROM has
-//! no implicit choice or fallback to a different revision (D6).
+//! Apple Pippin firmware, ports and console storage across `Atmark`,
+//! `@WORLD` and `KMP 2000`. The caller supplies the imported disc set.
+//! Per-game choices of model, ROM and memory module take precedence over the
+//! console settings. Each model keeps its own console-owned save files.
+//! The expansion slot defaults to the selected model's stock configuration
+//! (`none` on `Atmark` and `@WORLD`, `2mib` on `KMP 2000`; U-5022). The ROM
+//! has no implicit choice or fallback to a different revision (D6).
 //!
 //! ADR-0070 raw files hold the chip bytes. The parameter memory's clock file
 //! holds the Cuda seconds since 1904 (u32), then the ADR-0069 stamp (u64),
@@ -13,7 +15,7 @@
 use std::{io, num::NonZeroU64};
 
 use top_content::firmware::pippin::{CATALOG, Revision};
-use top_core::pippin::{DiscSet, Kept, PippinExt};
+use top_core::pippin::{DiscSet, Kept, Model, PippinExt};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, SaveDecl, SaveId, StateError, Time,
     clock::{self, CivilTime, ClockChoice, ClockDecl, ClockKind, ClockOrigin},
@@ -40,7 +42,7 @@ use crate::{
 
 // Callers of Console::open can query the launch options directly. Publishing
 // them through FamilyRuntime::options also adds them to desktop settings (P-2).
-pub use top_session::pippin::{EXPANSION_KEY, option_schema};
+pub use top_session::pippin::{EXPANSION_KEY, MODEL_KEY, option_schema};
 
 #[path = "pippin/replay.rs"]
 mod replay;
@@ -66,15 +68,37 @@ pub fn revision(start: &StartRequest<'_>) -> io::Result<Revision> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Pippin ROM revision."))
 }
 
-fn module_mib(start: &StartRequest<'_>) -> io::Result<usize> {
-    let key = start.option(EXPANSION_KEY).unwrap_or(MODULES[0].0);
+fn model_from_config(config: &Config, key: &str) -> io::Result<Model> {
+    let selected = config
+        .game_options
+        .get(key)
+        .and_then(|game| game.get(MODEL_KEY))
+        .or_else(|| config.options.get(MODEL_KEY));
+    let Some(name) = selected else {
+        return Ok(Model::default());
+    };
+    Model::from_id(name)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Pippin model."))
+}
+
+fn model(start: &StartRequest<'_>) -> io::Result<Model> {
+    let Some(name) = start.option(MODEL_KEY) else {
+        return Ok(Model::default());
+    };
+    Model::from_id(name)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Pippin model."))
+}
+
+fn module_mib(start: &StartRequest<'_>, model: Model) -> io::Result<usize> {
+    let Some(key) = start.option(EXPANSION_KEY) else {
+        return Ok(model.default_expansion_mib());
+    };
     MODULES
         .into_iter()
         .find_map(|(name, mib)| (name == key).then_some(mib))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Pippin memory module."))
 }
 
-const MODEL: &str = "atmark";
 const FLASH_BYTES: u32 = 128 * 1024;
 const PARAMETER_BYTES: u32 = 256;
 const SAVES: &[SaveDecl] = &[
@@ -157,8 +181,8 @@ impl FamilyRuntime for Pippin {
         SAVES
     }
 
-    fn console(&self, _: &Config, _: &str) -> &'static str {
-        MODEL
+    fn console(&self, config: &Config, key: &str) -> &'static str {
+        model_from_config(config, key).unwrap_or_default().id()
     }
 
     fn clocks(&self) -> &'static [ClockDecl] {
@@ -166,7 +190,12 @@ impl FamilyRuntime for Pippin {
     }
 }
 
-fn attach(store: Option<&mut SaveStore>, id: SaveId, bytes: u32) -> io::Result<Attached> {
+fn attach(
+    store: Option<&mut SaveStore>,
+    model: Model,
+    id: SaveId,
+    bytes: u32,
+) -> io::Result<Attached> {
     let Some(store) = store else {
         return Ok(Attached::default());
     };
@@ -174,7 +203,7 @@ fn attach(store: Option<&mut SaveStore>, id: SaveId, bytes: u32) -> io::Result<A
         "pippin",
         SAVES,
         usize::from(id.decl),
-        Holder::Console(MODEL),
+        Holder::Console(model.id()),
     )
     .map_err(|error| io::Error::other(format!("Save file name: {error:?}")))?;
     store.attach(id, &files, FileSize::Exactly(u64::from(bytes)))
@@ -195,7 +224,7 @@ fn read_clock(bytes: &[u8]) -> io::Result<(u32, Option<u64>)> {
     Ok((u32::from_be_bytes(*seconds), stamp))
 }
 
-/// A running Atmark and its console-owned files.
+/// A running Pippin console and its console-owned files.
 pub struct Console {
     session: PippinSession,
     start: replay::Start,
@@ -207,25 +236,28 @@ pub struct Console {
 }
 
 impl Console {
-    /// Start with the selected ROM. The same console files serve
-    /// every disc. No folder starts a new console without a writer.
+    /// Start with the selected model and ROM. Each model's console files
+    /// serve every disc launched on that model. No folder starts a new
+    /// console without a writer.
     ///
     /// # Errors
-    /// Refuses an unknown memory module, missing or unknown firmware,
-    /// unreadable or damaged saves and invalid launch media.
+    /// Refuses an unknown model or memory module, missing or unknown
+    /// firmware, unreadable or damaged saves and invalid launch media.
     pub fn open(
         start: &StartRequest<'_>,
         discs: DiscSet,
         choice: ClockChoice,
         folder: Option<SaveFolder>,
     ) -> io::Result<Self> {
-        let module = module_mib(start)?;
+        let model = model(start)?;
+        let module = module_mib(start, model)?;
         let revision = revision(start)?;
         let rom = revision.load(start.firmware)?;
-        Self::open_rom(revision, rom, module, discs, choice, folder)
+        Self::open_rom(model, revision, rom, module, discs, choice, folder)
     }
 
     fn open_rom(
+        model: Model,
         revision: Revision,
         rom: Box<[u8]>,
         module_mib: usize,
@@ -235,8 +267,8 @@ impl Console {
     ) -> io::Result<Self> {
         let leave_unfit = folder.as_ref().is_some_and(|folder| folder.leave_unfit);
         let mut files = folder.map(SaveStore::open).transpose()?;
-        let flash = attach(files.as_mut(), FLASH, FLASH_BYTES)?;
-        let mut ram = attach(files.as_mut(), PARAMETER_RAM, PARAMETER_BYTES)?;
+        let flash = attach(files.as_mut(), model, FLASH, FLASH_BYTES)?;
+        let mut ram = attach(files.as_mut(), model, PARAMETER_RAM, PARAMETER_BYTES)?;
         let clock = match ram.clock.as_deref().map(read_clock).transpose() {
             Ok(clock) => clock,
             Err(_) if leave_unfit => {
@@ -260,6 +292,7 @@ impl Console {
             kept.parameters.copy_from_slice(&bytes);
         }
         let start = replay::Start {
+            model,
             revision,
             clock: start,
             kept,
@@ -409,7 +442,7 @@ mod tests {
         save_media::SaveMedia,
         tests::Scratch,
     };
-    use top_core::pippin::{Launch, Model, ROM_BYTES};
+    use top_core::pippin::{Launch, ROM_BYTES};
     use top_host_api::{StateContext, clock::HostInstant};
 
     const HOST: ClockChoice = ClockChoice::Host(HostInstant {
@@ -483,12 +516,15 @@ mod tests {
         let profile = top_content::Profile::from_key("apple.pippin").unwrap();
         let content = crate::start::Content::new(profile, []);
         let selected = |config: &Config| {
-            module_mib(&StartRequest {
-                config,
-                key: "disc",
-                content: &content,
-                firmware: &dir.0,
-            })
+            module_mib(
+                &StartRequest {
+                    config,
+                    key: "disc",
+                    content: &content,
+                    firmware: &dir.0,
+                },
+                Model::Atmark,
+            )
             .unwrap()
         };
         let mut config = Config::default();
@@ -504,6 +540,7 @@ mod tests {
             let module = selected(&config);
             assert_eq!(module, mib);
             let mut console = Console::open_rom(
+                Model::Atmark,
                 CATALOG[2],
                 vec![0; ROM_BYTES].into(),
                 module,
@@ -602,6 +639,7 @@ mod tests {
 
     fn start(dir: &Scratch, choice: ClockChoice) -> io::Result<Console> {
         Console::open_rom(
+            Model::Atmark,
             CATALOG[2],
             vec![0; ROM_BYTES].into(),
             0,
@@ -827,6 +865,7 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         let mut detached = Console::open_rom(
+            Model::Atmark,
             CATALOG[2],
             vec![0; ROM_BYTES].into(),
             0,
@@ -843,5 +882,170 @@ mod tests {
         assert_eq!(saves.detached(FLASH), None);
         close(detached);
         assert_eq!(fs::read(clock).unwrap(), [0; 11]);
+    }
+
+    #[test]
+    fn pippin_model_choice_selects_profile_and_default_expansion() {
+        let dir = Scratch::new();
+        let profile = top_content::Profile::from_key("apple.pippin").unwrap();
+        let content = crate::start::Content::new(profile, []);
+        let request = |config: &Config| StartRequest {
+            config,
+            key: "disc",
+            content: &content,
+            firmware: &dir.0,
+        };
+
+        let rows = option_schema();
+        let row = rows.iter().find(|row| row.key == MODEL_KEY).unwrap();
+        assert_eq!(row.default, "atmark");
+        assert!(row.takes_effect_on_load);
+        assert!(row.allowed_in_integrity_mode());
+        assert_eq!(
+            row.values
+                .iter()
+                .map(|v| v.key.as_str())
+                .collect::<Vec<_>>(),
+            ["atmark", "atworld", "kmp2000"]
+        );
+
+        let mut config = Config::default();
+        assert_eq!(RUNTIME.console(&config, "disc"), "atmark");
+        assert_eq!(model(&request(&config)).unwrap(), Model::Atmark);
+        assert_eq!(module_mib(&request(&config), Model::Atmark).unwrap(), 0);
+        assert_eq!(module_mib(&request(&config), Model::AtWorld).unwrap(), 0);
+        assert_eq!(module_mib(&request(&config), Model::Kmp2000).unwrap(), 2);
+
+        config.options.insert(MODEL_KEY.into(), "kmp2000".into());
+        assert_eq!(RUNTIME.console(&config, "disc"), "kmp2000");
+        assert_eq!(model(&request(&config)).unwrap(), Model::Kmp2000);
+        config
+            .game_options
+            .entry("disc".into())
+            .or_default()
+            .insert(MODEL_KEY.into(), "atworld".into());
+        assert_eq!(RUNTIME.console(&config, "disc"), "atworld");
+        assert_eq!(model(&request(&config)).unwrap(), Model::AtWorld);
+
+        // Explicit expansion overrides KMP 2000's stock 2 MiB module.
+        config
+            .game_options
+            .get_mut("disc")
+            .unwrap()
+            .insert(EXPANSION_KEY.into(), "none".into());
+        assert_eq!(module_mib(&request(&config), Model::Kmp2000).unwrap(), 0);
+        config
+            .game_options
+            .get_mut("disc")
+            .unwrap()
+            .insert(EXPANSION_KEY.into(), "8mib".into());
+        assert_eq!(module_mib(&request(&config), Model::Kmp2000).unwrap(), 8);
+
+        // Unknown model falls back to Atmark for console() inspection.
+        config
+            .game_options
+            .get_mut("disc")
+            .unwrap()
+            .insert(MODEL_KEY.into(), "unknown".into());
+        assert_eq!(RUNTIME.console(&config, "disc"), "atmark");
+    }
+
+    #[test]
+    fn pippin_models_keep_isolated_flash_and_parameter_ram_files() {
+        let dir = Scratch::new();
+        let fixed = ClockChoice::Fixed(CivilTime::Y2000);
+        let cases = [
+            (Model::Atmark, 5, "none", 0x11_u8, 0xa1_u8),
+            (Model::AtWorld, 5, "none", 0x22_u8, 0xb2_u8),
+            (Model::Kmp2000, 7, "2mib", 0x33_u8, 0xc3_u8),
+        ];
+        for (chosen, ram_mib, exp_key, flash_fill, pram_fill) in cases {
+            let mut console = Console::open_rom(
+                chosen,
+                CATALOG[2],
+                vec![0; ROM_BYTES].into(),
+                chosen.default_expansion_mib(),
+                DiscSet::default(),
+                fixed,
+                Some(dir.0.clone().into()),
+            )
+            .unwrap();
+            let id = chosen.id();
+            assert_eq!(console.session.model(), chosen);
+            assert_eq!(console.core().options().value(MODEL_KEY), Some(id));
+            assert_eq!(console.core().options().value(EXPANSION_KEY), Some(exp_key));
+            assert_eq!(
+                console
+                    .session
+                    .system()
+                    .machine()
+                    .board()
+                    .memory()
+                    .ram()
+                    .len(),
+                ram_mib << 20
+            );
+            let flash = vec![flash_fill; FLASH_BYTES as usize];
+            let pram = [pram_fill; PARAMETER_BYTES as usize];
+            console.session.saves().confirm(FLASH, &flash);
+            console.session.saves().confirm(PARAMETER_RAM, &pram);
+            close(console);
+            assert_eq!(
+                fs::read(dir.0.join(format!("pippin-flash-{id}.sav"))).unwrap(),
+                flash
+            );
+            assert_eq!(
+                fs::read(dir.0.join(format!("pippin-parameter-ram-{id}.sav"))).unwrap(),
+                pram
+            );
+        }
+        for (chosen, _, _, flash_fill, pram_fill) in cases {
+            let reopened = Console::open_rom(
+                chosen,
+                CATALOG[2],
+                vec![0; ROM_BYTES].into(),
+                chosen.default_expansion_mib(),
+                DiscSet::default(),
+                fixed,
+                Some(dir.0.clone().into()),
+            )
+            .unwrap();
+            let system = reopened.session.system();
+            assert_eq!(
+                system.pippin_flash().bytes(),
+                vec![flash_fill; FLASH_BYTES as usize]
+            );
+            assert_eq!(
+                system.pippin_kept().parameters,
+                [pram_fill; PARAMETER_BYTES as usize]
+            );
+            close(reopened);
+        }
+    }
+
+    #[test]
+    fn pippin_invalid_model_stops_before_firmware_and_saves() {
+        let dir = Scratch::new();
+        let saves = dir.0.join("saves");
+        let mut config = Config::default();
+        config.options.insert(MODEL_KEY.into(), "kmp3000".into());
+        let profile = top_content::Profile::from_key("apple.pippin").unwrap();
+        let request = StartRequest {
+            config: &config,
+            key: "disc",
+            content: &crate::start::Content::new(profile, []),
+            firmware: &dir.0,
+        };
+        let error = Console::open(
+            &request,
+            DiscSet::default(),
+            HOST,
+            Some(saves.clone().into()),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("model"));
+        assert!(!saves.exists());
     }
 }
