@@ -63,7 +63,7 @@ impl ScspState {
         }
         if (reg::TIMER_A..=reg::TIMER_C).contains(&offset) && lanes & 0xFF != 0 {
             let timer = (offset - reg::TIMER_A) as usize / 2;
-            self.reload[timer] = RELOAD_WAITS | value & 0xFF;
+            self.reload[timer] = RELOAD_WAITS | self.common_at(offset) & 0xFF;
         }
     }
 
@@ -79,6 +79,39 @@ impl ScspState {
         };
         self.common_at(offset) & readable
     }
+
+    /// The interrupt level on the pins of the sound processor, 0 for none:
+    /// the highest level of the enabled pending sources.
+    #[must_use]
+    pub fn sound_interrupt(&self) -> u16 {
+        let pending = self.common_at(reg::SCIPD) & self.common_at(reg::SCIEB);
+        (0..11)
+            .filter(|bit| pending >> bit & 1 != 0)
+            .map(|bit| self.sound_interrupt_level(bit))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// The sound request signal to the SCU: an enabled source is pending.
+    #[must_use]
+    pub const fn main_interrupt(&self) -> bool {
+        self.common_at(reg::MCIPD) & self.common_at(reg::MCIEB) & interrupt::ALL != 0
+    }
+
+    const fn valid_reload(&self, index: usize, offset: u32) -> bool {
+        let reload = self.reload[index];
+        reload == 0 || (reload >> 8 == 1 && reload & 0xFF == self.common_at(offset) & 0xFF)
+    }
+
+    pub(super) const fn valid_timers_and_interrupts(&self) -> bool {
+        self.common_at(reg::SCIPD) & !interrupt::ALL == 0
+            && self.common_at(reg::MCIPD) & !interrupt::ALL == 0
+            && self.common_at(reg::SCIRE) == 0
+            && self.common_at(reg::MCIRE) == 0
+            && self.valid_reload(0, reg::TIMER_A)
+            && self.valid_reload(1, reg::TIMER_B)
+            && self.valid_reload(2, reg::TIMER_C)
+    }
 }
 
 impl Scsp {
@@ -86,20 +119,13 @@ impl Scsp {
     /// the highest level of the enabled pending sources.
     #[must_use]
     pub fn sound_interrupt(&self) -> u16 {
-        let s = self.state();
-        let pending = s.common_at(reg::SCIPD) & s.common_at(reg::SCIEB);
-        (0..11)
-            .filter(|bit| pending >> bit & 1 != 0)
-            .map(|bit| s.sound_interrupt_level(bit))
-            .max()
-            .unwrap_or(0)
+        self.state().sound_interrupt()
     }
 
     /// The sound request signal to the SCU: an enabled source is pending.
     #[must_use]
     pub fn main_interrupt(&self) -> bool {
-        let s = self.state();
-        s.common_at(reg::MCIPD) & s.common_at(reg::MCIEB) & interrupt::ALL != 0
+        self.state().main_interrupt()
     }
 
     /// Raise external sources (bits 0 to 2 of [`interrupt`]).

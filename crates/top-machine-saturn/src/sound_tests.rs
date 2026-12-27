@@ -811,6 +811,63 @@ fn a_cut_changes_nothing_and_a_forged_processor_is_refused() {
         .board
         .sound
         .reset(time, true, late)));
+    // Board sound_line must agree with SCSP main_interrupt().
+    assert!(refused(
+        &|scalars| scalars.board.sound_line = !scalars.board.sound_line
+    ));
+}
+
+#[test]
+fn smpc_sysres_and_clock_change_reset_scsp_while_sndon_sndoff_preserve_it() {
+    let image = rom(false, |_| {});
+    for reset_command in [Command::Sysres, Command::Ckchg352] {
+        // Count start then STOP with mask 7 so level 5 stays pending while idle.
+        let mut machine = held(&image, &[0x4E72, 0x2700, STAY]);
+        put(&mut machine, 0x2000, &[0x1357, 0x2468]);
+        command(&mut machine, Command::Sndon);
+        samples(&mut machine, 4);
+        assert_eq!(count(&machine, STARTS), 1);
+
+        // Activate SCSP registers, MIDI, timers, DSP and both interrupt sides.
+        let write = |address| Access::write(address, Width::Word);
+        machine.devices.transact(write(0x05B0_0400), 0x020F);
+        machine
+            .devices
+            .transact(Access::write(0x05B0_0407, Width::Byte), 0x55);
+        machine.devices.transact(write(0x05B0_0418), 0x0080);
+        machine.devices.transact(write(0x05B0_0700), 0x4000);
+        machine.devices.transact(write(0x05B0_042A), 0x0020);
+        machine.devices.transact(write(0x05B0_042C), 0x0020);
+        request_level(&mut machine, 5);
+        assert!(machine.devices.hw.board.sound_line);
+        assert_eq!(machine.devices.hw.scsp.sound_interrupt(), 5);
+
+        // SNDOFF + SNDON only hold/restart the 68EC000; SCSP and sound RAM stay intact.
+        command(&mut machine, Command::Sndoff);
+        assert!(machine.devices.hw.board.sound.is_held());
+        assert_eq!(machine.devices.hw.scsp.read(0x41E), Some(0x0020));
+        assert_eq!(machine.devices.hw.scsp.read(0x700), Some(0x4000));
+        assert!(machine.devices.hw.board.sound_line);
+        assert_eq!(count(&machine, 0x2000), 0x1357_2468);
+        command(&mut machine, Command::Sndon);
+        samples(&mut machine, 4);
+        assert_eq!(count(&machine, STARTS), 2);
+        assert_eq!(machine.devices.hw.scsp.read(0x700), Some(0x4000));
+
+        // SYSRES / CKCHG352 resets SCSP state, drops sound_line and holds the
+        // 68EC000 in reset, while preserving sound RAM.
+        command(&mut machine, reset_command);
+        assert_eq!(
+            machine.devices.hw.scsp.state(),
+            &top_scsp::ScspState::power_on()
+        );
+        assert!(!machine.devices.hw.board.sound_line);
+        assert!(machine.devices.hw.board.sound.is_held());
+        assert_eq!(machine.devices.hw.scsp.sound_interrupt(), 0);
+        assert_eq!(machine.devices.hw.scsp.read(0x404), Some(0x0900));
+        assert_eq!(count(&machine, 0x2000), 0x1357_2468);
+        assert!(Machine::validate(&machine.scalars(), &machine.params).is_ok());
+    }
 }
 
 #[test]

@@ -62,8 +62,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 9 clocks the SCSP MIDI output FIFO and its empty interrupts.
-pub const BEHAVIOUR_EPOCH: u16 = 9;
+/// Epoch 10 tightens SCSP savestate validation and adds explicit warm and cold reset.
+pub const BEHAVIOUR_EPOCH: u16 = 10;
 
 mod devices;
 pub mod machine;

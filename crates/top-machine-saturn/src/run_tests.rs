@@ -304,15 +304,21 @@ fn remove_last_field(
     bytes.drain(start + end + 8..start + end + 8 + extra);
 }
 
-// Versions 2 through 6 stored writes to both MIDI ports. Through
-// version 5 the DMA registers also kept every written bit.
+// Versions 2 through 7 could retain unmasked COEF low bits (written in v2–v4
+// and inherited when re-saved as v5–v7). Versions 2 through 6 stored writes
+// to both MIDI ports. Through version 5 the DMA registers kept every bit.
 fn restore_scsp_common(bytes: &mut [u8], version: u16) {
     let key = b"SASP\x06\0\0\0\x01";
     let start = bytes.windows(9).position(|k| k == key).unwrap();
     let chunk = &mut bytes[start..];
     let end = 23 + u32::from_be_bytes(chunk[19..23].try_into().unwrap()) as usize;
     let common = 23 + 7 + <[top_scsp::SlotRegisters; top_scsp::SLOTS]>::FILE_LEN + 7;
-    chunk[common + 4..common + 8].fill(0xFF);
+    let coef = common + <[u16; top_scsp::COMMON_WORDS]>::FILE_LEN + 7;
+    assert_eq!(&chunk[coef - 7..coef - 4], &[0, 3, 10]);
+    chunk[coef + 1] |= 7;
+    if version <= 6 {
+        chunk[common + 4..common + 8].fill(0xFF);
+    }
     if version == 5 {
         chunk[common + 0x13] |= 1;
         chunk[common + 0x15] |= 1;
@@ -498,6 +504,11 @@ fn a_v6_scsp_file_discards_stale_midi_writes_and_recovers_the_idle_phase() {
     migrate_scsp_file(8);
 }
 
+#[test]
+fn a_v7_scsp_file_migrates_cleanly_to_v8() {
+    migrate_scsp_file(9);
+}
+
 /// A cut on the sample edge can leave that edge as the next event.
 /// Cut halfway to the following sample to observe the completed writes.
 fn after_samples(system: &mut System<Saturn>, samples: u32) {
@@ -512,7 +523,8 @@ fn migrate_scsp_file(epoch: u32) {
     machine.blocks_mut(crate::state::power_on);
     let chip = &mut machine.devices.hw.scsp;
     chip.write(0x12, 0x7C00); // Zero depth also reproduces v2 playback.
-    // Older versions stored the four words, even though no step ran.
+    // Older versions stored COEF unmasked and MPRO without running DSP steps.
+    chip.write(0x700, 0x1230);
     chip.write(0xBFE, 0x4321);
     chip.write(0x412, 0x1234);
     chip.write(0x414, 0x5002);
@@ -560,6 +572,7 @@ fn migrate_scsp_file(epoch: u32) {
         5 => restore_scsp_v4_layout(&mut bytes),
         6 => restore_scsp_common(&mut bytes, 5),
         8 => restore_scsp_common(&mut bytes, 6),
+        9 => restore_scsp_common(&mut bytes, 7),
         _ => unreachable!(),
     }
 
@@ -570,6 +583,122 @@ fn migrate_scsp_file(epoch: u32) {
         .unwrap();
     assert_eq!(report.compatibility, Compatibility::Migrated);
     assert_eq!(fresh.machine().devices.hw.scsp.state(), &expected);
+}
+
+#[test]
+fn a_corrupted_scsp_chunk_is_refused_without_mutating_the_console() {
+    let image = reset_button_rom(false);
+    let mut live = power_on(&image);
+    after_samples(&mut live, 5);
+    let mut scratch = live.state_scratch();
+    let (size, count) = live.saturn_file_requirements(&mut scratch).unwrap();
+    let mut good = vec![0; size];
+    let len = live.saturn_save_file(&mut good, &mut scratch).unwrap();
+    good.truncate(len);
+
+    // Control: the untampered file loads cleanly with exact compatibility.
+    let mut control = power_on(&image);
+    let report = control
+        .saturn_load_file(&good, &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Exact);
+    assert_eq!(hash(&mut control), hash(&mut live));
+
+    // Prepare a target console with distinct state and verify it stays intact.
+    let mut target = power_on(&image);
+    target.saturn_set_pad(0, switch::START).unwrap();
+    after_samples(&mut target, 9);
+    let before_hash = hash(&mut target);
+    let before_scsp = *target.machine().devices.hw.scsp.state();
+
+    let key = b"SASP\x06\0\0\0\x01";
+    let start = good.windows(9).position(|k| k == key).unwrap();
+    let slots = 23 + 7;
+    assert_eq!(&good[start + slots..start + slots + 3], &[0, 1, 10]);
+    let slot0_word0 = slots + 7;
+    let common = slots + <[top_scsp::SlotRegisters; top_scsp::SLOTS]>::FILE_LEN + 7;
+    let coef = common + <[u16; top_scsp::COMMON_WORDS]>::FILE_LEN + 7;
+    assert_eq!(&good[start + coef - 7..start + coef - 4], &[0, 3, 10]);
+    let end = 23 + u32::from_be_bytes(good[start + 19..start + 23].try_into().unwrap()) as usize;
+
+    for (label, offset, mask) in [
+        ("slot 0 KYONEX", slot0_word0, 0x10_u8),
+        ("SCIRE nonzero", common + 0x23, 0x01),
+        ("MCIRE nonzero", common + 0x2F, 0x01),
+        ("SCIPD bit 15", common + 0x20, 0x80),
+        ("COEF low bit", coef + 1, 0x01),
+    ] {
+        let mut forged = good.clone();
+        forged[start + offset] |= mask;
+        let seal = top_state::xxh64(0, &forged[start..start + end]);
+        forged[start + end..start + end + 8].copy_from_slice(&seal.to_be_bytes());
+        assert_eq!(
+            target.saturn_load_file(&forged, &mut scratch, &mut Directory::new(count)),
+            Err(file::Error::Scalar(StateError::InvalidScalar)),
+            "{label} should be rejected"
+        );
+        assert_eq!(hash(&mut target), before_hash, "{label} mutated hash");
+        assert_eq!(
+            target.machine().devices.hw.scsp.state(),
+            &before_scsp,
+            "{label} mutated SCSP"
+        );
+    }
+}
+
+#[test]
+fn power_cycle_resets_scsp_and_reseeds_sound_ram_unlike_smpc_warm_reset() {
+    let image = reset_button_rom(false);
+    let mut machine = crate::machine_tests::machine(&image);
+    machine.blocks_mut(crate::state::power_on);
+    let seeded_head: [u8; 4] = machine.devices.hw.scsp.sound_ram()[..4].try_into().unwrap();
+    let marker = [0xCA, 0xFE, 0xBA, 0xBE];
+    assert_ne!(seeded_head, marker);
+    assert!(machine.devices.hw.scsp.write_sound_ram(0, &marker));
+    machine
+        .devices
+        .transact(Access::write(0x05B0_041E, Width::Word), 0x0020);
+    machine
+        .devices
+        .transact(Access::write(0x05B0_0420, Width::Word), 0x0020);
+    machine
+        .devices
+        .transact(Access::write(0x05B0_042A, Width::Word), 0x0020);
+    machine
+        .devices
+        .transact(Access::write(0x05B0_042C, Width::Word), 0x0020);
+    assert!(machine.devices.hw.board.sound_line);
+
+    // Warm chip reset (as performed on SMPC SYSRES / CKCHG) clears SCSP state
+    // and sound request line while retaining sound RAM.
+    machine.devices.reset_chips();
+    assert_eq!(
+        machine.devices.hw.scsp.state(),
+        &top_scsp::ScspState::power_on()
+    );
+    assert!(!machine.devices.hw.board.sound_line);
+    assert!(machine.devices.hw.board.sound.is_held());
+    assert_eq!(&machine.devices.hw.scsp.sound_ram()[..4], &marker);
+
+    // Power cycle (cold reset) resets SCSP state and restores the ADR-0003 §9
+    // deterministic power-on sound RAM seed.
+    let params = machine.params.detached();
+    let mut synced = Synced::new(machine, NonZeroU64::MIN, &params.identity()).unwrap();
+    synced.set_cut(Time::saturn(0));
+    let live = System::<Saturn>::from_synced(synced);
+    let cold = live.saturn_power_cycle().unwrap();
+    assert_eq!(
+        cold.machine().devices.hw.scsp.state(),
+        &top_scsp::ScspState::power_on()
+    );
+    assert_eq!(
+        cold.machine().devices.hw.board.sound,
+        crate::sound::SoundPins::HELD
+    );
+    assert_eq!(
+        &cold.machine().devices.hw.scsp.sound_ram()[..4],
+        &seeded_head
+    );
 }
 
 #[test]

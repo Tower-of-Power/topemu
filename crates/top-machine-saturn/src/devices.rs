@@ -27,7 +27,7 @@ use top_scu::dma::{DmaBus, on_a_bus, on_b_bus};
 use top_scu::{Scu, Source};
 use top_smpc::rtc::Start;
 use top_smpc::{Effect, Inputs, Smpc};
-use top_state::{MemBlock, MemClass, MemId, Stateful};
+use top_state::{MemBlock, MemClass, MemId};
 use top_time::{SaturnClock, SaturnTimebase, Time};
 use top_vdp1::{Vdp1, draw};
 use top_vdp2::{Edge, LineKind, Vdp2};
@@ -798,7 +798,7 @@ impl Devices {
         for at in (0..map::ADDRESS_MASK).step_by(PAGE.len()).take(VRAM_PAGES) {
             stored(hw.vdp2.write_vram(at, &PAGE));
         }
-        hw.scsp.load_scalars(&top_scsp::ScspState::power_on());
+        hw.scsp.reset();
         hw.board.draw_at = None;
         self.reset_sound(false);
         self.sync();
