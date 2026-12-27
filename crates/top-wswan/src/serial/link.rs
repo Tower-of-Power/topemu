@@ -54,6 +54,7 @@ use super::{Baud, Control, Port};
 pub const LATENCY: u64 = 1;
 
 /// A two-ended cable with independent directions, in receiving-end order.
+/// The bench supplies at most one drive each from ends 0 and 1, in that order.
 pub fn cross(driven: &[(u8, u64)]) -> impl Iterator<Item = (u8, u64)> {
     driven.iter().rev().map(|&(end, value)| (end ^ 1, value))
 }

@@ -293,7 +293,7 @@ impl Board {
 
     fn pass_part(&mut self, clocks: u32, output: &mut impl Output) {
         output.serial(self, clocks);
-        self.advance_units(clocks);
+        self.advance_units(clocks, output.linked());
         let before = self.line_clock;
         self.line_clock += clocks;
         if before < timing::HBLANK_CLOCK && self.line_clock >= timing::HBLANK_CLOCK {
@@ -320,7 +320,7 @@ impl Board {
     /// lines, with the connector open.
     pub fn advance(&mut self, clocks: u32) {
         self.advance_serial(clocks);
-        self.advance_units(clocks);
+        self.advance_units(clocks, false);
     }
 
     fn serial_test(&self) -> bool {
@@ -341,16 +341,21 @@ impl Board {
         true
     }
 
-    fn advance_units(&mut self, clocks: u32) {
+    fn advance_units(&mut self, clocks: u32, linked: bool) {
         self.cartridge.advance(clocks);
         self.irq
             .set_level(Source::Cartridge, self.cartridge.interrupt());
         let due = self.sound_behind + clocks;
         self.sound_behind = due.saturating_sub(self.sound_ahead);
         self.sound_ahead = self.sound_ahead.saturating_sub(due);
-        // Only the sound DMA, which takes clocks from the processor, needs
-        // the unit to follow every step.
-        if self.sound_behind >= dma::SOUND_WINDOW || SoundControl(self.sound_dma.control).enable() {
+        // A linked step can end at a bench checkpoint. Mix every window
+        // due by that step while there is still a sink. Otherwise Sound,
+        // a jack change or reset can finish a sample at the cut and leave
+        // it in the output queue, which a speculative restore discards.
+        let phase = if linked { self.sound.window_clock() } else { 0 };
+        if self.sound_behind + phase >= dma::SOUND_WINDOW
+            || SoundControl(self.sound_dma.control).enable()
+        {
             self.run_sound(0);
         }
     }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Serial port registers: port `0xB1` data, port `0xB3` control and status
 //! (crate header \[16], `single-source (WSdev)`). 8 data bits, no parity, one
-//! byte of buffer each way. The other end of the cable is not modelled here.
+//! byte of buffer each way. See [`link`] for the two-console cable.
 
 pub mod link;
 

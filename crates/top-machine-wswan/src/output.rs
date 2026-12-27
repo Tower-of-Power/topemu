@@ -30,6 +30,11 @@ const _: () = assert!(COPIES == 2 && RATE % timing::SAMPLE_HZ == 0);
 
 /// What the machine hands out while it runs.
 pub(crate) trait Output {
+    /// A bench seat can be checkpointed after any step.
+    fn linked(&self) -> bool {
+        false
+    }
+
     /// An open connector still runs the UART and its local interrupts.
     fn serial(&mut self, board: &mut Board, clocks: u32) {
         board.advance_serial(clocks);
@@ -109,6 +114,10 @@ impl<'a, S: FrameSink> Batches<'a, S> {
 }
 
 impl<S: FrameSink> Output for Batches<'_, S> {
+    fn linked(&self) -> bool {
+        self.link.is_some()
+    }
+
     fn serial(&mut self, board: &mut Board, clocks: u32) {
         if let Some(link) = &mut self.link {
             let through = board.clock() + u64::from(clocks);
@@ -119,7 +128,7 @@ impl<S: FrameSink> Output for Batches<'_, S> {
     }
 
     fn picture_due(&self) -> bool {
-        self.link.is_some() && self.fields != 0
+        self.linked() && self.fields != 0
     }
 
     fn field(&mut self, frame: u64, end: u64, picture: &MemBlock) {

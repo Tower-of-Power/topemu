@@ -12,7 +12,7 @@ use top_host_api::{
 use top_runtime::bench::{WSWAN_UART, WswanLinkSeat, wswan_link_cable};
 use top_session::{
     WswanSession,
-    wswan::{Cartridge, Images, Model},
+    wswan::{Cartridge, Images, Model, OUTPUT_KEY},
 };
 use top_workbench::{
     Bench, BenchFile, BenchHost, HostSample, InputRouter, Instant, Schedule, Seat, SeatClock,
@@ -275,6 +275,74 @@ fn wswan_disabled_and_mismatched_receivers_ignore_frames() {
         let receiver = pair.seat(RIGHT).unwrap().session().wswan_system().unwrap();
         assert_eq!(receiver.port(0xb3) & 3, 0);
         assert_eq!(receiver.port(0xb1), 0);
+    }
+}
+
+/// At 160 lines the nominal bench cut is one line before the LCD wraps.
+/// A sound register write offsets catch-up from the 128-clock mix grid.
+/// Changing the jack at the cut must leave no sample outside the checkpoint.
+#[test]
+fn wswan_link_audio_is_contiguous_across_jack_change_load_and_rollback() {
+    let left = [
+        0xb0, 159, 0xe6, 0x16, // 160 lines
+        0xb0, 0xc0, 0xe6, 0xb3, // fast UART
+        0xb0, 0x40, 0xe6, 0x89, // voice sample
+        0xb0, 4, 0xe6, 0x94, // left only
+        0xb0, 0x22, 0xe6, 0x90, // enable voice on channel 2
+        0xb0, 9, 0xe6, 0x91, // headphones and speaker
+    ];
+    let right = [
+        0xb0, 159, 0xe6, 0x16, // 160 lines
+        0xb0, 0xc0, 0xe6, 0xb3, // fast UART
+        0xe4, 2, 0x3c, 159, 0x75, 0xfa, // wait for the second bench turn
+        0xb0, 0x73, 0xe6, 0xb1, // force the first seat to roll back
+    ];
+    let mut pair = bench(&left, &right, Schedule::Lockstep);
+    let mut host = Host::default();
+    turn(&mut pair, &mut host);
+    assert_eq!(host.0[0].audio.0.len(), 636);
+    assert_eq!(host.0[0].audio.0.last(), Some(&[2048, 0]));
+    let change = HostEvent {
+        at: None,
+        kind: HostEventKind::Option {
+            key: OUTPUT_KEY.into(),
+            value: "speaker".into(),
+        },
+    };
+    pair.admit(LEFT, change).unwrap().unwrap();
+    let mut restored = bench(&left, &right, Schedule::Speculative);
+    restored.load(&pair.save().unwrap()).unwrap();
+    let mut replay = Host::default();
+    for (sink, old) in replay.0.iter_mut().zip(&host.0) {
+        sink.audio.0.clone_from(&old.audio.0);
+    }
+    turn(&mut pair, &mut host);
+    turn(&mut restored, &mut replay);
+    assert!(replay.0[0].rollbacks > 0);
+    assert_eq!(replay.0[0].audio.0.len(), 1272);
+    assert_eq!(replay.0[0].audio.0[636], [8192, 8192]);
+    assert_eq!(host.0[0].audio.0, replay.0[0].audio.0);
+    let expected = pair.save().unwrap().encode();
+    same_bytes(&expected, &restored.save().unwrap().encode());
+}
+
+#[test]
+fn wswan_disabled_and_diagnostic_transmitters_do_not_drive_the_cable() {
+    for (control, diagnostic) in [(0, 0), (0xc0, 8)] {
+        let code = [
+            0xb0, control, 0xe6, 0xb3, // control
+            0xb0, diagnostic, 0xe6, 0xa3, // diagnostic speed
+            0xb0, 0x88, 0xe6, 0xb1, // data
+        ];
+        let mut console = seat(Model::Sphinx, &code);
+        console
+            .link_end(WSWAN_UART)
+            .unwrap()
+            .deliver(Time::ngp(1000), 0x166);
+        assert!(until(&mut console, 16_000, &mut Sink::default()).is_empty());
+        let view = console.session().wswan_system().unwrap();
+        assert_eq!(view.serial.send_clocks, 0);
+        assert_eq!(view.serial.status & 3, 0);
     }
 }
 

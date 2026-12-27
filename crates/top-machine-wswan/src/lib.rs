@@ -104,7 +104,9 @@
 //!     not reach are white, at the time they would have had. The machine
 //!     delivers every field when it ends, so a field is always whole. Sound is
 //!     the 24 kHz output of the chip on a grid from power-on, each sample
-//!     twice. A power cycle starts a new window of the sound unit, and the
+//!     twice. Linked steps finish and drain every due sound window before
+//!     a host event or speculative checkpoint (ADR-0040 §2.7 C6).
+//!     A power cycle starts a new window of the sound unit, and the
 //!     sound goes on without a gap.
 //!
 //! ## Known unknowns
