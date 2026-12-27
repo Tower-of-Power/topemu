@@ -16,7 +16,7 @@ use top_intv::{
     },
     profile::{
         BoardProfile, CRYSTAL_PER_CYCLE, CRYSTAL_PER_PSG_CLOCK, FirmwareRole, LaunchError,
-        NTSC_TICKS_PER_CYCLE, VideoStandard, identities,
+        VideoStandard, identities,
     },
     psg,
 };
@@ -217,7 +217,7 @@ impl Board {
             let rom = units
                 .speech_rom
                 .ok_or(LaunchError::MissingFirmware(FirmwareRole::SpeechRom))?;
-            Some(Voice::new(rom)?)
+            Some(Voice::new(rom, profile.video)?)
         } else {
             None
         };
@@ -508,7 +508,8 @@ impl Board {
         voice: Option<VoiceScalars>,
     ) -> Result<(), StateError> {
         self.sound.restore(sound)?;
-        self.mixer = Sound::new(mixer);
+        let video = self.profile.video;
+        self.mixer = Sound::new(mixer, video.ticks_per_second());
         self.cycles = own.cycles;
         self.ram = own.ram;
         self.gram = own.gram;
@@ -517,7 +518,7 @@ impl Board {
         self.stic = *stic;
         self.frame = *frame;
         if let (Some(unit), Some(scalars)) = (&mut self.voice, voice) {
-            unit.restore(scalars, own.cycles * NTSC_TICKS_PER_CYCLE);
+            unit.restore(scalars, own.cycles * video.ticks_per_cycle());
         }
         Ok(())
     }
@@ -678,7 +679,9 @@ impl Board {
     fn advance(&mut self, output: &mut impl BoardSink) {
         self.end_line(output);
         self.cycles = self.cycles.wrapping_add(1);
-        let tick = self.cycles * NTSC_TICKS_PER_CYCLE;
+        let video = self.profile.video;
+        let tick = self.cycles * video.ticks_per_cycle();
+        let rate = video.ticks_per_second();
         // The AY holds throughout a cycle. The speech converter can change
         // between its ends, so split the mix at that crystal's edge.
         // The mixer divides by three. With the ECS fitted average both
@@ -690,13 +693,13 @@ impl Board {
         }
         let delta = if let Some(voice) = &mut self.voice {
             if let Some((edge, previous)) = voice.advance_to(tick) {
-                self.mixer.hold_until(edge, mix, previous, output);
+                self.mixer.hold_until(edge, mix, previous, rate, output);
             }
             voice.output_delta()
         } else {
             0
         };
-        self.mixer.hold_until(tick, mix, delta, output);
+        self.mixer.hold_until(tick, mix, delta, rate, output);
         self.sound.tick_clock(SOUND_CLOCKS);
         match self.frame.tick(&self.timing, &mut self.stic) {
             Tick::Idle | Tick::FrameStart { .. } => {}
@@ -735,7 +738,7 @@ impl Board {
         let Ok(line) = u16::try_from(self.frame.cycle / line_cycles) else {
             return;
         };
-        match line_kind(line) {
+        match line_kind(line, self.timing.lines) {
             LineKind::Active(line) if !self.frame.enabled => {
                 let line = usize::from(line);
                 picture::blank(&self.stic, &mut self.picture[line..=line]);

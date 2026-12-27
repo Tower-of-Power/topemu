@@ -592,3 +592,72 @@ fn ecs_instances_and_validation_with_all_slot_units() {
         s.ecs = Some(EcsScalars::default());
     });
 }
+
+#[test]
+fn pal_identity_separates_from_ntsc_and_validates_pal_cuts() {
+    let pal_profile = BoardProfile {
+        video: VideoStandard::Pal,
+        ..PROFILE
+    };
+    let ntsc = launch(PROFILE, None, 0);
+    let pal = launch(pal_profile, None, 0);
+    assert_ne!(ntsc.identity().fingerprint, pal.identity().fingerprint);
+    assert_eq!(
+        pal.identity().fingerprint,
+        launch(pal_profile, None, 0).identity().fingerprint
+    );
+    for model in [Model::MasterComponent, Model::Sears, Model::IntellivisionII] {
+        let a = launch(
+            BoardProfile {
+                model,
+                video: VideoStandard::Ntsc,
+                ..PROFILE
+            },
+            None,
+            0,
+        );
+        let b = launch(
+            BoardProfile {
+                model,
+                video: VideoStandard::Pal,
+                ..PROFILE
+            },
+            None,
+            0,
+        );
+        assert_ne!(a.identity().fingerprint, b.identity().fingerprint);
+    }
+
+    // Cold PAL cut must be on DomainId::Lynx and aligned to 16 ticks.
+    let scalars = pal.scalars();
+    assert_eq!(
+        Machine::validate_cut(&scalars, pal.params(), Time::lynx(0)),
+        Ok(())
+    );
+    for bad in [
+        Time::md(0),
+        Time::lynx(4),
+        Time::lynx(16),
+        Time::odyssey2(0),
+    ] {
+        assert!(Machine::validate_cut(&scalars, pal.params(), bad).is_err());
+    }
+
+    // A PAL machine past NTSC's 14,934-cycle frame validates under PAL timing
+    // and fails under NTSC timing.
+    let mut running = launch(pal_profile, None, 0);
+    for _ in 0..17_000 {
+        running.cycle();
+    }
+    let pal_cut = Time::lynx(running.now());
+    let running_scalars = running.scalars();
+    assert_eq!(running_scalars.video.frame.cycle, 17_000);
+    assert_eq!(
+        Machine::validate_cut(&running_scalars, running.params(), pal_cut),
+        Ok(())
+    );
+    assert!(Machine::validate(&running_scalars, ntsc.params()).is_err());
+    assert!(
+        Machine::validate_cut(&running_scalars, running.params(), Time::md(running.now())).is_err()
+    );
+}

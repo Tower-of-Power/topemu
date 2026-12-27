@@ -38,13 +38,12 @@ use top_core::{
     run::{Pass, StopPlan},
 };
 use top_cp1610::{Activity, Flow, Mode, Op, Phase, decode, disassemble};
-use top_intv::profile::NTSC_TICKS_PER_CYCLE;
 use top_time::Time;
 
 use crate::{
     Intellivision, Machine,
     output::{Batches, BoardSink},
-    run::valid_cut,
+    run::{domain, valid_cut},
 };
 
 /// The only master of the board.
@@ -299,15 +298,20 @@ where
         if run.pass() == Pass::Ties {
             machine.advance(run, &mut ());
         } else {
-            let mut batches = Batches::new(self.sink);
+            let video = machine.board().profile().video;
+            let mut batches = Batches::new(self.sink, video);
             machine.advance(run, &mut batches);
             batches.finish();
         }
         Ok(())
     }
 
-    fn equality_target(&self, _: &Machine, cut: Time) -> Option<Time> {
-        let next = Time::md(cut.edge + NTSC_TICKS_PER_CYCLE);
-        valid_cut(next).then_some(next)
+    fn equality_target(&self, machine: &Machine, cut: Time) -> Option<Time> {
+        let video = machine.board().profile().video;
+        let next = Time {
+            domain: domain(video),
+            edge: cut.edge + video.ticks_per_cycle(),
+        };
+        valid_cut(video, next).then_some(next)
     }
 }

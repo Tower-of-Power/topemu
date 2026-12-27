@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Intellivoice unit wiring on the board (lib.rs note 11): its resident ROM,
-//! sample schedule on the NTSC tick grid and its part of saved state.
+//! sample schedule on the board's tick grid and its part of saved state.
 
 use alloc::boxed::Box;
 
 use top_intv::{
-    profile::{FirmwareRole, LaunchError, Model, NTSC_TICKS_PER_CYCLE, identities},
+    profile::{FirmwareRole, LaunchError, Model, VideoStandard, identities},
     voice::{VOICE_ROM_LEN, VOICE_SAMPLE_RATE, VoiceBoard},
 };
 use top_sp0256::Sp0256;
 use top_state::{Pod, StateError, file::Schema};
-use top_time::md_ticks_per_second;
 
 use crate::FirmwareImage;
 
@@ -39,12 +38,20 @@ pub(crate) const VOICE_WIRING: &[u8] =
 /// (`-128..=127`) is `-8192..=8128`, well within `LEVEL_LIMIT`.
 const OUTPUT_STEP: i32 = 64;
 
-const TICKS_PER_SECOND: u64 = md_ticks_per_second(false);
 const SAMPLE_RATE: u128 = VOICE_SAMPLE_RATE as u128;
 
 // Guarantee that at most one 10 kHz speech sample falls inside a single
-// CP1610 machine cycle (~89.49 cycles per speech sample on NTSC).
-const _: () = assert!(TICKS_PER_SECOND / VOICE_SAMPLE_RATE as u64 > NTSC_TICKS_PER_CYCLE);
+// CP1610 machine cycle (~89.49 cycles on NTSC, exactly 100 cycles on PAL).
+const _: () = {
+    assert!(
+        VideoStandard::Ntsc.ticks_per_second() / VOICE_SAMPLE_RATE as u64
+            > VideoStandard::Ntsc.ticks_per_cycle()
+    );
+    assert!(
+        VideoStandard::Pal.ticks_per_second() / VOICE_SAMPLE_RATE as u64
+            > VideoStandard::Pal.ticks_per_cycle()
+    );
+};
 
 /// Picks the Intellivoice resident ROM out of `images` by its SHA-1.
 ///
@@ -110,6 +117,7 @@ impl VoiceScalars {
 /// Attached Intellivoice unit in a running console.
 pub struct Voice {
     rom: Box<[u8]>,
+    ticks_per_second: u64,
     scalars: VoiceScalars,
     next_sample: u64,
 }
@@ -120,14 +128,16 @@ impl Voice {
     /// # Errors
     /// Returns [`LaunchError::MissingFirmware`] with [`FirmwareRole::SpeechRom`]
     /// if the image length is not 2048 bytes.
-    pub(crate) fn new(rom: Box<[u8]>) -> Result<Self, LaunchError> {
+    pub(crate) fn new(rom: Box<[u8]>, video: VideoStandard) -> Result<Self, LaunchError> {
         if rom.len() != VOICE_ROM_LEN {
             return Err(LaunchError::MissingFirmware(FirmwareRole::SpeechRom));
         }
+        let ticks_per_second = video.ticks_per_second();
         Ok(Self {
             rom,
+            ticks_per_second,
             scalars: VoiceScalars::COLD,
-            next_sample: next_sample_after(0),
+            next_sample: next_sample_after(0, ticks_per_second),
         })
     }
 
@@ -165,7 +175,7 @@ impl Voice {
 
     pub(crate) fn restore(&mut self, scalars: VoiceScalars, tick: u64) {
         self.scalars = scalars;
-        self.next_sample = next_sample_after(tick);
+        self.next_sample = next_sample_after(tick, self.ticks_per_second);
     }
 
     pub(crate) const fn read(&self, address: u16) -> Option<u16> {
@@ -191,19 +201,19 @@ impl Voice {
         let previous = (self.next_sample, self.output_delta());
         let VoiceScalars { module, speech } = &mut self.scalars;
         module.level = module.board.sample(speech, &self.rom);
-        self.next_sample = next_sample_after(tick);
+        self.next_sample = next_sample_after(tick, self.ticks_per_second);
         Some(previous)
     }
 }
 
 /// First 10 kHz sample tick strictly after `tick`.
 ///
-/// Sample `n` (`n >= 1`) falls at `ceil(n * TICKS_PER_SECOND / SAMPLE_RATE)`.
+/// Sample `n` (`n >= 1`) falls at `ceil(n * ticks_per_second / SAMPLE_RATE)`.
 /// Since `tick` is an integer, `ceil(n * R / S) > tick` iff
 /// `n > floor(tick * S / R)`, so the smallest such `n` is
 /// `floor(tick * S / R) + 1`.
-pub(crate) fn next_sample_after(tick: u64) -> u64 {
-    let rate = u128::from(TICKS_PER_SECOND);
+pub(crate) fn next_sample_after(tick: u64, ticks_per_second: u64) -> u64 {
+    let rate = u128::from(ticks_per_second);
     let index = u128::from(tick) * SAMPLE_RATE / rate + 1;
     u64::try_from((index * rate).div_ceil(SAMPLE_RATE)).unwrap_or(u64::MAX)
 }

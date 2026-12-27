@@ -71,9 +71,11 @@
 //!    and may answer any address the console leaves free. Original boards
 //!    are fixed address maps, some with RAM, a few with 4K page switching
 //!    (consensus \[1]). The map description in [`cartridge`] covers them.
-//! 8. **Time base.** On the project's reference grid one crystal period of
-//!    an NTSC board is 45 ticks, a machine cycle 180 and a frame 2 688 120
-//!    (project decision, plan D3 \[5]).
+//! 8. **Time base.** On the project's reference grids one crystal period is
+//!    45 ticks (180 per machine cycle, 2 688 120 per frame) on an NTSC board
+//!    (3 579 545 Hz on the 161 079 525 Hz grid) and 4 ticks (16 per machine
+//!    cycle, 319 488 per frame) on a PAL board (4 000 000 Hz on the
+//!    16 000 000 Hz grid; ADR-0050 §2, U-4305, U-4318).
 //!
 //! # Known unknowns
 //!
@@ -81,6 +83,7 @@
 //! - [U-4303](../../../docs/unknowns/U-4303-intv-ay-3-8914-level-envelope-and-dac.md) — sound chip level registers.
 //! - [U-4304](../../../docs/unknowns/U-4304-intv-firmware-image-identities.md) — firmware identities.
 //! - [U-4305](../../../docs/unknowns/U-4305-intv-pal-secam-timing-and-palette.md) — PAL boards.
+//! - [U-4318](../../../docs/unknowns/U-4318-intv-pal-stic-windows-busrq-and-audio.md) — PAL STIC windows, BUSRQ, border and audio details.
 //! - [U-4307](../../../docs/unknowns/U-4307-intv-hand-controller-multiple-contacts.md) — controller contacts.
 //! - [U-4309](../../../docs/unknowns/U-4309-intv-power-on-memory-state.md) — power-on memory contents.
 //!

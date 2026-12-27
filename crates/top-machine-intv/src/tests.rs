@@ -101,7 +101,7 @@ fn cp1610_fills_and_resets_the_spb640_while_the_cartridge_stays_visible() {
 }
 
 #[test]
-fn launch_refuses_missing_firmware_and_pal() {
+fn launch_refuses_missing_firmware_and_accepts_pal() {
     let mut short = firmware(&[]);
     short.grom = vec![0u8; 16].into_boxed_slice();
     assert_eq!(
@@ -112,7 +112,113 @@ fn launch_refuses_missing_firmware_and_pal() {
         video: VideoStandard::Pal,
         ..PROFILE
     };
-    assert!(Machine::power_on(pal, firmware(&[]), None).is_err());
+    let machine = Machine::power_on(pal, firmware(&[]), None).unwrap();
+    assert_eq!(machine.board().timing(), &top_stic::timing::Timing::PAL);
+    assert_eq!(machine.board().timing().cycles_per_frame(), 19_968);
+}
+
+#[test]
+fn pal_stic_vblank_windows_and_busrq_cadence() {
+    use top_stic::timing::{Timing, Window};
+
+    let pal = BoardProfile {
+        video: VideoStandard::Pal,
+        ..PROFILE
+    };
+    let program = [
+        0x02b8, 0x0234, // MVII #$0234, R0
+        0x0240, 0x0200, // MVO R0, $0200
+        0x0240, 0x02ef, // MVO R0, $02EF: the last background word
+        0x0240, 0x0020, // MVO R0, $0020: display enable strobe
+        0x0220, 0x0001, // B: branch to itself (9 cycles)
+    ];
+    let mut machine = Machine::power_on(pal, firmware(&program), None).unwrap();
+    assert_eq!(
+        machine.board().frame().window(&Timing::PAL),
+        Window::Registers
+    );
+    assert!(machine.board().lines().intrm);
+
+    // Register window stays open through cycle 6,392 and closes at 6,393.
+    while machine.board().cycles() < u64::from(Timing::PAL.register_window) - 1 {
+        machine.cycle();
+    }
+    assert_eq!(
+        machine.board().frame().window(&Timing::PAL),
+        Window::Registers
+    );
+    assert!(machine.board().lines().intrm);
+    machine.cycle();
+    assert_eq!(
+        machine.board().frame().cycle,
+        u32::from(Timing::PAL.register_window)
+    );
+    assert!(machine.board().frame().enabled);
+    assert_eq!(
+        machine.board().frame().window(&Timing::PAL),
+        Window::Graphics
+    );
+
+    // Unacknowledged interrupt drops at cycle 6,400.
+    while machine.board().cycles() < u64::from(Timing::PAL.interrupt_hold) {
+        machine.cycle();
+    }
+    assert!(!machine.board().lines().intrm);
+
+    // Graphics window closes at 7,456 and raises the first short 64-cycle BUSRQ.
+    while machine.board().cycles() < u64::from(Timing::PAL.graphics_window) - 1 {
+        machine.cycle();
+    }
+    assert_eq!(
+        machine.board().frame().window(&Timing::PAL),
+        Window::Graphics
+    );
+    assert!(!machine.board().lines().busrq);
+    machine.cycle();
+    assert_eq!(
+        machine.board().frame().window(&Timing::PAL),
+        Window::Display
+    );
+    assert!(machine.board().lines().busrq);
+    assert_eq!(
+        machine.board().frame().request_left,
+        Timing::PAL.first_request_hold
+    );
+
+    // Measure BUSRQ grants across a complete PAL frame with display enabled.
+    let mut active = Machine::power_on(pal, firmware(&program), None).unwrap();
+    let mut granted = 0;
+    let mut bursts = 0u32;
+    while active.board().frame().cycle < Timing::PAL.cycles_per_frame() - 10 {
+        let start = active.board().cycles();
+        if active.step() == Event::BusReturned {
+            granted += active.board().cycles() - start;
+            bursts += 1;
+        }
+    }
+    let frame = active.board().frame();
+    assert_eq!((frame.row, frame.table_row), (11, 12));
+    assert_eq!(frame.row_buffer[19], 0x0234);
+    assert_eq!(frame.row_buffer[0], 0);
+    // 14 BUSRQ bursts: 64 + 12 * 118 + 60 = 1,540 request cycles.
+    assert_eq!(bursts, 14);
+    let total_hold = u64::from(Timing::PAL.first_request_hold)
+        + 12 * u64::from(Timing::PAL.row_request_hold)
+        + u64::from(Timing::PAL.last_request_hold);
+    assert_eq!(total_hold, 1_540);
+    let least = total_hold - 14 * 9 + 14 * 2;
+    assert!(
+        (least..=total_hold + 14 * 2).contains(&granted),
+        "{granted}"
+    );
+
+    // Frame wraps at exact 312 * 64 = 19,968 cycles and re-asserts VBLANK INTRM.
+    while active.board().cycles() < u64::from(Timing::PAL.cycles_per_frame()) {
+        active.cycle();
+    }
+    assert_eq!(active.board().frame().cycle, 0);
+    assert!(active.board().lines().intrm);
+    assert!(active.board().frame().closed);
 }
 
 #[test]

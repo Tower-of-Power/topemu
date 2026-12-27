@@ -12,6 +12,7 @@ use top_intv::{
         rom::{Intellicart, READ, WRITE, checksum},
     },
     controller::Key,
+    profile::{NTSC_TICKS_PER_CYCLE, PAL_TICKS_PER_CYCLE},
 };
 use top_state::{StateHash, scalar_hash};
 
@@ -396,18 +397,214 @@ fn a_file_of_another_launch_is_refused() {
 fn a_target_off_the_grid_domain_is_refused() {
     let mut system = power_on(ram_cartridge());
     let mut recovery = system.slot();
-    for target in [Time::odyssey2(60), Time::md(u64::MAX)] {
+    for target in [Time::odyssey2(60), Time::lynx(16), Time::md(u64::MAX)] {
         assert!(matches!(
             system.run_until(&mut Play, target, &mut recovery),
             RunOutcome::InvalidTarget
         ));
     }
+
     let pal = BoardProfile {
         video: VideoStandard::Pal,
         ..PROFILE
     };
-    let refused = Intellivision::power_on(pal, firmware(), None, NonZeroU64::MIN);
-    assert!(matches!(refused, Err(PowerOnError::Launch(_))));
+    let mut pal_system = Intellivision::power_on(pal, firmware(), None, NonZeroU64::MIN).unwrap();
+    assert_eq!(pal_system.cut(), Time::lynx(0));
+    let mut pal_recovery = pal_system.slot();
+    for target in [Time::md(180), Time::odyssey2(60), Time::lynx(u64::MAX)] {
+        assert!(matches!(
+            pal_system.run_until(&mut Play, target, &mut pal_recovery),
+            RunOutcome::InvalidTarget
+        ));
+    }
+}
+
+#[test]
+fn pal_interrupt_and_frame_period_follow_the_4mhz_grid() {
+    const PAL_FRAME: u64 = 19_968;
+    let pal = BoardProfile {
+        video: VideoStandard::Pal,
+        ..PROFILE
+    };
+    let mut machine = Machine::power_on(pal, firmware(), None).unwrap();
+    let (mut raised, mut entered) = (Vec::new(), Vec::new());
+    let mut level = true;
+    while machine.now() < 4 * PAL_FRAME * PAL_TICKS_PER_CYCLE {
+        machine.cycle();
+        let now = machine.board().lines().intrm;
+        if now && !level {
+            raised.push(machine.now());
+        }
+        level = now;
+        let micro = machine.cpu().snapshot().micro;
+        if micro.activity == Activity::MaskableInterrupt && micro.step == 1 {
+            entered.push(machine.now());
+        }
+    }
+    // 312 lines * 64 cycles * 16 ticks/cycle = 319,488 ticks per 50.0801 Hz frame.
+    assert_eq!(raised, [1, 2, 3, 4].map(|frame| frame * 319_488));
+    assert_eq!(entered.len(), 4);
+    for (request, entry) in raised.iter().zip(&entered[1..]) {
+        assert!((16..=16 * 60).contains(&(entry - request)));
+    }
+}
+
+#[test]
+fn pal_savestate_roundtrip_and_ntsc_pal_mismatch_refusal() {
+    let pal = BoardProfile {
+        video: VideoStandard::Pal,
+        ..PROFILE
+    };
+    let power_pal = || {
+        Intellivision::power_on(pal, firmware(), Some(ram_cartridge()), NonZeroU64::MIN).unwrap()
+    };
+    let run_pal_to = |system: &mut System<Intellivision>, cycle: u64| {
+        let cut = Time::lynx(cycle * PAL_TICKS_PER_CYCLE);
+        let mut recovery = system.slot();
+        assert!(matches!(
+            system.run_until(&mut Play, cut, &mut recovery),
+            RunOutcome::Reached(at) if at == cut
+        ));
+        assert_eq!(system.cut(), cut);
+    };
+
+    // Uninterrupted PAL run past one full 312-line frame (19,968 cycles).
+    let end = 21_000;
+    let mut whole = power_pal();
+    run_pal_to(&mut whole, end);
+    let expected = hash(&mut whole);
+    assert_eq!(whole.machine().board().ram().read_scratch(0x50), 2);
+
+    // Cut inside VBLANK, during active BUSRQ, and past NTSC's 14,934-cycle frame.
+    for cut in [200_u64, 7_470, 17_000, 19_968] {
+        let mut system = power_pal();
+        run_pal_to(&mut system, cut);
+        let at_cut = hash(&mut system);
+        let mut slot = system.slot();
+        system.save(&mut slot).unwrap();
+        let file = save_file(&system);
+
+        run_pal_to(&mut system, end);
+        assert_eq!(hash(&mut system), expected, "PAL stopped at {cut}");
+
+        system.load(&mut slot).unwrap();
+        assert_eq!(hash(&mut system), at_cut);
+        run_pal_to(&mut system, end);
+        assert_eq!(hash(&mut system), expected, "PAL slot at {cut}");
+
+        let mut fresh = power_pal();
+        load_file(&mut fresh, &file).unwrap();
+        assert_eq!(fresh.cut(), Time::lynx(cut * PAL_TICKS_PER_CYCLE));
+        assert_eq!(hash(&mut fresh), at_cut);
+        run_pal_to(&mut fresh, end);
+        assert_eq!(hash(&mut fresh), expected, "PAL file at {cut}");
+    }
+
+    // Atomic mismatch refusal: PAL state refused by NTSC and NTSC state refused by PAL.
+    let mut pal_sys = power_pal();
+    run_pal_to(&mut pal_sys, 17_000);
+    let pal_file = save_file(&pal_sys);
+    let pal_before = hash(&mut pal_sys);
+
+    let mut ntsc_sys = power_on(ram_cartridge());
+    run_to(&mut ntsc_sys, 1_000);
+    let ntsc_file = save_file(&ntsc_sys);
+    let ntsc_before = hash(&mut ntsc_sys);
+
+    assert!(load_file(&mut ntsc_sys, &pal_file).is_err());
+    assert_eq!(ntsc_sys.cut(), Time::md(1_000 * NTSC_TICKS_PER_CYCLE));
+    assert_eq!(hash(&mut ntsc_sys), ntsc_before);
+
+    assert!(load_file(&mut pal_sys, &ntsc_file).is_err());
+    assert_eq!(pal_sys.cut(), Time::lynx(17_000 * PAL_TICKS_PER_CYCLE));
+    assert_eq!(hash(&mut pal_sys), pal_before);
+
+    // Power-cycle preserves PAL profile on DomainId::Lynx.
+    let mut cycled = Intellivision::power_cycle(&pal_sys, NonZeroU64::MIN).unwrap();
+    assert_eq!(cycled.cut(), Time::lynx(0));
+    assert_eq!(cycled.machine().board().profile(), pal);
+    assert_eq!(hash(&mut cycled), hash(&mut power_pal()));
+}
+
+#[test]
+fn pal_intellivoice_samples_every_100_machine_cycles() {
+    let mut speech_rom = vec![0u8; 0x800];
+    speech_rom[0] = 0xe1;
+    speech_rom[1] = 0x00;
+
+    let code: &[u16] = &[
+        0x02b8, 0x00f1, // MVII #$00F1, R0 (SILENCE 1)
+        0x0240, 0x0081, // MVO R0, $0081
+        0x02b8, 0x0000, // MVII #$0000, R0 (RTS)
+        0x0240, 0x0081, // MVO R0, $0081
+        0x0240, 0x0080, // MVO R0, $0080 (ALD = 0 -> JMP $1800)
+        0x0281, 0x0080, // loop: MVI $0080, R1
+        0x0220, 0x0003, // B loop
+    ];
+    let mut executive = vec![0u16; 4096];
+    executive[..code.len()].copy_from_slice(code);
+    let fw = Firmware {
+        executive: executive.into_boxed_slice(),
+        grom: vec![0; 2048].into_boxed_slice(),
+        extension: None,
+        ecs_rom: None,
+    };
+    let pal_voice = BoardProfile {
+        video: VideoStandard::Pal,
+        voice: true,
+        ..PROFILE
+    };
+    let make = || {
+        Intellivision::power_on_with_units(
+            pal_voice,
+            fw.clone(),
+            Units {
+                cartridge: None,
+                speech_rom: Some(speech_rom.clone().into_boxed_slice()),
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let run_pal_to = |system: &mut System<Intellivision>, cycle: u64| {
+        let cut = Time::lynx(cycle * PAL_TICKS_PER_CYCLE);
+        let mut recovery = system.slot();
+        assert!(matches!(
+            system.run_until(&mut Play, cut, &mut recovery),
+            RunOutcome::Reached(at) if at == cut
+        ));
+    };
+
+    // On PAL (16 MHz grid), 10 kHz speech samples fall every 1,600 ticks = 100 machine cycles.
+    let mut whole = make();
+    run_pal_to(&mut whole, 99);
+    assert_eq!(whole.machine().board().peek(0x0080), 0x8000);
+    run_pal_to(&mut whole, 100);
+    assert_eq!(whole.machine().board().peek(0x0080), 0x0000);
+    assert!(
+        whole
+            .machine()
+            .board()
+            .voice()
+            .unwrap()
+            .board()
+            .reading_fifo()
+    );
+
+    let end = 6_800;
+    run_pal_to(&mut whole, end);
+    assert!(whole.machine().board().voice().unwrap().speech().standby());
+    let expected = hash(&mut whole);
+
+    for cut in [65_u64, 99, 100, 101, 1_500] {
+        let mut system = make();
+        run_pal_to(&mut system, cut);
+        let file = save_file(&system);
+        let mut fresh = make();
+        load_file(&mut fresh, &file).unwrap();
+        run_pal_to(&mut fresh, end);
+        assert_eq!(hash(&mut fresh), expected, "PAL voice cut at {cut}");
+    }
 }
 
 #[test]
