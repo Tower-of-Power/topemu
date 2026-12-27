@@ -44,16 +44,19 @@ repository.
 
 `top_audio::cdi` follows ADR-0005 §4 and ADR-0054 §2:
 
-- Optional 50/15 µs bilinear-transform digital de-emphasis (`Deemphasis` and
-  `FilterMemory`) is applied per source rate (44.1 kHz CD-DA, 37.8 kHz
-  level A/B ADPCM, 18.9 kHz level C ADPCM) with exact unity DC gain and
-  bumpless bypass.
+- Optional 50/15 µs un-prewarped bilinear-transform digital de-emphasis
+  (`Deemphasis` and `FilterMemory`) is applied per source rate (44.1 kHz CD-DA,
+  37.8 kHz level A/B ADPCM, 18.9 kHz level C ADPCM) with exact unity DC gain,
+  exact 15/50 Nyquist gain and bumpless bypass (at 18.9 kHz, the un-prewarped
+  bilinear transform rolls off ~1.3–3 dB faster in the upper band than an
+  analogue 50/15 µs shelf).
 - Mixed, attenuated 44.1 kHz stereo pairs from `top_cdi::audio::Attenuator`
-  enter `top_audio::cdi::CdiOutput`, which projects them onto the canonical
-  48 kHz stereo grid (`top_audio::RATE`) in exact rational lockstep
-  (`160 / 147` on `CdiTimebase::AUDIO_SAMPLE` and `CdiTimebase::HOST_SAMPLE`)
-  through `top_audio::CdResampler` (48-tap Blackman-Harris windowed sinc) with
-  a single final saturation to signed 16-bit PCM.
+  (saturated once to signed 16-bit PCM at the 44.1 kHz DAC boundary) enter
+  `top_audio::cdi::CdiOutput`, which projects them onto the canonical 48 kHz
+  stereo grid (`top_audio::RATE`) in exact rational lockstep (`160 / 147` on
+  `CdiTimebase::AUDIO_SAMPLE` and `CdiTimebase::HOST_SAMPLE`) through
+  `top_audio::CdResampler` (48-tap Blackman-Harris windowed sinc) with final
+  saturation of resampler overshoot to signed 16-bit PCM.
 - No speculative analogue low-pass or DC-blocking colouration is added to the
   canonical stream; the converter runs continuously across board reset so no
   artificial step or click is injected.

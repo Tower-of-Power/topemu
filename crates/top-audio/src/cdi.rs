@@ -48,24 +48,33 @@
 //!    host edge strictly before `at` (`edge < at`). Frame `n` belongs to tick
 //!    `n * OUTPUT_PERIOD`, so `next_index() == cut.div_ceil(OUTPUT_PERIOD)`
 //!    and `source_index() == cut.div_ceil(SOURCE_PERIOD)` hold at every live
-//!    cut, guaranteeing exact cut invariance across arbitrary partitions.
-//! 3. **Single output saturation.** [`CdResampler::pull`] returns unclamped
+//!    cut, guaranteeing exact cut invariance across arbitrary partitions
+//!    (`choice`, ADR-0054 §2).
+//! 3. **Two-stage saturation.** The Green Book attenuator (`top-cdi::audio`)
+//!    sums ADPCM and CD-DA in wide signed integers and saturates once to
+//!    16-bit signed PCM at the 44.1 kHz DAC boundary (`CdResampler::push`
+//!    takes `[i16; 2]`). [`CdResampler::pull`] then returns unclamped
 //!    `[i32; 2]` pairs because a full-scale step can overshoot 16 bits under
-//!    the 48-tap windowed sinc. [`CdiOutput`] saturates each 48 kHz channel
-//!    once to `i16::MIN..=i16::MAX` ([`clamp_i16`]).
-//! 4. **50/15 µs de-emphasis.** [`Deemphasis`] models the standard 50/15 µs
-//!    shelf filter at 44.1 kHz, 37.8 kHz and 18.9 kHz via the bilinear
-//!    transform in `Q16` fixed point with `Q8` feedback memory
-//!    ([`FilterMemory`]). Coefficients sum to exact unity (`1 << 16`), so DC
-//!    passes unchanged; Nyquist attenuates to `15 / 50` (`-10.46 dB`). When
-//!    bypassed, [`FilterMemory`] tracks the raw input so enabling de-emphasis
-//!    produces no click (`choice`, [U-4648], [U-4679]).
+//!    the 48-tap windowed sinc; [`CdiOutput`] saturates each 48 kHz channel
+//!    once to `i16::MIN..=i16::MAX` ([`clamp_i16`]) (`choice`, [U-4648]).
+//! 4. **50/15 µs de-emphasis.** [`Deemphasis`] models the Red Book / Green
+//!    Book 50/15 µs shelf filter (`official` \[1] chapter IV; reference \[3]
+//!    `single-source` applies digital de-emphasis to ADPCM only) at 44.1 kHz,
+//!    37.8 kHz and 18.9 kHz via the un-prewarped bilinear transform in `Q16`
+//!    fixed point with `Q8` feedback memory ([`FilterMemory`]). Coefficients
+//!    sum to exact unity (`1 << 16`), so DC passes unchanged; Nyquist
+//!    attenuates to `15 / 50` (`-10.46 dB`). At 18.9 kHz the un-prewarped
+//!    bilinear transform rolls off ~1.3–3 dB faster in the upper band than the
+//!    analogue curve ([U-4648]). When bypassed, [`FilterMemory`] tracks the
+//!    raw input so enabling de-emphasis produces no click (`choice`, [U-4648],
+//!    [U-4679]).
 //! 5. **Ideal reconstruction filter and continuous running across reset.**
 //!    The physical Mono-I DAC, oversampling filter and analogue output stage
 //!    are unmeasured ([U-4648]). [`CdiOutput`] uses [`CdResampler`]'s ideal
 //!    band-limited filter with no analogue colouration or DC removal in the
 //!    canonical stream, and stays running across board reset so residual
-//!    filter tails decay smoothly without clicks or gaps in frame indices.
+//!    filter tails decay smoothly without clicks or gaps in frame indices
+//!    (`choice`, [U-4648]).
 //!
 //! ## Known unknowns
 //!
@@ -278,10 +287,10 @@ impl CdiOutput {
         self.next.checked_mul(OUTPUT_PERIOD)
     }
 
-    /// Whether the resampler window and queue contain only silence.
+    /// Whether the resampler window and every queued pair hold only silence.
     #[must_use]
     pub fn quiescent(&self) -> bool {
-        self.resampler.quiescent()
+        self.resampler.silent()
     }
 
     /// Whether every source and host sample before the exclusive `cut` has
@@ -538,8 +547,16 @@ mod tests {
         let mut good = CdiOutput::POWER_ON;
         good.advance(cut, || [0; 2], |_, _| {});
         assert!(good.valid_at(cut));
-        assert!(!good.valid_at(cut - 1));
+        assert!(!good.valid_at(CdiTimebase::DISC_SECTOR));
+        assert!(!good.valid_at(cut + OUTPUT_PERIOD));
         assert!(!good.valid_at(CdiTimebase::HORIZON));
+
+        // Across an exact grid edge, one tick earlier has different source/next counts.
+        let edge = CdiTimebase::DISC_SECTOR + 1;
+        let mut at_edge = CdiOutput::POWER_ON;
+        at_edge.advance(edge, || [0; 2], |_, _| {});
+        assert!(at_edge.valid_at(edge));
+        assert!(!at_edge.valid_at(edge - 1));
 
         let mut bad_source = good;
         bad_source.source += 1;
@@ -548,6 +565,21 @@ mod tests {
         let mut bad_next = good;
         bad_next.next -= 1;
         assert!(!bad_next.valid_at(cut));
+
+        // Advancing up to the last live tick before HORIZON stays overflow-free.
+        let near_start = CdiTimebase::HORIZON - 2 * SOURCE_PERIOD;
+        let mut near = CdiOutput {
+            resampler: CdResampler::SILENT,
+            source: near_start.div_ceil(SOURCE_PERIOD),
+            next: near_start.div_ceil(OUTPUT_PERIOD),
+        };
+        assert!(near.valid_at(near_start));
+        let last_live = CdiTimebase::HORIZON - 1;
+        let mut emitted = 0_u64;
+        near.advance(last_live, || [123, -123], |_, _| emitted += 1);
+        assert!(emitted > 0);
+        assert!(near.valid_at(last_live));
+        assert!(!near.valid_at(CdiTimebase::HORIZON));
     }
 
     #[test]

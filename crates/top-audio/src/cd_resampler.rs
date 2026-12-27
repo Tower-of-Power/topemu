@@ -129,6 +129,18 @@ impl CdResampler {
         self.queued == 0 && self.history.iter().all(|pair| *pair == [0; 2])
     }
 
+    /// Whether the filter window and every queued pair hold only silence.
+    ///
+    /// Unlike [`Self::quiescent`], this remains `true` for continuously clocked
+    /// sources that push `[0, 0]` on every 44.1 kHz edge and therefore keep one
+    /// or two zero pairs queued in steady state.
+    #[must_use]
+    pub fn silent(&self) -> bool {
+        let queued = (self.queued as usize).min(QUEUE);
+        self.queue[..queued].iter().all(|pair| *pair == [0; 2])
+            && self.history.iter().all(|pair| *pair == [0; 2])
+    }
+
     /// One source pair, at its 44.1 kHz edge (rules 5 and 7).
     pub fn push(&mut self, pair: [i16; 2]) {
         let mut queued = (self.queued as usize).min(QUEUE);
