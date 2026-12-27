@@ -207,8 +207,14 @@ impl<'a> RunObserver<'a> {
         self.paging = paging;
     }
 
-    pub(super) fn finish(self, cut: Time, field_target: Time) -> Option<StopReason> {
+    pub(super) fn finish(self, cut: Time, field_target: Time, is_open: bool) -> Option<StopReason> {
         let (rule_id, at_tick, pending, detail, hit) = self.hit_detail?;
+        if is_open {
+            // When parked open on the hit instruction, resuming skips before_step
+            // automatically; clear skip_first_exec_bp so the next instruction is
+            // still checked.
+            self.dbg.skip_first_exec_bp = false;
+        }
         if let Some(event) = hit {
             self.dbg.last_hit = Some(event);
         }

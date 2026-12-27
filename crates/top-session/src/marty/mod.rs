@@ -198,8 +198,9 @@ impl MartySession {
                 MartyDebugRun::StoppedAt(cut) => {
                     self.picture.clear();
                     self.digests = None;
+                    let is_open = self.system.machine().is_open_step();
                     let reason = observer
-                        .finish(cut, field.target)
+                        .finish(cut, field.target, is_open)
                         .unwrap_or_else(|| stopped(cut, field.target));
                     return Err(reason);
                 }

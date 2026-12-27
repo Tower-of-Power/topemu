@@ -808,3 +808,74 @@ fn marty_dbg1_failed_linear_peek_leaves_caller_buffer_untouched() {
     );
     assert_eq!(buf, [0xAA, 0xBB]);
 }
+
+#[test]
+fn marty_dbg1_aligned_dword_store_stops_cleanly_at_following_nop() {
+    // XOR AX, AX; MOV DS, AX; MOV EAX, 12345678h; MOV [0100h], EAX; NOP; NOP
+    let program = [
+        0x31, 0xC0, // xor ax, ax
+        0x8E, 0xD8, // mov ds, ax
+        0x66, 0xB8, 0x78, 0x56, 0x34, 0x12, // mov eax, 12345678h
+        0x66, 0xA3, 0x00, 0x01, // mov [0100h], eax (split dword write releasing hold)
+        0x90, // nop (offset 0x0E, physical 0xF800E)
+        0x90, // nop (offset 0x0F, physical 0xF800F)
+    ];
+    let mut session = boot_program(&program);
+
+    // 1. Breakpoint on the NOP immediately after MOV [0100h], EAX.
+    let bp_nop = session
+        .marty_add_breakpoint(
+            MartyAddress::Physical(0x000F_800E),
+            MartyBreakpointKind::Execute,
+            1,
+        )
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_once(&mut session) else {
+        panic!("expected breakpoint on NOP after aligned dword store");
+    };
+    assert_eq!(stop.stops[0].rule_id, bp_nop);
+    assert_eq!(session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x000E));
+    // Savestate taken at this parked stop must serialize and reload cleanly.
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    // Continuing advances past the first NOP and must still hit a breakpoint on the second NOP.
+    let bp_nop2 = session
+        .marty_add_breakpoint(
+            MartyAddress::Physical(0x000F_800F),
+            MartyBreakpointKind::Execute,
+            1,
+        )
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_once(&mut session) else {
+        panic!("expected breakpoint on second NOP");
+    };
+    assert_eq!(stop.stops[0].rule_id, bp_nop2);
+    assert_eq!(session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x000F));
+
+    // 2. Single-step from MOV [0100h], EAX must stop right before the first NOP.
+    let mut step_session = boot_program(&program);
+    step_session
+        .step(StepUnit::RunTo {
+            master: MARTY_CPU,
+            pc: 0x000F_800A,
+        })
+        .unwrap();
+    assert!(matches!(
+        run_once(&mut step_session),
+        RunOutcome::Stopped(_)
+    ));
+    assert_eq!(step_session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x000A));
+    let step_id = step_session
+        .step(StepUnit::Instruction { master: MARTY_CPU })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_once(&mut step_session) else {
+        panic!("expected single-step stop after MOV [0100h], EAX");
+    };
+    assert_eq!(stop.stops[0].rule_id, step_id);
+    assert_eq!(step_session.marty_cpu().unwrap().cs_eip(), (0xF800, 0x000E));
+    let saved_step = step_session.save_bytes(StateContext::File).unwrap();
+    step_session
+        .load_bytes(StateContext::File, &saved_step)
+        .unwrap();
+    assert_eq!(run_once(&mut step_session), RunOutcome::FrameDone);
+}

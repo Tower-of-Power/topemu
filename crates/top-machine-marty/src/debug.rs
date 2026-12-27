@@ -112,6 +112,7 @@ pub enum RunDebugStop {
 struct ObservedCycles<'a, S, O> {
     inner: Cycles<'a, S>,
     observer: &'a mut O,
+    last_call: Option<u64>,
     stop_target: Option<u64>,
 }
 
@@ -125,6 +126,7 @@ impl<S: Sink, O: DebugObserver> StepBoard<Access> for ObservedCycles<'_, S, O> {
     }
 
     fn call_linear(&mut self, access: Access, linear: Option<u32>, at: u64) -> crate::step::Answer {
+        self.last_call = Some(self.last_call.map_or(at, |prev| prev.max(at)));
         let answer = self.inner.call(access, at);
         let event = match access {
             Access::Read {
@@ -364,11 +366,30 @@ impl Machine {
         self.peek_translate(linear).physical
     }
 
-    /// Whether a closed cut at `boundary` satisfies both `State::fits`
-    /// (`boundary >= reached`) and `Bus::validate`
-    /// (`bus.allowed <= boundary - 1`).
-    const fn can_stop_closed(&self, boundary: u64) -> bool {
-        boundary == self.reached || (boundary > self.reached && boundary > self.board.bus.allowed())
+    /// Whether a closed cut at `boundary` satisfies `State::fits`
+    /// (`boundary >= reached`), `Bus::validate` (`bus.allowed <= boundary - 1`),
+    /// and exclusive-target parity with ordinary `Machine::run`
+    /// (`last_call < boundary`).
+    const fn can_stop_closed(&self, boundary: u64, last_call: Option<u64>) -> bool {
+        let after_allowed =
+            (self.reached == 0 && boundary == 0) || boundary > self.board.bus.allowed();
+        let after_call = match last_call {
+            Some(last) => boundary > last,
+            None => true,
+        };
+        boundary >= self.reached && after_allowed && after_call
+    }
+
+    /// Earliest exclusive cut at or after `boundary` that is strictly past both
+    /// `bus.allowed()` and `last_call`, clamped to `target`.
+    fn next_valid_cut(&self, boundary: u64, last_call: Option<u64>, target: u64) -> u64 {
+        let floor = self
+            .board
+            .bus
+            .allowed()
+            .max(last_call.unwrap_or(0))
+            .max(boundary.saturating_sub(1));
+        floor.saturating_add(1).max(self.reached).min(target)
     }
 
     /// Advance the board through `stop_at - 1` and publish `self.reached = stop_at`.
@@ -379,12 +400,60 @@ impl Machine {
         }
     }
 
+    /// Stop at `boundary` if it is a valid closed cut; otherwise advance to the
+    /// earliest valid exclusive cut (`next_valid_cut`) with plain `Cycles` so
+    /// posted writes and hold releases stay strictly before the cut while
+    /// preserving `State::fits`, `Bus::validate`, and `Machine::run` parity.
+    fn park_stop(
+        &mut self,
+        boundary: u64,
+        last_call: Option<u64>,
+        target: u64,
+        sink: &mut impl Sink,
+    ) -> Result<u64, Stopped> {
+        if self.can_stop_closed(boundary, last_call) {
+            self.finish_stop(boundary, sink);
+            return Ok(0);
+        }
+        let park_at = self.next_valid_cut(boundary, last_call, target);
+        let mut extra = 0;
+        while self.steps.boundary().is_none_or(|next| next < park_at) {
+            let at = self.steps.boundary().unwrap_or(0).max(self.reached);
+            let stopped = |fault| Stopped { at, fault };
+            let level = self
+                .steps
+                .boundary()
+                .is_some_and(|next| self.look(next, sink));
+            let mut cycles = Cycles {
+                board: &mut self.board,
+                sink,
+            };
+            let progress = self.steps.run(level, self.reached, park_at, &mut cycles);
+            match progress.map_err(|defect| stopped(Fault::Defect(defect)))? {
+                Progress::Open => break,
+                Progress::Complete(event) => {
+                    extra += 1;
+                    match event {
+                        Event::Instruction | Event::Interrupt(_) => {}
+                        Event::Halted => self.steps.rest_until(self.board.wake().min(park_at)),
+                        Event::Shutdown => self.board.shut_down(),
+                        Event::Missing(feature) => return Err(stopped(Fault::Missing(feature))),
+                    }
+                }
+            }
+        }
+        self.finish_stop(park_at, sink);
+        Ok(extra)
+    }
+
     /// Run until `target` or until `observer` requests a stop. Returns the
     /// reason the run ended.
     ///
-    /// Closed stops are published only when `boundary == self.reached` or
-    /// `boundary > bus.allowed()` so savestates always satisfy `Bus::validate`.
-    /// Access stops land at `access_tick + 1` (ADR-0055 §5) with the step open.
+    /// When a step completes with a posted write or hold release at or past
+    /// its retirement tick, [`Self::park_stop`] advances to the earliest valid
+    /// exclusive cut so savestates always satisfy `State::fits` and
+    /// `Bus::validate` and match ordinary `Machine::run` parity. Access stops
+    /// land at `access_tick + 1` (ADR-0055 §5) with the step open.
     ///
     /// # Errors
     /// The machine hit a missing processor feature or an emulator defect.
@@ -395,6 +464,7 @@ impl Machine {
         observer: &mut impl DebugObserver,
     ) -> Result<(RunDebugStop, u64), Stopped> {
         let mut completed = 0;
+        let mut last_call: Option<u64> = None;
         if target <= self.reached {
             return Ok((RunDebugStop::Target, completed));
         }
@@ -403,9 +473,7 @@ impl Machine {
             .boundary()
             .is_none_or(|boundary| boundary < target)
         {
-            if let Some(boundary) = self.steps.boundary()
-                && self.can_stop_closed(boundary)
-            {
+            if let Some(boundary) = self.steps.boundary() {
                 let physical_pc = observer
                     .wants_physical_pc()
                     .then(|| self.peek_pc_physical())
@@ -417,7 +485,7 @@ impl Machine {
                     physical_pc,
                     reset_pending,
                 ) {
-                    self.finish_stop(boundary, sink);
+                    completed += self.park_stop(boundary, last_call, target, sink)?;
                     return Ok((RunDebugStop::Observer, completed));
                 }
             }
@@ -433,9 +501,11 @@ impl Machine {
                     sink,
                 },
                 observer,
+                last_call,
                 stop_target: None,
             };
             let progress = self.steps.run(level, self.reached, target, &mut cycles);
+            last_call = cycles.last_call;
             let stop_target = cycles.stop_target;
             match progress.map_err(|defect| stopped(Fault::Defect(defect)))? {
                 Progress::Open => {
@@ -454,20 +524,14 @@ impl Machine {
                         Event::Missing(feature) => return Err(stopped(Fault::Missing(feature))),
                     }
                     let end_boundary = self.steps.boundary().unwrap_or(target).min(target);
-                    if self.can_stop_closed(end_boundary) {
-                        let end_phys_pc = (observer.wants_physical_pc()
-                            && matches!(event, Event::Instruction | Event::Interrupt(_)))
-                        .then(|| self.peek_pc_physical())
-                        .flatten();
-                        if observer.after_step(
-                            self.steps.processor(),
-                            event,
-                            end_boundary,
-                            end_phys_pc,
-                        ) {
-                            self.finish_stop(end_boundary, sink);
-                            return Ok((RunDebugStop::Observer, completed));
-                        }
+                    let end_phys_pc = (observer.wants_physical_pc()
+                        && matches!(event, Event::Instruction | Event::Interrupt(_)))
+                    .then(|| self.peek_pc_physical())
+                    .flatten();
+                    if observer.after_step(self.steps.processor(), event, end_boundary, end_phys_pc)
+                    {
+                        completed += self.park_stop(end_boundary, last_call, target, sink)?;
+                        return Ok((RunDebugStop::Observer, completed));
                     }
                 }
             }
