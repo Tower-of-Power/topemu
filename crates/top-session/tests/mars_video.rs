@@ -420,12 +420,19 @@ type Session<const PEER: bool = true> =
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>;
 
 fn open<const PEER: bool>(cart: &[u8]) -> Session<PEER> {
+    open_with_firmware(cart, fixture::firmware())
+}
+
+fn open_with_firmware<const PEER: bool>(
+    cart: &[u8],
+    firmware: top_session::S32xFirmware,
+) -> Session<PEER> {
     top_session::MdSettings::default()
         .load_s32x_profile::<PEER>(
             cart,
             top_session::Format::Raw,
             Box::default(),
-            fixture::firmware(),
+            firmware,
             core::num::NonZeroU64::MIN,
             None,
         )
@@ -448,8 +455,7 @@ fn run_field(session: &mut impl CoreSession) -> RunOutcome {
 }
 
 /// A session whose last field finished without a qualified 32X source.
-fn unqualified_field<const PEER: bool>() -> Session<PEER> {
-    let mut session = open::<PEER>(&cartridge_h32());
+fn unqualified_field<const PEER: bool>(mut session: Session<PEER>) -> Session<PEER> {
     assert!(!session.slot_ready(), "no picture yet");
     assert!(session.configure_rewind(64 * 1024 * 1024, 8));
     for _ in 0..4 {
@@ -483,11 +489,12 @@ fn rows_crossing_the_page_end_wrap_and_complete_the_field() {
 
 #[test]
 fn a_field_without_a_qualified_source_saves_a_slot_that_continues() {
-    let mut session = unqualified_field::<false>();
-    let mut unsaved = unqualified_field::<false>();
+    let load = || open::<false>(&cartridge_h32());
+    let mut session = unqualified_field(load());
+    let mut unsaved = unqualified_field(load());
     assert!(session.slot_ready());
     let file = session.save_slot("no 32X source").unwrap();
-    let mut restored = open::<false>(&cartridge_h32());
+    let mut restored = load();
     restored.load_slot(&file).unwrap();
     for _ in 0..3 {
         let expected = unsaved.state_hash().unwrap();
@@ -501,7 +508,7 @@ fn a_field_without_a_qualified_source_saves_a_slot_that_continues() {
 
 #[test]
 fn rewind_keeps_a_field_without_a_qualified_source_and_its_picture() {
-    let mut session = unqualified_field::<false>();
+    let mut session = unqualified_field(open::<false>(&cartridge_h32()));
     let state = session.state_hash().unwrap();
     let info = *session.picture().unwrap().field.unwrap();
     let shown = session.native_composite().unwrap().pixels.to_vec();
@@ -522,15 +529,21 @@ fn rewind_keeps_a_field_without_a_qualified_source_and_its_picture() {
 fn a_stop_inside_a_field_still_refuses_slots_and_rewind() {
     use top_host_api::{Rule, RuleSelector, StateContext, StateError, StateSource};
 
-    let mut session = unqualified_field::<true>();
-    // The 68000 is in STOP by now. The SH-2s sleep at $08, where a step stays
-    // pending (ADR-0013), so a breakpoint makes the stop.
+    // Keep the master retiring instructions after the 68000 enters STOP.
+    // The serial board never fetches a breakpoint on a sleeping SH-2.
+    let load = || open_with_firmware::<true>(&cartridge_h32(), paced_firmware(1));
+    let mut session = unqualified_field(load());
+    let start = session.cut();
     let rule = Rule {
         source: top_session::SH_MASTER,
-        selector: RuleSelector::Instruction { pc: 0x08 },
+        selector: RuleSelector::Instruction { pc: 0x14 },
     };
     let id = session.probe().unwrap().set_rule(rule).unwrap();
-    assert!(matches!(run_field(&mut session), RunOutcome::Stopped(_)));
+    let RunOutcome::Stopped(stop) = run_field(&mut session) else {
+        panic!("master SH-2 did not reach its loop");
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    assert!(start.edge < stop.cut.edge && stop.cut.edge < stop.field_target.edge);
     session.probe().unwrap().clear_rule(id).unwrap();
     assert!(!session.slot_ready());
     assert_eq!(session.save_slot("inside"), Err(StateError::Invalid));
@@ -543,7 +556,7 @@ fn a_stop_inside_a_field_still_refuses_slots_and_rewind() {
     assert!(session.slot_ready());
 
     // A session opened inside the field only ever sees its end.
-    let mut suffix = open::<true>(&cartridge_h32());
+    let mut suffix = load();
     suffix
         .load_state(StateContext::File, StateSource::Bytes(&inside.0))
         .unwrap();
@@ -595,16 +608,10 @@ fn a_cpu_stop_on_the_field_end_finalizes_the_field_once() {
     const SHORT: u64 = 1_000;
     let master = top_session::SH_MASTER;
     let load = |delay: u64| -> Session {
-        top_session::MdSettings::default()
-            .load_s32x_profile::<true>(
-                &fixture::cartridge(),
-                top_session::Format::Raw,
-                Box::default(),
-                paced_firmware(delay.try_into().unwrap()),
-                core::num::NonZeroU64::MIN,
-                None,
-            )
-            .unwrap()
+        open_with_firmware(
+            &fixture::cartridge(),
+            paced_firmware(delay.try_into().unwrap()),
+        )
     };
     // Run to the end of the delay, and leave the rule behind.
     let reach_loop = |delay: u64| -> (Session, StopReason, usize) {
@@ -693,16 +700,7 @@ fn sh2_session(code: &[u16], data: &[(usize, &[u8])]) -> Session {
     for (offset, bytes) in data {
         firmware.master[*offset..][..bytes.len()].copy_from_slice(bytes);
     }
-    top_session::MdSettings::default()
-        .load_s32x_profile::<true>(
-            &fixture::cartridge(),
-            top_session::Format::Raw,
-            Box::default(),
-            firmware,
-            core::num::NonZeroU64::MIN,
-            None,
-        )
-        .unwrap()
+    open_with_firmware(&fixture::cartridge(), firmware)
 }
 
 fn sh2_watch(kind: top_host_api::AccessKind, address: u64) -> top_host_api::Rule {
@@ -1227,6 +1225,33 @@ fn strict_video_refuses_explicit_cooperative_cartridge_selection() {
         Some(top_host_api::ExecutionReport::EXACT)
     );
     assert!(serial.lighter_execution().is_none());
+}
+
+#[test]
+fn serial_cartridge_replays_a_port_movie_at_the_recorded_cut() {
+    let cart = fixture::cartridge();
+    let mut record = open::<true>(&cart);
+    let mut replay = open::<true>(&cart);
+    record
+        .ports()
+        .set_device(1, top_session::MD_SEGA_MOUSE)
+        .unwrap();
+    record.begin_port_movie().unwrap();
+    assert_eq!(run_field(&mut record), RunOutcome::FrameDone);
+    record
+        .ports()
+        .set_device(0, top_session::MD_SEGA_MOUSE)
+        .unwrap();
+    let movie = record.finish_port_movie().unwrap();
+    assert_eq!(movie.events.len(), 1);
+    assert_eq!(movie.events[0].at, record.cut());
+    movie.restore_start(&mut replay).unwrap();
+    assert_eq!(run_field(&mut replay), RunOutcome::FrameDone);
+    replay.replay_port_change(movie.events[0]).unwrap();
+    assert_eq!(record.state_hash().unwrap(), replay.state_hash().unwrap());
+    assert_eq!(run_field(&mut record), RunOutcome::FrameDone);
+    assert_eq!(run_field(&mut replay), RunOutcome::FrameDone);
+    assert_eq!(record.state_hash().unwrap(), replay.state_hash().unwrap());
 }
 
 #[test]

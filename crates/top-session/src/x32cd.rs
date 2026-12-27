@@ -1910,19 +1910,22 @@ mod tests {
             },
         };
         let at = Time::md(210);
+        let advance = |session: &mut NativeSession<S32xCd>| {
+            let mut exec = Inspect::trace(Silent, TableKind::Exact);
+            assert_eq!(
+                session
+                    .system
+                    .run_until(&mut exec, at, &mut session.system.slot()),
+                RunOutcome::Reached(at)
+            );
+        };
         play.begin_port_movie().unwrap();
         assert_eq!(
             play.push_event(event(at, "md_pad_1", "6")),
             Err(EventError::Unsupported)
         );
-        for session in [&mut play, &mut replay] {
-            assert_eq!(
-                session
-                    .system
-                    .run_until(&mut Play, at, &mut session.system.slot()),
-                RunOutcome::Reached(at)
-            );
-        }
+        advance(&mut play);
+        advance(&mut replay);
         for (key, value) in [
             ("md_strict_video", "on"),
             ("md_region", "pal"),
@@ -1962,12 +1965,7 @@ mod tests {
             replay.replay_port_change(movie.events[0]),
             Err(ControlError::Invalid)
         );
-        assert_eq!(
-            replay
-                .system
-                .run_until(&mut Play, at, &mut replay.system.slot()),
-            RunOutcome::Reached(at)
-        );
+        advance(&mut replay);
         for change in movie.events {
             replay.replay_port_change(change).unwrap();
         }
