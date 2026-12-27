@@ -150,13 +150,15 @@ fn timers_view(board: &Board) -> GamecomTimers {
     }
 }
 
+const URTT_REG: usize = 0x2b;
+
 fn uart_view(board: &Board) -> GamecomUart {
     let regs = &board.memory.registers;
     let uart = &regs.uart;
     GamecomUart {
         control: uart.control(),
         status: uart.status(),
-        transmit_latch: regs.cells[0x2b],
+        transmit_latch: regs.cells[URTT_REG],
         received: uart.received(),
         tx_pin: uart.transmit_pin(),
         rx_pin: uart.receive_pin,

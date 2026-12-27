@@ -28,10 +28,10 @@ pub(super) fn decode(pc: u16, bytes: &[u8]) -> Option<String> {
 
 pub(super) fn row(board: &Board, pc: u16) -> (ListingLine, u8) {
     let bytes = [
-        board.peek_opcode(pc),
-        board.peek(pc.wrapping_add(1)),
-        board.peek(pc.wrapping_add(2)),
-        board.peek(pc.wrapping_add(3)),
+        board.peek_fetch(pc, true),
+        board.peek_fetch(pc.wrapping_add(1), false),
+        board.peek_fetch(pc.wrapping_add(2), false),
+        board.peek_fetch(pc.wrapping_add(3), false),
     ];
     let inst = Instruction { address: pc, bytes };
     let len = inst.length();

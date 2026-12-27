@@ -128,19 +128,23 @@ impl Memory {
         }
     }
 
+    /// Read port 0 or 1 with live key and touch sense lines.
+    fn read_sensed_port(&self, port: usize) -> u8 {
+        let pins = self
+            .inputs
+            .sense_pins(self.registers.port_level(1), self.registers.port_level(2));
+        self.registers.read_port(port, pins[port])
+    }
+
     /// The registers as the core reads them, without side effects (`URTR`
     /// and `URTS` are peeked without clearing status flags).
     #[must_use]
     pub fn peek_register(&self, address: u16) -> u8 {
         let index = usize::from(address);
-        if index != PORT_DATA && index != PORT_DATA + 1 {
-            return self.registers.peek(address);
+        if index == PORT_DATA || index == PORT_DATA + 1 {
+            return self.read_sensed_port(index - PORT_DATA);
         }
-        let pins = self
-            .inputs
-            .sense_pins(self.registers.port_level(1), self.registers.port_level(2));
-        let port = index - PORT_DATA;
-        self.registers.read_port(port, pins[port])
+        self.registers.peek(address)
     }
 
     /// The registers as the core reads them: the ten sense lines drive
@@ -148,14 +152,10 @@ impl Memory {
     /// not an output selects nothing.
     fn register(&mut self, address: u16) -> u8 {
         let index = usize::from(address);
-        if index != PORT_DATA && index != PORT_DATA + 1 {
-            return self.registers.read(address);
+        if index == PORT_DATA || index == PORT_DATA + 1 {
+            return self.read_sensed_port(index - PORT_DATA);
         }
-        let pins = self
-            .inputs
-            .sense_pins(self.registers.port_level(1), self.registers.port_level(2));
-        let port = index - PORT_DATA;
-        self.registers.read_port(port, pins[port])
+        self.registers.read(address)
     }
 }
 
@@ -381,17 +381,24 @@ impl Board {
         }
     }
 
-    /// Read an opcode byte without side effects, honouring the one-byte
-    /// internal-ROM prefetch overlap when armed at the current `PC`.
+    /// Read an instruction fetch byte without side effects, matching `Sm85::fetch`
+    /// (`Bus::read` directly without register-window or core-register interception)
+    /// and honouring the one-byte internal-ROM prefetch overlap when `is_opcode`
+    /// is true at the current `PC`.
     #[must_use]
-    pub fn peek_opcode(&self, address: u16) -> u8 {
-        if matches!(region(address), Region::InternalRom)
-            && self.memory.registers.mmu.boot_prefetch
-            && address == self.cpu.registers().pc
-        {
-            return self.memory.internal_rom[usize::from(address) % INTERNAL_ROM_LEN];
+    pub fn peek_fetch(&self, address: u16, is_opcode: bool) -> u8 {
+        let index = usize::from(address);
+        match region(address) {
+            Region::Internal if index < FILE_LEN => self.memory.peek_register(address),
+            Region::InternalRom
+                if is_opcode
+                    && self.memory.registers.mmu.boot_prefetch
+                    && address == self.cpu.registers().pc =>
+            {
+                self.memory.internal_rom[index % INTERNAL_ROM_LEN]
+            }
+            _ => self.peek(address),
         }
-        self.peek(address)
     }
 
     /// Sample the connector without reading or acknowledging a register.

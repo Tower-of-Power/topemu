@@ -291,7 +291,9 @@ pub struct GamecomLcd {
     pub vblank: bool,
     /// Main-oscillator periods until vertical blank begins, or `None` with zero blank lines.
     pub until_blank: Option<u32>,
-    /// Current beam position reported by [`Probe::beam`].
+    /// Current beam position reported by [`Probe::beam`]. `frame` counts nominal
+    /// session field intervals at `machine_tick`; `line` and `clock` are the live
+    /// LCD controller line and phase, which run on the guest's programmed timing.
     pub beam: BeamPosition,
     /// Presentation `0RGB` palette indexed by panel grey level (`0..=4`).
     pub rgb: [u32; 5],

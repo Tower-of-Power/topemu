@@ -54,6 +54,7 @@ fn check_regfile(probe: &dyn Probe, view: &GamecomView) {
 fn inspect(session: &mut GamecomSession) -> GamecomView {
     let before_hash = session.state_hash().unwrap();
     let before_file = file(session);
+    let before_same = session.save_bytes(StateContext::SameInstance).unwrap();
     let cut = session.cut();
     let probe = session.probe().unwrap();
     let view = probe.gamecom_ext().unwrap().gamecom_view();
@@ -89,6 +90,10 @@ fn inspect(session: &mut GamecomSession) -> GamecomView {
     assert_eq!(session.cut(), cut);
     assert_eq!(session.state_hash().unwrap(), before_hash);
     assert_eq!(file(session), before_file);
+    assert_eq!(
+        session.save_bytes(StateContext::SameInstance).unwrap(),
+        before_same
+    );
     view
 }
 
@@ -268,7 +273,7 @@ fn gamecom_probe_exposes_register_window_16bit_sp_mmu_and_hidden_vram() {
         &set(0x1d, 0xf0),          // SPL = F0h
         &[0x39, 0x88, 0xa0, 0x00], // MOV A000h, R1 (write A5h to VRAM)
         &set(0x23, 0x80),          // P37..P36 outputs
-        &set(0x17, 0x40),          // P3 = 40h (select slot 1)
+        &set(0x17, 0x40),          // P3 = 40h (select physical slot index 0 / slot 1)
         &set(0x25, 0x00),          // MMU1 = 00h (system ROM offset 0)
         &set(0x26, 0x20),          // MMU2 = 20h (cartridge 40000h)
         &[0xf1, 0xd8, 0xfd],       // HALT loop
@@ -329,6 +334,94 @@ fn gamecom_probe_exposes_register_window_16bit_sp_mmu_and_hidden_vram() {
     let mut raw_mark = [0u8; 9];
     probe.peek(GAMECOM_SLOT1_ROM, 5, &mut raw_mark).unwrap();
     assert_eq!(&raw_mark, b"TigerDMGC");
+}
+
+#[test]
+fn gamecom_probe_distinguishes_second_slot_dac_dma_and_stop_standby() {
+    // Select slot index 1 (P3[7:6] = 10b), map MMU2 to 40000h, configure DMA registers
+    // without starting a copy, switch sound to direct SGDA mode, and enter STOP.
+    let code = [
+        set(0x23, 0x80).as_slice(), // P37..P36 outputs
+        &set(0x17, 0x80),           // P3 = 80h (P3[7:6] = 10b -> slot index 1)
+        &set(0x26, 0x20),           // MMU2 = 20h (external 40000h)
+        &set(0x35, 0x10),           // DMX1
+        &set(0x36, 0x20),           // DMY1
+        &set(0x37, 0x07),           // DMDX
+        &set(0x38, 0x03),           // DMDY
+        &set(0x39, 0x04),           // DMX2
+        &set(0x3a, 0x05),           // DMY2
+        &set(0x3b, 0xe4),           // DMPL
+        &set(0x3c, 0x12),           // DMBR
+        &set(0x3d, 0x02),           // DMVP
+        &set(0x34, 0x1b),           // DMC mode 1 (ROM->VRAM), rows up, pixels left, overwrite
+        &set(0x4e, 0x55),           // SGDA = 55h
+        &set(0x40, 0x88),           // SGC master + direct D/A mode
+        &[0xf0],                    // STOP (CKC bit 7 clear -> stopped standby)
+    ]
+    .concat();
+
+    for model in [Model::Original, Model::PocketPro] {
+        let mut media = program(&code);
+        if model == Model::Original {
+            media.cartridges[1] = Some(marked_cartridge(
+                0x8000,
+                0x4090,
+                0x7788,
+                *b"SLOT2CART",
+                0x44,
+            ));
+        }
+        let mut live =
+            GamecomSession::boot_media(model, media, GamecomPalette::Grey, NonZeroU64::MIN)
+                .unwrap();
+        run(&mut live, 3);
+        let view = inspect(&mut live);
+        assert_eq!(view.cpu.standby, GamecomStandby::Stopped);
+        assert_eq!(view.cartridges.select_bits, 2);
+        assert_eq!((view.dma.control, view.dma.mode), (0x1b, 1));
+        assert_eq!(view.dma.source, [0x10, 0x20]);
+        assert_eq!(view.dma.size, [0x07, 0x03]);
+        assert_eq!(view.dma.destination, [0x04, 0x05]);
+        assert_eq!(
+            (view.dma.palette, view.dma.bank, view.dma.pages),
+            (0xe4, 0x12, 0x02)
+        );
+        assert_eq!(
+            (view.sound.control, view.sound.latched_control),
+            (0x88, 0x88)
+        );
+        assert_eq!(
+            (view.sound.dac, view.sound.latched_dac, view.sound.output),
+            (0x55, 0x55, 2 * 0x55)
+        );
+
+        let probe = live.probe().unwrap();
+        let mut mark = [0u8; 9];
+        probe.peek(GAMECOM_BUS, 0x4005, &mut mark).unwrap();
+        if model == Model::Original {
+            assert_eq!(view.cartridges.selected_slot, Some(1));
+            assert!(view.cartridges.active_cartridge);
+            assert_eq!(
+                view.mmu.windows[2].target,
+                GamecomMmuTarget::Cartridge {
+                    slot: 1,
+                    offset: 0x4_0000,
+                }
+            );
+            assert_eq!(&mark, b"TigerDMGC");
+            let mut raw = [0u8; 9];
+            probe.peek(GAMECOM_SLOT2_ROM, 5, &mut raw).unwrap();
+            assert_eq!(&raw, b"TigerDMGC");
+        } else {
+            assert_eq!(view.cartridges.selected_slot, None);
+            assert!(!view.cartridges.active_cartridge);
+            assert_eq!(
+                view.mmu.windows[2].target,
+                GamecomMmuTarget::OpenExternal { offset: 0x4_0000 }
+            );
+            assert_eq!(mark, [0xff; 9]);
+        }
+    }
 }
 
 #[test]
@@ -473,7 +566,7 @@ fn parity_media(model: Model) -> Media {
         &set(0x22, 0x80),  // P27..P26 outputs (key select line)
         &set(0x16, 0x7f),  // P27 low -> select main key group
         &set(0x23, 0x80),  // P37..P36 outputs
-        &set(0x17, 0x40),  // P3 = 40h -> slot 1
+        &set(0x17, 0x40),  // P3 = 40h -> physical slot index 0 (slot 1)
         &set(0x26, 0x20),  // MMU2 = 20h (cartridge)
         &set(0x31, 0x07),  // LCH
         &set(0x32, 0x27),  // LCV (200 lines, 7 blank lines)
@@ -604,8 +697,11 @@ fn gamecom_inspected_and_unobserved_runs_produce_identical_state_picture_and_aud
             assert_parity(&mut live, &mut control, &watched_pcm, &plain_pcm);
         }
 
+        // Reload both sessions from the same saved file so the host high-pass
+        // filter re-seeds identically, then verify inspection still perturbs nothing.
         let saved = file(&live);
         live.load_bytes(StateContext::File, &saved).unwrap();
+        control.load_bytes(StateContext::File, &saved).unwrap();
         inspect(&mut live);
         let watched_after = run(&mut live, 2);
         let plain_after = run(&mut control, 2);

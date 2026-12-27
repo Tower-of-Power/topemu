@@ -10,9 +10,19 @@
 //!    slots).
 //! 3. Writes, execution rules and stepping remain unsupported in DBG0.
 //!
-//! Model references:
-//! - `crates/top-sm85/src/lib.rs:28-140` and `crates/top-sm85/src/disasm.rs:1-276`.
-//! - `crates/top-sm8521/src/lib.rs:25-210` and `crates/top-gamecom/src/board.rs:50-380`.
+//! # Known unknowns
+//!
+//! - `U-4422`: opcodes `2Dh` and `3Dh` are listed as `DB` data rows.
+//! - `U-4428`: port interrupt trigger is not modelled.
+//! - `U-4430`: nominal session field cadence vs programmed LCD timing.
+//! - `U-4433`: DMA copies execute instantaneously in `HALT`.
+//! - `U-4441`: noise channel registers are exposed without audio output.
+//! - `U-4445`, `U-4446`: touch panel edges and simultaneous key selects.
+//!
+//! # References
+//!
+//! - `crates/top-sm85/src/state.rs:150-245` and `crates/top-sm85/src/disasm.rs:94-125`.
+//! - `crates/top-sm8521/src/file.rs:196-254` and `crates/top-gamecom/src/board.rs:76-156`.
 
 use alloc::{string::String, vec::Vec};
 
