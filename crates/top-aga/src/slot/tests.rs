@@ -8,7 +8,7 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 use super::*;
-use crate::lisa::{BPAGEM, BPL32};
+use crate::lisa::{BPAGEM, BPL32, SPAGEM, SPR32};
 use crate::planes::{Control, PlaneDma};
 
 const ALL: u16 = DMAEN | BPLEN | COPEN | BLTEN | SPREN | DSKEN | 0x000F;
@@ -297,4 +297,129 @@ fn the_copper_loses_the_slot_where_a_short_line_wraps() {
     };
     let owners = line(ALL, None, 0, requests);
     assert_eq!(print(&owners[0xDD..]), "BL CO BL CX CO RF");
+}
+
+#[test]
+fn fetch_mode_reads_every_width_and_alignment() {
+    assert_eq!(FetchMode::bitplanes(0), FetchMode::Normal);
+    assert_eq!(FetchMode::bitplanes(BPL32), FetchMode::Wide32);
+    assert_eq!(FetchMode::bitplanes(BPAGEM), FetchMode::DoubleCas16);
+    assert_eq!(FetchMode::bitplanes(BPL32 | BPAGEM), FetchMode::Wide64);
+    assert_eq!(FetchMode::sprites(0), FetchMode::Normal);
+    assert_eq!(FetchMode::sprites(SPR32), FetchMode::Wide32);
+    assert_eq!(FetchMode::sprites(SPAGEM), FetchMode::DoubleCas16);
+    assert_eq!(FetchMode::sprites(SPR32 | SPAGEM), FetchMode::Wide64);
+    assert_eq!(
+        [
+            FetchMode::Normal.words(),
+            FetchMode::Wide32.words(),
+            FetchMode::DoubleCas16.words(),
+            FetchMode::Wide64.words(),
+        ],
+        [1, 2, 2, 4]
+    );
+    assert_eq!(
+        [
+            FetchMode::Normal.bytes(),
+            FetchMode::Wide32.bytes(),
+            FetchMode::DoubleCas16.bytes(),
+            FetchMode::Wide64.bytes(),
+        ],
+        [2, 4, 4, 8]
+    );
+
+    let read_long = |at: u32| {
+        assert_eq!(at & 3, 0);
+        match at {
+            0x1000 => 0x1111_2222,
+            0x1004 => 0x3333_4444,
+            _ => panic!("unexpected long address {at:#x}"),
+        }
+    };
+
+    for (mode, expected) in [
+        (
+            FetchMode::Normal,
+            [
+                0x1111_0000_0000_0000,
+                0x2222_0000_0000_0000,
+                0x3333_0000_0000_0000,
+                0x4444_0000_0000_0000,
+            ],
+        ),
+        (
+            FetchMode::Wide32,
+            [
+                0x1111_2222_0000_0000,
+                0x2222_2222_0000_0000,
+                0x3333_4444_0000_0000,
+                0x4444_4444_0000_0000,
+            ],
+        ),
+        (
+            FetchMode::DoubleCas16,
+            [
+                0x1111_1111_0000_0000,
+                0x2222_2222_0000_0000,
+                0x3333_3333_0000_0000,
+                0x4444_4444_0000_0000,
+            ],
+        ),
+        (
+            FetchMode::Wide64,
+            [
+                0x1111_2222_3333_4444,
+                0x2222_2222_4444_4444,
+                0x3333_4444_3333_4444,
+                0x4444_4444_4444_4444,
+            ],
+        ),
+    ] {
+        for (offset, want) in [0_u32, 2, 4, 6].into_iter().zip(expected) {
+            assert_eq!(
+                mode.read(0x1000 + offset, read_long),
+                want,
+                "{mode:?} +{offset}"
+            );
+        }
+    }
+}
+
+#[test]
+fn fetch_mode_pointer_arithmetic_suppresses_low_carries() {
+    // Normal 16-bit mode: flat addition, bit 0 ignored, 2 MiB wrap.
+    assert_eq!(FetchMode::Normal.advance_pointer(0x1002, 0), 0x1004);
+    assert_eq!(FetchMode::Normal.advance_pointer(0x1002, 2), 0x1006);
+    assert_eq!(FetchMode::Normal.advance_pointer(0x1002, -2), 0x1002);
+    assert_eq!(FetchMode::Normal.advance_pointer(0x1F_FFFE, 0), 0);
+
+    // 32-bit modes (1 and 2): no carry out of bits 1-0.
+    for mode in [FetchMode::Wide32, FetchMode::DoubleCas16] {
+        assert_eq!(mode.advance_pointer(0x1000, 0), 0x1004);
+        assert_eq!(mode.advance_pointer(0x1002, 0), 0x1006);
+        assert_eq!(mode.advance_pointer(0x1000, 4), 0x1008);
+        assert_eq!(mode.advance_pointer(0x1000, -4), 0x1000);
+        assert_eq!(mode.advance_pointer(0x1000, 2), 0x1006);
+        assert_eq!(mode.advance_pointer(0x1000, -2), 0x1002);
+        assert_eq!(mode.advance_pointer(0x1002, 2), 0x1004);
+        assert_eq!(mode.advance_pointer(0x1002, 3), 0x1004);
+        assert_eq!(mode.advance_pointer(0x1002, -2), 0x1000);
+        assert_eq!(mode.advance_pointer(0x1002, -6), 0x0FFC);
+        assert_eq!(mode.advance_pointer(0x1F_FFFE, 0), 0x00_0002);
+        assert_eq!(mode.advance_pointer(0x1F_FFFE, 2), 0x00_0000);
+    }
+
+    // 64-bit mode (3): no carry out of bits 2-0.
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1000, 0), 0x1008);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1002, 0), 0x100A);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1006, 0), 0x100E);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1000, 8), 0x1010);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1000, -8), 0x1000);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1006, 2), 0x1008);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1004, 4), 0x1008);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1004, -4), 0x1000);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1006, -2), 0x1004);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1002, 4), 0x100E);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1F_FFFA, 0), 0x00_0002);
+    assert_eq!(FetchMode::Wide64.advance_pointer(0x1F_FFFE, 2), 0x00_0000);
 }

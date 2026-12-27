@@ -98,12 +98,27 @@
 //!    The same parity rule applies to the programmed last slot in the
 //!    model. The observed fixed counts are the evidence for that choice
 //!    (`U-4983`).
+//! 10. `FMODE` bits 1-0 and 3-2 select 16, 32 or 64-bit fetch widths (official
+//!     \[2]). In `FMODE` 1 to 3, wide DMA pointer increments suppress carries
+//!     out of the address bits below the fetch width: bits 1-0 for 32-bit modes
+//!     (1 and 2) and bits 2-0 for 64-bit mode (3), both for the slot increment
+//!     and for a bit-plane modulo add. Wide Chip RAM reads follow each mode's
+//!     bus steering: mode 1 duplicates the low word of an aligned long word
+//!     when bit 1 is set; mode 2 duplicates the selected word of the aligned
+//!     long word at every alignment, including aligned addresses (high word
+//!     duplicated when bit 1 is clear, low word when bit 1 is set); mode 3
+//!     reads the upper long word twice when bit 2 is set and duplicates the
+//!     low word of each long word when bit 1 is set. (Single source \[9]
+//!     `custom.cpp:9134-9217, 12159-12174, 12270-12357`; \[11]
+//!     `agnus_bitplanedma.v:507-516` and `agnus_spritedma.v:159-176` use flat
+//!     addition. `U-4901`.)
 //!
 //! # Known unknowns
 //!
-//! - `U-4901`: no hardware measurement backs the patterns of `FMODE` 1 to
-//!   3, and the references differ on quirks 2 and 8 and on `DDFSTRT` equal
-//!   to `DDFSTOP`. Quirk 4 is not confirmed for the CD32 board.
+//! - `U-4901`: no hardware measurement backs the patterns of `FMODE` 1 to 3,
+//!   wide pointer carry suppression, unaligned bus steering or `FMODE` 2 word
+//!   duplication, and the references differ on quirks 2, 8 and 10 and on
+//!   `DDFSTRT` equal to `DDFSTOP`. Quirk 4 is not confirmed for the CD32 board.
 //! - `U-4983`: closing refresh priority and Copper retry at a programmed wrap.
 //!
 //! References are numbered in the crate header.
@@ -116,6 +131,7 @@ use core::fmt;
 use top_state::pod_struct;
 
 use crate::beam::{FixedSlot, Slot, fixed_slot};
+use crate::blit::ADDRESS_MASK;
 use crate::lisa::{HIRES, SHRES};
 
 /// `DMACON`: the Blitter keeps every colour clock it wants.
@@ -392,15 +408,146 @@ const fn bit(mask: u8, index: u8) -> bool {
     (mask >> index) & 1 != 0
 }
 
+/// Two-bit `FMODE` width and page-mode field: bits 1-0 for bit planes,
+/// bits 3-2 for sprites (quirks 7 and 10).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FetchMode {
+    /// 16-bit single-CAS fetch (1 word, 2 bytes).
+    #[default]
+    Normal,
+    /// 32-bit single-CAS fetch (`BPL32` / `SPR32`, 2 words, 4 bytes).
+    Wide32,
+    /// 16-bit double-CAS fetch (`BPAGEM` / `SPAGEM`, 2 words, 4 bytes).
+    DoubleCas16,
+    /// 32-bit double-CAS fetch (`BPL32 | BPAGEM` / `SPR32 | SPAGEM`, 4 words,
+    /// 8 bytes).
+    Wide64,
+}
+
+impl FetchMode {
+    /// Decodes a two-bit `FMODE` width field (bits 1-0).
+    #[must_use]
+    pub const fn from_field(field: u16) -> Self {
+        match field & 3 {
+            0 => Self::Normal,
+            1 => Self::Wide32,
+            2 => Self::DoubleCas16,
+            _ => Self::Wide64,
+        }
+    }
+
+    /// Bit-plane fetch mode from `FMODE` bits 1-0.
+    #[must_use]
+    pub const fn bitplanes(fmode: u16) -> Self {
+        Self::from_field(fmode)
+    }
+
+    /// Sprite fetch mode from `FMODE` bits 3-2.
+    #[must_use]
+    pub const fn sprites(fmode: u16) -> Self {
+        Self::from_field(fmode >> 2)
+    }
+
+    /// 16-bit words moved by one slot (1, 2 or 4).
+    #[must_use]
+    pub const fn words(self) -> u8 {
+        match self {
+            Self::Normal => 1,
+            Self::Wide32 | Self::DoubleCas16 => 2,
+            Self::Wide64 => 4,
+        }
+    }
+
+    /// Bytes moved by one slot (2, 4 or 8).
+    #[must_use]
+    pub const fn bytes(self) -> u32 {
+        match self {
+            Self::Normal => 2,
+            Self::Wide32 | Self::DoubleCas16 => 4,
+            Self::Wide64 => 8,
+        }
+    }
+
+    /// Advances a Chip RAM DMA pointer by one fetch of this width plus a
+    /// signed byte modulo, suppressing carries out of the low address bits
+    /// below the fetch width (quirk 10).
+    #[must_use]
+    pub fn advance_pointer(self, address: u32, modulo: i16) -> u32 {
+        let add = self.bytes();
+        let low_mask = add - 1;
+        let modulo = 0_u32.wrapping_add_signed(i32::from(modulo & !1));
+        let high = (address & !low_mask)
+            .wrapping_add(add)
+            .wrapping_add(modulo & !low_mask);
+        let low = address.wrapping_add(add).wrapping_add(modulo) & low_mask;
+        (high | low) & ADDRESS_MASK
+    }
+
+    /// Reads 16, 32 or 64 bits from 32-bit big-endian Chip RAM at `address`
+    /// under this mode's alignment and bus-steering rules (quirk 10).
+    ///
+    /// `read_long` returns the 4-byte-aligned big-endian long word containing
+    /// its argument. The fetched bits are returned left-aligned from bit 63,
+    /// with unused low bits zeroed so the value fits Lisa's 64-bit data
+    /// registers directly.
+    #[must_use]
+    pub fn read(self, address: u32, mut read_long: impl FnMut(u32) -> u32) -> u64 {
+        let duplicate_low = |long: u32| {
+            let low = long & 0xFFFF;
+            (low << 16) | low
+        };
+        match self {
+            Self::Normal => {
+                let long = read_long(address & !3);
+                let word = if address & 2 == 0 {
+                    long >> 16
+                } else {
+                    long & 0xFFFF
+                };
+                u64::from(word) << 48
+            }
+            Self::Wide32 => {
+                let long = read_long(address & !3);
+                let data = if address & 2 != 0 {
+                    duplicate_low(long)
+                } else {
+                    long
+                };
+                u64::from(data) << 32
+            }
+            Self::DoubleCas16 => {
+                let long = read_long(address & !3);
+                let word = if address & 2 != 0 {
+                    long & 0xFFFF
+                } else {
+                    long >> 16
+                };
+                u64::from((word << 16) | word) << 32
+            }
+            Self::Wide64 => {
+                let base = address & !7;
+                let (first, second) = if address & 4 != 0 {
+                    (base | 4, base | 4)
+                } else {
+                    (base, base | 4)
+                };
+                let mut high = read_long(first);
+                let mut low = read_long(second);
+                if address & 2 != 0 {
+                    high = duplicate_low(high);
+                    low = duplicate_low(low);
+                }
+                (u64::from(high) << 32) | u64::from(low)
+            }
+        }
+    }
+}
+
 /// Words one slot moves for a two-bit `FMODE` width field: bits 1-0 for bit
 /// planes, bits 3-2 for sprites (quirk 7).
 #[must_use]
 pub const fn words_per_slot(field: u16) -> u8 {
-    match field & 3 {
-        0 => 1,
-        1 | 2 => 2,
-        _ => 4,
-    }
+    FetchMode::from_field(field).words()
 }
 
 /// The order of planes in a block, by the number of planes it can hold.

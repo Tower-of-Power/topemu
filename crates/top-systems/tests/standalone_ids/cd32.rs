@@ -25,7 +25,7 @@ fn launch(standard: Standard) -> Launch {
 fn cd32_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"CD32");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"C3BD", 1));
-    assert_eq!((BEHAVIOUR_EPOCH, TIE_REVISION), (2, 1));
+    assert_eq!((BEHAVIOUR_EPOCH, TIE_REVISION), (3, 1));
     let ids = [Standard::Pal, Standard::Ntsc].map(|standard| {
         let boot = || Cd32::power_on(launch(standard), INSTANCE).unwrap();
         let mut system = boot();
@@ -54,12 +54,12 @@ fn cd32_tables_identities_and_files() {
             9_918_858_809_441_157_371,
             [
                 (
-                    335_470_116_345_625_573_498_657_211_947_075_630_504,
-                    16_354_987_790_986_522_144
+                    227_165_908_069_228_385_522_011_833_418_756_863_284,
+                    1_495_221_014_189_099_378
                 ),
                 (
-                    159_519_289_054_609_597_789_910_199_254_777_636_127,
-                    333_158_394_871_711_257
+                    209_774_016_750_296_206_349_950_455_503_704_281_487,
+                    11_825_439_495_038_188_010
                 ),
             ]
         )

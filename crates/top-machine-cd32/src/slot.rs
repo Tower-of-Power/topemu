@@ -140,15 +140,17 @@ fn devices(machine: &mut Machine, line: bool) {
 fn transfer(machine: &mut Machine, decision: Decision) -> (u32, Port) {
     match decision.owner {
         Owner::Plane(plane) => {
-            let (address, words) = machine.alice.plane(plane, decision.modulo);
-            let data = read_words(machine, address, words);
+            let (address, mode) = machine.alice.plane(plane, decision.modulo);
+            let memory = machine.ram.bytes();
+            let data = mode.read(address, |at| ram::read_long(memory, at));
             machine.lisa.plane_data(plane, data);
         }
         Owner::Sprite(sprite, second) => {
-            let (address, reg, words) = machine.alice.sprite(sprite, second);
-            let data = read_words(machine, address, words);
+            let (address, reg, mode) = machine.alice.sprite(sprite, second);
+            let memory = machine.ram.bytes();
+            let data = mode.read(address, |at| ram::read_long(memory, at));
             if reg.offset() & 4 == 0 {
-                // Position and control have one word.
+                // Position and control take the first word of any fetch width.
                 let [high, low, ..] = data.to_be_bytes();
                 machine.write_register(reg, u16::from_be_bytes([high, low]));
             } else {
@@ -181,20 +183,6 @@ fn disk_word(machine: &mut Machine, slot: top_aga::beam::Slot) {
         DiskWord::FromMemory => {
             // The controller clocks the word out to an empty connector.
             let _discarded = ram::read_word(machine.ram.bytes(), address);
-        }
-    }
-}
-
-/// The 1, 2 or 4 words of a wide access, from the highest bit on. The access
-/// is aligned to its own size.
-fn read_words(machine: &Machine, address: u32, words: u8) -> u64 {
-    let memory = machine.ram.bytes();
-    match words {
-        1 => u64::from(ram::read_word(memory, address)) << 48,
-        2 => u64::from(ram::read_long(memory, address)) << 32,
-        _ => {
-            let first = u64::from(ram::read_long(memory, address & !4));
-            (first << 32) | u64::from(ram::read_long(memory, address | 4))
         }
     }
 }

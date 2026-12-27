@@ -8,8 +8,9 @@ use std::vec::Vec;
 
 use super::*;
 use crate::counter::{Counter, PAL, Totals};
+use crate::lisa::{SPAGEM, SPR32};
 use crate::planes::{Control, PlaneDma};
-use crate::slot::{Allocator, BPLEN, DMAEN, Owner, Pattern, Requests, SPREN};
+use crate::slot::{Allocator, BPLEN, DMAEN, FetchMode, Owner, Pattern, Requests, SPREN};
 
 const LIST: u32 = 0x1000;
 const SPRITES: u16 = DMAEN | SPREN;
@@ -98,7 +99,9 @@ impl Bench {
             };
             let dmacon = (self.dmacon)(number) | BPLEN;
             if let Owner::Sprite(owner, second) = allocator.grant(slot, dmacon, requests) {
-                let (address, reg) = self.sprites.fetch(owner, second, 1);
+                let (address, reg) =
+                    self.sprites
+                        .fetch(owner, second, FetchMode::sprites(self.fmode));
                 let index = usize::try_from((address - LIST) / 2).unwrap();
                 // Two zero words end every list.
                 let data = self.memory.get(index).copied().unwrap_or(0);
@@ -313,7 +316,81 @@ fn a_pointer_write_in_the_slot_before_the_fetch_is_lost() {
                 sprites.write_pointer_high(0, 2);
             }
         }
-        assert_eq!(sprites.fetch(0, false, 1), (address, Reg::SPR0POS));
+        assert_eq!(
+            sprites.fetch(0, false, FetchMode::Normal),
+            (address, Reg::SPR0POS)
+        );
         assert_eq!(sprites.pointer[0], address + 2);
     }
+}
+
+/// A wide sprite list where each slot occupies `width` 16-bit words: control
+/// words sit in the first word of each slot and padding words follow.
+fn wide_list(uses: &[(u16, u16)], width: usize) -> Vec<u16> {
+    let mut number = 0_u16;
+    let mut memory = Vec::new();
+    for &(start, stop) in uses {
+        let [pos, ctl] = words(start, stop);
+        memory.push(pos);
+        memory.extend(core::iter::repeat_n(0xDEAD, width - 1));
+        memory.push(ctl);
+        memory.extend(core::iter::repeat_n(0xBEEF, width - 1));
+        for _ in 0..2 * stop.saturating_sub(start) {
+            number += 1;
+            memory.push(number);
+            memory.extend(core::iter::repeat_n(0xA500 | number, width - 1));
+        }
+    }
+    memory
+}
+
+#[test]
+fn wide_sprites_step_pointers_by_width_and_keep_unaligned_bits() {
+    // 32-pixel sprites (SPR32 and SPAGEM): 8-byte control headers and 4-byte image slots.
+    for fmode in [SPR32, SPAGEM] {
+        let mut bench = Bench::new(wide_list(&[(100, 102)], 2));
+        bench.fmode = fmode;
+        let field = bench.field(1);
+        assert_eq!(image(&field, 1), [(100, 1, 2), (101, 3, 4)]);
+        assert_eq!(control_lines(&field, 1), [25, 102]);
+        // Header (8) + 2 image lines (16) + terminator (8) = 32 bytes.
+        assert_eq!(bench.sprites.pointer, [LIST + 32; 8]);
+    }
+
+    // 64-pixel sprites (SPR32 | SPAGEM): 16-byte headers, 8-byte image slots, reused list.
+    let mut bench = Bench::new(wide_list(&[(100, 102), (104, 105)], 4));
+    bench.fmode = SPR32 | SPAGEM;
+    let field = bench.field(4);
+    assert_eq!(image(&field, 4), [(100, 1, 2), (101, 3, 4), (104, 5, 6)]);
+    assert_eq!(control_lines(&field, 4), [25, 102, 105]);
+    // 3 headers (48) + 3 image lines (48) = 96 bytes.
+    assert_eq!(bench.sprites.pointer, [LIST + 96; 8]);
+
+    // Scan doubling with 64-pixel sprites still fetches full-width headers and every second line.
+    let mut memory = wide_list(&[(101, 105)], 4);
+    memory[0] |= SH10;
+    memory.truncate(8 + 2 * 8);
+    let mut bench = Bench::new(memory);
+    bench.fmode = SSCAN2 | SPR32 | SPAGEM;
+    let field = bench.field(0);
+    assert_eq!(image(&field, 0), [(101, 1, 2), (103, 3, 4)]);
+    assert_eq!(control_lines(&field, 0), [25, 105]);
+    assert_eq!(bench.sprites.pointer[0], LIST + 64);
+
+    // Unaligned wide pointers keep their low bits and wrap cleanly at 2 MiB.
+    let mut sprites = SpriteDma {
+        pointer: [0x1F_FFFA; 8],
+        ..SpriteDma::default()
+    };
+    sprites.turn = IMAGE;
+    assert_eq!(
+        sprites.fetch(2, false, FetchMode::Wide64),
+        (0x1F_FFFA, Reg::SPR2DATA)
+    );
+    assert_eq!(sprites.pointer[2], 0x00_0002);
+    assert_eq!(
+        sprites.fetch(2, true, FetchMode::Wide32),
+        (0x00_0002, Reg::SPR2DATB)
+    );
+    assert_eq!(sprites.pointer[2], 0x00_0006);
 }

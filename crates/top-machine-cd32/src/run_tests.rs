@@ -3,8 +3,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use top_aga::lisa::{BPAGEM, BPL32, SPAGEM, SPR32};
 use top_aga::regs::Reg;
-use top_aga::slot::{BLTEN, COPEN, DMAEN};
+use top_aga::slot::{BLTEN, BPLEN, COPEN, DMAEN, SPREN};
 use top_core::{Play, RunOutcome};
 use top_m68020::ea::Size;
 use top_state::Stateful;
@@ -323,4 +324,79 @@ fn a_run_does_not_cross_the_horizon() {
         );
     }
     assert_eq!(system.cut(), Time::cd32(0));
+}
+
+/// Wide bit-plane and sprite DMA cut in the middle of an active 64-bit fetch
+/// line resumes deterministically after savestate round-trip on PAL and NTSC.
+#[test]
+fn wide_fmode_dma_restores_deterministically_across_a_state_file() {
+    use top_paula::SET_CLR;
+
+    for standard in [Standard::Pal, Standard::Ntsc] {
+        let mut machine = console(standard);
+        store(
+            &mut machine,
+            0x2000,
+            &[
+                0x8140, 0x1111, 0x2222, 0x3333, // POS + pad
+                0x8200, 0x4444, 0x5555, 0x6666, // CTL + pad
+                0x0123, 0x4567, 0x89AB, 0xCDEF, // line $81 DATA
+                0xFEDC, 0xBA98, 0x7654, 0x3210, // line $81 DATB
+                0x0000, 0x0000, 0x0000, 0x0000, // line $82 terminator POS
+                0x0000, 0x0000, 0x0000, 0x0000, // line $82 terminator CTL
+            ],
+        );
+        store(
+            &mut machine,
+            0x3000,
+            &[
+                0xAAAA, 0xBBBB, 0xCCCC, 0xDDDD, 0x1111, 0x2222, 0x3333, 0x4444,
+            ],
+        );
+        for (reg, value) in [
+            (Reg::DIWSTRT, 0x8181),
+            (Reg::DIWSTOP, 0x82C1),
+            (Reg::DDFSTRT, 0x38),
+            (Reg::DDFSTOP, 0x58),
+            (Reg::BPLCON0, 0x1000),
+            (Reg::FMODE, BPL32 | BPAGEM | SPR32 | SPAGEM),
+            (Reg::bitplane_pointer_high(0), 0),
+            (Reg::bitplane_pointer_low(0), 0x3006),
+            (Reg::BPL1MOD, 2),
+            (Reg::sprite_pointer_high(0), 0),
+            (Reg::sprite_pointer_low(0), 0x2000),
+            (Reg::DMACON, SET_CLR | DMAEN | BPLEN | SPREN),
+        ] {
+            write_register(&mut machine, reg, value);
+        }
+
+        // Advance into the middle of active 64-bit bit-plane fetch on line $81
+        // (after sprite 0's image slots and plane 0's first fetch at $3F,
+        // before plane 0's final modulo fetch at $5F).
+        for _ in 0..313 * 228 {
+            slot::step(&mut machine);
+            if (machine.alice.counter.line, machine.alice.counter.clock) == (0x81, 0x45) {
+                break;
+            }
+        }
+        assert_eq!(
+            (machine.alice.counter.line, machine.alice.counter.clock),
+            (0x81, 0x45)
+        );
+        assert_eq!(machine.lisa.sprites.data_a[0], 0x0123_4567_89AB_CDEF);
+        assert_eq!(machine.lisa.sprites.data_b[0], 0xFEDC_BA98_7654_3210);
+        assert_eq!(machine.lisa.shifters.data[0], 0xDDDD_DDDD_DDDD_DDDD);
+        assert_eq!(machine.alice.planes.pointer[0], 0x300E);
+
+        let mut copy = restored(&machine, standard);
+        for _ in 0..300 {
+            let first = slot::step(&mut machine);
+            let second = slot::step(&mut copy);
+            assert_eq!(first, second);
+        }
+        assert_eq!(hashes(&machine), hashes(&copy));
+        assert_eq!(copy.lisa.shifters.data[0], 0x4444_4444_4444_4444);
+        assert_eq!(copy.alice.planes.pointer[0], 0x3010);
+        assert_eq!(copy.alice.sprites.pointer[0], 0x2030);
+    }
 }

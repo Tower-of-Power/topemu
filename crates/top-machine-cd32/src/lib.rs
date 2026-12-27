@@ -124,7 +124,7 @@ pub use top_cd32::pad::Buttons;
 pub use top_cd32::port::{Device, Held, direction};
 pub use top_cd32::{MACHINE_TAG, Standard, firmware};
 
-/// Alice's DMA and interrupt sources and the CPU's IPL input (ADR-0057 §3).
-pub const BEHAVIOUR_EPOCH: u16 = 2;
+/// Epoch of machine behaviour for savestate compatibility (ADR-0057 §3).
+pub const BEHAVIOUR_EPOCH: u16 = 3;
 /// Revision of the order of a step (ADR-0057 §4).
 pub const TIE_REVISION: u16 = 1;

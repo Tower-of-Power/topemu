@@ -69,9 +69,7 @@ use crate::light_pen::LightPen;
 use crate::lisa::{LACE, plane_count};
 use crate::planes::{self, HARDDIS, PlaneDma, VARBEAMEN};
 use crate::regs::{Reg, Revision};
-use crate::slot::{
-    self, Allocator, BPLEN, CopperTurn, DMAEN, Owner, Pattern, Requests, words_per_slot,
-};
+use crate::slot::{self, Allocator, BPLEN, CopperTurn, DMAEN, FetchMode, Owner, Pattern, Requests};
 use crate::sprites::{Line, SpriteDma};
 
 /// The highest bits of a set / clear register write.
@@ -393,21 +391,21 @@ impl Alice {
     }
 
     /// The access of a slot that `plane` (0 to 7) has: its address and the
-    /// number of words.
-    pub fn plane(&mut self, plane: u8, modulo: bool) -> (u32, u8) {
-        let words = words_per_slot(self.fmode);
+    /// active bit-plane fetch mode.
+    pub fn plane(&mut self, plane: u8, modulo: bool) -> (u32, FetchMode) {
+        let mode = FetchMode::bitplanes(self.fmode);
         let register = modulo.then(|| {
             planes::modulo_register(plane, self.fmode, self.window.start, self.counter.line)
         });
-        (self.planes.fetch(plane, words, register), words)
+        (self.planes.fetch(plane, mode, register), mode)
     }
 
     /// The access of a slot that a sprite has: its address, the register that
-    /// gets the data, and the number of words.
-    pub fn sprite(&mut self, sprite: u8, second: bool) -> (u32, Reg, u8) {
-        let words = words_per_slot(self.fmode >> 2);
-        let (address, reg) = self.sprites.fetch(sprite, second, words);
-        (address, reg, words)
+    /// gets the data, and the active sprite fetch mode.
+    pub fn sprite(&mut self, sprite: u8, second: bool) -> (u32, Reg, FetchMode) {
+        let mode = FetchMode::sprites(self.fmode);
+        let (address, reg) = self.sprites.fetch(sprite, second, mode);
+        (address, reg, mode)
     }
 
     /// The Copper's step in this slot, on the bus or not. `read` gives the word
