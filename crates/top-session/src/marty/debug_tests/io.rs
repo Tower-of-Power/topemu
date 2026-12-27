@@ -331,12 +331,13 @@ fn marty_dbg5_interval_overrun_and_irq_zero_clear_only_on_the_guest_read() {
 fn marty_dbg5_dma_preserves_the_base_window_and_terminal_count_during_inspection() {
     let mut code = Vec::new();
     out(&mut code, 0xa0, 2); // 16-bit bus.
-    for (n, high) in (0..).zip([0x80, 0x81, 0xc2, 0xc0]) {
+    // Channel 1 uses the sprite mirror at 8108_0000h. All four words start odd.
+    let addresses = [0x8000_1231_u32, 0x8108_1231, 0xc220_1231, 0xc030_1231];
+    for (n, address) in (0..).zip(addresses) {
         out(&mut code, 0xa1, n);
-        out(&mut code, 0xa4, 0x31);
-        out(&mut code, 0xa5, 0x12);
-        out(&mut code, 0xa6, n << 4);
-        out(&mut code, 0xa7, high);
+        for (port, byte) in (0xa4..).zip(address.to_le_bytes()) {
+            out(&mut code, port, byte);
+        }
         out(&mut code, 0xaa, 1); // Word verify, count zero.
     }
     out(&mut code, 0xa1, 6); // Channel 2, base bank only.
