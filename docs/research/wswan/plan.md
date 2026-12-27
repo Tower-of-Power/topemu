@@ -104,7 +104,7 @@ one group can run in parallel once the group above is merged.
 | 40 | DBG1: debugger extension: registers, ports, tile, map, sprite and palette views | M | 38, gap 2 |
 | 41 | LINK1: link cable on the bench | M | 27, 38, gap 6 |
 | 42 | TEST1: run of the public test programs and general check | M | 35 |
-| 43 | PERF1: cost measurement and the Play decision | S | 35 |
+| 43 | PERF1: [Exact session costs and the Play decision](../../tools/top-bench.md#wonderswan) | S | 35 |
 | 44 | CART6: KARNAK and the Pocket Challenge V2 variant (optional) | M | 35 |
 | 45 | ACC1: research of the infrared, network, sonar and robot accessories (optional) | S | |
 

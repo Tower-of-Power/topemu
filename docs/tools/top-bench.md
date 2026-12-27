@@ -91,6 +91,33 @@ of the measured interval. Use a separate baseline for each workload.
 the field duration in milliseconds (16.69 or 19.94) by the reported
 milliseconds per field to get the multiple of real time.
 
+## WonderSwan
+
+`wswan` runs an original cartridge on the monochrome WonderSwan (ASWAN).
+`wswan-color` runs its packed four-bit counterpart on the WonderSwan Color
+(SPHINX). Neither needs firmware or external media. The V30MZ polls the
+scanline counter and scrolls a tiled background one pixel per field behind
+64 sprites. A wave channel plays a 500 Hz tone with different left and
+right levels.
+
+```sh
+taskset -c 3 target/release/top-bench wswan --warmup 120 --fields 600 --json wswan.json
+taskset -c 3 target/release/top-bench wswan --warmup 120 --fields 600 --compare wswan.json
+taskset -c 3 target/release/top-bench wswan-color --warmup 120 --fields 600 --json wswan-color.json
+taskset -c 3 target/release/top-bench wswan-color --warmup 120 --fields 600 --compare wswan-color.json
+```
+
+Each Exact row measures one pass through the session with 224 × 144 software
+video and 48 kHz stereo PCM. Warm-up includes the first picture, which ends
+after 145 lines. Each subsequent field takes 159 lines, or 162,816 ticks
+at 12,288,000 Hz. The report counts those ticks as work and hashes the
+machine at the last measured cut, outside the timed interval.
+
+Divide the field budget of 13.25 ms by `plain_ms_per_field` for the
+multiple of real time. Divide the row's `host_instructions` by `fields`
+for instructions per field. Use a separate baseline for each cartridge.
+`--wall-only` skips the hardware counters that `--compare` needs.
+
 ## Neo Geo Pocket
 
 `top-bench ngpc` and `top-bench ngp` run the synthetic Pocket fixture on the Color and monochrome boards (ADR-0019). They go through `NgpSession::run_frame` with video and PCM delivery, as the desktop does, and use the same protocol, report layout, `--json`, `--compare` and `--threshold` as the Mega Drive rows. Two things differ. Each pass boots a fresh machine and warms it up, instead of restoring a saved slot, so the plain, instruction-counted and timed passes cover the same interval. The field is the Pocket's: the cut at each entry into line 152, 199 lines of 1,030 ticks at the 12.288 MHz board grid. The report's `vdp_columns` is `0` and `firmware_sha1` is the SHA-1 of the synthetic BIOS image.
