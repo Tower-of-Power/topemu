@@ -278,10 +278,16 @@ fn x32cd_mode1_probe_reads_named_storage_without_changing_the_cut() {
         })
         .unwrap();
     assert!(session.caps().probe);
-    assert_eq!(run(&mut session), RunOutcome::FrameDone);
+    // The cartridge switches from H32 to H40 during startup. Allow the
+    // predicted field boundary to settle, then require a complete capture.
+    let digests = (0..3)
+        .find_map(|_| {
+            assert_eq!(run(&mut session), RunOutcome::FrameDone);
+            session.digests()
+        })
+        .expect("complete Mode 1 field after the H40 switch");
     let hash = session.x32cd_state_hash().unwrap();
     let cut = session.cut();
-    let digests = session.digests().unwrap();
     let probe = session.probe().expect("paired debugger");
     let names = probe.cpus().iter().map(|cpu| cpu.name).collect::<Vec<_>>();
     assert_eq!(
