@@ -86,6 +86,7 @@ fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
             | Mnemonic::Andi
             | Mnemonic::Ori
             | Mnemonic::Eori => 2 + u8::from(size == Size::Long),
+            Mnemonic::MulLong | Mnemonic::DivLong => 2,
             _ => 1,
         });
     }
