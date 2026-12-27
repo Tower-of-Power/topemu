@@ -103,63 +103,63 @@ fn hs_and_fs_timing_over_two_fields() {
 
     // Run two full fields by colour clock to verify steady-state edges too.
     for field in 0..2u32 {
-        let mut hs_falls = 0u32;
-        let mut hs_rises = 0u32;
-        let mut hs_low_clocks = 0u32;
-        let mut fs_falls = Vec::new();
-        let mut fs_rises = Vec::new();
-        let mut fs_low_clocks = 0u32;
+        let mut horiz_sync_falls = 0u32;
+        let mut horiz_sync_rises = 0u32;
+        let mut horiz_sync_low_clocks = 0u32;
+        let mut field_sync_falls = Vec::new();
+        let mut field_sync_rises = Vec::new();
+        let mut field_sync_low_clocks = 0u32;
 
         for _ in 0..CLOCKS_PER_FIELD {
             let out = vdg.step_clock(&mut bus, &BlankCharacterRom);
             if out.hs_fell {
                 assert_eq!(out.clock, CLOCKS_PER_LINE - HSYNC_CLOCKS);
-                hs_falls += 1;
+                horiz_sync_falls += 1;
             }
             if out.hs_rose {
                 assert_eq!(out.clock, 0);
-                hs_rises += 1;
+                horiz_sync_rises += 1;
             }
             if out.signals.hs_low {
                 assert!(out.clock >= CLOCKS_PER_LINE - HSYNC_CLOCKS);
                 assert!(!out.signals.hs_pin());
-                hs_low_clocks += 1;
+                horiz_sync_low_clocks += 1;
             } else {
                 assert!(out.clock < CLOCKS_PER_LINE - HSYNC_CLOCKS);
                 assert!(out.signals.hs_pin());
             }
 
             if out.fs_fell {
-                fs_falls.push((out.line, out.clock));
+                field_sync_falls.push((out.line, out.clock));
             }
             if out.fs_rose {
-                fs_rises.push((out.line, out.clock));
+                field_sync_rises.push((out.line, out.clock));
             }
             if out.signals.fs_low {
-                assert!(out.line >= FS_LOW_START_LINE && out.line < FS_LOW_END_LINE);
+                assert!((FS_LOW_START_LINE..FS_LOW_END_LINE).contains(&out.line));
                 assert!(!out.signals.fs_pin());
-                fs_low_clocks += 1;
+                field_sync_low_clocks += 1;
             } else {
-                assert!(out.line < FS_LOW_START_LINE || out.line >= FS_LOW_END_LINE);
+                assert!(!(FS_LOW_START_LINE..FS_LOW_END_LINE).contains(&out.line));
                 assert!(out.signals.fs_pin());
             }
         }
 
-        assert_eq!(hs_falls, u32::from(LINES_PER_FIELD_U16));
+        assert_eq!(horiz_sync_falls, u32::from(LINES_PER_FIELD_U16));
         let expected_rises = if field == 0 {
             u32::from(LINES_PER_FIELD_U16) - 1
         } else {
             u32::from(LINES_PER_FIELD_U16)
         };
-        assert_eq!(hs_rises, expected_rises);
+        assert_eq!(horiz_sync_rises, expected_rises);
         assert_eq!(
-            hs_low_clocks,
+            horiz_sync_low_clocks,
             u32::from(HSYNC_CLOCKS) * u32::from(LINES_PER_FIELD_U16)
         );
-        assert_eq!(fs_falls, vec![(FS_LOW_START_LINE, 0)]);
-        assert_eq!(fs_rises, vec![(FS_LOW_END_LINE, 0)]);
+        assert_eq!(field_sync_falls, vec![(FS_LOW_START_LINE, 0)]);
+        assert_eq!(field_sync_rises, vec![(FS_LOW_END_LINE, 0)]);
         assert_eq!(
-            fs_low_clocks,
+            field_sync_low_clocks,
             u32::from(FS_LOW_LINES) * u32::from(CLOCKS_PER_LINE)
         );
         assert_eq!((vdg.line(), vdg.dot()), (0, 0));
@@ -243,14 +243,12 @@ fn blanking_and_border_extents_in_all_border_styles() {
             let line_u16 = u16::try_from(line).expect("line fits u16");
             for (dot, &colour) in row.iter().enumerate() {
                 let dot_u16 = u16::try_from(dot).expect("dot fits u16");
-                let in_vblank = line_u16 >= VBLANK_START_LINE;
-                let in_hblank = dot_u16 < VISIBLE_START_DOT || dot_u16 >= VISIBLE_END_DOT;
-                let in_active = line_u16 >= ACTIVE_START_LINE
-                    && line_u16 < ACTIVE_END_LINE
-                    && dot_u16 >= ACTIVE_START_DOT
-                    && dot_u16 < ACTIVE_END_DOT;
+                let vertical_blank = line_u16 >= VBLANK_START_LINE;
+                let horizontal_blank = !(VISIBLE_START_DOT..VISIBLE_END_DOT).contains(&dot_u16);
+                let in_active = (ACTIVE_START_LINE..ACTIVE_END_LINE).contains(&line_u16)
+                    && (ACTIVE_START_DOT..ACTIVE_END_DOT).contains(&dot_u16);
 
-                if in_vblank || in_hblank {
+                if vertical_blank || horizontal_blank {
                     assert_eq!(colour, Colour::Blanking, "blanking at ({line}, {dot})");
                 } else if !in_active {
                     assert_eq!(colour, expected_border, "border at ({line}, {dot})");
@@ -268,16 +266,17 @@ fn fetch_lead_and_counts_for_short_and_long_element_modes() {
     let mut vdg = Mc6847::power_on();
     vdg.set_pins(ModePins::from_mode(Mode::Cg2, false, false));
     let mut fetches = Vec::new();
-    let mut bus = FnBus(|req: FetchRequest| {
-        fetches.push(req);
-        FetchSample::new(0, req.pins)
-    });
-
     let mut fetch_dots_line25 = Vec::new();
-    for _ in 0..(DOTS_PER_LINE * usize::from(ACTIVE_START_LINE + 1)) {
-        let out = vdg.step_dot(&mut bus, &BlankCharacterRom);
-        if out.line == ACTIVE_START_LINE && out.fetched {
-            fetch_dots_line25.push(out.dot);
+    {
+        let mut bus = FnBus(|req: FetchRequest| {
+            fetches.push(req);
+            FetchSample::new(0, req.pins)
+        });
+        for _ in 0..(DOTS_PER_LINE * usize::from(ACTIVE_START_LINE + 1)) {
+            let out = vdg.step_dot(&mut bus, &BlankCharacterRom);
+            if out.line == ACTIVE_START_LINE && out.fetched {
+                fetch_dots_line25.push(out.dot);
+            }
         }
     }
     assert_eq!(fetch_dots_line25.len(), 32);
@@ -296,10 +295,16 @@ fn fetch_lead_and_counts_for_short_and_long_element_modes() {
     vdg.set_pins(ModePins::from_mode(Mode::Cg1, false, false));
     fetches.clear();
     fetch_dots_line25.clear();
-    for _ in 0..(DOTS_PER_LINE * usize::from(ACTIVE_START_LINE + 1)) {
-        let out = vdg.step_dot(&mut bus, &BlankCharacterRom);
-        if out.line == ACTIVE_START_LINE && out.fetched {
-            fetch_dots_line25.push(out.dot);
+    {
+        let mut bus = FnBus(|req: FetchRequest| {
+            fetches.push(req);
+            FetchSample::new(0, req.pins)
+        });
+        for _ in 0..(DOTS_PER_LINE * usize::from(ACTIVE_START_LINE + 1)) {
+            let out = vdg.step_dot(&mut bus, &BlankCharacterRom);
+            if out.line == ACTIVE_START_LINE && out.fetched {
+                fetch_dots_line25.push(out.dot);
+            }
         }
     }
     assert_eq!(fetch_dots_line25.len(), 16);

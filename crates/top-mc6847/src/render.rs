@@ -137,11 +137,12 @@ pub fn decode_dot(
     match pins.mode() {
         Mode::AlphanumericInternal => {
             let col = element_dot & 0x07;
-            let lit = if row_in_cell >= INTERNAL_GLYPH_TOP_OFFSET
-                && row_in_cell < INTERNAL_GLYPH_TOP_OFFSET + 7
-                && col >= INTERNAL_GLYPH_LEFT_OFFSET
-                && col < INTERNAL_GLYPH_LEFT_OFFSET + INTERNAL_GLYPH_WIDTH
-            {
+            let in_glyph_row =
+                (INTERNAL_GLYPH_TOP_OFFSET..INTERNAL_GLYPH_TOP_OFFSET + 7).contains(&row_in_cell);
+            let in_glyph_col = (INTERNAL_GLYPH_LEFT_OFFSET
+                ..INTERNAL_GLYPH_LEFT_OFFSET + INTERNAL_GLYPH_WIDTH)
+                .contains(&col);
+            let lit = if in_glyph_row && in_glyph_col {
                 let glyph_row = row_in_cell - INTERNAL_GLYPH_TOP_OFFSET;
                 let glyph_col = col - INTERNAL_GLYPH_LEFT_OFFSET;
                 let bits = rom.glyph_row(data & 0x3F, glyph_row);

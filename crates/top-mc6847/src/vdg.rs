@@ -343,16 +343,16 @@ impl Mc6847 {
         let cur_line = self.line;
         let cur_dot = self.dot;
 
-        let new_hs_low = is_hs_low_dot(cur_dot);
-        let new_fs_low = is_fs_low_line(cur_line);
-        let new_rp_low = self.rp_pending && new_hs_low && !self.pins.ag();
+        let horiz_sync_low = is_hs_low_dot(cur_dot);
+        let field_sync_low = is_fs_low_line(cur_line);
+        let row_preset_low = self.rp_pending && horiz_sync_low && !self.pins.ag();
 
-        let hs_fell = !self.last_signals.hs_low && new_hs_low;
-        let hs_rose = self.last_signals.hs_low && !new_hs_low;
-        let fs_fell = !self.last_signals.fs_low && new_fs_low;
-        let fs_rose = self.last_signals.fs_low && !new_fs_low;
+        let horiz_sync_fell = !self.last_signals.hs_low && horiz_sync_low;
+        let horiz_sync_rose = self.last_signals.hs_low && !horiz_sync_low;
+        let field_sync_fell = !self.last_signals.fs_low && field_sync_low;
+        let field_sync_rose = self.last_signals.fs_low && !field_sync_low;
 
-        if fs_fell {
+        if field_sync_fell {
             self.row_base = 0;
             self.address_counter = 0;
             self.row_line = 0;
@@ -362,8 +362,8 @@ impl Mc6847 {
 
         let active_line = is_active_line(cur_line);
         let active_dot = is_active_dot(cur_dot);
-        let hblank = is_hblank_dot(cur_dot);
-        let vblank = is_vblank_line(cur_line);
+        let horizontal_blank = is_hblank_dot(cur_dot);
+        let vertical_blank = is_vblank_line(cur_line);
         let active_display = active_line && active_dot;
 
         let mut fetched = false;
@@ -381,7 +381,7 @@ impl Mc6847 {
             let (dot_colour, elem_fetched) = self.eval_active_dot(cur_dot, bus, rom);
             fetched |= elem_fetched;
             dot_colour
-        } else if hblank || vblank {
+        } else if horizontal_blank || vertical_blank {
             Colour::Blanking
         } else {
             self.pins.border_colour()
@@ -392,11 +392,11 @@ impl Mc6847 {
         }
 
         let signals = Signals {
-            hs_low: new_hs_low,
-            fs_low: new_fs_low,
-            rp_low: new_rp_low,
-            hblank,
-            vblank,
+            hs_low: horiz_sync_low,
+            fs_low: field_sync_low,
+            rp_low: row_preset_low,
+            hblank: horizontal_blank,
+            vblank: vertical_blank,
             active_display,
             address_driven: !self.ms_low,
         };
@@ -409,10 +409,10 @@ impl Mc6847 {
             line: cur_line,
             dot: cur_dot,
             signals,
-            hs_fell,
-            hs_rose,
-            fs_fell,
-            fs_rose,
+            hs_fell: horiz_sync_fell,
+            hs_rose: horiz_sync_rose,
+            fs_fell: field_sync_fell,
+            fs_rose: field_sync_rose,
             fetched,
         }
     }
