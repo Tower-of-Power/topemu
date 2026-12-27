@@ -30,6 +30,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | Fairchild Channel F | [No sweep yet](channelf.md) |
 | Magnavox Odyssey (1972) | [Does not apply: no programs](magnavox-odyssey.md) |
 | Apple Pippin | [No sweep yet](pippin.md) |
+| FM Towns Marty | [No sweep yet](marty.md) |
 
 “Runs” means the game ran 2,700 automated fields (~45 s) with a picture and audio.
 It does **not** mean it is fully playable or verified. The sweep uses scripted input;
