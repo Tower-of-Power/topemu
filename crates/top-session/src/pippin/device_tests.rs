@@ -198,6 +198,10 @@ fn pippin_panels_leave_mesh_fifo_and_asserted_interrupt_for_the_guest() {
     byte(&mut words, MESH + 0x20, 0x5a);
     let read = next_pc(&words);
     words.push(0x887e_0000); // lbz r3,0(r30) from FIFO
+    // Ask for six command bytes with the DMA channel still idle.
+    byte(&mut words, MESH, 6);
+    byte(&mut words, MESH + 0x30, 0x83);
+    let request = next_pc(&words);
     let mut session = boot(words);
     session.set_rule(at(read)).unwrap();
     let cut = stop(&mut session).cut;
@@ -216,6 +220,15 @@ fn pippin_panels_leave_mesh_fifo_and_asserted_interrupt_for_the_guest() {
     session.step(STEP).unwrap();
     stop(&mut session);
     assert_eq!(session.system().machine().cpu().reg.gpr[3], 0x5a);
+    session.set_rule(at(request)).unwrap();
+    stop(&mut session);
+    let waiting = session.state_hash().unwrap();
+    let view = panels(&session);
+    assert_eq!(view.scsi.dma_request, Some(PippinDmaDirection::ToDevice));
+    assert_eq!(view.dma[10].transfer, None);
+    assert_eq!(view.interrupts.levels & (1 << 13), 0);
+    assert_eq!(view.interrupts.events, 1 << 13);
+    assert_eq!(session.state_hash().unwrap(), waiting);
 }
 
 #[test]

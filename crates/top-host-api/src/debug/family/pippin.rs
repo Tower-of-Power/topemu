@@ -136,9 +136,11 @@ pub struct PippinAdbTransaction<'a> {
 pub struct PippinCuda<'a> {
     /// VIA registers in RS3..RS0 select order, including IFR and IER.
     pub via: [u8; 16],
-    /// Physical levels on VIA PB5, PB4 and PB3.
+    /// Host TIP level on VIA PB5.
     pub tip: bool,
+    /// Host BYTEACK level on VIA PB4.
     pub byteack: bool,
+    /// Cuda's TREQ output to PB3, independent of the VIA port direction.
     pub treq: bool,
     pub ports: [Option<PippinAdbPort>; 2],
     /// Observation only. Cleared on reset and state restoration.
