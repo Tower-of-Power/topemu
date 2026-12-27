@@ -70,13 +70,24 @@
 //!    that bit. Vector offset is 200 hex plus IRQ times 4 or 16. The debug
 //!    breakpoint uses DEPC and offset 1FC instead. \[1] pp. 20–38, 114.
 //!
+//! 6. Decode the unit before checking access. Disabled coprocessors
+//!    identify themselves in ECR bits 7:6. An enabled absent unit raises
+//!    reserved instruction. Only unit zero uses CRA. CACHE prefetch faults
+//!    are data bus errors even when filling instructions. \[1] pp. 22, 36,
+//!    47, 84–86, \[2] pp. 28, 35, 71, 76.
+//! 7. Bit 14 of EC/BC is ignored. CNZ is valid for T and branches,
+//!    reserved for conditional move and trap. \[1] pp. 82, 94–95.
+//!
 //! # Known unknowns
 //!
 //! No ledger range yet. Q1 in \[3] needs hardware traces of asymmetric
 //! pairs, halfword entry, interrupt sampling, hazards and multiply latency.
 //! Use the selected half for PCE faults, sample IRQ between instructions,
 //! and wrap signed division overflow. Q2 covers aliasing, write-buffer
-//! service and local stores. This slice models fixed translation and
+//! service and local stores. Provisionally suppress uncached prefetch
+//! after access checks and validate ASW addresses before testing the
+//! reservation. Defer buffer toggles until drain succeeds.
+//! This slice models fixed translation and
 //! write-through mode only. No TLB, local stores, optional coprocessors,
 //! speculative prefetch, JTAG or external debug pins. Unsupported opcodes
 //! raise reserved-instruction or unusable-unit exceptions.
@@ -279,7 +290,7 @@ impl Score7 {
             Phase::Access(access) => self.access(bus, access),
             Phase::Fill(fill) => self.refill(bus, fill),
             Phase::Commit(access, value) => self.commit(access, value),
-            Phase::Drain => self.drain(bus),
+            Phase::Drain(_) => self.drain(bus),
         }
     }
 

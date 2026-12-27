@@ -2,14 +2,15 @@
 //! Decode the two payload widths into shared register and transfer operations.
 
 use crate::alu::{T, extend};
-use crate::memory::{Access, Cache, Phase};
+use crate::memory::{Access, AfterDrain, Cache, Phase};
 use crate::{Boundary, Cause, Kind, Request, Score7, Width};
 
 enum Flow {
     Next,
     Jump(u32),
     Data(Access),
-    Drain,
+    Drain(AfterDrain),
+    Unusable(u32),
     Debug,
 }
 
@@ -45,8 +46,13 @@ impl Score7 {
                 self.phase = Phase::Access(access);
                 None
             }
-            Ok(Flow::Drain) => {
-                self.phase = Phase::Drain;
+            Ok(Flow::Unusable(unit)) => {
+                let event = self.raise(Cause::Unusable);
+                self.regs.cr[2] |= unit << 6;
+                Some(event)
+            }
+            Ok(Flow::Drain(action)) => {
+                self.phase = Phase::Drain(action);
                 None
             }
             Ok(Flow::Debug) => {
@@ -139,7 +145,7 @@ impl Score7 {
         match op {
             0 | 5 if matches!(code, 0 | 10) => {}
             1 if !update => return Err(Cause::Syscall),
-            2 if !update => {
+            2 if !update && src & 15 != 14 => {
                 if self.regs.condition(src) {
                     return Err(Cause::Trap);
                 }
@@ -147,11 +153,7 @@ impl Score7 {
             3 if !update => return Ok(self.breakpoint()),
             4 => return Ok(self.branch(src, left, update)),
             6 | 7 if !update => {
-                if op == 7 && !self.atomic {
-                    self.regs.gpr[dst] = 0;
-                } else {
-                    return Ok(Flow::Data(Access::atomic(left, dst, value, op == 7)));
-                }
+                return Ok(Flow::Data(Access::atomic(left, dst, value, op == 7)));
             }
             8..=11 => self.regs.gpr[dst] = self.regs.arithmetic(left, right, op, update),
             12 | 13 if update => self
@@ -186,7 +188,7 @@ impl Score7 {
             40 if !update && src < 3 => self.regs.gpr[dst] = self.regs.sr[src],
             41 if !update && src < 3 => self.regs.sr[src] = left,
             42 if !update => self.regs.test(src),
-            43 if !update => {
+            43 if !update && src & 15 != 14 => {
                 if self.regs.condition(src) {
                     self.regs.gpr[dst] = left;
                 }
@@ -210,8 +212,20 @@ impl Score7 {
     }
 
     fn control(&mut self, function: u32, dst: usize, cr: usize) -> Execution {
+        let unit = (function >> 3) & 3;
+        if unit != 0 {
+            // With CU enabled there is still no coprocessor to accept it.
+            return if self.regs.cr[0] & (1 << (28 + unit)) == 0 {
+                Ok(Flow::Unusable(unit))
+            } else {
+                Err(Cause::Reserved)
+            };
+        }
+        if !matches!(function, 0 | 1 | 0x84 | 0xa4 | 0xc4) {
+            return Err(Cause::Reserved);
+        }
         if self.regs.user() && self.regs.cr[0] & (1 << 28) == 0 {
-            return Err(Cause::Unusable);
+            return Ok(Flow::Unusable(0));
         }
         match function {
             0 => {
@@ -239,11 +253,7 @@ impl Score7 {
                 self.regs.cr[29] &= !(1 << 26);
                 return Ok(Flow::Jump(self.regs.cr[30] & !1));
             }
-            0xc4 => {
-                self.sleeping = true;
-                return Ok(Flow::Drain);
-            }
-            _ if function & 0x18 != 0 => return Err(Cause::Unusable),
+            0xc4 => return Ok(Flow::Drain(AfterDrain::Sleep)),
             _ => return Err(Cause::Reserved),
         }
         Ok(Flow::Next)
@@ -251,7 +261,7 @@ impl Score7 {
 
     fn maintenance(&mut self, op: usize, address: u32) -> Execution {
         if self.regs.user() && self.regs.cr[0] & (1 << 28) == 0 {
-            return Err(Cause::Unusable);
+            return Ok(Flow::Unusable(0));
         }
         match op {
             0 | 1 | 8 | 9 => return Ok(Flow::Data(Access::prefetch(address, op < 8, op & 1 != 0))),
@@ -261,11 +271,8 @@ impl Score7 {
             10 => self.data.invalidate(Request::read(address, Kind::Load)),
             16 => self.instruction = Cache::default(),
             24 => self.data = Cache::default(),
-            26 => return Ok(Flow::Drain),
-            27 => {
-                self.regs.cr[4] ^= 1;
-                return Ok(Flow::Drain);
-            }
+            26 => return Ok(Flow::Drain(AfterDrain::Continue)),
+            27 => return Ok(Flow::Drain(AfterDrain::Toggle)),
             _ => return Err(Cause::Reserved),
         }
         Ok(Flow::Next)

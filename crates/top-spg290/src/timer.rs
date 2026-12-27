@@ -61,6 +61,17 @@ impl Timer {
         self.pin = level;
     }
 
+    pub(super) fn input(&self) -> bool {
+        self.pin
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            pin: self.pin,
+            ..Self::default()
+        };
+    }
+
     pub(super) fn output(&self) -> bool {
         self.out
     }
@@ -69,7 +80,7 @@ impl Timer {
         self.count = self.preload;
         self.out = match self.mode >> 30 {
             2 => self.mode & (1 << 26) != 0,
-            3 => self.mode & (1 << 25) == 0 && self.compare != self.preload,
+            3 => (self.mode & (1 << 25) != 0) ^ (self.compare != self.preload),
             _ => false,
         };
     }

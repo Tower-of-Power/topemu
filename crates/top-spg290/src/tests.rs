@@ -163,3 +163,37 @@ fn csi_edges_latch_separately_and_masked_write_cannot_clear_other_lanes() {
     assert!(!soc.write(TIMER + 2, 0, u32::MAX));
     assert_eq!(soc, before);
 }
+
+#[test]
+fn system_reset_preserves_external_pin_levels_without_retriggering_edges() {
+    let mut soc = Spg290::default();
+    soc.set_inputs(7, 2);
+    soc.capture(0, true);
+    write(&mut soc, CLOCK, 0x47);
+    assert_eq!(soc.tick().reset, Reset::System);
+    assert_eq!(soc.read(GPIO + 0x64), Some(7));
+    assert_eq!(soc.read(GPIO + 0x68), Some(2));
+    write(&mut soc, GPIO + 0x84, 2);
+    write(&mut soc, TIMER + 4, 0x4800_0000);
+    write(&mut soc, TIMER, 0x8800_0000);
+    soc.set_inputs(7, 2);
+    soc.capture(0, true);
+    assert_eq!(soc.vector(), 0);
+    soc.capture(0, false);
+    soc.capture(0, true);
+    assert_eq!(soc.vector(), 56);
+}
+
+#[test]
+fn zero_duty_pwm_starts_at_the_same_level_as_reload() {
+    for (mode, level) in [(0xc000_0000, false), (0xc200_0000, true)] {
+        let mut soc = Spg290::default();
+        write(&mut soc, TIMER + 4, mode);
+        write(&mut soc, TIMER + 8, 0xffff);
+        write(&mut soc, TIMER + 12, 0xffff);
+        write(&mut soc, TIMER, 0x8000_0000);
+        assert_eq!(soc.output(0), Some(level));
+        ticks(&mut soc, 9408);
+        assert_eq!(soc.output(0), Some(level));
+    }
+}

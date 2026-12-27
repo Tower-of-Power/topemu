@@ -224,3 +224,73 @@ fn absent_reset_socket_reports_the_failed_fetch() {
     }
     panic!("reset fetch never completed")
 }
+
+// A CPU reset skips one CPU grid tick while the peripheral phase continues.
+// Cross any intervening peripheral edge before sampling the 108 MHz edge.
+fn cpu_period(board: &mut HyperScan, memory: &mut Memory<'_>) -> Event {
+    for _ in 0..1175 {
+        assert_eq!(board.tick(memory), Event::default());
+    }
+    board.tick(memory)
+}
+
+#[test]
+fn stalled_dma_survives_cpu_reset_and_system_reset_cancels_both_requests() {
+    use top_spg290::{CLOCK, Reset};
+
+    let mut board = HyperScan::default();
+    let mut memory = Memory {
+        ram: &mut [0; 8],
+        parallel: &[0; 4],
+        internal: &[],
+    };
+    assert!(board.soc.write(CLOCK + 16, 6, u32::MAX));
+    let first = store(0, 1, u32::MAX);
+    assert!(board.queue_dma(first));
+    for _ in 0..3 {
+        let event = cpu_period(&mut board, &mut memory);
+        assert_eq!(event.beat, None);
+    }
+    assert_eq!(memory.ram[0], 0);
+    assert!(board.soc.write(CLOCK, 0x27, u32::MAX));
+    assert_eq!(board.tick(&mut memory).reset, Reset::Cpu);
+    assert!(board.soc.write(CLOCK + 16, 7, u32::MAX));
+    let resumed = cpu_period(&mut board, &mut memory);
+    assert_eq!(resumed.beat.unwrap().request, first);
+    assert_eq!(memory.ram[0], 1);
+
+    assert!(board.queue_dma(store(0, 2, u32::MAX)));
+    let _ = cpu_period(&mut board, &mut memory);
+    assert!(board.queue_dma(store(4, 3, u32::MAX)));
+    assert!(board.soc.write(CLOCK, 0x47, u32::MAX));
+    assert_eq!(board.tick(&mut memory).reset, Reset::System);
+    for _ in 0..4 {
+        let event = cpu_period(&mut board, &mut memory);
+        assert!(event.beat.is_none_or(|beat| beat.master == Master::Cpu));
+    }
+    assert_eq!(memory.ram, &[1, 0, 0, 0, 0, 0, 0, 0]);
+}
+
+#[test]
+fn cpu_reset_releases_the_held_fetch_before_a_new_dma_grant() {
+    use top_spg290::{CLOCK, Reset};
+
+    let mut board = HyperScan::default();
+    let mut memory = Memory {
+        ram: &mut [0; 4],
+        parallel: &[0; 4],
+        internal: &[],
+    };
+    for _ in 0..2 {
+        let _ = cpu_period(&mut board, &mut memory);
+    }
+    assert_eq!(board.arbiter.held.unwrap().master, Master::Cpu);
+    assert!(board.soc.write(CLOCK, 0x27, u32::MAX));
+    assert_eq!(board.tick(&mut memory).reset, Reset::Cpu);
+    assert!(board.arbiter.held.is_none());
+    assert!(board.queue_dma(store(0, 42, u32::MAX)));
+    let _ = cpu_period(&mut board, &mut memory);
+    let event = cpu_period(&mut board, &mut memory);
+    assert_eq!(event.beat.unwrap().master, Master::Dma);
+    assert_eq!(memory.ram[0], 42);
+}

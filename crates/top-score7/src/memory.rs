@@ -120,7 +120,7 @@ enum Target {
     Atomic(usize),
     LoadCombine { dst: Option<usize>, shift: u32 },
     StoreCombine(u32),
-    Prefetch { lock: bool },
+    Prefetch { instruction: bool, lock: bool },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -142,10 +142,9 @@ impl Access {
     }
 
     pub(super) fn prefetch(address: u32, instruction: bool, lock: bool) -> Self {
-        let kind = if instruction { Kind::Fetch } else { Kind::Load };
         Self {
-            request: Request::read(address, kind),
-            target: Target::Prefetch { lock },
+            request: Request::read(address, Kind::Load),
+            target: Target::Prefetch { instruction, lock },
             update: None,
             alignment: 0,
         }
@@ -238,6 +237,13 @@ pub(super) struct Fill {
     index: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AfterDrain {
+    Continue,
+    Toggle,
+    Sleep,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Phase {
     #[default]
@@ -245,12 +251,19 @@ pub(super) enum Phase {
     Access(Access),
     Fill(Fill),
     Commit(Access, u32),
-    Drain,
+    Drain(AfterDrain),
 }
 
 impl Score7 {
-    fn cache(&mut self, kind: Kind) -> &mut Cache {
-        if kind == Kind::Fetch {
+    fn cache(&mut self, target: Target) -> &mut Cache {
+        if matches!(
+            target,
+            Target::Fetch
+                | Target::Prefetch {
+                    instruction: true,
+                    ..
+                }
+        ) {
             &mut self.instruction
         } else {
             &mut self.data
@@ -268,6 +281,11 @@ impl Score7 {
 
     pub(super) fn drain(&mut self, bus: &mut impl Bus) -> Option<Boundary> {
         let Some(posted) = self.writes.queue[0] else {
+            match self.phase {
+                Phase::Drain(AfterDrain::Toggle) => self.regs.cr[4] ^= 1,
+                Phase::Drain(AfterDrain::Sleep) => self.sleeping = true,
+                _ => {}
+            }
             return Some(self.advance());
         };
         match bus.transfer(posted.request) {
@@ -295,6 +313,15 @@ impl Score7 {
                 Cause::LoadAddress
             }));
         }
+        if matches!(access.target, Target::Prefetch { .. }) && !req.cached() {
+            return Some(self.advance());
+        }
+        if let Target::Atomic(dst) = access.target {
+            if req.kind == Kind::Store && !self.atomic {
+                self.regs.gpr[dst] = 0;
+                return Some(self.advance());
+            }
+        }
         let buffered = req.kind == Kind::Store
             && req.cached()
             && self.regs.cr[4] & 1 != 0
@@ -311,10 +338,8 @@ impl Score7 {
         if buffered {
             self.writes.push(req, self.site());
             self.phase = Phase::Commit(access, 0);
-        } else if matches!(access.target, Target::Prefetch { .. })
-            || (req.cached() && req.kind != Kind::Store)
-        {
-            let set = self.cache(req.kind).set(req.address);
+        } else if req.cached() && req.kind != Kind::Store {
+            let set = self.cache(access.target).set(req.address);
             if !matches!(access.target, Target::Prefetch { .. }) {
                 if let Some(&mut value) = set.hit(req.physical()) {
                     self.phase = Phase::Commit(access, value);
@@ -346,10 +371,12 @@ impl Score7 {
                 fill.words[fill.index as usize] = word;
                 fill.index += 1;
                 if fill.index == 4 {
-                    let lock = matches!(fill.access.target, Target::Prefetch { lock: true });
-                    self.cache(req.kind)
-                        .set(req.address)
-                        .install(req.physical(), fill.words, lock);
+                    let lock = matches!(fill.access.target, Target::Prefetch { lock: true, .. });
+                    self.cache(fill.access.target).set(req.address).install(
+                        req.physical(),
+                        fill.words,
+                        lock,
+                    );
                     let value = fill.words[(req.address as usize >> 2) & 3];
                     self.phase = Phase::Commit(fill.access, value);
                 } else {

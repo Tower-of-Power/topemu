@@ -688,3 +688,141 @@ fn atomic_pair_consumes_reservation() {
     retire(&mut cpu, &mut bus, Width::Long);
     assert_eq!((cpu.regs.gpr[4], bus.stores), (0, 1));
 }
+
+#[test]
+fn unusable_unit_identifies_control_or_coprocessor_before_cra() {
+    for mode in [0, 2, 0x1000_0002] {
+        for unit in 0..=3 {
+            let mut cpu = Score7::default();
+            let mut bus = Ram::default();
+            cpu.regs.pc = 0;
+            cpu.regs.cr[0] = mode;
+            bus.words[0] = long(0x0c10_0001 | (unit << 3));
+            if unit == 0 && mode != 2 {
+                retire(&mut cpu, &mut bus, Width::Long);
+                assert_eq!(cpu.regs.gpr[1], mode);
+            } else {
+                exception(step(&mut cpu, &mut bus), Cause::Unusable);
+                assert_eq!(cpu.regs.cr[2], (unit << 6) | 8);
+                assert_eq!(cpu.regs.gpr[1], 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn reserved_control_or_enabled_absent_unit_has_no_usable_target() {
+    for (mode, code) in [(2, 0x0c00_0002), (0x4000_0002, 0x0c00_0014)] {
+        let mut cpu = Score7::default();
+        let mut bus = Ram::default();
+        cpu.regs.pc = 0;
+        cpu.regs.cr[0] = mode;
+        bus.words[0] = long(code);
+        exception(step(&mut cpu, &mut bus), Cause::Reserved);
+        assert_eq!(cpu.regs.cr[2], 9);
+    }
+}
+
+#[test]
+fn condition_ignores_bit_four_but_cnz_is_reserved_for_move_and_trap() {
+    let mut cpu = Score7::default();
+    run(&mut cpu, reg(0, 0, 31, 0x54)); // TSET with bit 14 set
+    assert_eq!(cpu.regs.cr[1], 16);
+    for function in [4, 0x56] {
+        let mut bus = Ram::default();
+        cpu.reset();
+        bus.words[0] = reg(0, 0, 14, function);
+        exception(step(&mut cpu, &mut bus), Cause::Reserved);
+    }
+}
+
+#[test]
+fn prefetch_of_uncached_io_has_no_bus_effect_but_checks_protection() {
+    for op in [0, 1, 8, 9] {
+        let mut cpu = Score7::default();
+        let mut bus = Ram::default();
+        cpu.regs.gpr[1] = 0x8816_0000;
+        bus.words[0] = long(0x3000_8000 | (op << 20));
+        retire(&mut cpu, &mut bus, Width::Long);
+        assert_eq!(bus.reads, 1);
+        assert_eq!(cpu.instruction, super::Cache::default());
+        assert_eq!(cpu.data, super::Cache::default());
+        cpu.regs.pc = 0;
+        cpu.regs.cr[0] = 0x1000_0002;
+        exception(step(&mut cpu, &mut bus), Cause::LoadAddress);
+        assert_eq!(cpu.regs.cr[6], 0x8816_0000);
+        assert_eq!(bus.reads, 5); // four beats of user instruction fetch
+    }
+}
+
+#[test]
+fn both_cache_prefetches_report_data_errors_at_the_cache_instruction() {
+    for op in [0, 1, 8, 9] {
+        let mut cpu = Score7::default();
+        let mut bus = Ram {
+            reject: Some(0x88),
+            ..Ram::default()
+        };
+        cpu.regs.gpr[1] = 0xa000_0084;
+        bus.words[0] = long(0x3000_8000 | (op << 20));
+        let event = step(&mut cpu, &mut bus);
+        assert!(matches!(
+            event,
+            Boundary::Exception {
+                cause: Cause::DataBus,
+                beat: Some(Request {
+                    kind: Kind::Load,
+                    address: 0xa000_0088,
+                    ..
+                }),
+                posted: None,
+                ..
+            }
+        ));
+        assert_eq!(cpu.regs.cr[5], RESET);
+        assert_eq!(cpu.instruction, super::Cache::default());
+        assert_eq!(cpu.data, super::Cache::default());
+    }
+}
+
+#[test]
+fn instruction_prefetch_installs_only_in_instruction_cache() {
+    let mut cpu = Score7::default();
+    let mut bus = Ram::default();
+    cpu.regs.gpr[1] = 0xa000_0080;
+    bus.words[0] = long(0x3000_8000);
+    bus.words[32] = 0x5207;
+    retire(&mut cpu, &mut bus, Width::Long);
+    assert_eq!(cpu.data, super::Cache::default());
+    bus.words[32] = 0x5209;
+    cpu.regs.pc = 0xa000_0080;
+    retire(&mut cpu, &mut bus, Width::Compact);
+    assert_eq!((bus.reads, cpu.regs.gpr[2]), (5, 7));
+}
+
+#[test]
+fn rejected_posted_store_does_not_toggle_buffer_enable() {
+    let mut cpu = Score7::default();
+    let mut bus = Ram {
+        reject: Some(128),
+        ..Ram::default()
+    };
+    cpu.regs.gpr[1] = 0xa000_0080;
+    bus.words[..3].copy_from_slice(&[long(0x31b0_0000), long(0x2820_8000), long(0x31b0_0000)]);
+    retire(&mut cpu, &mut bus, Width::Long);
+    retire(&mut cpu, &mut bus, Width::Long);
+    exception(step(&mut cpu, &mut bus), Cause::DataBus);
+    assert_eq!(cpu.regs.cr[4] & 1, 1);
+    assert_eq!(bus.stores, 0);
+}
+
+#[test]
+fn unreserved_atomic_store_still_checks_the_address() {
+    let mut cpu = Score7::default();
+    let mut bus = Ram::default();
+    cpu.regs.gpr[1] = 0x8000_0081;
+    cpu.regs.gpr[4] = 42;
+    bus.words[0] = reg(4, 1, 0, 14);
+    exception(step(&mut cpu, &mut bus), Cause::StoreAddress);
+    assert_eq!((cpu.regs.gpr[4], bus.stores), (42, 0));
+}

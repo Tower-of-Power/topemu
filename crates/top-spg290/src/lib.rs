@@ -292,8 +292,14 @@ impl Spg290 {
             if reset == Reset::System {
                 let status = self.clocks[0xe8 / 4];
                 let external = self.interrupts.external;
+                let inputs = (self.pins.tft_input, self.pins.input);
+                let capture = self.timers.map(|timer| timer.input());
                 *self = Self::default();
                 self.interrupts.external = external;
+                (self.pins.tft_input, self.pins.input) = inputs;
+                for (timer, level) in self.timers.iter_mut().zip(capture) {
+                    timer.capture(level, false);
+                }
                 self.clocks[0xe8 / 4] = status;
             }
             return Edges {
@@ -439,7 +445,7 @@ impl Spg290 {
                     if offset == 0x84 {
                         self.watchdog = Watchdog::default();
                     } else {
-                        self.timers[(offset as usize - 0x6c) / 4] = Timer::default();
+                        self.timers[(offset as usize - 0x6c) / 4].reset();
                     }
                 }
                 value & 3
