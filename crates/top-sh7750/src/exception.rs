@@ -507,7 +507,7 @@ const fn build_exception_index() -> [usize; EXCEPTION_COUNT] {
         let slot = entry.exception as usize;
         assert!(!seen[slot], "duplicate Exception in EXCEPTION_TABLE");
         assert!(
-            entry.code & 0x1F == 0 && entry.code <= 0xFFE,
+            entry.code.trailing_zeros() >= 5 && entry.code <= 0xFFE,
             "EXPEVT code must be a 12-bit multiple of 0x20"
         );
         if i > 0 {
@@ -905,7 +905,7 @@ const fn build_interrupt_index() -> [usize; INTERRUPT_COUNT] {
         let slot = entry.interrupt as usize;
         assert!(!seen[slot], "duplicate Interrupt in INTERRUPT_TABLE");
         assert!(
-            entry.code & 0x1F == 0 && entry.code <= 0xFFE,
+            entry.code.trailing_zeros() >= 5 && entry.code <= 0xFFE,
             "INTEVT code must be a 12-bit multiple of 0x20"
         );
         if i > 0 {

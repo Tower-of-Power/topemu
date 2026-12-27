@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use top_sh7750::Confidence;
 use top_sh7750::exception::{
-    self, CauseRegister, EXCEPTION_TABLE, Exception, INTERRUPT_TABLE, IRL_ENCODED_TABLE,
-    IRL_SEPARATE_TABLE, Interrupt, IprRegister, IrqPriority, Maskability, Semantics, Vector,
+    self, CauseRegister, EXCEPTION_TABLE, Exception, ExceptionEntry, INTERRUPT_TABLE,
+    IRL_ENCODED_TABLE, IRL_SEPARATE_TABLE, Interrupt, IprRegister, IrlEntry, IrqPriority,
+    Maskability, Semantics, Vector,
 };
 use top_sh7750::intc::{Intc, Request};
 use top_sh7750::peripherals::intc::{ICR, ICR_IRLM, IPRA, IPRB, IPRC};
@@ -69,6 +70,51 @@ const ALL_INTERRUPTS: [Interrupt; 26] = [
     Interrupt::ScifTxi,
 ];
 
+fn check_exception_row(row: &ExceptionEntry) {
+    assert_eq!(row.exception.info(), row);
+    assert_eq!(row.exception.code(), row.code);
+    assert_eq!(row.exception.vector(), row.vector);
+    assert_eq!(row.exception.priority(), (row.level, row.order));
+    assert_eq!(row.exception.semantics(), row.semantics);
+    assert_eq!(row.exception.maskability(), row.maskability);
+    assert_eq!(
+        row.exception.completion(),
+        row.semantics == Semantics::Completion
+    );
+    assert_eq!(row.exception.is_reset(), row.semantics == Semantics::Reset);
+    assert_eq!(row.register, CauseRegister::Expevt);
+    assert!(row.code.trailing_zeros() >= 5, "{:?}", row.exception);
+    assert!(row.code <= 0xFFE, "{:?}", row.exception);
+    assert_eq!(row.confidence, Confidence::Official);
+    assert!(!row.source.is_empty());
+
+    if row.level == 1 {
+        assert_eq!(row.vector, Vector::Reset, "{:?}", row.exception);
+        assert_eq!(row.semantics, Semantics::Reset, "{:?}", row.exception);
+        assert_eq!(
+            row.maskability,
+            Maskability::Unmaskable,
+            "{:?}",
+            row.exception
+        );
+        assert!(!row.dbr_redirect, "{:?}", row.exception);
+    } else {
+        assert_eq!(row.level, 2, "{:?}", row.exception);
+        assert!(
+            matches!(row.vector, Vector::General | Vector::TlbMiss),
+            "{:?}",
+            row.exception
+        );
+        assert_ne!(row.semantics, Semantics::Reset, "{:?}", row.exception);
+        let expected_mask = if row.dbr_redirect {
+            Maskability::MaskedByBl
+        } else {
+            Maskability::ResetOnBl
+        };
+        assert_eq!(row.maskability, expected_mask, "{:?}", row.exception);
+    }
+}
+
 #[test]
 fn exception_table_completeness_uniqueness_and_priority_order() {
     assert_eq!(EXCEPTION_TABLE.len(), ALL_EXCEPTIONS.len());
@@ -83,23 +129,7 @@ fn exception_table_completeness_uniqueness_and_priority_order() {
             "duplicate exception {:?}",
             row.exception
         );
-        assert_eq!(row.exception.info(), row);
-        assert_eq!(row.exception.code(), row.code);
-        assert_eq!(row.exception.vector(), row.vector);
-        assert_eq!(row.exception.priority(), (row.level, row.order));
-        assert_eq!(row.exception.semantics(), row.semantics);
-        assert_eq!(row.exception.maskability(), row.maskability);
-        assert_eq!(
-            row.exception.completion(),
-            row.semantics == Semantics::Completion
-        );
-        assert_eq!(row.exception.is_reset(), row.semantics == Semantics::Reset);
-        assert_eq!(row.register, CauseRegister::Expevt);
-        assert_eq!(row.code & 0x1F, 0, "{:?}", row.exception);
-        assert!(row.code <= 0xFFE, "{:?}", row.exception);
-        assert_eq!(row.confidence, Confidence::Official);
-        assert!(!row.source.is_empty());
-
+        check_exception_row(row);
         if i > 0 {
             let prev = &EXCEPTION_TABLE[i - 1];
             assert!(
@@ -109,47 +139,14 @@ fn exception_table_completeness_uniqueness_and_priority_order() {
                 row.exception
             );
         }
-
-        if row.level == 1 {
-            assert_eq!(row.vector, Vector::Reset, "{:?}", row.exception);
-            assert_eq!(row.semantics, Semantics::Reset, "{:?}", row.exception);
-            assert_eq!(
-                row.maskability,
-                Maskability::Unmaskable,
-                "{:?}",
-                row.exception
-            );
-            assert!(!row.dbr_redirect, "{:?}", row.exception);
-        } else {
-            assert_eq!(row.level, 2, "{:?}", row.exception);
-            assert!(
-                matches!(row.vector, Vector::General | Vector::TlbMiss),
-                "{:?}",
-                row.exception
-            );
-            assert_ne!(row.semantics, Semantics::Reset, "{:?}", row.exception);
-            if row.dbr_redirect {
-                assert_eq!(
-                    row.maskability,
-                    Maskability::MaskedByBl,
-                    "{:?}",
-                    row.exception
-                );
-                dbr_redirects.push(row.exception);
-            } else {
-                assert_eq!(
-                    row.maskability,
-                    Maskability::ResetOnBl,
-                    "{:?}",
-                    row.exception
-                );
-            }
-            if row.semantics == Semantics::Completion {
-                completions.push(row.exception);
-            }
-            if (row.level, row.order) == (2, 4) {
-                decode_stage_2_4.push(row.exception);
-            }
+        if row.dbr_redirect {
+            dbr_redirects.push(row.exception);
+        }
+        if row.semantics == Semantics::Completion {
+            completions.push(row.exception);
+        }
+        if (row.level, row.order) == (2, 4) {
+            decode_stage_2_4.push(row.exception);
         }
     }
 
@@ -199,7 +196,7 @@ fn interrupt_table_completeness_uniqueness_and_tie_order() {
         assert_eq!(row.register, CauseRegister::Intevt);
         assert_eq!(row.vector, Vector::Interrupt);
         assert_eq!(row.semantics, Semantics::Completion);
-        assert_eq!(row.code & 0x1F, 0, "{:?}", row.interrupt);
+        assert!(row.code.trailing_zeros() >= 5, "{:?}", row.interrupt);
         assert!(row.code <= 0xFFE, "{:?}", row.interrupt);
         assert_eq!(row.confidence, Confidence::Official);
         assert!(!row.source.is_empty());
@@ -379,6 +376,25 @@ fn tsv_interrupt_name(interrupt: Interrupt) -> &'static str {
     }
 }
 
+fn irl_tsv_row(name: &str, row: &IrlEntry) -> Vec<String> {
+    vec![
+        name.to_string(),
+        "interrupt".to_string(),
+        row.level.to_string(),
+        "-".to_string(),
+        format_register(row.register).to_string(),
+        format!("0x{:03X}", row.code),
+        format_target(row.vector, false).to_string(),
+        row.irq_priority.to_string(),
+        row.tie_rank.to_string(),
+        format_semantics(row.semantics).to_string(),
+        format_maskability(row.maskability).to_string(),
+        row.source.to_string(),
+        format_confidence(row.confidence).to_string(),
+        format_confidence(row.tie_confidence).to_string(),
+    ]
+}
+
 fn expected_tsv_rows() -> BTreeMap<String, Vec<String>> {
     let mut expected = BTreeMap::new();
     for row in EXCEPTION_TABLE {
@@ -432,42 +448,12 @@ fn expected_tsv_rows() -> BTreeMap<String, Vec<String>> {
     }
     for row in IRL_ENCODED_TABLE {
         let name = format!("IRL={:X}", row.index);
-        let fields = vec![
-            name.clone(),
-            "interrupt".to_string(),
-            row.level.to_string(),
-            "-".to_string(),
-            format_register(row.register).to_string(),
-            format!("0x{:03X}", row.code),
-            format_target(row.vector, false).to_string(),
-            row.irq_priority.to_string(),
-            row.tie_rank.to_string(),
-            format_semantics(row.semantics).to_string(),
-            format_maskability(row.maskability).to_string(),
-            row.source.to_string(),
-            format_confidence(row.confidence).to_string(),
-            format_confidence(row.tie_confidence).to_string(),
-        ];
+        let fields = irl_tsv_row(&name, row);
         assert!(expected.insert(name, fields).is_none());
     }
     for row in IRL_SEPARATE_TABLE {
         let name = format!("IRL{}", row.index);
-        let fields = vec![
-            name.clone(),
-            "interrupt".to_string(),
-            row.level.to_string(),
-            "-".to_string(),
-            format_register(row.register).to_string(),
-            format!("0x{:03X}", row.code),
-            format_target(row.vector, false).to_string(),
-            row.irq_priority.to_string(),
-            row.tie_rank.to_string(),
-            format_semantics(row.semantics).to_string(),
-            format_maskability(row.maskability).to_string(),
-            row.source.to_string(),
-            format_confidence(row.confidence).to_string(),
-            format_confidence(row.tie_confidence).to_string(),
-        ];
+        let fields = irl_tsv_row(&name, row);
         assert!(expected.insert(name, fields).is_none());
     }
     expected
