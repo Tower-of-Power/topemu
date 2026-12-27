@@ -658,7 +658,11 @@ impl MdCdMedia {
         })?;
         let disc = top_content::stream_disc(cue, options, streaming)
             .map_err(|error| io::Error::other(format!("Disc import failed: {error}")))?;
-        refuse_incompatible_disc(&disc)?;
+        // Mode 1 boots the cartridge. As in open_paired_disc, a CD-DA
+        // soundtrack can accompany a program for another system.
+        if !disc.has_cd_audio() {
+            refuse_incompatible_disc(&disc)?;
+        }
         check(&disc)?;
         let (toc, manifest) = disc.into_parts();
         Ok(Self {

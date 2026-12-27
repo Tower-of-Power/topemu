@@ -481,6 +481,53 @@ fn open() -> Server {
 }
 
 #[test]
+fn mode1_pairing_reaches_the_host_and_a_mismatch_keeps_the_active_session() {
+    // The host owns disc import. MCP must carry the serialized pairing intact
+    // and surface a failed re-open without replacing the mounted session.
+    struct PairedHost {
+        pairing: String,
+        mounted: bool,
+    }
+
+    impl Opener for PairedHost {
+        fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+            assert_eq!(request.system.as_deref(), Some("32xcd"));
+            assert_eq!(request.path, std::path::Path::new("cart.32x"));
+            assert_eq!(request.options["x32cd_mode1_v1"], self.pairing);
+            if self.mounted {
+                return Err(ToolError::new(
+                    "IdentityMismatch: The disc content has changed.",
+                ));
+            }
+            self.mounted = true;
+            Ok(Box::new(Fake::new()))
+        }
+    }
+
+    let pairing = json!({
+        "cartridge": "cart.32x", "member": null,
+        "discs": [
+            {"path": "mixed.cue", "fingerprint": vec![1; 32]},
+            {"path": "audio.cue", "fingerprint": vec![2; 32]},
+        ],
+    })
+    .to_string();
+    let args = json!({
+        "path": "cart.32x", "system": "32xcd", "options": {"x32cd_mode1_v1": pairing},
+    });
+    let mut server = Server::new(Box::new(PairedHost {
+        pairing,
+        mounted: false,
+    }));
+    let opened = call(&mut server, "session.open", args.clone()).unwrap();
+    let error = call(&mut server, "session.load_rom", args).unwrap_err();
+    assert!(error.contains("IdentityMismatch"));
+    let sessions = call(&mut server, "session.list", json!({})).unwrap();
+    assert_eq!(sessions["count"], 1);
+    assert_eq!(sessions["active"], opened["session"]);
+}
+
+#[test]
 fn a_client_can_connect_and_list_the_tools() {
     let mut server = Server::new(Box::new(FakeOpener));
     let input = concat!(
