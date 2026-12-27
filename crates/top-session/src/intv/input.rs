@@ -16,25 +16,29 @@
 //! | `AtariKeypad` | keypad, with Clear for `*` and Enter for `#` |
 //!
 //! Which bottom button is which contact is U-4307. Port 0 is the left hand
-//! controller. Ports 2 and 3 repeat that order on the ECS.
+//! controller. Ports 2 and 3 repeat that order on the ECS. A keyboard
+//! chosen on port 2 takes both sockets. It receives one `Keys` set on
+//! port 2. Selecting a hand controller restores the pair.
 //!
 //! The disc is a ring of contacts and not a stick: the console sees a direction
 //! and no distance. Every position away from the centre therefore presses it.
 //! The dead zone is the host's, which sends the exact centre inside it.
 
-use alloc::vec::Vec;
-
-use top_core::intv::{Action, Contacts, IntellivisionExt, Key};
+use top_core::intv::{Action, Contacts, EcsInput, IntellivisionExt, Key};
 use top_host_api::{
     ControlError, DeviceControls, DeviceInput, DevicePath, EventError, PortDevice, PortSet, Time,
     controls::{Axis, ControlKind, ControlSpec, Hint, Rest, admit_device},
     keys::{DeviceKeys, KeySet, admit_keys},
 };
 
-use super::{IntvSession, KEYS, keys::held_set};
+use super::{COMPUTER_KEYS, IntvSession, KEYS, MUSIC_KEYS, keys::held_set};
 
 /// The hand controller, on either sound chip.
 pub const INTV_HAND: u32 = 1;
+/// ECS Computer Keyboard.
+pub const INTV_COMPUTER: u32 = 3;
+/// ECS Music Synthesizer, a keyboard subclass.
+pub const INTV_MUSIC: u32 = 0x103;
 
 /// The end of each disc axis. The centre is 0.
 const TILT: i32 = 127;
@@ -96,12 +100,16 @@ const KEY_ROWS: [[Key; 3]; 4] = [
     [Key::Clear, Key::Zero, Key::Enter],
 ];
 
-pub(super) fn devices() -> Vec<PortDevice> {
-    [PortDevice {
-        id: INTV_HAND,
-        label: "Hand Controller".into(),
-    }]
-    .into()
+pub(super) fn devices() -> [PortDevice; 3] {
+    [
+        (INTV_HAND, "Hand Controller"),
+        (INTV_COMPUTER, "ECS Computer Keyboard"),
+        (INTV_MUSIC, "ECS Music Synthesizer"),
+    ]
+    .map(|(id, label)| PortDevice {
+        id,
+        label: label.into(),
+    })
 }
 
 /// The disc direction nearest to a position, `y` downwards.
@@ -197,6 +205,12 @@ impl IntvSession {
         down: &KeySet,
     ) -> Result<(), EventError> {
         admit_keys(self, self.cut(), at, path, down)?;
+        if matches!(self.device(path.port), Some(INTV_COMPUTER | INTV_MUSIC)) {
+            return self
+                .system
+                .intv_set_ecs_keys(down.0[0])
+                .map_err(|_| EventError::Refused);
+        }
         let index = hand(path).ok_or(EventError::Unsupported)?;
         let mut contacts = self.held(index).ok_or(EventError::Unsupported)?;
         for key in KEY_ROWS.into_iter().flatten() {
@@ -240,23 +254,38 @@ impl IntvSession {
 
 impl PortSet for IntvSession {
     fn devices(&self, port: u32) -> &[PortDevice] {
-        if self.device(port).is_some() {
-            &self.devices
-        } else {
-            &[]
+        match port {
+            0 | 1 => &self.devices[..1],
+            2 if self.system.machine().board().profile().ecs => &self.devices,
+            3 if self.system.machine().board().profile().ecs => &self.devices[..1],
+            _ => &[],
         }
     }
 
     fn device(&self, port: u32) -> Option<u32> {
+        if port == 2 {
+            return Some(match self.system.machine().board().ecs_input()?.0 {
+                EcsInput::Controllers => INTV_HAND,
+                EcsInput::Computer => INTV_COMPUTER,
+                EcsInput::Music => INTV_MUSIC,
+            });
+        }
         self.held(port as usize).map(|_| INTV_HAND)
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
         if self.device(port) == Some(device) {
-            Ok(())
-        } else {
-            Err(ControlError::Invalid)
+            return Ok(());
         }
+        let input = match (port, device) {
+            (2 | 3, INTV_HAND) => EcsInput::Controllers,
+            (2, INTV_COMPUTER) => EcsInput::Computer,
+            (2, INTV_MUSIC) => EcsInput::Music,
+            _ => return Err(ControlError::Invalid),
+        };
+        self.system
+            .intv_connect_ecs(input)
+            .map_err(|_| ControlError::Invalid)
     }
 
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
@@ -268,10 +297,24 @@ impl PortSet for IntvSession {
     }
 
     fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
-        self.held(hand(path)?).map(|_| &KEYS)
+        if path != DevicePath::port(path.port) {
+            return None;
+        }
+        match self.device(path.port)? {
+            INTV_HAND => Some(&KEYS),
+            INTV_COMPUTER => Some(&COMPUTER_KEYS),
+            INTV_MUSIC => Some(&MUSIC_KEYS),
+            _ => None,
+        }
     }
 
     fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+        if path == DevicePath::port(2) {
+            let (input, keys) = self.system.machine().board().ecs_input()?;
+            if input != EcsInput::Controllers {
+                return Some(KeySet([keys, 0, 0, 0]));
+            }
+        }
         Some(held_set(self.held(hand(path)?)?.keys))
     }
 }

@@ -511,6 +511,45 @@ fn intellivoice_speaks_and_continues_identically_across_cuts() {
 }
 
 #[test]
+fn ecs_keyboard_contacts_restore_at_a_positional_cut() {
+    use top_state::Form;
+
+    let mut system = power_on(ram_cartridge());
+    assert!(system.intv_connect_ecs(EcsInput::Computer).is_err());
+    assert!(system.intv_set_ecs_keys(0).is_err());
+    let mut fw = firmware();
+    fw.ecs_rom = Some(vec![0; crate::ECS_ROM_WORDS].into());
+    let profile = BoardProfile {
+        ecs: true,
+        ..PROFILE
+    };
+    let mut fitted = Intellivision::power_on(profile, fw, None, NonZeroU64::MIN).unwrap();
+    assert!(fitted.intv_set_ecs_keys(1).is_err());
+    fitted.intv_connect_ecs(EcsInput::Computer).unwrap();
+    assert!(fitted.intv_set_controller(2, Contacts::RELEASED).is_err());
+    let keys = (1 << 55) | (1 << 4);
+    fitted.intv_set_ecs_keys(keys).unwrap();
+    let before = hash(&mut fitted);
+    assert!(fitted.intv_set_ecs_keys(1 << 7).is_err());
+    assert_eq!(hash(&mut fitted), before);
+
+    let mut wire = vec![0; top_state::size_bound(fitted.state())];
+    let mut scratch = fitted.state_scratch();
+    top_state::encode(fitted.state(), Form::Positional, &mut wire, &mut scratch).unwrap();
+    fitted.intv_connect_ecs(EcsInput::Music).unwrap();
+    assert!(fitted.intv_set_ecs_keys(keys).is_err());
+    fitted
+        .access(&owner::KEY)
+        .replace_state(|state| top_state::decode(state, Form::Positional, &wire, &mut scratch))
+        .unwrap();
+    assert_eq!(
+        fitted.machine().board().ecs_input(),
+        Some((EcsInput::Computer, keys))
+    );
+    assert_eq!(hash(&mut fitted), before);
+}
+
+#[test]
 fn ecs_ram_pages_and_psg_survive_both_codecs_alongside_speech() {
     use top_state::Form;
 

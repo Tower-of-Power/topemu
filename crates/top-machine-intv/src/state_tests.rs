@@ -573,6 +573,19 @@ fn ecs_instances_and_validation_with_all_slot_units() {
     refused(&machine, |s| {
         s.ecs.as_mut().unwrap().unit.controllers[1].disc = 17;
     });
+    refused(&machine, |s| s.ecs.as_mut().unwrap().unit.keys = 1);
+    for (input, invalid) in [(crate::EcsInput::Computer, 7), (crate::EcsInput::Music, 49)] {
+        refused(&machine, |s| {
+            let unit = &mut s.ecs.as_mut().unwrap().unit;
+            unit.input = input;
+            unit.keys = 1 << invalid;
+        });
+        refused(&machine, |s| {
+            let unit = &mut s.ecs.as_mut().unwrap().unit;
+            unit.input = input;
+            unit.controllers[0].keys = 1;
+        });
+    }
     refused(&machine, |s| s.ecs.as_mut().unwrap().sound.variant = 0);
     refused(&machine, |s| s.ecs.as_mut().unwrap().sound.prescaler ^= 2);
     refused(&launch(PROFILE, None, 0), |s| {

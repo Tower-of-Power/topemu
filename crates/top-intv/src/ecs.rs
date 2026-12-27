@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Entertainment Computer System (ECS) on the cartridge bus, with hand
-//! controllers in the two sockets. Keyboards are a separate device (H4).
+//! controllers or one of the two [keyboards](keyboard) in the sockets.
 //!
 //! # Register and memory map
 //!
@@ -29,10 +29,10 @@
 //!    same address order as the console chip (consensus \[1]\[3]). Use the
 //!    AY-3-8914 digital model for both (U-4303). Their six channels share
 //!    equal weight in the mono mix before adding speech (U-4316).
-//! 4. **Ports.** Each port reads a separate active-low controller as input
-//!    and its own latch as output (consensus \[1]\[3]). The host orders
-//!    them left then right, as on the console. The physical sides and
-//!    high lines remain unmeasured.
+//! 4. **Ports.** In controller mode each port reads a separate active-low
+//!    controller as input and its own latch as output (consensus \[1]\[3]).
+//!    The host orders them left then right, as on the console. The
+//!    physical sides and high lines remain unmeasured.
 //!
 //! # Known unknowns
 //!
@@ -54,6 +54,9 @@ use top_state::Pod;
 
 use crate::{cartridge::page_select, controller::Contacts};
 
+pub mod keyboard;
+pub use keyboard::EcsInput;
+
 /// Words in one paged ROM.
 pub const PAGE_WORDS: usize = 0x1000;
 /// Word addresses in image order.
@@ -73,19 +76,26 @@ pub enum Region {
     Rom(usize),
 }
 
-/// ECS latches and the contacts in its two controller sockets.
+/// ECS latches and the contacts in its two shared sockets.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Ecs {
     #[id(1)]
     pub pages: [u8; 3],
     #[id(2)]
     pub controllers: [Contacts; 2],
+    #[id(3)]
+    pub input: EcsInput,
+    /// One bit per physical key, in matrix order.
+    #[id(4)]
+    pub keys: u64,
 }
 
 impl Ecs {
     pub const COLD: Self = Self {
         pages: [0; 3],
         controllers: [Contacts::RELEASED; 2],
+        input: EcsInput::Controllers,
+        keys: 0,
     };
 
     /// Only the page latches see the reset line.
@@ -96,7 +106,21 @@ impl Ecs {
     /// Whether this state can be reached through page writes and contacts.
     #[must_use]
     pub fn is_valid(&self) -> bool {
-        self.pages.iter().all(|&page| page < 16) && self.controllers.iter().all(Contacts::is_valid)
+        self.pages.iter().all(|&page| page < 16)
+            && self.keys & !self.input.key_mask() == 0
+            && match self.input {
+                EcsInput::Controllers => self.controllers.iter().all(Contacts::is_valid),
+                _ => self.controllers == Self::COLD.controllers,
+            }
+    }
+
+    /// Changing plugs releases every contact on the old device.
+    pub fn connect(&mut self, input: EcsInput) {
+        if self.input != input {
+            self.controllers = Self::COLD.controllers;
+            self.keys = 0;
+            self.input = input;
+        }
     }
 
     /// Memory or port visible now, or no driver on this unit.

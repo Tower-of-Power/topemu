@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The Intellivision has two hand controllers and room for two more on the ECS.
+//! The ECS adds two hand controllers or a single keyboard to the console pair.
 
 use top_host_api::{DevicePath, SaveDecl};
-use top_session::intv::{HAND, INTV_HAND, KEYS, SAVES};
+use top_session::intv::{
+    COMPUTER_KEYS, HAND, INTV_COMPUTER, INTV_HAND, INTV_MUSIC, KEYS, MUSIC_KEYS, SAVES,
+};
 
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 
@@ -30,15 +32,29 @@ const PORTS: &[PortDecl] = &[
     },
 ];
 
-/// All four hand controllers for a launch with the ECS. Before launch the
+/// Both keyboards occupy the ECS pair and are selected on port 2. Before launch the
 /// default console declares just its own ports on the mapping page (ADR-0067 K9).
 pub const ECS_PORTS: &[PortDecl] = &[
     PORTS[0],
     PORTS[1],
     PortDecl {
         path: DevicePath::port(2),
-        label: "ECS left controller",
-        devices: DEVICES,
+        label: "ECS left controller or keyboard",
+        devices: &[
+            DEVICES[0],
+            DeviceDecl {
+                id: INTV_COMPUTER,
+                label: "ECS Computer Keyboard",
+                controls: None,
+                keys: Some(&COMPUTER_KEYS),
+            },
+            DeviceDecl {
+                id: INTV_MUSIC,
+                label: "ECS Music Synthesizer",
+                controls: None,
+                keys: Some(&MUSIC_KEYS),
+            },
+        ],
     },
     PortDecl {
         path: DevicePath::port(3),
@@ -72,11 +88,15 @@ mod tests {
             let mut session = crate::launch::intv::tests::session(ecs);
             assert_eq!(check_ports(declared, session.ports()), Ok(()));
             for port in declared {
-                let [device] = port.devices else {
-                    panic!("{port:?}");
-                };
-                let offered = session.ports().devices(port.path.port);
-                assert_eq!(offered[0].label, device.label);
+                for device in port.devices {
+                    let ports = session.ports();
+                    let number = port.path.port;
+                    let offered = ports.devices(number).iter().find(|d| d.id == device.id);
+                    assert_eq!(offered.unwrap().label, device.label);
+                    ports.set_device(number, device.id).unwrap();
+                    assert_eq!(ports.device(number), Some(device.id));
+                    assert_eq!(check_ports(declared, ports), Ok(()));
+                }
             }
         }
     }

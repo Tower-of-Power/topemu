@@ -632,18 +632,10 @@ fn jlp_flash_session_confirms_writes_survives_power_cycle_and_detaches_on_foreig
     );
 }
 
-#[test]
-fn ecs_players_reach_the_second_psg_and_restore_with_its_audio() {
-    let program = [
-        0x02b8, 0x003f, 0x0240, 0x00f8, // constant levels, both ports input
-        0x02b8, 0x000f, 0x0240, 0x00fb, // ECS channel A only
-        0x0281, 0x00ff, // MVI $00FF, R1
-        0x0282, 0x00fe, // MVI $00FE, R2
-        0x0220, 1, // B to itself
-    ];
+fn ecs_session(program: &[u16]) -> IntvSession {
     let mut executive = vec![0; 4096];
-    executive[..program.len()].copy_from_slice(&program);
-    let mut fitted = IntvSession::boot(
+    executive[..program.len()].copy_from_slice(program);
+    IntvSession::boot(
         IntvBoot {
             profile: BoardProfile {
                 ecs: true,
@@ -659,7 +651,18 @@ fn ecs_players_reach_the_second_psg_and_restore_with_its_audio() {
         },
         NonZeroU64::MIN,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn ecs_players_reach_the_second_psg_and_restore_with_its_audio() {
+    let mut fitted = ecs_session(&[
+        0x02b8, 0x003f, 0x0240, 0x00f8, // constant levels, both ports input
+        0x02b8, 0x000f, 0x0240, 0x00fb, // ECS channel A only
+        0x0281, 0x00ff, // MVI $00FF, R1
+        0x0282, 0x00fe, // MVI $00FE, R2
+        0x0220, 1, // B to itself
+    ]);
     let bare = session();
     assert!(bare.intv_ext().unwrap().intv_sound().unwrap().ecs.is_none());
     let left = DevicePath::port(2);
@@ -705,4 +708,129 @@ fn ecs_players_reach_the_second_psg_and_restore_with_its_audio() {
     assert_eq!(fitted.key_state(left), Some(down));
     assert_eq!(fitted.device_state(right), disc);
     assert_eq!(fitted.state_hash().unwrap(), before);
+}
+
+#[test]
+fn ecs_keyboard_selection_owns_both_sockets_and_only_when_fitted() {
+    let mut bare = session();
+    let path = DevicePath::port(2);
+    let other = DevicePath::port(3);
+    let down = KeySet::EMPTY.with(0);
+    for device in [INTV_COMPUTER, INTV_MUSIC] {
+        assert_eq!(bare.set_device(2, device), Err(ControlError::Invalid));
+    }
+    assert_eq!(
+        event(&mut bare, HostEventKind::Keys { path, down }),
+        Err(EventError::Unsupported)
+    );
+    for address in [0x00f8, 0x00fe, 0x00ff] {
+        assert_eq!(bare.system().machine().board().peek(address), 0xffff);
+    }
+    let mut fitted = ecs_session(&[]);
+    for port in [0, 1, 3, 4] {
+        assert_eq!(
+            fitted.set_device(port, INTV_COMPUTER),
+            Err(ControlError::Invalid)
+        );
+    }
+    event(&mut fitted, hand(3, [0, -127], 1)).unwrap();
+    event(&mut fitted, HostEventKind::Keys { path, down }).unwrap();
+    fitted.set_device(2, INTV_COMPUTER).unwrap();
+    assert_eq!(fitted.key_state(path), Some(KeySet::EMPTY));
+    assert_eq!(fitted.device(3), None);
+    assert_eq!(fitted.keys(other), None);
+    assert_eq!(fitted.device_state(path), None);
+    assert_eq!(fitted.device_state(other), None);
+    assert_eq!(
+        event(&mut fitted, hand(3, [0, 127], 0)),
+        Err(EventError::Unsupported)
+    );
+    let keypad = HostEventKind::AtariKeypad {
+        port: 2,
+        rows: [1; 4],
+    };
+    assert_eq!(event(&mut fitted, keypad), Err(EventError::Unsupported));
+    event(&mut fitted, HostEventKind::Keys { path, down }).unwrap();
+    fitted.set_device(2, INTV_COMPUTER).unwrap();
+    for code in [7, 48, 64] {
+        let invalid = HostEventKind::Keys {
+            path,
+            down: down.with(code),
+        };
+        assert_eq!(event(&mut fitted, invalid), Err(EventError::Refused));
+        assert_eq!(fitted.key_state(path), Some(down));
+    }
+    fitted.set_device(2, INTV_MUSIC).unwrap();
+    assert_eq!(fitted.key_state(path), Some(KeySet::EMPTY));
+    fitted.set_device(2, INTV_HAND).unwrap();
+    assert_eq!(fitted.key_state(path), Some(KeySet::EMPTY));
+    assert_eq!(fitted.device_state(other), Some(DeviceInput::default()));
+}
+
+#[test]
+fn ecs_computer_scans_in_both_directions_with_latch_readback() {
+    let mut fitted = ecs_session(&[
+        0x02b8, 0x00df, 0x0240, 0x00fe, // preload A5 low, both inputs
+        0x02b8, 0x00bf, 0x0240, 0x00ff, // preload B6 low
+        0x0281, 0x00fe, 0x0282, 0x00ff, // idle pins
+        0x02b8, 0x007f, 0x0240, 0x00f8, // A drives
+        0x0283, 0x00ff, // space and control
+        0x02b8, 0x00bf, 0x0240, 0x00f8, // B drives
+        0x0284, 0x00fe, // B6 selected, B0 high masks A5
+        0x02b8, 0x003e, 0x0240, 0x00ff, // drive B0, B6 and B7 low
+        0x0285, 0x00fe, // A5 and A6
+        0x02b8, 0x00ff, 0x0240, 0x00f8, // both outputs
+        0x0220, 1,
+    ]);
+    let path = DevicePath::port(2);
+    fitted.set_device(2, INTV_COMPUTER).unwrap();
+    let down = KeySet::EMPTY.with(40).with(46).with(55);
+    event(&mut fitted, HostEventKind::Keys { path, down }).unwrap();
+    run(&mut fitted);
+    let r = fitted.system().machine().cpu().registers().r;
+    assert_eq!(&r[1..=5], &[0xff, 0xff, 0xbe, 0xff, 0x9f]);
+    let view = fitted.intv_ext().unwrap().intv_sound().unwrap();
+    let ecs = view.ecs.unwrap();
+    assert_eq!([ecs.port_a, ecs.port_b], [0xdf, 0x3e]);
+    assert_eq!([view.main.port_a, view.main.port_b], [0xff; 2]);
+}
+
+#[test]
+fn ecs_music_chord_and_scan_latch_survive_a_file_round_trip() {
+    let mut fitted = ecs_session(&[
+        0x02b8, 0x0040, 0x0240, 0x00f8, // A drives
+        0x02b8, 0x00fe, 0x0240, 0x00fe, // row 0 only
+        0x0281, 0x00ff, // E2 and G2
+        0x02b8, 0x00be, 0x0240, 0x00fe, // rows 0 and 6
+        0x0282, 0x00ff, // E2, G2 and C6
+        0x0220, 1,
+    ]);
+    let path = DevicePath::port(2);
+    fitted.set_device(2, INTV_MUSIC).unwrap();
+    let down = KeySet::EMPTY.with(4).with(7).with(48);
+    event(&mut fitted, HostEventKind::Keys { path, down }).unwrap();
+    run(&mut fitted);
+    let r = fitted.system().machine().cpu().registers().r;
+    assert_eq!([r[1], r[2]], [0x6f, 0x6e]);
+    let saved = fitted.save_bytes(StateContext::File).unwrap();
+    let before = fitted.state_hash().unwrap();
+    fitted.reset(ResetKind::Soft).unwrap();
+    assert_eq!(fitted.key_state(path), Some(down));
+    fitted.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(fitted.device(2), Some(INTV_MUSIC));
+    assert_eq!(fitted.key_state(path), Some(KeySet::EMPTY));
+    fitted.set_device(2, INTV_HAND).unwrap();
+    fitted.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(fitted.device(2), Some(INTV_MUSIC));
+    assert_eq!(fitted.key_state(path), Some(down));
+    let view = fitted.intv_ext().unwrap().intv_sound().unwrap();
+    let ecs = view.ecs.unwrap();
+    assert_eq!([ecs.port_a, ecs.port_b], [0xbe, 0x6e]);
+    assert_eq!(fitted.state_hash().unwrap(), before);
+    let release = HostEventKind::Keys {
+        path,
+        down: KeySet::EMPTY,
+    };
+    event(&mut fitted, release).unwrap();
+    assert_eq!(fitted.system().machine().board().peek(0x00ff), 0xff);
 }

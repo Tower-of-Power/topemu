@@ -8,8 +8,8 @@ use top_ay::{AyChip, AySnapshot, AyVariant};
 use top_cp1610::{Bus, Lines, Phase};
 use top_intv::{
     bus::{Access, Latch},
-    controller::Contacts,
-    ecs::Region as EcsRegion,
+    controller::{self, Contacts},
+    ecs::{EcsInput, Region as EcsRegion},
     memory::{
         self, DECLE_MASK, EXECUTIVE_SIZE, EXTENSION_SIZE, FLOATING_BUS, INTERRUPT_ADDRESS,
         RESET_ADDRESS, Ram, Region,
@@ -312,14 +312,24 @@ impl Board {
         self.ecs.as_mut()
     }
 
-    /// Closed contacts by host port, console first, then ECS if fitted.
+    /// Attachment and held keys on the optional ECS.
+    #[must_use]
+    pub fn ecs_input(&self) -> Option<(EcsInput, u64)> {
+        let unit = &self.ecs.as_ref()?.unit;
+        Some((unit.input, unit.keys))
+    }
+
+    /// Closed contacts by host port, console first, then ECS in controller mode.
     #[must_use]
     pub fn controller(&self, port: usize) -> Option<Contacts> {
         if port < 2 {
             self.controllers.as_slice().get(port).copied()
         } else {
-            let controllers = &self.ecs.as_ref()?.unit.controllers;
-            controllers.as_slice().get(port - 2).copied()
+            let unit = &self.ecs.as_ref()?.unit;
+            (unit.input == EcsInput::Controllers)
+                .then_some(&unit.controllers[..])?
+                .get(port - 2)
+                .copied()
         }
     }
 
@@ -327,7 +337,10 @@ impl Board {
         if port < 2 {
             self.controllers.get_mut(port)
         } else {
-            self.ecs.as_mut()?.unit.controllers.get_mut(port - 2)
+            let unit = &mut self.ecs.as_mut()?.unit;
+            (unit.input == EcsInput::Controllers)
+                .then_some(&mut unit.controllers[..])?
+                .get_mut(port - 2)
         }
     }
 
@@ -360,7 +373,11 @@ impl Board {
         }
         match self.region(address) {
             // A copy, because a read moves the select latch of the chip.
-            Some(Region::Psg(offset)) => read_sound(&mut { self.sound }, self.controllers, offset),
+            Some(Region::Psg(offset)) => read_sound(
+                &mut { self.sound },
+                controller::pins(self.controllers),
+                offset,
+            ),
             Some(region) => self.read_memory(region),
             None => self
                 .voice
@@ -560,7 +577,9 @@ impl Board {
             Some(Target::ModeStrobe) | None => {}
         }
         match self.region(address) {
-            Some(Region::Psg(offset)) => read_sound(&mut self.sound, self.controllers, offset),
+            Some(Region::Psg(offset)) => {
+                read_sound(&mut self.sound, controller::pins(self.controllers), offset)
+            }
             Some(region) => self.read_memory(region),
             None => self
                 .voice
@@ -776,15 +795,14 @@ impl Board {
     }
 }
 
-/// Reads a sound chip register. A port set as input reads its hand
-/// controller.
-pub(crate) fn read_sound(sound: &mut AyChip, controllers: [Contacts; 2], offset: u16) -> u16 {
+/// Reads a sound chip register with the board's current pin levels.
+pub(crate) fn read_sound(sound: &mut AyChip, [a, b]: [u8; 2], offset: u16) -> u16 {
     let Some(register) = psg::REGISTER_ORDER.as_slice().get(usize::from(offset)) else {
         return FLOATING_BUS;
     };
     sound.write_select(*register);
     sound
-        .read_data_with_ports(controllers[RIGHT].port(), controllers[LEFT].port())
+        .read_data_with_ports(a, b)
         .map_or(FLOATING_BUS, u16::from)
 }
 

@@ -24,7 +24,7 @@ use top_state::{
 use top_time::{DomainId, Time};
 
 use crate::{
-    Cartridge, Firmware, Machine, Units,
+    Cartridge, EcsInput, Firmware, Machine, Units,
     debug::Stops,
     output::{self, Batches, FieldTarget},
     state::Scalars,
@@ -125,7 +125,7 @@ impl Intellivision {
         instance: NonZeroU64,
     ) -> Result<System<Self>, PowerOnError> {
         let board = system.machine().board();
-        Self::power_on_with_units(
+        let mut fresh = Self::power_on_with_units(
             board.profile(),
             board.firmware().clone(),
             Units {
@@ -133,7 +133,11 @@ impl Intellivision {
                 speech_rom: board.voice().map(|voice| voice.rom().into()),
             },
             instance,
-        )
+        )?;
+        if let Some((input, _)) = board.ecs_input() {
+            fresh.intv_connect_ecs(input).map_err(PowerOnError::State)?;
+        }
+        Ok(fresh)
     }
 }
 
@@ -225,6 +229,18 @@ pub trait IntellivisionExt {
         controller: usize,
         contacts: Contacts,
     ) -> Result<(), StateError>;
+
+    /// Connects the ECS controller pair or one keyboard at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a missing ECS or a provisional machine.
+    fn intv_connect_ecs(&mut self, input: EcsInput) -> Result<(), StateError>;
+
+    /// Replaces the held keyboard contacts, one bit per matrix position.
+    ///
+    /// # Errors
+    /// Refuses a missing keyboard, unwired contacts or a provisional machine.
+    fn intv_set_ecs_keys(&mut self, keys: u64) -> Result<(), StateError>;
 
     /// The reset button.
     ///
@@ -334,6 +350,31 @@ impl IntellivisionExt for System<Intellivision> {
                 .filter(|_| contacts.is_valid())
                 .ok_or(StateError::InvalidScalar)?;
             *port = contacts;
+            Ok(())
+        })
+    }
+
+    fn intv_connect_ecs(&mut self, input: EcsInput) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let ecs = machine
+                .board_mut()
+                .ecs_mut()
+                .ok_or(StateError::InvalidScalar)?;
+            ecs.unit.connect(input);
+            Ok(())
+        })
+    }
+
+    fn intv_set_ecs_keys(&mut self, keys: u64) -> Result<(), StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            let ecs = machine
+                .board_mut()
+                .ecs_mut()
+                .ok_or(StateError::InvalidScalar)?;
+            if ecs.unit.input == EcsInput::Controllers || keys & !ecs.unit.input.key_mask() != 0 {
+                return Err(StateError::InvalidScalar);
+            }
+            ecs.unit.keys = keys;
             Ok(())
         })
     }
