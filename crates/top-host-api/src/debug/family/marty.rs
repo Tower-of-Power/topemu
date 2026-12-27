@@ -216,13 +216,19 @@ impl MartyDebugRegsView {
             _ => MartyHwBreakpointKind::ReadWrite,
         };
         let length_bytes = match (control >> 2) & 3 {
-            0 => 1,
             1 => 2,
-            2 => 1, // Reserved on 386; treated as 1 byte (U-4736).
+            0 | 2 => 1, // 2 is reserved on 386; treated as 1 byte (U-4736).
             _ => 4,
         };
+        let slot_index = match slot {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            3 => 3,
+            _ => return None,
+        };
         Some(MartyHwBreakpointView {
-            slot: slot as u8,
+            slot: slot_index,
             address: self.dr[slot],
             local_enable: enable_bits & 1 != 0,
             global_enable: enable_bits & 2 != 0,

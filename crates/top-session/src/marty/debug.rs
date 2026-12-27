@@ -794,7 +794,8 @@ impl Probe for MartySession {
         let mut buf = [0u8; MAX_INSTRUCTION_BYTES];
         let mut fetched = 0usize;
         for slot in &mut buf {
-            let Some(byte) = machine.peek_linear(linear_pc.wrapping_add(fetched as u32)) else {
+            let delta = u32::try_from(fetched).unwrap_or(0);
+            let Some(byte) = machine.peek_linear(linear_pc.wrapping_add(delta)) else {
                 break;
             };
             *slot = byte;
@@ -840,7 +841,8 @@ impl Probe for MartySession {
         for _ in 0..rows.min(MAX_LISTING_ROWS) {
             let mut buf = [0u8; MAX_INSTRUCTION_BYTES];
             for (index, slot) in buf.iter_mut().enumerate() {
-                *slot = machine.peek_memory(cursor.wrapping_add(index as u32));
+                let delta = u32::try_from(index).unwrap_or(0);
+                *slot = machine.peek_memory(cursor.wrapping_add(delta));
             }
             let offset = cursor.wrapping_sub(cs_phys_base);
             let (len, text) = match disassemble(&buf, offset, cs.big) {
@@ -854,7 +856,8 @@ impl Probe for MartySession {
                 text,
                 target: None,
             });
-            cursor = marty_physical_mask(cursor.wrapping_add(len as u32));
+            let step = u32::try_from(len).unwrap_or(1);
+            cursor = marty_physical_mask(cursor.wrapping_add(step));
         }
         Ok(out)
     }
