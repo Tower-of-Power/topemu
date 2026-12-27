@@ -2,7 +2,7 @@
 //! Apple Pippin host session (ADR-0058, ADR-0069, ADR-0070).
 //!
 //! 1. The caller supplies the identified ROM and an ordered, immutable set
-//!    of discs. The tray, `AppleJack` switches and motion are machine state.
+//!    of discs. The tray, ADB contacts and pending reports are machine state.
 //! 2. Run to a physical frame boundary. With no raster, give control back
 //!    after 1/60 s of emulated time, with sound and no invented picture.
 //!    A late start or reprogramming can extend a call to at most 1/30 s.
@@ -36,13 +36,15 @@ use crate::{
 };
 
 mod input;
+mod keys;
 mod media;
 mod present;
 mod saves;
 #[cfg(test)]
 mod tests;
 
-pub use input::{APPLEJACK, CONTROLS, EMPTY};
+pub use input::{ADB_KEYBOARD, ADB_MOUSE, APPLEJACK, CONTROLS, EMPTY, MOUSE};
+pub use keys::KEYBOARD;
 pub use saves::{FLASH, PARAMETER_RAM};
 
 const MAGIC: &[u8; 8] = b"TOPPIPN\x01";
@@ -337,6 +339,9 @@ impl CoreSession for PippinSession {
 
     /// Input acts at the cut; the machine takes no later timestamp.
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        if let HostEventKind::Keys { path, down } = event.kind {
+            return self.keys_event(event.at, path, down);
+        }
         if let HostEventKind::Device { path, input } = event.kind {
             return self.device_event(event.at, path, &input);
         }

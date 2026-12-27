@@ -29,3 +29,5 @@
 504e4d53 2 50363461d7028b40
 # The shared SCSI CD-ROM drive with subcode Q, scan, loop, tray and vendor state (#3901).
 504e4344 3 f7c2232b0e5913ac
+# Controller port with an AppleJack, keyboard or mouse.
+504e5054 2 c8788094a070f9fc

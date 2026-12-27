@@ -194,3 +194,41 @@ fn a_state_that_no_port_can_have_is_refused() {
         port.unit.held = switch::UP;
     }));
 }
+
+#[test]
+fn mouse_and_applejack_contend_then_move_apart() {
+    let mut ports = one();
+    assert!(ports.plug(1, Unit::Mouse));
+    assert!(!ports.input(1, Input::default()));
+    assert!(!ports.mouse(0, true, 0, 0));
+    roll(&mut ports, 5, 6);
+    assert!(ports.mouse(1, true, 70, 0));
+    // The pressed button wins the first collision. Move only that mouse.
+    assert_eq!(talk(&mut ports, TALK_0), [0, 0xBF]);
+    ports.transact(LISTEN_3, Some(Data::word(0x08FE)));
+    assert_eq!(talk(&mut ports, TALK_0), [0x86, 0x85]);
+    assert_eq!(talk(&mut ports, 0x8C), [0, 0x87]);
+    full(&mut ports);
+    assert_eq!(talk(&mut ports, TALK_3)[1], FULL);
+    assert_eq!(talk(&mut ports, 0x8F)[1], MOUSE);
+    assert!(ports.plug(1, Unit::Keyboard));
+    assert!(ports.keys(1).is_some());
+    assert_eq!(ports.mouse_button(1), None);
+    assert!(talk(&mut ports, 0x8F).is_empty());
+}
+
+#[test]
+fn a_port_refuses_multiple_devices_or_hidden_controller_state() {
+    let mut ports = one();
+    assert!(ports.plug(0, Unit::Keyboard));
+    assert!(ports.plug(1, Unit::Mouse));
+    let [mut keys, mut mouse] = ports.0;
+    assert!(keys.is_valid(0) && mouse.is_valid(1));
+    keys.mouse = mouse.mouse;
+    assert!(!keys.is_valid(0));
+    mouse.unit.right = 1;
+    assert!(!mouse.is_valid(1));
+    assert!(!ports.set_keys(1, [1, 0]));
+    assert!(ports.plug(0, Unit::Empty));
+    assert!(!ports.set_keys(0, [1, 0]));
+}

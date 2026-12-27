@@ -70,6 +70,9 @@ fn every_instance_is_registered_in_path_order() {
             ([11, 0, 0, 0], *b"PNAP"),
         ]
     );
+    for &index in &[9, 10] {
+        assert_eq!(seen.1[index], (*b"PNPT", 2, 0xc878_8094_a070_f9fc));
+    }
     let row = |&(tag, version, digest): &([u8; 4], u16, u64)| {
         format!("{:08x} {version} {digest:016x}", u32::from_be_bytes(tag))
     };

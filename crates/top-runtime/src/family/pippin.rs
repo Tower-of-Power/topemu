@@ -20,7 +20,9 @@ use top_host_api::{
 };
 use top_session::{
     FrameDigests, PippinSession,
-    pippin::{APPLEJACK, CONTROLS, EMPTY, FLASH, PARAMETER_RAM},
+    pippin::{
+        ADB_KEYBOARD, ADB_MOUSE, APPLEJACK, CONTROLS, EMPTY, FLASH, KEYBOARD, MOUSE, PARAMETER_RAM,
+    },
     save_set::{DetachReason, SaveSet},
 };
 
@@ -93,6 +95,18 @@ const DEVICES: &[DeviceDecl] = &[
         id: APPLEJACK,
         label: "AppleJack",
         controls: Some(&CONTROLS),
+        keys: None,
+    },
+    DeviceDecl {
+        id: ADB_KEYBOARD,
+        label: "ADB keyboard",
+        controls: None,
+        keys: Some(&KEYBOARD),
+    },
+    DeviceDecl {
+        id: ADB_MOUSE,
+        label: "ADB mouse",
+        controls: Some(&MOUSE),
         keys: None,
     },
     DeviceDecl {

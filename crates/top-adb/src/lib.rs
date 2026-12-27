@@ -106,10 +106,14 @@
 mod tests;
 
 mod bus;
+mod keyboard;
 mod link;
+mod mouse;
 
 pub use bus::{Device, Outcome, transact};
+pub use keyboard::Keyboard;
 pub use link::Link;
+pub use mouse::Mouse;
 
 use top_state::pod_struct;
 

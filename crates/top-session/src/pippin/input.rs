@@ -1,23 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
-//! `AppleJack` controls (ADR-0065). Buttons use the host pad numbering.
-//! Motion is relative, in the trackball's own counts. The machine retains
+//! ADB controls (ADR-0065 and ADR-0067). Buttons use the host pad numbering.
+//! Motion is relative, in device counts. The machine retains
 //! the levels and unreported motion. Attachment is a launch choice.
 
 use alloc::{vec, vec::Vec};
 
 use top_core::pippin::{
     PippinExt,
-    applejack::{COUNTS_PER_INCH, Input, Unit, switch},
+    applejack::{COUNTS_PER_INCH, Input, MOUSE_COUNTS_PER_INCH, Unit, switch},
 };
 use top_host_api::{
-    ControlError, DeviceControls, DeviceInput, DevicePath, EventError, PortDevice, PortSet, Time,
+    ControlError, DeviceControls, DeviceInput, DeviceKeys, DevicePath, EventError, KeySet,
+    PortDevice, PortSet, Time,
     controls::{Axis, ControlKind, ControlSpec, Hint, admit_device},
+    keys::admit_keys,
 };
 
-use super::PippinSession;
+use super::{KEYBOARD, PippinSession};
 
 pub const APPLEJACK: u32 = 1;
 pub const EMPTY: u32 = 0;
+pub const ADB_KEYBOARD: u32 = 2;
+pub const ADB_MOUSE: u32 = 3;
 
 /// Host action bit, corresponding switch, stable key, English label.
 const BUTTONS: [(u8, u32, &str, &str); 13] = [
@@ -75,11 +79,53 @@ pub const CONTROLS: DeviceControls = DeviceControls {
     motors: &[],
 };
 
+pub const MOUSE: DeviceControls = DeviceControls {
+    key: "adb-mouse",
+    controls: &[
+        ControlSpec {
+            key: "button",
+            label: "Button",
+            kind: ControlKind::Action {
+                bit: 0,
+                latching: false,
+            },
+            hint: Hint::Pad(0),
+        },
+        ControlSpec {
+            key: "x",
+            label: "Left and right",
+            kind: ControlKind::Relative {
+                slot: 0,
+                per_turn: MOUSE_COUNTS_PER_INCH,
+            },
+            hint: Hint::None,
+        },
+        ControlSpec {
+            key: "y",
+            label: "Up and down",
+            kind: ControlKind::Relative {
+                slot: 1,
+                per_turn: MOUSE_COUNTS_PER_INCH,
+            },
+            hint: Hint::None,
+        },
+    ],
+    motors: &[],
+};
+
 pub(super) fn devices() -> Vec<PortDevice> {
     vec![
         PortDevice {
             id: APPLEJACK,
             label: "AppleJack".into(),
+        },
+        PortDevice {
+            id: ADB_KEYBOARD,
+            label: "ADB keyboard".into(),
+        },
+        PortDevice {
+            id: ADB_MOUSE,
+            label: "ADB mouse".into(),
         },
         PortDevice {
             id: EMPTY,
@@ -89,6 +135,21 @@ pub(super) fn devices() -> Vec<PortDevice> {
 }
 
 impl PippinSession {
+    pub(super) fn keys_event(
+        &mut self,
+        at: Option<Time>,
+        path: DevicePath,
+        down: KeySet,
+    ) -> Result<(), EventError> {
+        admit_keys(self, self.cut(), at, path, &down)?;
+        let [low, high, ..] = down.0;
+        self.system
+            .pippin_keys(path.port as usize, [low, high])
+            .map_err(|_| EventError::Refused)?
+            .then_some(())
+            .ok_or(EventError::Full)
+    }
+
     pub(super) fn device_event(
         &mut self,
         at: Option<Time>,
@@ -96,13 +157,21 @@ impl PippinSession {
         input: &DeviceInput,
     ) -> Result<(), EventError> {
         admit_device(self, self.cut(), at, path, input)?;
+        let [right, down, ..] = input.axes;
+        if self.device(path.port) == Some(ADB_MOUSE) {
+            return self
+                .system
+                .pippin_mouse(path.port as usize, input.actions & 1 != 0, right, down)
+                .map_err(|_| EventError::Refused)?
+                .then_some(())
+                .ok_or(EventError::Unsupported);
+        }
         let mut switches = 0;
         for (bit, switch, _, _) in BUTTONS {
             if input.actions & (1 << bit) != 0 {
                 switches |= switch;
             }
         }
-        let [right, down, ..] = input.axes;
         let sample = Input {
             switches,
             right,
@@ -126,12 +195,16 @@ impl PortSet for PippinSession {
         Some(match ports.unit(port as usize)? {
             Unit::Empty => EMPTY,
             Unit::AppleJack => APPLEJACK,
+            Unit::Mouse => ADB_MOUSE,
+            Unit::Keyboard => ADB_KEYBOARD,
         })
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
         let unit = match device {
             APPLEJACK => Unit::AppleJack,
+            ADB_MOUSE => Unit::Mouse,
+            ADB_KEYBOARD => Unit::Keyboard,
             EMPTY => Unit::Empty,
             _ => return Err(ControlError::Invalid),
         };
@@ -151,13 +224,37 @@ impl PortSet for PippinSession {
     }
 
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
-        (path == DevicePath::port(path.port) && self.device(path.port) == Some(APPLEJACK))
-            .then_some(&CONTROLS)
+        if path != DevicePath::port(path.port) {
+            return None;
+        }
+        match self.device(path.port)? {
+            APPLEJACK => Some(&CONTROLS),
+            ADB_MOUSE => Some(&MOUSE),
+            _ => None,
+        }
+    }
+
+    fn keys(&self, path: DevicePath) -> Option<&'static DeviceKeys> {
+        (path == DevicePath::port(path.port) && self.device(path.port) == Some(ADB_KEYBOARD))
+            .then_some(&KEYBOARD)
+    }
+
+    fn key_state(&self, path: DevicePath) -> Option<KeySet> {
+        self.keys(path)?;
+        let ports = self.system.machine().board().desktop().ports();
+        let [low, high] = ports.keys(path.port as usize)?;
+        Some(KeySet([low, high, 0, 0]))
     }
 
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
         self.controls(path)?;
         let ports = self.system.machine().board().desktop().ports();
+        if let Some(pressed) = ports.mouse_button(path.port as usize) {
+            return Some(DeviceInput {
+                actions: u32::from(pressed),
+                ..DeviceInput::default()
+            });
+        }
         let held = ports.switches(path.port as usize)?;
         let mut input = DeviceInput::default();
         for (bit, switch, _, _) in BUTTONS {
