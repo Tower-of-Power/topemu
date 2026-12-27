@@ -707,6 +707,65 @@ fn state_layout_is_locked() {
 }
 
 #[test]
+fn packed_spans_stop_at_shared_and_repositioned_triggers_after_restore() {
+    let mut model = chip(&[
+        (W_COLPF1, 0x0e),
+        (W_COLPF2, 0x46),
+        (W_COLPM0, 0x82),
+        (W_COLPM1, 0xc4),
+        (W_GRAFP0, 0xff),
+        (W_GRAFP1, 0xff),
+        (W_GRAFM, 0xff),
+        (W_HPOSP0, 63),
+        (W_HPOSP1, 63),
+        (W_HPOSM0, 64),
+        (W_HPOSM1, 128),
+        (W_SIZEP0, 3),
+    ]);
+    let mut packed = restored(&model);
+    let mut start = 0;
+    for (end, write) in [
+        (34, Some((W_COLPF2, 0x68))),
+        (62, None),
+        (65, Some((W_HPOSP0, 127))), // P1 still owns x63 next line.
+        (94, Some((W_PRIOR, 0x31))),
+        (129, Some((W_HPOSP0, 192))),
+        (150, Some((W_HPOSM1, 255))),
+        (LINE_CLOCKS, None),
+        (LINE_CLOCKS, None),
+    ] {
+        let codes: Vec<_> = (start..end)
+            .map(|x| match x {
+                33 | 210 => 2,
+                34 | 211 => 3,
+                _ => 0xf4 | (x & 3),
+            })
+            .collect();
+        let expected: Vec<_> = (start..end)
+            .zip(&codes)
+            .map(|(x, &code)| model.clock(x, code).current.unwrap().codes())
+            .collect();
+        let mut words = vec![[0; 2]; codes.len()];
+        assert_eq!(
+            packed.clock_packed(start, &codes, &mut words, ColourClock::codes),
+            None
+        );
+        assert_eq!(words, expected);
+        assert_eq!(packed.snapshot(), model.snapshot());
+        if end == 65 {
+            assert_ne!(packed.read(8) & 3, 0);
+            assert_ne!(packed.read(12) & 2, 0);
+        }
+        if let Some((register, value)) = write {
+            model.write(end / 2, register, value);
+            packed.write(end / 2, register, value);
+            packed = restored(&packed);
+        }
+        start = end % LINE_CLOCKS;
+    }
+}
+
+#[test]
 fn bulk_matches_individual_clocks_with_register_and_dma_traffic() {
     let mut random = 0x6ab7_189d_u32;
     let mut byte = || {
@@ -761,9 +820,17 @@ fn bulk_matches_individual_clocks_with_register_and_dma_traffic() {
                 }
                 let mut actual = [None; LINE_CLOCKS as usize];
                 let actual = &mut actual[..count];
+                let mut packed = bulk.clone();
                 assert_eq!(bulk.clock_bulk(x, codes, actual, Some), expected[0]);
                 assert_eq!(&*actual, &expected[1..]);
                 assert_eq!(bulk.snapshot(), single.snapshot(), "line {line}, x {x}");
+                let encode = |colour: ColourClock| Some(ColourClock { x: 0, ..colour });
+                actual.fill(None);
+                assert_eq!(packed.clock_packed(x, codes, actual, encode), expected[0]);
+                for (word, clock) in actual.iter().zip(&expected[1..]) {
+                    assert_eq!(*word, clock.and_then(encode));
+                }
+                assert_eq!(packed.snapshot(), single.snapshot(), "line {line}, x {x}");
                 x += u8::try_from(count).unwrap();
             }
         }

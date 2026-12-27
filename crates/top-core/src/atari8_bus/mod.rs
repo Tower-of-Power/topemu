@@ -290,6 +290,7 @@ pub trait Board {
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     );
 
+    /// A pure pixel encoding, independent of the beam position.
     fn pack_colour(colour: ColourClock) -> PixelCode;
     fn video_clock(
         &mut self,
@@ -1155,9 +1156,10 @@ impl LazyVideo {
         // Only a held tail can leave an output word untouched.
         self.words[self.len - 1] = PixelCode(0);
         let words = &mut self.words[..self.len];
+        let codes = &self.codes[..self.len];
         let held = board
             .gtia()
-            .clock_bulk(self.x, &self.codes[..self.len], words, B::pack_colour);
+            .clock_packed(self.x, codes, words, B::pack_colour);
         board.video_clocks(
             self.origin,
             self.raster,

@@ -275,8 +275,24 @@ impl Audio {
         next != [0; 4]
     }
 
+    /// An isolated pulse traverses an empty pipeline with no intervening
+    /// filter, register change or cut. Use its original noise sample at F
+    /// for the waveform committed on the half-clock after F+2.
+    pub(crate) fn isolated_pulses(&mut self, pulses: [bool; 4], noise: &Noise, audctl: u8) {
+        debug_assert!(self.pipeline_empty() && audctl & 6 == 0);
+        for (i, pulse) in pulses.into_iter().enumerate() {
+            if pulse {
+                self.waveform[i] =
+                    self.waveform_for_sample(i, audctl, 0x80 | noise.sample(i, false));
+            }
+        }
+    }
+
     fn waveform_at_edge(&self, channel: usize, audctl: u8) -> bool {
-        let sample = self.waveform_pipeline[0][channel];
+        self.waveform_for_sample(channel, audctl, self.waveform_pipeline[0][channel])
+    }
+
+    fn waveform_for_sample(&self, channel: usize, audctl: u8, sample: u8) -> bool {
         let control = self.audc[channel];
         if sample == 0 || (control & 0x80 == 0 && sample & 2 == 0) {
             self.waveform[channel]

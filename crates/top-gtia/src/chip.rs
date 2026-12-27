@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The clocked chip. The behaviour notes cited here are in the crate docs.
+//!
+//! `clock_packed` uses the same plain spans as `clock_bulk` in place of
+//! repeated `clock` calls. No pending effect, object pixel, trigger, held
+//! colour, mode transition or window edge can intervene. Only the board's
+//! position-independent packer may reuse the eight colours of such a span.
+//! The trigger bitmap indexes the same HPOS matches as `step_objects` and
+//! is rebuilt with the other derived object inputs on restore.
 
 use top_state::{MemBlock, Pod, StateError, Stateful};
 
@@ -409,6 +416,7 @@ enum Look {
 #[derive(Clone)]
 struct ObjectInputs {
     triggers: [u8; LINE_CLOCKS as usize],
+    occupied: [u64; 4],
     image: [u8; 8],
     size: [u8; 8],
     sized: u8,
@@ -421,6 +429,7 @@ impl ObjectInputs {
         triggers[0] = 0xff;
         Self {
             triggers,
+            occupied: [1, 0, 0, 0],
             image: [0; 8],
             size: [0; 8],
             sized: 0,
@@ -432,10 +441,25 @@ impl ObjectInputs {
         let bit = 1 << n;
         if let Some(at) = self.triggers.get_mut(usize::from(old)) {
             *at &= !bit;
+            if *at == 0 {
+                self.occupied[usize::from(old / 64)] &= !(1 << (old % 64));
+            }
         }
         if let Some(at) = self.triggers.get_mut(usize::from(new)) {
             *at |= bit;
+            self.occupied[usize::from(new / 64)] |= 1 << (new % 64);
         }
+    }
+
+    fn before_trigger(&self, x: u8, limit: usize) -> usize {
+        let start = usize::from(x);
+        let mut base = start & !63;
+        let mut bits = self.occupied[base / 64] & (u64::MAX << (x % 64));
+        while bits == 0 && base + 64 < start + limit {
+            base += 64;
+            bits = self.occupied[base / 64];
+        }
+        limit.min(base + bits.trailing_zeros() as usize - start)
     }
 
     fn track(&mut self, n: usize, object: Object) {
@@ -567,7 +591,49 @@ impl Gtia {
         x: u8,
         codes: &[u8],
         words: &mut [T],
-        mut pack: impl FnMut(ColourClock) -> T,
+        pack: impl FnMut(ColourClock) -> T,
+    ) -> Option<ColourClock> {
+        self.clock_batch(x, codes, words, pack, |pack, chip, x, codes, words| {
+            for (i, (&code, word)) in codes.iter().zip(words).enumerate() {
+                *word = pack(chip.plain_clock(x + i.to_le_bytes()[0], code & 7));
+            }
+        })
+    }
+
+    /// Like [`Self::clock_bulk`] for a pure packer independent of the beam
+    /// position. The packer may be called once per palette entry instead of
+    /// once per pixel. Use [`Self::clock_bulk`] if the output includes `x`.
+    pub fn clock_packed<T: Copy>(
+        &mut self,
+        x: u8,
+        codes: &[u8],
+        words: &mut [T],
+        pack: impl Fn(ColourClock) -> T,
+    ) -> Option<ColourClock> {
+        self.clock_batch(x, codes, words, pack, |pack, chip, x, codes, words| {
+            let palette = [0, 1, 2, 3, 4, 5, 6, 7].map(|code| pack(chip.plain_clock(x, code)));
+            for (&code, word) in codes.iter().zip(words) {
+                *word = palette[usize::from(code & 7)];
+            }
+        })
+    }
+
+    fn plain_clock(&self, x: u8, code: u8) -> ColourClock {
+        if (WINDOW_FIRST..WINDOW_END).contains(&x) && (code == 0 || code >= 4) {
+            let plain = self.plain[usize::from(self.state.hires)][usize::from(code)];
+            lit(x, plain.hue, plain.luma)
+        } else {
+            blank(x, code)
+        }
+    }
+
+    fn clock_batch<T, F: FnMut(ColourClock) -> T>(
+        &mut self,
+        x: u8,
+        codes: &[u8],
+        words: &mut [T],
+        mut pack: F,
+        draw: impl Fn(&mut F, &Self, u8, &[u8], &mut [T]),
     ) -> Option<ColourClock> {
         let x = x % LINE_CLOCKS;
         let start = usize::from(x);
@@ -594,16 +660,11 @@ impl Gtia {
                     LINE_CLOCKS
                 };
                 let limit = (len - i).min(usize::from(edge - at));
-                let triggers = &self.objects.triggers[start + i..][..limit];
-                let count = triggers.iter().position(|&mask| mask != 0).unwrap_or(limit);
+                let count = self.objects.before_trigger(at, limit);
                 if count != 0 {
-                    self.clock_plain(
-                        at,
-                        &codes[i..i + count],
-                        &mut words[i..i + count],
-                        in_window,
-                        &mut pack,
-                    );
+                    let span = &codes[i..i + count];
+                    self.advance_plain(at, span);
+                    draw(&mut pack, self, at, span, &mut words[i..i + count]);
                     i += count;
                     continue;
                 }
@@ -625,34 +686,15 @@ impl Gtia {
         preceding
     }
 
-    fn clock_plain<T>(
-        &mut self,
-        x: u8,
-        codes: &[u8],
-        words: &mut [T],
-        in_window: bool,
-        pack: &mut impl FnMut(ColourClock) -> T,
-    ) {
+    fn advance_plain(&mut self, x: u8, codes: &[u8]) {
         // The window samples the marker before decoding its first clock.
         self.latch_resolution(x, codes[0] & 7);
-        let palette = &self.plain[usize::from(self.state.hires)];
-        let mut blank_hires = self.state.blank_hires;
         let count = codes.len().to_le_bytes()[0];
         let end = x + count;
-        for ((x, &code), word) in (x..end).zip(codes).zip(words) {
-            let code = code & 7;
-            let colour = if in_window && (code == 0 || code >= 4) {
-                let plain = palette[usize::from(code)];
-                lit(x, plain.hue, plain.luma)
-            } else {
-                if code == 2 || code == 3 {
-                    blank_hires = code == 3;
-                }
-                blank(x, code)
-            };
-            *word = pack(colour);
+        // Later markers affect only the next window. Keep the last one.
+        if let Some(&marker) = codes.iter().rfind(|&&code| code & 6 == 2) {
+            self.state.blank_hires = marker & 1 != 0;
         }
-        self.state.blank_hires = blank_hires;
         self.state.codes = [
             codes[codes.len() - 1] & 7,
             if count == 1 {
