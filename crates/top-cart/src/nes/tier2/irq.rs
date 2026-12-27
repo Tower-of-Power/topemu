@@ -97,6 +97,13 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             latch: 255,
             counter: 255,
         },
+        117 => Limits {
+            flags: ENABLED | PENDING | A12_HIGH,
+            low: 3,
+            latch: 255,
+            counter: 255,
+            ..Limits::M2
+        },
         64 | 158 => Limits {
             flags: ENABLED | PENDING | RELOAD | A12_HIGH | CPU_MODE | FORCE_CLOCK,
             width: 0,
@@ -218,7 +225,7 @@ impl Irq {
             && (!self.has(A12_HIGH) || self.low == 0)
             && (!matches!(mapper, 252 | 298 | 542 | 544)
                 || (u16::from(self.low) << 8 | u16::from(self.divider)) <= VRC4_PRESCALER_PERIOD)
-            && (!matches!(mapper, 158 | 298 | 542 | 544 | 547)
+            && (!matches!(mapper, 117 | 158 | 298 | 542 | 544 | 547)
                 || !self.pending()
                 || self.has(ENABLED))
             && ((mapper, submapper) != (91, 1)
@@ -249,7 +256,7 @@ impl Irq {
 
     pub(super) const fn a12_filter(self, mapper: u16) -> Option<(bool, u8, bool)> {
         match mapper {
-            48 => Some((self.has(A12_HIGH), self.low, self.low == 3)),
+            48 | 117 => Some((self.has(A12_HIGH), self.low, self.low == 3)),
             64 | 158 => Some((
                 self.has(A12_HIGH),
                 self.low,
@@ -357,6 +364,19 @@ impl Irq {
     fn vrc_ack(&mut self) {
         self.acknowledge();
         self.enable(self.width & VRC3_ENABLE_AFTER_ACK != 0);
+    }
+
+    pub(super) fn write_future_media(&mut self, addr: u16, value: u8) {
+        match addr {
+            0xc001 => self.latch = u16::from(value),
+            0xc002 => self.acknowledge(),
+            0xc003 => self.counter = self.latch,
+            0xe000 => {
+                self.acknowledge();
+                self.enable(value & 1 != 0);
+            }
+            _ => {}
+        }
     }
 
     pub(super) fn write_tc0690(&mut self, reg: u16, value: u8, submapper: u8) {
@@ -562,7 +582,12 @@ impl Irq {
         } else if !self.has(A12_HIGH) {
             self.flags |= A12_HIGH;
             let low = core::mem::take(&mut self.low);
-            if mapper == 48 && low == 3 {
+            if mapper == 117 && low == 3 && self.has(ENABLED) && self.counter != 0 {
+                self.counter -= 1;
+                if self.counter == 0 {
+                    self.flags |= PENDING;
+                }
+            } else if mapper == 48 && low == 3 {
                 self.counter = if self.counter == 0 || self.has(RELOAD) {
                     self.latch
                 } else {
@@ -607,7 +632,7 @@ impl Irq {
             }
         }
         match mapper {
-            48 if !self.has(A12_HIGH) => self.low = (self.low + 1).min(3),
+            48 | 117 if !self.has(A12_HIGH) => self.low = (self.low + 1).min(3),
             64 | 158 if self.has(CPU_MODE | FORCE_CLOCK) => {
                 self.divider = (self.divider + 1) & 3;
                 if self.divider == 0 {

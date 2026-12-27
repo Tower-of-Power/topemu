@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod bank_wiring;
 mod datach;
 mod event2;
 mod huang;

@@ -298,6 +298,12 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (91, 1) => "EJ-006-1",
         (91, _) => "J.Y. Company JY830623C",
         (156, _) => "Daou DIS23C01",
+        (104, _) => "Pegasus Golden Five",
+        (117, _) => "Future Media",
+        (257, 2) => "Dongda PEC-586 (Chinese)",
+        (514, _) => "Subor Karaoke",
+        (560, 0) => "Hongda C/E BASIC",
+        (560, 1) => "Subor C/E BASIC",
         (518, _) => "Subor UNL-DANCE2000",
         (27, _) => "Mi Hun Che",
         (244, _) => "C&E Decathlon",
@@ -531,7 +537,7 @@ pub enum NesBoardIrqState {
         /// `bit 3 = PCM IRQ enabled`, `bit 4 = PCM IRQ pending`, `bit 5 = MMC5A timer pending`.
         flags: u8,
     },
-    /// Tier-2 `M2` or `A12` IRQ counter (mappers `16`, `18`, `48`, `64`, `65`, `153`, `157`, `159`).
+    /// Tier-2 `M2` or `A12` IRQ counter.
     Tier2 {
         mapper: u16,
         counter: u16,
@@ -645,13 +651,13 @@ impl NesBoardIrqState {
         }
     }
 
-    /// Latched `A12` pin level on `MMC3`-family or `A12`-clocked Tier-2 boards (`48`, `64`, `158`).
+    /// Latched `A12` pin level on `MMC3`-family or `A12`-clocked Tier-2 boards (`48`, `64`, `117`, `158`).
     #[must_use]
     pub const fn mmc3_a12_high(self) -> Option<bool> {
         match self {
             Self::Mmc3 { signals, .. } => Some((signals & MMC3_A12_HIGH) != 0),
             Self::Tier2 {
-                mapper: 48 | 64 | 158,
+                mapper: 48 | 64 | 117 | 158,
                 flags,
                 ..
             } => Some((flags & TIER2_IRQ_A12_HIGH) != 0),
@@ -665,7 +671,7 @@ impl NesBoardIrqState {
         match self {
             Self::Mmc3 { a12_low_edges, .. } => Some(a12_low_edges),
             Self::Tier2 {
-                mapper: 48 | 64 | 158,
+                mapper: 48 | 64 | 117 | 158,
                 low_edges,
                 ..
             } => Some(low_edges),

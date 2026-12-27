@@ -230,7 +230,7 @@ impl Tier2Board {
         }
     }
 
-    /// Mapper `518`: latch CIRAM `A10` on the rising edge of PPU `A13`.
+    /// Mappers `514` and `518`: latch CIRAM `A10` on the rising edge of PPU `A13`.
     pub(super) fn observe_dance2000(&mut self, addr14: u16) {
         let select = self.state.regs.select;
         self.state.regs.select = if addr14 & 0x2000 == 0 {
