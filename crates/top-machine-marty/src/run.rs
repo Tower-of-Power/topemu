@@ -26,6 +26,7 @@ use top_state::{
 use top_time::{DomainId, MartyTimebase, Time};
 
 use crate::board::{Launch, Sink};
+use crate::debug::{DebugObserver, RunDebugStop};
 use crate::machine::{Fault, Machine, Stopped};
 use crate::output::{self, FieldTarget, Output};
 use crate::state::Scalars;
@@ -128,6 +129,14 @@ impl MachineOwner for Marty {
     type Key = owner::Key;
 }
 
+/// Outcome of [`MartyExt::run_marty_debug`].
+pub enum MartyDebugRun<R> {
+    /// Normal kernel outcome (reached target, fault, or state error).
+    Done(RunOutcome<R>),
+    /// Stopped early because the [`DebugObserver`] requested a break at `cut`.
+    StoppedAt(Time),
+}
+
 /// Host access to an FM Towns Marty system at its published cut.
 pub trait MartyExt {
     /// Change the unit in pad port 0 or 1: plug another one in, or change what
@@ -149,6 +158,18 @@ pub trait MartyExt {
         recovery: &mut Slot<Machine>,
         output: &mut impl FrameSink,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// Run to the exclusive target with debugger observation enabled.
+    fn run_marty_debug<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        observer: &mut impl DebugObserver,
+    ) -> MartyDebugRun<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
 
@@ -260,6 +281,81 @@ impl MartyExt for System<Marty> {
                     }
                     Ok((cut, RunFault::Media(fault))) => RunOutcome::MediaFault { cut, fault },
                     Err(error) => RunOutcome::StateError(error),
+                }
+            }
+        }
+    }
+
+    fn run_marty_debug<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        observer: &mut impl DebugObserver,
+    ) -> MartyDebugRun<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let from = self.cut();
+        if Marty::reference_bounds(self.machine(), from, target).is_none() {
+            return MartyDebugRun::Done(RunOutcome::InvalidTarget);
+        }
+        if exec.stopping() {
+            return MartyDebugRun::Done(RunOutcome::InvalidPolicy);
+        }
+        if let Err(error) = self
+            .state()
+            .canonical()
+            .and_then(|()| recovery.check(self.state()))
+        {
+            return MartyDebugRun::Done(RunOutcome::StateError(error));
+        }
+        if from == target {
+            return MartyDebugRun::Done(RunOutcome::Reached(from));
+        }
+        if let Err(error) = self.save(recovery) {
+            return MartyDebugRun::Done(RunOutcome::StateError(error));
+        }
+        let entry = RunMark::take(exec);
+        let mut access = self.access(&owner::KEY);
+        let mut pass = access.begin_pass();
+        let table = Machine::resource_table();
+        let mut sink = Output::new(output);
+        let result = pass
+            .machine_mut()
+            .run_observed(target.edge, &mut sink, observer);
+        sink.flush();
+        match result {
+            Ok((stop, steps)) => {
+                let stop_cut = Time::marty(pass.machine_mut().time());
+                let step_start = pass.machine_mut().step_start();
+                let mut run = Execution::new_reference(exec, stop_cut, table);
+                run.count(|counters| counters.masters[usize::from(CPU)].steps += steps);
+                if steps > 0 {
+                    run.note_commit(CPU, step_start);
+                }
+                drop(run);
+                pass.commit(stop_cut);
+                match stop {
+                    RunDebugStop::Target => MartyDebugRun::Done(RunOutcome::Reached(stop_cut)),
+                    RunDebugStop::Observer => MartyDebugRun::StoppedAt(stop_cut),
+                }
+            }
+            Err(Stopped { at, fault }) => {
+                let evidence = match fault {
+                    Fault::Missing(feature) => feature.name(),
+                    Fault::Defect(_) => "FM Towns Marty: a processor step broke its rules",
+                };
+                let fault = (Time::marty(at), RunFault::UnknownHardware(evidence));
+                match access.retain_fault_prefix(exec, table, recovery, &entry, from, fault) {
+                    Ok((cut, RunFault::UnknownHardware(evidence))) => {
+                        MartyDebugRun::Done(RunOutcome::UnknownHardware { cut, evidence })
+                    }
+                    Ok((cut, RunFault::Media(fault))) => {
+                        MartyDebugRun::Done(RunOutcome::MediaFault { cut, fault })
+                    }
+                    Err(error) => MartyDebugRun::Done(RunOutcome::StateError(error)),
                 }
             }
         }

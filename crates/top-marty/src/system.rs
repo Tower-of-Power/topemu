@@ -183,6 +183,12 @@ impl System {
         self.state.reset_pending = true;
     }
 
+    /// Whether a processor reset is queued for the next boundary.
+    #[must_use]
+    pub const fn reset_pending(&self) -> bool {
+        self.state.reset_pending
+    }
+
     /// Whether the owner must reset the processor now. Clears the request and
     /// puts the low view back, so the reset vector is in the ROM.
     pub fn take_reset(&mut self, memory: &mut Memory) -> bool {
@@ -202,9 +208,19 @@ impl System {
     /// Read a byte port. `uptime` counts grid ticks since power-on. None: the
     /// port belongs to another device.
     pub fn read(&mut self, port: u16, uptime: u64, memory: &Memory) -> Option<u8> {
-        let state = &mut self.state;
+        let value = self.peek(port, uptime, memory)?;
+        if port == 0x0020 {
+            self.state.reset_cause = 0;
+        }
+        Some(value)
+    }
+
+    /// Side-effect-free read of a byte port. Does not clear the reset cause.
+    #[must_use]
+    pub fn peek(&self, port: u16, uptime: u64, memory: &Memory) -> Option<u8> {
+        let state = &self.state;
         let value = match decode(port) {
-            Device::Reset if port == 0x0020 => core::mem::take(&mut state.reset_cause),
+            Device::Reset if port == 0x0020 => state.reset_cause,
             Device::Capability => match port {
                 0x0024 => CAPABILITY,
                 0x0025 => CAPABILITY_HIGH,

@@ -341,6 +341,29 @@ impl Memory {
         }
     }
 
+    /// Read the text-window write flag without clearing it.
+    #[must_use]
+    pub const fn peek_text_written(&self) -> u8 {
+        if self.latches.text_written { 0xff } else { 0 }
+    }
+
+    /// Read a byte of physical memory without side effects. Regions owned by
+    /// external windows (video RAM, text registers, IC card, wave RAM) are
+    /// answered by `window`.
+    #[must_use]
+    pub fn peek_byte(&self, address: u32, window: impl Fn(Location) -> u8) -> u8 {
+        let location = decode(address, self.latches.switches);
+        match location.region {
+            Region::VramPlanes
+            | Region::VramTwoLayers
+            | Region::VramOneLayer
+            | Region::TextRegisters
+            | Region::IcCard
+            | Region::WaveRam => window(location),
+            _ => self.byte(location),
+        }
+    }
+
     /// Read port `05C8h`: ones if the text window was written since the last
     /// read. U-4745.
     pub fn take_text_written(&mut self) -> u8 {

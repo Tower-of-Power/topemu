@@ -123,7 +123,7 @@ impl Machine {
 
     /// Look at what waits for the processor. Returns the level of the interrupt
     /// line.
-    fn look(&mut self, boundary: u64, sink: &mut impl Sink) -> bool {
+    pub(crate) fn look(&mut self, boundary: u64, sink: &mut impl Sink) -> bool {
         if self.board.take_reset() {
             if let Some(processor) = self.steps.processor_mut() {
                 *processor = Cpu::reset();

@@ -34,8 +34,33 @@ pub trait Bus {
     /// Read a byte (`word` clear) or a word at a 24-bit physical address.
     fn read(&mut self, address: u32, word: bool, purpose: Purpose, clock: u32) -> Reply;
 
+    /// Like [`Self::read`], also carrying the exact linear address when known.
+    fn read_linear(
+        &mut self,
+        address: u32,
+        _linear: Option<u32>,
+        word: bool,
+        purpose: Purpose,
+        clock: u32,
+    ) -> Reply {
+        self.read(address, word, purpose, clock)
+    }
+
     /// Write a byte or a word. Returns the wait clocks.
     fn write(&mut self, address: u32, value: u16, word: bool, purpose: Purpose, clock: u32) -> u32;
+
+    /// Like [`Self::write`], also carrying the exact linear address when known.
+    fn write_linear(
+        &mut self,
+        address: u32,
+        _linear: Option<u32>,
+        value: u16,
+        word: bool,
+        purpose: Purpose,
+        clock: u32,
+    ) -> u32 {
+        self.write(address, value, word, purpose, clock)
+    }
 
     /// Read a byte or a word from the 64 KiB I/O space. An operand that runs
     /// past port `FFFFh` gives `10000h` to `10002h`: address line 16 is high,

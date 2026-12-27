@@ -158,6 +158,12 @@ impl Tlb {
         (!user || tag & TAG_USER != 0).then_some(frame)
     }
 
+    /// Raw TLB lookup for side-effect-free debugger inspection.
+    fn peek_entry(&self, linear: u32) -> Option<Entry> {
+        let way = self.find(linear)?;
+        Some(self.entries[Self::set(linear)][way])
+    }
+
     /// Store a translation. The entry of the same page, if any, goes.
     fn insert(&mut self, linear: u32, entry: Entry) {
         let set = Self::set(linear);
@@ -222,6 +228,87 @@ impl Default for Tlb {
     }
 }
 
+/// Result of a side-effect-free linear-to-physical translation.
+#[allow(clippy::struct_excessive_bools)] // Independent page-table attribute flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeekTranslation {
+    /// Translated physical address (before any bus-width masking), or `None`
+    /// if the directory or table entry is not present.
+    pub physical: Option<u32>,
+    /// True when `CR0.PG` was set during translation.
+    pub paging_enabled: bool,
+    /// True when the translation came from the cached TLB without walking tables.
+    pub from_tlb: bool,
+    /// True when accessible at privilege level 3 (`U/S` set at both levels).
+    pub user_allowed: bool,
+    /// True when writable at privilege level 3 (`R/W` set at both levels).
+    pub writable: bool,
+    /// True when the page dirty bit is set.
+    pub dirty: bool,
+}
+
+/// Translate a linear address without side effects: never modifies `tlb`,
+/// never sets accessed/dirty bits in memory, and never updates `CR2`.
+#[must_use]
+pub fn peek_translate(
+    registers: &Registers,
+    tlb: &Tlb,
+    linear: u32,
+    read_dword: impl Fn(u32) -> u32,
+) -> PeekTranslation {
+    if registers.cr0 & CR0_PG == 0 {
+        return PeekTranslation {
+            physical: Some(linear),
+            paging_enabled: false,
+            from_tlb: false,
+            user_allowed: true,
+            writable: true,
+            dirty: false,
+        };
+    }
+    if let Some(entry) = tlb.peek_entry(linear) {
+        return PeekTranslation {
+            physical: Some(physical(entry.frame, linear)),
+            paging_enabled: true,
+            from_tlb: true,
+            user_allowed: entry.tag & TAG_USER != 0,
+            writable: entry.tag & TAG_WRITABLE != 0,
+            dirty: entry.tag & TAG_DIRTY != 0,
+        };
+    }
+    let directory = read_dword(directory_entry(registers.cr3, linear));
+    if directory & crate::paging::PRESENT == 0 {
+        return PeekTranslation {
+            physical: None,
+            paging_enabled: true,
+            from_tlb: false,
+            user_allowed: false,
+            writable: false,
+            dirty: false,
+        };
+    }
+    let table = read_dword(table_entry(directory, linear));
+    if table & crate::paging::PRESENT == 0 {
+        return PeekTranslation {
+            physical: None,
+            paging_enabled: true,
+            from_tlb: false,
+            user_allowed: false,
+            writable: false,
+            dirty: false,
+        };
+    }
+    let both = directory & table;
+    PeekTranslation {
+        physical: Some(physical(table, linear)),
+        paging_enabled: true,
+        from_tlb: false,
+        user_allowed: both & USER != 0,
+        writable: both & WRITABLE != 0,
+        dirty: table & DIRTY != 0,
+    }
+}
+
 /// Physical place of an operand of `bytes` bytes (1 to 4). Every check of the
 /// page level is done when this returns.
 ///
@@ -237,7 +324,7 @@ pub fn translate<B: Bus>(
     access: Access,
 ) -> Result<Span, Fault> {
     if registers.cr0 & CR0_PG == 0 {
-        return Ok(linear.into());
+        return Ok(Span::from(linear).with_linear(linear));
     }
     let cr3 = registers.cr3;
     let mut page = |address| {
@@ -253,10 +340,10 @@ pub fn translate<B: Bus>(
     };
     let first = physical(page(linear)?, linear);
     if linear % PAGE + bytes <= PAGE {
-        return Ok(first.into());
+        return Ok(Span::from(first).with_linear(linear));
     }
     let second = page((linear & FRAME).wrapping_add(PAGE))?;
-    Ok(Span::new(first, second))
+    Ok(Span::new(first, second).with_linear(linear))
 }
 
 /// Frame of the page of a linear address, from the cache or from the tables.

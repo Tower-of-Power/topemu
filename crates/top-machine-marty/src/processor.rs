@@ -62,22 +62,45 @@ impl From<Answer> for Reply {
 
 impl<B: Board<Access>> Bus for Attempt<'_, B> {
     fn read(&mut self, address: u32, word: bool, purpose: Purpose, clock: u32) -> Reply {
+        self.read_linear(address, None, word, purpose, clock)
+    }
+
+    fn read_linear(
+        &mut self,
+        address: u32,
+        linear: Option<u32>,
+        word: bool,
+        purpose: Purpose,
+        clock: u32,
+    ) -> Reply {
         let access = Access::Read {
             address,
             word,
             purpose,
         };
-        self.call(access, clock).into()
+        self.call_linear(access, linear, clock).into()
     }
 
     fn write(&mut self, address: u32, value: u16, word: bool, purpose: Purpose, clock: u32) -> u32 {
+        self.write_linear(address, None, value, word, purpose, clock)
+    }
+
+    fn write_linear(
+        &mut self,
+        address: u32,
+        linear: Option<u32>,
+        value: u16,
+        word: bool,
+        purpose: Purpose,
+        clock: u32,
+    ) -> u32 {
         let access = Access::Write {
             address,
             value,
             word,
             purpose,
         };
-        self.call(access, clock).wait
+        self.call_linear(access, linear, clock).wait
     }
 
     fn port_in(&mut self, port: u32, word: bool, clock: u32) -> Reply {

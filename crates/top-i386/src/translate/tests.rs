@@ -731,3 +731,90 @@ fn an_impossible_cache_is_refused() {
         assert!(!tlb.valid(), "{index}");
     }
 }
+
+#[test]
+fn peek_translate_is_side_effect_free_for_paging_tlb_and_unmapped_pages() {
+    let mut b = paged(&[], 0);
+    let cr2_before = b.r.cr2;
+
+    // Paging disabled: identity mapping.
+    b.r.cr0 &= !CR0_PG;
+    let off = peek_translate(&b.r, &b.tlb, 0x0012_3456, |_| panic!("must not read"));
+    assert_eq!(
+        off,
+        PeekTranslation {
+            physical: Some(0x0012_3456),
+            paging_enabled: false,
+            from_tlb: false,
+            user_allowed: true,
+            writable: true,
+            dirty: false,
+        }
+    );
+
+    // Paging enabled, unmapped entry: returns None and leaves TLB and CR2 untouched.
+    b.r.cr0 |= CR0_PG;
+    let before_tlb = b.tlb;
+    let missing_linear = 0x0003_4567;
+    b.map(missing_linear & FRAME, 0);
+    let miss = peek_translate(&b.r, &b.tlb, missing_linear, |at| {
+        b.peek(0, at, Width::Dword)
+    });
+    assert_eq!(miss.physical, None);
+    assert!(miss.paging_enabled && !miss.from_tlb);
+    assert_eq!(b.tlb, before_tlb);
+    assert_eq!(b.r.cr2, cr2_before);
+
+    // Mapped page not yet in TLB: walks tables without setting A or D bits.
+    let directory_addr = directory_entry(b.r.cr3, missing_linear);
+    let table_addr = table_entry(b.peek(0, directory_addr, Width::Dword), missing_linear);
+    b.poke(
+        0,
+        directory_addr,
+        TABLE | crate::paging::PRESENT | USER | WRITABLE,
+        Width::Dword,
+    );
+    b.poke(
+        0,
+        table_addr,
+        0x0008_8000 | crate::paging::PRESENT | USER,
+        Width::Dword,
+    );
+    let walked = peek_translate(&b.r, &b.tlb, missing_linear, |at| {
+        b.peek(0, at, Width::Dword)
+    });
+    assert_eq!(
+        walked,
+        PeekTranslation {
+            physical: Some(0x0008_8567),
+            paging_enabled: true,
+            from_tlb: false,
+            user_allowed: true,
+            writable: false,
+            dirty: false,
+        }
+    );
+    // Accessed and dirty bits remain clear in memory.
+    assert_eq!(b.peek(0, directory_addr, Width::Dword) & ACCESSED, 0);
+    assert_eq!(b.peek(0, table_addr, Width::Dword) & (ACCESSED | DIRTY), 0);
+    assert_eq!(b.tlb, before_tlb);
+
+    // Cached TLB hit takes precedence without reading memory.
+    let mut tlb = Tlb::new();
+    tlb.test(
+        (missing_linear & FRAME) | VALID | TAG_DIRTY | TAG_USER | TAG_WRITABLE,
+        0x0009_9000,
+    );
+    let cached = peek_translate(&b.r, &tlb, missing_linear, |_| panic!("must hit TLB"));
+    assert_eq!(
+        cached,
+        PeekTranslation {
+            physical: Some(0x0009_9567),
+            paging_enabled: true,
+            from_tlb: true,
+            user_allowed: true,
+            writable: true,
+            dirty: true,
+        }
+    );
+}
