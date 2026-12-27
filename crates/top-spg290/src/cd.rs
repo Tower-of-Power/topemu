@@ -485,13 +485,8 @@ impl Cd {
         self.drive
     }
 
-    pub(super) const fn dma_seq(&self) -> u64 {
-        self.dma_seq
-    }
-
-    pub(super) fn restore_after_system_reset(&mut self, status: DriveStatus, prev_seq: u64) {
+    pub(super) fn restore_drive_status(&mut self, status: DriveStatus) {
         self.drive = status;
-        self.dma_seq = prev_seq.wrapping_add(1).max(1);
     }
 
     pub(super) fn reset(&mut self) {
@@ -1138,6 +1133,8 @@ impl Spg290 {
 
     /// Validate a held CD DMA bus grant before committing its write, including
     /// across CD reset, `STOP`, lid-open abort, or ring pointer reprogramming.
+    /// A full `Reset::System` resets the entire chip (including sequence
+    /// numbering) and callers must discard held grants on `Reset::System`.
     #[must_use]
     pub fn cd_owns(&self, request: CdRequest) -> bool {
         self.clocks[0x44 / 4] & 2 != 0 && self.cd.owns(request)

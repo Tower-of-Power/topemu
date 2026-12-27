@@ -30,12 +30,16 @@
 //!    entries `0x01..=N`, sealed with genuine ECMA-130 CRC-16 via
 //!    [`SubQ::sealed`]. Program-area frames unpack the media's real subcode
 //!    via [`SubQ::unpack`] and drop Q readiness if CRC-16 fails.
-//! 3. **Seek timing and lid-open during seek.** Seeking transitions the drive
-//!    into [`DrivePhase::Seeking`] for a deterministic distance-dependent
-//!    duration (`1..=15` 1x sector periods, ~13.3–200 ms, provisional Q5).
-//!    Opening the lid via [`LidAction::Open`] immediately stops the motor,
-//!    mutes CD-DA, and notifies [`Spg290::set_cd_drive_status`], aborting any
-//!    active seek (`SEEK_LOST` + `IRQ_LID_OPEN | IRQ_ERROR`) or in-flight DMA.
+//! 3. **Seek timing, same-tick ordering and lid-open during seek.** Seeking
+//!    transitions the drive into [`DrivePhase::Seeking`] for a deterministic
+//!    distance-dependent duration (`1..=15` 1x sector periods, ~13.3–200 ms,
+//!    provisional Q5). On a tick where both a CPU command and a sector boundary
+//!    occur, the drive drains the CPU command before delivering a due sector so
+//!    a fresh `SEEK`/`STOP` supersedes a stale arrival without subtracting
+//!    prior ticks from the new seek timer. Opening the lid via
+//!    [`LidAction::Open`] immediately stops the motor, mutes CD-DA, and
+//!    notifies [`Spg290::set_cd_drive_status`], aborting any active seek
+//!    (`SEEK_LOST` + `IRQ_LID_OPEN | IRQ_ERROR`) or in-flight DMA.
 //! 4. **CD-DA 44.1 kHz playback.** At 1x speed in CD-DA mode (`SYNC = 1`) on
 //!    an audio track (`SectorKind::Audio`), each arriving 2,352-byte sector
 //!    streams both through SPG290A CD DMA and as 588 stereo 16-bit PCM pairs
@@ -45,9 +49,11 @@
 //!
 //! No ledger range allocated. Q5 \[1] tracks physical spindle spin-up time,
 //! seek profile, lead-in/lead-out lengths, free-running head behavior during
-//! `PAUSE`/`STOP`, legal speed switches, retry policy and CD-DA analogue
-//! routing. All mechanical timings here are provisional integer constants
-//! aligned to the 127.008 GHz board grid.
+//! `PAUSE`/`STOP`, warm `Reset::System` recovery (provisionally returning a
+//! closed seated disc directly to `Tracking` at 1x without re-running spin-up),
+//! legal speed switches, retry policy and CD-DA analogue routing. All
+//! mechanical timings here are provisional integer constants aligned to the
+//! 127.008 GHz board grid.
 //!
 //! # References
 //!
