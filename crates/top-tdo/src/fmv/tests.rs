@@ -861,8 +861,8 @@ fn woody_audio_decodes_valid_layer2_stereo_and_layer1_frames_bit_exact() {
         assert_eq!(info.stream_offset, expected_offset);
         assert!(!info.damaged);
     }
-    assert_eq!(audio.step_decode(), AudioDecodeStep::NeedInput);
     assert_eq!(audio.pcm_ring_samples(), PCM_RING_SAMPLES);
+    assert_eq!(audio.step_decode(), AudioDecodeStep::OutputStalled);
 
     woody_dma_drain_pcm_words(
         &mut woody,
@@ -878,6 +878,7 @@ fn woody_audio_decodes_valid_layer2_stereo_and_layer1_frames_bit_exact() {
         AUDIO_MAX_SAMPLES,
         &mut actual_layer2,
     );
+    assert_eq!(audio.step_decode(), AudioDecodeStep::NeedInput);
     assert_eq!(actual_layer2, expected_layer2);
     // Verify stereo separation and non-zero big-endian PCM words.
     assert!(actual_layer2.iter().any(|&[lh, ll, rh, rl]| {
