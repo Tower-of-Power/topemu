@@ -5565,6 +5565,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-tpb-seat"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "top-host-api",
+ "top-workbench",
+]
+
+[[package]]
 name = "top-ui"
 version = "0.1.0"
 dependencies = [
