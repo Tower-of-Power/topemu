@@ -247,7 +247,10 @@ pub use sound::Sound;
 pub use state::{Parameters, Scalars};
 pub use top_cuda::Kept;
 pub use top_disc::{DiscSet, Lid, LidAction};
-pub use top_pippin::{map::ROM_BYTES, model::Model};
+pub use top_pippin::{
+    map::ROM_BYTES,
+    model::{EXPANSION_MIB, Model},
+};
 
 /// Machine tag in saved states (ADR-0058 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"PIPN";

@@ -1,5 +1,41 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Console models and their options (crate header, overview).
+//! Apple Pippin models and the Atmark memory expansion slot.
+//!
+//! # Memory map
+//!
+//! The CPU sees four 16 MiB windows. The frame buffer has its own address
+//! range and contributes no bytes to these banks (reference, \[1] \[2]).
+//!
+//! ```text
+//! base         bank    fitted RAM
+//! 0x0000_0000    0     4 MiB on the board
+//! 0x0100_0000    1     1 MiB on the board
+//! 0x0200_0000    2     first bank of the module
+//! 0x0300_0000    3     second bank of the module
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. Module capacities are 2, 4, 8 and 16 MiB (secondary, \[1]). The
+//!    references have no 2 MiB bank size. The model splits that module
+//!    between two 1 MiB banks and fits each larger module in bank 2
+//!    alone (deduction, U-5022).
+//! 2. A module is fitted at launch. Writes to the size register at
+//!    `0xF800_0018` do not change which addresses answer (reference, \[2]).
+//!    The board's probe aliases and unanswered accesses apply to these
+//!    windows too (crate notes 1 and 3).
+//!
+//! # Known unknowns
+//!
+//! U-5022 covers the bank wiring, aliases and other models' on-board RAM.
+//! U-5025 covers the bus response when a bank is absent.
+//!
+//! # References
+//!
+//! - \[1] `docs/research/pippin/README.md` §§2.2–2.3, sources R1, R7 and R14.
+//! - \[2] Board references 2 and 3, MAME `43299ee9`
+//!   `src/mame/apple/pippin.cpp:99-140` and `DingusPPC` `82aa59be`
+//!   `devices/memctrl/aspen.cpp:28-178`. See also `crate::bridge`, note 4.
 
 /// One mebibyte.
 pub const MIB: usize = 1024 * 1024;
