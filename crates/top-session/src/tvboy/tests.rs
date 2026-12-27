@@ -32,20 +32,20 @@ const PROGRAM: &[u8] = &[
     0x20, 0xee, // Repeat both reads.
 ];
 
-fn boot(part: Variant, code: &[u8], mask: u8, rows: CharacterRows) -> TvBoySession {
+fn boot(part: Variant, code: &[u8], mask: u8, rows: &CharacterRows) -> TvBoySession {
     let mut image = vec![0; 4096];
     image[..code.len()].copy_from_slice(code);
     image[4094] = 0xf0;
     TvBoySession::boot(
         Cartridge::new(image.into(), part).unwrap(),
-        &Firmware::new(&[mask; MASK_LEN], rows),
+        &Firmware::new(&[mask; MASK_LEN], *rows),
         NonZeroU64::MIN,
     )
     .unwrap()
 }
 
 fn session(part: Variant) -> TvBoySession {
-    boot(part, PROGRAM, 0, CharacterRows::blank())
+    boot(part, PROGRAM, 0, &CharacterRows::blank())
 }
 
 #[derive(Default)]
@@ -309,9 +309,9 @@ fn tvboy_wrong_part_program_mask_or_decoding_keeps_the_live_timeline() {
     let hash = live.state_hash().unwrap();
     for other in [
         session(Hd6801V0P),
-        boot(Mc6801U4, &[0x20, 0xfe], 0, CharacterRows::blank()),
-        boot(Mc6801U4, PROGRAM, 1, CharacterRows::blank()),
-        boot(Mc6801U4, PROGRAM, 0, glyphs),
+        boot(Mc6801U4, &[0x20, 0xfe], 0, &CharacterRows::blank()),
+        boot(Mc6801U4, PROGRAM, 1, &CharacterRows::blank()),
+        boot(Mc6801U4, PROGRAM, 0, &glyphs),
     ] {
         let foreign = other.save_bytes(StateContext::File).unwrap();
         assert_eq!(
