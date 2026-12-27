@@ -5,7 +5,7 @@ use alloc::boxed::Box;
 
 use top_core::av::{PixelCode, SourceId};
 use top_gamecom::{
-    board::{Board, FirmwareError, SerialPins, Unsupported},
+    board::{Board, Elapsed, FirmwareError, SerialPins, Unsupported},
     cartridge::Cartridge,
     input::Inputs,
     profile::Model,
@@ -238,10 +238,32 @@ impl Machine {
         sink: &mut (impl Sink + ?Sized),
     ) -> Result<(), Unsupported> {
         let start = self.now;
+        let elapsed = self.step_except_timer0(budget, sink)?;
+        if elapsed.main {
+            self.timer0(start, elapsed.periods, sink);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn timer0(&mut self, start: u64, periods: u32, sink: &mut (impl Sink + ?Sized)) {
+        self.board
+            .memory
+            .registers
+            .run_timer0(periods, |offset, high| {
+                sink.serial_tx(start + TICKS_PER_PERIOD * u64::from(offset), high);
+            });
+    }
+
+    pub(crate) fn step_except_timer0(
+        &mut self,
+        budget: u32,
+        sink: &mut (impl Sink + ?Sized),
+    ) -> Result<Elapsed, Unsupported> {
+        let start = self.now;
         let waves = self.board.memory.registers.wave_data();
-        let elapsed = self.board.step_with_serial(budget, |offset, high| {
-            sink.serial_tx(start + TICKS_PER_PERIOD * u64::from(offset), high);
-        })?;
+        let elapsed = self
+            .board
+            .step_except_timer0(budget, |high| sink.serial_tx(start, high))?;
         self.now = start + TICKS_PER_PERIOD * u64::from(elapsed.periods);
         let memory = &mut self.board.memory;
 
@@ -273,6 +295,6 @@ impl Machine {
                 sink.column(at, column, &lcd.column(memory.video.bytes(), column));
             }
         }
-        Ok(())
+        Ok(elapsed)
     }
 }

@@ -495,6 +495,31 @@ fn serial_transmit_keeps_every_edge_inside_the_instruction() {
     assert_eq!(hash(&mut split), final_hash);
 }
 
+#[test]
+fn gamecom_link_rejects_inconsistent_flags_before_loading_the_machine() {
+    let program = [set(0x2e, 0x14), set(0x2b, 0x55), WAIT].concat();
+    let mut link = LinkedGamecom::new(power_on(media(&program, &[]))).unwrap();
+    link.advance(Time::gamecom(WARM_UP + 6 * 64 + 1), &mut Vec::new())
+        .unwrap();
+    assert!(!link.machine().serial_pins().tx);
+    let sending = link.checkpoint().unwrap();
+    link.reset().unwrap();
+    let reset = link.checkpoint().unwrap();
+
+    // The last pair claims a reset release while the transmitter is low.
+    for flags in [[2, 0], [0, 2], [1, 1], [0, 1]] {
+        let mut bad = sending.clone();
+        let (body, sum) = bad.split_at_mut(sending.len() - 8);
+        body[8..10].copy_from_slice(&flags);
+        sum.copy_from_slice(&top_state::xxh64(0, body).to_be_bytes());
+        assert_eq!(
+            link.restore(&bad),
+            Err(top_state::StateError::InvalidScalar)
+        );
+        assert_eq!(link.checkpoint().unwrap(), reset);
+    }
+}
+
 /// Note 9: drive 52h, least significant bit first. Save halfway through
 /// the low start bit, then repeat the same input after a reset and load.
 #[test]

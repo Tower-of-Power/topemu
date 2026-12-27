@@ -163,6 +163,16 @@ pub struct Scalars {
     path: PathScalars,
 }
 
+impl Scalars {
+    /// A pending release on the cable can only come from the reset button.
+    /// The external receive pin keeps its level across that reset.
+    pub(crate) fn registers_at_reset(&self) -> bool {
+        let mut reset = RegisterFile::reset();
+        reset.uart.receive_pin = self.registers.uart.receive_pin;
+        self.registers == reset
+    }
+}
+
 macro_rules! instances {
     ($visit:ident) => {
         $visit!(

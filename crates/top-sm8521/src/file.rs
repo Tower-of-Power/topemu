@@ -318,7 +318,17 @@ impl RegisterFile {
 
     /// Like [`Self::run`], reporting each timer-driven transition of
     /// `TxDB` with its offset in main-oscillator periods, 1..=`ticks`.
-    pub fn run_with_serial(&mut self, ticks: u32, main: bool, mut tx: impl FnMut(u32, bool)) {
+    pub fn run_with_serial(&mut self, ticks: u32, main: bool, tx: impl FnMut(u32, bool)) {
+        self.run_except_timer0(ticks, main);
+        if main {
+            self.run_timer0(ticks, tx);
+        }
+    }
+
+    /// Run the clocks independent of timer 0. A cabled board splits
+    /// [`Self::run_timer0`] at changes of the external receive pin.
+    /// Finish both parts before letting the processor see any requests.
+    pub fn run_except_timer0(&mut self, ticks: u32, main: bool) {
         let elapsed = self.sub_phase + 2 * ticks;
         self.sub_phase = elapsed % HALF_TICKS_PER_SUB_PERIOD;
         let periods = elapsed / HALF_TICKS_PER_SUB_PERIOD;
@@ -327,6 +337,17 @@ impl RegisterFile {
         }
         let ticks = if main { ticks } else { 0 };
         self.watchdog.advance(ticks, periods);
+        if self.timers[1].advance(ticks) != 0 {
+            self.interrupts.raise(Source::Timer1);
+        }
+        if self.lcd.advance(ticks) != 0 {
+            self.interrupts.raise(Source::Lcd);
+        }
+    }
+
+    /// Advance timer 0 and its UART together for `ticks` running main
+    /// periods with a stable receive pin. Offsets start at one.
+    pub fn run_timer0(&mut self, ticks: u32, mut tx: impl FnMut(u32, bool)) {
         let timer = self.timers[0];
         let matches = self.timers[0].advance(ticks);
         if matches != 0 {
@@ -337,12 +358,6 @@ impl RegisterFile {
             .advance_with_tx(matches, |index, high| tx(timer.match_offset(index), high))
         {
             self.interrupts.raise(Source::Uart);
-        }
-        if self.timers[1].advance(ticks) != 0 {
-            self.interrupts.raise(Source::Timer1);
-        }
-        if self.lcd.advance(ticks) != 0 {
-            self.interrupts.raise(Source::Lcd);
         }
     }
 
