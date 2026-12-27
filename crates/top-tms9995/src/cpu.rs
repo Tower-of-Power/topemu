@@ -190,8 +190,10 @@ impl Tms9995 {
             Run::Start(None) => self.start(),
             _ => {}
         }
-        if self.current == Boundary::Interrupt(Interrupt::Mid) && lines.nmi {
-            self.nmi_during_mid = true;
+        if self.current == Boundary::Interrupt(Interrupt::Mid) {
+            // Latch the qualified request. A later release rearms the pin
+            // but cannot turn an already serviced level into a new NMI.
+            self.nmi_during_mid |= self.chip.nmi_requested(lines.nmi);
         }
 
         match self.run {
@@ -227,9 +229,7 @@ impl Tms9995 {
 
     fn retire(&mut self, nmi: bool) {
         let pending = match self.current {
-            Boundary::Interrupt(Interrupt::Mid) => self
-                .request(self.nmi_during_mid)
-                .filter(|irq| *irq == Interrupt::Nmi),
+            Boundary::Interrupt(Interrupt::Mid) => self.nmi_during_mid.then_some(Interrupt::Nmi),
             Boundary::Interrupt(_) => None,
             Boundary::Instruction(_) if matches!(self.instruction.op, Op::Blwp | Op::Xop) => {
                 self.request(nmi).filter(|irq| *irq == Interrupt::Nmi)

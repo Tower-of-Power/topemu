@@ -171,9 +171,13 @@ impl Peripherals {
         }
     }
 
+    pub fn nmi_requested(&self, asserted: bool) -> bool {
+        asserted && !self.nmi_serviced
+    }
+
     pub fn pending(&self, st: u16, nmi: bool, overflow: bool) -> Option<Interrupt> {
         let mask = st & MASK;
-        if nmi && !self.nmi_serviced {
+        if self.nmi_requested(nmi) {
             Some(Interrupt::Nmi)
         } else if mask >= 1 && self.flags & LEVEL1 != 0 {
             Some(Interrupt::Int1)

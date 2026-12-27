@@ -174,6 +174,39 @@ fn mid_wins_then_nmi_enters_before_the_macro_handler_and_rearms_on_release() {
 }
 
 #[test]
+fn releasing_a_serviced_nmi_during_mid_requires_a_fresh_assertion() {
+    for reassert in [false, true] {
+        let mut r = Rig::new(&[0x1000, 0x0320]);
+        r.program(0xfffc, &[WORK + 0x40, 0x0600]);
+        r.put(0x0600, 0x0380);
+        r.program(8, &[WORK + 0x20, 0x0500]);
+        r.put(0x0500, 0x0581);
+
+        r.lines.nmi = true;
+        r.instruction(0x1000);
+        r.interrupt(Interrupt::Nmi);
+        r.instruction(0x0380);
+        assert_eq!(r.cpu.registers().pc, CODE + 2);
+
+        // Keep the original assertion through the first MID clock.
+        assert_eq!(r.tick(), None);
+        r.lines.nmi = false;
+        assert_eq!(r.tick(), None);
+        r.lines.nmi = reassert;
+        assert_eq!(r.tick(), None);
+        r.lines.nmi = false;
+        r.interrupt(Interrupt::Mid);
+        if reassert {
+            r.interrupt(Interrupt::Nmi);
+            assert_eq!(r.reg(14), 0x0500);
+        } else {
+            r.instruction(0x0581);
+            assert_eq!(r.reg(1), 1);
+        }
+    }
+}
+
+#[test]
 fn masked_pulses_survive_until_limi_and_each_service_clears_one_latch() {
     let mut r = Rig::new(&[0x1000, 0x0300, 4, 0x1000]);
     r.program(4, &[WORK + 0x20, 0x0500]);
