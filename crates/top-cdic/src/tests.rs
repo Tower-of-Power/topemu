@@ -529,9 +529,29 @@ fn replacement_seek_skips_six_edges_at_any_distance() {
             frame,
         };
         assert_eq!(chip.next_request(), Some(first));
+        // The six edges and the target are independent of CMD. What
+        // happens after the first delivery depends on its live value.
+        let mut ready = State::RESET;
+        chip.save_scalars(&mut ready);
+        let raw = mode_2(1, 0, DATA, 0);
         assert_eq!(chip.tick().request, Some(first));
-        deliver(&mut chip, &mode_2(1, 0, DATA, 0));
-        assert_eq!(chip.tick().request.unwrap().frame, frame + 1);
+        deliver(&mut chip, &raw);
+        assert_eq!(chip.read(XBUF), FLAG);
+        assert_eq!(chip.tick().request, None);
+
+        let mut continued = Cdic::new();
+        continued.load_scalars(&ready);
+        put(&mut continued, CMD, command::UPDATE.into());
+        assert_eq!(continued.tick().request, Some(first));
+        deliver(&mut continued, &raw);
+        assert_eq!(continued.read(XBUF), FLAG);
+        assert_eq!(
+            continued.tick().request,
+            Some(SectorRequest {
+                frame: frame + 1,
+                ..first
+            })
+        );
     }
 }
 
