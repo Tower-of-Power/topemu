@@ -254,6 +254,11 @@ mod tests {
             for (other, _, _) in images {
                 assert_eq!(dump.validate_slot(other).is_ok(), slot == other);
             }
+            if slot.size() == 1024 {
+                for other in [Slot::MarsSlave, Slot::ChannelfFirst, Slot::ChannelfSecond] {
+                    assert!(dump.validate_slot(other).is_err());
+                }
+            }
         }
         assert!(folder.detected(Slot::MarsSlave).is_none());
         assert_eq!(sha1(Slot::MarsSlave), None);
@@ -287,12 +292,21 @@ mod tests {
     #[test]
     fn an_unknown_image_is_refused_and_still_offered_to_the_32x() {
         let unknown = Dump::identify("any.bin".into(), &[0; FIRMWARE_LEN], &[]);
-        assert!(unknown.validate_slot(Slot::Odyssey2Firmware).is_err());
         let folder = Folder {
             dumps: vec![unknown],
         };
-        assert_eq!(folder.candidates(Slot::Odyssey2Firmware).count(), 0);
-        assert!(folder.detected(Slot::C52Firmware).is_none());
-        assert!(folder.detected(Slot::MarsSlave).is_some());
+        let candidate = folder.detected(Slot::MarsSlave).unwrap();
+        for slot in [
+            Slot::Odyssey2Firmware,
+            Slot::C52Firmware,
+            Slot::G7400Firmware,
+            Slot::JopacFirmware,
+            Slot::ChannelfFirst,
+            Slot::ChannelfSecond,
+        ] {
+            assert!(candidate.validate_slot(slot).is_err());
+            assert_eq!(folder.candidates(slot).count(), 0);
+            assert!(folder.detected(slot).is_none());
+        }
     }
 }

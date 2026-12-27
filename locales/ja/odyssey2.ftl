@@ -45,7 +45,7 @@ settings-bios-slot-odyssey2-jopac-firmware = Jopac JO7400 ファームウェア
 # Context: BIOS page: name of the slot for the character shapes inside the Odyssey² video chip. Room: ~40 characters.
 settings-bios-slot-odyssey2-characters = Odyssey² / Videopac キャラクター ROM
 # Context: BIOS page: name of the extra character ROM slot on Videopac+ and Jopac boards. Room: ~40 characters.
-settings-bios-slot-odyssey2-ef9341-characters = Videopac+ EF9341 文字 ROM
+settings-bios-slot-odyssey2-ef9341-characters = Videopac+ EF9341 キャラクター ROM
 # Context: BIOS page: name of the slot for the ROM inside the speech processor of the Odyssey² module "The Voice", a product name. Room: ~40 characters.
 settings-bios-slot-odyssey2-voice-processor = The Voice 音声プロセッサー ROM
 # Context: BIOS page: name of the slot for the speech data of the Odyssey² module "The Voice", a product name. Room: ~40 characters.

@@ -412,6 +412,9 @@ const fn refuse(fault: FirmwareFault) -> FirmwareError {
 fn firmware_error(processor: Slot, error: &Odyssey2RomError) -> FirmwareError {
     let image = image(match error.rom {
         Odyssey2Rom::Firmware => processor,
+        Odyssey2Rom::Characters if error.len == firmware::EF_CHARACTER_ROM_LEN => {
+            Slot::Ef9341Characters
+        }
         Odyssey2Rom::Characters => Slot::Odyssey2Characters,
         Odyssey2Rom::VoiceInternal => Slot::VoiceInternal,
         Odyssey2Rom::VoiceSpeech => Slot::VoiceSpeech,
@@ -585,6 +588,32 @@ mod tests {
             let text = error.to_string();
             let sha1 = model(Some(key)).firmware().sha1();
             assert!(text.contains("1024 bytes") && text.contains(sha1), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_character_rom_refusal_names_the_required_generator() {
+        for (slot, len, supplied) in [
+            (Slot::Odyssey2Characters, 512, 2560),
+            (Slot::Ef9341Characters, 2560, 512),
+        ] {
+            let mut refusal = Odyssey2RomError {
+                rom: Odyssey2Rom::Characters,
+                sha1: firmware::sha1(slot).unwrap(),
+                len,
+                found: None,
+            };
+            let missing = firmware_error(Slot::G7400Firmware, &refusal);
+            assert_eq!(missing.fault, FirmwareFault::Missing(vec![image(slot)]));
+            refusal.found = Some((supplied, [0xab; 20]));
+            assert_eq!(
+                firmware_error(Slot::G7400Firmware, &refusal).fault,
+                FirmwareFault::Wrong {
+                    image: image(slot),
+                    found: supplied as u64,
+                    sha1: "ab".repeat(20),
+                }
+            );
         }
     }
 
