@@ -244,14 +244,12 @@ impl Lisa {
                 };
                 self.push_pipeline(PipelineEntry::word(kind, sprite, value));
             }
-            0x180..=0x1BE => {
-                if self.bus_bplcon2 & RDRAM == 0 {
-                    let slot = Palette::index(self.bus_bplcon3, low & 31);
-                    let before = self.palette.rgb(slot);
-                    self.palette
-                        .write(self.bus_bplcon2, self.bus_bplcon3, low & 31, value);
-                    self.push_pipeline(PipelineEntry::color(slot, before));
-                }
+            0x180..=0x1BE if self.bus_bplcon2 & RDRAM == 0 => {
+                let slot = Palette::index(self.bus_bplcon3, low & 31);
+                let before = self.palette.rgb(slot);
+                self.palette
+                    .write(self.bus_bplcon2, self.bus_bplcon3, low & 31, value);
+                self.push_pipeline(PipelineEntry::color(slot, before));
             }
             _ => {}
         }
@@ -286,17 +284,14 @@ impl Lisa {
         self.collision.step(pixel, sprites, bplcon0 & DPF != 0);
 
         let look = Look::with_ehb(bplcon0, bplcon2, bplcon3, bplcon4, self.ehb());
-        let under = match pixel {
-            Some(bits) => {
-                let mut held = self.held;
-                let color = look.color_with(bits, |entry| self.visible_rgb(entry), &mut held);
-                self.held = held;
-                color
-            }
-            None => {
-                let rgb0 = self.visible_rgb(0);
-                Look::border_with(rgb0, &mut self.held)
-            }
+        let under = if let Some(bits) = pixel {
+            let mut held = self.held;
+            let color = look.color_with(bits, |entry| self.visible_rgb(entry), &mut held);
+            self.held = held;
+            color
+        } else {
+            let rgb0 = self.visible_rgb(0);
+            Look::border_with(rgb0, &mut self.held)
         };
         let shown = Order::new(bplcon0, bplcon2)
             .sprite(pixel.unwrap_or(0), sprites, self.sprites.attached, bplcon4)
@@ -408,6 +403,23 @@ impl Lisa {
                 self.window.write_high(entry.low_word());
                 return true;
             }
+            WriteKind::PlaneDma
+            | WriteKind::PlaneWord
+            | WriteKind::SpritePos
+            | WriteKind::SpriteCtl
+            | WriteKind::SpriteDataA
+            | WriteKind::SpriteDataB
+            | WriteKind::SpriteWordA
+            | WriteKind::SpriteWordB => return self.apply_data_stage(entry, elapsed),
+            _ => {}
+        }
+        false
+    }
+
+    /// Applies bit-plane and sprite stages of `entry` at `elapsed`, returning
+    /// `true` once `entry` has reached its final delay and should retire.
+    fn apply_data_stage(&mut self, entry: PipelineEntry, elapsed: u8) -> bool {
+        match entry.kind {
             WriteKind::PlaneDma | WriteKind::PlaneWord => {
                 if entry.index == 0 {
                     if elapsed == DELAY_BPL1_SPRITES {
