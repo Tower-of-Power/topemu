@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0080 — A native port reference seat on a native Workbench
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-27
-- Deciders: Architecture guardian under the owner's delegation (pending)
+- Deciders: Architecture guardian under the owner's delegation, 2026-12-27
 - Inputs: [Native Port Bridge v1](../tools/native-port-bridge.md),
   [ADR-0079](0079-mame-workbench-seat.md),
   [ADR-0006](0006-frontend-core-contract-and-video-backends.md) §§1.6–2,
