@@ -84,7 +84,7 @@ macro_rules! instances {
         $visit!(pointer_one, POINTER_PATHS[0], *b"CIPT", 1);
         $visit!(pointer_two, POINTER_PATHS[1], *b"CIPT", 1);
         $visit!(battery, BATTERY_PATH, M48t08::CHUNK, M48t08::VERSION);
-        $visit!(cartridge, DVC_PATH, *b"CIDV", 2);
+        $visit!(cartridge, DVC_PATH, *b"CIDV", 3);
         $visit!(audio, AUDIO_PATH, *b"CIAU", 2);
     };
 }
@@ -102,7 +102,7 @@ fn granted_valid(
     physical: u32,
     clock: u64,
     cut: u64,
-    cartridge: dvc::State,
+    cartridge: &dvc::State,
 ) -> bool {
     let req = record.req();
     let timing = record.timing();
@@ -131,7 +131,7 @@ fn granted_valid(
         && req.size != Size::Long
 }
 
-fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64, cartridge: dvc::State) -> bool {
+fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64, cartridge: &dvc::State) -> bool {
     let clock = grid.processor_clock();
     let at = &wires.at;
     // The grids run by themselves; the other devices may lag behind.
@@ -263,7 +263,8 @@ impl Board {
         let at = &s.wires.at;
         let mut video = Mcd212::new();
         video.load_scalars(&s.video);
-        let valid = wires_valid(grid, &s.wires, cut.edge, s.cartridge)
+        let valid = wires_valid(grid, &s.wires, cut.edge, &s.cartridge)
+            && s.cartridge.valid_at(cut.edge)
             && s.audio.is_valid(cut.edge)
             && board::next_line(grid, &video, at.video) >= cut.edge
             && board::next_serial(grid, &s.on_chip, at.serial).is_none_or(|at| at >= cut.edge)

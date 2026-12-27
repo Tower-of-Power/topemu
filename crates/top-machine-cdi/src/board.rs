@@ -50,6 +50,7 @@ pub const DRAM_EXTRA_CLOCKS: u32 = 2;
 pub const RESET_CLOCKS: u64 = 128;
 
 const SECOND: u64 = CdiTimebase::TICKS_PER_SECOND;
+const _: () = assert!(dvc::DECODER_CLOCK * 45_000 == SECOND);
 /// Period of the SLAVE's own timing.
 pub(crate) const SLAVE_PERIOD: u64 = SECOND / slave::PERIODS_PER_SECOND as u64;
 /// The SLAVE looks at the pointing devices 60 times a second.
@@ -311,7 +312,7 @@ impl Target {
         Self::CartridgeDram,
     ];
 
-    pub(crate) const fn of_external(address: u32, cartridge: dvc::State) -> Self {
+    pub(crate) const fn of_external(address: u32, cartridge: &dvc::State) -> Self {
         match board::decode(address) {
             board::Device::Dram { .. } => Self::Dram,
             board::Device::Cdic { .. } => Self::Cdic,
@@ -621,9 +622,13 @@ impl Board {
     /// when no cartridge is fitted).
     #[must_use]
     pub fn cartridge_state(&self) -> dvc::State {
+        *self.cartridge_registers()
+    }
+
+    fn cartridge_registers(&self) -> &dvc::State {
         self.cartridge
             .as_ref()
-            .map_or(dvc::State::ABSENT, Cartridge::state)
+            .map_or(&dvc::State::ABSENT, |cart| &cart.state)
     }
 
     #[must_use]
@@ -679,6 +684,7 @@ impl Board {
             self.next_line(),
             (at.timer + 1) * self.timebase().timer_tick(),
             self.next_sector(),
+            self.cartridge_registers().next_timer(),
             (at.poll + 1) * POLL_PERIOD,
             (at.second + 1) * SECOND,
             self.next_serial().unwrap_or(u64::MAX),
@@ -766,10 +772,11 @@ impl Board {
             self.wires.at.poll += 1;
             self.poll_pointers(at);
         }
-        if self.wires.at.field != field {
-            if let Some(cartridge) = &mut self.cartridge {
+        if let Some(cartridge) = &mut self.cartridge {
+            if self.wires.at.field != field {
                 cartridge.state.vertical_blank();
             }
+            cartridge.state.timer_elapsed(at);
         }
         if (self.wires.at.second + 1) * SECOND == at {
             self.wires.at.second += 1;
@@ -905,7 +912,7 @@ impl Board {
         self.wires.at.field += 1;
         self.cdic.reset();
         if let Some(dvc) = &mut self.cartridge {
-            dvc.reset();
+            dvc.state.reset(at);
         }
         self.chip = on_chip_at_reset();
         self.slave.messages = Slave::RESET;
@@ -938,7 +945,7 @@ impl Board {
     pub(crate) fn settle(&mut self, at: u64) {
         self.drive(board::VIDEO_INTERRUPT, self.video.interrupt());
         self.drive(board::SLAVE_INTERRUPT, self.slave.messages.interrupt());
-        let cartridge = self.cartridge_state().interrupt();
+        let cartridge = self.cartridge_registers().interrupt();
         let active = self.wires.in4.update(self.cdic.interrupt(), cartridge);
         self.drive(board::CDIC_INTERRUPT, active);
         let level = self.requested_level();
@@ -962,7 +969,7 @@ impl Board {
             }
             Some(Origin::Pin(Pin::In4)) => match self.wires.in4 {
                 In4Owner::Cdic => u32::from(self.cdic.vector()),
-                In4Owner::Cartridge => u32::from(self.cartridge_state().vector()),
+                In4Owner::Cartridge => u32::from(self.cartridge_registers().vector()),
                 In4Owner::None => return (0, CycleStatus::BusError),
             },
             Some(Origin::Pin(_)) => AUTOVECTOR + u32::from(level),
@@ -1002,7 +1009,7 @@ impl Board {
             );
         }
         (
-            Target::of_external(address, self.cartridge_state()),
+            Target::of_external(address, self.cartridge_registers()),
             address,
         )
     }
@@ -1038,7 +1045,7 @@ impl Board {
     pub(crate) fn resolve_dma(&self, address: u32) -> (Target, u32) {
         let physical = address & board::ADDRESS_MASK;
         (
-            Target::of_external(physical, self.cartridge_state()),
+            Target::of_external(physical, self.cartridge_registers()),
             physical,
         )
     }
@@ -1162,7 +1169,7 @@ impl Board {
                 let value = self
                     .cartridge
                     .as_mut()
-                    .and_then(|dvc| dvc.state.read_register(dvc_target))
+                    .and_then(|dvc| dvc.state.read_register(dvc_target, at))
                     .unwrap_or(u16::from_be_bytes([UNDRIVEN; 2]));
                 lane(value)
             }
@@ -1239,7 +1246,7 @@ impl Board {
             }
             board::Device::Cartridge(dvc_target) if target == Target::CartridgeRegisters => {
                 if let Some(dvc) = &mut self.cartridge {
-                    dvc.write_register(dvc_target, value, lanes);
+                    dvc.state.write_register(dvc_target, value, lanes, at);
                 }
             }
             board::Device::VideoRegisters { .. } if target == Target::Video => {

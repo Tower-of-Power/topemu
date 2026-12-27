@@ -33,10 +33,11 @@ fn launch(standard: CdiStandard, fitted: bool) -> Launch<'static> {
 fn cdi_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"CDI1");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"CIBD", 3));
-    assert_eq!(BEHAVIOUR_EPOCH, 4);
+    assert_eq!(BEHAVIOUR_EPOCH, 5);
     assert_eq!(resource_table().fingerprint(), 0xa8a7_c249_15b7_e671);
     assert_eq!(locked_layout(*b"CIBD", 3), Some(0xef70_5782_0ddd_8880));
     assert_eq!(locked_layout(*b"CIDV", 2), Some(0x2c9b_4823_f9a0_3df7));
+    assert_eq!(locked_layout(*b"CIDV", 3), Some(0x3dc6_c1c1_a472_2506));
     let ids = [CdiStandard::Hz50, CdiStandard::Hz60].map(|standard| {
         [false, true].map(|fitted| {
             let boot = || {
@@ -44,7 +45,7 @@ fn cdi_tables_identities_and_files() {
                 Cdi::power_on(machine, INSTANCE).unwrap()
             };
             let mut player = boot();
-            // Past the first retrace, with a pending masked event when fitted.
+            // Past retrace and timer expiry, with both video flags masked.
             let at = Time::cdi(9_000_000_000);
             let mut slot = player.slot();
             assert!(matches!(
@@ -62,7 +63,7 @@ fn cdi_tables_identities_and_files() {
             assert_eq!(other.cut(), at);
             assert_eq!(
                 other.machine().board().cartridge_state().video_status,
-                u16::from(fitted) << 11
+                if fitted { 0x0900 } else { 0 }
             );
             u128::from_be_bytes(other.machine().identity().fingerprint)
         })
@@ -71,12 +72,12 @@ fn cdi_tables_identities_and_files() {
         ids,
         [
             [
-                0x9811_0268_f7d1_6d93_1157_8821_c7d9_544a,
-                0x4742_ce67_2f3e_15b1_1119_ea52_3d1d_8ee1,
+                0xee0c_8911_0da0_d4bb_d7a7_5374_3aa7_3352,
+                0x1352_babb_0ff3_cc6f_249c_acb5_8ddf_bd8f,
             ],
             [
-                0x6016_b349_4ce2_a250_9bb1_93a7_c052_87b8,
-                0xccad_5b1e_5700_ac37_6215_27b3_fd9f_eeed,
+                0x862f_386b_61d3_62c6_03e6_098d_a27a_d566,
+                0x4d6e_72a7_4cb4_48f7_1367_2a78_5db0_4e58,
             ],
         ]
     );

@@ -29,9 +29,9 @@
 //!
 //! G2 covers the four windows, ROM interleaving, pixel clock selection and
 //! the decoder DRAM gate. F2 uses the video interrupt registers and vertical
-//! retrace input (quirk 6). Still open are the remaining `MCD251` registers
-//! (G3), the `GSC38GG307` audio decoder register model (G4),
-//! stream delivery (G5) and video output keying (G6).
+//! retrace input (quirk 6). G4 adds the audio registers and the video timer
+//! that polls them. Still open are the remaining `MCD251` registers (G3),
+//! stream delivery (G5), video output keying (G6) and buffer timing (G7).
 //!
 //! ## Versions
 //!
@@ -192,7 +192,7 @@
 //! | Offset | Name | Content | Mark |
 //! |---|---|---|---|
 //! | `0x00` | **`ADCR`** | command: bit 0 stop, bit 15 DMA; bit 1 ignored by references | sister; bits 0, 15 reference |
-//! | `0x02` | **`ADSR`** | status, `0x0200` with bits `EOI`(0), `CSU`(1), `UPD`(2), `UNF`(3), `DEC`(4) | sister; bits reference |
+//! | `0x02` | **`ADSR`** | status, `0x0200` with bits `EOI`(0), `UPD`(2), `UNF`(3), `DEC`(4). `CSU`(1) appears only in `AIOR` | sister, bits reference |
 //! | `0x04` | **`ATIM`** | audio timer; references read 7 | sister, reference |
 //! | `0x06` | **`SCC`** | system clock counter; references read `0x0900` | sister; value reference |
 //! | `0x08` | **`ASELS`** | stream wanted, 0 to 15 | sister, reference |
@@ -204,8 +204,9 @@
 //! | `0x18` | **`ADDLY`** or run | references return 1 while running (quirk 2) | sources differ |
 //! | `0x1A` | **`AIOR`** | interrupt status (`EOI`, `CSU`, `UPD`, `UNF`, `DEC`, `ERR`, bits 6–7, `POLL`(8)); read clears | sister, reference |
 //! | `0x1C` | **`AIER`** | interrupt enable | sister, reference |
-//! | `0x22` | `DSPA` | number of a `DSP56001` host register | trace |
-//! | `0x24` | `DSPD` | data of that register | trace |
+//! | `0x1E`, `0x20` | | read zero, ignore writes | reference \[M1] |
+//! | `0x22` | `DSPA` | number of a `DSP56001` host register, reads zero | trace, read reference |
+//! | `0x24` | `DSPD` | data of that register, reads 4 | trace, read reference |
 //!
 //! ## The two summaries
 //!
@@ -251,7 +252,22 @@
 //!    samples bits 10–3 of `ICR` and leaves the request alone (**reference**,
 //!    \[M1]). Here the MCD212's first retrace line supplies that edge. Byte
 //!    writes merge the driven lanes and a read of either lane takes the
-//!    whole status word (`choice`, [U-4681]). Other video causes are open.
+//!    whole status word (`choice`, [U-4681]).
+//! 7. **Timer and audio poll.** From reset, every `8 × (VTIM + 1)` decoder
+//!    clocks set bit 8 in both `VISR` and `AIOR`, even when masked. The two
+//!    flags clear independently. `VTIM` resets to 55. In \[M1] writing either
+//!    `VTIM` or `TRLD` starts a full period at that instant. In \[F1] only
+//!    `TRLD` clears the count. We follow \[M1] (single source, [U-4683]).
+//!    The audio clock runs independently of timer reloads. Reading `AVRH`
+//!    samples bits 31–16 of the 45 kHz count since reset and captures bits
+//!    15–0 for subsequent `AVRL` reads (reference \[M1]\[F1]).
+//! 8. **Audio register effects.** See [`audio`] for the stream and DSP
+//!    inputs. An enabled pending audio event takes priority at each cartridge
+//!    acknowledge, even if video asserted first. Reading either byte of
+//!    `AIOR` clears all its events, leaving `ADSR` alone. As for video, any
+//!    read samples a word and writes affect only driven lanes (`choice`,
+//!    [U-4682]). Both timer events precede a bus effect on the same tick
+//!    (ADR-0054 §4).
 //!
 //! ## Known unknowns
 //!
@@ -274,14 +290,17 @@
 //! - \[C1] cdifan, *cdichips* README, "MPEG chips", commit `c1cf83642114`.
 //!   <https://github.com/cdifan/cdichips>
 //! - \[M1] MAME, commit `6d6de13e5f38`: `src/mame/philips/cdidvc.cpp:95`
-//!   (windows), `:147` (DMA), `:200` (interrupts), `:300` (64 writes);
+//!   (windows), `:83-89` (poll), `:147` (DMA), `:185-206` (interrupts), `:300` (64 writes);
 //!   `src/mame/philips/cdi.cpp:112`, `:378-434` (shared interrupt),
 //!   `cdidvc.cpp:219-221` (blanking), `src/devices/video/mcd251.h:85-117`
 //!   (vector and bits), `mcd251.cpp:14-16`, `:802-853` (blanking),
-//!   `:48` (delays), `:233-235` (reset), `:1022-1032`, `:1078`,
+//!   `:48` (delays), `:233-244`, `:288-291` (reset), `:968-973` (timer),
+//!   `:1022-1034`, `:1078`, `:1106-1121` (timer programming),
 //!   `:1097-1104`, `:1249-1252` (interrupt registers), `:1009` on (other registers);
-//!   `src/devices/sound/gsc38gg307.cpp:395` on. Behaviour read; no code taken.
-//! - \[F1] `CDi_MiSTer`, commit `5f4cc9efa645`: `rtl/vmpeg/vmpeg.sv`,
+//!   `src/devices/sound/gsc38gg307.cpp:104-148`, `:410-546` (audio registers).
+//!   Behaviour read, no code taken.
+//! - \[F1] `CDi_MiSTer`, commit `5f4cc9efa645`: `rtl/vmpeg/vmpeg.sv:417`,
+//!   `:532-547`, `:864-887`, `:909-923`, `:940-1017`,
 //!   `rtl/vmpeg/fma/dsp_registers.sv`, `rtl/vmpeg/fmv/mpeg_video.sv:418`.
 //!   Behaviour read; no code taken.
 //! - \[F2] The same, `doc/dvc.md`: units of time, timer value, attenuation trace.
@@ -297,6 +316,12 @@
 use top_state::{pod_enum, pod_struct};
 
 use crate::{board::ADDRESS_MASK, firmware::CARTRIDGE_ROM_BYTES};
+
+pub mod audio;
+use audio::Audio;
+
+/// One 45 kHz clock in CD-i ticks (ADR-0054 §2, quirk 7).
+pub const DECODER_CLOCK: u64 = 9_408_000;
 
 /// First external address of the Digital Video Cartridge expansion space.
 pub const BASE: u32 = 0x00d0_0000;
@@ -322,10 +347,13 @@ pub const AUDIO_LAST: u16 = 0x3025;
 pub const VIDEO_BASE: u16 = 0x4000;
 pub const VIDEO_LAST: u16 = 0x40f5;
 
-/// Byte offsets in the video register window (quirk 6).
+/// Byte offsets in the video register window (quirks 6 and 7).
 const VIDEO_ENABLE: u16 = 0x60;
 const VIDEO_STATUS: u16 = 0x62;
+const VIDEO_TIMER: u16 = 0x64;
+const TIMER_RELOAD: u16 = 0xae;
 const INTERRUPT_CONTROL: u16 = 0xdc;
+const TIM: u16 = 1 << 8;
 const VSYNC: u16 = 1 << 11;
 
 /// Cartridge ROM window (`0xE40000..=0xE7FFFF`); the 128 KiB image appears
@@ -449,6 +477,14 @@ pub struct State {
     pub video_status: u16,
     /// Video interrupt control word (`ICR`).
     pub interrupt_control: u16,
+    /// Audio decoder and DSP host port.
+    pub audio: Audio,
+    /// Video timer reload value (`VTIM`).
+    pub video_timer: u16,
+    /// Board tick of the last cartridge reset.
+    pub clock_origin: u64,
+    /// Board tick of the most recent timer start or expiry.
+    pub timer_start: u64,
 }
 
 pod_struct!(State {
@@ -458,6 +494,10 @@ pod_struct!(State {
     4 => video_enable: u16,
     5 => video_status: u16,
     6 => interrupt_control: u16,
+    7 => audio: Audio,
+    8 => video_timer: u16,
+    9 => clock_origin: u64,
+    10 => timer_start: u64,
 });
 
 impl Default for State {
@@ -475,6 +515,10 @@ impl State {
         video_enable: 0,
         video_status: 0,
         interrupt_control: 0,
+        audio: Audio::RESET,
+        video_timer: 55,
+        clock_origin: 0,
+        timer_start: 0,
     };
 
     /// A fitted cartridge right after power on or hardware reset.
@@ -484,11 +528,38 @@ impl State {
     };
 
     /// Resets the cartridge registers while keeping its presence unchanged.
-    pub fn reset(&mut self) {
-        *self = Self {
-            installed: self.installed,
-            ..Self::ABSENT
-        };
+    pub fn reset(&mut self, at: u64) {
+        if self.installed {
+            *self = Self {
+                clock_origin: at,
+                timer_start: at,
+                ..Self::RESET
+            };
+        }
+    }
+
+    fn period(&self) -> u64 {
+        (u64::from(self.video_timer) + 1) * 8 * DECODER_CLOCK
+    }
+
+    /// Next common TIM/POLL edge. The longest period exceeds the grid's
+    /// one-second safety margin, so an unreachable deadline saturates.
+    #[must_use]
+    pub fn next_timer(&self) -> u64 {
+        if self.installed {
+            self.timer_start.saturating_add(self.period())
+        } else {
+            u64::MAX
+        }
+    }
+
+    /// Expire the video timer and poll the audio decoder (quirk 7).
+    pub fn timer_elapsed(&mut self, at: u64) {
+        if self.installed && self.next_timer() == at {
+            self.timer_start = at;
+            self.video_status |= TIM;
+            self.audio.poll();
+        }
     }
 
     /// Whether the 512 KiB video decoder DRAM window (`0xE80000..=0xEFFFFF`)
@@ -508,28 +579,37 @@ impl State {
     /// Cartridge request before arbitration with the CDIC.
     #[must_use]
     pub const fn interrupt(&self) -> bool {
-        self.installed && self.video_enable & self.video_status != 0
+        self.installed && (self.audio.interrupt() || self.video_enable & self.video_status != 0)
     }
 
     /// Vector presented during an acknowledge while the cartridge owns IN4.
     #[must_use]
     pub const fn vector(&self) -> u8 {
-        (self.interrupt_control >> 3).to_be_bytes()[1]
+        if self.audio.interrupt() {
+            self.audio.vector()
+        } else {
+            (self.interrupt_control >> 3).to_be_bytes()[1]
+        }
     }
 
     /// Reads the selected word, taking all pending flags on a status read.
     /// An undriven register returns `None`.
-    pub fn read_register(&mut self, target: Target) -> Option<u16> {
-        let Target::VideoRegister { offset } = target else {
-            return None;
-        };
+    pub fn read_register(&mut self, target: Target, at: u64) -> Option<u16> {
         if !self.installed {
             return None;
         }
-        match offset & !1 {
-            VIDEO_ENABLE => Some(self.video_enable),
-            VIDEO_STATUS => Some(core::mem::take(&mut self.video_status)),
-            INTERRUPT_CONTROL => Some(self.interrupt_control),
+        match target {
+            Target::AudioRegister { offset } => {
+                let clocks = at.saturating_sub(self.clock_origin) / DECODER_CLOCK;
+                Some(self.audio.read(offset & !1, clocks))
+            }
+            Target::VideoRegister { offset } => match offset & !1 {
+                VIDEO_ENABLE => Some(self.video_enable),
+                VIDEO_STATUS => Some(core::mem::take(&mut self.video_status)),
+                VIDEO_TIMER => Some(self.video_timer),
+                INTERRUPT_CONTROL => Some(self.interrupt_control),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -537,7 +617,7 @@ impl State {
     /// Applies a register write inside `0xE00000..=0xE3FFFF`. `lanes` is
     /// `0xFFFF` for a word write, `0xFF00` for an even byte, `0x00FF` for an
     /// odd byte.
-    pub fn write_register(&mut self, target: Target, value: u16, lanes: u16) {
+    pub fn write_register(&mut self, target: Target, value: u16, lanes: u16, at: u64) {
         if !self.installed {
             return;
         }
@@ -550,25 +630,26 @@ impl State {
                         PixelClock::Cdi
                     };
                 }
-                self.count_register_write();
             }
             Target::VideoRegister { offset } => {
                 let merge = |old: u16| (old & !lanes) | (value & lanes);
                 match offset & !1 {
                     VIDEO_ENABLE => self.video_enable = merge(self.video_enable),
+                    VIDEO_TIMER => {
+                        self.video_timer = merge(self.video_timer);
+                        self.timer_start = at;
+                    }
+                    TIMER_RELOAD => self.timer_start = at,
                     INTERRUPT_CONTROL => self.interrupt_control = merge(self.interrupt_control),
                     _ => {}
                 }
-                self.count_register_write();
             }
-            Target::AudioRegister { .. } | Target::OtherRegister { .. } => {
-                self.count_register_write();
+            Target::AudioRegister { offset } => {
+                self.audio.write(offset & !1, value, lanes);
             }
-            Target::SystemRam { .. } | Target::Rom { .. } | Target::DecoderDram { .. } => {}
+            Target::OtherRegister { .. } => {}
+            Target::SystemRam { .. } | Target::Rom { .. } | Target::DecoderDram { .. } => return,
         }
-    }
-
-    fn count_register_write(&mut self) {
         if self.register_writes < DECODER_DRAM_UNLOCK_WRITES {
             self.register_writes += 1;
         }
@@ -576,13 +657,31 @@ impl State {
 
     /// Whether these scalars can be reached by a valid machine state.
     #[must_use]
-    pub const fn is_valid(&self) -> bool {
-        let changed = matches!(self.pixel_clock, PixelClock::VideoCd) as u8
-            + (self.video_enable != 0) as u8
-            + (self.interrupt_control != 0) as u8;
+    pub fn is_valid(&self) -> bool {
+        if !self.installed {
+            return *self == Self::ABSENT;
+        }
+        let Some(elapsed) = self.timer_start.checked_sub(self.clock_origin) else {
+            return false;
+        };
+        let reprogrammed =
+            self.video_timer != Self::RESET.video_timer || elapsed % self.period() != 0;
+        let changed = u8::from(self.pixel_clock == PixelClock::VideoCd)
+            + u8::from(self.video_enable != 0)
+            + u8::from(self.interrupt_control != 0)
+            + u8::from(reprogrammed)
+            + self.audio.minimum_writes();
         changed <= self.register_writes
             && self.register_writes <= DECODER_DRAM_UNLOCK_WRITES
-            && self.video_status & !VSYNC == 0
-            && (self.installed || (self.register_writes == 0 && self.video_status == 0))
+            && self.video_status & !(VSYNC | TIM) == 0
+            && self.audio.valid()
+    }
+
+    /// At an exclusive cut, the current period has started and its end
+    /// has yet to run. Reset can also start a period at the cut itself.
+    #[must_use]
+    pub fn valid_at(&self, cut: u64) -> bool {
+        (self.timer_start < cut || self.clock_origin == cut && self.timer_start == cut)
+            && cut <= self.next_timer()
     }
 }

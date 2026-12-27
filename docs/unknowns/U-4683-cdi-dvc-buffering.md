@@ -38,9 +38,18 @@ that the audio counter follows the disc. That points at the disc crystal. More i
 
 ## Current behaviour
 
-Nothing is implemented.
+The cartridge counts 45 kHz from reset. The video timer sets both video
+`TIM` and audio `POLL` after eight times the programmed value plus eight
+clocks. The default is 448 clocks. A write to either `VTIM` or `TRLD`
+starts a full period at that bus effect, following MAME `6d6de13e5f38`,
+`src/devices/video/mcd251.cpp:244`, `:288-291`, `:968-973` and `:1106-1121`
+(single source). In `CDi_MiSTer` `5f4cc9efa645`,
+`rtl/vmpeg/vmpeg.sv:864-887` and `:1011-1017`, only `TRLD` resets the count
+and the timer follows the next decoder clock edge. Stream buffering and
+presentation timing remain open.
 
 ## How to resolve
 
 Measure on a real cartridge the time from the play command to the first picture, and between two
-requests.
+requests. Write a new timer value halfway through a period and measure
+the delay to the next poll with and without a reload write.

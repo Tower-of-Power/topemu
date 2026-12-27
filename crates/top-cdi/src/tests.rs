@@ -428,35 +428,35 @@ fn dvc_state_tracks_pixel_clock_and_decoder_dram_gate() {
 
     // Even-byte lane write does not change bit 0 of the pixel clock register,
     // but still counts as a register write.
-    state.write_register(DvcTarget::PixelClock { offset: 0 }, 0x0101, 0xff00);
+    state.write_register(DvcTarget::PixelClock { offset: 0 }, 0x0101, 0xff00, 0);
     assert_eq!(state.pixel_clock, PixelClock::Cdi);
     assert_eq!(state.register_writes, 1);
 
     // Low-byte / word write sets bit 0 -> VideoCd pixel clock.
-    state.write_register(DvcTarget::PixelClock { offset: 0 }, 0x0001, 0x00ff);
+    state.write_register(DvcTarget::PixelClock { offset: 0 }, 0x0001, 0x00ff, 0);
     assert_eq!(state.pixel_clock, PixelClock::VideoCd);
     assert_eq!(state.register_writes, 2);
 
     // 61 more register writes keep decoder DRAM locked (63 total).
     for _ in 0..(DECODER_DRAM_UNLOCK_WRITES - 3) {
-        state.write_register(DvcTarget::VideoRegister { offset: 0xda }, 4, 0xffff);
+        state.write_register(DvcTarget::VideoRegister { offset: 0xda }, 4, 0xffff, 0);
     }
     assert_eq!(state.register_writes, DECODER_DRAM_UNLOCK_WRITES - 1);
     assert!(!state.decoder_dram_unlocked());
 
     // The 64th write unlocks the decoder DRAM window and saturates.
-    state.write_register(DvcTarget::AudioRegister { offset: 0 }, 0, 0xffff);
+    state.write_register(DvcTarget::AudioRegister { offset: 0 }, 0, 0xffff, 0);
     assert_eq!(state.register_writes, DECODER_DRAM_UNLOCK_WRITES);
     assert!(state.decoder_dram_unlocked());
-    state.write_register(DvcTarget::OtherRegister { offset: 0 }, 0, 0xffff);
+    state.write_register(DvcTarget::OtherRegister { offset: 0 }, 0, 0xffff, 0);
     assert_eq!(state.register_writes, DECODER_DRAM_UNLOCK_WRITES);
 
     // Clearing bit 0 switches back to the CD-i pixel clock.
-    state.write_register(DvcTarget::PixelClock { offset: 2 }, 0x0000, 0xffff);
+    state.write_register(DvcTarget::PixelClock { offset: 2 }, 0x0000, 0xffff, 0);
     assert_eq!(state.pixel_clock, PixelClock::Cdi);
 
     // Reset restores pixel clock and re-locks decoder DRAM while keeping presence.
-    state.reset();
+    state.reset(0);
     assert_eq!(state, DvcState::RESET);
     assert!(!state.decoder_dram_unlocked());
 
@@ -475,39 +475,39 @@ fn dvc_video_latches_masked_retraces_until_a_status_read() {
     let video = |offset| DvcTarget::VideoRegister { offset };
     let mut state = DvcState::RESET;
     for offset in [0x60, 0x62, 0xdc] {
-        assert_eq!(state.read_register(video(offset)), Some(0));
+        assert_eq!(state.read_register(video(offset), 0), Some(0));
     }
     state.vertical_blank();
     assert!(!state.interrupt());
     assert!(state.is_valid());
-    state.write_register(video(0x61), 0x00ff, 0x00ff);
+    state.write_register(video(0x61), 0x00ff, 0x00ff, 0);
     assert!(!state.interrupt());
-    state.write_register(video(0x60), 0x0800, 0xff00);
+    state.write_register(video(0x60), 0x0800, 0xff00, 0);
     assert!(state.interrupt());
-    assert_eq!(state.read_register(video(0x60)), Some(0x08ff));
-    state.write_register(video(0xdc), 0xfa00, 0xff00);
-    state.write_register(video(0xdd), 0x00d4, 0x00ff);
-    assert_eq!(state.read_register(video(0xdc)), Some(0xfad4));
+    assert_eq!(state.read_register(video(0x60), 0), Some(0x08ff));
+    state.write_register(video(0xdc), 0xfa00, 0xff00, 0);
+    state.write_register(video(0xdd), 0x00d4, 0x00ff, 0);
+    assert_eq!(state.read_register(video(0xdc), 0), Some(0xfad4));
     assert_eq!(state.vector(), 0x5a);
-    state.write_register(video(0x60), 0, 0xff00);
+    state.write_register(video(0x60), 0, 0xff00, 0);
     assert!(!state.interrupt());
-    state.write_register(video(0x62), 0xffff, 0xffff);
-    assert_eq!(state.read_register(video(0x62)), Some(0x0800));
-    state.write_register(video(0x60), 0xffff, 0xffff);
+    state.write_register(video(0x62), 0xffff, 0xffff, 0);
+    assert_eq!(state.read_register(video(0x62), 0), Some(0x0800));
+    state.write_register(video(0x60), 0xffff, 0xffff, 0);
     assert!(!state.interrupt());
     state.vertical_blank();
     state.vertical_blank();
     assert!(state.interrupt());
-    assert_eq!(state.read_register(video(0x63)), Some(0x0800));
-    assert_eq!(state.read_register(video(0x62)), Some(0));
+    assert_eq!(state.read_register(video(0x63), 0), Some(0x0800));
+    assert_eq!(state.read_register(video(0x62), 0), Some(0));
     assert!(!state.interrupt());
-    state.reset();
+    state.reset(0);
     assert_eq!(state, DvcState::RESET);
 
     let mut absent = DvcState::ABSENT;
     absent.vertical_blank();
-    absent.write_register(video(0x60), 0xffff, 0xffff);
-    assert_eq!(absent.read_register(video(0x60)), None);
+    absent.write_register(video(0x60), 0xffff, 0xffff, 0);
+    assert_eq!(absent.read_register(video(0x60), 0), None);
     assert_eq!(absent, DvcState::ABSENT);
     absent.video_status = 0x0800;
     assert!(!absent.is_valid());
