@@ -12,6 +12,7 @@ use crate::{
 const STATUS: u16 = 12;
 
 mod mask;
+mod new_packet;
 mod sync;
 
 fn running() -> Host<2> {
@@ -58,9 +59,10 @@ fn ready_and_acceptance_require_program_events() {
 
 #[test]
 fn only_data_writes_increment_and_invalid_access_does_not_alias() {
-    for status in [0, 1, 16] {
+    for status in [0, 1, 2, 3, 4, 16] {
         assert!(Host::<2>::after_load([0; 16], status, 0).is_none());
     }
+    assert!(Host::<2>::after_load([0; 16], 5, 0).is_some());
     let mut host = running();
     assert_eq!(host.read(0x8c), Err(HostError::UnsupportedAccess));
     assert_eq!(host.write(0x8c, 1), Err(HostError::UnsupportedAccess));

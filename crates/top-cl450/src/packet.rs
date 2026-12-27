@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Packet time stamps at the picture selection boundary. See notes 10–11.
+//! Packet time stamps at dispatch and picture selection. See notes 10–11 and 13–14.
 
 use top_mpeg1::{Reference, Sequence, Skip, Step, Video};
 
-use crate::{Host, ReferenceClock, clock::PERIOD};
+use crate::{Command, Host, HostError, ReferenceClock, clock::PERIOD};
 
 // All MPEG-1 picture periods are integral in quarters of a 90 kHz tick.
 const QUARTERS: u64 = 4;
@@ -40,19 +40,48 @@ impl<const N: usize> PacketTiming<N> {
     /// Describe each video packet in stream order, before decoding its
     /// payload. Count only the elementary bytes delivered to the decoder.
     /// Supply the selected 33-bit decode target in MPEG ticks, or `None`
-    /// for an unstamped packet. Argument unpacking is separate (U-3750).
+    /// for an unstamped packet. For queued commands, use
+    /// [`Host::dispatch_with_packets`] instead.
     ///
     /// Returns false without advancing if the byte offset would overflow
     /// or no slot is free. Empty and unstamped packets need no slot.
     #[must_use]
     pub fn new_packet(&mut self, bytes: u16, target: Option<u64>) -> bool {
-        let Some(end) = self.next_offset.checked_add(u64::from(bytes)) else {
-            return false;
-        };
-        if let Some(ticks) = target.filter(|_| bytes != 0) {
-            let Some(slot) = self.stamps.iter_mut().find(|slot| slot.is_none()) else {
-                return false;
-            };
+        self.register(bytes, target, core::convert::identity)
+            .is_ok()
+    }
+
+    pub(crate) fn register_command(
+        &mut self,
+        command: &Command,
+        decode_target: impl FnOnce(u32) -> u64,
+    ) -> Result<(), HostError> {
+        let [_, bytes, high, middle, low, ..] = command.words;
+        let pts = (high & 0x8000 != 0).then_some(
+            (u32::from(high & 3) << 30)
+                | (u32::from(middle & 0x7fff) << 15)
+                | u32::from(low & 0x7fff),
+        );
+        self.register(bytes, pts, decode_target)
+    }
+
+    fn register<T>(
+        &mut self,
+        bytes: u16,
+        stamp: Option<T>,
+        decode_target: impl FnOnce(T) -> u64,
+    ) -> Result<(), HostError> {
+        let end = self
+            .next_offset
+            .checked_add(u64::from(bytes))
+            .ok_or(HostError::PacketOffsetOverflow)?;
+        if let Some(value) = stamp.filter(|_| bytes != 0) {
+            let slot = self
+                .stamps
+                .iter_mut()
+                .find(|slot| slot.is_none())
+                .ok_or(HostError::PacketStampsFull)?;
+            let ticks = decode_target(value);
             *slot = Some(Stamp {
                 start: self.next_offset,
                 end,
@@ -60,7 +89,7 @@ impl<const N: usize> PacketTiming<N> {
             });
         }
         self.next_offset = end;
-        true
+        Ok(())
     }
 
     fn target(&self, offset: u64) -> Option<u64> {
@@ -115,7 +144,8 @@ impl<const N: usize> Host<N> {
     /// Like [`Self::decode_timed`], matching the first picture of each
     /// stamped packet and extrapolating in coded order (notes 10–11).
     /// Use the same timeline for every step, including retries. The caller
-    /// advances the guest clock and registers packets with [`PacketTiming::new_packet`].
+    /// advances the guest clock and registers packets with
+    /// [`Self::dispatch_with_packets`] or [`PacketTiming::new_packet`].
     #[must_use]
     pub fn decode_with_packets<const S: usize>(
         &mut self,
@@ -130,4 +160,29 @@ impl<const N: usize> Host<N> {
         timing.advance(step, video);
         step
     }
+}
+
+#[test]
+fn packet_offset_overflow_keeps_the_command_and_does_not_select_a_stamp() {
+    let mut host = Host::<1>::after_load([0; 16], 5, 0).unwrap();
+    host.program_ready();
+    host.write(0x88, 0).unwrap();
+    for word in [0x0408, 2, 0x8000, 0, 1] {
+        host.write(0x8c, word).unwrap();
+    }
+    host.write(0x56, 1).unwrap();
+    assert_eq!(host.accept(), Ok(crate::Acceptance::Queued));
+    let mut timing = PacketTiming::<1> {
+        next_offset: u64::MAX - 1,
+        ..PacketTiming::default()
+    };
+    let before = timing.clone();
+    assert_eq!(
+        host.dispatch_with_packets(crate::Service::Idle, &mut timing, |_| panic!("overflow")),
+        Err(HostError::PacketOffsetOverflow)
+    );
+    assert_eq!(timing, before);
+    assert!(timing.new_packet(1, None));
+    assert_eq!(timing.next_offset, u64::MAX);
+    assert_eq!(host.dispatch(crate::Service::Idle).unwrap().words[1], 2);
 }

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host memory and program service events. See crate notes 1–3, 5–9 and 12.
+//! Host memory and program service events. See crate notes 1–3, 5–9 and 12–14.
 
 use top_mpeg1::{PictureAction, PictureInfo, Reference, Skip, Step, Video};
 
-use crate::{Decision, ReferenceClock};
+use crate::{Decision, PacketTiming, ReferenceClock};
 
 const NEW_COMMAND: u8 = 0x56;
 const ADDRESS: u8 = 0x88;
@@ -12,6 +12,7 @@ const CONTROL: u8 = 0x90;
 const WORDS: usize = 16;
 const READY: usize = WORDS - 1;
 const MASK_ARGUMENT: usize = 1;
+const COMMAND_WORDS: usize = 5;
 const EVENT_BITS: u16 = 0x0f7f;
 
 /// Apply the sequence part of [`Opcode::Reset`] at the program execution
@@ -105,6 +106,8 @@ pub enum HostError {
     NoCommand,
     UnknownOpcode(u16),
     QueueFull,
+    PacketStampsFull,
+    PacketOffsetOverflow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,12 +134,12 @@ pub struct Host<const N: usize> {
 impl<const N: usize> Host<N> {
     /// Start with the supplied host memory, interrupt status index and
     /// initial event enables (U-3751). Returns `None` if the index is
-    /// outside host memory or aliases the opcode or mask argument. Keep
-    /// the status word separate from any other arguments in use (U-3748).
+    /// outside host memory or overlaps the opcode and four argument
+    /// words used by the program (U-3748, note 13).
     #[must_use]
     pub fn after_load(memory: [u16; WORDS], status_word: u16, interrupt_mask: u16) -> Option<Self> {
         let status = usize::from(status_word);
-        if status <= MASK_ARGUMENT || status >= WORDS {
+        if !(COMMAND_WORDS..WORDS).contains(&status) {
             return None;
         }
         Some(Self {
@@ -232,17 +235,51 @@ impl<const N: usize> Host<N> {
 
     /// Deliver the oldest queued command at an eligible service point.
     /// This executes [`Opcode::SetInterruptMask`] from the queued snapshot
-    /// (note 12). Other command effects remain with the caller.
+    /// (note 12). Other command effects remain with the caller. Use
+    /// [`Self::dispatch_with_packets`] for Portfolio packet timing.
     pub fn dispatch(&mut self, service: Service) -> Option<Command> {
+        let command = self.next_command(service)?;
+        Some(self.finish_dispatch(command))
+    }
+
+    /// Like [`Self::dispatch`], also applying [`Opcode::NewPacket`] to the
+    /// timeline used by [`Self::decode_with_packets`] (notes 13–14).
+    /// Dispatch before decoding the packet's bytes. For a nonempty packet
+    /// with a valid PTS, `decode_target` maps that PTS to a target in
+    /// reference counts. The mapping is program-specific (U-3750).
+    ///
+    /// # Errors
+    /// On [`HostError::PacketStampsFull`] or [`HostError::PacketOffsetOverflow`]
+    /// the queue and timeline stay unchanged and the selector is not called.
+    pub fn dispatch_with_packets<const S: usize>(
+        &mut self,
+        service: Service,
+        timing: &mut PacketTiming<S>,
+        decode_target: impl FnOnce(u32) -> u64,
+    ) -> Result<Option<Command>, HostError> {
+        let Some(command) = self.next_command(service) else {
+            return Ok(None);
+        };
+        if command.opcode == Opcode::NewPacket {
+            timing.register_command(&command, decode_target)?;
+        }
+        Ok(Some(self.finish_dispatch(command)))
+    }
+
+    fn next_command(&self, service: Service) -> Option<Command> {
         if service == Service::Decoding {
             return None;
         }
-        let command = self.queue.first_mut()?.take()?;
+        *self.queue.first()?
+    }
+
+    fn finish_dispatch(&mut self, command: Command) -> Command {
+        self.queue[0] = None;
         self.queue.rotate_left(1);
         if command.opcode == Opcode::SetInterruptMask {
             self.interrupt_mask = command.words[MASK_ARGUMENT] & EVENT_BITS;
         }
-        Some(command)
+        command
     }
 
     /// Run one decoder event and accumulate its enabled interrupt source.
