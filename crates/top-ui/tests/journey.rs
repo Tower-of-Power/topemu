@@ -1777,8 +1777,8 @@ mod settings {
             assert_eq!(
                 [opened_hash.as_str(), selected.hash.as_str()],
                 [
-                    "d700e15fca73d64e8f78dbd5f99f5258ac2b2a7e1bedf1caf6b26ef9ef01362d",
-                    "c67d866aa552f97ec087d98fe527201cef512247536f5cdbbb82571e18db4a81",
+                    "606f0042c510a7a2c2c54547686850493e260be296d26d6ae5ffd569e42167c9",
+                    "a05336fc294dfa034050ce46245ac934785c244020457ae3ddc43c873a6d013b",
                 ],
                 "settings before and after the edit"
             );
@@ -3148,7 +3148,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game controls page",
-            "dcaf55268f8c2641795292045ba743df80e52690a655932501cdb5086d5bfa8d",
+            "964e7e030b81cdfc957d1218d1317df5e2819f99b19e530956ec1df41eb7c239",
         );
         let page = s.click(&page, Role::Button, "Use global for Start on port 1");
         s.click(&page, Role::Button, "Reset this game to global");

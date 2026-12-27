@@ -238,6 +238,7 @@ impl ProfileBanner {
 mod tests {
     use super::*;
     use crate::{UiBridge, UiEvent, UiInput, accesskit};
+    use accesskit::Role;
 
     fn frame(
         bridge: &mut UiBridge,
@@ -275,6 +276,14 @@ mod tests {
         output.textures.clear();
         assert!(output.text_input.is_none());
         output.accessibility.unwrap()
+    }
+
+    // A label's TextRun children may repeat its entire value. Count widgets.
+    fn count(tree: &accesskit::TreeUpdate, role: Role, text: &str) -> usize {
+        tree.nodes
+            .iter()
+            .filter(|(_, n)| n.role() == role && n.label().or(n.value()) == Some(text))
+            .count()
     }
 
     fn click(bridge: &mut UiBridge, banner: &ProfileBanner, label: &str) -> Option<ProfileAction> {
@@ -349,20 +358,14 @@ mod tests {
             muted: false,
         };
         let mut edits = Vec::new();
-        let count = |tree: &accesskit::TreeUpdate, label: &str| {
-            tree.nodes
-                .iter()
-                .filter(|(_, n)| n.label().or(n.value()) == Some(label))
-                .count()
-        };
         let tree = render(&mut bridge, None, |ui| page.show(ui, &mut edits));
-        assert_eq!(count(&tree, "Accurate"), 1);
-        assert_eq!(count(&tree, "Balanced"), 0);
-        assert_eq!(count(&tree, &note), 1);
+        assert_eq!(count(&tree, Role::Button, "Accurate"), 1);
+        assert_eq!(count(&tree, Role::Button, "Balanced"), 0);
+        assert_eq!(count(&tree, Role::Label, &note), 1);
         let fast = tree
             .nodes
             .iter()
-            .find(|(_, n)| n.label() == Some("Fastest"))
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Fastest"))
             .unwrap()
             .0;
         render(&mut bridge, Some(fast), |ui| page.show(ui, &mut edits));
@@ -372,13 +375,13 @@ mod tests {
         page.inherited = false;
         page.locked = true;
         let tree = render(&mut bridge, None, |ui| page.show(ui, &mut edits));
-        assert_eq!(count(&tree, &note), 1);
+        assert_eq!(count(&tree, Role::Label, &note), 1);
         page.choices = vec![Exact];
         page.selected = Exact;
         page.muted = true;
         let tree = render(&mut bridge, None, |ui| page.show(ui, &mut edits));
-        assert_eq!(count(&tree, "Fastest"), 0);
-        assert_eq!(count(&tree, &note), 0);
+        assert_eq!(count(&tree, Role::Button, "Fastest"), 0);
+        assert_eq!(count(&tree, Role::Label, &note), 0);
     }
 
     #[test]
@@ -413,13 +416,7 @@ mod tests {
             format!("• {}", bridge.locale().t(banner.differences[0])),
             "• Accurate".to_owned(),
         ] {
-            assert_eq!(
-                tree.nodes
-                    .iter()
-                    .filter(|(_, n)| n.label().or(n.value()) == Some(line.as_str()))
-                    .count(),
-                1
-            );
+            assert_eq!(count(&tree, Role::Label, &line), 1);
         }
         assert_eq!(click(&mut bridge, &banner, "Switch to Fastest"), None);
         assert_eq!(
@@ -433,11 +430,6 @@ mod tests {
         banner.differences = &["missing-execution-disclosure"];
         let (tree, _) = frame(&mut bridge, &banner, None);
         let saving = bridge.locale().t(banner.saving);
-        assert!(
-            !tree
-                .nodes
-                .iter()
-                .any(|(_, n)| n.label().or(n.value()) == Some(saving.as_str()))
-        );
+        assert_eq!(count(&tree, Role::Label, &saving), 0);
     }
 }
