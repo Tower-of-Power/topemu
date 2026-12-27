@@ -55,6 +55,7 @@ mod snes;
 mod tdo;
 #[cfg(test)]
 mod test_double;
+mod tvboy;
 mod vb;
 mod wswan;
 mod ym2610;
@@ -98,6 +99,7 @@ macro_rules! with_families {
             sms, Sms, sms_ext, sms_ext_mut, SmsProbeExt, SmsCommand;
             snes, Snes, snes_ext, snes_ext_mut, SnesProbeExt, SnesCommand;
             tdo, Tdo, tdo_ext, tdo_ext_mut, TdoProbeExt, TdoCommand;
+            tvboy, TvBoy, tvboy_ext, tvboy_ext_mut, TvBoyProbeExt, TvBoyCommand;
             vb, Vb, vb_ext, vb_ext_mut, VbProbeExt, VbCommand;
             wswan, Wswan, wswan_ext, wswan_ext_mut, WswanProbeExt, WswanCommand;
             ym2610, Ym2610, ym2610_ext, ym2610_ext_mut, Ym2610ProbeExt, Ym2610Command;

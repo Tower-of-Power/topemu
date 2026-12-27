@@ -326,6 +326,24 @@ impl Mc6847 {
         self.address_counter
     }
 
+    /// Last byte and pins fetched (power-on values before the first fetch).
+    /// The fetch address is recoverable only until the row counter reloads.
+    #[must_use]
+    pub const fn fetch_latch(&self) -> (FetchSample, Option<u16>) {
+        let address = if self.prefetched_first && self.dot < ACTIVE_END_DOT {
+            Some(self.address_counter.wrapping_sub(1) & ADDRESS_MASK)
+        } else {
+            None
+        };
+        (self.next_sample, address)
+    }
+
+    /// Byte and pins held by the shifter, and the next dot within the element.
+    #[must_use]
+    pub const fn shifter(&self) -> (FetchSample, u8) {
+        (self.active_sample, self.element_dot)
+    }
+
     /// Value driven on `DA0..DA12`, or `None` when `~MS` is low (high-Z).
     #[must_use]
     pub const fn address_bus(&self) -> Option<u16> {

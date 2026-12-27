@@ -15,10 +15,10 @@ const CLOCK_SELECT: u8 = 0x0c;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Serial {
-    mode: u8,
+    pub(crate) mode: u8,
     status: u8,
     seen: u8,
-    transmit: u8,
+    pub(crate) transmit: u8,
     receive: u8,
     clock_in: bool,
     phase: u8,

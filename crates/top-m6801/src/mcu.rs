@@ -250,6 +250,37 @@ impl M6801 {
         self.timer.count
     }
 
+    /// Physical RAM in address order, including when RAM decode is disabled.
+    #[must_use]
+    pub fn ram(&self) -> &[u8] {
+        &self.ram[usize::from(self.part.ram_start() - 0x40)..]
+    }
+
+    /// P1, P2 and P4 direction registers before any live SCI override.
+    #[must_use]
+    pub const fn directions(&self) -> [u8; 3] {
+        self.direction
+    }
+
+    /// P1 and P2 output latches before timer and serial pin selection.
+    #[must_use]
+    pub const fn port_latches(&self) -> [u8; 2] {
+        self.latch
+    }
+
+    /// Live captures, independent of the frozen low byte of a guest word read.
+    #[must_use]
+    pub fn captures(&self) -> (u16, Option<u16>) {
+        let [first, second] = self.timer.capture;
+        (first, (self.part == Variant::Mc6801U4).then_some(second))
+    }
+
+    /// Write-only rate/mode and transmit data registers.
+    #[must_use]
+    pub const fn serial_latches(&self) -> (u8, u8) {
+        (self.serial.mode, self.serial.transmit)
+    }
+
     #[must_use]
     pub fn target(&self, address: u16) -> Target {
         match address {

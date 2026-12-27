@@ -327,6 +327,12 @@ fn tvboy_runtime_boot_routes_the_verified_mask_and_restarts_both_boards() {
             [Family::Tvboy.claims().extensions[0], "bin", "rom"]
         );
         assert_eq!(session.options().value(MCU_KEY), Some(name));
+        assert!(session.caps().probe);
+        let probe = session.probe().unwrap();
+        let view = probe.tvboy_ext().unwrap().tvboy_view();
+        assert_eq!(view.cpu.part, probe.cpus()[0].name);
+        assert_eq!(view.timer.u4.is_some(), name == "u4");
+        assert_eq!(view.at.edge, 0);
         let frame = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
         assert_eq!((frame.width, frame.height), (372, 243));
         assert!(frame.visible && frame.peak > 0);

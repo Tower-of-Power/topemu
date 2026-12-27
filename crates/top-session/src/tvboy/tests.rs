@@ -9,6 +9,8 @@ use top_host_api::{DeviceInput, DevicePath, Effect};
 
 use super::*;
 
+mod debug;
+
 const PARTS: [Variant; 2] = [Mc6801U4, Hd6801V0P];
 const PAD: DevicePath = DevicePath::port(0);
 const PANEL_PATH: DevicePath = DevicePath::CONSOLE;
