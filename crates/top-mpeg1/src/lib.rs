@@ -121,6 +121,12 @@
 //! 13. **Time stamps.** The elementary stream does not carry them. A time stamp
 //!     belongs to the first picture that starts in its packet \[3] §2.4.3. Match
 //!     [`PictureInfo::stream_offset`] with the offset of each packet.
+//! 14. **Out-of-band format** (project contract). [`Video::begin_sequence`]
+//!     starts an independent prediction chain with caller-supplied dimensions
+//!     and picture rate and the default matrices \[1] §2.4.3.2. It inserts no
+//!     bytes or header event. A subsequent sequence header takes precedence.
+//!     Without this call, pictures before the first header still yield
+//!     [`Skip::NoSequence`].
 //!
 //! # Not implemented
 //!

@@ -11,9 +11,9 @@
 //! The chip has a nominal 40 MHz clock, an active-low interrupt, a DMA
 //! request and a pixel bus \[2]. The modelling boundary is the documented
 //! command interface \[3]. This slice starts after program loading and
-//! covers command delivery, interrupt service, coded input, picture
-//! recovery and clock comparison. Command effects and pixel output remain
-//! to be implemented.
+//! covers command delivery, interrupt service, coded input, sequence
+//! defaults, picture recovery and clock comparison. Other command effects
+//! and pixel output remain to be implemented.
 //!
 //! # Register / port map
 //!
@@ -72,6 +72,14 @@
 //!    respectively, subject to the supplied enables \[2] claim 13.
 //!    Making a frame available does not clock the display or publish an
 //!    interrupt. Waiting for more bytes alone does not establish underflow.
+//! 8. After program load, Reset or a sequence end, the decoder waits for
+//!    an I picture and assumes 352 × 240 at 30 pictures/s with the default
+//!    quantizer matrices \[2] claim 10. Only a real sequence header raises
+//!    bit 9. We install the initial format on the first decode event and
+//!    restore it on consuming the end code, after any pending frame has
+//!    been returned with its original dimensions. A rejected header is
+//!    not a sequence boundary. The caller supplies the Reset execution
+//!    event separately from command acceptance (U-3748).
 //!
 //! # Known unknowns
 //!
@@ -85,7 +93,7 @@
 //! # References
 //!
 //! - \[1] 3DO survey, `crates/top-machine-tdo/src/pbus.rs:802-829`.
-//! - \[2] `docs/specs/tdo/fmv-cartridge.md:115-190,234-244`, §§6–7, citing
+//! - \[2] `docs/specs/tdo/fmv-cartridge.md:115-190,235-245`, §§6–7, citing
 //!   C-Cube, *CL450 MPEG Video Decoder User's Manual*, 90-1450-101 (1994),
 //!   §§4.1, 8.3.1, 8.3.3, 10.1–2, 11.4, 12.2–3, 13.2.3, 13.3.1 and 15.2,
 //!   tables 8-3, 8-4, 9-2 and 11-2. <https://bitsavers.org/components/c-cube/>
@@ -100,7 +108,7 @@ mod host;
 mod input;
 
 pub use clock::{Decision, ReferenceClock};
-pub use host::{Acceptance, Command, Host, HostError, Opcode, Service};
+pub use host::{Acceptance, Command, Host, HostError, Opcode, Service, reset_sequence};
 pub use input::{CODED_CAPACITY, CodedInput};
 
 #[cfg(test)]
