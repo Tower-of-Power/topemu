@@ -98,13 +98,15 @@
 //! 6. **Direct audio and buffer selection.** Form 2 audio with its ACHAN
 //!    bit set has two independent effects \[3] (single source, [U-4640]).
 //!    The active Mode 2 read plays the accepted Mode 2 sector. Separately,
-//!    the live CMD word selects the memory destination. With CMD = `002A`,
-//!    the header and first subheader stay in the data buffer, and the second
-//!    subheader through the Q words go `0x2800` bytes higher. The memory
-//!    decision looks at the subheader bytes even during another read mode.
-//!    With any other CMD the entire sector stays together. Thus writing
-//!    UPDATE during playback can clear DBUF bit 2 on the next sector while
-//!    the decoder still plays its samples.
+//!    the live CMD word selects the memory destination for a Mode 2 sector.
+//!    With CMD = `002A`, the header and first subheader stay in the data
+//!    buffer, and the second subheader through the Q words go `0x2800` bytes
+//!    higher. The memory decision looks at the subheader bytes of a Mode 2
+//!    sector even during another read mode; non-Mode-2 sectors (such as
+//!    Mode 1) carry no subheader and stay intact in the data buffer
+//!    ([U-4649]). With any other CMD the entire sector stays together. Thus
+//!    writing UPDATE during playback can clear DBUF bit 2 on the next sector
+//!    while the decoder still plays its samples.
 //! 7. **Buffer contents.** The 12 sync bytes are not stored. Bytes 12–2351
 //!    come first, then the 12 bytes of the Q channel, one per word in the
 //!    low half. For CD-DA with pack data, the 96 pack bytes replace the
@@ -178,6 +180,22 @@
 //!     There is no separate Q interrupt or ABUF request for CD-DA. An
 //!     unread XBUF stays set across further switches. Rejected Mode 2
 //!     frames update neither bank nor flag (single source \[3], [U-4646]).
+//! 19. **Error paths, mode mismatches and lid open.** No undocumented error
+//!     bit is invented in `DBUF`, `XBUF` or `DSEL` (`choice`, [U-4649],
+//!     [U-4678], [U-4685]). When the drive reports an unreadable/missing
+//!     sector or a lid-open / disc-absent condition via [`Cdic::abort_read`],
+//!     an active drive command stops and `DBUF` bit 14 clears without
+//!     flipping `DBUF` bit 0, writing chip RAM, raising `XBUF`, or disturbing
+//!     pending `XBUF`/`ABUF` flags or an independent memory sound map. When
+//!     the drive is already idle (for example after a reset-mode completion,
+//!     quirk 15), `DBUF` bit 14 is left alone. On [`SectorError::NoDisc`], a
+//!     disc-sourced audio timer (`!map_playing && audio_periods != 0`) also
+//!     clears immediately so `AUDCTL` reports finished; on
+//!     [`SectorError::Unreadable`], the timer finishes its normal countdown
+//!     (preserving quirk 17's busy window at end of disc). Unsynced audio
+//!     frames delivered during a data command via [`Cdic::deliver_unsynced`]
+//!     land in the data buffer without Mode 2 subheader interpretation or
+//!     `ADPCM_BUFFER` splitting.
 //!
 //! ## Known unknowns
 //!
@@ -188,6 +206,10 @@
 //! - [U-4643]: actual seek and spin-up times and the phase after reset.
 //! - [U-4645]: decoder handover and nonstandard audio coding on hardware.
 //! - [U-4646]: phase of Q, CD-DA samples and decoder status on hardware.
+//! - [U-4649]: CDIC error reporting on unreadable sectors, mode mismatches
+//!   and lid-open transitions.
+//! - [U-4678]: reads outside the program area and cross-mode frames.
+//! - [U-4685]: tray-open notifications and active read abort on hardware.
 //! - [U-4696]: which subheader copy wins on damaged media.
 //!
 //! ## References
@@ -224,6 +246,9 @@
 //! [U-4643]: ../../../docs/unknowns/U-4643-cdi-cdic-seek-timing.md
 //! [U-4645]: ../../../docs/unknowns/U-4645-cdi-cdic-audio-handover.md
 //! [U-4646]: ../../../docs/unknowns/U-4646-cdi-cdic-cdda-and-q.md
+//! [U-4649]: ../../../docs/unknowns/U-4649-cdi-cdic-error-paths.md
+//! [U-4678]: ../../../docs/unknowns/U-4678-cdi-cdic-outside-the-program.md
+//! [U-4685]: ../../../docs/unknowns/U-4685-cdi-change-of-disc.md
 //! [U-4696]: ../../../docs/unknowns/U-4696-cdi-subheader-copies.md
 
 #![no_std]
@@ -474,6 +499,16 @@ pub enum Playback {
     /// The sector's own 2352 bytes are samples.
     Cdda,
     Adpcm(AudioSector),
+}
+
+/// Reason a requested sector could not be delivered by the drive (quirk 19).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SectorError {
+    /// The tray is open or no disc is loaded.
+    NoDisc,
+    /// The requested frame is missing (past lead-out or in an unrecorded gap)
+    /// or failed data-sector sync or Form 1 error correction.
+    Unreadable,
 }
 
 /// Result of one sector period.
@@ -885,6 +920,38 @@ impl Cdic {
         Tick { audio, request }
     }
 
+    /// Active read kind, or `None` when the drive is idle.
+    #[must_use]
+    pub const fn reading_kind(&self) -> Option<ReadKind> {
+        read_kind(self.state.reading)
+    }
+
+    /// Aborts an active drive read or seek due to a missing/unreadable sector
+    /// or an open tray / absent disc (quirk 19, [U-4649]).
+    ///
+    /// When a read is active, clears [`DBUF_READING`] and stops further
+    /// requests without flipping [`DBUF_BUFFER`], modifying chip RAM, raising
+    /// [`Register::ExtraBuffer`], or disturbing pending interrupts or an
+    /// active memory sound map. When the drive is already idle, `DBUF` is
+    /// left alone. On [`SectorError::NoDisc`], clears a disc-sourced audio
+    /// timer (`!map_playing && audio_periods != 0`); on
+    /// [`SectorError::Unreadable`], leaves that timer to finish its normal
+    /// countdown. Returns `true` when disc-sourced audio should be muted by
+    /// the board.
+    pub fn abort_read(&mut self, error: SectorError) -> bool {
+        let active = self.state.reading != 0;
+        let disc_audio = !self.state.map_playing && self.state.audio_periods != 0;
+        if active {
+            self.state.stop_drive();
+            self.state.data_buffer &= !DBUF_READING;
+        }
+        let mute_disc = disc_audio && (active || error == SectorError::NoDisc);
+        if disc_audio && error == SectorError::NoDisc {
+            self.state.audio_periods = 0;
+        }
+        mute_disc
+    }
+
     /// The sector that the next [`Self::tick`] asks for, so that the machine
     /// can have it ready before anything changes.
     #[must_use]
@@ -950,7 +1017,7 @@ impl Cdic {
             state.frame += 1;
             return Playback::None;
         }
-        let audio = state.selects_audio(subheader);
+        let audio = raw[MODE] == 2 && state.selects_audio(subheader);
         state.data_buffer = (state.data_buffer ^ DBUF_BUFFER) & !DBUF_AUDIO;
         let buffer = if state.data_buffer & DBUF_BUFFER == 0 {
             DATA_BUFFER_0
@@ -989,6 +1056,30 @@ impl Cdic {
             self.state.frame += 1;
         }
         playback
+    }
+
+    /// Delivers an unsynced audio frame during a data read command without
+    /// interpreting audio samples as a Mode 2 header, subheader, `END_OF_FILE`
+    /// or ADPCM audio (quirk 19, [U-4649]). Ignored while the drive is idle.
+    pub fn deliver_unsynced(&mut self, sector: Sector<'_>) {
+        let state = &mut self.state;
+        if read_kind(state.reading).is_none() {
+            return;
+        }
+        state.data_buffer = (state.data_buffer ^ DBUF_BUFFER) & !DBUF_AUDIO;
+        let buffer = if state.data_buffer & DBUF_BUFFER == 0 {
+            DATA_BUFFER_0
+        } else {
+            DATA_BUFFER_1
+        };
+        self.store(buffer, buffer, sector);
+        self.state.data_buffer |= DBUF_READING;
+        self.state.extra_buffer |= FLAG;
+        if self.state.reset_command() {
+            self.state.stop_drive();
+        } else {
+            self.state.frame += 1;
+        }
     }
 
     /// Decodes a sector that starts to play, into left and right samples at

@@ -12,8 +12,8 @@ use core::{
 
 use top_cdi::slave::Disc;
 use top_cdic::{
-    Cdic, DATA_BUFFER_0, DATA_BUFFER_1, DBUF_BUFFER, DBUF_READING, Playback, ReadKind, Sector,
-    SectorRequest, command,
+    ADPCM_BUFFER_0, ADPCM_BUFFER_1, Cdic, DATA_BUFFER_0, DATA_BUFFER_1, DBUF_BUFFER, DBUF_READING,
+    FLAG, Playback, ReadKind, Sector, SectorRequest, command,
 };
 use top_core::{Play, RunOutcome};
 use top_disc::{
@@ -26,7 +26,7 @@ use top_time::{CdiTimebase, Time};
 
 use super::*;
 use crate::{
-    drive::{Drive, contents, msf},
+    drive::{Drive, DriveRead, contents, msf},
     machine_tests::{Player, hash, launch, load_file, run_to, save_file},
     tests::{
         Asm, CDIC, CLOCK, HZ50, LINE, SLAVE, Seen, iack, read, read_byte, script, settled, write,
@@ -89,7 +89,7 @@ pub(crate) fn disc(fill: u8, data: u32, audio: u32) -> CdMedia {
 }
 
 /// A disc of the host with these sectors.
-fn pressed(tracks: &[CdTrack], sectors: Box<[CdSector]>) -> CdMedia {
+pub(crate) fn pressed(tracks: &[CdTrack], sectors: Box<[CdSector]>) -> CdMedia {
     let lead_out = u32::try_from(sectors.len()).unwrap();
     let disc = CdMedia::new(tracks.into(), lead_out).unwrap();
     let disc = disc.with_sectors(sectors).unwrap();
@@ -620,7 +620,13 @@ fn missing_q_follows_the_pause_and_later_indices_but_supplied_q_survives() {
             kind: ReadKind::Cdda,
             frame,
         };
-        *drive.read(request).unwrap().unwrap().sector().q
+        *drive
+            .read(request)
+            .unwrap()
+            .into_sector()
+            .unwrap()
+            .sector()
+            .q
     };
     for (frame, index, relative, absolute) in [
         (0, 0, [0, 2, 0], [0, 0, 0]),
@@ -656,8 +662,11 @@ fn no_sector_comes_from_outside_the_disc() {
     let last = PROGRAM + 3;
     let mut inside = player(1, reads(command::READ_MODE_1, last), set(&[&disc]));
     run_to(&mut inside, (FIRST + 3) * SECTOR);
-    // One sector, in buffer 1, and the chip waits for the next.
-    assert_eq!(data_buffer(&inside), DBUF_READING | DBUF_BUFFER);
+    // One sector in buffer 1; hitting lead-out aborts cleanly, clearing
+    // DBUF_READING while keeping DBUF_BUFFER, buffer 1 data and XBUF intact.
+    assert_eq!(data_buffer(&inside), DBUF_BUFFER);
+    assert_eq!(inside.machine().board().cdic.peek(0x3ff6), FLAG);
+    assert_eq!(inside.machine().board().cdic.next_request(), None);
     assert_eq!(words(&inside, DATA_BUFFER_0, 4), [0; 4]);
 
     for (discs, code, from) in [
@@ -667,7 +676,9 @@ fn no_sector_comes_from_outside_the_disc() {
     ] {
         let mut outside = player(2, reads(code, from), discs);
         run_to(&mut outside, (FIRST + 1) * SECTOR);
-        assert_eq!(data_buffer(&outside), DBUF_READING);
+        assert_eq!(data_buffer(&outside), 0);
+        assert_eq!(outside.machine().board().cdic.peek(0x3ff6), 0);
+        assert_eq!(outside.machine().board().cdic.next_request(), None);
     }
 
     let mut drive = Drive::new(set(&[&disc]));
@@ -675,9 +686,21 @@ fn no_sector_comes_from_outside_the_disc() {
         drive.tray.open = open;
         for (kind, frame) in [(ReadKind::Contents, 0), (ReadKind::Mode1, last)] {
             let read = drive.read(SectorRequest { kind, frame }).unwrap();
-            assert_eq!(read.is_none(), open);
+            assert_eq!(matches!(read, DriveRead::NoDisc), open);
         }
     }
+
+    // A disc with a timeline but no backing sectors returns Unreadable
+    // (not a host MediaFault) even when frame < lead_out.
+    let sparse = listing(&[(true, [0, 2, 0])], [5, 0, 0]);
+    let sparse_drive = Drive::new(set(&[&sparse]));
+    let read = sparse_drive
+        .read(SectorRequest {
+            kind: ReadKind::Mode2,
+            frame: PROGRAM,
+        })
+        .unwrap();
+    assert!(matches!(read, DriveRead::Unreadable));
 }
 
 #[test]
@@ -1053,7 +1076,7 @@ fn a_disc_that_no_state_can_name_is_refused() {
 }
 
 #[test]
-fn a_read_goes_on_with_the_disc_that_is_put_in() {
+fn lid_open_aborts_the_active_read_and_a_fresh_command_reads_the_new_disc() {
     let discs = [disc(1, 12, 0), disc(2, 12, 0)];
     let rom = reads(command::READ_MODE_2, PROGRAM);
     let mut player = player(1, rom, set(&[&discs[0], &discs[1]]));
@@ -1062,30 +1085,91 @@ fn a_read_goes_on_with_the_disc_that_is_put_in() {
     let tray = |open, disc| Tray { open, disc };
     run_to(&mut player, to(0));
     assert_eq!(words(&player, DATA_BUFFER_1, 1_170), sector(PROGRAM, 1));
+    assert_eq!(data_buffer(&player), DBUF_READING | DBUF_BUFFER);
 
     let before = hash(&mut player);
     assert!(player.cdi_set_tray(tray(false, Some(2))).is_err());
     assert_eq!(hash(&mut player), before);
 
+    // Opening the tray immediately aborts the active read without disturbing
+    // the already-delivered buffer or XBUF flag.
     player.cdi_set_tray(tray(true, Some(0))).unwrap();
+    assert_eq!(data_buffer(&player), DBUF_BUFFER);
+    assert_eq!(player.machine().board().cdic.peek(0x3ff6), FLAG);
+    assert_eq!(player.machine().board().cdic.next_request(), None);
+    assert_eq!(player.machine().board().drive.status(), Disc::None);
     run_to(&mut player, to(3));
     assert_eq!(words(&player, DATA_BUFFER_0, 1_170), [0; 1_170]);
-    assert_eq!(player.machine().board().drive.status(), Disc::None);
 
+    // Closing the tray with disc 1 keeps the aborted read stopped (never
+    // silently injects disc 1 into disc 0's read) and saves/restores the tray.
     let closed = tray(false, Some(1));
     player.cdi_set_tray(closed).unwrap();
+    assert_eq!(player.machine().board().drive.status(), Disc::WithData);
     let saved = save_file(&player);
     run_to(&mut player, to(5));
-    assert_eq!(words(&player, DATA_BUFFER_0, 1_170), sector(PROGRAM + 1, 2));
-    assert_eq!(words(&player, DATA_BUFFER_1, 1_170), sector(PROGRAM + 2, 2));
+    assert_eq!(words(&player, DATA_BUFFER_0, 1_170), [0; 1_170]);
 
-    // The tray is a part of the state.
     let after = hash(&mut player);
     player.cdi_set_tray(tray(true, None)).unwrap();
     assert!(load_file(&mut player, &saved));
     assert_eq!(player.machine().board().tray(), closed);
     run_to(&mut player, to(5));
     assert_eq!(hash(&mut player), after);
+
+    // On the board directly, opening the tray mid-SEEK aborts immediately and
+    // closing with disc 1 followed by a fresh command reads disc 1 cleanly.
+    let mut board = settled(HZ50);
+    board.load_discs(set(&[&discs[0], &discs[1]]));
+    let start_seek = [
+        write(CDIC + 0x3c06, 0x0100),
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c00, command::SEEK.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    script(
+        &mut board,
+        LINE,
+        3 * SECTOR,
+        &start_seek,
+        &mut Seen::default(),
+    );
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING);
+    board.set_tray(tray(true, Some(0)));
+    assert_eq!(board.cdic.peek(0x3ffe), 0);
+    assert_eq!(board.cdic.peek(0x3ff6), 0);
+    assert_eq!(board.drive.status(), Disc::None);
+    script(
+        &mut board,
+        3 * SECTOR,
+        9 * SECTOR,
+        &[],
+        &mut Seen::default(),
+    );
+    assert_eq!(board.cdic.peek(0x3ff6), 0);
+
+    board.set_tray(tray(false, Some(1)));
+    assert_eq!(board.drive.status(), Disc::WithData);
+    let read_disc_two = [
+        write(CDIC + 0x3c06, 0x0100),
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x0100),
+        write(CDIC + 0x3c00, command::READ_MODE_2.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    script(
+        &mut board,
+        9 * SECTOR,
+        (9 + FIRST) * SECTOR + 1,
+        &read_disc_two,
+        &mut Seen::default(),
+    );
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING | DBUF_BUFFER);
+    let got: Vec<u16> = (0..1_170)
+        .map(|n| board.cdic.memory_word(DATA_BUFFER_1 + 2 * n))
+        .collect();
+    assert_eq!(got, sector(PROGRAM + 1, 2));
 }
 
 #[test]
@@ -1106,7 +1190,11 @@ fn cdi_ready_data_typed_pause_is_unscrambled_only_for_data_commands() {
         .unwrap();
     let drive = Drive::new(set(&[&media]));
     let read = |kind| {
-        let loaded = drive.read(SectorRequest { kind, frame }).unwrap().unwrap();
+        let loaded = drive
+            .read(SectorRequest { kind, frame })
+            .unwrap()
+            .into_sector()
+            .unwrap();
         *loaded.sector().raw
     };
     assert_eq!(read(ReadKind::Mode2), data_sector(frame, 0x5a));
@@ -1148,7 +1236,11 @@ fn a_data_command_finds_the_sectors_in_the_pause_of_an_audio_track() {
     let drive = Drive::new(set(&[&disc]));
     assert_eq!(drive.status(), Disc::AudioOnly);
     let read = |kind, frame| {
-        let loaded = drive.read(SectorRequest { kind, frame }).unwrap().unwrap();
+        let loaded = drive
+            .read(SectorRequest { kind, frame })
+            .unwrap()
+            .into_sector()
+            .unwrap();
         *loaded.sector().raw
     };
     let samples = |frame: u32| {
@@ -1167,4 +1259,384 @@ fn a_data_command_finds_the_sectors_in_the_pause_of_an_audio_track() {
             assert!(read(kind, frame) == expected, "{frame}");
         }
     }
+}
+
+// Error paths (E13)
+
+#[test]
+fn form_one_ecc_repairs_correctable_damage_and_aborts_uncorrectable_or_sync_loss() {
+    // 6-sector data track:
+    //   +0: intact Form 1
+    //   +1: single-byte error in Form 1 payload (ECC repairable)
+    //   +2: uncorrectable Form 1 damage
+    //   +3: intact Form 1 (recovery target after ECC failure)
+    //   +4: data-track sync loss
+    //   +5: intact Form 1 (recovery target after sync loss)
+    let clean = disc(0x5a, 6, 0);
+    let mut sectors: Vec<_> = clean.sectors().into();
+    // Single-byte scratch in payload of frame PROGRAM + 1.
+    sectors[(PROGRAM + 1) as usize].raw[100] ^= 0xff;
+    // Uncorrectable burst error across payload & ECC of frame PROGRAM + 2.
+    for byte in &mut sectors[(PROGRAM + 2) as usize].raw[24..260] {
+        *byte ^= 0xaa;
+    }
+    // Corrupt the 12-byte sync pattern on frame PROGRAM + 4.
+    sectors[(PROGRAM + 4) as usize].raw[0] = 0xff;
+    let damaged = pressed(clean.tracks(), sectors.into());
+
+    let mut board = settled(HZ50);
+    board.load_discs(set(&[&damaged]));
+    let start = [
+        write(CDIC + 0x3c06, 0x0100),
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x0000),
+        write(CDIC + 0x3c00, command::READ_MODE_2.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    // Frame +0 arrives on edge FIRST, frame +1 (repaired) on FIRST + 1.
+    let repaired_edge = (FIRST + 1) * SECTOR;
+    script(
+        &mut board,
+        LINE,
+        repaired_edge + 1,
+        &start,
+        &mut Seen::default(),
+    );
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING);
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    // Repaired frame +1 landed in DATA_BUFFER_0 with its original byte intact.
+    let expected_repaired = big_endian(&data_sector(PROGRAM + 1, 0x5a)[12..]);
+    let actual_repaired: Vec<u16> = (0..1_170)
+        .map(|n| board.cdic.memory_word(DATA_BUFFER_0 + 2 * n))
+        .collect();
+    assert_eq!(actual_repaired, expected_repaired);
+
+    // Clear XBUF, then run across frame +2 (uncorrectable Form 1 ECC).
+    let ack_xbuf = [read(CDIC + 0x3ff6)];
+    let bad_edge = (FIRST + 2) * SECTOR;
+    script(
+        &mut board,
+        repaired_edge + 1,
+        bad_edge + 1,
+        &ack_xbuf,
+        &mut Seen::default(),
+    );
+    // Uncorrectable sector aborted cleanly: DBUF_READING cleared, no false
+    // XBUF interrupt, buffer 1 still holds frame +0 (not corrupt frame +2).
+    assert_eq!(board.cdic.peek(0x3ffe), 0);
+    assert_eq!(board.cdic.peek(0x3ff6), 0);
+    assert!(!board.cdic.interrupt());
+    assert_eq!(board.cdic.next_request(), None);
+    let expected_zero = big_endian(&data_sector(PROGRAM, 0x5a)[12..]);
+    let still_zero: Vec<u16> = (0..1_170)
+        .map(|n| board.cdic.memory_word(DATA_BUFFER_1 + 2 * n))
+        .collect();
+    assert_eq!(still_zero, expected_zero);
+
+    // Recover by seeking to frame +3; it reads +3 cleanly and then aborts on
+    // frame +4's sync loss without corrupting buffer 0.
+    let recover_three = [
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x0300),
+        write(CDIC + 0x3c00, command::READ_MODE_2.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let three_edge = bad_edge + FIRST * SECTOR;
+    script(
+        &mut board,
+        bad_edge + 1,
+        three_edge + 1,
+        &recover_three,
+        &mut Seen::default(),
+    );
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING | DBUF_BUFFER);
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + 2), 0x0302);
+
+    let sync_loss_edge = three_edge + SECTOR;
+    script(
+        &mut board,
+        three_edge + 1,
+        sync_loss_edge + 1,
+        &[read(CDIC + 0x3ff6)],
+        &mut Seen::default(),
+    );
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_BUFFER);
+    assert_eq!(board.cdic.peek(0x3ff6), 0);
+    assert_eq!(board.cdic.next_request(), None);
+
+    // Recover again by seeking to frame +5.
+    let recover_five = [
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x0500),
+        write(CDIC + 0x3c00, command::READ_MODE_2.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let five_edge = sync_loss_edge + FIRST * SECTOR;
+    script(
+        &mut board,
+        sync_loss_edge + 1,
+        five_edge + 1,
+        &recover_five,
+        &mut Seen::default(),
+    );
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING | DBUF_BUFFER);
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + 2), 0x0502);
+}
+
+#[test]
+fn subheader_copy_mismatch_unsealed_and_realtime_form_one_ecc() {
+    // 4 data frames:
+    //   +0: unsealed Form 1 (all-zero EDC/ECC 2072..2352) with sparse payload
+    //   +1: subheader copy 1 = Form 2, copy 2 = Form 1 (sealed, then burst-damaged)
+    //   +2: subheader copy 1 = Form 1, copy 2 = Form 2 (nonzero tail bytes)
+    //   +3: real-time Form 1 (submode 0x48), tested repairable then uncorrectable
+    let base = disc(0x5a, 4, 0);
+    let mut sectors: Vec<_> = base.sectors().into();
+
+    // +0: unsealed Form 1 with sparse label bytes and all-zero EDC/ECC.
+    let unsealed = &mut sectors[PROGRAM as usize].raw;
+    unsealed.fill(0);
+    unsealed[..12].copy_from_slice(&mode2::SYNC);
+    unsealed[12..16].copy_from_slice(&[0, 2, 0, mode2::MODE]);
+    unsealed[16..24].copy_from_slice(&[0, 0, 8, 0, 0, 0, 8, 0]);
+    unsealed[24..31].copy_from_slice(b"\x01CD-I \x01");
+
+    // +1: copy 1 says Form 2 (0x28), copy 2 says Form 1 (0x08); sealed then damaged.
+    let damaged_form1 = &mut sectors[(PROGRAM + 1) as usize].raw;
+    damaged_form1[16..20].copy_from_slice(&[1, 0, 0x28, 0]);
+    damaged_form1[20..24].copy_from_slice(&[1, 0, 0x08, 0]);
+    mode2::seal_form1(damaged_form1);
+    for byte in &mut damaged_form1[24..260] {
+        *byte ^= 0xaa;
+    }
+
+    // +2: copy 1 says Form 1 (0x08), copy 2 says Form 2 (0x24); nonzero tail bytes.
+    let tagged_form2 = &mut sectors[(PROGRAM + 2) as usize].raw;
+    tagged_form2[16..20].copy_from_slice(&[1, 0, 0x08, 0]);
+    tagged_form2[20..24].copy_from_slice(&[1, 0, 0x24, 0x11]);
+    tagged_form2[2072..2352].fill(0x55);
+
+    // +3: real-time Form 1 (submode 0x48) with a single-byte scratch.
+    let rt_clean = {
+        let mut raw = data_sector(PROGRAM + 3, 0x3c);
+        raw[16..24].copy_from_slice(&[1, 0, 0x48, 0, 1, 0, 0x48, 0]);
+        mode2::seal_form1(&mut raw);
+        raw
+    };
+    sectors[(PROGRAM + 3) as usize].raw = rt_clean;
+    sectors[(PROGRAM + 3) as usize].raw[120] ^= 0xff;
+
+    let media = pressed(base.tracks(), sectors.clone().into());
+    let drive = Drive::new(set(&[&media]));
+    let req = |offset| SectorRequest {
+        kind: ReadKind::Mode2,
+        frame: PROGRAM + offset,
+    };
+
+    // Unsealed Form 1 keeps its sparse payload untouched.
+    let got_unsealed = drive.read(req(0)).unwrap().into_sector().unwrap();
+    assert_eq!(&got_unsealed.sector().raw[24..31], b"\x01CD-I \x01");
+
+    // Copy 2 = Form 1 with uncorrectable damage is rejected as Unreadable.
+    assert!(matches!(drive.read(req(1)).unwrap(), DriveRead::Unreadable));
+
+    // Copy 2 = Form 2 bypasses Form 1 ECC even with nonzero tail bytes.
+    let got_form2 = drive.read(req(2)).unwrap().into_sector().unwrap();
+    assert_eq!(got_form2.sector().raw[22], 0x24);
+
+    // Real-time Form 1 single-byte scratch is repaired in place.
+    let got_rt = drive.read(req(3)).unwrap().into_sector().unwrap();
+    assert_eq!(*got_rt.sector().raw, rt_clean);
+
+    // Real-time Form 1 with uncorrectable burst damage returns Unreadable.
+    for byte in &mut sectors[(PROGRAM + 3) as usize].raw[24..260] {
+        *byte ^= 0xaa;
+    }
+    let broken_rt = pressed(base.tracks(), sectors.into());
+    let broken_drive = Drive::new(set(&[&broken_rt]));
+    assert!(matches!(
+        broken_drive.read(req(3)).unwrap(),
+        DriveRead::Unreadable
+    ));
+}
+
+#[test]
+fn mode_one_form_one_audio_and_audio_track_mismatches_under_mode_two_do_not_wedge() {
+    // 3 data frames + 2 audio frames:
+    //   +0: Mode 1 sector whose user bytes 20..23 mimic Form 2 Audio + EOF
+    //   +1: Mode 2 Form 1 sector with illegal AUDIO submode bit (0x04)
+    //   +2: valid Mode 2 Form 1 data sector
+    //   +3..+4: Audio track whose swapped PCM bytes mimic mode=2 + Form 2 Audio + EOF
+    let base = disc(0x5a, 3, 2);
+    let mut sectors: Vec<_> = base.sectors().into();
+    // Mode 1 sector at PROGRAM + 0.
+    let m1 = &mut sectors[PROGRAM as usize].raw;
+    m1[..12].copy_from_slice(&mode2::SYNC);
+    m1[12..15].copy_from_slice(&msf(PROGRAM));
+    m1[15] = 1;
+    m1[16..24].copy_from_slice(&[1, 0, 0xa4, 0x11, 1, 0, 0xa4, 0x11]);
+    // Mode 2 Form 1 with illegal AUDIO bit at PROGRAM + 1 (valid Form 1 ECC).
+    let f1a = &mut sectors[(PROGRAM + 1) as usize].raw;
+    f1a[16..24].copy_from_slice(&[1, 0, 0x04, 0x11, 1, 0, 0x04, 0x11]);
+    mode2::seal_form1(f1a);
+    // Audio frames at PROGRAM + 3 and +4 crafted so that after audio byte-swap,
+    // raw[15] == 2 and raw[20..24] == [1, 0, 0xa4, 0x11].
+    for offset in [3_u32, 4] {
+        let pcm = &mut sectors[(PROGRAM + offset) as usize].raw;
+        pcm.fill(0);
+        // Byte-swapped words: byte 14 <-> 15, 20 <-> 21, 22 <-> 23.
+        pcm[14] = 2;
+        pcm[20] = 0;
+        pcm[21] = 1;
+        pcm[22] = 0x11;
+        pcm[23] = 0xa4;
+    }
+    let mixed = pressed(base.tracks(), sectors.into());
+
+    let mut board = settled(HZ50);
+    board.load_discs(set(&[&mixed]));
+    let start = [
+        write(CDIC + 0x3c06, 0x0100),
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x0000),
+        write(CDIC + 0x3c00, command::READ_MODE_2.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+
+    // +0 (Mode 1): stored intact in DATA_BUFFER_1, DBUF_AUDIO clear, no ADPCM,
+    // does not stop on fake EOF.
+    let e0 = FIRST * SECTOR;
+    script(&mut board, LINE, e0 + 1, &start, &mut Seen::default());
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING | DBUF_BUFFER);
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + 2), 0x0001);
+    assert_eq!(board.cdic.memory_word(ADPCM_BUFFER_1 + 8), 0);
+    assert_eq!(board.sound.state.frames, 0);
+
+    // +1 (Mode 2 Form 1 with AUDIO bit): DATA_BUFFER_0, DBUF_AUDIO clear, no ADPCM.
+    let e1 = e0 + SECTOR;
+    script(
+        &mut board,
+        e0 + 1,
+        e1 + 1,
+        &[read(CDIC + 0x3ff6)],
+        &mut Seen::default(),
+    );
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING);
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_0 + 10), 0x0411);
+    assert_eq!(board.cdic.memory_word(ADPCM_BUFFER_0 + 10), 0);
+    assert_eq!(board.sound.state.frames, 0);
+
+    // +2 (valid Mode 2 Form 1): DATA_BUFFER_1.
+    let e2 = e1 + SECTOR;
+    script(
+        &mut board,
+        e1 + 1,
+        e2 + 1,
+        &[read(CDIC + 0x3ff6)],
+        &mut Seen::default(),
+    );
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING | DBUF_BUFFER);
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + 2), 0x0202);
+
+    // +3 (unsynced audio track whose bytes mimic mode=2 + Form 2 Audio + EOF):
+    // lands in DATA_BUFFER_0 without splitting, ADPCM, or stopping the read.
+    let e3 = e2 + SECTOR;
+    script(
+        &mut board,
+        e2 + 1,
+        e3 + 1,
+        &[read(CDIC + 0x3ff6)],
+        &mut Seen::default(),
+    );
+    assert_eq!(board.cdic.peek(0x3ffe), DBUF_READING);
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_0 + 10), 0xa411);
+    assert_eq!(board.cdic.memory_word(ADPCM_BUFFER_0 + 10), 0);
+    assert_eq!(board.sound.state.frames, 0);
+    // Drive did NOT stop on accidental EOF and still requests frame +4.
+    assert_eq!(
+        board.cdic.next_request(),
+        Some(SectorRequest {
+            kind: ReadKind::Mode2,
+            frame: PROGRAM + 4,
+        })
+    );
+}
+
+#[test]
+fn lid_open_during_in_flight_dma_aborts_disc_without_wedging_dma() {
+    let sector_handler = 0x0040_0100;
+    let dma_handler = 0x0040_0180;
+    let mut program = Asm::default()
+        .move_long(sector_handler, 4 * 0x81)
+        .move_long(dma_handler, 4 * 59)
+        .move_word(0x81, CDIC + 0x3ffc)
+        .move_word(0x0100, CDIC + 0x3c06)
+        .move_long(0x0002_0000, CDIC + 0x3c02)
+        .move_word(command::READ_MODE_2.into(), CDIC + 0x3c00)
+        .move_word(0xc000, CDIC + 0x3ffe)
+        .words(&[0x4e72, 0x2000])
+        .spin();
+    while program.here() < sector_handler {
+        program = program.words(&[0x4e71]);
+    }
+    program = program
+        .words(&[0x33f9])
+        .long(CDIC + 0x3ff6)
+        .long(0x2000)
+        .move_word(0x0090, 0x8000_4004)
+        .move_word(1024, 0x8000_400a)
+        .move_long(0x4000, 0x8000_400c)
+        .move_word(0x008b, 0x8000_4006)
+        .move_word(DATA_BUFFER_1 + 12, CDIC + 0x3ff8)
+        .words(&[0x4e73]);
+    while program.here() < dma_handler {
+        program = program.words(&[0x4e71]);
+    }
+    let rom = program
+        .words(&[0x33f9])
+        .long(0x8000_4000)
+        .long(0x2002)
+        .move_word(0x8000, 0x8000_4000)
+        .words(&[0x4e73])
+        .rom();
+    let media = changed(&disc(0, 4, 0), |sector| {
+        for (index, byte) in sector.raw[24..2072].iter_mut().enumerate() {
+            *byte = u8::try_from(index % 251 + 1).unwrap();
+        }
+        mode2::seal_form1(&mut sector.raw);
+    });
+    let mut machine = player(1, rom, set(&[&media]));
+    let arrival = FIRST * SECTOR;
+    run_to(&mut machine, arrival + 1_000 * CLOCK);
+    assert!(machine.machine().board().wires.dma_cycle.is_some());
+    assert!(machine.machine().board().cdic.next_request().is_some());
+
+    // Open the tray mid-DMA: disc read aborts cleanly, active DMA completes
+    // all 1024 words from CDIC RAM without wedging.
+    machine
+        .cdi_set_tray(Tray {
+            open: true,
+            disc: Some(0),
+        })
+        .unwrap();
+    assert_eq!(data_buffer(&machine), DBUF_BUFFER);
+    assert_eq!(machine.machine().board().cdic.next_request(), None);
+
+    run_to(&mut machine, arrival + 2 * SECTOR);
+    let board = machine.machine().board();
+    assert_eq!(board.peek_dram(0x2002), Some(0x8000));
+    assert_eq!(board.wires.dma_request, None);
+    assert_eq!(board.chip.dma[0].transfer_count(), 0);
+    assert_eq!(
+        &board.dram(Channel::One)[0x4000..0x4800],
+        &media.sectors()[150].raw[24..2072]
+    );
+    // No second sector was delivered while the tray stayed open.
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_0), 0);
 }

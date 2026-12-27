@@ -12,7 +12,8 @@ use crate::{
     ADPCM_BUFFER_0, ADPCM_BUFFER_1, AUDCTL_FINISHED, AUDCTL_PLAY, AUDCTL_PLAYING, AudioSector,
     BUFFER_BYTES, Cdic, DATA_BUFFER_0, DATA_BUFFER_1, DBUF_AUDIO, DBUF_BUFFER, DBUF_READING, FLAG,
     MAX_FRAMES, Playback, REGISTER_AREA, ReadKind, Region, Register, SECTOR_BYTES, SEEK_PERIODS,
-    SIZE, Sector, SectorRequest, State, Tick, command, decode, frame_of_time, sector_periods,
+    SIZE, Sector, SectorError, SectorRequest, State, Tick, command, decode, frame_of_time,
+    sector_periods,
 };
 
 #[test]
@@ -1040,4 +1041,179 @@ fn a_map_start_clears_the_predictors() {
     put(&mut chip, AUDCTL, AUDCTL_PLAY | ADPCM_BUFFER_0);
     chip.save_scalars(&mut state);
     assert_eq!(state.predictors, State::RESET.predictors);
+}
+
+#[test]
+fn abort_read_clears_reading_and_disc_audio_without_disturbing_xbuf_or_maps() {
+    // Active seek aborted before first request.
+    for error in [SectorError::NoDisc, SectorError::Unreadable] {
+        let mut chip = Cdic::new();
+        run(&mut chip, command::SEEK, 0x0002_0000);
+        for _ in 0..3 {
+            assert_eq!(chip.tick().request, None);
+        }
+        assert_eq!(chip.reading_kind(), Some(ReadKind::Mode1));
+        assert!(!chip.abort_read(error));
+        assert_eq!(chip.reading_kind(), None);
+        assert_eq!(chip.peek(DBUF), 0);
+        assert_eq!(chip.peek(XBUF), 0);
+        assert!(!chip.interrupt());
+        assert_eq!(chip.tick().request, None);
+        // Recovery: a new command starts cleanly with full seek timing.
+        run(&mut chip, command::READ_MODE_1, 0x0002_0500);
+        assert_eq!(
+            first_request(&mut chip),
+            Some(SectorRequest {
+                kind: ReadKind::Mode1,
+                frame: 155,
+            })
+        );
+    }
+
+    // Active CD-DA aborted after one delivered sector: XBUF, buffer bit and
+    // RAM stay intact, disc audio timer clears so AUDCTL reports finished.
+    let mut chip = Cdic::new();
+    run(&mut chip, command::PLAY_CDDA, 0x0002_0000);
+    assert_eq!(first_request(&mut chip).unwrap().kind, ReadKind::Cdda);
+    assert_eq!(deliver(&mut chip, &mode_2(1, 0, DATA, 0)), Playback::Cdda);
+    assert!(chip.abort_read(SectorError::NoDisc));
+    assert_eq!(chip.reading_kind(), None);
+    assert_eq!(chip.peek(DBUF), DBUF_BUFFER);
+    assert_eq!(chip.peek(XBUF), FLAG);
+    assert!(chip.interrupt());
+    assert_eq!(chip.memory_word(DATA_BUFFER_1), 0x0002);
+    put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+    assert_eq!(chip.read(AUDCTL), AUDCTL_FINISHED);
+    assert_eq!(chip.tick().request, None);
+    let mut saved = State::RESET;
+    chip.save_scalars(&mut saved);
+    assert_eq!(Cdic::validate(&saved, &()), Ok(()));
+
+    // Active RAM sound map continues undisturbed when a concurrent data read
+    // is aborted by lid open or an unreadable sector.
+    let mut chip = Cdic::new();
+    put(&mut chip, ADPCM_BUFFER_0 + 10, 0x0011);
+    put(&mut chip, ADPCM_BUFFER_1 + 10, 0x0011);
+    put(&mut chip, AUDCTL, AUDCTL_PLAY | ADPCM_BUFFER_0);
+    assert!(chip.tick().audio.is_some());
+    run(&mut chip, command::READ_MODE_2, 0x0002_0000);
+    assert!(!chip.abort_read(SectorError::NoDisc));
+    assert_eq!(chip.reading_kind(), None);
+    assert_eq!(chip.peek(DBUF), 0);
+    assert_ne!(chip.peek(AUDCTL) & AUDCTL_PLAYING, 0);
+    assert_eq!(chip.tick().audio, None);
+    let next = chip.tick().audio.expect("RAM map continues after abort");
+    assert_eq!(next.address, ADPCM_BUFFER_1 + 12);
+    assert_eq!(chip.read(ABUF), FLAG);
+
+    // When the drive is already idle after a reset-mode read (quirk 15),
+    // abort_read preserves DBUF_READING. After STOP during CD-DA, NoDisc
+    // still clears the remaining disc audio timer.
+    let mut chip = Cdic::new();
+    run(&mut chip, command::RESET_MODE_1, 0x0002_0000);
+    assert!(first_request(&mut chip).is_some());
+    deliver(&mut chip, &mode_2(1, 0, DATA, 0));
+    assert_eq!(chip.reading_kind(), None);
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+    assert!(!chip.abort_read(SectorError::NoDisc));
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+
+    let mut chip = Cdic::new();
+    run(&mut chip, command::PLAY_CDDA, 0x0002_0000);
+    assert!(first_request(&mut chip).is_some());
+    assert_eq!(deliver(&mut chip, &mode_2(1, 0, DATA, 0)), Playback::Cdda);
+    // Unreadable at end of disc stops the read but preserves quirk 17's
+    // remaining busy countdown (tick decrements 2 -> 1, then 1 -> 0).
+    assert!(chip.tick().request.is_some());
+    assert!(chip.abort_read(SectorError::Unreadable));
+    assert_eq!(chip.peek(DBUF), DBUF_BUFFER);
+    put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+    assert_eq!(chip.read(AUDCTL), 0);
+    assert_eq!(chip.tick().request, None);
+    put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+    assert_eq!(chip.read(AUDCTL), AUDCTL_FINISHED);
+
+    // After STOP while CD-DA is draining, NoDisc immediately clears the timer.
+    let mut chip = Cdic::new();
+    run(&mut chip, command::PLAY_CDDA, 0x0002_0000);
+    assert!(first_request(&mut chip).is_some());
+    assert_eq!(deliver(&mut chip, &mode_2(1, 0, DATA, 0)), Playback::Cdda);
+    run(&mut chip, command::STOP, 0);
+    assert_eq!(chip.reading_kind(), None);
+    assert!(chip.abort_read(SectorError::NoDisc));
+    assert_eq!(chip.peek(DBUF), DBUF_READING);
+    put(&mut chip, AUDCTL, AUDCTL_PLAYING);
+    assert_eq!(chip.read(AUDCTL), AUDCTL_FINISHED);
+}
+
+#[test]
+fn mode_one_and_form_one_audio_mismatches_stay_in_data_buffer_without_adpcm() {
+    // Mode 1 sector during READ_MODE_2 whose payload bytes 20..23 mimic
+    // Form 2 audio + END_OF_FILE must not split into ADPCM_BUFFER, play ADPCM,
+    // or stop the drive.
+    let mut chip = reading();
+    let mut mode1 = mode_2(1, 0, FORM_2_AUDIO | END_OF_FILE, 0x11);
+    mode1[15] = 1; // Mode 1
+    assert_eq!(deliver(&mut chip, &mode1), Playback::None);
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 2), 0x0001);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 8), 0x0100);
+    assert_eq!(chip.memory_word(ADPCM_BUFFER_1 + 8), 0);
+    assert_eq!(chip.read(XBUF), FLAG);
+    assert_eq!(chip.tick().request.unwrap().frame, 151);
+
+    // Mode 2 Form 1 sector with illegal AUDIO bit (0x04 without FORM_2) stays
+    // in DATA_BUFFER with DBUF_AUDIO clear and never plays ADPCM.
+    let form1_audio = mode_2(1, 0, 0x04, 0x11);
+    assert_eq!(deliver(&mut chip, &form1_audio), Playback::None);
+    assert_eq!(chip.peek(DBUF), DBUF_READING);
+    assert_eq!(chip.memory_word(DATA_BUFFER_0 + 10), 0x0411);
+    assert_eq!(chip.memory_word(ADPCM_BUFFER_0 + 10), 0);
+    assert_eq!(chip.read(XBUF), FLAG);
+    assert_eq!(chip.tick().request.unwrap().frame, 152);
+
+    // Following valid Mode 2 Form 2 audio sector still plays cleanly.
+    let valid_audio = mode_2(1, 0, FORM_2_AUDIO, 0x11);
+    assert!(matches!(
+        deliver(&mut chip, &valid_audio),
+        Playback::Adpcm(_)
+    ));
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO | DBUF_BUFFER);
+}
+
+#[test]
+fn unsynced_audio_frames_during_mode_two_never_parse_subheader_or_eof() {
+    let mut chip = reading();
+    // Audio sample bytes happen to place mode=2 at byte 15 and
+    // FORM_2 | AUDIO | END_OF_FILE at byte 22.
+    let raw = mode_2(1, 0, FORM_2_AUDIO | END_OF_FILE, 0x11);
+    chip.deliver_unsynced(Sector {
+        raw: &raw,
+        q: &Q,
+        packs: None,
+    });
+    assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 8), 0x0100);
+    assert_eq!(chip.memory_word(ADPCM_BUFFER_1 + 8), 0);
+    assert_eq!(chip.memory_word(DATA_BUFFER_1 + 2340), u16::from(Q[0]));
+    assert_eq!(chip.read(XBUF), FLAG);
+    // Drive did NOT stop on the accidental END_OF_FILE bit.
+    assert_eq!(chip.tick().request.unwrap().frame, 151);
+
+    // Live reset command still stops after an unsynced delivery.
+    put(&mut chip, CMD, u16::from(command::RESET_MODE_2));
+    chip.deliver_unsynced(Sector {
+        raw: &raw,
+        q: &Q,
+        packs: None,
+    });
+    assert_eq!(chip.read(XBUF), FLAG);
+    assert_eq!(chip.tick().request, None);
+    // Idle deliver_unsynced is ignored.
+    chip.deliver_unsynced(Sector {
+        raw: &raw,
+        q: &Q,
+        packs: None,
+    });
+    assert!(!chip.interrupt());
 }

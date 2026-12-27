@@ -414,7 +414,7 @@ pub fn advance<X: Exec, S: Sink>(
             None
         };
         port.at = next;
-        port.board.run_devices(next, sector.as_deref(), port.sink);
+        port.board.run_devices(next, sector.as_ref(), port.sink);
         port.board.deliver_sound(port.sink);
         if port.board.wires.transaction.pending_effect() == Some(next) {
             port.apply_effect();
