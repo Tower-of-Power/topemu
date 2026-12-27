@@ -29,6 +29,11 @@ option-tdo-execution-exact = Preciso
 # Context: Execution profile choice, also shown in the board's status detail.
 option-tdo-execution-play = Equilibrado
 
+# Context: The 3DO debugger needs the reference timing model.
+tdo-debugger-requires-exact = O depurador do 3DO exige o perfil Preciso. Selecione Preciso nas configurações do jogo e abra o jogo novamente.
+# Context: An integrity claim is unavailable with batched 3DO device timing.
+tdo-claim-requires-exact = As validações de integridade do 3DO exigem o perfil Preciso porque o perfil atual processa os eventos dos dispositivos em lotes.
+
 # Context: 3DO Video tab, higher-internal-resolution CEL edge rendering. Room: ~24 characters.
 option-tdo-cel-resolution = Resolução interna CEL
     .help = Desenha as bordas CEL do MADAM em maior resolução interna. Apenas apresentação; desligada por padrão e bloqueada durante uma validação de integridade.

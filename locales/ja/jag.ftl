@@ -30,8 +30,8 @@ jaguar-state-requires-exact = スロット { $slot } には Jaguar の「高精�
 # Context: A savestate needs the Balanced schedule. The slot is a number.
 jaguar-state-requires-play = スロット { $slot } には Jaguar の「バランス」プロファイルが必要です。「バランス」を選んでゲームを開き直してください。
 
-# Context: A timing debugger command was refused in the Balanced profile.
-jaguar-debugger-requires-exact = Jaguar の「バランス」ではタイミングをまとめて処理します。タイミング操作を使うには、「高精度」を選んでゲームを開き直してください。
+# Context: A timing debugger command requires the reference model.
+jaguar-debugger-requires-exact = Jaguar のタイミングデバッガーを使うには、「高精度」を選び、ゲームを開き直してください。
 
 # Context: A savestate requires the older Balanced build that created it. The slot is a number.
 jaguar-state-requires-older-play = スロット { $slot } を開くには、保存時に「バランス」を使用した以前のバージョンが必要です。

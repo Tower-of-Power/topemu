@@ -30,8 +30,8 @@ jaguar-state-requires-exact = La ranura { $slot } requiere el perfil Preciso de 
 # Context: A savestate needs the Balanced schedule. The slot is a number.
 jaguar-state-requires-play = La ranura { $slot } requiere el perfil Equilibrado de Jaguar. Selecciona Equilibrado y vuelve a abrir el juego.
 
-# Context: A timing debugger command was refused in the Balanced profile.
-jaguar-debugger-requires-exact = Equilibrado agrupa la temporización de Jaguar. Selecciona Preciso y vuelve a abrir el juego para usar la depuración temporal.
+# Context: A timing debugger command requires the reference model.
+jaguar-debugger-requires-exact = Elige Preciso y vuelve a abrir el juego para usar el depurador de temporización de Jaguar.
 
 # Context: A savestate requires the older Balanced build that created it. The slot is a number.
 jaguar-state-requires-older-play = La ranura { $slot } requiere la versión anterior de Jaguar que la guardó con el perfil Equilibrado.

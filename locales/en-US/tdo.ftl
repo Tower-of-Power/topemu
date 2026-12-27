@@ -26,6 +26,11 @@ option-tdo-execution-exact = Accurate
 # Context: Execution profile choice, also shown in the board's status detail.
 option-tdo-execution-play = Balanced
 
+# Context: The 3DO debugger needs the reference timing model.
+tdo-debugger-requires-exact = The 3DO debugger requires Accurate. Choose Accurate in Game settings and reopen the game.
+# Context: An integrity claim is unavailable with batched 3DO device timing.
+tdo-claim-requires-exact = 3DO integrity claims require Accurate because the current profile processes device events in batches.
+
 # Context: 3DO Video tab, higher-internal-resolution CEL edge rendering. Room: ~24 characters.
 option-tdo-cel-resolution = CEL internal resolution
     .help = Renders MADAM CEL edges at a higher internal resolution. Presentation-only; off by default and locked while an integrity claim is active.

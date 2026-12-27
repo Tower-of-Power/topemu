@@ -39,6 +39,7 @@ option-md-tmss = Firmware TMSS
 
 # Context: Mega Drive Video tab, switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
 option-md-strict-video = Vídeo estrito
+    .help = Usa o renderizador mais lento e preciso. No 32X e no 32X CD, Vídeo estrito exige o perfil Preciso.
 
 # Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = Perfil de execução
@@ -1286,7 +1287,21 @@ execution-play = Equilibrado
 # Context: Lightest profile. Room: ~12 characters.
 execution-fast = Mais rápido
 # Context: System settings, below the profile selector.
-execution-help = Preciso usa o modelo de referência. Equilibrado reduz o tempo de processamento. Mais rápido pode economizar ainda mais tempo, mas pode afetar a precisão. As alterações valem na próxima inicialização.
+execution-help = Preciso usa o modelo de referência. Perfis mais leves podem reduzir o uso da CPU. As alterações valem na próxima inicialização.
+# Context: Slowdown banner, potential saving before listing the timing differences.
+execution-fast-saving = Pode reduzir o uso da CPU.
+# Context: Settings and slowdown banner, approximate timing on a 32X cartridge. Keep TAS/FRC.
+execution-fast-note-s32x = No 32X, o perfil Mais rápido usa escalonamento cooperativo e aproxima a arbitragem de TAS/FRC e a temporização do preenchimento automático.
+# Context: Settings and slowdown banner, approximate timing on 32X CD. Keep TAS/FRC.
+execution-fast-note-x32cd = No 32X CD, o perfil Mais rápido usa escalonamento cooperativo e aproxima a arbitragem de TAS/FRC e a temporização do preenchimento automático.
+# Context: Settings and slowdown banner, approximate 3DO device and CEL rendering timing.
+execution-fast-note-tdo = No 3DO, o perfil Mais rápido executa os dispositivos em turnos de 64 ciclos e usa a média dos slots de espera de CEL. A imagem pode adiantar ou atrasar um campo.
+# Context: Settings and slowdown banner, approximate Jaguar and Jaguar CD bus and blitter timing.
+execution-fast-note-jag = No Jaguar e no Jaguar CD, o perfil Mais rápido aproxima a disputa pelo barramento em turnos de 64 ciclos e executa o blitter na mesma rotina, o que pode alterar o momento da conclusão.
+# Context: Debugger refusal when the current profile cannot expose precise timing.
+execution-debugger-requires-exact = O depurador exige o perfil Preciso. Selecione Preciso nas configurações do jogo e abra o jogo novamente.
+# Context: Integrity claim refused because the current session does not run the reference model.
+execution-claim-requires-exact = As validações de integridade exigem que o jogo esteja em execução com o perfil Preciso.
 # Context: Disabled selector or stale request during a locked session.
 execution-locked = Antes de mudar de perfil, saia do modo Hardcore, pare a gravação ou reprodução e encerre a partida em rede.
 # Context: Warning before a cold restart. Only durable in-game saves survive.

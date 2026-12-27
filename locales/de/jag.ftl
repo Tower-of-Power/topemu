@@ -30,8 +30,8 @@ jaguar-state-requires-exact = Speicherplatz { $slot } benötigt das Jaguar-Profi
 # Context: A savestate needs the Balanced schedule. The slot is a number.
 jaguar-state-requires-play = Speicherplatz { $slot } benötigt das Jaguar-Profil Ausgewogen. Wähle Ausgewogen und öffne das Spiel erneut.
 
-# Context: A timing debugger command was refused in the Balanced profile.
-jaguar-debugger-requires-exact = Jaguar bündelt das Timing im Profil Ausgewogen. Wähle Präzise und öffne das Spiel erneut, um die Timing-Werkzeuge zu nutzen.
+# Context: A timing debugger command requires the reference model.
+jaguar-debugger-requires-exact = Wähle „Präzise“ und öffne das Spiel erneut, um den Timing-Debugger des Jaguar zu verwenden.
 
 # Context: A savestate requires the older Balanced build that created it. The slot is a number.
 jaguar-state-requires-older-play = Speicherplatz { $slot } braucht die frühere Jaguar-Version mit dem Profil Ausgewogen.

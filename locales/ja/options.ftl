@@ -39,6 +39,7 @@ option-md-tmss = TMSS ファームウェア
 
 # Context: Mega Drive Video tab, switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
 option-md-strict-video = 厳密な映像
+    .help = 低速で精度の高いレンダラーを使用します。32X と 32X CD で「厳密な映像」を使うには「高精度」が必要です。
 
 # Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = 実行プロファイル
@@ -1286,7 +1287,21 @@ execution-play = バランス
 # Context: Lightest profile. Room: ~12 characters.
 execution-fast = 最速
 # Context: System settings, below the profile selector.
-execution-help = 「高精度」は基準モデルを使用します。「バランス」は処理時間を短縮します。「最速」はさらに高速ですが、精度が下がることがあります。変更は次回起動時に反映されます。
+execution-help = 「高精度」は基準モデルを使用します。軽量なプロファイルでは CPU 負荷を軽減できます。変更は次回起動時に反映されます。
+# Context: Slowdown banner, potential saving before listing the timing differences.
+execution-fast-saving = 「最速」にすると CPU 負荷を軽減できます。
+# Context: Settings and slowdown banner, approximate timing on a 32X cartridge. Keep TAS/FRC.
+execution-fast-note-s32x = 32X の「最速」では協調スケジューリングを使い、TAS/FRC の調停と自動塗りつぶしのタイミングを近似します。
+# Context: Settings and slowdown banner, approximate timing on 32X CD. Keep TAS/FRC.
+execution-fast-note-x32cd = 32X CD の「最速」では協調スケジューリングを使い、TAS/FRC の調停と自動塗りつぶしのタイミングを近似します。
+# Context: Settings and slowdown banner, approximate 3DO device and CEL rendering timing.
+execution-fast-note-tdo = 3DO の「最速」では各デバイスを 64 ティックずつ交互に実行し、CEL の待機スロット数を平均化します。映像の表示が 1 フィールド前後することがあります。
+# Context: Settings and slowdown banner, approximate Jaguar and Jaguar CD bus and blitter timing.
+execution-fast-note-jag = Jaguar と Jaguar CD の「最速」ではバスの競合を 64 クロック単位で近似します。ブリッターをインラインで実行するため、完了時刻が変わることがあります。
+# Context: Debugger refusal when the current profile cannot expose precise timing.
+execution-debugger-requires-exact = デバッガーには「高精度」が必要です。ゲーム設定で「高精度」を選び、ゲームを開き直してください。
+# Context: Integrity claim refused because the current session does not run the reference model.
+execution-claim-requires-exact = 整合性の認証には、ゲームを「高精度」で実行する必要があります。
 # Context: Disabled selector or stale request during a locked session.
 execution-locked = プロファイルを変更する前に、ハードコアモード、ムービーの記録や再生、通信プレイを終了してください。
 # Context: Warning before a cold restart. Only durable in-game saves survive.

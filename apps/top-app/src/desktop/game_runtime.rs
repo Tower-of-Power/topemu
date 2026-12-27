@@ -416,6 +416,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     (
                         Some(Pending::EnableIntegrity),
+                        Err(CommandError::Debug(DebugError::IntegrityOption(
+                            top_session::TDO_PLAY_PROFILE_CLAIM_REFUSAL,
+                        ))),
+                    ) => self.report(self.bridge.locale().t("tdo-claim-requires-exact")),
+                    (
+                        Some(Pending::EnableIntegrity),
+                        Err(CommandError::Debug(DebugError::IntegrityOption(
+                            top_session::execution::EXACT_REQUIRED,
+                        ))),
+                    ) => self.report(self.bridge.locale().t("execution-claim-requires-exact")),
+                    (
+                        Some(Pending::EnableIntegrity),
                         Err(CommandError::Debug(DebugError::IntegrityOption(reason))),
                     ) if game.family == top_content::Family::Jaguar => {
                         let message = match reason {
@@ -477,10 +489,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     (
                         pending,
                         Err(CommandError::Debug(DebugError::RefusedBecause(
-                            top_session::jag::TIMING_DEBUGGER_REQUIRES_EXACT,
+                            reason @ (top_session::jag::TIMING_DEBUGGER_REQUIRES_EXACT
+                            | top_session::TDO_PLAY_PROFILE_DEBUG_REFUSAL),
                         ))),
                     ) => {
-                        let message = t!("jaguar-debugger-requires-exact");
+                        let id = if reason == top_session::TDO_PLAY_PROFILE_DEBUG_REFUSAL {
+                            "tdo-debugger-requires-exact"
+                        } else {
+                            "jaguar-debugger-requires-exact"
+                        };
+                        let message = self.bridge.locale().t(id);
                         if self.events.open
                             && matches!(
                                 pending,

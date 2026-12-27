@@ -45,6 +45,18 @@ pub(super) struct Selection {
     pub(super) expected: Option<top_host_api::ExecutionReport>,
 }
 
+// Only the wording depends on the system here. The runtime supplies the
+// choices, including hardware restrictions and per-game limits.
+fn fast_note(system: System) -> Option<&'static str> {
+    match system {
+        System::S32x => Some("execution-fast-note-s32x"),
+        System::X32Cd => Some("execution-fast-note-x32cd"),
+        System::Tdo => Some("execution-fast-note-tdo"),
+        System::Jaguar | System::JaguarCd => Some("execution-fast-note-jag"),
+        _ => None,
+    }
+}
+
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn profile_locked(&self) -> bool {
         self.achievements.is_hardcore_active()
@@ -90,6 +102,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             game: game.map(str::to_owned),
             choices,
             selected: config.execution_profile(system, game, limit),
+            fast_note: fast_note(system).map(|id| self.bridge.locale().t(id)),
             inherited: game.is_some_and(|key| !config.has_game_profile(system, key)),
             locked: self.profile_locked(),
             running: running.is_some_and(|g| running_system(g) == system),
@@ -205,5 +218,38 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.shell.library.set_recent_saves([]);
         self.library_data.check_saves();
         Ok(())
+    }
+}
+
+#[test]
+fn fast_disclosures_name_the_effective_board_in_each_language() {
+    assert_eq!(fast_note(System::MegaDrive), None);
+    for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
+        let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+        for (system, board, detail) in [
+            (System::S32x, "32X", "TAS/FRC"),
+            (System::X32Cd, "32X CD", "TAS/FRC"),
+            (System::Tdo, "3DO", "CEL"),
+            (System::Jaguar, "Jaguar", "64"),
+            (System::JaguarCd, "Jaguar CD", "64"),
+        ] {
+            let note = locale.t(fast_note(system).unwrap());
+            assert!(
+                note.contains(board) && note.contains(detail),
+                "{tag}: {note}"
+            );
+            assert!(note.contains(&locale.t("execution-fast")), "{tag}: {note}");
+        }
+        assert!(locale.t("execution-fast-saving").contains("CPU"));
+        assert!(
+            locale
+                .t("execution-debugger-requires-exact")
+                .contains(&locale.t("execution-exact"))
+        );
+        assert!(
+            locale
+                .t("jaguar-launch-usage")
+                .contains("[--execution-profile exact|fast]")
+        );
     }
 }

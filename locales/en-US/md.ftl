@@ -110,7 +110,7 @@ md-pro-slot-invalid = Invalid battery slot. Choose a slot from 1 to 9.
 # Context: Notice when opening the 32X CD debugger with a lighter profile.
 md-32xcd-debugger-profile = The 32X CD debugger requires Accurate. Choose Accurate in Game settings and reopen the disc.
 # Context: 32X CD launch refusal when Strict video conflicts with the selected execution profile.
-md-32xcd-strict-conflict = Balanced on 32X CD requires Strict video to be off. Turn it off in Settings or switch to Accurate.
+md-32xcd-strict-conflict = On 32X CD, turn off Strict video in Settings or switch to Accurate.
 # Context: Detail explaining the 32X CD launch refusal.
 md-32xcd-strict-profile = Strict video requires the Accurate profile.
 # Context: Launch refusal detail for a CartFX-HUR board that needs the older schedule.

@@ -39,6 +39,7 @@ option-md-tmss = TMSS-Firmware
 
 # Context: Mega Drive Video tab, switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
 option-md-strict-video = Strenges Video
+    .help = Verwendet den langsameren, genaueren Renderer. Auf 32X und 32X CD erfordert „Strenges Video“ das Profil „Präzise“.
 
 # Context: 32X CD General tab (advanced), the execution profile: Balanced or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = Ausführungsprofil
@@ -1286,7 +1287,21 @@ execution-play = Ausgewogen
 # Context: Lightest profile. Room: ~12 characters.
 execution-fast = Am schnellsten
 # Context: System settings, below the profile selector.
-execution-help = Präzise verwendet das Referenzmodell. Ausgewogen braucht weniger Rechenzeit. Am schnellsten kann noch mehr Zeit sparen, aber die Genauigkeit beeinträchtigen. Änderungen gelten ab dem nächsten Start.
+execution-help = Präzise verwendet das Referenzmodell. Leichtere Profile können die CPU entlasten. Änderungen gelten ab dem nächsten Start.
+# Context: Slowdown banner, potential saving before listing the timing differences.
+execution-fast-saving = Kann die CPU entlasten.
+# Context: Settings and slowdown banner, approximate timing on a 32X cartridge. Keep TAS/FRC.
+execution-fast-note-s32x = Auf dem 32X nähert „Am schnellsten“ bei kooperativer Ausführung die TAS/FRC-Arbitrierung und das Autofill-Timing an.
+# Context: Settings and slowdown banner, approximate timing on 32X CD. Keep TAS/FRC.
+execution-fast-note-x32cd = Auf dem 32X CD nähert „Am schnellsten“ bei kooperativer Ausführung die TAS/FRC-Arbitrierung und das Autofill-Timing an.
+# Context: Settings and slowdown banner, approximate 3DO device and CEL rendering timing.
+execution-fast-note-tdo = Auf dem 3DO führt „Am schnellsten“ die Geräte abwechselnd für je 64 Ticks aus und mittelt die CEL-Wartezeiten. Ein Bild kann ein Halbbild früher oder später erscheinen.
+# Context: Settings and slowdown banner, approximate Jaguar and Jaguar CD bus and blitter timing.
+execution-fast-note-jag = Auf Jaguar und Jaguar CD nähert „Am schnellsten“ konkurrierende Buszugriffe in Schritten von 64 Takten an und führt den Blitter direkt aus. Dadurch kann sich sein Abschlusszeitpunkt verschieben.
+# Context: Debugger refusal when the current profile cannot expose precise timing.
+execution-debugger-requires-exact = Der Debugger erfordert „Präzise“. Wähle „Präzise“ in den Spieleinstellungen und öffne das Spiel erneut.
+# Context: Integrity claim refused because the current session does not run the reference model.
+execution-claim-requires-exact = Für Integritätsnachweise muss das Spiel mit dem Profil „Präzise“ laufen.
 # Context: Disabled selector or stale request during a locked session.
 execution-locked = Beende zuerst den Hardcore-Modus, die Filmaufnahme oder -wiedergabe und das vernetzte Spiel.
 # Context: Warning before a cold restart. Only durable in-game saves survive.

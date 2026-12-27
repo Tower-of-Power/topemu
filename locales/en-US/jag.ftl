@@ -30,8 +30,8 @@ jaguar-state-requires-exact = Slot { $slot } requires the Accurate Jaguar profil
 # Context: A savestate needs the Balanced schedule. The slot is a number.
 jaguar-state-requires-play = Slot { $slot } requires the Balanced Jaguar profile. Select Balanced and reopen the game.
 
-# Context: A timing debugger command was refused in the Balanced profile.
-jaguar-debugger-requires-exact = The Balanced profile groups Jaguar timing events. Select Accurate and reopen the game to use timing controls.
+# Context: A timing debugger command requires the reference model.
+jaguar-debugger-requires-exact = Select Accurate and reopen the game to use the Jaguar timing debugger.
 
 # Context: A savestate requires the older Balanced build that created it. The slot is a number.
 jaguar-state-requires-older-play = Slot { $slot } requires the earlier Jaguar build that saved it with the Balanced profile.

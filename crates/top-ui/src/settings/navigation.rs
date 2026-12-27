@@ -155,6 +155,7 @@ fn tab_list<T: Copy + Eq>(
         }
     }
     let mut choice = items[target].0;
+    let mut clicked = None;
     for (index, (key, label)) in items.iter().enumerate() {
         let active = index == target;
         let response = ui.add(
@@ -180,9 +181,24 @@ fn tab_list<T: Copy + Eq>(
         }
         if response.clicked() {
             response.request_focus();
+            clicked = Some(response.id);
             choice = *key;
         }
         focus_ring(ui, &response);
+    }
+    // The old tab can come after the clicked one. Commit the new focus
+    // before the next input event, even if it arrives before a repaint.
+    if let Some(id) = clicked
+        && let Some(previous) = focus.replace(id)
+        && previous != id
+    {
+        ui.ctx()
+            .accesskit_node_builder(previous, |n| n.set_selected(false));
+        ui.ctx()
+            .accesskit_node_builder(id, |n| n.set_selected(true));
+    }
+    if choice != selected {
+        ui.ctx().request_repaint();
     }
     choice
 }

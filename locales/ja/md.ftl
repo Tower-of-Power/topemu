@@ -110,7 +110,7 @@ md-pro-slot-invalid = バッテリースロットが無効です。1 ～ 9 か�
 # Context: Notice when opening the 32X CD debugger with a lighter profile.
 md-32xcd-debugger-profile = 32X CD のデバッガーには「高精度」が必要です。ゲーム設定で「高精度」を選び、ディスクを開き直してください。
 # Context: 32X CD launch refusal when Strict video conflicts with the selected execution profile.
-md-32xcd-strict-conflict = 32X CD で「バランス」を使うには、設定で「厳密な映像」をオフにしてください。または「高精度」に切り替えてください。
+md-32xcd-strict-conflict = 32X CD では、設定で「厳密な映像」をオフにするか、「高精度」に切り替えてください。
 # Context: Detail explaining the 32X CD launch refusal.
 md-32xcd-strict-profile = 「厳密な映像」には「高精度」プロファイルが必要です。
 # Context: Launch refusal detail for a CartFX-HUR board that needs the older schedule.

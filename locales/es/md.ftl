@@ -110,7 +110,7 @@ md-pro-slot-invalid = Ranura de batería no válida. Elige una del 1 al 9.
 # Context: Notice when opening the 32X CD debugger with a lighter profile.
 md-32xcd-debugger-profile = El depurador de 32X CD requiere el perfil Preciso. Selecciona Preciso en los ajustes del juego y vuelve a abrir el disco.
 # Context: 32X CD launch refusal when Strict video conflicts with the selected execution profile.
-md-32xcd-strict-conflict = Para usar Equilibrado en 32X CD, desactiva Vídeo estricto en los ajustes o cambia a Preciso.
+md-32xcd-strict-conflict = En 32X CD, desactiva Vídeo estricto en los ajustes o cambia al perfil Preciso.
 # Context: Detail explaining the 32X CD launch refusal.
 md-32xcd-strict-profile = Vídeo estricto requiere el perfil Preciso.
 # Context: Launch refusal detail for a CartFX-HUR board that needs the older schedule.

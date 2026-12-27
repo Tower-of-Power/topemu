@@ -110,7 +110,7 @@ md-pro-slot-invalid = Ungültiger Batterieplatz. Wähle Platz 1 bis 9.
 # Context: Notice when opening the 32X CD debugger with a lighter profile.
 md-32xcd-debugger-profile = Der Debugger für 32X CD erfordert das Profil „Präzise“. Wähle „Präzise“ in den Spieleinstellungen und öffne die Disc erneut.
 # Context: 32X CD launch refusal when Strict video conflicts with the selected execution profile.
-md-32xcd-strict-conflict = Deaktiviere „Strenges Video“ in den Einstellungen für „Ausgewogen“ auf dem 32X CD oder wähle „Präzise“.
+md-32xcd-strict-conflict = Deaktiviere für 32X CD „Strenges Video“ in den Einstellungen oder wähle „Präzise“.
 # Context: Detail explaining the 32X CD launch refusal.
 md-32xcd-strict-profile = „Strenges Video“ erfordert das Profil „Präzise“.
 # Context: Launch refusal detail for a CartFX-HUR board that needs the older schedule.

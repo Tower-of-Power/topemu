@@ -29,6 +29,11 @@ option-tdo-execution-exact = 高精度
 # Context: Execution profile choice, also shown in the board's status detail.
 option-tdo-execution-play = バランス
 
+# Context: The 3DO debugger needs the reference timing model.
+tdo-debugger-requires-exact = 3DO のデバッガーには「高精度」が必要です。ゲーム設定で「高精度」を選び、ゲームを開き直してください。
+# Context: An integrity claim is unavailable with batched 3DO device timing.
+tdo-claim-requires-exact = 現在のプロファイルはデバイスのイベントをまとめて処理するため、3DO の整合性の認証には「高精度」が必要です。
+
 # Context: 3DO Video tab, higher-internal-resolution CEL edge rendering. Room: ~24 characters.
 option-tdo-cel-resolution = CEL内部解像度
     .help = MADAM CELの輪郭をより高い内部解像度で描画します。表示専用で、既定はオフ、整合性の認証中は変更できません。

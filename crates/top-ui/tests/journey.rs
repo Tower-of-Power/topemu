@@ -1941,7 +1941,7 @@ mod settings {
 
     /// UX-A5 keeps secondary options accessible on demand in both views.
     #[test]
-    fn settings_advanced_options_fold_by_audience() {
+    fn settings_secondary_folds_start_closed_in_both_views() {
         use top_ui::shell::Audience;
         for audience in Audience::ALL {
             let mut s = SettingsScript::new();
@@ -2179,6 +2179,35 @@ mod settings {
         focused(&s.frame([]), "Mega Drive");
         s.frame(key(Key::ArrowUp, Modifiers::NONE));
         focused(&s.frame([]), "Library");
+    }
+
+    #[test]
+    fn settings_tab_click_accepts_the_very_next_arrow_key() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let system = s.frame([library.action(Role::Tab, "Mega Drive", Action::Click)]);
+        assert_eq!(
+            system.node(Role::Tab, "Mega Drive").1.is_selected(),
+            Some(true)
+        );
+        s.frame(key(Key::ArrowUp, Modifiers::NONE));
+        let library = s.frame([]);
+        assert_eq!(library.tree.focus, library.node(Role::Tab, "Library").0);
+
+        let general = s.click(&library, Role::Tab, "Mega Drive");
+        let video = s.click(&general, Role::Tab, "Video");
+        // The clicked tab comes before the original selection this time.
+        let general = s.frame([video.action(Role::Tab, "General", Action::Click)]);
+        assert_eq!(
+            general.node(Role::Tab, "Video").1.is_selected(),
+            Some(false)
+        );
+        s.frame(key(Key::ArrowDown, Modifiers::NONE));
+        let controls = s.frame([]);
+        assert_eq!(controls.tree.focus, controls.node(Role::Tab, "Controls").0);
+        assert!(controls.shows("Controller 1"));
     }
 
     #[test]
