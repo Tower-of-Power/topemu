@@ -194,7 +194,9 @@ session.close      {"session":"ref"}
   There is no processor probe, command console, expression evaluation or write access.
 - `state.save` and `state.load` offer experimental, same-instance memory
   slots only. A driver may refuse them. Use `restore_best: false` to search
-  without checkpoints. A failed restore can retire the child.
+  without checkpoints. If a driver refuses a checkpoint partway through
+  a search, the error reports the current frame. The server leaves the
+  driver there because a failed restore can retire the child.
 - All observations and comparisons with MAME are non-canonical
   (`canonical: false`). They cannot support Hardcore, Ranked or Verify.
   A crash, timeout or malformed response retires the child at its last

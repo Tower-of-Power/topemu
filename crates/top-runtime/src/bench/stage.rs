@@ -1678,6 +1678,11 @@ impl<'a> Stage<'a> {
                     .update(index, |input| input.set_bindings(bindings));
             }
             Command::SetSeatBindings { seats, bindings } => {
+                // This layout timestamps every pad level. MS01 accepts only
+                // untimed levels from the ordinary two-pad layout.
+                if self.mame.as_ref().is_some_and(|m| m.seat == seat) {
+                    return Err(CommandError::Input(EventError::Unsupported));
+                }
                 self.controls
                     .update(index, |input| input.set_seat_bindings(seats, bindings));
             }

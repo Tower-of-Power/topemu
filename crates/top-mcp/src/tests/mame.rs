@@ -286,6 +286,24 @@ fn rejected_pair_input_rolls_back_and_a_bad_load_keeps_the_last_good_cut() {
     assert!(call(&mut s, "run.step_frames", json!({})).is_err());
 }
 
+#[test]
+fn search_reports_the_current_cut_if_a_later_checkpoint_is_refused() {
+    let mut s = open("firstsave");
+    let mut target = launch("slow");
+    target["name"] = "target".into();
+    call(&mut s, "session.open", target).unwrap();
+    call(&mut s, "compare.step", json!({"a":"ref","b":"target"})).unwrap();
+    call(&mut s, "run.step_frames", json!({"session":"target"})).unwrap();
+    // Frame two is an exact match, but only frame one could be saved.
+    let pair = json!({"a":"ref","b":"target","max_frames":2});
+    let error = call(&mut s, "compare.find_frame", pair).unwrap_err();
+    assert!(error.contains("checkpoint failed at frame 2"));
+    let status = call(&mut s, "run.status", json!({"session":"ref"})).unwrap();
+    assert_eq!(status["frame"], 2);
+    assert!(status["stopped_at"].is_null());
+    call(&mut s, "run.step_frames", json!({"session":"ref"})).unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn lua_bootstrap_inspection_and_unsupported_checkpoints_fail_closed() {

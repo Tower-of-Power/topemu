@@ -352,8 +352,14 @@ impl Machine for Mame {
         self.seat
             .save_state(StateContext::SameInstance, &mut image)
             .map_err(|err| {
+                let frame = self.cut().edge;
+                let advice = if self.seat.fault().is_some() {
+                    "The reference was retired."
+                } else {
+                    "No restore attempted. For frame search use restore_best: false."
+                };
                 ToolError(format!(
-                    "MAME checkpoint failed ({err:?}). Try restore_best: false."
+                    "MAME checkpoint failed at frame {frame} ({err:?}). {advice}"
                 ))
             })?;
         Ok(image.0)

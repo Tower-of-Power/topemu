@@ -114,7 +114,7 @@ while prefix := source.read(4):
     elif op == 4:
         assert not body
         result = stamp() + b"opaque\x00" + (bytes(2**21) if mode == "hangload" else b"")
-        if mode == "nosave":
+        if mode == "nosave" or (mode == "firstsave" and edge > 1):
             status, result = 1, b""
     elif op == 5:
         edge, frame, sec, attos, first = struct.unpack("<5Q", body[:40])

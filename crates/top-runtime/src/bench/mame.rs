@@ -104,6 +104,9 @@ impl Evidence {
             ));
         }
         let root = launch.rom_path.canonicalize()?;
+        if !root.is_dir() {
+            return Err(invalid("expected a MAME ROM directory"));
+        }
         Ok(Self {
             identity: SeatIdentity {
                 system: format!("mame:{}", launch.system),

@@ -101,6 +101,10 @@ fn admission_precedes_spawn_and_checks_every_constituent() {
     }
     let rig = native(BenchOptions::default());
     let (launch, profile) = config("slow");
+    let mut bad_root = launch.clone();
+    bad_root.rom_path.clone_from(&launch.executable);
+    let error = Evidence::measure(&bad_root, &["".into()], &[]).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     for claim in CLAIMS {
         let mut bad = launch.clone();
         bad.executable.clear();
@@ -224,11 +228,28 @@ fn pixels(frames: &mut FrameReceiver) -> Vec<u8> {
     frame.as_frame().pixels.to_vec()
 }
 
+fn assert_input_refused(reference: &Runtime, command: Command) {
+    reference.send(5, command).unwrap();
+    loop {
+        if let Event::Command { tag: 5, result } = reference.events().recv().unwrap() {
+            assert!(matches!(result, Err(CommandError::Input(_))));
+            break;
+        }
+    }
+}
+
 #[test]
 fn direct_events_must_be_untimed_and_mapped() {
     let rig = native(BenchOptions::default());
     let (reference, _frames) = place(&rig.bench, "slow").unwrap();
     rig.bench.power_on(vec![], both()).unwrap();
+    assert_input_refused(
+        &reference,
+        Command::SetSeatBindings {
+            seats: 2,
+            bindings: Vec::new(),
+        },
+    );
     let now = Some(reference.status().cut);
     for (at, kind) in [
         (
@@ -254,15 +275,7 @@ fn direct_events_must_be_untimed_and_mapped() {
             },
         ),
     ] {
-        reference
-            .send(5, Command::Input(HostEvent { at, kind }))
-            .unwrap();
-        loop {
-            if let Event::Command { tag: 5, result } = reference.events().recv().unwrap() {
-                assert!(matches!(result, Err(CommandError::Input(_))));
-                break;
-            }
-        }
+        assert_input_refused(&reference, Command::Input(HostEvent { at, kind }));
     }
     assert_eq!(rig.bench.state().turns, 0);
     rig.run(BenchCommand::Reset {
