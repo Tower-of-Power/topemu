@@ -217,7 +217,7 @@
 //!     either direction. Both offsets advance by two per 16-bit word.
 //!     On completion DEXE clears and bit 4 latches in both pending
 //!     registers, independently of their enables. Official \[1] pp. 97–98,
-//!     101–102. The largest documented block is EE4h bytes. The manual
+//!     101–102. The largest documented block is `EE4h` bytes. The manual
 //!     prohibits accessing the DMA controls by DMA.
 //!     - The block completes at the initiating write. The working offsets
 //!       wrap at 1 MiB and 4 KiB, leaving the programmed offsets and
@@ -225,7 +225,7 @@
 //!       Single-source \[12]. No CPU waits are added (U-4844).
 //!     - Use the register read masks and write effects of a CPU access.
 //!       Unmapped registers and unfitted RAM supply zero and drop writes.
-//!       Skip words addressing 412h through 417h in either direction,
+//!       Skip words addressing `412h` through `417h` in either direction,
 //!       so a block cannot rewrite or restart itself. The result outside
 //!       documented ranges and the completion time need measurement
 //!       (U-4846). Reference \[13] updates the programmed counters.
