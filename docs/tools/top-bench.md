@@ -91,6 +91,55 @@ of the measured interval. Use a separate baseline for each workload.
 the field duration in milliseconds (16.69 or 19.94) by the reported
 milliseconds per field to get the multiple of real time.
 
+## WonderSwan
+
+`wswan` runs an original cartridge on the monochrome WonderSwan (ASWAN).
+`wswan-color` runs its packed four-bit counterpart on the WonderSwan Color
+(SPHINX). Neither needs firmware or external media. The V30MZ polls the
+scanline counter and scrolls a tiled background one pixel per field behind
+64 sprites. A wave channel plays a 500 Hz tone with different left and
+right levels.
+
+```sh
+taskset -c 3 target/release/top-bench wswan --warmup 120 --fields 600 --json wswan.json
+taskset -c 3 target/release/top-bench wswan --warmup 120 --fields 600 --compare wswan.json --json wswan-repeat.json
+taskset -c 3 target/release/top-bench wswan-color --warmup 120 --fields 600 --json wswan-color.json
+taskset -c 3 target/release/top-bench wswan-color --warmup 120 --fields 600 --compare wswan-color.json --json wswan-color-repeat.json
+```
+
+Each Exact row measures one pass through the session with 224 × 144 software
+video and 48 kHz stereo PCM. Warm-up includes the first picture, which ends
+after 145 lines. Each subsequent field takes 159 lines, or 162,816 ticks
+at 12,288,000 Hz. The report counts those ticks as work and hashes the
+machine at the last measured cut, outside the timed interval.
+
+Divide the field budget of 13.25 ms by `plain_ms_per_field` for the
+multiple of real time. Divide the row's `host_instructions` by `fields`
+for instructions per field. Use a separate baseline for each cartridge.
+`--wall-only` skips the hardware counters that `--compare` needs.
+
+### PERF1 results and Play decision
+
+On 2026-12-27 Shiki ran the commands above in sequence on logical CPU 3
+of an Intel N100, with Linux 7.3.10-6-omarchy x86-64 and rustc 1.98.1.
+The locked release build used commit `d93215fe5`. Each measured window
+covered 97,689,600 ticks (7.95 emulated seconds).
+
+| Workload | Run | ms/field | × real time | Host instructions/field |
+| --- | --- | ---: | ---: | ---: |
+| `wswan` | Baseline | 0.8581 | 15.44 | 9,944,901 |
+| `wswan` | Repeat | 0.8474 | 15.64 | 9,944,901 |
+| `wswan-color` | Baseline | 0.7982 | 16.60 | 9,386,330 |
+| `wswan-color` | Repeat | 0.7701 | 17.21 | 9,386,334 |
+
+Both repeats passed `--compare` at the default 3% threshold. Each matched
+its baseline's final state hash, `4210d876277fd493` on WonderSwan and
+`4ab37a4c9a81e39d` on WonderSwan Color.
+
+**Keep Exact as the only profile.** The slowest run used 6.5% of the field
+budget. These two headless scenes give no reason to add a Play path.
+They do not establish worst-case costs for other cartridges or the desktop.
+
 ## Neo Geo Pocket
 
 `top-bench ngpc` and `top-bench ngp` run the synthetic Pocket fixture on the Color and monochrome boards (ADR-0019). They go through `NgpSession::run_frame` with video and PCM delivery, as the desktop does, and use the same protocol, report layout, `--json`, `--compare` and `--threshold` as the Mega Drive rows. Two things differ. Each pass boots a fresh machine and warms it up, instead of restoring a saved slot, so the plain, instruction-counted and timed passes cover the same interval. The field is the Pocket's: the cut at each entry into line 152, 199 lines of 1,030 ticks at the 12.288 MHz board grid. The report's `vdp_columns` is `0` and `firmware_sha1` is the SHA-1 of the synthetic BIOS image.
