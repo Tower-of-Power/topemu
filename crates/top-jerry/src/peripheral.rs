@@ -224,6 +224,18 @@ impl Jerry {
         self.serial.debug_config(system)
     }
 
+    /// Programmed `CLK1`, `CLK2` and `CLK3` registers for read-only observation.
+    #[must_use]
+    pub const fn clocks(&self) -> [u16; 3] {
+        self.clocks
+    }
+
+    /// Latched `JINTCTRL` `(pending, enabled)` source masks for read-only observation.
+    #[must_use]
+    pub const fn int_ctrl(&self) -> (u8, u8) {
+        (self.pending, self.enables)
+    }
+
     /// Whether Jerry supplies the serial bit clock.
     #[must_use]
     pub const fn serial_clock_internal(&self) -> bool {
