@@ -5,13 +5,14 @@ use std::{fmt::Write as _, fs, path::Path};
 
 use sha1::{Digest, Sha1};
 use top_content::facts::{
-    Accessory, Catalogue, Confidence, DiscMembership, Expansion, Fact, N64Facts, N64Hardware,
-    Origin, Pad, PsxFacts, Table,
+    Accessory, COLECO_REVIEWED, Catalogue, ColecoController, ColecoFacts, Confidence,
+    DiscMembership, Expansion, Fact, N64Facts, N64Hardware, Origin, Pad, PsxFacts, Table,
 };
 use top_content::{
     ContentId, ImportOptions, MediumId, MediumScheme, Profile, ResidentDisc, StreamOptions,
     import_cooked_iso, import_cue, n64, stream_disc,
 };
+use top_core::coleco::{BoardKind, EepromPart};
 use top_core::n64::{
     Boot, Cic, CivilTime, FlashModel, Launch, Machine, SaveKind, Standard, save_table,
 };
@@ -385,4 +386,195 @@ fn the_disc_index_counts_only_matching_disc_media() {
         catalogue.psx(&content_with(&cooked), 1, &cooked),
         PsxFacts::default()
     );
+}
+
+#[test]
+fn coleco_rejects_bad_rows_before_installing_other_systems() {
+    let hash = "ab".repeat(20);
+    let valid = row("n64", &hash, "clock = false");
+    for fields in [
+        "",
+        "board = 'unknown'",
+        "board = 'standard', eeprom = '24c02'",
+        "board = 'megacart', eeprom = '24c16'",
+        "eeprom = '24c04'",
+        "sgm = 'on'",
+        "controller = 'mouse'",
+        "controller = ['roller', 'hands']",
+        "title = 'abc'",
+    ] {
+        let bad = row("coleco", &hash, fields);
+        assert!(
+            Table::load(format!("version = 1\n{valid}{bad}").as_bytes()).is_err(),
+            "{fields}"
+        );
+    }
+    let one = row("coleco", &hash, "sgm = true");
+    let other = row("coleco", &hash.to_uppercase(), "sgm = false");
+    assert!(Table::load(format!("version = 1\n{one}{other}").as_bytes()).is_err());
+    let catalogue = Catalogue {
+        reviewed: table(&format!("{valid}{one}")),
+        ..Catalogue::default()
+    };
+    assert!(catalogue.coleco_by_sha1(&[0xab; 20]).sgm.unwrap().value);
+    assert!(
+        !catalogue
+            .n64_by_sha1(&[0xab; 20], None, None)
+            .clock
+            .unwrap()
+            .value
+    );
+}
+
+#[test]
+fn coleco_uses_the_entire_image_and_keeps_each_winning_source() {
+    let mut image = vec![0; 65536];
+    let hash = Sha1::digest(&image);
+    let key = hex(&hash).to_uppercase();
+    let mut catalogue = Catalogue {
+        reviewed: table(&row(
+            "coleco",
+            &key,
+            "board = 'activision', eeprom = '24c08', controller = 'roller', sgm = true",
+        )),
+        user: table(&row("coleco", &key, "sgm = false, eeprom = 'none'")),
+    };
+    let facts = catalogue.coleco(&image);
+    assert_eq!(facts, catalogue.coleco_by_sha1(&hash.into()));
+    let reviewed = Origin::Reviewed {
+        source: "fixture",
+        confidence: Confidence::SingleSource,
+    };
+    let user = Origin::User {
+        source: "fixture",
+        confidence: Confidence::SingleSource,
+    };
+    assert_eq!(
+        facts.board,
+        Some(Fact {
+            value: BoardKind::Activision,
+            origin: reviewed
+        })
+    );
+    assert_eq!(
+        facts.controller,
+        Some(Fact {
+            value: ColecoController::Roller,
+            origin: reviewed
+        })
+    );
+    assert_eq!(
+        facts.eeprom,
+        Some(Fact {
+            value: None,
+            origin: user
+        })
+    );
+    assert_eq!(
+        facts.sgm,
+        Some(Fact {
+            value: false,
+            origin: user
+        })
+    );
+    assert_eq!(facts.board_choice().unwrap().eeprom, None);
+
+    // A board correction leaves the part's evidence intact, but a
+    // standard board has nowhere to fit it.
+    catalogue.user = table(&row("coleco", &key, "board = 'standard'"));
+    let corrected = catalogue.coleco(&image);
+    assert_eq!(corrected.board.unwrap().origin, user);
+    assert_eq!(corrected.eeprom.unwrap().origin, reviewed);
+    assert_eq!(corrected.eeprom.unwrap().value, Some(EepromPart::C24c08));
+    let choice = corrected.board_choice().unwrap();
+    assert_eq!(choice.kind, BoardKind::Standard);
+    assert_eq!(choice.eeprom, None);
+
+    catalogue.user = Table::default();
+    let original = catalogue.coleco(&image);
+    assert_eq!(
+        original.board_choice().unwrap().eeprom,
+        Some(EepromPart::C24c08)
+    );
+    assert!(original.sgm.unwrap().value);
+    image[65535] = 1;
+    assert_eq!(catalogue.coleco(&image), ColecoFacts::default());
+}
+
+fn decode_hex(text: &str) -> impl Iterator<Item = u8> + '_ {
+    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+    assert!(rest.is_empty());
+    pairs
+        .iter()
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+}
+
+#[test]
+fn coleco_reviewed_controller_requirements_are_release_specific() {
+    let catalogue = Catalogue {
+        reviewed: Table::load(COLECO_REVIEWED.as_bytes()).unwrap(),
+        ..Catalogue::default()
+    };
+    let lookup = |key: &str| {
+        let hash = decode_hex(key).collect::<Vec<_>>().try_into().unwrap();
+        catalogue.coleco_by_sha1(&hash)
+    };
+    for (hash, controller) in [
+        (
+            "b11de2476f867c7c4efb2977777e12fcb454f10b",
+            ColecoController::Roller,
+        ),
+        (
+            "68889d9410be82ce20f1eedfb5861dce4bd270d0",
+            ColecoController::SuperAction,
+        ),
+        (
+            "35283c51f448d877625049266c0c4687bf57ab42",
+            ColecoController::Steering,
+        ),
+    ] {
+        let facts = lookup(hash);
+        assert_eq!(facts.controller.unwrap().value, controller);
+        assert_eq!(facts.board_choice().unwrap().kind, BoardKind::Standard);
+    }
+    // The standard-controller release in the same DAT (line 331).
+    assert!(
+        lookup("62ca275776e4184032224e61b6d01d0636d7e846")
+            .controller
+            .is_none()
+    );
+    assert!(
+        lookup("e71953100de29068bec99cd5a828e3b4e8cd008e")
+            .sgm
+            .unwrap()
+            .value
+    );
+}
+
+#[test]
+fn coleco_reviewed_boards_match_the_project_cartridges() {
+    let catalogue = Catalogue {
+        reviewed: Table::load(COLECO_REVIEWED.as_bytes()).unwrap(),
+        ..Catalogue::default()
+    };
+    let images = include_str!("../../../testroms/coleco/images.txt");
+    for (name, kind) in [
+        ("banks", BoardKind::MegaCart),
+        ("activision", BoardKind::Activision),
+    ] {
+        let (_, listing) = images.split_once(&format!("image {name} ")).unwrap();
+        let mut lines = listing.lines();
+        let size = usize::from_str_radix(lines.next().unwrap(), 16).unwrap();
+        let mut image = vec![0xff; size];
+        for line in lines.take_while(|line| !line.starts_with("image ")) {
+            let (offset, data) = line.split_once(' ').unwrap();
+            let start = usize::from_str_radix(offset, 16).unwrap();
+            for (i, byte) in decode_hex(data).enumerate() {
+                image[start + i] = byte;
+            }
+        }
+        let facts = catalogue.coleco(&image);
+        assert_eq!(facts.board.unwrap().value, kind);
+        assert!(facts.eeprom.is_none());
+    }
 }

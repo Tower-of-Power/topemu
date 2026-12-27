@@ -11,9 +11,11 @@ use std::io::{self, Read};
 
 use serde::Deserialize;
 
+mod coleco;
 mod n64;
 mod psx;
 
+pub use coleco::{COLECO_REVIEWED, ColecoController, ColecoFacts};
 pub use n64::{Accessory, Expansion, N64Facts, N64Hardware};
 pub use psx::{DiscMembership, Pad, PsxFacts};
 
@@ -71,6 +73,7 @@ pub struct Catalogue {
 /// An indexed version 1 file. The section fixes the system and hash scheme.
 #[derive(Debug, Default)]
 pub struct Table {
+    coleco: BTreeMap<[u8; 20], Row<coleco::Fields>>,
     n64: BTreeMap<[u8; 20], Row<n64::Fields>>,
     psx: BTreeMap<[u8; 20], Row<psx::Fields>>,
 }
@@ -79,6 +82,8 @@ pub struct Table {
 #[serde(deny_unknown_fields)]
 struct File {
     version: u32,
+    #[serde(default)]
+    coleco: Vec<Row<coleco::Fields>>,
     #[serde(default)]
     n64: Vec<Row<n64::Fields>>,
     #[serde(default)]
@@ -118,6 +123,7 @@ impl Table {
             return Err(invalid("unsupported content facts version"));
         }
         Ok(Self {
+            coleco: index("coleco", file.coleco, coleco::Fields::validate)?,
             n64: index("n64", file.n64, n64::Fields::validate)?,
             psx: index("psx", file.psx, psx::Fields::validate)?,
         })

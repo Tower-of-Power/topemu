@@ -354,3 +354,185 @@ fn sgm_guest_pages_upper_ram_and_firmware_independently() {
         }
     }
 }
+
+fn facts(image: &[u8], fields: &str) -> Table {
+    let hash = sha1::Sha1::digest(image);
+    let text = format!(
+        "version = 1\n[[coleco]]\nhash = '{hash:x}'\nsource = 'fixture'\nconfidence = 'single-source'\nfacts = {{ {fields} }}"
+    );
+    Table::load(text.as_bytes()).unwrap()
+}
+
+#[test]
+fn catalogue_boards_still_check_geometry_and_misses_keep_the_header_rule() {
+    let mut image = vec![0; 128 * 1024];
+    let catalogue = Catalogue {
+        reviewed: facts(&image, "board = 'megacart'"),
+        user: facts(BLANK_CART, "board = 'standard'"),
+    };
+    let resolve = |image: &[u8]| Hardware::default().resolve(image, &catalogue);
+    assert_eq!(
+        resolve(&image).unwrap().cartridge().kind(),
+        Some(BoardKind::MegaCart)
+    );
+    assert!(matches!(
+        resolve(BLANK_CART),
+        Err(CartridgeError::TooLargeForStandard { .. })
+    ));
+    image[0] = 1;
+    assert!(matches!(
+        resolve(&image),
+        Err(CartridgeError::UnknownBoard { .. })
+    ));
+    image[0x1_c000..0x1_c002].copy_from_slice(&[0x55, 0xaa]);
+    assert_eq!(
+        resolve(&image).unwrap().cartridge().kind(),
+        Some(BoardKind::MegaCart)
+    );
+    let stock = resolve(&image[..8192]).unwrap();
+    assert_eq!(stock.cartridge().kind(), Some(BoardKind::Standard));
+    assert_eq!(stock.ports(), [COLECO_HAND; 2]);
+    assert!(!stock.sgm);
+}
+
+#[test]
+fn catalogue_requirements_reach_both_session_ports_and_the_module() {
+    let image = [0; 8192];
+    let firmware = program(&[0x76]);
+    for (name, ports) in [
+        ("roller", [COLECO_ROLLER; 2]),
+        ("super-action", [COLECO_SUPER_ACTION; 2]),
+        ("steering", [COLECO_DRIVING, COLECO_HAND]),
+    ] {
+        let catalogue = Catalogue {
+            reviewed: facts(&image, "board = 'standard', sgm = true"),
+            user: facts(&image, &format!("controller = '{name}'")),
+        };
+        let launch = Hardware::default().resolve(&image, &catalogue).unwrap();
+        assert_eq!(launch.ports(), ports);
+        let mut session = launch
+            .open(&firmware, None, NonZeroU64::MIN)
+            .unwrap()
+            .session;
+        for _ in 0..2 {
+            assert_eq!([session.device(0), session.device(1)], ports.map(Some));
+            assert!(session.system().machine().board().module().is_some());
+            session.reset(ResetKind::PowerOn).unwrap();
+        }
+    }
+}
+
+#[test]
+fn catalogue_eeprom_is_selected_before_opening_the_content_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!(
+        "coleco-{}.sav",
+        crate::content_key::image(BLANK_CART)
+    ));
+    let firmware = program(&[0x76]);
+    let saves = || Some(dir.path().to_owned().into());
+    for (name, capacity) in [
+        ("24c02", 256),
+        ("24c08", 1024),
+        ("24c16", 2048),
+        ("24c256", 32768),
+    ] {
+        let catalogue = Catalogue {
+            reviewed: facts(
+                BLANK_CART,
+                "board = 'activision', sgm = true, controller = 'roller'",
+            ),
+            user: facts(BLANK_CART, &format!("eeprom = '{name}'")),
+        };
+        let setup = Hardware::from_options(|key| match key {
+            MODULE_KEY => Some("off"),
+            CONTROLLERS_KEY => Some("hands"),
+            _ => None,
+        });
+        let resolve = || setup.resolve(BLANK_CART, &catalogue).unwrap();
+        let data = vec![0x5a; capacity];
+        fs::write(&path, &data).unwrap();
+        let launch = resolve();
+        assert_eq!(launch.cartridge().eeprom().unwrap().capacity(), capacity);
+        let console = launch.open(&firmware, saves(), NonZeroU64::MIN).unwrap();
+        let board = console.session.system().machine().board();
+        assert_eq!(board.eeprom_bytes(), Some(data.as_slice()));
+        assert!(board.module().is_none());
+        assert_eq!(console.session.device(0), Some(COLECO_HAND));
+        drop(console);
+
+        fs::write(&path, [0; 8]).unwrap();
+        assert_eq!(
+            resolve()
+                .open(&firmware, saves(), NonZeroU64::MIN)
+                .err()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        let bare = Hardware::from_options(|key| (key == BOARD_KEY).then_some("activision"));
+        let launch = bare.resolve(BLANK_CART, &catalogue).unwrap();
+        assert_eq!(launch.ports(), [COLECO_ROLLER; 2]);
+        let console = launch.open(&firmware, saves(), NonZeroU64::MIN).unwrap();
+        assert!(console.files.is_none());
+        assert!(
+            console
+                .session
+                .system()
+                .machine()
+                .board()
+                .module()
+                .is_some()
+        );
+        assert_eq!(fs::read(&path).unwrap(), [0; 8]);
+    }
+}
+
+#[test]
+fn catalogue_provenance_does_not_change_replay_but_fitted_hardware_does() {
+    let firmware = serial_program(true);
+    let catalogue = Catalogue {
+        reviewed: facts(
+            BLANK_CART,
+            "eeprom = '24c08', sgm = true, controller = 'roller'",
+        ),
+        ..Catalogue::default()
+    };
+    let mut automatic = Hardware::default()
+        .resolve(BLANK_CART, &catalogue)
+        .unwrap()
+        .open(&firmware, None, NonZeroU64::MIN)
+        .unwrap()
+        .session;
+    let manual = Hardware::from_options(|key| match key {
+        BOARD_KEY => Some("24c08"),
+        MODULE_KEY => Some("on"),
+        CONTROLLERS_KEY => Some("roller"),
+        _ => None,
+    });
+    let mut explicit = open(BLANK_CART, &firmware, manual, None, NonZeroU64::MIN)
+        .unwrap()
+        .session;
+    assert_eq!(
+        automatic.state_hash().unwrap(),
+        explicit.state_hash().unwrap()
+    );
+    let file = automatic.save_bytes(StateContext::File).unwrap();
+    explicit.load_bytes(StateContext::File, &file).unwrap();
+    field(&mut automatic, ExecutionPhase::Retained);
+    field(&mut explicit, ExecutionPhase::Retained);
+    assert_eq!(
+        automatic.state_hash().unwrap(),
+        explicit.state_hash().unwrap()
+    );
+    for (option, value) in [(BOARD_KEY, "24c16"), (MODULE_KEY, "off")] {
+        let changed = Hardware::from_options(|key| (key == option).then_some(value));
+        let mut session = changed
+            .resolve(BLANK_CART, &catalogue)
+            .unwrap()
+            .open(&firmware, None, NonZeroU64::MIN)
+            .unwrap()
+            .session;
+        assert!(session.load_bytes(StateContext::File, &file).is_err());
+    }
+}
