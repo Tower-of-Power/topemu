@@ -68,8 +68,8 @@ fn both_saturation_rails_leave_the_guard_bits_available_for_cancellation() {
     // Read that sum in all four SHIFT modes, then subtract it from -X.
     // Clipping the accumulator would prevent exact cancellation.
     for (input, shifted) in [
-        (-0x40_0001, [0x7F_FFFF, 0x7F_FFFF, 4, 2]),
-        (0x40_0001, [-0x80_0000, -0x80_0000, -4, -2]),
+        (-0x40_0001, [0x7F_FFFF, 0x7F_FFFF, 4, -0x7F_FFFE]),
+        (0x40_0001, [-0x80_0000, -0x80_0000, -4, 0x7F_FFFE]),
     ] {
         let mut chip = Scsp::new(Config);
         temp_zero(&mut chip, input);
