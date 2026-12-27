@@ -123,11 +123,62 @@ impl Sound {
     };
 }
 
+/// Passive snapshot of one wave channel's live playback state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct WaveState {
+    pub running: bool,
+    /// Current sample index, `0..=31`.
+    pub position: u8,
+    /// Signed 4-bit sample value, `-8..=7`.
+    pub sample: i8,
+    /// Main-oscillator periods until the next sample reload.
+    pub wait: u32,
+}
+
 impl Sound {
     /// The output level now, from 0 volts to the reference voltage.
     #[must_use]
     pub const fn output(&self) -> u16 {
         self.output
+    }
+
+    /// Latched `SGC` control byte active in the mixer.
+    #[must_use]
+    pub const fn control(&self) -> u8 {
+        self.control
+    }
+
+    /// Latched 5-bit output levels of wave channels 0 and 1.
+    #[must_use]
+    pub const fn levels(&self) -> [u8; 2] {
+        self.levels
+    }
+
+    /// Latched `SGDA` direct output register.
+    #[must_use]
+    pub const fn direct(&self) -> u8 {
+        self.direct
+    }
+
+    /// Live playback state of wave channels 0 and 1.
+    #[must_use]
+    pub const fn waves(&self) -> [WaveState; 2] {
+        let w0 = self.waves[0];
+        let w1 = self.waves[1];
+        [
+            WaveState {
+                running: w0.running,
+                position: w0.position,
+                sample: w0.sample,
+                wait: w0.wait,
+            },
+            WaveState {
+                running: w1.running,
+                position: w1.position,
+                sample: w1.sample,
+                wait: w1.wait,
+            },
+        ]
     }
 
     /// Whether a restored state is one the hardware can be in.

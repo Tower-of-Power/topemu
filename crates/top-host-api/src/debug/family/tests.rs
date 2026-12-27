@@ -107,6 +107,8 @@ const fn edit(level: u8) -> FamilyCommand {
 #[test]
 fn a_probe_without_the_extension_is_unsupported() {
     let probe: &mut dyn Probe = &mut Bare;
+    assert!(probe.gamecom_ext().is_none());
+    assert!(probe.gamecom_ext_mut().is_none());
     assert!(probe.jag_ext().is_none());
     assert!(probe.jag_ext_mut().is_none());
     assert!(probe.marty_ext().is_none());
@@ -134,6 +136,7 @@ fn an_implemented_extension_is_reached_through_dyn_probe() {
     assert_eq!(extension.level(), 4);
     // The supertrait keeps shared capabilities reachable from family code.
     assert_eq!(extension.profiler_enabled(), None);
+    assert!(probe.gamecom_ext().is_none());
     assert!(probe.jag_ext().is_none());
 }
 

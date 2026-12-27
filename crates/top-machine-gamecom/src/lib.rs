@@ -154,12 +154,15 @@ pub use run::{Gamecom, GamecomExt, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_gamecom::{
     MACHINE_TAG,
-    board::{EXTENDED_RAM_LEN, FirmwareError, SerialPins, Unsupported},
-    cartridge::{Cartridge, CartridgeError},
-    input::{Inputs, Key, Pointer, STYLUS_DOWN},
+    board::{Board, EXTENDED_RAM_LEN, FirmwareError, INTERNAL_RAM_LEN, SerialPins, Unsupported},
+    cartridge::{Cartridge, CartridgeError, Header},
+    input::{Inputs, Key, Pointer, STYLUS_DOWN, Zone, sense, zone},
     link as serial_link,
+    map::{EXTERNAL_ROM_LEN, INTERNAL_ROM_LEN, VIDEO_RAM_LEN},
     profile::{FIRMWARE, Firmware, FirmwareRole, Model, SCREEN_HEIGHT, SCREEN_WIDTH},
 };
+pub use top_sm85 as cpu;
+pub use top_sm8521 as mcu;
 pub use top_sm8521::{lcd::ROWS, sound::MAX_LEVEL};
 pub use top_time::GamecomTimebase;
 

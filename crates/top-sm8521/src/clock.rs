@@ -94,6 +94,12 @@ impl ClockControl {
         }
     }
 
+    /// The `CKC` value currently governing the system clock.
+    #[must_use]
+    pub const fn active(self) -> u8 {
+        self.active
+    }
+
     /// The STOP instruction. Returns true when it changed the clock and
     /// the core goes on, false when the chip stops.
     pub fn stop(&mut self) -> bool {

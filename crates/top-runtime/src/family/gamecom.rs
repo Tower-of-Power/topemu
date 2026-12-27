@@ -777,4 +777,18 @@ mod tests {
         own.insert(key, "original".into());
         assert!(!one_slot(&config));
     }
+
+    #[test]
+    fn gamecom_runtime_session_exposes_passive_probe_for_both_models() {
+        for (model, slots) in [(Model::Original, 2), (Model::PocketPro, 1)] {
+            let mut console = start_console(model, None);
+            let core = console.core();
+            assert!(core.caps().probe);
+            let probe = core.probe().unwrap();
+            let view = probe.gamecom_ext().unwrap().gamecom_view();
+            assert_eq!(view.cartridges.slot_count, slots);
+            assert_eq!(view.cpu.pc, 0x1020);
+            assert_eq!(view.at.edge, 0);
+        }
+    }
 }

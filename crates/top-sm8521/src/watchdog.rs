@@ -79,6 +79,24 @@ impl Watchdog {
         self.count
     }
 
+    /// Main-oscillator periods since the prescaler was cleared.
+    #[must_use]
+    pub const fn main_phase(&self) -> u32 {
+        self.main_phase
+    }
+
+    /// Free-running sub-oscillator prescaler phase.
+    #[must_use]
+    pub const fn sub_phase(&self) -> u32 {
+        self.sub_phase
+    }
+
+    /// Whether an overflow awaits acknowledgement by the board.
+    #[must_use]
+    pub const fn expired(&self) -> bool {
+        self.expired
+    }
+
     /// Whether a restored state is one the hardware can be in.
     pub(crate) const fn is_valid(&self) -> bool {
         self.control & !WATCHDOG_KEPT == 0

@@ -131,6 +131,12 @@ impl LcdControl {
         self.line
     }
 
+    /// Main-oscillator periods elapsed in the current line.
+    #[must_use]
+    pub const fn phase(self) -> u32 {
+        self.phase
+    }
+
     /// The vertical register as it reads, with the blank flag.
     #[must_use]
     pub const fn read_vertical(self) -> u8 {

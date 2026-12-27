@@ -30,6 +30,17 @@ impl GamecomSession {
         self.cut().edge != 0
     }
 
+    /// Deterministic hash of the machine state at the published cut.
+    ///
+    /// # Errors
+    /// Rejects a provisional cut.
+    pub fn state_hash(&mut self) -> Result<u64, StateError> {
+        let (mut scratch, mut cache) = self.system.hash_tools();
+        self.system
+            .state_hash(&mut scratch, &mut cache)
+            .map_err(positional_error)
+    }
+
     fn file(&self, chunks: &[SessionChunk<'_>]) -> Result<Vec<u8>, StateError> {
         let mut scratch = self.system.state_scratch();
         let (bound, _) = self
