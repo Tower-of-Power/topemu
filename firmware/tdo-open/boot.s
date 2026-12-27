@@ -31,16 +31,47 @@
         .equ    SPORT_FILL,      0x03204000
         .equ    FRAME_PAGE,      (FRAME - 0x200000) / 2048
 
+        .equ    DRAM_END,        0x00200000     @ 2 MiB DRAM (MSYSBITS_2M_1M)
+        .equ    SCRATCH_FLOOR,   0x000A0000     @ spec 4.3: lowest scratch address
+        .equ    SCRATCH_LIMIT,   DRAM_END - SCRATCH_FLOOR
+        .equ    BLOCK_LEN,       2048           @ spec 1: 2 KiB block
+        .equ    SECTOR_BUF,      DRAM_END - BLOCK_LEN
+        .equ    TABLE_LIMIT,     1952           @ spec 3.2: 2048 - 64 - 32
+        .equ    MAX_FRAMES,      450000         @ 100:00:00 Red Book ceiling
+
         .equ    CLIO,            0x03400000
         .equ    AUDOUT,          0x24
         .equ    CSTATBITS,       0x28
         .equ    CLR_INT0_EN,     0x4C
         .equ    CLR_INT1_EN,     0x6C
         .equ    HDELAY,          0x80
+        .equ    DIPIR1,          0x410          @ CLIO note 15
+        .equ    DIPIR2,          0x414
+        .equ    XBUS_SEL,        0x500          @ CLIO note 12
+        .equ    XBUS_POLL,       0x540
+        .equ    XBUS_CMD,        0x580
+        .equ    XBUS_DATA,       0x5C0
         .equ    CSTAT_DIPIRES,   0x40           @ bit 6: DIPIR reset cause
+        .equ    CSTAT_DIPIR_REQ, 0x30           @ SOFTRES | CLRDIP
         .equ    CSTAT_NOT_KEPT,  0x70           @ cause bit 6, commands 5 and 4
         .equ    CSTAT_COLD_ACK,  0x73           @ also power-on and watchdog
         .equ    HDELAY_NTSC,     0xC6           @ spec 8.3
+
+        .equ    POLL_STAT_VALID, 0x10           @ drive.rs register map
+        .equ    POLL_DATA_VALID, 0x20
+        .equ    POLL_MEDIA,      0x80
+        .equ    MEI_DOOR_DISC,   0xC0           @ door closed | disc present
+        .equ    MEI_SPINDLE,     0x20
+        .equ    MEI_ERROR,       0x10
+        .equ    MEI_READY,       0x01
+
+        .equ    BOOT_NO_DISC,      1            @ spec 3.4: no disc / door open / drive error
+        .equ    BOOT_NOT_3DO_DISC, 2            @ spec 3.4: audio / multi-track / multisession
+        .equ    BOOT_BAD_LABEL,    3            @ spec 3.1: label missing or invalid
+        .equ    BOOT_BAD_TABLE,    4            @ spec 3.2: boot record table invalid
+        .equ    BOOT_MISSING_COMP, 5            @ spec 3.3: missing 0x07 or 0x10/0x0F
+        .equ    BOOT_BAD_COMP,     6            @ spec 4.7: record range or read failure
+        .equ    BOOT_LOAD_FAILED,  7            @ spec 4.7: load_system rejected components
 
         .equ    KERNEL_VERSION,  0x94           @ 3DO header 0x80 + item 0x14
         .equ    KERNEL_REVISION, 0x95           @ 3DO header 0x80 + item 0x15
@@ -71,6 +102,22 @@
         .equ    OPERATOR,        2 * F_LEN
         .equ    FILESYSTEM,      3 * F_LEN
         .equ    RES_STACK_LEN,   0x800          @ spec 7.3: 2 KiB
+
+@ Stack frame of boot_disc.
+        .equ    BD_REPLY,        0              @ 32 bytes: MEI reply buffer
+        .equ    BD_LEAD_OUT,     32             @ absolute lead-out frame
+        .equ    BD_FIRST,        36             @ track 1 start frame
+        .equ    BD_TABLE_FRAME,  40             @ label_frame + 1
+        .equ    BD_VOL_BLOCKS,   44             @ volume block count (label +0x50)
+        .equ    BD_OS_OFF,       48             @ record 0x07 block offset from table
+        .equ    BD_OS_SIZE,      52             @ record 0x07 byte size
+        .equ    BD_OS_BLOCKS,    56             @ ceil(os_size / 2048)
+        .equ    BD_H10_OFF,      60             @ record 0x10 block offset from table
+        .equ    BD_H10_SIZE,     64             @ record 0x10 byte size
+        .equ    BD_H10_BLOCKS,   68             @ ceil(h10_size / 2048)
+        .equ    BD_FLAGS,        72             @ b0: 0x07, b1: 0x10, b2: 0x0F, b3: 0x17
+        .equ    BD_PERM,         76             @ device permissions from record 0x17
+        .equ    BD_FRAME,        80
 
 @ ---------------------------------------------------------------------------
 @ Exception vectors. Only reset is served by the ROM: the kernel installs its
@@ -238,9 +285,10 @@ cold:
         str     r0, [r0, #LOW_VIDEO]    @ bit 0 clear: NTSC
         ldr     sp, stack_top_lit
         bl      setup_display
+        bl      boot_disc
 
-@ Owed (T5): drive start, label and record table, screens. They will call
-@ load_system. Until then the ROM stops here with the resident part installed.
+@ boot_disc returns a non-zero refusal code in R0 (BOOT_*) when no bootable
+@ 3DO disc is present or validation fails. Owed: original refusal screens.
 park:
         b       park
 
@@ -687,3 +735,586 @@ blank:
         .word   (2 << 9), FRAME, FRAME, VDL + (blank - display_list)
         .word   0xE1000000, 0xE1000000
 display_end:
+
+label_offsets:
+        .word   0, 225, 0, 225 + 32786
+cmd_read_id:
+        .byte   0x83, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+cmd_spin_up:
+        .byte   0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+cmd_mode_2k:
+        .byte   0x09, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00
+cmd_mode_2x:
+        .byte   0x09, 0x03, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00
+cmd_disc_data:
+        .byte   0x8B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+cmd_toc_t1:
+        .byte   0x8C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00
+cmd_session:
+        .byte   0x8D, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+
+@ ---------------------------------------------------------------------------
+@ boot_disc: polled XBUS MEI CD-ROM boot path (spec 3, 4.1, 4.4, 4.7, 5.3,
+@ 8.2). Clears the cold media-access latch through DIPIR, validates the disc
+@ class, searches for the OperaFS volume label, parses the boot record table,
+@ reads the system components into upper DRAM scratch space and enters
+@ load_system.
+@
+@ Does not return when the system is entered. Returns a BOOT_* reason code
+@ in R0 when no disc is present or any check fails.
+@ ---------------------------------------------------------------------------
+        .global boot_disc
+boot_disc:
+        stmfd   sp!, {r4-r11, lr}
+        sub     sp, sp, #BD_FRAME
+        ldr     r11, bd_clio_lit
+
+@ Select internal drive (unit 0). Clear any active DIPIR latch first, then
+@ acknowledge a pending media-access flag (drive note 2, CLIO note 15) and
+@ cycle SOFTRES | CLRDIP so CMDSTAT and DATA are unblocked on unit 0.
+        mov     r0, #0
+        str     r0, [r11, #XBUS_SEL]
+        ldr     r0, [r11, #DIPIR1]
+        ldr     r1, [r11, #DIPIR2]
+        orr     r0, r0, r1
+        tst     r0, #0x8000
+        beq     bd_check_mda
+        mov     r0, #CSTAT_DIPIR_REQ
+        str     r0, [r11, #CSTATBITS]
+        nop
+        nop
+        nop
+        nop
+        ldr     r11, bd_clio_lit
+        mov     r0, #0
+        str     r0, [r11, #XBUS_SEL]
+bd_check_mda:
+        ldr     r0, [r11, #XBUS_POLL]
+        tst     r0, #POLL_MEDIA
+        beq     bd_probe
+        mov     r0, #POLL_MEDIA
+        str     r0, [r11, #XBUS_POLL]
+        mov     r0, #CSTAT_DIPIR_REQ
+        str     r0, [r11, #CSTATBITS]
+        nop
+        nop
+        nop
+        nop
+        ldr     r11, bd_clio_lit
+        mov     r0, #0
+        str     r0, [r11, #XBUS_SEL]
+
+@ Identify drive and check door closed + disc present (spec 3.4).
+bd_probe:
+        adr     r0, cmd_read_id
+        add     r1, sp, #BD_REPLY
+        mov     r2, #12
+        bl      mei_cmd
+        cmp     r0, #0
+        bne     bd_no_disc
+        and     r2, r1, #MEI_DOOR_DISC
+        cmp     r2, #MEI_DOOR_DISC
+        bne     bd_no_disc
+        tst     r1, #MEI_SPINDLE
+        bne     bd_set_mode
+        adr     r0, cmd_spin_up
+        add     r1, sp, #BD_REPLY
+        mov     r2, #2
+        bl      mei_cmd
+        cmp     r0, #0
+        bne     bd_no_disc
+        tst     r1, #MEI_SPINDLE
+        beq     bd_no_disc
+
+@ Configure 2048-byte Mode 1 cooked blocks and double speed (spec 8.2).
+bd_set_mode:
+        adr     r0, cmd_mode_2k
+        add     r1, sp, #BD_REPLY
+        mov     r2, #2
+        bl      mei_cmd
+        cmp     r0, #0
+        bne     bd_no_disc
+        adr     r0, cmd_mode_2x
+        add     r1, sp, #BD_REPLY
+        mov     r2, #2
+        bl      mei_cmd
+        cmp     r0, #0
+        bne     bd_no_disc
+
+@ Disc class checks (spec 3.4): disc type 0, single track 1, data track,
+@ single session.
+        adr     r0, cmd_disc_data
+        add     r1, sp, #BD_REPLY
+        mov     r2, #8
+        bl      mei_cmd
+        cmp     r0, #0
+        bne     bd_no_disc
+        add     r4, sp, #BD_REPLY
+        ldrb    r0, [r4, #1]            @ disc type
+        cmp     r0, #0
+        bne     bd_not_3do
+        ldrb    r0, [r4, #2]            @ first track
+        cmp     r0, #1
+        bne     bd_not_3do
+        ldrb    r0, [r4, #3]            @ last track
+        cmp     r0, #1
+        bne     bd_not_3do
+        ldrb    r0, [r4, #4]            @ lead-out M
+        ldrb    r1, [r4, #5]            @ lead-out S
+        ldrb    r2, [r4, #6]            @ lead-out F
+        bl      msf_to_frame
+        cmp     r3, #0
+        bne     bd_not_3do
+        str     r0, [sp, #BD_LEAD_OUT]
+
+        adr     r0, cmd_toc_t1
+        add     r1, sp, #BD_REPLY
+        mov     r2, #10
+        bl      mei_cmd
+        cmp     r0, #0
+        bne     bd_not_3do
+        add     r4, sp, #BD_REPLY
+        ldrb    r0, [r4, #3]            @ track number
+        cmp     r0, #1
+        bne     bd_not_3do
+        ldrb    r0, [r4, #2]            @ ADR/control (bit 2: data track)
+        tst     r0, #0x04
+        beq     bd_not_3do
+        ldrb    r0, [r4, #5]            @ track 1 start M
+        ldrb    r1, [r4, #6]            @ track 1 start S
+        ldrb    r2, [r4, #7]            @ track 1 start F
+        bl      msf_to_frame
+        cmp     r3, #0
+        bne     bd_not_3do
+        ldr     r1, [sp, #BD_LEAD_OUT]
+        cmp     r0, r1
+        bcs     bd_not_3do
+        str     r0, [sp, #BD_FIRST]
+
+        adr     r0, cmd_session
+        add     r1, sp, #BD_REPLY
+        mov     r2, #8
+        bl      mei_cmd
+        cmp     r0, #0
+        bne     bd_not_3do
+        add     r4, sp, #BD_REPLY
+        ldrb    r0, [r4, #1]            @ validity bit 7: multisession
+        tst     r0, #0x80
+        bne     bd_not_3do
+
+@ Volume label search (spec 3.1): First, First + 225, First, First + 225 +
+@ 32786. Only a read error advances to the next position.
+        mov     r4, #0
+        adr     r7, label_offsets
+bd_lbl_search:
+        ldr     r0, [sp, #BD_FIRST]
+        ldr     r1, [r7, r4, lsl #2]
+        add     r5, r0, r1              @ candidate label frame
+        mov     r0, r5
+        mov     r1, #1
+        ldr     r2, bd_sector_buf_lit
+        bl      read_blocks
+        cmp     r0, #0
+        beq     bd_check_label
+        add     r4, r4, #1
+        cmp     r4, #4
+        bcc     bd_lbl_search
+        b       bd_bad_label
+
+@ Validate the first readable candidate: type 1, five 0x5A sync bytes,
+@ structure version 1, 2048-byte blocks, volume block count >= 2.
+bd_check_label:
+        ldr     r6, bd_sector_buf_lit
+        ldrb    r0, [r6, #0]
+        cmp     r0, #1
+        bne     bd_bad_label
+        mov     r1, #1
+1:      ldrb    r0, [r6, r1]
+        cmp     r0, #0x5A
+        bne     bd_bad_label
+        add     r1, r1, #1
+        cmp     r1, #6
+        bne     1b
+        ldrb    r0, [r6, #6]
+        cmp     r0, #1
+        bne     bd_bad_label
+        ldr     r0, [r6, #0x4C]
+        cmp     r0, #BLOCK_LEN
+        bne     bd_bad_label
+        ldr     r0, [r6, #0x50]
+        cmp     r0, #2
+        bcc     bd_bad_label
+        str     r0, [sp, #BD_VOL_BLOCKS]
+
+@ Copy the 132-byte label into the resident buffer (spec 5.4).
+        ldr     r1, bd_label_lit
+        mov     r2, #LABEL_LEN
+2:      ldr     r3, [r6], #4
+        str     r3, [r1], #4
+        subs    r2, r2, #4
+        bne     2b
+        add     r5, r5, #1              @ boot record table frame
+        str     r5, [sp, #BD_TABLE_FRAME]
+
+@ Read and parse the boot record table at label_frame + 1 (spec 3.2, 3.3).
+        mov     r0, r5
+        mov     r1, #1
+        ldr     r2, bd_sector_buf_lit
+        bl      read_blocks
+        cmp     r0, #0
+        bne     bd_bad_table
+
+        mov     r1, #0
+        str     r1, [sp, #BD_OS_OFF]
+        str     r1, [sp, #BD_OS_SIZE]
+        str     r1, [sp, #BD_OS_BLOCKS]
+        str     r1, [sp, #BD_H10_OFF]
+        str     r1, [sp, #BD_H10_SIZE]
+        str     r1, [sp, #BD_H10_BLOCKS]
+        str     r1, [sp, #BD_PERM]
+
+        ldr     r6, bd_sector_buf_lit
+        mov     r4, #0                  @ byte offset into table
+        mov     r7, #0                  @ found mask
+bd_tbl_loop:
+        cmp     r4, #TABLE_LIMIT        @ 1952 bytes without terminator
+        bcs     bd_bad_table
+        add     r5, r6, r4
+        ldrb    r0, [r5, #0]            @ subsystem
+        cmp     r0, #0
+        beq     bd_tbl_end
+        cmp     r0, #0x0F               @ disc record
+        bne     bd_tbl_next
+        ldrb    r1, [r5, #1]            @ component type
+        cmp     r1, #0x07
+        bne     1f
+        tst     r7, #1
+        bne     bd_tbl_next
+        orr     r7, r7, #1
+        ldr     r2, [r5, #8]
+        ldr     r3, [r5, #12]
+        str     r2, [sp, #BD_OS_OFF]
+        str     r3, [sp, #BD_OS_SIZE]
+        b       bd_tbl_next
+1:      cmp     r1, #0x10
+        bne     2f
+        tst     r7, #2
+        bne     bd_tbl_next
+        orr     r7, r7, #2
+        ldr     r2, [r5, #8]
+        ldr     r3, [r5, #12]
+        str     r2, [sp, #BD_H10_OFF]
+        str     r3, [sp, #BD_H10_SIZE]
+        b       bd_tbl_next
+2:      cmp     r1, #0x0F
+        bne     3f
+        orr     r7, r7, #4
+        b       bd_tbl_next
+3:      cmp     r1, #0x17
+        bne     bd_tbl_next
+        tst     r7, #8
+        bne     bd_tbl_next
+        orr     r7, r7, #8
+        ldr     r2, [r5, #16]           @ first extra word: permissions (spec 5.3)
+        str     r2, [sp, #BD_PERM]
+bd_tbl_next:
+        add     r4, r4, #32
+        b       bd_tbl_loop
+
+bd_tbl_end:
+        cmp     r4, #64                 @ fewer than two records before terminator
+        bcc     bd_bad_table
+        str     r7, [sp, #BD_FLAGS]
+        tst     r7, #1                  @ 0x07 required
+        beq     bd_missing_comp
+        tst     r7, #6                  @ 0x10 or 0x0F required
+        beq     bd_missing_comp
+
+@ Bound component offsets and sizes against both the volume block count and
+@ the disc lead-out, without overflow (spec 4.7).
+        ldr     r0, [sp, #BD_TABLE_FRAME]
+        ldr     r1, [sp, #BD_FIRST]
+        sub     r0, r0, r1              @ table offset from volume start
+        ldr     r1, [sp, #BD_VOL_BLOCKS]
+        cmp     r0, r1
+        bcs     bd_bad_comp
+        sub     r4, r1, r0              @ volume blocks from table_frame
+        ldr     r0, [sp, #BD_LEAD_OUT]
+        ldr     r1, [sp, #BD_TABLE_FRAME]
+        cmp     r1, r0
+        bcs     bd_bad_comp
+        sub     r5, r0, r1              @ disc frames from table_frame
+        cmp     r5, r4
+        movcc   r4, r5
+        mov     r9, r4                  @ max remaining blocks from table_frame
+
+        ldr     r0, [sp, #BD_OS_OFF]
+        ldr     r1, [sp, #BD_OS_SIZE]
+        mov     r2, r9
+        bl      check_comp_range
+        cmp     r0, #0
+        beq     bd_bad_comp
+        str     r0, [sp, #BD_OS_BLOCKS]
+
+        ldr     r7, [sp, #BD_FLAGS]
+        tst     r7, #2
+        beq     bd_place_scratch
+        ldr     r0, [sp, #BD_H10_OFF]
+        ldr     r1, [sp, #BD_H10_SIZE]
+        mov     r2, r9
+        bl      check_comp_range
+        cmp     r0, #0
+        beq     bd_bad_comp
+        str     r0, [sp, #BD_H10_BLOCKS]
+
+@ Place both components top-down from DRAM_END so scratch_low stays as high
+@ as possible while remaining at or above SCRATCH_FLOOR (spec 4.3).
+bd_place_scratch:
+        ldr     r4, [sp, #BD_OS_BLOCKS]
+        ldr     r5, [sp, #BD_H10_BLOCKS]
+        add     r6, r4, r5
+        mov     r6, r6, lsl #11
+        cmp     r6, #SCRATCH_LIMIT
+        bhi     bd_bad_comp
+        mov     r8, #DRAM_END
+        sub     r8, r8, r6              @ scratch_low = os_dest
+
+        ldr     r0, [sp, #BD_TABLE_FRAME]
+        ldr     r1, [sp, #BD_OS_OFF]
+        add     r0, r0, r1
+        mov     r1, r4
+        mov     r2, r8
+        bl      read_blocks
+        cmp     r0, #0
+        bne     bd_bad_comp
+
+        mov     r10, #0                 @ helper_dest (0 for 0x0F-only class)
+        cmp     r5, #0
+        beq     bd_enter_loader
+        add     r10, r8, r4, lsl #11
+        ldr     r0, [sp, #BD_TABLE_FRAME]
+        ldr     r1, [sp, #BD_H10_OFF]
+        add     r0, r0, r1
+        mov     r1, r5
+        mov     r2, r10
+        bl      read_blocks
+        cmp     r0, #0
+        bne     bd_bad_comp
+
+bd_enter_loader:
+        ldr     r0, bd_boot_data_lit
+        ldr     r1, [sp, #BD_PERM]
+        str     r1, [r0, #8]            @ publish device permissions (spec 5.3)
+        mov     r0, r8                  @ component 0x07
+        ldr     r1, [sp, #BD_OS_SIZE]
+        mov     r2, r10                 @ component 0x10 or 0
+        ldr     r3, [sp, #BD_H10_SIZE]
+        mov     r4, r8                  @ lowest scratch address
+        bl      load_system
+        ldr     r0, bd_boot_data_lit
+        mov     r1, #0
+        str     r1, [r0, #8]
+        mov     r0, #BOOT_LOAD_FAILED
+        b       bd_return
+
+bd_no_disc:
+        mov     r0, #BOOT_NO_DISC
+        b       bd_return
+bd_not_3do:
+        mov     r0, #BOOT_NOT_3DO_DISC
+        b       bd_return
+bd_bad_label:
+        mov     r0, #BOOT_BAD_LABEL
+        b       bd_return
+bd_bad_table:
+        mov     r0, #BOOT_BAD_TABLE
+        b       bd_return
+bd_missing_comp:
+        mov     r0, #BOOT_MISSING_COMP
+        b       bd_return
+bd_bad_comp:
+        mov     r0, #BOOT_BAD_COMP
+bd_return:
+        add     sp, sp, #BD_FRAME
+        ldmfd   sp!, {r4-r11, pc}
+
+@ check_comp_range: R0 = block offset from table, R1 = byte size, R2 = max
+@ remaining blocks from table. Returns ceil(size / 2048) in R0, or 0 if bad.
+check_comp_range:
+        cmp     r0, #0
+        beq     1f
+        cmp     r1, #TRAILER_LEN + 12
+        bcc     1f
+        cmp     r1, #SCRATCH_LIMIT
+        bhi     1f
+        add     r3, r1, #BLOCK_LEN
+        sub     r3, r3, #1
+        mov     r3, r3, lsr #11
+        cmp     r0, r2
+        bhi     1f
+        sub     r2, r2, r0
+        cmp     r3, r2
+        bhi     1f
+        mov     r0, r3
+        mov     pc, lr
+1:      mov     r0, #0
+        mov     pc, lr
+
+@ msf_to_frame: R0 = M, R1 = S, R2 = F. Returns R0 = (60*M + S)*75 + F and
+@ R3 = 0, or R3 = 1 when any field is out of Red Book range.
+msf_to_frame:
+        cmp     r0, #100
+        bcs     1f
+        cmp     r1, #60
+        bcs     1f
+        cmp     r2, #75
+        bcs     1f
+        mov     r3, r0, lsl #6
+        sub     r3, r3, r0, lsl #2      @ M * 60
+        add     r3, r3, r1              @ M * 60 + S
+        mov     r0, r3, lsl #6
+        add     r0, r0, r3, lsl #3
+        add     r0, r0, r3, lsl #1
+        add     r0, r0, r3              @ (M * 60 + S) * 75
+        add     r0, r0, r2
+        mov     r3, #0
+        mov     pc, lr
+1:      mov     r3, #1
+        mov     pc, lr
+
+@ mei_cmd: R0 = 7-byte command, R1 = 32-byte reply buffer, R2 = expected
+@ reply length, R11 = CLIO. Returns R0 = 0 and R1 = final status byte on
+@ success, or R0 = 1 on error/short reply. Keeps R4-R11.
+mei_cmd:
+        stmfd   sp!, {r4-r6, lr}
+1:      ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_STAT_VALID
+        ldrne   r3, [r11, #XBUS_CMD]
+        bne     1b
+        mov     r4, #0
+2:      ldrb    r3, [r0, r4]
+        str     r3, [r11, #XBUS_CMD]
+        add     r4, r4, #1
+        cmp     r4, #7
+        bne     2b
+3:      ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_STAT_VALID
+        beq     3b
+        mov     r4, #0
+4:      ldr     r3, [r11, #XBUS_CMD]
+        cmp     r4, #32
+        strccb  r3, [r1, r4]
+        add     r4, r4, #1
+        ldr     r5, [r11, #XBUS_POLL]
+        tst     r5, #POLL_STAT_VALID
+        bne     4b
+        cmp     r4, r2
+        bne     5f
+        ldrb    r5, [r0]
+        ldrb    r6, [r1]
+        cmp     r5, r6
+        bne     5f
+        tst     r3, #MEI_ERROR
+        bne     5f
+        tst     r3, #MEI_READY
+        beq     5f
+        mov     r0, #0
+        mov     r1, r3
+        ldmfd   sp!, {r4-r6, pc}
+5:      mov     r0, #1
+        mov     r1, r3
+        ldmfd   sp!, {r4-r6, pc}
+
+@ read_blocks: R0 = start absolute frame, R1 = block count (>= 1), R2 = DRAM
+@ destination, R11 = CLIO. Reads 2048-byte sectors via XBUS PIO and verifies
+@ the completion status. Returns R0 = 0 on success, 1 on error. Keeps R4-R11.
+read_blocks:
+        stmfd   sp!, {r4-r7, lr}
+        cmp     r1, #0
+        beq     rb_err
+        ldr     r3, bd_max_frames_lit
+        cmp     r0, r3
+        bcs     rb_err
+1:      ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_STAT_VALID
+        ldrne   r3, [r11, #XBUS_CMD]
+        bne     1b
+        mov     r4, #0                  @ M
+        ldr     r7, bd_fpm_lit          @ 4500 frames/min
+2:      cmp     r0, r7
+        subcs   r0, r0, r7
+        addcs   r4, r4, #1
+        bcs     2b
+        mov     r5, #0                  @ S
+3:      cmp     r0, #75
+        subcs   r0, r0, #75
+        addcs   r5, r5, #1
+        bcs     3b
+        mov     r6, r0                  @ F
+        mov     r3, #0x10
+        str     r3, [r11, #XBUS_CMD]
+        str     r4, [r11, #XBUS_CMD]
+        str     r5, [r11, #XBUS_CMD]
+        str     r6, [r11, #XBUS_CMD]
+        mov     r3, r1, lsr #16
+        and     r3, r3, #0xFF
+        str     r3, [r11, #XBUS_CMD]
+        mov     r3, r1, lsr #8
+        and     r3, r3, #0xFF
+        str     r3, [r11, #XBUS_CMD]
+        and     r3, r1, #0xFF
+        str     r3, [r11, #XBUS_CMD]
+        mov     r4, r1, lsl #11
+4:      ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_DATA_VALID
+        bne     5f
+        tst     r3, #POLL_STAT_VALID
+        beq     4b
+        b       rb_drain_err
+5:      ldr     r3, [r11, #XBUS_DATA]
+        strb    r3, [r2], #1
+        subs    r4, r4, #1
+        bne     4b
+6:      ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_STAT_VALID
+        beq     6b
+        mov     r4, #0
+        mov     r5, #0
+7:      ldr     r6, [r11, #XBUS_CMD]
+        cmp     r4, #0
+        moveq   r5, r6
+        add     r4, r4, #1
+        ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_STAT_VALID
+        bne     7b
+        cmp     r4, #2
+        bne     rb_err
+        cmp     r5, #0x10
+        bne     rb_err
+        tst     r6, #MEI_ERROR
+        bne     rb_err
+        tst     r6, #MEI_READY
+        beq     rb_err
+        mov     r0, #0
+        ldmfd   sp!, {r4-r7, pc}
+rb_drain_err:
+        ldr     r3, [r11, #XBUS_CMD]
+        ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_STAT_VALID
+        bne     rb_drain_err
+rb_err:
+        mov     r0, #1
+        ldmfd   sp!, {r4-r7, pc}
+
+bd_clio_lit:
+        .word   CLIO
+bd_sector_buf_lit:
+        .word   SECTOR_BUF
+bd_label_lit:
+        RESWORD res_label
+bd_boot_data_lit:
+        RESWORD res_boot_data
+bd_max_frames_lit:
+        .word   MAX_FRAMES
+bd_fpm_lit:
+        .word   4500

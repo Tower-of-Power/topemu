@@ -26,11 +26,11 @@ class `OpenFirmware`.
 | Resident service table at `0x200`, 11 slots | §6 | Done. Slot 3 answers 60 for tag `0x10001` and 0 for tag `0x30002`, and "unknown tag" for the others, as slot 4 does for every tag. Slots 7 to 9 return 0 |
 | Low words `0x28`, `0x2C`, `0x30`, `0x38` | §5.4 | Done |
 | Kernel entry, boot form by kernel version | §5.1 to §5.3 | The loader calls `enter_kernel` after placement |
-| Loader, including the module search checks | §4.1 to §4.4, §4.7 | `load_system` takes components already in memory. Tests enter it through a patched copy |
-| Drive start, label, record table, screens | §3 | **Owed** (cut T5). The ROM parks after the cold setup |
+| Loader, including the module search checks | §4.1 to §4.4, §4.7 | `load_system` is entered by `boot_disc` after component reads, and unit tests also enter it directly |
+| Drive start, disc checks, label search, boot record table and component reads | §3, §4.1, §5.3, §8.2 | Done (`boot_disc`). Polls unit 0 over XBUS, clears cold media-access via DIPIR, validates single-track Mode 1 OperaFS discs, loads `0x07`/`0x10` (or `0x0F`-only for kernel `0.0`) and `0x17` permissions, and enters `load_system`. On missing or rejected media it returns a `BOOT_*` code in `R0` and parks. **Owed:** original refusal/status screens |
 | Warm DIPIR | §7 | Entry and return only. Every request answers 1. **Owed** (cut T6): latch decode, digest of the booted disc, hard reset |
 
-Until the drive reader can call the loader, the ROM is selectable only by an explicit call of
+Until refusal screens and warm DIPIR media-change handling are complete, the ROM is selectable only by an explicit call of
 `TdoFirmware::topemu_open_rom()`. No launch path picks it when vendor
 firmware is missing, because it would replace a clear "firmware missing"
 message with a black screen.
@@ -52,6 +52,45 @@ down. A new finding about a version is one new row.
 The version is the byte at offset `0x94` of the kernel image and the revision
 the byte at `0x95`: the item node at the start of the 3DO header (§4.2, and
 §1 of the [Portfolio debugging specification](../../docs/specs/3do-portfolio-os-debug.md)).
+
+## Drive reader and disc boot path
+
+After `setup_display`, cold boot calls `boot_disc`. It selects XBUS unit 0,
+clears any active DIPIR latch or cold media-access flag (`MDAFF`) by
+acknowledging `POLL` bit 7 and cycling `CSTATBITS` `SOFTRES | CLRDIP`
+(`0x30`), probes the drive (`0x83`), spins it up if stopped (`0x02`), and
+sets 2,048-byte Mode 1 cooked blocks and double speed (`0x09` pages `0x00`
+and `0x03`, §8.2).
+
+It then checks the disc class (§3.4) via `0x8B` (disc type `0`, tracks
+`1..=1`), `0x8C` (track 1 data flag), and `0x8D` (single session), searches
+for the 132-byte OperaFS volume label in the §3.1 order (`First`,
+`First + 225`, `First`, `First + 225 + 32,786`, advancing only on a read
+error), validates the six sync bytes, structure version `1`, block size
+`2,048` and volume block count `>= 2`, copies the label into `res_label`,
+and reads the boot record table at `label_frame + 1` (§3.2).
+
+The table parser enforces a terminator before byte `1,952` and at least two
+records before it, takes the first subsystem `0x0F` record for each of
+`0x07` (OS), `0x10` (helper code), `0x0F` (old-form helper marker), and
+`0x17` (device permissions word written to `res_boot_data + 8`), validates
+component offsets and sizes against both the volume block count and disc
+lead-out without overflow (§4.7), reads the components via XBUS PIO into
+upper DRAM top-down from `0x00200000` (bounded at or above `0x000A0000`),
+and calls `load_system`.
+
+When no bootable disc is present or validation fails, `boot_disc` returns a
+reason code in `R0` and cold boot parks:
+
+| `R0` | Constant | Condition |
+| --- | --- | --- |
+| `1` | `BOOT_NO_DISC` | Door open, no disc, or drive command error |
+| `2` | `BOOT_NOT_3DO_DISC` | Non-zero disc type, multi-track, audio track 1, or multisession |
+| `3` | `BOOT_BAD_LABEL` | All label candidates unreadable, or first readable block invalid |
+| `4` | `BOOT_BAD_TABLE` | Boot record table unreadable, missing terminator before `1,952`, or `< 2` records |
+| `5` | `BOOT_MISSING_COMP` | Missing `0x07`, or neither `0x10` nor `0x0F` |
+| `6` | `BOOT_BAD_COMP` | Component offset/size out of range, exceeds scratch DRAM, or read error |
+| `7` | `BOOT_LOAD_FAILED` | `load_system` rejected component structure, placement, or module names |
 
 ## Loader
 
@@ -129,8 +168,9 @@ and update the two resident addresses in
 
 [`open_rom_tests.rs`](../../crates/top-machine-tdo/src/open_rom_tests.rs)
 checks the class and digest, cold setup, buffer bounds and pixel output
-across two fields. Loader tests use synthetic versions 20, 23 and 24 to
-check placement, clearing, registers and display handoff. Rejection cases
-check the return value and that the destination memory stays untouched.
-The tests patch a copy of the image so the parked branch calls the loader.
-Update the pinned offsets of `park` and `load_system` if they move.
+across two fields, end-to-end unpatched boot from synthetic OperaFS discs
+(relocatable v24 with `0x17` permissions, v23, fixed v20, `0x0F`-only kernel
+`0.0`, §3.1 read-error fallback vs readable-garbage rejection, stopped-spindle
+spin-up, and all `BOOT_*` refusal codes), and direct loader checks on
+synthetic components. Update the pinned offsets of `park` and `load_system`
+if they move.
