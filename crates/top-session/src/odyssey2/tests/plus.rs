@@ -190,22 +190,24 @@ fn plus_power_and_restore_preserve_the_launch_and_replay_the_same_field() {
 fn plus_files_bind_the_board_both_generators_and_cartridge_pin_b() {
     let boot = launch(PlusModel::VideopacG7400);
     let bytes = start(boot.clone()).save_bytes(StateContext::File).unwrap();
-    let mut other_font = boot.clone();
-    other_font.ef_characters.0[0] = 1;
-    let mut other_video = boot.clone();
-    other_video.characters.0[0] = 1;
-    let mut other_pin = boot;
-    let cart = other_pin.port.cartridge.take().unwrap();
-    other_pin.port.cartridge = Some(cart.with_pin_b(false));
-    for mut foreign in [
-        start(launch(PlusModel::Jopac)),
-        start(other_font),
-        start(other_video),
-        start(other_pin),
-        session(Model::VideopacG7000),
-    ] {
+    let assert_refused = |mut foreign: Odyssey2Session| {
         let before = foreign.state_hash().unwrap();
         assert!(foreign.load_bytes(StateContext::File, &bytes).is_err());
         assert_eq!(foreign.state_hash().unwrap(), before);
-    }
+    };
+    assert_refused(start(launch(PlusModel::Jopac)));
+    assert_refused(session(Model::VideopacG7000));
+
+    let mut other_font = boot.clone();
+    other_font.ef_characters.0[0] = 1;
+    assert_refused(start(other_font));
+
+    let mut other_video = boot.clone();
+    other_video.characters.0[0] = 1;
+    assert_refused(start(other_video));
+
+    let mut other_pin = boot;
+    let cart = other_pin.port.cartridge.take().unwrap();
+    other_pin.port.cartridge = Some(cart.with_pin_b(false));
+    assert_refused(start(other_pin));
 }
