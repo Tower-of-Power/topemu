@@ -644,7 +644,11 @@ fn interior_pan_volsel_steps_sub_unity_main_vol_and_dac_disable() {
     write(&mut soc, ch_attr(0, ATTR_PAN), 0x207f);
     write(&mut soc, ch_attr(0, ATTR_ENV_DATA), 127);
     write(&mut soc, ch_attr(0, ATTR_WDD0), 0x8000);
-    write(&mut soc, ch_attr(0, ATTR_WDD), signed_to_u16(16_000));
+    write(
+        &mut soc,
+        ch_attr(0, ATTR_WDD),
+        u32::from(signed_to_u16(16_000)),
+    );
     // Phase >= 0x10000 disables interpolation even when NoInt=0.
     write(&mut soc, ch_phase(0, PHASE_RATE), 0x1_0000);
     write(&mut soc, ch_phase(0, PHASE_ACC), 0x4_0000);
