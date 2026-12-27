@@ -114,6 +114,47 @@ fn launch_refusals() {
     assert_eq!(refused(Model::PocketPro, second), LaunchError::NoSlot(1));
 }
 
+#[test]
+fn retained_ram_requires_one_complete_image() {
+    for len in [0, EXTENDED_RAM_LEN - 1, EXTENDED_RAM_LEN + 1] {
+        let kept = vec![0x5a; len];
+        let start = Machine::new_kept(Model::Original, media(&WAIT, &[]), Some(&kept));
+        assert_eq!(start.err(), Some(LaunchError::ExtendedRam(len)));
+    }
+}
+
+/// Read the last byte into R1, then copy eight pixels starting there to
+/// video RAM. The second byte wraps to the start of the same block.
+#[test]
+fn cpu_and_dma_see_the_retained_ram_on_the_first_run() {
+    let program = [
+        &[0x38, 0x88, 0xff, 0xff][..], // MOV R1, @FFFFh
+        &set(0x35, 252),
+        &set(0x36, 127),
+        &set(0x37, 7),
+        &set(0x3b, 0xe4), // Identity palette.
+        &set(0x34, 0x85), // Extended to video RAM, overwrite zero too.
+        &WAIT,
+    ]
+    .concat();
+    let mut kept = vec![0; EXTENDED_RAM_LEN];
+    kept[0] = 0x1b;
+    kept[0x1fff] = 0xe4;
+    for model in [Model::Original, Model::PocketPro] {
+        let images = media(&program, &[]);
+        let fresh = Machine::new(model, images.clone()).unwrap();
+        let mut next = Machine::new_kept(model, images, Some(&kept)).unwrap();
+        assert_eq!(fresh.identity().fingerprint, next.identity().fingerprint);
+        assert!(fresh.extended_ram().iter().all(|&byte| byte == 0));
+        assert_eq!(next.extended_ram(), kept);
+        next.run_until(WARM_UP + LINE, &mut ()).unwrap();
+        assert_eq!(next.board().memory.ram.bytes()[1], 0xe4);
+        assert_eq!(&next.board().memory.video.bytes()[..2], &[0xe4, 0x1b]);
+        next.reset();
+        assert_eq!(next.extended_ram(), kept);
+    }
+}
+
 /// Note 1: a sample written from a timer interrupt is heard when the
 /// instruction that wrote it ends. The board stepped alone gives those
 /// times.

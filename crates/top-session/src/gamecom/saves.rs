@@ -17,14 +17,10 @@ pub const EXTENDED_RAM: SaveId = SaveId {
     at: DevicePath::CONSOLE,
 };
 
-fn bytes(machine: &Machine) -> &[u8] {
-    machine.board().memory.extended.bytes()
-}
-
 /// The set of a console that starts with these contents.
 pub(super) fn set(machine: &Machine) -> SaveSet {
     let mut set = SaveSet::new();
-    set.add(EXTENDED_RAM, bytes(machine));
+    set.add(EXTENDED_RAM, machine.extended_ram());
     set
 }
 
@@ -32,7 +28,7 @@ impl GamecomSession {
     /// The extended RAM at the cut.
     #[must_use]
     pub fn extended_ram(&self) -> &[u8] {
-        bytes(self.system.machine())
+        self.system.machine().extended_ram()
     }
 
     /// What of the extended RAM still has to reach the disk.
@@ -43,13 +39,13 @@ impl GamecomSession {
 
     /// The RAM at the end of a frame is what the file should hold.
     pub(super) fn confirm_extended_ram(&mut self) {
-        let ram = bytes(self.system.machine());
+        let ram = self.system.machine().extended_ram();
         self.saves.confirm(EXTENDED_RAM, ram);
     }
 
     /// The machine took a state, with the RAM of that time.
     pub(super) fn restored_extended_ram(&mut self, lineage: Lineage) {
-        let ram = bytes(self.system.machine());
+        let ram = self.system.machine().extended_ram();
         self.saves.restored(EXTENDED_RAM, ram, lineage);
     }
 }

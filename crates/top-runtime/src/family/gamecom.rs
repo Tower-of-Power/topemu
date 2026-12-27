@@ -494,6 +494,52 @@ mod tests {
         assert!(refused.contains("12 bytes"), "{refused}");
     }
 
+    /// Exercise the whole path from bus writes to a file and back. The
+    /// replacement cartridge sees both writes before executing anything.
+    #[test]
+    fn cpu_and_dma_writes_survive_a_cartridge_change() {
+        use crate::tool::{Frame, run_frame};
+
+        let dir = Scratch::new();
+        let boot = |fill: u8| {
+            let mut images = media();
+            images.cartridges[0] = Some(Cartridge::new(vec![fill; 0x8000].into()).unwrap());
+            let set = |file, value| [0x58, value, file];
+            let program = [
+                set(2, 0xe0).as_slice(),
+                &set(3, 0),
+                &set(4, 0x5a),
+                &[0x39, 0x22], // MOV @RR2, R4 stores 5Ah at E000h.
+                &set(0x39, 252),
+                &set(0x3a, 127),     // DMA destination at byte 1FFFh.
+                &set(0x37, 3),       // Four pixels from zeroed video RAM.
+                &set(0x3b, 2),       // Map colour zero to two.
+                &set(0x34, 0x87),    // Video to extended RAM, overwrite.
+                &[0xf1, 0xd8, 0xfd], // HALT loop.
+            ]
+            .concat();
+            images.internal_rom[0x20..][..program.len()].copy_from_slice(&program);
+            let folder = Some(dir.0.clone().into());
+            open(Model::Original, images, GamecomPalette::Grey, folder).unwrap()
+        };
+        let mut first = boot(1);
+        // The oscillator warms up for nearly two frames.
+        let frame = run_frame(first.core(), &Frame::default()).unwrap();
+        run_frame(first.core(), &frame).unwrap();
+        let mut expected = vec![0; EXTENDED_RAM_LEN];
+        expected[0] = 0x5a;
+        expected[0x1fff] = 0xaa;
+        assert_eq!(first.session.extended_ram(), expected);
+        off(first);
+
+        let path = dir.0.join("gamecom-extended-ram-original.sav");
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+        let mut second = boot(2);
+        assert_eq!(second.session.extended_ram(), expected);
+        assert!(second.session.saves().offer(EXTENDED_RAM).is_none());
+        off(second);
+    }
+
     /// A state of a console with other contents, as every state from before the
     /// memory had a file.
     #[test]
