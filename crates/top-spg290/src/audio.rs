@@ -68,27 +68,47 @@
 //!    channel end (end code, `EDD` reaching zero, or ramp-down completion)
 //!    sets `ChStopSts[x]`. While `ChStopSts[x]` is set, enabling `ChEn[x]`
 //!    is ignored until software writes 1 to clear `ChStopSts[x]`. Busy
-//!    status reads from `ChSts[x]` \[1] pp. 120, 123, 129, corroborated by
-//!    \[4]\[5] (`consensus`).
+//!    status reads from `ChSts[x]` \[1] pp. 120, 123, 129 (corroborated by
+//!    \[4]\[5], where \[5] derives from \[4]).
 //! 2. **Voice sample stepping and interpolation.** Each 281.25 kHz frame
 //!    adds `Phase[18:0]` to `PhaseAcc[18:0]`. Overflow at `2^19` sets
 //!    `ChFIQSts[x]` and steps the sample decoder. When `NoInt` is clear and
 //!    `Phase < 0x10000`, linearly interpolate between `WDD0` and `WDD`
 //!    using `PhaseAcc` \[1] pp. 120, 124, 144.
-//! 3. **Wave formats and loops.** 8-bit PCM carries unsigned bytes (`0x80`
-//!    midpoint, low byte first, `0xFF` end code); 16-bit PCM carries
-//!    unsigned words (`0x8000` midpoint, `0xFFFF` end code). Standard
-//!    4-bit ADPCM unpacks four low-nibble-first codes per word through
-//!    [`top_ima_adpcm::Decoder`] with `0xFFFF` end code at a word boundary
-//!    (single-source \[4]\[5], verified bit-identical to IMA step table);
-//!    reaching `0xFFFF` clears `Mode[15]` so auto-repeat continues as PCM
-//!    \[1] p. 135. ADPCM36 frames each 8-word block with a header word
-//!    (`shift = [3:0]`, signed 6-bit `f0 = [9:4]`, single-source \[4]\[5]):
-//!    `ToneMode = 10` loops in ADPCM36, `ToneMode = 11` clears `Mode[15]`
-//!    and loops in PCM \[1] pp. 135–137. `ChToneRelease` lets an auto-repeat
-//!    channel step past the first end code into a release tail and stop on
-//!    the next end code \[1] p. 131.
-//! 4. **Pan, gain, `VolSel`, and saturation.** Pan follows the piecewise
+//! 3. **Wave formats, `ToneMode`, and loops.** `ToneMode = 00` is software
+//!    mode (no automatic SDRAM fetch; `WDD` is CPU-written and overflow
+//!    shifts `WDD0 <- WDD`), `01` is hardware one-shot auto-end on end code,
+//!    and `10`/`11` are hardware auto-repeat \[1] pp. 135–137. 8-bit PCM
+//!    carries unsigned bytes (`0x80` midpoint, low byte first, `0xFF` end
+//!    code); 16-bit PCM carries unsigned words (`0x8000` midpoint, `0xFFFF`
+//!    end code). Standard 4-bit ADPCM unpacks four low-nibble-first codes
+//!    per word through [`top_ima_adpcm::Decoder`] with `0xFFFF` end code at
+//!    a word boundary (`single-source` \[4]\[5], verified bit-identical to
+//!    the IMA step table); reaching `0xFFFF` clears `Mode[15]` so
+//!    auto-repeat continues as PCM \[1] p. 135. ADPCM36 frames each 8-word
+//!    block with a header word (`shift = [3:0]`, signed 6-bit `f0 = [9:4]`,
+//!    `single-source` \[4]\[5]): `ToneMode = 10` loops in ADPCM36, while
+//!    `ToneMode = 11` clears `Mode[15]` and loops in PCM \[1] pp. 135–137.
+//!    `ChToneRelease` lets an auto-repeat channel step past the first end
+//!    code into a release tail and stop on the next end code \[1] p. 131.
+//! 4. **Beat timer, envelopes, ramp-down, and pitch bend.** The beat
+//!    prescaler ticks every 4 voice frames (`384` clocks of 27 MHz,
+//!    14.222 us), reloading `BeatBaseCnt[10:0]` and decrementing
+//!    `BeatCnt[13:0]`; reaching zero with `BIE = 1` latches `BIS`, and
+//!    clearing `BIE` or writing 1 to `BIS` clears the Beat IRQ \[1]
+//!    pp. 120–121. Auto-envelope (`ChEnvMode = 1`) ticks every
+//!    `(4 << EnvClk.min(11)) * 4` frames, decrements `EnvCnt`, reloads
+//!    `EnvLoad`, and steps `EDD` toward `EnvTarget` by `EnvInc`, repeating
+//!    `RpCnt` times when `ChRepeatEn` and `Rpt` are set and deferring to a
+//!    `WDD` zero crossing when `ChZeroCrossEn` is set (both default
+//!    `0x00FF_FFFF`); reaching `Eaoffset == IrqFireAddress` with `IrqEn = 1`
+//!    latches `ChEnvIrqSts` \[1] pp. 121–123, 130, 138–142. Fast ramp-down
+//!    (`EnvRampDown`) decrements `EDD` by `RampDownOffset` every
+//!    `13 * {4, 16, 64, 256, 1024, 4096, 8192} * 4` frames until `EDD = 0`
+//!    stops the channel \[1] pp. 122, 146. Pitch bend (`ChPitchBendEn`)
+//!    steps `Phase` by `PhaseOffset` toward `TargetPhase` every
+//!    `(8 << PhaseTimeStep) * 4` frames \[1] p. 144.
+//! 5. **Pan, gain, `VolSel`, and saturation.** Pan follows the piecewise
 //!    linear law on \[1] p. 137 (`Pan < 64`: `PanL = 127 * Vol`,
 //!    `PanR = 2 * Pan * Vol`; `Pan >= 64`: `PanL = 2 * (127 - Pan) * Vol`,
 //!    `PanR = 127 * Vol`). Sum all 24 active voices and divide by the
@@ -98,17 +118,18 @@
 //!    when `SoftCh = 1`), scale by `MainVol / 127`, and clamp once to
 //!    signed 16-bit. Overflow latches the sticky W1C `Saturate` flag at
 //!    `0x1034[15]` \[1] pp. 115, 124–125, 129.
-//! 5. **Audio FIFO and ring-buffer DMA.** Writing `SoftChBaseL/H` or
+//! 6. **Audio FIFO and ring-buffer DMA.** Writing `SoftChBaseL/H` or
 //!    `MIU + 0x54` arms SDRAM ring-buffer DMA into the 16-deep FIFO from a
 //!    `1024 << SoftChSize` byte ring (1/2/4/8 KiB), decoding unsigned 16-bit
 //!    mono (`Stereo = 0`) or interleaved stereo L-then-R (`Stereo = 1`) via
-//!    `word ^ 0x8000` (official ring geometry \[1] pp. 129–130, single-source
-//!    unsigned encoding \[2]\[5]). Consuming frames at `27 MHz / (PhaseSoft + 1)`
-//!    raises `SoftIrqSts` (SPU FIQ, source 0, vector 63) on exact half-buffer
-//!    and wrap boundaries. Without DMA armed, `SoftCh = 1` runs the 16-deep
-//!    CPU-fed FIFO (`WaveInL` pushes with overflow latching `FOF`, `WaveInR`
-//!    sets the low-water threshold) \[1] pp. 124, 129.
-//! 6. **Interrupt routing.** Active-high level outputs feed peripheral
+//!    `word ^ 0x8000` (official ring geometry \[1] pp. 129–130, `single-source`
+//!    unsigned encoding \[2]\[5]\[6]). Consuming frames at
+//!    `27 MHz / (PhaseSoft + 1)` raises `SoftIrqSts` (SPU FIQ, source 0,
+//!    vector 63) on exact half-buffer and wrap boundaries. Without DMA armed,
+//!    `SoftCh = 1` runs the 16-deep CPU-fed FIFO (`WaveInL` pushes with
+//!    overflow latching `FOF`, `WaveInR` sets the low-water threshold) \[1]
+//!    pp. 124, 129.
+//! 7. **Interrupt routing.** Active-high level outputs feed peripheral
 //!    sources 0 (`SPU FIQ`, vector 63: `ChFIQEn & ChFIQSts` or `SoftIrqEn &
 //!    SoftIrqSts`), 1 (`SPU BeatIRQ`, vector 62: `BIE & BIS`), and 2
 //!    (`SPU EnvelopIRQ`, vector 61: `ChEnvIrqSts != 0`) \[1] pp. 169–170.
@@ -116,31 +137,38 @@
 //! # Known unknowns
 //!
 //! No ledger range allocated. Q7 \[2] tracks physical audio verification:
-//! - **`SoftCh` clock basis.** \[1] pp. 35, 129 and \[5] specify 27 MHz for
-//!   `PhaseSoft`, whereas \[6] (`single-source`) uses 54 MHz (yielding
-//!   44,117.65 Hz at divisor 1223). This model follows the official 27 MHz
-//!   register guide until measured on hardware.
+//! - **`SoftCh` clock basis and `PhaseSoft = 0`.** \[1] pp. 35, 129 and \[5]
+//!   specify 27 MHz for `PhaseSoft`, whereas \[6] (`single-source`) uses
+//!   54 MHz (yielding 44,117.65 Hz at divisor 1223). This model follows the
+//!   official 27 MHz register guide until measured on hardware, and treats
+//!   `PhaseSoft = 0` as stopped so uninitialized reset state stays quiet.
 //! - **ADPCM36 predictor and `PointNum`.** The first-order 6-bit filter
 //!   scaling and fixed 8-word block size follow MAME `SPG2xx` and \[5]
 //!   (`single-source`); `PointNum` is retained for readback but first-frame
 //!   short-block truncation and loop predictor carry-over need silicon traces.
-//! - **MIU vs `SoftChBase` precedence.** When `SoftChBaseL/H` has been
-//!   written, its low 24 bits form the SDRAM ring base; otherwise `MIU + 0x54`
-//!   supplies the base. Hardware combination of upper address bits is Q7.
-//! - **Direct `WaveInL/R` encoding, compressor, and 4-band EQ.** Direct
-//!   `WaveInL/R` writes are interpreted as signed 16-bit PCM (silent at reset
-//!   value 0, per \[5]); compressor and 4-band EQ registers are stored for
-//!   readback without modifying the digital mix yet.
-//! - **FIFO underflow and failed fetches.** An empty FIFO holds its last
-//!   latched frame without synthetic analogue decay; a bus fault on a voice
-//!   read stops that channel cleanly.
+//! - **MIU vs `SoftChBase` precedence and SPU reset.** When `SoftChBaseL/H`
+//!   has been written, its low 24 bits form the SDRAM ring base; otherwise
+//!   `MIU + 0x54` supplies the base. SPU reset (`CLOCK + 0x3C` bit 1 low)
+//!   preserves `MIU + 0x54` (owned by the MIU block) but disarms DMA until
+//!   software reconfigures the SPU or rewrites `MIU + 0x54`.
+//! - **Direct/FIFO sample encoding, compressor, and 4-band EQ.** Direct
+//!   `WaveInL/R` and CPU-pushed manual FIFO samples are treated as signed
+//!   16-bit PCM (silent at reset value 0, per \[5]), while SDRAM audio DMA
+//!   words are unsigned 16-bit (`^ 0x8000`); whether hardware shares one
+//!   encoding across both paths is unverified. Compressor and 4-band EQ
+//!   registers are stored for readback without modifying the digital mix.
+//! - **FIFO underflow and bus faults.** An empty FIFO holds its last latched
+//!   frame without synthetic analogue decay; a bus fault on a voice read
+//!   stops that channel cleanly, and a bus fault on audio DMA halts further
+//!   DMA fetches cleanly (without switching back to CPU FIFO mode) until
+//!   DMA is restarted.
 //!
 //! # References
 //!
 //! 1. Sunplus [SPG290 Register Guide v1.0](https://github.com/ppcasm/score-sdk/blob/c382097edc0888a44f22c3116db9c153142a31cd/documentation/score7/SPG290A_REGISTER_GUIDE_V1.0.pdf),
 //!    15 Dec 2005, PDF pages 35, 41, 56, 112–148, 169–170.
 //! 2. `docs/research/hyperscan/README.md:253–270,461` and
-//!    `docs/research/hyperscan/plan.md:45–47,91–126,282`.
+//!    `docs/research/hyperscan/plan.md:40–47,91–126,282`.
 //! 3. [S+core SDK](https://github.com/ppcasm/score-sdk/tree/c382097edc0888a44f22c3116db9c153142a31cd),
 //!    `include/score7_registers.h:125–134,807` and
 //!    `include/score7_constants.h:975–997`.
@@ -338,7 +366,7 @@ impl Voice {
         }
     }
 
-    fn start(&mut self) {
+    fn start(&mut self, seq: u64) {
         self.cur_waddr = self.waddr;
         self.sample_shift = 0;
         self.adpcm = ImaDecoder::default();
@@ -354,12 +382,12 @@ impl Voice {
         if self.tone_mode() != 0 {
             self.flags |= VF_NEEDS_WORD;
         }
-        self.sequence = self.sequence.wrapping_add(1);
+        self.sequence = seq;
     }
 
-    fn stop(&mut self) {
+    fn stop(&mut self, seq: u64) {
         self.flags = 0;
-        self.sequence = self.sequence.wrapping_add(1);
+        self.sequence = seq;
     }
 
     fn read_attr(&self, reg: u32) -> Option<u32> {
@@ -557,12 +585,14 @@ pub(super) struct Audio {
     consumed_bytes: u32,
     dma_pending_left: i16,
     dma_sequence: u64,
+    next_seq: u64,
     next_voice_fetch: u8,
 }
 
 const DMA_CONFIGURED: u8 = 1 << 0;
 const DMA_BASE_WRITTEN: u8 = 1 << 1;
 const DMA_HAS_LEFT: u8 = 1 << 2;
+const DMA_FAULTED: u8 = 1 << 3;
 
 impl Default for Audio {
     fn default() -> Self {
@@ -610,6 +640,7 @@ impl Default for Audio {
             consumed_bytes: 0,
             dma_pending_left: 0,
             dma_sequence: 0,
+            next_seq: 1,
             next_voice_fetch: 0,
         }
     }
@@ -679,12 +710,19 @@ fn rampdown_interval_frames(code: u32) -> u32 {
 }
 
 impl Audio {
+    fn alloc_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        seq
+    }
+
     pub(super) fn reset(&mut self) {
         let miu = self.miu_base;
-        let seq = self.dma_sequence.wrapping_add(1);
+        let next_seq = self.next_seq.wrapping_add(1);
         *self = Self {
             miu_base: miu,
-            dma_sequence: seq,
+            dma_sequence: next_seq,
+            next_seq: next_seq.wrapping_add(1),
             ..Self::default()
         };
     }
@@ -737,6 +775,7 @@ impl Audio {
         !self.dac_disabled()
             && self.ctrl_flags & CTRL_SOFT_CH != 0
             && self.dma_state & DMA_CONFIGURED != 0
+            && self.dma_state & DMA_FAULTED == 0
             && self.phase_soft > 0
     }
 
@@ -753,9 +792,9 @@ impl Audio {
         self.dma_offset = 0;
         self.consumed_bytes = 0;
         self.soft_div = 0;
-        self.dma_state &= !DMA_HAS_LEFT;
+        self.dma_state &= !(DMA_HAS_LEFT | DMA_FAULTED);
         self.dma_pending_left = 0;
-        self.dma_sequence = self.dma_sequence.wrapping_add(1);
+        self.dma_sequence = self.alloc_seq();
     }
 
     fn dma_needs_beat(&self) -> bool {
@@ -862,10 +901,10 @@ impl Audio {
     }
 
     fn accept_dma_word(&mut self, value: Option<u32>) {
-        self.dma_sequence = self.dma_sequence.wrapping_add(1);
+        self.dma_sequence = self.alloc_seq();
         let Some(word) = value else {
-            // Stop DMA cleanly on a bus error so an unmapped ring cannot spin forever.
-            self.dma_state &= !DMA_CONFIGURED;
+            // Halt further DMA fetches on a bus error without re-enabling CPU FIFO mode.
+            self.dma_state |= DMA_FAULTED;
             return;
         };
         let [b0, b1, b2, b3] = word.to_le_bytes();
@@ -923,11 +962,12 @@ impl Audio {
             self.update_mix();
             return;
         };
+        let seq = self.alloc_seq();
         let voice = &mut self.voices[ch];
         voice.word_cache_addr = aligned_addr;
         voice.word_cache_data = word;
         voice.flags = (voice.flags | VF_CACHE_VALID) & !VF_NEEDS_WORD;
-        voice.sequence = voice.sequence.wrapping_add(1);
+        voice.sequence = seq;
         if voice.flags & VF_STEP_PENDING != 0 {
             voice.flags &= !VF_STEP_PENDING;
             self.step_voice_sample(ch);
@@ -941,6 +981,7 @@ impl Audio {
             self.update_mix();
             return;
         };
+        let seq = self.alloc_seq();
         let voice = &mut self.voices[ch];
         let word_addr = voice
             .eaddr_base()
@@ -956,7 +997,7 @@ impl Audio {
         } else {
             u16::from_le_bytes([b2, b3])
         };
-        voice.sequence = voice.sequence.wrapping_add(1);
+        voice.sequence = seq;
         if voice.env_fetch_step == 0 {
             voice.env_pending_word0 = half;
             voice.env_fetch_step = 1;
@@ -994,7 +1035,8 @@ impl Audio {
 
     fn stop_channel(&mut self, ch: usize) {
         let bit = 1_u32 << ch;
-        self.voices[ch].stop();
+        let seq = self.alloc_seq();
+        self.voices[ch].stop(seq);
         self.ch_enable &= !bit;
         self.ch_stop |= bit;
         self.ch_tone_release &= !bit;
@@ -1185,9 +1227,11 @@ impl Audio {
                     return;
                 }
             }
+            let seq = self.alloc_seq();
+            let voice = &mut self.voices[ch];
             voice.env_fetch_step = 0;
             voice.flags |= VF_ENV_NEEDS_WORD;
-            voice.sequence = voice.sequence.wrapping_add(1);
+            voice.sequence = seq;
         }
     }
 
@@ -1227,12 +1271,14 @@ impl Audio {
     }
 
     fn advance_voice_word(&mut self, ch: usize) {
-        let voice = &mut self.voices[ch];
-        voice.cur_waddr = voice.cur_waddr.wrapping_add(1) & 0x003f_ffff;
-        let next_byte = Voice::byte_addr(self.bank_addr, voice.cur_waddr);
-        if voice.read_cached_word(next_byte).is_none() {
+        let next_waddr = self.voices[ch].cur_waddr.wrapping_add(1) & 0x003f_ffff;
+        self.voices[ch].cur_waddr = next_waddr;
+        let next_byte = Voice::byte_addr(self.bank_addr, next_waddr);
+        if self.voices[ch].read_cached_word(next_byte).is_none() {
+            let seq = self.alloc_seq();
+            let voice = &mut self.voices[ch];
             voice.flags |= VF_NEEDS_WORD;
-            voice.sequence = voice.sequence.wrapping_add(1);
+            voice.sequence = seq;
         }
     }
 
@@ -1280,12 +1326,14 @@ impl Audio {
         voice.cur_waddr = voice.loop_addr;
         voice.sample_shift = 0;
         voice.a36_remaining = 0;
-        let loop_byte = Voice::byte_addr(self.bank_addr, voice.cur_waddr);
-        if voice.read_cached_word(loop_byte).is_some() {
+        let loop_byte = Voice::byte_addr(self.bank_addr, self.voices[ch].cur_waddr);
+        if self.voices[ch].read_cached_word(loop_byte).is_some() {
             self.step_voice_sample(ch);
         } else {
+            let seq = self.alloc_seq();
+            let voice = &mut self.voices[ch];
             voice.flags |= VF_NEEDS_WORD | VF_STEP_PENDING;
-            voice.sequence = voice.sequence.wrapping_add(1);
+            voice.sequence = seq;
         }
     }
 
@@ -1585,8 +1633,9 @@ impl Audio {
             let now = bits & (1_u32 << i) != 0;
             if !was && now {
                 if self.ch_stop & mask == 0 {
+                    let seq = self.alloc_seq();
                     self.ch_enable |= mask;
-                    self.voices[ch].start();
+                    self.voices[ch].start(seq);
                 }
             } else if was && !now {
                 self.stop_channel(ch);

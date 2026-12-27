@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic SPG290A SPU chip tests: impulse, ramp, interpolation, loops,
-//! stop/restart gating, IMA ADPCM and ADPCM36 predictor vectors, 16-deep FIFO,
+//! stop/restart gating, IMA ADPCM and `ADPCM36` predictor vectors, 16-deep FIFO,
 //! audio DMA half/wrap IRQ timing, stereo panning/order, saturation and resets.
+//!
+//! Confidence tags (per `docs/process/CLEAN-ROOM.md` and `top_spg290::audio` Q7):
+//! - IMA ADPCM low-nibble-first order and `0xFFFF` end code: `single-source` (MAME/Flick).
+//! - `ADPCM36` block header, 6-bit first-order predictor and loop rules: `single-source` (MAME/Flick).
+//! - Unsigned 16-bit audio DMA sample encoding (`^ 0x8000`): `single-source` (Flick/`HyperScanEmu`).
+//! - 27 MHz `PhaseSoft` clock basis: official Register Guide p. 129 and Flick (diverges from
+//!   `HyperScanEmu` 54 MHz, tracked under Q7).
 
 extern crate alloc;
 
@@ -52,6 +59,7 @@ const CH_TONE_REL_LO: u32 = 0x1058;
 const CH_ENV_IRQ_LO: u32 = 0x105c;
 const CH_PITCH_BEND_LO: u32 = 0x1060;
 const PHASE_SOFT: u32 = 0x1064;
+const BANK_ADDR: u32 = 0x107c;
 const SOFT_BASE_LO: u32 = 0x1080;
 const SOFT_BASE_HI: u32 = 0x1084;
 const SOFT_CTRL: u32 = 0x1088;
@@ -228,6 +236,8 @@ fn pcm_ramp_interpolation_and_pcm8_auto_repeat_with_tone_release() {
     assert_eq!(soc.read(SPU + CH_STOP_LO), Some(1));
 }
 
+/// `single-source` (MAME/Flick, Q7): IMA ADPCM low-nibble-first order, `0xFFFF`
+/// end code, `ADPCM36` 6-bit first-order predictor, and `ToneMode` 01/10/11 transitions.
 #[test]
 fn ima_adpcm_and_adpcm36_predictor_vectors_and_loops() {
     // 1. Standard 4-bit IMA ADPCM low-nibble-first vector verified against top-ima-adpcm.
@@ -275,51 +285,93 @@ fn ima_adpcm_and_adpcm36_predictor_vectors_and_loops() {
         step_frames(&mut soc, &ram, if idx == 0 { 1 } else { 2 });
         assert_eq!(soc.audio_output()[0], want, "IMA nibble {idx}");
     }
-    // Next sample hits 0xFFFF -> clears ADPCM bit and loops to word 3 in 16-bit PCM!
+    // Next sample hits 0xFFFF -> clears ADPCM bit and loops to word 3 in 16-bit PCM.
     step_frames(&mut soc, &ram, 2);
     assert_eq!(soc.audio_output()[0], 1_234);
     assert_eq!(soc.read(ch_attr(0, ATTR_MODE)).unwrap() & 0x8000, 0);
     step_frames(&mut soc, &ram, 2);
     assert_eq!(soc.audio_output()[0], 5_678);
 
-    // 2. ADPCM36 block decoder: header word + data words, ToneMode=10 loops in ADPCM36.
-    // Header: shift=4, f0=+16 (0x10 << 4 = 0x100) => header = 0x0104.
-    // Data word: nibbles [2, 1, 0xE (-2), 0] => 0x0E12.
-    let header: u16 = (16 << 4) | 4;
-    let a36_word: u16 = 0x0e12;
-    let base_word: u32 = 16; // byte offset 32
-    write_u16s(&mut ram, 32, &[header, a36_word, 0xffff]);
+    // 2. IMA ADPCM one-shot (ToneMode=01) stops cleanly on 0xFFFF and clears ADPCM bit.
+    write(&mut soc, SPU + CH_EN_LO, 0);
+    write(&mut soc, SPU + CH_STOP_LO, 1);
+    write(&mut soc, ch_attr(0, ATTR_WADDR), 1); // 1 IMA word + 0xFFFF at word 2
+    write(&mut soc, ch_attr(0, ATTR_MODE), 0xd000); // ADPCM=1, 16M=1, ToneMode=01
+    write(&mut soc, ch_phase(0, PHASE_ACC), 0x4_0000);
+    write(&mut soc, SPU + CH_EN_LO, 1);
+    step_frames(&mut soc, &ram, 1 + 3 * 2); // consume 4 nibbles
+    assert_eq!(soc.read(SPU + CH_STS_LO), Some(1));
+    step_frames(&mut soc, &ram, 2); // hit 0xFFFF
+    assert_eq!(soc.read(SPU + CH_STS_LO), Some(0));
+    assert_eq!(soc.read(SPU + CH_STOP_LO), Some(1));
+    assert_eq!(soc.read(ch_attr(0, ATTR_MODE)).unwrap() & 0x8000, 0);
+}
 
-    let mut prev = 0_i16;
-    let mut a36_expected = Vec::new();
-    for shift in [0_u32, 4, 8, 12] {
-        let nib = (a36_word >> shift) & 0xf;
-        let residual = i32::from(i16::from_le_bytes((nib << 12).to_le_bytes()) >> 4);
-        let forecast = (i32::from(prev) * 16 + 32) >> 12;
-        prev = i16::try_from(residual + forecast).unwrap();
-        a36_expected.push(prev);
-    }
+/// `single-source` (MAME/Flick, Q7): independent hardcoded `ADPCM36` vectors,
+/// second-pass `ToneMode = 10` loop, `ToneMode = 11` transition to PCM, and
+/// immediate stop when `LoopAddr` points directly at an end code.
+#[test]
+fn adpcm36_vectors_loop_modes_and_end_code_at_loop_start() {
+    let mut ram = [0_u8; 128];
+    // Header 0x0104 (shift=4, f0=+16) + data word 0x0e12 (nibbles 2, 1, -2, 0) + 0xFFFF.
+    // Independent analytical vector: [512, 258, -511, -2] on both pass 1 and pass 2.
+    let expected: [i16; 4] = [512, 258, -511, -2];
+    write_u16s(
+        &mut ram,
+        32,
+        &[0x0104, 0x0e12, 0xffff, signed_to_u16(3_333), 0xffff],
+    );
 
-    write(&mut soc, ch_attr(1, ATTR_WADDR), base_word);
-    write(&mut soc, ch_attr(1, ATTR_LOOP), base_word);
+    let mut soc = Spg290::default();
+    write(&mut soc, SPU + MAIN_VOL, 127);
+    write(&mut soc, SPU + CTRL_FLAGS, 0x02c0);
+    write(&mut soc, ch_attr(1, ATTR_WADDR), 16);
+    write(&mut soc, ch_attr(1, ATTR_LOOP), 16);
     write(&mut soc, ch_attr(1, ATTR_MODE), 0xe000); // ADPCM=1, 16M=1, ToneMode=10 (ADPCM36->ADPCM36)
-    write(&mut soc, ch_attr(1, ATTR_ADPCM_SEL), 0x8000); // ADPCM36=1
+    write(&mut soc, ch_attr(1, ATTR_ADPCM_SEL), 0x8000);
     write(&mut soc, ch_attr(1, ATTR_PAN), 0x7f7f); // Hard right
     write(&mut soc, ch_attr(1, ATTR_ENV_DATA), 127);
     write(&mut soc, ch_phase(1, PHASE_RATE), 0x4_0000);
     write(&mut soc, ch_phase(1, PHASE_ACC), 0x4_0000);
-    write(&mut soc, SPU + CH_EN_LO, 0x0002); // Stop ch0, start ch1
+    write(&mut soc, SPU + CH_EN_LO, 0x0002);
 
-    for (idx, &want) in a36_expected.iter().enumerate() {
-        step_frames(&mut soc, &ram, if idx == 0 { 1 } else { 2 });
-        assert_eq!(soc.audio_output()[1], want, "ADPCM36 nibble {idx}");
+    // Pass 1 and Pass 2 after looping back to header 0x0104.
+    for pass in 0..2 {
+        for (idx, &want) in expected.iter().enumerate() {
+            step_frames(&mut soc, &ram, if pass == 0 && idx == 0 { 1 } else { 2 });
+            assert_eq!(soc.audio_output()[1], want, "pass {pass} nibble {idx}");
+        }
+        assert_eq!(soc.read(ch_attr(1, ATTR_MODE)).unwrap() & 0x8000, 0x8000);
     }
-    // Hits 0xFFFF -> loops back to header while keeping ADPCM bit set!
-    step_frames(&mut soc, &ram, 2);
-    assert_eq!(soc.read(ch_attr(1, ATTR_MODE)).unwrap() & 0x8000, 0x8000);
-    assert_eq!(soc.read(SPU + CH_STS_LO), Some(2));
+
+    // ToneMode=11: ADPCM36 attack ends at 0xFFFF, clears ADPCM bit, loops to PCM word 19 (+3333).
+    write(&mut soc, SPU + CH_EN_LO, 0);
+    write(&mut soc, SPU + CH_STOP_LO, 0x0002);
+    write(&mut soc, ch_attr(1, ATTR_WADDR), 16);
+    write(&mut soc, ch_attr(1, ATTR_LOOP), 19);
+    write(&mut soc, ch_attr(1, ATTR_MODE), 0xf000); // ADPCM=1, 16M=1, ToneMode=11 (ADPCM36->PCM)
+    write(&mut soc, ch_phase(1, PHASE_ACC), 0x4_0000);
+    write(&mut soc, SPU + CH_EN_LO, 0x0002);
+    step_frames(&mut soc, &ram, 1 + 3 * 2); // 4 ADPCM36 nibbles
+    step_frames(&mut soc, &ram, 2); // 0xFFFF -> switches to PCM at word 19
+    assert_eq!(soc.read(ch_attr(1, ATTR_MODE)).unwrap() & 0x8000, 0);
+    assert_eq!(soc.audio_output()[1], 3_333);
+
+    // Loop target pointing directly at 0xFFFF stops cleanly without looping forever.
+    write(&mut soc, SPU + CH_EN_LO, 0);
+    write(&mut soc, SPU + CH_STOP_LO, 0x0002);
+    write(&mut soc, ch_attr(1, ATTR_WADDR), 18); // word 18 == 0xFFFF
+    write(&mut soc, ch_attr(1, ATTR_LOOP), 18);
+    write(&mut soc, ch_attr(1, ATTR_MODE), 0x6000); // 16-bit PCM auto-repeat
+    write(&mut soc, ch_phase(1, PHASE_ACC), 0x4_0000);
+    write(&mut soc, SPU + CH_EN_LO, 0x0002);
+    step_frames(&mut soc, &ram, 1);
+    assert_eq!(soc.read(SPU + CH_STS_LO), Some(0));
+    assert_eq!(soc.read(SPU + CH_STOP_LO), Some(0x0002));
 }
 
+/// `single-source` (Flick/`HyperScanEmu`, Q7): unsigned 16-bit audio DMA encoding
+/// and 27 MHz `PhaseSoft` timing (official Register Guide p. 129; diverges from 54 MHz in `[6]`).
 #[test]
 fn audio_dma_half_and_wrap_irq_timing_stereo_order_and_mixer_sel() {
     let mut soc = Spg290::default();
@@ -528,6 +580,94 @@ fn twenty_four_voice_mix_volsel_saturation_beat_and_envelope_irqs() {
     assert_eq!(soc.read(SPU + CH_STOP_LO), Some(1));
 }
 
+/// `single-source` (Flick/`HyperScanEmu`, Q7): mono 2 KiB ring, 2-byte aligned base,
+/// DMA bus fault halting fetches without re-enabling CPU FIFO mode, and stale grant checks.
+#[test]
+fn mono_2k_dma_ring_unaligned_base_fault_and_stale_grant_invalidation() {
+    let mut soc = Spg290::default();
+    // 2 KiB mono ring at 2-byte aligned offset 0x0002: 1024 samples (512 per half).
+    let mut ram = vec![0_u8; 4096];
+    for sample in 0..1024_usize {
+        let val = i16::try_from((sample % 256) * 20 + 50).unwrap();
+        write_u16s(&mut ram, 2 + sample * 2, &[signed_to_u16(val)]);
+    }
+
+    write(&mut soc, SPU + MAIN_VOL, 127);
+    write(&mut soc, SPU + SOFT_BASE_LO, 0x0002);
+    write(&mut soc, SPU + SOFT_BASE_HI, 0x0000);
+    write(&mut soc, SPU + PHASE_SOFT, 1); // 2 clocks of 27 MHz per mono sample
+    write(&mut soc, SPU + SOFT_CTRL, 0x4001); // SoftIrqEn=1, Mono, 2 KiB
+    write(&mut soc, SPU + CTRL_FLAGS, 0x10cb);
+
+    let first_req = soc.spu_request().unwrap();
+    assert_eq!(first_req.address, 0); // 4-byte aligned read covering offset 2
+    assert!(soc.spu_owns(first_req));
+
+    // Rewriting SoftChBase invalidates the previous held request token.
+    write(&mut soc, SPU + SOFT_BASE_LO, 0x0002);
+    assert!(!soc.spu_owns(first_req));
+
+    // First mono sample arrives after 2 clocks and drives both L and R equally.
+    clock_27m(&mut soc, &ram, 2);
+    assert_eq!(soc.audio_output(), [50, 50]);
+
+    // Exact half-buffer IRQ at 512 mono samples (512 * 2 = 1024 clocks total).
+    clock_27m(&mut soc, &ram, 511 * 2 - 1);
+    assert_eq!(soc.vector(), 0);
+    clock_27m(&mut soc, &ram, 1);
+    assert_eq!(soc.vector(), 63);
+    write(&mut soc, SPU + SOFT_CTRL, 0xc001);
+
+    // Exact wrap IRQ at 1024 mono samples (512 * 2 more clocks).
+    clock_27m(&mut soc, &ram, 512 * 2 - 1);
+    assert_eq!(soc.vector(), 0);
+    clock_27m(&mut soc, &ram, 1);
+    assert_eq!(soc.vector(), 63);
+
+    // Bus fault on audio DMA halts further DMA requests without re-enabling CPU FIFO mode.
+    write(&mut soc, SPU + SOFT_BASE_LO, 0x0000);
+    let fault_req = soc.spu_request().unwrap();
+    soc.spu_reply(fault_req, None);
+    assert_eq!(soc.spu_request(), None);
+    // Writing WaveInL while DMA is faulted must not silently push into CPU FIFO mode.
+    write(&mut soc, SPU + WAVE_IN_L, 1234);
+    assert_eq!(soc.read(SPU + CTRL_FLAGS).unwrap() & 0x20, 0);
+}
+
+#[test]
+fn interior_pan_volsel_steps_sub_unity_main_vol_and_dac_disable() {
+    let mut soc = Spg290::default();
+    write(&mut soc, SPU + CTRL_FLAGS, 0x0040); // NoInt=0, VolSel=01 (1/8)
+    write(&mut soc, SPU + MAIN_VOL, 127);
+    write(&mut soc, ch_attr(0, ATTR_MODE), 0x4000); // S/W mode
+    // Pan=32 (<64): PanL=127*Vol, PanR=64*Vol. Vol=127, EDD=127, WDD=+16000.
+    write(&mut soc, ch_attr(0, ATTR_PAN), 0x207f);
+    write(&mut soc, ch_attr(0, ATTR_ENV_DATA), 127);
+    write(&mut soc, ch_attr(0, ATTR_WDD0), 0x8000);
+    write(&mut soc, ch_attr(0, ATTR_WDD), signed_to_u16(16_000));
+    // Phase >= 0x10000 disables interpolation even when NoInt=0.
+    write(&mut soc, ch_phase(0, PHASE_RATE), 0x1_0000);
+    write(&mut soc, ch_phase(0, PHASE_ACC), 0x4_0000);
+    write(&mut soc, SPU + CH_EN_LO, 1);
+
+    // VolSel=01 divides by 8: left = 16000/8 = 2000; right = (16000*64/127)/8 = 1007.
+    assert_eq!(soc.audio_output(), [2_000, 1_007]);
+
+    // VolSel=10 divides by 2: left = 8000; right = 4031.
+    write(&mut soc, SPU + CTRL_FLAGS, 0x0080);
+    assert_eq!(soc.audio_output(), [8_000, 4_031]);
+
+    // Sub-unity MainVol=64 scales by 64/127: left = 8000*64/127 = 4031.
+    write(&mut soc, SPU + MAIN_VOL, 64);
+    assert_eq!(soc.audio_output()[0], 4_031);
+
+    // DacModeCtrl1 bit 0 disables SPU clocking and hides SDRAM requests.
+    write(&mut soc, SPU + BANK_ADDR, 1);
+    assert_eq!(soc.read(SPU + BANK_ADDR), Some(1));
+    write(&mut soc, SPU + DAC_MODE_CTRL1, 1);
+    assert_eq!(soc.spu_request(), None);
+}
+
 #[test]
 fn spu_clock_gate_reset_and_read_only_protection() {
     let mut soc = Spg290::default();
@@ -548,22 +688,25 @@ fn spu_clock_gate_reset_and_read_only_protection() {
     assert_eq!(soc.spu_request(), Some(held));
 
     // Assert SPU reset (bit 1 = 0): cancels ownership, resets registers, rejects writes.
+    // Re-enabling the same voice after reset gets a fresh sequence token (no token reuse).
     write(&mut soc, CLOCK + 0x3c, 0);
     assert!(!soc.spu_owns(held));
     assert_eq!(soc.spu_request(), None);
     assert_eq!(soc.read(SPU + MAIN_VOL), Some(0));
     assert!(!soc.write(SPU + MAIN_VOL, 50, u32::MAX));
 
-    // Release SPU reset, confirm read-only registers reject writes, and bus error stops voice.
     write(&mut soc, CLOCK + 0x3c, 3);
-    assert!(!soc.write(SPU + CH_STS_LO, 1, u32::MAX));
-    assert!(!soc.write(SPU + WAVE_OUT_L, 1, u32::MAX));
     write(&mut soc, ch_attr(0, ATTR_MODE), 0x5000);
     write(&mut soc, SPU + CH_EN_LO, 1);
-    let req = soc.spu_request().unwrap();
-    soc.spu_reply(req, None);
+    let post_reset = soc.spu_request().unwrap();
+    assert_ne!(post_reset, held);
+    assert!(!soc.spu_owns(held));
+    assert!(soc.spu_owns(post_reset));
+    soc.spu_reply(post_reset, None);
     assert_eq!(soc.read(SPU + CH_STS_LO), Some(0));
     assert_eq!(soc.read(SPU + CH_STOP_LO), Some(1));
+    assert!(!soc.write(SPU + CH_STS_LO, 1, u32::MAX));
+    assert!(!soc.write(SPU + WAVE_OUT_L, 1, u32::MAX));
 
     // System reset restores default SPU state.
     write(&mut soc, SPU + MAIN_VOL, 88);

@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic board-level SPU tests: SDRAM voice & audio DMA bus arbitration,
 //! S+core 7 vector-63 half/wrap IRQ wakeup, stereo channel order, saturation,
-//! and cut-invariant 48 kHz resampling across arbitrary partitions.
+//! analytical box-mean resampling, and cut-invariant 48 kHz resampling across
+//! arbitrary partitions.
+//!
+//! Confidence tags (per `docs/process/CLEAN-ROOM.md` and `top_spg290::audio` Q7):
+//! - IMA ADPCM low-nibble-first decoding and `0xFFFF` end code: `single-source` (MAME/Flick).
+//! - Unsigned 16-bit audio DMA encoding (`^ 0x8000`): `single-source` (Flick/`HyperScanEmu`).
+//! - 27 MHz `PhaseSoft` clock basis: official Register Guide p. 129 and Flick (diverges from
+//!   `HyperScanEmu` 54 MHz, tracked under Q7).
 
 use super::alloc::vec;
 use super::alloc::vec::Vec;
@@ -10,6 +17,7 @@ use crate::AUDIO_PERIOD;
 use top_score7::{Boundary, Cause, RESET};
 use top_spg290::CLOCK;
 use top_spg290::audio::SPU;
+use top_spg290::video::TV;
 
 const REFERENCE: u64 = 4_704;
 
@@ -131,6 +139,8 @@ fn run_scene(cuts: &[u64], total_ticks: u64, by_tick: bool) -> SceneRun {
     unreachable!()
 }
 
+/// `single-source` (MAME/Flick/`HyperScanEmu`, Q7): exercises live unsigned
+/// stereo DMA + IMA ADPCM voice over the board arbiter and 48 kHz box resampler.
 #[test]
 fn cut_invariant_48khz_resampling_matches_across_arbitrary_partitions() {
     // Span 6 canonical 48 kHz stereo pairs (15,876,000 ticks) with live DMA + IMA voice.
@@ -191,6 +201,8 @@ fn cut_invariant_48khz_resampling_matches_across_arbitrary_partitions() {
     );
 }
 
+/// `single-source` (Flick/`HyperScanEmu`, Q7): unsigned stereo DMA at 27 MHz
+/// `PhaseSoft` basis wakes sleeping S+core 7 on vector 63 at the exact half-buffer edge.
 #[test]
 fn audio_dma_half_buffer_irq_wakes_score7_at_vector_63() {
     let mut image = [0_u8; 16];
@@ -323,4 +335,120 @@ fn spu_reset_cancels_held_bus_grant_and_resampler_tracks_saturation() {
     }
     // Second full 48 kHz interval is completely saturated on both rails.
     assert_eq!(samples[1].1, [i16::MAX, i16::MIN]);
+}
+
+#[test]
+fn analytical_box_resampler_mean_at_half_interval() {
+    let mut image = [0_u8; 4];
+    emit(&mut image, 0, 0x0c00_00c4); // sleep
+    let mut ram = vec![0_u8; 64];
+    let mut memory = Memory {
+        ram: &mut ram,
+        parallel: &image,
+        internal: &[],
+    };
+
+    // 0 for the first half of AUDIO_PERIOD, then [+2000, -1000] for the second half
+    // -> exact integer box mean [+1000, -500].
+    let mut board = HyperScan::default();
+    write(&mut board, SPU + 0x1004, 127);
+    let half = AUDIO_PERIOD / 2;
+    let mut remaining = half;
+    while remaining > 0 {
+        let (spent, event) = board.advance(&mut memory, remaining);
+        remaining -= spent;
+        assert_eq!(event.audio, None);
+    }
+    write(&mut board, SPU + 0x1040, 2_000);
+    write(
+        &mut board,
+        SPU + 0x1044,
+        u32::from(u16::from_le_bytes((-1_000_i16).to_le_bytes())),
+    );
+    let mut emitted = None;
+    let mut rest = AUDIO_PERIOD - half;
+    while rest > 0 {
+        let (spent, event) = board.advance(&mut memory, rest);
+        rest -= spent;
+        if let Some(pair) = event.audio {
+            emitted = Some(pair);
+        }
+    }
+    assert_eq!(emitted, Some((0, [1_000, -500])));
+}
+
+#[test]
+fn tv_beats_spu_on_tie_clock_pause_stalls_grant_and_oob_bank_faults() {
+    let mut image = [0_u8; 4];
+    emit(&mut image, 0, 0x0c00_00c4); // sleep
+    let mut ram = vec![0_u8; 64];
+    let mut memory = Memory {
+        ram: &mut ram,
+        parallel: &image,
+        internal: &[],
+    };
+
+    // 1. Clock pause stalls held SPU grant without cancelling; resume retires it cleanly.
+    let mut board = HyperScan::default();
+    board.set_waits(3);
+    write(&mut board, SPU + 0x0004, 0x5000); // 16-bit PCM auto-end at addr 0
+    write(&mut board, SPU + 0x1000, 1);
+    for _ in 0..32 {
+        let _ = board.advance(&mut memory, u64::MAX);
+        if board.arbiter.held.is_some_and(|g| g.master == Master::Spu) {
+            break;
+        }
+    }
+    assert_eq!(board.arbiter.held.unwrap().master, Master::Spu);
+    write(&mut board, CLOCK + 0x3c, 2); // Pause SPU clock
+    for _ in 0..16 {
+        let event = board.advance(&mut memory, u64::MAX).1;
+        assert!(event.beat.is_none_or(|b| b.master != Master::Spu));
+    }
+    assert_eq!(board.arbiter.held.unwrap().master, Master::Spu);
+    write(&mut board, CLOCK + 0x3c, 3); // Resume SPU clock
+    let mut retired = false;
+    for _ in 0..32 {
+        if let Some(beat) = board.advance(&mut memory, u64::MAX).1.beat {
+            if beat.master == Master::Spu {
+                assert_eq!(beat.reply, Reply::Ready(0));
+                retired = true;
+                break;
+            }
+        }
+    }
+    assert!(retired);
+
+    // 2. TV wins a fresh tie against SPU, and out-of-range SPU bank (>= 16 MiB) faults cleanly.
+    let mut board2 = HyperScan::default();
+    write(&mut board2, CLOCK + 4, 3); // 27 MHz CPU so TV and AHB align cleanly
+    write(&mut board2, TV, 0x1100); // QVGA
+    let mut tv_ready = false;
+    for _ in 0..1_000 {
+        let _ = board2.advance(&mut memory, u64::MAX);
+        if board2.soc.tv_request().is_some() && board2.arbiter.held.is_none() {
+            tv_ready = true;
+            break;
+        }
+    }
+    assert!(tv_ready);
+    write(&mut board2, SPU + 0x107c, 2); // BankAddr=2 => byte address 0x0100_0000 (>= 16 MiB)
+    write(&mut board2, SPU + 0x0004, 0x5000);
+    write(&mut board2, SPU + 0x1000, 1);
+    let mut first_master = None;
+    let mut spu_fault = false;
+    for _ in 0..64 {
+        if let Some(beat) = board2.advance(&mut memory, u64::MAX).1.beat {
+            if beat.master == Master::Tv || beat.master == Master::Spu {
+                first_master.get_or_insert(beat.master);
+                if beat.master == Master::Spu && beat.reply == Reply::Error {
+                    spu_fault = true;
+                    break;
+                }
+            }
+        }
+    }
+    assert_eq!(first_master, Some(Master::Tv));
+    assert!(spu_fault);
+    assert_eq!(board2.soc.read(SPU + 0x103c), Some(0));
 }
