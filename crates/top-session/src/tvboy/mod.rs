@@ -113,7 +113,7 @@ impl TvBoySession {
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
                 systems: vec!["Gakken Compact Vision TV Boy".into()],
-                content_types: vec!["tvboy".into(), "bin".into(), "rom".into()],
+                content_types: vec!["ctvboy".into(), "bin".into(), "rom".into()],
             },
             devices: [PortDevice {
                 id: STICK_ID,

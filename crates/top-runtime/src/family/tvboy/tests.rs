@@ -322,6 +322,10 @@ fn tvboy_runtime_boot_routes_the_verified_mask_and_restarts_both_boards() {
         assert!(ready.expected_saves().unwrap().is_empty());
         let mut session = ready.session().unwrap();
         check_ports(PORTS, session.ports()).unwrap();
+        assert_eq!(
+            session.info().content_types,
+            [Family::Tvboy.claims().extensions[0], "bin", "rom"]
+        );
         assert_eq!(session.options().value(MCU_KEY), Some(name));
         let frame = tool::run_frame(session.as_mut(), &tool::Frame::default()).unwrap();
         assert_eq!((frame.width, frame.height), (372, 243));
