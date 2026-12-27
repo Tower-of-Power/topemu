@@ -360,6 +360,50 @@ fn pippin_state_round_trip_restores_inputs_and_disc_and_repeats_output() {
 }
 
 #[test]
+fn pippin_foreign_clock_compares_battery_seconds_across_wrap_and_power_cycle() {
+    // li r1, 1; divwu r2, r1, r1; b -4. Let the Cuda tick for one
+    // second without writing the clock or enabling the raster.
+    let rom = program(vec![0x3820_0001, 0x7c41_0b96, 0x4bff_fffc]);
+    let kept = Kept {
+        parameters: [0; 256],
+        seconds: u32::MAX,
+    };
+    let mut launch = Launch::new(Model::Atmark, rom, CivilTime::MIN);
+    launch.kept = Some(&kept);
+    launch.away = Some(0);
+    let mut session = start(launch);
+    session.follow_clock(10);
+    let initial = session.save_bytes(StateContext::File).unwrap();
+    for _ in 0..60 {
+        run(&mut session, RETAIN);
+    }
+    assert_eq!(session.cut(), Time::pippin(HZ.get()));
+    assert_eq!(session.clock_for_save(20), Some((0, 11)));
+    assert!(session.saves().offer(PARAMETER_RAM).is_none());
+    let ticked = session.save_bytes(StateContext::File).unwrap();
+
+    // Equal batteries at different cuts stay attached.
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.cut(), Time::pippin(0));
+    assert_eq!(session.clock_for_save(25), Some((0, 11)));
+    session.load_bytes(StateContext::File, &ticked).unwrap();
+    assert_eq!(session.saves().detached(PARAMETER_RAM), None);
+    assert_eq!(session.clock_for_save(30), Some((0, 30)));
+
+    // Both files have the same date at tick zero, but loading the earlier
+    // file now would replace the confirmed clock with a different value.
+    session.load_bytes(StateContext::File, &initial).unwrap();
+    assert_eq!(session.system().pippin_kept(), kept);
+    assert_eq!(
+        session.saves().detached(PARAMETER_RAM),
+        Some(DetachReason::Loaded)
+    );
+    assert_eq!(session.clock_for_save(35), Some((0, 30)));
+    assert!(session.saves().keep(PARAMETER_RAM, &kept.parameters));
+    assert_eq!(session.clock_for_save(40), Some((u32::MAX, 35)));
+}
+
+#[test]
 fn pippin_flash_writes_wait_for_retention_and_parameter_ram_detaches_alone() {
     let mut words = vec![];
     for (address, byte) in [(0x5555, 0xaa_u8), (0x2aaa, 0x55), (0x5555, 0xa0), (3, 0x0f)] {

@@ -54,14 +54,6 @@ impl Confirmed {
         )
     }
 
-    // Compare the setting, discounting the seconds that the Cuda ticked
-    // since power-on (including its wrap in 2040).
-    fn setting(&self) -> u32 {
-        let elapsed =
-            u32::try_from(self.cut.edge / HZ).expect("Pippin horizon fits in u32 seconds");
-        self.seconds.wrapping_sub(elapsed)
-    }
-
     fn follow(&mut self, utc: u64) -> (u32, u64) {
         let (cut, seconds, writes) = self.reading();
         let base = self
@@ -123,11 +115,14 @@ impl PippinSession {
         loaded.base = self.clock.base;
         loaded.foreign = true;
         let attached = self.saves.detached(PARAMETER_RAM).is_none();
+        // A foreign load starts a new UTC base (K3). Compare what the
+        // battery keeps, since the two cuts can count from different
+        // power-ons. Only a guest write dirties a running clock (C4).
         self.saves.restored_with_clock(
             PARAMETER_RAM,
             &self.system.pippin_kept().parameters,
             Lineage::Foreign,
-            loaded.base.is_some() && self.clock.setting() != loaded.setting(),
+            loaded.base.is_some() && self.clock.seconds != loaded.seconds,
         );
         if attached && self.saves.detached(PARAMETER_RAM).is_some() {
             self.detached_clock = Some(self.clock);
@@ -144,23 +139,4 @@ impl PippinSession {
         clock.cut = Time::pippin(0);
         clock.writes = 0;
     }
-}
-
-#[test]
-fn pippin_clock_setting_discounts_ticks_even_when_cuda_seconds_wrap() {
-    let mut clock = Confirmed {
-        cut: Time::pippin(HZ.get() - 1),
-        seconds: u32::MAX,
-        writes: 0,
-        previous_ticks: 0,
-        previous_writes: 0,
-        base: None,
-        foreign: false,
-    };
-    let before = clock.setting();
-    clock.cut = Time::pippin(HZ.get());
-    clock.seconds = 0;
-    assert_eq!(clock.setting(), before);
-    clock.seconds = 123;
-    assert_ne!(clock.setting(), before);
 }

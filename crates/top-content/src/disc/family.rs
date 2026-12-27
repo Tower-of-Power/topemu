@@ -819,6 +819,8 @@ pub(super) fn identify_tracks(
         // A bootable Macintosh CD alone is insufficient. The Pippin
         // extension at the end of the MDB is the distinguishing evidence
         // (docs/research/pippin/disc-layout.md §4.3, single source).
+        // Only an Apple driver descriptor leads to further reads. As for
+        // ISO, an unreadable sector cannot rule out a competing signature.
         if track.number == 1 {
             match top_disc::hfs::volume(track.blocks, &first, &mut read) {
                 Ok(Some(volume)) if volume.bootable && volume.trailer.is_some() => {
@@ -1016,6 +1018,47 @@ fn split_byte(bytes: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pippin_hfs_reads_require_an_apple_descriptor_and_propagate_host_faults() {
+        let probe = |first: &Block| {
+            identify_tracks(
+                [ProbeTrack {
+                    number: 1,
+                    blocks: 8,
+                }],
+                |_, lba| match lba {
+                    0 => Ok(*first),
+                    1 => Ok([0; 2048]),
+                    _ => Err(DiscError::new(ErrorKind::Io, format!("sector {lba}"))),
+                },
+            )
+        };
+        // The partition entry alone must not make a Saturn disc read the
+        // HFS boot blocks at sector 2.
+        let mut first = [0; 2048];
+        first[..16].copy_from_slice(b"SEGA SEGASATURN ");
+        first[512..514].copy_from_slice(b"PM");
+        for (at, value) in [(516, 1_u32), (520, 8), (524, 24)] {
+            first[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        first[560..569].copy_from_slice(b"Apple_HFS");
+        assert_eq!(
+            probe(&first).unwrap().identification,
+            DiscIdentification::Identified(DiscFamily::Saturn)
+        );
+
+        first[..16].fill(0);
+        first[..8].copy_from_slice(b"ER\x02\0\0\0\0\x20");
+        let fault = probe(&first).unwrap_err();
+        assert_eq!(fault.kind(), ErrorKind::Io);
+        assert_eq!(fault.detail(), "sector 2");
+        first[512] = 0;
+        assert_eq!(
+            probe(&first).unwrap().identification,
+            DiscIdentification::Unidentified
+        );
+    }
 
     /// A synthetic ID block with the fields the 32X CD rules read.
     fn sega_id(volume: &str, designation: &str, date: &str, code: &str) -> Block {
