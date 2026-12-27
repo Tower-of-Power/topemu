@@ -25,6 +25,7 @@
 //! ```text
 //! 00000000..00FFFFFF RW two x16 SDRAM devices, four byte enables
 //! 08010000/08030000  RW PPU layers, local RAM and TV timing
+//! 08050000           RW SPU voices, 16-deep FIFO and audio DMA
 //! 08070000/08090000  RW MIU and buffer control
 //! 080A0000           RW peripheral interrupt controller
 //! 08160000..08165FFF RW timers 0..5      08170000 RW watchdog
@@ -43,9 +44,10 @@
 //! 2. A grant holds ownership through all extra wait edges. Complete
 //!    one word on the following eligible AHB edge, merging only selected
 //!    lanes. Reject holes, undersized sockets and ROM writes before any
-//!    effect. TV wins a fresh tie (official \[2] p. 58). During picture
-//!    transfers rotate DMA, PPU and CPU in that provisional order. Retain
-//!    the initial DMA preference for an isolated DMA/CPU tie \[4].
+//!    effect. TV wins a fresh tie (official \[2] p. 58). When picture or
+//!    audio transfers are active, rotate DMA, PPU, SPU and CPU in that
+//!    provisional order. Retain the initial DMA preference for an isolated
+//!    DMA/CPU tie \[4].
 //! 3. Admit pin changes before a tick. Advance clocks and device levels,
 //!    complete granted transfers and sample IRQ at an instruction boundary.
 //!    A CPU reset cancels CPU ownership. System reset also clears pending
@@ -57,6 +59,11 @@
 //!    producer cannot commit a held store. DMA can also address the two
 //!    on-chip palettes, using the CPU lane masks (provisional Q2/Q6).
 //!    See [`top_spg290::video::layers`] for the pixel and latch rules.
+//! 6. SPU voice and audio DMA reads use the same SDRAM grants via
+//!    [`top_spg290::audio::SpuRequest`]. An exact integer box resampler
+//!    integrates the held stereo SPU output over half-open intervals of
+//!    [`AUDIO_PERIOD`] grid ticks (48 kHz canonical stereo pairs) so
+//!    arbitrary simulation cuts and checkpoints produce identical samples.
 //!
 //! # Known unknowns
 //!
@@ -83,8 +90,15 @@
 #![deny(clippy::float_arithmetic)]
 
 use top_score7::{Boundary, Bus, Kind, Reply, Request, Score7};
+use top_spg290::audio::SpuRequest;
 use top_spg290::video::{PPU, PpuRequest, VideoEvent};
-use top_spg290::{Edges, Reset, Spg290};
+use top_spg290::{Edges, Reset, Spg290, TICKS_PER_SECOND};
+
+/// Canonical host audio output rate in Hz (`plan.md` §3).
+pub const AUDIO_RATE_HZ: u64 = 48_000;
+/// Exact grid ticks per canonical 48 kHz stereo pair (`2_646_000`).
+pub const AUDIO_PERIOD: u64 = TICKS_PER_SECOND / AUDIO_RATE_HZ;
+const _: () = assert!(TICKS_PER_SECOND % AUDIO_RATE_HZ == 0);
 
 #[cfg(test)]
 mod tests;
@@ -146,6 +160,7 @@ pub enum Master {
     Cpu,
     Dma,
     Ppu,
+    Spu,
     Tv,
 }
 
@@ -162,6 +177,45 @@ pub struct Event {
     pub boundary: Option<Boundary>,
     pub reset: Reset,
     pub video: Option<VideoEvent>,
+    pub audio: Option<(u64, [i16; 2])>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct StereoResampler {
+    index: u64,
+    at: u64,
+    sum: [i64; 2],
+    held: [i16; 2],
+}
+
+impl StereoResampler {
+    const fn deadline(self) -> u64 {
+        self.index.saturating_add(1).saturating_mul(AUDIO_PERIOD)
+    }
+
+    fn hold(&mut self, pair: [i16; 2]) {
+        self.held = pair;
+    }
+
+    fn advance(&mut self, to: u64) {
+        let delta = i64::try_from(to.saturating_sub(self.at)).unwrap_or(0);
+        self.sum[0] += i64::from(self.held[0]) * delta;
+        self.sum[1] += i64::from(self.held[1]) * delta;
+        self.at = to;
+    }
+
+    fn close(&mut self) -> (u64, [i16; 2]) {
+        debug_assert_eq!(self.at, self.deadline());
+        let period = i64::try_from(AUDIO_PERIOD).unwrap_or(1);
+        let sample = self.sum.map(|area| {
+            let mean = area / period;
+            i16::try_from(mean).unwrap_or(if mean < 0 { i16::MIN } else { i16::MAX })
+        });
+        let index = self.index;
+        self.index += 1;
+        self.sum = [0; 2];
+        (index, sample)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,6 +224,7 @@ struct Grant {
     request: Request,
     waits: u8,
     picture: Option<PpuRequest>,
+    audio: Option<SpuRequest>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -183,7 +238,8 @@ struct Arbiter {
 impl Arbiter {
     fn arbitrate(&mut self, soc: &Spg290, cpu: Option<Request>) {
         let picture = soc.ppu_request();
-        let video = |address, data: Option<u32>| Request {
+        let audio = soc.spu_request();
+        let read_or_write = |address, data: Option<u32>| Request {
             address,
             kind: if data.is_some() {
                 Kind::Store
@@ -194,23 +250,28 @@ impl Arbiter {
             data: data.unwrap_or_default(),
         };
         let (master, request) = if let Some(address) = soc.tv_request() {
-            (Master::Tv, video(address, None))
+            (Master::Tv, read_or_write(address, None))
         } else {
             let candidates = [
                 self.queued.map(|req| (Master::Dma, req)),
-                picture.map(|req| (Master::Ppu, video(req.address, req.data))),
+                picture.map(|req| (Master::Ppu, read_or_write(req.address, req.data))),
+                audio.map(|req| (Master::Spu, read_or_write(req.address, None))),
                 cpu.map(|req| (Master::Cpu, req)),
             ];
-            let first = if picture.is_some() { self.next } else { 0 };
+            let first = if picture.is_some() || audio.is_some() {
+                self.next
+            } else {
+                0
+            };
             let Some((index, grant)) =
-                (first..first + 3).find_map(|i| candidates[i % 3].map(|grant| (i, grant)))
+                (first..first + 4).find_map(|i| candidates[i % 4].map(|grant| (i, grant)))
             else {
                 return;
             };
             if grant.0 == Master::Dma {
                 self.queued = None;
             }
-            self.next = (index + 1) % 3;
+            self.next = (index + 1) % 4;
             grant
         };
         self.held = Some(Grant {
@@ -218,6 +279,7 @@ impl Arbiter {
             request,
             waits: self.extra_waits,
             picture: if master == Master::Ppu { picture } else { None },
+            audio: if master == Master::Spu { audio } else { None },
         });
     }
 
@@ -230,6 +292,13 @@ impl Arbiter {
             }
             soc.ppu_request()?;
         }
+        if let Some(audio) = grant.audio {
+            if !soc.spu_owns(audio) {
+                self.held = None;
+                return None;
+            }
+            soc.spu_request()?;
+        }
         if grant.request.physical() < 0x0100_0000 && !soc.memory_enabled() {
             return None;
         }
@@ -241,9 +310,11 @@ impl Arbiter {
             master,
             request,
             picture,
+            audio,
             ..
         } = self.held.take()?;
-        let reply = if master == Master::Ppu && request.address >= 0x0100_0000 {
+        let reply = if matches!(master, Master::Ppu | Master::Spu) && request.address >= 0x0100_0000
+        {
             Reply::Error
         } else {
             memory.respond(soc, request)
@@ -254,6 +325,8 @@ impl Arbiter {
         };
         if let Some(picture) = picture {
             soc.ppu_reply(picture, word);
+        } else if let Some(audio) = audio {
+            soc.spu_reply(audio, word);
         } else if master == Master::Tv {
             soc.tv_reply(request.address, word);
         }
@@ -289,12 +362,20 @@ pub struct HyperScan {
     cpu: Score7,
     pub soc: Spg290,
     arbiter: Arbiter,
+    now: u64,
+    audio: StereoResampler,
 }
 
 impl HyperScan {
     #[must_use]
     pub fn cpu(&self) -> &Score7 {
         &self.cpu
+    }
+
+    /// Elapsed grid ticks since construction.
+    #[must_use]
+    pub const fn now(&self) -> u64 {
+        self.now
     }
 
     /// The new delay applies only to subsequent grants.
@@ -316,19 +397,43 @@ impl HyperScan {
         true
     }
 
-    /// Discard the result only when no trace or DMA response is required.
+    /// Discard the result only when no trace, audio sample, or DMA response is required.
     #[must_use]
     pub fn tick(&mut self, memory: &mut Memory<'_>) -> Event {
+        self.audio.hold(self.soc.audio_output());
         let edges = self.soc.tick();
-        self.service(memory, edges)
+        self.now += 1;
+        self.finish(memory, edges)
     }
 
-    /// Run to the next clock edge or caller cut, whichever comes first.
-    /// Report ticks consumed so the caller can retain the remaining budget.
+    /// Run to the next clock edge, canonical 48 kHz audio boundary, or caller
+    /// cut, whichever comes first. Report ticks consumed so the caller can
+    /// retain the remaining budget.
     #[must_use]
     pub fn advance(&mut self, memory: &mut Memory<'_>, limit: u64) -> (u64, Event) {
-        let (elapsed, edges) = self.soc.advance(limit);
-        (elapsed, self.service(memory, edges))
+        if limit == 0 {
+            return (0, Event::default());
+        }
+        self.audio.hold(self.soc.audio_output());
+        let deadline = self.audio.deadline();
+        let budget = limit.min(deadline.saturating_sub(self.now));
+        let (elapsed, edges) = self.soc.advance(budget);
+        self.now += elapsed;
+        (elapsed, self.finish(memory, edges))
+    }
+
+    fn finish(&mut self, memory: &mut Memory<'_>, edges: Edges) -> Event {
+        let deadline = self.audio.deadline();
+        self.audio.advance(self.now);
+        let audio = if self.now == deadline {
+            Some(self.audio.close())
+        } else {
+            None
+        };
+        let mut event = self.service(memory, edges);
+        event.audio = audio;
+        self.audio.hold(self.soc.audio_output());
+        event
     }
 
     fn service(&mut self, memory: &mut Memory<'_>, edges: Edges) -> Event {
