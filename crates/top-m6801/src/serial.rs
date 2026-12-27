@@ -11,6 +11,7 @@ const RX: u8 = 8;
 const TX_IRQ: u8 = 4;
 const TX: u8 = 2;
 const WAKE: u8 = 1;
+const CLOCK_SELECT: u8 = 0x0c;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Serial {
@@ -180,7 +181,7 @@ impl Serial {
     }
 
     pub fn outputs(&self, mut port: u8) -> u8 {
-        if self.mode & 12 == 8 {
+        if self.mode & CLOCK_SELECT == 8 {
             port = (port & !4) | (self.phase & 4);
         }
         if self.status & TX != 0 {
@@ -261,10 +262,10 @@ impl Serial {
         }
     }
 
-    fn tick(&mut self, part: Variant, port: u8) {
-        let biphase = self.mode & 12 == 0;
+    fn tick(&mut self, part: Variant, pins: u8) {
+        let biphase = self.mode & CLOCK_SELECT == 0;
         if self.status & RX != 0 {
-            self.sample(part, port & 8 != 0, biphase);
+            self.sample(part, pins & 8 != 0, biphase);
         }
         if self.status & TX != 0 {
             if self.phase == 0 {
@@ -276,23 +277,24 @@ impl Serial {
     }
 
     /// P22 can present a complete pulse between two falling E edges.
-    pub fn external(&mut self, part: Variant, port: u8) {
-        let clock = port & 4 != 0;
-        if self.mode & 12 == 12 && clock && !self.clock_in {
+    pub fn external(&mut self, part: Variant, pins: u8) {
+        let clock = pins & 4 != 0;
+        if self.mode & CLOCK_SELECT == CLOCK_SELECT && clock && !self.clock_in {
             self.phase = (self.phase + 1) & 7;
-            self.tick(part, port);
+            self.tick(part, pins);
         }
         self.clock_in = clock;
     }
 
-    pub fn internal(&mut self, part: Variant, port: u8, count: u16) {
-        if self.mode & 12 == 12 || (self.mode & 12 == 0 && part == Variant::Hd6801V0P) {
+    pub fn internal(&mut self, part: Variant, pins: u8, count: u16) {
+        let clock = self.mode & CLOCK_SELECT;
+        if clock == CLOCK_SELECT || (clock == 0 && part == Variant::Hd6801V0P) {
             return;
         }
         let spacing = self.divider() / 8;
         if count % spacing == 0 {
             self.phase = (count / spacing).to_le_bytes()[0] & 7;
-            self.tick(part, port);
+            self.tick(part, pins);
         }
     }
 }

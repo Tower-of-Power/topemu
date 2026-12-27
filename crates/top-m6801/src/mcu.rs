@@ -268,7 +268,7 @@ impl M6801 {
                 }
                 0x14 => self.ram_control = data & 0xc0,
                 0x15..=0x1f if self.part == Variant::Mc6801U4 => {
-                    self.timer.write(self.part, address, data)
+                    self.timer.write(self.part, address, data);
                 }
                 _ => {}
             },
