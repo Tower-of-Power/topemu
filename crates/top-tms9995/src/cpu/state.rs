@@ -222,9 +222,13 @@ impl Tms9995 {
         let fetched = self.prefetched.is_some();
         let next = match self.run {
             Run::Reset => return !fetched,
-            Run::Start(irq) => return fetched || irq == Some(Interrupt::Reset),
+            Run::Start(irq) => return fetched == (irq != Some(Interrupt::Reset)),
             Run::Idle => return fetched && self.instruction.op == Op::Idle,
-            Run::Delay(1..=27, next) => next,
+            Run::Delay(1..=27, next @ Next::Fetch(_))
+            | Run::Delay(1..=8, next @ Next::Vector(_))
+            | Run::Delay(1, next @ (Next::Address(..) | Next::Increment(..) | Next::Nested(_))) => {
+                next
+            }
             Run::End | Run::Delay(_, _) => return false,
             Run::Transfer(transfer, next) => {
                 if !valid_transfer(transfer, next) {
@@ -350,6 +354,40 @@ impl Stateful for Tms9995 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_prefetch_on_reset_and_transfer_continuations_in_compute_clocks() {
+        let config = Config::default();
+        let mut cpu = Tms9995::power_on(config);
+        cpu.run = Run::Start(Some(Interrupt::Reset));
+        assert_eq!(Tms9995::validate(&cpu.scalars(), &config), Ok(()));
+        cpu.prefetched = Some(0x0340);
+        assert_eq!(
+            Tms9995::validate(&cpu.scalars(), &config),
+            Err(StateError::InvalidScalar)
+        );
+        cpu.prefetched = None;
+        for (opcode, next) in [
+            (0x0340, Next::Control),
+            (0x0200, Next::Prefetched(Writeback::None)),
+            (
+                0x3000,
+                Next::Bit(Field {
+                    bit: 0,
+                    index: 0,
+                    data: 0,
+                    address: 0,
+                }),
+            ),
+        ] {
+            cpu.instruction = Instruction::new(opcode);
+            cpu.run = Run::Delay(1, next);
+            assert_eq!(
+                Tms9995::validate(&cpu.scalars(), &config),
+                Err(StateError::InvalidScalar)
+            );
+        }
+    }
 
     #[test]
     fn rejects_invalid_tags_padding_timer_and_execution_phase() {

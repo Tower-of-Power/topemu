@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Chip integration using synthetic code and a test-only CLKOUT driver.
 //! The VDP fixtures leave ample service time and avoid the frame race.
-//! No assertion depends on Z80 timing being correct for a 9995 (U-5829).
+//! No assertion depends on the provisional 9995 sampling edge (U-5829).
 
 use alloc::vec;
 use top_psg::Psg;

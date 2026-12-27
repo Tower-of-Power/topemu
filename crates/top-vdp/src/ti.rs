@@ -90,9 +90,12 @@
 //! to release in `PortTiming`. The access tick is release. Express the fitted
 //! boundaries relative to select by subtracting 18 q from each age above
 //! the last service, and adding 18 q to each delay until a future service.
-//! Convert back with the actual select width. A read sampling before release
-//! adds that lead to the age required to see new data. The raster itself
-//! never moves past the access. This translation is a model assumption for
+//! Convert back with the actual select width, counting the interval from
+//! sample to release once. A read cannot see a service after its sample.
+//! For a sample earlier than select + 9 q this shortens the normal read
+//! window. A still pending slot before select + 20 q advances the address
+//! but returns the old buffer. The raster never moves past the access.
+//! This translation is a model assumption for
 //! the TMS9995 (U-5829, `docs/research/pyuta-jr/README.md:205–215,371–380`).
 //!
 //! * A data write loads the one-byte buffer at the access, so a data read right after it returns the written byte. \[4] §6 (`hw-measured` for the echo).
@@ -271,7 +274,9 @@ impl PortTiming {
     }
 
     const fn read_age(self, reference: u64) -> u64 {
-        (reference + self.width() + self.sample_to_release as u64).saturating_sub(18)
+        // Clamp at the sample before converting to an age at release.
+        (reference + self.select_to_sample as u64).saturating_sub(18)
+            + self.sample_to_release as u64
     }
 }
 
@@ -625,8 +630,7 @@ impl TiVdp {
     // A shorter select can put several forthcoming dots in the overlap
     // window. Inspect the slot grid without consuming any of those dots.
     fn imminent_read(&self, tick: u64, ready: u64) -> bool {
-        let port = self.config.port;
-        let window = 20_u64.saturating_sub(port.width() + u64::from(port.sample_to_release));
+        let window = self.config.port.delay(20);
         let (mut next, mut line, mut dot) = self.next_dot();
         while self.config.cmp_quarters(next - tick, window).is_lt() {
             if next >= ready && self.is_cpu_slot(line, dot) {
@@ -668,8 +672,13 @@ impl TiVdp {
                 .cmp_quarters(tick - last.tick, self.config.port.read_age(9))
                 .is_lt()
         {
-            let lag = self.config.port.width() + u64::from(self.config.port.sample_to_release);
-            if lag >= 20 && self.config.cmp_quarters(tick - last.tick, lag - 20).is_le() {
+            let width = self.config.port.width();
+            if width >= 20
+                && self
+                    .config
+                    .cmp_quarters(tick - last.tick, width - 20)
+                    .is_le()
+            {
                 return Ok(last.buffer);
             }
             last.address = next_address(last.address);

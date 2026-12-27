@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The Exact table and host operations at an exclusive kernel cut.
 
+use alloc::vec::Vec;
 use core::num::NonZeroU64;
 use top_bus::{
     Event, Observer,
-    av::{Field, FieldWriter, FrameSink},
+    av::{Field, FieldWriter, FrameSink, Retain},
 };
 use top_core::{
-    Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunOutcome,
-    System, TableKind,
+    Composition, Exec, Execution, Inspect, MachineOwner, Resource, ResourceTable, Rewind,
+    RuleMatch, RunFault, RunOutcome, System, TableKind,
+    run::{Pass, StopPlan, StopWorkspace, run_stoppable},
 };
 use top_state::{
     Scratch, Slot, StateError, Synced,
@@ -64,6 +66,13 @@ impl Machine {
             }
             if self.next_clock == at {
                 self.clock(exec);
+                // An instruction probe can lower the exclusive cut to this
+                // tick after video and audio have already reached it. Replay
+                // the prefix from the checkpoint, never integrate backwards.
+                if at >= exec.target() {
+                    exec.verify_cut(at);
+                    return;
+                }
             }
         }
         // The PSG API includes the final tick, while a published cut excludes it.
@@ -127,6 +136,43 @@ impl MachineOwner for Pyuta {
     type Key = owner::Key;
 }
 
+struct Stops<'a, S>(&'a mut S);
+
+impl<O, R, S> StopPlan<Pyuta, O, R> for Stops<'_, S>
+where
+    O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    S: Retain,
+{
+    type OutputMark = S::Mark;
+
+    fn mark_output(&mut self) -> S::Mark {
+        self.0.mark()
+    }
+
+    fn rewind_output(&mut self, mark: &S::Mark) {
+        self.0.resume(*mark);
+    }
+
+    fn execute(
+        &mut self,
+        machine: &mut Machine,
+        run: &mut Execution<'_, Inspect<O>>,
+        _: Time,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        if run.pass() == Pass::Ties {
+            machine.advance(run, &mut ());
+        } else {
+            machine.advance(run, self.0);
+        }
+        Ok(())
+    }
+
+    fn equality_target(&self, _: &Machine, cut: Time) -> Option<Time> {
+        (cut.edge < MAX_CUT).then(|| Time::md(cut.edge + 1))
+    }
+}
+
 /// Operations available on a standalone Pyūta Jr. system.
 pub trait PyutaExt {
     /// Queue the whole batch atomically. Equal ticks keep insertion order.
@@ -144,6 +190,18 @@ pub trait PyutaExt {
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
+
+    /// Retain the output and machine state strictly before the stop cut.
+    fn run_pyuta_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        sink: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain;
 
     fn pyuta_field_target(&self) -> Option<FieldTarget>;
 
@@ -221,6 +279,27 @@ impl PyutaExt for System<Pyuta> {
             pass.commit(target);
         }
         RunOutcome::Reached(target)
+    }
+
+    fn run_pyuta_stoppable<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        sink: &mut S,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        run_stoppable(
+            self,
+            &owner::KEY,
+            inspect,
+            target,
+            workspace,
+            &mut Stops(sink),
+        )
     }
 
     fn pyuta_field_target(&self) -> Option<FieldTarget> {

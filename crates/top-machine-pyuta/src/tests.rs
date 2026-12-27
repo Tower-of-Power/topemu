@@ -2,16 +2,18 @@
 //! Authored big-endian programs. Firmware metadata is a fixture supplied
 //! at the content boundary. No retail image or file name is involved.
 
-extern crate alloc;
-
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;
 use top_audio::grid_tick;
 use top_bus::{
-    CycleKind, RecordPhase,
-    av::{FieldWriter, FrameSink, PcmBatch, PixelCode, SourceId, SourceLine, SourceSpan, Span},
+    Apply, CycleKind, Event, Observer, ProbeEvent, RecordPhase,
+    av::{
+        FieldWriter, FrameSink, PcmBatch, PixelCode, Retain, SourceId, SourceLine, SourceSpan, Span,
+    },
 };
-use top_core::{Play, RunOutcome, System};
+use top_core::{
+    Flow, Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind, run::StopWorkspace,
+};
 use top_state::{StateHash, Stateful, file::Directory};
 use top_time::Time;
 use top_vdp::ti::{ACTIVE_LINES, PICTURE_DOTS};
@@ -103,6 +105,94 @@ impl FrameSink for Output {
         self.pcm
             .extend((batch.first..).zip(batch.frames.iter().copied()));
     }
+}
+
+impl Retain for Output {
+    type Mark = (usize, usize);
+
+    fn mark(&self) -> Self::Mark {
+        (self.pixels.len(), self.pcm.len())
+    }
+
+    fn resume(&mut self, (pixels, pcm): Self::Mark) {
+        self.pixels.truncate(pixels);
+        self.pcm.truncate(pcm);
+    }
+}
+
+struct BreakAtEntry;
+
+impl Observer for BreakAtEntry {
+    type Reason = Vec<RuleMatch<()>>;
+    const ENABLED: bool = true;
+    const BUS_STREAMS: bool = false;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        if matches!(event, ProbeEvent::Insn { pc: 0x0200, .. }) {
+            Flow::Stop(vec![RuleMatch {
+                rule_id: 1,
+                reason: (),
+            }])
+        } else {
+            Flow::Continue
+        }
+    }
+}
+
+impl Rewind for BreakAtEntry {
+    type Mark = ();
+    fn mark(&mut self) {}
+    fn rewind(&mut self, (): &()) {}
+}
+
+#[test]
+fn breakpoint_replays_only_the_exclusive_prefix_and_resumes_without_duplicate_output() {
+    let words = program();
+    let mut system = boot(&words, None);
+    let mut reference = boot(&words, None);
+    let mut output = Output::default();
+    let mut expected = Output::default();
+    let mut inspect = Inspect::trace(BreakAtEntry, TableKind::Exact);
+    inspect.stopping = true;
+    let mut recovery = system.slot();
+    let mut equality = system.slot();
+    let mut run_to_end =
+        |system: &mut System<Pyuta>, inspect: &mut Inspect<BreakAtEntry>, output: &mut Output| {
+            system.run_pyuta_stoppable(
+                inspect,
+                Time::md(50_000),
+                StopWorkspace {
+                    recovery: &mut recovery,
+                    equality: &mut equality,
+                    receipts: None,
+                },
+                output,
+            )
+        };
+    let RunOutcome::Stopped { cut, stops } = run_to_end(&mut system, &mut inspect, &mut output)
+    else {
+        panic!("missing instruction stop");
+    };
+    assert_eq!(cut, Time::md(19 * CPU_TICKS));
+    assert_eq!(system.cut(), cut);
+    assert_eq!(stops.len(), 1);
+    let m = system.machine();
+    Machine::validate_cut(&m.scalars(), m.config(), cut).unwrap();
+    capture(&mut reference, cut.edge, &mut expected);
+    assert_eq!(output, expected);
+    assert_eq!(hash(&mut system), hash(&mut reference));
+
+    inspect.resume.replace(&stops);
+    assert_eq!(
+        run_to_end(&mut system, &mut inspect, &mut output),
+        RunOutcome::Reached(Time::md(50_000))
+    );
+    capture(&mut reference, 50_000, &mut expected);
+    assert_eq!(output, expected);
+    assert_eq!(hash(&mut system), hash(&mut reference));
 }
 
 #[test]

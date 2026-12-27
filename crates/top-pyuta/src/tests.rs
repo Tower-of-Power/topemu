@@ -57,6 +57,8 @@ fn ntsc_grid_stays_integral_across_fields() {
     );
     assert_eq!((LINE_TICKS, FIELD_TICKS), (10_260, 2_688_120));
     assert_eq!(VIDEO.part, ti::TiPart::Tms9918a);
+    assert_eq!(VIDEO.port.select_to_sample, 8);
+    assert_eq!(VIDEO.port.sample_to_release, 0);
     assert_eq!(SOUND.variant, Variant::Sn76489A);
     let mut tick = 0;
     for field in 1..=100_000 {

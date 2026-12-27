@@ -253,6 +253,12 @@ pub(crate) fn valid(
     data: u8,
 ) -> bool {
     let last = clock - CPU_TICKS;
+    if last == 0 {
+        return cpu == &Tms9995::power_on(crate::CPU)
+            && *record == Transaction::default()
+            && release == 0
+            && data == 0;
+    }
     if cpu.automatic_wait() || release > last + 32 * PSG_TICKS {
         return false;
     }
@@ -284,5 +290,29 @@ pub(crate) fn valid(
             let mut expected = grant(access, effect - CPU_TICKS);
             expected.apply_effect(expected.req().data, status) && expected == *record
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_tms9995::Reply;
+
+    #[test]
+    fn no_data_or_reset_vector_grant_before_first_clock() {
+        let mut cpu = Tms9995::power_on(crate::CPU);
+        assert!(valid(&cpu, CPU_TICKS, &Transaction::default(), 0, 0));
+        assert!(!valid(&cpu, CPU_TICKS, &Transaction::default(), 0, 1));
+        let boundary = cpu.clock(Lines::default(), |cycle| {
+            assert_eq!(cycle, Cycle::Release);
+            Reply {
+                ready: false,
+                data: 0,
+            }
+        });
+        assert_eq!(boundary, None);
+        let (access, _) = cpu.next_transfer().unwrap();
+        assert!(!valid(&cpu, CPU_TICKS, &grant(access, 0), 0, 0));
+        assert!(valid(&cpu, 2 * CPU_TICKS, &grant(access, CPU_TICKS), 0, 0));
     }
 }

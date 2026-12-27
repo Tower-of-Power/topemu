@@ -58,6 +58,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
 mod bus;
 mod input;
 mod output;
@@ -80,22 +82,15 @@ pub use top_tms9995::Width;
 use top_audio::PsgMixer;
 use top_bus::Transaction;
 use top_psg::Psg;
-use top_pyuta::SOUND;
+use top_pyuta::{SOUND, VIDEO};
 use top_tms9995::{Config, Tms9995};
-use top_vdp::ti::{self, PortTiming, TiVdp};
+use top_vdp::ti::TiVdp;
 
 pub const BEHAVIOUR_EPOCH: u16 = 1;
 pub const MACHINE_TAG: [u8; 4] = *b"PYJR";
 const CPU: Config = Config {
     through_revision_b: false,
     overflow_interrupt: false,
-};
-const VIDEO: ti::Config = ti::Config {
-    port: PortTiming {
-        select_to_sample: 8,
-        sample_to_release: 0,
-    },
-    ..top_pyuta::VIDEO
 };
 const VIDEO_PATH: [u8; 4] = [2, 0, 0, 0];
 const MAX_CUT: u64 = u64::MAX - 2 * FIELD_TICKS;
