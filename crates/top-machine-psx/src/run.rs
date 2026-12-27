@@ -20,7 +20,7 @@ use top_state::{
 use top_time::{DomainId, Time};
 
 use crate::{
-    debug::{CPU, CdEvent, Register, Space, Stops},
+    debug::{CPU, CdEvent, Register, Sinks, Space, Stops},
     machine::{BuildError, Halt, Machine},
     output,
     state::Scalars,
@@ -90,14 +90,15 @@ pub(crate) fn execute<X: Exec>(
     machine: &mut Machine,
     exec: &mut Execution<'_, X>,
     sink: &mut impl FrameSink,
-    cd: Option<fn(&mut X::Obs, &CdEvent)>,
+    sinks: &Sinks<X::Obs>,
 ) -> Result<(), (Time, MediaFault)> {
+    let cd = sinks.cd;
     machine.board.cd_events = cd.filter(|_| X::OBSERVED).map(|_| Vec::new());
     machine.board.picture.wanted = sink.wants_pixels();
     let mut result = Ok(());
     // A stop inside a step brings the target nearer.
     while machine.board.edge() < exec.target() {
-        match machine.observed_part(exec) {
+        match machine.observed_part(exec, sinks) {
             Ok(false) => {}
             Ok(true) => break,
             Err(Halt::Media(fault)) => {
@@ -152,7 +153,16 @@ impl Composition for Psx {
         _: u64,
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
-        execute(machine, exec, &mut (), None).map_err(|(cut, fault)| (cut, RunFault::Media(fault)))
+        execute(
+            machine,
+            exec,
+            &mut (),
+            &Sinks {
+                cd: None,
+                tty: None,
+            },
+        )
+        .map_err(|(cut, fault)| (cut, RunFault::Media(fault)))
     }
 
     fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
@@ -270,6 +280,21 @@ pub trait PsxExt {
         cd: Option<fn(&mut X::Obs, &CdEvent)>,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
+        X::Obs: Rewind,
+    {
+        self.run_psx_with_sinks(exec, target, recovery, output, &Sinks { cd, tty: None })
+    }
+
+    /// As [`Self::run_psx_with_output_observed`], with selectable observation sinks.
+    fn run_psx_with_sinks<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        sinks: &Sinks<X::Obs>,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
         X::Obs: Rewind;
 
     /// The same, to an earlier stop that the observer asks for if there is one
@@ -296,6 +321,28 @@ pub trait PsxExt {
         workspace: StopWorkspace<'_, Machine>,
         output: &mut S,
         cd: Option<fn(&mut O, &CdEvent)>,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        S: Retain,
+    {
+        self.run_psx_stoppable_with_sinks(
+            inspect,
+            target,
+            workspace,
+            output,
+            &Sinks { cd, tty: None },
+        )
+    }
+
+    /// As [`Self::run_psx_stoppable_observed`], with selectable observation sinks.
+    fn run_psx_stoppable_with_sinks<O, R, S>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        workspace: StopWorkspace<'_, Machine>,
+        output: &mut S,
+        sinks: &Sinks<O>,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -441,13 +488,13 @@ impl PsxExt for System<Psx> {
             .admit(|machine| Ok(machine.move_lid(action)))
     }
 
-    fn run_psx_with_output_observed<X: Exec>(
+    fn run_psx_with_sinks<X: Exec>(
         &mut self,
         exec: &mut X,
         target: Time,
         recovery: &mut Slot<Machine>,
         output: &mut impl FrameSink,
-        cd: Option<fn(&mut X::Obs, &CdEvent)>,
+        sinks: &Sinks<X::Obs>,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind,
@@ -475,7 +522,7 @@ impl PsxExt for System<Psx> {
         let mut access = self.access(&owner::KEY);
         let mut pass = access.begin_pass();
         let mut run = Execution::new_reference(exec, target, &TABLE);
-        match execute(pass.machine_mut(), &mut run, output, cd) {
+        match execute(pass.machine_mut(), &mut run, output, sinks) {
             Ok(()) => {
                 pass.commit(target);
                 RunOutcome::Reached(target)
@@ -488,13 +535,13 @@ impl PsxExt for System<Psx> {
         }
     }
 
-    fn run_psx_stoppable_observed<O, R, S>(
+    fn run_psx_stoppable_with_sinks<O, R, S>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
         workspace: StopWorkspace<'_, Machine>,
         output: &mut S,
-        cd: Option<fn(&mut O, &CdEvent)>,
+        sinks: &Sinks<O>,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -513,7 +560,10 @@ impl PsxExt for System<Psx> {
                 equality: &mut *equality,
                 receipts: receipts.as_deref_mut(),
             };
-            let mut stops = Stops { sink: output, cd };
+            let mut stops = Stops {
+                sink: output,
+                sinks,
+            };
             match run_stoppable(self, &owner::KEY, inspect, goal, workspace, &mut stops) {
                 // The driver went back to the start. Everything before the
                 // frame that cannot be read is whole, so it runs again.

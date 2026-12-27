@@ -54,6 +54,11 @@
 //!    copies identify XA by project convention. A mismatch remains visible
 //!    as formless data, since a damaged copy is ambiguous \[6].
 //!
+//! 5. TTY output records raw requests at the firmware vectors, including
+//!    writes to descriptor 1. It leaves formatting and terminal processing
+//!    to the guest. Internal calls can bypass or nest vectors (U-4590).
+//!    High confidence for the documented interface \[3]\[7].
+//!
 //! # References
 //!
 //! 1. `psx-spx`, "CPU Specifications", "Interrupts" and "Geometry
@@ -68,6 +73,7 @@
 //! 5. `top-psx-spu/src/lib.rs:26-68`, `spu.rs:410-450`, `voice.rs:55-68`.
 //! 6. `top-psx-cdc/src/controller.rs:421-479`, `drive.rs:506-555`,
 //!    `top-disc/src/mode2.rs:5-35` (Green Book II.4).
+//! 7. `top-machine-psx/src/debug/tty.rs:10-37`, firmware console ABI.
 
 use alloc::vec::Vec;
 
@@ -602,6 +608,25 @@ pub struct PsxTrace<T> {
 /// Firmware dispatch history.
 pub type PsxKernelTrace = PsxTrace<PsxKernelCall>;
 
+/// Maximum retained TTY calls. Each can carry up to 4096 bytes.
+pub const PSX_MAX_TTY_CALLS: usize = 1024;
+
+/// Bytes requested by one executed firmware call, before terminal processing.
+/// The vector and selector identify nested requests separately.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PsxTtyWrite {
+    pub at: Time,
+    pub pc: u32,
+    pub selector: u32,
+    /// Raw bytes, including embedded zeros in counted writes.
+    pub bytes: Vec<u8>,
+    /// The source left readable storage or exceeded the per-call limit.
+    pub truncated: bool,
+}
+
+/// Console history. Capacity and drop counts are in calls.
+pub type PsxTtyTrace = PsxTrace<PsxTtyWrite>;
+
 /// The actual envelope generator phase. A silent released voice remains
 /// in release until the next key on.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -868,6 +893,21 @@ pub trait PsxProbeExt: Probe {
     /// Borrow the live VRAM surface without reading a GPU port.
     fn psx_vram(&self) -> PsxVramView<'_>;
 
+    /// Firmware console requests, or `None` while disabled.
+    fn psx_tty_trace(&self) -> Option<PsxTtyTrace>;
+
+    /// Enable independently of kernel tracing or disable with `None`.
+    ///
+    /// # Errors
+    /// Returns `InvalidTarget` outside `1..=PSX_MAX_TTY_CALLS`.
+    fn set_psx_tty_trace(&mut self, capacity: Option<usize>) -> Result<(), DebugError>;
+
+    /// Discard retained output and start a fresh epoch.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` while disabled.
+    fn clear_psx_tty_trace(&mut self) -> Result<(), DebugError>;
+
     /// Retained kernel calls, or `None` while disabled.
     fn psx_kernel_trace(&self) -> Option<PsxKernelTrace>;
 
@@ -909,6 +949,10 @@ pub enum PsxCommand {
     CdTrace(Option<usize>),
     /// Discard retained controller events.
     ClearCdTrace,
+    /// Start or disable firmware text capture.
+    TtyTrace(Option<usize>),
+    /// Discard retained console requests.
+    ClearTtyTrace,
 }
 
 impl PsxCommand {
@@ -928,6 +972,8 @@ impl PsxCommand {
             Self::ClearKernelTrace => probe.clear_psx_kernel_trace(),
             Self::CdTrace(capacity) => probe.set_psx_cd_trace(capacity),
             Self::ClearCdTrace => probe.clear_psx_cd_trace(),
+            Self::TtyTrace(capacity) => probe.set_psx_tty_trace(capacity),
+            Self::ClearTtyTrace => probe.clear_psx_tty_trace(),
         }
     }
 }

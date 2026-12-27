@@ -39,6 +39,10 @@
 //! the whole part retained by the machine (crate note 12), and the observer
 //! rewinds them with that part on discovery and tie passes.
 //!
+//! Console requests use the same entry sample and fetch checks as kernel
+//! calls. The optional sink receives a bounded copy of the pre-step bytes
+//! after all ordinary events. See [`tty`] for the ABI and limits.
+//!
 //! # Stops
 //!
 //! A cut can fall inside a step, and the state then holds the end of the step
@@ -60,6 +64,16 @@ use crate::{
     machine::Halt,
     run::{execute, is_live},
 };
+
+pub mod tty;
+pub use tty::TtyWrite;
+
+/// Optional device and firmware observations outside the CPU probe stream.
+pub struct Sinks<O> {
+    pub cd: Option<fn(&mut O, &CdEvent)>,
+    /// Requires a register subscription at the firmware vectors.
+    pub tty: Option<fn(&mut O, TtyWrite)>,
+}
 
 pub use top_disc::mode2;
 pub use top_r3000::{Disassembly, Load, REGISTER_NAMES, Word as InstructionWord};
@@ -380,6 +394,7 @@ impl Machine {
     pub(crate) fn observed_part<X: Exec>(
         &mut self,
         run: &mut Execution<'_, X>,
+        sinks: &Sinks<X::Obs>,
     ) -> Result<bool, Halt> {
         if !X::OBSERVED || self.board.stopped > 0 {
             self.advance()?;
@@ -388,7 +403,7 @@ impl Machine {
         self.ready()?;
         let stop = self.probe_boundary(run);
         if !stop {
-            self.probed_instruction(run);
+            self.probed_instruction(run, sinks);
         }
         self.board.end_part();
         Ok(stop)
@@ -416,7 +431,7 @@ impl Machine {
         true
     }
 
-    fn probed_instruction<X: Exec>(&mut self, run: &mut Execution<'_, X>) {
+    fn probed_instruction<X: Exec>(&mut self, run: &mut Execution<'_, X>, sinks: &Sinks<X::Obs>) {
         let at = self.board.edge();
         let branch = (self.cpu.delay_slot() == Some(true))
             .then(|| self.instruction_word(self.cpu.pc().wrapping_sub(4)))
@@ -431,6 +446,10 @@ impl Machine {
                 let r = self.cpu.registers();
                 [r[4], r[5], r[6], r[7], r[31], r[9]]
             });
+        let tty = entry.and_then(|registers| {
+            let record = sinks.tty?;
+            TtyWrite::capture(&self.board, pc, registers).map(|write| (record, write))
+        });
         self.cpu.set_irq(self.board.cpu_line());
         let mut bus = Watched {
             board: &mut self.board,
@@ -488,6 +507,9 @@ impl Machine {
             for (addr, value) in ENTRY_REGISTERS.into_iter().zip(registers) {
                 report(addr, Size::Long, value, CycleKind::Fetch);
             }
+            if let Some((record, write)) = tty {
+                run.observe(|obs| record(obs, write));
+            }
         }
     }
 }
@@ -495,7 +517,7 @@ impl Machine {
 /// The board's part of the kernel's stoppable driver.
 pub(crate) struct Stops<'a, O, S> {
     pub(crate) sink: &'a mut S,
-    pub(crate) cd: Option<fn(&mut O, &CdEvent)>,
+    pub(crate) sinks: &'a Sinks<O>,
 }
 
 impl<O, R, S> StopPlan<Psx, O, R> for Stops<'_, O, S>
@@ -522,10 +544,10 @@ where
     ) -> Result<(), (Time, RunFault)> {
         if run.pass() == top_core::run::Pass::Ties {
             // Nothing of this pass stays, not even a disc that cannot be read.
-            let _ = execute(machine, run, &mut (), self.cd);
+            let _ = execute(machine, run, &mut (), self.sinks);
             return Ok(());
         }
-        execute(machine, run, self.sink, self.cd)
+        execute(machine, run, self.sink, self.sinks)
             .map_err(|(cut, fault)| (cut, RunFault::Media(fault)))
     }
 
