@@ -56,6 +56,14 @@ pub(crate) fn list_cpus(server: &mut Server, _: &Args) -> Result<Output> {
 pub(crate) fn registers(server: &mut Server, args: &Args) -> Result<Output> {
     let want = args.text("cpu").map(str::to_owned);
     let session = server.session()?;
+    if let Backend::Mame(reference) = &mut session.machine {
+        return reference.register(args).map(Output::from);
+    }
+    if args.has("register") {
+        return Err(ToolError::new(
+            "The register selector requires system mame.",
+        ));
+    }
     let (cpu, registers, pc) = session.probe(move |probe| {
         let cpu = catalog::find_cpu(probe, want.as_deref())?;
         let registers = probe.registers(cpu.source)?;
@@ -222,7 +230,9 @@ pub(crate) fn read_tool(server: &mut Server, args: &Args) -> Result<Output> {
     let memory = args.text("memory").map(str::to_owned);
     let session = server.session()?;
     let prefix = session.memory_prefix();
-    let (name, start, bytes) = if let Some(port) = regions(&mut session.machine, args)? {
+    let (name, start, bytes) = if let Backend::Mame(reference) = &mut session.machine {
+        reference.ram(args, &address, len)?
+    } else if let Some(port) = regions(&mut session.machine, args)? {
         let (region, start) = port.range(args, &prefix, &address, len, false)?;
         let bytes = port.read(region.id, start, len)?;
         (region.name, start, bytes)

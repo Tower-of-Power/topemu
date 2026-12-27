@@ -42,7 +42,8 @@ runs:
     - name: Provide the interpreter for the media-free MAME bootstrap test
       if: >-
         runner.os == 'Linux' && env.SELECT == 'blocking' &&
-        (env.SELECTION == 'all()' || contains(env.SELECTION, 'package(=top-mame-seat)'))
+        (env.SELECTION == 'all()' || contains(env.SELECTION, 'package(=top-mame-seat)') ||
+         contains(env.SELECTION, 'package(=top-mcp)'))
       shell: bash
       run: sudo apt-get install -qy --no-install-recommends lua5.4
 

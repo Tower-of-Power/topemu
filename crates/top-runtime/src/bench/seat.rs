@@ -12,7 +12,7 @@ use top_workbench::{
     Seat, SeatFault, SeatIdentity, SeatImage, SeatManifest, SeatSink, TurnBound, TurnOutcome,
 };
 
-use super::input::View;
+use super::{input::View, mame::Reference};
 use crate::{
     CommandError, Event, RuntimeSession,
     driver::{self, Opened, RETAIN, SaveRam},
@@ -24,8 +24,35 @@ use crate::{
     video::Picture,
 };
 
+/// Shared host observations go through `RuntimeSession`. Reference turns and
+/// event batches go straight to the MS01 Seat, including terminal faults.
+pub(super) enum Session {
+    Native(Box<dyn RuntimeSession>),
+    Mame(Box<Reference>),
+}
+
+impl std::ops::Deref for Session {
+    type Target = dyn RuntimeSession;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Native(session) => session.as_ref(),
+            Self::Mame(reference) => reference.as_ref(),
+        }
+    }
+}
+
+impl std::ops::DerefMut for Session {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Native(session) => session.as_mut(),
+            Self::Mame(reference) => reference.as_mut(),
+        }
+    }
+}
+
 pub(super) struct FieldSeat {
-    pub(super) session: Box<dyn RuntimeSession>,
+    pub(super) session: Session,
     identity: SeatIdentity,
     manifest: Option<SeatManifest>,
     /// The host's rows of the active-entry list.
@@ -88,22 +115,12 @@ impl FieldSeat {
                 law: unrecorded_law(&mut *session),
             },
         };
-        let mut seat = Self {
-            session,
-            identity,
-            manifest,
-            content,
-            journal: EffectJournal::default(),
-            field: 0,
-            saves,
-            media: media_files,
-            pce_dir: pce_save_dir,
-            codes: None,
-            native: None,
-            stop: None,
-            retired: false,
-            closed: false,
-        };
+        let mut seat = Self::new(Session::Native(session), identity);
+        seat.manifest = manifest;
+        seat.content = content;
+        seat.saves = saves;
+        seat.media = media_files;
+        seat.pce_dir = pce_save_dir;
         if seat.session.debugger_status().0 {
             let _ = seat.close(false);
             return Err(io::Error::new(
@@ -112,6 +129,30 @@ impl FieldSeat {
             ));
         }
         Ok((seat, refused))
+    }
+
+    pub(super) fn reference(reference: Reference) -> Self {
+        let identity = reference.session.identity();
+        Self::new(Session::Mame(Box::new(reference)), identity)
+    }
+
+    fn new(session: Session, identity: SeatIdentity) -> Self {
+        Self {
+            session,
+            identity,
+            manifest: None,
+            content: Vec::new(),
+            journal: EffectJournal::default(),
+            field: 0,
+            saves: Vec::new(),
+            media: None,
+            pce_dir: None,
+            codes: None,
+            native: None,
+            stop: None,
+            retired: false,
+            closed: false,
+        }
     }
 
     /// What the controls need to know about the machine at its present cut.
@@ -265,6 +306,9 @@ impl Seat for FieldSeat {
 
     /// The bench hands over one event at a time, so a refusal leaves none.
     fn admit(&mut self, events: &[HostEvent]) -> Result<(), EventError> {
+        if let Session::Mame(reference) = &mut self.session {
+            return reference.session.admit(events);
+        }
         for event in events {
             self.session.core().push_event(event.clone())?;
         }
@@ -373,6 +417,13 @@ impl Seat for FieldSeat {
         if self.retired {
             return fail("the machine is switched off");
         }
+        if let Session::Mame(reference) = &mut self.session {
+            let outcome = reference.session.turn(bound, out);
+            if outcome == TurnOutcome::Reached {
+                self.field = reference.session.cut().edge;
+            }
+            return outcome;
+        }
         if let Some(native) = self.session.presenter_session() {
             native.defer_video(self.codes.take());
         }
@@ -407,10 +458,16 @@ impl Seat for FieldSeat {
     }
 
     fn checkpoint(&mut self) -> Result<SeatImage, StateError> {
+        if let Session::Mame(reference) = &mut self.session {
+            return reference.session.checkpoint();
+        }
         session::checkpoint(&mut *self.session).map(SeatImage)
     }
 
     fn restore(&mut self, image: &SeatImage) -> Result<(), StateError> {
+        if let Session::Mame(reference) = &mut self.session {
+            return reference.session.restore(image);
+        }
         let result = self.load(&image.0).map_err(|error| match error {
             CommandError::State(error)
             | CommandError::Load(GuardError::Load(error) | GuardError::Backup(error)) => error,

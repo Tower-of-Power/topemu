@@ -137,7 +137,7 @@ const STEP: &[Param] = &[
     Param::new(
         "mode",
         Kind::Text,
-        "instruction, over, out, run_to, line or source. Defaults to instruction.",
+        "instruction, over, out, run_to, line or source. MAME accepts field only.",
     ),
     Param::new("address", Kind::Address, "Where run_to stops."),
     Param::new("count", Kind::Integer, "Steps to take. Defaults to 1.").or(&["steps"]),
@@ -208,14 +208,14 @@ const OPEN_PARAMS: &[Param] = &[
     Param::new(
         "path",
         Kind::Text,
-        "Local executable for native, otherwise a game file.",
+        "Trusted executable for native or mame, otherwise a game file.",
     )
     .or(&["rom"])
     .required(),
     Param::new(
         "system",
         Kind::Text,
-        "A console key, native for a trusted executable, or libretro for a trusted core.",
+        "A console key, native for TPB1, mame for a stock reference or libretro for a trusted core.",
     ),
     Param::new(
         "core",
@@ -237,6 +237,18 @@ const OPEN_PARAMS: &[Param] = &[
         Kind::Strings,
         "Native argument vector replacing the default [\"--topemu-bridge\"].",
     ),
+    Param::new("driver", Kind::Text, "MAME driver short name."),
+    Param::new("rompath", Kind::Text, "One absolute MAME ROM directory."),
+    Param::new(
+        "speakers",
+        Kind::Any,
+        "MAME left and right [{tag, channel}, {tag, channel}]. Repeat for mono.",
+    ),
+    Param::new(
+        "bindings",
+        Kind::Any,
+        "MAME digital fields [{port, button, tag, mask, token}]. Zero-based pad bits.",
+    ),
     Param::new("cwd", Kind::Text, "Native working directory."),
     Param::new(
         "env",
@@ -246,14 +258,14 @@ const OPEN_PARAMS: &[Param] = &[
     Param::new(
         "timeout_ms",
         Kind::Integer,
-        "Native per-request timeout in milliseconds (1..600000, default 30000).",
+        "Native or MAME per-request timeout in milliseconds (1..600000, default 30000).",
     ),
 ];
 
 pub(crate) const TOOLS: &[Tool] = &[
     tool(
         "session.open",
-        "Open a game alongside existing sessions. Native ports and in-process libretro cores run with the server's privileges.",
+        "Open a game alongside existing sessions. Native ports, MAME and in-process libretro cores run with the server's privileges.",
         OPEN_PARAMS,
         io_tools::open_session,
     ),
@@ -423,7 +435,14 @@ pub(crate) const TOOLS: &[Tool] = &[
     tool(
         "cpu.registers",
         "Registers of one processor. `changed` compares with the previous call.",
-        &[CPU],
+        &[
+            CPU,
+            Param::new(
+                "register",
+                Kind::Text,
+                "MAME only. Exact integer state name on device cpu.",
+            ),
+        ],
         inspect::registers,
     ),
     tool(

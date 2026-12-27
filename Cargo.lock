@@ -4703,6 +4703,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "top-host-api",
+ "top-mame-seat",
  "top-probe",
 ]
 
@@ -5196,6 +5197,7 @@ dependencies = [
  "top-host-api",
  "top-io",
  "top-libretro-host",
+ "top-mame-seat",
  "top-mmi-synth",
  "top-music",
  "top-probe",

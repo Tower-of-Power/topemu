@@ -1166,51 +1166,46 @@ impl Runtime {
         )
     }
 
+    /// Common mailboxes for a core thread and both kinds of bench seat.
+    fn channels(options: &mut RuntimeOptions) -> (Self, FrameReceiver, driver::Endpoints) {
+        let (commands, inbox) = mpsc::channel();
+        let (outbox, events) = events::channel();
+        let (video, frames) = video::frames_with_wake(options.frame_wake.take());
+        let status = Arc::new(Mutex::new(Status::default()));
+        let endpoints = driver::Endpoints {
+            inbox,
+            input: options.input.take(),
+            outbox,
+            video,
+            status: Arc::clone(&status),
+            playback: options.playback,
+            meganet_server: options.meganet_server.take(),
+            achievement_hook: options.achievement_hook.take(),
+            content: std::mem::take(&mut options.content),
+        };
+        let runtime = Self {
+            audio_monitor: AudioMonitor::detached(),
+            commands,
+            events,
+            status,
+            pause: None,
+            core: None,
+        };
+        (runtime, frames, endpoints)
+    }
+
     fn spawn_with_auxiliaries<S: RuntimeSession + 'static>(
         clock: impl Clock + Send + 'static,
         save_path: Option<driver::SavePath>,
         auxiliary: driver::AuxiliaryPaths,
-        options: RuntimeOptions,
+        mut options: RuntimeOptions,
         create: impl FnOnce(Option<&[u8]>, [Option<&[u8]>; 2]) -> io::Result<S> + Send + 'static,
     ) -> io::Result<(Self, FrameReceiver)> {
-        let RuntimeOptions {
-            input,
-            audio_device,
-            pcm_tap,
-            audio,
-            playback,
-            meganet_server,
-            frame_wake,
-            achievement_hook,
-            content,
-            bench,
-        } = options;
-        audio.validate()?;
-        let (commands, inbox) = mpsc::channel();
-        let (outbox, events) = events::channel();
-        let (video, frames) = video::frames_with_wake(frame_wake);
-        let status = Arc::new(Mutex::new(Status::default()));
-        let endpoints = driver::Endpoints {
-            inbox,
-            input,
-            outbox,
-            video,
-            status: Arc::clone(&status),
-            playback,
-            meganet_server,
-            achievement_hook,
-            content,
-        };
-        if let Some(place) = bench {
+        options.audio.validate()?;
+        let (mut runtime, frames, endpoints) = Self::channels(&mut options);
+        if let Some(place) = options.bench {
             let (bench, closed) = place.install((save_path, auxiliary), create, endpoints)?;
-            let runtime = Self {
-                audio_monitor: AudioMonitor::detached(),
-                commands,
-                events,
-                status,
-                pause: None,
-                core: Some(Host::Bench(bench, closed)),
-            };
+            runtime.core = Some(Host::Bench(bench, closed));
             return Ok((runtime, frames));
         }
         let (starting, ready) = mpsc::sync_channel(0);
@@ -1226,7 +1221,7 @@ impl Runtime {
                     (save_path, auxiliary),
                     create,
                     endpoints,
-                    (audio_device, audio, pcm_tap),
+                    (options.audio_device, options.audio, options.pcm_tap),
                     &starting,
                 )
             })?;
@@ -1243,17 +1238,10 @@ impl Runtime {
                 });
             }
         };
-        Ok((
-            Self {
-                audio_monitor,
-                commands,
-                events,
-                status,
-                pause,
-                core: Some(Host::Core(core)),
-            },
-            frames,
-        ))
+        runtime.core = Some(Host::Core(core));
+        runtime.pause = pause;
+        runtime.audio_monitor = audio_monitor;
+        Ok((runtime, frames))
     }
 
     /// Enqueue a command and wake the core thread. The tag is echoed in its
