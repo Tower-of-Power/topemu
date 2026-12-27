@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: MPL-2.0
+//! JSON-RPC driving the real process adapter and media-free MS01 peers.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::{CompareOpener, call, native};
+use crate::Server;
+
+fn launch(mode: &str) -> Value {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../top-mame-seat/tests");
+    let mono = json!({"tag":":mono","channel":0});
+    json!({
+        "name":"ref","system":"mame","path":dir.join("peer.py"),"rompath":dir,
+        "driver":mode,"timeout_ms":5000,"speakers":[mono,mono],
+        "bindings":[
+            {"port":0,"button":2,"tag":":SYSTEM","mask":1,"token":"COIN1"},
+            {"port":1,"button":8,"tag":":P2","mask":128,"token":"P2_BUTTON1"}
+        ]
+    })
+}
+
+fn server() -> Server {
+    Server::new(Box::new(CompareOpener)).with_native_ports()
+}
+
+fn open(mode: &str) -> Server {
+    let mut s = server();
+    let result = call(&mut s, "session.open", launch(mode)).unwrap();
+    assert_eq!(result["system"], "mame");
+    assert_eq!(result["canonical"], false);
+    assert_eq!(result["origin"]["frame"], 42);
+    assert_eq!(result["debugger"], false);
+    assert_eq!(result["screen"], ":screen");
+    s
+}
+
+#[test]
+fn explicit_trust_and_strict_schema_before_replacing_a_session() {
+    let mut s = Server::new(Box::new(CompareOpener));
+    assert!(call(&mut s, "session.open", launch("slow")).is_err());
+    let mut s = s.with_native_ports();
+    call(&mut s, "session.load_rom", json!({"path":"ng"})).unwrap();
+    let implicit = json!({"path":"ng","system":"mame"});
+    assert!(call(&mut s, "session.load_rom", implicit).is_err());
+    for (key, bad) in [
+        ("driver", json!("-help")),
+        ("rompath", json!(".")),
+        ("driver", Value::Null),
+        ("rompath", Value::Null),
+        ("path", json!("mame")),
+        ("timeout_ms", json!(0)),
+        ("timeout_ms", json!(600001)),
+        ("speakers", json!([])),
+        ("bindings", json!([{}])),
+        ("args", json!([])),
+        ("env", json!({})),
+        ("options", json!({})),
+        ("cwd", json!("/")),
+        ("bios", json!("other")),
+        ("base_dir", json!("other")),
+        ("core", json!("other")),
+        ("claim", json!("Hardcore")),
+        ("system", json!("native")),
+        ("system", json!("md")),
+    ] {
+        let mut args = launch("slow");
+        args["keep_open"] = false.into();
+        args[key] = bad;
+        assert!(call(&mut s, "session.open", args).is_err(), "{key}");
+    }
+    let mut args = launch("slow");
+    args["bindings"][1]["button"] = json!(256);
+    assert!(call(&mut s, "session.open", args).is_err());
+    assert!(call(&mut s, "session.open", launch("old")).is_err());
+    assert_eq!(
+        call(&mut s, "session.list", json!({})).unwrap()["active"],
+        "session-1"
+    );
+}
+
+#[test]
+fn compares_with_tpb1_and_a_console_and_restores_the_actual_best_cut() {
+    let mut s = open("slow");
+    call(&mut s, "session.open", native::launch("full")).unwrap();
+    call(
+        &mut s,
+        "session.open",
+        json!({"path":"ng","name":"console"}),
+    )
+    .unwrap();
+    let step = call(
+        &mut s,
+        "compare.step",
+        json!({
+            "a":"pc","b":"ref","frames":2,
+            "input_a":{"buttons":["coin"]},"input_b":{"buttons":["select"]}
+        }),
+    )
+    .unwrap();
+    assert_eq!(step["canonical"], false);
+    assert_eq!(step["b"]["frame"], 2);
+    let pair = json!({"a":"ref","b":"pc"});
+    let pixel = call(
+        &mut s,
+        "compare.pixel",
+        json!({"a":"ref","b":"pc","x":0,"y":0}),
+    )
+    .unwrap();
+    assert_eq!(pixel["a"], json!([0, 0, 4]));
+    for tool in ["compare.frames", "compare.audio", "compare.palette"] {
+        let result = call(&mut s, tool, pair.clone()).unwrap();
+        assert_eq!(result["canonical"], false);
+    }
+    let strip = call(
+        &mut s,
+        "compare.filmstrip",
+        json!({
+            "a":"ref","b":"pc","count":3,"every_ms":30,"inline":false
+        }),
+    )
+    .unwrap();
+    assert_eq!(strip["steps"][2]["frame_a"], 5);
+    let search = call(
+        &mut s,
+        "compare.find_frame",
+        json!({
+            "a":"ref","b":"pc","max_frames":3
+        }),
+    )
+    .unwrap();
+    let info = call(&mut s, "session.info", json!({"session":"ref"})).unwrap();
+    assert_eq!(search["restored_frame"], search["best"]["frame"]);
+    assert_eq!(info["status"]["frame"], search["restored_frame"]);
+    assert_eq!(info["status"]["masterClock"], search["restored_frame"]);
+    assert_eq!(info["status"]["clock_domain"], "mame_frame");
+    let pair = json!({"a":"console","b":"ref"});
+    call(&mut s, "compare.step", pair.clone()).unwrap();
+    call(&mut s, "compare.audio", pair).unwrap();
+    assert_eq!(call(&mut s, "session.list", json!({})).unwrap()["count"], 3);
+}
+
+#[test]
+fn mapped_input_and_parked_reads_preserve_the_clock_and_real_sound_gaps() {
+    let mut s = open("fast");
+    assert!(call(&mut s, "video.screenshot", json!({})).is_err());
+    call(&mut s, "input.set", json!({"port":1,"buttons":["a"]})).unwrap();
+    call(&mut s, "input.console", json!({"action":"coin1"})).unwrap();
+    assert_eq!(
+        call(&mut s, "audio.status", json!({})).unwrap()["retained_frames"],
+        0
+    );
+    let regs = call(
+        &mut s,
+        "cpu.registers",
+        json!({"device":":cpu","register":"PC"}),
+    )
+    .unwrap();
+    assert_eq!(regs["registers"][0]["value"], 0x1235);
+    let ram = json!({"cpu":":cpu","memory":"program","address":"0x64","length":3});
+    for tool in ["mem.read", "memory.read", "cpu.read_memory"] {
+        assert_eq!(call(&mut s, tool, ram.clone()).unwrap()["hex"], "00ff01");
+    }
+    for (tool, args) in [
+        ("input.set", json!({"buttons":["b"]})),
+        ("input.console", json!({"action":"unknown"})),
+        ("cpu.registers", json!({"cpu":":cpu","register":"missing"})),
+        (
+            "mem.read",
+            json!({"cpu":":cpu","memory":"program","address":100,"length":4097}),
+        ),
+        (
+            "cpu.write_registers",
+            json!({"cpu":":cpu","values":{"PC":0}}),
+        ),
+        (
+            "mem.write",
+            json!({"cpu":":cpu","memory":"program","address":100,"bytes":[0]}),
+        ),
+        ("run.step", json!({})),
+        ("session.reset", json!({"kind":"power"})),
+        ("state.load", json!({"path":"not-a-file"})),
+        ("state.save", json!({"path":"unavailable"})),
+    ] {
+        assert!(call(&mut s, tool, args).is_err(), "{tool}");
+    }
+    let pads = call(&mut s, "input.get", json!({})).unwrap();
+    assert_eq!(pads["pads"][0]["mask"], 0);
+    assert_eq!(pads["pads"][1]["mask"], 256);
+    assert_eq!(call(&mut s, "run.stop", json!({})).unwrap()["frame"], 1);
+    call(&mut s, "state.save", json!({})).unwrap();
+    call(&mut s, "session.reset", json!({"kind":"soft"})).unwrap();
+    call(&mut s, "run.step", json!({"mode":"field"})).unwrap();
+    assert_eq!(
+        call(&mut s, "audio.status", json!({})).unwrap()["retained_frames"],
+        960
+    );
+    for tool in [
+        "audio.analyze",
+        "video.screenshot",
+        "video.analyze",
+        "video.export_frame",
+    ] {
+        assert_eq!(call(&mut s, tool, json!({})).unwrap()["canonical"], false);
+    }
+    let restored = call(&mut s, "state.load", json!({})).unwrap();
+    assert_eq!(restored["stamp"]["frame"], 43);
+    assert_eq!(
+        call(&mut s, "audio.status", json!({})).unwrap()["retained_frames"],
+        0
+    );
+    call(
+        &mut s,
+        "input.tap",
+        json!({"buttons":["select"],"hold_frames":1}),
+    )
+    .unwrap();
+    assert_eq!(
+        call(&mut s, "run.step_until", json!({"mode":"change"})).unwrap()["frames"],
+        1
+    );
+}
+
+#[test]
+fn bad_child_is_retired_at_its_last_cut_and_neighbors_survive() {
+    let mut s = server();
+    call(&mut s, "session.open", json!({"path":"ng","name":"ok"})).unwrap();
+    for mode in ["crash", "stale", "partial", "drift", "hang"] {
+        let mut args = launch(mode);
+        args["timeout_ms"] = 2000.into();
+        call(&mut s, "session.open", args).unwrap();
+        for _ in 0..2 {
+            assert!(call(&mut s, "run.step_frames", json!({})).is_err());
+        }
+        let status = call(&mut s, "run.status", json!({})).unwrap();
+        assert_eq!(status["stopped_at"]["retired"], true);
+        assert_eq!(status["frame"], 0);
+        assert!(call(&mut s, "video.screenshot", json!({})).is_err());
+        assert_eq!(
+            call(&mut s, "audio.status", json!({})).unwrap()["retained_frames"],
+            0
+        );
+        call(&mut s, "session.close", json!({})).unwrap();
+        call(&mut s, "run.step_frames", json!({"session":"ok"})).unwrap();
+    }
+}
+
+#[test]
+fn rejected_pair_input_rolls_back_and_a_bad_load_keeps_the_last_good_cut() {
+    let mut s = open("badload");
+    call(&mut s, "session.open", json!({"path":"ng","name":"ours"})).unwrap();
+    let args = json!({
+        "a":"ours","b":"ref","duration_ms":50,
+        "input_a":{"buttons":["a"]},"input_b":{"buttons":["b"]}
+    });
+    assert!(call(&mut s, "compare.step", args).is_err());
+    assert_eq!(
+        call(&mut s, "input.get", json!({})).unwrap()["pads"],
+        json!([])
+    );
+    assert_eq!(call(&mut s, "run.status", json!({})).unwrap()["frame"], 0);
+    call(&mut s, "session.select", json!({"target":"ref"})).unwrap();
+    call(&mut s, "audio.capture", json!({"enabled":false})).unwrap();
+    call(&mut s, "run.step_device", json!({"mode":"field"})).unwrap();
+    assert_eq!(
+        call(&mut s, "audio.status", json!({})).unwrap()["retained_frames"],
+        0
+    );
+    call(&mut s, "state.save", json!({})).unwrap();
+    call(&mut s, "audio.capture", json!({})).unwrap();
+    call(&mut s, "run.step_frames", json!({})).unwrap();
+    let scratch = native::Scratch::new("mame");
+    let file = scratch.0.join("capture.wav");
+    let exported = call(&mut s, "audio.export_wav", json!({"path":file})).unwrap();
+    let wav = std::fs::read(file).unwrap();
+    assert_eq!(exported["canonical"], false);
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(wav.len(), 44 + 960 * 4);
+    call(&mut s, "audio.clear", json!({})).unwrap();
+    assert!(call(&mut s, "state.load", json!({})).is_err());
+    let status = call(&mut s, "run.status", json!({})).unwrap();
+    assert_eq!(status["frame"], 2);
+    assert_eq!(status["stamp"]["frame"], 44);
+    assert_eq!(status["stopped_at"]["retired"], true);
+    assert!(call(&mut s, "run.step_frames", json!({})).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn lua_bootstrap_inspection_and_unsupported_checkpoints_fail_closed() {
+    let mut s = server();
+    let mut args = launch("synthetic");
+    args["path"] = json!(Path::new(args["rompath"].as_str().unwrap()).join("machine.lua"));
+    call(&mut s, "session.open", args).unwrap();
+    let regs = call(
+        &mut s,
+        "cpu.registers",
+        json!({"cpu":":cpu","register":"WIDE"}),
+    )
+    .unwrap();
+    assert_eq!(regs["registers"][0]["display"], "0xffffffffffffffff");
+    let mut ram = json!({"cpu":":cpu","memory":"ambiguous","address":101,"length":2});
+    assert!(call(&mut s, "mem.read", ram.clone()).is_err());
+    ram["memory"] = "program".into();
+    assert_eq!(
+        call(&mut s, "mem.read", ram).unwrap()["bytes"],
+        json!([241, 242])
+    );
+    call(&mut s, "session.open", json!({"path":"ng","name":"ours"})).unwrap();
+    let mut pair = json!({"a":"ref","b":"ours","max_frames":2});
+    call(&mut s, "compare.step", json!({"a":"ref","b":"ours"})).unwrap();
+    assert!(call(&mut s, "compare.find_frame", pair.clone()).is_err());
+    pair["restore_best"] = false.into();
+    let found = call(&mut s, "compare.find_frame", pair).unwrap();
+    assert_eq!(found["start_frame"], 1);
+    assert_eq!(found["frames_searched"], 2);
+    assert_eq!(found["restored_frame"], Value::Null);
+}

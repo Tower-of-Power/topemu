@@ -241,6 +241,10 @@ pub(crate) fn status(server: &mut Server, _: &Args) -> Result<Output> {
 
 pub(crate) fn step(server: &mut Server, args: &Args) -> Result<Output> {
     let count = args.count("count", 1, 100_000)?;
+    let session = server.session()?;
+    if matches!(session.machine, Backend::Mame(_)) {
+        return crate::mame::step(session, args, count);
+    }
     let limit = args.count("max_frames", 60, MAX_FRAMES)?;
     let mode = args.text("mode").unwrap_or("instruction").to_owned();
     let want = args.text("cpu").map(str::to_owned);
@@ -250,7 +254,6 @@ pub(crate) fn step(server: &mut Server, args: &Args) -> Result<Output> {
             "`address` goes with the mode `run_to`, and only with it.",
         ));
     }
-    let session = server.session()?;
     let (cpu, unit) = session.probe(move |probe| {
         let cpu = catalog::find_cpu(probe, want.as_deref())?;
         let master = cpu.source;

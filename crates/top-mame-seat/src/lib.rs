@@ -19,6 +19,10 @@ use process::Peer;
 pub use wire::{GuestTime, SpeakerBlock, Stamp};
 use wire::{Hello, Position, Reader};
 
+/// Exact plugin bytes installed in each private working directory. A live
+/// host can verify its pinned profile before starting the process.
+pub const BOOTSTRAP: &[u8] = include_bytes!("boot.lua");
+
 /// A zero-based pad bit and the exact digital field it controls. The token
 /// includes the MAME player where relevant (for example `P1_BUTTON1`).
 #[derive(Clone, Debug)]
@@ -53,6 +57,16 @@ pub struct Launch {
     /// Left then right. Select the same channel twice for mono.
     pub speakers: [Speaker; 2],
     pub timeout: Duration,
+}
+
+impl Launch {
+    /// The exact ordered digital and speaker mapping sent to MS01.
+    ///
+    /// # Errors
+    /// Refuses an invalid driver, deadline or mapping as at launch.
+    pub fn mapping_bytes(&self) -> Result<Vec<u8>, Fault> {
+        wire::configuration(self).map(|(bytes, _)| bytes)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -157,6 +171,12 @@ impl MameSession {
     #[must_use]
     pub const fn fault(&self) -> Option<Fault> {
         self.fault
+    }
+
+    /// Validated digital fields accepted on each of the two host pads.
+    #[must_use]
+    pub const fn pad_masks(&self) -> [u16; 2] {
+        self.masks
     }
 
     #[must_use]

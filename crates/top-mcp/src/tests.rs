@@ -2142,6 +2142,8 @@ fn audio_analyze_and_compare_mcp_json_backward_compatibility() {
     assert!(delta["ac_channel_mode_match"].is_boolean());
 }
 
+#[cfg(all(unix, target_endian = "little"))]
+mod mame;
 pub(crate) mod native;
 
 #[test]

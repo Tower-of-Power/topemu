@@ -183,7 +183,7 @@ fn step_already_applied(
     clippy::cast_precision_loss
 )]
 fn compute_frames_for_ms(session: &mut Session, duration_ms: u64) -> u64 {
-    if matches!(session.machine, Backend::Native(_)) {
+    if matches!(session.machine, Backend::Native(_) | Backend::Mame(_)) {
         let av = session.machine.av_info().unwrap();
         let denominator = 1000 * u128::from(av.fps_den);
         let mut ticks = u128::from(duration_ms) * u128::from(av.fps_num);
@@ -702,7 +702,7 @@ fn restore_find_snapshot(
     let ss = server.session_mut(search_handle)?;
     match &mut ss.machine {
         Backend::Native(port) => port.restore(state, Some((best_frame, Some(&pic))))?,
-        Backend::Host(machine) => machine.load_state(state)?,
+        machine => machine.load_state(state)?,
     }
     ss.frame = best_frame;
     ss.time_remainder_frames = saved_remainder;
