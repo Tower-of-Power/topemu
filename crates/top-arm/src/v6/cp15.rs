@@ -11,8 +11,8 @@
 //! CP15 cache operations (c7), in normal execution outside Debug state. For a register
 //! pair c7 is implicit. The operands are the end and start virtual addresses, in that order.
 //!
-//! | Transfer | Op1 | CRm | Op2 | Operation |
-//! |----------|-----|-----|-----|-----------|
+//! | Transfer | Op1 | `CRm` | Op2 | Operation |
+//! |----------|-----|-------|-----|-----------|
 //! | MCR      | 0   | c5  | 4   | Flush prefetch buffer |
 //! | MCR      | 0   | c10 | 4   | Data synchronization barrier |
 //! | MCR      | 0   | c10 | 5   | Data memory barrier |
