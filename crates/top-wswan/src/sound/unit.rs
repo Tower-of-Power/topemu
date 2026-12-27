@@ -25,6 +25,26 @@
 //!   five times the channel 2 volume byte on both sides, bits 6 and 7 replace
 //!   every wave sample with 2 and 4. The others are U-4379.
 //!
+//! ## Channel 3 sweep (ports `0x8C`, `0x8D`, `0x90`, `0x95`)
+//!
+//! 1. With channel 3 and sweep enabled, each period adds the signed step
+//!    to the 11-bit pitch. For N in the low five bits of `0x8D`, the period
+//!    is N + 1 ticks of 8192 clocks each (one clock in test mode) \[1]\[2].
+//!    `consensus`.
+//! 2. Every write to `0x8D`, even of the same value, restarts the counter.
+//!    Rewriting zero once a line for 64 lines leaves pitch unchanged
+//!    \[1]\[2]. `test-measured`. The reference only stores the period \[3].
+//!    A full new period before the first step for nonzero values is
+//!    `inferred` (U-4386).
+//!
+//! ## References
+//!
+//! 1. `WSdev`, "Sound Channel 3 Sweep Ticks", <https://ws.nesdev.org/w/index.php?title=Sound&oldid=751>
+//! 2. Fredrik Ahlström, `WSHWTest` v0.2.3, `README.md:49-55`,
+//!    `WSHWTest.asm:1753-1864,1914-1941,2014-2037`,
+//!    <https://github.com/FluBBaOfWard/WSHWTest/tree/41f94fdab20d706b4ed17d3677e84862d45a6b6e>
+//! 3. `ref: Mesen2@b9fa69dd:Core/WS/APU/WsApu.cpp:295-296`
+//!
 //! `ref: Mesen2@b9fa69dd:Core/WS/APU/WsApu.cpp:47-196`,
 //! `ref: Mesen2@b9fa69dd:Core/WS/APU/WsApuCh3.h:20-52`,
 //! `ref: Mesen2@b9fa69dd:Core/WS/APU/WsHyperVoice.h:17-139`.
@@ -546,7 +566,11 @@ impl Unit {
             }
             0x88..=0x8B => regs.volume[(index - 0x88) as usize] = value,
             0x8C => regs.sweep_step = value as i8,
-            0x8D => regs.sweep_time = value & 0x1F,
+            0x8D => {
+                regs.sweep_time = value & 0x1F;
+                self.sweep_timer = regs.sweep_time;
+                self.sweep_clock = 0;
+            }
             0x8E => {
                 if NoiseControl(value).reset() {
                     regs.noise = 0;

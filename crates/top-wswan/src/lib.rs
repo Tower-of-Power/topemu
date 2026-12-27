@@ -66,8 +66,9 @@
 //! 4. **Timers.** A reload write also loads the counter. The interrupt comes
 //!    when the counter steps from one to zero. With repeat on, the counter
 //!    takes the reload value and never reads zero. The enable bit gates the
-//!    write-back of the decremented value, not the comparison \[6]\[17].
-//!    `single-source (WSdev)`, last point `test-measured`.
+//!    write-back of the decremented value, not the comparison. A timer held
+//!    at one requests its interrupt on **each** blank, even after software
+//!    acknowledges it or enables the source late \[6]\[20]\[21]. `consensus`.
 //! 5. **Colour gate.** Bit 7 of port `0x60` turns on the colour resources:
 //!    the upper 48 KiB of RAM, both DMA units, the palette RAM and the 4-bit
 //!    tile formats, which need bits 6 and 5 in that order \[1]\[4].
@@ -94,8 +95,7 @@
 //!
 //! # Known unknowns
 //!
-//! - U-4362: timer test mode of port `0xA3`, and how often a stopped timer at
-//!   one raises its interrupt.
+//! - U-4362: timer test mode of port `0xA3`.
 //! - U-4363: when the sprite base, first and count registers are sampled.
 //! - U-4364: the line counter write (`0x18`) and non-default frame lengths.
 //! - U-4365: levels of the speaker main volume (`0x9E`).
@@ -113,6 +113,7 @@
 //! - U-4382: details of the cartridge flash ([`flash`]).
 //! - U-4384: WSdev observations diverging from the S-3511A datasheet ([`rtc`]).
 //! - U-4385: receive timing and control changes on the [serial cable](serial::link).
+//! - U-4386: first pitch change after writing a nonzero sweep period.
 //!
 //! # References
 //!
@@ -146,6 +147,9 @@
 //!     <https://ws.nesdev.org/wiki/KARNAK>,
 //!     <https://ws.nesdev.org/wiki/Real-Time_Clock>
 //! 19. `WSdev` wiki, "Display/Windows", <https://ws.nesdev.org/wiki/Display/Windows>
+//! 20. Fredrik Ahlström, `WSHWTest` v0.2.3, `README.md:18-39`,
+//!     <https://github.com/FluBBaOfWard/WSHWTest/blob/41f94fdab20d706b4ed17d3677e84862d45a6b6e/README.md#L18-L39>
+//! 21. `ref: Mesen2@b9fa69dd:Core/WS/WsTimer.cpp:11-35,65-73`
 
 #![no_std]
 #![forbid(unsafe_code)]

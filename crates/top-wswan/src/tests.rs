@@ -443,17 +443,24 @@ fn timer_reload_while_counting() {
     );
 }
 
-/// The enable bit gates the write-back only: a stopped counter at one still
-/// raises its interrupt once \[17].
+/// A stopped timer compares on every tick, regardless of repeat \[20]\[21].
 #[test]
 fn stopped_timer() {
-    let mut stopped = timer(2);
-    assert!(!stopped.tick(false, false));
-    assert_eq!(stopped.counter(), 2);
-    let mut at_one = timer(1);
-    assert!(at_one.tick(false, false));
-    assert!(!at_one.tick(false, false));
-    assert_eq!(at_one.counter(), 1);
+    for repeat in [false, true] {
+        let mut stopped = timer(2);
+        assert!(!stopped.tick(false, repeat));
+        assert_eq!(stopped.counter(), 2);
+        assert!(!stopped.tick(true, repeat));
+        for _ in 0..3 {
+            assert!(stopped.tick(false, repeat));
+            assert_eq!(stopped.counter(), 1);
+            assert!(stopped.stalled());
+        }
+        assert!(stopped.tick(true, repeat));
+        assert_eq!(stopped.counter(), if repeat { 2 } else { 0 });
+        assert!(!stopped.stalled());
+        assert!(!stopped.tick(false, repeat));
+    }
 }
 
 // --- Keys and serial -----------------------------------------------------
@@ -1132,8 +1139,7 @@ fn channel_2_voice() {
     }
 }
 
-/// The first sweep step comes with the first tick of 8192 clocks, the next
-/// ones every `time + 1` ticks. The frequency wraps at 11 bits.
+/// A period write starts a new interval. The frequency wraps at 11 bits.
 #[test]
 fn channel_3_sweep() {
     let ram = wave_ram(true);
@@ -1147,7 +1153,7 @@ fn channel_3_sweep() {
             (0x90, 0x44),
         ],
     );
-    run_sound(&mut unit, 8191, &ram);
+    run_sound(&mut unit, 2 * 8192 - 1, &ram);
     assert_eq!(unit.registers().frequency[2], 0x7FE);
     run_sound(&mut unit, 1, &ram);
     assert_eq!(unit.registers().frequency[2], 0x001);
@@ -1160,6 +1166,29 @@ fn channel_3_sweep() {
         unit.write(0x90, control);
         run_sound(&mut unit, 10 * 8192, &ram);
         assert_eq!(unit.registers().frequency[2], 0x004);
+    }
+}
+
+/// Restart both parts of the counter, even on a write with only high bits
+/// changed. In test mode each processor clock is a whole sweep tick.
+#[test]
+fn sweep_period_write_during_countdown() {
+    let ram = wave_ram(true);
+    for tick in [8192, 1] {
+        let mut unit = sound_unit(Model::Sphinx2, &[(0x8C, 1), (0x8D, 2), (0x90, 0x44)]);
+        if tick == 1 {
+            unit.write(0x95, 2);
+        }
+        run_sound(&mut unit, 3 * tick - 1, &ram);
+        unit.write(0x8D, 0xE2);
+        assert_eq!(unit.read(0x8D), 2);
+        run_sound(&mut unit, 3 * tick - 1, &ram);
+        assert_eq!(unit.read(0x84), 0);
+        run_sound(&mut unit, 1, &ram);
+        assert_eq!(unit.read(0x84), 1);
+        unit.write(0x8D, 0);
+        run_sound(&mut unit, tick, &ram);
+        assert_eq!(unit.read(0x84), 2);
     }
 }
 

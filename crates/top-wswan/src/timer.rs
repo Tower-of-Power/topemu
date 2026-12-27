@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Horizontal and vertical blank timers. See crate header quirk 4
-//! (\[6]\[17]).
+//! (\[6]\[20]\[21]).
 
 use top_state::Pod;
 
@@ -41,7 +41,8 @@ pub struct Timer {
     /// Ports `0xA8` / `0xAA`.
     #[id(2)]
     counter: u16,
-    /// A stopped counter standing at one already raised its interrupt.
+    /// The last tick compared equal while stopped. Kept for the debugger
+    /// and the WSIC v1 layout. It does not mask future comparisons.
     #[id(3)]
     stalled: bool,
 }
@@ -84,8 +85,8 @@ impl Timer {
         self.counter
     }
 
-    /// Whether a disabled counter standing at one has already raised its
-    /// single interrupt.
+    /// Whether a tick has found the counter held at one since the last
+    /// reload write or enabled tick.
     #[must_use]
     pub const fn stalled(&self) -> bool {
         self.stalled
@@ -98,9 +99,7 @@ impl Timer {
     /// - The comparison is on the decremented value: stepping from one to
     ///   zero raises the interrupt \[6].
     /// - `enabled` gates only the write-back. A stopped counter standing at
-    ///   one still raises the interrupt, and the test documentation says it
-    ///   does so once \[17]. The `stalled` latch gives that single request;
-    ///   whether hardware repeats it is part of U-4362. `inferred`.
+    ///   one therefore requests the interrupt on every tick \[20]\[21].
     /// - With `repeat` the counter takes the reload value, so it never reads
     ///   zero \[6].
     pub fn tick(&mut self, enabled: bool, repeat: bool) -> bool {
@@ -109,16 +108,11 @@ impl Timer {
         }
         let next = self.counter - 1;
         let expired = next == 0;
+        self.stalled = !enabled && expired;
         if enabled {
             self.counter = if expired && repeat { self.reload } else { next };
-            self.stalled = false;
-            expired
-        } else if expired && !self.stalled {
-            self.stalled = true;
-            true
-        } else {
-            false
         }
+        expired
     }
 
     /// One tick in the test mode of port `0xA3`. The page says the counter
