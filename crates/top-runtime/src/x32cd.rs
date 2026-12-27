@@ -443,7 +443,7 @@ impl RuntimeSession for NativeSession<S32xCd> {
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
         if enabled && self.has_graphics_board() {
             return Err(DebugError::IntegrityOption(
-                "CartFX-HUR requires the cooperative profile.",
+                "CartFX-HUR requires Fastest with strict video off.",
             ));
         }
         NativeSession::<S32xCd>::set_integrity_mode(self, enabled)

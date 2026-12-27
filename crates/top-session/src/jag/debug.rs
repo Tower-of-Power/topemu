@@ -281,7 +281,7 @@ impl Probe for JagSession {
     }
 
     fn steps_branch_delay_slot(&self, master: SourceId) -> bool {
-        self.risc(master).is_some()
+        self.admit_debugger().is_ok() && self.risc(master).is_some()
     }
 
     fn ram_write_watch(&self, master: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {

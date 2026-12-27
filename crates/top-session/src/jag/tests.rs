@@ -397,6 +397,10 @@ fn cartridge_and_cd_bind_the_schedule_before_movie_peer_and_claim_admission() {
         let before = native(&play);
         assert!(play.probe().is_none());
         assert!(!play.caps().probe);
+        for master in [GPU, DSP] {
+            assert!(exact.steps_branch_delay_slot(master));
+            assert!(!play.steps_branch_delay_slot(master));
+        }
         assert_eq!(play.netplay_identity(), Err(StateError::Refused));
         let mut peer = exact.netplay_identity().unwrap();
         peer.execution = report;
