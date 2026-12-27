@@ -45,7 +45,8 @@ struct Program(Vec<u32>);
 impl Program {
     fn start() -> Self {
         let mut p = Self::default();
-        // Enable 2 MiB RAM window.
+        // Configure retail firmware ROM timing (22 clocks/insn) and 2 MiB RAM window.
+        p.sw(0x1f80_1010, 0x0013_243f);
         p.sw(0x1f80_1060, 0x0b88);
         p
     }
@@ -477,7 +478,7 @@ fn psx_link_arbitrary_cut_invariance() {
     tx_prog.setup_sio(0x004d, 16, 0x0021); // MUL1, 8N1, 16 clocks/bit
     tx_prog.sb(SIO_DATA, 0x55);
 
-    let end = 1_000 * NTSC_TICK;
+    let end = 1_400 * NTSC_TICK;
     let mut whole = seat(ntsc(), tx_prog.clone());
     deliver(
         &mut whole,
@@ -523,7 +524,7 @@ fn psx_link_arbitrary_cut_invariance() {
     while cur < end {
         cur = (cur + 17 * NTSC_TICK + 3).min(end);
         split_drives.extend(until(&mut split, cur));
-        if !restored_once && cur > 620 * NTSC_TICK {
+        if !restored_once && cur > 960 * NTSC_TICK {
             let mid = split.checkpoint().unwrap();
             let mid_digest = split.digest().unwrap();
             split.restore(&mid).unwrap();
@@ -612,7 +613,7 @@ fn psx_link_reset_releases_outputs_and_preserves_inputs() {
         ready: true,
     };
     deliver(&mut tx, 50 * NTSC_TICK, incoming.encode());
-    let cut = 600 * NTSC_TICK;
+    let cut = 1_000 * NTSC_TICK;
     let drives = until(&mut tx, cut);
     assert_eq!(
         drives.last().map(|&(_, v)| v),

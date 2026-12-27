@@ -1173,6 +1173,65 @@ fn serial_transceiver_back_to_back_framing_overrun_and_flags() {
     assert_eq!(rx.output_pins(), SerialPins::IDLE);
 }
 
+#[test]
+fn serial_transceiver_layout_and_is_valid_reject_malformed_phases() {
+    use top_state::Pod as _;
+
+    // Pin SerialTransceiver wire length so checkpoint layout changes are explicit.
+    assert_eq!(SerialTransceiver::WIRE_LEN, 51);
+
+    let encode = |port: &SerialTransceiver| {
+        struct Buf(Vec<u8>);
+        impl top_state::Put for Buf {
+            fn put(&mut self, bytes: &[u8]) {
+                self.0.extend_from_slice(bytes);
+            }
+        }
+        let mut buf = Buf(Vec::new());
+        port.put(&mut buf);
+        buf.0
+    };
+
+    // Valid active TX in PHASE_START (tx_phase offset = 12, tx_bits_left offset = 13).
+    let mut tx = SerialTransceiver::new();
+    tx.write_mode(0x004d);
+    tx.write_baud(16);
+    tx.write_control(0x0025);
+    tx.set_inputs(SerialPins {
+        data: true,
+        flow: true,
+        ready: false,
+    });
+    tx.write_data(0x55);
+    assert!(tx.is_valid());
+    let mut raw = encode(&tx);
+    assert_eq!(raw[12], 1); // PHASE_START
+    raw[13] = 0; // tx_bits_left = 0 would underflow on PHASE_START -> PHASE_DATA
+    let mut decoded = SerialTransceiver::new();
+    decoded.get(&mut raw.as_slice()).unwrap();
+    assert!(!decoded.is_valid());
+
+    // Valid active RX in PHASE_DATA (rx_phase offset = 35, rx_bits_done offset = 37, rx_data_bits = 38).
+    let mut rx = SerialTransceiver::new();
+    rx.write_mode(0x004d);
+    rx.write_baud(16);
+    rx.write_control(0x0024);
+    rx.set_inputs(SerialPins {
+        data: false,
+        flow: false,
+        ready: false,
+    });
+    rx.step_clocks(10, |_, _| {}); // past start verify into PHASE_DATA
+    assert!(rx.is_valid());
+    let mut raw_rx = encode(&rx);
+    assert_eq!(raw_rx[35], 2); // PHASE_DATA
+    assert_eq!(raw_rx[38], 8); // rx_data_bits
+    raw_rx[37] = 8; // rx_bits_done == rx_data_bits would shift-overflow 1u8 << 8
+    let mut decoded_rx = SerialTransceiver::new();
+    decoded_rx.get(&mut raw_rx.as_slice()).unwrap();
+    assert!(!decoded_rx.is_valid());
+}
+
 /// Quirk 1 of the memory control: the firmware runs before it sets its own
 /// window.
 #[test]

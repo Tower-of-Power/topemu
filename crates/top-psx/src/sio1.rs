@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PlayStation serial port (serial interface 1) with nothing attached.
+//! PlayStation serial port (serial interface 1): empty-connector register
+//! block ([`SerialPort`]) and full asynchronous link transceiver
+//! ([`SerialTransceiver`]).
 //!
 //! # Used in
 //!
@@ -11,13 +13,16 @@
 //!
 //! An asynchronous serial interface, close to the controller port of
 //! [`crate::sio0`] but with start and stop bits, two handshake outputs and
-//! two handshake inputs \[1] (`doc (psx-spx)`). A cable joins two consoles
-//! for games on two screens.
+//! two handshake inputs \[1] (`doc (psx-spx)`). A cable (`SCPH-1040`,
+//! [`crate::link`]) joins two consoles for games on two screens.
 //!
-//! This module is the register side for an empty connector: both handshake
-//! inputs are off and no byte arrives. Transmission needs the
-//! clear-to-send input, so a written byte waits for ever. The cable and the
-//! receive queue come with the multi-machine bench (plan decision D16).
+//! [`SerialPort`] is the minimal register side for an empty connector
+//! (single-console `PXSR` v1 state): both handshake inputs are off, no byte
+//! arrives, and a written byte waits for `CTS`. [`SerialTransceiver`] adds
+//! the full asynchronous TX/RX bit shifters, 8-byte receive FIFO, sticky
+//! error latches, `RXD`/`CTS`/`DSR` inputs, and 21-bit baud rate timer used
+//! when two consoles are linked on the multi-machine bench (plan decision
+//! D16, ADR-0040).
 //!
 //! # Register / port map
 //!
@@ -81,6 +86,26 @@
 //! 4. The empty receive queue reads as zero \[1].
 //! 5. Bit 13 of the control register is documented only for the other
 //!    interface. That it does not store here is a `choice`.
+//! 6. **Linked transceiver framing (`SerialTransceiver`).** Transmits LSB
+//!    first with a low start bit, 5–8 data bits, optional even/odd parity,
+//!    and 1, 1.5, or 2 stop bits (`SIO_MODE` bits 7..6 = `00` acts as 1
+//!    stop bit, U-4554). `SIO_CTRL` bit 3 inverts `TXD` during idle and
+//!    stop bits \[1]. `CTS` gates moving a waiting byte from the holding
+//!    register into the shift register; a byte already shifting completes
+//!    its frame (U-4554).
+//! 7. **Receive FIFO and errors.** Eight bytes deep with a 4-byte preview
+//!    at `0x1f80_1050`; a read pops one entry (U-4554). Receiving a ninth
+//!    byte while full sets sticky `SIO_STAT` bit 4 and overwrites the
+//!    newest entry \[1]. Clearing `RXEN` empties the FIFO and aborts any
+//!    in-progress reception \[1]. `SIO_STAT` bit 6 updates after each stop
+//!    bit sample \[1]. Writing `SIO_CTRL` bit 6 resets internal state while
+//!    preserving externally driven `RXD`, `CTS`, and `DSR`.
+//! 8. **Receive sampling and interrupts.** The receiver detects a low start
+//!    level (requiring high first after a low stop bit), verifies start at
+//!    `clocks_per_bit / 2`, and samples subsequent bits every
+//!    `clocks_per_bit` clocks (U-4554). `SIO_STAT` bit 9 latches on
+//!    enabled TX ready, RX FIFO count ≥ 1/2/4/8 (`SIO_CTRL` bits 9..8), or
+//!    asserted `DSR` (`SIO_CTRL` bit 12) \[1].
 //!
 //! # Known unknowns
 //!
@@ -420,37 +445,68 @@ impl SerialTransceiver {
         {
             return false;
         }
-        let tx_ok = if self.tx_phase == PHASE_IDLE {
-            self.tx_clocks_left == 0
-                && self.tx_bits_left == 0
-                && self.tx_bit_clocks == 0
-                && self.tx_stop_clocks == 0
-                && self.tx_shift == 0
-                && self.status_flags & (STATUS_TX_HAS_PARITY | STATUS_TX_PARITY_BIT) == 0
-                && self.tx_pin() == self.idle_tx_pin()
-        } else {
-            self.tx_clocks_left > 0
-                && self.tx_bit_clocks > 0
-                && self.tx_stop_clocks > 0
-                && self.tx_bits_left <= 8
-                && self.tx_clocks_left <= self.tx_bit_clocks.max(self.tx_stop_clocks)
+        let tx_active_base =
+            self.tx_bit_clocks > 0 && self.tx_stop_clocks > 0 && self.tx_clocks_left > 0;
+        let tx_ok = match self.tx_phase {
+            PHASE_IDLE => {
+                self.tx_clocks_left == 0
+                    && self.tx_bits_left == 0
+                    && self.tx_bit_clocks == 0
+                    && self.tx_stop_clocks == 0
+                    && self.tx_shift == 0
+                    && self.status_flags & (STATUS_TX_HAS_PARITY | STATUS_TX_PARITY_BIT) == 0
+                    && self.tx_pin() == self.idle_tx_pin()
+            }
+            PHASE_START => {
+                tx_active_base
+                    && self.tx_clocks_left <= self.tx_bit_clocks
+                    && (5..=8).contains(&self.tx_bits_left)
+            }
+            PHASE_DATA => {
+                tx_active_base
+                    && self.tx_clocks_left <= self.tx_bit_clocks
+                    && self.tx_bits_left <= 7
+            }
+            PHASE_PARITY => {
+                tx_active_base
+                    && self.tx_clocks_left <= self.tx_bit_clocks
+                    && self.tx_bits_left == 0
+                    && self.tx_shift == 0
+                    && self.status_flags & STATUS_TX_HAS_PARITY != 0
+            }
+            PHASE_STOP => {
+                tx_active_base
+                    && self.tx_clocks_left <= self.tx_stop_clocks
+                    && self.tx_bits_left == 0
+                    && self.tx_shift == 0
+            }
+            _ => false,
         };
-        let rx_ok = if self.rx_phase == PHASE_IDLE {
-            self.rx_clocks_left == 0
-                && self.rx_bits_done == 0
-                && self.rx_data_bits == 0
-                && self.rx_stop_stage == 0
-                && self.rx_bit_clocks == 0
-                && self.rx_shift == 0
-                && self.rx_flags & !RX_FLAG_WAIT_HIGH == 0
-        } else {
-            self.control & CONTROL_RX_ENABLE != 0
-                && self.rx_clocks_left > 0
-                && self.rx_bit_clocks > 0
-                && self.rx_clocks_left <= self.rx_bit_clocks
-                && (5..=8).contains(&self.rx_data_bits)
-                && self.rx_bits_done <= self.rx_data_bits
-                && self.rx_stop_stage <= 2
+        let rx_active_base = self.control & CONTROL_RX_ENABLE != 0
+            && self.rx_bit_clocks > 0
+            && self.rx_clocks_left > 0
+            && self.rx_clocks_left <= self.rx_bit_clocks
+            && (5..=8).contains(&self.rx_data_bits)
+            && self.rx_stop_stage <= 2;
+        let rx_ok = match self.rx_phase {
+            PHASE_IDLE => {
+                self.rx_clocks_left == 0
+                    && self.rx_bits_done == 0
+                    && self.rx_data_bits == 0
+                    && self.rx_stop_stage == 0
+                    && self.rx_bit_clocks == 0
+                    && self.rx_shift == 0
+                    && self.rx_flags & !RX_FLAG_WAIT_HIGH == 0
+            }
+            PHASE_START => rx_active_base && self.rx_bits_done == 0 && self.rx_shift == 0,
+            PHASE_DATA => rx_active_base && self.rx_bits_done < self.rx_data_bits,
+            PHASE_PARITY => {
+                rx_active_base
+                    && self.rx_bits_done == self.rx_data_bits
+                    && self.rx_flags & RX_FLAG_HAS_PARITY != 0
+            }
+            PHASE_STOP => rx_active_base && self.rx_bits_done == self.rx_data_bits,
+            _ => false,
         };
         let rx_disabled_ok = self.control & CONTROL_RX_ENABLE != 0
             || (self.rx_count == 0 && self.rx_phase == PHASE_IDLE && self.rx_flags == 0);
