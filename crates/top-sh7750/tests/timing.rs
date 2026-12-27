@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The timing table against tables 8.1 to 8.3 of the hardware manual.
+//! The timing table against tables 8.1 to 8.3 of the hardware manual and
+//! `docs/research/dc/sh4-timing.tsv`.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use top_sh7750::Confidence;
 use top_sh7750::decode::{ENTRIES, Op};
-use top_sh7750::timing::{self, Group};
+use top_sh7750::timing::{self, Group, PAIRING_MATRIX, TIMING_TABLE, TimingEntry};
 
 use Group::{Br, Co, Ex, Fe, Ls, Mt};
 
@@ -297,15 +301,264 @@ fn every_operation_is_in_the_table() {
 
 #[test]
 fn pairs_of_the_manual() {
-    const GROUPS: [Group; 6] = [Mt, Ex, Br, Ls, Fe, Co];
     let rows = ["OOOOOX", "OXOOOX", "OOXOOX", "OOOXOX", "OOOOXX", "XXXXXX"];
-    for (first, row) in GROUPS.into_iter().zip(rows) {
-        for (second, cell) in GROUPS.into_iter().zip(row.chars()) {
+    for (first, row) in Group::ALL.into_iter().zip(rows) {
+        for (second, cell) in Group::ALL.into_iter().zip(row.chars()) {
             assert_eq!(
                 first.pairs_with(second),
                 cell == 'O',
                 "{first:?} {second:?}"
             );
+            assert_eq!(
+                PAIRING_MATRIX[first.index()][second.index()],
+                cell == 'O',
+                "{first:?} {second:?}"
+            );
         }
     }
+}
+
+#[test]
+fn pairing_matrix_symmetry_and_group_rules() {
+    for (expected_index, group) in Group::ALL.into_iter().enumerate() {
+        assert_eq!(group.index(), expected_index);
+    }
+    for first in Group::ALL {
+        for second in Group::ALL {
+            assert_eq!(
+                PAIRING_MATRIX[first.index()][second.index()],
+                PAIRING_MATRIX[second.index()][first.index()],
+                "pairing matrix must be symmetric for {first:?} and {second:?}"
+            );
+            assert_eq!(
+                first.pairs_with(second),
+                second.pairs_with(first),
+                "pairs_with must be symmetric for {first:?} and {second:?}"
+            );
+        }
+    }
+    // MT pairs with every group except CO (including itself); CO pairs with none.
+    for other in Group::ALL {
+        assert_eq!(Mt.pairs_with(other), other != Co, "MT with {other:?}");
+        assert!(!Co.pairs_with(other), "CO with {other:?}");
+    }
+    // EX, BR, LS and FE cannot self-pair, and pair with any distinct group among them.
+    let single_unit = [Ex, Br, Ls, Fe];
+    for first in single_unit {
+        assert!(!first.pairs_with(first), "{first:?} must not self-pair");
+        for second in single_unit {
+            if first != second {
+                assert!(
+                    first.pairs_with(second),
+                    "{first:?} should pair with {second:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn timing_table_completeness_and_invariants() {
+    assert_eq!(TIMING_TABLE.len(), ENTRIES.len());
+    let mut seen_ops = BTreeSet::new();
+    let mut unknown_ops = Vec::new();
+    for row in TIMING_TABLE {
+        assert_ne!(row.op, Op::Illegal);
+        assert!(
+            seen_ops.insert(row.op as u8),
+            "duplicate Op {:?} in TIMING_TABLE",
+            row.op
+        );
+        assert_eq!(timing::entry(row.op), Some(row));
+        assert_eq!(timing::of(row.op, false), row.single);
+        assert_eq!(timing::of(row.op, true), row.double.or(row.single));
+        assert!(!row.source.is_empty(), "missing citation for {:?}", row.op);
+
+        if let Some(single) = row.single {
+            assert_eq!(row.confidence, Confidence::Official, "{:?}", row.op);
+            assert!(single.issue >= 1, "{:?}", row.op);
+            let min = row.latency_min.expect("latency_min");
+            let max = row.latency_max.expect("latency_max");
+            assert!(
+                min <= single.latency && single.latency <= max,
+                "{:?}",
+                row.op
+            );
+            let pattern = row.pattern_single.expect("pattern_single");
+            assert!((1..=43).contains(&pattern), "{:?}", row.op);
+            if let Some(double) = row.double {
+                assert!(double.issue >= 1, "{:?} double", row.op);
+                let dpat = row.pattern_double.expect("pattern_double");
+                assert!((1..=43).contains(&dpat), "{:?} double", row.op);
+                assert!(row.fpscr_latency_double.is_some(), "{:?} double", row.op);
+            }
+        } else {
+            assert_eq!(row.confidence, Confidence::Unknown, "{:?}", row.op);
+            assert_eq!(row.source, "U-5204", "{:?}", row.op);
+            assert!(row.double.is_none(), "{:?}", row.op);
+            assert!(row.pattern_single.is_none(), "{:?}", row.op);
+            unknown_ops.push(row.op);
+        }
+    }
+    assert_eq!(unknown_ops, [Op::Fsca, Op::Fsrra]);
+    for entry in ENTRIES {
+        assert!(
+            seen_ops.contains(&(entry.op as u8)),
+            "decoded Op {:?} missing from TIMING_TABLE",
+            entry.op
+        );
+    }
+    assert_eq!(timing::entry(Op::Illegal), None);
+}
+
+const TIMING_TSV: &str = include_str!("../../../docs/research/dc/sh4-timing.tsv");
+
+fn parse_group(text: &str) -> Group {
+    match text {
+        "MT" => Mt,
+        "EX" => Ex,
+        "BR" => Br,
+        "LS" => Ls,
+        "FE" => Fe,
+        "CO" => Co,
+        other => panic!("unexpected group {other}"),
+    }
+}
+
+fn parse_tsv_latency(op: Op, group: Group, text: &str) -> (u8, u8, u8, Option<u8>) {
+    let compare = matches!(op, Op::FcmpEq | Op::FcmpGt);
+    let (reg_part, fpscr) = match text.rsplit_once('/') {
+        Some((reg, fpscr_str)) if group == Fe || compare => {
+            (reg, Some(fpscr_str.parse::<u8>().expect("fpscr latency")))
+        }
+        _ => (text, None),
+    };
+    if let Some((taken, zero)) = reg_part.split_once('|') {
+        let primary = taken.parse::<u8>().expect("branch taken latency");
+        let min = zero.parse::<u8>().expect("branch zero-disp latency");
+        return (primary, min, primary, fpscr);
+    }
+    if let Some((lo, hi)) = reg_part.split_once('-') {
+        let min = lo.parse::<u8>().expect("range min");
+        let max = hi.parse::<u8>().expect("range max");
+        return (min, min, max, fpscr);
+    }
+    let primary = reg_part
+        .split(['/', ','])
+        .map(|part| part.parse::<u8>().expect("latency integer"))
+        .max()
+        .expect("non-empty latency");
+    (primary, primary, primary, fpscr)
+}
+
+fn verify_tsv_row(cols: &[&str], entry: &TimingEntry, decode_pattern: u16, decode_mask: u16) {
+    let (op_name, mode, value_str, mask_str) = (cols[0], cols[2], cols[3], cols[4]);
+    let (group_str, issue_str, latency_str, pattern_str) = (cols[5], cols[6], cols[7], cols[8]);
+    let (timing_ref, confidence_str) = (cols[11], cols[12]);
+
+    let value = u16::from_str_radix(value_str.trim_start_matches("0x"), 16).expect("hex value");
+    let mask = u16::from_str_radix(mask_str.trim_start_matches("0x"), 16).expect("hex mask");
+    assert_eq!(value & !mask, 0, "{op_name} value bits outside mask");
+    assert_eq!(
+        mask & decode_mask,
+        decode_mask,
+        "{op_name} mask must refine decode mask"
+    );
+    assert_eq!(
+        value & decode_mask,
+        decode_pattern,
+        "{op_name} value must match decode pattern"
+    );
+
+    if confidence_str == "unknown" {
+        assert_eq!(entry.confidence, Confidence::Unknown, "{op_name}");
+        assert_eq!(entry.single, None, "{op_name}");
+        assert_eq!(entry.source, timing_ref, "{op_name}");
+        return;
+    }
+
+    assert_eq!(confidence_str, "official", "{op_name}");
+    assert_eq!(entry.confidence, Confidence::Official, "{op_name}");
+
+    let group = parse_group(group_str);
+    let issue = issue_str.parse::<u8>().expect("issue");
+    let pattern = pattern_str.parse::<u8>().expect("pattern");
+    let (lat, lmin, lmax, fpscr) = parse_tsv_latency(entry.op, group, latency_str);
+
+    let use_double = mode == "PR1" && entry.double.is_some();
+    let expected = if use_double {
+        entry.double.expect("double timing")
+    } else {
+        entry.single.expect("single timing")
+    };
+    assert_eq!(
+        (expected.group, expected.issue, expected.latency),
+        (group, issue, lat),
+        "{op_name} ({mode})"
+    );
+    if !use_double {
+        assert_eq!(entry.latency_min, Some(lmin), "{op_name}");
+        assert_eq!(entry.latency_max, Some(lmax), "{op_name}");
+    }
+    let expected_pattern = if use_double {
+        entry.pattern_double
+    } else {
+        entry.pattern_single
+    };
+    assert_eq!(expected_pattern, Some(pattern), "{op_name} ({mode})");
+    let expected_fpscr = if use_double {
+        entry.fpscr_latency_double
+    } else {
+        entry.fpscr_latency_single
+    };
+    assert_eq!(expected_fpscr, fpscr, "{op_name} ({mode})");
+
+    let row_tag = timing_ref
+        .split_whitespace()
+        .next_back()
+        .expect("row tag in timing_ref");
+    assert!(
+        entry.source.contains(row_tag),
+        "{op_name}: {row_tag} missing from {}",
+        entry.source
+    );
+}
+
+#[test]
+fn timing_table_matches_research_tsv() {
+    let by_name: BTreeMap<String, (Op, u16, u16)> = ENTRIES
+        .iter()
+        .map(|entry| {
+            (
+                format!("{:?}", entry.op),
+                (entry.op, entry.pattern, entry.mask),
+            )
+        })
+        .collect();
+    assert_eq!(by_name.len(), ENTRIES.len());
+
+    let mut lines = TIMING_TSV.lines();
+    assert_eq!(
+        lines.next(),
+        Some(
+            "op\tform\tmode\tvalue\tmask\tgroup\tissue\tlatency\tpattern\tlocks\tencoding_ref\ttiming_ref\tconfidence"
+        )
+    );
+
+    let mut row_count = 0usize;
+    let mut covered_ops = BTreeSet::new();
+    for line in lines {
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols.len(), 13, "malformed row: {line}");
+        let &(op, decode_pattern, decode_mask) = by_name
+            .get(cols[0])
+            .unwrap_or_else(|| panic!("unknown op in TSV: {}", cols[0]));
+        let entry = timing::entry(op).expect("timing entry");
+        verify_tsv_row(&cols, entry, decode_pattern, decode_mask);
+        covered_ops.insert(op as u8);
+        row_count += 1;
+    }
+
+    assert_eq!(row_count, 236);
+    assert_eq!(covered_ops.len(), ENTRIES.len());
 }

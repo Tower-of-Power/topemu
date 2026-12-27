@@ -11,6 +11,7 @@ use crate::tests::std::vec::Vec;
 
 mod arithmetic;
 mod atomic;
+mod bcd;
 mod bit;
 mod cache;
 mod control;

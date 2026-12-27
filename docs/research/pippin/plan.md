@@ -24,7 +24,8 @@ commercial disc has been run.
 | `top-content`, `top-runtime` | M-3. Choose `pippin.rom` per console or game (`golden-master`, `1.0`, `1.2`, `1.3`). The BIOS folder holds the selected image or all four 1.0 chips, loose or in ZIP files. The runtime verifies each SHA-1 before opening saves. |
 | `top-session`, `top-runtime` | M-13. Choose `pippin.expansion` per console or game at launch (`none` by default, `2mib`, `4mib`, `8mib`, `16mib`). The module adds to the Atmark's 5 MiB of main RAM. Synthetic programs probe the banks. Verification of the ROM's own sizing routine remains part of M-5 (U-5022). |
 | `top-session`, `top-runtime` | M-12. The shared TOPM recorder starts at power-on or a saved cut. Replay checks state hashes, including after ADB input, tray changes and resets. It uses the movie's original saves and clock with the selected local ROM and ordered disc set. Synthetic tests compare the field cuts, picture and sound digests and detect changed input at the first periodic anchor. |
-| `top-host-api`, `top-session`, `top-machine-pippin`, `top-ppc` | P-6. The session probe exposes the 603 registers, disassembly, instruction stepping, run-to and breakpoints on effective and physical addresses. Fetch, load and store translation views report block and segment mappings and software refill inputs. The host retains partial video and audio across stops. |
+| `top-host-api`, `top-session`, `top-machine-pippin`, `top-ppc` | P-6 to P-9. The session probe exposes 603 registers, disassembly, instruction stepping, run-to, effective/physical breakpoints, BAT/segment/TLB translation views (P-6), board device snapshots (P-7), exception and interrupt traces (P-8), and passive Macintosh low-memory, trap-table and heap-zone views (P-9). The host retains partial video and audio across stops. |
+| `docs` | P-10, P-11. Compatibility page input ([`docs/compatibility/pippin.md`](../../compatibility/pippin.md)) distinguishing synthetic verification from unverified retail media, and the achievements and cheats applicability note ([`achievements-and-cheats.md`](achievements-and-cheats.md)). |
 
 What comes next:
 
@@ -35,8 +36,8 @@ What comes next:
    the measurements in play on x86-64 and ARM64 (ADR-0071 §5.5).
 
 Open research: R-DOCS, R-CLK, R-DISC, R-TESTS and R-LIB. Not started: the
-television output (B-21), the commands of the drive's
-maker (S-5, no source yet: U-5056) and the remaining debugger views (P-7 to P-9).
+television output (B-21) and the commands of the drive's
+maker (S-5, no source yet: U-5056).
 
 ## Summary
 
@@ -286,8 +287,8 @@ here and the shared crates remain.
 | P-7 | Debugger: device panels | M | P-6, B-26 |
 | P-8 | Debugger: exception and interrupt trace | M | P-6 |
 | P-9 | Debugger: Macintosh-aware views from documented structures | L | P-6 |
-| P-10 | Compatibility page input for the family | S | R-LIB |
-| P-11 | Achievements and cheats applicability note | S | P-1 |
+| P-10 | Compatibility page input for the family ([`docs/compatibility/pippin.md`](../../compatibility/pippin.md)) | S | R-LIB |
+| P-11 | Achievements and cheats applicability note ([`achievements-and-cheats.md`](achievements-and-cheats.md)) | S | P-1 |
 | P-12 | Persistent flash and parameter RAM files per machine | S | B-22, B-9 |
 | P-13 | Acceptance set definition (by disc hash) and the frame-boundary comparison harness | M | M-9 |
 

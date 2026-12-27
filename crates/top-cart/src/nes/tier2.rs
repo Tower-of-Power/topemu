@@ -25,7 +25,8 @@
 //! 198, 219, 262, 263 and 512. See `huang.rs` for 14, 91.1, 116 and 292.
 //! See `pegasus.rs` for 104, `future_media.rs` for 117 and `education.rs`
 //! for 257.2, 514 and 560. See `t9552.rs` for 4.5, `microwire_93c66.rs`
-//! for 164 and 558, `racermate.rs` for 168 and `mmc3_extra.rs` for 208 and 513.
+//! for 164 and 558, `racermate.rs` for 168, `mmc3_extra.rs` for 208 and 513,
+//! and `jy_company.rs` for 90, 209 and 211.
 //! Every board plugs into the existing closed-enum `NesBoard` seam defined in
 //! `ADR-0029` §6.1 without changing CPU/PPU bus signatures: `observe_cpu`,
 //! `read_cpu` (`Driven` / `Partial` / `OpenBus`), `write_cpu` (with board
@@ -1350,6 +1351,8 @@ mod huang;
 mod ing022;
 mod irq;
 mod jaleco;
+mod jy_company;
+pub use jy_company::JyCompanyState;
 mod karaoke;
 mod latch_boards;
 mod licensed;
@@ -1501,6 +1504,7 @@ impl Registers {
             208 | 513 => self.valid_mmc3_extra(mapper, submapper),
             257 | 514 | 560 => self.valid_education(mapper),
             96 => self.valid_oeka(),
+            90 | 209 | 211 => self == Self::cold(Mirroring::Vertical),
             157 => self.valid_datach(),
             188 => self.valid_karaoke(),
             547 => self.valid_qta(),
@@ -1726,6 +1730,7 @@ pub struct Tier2Board {
     confirmed_chr: Option<Box<[u8]>>,
     eeprom: Option<Eeprom>,
     datach: Option<Box<datach::Datach>>,
+    jy: Option<Box<jy_company::JyCompany>>,
     qta: Option<Box<qta::Adapter>>,
     // Second CPU RAM on 164/198, cartridge nametables on 512 or tile shadow on 560.
     auxiliary: Option<Box<MemBlock>>,
@@ -1863,6 +1868,7 @@ impl Tier2Board {
             },
             qta: (config.mapper == 547).then(|| Box::new(qta::Adapter::new())),
             datach: (config.mapper == 157).then(datach::Datach::new),
+            jy: jy_company::handles(config.mapper).then(|| Box::new(jy_company::JyCompany::new())),
             config,
             state,
             prg,
@@ -1982,7 +1988,7 @@ impl Tier2Board {
             || matches!(self.config.mapper, 224 | 268)
             || matches!(
                 self.config.mapper,
-                16 | 68 | 80 | 118 | 153 | 157 | 159 | 207 | 210
+                16 | 68 | 80 | 90 | 118 | 153 | 157 | 159 | 207 | 209 | 210 | 211
             )
     }
 
@@ -1993,6 +1999,7 @@ impl Tier2Board {
             80 | 207 => 0x7f00,
             552 if addr < x1_017::RAM_END => 0x6000,
             68 | 118 | 153 | 210 => 0x6000,
+            90 | 209 | 211 => 0x6000,
             4 => 0x6000,
             74 | 192 => 0x6000,
             195 => 0x6000,
@@ -2039,9 +2046,9 @@ impl Tier2Board {
     /// Side-effect-free mapper, register, IRQ, and window snapshot for debugger panels.
     #[must_use]
     pub fn debug_snapshot(&self) -> Tier2DebugSnapshot {
-        let regs = &self.state.regs;
+        let regs = self.jy_debug_regs(self.state.regs);
         let mapper = self.config.mapper;
-        let wram = if mapper == 542 {
+        let wram = if mapper == 542 || self.jy_prg_at_6000() {
             Tier2WramStatus::FixedRom
         } else if let Some(latch) = self.state.microwire() {
             Tier2WramStatus::Microwire { latch }
@@ -2112,7 +2119,11 @@ impl Tier2Board {
             || mmc3_variants::handles(mapper)
             || matches!(mapper, 12 | 187 | 191 | 194 | 245))
         .then_some(self.state.mmc3);
-        let irq = irq::has_counter(mapper).then_some(self.state.irq.debug());
+        let irq = if jy_company::handles(mapper) {
+            self.jy_irq_debug()
+        } else {
+            irq::has_counter(mapper).then_some(self.state.irq.debug())
+        };
         Tier2DebugSnapshot {
             mapper,
             submapper: self.config.submapper,
@@ -2209,6 +2220,7 @@ impl Tier2Board {
             36 | 132 | 136 | 147 => [false, false, false, false],
             172 | 173 => [true, true, true, true],
             83 | 264 => self.yoko_prg_fixed(),
+            90 | 209 | 211 => self.jy_prg_fixed(),
             14 | 116 => self.state.huang_prg_fixed(),
             91 | 156 | 518 => self.small_asic_prg_fixed(),
             38 | 41 | 107 | 133 | 143 | 144 | 145 | 149 | 193 => self.unlicensed_prg_fixed(),
@@ -2359,6 +2371,7 @@ impl Tier2Board {
             105 => self.state.regs.prg[0] & event::WRAM_DISABLE == 0,
             73 => true,
             80 | 207 => addr >= 0x7f00 && control == 0xa3,
+            90 | 209 | 211 => !self.jy_prg_at_6000(),
             552 => self.x1_017_ram_enabled(addr),
             126 | 162 | 163 | 167 | 178 | 252 | 253 | 422 | 534 | 551 => true,
             156 | 518 => true,
@@ -2389,6 +2402,9 @@ impl Tier2Board {
     }
 
     fn nametable_offset(&self, addr: u16) -> usize {
+        if jy_company::handles(self.config.mapper) {
+            return self.jy_nametable_offset(addr);
+        }
         if let Some(offset) = self.wired_ciram_offset(addr) {
             return offset;
         }
@@ -2413,6 +2429,9 @@ impl Tier2Board {
     /// Cartridge memory behind a nametable address: `true` for RAM, and the
     /// offset in that chip.
     fn nametable_chr_offset(&self, addr: u16) -> Option<(bool, usize)> {
+        if jy_company::handles(self.config.mapper) {
+            return self.jy_nametable_chr_offset(addr);
+        }
         if self.splits_nametables() {
             return (addr & 0x0800 == 0).then(|| (true, usize::from(addr & 0x07ff)));
         }
@@ -2483,6 +2502,7 @@ impl Tier2Board {
             93 if regs.ram_control == 0 => return None,
             173 => self.txc173_chr_bank()? * 8 + slot,
             83 | 264 => self.yoko_chr_bank(slot),
+            90 | 209 | 211 => self.jy_chr_bank(slot),
             514 if regs.prg[0] & 0x80 != 0 && regs.select & 1 != 0 => slot | 4,
             91 | 156 | 518 => self.small_asic_chr_bank(slot),
             41 | 190 | 193 | 246 => self.unlicensed_chr_bank(slot),
@@ -2541,8 +2561,8 @@ impl Tier2Board {
     #[must_use]
     pub const fn chr_bank_size(&self) -> usize {
         match self.config.mapper {
-            4 | 16 | 18 | 32 | 33 | 48 | 64 | 65 | 80 | 88 | 118 | 119 | 126 | 154 | 159 | 207
-            | 208 | 210 | 252 | 253 | 422 | 513 | 534 => KIB,
+            4 | 16 | 18 | 32 | 33 | 48 | 64 | 65 | 80 | 88 | 90 | 118 | 119 | 126 | 154 | 159
+            | 207 | 208 | 209 | 210 | 211 | 252 | 253 | 422 | 513 | 534 => KIB,
             37 | 47 | 95 => KIB,
             112 => KIB,
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => KIB,
@@ -2607,6 +2627,9 @@ impl Tier2Board {
     }
 
     fn peek_special_cpu(&self, addr: u16) -> Option<CpuReadResult> {
+        if let Some(read) = self.jy_peek_cpu(addr) {
+            return Some(read);
+        }
         if self.config.mapper == 164 && (0x6000..0x8000).contains(&addr) {
             return Some(
                 self.auxiliary
@@ -2648,6 +2671,9 @@ impl NesBoardTrait for Tier2Board {
         // Higher addresses also reach write_cpu. Internal RAM and I/O do not.
         if self.config.mapper == 292 && addr < 0x4020 && op == CpuBusOp::Write {
             self.state.regs.outer = data;
+        }
+        if jy_company::handles(self.config.mapper) && op == CpuBusOp::Write {
+            self.jy_observe_cpu_write();
         }
     }
 
@@ -2697,6 +2723,7 @@ impl NesBoardTrait for Tier2Board {
             555 => self.write_event2(addr, value),
             36 | 132 | 136 | 147 | 172 | 173 => self.write_txc(addr, value),
             83 | 264 => self.write_yoko(addr, value),
+            90 | 209 | 211 => self.write_jy(addr, value),
             14 | 116 => self.state.write_huang(addr, value),
             292 => self.state.write_bmw(addr, value),
             104 => self.state.regs.write_pegasus(addr, value),
@@ -2748,6 +2775,7 @@ impl NesBoardTrait for Tier2Board {
                     .observe(self.config.mapper, self.config.submapper, addr14);
             }
             83 | 264 => self.observe_yoko(addr14),
+            90 | 209 | 211 => self.jy_observe_ppu_addr(addr14),
             91 if self.config.submapper == 0 => self.state.irq.observe_mapper91(addr14),
             164 | 257 => self.state.regs.observe_pec(addr14),
             514 | 518 => self.observe_dance2000(addr14),
@@ -2804,6 +2832,7 @@ impl NesBoardTrait for Tier2Board {
             105 => self.tick_event(),
             555 => self.tick_event2(),
             83 | 264 => self.tick_yoko(),
+            90 | 209 | 211 => self.jy_tick_m2(),
             4 | 118 | 119 | 165 | 208 | 292 | 513 => self.state.mmc3.tick_a12_low(),
             37 | 47 => self.state.mmc3.tick_a12_low(),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.state.mmc3.tick_a12_low(),
@@ -2817,6 +2846,7 @@ impl NesBoardTrait for Tier2Board {
 
     fn irq_asserted(&self) -> bool {
         self.state.irq.pending()
+            || self.jy_irq_pending()
             || (self.state.mmc3.pending()
                 && self.state.mmc3_connected()
                 && !self.aa6023_nrom_mode())
@@ -2834,6 +2864,7 @@ impl NesBoardTrait for Tier2Board {
         }
         // Other boards clear IRQ and licensing clocks but retain EEPROM data.
         self.state.irq = Irq::cold();
+        self.jy_reset_irq();
         self.state.mmc3.reset_irq();
         if !matches!(self.config.mapper, 83 | 104 | 252 | 253 | 264) {
             // Yoko RAM, the Pegasus power-on hold and Waixing VRC4 high
@@ -2905,6 +2936,7 @@ impl NesBoardTrait for Tier2Board {
         }
         let selected = addr >= 0x8000
             || (self.config.mapper == 542 && addr >= 0x6000)
+            || (jy_company::handles(self.config.mapper) && addr >= 0x6000 && self.jy_prg_at_6000())
             || (matches!(self.config.mapper, 83 | 264) && self.yoko_low_window(addr));
         selected.then(|| self.prg_offset(addr)).flatten()
     }
@@ -3000,6 +3032,12 @@ impl NesBoardTrait for Tier2Board {
         if self.config.mapper == 560 {
             self.latch_basic_tile(addr14);
         }
+        if jy_company::handles(self.config.mapper) {
+            self.jy_on_ppu_read();
+            let byte = self.peek_ppu(addr14, ciram);
+            self.jy_update_chr_latch(addr14);
+            return byte;
+        }
         self.peek_ppu(addr14, ciram)
     }
 
@@ -3059,6 +3097,12 @@ impl NesBoardTrait for Tier2Board {
             }
             return;
         }
+        if addr14 >= 0x2000 && jy_company::handles(self.config.mapper) {
+            // J.Y. Company ROM nametables redirect PPU reads only; writes
+            // still update the selected CIRAM page.
+            ciram[self.nametable_offset(addr14)] = value;
+            return;
+        }
         if addr14 >= 0x2000
             && self.sachen_vram_selected()
             && let Some(vram) = &mut self.auxiliary
@@ -3110,6 +3154,7 @@ impl NesBoardTrait for Tier2Board {
             126 | 224 | 268 | 422 | 534 => self.state.mmc3.mirroring,
             95 => return self.namcot3425_mirroring(),
             137..=139 | 141 | 150 | 243 => return self.sachen_mirroring(),
+            90 | 209 | 211 => return self.jy_mirroring(),
             _ => self.state.regs.mirroring,
         };
         Mirroring::from_u8(raw).unwrap_or(self.config.mirroring)

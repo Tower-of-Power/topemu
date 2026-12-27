@@ -3,6 +3,7 @@ mod bank_wiring;
 mod datach;
 mod event2;
 mod huang;
+mod jy_company;
 mod karaoke;
 mod mmc3_variants;
 mod oeka;

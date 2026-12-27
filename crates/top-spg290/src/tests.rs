@@ -199,5 +199,6 @@ fn zero_duty_pwm_starts_at_the_same_level_as_reload() {
 }
 
 mod audio;
+mod cd;
 mod layers;
 mod video;

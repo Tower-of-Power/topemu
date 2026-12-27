@@ -23,6 +23,13 @@
 //!    Adjustment arithmetic wraps at 16 bits. Neither operation changes
 //!    the CCR. (Official [2], pp. 4-156 to 4-157 and 4-195 to 4-196.)
 //!
+//! # Known unknowns
+//!
+//! See `U-4974` for silicon verification of the undefined `N`/`V` flags,
+//! invalid-digit (`> 9`) BCD outcomes, and decimal instruction timing.
+//!
+//! # References
+//!
 //! [2] Motorola, *M68000 Family Programmer's Reference Manual*, rev. 1.
 //! [9] `WinUAE`, `gencpu.cpp` at
 //! `07491870b61a20a4b6febf977dacbc2bec25437e`.

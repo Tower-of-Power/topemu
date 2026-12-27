@@ -755,9 +755,6 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
         board(328, 0),
         "NES cartridge refused: RT-01 test cartridge, mapper 328.0 is unsupported"
     );
-    for mapper in [90, 209, 211] {
-        assert!(board(mapper, 0).contains("J.Y. Company ASIC"));
-    }
     assert!(board(515, 0).contains("Family Noraebang"));
     assert!(variant(257, 1).contains("Russian"));
     assert!(variant(116, 3).contains("Huang-1 reset multicart"));
@@ -1948,4 +1945,50 @@ fn tranche6_boards_validate_geometry_saves_and_unif_mapping() {
     assert_eq!(resolved_u513.board.mapper.value, 513);
     assert_eq!(resolved_u513.board.chr_nvram_bytes.value, 32 * KIB);
     assert!(resolved_u513.to_tier2().is_ok());
+}
+
+#[test]
+fn jy_company_boards_validate_geometry_saves_and_mirroring() {
+    // J.Y. Company ASIC (90.0, 209.0, 211.0): PRG up to 2048 KiB, CHR ROM up to 2048 KiB
+    // or 8 KiB CHR-RAM, optional 8 KiB PRG-RAM/NVRAM, mapper-controlled mirroring.
+    for mapper in [90, 209, 211] {
+        let std_rom = board_image(mapper, 0, 16, 32);
+        let resolved = cart(loader::load(&std_rom, &EMPTY));
+        assert!(resolved.to_tier2().is_ok());
+
+        // Optional 8 KiB battery WRAM.
+        let mut with_wram = board_image(mapper, 0, 8, 16);
+        with_wram[6] |= 2;
+        with_wram[10] = 0x70;
+        let resolved_wram = cart(loader::load(&with_wram, &EMPTY));
+        assert_eq!(resolved_wram.board.prg_nvram_bytes.value, 8 * KIB);
+        assert!(resolved_wram.to_tier2().is_ok());
+
+        // 8 KiB CHR-RAM when CHR-ROM is absent.
+        let mut chr_ram = board_image(mapper, 0, 16, 0);
+        chr_ram[11] = 7;
+        assert!(cart(loader::load(&chr_ram, &EMPTY)).to_tier2().is_ok());
+
+        // Refuse unsupported submapper 1, 16 KiB PRG-RAM, and four-screen mirroring.
+        assert!(matches!(
+            loader::load(&board_image(mapper, 1, 16, 32), &EMPTY),
+            Err(LoadError::UnsupportedSubmapper { .. })
+        ));
+        let mut bad_ram = board_image(mapper, 0, 8, 16);
+        bad_ram[10] = 0x08;
+        assert!(matches!(
+            loader::load(&bad_ram, &EMPTY),
+            Err(LoadError::Geometry(GeometryError::PrgMemory { .. }))
+        ));
+        let mut bad_mir = board_image(mapper, 0, 8, 16);
+        bad_mir[6] |= 8;
+        assert!(matches!(
+            loader::load(&bad_mir, &EMPTY),
+            Err(LoadError::Geometry(GeometryError::Mirroring(_)))
+        ));
+    }
+
+    // Large 2048 KiB PRG + 2040 KiB non-power-of-two CHR on Mapper 90.0.
+    let large90 = board_image(90, 0, 128, 255);
+    assert!(cart(loader::load(&large90, &EMPTY)).to_tier2().is_ok());
 }

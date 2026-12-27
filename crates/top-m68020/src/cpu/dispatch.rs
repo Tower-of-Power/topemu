@@ -24,6 +24,7 @@
 //! - `U-4908` covers timing against Chip RAM arbitration. Internal steps
 //!   still use the provisional clock count of the EA resolver.
 //! - `U-4973` covers bit and bit-field instruction timing.
+//! - `U-4974` covers decimal instruction timing and undefined BCD flags.
 //!
 //! # References
 //!
@@ -34,6 +35,7 @@
 
 mod alu;
 mod atomic;
+mod bcd;
 mod bit;
 mod control;
 mod coprocessor;
@@ -47,8 +49,7 @@ use super::{
 };
 use crate::decode::{Mnemonic, decode, operand};
 use crate::exec_atomic;
-use crate::exec_bcd::{execute_bcd, predec};
-use crate::kernel::bcd;
+use crate::exec_bcd::predec;
 
 // Execution steps in the six-bit mode latch while the EA resolver is idle.
 const FETCH: u8 = 0;
@@ -314,9 +315,8 @@ impl Cpu {
                     Mnemonic::Btst | Mnemonic::Bchg | Mnemonic::Bclr | Mnemonic::Bset => {
                         self.single_bit(op, mnemonic);
                     }
-                    Mnemonic::Nbcd | Mnemonic::Tas => {
-                        self.byte_operand(op, mnemonic);
-                    }
+                    Mnemonic::Nbcd => self.nbcd(op),
+                    Mnemonic::Tas => self.byte_operand(op),
                     Mnemonic::Bftst
                     | Mnemonic::Bfextu
                     | Mnemonic::Bfchg
@@ -408,14 +408,13 @@ impl Cpu {
         ));
     }
 
-    /// The byte callback only exchanges data with the operand latch. The
-    /// device read has completed and the write, if any, is still to come.
-    fn byte_operand(&mut self, op: u16, mnemonic: Mnemonic) {
+    /// Sequences `TAS` on a data-alterable byte operand. The byte callback
+    /// only exchanges data with the operand latch; the device read has
+    /// completed and the write, if any, is still to come.
+    fn byte_operand(&mut self, op: u16) {
         let target = self.target(op);
         if let (EXECUTE, Effective::Memory(address)) = (self.sequencer.mode_field, target) {
-            if mnemonic == Mnemonic::Tas {
-                self.lock_rmw();
-            }
+            self.lock_rmw();
             self.read_operand(address, Size::Byte, self.operand_space(op), READ_OPERAND);
             return;
         }
@@ -425,92 +424,12 @@ impl Cpu {
             write = value.map(|data| (address, data));
             byte
         };
-        let ok = match mnemonic {
-            Mnemonic::Tas => exec_atomic::execute_tas(target, &mut self.registers, access).is_ok(),
-            Mnemonic::Nbcd => {
-                execute_bcd(mnemonic, op, None, target, &mut self.registers, access).is_ok()
-            }
-            _ => false,
-        };
-        if !ok {
+        if exec_atomic::execute_tas(target, &mut self.registers, access).is_err() {
             self.sequencer.place = PLACE_UNSUPPORTED;
         } else if let Some((address, data)) = write {
             self.write_operand(address, Size::Byte, u32::from(data));
         } else {
             self.retire();
-        }
-    }
-
-    fn decimal_pair(&mut self, op: u16, mnemonic: Mnemonic) {
-        let adjustment = self.sequencer.words[1];
-        if op & 8 == 0 {
-            if execute_bcd(
-                mnemonic,
-                op,
-                Some(adjustment),
-                Effective::DataRegister(0),
-                &mut self.registers,
-                |_, _| unreachable!(),
-            )
-            .is_ok()
-            {
-                self.retire();
-            } else {
-                self.sequencer.place = PLACE_UNSUPPORTED;
-            }
-            return;
-        }
-        let space = BusUnit::data_space(&self.registers);
-        let src = usize::from(op & 7);
-        let dst = usize::from((op >> 9) & 7);
-        match self.sequencer.mode_field {
-            EXECUTE => {
-                let size = if mnemonic == Mnemonic::Pack {
-                    Size::Word
-                } else {
-                    Size::Byte
-                };
-                let address = predec(&mut self.registers, src, size);
-                self.read_operand(address, size, space, READ_OPERAND);
-            }
-            READ_OPERAND => {
-                let size = if mnemonic == Mnemonic::Unpk {
-                    Size::Word
-                } else {
-                    Size::Byte
-                };
-                let address = predec(&mut self.registers, dst, size);
-                let value = self.sequencer.operand;
-                let [.., byte] = value.to_be_bytes();
-                match mnemonic {
-                    Mnemonic::Pack => self.write_operand(
-                        address,
-                        size,
-                        u32::from(bcd::pack(low_word(value), adjustment)),
-                    ),
-                    Mnemonic::Unpk => {
-                        self.write_operand(address, size, u32::from(bcd::unpack(byte, adjustment)));
-                    }
-                    _ => {
-                        self.sequencer.words[2] = u16::from(byte);
-                        self.sequencer.address = address;
-                        self.read_operand(address, size, space, READ_DESTINATION);
-                    }
-                }
-            }
-            READ_DESTINATION => {
-                let [_, source] = self.sequencer.words[2].to_be_bytes();
-                let [.., destination] = self.sequencer.operand.to_be_bytes();
-                let arithmetic = if mnemonic == Mnemonic::Abcd {
-                    bcd::abcd
-                } else {
-                    bcd::sbcd
-                };
-                let (result, ccr) = arithmetic(source, destination, self.registers.sr);
-                self.registers.set_ccr(ccr);
-                self.write_operand(self.sequencer.address, Size::Byte, u32::from(result));
-            }
-            _ => self.sequencer.place = PLACE_UNSUPPORTED,
         }
     }
 }

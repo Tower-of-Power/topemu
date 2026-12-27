@@ -4,7 +4,7 @@
 
 extern crate alloc;
 
-use alloc::{boxed::Box, sync::Arc};
+use alloc::sync::Arc;
 
 use top_bus::{AsyncIn, CycleKind, CycleReq, CycleStatus, Received, Size, Transaction};
 pub use top_cdi::audio::Attenuator;
@@ -14,7 +14,7 @@ use top_cdi::{
     firmware::SYSTEM_ROM_BYTES,
     slave::{self, Action, Player, Slave},
 };
-use top_cdic::{AudioSector, Cdic, MAX_FRAMES, Playback};
+use top_cdic::{AudioSector, Cdic, MAX_FRAMES, Playback, ReadKind, SectorError};
 use top_disc::{DiscSet, MediaFault};
 use top_m48t08::M48t08;
 use top_mcd212::{
@@ -36,7 +36,7 @@ use top_time::{CdiStandard, CdiTimebase};
 
 use crate::{
     cartridge::Cartridge,
-    drive::{Drive, Loaded, Tray},
+    drive::{Drive, DriveRead, Tray},
     sound::Sound,
 };
 
@@ -546,11 +546,25 @@ impl Board {
         self.drive = Drive::new(discs);
     }
 
-    /// The battery RAM and calendar, to read the battery file.
     /// The tray, and which disc of the set is in it.
     #[must_use]
     pub const fn tray(&self) -> Tray {
         self.drive.tray
+    }
+
+    /// Moves the tray or changes the disc in it (notes 18 and 27). Opening the
+    /// tray or removing/swapping the disc aborts any active CDIC drive read or
+    /// seek and mutes disc-sourced audio cleanly while preserving pending
+    /// interrupts, chip RAM, active DMA and independent RAM sound maps.
+    pub(crate) fn set_tray(&mut self, tray: Tray) {
+        let was_disc = self.drive.loaded_index();
+        self.drive.tray = tray;
+        if was_disc.is_some() && self.drive.loaded_index() != was_disc {
+            let disc_audio = self.cdic.abort_read(SectorError::NoDisc);
+            if disc_audio || self.sound.state.disc {
+                self.sound.stop_playback();
+            }
+        }
     }
 
     /// Discs of the set.
@@ -714,10 +728,11 @@ impl Board {
     /// # Errors
     ///
     /// Reports a failure of the host to read its media.
-    pub(crate) fn read_disc(&self) -> Result<Option<Box<Loaded>>, MediaFault> {
+    pub(crate) fn read_disc(&self) -> Result<Option<DriveRead>, MediaFault> {
         self.cdic
             .next_request()
-            .map_or(Ok(None), |request| self.drive.read(request))
+            .map(|request| self.drive.read(request))
+            .transpose()
     }
 
     fn next_answer(&self) -> Option<u64> {
@@ -731,7 +746,12 @@ impl Board {
     /// Runs every device event that falls on this tick, in the order of
     /// tie revision 1. No event may lie before it. `sector` is what
     /// [`Self::read_disc`] gave, if this is the end of a sector period.
-    pub(crate) fn run_devices(&mut self, at: u64, sector: Option<&Loaded>, sink: &mut impl Sink) {
+    pub(crate) fn run_devices(
+        &mut self,
+        at: u64,
+        sector: Option<&DriveRead>,
+        sink: &mut impl Sink,
+    ) {
         let field = self.wires.at.field;
         if self.next_line() == at {
             self.sync_video(at, sink);
@@ -774,17 +794,40 @@ impl Board {
 
     /// One sector period of the CDIC, and the sound that starts with it. The
     /// sound of the period before is made.
-    fn run_disc(&mut self, sector: Option<&Loaded>) {
+    fn run_disc(&mut self, read: Option<&DriveRead>) {
         if let Some(audio) = self.cdic.tick().audio {
             self.play(audio);
         }
-        let Some(sector) = sector.map(Loaded::sector) else {
+        let Some(read) = read else {
             return;
         };
-        match self.cdic.deliver(sector) {
-            Playback::None => {}
-            Playback::Adpcm(audio) => self.play(audio),
-            Playback::Cdda => self.sound.start_disc(sector),
+        match read {
+            DriveRead::NoDisc => {
+                if self.cdic.abort_read(SectorError::NoDisc) || self.sound.state.disc {
+                    self.sound.stop_playback();
+                }
+            }
+            DriveRead::Unreadable => {
+                if self.cdic.abort_read(SectorError::Unreadable) || self.sound.state.disc {
+                    self.sound.stop_playback();
+                }
+            }
+            DriveRead::Sector(loaded) => {
+                let sector = loaded.sector();
+                let playback = if loaded.synced || self.cdic.reading_kind() == Some(ReadKind::Cdda)
+                {
+                    self.cdic.deliver(sector)
+                } else {
+                    self.cdic.deliver_unsynced(sector);
+                    Playback::None
+                };
+                match playback {
+                    Playback::None => {}
+                    Playback::Adpcm(audio) => self.play(audio),
+                    Playback::Cdda if loaded.data_track => self.sound.stop_playback(),
+                    Playback::Cdda => self.sound.start_disc(sector),
+                }
+            }
         }
     }
 

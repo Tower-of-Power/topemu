@@ -242,3 +242,17 @@ pub use regs::Registers;
 pub use scif::Scif;
 pub use tmu::Tmu;
 pub use ubc::Ubc;
+
+/// Evidence confidence level for hardware data tables (see
+/// `docs/process/CLEAN-ROOM.md`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Confidence {
+    /// Stated in Renesas SH7750 / SH-4 manuals.
+    Official,
+    /// Derived directly from manual rules (for example, local numeric tie
+    /// ranks encoding an official priority order).
+    InferredHigh,
+    /// Undocumented in the checked manual editions (tracked in
+    /// `docs/unknowns/`).
+    Unknown,
+}

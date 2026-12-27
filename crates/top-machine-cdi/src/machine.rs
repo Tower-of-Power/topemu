@@ -507,7 +507,7 @@ impl CdiExt for System<Cdi> {
             if !tray.is_valid(machine.params.discs) {
                 return Err(StateError::InvalidScalar);
             }
-            machine.board.drive.tray = tray;
+            machine.board.set_tray(tray);
             Ok(())
         })
     }

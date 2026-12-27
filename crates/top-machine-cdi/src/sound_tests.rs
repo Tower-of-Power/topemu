@@ -23,7 +23,7 @@ use top_xa_adpcm::Coding;
 use super::*;
 use crate::{
     board::Attenuator,
-    drive_tests::{FIRST, PROGRAM, SECTOR, changed, disc, player, reads, set},
+    drive_tests::{FIRST, PROGRAM, SECTOR, changed, disc, player, pressed, reads, set},
     machine_tests::{Player, hash, load_file, run_to, save_file},
     sound::Sound,
     tests::{
@@ -987,4 +987,351 @@ fn adpcm_low_rate_and_cdda_savestate_round_trip_through_top_audio() {
         );
         assert_eq!(hash(machine), expected, "{name} restore diverged on state");
     }
+}
+
+#[test]
+fn cdda_mutes_on_data_tracks_and_plays_cleanly_on_audio_tracks() {
+    // 2 data frames followed by 3 audio frames carrying constant stereo PCM.
+    let media = changed(&disc(0x5a, 2, 3), |sector| {
+        if sector.raw[..12] != mode2::SYNC {
+            for chunk in sector.raw.chunks_exact_mut(4) {
+                chunk[..2].copy_from_slice(&14_000_i16.to_le_bytes());
+                chunk[2..].copy_from_slice(&(-9_000_i16).to_le_bytes());
+            }
+        }
+    });
+    let mut board = settled(HZ50);
+    board.load_discs(set(&[&media]));
+
+    // Start PLAY_CDDA at PROGRAM (data track 1). Q and XBUF still arrive,
+    // while audio stays strictly silent across both data frames.
+    let start_on_data = [
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x0000),
+        write(CDIC + 0x3c00, command::PLAY_CDDA.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let mut seen = Seen::default();
+    let after_data = (FIRST + 2) * SECTOR;
+    script(&mut board, LINE, after_data, &start_on_data, &mut seen);
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    assert!(
+        seen.sound.iter().all(|&pair| pair == [0, 0]),
+        "CD-DA leaked data-track bytes to audio output"
+    );
+
+    // Crossing seamlessly into track 2 (audio) plays clean stereo PCM.
+    let after_audio = after_data + 2 * SECTOR;
+    script(&mut board, after_data, after_audio, &[], &mut seen);
+    assert_eq!(seen.sound.last(), Some(&[14_000, -9_000]));
+
+    // Seeking back onto track 1 (data) mutes cleanly back to exact [0, 0].
+    let back_to_data = [
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x0000),
+        write(CDIC + 0x3c00, command::PLAY_CDDA.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let end = after_audio + (FIRST + 2) * SECTOR;
+    script(&mut board, after_audio, end, &back_to_data, &mut seen);
+    assert!(
+        seen.sound[seen.sound.len() - 640..]
+            .iter()
+            .all(|&pair| pair == [0, 0])
+    );
+    assert!(board.sound.state.output.quiescent());
+}
+
+#[test]
+fn lid_open_mutes_cdda_and_survives_savestate_round_trip() {
+    let media = changed(&disc(0, 1, 4), |sector| {
+        if sector.raw[..12] != mode2::SYNC {
+            for chunk in sector.raw.chunks_exact_mut(4) {
+                chunk[..2].copy_from_slice(&12_000_i16.to_le_bytes());
+                chunk[2..].copy_from_slice(&(-12_000_i16).to_le_bytes());
+            }
+        }
+    });
+    let boot = |id| player(id, reads(command::PLAY_CDDA, PROGRAM + 1), set(&[&media]));
+    let mut source = boot(1);
+    let cut = FIRST * SECTOR + 250 * SOURCE;
+    let mut heard = Seen::default();
+    listen(&mut source, cut, &mut heard);
+    assert!(source.machine().board().sound.state.disc);
+    assert!(source.machine().board().sound.state.played < 588);
+    assert!(heard.sound.iter().any(|&pair| pair != [0, 0]));
+
+    // Open lid mid-CD-DA sector: stops drive, mutes remaining unplayed samples,
+    // survives slot + file savestate round-trip, and drains cleanly to [0, 0].
+    source
+        .cdi_set_tray(Tray {
+            open: true,
+            disc: Some(0),
+        })
+        .unwrap();
+    let board = source.machine().board();
+    assert_eq!(board.cdic.peek(0x3ffe), top_cdic::DBUF_BUFFER);
+    assert_eq!(board.cdic.next_request(), None);
+    assert_eq!(board.sound.state.played, board.sound.state.frames);
+
+    let mut slot = source.slot();
+    source.save(&mut slot).unwrap();
+    let mut from_slot = boot(2);
+    from_slot.load(&mut slot).unwrap();
+    let mut from_file = boot(3);
+    assert!(load_file(&mut from_file, &save_file(&source)));
+
+    let end = (FIRST + 3) * SECTOR;
+    let split = heard.sound.len();
+    listen(&mut source, end, &mut heard);
+    // Samples right after the resampler tail drains are already [0, 0] while
+    // still inside the interrupted sector (which would otherwise run to
+    // split + ~368 frames).
+    assert!(
+        heard.sound[split + 80..split + 340]
+            .iter()
+            .all(|&pair| pair == [0, 0]),
+        "interrupted CD-DA sector did not mute immediately after lid open"
+    );
+    assert!(source.machine().board().sound.state.output.quiescent());
+
+    let expected = hash(&mut source);
+    for (name, machine) in [("slot", &mut from_slot), ("file", &mut from_file)] {
+        let mut tail = Seen::default();
+        listen(machine, end, &mut tail);
+        assert!(
+            tail.sound[split..] == heard.sound[split..],
+            "{name} restore diverged after lid open"
+        );
+        assert_eq!(hash(machine), expected, "{name} restore diverged on state");
+    }
+}
+
+#[test]
+fn lid_open_mutes_direct_adpcm_while_preserving_ram_sound_maps() {
+    // Fill all 18 sound groups so the 4-period level B stereo sector stays
+    // loud throughout its full duration unless stop_playback mutes it.
+    let adpcm_media = changed(&disc(0, 2, 0), |sector| {
+        sector.raw[16..24].copy_from_slice(&[1, 0, 0x64, 0x01, 1, 0, 0x64, 0x01]);
+        sector.raw[24..].fill(0);
+        for group in sector.raw[24..2328].chunks_exact_mut(128) {
+            group[..16].fill(0);
+            group[16..].fill(0x77);
+        }
+        mode2::seal_form2(&mut sector.raw);
+    });
+    let mut board = settled(HZ50);
+    board.load_discs(set(&[&adpcm_media]));
+    let start_direct = [
+        write(CDIC + 0x3c06, 0x0100),
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x0000),
+        write(CDIC + 0x3c00, command::READ_MODE_2.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let direct_cut = FIRST * SECTOR + 100 * SOURCE;
+    let mut direct_seen = Seen::default();
+    script(
+        &mut board,
+        LINE,
+        direct_cut,
+        &start_direct,
+        &mut direct_seen,
+    );
+    assert!(board.sound.state.played < board.sound.state.frames);
+    board.set_tray(Tray {
+        open: true,
+        disc: Some(0),
+    });
+    assert_eq!(board.sound.state.played, board.sound.state.frames);
+    assert_eq!(board.cdic.next_request(), None);
+    let mute_at = direct_seen.sound.len();
+    let poll = [
+        write(CDIC + 0x3ffa, AUDCTL_PLAYING.into()),
+        read(CDIC + 0x3ffa),
+    ];
+    let done = script(
+        &mut board,
+        direct_cut,
+        direct_cut + 2 * SECTOR,
+        &poll,
+        &mut direct_seen,
+    );
+    assert_eq!(done[1].data, u32::from(AUDCTL_FINISHED));
+    // All samples after the resampler tail drains are exact [0, 0], well
+    // before the 4-period ADPCM sector would have ended naturally.
+    assert!(
+        direct_seen.sound[mute_at + 150..]
+            .iter()
+            .all(|&pair| pair == [0, 0]),
+        "direct ADPCM did not mute immediately after lid open"
+    );
+
+    // RAM sound map alongside a Mode 2 read survives lid open untouched.
+    let mut map_board = settled(HZ50);
+    map_board.load_discs(set(&[&adpcm_media]));
+    let start_map_and_read = [
+        write(CDIC + 0x280a, 0x11),
+        write(CDIC + 0x320a, 0x11),
+        write(CDIC + 0x281c, 0x7979),
+        write(CDIC + 0x321c, 0x7979),
+        write(CDIC + 0x3ffa, 0x2800),
+        write(CDIC + 0x3c06, 0x0100),
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c00, command::READ_MODE_2.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let mut map_seen = Seen::default();
+    script(
+        &mut map_board,
+        LINE,
+        2 * SECTOR,
+        &start_map_and_read,
+        &mut map_seen,
+    );
+    map_board.set_tray(Tray {
+        open: true,
+        disc: Some(0),
+    });
+    assert_eq!(map_board.cdic.peek(0x3ffe), 0);
+    assert_ne!(map_board.cdic.peek(0x3ffa) & AUDCTL_PLAYING, 0);
+    let after_open = map_seen.sound.len();
+    script(&mut map_board, 2 * SECTOR, 4 * SECTOR, &[], &mut map_seen);
+    assert_eq!(map_board.cdic.peek(0x3ff4), FLAG);
+    assert!(
+        map_seen.sound[after_open..]
+            .iter()
+            .any(|&pair| pair != [0, 0]),
+        "RAM sound map went silent after lid open"
+    );
+}
+
+#[test]
+fn cdda_hitting_lead_out_aborts_cleanly_preserves_busy_window_and_recovers() {
+    let media = changed(&disc(0, 1, 2), |sector| {
+        if sector.raw[..12] != mode2::SYNC {
+            for chunk in sector.raw.chunks_exact_mut(4) {
+                chunk[..2].copy_from_slice(&11_000_i16.to_le_bytes());
+                chunk[2..].copy_from_slice(&(-7_000_i16).to_le_bytes());
+            }
+        }
+    });
+    let mut board = settled(HZ50);
+    board.load_discs(set(&[&media]));
+    let play_cmd = [
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x0100),
+        write(CDIC + 0x3c00, command::PLAY_CDDA.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let mut seen = Seen::default();
+    // Frames +1 and +2 arrive at edges FIRST and FIRST+1; edge FIRST+2 hits
+    // lead-out (Unreadable).
+    let lead_out_edge = (FIRST + 2) * SECTOR;
+    script(&mut board, LINE, lead_out_edge + 1, &play_cmd, &mut seen);
+    assert_eq!(board.cdic.peek(0x3ffe), 0);
+    assert_eq!(board.cdic.next_request(), None);
+    assert_eq!(board.sound.state.played, 588);
+
+    // Quirk 17's second busy period is still running right after lead-out,
+    // and expires cleanly on the following sector edge.
+    let poll = [
+        write(CDIC + 0x3ffa, AUDCTL_PLAYING.into()),
+        read(CDIC + 0x3ffa),
+    ];
+    let still_busy = script(
+        &mut board,
+        lead_out_edge + 1,
+        lead_out_edge + 100 * CLOCK,
+        &poll,
+        &mut seen,
+    );
+    assert_eq!(still_busy[1].data, 0);
+
+    let done_edge = lead_out_edge + SECTOR;
+    script(
+        &mut board,
+        lead_out_edge + 100 * CLOCK,
+        done_edge + 1,
+        &[],
+        &mut seen,
+    );
+    let finished = script(
+        &mut board,
+        done_edge + 1,
+        done_edge + 100 * CLOCK,
+        &poll,
+        &mut seen,
+    );
+    assert_eq!(finished[1].data, u32::from(AUDCTL_FINISHED));
+    assert!(board.sound.state.output.quiescent());
+
+    // Recovery: a fresh PLAY_CDDA plays stereo PCM again cleanly.
+    let recover_end = done_edge + (FIRST + 1) * SECTOR;
+    script(
+        &mut board,
+        done_edge + 100 * CLOCK,
+        recover_end,
+        &play_cmd,
+        &mut seen,
+    );
+    assert_eq!(seen.sound.last(), Some(&[11_000, -7_000]));
+}
+
+#[test]
+fn invalid_coding_on_direct_adpcm_drains_cleanly_and_recovers() {
+    // 3 Mode 2 Form 2 audio sectors: valid -> unsupported coding (0x30) -> valid.
+    let base = disc(0, 3, 0);
+    let mut sectors: Vec<_> = base.sectors().into();
+    for (offset, coding) in [(0_u32, 0x11_u8), (1, 0x30), (2, 0x11)] {
+        let raw = &mut sectors[(PROGRAM + offset) as usize].raw;
+        raw[16..24].copy_from_slice(&[1, 0, 0x64, coding, 1, 0, 0x64, coding]);
+        raw[24..].fill(0);
+        raw[24..40].fill(0x00);
+        raw[40..152].fill(0x79);
+        mode2::seal_form2(raw);
+    }
+    let media = pressed(base.tracks(), sectors.into());
+    let mut board = settled(HZ50);
+    board.load_discs(set(&[&media]));
+    let start = [
+        write(CDIC + 0x3c06, 0x0100),
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c00, command::READ_MODE_2.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let mut seen = Seen::default();
+    let e0 = FIRST * SECTOR;
+    script(&mut board, LINE, e0 + 1, &start, &mut seen);
+    assert_eq!(board.sound.state.frames, 1_008);
+
+    // Frame +1 has unsupported coding 0x30: sets audio_periods=0, does not
+    // panic or wedge; frame +2 recovers cleanly and starts a new ADPCM sector.
+    let e1 = e0 + SECTOR;
+    script(
+        &mut board,
+        e0 + 1,
+        e1 + 1,
+        &[read(CDIC + 0x3ff6)],
+        &mut seen,
+    );
+    assert_eq!(board.cdic.peek(0x3ff6), FLAG);
+    let poll = [
+        write(CDIC + 0x3ffa, AUDCTL_PLAYING.into()),
+        read(CDIC + 0x3ffa),
+    ];
+    let done = script(&mut board, e1 + 1, e1 + 100 * CLOCK, &poll, &mut seen);
+    assert_eq!(done[1].data, u32::from(AUDCTL_FINISHED));
+
+    let e2 = e1 + SECTOR;
+    script(&mut board, e1 + 100 * CLOCK, e2 + 1, &[], &mut seen);
+    assert_eq!(board.sound.state.frames, 1_008);
+    assert!(board.sound.state.played <= 1);
+    script(&mut board, e2 + 1, e2 + SECTOR, &[], &mut seen);
+    assert!(board.sound.state.played > 100);
+    assert!(
+        seen.sound[seen.sound.len() - 640..]
+            .iter()
+            .any(|&pair| pair != [0, 0])
+    );
 }

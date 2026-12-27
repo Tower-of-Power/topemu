@@ -80,9 +80,12 @@ covers both cases, odd double registers and unsupported modes.
 
 `issue` measures spacing to the next issue, `latency` time to a result, both
 in core clocks. Branch latency runs to target fetch. Neither column includes
-stalls or freezes. The [interpreter](../../../crates/top-sh7750/src/timing.rs)
-uses a reduced table with one latency per operation. The TSV preserves
-individual results and stage locks (H §8.3 pp242–244, 256–257, `official`).
+stalls or freezes. The [timing module](../../../crates/top-sh7750/src/timing.rs)
+exposes the full per-op data table (`TIMING_TABLE`) and the 6×6 dual-issue
+pairing matrix (`PAIRING_MATRIX`) as structured constants, with `timing::of`
+providing O(1) lookup for the interpreter. The TSV additionally preserves
+per-encoding forms and individual stage locks (H §8.3 pp242–244, 256–257,
+`official`).
 
 | Latency notation | Interpretation | Source | Confidence |
 |---|---|---|---|
@@ -183,7 +186,11 @@ are `official` for the SH7750.
    A late flag change can give INTEVT zero (H §19.2.3 pp831–832).
    This is a race during acceptance and has no priority row of its own.
 
-The [exception model](../../../crates/top-sh7750/src/exception.rs) and
-[interrupt controller](../../../crates/top-sh7750/src/intc.rs) agree on the
+The [exception model](../../../crates/top-sh7750/src/exception.rs) exposes
+these rows as structured data tables (`EXCEPTION_TABLE`, `INTERRUPT_TABLE`,
+`IRL_ENCODED_TABLE`, `IRL_SEPARATE_TABLE`), including `semantics`
+(`reset`, `re-execution`, `completion`) and `maskability` (`unmaskable`,
+`reset-on-bl`, `masked-by-bl`, `bl-unless-nmib`, `bl-and-imask`), and the
+[interrupt controller](../../../crates/top-sh7750/src/intc.rs) agrees on the
 codes, priority pairs and tie order. The tables describe the processor.
 Board routing is covered under [system bus](README.md#system-bus).

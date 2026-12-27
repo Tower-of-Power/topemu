@@ -85,7 +85,9 @@ tests.
     (`$0200..=$035F`, byte or 16-bit word values), 8-bit ECS RAM
     (`$4000..=$47FF` when attached, byte values only), and mounted cartridge or
     active JLP RAM respecting cell width. Enabled cheats apply once at field
-    entry and are refused under Hardcore, Ranked and Verify integrity gates.
+    entry, mark the session as `MachineAltering` until a clean cold boot (so
+    shared claim admission refuses Hardcore, Ranked and Verify), and are
+    refused whenever the session integrity gate or a Hardcore hook is active.
   - Read-only `MemoryMap` views expose Scratch RAM, System RAM, GRAM and
     optional ECS RAM.
   - `AchievementMemory` implements the `rcheevos` `v12.5.0` Console 45
@@ -94,8 +96,10 @@ tests.
     words at `0x80 + addr * 4`). `achievement_map_id()` reports `Some(45)` while
     `achievement_console()` stays `None` until desktop cartridge identification
     and capture support land ([ADR-0022](../adr/0022-retroachievements.md) §4).
-- **Performance.** Measured with `top-bench` Exact workloads (`intv-ntsc`,
-  `intv-pal`, `intv-ecs-ntsc`); see
+- **Performance.** Measured on Intel N100 (CPU 3, locked release) with
+  `top-bench` Exact workloads (`intv-ntsc`: 0.97 ms/field, 17.2× real time;
+  `intv-pal`: 1.22 ms/field, 16.3× real time; `intv-ecs-ntsc`: 1.18 ms/field,
+  14.2× real time). Exact remains the only execution profile (plan D12); see
   [docs/tools/top-bench.md](../tools/top-bench.md#mattel-intellivision).
 
 ## ROM images
