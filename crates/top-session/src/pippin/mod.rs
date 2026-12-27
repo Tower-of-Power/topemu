@@ -519,7 +519,7 @@ pub fn option_schema() -> Vec<OptionDef> {
         OptionDef {
             key: EXPANSION_KEY.into(),
             label: "Memory expansion".into(),
-            description: "Adds RAM to the console's 5 MiB of on-board main memory. Video memory stays at 1 MiB."
+            description: "Adds RAM to the console's 5 MiB of on-board main memory. When unset, KMP 2000 defaults to 2 MiB (8 MiB combined with 1 MiB video memory)."
                 .into(),
             category: None,
             values: MODULES

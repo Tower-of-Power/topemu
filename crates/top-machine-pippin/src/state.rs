@@ -147,7 +147,8 @@ impl Parameters {
         match self.model {
             0 => Model::Atmark,
             1 => Model::AtWorld,
-            _ => Model::Kmp2000,
+            2 => Model::Kmp2000,
+            _ => unreachable!("model_byte only produces 0..=2"),
         }
     }
 

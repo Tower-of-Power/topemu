@@ -16,17 +16,16 @@
 //!
 //! # Models
 //!
-//! | Model | Id | Region | TV standard | Stock RAM + FB | Shipped ROM | External SCSI |
-//! |---|---|---|---|---|---|---|
-//! | Bandai Pippin Atmark | `atmark` | Japan | NTSC (525/59.94) | 5 + 1 = 6 MiB | `1.0`, `1.2` | No |
-//! | Bandai Pippin @WORLD | `atworld` | United States | NTSC (525/59.94) | 5 + 1 = 6 MiB | `1.2` | No |
-//! | Katz Media KMP 2000 | `kmp2000` | Europe / Canada | PAL (625/50) | 7 + 1 = 8 MiB (`2 MiB` module) | `1.3` | Optional 50-pin |
+//! | Model | Id | Region | Default TV (`choice`) | Stock RAM + FB | External SCSI |
+//! |---|---|---|---|---|---|
+//! | Bandai Pippin Atmark | `atmark` | Japan | NTSC (525/59.94) | 5 + 1 = 6 MiB | No |
+//! | Bandai Pippin @WORLD | `atworld` | United States | NTSC (525/59.94) | 5 + 1 = 6 MiB | No |
+//! | Katz Media KMP 2000 | `kmp2000` | Europe / Canada | PAL (625/50) | 7 + 1 = 8 MiB (`2 MiB` module, deduction) | Optional 50-pin |
 //!
-//! All three retail consoles share the Mitsubishi/Bandai Apple Pippin logic
-//! board (66 MHz `PowerPC` 603, Aspen host bridge, Grand Central I/O
-//! controller, Taos video with 1 MiB frame buffer, Brooktree `Bt856` encoder,
-//! AWACS audio codec, 128 KiB `Am29F010` flash, Cuda + VIA, and 4 MiB plug-in
-//! ROM socket) \[1].
+//! All three retail consoles share the Apple Pippin logic board (66 MHz
+//! `PowerPC` 603, Aspen host bridge, Grand Central I/O controller, Taos video
+//! with 1 MiB frame buffer, Brooktree `Bt856` encoder, AWACS audio codec,
+//! 128 KiB `Am29F010` flash, Cuda + VIA, and 4 MiB plug-in ROM socket) \[1].
 //!
 //! # Behaviour and quirks
 //!
@@ -34,20 +33,29 @@
 //!    references have no 2 MiB bank size. The model splits that module
 //!    between two 1 MiB banks and fits each larger module in bank 2
 //!    alone (deduction, U-5022).
-//! 2. The KMP 2000 shipped with 8 MiB combined RAM/VRAM and expanded to 14
-//!    or 22 MiB with 8 or 16 MiB modules (secondary, \[1]). On the reference
-//!    board that corresponds to the standard 5 MiB on-board banks plus a
-//!    stock 2 MiB expansion module (`[4, 1, 1, 1]` MiB); hardware chip
-//!    verification remains open (U-5022).
+//! 2. Community listings report 6 MiB combined RAM/VRAM for `Atmark` and
+//!    `@WORLD` and 8 MiB combined for `KMP 2000` (secondary, \[1]). Because
+//!    `BANK_MIB` has no 3 MiB or 7 MiB bank size, representing the KMP 2000's
+//!    8 MiB combined as the shared 5 MiB on-board banks plus a stock 2 MiB
+//!    expansion module (`[4, 1, 1, 1]` MiB + 1 MiB frame buffer) is a
+//!    deduction (`choice`, U-5022); motherboard DRAM verification remains
+//!    open.
 //! 3. A module is fitted at launch. Writes to the size register at
 //!    `0xF800_0018` do not change which addresses answer (reference, \[2]).
 //!    The board's probe aliases and unanswered accesses apply to these
 //!    windows too (crate notes 1 and 3).
-//! 4. Plug-in 4 MiB ROM boards are physically interchangeable across models;
-//!    [`Model::shipped_rom_keys`] records what each model shipped with while
-//!    the host's explicit ROM choice always applies (plan decision D6).
-//! 5. Progressive VGA (`Output::Vga`) stays the active video output until
-//!    interlaced television scan-out is modelled (U-5040, U-5041).
+//! 4. Plug-in 4 MiB ROM boards are interchangeable across consoles (secondary,
+//!    \[1]: `KMP 2000` is listed with ROM 1.3 in §2.10, and Open Firmware
+//!    dumps in \[1] R13 show an `@WORLD` with 1.2 and an `Atmark` with 1.3).
+//!    The host selects `pippin.rom` explicitly without implicit fallback
+//!    (plan decision D6).
+//! 5. All boards carry an NTSC/PAL output switch and `Bt856` encoder
+//!    (secondary, \[1] §2.4). [`Model::tv_standard`] records a regional
+//!    default (`choice`, U-5083: Japan and the US use NTSC; Katz Media sold
+//!    the KMP 2000 in Europe and Canada, and no factory default switch
+//!    position per model is cited). Progressive VGA (`Output::Vga`) stays the
+//!    active video output until interlaced television scan-out is modelled
+//!    (U-5040, U-5041).
 //!
 //! # Known unknowns
 //!
@@ -55,13 +63,13 @@
 //!   `@WORLD` and `KMP 2000` on-board RAM.
 //! - U-5025 covers the bus response when a bank is absent.
 //! - U-5083 covers undocumented silicon or strap differences between models
-//!   (Aspen board ID/revision/GPIO pins, Taos version, PVR revision, and
-//!   KMP 2000 external SCSI wiring).
+//!   (Aspen board ID/revision/GPIO pins, Taos version, PVR revision, factory
+//!   output-switch position, and KMP 2000 external SCSI wiring).
 //!
 //! # References
 //!
 //! - \[1] `docs/research/pippin/README.md` §§2.2, 2.4, 2.6, 2.9–2.10,
-//!   sources R1, R6, R7, R11 and R14.
+//!   sources R1, R6, R7, R11, R13 and R14.
 //! - \[2] Board references 2 and 3, MAME `43299ee9`
 //!   `src/mame/apple/pippin.cpp:99-140` and `DingusPPC` `82aa59be`
 //!   `devices/memctrl/aspen.cpp:28-178`. See also `crate::bridge`, note 4.
@@ -123,9 +131,9 @@ impl Model {
         }
     }
 
-    /// Regional television standard for the console's primary market.
-    /// The Brooktree `Bt856` encoder on the board supports both standards
-    /// when selected by the rear switch (U-5040, U-5041).
+    /// Default television standard for this model (`choice`, U-5083).
+    /// All models share the Brooktree `Bt856` encoder and NTSC/PAL switch on
+    /// the console (`docs/research/pippin/README.md` §2.4; U-5040, U-5041).
     #[must_use]
     pub const fn tv_standard(self) -> TvStandard {
         match self {
@@ -135,25 +143,13 @@ impl Model {
     }
 
     /// Expansion module size fitted in a stock console, in mebibytes.
-    /// The KMP 2000 shipped with 8 MiB combined (5 MiB on-board RAM +
-    /// 2 MiB module + 1 MiB video memory; U-5022).
+    /// Deduction for `Kmp2000` (5 MiB on-board RAM + 2 MiB module + 1 MiB
+    /// video memory = 8 MiB combined; U-5022).
     #[must_use]
     pub const fn default_expansion_mib(self) -> usize {
         match self {
             Self::Atmark | Self::AtWorld => 0,
             Self::Kmp2000 => 2,
-        }
-    }
-
-    /// Firmware catalogue keys shipped on retail units of this model
-    /// (`docs/research/pippin/README.md` §§2.9–2.10). Plug-in ROM boards
-    /// remain interchangeable across models.
-    #[must_use]
-    pub const fn shipped_rom_keys(self) -> &'static [&'static str] {
-        match self {
-            Self::Atmark => &["1.0", "1.2"],
-            Self::AtWorld => &["1.2"],
-            Self::Kmp2000 => &["1.3"],
         }
     }
 

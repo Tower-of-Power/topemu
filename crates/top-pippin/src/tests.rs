@@ -267,14 +267,13 @@ fn a_line_is_converted_only_when_it_is_wholly_in_ram() {
 fn pippin_models_define_stable_ids_profiles_and_bank_layouts() {
     assert_eq!(Model::default(), Model::Atmark);
     assert_eq!(Model::ALL, [Model::Atmark, Model::AtWorld, Model::Kmp2000]);
-    for (model, id, label, tv, stock_mib, roms, ext_scsi, stock_banks) in [
+    for (model, id, label, tv, stock_mib, ext_scsi, stock_banks) in [
         (
             Model::Atmark,
             "atmark",
             "Pippin Atmark",
             TvStandard::Ntsc,
             0,
-            &["1.0", "1.2"][..],
             false,
             [4 * MB, MB, 0, 0],
         ),
@@ -284,7 +283,6 @@ fn pippin_models_define_stable_ids_profiles_and_bank_layouts() {
             "Pippin @WORLD",
             TvStandard::Ntsc,
             0,
-            &["1.2"][..],
             false,
             [4 * MB, MB, 0, 0],
         ),
@@ -294,7 +292,6 @@ fn pippin_models_define_stable_ids_profiles_and_bank_layouts() {
             "Katz Media KMP 2000",
             TvStandard::Pal,
             2,
-            &["1.3"][..],
             true,
             [4 * MB, MB, MB, MB],
         ),
@@ -304,7 +301,6 @@ fn pippin_models_define_stable_ids_profiles_and_bank_layouts() {
         assert_eq!(model.label(), label);
         assert_eq!(model.tv_standard(), tv);
         assert_eq!(model.default_expansion_mib(), stock_mib);
-        assert_eq!(model.shipped_rom_keys(), roms);
         assert_eq!(model.has_external_scsi(), ext_scsi);
         assert_eq!(model.onboard_banks(), Some([4 * MB, MB]));
         assert_eq!(model.banks(stock_mib), Some(stock_banks));

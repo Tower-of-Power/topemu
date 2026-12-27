@@ -512,9 +512,9 @@ fn pippin_movie_replays_atworld_and_kmp2000_and_rejects_model_mismatch() {
         assert_eq!(mismatch(replay(&disagree)), Mismatch::Consoles);
 
         let mut wrong_player = rig(&clock, console(), None);
-        assert!(matches!(
+        assert_eq!(
             refusal(wrong_player.play(&movie)),
-            MovieRefusal::Mismatch(Mismatch::Consoles | Mismatch::Entry(_))
-        ));
+            MovieRefusal::Mismatch(Mismatch::Consoles)
+        );
     }
 }
