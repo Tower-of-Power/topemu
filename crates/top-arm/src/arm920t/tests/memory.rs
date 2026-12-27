@@ -146,6 +146,42 @@ fn table_walk_distinguishes_domain_and_subpage_permission_faults() {
 }
 
 #[test]
+fn fine_table_uses_the_page_size_and_reports_the_faulting_level() {
+    let mut regs = Registers::reset();
+    regs.domain_access = 1 << 4; // domain 2, client
+    let va = 0x0038_8534;
+    let walk = |first, second| {
+        mmu::translate(&regs, va, false, true, |address| match address {
+            0x000C => first,
+            0x8884 => second, // fine table at 0x8000, entry 0x221
+            _ => panic!("unexpected table read at {address:08x}"),
+        })
+    };
+    let fine = 0x8043;
+    // Large page, AP=11 only for the third 16 KiB subpage.
+    assert_eq!(walk(fine, 0xABCD_0301), Ok(0xABCD_8534));
+    // Tiny page, AP=11 for the whole KiB.
+    assert_eq!(walk(fine, 0x1234_5833), Ok(0x1234_5934));
+    assert_eq!(walk(0, 0).unwrap_err().status_word(), 0x05);
+    assert_eq!(walk(fine, 0).unwrap_err().status_word(), 0x27);
+}
+
+#[test]
+fn zero_ap_qualifies_reads_with_system_and_rom_bits_and_denies_writes() {
+    for (bits, user, privileged) in [
+        (0, false, false),
+        (control::SYSTEM, false, true),
+        (control::ROM, true, true),
+        (control::SYSTEM | control::ROM, false, false), // reserved, U-5310
+    ] {
+        assert_eq!(mmu::permits(0, bits, false, false), user);
+        assert_eq!(mmu::permits(0, bits, true, false), privileged);
+        assert!(!mmu::permits(0, bits, false, true));
+        assert!(!mmu::permits(0, bits, true, true));
+    }
+}
+
+#[test]
 fn cache_set_wrap_advances_the_tag() {
     assert_eq!((cache::set_of(31), cache::tag_of(31)), (0, 0));
     assert_eq!((cache::set_of(32), cache::tag_of(32)), (1, 0));

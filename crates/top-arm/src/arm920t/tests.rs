@@ -172,7 +172,7 @@ fn deliver_matches_immediate_and_default_vector_entry_without_asking_twice() {
 }
 
 #[test]
-fn failed_conditions_and_interrupts_bypass_the_question() {
+fn failed_conditions_bypass_both_ports() {
     // EQ fails with Z clear. Condition 1111 never executes on ARMv4T.
     for op in [0x0F12_3456, 0x016F_0F11, 0x0E10_0F10, 0xFF12_3456] {
         let (mut cpu, mut bus) = program(false, op);
@@ -182,17 +182,41 @@ fn failed_conditions_and_interrupts_bypass_the_question() {
         assert_eq!(bus.pending, None);
         assert_eq!(bus.calls, 0);
     }
-    for (fiq, mode, vector) in [(false, Mode::Irq, 0x18), (true, Mode::Fiq, 0x1C)] {
-        let (mut cpu, mut bus) = program(true, THUMB_SWI);
-        let caller = cpu.state.cpsr;
-        cpu.step(&mut bus, Lines { irq: true, fiq });
-        assert_eq!(bus.pending, None);
-        assert_eq!(cpu.mode(), Some(mode));
-        assert_eq!(cpu.next_address(), vector);
-        assert_eq!(cpu.state.r[14], START + 4);
-        assert_eq!(cpu.spsr(), Some(caller));
-        assert_eq!(cpu.state.cpsr & BIT_T, 0);
-        assert_eq!(cpu.state.cpsr & BIT_F != 0, fiq);
+}
+
+#[test]
+fn only_unmasked_interrupts_preempt_the_trap() {
+    let lines = |fiq| Lines { irq: true, fiq };
+    for (thumb, opcode) in [(false, SWI), (true, THUMB_SWI)] {
+        for (fiq, mask, mode, vector) in [
+            (false, 0, Mode::Irq, 0x18),
+            (true, 0, Mode::Fiq, 0x1C),
+            (true, BIT_I, Mode::Fiq, 0x1C),
+            (true, BIT_F, Mode::Irq, 0x18),
+        ] {
+            let (mut cpu, mut bus) = program(thumb, opcode);
+            cpu.state.cpsr |= mask;
+            let caller = cpu.state.cpsr;
+            cpu.step(&mut bus, lines(fiq));
+            assert_eq!(bus.pending, None);
+            assert_eq!(cpu.mode(), Some(mode));
+            assert_eq!(cpu.next_address(), vector);
+            assert_eq!(cpu.state.r[14], START + 4);
+            assert_eq!(cpu.spsr(), Some(caller));
+            assert_eq!(cpu.state.cpsr & (BIT_T | BIT_I), BIT_I);
+            assert_eq!(
+                cpu.state.cpsr & BIT_F != 0,
+                mode == Mode::Fiq || mask == BIT_F
+            );
+        }
+
+        let (mut cpu, mut bus) = program(thumb, opcode);
+        cpu.state.cpsr |= BIT_I | BIT_F;
+        let before = cpu.clone();
+        cpu.step(&mut bus, lines(true));
+        assert_eq!(bus.pending.unwrap().kind, TrapKind::SoftwareInterrupt);
+        assert_eq!(cpu, before);
+        assert!(bus.ram.log.is_empty());
     }
 }
 
