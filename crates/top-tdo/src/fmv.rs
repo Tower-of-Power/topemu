@@ -34,9 +34,14 @@
 //!    transfer. Reserve space for all retained halfwords of a word before
 //!    accepting it. The next DMA can begin while previous data drains
 //!    in order. Each CL450 write is a separate caller-scheduled event.
+//! 4. A negative MADAM count means exhaustion (`official`, \[5]). The
+//!    caller supplies an effective 32-bit length with the sign extended.
+//!    The bridge checks that input without modelling MADAM register masks
+//!    or the bus response to a request after exhaustion (U-1037).
 //!
 //! # Known unknowns
 //!
+//! - U-1037 — channel-specific MADAM length masks and completion.
 //! - U-3743 — DMA request thresholds and control signals.
 //! - U-3752 — skip latch lifetime and FIFO occupancy during alignment.
 //!
@@ -49,6 +54,7 @@
 //!   and FIFO sizes), `Woody.c:119-127` (video input enable).
 //! - \[3] `crates/top-machine-tdo/src/pbus.rs:280-307` (register addresses).
 //! - \[4] `crates/top-cl450/src/lib.rs:52-56` (coded input port, note 4).
+//! - \[5] `crates/top-madam/src/lib.rs:211-223,803-819` (DMA stack and handoff).
 
 use top_cl450::CodedInput;
 
@@ -56,6 +62,7 @@ const ENABLE: u32 = 1 << 7;
 const SKIP_FIRST: u32 = 1 << 22;
 const SKIP_LAST: u32 = 1 << 21;
 const HALFWORDS: usize = 16 / 2;
+const INVALID_LENGTH_BITS: u32 = (1 << 31) | 3; // Exhausted or not word aligned.
 
 /// Woody video write FIFO and the current RAM-to-UNCLE transfer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,16 +76,17 @@ pub struct VideoInput {
 }
 
 impl VideoInput {
-    /// Begin a write using the effective `FMVCNTL` and MADAM length register.
+    /// Begin a write using the effective `FMVCNTL` and sign-extended MADAM
+    /// length register (note 4).
     /// Returns the payload byte count for comparison with `NewPacket`.
-    /// Busy, disabled, unaligned, overflowing or empty transfers return
+    /// Busy, disabled, unaligned, exhausted or empty transfers return
     /// `None` without changing the bridge. These are model diagnostics.
     #[must_use]
     pub fn start(&mut self, control: u32, dma_length: u32) -> Option<u32> {
-        if self.active() || control & ENABLE == 0 || dma_length % 4 != 0 {
+        if self.active() || control & ENABLE == 0 || dma_length & INVALID_LENGTH_BITS != 0 {
             return None;
         }
-        let total = dma_length.checked_add(4)?;
+        let total = dma_length + 4;
         let padding = (control & (SKIP_FIRST | SKIP_LAST)).count_ones() * 2;
         if total == padding {
             return None;

@@ -43,7 +43,9 @@ fn rejected_video_dma_starts_preserve_the_transfer_and_queued_data() {
     for (control, length) in [
         (0x40, 0), // Video output only.
         (0x80, 2),
-        (0x80, u32::MAX - 3),
+        (0x80, 0x8000_0000), // Negative, even though adding four would fit.
+        (0x80, 0xffff_fff8),
+        (0x80, 0xffff_fffc),
         (0x0060_0080, 0), // Both halves of the only word skipped.
     ] {
         assert_eq!(bridge.start(control, length), None);
