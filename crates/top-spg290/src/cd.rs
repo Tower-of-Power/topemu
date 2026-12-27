@@ -218,13 +218,30 @@ pub struct CdRequest {
     sequence: u64,
 }
 
-/// Mechanical drive status pins observed by the SPG290A servo bridge.
+/// Mechanical drive state pins observed by the SPG290A servo bridge.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct DriveStatus {
-    pub lid_open: bool,
-    pub disc_present: bool,
-    pub seeking: bool,
-    pub ready: bool,
+pub enum DriveStatus {
+    /// Lid open (motor halted, no focus or subcode).
+    LidOpen,
+    /// Lid closed with no disc seated.
+    #[default]
+    NoDisc,
+    /// Lid closed with a disc spinning up or acquiring focus.
+    SpinningUp,
+    /// Lid closed with a disc actively seeking.
+    Seeking,
+    /// Lid closed with a disc focused and ready.
+    Ready,
+}
+
+impl DriveStatus {
+    const fn is_lid_open(self) -> bool {
+        matches!(self, Self::LidOpen)
+    }
+
+    const fn has_disc(self) -> bool {
+        matches!(self, Self::SpinningUp | Self::Seeking | Self::Ready)
+    }
 }
 
 /// Commands emitted by the SPG290A servo/CDDSP toward the board's optical drive.
@@ -560,28 +577,23 @@ impl Cd {
 
     fn servo_read(&mut self, addr: u16) -> u8 {
         match addr {
-            0x079 => {
-                if self.drive.lid_open {
-                    0x00
-                } else if !self.drive.disc_present {
-                    0x01
-                } else if self.drive.seeking || !self.drive.ready {
-                    0x61
-                } else {
-                    0xe3
-                }
-            }
+            0x079 => match self.drive {
+                DriveStatus::LidOpen => 0x00,
+                DriveStatus::NoDisc => 0x01,
+                DriveStatus::SpinningUp | DriveStatus::Seeking => 0x61,
+                DriveStatus::Ready => 0xe3,
+            },
             0x07b => {
-                if self.drive.lid_open || !self.drive.disc_present {
-                    0x00
-                } else {
+                if self.drive.has_disc() {
                     0x06
+                } else {
+                    0x00
                 }
             }
             0x07c => self.dsp_reply.to_be_bytes()[0],
             0x07d => self.dsp_reply.to_be_bytes()[1],
             0x082 => {
-                if self.drive.lid_open {
+                if self.drive.is_lid_open() {
                     0x00
                 } else {
                     0x04
@@ -591,7 +603,7 @@ impl Cd {
             0x307 => u8::from(self.flags & FLAG_FRAME_FOUND != 0),
             0x340..=0x34b => self.q_subchannel[usize::from(addr - 0x340)],
             0x34c => {
-                if !self.drive.lid_open && self.flags & FLAG_Q_READY != 0 {
+                if !self.drive.is_lid_open() && self.flags & FLAG_Q_READY != 0 {
                     0x40
                 } else {
                     0x00
@@ -627,7 +639,7 @@ impl Cd {
             0x030 => {
                 if data == 0x13 {
                     self.dsp_reply = 8;
-                } else if !self.drive.lid_open && self.drive.disc_present {
+                } else if self.drive.has_disc() {
                     self.dsp_reply = 100;
                 } else {
                     self.dsp_reply = 0;
@@ -666,7 +678,7 @@ impl Cd {
     }
 
     pub(super) fn set_drive_status(&mut self, status: DriveStatus) {
-        let opened = !self.drive.lid_open && status.lid_open;
+        let opened = !self.drive.is_lid_open() && status.is_lid_open();
         self.drive = status;
         if opened {
             self.flags &= !(FLAG_Q_READY | FLAG_FRAME_FOUND);
@@ -687,7 +699,7 @@ impl Cd {
     }
 
     pub(super) fn deliver_sector(&mut self, arrival: &SectorArrival) {
-        if self.drive.lid_open {
+        if self.drive.is_lid_open() {
             return;
         }
         if let Some(subq) = arrival.subq {
@@ -698,25 +710,19 @@ impl Cd {
         }
 
         match self.stream {
-            StreamState::Idle | StreamState::Paused => return,
-            StreamState::PausePending => {
-                // Current in-flight sector finishes via DMA; hold off new sectors.
-                return;
-            }
+            StreamState::Idle | StreamState::Paused | StreamState::PausePending => {}
             StreamState::Seeking { target } => match arrival.data {
                 Err(SectorError::LidOpen) => {
                     self.dsp_status |= STS_SEEK_LOST;
                     self.irq_sts |= IRQ_LID_OPEN | IRQ_ERROR;
                     self.stream = StreamState::Idle;
                     self.batch_remaining = None;
-                    return;
                 }
                 Err(SectorError::SeekLost | SectorError::Unreadable) => {
                     self.dsp_status |= STS_SEEK_LOST;
                     self.irq_sts |= IRQ_ERROR;
                     self.stream = StreamState::Idle;
                     self.batch_remaining = None;
-                    return;
                 }
                 Ok(ref raw) => {
                     if arrival.frame != Some(target) {
@@ -760,7 +766,9 @@ impl Cd {
             return;
         }
 
-        if !self.is_cdda_mode() {
+        if self.is_cdda_mode() {
+            self.dsp_status &= !STS_LAST_ERR;
+        } else {
             if raw[..12] != MODE1_SYNC {
                 self.dsp_status |= STS_CRC_ERR | STS_LAST_ERR;
                 self.irq_sts |= IRQ_ERROR;
@@ -778,8 +786,6 @@ impl Cd {
             } else {
                 self.dsp_status &= !STS_LAST_ERR;
             }
-        } else {
-            self.dsp_status &= !STS_LAST_ERR;
         }
 
         let target_len = if self.frame_size == 0 {
@@ -973,7 +979,7 @@ impl Cd {
             0x04 => self.if51_addr = low16(value),
             0x08 => self.if51_data = low8(value),
             0x0c => {
-                if mask & 0xff == 0 {
+                if low8(mask) == 0 {
                     return true;
                 }
                 let is_read = value & 1 != 0;
@@ -1067,7 +1073,7 @@ impl Cd {
 
         self.batch_remaining = (sector_count > 0).then_some(sector_count);
         if value & CTRL_SEEK != 0 {
-            if self.drive.lid_open {
+            if self.drive.is_lid_open() {
                 self.dsp_status |= STS_SEEK_LOST;
                 self.irq_sts |= IRQ_LID_OPEN | IRQ_ERROR;
                 self.stream = StreamState::Idle;
@@ -1085,7 +1091,7 @@ impl Cd {
             self.stream = StreamState::Seeking { target };
             self.push_command(ServoCommand::Seek(target));
         } else if value & (CTRL_RECEIVE | CTRL_FREERUN) != 0 {
-            if self.drive.lid_open {
+            if self.drive.is_lid_open() {
                 self.irq_sts |= IRQ_LID_OPEN | IRQ_ERROR;
                 self.stream = StreamState::Idle;
                 self.batch_remaining = None;

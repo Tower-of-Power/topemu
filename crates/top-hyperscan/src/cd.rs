@@ -235,12 +235,13 @@ impl CdDrive {
         self.cdda_held
     }
 
-    fn status(&self) -> DriveStatus {
-        DriveStatus {
-            lid_open: self.lid.is_open(),
-            disc_present: self.lid.disc().is_some(),
-            seeking: matches!(self.phase, DrivePhase::Seeking { .. }),
-            ready: matches!(self.phase, DrivePhase::Tracking),
+    const fn status(&self) -> DriveStatus {
+        match self.phase {
+            DrivePhase::LidOpen => DriveStatus::LidOpen,
+            DrivePhase::NoDisc => DriveStatus::NoDisc,
+            DrivePhase::SpinUp { .. } => DriveStatus::SpinningUp,
+            DrivePhase::Seeking { .. } => DriveStatus::Seeking,
+            DrivePhase::Tracking => DriveStatus::Ready,
         }
     }
 

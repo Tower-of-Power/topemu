@@ -107,12 +107,7 @@ fn drain_cd_dma(soc: &mut Spg290, ram: &mut [u8]) -> usize {
 #[test]
 fn if51_bridge_async_busy_dsp_ram_and_deterministic_lfsr() {
     let mut soc = Spg290::default();
-    soc.set_cd_drive_status(DriveStatus {
-        lid_open: false,
-        disc_present: true,
-        seeking: false,
-        ready: true,
-    });
+    soc.set_cd_drive_status(DriveStatus::Ready);
 
     // Immediate commands when P_IF51_CONFIG == 0.
     assert_eq!(servo_read(&mut soc, 0x079), 0xe3);
@@ -169,7 +164,7 @@ fn if51_bridge_async_busy_dsp_ram_and_deterministic_lfsr() {
     assert_eq!(seq_a, seq_b);
 
     // Async 8051 timing when P_IF51_CONFIG = 0xFF (M=4 + N=8 + P=8 + Q=16 = 36 clocks).
-    write(&mut soc, CD + 0x00, 0xff);
+    write(&mut soc, CD, 0xff);
     write(&mut soc, CD + 0x04, 0x079);
     write(&mut soc, CD + 0x08, 0x00);
     write(&mut soc, CD + 0x0c, 1);
@@ -510,12 +505,7 @@ fn q_sync_crc_specialcrc_overflow_pause_stop_and_clock_reset() {
 fn lid_open_during_seek_invalid_bcd_and_cdda_defaults() {
     let mut soc = Spg290::default();
     let mut ram = vec![0_u8; 4096];
-    soc.set_cd_drive_status(DriveStatus {
-        lid_open: false,
-        disc_present: true,
-        seeking: false,
-        ready: true,
-    });
+    soc.set_cd_drive_status(DriveStatus::Ready);
 
     // Invalid BCD MSF checks.
     assert_eq!(decode_bcd_msf(0x00, 0x02, 0x16), Some(166));
@@ -539,24 +529,14 @@ fn lid_open_during_seek_invalid_bcd_and_cdda_defaults() {
     write(&mut soc, CD + 0x44, CTRL_SEEK);
     assert_eq!(soc.take_cd_command(), Some(ServoCommand::Seek(166)));
 
-    soc.set_cd_drive_status(DriveStatus {
-        lid_open: true,
-        disc_present: true,
-        seeking: false,
-        ready: false,
-    });
+    soc.set_cd_drive_status(DriveStatus::LidOpen);
     assert_eq!(soc.read(CD + 0x54).unwrap() & STS_SEEK_LOST, STS_SEEK_LOST);
     assert_eq!(soc.read_bus(CD + 0x78), Some(IRQ_LID_OPEN | IRQ_ERROR));
     assert_eq!(servo_read(&mut soc, 0x079), 0x00);
     assert_eq!(servo_read(&mut soc, 0x34c), 0x00);
 
     // Close lid, reset CDDSP, seek and stream CD-DA with frame_size = 0 (defaults to 2352).
-    soc.set_cd_drive_status(DriveStatus {
-        lid_open: false,
-        disc_present: true,
-        seeking: false,
-        ready: true,
-    });
+    soc.set_cd_drive_status(DriveStatus::Ready);
     write(&mut soc, CD + 0x44, CTRL_RESET);
     let _ = soc.take_cd_command();
     write(&mut soc, CD + 0x60, 0xa000_0000);
