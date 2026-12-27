@@ -163,7 +163,7 @@
 //!     main-oscillator periods (\[2] p. 42 writes `Period = fCK(n-1)`)
 //!     \[2] pp. 42, 43. \[2] p. 44 requires `MOVW` writes and forbids
 //!     constants of 0 and 1. The reference is four times as slow \[4]
-//!     (U-4440).
+//!     (U-4440). See [`sound`] for the phase on a write.
 //! 15. **Mixer.** A sample counts 16 steps of the 8-bit D/A converter
 //!     times its level over 32, around half the range \[2] pp. 41, 43.
 //!     \[2] p. 43 states waveform registers can be read or written only
