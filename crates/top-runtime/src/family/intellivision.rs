@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The Intellivision: two hand controllers, wired to the console.
+//! The Intellivision has two hand controllers and room for two more on the ECS.
 
 use top_host_api::{DevicePath, SaveDecl};
 use top_session::intv::{HAND, INTV_HAND, KEYS, SAVES};
@@ -30,6 +30,23 @@ const PORTS: &[PortDecl] = &[
     },
 ];
 
+/// All four hand controllers for a launch with the ECS. Before launch the
+/// default console declares just its own ports on the mapping page (ADR-0067 K9).
+pub const ECS_PORTS: &[PortDecl] = &[
+    PORTS[0],
+    PORTS[1],
+    PortDecl {
+        path: DevicePath::port(2),
+        label: "ECS left controller",
+        devices: DEVICES,
+    },
+    PortDecl {
+        path: DevicePath::port(3),
+        label: "ECS right controller",
+        devices: DEVICES,
+    },
+];
+
 impl FamilyRuntime for Intellivision {
     fn ports(&self) -> &'static [PortDecl] {
         PORTS
@@ -51,15 +68,26 @@ mod tests {
 
     #[test]
     fn the_list_is_what_the_session_answers() {
-        let mut session = crate::launch::intv::tests::session();
-        assert_eq!(check_ports(PORTS, session.ports()), Ok(()));
-        for port in PORTS {
-            // The console has one device, so there is nothing else to plug in.
-            let [device] = port.devices else {
-                panic!("{port:?}");
-            };
-            let offered = session.ports().devices(port.path.port);
-            assert_eq!(offered[0].label, device.label);
+        for (ecs, declared) in [(false, RUNTIME.ports()), (true, ECS_PORTS)] {
+            let mut session = crate::launch::intv::tests::session(ecs);
+            assert_eq!(check_ports(declared, session.ports()), Ok(()));
+            for port in declared {
+                let [device] = port.devices else {
+                    panic!("{port:?}");
+                };
+                let offered = session.ports().devices(port.path.port);
+                assert_eq!(offered[0].label, device.label);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_console_pair_has_controls_and_keypads_before_launch() {
+        let ports = RUNTIME.ports();
+        assert_eq!(ports.len(), 2);
+        for port in ports {
+            assert!(port.devices[0].controls.is_some());
+            assert!(port.devices[0].keys.is_some());
         }
     }
 

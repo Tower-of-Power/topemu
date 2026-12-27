@@ -249,6 +249,84 @@ fn arcade_mvs_import_requires_verified_cabinet_firmware() {
 }
 
 #[test]
+fn cps2_discovery_requires_local_programs_and_prefers_a_verified_merged_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let driver = REGISTRY.game("ssf2").unwrap().driver;
+    let inventory = |name| GameDef {
+        title: "Synthetic inventory",
+        driver,
+        set: registry().game(name).unwrap().set,
+    };
+    let catalog = Box::leak(Box::new(DriverRegistry {
+        games: Box::leak(Box::new([inventory("parent"), inventory("clone")])),
+        auxiliary: registry().auxiliary,
+    }));
+
+    let folder = root.join("parent");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("renamed"), b"main").unwrap();
+    fs::write(folder.join("common"), b"fake").unwrap();
+    assert!(scan(catalog, &folder).is_none());
+    fs::write(folder.join("common"), b"both").unwrap();
+    assert_eq!(scan(catalog, &folder).unwrap().set.set_name, "parent");
+
+    let archive = root.join("PARENT.zip");
+    zip(&archive, &[("common", b"both"), ("bios", b"boot")]);
+    assert!(scan(catalog, &archive).is_none());
+    zip(&archive, &[("renamed", b"copy")]);
+    assert_eq!(scan(catalog, &archive).unwrap().set.set_name, "clone");
+    zip(
+        &archive,
+        &[
+            ("first", b"main"),
+            ("second", b"both"),
+            ("clone/first", b"copy"),
+            ("firmware", b"boot"),
+            ("device", b"part"),
+        ],
+    );
+    assert_eq!(scan(catalog, &archive).unwrap().set.set_name, "parent");
+    for (selection, expected) in [(None, "parent"), (Some("clone"), "clone")] {
+        let result = resolve(catalog, &archive, root, selection).unwrap();
+        assert_eq!(result.game.set.set_name, expected);
+    }
+}
+
+#[test]
+fn cps2_split_inventory_requires_the_production_device_from_firmware() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bios = root.join("bios");
+    fs::create_dir(&bios).unwrap();
+    let archive = root.join("SSF2.zip");
+    zip(&archive, &[("nested/dsp", &[0; 20])]);
+    assert!(scan(&REGISTRY, &archive).is_none());
+    assert!(matches!(
+        resolve(&REGISTRY, &archive, &bios, Some("ssf2u")),
+        Err(Error::Rom(RomError::Missing("dl-1425.bin")))
+    ));
+    let device = bios.join("qsound.zip");
+    zip(&device, &[("dl-1425.bin", &[0; 0x2000])]);
+    assert!(support_archive(&device));
+    assert!(scan(&REGISTRY, &device).is_none());
+    assert!(matches!(
+        resolve(&REGISTRY, &archive, &bios, Some("ssf2u")),
+        Err(Error::Rom(RomError::WrongLength("dl-1425.bin")))
+    ));
+    assert!(matches!(
+        resolve(&REGISTRY, &archive, &bios, Some("sfa")),
+        Err(Error::UnknownSet(_))
+    ));
+    let inventory = Resolved {
+        game: REGISTRY.game("ssf2").unwrap(),
+        members: vec![(0, Arc::from([89; 20]))],
+        disks: Vec::new(),
+    };
+    assert!(!format!("{inventory:?}").contains("89, 89, 89"));
+}
+
+#[test]
 fn cps3_archive_ancestry_never_inherits_a_disc_or_an_installed_chip() {
     for (name, parent, chips, discs) in [
         ("sfiii3", None, 0, 1),

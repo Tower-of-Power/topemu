@@ -48,6 +48,7 @@ fn session() -> IntvSession {
                 executive: executive.into(),
                 grom: vec![0; 2048].into(),
                 extension: None,
+                ecs_rom: None,
             },
             units: Units::default(),
         },
@@ -165,6 +166,7 @@ pub(super) fn speech_session(voice: bool, command: u16) -> IntvSession {
                 executive: executive.into(),
                 grom: vec![0; 2048].into(),
                 extension: None,
+                ecs_rom: None,
             },
             units: Units {
                 speech_rom: voice.then(|| speech.into_boxed_slice()),
@@ -597,6 +599,7 @@ fn jlp_flash_session_confirms_writes_survives_power_cycle_and_detaches_on_foreig
                 executive: executive.into(),
                 grom: vec![0; 2048].into(),
                 extension: None,
+                ecs_rom: None,
             },
             units: Units {
                 cartridge: Some(cart),
@@ -627,4 +630,79 @@ fn jlp_flash_session_confirms_writes_survives_power_cycle_and_detaches_on_foreig
         session.saves().detached(JLP_FLASH_SAVE),
         Some(crate::save_set::DetachReason::Loaded)
     );
+}
+
+#[test]
+fn ecs_players_reach_the_second_psg_and_restore_with_its_audio() {
+    let program = [
+        0x02b8, 0x003f, 0x0240, 0x00f8, // constant levels, both ports input
+        0x02b8, 0x000f, 0x0240, 0x00fb, // ECS channel A only
+        0x0281, 0x00ff, // MVI $00FF, R1
+        0x0282, 0x00fe, // MVI $00FE, R2
+        0x0220, 1, // B to itself
+    ];
+    let mut executive = vec![0; 4096];
+    executive[..program.len()].copy_from_slice(&program);
+    let mut fitted = IntvSession::boot(
+        IntvBoot {
+            profile: BoardProfile {
+                ecs: true,
+                ..BoardProfile::default()
+            },
+            firmware: Firmware {
+                executive: executive.into(),
+                grom: vec![0; 2048].into(),
+                extension: None,
+                ecs_rom: Some(vec![0; top_core::intv::ECS_ROM_WORDS].into()),
+            },
+            units: Units::default(),
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let bare = session();
+    assert!(bare.intv_ext().unwrap().intv_sound().unwrap().ecs.is_none());
+    let left = DevicePath::port(2);
+    let right = DevicePath::port(3);
+    for path in [left, right] {
+        assert!(bare.devices(path.port).is_empty());
+        assert_eq!(bare.device(path.port), None);
+        assert!(bare.controls(path).is_none());
+        assert!(bare.keys(path).is_none());
+        assert!(bare.device_state(path).is_none());
+        assert!(bare.key_state(path).is_none());
+        assert_eq!(fitted.set_device(path.port, INTV_HAND), Ok(()));
+        assert_eq!(fitted.controls(path).unwrap().key, HAND.key);
+        assert_eq!(fitted.keys(path).unwrap().key, KEYS.key);
+    }
+    assert_eq!(
+        event(&mut fitted, hand(4, [0, 0], 0)),
+        Err(EventError::Unsupported)
+    );
+    let down = KeySet::EMPTY.with(0);
+    event(&mut fitted, HostEventKind::Keys { path: left, down }).unwrap();
+    event(&mut fitted, hand(3, [0, -127], 1)).unwrap();
+    run(&mut fitted);
+    let r = fitted.system().machine().cpu().registers().r;
+    assert_eq!([r[1], r[2]], [0x7e, 0x9b]);
+    let before = fitted.state_hash().unwrap();
+    let view = fitted.intv_ext().unwrap().intv_sound().unwrap();
+    let second = view.ecs.unwrap();
+    assert_eq!(fitted.state_hash().unwrap(), before);
+    assert_eq!(second.base_address, 0x00f0);
+    assert_eq!([second.port_a, second.port_b], [0x9b, 0x7e]);
+    assert_eq!([view.main.port_a, view.main.port_b], [0xff; 2]);
+    assert_eq!([view.main.mix, second.mix], [0, 32_767]);
+    let level = i16::try_from(32_767 / 6 * 32_767 / 48_000).unwrap();
+    assert_eq!(fitted.capture.pcm.frames[26], [level; 2]);
+
+    let saved = fitted.save_bytes(StateContext::File).unwrap();
+    let disc = fitted.device_state(right);
+    fitted.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(fitted.key_state(left), Some(KeySet::EMPTY));
+    assert_ne!(fitted.device_state(right), disc);
+    fitted.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(fitted.key_state(left), Some(down));
+    assert_eq!(fitted.device_state(right), disc);
+    assert_eq!(fitted.state_hash().unwrap(), before);
 }

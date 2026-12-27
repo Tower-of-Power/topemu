@@ -29,6 +29,7 @@ fn firmware(program: &[u16]) -> Firmware {
         executive: executive.into_boxed_slice(),
         grom: vec![0u8; 2048].into_boxed_slice(),
         extension: None,
+        ecs_rom: None,
     }
 }
 
@@ -478,4 +479,106 @@ fn jlp_switchable_rom_flash_and_reset_semantics() {
     let cycled_cart = cycled.machine().board().cartridge().unwrap();
     assert_eq!(cycled_cart.read(jlp::RAM_START), Some(0));
     assert_eq!(&cycled_cart.flash().unwrap()[0..2], &[0x77, 0x88]);
+}
+
+#[test]
+fn ecs_requires_all_three_images_in_address_order() {
+    let exec = vec![0; 8192];
+    let graphics = vec![0; 2048];
+    let segments = [0x11, 0x22, 0x33].map(|low| [1, low].repeat(4096));
+    let image = |sha1, bytes| FirmwareImage { sha1, bytes };
+    let executive = image("5a65b922b562cb1f57dab51b73151283f0e20c7a", &exec);
+    let grom = image("f9608bb4ad1cfe3640d02844c7ad8e0bcd974917", &graphics);
+    let first = image("083a3e7405b8f8b4b8a5003ca9c31b8d824b535c", &segments[0]);
+    let second = image("eda44a8476fdada1ae90fba0d0287611e2efa074", &segments[1]);
+    let third = image("b3c14955f56c57e6f0d8fbb695771946cfcf6582", &segments[2]);
+    let profile = BoardProfile {
+        ecs: true,
+        ..PROFILE
+    };
+    let missing = Some(LaunchError::MissingFirmware(FirmwareRole::EcsRom));
+    for last in [first, image(third.sha1, &segments[2][..8190])] {
+        let images = [executive, grom, first, second, last];
+        assert_eq!(Firmware::from_images(profile, &images).err(), missing);
+    }
+    let images = [third, grom, second, first, executive];
+    let bare = Firmware::from_images(PROFILE, &images).unwrap();
+    assert!(bare.ecs_rom.is_none());
+    assert_eq!(Machine::power_on(profile, bare, None).err(), missing);
+    let mut fitted = Firmware::from_images(profile, &images).unwrap();
+    let rom = fitted.ecs_rom.as_ref().unwrap();
+    assert_eq!([rom[0], rom[4096], rom[8192]], [0x111, 0x122, 0x133]);
+    fitted.ecs_rom = Some(vec![0; 0x2fff].into());
+    assert_eq!(Machine::power_on(profile, fitted, None).err(), missing);
+}
+
+#[test]
+fn ecs_shares_select_writes_with_the_cartridge_and_ram_aliases_with_the_stic() {
+    fn write(board: &mut crate::Board, address: u16, data: u16) {
+        board.cycle(Phase::Bar, address);
+        board.cycle(Phase::Dw, data);
+        board.cycle(Phase::Dws, data);
+    }
+    fn read(board: &mut crate::Board, address: u16) -> u16 {
+        let expected = board.peek(address);
+        board.cycle(Phase::Bar, address);
+        let value = board.cycle(Phase::Dtb, 0);
+        assert_eq!(value, expected);
+        value
+    }
+
+    let map = MapDescription {
+        rom: vec![
+            run(0, 0x7000, Width::Ten, Some(1)),
+            run(0x1000, 0xe000, Width::Ten, Some(0)),
+        ],
+        ..MapDescription::default()
+    };
+    let cart = Cartridge::new(map, vec![0x234; 8192].into()).unwrap();
+    let mut fw = firmware(&[]);
+    fw.ecs_rom = Some(vec![0xfd23; crate::ECS_ROM_WORDS].into());
+    let profile = BoardProfile {
+        ecs: true,
+        ..PROFILE
+    };
+    let mut board = crate::Board::new(profile, fw, Some(cart)).unwrap();
+    assert_eq!(read(&mut board, 0x2000), 0xffff);
+    assert_eq!(read(&mut board, 0x7000), 0x123);
+    assert_eq!(board.cartridge_offset(0x7000), None);
+    assert_eq!(read(&mut board, 0xefff), 0x234);
+    assert_eq!(board.cartridge_offset(0xefff), Some(8191));
+    write(&mut board, 0x7fff, 0x7a51);
+    write(&mut board, 0xefff, 0xea51);
+    write(&mut board, 0x2fff, 0x2a51);
+    assert_eq!(read(&mut board, 0x2000), 0x123);
+    assert_eq!(read(&mut board, 0x7000), 0x234);
+    assert_eq!(board.cartridge_offset(0x7000), Some(0));
+    assert_eq!(read(&mut board, 0xefff), 0x123);
+    assert_eq!(board.cartridge_offset(0xefff), None);
+
+    write(&mut board, 0x4000, 0xabcd);
+    write(&mut board, 0x47ff, 0x1ef);
+    write(&mut board, 0x402c, 5);
+    assert_eq!(board.stic().raw[0x2c] & 15, 5);
+    board.poke(0x402c, 9);
+    assert_eq!(board.stic().raw[0x2c] & 15, 5);
+    assert_eq!(read(&mut board, 0x402c), 9);
+    board.arm_reset();
+    assert_eq!(read(&mut board, 0x4000), 0xcd);
+    assert_eq!(read(&mut board, 0x47ff), 0xef);
+    assert_eq!(read(&mut board, 0x4800), 0xffff);
+    assert_eq!(read(&mut board, 0x2000), 0xffff);
+    assert_eq!(read(&mut board, 0x7000), 0x123);
+
+    write(&mut board, 0x00fe, 0xaa55);
+    write(&mut board, 0x00ff, 0x55aa);
+    write(&mut board, 0x00f8, 0xc0);
+    let before = board.ecs_sound().unwrap().selector();
+    assert_eq!(board.peek(0x00fe), 0x55);
+    assert_eq!(board.ecs_sound().unwrap().selector(), before);
+    assert_eq!(read(&mut board, 0x00ff), 0xaa);
+    assert_eq!(board.ecs_sound().unwrap().selector(), 15);
+    assert_eq!(read(&mut board, 0x01ff), 0xff);
+    write(&mut board, 0x00f8, 0);
+    assert_eq!(read(&mut board, 0x00fe), 0xff);
 }

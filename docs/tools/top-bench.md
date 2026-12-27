@@ -62,6 +62,35 @@ A clock that never waits makes the threads run flat out. The threads read their 
 
 The output gives host seconds per emulated second for each machine alone and for the bench. It then compares the bench with the sum of the machines. The bench must stay under one on a single core. The longest single machine is the lower limit for a bench that would run its machines in parallel. The report has one stage per machine and one for the bench; its `state` is always `0`, because the threads stop wherever they are.
 
+## ColecoVision
+
+The four Exact workloads run the same synthetic cartridge and reset and
+interrupt vectors. They need no external files. The Z80A polls the first
+controller between video interrupts. At each interrupt it redraws a tile
+across the screen and changes the console tone. With a Super Game Module
+fitted, the same port writes also enable module RAM and a second tone on
+the AY-3-8910.
+
+| Console | Stock | Super Game Module | Ticks per field |
+| --- | --- | --- | ---: |
+| 60 Hz | `coleco-ntsc` | `coleco-sgm-ntsc` | 2,688,120 |
+| 50 Hz | `coleco-pal` | `coleco-sgm-pal` | 3,211,380 |
+
+```sh
+target/release/top-bench coleco-ntsc --fields 60 --json coleco-ntsc.json
+target/release/top-bench coleco-ntsc --fields 60 --compare coleco-ntsc.json
+target/release/top-bench coleco-sgm-pal --fields 50 --wall-only
+```
+
+Each run measures one pass through the session, including software video,
+48 kHz PCM and field digests. The single Exact row counts elapsed machine
+ticks after warm-up at 161,079,525 ticks per second. The report identifies
+the cartridge and the vectors separately and hashes the machine at the end
+of the measured interval. Use a separate baseline for each workload.
+`--compare` needs hardware instruction counts. With `--wall-only`, divide
+the field duration in milliseconds (16.69 or 19.94) by the reported
+milliseconds per field to get the multiple of real time.
+
 ## Neo Geo Pocket
 
 `top-bench ngpc` and `top-bench ngp` run the synthetic Pocket fixture on the Color and monochrome boards (ADR-0019). They go through `NgpSession::run_frame` with video and PCM delivery, as the desktop does, and use the same protocol, report layout, `--json`, `--compare` and `--threshold` as the Mega Drive rows. Two things differ. Each pass boots a fresh machine and warms it up, instead of restoring a saved slot, so the plain, instruction-counted and timed passes cover the same interval. The field is the Pocket's: the cut at each entry into line 152, 199 lines of 1,030 ticks at the 12.288 MHz board grid. The report's `vdp_columns` is `0` and `firmware_sha1` is the SHA-1 of the synthetic BIOS image.

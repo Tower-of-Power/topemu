@@ -1301,3 +1301,111 @@ fn oeka_and_event2_refuse_incompatible_chip_sizes_and_variants() {
         }
     }
 }
+
+#[test]
+fn simple_latches_mount_census_chips_and_reject_wrong_variants() {
+    // PRG and CHR ROM units, PRG and CHR RAM shifts, conflict flag.
+    for (mapper, prg, chr, ram, cram, conflicts) in [
+        (27u16, 2, 1, 0, 0, false),
+        (244, 8, 8, 0, 0, true),
+        (285, 8, 0, 0, 7, false),
+        (285, 32, 0, 0, 7, false),
+        (481, 16, 0, 0, 7, false),
+        (497, 2, 0, 7, 9, false),
+        (521, 9, 0, 0, 7, false),
+        (533, 2, 2, 0, 0, true),
+        (553, 1, 1, 0, 0, false),
+    ] {
+        let [lo, hi] = mapper.to_le_bytes();
+        let sub = u8::from(mapper == 285);
+        let mut image = ines(true);
+        image[4..9].copy_from_slice(&[prg, chr, lo << 4, (lo & 0xf0) | 8, hi | (sub << 4)]);
+        image[10] = ram;
+        image[11] = cram;
+        image.resize(16 + (usize::from(prg) * 16 + usize::from(chr) * 8) * KIB, 0);
+        let resolved = cart(loader::load(&image, &EMPTY));
+        let board = resolved.to_tier2().unwrap();
+        let mirror = match mapper {
+            27 => Mirroring::OneScreenLow,
+            285 => Mirroring::Vertical,
+            _ => Mirroring::Horizontal,
+        };
+        assert_eq!(
+            board.board_identity_bytes(),
+            [b'T', lo, hi, sub, mirror as u8, u8::from(conflicts), 0]
+        );
+        assert_eq!(resolved.board.bus_conflicts.value, conflicts);
+        assert!(resolved.battery_ram().is_none());
+        if matches!(mapper, 27 | 244) {
+            let mut legacy = image.clone();
+            legacy[7] &= 0xf0;
+            let old = cart(loader::load(&legacy, &EMPTY)).to_tier2().unwrap();
+            assert_eq!(old.board_identity_bytes(), board.board_identity_bytes());
+        }
+        if mapper == 285 {
+            for banks in [16u8, 24] {
+                let mut partial = image.clone();
+                partial[4] = banks;
+                partial.resize(16 + usize::from(banks) * 16 * KIB, 0);
+                assert!(matches!(
+                    loader::load(&partial, &EMPTY),
+                    Err(LoadError::Geometry(GeometryError::PrgRom { .. }))
+                ));
+            }
+        }
+        for (index, bad) in [
+            (4, prg + 1),
+            (5, chr + 1),
+            (6, image[6] | 8),
+            (6, image[6] | 2),
+            (8, image[8] ^ 0x10),
+            (10, ram ^ 7),
+            (11, cram ^ 7),
+            (11, cram | 0x70),
+        ] {
+            let saved = image[index];
+            image[index] = bad;
+            image.resize(
+                16 + (usize::from(image[4]) * 16 + usize::from(image[5]) * 8) * KIB,
+                0,
+            );
+            assert!(
+                loader::load(&image, &EMPTY).is_err(),
+                "mapper {mapper} byte {index} = {bad}"
+            );
+            image[index] = saved;
+        }
+    }
+}
+
+#[test]
+fn simple_latches_accept_only_unambiguous_unif_names() {
+    use alloc::string::ToString;
+
+    let variant = LoadError::UnsupportedSubmapper {
+        mapper: 285,
+        submapper: 0,
+    };
+    assert!(variant.to_string().contains("A65AS"));
+    for (name, prg, mapper, sub) in [
+        ("DREAMTECH01", 144, 521, 0),
+        ("BMC-GF-401CD", 512, 285, 1),
+        ("BMC-A65AS", 512, 285, 0),
+    ] {
+        let mut image = unif();
+        let mut board = name.as_bytes().to_vec();
+        board.push(0);
+        chunk(&mut image, *b"MAPR", &board);
+        chunk(&mut image, *b"PRG0", &vec![0; prg * KIB]);
+        chunk(&mut image, *b"MIRR", &[0]);
+        let result = loader::load(&image, &EMPTY);
+        if name == "BMC-A65AS" {
+            assert!(matches!(result, Err(LoadError::UnsupportedUnifBoard(_))));
+        } else {
+            let resolved = cart(result);
+            assert_eq!(resolved.board.mapper.value, mapper);
+            assert_eq!(resolved.board.submapper.value, sub);
+            assert!(resolved.to_tier2().is_ok());
+        }
+    }
+}

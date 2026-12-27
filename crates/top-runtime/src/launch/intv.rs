@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Intellivision firmware selection for a desktop or headless launch
 //! (ADR-0050). A model selects its Executive. The GROM and the optional
-//! Intellivoice resident ROM are common to all three consoles.
+//! Intellivoice and ECS ROMs are common to all three consoles. The ECS
+//! accepts either the three identified segments or their concatenation
+//! (U-4304). No image is selected by filename.
 
 use std::{
     fmt, io,
@@ -9,15 +11,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 use top_content::{
     firmware::{
         Folder, Slot,
         intv::{image, slots},
     },
-    intv::{BoardProfile, Firmware, cartridge, firmware},
+    intv::{BoardProfile, Firmware, FirmwareRole, cartridge, firmware},
 };
-use top_core::intv::{FirmwareIdentity, Units};
+use top_core::intv::{ECS_ROM_WORDS, FIRMWARE, FirmwareIdentity, Units};
 use top_session::{
     IntvSession,
     intv::{IntvBoot, JLP_FLASH_SAVE, SAVES},
@@ -29,12 +32,36 @@ use crate::{
     save_names::{Holder, save_files},
 };
 
+/// Missing console slots and individually identified ECS segments. The
+/// latter have no desktop slot and are found by content in the BIOS folder.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MissingImages {
+    pub slots: Vec<(Slot, FirmwareIdentity)>,
+    pub ecs: Vec<FirmwareIdentity>,
+}
+
+impl MissingImages {
+    /// Iterate over the configurable BIOS slots for the desktop.
+    pub fn iter(&self) -> std::slice::Iter<'_, (Slot, FirmwareIdentity)> {
+        self.slots.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a MissingImages {
+    type Item = &'a (Slot, FirmwareIdentity);
+    type IntoIter = std::slice::Iter<'a, (Slot, FirmwareIdentity)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// Why the firmware could not be read. The text names an image by its length
 /// and digest and never by a file path.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FirmwareError {
     /// These images were not found.
-    Missing(Vec<(Slot, FirmwareIdentity)>),
+    Missing(MissingImages),
     /// The file chosen for a slot is not its image, or cannot be read.
     Unusable {
         slot: Slot,
@@ -52,9 +79,17 @@ impl fmt::Display for FirmwareError {
         match self {
             Self::Missing(images) => {
                 f.write_str("Missing Intellivision firmware:")?;
-                images
-                    .iter()
-                    .try_for_each(|(slot, image)| name(f, *slot, image))
+                for (slot, image) in images {
+                    name(f, *slot, image)?;
+                }
+                for image in &images.ecs {
+                    write!(
+                        f,
+                        " ECS ${:04X} ({} bytes, SHA-1 {})",
+                        image.address, image.bytes, image.sha1
+                    )?;
+                }
+                Ok(())
             }
             Self::Unusable {
                 slot,
@@ -79,12 +114,37 @@ pub struct ResolvedFirmware {
     pub paths: Vec<(Slot, PathBuf)>,
 }
 
-fn images(profile: BoardProfile) -> Vec<(Slot, FirmwareIdentity)> {
-    slots(profile.model)
-        .into_iter()
-        .chain(profile.voice.then_some(Slot::IntvSpeech))
-        .filter_map(|slot| Some((slot, *image(slot)?)))
-        .collect()
+fn images(profile: BoardProfile) -> MissingImages {
+    MissingImages {
+        slots: slots(profile.model)
+            .into_iter()
+            .chain(profile.voice.then_some(Slot::IntvSpeech))
+            .filter_map(|slot| Some((slot, *image(slot)?)))
+            .collect(),
+        ecs: FIRMWARE
+            .into_iter()
+            .filter(|known| profile.ecs && known.role == FirmwareRole::EcsRom)
+            .collect(),
+    }
+}
+
+/// A combined image still has to supply three distinct, verified segments.
+/// Keep at most one copy of each, even if a folder contains duplicate sets.
+fn find_ecs(folder: &Path, missing: &mut Vec<FirmwareIdentity>, files: &mut Vec<Vec<u8>>) {
+    let segment = ECS_ROM_WORDS * 2 / 3;
+    let _ = top_content::firmware::images::visit(
+        folder,
+        |size| size == segment as u64 || size == (ECS_ROM_WORDS * 2) as u64,
+        |image| {
+            for bytes in image.bytes.chunks_exact(segment) {
+                let sha1 = format!("{:x}", Sha1::digest(bytes));
+                if let Some(index) = missing.iter().position(|known| known.sha1 == sha1) {
+                    missing.remove(index);
+                    files.push(bytes.to_vec());
+                }
+            }
+        },
+    );
 }
 
 /// Read only the slots connected at power-on. An explicit selection takes
@@ -98,16 +158,20 @@ pub fn resolve_firmware<'a>(
     bios_dir: &Path,
 ) -> Result<ResolvedFirmware, FirmwareError> {
     let folder = Folder::scan(bios_dir).unwrap_or_default();
-    let mut missing = Vec::new();
+    let required = images(profile);
+    let mut missing = MissingImages {
+        slots: Vec::new(),
+        ecs: required.ecs,
+    };
     let mut files = Vec::new();
     let mut paths = Vec::new();
     let mut speech_rom = None;
-    for (slot, image) in images(profile) {
+    for (slot, image) in required.slots {
         let Some(path) = explicit(slot)
             .map(Path::to_owned)
             .or_else(|| folder.detected(slot).map(|dump| dump.path.clone()))
         else {
-            missing.push((slot, image));
+            missing.slots.push((slot, image));
             continue;
         };
         let bytes = slot.read(&path).map_err(|error| FirmwareError::Unusable {
@@ -122,7 +186,10 @@ pub fn resolve_firmware<'a>(
         }
         paths.push((slot, path));
     }
-    if !missing.is_empty() {
+    if !missing.ecs.is_empty() {
+        find_ecs(bios_dir, &mut missing.ecs, &mut files);
+    }
+    if !missing.slots.is_empty() || !missing.ecs.is_empty() {
         return Err(FirmwareError::Missing(missing));
     }
     let files: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
@@ -220,8 +287,8 @@ pub(crate) mod tests {
             };
             let error = resolve_firmware(profile, |_| None, dir.path()).unwrap_err();
             assert_eq!(error, FirmwareError::Missing(images(profile)));
-            assert_eq!(images(profile).len(), 2);
-            for (_, image) in images(profile) {
+            assert_eq!(images(profile).slots.len(), 2);
+            for (_, image) in images(profile).slots {
                 assert!(error.to_string().contains(image.sha1));
                 assert!(error.to_string().contains(&image.bytes.to_string()));
             }
@@ -274,6 +341,55 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn ecs_firmware_is_required_by_segment_only_when_fitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = BoardProfile {
+            ecs: true,
+            voice: true,
+            ..BoardProfile::default()
+        };
+        let path = dir.path().join("private-name.bin");
+        std::fs::write(&path, vec![0; ECS_ROM_WORDS * 2]).unwrap();
+        let error = resolve_firmware(profile, |_| None, dir.path()).unwrap_err();
+        let required = images(profile);
+        assert_eq!(required.slots.len(), 3);
+        assert_eq!(required.ecs.len(), 3);
+        assert!(images(BoardProfile::default()).ecs.is_empty());
+        for segment in &required.ecs {
+            assert!(error.to_string().contains(segment.sha1));
+        }
+        assert!(!error.to_string().contains("private-name"));
+        assert_eq!(error, FirmwareError::Missing(required.clone()));
+
+        // Give the scanner the identities of our own three test segments.
+        let segments = [0_u8, 1, 2].map(|fill| vec![fill; 8192]);
+        let mut synthetic = required.ecs;
+        for (image, sha1) in synthetic.iter_mut().zip([
+            "0631457264ff7f8d5fb1edc2c0211992a67c73e6",
+            "4d7b2a36c5387decf799352a3751883b7ceb96aa",
+            "135f7b2979b6eab8736354fb5c77aba53168d851",
+        ]) {
+            image.sha1 = sha1;
+        }
+        for combined in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            if combined {
+                std::fs::write(folder.path().join("all"), segments.concat()).unwrap();
+            } else {
+                for (file, bytes) in ["c", "a", "b"].into_iter().zip(&segments) {
+                    std::fs::write(folder.path().join(file), bytes).unwrap();
+                }
+            }
+            let mut missing = synthetic.clone();
+            let mut found = Vec::new();
+            find_ecs(folder.path(), &mut missing, &mut found);
+            assert!(missing.is_empty());
+            found.sort_unstable();
+            assert_eq!(found, segments);
+        }
+    }
+
     /// What a player holds down.
     struct Held(Vec<Control>);
 
@@ -288,13 +404,17 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn session() -> IntvSession {
+    pub(crate) fn session(ecs: bool) -> IntvSession {
         let boot = IntvBoot {
-            profile: BoardProfile::default(),
+            profile: BoardProfile {
+                ecs,
+                ..BoardProfile::default()
+            },
             firmware: Firmware {
                 executive: vec![0; 0x1000].into(),
                 grom: vec![0; 0x800].into(),
                 extension: None,
+                ecs_rom: ecs.then(|| vec![0; ECS_ROM_WORDS].into()),
             },
             units: top_core::intv::Units::default(),
         };
@@ -313,7 +433,7 @@ pub(crate) mod tests {
 
     #[test]
     fn keys_and_a_direction_pad_drive_the_hand_controllers_without_a_table_here() {
-        let mut session = session();
+        let mut session = session(false);
         let mut hold = |held| {
             hold(&mut session, held);
             [0, 1].map(|port| {
@@ -338,8 +458,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_extra_gamepads_only_drive_the_ecs_pair() {
+        let mut session = session(true);
+        hold(
+            &mut session,
+            vec![
+                Control::Gamepad(2, Button::B),
+                Control::Gamepad(3, Button::Y),
+            ],
+        );
+        let actions = [0, 1, 2, 3].map(|port| {
+            session
+                .ports()
+                .device_state(DevicePath::port(port))
+                .unwrap()
+                .actions
+        });
+        assert_eq!(actions, [0, 0, 1, 2]);
+    }
+
+    #[test]
     fn the_number_row_and_the_numeric_keypad_play_one_keypad_each() {
-        let mut session = session();
+        let mut session = session(false);
         // `1` to `9`, `[`, `0` and `]`, and the same places of the numeric
         // keypad, in the order of the console's keys.
         let row = (0x1e..=0x26).chain([0x2f, 0x27, 0x30]);
@@ -373,6 +513,7 @@ pub(crate) mod tests {
             executive: vec![0; 0x1000].into(),
             grom: vec![0; 0x800].into(),
             extension: None,
+            ecs_rom: None,
         };
         let start = |saves| {
             open(

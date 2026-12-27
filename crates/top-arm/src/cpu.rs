@@ -13,6 +13,7 @@ use core::marker::PhantomData;
 
 use crate::bus::{Bus, CostClass, Cycle, Dir, Kind, Size};
 use crate::level::{Arch, Level, V4T, V6};
+use crate::trap::TrapKind;
 use crate::v6::psr;
 
 pub(crate) const FLAG_N: u32 = 1 << 31;
@@ -328,7 +329,7 @@ impl<L: Level> ArmCore<L> {
 
     // --- bus helpers ---
 
-    const fn width(&self) -> u32 {
+    pub(crate) const fn width(&self) -> u32 {
         if self.thumb() { 2 } else { 4 }
     }
 
@@ -741,6 +742,8 @@ impl<L: Level> ArmCore<L> {
 
     /// Run one instruction, or take a pending interrupt. On `ARMv6` report its cost once,
     /// after all transfers and refills, including when a condition failed.
+    /// On ARM920T a [`Leave`](crate::TrapAnswer::Leave) answer returns at the same
+    /// instruction, with the caller's registers and both prefetched words intact.
     pub fn step<B: Bus>(&mut self, bus: &mut B, lines: Lines) {
         self.record_cost(CostClass::Alu);
         if lines.fiq && !self.flag(BIT_F) {
@@ -785,11 +788,17 @@ impl<L: Level> ArmCore<L> {
     // Undefined-instruction entry from an instruction handler: R15 holds the next fetch
     // address (A+8 or A+4), so the next instruction is one step behind it.
     pub(crate) fn undefined<B: Bus>(&mut self, bus: &mut B) {
+        if L::TRAPS && self.leave_trap(bus, TrapKind::Undefined) {
+            return;
+        }
         let lr = self.state.r[15].wrapping_sub(if self.thumb() { 2 } else { 4 });
         self.enter(bus, Exception::Undefined, lr);
     }
 
     pub(crate) fn swi<B: Bus>(&mut self, bus: &mut B) {
+        if L::TRAPS && self.leave_trap(bus, TrapKind::SoftwareInterrupt) {
+            return;
+        }
         let lr = self.state.r[15].wrapping_sub(if self.thumb() { 2 } else { 4 });
         self.enter(bus, Exception::Swi, lr);
     }

@@ -22,13 +22,9 @@ pub const CARTRIDGE_SPEECH_LEN: usize = 0x4000;
 /// Maximum bytes available to a cartridge speech ROM at `$8000..=0xffff`
 /// (U-4196).
 pub const CARTRIDGE_SPEECH_MAX_LEN: usize = 0x8000;
-/// SHA-1 of the ROM inside the speech processor (`sp0256b-019.bin`, CRC-32
-/// `4bb43724`, from reference \[4] `hash/videopac.xml`, `voice` set; not yet
-/// confirmed from an owner dump).
+/// SHA-1 of the SP0256B-019 image (CRC-32 `4bb43724`, see [`crate::profile`]).
 pub const VOICE_INTERNAL_SHA1: &str = "49f5326ad45392dc96c89d1d4e089a20bd21e609";
-/// SHA-1 of the module's serial speech ROM (`spr128-003.bin`, CRC-32
-/// `509367b5`, from reference \[4] `hash/videopac.xml`, `voice` set; not yet
-/// confirmed from an owner dump).
+/// SHA-1 of the SPR128-003 image (CRC-32 `509367b5`, see [`crate::profile`]).
 pub const VOICE_ROM_SHA1: &str = "0f31f46bc02e9272885779a6dd7102c78b18895b";
 
 /// The crystal of the module in hertz (reference \[4], U-4196).

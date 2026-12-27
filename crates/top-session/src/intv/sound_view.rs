@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The AY-3-8914 sound chip for the debugger's sound page: channels, noise,
+//! The console and optional ECS sound chips for the debugger's sound page: channels, noise,
 //! envelope, controller ports and raw registers in machine bus address order.
 
 use top_core::intv::{
-    Board, LEFT, RIGHT, VideoStandard,
+    AyChip, Board, ECS_PSG_BASE, VideoStandard,
     psg::{self, Level},
 };
 use top_host_api::{IntvPsgView, IntvSoundChannelView, IntvSoundLevel, IntvSoundView};
@@ -36,21 +36,19 @@ const fn map_level(raw: u8) -> IntvSoundLevel {
 }
 
 pub(super) fn view(board: &Board) -> IntvSoundView {
-    let sound = board.sound();
+    IntvSoundView {
+        main: chip(board, board.sound(), MAIN_PSG_BASE),
+        ecs: board
+            .ecs_sound()
+            .map(|sound| chip(board, sound, ECS_PSG_BASE)),
+    }
+}
+
+fn chip(board: &Board, sound: &AyChip, base_address: u16) -> IntvPsgView {
     let regs = sound.registers();
     let r7 = regs[7];
-    let right_output = r7 & 0x40 != 0;
-    let left_output = r7 & 0x80 != 0;
-    let port_a = if right_output {
-        regs[14]
-    } else {
-        board.controllers[RIGHT].port()
-    };
-    let port_b = if left_output {
-        regs[15]
-    } else {
-        board.controllers[LEFT].port()
-    };
+    let port_a = board.peek(base_address + 14).to_le_bytes()[0];
+    let port_b = board.peek(base_address + 15).to_le_bytes()[0];
 
     let mut bus_regs = [0u8; 16];
     for (offset, slot) in bus_regs.iter_mut().enumerate() {
@@ -90,26 +88,24 @@ pub(super) fn view(board: &Board) -> IntvSoundView {
         }
     };
 
-    IntvSoundView {
-        main: IntvPsgView {
-            base_address: MAIN_PSG_BASE,
-            clock_hz,
-            registers: bus_regs,
-            channels: [channel(0), channel(1), channel(2)],
-            noise_raw_period: regs[6] & 0x1f,
-            noise_period: sound.effective_noise_period(),
-            noise_lfsr: sound.lfsr(),
-            envelope_period: sound.envelope_period(),
-            envelope_shape: regs[13] & 0x0f,
-            envelope_level: sound.env_level(),
-            envelope_rising: sound.env_rising(),
-            envelope_holding: sound.env_holding(),
-            port_a_output: right_output,
-            port_b_output: left_output,
-            port_a,
-            port_b,
-            mix: output.mix,
-        },
+    IntvPsgView {
+        base_address,
+        clock_hz,
+        registers: bus_regs,
+        channels: [channel(0), channel(1), channel(2)],
+        noise_raw_period: regs[6] & 0x1f,
+        noise_period: sound.effective_noise_period(),
+        noise_lfsr: sound.lfsr(),
+        envelope_period: sound.envelope_period(),
+        envelope_shape: regs[13] & 0x0f,
+        envelope_level: sound.env_level(),
+        envelope_rising: sound.env_rising(),
+        envelope_holding: sound.env_holding(),
+        port_a_output: r7 & 0x40 != 0,
+        port_b_output: r7 & 0x80 != 0,
+        port_a,
+        port_b,
+        mix: output.mix,
     }
 }
 

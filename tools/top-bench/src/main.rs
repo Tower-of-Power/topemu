@@ -18,6 +18,7 @@ mod a5200;
 mod a7800;
 mod a8;
 mod bench;
+mod coleco;
 mod family;
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod fixture;
@@ -34,7 +35,7 @@ mod snes;
 mod tdo;
 mod vb;
 
-const USAGE: &str = "top-bench [idle|dual|mcd-rotation-default|mcd-rotation-native|mcd-rotation-2x|mcd-rotation-4x|gb|channelf|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-spin|a8-wide|ngp|ngpc|ngcd-rewind|n64-rewind|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|vb-idle|vb-typical|vb-heavy|vb-heavy-colour|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nA cartridge SHA1 of a declared family takes --family KEY and --bios-dir DIR\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|mcd-rotation-default|mcd-rotation-native|mcd-rotation-2x|mcd-rotation-4x|gb|channelf|coleco-ntsc|coleco-pal|coleco-sgm-ntsc|coleco-sgm-pal|gba-idle|gba-light|gba-heavy|gba-literal|gba-rom|gba-bios|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|a8-blank|a8-spin|a8-wide|ngp|ngpc|ngcd-rewind|n64-rewind|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|snes-dsp1|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|vb-idle|vb-typical|vb-heavy|vb-heavy-colour|SHA1|bench:MACHINE+MACHINE...] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nA Game Boy Advance cartridge row also takes the suffix -desktop.\nMachines of a bench: idle, dual, gb, a7800-dma, SHA1\nBench option: --early-starts\nA cartridge SHA1 of a declared family takes --family KEY and --bios-dir DIR\nSNES options: --snes-export FILE, --snes-hold";
 #[allow(clippy::struct_excessive_bools)] // Independent switches of the command line.
 struct Options {
     workload: String,
@@ -415,6 +416,9 @@ fn run() -> Result<(), String> {
     }
     if opts.workload == "channelf" {
         return family::channelf(&opts, cpu);
+    }
+    if let Some(config) = coleco::config(&opts.workload) {
+        return coleco::run(config, &opts, cpu);
     }
     if let Some(names) = bench::seats(&opts.workload) {
         return bench::run(&names, &opts, cpu);

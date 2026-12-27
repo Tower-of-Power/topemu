@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The memory management unit of the ARM920T: descriptor formats, the table walk, domain
-//! and permission checks (crate header, quirk 2).
+//! and permission checks (parent module, quirk 2).
 //!
 //! The walk reads descriptors through a callback and cannot report an external abort on a
 //! table read. Translation buffers are not modelled: every call walks the tables. Both are
 //! later cuts (plan tickets A-09 and A-10).
 
-use crate::cp15::{Registers, control};
+use super::cp15::{Registers, control};
 
-/// Fault status codes, bits 3:0 of a fault status register (crate header, ref. 2; recalled).
+/// Fault status codes, bits 3:0 of a fault status register (parent module, ref. 2, recalled).
 pub mod status {
     pub const TRANSLATION_SECTION: u32 = 0b0101;
     pub const TRANSLATION_PAGE: u32 = 0b0111;
@@ -113,7 +113,7 @@ pub const fn first_level_address(translation_base: u32, address: u32) -> u32 {
 }
 
 /// Whether a two-bit access permission allows an access. `control_word` supplies the S and
-/// R bits. The encoding 00 with both S and R set is reserved and refused here (crate header,
+/// R bits. The encoding 00 with both S and R set is reserved and refused here (parent module,
 /// quirk 4).
 #[must_use]
 pub const fn permits(ap: u32, control_word: u32, privileged: bool, write: bool) -> bool {

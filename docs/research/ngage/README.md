@@ -312,8 +312,8 @@ and CP15 \[TRM920]. Delta:
 | CP15: ID, cache type, control, translation table base, domain access, fault status, fault address, cache and TLB operations, lockdown, process ID | model 1; at boundary K user code cannot touch it (privileged) | \[TRM920] ch. 2 |
 | MMU: two-level tables, 1 MiB sections, 64 KiB / 4 KiB / 1 KiB pages, 16 domains, access permissions | model 1; at boundary K our kernel can use a software address space | \[TRM920] ch. 3 |
 | Caches: 16 KiB + 16 KiB, 64-way, 32-byte lines (so 8 sets), write buffer | time model only | \[TRM920] ch. 4 |
-| Coprocessor instruction dispatch (MRC/MCR reach CP15 instead of the undefined trap) | CP15 | `crates/top-arm/src/arm.rs` treats every coprocessor instruction as undefined |
-| A way to stop on SWI before the vector is taken | the executive-call dispatch of model 2 | new hook; KERNEL-GAP in the plan |
+| Coprocessor instruction dispatch (MRC/MCR reach CP15) | CP15 | The machine can forward `Bus::coprocessor` to [the ARM920T register file](../../../crates/top-arm/src/arm920t/cp15.rs) |
+| A way to stop on SWI before the vector is taken | the executive-call dispatch of model 2 | [ARM920T trap port](../../../crates/top-arm/src/trap.rs), ADR-0072 §5 |
 
 ## 7. What TopEmu already has, and what is new
 

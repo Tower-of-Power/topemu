@@ -15,6 +15,7 @@ mod neogeo_qualify;
 mod ngcd;
 mod ngcd_qualify;
 mod pce;
+mod psx;
 mod x32cd;
 
 use std::{env, ffi::OsString, fs, io, num::NonZeroU64, path::PathBuf, process::ExitCode};
@@ -563,6 +564,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--pce").is_some() {
         return pce::dispatch(args);
     }
+    if args.next_if(|arg| arg == "--psx").is_some() {
+        return psx::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--jag").is_some() {
         return jag::dispatch(args);
     }
@@ -658,11 +662,12 @@ fn main() -> ExitCode {
             pce::USAGE
         );
         println!(
-            "       {}\n       {}\n       {}\n       {}",
+            "       {}\n       {}\n       {}\n       {}\n       {}",
             family::USAGE,
             a7800::USAGE,
             a8::USAGE,
-            jag::USAGE
+            jag::USAGE,
+            psx::USAGE
         );
         return ExitCode::SUCCESS;
     }

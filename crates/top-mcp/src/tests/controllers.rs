@@ -291,6 +291,7 @@ impl Opener for Host {
                             executive: vec![0; 4096].into(),
                             grom: vec![0; 2048].into(),
                             extension: None,
+                            ecs_rom: None,
                         },
                         units: intv::Units::default(),
                     },

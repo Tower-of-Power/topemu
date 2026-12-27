@@ -82,10 +82,11 @@
 //!     response of zero on reads and no effect on writes (`U-4907`).
 //! 15. **Picture.** [`video`] observes the output of Lisa in item 5 of
 //!     the existing step. The caller owns the field buffers and index.
+//!     `top-session` resolves the result for the host (M-7).
 //!
 //! # What is not written yet
 //!
-//! - Session presentation (M-7) and sound output (M-8).
+//! - Sound output (M-8).
 //! - Remaining instruction dispatch and general bus faults in the CPU.
 //! - The drive and the interrupt of Akiko (K series), the keyboard and the
 //!   expansion connector.

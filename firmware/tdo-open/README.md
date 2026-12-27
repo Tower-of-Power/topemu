@@ -29,7 +29,7 @@ class `OpenFirmware`.
 | Loader, including the module search checks | §4.1 to §4.4, §4.7 | `load_system` is entered by `boot_disc` after component reads, and unit tests also enter it directly |
 | Drive start, disc checks, label search, boot record table and component reads | §3, §4.1, §5.3, §8.2 | Done (`boot_disc`). Polls unit 0 over XBUS, clears cold media-access via DIPIR, validates single-track Mode 1 OperaFS discs, loads `0x07`/`0x10` (or `0x0F`-only for kernel `0.0`) and `0x17` permissions, and enters `load_system`. |
 | Cold refusal screens | §3.4, §8.3 | Done. The ARM draws the reason in the message buffer and waits for reset. |
-| Warm DIPIR | §7 | Entry and return only. Every request answers 1. **Owed** (cut T6): latch decode, digest of the booted disc, hard reset |
+| Warm DIPIR | §7 | Internal drive on the FZ-1. Checks both latches, compares boot metadata, recovers from transport errors and uses the watchdog for hard reset. External drives are outside this target. |
 
 The ROM is selectable only by an explicit call of
 `TdoFirmware::topemu_open_rom()`. No launch path picks it when vendor
@@ -163,11 +163,62 @@ forced transfer).
 
 ## Resident part
 
-The block between `res_start` and `res_end` is copied to `0x200` at cold boot
-and stays there for the session. It holds the service table, the services,
-the ROM's empty record table, the boot data, a 132-byte label buffer and a
-2 KiB stack. It ends at `0xB34`, below the `0xD800` limit of fixed kernels
-(§4.3). Its code is position independent.
+Cold boot copies `res_start` up to `res_stack` to `0x200`. The service table,
+position-independent stubs, empty ROM record table, boot data, 132-byte
+label, disc digest, abort target and 2 KiB sector buffer stay resident.
+The 2 KiB descending stack above them ends at `0x133C`, below the `0xD800`
+limit of fixed kernels (§4.3). The loader reserves the whole range.
+
+## Warm DIPIR
+
+The kernel driver acknowledges media access through `POLL` and requests
+`SOFTRES | CLRDIP`. On reset the ROM acknowledges `DIPIRES`, ends the
+overlay through its reserved word and enters slot 0 (§7.1–§7.3). The
+ROM's own cold resets return immediately while the kernel pointer at
+`0x28` is zero, keeping the cold reader's stack and vector live.
+
+With a kernel running, the service uses its resident stack and borrows
+only the data-abort vector at `0x10`. It restores the vector, supervisor
+stack, working registers and reset link, enables both video gates, and
+returns through the saved supervisor status. The abort stack, timer slack
+and ROM bank stay untouched. An abort during a command clears the MADAM
+fault and takes the same retry path as a failed transfer.
+
+| Condition, in decision order (§7.4) | Result |
+| --- | --- |
+| Both Green latches zero | 1, continue without probing |
+| Launched with neither the data nor the discless permission | Hard reset immediately |
+| Neither old-device latch names the internal drive | 0, retry. The board has no external drive to eject |
+| Command error, failed read, new media change or bus abort | Reset the drive via `POLL`, rearm the latch and return 0 |
+| Open tray or empty drive | 3, no disc |
+| Launched with a permitted change | 2 for a data label, otherwise hard reset |
+| No usable disc system before launch | Restart via `0x30` for the ROM refusal screen |
+| Boot metadata matches before launch | 1, continue without reloading components |
+| Other bootable disc before launch | Hard reset, even for the same kernel version |
+
+Both paths use `read_metadata` for the drive setup, label search and
+record parser. The open ROM uses 32-bit FNV-1a over the 132 label bytes
+followed by every 32-byte record through the terminator. It excludes
+signature and padding bytes. The digest detects changes and can collide.
+It makes no integrity claim. A refused boot clears it. Warm reads never
+replace the boot label, digest or permissions.
+
+For launched applications the open ROM accepts both documented data
+flags (`0x01` and `0x04`) on a valid label without requiring a boot table.
+This is a compatibility choice. The retail bit is still
+[U-3888](../../docs/unknowns/U-3888-tdo-data-disc-flag-value.md).
+
+The service counts transitions of `VCNT.F0` for the 300 ms settling delay
+and the 100 ms local reset plus 600 ms recovery after an error. It allows
+one partial field before counting full NTSC fields. On hard reset (§7.5)
+the ROM drives the audio enable low, arms `WDOG` once and holds `EXPRST`
+until watchdog rollover resets the board and releases the bus.
+
+These paths follow the [boot specification](../../docs/specs/3do-open-firmware-boot.md)
+§7 (vendor contract, with the open ROM comparison and reset policy inferred),
+[CLIO](../../crates/top-clio/src/lib.rs) notes 11, 12, 15, 17 and 18
+(registers and model timing), and [drive](../../crates/top-machine-tdo/src/drive.rs)
+notes 1 and 2 (unit selection and local reset).
 
 ## Build
 
@@ -181,7 +232,7 @@ The script uses the pinned GNU Binutils 2.44 of the open GBA BIOS
 image against [sha256](sha256) and writes the bytes that the workspace
 compiles, so no build of the workspace needs an assembler. After a change of
 `boot.s`: build the image, update `sha256` with its SHA-256, run `--rust`,
-and update the two resident addresses in
+and update the pinned addresses in
 `crates/top-machine-tdo/src/open_rom_tests.rs` if they moved.
 
 ## Tests
@@ -194,5 +245,8 @@ across two fields, end-to-end unpatched boot from synthetic OperaFS discs
 spin-up, and all `BOOT_*` refusal codes), and direct loader checks on
 synthetic components. Each refusal checks the full message buffer. The
 insert-disc test also checks the colours and lit rows on both fields.
-Update the pinned addresses of `refusal`, `show_status`, `park`, `glyphs`
-and `load_system` if they move.
+Warm tests issue a guest reset from a synthetic kernel. They check the
+return context and RAM boundaries, both latches, digest coverage, launched
+flags, refusal, CLIOT recovery and a replacement boot after natural watchdog
+expiry. Update the pinned addresses of `refusal`, `show_status`, `park`,
+`glyphs`, `load_system` and `warm_dipir` if they move.

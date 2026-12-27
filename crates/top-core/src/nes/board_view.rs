@@ -7,7 +7,7 @@
 //! Projects the live cartridge banking map across every merged board family
 //! (`NROM`, discrete Tier-1 boards, `MMC3`/`MMC6`/`MC-ACC`/`DxROM`, `MMC1`,
 //! `FME-7`/`5A`/`5B`, `MMC2`/`MMC4`, `VRC2`/`VRC4`, Namco `163`, `VRC6a`/`VRC6b`,
-//! `FDS`, `VRC7`, `MMC5`/`MMC5A`, and all 31 Tier-2 mappers) together with
+//! `FDS`, `VRC7`, `MMC5`/`MMC5A`, and the Tier-2 mappers) together with
 //! mapper IRQ counter/reload state and board-specific register latches.
 //!
 //! # Guarantees
@@ -293,6 +293,14 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (91, _) => "J.Y. Company JY830623C",
         (156, _) => "Daou DIS23C01",
         (518, _) => "Subor UNL-DANCE2000",
+        (27, _) => "Mi Hun Che",
+        (244, _) => "C&E Decathlon",
+        (285, 1) => "JY-066",
+        (481, _) => "Subor 045N",
+        (497, _) => "Subor LOGO",
+        (521, _) => "DREAMTECH01",
+        (533, _) => "Sachen 3014",
+        (553, _) => "Sachen 3013",
         (519, _) => "UNL-EH8813A",
         (96, _) => "Bandai Oeka Kids",
         (188, _) => "Bandai Karaoke Studio",
@@ -387,6 +395,8 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
 pub enum NesPrgBacking {
     /// Undriven / disabled window returning CPU open bus.
     OpenBus,
+    /// A fixed byte driven by discrete logic throughout the window.
+    Constant(u8),
     /// Cartridge PRG-ROM (or FDS BIOS ROM) mapped at the given 8 KiB bank index and byte offset.
     PrgRom { bank_8k: u16, offset: usize },
     /// Cartridge PRG-RAM mapped at the given 8 KiB bank index and byte offset.
@@ -1471,13 +1481,19 @@ fn capture_tier2(board: &Tier2Board) -> BoardParts {
             fixed: true,
         },
     };
-    let windows = [
+    let mut windows = [
         w6000,
         rom_window(board, 0x8000, info.prg_fixed[0]),
         rom_window(board, 0xa000, info.prg_fixed[1]),
         rom_window(board, 0xc000, info.prg_fixed[2]),
         rom_window(board, 0xe000, info.prg_fixed[3]),
     ];
+    if info.mapper == 553 {
+        let value = board.peek_cpu(0x8000, 0).resolve(0);
+        for window in &mut windows[1..3] {
+            window.backing = NesPrgBacking::Constant(value);
+        }
+    }
     let nametable_map = info.nametable_targets.map(|target| match target {
         Tier2NametableTarget::CiramPage(page) => NesNametableSlot::CiramPage(page),
         Tier2NametableTarget::ChrBank1k(bank) => NesNametableSlot::ChrBank1k(bank),

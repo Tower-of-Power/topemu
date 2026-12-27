@@ -126,5 +126,7 @@
 45463933 1 d2593424dabcc3ba
 # CD32 Lisa display pipeline delays, horizontal counter and line reset (L-12, ADR-0057).
 4c495341 2 29824c9467d3b604
+# ARM920T standalone CPU and prefetched instructions (ADR-0072 §8).
+41393230 1 c8b708a5b46647de
 # TMS9995 execution, on-chip RAM, timer and serial transfers.
 54393935 1 bf7142d04b3f962c

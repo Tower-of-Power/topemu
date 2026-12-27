@@ -214,8 +214,8 @@ impl MachineOwner for Intellivision {
 
 /// Host access to an Intellivision system at its published cut.
 pub trait IntellivisionExt {
-    /// Sets the closed contacts of hand controller [`crate::LEFT`] or
-    /// [`crate::RIGHT`].
+    /// Sets the closed contacts of a hand controller. Ports 0 and 1 are
+    /// the console's left and right controllers, 2 and 3 the ECS pair.
     ///
     /// # Errors
     /// Refuses another controller number, contacts that do not exist and a
@@ -330,8 +330,7 @@ impl IntellivisionExt for System<Intellivision> {
         self.access(&owner::KEY).admit(|machine| {
             let port = machine
                 .board_mut()
-                .controllers
-                .get_mut(controller)
+                .controller_mut(controller)
                 .filter(|_| contacts.is_valid())
                 .ok_or(StateError::InvalidScalar)?;
             *port = contacts;

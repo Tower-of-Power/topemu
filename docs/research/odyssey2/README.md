@@ -42,7 +42,7 @@ References are numbered in [References](#references).
 | Philips G7200 | Europe, 1983 | as G7000 | Built-in monochrome monitor; same board behaviour | single-source \[6] |
 | **Philips Odyssey (Brazil)** | Brazil (also Peru), May 1983 | PAL-M colour, 60 Hz | See [section 1.1](#11-the-brazilian-philips-odyssey) | corroborated \[7]\[8] |
 | Odyssey² (Japan) | Japan, 1982 | NTSC | Imported US machines with local labels; no hardware difference known | single-source \[10] |
-| Philips Videopac+ G7400 | Europe, 1983 | PAL, 8245 + EF9340/EF9341, RGB | Second video layer behind the 8245 picture, more RAM, larger firmware | corroborated \[11] |
+| Philips Videopac+ G7400 | Europe, 1983 | PAL, 8245 + EF9340/EF9341, RGB | Second video layer behind the 8245 picture, more RAM, distinct 1 KiB firmware | corroborated \[11] and §2.7 |
 | Brandt Jopac JO7400 | France, 1983 | as G7400 | Licensed G7400 with its own firmware dump (`jopac`) | corroborated \[9]\[11] |
 | Odyssey³ Command Center | North America, shown 1983, never sold | NTSC G7400 relative | Prototype only. Out of scope | corroborated \[6]\[12] |
 
@@ -309,30 +309,37 @@ by row value 1 is stated two ways inside \[1]; U-4193.
 
 ### 2.7 Firmware
 
-Required. No free replacement exists (`unverified`: no source names one), and
-a high-level replacement is a poor fit because cartridges call into the
-firmware by address and rely on its interrupt handlers. Identification is by
-SHA-1 only; the MD5 values are the ones the libretro documentation
-publishes \[9], and the CRC-32 and SHA-1 values below match the pinned MAME
-commit `43299ee947b34307404b8c726a19cefd1357d1ad` (`src/mame/philips/odyssey2.cpp:908-932`,
-`src/devices/video/i8244.cpp:105-109`, and `hash/videopac.xml` `voice` set).
-They are `single-source (MAME)` until recomputed from the owner's dumps.
+Cartridges call into the firmware by address and rely on its interrupt
+handlers. A slot requires the exact length and SHA-1 of the raw image.
+The MD5 column comes from the libretro documentation \[9].
 
-| Dump | Machine / part | Size | MD5 \[9] | CRC-32 (MAME) | SHA-1 (MAME; owner dump owed) |
+On 2026-12-27 we computed the lengths, CRC-32 and SHA-1 below from the
+owner's collection. All four loose processor images matched the corresponding
+uncompressed No-Intro archive members. Both character tables and both Voice
+images came from uncompressed MAME archive members. All eight agree with
+MAME `43299ee947b34307404b8c726a19cefd1357d1ad`
+(`src/mame/philips/odyssey2.cpp:908-932`, `src/devices/video/i8244.cpp:105-109`,
+`src/devices/video/ef9340_1.cpp:47-50`, `hash/videopac.xml:1686-1695`).
+The hardware provenance of the latter four remains `single-source (MAME)`.
+
+| Reference name | Machine / part | Bytes | MD5 \[9] | CRC-32 | SHA-1 |
 |---|---|---|---|---|---|
 | `o2bios.rom` | Odyssey², G7000, Brazilian Odyssey (assumed, U-4180) | 1,024 | `562d5ebf9e030a40d6fabfc2f33139fd` | `8016a315` | `b2e1955d957a475de2411770452eff4ea19f4cee` |
 | `c52.rom` | Philips C52 (France) | 1,024 | `f1071cdb0b6b10dde94d3bc8a6146387` | `a318e8d6` | `a6120aed50831c9c0d95dbdf707820f601d9452e` |
 | `g7400.bin` | Videopac+ G7400 (M3) | 1,024 | `c500ff71236068e0dc0d0603d265ae76` | `e20a9f41` | `5130243429b40b01a14e1304d0394b8459a6fbae` |
 | `jopac.bin` | Jopac JO7400 (M3) | 1,024 | `279008e4a0db2dc5f1c048853b033828` | `11647ca5` | `54b8d2c1317628de51a85fc1c424423a986775e4` |
 | `charset_i8244.bin` | 8244 / 8245 internal character ROM (U-4195) | 512 | — | `b46a3f31` | `415382715455b47b69401b3d60bd8f0036dd7fef` |
+| `charset_ef9340_1.rom` | G7400 and Jopac additional EF9341 character table (U-4207) | 2,560 | — | `8de85988` | `f8e3892234da6626eb4302e171179ada5a51fca8` |
 | `sp0256b-019.bin` | The Voice internal speech ROM (optional) | 2,048 | — | `4bb43724` | `49f5326ad45392dc96c89d1d4e089a20bd21e609` |
 | `spr128-003.bin` | The Voice module serial speech ROM (optional) | 16,384 | — | `509367b5` | `0f31f46bc02e9272885779a6dd7102c78b18895b` |
 
-Note on the character ROM (U-4195): O2Hawk embeds a 512-byte table with a
-different digest (CRC-32 `b4f122b1`, SHA-1
-`16d88d15fda6bbca8fea8f407d0fba234b3bbc1d`). The Odyssey³ prototype ROM in
-MAME (`odyssey3.bin`) is out of scope. The Voice speech ROMs are optional
-and needed only when the module is plugged in (section 2.9).
+The collection has no separately identified Brazilian processor image
+(U-4180). For all six models the 8244/8245 slot accepts the table above.
+O2Hawk's alternate table (CRC-32 `b4f122b1`, SHA-1
+`16d88d15fda6bbca8fea8f407d0fba234b3bbc1d`) remains unconfirmed (U-4195).
+The EF9341 image is a data-sheet reconstruction pending a comparison with
+silicon (U-4207). Both Voice ROMs are required only with the module fitted
+(section 2.9). The Odyssey³ prototype is out of scope.
 
 ### 2.8 Controllers
 

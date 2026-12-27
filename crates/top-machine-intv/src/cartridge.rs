@@ -5,7 +5,7 @@ use alloc::{boxed::Box, vec::Vec};
 
 use top_intv::{
     cartridge::{
-        JlpConfig, MapDescription, MapError, RomSegment, Width,
+        JlpConfig, MapDescription, MapError, RomSegment, Width, page_select,
         rom::{HOME_BANKS, Intellicart, select_bank},
     },
     jlp::{self, FlashOp, JlpScalars},
@@ -363,9 +363,8 @@ impl Cartridge {
     pub fn write(&mut self, address: u16, data: u16) {
         match &self.kind {
             Kind::Mapped { .. } => {
-                if address & 0x0fff == 0x0fff && data & 0xfff0 == address & 0xf000 | 0x0a50 {
-                    let [low, _] = data.to_le_bytes();
-                    self.latches.pages[segment_of(address)] = low & 0x0f;
+                if let Some(page) = page_select(address, data) {
+                    self.latches.pages[segment_of(address)] = page;
                 }
             }
             Kind::Intellicart(_) => select_bank(&mut self.latches.banks, address, data),

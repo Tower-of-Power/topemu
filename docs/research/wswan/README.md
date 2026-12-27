@@ -1,10 +1,11 @@
 # Bandai WonderSwan, WonderSwan Color and SwanCrystal — hardware research
 
-Status: research, 2026-12-23. Slug `wswan`. Unknown range `U-4360..U-4419`.
+Status: research, 2026-12-23, updated for TEST1 on 2026-12-27. Slug `wswan`.
+Unknown range `U-4360..U-4419`.
 
-Sources are documentation only: the WSdev wiki (CC0) and the READMEs of the
-public hardware test programs. No emulator source, vendor source or firmware
-disassembly was read for this document. Every claim names its source by the
+The initial survey used the WSdev wiki (CC0) and the READMEs of the public
+hardware test programs. Section 14 links the later checks and source evidence.
+Every claim names its source by the
 keys in [References](#references) and carries a confidence level as defined in
 [`docs/process/CLEAN-ROOM.md`](../../process/CLEAN-ROOM.md): `official`,
 `consensus`, `single-source (<name>)`, `test-measured`, `inferred`.
@@ -213,9 +214,8 @@ condition holds. Disabling a source does not clear an already pending bit.
   counter. `0xA8` / `0xAA`: counters, read-only.
 - The interrupt is raised when the counter steps from one to zero. With repeat
   on, the counter reloads and never reads zero.
-- The enable bit gates the write-back of the decremented value, not the
-  comparison: a counter standing at one raises the interrupt once even with
-  the timer disabled \[T-HW].
+- The enable bit gates only write-back. A disabled timer held at one
+  requests an interrupt on every tick \[T-HW] (`consensus`, [U-4362](../../unknowns/U-4362-wswan-timer-test-mode.md)).
 
 ## 8. Video
 
@@ -394,7 +394,9 @@ The last 16 bytes of the ROM \[W-HDR]:
 - Channel 2 voice mode (`0x90` bit 5): port `0x89` is an unsigned 8-bit sample;
   `0x94` selects full or half level per side.
 - Channel 3 sweep (`0x90` bit 6): signed step `0x8C` added to the frequency
-  every `0x8D + 1` ticks of 375 Hz, wrapping at 11 bits.
+  every `0x8D + 1` ticks of 375 Hz, wrapping at 11 bits. A write to `0x8D`
+  restarts the counter \[W-SND]\[T-HW]. See [U-4386](../../unknowns/U-4386-wswan-sweep-first-step.md)
+  for the first interval with a nonzero period.
 - Channel 4 noise (`0x90` bit 7): 15-bit shift register, new bit =
   `NOT (bit 7 XOR tap)`, tap chosen by `0x8E` bits 2..0 from
   `14, 10, 13, 4, 8, 6, 9, 11` (sequence lengths 32767, 1953, 254, 217, 73, 63,
@@ -493,6 +495,40 @@ cores stay separate crates for now.
 Programs without a stated licence are run from a local copy and referenced by
 hash; they are never committed.
 
+### TEST1 verification
+
+The [cartridge tests](../../../crates/top-machine-wswan/src/run_tests/programs.rs)
+assemble original V30MZ programs in memory. Each boots from the reset vector
+without firmware. Polls have a deadline of one frame, or two for successive
+vertical blanks. The tests check the length of the guest's report as well
+as its contents so a stalled program cannot pass on cleared RAM.
+
+| Check | Expected observation |
+|---|---|
+| Startup and multiply \[T-HW]\[T-CPU] | SP = 2000h and DS = FF00h on ASWAN or FE00h on both colour chips. 17 × 16 gives 272 on all three. Only the colour chips set ZF. |
+| Timing \[T-TIME] | The guest counts 54 ± 1 lines for 1000 empty rounds. The published measurement is on Color. The other models use it as a regression check. |
+| Timers and interrupt controller \[T-HW] | After masked horizontal blanks, the first two enabled requests wake the CPU on successive blanks. Acknowledge clears each pending bit. Vertical requests recur across a file restore, with identical final files. |
+| Sweep \[T-HW] | Period writes 16 lines apart hold pitch at 7FEh. With writes stopped, it advances to 7FFh and wraps to zero. |
+| Display and sound DMA | The same four bytes feed a palette entry and channel 2. A full scan and 318 stereo samples distinguish ASWAN's direct output from the two colour chips' DMA output. |
+| Storage and clock | Different words at address 2 read back independently on console and cartridge. Polling the 2003 clock returns ready, power-on status, then ready clear. |
+| [Bench link and orientation](../../../crates/top-runtime/tests/wswan_link.rs) | An ASWAN sends direction icons to a SwanCrystal. The receiving panel turns while the two native scans with a visible colour boundary remain byte-identical. |
+
+These are media-free CI checks. The [identity test](../../../crates/top-systems/tests/standalone_ids/wswan.rs)
+pins all three launches at behaviour epoch 3. The timer and sweep corrections
+use the existing saved fields.
+
+**External programs.** The [manifest](../../../corpus/testroms/wswan.sha1)
+pins the releases used by the [public runner](../../../crates/top-machine-wswan/tests/cpu_programs.rs).
+The original runs of WSCpuTest 0.7.1 and WSTimingTest 0.2.0 are recorded in
+`646bdce12` and `7c1f8267d`. The latter reports 400 of 401 timing rows
+within tolerance. One `LDS` row remains four lines short
+([U-4360](../../unknowns/U-4360-v30mz-unlisted-clock-counts.md)).
+On a corpus host, [verify both hashes](../../../corpus/README.md#wonderswan-test-programs)
+and run the command in the runner header. Use `--include-ignored` for the
+long multiply and divide groups. Check the output for skips and the row
+counts for all 29 pages. CI has no external images. TEST1 uses the published
+observations and makes no new full-ROM pass claim for any of the suites above.
+
 ## 15. Reference emulator candidates
 
 Chosen from their public documentation. Mesen2 was then pinned in
@@ -572,4 +608,4 @@ unknown, with its lines.
 - \[T-SUITE] `ws-test-suite` README, <https://github.com/asiekierka/ws-test-suite>
 - \[T-CPU] `WSCpuTest` README (v0.7.6), <https://github.com/FluBBaOfWard/WSCpuTest>
 - \[T-TIME] `WSTimingTest` README (v0.4.0), <https://github.com/FluBBaOfWard/WSTimingTest>
-- \[T-HW] `WSHWTest` README (v0.2.2), <https://github.com/FluBBaOfWard/WSHWTest>
+- \[T-HW] `WSHWTest` v0.2.3, [README.md:11-55](https://github.com/FluBBaOfWard/WSHWTest/blob/41f94fdab20d706b4ed17d3677e84862d45a6b6e/README.md#L11-L55)
