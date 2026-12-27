@@ -37,7 +37,7 @@
 //! 0010    W    RMCR  EBE(U4) --- CC1 CC0 SS1 SS0
 //! 0011    RW   TRCSR RDRF ORFE TDRE RIE RE TIE TE WU
 //! 0012,13 R/W  receive / transmit data
-//! 0014    RW   standby status, RAM enable, six unused bits
+//! 0014    RW   standby status, RAM enable, six unused bits read high
 //! 0015–16 R    alternate counter       [15–1F U4 only, reserved on V0P]
 //! 0017    RW   TCR1  OE3..1 IEDG2..1 OLVL3..1
 //! 0018    RW   TCR2  EICI2..1 EOCI3..1 ETOI 11
@@ -89,6 +89,9 @@
 //!    Matches latch levels independently of flags. P21, P11 and P12 require
 //!    both direction and output enable. Capture P20 and (U4) P10 on the
 //!    second falling E after a selected edge, including U4 output changes.
+//!    On V0P the edge detector can still see an external low with P20
+//!    configured for high output. Follow the specific input-capture
+//!    footnote in \[2] p. 877 over the general DDR rule on p. 878.
 //!    Read status with a flag set before touching its data register to
 //!    acknowledge it. Read capture high, write either compare byte, read
 //!    09 for overflow. Alternate reads leave overflow alone. TCSR aliases
@@ -100,6 +103,11 @@
 //!    even after release. Read status before consuming data or filling
 //!    the transmitter. Wake on eleven marks (ten on V0P). \[1] Tables 6–7,
 //!    Fig. 23 and pp. 3-157–160, \[2] pp. 878–881.
+//! 7. Both manuals mark TRCSR bits 0–4 writable and describe automatic
+//!    WU clearing (\[1] p. 3-158, \[2] pp. 878–879). They do not specify
+//!    an ignored zero write. Follow \[5] for software clearing WU and for
+//!    high readback of the six unused RAM control bits marked X in
+//!    \[1] p. 3-153 and \[2] p. 881 (single-source, MAME).
 //!
 //! # Known unknowns
 //!
@@ -121,6 +129,8 @@
 //!    `801aa73f243cf457d6fb1b2c6e82e7b2387ebadd`, `hash/ctvboy.xml:1–90`.
 //! 4. `docs/research/tvboy/README.md:36–141,459–461` and
 //!    `docs/research/tvboy/plan.md:149–151`.
+//! 5. [MAME MCU registers](https://github.com/mamedev/mame/blob/801aa73f243cf457d6fb1b2c6e82e7b2387ebadd/src/devices/cpu/m6800/m6801.cpp#L2497-L2554),
+//!    revision in \[3], `src/devices/cpu/m6800/m6801.cpp:2497–2513,2551–2554`.
 
 #![no_std]
 #![forbid(unsafe_code)]

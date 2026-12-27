@@ -148,9 +148,12 @@ impl M6801 {
         }
         let ram = self.ram;
         let standby = self.ram_control & 0x80;
+        let nmi_low = self.nmi_low;
         *self = Self::new(self.part);
         self.ram = ram;
         self.ram_control |= standby;
+        // Reset clears a pending request, but cannot create a new pin edge.
+        self.nmi_low = nmi_low;
         true
     }
 
@@ -236,7 +239,7 @@ impl M6801 {
                 7 => input.p4 & !self.direction[2],
                 8..=14 => self.timer.read(address),
                 0x10..=0x13 => self.serial.read(address),
-                0x14 => self.ram_control,
+                0x14 => self.ram_control | 0x3f,
                 0x15..=0x1f if self.part == Variant::Mc6801U4 => self.timer.read(address),
                 _ => 0xff,
             },
@@ -281,6 +284,8 @@ impl M6801 {
         let p1 = signals.p1.resolve(input.p1);
         let p2 = signals.p2.resolve(input.p2);
         let capture = if self.part == Variant::Hd6801V0P {
+            // Hitachi p. 877: even a high output passes external transitions
+            // to the edge detector. This does not change port data readback.
             p2 & input.p2 & 1
         } else {
             (p2 & 1) | ((p1 & 1) << 1)

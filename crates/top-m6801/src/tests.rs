@@ -165,9 +165,10 @@ fn power_on_and_reset_qualify_mode_before_vectoring() {
         assert_eq!(r.peek(3), 0xdf);
         assert_eq!(r.peek(8), 0);
         assert_eq!(r.peek(0x11), 0x20);
-        assert_eq!(r.peek(0x14), 0x40);
+        assert_eq!(r.peek(0x14), 0x7f);
         assert_eq!(r.peek(0x80), 0);
         r.instructions(4);
+        assert_eq!(r.peek(0x14), 0xbf);
         assert_eq!(r.chip.target(0x80), Target::External);
         r.phase();
         let before = r.chip.clone();
@@ -176,7 +177,7 @@ fn power_on_and_reset_qualify_mode_before_vectoring() {
         assert!(r.chip.reset(0xfe));
         assert_eq!(r.chip.counter(), 0);
         assert_eq!(r.chip.signals().p1.mask, 0);
-        assert_eq!(r.peek(0x14), 0xc0);
+        assert_eq!(r.peek(0x14), 0xff);
         assert_eq!(r.peek(0x80), 0xad);
         r.trace(&[(0xfffe, None), (0xffff, None)]);
         assert_eq!(r.regs().pc, 0xf000);
@@ -370,11 +371,15 @@ fn decimal_adjust_preserves_all_valid_packed_additions() {
     let mut regs = M6801::new(Hd6801V0P).registers();
     for a in 0..100 {
         for b in 0..100 {
-            regs.a = packed(a);
-            regs.byte(0x8b, packed(b));
-            regs.inherent(0x19);
-            assert_eq!(regs.a, packed((a + b) % 100));
-            assert_eq!(regs.cc & C != 0, a + b >= 100);
+            for carry in 0..=1 {
+                regs.a = packed(a);
+                regs.set(C, carry != 0);
+                regs.byte(0x89, packed(b));
+                regs.inherent(0x19);
+                let expected = a + b + carry;
+                assert_eq!(regs.a, packed(expected % 100));
+                assert_eq!(regs.cc & C != 0, expected >= 100);
+            }
         }
     }
 }
@@ -534,6 +539,66 @@ fn swi_and_rti_round_trip_the_machine_frame() {
             cc
         }
     );
+}
+
+#[test]
+fn held_nmi_does_not_create_an_edge_across_warm_reset() {
+    for part in PARTS {
+        let mut r = Rig::new(part, &[0x8e, 0, 0xff, 1, 1]);
+        r.input.nmi_low = true;
+        r.cycle();
+        assert!(r.chip.reset(6));
+        r.run(5);
+        assert_eq!(r.chip.execution(), Execution::Fetch);
+        r.input.nmi_low = false;
+        r.cycle();
+        r.input.nmi_low = true;
+        r.cycle();
+        assert_eq!(r.chip.execution(), Execution::Vector(0xfffc));
+    }
+}
+
+#[test]
+fn tap_inhibits_one_irq_decision_and_txs_arms_the_u4_nmi() {
+    let mut r = Rig::new(Mc6801U4, &[0x86, 0, 0x06, 1]);
+    r.input.irq1_low = true;
+    r.instructions(2);
+    assert_eq!(r.regs().cc, 0xc0);
+    r.run(2);
+    assert_eq!(r.chip.execution(), Execution::Vector(0xfff8));
+
+    let mut r = Rig::new(Mc6801U4, &[0xce, 1, 0, 0x35]);
+    r.input.nmi_low = true;
+    r.instruction();
+    r.run(3);
+    assert_eq!(r.regs().sp, 0xff);
+    assert_eq!(r.chip.execution(), Execution::Vector(0xfffc));
+}
+
+#[test]
+fn hitachi_p20_capture_senses_external_low_even_when_driving_high() {
+    for part in PARTS {
+        let mut r = Rig::new(part, &[0x86, 1, 0x97, 3, 0x97, 1, 1]);
+        r.instructions(3);
+        r.input.p2 &= !1;
+        assert_eq!(r.peek(3) & 1, 1);
+        r.cycle();
+        assert_eq!(r.peek(8) & 0x80, 0);
+        r.cycle();
+        assert_eq!(r.peek(8) & 0x80 != 0, part == Hd6801V0P);
+    }
+}
+
+#[test]
+fn only_the_u4_can_release_p21_from_compare_output() {
+    for part in PARTS {
+        let mut r = Rig::new(part, &[0x86, 2, 0x97, 3, 0x97, 1, 0x4f, 0x97, 0x17]);
+        r.instructions(3);
+        assert_eq!(r.chip.signals().p2.mask, 2);
+        assert_eq!(r.peek(3) & 2, 0);
+        r.instructions(2);
+        assert_eq!(r.peek(3) & 2 != 0, part == Mc6801U4);
+    }
 }
 
 #[test]

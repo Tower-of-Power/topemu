@@ -394,6 +394,37 @@ mod tests {
     }
 
     #[test]
+    fn software_can_cancel_wake_and_hitachi_receiver_disable_also_clears_it() {
+        for part in [Mc6801U4, Hd6801V0P] {
+            let mut s = Serial::reset();
+            s.write(part, 0x11, RX);
+            s.write(part, 0x11, RX | WAKE);
+            assert_ne!(s.read(0x11) & WAKE, 0);
+            s.write(part, 0x11, RX | RX_IRQ);
+            assert_eq!(s.read(0x11), EMPTY | RX | RX_IRQ);
+            s.write(part, 0x11, RX | WAKE);
+            s.write(part, 0x11, WAKE);
+            assert_eq!(s.read(0x11) & WAKE != 0, part == Mc6801U4);
+        }
+    }
+
+    #[test]
+    fn u4_biphase_loopback_decodes_start_data_and_stop() {
+        for byte in [0, 0x55, 0x96, 0xff] {
+            let mut s = Serial::reset();
+            s.write(Mc6801U4, 0x11, RX | TX);
+            s.read(0x11);
+            s.write(Mc6801U4, 0x13, byte);
+            for count in 1..=21 * 16 {
+                let input = s.outputs(0) >> 1;
+                s.internal(Mc6801U4, input, count);
+            }
+            assert_eq!(s.read(0x11) & (FULL | ERROR), FULL);
+            assert_eq!(s.read(0x12), byte);
+        }
+    }
+
+    #[test]
     fn u4_biphase_toggles_mid_mark_but_not_mid_space() {
         let mut s = Serial::reset();
         s.write(Mc6801U4, 0x11, TX);
