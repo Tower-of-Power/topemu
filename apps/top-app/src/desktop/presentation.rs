@@ -360,6 +360,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // The rate the runtime was told, so only while the lock is granted.
         screen.presenter.refresh_rate = self.game.as_ref().and_then(|game| game.display_rate);
         screen.presenter.gg_view = self.presenter.gg_view;
+        screen.presenter.neogeo_crop_304 = self.presenter.neogeo_crop_304;
         screen.presenter.dither = self.presenter.dither;
         screen.presenter.dither_system = self.presenter.dither_system;
         screen.presenter.dither_geometry =

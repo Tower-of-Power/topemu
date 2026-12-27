@@ -1201,11 +1201,60 @@ fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
     )
     .unwrap();
     let ntsc = NeoGeoSession::from_neogeo_system(ntsc_sys);
+    assert_eq!(
+        ntsc.replay_identity().firmware_class,
+        NeoGeoFirmwareClass::Stock
+    );
     let ntsc_av = ntsc.av_info();
     assert_eq!((ntsc_av.width, ntsc_av.height), (320, 224));
     assert_eq!(ntsc_av.fps, ratio(8_055_943, 135_168));
     assert_eq!(ntsc_av.sample_rate, ratio(48_000, 1));
     assert_eq!(ntsc.grid().output_pair(), pal.grid().output_pair());
+}
+
+#[test]
+fn unqualified_aes_pal_refuses_all_claims_and_preserves_specific_bios_reasons() {
+    use NeoGeoFirmwareClass::{DiagnosticOverride, Stock, Universe, Unqualified};
+
+    for (bios, class, reason) in [
+        (Stock, Unqualified, UNQUALIFIED_CLAIM_REFUSAL),
+        (Universe, Universe, UNIVERSE_CLAIM_REFUSAL),
+        (
+            DiagnosticOverride,
+            DiagnosticOverride,
+            DIAGNOSTIC_CLAIM_REFUSAL,
+        ),
+    ] {
+        let system = System::neogeo_boot_variant(
+            top_core::neogeo::BoardVariant::AesPal,
+            synthetic_firmware_exec(Board::Aes),
+            Some(synthetic_cartridge()),
+            &CabinetBoot::default(),
+            &CardBoot::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let mut session = NeoGeoSession::from_neogeo_system_with_saves(
+            system,
+            None,
+            None,
+            None,
+            ResolvedNeoGeoSettings::new(Board::Aes, bios),
+        );
+        assert_eq!(session.resolved_settings().firmware_class, class);
+        assert_eq!(session.replay_identity().firmware_class, class);
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            assert_eq!(
+                session.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityOption(reason))
+            );
+            assert_eq!(session.active_integrity_claim(), None);
+        }
+    }
 }
 
 #[test]

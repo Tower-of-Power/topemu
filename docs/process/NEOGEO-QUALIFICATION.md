@@ -109,6 +109,8 @@ stays populated). Unavailable rows are marked
 Select `--row aes --variant aes-pal` for the LSPC2-A2 PAL strap. Each field
 covers 312 lines and the video digest includes all 320×256 pixels. Choosing
 a European BIOS alone leaves the default AES board at 264 lines and 320×224.
+Until the AES-PAL row is qualified, ordinary play is available but the session
+refuses Hardcore, Ranked and Verify claims under ADR-0021.
 The timer-stop window and sync phases still need hardware confirmation (U-2469).
 
 | Variant key | Name | Family | TV | Slots | Chipset | Card slot | Audio (`top-opnb` §8.6) | Fit | Status / Reason | Representative BIOS |

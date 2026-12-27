@@ -1319,6 +1319,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.presenter.video_rotation = top_gfx::Rotation::R0;
         self.presenter.mars_view = top_host_api::S32xView::default();
         self.presenter.gg_view = top_ui::shell::GgView::SideBySide;
+        self.presenter.neogeo_crop_304 = false;
         self.libretro.close_picker();
         self.link_prompt = None;
         self.link_picker = None;

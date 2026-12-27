@@ -807,14 +807,21 @@ impl NeoGeoSession {
         saves: Option<NeoGeoSaves>,
         bios_change: Option<BiosChangeNotice>,
         rtc_seed: Option<RtcSeed>,
-        settings: ResolvedNeoGeoSettings,
+        mut settings: ResolvedNeoGeoSettings,
     ) -> Self {
         let board = system.neogeo_board();
+        let pal = system.neogeo_tv_standard() == TvStandard::Pal;
+        // ADR-0021 qualifies the board and BIOS together. Until the AES-PAL
+        // row is qualified (#975), record the same refusal class for replay
+        // and claim admission. Keep Universe and diagnostic reasons distinct.
+        if pal && settings.firmware_class == NeoGeoFirmwareClass::Stock {
+            settings.firmware_class = NeoGeoFirmwareClass::Unqualified;
+        }
         let (machine, behaviour_epoch, schema) = system.neogeo_state_identity();
         let (option_categories, option_defs) = settings.option_schema();
         let board_label = match board {
             Board::Mvs => "Neo Geo MVS",
-            Board::Aes if system.neogeo_tv_standard() == TvStandard::Pal => "Neo Geo AES-PAL",
+            Board::Aes if pal => "Neo Geo AES-PAL",
             Board::Aes => "Neo Geo AES",
         };
         let identity = NeoGeoReplayIdentity {
@@ -835,14 +842,7 @@ impl NeoGeoSession {
             debug: NeoDebugger::default(),
             prediction: None,
             run_ahead: None,
-            picture: Picture::new(
-                WIDTH,
-                if system.neogeo_tv_standard() == TvStandard::Pal {
-                    PAL_HEIGHT
-                } else {
-                    HEIGHT
-                },
-            ),
+            picture: Picture::new(WIDTH, if pal { PAL_HEIGHT } else { HEIGHT }),
             pcm: Pcm {
                 first: 0,
                 frames: Vec::with_capacity(crate::system::PCM),

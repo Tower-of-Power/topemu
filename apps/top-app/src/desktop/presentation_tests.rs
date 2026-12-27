@@ -108,7 +108,10 @@ fn enabling_the_neo_geo_crop_leaves_the_running_mega_drive_picture_alone() {
     .unwrap();
     // The presenter draws before the next layout pass can reapply the settings.
     assert!(!app.presenter.neogeo_crop_304);
+    // A previous game's crop must also be cleared before the next game draws.
+    app.presenter.neogeo_crop_304 = true;
     app.close().unwrap();
+    assert!(!app.presenter.neogeo_crop_304);
 }
 
 #[test]
