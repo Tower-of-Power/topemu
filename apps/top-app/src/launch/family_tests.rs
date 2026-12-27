@@ -471,3 +471,33 @@ fn arcade_mvs_launch_keeps_set_settings_and_allocates_a_valid_folder_identity() 
     );
     assert!(folders.game(config, "../invalid", None).is_err());
 }
+
+#[test]
+fn wswan_launch_uses_the_header_and_reports_short_images_in_the_current_language() {
+    use top_host_api::wswan::{Orientation, Output};
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::default();
+    let stage = |bytes| stage_as(Family::Wswan, "test.ws", &config, dir.path(), bytes);
+    let problem = stage(vec![0; 65535]).err().unwrap().problem;
+    assert!(!problem.firmware);
+    for tag in ["en-US", "pt-BR", "es", "de", "ja"] {
+        let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+        assert_eq!(
+            problem.message_in(&locale),
+            locale.t("error-wswan-cartridge")
+        );
+    }
+    // Even with a .ws suffix, this cartridge asks for the colour console.
+    let mut rom = vec![0; 0x1_0000];
+    rom[0xfff7] = 1;
+    rom[0xfffc] = 5;
+    let staged = stage(rom).unwrap();
+    assert_eq!(staged.board.full, "WonderSwan Color");
+    let Launch::Family(launch) = staged.launch else {
+        panic!("expected the declared launch path");
+    };
+    let panel = launch.start.session().unwrap().wswan_panel().unwrap();
+    assert_eq!(panel.orientation, Orientation::Vertical);
+    assert_eq!(panel.output, Output::Headphones);
+}

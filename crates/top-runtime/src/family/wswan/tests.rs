@@ -8,6 +8,7 @@ use top_host_api::clock::{ClockValue, HostInstant};
 use super::*;
 use crate::{
     family::{check_ports, check_saves},
+    input::{Control, ControlChange, Input, Layout, ScriptedInput, declared_devices},
     save_media::SaveMedia,
     tool::{Frame, cartridge, run_frame},
 };
@@ -197,4 +198,219 @@ fn wswan_clock_only_board_writes_no_sram_and_fixed_time_leaves_the_clock_alone()
         ClockValue::Date(CivilTime::new(now + 600))
     );
     close(resumed);
+}
+
+#[test]
+fn wswan_automatic_turn_uses_the_footer_when_the_game_has_no_clear_request() {
+    use top_gfx::Rotation::{R0, R90};
+
+    for (flags, icons, initial, after) in [
+        (4, 2, R0, R90),
+        (5, 4, R90, R0),
+        (5, 0, R90, R90),
+        (4, 6, R0, R0),
+        (5, 6, R90, R90),
+    ] {
+        let mut rom = vec![0; 0x1_0000];
+        rom[..5].copy_from_slice(&[0xb0, icons, 0xe6, 0x15, 0xf4]);
+        rom[0xfff0..0xfff5].copy_from_slice(&[0xea, 0, 0, 0, 0xf0]);
+        rom[0xfffc] = flags;
+        let game = Start::prepare(&StartRequest {
+            config: &Config::default(),
+            key: "turn",
+            content: &cartridge(Family::Wswan, &rom),
+            firmware: Path::new(""),
+        })
+        .unwrap();
+        let mut console = game.boot(None).unwrap();
+        assert_eq!(console.video_rotation(), initial);
+        let frame = run_frame(console.core(), &Frame::default()).unwrap();
+        assert_eq!((frame.width, frame.height), (224, 144));
+        assert_eq!(console.video_rotation(), after);
+        check_ports(PORTS, &console.session).unwrap();
+    }
+}
+
+#[test]
+fn wswan_live_and_startup_options_share_the_game_overrides() {
+    use top_gfx::Rotation::{R0, R90};
+    use top_host_api::wswan::Output;
+
+    let mut config = Config::default();
+    let launch = |config: &Config| {
+        start(config, 0, 0, false, &[0xb0, 2, 0xe6, 0x15])
+            .boot(None)
+            .unwrap()
+    };
+    config.options.insert(OUTPUT_KEY.into(), "speaker".into());
+    config
+        .options
+        .insert(ORIENTATION_KEY.into(), "horizontal".into());
+    let mut global = launch(&config);
+    run_frame(global.core(), &Frame::default()).unwrap();
+    assert_eq!(global.video_rotation(), R0);
+    assert_eq!(global.session.panel().output, Output::Speaker);
+    let own = config.game_options.entry("game".into()).or_default();
+    own.insert(OUTPUT_KEY.into(), "headphones".into());
+    own.insert(ORIENTATION_KEY.into(), "auto".into());
+    let mut local = launch(&config);
+    assert_eq!(local.video_rotation(), R0);
+    run_frame(local.core(), &Frame::default()).unwrap();
+    assert_eq!(local.video_rotation(), R90);
+    assert_eq!(local.session.panel().output, Output::Headphones);
+    let mut core = start(&config, 0, 0, false, &[]).session().unwrap();
+    assert_eq!(core.options().value(ORIENTATION_KEY), Some("auto"));
+    assert_eq!(core.options().value(OUTPUT_KEY), Some("headphones"));
+}
+
+fn sample(input: &mut Input, session: &mut WswanSession, field: u64) -> u32 {
+    input.observe_declared(&declared_devices(session.ports()));
+    let cut = session.cut();
+    input
+        .latch(field, cut, [Some(KEYS_ID), None], |event| {
+            session.push_event(event)
+        })
+        .unwrap();
+    let held = session.ports().device_state(DevicePath::port(0)).unwrap();
+    held.actions
+}
+
+#[test]
+fn wswan_both_grips_map_held_directions_before_the_device_event() {
+    use crate::input::{Button, SECOND_PAD_KEYS};
+
+    let game = start(&Config::default(), 0, 0, false, &[0xb0, 2, 0xe6, 0x15]);
+    let mut session = game.boot(None).unwrap().session;
+    PAD.validate().unwrap();
+    VERTICAL.validate().unwrap();
+    CONSOLE.validate().unwrap();
+    for (a, b) in PAD.controls.iter().zip(VERTICAL.controls) {
+        assert_eq!((a.key, a.kind), (b.key, b.kind));
+    }
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::A,
+        Button::B,
+        Button::Start,
+    ];
+    let controls = buttons
+        .map(|button| Control::Gamepad(0, button))
+        .into_iter()
+        .chain(SECOND_PAD_KEYS.map(Control::Key));
+    let horizontal = [4, 5, 6, 7, 8, 0, 3, 16, 17, 18, 19];
+    let vertical = [19, 18, 16, 17, 8, 0, 3, 7, 6, 4, 5];
+    let mut script = ScriptedInput::default();
+    for (slot, control) in controls.enumerate() {
+        let field = slot as u64 * 3;
+        for (at, pressed) in [(field, true), (field + 2, false)] {
+            script.push(at, ControlChange { control, pressed });
+        }
+    }
+    let mut input = Input::for_layout(script, vec![], Layout::Declared);
+    // Hold each source across a turn, then release it in the new grip.
+    let turn = |session: &mut WswanSession, grip: &str| {
+        session
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: ORIENTATION_KEY.into(),
+                    value: grip.into(),
+                },
+            })
+            .unwrap();
+    };
+    for (slot, (normal, turned)) in horizontal.into_iter().zip(vertical).enumerate() {
+        let field = slot as u64 * 3;
+        if slot != 0 {
+            turn(&mut session, "horizontal");
+        }
+        let held = sample(&mut input, &mut session, field);
+        assert_eq!(held, 1 << normal, "{slot}");
+        if slot == 0 {
+            run_frame(&mut session, &Frame::default()).unwrap();
+        } else {
+            turn(&mut session, "vertical");
+        }
+        let held = sample(&mut input, &mut session, field + 1);
+        assert_eq!(held, 1 << turned, "{slot}");
+        assert_eq!(sample(&mut input, &mut session, field + 2), 0);
+    }
+}
+
+#[test]
+fn wswan_an_explicit_binding_stays_on_its_printed_button_across_a_turn() {
+    use crate::input::ProfileBindings;
+
+    let game = start(&Config::default(), 0, 0, false, &[0xb0, 2, 0xe6, 0x15]);
+    let mut session = game.boot(None).unwrap().session;
+    let mut profiles = ProfileBindings::default();
+    let row = "input.wswan-keys.0.x1";
+    assert!(profiles.declared.read(row, r#"{"Key":20}"#));
+    let mut script = ScriptedInput::default();
+    for (field, pressed) in [(0, true), (2, false)] {
+        let control = Control::Key(20);
+        script.push(field, ControlChange { control, pressed });
+    }
+    let mut input = Input::for_layout(script, vec![], Layout::Declared);
+    input.set_profiles(profiles);
+    for (field, expected) in [(0, 1 << 4), (1, 1 << 4), (2, 0)] {
+        assert_eq!(sample(&mut input, &mut session, field), expected);
+        if field == 0 {
+            run_frame(&mut session, &Frame::default()).unwrap();
+            assert_eq!(session.orientation(), Orientation::Vertical);
+        }
+    }
+}
+
+#[test]
+fn wswan_turn_preserves_trigger_hysteresis_while_remapping_held_defaults() {
+    use crate::input::{Button, InputProvider, ProfileBindings, Triggers};
+
+    struct Trigger(i16);
+
+    impl InputProvider for Trigger {
+        fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
+            if field == 0 {
+                change(ControlChange {
+                    control: Control::Gamepad(0, Button::Down),
+                    pressed: true,
+                });
+            }
+            self.0 = match field {
+                0 => 20_000, // Above the 50% press threshold.
+                3 => 12_000, // Below the 40% release threshold.
+                _ => 14_745, // Between them, so the previous level matters.
+            };
+        }
+
+        fn triggers(&mut self) -> Triggers {
+            let mut triggers = Triggers::default();
+            triggers[0][1] = self.0;
+            triggers
+        }
+    }
+
+    let game = start(&Config::default(), 0, 0, false, &[0xb0, 2, 0xe6, 0x15]);
+    let mut session = game.boot(None).unwrap().session;
+    let mut profiles = ProfileBindings::default();
+    let trigger = r#"{"source":{"Trigger":{"slot":0,"side":"Right"}},"dead_zone":0}"#;
+    // A keeps its hint. X1 changes its hint but has an explicit binding.
+    for row in ["input.wswan-keys.0.a", "input.wswan-keys.0.x1"] {
+        assert!(profiles.declared.read(row, trigger));
+    }
+    let mut input = Input::for_layout(Trigger(0), vec![], Layout::Declared);
+    input.set_profiles(profiles);
+    let held = (1 << 8) | (1 << 4);
+    let down = [1 << 5, 1 << 18]; // X3 upright, Y4 after a left turn.
+    for field in [0, 1] {
+        assert_eq!(sample(&mut input, &mut session, field), held | down[0]);
+    }
+    run_frame(&mut session, &Frame::default()).unwrap();
+    assert_eq!(sample(&mut input, &mut session, 2), held | down[1]);
+    for field in [3, 4] {
+        assert_eq!(sample(&mut input, &mut session, field), down[1]);
+    }
 }

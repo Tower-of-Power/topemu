@@ -5,6 +5,7 @@ use top_core::wswan::{Button, Held};
 use top_host_api::{
     ControlError, DeviceControls, DeviceInput, DevicePath, PortDevice, PortSet,
     controls::{ControlKind, ControlSpec, Direction, Hint},
+    wswan::Orientation,
 };
 
 use super::WswanSession;
@@ -37,9 +38,8 @@ const KEYS: [(u8, Button); 11] = [
     (3, Button::Start),
 ];
 
-pub static PAD: DeviceControls = DeviceControls {
-    key: "wswan-keys",
-    controls: &[
+const fn keys(orientation: Orientation) -> [ControlSpec; 11] {
+    let mut keys = [
         action("x1", "X1", 4, Hint::Pad(4)),
         action("x3", "X3", 5, Hint::Pad(5)),
         action("x4", "X4", 6, Hint::Pad(6)),
@@ -51,8 +51,32 @@ pub static PAD: DeviceControls = DeviceControls {
         action("a", "A", 8, Hint::Pad(8)),
         action("b", "B", 0, Hint::Pad(0)),
         action("start", "Start", 3, Hint::Pad(3)),
-    ],
+    ];
+    if matches!(orientation, Orientation::Vertical) {
+        // After a left turn, 1 points left and 2 points up. Y is under
+        // the left thumb and X under the right. Explicit bindings stay
+        // with the printed keys in both grips.
+        keys[0].hint = Hint::SecondPad(Direction::Left);
+        keys[1].hint = Hint::SecondPad(Direction::Right);
+        keys[2].hint = Hint::SecondPad(Direction::Down);
+        keys[3].hint = Hint::SecondPad(Direction::Up);
+        keys[4].hint = Hint::Pad(6);
+        keys[5].hint = Hint::Pad(7);
+        keys[6].hint = Hint::Pad(5);
+        keys[7].hint = Hint::Pad(4);
+    }
+    keys
+}
+
+pub static PAD: DeviceControls = DeviceControls {
+    key: "wswan-keys",
+    controls: &keys(Orientation::Horizontal),
     motors: &[],
+};
+
+pub static VERTICAL: DeviceControls = DeviceControls {
+    controls: &keys(Orientation::Vertical),
+    ..PAD
 };
 
 pub static CONSOLE: DeviceControls = DeviceControls {
@@ -92,6 +116,11 @@ impl PortSet for WswanSession {
         } else {
             (path == DevicePath::port(0)).then_some(&PAD)
         }
+    }
+
+    fn binding_hints(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        (path == DevicePath::port(0) && self.orientation() == Orientation::Vertical)
+            .then_some(&VERTICAL)
     }
 
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {

@@ -150,15 +150,13 @@ impl StartHint {
     }
 }
 
-/// Whether the case has buttons that a player needs before a game runs
-/// ([`Hint::Starts`]).
-fn starts(controls: &DeviceControls) -> bool {
+/// The Sound button also needs a way to press it without a host binding.
+fn panel_buttons(controls: &DeviceControls) -> bool {
     let mut all = controls.controls.iter();
-    all.any(|control| matches!(control.hint, Hint::Starts(_)))
+    controls.key == "wswan-console" || all.any(|control| matches!(control.hint, Hint::Starts(_)))
 }
 
-/// The controls that a panel shows, by port and then the console. Every
-/// momentary button of the case is there when one of them [`starts`] a game.
+/// The controls that a panel shows, by port and then the console.
 /// `presses` has what presses each.
 pub(in crate::desktop) fn console_rows(
     ports: &'static [PortDecl],
@@ -183,7 +181,7 @@ pub(in crate::desktop) fn console_rows(
                 ControlKind::Action {
                     bit,
                     latching: false,
-                } if console && starts(controls) => {
+                } if console && panel_buttons(controls) => {
                     let way = edit::ways(control.kind)[0];
                     let by = presses.get(place).and_then(|by| names(by, way, |_| true));
                     sources = by.unwrap_or_default();
@@ -506,23 +504,22 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         else {
             return Vec::new();
         };
-        let presses = self.start_case().map(|(_, presses)| presses);
+        let presses = self.panel_case().map(|(_, presses)| presses);
         top_i18n::with_locale(self.bridge.locale(), || {
             let status = game.core.runtime.status().ports;
             console_rows(family.ports(), &status, &presses.unwrap_or_default())
         })
     }
 
-    /// The controls on the case of the running console and what presses them,
-    /// when some of them [`starts`] a game.
-    fn start_case(&self) -> Option<(&'static DeviceControls, Presses)> {
+    /// The buttons on the console panel and what presses them.
+    fn panel_case(&self) -> Option<(&'static DeviceControls, Presses)> {
         let game = self.game.as_ref().filter(|game| game.hosted.is_none())?;
         let mut families = self.families.iter();
         let (_, family) = families.find(|(family, _)| *family == game.family)?;
         let mut ports = family.ports().iter();
         let case = ports.find(|port| port.path == DevicePath::CONSOLE)?;
         let mut devices = case.devices.iter().filter_map(|device| device.controls);
-        let controls = devices.find(|controls| starts(controls))?;
+        let controls = devices.find(|controls| panel_buttons(controls))?;
         let mut sources = self.running_sources().into_iter();
         let (_, presses) = sources.find(|(path, _)| *path == case.path)?;
         Some((controls, presses))
@@ -535,10 +532,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if self.movie_plays() {
             return None;
         }
-        let (controls, presses) = self.start_case()?;
+        let (controls, presses) = self.panel_case()?;
         let game = self.game.as_ref()?;
         let mut buttons: Vec<_> = controls.controls.iter().zip(&presses).collect();
         buttons.retain(|(control, _)| matches!(control.hint, Hint::Starts(_)));
+        if buttons.is_empty() {
+            return None;
+        }
         let start = buttons.iter().fold(0, |bits, (control, _)| {
             let ControlKind::Action { bit, .. } = control.kind else {
                 return bits;

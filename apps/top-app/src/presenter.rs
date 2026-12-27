@@ -788,6 +788,7 @@ pub(crate) fn shell_status<'a>(
         SpeedBand::Slow
     };
     ShellStatus {
+        wswan_panel: status.wswan_panel,
         mars_view: None,
         sms_vdp: false,
         keypad: false,

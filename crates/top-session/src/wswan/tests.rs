@@ -354,3 +354,148 @@ fn wswan_wrong_size_or_malformed_battery_is_refused() {
         assert!(result.is_err());
     }
 }
+
+fn option(key: &str, value: &str) -> HostEventKind {
+    HostEventKind::Option {
+        key: key.into(),
+        value: value.into(),
+    }
+}
+
+#[test]
+fn wswan_pause_before_the_first_field_leaves_the_next_step_free_to_turn() {
+    for request in [PauseHandle::request, PauseHandle::request_field_boundary] {
+        let mut session = boot(
+            cart(0, false, &[0xb0, 2, 0xe6, 0x15]),
+            Images::default(),
+            host(UTC),
+        );
+        let start = session.cut();
+        // Admit the queued command before run_frame can see its wake-up flag.
+        request(&session.pause_handle());
+        assert_eq!(session.probe().unwrap().pause().unwrap(), start);
+        assert_eq!(session.cut(), start);
+        assert_eq!(session.orientation(), Orientation::Horizontal);
+        run(&mut session, ExecutionPhase::Retained);
+        assert!(session.cut().edge > start.edge);
+        assert_eq!(session.orientation(), Orientation::Vertical);
+    }
+}
+
+#[test]
+fn wswan_turn_is_live_but_never_changes_the_scan_state_or_action_bits() {
+    // Sleep, vertical, small and large circles.
+    let mut session = boot(
+        cart(0, false, &[0xb0, 0x2b, 0xe6, 0x15]),
+        Images::default(),
+        host(UTC),
+    );
+    let initial = file(&session);
+    assert_eq!(session.orientation(), Orientation::Horizontal);
+    run(&mut session, ExecutionPhase::Retained);
+    let panel = session.wswan_panel().unwrap();
+    assert!(panel.sleep && panel.vertical && !panel.horizontal);
+    assert_eq!(panel.circles, 5);
+    assert_eq!(panel.orientation, Orientation::Vertical);
+    let pixels = session.retained_picture().pixels.to_vec();
+    let before = file(&session);
+    let hash = session.state_hash().unwrap();
+    let path = DevicePath::port(0);
+    assert_eq!(session.controls(path), Some(&devices::PAD));
+    assert_eq!(session.binding_hints(path), Some(&devices::VERTICAL));
+    push(&mut session, option(ORIENTATION_KEY, "horizontal")).unwrap();
+    assert_eq!(session.orientation(), Orientation::Horizontal);
+    assert!(session.panel().vertical);
+    assert_eq!(session.binding_hints(path), None);
+    assert_eq!(session.retained_picture().pixels, pixels);
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert_eq!(file(&session), before);
+
+    // Replayed events carry the printed key, independent of host mapping.
+    for grip in ["vertical", "horizontal", "auto"] {
+        push(&mut session, option(ORIENTATION_KEY, grip)).unwrap();
+        let input = DeviceInput {
+            actions: (1 << 4) | (1 << 19),
+            ..DeviceInput::default()
+        };
+        push(&mut session, HostEventKind::Device { path, input }).unwrap();
+        assert_eq!(session.device_state(path), Some(input));
+        assert_eq!(session.value(ORIENTATION_KEY), Some(grip));
+    }
+    session.load_bytes(StateContext::File, &initial).unwrap();
+    assert_eq!(session.orientation(), Orientation::Horizontal);
+    assert!(!session.panel().sleep);
+    session.load_bytes(StateContext::File, &before).unwrap();
+    assert_eq!(session.panel(), panel);
+}
+
+#[test]
+fn wswan_output_switch_changes_samples_and_restores_the_jack_and_volume_icons() {
+    use top_host_api::wswan::Output;
+
+    // Channel 2 voice only on the left. Enable both physical outputs.
+    let code = [
+        0xb0, 0x40, 0xe6, 0x89, 0xb0, 4, 0xe6, 0x94, 0xb0, 0x22, 0xe6, 0x90, 0xb0, 9, 0xe6, 0x91,
+    ];
+    let mut session = boot(cart(0, false, &code), Images::default(), host(UTC));
+    assert_eq!(session.value(OUTPUT_KEY), Some("headphones"));
+    let stereo = run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(stereo.samples.last(), Some(&[2048, 0]));
+    let headphones = file(&session);
+    let at = session.cut();
+    push(&mut session, option(OUTPUT_KEY, "speaker")).unwrap();
+    assert_eq!(session.cut(), at);
+    assert_eq!(session.system.machine().board.peek_port(0x91), 9);
+    assert_eq!(session.panel().output, Output::Speaker);
+    let mono = run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(mono.samples.last(), Some(&[8192, 8192]));
+    let sound = HostEventKind::Device {
+        path: DevicePath::CONSOLE,
+        input: DeviceInput {
+            actions: 1,
+            ..DeviceInput::default()
+        },
+    };
+    push(&mut session, sound.clone()).unwrap();
+    let panel = session.panel();
+    assert!(panel.speaker && !panel.headphones);
+    assert_eq!((panel.volume, panel.volume_segments), (2, 1));
+    push(&mut session, sound).unwrap();
+    assert_eq!(session.panel(), panel);
+    let speaker = file(&session);
+    push(&mut session, option(OUTPUT_KEY, "headphones")).unwrap();
+    assert!(session.panel().headphones && !session.panel().speaker);
+    session.load_bytes(StateContext::File, &speaker).unwrap();
+    assert_eq!(session.panel(), panel);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.value(OUTPUT_KEY), Some("speaker"));
+    session.load_bytes(StateContext::File, &headphones).unwrap();
+    assert_eq!(session.value(OUTPUT_KEY), Some("headphones"));
+    assert_eq!(session.system.machine().board.peek_port(0x91), 0x89);
+    assert!(!session.panel().headphones && !session.panel().speaker);
+}
+
+#[test]
+fn wswan_refused_options_preserve_both_machine_and_presentation() {
+    let mut session = boot(cart(0, false, &[]), Images::default(), host(UTC));
+    let before = file(&session);
+    let panel = session.panel();
+    for key in [ORIENTATION_KEY, OUTPUT_KEY, MODEL_KEY] {
+        assert_eq!(
+            push(&mut session, option(key, "unknown")),
+            Err(EventError::Unsupported)
+        );
+    }
+    for kind in [
+        option(ORIENTATION_KEY, "vertical"),
+        option(OUTPUT_KEY, "speaker"),
+    ] {
+        let event = HostEvent {
+            at: Some(Time::ngp(1)),
+            kind,
+        };
+        assert_eq!(session.push_event(event), Err(EventError::Refused));
+    }
+    assert_eq!(session.panel(), panel);
+    assert_eq!(file(&session), before);
+}

@@ -7,17 +7,18 @@ use std::{io, num::NonZeroU64, sync::Arc};
 use top_content::Family;
 use top_core::wswan::{FIELD_TICKS, Footer, Mapper, SaveType, cartridge::SMALLEST_ROM};
 use top_host_api::{
-    CoreSession, DevicePath, FrameRef, OptionDef, SaveDecl, SaveId, Time,
+    CoreSession, DevicePath, FrameRef, HostEvent, HostEventKind, OptionDef, SaveDecl, SaveId, Time,
     clock::{CivilTime, ClockChoice, ClockDecl, ClockReading},
+    wswan::Orientation,
 };
 use top_session::{
     PauseHandle, WswanSession,
     save_set::SaveSet,
     wswan::{
-        BootError, CARTRIDGE, CLOCK_KEY, Cartridge, EEPROM, Images, MODEL_KEY, Model, SAVES,
-        console,
-        devices::{CONSOLE, KEYS_ID, PAD},
-        model_option,
+        BootError, CARTRIDGE, CLOCK_KEY, Cartridge, EEPROM, Images, MODEL_KEY, Model,
+        ORIENTATION_KEY, OUTPUT_KEY, SAVES, console,
+        devices::{CONSOLE, KEYS_ID, PAD, VERTICAL},
+        model_option, orientation_option, output_option,
     },
 };
 
@@ -61,12 +62,29 @@ const PORTS: &[PortDecl] = &[
     },
 ];
 
-fn selected(config: &Config, key: &str) -> Option<Model> {
-    let choice = config
+/// The same two devices and binding keys, with defaults for the other grip.
+pub const VERTICAL_PORTS: &[PortDecl] = &[
+    PortDecl {
+        devices: &[DeviceDecl {
+            controls: Some(&VERTICAL),
+            ..PORTS[0].devices[0]
+        }],
+        ..PORTS[0]
+    },
+    PORTS[1],
+];
+
+fn setting<'a>(config: &'a Config, key: &str, name: &str) -> Option<&'a str> {
+    config
         .game_options
         .get(key)
-        .and_then(|game| game.get(MODEL_KEY))
-        .or_else(|| config.options.get(MODEL_KEY))?;
+        .and_then(|game| game.get(name))
+        .or_else(|| config.options.get(name))
+        .map(String::as_str)
+}
+
+fn selected(config: &Config, key: &str) -> Option<Model> {
+    let choice = setting(config, key, MODEL_KEY)?;
     [Model::Aswan, Model::Sphinx, Model::Sphinx2]
         .into_iter()
         .find(|&model| console(model) == choice)
@@ -102,7 +120,12 @@ impl FamilyRuntime for WonderSwan {
     }
 
     fn options(&self) -> Vec<OptionDef> {
-        vec![model_option(), clock_start_option(CLOCK_KEY, Family::Wswan)]
+        vec![
+            model_option(),
+            clock_start_option(CLOCK_KEY, Family::Wswan),
+            output_option(),
+            orientation_option(),
+        ]
     }
 
     fn starts(&self) -> bool {
@@ -128,6 +151,7 @@ struct Start {
     digest: [u8; 32],
     footer: Footer,
     choice: ClockChoice,
+    options: Vec<HostEvent>,
 }
 
 impl Start {
@@ -152,6 +176,19 @@ impl Start {
             digest: medium.digest,
             footer,
             choice: FIXED,
+            options: [ORIENTATION_KEY, OUTPUT_KEY]
+                .into_iter()
+                .filter_map(|key| {
+                    let value = setting(request.config, request.key, key)?;
+                    Some(HostEvent {
+                        at: None,
+                        kind: HostEventKind::Option {
+                            key: key.into(),
+                            value: value.into(),
+                        },
+                    })
+                })
+                .collect(),
         })
     }
 
@@ -214,6 +251,10 @@ impl Start {
             NonZeroU64::MIN,
         )
         .map_err(invalid)?;
+        for event in &self.options {
+            // Stale settings leave the default, as for the model.
+            let _ = session.push_event(event.clone());
+        }
         for (id, found) in [(EEPROM, owner), (CARTRIDGE, game)] {
             if let Some(why) = found.detached {
                 session.saves().detach(id, why);
@@ -312,6 +353,17 @@ impl RuntimeSession for Console {
 
     fn restored_picture(&self) -> Option<FrameRef<'_>> {
         Some(self.session.retained_picture())
+    }
+
+    fn video_view_picture(&self) -> Option<FrameRef<'_>> {
+        self.restored_picture()
+    }
+
+    fn video_rotation(&self) -> top_gfx::Rotation {
+        match self.session.orientation() {
+            Orientation::Horizontal => top_gfx::Rotation::R0,
+            Orientation::Vertical => top_gfx::Rotation::R90,
+        }
     }
 
     fn saves(&mut self) -> Option<&mut SaveSet> {

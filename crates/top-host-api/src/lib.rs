@@ -24,6 +24,7 @@ pub mod observe;
 pub mod pcfx_timing;
 pub mod saves;
 pub mod wire;
+pub mod wswan;
 
 pub use achievements::{AchievementConsole, AchievementMemory};
 pub use aux::{
@@ -98,6 +99,11 @@ pub trait CoreSession {
     fn info(&self) -> &CoreInfo;
     fn caps(&self) -> &SessionCaps;
     fn av_info(&self) -> AvInfo;
+    /// The handheld's panel at this cut, separate from the native scan
+    /// (ADR-0051 §§6, 8). Read again after a restore or a live option.
+    fn wswan_panel(&self) -> Option<wswan::Panel> {
+        None
+    }
     fn options(&mut self) -> &mut dyn OptionSet;
     fn ports(&mut self) -> &mut dyn PortSet;
     fn media(&mut self) -> Option<&mut dyn MediaControl>;
@@ -800,6 +806,12 @@ pub trait PortSet {
     /// The controls of the device now at `path`. `None` means that there is
     /// no device, or one that takes the older events only.
     fn controls(&self, _path: DevicePath) -> Option<&'static DeviceControls> {
+        None
+    }
+
+    /// Alternate default bindings for the current orientation. Only the hints
+    /// may differ from [`Self::controls`]. `None` uses the declared hints.
+    fn binding_hints(&self, _path: DevicePath) -> Option<&'static DeviceControls> {
         None
     }
 

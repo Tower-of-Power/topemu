@@ -1320,6 +1320,7 @@ mod tests {
             Declared {
                 path,
                 controls,
+                hints: None,
                 keys,
                 state: controls.map(|_| DeviceInput::default()),
             }

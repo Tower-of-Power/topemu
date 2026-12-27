@@ -833,6 +833,10 @@ impl Probe for WswanSession {
     }
 
     fn pause(&mut self) -> Result<Time, DebugError> {
+        // The command can reach this cut before a frame sees the request.
+        // Once paused, the next frame step must be free to run.
+        let _ = self.pause.take_debug_pause();
+        let _ = self.pause.take_field_pause();
         Ok(self.cut())
     }
 

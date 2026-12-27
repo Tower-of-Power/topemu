@@ -5,6 +5,8 @@ use top_i18n::t;
 use super::{ShellModel, SlotNumber};
 use crate::design;
 
+mod wswan;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpeedBand {
     Full,
@@ -95,6 +97,7 @@ pub struct StartKeys {
 #[derive(Clone, Copy, Debug, Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent indicators can appear together.
 pub struct ShellStatus<'a> {
+    pub wswan_panel: Option<top_host_api::wswan::Panel>,
     pub loose_cartridge: bool,
     pub no_disc: bool,
     /// The running game started from a patched ROM the host still holds.
@@ -426,6 +429,9 @@ pub(super) fn chips(
             }
         }
         media_chips(out, &status);
+        if let Some(panel) = status.wswan_panel {
+            out.push(wswan::chip(panel));
+        }
         // "Ready" would contradict a launch in progress.
         if (scan.is_none() || model.game.is_some()) && (launching.is_none() || model.game.is_some())
         {
@@ -988,6 +994,7 @@ enum Kind {
     Achievements,
     Integrity,
     Media,
+    Panel,
     Rewind,
     Audio,
     Debugger,
