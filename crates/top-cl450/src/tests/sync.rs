@@ -53,6 +53,77 @@ fn references() -> (Host<2>, Video) {
 }
 
 #[test]
+fn display_hands_off_i_b_p_once_each_in_presentation_order() {
+    let (mut host, mut video) = references();
+    video.push(&END);
+    // P released I. The mask changed after decoding and before display.
+    host.publish_interrupt();
+    assert!(!host.interrupt_asserted());
+    // Only the B picture is both decoded and displayed in the same step.
+    for (kind, offset, status) in [
+        (PictureKind::Intra, 12, 0x02),
+        (PictureKind::Bidirectional, 44, 0x42),
+        (PictureKind::Predicted, 29, 0x02),
+    ] {
+        let frame = host.present(&video).unwrap();
+        assert_eq!((frame.info.kind, frame.info.stream_offset), (kind, offset));
+        assert_eq!(frame.luma, [129; 256]);
+        assert!(!host.interrupt_asserted());
+        host.publish_interrupt();
+        host.write(0x88, STATUS).unwrap();
+        assert_eq!(host.read(0x8c), Ok(status));
+        host.write(0x8c, 0).unwrap();
+        host.write(0x90, 0x80).unwrap();
+        assert!(host.present(&video).is_none());
+        host.publish_interrupt();
+        assert!(!host.interrupt_asserted());
+        let step = host.decode(&mut video, Reference::Later);
+        match kind {
+            PictureKind::Intra => assert!(matches!(step, Step::Picture { shows: true, .. })),
+            PictureKind::Bidirectional => assert_eq!(step, Step::Flush),
+            PictureKind::Predicted => assert_eq!(step, Step::End),
+        }
+    }
+    assert!(host.present(&video).is_none());
+}
+
+#[test]
+fn waiting_repeating_skipping_and_holding_do_not_offer_an_old_picture() {
+    let (mut host, mut video) = references();
+    // Advance past the I picture's display opportunity without taking it.
+    assert_eq!(host.decode(&mut video, Reference::Earlier), Step::NeedInput);
+    assert!(host.present(&video).is_none());
+    video.push(&B);
+    video.push(&[0, 0, 1, 0xb4]); // Damage the second B.
+    let clock = ReferenceClock::from_count(3001);
+    assert_eq!(
+        host.decode_timed(&mut video, Reference::Earlier, &clock, |_| Some(6002)),
+        Step::Deferred { stream_offset: 44 }
+    );
+    assert!(host.present(&video).is_none());
+    assert_eq!(
+        host.decode_timed(&mut video, Reference::Earlier, &clock, |_| Some(0)),
+        Step::Skipped {
+            reason: Skip::DiscardedB,
+            stream_offset: 44,
+        }
+    );
+    assert!(host.present(&video).is_none());
+    assert_eq!(
+        host.decode(&mut video, Reference::Later),
+        Step::Skipped {
+            reason: Skip::DamagedPicture(PictureKind::Bidirectional),
+            stream_offset: 59,
+        }
+    );
+    // Recovery can even select a different store without a display event.
+    assert_eq!(video.shown().unwrap().info.stream_offset, 29);
+    assert!(host.present(&video).is_none());
+    host.publish_interrupt();
+    assert_eq!(host.read(0x8c), Ok(1));
+}
+
+#[test]
 fn early_picture_waits_for_a_complete_unit_then_retries_across_clock_wrap() {
     let (mut host, mut video) = references();
     let mut clock = ReferenceClock::from_count((1 << 33) - 100);

@@ -1,21 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
-//! 3DO FMV cartridge, Woody coded video input.
+//! 3DO FMV cartridge, Woody coded video input and video interrupt service.
 //!
 //! # Overview
 //!
 //! Woody takes aligned words from MADAM and supplies elementary video
 //! halfwords to the CL450 coded input port. This standalone path starts
-//! at an enabled transfer. It does not install a cartridge on the bus.
+//! at an enabled transfer. The CL450 reports picture events to Portfolio
+//! through the host port. No cartridge is installed on the machine bus.
 //!
 //! # Register map
 //!
-//! Inputs at transfer start, after software programs both devices \[1–3]:
+//! Transfer inputs \[1–3] and Portfolio status word \[6]:
 //!
 //! ```text
 //! 0330_04D0  RAM to UNCLE   aligned source, byte length minus four
 //! 0340_C010/14  FMVCNTL set/clear   22 skip first video halfword
 //!                                   21 skip last video halfword
 //!                                    7 enable video DMA in
+//! CL450 host word 10             R/W   video interrupt status
 //! ```
 //!
 //! # Behaviour and quirks
@@ -38,6 +40,12 @@
 //!    caller supplies an effective 32-bit length with the sign extended.
 //!    The bridge checks that input without modelling MADAM register masks
 //!    or the bus response to a request after exhaustion (U-1037).
+//! 5. Portfolio services video interrupts on the peripheral interrupt
+//!    line. It reads CL450 host word 10 and releases the chip pin before
+//!    clearing that word \[6]. CLIO sees a level on `INT1` bit 2 \[7].
+//!    Confidence: `official (vendor source)` for the driver accesses.
+//!    The standalone path leaves other sources of that level and Woody's
+//!    separate vertical sync status outside the decoder handshake \[6].
 //!
 //! # Known unknowns
 //!
@@ -53,10 +61,16 @@
 //! - \[2] Same revision, `Woody.h:122-125,139-142,180-184` (control bits
 //!   and FIFO sizes), `Woody.c:119-127` (video input enable).
 //! - \[3] `crates/top-machine-tdo/src/pbus.rs:280-307` (register addresses).
-//! - \[4] `crates/top-cl450/src/lib.rs:52-56` (coded input port, note 4).
+//! - \[4] `crates/top-cl450/src/lib.rs:53-57` (coded input port, note 4).
 //! - \[5] `crates/top-madam/src/lib.rs:211-223,803-819` (DMA stack and handoff).
+//! - \[6] Same revision as \[1], `CL450.h:82-86`, `CL450.c:911-934,971-975`,
+//!   `FMVVideoDriver.c:549-621,666-668` and `Woody.c:139-157`.
+//! - \[7] `crates/top-clio/src/lib.rs:257-268` (peripheral interrupt).
 
 use top_cl450::CodedInput;
+
+/// CL450 host memory index used by Portfolio's video interrupt handler (note 5).
+pub const VIDEO_INTERRUPT_STATUS: u16 = 10;
 
 const ENABLE: u32 = 1 << 7;
 const SKIP_FIRST: u32 = 1 << 22;

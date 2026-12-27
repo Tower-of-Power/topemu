@@ -117,6 +117,33 @@ fn enabling_picture_interrupts_at_completion_first_reports_the_next_picture() {
 }
 
 #[test]
+fn display_always_returns_the_frame_and_samples_the_mask_at_handoff() {
+    for (before, at_display) in [(0, SHOWN), (SHOWN, 0)] {
+        let mut host = running_with_mask(before);
+        let mut video = Video::new();
+        video.push(&INTRA_STREAM);
+        assert_eq!(host.decode(&mut video, Reference::Later), Step::Sequence);
+        assert!(matches!(
+            host.decode(&mut video, Reference::Later),
+            Step::Picture { shows: false, .. }
+        ));
+        assert!(host.present(&video).is_none());
+        assert_eq!(host.decode(&mut video, Reference::Later), Step::Flush);
+        host.publish_interrupt();
+        check_status(&mut host, 0);
+
+        queue_mask(&mut host, at_display);
+        assert!(host.dispatch(Service::Paused).is_some());
+        assert_eq!(host.present(&video).unwrap().info.stream_offset, 12);
+        queue_mask(&mut host, before);
+        assert!(host.dispatch(Service::Paused).is_some());
+        assert!(host.present(&video).is_none());
+        host.publish_interrupt();
+        check_status(&mut host, at_display);
+    }
+}
+
+#[test]
 fn packet_retry_and_completion_use_the_mask_before_picture_dispatch() {
     let mut host = running_with_mask(PICTURE);
     let mut video = Video::new();
