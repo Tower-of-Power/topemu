@@ -38,6 +38,7 @@ pub enum Error {
     UnknownSet(String),
     InvalidMarker,
     UnsupportedCartridge(&'static str),
+    UnsupportedCps2Program(&'static str),
     MissingDisk(&'static str),
     WrongDisk(&'static str),
 }
@@ -54,6 +55,9 @@ impl fmt::Display for Error {
             Self::InvalidMarker => f.write_str("Invalid Arcade test board marker"),
             Self::UnsupportedCartridge(set) => {
                 write!(f, "Unsupported security cartridge for {set}")
+            }
+            Self::UnsupportedCps2Program(set) => {
+                write!(f, "Unsupported protected CPS-2 program for {set}")
             }
             Self::MissingDisk(name) => write!(f, "Missing disk {name}.chd"),
             Self::WrongDisk(name) => write!(f, "Wrong disk {name}.chd"),
@@ -73,11 +77,21 @@ impl From<RomError> for Error {
 }
 
 /// In declaration order. The index is stable across split and merged layouts.
-#[derive(Debug)]
 pub struct Resolved {
     pub game: &'static GameDef,
     pub members: Vec<(usize, Arc<[u8]>)>,
     pub disks: Vec<PathBuf>,
+}
+
+// Members can include security media. Never print the payloads.
+impl fmt::Debug for Resolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resolved")
+            .field("set", &self.game.set.set_name)
+            .field("members", &self.members.len())
+            .field("disks", &self.disks)
+            .finish()
+    }
 }
 
 struct Member {

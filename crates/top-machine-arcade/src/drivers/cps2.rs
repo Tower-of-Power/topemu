@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CP System II synthetic six-button cabinet.
+//! CP System II digital cabinets and the synthetic six-button diagnostic.
 //!
 //! ## Register / port map
 //! 804000 reads the two sticks and primary buttons. 804010 carries the
-//! kick harness. 804020 carries starts, coins, test, service and EEPROM DO.
+//! kick harness or players 3 and 4. 804020 carries starts, coins, test,
+//! service and EEPROM DO.
 //!
 //! ## Behaviour and quirks
-//! 1. Button six of P2 occupies coin 3, so only two coins are connected.
+//! 1. Button six of P2 occupies coin 3 on the kick harness only.
 //! 2. A frame ends just before the first dot of the next raster. The
 //!    board supplies absolute PCM timestamps starting at tick zero.
 //! 3. Only the 128-byte array survives power loss. Pin state and busy
 //!    deadlines belong to the running board.
+//! 4. All commercial entries below require the protected program bus.
+//!    They advertise no save files. Never apply diagnostic EEPROM timings
+//!    or mount a different set because a security member is absent.
+//!    Only 19XX rotates the native scanout in this group (single-source).
 //!
 //! ## Known unknowns
 //! U-5642 covers production EEPROM timings. These short tick counts are
@@ -19,7 +24,9 @@
 //! ## References
 //! - docs/research/cps2/README.md:61-101,161-188,206-218 and plan.md:94-195.
 //! - MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
-//!   src/mame/capcom/cps2.cpp:1134-1202,1422-1476,1572-1654,1694-1706.
+//!   src/mame/capcom/cps2.cpp:1134-1202,1422-1476,1572-1654,1676-1706,
+//!   12571-12573,12594,12606,12614,12619,12668,12686,12694,12703,12716,
+//!   12731,12741,12760,12790,12801,12822,12850,12856 (revision and panel).
 
 use crate::{Parameters, Sink, state::DriverConfig};
 use alloc::{boxed::Box, vec};
@@ -73,6 +80,67 @@ pub const GAME: GameDef = GameDef {
     set: &sets::DIAGNOSTIC,
 };
 
+static UPRIGHT: DriverInfo = DriverInfo {
+    nvram: &[],
+    ..DRIVER
+};
+static ROTATED: DriverInfo = DriverInfo {
+    screen: ScreenSpec {
+        orientation: ScreenOrientation::Rot270,
+        ..DRIVER.screen
+    },
+    ..UPRIGHT
+};
+
+// Keep the panel alongside the exact socket inventory and orientation.
+macro_rules! inventories {
+    ($($set:ident, $panel:ident, $driver:ident, $title:literal;)+) => {
+        $(pub const $set: GameDef = GameDef {
+            title: $title,
+            driver: &$driver,
+            set: &sets::$set,
+        };)+
+        const PANELS: &[(&GameDef, Panel)] = &[$((&$set, Panel::$panel)),+];
+    };
+}
+
+inventories! {
+    SSF2, SixButton, UPRIGHT, "Super Street Fighter II: The New Challengers (World 931005)";
+    SSF2U, SixButton, UPRIGHT, "Super Street Fighter II: The New Challengers (USA 930911)";
+    SSF2T, SixButton, UPRIGHT, "Super Street Fighter II Turbo (World 940223)";
+    SFA, SixButton, UPRIGHT, "Street Fighter Alpha: Warriors' Dreams (Europe 950727)";
+    SFA2, SixButton, UPRIGHT, "Street Fighter Alpha 2 (Europe 960229)";
+    SFA3, SixButton, UPRIGHT, "Street Fighter Alpha 3 (Europe 980904)";
+    VSAV, SixButton, UPRIGHT, "Vampire Savior: The Lord of Vampire (Europe 970519)";
+    MVSC, SixButton, UPRIGHT, "Marvel vs. Capcom: Clash of Super Heroes (Europe 980123)";
+    XMVSF, SixButton, UPRIGHT, "X-Men vs. Street Fighter (Europe 961004)";
+    MSH, SixButton, UPRIGHT, "Marvel Super Heroes (Europe 951024)";
+    DSTLK, SixButton, UPRIGHT, "Darkstalkers: The Night Warriors (Europe 940705)";
+    AVSP, ThreePlayer, UPRIGHT, "Alien vs. Predator (Europe 940520)";
+    DDSOM, FourPlayer, UPRIGHT, "Dungeons & Dragons: Shadow over Mystara (Europe 960619)";
+    DDTOD, FourPlayer, UPRIGHT, "Dungeons & Dragons: Tower of Doom (Europe 940412)";
+    PROGEAR, ThreeButton, UPRIGHT, "Progear (USA 010117)";
+    NINETEEN_XX, TwoButton, ROTATED, "19XX: The War Against Destiny (Europe 960104)";
+    NINETEEN_44, TwoButton, UPRIGHT, "1944: The Loop Master (Europe 000620)";
+    GIGAWING, TwoButton, UPRIGHT, "Giga Wing (USA 990222)";
+    SPF2T, TwoButton, UPRIGHT, "Super Puzzle Fighter II Turbo (Europe 960529)";
+}
+
+/// Identify only a declared driver and socket pair, independent of media.
+#[must_use]
+pub fn wiring(game: &GameDef) -> Option<(Profile, Panel)> {
+    let matches = |known: &GameDef| {
+        core::ptr::eq(game.driver, known.driver) && core::ptr::eq(game.set, known.set)
+    };
+    if matches(&GAME) {
+        return Some((Profile::Synthetic, Panel::SixButton));
+    }
+    PANELS
+        .iter()
+        .find(|(known, _)| matches(known))
+        .map(|&(_, panel)| (Profile::Protected, panel))
+}
+
 pub struct Cabinet {
     pub(crate) params: Parameters,
     pub(crate) board: Board,
@@ -85,10 +153,11 @@ impl Cabinet {
         regions: &LoadedRegions,
         kept: Option<&[u8]>,
     ) -> Result<Box<Self>, StateError> {
-        if !core::ptr::eq(game.driver, GAME.driver)
-            || !core::ptr::eq(game.set, GAME.set)
-            || !sets::is_diagnostic(regions)
-        {
+        let (profile, panel) = wiring(game).ok_or(StateError::Identity)?;
+        if !profile.supported() {
+            return Err(StateError::IncompatibleOption("CPS-2 protected program"));
+        }
+        if profile != Profile::Synthetic || !sets::is_diagnostic(regions) {
             return Err(StateError::Identity);
         }
         let erased = [EEPROM.erased; EEPROM.length];
@@ -98,8 +167,8 @@ impl Cabinet {
             .map_err(|_| StateError::InvalidScalar)?;
         let get = |id| regions.get(id).map(Box::from).ok_or(StateError::Identity);
         let board = Board::new(
-            Profile::Synthetic,
-            Panel::SixButton,
+            profile,
+            panel,
             Regions {
                 program: get(RegionId::MainCpu)?,
                 graphics: get(RegionId::Graphics)?,
@@ -126,10 +195,11 @@ impl Cabinet {
                 | (u16::from(pad.actions) << 4)
                 | (u16::from(pad.start) << 10);
         }
-        held.switches.bits = u8::from(pins.pads[0].coin)
-            | (u8::from(pins.pads[1].coin) * Switch::COIN2)
-            | (u8::from(pins.service) * Switch::SERVICE1)
-            | (u8::from(pins.test) * Switch::TEST);
+        held.switches.bits =
+            (u8::from(pins.service) * Switch::SERVICE1) | (u8::from(pins.test) * Switch::TEST);
+        for (i, pad) in pins.pads.iter().enumerate() {
+            held.switches.bits |= u8::from(pad.coin) << i;
+        }
         held
     }
 

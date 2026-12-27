@@ -145,6 +145,21 @@ impl RomSetDef {
     }
 }
 
+const fn sha1(text: &[u8; 40]) -> [u8; 20] {
+    let mut digest = [0; 20];
+    let mut n = 0;
+    while n < 40 {
+        let digit = match text[n] {
+            b'0'..=b'9' => text[n] - b'0',
+            b'a'..=b'f' => text[n] - b'a' + 10,
+            _ => panic!("invalid SHA-1"),
+        };
+        digest[n / 2] = (digest[n / 2] << 4) | digit;
+        n += 1;
+    }
+    digest
+}
+
 // Reflected IEEE CRC-32, as used in ZIP member headers.
 fn crc32(bytes: &[u8]) -> u32 {
     const TABLE: [u32; 256] = {
@@ -225,10 +240,19 @@ impl MemberSource for [(&str, &[u8])] {
     }
 }
 
-#[derive(Debug)]
 pub struct LoadedRegions {
     regions: BTreeMap<RegionId, Vec<u8>>,
     pub digest: [u8; 32],
+}
+
+// A region may contain opaque security media. Keep payloads out of diagnostics.
+impl core::fmt::Debug for LoadedRegions {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LoadedRegions")
+            .field("regions", &self.regions.keys())
+            .field("digest", &self.digest)
+            .finish()
+    }
 }
 
 impl LoadedRegions {

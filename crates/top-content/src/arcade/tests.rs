@@ -249,6 +249,39 @@ fn arcade_mvs_import_requires_verified_cabinet_firmware() {
 }
 
 #[test]
+fn cps2_split_inventory_requires_the_production_device_from_firmware() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bios = root.join("bios");
+    fs::create_dir(&bios).unwrap();
+    let archive = root.join("SSF2.zip");
+    zip(&archive, &[("nested/dsp", &[0; 20])]);
+    assert_eq!(scan(&REGISTRY, &archive).unwrap().set.set_name, "ssf2");
+    assert!(matches!(
+        resolve(&REGISTRY, &archive, &bios, Some("ssf2u")),
+        Err(Error::Rom(RomError::Missing("dl-1425.bin")))
+    ));
+    let device = bios.join("qsound.zip");
+    zip(&device, &[("dl-1425.bin", &[0; 0x2000])]);
+    assert!(support_archive(&device));
+    assert!(scan(&REGISTRY, &device).is_none());
+    assert!(matches!(
+        resolve(&REGISTRY, &archive, &bios, Some("ssf2u")),
+        Err(Error::Rom(RomError::WrongLength("dl-1425.bin")))
+    ));
+    assert!(matches!(
+        resolve(&REGISTRY, &archive, &bios, Some("sfa")),
+        Err(Error::UnknownSet(_))
+    ));
+    let inventory = Resolved {
+        game: REGISTRY.game("ssf2").unwrap(),
+        members: vec![(0, Arc::from([89; 20]))],
+        disks: Vec::new(),
+    };
+    assert!(!format!("{inventory:?}").contains("89, 89, 89"));
+}
+
+#[test]
 fn cps3_archive_ancestry_never_inherits_a_disc_or_an_installed_chip() {
     for (name, parent, chips, discs) in [
         ("sfiii3", None, 0, 1),

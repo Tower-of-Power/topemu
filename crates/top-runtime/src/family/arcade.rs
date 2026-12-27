@@ -138,6 +138,15 @@ const NATIVE_PORTS: &[PortDecl] = &[
 fn refused(error: Error) -> StartError {
     StartError::Content(Box::new(error))
 }
+fn check_program(game: &GameDef) -> Result<(), Error> {
+    if game.driver.board_id == BoardId::Cps2
+        && top_core::arcade::drivers::cps2::wiring(game)
+            .is_none_or(|(profile, _)| !profile.supported())
+    {
+        return Err(Error::UnsupportedCps2Program(game.set.set_name));
+    }
+    Ok(())
+}
 fn content(media: impl IntoIterator<Item = (String, Arc<[u8]>)>) -> Content {
     content_for("arcade", media)
 }
@@ -159,6 +168,8 @@ fn resolve(
         return Ok(mvs::content(set));
     }
     let resolved = arcade::resolve(&REGISTRY, path, firmware, selection)?;
+    // Audit all sockets, but keep protected media out of the launch content.
+    check_program(resolved.game)?;
     Ok(set_content("arcade", resolved))
 }
 pub(super) fn set_content(key: &str, resolved: arcade::Resolved) -> Content {
@@ -235,7 +246,7 @@ pub(super) fn selected(source: &Source) -> Option<super::SetInfo> {
 pub fn merged_sets(path: &Path) -> io::Result<Vec<(Source, super::SetInfo)>> {
     Ok(arcade::merged_games(&REGISTRY, path)?
         .into_iter()
-        .filter(|game| game.driver.board_id != BoardId::Cps3)
+        .filter(|game| game.driver.board_id != BoardId::Cps3 && check_program(game).is_ok())
         .map(|game| (Source::merged_set(path, game.set.set_name), info(game)))
         .collect())
 }
@@ -297,6 +308,7 @@ fn game(bytes: &[u8]) -> Result<&'static GameDef, StartError> {
     if game.driver.board_id == BoardId::Cps3 && bytes != CPS3_MARKER {
         return Err(refused(Error::UnsupportedCartridge(game.set.set_name)));
     }
+    check_program(game).map_err(refused)?;
     Ok(game)
 }
 fn dips(start: &StartRequest<'_>, game: &GameDef) -> Result<Vec<u8>, StartError> {
@@ -614,6 +626,32 @@ mod tests {
             let mut loaded = start.boot(Some(root.0.clone().into())).unwrap();
             assert_eq!(loaded.session.saves().image(id).unwrap(), &[0x6d; 128]);
         }
+    }
+
+    #[test]
+    fn cps2_inventory_descriptors_refuse_start_before_saves_or_diagnostic_fallback() {
+        for entry in REGISTRY
+            .games
+            .iter()
+            .filter(|g| g.driver.board_id == BoardId::Cps2)
+        {
+            let name = entry.set.set_name;
+            if name == "cps2_test" {
+                assert_eq!(game(descriptor(entry)).unwrap().set.set_name, name);
+                assert!(cabinet_save(entry).is_some());
+                continue;
+            }
+            assert!(cabinet_save(entry).is_none());
+            let Err(StartError::Content(error)) = game(descriptor(entry)) else {
+                panic!("unexpected admission for {name}");
+            };
+            assert!(matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::UnsupportedCps2Program(set)) if *set == name
+            ));
+        }
+        assert!(game(b"ssf2ud").is_err());
+        assert!(game(b"qsound").is_err());
     }
 
     #[test]

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! JAMMA and expansion contacts, docs/research/cps2/README.md:161-188,
-//! 206-218. Digital wiring is cross-checked. Volume stepping and linear
+//! 206-218. Digital wiring is cross-checked. Two-player cabinets with two
+//! or three buttons leave the higher action contacts open on both primary
+//! bytes (single-source, MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
+//! src/mame/capcom/cps2.cpp:1636-1654,1676-1682). Volume stepping and linear
 //! gain follow the single-source model (U-5661). Special panels and
 //! reversed lockouts are outside these wiring profiles (U-5670).
 
@@ -15,12 +18,14 @@ pub enum Panel {
     SixButton,
     ThreePlayer,
     FourPlayer,
+    TwoButton,
+    ThreeButton,
 }
 
 impl Panel {
     fn players(self) -> usize {
         match self {
-            Self::Jamma | Self::SixButton => 2,
+            Self::Jamma | Self::TwoButton | Self::ThreeButton | Self::SixButton => 2,
             Self::ThreePlayer => 3,
             Self::FourPlayer => 4,
         }
@@ -29,7 +34,8 @@ impl Panel {
     fn actions(self) -> u8 {
         match self {
             Self::SixButton => 63,
-            Self::ThreePlayer => 7,
+            Self::TwoButton => 3,
+            Self::ThreeButton | Self::ThreePlayer => 7,
             Self::Jamma | Self::FourPlayer => 15,
         }
     }

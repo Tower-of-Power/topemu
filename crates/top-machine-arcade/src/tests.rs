@@ -433,11 +433,19 @@ fn cps2_refuses_wrong_board_media_dips_and_battery_before_execution() {
     assert!(Arcade::from_game(&GAME, &regions, &[], Some(&[0; 127]), id).is_err());
     regions.digest[0] ^= 1;
     assert!(Arcade::from_game(&GAME, &regions, &[], None, id).is_err());
-    for name in ["ssf2", "ssf2t", "sfa", "sfa2", "mvsc", "progear", "qsound"] {
+    for name in [
+        "ssf2ud",
+        "ssf2tb",
+        "mvscjsing",
+        "gigaman2",
+        "ecofghtr",
+        "qsound",
+    ] {
         assert!(REGISTRY.game(name).is_none());
     }
 }
 
+mod cps2;
 mod system32;
 
 fn cps3_boot() -> System<Arcade> {
