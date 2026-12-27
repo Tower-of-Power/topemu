@@ -67,8 +67,8 @@ fn fixture(region: ConsoleRegion) -> PsxStart {
     }
     code.extend([0x1000_ffff, 0]);
     let mut image = vec![0; 0x8_0000];
-    for (bytes, word) in image.chunks_exact_mut(4).zip(code) {
-        bytes.copy_from_slice(&word.to_le_bytes());
+    for (bytes, word) in image.as_chunks_mut::<4>().0.iter_mut().zip(code) {
+        *bytes = word.to_le_bytes();
     }
     PsxStart {
         firmware: ConsoleFirmware {
