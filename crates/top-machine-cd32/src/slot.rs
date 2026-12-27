@@ -13,6 +13,7 @@ use top_paula::disk::{DiskWord, NO_DRIVE_DATA};
 use top_state::MemBlock;
 
 use crate::machine::{CIA_A, CIA_B, COUNT_LINES, E_CLOCK, Machine};
+use crate::video::Capture;
 
 /// The fire pin of port 2, which is Alice's light-pen pin too (crate note 11).
 const PEN_PIN: u8 = 0x80;
@@ -41,13 +42,22 @@ pub(crate) fn write_ram(block: &mut MemBlock, address: u32, bytes: &[u8]) {
 }
 
 /// Runs one colour clock and returns who had its slot.
+#[cfg(test)]
 pub(crate) fn step(machine: &mut Machine) -> Owner {
-    step_with_pixels(machine).0
+    step_with_output(machine, None).0
 }
 
 /// Runs one colour clock and returns both the slot owner and the eight
 /// super-high-resolution `0x00RR_GGBB` pixels Lisa produced during it.
+#[cfg(test)]
 pub(crate) fn step_with_pixels(machine: &mut Machine) -> (Owner, [u32; 8]) {
+    step_with_output(machine, None)
+}
+
+pub(crate) fn step_with_output(
+    machine: &mut Machine,
+    output: Option<&mut Capture<'_>>,
+) -> (Owner, [u32; 8]) {
     // 1. Beam.
     let edge = machine.alice.begin(machine.board.fire & PEN_PIN != 0);
 
@@ -76,7 +86,13 @@ pub(crate) fn step_with_pixels(machine: &mut Machine) -> (Owner, [u32; 8]) {
         .blitter
         .clock(decision.blitter, &mut Ram(&mut machine.ram));
     machine.paula.run(1);
-    let pixels = machine.lisa.step_slot();
+    let pixels = if let Some(output) = output {
+        let dots = core::array::from_fn(|_| machine.lisa.step_dot());
+        output.slot(machine.board.next, edge, &machine.alice, dots);
+        dots.map(|dot| dot.rgb)
+    } else {
+        machine.lisa.step_slot()
+    };
 
     // 6. Interrupts.
     let requests = machine.alice.interrupts(decision, finished);

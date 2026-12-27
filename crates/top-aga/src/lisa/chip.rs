@@ -30,9 +30,27 @@
 //!    (`HTOTAL` 0 to 3). `STRLONG` does not schedule a reset because Alice
 //!    already moves the closing strobe from `$E2` to `$E3` on long lines.
 //!
-//! Picture delivery to the host frame contract belongs to ticket L-15.
+//! 5. The output tap samples the colour and active resolution together,
+//!    after the writes due on this crystal edge. A selected sprite can
+//!    supply a finer grid than the planes. The border uses the plane grid.
+//!    (Output convention, ADR-0057 §6. See [`super::shift`] and
+//!    [`super::sprite`] for the two clocks.)
+//! 6. With `ECSENA` and `EXTBLKEN`, the low byte of `HBSTRT` / `HBSTOP`
+//!    counts colour clocks and bits 10–8 select the crystal within one.
+//!    Otherwise the comparators use $10 and $5D in low-resolution units.
+//!    They see the position one low-resolution pixel ahead. A black border
+//!    is still driven outside blanking. (Official \[2] for the registers,
+//!    single source \[9] for fixed positions and phase. See `U-4996`.)
 //!
-//! References are numbered in the crate header.
+//! # Known unknowns
+//!
+//! - `U-4902` covers pipeline delays. `U-4996` covers blanking at the DAC.
+//!
+//! # References
+//!
+//! - \[2] AA chip set specification, `BPLCON0`, `BPLCON3`, `HBSTRT`, `HBSTOP`.
+//! - \[9] `WinUAE` at the revision in the crate header, `drawing.cpp:3192-3224`,
+//!   `3273-3274`, `5198-5294`, `7070-7126`. Identification in `custom.cpp:2339-2351`.
 
 use top_state::pod_struct;
 
@@ -48,11 +66,42 @@ use super::shift::{self, Shifters};
 use super::sprite::{self, Sprites};
 use super::window::{Border, Window};
 use super::{BPLCON3_RESET, BPLCON4_RESET, DPF, HAM, KILLEHB, Palette, RDRAM, plane_count};
+use crate::beam::BeamRegisters;
 use crate::joy::JoyCounters;
 use crate::regs::Reg;
 
 /// `LISAID` of this chip (quirk 1).
 pub const IDENTIFICATION: u16 = 0x00F8;
+
+/// One crystal period at the output, before the board gates vertical blank.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Dot {
+    /// Colour before blanking, in `0x00RR_GGBB` form.
+    pub rgb: u32,
+    /// Native dot period in crystals (1, 2 or 4).
+    pub clocks: u8,
+    position: u16,
+    programmed: bool,
+}
+
+impl Dot {
+    /// Is the horizontal blank gate closed at this position? See quirk 6.
+    #[must_use]
+    pub fn hblank(self, beam: &BeamRegisters) -> bool {
+        let decode = |value: u16| ((value & 0xFF) << 3) | ((value >> 8) & 7);
+        let (start, stop) = if self.programmed {
+            (decode(beam.hbstrt), decode(beam.hbstop))
+        } else {
+            (0x10 * 4, 0x5D * 4)
+        };
+        let at = (self.position + 4) & 0x07FF;
+        if start > stop {
+            at >= start || at < stop
+        } else {
+            (start..stop).contains(&at)
+        }
+    }
+}
 
 /// The state of the chip.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -266,6 +315,12 @@ impl Lisa {
     /// register writes whose pipeline delay completes on this pixel and
     /// returning the resulting 24-bit `0x00RR_GGBB` colour.
     pub fn step_pixel(&mut self) -> u32 {
+        self.step_dot().rgb
+    }
+
+    /// Advance the same pipeline as [`Self::step_pixel`] and retain the
+    /// timing of the sample as well as its colour.
+    pub fn step_dot(&mut self) -> Dot {
         if self.line_reset & 1 != 0 {
             self.counter = 0;
             self.window.begin_line();
@@ -279,12 +334,10 @@ impl Lisa {
         let counter = self.counter;
 
         let view = self.window.step(counter, Border::new(bplcon0, bplcon3));
-        let raw_pixel = self
-            .shifters
-            .step(counter, shift::Control::new(bplcon0, bplcon1, fmode));
-        let raw_sprites = self
-            .sprites
-            .step(counter, sprite::Control::new(bplcon0, bplcon3, fmode));
+        let planes = shift::Control::new(bplcon0, bplcon1, fmode);
+        let objects = sprite::Control::new(bplcon0, bplcon3, fmode);
+        let raw_pixel = self.shifters.step(counter, planes);
+        let raw_sprites = self.sprites.step(counter, objects);
         let pixel = view.planes.then_some(raw_pixel);
         let sprites = if view.sprites { raw_sprites } else { 0 };
         self.collision.step(pixel, sprites, bplcon0 & DPF != 0);
@@ -299,18 +352,33 @@ impl Lisa {
             let rgb0 = self.visible_rgb(0);
             Look::border_with(rgb0, &mut self.held)
         };
-        let shown = Order::new(bplcon0, bplcon2)
-            .sprite(pixel.unwrap_or(0), sprites, self.sprites.attached, bplcon4)
-            .map_or(if view.black { 0 } else { under }, |entry| {
-                self.visible_rgb(entry)
-            });
+        let sprite = Order::new(bplcon0, bplcon2).sprite(
+            pixel.unwrap_or(0),
+            sprites,
+            self.sprites.attached,
+            bplcon4,
+        );
+        let mut clocks = planes.resolution.length();
+        let rgb = if let Some(entry) = sprite {
+            clocks = clocks.min(objects.resolution.length());
+            self.visible_rgb(entry)
+        } else if view.black {
+            0
+        } else {
+            under
+        };
 
         self.counter = (counter + 1) & 0x07FF;
         self.line_reset >>= 1;
         if !self.pipeline.is_empty() {
             self.pipeline.tick();
         }
-        shown
+        Dot {
+            rgb,
+            clocks,
+            position: counter,
+            programmed: super::effective_bplcon3(bplcon0, bplcon3) & super::EXTBLKEN != 0,
+        }
     }
 
     /// Advances Lisa by one colour clock (eight super-high-resolution pixels)

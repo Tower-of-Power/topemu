@@ -534,6 +534,8 @@ pub enum SourceId {
     /// FM Towns Marty output control, after its palettes, as RGB888
     /// (ADR-0055 §6).
     MartyVideo = 36,
+    /// Amiga CD32 Lisa output, RGB888 (ADR-0057 §6).
+    AgaLisa = 37,
     /// Bandai `WonderSwan` panel: a 12-bit colour, or a grey level of the
     /// monochrome chip in all three components (ADR-0051 §3).
     WswanLcd = 38,
@@ -566,6 +568,7 @@ impl SourceId {
             | Self::PippinVideo
             | Self::DcHolly
             | Self::MartyVideo
+            | Self::AgaLisa
             | Self::SaturnVdp2 => PixelLayout::Rgb888,
             Self::VbVip | Self::OdysseySummer => PixelLayout::Light,
             Self::MegaDrive
@@ -1744,7 +1747,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 38] = [
+        const SOURCES: [SourceId; 39] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -1781,6 +1784,7 @@ mod tests {
             SourceId::PippinVideo,
             SourceId::DcHolly,
             SourceId::MartyVideo,
+            SourceId::AgaLisa,
             SourceId::WswanLcd,
             SourceId::SaturnVdp2,
         ];
@@ -1795,7 +1799,7 @@ mod tests {
             SOURCES.map(|source| source as u8),
             [
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
-                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 38, 39
+                23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39
             ]
         );
     }
@@ -1836,6 +1840,8 @@ mod tests {
             (SourceId::DcHolly, 0xa300_0000),
             (SourceId::MartyVideo, 0x2412_3456),
             (SourceId::MartyVideo, 0xa400_0000),
+            (SourceId::AgaLisa, 0x2512_3456),
+            (SourceId::AgaLisa, 0xa500_0000),
             (SourceId::WswanLcd, 0x2600_0fff),
             (SourceId::SaturnVdp2, 0x2712_3456),
             (SourceId::SaturnVdp2, 0xa700_0000),

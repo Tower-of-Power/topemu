@@ -80,10 +80,12 @@
 //!     A `MOVES` with function code 7 is a separate CPU-space access.
 //!     Until general bus faults are modelled, it gets the unmapped
 //!     response of zero on reads and no effect on writes (`U-4907`).
+//! 15. **Picture.** [`video`] observes the output of Lisa in item 5 of
+//!     the existing step. The caller owns the field buffers and index.
 //!
 //! # What is not written yet
 //!
-//! - Picture output (ticket L-15) and sound output (M-8).
+//! - Session presentation (M-7) and sound output (M-8).
 //! - Remaining instruction dispatch and general bus faults in the CPU.
 //! - The drive and the interrupt of Akiko (K series), the keyboard and the
 //!   expansion connector.
@@ -116,6 +118,7 @@ mod slot;
 mod state;
 #[cfg(test)]
 mod testing;
+pub mod video;
 
 pub use machine::{Launch, LaunchError, Machine};
 pub use run::{Cd32, Cd32Ext, HostError};

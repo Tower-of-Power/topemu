@@ -20,6 +20,7 @@ use top_time::{Cd32Standard, Cd32Timebase};
 
 use crate::slot;
 use crate::state::{self, Parameters};
+use crate::video::Capture;
 
 /// Index of CIA-A in [`Machine::cias`].
 pub(crate) const CIA_A: usize = 0;
@@ -370,10 +371,15 @@ impl Machine {
 
     /// Runs the steps before `target` (crate note 1). `each` is called after
     /// each of them with its tick.
-    pub(crate) fn run(&mut self, target: u64, mut each: impl FnMut(u64)) {
+    pub(crate) fn run(
+        &mut self,
+        target: u64,
+        mut output: Option<&mut Capture<'_>>,
+        mut each: impl FnMut(u64),
+    ) {
         while self.board.next < target {
             let now = self.board.next;
-            slot::step(self);
+            slot::step_with_output(self, output.as_deref_mut());
             each(now);
         }
     }
