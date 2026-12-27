@@ -275,7 +275,7 @@ fn a_resumed_map_clears_deemphasis_but_an_active_play_write_does_not() {
     let edge = 3 * 640;
     assert_eq!(continuous[..edge], resumed[..edge]);
     assert!(resumed[edge..].iter().any(|pair| *pair != [0; 2]));
-    assert!(continuous[edge..] != resumed[edge..]);
+    assert_ne!(continuous[edge..], resumed[edge..]);
 }
 
 #[test]
@@ -377,9 +377,12 @@ fn a_saved_map_keeps_its_samples_predictors_and_refill_interrupt() {
         assert_eq!(board.cdic.peek(0x3ff4), FLAG);
         (seen.sound, hash(machine))
     };
-    let expected = finish(&mut source);
-    assert!(finish(&mut from_slot) == expected);
-    assert!(finish(&mut from_file) == expected);
+    let (samples, state) = finish(&mut source);
+    for (name, machine) in [("slot", &mut from_slot), ("file", &mut from_file)] {
+        let (heard, restored) = finish(machine);
+        assert_eq!(restored, state, "{name} restore changed the state");
+        assert!(heard == samples, "{name} restore changed the samples");
+    }
 }
 
 #[test]
