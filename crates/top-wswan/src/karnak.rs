@@ -73,11 +73,10 @@
 //!    NEC uPD775x 16-level step magnitude and index adjustment tables \[2]\[3]\[4].
 //!    The internal accumulator is 10 bits wide and wraps modulo `0x400` without
 //!    clamping; reading `0xD9` does not mutate state and applies hardware
-//!    output saturation \[1]\[2]\[3]:
+//!    output saturation (`consensus` \[1]\[2]\[3]):
 //!    - `0x000..=0x1FF` -> `(accumulator >> 1)` (bits `8..=1`)
 //!    - `0x200..=0x2FF` -> `0xFF`
 //!    - `0x300..=0x3FF` -> `0x00`
-//!    `consensus`.
 //! 6. **Conversion latency.** Hardware testing observes up to 2 cartridge
 //!    clocks (16 processor clocks) between a write to `0xD8` and the updated
 //!    sample appearing on `0xD9`, down to 0 clocks depending on phase \[2].
