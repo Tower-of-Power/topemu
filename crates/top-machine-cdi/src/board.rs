@@ -175,7 +175,22 @@ impl Pointer {
         if !self.connected {
             return *self == Self::UNPLUGGED;
         }
-        self.x <= pointing::ABSOLUTE_MAX && self.y <= pointing::ABSOLUTE_MAX && self.link.is_valid()
+        let axes_ok = match self.class {
+            DeviceClass::Relative => self.x == 0 && self.y == 0,
+            DeviceClass::Maneuvering => {
+                self.x == 0
+                    && self.y == 0
+                    && (i16::from(i8::MIN)..=i16::from(i8::MAX)).contains(&self.dx)
+                    && (i16::from(i8::MIN)..=i16::from(i8::MAX)).contains(&self.dy)
+            }
+            DeviceClass::Absolute | DeviceClass::AbsoluteScreen => {
+                self.dx == 0
+                    && self.dy == 0
+                    && self.x <= pointing::ABSOLUTE_MAX
+                    && self.y <= pointing::ABSOLUTE_MAX
+            }
+        };
+        axes_ok && self.link.is_valid_loopback(self.class)
     }
 }
 
@@ -538,7 +553,11 @@ impl Board {
         })
     }
 
-    /// See [`crate::Machine::power_cycled`].
+    /// See [`crate::Machine::power_cycled`]. Connected ports keep their
+    /// socket occupancy and device class while clearing held buttons, axes,
+    /// and serial link state (matching session power-on reset; unlike
+    /// [`Self::reset`], which keeps physical held inputs while re-running the
+    /// `RTS` handshake).
     pub(crate) fn power_cycled(&self) -> Result<Self, LaunchError> {
         let mut board = Self::new(self.config, Some(Arc::clone(&self.rom)))?;
         board.battery = self.battery.power_cycled();

@@ -13,16 +13,17 @@ filed_from: "[Pointing devices specification](../../crates/top-cdi/src/pointing.
 
 What are the exact `RTS` low-pulse hold width and identification response delay, Mono-I `CTS`
 pin wiring, SLAVE firmware conversion from 10-bit absolute coordinates (`0..=1023`) to Channel A
-coordinates (`0..=767`, `0..=559`), `pen_down == 0` mapping to `POINTER_ACTIVE`, `RequestPointerType`
-(`0xF3`) return values per device class, and simultaneous front/rear port arbitration?
+coordinates (`0..=767`, `0..=559`), `pen_down == 0` mapping to `POINTER_ACTIVE`, maneuvering
+integration semantics, `RequestPointerType` (`0xF3`) return values per device class, and
+simultaneous front/rear port arbitration?
 
 ## Why it matters
 
-Green Book Chapter VI defines four pointing-device classes (`M` relative, `J` maneuvering, `T`
-absolute coordinate, `S` absolute screen) connected to two serial ports on the player. While the
-1200-baud 7N2 wire framing and 3-byte / 4-byte packet formats are officially documented, the
-Mono-I SLAVE MC68HC05 firmware that terminates both ports and translates packets into Channel A
-messages has no public datasheet.
+Green Book Appendix VII.2 §2.5.1.1 defines four pointing-device classes (`M` relative, `J`
+maneuvering, `T` absolute coordinate, `S` absolute screen) connected to two serial ports on the
+player. While the 1200-baud 7N2 wire framing and 3-byte / 4-byte packet formats come from the
+Philips pointing-device note, the Mono-I SLAVE MC68HC05 firmware that terminates both ports and
+translates packets into Channel A messages has no public datasheet.
 
 ## What the references say
 
@@ -31,16 +32,15 @@ messages has no public datasheet.
   assertion for 1-byte identification (`M`, `J`, `T`, `S`), the 3-byte signed 8-bit packet layout
   for `M`/`J` (up to 40 packets/s), and the 4-byte unsigned 10-bit packet layout with `pd` and
   reserved bit 4 (`0`) for `T`/`S` (up to 30 packets/s). It does not document Mono-I SLAVE
-  internal Channel A scaling or dual-port arbitration.
-- Philips / Sony, *CD-i Full Functional Specification* (Green Book), Chapter VI (**official**):
-  defines the four device classes and base-case coordinate spaces, without disclosing Mono-I SLAVE
-  microcontroller register semantics.
+  internal Channel A scaling, bit-4 receive tolerance, or dual-port arbitration.
+- Philips / Sony, *CD-i Full Functional Specification* (Green Book), Appendix VII.2, §2.5.1.1
+  (**official**): defines the four pointing-device classes (relative coordinate, maneuvering,
+  absolute coordinate, absolute screen) without disclosing Mono-I SLAVE microcontroller register
+  semantics.
 - cdifan, *cdichips*, `mc6805slave.md` (**write-up**, single source) and MAME
   `cdislavehle.cpp` (**emulator**, single source): document Channel A 4-byte pointer state
   messages (`0..=767`, `0..=559`, `POINTER_ACTIVE` bit 3) and `0xF3 0x01`, without modelling the
   serial wire protocol, `T`/`S` absolute packets, or Channel B (see [U-4660](U-4660-cdi-slave-messages.md)).
-- Secondary hardware adapter notes report `RTS` low hold >= 10 ms and identification latency up to
-  500 ms across third-party controllers (unverified on Philips Mono-I hardware).
 
 ## How it could be settled
 
@@ -50,17 +50,20 @@ and in pairs), and verify `0xF3` responses for each class.
 
 ## Current implementation choice
 
-- `top_cdi::pointing::SerialLink` models `RTS`/`CTS` handshaking with one 1200-baud byte period
-  (`8.333 ms`) of `RTS` low before asserting `RTS`, raising `CTS`, and clocking out the 1-byte
-  class ID (`M`, `J`, `T`, `S`) on the next byte period.
+- `Board::poll_pointers` keeps `RTS` negated until the next `1/120 s` byte edge after power-on,
+  connect, or `reset_handshake` (`0..8.333 ms` depending on tick phase; one full `8.333 ms` byte
+  period from tick 0), then asserts `RTS`, raises `CTS`, and clocks out the 1-byte class ID
+  (`M`, `J`, `T`, `S`) on the next byte edge.
 - Relative (`M`) devices saturate pending `(dx, dy)` deltas to `-128..=127` per packet and clear
   the accumulator on latch; maneuvering (`J`) devices repeat at 40 pkt/s while deflected without
-  clearing deflection; absolute (`T`) and screen (`S`) devices stream at 30 pkt/s while
-  `pen_down == true` and emit a final packet on lift (`pen_down: true -> false`) or button change,
-  remaining silent while lifted.
+  clearing deflection, and `Slave::apply_packet` integrates maneuvering packets onto `(0..=767,
+  0..=559)` identically to relative motion.
+- Absolute (`T`) and screen (`S`) devices stream at 30 pkt/s while `pen_down == true` and emit a
+  final packet on lift (`pen_down: true -> false`) or button change, remaining silent while lifted.
 - `Absolute::decode` rejects a non-zero reserved bit 4 in byte 1; whether SLAVE ignores it is open.
 - `Slave::apply_absolute` maps `(0..=1023, 0..=1023)` onto `(0..=767, 0..=559)` via nearest-integer
-  scaling `(coord * max + 511) / 1023` and mirrors `pen_down` onto `POINTER_ACTIVE`.
+  scaling `(coord * max + 511) / 1023` and mirrors `pen_down` onto `POINTER_ACTIVE`, updating the
+  pointer coordinates on pen-up packets as well.
 - `Slave` continues to answer `0xF3 0x01` until per-class SLAVE response codes are verified.
 - `Board::poll_pointers` clocks Port 1 then Port 2 in deterministic order on every `1/120 s` byte
   edge, forwarding completed packets to `Slave::apply_packet`.

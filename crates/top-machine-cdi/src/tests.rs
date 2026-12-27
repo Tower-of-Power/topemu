@@ -1253,5 +1253,25 @@ fn a_state_no_run_reaches_is_refused() {
     refused(|board| board.wires.release = Some(0));
     refused(|board| board.wires.dma_cycle = Some(board::DmaCycle::default()));
     refused(|board| board.pointers[0].dx = 1);
+    refused(|board| {
+        board.connect_pointer_class(PointerPort::One, Some(DeviceClass::Relative));
+        board.pointers[0].x = 1;
+    });
+    refused(|board| {
+        board.connect_pointer_class(PointerPort::One, Some(DeviceClass::Maneuvering));
+        board.pointers[0].dx = 128;
+    });
+    refused(|board| {
+        board.connect_pointer_class(PointerPort::One, Some(DeviceClass::Maneuvering));
+        board.pointers[0].link.set_pen_down(true);
+    });
+    refused(|board| {
+        board.connect_pointer_class(PointerPort::One, Some(DeviceClass::Absolute));
+        board.pointers[0].dx = 1;
+    });
+    refused(|board| {
+        board.connect_pointer_class(PointerPort::One, Some(DeviceClass::AbsoluteScreen));
+        board.pointers[0].link.set_rts(DeviceClass::Relative, true);
+    });
     refused(|board| board.wires.ipl.level = 8);
 }

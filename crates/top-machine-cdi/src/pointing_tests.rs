@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Integration tests for all four Green Book Chapter VI pointing-device
-//! classes, 1200-baud serial packet delivery, dual-port operation, board reset,
-//! and savestate validation/restore.
+//! Integration tests for all four Green Book Appendix VII.2 §2.5.1.1
+//! pointing-device classes, 1200-baud serial packet delivery, dual-port
+//! operation, board reset, and savestate validation/restore.
 
 extern crate alloc;
 
@@ -206,6 +206,23 @@ fn dual_ports_operate_independently_with_mixed_classes() {
         &mut Seen::default(),
     );
     assert_eq!(board.slave.messages.pointer(), (374, 285));
+}
+
+#[test]
+fn dual_ports_delivering_on_same_tick_apply_port_one_then_port_two() {
+    let mut board = settled(HZ50);
+    board.connect_pointer_class(PointerPort::One, Some(DeviceClass::Relative));
+    board.connect_pointer_class(PointerPort::Two, Some(DeviceClass::Maneuvering));
+    // Both 3-byte devices complete identification on byte 2 and packet 1 on byte 5.
+    board.move_pointer(PointerPort::One, 30, 0, [true, false]);
+    board.set_maneuvering(PointerPort::Two, 0, 25, [false, true]);
+    let at = 5 * POLL_PERIOD + LINE;
+    script(&mut board, LINE, at, &[], &mut Seen::default());
+    // Port 1 applies (+30, 0, b1=1) first, then Port 2 applies (0, +25, b2=1)
+    // so both displacements combine and Port 2's button state wins Channel A.
+    assert_eq!(board.slave.messages.pointer(), (30, 25));
+    let (msg, _) = read_channel_a(&mut board, at);
+    assert_eq!(msg, [POINTER_ACTIVE | POINTER_BUTTON_2, 30, 0, 25]);
 }
 
 #[test]

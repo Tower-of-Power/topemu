@@ -99,6 +99,14 @@
 //!     being independent.
 //! 11. **Processor stall.** The SLAVE can delay its bus acknowledge to hold
 //!     the processor; the timing is not known ([U-4660]). Not modelled.
+//! 12. **Pointing-device packet mapping.** [`Slave::apply_packet`] integrates
+//!     3-byte `Relative` and `Maneuvering` motion onto `(0..=767, 0..=559)`
+//!     with saturating clamping; [`Slave::apply_absolute`] scales 10-bit
+//!     `Absolute` and `AbsoluteScreen` coordinates `(0..=1023)` onto
+//!     `(0..=767, 0..=559)` by nearest integer, mirrors `pen_down` onto
+//!     [`POINTER_ACTIVE`] (moving the pointer to the reported coordinates even
+//!     when lifted), and `RequestPointerType` (`0xF3`) still answers `0x01`
+//!     for every class (`choice`, [U-4661]).
 //!
 //! ## Known unknowns
 //!

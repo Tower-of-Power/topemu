@@ -86,12 +86,16 @@
 //!    see them. A cut moves none of them, so cuts leave no trace.
 //! 10. **Pointing devices.** Both controller ports speak the 1200-baud 7N2
 //!     serial protocol of `top_cdi::pointing` (10 bit times per byte, `1/120 s`
-//!     exact period on `CdiTimebase`; official \[7]\[8]). After power-on, hot
-//!     connect, or board reset, the SLAVE negates and asserts `RTS`, each
-//!     connected device raises `CTS` and sends its 1-byte class ID (`M`
-//!     relative, `J` maneuvering, `T` absolute tablet, `S` absolute screen),
-//!     and subsequent 3-byte (40 pkt/s max) or 4-byte (30 pkt/s max) packets
-//!     update Channel A in port order (Port 1 then Port 2; `choice`, U-4661).
+//!     exact period on `CdiTimebase`; official \[7]\[8]). After power-on,
+//!     connect, or board reset, `RTS` starts negated until the next `1/120 s`
+//!     byte edge (`0..8.333 ms` depending on phase; one full byte period from
+//!     tick 0), then asserts so each connected device raises `CTS` and sends
+//!     its 1-byte class ID (`M` relative, `J` maneuvering, `T` absolute
+//!     tablet, `S` absolute screen). Subsequent 3-byte (40 pkt/s max) or
+//!     4-byte (30 pkt/s max) packets update Channel A in deterministic Port 1
+//!     then Port 2 order (`choice`, U-4661). `Board::reset` keeps held
+//!     physical inputs while re-running `RTS` identification; `power_cycled`
+//!     keeps socket classes and clears held inputs.
 //! 11. **Line length after a reset.** The MCD212 counts 1,792 crystal
 //!     periods to a line until software sets DCR1's CF bit, which this
 //!     board's crystal needs for its 1,920. `official` \[3] §5.2.
@@ -306,7 +310,7 @@
 //!   for the position fields and check code.
 //! - \[7] Philips, *CD-i pointing devices* note, August 1990.
 //!   <https://icdia.co.uk/docs/pointing_devices.pdf>
-//! - \[8] Green Book, chapter VI (User Interface / Pointing Devices).
+//! - \[8] Green Book, Appendix VII.2, §2.5.1.1 (Pointing Devices).
 //!   <https://icdia.co.uk/docs/>
 
 #![no_std]
@@ -346,9 +350,10 @@ pub use top_cdi::pointing::DeviceClass;
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 15 implements the four Green Book Chapter VI pointing-device classes
-/// (relative, maneuvering, absolute, absolute screen) over 1200-baud 7N2
-/// dual-port serial links with `RTS`/`CTS` identification (note 10, U-4661).
+/// Epoch 15 implements the four Green Book Appendix VII.2 §2.5.1.1
+/// pointing-device classes (relative, maneuvering, absolute, absolute screen)
+/// over 1200-baud 7N2 dual-port serial links with `RTS`/`CTS` identification
+/// (note 10, U-4661).
 pub const BEHAVIOUR_EPOCH: u16 = 15;
 
 /// Machine tag of the family (ADR-0054 §3).

@@ -42,7 +42,7 @@ fn cdi_tables_identities_and_files() {
     assert_eq!(locked_layout(*b"CIAU", 2), Some(0xb359_b6be_c72b_65e6));
     assert_eq!(locked_layout(*b"CIAU", 3), Some(0x2361_db27_5666_8b3e));
     assert_eq!(locked_layout(*b"CIPT", 1), Some(0xacc0_8ba5_232f_68bb));
-    assert_eq!(locked_layout(*b"CIPT", 2), Some(0x7a8d_bc01_b30a_7e78));
+    assert_eq!(locked_layout(*b"CIPT", 2), Some(0xb963_71bc_7466_c201));
     let ids = [CdiStandard::Hz50, CdiStandard::Hz60].map(|standard| {
         [false, true].map(|fitted| {
             let boot = || {

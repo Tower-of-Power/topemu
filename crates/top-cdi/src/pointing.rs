@@ -5,11 +5,13 @@
 //!
 //! Every CD-i controller is a pointing device on an asynchronous serial line
 //! wired to the player's control microcontroller (the SLAVE on Mono-I boards,
-//! not the SCC68070 UART). Green Book Chapter VI \[2] defines four pointing
-//! device classes; the Philips pointing-device technical note \[1] specifies
-//! the electrical interface, serial framing, identification handshake, and
-//! 3-byte and 4-byte wire packets. Confidence: **official** \[1]\[2] unless
-//! marked otherwise.
+//! not the SCC68070 UART). Green Book Appendix VII.2 §2.5.1.1 \[2] defines
+//! four pointing-device classes; the Philips pointing-device technical note
+//! \[1] specifies the electrical interface, serial framing, identification
+//! handshake, and 3-byte and 4-byte wire packets. Confidence: **official**
+//! \[1]\[2] for the classes, line parameters, ID bytes, 3-byte packet layout,
+//! and 4-byte 10-bit absolute coordinate format; implementation choices are
+//! marked `choice` and tracked in \[U-4661].
 //!
 //! | Item | Value | Source |
 //! |---|---|---|
@@ -41,7 +43,7 @@
 //!
 //! `X` and `Y` are two's-complement signed 8-bit displacements (`-128..=127`);
 //! right (`+X`) and down (`+Y`) are positive. `b1` (`0x20`) and `b2` (`0x10`)
-//! are active-high button states. Official \[1]\[2].
+//! are active-high button states. Official \[1].
 //!
 //! ### 4-byte absolute and absolute-screen packet (`T`, `S`)
 //!
@@ -56,14 +58,15 @@
 //! with `(0, 0)` at top-left and `(1023, 1023)` at bottom-right. `pd` (`0x20`
 //! in byte 1) is the pen-down / active-area contact flag (`1` = pen/finger on
 //! active surface, `0` = lifted or out of range); bit 4 of byte 1 is reserved
-//! `0`. Official \[1]\[2].
+//! `0`. Official \[1] (bit-4 receive tolerance is [U-4661]).
 //!
 //! ## Behaviour and quirks
 //!
 //! 1. **Relative devices (`M`) send on change.** A mouse or trackball is
 //!    silent while nothing moves and no button changes. Pending deltas clamp
 //!    to `-128..=127` per packet without sign wraparound and clear on latch.
-//!    Official \[1]\[2]; saturation rule `choice` ([U-4661]).
+//!    Official \[1] for change-only reporting; saturation/clear rule is
+//!    `choice` ([U-4661]).
 //! 2. **Maneuvering devices (`J`) repeat while deflected.** A D-pad,
 //!    thumbstick, or joystick holds its `(X, Y)` deflection across packets and
 //!    transmits continuously at up to 40 packets per second at 1200 baud while
@@ -74,8 +77,9 @@
 //!    up to 30 packets per second at 1200 baud. A button change or `pd`
 //!    transition (including pen lift `1 -> 0`) dispatches a packet even when
 //!    not touching, after which the device falls silent while lifted.
-//!    Coordinates above `1023` clamp to `1023` without wrapping. Official \[1];
-//!    lifted-motion silence and display scaling are `choice` ([U-4661]).
+//!    Coordinates above `1023` clamp to `1023` without wrapping. Packet layout
+//!    from \[1]; lifted-motion silence, strict bit-4 check, and display
+//!    scaling are `choice` ([U-4661]).
 //! 4. **7N2 framing and packet time.** Each byte occupies 10 bit times on the
 //!    wire (1 start, 7 data, 2 stop): `1/120 s` (8.333 ms) at 1200 baud. A
 //!    3-byte packet takes 30 bit times (25 ms -> 40 pkt/s); a 4-byte packet
@@ -84,8 +88,8 @@
 //!    in-flight packet and drops `CTS`. Asserting `RTS` raises `CTS` and
 //!    causes the device to send its 1-byte identification character before
 //!    resuming normal packet reports. Exact minimum `RTS` low pulse width,
-//!    device response delay (reported up to 500 ms max), and Mono-I `CTS`
-//!    wiring are undocumented ([U-4661]).
+//!    device response delay, and Mono-I `CTS` wiring are undocumented
+//!    ([U-4661]).
 //! 6. **Display scaling and dual-port arbitration.** Scaling 10-bit absolute
 //!    coordinates `(0..=1023, 0..=1023)` into the SLAVE's `(0..=767, 0..=559)`
 //!    Channel A range, mapping `pd == 0` to `POINTER_ACTIVE`, per-class `0xF3`
@@ -105,7 +109,7 @@
 //! - \[1] Philips, *CD-i pointing devices* note, August 1990.
 //!   <https://icdia.co.uk/docs/pointing_devices.pdf>
 //! - \[2] Philips / Sony, *CD-i Full Functional Specification* (Green Book),
-//!   Chapter VI (User Interface / Pointing Devices).
+//!   Appendix VII.2, §2.5.1.1 (Pointing Devices).
 //!   <https://icdia.co.uk/docs/>
 //! - \[3] cdifan, *cdichips*, `mc6805slave.md`.
 //!   <https://github.com/cdifan/cdichips/blob/HEAD/mc6805slave.md>
@@ -175,7 +179,7 @@ pub const fn decode_frame(frame: u16) -> Option<u8> {
     Some(low & DATA_MASK)
 }
 
-/// One of the four Green Book Chapter VI pointing-device classes.
+/// One of the four Green Book Appendix VII.2 §2.5.1.1 pointing-device classes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 pub enum DeviceClass {
@@ -471,8 +475,6 @@ pub struct SerialLink {
     lines: u8,
     state_bits: u8,
     detected: Option<DeviceClass>,
-    last_x: u16,
-    last_y: u16,
     tx_buf: [u8; MAX_PACKET_BYTES],
     tx_pos: u8,
     tx_len: u8,
@@ -484,13 +486,11 @@ pod_struct!(SerialLink {
     1 => lines: u8,
     2 => state_bits: u8,
     3 => detected: Option<DeviceClass>,
-    4 => last_x: u16,
-    5 => last_y: u16,
-    6 => tx_buf: [u8; MAX_PACKET_BYTES],
-    7 => tx_pos: u8,
-    8 => tx_len: u8,
-    9 => rx_buf: [u8; MAX_PACKET_BYTES],
-    10 => rx_len: u8,
+    4 => tx_buf: [u8; MAX_PACKET_BYTES],
+    5 => tx_pos: u8,
+    6 => tx_len: u8,
+    7 => rx_buf: [u8; MAX_PACKET_BYTES],
+    8 => rx_len: u8,
 });
 
 impl Default for SerialLink {
@@ -505,8 +505,6 @@ impl SerialLink {
         lines: 0,
         state_bits: 0,
         detected: None,
-        last_x: 0,
-        last_y: 0,
         tx_buf: [0; MAX_PACKET_BYTES],
         tx_pos: 0,
         tx_len: 0,
@@ -700,8 +698,6 @@ impl SerialLink {
         } else {
             self.state_bits &= !STATE_LAST_PEN_DOWN;
         }
-        self.last_x = packet.x;
-        self.last_y = packet.y;
         self.lines &= !LINE_DIRTY;
         encoded[0]
     }
@@ -762,13 +758,14 @@ impl SerialLink {
         self.receive_byte(decoded)
     }
 
-    /// Whether the serial link holds a reachable saved state.
+    /// Whether the serial link holds a reachable saved state for a device of
+    /// `class`.
     #[must_use]
-    pub fn is_valid(&self) -> bool {
+    pub fn is_valid_for(&self, class: DeviceClass) -> bool {
         if self.lines & !LINE_MASK != 0 || self.state_bits & !STATE_MASK != 0 {
             return false;
         }
-        if self.last_x > ABSOLUTE_MAX || self.last_y > ABSOLUTE_MAX {
+        if !class.is_absolute() && self.state_bits & (STATE_PEN_DOWN | STATE_LAST_PEN_DOWN) != 0 {
             return false;
         }
         let send_len = usize::from(self.tx_len);
@@ -805,18 +802,40 @@ impl SerialLink {
         if !self.cts() {
             return false;
         }
-        if recv_len > 0 {
-            let Some(class) = self.detected else {
-                return false;
-            };
-            if recv_len >= class.packet_bytes()
-                || self.rx_buf[0] & SYNC == 0
-                || !self.rx_buf[1..recv_len].iter().all(|&b| b & SYNC == 0)
-            {
-                return false;
-            }
+        if !self.identified() {
+            return self.awaiting_id()
+                && self.detected.is_none()
+                && send_len == 1
+                && send_pos == 0
+                && self.tx_buf[0] == class.identification()
+                && recv_len == 0;
         }
-        true
+        if self.awaiting_id() || self.detected != Some(class) {
+            return false;
+        }
+        let packet_len = class.packet_bytes();
+        let send_ok = send_len == 0
+            || (send_len == packet_len
+                && send_pos > 0
+                && self.tx_buf[0] & SYNC != 0
+                && self.tx_buf[1..send_len].iter().all(|&b| b & SYNC == 0)
+                && (!class.is_absolute() || self.tx_buf[1] & ABSOLUTE_RESERVED == 0));
+        let recv_ok = recv_len == 0
+            || (recv_len < packet_len
+                && self.rx_buf[0] & SYNC != 0
+                && self.rx_buf[1..recv_len].iter().all(|&b| b & SYNC == 0));
+        send_ok && recv_ok
+    }
+
+    /// Strict validation for synchronous loopback links (such as the Mono-I
+    /// board, which advances transmit and receive together in [`Self::transfer_byte`]).
+    #[must_use]
+    pub fn is_valid_loopback(&self, class: DeviceClass) -> bool {
+        if !self.is_valid_for(class) {
+            return false;
+        }
+        let pos = usize::from(self.tx_pos);
+        self.tx_pos == self.rx_len && self.rx_buf[..pos] == self.tx_buf[..pos]
     }
 
     const fn last_button_1(&self) -> bool {
