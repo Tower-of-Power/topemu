@@ -429,6 +429,70 @@ fn the_living_room_quick_menu_uses_the_session_flow() {
     app.close().unwrap();
 }
 
+#[test]
+fn living_room_quick_menu_steps_the_effective_hdr_mode_in_its_own_layer() {
+    use top_gfx::hdr::AutoHdrMode;
+    use top_ui::{
+        PadAction,
+        living_room::{ItemKey, Presentation, QuickAction, QuickPanel},
+        settings::HdrEdit,
+    };
+    let scratch = Scratch::new("flow-living-room-hdr");
+    let mut app = flow_running(&scratch, b'H');
+    let key = game(&mut app).key.clone();
+    app.presentation = Presentation::LivingRoom;
+    let edit = |edit, inherit| SettingsEdit::GameHdr {
+        game: key.clone(),
+        edit,
+        inherit,
+    };
+    app.settings_edits(vec![
+        edit(HdrEdit::Mode(AutoHdrMode::Balanced), false),
+        edit(HdrEdit::Peak(Some(100)), false),
+    ]);
+    flow_pass(&mut app, false, vec![]);
+    app.session_command(ShellCommand::OpenQuickMenu).unwrap();
+    pump(&mut app);
+    flow_pass(&mut app, false, vec![]);
+    for _ in 0..QuickAction::ALL.len() {
+        let target = app.shell.living_room.focus().target();
+        if target.is_some_and(|at| at.item == ItemKey::Quick(QuickAction::Display)) {
+            break;
+        }
+        flow_pass(&mut app, false, flow_pad(PadAction::Down));
+    }
+    for action in [PadAction::Confirm, PadAction::Down, PadAction::Down] {
+        flow_pass(&mut app, false, flow_pad(action));
+    }
+    assert_eq!(app.shell.living_room.quick_panel(), Some(QuickPanel::Display));
+    let description = |app: &mut Desktop| {
+        let (frame, _) = flow_pass(app, false, vec![]);
+        let tree = frame.accessibility.unwrap();
+        tree.nodes.iter().find(|(_, node)| node.label() == Some("Auto HDR"))
+            .and_then(|(_, node)| node.description()).unwrap().to_owned()
+    };
+    let shown = description(&mut app);
+    assert!(shown.contains("Balanced") && shown.contains("higher than paper white"), "{shown}");
+    flow_pass(&mut app, false, flow_pad(PadAction::Right));
+    assert_eq!(app.display_hdr().mode, AutoHdrMode::Vivid);
+    assert_eq!(app.config.settings.auto_hdr, AutoHdrMode::Off);
+    assert!(description(&mut app).contains("Vivid"));
+    flow_pass(&mut app, false, flow_pad(PadAction::Confirm));
+    assert_eq!(description(&mut app), "Off");
+    assert!(app.hdr_output_note().is_none());
+
+    // A brightness override alone does not own the mode.
+    app.settings_edits(vec![edit(HdrEdit::Mode(AutoHdrMode::Off), true)]);
+    flow_pass(&mut app, false, flow_pad(PadAction::Right));
+    assert_eq!(app.config.settings.auto_hdr, AutoHdrMode::Subtle);
+    assert_eq!(app.display_hdr().peak_nits, Some(100));
+    assert!(description(&mut app).contains("Subtle"));
+    app.close().unwrap();
+    let saved = ConfigFile::open(scratch.0.join("config/config.toml")).unwrap();
+    assert_eq!(saved.settings.auto_hdr, AutoHdrMode::Subtle);
+    assert_eq!(saved.settings.hdr_settings_for(Some(&key)).peak_nits, Some(100));
+}
+
 /// UX-D3: the living room's Display panel steps the running game's shader
 /// preset in its system's entry and shows it at once; its Controllers panel
 /// lists the running game's players.

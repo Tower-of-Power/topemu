@@ -80,7 +80,7 @@ use crate::{
     game_list::{GameId, GameList},
     pad::{PadAction, PadControl, PadDeviceId, pad_actions, pad_glyphs},
     settings::{
-        HdrEdit, PlayerCard, SettingsEdit,
+        HdrEdit, PlayerCard,
         controls_model::{glyph_family, player_title},
     },
     shell::{QuickMenuModel, SLOT_COUNT, SavedSlot, ShellCommand, SlotNumber},
@@ -195,7 +195,7 @@ pub enum DisplayOption {
     IntegerScaling,
     /// The shader preset in effect for the running game.
     Shader,
-    /// The main window's global highlight preference.
+    /// The highlight preference in effect for the running game.
     AutoHdr,
 }
 
@@ -208,6 +208,8 @@ pub struct DisplayModel<'a> {
     pub shader: Option<&'a str>,
     /// The requested mode, even when the display has fallen back to SDR.
     pub auto_hdr: Option<top_gfx::hdr::AutoHdrMode>,
+    /// The game's key when it owns the mode. Inherited modes edit the default.
+    pub hdr_game: Option<&'a str>,
     pub hdr_note: Option<&'a str>,
 }
 
@@ -603,8 +605,11 @@ impl LivingRoom {
                     && let Some(mode) = inputs.model.display.auto_hdr
                 {
                     out.sounds.push(NavSound::Select);
-                    out.edits
-                        .push(SettingsEdit::Hdr(HdrEdit::Mode(mode).step(forward)));
+                    out.edits.push(
+                        HdrEdit::Mode(mode)
+                            .step(forward)
+                            .scoped(inputs.model.display.hdr_game, false),
+                    );
                 } else {
                     let direction = if forward {
                         Direction::Right
@@ -682,8 +687,11 @@ impl LivingRoom {
             }
             (QuickPanel::Display, ItemKey::Display(DisplayOption::AutoHdr)) => {
                 if let Some(mode) = model.display.auto_hdr {
-                    out.edits
-                        .push(SettingsEdit::Hdr(HdrEdit::Mode(mode).step(true)));
+                    out.edits.push(
+                        HdrEdit::Mode(mode)
+                            .step(true)
+                            .scoped(model.display.hdr_game, false),
+                    );
                 }
             }
             (QuickPanel::Quit, ItemKey::Choice(0)) => {

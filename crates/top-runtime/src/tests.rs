@@ -1475,6 +1475,113 @@ fn auto_hdr_round_trips_presets_and_keeps_default_configs_unchanged() {
 }
 
 #[test]
+fn game_hdr_preferences_round_trip_in_split_files_and_inherit_independently() {
+    use config::{AUTO_HDR, ConfigFile, HDR_PAPER_WHITE, HDR_PEAK};
+    use top_gfx::hdr::{AutoHdrMode, HdrSettings};
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    let open = || ConfigFile::open_desktop(path.clone()).unwrap();
+    let first = "a".repeat(64);
+    let second = "b".repeat(64);
+    let mut file = open();
+    file.settings.auto_hdr = AutoHdrMode::Balanced;
+    file.settings.hdr_paper_white_nits = Some(203);
+    file.settings.hdr_peak_nits = Some(900);
+    let global = file.settings.hdr_settings();
+    file.settings.game_options.insert(
+        first.clone(),
+        [
+            (AUTO_HDR.into(), "off".into()),
+            (HDR_PAPER_WHITE.into(), "auto".into()),
+            ("shader".into(), "scanlines".into()),
+        ]
+        .into(),
+    );
+    file.settings.game_options.insert(
+        second.clone(),
+        [
+            (AUTO_HDR.into(), "vivid".into()),
+            (HDR_PEAK.into(), "1200".into()),
+        ]
+        .into(),
+    );
+    file.save().unwrap();
+    drop(file);
+    assert!(
+        !std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("game_options")
+    );
+    for key in [&first, &second] {
+        let text =
+            std::fs::read_to_string(scratch.0.join("Games").join(format!("{key}.toml"))).unwrap();
+        let doc: toml::Table = toml::from_str(&text).unwrap();
+        assert_eq!(doc["sha256"].as_str(), Some(key.as_str()));
+        assert!(doc["options"].get(AUTO_HDR).is_some());
+    }
+
+    let mut file = open();
+    let config = &mut file.settings;
+    assert_eq!(config.hdr_settings_for(None), global);
+    assert_eq!(config.hdr_settings_for(Some("other")), global);
+    let one = HdrSettings {
+        mode: AutoHdrMode::Off,
+        paper_white_nits: None,
+        ..global
+    };
+    let two = HdrSettings {
+        mode: AutoHdrMode::Vivid,
+        peak_nits: Some(1200),
+        ..global
+    };
+    assert_eq!(config.hdr_settings_for(Some(&first)), one);
+    assert_eq!(config.hdr_settings_for(Some(&second)), two);
+    config.hdr_peak_nits = Some(800);
+    assert_eq!(config.hdr_settings_for(Some(&first)).peak_nits, Some(800));
+    assert_eq!(config.hdr_settings_for(Some(&second)), two);
+    let saved = config.game_options.get_mut(&first).unwrap();
+    saved.remove(AUTO_HDR);
+    saved.remove(HDR_PAPER_WHITE);
+    file.save().unwrap();
+    drop(file);
+    let file = open();
+    assert_eq!(
+        file.settings.hdr_settings_for(Some(&first)),
+        file.settings.hdr_settings()
+    );
+    assert_eq!(file.settings.game_options[&first]["shader"], "scanlines");
+    assert_eq!(file.settings.hdr_settings_for(Some(&second)), two);
+}
+
+#[test]
+fn game_hdr_ignores_unknown_values_without_losing_them() {
+    use config::{AUTO_HDR, ConfigFile, HDR_PAPER_WHITE, HDR_PEAK};
+    use top_gfx::hdr::AutoHdrMode;
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    let mut file = ConfigFile::open(path.clone()).unwrap();
+    file.settings.auto_hdr = AutoHdrMode::Subtle;
+    file.settings.hdr_paper_white_nits = Some(200);
+    file.settings.hdr_peak_nits = Some(800);
+    let future = std::collections::BTreeMap::from([
+        (AUTO_HDR.to_owned(), "future".to_owned()),
+        (HDR_PAPER_WHITE.to_owned(), "0".to_owned()),
+        (HDR_PEAK.to_owned(), "10001".to_owned()),
+    ]);
+    file.settings
+        .game_options
+        .insert("game".into(), future.clone());
+    file.save().unwrap();
+    drop(file);
+    let file = ConfigFile::open(path).unwrap();
+    assert_eq!(
+        file.settings.hdr_settings_for(Some("game")),
+        file.settings.hdr_settings()
+    );
+    assert_eq!(file.settings.game_options["game"], future);
+}
+
+#[test]
 fn auto_hdr_preserves_unknown_preferences_until_replaced() {
     use config::ConfigFile;
     use top_gfx::hdr::{AutoHdrMode, HdrSettings};

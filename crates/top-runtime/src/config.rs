@@ -31,6 +31,21 @@ use top_gfx::hdr::{AutoHdrMode, HdrSettings};
 
 const AUDIO_BUFFER_TARGET_KEY: &str = "audio_buffer_target";
 
+/// HDR preferences use the global field names in each game's string options.
+pub const AUTO_HDR: &str = "auto_hdr";
+pub const HDR_PAPER_WHITE: &str = "hdr_paper_white_nits";
+pub const HDR_PEAK: &str = "hdr_peak_nits";
+
+#[must_use]
+pub const fn hdr_mode_key(mode: AutoHdrMode) -> &'static str {
+    match mode {
+        AutoHdrMode::Off => "off",
+        AutoHdrMode::Subtle => "subtle",
+        AutoHdrMode::Balanced => "balanced",
+        AutoHdrMode::Vivid => "vivid",
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "AutoHdrMode", rename_all = "lowercase")]
 enum HdrModeName {
@@ -425,6 +440,33 @@ impl Config {
             mode: self.auto_hdr,
             paper_white_nits: self.hdr_paper_white_nits,
             peak_nits: self.hdr_peak_nits,
+        }
+    }
+
+    /// Resolve each preference independently. An explicit "auto" clears a
+    /// global calibration for this game. Missing or unknown values inherit.
+    #[must_use]
+    pub fn hdr_settings_for(&self, game: Option<&str>) -> HdrSettings {
+        let Some(options) = game.and_then(|key| self.game_options.get(key)) else {
+            return self.hdr_settings();
+        };
+        let level = |key: &str, global| match options.get(key).map(String::as_str) {
+            Some("auto") => None,
+            Some(saved) => saved
+                .parse::<u16>()
+                .ok()
+                .filter(|n| (1..=10_000).contains(n))
+                .or(global),
+            None => global,
+        };
+        let mode = options.get(AUTO_HDR).and_then(|saved| {
+            use serde::de::value::{Error, StrDeserializer};
+            HdrModeName::deserialize(StrDeserializer::<Error>::new(saved)).ok()
+        });
+        HdrSettings {
+            mode: mode.unwrap_or(self.auto_hdr),
+            paper_white_nits: level(HDR_PAPER_WHITE, self.hdr_paper_white_nits),
+            peak_nits: level(HDR_PEAK, self.hdr_peak_nits),
         }
     }
 
@@ -1092,11 +1134,11 @@ fn restore(read: &mut toml::Table, written: Option<&toml::Table>) {
 /// Preserve unrecognised values and explicit audio defaults on unrelated saves.
 fn set_aside_values(fields: &mut toml::Table, warnings: &mut Vec<ConfigWarning>) -> Vec<Kept> {
     let mut kept = Vec::new();
-    for key in ["auto_hdr", "hdr_paper_white_nits", "hdr_peak_nits"] {
+    for key in [AUTO_HDR, HDR_PAPER_WHITE, HDR_PEAK] {
         let Some(value) = fields.get(key) else {
             continue;
         };
-        let valid = if key == "auto_hdr" {
+        let valid = if key == AUTO_HDR {
             HdrModeName::deserialize(value.clone()).is_ok()
         } else {
             value

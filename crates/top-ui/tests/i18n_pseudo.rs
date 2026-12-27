@@ -1120,6 +1120,7 @@ impl SettingsFixture {
                     ..top_gfx::hdr::HdrSettings::default()
                 },
                 hdr_note: None,
+                game_hdr: None,
             },
             audio: AudioOutputPage {
                 drivers: vec!["pulseaudio".into()],

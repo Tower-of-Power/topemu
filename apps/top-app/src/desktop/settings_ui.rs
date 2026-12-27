@@ -408,6 +408,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 self.save_config();
             }
+            SettingsEdit::GameHdr {
+                game,
+                edit,
+                inherit,
+            } => {
+                use top_runtime::config::{AUTO_HDR, HDR_PAPER_WHITE, HDR_PEAK, hdr_mode_key};
+                let level =
+                    |nits: Option<u16>| nits.map_or_else(|| "auto".into(), |n| n.to_string());
+                let (key, value) = match edit {
+                    HdrEdit::Mode(mode) => (AUTO_HDR, hdr_mode_key(mode).to_owned()),
+                    HdrEdit::PaperWhite(nits) => (HDR_PAPER_WHITE, level(nits)),
+                    HdrEdit::Peak(nits) => (HDR_PEAK, level(nits)),
+                };
+                let games = &mut self.config.settings.game_options;
+                if inherit {
+                    if let Some(options) = games.get_mut(&game) {
+                        options.remove(key);
+                        if options.is_empty() {
+                            games.remove(&game);
+                        }
+                    }
+                } else {
+                    games.entry(game).or_default().insert(key.into(), value);
+                }
+                self.save_config();
+            }
             SettingsEdit::BrowseShaderFile => self.pick_shader = true,
             SettingsEdit::ClearShaderFile => self.set_shader_file(None),
             SettingsEdit::SaveDiagnosticLogs(enabled) => self.set_diagnostic_logs(enabled),

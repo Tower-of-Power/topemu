@@ -12,7 +12,7 @@ use top_content::{Family, Source};
 use top_libretro_host::{CoreCatalog, CoreDescriptor};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
-    config::Config,
+    config::{AUTO_HDR, Config, HDR_PAPER_WHITE, HDR_PEAK},
     content_key,
     libretro::{HostedContent, HostedLaunch},
 };
@@ -311,6 +311,10 @@ pub(crate) fn merged_variables(
         .unwrap_or_default();
     if let Some(overrides) = config.game_options.get(game_key) {
         for (k, v) in overrides {
+            // Window preferences never become variables of the hosted core.
+            if matches!(k.as_str(), AUTO_HDR | HDR_PAPER_WHITE | HDR_PEAK) {
+                continue;
+            }
             vars.insert(k.clone(), v.clone());
         }
     }
@@ -584,6 +588,18 @@ pub(crate) fn picker_refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_hdr_preferences_stay_out_of_hosted_core_variables() {
+        let mut config = Config::default();
+        let options = config.game_options.entry("game".into()).or_default();
+        options.insert(AUTO_HDR.into(), "vivid".into());
+        options.insert(HDR_PAPER_WHITE.into(), "auto".into());
+        options.insert(HDR_PEAK.into(), "900".into());
+        options.insert("core_video".into(), "pal".into());
+        let expected = BTreeMap::from([("core_video".to_owned(), "pal".to_owned())]);
+        assert_eq!(merged_variables(&config, "core", "game"), expected);
+    }
 
     #[test]
     fn archive_member_picker_refusal_preserves_preloaded_bytes_through_stage_explicit() {

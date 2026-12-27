@@ -492,6 +492,108 @@ fn auto_hdr_edits_persist_while_the_headless_video_page_reports_sdr() {
 }
 
 #[test]
+fn game_hdr_follows_switches_library_reopen_and_reset() {
+    use top_gfx::hdr::{AutoHdrMode, HdrSettings};
+    use top_ui::settings::HdrEdit;
+    let scratch = Scratch::new("desktop-game-hdr");
+    let root = scratch.0.join("config");
+    let first = counter(b'A');
+    let second = counter(b'B');
+    let one = write(&scratch.0, "one.bin", &first);
+    let two = write(&scratch.0, "two.bin", &second);
+    let key = game_key(&first);
+    let other = game_key(&second);
+    let change = |game: &str, edit, inherit| SettingsEdit::GameHdr {
+        game: game.to_owned(),
+        edit,
+        inherit,
+    };
+    let mut app = desktop(&root);
+    app.settings_edits(vec![
+        SettingsEdit::Hdr(HdrEdit::Mode(AutoHdrMode::Balanced)),
+        SettingsEdit::Hdr(HdrEdit::PaperWhite(Some(220))),
+        SettingsEdit::Hdr(HdrEdit::Peak(Some(1000))),
+    ]);
+    let global = app.display_hdr();
+    app.open(&one).unwrap();
+    pump(&mut app);
+    assert_eq!(app.display_hdr(), global);
+    let before = settle(&mut app);
+    let id = game(&mut app).id;
+    let edits = [
+        HdrEdit::Mode(AutoHdrMode::Vivid),
+        HdrEdit::PaperWhite(Some(350)),
+        HdrEdit::Peak(Some(300)),
+    ];
+    app.settings_edits(edits.map(|edit| change(&key, edit, false)).into());
+    let bright = HdrSettings {
+        mode: AutoHdrMode::Vivid,
+        paper_white_nits: Some(350),
+        peak_nits: Some(300),
+    };
+    assert_eq!(app.display_hdr(), bright);
+    assert!(app.hdr_output_note().unwrap().contains("higher than paper white"));
+    app.settings_edits(vec![
+        change(&other, HdrEdit::Mode(AutoHdrMode::Off), false),
+        change(&other, HdrEdit::Peak(None), false),
+    ]);
+    assert_kept(&mut app, id, &before);
+    assert_eq!(app.display_hdr(), bright);
+    app.session_command(ShellCommand::BackToLibrary).unwrap();
+    assert_eq!(app.display_hdr(), global);
+    assert!(app.hdr_output_note().unwrap().contains("unavailable"));
+    app.session_command(ShellCommand::ReturnToGame).unwrap();
+    assert_eq!(app.display_hdr(), bright);
+    app.open(&two).unwrap();
+    let dim = HdrSettings { mode: AutoHdrMode::Off, peak_nits: None, ..global };
+    assert_eq!(app.display_hdr(), dim);
+    assert!(app.hdr_output_note().is_none());
+    app.close().unwrap();
+    assert_eq!(app.display_hdr(), global);
+    drop(app);
+
+    let mut app = desktop(&root);
+    assert_eq!(app.display_hdr(), global);
+    app.open(&two).unwrap();
+    assert_eq!(app.display_hdr(), dim);
+    app.open(&one).unwrap();
+    assert_eq!(app.display_hdr(), bright);
+    assert!(!app.presenter.backend.sync_hdr(app.display_hdr()).unwrap());
+    app.settings_edits(edits.map(|edit| change(&key, edit, true)).into());
+    assert_eq!(app.display_hdr(), global);
+    assert!(!app.config.settings.game_options.contains_key(&key));
+    app.close().unwrap();
+    let saved = ConfigFile::open(root.join("config.toml")).unwrap();
+    assert_eq!(saved.settings.hdr_settings_for(Some(&key)), global);
+    assert_eq!(saved.settings.hdr_settings_for(Some(&other)), dim);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn game_shader_releases_hdr_to_the_library_and_resumes_with_the_game() {
+    use top_gfx::hdr::AutoHdrMode;
+    let scratch = Scratch::new("desktop-hdr-shader");
+    let mut app = flow_running(&scratch, b'G');
+    app.config.settings.auto_hdr = AutoHdrMode::Subtle;
+    let key = game(&mut app).key.clone();
+    app.apply(SettingsChange {
+        game: Some(key),
+        key: SHADER_KEY.into(),
+        value: Some("scanlines".into()),
+        apply: ApplySetting::Stored,
+    }).unwrap();
+    assert!(app.hdr_output_note().unwrap().contains("OpenGL"));
+    app.session_command(ShellCommand::BackToLibrary).unwrap();
+    pump(&mut app);
+    assert!(!app.hdr_output_note().unwrap().contains("OpenGL"));
+    app.session_command(ShellCommand::ReturnToGame).unwrap();
+    pump(&mut app);
+    assert!(app.hdr_output_note().unwrap().contains("OpenGL"));
+    app.close().unwrap();
+    assert!(!app.hdr_output_note().unwrap().contains("OpenGL"));
+}
+
+#[test]
 fn auto_hdr_status_follows_the_output_headroom_and_peak_limit() {
     use super::presentation::hdr_note;
     use top_gfx::hdr::{AutoHdrMode, HdrOutputSpace, HdrSettings};
