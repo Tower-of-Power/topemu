@@ -30,6 +30,7 @@ use top_marty::bus::{Bus, Place};
 use top_marty::card::CardSlot;
 use top_marty::cd::Cd;
 use top_marty::dma::{Devices, Dma, Source};
+use top_marty::enhance::{CdSpeed, Enhancements};
 use top_marty::floppy::Floppy;
 use top_marty::fm::Fm;
 use top_marty::interrupt::{Interrupts, Line};
@@ -110,6 +111,8 @@ pub struct Launch {
     pub units: [Unit; 2],
     /// What the memories hold.
     pub power: PowerOn,
+    /// Opt-in hardware enhancements (defaulting to stock console hardware).
+    pub enhancements: Enhancements,
 }
 
 impl Launch {
@@ -163,6 +166,8 @@ pub struct Board {
     /// No device changes an interrupt line or a request by itself before this
     /// tick. It follows from the devices, and is not state.
     wake: u64,
+    /// Construction-bound opt-in enhancements (outside saved scalars).
+    pub(crate) enhancements: Enhancements,
     pub(crate) bus: Bus,
     pub(crate) memory: Memory,
     pub(crate) system: System,
@@ -190,9 +195,11 @@ impl Board {
     pub fn new(launch: Launch) -> Result<Self, StateError> {
         let model = launch.roms.model();
         Launch::check_devices(model, launch.ram, launch.floppy.as_ref())?;
+        let enhancements = launch.enhancements;
         let mut board = Self {
             now: 0,
             wake: 0,
+            enhancements,
             bus: Bus::POWER_ON,
             memory: Memory::with_ram(launch.roms, launch.power, launch.ram),
             system: System::new(launch.serial_rom),
@@ -200,7 +207,7 @@ impl Board {
             channels: ChannelTimers::new(),
             interval: IntervalTimer::POWER_ON,
             dma: Dma::POWER_ON,
-            video: Video::new(launch.power),
+            video: Video::new(launch.power, enhancements.sprite_limit_off),
             mixer: Mixer::new(),
             fm: Fm::new(),
             pcm: Pcm::new(),
@@ -221,6 +228,12 @@ impl Board {
     #[must_use]
     pub const fn model(&self) -> Model {
         self.memory.roms().model()
+    }
+
+    /// Launch-bound enhancements active on this board.
+    #[must_use]
+    pub const fn enhancements(&self) -> Enhancements {
+        self.enhancements
     }
 
     pub(crate) fn floppy(&self) -> Option<&Floppy> {
@@ -325,7 +338,8 @@ impl Board {
         };
         let ended = |unit: &Transfer| unit.terminal_count && unit.channel == Source::Cd.channel();
         if transfer.is_some_and(|unit| ended(&unit)) {
-            self.cd.dma_terminal_count();
+            self.cd
+                .dma_terminal_count_with_speed(self.enhancements.cd_speed);
         }
         self.drive_requests();
         let kept = self.dma.bus_request();
@@ -345,6 +359,7 @@ impl Board {
         };
         let mut drives = Drives {
             cd: &mut self.cd,
+            cd_speed: self.enhancements.cd_speed,
             floppy: self.drive.as_mut().map(|drive| &mut drive.controller),
         };
         self.dma.step(&mut self.memory, &mut windows, &mut drives)
@@ -374,6 +389,7 @@ impl Board {
     /// Run the timer channels, the sound chips and the CD controller, which the
     /// mixer hears.
     fn run_sound(&mut self, now: u64, sink: &mut impl Sink) {
+        let cd_speed = self.enhancements.cd_speed;
         let Self {
             channels,
             fm,
@@ -389,15 +405,15 @@ impl Board {
                 pcm.advance(until, |time, sample| sources.pcm(time, sample));
                 while let Some(event) = cd.next_event().filter(|event| *event < until) {
                     cd.sound(event, |time, level| sources.cd(time, level));
-                    run_cd(cd, event);
+                    run_cd(cd, event, cd_speed);
                 }
                 cd.sound(until, |time, level| sources.cd(time, level));
-                run_cd(cd, until);
+                run_cd(cd, until, cd_speed);
             },
             |time, pair| sink.sound(time, pair),
         );
         // A write can put an event at its own tick.
-        run_cd(cd, now);
+        run_cd(cd, now, cd_speed);
     }
 
     /// Drive the interrupt lines and the DMA requests with the levels of the
@@ -460,7 +476,13 @@ impl Board {
             Access::Acknowledge { .. } => (Place::Acknowledge, false, false),
             Access::Hold { .. } => return 0,
         };
-        self.bus.cycle(place, word, write, now)
+        self.bus.cycle_with_clock(
+            place,
+            word,
+            write,
+            now,
+            self.enhancements.cpu_clock.period(),
+        )
     }
 
     fn read_port(&mut self, port: u16, now: u64, sink: &mut impl Sink) -> u8 {
@@ -491,7 +513,7 @@ impl Board {
                 .drive
                 .as_mut()
                 .map_or(0xff, |drive| drive.controller.read(port)),
-            Device::Cd => self.cd.read(port),
+            Device::Cd => self.cd.read_with_speed(port, self.enhancements.cd_speed),
             Device::Sound => match port {
                 0x04d8..=0x04de => self.fm.read(port),
                 0x04e9 => sound::cause(&self.fm, &self.pcm),
@@ -642,7 +664,11 @@ impl Board {
             | Region::SpriteRam => {
                 self.catch_up(now, sink);
                 self.run_video(now, sink);
-                self.video.sprites.processor_cycle(location.region, write);
+                self.video.sprites.processor_cycle_with_limit(
+                    location.region,
+                    write,
+                    self.enhancements.sprite_limit_off,
+                );
             }
             Region::WaveRam => {
                 self.catch_up(now, sink);
@@ -702,8 +728,8 @@ impl Board {
 }
 
 /// Run the CD controller without a disc.
-fn run_cd(cd: &mut Cd, now: u64) {
-    let read = cd.advance(now, None);
+fn run_cd(cd: &mut Cd, now: u64, speed: CdSpeed) {
+    let read = cd.advance_with_speed(now, None, speed);
     debug_assert!(read.is_ok(), "a read without a disc");
 }
 
@@ -745,13 +771,14 @@ impl Windows for VideoAndCard<'_> {
 /// The data sides of the drives.
 struct Drives<'a> {
     cd: &'a mut Cd,
+    cd_speed: CdSpeed,
     floppy: Option<&'a mut Floppy>,
 }
 
 impl Devices for Drives<'_> {
     fn read(&mut self, source: Source, word: bool) -> u16 {
         match source {
-            Source::Cd => self.cd.dma_read(word),
+            Source::Cd => self.cd.dma_read_with_speed(word, self.cd_speed),
             Source::Floppy => self.floppy.as_deref_mut().map_or(0xffff, Floppy::dma_read),
         }
     }
@@ -784,8 +811,9 @@ impl<S: Sink> step::Board<Access> for Cycles<'_, S> {
         }
         // While the controller keeps the bus, its next unit is before the
         // target or ends the search.
+        let cpu_clock = board.enhancements.cpu_clock.period();
         loop {
-            if let Some(granted) = board.bus.free_from(at) {
+            if let Some(granted) = board.bus.free_from_clock(at, cpu_clock) {
                 return Some(granted).filter(|granted| *granted < target);
             }
             let unit = board.bus.next_unit().filter(|unit| *unit < target)?;

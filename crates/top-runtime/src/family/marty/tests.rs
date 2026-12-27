@@ -71,7 +71,7 @@ fn marty_ram_launch_uses_title_then_console_then_standard() {
         .unwrap()
     };
     let rows = option_schema();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 5);
     let row = &rows[0];
     assert_eq!(row.key, RAM_KEY);
     assert_eq!(row.default, "2mib");
@@ -609,4 +609,137 @@ fn marty_rejects_foreign_torn_and_invalid_tracks_or_leaves_them_detached() {
         }
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
+}
+
+fn open_with_config(dir: &Path, config: &Config) -> io::Result<Console> {
+    let profile = top_content::Profile::from_key("fujitsu.marty").unwrap();
+    let content = crate::start::Content::new(profile, []);
+    Console::open_with_options(
+        &StartRequest {
+            config,
+            key: "title",
+            content: &content,
+            firmware: dir,
+        },
+        firmware(0, &[0xfa, 0xf4]),
+        blank_serial_rom(),
+        None,
+        host(NOW),
+        None,
+    )
+}
+
+#[test]
+fn marty_enhancement_options_parse_override_and_reject_invalid_values() {
+    use top_host_api::EnhancementClass;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rows = option_schema();
+    for (key, default) in [
+        (SPRITE_LIMIT_OFF_KEY, "off"),
+        (CD_SPEED_KEY, "1x"),
+        (CPU_CLOCK_KEY, "1x"),
+    ] {
+        let row = rows.iter().find(|row| row.key == key).unwrap();
+        assert_eq!(row.default, default);
+        assert!(row.takes_effect_on_load);
+        assert!(!row.allowed_in_integrity_mode());
+        assert_eq!(row.enhancement, Some(EnhancementClass::MachineAltering));
+    }
+
+    let stock = open_with_config(dir.path(), &Config::default()).unwrap();
+    assert_eq!(
+        stock.session.system().machine().enhancements(),
+        Enhancements::STOCK
+    );
+
+    let mut config = Config::default();
+    config
+        .options
+        .insert(SPRITE_LIMIT_OFF_KEY.into(), "on".into());
+    config.options.insert(CD_SPEED_KEY.into(), "4x".into());
+    config.options.insert(CPU_CLOCK_KEY.into(), "3/2".into());
+    config
+        .game_options
+        .entry("title".into())
+        .or_default()
+        .insert(CPU_CLOCK_KEY.into(), "2x".into());
+    let enhanced = open_with_config(dir.path(), &config).unwrap();
+    assert_eq!(
+        enhanced.session.system().machine().enhancements(),
+        Enhancements {
+            sprite_limit_off: true,
+            cd_speed: CdSpeed::X4,
+            cpu_clock: CpuClock::X2,
+        }
+    );
+
+    for (key, bad_value) in [
+        (SPRITE_LIMIT_OFF_KEY, "maybe"),
+        (CD_SPEED_KEY, "16x"),
+        (CPU_CLOCK_KEY, "11/10"),
+    ] {
+        let mut bad = Config::default();
+        bad.options.insert(key.into(), bad_value.into());
+        assert!(matches!(
+            open_with_config(dir.path(), &bad),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput
+        ));
+    }
+}
+
+#[test]
+fn marty_runtime_session_gates_integrity_claims_on_enhancements() {
+    use top_host_api::{EnhancementClass, refused_class};
+    use top_session::execution::{ClaimRefusal, admit_claim};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut stock = open_with_config(dir.path(), &Config::default()).unwrap();
+    let inspected = crate::session::Inspected::of(&mut stock, &[]);
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert_eq!(refused_class(claim, &inspected.entries), None);
+        assert_eq!(
+            admit_claim(inspected.execution.as_ref(), claim, &inspected.entries),
+            Ok(())
+        );
+    }
+    assert!(stock.set_integrity_mode(true).is_ok());
+    assert_eq!(stock.debugger_status(), (true, false));
+    assert!(stock.set_integrity_mode(false).is_ok());
+
+    let mut stock_verify = open_with_config(dir.path(), &Config::default()).unwrap();
+    let hold = stock_verify.verify_gate().unwrap().enter_verify().unwrap();
+    assert!(stock_verify.verify_gate().unwrap().holds_verify());
+    stock_verify.verify_gate().unwrap().leave_verify(hold);
+
+    let mut config = Config::default();
+    config.options.insert(CD_SPEED_KEY.into(), "4x".into());
+    let mut enhanced = open_with_config(dir.path(), &config).unwrap();
+    let inspected = crate::session::Inspected::of(&mut enhanced, &[]);
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert_eq!(
+            refused_class(claim, &inspected.entries),
+            Some(EnhancementClass::MachineAltering)
+        );
+        assert_eq!(
+            admit_claim(inspected.execution.as_ref(), claim, &inspected.entries),
+            Err(ClaimRefusal::Settings)
+        );
+    }
+    assert!(matches!(
+        enhanced.set_integrity_mode(true),
+        Err(DebugError::IntegrityOption(_))
+    ));
+    assert!(matches!(
+        enhanced.verify_gate().unwrap().enter_verify(),
+        Err(DebugError::IntegrityOption(_))
+    ));
 }

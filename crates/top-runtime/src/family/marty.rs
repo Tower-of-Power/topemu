@@ -13,11 +13,12 @@ use std::{io, num::NonZeroU64};
 
 use top_content::floppy;
 use top_core::marty::{
-    BACKUP_RAM_SIZE, Battery, Buttons, Disk, FillProfile, KeptClock, Launch, Model, PowerOn,
-    RamSize, Roms, SERIAL_ROM_SIZE, SETTINGS_RAM_SIZE, Start, Unit,
+    BACKUP_RAM_SIZE, Battery, Buttons, CdSpeed, CpuClock, Disk, Enhancements, FillProfile,
+    KeptClock, Launch, Model, PowerOn, RamSize, Roms, SERIAL_ROM_SIZE, SETTINGS_RAM_SIZE, Start,
+    Unit,
 };
 use top_host_api::{
-    CoreSession, DevicePath, FrameRef, PortSet, SaveDecl, SaveId, StateError, Time,
+    CoreSession, DebugError, DevicePath, FrameRef, PortSet, SaveDecl, SaveId, StateError, Time,
     clock::{
         CivilTime, ClockBase, ClockChoice, ClockDecl, ClockKind, ClockOrigin, ClockReading,
         ClockSource, ClockValue, full_year, resolve,
@@ -25,7 +26,7 @@ use top_host_api::{
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
-    FrameDigests, MartySession,
+    FrameDigests, IntegrityClaim, MartySession, VerifyGate,
     marty::{
         BACKUP, EMPTY, FLOPPY, MODELS, MOUSE, MOUSE_CONTROLS, PAD, PAD_CONTROLS, RAM_SIZES,
         SETTINGS, SIX_BUTTON, SIX_CONTROLS,
@@ -44,7 +45,9 @@ use crate::{
 };
 
 // FamilyRuntime::options also publishes desktop settings. DESK1 owns that entry.
-pub use top_session::marty::{MODEL_KEY, RAM_KEY, option_schema};
+pub use top_session::marty::{
+    CD_SPEED_KEY, CPU_CLOCK_KEY, MODEL_KEY, RAM_KEY, SPRITE_LIMIT_OFF_KEY, option_schema,
+};
 
 pub static RUNTIME: &dyn FamilyRuntime = &Marty;
 
@@ -319,14 +322,23 @@ impl Console {
         choice: ClockChoice,
         folder: Option<SaveFolder>,
     ) -> io::Result<Self> {
-        Self::open_with_ram(RamSize::default(), roms, serial_rom, floppy, choice, folder)
+        Self::open_configured(
+            RamSize::default(),
+            Enhancements::STOCK,
+            roms,
+            serial_rom,
+            floppy,
+            choice,
+            folder,
+        )
     }
 
-    /// As [`Self::open`], checking the selected board and its main memory.
+    /// As [`Self::open`], checking the selected board, main memory, and opt-in
+    /// enhancements.
     ///
     /// # Errors
-    /// Rejects a model mismatch or unknown size before accessing console files. Otherwise
-    /// returns the same errors as [`Self::open`].
+    /// Rejects a model mismatch or unknown option before accessing console
+    /// files. Otherwise returns the same errors as [`Self::open`].
     pub fn open_with_options(
         start: &StartRequest<'_>,
         roms: Roms,
@@ -346,11 +358,13 @@ impl Console {
             .into_iter()
             .find_map(|(name, ram)| (key == name).then_some(ram))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Marty RAM size"))?;
-        Self::open_with_ram(ram, roms, serial_rom, floppy, choice, folder)
+        let enhancements = parse_enhancements(start)?;
+        Self::open_configured(ram, enhancements, roms, serial_rom, floppy, choice, folder)
     }
 
-    fn open_with_ram(
+    fn open_configured(
         ram: RamSize,
+        enhancements: Enhancements,
         roms: Roms,
         serial_rom: [u8; SERIAL_ROM_SIZE],
         mut floppy: Option<Disk>,
@@ -392,6 +406,7 @@ impl Console {
                 seed: 0,
                 profile: FillProfile::Zeros,
             },
+            enhancements,
         };
         let mut session =
             MartySession::boot(launch, origin.source, NonZeroU64::MIN, SaveSet::new())
@@ -472,6 +487,23 @@ impl RuntimeSession for Console {
         self.files.take()
     }
 
+    fn verify_gate(&mut self) -> Option<&mut dyn VerifyGate> {
+        Some(&mut self.session)
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            self.session.enter_integrity_claim(IntegrityClaim::Hardcore)
+        } else {
+            self.session.leave_integrity_claim();
+            Ok(())
+        }
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.session.integrity_mode(), false)
+    }
+
     fn finish_field(&mut self) {
         if self.origin.source != ClockSource::Fixed {
             let clock = self.session.confirmed_clock();
@@ -509,6 +541,35 @@ impl RuntimeSession for Console {
             ),
         }]
     }
+}
+
+fn parse_enhancements(start: &StartRequest<'_>) -> io::Result<Enhancements> {
+    let sprite_limit_off = match start.option(SPRITE_LIMIT_OFF_KEY).unwrap_or("off") {
+        "off" => false,
+        "on" => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Unknown Marty sprite limit setting",
+            ));
+        }
+    };
+    let cd_speed = match start.option(CD_SPEED_KEY) {
+        None => CdSpeed::X1,
+        Some(key) => CdSpeed::from_key(key)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Marty CD speed"))?,
+    };
+    let cpu_clock = match start.option(CPU_CLOCK_KEY) {
+        None => CpuClock::X1,
+        Some(key) => CpuClock::from_key(key).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Unknown Marty processor clock")
+        })?,
+    };
+    Ok(Enhancements {
+        sprite_limit_off,
+        cd_speed,
+        cpu_clock,
+    })
 }
 
 #[cfg(test)]

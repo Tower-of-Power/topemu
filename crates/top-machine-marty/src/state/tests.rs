@@ -788,3 +788,196 @@ fn a_state_file_opens_in_another_machine() {
     let params = Parameters::new(&launch(&[]));
     assert!(load(&mut stranger, &params).is_err());
 }
+
+#[test]
+fn sprite_limit_off_and_faster_cd_act_individually_on_machine() {
+    use crate::CdSpeed;
+
+    // 1. Sprite limit off: program enables 300 sprites (first = 724).
+    // On stock hardware 300 entries take > 1 field so busy stays set at 2 * FIELD - 1;
+    // with sprite_limit_off = true, all 300 complete well before 2 * FIELD - 1.
+    let mut sprite_code = Code::default();
+    let [low, high] = (1024u16 - 300).to_le_bytes();
+    sprite_code
+        .start()
+        .out(0x0450, 0)
+        .out(0x0452, low)
+        .out(0x0450, 1)
+        .out(0x0452, 0x80 | high)
+        .wait_for_ever();
+    let run_sprites = |sprite_limit_off: bool| {
+        let mut input = launch(&[(0, &sprite_code)]);
+        input.enhancements.sprite_limit_off = sprite_limit_off;
+        let mut machine = Machine::new(input).unwrap();
+        run(&mut machine, 2 * FIELD - 1, &mut Log::default());
+        machine.peek_port(0x044c) & 2 != 0
+    };
+    assert!(run_sprites(false), "stock 300 sprites must exceed 1 field");
+    assert!(
+        !run_sprites(true),
+        "sprite_limit_off must finish 300 sprites within 1 field"
+    );
+
+    // 2. Faster CD: program issues a SEEK command (00h with answer+irq) and polls
+    // 04C0h/04C2h for SEEK_FINISHED (04h), recording free-running counter µs at [0500h].
+    let mut cd_code = Code::default();
+    cd_code.start();
+    for _ in 0..8 {
+        cd_code.out(0x04c4, 0);
+    }
+    cd_code.out(0x04c2, 0x60);
+    cd_code.bytes(&[
+        0xba, 0xc0, 0x04, 0xec, 0xa8, 0x02, 0x74, 0xfb, // poll ANSWER bit
+        0xba, 0xc2, 0x04, 0xec, 0x88, 0xc3, // BL = pkt[0]
+        0xec, 0xec, 0xec, // drain pkt[1..4]
+        0x80, 0xfb, 0x04, 0x75, 0xea, // CMP BL, 4; JNE back to poll
+        0xba, 0x26, 0x00, 0xed, // IN AX, 0026h (free-running µs)
+        0xa3, 0x00, 0x05, // MOV [0500h], AX
+        0xfa, 0xf4, 0xeb, 0xfd, // CLI; HLT; JMP HLT
+    ]);
+    let seek_micros = |cd_speed: CdSpeed| {
+        let mut input = launch(&[(0, &cd_code)]);
+        input.enhancements.cd_speed = cd_speed;
+        let mut machine = Machine::new(input).unwrap();
+        run(&mut machine, 40_000 * MICROSECOND, &mut Log::default());
+        peek(machine.memory(), 0x500)
+    };
+    let s1 = seek_micros(CdSpeed::X1);
+    let s2 = seek_micros(CdSpeed::X2);
+    let s4 = seek_micros(CdSpeed::X4);
+    let s8 = seek_micros(CdSpeed::X8);
+    assert!(s1 > s2 && s2 > s4 && s4 > s8, "{s1} {s2} {s4} {s8}");
+    assert!(s8 > 0);
+}
+
+#[test]
+fn higher_cpu_clock_scales_loops_and_preserves_wait_port_on_machine() {
+    use crate::CpuClock;
+
+    let mut cpu_code = Code::default();
+    cpu_code
+        .start()
+        .store(0x500, 0)
+        // L: INC WORD [0500h]; JMP L
+        .increment(0x500)
+        .bytes(&[0xeb, 0xfa]);
+    let count_at = |cpu_clock: CpuClock| {
+        let mut input = launch(&[(0, &cpu_code)]);
+        input.enhancements.cpu_clock = cpu_clock;
+        let mut machine = Machine::new(input).unwrap();
+        run(&mut machine, 500 * MICROSECOND, &mut Log::default());
+        peek(machine.memory(), 0x500)
+    };
+    let c1 = count_at(CpuClock::X1);
+    let c5_4 = count_at(CpuClock::X5_4);
+    let c3_2 = count_at(CpuClock::X3_2);
+    let c2 = count_at(CpuClock::X2);
+    let c3 = count_at(CpuClock::X3);
+    let c4 = count_at(CpuClock::X4);
+    assert!(
+        c1 > 0 && c1 < c5_4 && c5_4 < c3_2 && c3_2 < c2 && c2 < c3 && c3 < c4,
+        "{c1} {c5_4} {c3_2} {c2} {c3} {c4}"
+    );
+    assert!(c2 >= c1.saturating_mul(2).saturating_sub(2));
+
+    // Wait port 006Ch still takes ~1 µs per write even at 4× CPU clock.
+    let mut wait_code = Code::default();
+    wait_code
+        .start()
+        .pause(50)
+        .bytes(&[0xba, 0x26, 0x00, 0xed, 0xa3, 0x00, 0x05])
+        .wait_for_ever();
+    let wait_us = |cpu_clock: CpuClock| {
+        let mut input = launch(&[(0, &wait_code)]);
+        input.enhancements.cpu_clock = cpu_clock;
+        let mut machine = Machine::new(input).unwrap();
+        run(&mut machine, 300 * MICROSECOND, &mut Log::default());
+        peek(machine.memory(), 0x500)
+    };
+    let w1 = wait_us(CpuClock::X1);
+    let w4 = wait_us(CpuClock::X4);
+    // 50 iterations of `OUT 6Ch, AL; LOOP L` from ROM include ~107 µs of 16 MHz
+    // loop/fetch overhead on top of 50 µs of wait-port stalls; at 4× the loop
+    // overhead shrinks 4× while the 1 µs wait port stays >= 50 µs (not ~39 µs).
+    assert!(
+        w1 >= 50 && w4 >= 50,
+        "wait port shrunk below 50 µs: w1={w1} w4={w4}"
+    );
+    assert!(
+        w4 < w1 && w4 > w1 / 3,
+        "expected 1 µs wait port floor: w1={w1} w4={w4}"
+    );
+}
+
+#[test]
+fn enhancements_bind_identity_and_refuse_cross_config_restores() {
+    use crate::{CdSpeed, CpuClock};
+
+    let mut cpu_code = Code::default();
+    cpu_code
+        .start()
+        .store(0x500, 0)
+        .increment(0x500)
+        .bytes(&[0xeb, 0xfa]);
+    let configs = [
+        Enhancements::STOCK,
+        Enhancements {
+            sprite_limit_off: true,
+            ..Enhancements::STOCK
+        },
+        Enhancements {
+            cd_speed: CdSpeed::X4,
+            ..Enhancements::STOCK
+        },
+        Enhancements {
+            cpu_clock: CpuClock::X2,
+            ..Enhancements::STOCK
+        },
+        Enhancements {
+            sprite_limit_off: true,
+            cd_speed: CdSpeed::X8,
+            cpu_clock: CpuClock::X3_2,
+        },
+    ];
+    let boot_cfg = |enhancements: Enhancements| {
+        let mut input = launch(&[(0, &cpu_code)]);
+        input.enhancements = enhancements;
+        synced(Machine::new(input).unwrap())
+    };
+    for (i, &cfg) in configs.iter().enumerate() {
+        let mut src = boot_cfg(cfg);
+        // Land on an odd CPU clock tick / mid-step cut to exercise fits_clock.
+        let cut = 200 * MICROSECOND + cfg.cpu_clock.period() + 1;
+        run_synced(&mut src, cut, &mut Log::default());
+        let mut slot = Slot::new(&src, src.sys.scalars());
+        top_state::save(&mut src, &mut slot).unwrap();
+
+        let mut same = boot_cfg(cfg);
+        restore_file(&src, &mut same).unwrap();
+        assert_same(&everything(&same.sys), &everything(&src.sys), "file");
+        let end = 400 * MICROSECOND;
+        run_synced(&mut src, end, &mut Log::default());
+        run_synced(&mut same, end, &mut Log::default());
+        assert_same(&everything(&same.sys), &everything(&src.sys), "after run");
+        assert_eq!(same.sys.power_cycle().unwrap().enhancements, cfg);
+
+        for (j, &other_cfg) in configs.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let mut wrong = boot_cfg(other_cfg);
+            run_synced(&mut wrong, 50 * MICROSECOND, &mut Log::default());
+            assert_ne!(src.sys.params.fingerprint, wrong.sys.params.fingerprint);
+            let before = everything(&wrong.sys);
+            assert_eq!(
+                top_state::load(&mut wrong, &mut slot),
+                Err(StateError::Identity)
+            );
+            assert!(matches!(
+                restore_file(&src, &mut wrong),
+                Err(file::Error::Identity(_))
+            ));
+            assert_same(&everything(&wrong.sys), &before, "atomic refusal");
+        }
+    }
+}

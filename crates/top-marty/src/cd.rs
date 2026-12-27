@@ -8,6 +8,7 @@ use top_disc::{CdMedia, Frame, MediaFault, SectorKind, mode2, subchannel::bcd_fr
 use top_state::{Pod, StateError, pod_enum};
 
 use crate::clock::{CD_SECTOR, MICROSECOND};
+use crate::enhance::CdSpeed;
 
 mod deemphasis;
 mod drive;
@@ -371,6 +372,22 @@ impl Cd {
     /// The host could not read the disc. The controller stays before that
     /// sector, so the same call can be tried again.
     pub fn advance(&mut self, now: u64, disc: Option<&CdMedia>) -> Result<(), MediaFault> {
+        self.advance_with_speed(now, disc, CdSpeed::X1)
+    }
+
+    /// Run up to `now` with the disc in the drive using the opt-in `speed`
+    /// multiplier for seek, spin-up, TOC, and data-sector timing. CD-DA audio
+    /// playback remains at stock 1× timing.
+    ///
+    /// # Errors
+    /// The host could not read the disc. The controller stays before that
+    /// sector, so the same call can be tried again.
+    pub fn advance_with_speed(
+        &mut self,
+        now: u64,
+        disc: Option<&CdMedia>,
+        speed: CdSpeed,
+    ) -> Result<(), MediaFault> {
         while let Some((time, step)) = self.next_step().filter(|(time, _)| *time <= now) {
             self.now = time;
             match step {
@@ -383,10 +400,10 @@ impl Cd {
                         self.request();
                     }
                 }
-                Step::Event => self.run_event(disc)?,
+                Step::Event => self.run_event(disc, speed)?,
                 Step::Answer => {
                     self.answer_at = None;
-                    self.execute(disc);
+                    self.execute(disc, speed);
                 }
                 Step::End => {
                     self.ends_at = None;
@@ -449,6 +466,11 @@ impl Cd {
     /// A DMA cycle takes a byte or a word. Software can start the channel
     /// without a request: then nothing drives the bus, `choice`.
     pub fn dma_read(&mut self, word: bool) -> u16 {
+        self.dma_read_with_speed(word, CdSpeed::X1)
+    }
+
+    /// Like [`Self::dma_read`], scheduling the next data sector at `speed`.
+    pub fn dma_read_with_speed(&mut self, word: bool, speed: CdSpeed) -> u16 {
         if self.transfer != Transfer::Dma {
             return 0xffff;
         }
@@ -460,21 +482,32 @@ impl Cd {
             self.offset += 1;
         }
         if self.offset == self.end {
-            self.end_sector();
+            self.end_sector(speed);
         }
         u16::from_le_bytes([low, high])
     }
 
     /// The DMA channel reached its count. The rest of the sector is lost.
     pub fn dma_terminal_count(&mut self) {
+        self.dma_terminal_count_with_speed(CdSpeed::X1);
+    }
+
+    /// Like [`Self::dma_terminal_count`], scheduling the next data sector at
+    /// `speed`.
+    pub fn dma_terminal_count_with_speed(&mut self, speed: CdSpeed) {
         if self.transfer == Transfer::Dma {
-            self.end_sector();
+            self.end_sector(speed);
         }
     }
 
     /// Read a port. A read of `04C2h` takes a byte from the queue, one of
     /// `04C4h` a byte of the sector, and one of `04CDh` a symbol of the subcode.
     pub fn read(&mut self, port: u16) -> u8 {
+        self.read_with_speed(port, CdSpeed::X1)
+    }
+
+    /// Like [`Self::read`], scheduling the next data sector at `speed`.
+    pub fn read_with_speed(&mut self, port: u16, speed: CdSpeed) -> u8 {
         let value = self.peek(port);
         if port == 0x04c2 && self.waiting != 0 {
             self.head = (self.head + 1) % QUEUE;
@@ -487,7 +520,7 @@ impl Cd {
         } else if port == 0x04c4 && self.transfer == Transfer::Processor {
             self.offset += 1;
             if self.offset == self.end {
-                self.end_sector();
+                self.end_sector(speed);
             }
         } else if port == 0x04cd {
             self.play.take_subcode(self.now);
@@ -628,7 +661,7 @@ impl Cd {
         self.ends_at.max(self.play.begins_at()).max(arrives)
     }
 
-    fn execute(&mut self, disc: Option<&CdMedia>) {
+    fn execute(&mut self, disc: Option<&CdMedia>, speed: CdSpeed) {
         let code = self.active & CODE;
         if code != DRIVE_STATE {
             self.stop_transfer();
@@ -646,17 +679,17 @@ impl Cd {
             }
         }
         let ending = self.ending;
-        self.run_command(code, disc);
+        self.run_command(code, disc, speed);
         if ended && !(ending == Ending::Stop && code <= TABLE_OF_CONTENTS) {
             self.end(ending);
         }
     }
 
-    fn run_command(&mut self, code: u8, disc: Option<&CdMedia>) {
+    fn run_command(&mut self, code: u8, disc: Option<&CdMedia>, speed: CdSpeed) {
         match code {
-            SEEK => return self.start_seek(disc),
-            READ_MODE_2 | READ_MODE_1 | READ_RAW => return self.start_read(disc),
-            TABLE_OF_CONTENTS => return self.start_entries(disc),
+            SEEK => return self.start_seek(disc, speed),
+            READ_MODE_2 | READ_MODE_1 | READ_RAW => return self.start_read(disc, speed),
+            TABLE_OF_CONTENTS => return self.start_entries(disc, speed),
             PLAY => return self.start_play(disc),
             POSITION => return self.report_position(disc),
             STOP => return self.stop(disc),
@@ -814,7 +847,7 @@ impl Cd {
     }
 
     /// Command `05h` (quirk 70).
-    fn start_entries(&mut self, disc: Option<&CdMedia>) {
+    fn start_entries(&mut self, disc: Option<&CdMedia>, speed: CdSpeed) {
         self.clear_queue();
         self.drive_command = self.active;
         self.entry = 0;
@@ -828,7 +861,7 @@ impl Cd {
         }
         self.request();
         if self.state == STANDS {
-            self.schedule(Event::Entry, self.after(ENTRY_SPIN_UP_TIME));
+            self.schedule(Event::Entry, self.after(speed.scale(ENTRY_SPIN_UP_TIME)));
         } else {
             while self.push_entry(disc) {}
         }
@@ -897,7 +930,7 @@ impl Cd {
 
     /// Command `00h` (quirk 72). A position off the disc leaves the pickup
     /// where it is.
-    fn start_seek(&mut self, disc: Option<&CdMedia>) {
+    fn start_seek(&mut self, disc: Option<&CdMedia>, speed: CdSpeed) {
         let state = self.state_with(disc);
         self.clear_queue();
         self.play.stop(self.now);
@@ -912,10 +945,14 @@ impl Cd {
         let target = self.range().map(|(first, _)| first);
         let target = target.filter(|first| (FIRST_FRAME..end).contains(first));
         let target = target.unwrap_or(self.place);
-        let time = drive::seek(self.place, target).max(self.spin_up(SPIN_UP_TIME));
+        let time =
+            drive::seek_for(self.place, target, speed).max(self.spin_up(speed.scale(SPIN_UP_TIME)));
         // The pickup moves from the last byte of the command on.
-        let time = self.after(time - ANSWER_TIME);
-        self.move_pickup(target, drive::pass(self.disc_phase(), target, time));
+        let time = self.after(time.saturating_sub(ANSWER_TIME));
+        self.move_pickup(
+            target,
+            drive::pass_for(self.disc_phase(), target, time, speed),
+        );
         self.state = HOLDS;
         self.schedule(Event::Arrive, time);
     }
@@ -931,7 +968,18 @@ impl Cd {
     }
 
     fn first_sector(&self, from: u32, frame: u32, now: u64, spin_up: u64) -> u64 {
-        drive::first_sector(self.disc_phase(), from, frame, now, spin_up)
+        self.first_sector_for(from, frame, now, spin_up, CdSpeed::X1)
+    }
+
+    fn first_sector_for(
+        &self,
+        from: u32,
+        frame: u32,
+        now: u64,
+        spin_up: u64,
+        speed: CdSpeed,
+    ) -> u64 {
+        drive::first_sector_for(self.disc_phase(), from, frame, now, spin_up, speed)
     }
 
     /// Put the pickup on a frame that it has read at the time `at`.
@@ -944,7 +992,7 @@ impl Cd {
     }
 
     /// Commands `01h`, `02h` and `03h` (quirk 40).
-    fn start_read(&mut self, disc: Option<&CdMedia>) {
+    fn start_read(&mut self, disc: Option<&CdMedia>, speed: CdSpeed) {
         let state = self.state_with(disc);
         self.play.stop(self.now);
         self.drop_play_finished();
@@ -963,7 +1011,7 @@ impl Cd {
         if self.enables & REQUEST_ENABLE != 0 {
             self.raise(true);
         }
-        let spin_up = self.spin_up(SPIN_UP_TIME);
+        let spin_up = self.spin_up(speed.scale(SPIN_UP_TIME));
         self.state = READS;
         if first < FIRST_FRAME {
             return;
@@ -972,16 +1020,16 @@ impl Cd {
             self.schedule(Event::Fail, self.after(LEAD_OUT_TIME));
             return;
         }
-        let time = self.first_sector(self.place, first, self.now, spin_up);
+        let time = self.first_sector_for(self.place, first, self.now, spin_up, speed);
         self.move_pickup(first, time);
         self.last_frame = last;
         self.schedule(Event::Sector, self.pickup_at);
     }
 
-    fn run_event(&mut self, disc: Option<&CdMedia>) -> Result<(), MediaFault> {
+    fn run_event(&mut self, disc: Option<&CdMedia>, speed: CdSpeed) -> Result<(), MediaFault> {
         match self.event {
-            Event::Sector if self.frame > self.last_frame => self.finish_read(),
-            Event::Sector => return self.deliver(disc),
+            Event::Sector if self.frame > self.last_frame => self.finish_read(speed),
+            Event::Sector => return self.deliver(disc, speed),
             Event::Lose => {
                 self.event_at = None;
                 self.transfer = Transfer::None;
@@ -996,7 +1044,7 @@ impl Cd {
             }
             // The end waits for a transfer that the processor makes.
             Event::Finish if self.transfer == Transfer::Processor => self.event_at = None,
-            Event::Finish => self.finish_read(),
+            Event::Finish => self.finish_read(speed),
             Event::Fail => {
                 self.event_at = None;
                 self.state = HOLDS;
@@ -1017,7 +1065,7 @@ impl Cd {
             Event::Entry => {
                 self.event_at = None;
                 if self.push_entry(disc) {
-                    self.schedule(Event::Entry, self.after(ENTRY_TIME));
+                    self.schedule(Event::Entry, self.after(speed.scale(ENTRY_TIME)));
                 }
             }
         }
@@ -1025,7 +1073,7 @@ impl Cd {
     }
 
     /// Take a sector from the buffer and announce it.
-    fn deliver(&mut self, disc: Option<&CdMedia>) -> Result<(), MediaFault> {
+    fn deliver(&mut self, disc: Option<&CdMedia>, speed: CdSpeed) -> Result<(), MediaFault> {
         let mut sector = Frame::default();
         let readable = match disc {
             Some(disc) if self.frame < disc.lead_out() => {
@@ -1036,7 +1084,10 @@ impl Cd {
         };
         if !readable {
             // The drive tries again for two turns.
-            self.schedule(Event::Fail, self.after(2 * drive::turn(self.frame)));
+            self.schedule(
+                Event::Fail,
+                self.after(2 * drive::turn_for(self.frame, speed)),
+            );
             return Ok(());
         }
         self.sector
@@ -1052,17 +1103,17 @@ impl Cd {
         let both = WITH_ANSWER | WITH_INTERRUPT;
         self.raise(self.drive_command & both == both);
         if self.frame == self.last_frame {
-            self.schedule(Event::Finish, self.after(FINISH_TIME));
+            self.schedule(Event::Finish, self.after(speed.scale(FINISH_TIME)));
         } else {
             self.schedule(Event::Lose, self.after(TRANSFER_TIME));
         }
         Ok(())
     }
 
-    fn finish_read(&mut self) {
+    fn finish_read(&mut self, speed: CdSpeed) {
         self.event_at = None;
         self.finished = true;
-        self.holds_at = Some(self.after(drive::turn(self.last_frame)));
+        self.holds_at = Some(self.after(drive::turn_for(self.last_frame, speed)));
         self.push(READ_FINISHED, READS);
         if self.drive_command & WITH_ANSWER == 0 {
             self.request = false;
@@ -1074,7 +1125,8 @@ impl Cd {
     }
 
     /// The transfer of a sector ended. Its place in the buffer is free.
-    fn end_sector(&mut self) {
+    fn end_sector(&mut self, speed: CdSpeed) {
+        let sector = speed.sector_time();
         self.dma_ended |= self.transfer == Transfer::Dma;
         self.transfer = Transfer::None;
         if self.finish_waits {
@@ -1084,17 +1136,17 @@ impl Cd {
         // The pickup went on, and stopped if it filled the buffer.
         while self.pickup_at <= self.now && self.pickup - self.frame < BUFFERED {
             self.pickup += 1;
-            self.pickup_at = self.pickup_at.saturating_add(CD_SECTOR);
+            self.pickup_at = self.pickup_at.saturating_add(sector);
         }
         if self.pickup - self.frame == BUFFERED {
-            self.pickup_at = self.pickup_at.max(self.after(CD_SECTOR));
+            self.pickup_at = self.pickup_at.max(self.after(sector));
         }
         self.frame += 1;
         let replaced = self.answer_at.is_some() && self.active & CODE != DRIVE_STATE;
         if replaced || self.finished {
             return;
         }
-        let mut next = self.after(NEXT_PACKET_TIME);
+        let mut next = self.after(speed.scale(NEXT_PACKET_TIME));
         if self.frame == self.pickup && self.frame <= self.last_frame {
             next = next.max(self.pickup_at);
         }

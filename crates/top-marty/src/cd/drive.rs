@@ -8,7 +8,8 @@
 //! seek the drive waits until the frame comes round.
 
 use super::{FIRST_FRAME, FRAMES};
-use crate::clock::{CD_SECTOR, MICROSECOND};
+use crate::clock::MICROSECOND;
+use crate::enhance::CdSpeed;
 
 /// Speed of the disc surface, 1.218 m/s, in nanometres per microsecond.
 const SPEED: u64 = 1218;
@@ -51,6 +52,11 @@ pub(super) const fn turn(frame: u32) -> u64 {
     radius(frame) * 2 * PI.0 * MICROSECOND / (PI.1 * SPEED)
 }
 
+/// Time of one turn of the disc scaled by `speed`.
+pub(super) const fn turn_for(frame: u32, speed: CdSpeed) -> u64 {
+    speed.scale(turn(frame))
+}
+
 /// Time to move the pickup.
 pub(super) const fn seek(from: u32, to: u32) -> u64 {
     let distance = radius(from).abs_diff(radius(to));
@@ -62,24 +68,38 @@ pub(super) const fn seek(from: u32, to: u32) -> u64 {
     micros * MICROSECOND
 }
 
+/// Time to move the pickup scaled by `speed`.
+pub(super) const fn seek_for(from: u32, to: u32, speed: CdSpeed) -> u64 {
+    speed.scale(seek(from, to))
+}
+
 /// The first time from `earliest` on when the pickup has read `frame`, on a
 /// disc where it had read another frame at a known time.
-pub(super) fn pass((known, at): (u32, u64), frame: u32, earliest: u64) -> u64 {
+#[cfg(test)]
+pub(super) fn pass(known: (u32, u64), frame: u32, earliest: u64) -> u64 {
+    pass_for(known, frame, earliest, CdSpeed::X1)
+}
+
+/// The first time from `earliest` on when the pickup has read `frame`, on a
+/// disc where it had read another frame at a known time, at `speed`.
+pub(super) fn pass_for((known, at): (u32, u64), frame: u32, earliest: u64, speed: CdSpeed) -> u64 {
     let frames = i128::from(frame) - i128::from(known);
-    let time = i128::from(at) + frames * i128::from(CD_SECTOR);
-    let wait = (time - i128::from(earliest)).rem_euclid(i128::from(turn(frame)));
+    let time = i128::from(at) + frames * i128::from(speed.sector_time());
+    let wait = (time - i128::from(earliest)).rem_euclid(i128::from(turn_for(frame, speed)));
     earliest.saturating_add(wait.unsigned_abs() as u64)
 }
 
 /// When the pickup, which is at the frame `from` at the time `now`, has read
 /// `frame`. It moves while a disc that stands gets ready.
-pub(super) fn first_sector(
+pub(super) fn first_sector_for(
     known: (u32, u64),
     from: u32,
     frame: u32,
     now: u64,
     spin_up: u64,
+    speed: CdSpeed,
 ) -> u64 {
-    let access = (seek(from, frame) + SETTLE_TIME).max(ACCESS_TIME);
-    pass(known, frame, now.saturating_add(access.max(spin_up)))
+    let access =
+        (seek_for(from, frame, speed) + speed.scale(SETTLE_TIME)).max(speed.scale(ACCESS_TIME));
+    pass_for(known, frame, now.saturating_add(access.max(spin_up)), speed)
 }

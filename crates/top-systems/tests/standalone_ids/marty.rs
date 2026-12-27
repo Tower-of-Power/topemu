@@ -7,8 +7,9 @@ use top_state::{
 use top_systems::{
     Play, RunOutcome, Time,
     marty::{
-        BEHAVIOUR_EPOCH, Battery, Buttons, CAR_BEHAVIOUR_EPOCH, Kept, Launch, MACHINE_TAG, Machine,
-        Marty, MartyExt, Model, Part, RamSize, Roms, Start, Unit, blank_serial_rom,
+        BEHAVIOUR_EPOCH, Battery, Buttons, CAR_BEHAVIOUR_EPOCH, CdSpeed, CpuClock, Enhancements,
+        Kept, Launch, MACHINE_TAG, Machine, Marty, MartyExt, Model, Part, RamSize, Roms, Start,
+        Unit, blank_serial_rom,
     },
 };
 
@@ -58,6 +59,7 @@ fn launch_model(power: PowerOn, model: Model) -> Launch {
         floppy: None,
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
         power,
+        enhancements: Enhancements::STOCK,
     }
 }
 
@@ -158,4 +160,98 @@ fn marty_tables_identities_and_files() {
             ),
         ]
     );
+}
+
+#[test]
+fn marty_enhancements_bind_identity_and_refuse_cross_config_loads() {
+    let boot = |enhancements: Enhancements| {
+        let mut input = launch(PowerOn::default());
+        input.enhancements = enhancements;
+        Marty::power_on(input, INSTANCE).unwrap()
+    };
+    let mut stock = boot(Enhancements::STOCK);
+    let variants = [
+        Enhancements {
+            sprite_limit_off: true,
+            ..Enhancements::STOCK
+        },
+        Enhancements {
+            cd_speed: CdSpeed::X4,
+            ..Enhancements::STOCK
+        },
+        Enhancements {
+            cpu_clock: CpuClock::X2,
+            ..Enhancements::STOCK
+        },
+        Enhancements {
+            sprite_limit_off: true,
+            cd_speed: CdSpeed::X8,
+            cpu_clock: CpuClock::X3_2,
+        },
+    ];
+    let mut stock_scratch = stock.state_scratch();
+    let (stock_bytes, stock_entries) = stock.marty_file_requirements(&mut stock_scratch).unwrap();
+    let mut stock_file = vec![0; stock_bytes];
+    let stock_len = stock
+        .marty_save_file(&mut stock_file, &mut stock_scratch, &[])
+        .unwrap();
+
+    let mut seen_fingerprints = vec![stock.machine().identity().fingerprint];
+    for enhancements in variants {
+        let mut enhanced = boot(enhancements);
+        let fp = enhanced.machine().identity().fingerprint;
+        assert!(!seen_fingerprints.contains(&fp));
+        seen_fingerprints.push(fp);
+        enhanced.machine().config().with_file_identity(|id| {
+            let field = id.fields.last().unwrap();
+            assert_eq!(field.name, "enhancements");
+            assert_eq!(field.bytes, enhancements.identity_bytes());
+        });
+        let mut recovery = enhanced.slot();
+        let at = Time::marty(600_000_000);
+        assert_eq!(
+            enhanced.run_until(&mut Play, at, &mut recovery),
+            RunOutcome::Reached(at)
+        );
+        let mut scratch = enhanced.state_scratch();
+        let (bytes, entries) = enhanced.marty_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; bytes];
+        let len = enhanced
+            .marty_save_file(&mut file, &mut scratch, &[])
+            .unwrap();
+
+        // Cross-config loads in both directions are refused atomically.
+        assert!(matches!(
+            stock.marty_load_file(
+                &file[..len],
+                &mut scratch,
+                &mut Directory::new(stock_entries)
+            ),
+            Err(top_state::file::Error::Identity(
+                "configuration field count"
+            ))
+        ));
+        assert!(matches!(
+            enhanced.marty_load_file(
+                &stock_file[..stock_len],
+                &mut scratch,
+                &mut Directory::new(entries)
+            ),
+            Err(top_state::file::Error::Identity(
+                "configuration field count"
+            ))
+        ));
+        assert_eq!(enhanced.cut(), at);
+
+        // Matching enhanced config restores and re-saves deterministically.
+        let mut same = boot(enhancements);
+        same.marty_load_file(&file[..len], &mut scratch, &mut Directory::new(entries))
+            .unwrap();
+        let mut again = vec![0; bytes];
+        let written = same.marty_save_file(&mut again, &mut scratch, &[]).unwrap();
+        assert_eq!(
+            (written, xxh64(0, &again[..written])),
+            (len, xxh64(0, &file[..len]))
+        );
+    }
 }

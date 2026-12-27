@@ -877,3 +877,75 @@ fn a_cut_of_the_time_changes_no_wait() {
         }
     }
 }
+
+#[test]
+fn sprite_limit_off_completes_all_1024_entries_within_one_field_without_contention() {
+    let mut ram = alloc::vec![0x20u8; SPRITE_RAM_SIZE as usize];
+    // Write a visible 16x16 direct-colour sprite at entry 1023 and entry 0.
+    let pat = 128u16; // 128 * 128 = 0x4000, outside the 8 KiB index table
+    let pat_base = usize::from(pat) * 128;
+    for px in 0..256usize {
+        let colour = (0x0421u16.wrapping_add(px as u16)) & 0x7fff;
+        ram[pat_base + px * 2..pat_base + px * 2 + 2].copy_from_slice(&colour.to_le_bytes());
+    }
+    let write_entry = |ram: &mut [u8], idx: u16, x: u16, y: u16| {
+        let base = usize::from(idx) * 8;
+        ram[base..base + 2].copy_from_slice(&x.to_le_bytes());
+        ram[base + 2..base + 4].copy_from_slice(&y.to_le_bytes());
+        ram[base + 4..base + 6].copy_from_slice(&pat.to_le_bytes());
+        ram[base + 6..base + 8].copy_from_slice(&0u16.to_le_bytes()); // direct colour, visible
+    };
+    write_entry(&mut ram, 0, 10, 10);
+    write_entry(&mut ram, 1023, 40, 40);
+
+    // Stock: 1024 entries exceed a single field (still busy at 2 * FIELD).
+    let mut stock_vram = memory();
+    let mut stock = engine(1024);
+    stock.advance(2 * FIELD, &ram, &mut stock_vram, no_fetch);
+    assert_eq!(stock.status() & BUSY, BUSY);
+    assert_eq!(stock.status() & 1, 1); // work half did not flip at 2 * FIELD
+
+    // Sprite limit off: all 1024 entries finish within a single field even
+    // under heavy 31 kHz CRTC fetch and processor VRAM/sprite-RAM writes.
+    let (crtc, output) = picture(true, TWO_DIRECT, 0x0f);
+    let fetch = |from| crtc.next_fetch(from, output.formats());
+    let mut fast_vram = memory();
+    let mut fast = engine(1024);
+    fast.advance_with_limit(FIELD, &ram, &mut fast_vram, true, fetch);
+    assert_eq!(fast.status() & BUSY, BUSY);
+    // Mid-transfer busy & validation check, plus ignored processor contention.
+    let mid = FIELD + CLEAR + 10 * ENTRY_FAST + ENTRY_FAST / 2;
+    fast.advance_with_limit(mid, &ram, &mut fast_vram, true, fetch);
+    assert_eq!(fast.status() & BUSY, BUSY);
+    fast.processor_cycle_with_limit(Region::VramTwoLayers, true, true);
+    fast.processor_cycle_with_limit(Region::SpriteRam, false, true);
+    assert_eq!(fast.held, 0);
+    assert_eq!(fast.validate_with_limit(mid, true), Ok(()));
+    let transfer = fast.transfer_with_limit(true).unwrap();
+    assert_eq!(transfer.first, 0);
+    assert_eq!(transfer.entry.map(|(idx, _)| idx), Some(10));
+    // Non-zero held is rejected under sprite_limit_off validation.
+    let mut bad = fast;
+    bad.held = 1;
+    assert_eq!(
+        bad.validate_with_limit(mid, true),
+        Err(StateError::InvalidScalar)
+    );
+
+    // Finishes before 2 * FIELD and flips cleanly at 2 * FIELD.
+    fast.advance_with_limit(2 * FIELD - 1, &ram, &mut fast_vram, true, fetch);
+    assert_eq!(fast.status() & BUSY, 0);
+    assert_eq!(fast.validate_with_limit(2 * FIELD - 1, true), Ok(()));
+
+    // Pixel output in the drawn half matches stock pixel-for-pixel once stock finishes.
+    stock.advance(FIELD + duration(0) + FIELD, &ram, &mut stock_vram, no_fetch);
+    let half = HALVES + HALF;
+    assert_eq!(
+        &fast_vram.bytes()[half..half + HALF],
+        &stock_vram.bytes()[half..half + HALF]
+    );
+    // At 2 * FIELD the enhanced engine starts a fresh transfer in the other half.
+    fast.advance_with_limit(2 * FIELD, &ram, &mut fast_vram, true, fetch);
+    assert_eq!(fast.status() & BUSY, BUSY);
+    assert_eq!(fast.status() & 1, 0);
+}

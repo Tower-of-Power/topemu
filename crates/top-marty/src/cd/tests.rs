@@ -940,3 +940,112 @@ fn a_host_that_cannot_read_stops_the_time() {
     finish(&mut cd);
     assert_eq!(packets(&mut cd).len(), 2);
 }
+
+#[test]
+fn faster_cd_scales_seek_and_data_read_while_keeping_audio_stock() {
+    let run_read_at = |speed: CdSpeed| -> (u64, Vec<u64>, Vec<u8>) {
+        let mut cd = Drive::new(true);
+        // Read four Mode 1 sectors (150..=153) via processor port 04C4h.
+        let params = [0x00, 0x02, 0x00, 0x00, 0x02, 0x03, 0, 0];
+        for byte in params {
+            cd.write(0x04c4, byte);
+        }
+        cd.write(0x04c2, READ_MODE_1 | BOTH);
+        let mut arrivals = Vec::new();
+        let mut data = Vec::new();
+        let mut finished_at = 0;
+        while let Some(time) = cd.next_event() {
+            cd.cd
+                .advance_with_speed(time, cd.disc.as_ref(), speed)
+                .unwrap();
+            assert_eq!(cd.cd.validate(time), Ok(()));
+            while cd.peek(0x04c0) & ANSWER != 0 {
+                let pkt: [u8; 4] = core::array::from_fn(|_| cd.cd.read_with_speed(0x04c2, speed));
+                if pkt[0] == SECTOR_READY {
+                    arrivals.push(time);
+                    cd.write(0x04c6, START_PROCESSOR);
+                    for _ in 0..MODE_1_BYTES {
+                        data.push(cd.cd.read_with_speed(0x04c4, speed));
+                    }
+                } else if pkt[0] == READ_FINISHED {
+                    finished_at = time;
+                }
+            }
+        }
+        (finished_at, arrivals, data)
+    };
+
+    // Stock X1 via advance_with_speed matches advance bit-for-bit.
+    let (stock_end, stock_arrivals, stock_data) = run_read_at(CdSpeed::X1);
+    assert_eq!(stock_arrivals.len(), 4);
+    assert_eq!(stock_data.len(), 4 * usize::from(MODE_1_BYTES));
+    assert_eq!(stock_arrivals[2] - stock_arrivals[1], CD_SECTOR);
+    assert_eq!(stock_arrivals[3] - stock_arrivals[2], CD_SECTOR);
+
+    let mut prev_end = stock_end;
+    for speed in [CdSpeed::X2, CdSpeed::X4, CdSpeed::X8] {
+        let (end, arrivals, data) = run_read_at(speed);
+        assert_eq!(data, stock_data, "{speed:?} must deliver identical bytes");
+        assert_eq!(arrivals.len(), 4);
+        assert!(end < prev_end, "{speed:?}: {end} < {prev_end}");
+        assert_eq!(arrivals[2] - arrivals[1], speed.sector_time());
+        assert_eq!(arrivals[3] - arrivals[2], speed.sector_time());
+        prev_end = end;
+    }
+
+    // Seek timing scales down deterministically with CdSpeed.
+    let run_seek_at = |speed: CdSpeed| -> u64 {
+        let mut cd = Drive::new(true);
+        let params = [0x00, 0x02, 0x19, 0, 0, 0, 0, 0]; // frame 175
+        for byte in params {
+            cd.write(0x04c4, byte);
+        }
+        cd.write(0x04c2, SEEK | BOTH);
+        let mut arrived = 0;
+        while let Some(time) = cd.next_event() {
+            cd.cd
+                .advance_with_speed(time, cd.disc.as_ref(), speed)
+                .unwrap();
+            assert_eq!(cd.cd.validate(time), Ok(()));
+            while cd.peek(0x04c0) & ANSWER != 0 {
+                let pkt: [u8; 4] = core::array::from_fn(|_| cd.cd.read_with_speed(0x04c2, speed));
+                if pkt[0] == SEEK_FINISHED {
+                    arrived = time;
+                }
+            }
+        }
+        arrived
+    };
+    let seek_1x = run_seek_at(CdSpeed::X1);
+    let seek_2x = run_seek_at(CdSpeed::X2);
+    let seek_4x = run_seek_at(CdSpeed::X4);
+    let seek_8x = run_seek_at(CdSpeed::X8);
+    assert!(seek_1x > seek_2x && seek_2x > seek_4x && seek_4x > seek_8x);
+
+    // CD-DA audio playback stays strictly stock 1× even under CdSpeed::X8.
+    let play_audio_at = |speed: CdSpeed| -> (u64, Vec<(u64, [i16; 2])>) {
+        let mut cd = Drive::new(true);
+        let params = [0x00, 0x02, 0x20, 0x00, 0x02, 0x22, 0, 0]; // frames 170..172 (audio track)
+        for byte in params {
+            cd.write(0x04c4, byte);
+        }
+        cd.write(0x04c2, PLAY | BOTH);
+        let mut levels = Vec::new();
+        let mut ended = 0;
+        while let Some(time) = cd.next_event() {
+            cd.cd.sound(time, |t, s| levels.push((t, s)));
+            cd.cd
+                .advance_with_speed(time, cd.disc.as_ref(), speed)
+                .unwrap();
+            assert_eq!(cd.cd.validate(time), Ok(()));
+            while cd.peek(0x04c0) & ANSWER != 0 {
+                let pkt: [u8; 4] = core::array::from_fn(|_| cd.cd.read_with_speed(0x04c2, speed));
+                if pkt[0] == PLAY_FINISHED {
+                    ended = time;
+                }
+            }
+        }
+        (ended, levels)
+    };
+    assert_eq!(play_audio_at(CdSpeed::X8), play_audio_at(CdSpeed::X1));
+}

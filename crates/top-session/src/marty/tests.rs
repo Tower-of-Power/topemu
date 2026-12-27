@@ -81,6 +81,7 @@ fn synthetic_launch(model: Model, program: &[u8], floppy: Option<Disk>, ram: Ram
             seed: 0,
             profile: FillProfile::Zeros,
         },
+        enhancements: Enhancements::STOCK,
     }
 }
 
@@ -606,4 +607,138 @@ fn marty_shows_native_rgb_spans_with_gaps_and_field_parity() {
         .collect();
     let colour = 0x0012_3456;
     assert_eq!(pixels, [colour, 0, colour, 0, 0, 0, 0, colour, 0]);
+}
+
+fn boot_with_enhancements(enhancements: Enhancements) -> MartySession {
+    let mut launch = synthetic_launch(Model::Console, &[], None, RamSize::Standard);
+    launch.enhancements = enhancements;
+    MartySession::boot(launch, ClockSource::Fixed, NonZeroU64::MIN, SaveSet::new()).unwrap()
+}
+
+#[test]
+fn marty_stock_session_admits_integrity_claims_and_enforces_verify_gate() {
+    use top_host_api::{
+        MartyAddress, MartyBreakpointKind, MartyProbeExt, StepUnit, entry_list, refused_class,
+    };
+
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut stock = boot_with_enhancements(Enhancements::STOCK);
+        assert_eq!(stock.options().value(SPRITE_LIMIT_OFF_KEY), Some("off"));
+        assert_eq!(stock.options().value(CD_SPEED_KEY), Some("1x"));
+        assert_eq!(stock.options().value(CPU_CLOCK_KEY), Some("1x"));
+        let report = stock.integrity();
+        assert!(report.enhancements.is_empty());
+        let entries = entry_list(stock.options().schema(), &report);
+        assert_eq!(refused_class(claim, &entries), None);
+        assert_eq!(stock.enter_integrity_claim(claim), Ok(()));
+        assert_eq!(stock.active_integrity_claim(), Some(claim));
+        assert!(stock.integrity_mode());
+        assert_eq!(
+            stock.marty_add_breakpoint(MartyAddress::Physical(0), MartyBreakpointKind::Execute, 1),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(
+            stock.step(StepUnit::Instruction {
+                master: top_host_api::MARTY_CPU
+            }),
+            Err(DebugError::Refused)
+        );
+        let saved = stock.save_bytes(StateContext::File).unwrap();
+        assert_eq!(
+            stock.load_bytes(StateContext::File, &saved),
+            Err(StateError::Refused)
+        );
+        stock.leave_integrity_claim();
+        assert_eq!(stock.active_integrity_claim(), None);
+        assert_eq!(
+            stock.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+    }
+
+    let mut mid_run = boot_with_enhancements(Enhancements::STOCK);
+    run(&mut mid_run, ExecutionPhase::Retained);
+    assert_eq!(
+        mid_run.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::IntegrityRequiresColdBoot)
+    );
+
+    let mut verified = boot_with_enhancements(Enhancements::STOCK);
+    let hold = verified.enter_verify().unwrap();
+    assert!(verified.holds_verify());
+    let input = HostEventKind::Device {
+        path: DevicePath::port(0),
+        input: DeviceInput {
+            actions: 1,
+            ..DeviceInput::default()
+        },
+    };
+    crate::verify::proof::only_the_movie_reaches(&mut verified, hold, &input, true);
+}
+
+#[test]
+fn marty_enhancements_report_machine_altering_and_refuse_integrity_claims() {
+    use top_host_api::{entry_list, refused_class};
+
+    for (enhancements, expected_reason) in [
+        (
+            Enhancements {
+                sprite_limit_off: true,
+                ..Enhancements::STOCK
+            },
+            SPRITE_LIMIT_OFF_CLAIM_REFUSAL,
+        ),
+        (
+            Enhancements {
+                cd_speed: CdSpeed::X4,
+                ..Enhancements::STOCK
+            },
+            CD_SPEED_CLAIM_REFUSAL,
+        ),
+        (
+            Enhancements {
+                cpu_clock: CpuClock::X2,
+                ..Enhancements::STOCK
+            },
+            CPU_CLOCK_CLAIM_REFUSAL,
+        ),
+    ] {
+        let mut session = boot_with_enhancements(enhancements);
+        let report = session.integrity();
+        assert_eq!(report.enhancements, [EnhancementClass::MachineAltering]);
+        let entries = entry_list(session.options().schema(), &report);
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            assert_eq!(
+                refused_class(claim, &entries),
+                Some(EnhancementClass::MachineAltering)
+            );
+            assert_eq!(
+                session.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityOption(expected_reason))
+            );
+        }
+        assert_eq!(
+            session.enter_verify().unwrap_err(),
+            DebugError::IntegrityOption(expected_reason)
+        );
+        assert!(!session.holds_verify());
+        assert_eq!(session.active_integrity_claim(), None);
+
+        let mut stock = boot_with_enhancements(Enhancements::STOCK);
+        let enhanced_file = session.save_bytes(StateContext::File).unwrap();
+        let before = stock.state_hash().unwrap();
+        assert_eq!(
+            stock.load_bytes(StateContext::File, &enhanced_file),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(stock.state_hash().unwrap(), before);
+    }
 }

@@ -30,6 +30,14 @@ const ENTRY: u64 = 2193 * CPU / 2;
 /// Part of the time of an entry before its first pixel. The rest is spread over
 /// the pixels. `single-source (Geartowns)`, U-4747.
 const LEAD: u64 = 214 * CPU / 2;
+/// Faster per-entry timings used when the opt-in sprite limit off enhancement
+/// is active: 1/8 of stock entry time so all 1024 entries complete within one
+/// field (~8.83 ms < 16.68 ms) while keeping the busy flag observable.
+const ENTRY_FAST: u64 = ENTRY / 8;
+const LEAD_FAST: u64 = LEAD / 8;
+const _: () = assert!(
+    ENTRY_FAST * 8 == ENTRY && LEAD_FAST * 8 == LEAD && CLEAR + ENTRIES as u64 * ENTRY_FAST < FIELD
+);
 /// How long a bus cycle of the processor holds the engine back: 75/256 of a
 /// clock for a read and 169/256 for a write, to the nearest tick. The numbers
 /// are fitted to measured loads, `single-source (Geartowns)`.
@@ -152,12 +160,19 @@ impl Sprites {
     /// Inspect the current transfer without fetching the entry again.
     #[must_use]
     pub fn transfer(&self) -> Option<Transfer> {
+        self.transfer_with_limit(false)
+    }
+
+    /// Inspect the current transfer using the active sprite-limit policy.
+    #[must_use]
+    pub fn transfer_with_limit(&self, sprite_limit_off: bool) -> Option<Transfer> {
+        let entry_time = entry_time(sprite_limit_off);
         self.busy.then(|| Transfer {
             first: self.start,
             elapsed: self.elapsed,
             held: self.held,
             entry: self.entry.map(|entry| {
-                let index = self.start + ((self.elapsed - CLEAR) / ENTRY) as u16;
+                let index = self.start + ((self.elapsed - CLEAR) / entry_time) as u16;
                 (index, entry.words())
             }),
         })
@@ -245,6 +260,20 @@ impl Sprites {
     /// which holds back a transfer in progress. The cycles in the low windows of
     /// the first megabyte have no such effect, U-4749.
     pub fn processor_cycle(&mut self, region: Region, write: bool) {
+        self.processor_cycle_with_limit(region, write, false);
+    }
+
+    /// Like [`Self::processor_cycle`], skipping contention delays when the
+    /// opt-in `sprite_limit_off` enhancement is enabled.
+    pub fn processor_cycle_with_limit(
+        &mut self,
+        region: Region,
+        write: bool,
+        sprite_limit_off: bool,
+    ) {
+        if sprite_limit_off {
+            return;
+        }
         let shared = matches!(
             region,
             Region::VramTwoLayers | Region::VramOneLayer | Region::SpriteRam
@@ -266,16 +295,31 @@ impl Sprites {
         vram: &mut MemBlock,
         fetch: impl Fn(u64) -> Option<Fetch>,
     ) {
+        self.advance_with_limit(now, ram, vram, false, fetch);
+    }
+
+    /// Like [`Self::advance`], applying the opt-in `sprite_limit_off`
+    /// enhancement when `true`.
+    pub fn advance_with_limit(
+        &mut self,
+        now: u64,
+        ram: &[u8],
+        vram: &mut MemBlock,
+        sprite_limit_off: bool,
+        fetch: impl Fn(u64) -> Option<Fetch>,
+    ) {
         while self.now < now {
             let field = next_field(self.now);
             let mut until = field.map_or(now, |field| field.min(now));
             if self.busy {
-                let line = fetch(self.now).filter(|line| line.time <= until);
+                let line = (!sprite_limit_off)
+                    .then(|| fetch(self.now).filter(|line| line.time <= until))
+                    .flatten();
                 if let Some(line) = line {
                     debug_assert!(line.time > self.now, "a line that ended before");
                     until = line.time;
                 }
-                self.run(until - self.now, ram, vram);
+                self.run(until - self.now, ram, vram, sprite_limit_off);
                 // The layers hold back what is left of the transfer.
                 if let (Some(line), true) = (line, self.busy) {
                     self.held = self.held.saturating_add(fetch_delay(line));
@@ -293,7 +337,7 @@ impl Sprites {
     }
 
     /// Give `time` to the transfer in progress.
-    fn run(&mut self, time: u64, ram: &[u8], vram: &mut MemBlock) {
+    fn run(&mut self, time: u64, ram: &[u8], vram: &mut MemBlock, sprite_limit_off: bool) {
         let held = self.held.min(time);
         self.held -= held;
         let before = self.elapsed;
@@ -301,8 +345,14 @@ impl Sprites {
         if before < CLEAR {
             self.clear(copies(before), copies(self.elapsed), vram);
         }
-        let end = duration(self.start);
-        self.draw(before.max(CLEAR), self.elapsed.min(end), ram, vram);
+        let end = duration_for(self.start, sprite_limit_off);
+        self.draw(
+            before.max(CLEAR),
+            self.elapsed.min(end),
+            ram,
+            vram,
+            sprite_limit_off,
+        );
         if self.elapsed >= end {
             self.busy = false;
             self.elapsed = 0;
@@ -310,18 +360,31 @@ impl Sprites {
     }
 
     /// Draw what falls between two times of the transfer.
-    fn draw(&mut self, mut from: u64, to: u64, ram: &[u8], vram: &mut MemBlock) {
+    fn draw(
+        &mut self,
+        mut from: u64,
+        to: u64,
+        ram: &[u8],
+        vram: &mut MemBlock,
+        sprite_limit_off: bool,
+    ) {
         let base = HALVES + usize::from(self.work) * HALF;
+        let entry_time = entry_time(sprite_limit_off);
         while from < to {
-            let (index, since) = ((from - CLEAR) / ENTRY, (from - CLEAR) % ENTRY);
+            let (index, since) = ((from - CLEAR) / entry_time, (from - CLEAR) % entry_time);
             let until = to - (from - since);
             // An entry whose time runs was read when it began.
             let entry = self
                 .entry
                 .unwrap_or_else(|| Entry::read(ram, self.start + index as u16, self.offsets));
-            entry.draw(pixels(since)..pixels(until), ram, base, vram);
-            self.entry = (until < ENTRY).then_some(entry);
-            from += until.min(ENTRY) - since;
+            entry.draw(
+                pixels_for(since, sprite_limit_off)..pixels_for(until, sprite_limit_off),
+                ram,
+                base,
+                vram,
+            );
+            self.entry = (until < entry_time).then_some(entry);
+            from += until.min(entry_time) - since;
         }
     }
 
@@ -351,13 +414,23 @@ impl Sprites {
     /// # Errors
     /// No sequence of accesses leads to the state.
     pub fn validate(&self, now: u64) -> Result<(), StateError> {
+        self.validate_with_limit(now, false)
+    }
+
+    /// Like [`Self::validate`], using the active `sprite_limit_off` policy.
+    ///
+    /// # Errors
+    /// No sequence of accesses leads to the state.
+    pub fn validate_with_limit(&self, now: u64, sprite_limit_off: bool) -> Result<(), StateError> {
+        let entry_time = entry_time(sprite_limit_off);
         let transfer = if self.busy {
             // It began at the start of a field, and may have lost time since.
-            self.elapsed < duration(self.start)
+            self.elapsed < duration_for(self.start, sprite_limit_off)
                 && self
                     .now
                     .checked_sub(self.elapsed)
                     .is_some_and(|start| start >= FIELD)
+                && (!sprite_limit_off || self.held == 0)
         } else {
             self.elapsed == 0 && self.held == 0
         };
@@ -370,7 +443,8 @@ impl Sprites {
             && (!self.work || self.now >= FIELD)
             && self.offsets.iter().all(|&offset| offset <= COORDINATE)
             && self.entry.is_none_or(Entry::valid)
-            && self.entry.is_some() == (self.elapsed > CLEAR && (self.elapsed - CLEAR) % ENTRY != 0)
+            && self.entry.is_some()
+                == (self.elapsed > CLEAR && (self.elapsed - CLEAR) % entry_time != 0)
             && transfer
         {
             Ok(())
@@ -391,15 +465,33 @@ fn copies(elapsed: u64) -> usize {
     (elapsed.min(CLEAR) * PIECES / CLEAR).min(PIECES - 1) as usize
 }
 
+/// Entry time under the active sprite-limit policy.
+const fn entry_time(sprite_limit_off: bool) -> u64 {
+    if sprite_limit_off { ENTRY_FAST } else { ENTRY }
+}
+
+/// Lead time before an entry's first pixel under the active sprite-limit policy.
+const fn lead_time(sprite_limit_off: bool) -> u64 {
+    if sprite_limit_off { LEAD_FAST } else { LEAD }
+}
+
 /// Pixels of an entry that are drawn `elapsed` ticks after its start.
-fn pixels(elapsed: u64) -> u16 {
-    let drawn = elapsed.saturating_sub(LEAD) * u64::from(PIXELS) / (ENTRY - LEAD);
+fn pixels_for(elapsed: u64, sprite_limit_off: bool) -> u16 {
+    let lead = lead_time(sprite_limit_off);
+    let entry = entry_time(sprite_limit_off);
+    let drawn = elapsed.saturating_sub(lead) * u64::from(PIXELS) / (entry - lead);
     drawn.min(u64::from(PIXELS)) as u16
 }
 
-/// Time of a transfer from entry `first` to the last one.
+/// Time of a stock transfer from entry `first` to the last one.
+#[cfg(test)]
 const fn duration(first: u16) -> u64 {
-    CLEAR + (ENTRIES - first) as u64 * ENTRY
+    duration_for(first, false)
+}
+
+/// Time of a transfer from entry `first` to the last one.
+const fn duration_for(first: u16, sprite_limit_off: bool) -> u64 {
+    CLEAR + (ENTRIES - first) as u64 * entry_time(sprite_limit_off)
 }
 
 #[cfg(test)]

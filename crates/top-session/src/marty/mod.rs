@@ -11,13 +11,16 @@ use core::num::NonZeroU64;
 
 use top_core::{
     Play, Slot, System, av,
-    marty::{Launch, Machine, Marty, MartyDebugRun, MartyExt, Model, RamSize},
+    marty::{
+        CdSpeed, CpuClock, Enhancements, Launch, Machine, Marty, MartyDebugRun, MartyExt, Model,
+        RamSize,
+    },
 };
 use top_host_api::{
-    AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase, FrameOutputs,
-    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
-    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch,
-    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    AvInfo, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError, ExecutionPhase,
+    FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue,
+    PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
     StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
     clock::ClockSource,
 };
@@ -25,7 +28,7 @@ use top_state::file::{self, Directory};
 use top_time::MartyTimebase as Grid;
 
 use crate::{
-    FrameDigests, Pcm,
+    FrameDigests, IntegrityClaim, IntegrityGate, Pcm, VerifyGate, VerifyHold,
     save_set::SaveSet,
     state::{file_error, positional_error},
     system::{SAMPLE_RATE, cd_outcome, stopped},
@@ -93,6 +96,7 @@ pub struct MartySession {
     date_writes: Option<u64>,
     detached_clock: Option<ConfirmedClock>,
     debugger: debug::MartyDebugger,
+    gate: IntegrityGate,
     info: CoreInfo,
 }
 
@@ -126,6 +130,7 @@ impl MartySession {
             date_writes: Some(system.machine().clock().date_writes()),
             detached_clock: None,
             debugger: debug::MartyDebugger::new(),
+            gate: IntegrityGate::default(),
             saves,
             system,
             instance,
@@ -166,6 +171,41 @@ impl MartySession {
     #[must_use]
     pub const fn system(&self) -> &System<Marty> {
         &self.system
+    }
+
+    /// Active integrity claim, if any (`Hardcore`, `Ranked`, or `Verify`).
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
+        self.gate.active_claim()
+    }
+
+    /// Whether any ADR-0005 integrity claim is currently held.
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.gate.active_claim().is_some()
+    }
+
+    /// Admit an ADR-0005 integrity claim (`Hardcore`, `Ranked`, or `Verify`) at
+    /// an untouched stock cold boot.
+    ///
+    /// # Errors
+    /// Refuses active machine-altering enhancements (`sprite_limit_off`, faster
+    /// CD, higher processor clock), non-cold cuts, or a previously tainted
+    /// session.
+    pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if let Some(reason) = claim_refusal_reason(self.system.machine().enhancements()) {
+            return Err(DebugError::IntegrityOption(reason));
+        }
+        self.gate.check_entry(self.cut().edge)?;
+        crate::execution::check_session(self, claim)?;
+        self.debugger.clear_all();
+        self.gate.enter(claim);
+        Ok(())
+    }
+
+    /// End the active integrity claim and prevent re-entry on this timeline.
+    pub fn leave_integrity_claim(&mut self) {
+        self.gate.leave();
     }
 
     /// Digests of the last field, if it was complete.
@@ -280,34 +320,85 @@ impl MartySession {
     /// is left alone if the state is refused.
     ///
     /// # Errors
-    /// Refuses foreign or damaged states and unsupported contexts.
-    /// A floppy mismatch names the required image on port 2, after the pads.
+    /// Refuses foreign or damaged states, active integrity claims, and
+    /// unsupported contexts. A floppy mismatch names the required image on port
+    /// 2, after the pads.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         check_context(context)?;
+        if self.gate.active_claim().is_some() {
+            return Err(StateError::Refused);
+        }
         let mut scratch = self.system.state_scratch();
         let (_, chunks) = self
             .system
             .marty_file_requirements(&mut scratch)
             .map_err(file_error)?;
         let mut directory = Directory::try_new(chunks).map_err(file_error)?;
-        if let Err(error) = self
+        let report = match self
             .system
             .marty_load_file(bytes, &mut scratch, &mut directory)
         {
-            if error
-                == file::Error::Scalar(top_state::StateError::IncompatibleOption(
-                    top_core::marty::state::OTHER_FLOPPY,
-                ))
-            {
-                return Err(StateError::OtherUnit {
-                    at: top_host_api::DevicePath::port(2),
-                    unit: scratch.scalars().floppy_tag(),
-                });
+            Ok(report) => report,
+            Err(error) => {
+                if error
+                    == file::Error::Scalar(top_state::StateError::IncompatibleOption(
+                        top_core::marty::state::OTHER_FLOPPY,
+                    ))
+                {
+                    return Err(StateError::OtherUnit {
+                        at: top_host_api::DevicePath::port(2),
+                        unit: scratch.scalars().floppy_tag(),
+                    });
+                }
+                return Err(file_error(error));
             }
-            return Err(file_error(error));
-        }
+        };
+        self.gate.record_load_report(report);
         self.after_restore();
         self.saves_restored(context);
+        Ok(())
+    }
+
+    fn apply_event(&mut self, event: &HostEvent) -> Result<(), EventError> {
+        match &event.kind {
+            HostEventKind::Device { path, input } => self.device_event(event.at, *path, input),
+            HostEventKind::Reset(kind) => {
+                top_host_api::controls::admit_path(
+                    self.cut(),
+                    event.at,
+                    top_host_api::DevicePath::CONSOLE,
+                )?;
+                self.power_cycle_reset(*kind)
+            }
+            _ => Err(EventError::Unsupported),
+        }
+    }
+
+    fn power_cycle_reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        if kind == ResetKind::Soft {
+            return Err(EventError::Unsupported);
+        }
+        let launch = self
+            .system
+            .machine()
+            .power_cycle()
+            .map_err(|_| EventError::Refused)?;
+        let next = Marty::power_on(launch, self.instance).map_err(|_| EventError::Refused)?;
+        if self.cut().edge > 0 {
+            self.gate.invalidate_cold_boot();
+        }
+        // The machine restarts at tick zero with a fresh write counter. The
+        // battery kept running, so retain the elapsed ticks and stamp base.
+        self.clock_offset = self.clock_offset.saturating_add(self.cut().edge);
+        if self.date_writes == Some(self.system.machine().clock().date_writes()) {
+            self.date_writes = Some(next.machine().clock().date_writes());
+        } else {
+            self.date_writes = None;
+        }
+        self.system = next;
+        self.floppy_revision = None;
+        *self.recovery = self.system.slot();
+        self.after_restore();
         Ok(())
     }
 
@@ -377,18 +468,8 @@ impl CoreSession for MartySession {
 
     /// Input acts at the cut; the machine takes no later timestamp.
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
-        match event.kind {
-            HostEventKind::Device { path, input } => self.device_event(event.at, path, &input),
-            HostEventKind::Reset(kind) => {
-                top_host_api::controls::admit_path(
-                    self.cut(),
-                    event.at,
-                    top_host_api::DevicePath::CONSOLE,
-                )?;
-                self.reset(kind)
-            }
-            _ => Err(EventError::Unsupported),
-        }
+        crate::verify::check_live(self.gate.active_claim())?;
+        self.apply_event(&event)
     }
 
     fn run_frame<'frame>(
@@ -436,32 +517,39 @@ impl CoreSession for MartySession {
     fn release_state(&mut self, _: StateToken) {}
 
     fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
-        if kind == ResetKind::Soft {
-            return Err(EventError::Unsupported);
-        }
-        let launch = self
-            .system
-            .machine()
-            .power_cycle()
-            .map_err(|_| EventError::Refused)?;
-        let next = Marty::power_on(launch, self.instance).map_err(|_| EventError::Refused)?;
-        // The machine restarts at tick zero with a fresh write counter. The
-        // battery kept running, so retain the elapsed ticks and stamp base.
-        self.clock_offset = self.clock_offset.saturating_add(self.cut().edge);
-        if self.date_writes == Some(self.system.machine().clock().date_writes()) {
-            self.date_writes = Some(next.machine().clock().date_writes());
-        } else {
-            self.date_writes = None;
-        }
-        self.system = next;
-        self.floppy_revision = None;
-        *self.recovery = self.system.slot();
-        self.after_restore();
-        Ok(())
+        crate::verify::check_live(self.gate.active_claim())?;
+        self.power_cycle_reset(kind)
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport::default()
+        let machine = self.system.machine();
+        let ram = RAM_SIZES
+            .into_iter()
+            .find_map(|(name, size)| (size == machine.memory().ram_size()).then_some(name))
+            .unwrap_or(RAM_SIZES[0].0);
+        let enhancements = machine.enhancements();
+        let mut report = IntegrityReport {
+            options: vec![
+                (RAM_KEY.into(), ram.into()),
+                (MODEL_KEY.into(), machine.model().id().into()),
+                (
+                    SPRITE_LIMIT_OFF_KEY.into(),
+                    if enhancements.sprite_limit_off {
+                        "on"
+                    } else {
+                        "off"
+                    }
+                    .into(),
+                ),
+                (CD_SPEED_KEY.into(), enhancements.cd_speed.key().into()),
+                (CPU_CLOCK_KEY.into(), enhancements.cpu_clock.key().into()),
+            ],
+            ..IntegrityReport::default()
+        };
+        if !enhancements.is_stock() {
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        report
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
@@ -473,10 +561,66 @@ impl CoreSession for MartySession {
     }
 }
 
+impl VerifyGate for MartySession {
+    fn enter_verify(&mut self) -> Result<VerifyHold, DebugError> {
+        crate::verify::check_vacant(self.gate.active_claim())?;
+        self.enter_integrity_claim(IntegrityClaim::Verify)?;
+        Ok(VerifyHold::mint())
+    }
+
+    fn feed_verified(&mut self, _hold: &VerifyHold, event: HostEvent) -> Result<(), EventError> {
+        crate::verify::check_fed(self.gate.active_claim())?;
+        if let HostEventKind::PortDevice { port, device } = event.kind {
+            return self
+                .apply_port_device(port, device)
+                .map_err(crate::verify::port_error);
+        }
+        self.apply_event(&event)
+    }
+
+    fn leave_verify(&mut self, _hold: VerifyHold) {
+        self.leave_integrity_claim();
+    }
+
+    fn holds_verify(&self) -> bool {
+        self.active_integrity_claim() == Some(IntegrityClaim::Verify)
+    }
+}
+
 /// Total main memory, including the 2 MiB on the board.
 pub const RAM_KEY: &str = "marty.ram";
 /// Selects the board, firmware set and console storage at launch.
 pub const MODEL_KEY: &str = "marty.model";
+/// Opt-in enhancement lifting sprite-RAM-time limits and contention.
+pub const SPRITE_LIMIT_OFF_KEY: &str = "marty.sprite_limit_off";
+/// Opt-in enhancement multiplying CD-ROM seek and data-read speed.
+pub const CD_SPEED_KEY: &str = "marty.cd_speed";
+/// Opt-in enhancement multiplying the 80386SX processor clock.
+pub const CPU_CLOCK_KEY: &str = "marty.cpu_clock";
+
+/// Explicit claim refusal reason when sprite limit off is enabled.
+pub const SPRITE_LIMIT_OFF_CLAIM_REFUSAL: &str = "Sprite limit off is a machine-altering enhancement and is refused under Hardcore, Ranked, and Verify.";
+/// Explicit claim refusal reason when faster CD is enabled.
+pub const CD_SPEED_CLAIM_REFUSAL: &str = "Faster CD is a machine-altering enhancement and is refused under Hardcore, Ranked, and Verify.";
+/// Explicit claim refusal reason when a higher processor clock is enabled.
+pub const CPU_CLOCK_CLAIM_REFUSAL: &str = "Higher processor clock is a machine-altering enhancement and is refused under Hardcore, Ranked, and Verify.";
+
+/// Returns the first disqualifying claim refusal reason for `enhancements`, or
+/// `None` when every enhancement is at its stock hardware default.
+#[must_use]
+pub const fn claim_refusal_reason(enhancements: Enhancements) -> Option<&'static str> {
+    if enhancements.sprite_limit_off {
+        return Some(SPRITE_LIMIT_OFF_CLAIM_REFUSAL);
+    }
+    if !enhancements.cd_speed.is_stock() {
+        return Some(CD_SPEED_CLAIM_REFUSAL);
+    }
+    if !enhancements.cpu_clock.is_stock() {
+        return Some(CPU_CLOCK_CLAIM_REFUSAL);
+    }
+    None
+}
+
 pub const MODELS: [Model; 2] = [Model::Console, Model::Car];
 
 const fn model_name(model: Model) -> &'static str {
@@ -526,6 +670,57 @@ pub fn option_schema() -> Vec<OptionDef> {
             takes_effect_on_load: true,
             enhancement: Some(EnhancementClass::Configuration),
         },
+        OptionDef {
+            key: SPRITE_LIMIT_OFF_KEY.into(),
+            label: "Sprite limit off".into(),
+            description: "Lifts the sprite-RAM-time sprite limit and contention delays so all 1024 entries complete in one field. Hardcore, Ranked, and Verify require Off.".into(),
+            category: None,
+            values: vec![
+                OptionValue {
+                    key: "off".into(),
+                    label: "Off (Stock)".into(),
+                },
+                OptionValue {
+                    key: "on".into(),
+                    label: "On".into(),
+                },
+            ],
+            default: "off".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::MachineAltering),
+        },
+        OptionDef {
+            key: CD_SPEED_KEY.into(),
+            label: "CD speed".into(),
+            description: "Accelerates CD-ROM seek and data-sector timing while keeping CD-DA playback at stock 1×. Hardcore, Ranked, and Verify require 1×.".into(),
+            category: None,
+            values: CdSpeed::ALL
+                .into_iter()
+                .map(|speed| OptionValue {
+                    key: speed.key().into(),
+                    label: speed.label().into(),
+                })
+                .collect(),
+            default: CdSpeed::X1.key().into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::MachineAltering),
+        },
+        OptionDef {
+            key: CPU_CLOCK_KEY.into(),
+            label: "Processor clock".into(),
+            description: "Scales the 80386SX processor clock while keeping video, audio, timers, and drives stock. Hardcore, Ranked, and Verify require 1×.".into(),
+            category: None,
+            values: CpuClock::ALL
+                .into_iter()
+                .map(|clock| OptionValue {
+                    key: clock.key().into(),
+                    label: clock.label().into(),
+                })
+                .collect(),
+            default: CpuClock::X1.key().into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::MachineAltering),
+        },
     ]
 }
 
@@ -539,16 +734,24 @@ impl OptionSet for MartySession {
     }
 
     fn value(&self, key: &str) -> Option<&str> {
-        if key == MODEL_KEY {
-            return Some(self.system.machine().model().id());
+        let machine = self.system.machine();
+        match key {
+            MODEL_KEY => Some(machine.model().id()),
+            RAM_KEY => {
+                let fitted = machine.memory().ram_size();
+                RAM_SIZES
+                    .into_iter()
+                    .find_map(|(name, ram)| (ram == fitted).then_some(name))
+            }
+            SPRITE_LIMIT_OFF_KEY => Some(if machine.enhancements().sprite_limit_off {
+                "on"
+            } else {
+                "off"
+            }),
+            CD_SPEED_KEY => Some(machine.enhancements().cd_speed.key()),
+            CPU_CLOCK_KEY => Some(machine.enhancements().cpu_clock.key()),
+            _ => None,
         }
-        if key != RAM_KEY {
-            return None;
-        }
-        let fitted = self.system.machine().memory().ram_size();
-        RAM_SIZES
-            .into_iter()
-            .find_map(|(name, ram)| (ram == fitted).then_some(name))
     }
 }
 
