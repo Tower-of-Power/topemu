@@ -19,7 +19,7 @@
 //!
 //! The crate works on bytes. The machine moves the disc image, calls
 //! [`Cdic::tick`] 75 times a second, passes the requested sector to
-//! [`Cdic::deliver`], and copies memory for a DMA start. When an
+//! [`Cdic::deliver`], and services DMA requests one operand at a time. When an
 //! [`AudioSector`] starts to play, [`Cdic::decode`] returns its samples; the
 //! attenuator, de-emphasis and rate conversion come after the chip.
 //!
@@ -44,9 +44,9 @@
 //! | `0x3C80` | DSEL | — | not described, plain memory here |
 //! | `0x3FF4` | ABUF | `0000` | bit 15: an audio buffer was started |
 //! | `0x3FF6` | XBUF | `0000` | bit 15: a sector arrived |
-//! | `0x3FF8` | DMACTL | — | write starts a DMA copy at chip address bits 13–1 |
+//! | `0x3FF8` | DMACTL | — | write requests DMA at chip address bits 13–1, reads zero |
 //! | `0x3FFA` | AUDCTL | `0000` | bit 13 play, bit 11 playing, bit 0 finished |
-//! | `0x3FFC` | IVEC | `000F` | low byte: interrupt vector |
+//! | `0x3FFC` | IVEC | `000F` | low byte supplies the acknowledge vector, ordinary reads return zero |
 //! | `0x3FFE` | DBUF | `0000` | bit 15 run command, bit 14 reading, bits 2 and 0 last buffer |
 //!
 //! Command codes \[3]:
@@ -125,13 +125,20 @@
 //! 11. **AUDCTL status.** Reading clears bit 0. Bit 11 reads as 1 while a
 //!     map plays. A write with bit 13 clear and bit 11 set asks for status:
 //!     bit 0 is set if nothing is playing.
-//! 12. **Interrupt.** The output is active while ABUF or XBUF has bit 15
-//!     set. Reading either register clears its bit. The acknowledge cycle
-//!     returns the low byte of IVEC.
-//! 13. **DMA.** Only the start address is modelled. The reference copies the
-//!     whole block at once with the count and direction of the processor's
-//!     DMA channel; the real handshake and the processor stall are unknown
-//!     ([U-4642]).
+//! 12. **Interrupt.** A map turnover sets ABUF bit 15, including the turn
+//!     onto the end marker. A stored sector sets XBUF bit 15. Either flag
+//!     holds the line. A word or byte read clears only the addressed flag,
+//!     after sampling the word. Interrupt acknowledge takes the current
+//!     low byte of IVEC without consuming either flag. An ordinary IVEC
+//!     read returns zero \[3] (single source). Here a software write to
+//!     either flag also drives the line immediately (choice, [U-4641]).
+//! 13. **DMA.** A DMACTL write supplies an even address in chip RAM. The
+//!     processor's first DMA channel supplies the direction, count and
+//!     memory address \[3] (single source). The device side accesses RAM
+//!     even under the register window, so passing ABUF or XBUF does not
+//!     service an interrupt. The machine holds the request and wraps the
+//!     byte address at 16 KiB (choice, [U-4642]). The reference moves
+//!     words in one block and gives no handshake or stall timing.
 //! 14. **Decoder.** The arithmetic is that of `top-xa-adpcm`, with ranges
 //!     13–15 treated as 12. The two predictors are cleared when a map starts
 //!     and kept from one direct sector to the next.
@@ -165,7 +172,9 @@
 //!   In particular, `cdicdic.cpp:680-706` (sector edges), `:819-837`
 //!   (playback), `:1018-1051` (buffer split, packs and completion),
 //!   `:1131-1168` (live CMD and masks), `:1240-1256` (DBUF), `:1274-1328`
-//!   (command effects), `:1464-1465` (timer phase).
+//!   (command effects), `:1464-1465` (timer phase). For interrupts and
+//!   DMA, `cdicdic.cpp:530-568`, `:1045-1047`, `:1087-1122`, `:1170-1202`,
+//!   `:1235-1238`, `:1449`, `:1491-1494`.
 //!
 //! [U-4640]: ../../../docs/unknowns/U-4640-cdi-cdic-register-bits.md
 //! [U-4641]: ../../../docs/unknowns/U-4641-cdi-cdic-interrupt.md
@@ -184,8 +193,11 @@ use top_xa_adpcm::{
     Coding, GROUP_BYTES, Predictor, ReservedRange, SAMPLES_PER_UNIT, SOUND_GROUPS, decode_unit,
 };
 
+/// Implemented byte address bits in chip RAM, including the DMA cursor.
+pub const ADDRESS_MASK: u16 = 0x3fff;
+const WORD_MASK: u16 = ADDRESS_MASK & !1;
 /// Bytes of the chip's address range.
-pub const SIZE: usize = 0x4000;
+pub const SIZE: usize = ADDRESS_MASK as usize + 1;
 
 /// Bytes of one data or ADPCM buffer.
 pub const BUFFER_BYTES: usize = 0x0a00;
@@ -237,7 +249,7 @@ pub enum Region {
 /// offset wraps at the chip's range.
 #[must_use]
 pub const fn decode(offset: u16) -> Region {
-    let offset = offset & 0x3ffe;
+    let offset = offset & WORD_MASK;
     match offset {
         0x0000..=0x09ff => Region::DataBuffer(0),
         0x0a00..=0x13ff => Region::DataBuffer(1),
@@ -671,14 +683,14 @@ impl Cdic {
     /// is ignored and the address wraps at the chip's range.
     #[must_use]
     pub fn memory_word(&self, address: u16) -> u16 {
-        let index = usize::from(address & 0x3ffe);
+        let index = usize::from(address & WORD_MASK);
         let bytes = self.memory.bytes();
         u16::from_be_bytes([bytes[index], bytes[index + 1]])
     }
 
     /// Stores a word of chip memory, for DMA.
     pub fn set_memory_word(&mut self, address: u16, value: u16) {
-        let stored = self.memory.set16(usize::from(address & 0x3ffe), value);
+        let stored = self.memory.set16(usize::from(address & WORD_MASK), value);
         debug_assert!(stored);
     }
 
@@ -700,13 +712,12 @@ impl Cdic {
             Register::DataSelect => self.memory_word(offset),
             Register::AudioBuffer => state.audio_buffer,
             Register::ExtraBuffer => state.extra_buffer,
-            Register::DmaControl => 0,
+            Register::DmaControl | Register::InterruptVector => 0,
             Register::AudioControl => {
                 let playing = state.map_playing && state.map_address != NO_MAP;
                 let status = if playing { AUDCTL_PLAYING } else { 0 };
                 (state.audio_control & !AUDCTL_PLAYING) | status
             }
-            Register::InterruptVector => state.vector,
             Register::DataBuffer => state.data_buffer,
         }
     }
@@ -757,7 +768,7 @@ impl Cdic {
             Register::DataSelect => {}
             Register::AudioBuffer => state.audio_buffer = merge(state.audio_buffer, value, lanes),
             Register::ExtraBuffer => state.extra_buffer = merge(state.extra_buffer, value, lanes),
-            Register::DmaControl => return Some(value & 0x3ffe),
+            Register::DmaControl => return Some(value & WORD_MASK),
             Register::AudioControl => {
                 state.audio_control = merge(state.audio_control, value, lanes);
                 state.write_audio_control();

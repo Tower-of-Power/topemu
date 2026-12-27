@@ -32,13 +32,19 @@
 //!    §4 (`choice`), whose DMA and processor cycles are the ones that start
 //!    on the tick: a cycle that ends is a cause, and a cause comes before
 //!    the request it raises.
-//! 2. **DMA.** A write to the CDIC's DMACTL makes it ask for DMA channel 1
-//!    until the transfer count runs out. Each word is one bus cycle, between
-//!    two cycles of the processor and before it; a channel that steals cycles
-//!    lets the processor have every other one. The two halves of an
-//!    indivisible cycle are not parted. The reference copies the block at
-//!    once inside the write and leaves the channel's count and status alone
-//!    \[1] (U-4642). Priorities: `official` \[2] §8.3.
+//! 2. **DMA.** The CDIC's DMACTL selects an even byte in its RAM and
+//!    requests channel 1 \[1] (single source). The request may precede
+//!    channel start. It lasts until count exhaustion, abort, memory bus
+//!    error or reset. Each acknowledged byte or word takes one memory
+//!    cycle and advances both counters. A new DMACTL write replaces the
+//!    device address for the next operand, even when the write itself
+//!    came from DMA. These are board choices (U-4642). The reference
+//!    moves the block at once, leaving the count and status alone.
+//!    Burst takes priority over the processor. Cycle steal offers it a
+//!    turn after each operand. Neither splits an indivisible cycle.
+//!    Completion requests the programmed interrupt until software clears
+//!    the complete bit, independently of CDIC IN4. Channel priority and
+//!    termination are `official` \[2] §8.3–8.5.
 //! 3. **Bus error.** An address that nobody answers ends after one line if
 //!    the MCD212's timer is enabled, and never ends if it is not. `official`
 //!    \[3] §3.7.
@@ -69,8 +75,10 @@
 //!    is connected to it or to the I²C bus.
 //! 8. **Reset.** The SLAVE's reset message resets every device and holds
 //!    the processor for [`board::RESET_CLOCKS`]. DRAM and battery RAM keep
-//!    their contents. A cycle that has the bus still takes effect, and its
-//!    result is dropped (ADR-0007 §5). The `RESET` instruction reaches only the devices on
+//!    their contents. A granted processor cycle still takes effect and its
+//!    result is dropped (ADR-0007 §5). DMA stops immediately. A processor
+//!    request waiting for DMA stays posted until the reset sample.
+//!    The `RESET` instruction reaches only the devices on
 //!    the processor's chip. The length is a `choice`; the reach follows the
 //!    reference \[1] except for the DRAM, which it clears (U-4676).
 //! 9. **Lazy devices.** The raster, the serial devices and the SLAVE are
@@ -224,7 +232,7 @@
 //!   `src/mame/philips/cdislavehle.cpp:38-46`, `245-306`, `498-528`. Behaviour read;
 //!   no code taken.
 //! - \[2] Philips Semiconductors, *SCC68070 Product specification*, April
-//!   1993, §5.6, §7, §8.3, §9.
+//!   1993, §5.6, §7, §8.3–8.5, §9.
 //! - \[3] Motorola, *MCD212 Video Decoder and System Controller*, MCD212/D
 //!   rev 0, 1995, §3.6, §3.7, §4.2, §5.2.
 //! - \[4] *CD-i Full Functional Specification* (Green Book), chapter II.
@@ -263,9 +271,9 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 8 samples CMD at sector completion and routes CD-DA packs to
-/// the selected payload bank (CDIC quirks 7 and 15).
-pub const BEHAVIOUR_EPOCH: u16 = 8;
+/// Epoch 9 distinguishes IVEC reads from acknowledge and retires CDIC
+/// DMA requests on channel termination or replacement (note 2).
+pub const BEHAVIOUR_EPOCH: u16 = 9;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";

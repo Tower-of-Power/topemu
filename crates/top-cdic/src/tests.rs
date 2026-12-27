@@ -132,8 +132,7 @@ fn reset_values() {
     assert_eq!(chip.peek(CHAN), 0xffff);
     assert_eq!(chip.peek(CHAN + 2), 0xffff);
     assert_eq!(chip.peek(ACHAN), 0xffff);
-    assert_eq!(chip.peek(IVEC), 0x000f);
-    for offset in [CMD, TIME, FILE, ABUF, XBUF, AUDCTL, DBUF] {
+    for offset in [CMD, TIME, FILE, ABUF, XBUF, AUDCTL, IVEC, DBUF] {
         assert_eq!(chip.peek(offset), 0, "{offset:04X}");
     }
     assert_eq!(chip.vector(), 0x0f);
@@ -156,6 +155,58 @@ fn memory_and_registers_keep_what_is_written() {
     assert_eq!((chip.read(CHAN), chip.read(CHAN + 2)), (0x8000, 0xffff));
     put(&mut chip, IVEC, 0x0180);
     assert_eq!(chip.vector(), 0x80);
+}
+
+#[test]
+fn only_acknowledge_supplies_the_live_vector() {
+    // Single source, quirk 12. Both bytes can be written while IN4 is high.
+    let mut chip = reading();
+    deliver(&mut chip, &mode_2(1, 0, DATA, 0));
+    assert_eq!(chip.vector(), 0x0f);
+    assert_eq!(chip.write(IVEC + 1, 0x0081, 0x00ff), None);
+    assert_eq!(chip.write(IVEC, 0xab00, 0xff00), None);
+    assert_eq!(chip.peek(IVEC), 0);
+    assert_eq!(chip.read(IVEC), 0);
+    assert_eq!(chip.vector(), 0x81);
+    assert_eq!(chip.peek(XBUF), FLAG);
+    assert!(chip.interrupt());
+    chip.reset();
+    assert_eq!(chip.vector(), 0x0f);
+    assert!(!chip.interrupt());
+}
+
+#[test]
+fn simultaneous_map_end_and_sector_arrival_hold_independent_flags() {
+    // Single source, quirks 9 and 12. Start a two-period map on edge
+    // five, so it reaches the end marker at the first sector on edge seven.
+    for (first, second) in [(ABUF, XBUF), (XBUF, ABUF)] {
+        let mut chip = Cdic::new();
+        put(&mut chip, ABUF, 0x1234);
+        put(&mut chip, XBUF, 0x5678);
+        run(&mut chip, command::READ_MODE_1, 0x0002_0000);
+        for _ in 0..4 {
+            assert_eq!(chip.tick().request, None);
+        }
+        put(&mut chip, ADPCM_BUFFER_0 + 10, 0x0011);
+        put(&mut chip, ADPCM_BUFFER_1 + 10, 0x00ff);
+        put(&mut chip, AUDCTL, ADPCM_BUFFER_0);
+        assert!(chip.tick().audio.is_some());
+        assert_eq!(chip.tick().audio, None);
+        assert!(!chip.interrupt());
+        assert!(chip.tick().request.is_some());
+        deliver(&mut chip, &mode_2(1, 0, DATA, 0));
+        assert_eq!(chip.read(AUDCTL) & AUDCTL_FINISHED, AUDCTL_FINISHED);
+        assert_eq!(chip.peek(ABUF), 0x9234);
+        assert_eq!(chip.peek(XBUF), 0xd678);
+        assert!(chip.interrupt());
+        assert_eq!(chip.read(first) & FLAG, FLAG);
+        assert_eq!(chip.read(first) & FLAG, 0);
+        assert!(chip.interrupt());
+        assert_eq!(chip.read(second) & FLAG, FLAG);
+        assert!(!chip.interrupt());
+        assert_eq!(chip.peek(ABUF), 0x1234);
+        assert_eq!(chip.peek(XBUF), 0x5678);
+    }
 }
 
 #[test]
