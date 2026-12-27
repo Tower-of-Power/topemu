@@ -1626,7 +1626,7 @@ fn flash_erase() {
 
 #[test]
 fn decode_tile_all_formats_and_grey_shade_conversion() {
-    let mut ram = [0u8; RAM_BYTES];
+    let mut ram: Box<[u8; RAM_BYTES]> = vec![0; RAM_BYTES].try_into().unwrap();
     // Tile 1 in 2bpp planar at 0x2010: row 0 has plane0 = 0xAA, plane1 = 0xCC.
     ram[0x2010] = 0xAA;
     ram[0x2011] = 0xCC;
