@@ -625,6 +625,75 @@ fn exported_writes_come_back() {
 }
 
 #[test]
+fn floppy_overlay_keeps_only_data_and_clock_differences_in_track_order() {
+    let mut disk = written();
+    let old = disk.cell(HEAD_2HD, 92);
+    assert!(old.missing_clock);
+    let before = disk.revision();
+    disk.write(HEAD_2HD, 92, plain(old.value));
+    assert_ne!(before, disk.revision());
+    let mut bytes = Vec::new();
+    disk.append_patch(&mut bytes);
+    assert_eq!(bytes.len(), disk.export().len());
+    let second = 1 + 5 + 5_208 + 651;
+    assert_eq!(bytes[second..][..5], [3, 1, 3, 0x68, 1]);
+    let patch = &bytes[second + 5..];
+    assert_eq!(patch[5], 0x4e ^ 1);
+    assert_eq!(patch[HIGH + 11], 1 << 4);
+    assert_eq!(patch[..HIGH + 1_302].iter().filter(|&&b| b != 0).count(), 2);
+    // The final track was erased at the wrong rate. Its header must survive.
+    assert_eq!(&patch[HIGH + 1_302..], &[80, 1, 1, 0x68, 1]);
+
+    let mut copy = drive(disk.image().unwrap().clone());
+    copy.import_patch(&bytes).unwrap();
+    assert_eq!(copy.tracks(), disk.tracks());
+    assert_eq!(copy.block().bytes(), disk.block().bytes());
+    assert_eq!(copy.export(), disk.export());
+    let mut again = Vec::new();
+    copy.append_patch(&mut again);
+    assert_eq!(again, bytes);
+    copy.import_patch(&[1]).unwrap();
+    assert!(!copy.changed());
+    assert!(copy.block().bytes().iter().all(|&b| b == 0));
+}
+
+#[test]
+fn floppy_overlay_bounds_all_tracks_and_rejects_bad_patches_atomically() {
+    let mut disk = drive(open_one(&vec![0x37; 1_474_560]));
+    for cylinder in 0..83 {
+        for side in 0..2 {
+            let head = Head {
+                cylinder,
+                side,
+                rpm: 300,
+                ..HEAD_2HD
+            };
+            disk.write(head, 12_499, plain(0x71));
+        }
+    }
+    let mut bytes = Vec::new();
+    disk.append_patch(&mut bytes);
+    assert_eq!(bytes.len(), FloppyDisk::MAX_PATCH);
+    let mut copy = drive(disk.image().unwrap().clone());
+    copy.import_patch(&bytes).unwrap();
+    assert_eq!(copy.block().bytes(), disk.block().bytes());
+    let revision = copy.revision();
+    let end = bytes.len() - 1;
+    assert!(copy.import_patch(&bytes[..end]).is_err());
+    // Bits above the last four cells in a 12,500-cell turn are padding.
+    bytes[end] |= 0x10;
+    assert!(copy.import_patch(&bytes).is_err());
+    bytes[end] &= 0x0f;
+    bytes[1] = 83;
+    assert!(copy.import_patch(&bytes).is_err());
+    bytes[1] = 1;
+    assert!(copy.import_patch(&bytes).is_err());
+    assert_eq!(copy.revision(), revision);
+    assert_eq!(copy.tracks(), disk.tracks());
+    assert_eq!(copy.block().bytes(), disk.block().bytes());
+}
+
+#[test]
 fn a_state_has_the_writes_and_nothing_of_the_image() {
     let mut disk = written();
     // Bytes that are written as they were change nothing.

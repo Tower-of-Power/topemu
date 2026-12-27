@@ -2,10 +2,12 @@
 //! Two independent console memories. The clock file travels with settings.
 //! A foreign state can detach one memory while the other stays attached.
 //! Keep the old clock for any outstanding write of the detached settings.
+//! The mounted floppy has a separate content save. Export its differences
+//! only at retained cuts, including the first one after a rewind.
 
 use top_core::{
     System,
-    marty::{Kept, Marty},
+    marty::{Kept, Machine, Marty},
 };
 use top_host_api::{DevicePath, SaveId, StateContext, Time};
 
@@ -21,6 +23,17 @@ pub const BACKUP: SaveId = SaveId {
     decl: 1,
     ..SETTINGS
 };
+pub const FLOPPY: SaveId = SaveId {
+    decl: 2,
+    ..SETTINGS
+};
+
+pub(super) fn mount_floppy(saves: &mut SaveSet, machine: &Machine) -> Option<u64> {
+    let disk = machine.disk();
+    disk.image()?;
+    saves.add(FLOPPY, &disk.overlay());
+    Some(disk.revision())
+}
 
 /// A runtime stamps this copy, never the live chip of a predicted frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,6 +75,11 @@ impl MartySession {
         for (id, block) in [SETTINGS, BACKUP].into_iter().zip(memory) {
             self.saves.confirm(id, block.bytes());
         }
+        let disk = self.system.machine().disk();
+        if disk.image().is_some() && self.floppy_revision != Some(disk.revision()) {
+            self.saves.confirm(FLOPPY, &disk.overlay());
+            self.floppy_revision = Some(disk.revision());
+        }
         let mut clock = ConfirmedClock::at(&self.system);
         let writes = self.system.machine().clock().date_writes();
         let changed = self.date_writes != Some(writes);
@@ -99,6 +117,12 @@ impl MartySession {
         );
         self.saves
             .restored(BACKUP, backup.bytes(), Lineage::Foreign);
+        let disk = self.system.machine().disk();
+        if disk.image().is_some() {
+            self.saves
+                .restored(FLOPPY, &disk.overlay(), Lineage::Foreign);
+            self.floppy_revision = Some(disk.revision());
+        }
         if attached && self.saves.detached(SETTINGS).is_some() {
             self.detached_clock = Some(self.clock);
         }

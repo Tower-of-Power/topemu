@@ -260,7 +260,8 @@ impl Medium {
             .overlay
             .as_ref()
             .zip(job.memory.as_deref())
-            .map(|(overlay, body)| overlay.encode(body));
+            .map(|(overlay, body)| overlay.encode(body))
+            .transpose()?;
         let mut parts = Vec::with_capacity(2);
         for (kept, bytes) in [
             (

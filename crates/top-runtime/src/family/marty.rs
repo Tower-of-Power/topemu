@@ -4,9 +4,12 @@
 //! A console keeps two memories across titles. The settings file has the
 //! clock beside it. Only this runtime reads host time and opens save files.
 //! The caller supplies the firmware and the disk for the fixed drive.
+//! Floppy differences follow the SHA-256 of one image across titles and
+//! containers (ADR-0066 F2, F5 and ADR-0070 W1–W4).
 
 use std::{io, num::NonZeroU64};
 
+use top_content::floppy;
 use top_core::marty::{
     BACKUP_RAM_SIZE, Battery, Buttons, Disk, FillProfile, KeptClock, Launch, PowerOn, Roms,
     SERIAL_ROM_SIZE, SETTINGS_RAM_SIZE, Start, Unit,
@@ -22,7 +25,8 @@ use top_host_api::{
 use top_session::{
     FrameDigests, MartySession,
     marty::{
-        BACKUP, EMPTY, MOUSE, MOUSE_CONTROLS, PAD, PAD_CONTROLS, SETTINGS, SIX_BUTTON, SIX_CONTROLS,
+        BACKUP, EMPTY, FLOPPY, MOUSE, MOUSE_CONTROLS, PAD, PAD_CONTROLS, SETTINGS, SIX_BUTTON,
+        SIX_CONTROLS,
     },
     save_set::{DetachReason, SaveSet},
 };
@@ -30,6 +34,7 @@ use top_session::{
 use super::{DeviceDecl, FamilyRuntime, PortDecl};
 use crate::{
     RuntimeSession,
+    attachment::image_medium,
     config::Config,
     save_media::{Attached, FileSize, SaveFolder, SaveStore, utc},
     save_names::{Holder, SaveFiles, save_files},
@@ -102,6 +107,16 @@ const SAVES: &[SaveDecl] = &[
         extension: "sav",
         first: FirstImage::Fill(0),
     },
+    SaveDecl {
+        key: floppy::ROLE,
+        label: "Floppy disk",
+        owner: SaveOwner::Content { role: floppy::ROLE },
+        size: SaveSize::UpTo(Disk::MAX_PATCH),
+        form: SaveForm::Family,
+        clock: ClockPart::None,
+        extension: "sav",
+        first: FirstImage::Generated,
+    },
 ];
 
 impl FamilyRuntime for Marty {
@@ -145,6 +160,61 @@ fn attach(files: &mut Option<SaveStore>, id: SaveId, size: u32) -> io::Result<At
     }
 }
 
+fn floppy_files(digest: [u8; 32]) -> io::Result<SaveFiles> {
+    save_files(
+        "marty",
+        SAVES,
+        usize::from(FLOPPY.decl),
+        Holder::Content(digest),
+    )
+    .map_err(|why| io::Error::other(format!("Marty floppy save name: {why:?}")))
+}
+
+/// Open the disk before power-on. A caller can supply a disk with writes of
+/// its own. Never silently replace those with a conflicting file.
+fn mount_floppy(
+    files: Option<&mut SaveStore>,
+    disk: Option<&mut Disk>,
+    leave_unfit: bool,
+) -> io::Result<(Option<DetachReason>, bool)> {
+    let (Some(store), Some(disk)) = (files, disk) else {
+        return Ok((None, false));
+    };
+    let Some(image) = disk.image() else {
+        return Ok((None, false));
+    };
+    let base = image_medium(floppy::ROLE, image.bytes());
+    let found = store.attach_switched_overlay(
+        FLOPPY,
+        &floppy_files(base.digest)?,
+        "marty",
+        &base,
+        Disk::MAX_PATCH,
+    )?;
+    let Some(bytes) = found.memory else {
+        return Ok((found.detached, disk.protected() || disk.has_writes()));
+    };
+    // Validate before reporting a conflict. An unfit body must follow the
+    // same leave-in-place policy as an unfit envelope. Import is atomic.
+    let supplied = disk.has_writes().then(|| disk.overlay());
+    if disk.load_overlay(&bytes).is_err() {
+        if leave_unfit {
+            return Ok((Some(DetachReason::Unfit), false));
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Invalid Marty floppy tracks",
+        ));
+    }
+    if supplied.is_some_and(|prior| prior[1..] != bytes[1..]) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Supplied floppy writes conflict with the save file",
+        ));
+    }
+    Ok((found.detached, bytes[0] != u8::from(disk.protected())))
+}
+
 fn memory<const N: usize>(bytes: Option<Vec<u8>>) -> io::Result<Option<Box<[u8; N]>>> {
     bytes
         .map(|bytes| {
@@ -182,13 +252,15 @@ pub struct Console {
 impl Console {
     /// Switch on with the firmware parts of a console, its serial ROM and an
     /// optional mounted floppy. A missing folder gives a fresh console.
+    /// `Disk::from(image)` restores the saved player switch. `Disk::new`
+    /// explicitly sets it for this and subsequent launches.
     ///
     /// # Errors
     /// Refuses unreadable files, invalid saved data or a machine that cannot start.
     pub fn open(
         roms: Roms,
         serial_rom: [u8; SERIAL_ROM_SIZE],
-        floppy: Option<Disk>,
+        mut floppy: Option<Disk>,
         choice: ClockChoice,
         folder: Option<SaveFolder>,
     ) -> io::Result<Self> {
@@ -208,6 +280,7 @@ impl Console {
             settings.detached = Some(DetachReason::Unfit);
         }
         let (clock, origin) = clock_start(choice, kept)?;
+        let (detached, changed) = mount_floppy(files.as_mut(), floppy.as_mut(), leave_unfit)?;
         let launch = Launch {
             roms,
             serial_rom,
@@ -226,10 +299,17 @@ impl Console {
         let mut session =
             MartySession::boot(launch, origin.source, NonZeroU64::MIN, SaveSet::new())
                 .map_err(|error| io::Error::other(format!("Marty power-on: {error:?}")))?;
-        for (id, detached) in [(SETTINGS, settings.detached), (BACKUP, backup.detached)] {
+        for (id, detached) in [
+            (SETTINGS, settings.detached),
+            (BACKUP, backup.detached),
+            (FLOPPY, detached),
+        ] {
             if let Some(why) = detached {
                 session.saves().detach(id, why);
             }
+        }
+        if changed {
+            session.saves().touch(FLOPPY);
         }
         let now = match choice {
             ClockChoice::Host(host) => host.utc,

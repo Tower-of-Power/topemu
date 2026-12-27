@@ -177,13 +177,9 @@ impl Machine {
         let mut pads = self.board.pads;
         pads.reset();
         let disk = self.disk();
-        let mut floppy = disk
-            .image()
-            .map(|image| Disk::new(image.clone(), disk.protected));
-        if let Some(copy) = &mut floppy
-            && let Some(writes) = disk.writes()
-        {
-            copy.put_back(&writes)?;
+        let mut floppy = disk.image().cloned().map(Disk::from);
+        if let Some(copy) = &mut floppy {
+            copy.load_overlay(&disk.overlay())?;
         }
         let [settings, backup] = self.memory().battery_backed();
         Ok(Launch {

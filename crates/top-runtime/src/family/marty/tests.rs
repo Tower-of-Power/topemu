@@ -2,7 +2,7 @@
 use std::{fs, path::Path, time::Duration};
 
 use top_content::Family;
-use top_core::marty::{Part, blank_serial_rom};
+use top_core::marty::{FloppyImage, Part, blank_serial_rom};
 use top_host_api::clock::HostInstant;
 
 use super::*;
@@ -18,15 +18,20 @@ fn host(utc: u64) -> ClockChoice {
 }
 
 fn open(folder: SaveFolder, clock: ClockChoice, title: u8) -> io::Result<Console> {
+    let roms = firmware(title, &[0xfa, 0xf4]);
+    Console::open(roms, blank_serial_rom(), None, clock, Some(folder))
+}
+
+fn firmware(title: u8, program: &[u8]) -> Roms {
     let empty = vec![0; Part::Os.size()];
     let mut system = vec![title; Part::System.size()];
-    system[0x3_fff0..][..2].copy_from_slice(&[0xfa, 0xf4]);
-    let roms = Roms::new(|part| match part {
+    system[0x3_fff0..][..5].copy_from_slice(&[0xea, 0, 0, 0, 0xf8]);
+    system[0x3_8000..][..program.len()].copy_from_slice(program);
+    Roms::new(|part| match part {
         Part::System => Some(&system[..]),
         part => Some(&empty[..part.size()]),
     })
-    .unwrap();
-    Console::open(roms, blank_serial_rom(), None, clock, Some(folder))
+    .unwrap()
 }
 
 fn start(dir: &Path, choice: ClockChoice, title: u8) -> Console {
@@ -144,4 +149,262 @@ fn marty_invalid_clock_and_short_backup_are_left_untouched() {
     commit(console);
     assert_eq!(fs::read(rtc).unwrap(), [0; KeptClock::SIZE]);
     assert_eq!(fs::read(backup).unwrap(), [0x33]);
+}
+
+fn mount(folder: SaveFolder, disk: Disk) -> io::Result<Console> {
+    Console::open(
+        firmware(2, &[0xfa, 0xf4]),
+        blank_serial_rom(),
+        Some(disk),
+        ClockChoice::Fixed(CivilTime::Y2000),
+        Some(folder),
+    )
+}
+
+fn image(fill: u8) -> FloppyImage {
+    FloppyImage::open(&vec![fill; 1_261_568]).unwrap().remove(0)
+}
+
+fn overlay_path(dir: &Path, image: &FloppyImage) -> std::path::PathBuf {
+    let base = image_medium(floppy::ROLE, image.bytes());
+    let name = floppy_files(base.digest).unwrap().memory.unwrap();
+    let digest = crate::attachment::digest_text(&base);
+    assert_eq!(name, format!("marty-floppy-{digest}.topw"));
+    dir.join(name)
+}
+
+// Write a sector through DMA channel zero. Halt between fields while the
+// drive spins up. The reset stub enters at F800:0000 with zero-filled RAM.
+fn sector_writer() -> Roms {
+    fn out(code: &mut Vec<u8>, port: u16, value: u8) {
+        let [lo, hi] = port.to_le_bytes();
+        code.extend([0xba, lo, hi, 0xb0, value, 0xee]);
+    }
+
+    let mut code = vec![
+        0xfa, 0x31, 0xc0, 0x8e, 0xd0, 0xbc, 0, 0x70, 0x8e, 0xd8, // SS:SP, DS
+        0xc7, 0x06, 0x2c, 1, 0, 8, 0xc7, 0x06, 0x2e, 1, 0, 0xf8, // vector 4B
+        0xc7, 0x06, 0, 0x10, 0xef, 0xbe, // first word at 1000h
+    ];
+    for (port, vector, cascade, mask) in [(0, 0x40, 0x80, 0x7f), (0x10, 0x48, 7, 0xf7)] {
+        out(&mut code, port, 0x11);
+        for value in [vector, cascade, 1, mask] {
+            out(&mut code, port + 2, value);
+        }
+    }
+    out(&mut code, 0x20c, 1);
+    out(&mut code, 0x208, 0x12);
+    // STI, HLT, CLI, IN AL, DX, TEST AL, 2, JZ back to STI.
+    code.extend([0xfb, 0xf4, 0xfa, 0xec, 0xa8, 2, 0x74, 0xf8]);
+    for (port, value) in [
+        (0x204, 1),
+        (0xa0, 2),
+        (0xa1, 0),
+        (0xaa, 0x48),
+        (0xa2, 0xff),
+        (0xa3, 3),
+        (0xa4, 0),
+        (0xa5, 0x10),
+        (0xa6, 0),
+        (0xa7, 0),
+        (0xaf, 0x0e),
+        (0x200, 0xa0),
+    ] {
+        out(&mut code, port, value);
+    }
+    code.extend([0xfa, 0xf4]);
+    code.resize(0x800, 0);
+    code.extend([0x50, 0x52]); // save AX and DX, clear the field interrupt
+    out(&mut code, 0x5ca, 0);
+    out(&mut code, 0x10, 0x20);
+    out(&mut code, 0, 0x20);
+    code.extend([0x5a, 0x58, 0xcf]);
+    firmware(1, &code)
+}
+
+#[test]
+fn marty_guest_dma_write_reopens_under_another_title_without_base_bytes() {
+    use crate::tool;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    // A recognizable run in sector two must stay out of the writes file.
+    let mut dump = vec![0x37; 1_261_568];
+    dump[1024..2048].fill(0x69);
+    let original = FloppyImage::open(&dump).unwrap().remove(0);
+    let save_file = overlay_path(dir, &original);
+    let mut console = Console::open(
+        sector_writer(),
+        blank_serial_rom(),
+        Some(Disk::from(original.clone())),
+        ClockChoice::Fixed(CivilTime::Y2000),
+        Some(dir.to_owned().into()),
+    )
+    .unwrap();
+    let mut frame = tool::Frame::default();
+    for _ in 0..60 {
+        frame = tool::run_frame(console.core(), &frame).unwrap();
+    }
+    let disk = console.session.system().machine().disk();
+    let writes = disk.writes().unwrap();
+    assert!(writes.windows(4).any(|w| w == [0xef, 0xbe, 0, 0]));
+    assert!(writes.windows(32).any(|w| w == [0x69; 32]));
+    assert_eq!(disk.image(), Some(&original));
+    let patch = disk.overlay();
+    assert_eq!(
+        console.session.saves().image(FLOPPY),
+        Some(patch.as_slice())
+    );
+    commit(console);
+
+    let bytes = fs::read(&save_file).unwrap();
+    assert!(bytes.starts_with(b"TOPW\0\x01"));
+    assert!(!bytes.windows(32).any(|w| w == [0x69; 32]));
+    let mut next = mount(dir.to_owned().into(), Disk::from(original.clone())).unwrap();
+    let disk = next.session.system().machine().disk();
+    assert_eq!(disk.writes(), Some(writes));
+    assert_eq!(disk.image(), Some(&original));
+    assert_eq!(next.session.saves().offer(FLOPPY), None);
+    commit(next);
+    assert_eq!(fs::read(save_file).unwrap(), bytes);
+}
+
+#[test]
+fn marty_floppy_switch_persists_without_writes_and_allows_explicit_unlock() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let original = image(3);
+    let path = overlay_path(dir, &original);
+    let start = |disk| mount(dir.to_owned().into(), disk).unwrap();
+    commit(start(Disk::from(original.clone())));
+    assert!(!path.exists());
+    for protected in [true, false] {
+        commit(start(Disk::new(original.clone(), protected)));
+        let console = start(Disk::from(original.clone()));
+        let machine = console.session.system().machine();
+        assert_eq!(machine.peek_io().floppy.drive().protected, protected);
+        assert_eq!(machine.disk().writes(), None);
+        commit(console);
+    }
+    let other = image(4);
+    commit(start(Disk::from(other.clone())));
+    assert!(!overlay_path(dir, &other).exists());
+}
+
+#[test]
+fn marty_d88_protection_and_save_names_belong_to_individual_disks() {
+    use top_host_api::{ResetKind, StateContext};
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    // Two unformatted D88 disks and some container padding.
+    let mut disk = vec![0; 688];
+    disk[0x1b] = 0x20;
+    disk[0x1c..0x20].copy_from_slice(&688_u32.to_le_bytes());
+    let mut container = disk.clone();
+    disk[0x1a] = 0x10;
+    container.extend_from_slice(&disk);
+    container.extend([0xe5; 32]);
+    let mut images = floppy::read_floppies(&container, false).unwrap();
+    let protected = images.pop().unwrap().image;
+    assert_eq!(protected.bytes(), disk);
+    let other = images.pop().unwrap().image;
+    commit(mount(dir.to_owned().into(), Disk::new(other.clone(), true)).unwrap());
+    let mut console = mount(dir.to_owned().into(), Disk::from(protected.clone())).unwrap();
+    let state = console.session.save_bytes(StateContext::File).unwrap();
+    console
+        .session
+        .load_bytes(StateContext::File, &state)
+        .unwrap();
+    console.session.reset(ResetKind::PowerOn).unwrap();
+    let machine = console.session.system().machine();
+    assert!(machine.peek_io().floppy.drive().protected);
+    assert!(!machine.disk().protected());
+    assert_eq!(console.session.saves().image(FLOPPY), Some(&[0, 1][..]));
+    commit(console);
+    assert!(overlay_path(dir, &other).exists());
+    assert!(!overlay_path(dir, &protected).exists());
+}
+
+fn with_writes(base: &FloppyImage, value: u8) -> Disk {
+    let mut disk = Disk::from(base.clone());
+    let mut patch = vec![0, 1, 0, 0, 3, 0x68, 1];
+    patch.resize(7 + 10_416 + 1_302, 0);
+    patch[7] = value;
+    disk.load_overlay(&patch).unwrap();
+    disk
+}
+
+#[test]
+fn marty_preloaded_floppy_writes_survive_and_conflicting_writes_are_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let base = image(7);
+    let save_file = overlay_path(dir, &base);
+    let mount_patch = |value| mount(dir.to_owned().into(), with_writes(&base, value));
+    commit(mount_patch(1).unwrap());
+    let before = fs::read(&save_file).unwrap();
+    let mut same = mount_patch(1).unwrap();
+    assert!(same.session.saves().waiting().next().is_none());
+    commit(same);
+    assert!(matches!(mount_patch(2), Err(e) if e.kind() == io::ErrorKind::InvalidInput));
+    assert_eq!(fs::read(save_file).unwrap(), before);
+}
+
+#[test]
+fn marty_rejects_foreign_torn_and_invalid_tracks_or_leaves_them_detached() {
+    use sha2::{Digest as _, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let original = image(5);
+    let path = overlay_path(dir, &original);
+    commit(mount(dir.to_owned().into(), Disk::new(original.clone(), true)).unwrap());
+    let valid = fs::read(&path).unwrap();
+    let mut invalid = valid.clone();
+    let end = invalid.len() - 32;
+    invalid[end - 1] = 9; // unknown track version, correct envelope checksum
+    let checksum = Sha256::digest(&invalid[..end]);
+    invalid[end..].copy_from_slice(&checksum);
+    let mut torn = valid.clone();
+    torn.pop();
+    for (base, bytes) in [
+        (original.clone(), invalid),
+        (original, torn),
+        (image(6), valid),
+    ] {
+        let path = overlay_path(dir, &base);
+        fs::write(&path, &bytes).unwrap();
+        let start = |leave_unfit, disk| {
+            mount(
+                SaveFolder {
+                    path: dir.to_owned(),
+                    leave_unfit,
+                },
+                disk,
+            )
+        };
+        for preloaded in [false, true] {
+            let supplied = || {
+                if preloaded {
+                    with_writes(&base, 3)
+                } else {
+                    Disk::from(base.clone())
+                }
+            };
+            assert!(matches!(
+                start(false, supplied()),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData
+            ));
+            let disk = supplied();
+            let expected = disk.overlay();
+            let mut console = start(true, disk).unwrap();
+            let saves = console.session.saves();
+            assert_eq!(saves.detached(FLOPPY), Some(DetachReason::Unfit));
+            assert_eq!(saves.image(FLOPPY), Some(expected.as_slice()));
+            assert_eq!(saves.detached(SETTINGS), None);
+            commit(console);
+        }
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
 }

@@ -71,19 +71,24 @@
 //!    at a bit rate that is not that of the coating leaves the track without
 //!    a format, and so does one to a 2DD disk at 360 rpm.
 //!    `single-source (Geartowns)` \[1].
-//! 10. **Export.** The writes as bytes, for a savestate or the player's save:
+//! 10. **Export.** The writes as whole tracks, for a local copy of the drive:
 //!     a version byte, 1, then each written track in the order of cylinder and
 //!     side. A track has the cylinder, the side, the settings (`01h` double
 //!     density, `02h` bit rate of 2HD), the turns per minute (16 bits, little
 //!     endian), the bytes of the turn, and a bit for each that is set if its
 //!     clock is special, low bit first. A track that rule 9 leaves without a
-//!     format has no bytes. The image is not in it. `choice`.
+//!     format has no bytes. Unchanged cells can contain image data. `choice`.
 //!
 //! 11. **State.** The writes are in a block of fixed size, for 83 cylinders with
 //!     two sides and the longest turn. A byte in it is the XOR with the one that
 //!     the image gives at the settings of the write, so a state has no byte of
 //!     the image (ADR-0070 W1). A track that was not written is zero there. A
 //!     write outside of those cylinders is lost. `choice`.
+//! 12. **Save overlay.** ADR-0070 W1–W4 uses the framing of rule 10, with
+//!     the differences of rule 11 for both data and clock bits. A track
+//!     header matters even if its patch is all zeros. It fixes the settings
+//!     at which the drive can read the track. The owner checks the base
+//!     digest before applying a patch. `choice`.
 //!
 //! # References
 //!

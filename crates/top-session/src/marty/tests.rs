@@ -23,6 +23,26 @@ fn boot(setting: u8, floppy: Option<u8>) -> MartySession {
 }
 
 pub(super) fn boot_program(program: &[u8], floppy: Option<u8>) -> MartySession {
+    boot_with_disk(
+        program,
+        floppy.map(|byte| disk(byte, true)),
+        ClockSource::Host,
+    )
+}
+
+fn disk(byte: u8, protected: bool) -> Disk {
+    let image = FloppyImage::open(&vec![byte; FLOPPY_BYTES])
+        .unwrap()
+        .remove(0);
+    Disk::new(image, protected)
+}
+
+fn boot_disk(floppy: Option<Disk>) -> MartySession {
+    // Isolate floppy lineage from the saved clock when the test rewinds.
+    boot_with_disk(&[], floppy, ClockSource::Fixed)
+}
+
+fn boot_with_disk(program: &[u8], floppy: Option<Disk>, source: ClockSource) -> MartySession {
     let mut system = vec![0; Part::System.size()];
     // Reset at physical FFFFF0h, then far jump to F800:0000.
     system[0x3_fff0..][..5].copy_from_slice(&[0xea, 0, 0, 0, 0xf8]);
@@ -40,19 +60,96 @@ pub(super) fn boot_program(program: &[u8], floppy: Option<u8>) -> MartySession {
         serial_rom: blank_serial_rom(),
         battery: Battery::default(),
         clock: Start::Date(CivilTime::Y2000),
-        floppy: floppy.map(|byte| {
-            let image = FloppyImage::open(&vec![byte; FLOPPY_BYTES])
-                .unwrap()
-                .remove(0);
-            Disk::new(image, true)
-        }),
+        floppy,
         units: [Unit::Console(Buttons::NONE), Unit::Empty],
         power: PowerOn {
             seed: 0,
             profile: FillProfile::Zeros,
         },
     };
-    MartySession::boot(launch, ClockSource::Host, NonZeroU64::MIN, SaveSet::new()).unwrap()
+    MartySession::boot(launch, source, NonZeroU64::MIN, SaveSet::new()).unwrap()
+}
+
+#[test]
+fn marty_floppy_rewind_confirms_only_retained_patches_and_flushes_before_detach() {
+    assert_eq!(boot_disk(None).saves().image(FLOPPY), None);
+    let mut session = boot_disk(Some(disk(7, false)));
+    let original = session.save_bytes(StateContext::SameInstance).unwrap();
+    let clean = [0, 1];
+    assert_eq!(session.saves().image(FLOPPY), Some(&clean[..]));
+
+    // One double-density track at 360 rpm, with a single changed cell.
+    let mut patch = vec![0, 1, 0, 0, 3, 0x68, 1];
+    patch.resize(7 + 10_416 + 1_302, 0);
+    patch[12] = 0x27;
+    let mut changed = disk(7, false);
+    changed.load_overlay(&patch).unwrap();
+    let state = boot_disk(Some(changed))
+        .save_bytes(StateContext::SameInstance)
+        .unwrap();
+    session
+        .load_bytes(StateContext::SameInstance, &state)
+        .unwrap();
+    run(&mut session, ExecutionPhase::Speculative);
+    assert_eq!(session.saves().image(FLOPPY), Some(&clean[..]));
+    assert!(session.saves().offer(FLOPPY).is_none());
+    session
+        .load_bytes(StateContext::SameInstance, &original)
+        .unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert!(session.saves().offer(FLOPPY).is_none());
+    session
+        .load_bytes(StateContext::SameInstance, &state)
+        .unwrap();
+    session.reset(ResetKind::PowerOn).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(session.saves().image(FLOPPY), Some(patch.as_slice()));
+    assert_eq!(session.saves().detached(FLOPPY), None);
+    let revision = session.system().machine().disk().revision();
+    run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(session.system().machine().disk().revision(), revision);
+    session.load_bytes(StateContext::File, &state).unwrap();
+    assert_eq!(session.saves().detached(FLOPPY), None);
+    session.load_bytes(StateContext::File, &original).unwrap();
+    assert_eq!(session.saves().detached(FLOPPY), Some(DetachReason::Loaded));
+    assert_eq!(session.saves().detached(BACKUP), None);
+    assert_eq!(session.saves().detached(SETTINGS), None);
+    assert_eq!(session.saves().image(FLOPPY), Some(&clean[..]));
+    let pending = session.saves().offer(FLOPPY).unwrap();
+    assert_eq!(&*pending.image, patch);
+    session
+        .saves()
+        .acknowledge(FLOPPY, pending.write, crate::WriteAck::Complete);
+    run(&mut session, ExecutionPhase::Retained);
+    assert!(session.saves().offer(FLOPPY).is_none());
+}
+
+#[test]
+fn marty_foreign_write_protection_alone_detaches_only_the_floppy() {
+    for protected in [true, false] {
+        let mut session = boot_disk(Some(disk(1, !protected)));
+        let state = boot_disk(Some(disk(1, protected)))
+            .save_bytes(StateContext::File)
+            .unwrap();
+        session.load_bytes(StateContext::File, &state).unwrap();
+        let check = |session: &mut MartySession| {
+            let machine = session.system().machine();
+            let expected = [u8::from(protected), 1];
+            assert_eq!(machine.peek_io().floppy.drive().protected, protected);
+            assert_eq!(machine.disk().protected(), protected);
+            assert_eq!(machine.disk().overlay(), expected);
+            let saves = session.saves();
+            assert_eq!(saves.image(FLOPPY), Some(&expected[..]));
+            assert_eq!(saves.detached(FLOPPY), Some(DetachReason::Loaded));
+            assert_eq!(saves.detached(SETTINGS), None);
+            assert_eq!(saves.detached(BACKUP), None);
+            assert!(saves.waiting().next().is_none());
+        };
+        check(&mut session);
+        session.reset(ResetKind::PowerOn).unwrap();
+        run(&mut session, ExecutionPhase::Retained);
+        check(&mut session);
+    }
 }
 
 #[derive(Default)]
