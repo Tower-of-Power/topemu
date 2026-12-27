@@ -347,6 +347,14 @@ fn a_v3_scsp_file_keeps_the_oscillators_and_clears_only_the_stack() {
     migrate_scsp_file(4);
 }
 
+/// A cut on the sample edge can leave that edge as the next event.
+/// Cut halfway to the following sample to observe the completed writes.
+fn after_samples(system: &mut System<Saturn>, samples: u32) {
+    let period = system.machine().timebase().sound_sample();
+    run_to(system, u64::from(samples) * period + period / 2);
+    assert_eq!(system.machine().devices.hw.scsp.state().time, samples);
+}
+
 fn migrate_scsp_file(epoch: u32) {
     let image = reset_button_rom(false);
     let mut machine = crate::machine_tests::machine(&image);
@@ -364,8 +372,7 @@ fn migrate_scsp_file(epoch: u32) {
     let mut old = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
     old.set_cut(Time::saturn(0));
     let mut old = System::<Saturn>::from_synced(old);
-    let target = 27 * old.machine().timebase().sound_sample();
-    run_to(&mut old, target);
+    after_samples(&mut old, 27);
     let mut expected = *old.machine().devices.hw.scsp.state();
     assert_ne!(expected.lfo[0], top_scsp::Lfo::POWER_ON);
     if epoch == 3 {
@@ -419,8 +426,7 @@ fn a_file_replays_both_sound_stack_banks_and_pending_writes() {
     let mut synced = Synced::new(machine, NonZeroU64::MIN, &params.identity()).unwrap();
     synced.set_cut(Time::saturn(0));
     let mut live = System::<Saturn>::from_synced(synced);
-    let period = live.machine().timebase().sound_sample();
-    run_to(&mut live, 3 * period);
+    after_samples(&mut live, 3);
     let state = live.machine().devices.hw.scsp.state();
     assert_eq!((state.stack[31], state.stack[63]), (2, 4));
     assert_eq!(state.playback[31].output, 6);
@@ -436,7 +442,7 @@ fn a_file_replays_both_sound_stack_banks_and_pending_writes() {
     assert_eq!(report.compatibility, Compatibility::Exact);
     assert_eq!(fresh.machine().devices.hw.scsp.state(), state);
     for system in [&mut live, &mut fresh] {
-        run_to(system, 4 * period);
+        after_samples(system, 4);
         assert_eq!(
             system.machine().devices.hw.scsp.state().playback[31].output,
             8

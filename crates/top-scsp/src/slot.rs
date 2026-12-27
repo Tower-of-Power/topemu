@@ -355,8 +355,8 @@ impl SlotRegisters {
 }
 
 impl ScspState {
-    /// Signed displacement in 64ths of a sample. The hardware discards
-    /// the lowest bit, including for a negative sum (rule 5).
+    /// Scale the full signed sum, then round down to 1/32 sample.
+    /// The result in 64ths therefore has bit zero clear (rule 5).
     fn displacement(&self, position: usize, control: u16) -> i32 {
         let depth = control >> 12;
         if depth <= 4 {
