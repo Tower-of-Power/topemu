@@ -806,7 +806,8 @@ pub struct MartyIoView {
     /// Last tick included in the cut, zero at power-on.
     pub board_tick: u64,
     pub cd: MartyCdView,
-    pub floppy: MartyFloppyView,
+    /// Absent on the Car Marty. An empty console drive still has registers.
+    pub floppy: Option<MartyFloppyView>,
     pub timers: MartyTimersView,
     pub dma: MartyDmaView,
     /// IRQ 0–7. Input 7 carries the slave. A request here drives CPU INTR.

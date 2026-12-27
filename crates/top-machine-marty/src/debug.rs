@@ -22,8 +22,7 @@ pub use top_i386::{descriptor, paging};
 use top_marty::cd::Cd;
 use top_marty::dma::Dma;
 pub use top_marty::dma::translate as dma_address;
-use top_marty::floppy::Floppy;
-pub use top_marty::floppy::Medium;
+pub use top_marty::floppy::{Floppy, Medium};
 use top_marty::fm::Fm;
 use top_marty::interrupt::Interrupts;
 use top_marty::map::Region;
@@ -73,7 +72,7 @@ pub struct VolumePeek {
 pub struct IoPeek<'a> {
     pub now: u64,
     pub cd: &'a Cd,
-    pub floppy: &'a Floppy,
+    pub floppy: Option<&'a Floppy>,
     pub channels: &'a timers::ChannelTimers,
     pub interval: &'a timers::IntervalTimer,
     pub dma: &'a Dma,
@@ -324,7 +323,7 @@ impl Machine {
         IoPeek {
             now: self.board_now(),
             cd: &board.cd,
-            floppy: &board.floppy,
+            floppy: board.floppy(),
             channels: &board.channels,
             interval: &board.interval,
             dma: &board.dma,
@@ -384,7 +383,7 @@ impl Machine {
     pub fn peek_port(&self, port: u16) -> u8 {
         let board = &self.board;
         let now = self.board_now();
-        match port::decode(port) {
+        match port::decode_for(board.model(), port) {
             Device::PicMaster | Device::PicSlave => board.interrupts.peek(port),
             Device::FreeRunCounter => timers::free_run(port, now),
             Device::Wait => timers::WAIT_READ,
@@ -402,7 +401,7 @@ impl Machine {
             }
             Device::IntervalTimer => board.interval.peek(port),
             Device::Dma => board.dma.peek(port),
-            Device::Floppy => board.floppy.peek(port),
+            Device::Floppy => board.floppy().map_or(0xff, |floppy| floppy.peek(port)),
             Device::Cd => board.cd.peek(port),
             Device::Sound => match port {
                 0x04d8..=0x04de => board.fm.peek(port),

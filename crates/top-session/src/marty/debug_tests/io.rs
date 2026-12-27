@@ -59,9 +59,10 @@ fn marty_dbg5_power_on_has_empty_buffers_and_quiet_lines() {
     assert_eq!(io.cd.next_event, None);
     assert!(io.cd.sector.is_none() && io.cd.audio.is_none());
     assert_eq!(io.cd.subcode, [0; 2]);
-    assert_eq!(io.floppy.drive.medium, MartyFloppyMedium::Empty);
-    assert_eq!(io.floppy.drive.rpm, None);
-    assert!(!io.floppy.drive.selected && !io.floppy.drq && !io.floppy.intrq);
+    let floppy = io.floppy.unwrap();
+    assert_eq!(floppy.drive.medium, MartyFloppyMedium::Empty);
+    assert_eq!(floppy.drive.rpm, None);
+    assert!(!floppy.drive.selected && !floppy.drq && !floppy.intrq);
     assert_eq!((io.timers.free_run, io.timers.control), (0, 2));
     assert_eq!(io.timers.interval_status, 0x80);
     assert_eq!(io.timers.interval, None);
@@ -174,7 +175,7 @@ fn marty_dbg5_floppy_step_moves_the_head_independently_of_the_track_register() {
     out(&mut code, 0x0200, 0x60); // Ignored while busy.
     let mut session = boot_with_floppy(&code, Some(7));
     let start = at_write(&mut session, 0x0200);
-    let f = start.floppy;
+    let f = start.floppy.unwrap();
     assert_eq!((f.command, f.track, f.sector, f.data), (0x48, 9, 5, 0xa7));
     assert_eq!(f.status & 1, 1);
     assert!(!f.intrq && !f.drq);
@@ -193,7 +194,7 @@ fn marty_dbg5_floppy_step_moves_the_head_independently_of_the_track_register() {
     );
     assert_eq!(run_once(&mut session), RunOutcome::FrameDone);
     let later = session.marty_io().unwrap();
-    let stopped = later.floppy;
+    let stopped = later.floppy.unwrap();
     assert_eq!((stopped.command, stopped.status & 1), (0x48, 0));
     assert_eq!((stopped.drive.cylinder, stopped.track), (1, 9));
     assert_eq!(stopped.drive.status, 0); // Stepped but still spinning up.
@@ -212,9 +213,11 @@ fn marty_dbg5_floppy_irq_survives_masking_and_peeks_until_the_guest_reads_status
     read_into_ram(&mut code, 0x0200, 0);
     let mut session = boot_program(&code);
     let masked = at_write(&mut session, 0x0200);
-    assert!(masked.floppy.intrq && !masked.floppy.irq);
+    let floppy = masked.floppy.unwrap();
+    assert!(floppy.intrq && !floppy.irq);
     let enabled = at_write(&mut session, 0x0208);
-    assert!(enabled.floppy.intrq && enabled.floppy.irq);
+    let floppy = enabled.floppy.unwrap();
+    assert!(floppy.intrq && floppy.irq);
     assert_eq!(enabled.master.imr, 0x40);
     assert_eq!((enabled.master.levels, enabled.master.irr), (0x40, 0x40));
     assert_eq!(enabled.master.request, None);
@@ -225,7 +228,8 @@ fn marty_dbg5_floppy_irq_survives_masking_and_peeks_until_the_guest_reads_status
     assert_eq!(run_once(&mut session), RunOutcome::FrameDone);
     assert_eq!(reads(&session), byte);
     let after = session.marty_io().unwrap();
-    assert!(!after.floppy.intrq && !after.floppy.irq);
+    let floppy = after.floppy.unwrap();
+    assert!(!floppy.intrq && !floppy.irq);
     assert_eq!(after.master.levels, 0);
 }
 

@@ -29,7 +29,7 @@ pub const FLOPPY: SaveId = SaveId {
 };
 
 pub(super) fn mount_floppy(saves: &mut SaveSet, machine: &Machine) -> Option<u64> {
-    let disk = machine.disk();
+    let disk = machine.disk()?;
     disk.image()?;
     saves.add(FLOPPY, &disk.overlay());
     Some(disk.revision())
@@ -75,8 +75,11 @@ impl MartySession {
         for (id, block) in [SETTINGS, BACKUP].into_iter().zip(memory) {
             self.saves.confirm(id, block.bytes());
         }
-        let disk = self.system.machine().disk();
-        if disk.image().is_some() && self.floppy_revision != Some(disk.revision()) {
+        if let Some(disk) =
+            self.system.machine().disk().filter(|disk| {
+                disk.image().is_some() && self.floppy_revision != Some(disk.revision())
+            })
+        {
             self.saves.confirm(FLOPPY, &disk.overlay());
             self.floppy_revision = Some(disk.revision());
         }
@@ -117,8 +120,12 @@ impl MartySession {
         );
         self.saves
             .restored(BACKUP, backup.bytes(), Lineage::Foreign);
-        let disk = self.system.machine().disk();
-        if disk.image().is_some() {
+        if let Some(disk) = self
+            .system
+            .machine()
+            .disk()
+            .filter(|disk| disk.image().is_some())
+        {
             self.saves
                 .restored(FLOPPY, &disk.overlay(), Lineage::Foreign);
             self.floppy_revision = Some(disk.revision());

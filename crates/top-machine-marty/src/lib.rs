@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Fujitsu FM Towns Marty, the machine
 //!
-//! Used in: FM Towns Marty, Marty 2, TC Marty.
+//! Used in: FM Towns Marty, Marty 2, TC Marty, Car Marty.
 //!
 //! # Overview
 //!
@@ -46,7 +46,8 @@
 //!    identity: a state brings its own.
 //!
 //! 6. **Floppy.** [`Launch`] takes a [`Disk`], and [`machine::Machine::disk`]
-//!    gives it back with its writes. The rules are in [`disk`].
+//!    gives it back with its writes. The Car Marty has no such device.
+//!    The rules are in [`disk`].
 //!
 //! # Not here yet
 //!
@@ -71,6 +72,8 @@ extern crate alloc;
 /// movie can see raises it. Epoch 2 keeps the restored floppy protection
 /// switch across power cycles, including when it differs from launch.
 pub const BEHAVIOUR_EPOCH: u16 = 2;
+/// The car board has its own composition and no floppy device or writes block.
+pub const CAR_BEHAVIOUR_EPOCH: u16 = 3;
 
 pub mod board;
 pub mod debug;
@@ -95,8 +98,8 @@ pub use top_i386::{
     disassemble, regs as cpu_regs, translate::PeekTranslation,
 };
 pub use top_marty::{
-    MACHINE_TAG,
-    firmware::{CONSOLE, Firmware, Part},
+    MACHINE_TAG, Model,
+    firmware::{CAR, CONSOLE, Firmware, Part},
     map::{BACKUP_RAM_SIZE, MAIN_RAM_SIZE, RamSize, SETTINGS_RAM_SIZE},
     memory::{Battery, Roms},
     pad::{Buttons, Mouse, Unit},

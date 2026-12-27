@@ -53,9 +53,9 @@ impl Marty {
     /// Switch a console on at tick 0. The caller has identified the firmware.
     ///
     /// # Errors
-    /// A state layout that the kernel cannot represent.
+    /// A state layout that the kernel cannot represent or unsupported devices.
     pub fn power_on(launch: Launch, instance: NonZeroU64) -> Result<System<Self>, PowerOnError> {
-        let machine = Machine::new(launch);
+        let machine = Machine::new(launch).map_err(PowerOnError)?;
         let identity = machine.identity();
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError)?;
         synced.set_cut(Time::marty(0));
@@ -399,6 +399,11 @@ impl MartyExt for System<Marty> {
         scratch: &mut Scratch<Machine>,
         directory: &mut Directory,
     ) -> Result<LoadReport, file::Error> {
+        // A console file has three more entries than a car file. Refuse a
+        // foreign epoch before the codec sizes the caller's directory.
+        if file::image_epoch(input)? != self.behaviour_epoch() {
+            return Err(file::Error::Identity("behaviour epoch"));
+        }
         let params = self.machine().params.detached();
         params.with_file_identity(|id| {
             self.access(&owner::KEY).replace_state(|state| {

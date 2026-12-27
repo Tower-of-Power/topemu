@@ -21,6 +21,11 @@
 //!    slot fingerprint and the file identity use that same description. The
 //!    main block keeps its key and the codec checks its exact fitted length
 //!    before importing any block. No RAM setting is restored from scalars.
+//! 6. **Board.** The home console retains its original identity and layout.
+//!    Car Marty adds a model field and has its own board tag with the same
+//!    latch layout. No drive chunks or overlay block exist on that board.
+//!    The fixed-size positional scratch reserves both scalar positions and
+//!    accepts only their inactive values on a car unit.
 
 use sha2::{Digest, Sha256};
 use top_core::{Resource, ResourceTable};
@@ -59,14 +64,22 @@ use crate::disk::DiskScalars;
 use crate::machine::Machine;
 use crate::step::State as Steps;
 use crate::video::{Given, LINES};
-use crate::{BEHAVIOUR_EPOCH, RamSize};
+use crate::{BEHAVIOUR_EPOCH, CAR_BEHAVIOUR_EPOCH, Model, RamSize};
 
 const BOARD_CHUNK: [u8; 4] = *b"MTBD";
+const CAR_CHUNK: [u8; 4] = *b"MTCB";
 /// 2: the floppy and the block of its writes.
 const POSITIONAL_REVISION: u16 = 2;
 
 /// Keep the original composition bytes for every standard console.
-const fn wiring(ram: RamSize) -> &'static [u8] {
+const fn wiring(model: Model, ram: RamSize) -> &'static [u8] {
+    if matches!(model, Model::Car) {
+        return concat!(
+            "FM Towns Car Marty; i386SX 16 MHz, 2 MiB main memory, ",
+            "512 KiB video memory, YM3438, RF5C68, two MB87078, CD, IC card slot"
+        )
+        .as_bytes();
+    }
     macro_rules! board {
         ($mib:literal) => {
             concat!(
@@ -84,6 +97,13 @@ const fn wiring(ram: RamSize) -> &'static [u8] {
     }
 }
 
+const fn epoch(model: Model) -> u16 {
+    match model {
+        Model::Console => BEHAVIOUR_EPOCH,
+        Model::Car => CAR_BEHAVIOUR_EPOCH,
+    }
+}
+
 /// Images in the manifest: the ROMs of the memory map and the serial ROM.
 const IMAGES: usize = 9;
 
@@ -97,6 +117,7 @@ static TABLE: ResourceTable =
 /// Launch inputs a state must agree with.
 pub struct Parameters {
     images: [Medium; IMAGES],
+    model: Model,
     ram: RamSize,
     pub(crate) power: PowerOn,
     tables: u64,
@@ -105,6 +126,7 @@ pub struct Parameters {
 
 impl Parameters {
     pub(crate) fn new(launch: &Launch) -> Self {
+        let model = launch.roms.model();
         let mut images = launch.roms.images().chain([&launch.serial_rom[..]]);
         let images = core::array::from_fn(|_| {
             let image = images.next().unwrap_or_default();
@@ -117,12 +139,15 @@ impl Parameters {
         let tables = TABLE.fingerprint();
         let mut hash = Sha256::new();
         hash.update(MACHINE_TAG);
-        hash.update(wiring(launch.ram));
+        hash.update(wiring(model, launch.ram));
+        if model == Model::Car {
+            hash.update(model.id().as_bytes());
+        }
         hash.update(tables.to_be_bytes());
         hash.update(MartyTimebase::REVISION.to_be_bytes());
         hash.update([power.profile as u8]);
         hash.update(power.seed.to_be_bytes());
-        hash.update(BEHAVIOUR_EPOCH.to_be_bytes());
+        hash.update(epoch(model).to_be_bytes());
         hash.update(POSITIONAL_REVISION.to_be_bytes());
         for Medium { hash: digest, len } in &images {
             hash.update(digest);
@@ -132,6 +157,7 @@ impl Parameters {
         fingerprint.copy_from_slice(&hash.finalize()[..16]);
         Self {
             images,
+            model,
             ram: launch.ram,
             power,
             tables,
@@ -152,24 +178,32 @@ impl Parameters {
 
     /// Passes the launch identity to the state file codec.
     pub fn with_file_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        let fields = [
+            IdentityField {
+                name: "composition",
+                bytes: wiring(self.model, self.ram),
+            },
+            IdentityField {
+                name: "timebase revision",
+                bytes: &MartyTimebase::REVISION.to_be_bytes(),
+            },
+            IdentityField {
+                name: "Exact table",
+                bytes: &self.tables.to_be_bytes(),
+            },
+            IdentityField {
+                name: "board model",
+                bytes: self.model.id().as_bytes(),
+            },
+        ];
         f(&Identity {
             major: 0,
-            release: u32::from(BEHAVIOUR_EPOCH),
+            release: u32::from(epoch(self.model)),
             power: self.power,
-            fields: &[
-                IdentityField {
-                    name: "composition",
-                    bytes: wiring(self.ram),
-                },
-                IdentityField {
-                    name: "timebase revision",
-                    bytes: &MartyTimebase::REVISION.to_be_bytes(),
-                },
-                IdentityField {
-                    name: "Exact table",
-                    bytes: &self.tables.to_be_bytes(),
-                },
-            ],
+            fields: match self.model {
+                Model::Console => &fields[..3],
+                Model::Car => &fields,
+            },
             manifest: &self.images,
         })
     }
@@ -285,8 +319,12 @@ pub struct Scalars {
 }
 
 macro_rules! instances {
-    ($visit:ident) => {
-        $visit!(board, BoardScalars, [0, 0, 0, 0], BOARD_CHUNK, 1_u16);
+    ($visit:ident, $model:expr) => {
+        let board_tag = match $model {
+            Model::Console => BOARD_CHUNK,
+            Model::Car => CAR_CHUNK,
+        };
+        $visit!(board, BoardScalars, [0, 0, 0, 0], board_tag, 1_u16);
         $visit!(cpu, Cpu, [1, 0, 0, 0], Cpu::CHUNK, Cpu::VERSION);
         $visit!(steps, Steps, [1, 1, 0, 0], *b"MTST", 1_u16);
         $visit!(interrupts, Interrupts, [2, 0, 0, 0], *b"MTIC", 1_u16);
@@ -312,8 +350,10 @@ macro_rules! instances {
             Mb87078::VERSION
         );
         $visit!(cd, Cd, [7, 0, 0, 0], *b"MTCD", 1_u16);
-        $visit!(floppy, Floppy, [8, 0, 0, 0], *b"MTFD", 1_u16);
-        $visit!(disk, DiskScalars, [8, 1, 0, 0], *b"MTDK", 1_u16);
+        if $model.has_floppy() {
+            $visit!(floppy, Floppy, [8, 0, 0, 0], *b"MTFD", 1_u16);
+            $visit!(disk, DiskScalars, [8, 1, 0, 0], *b"MTDK", 1_u16);
+        }
         $visit!(pads, PadScalars, [9, 0, 0, 0], *b"MTPO", 1_u16);
         $visit!(unit1, UnitState, [9, 1, 0, 0], *b"MTPU", 1_u16);
         $visit!(unit2, UnitState, [9, 2, 0, 0], *b"MTPU", 1_u16);
@@ -366,7 +406,7 @@ impl Machine {
     pub const fn identity(&self) -> MachineIdentity<'static> {
         MachineIdentity {
             fingerprint: self.params.fingerprint,
-            behaviour_epoch: BEHAVIOUR_EPOCH as u32,
+            behaviour_epoch: epoch(self.params.model) as u32,
             tables: self.params.tables,
             continuations: &[],
             host_event_capacity: 0,
@@ -418,8 +458,8 @@ impl Machine {
             volume0: volumes[0],
             volume1: volumes[1],
             cd: board.cd,
-            floppy: board.floppy,
-            disk: board.disk.scalars(),
+            floppy: board.floppy().copied().unwrap_or(Floppy::POWER_ON),
+            disk: self.disk().map_or(DiskScalars::EMPTY, crate::Disk::scalars),
             pads: PadScalars {
                 output: board.pads.output(),
             },
@@ -486,8 +526,10 @@ impl Stateful for Machine {
         };
         board.video.given = s.video.given;
         board.cd = s.cd;
-        board.floppy = s.floppy;
-        board.disk.restore(&s.disk, &board.floppy);
+        if let Some(drive) = &mut board.drive {
+            drive.controller = s.floppy;
+            drive.disk.restore(&s.disk, &drive.controller);
+        }
         board.pads.restore(s.pads.output);
         board.card = s.card;
         board.rtc = s.rtc;
@@ -518,8 +560,14 @@ impl Stateful for Machine {
         s.cd.validate(now)?;
         // The mixer has the levels of every source until now.
         require(s.cd.heard() == now)?;
-        s.floppy.validate(now)?;
-        s.disk.validate()?;
+        if params.model.has_floppy() {
+            s.floppy.validate(now)?;
+            s.disk.validate()?;
+        } else {
+            require(s.floppy == Floppy::POWER_ON && s.disk == DiskScalars::EMPTY)?;
+            require(s.dma.peek(0x00ab) & 0x10 == 0)?;
+            require(s.interrupts.controllers()[0].levels & 0x40 == 0)?;
+        }
         s.unit1.unit(now)?;
         s.unit2.unit(now)?;
         KeyboardPort::from_state(&s.keyboard_port, s.keyboard.as_ref(), now)?;
@@ -533,12 +581,15 @@ impl Stateful for Machine {
     }
 
     fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
-        if self.board.disk.fits(&s.floppy, &s.disk) {
+        let Some(disk) = self.disk() else {
+            return require(s.floppy == Floppy::POWER_ON && s.disk == DiskScalars::EMPTY);
+        };
+        if disk.fits(&s.floppy, &s.disk) {
             return Ok(());
         }
         // This check precedes file admission. A drive that needs a different
         // medium must still report which one, including an empty drive.
-        self.board.disk.check_tag(&s.disk)?;
+        disk.check_tag(&s.disk)?;
         Err(StateError::InvalidScalar)
     }
 
@@ -547,7 +598,9 @@ impl Stateful for Machine {
         f(self.steps.record());
         f(&self.board.video.vram);
         f(self.board.pcm.wave());
-        f(self.board.disk.place.block());
+        if let Some(disk) = self.disk() {
+            f(disk.place.block());
+        }
         let kept = self.board.memory.battery_backed();
         kept.into_iter().for_each(f);
     }
@@ -558,7 +611,9 @@ impl Stateful for Machine {
         f(self.steps.record_mut());
         f(&mut self.board.video.vram);
         f(self.board.pcm.wave_mut());
-        f(self.board.disk.place.block_mut());
+        if let Some(drive) = &mut self.board.drive {
+            f(drive.disk.place.block_mut());
+        }
         let kept = self.board.memory.battery_backed_mut();
         kept.into_iter().for_each(f);
     }
@@ -572,7 +627,7 @@ impl Stateful for Machine {
                 <$ty>::describe(w);
             };
         }
-        instances!(describe);
+        instances!(describe, Model::Console);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
@@ -587,12 +642,16 @@ impl Stateful for Machine {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
-        instances!(hash);
+        instances!(hash, Model::Console);
     }
 }
 
-impl FileMachine for Machine {
-    fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
+impl Scalars {
+    fn visit_board<V: Visitor>(
+        &mut self,
+        model: Model,
+        visitor: &mut V,
+    ) -> Result<(), file::Error> {
         macro_rules! visit {
             ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
                 visitor.instance(
@@ -602,16 +661,33 @@ impl FileMachine for Machine {
                         version: $version,
                         previous: None,
                     },
-                    &mut s.$field,
+                    &mut self.$field,
                 )?;
             };
         }
-        instances!(visit);
+        instances!(visit, model);
         Ok(())
+    }
+}
+
+impl FileMachine for Machine {
+    fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
+        s.visit_board(Model::Console, visitor)
+    }
+
+    fn visit_configured<V: Visitor>(
+        &self,
+        s: &mut Scalars,
+        visitor: &mut V,
+    ) -> Result<(), file::Error> {
+        s.visit_board(self.model(), visitor)
     }
 
     fn admits_file(&self, s: &Scalars) -> Result<(), StateError> {
-        self.board.disk.check_tag(&s.disk)
+        self.disk().map_or_else(
+            || require(s.disk == DiskScalars::EMPTY),
+            |disk| disk.check_tag(&s.disk),
+        )
     }
 }
 

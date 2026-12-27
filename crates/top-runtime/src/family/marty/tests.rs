@@ -23,11 +23,15 @@ fn open(folder: SaveFolder, clock: ClockChoice, title: u8) -> io::Result<Console
 }
 
 fn firmware(title: u8, program: &[u8]) -> Roms {
+    model_roms(Model::Console, title, program)
+}
+
+fn model_roms(board: Model, title: u8, program: &[u8]) -> Roms {
     let empty = vec![0; Part::Os.size()];
     let mut system = vec![title; Part::System.size()];
     system[0x3_fff0..][..5].copy_from_slice(&[0xea, 0, 0, 0, 0xf8]);
     system[0x3_8000..][..program.len()].copy_from_slice(program);
-    Roms::new(|part| match part {
+    Roms::for_model(board, |part| match part {
         Part::System => Some(&system[..]),
         part => Some(&empty[..part.size()]),
     })
@@ -67,7 +71,7 @@ fn marty_ram_launch_uses_title_then_console_then_standard() {
         .unwrap()
     };
     let rows = option_schema();
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2);
     let row = &rows[0];
     assert_eq!(row.key, RAM_KEY);
     assert_eq!(row.default, "2mib");
@@ -78,6 +82,7 @@ fn marty_ram_launch_uses_title_then_console_then_standard() {
         let options = console.core().options();
         assert_eq!(options.schema(), rows);
         assert_eq!(options.value(RAM_KEY), Some(key));
+        assert_eq!(options.value(MODEL_KEY), Some("console"));
         assert_eq!(options.value("other"), None);
         let machine = console.session.system().machine();
         assert_eq!(machine.main_ram().len(), bytes);
@@ -95,6 +100,115 @@ fn marty_ram_launch_uses_title_then_console_then_standard() {
         .or_default()
         .insert(RAM_KEY.into(), "2mib".into());
     check(boot(&config), "2mib", 0x20_0000);
+}
+
+#[test]
+fn marty_car_model_selects_separate_console_files_and_no_floppy_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = top_content::Profile::from_key("fujitsu.marty").unwrap();
+    let content = crate::start::Content::new(profile, []);
+    let mut config = Config::default();
+    let rows = option_schema();
+    let row = rows.iter().find(|row| row.key == MODEL_KEY).unwrap();
+    assert_eq!(row.default, "console");
+    assert!(row.takes_effect_on_load && row.allowed_in_integrity_mode());
+    assert_eq!(row.values[1].key, "car");
+    config.options.insert(MODEL_KEY.into(), "car".into());
+    config
+        .game_options
+        .entry("home".into())
+        .or_default()
+        .insert(MODEL_KEY.into(), "console".into());
+    let open = |key: &str, board| {
+        assert_eq!(RUNTIME.console(&config, key), Model::id(board));
+        Console::open_with_options(
+            &StartRequest {
+                config: &config,
+                key,
+                content: &content,
+                firmware: dir.path(),
+            },
+            model_roms(board, 0, &[0xfa, 0xf4]),
+            blank_serial_rom(),
+            None,
+            host(NOW),
+            Some(dir.path().to_owned().into()),
+        )
+        .unwrap()
+    };
+    let mut car = open("title", Model::Car);
+    assert_eq!(car.core().options().value(MODEL_KEY), Some("car"));
+    assert!(car.saves().unwrap().image(FLOPPY).is_none());
+    let settings = vec![0x42; SETTINGS_RAM_SIZE as usize];
+    let backup = vec![0x35; BACKUP_RAM_SIZE as usize];
+    car.session.saves().confirm(SETTINGS, &settings);
+    car.session.saves().confirm(BACKUP, &backup);
+    commit(car);
+    let clock = names(Model::Car, SETTINGS).unwrap().clock.unwrap();
+    assert!(dir.path().join(clock).is_file());
+    let home = open("home", Model::Console);
+    let [a, b] = home.session.system().machine().memory().battery_backed();
+    assert_eq!((a.bytes()[0], b.bytes()[0]), (0, 0));
+    commit(home);
+    let again = open("second-title", Model::Car);
+    let [a, b] = again.session.system().machine().memory().battery_backed();
+    assert_eq!(a.bytes(), settings);
+    assert_eq!(b.bytes(), backup);
+}
+
+#[test]
+fn marty_car_rejects_foreign_sets_drives_and_ram_before_opening_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let saves = dir.path().join("saves");
+    let profile = top_content::Profile::from_key("fujitsu.marty").unwrap();
+    let content = crate::start::Content::new(profile, []);
+    let mut config = Config::default();
+    config.options.insert(MODEL_KEY.into(), "car".into());
+    let open = |config: &Config, board, disk| {
+        Console::open_with_options(
+            &StartRequest {
+                config,
+                key: "title",
+                content: &content,
+                firmware: dir.path(),
+            },
+            model_roms(board, 0, &[0xfa, 0xf4]),
+            blank_serial_rom(),
+            disk,
+            host(NOW),
+            Some(saves.clone().into()),
+        )
+        .err()
+        .unwrap()
+    };
+    let wrong = open(&config, Model::Console, None);
+    assert_eq!(wrong.kind(), io::ErrorKind::InvalidInput);
+    let drive = open(&config, Model::Car, Some(Disk::from(image(3))));
+    assert_eq!(drive.kind(), io::ErrorKind::InvalidInput);
+    assert!(drive.to_string().contains("floppy"));
+    let request = StartRequest {
+        config: &config,
+        key: "title",
+        content: &content,
+        firmware: dir.path(),
+    };
+    let invalid = vec![0; Part::System.size()];
+    for parts in [vec![], vec![invalid.as_slice()]] {
+        let error =
+            Console::open_firmware(&request, parts, None, host(NOW), Some(saves.clone().into()))
+                .err()
+                .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+    config.options.insert(RAM_KEY.into(), "4mib".into());
+    assert!(open(&config, Model::Car, None).to_string().contains("RAM"));
+    config.options.insert(MODEL_KEY.into(), "other".into());
+    assert!(
+        open(&config, Model::Console, None)
+            .to_string()
+            .contains("model")
+    );
+    assert!(!saves.exists());
 }
 
 #[test]
@@ -159,7 +273,7 @@ fn marty_files_share_ram_between_launches_and_advance_a_kept_clock_once() {
     saves.confirm(SETTINGS, &settings);
     saves.confirm(BACKUP, &backup);
     commit(console);
-    let rtc = dir.join(names(SETTINGS).unwrap().clock.unwrap());
+    let rtc = dir.join(names(Model::Console, SETTINGS).unwrap().clock.unwrap());
     let bytes = fs::read(&rtc).unwrap();
     assert_eq!(KeptClock::decode(&bytes).unwrap().stamp, NOW);
     let later = start(dir, host(NOW + 37), 2);
@@ -186,7 +300,7 @@ fn marty_a_foreign_clock_detaches_only_writable_settings_and_preserves_the_file(
         .save_bytes(StateContext::File)
         .unwrap();
     commit(start(dir, host(NOW), 1));
-    let rtc = dir.join(names(SETTINGS).unwrap().clock.unwrap());
+    let rtc = dir.join(names(Model::Console, SETTINGS).unwrap().clock.unwrap());
     let saved = fs::read(&rtc).unwrap();
     for (choice, detached) in [
         (host(NOW), Some(DetachReason::Loaded)),
@@ -209,8 +323,8 @@ fn marty_a_foreign_clock_detaches_only_writable_settings_and_preserves_the_file(
 fn marty_invalid_clock_and_short_backup_are_left_untouched() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
-    let rtc = dir.join(names(SETTINGS).unwrap().clock.unwrap());
-    let backup = dir.join(names(BACKUP).unwrap().memory.unwrap());
+    let rtc = dir.join(names(Model::Console, SETTINGS).unwrap().clock.unwrap());
+    let backup = dir.join(names(Model::Console, BACKUP).unwrap().memory.unwrap());
     fs::write(&rtc, [0; KeptClock::SIZE]).unwrap();
     assert!(
         matches!(open(dir.to_owned().into(), host(NOW), 0), Err(e) if e.kind() == io::ErrorKind::InvalidData)
@@ -330,7 +444,7 @@ fn marty_guest_dma_write_reopens_under_another_title_without_base_bytes() {
     for _ in 0..60 {
         frame = tool::run_frame(console.core(), &frame).unwrap();
     }
-    let disk = console.session.system().machine().disk();
+    let disk = console.session.system().machine().disk().unwrap();
     let writes = disk.writes().unwrap();
     assert!(writes.windows(4).any(|w| w == [0xef, 0xbe, 0, 0]));
     assert!(writes.windows(32).any(|w| w == [0x69; 32]));
@@ -346,7 +460,7 @@ fn marty_guest_dma_write_reopens_under_another_title_without_base_bytes() {
     assert!(bytes.starts_with(b"TOPW\0\x01"));
     assert!(!bytes.windows(32).any(|w| w == [0x69; 32]));
     let mut next = mount(dir.to_owned().into(), Disk::from(original.clone())).unwrap();
-    let disk = next.session.system().machine().disk();
+    let disk = next.session.system().machine().disk().unwrap();
     assert_eq!(disk.writes(), Some(writes));
     assert_eq!(disk.image(), Some(&original));
     assert_eq!(next.session.saves().offer(FLOPPY), None);
@@ -367,8 +481,11 @@ fn marty_floppy_switch_persists_without_writes_and_allows_explicit_unlock() {
         commit(start(Disk::new(original.clone(), protected)));
         let console = start(Disk::from(original.clone()));
         let machine = console.session.system().machine();
-        assert_eq!(machine.peek_io().floppy.drive().protected, protected);
-        assert_eq!(machine.disk().writes(), None);
+        assert_eq!(
+            machine.peek_io().floppy.unwrap().drive().protected,
+            protected
+        );
+        assert_eq!(machine.disk().unwrap().writes(), None);
         commit(console);
     }
     let other = image(4);
@@ -403,8 +520,8 @@ fn marty_d88_protection_and_save_names_belong_to_individual_disks() {
         .unwrap();
     console.session.reset(ResetKind::PowerOn).unwrap();
     let machine = console.session.system().machine();
-    assert!(machine.peek_io().floppy.drive().protected);
-    assert!(!machine.disk().protected());
+    assert!(machine.peek_io().floppy.unwrap().drive().protected);
+    assert!(!machine.disk().unwrap().protected());
     assert_eq!(console.session.saves().image(FLOPPY), Some(&[0, 1][..]));
     commit(console);
     assert!(overlay_path(dir, &other).exists());

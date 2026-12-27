@@ -110,6 +110,10 @@ impl Code {
 /// A console that starts pieces of code at offset 0 of [`SEGMENT`]; each piece
 /// has its offset.
 pub fn launch(pieces: &[(usize, &Code)]) -> Launch {
+    launch_model(crate::Model::Console, pieces)
+}
+
+pub fn launch_model(model: crate::Model, pieces: &[(usize, &Code)]) -> Launch {
     let mut system = vec![0; Part::System.size()];
     // JMP F800:0000
     system[0x3_fff0..0x3_fff5].copy_from_slice(&[0xea, 0, 0, 0x00, 0xf8]);
@@ -117,7 +121,7 @@ pub fn launch(pieces: &[(usize, &Code)]) -> Launch {
         system[PLACE + offset..][..code.len()].copy_from_slice(code);
     }
     let empty = vec![0; Part::Os.size()];
-    let roms = Roms::new(|part| match part {
+    let roms = Roms::for_model(model, |part| match part {
         Part::System => Some(&system[..]),
         part => Some(&empty[..part.size()]),
     });

@@ -11,7 +11,7 @@ use core::num::NonZeroU64;
 
 use top_core::{
     Play, Slot, System, av,
-    marty::{Launch, Machine, Marty, MartyDebugRun, MartyExt, RamSize},
+    marty::{Launch, Machine, Marty, MartyDebugRun, MartyExt, Model, RamSize},
 };
 use top_host_api::{
     AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase, FrameOutputs,
@@ -101,7 +101,7 @@ impl MartySession {
     /// A fixed date leaves the console's saved clock alone.
     ///
     /// # Errors
-    /// Returns the kernel's error for a state layout it cannot represent.
+    /// Rejects unsupported devices or a state layout the kernel cannot represent.
     pub fn boot(
         launch: Launch,
         source: ClockSource,
@@ -110,6 +110,7 @@ impl MartySession {
     ) -> Result<Self, StateError> {
         let system =
             Marty::power_on(launch, instance).map_err(|error| positional_error(error.0))?;
+        let model = system.machine().model();
         let [settings, backup] = system.machine().memory().battery_backed();
         saves.add(SETTINGS, settings.bytes());
         saves.add(BACKUP, backup.bytes());
@@ -139,11 +140,15 @@ impl MartySession {
                 name: "TopEmu Marty".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
-                systems: vec!["FM Towns Marty".into()],
-                content_types: ["d77", "d88", "hdm", "ima", "img", "xdf", "2hd"]
-                    .into_iter()
-                    .map(Into::into)
-                    .collect(),
+                systems: vec![model_name(model).into()],
+                content_types: if model.has_floppy() {
+                    ["d77", "d88", "hdm", "ima", "img", "xdf", "2hd"]
+                        .into_iter()
+                        .map(Into::into)
+                        .collect()
+                } else {
+                    Vec::new()
+                },
             },
         })
     }
@@ -279,9 +284,6 @@ impl MartySession {
     /// A floppy mismatch names the required image on port 2, after the pads.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         check_context(context)?;
-        if file::image_epoch(bytes).map_err(file_error)? != self.system.behaviour_epoch() {
-            return Err(StateError::Incompatible);
-        }
         let mut scratch = self.system.state_scratch();
         let (_, chunks) = self
             .system
@@ -473,6 +475,16 @@ impl CoreSession for MartySession {
 
 /// Total main memory, including the 2 MiB on the board.
 pub const RAM_KEY: &str = "marty.ram";
+/// Selects the board, firmware set and console storage at launch.
+pub const MODEL_KEY: &str = "marty.model";
+pub const MODELS: [Model; 2] = [Model::Console, Model::Car];
+
+const fn model_name(model: Model) -> &'static str {
+    match model {
+        Model::Console => "FM Towns Marty",
+        Model::Car => "FM Towns Car Marty",
+    }
+}
 
 /// Stable launch keys in display order, standard console first.
 pub const RAM_SIZES: [(&str, RamSize); 2] =
@@ -481,22 +493,40 @@ pub const RAM_SIZES: [(&str, RamSize); 2] =
 /// The launch choices a host can display before starting a session.
 #[must_use]
 pub fn option_schema() -> Vec<OptionDef> {
-    vec![OptionDef {
-        key: RAM_KEY.into(),
-        label: "Main memory".into(),
-        description: "The console has 2 MiB. The optional card adds another 2 MiB.".into(),
-        category: None,
-        values: RAM_SIZES
-            .into_iter()
-            .map(|(key, ram)| OptionValue {
-                key: key.into(),
-                label: alloc::format!("{} MiB", ram.bytes() >> 20),
-            })
-            .collect(),
-        default: RAM_SIZES[0].0.into(),
-        takes_effect_on_load: true,
-        enhancement: Some(EnhancementClass::Configuration),
-    }]
+    vec![
+        OptionDef {
+            key: RAM_KEY.into(),
+            label: "Main memory".into(),
+            description: "Both boards have 2 MiB. The home console can add a 2 MiB card.".into(),
+            category: None,
+            values: RAM_SIZES
+                .into_iter()
+                .map(|(key, ram)| OptionValue {
+                    key: key.into(),
+                    label: alloc::format!("{} MiB", ram.bytes() >> 20),
+                })
+                .collect(),
+            default: RAM_SIZES[0].0.into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        },
+        OptionDef {
+            key: MODEL_KEY.into(),
+            label: "Model".into(),
+            description: "Car Marty uses its own firmware and has no floppy drive.".into(),
+            category: None,
+            values: MODELS
+                .into_iter()
+                .map(|model| OptionValue {
+                    key: model.id().into(),
+                    label: model_name(model).into(),
+                })
+                .collect(),
+            default: Model::Console.id().into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        },
+    ]
 }
 
 impl OptionSet for MartySession {
@@ -509,6 +539,9 @@ impl OptionSet for MartySession {
     }
 
     fn value(&self, key: &str) -> Option<&str> {
+        if key == MODEL_KEY {
+            return Some(self.system.machine().model().id());
+        }
         if key != RAM_KEY {
             return None;
         }

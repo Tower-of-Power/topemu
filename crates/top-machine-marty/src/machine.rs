@@ -62,14 +62,22 @@ pub struct Machine {
 
 impl Machine {
     /// Switch the console on.
-    #[must_use]
-    pub fn new(launch: Launch) -> Self {
-        Self {
+    ///
+    /// # Errors
+    /// Returns the board's error for unsupported hardware or media.
+    pub fn new(launch: Launch) -> Result<Self, top_state::StateError> {
+        Ok(Self {
             params: Parameters::new(&launch),
             steps: Steps::new(Cpu::reset(), 0, RECORD),
-            board: Board::new(launch),
+            board: Board::new(launch)?,
             reached: 0,
-        }
+        })
+    }
+
+    /// The board selected at launch.
+    #[must_use]
+    pub const fn model(&self) -> crate::Model {
+        self.board.model()
     }
 
     /// Run until just before a tick. Does nothing if an earlier run went as far.
@@ -157,10 +165,10 @@ impl Machine {
         self.board.rtc()
     }
 
-    /// The floppy in the drive with its writes, at the last tick of the last run.
+    /// The drive's disk position, including writes. None on a board without a drive.
     #[must_use]
-    pub const fn disk(&self) -> &Disk {
-        &self.board.disk
+    pub fn disk(&self) -> Option<&Disk> {
+        self.board.drive.as_ref().map(|drive| &drive.disk)
     }
 
     /// The units and held levels at this cut, also after loading a state.
@@ -177,8 +185,8 @@ impl Machine {
         let mut pads = self.board.pads;
         pads.reset();
         let disk = self.disk();
-        let mut floppy = disk.image().cloned().map(Disk::from);
-        if let Some(copy) = &mut floppy {
+        let mut floppy = disk.and_then(Disk::image).cloned().map(Disk::from);
+        if let (Some(disk), Some(copy)) = (disk, &mut floppy) {
             copy.load_overlay(&disk.overlay())?;
         }
         let [settings, backup] = self.memory().battery_backed();

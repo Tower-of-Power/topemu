@@ -97,8 +97,8 @@ pub fn writing_launch() -> Launch {
 
 /// The same in the middle of the write.
 pub fn writing() -> Machine {
-    let mut machine = Machine::new(writing_launch());
-    while machine.disk().writes().is_none() {
+    let mut machine = Machine::new(writing_launch()).unwrap();
+    while machine.disk().unwrap().writes().is_none() {
         let next = machine.time() + 1000 * MICROSECOND;
         run(&mut machine, next, &mut Log::default());
         assert!(next < 2_000_000 * MICROSECOND, "no write");
@@ -120,45 +120,45 @@ fn a_program_writes_a_sector_and_the_next_start_has_it() {
     let mut machine = writing();
     check_read(&mut machine);
     assert_eq!(word(&machine, WRITE_STATUS), 0);
-    let writes = machine.disk().writes().unwrap();
-    assert_eq!(machine.disk().image(), Some(&image(7)));
+    let writes = machine.disk().unwrap().writes().unwrap();
+    assert_eq!(machine.disk().unwrap().image(), Some(&image(7)));
 
     let mut disk = Disk::new(image(7), false);
     assert_eq!(disk.put_back(&writes[..9]), Err(ImageError::Inconsistent));
     assert_eq!(disk.writes(), None);
     disk.put_back(&writes).unwrap();
-    let mut next = Machine::new(console(Some(disk), false));
+    let mut next = Machine::new(console(Some(disk), false)).unwrap();
     check_read(&mut next);
-    assert_eq!(next.disk().writes(), Some(writes));
+    assert_eq!(next.disk().unwrap().writes(), Some(writes));
 }
 
 #[test]
 fn marty_sector_writes_survive_an_overlay_mount_and_power_cycle() {
     let mut machine = writing();
     check_read(&mut machine);
-    let overlay = machine.disk().overlay();
+    let overlay = machine.disk().unwrap().overlay();
     assert_eq!(&overlay[..2], &[0, 1]);
     // Cell 1500 lies inside the untouched second sector. A zero written
     // over a 7 in sector one legitimately gives an XOR byte of 7.
     let intact = 1500;
-    let track = machine.disk().writes().unwrap();
+    let track = machine.disk().unwrap().writes().unwrap();
     assert_eq!(&track[6 + intact..][..32], &[7; 32]);
     assert_eq!(&overlay[7 + intact..][..32], &[0; 32]);
     let mut disk = Disk::from(image(7));
     disk.load_overlay(&overlay).unwrap();
-    let mounted = Machine::new(console(Some(disk), false));
-    let mut next = Machine::new(mounted.power_cycle().unwrap());
+    let mounted = Machine::new(console(Some(disk), false)).unwrap();
+    let mut next = Machine::new(mounted.power_cycle().unwrap()).unwrap();
     check_read(&mut next);
-    assert_eq!(next.disk().overlay(), overlay);
-    assert_eq!(next.disk().image(), Some(&image(7)));
+    assert_eq!(next.disk().unwrap().overlay(), overlay);
+    assert_eq!(next.disk().unwrap().image(), Some(&image(7)));
 }
 
 #[test]
 fn a_protected_floppy_stays_as_it_is() {
-    let mut machine = Machine::new(console(Some(Disk::new(image(7), true)), true));
+    let mut machine = Machine::new(console(Some(Disk::new(image(7), true)), true)).unwrap();
     finish(&mut machine, READ_STATUS);
     assert_eq!(word(&machine, WRITE_STATUS), 0x40);
     assert_eq!(word(&machine, READ_STATUS), 0);
     assert_eq!(word(&machine, TARGET), 0x0707);
-    assert_eq!(machine.disk().writes(), None);
+    assert_eq!(machine.disk().unwrap().writes(), None);
 }

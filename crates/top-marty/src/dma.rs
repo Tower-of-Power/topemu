@@ -135,9 +135,19 @@ impl Dma {
         }
         // The polarity bit inverts all four inputs. The two without a device
         // follow it, so that they never request.
+        self.disconnect(1);
+        self.disconnect(2);
+    }
+
+    fn disconnect(&mut self, channel: u8) {
         let idle = self.chip.peek(CONTROL) & REQUEST_LOW != 0;
-        self.chip.set_request(1, idle);
-        self.chip.set_request(2, idle);
+        self.chip.set_request(channel, idle);
+    }
+
+    /// An absent drive cannot request service under either input polarity.
+    /// Software requests still reach the open data bus.
+    pub fn disconnect_floppy(&mut self) {
+        self.disconnect(Source::Floppy.channel());
     }
 
     /// Channel that the register window shows. The chip reads it back one-hot.

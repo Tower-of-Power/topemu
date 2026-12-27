@@ -57,6 +57,7 @@ fn manifest() -> Manifest {
     let mut sha1s = Part::ALL.map(|part| Some(leaked(sha1(&synthetic(part)))));
     sha1s[Part::Font20 as usize] = None;
     Manifest {
+        model: Model::Console,
         sha1: sha1s,
         mask_roms: mask_roms_with([0, 1].map(|rom| leaked(sha1(&mask_rom(rom))))),
     }
@@ -69,6 +70,72 @@ fn read(manifest: &Manifest, files: &[Vec<u8>]) -> Firmware {
 fn split_files() -> Vec<Vec<u8>> {
     let parts = Part::ALL.into_iter().filter(|&part| part != Part::Font20);
     parts.map(synthetic).collect()
+}
+
+// Car part assignments are single-source (MAME, quirk 98). Substitute a
+// second synthetic dump for exactly the roles that differ in the catalogue.
+#[test]
+fn car_parts_are_separate_and_populate_their_own_windows() {
+    use crate::memory::Memory;
+    use top_state::file::PowerOn;
+
+    assert_eq!(Model::Car.manifest(), &CAR);
+    assert_eq!(Model::Console.manifest(), &CONSOLE);
+    assert!(Model::Car.manifest().mask_roms.is_empty());
+    let home = manifest();
+    let mut car = Manifest {
+        sha1: home.sha1,
+        ..CAR
+    };
+    let mut files = split_files();
+    for (part, bytes) in Part::ALL
+        .into_iter()
+        .filter(|p| *p != Part::Font20)
+        .zip(&mut files)
+    {
+        let index = part as usize;
+        if CAR.sha1[index] != CONSOLE.sha1[index] {
+            bytes[0] ^= 0x80;
+            car.sha1[index] = Some(leaked(sha1(bytes)));
+        }
+    }
+    let unique = [
+        Part::System,
+        Part::Extension0,
+        Part::Extension1,
+        Part::Extension2,
+        Part::Extension3,
+    ];
+    for foreign in [read(&home, &files), read(&car, &split_files())] {
+        assert_eq!(foreign.missing().collect::<Vec<_>>(), unique);
+        assert_eq!(foreign.roms().err(), Some(Part::System));
+        assert_eq!(foreign.part(Part::SerialId), None);
+        assert_eq!(foreign.unknown().len(), 6);
+    }
+    assert_eq!(read(&car, &[mask_rom(0)]).unknown(), [Unknown::File(0)]);
+    let set = read(&car, &files);
+    assert!(set.unknown().is_empty());
+    assert_eq!(set.serial_rom().as_slice(), files.pop().unwrap());
+    let no_serial = read(&car, &files);
+    assert_eq!(no_serial.serial_rom(), blank_serial_rom());
+    assert!(no_serial.roms().is_ok());
+    let memory = Memory::new(set.roms().unwrap(), PowerOn::default());
+    assert_eq!(memory.roms().model(), Model::Car);
+    let peek = |address| memory.peek_byte(address, |_| panic!("unexpected device"));
+    for (base, part) in [
+        (0xfc_0000, Part::System),
+        (0x60_0000, Part::Os),
+        (0x68_0000, Part::Extension0),
+        (0x70_0000, Part::Extension1),
+        (0x78_0000, Part::Extension2),
+        (0x80_0000, Part::Extension3),
+    ] {
+        let image = set.part(part).unwrap();
+        assert_eq!(peek(base), image[0]);
+        assert_eq!(peek(base + part.size() as u32 - 1), image[part.size() - 1]);
+    }
+    assert_eq!(peek(0x0f_fff0), peek(0xff_fff0));
+    assert_eq!(peek(0x88_0000), 0xff);
 }
 
 #[test]

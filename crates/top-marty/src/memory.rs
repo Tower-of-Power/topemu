@@ -19,6 +19,7 @@ use alloc::boxed::Box;
 use top_state::file::PowerOn;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 
+use crate::Model;
 use crate::firmware::Part;
 use crate::glyph::Glyph;
 use crate::map::{
@@ -70,6 +71,7 @@ pub trait Windows {
 /// Firmware images that the map shows.
 #[derive(Clone)]
 pub struct Roms {
+    model: Model,
     system: Box<[u8]>,
     os: Box<[u8]>,
     font: Box<[u8]>,
@@ -83,6 +85,18 @@ impl Roms {
     /// # Errors
     /// The first part that is missing or has the wrong size.
     pub fn new<'a>(source: impl Fn(Part) -> Option<&'a [u8]>) -> Result<Self, Part> {
+        Self::for_model(Model::Console, source)
+    }
+
+    /// Assemble preidentified parts or synthetic images. For unidentified
+    /// files use [`Model::manifest`] and [`crate::firmware::Firmware::roms`].
+    ///
+    /// # Errors
+    /// Returns the first missing or incorrectly sized mapped part.
+    pub fn for_model<'a>(
+        model: Model,
+        source: impl Fn(Part) -> Option<&'a [u8]>,
+    ) -> Result<Self, Part> {
         let load = |part: Part| {
             source(part)
                 .filter(|image| image.len() == part.size())
@@ -90,6 +104,7 @@ impl Roms {
                 .ok_or(part)
         };
         Ok(Self {
+            model,
             system: load(Part::System)?,
             os: load(Part::Os)?,
             font: load(Part::Font)?,
@@ -101,6 +116,12 @@ impl Roms {
                 load(Part::Extension3)?,
             ],
         })
+    }
+
+    /// The board these images populate.
+    #[must_use]
+    pub const fn model(&self) -> Model {
+        self.model
     }
 
     /// The images, in the order of [`Part::ALL`].
