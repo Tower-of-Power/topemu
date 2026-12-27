@@ -141,20 +141,25 @@ fn an_matches_reference_for_loaded_shifters() {
                     held: next() & 7,
                     repeat: next() & 3,
                     palette: next() & 7,
-                    prior: 4 + (next() & 3),
+                    prior: if next() & 1 == 0 { 0 } else { 4 + (next() & 3) },
                     hires_blank: next() & 1 != 0,
                     fast_mode8: next() & 1 != 0,
                 };
                 fast.load_scalars(&state);
                 slow.load_scalars(&state);
+                let mut expected = [0; 2];
                 for odd in [false, true] {
+                    expected[usize::from(odd)] = slow.reference_an(odd);
                     assert_eq!(
                         fast.an(odd),
-                        slow.reference_an(odd),
+                        expected[usize::from(odd)],
                         "{mode:x}, {cycle}, {odd}"
                     );
                     assert_eq!(fast.s, slow.s);
                 }
+                fast.load_scalars(&state);
+                assert_eq!(fast.an_pair(), expected, "{mode:x}, {cycle}");
+                assert_eq!(fast.s, slow.s);
             }
         }
     }

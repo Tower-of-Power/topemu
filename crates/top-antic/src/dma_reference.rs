@@ -40,3 +40,43 @@ impl Antic {
         self.dirty = false;
     }
 }
+
+#[test]
+fn cached_suffix_preserves_prefix_and_distinguishes_deferred_refresh() {
+    let timing = crate::Timing::ntsc(251..254);
+    let mut fast = Antic::new(timing.clone());
+    let mut model = Antic::new(timing);
+    let mut cache = SuffixCache::default();
+    for mode in 0..16 {
+        for start in [26, 42, 58, 105, 106, 113, 114] {
+            for (index, pending) in [true, false, true, false].into_iter().enumerate() {
+                let mut state = AnticState::cold();
+                state.line = 12;
+                state.ir = mode | 0x10;
+                state.hscroll = 5;
+                state.dmactl = 0x3f;
+                state.clock.reset_edges(state.window());
+                state.cycle = start - 1;
+                state.active.phase = Phase::Odd;
+                state.refresh_pending = pending;
+                for chip in [&mut fast, &mut model] {
+                    chip.s = state;
+                    chip.schedule = None;
+                    chip.dirty = true;
+                    // A cache hit must leave this line's committed slots alone.
+                    chip.slots.fill(u8::try_from(index).unwrap());
+                }
+                if index >= 2 {
+                    assert!(
+                        cache
+                            .find(ScheduleKey::new(&state), start, pending)
+                            .is_some()
+                    );
+                }
+                fast.prepare_suffix(Some(&mut cache));
+                model.reference_prepare_suffix();
+                assert_eq!(fast.slots, model.slots, "mode {mode}, start {start}");
+            }
+        }
+    }
+}

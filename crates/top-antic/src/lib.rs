@@ -346,6 +346,12 @@
 //! replayed bitmap line, because the clock can survive into the next line.
 //! \[1, pp. 70–71, 79–86]\[3]\[5]
 //!
+//! `prepare_suffix` memoizes the result of `playfield_slot` and refresh
+//! placement. In addition to the complete schedule key, a reused suffix
+//! must begin at the same cycle with the same pending refresh. Only the
+//! unexecuted slots are copied. The cache holds no addresses or bus bytes
+//! and is dispensable at every cut.
+//!
 //! **Start and stop latches (Altirra 4.40).** Let S be the name start
 //! A+s, or the bitmap start A+s+2, and E=S+L. When testing old edges at a
 //! write, the old start becomes fixed at c=S−1 for text or S−3 for bitmap. The old
@@ -736,13 +742,19 @@
 //!   outputs already emitted and any unresolved transfers at a split cut.
 //!   Restore resumes at the next method for that cut, with no reread.
 //!
-//! [`Antic::memory_slot`] and [`Antic::advance_memory_slot`] combine
+//! [`Antic::memory_run_len`] bounds consecutive [`Antic::memory_pins`]
+//! and [`Antic::advance_memory_slot`] calls. These combine
 //! `begin_slot`, `complete_pre_cpu`, `odd_an` and `finish_slot` for a board
 //! that can supply the final bus byte without touching chip registers. From
 //! C10 through C104 the only line strobes are refresh requests. With a clean
 //! schedule and no pending font writes, neither those requests nor comparator
-//! captures change the current address. Both AN clocks precede consumption of
+//! captures change the current address. No such slot can dirty the schedule
+//! or queue a font write. Both AN clocks precede consumption of
 //! the byte, and the slot closes without exposing intermediate latches.
+//! `an_pair` shares one reload and aperture lookup across the two calls to
+//! `an`. With no repeat pending, a hires shifter holding more than two bits
+//! supplies both codes from its high nibble. Other cases use the two scalar
+//! shifts. Fine scroll still delays the raw stream by one colour clock.
 //!
 //! AN values follow ADR-0036 §4. In order, they are backdrop (0), vertical
 //! sync (1), low/high resolution horizontal or vertical blank (2/3),
@@ -754,6 +766,7 @@
 mod debug;
 pub use debug::MemoryLayout;
 mod dma;
+pub use dma::SuffixCache;
 mod sequencer;
 mod video;
 
@@ -1321,10 +1334,22 @@ impl Antic {
     /// # Panics
     /// Panics if the previous slot is still open.
     pub fn begin_slot(&mut self, previous_bus: u8) -> SlotStart {
+        self.begin_slot_with_cache(previous_bus, None)
+    }
+
+    /// [`Self::begin_slot`] with optional reuse of computed DMA schedules.
+    ///
+    /// # Panics
+    /// Panics if the previous slot is still open.
+    pub fn begin_slot_with_cache(
+        &mut self,
+        previous_bus: u8,
+        cache: Option<&mut SuffixCache>,
+    ) -> SlotStart {
         assert_eq!(self.s.active.phase, Phase::Closed);
         self.enter_slot();
         if self.dirty {
-            self.prepare_suffix();
+            self.prepare_suffix(cache);
         }
         let c = self.s.cycle;
         let s = &mut self.s;
@@ -1467,17 +1492,35 @@ impl Antic {
     #[inline]
     #[must_use]
     pub fn memory_slot(&self) -> Option<(SlotStart, Option<u16>)> {
+        (self.memory_run_len() != 0).then(|| self.memory_pins())
+    }
+
+    /// Number of consecutive slots eligible for the memory interface,
+    /// provided the board makes no intervening register or pin changes.
+    #[inline]
+    #[must_use]
+    pub fn memory_run_len(&self) -> u8 {
         let s = &self.s;
-        // Only refresh in LINE_EDGES falls between NMI and WSYNC. Unlike
-        // open_plain_slot, advance_memory_slot runs enter_slot, so it also
-        // applies those strobes and any due comparator capture.
         if !(10..=104).contains(&s.cycle)
             || self.dirty
             || s.active.phase != Phase::Closed
             || s.font_writes != [None; 2]
         {
-            return None;
+            return 0;
         }
+        105 - s.cycle
+    }
+
+    /// Preview this slot inside a run bounded by [`Self::memory_run_len`].
+    /// The DMA address and RDY can change at each slot.
+    ///
+    /// # Panics
+    /// Requires a slot inside the approved run.
+    #[inline]
+    #[must_use]
+    pub fn memory_pins(&self) -> (SlotStart, Option<u16>) {
+        debug_assert_ne!(self.memory_run_len(), 0);
+        let s = &self.s;
         let plan = self.slots[usize::from(s.cycle)];
         let refresh = plan & REFRESH != 0;
         let start = SlotStart {
@@ -1487,7 +1530,7 @@ impl Antic {
             nmi: false,
             special_address: None,
         };
-        Some((start, dma::is_real(plan).then(|| s.fetch_address(plan))))
+        (start, dma::is_real(plan).then(|| s.fetch_address(plan)))
     }
 
     /// Emit both AN codes and consume the resolved bus sample, including
@@ -1497,15 +1540,15 @@ impl Antic {
     /// Requires a successful [`Self::memory_slot`] at the current position.
     #[inline]
     pub fn advance_memory_slot(&mut self, bus_sample: u8) -> [u8; 2] {
-        debug_assert!(self.memory_slot().is_some());
-        self.enter_slot();
+        debug_assert_ne!(self.memory_run_len(), 0);
+        self.enter_memory_slot();
         let cycle = usize::from(self.s.cycle);
         let plan = self.slots[cycle];
         if plan & REFRESH != 0 {
             self.s.refresh();
         }
         self.s.wsync_grace = false;
-        let codes = [self.an(false), self.an(true)];
+        let codes = self.an_pair();
         if plan & (NAME | GLYPH | dma::BITMAP | dma::REPLAY) != 0 {
             self.s
                 .consume_playfield(plan, self.slots[cycle + 1], bus_sample);
@@ -1538,9 +1581,17 @@ impl Antic {
     /// # Panics
     /// Panics if the odd AN clock has not been emitted.
     pub fn finish_slot(&mut self, bus_sample: u8) {
+        self.finish_slot_with_cache(bus_sample, None);
+    }
+
+    /// [`Self::finish_slot`] with optional reuse of computed DMA schedules.
+    ///
+    /// # Panics
+    /// Panics if the odd AN clock has not been emitted.
+    pub fn finish_slot_with_cache(&mut self, bus_sample: u8, cache: Option<&mut SuffixCache>) {
         assert_eq!(self.s.active.phase, Phase::Odd);
         if self.dirty {
-            self.prepare_suffix();
+            self.prepare_suffix(cache);
         }
         let s = &mut self.s;
         let plan = s.active.playfield;
@@ -1598,7 +1649,7 @@ impl Stateful for Antic {
         self.dirty = true;
         self.next_capture = self.s.clock.next_capture();
         self.update_video();
-        self.prepare_suffix();
+        self.prepare_suffix(None);
     }
 
     fn blocks<F: FnMut(&top_state::MemBlock)>(&self, _f: F) {}

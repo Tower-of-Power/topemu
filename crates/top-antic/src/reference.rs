@@ -125,6 +125,7 @@ fn slots_match_scalar_reference() {
     for timing in [Timing::ntsc(250..253), Timing::pal(7..12)] {
         let mut fast = Antic::new(timing.clone());
         let mut slow = Antic::new(timing.clone());
+        let mut cache = SuffixCache::default();
         for mode in 0..16 {
             // Exercise the new opcode and its operand prelude, then let the
             // schedule run through all kinds of line transitions and wraps.
@@ -141,7 +142,7 @@ fn slots_match_scalar_reference() {
                 let bus = next_byte(&mut seed);
                 let value = next_byte(&mut seed);
                 let beam = fast.beam();
-                let start = fast.begin_slot(bus);
+                let start = fast.begin_slot_with_cache(bus, Some(&mut cache));
                 assert_eq!(
                     start,
                     slow.reference_begin_slot(bus),
@@ -181,7 +182,7 @@ fn slots_match_scalar_reference() {
                 assert_eq!(fast.s, slow.s, "{mode:x}, {slot}, odd");
                 assert_eq!(fast.playfield_address(), slow.reference_playfield_address());
 
-                fast.finish_slot(value);
+                fast.finish_slot_with_cache(value, Some(&mut cache));
                 slow.reference_finish_slot(value);
                 assert_eq!(fast.s, slow.s, "{mode:x}, {slot}, close");
                 assert_eq!(fast.slots, slow.slots);
