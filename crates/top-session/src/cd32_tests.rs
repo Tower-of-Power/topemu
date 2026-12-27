@@ -147,12 +147,14 @@ fn a_fine_dot_in_the_next_raster_finishes_each_ntsc_row() {
 fn a_short_programmed_line_can_only_borrow_until_the_lisa_reset() {
     let mut screen = Screen::default();
     let crystal = 14_143;
-    let mut lines = [SourceLine::default(); 2];
-    let mut spans = [SourceSpan::default(); 2];
+    let mut lines = [SourceLine::default(); 3];
+    let mut spans = [SourceSpan::default(); 3];
     let mut codes = [BLANK; 12];
     let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
     let capture = info(VideoStandard::Pal);
-    for (raster, offset, start, dots) in [(44, 0, 548, 1), (45, 1600, 0, 11)] {
+    // A counter write eight crystals into the prefix changes the raster
+    // number without a new strobe. The last three dots follow the reset.
+    for (raster, offset, start, dots) in [(44, 0, 548, 1), (45, 1600, 0, 2), (46, 1600, 8, 9)] {
         let origin = capture.start + offset * crystal;
         writer.raster_span(
             origin,
@@ -161,14 +163,17 @@ fn a_short_programmed_line_can_only_borrow_until_the_lisa_reset() {
                 start: origin + start * crystal,
                 period: 4 * crystal,
             },
-            &[COLOUR; 11][..dots],
+            &[COLOUR; 9][..dots],
         );
     }
     let mut field = writer.finish(capture);
     field.source = LISA;
+    assert!(field.info.complete);
+    assert_eq!(field.lines[1].origin, field.lines[2].origin);
     let frame = software(&screen.show(&field));
     assert_eq!(frame.width, 320);
     assert_eq!(pixel(frame, 263, 0), RGB);
+    assert_eq!(pixel(frame, 265, 0), RGB);
     assert_eq!(pixel(frame, 270, 0), RGB);
     assert_eq!(pixel(frame, 271, 0), 0);
     assert_eq!(pixel(frame, 319, 0), 0);

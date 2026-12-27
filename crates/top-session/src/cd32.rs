@@ -213,7 +213,12 @@ fn row_spans<'a>(
         .filter(|next| next.origin > line.origin);
     let tail = following.into_iter().flat_map(move |next| {
         let offset = next.origin - line.origin;
-        spans(next)
+        // A beam write can change the raster number before Lisa resets.
+        // Follow every fragment of this prefix with the same physical origin.
+        field.lines[index + 1..]
+            .iter()
+            .take_while(move |part| part.origin == next.origin)
+            .flat_map(spans)
             .take_while(move |span| span.start < reset)
             .map(move |mut span| {
                 // Every native period divides the reset delay exactly.
