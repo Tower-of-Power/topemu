@@ -121,18 +121,13 @@ struct RunSinks<'a, F, A> {
 /// Runs the machine to the exclusive target of the pass, or to an instruction
 /// that is not there, or to where the host cannot read the disc (crate notes 15
 /// and 17).
-fn execute<X: Exec, F: FrameSink, A: AuxSink>(
+fn execute<X: Exec, F: FrameSink>(
     machine: &mut Machine,
     exec: &mut Execution<'_, X>,
-    sinks: &mut RunSinks<'_, F, A>,
+    frame: &mut F,
 ) -> Result<(), (Time, RunFault)> {
     let target = Time::dc(exec.target());
-    let result = if sinks.collect_aux {
-        machine.run_with_aux(target, sinks.frame, sinks.aux, &mut Pass(exec))
-    } else {
-        machine.run(target, sinks.frame, &mut Pass(exec))
-    };
-    match result {
+    match machine.run(target, frame, &mut Pass(exec)) {
         Ok(()) => Ok(()),
         Err(Halt::Unimplemented(_)) => Err((
             machine.now(),
@@ -179,13 +174,7 @@ impl Composition for Dc {
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
         let mut frame = ();
-        let mut aux = ();
-        let mut sinks = RunSinks {
-            frame: &mut frame,
-            aux: &mut aux,
-            collect_aux: false,
-        };
-        execute(machine, exec, &mut sinks)
+        execute(machine, exec, &mut frame)
     }
 
     fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
@@ -374,17 +363,25 @@ where
     }
     let entry = RunMark::take(exec);
     let mut access = system.access(&owner::KEY);
+    access.with_auxiliary(|machine| machine.set_retain_aux(sinks.collect_aux));
     let mut pass = access.begin_pass();
     let mut run = Execution::new_reference(exec, target, &TABLE);
-    let fault = match execute(pass.machine_mut(), &mut run, sinks) {
+    let fault = match execute(pass.machine_mut(), &mut run, sinks.frame) {
         Ok(()) => {
             pass.commit(target);
+            access.with_auxiliary(|machine| {
+                machine.set_retain_aux(false);
+                if sinks.collect_aux {
+                    machine.deliver_retained_aux(sinks.aux);
+                } else {
+                    machine.clear_aux_audio();
+                }
+            });
             return RunOutcome::Reached(target);
         }
         Err(fault) => fault,
     };
     drop(pass);
-    access.with_auxiliary(|machine| machine.set_retain_aux(sinks.collect_aux));
     let retained = access.retain_fault_prefix(exec, &TABLE, recovery, &entry, from, fault);
     let publish = sinks.collect_aux && matches!(&retained, Ok((cut, _)) if *cut != from);
     access.with_auxiliary(|machine| {

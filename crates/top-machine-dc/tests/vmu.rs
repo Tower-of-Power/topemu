@@ -1234,17 +1234,119 @@ fn unplugged_controller_blocks_port_reset_from_reaching_vmu() {
 }
 
 #[test]
+fn truncated_maple_dma_descriptors_do_not_consume_untransmitted_bytes() {
+    let ft1 = FunctionSet::STORAGE.to_wire();
+    let ft2 = FunctionSet::LCD.to_wire();
+    let vmu = Address::socket(0, 0);
+    let host = Address::host(0);
+    let block_num: u16 = 20;
+
+    let mut table = Vec::new();
+    // 1. Valid DeviceRequest so the VMU enters Running mode.
+    push_frame(
+        &mut table,
+        false,
+        0,
+        0x0C00_2000,
+        header_word(Command::DeviceRequest, vmu, host, 0),
+        &[],
+    );
+    // 2. Truncated FT1 BlockWrite: descriptor sends only 2 payload words, header claims 34.
+    push_frame(
+        &mut table,
+        false,
+        0,
+        0x0C00_2100,
+        header_word(Command::BlockWrite, vmu, host, 34),
+        &[ft1, location(0, 0, block_num)],
+    );
+    // 3. Truncated FT2 BlockWrite: descriptor sends only 2 payload words, header claims 50.
+    push_frame(
+        &mut table,
+        false,
+        0,
+        0x0C00_2200,
+        header_word(Command::BlockWrite, vmu, host, 50),
+        &[ft2, 0],
+    );
+    // 4. Overlong FT1 BlockWrite: descriptor sends 34 payload words, header claims only 2.
+    let mut overlong = vec![ft1, location(0, 0, block_num)];
+    overlong.extend([0xA5A5_5A5A_u32; 32]);
+    push_frame(
+        &mut table,
+        false,
+        0,
+        0x0C00_2280,
+        header_word(Command::BlockWrite, vmu, host, 2),
+        &overlong,
+    );
+    // 5. Command 13 GetLastError must report ERR_PHASE because no valid write opened.
+    push_frame(
+        &mut table,
+        true,
+        0,
+        0x0C00_2300,
+        header_word(Command::GetLastError, vmu, host, 2),
+        &[ft1, location(0, 4, block_num)],
+    );
+
+    let mut machine = maple_table_program(&table).machine();
+    machine.set_controller(0, Some(ControllerCondition::idle()));
+    machine.set_vmu(0, 0, VmuMount::Formatted).unwrap();
+    run(&mut machine, SECOND / 100);
+    assert!(maple_done(&machine));
+
+    assert_eq!(word(&machine, 0x2000).to_le_bytes(), [5, 0x00, 0x01, 28]);
+    assert_eq!(word(&machine, 0x2100), u32::MAX);
+    assert_eq!(word(&machine, 0x2200), u32::MAX);
+    assert_eq!(word(&machine, 0x2280), u32::MAX);
+    assert_eq!(word(&machine, 0x2300).to_le_bytes(), [0xFB, 0x00, 0x01, 1]);
+
+    let start = usize::from(block_num) * BLOCK_BYTES;
+    assert!(
+        machine.vmu_flash(0, 0).unwrap()[start..start + BLOCK_BYTES]
+            .iter()
+            .all(|&byte| byte == 0)
+    );
+    let unit = machine.vmu(0, 0).unwrap();
+    assert_eq!(unit.icons(), 0);
+    assert!(unit.lcd_raw().iter().all(|&byte| byte == 0));
+}
+
+#[test]
 fn system_soft_reset_preserves_attached_vmus_and_calendars() {
+    let ft3 = FunctionSet::TIMER.to_wire();
+    let vmu_addr = Address::socket(0, 0);
+    let host = Address::host(0);
     let mut bitmap = [0u8; LCD_BYTES];
     bitmap[0] = 0xCC;
-    let table = build_lcd_buzzer_table(&bitmap, u32::from_le_bytes([180, 90, 0, 0]));
+    let mut table = build_lcd_buzzer_table(&bitmap, u32::from_le_bytes([180, 90, 0, 0]));
+    // Clear the last bit on the previous entry and append an FT3 calendar write (2007-08-09 12:34:56).
+    let last_idx = table.len() - 5;
+    table[last_idx] &= !0x8000_0000;
+    push_frame(
+        &mut table,
+        true,
+        0,
+        0x0C00_22C0,
+        header_word(Command::BlockWrite, vmu_addr, host, 4),
+        &[
+            ft3,
+            0,
+            u32::from_le_bytes([0xD7, 0x07, 8, 9]),
+            u32::from_le_bytes([12, 34, 56, 0]),
+        ],
+    );
+
     let mut program = Program::new();
     program.data(0x1000, &table);
-    // If RAM + 0x500 != 0 (second boot after SB_SFRES), halt immediately.
+    // If RAM + 0x500 != 0 (second boot after SB_SFRES), stamp 0xDEAD_BEEF at RAM + 0x504 and halt.
     program
         .set(1, RAM + 0x500)
-        // mov.l @r1,r0; tst r0,r0; bt +2; sleep; bra -2; nop
-        .code(&[0x6012, 0x2008, 0x8902, SLEEP, 0xAFFD, NOP])
+        // mov.l @r1,r0; tst r0,r0; bt +5 (skips 6 insns: store 3 + halt 3)
+        .code(&[0x6012, 0x2008, 0x8905])
+        .store(&[(RAM + 0x504, 0xDEAD_BEEF)])
+        .halt()
         .store(&[(RAM + 0x500, 1)]);
     append_copy_and_maple(&mut program, 0x1000, 0x0C00_0100, table.len());
     // Wait until SB_MDST clears, then trigger system soft reset via SB_SFRES.
@@ -1268,9 +1370,23 @@ fn system_soft_reset_preserves_attached_vmus_and_calendars() {
         RunOutcome::Reached(target)
     );
     assert_eq!(word(sys.machine(), 0x500), 1);
+    assert_eq!(word(sys.machine(), 0x504), 0xDEAD_BEEF);
     let vmu = sys.machine().vmu(0, 0).unwrap();
     assert!(vmu.buzzer_active());
     assert_eq!(vmu.lcd_raw()[0], 0xCC);
+    assert_eq!(
+        vmu.calendar(),
+        CivilTime::from_civil(&Civil {
+            year: 2007,
+            month: 8,
+            day: 9,
+            weekday: 0,
+            hour: 12,
+            minute: 34,
+            second: 56,
+        })
+        .unwrap()
+    );
     assert_eq!(sys.machine().vmu_unit(0, 0), Some(UNIT_A));
     assert_eq!(aux.screens.len(), 1);
     assert!(!aux.audio.is_empty());

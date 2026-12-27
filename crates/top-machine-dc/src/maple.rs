@@ -79,7 +79,7 @@ impl Console {
                     reply,
                 }),
             ) => {
-                let answered = self.request(port, address, reply, at);
+                let answered = self.request(port, address, words, reply, at);
                 let (exchange, time) = if let Some(words) = answered {
                     (Exchange::Reply, self.frame(words))
                 } else {
@@ -119,17 +119,31 @@ impl Console {
         }
     }
 
-    /// Gives the frame at `address` to the main device or expansion socket of
-    /// `port` and stores the reply. Returns its words, or `None` when nobody
-    /// answers.
-    fn request(&mut self, port: u8, address: u32, reply: Option<u32>, at: u64) -> Option<u32> {
+    /// Gives the frame at `address` (`words` transmitted words including the
+    /// header) to the main device or expansion socket of `port` and stores the
+    /// reply. Returns its words, or `None` when nobody answers or the header's
+    /// payload word count disagrees with the transmitted descriptor length.
+    fn request(
+        &mut self,
+        port: u8,
+        address: u32,
+        words: u32,
+        reply: Option<u32>,
+        at: u64,
+    ) -> Option<u32> {
         let port_idx = usize::from(port & 3);
         let header = Header::from_word(self.load(address, 0));
         if header.recipient.port() != port || self.ports[port_idx].is_none() {
             return None;
         }
+        let transmitted = usize::try_from(words.saturating_sub(1))
+            .unwrap_or(0)
+            .min(MAX_PAYLOAD_WORDS);
+        if transmitted != usize::from(header.words) {
+            return None;
+        }
         let mut payload = [0; MAX_PAYLOAD_WORDS];
-        let payload = &mut payload[..usize::from(header.words)];
+        let payload = &mut payload[..transmitted];
         for (at, word) in (address + 4..).step_by(4).zip(&mut *payload) {
             *word = self.board.read32(at, &mut self.memory.lend());
         }

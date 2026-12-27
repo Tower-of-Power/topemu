@@ -634,6 +634,48 @@ fn host_request_resend_rebuilds_previous_reply_without_side_effects() {
     );
 }
 
+/// US v1.05 firmware (`single-source` [7]): host `RequestResend` (`FC`) also
+/// rebuilds FT1/FT2 media info, failed Command 13 `FileError`, and captured FT3
+/// button snapshots after subsequent button changes.
+#[test]
+fn host_request_resend_covers_media_info_file_error_and_buttons() {
+    let (mut vmu, mut flash) = running_vmu();
+
+    let ft1_info = ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft1(), 0]);
+    assert_eq!(ft1_info.0, Command::DataTransfer);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::RequestResend, &[]),
+        ft1_info
+    );
+
+    let ft2_info = ask(&mut vmu, &mut flash, Command::GetMediaInfo, &[ft2(), 0]);
+    assert_eq!(ft2_info.0, Command::DataTransfer);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::RequestResend, &[]),
+        ft2_info
+    );
+
+    // Failed Command 13 (no active write) returns FileError(ERR_PHASE) and resends identically.
+    let file_err = ask(
+        &mut vmu,
+        &mut flash,
+        Command::GetLastError,
+        &[ft1(), location(0, 4, 9)],
+    );
+    assert_eq!(file_err.0, Command::FileError);
+    assert_eq!(
+        ask(&mut vmu, &mut flash, Command::RequestResend, &[]),
+        file_err
+    );
+
+    // Captured FT3 button condition stays stable on RequestResend even after buttons change.
+    vmu.set_buttons(Buttons(!(Buttons::LEFT | Buttons::B)));
+    let cond = ask(&mut vmu, &mut flash, Command::GetCondition, &[ft3()]);
+    assert_eq!(cond.0, Command::DataTransfer);
+    vmu.set_buttons(Buttons::IDLE);
+    assert_eq!(ask(&mut vmu, &mut flash, Command::RequestResend, &[]), cond);
+}
+
 #[test]
 fn ft3_buzzer_pwm_is_split_and_rollback_invariant() {
     let (vmu, mut flash) = running_vmu();
@@ -894,4 +936,35 @@ fn state_pod_round_trip_and_invalid_state_rejection() {
         b[field_value_offset(17)] = 4;
         b[field_value_offset(21)] = 0;
     });
+}
+
+#[test]
+fn state_rejects_active_write_paired_with_staging_clearing_replies() {
+    let (mut open_vmu, mut open_flash) = running_vmu();
+    let mut phase0 = vec![ft1(), location(0, 0, 7)];
+    phase0.extend([0x1234_5678_u32; 32]);
+    assert_eq!(
+        ask(&mut open_vmu, &mut open_flash, Command::BlockWrite, &phase0).0,
+        Command::DeviceReply
+    );
+    let open_encoded = encode_state(open_vmu.state());
+    for (kind, w0) in [
+        (1u8, 0u32),               // DeviceStatus
+        (2, 0),                    // DeviceAllStatus
+        (4, 0),                    // Ft1MediaInfo
+        (5, location(0, 0, 7)),    // Ft1BlockRead
+        (6, 0),                    // Ft2MediaInfo
+        (9, u32::from(ERR_PHASE)), // FileError
+    ] {
+        let mut bytes = open_encoded.clone();
+        bytes[field_value_offset(21)] = kind;
+        let w0_off = field_value_offset(22);
+        bytes[w0_off..w0_off + 4].copy_from_slice(&w0.to_be_bytes());
+        let state = decode_state(&bytes).expect("mutation stays in wire range");
+        assert_eq!(
+            Vmu::from_state(&state),
+            Err(StateError::InvalidScalar),
+            "active write + LastReplyKind({kind}) must be rejected"
+        );
+    }
 }

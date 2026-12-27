@@ -639,6 +639,17 @@ impl State {
                 last_reply_valid(self.last_reply_kind, self.last_reply_w0, self.last_reply_w1)
             }
         };
+        let write_reply_ok = !self.write_active
+            || !matches!(
+                self.last_reply_kind,
+                LastReplyKind::None
+                    | LastReplyKind::DeviceStatus
+                    | LastReplyKind::DeviceAllStatus
+                    | LastReplyKind::Ft1MediaInfo
+                    | LastReplyKind::Ft1BlockRead
+                    | LastReplyKind::Ft2MediaInfo
+                    | LastReplyKind::FileError
+            );
         self.calendar_seconds < CALENDAR_END
             && self.calendar_subticks < SUBTICKS_END
             && self.next_sample == self.at / DcTimebase::HOST_SAMPLE
@@ -650,6 +661,7 @@ impl State {
             && buzzer_ok
             && write_ok
             && reply_ok
+            && write_reply_ok
     }
 
     /// Checks invariants against a machine cut tick `cut`.
