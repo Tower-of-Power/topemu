@@ -118,7 +118,7 @@ pub mod lpc2103;
 mod thumb;
 pub mod v6;
 
-pub use bus::{Bus, Cycle, Dir, Kind, Size};
+pub use bus::{Bus, CostClass, Cycle, Dir, Kind, Size};
 pub use coprocessor::CoprocessorCall;
 pub use cpu::{ArmCore, Cpu, Lines, Mode, State};
 pub use level::{Arch, Level, V4T, V6};

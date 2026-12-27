@@ -319,3 +319,74 @@ fn unallocated_words_and_missing_levels_are_undefined() {
     assert_eq!(arm(0xE1A0_0000, Arch::V6K), "undefined");
     assert_eq!(thumb(0x46C0, Arch::V6K), "undefined");
 }
+
+#[test]
+fn combined_disassembler_gives_every_addition_precedence() {
+    use crate::disasm::Instruction;
+
+    for &(opcode, text) in ARM_TEXT {
+        let instruction = Instruction {
+            opcode,
+            address: ADDRESS,
+            thumb: false,
+            level: Arch::V6K,
+        };
+        assert_eq!(instruction.to_string(), text, "{opcode:08x}");
+    }
+    for &(opcode, text) in THUMB_TEXT {
+        let instruction = Instruction {
+            opcode: u32::from(opcode),
+            address: ADDRESS,
+            thumb: true,
+            level: Arch::V6,
+        };
+        assert_eq!(instruction.to_string(), text, "{opcode:04x}");
+    }
+}
+
+#[test]
+fn combined_disassembler_falls_back_only_for_base_instructions() {
+    use crate::disasm::Instruction;
+    use crate::{ArmCore, Cpu, V6};
+
+    let arm_at = |opcode, level| {
+        Instruction {
+            opcode,
+            address: ADDRESS,
+            thumb: false,
+            level,
+        }
+        .to_string()
+    };
+    for (word, expected) in [
+        (0xE1A0_0000, "mov r0, r0"),
+        (0xEAFF_FFFE, "b 0x00008000"),
+        (0xE12F_FF1E, "bx lr"),
+        (0xEE32_15C4, "cdp p5, #3, c1, c2, c4, #6"),
+        (0x1E72_15D4, "mrcne p5, #3, r1, c2, c4, #6"),
+        (0xEE62_15D4, "mcr p5, #3, r1, c2, c4, #6"),
+        (0xE1E4_30D8, "undefined"), // odd LDRD, not the GBA's STRH
+        (0xF57F_F01F, "undefined"),
+        (0xE1D2_1F9F, "undefined"),
+        (0xE192_1F9E, "undefined"),
+        (0xE182_2F93, "undefined"),
+    ] {
+        assert_eq!(arm_at(word, Arch::V6), expected, "{word:08x}");
+    }
+    assert_eq!(arm_at(0xE192_1F9F, Arch::V4T), "undefined");
+    assert_eq!(arm_at(0xE1E4_20D8, Arch::V4T), "undefined");
+    let mut cpu = ArmCore::<V6>::new();
+    cpu.state.r[15] = ADDRESS + 8;
+    cpu.state.pipe[0] = 0xFA00_0004;
+    assert_eq!(cpu.disassemble().to_string(), "blx 0x00008018");
+    cpu.state.cpsr |= crate::cpu::BIT_T;
+    cpu.state.r[15] = ADDRESS + 4;
+    cpu.state.pipe[0] = 0xE7FE;
+    assert_eq!(cpu.disassemble().to_string(), "b 0x00008000");
+    cpu.state.pipe[0] = 0x47F0;
+    assert_eq!(cpu.disassemble().to_string(), "blx lr");
+    assert_eq!(
+        Cpu::from_state(cpu.state).disassemble().to_string(),
+        "bx lr"
+    );
+}

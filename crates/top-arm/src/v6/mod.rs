@@ -6,7 +6,7 @@
 //! The Zeebo's application processor is an ARM11 core (`ARMv6`, Thumb, DSP extensions, no
 //! VFP; `docs/research/zeebo/README.md` §2.1 and §6). `ArmCore<V6>` is the interpreter of
 //! this crate at that level (ADR-0072 §2). This module holds what the two later generations
-//! add. All of it except `exec` is pure and needs no CPU state:
+//! add. The decode, text and arithmetic need no CPU state:
 //!
 //! - [`psr`]: the status-register fields that did not exist in `ARMv4T`.
 //! - [`decode`]: one row per added instruction (mask, value, first architecture level).
@@ -16,9 +16,8 @@
 //! - [`bits`]: byte reversal, extension, packing, selection, absolute differences.
 //! - [`mul`]: the 16 × 16, 32 × 16 and dual 16-bit multiplies.
 //!
-//! - `exec`: the added instructions on the core. The `ARMv5TE` and `ARMv6` ARM and Thumb
-//!   instructions run (ADR-0072, step 5); `LDREX`/`STREX` wait for step 6 (the exclusive
-//!   monitor), and `LDC2`/`STC2` stay undefined (§3 C3).
+//! - `exec`: the added instructions on the core. `LDC2`/`STC2` stay undefined (ADR-0072 §3 C3).
+//! - `exclusive`: the local word monitor. `state` holds the standalone `ARV6` v1 chunk.
 //!
 //! # Numbered quirks
 //!
@@ -37,11 +36,15 @@
 //!    negative, so the two pages are taken as misprints.
 //! 8. The core in this machine has no VFP: every coprocessor 10 and 11 instruction takes the
 //!    undefined trap (research note §2.1).
+//! 9. A new `LDREX` replaces the previous reservation. Every executed `STREX` consumes it,
+//!    even on failure. Only an aligned word at the reserved address can succeed.
+//!    `CLREX` is in the unconditional space starting at `ARMv6K` (U-5401).
 //!
 //! # Known unknowns
 //!
 //! - U-5401: core revision. The `ARMv6K` rows are marked [`V6K`](crate::Arch::V6K) and stay
 //!   undefined unless the profile enables them.
+//! - U-5405: the local monitor model clears on an overlapping store or exception entry.
 //! - U-5404: whether the Zeebo's system software enables `CP15 c1` bit `U` (unaligned
 //!   halfword and word data accesses). `ArmCore<V6>` exposes it as a setting that defaults
 //!   to `false`.
@@ -71,11 +74,15 @@
 pub mod bits;
 pub mod decode;
 pub mod disasm;
+mod exclusive;
 mod exec;
 pub mod mul;
 pub mod psr;
 pub mod sat;
 pub mod simd;
+mod state;
+
+pub use state::{Exclusive, V6State};
 
 #[cfg(test)]
 mod tests;

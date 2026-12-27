@@ -1929,6 +1929,20 @@ fn lynx_standalone_and_link_identity() {
 }
 
 #[test]
+fn armv6_standalone_cpu_identity() {
+    use top_arm::{ArmCore, V6, v6::V6State};
+    use top_state::{Stateful, file};
+
+    type Core = ArmCore<V6>;
+    let layout = file::layout::<V6State>();
+    assert_eq!(
+        (Core::CHUNK, Core::VERSION, layout),
+        (*b"ARV6", 1, 0x867a_007e_366b_a7ea),
+    );
+    file::assert_locked_layout(Core::CHUNK, Core::VERSION, layout);
+}
+
+#[test]
 fn gba_arm7_cpu_identity() {
     use top_arm::gba::{GbaCpu, GbaState};
     use top_state::{Stateful, file};

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Thumb-state disassembly for debuggers (`armv4t` header, "Instruction classes", the 19 Thumb
-//! formats). Presentation only: it reads nothing and changes nothing, and the text is not a
-//! stable interface.
+//! ARM and Thumb disassembly for debuggers. [`Instruction`] selects the additions at a
+//! given level before falling back to [`Arm7Instruction`] or [`Thumb`]. The two original
+//! formatters retain the GBA's decode, including its aliases. Presentation only.
 //!
 //! [`Thumb`] formats one 16-bit opcode with the address it was fetched from, so that
 //! PC-relative loads and branches show their absolute target. The long branch with link is
@@ -11,7 +11,67 @@
 
 use core::fmt;
 
+use crate::arm::{Class, class_of};
 pub use crate::armv3::Arm7Instruction;
+use crate::v6::{decode, disasm};
+use crate::{Arch, ArmCore, Level};
+
+/// One opcode at a known architecture level. Thumb uses the low halfword.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Instruction {
+    pub opcode: u32,
+    pub address: u32,
+    pub thumb: bool,
+    pub level: Arch,
+}
+
+impl<L: Level> ArmCore<L> {
+    /// Disassemble the next prefetched opcode without reading the bus.
+    #[must_use]
+    pub fn disassemble(&self) -> Instruction {
+        Instruction {
+            opcode: self.state.pipe[0],
+            address: self.next_address(),
+            thumb: self.thumb(),
+            level: L::ARCH,
+        }
+    }
+}
+
+impl fmt::Display for Instruction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            opcode,
+            address,
+            thumb,
+            level,
+        } = *self;
+        if thumb {
+            let opcode = opcode as u16;
+            if let Some(row) = decode::lookup_thumb(opcode, level) {
+                return disasm::Thumb { opcode, level }.fmt_row(f, row);
+            }
+            return Thumb { opcode, address }.fmt(f);
+        }
+        if let Some(row) = decode::lookup_arm(opcode, level) {
+            return disasm::Arm {
+                opcode,
+                address,
+                level,
+            }
+            .fmt_row(f, row);
+        }
+        if level >= Arch::V6 && opcode >> 28 != 15 && (opcode >> 24) & 15 == 14 {
+            return disasm::Arm::coprocessor(f, opcode);
+        }
+        // A missing addition must not be reinterpreted by the GBA's coarser
+        // decoder (e.g. LDRD with an odd destination would look like STRH).
+        if opcode >> 28 == 15 || class_of(opcode) == Class::Undefined {
+            return f.write_str("undefined");
+        }
+        Arm7Instruction { opcode, address }.fmt(f)
+    }
+}
 
 /// One Thumb opcode and the address it sits at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

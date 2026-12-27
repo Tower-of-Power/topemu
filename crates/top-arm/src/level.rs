@@ -7,6 +7,8 @@
 
 use core::fmt::Debug;
 
+use crate::CostClass;
+use crate::v6::Exclusive;
 use crate::v6::decode::{Added, NOTHING, V6_TABLE};
 
 /// Steps of the ARM architecture, in order.
@@ -37,6 +39,10 @@ pub(crate) mod sealed {
         fn unaligned(_extra: &Self::Extra) -> bool {
             false
         }
+        /// A level without the monitor and instruction costs compiles out both.
+        fn v6_mut(_extra: &mut Self::Extra) -> Option<&mut super::V6Extra> {
+            None
+        }
     }
 }
 
@@ -45,6 +51,9 @@ pub(crate) mod sealed {
 pub struct V6Extra {
     /// Whether `CP15 c1` bit `U` is set (unaligned halfword and word accesses).
     pub(crate) unaligned: bool,
+    pub(crate) monitor: Option<Exclusive>,
+    /// Only live inside `step`. The instruction handlers override the default ALU cost.
+    pub(crate) cost: Option<(CostClass, u32)>,
 }
 
 /// One processor of the list in ADR-0072 §2.1.
@@ -76,10 +85,18 @@ pub struct V6;
 impl sealed::Sealed for V6 {
     const ADDED: &'static [Added; 4096] = &V6_TABLE;
     type Extra = V6Extra;
-    const EMPTY_EXTRA: V6Extra = V6Extra { unaligned: false };
+    const EMPTY_EXTRA: V6Extra = V6Extra {
+        unaligned: false,
+        monitor: None,
+        cost: None,
+    };
 
     fn unaligned(extra: &V6Extra) -> bool {
         extra.unaligned
+    }
+
+    fn v6_mut(extra: &mut V6Extra) -> Option<&mut V6Extra> {
+        Some(extra)
     }
 }
 

@@ -3,7 +3,7 @@
 
 use crate::alu::{add_with_carry, multiply_cycles};
 use crate::arm::{Block, shift_imm, shift_reg};
-use crate::bus::{Bus, Kind, Size};
+use crate::bus::{Bus, CostClass, Kind, Size};
 use crate::cpu::{ArmCore, BIT_F, BIT_I, FLAG_C, FLAG_V, Mode};
 use crate::level::{Arch, Level};
 use crate::v6::{bits, psr};
@@ -44,6 +44,7 @@ impl<L: Level> ArmCore<L> {
     }
 
     fn thumb_load<B: Bus>(&mut self, bus: &mut B, rd: usize, addr: u32, size: Size, signed: bool) {
+        self.record_cost(CostClass::Load);
         self.advance(bus, Kind::S);
         let value = match (size, signed) {
             (Size::Word, _) => self.load_single_word(bus, Kind::N, addr),
@@ -58,6 +59,7 @@ impl<L: Level> ArmCore<L> {
     }
 
     fn thumb_store<B: Bus>(&mut self, bus: &mut B, rd: usize, addr: u32, size: Size) {
+        self.record_cost(CostClass::Store);
         let value = self.state.r[rd];
         self.advance(bus, Kind::N);
         match size {
@@ -216,6 +218,8 @@ impl<L: Level> ArmCore<L> {
                     self.advance(bus, Kind::S);
                     if self.condition(cond) {
                         self.branch(bus, pc.wrapping_add_signed(offset));
+                    } else {
+                        self.record_cost(CostClass::NotExecuted);
                     }
                 }
             }
@@ -264,10 +268,12 @@ impl<L: Level> ArmCore<L> {
         // Multiply timing tests the source register (`armv4t` note 5, consensus).
         let mul_cycles = multiply_cycles(b, true);
         if matches!(opcode, 2 | 3 | 4 | 7) {
+            self.record_cost(CostClass::AluRegisterShift);
             self.internal(bus, self.state.r[15]);
         }
         self.advance(bus, Kind::S);
         if opcode == 0xD {
+            self.record_cost(CostClass::Multiply);
             for _ in 0..mul_cycles {
                 self.internal(bus, self.state.r[15]);
             }

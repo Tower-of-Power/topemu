@@ -87,9 +87,8 @@ fn every_place_has_at_most_one_addition_and_is_undefined_on_armv4t() {
 
 #[test]
 fn the_core_runs_the_words_that_the_rows_name() {
-    // Words inside each row and the same words with one bit changed. Only `Exclusive` (step 6)
-    // and `CoprocessorMemory` (undefined per ADR-0072 §3 C3) trap; a coprocessor that nobody
-    // answers traps too.
+    // Words inside each row and the same words with one bit changed. Coprocessor
+    // memory (ADR-0072 §3 C3) and an unanswered coprocessor call trap.
     let runs = |added| {
         matches!(
             added,
@@ -102,6 +101,7 @@ fn the_core_runs_the_words_that_the_rows_name() {
                 | Added::Double
                 | Added::LinkExchangeImm
                 | Added::Preload
+                | Added::Exclusive
                 | Added::Umaal
                 | Added::Reverse
                 | Added::SaturateHalves
@@ -155,7 +155,14 @@ fn the_core_runs_the_words_that_the_rows_name() {
 
 #[test]
 fn an_addition_is_undefined_on_armv4t() {
-    for op in [0xE12F_FF33_u32, 0xE16F_0F11, 0xE102_0051, 0xE0C1_20D8] {
+    for op in [
+        0xE12F_FF33_u32,
+        0xE16F_0F11,
+        0xE102_0051,
+        0xE0C1_20D8,
+        0xE192_1F9F,
+        0xE183_1F92,
+    ] {
         assert_eq!(class_of(op), Class::Undefined);
         let mut ram = Ram::new();
         ram.arm(0x100, &[op]);
@@ -994,3 +1001,6 @@ fn run_thumb_unaligned(
     cpu.step(&mut ram, NO_LINES);
     (cpu, ram)
 }
+
+mod cost;
+mod monitor;
