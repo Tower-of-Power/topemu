@@ -4,7 +4,7 @@
 use core::num::NonZeroU64;
 
 use top_bus::DevicePath;
-use top_bus::av::{AuxSink, Field, FieldWriter, FrameSink};
+use top_bus::av::{AuxScreenRef, AuxSink, Field, FieldWriter, FrameSink};
 use top_bus::work::Workers;
 use top_core::run::RunMark;
 use top_core::{
@@ -17,6 +17,7 @@ use top_state::file::{self, Directory, LoadReport, MediaPolicy};
 use top_state::{Scratch, Slot, StateError, Synced};
 use top_time::{DcTimebase, DomainId, Time};
 
+use crate::console::Console;
 use crate::machine::{BuildError, Caller, Halt, Machine, Setup, VmuError, VmuMount};
 use crate::output;
 use crate::state::{Scalars, TABLE};
@@ -236,6 +237,12 @@ pub trait DcExt {
         buttons: VmuButtons,
     ) -> Result<(), HostError>;
 
+    /// Publish only the panels written since the last presentation cut, in
+    /// socket order (ADR-0078 §6). A field can span several runs. Taking these
+    /// notifications leaves both the machine state and the unconditional
+    /// snapshots of [`Self::run_dc_with_aux`] alone.
+    fn dc_take_vmu_screens(&mut self, publish: impl FnMut(AuxScreenRef<'_>));
+
     /// Does one thing to the lid or the disc under it (crate note 16).
     ///
     /// # Errors
@@ -452,6 +459,21 @@ impl DcExt for System<Dc> {
                 Err(HostError::Path)
             }
         })
+    }
+
+    fn dc_take_vmu_screens(&mut self, mut publish: impl FnMut(AuxScreenRef<'_>)) {
+        self.access(&owner::KEY).with_auxiliary(|machine| {
+            for (port, sockets) in machine.console.vmus.iter_mut().enumerate() {
+                for (socket, slot) in sockets.iter_mut().enumerate() {
+                    if let Some(unit) = slot
+                        && let Some(screen) =
+                            unit.take_screen_update(Console::vmu_path(port, socket))
+                    {
+                        publish(screen);
+                    }
+                }
+            }
+        });
     }
 
     fn dc_move_lid(&mut self, action: LidAction) -> Result<Result<(), LidError>, StateError> {
