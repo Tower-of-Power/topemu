@@ -454,3 +454,86 @@ fn pippin_flash_writes_wait_for_retention_and_parameter_ram_detaches_alone() {
         Some(DetachReason::Loaded)
     );
 }
+
+#[test]
+fn pippin_keyboard_and_mouse_restore_held_and_pending_input() {
+    use top_host_api::KeySet;
+
+    KEYBOARD.validate().unwrap();
+    MOUSE.validate().unwrap();
+    let mut session = start(launch());
+    let keyboard = DevicePath::port(0);
+    let mouse = DevicePath::port(1);
+    session.set_device(0, ADB_KEYBOARD).unwrap();
+    session.set_device(1, ADB_MOUSE).unwrap();
+    let keys = |path, down| HostEvent {
+        at: None,
+        kind: HostEventKind::Keys { path, down },
+    };
+    let chord = KeySet::EMPTY.with(0x37).with(0x00).with(0x7A);
+    assert_eq!(
+        session.push_event(keys(mouse, chord)),
+        Err(EventError::Unsupported)
+    );
+    assert_eq!(
+        session.push_event(keys(keyboard, chord.with(128))),
+        Err(EventError::Refused)
+    );
+    assert_eq!(session.key_state(keyboard), Some(KeySet::EMPTY));
+    session.push_event(keys(keyboard, chord)).unwrap();
+    let input = DeviceInput {
+        actions: 1,
+        axes: [128, -97, 0, 0, 0, 0, 0, 0],
+    };
+    let click = |path| HostEvent {
+        at: None,
+        kind: HostEventKind::Device { path, input },
+    };
+    assert_eq!(
+        session.push_event(click(keyboard)),
+        Err(EventError::Unsupported)
+    );
+    session.push_event(click(mouse)).unwrap();
+    let expected = session.state_hash().unwrap();
+    session.push_event(keys(keyboard, chord)).unwrap();
+    assert_eq!(session.state_hash().unwrap(), expected);
+    let bytes = session.save_bytes(StateContext::File).unwrap();
+    session.set_device(0, EMPTY).unwrap();
+    session.set_device(1, APPLEJACK).unwrap();
+    session.load_bytes(StateContext::File, &bytes).unwrap();
+    assert_eq!(session.device(0), Some(ADB_KEYBOARD));
+    assert_eq!(session.device(1), Some(ADB_MOUSE));
+    assert_eq!(session.key_state(keyboard), Some(chord));
+    let state = session.device_state(mouse).unwrap();
+    assert_eq!(state.actions, 1);
+    assert_eq!(state.axes, [0; 8]);
+    assert_eq!(session.state_hash().unwrap(), expected);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.key_state(keyboard), Some(KeySet::EMPTY));
+    assert_eq!(session.device_state(mouse), Some(DeviceInput::default()));
+}
+
+#[test]
+fn pippin_keyboard_full_keeps_the_previous_sample() {
+    use top_host_api::KeySet;
+
+    let mut session = start(launch());
+    session.set_device(1, ADB_KEYBOARD).unwrap();
+    let path = DevicePath::port(1);
+    let keys = |down| HostEvent {
+        at: None,
+        kind: HostEventKind::Keys { path, down },
+    };
+    let all = KEYBOARD
+        .keys
+        .iter()
+        .fold(KeySet::EMPTY, |held, key| held.with(key.code));
+    session.push_event(keys(all)).unwrap();
+    let hash = session.state_hash().unwrap();
+    assert_eq!(
+        session.push_event(keys(KeySet::EMPTY)),
+        Err(EventError::Full)
+    );
+    assert_eq!(session.state_hash().unwrap(), hash);
+    assert_eq!(session.key_state(path), Some(all));
+}

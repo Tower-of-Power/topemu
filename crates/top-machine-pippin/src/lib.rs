@@ -98,9 +98,9 @@
 //! 19. **Pins of the VIA.** Beside the wires in `desktop.rs`, nothing is known
 //!     to be connected, and those pins are high (`choice`).
 //! 20. **Controller ports.** Both are empty at power on. The host plugs a unit
-//!     in or takes it out at a cut, and gives its input there. An `AppleJack`
-//!     is the one unit there is; [`applejack`] describes it. The reset button
-//!     and the power switch leave the units alone (`choice`).
+//!     in or takes it out at a cut, and gives its input there. Either takes
+//!     an `AppleJack`, an ADB keyboard or a mouse (see [`applejack`]). The
+//!     reset button and the power switch leave the units alone (`choice`).
 //! 21. **Serial bus.** The first byte of a write to the clock generator selects a
 //!     register, and each further byte, in both directions, goes to the next
 //!     one. A register that does not exist does not acknowledge (`choice`).
@@ -192,7 +192,7 @@
 //! - U-5050: details of the audio codec and what its outputs drive.
 //! - U-5055: which controller has the drive. U-5056: identity of the drive.
 //! - U-5058: how long the DMA channels hold the bus.
-//! - U-5066: details of the `AppleJack`.
+//! - U-5066: details of the `AppleJack`. U-5067: ADB keyboard and mouse.
 //! - U-5080: wires and use of the flash storage.
 //!
 //! # References

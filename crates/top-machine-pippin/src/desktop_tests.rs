@@ -453,3 +453,17 @@ fn a_state_with_the_devices_behind_the_cut_is_refused() {
     scalars.wires.transfer = ENCODE + 1;
     assert!(!scalars.is_valid(500, false));
 }
+
+#[test]
+fn cuda_polls_a_keyboard_and_mouse_on_the_same_wire() {
+    let mut machine = start(&mut Program::new());
+    let ports = &mut machine.board.desktop.ports;
+    assert!(ports.plug(1, Unit::Keyboard));
+    assert!(ports.plug(0, Unit::Mouse));
+    assert!(ports.set_keys(1, [(1 << 0x38) | 1, 0]));
+    assert!(ports.mouse(0, true, -2, 4));
+    // The mouse requests service while the Cuda reads Shift and A.
+    assert_eq!(ask(&mut machine, &[0, 0x2C], 5), [0, 0x81, 0x2C, 0x38, 0]);
+    assert_eq!(ask(&mut machine, &[0, 0x3C], 5), [0, 0x80, 0x3C, 4, 0xFE]);
+    assert_eq!(ask(&mut machine, &[0, 0x2C], 5), [0, 0x82, 0x2C]);
+}

@@ -260,13 +260,33 @@ pub trait PippinExt {
     /// Refuses a provisional machine.
     fn pippin_plug(&mut self, port: usize, unit: Unit) -> Result<bool, StateError>;
 
-    /// Gives the unit in a port the switches that are held from now on, and
+    /// Gives the `AppleJack` in a port the switches that are held from now on, and
     /// the motion since the last call. Returns `false` for a port without a
-    /// unit.
+    /// controller of that kind.
     ///
     /// # Errors
     /// Refuses a provisional machine.
     fn pippin_input(&mut self, port: usize, input: Input) -> Result<bool, StateError>;
+
+    /// Update the keyboard contacts by ADB code. Returns `false` for a
+    /// missing keyboard or if the whole change does not fit.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn pippin_keys(&mut self, port: usize, down: [u64; 2]) -> Result<bool, StateError>;
+
+    /// Give a mouse its button and relative counts. Returns `false` for a
+    /// port without a mouse.
+    ///
+    /// # Errors
+    /// Refuses a provisional machine.
+    fn pippin_mouse(
+        &mut self,
+        port: usize,
+        pressed: bool,
+        right: i32,
+        down: i32,
+    ) -> Result<bool, StateError>;
 
     /// The tray of the drive and the disc on it.
     fn pippin_tray(&self) -> Lid;
@@ -382,6 +402,27 @@ impl PippinExt for System<Pippin> {
     fn pippin_input(&mut self, port: usize, input: Input) -> Result<bool, StateError> {
         self.access(&owner::KEY)
             .admit(|machine| Ok(machine.board.desktop.ports.input(port, input)))
+    }
+
+    fn pippin_keys(&mut self, port: usize, down: [u64; 2]) -> Result<bool, StateError> {
+        self.access(&owner::KEY)
+            .admit(|machine| Ok(machine.board.desktop.ports.set_keys(port, down)))
+    }
+
+    fn pippin_mouse(
+        &mut self,
+        port: usize,
+        pressed: bool,
+        right: i32,
+        down: i32,
+    ) -> Result<bool, StateError> {
+        self.access(&owner::KEY).admit(|machine| {
+            Ok(machine
+                .board
+                .desktop
+                .ports
+                .mouse(port, pressed, right, down))
+        })
     }
 
     fn pippin_tray(&self) -> Lid {
