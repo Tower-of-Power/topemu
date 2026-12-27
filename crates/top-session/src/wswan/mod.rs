@@ -25,6 +25,7 @@ use top_host_api::{
     SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
     clock::{ClockAct, ClockChoice},
     controls::{admit_device, admit_path},
+    wswan::{Orientation, Panel},
 };
 
 use crate::{
@@ -35,12 +36,14 @@ mod debug;
 #[cfg(test)]
 mod debug_tests;
 pub mod devices;
+mod panel;
 mod present;
 mod saves;
 mod state;
 #[cfg(test)]
 mod tests;
 
+pub use panel::{ORIENTATION_KEY, OUTPUT_KEY, orientation_option, output_option};
 pub use saves::{CARTRIDGE, EEPROM, Images, SAVES, first_image};
 
 pub const MODEL_KEY: &str = "wswan.model";
@@ -126,7 +129,9 @@ pub struct WswanSession {
     system: System<Wswan>,
     recovery: Slot<Machine>,
     info: CoreInfo,
-    options: [OptionDef; 1],
+    options: [OptionDef; 3],
+    orientation: Option<Orientation>,
+    vertical_start: bool,
     ports: [PortDevice; 1],
     sound_down: bool,
     step_ticks: Option<u64>,
@@ -172,6 +177,7 @@ impl WswanSession {
             &factory
         };
         saves.add(EEPROM, owner);
+        let vertical_start = cartridge.footer().is_some_and(|footer| footer.vertical());
         let system = Wswan::power_on_kept(model, cartridge, boot_rom, Some(owner), instance)
             .map_err(BootError::Machine)?;
         saves.confirm(EEPROM, system.machine().board.eeprom.memory.bytes());
@@ -185,7 +191,9 @@ impl WswanSession {
                 systems: vec!["Bandai WonderSwan".into()],
                 content_types: vec!["ws".into(), "wsc".into()],
             },
-            options: [model_option()],
+            options: [model_option(), orientation_option(), output_option()],
+            orientation: None,
+            vertical_start,
             ports: [PortDevice {
                 id: devices::KEYS_ID,
                 label: "WonderSwan keys".into(),
@@ -295,6 +303,10 @@ impl CoreSession for WswanSession {
         self
     }
 
+    fn wswan_panel(&self) -> Option<Panel> {
+        Some(self.panel())
+    }
+
     fn ports(&mut self) -> &mut dyn PortSet {
         self
     }
@@ -314,6 +326,10 @@ impl CoreSession for WswanSession {
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
         let cut = self.cut();
         match event.kind {
+            HostEventKind::Option { key, value } => {
+                admit_path(cut, event.at, DevicePath::CONSOLE)?;
+                return self.set_option(&key, &value);
+            }
             HostEventKind::Device { path, input } => {
                 admit_device(&*self, cut, event.at, path, &input)?;
                 if path == DevicePath::CONSOLE {
@@ -408,7 +424,10 @@ impl CoreSession for WswanSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        let mut options = vec![(MODEL_KEY.into(), console(self.model()).into())];
+        let mut options = vec![
+            (MODEL_KEY.into(), console(self.model()).into()),
+            (OUTPUT_KEY.into(), self.output_key().into()),
+        ];
         if let Some(clock) = &self.clock {
             options.push((CLOCK_KEY.into(), clock.source().into()));
         }
@@ -437,6 +456,19 @@ impl OptionSet for WswanSession {
     }
 
     fn value(&self, key: &str) -> Option<&str> {
-        (key == MODEL_KEY).then(|| console(self.model()))
+        match key {
+            MODEL_KEY => Some(console(self.model())),
+            ORIENTATION_KEY => Some(match self.orientation {
+                Some(Orientation::Horizontal) => "horizontal",
+                Some(Orientation::Vertical) => "vertical",
+                None => "auto",
+            }),
+            OUTPUT_KEY => Some(self.output_key()),
+            _ => None,
+        }
+    }
+
+    fn redraws_held_picture(&self, key: &str) -> bool {
+        key == ORIENTATION_KEY
     }
 }

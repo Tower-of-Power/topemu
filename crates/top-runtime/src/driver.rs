@@ -3132,6 +3132,7 @@ pub(crate) fn live_status(session: &mut dyn RuntimeSession, status: &Status) -> 
         gg_audio_focus: session.gg_audio_focus(),
         lynx_audio_focus: session.lynx_audio_focus(),
         neogeo: session.neogeo_status(),
+        wswan_panel: session.core().wswan_panel(),
         ..*status
     }
 }

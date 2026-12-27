@@ -49,6 +49,8 @@ mod settings_sidebar;
 mod slowdown_tests;
 #[path = "snes_tests.rs"]
 mod snes;
+#[path = "wswan_tests.rs"]
+mod wswan;
 include!("guest_tests.rs");
 include!("session_flow_tests.rs");
 include!("living_room_tests.rs");

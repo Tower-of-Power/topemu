@@ -1569,10 +1569,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.request_open_source(source);
     }
 
-    /// Keep desktop window orientation aligned with `CoreSession::av_info()`
-    /// (ADR-0027 §10.4): rotates windowed dimensions for portrait sessions
-    /// (`102×160`) and restores the previous landscape size when returning to
-    /// landscape (`160×102`) or closing the game.
+    /// Follow the displayed orientation of a handheld in windowed mode.
     fn sync_window_orientation(&mut self, window: &Window, fullscreen: bool) {
         if fullscreen {
             return;
@@ -1580,7 +1577,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let av_info = self
             .game
             .as_ref()
-            .and_then(|game| game.core.runtime.status().av_info);
+            .and_then(|game| window_geometry(&game.core.runtime.status()));
         let (width, height) = window.size();
         if let Some(target) =
             target_window_size([width, height], av_info, &mut self.saved_landscape_window)
@@ -2292,7 +2289,16 @@ fn title(path: &Path) -> String {
     top_content::Source::file(path).title()
 }
 
-/// Pure orientation decision driven strictly from `CoreSession::av_info()`.
+/// The Lynx sends a turned frame. The `WonderSwan` always sends a native
+/// scan, so only the window's copy of its dimensions follows the panel.
+fn window_geometry(status: &top_runtime::Status) -> Option<top_host_api::AvInfo> {
+    let mut info = status.av_info?;
+    if status.wswan_panel.is_some() && status.video_rotation == top_gfx::Rotation::R90 {
+        std::mem::swap(&mut info.width, &mut info.height);
+    }
+    Some(info)
+}
+
 /// Returns `Some([width, height])` only when the window must flip between
 /// landscape and portrait.
 pub(super) fn target_window_size(

@@ -582,7 +582,7 @@ pub(crate) struct Declared {
 /// the units plugged into it.
 pub(crate) fn declared_devices(ports: &dyn PortSet) -> Vec<Declared> {
     fn visit(ports: &dyn PortSet, path: DevicePath, found: &mut Vec<Declared>) {
-        let (controls, keys) = (ports.controls(path), ports.keys(path));
+        let (controls, keys) = (ports.binding_controls(path), ports.keys(path));
         if controls.is_some() || keys.is_some() {
             found.push(Declared {
                 path,

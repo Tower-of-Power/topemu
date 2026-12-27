@@ -629,6 +629,7 @@ pub struct Status {
     /// Current software geometry and exact A/V rates.
     pub av_info: Option<top_host_api::AvInfo>,
     pub video_rotation: top_gfx::Rotation,
+    pub wswan_panel: Option<top_host_api::wswan::Panel>,
     pub pacing: PacingMode,
     /// Emulated seconds per host second, over the trailing host second.
     pub speed: f64,

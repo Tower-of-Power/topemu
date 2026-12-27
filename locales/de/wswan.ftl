@@ -38,3 +38,42 @@ control-wswan-keys-b = B
 control-wswan-keys-start = Start
 # Context: Console button that cycles the sound level. Room: ~20 characters.
 control-wswan-console-sound = Ton
+
+# Context: Video tab. How the player holds the handheld. Room: ~28 characters.
+option-wswan-orientation = Ausrichtung
+    .help = Bildschirm und Steuerung gemeinsam drehen. Bei Automatik bestimmt das Spiel die Richtung.
+# Context: Follow the cartridge and the game's panel icons. Room: ~24 characters.
+option-wswan-orientation-auto = Automatisch
+# Context: Landscape grip in Settings and the status bar. Room: ~18 characters.
+option-wswan-orientation-horizontal = Querformat
+# Context: Portrait grip in Settings and the status bar. Room: ~18 characters.
+option-wswan-orientation-vertical = Hochformat
+# Context: Audio tab. The emulated console's sound jack. Room: ~28 characters.
+option-wswan-output = Tonausgabe
+    .help = Stereokopfhörer oder den Mono-Lautsprecher der Konsole verwenden.
+# Context: Stereo output in Settings and the status bar. Room: ~20 characters.
+option-wswan-output-headphones = Kopfhörer
+# Context: Mono output in Settings and the status bar. Room: ~20 characters.
+option-wswan-output-speaker = Lautsprecher
+# Context: Controls section for the horizontal grip. Room: ~28 characters.
+controls-wswan-horizontal = Tasten · Querformat
+# Context: Controls section for the vertical grip. Room: ~28 characters.
+controls-wswan-vertical = Tasten · Hochformat
+# Context: Sleep indicator on the handheld panel. Room: ~16 characters.
+wswan-panel-sleep = Ruhemodus
+# Context: Cartridge indicator on the handheld panel. Room: ~16 characters.
+wswan-panel-cartridge = Modul
+# Context: Speaker volume on the handheld panel. $level is a number from 0 to 3. Room: ~20 characters.
+wswan-panel-volume = Lautstärke { $level }
+# Context: Status tooltip. $lights lists the lit icons on the handheld panel. Room: a line.
+wswan-panel-lights = Anzeigen · { $lights }
+# Context: No named icon is lit on the handheld panel. Room: ~16 characters.
+wswan-panel-none = Keine
+# Context: Largest of three independent panel indicators. Room: ~24 characters.
+wswan-panel-large = Großer Kreis
+# Context: Middle panel indicator. Room: ~24 characters.
+wswan-panel-medium = Mittlerer Kreis
+# Context: Smallest panel indicator. Room: ~24 characters.
+wswan-panel-small = Kleiner Kreis
+# Context: Launch failure for an undersized cartridge image. Room: a sentence.
+error-wswan-cartridge = Ein WonderSwan-Modulabbild muss mindestens 64 KiB groß sein.

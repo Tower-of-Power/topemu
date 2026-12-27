@@ -166,7 +166,14 @@ impl Section {
                 "controls-player-title",
                 number = self.port.path.port + 1
             )),
-            "odyssey-console" => Some(t!("settings-console-heading")),
+            "odyssey-console" | "wswan-console" => Some(t!("settings-console-heading")),
+            "wswan-keys" => Some(
+                if self.device().controls == Some(&top_session::wswan::devices::VERTICAL) {
+                    t!("controls-wswan-vertical")
+                } else {
+                    t!("controls-wswan-horizontal")
+                },
+            ),
             "odyssey-rifle" => Some(t!("settings-odyssey-accessory")),
             _ => None,
         }
@@ -661,6 +668,29 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         })
     }
 
+    /// Preview a forced grip even before launch. While playing, the panel
+    /// knows both the cartridge default and the game's current request.
+    fn binding_ports(&self, scope: &Scope) -> &'static [PortDecl] {
+        if scope.system == System::Wswan {
+            let panel = self
+                .game
+                .as_ref()
+                .filter(|game| scope.game.as_ref().is_none_or(|key| key == &game.key))
+                .and_then(|game| game.core.runtime.status().wswan_panel);
+            let vertical = panel.map_or_else(
+                || {
+                    self.port_setting(scope.game.as_deref(), top_session::wswan::ORIENTATION_KEY)
+                        == Some("vertical")
+                },
+                |panel| panel.orientation == top_host_api::wswan::Orientation::Vertical,
+            );
+            if vertical {
+                return top_runtime::family::wswan::VERTICAL_PORTS;
+            }
+        }
+        scope.ports
+    }
+
     /// The page's sections: the places that take a device with controls. A card
     /// slot has none. Those of a mixed page are the sections of the page from
     /// before, which has every port in this order.
@@ -714,8 +744,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             crate::launch::a5200::two_jacks(&self.config.settings, game)
         };
         let last = if two_jacks { 1 } else { u32::MAX };
-        let mut sections: Vec<_> = scope
-            .ports
+        let mut sections: Vec<_> = self
+            .binding_ports(scope)
             .iter()
             .filter(|port| {
                 // A unit with only a motor has nothing to map.
