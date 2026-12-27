@@ -11,6 +11,7 @@ use std::{fmt, io, num::NonZeroU64, path::Path};
 use sha1::{Digest as _, Sha1};
 use top_content::{
     Family,
+    facts::Odyssey2Facts,
     firmware::{
         Folder, Slot, images,
         odyssey2::{self as firmware, firmware_slot},
@@ -260,24 +261,17 @@ pub fn cartridge_with_speech(
     speech: Option<&[u8]>,
     require_speech: bool,
 ) -> Result<Cartridge, Odyssey2CartridgeError> {
-    with_speech_record(
-        dump,
-        odyssey2::identify(dump),
-        odyssey2::speech_rom(dump),
-        speech,
-        require_speech,
-    )
+    with_speech_record(dump, &odyssey2::lookup(dump), speech, require_speech)
 }
 
 fn with_speech_record(
     dump: &[u8],
-    record: Option<odyssey2::Cartridge>,
-    expected_speech: Option<odyssey2::SpeechRom>,
+    facts: &Odyssey2Facts<'_>,
     speech: Option<&[u8]>,
     require_speech: bool,
 ) -> Result<Cartridge, Odyssey2CartridgeError> {
-    let cartridge = with_record(dump, record).map_err(Odyssey2CartridgeError::Cartridge)?;
-    match (expected_speech, speech) {
+    let cartridge = with_record(dump, facts).map_err(Odyssey2CartridgeError::Cartridge)?;
+    match (facts.speech_rom.map(|fact| fact.value), speech) {
         (Some(expected), None) if require_speech => {
             Err(Odyssey2CartridgeError::Speech(SpeechRomError {
                 role: odyssey2::SPEECH_ROLE,
@@ -319,14 +313,14 @@ fn attach_speech(cartridge: Cartridge, bytes: &[u8]) -> Result<Cartridge, Odysse
 /// the one its length suggests.
 ///
 /// # Errors
-/// Refuses a length that no board has, and a cartridge that needs a module
-/// this emulator does not have.
+/// Refuses a length that no board has and a module supplied without its
+/// separate processor program.
 pub fn cartridge(dump: &[u8]) -> io::Result<Cartridge> {
-    with_record(dump, odyssey2::identify(dump))
+    with_record(dump, &odyssey2::lookup(dump))
 }
 
-fn with_record(dump: &[u8], record: Option<odyssey2::Cartridge>) -> io::Result<Cartridge> {
-    let cartridge = match record {
+fn with_record(dump: &[u8], facts: &Odyssey2Facts<'_>) -> io::Result<Cartridge> {
+    let cartridge = match facts.board.map(|fact| fact.value) {
         None => Cartridge::from_dump(dump.to_vec()),
         Some(odyssey2::Cartridge::Board(board)) => Cartridge::new(board, dump.to_vec()),
         Some(odyssey2::Cartridge::Module(module)) => {
@@ -336,16 +330,17 @@ fn with_record(dump: &[u8], record: Option<odyssey2::Cartridge>) -> io::Result<C
             };
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("This is the {name}. Its own processor is not emulated yet."),
+                format!("The {name} cannot start from its console program alone."),
             ));
         }
     };
-    cartridge.map_err(|LaunchError::CartridgeLength(len)| {
+    let cartridge = cartridge.map_err(|LaunchError::CartridgeLength(len)| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("No Odyssey² or Videopac cartridge has {len} bytes."),
         )
-    })
+    })?;
+    Ok(cartridge.with_pin_b(facts.pin_b.is_some_and(|fact| fact.value)))
 }
 
 /// The console with its ROMs, and with those of The Voice if it is plugged in.
@@ -540,7 +535,10 @@ impl RuntimeSession for Odyssey2Session {
 
 #[cfg(test)]
 mod tests {
-    use top_content::Profile;
+    use top_content::{
+        Profile,
+        facts::{Fact, Origin},
+    };
 
     use super::*;
     use crate::{attachment::image_medium, config::Config, start::Content};
@@ -703,22 +701,59 @@ mod tests {
 
     #[test]
     fn a_dump_needs_the_length_of_a_board() {
-        assert!(cartridge(&[0; 2048]).is_ok());
+        for size in [2048, 3072, 4096, 6144, 8192, 12288, 16384] {
+            let dump = vec![0; size];
+            assert_eq!(
+                cartridge(&dump).unwrap(),
+                Cartridge::from_dump(dump).unwrap()
+            );
+        }
         assert!(cartridge(&[0; 2049]).is_err());
+    }
+
+    fn synthetic<T>(value: T) -> Fact<'static, T> {
+        Fact {
+            value,
+            origin: Origin::Pcb("synthetic"),
+        }
     }
 
     #[test]
     fn a_record_goes_before_the_length() {
-        let board = |dump: &[u8], record| with_record(dump, record).unwrap().board();
         let dump = [0; 0x1000];
-        let record = odyssey2::Cartridge::Board(Board::DataReadable);
-        assert_eq!(board(&dump, None), Board::Standard);
-        assert_eq!(board(&dump, Some(record)), Board::DataReadable);
+        let mut facts = Odyssey2Facts::default();
+        assert_eq!(with_record(&dump, &facts).unwrap().board(), Board::Standard);
+        facts.board = Some(synthetic(odyssey2::Cartridge::Board(Board::DataReadable)));
+        assert_eq!(
+            with_record(&dump, &facts).unwrap().board(),
+            Board::DataReadable
+        );
         for module in [odyssey2::Module::Chess, odyssey2::Module::HomeComputer] {
-            let record = odyssey2::Cartridge::Module(module);
-            let error = with_record(&dump, Some(record)).unwrap_err();
+            facts.board = Some(synthetic(odyssey2::Cartridge::Module(module)));
+            let error = with_record(&dump, &facts).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::Unsupported);
         }
+    }
+
+    #[test]
+    fn cartridge_wiring_is_independent_of_plus_and_voice_support() {
+        let dump = [0; 0x2000];
+        let raw = Cartridge::from_dump(dump.to_vec()).unwrap();
+        assert_eq!(cartridge(&dump).unwrap(), raw);
+        assert_eq!(cartridge_with_speech(&dump, None, true).unwrap(), raw);
+        let mut facts = Odyssey2Facts {
+            voice: Some(synthetic(true)),
+            plus: Some(synthetic(top_content::facts::VideopacPlus::Enhanced)),
+            ..Odyssey2Facts::default()
+        };
+        assert_eq!(with_record(&dump, &facts).unwrap(), raw);
+        facts.pin_b = Some(synthetic(true));
+        let wired = raw.with_pin_b(true);
+        assert_eq!(with_record(&dump, &facts).unwrap(), wired);
+        assert_eq!(
+            with_speech_record(&dump, &facts, None, true).unwrap(),
+            wired
+        );
     }
 
     const SYNTHETIC_SPEECH: &[u8] = b"synthetic-speech";
@@ -728,28 +763,24 @@ mod tests {
     const WRONG_SPEECH_SHORT: &[u8] = b"wrong-speech";
     const WRONG_SPEECH_SHORT_SHA1: &str = "4b88cdbbe855c61777b34859e13cdb94dae7610a";
 
-    fn synthetic_expected() -> odyssey2::SpeechRom {
-        odyssey2::SpeechRom {
-            sha1: SYNTHETIC_SPEECH_SHA1,
-            len: SYNTHETIC_SPEECH.len(),
+    fn synthetic_expected() -> Odyssey2Facts<'static> {
+        Odyssey2Facts {
+            speech_rom: Some(synthetic(odyssey2::SpeechRom {
+                sha1: SYNTHETIC_SPEECH_SHA1,
+                len: SYNTHETIC_SPEECH.len(),
+            })),
+            ..Odyssey2Facts::default()
         }
     }
 
     #[test]
     fn voice_off_allows_missing_speech_rom_and_attaches_matching_one() {
         let dump = [0; 0x1000];
-        let without =
-            with_speech_record(&dump, None, Some(synthetic_expected()), None, false).unwrap();
+        let without = with_speech_record(&dump, &synthetic_expected(), None, false).unwrap();
         assert_eq!(without.speech(), None);
 
-        let with = with_speech_record(
-            &dump,
-            None,
-            Some(synthetic_expected()),
-            Some(SYNTHETIC_SPEECH),
-            false,
-        )
-        .unwrap();
+        let with = with_speech_record(&dump, &synthetic_expected(), Some(SYNTHETIC_SPEECH), false)
+            .unwrap();
         assert_eq!(with.speech(), Some(SYNTHETIC_SPEECH));
     }
 
@@ -758,8 +789,7 @@ mod tests {
         let dump = [0; 0x1000];
         let error = with_speech_record(
             &dump,
-            None,
-            Some(synthetic_expected()),
+            &synthetic_expected(),
             Some(WRONG_SPEECH_SAME_LEN),
             false,
         )
@@ -786,8 +816,7 @@ mod tests {
     #[test]
     fn voice_on_refuses_missing_or_wrong_listed_speech_rom() {
         let dump = [0; 0x1000];
-        let missing =
-            with_speech_record(&dump, None, Some(synthetic_expected()), None, true).unwrap_err();
+        let missing = with_speech_record(&dump, &synthetic_expected(), None, true).unwrap_err();
         let Odyssey2CartridgeError::Speech(missing) = missing else {
             panic!("expected speech ROM refusal, got {missing:?}");
         };
@@ -804,8 +833,7 @@ mod tests {
             (WRONG_SPEECH_SHORT, WRONG_SPEECH_SHORT_SHA1),
         ] {
             let error =
-                with_speech_record(&dump, None, Some(synthetic_expected()), Some(wrong), true)
-                    .unwrap_err();
+                with_speech_record(&dump, &synthetic_expected(), Some(wrong), true).unwrap_err();
             let Odyssey2CartridgeError::Speech(error) = error else {
                 panic!("expected speech ROM refusal, got {error:?}");
             };
@@ -818,17 +846,11 @@ mod tests {
     #[test]
     fn voice_on_accepts_matching_listed_speech_and_unlisted_cartridge_without_one() {
         let dump = [0; 0x1000];
-        let with = with_speech_record(
-            &dump,
-            None,
-            Some(synthetic_expected()),
-            Some(SYNTHETIC_SPEECH),
-            true,
-        )
-        .unwrap();
+        let with =
+            with_speech_record(&dump, &synthetic_expected(), Some(SYNTHETIC_SPEECH), true).unwrap();
         assert_eq!(with.speech(), Some(SYNTHETIC_SPEECH));
 
-        let unlisted = with_speech_record(&dump, None, None, None, true).unwrap();
+        let unlisted = cartridge_with_speech(&dump, None, true).unwrap();
         assert_eq!(unlisted.speech(), None);
     }
 

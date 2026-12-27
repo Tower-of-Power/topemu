@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Odyssey² and Videopac cartridges whose board the dump's length does not
-//! tell (ADR-0048, plan decision D8).
+//! Odyssey² and Videopac cartridge identification (ADR-0048, plan D8).
 //!
-//! The length gives the board of every other dump on record, so this table
-//! holds only the exceptions, by the SHA-1 of the program ROM. The facts are
-//! hashes and boards from MAME's software list `hash/videopac.xml`
+//! [`lookup`] resolves the reviewed catalogue and the family's existing
+//! inventory together. The latter holds exceptions to the length rule.
+//! Its hashes and boards come from MAME's software list `hash/videopac.xml`
 //! (CC0-1.0), version 0.289, SHA-256
 //! `a7a31e127a30699e251fe28b8c4982dfaf01fe0d4f4a1004161f6308d247effc`, read
 //! 2026-12-24. The boards are described in `top-odyssey2` (U-4194).
@@ -18,8 +17,18 @@
 //! `43299ee947b34307404b8c726a19cefd1357d1ad`, SHA-256
 //! `a5803c3e323b8f47122c468f28bdf672cf088025104ec1345ba8bc88a38e9108`.
 
-use sha1::{Digest as _, Sha1};
+use std::sync::LazyLock;
+
 use top_core::odyssey2::{Board, CARTRIDGE_SPEECH_LEN};
+
+use crate::facts::{Catalogue, ODYSSEY2_REVIEWED, Odyssey2Facts, Table};
+
+pub(crate) const SOURCE: &str = "MAME @ 43299ee947b34307404b8c726a19cefd1357d1ad hash/videopac.xml";
+
+static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue {
+    reviewed: Table::load(ODYSSEY2_REVIEWED.as_bytes()).expect("reviewed Odyssey² catalogue"),
+    ..Catalogue::default()
+});
 
 /// ADR-0066 role of a cartridge's own serial speech ROM for The Voice.
 pub const SPEECH_ROLE: &str = "speech";
@@ -33,10 +42,10 @@ pub struct SpeechRom {
     pub len: usize,
 }
 
-/// What a dump needs that its length does not show.
+/// The hardware behind a console program.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Cartridge {
-    /// This board, not the one its length suggests.
+    /// Cartridge without an additional processor.
     Board(Board),
     /// The program works only with a second processor in the cartridge.
     Module(Module),
@@ -78,14 +87,19 @@ const CARTRIDGES: [(&str, Cartridge); 6] = [
     ),
 ];
 
-/// Look up a complete dump. `None` when its length says it all.
+/// Look up the console program once for both board and attachment checks.
 #[must_use]
-pub fn identify(dump: &[u8]) -> Option<Cartridge> {
-    let digest: [u8; 20] = Sha1::digest(dump).into();
-    find(&crate::neogeo::qualify::hex_lower(&digest))
+pub fn lookup(dump: &[u8]) -> Odyssey2Facts<'static> {
+    CATALOGUE.odyssey2(dump)
 }
 
-fn find(sha1: &str) -> Option<Cartridge> {
+/// Known board or module. With no evidence the host falls back to length.
+#[must_use]
+pub fn identify(dump: &[u8]) -> Option<Cartridge> {
+    lookup(dump).board.map(|fact| fact.value)
+}
+
+pub(crate) fn find(sha1: &str) -> Option<Cartridge> {
     CARTRIDGES
         .into_iter()
         .find(|&(known, _)| known == sha1)
@@ -106,11 +120,10 @@ const SPEECH_ROMS: [(&str, SpeechRom); 1] = [(
 /// Look up whether a program ROM carries its own serial speech ROM.
 #[must_use]
 pub fn speech_rom(dump: &[u8]) -> Option<SpeechRom> {
-    let digest: [u8; 20] = Sha1::digest(dump).into();
-    find_speech(&crate::neogeo::qualify::hex_lower(&digest))
+    lookup(dump).speech_rom.map(|fact| fact.value)
 }
 
-fn find_speech(sha1: &str) -> Option<SpeechRom> {
+pub(crate) fn find_speech(sha1: &str) -> Option<SpeechRom> {
     SPEECH_ROMS
         .into_iter()
         .find(|&(known, _)| known == sha1)
