@@ -76,7 +76,8 @@ fn accepted_pts_survives_host_reuse_and_selects_one_target_across_retries() {
     let mut timing = PacketTiming::<1>::default();
     queue(&mut host, &[NEW_PACKET, 12, 0, 0, 0]);
     queue(&mut host, &[NEW_PACKET, 22, 0x8002, 1, 2]);
-    submit(&mut host, &[0x8312, 7, 8, 9]);
+    // Reuse all five host words, including the low part of the queued PTS.
+    submit(&mut host, &[0x8312, 7, 8, 9, 0]);
     assert!(matches!(host.accept(), Ok(Acceptance::Immediate(_))));
     assert_eq!(
         host.dispatch_with_packets(Service::Decoding, &mut timing, unexpected_stamp),
