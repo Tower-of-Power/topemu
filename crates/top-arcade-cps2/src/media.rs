@@ -25,6 +25,15 @@ pub enum Profile {
     Phoenix,
 }
 
+impl Profile {
+    /// Whether the board implements this program bus. Media validation
+    /// (including the original DSP for an unprotected board) is separate.
+    #[must_use]
+    pub const fn supported(self) -> bool {
+        matches!(self, Self::Synthetic | Self::Unprotected)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RegionError {
     UnsupportedProfile(Profile),
@@ -54,7 +63,7 @@ pub(super) struct Media {
 
 impl Regions {
     pub(super) fn prepare(self, profile: Profile) -> Result<(Media, [u64; 5]), RegionError> {
-        if matches!(profile, Profile::Protected | Profile::Phoenix) {
+        if !profile.supported() {
             return Err(RegionError::UnsupportedProfile(profile));
         }
         if !(0x100..=0x40_0000).contains(&self.program.len()) || self.program.len() & 1 != 0 {

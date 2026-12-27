@@ -38,8 +38,14 @@ odyssey2-board-latched = Bank-latched cartridge
 settings-bios-slot-odyssey2-firmware = Odyssey² / Videopac G7000 firmware
 # Context: BIOS page: name of the Philips C52 firmware slot. Room: ~40 characters.
 settings-bios-slot-odyssey2-c52-firmware = Videopac C52 firmware
+# Context: BIOS page: name of the Philips Videopac+ G7400 firmware slot. Room: ~40 characters.
+settings-bios-slot-odyssey2-g7400-firmware = Videopac+ G7400 firmware
+# Context: BIOS page: name of the Brandt Jopac JO7400 firmware slot. Room: ~40 characters.
+settings-bios-slot-odyssey2-jopac-firmware = Jopac JO7400 firmware
 # Context: BIOS page: name of the slot for the character shapes inside the Odyssey² video chip. Room: ~40 characters.
 settings-bios-slot-odyssey2-characters = Odyssey² / Videopac character ROM
+# Context: BIOS page: name of the extra character ROM slot on Videopac+ and Jopac boards. Room: ~40 characters.
+settings-bios-slot-odyssey2-ef9341-characters = Videopac+ EF9341 character ROM
 # Context: BIOS page: name of the slot for the ROM inside the speech processor of the Odyssey² module "The Voice", a product name. Room: ~40 characters.
 settings-bios-slot-odyssey2-voice-processor = The Voice speech processor ROM
 # Context: BIOS page: name of the slot for the speech data of the Odyssey² module "The Voice", a product name. Room: ~40 characters.

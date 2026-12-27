@@ -3,9 +3,8 @@
 //! 2600 Harmony/Melody ARM cartridge specification. The core ([`Cpu`]) is implemented
 //! (issue #418) together with the LPC2103 flash/MAM cost model in `lpc2103`. `harmony` and
 //! `drivers` stay the specification of the cartridge side, which `top-core` implements in
-//! `a2600::cart::tier1::arm` (issue #420). Aborts (prefetch and data) are not modelled: the
-//! `Bus` cannot signal a fault yet (U-1462), and the cartridge treats an unmapped access as a
-//! program fault.
+//! `a2600::cart::tier1::arm` (issue #420). The cartridge treats an unmapped access as a
+//! program fault (U-1462). Fault detection in [`ArmCore`] is tracked by #4792.
 //!
 //! # Used in
 //!
@@ -15,6 +14,7 @@
 //! - 3DO (ARM60, `ARMv3`, big-endian) and the SNES ST018 as later variants (epics #422, #353).
 //! - The sound chip of the Sega Dreamcast (ARM7DI, `ARMv3`, little-endian; epic #2829): the
 //!   configuration in [`arm7di`].
+//! - Nokia N-Gage and N-Gage QD (ARM920T, `ARMv4T`), the [`Arm920T`] level.
 //!
 //! # Crate name and sharing (read first)
 //!
@@ -40,6 +40,8 @@
 //! alu, bus   formats, shifter and adder, the Bus trait
 //! level,     architecture levels of `cpu` and the coprocessor    shared (ADR-0072)
 //! coprocessor port
+//! arm920t,   ARM920T CP15, MMU, cache geometry and the exit     shared (ADR-0072)
+//! trap       before synchronous exception entry
 //! v6         the ARMv5TE and ARMv6 additions: rows, functions, text  shared (ADR-0072)
 //! lpc2103    NXP LPC2103 SoC: flash, MAM, SRAM, timers            A2600-specific (Harmony/Melody)
 //! harmony    Harmony/Melody board: 6507 <-> ARM exchange and      A2600-specific
@@ -104,6 +106,7 @@
 mod alu;
 mod arm;
 pub mod arm7di;
+pub mod arm920t;
 pub mod armv3;
 pub mod armv4t;
 pub mod bus;
@@ -116,12 +119,14 @@ pub mod harmony;
 mod level;
 pub mod lpc2103;
 mod thumb;
+mod trap;
 pub mod v6;
 
 pub use bus::{Bus, CostClass, Cycle, Dir, Kind, Size};
 pub use coprocessor::CoprocessorCall;
 pub use cpu::{ArmCore, Cpu, Lines, Mode, State};
-pub use level::{Arch, Level, V4T, V6};
+pub use level::{Arch, Arm920T, Level, V4T, V6};
+pub use trap::{Trap, TrapAnswer, TrapKind};
 
 #[cfg(test)]
 mod tests;

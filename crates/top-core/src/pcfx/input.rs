@@ -1,17 +1,60 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PC-FX controller serial ports, ports 000–0FF, with pad and mouse latches.
-//! The transfer and result format follow [board notes 13–17](super::board).
-//! U-1715 tracks timing, END acknowledgment and mouse button ordering.
+//! PC-FX gate array — two serial controller ports (K-port).
+//!
+//! # Used in
+//! The PC-FX and PC-FXGA share the two controller ports.
+//!
+//! # Overview
+//! Each port samples its device after 1536 master clocks. The ports keep
+//! independent data and END latches and share interrupt source 4. \[1]\[2]
+//!
+//! # Register / port map
+//! Within 000–0FF, bit 7 selects the port. Bits 6 and 1 select the read
+//! register. Writes ignore bit 1. \[1]
+//! ```text
+//! A & 42   Read                       Write
+//! 00       END (bit 3)                IOS, MOD, TRG (bits 2..0)
+//! 02       Data high                  IOS, MOD, TRG
+//! 40       Data low, acknowledge      Ignored
+//! 42       Data high                  Ignored
+//! ```
+//!
+//! # Behaviour and quirks
+//! 1. A rising TRG starts or restarts the countdown. Clearing TRG leaves
+//!    the deadline intact. At completion a CPU read sees the new word,
+//!    and either byte of the low half clears END (single-source, Mednafen
+//!    for the trigger and acknowledge rules, board ordering per \[2]). \[1]
+//! 2. A completed word survives acknowledgment and device changes. Its
+//!    signature identifies the device at sampling time. An empty port
+//!    returns zero, a pad reports only the defined switches and a mouse
+//!    reports two buttons and two axes in -127..=127 (consensus). \[1]
+//! 3. Reset drops the IRQ without clearing END, data or a running transfer
+//!    (single-source, Mednafen). Only cold power starts both latches empty. \[1]
+//!
+//! # Known unknowns
+//! - U-1715: transfer timing, END acknowledgment and mouse button order.
+//! - U-1719: reset scope on hardware.
+//!
+//! # References
+//! 1. [Board specification](super::board), K-port map and notes 13–16, 21.
+//!    Mednafen 1.32.1 (archive pinned there), `src/pcfx/input.cpp:221-367`,
+//!    `src/pcfx/input/gamepad.cpp:52-55,103-126`, `src/pcfx/input/mouse.cpp:54-93`.
+//! 2. ADR-0037 §§4.2–4.3, 8 (exclusive cuts and the saved controller state).
 
 use top_state::{Pod, pod_enum};
 use top_time::PcfxTimebase;
 
 use super::board::{PCFX_KPORT_TRANSFER_CLOCKS, PCFX_MOUSE_SIGNATURE, PCFX_PAD_SIGNATURE};
 
+#[cfg(test)]
+mod tests;
+
 const TRIGGER: u8 = 1;
 const END: u16 = 8;
 const TRANSFER: u64 = PCFX_KPORT_TRANSFER_CLOCKS as u64 * PcfxTimebase::CLOCK;
 pub(super) const PAD_MASK: u16 = 0x5fff;
+const PAD_TAG: u32 = (PCFX_PAD_SIGNATURE as u32) << 28;
+const MOUSE_TAG: u8 = PCFX_MOUSE_SIGNATURE << 4;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PcfxPortDevice {
@@ -77,7 +120,7 @@ impl Port {
     fn word(&mut self) -> u32 {
         match self.device {
             PcfxPortDevice::None => 0,
-            PcfxPortDevice::Pad => (u32::from(PCFX_PAD_SIGNATURE) << 28) | u32::from(self.buttons),
+            PcfxPortDevice::Pad => PAD_TAG | u32::from(self.buttons),
             PcfxPortDevice::Mouse => {
                 let x = self.x.clamp(-127, 127);
                 let y = self.y.clamp(-127, 127);
@@ -87,8 +130,44 @@ impl Port {
                     y.to_le_bytes()[0],
                     x.to_le_bytes()[0],
                     self.buttons.to_le_bytes()[0],
-                    PCFX_MOUSE_SIGNATURE << 4,
+                    MOUSE_TAG,
                 ])
+            }
+        }
+    }
+
+    fn valid_latch(&self) -> bool {
+        // A device swap changes the live inputs but leaves the old word readable.
+        let [y, x, buttons, tag] = self.data.to_le_bytes();
+        if tag == MOUSE_TAG {
+            buttons <= 3 && x != 0x80 && y != 0x80
+        } else {
+            self.data == 0 || self.data & !u32::from(PAD_MASK) == PAD_TAG
+        }
+    }
+
+    fn valid(&self, cut: u64) -> bool {
+        let input_valid = match self.device {
+            PcfxPortDevice::None => self.buttons == 0 && self.x == 0 && self.y == 0,
+            PcfxPortDevice::Pad => self.buttons & !PAD_MASK == 0 && self.x == 0 && self.y == 0,
+            PcfxPortDevice::Mouse => self.buttons <= 3,
+        };
+        if !input_valid || self.control > 7 || !self.valid_latch() {
+            return false;
+        }
+
+        // A completion at the cut has not run yet. A new trigger can be
+        // written on the previous completion's clock, after device service.
+        let completed = self.end || self.data != 0;
+        if completed && cut <= TRANSFER {
+            return false;
+        }
+        match self.deadline {
+            None => self.control & TRIGGER == 0,
+            Some(edge) => {
+                let earliest = if completed { 2 * TRANSFER } else { TRANSFER };
+                // The triggering write must already be behind the exclusive cut.
+                edge >= earliest && super::valid_clock_deadline(edge, cut, TRANSFER - 1)
             }
         }
     }
@@ -165,17 +244,6 @@ impl KPort {
 
     pub fn valid(self, cut: u64) -> bool {
         (!self.irq || self.ports.iter().any(|p| p.end))
-            && self.ports.iter().all(|p| {
-                let input_valid = match p.device {
-                    PcfxPortDevice::None => p.buttons == 0 && p.x == 0 && p.y == 0,
-                    PcfxPortDevice::Pad => p.buttons & !PAD_MASK == 0 && p.x == 0 && p.y == 0,
-                    PcfxPortDevice::Mouse => p.buttons <= 3,
-                };
-                input_valid
-                    && p.control <= 7
-                    && (p.control & TRIGGER == 0 || p.deadline.is_some())
-                    && p.deadline
-                        .is_none_or(|edge| super::valid_clock_deadline(edge, cut, TRANSFER))
-            })
+            && self.ports.iter().all(|port| port.valid(cut))
     }
 }

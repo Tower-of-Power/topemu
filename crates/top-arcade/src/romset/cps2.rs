@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CP System II socket exercise. The diagnostic has its own program,
+//! CP System II socket inventories. The diagnostic has its own program,
 //! device and sample identities. It cannot supply any production socket.
 //!
 //! ## Socket map and quirks
@@ -16,6 +16,9 @@
 //! - docs/research/cps2/README.md:465-505 and plan.md:94-133.
 //! - Single-source socket geometry, MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
 //!   src/mame/capcom/cps2.cpp:6488-6515,7115-7140,8632-8666.
+
+mod inventory;
+pub use inventory::*;
 
 use super::{
     LoadOp, LoadedRegions, RegionId, RomEntry, RomError, RomFlags, RomRegion, RomSetDef,

@@ -154,7 +154,10 @@ pub use top_odyssey2::{
     },
     controls::{Key, stick},
     plus::{PlusBoard, PlusKey, ef934x},
-    profile::{CHARACTER_ROM_SHA1, ConsoleModel, Model, PlusModel, VideoStandard},
+    profile::{
+        CHARACTER_ROM_SHA1, ConsoleModel, Firmware as FirmwareIdentity, Model, PlusModel,
+        VideoStandard,
+    },
     voice::{
         CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, VOICE_INTERNAL_LEN, VOICE_INTERNAL_SHA1,
         VOICE_ROM_LEN, VOICE_ROM_SHA1, VoiceBoard,

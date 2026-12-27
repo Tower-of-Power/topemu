@@ -4,11 +4,7 @@
 //! # Used in
 //!
 //! - Nokia N-Gage and N-Gage QD (104 MHz). Family `ngage`, plan
-//!   `docs/research/ngage/plan.md`, tickets A-06 to A-13.
-//!
-//! This crate is a staging place (plan decision D9): the ARM920T is a variant of the shared
-//! core, and these modules move into `top-arm` at integration. It holds structures and
-//! decode only. It does not execute instructions and it is not wired to the core.
+//!   `docs/research/ngage/plan.md`, tickets A-01 and A-06 to A-13. \[3]
 //!
 //! # Overview
 //!
@@ -16,6 +12,11 @@
 //! pipeline) with a system control coprocessor (CP15), a memory management unit, separate
 //! instruction and data caches of 16 KiB each, separate 64-entry translation buffers and a
 //! write buffer \[1].
+//!
+//! `ArmCore<Arm920T>` runs the shared ARM and Thumb interpreter. The machine owns
+//! [`cp15::Registers`] behind [`Bus::coprocessor`](crate::Bus::coprocessor) and decides
+//! whether to take a synchronous exception through [`Bus::trap`](crate::Bus::trap).
+//! The standalone `A920` chunk saves the CPU's registers and pipeline. \[4]
 //!
 //! # Register map (CP15, reached with MRC and MCR)
 //!
@@ -39,8 +40,11 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. The coprocessor instruction fields (operation 1, `CRn`, `Rd`, coprocessor number,
-//!    operation 2, `CRm`, direction) are those of the architecture manual \[2] (`official`).
+//! 1. The shared [`CoprocessorCall`](crate::CoprocessorCall) decodes MRC and MCR
+//!    fields \[2] (official, high confidence). CP15 is privileged \[3]. The model
+//!    accepts the table above with operation 1 zero and `CRm` zero, except that
+//!    c7 and c8 pass the raw `CRm` and operation 2 to the machine. Other forms
+//!    are refused. Register details await U-5310.
 //! 2. The translation scheme (4,096 first-level entries; sections of 1 MiB; coarse tables of
 //!    256 entries and fine tables of 1,024 entries; large, small and tiny pages; sixteen
 //!    domains; access permissions qualified by the S and R control bits) is the `ARMv4`
@@ -54,14 +58,18 @@
 //! 5. The cache replacement choice is "random" or round-robin by a control bit \[1]. The
 //!    sequence of the random choice is not documented (U-5310); no cache model is written
 //!    here, only the geometry.
-//! 6. Instruction cycle counts of the five-stage pipeline are not in this crate: they were
-//!    not sourced first-hand (plan ticket A-02).
+//! 6. This level uses the existing `ARMv4T` bus transfers. ARM9 instruction timing
+//!    and the load-use interlock await plan tickets A-02 and A-03. \[3]
+//! 7. The machine can use the table walk for a privileged guest. The planned
+//!    product kernel manages its own page map. Neither translation nor cache
+//!    maintenance runs implicitly on an instruction fetch. \[3]\[4]
 //!
 //! # Known unknowns
 //!
 //! - U-5310: first-hand check of every recalled value, the reserved permission encoding and
 //!   the cache replacement sequence.
 //! - U-5303: the cache-miss penalty on the N-Gage.
+//! - U-5340: the executive call convention behind a software interrupt.
 //!
 //! # References
 //!
@@ -69,10 +77,15 @@
 //!    model, CP15), ch. 3 (MMU), ch. 4 (caches and write buffer).
 //! 2. ARM Ltd, "ARM Architecture Reference Manual", ARM DDI 0100E: part A (coprocessor
 //!    instructions), part B (system control coprocessor, memory management unit).
-
-#![no_std]
-#![forbid(unsafe_code)]
+//! 3. `docs/research/ngage/README.md:50,301-316` (processor identification by
+//!    consensus, timing and register details recalled), plan D9 and D10.
+//! 4. ADR-0072 §§2, 3, 5 and 8 (machine contract). Coprocessor dispatch in
+//!    `crates/top-arm/src/arm.rs:240-282`.
 
 pub mod cache;
 pub mod cp15;
 pub mod mmu;
+mod state;
+
+#[cfg(test)]
+mod tests;

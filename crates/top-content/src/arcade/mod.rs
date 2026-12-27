@@ -13,7 +13,8 @@ use std::{
     sync::Arc,
 };
 use top_core::arcade::{
-    DriverRegistry, GameDef, Layout, MemberSource, RegionId, RomFlags, Signature, assemble_regions,
+    DriverRegistry, GameDef, Layout, Load, MemberSource, RegionId, RomFlags, Signature,
+    assemble_regions, drivers::cps2,
 };
 
 pub mod mvs;
@@ -38,6 +39,7 @@ pub enum Error {
     UnknownSet(String),
     InvalidMarker,
     UnsupportedCartridge(&'static str),
+    UnsupportedCps2Program(&'static str),
     MissingDisk(&'static str),
     WrongDisk(&'static str),
 }
@@ -54,6 +56,9 @@ impl fmt::Display for Error {
             Self::InvalidMarker => f.write_str("Invalid Arcade test board marker"),
             Self::UnsupportedCartridge(set) => {
                 write!(f, "Unsupported security cartridge for {set}")
+            }
+            Self::UnsupportedCps2Program(set) => {
+                write!(f, "Unsupported protected CPS-2 program for {set}")
             }
             Self::MissingDisk(name) => write!(f, "Missing disk {name}.chd"),
             Self::WrongDisk(name) => write!(f, "Wrong disk {name}.chd"),
@@ -73,11 +78,21 @@ impl From<RomError> for Error {
 }
 
 /// In declaration order. The index is stable across split and merged layouts.
-#[derive(Debug)]
 pub struct Resolved {
     pub game: &'static GameDef,
     pub members: Vec<(usize, Arc<[u8]>)>,
     pub disks: Vec<PathBuf>,
+}
+
+// Members can include security media. Never print the payloads.
+impl fmt::Debug for Resolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resolved")
+            .field("set", &self.game.set.set_name)
+            .field("members", &self.members.len())
+            .field("disks", &self.disks)
+            .finish()
+    }
 }
 
 struct Member {
@@ -115,9 +130,9 @@ struct Sockets {
 }
 
 impl Sockets {
-    fn new<'a>(layouts: impl IntoIterator<Item = &'a Layout>, diagnostics: bool) -> Self {
+    fn new<'a>(loads: impl IntoIterator<Item = &'a Load>, diagnostics: bool) -> Self {
         let mut sockets = Self::default();
-        for load in layouts.into_iter().flat_map(Layout::loads) {
+        for load in loads {
             if let Some(sig) = load.signature {
                 sockets.lengths.insert(sig.length as u64);
                 sockets
@@ -295,12 +310,14 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     if !container(path) && !extension(path, "arc") && !path.is_dir() {
         return None;
     }
-    if let Some(game) =
-        named(registry, path).filter(|g| !matches!(g.set.set_name, TEST | CPS3_TEST))
+    let candidate = named(registry, path);
+    if let Some(game) = candidate
+        && !matches!(game.set.set_name, TEST | CPS3_TEST)
+        && !cps2::inventory_only(game)
     {
         return Some(game);
     }
-    if path.is_dir() && named(registry, path).is_none() {
+    if path.is_dir() && candidate.is_none() {
         return None;
     }
     let mut pool = Pool::default();
@@ -309,18 +326,14 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
         .iter()
         .filter_map(|g| registry.resolve(g.set).ok().map(|layout| (g, layout)))
         .collect::<Vec<_>>();
-    let mut sockets = Sockets::new(layouts.iter().map(|(_, layout)| layout), false);
+    // Discovery needs only the local program sockets. Leave firmware,
+    // security media and graphics to the full audit.
+    let programs = layouts
+        .iter()
+        .flat_map(|(_, layout)| layout.loads())
+        .filter(|l| l.entry.region == RegionId::MainCpu);
+    let mut sockets = Sockets::new(programs, false);
     pool.read(path, &mut sockets).ok()?;
-    if pool.cps3_marker
-        && let Some(game) = registry.game(CPS3_TEST)
-    {
-        return (!pool.marker).then_some(game);
-    }
-    if pool.marker
-        && let Some(game) = registry.game(TEST)
-    {
-        return Some(game);
-    }
     // A renamed split set must supply its own program sockets. Even
     // individual program chips can be shared across unrelated systems.
     let mut matches = layouts.iter().filter_map(|(game, layout)| {
@@ -338,6 +351,26 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
             && programs.all(|l| pool.members.iter().any(|m| Some(m.sig) == l.signature)))
         .then_some(*game)
     });
+    // A verified name disambiguates a merged parent. An unrelated folder
+    // must stay traversable, and a renamed archive can still match by content.
+    if let Some(hint) = candidate.filter(|g| cps2::inventory_only(g)) {
+        if matches.clone().any(|g| std::ptr::eq(g, hint)) {
+            return Some(hint);
+        }
+        if path.is_dir() {
+            return None;
+        }
+    }
+    if pool.cps3_marker
+        && let Some(game) = registry.game(CPS3_TEST)
+    {
+        return (!pool.marker).then_some(game);
+    }
+    if pool.marker
+        && let Some(game) = registry.game(TEST)
+    {
+        return Some(game);
+    }
     let game = matches.next()?;
     matches.next().is_none().then_some(game)
 }
@@ -366,7 +399,7 @@ pub fn merged_games(
         return Ok(Vec::new());
     }
     let mut pool = Pool::default();
-    let mut sockets = Sockets::new(layouts.iter().map(|(_, layout)| layout), false);
+    let mut sockets = Sockets::new(layouts.iter().flat_map(|(_, layout)| layout.loads()), false);
     pool.read(path, &mut sockets)?;
     Ok(layouts
         .into_iter()
@@ -405,7 +438,12 @@ pub fn resolve(
     firmware: &Path,
     selection: Option<&str>,
 ) -> Result<Resolved, Error> {
-    let base = named(registry, path).or_else(|| scan(registry, path));
+    // Explicit audits still diagnose incomplete named sets. If discovery
+    // identified a different archive by signature, keep that selection.
+    let base = match named(registry, path) {
+        Some(game) if !cps2::inventory_only(game) => Some(game),
+        hint => scan(registry, path).or(hint),
+    };
     let game = match selection {
         Some(name) => registry
             .game(name)
@@ -427,7 +465,7 @@ pub fn resolve(
     }
     let root = path.parent().unwrap_or(Path::new(""));
     let mut pool = Pool::default();
-    let mut sockets = Sockets::new([&layout], true);
+    let mut sockets = Sockets::new(layout.loads(), true);
     pool.read(path, &mut sockets)?;
     if (game.set.set_name == TEST && !pool.marker)
         || (game.set.set_name == CPS3_TEST && !pool.cps3_marker)

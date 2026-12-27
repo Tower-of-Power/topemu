@@ -313,6 +313,165 @@ fn io_write(core: &mut System<Pcfx>, clock: u64, address: u32, data: u16) {
     }
 }
 
+// Measure the CPU read once so this witness depends on the K-port timing,
+// independently of the cost of the reset trampoline and instruction fetches.
+fn controller_read_clock(core: &mut System<Pcfx>) -> u64 {
+    use top_core::pcfx::{PcfxTrace, PcfxTraceItem};
+
+    let mut trace = Inspect::trace(PcfxTrace::new(16_384), TableKind::Exact);
+    let target = Time::pcfx(10_000 * Q);
+    assert_eq!(
+        core.run_pcfx_with_output(&mut trace, target, &mut ()),
+        RunOutcome::Reached(target)
+    );
+    trace
+        .obs
+        .items()
+        .find_map(|item| match item {
+            PcfxTraceItem::Apply {
+                space: debug::IO,
+                effect,
+            } if effect.addr == 0x40 => Some(effect.at.edge / Q),
+            _ => None,
+        })
+        .expect("V810 read of the low controller half")
+}
+
+// ADR-0037 §4.3, K-port data-low read vs completion. Transfer length and
+// low-half-only acknowledge are single-source (Mednafen), board notes 13–14.
+#[test]
+fn controller_read_before_on_and_after_completion_survives_exclusive_cuts() {
+    use top_core::pcfx::PcfxPortDevice;
+
+    let mut asm = fixture::Asm::new();
+    for _ in 0..1600 {
+        asm.op16(0, 0, 0); // MOV r0, r0. Leave time for two transfers.
+    }
+    asm.op32(0x39, 0, 3, 0x40); // IN.H 0x40[r0], r3
+    asm.op16(0x1a, 0, 0); // HALT
+    let bios = PcfxBios::synthetic(fixture::boot_image(&asm.finish()).into_boxed_slice()).unwrap();
+    let mut core =
+        System::pcfx_power_on(PcfxProfile::console(&bios, false), bios, NonZeroU64::MIN).unwrap();
+    let device = |device| PcfxHostEvent::Device { port: 0, device };
+    core.submit_pcfx(Time::pcfx(0), device(PcfxPortDevice::Pad))
+        .unwrap();
+    core.submit_pcfx(
+        Time::pcfx(0),
+        PcfxHostEvent::Pad {
+            port: 0,
+            buttons: 0x4801,
+        },
+    )
+    .unwrap();
+    io_write(&mut core, 0, 0xe40, 0x6f); // Unmask K-port only.
+    io_write(&mut core, 0, 0, 5);
+    run_clock(&mut core, 1536);
+    let mut initial = core.slot();
+    core.save(&mut initial).unwrap();
+    let read = controller_read_clock(&mut core);
+    assert!(read > 2 * 1536 + 1);
+    let mut start = core.slot();
+    let mut split = core.slot();
+    let (mut scratch, mut cache) = core.hash_tools();
+    let peek =
+        |core: &System<Pcfx>, address| core.pcfx_peek(PcfxSpace::Io, address, PcfxWidth::Half);
+
+    for (completion, sampled, end) in [
+        (read + 1, 0x4801, true),
+        (read, 0x7f81, false),
+        (read - 1, 0x7f81, false),
+    ] {
+        core.load(&mut initial).unwrap();
+        io_write(&mut core, completion - 1536, 0, 5);
+        // The pad word stays latched across a swap. Motion arriving on the
+        // completion clock is admitted before sampling and leaves a residue.
+        let t = completion * Q;
+        core.submit_pcfx(Time::pcfx(t - Q), device(PcfxPortDevice::Mouse))
+            .unwrap();
+        core.submit_pcfx(
+            Time::pcfx(t),
+            PcfxHostEvent::Mouse {
+                port: 0,
+                buttons: 3,
+                dx: 130,
+                dy: -128,
+            },
+        )
+        .unwrap();
+        core.save(&mut start).unwrap();
+        let finish = read + 32;
+        run_clock(&mut core, finish);
+        assert_eq!(core.pcfx_v810().registers()[3], sampled);
+        assert_eq!(peek(&core, 0x40), 0x7f81);
+        assert_eq!(peek(&core, 0x42), 0xd003);
+        assert_eq!(peek(&core, 0), if end { 8 } else { 0 });
+        assert_eq!(peek(&core, 0xe00) & 0x10, if end { 0x10 } else { 0 });
+        assert_eq!(core.pcfx_v810().interrupts().irq, end.then_some(8));
+        let expected = core.state_hash(&mut scratch, &mut cache).unwrap();
+
+        for edge in [t - 1, t, t + 1] {
+            core.load(&mut start).unwrap();
+            let cut = Time::pcfx(edge);
+            assert_eq!(
+                core.run_pcfx_with_output(&mut Play, cut, &mut ()),
+                RunOutcome::Reached(cut)
+            );
+            assert_eq!(peek(&core, 0x40), if edge <= t { 0x4801 } else { 0x7f81 });
+            core.save(&mut split).unwrap();
+            run_clock(&mut core, finish);
+            assert_eq!(core.state_hash(&mut scratch, &mut cache).unwrap(), expected);
+            core.load(&mut split).unwrap();
+            run_clock(&mut core, finish);
+            assert_eq!(core.state_hash(&mut scratch, &mut cache).unwrap(), expected);
+        }
+    }
+}
+
+// Single-source (Mednafen), board note 21. Reset drops the line, but both
+// the unread word and the transfer started on its completion clock survive.
+#[test]
+fn controller_reset_keeps_mouse_residue_and_the_next_transfer() {
+    use top_core::pcfx::PcfxPortDevice;
+
+    let mut core = boot(false);
+    for event in [
+        PcfxHostEvent::Device {
+            port: 1,
+            device: PcfxPortDevice::Mouse,
+        },
+        PcfxHostEvent::Mouse {
+            port: 1,
+            buttons: 1,
+            dx: -128,
+            dy: 130,
+        },
+    ] {
+        core.submit_pcfx(Time::pcfx(0), event).unwrap();
+    }
+    io_write(&mut core, 0, 0x80, 5);
+    io_write(&mut core, 1536, 0x80, 5);
+    core.submit_pcfx(Time::pcfx(1600 * Q), PcfxHostEvent::Reset)
+        .unwrap();
+    let irq = |core: &System<Pcfx>| core.pcfx_peek(PcfxSpace::Io, 0xe00, PcfxWidth::Half) & 0x10;
+    let data =
+        |core: &System<Pcfx>| core.pcfx_peek(PcfxSpace::Memory, 0x8000_00c0, PcfxWidth::Word);
+    run_clock(&mut core, 1536);
+    assert_eq!((irq(&core), data(&core)), (0x10, 0xd001_817f));
+    run_clock(&mut core, 1610);
+    assert_eq!((irq(&core), data(&core)), (0, 0xd001_817f));
+    assert_eq!(core.pcfx_peek(PcfxSpace::Io, 0x80, PcfxWidth::Half), 8);
+
+    let mut slot = core.slot();
+    core.save(&mut slot).unwrap();
+    for _ in 0..2 {
+        run_clock(&mut core, 3071);
+        assert_eq!((irq(&core), data(&core)), (0, 0xd001_817f));
+        run_clock(&mut core, 3072);
+        assert_eq!((irq(&core), data(&core)), (0x10, 0xd001_ff03));
+        core.load(&mut slot).unwrap();
+    }
+}
+
 fn king_reg(core: &mut System<Pcfx>, clock: u64, register: u16, data: u16) {
     io_write(core, clock, 0x600, register);
     io_write(core, clock, 0x604, data);

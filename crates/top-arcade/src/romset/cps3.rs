@@ -8,27 +8,12 @@
 //! from MAME ec9abd86c6c9029f67e9cf4908ef5426b78d3eab,
 //! src/mame/capcom/cps3.cpp:2774–2780,2823–2829,3335–3424,3699–3771.
 
-use super::{ChdEntry, ChdKind, LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef};
+use super::{ChdEntry, ChdKind, LoadOp, RegionId, RomEntry, RomFlags, RomRegion, RomSetDef, sha1};
 
 /// High byte is the physical slot, low byte its zero-based flash position.
 #[must_use]
 pub const fn simm(slot: u8, chip: u8) -> RegionId {
     RegionId::Other(u16::from_be_bytes([slot, chip]))
-}
-
-const fn sha1(text: &[u8; 40]) -> [u8; 20] {
-    let mut digest = [0; 20];
-    let mut n = 0;
-    while n < 40 {
-        let digit = match text[n] {
-            b'0'..=b'9' => text[n] - b'0',
-            b'a'..=b'f' => text[n] - b'a' + 10,
-            _ => panic!("invalid SHA-1"),
-        };
-        digest[n / 2] = (digest[n / 2] << 4) | digit;
-        n += 1;
-    }
-    digest
 }
 
 const fn part(region: RegionId, name: &'static str, crc32: u32, hash: &[u8; 40]) -> RomEntry {

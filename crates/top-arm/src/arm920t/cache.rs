@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Cache and translation-buffer geometry of the ARM920T (crate header, quirk 3: recalled).
+//! Cache and translation-buffer geometry of the ARM920T (parent module, quirk 3, recalled).
 //!
 //! Geometry only. A cache model needs the replacement sequence and the miss penalty, neither
 //! of which is known (U-5310, U-5303).

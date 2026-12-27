@@ -1022,7 +1022,8 @@ impl ResolvedCartridge<'_> {
 fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirroring {
     match (mapper, submapper, hint) {
         (547, _, _) => Mirroring::Vertical,
-        (28, _, _) => Mirroring::OneScreenLow,
+        (27 | 28, _, _) => Mirroring::OneScreenLow,
+        (285, _, _) => Mirroring::Vertical,
         (32, 1, _) => Mirroring::OneScreenLow,
         (78, 0 | 1, _) => Mirroring::OneScreenLow,
         (105, _, _) => Mirroring::OneScreenLow,
@@ -1842,6 +1843,8 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "UNL-YOKO" => (264, 0),
         "UNL-DANCE2000" => (518, 0),
         "UNL-EH8813A" => (519, 0),
+        "BMC-GF-401CD" => (285, 1),
+        "DREAMTECH01" => (521, 0),
         "UNL-PCI556" => (38, 0),
         "UNL-SA-72008" => (133, 0),
         "COOLBOY" => (268, 0),

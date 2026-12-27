@@ -1152,9 +1152,21 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Videopac C52 firmware",
             "Required 1,024-byte processor ROM of the Philips C52.",
         ),
+        Slot::G7400Firmware => (
+            "Videopac+ G7400 firmware",
+            "Required 1,024-byte processor ROM of the Philips Videopac+ G7400.",
+        ),
+        Slot::JopacFirmware => (
+            "Jopac JO7400 firmware",
+            "Required 1,024-byte processor ROM of the Brandt Jopac JO7400.",
+        ),
         Slot::Odyssey2Characters => (
             "Odyssey² / Videopac character ROM",
             "Required 512-byte character ROM of the video chip, for every Odyssey² and Videopac.",
+        ),
+        Slot::Ef9341Characters => (
+            "Videopac+ EF9341 character ROM",
+            "The G7400 and Jopac also need this 2,560-byte character table reconstructed from the data sheet.",
         ),
         Slot::VoiceInternal => (
             "The Voice speech processor ROM",

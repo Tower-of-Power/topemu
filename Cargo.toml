@@ -15,7 +15,6 @@ members = [
 ]
 # Crates kept out of the workspace on purpose. A crate leaves this list when it joins the workspace.
 exclude = [
-    "crates/top-arm920t",
     "crates/top-e32",
     "crates/top-symbian",
 ]

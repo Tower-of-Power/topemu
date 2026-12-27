@@ -1985,6 +1985,20 @@ fn lynx_standalone_and_link_identity() {
 }
 
 #[test]
+fn arm920t_standalone_cpu_identity() {
+    use top_arm::{Arm920T, ArmCore};
+    use top_state::{Stateful, file};
+
+    type Core = ArmCore<Arm920T>;
+    let layout = file::layout::<<Core as Stateful>::Scalars>();
+    assert_eq!(
+        (Core::CHUNK, Core::VERSION, layout),
+        (*b"A920", 1, 0xc8b7_08a5_b466_47de),
+    );
+    file::assert_locked_layout(Core::CHUNK, Core::VERSION, layout);
+}
+
+#[test]
 fn armv6_standalone_cpu_identity() {
     use top_arm::{ArmCore, V6, v6::V6State};
     use top_state::{Stateful, file};

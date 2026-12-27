@@ -13,12 +13,12 @@ use top_content::{
     Family,
     firmware::{
         Folder, Slot, images,
-        odyssey2::{self as firmware, VOICE_SLOTS, firmware_slot},
+        odyssey2::{self as firmware, firmware_slot},
     },
     odyssey2,
 };
 pub use top_core::odyssey2::{Board, CARTRIDGE_SPEECH_LEN, CARTRIDGE_SPEECH_MAX_LEN, Model};
-use top_core::odyssey2::{Cartridge, LaunchError, SpeechRomLength};
+use top_core::odyssey2::{Cartridge, ConsoleModel, LaunchError, SpeechRomLength};
 use top_host_api::{
     AchievementMemory, CoreSession, DevicePath, EnhancementClass, FrameRef, HostEvent,
     HostEventKind, OptionDef, OptionValue, PortSet, StateError, Time,
@@ -412,6 +412,9 @@ const fn refuse(fault: FirmwareFault) -> FirmwareError {
 fn firmware_error(processor: Slot, error: &Odyssey2RomError) -> FirmwareError {
     let image = image(match error.rom {
         Odyssey2Rom::Firmware => processor,
+        Odyssey2Rom::Characters if error.len == firmware::EF_CHARACTER_ROM_LEN => {
+            Slot::Ef9341Characters
+        }
         Odyssey2Rom::Characters => Slot::Odyssey2Characters,
         Odyssey2Rom::VoiceInternal => Slot::VoiceInternal,
         Odyssey2Rom::VoiceSpeech => Slot::VoiceSpeech,
@@ -469,15 +472,11 @@ impl FamilyStart for Start {
 
     fn facts(&self) -> StartFacts {
         let voice = self.boot.voice.is_some();
-        let console = [firmware_slot(self.boot.model), Slot::Odyssey2Characters];
-        let module = VOICE_SLOTS.into_iter().filter(|_| voice);
         StartFacts {
             model: Some(model_name(self.boot.model)),
             modules: voice.then_some("The Voice").into_iter().collect(),
             // The ROMs are taken by content, so a log names them the same way.
-            firmware: console
-                .into_iter()
-                .chain(module)
+            firmware: firmware::slots(ConsoleModel::Base(self.boot.model), voice)
                 .map(|slot| (image(slot), None))
                 .collect(),
         }
@@ -589,6 +588,32 @@ mod tests {
             let text = error.to_string();
             let sha1 = model(Some(key)).firmware().sha1();
             assert!(text.contains("1024 bytes") && text.contains(sha1), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_character_rom_refusal_names_the_required_generator() {
+        for (slot, len, supplied) in [
+            (Slot::Odyssey2Characters, 512, 2560),
+            (Slot::Ef9341Characters, 2560, 512),
+        ] {
+            let mut refusal = Odyssey2RomError {
+                rom: Odyssey2Rom::Characters,
+                sha1: firmware::sha1(slot).unwrap(),
+                len,
+                found: None,
+            };
+            let missing = firmware_error(Slot::G7400Firmware, &refusal);
+            assert_eq!(missing.fault, FirmwareFault::Missing(vec![image(slot)]));
+            refusal.found = Some((supplied, [0xab; 20]));
+            assert_eq!(
+                firmware_error(Slot::G7400Firmware, &refusal).fault,
+                FirmwareFault::Wrong {
+                    image: image(slot),
+                    found: supplied as u64,
+                    sha1: "ab".repeat(20),
+                }
+            );
         }
     }
 

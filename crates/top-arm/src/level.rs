@@ -61,6 +61,8 @@ pub trait Level: sealed::Sealed + Copy + Eq + Debug + 'static {
     const ARCH: Arch;
     /// Whether the core asks the bus for coprocessor instructions. If not, they are undefined.
     const COPROCESSORS: bool;
+    /// Ask the machine before taking a synchronous exception (ADR-0072 §5).
+    const TRAPS: bool = false;
 }
 
 /// `ARMv4T` without a coprocessor: the ARM7TDMI and ARM7TDMI-S.
@@ -105,20 +107,22 @@ impl Level for V6 {
     const COPROCESSORS: bool = true;
 }
 
-/// `ARMv4T` with a coprocessor port. Only the tests of the port use it.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct WithCoprocessor;
+/// ARM920T of the N-Gage. Same instruction set as [`V4T`], with both machine ports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Arm920T;
 
-#[cfg(test)]
-impl sealed::Sealed for WithCoprocessor {
+impl sealed::Sealed for Arm920T {
     const ADDED: &'static [Added; 4096] = &NOTHING;
     type Extra = ();
     const EMPTY_EXTRA: () = ();
 }
 
-#[cfg(test)]
-impl Level for WithCoprocessor {
+impl Level for Arm920T {
     const ARCH: Arch = Arch::V4T;
     const COPROCESSORS: bool = true;
+    const TRAPS: bool = true;
 }
+
+// Run the original port tests on the production ARMv4T level with a coprocessor.
+#[cfg(test)]
+pub(crate) type WithCoprocessor = Arm920T;

@@ -109,9 +109,9 @@ and use the aggregate tier counts and percentages from the report.
 
 ## Implemented tier-2 cartridge mappers
 
-The staged loader and core implement 122 tier-2 mapper IDs. Together with the
+The staged loader and core implement 130 tier-2 mapper IDs. Together with the
 19 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
-146 cartridge mapper IDs.
+154 cartridge mapper IDs.
 The census reports `implemented_tier_2` as a count and percentage of all
 scanned files based on mapper ID. Retail file coverage remains unmeasured.
 
@@ -151,6 +151,7 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 | Namco 3433/3443, 3453, 175 and 340 | 88.0, 154.0, 210.0/1/2 |
 | Namcot 3446 and 3425 | 76.0, 95.0 |
 | Camerica Quattro | 232.0/1 |
+| Mi Hun Che, C&E Decathlon, JY-066, Subor 045N and LOGO, DREAMTECH01, Sachen 3014 and 3013 | 27.0, 244.0, 285.1, 481.0, 497.0, 521.0, 533.0, 553.0 |
 | Small unlicensed latch boards | 38.0, 41.0, 107.0, 133.0, 143.0, 144.0, 145.0, 149.0, 193.0 |
 | Waixing FS304 and FS305, Nanjing FC-001, Jncota | 162.0, 178.0, 163.0, 551.0 |
 | Sachen 8259A/B/C/D | 141.0, 138.0, 139.0, 137.0 |
@@ -169,8 +170,8 @@ scanned files based on mapper ID. Retail file coverage remains unmeasured.
 ## Accepted mappers and submappers
 
 The loader (`crates/top-cart/src/nes/loader.rs`) and
-tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 146
-mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 122 Tier 2
+tier-2 profile table (`crates/top-cart/src/nes/tier2/geometry.rs`) accept 154
+mapper IDs: 24 Tier 1 IDs (19 Core and five Expansion Audio) and 130 Tier 2
 IDs. Mapper 148.0 (reported in [#2131](https://github.com/Tower-of-Power/topemu/issues/2131))
 uses the [tier-2 latch](../../crates/top-cart/src/nes/tier2.rs) added by
 [#2142](https://github.com/Tower-of-Power/topemu/pull/2142). The public
@@ -196,7 +197,7 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 
 | Accepted mappers and submappers |
 | --- |
-| 12 (0), 13 (0), 16 (0, 4–5), 18 (0), 28 (0), 32 (0–1), 33 (0), 36 (0) |
+| 12 (0), 13 (0), 16 (0, 4–5), 18 (0), 27 (0), 28 (0), 32 (0–1), 33 (0), 36 (0) |
 | 37 (0), 38 (0), 41 (0), 45 (0), 47 (0), 48 (0–1), 64 (0), 65 (0) |
 | 67 (0), 68 (0–1), 70 (0), 72 (0), 73 (0), 74 (0), 75 (0), 76 (0) |
 | 77 (0), 78 (0–1, 3), 79 (0), 80 (0), 81 (0), 83 (0–3), 86 (0), 87 (0) |
@@ -208,9 +209,18 @@ decode remains [open](../unknowns/U-3455-nes-sachen-sa-008-a-latch-decode.md).
 | 165 (0), 167 (0), 172 (0), 173 (0), 176 (0–5), 177 (0), 178 (0), 180 (0–2) |
 | 184 (0), 185 (4–7), 187 (0), 188 (0), 189 (0), 190 (0), 191 (0–1), 192 (0), 193 (0) |
 | 194 (0), 195 (0), 199 (0), 207 (0), 210 (0–2), 215 (0–1), 216 (0), 224 (0) |
-| 227 (0), 228 (0), 232 (0–1), 234 (0), 240 (0), 241 (0), 242 (0), 243 (0) |
-| 245 (0), 246 (0), 250 (0), 252 (0), 253 (0), 264 (0), 268 (0–3), 422 (0–1) |
-| 518 (0), 519 (0), 534 (0–1), 547 (0), 551 (0), 552 (0), 555 (0) |
+| 227 (0), 228 (0), 232 (0–1), 234 (0), 240 (0), 241 (0), 242 (0), 243 (0), 244 (0) |
+| 245 (0), 246 (0), 250 (0), 252 (0), 253 (0), 264 (0), 268 (0–3), 285 (1), 422 (0–1) |
+| 481 (0), 497 (0), 518 (0), 519 (0), 521 (0), 533 (0), 534 (0–1) |
+| 547 (0), 551 (0), 552 (0), 553 (0), 555 (0) |
+
+[Unlicensed discrete boards](../../crates/top-cart/src/nes/tier2/simple_latches.rs)
+cover nine entries in the census below. Mapper 27 accepts the 32 KiB PRG
+and 8 KiB CHR layout assigned to Mi Hun Che. Mapper 285 accepts JY-066
+(submapper 1) with 128 or 512 KiB PRG and no work RAM. The loader also
+recognizes the unambiguous UNIF names `BMC-GF-401CD` and `DREAMTECH01`.
+[U-3908](../unknowns/U-3908-nes-discrete-latch-wiring.md) records limits of
+the register evidence. Only synthetic cartridges are covered by the tests.
 
 [Datach 157.0](../../crates/top-cart/src/nes/tier2/datach.rs) covers seven
 licensed entries. The reader has 8 KiB of unbanked CHR-RAM and a shared
@@ -278,7 +288,7 @@ These counts measure header coverage only.
 | Category | Total entries | `console type="0"` entries | Missing mappers (`type="0"`) | Missing entries (`type="0"`) |
 | --- | ---: | ---: | ---: | ---: |
 | Licensed | 3281 | 3212 | 0 | 0 |
-| Unlicensed | 1091 | 1083 | 46 | 92 |
+| Unlicensed | 1091 | 1083 | 38 | 83 |
 
 Every licensed standard-console mapper ID in this census now has a board
 implementation. Submapper coverage and peripheral support are separate.
@@ -294,8 +304,8 @@ implementation. Submapper coverage and peripheral support are separate.
 | 164 | 4 | 5 | Dongda PEC-9588 / Yancheng cy2000-3, 93C66 EEPROM |
 | 209 | 3 | 3 | J.Y. Company ASIC (with 90, 211: 18 entries); ROM nametables |
 | 211 | 2 | 2 | J.Y. Company ASIC (with 90, 209: 18 entries) |
-| 27, 117, 123, 257, 258, 262, 263, 292, 355, 516 | 2 each | 1–2 each | Two-entry boards (`257` uses submappers 1, 2; `262` and `292` each have one dump in two regions) |
-| 14, 104, 158, 168, 170, 198, 208, 219, 244, 285, 298, 328, 329, 440, 442, 481, 497, 512, 513, 514, 517, 521, 523, 533, 542, 544, 553, 559, 560 | 1 each | 1 each (6 for 168) | Unlicensed single-entry boards (`168` is RacerMate Challenge II; `285` and `560` use submapper 1) |
+| 117, 123, 257, 258, 262, 263, 292, 355, 516 | 2 each | 1–2 each | Two-entry boards (`257` uses submappers 1, 2; `262` and `292` each have one dump in two regions) |
+| 14, 104, 158, 168, 170, 198, 208, 219, 298, 328, 329, 440, 442, 512, 513, 514, 517, 523, 542, 544, 559, 560 | 1 each | 1 each (6 for 168) | Unlicensed single-entry boards (`168` is RacerMate Challenge II; `560` uses submapper 1) |
 
 ### Missing submappers of mounted mappers (`console type="0"`)
 
@@ -321,28 +331,24 @@ implementation. Submapper coverage and peripheral support are separate.
 ## Remaining cartridge tranches for #2131
 
 The [earlier plan](https://github.com/Tower-of-Power/topemu/issues/2131#issuecomment-7997367981)
-has landed through licensed tranche H. Tranche I still lacks 555. Of U1–U11,
-U9 (J.Y. Company) remains. The other groups have profiles for their mapper
-numbers, with variant and peripheral gaps listed above.
-
-Work down the licensed table first, **one PR per board**. Next is 96
-with tablet input and the PPU latch.
-Keep 555 refused until the [retroUSB wiring](https://www.nesdev.org/wiki/NES_2.0_Mapper_555)
-is documented. The patched 1.8 header alone does not establish a new board.
+has landed through licensed tranche I. Of U1–U11, U9 (J.Y. Company)
+remains. The other groups have profiles for their mapper numbers, with
+variant and peripheral gaps listed above. The patched 1.8 header alone
+does not establish a new board.
 
 For unlicensed releases, each comma-separated ID below gets its own PR.
-A plus sign groups simple boards into one PR. Take the highest counts
-first within a group. The submapper counts are separate from the 92 entries.
+Take the highest counts first within a group. The submapper counts are
+separate from the 83 entries.
 
 | Order | Mappers or variants | Scope and dependencies |
 | --- | --- | --- |
 | 1 | 90, 209, 211 | Establish the J.Y. IRQ and nametable state on 90 first. Reuse it for the two wirings, 18 entries in all. |
 | 2 | 558, 4.5, 116, 515, 164 | Start the 93C66 model on 558 and reuse it on 164. Isolate T9552 wiring, the three switchable cores on 116, and the microphone ADC and FM chip on 515. |
 | 3 | 117, 123, 257, 262, 263, 292, 355, 516, 178.1 | Two entries each. Test IRQ clocks independently, distinguish the two PEC-586 variants, and account for the PIC on 355 and sensor on 178.1. |
-| 4 | 104 + 285 + 481 + 521, then 533 + 553 | Two small PRs for PRG latches and Sachen discrete logic. Test register decode, bus conflicts and reset per board. |
+| 4 | 104 | Test the Pegasus Golden Five PRG latches and reset. |
 | 5 | 14, 158, 198, 208, 219, 298, 512, 513, 523, 542, 544, 91.1 | One entry each. Check the underlying chip's IRQ, memory wiring and bank layout against each variant. |
-| 6 | 168, 329, 440, 442, 497, 514, 517, 560, 163.1, 178.2 | Peripheral and educational boards, then separate ADPCM and LPC speech implementations. |
-| Research first | 27, 258, 170, 244, 328, 559 | Confirm the tentative 27 and 258 assignments, obtain register evidence for 170, 244 and 559, and establish what drives RT-01 reads. Keep unresolved boards refused. |
+| 6 | 168, 329, 440, 442, 514, 517, 560, 163.1, 178.2 | Peripheral and educational boards, then separate ADPCM and LPC speech implementations. |
+| Research first | 258, 170, 328, 559 | Confirm the tentative 258 assignment, obtain register evidence for 170 and 559, and establish what drives RT-01 reads. Keep unresolved boards refused. |
 
 For each PR, document the hardware and open questions, exercise synthetic
 images through the loader and a save/load cycle, and remove only the refusal

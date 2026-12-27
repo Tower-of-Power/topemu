@@ -239,6 +239,39 @@ on `top-state` only, so no ticket of one chip waits for another chip.
 | U4 | Cheats and RetroAchievements memory description | S | A4 |
 | U5 | Headless runner and capture for automated comparison | S | A5 |
 
+#### U5. Comparing headless runs
+
+Run the same inputs twice and compare the logs. The second run below also
+saves a picture every 30 fields and all the sound.
+
+```sh
+top-run --psx game.cue 600 --bios-dir bios --pad 300:1:start --pad 304:1: > first.log
+top-run --psx game.cue 600 --bios-dir bios --pad 300:1:start --pad 304:1: --capture shots --every 30 > second.log
+diff first.log second.log
+```
+
+Use one disc or `--empty`. The console follows the disc's licence and defaults
+to North America. Override it with `--region japan|usa|europe`. Use `--bios FILE`
+to select a particular image. Both firmware options require a known image for
+the region. The two memory cards start fresh and are never saved to disk.
+
+Fields count from zero. Before a field, `--exe FIELD FILE` can load a homebrew
+`PS-X EXE` through the debugger once. Allow enough fields for the firmware to
+initialise RAM and any kernel services the program needs. Each `--pad` sets
+all buttons on port 1 or 2 until the next change on that port. Join names
+with `+` or leave the list empty to release all buttons. Names are `up`, `down`,
+`left`, `right`, `triangle`, `circle`, `cross`, `square`, `l1`, `r1`, `l2`, `r2`,
+`select` and `start`.
+
+The log gives media identities, ticks per second and a row per field with
+its tick range, parity, picture size, PCM range and canonical VID2 and AUD1
+digests. Require a successful exit and the final machine hash before comparing.
+An interrupted run can leave partial files. `--capture` creates a new directory
+and refuses an existing one. Pictures are native fields (`field-000000.ppm`
+and so on), starting at zero and defaulting to every field. `audio.s16le`
+holds interleaved left and right signed 16-bit samples at 48 kHz, little-endian.
+The byte offset of each field is four times its `first` value.
+
 ### 4.11 Speed and proof
 
 | ID | Ticket | Size | After |

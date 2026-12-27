@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
+use crate::{MemberSource, Signature};
 
 static REGISTRY: DriverRegistry = DriverRegistry {
     games: &[],
     auxiliary: &[
         TEST_DEVICE,
+        QSOUND,
         DIAGNOSTIC,
         RomSetDef {
             parent: Some("cycle"),
@@ -12,6 +14,100 @@ static REGISTRY: DriverRegistry = DriverRegistry {
         },
     ],
 };
+
+#[test]
+fn cps2_simm_recipe_scatters_synthetic_sockets_and_preserves_holes() {
+    struct Fixture(Vec<(&'static str, Vec<u8>)>);
+    impl MemberSource for Fixture {
+        fn find(&self, name: &str, _: Signature) -> Option<&[u8]> {
+            self.0.iter().find(|f| f.0 == name).map(|f| f.1.as_slice())
+        }
+    }
+
+    // Substitute only member signatures in this local layout. The production
+    // sizes, offsets, operations and continuation chains stay intact.
+    let mut layout = REGISTRY.resolve(&PROGEAR).unwrap();
+    let mut source = Fixture(Vec::new());
+    for load in &mut layout.loads {
+        let sig = load.signature.as_mut().unwrap();
+        let mut bytes = vec![0; sig.length];
+        let entry = load.entry;
+        match entry.region {
+            Graphics => {
+                let lane = u8::try_from(entry.offset).unwrap();
+                bytes[0] = 0x10 + lane;
+                bytes[sig.length - 1] = 0x80 + lane;
+            }
+            AudioCpu => {
+                bytes[0x7fff] = 1;
+                bytes[0x8000] = 2;
+                bytes[0x1_ffff] = 3;
+            }
+            MainCpu | Samples => bytes[..2].copy_from_slice(&[0x12, 0x34]),
+            RegionId::Key => bytes.fill(0x59),
+            DEVICE => bytes[DEVICE_LEN - 1] = 0xa5,
+            _ => panic!("unexpected socket"),
+        }
+        *sig = Signature::of(&bytes);
+        source.0.push((entry.name, bytes));
+    }
+    let result = assemble_regions(&layout, &source).unwrap();
+    let gfx = result.get(Graphics).unwrap();
+    assert_eq!(&gfx[..8], &[16, 17, 18, 19, 20, 21, 22, 23]);
+    assert_eq!(
+        &gfx[gfx.len() - 8..],
+        &[128, 129, 130, 131, 132, 133, 134, 135]
+    );
+    let z80 = result.get(AudioCpu).unwrap();
+    assert_eq!([z80[0x7fff], z80[0x1_0000], z80[0x2_7fff]], [1, 2, 3]);
+    assert!(z80[0x8000..0x1_0000].iter().all(|&b| b == 0xff));
+    assert!(z80[0x2_8000..].iter().all(|&b| b == 0xff));
+    let program = result.get(MainCpu).unwrap();
+    assert_eq!(&program[0x8_0000..0x8_0002], &[0x34, 0x12]);
+    assert_eq!(program[0x10_0000], 0xff);
+    assert_eq!(
+        &result.get(Samples).unwrap()[0x60_0000..0x60_0002],
+        &[0x34, 0x12]
+    );
+    assert_eq!(result.get(DEVICE).unwrap()[DEVICE_LEN - 1], 0xa5);
+    let security = result.get(RegionId::Key).unwrap();
+    assert_eq!(&security[..20], &[0x59; 20]);
+    assert_eq!(&security[20..], &[0; 12]);
+    assert!(!is_diagnostic(&result));
+}
+
+#[test]
+fn cps2_production_members_require_the_exact_device_and_opaque_revision() {
+    let layout = REGISTRY.resolve(&SFA).unwrap();
+    let only = |id| {
+        *layout
+            .loads()
+            .iter()
+            .find(|l| l.entry.region == id)
+            .unwrap()
+    };
+    let device = only(DEVICE);
+    let key = only(RegionId::Key);
+    assert_eq!(device.read(&[][..]), Err(RomError::Missing("dl-1425.bin")));
+    assert_eq!(
+        device.read(&[("dl-1425.bin", &[0; 0x2000][..])][..]),
+        Err(RomError::WrongLength("dl-1425.bin"))
+    );
+    let bad_dsp = vec![0; DEVICE_LEN];
+    assert_eq!(
+        device.read(&[("dl-1425.bin", bad_dsp.as_slice())][..]),
+        Err(RomError::WrongHash("dl-1425.bin"))
+    );
+    assert_eq!(key.read(&[][..]), Err(RomError::Missing("sfa.key")));
+    assert_eq!(
+        key.read(&[("sfa.key", &[0; 32][..])][..]),
+        Err(RomError::WrongLength("sfa.key"))
+    );
+    assert_eq!(
+        key.read(&[("sfa.key", &[0; 20][..])][..]),
+        Err(RomError::WrongHash("sfa.key"))
+    );
+}
 
 #[test]
 fn cps2_assembled_sockets_cover_every_graphics_lane_once() {
@@ -165,6 +261,7 @@ fn cps2_opaque_member_audit_bounds_and_cycles() {
     );
     let loaded = audit(vec![0x59; 20]).unwrap();
     assert_eq!(&loaded.get(RegionId::Key).unwrap()[20..], &[0; 12]);
+    assert!(!alloc::format!("{loaded:?}").contains("89, 89, 89"));
     assert!(!is_diagnostic(&loaded));
     assert_eq!(
         assemble(&REGISTRY, &SHORT, &[("opaque", vec![0x59; 20])]).unwrap_err(),

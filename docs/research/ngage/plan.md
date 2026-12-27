@@ -21,7 +21,7 @@ The plan therefore has an operating system where other plans have chips.
 | D6 | Guest threads are scheduled by our kernel on one emulated processor, in emulated time: pre-emption at tick boundaries and at blocking calls only. Server work runs to completion at the call and is charged a cost from a table. | One host thread per guest thread: non-deterministic. |
 | D7 | Time is **calibrated, not exact**: official instruction cycle counts, the exact 64 Hz tick, a calibrated memory cost and a calibrated cost per kernel and server operation (U-5303, U-5341). The budget is 1,625,000 core cycles per tick. | Claiming cycle exactness: not supportable. Running unthrottled: titles that are processor-bound would run too fast and lose their slowdowns. |
 | D8 | The integrity report says what this machine is: "operating system: re-implemented, version N; timing: calibrated; overrides in use: list". Determinism (replay, rewind, netplay, achievements) is guaranteed; hardware exactness is not claimed. | Showing the same "exact" badge as a console emulated from chips. |
-| D9 | ARM920T is a **variant of the shared `top-arm` core**, not a copy. CP15, the MMU, the caches and the ARM9 cycle table are new modules. During the code rush they are staged in a crate outside the workspace (`top-arm920t`) and folded in at integration. | A second ARM interpreter. |
+| D9 | ARM920T is a **variant of the shared `top-arm` core**. ADR-0072 step 8 integrates the staged CP15, MMU and cache geometry in [`top_arm::arm920t`](../../../crates/top-arm/src/arm920t/mod.rs). The ARM9 cycle table is A-02. | A second ARM interpreter. |
 | D10 | At boundary K the address space is a software page map owned by our kernel. The CP15 MMU is built for the research machine and for honesty of the core, and is not in the product path. | Running a guest kernel with real page tables: that is writing an OS in ARM code. |
 | D11 | The game card is a medium of its own: sectors, the card identity registers, and a write overlay; the owner's file is never modified. FAT is a shared component (`top-fat`). | A host folder as the card for retail titles: breaks protection checks and determinism. (Allowed later for homebrew.) |
 | D12 | The system image is imported once through the firmware assistant, identified by SHA-1, with a per-library hash list. Nothing from it enters the repository. | Shipping or downloading system files. |
@@ -51,8 +51,7 @@ Stated for the owner in one place (evidence in research 5.3 to 5.6).
 
 | Crate | Layer | Content |
 |---|---|---|
-| `top-arm` (exists) | chip | ARMv4T interpreter; gains the ARM920T variant, a coprocessor port and a software-interrupt hook |
-| `top-arm920t` (staging) | chip | CP15 register file, MMU table formats and walk, cache geometry, ARM9 cycle table |
+| `top-arm` | chip | ARMv4T interpreter with the ARM920T level, coprocessor and trap ports, CP15 register file, MMU table formats and walk, cache geometry |
 | `top-e32` | chip (format) | E32 image structures and parser, import and relocation tables, the ordinal tables as data |
 | `top-fat` | chip (format) | FAT volume over a block device |
 | `top-symbian` | family | the OS personality: objects, handles, scheduler, executive dispatch, loader policy, servers, override table |
