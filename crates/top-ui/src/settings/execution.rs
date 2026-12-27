@@ -24,6 +24,8 @@ pub struct ExecutionPage {
     pub game: Option<String>,
     pub choices: Vec<ExecutionProfile>,
     pub selected: ExecutionProfile,
+    /// Localized differences for this board, including a paired 32X CD.
+    pub fast_note: Option<String>,
     pub inherited: bool,
     pub locked: bool,
     pub running: bool,
@@ -81,6 +83,12 @@ impl ExecutionPage {
                 t!("execution-help")
             }));
         }
+        if (self.selected == ExecutionProfile::Fast
+            || self.choices.contains(&ExecutionProfile::Fast))
+            && let Some(note) = &self.fast_note
+        {
+            ui.label(text::help(note));
+        }
         let mut muted = self.muted;
         if ui
             .checkbox(
@@ -97,12 +105,24 @@ impl ExecutionPage {
     }
 }
 
-fn profile_label(profile: ExecutionProfile) -> String {
+/// The localized name shared by Settings, suggestions and launch errors.
+#[must_use]
+pub fn profile_label(profile: ExecutionProfile) -> String {
     match profile {
         ExecutionProfile::Exact => t!("execution-exact"),
         ExecutionProfile::Play => t!("execution-play"),
         ExecutionProfile::Fast => t!("execution-fast"),
     }
+}
+
+/// Keep unrecognized preferences visible so a player can identify the value.
+#[must_use]
+pub fn profile_key_label(key: &str) -> String {
+    use ExecutionProfile::{Exact, Fast, Play};
+    [Exact, Play, Fast]
+        .into_iter()
+        .find(|profile| profile.key() == key)
+        .map_or_else(|| key.to_owned(), profile_label)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -218,12 +238,25 @@ impl ProfileBanner {
 mod tests {
     use super::*;
     use crate::{UiBridge, UiEvent, UiInput, accesskit};
+    use accesskit::Role;
 
     fn frame(
         bridge: &mut UiBridge,
         banner: &ProfileBanner,
         click: Option<accesskit::NodeId>,
     ) -> (accesskit::TreeUpdate, Option<ProfileAction>) {
+        let mut action = None;
+        let tree = render(bridge, click, |ui| {
+            action = action.or(banner.show(ui));
+        });
+        (tree, action)
+    }
+
+    fn render(
+        bridge: &mut UiBridge,
+        click: Option<accesskit::NodeId>,
+        draw: impl FnMut(&mut Ui),
+    ) -> accesskit::TreeUpdate {
         let input = UiInput {
             size: [720, 480],
             scale: 1.,
@@ -238,14 +271,19 @@ mod tests {
                 data: None,
             })
         });
-        let mut action = None;
-        let mut output = bridge.run(input, event, |ui| {
-            action = action.or(banner.show(ui));
-        });
+        let mut output = bridge.run(input, event, draw);
         // This fixture reads the accessibility tree without a painter.
         output.textures.clear();
         assert!(output.text_input.is_none());
-        (output.accessibility.unwrap(), action)
+        output.accessibility.unwrap()
+    }
+
+    // A label's TextRun children may repeat its entire value. Count widgets.
+    fn count(tree: &accesskit::TreeUpdate, role: Role, text: &str) -> usize {
+        tree.nodes
+            .iter()
+            .filter(|(_, n)| n.role() == role && n.label().or(n.value()) == Some(text))
+            .count()
     }
 
     fn click(bridge: &mut UiBridge, banner: &ProfileBanner, label: &str) -> Option<ProfileAction> {
@@ -258,6 +296,92 @@ mod tests {
             .unwrap_or_else(|| panic!("missing button {label}"))
             .0;
         frame(bridge, banner, Some(id)).1
+    }
+
+    #[test]
+    fn localized_profiles_keep_their_keys_and_match_family_labels() {
+        use ExecutionProfile::{Exact, Fast, Play};
+        for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
+            let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+            let labels = top_i18n::with_locale(&locale, || {
+                assert_eq!(profile_key_label("future"), "future");
+                [(Exact, "exact"), (Play, "play"), (Fast, "fast")].map(|(profile, key)| {
+                    assert_eq!(profile.key(), key);
+                    let label = profile_label(profile);
+                    assert_eq!(profile_key_label(key), label);
+                    label
+                })
+            });
+            let [accurate, balanced, fastest] = &labels;
+            assert_ne!(balanced, fastest);
+            // These native schedules predate ADR-0076. Their internal Play
+            // variant implements the approximate Fast profile.
+            for prefix in [
+                "option-32xcd-profile",
+                "option-jag-execution-profile",
+                "option-tdo-execution",
+            ] {
+                assert_eq!(&locale.t(&format!("{prefix}-exact")), accurate, "{tag}");
+                assert_eq!(&locale.t(&format!("{prefix}-play")), fastest, "{tag}");
+            }
+            for id in [
+                "md-cartfx-requires-play",
+                "md-pro-requires-play",
+                "md-m92-requires-play",
+                "execution-strict-video-requires-exact",
+            ] {
+                assert!(locale.t(id).contains(fastest), "{tag}: {id}");
+            }
+            assert!(t!(locale => "jaguar-state-requires-play", slot = 1).contains(fastest));
+            if tag == "en-US" {
+                assert_eq!(labels, ["Accurate", "Balanced", "Fastest"]);
+            }
+        }
+    }
+
+    #[test]
+    fn fastest_disclosure_follows_the_board_choices_and_selection() {
+        use ExecutionProfile::{Exact, Fast};
+        let mut bridge = UiBridge::default();
+        bridge.set_locale(top_i18n::LocaleSnapshot::source());
+        let note = bridge.locale().t("execution-fast-note-x32cd");
+        let mut page = ExecutionPage {
+            page: System::S32x,
+            system: System::X32Cd,
+            game: Some("paired".into()),
+            choices: vec![Exact, Fast],
+            selected: Exact,
+            fast_note: Some(note.clone()),
+            inherited: true,
+            locked: false,
+            running: false,
+            muted: false,
+        };
+        let mut edits = Vec::new();
+        let tree = render(&mut bridge, None, |ui| page.show(ui, &mut edits));
+        assert_eq!(count(&tree, Role::Button, "Accurate"), 1);
+        assert_eq!(count(&tree, Role::Button, "Balanced"), 0);
+        assert_eq!(count(&tree, Role::Label, &note), 1);
+        let fast = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Fastest"))
+            .unwrap()
+            .0;
+        render(&mut bridge, Some(fast), |ui| page.show(ui, &mut edits));
+        assert_eq!(edits, [page.choose(Some(Fast), false)]);
+
+        page.selected = Fast;
+        page.inherited = false;
+        page.locked = true;
+        let tree = render(&mut bridge, None, |ui| page.show(ui, &mut edits));
+        assert_eq!(count(&tree, Role::Label, &note), 1);
+        page.choices = vec![Exact];
+        page.selected = Exact;
+        page.muted = true;
+        let tree = render(&mut bridge, None, |ui| page.show(ui, &mut edits));
+        assert_eq!(count(&tree, Role::Button, "Fastest"), 0);
+        assert_eq!(count(&tree, Role::Label, &note), 0);
     }
 
     #[test]
@@ -276,24 +400,25 @@ mod tests {
         for (button, action) in [
             ("Not now", ProfileAction::NotNow),
             ("Do not ask me again", ProfileAction::Mute),
-            ("Switch to Play", ProfileAction::SwitchLive),
+            ("Switch to Balanced", ProfileAction::SwitchLive),
         ] {
             assert_eq!(click(&mut bridge, &banner, button), Some(action));
         }
         banner.live = false;
         banner.id.1 += 1;
         banner.next = ExecutionProfile::Fast;
-        banner.differences = &["execution-play", "execution-exact"];
+        banner.saving = "execution-fast-saving";
+        banner.differences = &["execution-fast-note-tdo", "execution-exact"];
         frame(&mut bridge, &banner, None);
         let (tree, _) = frame(&mut bridge, &banner, None);
-        for difference in ["• Play", "• Exact"] {
-            assert!(
-                tree.nodes
-                    .iter()
-                    .any(|(_, n)| n.label().or(n.value()) == Some(difference))
-            );
+        for line in [
+            bridge.locale().t(banner.saving),
+            format!("• {}", bridge.locale().t(banner.differences[0])),
+            "• Accurate".to_owned(),
+        ] {
+            assert_eq!(count(&tree, Role::Label, &line), 1);
         }
-        assert_eq!(click(&mut bridge, &banner, "Switch to Fast"), None);
+        assert_eq!(click(&mut bridge, &banner, "Switch to Fastest"), None);
         assert_eq!(
             click(&mut bridge, &banner, "Apply on next launch"),
             Some(ProfileAction::NextLaunch)
@@ -302,5 +427,9 @@ mod tests {
             click(&mut bridge, &banner, "Save battery & restart now"),
             Some(ProfileAction::Restart)
         );
+        banner.differences = &["missing-execution-disclosure"];
+        let (tree, _) = frame(&mut bridge, &banner, None);
+        let saving = bridge.locale().t(banner.saving);
+        assert_eq!(count(&tree, Role::Label, &saving), 0);
     }
 }

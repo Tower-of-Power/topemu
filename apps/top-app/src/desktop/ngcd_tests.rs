@@ -305,6 +305,13 @@ fn ngcd_settings_and_firmware_refusal_render_offscreen() {
     render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
     let tree = render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
     render_ngcd_ui(&mut app, &mut time, sms_ui_click(&tree, "Neo Geo CD"), None);
+    let tree = render_ngcd_ui(&mut app, &mut time, Vec::new(), None);
+    render_ngcd_ui(
+        &mut app,
+        &mut time,
+        sms_ui_click(&tree, "Show advanced options"),
+        None,
+    );
     let tree = render_ngcd_ui(
         &mut app,
         &mut time,

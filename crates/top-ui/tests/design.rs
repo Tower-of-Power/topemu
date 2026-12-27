@@ -3121,16 +3121,11 @@ fn atari_2600_settings_page_lists_the_console_rows() {
     };
     draw(&mut gallery, vec![]);
     let state = draw(&mut gallery, vec![]);
-    // General is the first tab and holds the Atari 2600 console rows.
-    let page = state.find(Role::Tab, "General").map(|(id, _)| id);
-    let page = page.expect("the Atari 2600 General tab");
-    let click = UiEvent::Accessibility(ActionRequest {
-        action: Action::Click,
-        target_node: page,
-        target_tree: TreeId::ROOT,
-        data: None,
-    });
-    draw(&mut gallery, vec![click]);
+    state.node(Role::Tab, "General");
+    draw(
+        &mut gallery,
+        vec![state.click(Role::DisclosureTriangle, "Show advanced options")],
+    );
     let state = draw(&mut gallery, vec![]);
     for label in [
         "TV standard",
@@ -4334,6 +4329,11 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
             })
         };
         draw(&mut gallery, vec![]);
+        let state = draw(&mut gallery, vec![]);
+        draw(
+            &mut gallery,
+            vec![state.click(Role::DisclosureTriangle, "Show advanced options")],
+        );
         let state = draw(&mut gallery, vec![]);
         for label in [
             "HLE BIOS",

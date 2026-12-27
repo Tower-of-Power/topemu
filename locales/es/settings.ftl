@@ -193,7 +193,7 @@ settings-living-room-sounds-help = Tonos breves al moverse, seleccionar, volver 
 
 ## Per-system tabs (General, Video, Audio). Added in UX-A5.
 
-# Context: Settings, per-system tab: fold header over purist and developer options (console board, firmware, DAC profile, per-channel mutes). Closed in the Player view. Room: ~28 characters.
+# Context: Settings, per-system tab: fold header over purist and developer options (console board, firmware, DAC profile, per-channel mutes). Closed by default in both Player and Developer views. Room: ~28 characters.
 settings-show-advanced = Mostrar opciones avanzadas
 
 ## Option rows (UX-B3). Labels and choices live in options.ftl.

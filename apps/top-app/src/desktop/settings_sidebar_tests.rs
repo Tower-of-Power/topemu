@@ -2,7 +2,7 @@
 use super::*;
 use top_ui::{accesskit::Role, game_list::System};
 
-/// The system's category tabs sit below the emulator-wide pages.
+/// A system can have a category with the same label as a global page.
 pub(super) fn click_system_tab(
     tree: &top_ui::accesskit::TreeUpdate,
     name: &str,
@@ -16,13 +16,14 @@ fn click_page(frame: &UiFrame, name: &str) -> top_ui::UiEvent {
 
 fn click_tab(tree: &top_ui::accesskit::TreeUpdate, name: &str, system: bool) -> top_ui::UiEvent {
     use top_ui::accesskit::{Action, ActionRequest, TreeId};
+    let pages = page_list(tree);
     let (id, _) = tree
         .nodes
         .iter()
-        .filter(|(_, node)| node.role() == Role::Tab && node.label() == Some(name))
-        .min_by(|(_, a), (_, b)| {
-            let order = a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0);
-            if system { order.reverse() } else { order }
+        .find(|(id, node)| {
+            node.role() == Role::Tab
+                && node.label() == Some(name)
+                && pages.children().contains(id) != system
         })
         .unwrap();
     top_ui::UiEvent::Accessibility(ActionRequest {
@@ -33,27 +34,26 @@ fn click_tab(tree: &top_ui::accesskit::TreeUpdate, name: &str, system: bool) -> 
     })
 }
 
-/// Tab positions come from the rendered strip, including its scrollable end.
-fn sidebar_tabs(frame: &UiFrame) -> Vec<(&str, bool)> {
-    let mut tabs = frame
-        .accessibility
-        .as_ref()
-        .unwrap()
+fn page_list(tree: &top_ui::accesskit::TreeUpdate) -> &top_ui::accesskit::Node {
+    &tree
         .nodes
         .iter()
-        .filter_map(|(_, node)| {
-            if node.role() != Role::Tab {
-                return None;
-            }
-            let rect = node.bounds()?;
-            Some((rect.y0, rect.x0, node.label()?, node.is_selected()?))
+        .find(|(_, node)| node.role() == Role::TabList && node.label() == Some("Settings"))
+        .expect("settings pages")
+        .1
+}
+
+/// Read the accessible list in navigation order, including offscreen systems.
+fn sidebar_tabs(frame: &UiFrame) -> Vec<(&str, bool)> {
+    let tree = frame.accessibility.as_ref().unwrap();
+    page_list(tree)
+        .children()
+        .iter()
+        .map(|child| {
+            let (_, tab) = tree.nodes.iter().find(|(id, _)| id == child).unwrap();
+            assert_eq!(tab.role(), Role::Tab);
+            (tab.label().unwrap(), tab.is_selected().unwrap())
         })
-        .collect::<Vec<_>>();
-    tabs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let top = tabs.first().expect("settings tabs").0;
-    tabs.into_iter()
-        .filter(|(y, ..)| (y - top).abs() < 1.)
-        .map(|(_, _, name, selected)| (name, selected))
         .collect()
 }
 

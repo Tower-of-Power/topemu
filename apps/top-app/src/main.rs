@@ -351,7 +351,7 @@ fn run() -> io::Result<()> {
     match args.as_slice() {
         [option] if option == "--help" || option == "-h" => {
             println!("{USAGE_HELP}");
-            println!("{}", top_i18n::t!("jaguar-launch-usage"));
+            println!("{}", launch::jag::usage());
             println!("{}", top_i18n::t!("a8-headless-usage"));
             Ok(())
         }
@@ -462,7 +462,7 @@ fn run_other_mode(args: &[OsString]) -> io::Result<()> {
             headless_movie::run(Path::new(rom), rest)
         }
         [mode, flag] if mode == "--jaguar" && flag == "--help" => {
-            println!("{}", top_i18n::t!("jaguar-launch-usage"));
+            println!("{}", launch::jag::usage());
             Ok(())
         }
         [mode, rest @ ..] if mode == "--jaguar" => {

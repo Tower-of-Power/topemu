@@ -17,24 +17,24 @@ jaguar-need-development-boot = これは Jaguar のプログラムファイル�
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = 実行プロファイル
-    .help = プレイは高速で、普段のプレイに適しています。正確はハードウェアのタイミングを一つずつ再現するため大幅に遅くなりますが、タイミングデバッガーと整合性の認証に必要です。設定はゲームを開いたときに適用されます。
+    .help = 「最速」は処理時間を短縮します。「高精度」はハードウェアのタイミングを一つずつ再現するため大幅に遅くなりますが、タイミングデバッガーと整合性の認証に必要です。設定はゲームを開いたときに適用されます。
 # Context: Execution profile choice, also shown in the board's status detail.
-option-jag-execution-profile-exact = 正確
-# Context: Execution profile choice, also shown in the board's status detail.
-option-jag-execution-profile-play = プレイ
+option-jag-execution-profile-exact = 高精度
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-jag-execution-profile-play = 最速
 
-# Context: An integrity claim was attempted while running the プレイ profile.
-jaguar-claim-play = 整合性の認証には Jaguar の 正確 プロファイルが必要です。
+# Context: An integrity claim was attempted while running the Fastest profile.
+jaguar-claim-play = 整合性の認証には Jaguar の「高精度」プロファイルが必要です。
 # Context: A savestate needs a different execution profile. The slot is a number.
-jaguar-state-requires-exact = スロット { $slot } には Jaguar の 正確 プロファイルが必要です。正確 を選んでゲームを開き直してください。
-# Context: A savestate needs the Play schedule. The slot is a number.
-jaguar-state-requires-play = スロット { $slot } には Jaguar の プレイ プロファイルが必要です。プレイ を選んでゲームを開き直してください。
+jaguar-state-requires-exact = スロット { $slot } には Jaguar の「高精度」プロファイルが必要です。「高精度」を選んでゲームを開き直してください。
+# Context: A savestate needs the Fastest schedule. The slot is a number.
+jaguar-state-requires-play = スロット { $slot } には Jaguar の「最速」プロファイルが必要です。対応するバージョンで「最速」を選び、ゲームを開き直してください。
 
-# Context: A timing debugger command was refused in the Play profile.
-jaguar-debugger-requires-exact = Jaguar のプレイではタイミングをまとめて処理します。タイミング操作を使うには、正確を選んでゲームを開き直してください。
+# Context: A timing debugger command requires the reference model.
+jaguar-debugger-requires-exact = Jaguar のタイミングデバッガーを使うには、「高精度」を選び、ゲームを開き直してください。
 
-# Context: A savestate requires the older Play build that created it. The slot is a number.
-jaguar-state-requires-older-play = スロット { $slot } を開くには、保存時にプレイを使用した以前のバージョンが必要です。
+# Context: A savestate requires the older build that created it. The slot is a number.
+jaguar-state-requires-older-play = スロット { $slot } には、保存時に使用した旧バージョンの Jaguar が必要です。
 
 ## CD BIOS call trace
 

@@ -106,3 +106,14 @@ md-pro-sd-error = Could not set the virtual SD folder
 md-pro-state-mismatch = Slot { $slot } needs the same Mega EverDrive PRO virtual SD card. Restore the original folder contents, check the folder in Game settings and restart the game.
 # Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
 md-pro-slot-invalid = Invalid battery slot. Choose a slot from 1 to 9.
+
+# Context: Notice when opening the 32X CD debugger with a lighter profile.
+md-32xcd-debugger-profile = The 32X CD debugger requires Accurate. Choose Accurate in Game settings and reopen the disc.
+# Context: Detail explaining the 32X CD launch refusal.
+md-32xcd-strict-profile = Strict video requires the Accurate profile.
+# Context: Launch refusal detail for a CartFX-HUR board that needs the Fastest schedule.
+md-cartfx-requires-play = CartFX-HUR needs a build that supports the Fastest profile with Strict video off.
+# Context: Launch refusal for a Mega EverDrive PRO graphics accelerator.
+md-pro-requires-play = The PRO graphics accelerator needs a build that supports the Fastest profile with Strict video off.
+# Context: Launch refusal for the live Irem M92 board on 32X.
+md-m92-requires-play = Live Irem M92 needs a build that supports the 32X Fastest profile with Strict video off.

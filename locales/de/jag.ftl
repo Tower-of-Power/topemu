@@ -17,24 +17,24 @@ jaguar-need-development-boot = Das ist eine Programmdatei für den Jaguar, kein 
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Ausführungsprofil
-    .help = Spielen ist schneller und fürs Spielen gedacht. Exakt folgt dem Hardware-Timing Schritt für Schritt, ist deutlich langsamer und für Timing-Debugger und Integritätsnachweise erforderlich. Gilt beim Öffnen des Spiels.
+    .help = „Am schnellsten“ benötigt weniger Rechenzeit. Präzise folgt dem Hardware-Timing Schritt für Schritt, ist deutlich langsamer und für Timing-Debugger und Integritätsnachweise erforderlich. Gilt beim Öffnen des Spiels.
 # Context: Execution profile choice, also shown in the board's status detail.
-option-jag-execution-profile-exact = Exakt
-# Context: Execution profile choice, also shown in the board's status detail.
-option-jag-execution-profile-play = Spielen
+option-jag-execution-profile-exact = Präzise
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-jag-execution-profile-play = Am schnellsten
 
-# Context: An integrity claim was attempted while running the Spielen profile.
-jaguar-claim-play = Für Integritätsnachweise ist das Jaguar-Profil Exakt erforderlich.
+# Context: An integrity claim was attempted while running the Fastest profile.
+jaguar-claim-play = Für Integritätsnachweise ist das Jaguar-Profil Präzise erforderlich.
 # Context: A savestate needs a different execution profile. The slot is a number.
-jaguar-state-requires-exact = Speicherplatz { $slot } benötigt das Jaguar-Profil Exakt. Wähle Exakt und öffne das Spiel erneut.
-# Context: A savestate needs the Play schedule. The slot is a number.
-jaguar-state-requires-play = Speicherplatz { $slot } benötigt das Jaguar-Profil Spielen. Wähle Spielen und öffne das Spiel erneut.
+jaguar-state-requires-exact = Speicherplatz { $slot } benötigt das Jaguar-Profil Präzise. Wähle Präzise und öffne das Spiel erneut.
+# Context: A savestate needs the Fastest schedule. The slot is a number.
+jaguar-state-requires-play = Speicherplatz { $slot } benötigt das Jaguar-Profil „Am schnellsten“. Öffne das Spiel mit diesem Profil in einer kompatiblen Version.
 
-# Context: A timing debugger command was refused in the Play profile.
-jaguar-debugger-requires-exact = Jaguar bündelt das Timing im Profil Spielen. Wähle Exakt und öffne das Spiel erneut, um die Timing-Werkzeuge zu nutzen.
+# Context: A timing debugger command requires the reference model.
+jaguar-debugger-requires-exact = Wähle „Präzise“ und öffne das Spiel erneut, um den Timing-Debugger des Jaguar zu verwenden.
 
-# Context: A savestate requires the older Play build that created it. The slot is a number.
-jaguar-state-requires-older-play = Speicherplatz { $slot } braucht die frühere Jaguar-Version mit dem Profil Spielen.
+# Context: A savestate requires the older build that created it. The slot is a number.
+jaguar-state-requires-older-play = Speicherplatz { $slot } benötigt die frühere Jaguar-Version, die ihn erstellt hat.
 
 ## CD BIOS call trace
 

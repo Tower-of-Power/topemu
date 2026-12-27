@@ -39,14 +39,15 @@ option-md-tmss = Firmware TMSS
 
 # Context: Mega Drive Video tab, switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
 option-md-strict-video = Vídeo estricto
+    .help = Usa el renderizador más lento y preciso. En 32X y 32X CD, Vídeo estricto requiere el perfil Preciso.
 
-# Context: 32X CD General tab (advanced), the execution profile: Play (fast) or Exact (debugger). Room: ~24 characters.
+# Context: 32X CD General tab (advanced), the execution profile: Fastest or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = Perfil de ejecución
-    .help = Exacto activa el depurador. El cambio de perfil se aplica al volver a abrir el disco.
+    .help = Preciso activa el depurador. El cambio de perfil se aplica al volver a abrir el disco.
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-32xcd-profile-play = Más rápido
 # Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-play = Jugar
-# Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-exact = Exacto
+option-32xcd-profile-exact = Preciso
 
 # Context: General tab, run-ahead (a predicted picture that hides input lag). Room: ~24 characters.
 option-run-ahead = Run-ahead
@@ -1280,13 +1281,29 @@ option-jag-run-ahead-2 = 2 campos
 # Context: System settings, profile selector. Room: ~28 characters.
 execution-profile = Perfil de ejecución
 # Context: Reference model. Room: ~12 characters.
-execution-exact = Exacto
+execution-exact = Preciso
 # Context: Qualified lighter profile. Room: ~12 characters.
-execution-play = Juego
+execution-play = Equilibrado
 # Context: Lightest profile. Room: ~12 characters.
-execution-fast = Rápido
+execution-fast = Más rápido
 # Context: System settings, below the profile selector.
-execution-help = Exacto usa el modelo de referencia. Los perfiles más ligeros requieren menos tiempo de procesamiento. Los cambios se aplican al iniciar de nuevo.
+execution-help = Preciso usa el modelo de referencia. Los perfiles más ligeros pueden reducir la carga de la CPU. Los cambios se aplican al iniciar de nuevo.
+# Context: Slowdown banner, potential saving before listing the timing differences.
+execution-fast-saving = Puede reducir la carga de la CPU.
+# Context: Settings and slowdown banner, approximate timing on a 32X cartridge. Keep TAS/FRC.
+execution-fast-note-s32x = En 32X, el perfil Más rápido usa planificación cooperativa y aproxima el arbitraje de TAS/FRC y la temporización del relleno automático.
+# Context: Settings and slowdown banner, approximate timing on 32X CD. Keep TAS/FRC.
+execution-fast-note-x32cd = En 32X CD, el perfil Más rápido usa planificación cooperativa y aproxima el arbitraje de TAS/FRC y la temporización del relleno automático.
+# Context: Settings and slowdown banner, approximate 3DO device and CEL rendering timing.
+execution-fast-note-tdo = En 3DO, Más rápido alterna los dispositivos cada 64 ciclos y promedia las esperas de CEL. La imagen puede adelantarse o retrasarse un campo.
+# Context: Settings and slowdown banner, approximate Jaguar and Jaguar CD bus and blitter timing.
+execution-fast-note-jag = En Jaguar y Jaguar CD, el perfil Más rápido aproxima la contención del bus en turnos de 64 ciclos y ejecuta el blitter en la misma rutina, lo que puede alterar el momento en que termina.
+# Context: 32X cartridge or 32X CD launch refused because Strict video needs the reference model.
+execution-strict-video-requires-exact = En 32X y 32X CD, Vídeo estricto requiere el perfil Preciso. Desactiva Vídeo estricto para usar el perfil Más rápido.
+# Context: Debugger refusal when the current profile cannot expose precise timing.
+execution-debugger-requires-exact = El depurador requiere el perfil Preciso. Elige Preciso en los ajustes del juego y vuelve a abrirlo.
+# Context: Integrity claim refused because the current session does not run the reference model.
+execution-claim-requires-exact = Las acreditaciones de integridad requieren que el juego se ejecute con el perfil Preciso.
 # Context: Disabled selector or stale request during a locked session.
 execution-locked = Antes de cambiar de perfil, sal del modo Hardcore, detén la grabación o reproducción y termina la partida en red.
 # Context: Warning before a cold restart. Only durable in-game saves survive.
@@ -1298,9 +1315,9 @@ execution-next = Aplicar en el próximo inicio
 # Context: System-wide checkbox. $system is the console name.
 execution-mute = No sugerir perfiles más ligeros para { $system }
 # Context: Explicit launch refusal. $profile is the requested profile.
-execution-unavailable = El perfil «{ $profile }» no está disponible para este hardware en esta versión. Elige Exacto o usa una versión compatible.
-# Context: Config warning. $profile is the stored value and $key is the setting key.
-execution-fallback = El perfil «{ $profile }» guardado para { $key } no está disponible. Se conserva la preferencia y se usará Exacto.
+execution-unavailable = El perfil «{ $profile }» no está disponible para este hardware en esta versión. Elige Preciso o usa una versión compatible.
+# Context: Config warning. $profile is the localized profile name or an unknown stored value and $key is the setting key.
+execution-fallback = El perfil «{ $profile }» guardado para { $key } no está disponible. Se conserva la preferencia y se usará Preciso.
 # Context: Banner during play after sustained slowdown or audio underruns.
 execution-slowdown = El juego no mantiene la velocidad normal.
 # Context: Button proposing the next lighter profile. $profile is its localized name.

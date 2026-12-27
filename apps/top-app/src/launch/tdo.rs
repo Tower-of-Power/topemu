@@ -135,11 +135,11 @@ fn execution(config: &Config, game: &str) -> TdoExecutionProfile {
     }
 }
 
-fn execution_label(execution: TdoExecutionProfile) -> String {
-    match execution {
-        TdoExecutionProfile::Exact => t!("option-tdo-execution-exact"),
-        TdoExecutionProfile::Play => t!("option-tdo-execution-play"),
-    }
+fn execution_label(config: &Config, execution: TdoExecutionProfile) -> String {
+    super::launch_locale(config).t(match execution {
+        TdoExecutionProfile::Exact => "option-tdo-execution-exact",
+        TdoExecutionProfile::Play => "option-tdo-execution-play",
+    })
 }
 
 fn slot_profile(execution: TdoExecutionProfile) -> Option<&'static str> {
@@ -830,7 +830,7 @@ pub(crate) fn stage(
     let (machine, firmware, model) =
         self::machine(config, folder, &key).map_err(|problem| refuse(*problem))?;
     let mut titles = Vec::new();
-    let model = format!("{model} · {}", execution_label(machine.execution));
+    let model = format!("{model} · {}", execution_label(config, machine.execution));
     let mut detail = format!("{NAME} · {model}");
     let disc = if let Some(choice) = mounted {
         titles.push(source.title());
@@ -926,6 +926,22 @@ mod tests {
         assert_eq!(
             state_key("tdo-disc-x", &machine, [0x11; 32], Some([0x22; 32])),
             "tdo-3e227932d432033fc7ef1d9f2c202c0f2e97247abf62117fff236c8ec7a7acf2"
+        );
+    }
+
+    #[test]
+    fn tdo_profile_status_uses_the_configured_language() {
+        let config = Config {
+            language: "es".into(),
+            ..Config::default()
+        };
+        assert_eq!(
+            execution_label(&config, TdoExecutionProfile::Exact),
+            "Preciso"
+        );
+        assert_eq!(
+            execution_label(&config, TdoExecutionProfile::Play),
+            "Más rápido"
         );
     }
 

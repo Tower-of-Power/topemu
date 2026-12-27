@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0076 — Execution profiles and when to suggest a lighter one
 
-- Status: Accepted
+- Status: Accepted (see the [2026-12-27 amendment](#amendment-2026-12-27))
 - Date: 2026-12-26
 - Deciders: the owner, with acceptance delegated to the architecture guardian
 - Inputs: [Vision](../VISION.md), [Fast paths](../process/FAST-PATHS.md),
@@ -14,6 +14,32 @@
   (Opt-in Play execution profile), and
   [ADR-0059 §9](0059-nintendo-64-family.md#9-play-profile)
   (profile names, defaults and claim eligibility as set out below).
+
+## Amendment 2026-12-27
+
+The owner chose these English labels for Settings, suggestions and messages.
+The names in the decision below remain the variants of both `ExecutionProfile`
+and `DeclaredProfile`.
+
+| Player label | Variant | Config and CLI key |
+| --- | --- | --- |
+| Accurate | `Exact` | `exact` |
+| Balanced | `Play` | `play` |
+| Fastest | `Fast` | `fast` |
+
+Translate only the labels in `locales/<lang>/options.ftl`. The mapping in
+`crates/top-ui/src/settings/execution.rs` preserves configuration, CLI and
+wire keys, identity tags and saved states (§§2–3).
+
+The older 32X CD, 3DO and Jaguar board enums call their approximate
+schedule `Play`. Display that schedule as Fastest, including in slot and
+board requirements. This leaves the generic preference `play` mapped to
+Balanced and subject to the qualification and fallback rules in §§2 and 6.
+
+The owner also approved publishing Fast independently of Play. The dated
+notes in §§1 and 4–7 supersede the original prefix rule, its example and
+the corresponding admission, suggestion and test requirements. The proof
+required for Play and the default of Exact are unchanged.
 
 ## Context
 
@@ -41,6 +67,18 @@ Each family declares the supported profiles on its `SYSTEM` row in
 `pub execution_profiles: &'static [DeclaredProfile]`. Its `BASE` supplies
 `&[Exact]`. A further system in `listed/` declares its own slice by the
 same rule. This lets `sega.32x` and `sega.32xcd` qualify independently.
+
+**Amendment 2026-12-27.** Declare an ordered, nonempty subset beginning
+with Exact. The four valid lists are `[Exact]`, `[Exact, Play]`,
+`[Exact, Fast]` and `[Exact, Play, Fast]`. Qualify each choice separately.
+32X, 32X CD, 3DO, Jaguar and Jaguar CD may publish `[Exact, Fast]` for their
+documented Approximate paths. This grants no qualification for Play.
+Hardware restrictions can narrow the choices. Settings and suggestions
+use the same resolved list, with no second availability table in the desktop.
+
+<details>
+<summary>Original prefix rule, superseded 2026-12-27</summary>
+
 Only these three lists are valid.
 
 | System | Declared choices | Settings |
@@ -54,6 +92,8 @@ The targets for the third row include 32X, 32X CD, Saturn, Nintendo 64,
 qualified prefix. For a family with several boards, the runtime can shorten
 that prefix for the selected hardware. Settings and suggestions read the
 same result. No second list of families in the desktop.
+
+</details>
 
 `top-families` stays data-only with no workspace dependency.
 `top-host-api` defines the session's `ExecutionProfile` and identity
@@ -130,6 +170,12 @@ implements the operation. Stricter family and service rules still apply.
 | Ranked netplay | Eligible | Refuse | Refuse |
 | Verified movie replay | Eligible | Refuse | Refuse |
 
+**Amendment 2026-12-27.** On 32X, 32X CD, 3DO, Jaguar and Jaguar CD,
+require a live Exact session for Hardcore, Ranked, Verify, Movie (record
+and playback), Netplay (including private games) and Debugger. These
+restrictions take precedence over the general table and unchecked viewing
+exception. A matching identity alone cannot admit Fast to these operations.
+
 Check File, Slot and Positional restores before mutation. Keep incompatible
 slots apart. Exchange identity and initial durable and state hashes before
 peer input or rollback. Reject missing or mismatched evidence and name
@@ -158,6 +204,18 @@ can end a claim or change the machine under a peer or recorder.
 
 ### 5. Cartridge 32X example
 
+**Amendment 2026-12-27.** The cooperative board in the original example
+below belongs in Fast while it approximates TAS/FRC arbitration and
+autofill timing. Apply the same rule to the cooperative 32X CD board.
+Strict video requires Exact on both systems. Settings and the slowdown
+banner must disclose each system's documented differences before a switch.
+For 3DO these include 64-tick device turns and averaged CEL wait slots.
+For Jaguar and Jaguar CD they include bus contention approximated in
+64-clock turns and inline blitter timing.
+
+<details>
+<summary>Original example, classification superseded 2026-12-27</summary>
+
 | Choice | Board and paths |
 | --- | --- |
 | Exact | The serial two-island driver in `crates/top-core/src/x32/driver.rs`. The Mega Drive and SH pair meet at the model's bus edges. |
@@ -168,6 +226,11 @@ Serial to cooperative requires a cold start. Changing the execution policy
 cannot convert a live board. A Proved decoder on that same cooperative
 board can switch at a cut. Wired SCI and strict hardware retain their
 serial requirements. The example makes no timing decision for 32X CD.
+
+</details>
+
+Changing between serial and cooperative boards still requires a cold start.
+Wired SCI and strict hardware still require the serial board.
 
 ### 6. Start in Exact and offer one step
 
@@ -181,6 +244,10 @@ Exact. Use the permanent system key for new options. Retain the existing
 family audit qualifies the same behaviour for Play, treat a legacy Play
 value as unsupported. Preserve unsupported stored values, warn and use
 Exact. Refuse an unsupported explicit launch request.
+
+**Amendment 2026-12-27.** On `[Exact, Fast]`, keep a stored
+`jag_execution_profile = play` or `tdo_execution = play` intact, warn the
+player and run Exact. Never migrate that preference silently to Fast.
 
 Only the interactive desktop samples speed. Use the host clock, field
 cadence and audio underrun counter in `crates/top-runtime/src/driver.rs`
@@ -198,9 +265,12 @@ counter, prompt or decision enters `top-core`, a state or the input log.
    (exclude intentional pacing waits), or active audio records at least
    one new underrun. A good window breaks the streak. Count deltas only,
    resetting the baseline on device changes. These are host tuning values.
-3. Offer only the immediate successor, Exact → Play or Play → Fast. A
-   non-modal banner explains the slowdown, the proposed saving and every
-   stated Fast approximation when applicable. Never pause, steal focus or
+3. Offer only the immediate successor in the resolved list. **Amendment
+   2026-12-27.** The original transitions Exact → Play and Play → Fast
+   still apply when adjacent. For `[Exact, Fast]` the immediate successor
+   is Fast. Never skip an available Play. A non-modal banner explains
+   the slowdown, the proposed saving and every stated Fast approximation
+   when applicable. Never pause, steal focus or
    change a setting on timeout. Recheck session, eligibility and identity
    at dispatch. Dismiss stale offers.
 
@@ -225,10 +295,13 @@ The banner has three actions.
 Land each step separately. This record changes no executable behaviour.
 
 1. **Declarations and identity.** Add the host API, declaration slices,
-   runtime mapping and session gate. Reject empty, reordered, duplicate or
-   gapped lists. Exercise every cell of §4, including a changed data digest
-   under an unchanged label and Verify on Exact and Play seats with the
-   same `exact` law. Prove refusal leaves the session untouched.
+   runtime mapping and session gate. **Amendment 2026-12-27.** Replace the
+   original rejection of gapped lists with acceptance of exactly the four
+   lists in §1. Reject missing Exact, duplicates and reordering. Exercise
+   every cell and the five systems' stricter rules in §4, including a
+   changed data digest under an unchanged label and Verify on Exact and
+   Play seats with the same `exact` law. Prove refusal leaves the session
+   untouched.
 2. **Config and Settings.** Test fresh and legacy files, game overrides,
    hidden single choices, separate 32X and 32X CD mutes, restart failure
    and next-launch selection. Audit old Play implementations before exposing
@@ -236,6 +309,8 @@ Land each step separately. This record changes no executable behaviour.
 3. **Detector and banner.** Inject host time, field costs and underruns.
    Test the threshold, an isolated stall, interrupted streaks, every
    exclusion, both mute lifetimes and a stale click after entry to Hardcore.
+   Test the direct Exact → Fast offer, every disclosure in Settings and
+   the banner, and suppression of the offer when an explanation is missing.
    Changing host timings alone must leave guest digests unchanged.
 4. **First Fast implementation.** Publish the guard, fallback, measured
    gain and differences. Test both sides of each guard against the model.

@@ -1005,6 +1005,17 @@ impl Problem {
         self.seat = Some(seat);
     }
 
+    pub(crate) fn execution_strict_video() -> Self {
+        LaunchMessage::new("execution-strict-video-requires-exact")
+            .problem(SOURCE.with(|source| source.t("md-32xcd-strict-profile")))
+    }
+
+    /// Keep diagnostic detail stable while the dialog follows language changes.
+    pub(crate) fn requires_fast(id: &'static str) -> Self {
+        LaunchMessage::new(id)
+            .problem("This board cannot run with Accurate. It needs Fastest with Strict video off.")
+    }
+
     pub(crate) fn x32cd_firmware(error: top_runtime::firmware::S32xCdFirmwareError) -> Self {
         use top_runtime::firmware::S32xCdFirmwareError as Error;
         use top_runtime::mdcd::cd_region_label;
@@ -1637,10 +1648,12 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
             top_session::ProLoadError::UnsupportedFpga(_) => "Use a standard SSF configuration.",
             top_session::ProLoadError::RendererPlayOnly
             | top_session::ProLoadError::LiveM92PlayOnly => {
-                return Problem::new(
-                    pro.to_string(),
-                    top_i18n::t!("execution-unavailable", profile = "Play"),
-                );
+                let id = if *pro == top_session::ProLoadError::LiveM92PlayOnly {
+                    "md-m92-requires-play"
+                } else {
+                    "md-pro-requires-play"
+                };
+                return Problem::requires_fast(id);
             }
             top_session::ProLoadError::ProgramTooLarge => {
                 "Select a cartridge image of 16 MiB or less."
@@ -1860,11 +1873,29 @@ pub(crate) mod tests {
     use top_session::StateError;
 
     #[test]
+    fn x32cd_profile_refusals_follow_the_dialog_language_and_keep_english_details() {
+        let german = LocaleSnapshot::for_tag("de");
+        let strict = Problem::execution_strict_video();
+        assert!(strict.detail.contains("Accurate"));
+        assert!(strict.message_in(&german).contains("Präzise"));
+        for id in ["md-m92-requires-play", "md-pro-requires-play"] {
+            let problem = Problem::requires_fast(id);
+            assert!(problem.detail.contains("Accurate"));
+            let translated = problem.message_in(&german);
+            assert!(translated.contains("Version"));
+            assert!(translated.contains("Am schnellsten"));
+            assert!(problem.summary.contains("build"));
+        }
+    }
+
+    #[test]
     fn m92_play_only_refusal_explains_unavailable_profile() {
         let error = io::Error::other(top_session::ProLoadError::LiveM92PlayOnly);
         let problem = from_start(&error, Path::new(""));
-        assert!(problem.summary.contains("Play profile"));
-        assert!(problem.detail.contains("Exact"));
+        assert!(problem.summary.contains("Fastest profile"));
+        assert!(problem.detail.contains("Accurate"));
+        let portuguese = LocaleSnapshot::for_tag("pt-BR");
+        assert!(problem.message_in(&portuguese).contains("Mais rápido"));
     }
 
     #[cfg(any(unix, windows))]

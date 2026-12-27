@@ -25,6 +25,12 @@ fn interactive_watch_excludes_missing_choices_focus_visibility_debugger_locks_an
     barrier(&mut app);
     assert!(eligible(&app));
     assert!(app.watch_with_choices(true, true, &[Exact]).is_none());
+    assert_eq!(
+        app.watch_with_choices(true, true, &[Exact, Fast])
+            .unwrap()
+            .next,
+        Fast
+    );
     assert!(
         app.watch_with_choices(false, true, &[Exact, Play])
             .is_none()

@@ -20,11 +20,16 @@ option-tdo-interlace-single = Single field
 
 # Context: 3DO General tab (advanced), the execution profile. Room: ~24 characters.
 option-tdo-execution = Execution profile
-    .help = Play is faster and is the right choice for playing, but a picture can appear one field early or late. Exact follows the hardware timing step by step: it is much slower, and the debugger and integrity claims need it. Each profile has its own save slots. Applies when the game is opened.
+    .help = Fastest uses less processing time, but a picture can appear one field early or late. Accurate follows the hardware timing step by step. It is slower and is required for debugging and integrity claims. Each profile has its own save slots. Applies when the game is opened.
 # Context: Execution profile choice, also shown in the board's status detail.
-option-tdo-execution-exact = Exact
-# Context: Execution profile choice, also shown in the board's status detail.
-option-tdo-execution-play = Play
+option-tdo-execution-exact = Accurate
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-tdo-execution-play = Fastest
+
+# Context: The 3DO debugger needs the reference timing model.
+tdo-debugger-requires-exact = The 3DO debugger requires Accurate. Choose Accurate in Game settings and reopen the game.
+# Context: An integrity claim is unavailable with batched 3DO device timing.
+tdo-claim-requires-exact = 3DO integrity claims require Accurate because the current profile processes device events in batches.
 
 # Context: 3DO Video tab, higher-internal-resolution CEL edge rendering. Room: ~24 characters.
 option-tdo-cel-resolution = CEL internal resolution

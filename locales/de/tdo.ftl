@@ -23,11 +23,16 @@ option-tdo-interlace-single = Einzelnes Halbbild
 
 # Context: 3DO General tab (advanced), the execution profile. Room: ~24 characters.
 option-tdo-execution = Ausführungsprofil
-    .help = Spielen ist schneller und fürs Spielen gedacht, aber ein Bild kann ein Halbbild früher oder später erscheinen. Exakt folgt dem Hardware-Timing Schritt für Schritt, ist deutlich langsamer und für den Debugger und Integritätsnachweise erforderlich. Jedes Profil hat eigene Zustands-Slots. Gilt beim Öffnen des Spiels.
+    .help = „Am schnellsten“ benötigt weniger Rechenzeit, aber ein Bild kann ein Halbbild früher oder später erscheinen. Präzise folgt dem Hardware-Timing Schritt für Schritt, ist deutlich langsamer und für den Debugger und Integritätsnachweise erforderlich. Jedes Profil hat eigene Zustands-Slots. Gilt beim Öffnen des Spiels.
 # Context: Execution profile choice, also shown in the board's status detail.
-option-tdo-execution-exact = Exakt
-# Context: Execution profile choice, also shown in the board's status detail.
-option-tdo-execution-play = Spielen
+option-tdo-execution-exact = Präzise
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-tdo-execution-play = Am schnellsten
+
+# Context: The 3DO debugger needs the reference timing model.
+tdo-debugger-requires-exact = Der 3DO-Debugger erfordert „Präzise“. Wähle „Präzise“ in den Spieleinstellungen und öffne das Spiel erneut.
+# Context: An integrity claim is unavailable with batched 3DO device timing.
+tdo-claim-requires-exact = Integritätsnachweise auf dem 3DO erfordern „Präzise“, da das aktuelle Profil Geräteereignisse gebündelt verarbeitet.
 
 # Context: 3DO Video tab, higher-internal-resolution CEL edge rendering. Room: ~24 characters.
 option-tdo-cel-resolution = Interne CEL-Auflösung

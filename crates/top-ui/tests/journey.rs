@@ -1678,13 +1678,13 @@ mod settings {
             game.node(Role::Tab, "Mega Drive").1.is_selected(),
             Some(true)
         );
-        // The system also has an Audio category below the main tab strip.
+        // Choose the global page even though the game also has an Audio category.
+        let pages = game.node(Role::TabList, "Settings").1;
         let (id, _) = game
             .tree
             .nodes
             .iter()
-            .filter(|(_, node)| node.role() == Role::Tab && node.label() == Some("Audio"))
-            .min_by(|(_, a), (_, b)| a.bounds().unwrap().y0.total_cmp(&b.bounds().unwrap().y0))
+            .find(|(id, node)| pages.children().contains(id) && node.label() == Some("Audio"))
             .unwrap();
         s.frame([UiEvent::Accessibility(ActionRequest {
             action: Action::Click,
@@ -1777,8 +1777,8 @@ mod settings {
             assert_eq!(
                 [opened_hash.as_str(), selected.hash.as_str()],
                 [
-                    "d700e15fca73d64e8f78dbd5f99f5258ac2b2a7e1bedf1caf6b26ef9ef01362d",
-                    "c67d866aa552f97ec087d98fe527201cef512247536f5cdbbb82571e18db4a81",
+                    "606f0042c510a7a2c2c54547686850493e260be296d26d6ae5ffd569e42167c9",
+                    "a05336fc294dfa034050ce46245ac934785c244020457ae3ddc43c873a6d013b",
                 ],
                 "settings before and after the edit"
             );
@@ -1826,7 +1826,7 @@ mod settings {
         let options = s.schema.options.clone();
         for tab in top_ui::settings::SettingsTab::ALL {
             page = s.click(&page, Role::Tab, tab.label());
-            // The Player view folds purist and developer options (UX-A5).
+            // Both views fold purist and developer options (UX-A5).
             if let Some((id, _)) = page.find(Role::DisclosureTriangle, "Show advanced options") {
                 s.frame([UiEvent::Accessibility(ActionRequest {
                     action: Action::Click,
@@ -1939,11 +1939,9 @@ mod settings {
         );
     }
 
-    /// UX-A5: purist and developer options sit under "Show advanced
-    /// options" in their tab, folded in the Player view and open in the
-    /// Developer view; both views reach every option.
+    /// UX-A5 keeps secondary options accessible on demand in both views.
     #[test]
-    fn settings_advanced_options_fold_by_audience() {
+    fn settings_secondary_folds_start_closed_in_both_views() {
         use top_ui::shell::Audience;
         for audience in Audience::ALL {
             let mut s = SettingsScript::new();
@@ -1965,20 +1963,16 @@ mod settings {
                         .is_some(),
                     "{audience:?}: no fold beside {everyday}"
                 );
-                assert_eq!(
-                    state.shows(advanced),
-                    audience.is_developer(),
-                    "{audience:?}: {advanced}"
-                );
+                assert!(!state.shows(advanced), "{audience:?}: {advanced}");
             }
-            // The fold opens on demand, so the Player view still reaches
-            // every option.
-            if !audience.is_developer() {
-                let general = s.click(&audio, Role::Tab, "General");
-                let opened = s.click(&general, Role::DisclosureTriangle, "Show advanced options");
-                assert!(opened.shows("Console board"));
-                assert!(opened.shows("TMSS firmware"));
-            }
+            let general = s.click(&audio, Role::Tab, "General");
+            assert!(!general.shows("Hack choice"));
+            let opened = s.click(&general, Role::DisclosureTriangle, "Show advanced options");
+            assert!(opened.shows("Console board"));
+            assert!(opened.shows("TMSS firmware"));
+            assert!(!opened.shows("Hack choice"));
+            let hacks = s.click(&opened, Role::DisclosureTriangle, "Accuracy workarounds");
+            assert!(hacks.shows("Hack choice"));
         }
     }
 
@@ -2042,7 +2036,7 @@ mod settings {
         let hacks = s.picture();
         hacks.image(
             "hacks",
-            "8feb4566efe6d0220557e4309a216204f1eae963f01b7b62c7f93401284da482",
+            "fc5a3bebdcd0a3e3c5529991ee5d288b51aec6b9f256916771f43d23998e4d7a",
         );
         assert!(hacks.shows(
             "Integrity mode is on, so settings that change how the machine is emulated are locked."
@@ -2130,6 +2124,100 @@ mod settings {
                 apply: ApplySetting::Stored,
             }]
         );
+    }
+
+    #[test]
+    fn settings_vertical_lists_move_focus_and_selection_independently() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let focused = |state: &State, name: &str| {
+            let (id, tab) = state.node(Role::Tab, name);
+            assert_eq!(state.tree.focus, id, "{name}");
+            assert_eq!(tab.is_selected(), Some(true));
+        };
+        focused(&library, "Library");
+        s.frame(key(Key::ArrowDown, Modifiers::NONE));
+        let system = s.frame([]);
+        focused(&system, "Mega Drive");
+        for (list, first, second) in [
+            ("Settings", "Library", "Mega Drive"),
+            ("Mega Drive settings", "General", "Controls"),
+        ] {
+            let tabs = system.node(Role::TabList, list).1;
+            assert_eq!(
+                tabs.orientation(),
+                Some(egui::accesskit::Orientation::Vertical)
+            );
+            let bounds = |name| {
+                let (id, tab) = system.node(Role::Tab, name);
+                assert!(tabs.children().contains(&id));
+                tab.bounds().unwrap()
+            };
+            let (a, b) = (bounds(first), bounds(second));
+            assert!(a.y1 <= b.y0 && (a.x0 - b.x0).abs() < 1.);
+            assert!(b.x1 <= system.node(Role::ComboBox, "Region").1.bounds().unwrap().x0);
+        }
+        s.frame(key(Key::Tab, Modifiers::NONE));
+        focused(&s.frame([]), "General");
+        for (direction, name) in [
+            (Key::ArrowDown, "Controls"),
+            (Key::End, "Audio"),
+            (Key::ArrowUp, "Video"),
+            (Key::Home, "General"),
+        ] {
+            s.frame(key(direction, Modifiers::NONE));
+            let state = s.frame([]);
+            focused(&state, name);
+            assert_eq!(
+                state.node(Role::Tab, "Mega Drive").1.is_selected(),
+                Some(true)
+            );
+        }
+        s.frame(key(Key::Tab, Modifiers::SHIFT));
+        focused(&s.frame([]), "Mega Drive");
+        s.frame(key(Key::ArrowUp, Modifiers::NONE));
+        focused(&s.frame([]), "Library");
+    }
+
+    #[test]
+    fn settings_tab_click_accepts_the_very_next_arrow_key() {
+        let mut s = SettingsScript::new();
+        s.library = Some(folders());
+        let base = s.frame([]);
+        let library = s.click(&base, Role::Button, "Global settings");
+        let system = s.frame([library.action(Role::Tab, "Mega Drive", Action::Click)]);
+        assert_eq!(
+            system.node(Role::Tab, "Mega Drive").1.is_selected(),
+            Some(true)
+        );
+        s.frame(key(Key::ArrowUp, Modifiers::NONE));
+        let library = s.frame([]);
+        assert_eq!(library.tree.focus, library.node(Role::Tab, "Library").0);
+
+        let general = s.click(&library, Role::Tab, "Mega Drive");
+        let video = s.click(&general, Role::Tab, "Video");
+        // The clicked tab comes before the original selection this time.
+        let general = s.frame([video.action(Role::Tab, "General", Action::Click)]);
+        assert_eq!(
+            general.node(Role::Tab, "Video").1.is_selected(),
+            Some(false)
+        );
+        s.frame(key(Key::ArrowDown, Modifiers::NONE));
+        let controls = s.frame([]);
+        assert_eq!(controls.tree.focus, controls.node(Role::Tab, "Controls").0);
+        assert!(controls.shows("Controller 1"));
+        // A click takes precedence over a simultaneous keyboard move.
+        let click = controls.action(Role::Tab, "General", Action::Click);
+        s.frame(
+            key(Key::ArrowDown, Modifiers::NONE)
+                .into_iter()
+                .chain([click]),
+        );
+        let general = s.frame([]);
+        assert_eq!(general.tree.focus, general.node(Role::Tab, "General").0);
+        assert!(general.shows("Region"));
     }
 
     #[test]
@@ -2236,7 +2324,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game list page",
-            "df7e03a5926fb1be2cccb8eccd48c8b8cc4c8b5c237d72939b3882aa4b4b82c2",
+            "9f238e803d5e6e2b6556b1d0dad6227b2b9d7cfabda482c0446b7570824bc9a8",
         );
         let page = s.click(&page, Role::CheckBox, "Online game database");
         let page = s.click(&page, Role::CheckBox, "Use database names");
@@ -2376,7 +2464,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "cartridge page",
-            "3495a570c3d4dfabc706921f84f19850718a16ff89e28b61bd19267c4c013dd2",
+            "22e3c09f09ba2aa12c2e9bf4c45b21fdf3d2c11080138642f7dbcd810de66324",
         );
         let chosen = s.select(
             &page,
@@ -2883,7 +2971,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "controls page",
-            "30074b16fe66a65a68c7b0255f109b167f8fd4e7e185825800662c21f042f968",
+            "654e2987ea13d8b2d822506c25fc64ff0f53ec9940cc9dfd170d4dc04c8f17fe",
         );
         let waiting = s.click(&page, Role::Button, "Start on port 1");
         assert_eq!(
@@ -3060,7 +3148,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game controls page",
-            "dcaf55268f8c2641795292045ba743df80e52690a655932501cdb5086d5bfa8d",
+            "964e7e030b81cdfc957d1218d1317df5e2819f99b19e530956ec1df41eb7c239",
         );
         let page = s.click(&page, Role::Button, "Use global for Start on port 1");
         s.click(&page, Role::Button, "Reset this game to global");

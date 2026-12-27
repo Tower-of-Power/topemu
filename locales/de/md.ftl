@@ -106,3 +106,14 @@ md-pro-sd-error = SD-Ordner konnte nicht festgelegt werden
 md-pro-state-mismatch = Platz { $slot } benötigt dieselbe virtuelle SD-Karte für Mega EverDrive PRO. Stelle den ursprünglichen Ordnerinhalt wieder her, prüfe den Ordner in den Spieleinstellungen und starte das Spiel neu.
 # Context: An invalid battery slot in the game settings file. Also shown in the slot menu.
 md-pro-slot-invalid = Ungültiger Batterieplatz. Wähle Platz 1 bis 9.
+
+# Context: Notice when opening the 32X CD debugger with a lighter profile.
+md-32xcd-debugger-profile = Der Debugger für 32X CD erfordert das Profil „Präzise“. Wähle „Präzise“ in den Spieleinstellungen und öffne die Disc erneut.
+# Context: Detail explaining the 32X CD launch refusal.
+md-32xcd-strict-profile = „Strenges Video“ erfordert das Profil „Präzise“.
+# Context: Launch refusal detail for a CartFX-HUR board that needs the Fastest schedule.
+md-cartfx-requires-play = CartFX-HUR braucht eine Version mit dem Profil „Am schnellsten“. „Strenges Video“ muss ausgeschaltet sein.
+# Context: Launch refusal for a Mega EverDrive PRO graphics accelerator.
+md-pro-requires-play = Der PRO-Grafikbeschleuniger braucht eine Version mit dem Profil „Am schnellsten“. „Strenges Video“ muss ausgeschaltet sein.
+# Context: Launch refusal for the live Irem M92 board on 32X.
+md-m92-requires-play = Irem M92 in Echtzeit braucht eine Version mit dem 32X-Profil „Am schnellsten“. „Strenges Video“ muss ausgeschaltet sein.

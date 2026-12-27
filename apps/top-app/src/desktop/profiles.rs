@@ -12,7 +12,7 @@ use top_runtime::{
 };
 use top_ui::{
     game_list::System,
-    settings::{ExecutionEdit, ExecutionPage},
+    settings::{ExecutionEdit, ExecutionPage, profile_key_label, profile_label},
 };
 
 use super::{
@@ -29,7 +29,7 @@ pub(super) fn warnings(file: &ConfigFile) -> Vec<String> {
                     t!(
                         "execution-fallback",
                         key = key.clone(),
-                        profile = value.clone()
+                        profile = profile_key_label(value)
                     )
                 }
                 _ => warning.to_string(),
@@ -43,6 +43,18 @@ pub(super) struct Selection {
     game: String,
     pub(super) choice: ExecutionProfile,
     pub(super) expected: Option<top_host_api::ExecutionReport>,
+}
+
+// Only the wording depends on the system here. The runtime supplies the
+// choices, including hardware restrictions and per-game limits.
+fn fast_note(system: System) -> Option<&'static str> {
+    match system {
+        System::S32x => Some("execution-fast-note-s32x"),
+        System::X32Cd => Some("execution-fast-note-x32cd"),
+        System::Tdo => Some("execution-fast-note-tdo"),
+        System::Jaguar | System::JaguarCd => Some("execution-fast-note-jag"),
+        _ => None,
+    }
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
@@ -90,6 +102,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             game: game.map(str::to_owned),
             choices,
             selected: config.execution_profile(system, game, limit),
+            fast_note: fast_note(system).map(|id| self.bridge.locale().t(id)),
             inherited: game.is_some_and(|key| !config.has_game_profile(system, key)),
             locked: self.profile_locked(),
             running: running.is_some_and(|g| running_system(g) == system),
@@ -119,21 +132,24 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 restart,
             } => {
                 if self.profile_locked() || self.starting.is_some() || self.loading.is_some() {
-                    return Err(io::Error::other(t!("execution-locked")));
+                    return Err(self.profile_locked_error());
                 }
                 let mut proposed = self.config.settings.clone();
                 let limit = proposed.profile_ceiling(system, game.as_deref());
                 if !proposed.set_launch_profile(system, game.as_deref(), limit, choice) {
-                    return Err(io::Error::other(t!(
-                        "execution-unavailable",
-                        profile = choice.unwrap_or_default().key()
-                    )));
+                    let message = top_i18n::with_locale(self.bridge.locale(), || {
+                        t!(
+                            "execution-unavailable",
+                            profile = profile_label(choice.unwrap_or_default())
+                        )
+                    });
+                    return Err(io::Error::other(message));
                 }
                 if !restart {
                     return self.save_profile(proposed);
                 }
                 let (Some(game), Some(choice)) = (game, choice) else {
-                    return Err(io::Error::other(t!("execution-locked")));
+                    return Err(self.profile_locked_error());
                 };
                 self.restart_profile(
                     Selection {
@@ -148,6 +164,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    fn profile_locked_error(&self) -> io::Error {
+        io::Error::other(self.bridge.locale().t("execution-locked"))
+    }
+
     fn restart_profile(&mut self, selection: Selection, proposed: &Config) -> io::Result<()> {
         let Some(running) = self.game.as_ref().filter(|g| {
             g.key == selection.game
@@ -155,18 +175,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 && g.patched.is_none()
                 && g.hosted.is_none()
         }) else {
-            return Err(io::Error::other(t!("execution-locked")));
+            return Err(self.profile_locked_error());
         };
         let staged = self
             .stage_with_config(&running.locator, proposed)
-            .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
+            .map_err(|refusal| {
+                io::Error::other(refusal.problem.message_in(self.bridge.locale()))
+            })?;
         if staged.key != running.key
             || staged.is_libretro()
             || super::game_switch::staged_disc(&staged).is_some() != running.cd.is_some()
             || super::game_switch::staged_mdplus(&staged).is_some() != running.mdplus.is_some()
             || self.profile_locked()
         {
-            return Err(io::Error::other(t!("execution-locked")));
+            return Err(self.profile_locked_error());
         }
         self.begin_launch();
         let launch = self.launch_id;
@@ -205,5 +227,38 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.shell.library.set_recent_saves([]);
         self.library_data.check_saves();
         Ok(())
+    }
+}
+
+#[test]
+fn fast_disclosures_name_the_effective_board_in_each_language() {
+    assert_eq!(fast_note(System::MegaDrive), None);
+    for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
+        let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+        for (system, board, detail) in [
+            (System::S32x, "32X", "TAS/FRC"),
+            (System::X32Cd, "32X CD", "TAS/FRC"),
+            (System::Tdo, "3DO", "CEL"),
+            (System::Jaguar, "Jaguar", "64"),
+            (System::JaguarCd, "Jaguar CD", "64"),
+        ] {
+            let note = locale.t(fast_note(system).unwrap());
+            assert!(
+                note.contains(board) && note.contains(detail),
+                "{tag}: {note}"
+            );
+            assert!(note.contains(&locale.t("execution-fast")), "{tag}: {note}");
+        }
+        assert!(locale.t("execution-fast-saving").contains("CPU"));
+        assert!(
+            locale
+                .t("execution-debugger-requires-exact")
+                .contains(&locale.t("execution-exact"))
+        );
+        assert!(
+            locale
+                .t("jaguar-launch-usage")
+                .contains("[--execution-profile exact|fast]")
+        );
     }
 }

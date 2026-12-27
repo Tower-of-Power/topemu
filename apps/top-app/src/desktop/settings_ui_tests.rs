@@ -1,5 +1,66 @@
 // SPDX-License-Identifier: MPL-2.0
 #[test]
+fn profile_refusals_use_the_interface_language_for_claims_and_debugger_rules() {
+    use top_host_api::{DebugError, Rule, RuleSelector};
+    use top_runtime::CommandError;
+
+    let scratch = Scratch::new("execution-profile-refusals");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = write(&scratch.0, "title.bin", &counter(b'Q'));
+    app.open(&rom).unwrap();
+    settle(&mut app);
+    app.events.open = true;
+    for tag in ["en-US", "de", "es", "ja", "pt-BR"] {
+        let locale = top_i18n::LocaleSnapshot::for_tag(tag);
+        app.bridge.set_locale(locale.clone());
+        let accurate = locale.t("execution-exact");
+        for (reason, id) in [
+            (
+                top_session::TDO_PLAY_PROFILE_CLAIM_REFUSAL,
+                "tdo-claim-requires-exact",
+            ),
+            (
+                top_session::execution::EXACT_REQUIRED,
+                "execution-claim-requires-exact",
+            ),
+        ] {
+            game(&mut app).pending.insert(10001, Pending::EnableIntegrity);
+            app.event(Event::Command {
+                tag: 10001,
+                result: Err(CommandError::Debug(DebugError::IntegrityOption(reason))),
+            });
+            let message = app.notice.take().unwrap().0;
+            assert_eq!(message, locale.t(id));
+            assert!(message.contains(&accurate));
+        }
+        for (reason, id) in [
+            (
+                top_session::TDO_PLAY_PROFILE_DEBUG_REFUSAL,
+                "tdo-debugger-requires-exact",
+            ),
+            (
+                top_session::jag::TIMING_DEBUGGER_REQUIRES_EXACT,
+                "jaguar-debugger-requires-exact",
+            ),
+        ] {
+            let command = debugger::Command::SetRule(Rule {
+                source: top_session::M68K,
+                selector: RuleSelector::Instruction { pc: 0 },
+            });
+            game(&mut app).pending.insert(10002, Pending::Debug(command));
+            app.event(Event::Command {
+                tag: 10002,
+                result: Err(CommandError::Debug(DebugError::RefusedBecause(reason))),
+            });
+            let message = app.events.rule_result.take().unwrap();
+            assert_eq!(message, locale.t(id));
+            assert!(message.contains(&accurate));
+        }
+    }
+    app.close().unwrap();
+}
+
+#[test]
 fn profile_deferral_changes_only_the_next_launch_and_a_failed_restart_keeps_the_game() {
     use top_host_api::ExecutionProfile::{Exact, Fast, Play};
     use top_ui::{game_list::System::MegaDrive, settings::ExecutionEdit};
@@ -19,7 +80,14 @@ fn profile_deferral_changes_only_the_next_launch_and_a_failed_restart_keeps_the_
         restart,
     };
     assert!(app.profile_page(MegaDrive, Some(&key)).is_none());
-    assert!(app.edit_profile(edit(Some(Play), true)).is_err());
+    app.bridge.set_locale(top_i18n::LocaleSnapshot::source());
+    let error = app.edit_profile(edit(Some(Play), true)).unwrap_err();
+    assert!(error.to_string().contains("Balanced"));
+    assert!(error.to_string().contains("Accurate"));
+    app.bridge.set_locale(top_i18n::LocaleSnapshot::for_tag("pt-BR"));
+    let error = app.edit_profile(edit(Some(Play), true)).unwrap_err();
+    assert!(error.to_string().contains("Equilibrado"));
+    assert!(error.to_string().contains("Preciso"));
     assert!(!app.config.settings.has_game_profile(MegaDrive, &key));
     app.edit_profile(edit(Some(Exact), false)).unwrap();
     assert_kept(&mut app, id, &before);
@@ -81,7 +149,7 @@ fn fast_cartridge_rom_checkbox_persists_only_for_the_selected_32x_game() {
         open_sms_game_settings(app, key);
         app.refresh_cartridge_page();
         sms_ui(app, time, vec![], None);
-        // Game settings opens on the system's General page. The strip
+        // Game settings opens on the system's General page. The rail
         // also has an emulator-wide General tab.
         sms_ui(app, time, vec![], None)
     };

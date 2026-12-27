@@ -47,14 +47,15 @@ option-md-tmss = TMSS firmware
 
 # Context: Mega Drive Video tab, switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
 option-md-strict-video = Strict video
+    .help = Uses the slower, more precise renderer. On 32X and 32X CD, Strict video requires Accurate.
 
-# Context: 32X CD General tab (advanced), the execution profile: Play (fast) or Exact (debugger). Room: ~24 characters.
+# Context: 32X CD General tab (advanced), the execution profile: Fastest or Accurate (debugger). Room: ~24 characters.
 option-32xcd-profile = Execution profile
-    .help = Exact enables the debugger. Changing the profile takes effect when the disc is opened again.
+    .help = Accurate enables the debugger. Changing the profile takes effect when the disc is opened again.
+# Context: The native play schedule uses approximate timing. Use the Fastest label. Room: ~32 characters.
+option-32xcd-profile-play = Fastest
 # Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-play = Play
-# Context: Execution profile choice. Room: ~32 characters.
-option-32xcd-profile-exact = Exact
+option-32xcd-profile-exact = Accurate
 
 # Context: General tab, run-ahead (a predicted picture that hides input lag). Room: ~24 characters.
 option-run-ahead = Run-ahead
@@ -1290,13 +1291,29 @@ option-jag-port-2-mouse-amiga-st = Amiga mouse on ST adapter
 # Context: System settings, profile selector. Room: ~28 characters.
 execution-profile = Execution profile
 # Context: Reference model. Room: ~12 characters.
-execution-exact = Exact
+execution-exact = Accurate
 # Context: Qualified lighter profile. Room: ~12 characters.
-execution-play = Play
+execution-play = Balanced
 # Context: Lightest profile. Room: ~12 characters.
-execution-fast = Fast
+execution-fast = Fastest
 # Context: System settings, below the profile selector.
-execution-help = Exact runs the reference model. Lighter profiles use less processing time. Changes apply at the next start.
+execution-help = Accurate runs the reference model. Lighter profiles can reduce CPU load. Changes apply at the next start.
+# Context: Slowdown banner, potential saving before listing the timing differences.
+execution-fast-saving = Fastest can reduce CPU load.
+# Context: Settings and slowdown banner, approximate timing on a 32X cartridge. Keep TAS/FRC.
+execution-fast-note-s32x = On 32X, Fastest uses cooperative scheduling that approximates TAS/FRC arbitration and autofill timing.
+# Context: Settings and slowdown banner, approximate timing on 32X CD. Keep TAS/FRC.
+execution-fast-note-x32cd = On 32X CD, Fastest uses cooperative scheduling that approximates TAS/FRC arbitration and autofill timing.
+# Context: Settings and slowdown banner, approximate 3DO device and CEL rendering timing.
+execution-fast-note-tdo = On 3DO, Fastest runs devices in 64-tick turns and averages CEL wait slots. A picture may appear one field early or late.
+# Context: Settings and slowdown banner, approximate Jaguar and Jaguar CD bus and blitter timing.
+execution-fast-note-jag = On Jaguar and Jaguar CD, Fastest approximates bus contention in 64-clock turns and runs the blitter inline, which can change when it finishes.
+# Context: 32X cartridge or 32X CD launch refused because Strict video needs the reference model.
+execution-strict-video-requires-exact = On 32X and 32X CD, Strict video requires Accurate. Turn off Strict video before using Fastest.
+# Context: Debugger refusal when the current profile cannot expose precise timing.
+execution-debugger-requires-exact = The debugger requires Accurate. Choose Accurate in Game settings and reopen the game.
+# Context: Integrity claim refused because the current session does not run the reference model.
+execution-claim-requires-exact = Integrity claims require a game running with the Accurate profile.
 # Context: Disabled selector or stale request during a locked session.
 execution-locked = Exit Hardcore, movie recording or playback, and linked play before changing profiles.
 # Context: Warning before a cold restart. Only durable in-game saves survive.
@@ -1308,9 +1325,9 @@ execution-next = Apply on next launch
 # Context: System-wide checkbox. $system is the console name.
 execution-mute = Do not suggest lighter profiles for { $system }
 # Context: Explicit launch refusal. $profile is the requested profile.
-execution-unavailable = The { $profile } profile is unavailable for this hardware in this build. Choose Exact or use a compatible build.
-# Context: Config warning. $profile is the stored value and $key is the setting key.
-execution-fallback = The saved profile “{ $profile }” for { $key } is unavailable. The preference was kept. Exact will be used.
+execution-unavailable = The { $profile } profile is unavailable for this hardware in this build. Choose Accurate or use a compatible build.
+# Context: Config warning. $profile is the localized profile name or an unknown stored value and $key is the setting key.
+execution-fallback = The saved profile “{ $profile }” for { $key } is unavailable. The preference was kept. Accurate will be used.
 # Context: Banner during play after sustained slowdown or audio underruns.
 execution-slowdown = The game is struggling to run at full speed.
 # Context: Button proposing the next lighter profile. $profile is its localized name.
