@@ -215,7 +215,6 @@ fn vmu_scalars_and_validation_survive_save_and_restore() {
     use top_bus::DevicePath;
     use top_bus::av::AuxPart;
     use top_maple::VmuButtons;
-    use top_maple::vmu::State as VmuState;
 
     use crate::VmuMount;
 

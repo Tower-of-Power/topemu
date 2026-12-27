@@ -147,7 +147,8 @@ impl Console {
                 controller.request(header.command, payload, &mut data),
                 occupied,
             )
-        } else if let Some(socket) = header.recipient.socket_index() {
+        } else {
+            let socket = header.recipient.socket_index()?;
             let socket_idx = usize::from(socket);
             if socket_idx >= SOCKETS {
                 return None;
@@ -165,8 +166,6 @@ impl Console {
                 vmu.request_with_flash(header.command, payload, &mut data, flash),
                 0,
             )
-        } else {
-            return None;
         };
         if answer.command == Command::NoResponse {
             return None;
