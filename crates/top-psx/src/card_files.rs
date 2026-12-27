@@ -26,6 +26,16 @@
 //! The first frame of a file has `SC`, an icon flag at byte 2, a 64-byte
 //! Shift JIS title at byte 4 and 16 little-endian palette words at byte 96.
 //!
+//! Whole-card images contain exactly one 128 KiB card after an optional
+//! header (\[3], `doc (psx-spx)`, single source for the wrappers).
+//!
+//! | File format | Initial bytes | Card offset |
+//! |---|---|---|
+//! | Raw (including MCR and MCD) | Card data | 0 |
+//! | Connectix Virtual Game Station (MEM) | `VgsM` | 64 |
+//! | PlayStation Magazine (PSX) | `PSV` | 256 |
+//! | InterAct DexDrive (GME) | `123-456-STD` then zero | 3904 |
+//!
 //! # Behaviour and quirks
 //!
 //! 1. A block is free only if its frame says so with a right checksum. A
@@ -47,6 +57,11 @@
 //!    chain order. Require matching block roles and declared length as well
 //!    as a complete, exclusive chain with no stand-ins. This is a host
 //!    integrity check. Browsing can still show a damaged file's header.
+//! 8. Import by signature and length, independent of the file name. Use the
+//!    card itself even when the directory copy in a DexDrive header differs
+//!    \[3]. Accept the `MC` mark or a new, zero-filled card. Keep damaged
+//!    entries and unused frames intact. Refuse single saves and images with
+//!    missing or extra blocks (host policy, ADR-0070 §2.6 and B6).
 //!
 //! # References
 //!
@@ -56,6 +71,8 @@
 //! 2. `psx-spx`, "Graphics Processing Unit (GPU)", texture formats,
 //!    <https://psx-spx.consoledev.net/graphicsprocessingunitgpu/>.
 //!    See also `top-psx-gpu/src/cache.rs:70-99` for four-bit fetch order.
+//! 3. `psx-spx`, "Memory Card Data Format" and "Memory Card Images",
+//!    `psx-spx/psx-spx.github.io@6d7d1bc106a7e0b616b0330fe58401ab1ba57f0f:docs/controllersandmemorycards.md:2454-2471,2607-2662`.
 
 use crate::card::{CARD_LEN, FRAME_LEN};
 
@@ -69,6 +86,27 @@ const LAST: u16 = 0xffff;
 const STAND_INS: core::ops::Range<usize> = 16..36;
 const NAME: core::ops::Range<usize> = 0x0a..0x1f;
 const TITLE: core::ops::Range<usize> = 0x04..0x44;
+const DEXDRIVE_HEADER: usize = 0xf40;
+
+/// Largest supported whole-card file, including its wrapper.
+pub const MAX_IMAGE_LEN: usize = DEXDRIVE_HEADER + CARD_LEN;
+
+/// Borrow the original card bytes from a complete image (note 8).
+/// Recognition does not guarantee that every save on the card is sound.
+#[must_use]
+pub fn import_image(file: &[u8]) -> Option<&[u8; CARD_LEN]> {
+    let offset = if file.starts_with(b"123-456-STD\0") {
+        DEXDRIVE_HEADER
+    } else if file.starts_with(b"VgsM") {
+        64
+    } else if file.starts_with(b"PSV") {
+        256
+    } else {
+        0
+    };
+    let card: &[u8; CARD_LEN] = file.get(offset..)?.try_into().ok()?;
+    (is_formatted(card) || card.iter().all(|&byte| byte == 0)).then_some(card)
+}
 
 /// One file of a card.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -392,6 +430,55 @@ mod tests {
             entry(&mut card, block, 0xa0, 0xffff, b"");
         }
         card
+    }
+
+    /// Note 8, single-source wrapper offsets from psx-spx. Deliberately
+    /// leave the directory copies in the outer header inconsistent.
+    #[test]
+    fn whole_card_import_preserves_every_frame_in_each_container() {
+        let mut card = with_three_blocks();
+        card[4 * FRAME_LEN + 1] ^= 1;
+        card[CARD_LEN - 1] = 0x81;
+        let formats: [(&[u8], usize); 4] = [
+            (b"", 0),
+            (b"VgsM", 64),
+            (b"PSV", 256),
+            (b"123-456-STD\0", 3904),
+        ];
+        for (signature, offset) in formats {
+            let mut file = vec![0x5a; offset];
+            file[..signature.len()].copy_from_slice(signature);
+            file.extend_from_slice(&*card);
+            let image = import_image(&file).unwrap();
+            assert_eq!(image, &*card);
+            assert_eq!(files(image).next().unwrap().blocks, 3);
+            assert!(import_image(&file[..file.len() - 1]).is_none());
+            file.push(0);
+            assert!(import_image(&file).is_none());
+            if offset != 0 {
+                file[signature.len() - 1] ^= 1;
+                assert!(import_image(&file[..offset + CARD_LEN]).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn whole_card_import_recognises_blank_cards_and_rejects_unrelated_data() {
+        let mut blank = vec![0; CARD_LEN];
+        assert!(import_image(&blank).is_some());
+        blank[CARD_LEN - 1] = 1;
+        assert!(import_image(&blank).is_none());
+        let mut file = vec![0; 64];
+        file[..4].copy_from_slice(b"VgsM");
+        file.extend_from_slice(&blank);
+        assert!(import_image(&file).is_none());
+        file[64..66].copy_from_slice(b"MC");
+        assert!(import_image(&file[..CARD_LEN]).is_none());
+        file[..4].copy_from_slice(b"PSV\0");
+        assert!(import_image(&file).is_none());
+        assert!(import_image(b"123-456-STD\0").is_none());
+        assert!(import_image(&[]).is_none());
+        assert!(import_image(&formatted()[..BLOCK_LEN]).is_none());
     }
 
     fn title(card: &mut [u8; CARD_LEN], block: usize, title: &[u8]) {

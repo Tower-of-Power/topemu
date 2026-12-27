@@ -203,9 +203,29 @@ on `top-state` only, so no ticket of one chip waits for another chip.
 | P7 | Multitap (KG1) | M | P2, P9 |
 | P8 | Light guns, both types (KG5) | M | P2, V14 |
 | P9 | Memory card: protocol, flag byte, checksum | M | P1 |
-| P10 | Memory card files: import of common formats, difference file (KG7) | M | P9 |
+| P10 | Memory card files: import common formats into independent units (amended KG7, ADR-0070 §2.6) | M | P9 |
 | P11 | Serial link between two consoles (KG10) | M | B9 |
 | P12 | Parts in the peripheral tree (KG1) | M | P2, P9 |
+
+#### P10. Importing a memory card
+
+```sh
+top-run --psx --import-card "old card.gme" --saves saves
+```
+
+Use the folder that holds your saves. The command creates a new
+`psx-card-<id>.mcr` there and prints `psx card=<id>`. Choose that card in
+either slot. Each import gets its own id, even from the same source. The
+original can be moved away afterwards. Import runs without a console or
+firmware and leaves the default cards and slot settings alone.
+
+Supply a complete 128 KiB card, raw (including MCR and MCD) or in a Virtual
+Game Station (MEM), PlayStation Magazine (PSX) or DexDrive (GME) file.
+Recognition uses signatures and lengths. The card must start with `MC` or be
+entirely zero. The importer keeps every frame as supplied, including damaged
+directory entries. It discards wrapper comments and refuses single saves,
+shortened cards and trailing data. The desktop's own importer accepts raw
+cards only.
 
 ### 4.9 Firmware and machine (`top-machine-psx`)
 

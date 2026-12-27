@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Headless Sony `PlayStation` runs and field captures (U5).
+//! Headless Sony `PlayStation` runs and field captures (U5), card import (P10).
 //!
 //! # Used in
 //!
@@ -31,6 +31,9 @@
 //! 4. Host choice: zero-based fields, P6 pictures from field zero at the
 //!    requested interval, signed little-endian 16-bit stereo in `audio.s16le`.
 //!    The last state row marks a successful run.
+//! 5. `--import-card` runs separately, without starting a console. It writes
+//!    one new unit in the chosen saves directory and prints its id (ADR-0070
+//!    §2.6). Normal runs still use volatile cards.
 //!
 //! # Known unknowns
 //!
@@ -39,7 +42,7 @@
 //!
 //! # References
 //!
-//! 1. `crates/top-runtime/src/launch/psx.rs:5-15,65-72,140-166,277-326`.
+//! 1. `crates/top-runtime/src/launch/psx.rs:5-18,67-74,142-168,279-328`.
 //! 2. `crates/top-machine-psx/src/lib.rs:76-86`, ADR-0053 section 2.
 //! 3. `crates/top-session/src/psx/mod.rs:280-341,519-543` and
 //!    `crates/top-session/src/psx/present.rs:104-161`.
@@ -65,7 +68,9 @@ use top_host_api::{
     PsxProbeExt, RunControl, RunOutcome, VideoOut, controls::ControlKind,
 };
 use top_runtime::{
-    launch::psx::{ConsoleRegion, PsxStart, chosen_region, disc_region, resolve_firmware},
+    launch::psx::{
+        ConsoleRegion, PsxStart, chosen_region, disc_region, import_card, resolve_firmware,
+    },
     save_units::Choice,
 };
 use top_session::{PsxSession, psx::PAD_CONTROLS};
@@ -75,7 +80,12 @@ use super::{Audio, pce::write_ppm};
 #[cfg(test)]
 mod tests;
 
-pub(super) const USAGE: &str = "top-run --psx (IMAGE | --empty) FIELDS (--bios FILE | --bios-dir DIR) [--region japan|usa|europe]\n         [--exe FIELD FILE] [--pad FIELD:PORT:KEY+KEY]... [--capture NEW_DIR [--every N]]\n         Fields start at 0. Ports are 1 and 2. An empty key list releases the pad.\n         Capture writes PPM fields from 0 every N fields (default 1) and continuous 48 kHz stereo audio.s16le.";
+pub(super) const USAGE: &str = "top-run --psx (IMAGE | --empty) FIELDS (--bios FILE | --bios-dir DIR) [--region japan|usa|europe]
+         [--exe FIELD FILE] [--pad FIELD:PORT:KEY+KEY]... [--capture NEW_DIR [--every N]]
+         Fields start at 0. Ports are 1 and 2. An empty key list releases the pad.
+         Capture writes PPM fields from 0 every N fields (default 1) and continuous 48 kHz stereo audio.s16le.
+       top-run --psx --import-card FILE --saves DIR
+         Import a whole card (raw, MEM, PSX or GME) as a new unit and print its id.";
 
 enum Firmware {
     File(PathBuf),
@@ -399,6 +409,21 @@ fn launch(start: &PsxStart, options: &Options, log: &mut impl Write) -> io::Resu
 }
 
 pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
+    let mut args = args.peekable();
+    if args.next_if(|arg| arg == "--import-card").is_some() {
+        let path = |arg: &OsString| !arg.as_encoded_bytes().starts_with(b"--") && !arg.is_empty();
+        let source = args.next().filter(path).ok_or(USAGE)?;
+        args.next_if(|arg| arg == "--saves").ok_or(USAGE)?;
+        let saves = args.next().filter(path).ok_or(USAGE)?;
+        if args.next().is_some() {
+            return Err(USAGE.into());
+        }
+        let id = import_card(Path::new(&saves), Path::new(&source))
+            .map_err(|error| error.to_string())?;
+        let id = u128::from_be_bytes(id);
+        return writeln!(io::stdout().lock(), "psx card={id:032x}")
+            .map_err(|error| error.to_string());
+    }
     let options = Options::parse(args)?;
     launch(&options.start()?, &options, &mut io::stdout().lock()).map_err(|error| error.to_string())
 }

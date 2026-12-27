@@ -14,6 +14,8 @@
 //!    in while the game runs ([`card`]).
 //! 4. The start locks the files of its cards. The driver writes to them what the
 //!    game changes (ADR-0070). A new card has no file until then.
+//! 5. [Importing a card](import_card) creates a unit with a file of its own.
+//!    No path to the supplied image goes into the start (ADR-0070 §2.6).
 
 use std::{
     fmt, io,
@@ -339,6 +341,34 @@ impl PsxStart {
     }
 }
 
+/// Import one complete card while offline. The returned id selects the new
+/// unit in either slot with [`Choice::Unit`]. The source is only read here.
+///
+/// # Errors
+/// Refuses unknown or incomplete images before creating a unit. Reports
+/// read errors and failures to store the new card.
+pub fn import_card(
+    saves: &Path,
+    source: &Path,
+) -> Result<[u8; 16], crate::save_units::ImportError> {
+    use std::io::Read as _;
+    use top_core::psx::card_files::{MAX_IMAGE_LEN, import_image};
+
+    // Read one byte past the largest wrapper to detect a trailing byte
+    // without loading an arbitrarily large file.
+    let mut file = Vec::new();
+    std::fs::File::open(source)?
+        .take(MAX_IMAGE_LEN as u64 + 1)
+        .read_to_end(&mut file)?;
+    let image = import_image(&file).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Expected a complete PlayStation memory card (raw, MEM, PSX or GME).",
+        )
+    })?;
+    crate::save_units::import(saves, "psx", &PSX_SAVES[PSX_CARD], image)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use top_core::psx::MainBoard;
@@ -366,6 +396,60 @@ pub(crate) mod tests {
 
     pub(crate) fn session() -> Console {
         start().open().unwrap()
+    }
+
+    #[test]
+    fn two_imports_of_one_card_keep_separate_saves_across_restarts() {
+        use crate::save_media::SaveMedia;
+
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("external.bin");
+        let mut file = vec![0x77; 0xf40 + CARD_LEN];
+        file[..12].copy_from_slice(b"123-456-STD\0");
+        file[0xf40..0xf42].copy_from_slice(b"MC");
+        std::fs::write(&source, &file).unwrap();
+        let ids = [(); 2].map(|()| import_card(dir.path(), &source).unwrap());
+        assert_ne!(ids[0], ids[1]);
+        let start = PsxStart {
+            saves: Some(dir.path().to_owned()),
+            cards: ids.map(Choice::Unit),
+            ..start()
+        };
+        let original = &file[0xf40..];
+        let mut console = start.open().unwrap();
+        assert_eq!(console.session.card(0), Some(original));
+        assert_eq!(console.session.card(1), Some(original));
+        let mut media = SaveMedia::take(&mut console).unwrap().unwrap();
+        let mut changed = original.to_vec();
+        changed[CARD_LEN - 1] ^= 1;
+        console.session.saves().confirm(card_id(0), &changed);
+        media
+            .commit(std::time::Duration::ZERO, &mut console)
+            .unwrap();
+        media.close(&mut console).unwrap();
+        drop(console);
+        assert_eq!(std::fs::read(&source).unwrap(), file);
+        std::fs::rename(&source, dir.path().join("moved")).unwrap();
+        let next = start.open().unwrap();
+        assert_eq!(next.session.card(0), Some(changed.as_slice()));
+        assert_eq!(next.session.card(1), Some(original));
+    }
+
+    #[test]
+    fn refused_card_imports_leave_the_save_folder_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let saves = dir.path().join("saves");
+        let source = dir.path().join("card.mcr");
+        assert!(import_card(&saves, &source).is_err());
+        let mut file = vec![0; 0xf40 + CARD_LEN + 1];
+        file[..12].copy_from_slice(b"123-456-STD\0");
+        file[0xf40..0xf42].copy_from_slice(b"MC");
+        for bytes in [&file[..], &file[..file.len() - 2], &file[..CARD_LEN]] {
+            std::fs::write(&source, bytes).unwrap();
+            assert!(import_card(&saves, &source).is_err());
+            assert_eq!(std::fs::read(&source).unwrap(), bytes);
+        }
+        assert!(!saves.exists());
     }
 
     #[test]
