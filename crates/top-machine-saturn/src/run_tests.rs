@@ -19,6 +19,7 @@ use top_time::Time;
 use crate::machine::{BootRomSize, ROOM};
 use crate::machine_tests::{START, nmi_count, reset_button_rom, rom, transfer_rom};
 use crate::run::owner;
+use crate::sound_tests::request_level;
 use crate::{FirmwareError, FirmwareGroup, Launch, Model, PowerOnError, Saturn, SaturnExt};
 
 const fn launch(rom: &[u8]) -> Launch<'_> {
@@ -392,6 +393,82 @@ fn restore_board_v5_layout(bytes: &mut Vec<u8>, system: &System<Saturn>) {
         &[0, 22, 9, 0, 0, 0, 1, 0],
         8,
     );
+}
+
+#[test]
+fn a_file_between_ipl_samples_preserves_the_pending_seven() {
+    let image = reset_button_rom(false);
+    let mut machine = crate::machine_tests::machine(&image);
+    machine.blocks_mut(crate::state::power_on);
+    // At three system clocks just one sound clock has sampled the pins.
+    // The filter must run even though the SMPC still holds the processor.
+    request_level(&mut machine, 7);
+    let at = crate::processor::LocalTime::from_clocks(3);
+    assert!(machine.devices.reach(at, false));
+    let pins = machine.devices.hw.board.sound;
+    assert!(pins.is_held());
+    assert_eq!(pins.received().level, 0);
+    let params = machine.params.detached();
+    let mut synced = Synced::new(machine, NonZeroU64::MIN, &params.identity()).unwrap();
+    synced.set_cut(Time::saturn(0));
+    let mut live = System::<Saturn>::from_synced(synced);
+    let mut scratch = live.state_scratch();
+    let (size, entries) = live.saturn_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; size];
+    let len = live.saturn_save_file(&mut bytes, &mut scratch).unwrap();
+    let mut fresh = power_on(&image);
+    let report = fresh
+        .saturn_load_file(&bytes[..len], &mut scratch, &mut Directory::new(entries))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Exact);
+    assert_eq!(fresh.machine().devices.hw.board.sound, pins);
+    let period = live.machine().timebase().sound_cpu_clock();
+    for system in [&mut live, &mut fresh] {
+        after_samples(system, 1);
+        let received = system.machine().devices.hw.board.sound.received();
+        assert_eq!(
+            (received.level, received.since, received.edge_id),
+            (7, 2 * period, 1)
+        );
+    }
+    assert_eq!(hash(&mut live), hash(&mut fresh));
+}
+
+#[test]
+fn an_epoch_seven_file_keeps_the_received_level_and_reset_lines() {
+    let image = reset_button_rom(false);
+    let mut machine = crate::machine_tests::machine(&image);
+    machine.blocks_mut(crate::state::power_on);
+    machine.set_reset_button(true);
+    request_level(&mut machine, 7);
+    let params = machine.params.detached();
+    let mut identity = params.identity();
+    identity.behaviour_epoch = 7;
+    identity.fingerprint = machine.prior_file_fingerprint(7).unwrap();
+    let mut synced = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
+    synced.set_cut(Time::saturn(0));
+    let mut old = System::<Saturn>::from_synced(synced);
+    after_samples(&mut old, 1);
+    let expected = old.machine().devices.hw.board.sound.received();
+    assert_eq!((expected.level, expected.edge_id), (7, 1));
+    let mut scratch = old.state_scratch();
+    let (size, count) = old.saturn_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; size];
+    let length = params.with_file_identity(|id| {
+        let prior = file::Identity { release: 7, ..*id };
+        file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
+    });
+    bytes.truncate(length);
+    restore_board_v6_layout(&mut bytes, &old);
+    let mut fresh = power_on(&image);
+    let report = fresh
+        .saturn_load_file(&bytes, &mut scratch, &mut Directory::new(count))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Migrated);
+    assert!(fresh.machine().reset_button());
+    assert!(fresh.machine().devices.hw.board.sound.is_held());
+    after_samples(&mut fresh, 2);
+    assert_eq!(fresh.machine().devices.hw.board.sound.received(), expected);
 }
 
 #[test]

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The 68EC000 on the bus of the sound chip.
 //!
-//! The processor is `top_m68000` as it is. Its clock is the grid of the Saturn
-//! domain that has [`SaturnTimebase::sound_cpu_clock`] ticks to a clock, so its
-//! time needs no conversion.
+//! # Overview
+//!
+//! The Saturn uses the shared `top_m68000` core at 11.2896 MHz. Each
+//! clock spans [`SaturnTimebase::sound_cpu_clock`] board ticks. The SCSP
+//! supplies the memory, interrupt level and automatic vector response.
 //!
 //! # Address map
 //!
@@ -19,7 +21,7 @@
 //! 200000–FFFFFF  No response to memory accesses, wait for reset
 //! ```
 //!
-//! # Rules
+//! # Behaviour and quirks
 //!
 //! 1. **Memory.** The SH-2s can load the RAM and program the SCSP while
 //!    the sound CPU is in reset. The upper half of the SH-2 RAM window
@@ -42,12 +44,17 @@
 //!    `RESET` instruction restarts the processor alone. A held SMPC
 //!    reset still holds it when that pulse ends. Official \[4] for the
 //!    commands, single-source \[3] for restarts, overlap a choice (U-4847).
-//! 6. **Reception.** Two consecutive equal sound clocks qualify a level.
+//! 6. **Reception.** Two matching samples on consecutive CPU clocks qualify a level.
 //!    A coincident drive or qualification is too late for that edge's
 //!    sample. Count entries into level seven at the receiver, even during
 //!    a bus cycle. STOP polls on every clock. Reset consumes the count
 //!    already received when it releases. This applies the shared CPU
 //!    contract \[5] to the EC part (choice, U-4847).
+//!
+//! # Known unknowns
+//!
+//! - U-4844 covers bus waits, gaps in the map and the RESET output.
+//! - U-4847 covers the IPL sampling phase and overlapping resets.
 //!
 //! # References
 //!
@@ -151,13 +158,17 @@ impl SoundPins {
 
     pub(crate) const fn legacy(&self) -> OldSoundPins {
         OldSoundPins {
-            ipl: Received {
-                level: self.ipl.seen,
-                since: self.ipl.seen_at,
-                edge_id: self.ipl.edge_id,
-            },
+            ipl: self.received(),
             reset: self.reset,
             hung: self.hung,
+        }
+    }
+
+    pub(crate) const fn received(&self) -> Received {
+        Received {
+            level: self.ipl.seen,
+            since: self.ipl.seen_at,
+            edge_id: self.ipl.edge_id,
         }
     }
 
@@ -189,13 +200,16 @@ impl SoundPins {
         }
     }
 
-    // Two clocks after the last drive the tap is settled. Stop there so
-    // the saved position is independent of how the run was split.
+    // Stop at the first settled edge so that splitting a run cannot
+    // change the saved position. Returning to the received level after
+    // a one-clock glitch needs only one more sample to flush the tap.
     fn advance(&mut self, time: SaturnTimebase, at: u64) {
         let line = &mut self.ipl;
-        if line.seen != line.level || line.taps != [line.level] {
-            let period = time.sound_cpu_clock();
-            let settled = (line.changed_at.edge / period + 2) * period;
+        let unseen = line.seen != line.level;
+        let untapped = line.taps != [line.level];
+        if unseen || untapped {
+            let clocks = 1 + u64::from(unseen && untapped);
+            let settled = line.tap_edge + clocks * time.sound_cpu_clock();
             line.advance(&time, &receiver(time), Time::saturn(at.min(settled)));
         }
     }
@@ -490,5 +504,72 @@ impl<F: FnMut(&CycleReq)> Bus for SoundBus<'_, F> {
 
     fn charge(&mut self, nominal: u16) -> u32 {
         nominal.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_time::SaturnStandard;
+
+    #[test]
+    fn coincident_polls_see_the_old_code_on_both_clock_grids() {
+        for standard in [SaturnStandard::Ntsc, SaturnStandard::Pal] {
+            let time = SaturnTimebase::new(standard);
+            let clock = time.sound_cpu_clock();
+            let mut pins = SoundPins::HELD;
+            let mut chip = Scsp::new(top_scsp::Config);
+            for offset in [0x424, 0x426, 0x428, 0x41E, 0x420] {
+                chip.write(offset, 0x20);
+            }
+            pins.drive(time, &chip, clock);
+            for edge in 1..=4 {
+                let (inputs, limit) = pins.inputs(time, edge * clock, 10 * clock);
+                let level = inputs.ipl;
+                if edge == 4 {
+                    assert_eq!((level.level, level.since, level.edge_id), (7, 3 * clock, 1));
+                    assert_eq!(limit, 10 * clock);
+                } else {
+                    assert_eq!(level, Received::default());
+                    assert_eq!(limit, 4 * clock);
+                }
+            }
+            // A one-clock drop cannot re-arm seven. Vary the cut after
+            // the return edge and compare the entire receiving record.
+            chip.write(0x422, 0x20);
+            pins.drive(time, &chip, 5 * clock);
+            chip.write(0x420, 0x20);
+            pins.drive(time, &chip, 6 * clock);
+            let mut split = pins;
+            split.advance(time, 7 * clock);
+            for path in [&mut pins, &mut split] {
+                path.advance(time, 10 * clock);
+                assert_eq!(path.received().edge_id, 1);
+            }
+            assert_eq!(pins, split);
+        }
+    }
+
+    #[test]
+    fn invalid_sound_receiver_history_is_rejected_before_sampling() {
+        let time = SaturnTimebase::new(SaturnStandard::Ntsc);
+        let period = time.sound_cpu_clock();
+        let tick = 4 * period;
+        let mut pins = SoundPins::HELD;
+        pins.ipl.drive(&time, &receiver(time), 7, Time::saturn(1));
+        pins.advance(time, tick);
+        assert!(pins.fits(time, tick, tick));
+        let reject = |forge: fn(&mut Receiving<1>)| {
+            let mut bad = pins;
+            forge(&mut bad.ipl);
+            assert!(!bad.fits(time, tick, tick));
+        };
+        reject(|line| line.taps = [8]);
+        reject(|line| line.taps = [0]);
+        reject(|line| line.was_at = line.seen_at + 1);
+        reject(|line| line.seen_at -= 1);
+        reject(|line| line.changed_at.edge = u64::MAX);
+        reject(|line| line.edge_id = 0);
+        reject(|line| line.edge_id = u64::MAX);
     }
 }

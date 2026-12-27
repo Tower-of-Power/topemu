@@ -19,7 +19,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! The headers of [`processor`], [`machine`] and [`video`] have the rules.
+//! The headers of [`processor`], [`machine`], [`sound`] and [`video`] have the rules.
 //! Both digital pads drive the SMPC pins from power-on. Changing a switch
 //! changes the selected pins without waiting for software to write the port
 //! again (see `top-smpc` rule 9 and `top_saturn::controller::ControlPad`).
@@ -40,6 +40,7 @@
 //! - U-4831: the time of SCU transfers.
 //! - U-4833: when the SCU drops an accepted request.
 //! - U-4844: the waits of the 68EC000 and what its bus does off the map.
+//! - U-4847: the 68EC000 interrupt sampling phase and overlapping resets.
 //! - U-4850: the time of the SMPC commands.
 //! - U-4851: what the processors see while the clock settles after a change.
 //! - U-4852: how long the SMPC holds the NMI line low.

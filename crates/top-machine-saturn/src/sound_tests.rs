@@ -73,7 +73,8 @@ fn sound_to(machine: &mut Machine, clocks: u64) {
     );
 }
 
-fn request(machine: &mut Machine, level: u16) {
+/// Program the manual interrupt with byte writes through the main bus.
+pub(super) fn request_level(machine: &mut Machine, level: u16) {
     let devices = &mut machine.devices;
     for (bit, port) in [0x05B0_0425, 0x05B0_0427, 0x05B0_0429]
         .into_iter()
@@ -97,7 +98,7 @@ fn each_programmed_level_wakes_stop_only_at_its_own_autovector() {
         put(&mut machine, 0x600, &handler);
         command(&mut machine, Command::Sndon);
         samples(&mut machine, 3);
-        request(&mut machine, level);
+        request_level(&mut machine, level);
         assert_eq!(machine.devices.hw.scsp.sound_interrupt(), level);
         samples(&mut machine, 5);
         assert_eq!(
@@ -108,6 +109,29 @@ fn each_programmed_level_wakes_stop_only_at_its_own_autovector() {
         let pending = machine.devices.hw.scsp.read(0x420).unwrap();
         assert_eq!(pending & 0x20 != 0, level == 0);
     }
+}
+
+#[test]
+fn sndon_consumes_a_held_seven_but_the_next_edge_interrupts_at_mask_seven() {
+    let mut machine = held(&rom(false, |_| {}), &LOOP);
+    put(&mut machine, 4 * 31, &[0, 0x0600]);
+    put(&mut machine, 0x600, &[0x52B8, 0x1008, 0x4E73]);
+    request_level(&mut machine, 7);
+    samples(&mut machine, 1);
+    assert_eq!(machine.devices.hw.board.sound.received().edge_id, 1);
+    command(&mut machine, Command::Sndon);
+    samples(&mut machine, 3);
+    assert!(count(&machine, LOOPS) > 0);
+    assert_eq!(count(&machine, INTERRUPTS), 0);
+    // Neither the reset entry nor the loop lowers the interrupt mask.
+    machine
+        .devices
+        .transact(Access::write(0x05B0_0423, Width::Byte), 0x20);
+    samples(&mut machine, 1);
+    request_level(&mut machine, 7);
+    samples(&mut machine, 3);
+    assert_eq!(machine.devices.hw.board.sound.received().edge_id, 2);
+    assert_eq!(count(&machine, INTERRUPTS), 1);
 }
 
 #[test]
@@ -127,7 +151,7 @@ fn a_masked_request_can_be_promoted_and_the_next_level_survives_acknowledge() {
     put(&mut machine, 0x700, &second);
     command(&mut machine, Command::Sndon);
     samples(&mut machine, 3);
-    request(&mut machine, 3);
+    request_level(&mut machine, 3);
     samples(&mut machine, 3);
     let write = |address| Access::write(address, Width::Word);
     machine.devices.transact(write(0x05B0_0428), 0x10);
@@ -164,6 +188,40 @@ fn a_one_clock_pulse_cannot_wake_stop_but_two_matching_samples_can() {
         machine.devices.hw.scsp.write(0x422, 0x20);
         sound_to(&mut machine, 1024);
         assert_eq!(count(&machine, INTERRUPTS), u32::from(width == 2));
+    }
+}
+
+#[test]
+fn a_level_seven_gap_inside_a_bus_cycle_rearms_only_after_two_clocks() {
+    for gap in [1, 2] {
+        let mut machine = held(&rom(false, |_| {}), &LOOP);
+        put(&mut machine, 4 * 31, &[0, 0x0600]);
+        put(&mut machine, 0x600, &[0x52B8, 0x1008, 0x4E73]);
+        let time = machine.devices.time;
+        let period = time.sound_cpu_clock();
+        machine.devices.hw.board.sound.reset(time, true, 0);
+        sound_to(&mut machine, 512);
+        let hw = &mut machine.devices.hw;
+        for offset in [0x424, 0x426, 0x428, 0x41E, 0x420] {
+            hw.scsp.write(offset, 0x20);
+        }
+        sound_to(&mut machine, 1024);
+        assert_eq!(count(&machine, INTERRUPTS), 1);
+        // Find an access with enough clocks remaining for both changes.
+        // The CPU cannot poll in between, but the receiver keeps running.
+        let start = (1024..1100)
+            .find(|&clock| {
+                sound_to(&mut machine, clock);
+                machine.devices.hw.sound_cpu.now() >= (clock + 4) * period
+            })
+            .unwrap();
+        let hw = &mut machine.devices.hw;
+        hw.scsp.write(0x422, 0x20);
+        hw.board.sound.drive(time, &hw.scsp, start * period);
+        hw.scsp.write(0x420, 0x20);
+        hw.board.sound.drive(time, &hw.scsp, (start + gap) * period);
+        sound_to(&mut machine, 1536);
+        assert_eq!(count(&machine, INTERRUPTS), 1 + u32::from(gap == 2));
     }
 }
 
