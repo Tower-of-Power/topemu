@@ -67,8 +67,9 @@
 extern crate alloc;
 
 /// Behaviour epoch of the machine. A change of the behaviour that a state or a
-/// movie can see raises it.
-pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// movie can see raises it. Epoch 2 keeps the restored floppy protection
+/// switch across power cycles, including when it differs from launch.
+pub const BEHAVIOUR_EPOCH: u16 = 2;
 
 pub mod board;
 pub mod debug;

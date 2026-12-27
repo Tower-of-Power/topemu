@@ -35,17 +35,6 @@ pub(super) fn mount_floppy(saves: &mut SaveSet, machine: &Machine) -> Option<u64
     Some(disk.revision())
 }
 
-fn floppy_image(machine: &Machine) -> alloc::vec::Vec<u8> {
-    let disk = machine.disk();
-    let mut bytes = disk.overlay();
-    // A state brings the drive's switch. With a protected D88 the drive
-    // cannot tell us the player's setting, so keep the launch setting.
-    if disk.image().is_some_and(|image| !image.protected()) {
-        bytes[0] = u8::from(machine.peek_io().floppy.drive().protected);
-    }
-    bytes
-}
-
 /// A runtime stamps this copy, never the live chip of a predicted frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConfirmedClock {
@@ -86,10 +75,9 @@ impl MartySession {
         for (id, block) in [SETTINGS, BACKUP].into_iter().zip(memory) {
             self.saves.confirm(id, block.bytes());
         }
-        let machine = self.system.machine();
-        let disk = machine.disk();
+        let disk = self.system.machine().disk();
         if disk.image().is_some() && self.floppy_revision != Some(disk.revision()) {
-            self.saves.confirm(FLOPPY, &floppy_image(machine));
+            self.saves.confirm(FLOPPY, &disk.overlay());
             self.floppy_revision = Some(disk.revision());
         }
         let mut clock = ConfirmedClock::at(&self.system);
@@ -129,11 +117,11 @@ impl MartySession {
         );
         self.saves
             .restored(BACKUP, backup.bytes(), Lineage::Foreign);
-        let machine = self.system.machine();
-        if machine.disk().image().is_some() {
+        let disk = self.system.machine().disk();
+        if disk.image().is_some() {
             self.saves
-                .restored(FLOPPY, &floppy_image(machine), Lineage::Foreign);
-            self.floppy_revision = Some(machine.disk().revision());
+                .restored(FLOPPY, &disk.overlay(), Lineage::Foreign);
+            self.floppy_revision = Some(disk.revision());
         }
         if attached && self.saves.detached(SETTINGS).is_some() {
             self.detached_clock = Some(self.clock);

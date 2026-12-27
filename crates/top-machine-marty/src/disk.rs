@@ -154,8 +154,14 @@ impl Disk {
         }
     }
 
-    pub(crate) const fn restore(&mut self, scalars: &DiskScalars) {
+    pub(crate) fn restore(&mut self, scalars: &DiskScalars, floppy: &Floppy) {
         self.place.restore(scalars.tracks);
+        // The drive saves the OR of the player's switch and the image flag.
+        // Only a writable base lets us recover the switch from that signal.
+        // Keep it with the disk for exports and the next power cycle.
+        if self.image().is_some_and(|image| !image.protected()) {
+            self.protected = Some(floppy.drive().protected);
+        }
     }
 
     /// Whether a state of the drive and its floppy fits the parts of this drive.

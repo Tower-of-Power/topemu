@@ -464,7 +464,7 @@ impl Stateful for Machine {
         board.video.given = s.video.given;
         board.cd = s.cd;
         board.floppy = s.floppy;
-        board.disk.restore(&s.disk);
+        board.disk.restore(&s.disk, &board.floppy);
         board.pads.restore(s.pads.output);
         board.card = s.card;
         board.rtc = s.rtc;

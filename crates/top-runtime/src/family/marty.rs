@@ -194,12 +194,9 @@ fn mount_floppy(
     let Some(bytes) = found.memory else {
         return Ok((found.detached, disk.protected() || disk.has_writes()));
     };
-    if disk.has_writes() && disk.overlay()[1..] != bytes[1..] {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Supplied floppy writes conflict with the save file",
-        ));
-    }
+    // Validate before reporting a conflict. An unfit body must follow the
+    // same leave-in-place policy as an unfit envelope. Import is atomic.
+    let supplied = disk.has_writes().then(|| disk.overlay());
     if disk.load_overlay(&bytes).is_err() {
         if leave_unfit {
             return Ok((Some(DetachReason::Unfit), false));
@@ -207,6 +204,12 @@ fn mount_floppy(
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "Invalid Marty floppy tracks",
+        ));
+    }
+    if supplied.is_some_and(|prior| prior[1..] != bytes[1..]) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Supplied floppy writes conflict with the save file",
         ));
     }
     Ok((found.detached, bytes[0] != u8::from(disk.protected())))

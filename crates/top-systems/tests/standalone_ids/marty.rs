@@ -60,7 +60,7 @@ fn launch(power: PowerOn) -> Launch {
 fn marty_tables_identities_and_files() {
     assert_eq!(MACHINE_TAG, *b"MRTY");
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"MTBD", 1));
-    assert_eq!(BEHAVIOUR_EPOCH, 1);
+    assert_eq!(BEHAVIOUR_EPOCH, 2);
     let ids = [FillProfile::Seeded, FillProfile::Zeros].map(|profile| {
         let boot = || Marty::power_on(launch(PowerOn { seed: 0, profile }), INSTANCE).unwrap();
         let mut system = boot();

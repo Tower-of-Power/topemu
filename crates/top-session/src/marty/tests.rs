@@ -126,18 +126,30 @@ fn marty_floppy_rewind_confirms_only_retained_patches_and_flushes_before_detach(
 
 #[test]
 fn marty_foreign_write_protection_alone_detaches_only_the_floppy() {
-    let mut session = boot_disk(Some(disk(1, false)));
-    let protected = boot_disk(Some(disk(1, true)))
-        .save_bytes(StateContext::File)
-        .unwrap();
-    session.load_bytes(StateContext::File, &protected).unwrap();
-    let machine = session.system().machine();
-    assert!(machine.peek_io().floppy.drive().protected);
-    assert_eq!(session.saves().image(FLOPPY), Some(&[1, 1][..]));
-    assert_eq!(session.saves().detached(FLOPPY), Some(DetachReason::Loaded));
-    assert_eq!(session.saves().detached(SETTINGS), None);
-    assert_eq!(session.saves().detached(BACKUP), None);
-    assert!(session.saves().waiting().next().is_none());
+    for protected in [true, false] {
+        let mut session = boot_disk(Some(disk(1, !protected)));
+        let state = boot_disk(Some(disk(1, protected)))
+            .save_bytes(StateContext::File)
+            .unwrap();
+        session.load_bytes(StateContext::File, &state).unwrap();
+        let check = |session: &mut MartySession| {
+            let machine = session.system().machine();
+            let expected = [u8::from(protected), 1];
+            assert_eq!(machine.peek_io().floppy.drive().protected, protected);
+            assert_eq!(machine.disk().protected(), protected);
+            assert_eq!(machine.disk().overlay(), expected);
+            let saves = session.saves();
+            assert_eq!(saves.image(FLOPPY), Some(&expected[..]));
+            assert_eq!(saves.detached(FLOPPY), Some(DetachReason::Loaded));
+            assert_eq!(saves.detached(SETTINGS), None);
+            assert_eq!(saves.detached(BACKUP), None);
+            assert!(saves.waiting().next().is_none());
+        };
+        check(&mut session);
+        session.reset(ResetKind::PowerOn).unwrap();
+        run(&mut session, ExecutionPhase::Retained);
+        check(&mut session);
+    }
 }
 
 #[derive(Default)]

@@ -293,6 +293,8 @@ fn marty_floppy_switch_persists_without_writes_and_allows_explicit_unlock() {
 
 #[test]
 fn marty_d88_protection_and_save_names_belong_to_individual_disks() {
+    use top_host_api::{ResetKind, StateContext};
+
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     // Two unformatted D88 disks and some container padding.
@@ -309,6 +311,12 @@ fn marty_d88_protection_and_save_names_belong_to_individual_disks() {
     let other = images.pop().unwrap().image;
     commit(mount(dir.to_owned().into(), Disk::new(other.clone(), true)).unwrap());
     let mut console = mount(dir.to_owned().into(), Disk::from(protected.clone())).unwrap();
+    let state = console.session.save_bytes(StateContext::File).unwrap();
+    console
+        .session
+        .load_bytes(StateContext::File, &state)
+        .unwrap();
+    console.session.reset(ResetKind::PowerOn).unwrap();
     let machine = console.session.system().machine();
     assert!(machine.peek_io().floppy.drive().protected);
     assert!(!machine.disk().protected());
@@ -318,20 +326,22 @@ fn marty_d88_protection_and_save_names_belong_to_individual_disks() {
     assert!(!overlay_path(dir, &protected).exists());
 }
 
+fn with_writes(base: &FloppyImage, value: u8) -> Disk {
+    let mut disk = Disk::from(base.clone());
+    let mut patch = vec![0, 1, 0, 0, 3, 0x68, 1];
+    patch.resize(7 + 10_416 + 1_302, 0);
+    patch[7] = value;
+    disk.load_overlay(&patch).unwrap();
+    disk
+}
+
 #[test]
 fn marty_preloaded_floppy_writes_survive_and_conflicting_writes_are_refused() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let base = image(7);
     let save_file = overlay_path(dir, &base);
-    let mount_patch = |value| {
-        let mut disk = Disk::from(base.clone());
-        let mut patch = vec![0, 1, 0, 0, 3, 0x68, 1];
-        patch.resize(7 + 10_416 + 1_302, 0);
-        patch[7] = value;
-        disk.load_overlay(&patch).unwrap();
-        mount(dir.to_owned().into(), disk)
-    };
+    let mount_patch = |value| mount(dir.to_owned().into(), with_writes(&base, value));
     commit(mount_patch(1).unwrap());
     let before = fs::read(&save_file).unwrap();
     let mut same = mount_patch(1).unwrap();
@@ -365,24 +375,36 @@ fn marty_rejects_foreign_torn_and_invalid_tracks_or_leaves_them_detached() {
     ] {
         let path = overlay_path(dir, &base);
         fs::write(&path, &bytes).unwrap();
-        let start = |leave_unfit| {
+        let start = |leave_unfit, disk| {
             mount(
                 SaveFolder {
                     path: dir.to_owned(),
                     leave_unfit,
                 },
-                Disk::from(base.clone()),
+                disk,
             )
         };
-        assert!(matches!(start(false), Err(e) if e.kind() == io::ErrorKind::InvalidData));
-        let mut console = start(true).unwrap();
-        assert_eq!(
-            console.session.saves().detached(FLOPPY),
-            Some(DetachReason::Unfit)
-        );
-        assert_eq!(console.session.saves().image(FLOPPY), Some(&[0, 1][..]));
-        assert_eq!(console.session.saves().detached(SETTINGS), None);
-        commit(console);
+        for preloaded in [false, true] {
+            let supplied = || {
+                if preloaded {
+                    with_writes(&base, 3)
+                } else {
+                    Disk::from(base.clone())
+                }
+            };
+            assert!(matches!(
+                start(false, supplied()),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData
+            ));
+            let disk = supplied();
+            let expected = disk.overlay();
+            let mut console = start(true, disk).unwrap();
+            let saves = console.session.saves();
+            assert_eq!(saves.detached(FLOPPY), Some(DetachReason::Unfit));
+            assert_eq!(saves.image(FLOPPY), Some(expected.as_slice()));
+            assert_eq!(saves.detached(SETTINGS), None);
+            commit(console);
+        }
         assert_eq!(fs::read(path).unwrap(), bytes);
     }
 }
