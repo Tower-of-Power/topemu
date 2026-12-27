@@ -2,9 +2,9 @@
 //! Tests of the project's open boot ROM (`firmware/tdo-open`, issue #905).
 //!
 //! The expected words are the resident contract of
-//! `docs/specs/3do-open-firmware-boot.md` §5.4 and §6, at the addresses the
+//! `docs/specs/3do-open-firmware-boot.md` §5.4, §6 and §7, at the addresses the
 //! image puts them. A change of the ROM source moves the pinned digest and
-//! may move the two resident addresses below.
+//! may move the pinned addresses below.
 
 use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -114,9 +114,9 @@ fn cold_boot_installs_the_resident_service_table() {
     // Slot 1 answers "valid": mov r0, #1 then mov pc, lr.
     assert_eq!(system.tdo_peek_word(target(1)), 0xE3A0_0001);
     assert_eq!(system.tdo_peek_word(target(1) + 4), 0xE1A0_F00E);
-    // Slot 0 returns 1 and restores the caller's status: movs pc, lr.
-    assert_eq!(system.tdo_peek_word(target(0)), 0xE3A0_0001);
-    assert_eq!(system.tdo_peek_word(target(0) + 4), 0xE1B0_F00E);
+    // Slot 0 loads the permanent ROM entry from its adjacent literal.
+    assert_eq!(system.tdo_peek_word(target(0)), 0xE51F_F004);
+    assert_eq!(system.tdo_peek_word(target(0) + 4), WARM_DIPIR);
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn cold_boot_sets_the_low_words_and_parks() {
     assert_eq!(system.tdo_peek_word(0x0000_02A8), 0x0000_02B0);
     // The resident part ends below the limit that fixed kernels impose.
     let registers = system.tdo_registers();
-    assert_eq!(registers.r[13], 0x0000_0B34);
+    assert_eq!(registers.r[13], STACK_TOP);
     assert!(registers.r[13] <= 0xD800);
     assert_status_screen(&system, BOOT_NO_DISC);
 }
@@ -353,11 +353,12 @@ fn insert_disc_screen_scans_out_on_both_fields_without_kernel_assistance() {
 // (class `OpenFirmware`), never the project ROM.
 
 /// Labels in `boot.s`. They move with the ROM source.
-const REFUSAL: usize = 0x9F8;
-const SHOW_STATUS: usize = 0x18FC;
-const PARK: usize = 0x193C;
-const GLYPHS: usize = 0x1B20;
-const LOAD_SYSTEM: u32 = 0x0300_0A70;
+const REFUSAL: usize = 0xA00;
+const SHOW_STATUS: usize = 0x1B84;
+const PARK: usize = 0x1BC4;
+const GLYPHS: usize = 0x1DA8;
+const LOAD_SYSTEM: u32 = 0x0300_0A78;
+const WARM_DIPIR: u32 = 0x0300_19A8;
 const ROM_BASE: u32 = 0x0300_0000;
 const STUB: usize = 0x4_0000;
 const OS_COMPONENT: usize = 0x8_0000;
@@ -508,9 +509,10 @@ fn assert_rejected(rom: Box<[u8]>, case: &str) {
     let returned = rom_address(STUB + 24);
     assert!((returned..=returned + 8).contains(&regs.r[15]), "{case}");
     assert_eq!(regs.r[0], 1, "{case}");
-    assert_eq!(regs.r[13], 0xB34, "{case}");
+    assert_eq!(regs.r[13], STACK_TOP, "{case}");
     assert_eq!(system.tdo_peek_word(0x28), 0, "{case}");
     assert_eq!(system.tdo_peek_word(OS_VERSION), 0, "{case}");
+    assert_eq!(system.tdo_peek_word(DISC_DIGEST), 0, "{case}");
     assert!(system.tdo_dram()[0x1_0000..0x4_0000] == untouched, "{case}");
 }
 
@@ -592,7 +594,7 @@ fn assert_entered(system: &System<Tdo>, placed: [u32; 4], form: u32, pointer: u3
     assert_eq!(registers.r[6], form, "boot form in R6");
     assert_eq!(registers.r[7], pointer, "R7");
     assert_eq!(registers.r[8], placed[0], "helper code in R8");
-    assert_eq!(registers.r[13], 0x0000_0B34);
+    assert_eq!(registers.r[13], STACK_TOP);
     assert_eq!(registers.r[15] & !0xF, placed[1], "spinning in the kernel");
     // Supervisor mode with both interrupt masks set.
     assert_eq!(registers.cpsr & 0xDF, 0xD3);
@@ -602,6 +604,9 @@ fn assert_entered(system: &System<Tdo>, placed: [u32; 4], form: u32, pointer: u3
 /// Label buffer and boot data of the resident part.
 const LABEL: u32 = 0x0000_02B0;
 const BOOT_DATA: u32 = 0x0000_02A4;
+const DISC_DIGEST: u32 = LABEL + 132;
+const SECTOR: u32 = DISC_DIGEST + 8;
+const STACK_TOP: u32 = SECTOR + 2048 + 2048;
 /// Slot 10 reads this word.
 const OS_VERSION: u32 = 0x0000_027C;
 
@@ -853,6 +858,268 @@ fn make_boot_disc_blocks(
     blocks
 }
 
+// --- Warm DIPIR through a real ARM reset from a synthetic kernel (§7) ----
+
+const CALLER: u32 = RELOCATABLE[1];
+const RESUME: u32 = CALLER + 17 * 4;
+
+fn warm_system() -> (System<Tdo>, Vec<[u8; 2048]>, u64) {
+    let blocks = make_boot_disc_blocks((24, 225), true, b"WARM", Some(1));
+    let mut system = power_on_with_disc(single_track_disc(&blocks, true));
+    let second = system.tdo_timebase().ticks_per_second();
+    run_to(&mut system, second);
+    assert_entered(&system, RELOCATABLE, 0x101, BOOT_DATA);
+
+    // Three records and their terminator. Neither sector's padding nor the
+    // signature following the table participates in this change detector.
+    let digest = blocks[0][..132]
+        .iter()
+        .chain(&blocks[1][..128])
+        .fold(0x811C_9DC5_u32, |hash, &byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+    assert_eq!(system.tdo_peek_word(DISC_DIGEST), digest);
+    (system, blocks, second)
+}
+
+fn change_disc(system: &mut System<Tdo>, blocks: &[[u8; 2048]]) {
+    system.tdo_open_tray();
+    let disc = single_track_disc(blocks, true);
+    tamper(system, |m| {
+        assert!(m.bus.drive.replace_disc_while_open(Some(disc)));
+    });
+    system.tdo_close_tray();
+}
+
+// Replace the running test kernel's spin in RAM. The unmodified ROM must
+// get here again via R14_svc with the caller's flags, stacks and vector.
+fn request_dipir(system: &mut System<Tdo>, flags: u8, selection: u8) {
+    assert!(system.tdo_write_host_ram(CALLER + 0xA4, &[flags]));
+    assert!(system.tdo_write_host_ram(0x10, &SPIN.to_be_bytes()));
+    assert!(system.tdo_write_host_ram(0x20, &[0xA5; 8]));
+    tamper(system, |m| {
+        let _ = m.bus.clio.write_word(0x84, 0x22); // audio enabled
+        m.bus.madam.write_word(0x08, mctl::FENCE_EN);
+    });
+    let program = [
+        0xE321_F0D7, // msr cpsr_c, #0xd7 (Abt32)
+        0xE3A0_D80A, // mov sp, #0xa0000
+        0xE321_F0D3, // msr cpsr_c, #0xd3 (Svc32)
+        0xE3A0_D809, // mov sp, #0x90000
+        0xE3A0_C05A, // mov r12, #0x5a
+        0xE3A0_250D, // mov r2, #0x03400000
+        0xE3A0_3000 | u32::from(selection),
+        0xE582_3500, // str r3, [r2, #SEL]
+        0xE592_3540, // ldr r3, [r2, #POLL]
+        0xE582_3540, // str r3, [r2, #POLL] (acknowledge MDAFF if set)
+        0xE3A0_0030, // mov r0, #SOFTRES | CLRDIP
+        0xE350_0030, // cmp r0, #0x30 (Z and C)
+        0xE582_0028, // str r0, [r2, #CSTATBITS]
+        0xE1A0_0000, // nop (allow for reset PC uncertainty, U-1021)
+        0xE1A0_0000,
+        0xE1A0_0000,
+        0xE1A0_0000,
+        SPIN,
+    ];
+    for (word, address) in program.into_iter().zip((CALLER..).step_by(4)) {
+        assert!(system.tdo_write_host_ram(address, &word.to_be_bytes()));
+    }
+}
+
+fn assert_resumed(system: &System<Tdo>, result: u32) {
+    let regs = system.tdo_registers();
+    assert!((RESUME..=RESUME + 8).contains(&regs.r[15]));
+    assert!((CALLER + 13 * 4..=RESUME).contains(&regs.r[14]));
+    assert_eq!(regs.cpsr, 0x6000_00D3);
+    assert_eq!(regs.spsr[1], regs.cpsr);
+    assert_eq!(regs.r[0], result);
+    assert_eq!(regs.r[2], 0x0340_0000);
+    assert_eq!(regs.r[12], 0x5A);
+    assert_eq!(regs.r[13], 0x9_0000);
+    assert_eq!(regs.bank[4][0], 0xA_0000);
+    assert_eq!(system.tdo_peek_word(0x10), SPIN);
+    assert_eq!(system.tdo_peek_word(0x20), 0xA5A5_A5A5);
+    assert_eq!(system.tdo_peek_word(0x24), 0xA5A5_A5A5);
+    assert_eq!(system.tdo_peek_word(0x28), CALLER);
+    assert!(!system.tdo_overlay_active());
+    assert_eq!(system.tdo_clio().peek_word(0x28) & 0x40, 0);
+    assert!(system.tdo_clio().audio_enabled());
+    assert_eq!(system.tdo_madam().mctl(), mctl::FENCE_EN | VIDEO_GATES);
+}
+
+#[test]
+fn warm_dipir_without_latches_resumes_even_a_disc_bound_application() {
+    let (mut system, _, second) = warm_system();
+    // The cold OLDDPR must disappear on a fresh reset with no active DPR.
+    assert_eq!(system.tdo_clio().peek_word(0x410), 0x4000);
+    let drive = *system.tdo_drive().state();
+    request_dipir(&mut system, 0x08, 0);
+    run_to(&mut system, second + second / 100);
+    assert_resumed(&system, 1);
+    assert_eq!(system.tdo_clio().peek_word(0x410), 0);
+    assert_eq!(system.tdo_clio().peek_word(0x414), 0);
+    assert_eq!(*system.tdo_drive().state(), drive);
+}
+
+#[test]
+fn warm_dipir_second_latch_rereads_only_metadata_and_preserves_kernel_ram() {
+    let (mut system, mut blocks, second) = warm_system();
+    blocks[0][132] = 0xCC;
+    blocks[1][128] = 0xAA;
+    blocks[3].fill(0);
+    change_disc(&mut system, &blocks);
+    tamper(&mut system, |m| {
+        // An absent device occupies DIPIR1. Unit 0 with alternate timing
+        // must be found in DIPIR2 and selected with its full address.
+        assert!(m.bus.clio.record_dipir(3));
+    });
+    request_dipir(&mut system, 0, 0x80);
+    let before = system.tdo_dram().to_vec();
+    run_to(&mut system, second + second / 4);
+    assert_eq!(system.tdo_clio().peek_word(0x410), 0x4003);
+    assert_eq!(system.tdo_clio().peek_word(0x414), 0x4080);
+    assert_eq!(system.tdo_peek_word(SECTOR), 0x0F07_0000);
+    assert_eq!(system.tdo_drive().state().head_frame, PREGAP_FRAMES);
+    run_to(&mut system, second + second * 3 / 5);
+    assert_resumed(&system, 1);
+    assert_eq!(system.tdo_clio().xbus_dev_sel(), 0x80);
+    assert_eq!(system.tdo_drive().state().head_frame, PREGAP_FRAMES + 1);
+    assert_eq!(system.tdo_drive().peek_data_len(), 0);
+    assert_eq!(system.tdo_drive().peek_status_len(), 0);
+    assert!(!system.tdo_drive().peek_media_access());
+    let sector = usize::try_from(SECTOR).unwrap();
+    let top = usize::try_from(STACK_TOP).unwrap();
+    let after = system.tdo_dram();
+    assert!(after[..sector] == before[..sector]);
+    assert!(after[top..] == before[top..]);
+    assert_eq!(&after[sector..sector + 2048], &blocks[1]);
+}
+
+fn assert_hard_reset(system: &System<Tdo>) {
+    assert!(!system.tdo_clio().audio_enabled());
+    assert!(system.tdo_clio().xbus_in_reset());
+    assert!(!system.tdo_clio().force_watchdog());
+    assert_eq!(system.tdo_peek_word(0x28), CALLER);
+    assert_eq!(system.tdo_peek_word(BOOT_DATA + 8), 1);
+}
+
+#[test]
+fn warm_dipir_changed_record_starts_watchdog_and_boots_the_replacement() {
+    let (mut system, mut blocks, second) = warm_system();
+    let digest = system.tdo_peek_word(DISC_DIGEST);
+    put(&mut blocks[1], 2 * 32 + 16, 0x1234_5678);
+    change_disc(&mut system, &blocks);
+    request_dipir(&mut system, 0, 0);
+    run_to(&mut system, second + second * 3 / 5);
+    assert_hard_reset(&system);
+    assert_eq!(system.tdo_peek_word(DISC_DIGEST), digest);
+    // CLIO note 17: natural expiry takes 189 fields. Leave time for the
+    // cold reader and loader to re-enter the kernel after ROD.
+    run_to(&mut system, second * 6);
+    assert_entered(&system, RELOCATABLE, 0x101, BOOT_DATA);
+    assert!(!system.tdo_clio().xbus_in_reset());
+    assert_eq!(system.tdo_clio().peek_word(0x28) & 0x43, 0);
+    assert_eq!(system.tdo_peek_word(BOOT_DATA + 8), 0x1234_5678);
+    assert_ne!(system.tdo_peek_word(DISC_DIGEST), digest);
+}
+
+#[test]
+fn warm_dipir_changed_label_alone_resets_even_with_the_same_kernel() {
+    let (mut system, mut blocks, second) = warm_system();
+    blocks[0][131] ^= 1;
+    change_disc(&mut system, &blocks);
+    request_dipir(&mut system, 0, 0);
+    run_to(&mut system, second + second * 3 / 5);
+    assert_hard_reset(&system);
+    assert_eq!(system.tdo_peek_byte(LABEL + 131), 0);
+}
+
+#[test]
+fn warm_dipir_checks_application_flags_before_probing_the_drive() {
+    let (mut system, _, second) = warm_system();
+    system.tdo_open_tray();
+    request_dipir(&mut system, 0x08, 0);
+    run_to(&mut system, second + second / 100);
+    assert_hard_reset(&system);
+
+    let (mut system, _, second) = warm_system();
+    system.tdo_open_tray();
+    request_dipir(&mut system, 0x18, 0);
+    run_to(&mut system, second + second / 2);
+    assert_resumed(&system, 3);
+    assert_eq!(system.tdo_drive().peek_motion(), DriveMotion::Open);
+}
+
+#[test]
+fn warm_dipir_launched_application_accepts_data_labels_but_resets_for_boot_media() {
+    for flag in [0x01, 0x04, 0] {
+        let (mut system, mut blocks, second) = warm_system();
+        blocks[0][7] = flag;
+        if flag != 0 {
+            blocks[1].fill(0); // a data disc need not carry Portfolio
+        }
+        change_disc(&mut system, &blocks);
+        request_dipir(&mut system, 0x28, 0);
+        run_to(&mut system, second + second / 2);
+        if flag == 0 {
+            assert_hard_reset(&system);
+        } else {
+            assert_resumed(&system, 2);
+            assert_eq!(system.tdo_peek_byte(LABEL + 7), 0);
+        }
+    }
+}
+
+#[test]
+fn warm_dipir_without_a_system_restarts_into_the_rom_refusal_screen() {
+    let (mut system, mut blocks, second) = warm_system();
+    blocks[1].fill(0);
+    change_disc(&mut system, &blocks);
+    request_dipir(&mut system, 0, 0);
+    run_to(&mut system, second * 2);
+    assert_status_screen(&system, BOOT_BAD_TABLE);
+    assert_eq!(system.tdo_peek_word(0x28), 0);
+    assert_eq!(system.tdo_peek_word(DISC_DIGEST), 0);
+}
+
+#[test]
+fn warm_dipir_cliot_restores_the_caller_and_rearms_the_next_reset() {
+    let (mut system, _, second) = warm_system();
+    system.tdo_open_tray();
+    system.tdo_close_tray();
+    request_dipir(&mut system, 0, 0);
+    // Interrupt a WR_COM sequence after the 300 ms settling delay.
+    let mut edge = second + second * 29 / 100;
+    let step = u64::from(system.tdo_timebase().dspp()) * 200;
+    while edge < second + second / 3 {
+        run_to(&mut system, edge);
+        if system.tdo_drive().state().cmd_len > 0 {
+            break;
+        }
+        edge += step;
+    }
+    assert!(system.tdo_drive().state().cmd_len > 0);
+    system.tdo_open_tray();
+    run_to(&mut system, edge + second / 20);
+    assert_eq!(system.tdo_clio().peek_word(0x410), 0x8000);
+    assert_eq!(system.tdo_madam().peek_word(0x20), 0);
+    assert_ne!(system.tdo_drive().peek_poll() & 8, 0);
+    run_to(&mut system, edge + second / 5);
+    assert_eq!(system.tdo_drive().peek_poll() & 8, 0);
+    assert!(system.tdo_drive().peek_media_access());
+    run_to(&mut system, edge + second * 4 / 5);
+    assert_resumed(&system, 0);
+    assert!(!system.tdo_drive().peek_media_access());
+    assert_eq!(system.tdo_clio().peek_word(0x410), 0x8000);
+    // Repeat the request from RAM. An empty latch would falsely return 1.
+    assert!(system.tdo_write_host_ram(RESUME, &branch(RESUME, CALLER).to_be_bytes()));
+    run_to(&mut system, edge + second * 9 / 10);
+    assert_eq!(system.tdo_clio().peek_word(0x410), 0x4000);
+    assert!(system.tdo_write_host_ram(RESUME, &SPIN.to_be_bytes()));
+    run_to(&mut system, edge + second * 6 / 5);
+    assert_resumed(&system, 3);
+}
+
 fn assert_disc_rejected(disc: TdoDisc, expected: (u32, &str), case: &str) -> System<Tdo> {
     let mut system = power_on_with_disc(disc);
     let untouched = vec![0xA5; 0x3_0000];
@@ -863,13 +1130,14 @@ fn assert_disc_rejected(disc: TdoDisc, expected: (u32, &str), case: &str) -> Sys
     run_to(&mut system, budget);
     let regs = system.tdo_registers();
     assert_status_screen(&system, expected);
-    assert_eq!(regs.r[13], 0x0000_0B34, "{case}");
+    assert_eq!(regs.r[13], STACK_TOP, "{case}");
     assert_eq!(regs.cpsr & 0xDF, 0xD3, "{case}");
     assert_eq!(system.tdo_peek_word(0x10), 0, "{case}");
     assert_eq!(system.tdo_peek_word(0x20), 0, "{case}");
     assert_eq!(system.tdo_peek_word(0x24), 0, "{case}");
     assert_eq!(system.tdo_peek_word(0x28), 0, "{case}");
     assert_eq!(system.tdo_peek_word(OS_VERSION), 0, "{case}");
+    assert_eq!(system.tdo_peek_word(DISC_DIGEST), 0, "{case}");
     assert_eq!(system.tdo_peek_word(BOOT_DATA + 8), 0, "{case}");
     let label_off = usize::try_from(LABEL).unwrap();
     assert_eq!(
@@ -1104,7 +1372,7 @@ fn disc_boot_old_form_0x0f_only_boots_kernel_0_0_and_rejects_newer() {
     assert_eq!(regs.r[6], 0x100);
     assert_eq!(regs.r[7], LABEL);
     assert_eq!(regs.r[8], 0);
-    assert_eq!(regs.r[13], 0x0000_0B34);
+    assert_eq!(regs.r[13], STACK_TOP);
     assert_eq!(regs.r[15] & !0xF, FIXED[1]);
     assert_eq!(regs.cpsr & 0xDF, 0xD3);
     assert_eq!(system.tdo_peek_word(0x28), FIXED[1]);
@@ -1258,7 +1526,7 @@ fn disc_boot_mid_read_tray_open_exits_cleanly_without_hanging() {
     run_to(&mut tray_sys, edge + tps / 8);
     let tray_regs = tray_sys.tdo_registers();
     assert_status_screen(&tray_sys, BOOT_NO_DISC);
-    assert_eq!(tray_regs.r[13], 0x0000_0B34);
+    assert_eq!(tray_regs.r[13], STACK_TOP);
     assert_eq!(tray_regs.cpsr & 0xDF, 0xD3);
     assert_eq!(tray_sys.tdo_drive().peek_motion(), DriveMotion::Open);
     assert_eq!(tray_sys.tdo_peek_word(0x10), 0);
@@ -1301,7 +1569,7 @@ fn disc_boot_mid_command_tray_open_recovers_from_cliot_abort() {
     run_to(&mut sys, edge + tps / 8);
     let regs = sys.tdo_registers();
     assert_status_screen(&sys, BOOT_NO_DISC);
-    assert_eq!(regs.r[13], 0x0000_0B34);
+    assert_eq!(regs.r[13], STACK_TOP);
     assert_eq!(regs.cpsr & 0xDF, 0xD3);
     // DIPIR1 bit 15 latched on unit 0 proves the blocked WR_COM actually hit
     // the CLIOT abort path and bd_abort_handler cleared MADAM.ABORT.
@@ -1339,7 +1607,7 @@ fn disc_boot_tray_open_during_placement_aborts_kernel_entry() {
     run_to(&mut sys, edge + tps / 2);
     let regs = sys.tdo_registers();
     assert_status_screen(&sys, BOOT_NO_DISC);
-    assert_eq!(regs.r[13], 0x0000_0B34);
+    assert_eq!(regs.r[13], STACK_TOP);
     assert_eq!(regs.cpsr & 0xDF, 0xD3);
     assert_eq!(sys.tdo_peek_word(0x28), 0);
     assert_eq!(sys.tdo_peek_word(OS_VERSION), 0);
@@ -1379,7 +1647,7 @@ fn disc_boot_stalled_drive_exits_via_poll_timeout() {
     run_to(&mut sys, edge + 2 * tps);
     let regs = sys.tdo_registers();
     assert_status_screen(&sys, BOOT_NO_DISC);
-    assert_eq!(regs.r[13], 0x0000_0B34);
+    assert_eq!(regs.r[13], STACK_TOP);
     assert_eq!(sys.tdo_peek_word(0x10), 0);
 }
 
