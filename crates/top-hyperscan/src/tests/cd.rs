@@ -27,12 +27,12 @@ use top_disc::cdrom::edc;
 use top_disc::iso9660::{DataTrack, primary_volume};
 use top_disc::subchannel::SubQ;
 use top_disc::{CdMedia, CdSector, CdTrack, Frame, FrameSource, SectorKind};
-use top_spg290::CLOCK;
 use top_spg290::cd::{
-    CD, CFG_DESCRAMBLE_RAW, CFG_NO_SYNC_CDDA, CTRL_SEEK, DEFAULT_DMA_FRAME_BYTES, IRQ_DMA_DONE,
-    IRQ_ERROR, IRQ_LID_OPEN, IRQ_SEEK_FOUND, RAW_SECTOR_BYTES, STS_CRC_ERR, STS_LAST_ERR,
-    STS_SEEK_FOUND, STS_SEEK_LOST,
+    CD, CFG_DESCRAMBLE_RAW, CFG_NO_SYNC_CDDA, CTRL_PAUSE, CTRL_RECEIVE, CTRL_SEEK, CTRL_STOP,
+    DEFAULT_DMA_FRAME_BYTES, IRQ_DMA_DONE, IRQ_ERROR, IRQ_LID_OPEN, IRQ_SEEK_FOUND,
+    RAW_SECTOR_BYTES, STS_CRC_ERR, STS_LAST_ERR, STS_SEEK_FOUND, STS_SEEK_LOST,
 };
+use top_spg290::{CLOCK, Reset};
 
 fn write_reg(board: &mut HyperScan, address: u32, data: u32) {
     assert!(board.soc.write(address, data, u32::MAX));
@@ -1054,4 +1054,318 @@ fn host_frame_source_media_fault_propagates_without_guest_data() {
     let fault = media_fault.expect("expected host MediaFault on frame 166");
     assert_eq!(fault.frame, 166);
     assert_eq!(fault.code, 5);
+}
+
+#[test]
+fn redundant_lid_close_while_tracking_is_noop() {
+    let discs = make_synthetic_iso_disc();
+    let mut rom = [0_u8; 4];
+    emit(&mut rom, 0, SLEEP);
+    let mut ram = vec![0_u8; 0x2000];
+    let mut board = HyperScan::default();
+    mount_disc(&mut board, &discs);
+
+    // Seek to LBA 16 so the head is tracking inside the program area with valid Q.
+    write_reg(&mut board, CD + 0x60, 0x8000_0000);
+    write_reg(&mut board, CD + 0x64, 0x8000_1fff);
+    write_reg(&mut board, CD + 0x68, 0x8000_0000);
+    write_reg(&mut board, CD + 0x6c, 16);
+    write_reg(&mut board, CD + 0x48, 0x00);
+    write_reg(&mut board, CD + 0x4c, 0x02);
+    write_reg(&mut board, CD + 0x50, 0x16);
+    write_reg(&mut board, CD + 0x44, (1 << 8) | CTRL_SEEK);
+    step_ticks(
+        &mut board,
+        &discs,
+        &mut ram,
+        &rom,
+        SPIN_UP_TICKS + SEEK_BASE_TICKS + 100_000,
+    );
+
+    assert_eq!(board.cd_drive().phase(), DrivePhase::Tracking);
+    let head_before = board.cd_drive().head_position();
+    let q_ready_before = servo_read(&mut board, 0x34c);
+    let q_frame_before = servo_read(&mut board, 0x349);
+    assert_eq!(q_ready_before, 0x40);
+    assert_eq!(q_frame_before, 0x16);
+
+    // Closing an already-closed lid must be a strict no-op (B1 regression).
+    board.move_lid(&discs, LidAction::Close).unwrap();
+    board.move_lid(&discs, LidAction::Close).unwrap();
+    assert_eq!(board.cd_drive().phase(), DrivePhase::Tracking);
+    assert_eq!(board.cd_drive().head_position(), head_before);
+    assert_eq!(servo_read(&mut board, 0x34c), q_ready_before);
+    assert_eq!(servo_read(&mut board, 0x349), q_frame_before);
+}
+
+#[test]
+fn lid_open_during_active_dma_cancels_grant_and_preserves_remaining_ram() {
+    let discs = make_synthetic_iso_disc();
+    let mut rom = [0_u8; 4];
+    emit(&mut rom, 0, SLEEP);
+    let mut ram = vec![0x99_u8; 0x2000];
+    let mut board = HyperScan::default();
+    board.set_waits(3);
+    mount_disc(&mut board, &discs);
+
+    write_reg(&mut board, CD + 0x60, 0x8000_0000);
+    write_reg(&mut board, CD + 0x64, 0x8000_1fff);
+    write_reg(&mut board, CD + 0x68, 0x8000_0000);
+    write_reg(
+        &mut board,
+        CD + 0x6c,
+        u32::try_from(RAW_SECTOR_BYTES).unwrap(),
+    );
+    write_reg(&mut board, CD + 0x70, 1);
+    write_reg(&mut board, CD + 0x48, 0x00);
+    write_reg(&mut board, CD + 0x4c, 0x02);
+    write_reg(&mut board, CD + 0x50, 0x16);
+    write_reg(&mut board, CD + 0x44, (1 << 8) | CTRL_SEEK);
+
+    let mut held_cd = false;
+    let mut ticks = 0_u64;
+    while ticks < SPIN_UP_TICKS + 3 * CD_SECTOR_1X_TICKS {
+        let mut memory = Memory {
+            ram: &mut ram,
+            parallel: &rom,
+            internal: &[],
+        };
+        let (spent, _) = board
+            .advance_with_disc(&mut memory, &discs, u64::MAX)
+            .unwrap();
+        ticks += spent;
+        if board
+            .arbiter
+            .held
+            .is_some_and(|grant| grant.master == Master::Cd)
+        {
+            held_cd = true;
+            break;
+        }
+    }
+    assert!(held_cd);
+
+    board.move_lid(&discs, LidAction::Open).unwrap();
+    assert_eq!(
+        board.soc.read_bus(CD + 0x78).unwrap() & (IRQ_LID_OPEN | IRQ_ERROR),
+        IRQ_LID_OPEN | IRQ_ERROR
+    );
+    for _ in 0..16 {
+        let mut memory = Memory {
+            ram: &mut ram,
+            parallel: &rom,
+            internal: &[],
+        };
+        let (_, event) = board
+            .advance_with_disc(&mut memory, &discs, u64::MAX)
+            .unwrap();
+        assert!(event.beat.is_none_or(|b| b.master != Master::Cd));
+    }
+    assert!(
+        board
+            .arbiter
+            .held
+            .is_none_or(|grant| grant.master != Master::Cd)
+    );
+    assert!(ram[256..RAW_SECTOR_BYTES].iter().all(|&b| b == 0x99));
+}
+
+#[test]
+fn cd_clock_resume_retires_grant_and_speed_skip_receive_resync_on_reset() {
+    let discs = make_synthetic_iso_disc();
+    let mut rom = [0_u8; 4];
+    emit(&mut rom, 0, SLEEP);
+    let mut ram = vec![0_u8; 0x2000];
+    let mut board = HyperScan::default();
+    board.set_waits(2);
+    mount_disc(&mut board, &discs);
+    step_ticks(&mut board, &discs, &mut ram, &rom, SPIN_UP_TICKS + 10_000);
+
+    // Exercise SetSpeed(4), Skip(+7666 -> frame 166), and Receive on CdDrive.
+    servo_write(&mut board, 0x020, 2); // 4x
+    servo_write(&mut board, 0x19a, 0x1d);
+    servo_write(&mut board, 0x29a, 0xf2); // 0x1df2 = 7666 (7500 lead-in + 166)
+    servo_write(&mut board, 0x013, 0x01); // skip forward
+    write_reg(&mut board, CD + 0x60, 0x8000_0000);
+    write_reg(&mut board, CD + 0x64, 0x8000_1fff);
+    write_reg(&mut board, CD + 0x68, 0x8000_0000);
+    write_reg(&mut board, CD + 0x6c, 32);
+    write_reg(&mut board, CD + 0x44, CTRL_RECEIVE);
+
+    let mut held_cd = false;
+    let mut ticks = 0_u64;
+    while ticks < CD_SECTOR_1X_TICKS {
+        let mut memory = Memory {
+            ram: &mut ram,
+            parallel: &rom,
+            internal: &[],
+        };
+        let (spent, _) = board
+            .advance_with_disc(&mut memory, &discs, u64::MAX)
+            .unwrap();
+        ticks += spent;
+        if board
+            .arbiter
+            .held
+            .is_some_and(|grant| grant.master == Master::Cd)
+        {
+            held_cd = true;
+            break;
+        }
+    }
+    assert!(held_cd);
+    assert_eq!(board.cd_drive().speed(), 4);
+
+    // Pause CD clock, then resume and verify the stalled Master::Cd beat retires.
+    write_reg(&mut board, CLOCK + 0x44, 2);
+    step_ticks(&mut board, &discs, &mut ram, &rom, 20_000);
+    assert_eq!(board.arbiter.held.unwrap().master, Master::Cd);
+    write_reg(&mut board, CLOCK + 0x44, 3);
+    let mut retired = false;
+    for _ in 0..32 {
+        let mut memory = Memory {
+            ram: &mut ram,
+            parallel: &rom,
+            internal: &[],
+        };
+        if let Some(Beat {
+            master: Master::Cd,
+            reply: Reply::Ready(_),
+            ..
+        }) = board
+            .advance_with_disc(&mut memory, &discs, u64::MAX)
+            .unwrap()
+            .1
+            .beat
+        {
+            retired = true;
+            break;
+        }
+    }
+    assert!(retired, "resumed CD clock did not retire stalled beat");
+
+    // Resetting CLOCK + 0x44 resyncs CdDrive speed back to 1x.
+    write_reg(&mut board, CLOCK + 0x44, 0);
+    step_ticks(&mut board, &discs, &mut ram, &rom, 4_704);
+    assert_eq!(board.cd_drive().speed(), 1);
+}
+
+#[test]
+fn cdda_silences_on_stop_and_pause() {
+    let discs = make_mixed_audio_disc();
+    let mut rom = [0_u8; 4];
+    emit(&mut rom, 0, SLEEP);
+    let mut ram = vec![0_u8; 0x2000];
+    let mut board = HyperScan::default();
+    mount_disc(&mut board, &discs);
+
+    write_reg(&mut board, CD + 0x40, CFG_NO_SYNC_CDDA | CFG_DESCRAMBLE_RAW);
+    write_reg(&mut board, CD + 0x60, 0x8000_0000);
+    write_reg(&mut board, CD + 0x64, 0x8000_1fff);
+    write_reg(&mut board, CD + 0x68, 0x8000_0000);
+    write_reg(&mut board, CD + 0x6c, 0);
+    write_reg(&mut board, CD + 0x48, 0x00);
+    write_reg(&mut board, CD + 0x4c, 0x02);
+    write_reg(&mut board, CD + 0x50, 0x10);
+    write_reg(&mut board, CD + 0x44, CTRL_SEEK);
+    step_ticks(
+        &mut board,
+        &discs,
+        &mut ram,
+        &rom,
+        SPIN_UP_TICKS + SEEK_BASE_TICKS + 4 * AUDIO_PERIOD,
+    );
+    assert_eq!(board.cd_drive().audio_output(), [12_000, -8_000]);
+
+    // STOP silences CD-DA immediately.
+    write_reg(&mut board, CD + 0x44, CTRL_STOP);
+    step_ticks(&mut board, &discs, &mut ram, &rom, 4_704);
+    assert_eq!(board.cd_drive().audio_output(), [0, 0]);
+
+    // Restart CD-DA and verify PAUSE silences after sector boundary.
+    write_reg(&mut board, CD + 0x44, CTRL_SEEK);
+    step_ticks(
+        &mut board,
+        &discs,
+        &mut ram,
+        &rom,
+        SEEK_BASE_TICKS + 4 * AUDIO_PERIOD,
+    );
+    assert_eq!(board.cd_drive().audio_output(), [12_000, -8_000]);
+    write_reg(&mut board, CD + 0x44, CTRL_PAUSE);
+    step_ticks(&mut board, &discs, &mut ram, &rom, 4_704);
+    assert_eq!(board.cd_drive().audio_output(), [0, 0]);
+}
+
+#[test]
+fn tick_with_disc_matches_advance_with_disc_and_system_reset_keeps_lid() {
+    let discs = make_synthetic_iso_disc();
+    let mut rom = [0_u8; 4];
+    emit(&mut rom, 0, SLEEP);
+    let mut ram_a = vec![0_u8; 0x2000];
+    let mut board_a = HyperScan::default();
+    mount_disc(&mut board_a, &discs);
+
+    write_reg(&mut board_a, CD + 0x60, 0x8000_0000);
+    write_reg(&mut board_a, CD + 0x64, 0x8000_1fff);
+    write_reg(&mut board_a, CD + 0x68, 0x8000_0000);
+    write_reg(&mut board_a, CD + 0x6c, 64);
+    write_reg(&mut board_a, CD + 0x70, 1);
+    write_reg(&mut board_a, CD + 0x48, 0x00);
+    write_reg(&mut board_a, CD + 0x4c, 0x02);
+    write_reg(&mut board_a, CD + 0x50, 0x16);
+    write_reg(&mut board_a, CD + 0x44, (1 << 8) | CTRL_SEEK);
+
+    // Advance to 50 ticks before the seek lands, then clone and compare single-tick
+    // execution against irregular advance_with_disc cuts across seek landing + DMA drain.
+    let pre = SPIN_UP_TICKS + SEEK_BASE_TICKS - 50;
+    step_ticks(&mut board_a, &discs, &mut ram_a, &rom, pre);
+    let mut board_b = board_a.clone();
+    let mut ram_b = ram_a.clone();
+
+    let window = 60_000_u64;
+    for _ in 0..window {
+        let mut memory = Memory {
+            ram: &mut ram_a,
+            parallel: &rom,
+            internal: &[],
+        };
+        let _ = board_a.tick_with_disc(&mut memory, &discs).unwrap();
+    }
+    let mut remaining = window;
+    for &cut in [17_u64, 1, 1_176, 4_703, 9_999].iter().cycle() {
+        let mut budget = cut.min(remaining);
+        while budget > 0 {
+            let mut memory = Memory {
+                ram: &mut ram_b,
+                parallel: &rom,
+                internal: &[],
+            };
+            let (spent, _) = board_b
+                .advance_with_disc(&mut memory, &discs, budget)
+                .unwrap();
+            budget -= spent;
+            remaining -= spent;
+        }
+        if remaining == 0 {
+            break;
+        }
+    }
+    assert_eq!(board_a, board_b);
+    assert_eq!(ram_a, ram_b);
+    assert_eq!(board_a.soc.read(CD + 0x68), Some(0x8000_0040));
+
+    // System reset resets CD registers while preserving the closed lid and seated disc.
+    write_reg(&mut board_a, CLOCK, 0x47);
+    let mut memory = Memory {
+        ram: &mut ram_a,
+        parallel: &rom,
+        internal: &[],
+    };
+    let ev = board_a.tick_with_disc(&mut memory, &discs).unwrap();
+    assert_eq!(ev.reset, Reset::System);
+    assert!(!board_a.lid().is_open());
+    assert_eq!(board_a.lid().disc(), Some(0));
+    assert_eq!(board_a.cd_drive().phase(), DrivePhase::Tracking);
+    assert_eq!(servo_read(&mut board_a, 0x079), 0xe3);
 }

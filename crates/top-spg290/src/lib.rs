@@ -335,13 +335,14 @@ impl Spg290 {
                 let inputs = (self.pins.tft_input, self.pins.input);
                 let capture = self.timers.map(|timer| timer.input());
                 let drive = self.cd.drive_status();
+                let cd_seq = self.cd.dma_seq();
                 *self = Self::default();
                 self.interrupts.external = external;
                 (self.pins.tft_input, self.pins.input) = inputs;
                 for (timer, level) in self.timers.iter_mut().zip(capture) {
                     timer.capture(level, false);
                 }
-                self.cd.restore_drive_status(drive);
+                self.cd.restore_after_system_reset(drive, cd_seq);
                 self.clocks[0xe8 / 4] = status;
             }
             return Edges {

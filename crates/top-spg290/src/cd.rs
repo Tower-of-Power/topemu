@@ -90,9 +90,10 @@
 //!    wrapping to `P_CD_BUF_BTM_ADDR` immediately after passing inclusive
 //!    `P_CD_BUF_TOP_ADDR` \[1] pp. 292–293.
 //! 4. **Q and data synchronization.** Each [`SectorArrival`] latches its Q
-//!    subchannel (`0x340..=0x34B`, `0x34C` bit 6) atomically with the frame
-//!    delivered to CDDSP, so Q readback and DMA'd SDRAM bytes always correspond
-//!    to the same physical sector. Invalid or absent Q clears `0x34C`.
+//!    subchannel (`0x340..=0x34B`, `0x34C` bit 6) as the head advances,
+//!    synchronizing Q readback with the sector presented to CDDSP. Invalid or
+//!    absent Q clears `0x34C`. Lead-in arrivals carry TOC Q and only raise
+//!    `CRC_ERR | LAST_ERR | IRQ_ERROR` if CDDSP is actively streaming there.
 //! 5. **Count IRQ, masking and read-to-clear status.** When `P_CD_FRAME_CNT`
 //!    is programmed to `N > 0`, completing each frame's final SDRAM beat
 //!    decrements the counter and asserts `IRQ_DMA_DONE` (`P_CD_IRQSTS` bit 0)
@@ -111,11 +112,13 @@
 //!    `OVERFLOW` (`+0x54` bit 7) and `IRQ_ERROR` without clobbering the active
 //!    transfer. Opening the lid (`lid_open: false -> true`) clears Q/frame
 //!    latches, cancels any active seek or DMA, sets `SEEK_LOST` (when seeking)
-//!    and raises `IRQ_LID_OPEN | IRQ_ERROR`.
+//!    and raises `IRQ_LID_OPEN | IRQ_ERROR` whenever a seek, stream or staged
+//!    DMA transfer was active.
 //!
 //! # Known unknowns
 //!
-//! No ledger range allocated. Q5 \[2] tracks physical optical/servo verification:
+//! No ledger range allocated. Q5 \[2] tracks physical optical/servo
+//! verification; the following provisional model choices remain unverified:
 //! - **`P_IF51_CONTROL` read polarity.** \[1] p. 289 states `1` means finished,
 //!   whereas \[5]\[6]\[7] return `0` when ready so retail firmware polling loops
 //!   terminate. This model follows `0 = ready, 1 = busy` (`single-source`).
@@ -128,23 +131,26 @@
 //!   bytes per frame while \[5] writes zero-filled bytes past `2352` for data
 //!   and `2352` bytes for CD-DA. Hardware tail contents (header/status/padding)
 //!   are `unknown`; this model defaults the 16 tail bytes to zero.
-//! - **`DATASWAP` (`P_CDDSP_CONFIG` bit 14) and `P_CD_START_ADR` (`MIU + 0x58`).**
-//!   \[1] p. 290 describes big-endian DSP output converted to 32-bit little-endian
-//!   in SDRAM, and \[3] p. 209 describes MIU adding `P_CD_START_ADR` to a local
-//!   offset whereas \[1] p. 292 places full kernel addresses in `BTM_ADDR`/
-//!   `TOP_ADDR`/`WRITE_PTR`. This model retains `MIU + 0x58` for readback,
-//!   translates `WRITE_PTR` kernel aliases via `& 0x1FFF_FFFF`, and writes raw
-//!   sector byte order into little-endian 32-bit SDRAM words.
-//! - **Servo command set, legal speeds and retry policy.** Internal 8051 servo
-//!   registers (`0x013..=0x509`) come from `single-source` \[5]\[6]\[7]; actual
-//!   settle timing, speed limits and firmware retry paths remain Q5.
+//! - **`DATASWAP` (`P_CDDSP_CONFIG` bit 14), `P_CD_START_ADR` (`MIU + 0x58`)
+//!   and ring boundary edge cases.** \[1] p. 290 describes big-endian DSP
+//!   output converted to 32-bit little-endian in SDRAM, and \[3] p. 209
+//!   describes MIU adding `P_CD_START_ADR` to a local offset whereas \[1]
+//!   p. 292 places full kernel addresses in `BTM_ADDR`/`TOP_ADDR`/`WRITE_PTR`.
+//!   This model retains `MIU + 0x58` for readback, translates `WRITE_PTR`
+//!   kernel aliases via `& 0x1FFF_FFFF`, writes raw sector byte order into
+//!   little-endian 32-bit SDRAM words, wraps `write_ptr > top` to `btm`, and
+//!   leaves unprogrammed `(0, 0)` or `write_ptr < btm` bounds unverified.
+//! - **Servo command set, `+0x80`, legal speeds and retry policy.** Internal
+//!   8051 servo registers (`0x013..=0x509`) and auxiliary `+0x80` come from
+//!   `single-source` \[5]\[6]\[7]; actual settle timing, speed limits and
+//!   firmware retry paths remain unverified.
 //!
 //! # References
 //!
 //! 1. Sunplus [SPG290 Register Guide v1.0](https://github.com/ppcasm/score-sdk/blob/c382097edc0888a44f22c3116db9c153142a31cd/documentation/score7/SPG290A_REGISTER_GUIDE_V1.0.pdf),
 //!    15 Dec 2005, PDF pp. 41, 54, 169, 288–293.
 //! 2. `docs/research/hyperscan/README.md:274–308,459` and
-//!    `docs/research/hyperscan/plan.md:62–66,91–102,283`.
+//!    `docs/research/hyperscan/plan.md:68,91–102,283`.
 //! 3. Sunplus [SPG290 Programming Guide v0.5](https://github.com/ppcasm/score-sdk/blob/c382097edc0888a44f22c3116db9c153142a31cd/documentation/score7/SPG290_PROGRAMMING_GUIDE_V0.5.pdf),
 //!    Oct 2005, PDF pp. 209–210.
 //! 4. [S+core SDK](https://github.com/ppcasm/score-sdk/tree/c382097edc0888a44f22c3116db9c153142a31cd),
@@ -479,8 +485,13 @@ impl Cd {
         self.drive
     }
 
-    pub(super) fn restore_drive_status(&mut self, status: DriveStatus) {
+    pub(super) const fn dma_seq(&self) -> u64 {
+        self.dma_seq
+    }
+
+    pub(super) fn restore_after_system_reset(&mut self, status: DriveStatus, prev_seq: u64) {
         self.drive = status;
+        self.dma_seq = prev_seq.wrapping_add(1).max(1);
     }
 
     pub(super) fn reset(&mut self) {
@@ -493,6 +504,8 @@ impl Cd {
             dma_seq: next_seq,
             ..Self::default()
         };
+        self.push_command(ServoCommand::Stop);
+        self.push_command(ServoCommand::SetSpeed(1));
     }
 
     pub(super) const fn miu_base(&self) -> u32 {
@@ -1088,6 +1101,10 @@ impl Cd {
                 return;
             };
             self.dsp_status &= !(STS_SEEK_FOUND | STS_SEEK_LOST);
+            if self.staged.is_some() {
+                self.staged = None;
+                let _ = self.bump_dma_seq();
+            }
             self.stream = StreamState::Seeking { target };
             self.push_command(ServoCommand::Seek(target));
         } else if value & (CTRL_RECEIVE | CTRL_FREERUN) != 0 {

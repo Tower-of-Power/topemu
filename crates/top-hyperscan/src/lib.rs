@@ -492,8 +492,9 @@ impl HyperScan {
     /// Advance one grid tick with an attached host [`DiscSet`].
     ///
     /// # Errors
-    /// Propagates host [`MediaFault`] when the frame source fails to supply a
-    /// sector.
+    /// Propagates a fatal host [`MediaFault`] when the frame source fails to
+    /// supply a sector; on error the caller must treat the step as faulted
+    /// rather than resuming from partial state.
     pub fn tick_with_disc(
         &mut self,
         memory: &mut Memory<'_>,
@@ -527,8 +528,9 @@ impl HyperScan {
     /// drive event, or caller cut, whichever comes first.
     ///
     /// # Errors
-    /// Propagates host [`MediaFault`] when the frame source fails to supply a
-    /// sector.
+    /// Propagates a fatal host [`MediaFault`] when the frame source fails to
+    /// supply a sector; on error the caller must treat the step as faulted
+    /// rather than resuming from partial state.
     pub fn advance_with_disc(
         &mut self,
         memory: &mut Memory<'_>,

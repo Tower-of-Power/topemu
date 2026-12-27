@@ -44,14 +44,15 @@
 //! # Known unknowns
 //!
 //! No ledger range allocated. Q5 \[1] tracks physical spindle spin-up time,
-//! seek profile, lead-in/lead-out lengths, legal speed switches, retry policy
-//! and CD-DA analogue routing. All mechanical timings here are provisional
-//! integer constants aligned to the 127.008 GHz board grid.
+//! seek profile, lead-in/lead-out lengths, free-running head behavior during
+//! `PAUSE`/`STOP`, legal speed switches, retry policy and CD-DA analogue
+//! routing. All mechanical timings here are provisional integer constants
+//! aligned to the 127.008 GHz board grid.
 //!
 //! # References
 //!
 //! 1. `docs/research/hyperscan/README.md:274–308,459`.
-//! 2. `docs/research/hyperscan/plan.md:62–66,85–126,283`.
+//! 2. `docs/research/hyperscan/plan.md:68,85–126,283`.
 //! 3. [MAME](https://github.com/mamedev/mame/tree/72764c31cd48f12e82bc86fbd8f92a33972a5dbd),
 //!    `src/devices/machine/spg290_cdservo.cpp:13–14,350–415`.
 
@@ -275,9 +276,13 @@ impl CdDrive {
         discs: &DiscSet,
         action: LidAction,
     ) -> Result<(), LidError> {
+        let was_open = self.lid.is_open();
         self.lid.apply(discs, action)?;
         match action {
             LidAction::Open => {
+                if was_open {
+                    return Ok(());
+                }
                 self.phase = DrivePhase::LidOpen;
                 self.sector_remaining = 0;
                 self.silence_cdda();
@@ -286,6 +291,10 @@ impl CdDrive {
                 self.phase = DrivePhase::LidOpen;
             }
             LidAction::Close => {
+                if !was_open {
+                    return Ok(());
+                }
+                self.silence_cdda();
                 if self.lid.disc().is_some() {
                     self.phase = DrivePhase::SpinUp {
                         remaining: SPIN_UP_TICKS,
@@ -459,6 +468,7 @@ impl CdDrive {
             }
         }
 
+        let mut deliver_due = false;
         match self.phase {
             DrivePhase::LidOpen | DrivePhase::NoDisc => {}
             DrivePhase::SpinUp { remaining } => {
@@ -478,7 +488,7 @@ impl CdDrive {
                     self.head_pos = LEADIN_SECTORS.saturating_add(target);
                     self.sector_remaining = sector_period(self.speed);
                     soc.set_cd_drive_status(self.status());
-                    self.deliver_head_sector(soc, discs)?;
+                    deliver_due = true;
                 } else {
                     self.phase = DrivePhase::Seeking {
                         target,
@@ -491,14 +501,22 @@ impl CdDrive {
                     self.sector_remaining = sector_period(self.speed);
                 } else if elapsed >= self.sector_remaining {
                     self.sector_remaining = sector_period(self.speed);
-                    self.deliver_head_sector(soc, discs)?;
+                    deliver_due = true;
                 } else {
                     self.sector_remaining -= elapsed;
                 }
             }
         }
 
+        // Drain any CPU commands emitted on this final tick before delivering
+        // a Tracking/Seeking arrival so a same-tick SEEK/STOP supersedes a
+        // stale lead-in or prior-target delivery without retroactively
+        // subtracting `elapsed` from the newly queued seek timer.
         self.drain_commands(soc, discs);
+        if deliver_due && matches!(self.phase, DrivePhase::Tracking) {
+            self.deliver_head_sector(soc, discs)?;
+            self.drain_commands(soc, discs);
+        }
         Ok(())
     }
 
@@ -529,6 +547,17 @@ impl CdDrive {
 
         let abs_frame = self.head_pos - LEADIN_SECTORS;
         if abs_frame < media.lead_out() {
+            if !media.contains_frame(abs_frame) {
+                self.head_pos = (self.head_pos + 1).min(total_max.saturating_sub(1));
+                soc.deliver_cd_sector(&SectorArrival {
+                    frame: Some(abs_frame),
+                    audio: false,
+                    subq: None,
+                    data: Err(SectorError::Unreadable),
+                    extra: [0; 16],
+                });
+                return Ok(());
+            }
             let mut frame = Frame::default();
             media.read_normalized(abs_frame, &mut frame)?;
             let unpacked = SubQ::unpack(&frame.subcode);
