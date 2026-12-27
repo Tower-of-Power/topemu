@@ -38,9 +38,14 @@ has subcode.
 ## Current behaviour
 
 Lead-in frames have a zero main channel, the entry follows from the time asked for, and that time is
-the running time. A read outside the disc or without one delivers nothing, and the chip goes on
-waiting. Frames of any kind are delivered as they are. R to W are passed on only when the frame has
-one of them set.
+the running time. A read outside the disc (past lead-out or in a density-map gap), an uncorrectable
+Form 1 sector, a data-track sector without sync, or a read without a disc aborts the active CDIC
+read and clears `DBUF` bit 14 without raising `XBUF`, flipping buffers or disturbing RAM sound maps
+or active DMA, while muting disc-sourced audio cleanly (see also [U-4649](U-4649-cdi-cdic-error-paths.md)).
+Mode 1 sectors and unsynced audio frames delivered to data commands land in `DATA_BUFFER` without
+Mode 2 subheader interpretation or `ADPCM_BUFFER` splitting. `PLAY_CDDA` on a data track delivers Q
+and `XBUF` while muting CD-DA audio output. R to W are passed on only when the frame has one of
+them set.
 
 ## How to resolve
 

@@ -31,9 +31,12 @@ other message. Neither says anything about the tray.
 
 ## Current behaviour
 
-The SLAVE answers when it is asked. An open tray counts as no disc. A read that is under way gets no
-sectors while the tray is open, and goes on at its position when it closes, on the disc that is then
-in it. The sector that plays is heard to its end. A program has no way to move the tray.
+The SLAVE answers when it is asked. An open tray counts as no disc. Opening the tray or removing
+the disc immediately aborts any active CDIC read or seek (clearing `DBUF` bit 14 without disturbing
+pending `XBUF`, chip RAM, active DMA or independent RAM sound maps) and mutes disc-sourced audio
+(CD-DA and direct ADPCM) cleanly so the output drains to silence without wedging the state machine
+(see also [U-4649](U-4649-cdi-cdic-error-paths.md)). Closing the tray with a disc updates SLAVE
+status and accepts fresh commands normally. A program has no way to move the tray.
 
 ## How to resolve
 

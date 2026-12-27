@@ -52,6 +52,11 @@ pub(crate) struct Loaded {
     raw: [u8; SECTOR_BYTES],
     q: SubQ,
     packs: Option<[u8; SYMBOLS]>,
+    /// True when the frame carries CD-ROM data (data track, lead-in, or
+    /// recovered CD-i Ready pregap); false for raw audio samples.
+    pub(crate) synced: bool,
+    /// True when the requested frame lies in a data track (Q CONTROL bit 2).
+    pub(crate) data_track: bool,
 }
 
 impl Loaded {
@@ -60,6 +65,27 @@ impl Loaded {
             raw: &self.raw,
             q: &self.q.0,
             packs: self.packs.as_ref(),
+        }
+    }
+}
+
+/// Outcome of one drive sector read.
+pub(crate) enum DriveRead {
+    /// A sector ready for the CDIC.
+    Sector(Box<Loaded>),
+    /// The tray is open or holds no disc.
+    NoDisc,
+    /// The frame is outside the disc (past lead-out or in a density-map gap)
+    /// or failed data-sector sync / Form 1 error correction.
+    Unreadable,
+}
+
+impl DriveRead {
+    #[cfg(test)]
+    pub(crate) fn into_sector(self) -> Option<Box<Loaded>> {
+        match self {
+            Self::Sector(loaded) => Some(loaded),
+            Self::NoDisc | Self::Unreadable => None,
         }
     }
 }
@@ -87,10 +113,14 @@ impl Drive {
         self.discs.discs().len()
     }
 
+    /// Index of the disc currently closed in the tray, if any.
+    pub(crate) const fn loaded_index(&self) -> Option<u8> {
+        if self.tray.open { None } else { self.tray.disc }
+    }
+
     /// The disc that the drive can read.
     fn loaded(&self) -> Option<&CdMedia> {
-        let disc = self.tray.disc.filter(|_| !self.tray.open)?;
-        self.discs.disc(disc)
+        self.discs.disc(self.loaded_index()?)
     }
 
     pub(crate) fn status(&self) -> Disc {
@@ -101,30 +131,39 @@ impl Drive {
         }
     }
 
-    /// Reads what the CDIC asks for. `None` when it is not on the disc.
+    /// Reads what the CDIC asks for. Returns [`DriveRead::NoDisc`] when the
+    /// tray is open or empty, and [`DriveRead::Unreadable`] when the frame is
+    /// missing or fails data-sector sync / Form 1 ECC repair.
     ///
     /// # Errors
     ///
     /// Reports a failure of the host to read its media.
-    pub(crate) fn read(&self, request: SectorRequest) -> Result<Option<Box<Loaded>>, MediaFault> {
+    pub(crate) fn read(&self, request: SectorRequest) -> Result<DriveRead, MediaFault> {
         let Some(disc) = self.loaded() else {
-            return Ok(None);
+            return Ok(DriveRead::NoDisc);
         };
         if request.kind == ReadKind::Contents {
-            return Ok(Some(Box::new(Loaded {
+            return Ok(DriveRead::Sector(Box::new(Loaded {
                 raw: [0; SECTOR_BYTES],
                 q: contents(disc, request.frame),
                 packs: None,
+                synced: true,
+                data_track: false,
             })));
         }
-        if request.frame >= disc.lead_out() {
-            return Ok(None);
+        if !disc.contains_frame(request.frame) {
+            return Ok(DriveRead::Unreadable);
         }
         let mut frame = Frame::default();
         disc.read_normalized(request.frame, &mut frame)?;
         // A stored pause can be labelled as data independently of the
         // track. Use the same sync and address test as the Ready probe.
         let audio = frame.kind == SectorKind::Audio;
+        let data_track = disc
+            .track(request.frame)
+            .checked_sub(1)
+            .and_then(|slot| disc.tracks().get(slot))
+            .is_some_and(|track| track.data);
         let first_pause = disc
             .tracks()
             .first()
@@ -135,15 +174,29 @@ impl Drive {
         if audio && !recovered {
             swap(&mut frame.raw);
         }
+        let synced = !audio || recovered;
+        if request.kind != ReadKind::Cdda && synced {
+            if frame.raw[..mode2::SYNC_BYTES] != mode2::SYNC {
+                return Ok(DriveRead::Unreadable);
+            }
+            if frame.raw[mode2::HEADER_OFFSET + 3] == mode2::MODE
+                && frame.raw[mode2::SUBHEADER_COPY_OFFSET + 2] & mode2::SUBMODE_FORM2 == 0
+                && mode2::correct_form1(&mut frame.raw) == mode2::Repair::Failed
+            {
+                return Ok(DriveRead::Unreadable);
+            }
+        }
         let mut q = SubQ::unpack(&frame.subcode);
         if q.0 == [0; 12] {
             q = position_q(disc, request.frame).unwrap_or(q);
         }
         let packs = frame.subcode.iter().any(|symbol| symbol & PACK_BITS != 0);
-        Ok(Some(Box::new(Loaded {
+        Ok(DriveRead::Sector(Box::new(Loaded {
             raw: frame.raw,
             q,
             packs: packs.then_some(frame.subcode),
+            synced,
+            data_track,
         })))
     }
 }

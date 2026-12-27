@@ -170,6 +170,13 @@ impl Sound {
         self.state.emphasis = sector.cdda_emphasis();
     }
 
+    /// Mutes the remaining unplayed samples of the current sector while keeping
+    /// the converter and resampler history intact so the output drains cleanly
+    /// to silence without a click (note 27).
+    pub(crate) const fn stop_playback(&mut self) {
+        self.state.played = self.state.frames;
+    }
+
     /// Makes the samples before `at` through [`CdiOutput`]. A 44.1 kHz source
     /// sample precedes a 48 kHz host sample on the same tick.
     pub(crate) fn advance(&mut self, at: u64) {

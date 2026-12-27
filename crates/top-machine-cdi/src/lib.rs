@@ -113,13 +113,12 @@
 //!     without a request and the seventh can deliver data (`top-cdic`,
 //!     quirk 4). The board reads the sector from the host first. If that
 //!     fails, the run stops before any event on that tick and the next
-//!     run asks again. Outside the disc, with the tray open or without a
-//!     disc, no sector comes and the CDIC goes on waiting (`choice`,
-//!     U-4678). Every frame is delivered as it is on the disc, whatever
-//!     kind the command asked for, as in the reference \[1]. The samples of an
-//!     audio frame are words with the high byte first (`inferred` from the
-//!     same reference). R to W reach the chip only from a frame that has any
-//!     of them set (`choice`, U-4678).
+//!     run asks again. Outside the disc (past lead-out or in a density-map
+//!     gap), on sync loss or uncorrectable Form 1 ECC, with the tray open,
+//!     or without a disc, the active read aborts cleanly (note 27; `choice`,
+//!     U-4649, U-4678). The samples of an audio frame are words with the
+//!     high byte first (`inferred` from \[1]). R to W reach the chip only
+//!     from a frame that has any of them set (`choice`, U-4678).
 //! 15. **Table of contents.** Lead-in frames are not in a disc image. The
 //!     board builds their Q channel from the tracks: each entry in three
 //!     frames, first the audio tracks, then `$A0`, `$A1` and `$A2`. CD-i
@@ -154,9 +153,13 @@
 //!     U-4648, U-4679).
 //! 18. **Change of disc.** The user can open the tray at any cut and put
 //!     another disc of the set in it. Nothing announces it: the SLAVE tells the
-//!     kind of disc when it is asked, and an open tray counts as no disc. A
-//!     read that is under way gets nothing until the tray is closed, and then
-//!     goes on at its position on the disc that is in it (`choice`, U-4685).
+//!     kind of disc when it is asked, and an open tray counts as no disc.
+//!     Opening the tray or removing/swapping the disc immediately aborts any
+//!     active CDIC drive read or seek (clearing `DBUF` bit 14 while preserving
+//!     pending `XBUF`, chip RAM, active DMA and independent RAM sound maps)
+//!     and mutes disc-sourced audio cleanly so the resampler drains to silence
+//!     (`choice`, U-4649, U-4685). Closing the tray with a disc accepts fresh
+//!     commands normally.
 //! 19. **Data in an audio track.** A CD-i Ready disc has its CD-i sectors in
 //!     the pause of the first audio track, from time 00:00:00 (`top-cdi`,
 //!     `sector`). A rip can leave them scrambled and exchange the bytes of
@@ -225,6 +228,21 @@
 //!     the initial pause. Both use BCD at 75 frames/s (official \[4]
 //!     §2.5 and figure II.3, \[6]). The same packet supplies emphasis
 //!     and the buffer words, independently of P and R–W.
+//! 27. **Error paths.** On data reads, data-track sectors without CD-ROM
+//!     sync, Mode 2 Form 1 sectors (second subheader copy, U-4696) whose
+//!     P/Q ECC repair (`top_disc::mode2::correct_form1`) fails, missing
+//!     frames outside `CdMedia::contains_frame` (past lead-out or inside a
+//!     density-map gap), and reads with no loaded disc abort the active CDIC
+//!     read via `Cdic::abort_read` without writing corrupt bytes, flipping
+//!     `DBUF` bit 0, or raising `XBUF`. Correctable Form 1 sectors are
+//!     repaired in place (`official` \[4] §4.7). Aborts mute active
+//!     disc-sourced audio cleanly while leaving pending `XBUF`, chip RAM,
+//!     DMA and RAM sound maps untouched (`choice`, U-4649). Mode 1 sectors
+//!     during `READ_MODE_2` and unsynced audio frames during data commands
+//!     land in `DATA_BUFFER` without Mode 2 subheader parsing or
+//!     `ADPCM_BUFFER` splitting. `PLAY_CDDA` on a data track delivers Q and
+//!     `XBUF` while muting audio output (`official` Red Book / \[4] §2.5;
+//!     CDIC register detail U-4649).
 //!
 //! ## Known unknowns
 //!
@@ -239,6 +257,7 @@
 //! - U-4646 — CD-DA and Q timing, missing or damaged Q.
 //! - U-4647 — attenuator step quantization, SLAVE mute nibble and mixing saturation.
 //! - U-4648 — Mono-I DAC, oversampling filter, analogue low-pass and DC blocking.
+//! - U-4649 — CDIC and drive error paths on unreadable sectors, mode mismatches and lid open.
 //! - U-4675 — processor clocks of a DRAM and of a ROM access.
 //! - U-4676 — what the reset line reaches, and for how long.
 //! - U-4677 — the years that system software accepts from the clock.
@@ -308,9 +327,10 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 13 routes CD-i de-emphasis and 44.1 kHz to 48 kHz output through
-/// `top_audio::cdi::CdiOutput` (`CIAU` v3, note 17).
-pub const BEHAVIOUR_EPOCH: u16 = 13;
+/// Epoch 14 implements CDIC and drive error paths: Form 1 ECC repair/abort,
+/// sync loss, missing frames, mode/coding mismatches, data-track CD-DA mute,
+/// and lid-open read abort with clean audio muting (note 27, U-4649).
+pub const BEHAVIOUR_EPOCH: u16 = 14;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";
