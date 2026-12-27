@@ -363,6 +363,26 @@ fn option(key: &str, value: &str) -> HostEventKind {
 }
 
 #[test]
+fn wswan_pause_before_the_first_field_leaves_the_next_step_free_to_turn() {
+    for request in [PauseHandle::request, PauseHandle::request_field_boundary] {
+        let mut session = boot(
+            cart(0, false, &[0xb0, 2, 0xe6, 0x15]),
+            Images::default(),
+            host(UTC),
+        );
+        let start = session.cut();
+        // Admit the queued command before run_frame can see its wake-up flag.
+        request(&session.pause_handle());
+        assert_eq!(session.probe().unwrap().pause().unwrap(), start);
+        assert_eq!(session.cut(), start);
+        assert_eq!(session.orientation(), Orientation::Horizontal);
+        run(&mut session, ExecutionPhase::Retained);
+        assert!(session.cut().edge > start.edge);
+        assert_eq!(session.orientation(), Orientation::Vertical);
+    }
+}
+
+#[test]
 fn wswan_turn_is_live_but_never_changes_the_scan_state_or_action_bits() {
     // Sleep, vertical, small and large circles.
     let mut session = boot(

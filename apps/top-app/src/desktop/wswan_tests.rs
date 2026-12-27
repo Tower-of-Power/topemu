@@ -211,6 +211,10 @@ fn wswan_global_controls_preview_keeps_its_grip_while_a_game_turns() {
         .insert(ORIENTATION_KEY.into(), "auto".into());
     app.open(&path).unwrap();
     let before = settle(&mut app);
+    assert!(before.1.edge > 0);
+    let panel = game(&mut app).core.runtime.status().wswan_panel.unwrap();
+    assert!(panel.vertical);
+    assert_eq!(panel.orientation, Orientation::Vertical);
     let id = game(&mut app).id;
     app.refresh_game();
     open_sms_game_settings(&mut app, &key);
