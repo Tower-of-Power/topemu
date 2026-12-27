@@ -15,6 +15,9 @@
         .global _start
 
         .equ    RES_BASE,        0x00000200     @ spec 6: service table
+        .equ    VEC_DABORT,      0x10           @ temporary abort vector during boot_disc
+        .equ    LOW_ABORT_SP,    0x20
+        .equ    LOW_ABORT_FN,    0x24
         .equ    LOW_KERNEL,      0x28           @ spec 5.4
         .equ    LOW_ROM_TABLE,   0x2C
         .equ    LOW_ROM_RESTART, 0x30
@@ -22,6 +25,7 @@
 
         .equ    MADAM,           0x03300000
         .equ    MSYSBITS,        0x04
+        .equ    MADAM_ABORT,     0x20           @ MADAM register map: clear abort bits
         .equ    MSYSBITS_2M_1M,  0x29           @ board note 1
         .equ    VDL_HEAD,        0x580          @ MADAM note 15
         .equ    FRAME,           0x300000 - 0x40000  @ spec 8.3
@@ -64,7 +68,9 @@
         .equ    MEI_SPINDLE,     0x20
         .equ    MEI_ERROR,       0x10
         .equ    MEI_READY,       0x01
-        .equ    POLL_TIMEOUT,    0x00080000     @ bounded poll budget (~300 ms at 12.5 MHz)
+        @ Bounded empty-poll iteration budget (65,536 iterations): ~1.4 s under
+        @ reset SLTIME = 0 (35 B-ticks/ROM fetch) and ~65 ms at fast ROM timing.
+        .equ    POLL_TIMEOUT,    0x00010000
 
         .equ    BOOT_NO_DISC,      1            @ spec 3.4: no disc / door open / drive error
         .equ    BOOT_NOT_3DO_DISC, 2            @ spec 3.4: audio / multi-track / multisession
@@ -776,6 +782,14 @@ cmd_session:
 boot_disc:
         stmfd   sp!, {r4-r11, lr}
         sub     sp, sp, #BD_FRAME
+        @ Install a temporary RAM data-abort handler for CLIOT faults if media
+        @ changes mid-command (bus.rs / CLIO note 15). Restored on exit.
+        mov     r0, #0
+        str     sp, [r0, #LOW_ABORT_SP]
+        ldr     r1, bd_abort_fn_lit
+        str     r1, [r0, #LOW_ABORT_FN]
+        ldr     r1, bd_abort_vec_lit
+        str     r1, [r0, #VEC_DABORT]
         ldr     r11, bd_clio_lit
 
 @ Select internal drive (unit 0). Clear any active DIPIR latch first, then
@@ -1120,6 +1134,13 @@ bd_place_scratch:
         bne     bd_bad_comp
 
 bd_enter_loader:
+        ldr     r0, [r11, #XBUS_POLL]
+        tst     r0, #POLL_MEDIA
+        bne     bd_no_disc
+        mov     r0, #0
+        str     r0, [r0, #VEC_DABORT]
+        str     r0, [r0, #LOW_ABORT_SP]
+        str     r0, [r0, #LOW_ABORT_FN]
         ldr     r0, bd_boot_data_lit
         ldr     r1, [sp, #BD_PERM]
         str     r1, [r0, #8]            @ publish device permissions (spec 5.3)
@@ -1131,6 +1152,17 @@ bd_enter_loader:
         bl      load_system
         mov     r0, #BOOT_LOAD_FAILED
         b       bd_return
+
+@ Temporary data-abort recovery: return to Svc32|I|F, clear MADAM abort bits,
+@ restore boot_disc's stack pointer, and exit cleanly with BOOT_NO_DISC.
+bd_abort_handler:
+        adr     lr, bd_abort_svc
+        movs    pc, lr
+bd_abort_svc:
+        ldr     r0, bd_madam_lit
+        mov     r1, #0
+        str     r1, [r0, #MADAM_ABORT]
+        ldr     sp, [r1, #LOW_ABORT_SP]
 
 bd_no_disc:
         mov     r0, #BOOT_NO_DISC
@@ -1150,8 +1182,11 @@ bd_missing_comp:
 bd_bad_comp:
         mov     r0, #BOOT_BAD_COMP
 bd_return:
-        ldr     r1, bd_boot_data_lit
         mov     r2, #0
+        str     r2, [r2, #VEC_DABORT]
+        str     r2, [r2, #LOW_ABORT_SP]
+        str     r2, [r2, #LOW_ABORT_FN]
+        ldr     r1, bd_boot_data_lit
         str     r2, [r1, #8]
         ldr     r1, bd_label_lit
         mov     r3, #LABEL_LEN
@@ -1243,6 +1278,8 @@ mei_cmd:
         strb    r3, [r1, r4]
         add     r4, r4, #1
         ldr     r5, [r11, #XBUS_POLL]
+        tst     r5, #POLL_MEDIA
+        bne     6f
         tst     r5, #POLL_STAT_VALID
         bne     4b
         cmp     r4, r2
@@ -1317,25 +1354,26 @@ read_blocks:
         tst     r3, #POLL_MEDIA
         bne     rb_media
         tst     r3, #POLL_DATA_VALID
-        bne     5f
-        tst     r3, #POLL_STAT_VALID
-        bne     rb_drain_err
-        subs    r7, r7, #1
-        bne     4b
-        b       rb_media
-5:      ldr     r3, [r11, #XBUS_DATA]
+        beq     5f
+        ldr     r3, [r11, #XBUS_DATA]
         strb    r3, [r2], #1
         mov     r7, #POLL_TIMEOUT
         subs    r4, r4, #1
         bne     4b
-        mov     r7, #POLL_TIMEOUT
-6:      ldr     r3, [r11, #XBUS_POLL]
+        b       6f
+5:      tst     r3, #POLL_STAT_VALID
+        bne     rb_drain_err
+        subs    r7, r7, #1
+        bne     4b
+        b       rb_media
+6:      mov     r7, #POLL_TIMEOUT
+11:     ldr     r3, [r11, #XBUS_POLL]
         tst     r3, #POLL_MEDIA
         bne     rb_media
         tst     r3, #POLL_STAT_VALID
         bne     9f
         subs    r7, r7, #1
-        bne     6b
+        bne     11b
         b       rb_media
 9:      mov     r4, #0
         mov     r5, #0
@@ -1346,6 +1384,8 @@ read_blocks:
         cmp     r4, #32
         bcs     rb_err
         ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_MEDIA
+        bne     rb_media
         tst     r3, #POLL_STAT_VALID
         bne     7b
         cmp     r4, #2
@@ -1364,6 +1404,8 @@ rb_drain_err:
         subs    r7, r7, #1
         beq     rb_err
         ldr     r3, [r11, #XBUS_POLL]
+        tst     r3, #POLL_MEDIA
+        bne     rb_media
         tst     r3, #POLL_STAT_VALID
         bne     10b
 rb_err:
@@ -1375,6 +1417,12 @@ rb_media:
 
 bd_clio_lit:
         .word   CLIO
+bd_madam_lit:
+        .word   MADAM
+bd_abort_fn_lit:
+        .word   bd_abort_handler
+bd_abort_vec_lit:
+        .word   0xE59FF00C              @ ldr pc, [pc, #0x0C] at 0x10 -> [0x24]
 bd_sector_buf_lit:
         .word   SECTOR_BUF
 bd_label_lit:

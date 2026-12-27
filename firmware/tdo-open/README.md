@@ -78,8 +78,11 @@ component offsets and sizes against both the volume block count and disc
 lead-out without overflow (§4.7), reads the components via XBUS PIO into
 upper DRAM top-down from `0x00200000` (bounded at or above `0x000A0000`),
 and calls `load_system`. Every XBUS poll loop checks `POLL_MEDIA` (`MDAFF`)
-and uses a bounded iteration timeout so a mid-boot tray open or stalled
-device never hangs or triggers a `CLIOT` abort.
+and uses a bounded iteration timeout (`POLL_TIMEOUT = 65,536`, ~1.4 s under
+reset `SLTIME = 0`), and `boot_disc` installs a temporary RAM data-abort
+handler at `0x10` (cleared on exit and before `load_system`) so even a
+mid-command `CLIOT` abort from a tray change recovers cleanly without
+hanging.
 
 When no bootable disc is present or validation fails, `boot_disc` clears
 `res_label` and `res_boot_data + 8`, returns a reason code in `R0`, and
