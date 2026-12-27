@@ -129,7 +129,8 @@ mod tests {
         assert!(view.fifo.is_empty());
         let context = egui::Context::default();
         let paint = |snapshot: &IntvSpeechView| {
-            let output = context.run_ui(egui::RawInput::default(), |ui| show(ui, snapshot));
+            let mut output = context.run_ui(egui::RawInput::default(), |ui| show(ui, snapshot));
+            output.textures_delta.clear();
             assert!(!output.shapes.is_empty());
         };
         paint(&view);
