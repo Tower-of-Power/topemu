@@ -316,9 +316,10 @@ impl Board {
     #[must_use]
     pub fn controller(&self, port: usize) -> Option<Contacts> {
         if port < 2 {
-            self.controllers.get(port).copied()
+            self.controllers.as_slice().get(port).copied()
         } else {
-            self.ecs.as_ref()?.unit.controllers.get(port - 2).copied()
+            let controllers = &self.ecs.as_ref()?.unit.controllers;
+            controllers.as_slice().get(port - 2).copied()
         }
     }
 
