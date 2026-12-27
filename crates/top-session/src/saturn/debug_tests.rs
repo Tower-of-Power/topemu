@@ -269,11 +269,56 @@ fn power_on_probe_exposes_three_cpus_fifteen_spaces_and_reset_states() {
     assert_eq!(probe.memory_len(SATURN_SH2_SLAVE_BUS), Some(1 << 32));
     assert_eq!(probe.memory_len(SATURN_M68K_BUS), Some(1 << 24));
     assert_eq!(probe.memory_len(AddressSpace(0xDEAD)), None);
+}
 
-    // Register flags exist for SH-2 SR/CCR and 68EC000 SR.
-    assert_eq!(probe.register_flags(SATURN_SH2_MASTER, "SR").len(), 8);
-    assert_eq!(probe.register_flags(SATURN_SH2_SLAVE, "CCR").len(), 7);
-    assert_eq!(probe.register_flags(SATURN_M68K, "SR").len(), 10);
+#[test]
+fn register_flags_match_sh2_and_68000_manuals() {
+    let rom = full_boot_rom();
+    let mut session = new_session(&rom);
+    let probe = session.probe().unwrap();
+    let pairs = |flags: &[top_host_api::RegisterFlag]| -> Vec<(&'static str, u8)> {
+        flags.iter().map(|f| (f.name, f.bit)).collect()
+    };
+    assert_eq!(
+        pairs(probe.register_flags(SATURN_SH2_MASTER, "SR")),
+        vec![
+            ("M", 9),
+            ("Q", 8),
+            ("I3", 7),
+            ("I2", 6),
+            ("I1", 5),
+            ("I0", 4),
+            ("S", 1),
+            ("T", 0),
+        ]
+    );
+    assert_eq!(
+        pairs(probe.register_flags(SATURN_SH2_SLAVE, "CCR")),
+        vec![
+            ("W1", 7),
+            ("W0", 6),
+            ("CP", 4),
+            ("TW", 3),
+            ("OD", 2),
+            ("ID", 1),
+            ("CE", 0),
+        ]
+    );
+    assert_eq!(
+        pairs(probe.register_flags(SATURN_M68K, "SR")),
+        vec![
+            ("T", 15),
+            ("S", 13),
+            ("I2", 10),
+            ("I1", 9),
+            ("I0", 8),
+            ("X", 4),
+            ("N", 3),
+            ("Z", 2),
+            ("V", 1),
+            ("C", 0),
+        ]
+    );
     assert!(probe.register_flags(SATURN_SH2_MASTER, "R0").is_empty());
     assert!(probe.register_flags(SourceId(99), "SR").is_empty());
 }
@@ -290,11 +335,12 @@ fn running_all_three_processors_populates_views_registers_and_listings() {
     let ext = probe.saturn_ext().unwrap();
     let view = ext.saturn_view();
 
-    // Master SH-2: running, cache enabled, R6 == 0x33.
+    // Master SH-2: running, cache enabled, R6 == 0x33, looping past ENTRY.
     assert!(!view.master.reset_held);
     assert!(!view.master.halted);
     assert!(view.master.cache_enabled());
     assert_eq!(view.master.r[6], 0x33);
+    assert!(view.master.pc > ENTRY && view.master.pc < SLAVE_ENTRY);
     assert!(view.master.retired > 0);
 
     // Slave SH-2: released by SSHON, R7 == 0x5A, looping in SLAVE_ENTRY.
@@ -422,7 +468,10 @@ fn peek_covers_all_physical_and_logical_spaces_and_rejects_out_of_bounds() {
     probe.peek(SATURN_M68K_BUS, 0x00_0100, &mut b2).unwrap();
     assert_eq!(b2, [0x70, 0x2A]);
 
-    // Out-of-bounds peeks are refused with InvalidTarget.
+    // Out-of-bounds peeks are refused with InvalidTarget; empty peeks at end succeed.
+    probe.peek(SATURN_SH2_MASTER_BUS, 1 << 32, &mut []).unwrap();
+    probe.peek(SATURN_M68K_BUS, 1 << 24, &mut []).unwrap();
+    probe.peek(SATURN_BACKUP_RAM, 0x8000, &mut []).unwrap();
     assert_eq!(
         probe.peek(SATURN_BACKUP_RAM, 0x8000, &mut b1),
         Err(DebugError::InvalidTarget)

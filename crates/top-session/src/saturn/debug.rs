@@ -24,6 +24,11 @@
 //!    [`DebugError::Unavailable`] and [`SaturnM68kView::pc`] is `None`.
 //! 4. Writes, stepping, watchpoints and breakpoints are unsupported in DBG-01.
 //!
+//! # Known unknowns
+//!
+//! Open-bus reads, write-only register readback, mirror extents, and 68EC000
+//! bus gaps follow `U-4801` and `U-4844`.
+//!
 //! # References
 //!
 //! 1. `docs/research/saturn/plan.md`: D17 and DBG-01.
@@ -483,19 +488,23 @@ impl Probe for SaturnSession {
         }
         match space {
             SATURN_SH2_MASTER_BUS | SATURN_SH2_SLAVE_BUS => {
-                let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
-                if out.len() as u64 > SH2_BUS_BYTES - address {
+                if address > SH2_BUS_BYTES || out.len() as u64 > SH2_BUS_BYTES - address {
                     return Err(DebugError::InvalidTarget);
                 }
-                machine.peek_sh2_bus(space == SATURN_SH2_SLAVE_BUS, start, out);
+                if !out.is_empty() {
+                    let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+                    machine.peek_sh2_bus(space == SATURN_SH2_SLAVE_BUS, start, out);
+                }
                 Ok(())
             }
             SATURN_M68K_BUS => {
-                if address >= M68K_BUS_BYTES || out.len() as u64 > M68K_BUS_BYTES - address {
+                if address > M68K_BUS_BYTES || out.len() as u64 > M68K_BUS_BYTES - address {
                     return Err(DebugError::InvalidTarget);
                 }
-                let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
-                machine.peek_sound_bus(start, out);
+                if !out.is_empty() {
+                    let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+                    machine.peek_sound_bus(start, out);
+                }
                 Ok(())
             }
             _ => Err(DebugError::InvalidTarget),

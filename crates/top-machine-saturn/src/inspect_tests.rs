@@ -170,26 +170,57 @@ fn physical_memory_slices_and_bus_peeks_agree_without_mutating_state() {
 }
 
 #[test]
+fn special_bus_peeks_cover_scsp_mirror_cd_repeat_and_rgb888_cram() {
+    let rom = boot_image(&[0xAFFE, 0x0009], &[]);
+    let mut machine = Machine::new(Profile { area: Area::Japan }, &rom, START).unwrap();
+    machine.devices.hw.scsp.write(0x400, 0x020F);
+    machine.devices.hw.vdp2.write(vdp2_reg::RAMCTL, 0x2000);
+    assert!(machine.devices.hw.vdp2.write_colour_ram(0x00, 0x8012));
+    assert!(machine.devices.hw.vdp2.write_colour_ram(0x02, 0x3456));
+    let before = scalar_bytes(&machine);
+
+    // Sound bus mirrors SCSP registers every 0x1000 bytes across 0x10_0000..=0x1F_FFFF.
+    let mut scsp = [0_u8; 2];
+    let mut mirror = [0_u8; 2];
+    machine.peek_sound_bus(0x10_0400, &mut scsp);
+    machine.peek_sound_bus(0x10_1400, &mut mirror);
+    assert_eq!(scsp, mirror);
+    assert_eq!(u16::from_be_bytes(scsp) & 0x020F, 0x020F);
+
+    // CD block second halfword repeats the first halfword on a 32-bit read.
+    let mut cd_word = [0_u8; 4];
+    machine.peek_sh2_bus(false, 0x2589_0008, &mut cd_word);
+    assert_eq!(cd_word[0..2], cd_word[2..4]);
+
+    // VDP2 colour RAM in RGB888 mode decodes across the two halves.
+    assert_eq!(machine.peek_sh2_byte(false, 0x25F0_0000), 0x80);
+    assert_eq!(machine.peek_sh2_byte(false, 0x25F0_0001), 0x12);
+    assert_eq!(machine.peek_sh2_byte(false, 0x25F0_0002), 0x34);
+    assert_eq!(machine.peek_sh2_byte(false, 0x25F0_0003), 0x56);
+
+    assert_eq!(scalar_bytes(&machine), before);
+}
+
+#[test]
 fn sh2_logical_peek_distinguishes_cached_ram_from_cache_through_and_exposes_cache_ram() {
-    // Enable master SH-2 cache (CCR = 0x11: purge + enable), write 0x42 to
-    // cached work RAM high (0x0600_0100), then overwrite backing SDRAM to 0x99
-    // via cache-through (0x2600_0100) — wait: SH7604 write-through updates a
-    // hit in 000, while 001 leaves line data unchanged! So writing 0x2600_0100
-    // after populating the cache line makes cached 0x0600_0100 != 0x2600_0100.
-    // Also write 0xAB directly to cache data RAM at 0xC000_0010.
+    // Enable master SH-2 cache (CCR = 0x11: purge + enable), fill a cache line
+    // from work RAM high (0x0600_0100 == 0x42), then overwrite SDRAM via the
+    // cache-through alias (0x2600_0100 = 0x99). Because SH7604 cache-through
+    // writes leave cached line data unchanged, cached and cache-through peeks
+    // diverge. Also write 0xAB directly to cache data RAM at 0xC000_0010.
     let code: [u16; 13] = [
-        0xD10F, // mov.l @(0x440),r1 -> 0xFFFF_FE92 (CCR)
+        0xD10F, // mov.l @(60,pc),r1 -> pool[0] at 0x440 (0xFFFF_FE92, CCR)
         0xE011, // mov #$11,r0 (CP | CE)
         0x2100, // mov.b r0,@r1
-        0xD20F, // mov.l @(0x444),r2 -> 0x0600_0100 (cached)
+        0xD20F, // mov.l @(60,pc),r2 -> pool[1] at 0x444 (0x0600_0100, cached)
         0x6020, // mov.b @r2,r0 (allocating cache miss loads 0x42)
-        0xD30F, // mov.l @(0x448),r3 -> 0x2600_0100 (cache-through)
+        0xD30F, // mov.l @(60,pc),r3 -> pool[2] at 0x448 (0x2600_0100, cache-through)
         0xE099, // mov #$99,r0
         0x2300, // mov.b r0,@r3 (writes SDRAM, leaves cached line stale)
-        0xD40E, // mov.l @(0x44C),r4 -> 0xC000_0010 (cache data array)
+        0xD40E, // mov.l @(56,pc),r4 -> pool[3] at 0x44C (0xC000_0010, cache data array)
         0xE0AB, // mov #$AB,r0
         0x2400, // mov.b r0,@r4
-        0xAFFE, // bra self
+        0xAFFE, // bra self (0x416)
         0x0009, // nop
     ];
 
@@ -198,8 +229,12 @@ fn sh2_logical_peek_distinguishes_cached_ram_from_cache_through_and_exposes_cach
     let mut machine = Machine::new(Profile { area: Area::Japan }, &rom, START).unwrap();
     assert!(machine.devices.hw.ram_high.write(0x100, &[0x42]));
 
-    let target = Time::saturn(machine.ticks_per_system_clock() * 400);
+    let target = Time::saturn(machine.ticks_per_system_clock() * 2000);
     machine.run_until(target).unwrap();
+    assert!(
+        (0x416..=0x418).contains(&machine.sh2(false).state().regs.pc),
+        "master SH-2 should reach the bra-self loop"
+    );
 
     let before = scalar_bytes(&machine);
     assert_eq!(machine.peek_sh2_byte(false, 0xFFFF_FE92) & 1, 1);

@@ -1,15 +1,39 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Passive Sega Saturn processor and memory-region inspection at a published cut (DBG-01).
 //!
+//! # Overview
+//!
 //! All snapshot views and peeks are pure reads at the session's current cut:
 //! they never advance clocks, touch cache LRU state, clear `PPAF` overflow/end
 //! flags, advance the SCU DSP data port address, latch VDP2 counters, clear
 //! `TVSTAT` latch flags, or acknowledge CD block responses.
 //!
-//! Logical processor address spaces reflect what each processor observes at
-//! the cut (including each SH7604's private cache, associative-purge readback,
-//! address/data arrays and on-chip registers). Physical memory spaces start at
-//! offset zero and remain readable directly without mirroring or interleaving.
+//! # Behaviour and quirks
+//!
+//! 1. Logical SH7604 address spaces reflect each processor's private cache,
+//!    associative-purge readback, cache address/data arrays, and passive
+//!    on-chip `CCR`/`SCI` registers (`FFFF_FE92`, `FFFF_FE00..=FFFF_FE05`).
+//!    Other on-chip peripheral registers read as zero passively until
+//!    side-effect-free on-chip peek support is added.
+//! 2. Physical memory spaces start at offset zero and remain readable directly
+//!    without mirroring or odd-byte interleaving (internal backup RAM is
+//!    exposed as 32 KiB compact cells; VDP1 draw and display frame buffers are
+//!    exposed separately).
+//! 3. While the slave SH7604 or 68EC000 is held in reset (or the 68EC000 is
+//!    still fetching its reset vectors), [`SaturnM68kView::pc`] is `None` and
+//!    [`Probe::location`] returns [`DebugError::Unavailable`].
+//!
+//! # Known unknowns
+//!
+//! Open-bus reads, write-only register readback, and mirror extents follow the
+//! board model (`U-4801`, `U-4844`).
+//!
+//! # References
+//!
+//! 1. `docs/research/saturn/plan.md`: D17 and DBG-01.
+//! 2. `crates/top-saturn/src/map.rs`: 27-bit physical address decode.
+//! 3. Hitachi, *SH7604 Hardware Manual*, ADE-602-085C Rev. 4.0, §§2.2.2, 8.3.1.
+//! 4. Motorola, *M68000 Family Programmer's Reference Manual*, §1.1.3.
 
 use crate::{AddressSpace, BeamPosition, DebugError, Probe, SourceId, Time};
 

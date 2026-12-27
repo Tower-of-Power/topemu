@@ -22,15 +22,29 @@
 //!   - `8000_0000..=BFFF_FFFF` (prefixes `4`/`5`): unmapped prefixes fall
 //!     through to the 27-bit board view (`array_mirrors` is false on Saturn).
 //!   - `C000_0000..=DFFF_FFFF` (prefix `6`): 4 KiB on-chip cache data array.
-//!   - `E000_0000..=FFFF_FFFF` (prefix `7`): on-chip CCR (`FFFF_FE92`) and
-//!     SCI registers (`FFFF_FE00..=FFFF_FE05`); other on-chip registers read
-//!     zero passively.
+//!   - `E000_0000..=FFFF_FFFF` (prefix `7`): on-chip `CCR` (`FFFF_FE92`) and
+//!     `SCI` (`FFFF_FE00..=FFFF_FE05`) registers; other on-chip peripheral
+//!     addresses (`FFFF_FE00..=FFFF_FFFF`) read zero passively, while lower
+//!     prefix-7 addresses fall through to the 27-bit board view.
 //! - **68EC000 logical space (24-bit):**
 //!   - `00_0000..=07_FFFF`: 512 KiB shared SCSP sound RAM.
 //!   - `08_0000..=0F_FFFF`: unpopulated (`00h`).
 //!   - `10_0000..=1F_FFFF`: SCSP registers mirrored every `1000h`, holes `00h`.
 //!   - `20_0000..=FF_FFFF`: unmapped silence window (reads `00h` passively
 //!     without hanging the processor).
+//!
+//! # Behaviour and quirks
+//!
+//! 1. `Sh7604::debug_cached_byte` inspects valid cache lines without touching
+//!    LRU. If a cut falls mid-fill after tag allocation, the line reflects the
+//!    bytes stored in the cache data array so far.
+//! 2. On-chip peripheral registers outside `CCR` and `SCI` return zero
+//!    passively rather than invoking mutable peripheral accessors.
+//!
+//! # Known unknowns
+//!
+//! Open-bus reads, write-only register readback, mirror extents, and 68EC000
+//! unmapped bus areas follow `U-4801` and `U-4844`.
 //!
 //! # References
 //!
@@ -403,7 +417,8 @@ impl Machine {
                     .state()
                     .peripherals
                     .serial_register(usize::from(address.to_be_bytes()[3] & 7)),
-                _ => 0,
+                0xFFFF_FE00..=0xFFFF_FFFF => 0,
+                _ => self.peek_board_byte(address),
             },
         }
     }
