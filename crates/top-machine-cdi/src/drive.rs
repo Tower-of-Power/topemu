@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The drive: the discs of the title, the tray, and what the CDIC gets for a
-//! sector that it asks for (notes 14–16 and 26 of the crate header).
+//! sector that it asks for (notes 14–16, 26 and 27 of the crate header).
 
 extern crate alloc;
 

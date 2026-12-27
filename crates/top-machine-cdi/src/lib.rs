@@ -236,8 +236,8 @@
 //!     lead-out or inside a density-map gap), and reads with no loaded disc
 //!     abort an active CDIC read via `Cdic::abort_read` without writing
 //!     corrupt bytes, flipping `DBUF` bit 0, or raising `XBUF` (`choice`,
-//!     U-4649). Correctable sealed Form 1 sectors (including real-time Form
-//!     1) are repaired in place; Form 1 sectors with an all-zero EDC/ECC
+//!     U-4649). Correctable sealed Form 1 sectors (including real-time
+//!     Form 1) are repaired in place; Form 1 sectors with an all-zero EDC/ECC
 //!     field bypass P/Q repair so stripped-ECC images are not zeroed out.
 //!     Aborts mute active disc-sourced audio while leaving pending `XBUF`,
 //!     chip RAM, DMA and RAM sound maps untouched (`choice`, U-4649). Mode 1

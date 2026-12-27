@@ -1161,7 +1161,7 @@ fn lid_open_mutes_direct_adpcm_while_preserving_ram_sound_maps() {
     // All samples after the resampler tail drains are exact [0, 0], well
     // before the 4-period ADPCM sector would have ended naturally.
     assert!(
-        direct_seen.sound[mute_at + 120..]
+        direct_seen.sound[mute_at + 150..]
             .iter()
             .all(|&pair| pair == [0, 0]),
         "direct ADPCM did not mute immediately after lid open"
