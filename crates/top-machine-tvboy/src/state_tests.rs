@@ -132,7 +132,7 @@ fn file_and_slot_replay_each_phase_fetch_pulse_and_decay() {
             let mut actual = Capture::default();
             capture(&mut live, &mut recovery, end, &mut expected);
             capture(&mut resumed, &mut recovery, end, &mut actual);
-            assert!(actual == expected, "divergent output at {at}");
+            actual.assert_matches(&expected, at);
             assert_eq!(digest(&mut resumed), digest(&mut live));
             live.load(&mut saved).unwrap();
             assert_eq!(digest(&mut live), before);

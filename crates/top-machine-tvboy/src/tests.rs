@@ -66,6 +66,20 @@ struct Capture {
     pcm: Vec<(u64, [i16; 2])>,
 }
 
+impl Capture {
+    // Report the first divergent timestamp and value without printing entire fields.
+    fn assert_matches(&self, expected: &Self, cut: u64) {
+        assert_eq!(self.dots.len(), expected.dots.len(), "dot count at {cut}");
+        assert_eq!(self.pcm.len(), expected.pcm.len(), "PCM count at {cut}");
+        for (dot, reference) in self.dots.iter().zip(&expected.dots) {
+            assert_eq!(dot, reference, "video at cut {cut}");
+        }
+        for (frame, reference) in self.pcm.iter().zip(&expected.pcm) {
+            assert_eq!(frame, reference, "audio at cut {cut}");
+        }
+    }
+}
+
 impl FrameSink for Capture {
     fn span(&mut self, _: Span, _: &[PixelCode]) {
         panic!("the machine must preserve the physical line origin")

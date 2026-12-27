@@ -193,7 +193,7 @@ fn irregular_splits_match_three_fields_and_a_partial_sample() {
                 .all(|(&(index, [l, r]), i)| index == i && l == r)
         );
         assert!(actual.pcm[2].1[0] > actual.pcm[1000].1[0]);
-        assert!(actual == expected);
+        actual.assert_matches(&expected, end);
         let mut silent = boot(part, PROGRAM);
         run(&mut silent, end);
         assert!(silent.machine().board() == one.machine().board());
