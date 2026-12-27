@@ -2566,7 +2566,7 @@ impl NesBoardTrait for Tier2Board {
             48 | 64 | 158 => {
                 self.state
                     .irq
-                    .observe(self.config.mapper, self.config.submapper, addr14)
+                    .observe(self.config.mapper, self.config.submapper, addr14);
             }
             83 | 264 => self.observe_yoko(addr14),
             91 => self.state.irq.observe_mapper91(addr14),
