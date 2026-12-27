@@ -752,8 +752,8 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
     let variant =
         |mapper, submapper| LoadError::UnsupportedSubmapper { mapper, submapper }.to_string();
     assert_eq!(
-        board(164, 0),
-        "NES cartridge refused: Dongda PEC-9588 / Yancheng cy2000-3, mapper 164.0 is unsupported"
+        board(328, 0),
+        "NES cartridge refused: RT-01 test cartridge, mapper 328.0 is unsupported"
     );
     for mapper in [90, 209, 211] {
         assert!(board(mapper, 0).contains("J.Y. Company ASIC"));
@@ -762,7 +762,6 @@ fn board_refusals_name_the_family_when_the_census_knows_it() {
     assert!(variant(257, 1).contains("Russian"));
     assert!(variant(116, 3).contains("Huang-1 reset multicart"));
     assert!(variant(163, 1).contains("NJ-YUYIN0106"));
-    assert!(variant(178, 1).contains("infrared"));
     assert!(variant(178, 2).contains("LPC speech"));
     assert_eq!(
         board(1024, 0),
@@ -1840,4 +1839,113 @@ fn pec586_size_inference_keeps_the_russian_variant_refused() {
     image[8] |= 0x20;
     let explicit = cart(loader::load(&image, &EMPTY));
     assert_eq!(explicit.to_tier2().unwrap().board_identity_bytes(), id);
+}
+
+#[test]
+fn tranche6_boards_validate_geometry_saves_and_unif_mapping() {
+    // 4.5 (MMC3 + T9552) with optional 8 KiB battery PRG-RAM.
+    let mut t9552 = board_image(4, 5, 16, 32);
+    t9552[6] |= 2;
+    t9552[10] = 0x70;
+    let resolved = cart(loader::load(&t9552, &EMPTY));
+    assert_eq!(resolved.battery_ram().unwrap().key().bytes, 8 * KIB);
+    assert!(resolved.to_tier2().is_ok());
+
+    // 164.0 with simultaneous 2 KiB volatile PRG-RAM and 512 B 93C66 EEPROM.
+    let mut m164 = board_image(164, 0, 32, 0);
+    m164[6] |= 2;
+    m164[10] = 0x35; // 512 B NVRAM (shift 3) + 2 KiB volatile RAM (shift 5)
+    m164[11] = 7;
+    let resolved = cart(loader::load(&m164, &EMPTY));
+    let region = resolved.battery_ram().unwrap();
+    assert_eq!(region.key().bytes, 512);
+    assert_eq!(&*region.fresh(), &[0xff; 512]);
+    let board = resolved.to_tier2().unwrap();
+    assert_eq!(board.prg_ram_len(), 512 + 2 * KIB);
+    assert!(board.extra_prg_ram_block().is_some());
+
+    // 558.0: 512 B 93C66 EEPROM vs 8 KiB battery SRAM (mutually exclusive).
+    let mut m558_eep = board_image(558, 0, 32, 0);
+    m558_eep[6] |= 2;
+    m558_eep[10] = 0x30;
+    m558_eep[11] = 7;
+    let resolved = cart(loader::load(&m558_eep, &EMPTY));
+    assert_eq!(&*resolved.battery_ram().unwrap().fresh(), &[0xff; 512]);
+    assert!(resolved.to_tier2().is_ok());
+
+    let mut m558_sram = board_image(558, 0, 64, 0);
+    m558_sram[6] |= 2;
+    m558_sram[10] = 0x70;
+    m558_sram[11] = 7;
+    let resolved = cart(loader::load(&m558_sram, &EMPTY));
+    assert_eq!(&*resolved.battery_ram().unwrap().fresh(), &[0; 8 * KIB]);
+    assert!(resolved.to_tier2().is_ok());
+
+    // Both volatile and battery RAM together are rejected on 558.0.
+    m558_eep[10] = 0x37;
+    assert!(matches!(
+        loader::load(&m558_eep, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::PrgMemory { .. }))
+    ));
+
+    // 168.0 (RacerMate): 64 KiB PRG, vertical mirroring, 32K+32K or 0+64K CHR-RAM.
+    for chr_byte in [0x99u8, 0xa0] {
+        let mut m168 = board_image(168, 0, 4, 0);
+        m168[6] |= 3; // vertical + battery
+        m168[11] = chr_byte;
+        let resolved = cart(loader::load(&m168, &EMPTY));
+        assert!(resolved.battery_ram().is_none());
+        let board = resolved.to_tier2().unwrap();
+        assert_eq!(board.chr_ram_block().unwrap().len(), 64 * KIB);
+    }
+    let mut m168_bad_mir = board_image(168, 0, 4, 0);
+    m168_bad_mir[6] |= 2; // horizontal instead of vertical
+    m168_bad_mir[11] = 0x99;
+    assert!(matches!(
+        loader::load(&m168_bad_mir, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::Mirroring(_)))
+    ));
+
+    // 178.1 (IR sensor): no PRG-RAM permitted.
+    let mut m178 = board_image(178, 1, 32, 0);
+    m178[11] = 7;
+    assert!(cart(loader::load(&m178, &EMPTY)).to_tier2().is_ok());
+    m178[10] = 7;
+    assert!(matches!(
+        loader::load(&m178, &EMPTY),
+        Err(LoadError::Geometry(GeometryError::PrgMemory { .. }))
+    ));
+
+    // 208.0 (max 128 KiB PRG) and 208.1 (up to 512 KiB PRG).
+    assert!(
+        cart(loader::load(&board_image(208, 0, 8, 32), &EMPTY))
+            .to_tier2()
+            .is_ok()
+    );
+    assert!(matches!(
+        loader::load(&board_image(208, 0, 16, 32), &EMPTY),
+        Err(LoadError::Geometry(GeometryError::PrgRom { .. }))
+    ));
+    assert!(
+        cart(loader::load(&board_image(208, 1, 16, 32), &EMPTY))
+            .to_tier2()
+            .is_ok()
+    );
+
+    // 513.0 (Sachen SA-9602B): 1536 KiB PRG, 32 KiB CHR-NVRAM, and UNIF UNL-SA-9602B.
+    let mut m513 = board_image(513, 0, 96, 0);
+    m513[6] |= 2;
+    m513[11] = 0x90;
+    let resolved = cart(loader::load(&m513, &EMPTY));
+    let board = resolved.to_tier2().unwrap();
+    assert_eq!(board.chr_ram_block().unwrap().len(), 32 * KIB);
+
+    let mut u513 = unif();
+    chunk(&mut u513, *b"MAPR", b"UNL-SA-9602B\0");
+    chunk(&mut u513, *b"BATR", &[1]);
+    chunk(&mut u513, *b"PRG0", &vec![0; 1536 * KIB]);
+    let resolved_u513 = cart(loader::load(&u513, &EMPTY));
+    assert_eq!(resolved_u513.board.mapper.value, 513);
+    assert_eq!(resolved_u513.board.chr_nvram_bytes.value, 32 * KIB);
+    assert!(resolved_u513.to_tier2().is_ok());
 }

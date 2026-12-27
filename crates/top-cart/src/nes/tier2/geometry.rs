@@ -63,6 +63,9 @@ impl Profile {
                     return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
                 }
             }
+            (208, 0) if prg > 128 * KIB => {
+                return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
+            }
             _ => {}
         }
         // The large A9461 has both outer bits connected. The two
@@ -99,9 +102,11 @@ impl Profile {
             || (mirroring == Nametables::Fixed(Mirroring::FourScreen)
                 && !matches!(mapper, 75 | 77 | 137 | 262))
             || (mapper == 262 && mirroring != Nametables::Fixed(Mirroring::FourScreen))
+            || (mapper == 168 && mirroring != Nametables::Fixed(Mirroring::Vertical))
             || ((super::mmc3_variants::handles(mapper)
+                || (mapper, submapper) == (4, 5)
                 || (mapper, submapper) == (91, 1)
-                || matches!(mapper, 104 | 117 | 257 | 514 | 560)
+                || matches!(mapper, 104 | 117 | 164 | 208 | 257 | 513 | 514 | 558 | 560)
                 || matches!(mapper, 14 | 116 | 158 | 292 | 298 | 516 | 523 | 542 | 544))
                 && matches!(
                     mirroring,
@@ -120,6 +125,7 @@ impl Profile {
 #[allow(clippy::too_many_lines, reason = "one table holds every board")]
 pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
     let (submappers, prg, chr) = match mapper {
+        4 => (0x20, (32, 8, 512), (1, 256, false)),
         16 => (0x31, (32, 16, 256), (1, 256, true)),
         157 => (1, (32, 16, 256), (8, 0, false)),
         27 => (1, (32, 32, 32), (8, 8, true)),
@@ -242,10 +248,15 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         95 => (1, (32, 8, 128), (1, 64, true)),
         162 => (1, (32, 32, 2048), (8, 0, false)),
         163 => (1, (32, 32, 2048), (8, 0, false)),
+        164 => (1, (32, 32, 2048), (8, 0, false)),
         165 => (1, (32, 8, 512), (4, 512, true)),
         167 => (1, (32, 16, 1024), (8, 0, false)),
-        178 => (1, (32, 32, 8192), (8, 0, false)),
+        168 => (1, (64, 64, 64), (8, 0, false)),
+        178 => (3, (32, 32, 8192), (8, 0, false)),
+        208 => (3, (32, 32, 512), (8, 256, true)),
+        513 => (1, (512, 512, 2048), (8, 0, false)),
         551 => (1, (32, 32, 8192), (8, 2048, true)),
+        558 => (1, (32, 32, 2048), (8, 0, false)),
         177 => (1, (32, 32, 1024), (8, 0, false)),
         227 => (1, (128, 128, 1024), (8, 0, false)),
         240 => (1, (32, 32, 512), (8, 128, true)),
@@ -296,7 +307,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
     matches!(
         (mapper, submapper),
-        (12 | 14 | 16 | 18 | 27 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=119 | 121 | 123 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156..=159 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 198 | 199 | 207 | 215 | 219 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 257 | 263 | 264 | 268 | 285 | 292 | 298 | 422 | 512 | 514 | 516 | 518 | 519 | 534 | 542 | 544 | 547 | 552 | 555, _) | (32, 0) | (91, 1) | (210, 2)
+        (12 | 14 | 16 | 18 | 27 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=119 | 121 | 123 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156..=159 | 164 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 198 | 199 | 207 | 208 | 215 | 219 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 257 | 263 | 264 | 268 | 285 | 292 | 298 | 422 | 512 | 513 | 514 | 516 | 518 | 519 | 534 | 542 | 544 | 547 | 552 | 555, _) | (4, 5) | (32, 0) | (91, 1) | (210, 2)
     )
 }
 
@@ -314,8 +325,11 @@ pub(in crate::nes) const fn memory_aperture(
         (190 | 198 | 257 | 497 | 512 | 514 | 523 | 544 | 560, _) => 8 * KIB,
         (199, _) => return Some((0x5000, 0x3000, 32 * KIB)),
         (176, 2) => return Some((0x5000, 0x3000, 32 * KIB)),
+        (4, 5) => 8 * KIB,
         (16, 0 | 5) => 256,
         (157 | 159, _) => 128,
+        (164, _) => 512,
+        (558, _) => 8 * KIB,
         (210, 1) => 2 * KIB,
         (73, _) => 8 * KIB,
         (18 | 32 | 68 | 118 | 153, _) => 8 * KIB,
@@ -324,7 +338,7 @@ pub(in crate::nes) const fn memory_aperture(
         (162 | 163 | 551, _) => 8 * KIB,
         (165, _) => 8 * KIB,
         (167, _) => 8 * KIB,
-        (178, _) => 32 * KIB,
+        (178, 0) => 32 * KIB,
         (74 | 192, _) => 8 * KIB,
         (195, _) => 8 * KIB,
         (156 | 518, _) => 8 * KIB,
@@ -348,6 +362,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
     let submapper = board.submapper.value;
     let capacity = ram.max(nvram);
     let allowed = match (mapper, submapper) {
+        (4, 5) => matches!(capacity, 0 | 8192),
         (16, 0) => ram == 0 && nvram == 256,
         (16, 5) => ram == 0 && matches!(nvram, 0 | 256),
         (157, _) => ram == 0 && matches!(nvram, 0 | 128),
@@ -367,9 +382,14 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (210, 1) => matches!(capacity, 0 | 2048),
         (83, 2) => matches!(capacity, 0 | 8192 | 32768),
         (162 | 163 | 551, _) => matches!(capacity, 0 | 8192),
+        (164, _) => matches!(ram, 0 | 2048 | 8192) && matches!(nvram, 0 | 512),
+        (168 | 208 | 513, _) | (178, 1) => {
+            capacity == 0 && (matches!(mapper, 168 | 513) || !board.battery.value)
+        }
+        (558, _) => (ram == 0 && matches!(nvram, 0 | 512 | 8192)) || (nvram == 0 && ram == 8192),
         (165, _) => matches!(capacity, 0 | 8192),
         (167, _) => matches!(capacity, 0 | 8192),
-        (178, _) => matches!(capacity, 0 | 8192 | 16384 | 32768),
+        (178, 0) => matches!(capacity, 0 | 8192 | 16384 | 32768),
         (199, _) => matches!(capacity, 0 | 8192 | 32768),
         (195, _) => matches!(capacity, 0 | 8192),
         (156 | 518, _) => matches!(capacity, 0 | 8192),
@@ -381,11 +401,14 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (252 | 253, _) => matches!(capacity, 0 | 8192),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
     };
-    if !allowed || (!matches!(mapper, 198 | 547) && ram.min(nvram) != 0) {
+    if !allowed || (!matches!(mapper, 164 | 198 | 547) && ram.min(nvram) != 0) {
         return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
     }
     if !trainer.is_empty()
-        && (trainer.len() != 512 || capacity < 512 || matches!(mapper, 16 | 157 | 159 | 547))
+        && (trainer.len() != 512
+            || capacity < 512
+            || matches!(mapper, 16 | 157 | 159 | 164 | 547)
+            || (mapper == 558 && nvram == 512))
     {
         return Err(LoadError::Geometry(GeometryError::Trainer));
     }
@@ -396,6 +419,14 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
 fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError> {
     let ram = board.chr_ram_bytes.value;
     let nvram = board.chr_nvram_bytes.value;
+    match (board.mapper.value, chr) {
+        (168, 0) if (ram == 32 * KIB && nvram == 32 * KIB) || (ram == 0 && nvram == 64 * KIB) => {
+            return Ok(());
+        }
+        (513, 0) if ram == 0 && nvram == 32 * KIB => return Ok(()),
+        (168 | 513, _) => return Err(LoadError::Geometry(GeometryError::ChrMemory { ram, nvram })),
+        _ => {}
+    }
     let valid = match (board.mapper.value, chr) {
         (13, _) => ram == 16 * KIB,
         (96 | 497, _) => ram == 32 * KIB,

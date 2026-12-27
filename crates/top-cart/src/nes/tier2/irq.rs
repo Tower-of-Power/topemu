@@ -84,6 +84,11 @@ const fn vrc4_width_mask(mapper: u16) -> u8 {
 const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
     Some(match mapper {
         16 | 153 | 157 | 159 => Limits::M2,
+        168 => Limits {
+            latch: 0,
+            counter: 0x07ff,
+            ..Limits::M2
+        },
         18 => Limits {
             width: 0x0e,
             ..Limits::M2
@@ -232,6 +237,9 @@ impl Irq {
                 || !self.pending()
                 || (!self.has(ENABLED) && self.counter == 0 && self.divider == 0))
             && (mapper != 552 || self.flags == x1_017_flags(self.width))
+            && (mapper != 168
+                || (self.pending() == (self.counter >= 0x0400)
+                    && (self.has(ENABLED) || self.counter == 0)))
     }
 
     const fn has(self, bits: u8) -> bool {
@@ -364,6 +372,25 @@ impl Irq {
     fn vrc_ack(&mut self) {
         self.acknowledge();
         self.enable(self.width & VRC3_ENABLE_AFTER_ACK != 0);
+    }
+
+    pub(super) fn power_racermate(&mut self) {
+        *self = Self::cold();
+        self.enable(true);
+    }
+
+    /// Update `RacerMate` IRQ disable latch (`D2`). Returns `true` on a `1 -> 0`
+    /// edge, which clears battery CHR-RAM protection.
+    pub(super) fn write_racermate(&mut self, disable: bool) -> bool {
+        let was_disabled = !self.has(ENABLED);
+        if disable {
+            self.counter = 0;
+            self.flags = 0;
+            false
+        } else {
+            self.enable(true);
+            was_disabled
+        }
     }
 
     pub(super) fn write_future_media(&mut self, addr: u16, value: u8) {
@@ -645,6 +672,14 @@ impl Irq {
                     self.flags |= PENDING;
                 }
                 self.counter = self.counter.wrapping_sub(1);
+            }
+            168 if self.has(ENABLED) => {
+                self.counter = (self.counter + 1) & 0x07ff;
+                if self.counter & 0x0400 != 0 {
+                    self.flags |= PENDING;
+                } else {
+                    self.flags &= !PENDING;
+                }
             }
             18 if self.has(ENABLED) => self.tick_jaleco(),
             65 if self.has(ENABLED) => {
