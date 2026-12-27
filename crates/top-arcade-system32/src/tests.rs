@@ -129,6 +129,56 @@ fn v60_acceptance_fetches_programmed_vector_without_clearing_it() {
 }
 
 #[test]
+fn driving_reverse_scan_updates_the_backdrop_on_consecutive_blanks() {
+    // At blank start, skip trailing zeroes in a four-byte work buffer
+    // and publish the resulting index as red for the next visible frame.
+    let mut rom = regions();
+    reset_to_ram(&mut rom);
+    rom.program[0x148..0x14c].copy_from_slice(&0x20_0080_u32.to_le_bytes());
+    let mut b = Board::new(Cabinet::Driving, rom, 15, TIMING).unwrap();
+    let entry = [
+        0x2d, 0x3f, 0xf4, 0, 0x80, 0x20, 0, // interrupt stack
+        0x2d, 0x21, 0xf4, 0, 1, 0x20, 0, // r1 points to the buffer
+        0x13, 0x80, 0xf4, 0, 0, 4, 0, 0xf4, 0, 0, 4, 0, // enable IRQ
+        0, 0x6a, 0xff, // halt again after interrupt return
+    ];
+    let mut handler = vec![
+        0x58, 0x1b, 0x61, 3, 0xe0, // SKPCD.B [r1],3,0
+        0x09, 0x1b, 0xf3, 0, 0, 0x60, 0, // MOV.B r27,palette
+    ];
+    write_byte(&mut handler, 0xd0_0007, 0xfe);
+    handler.extend([0xea, 0xe0]); // RETIU 0
+    assert!(b.hw.work.write(0, &entry));
+    assert!(b.hw.work.write(0x80, &handler));
+    b.hw.write(0x31_ff02, 63);
+    b.hw.write(0xc0_001c, 6);
+    b.hw.write(0xd0_0000, 0x12);
+    b.hw.write(0xd0_0007, 0);
+    b.hw.write(0xd0_0006, 0xfe);
+
+    let mut previous = 0;
+    for (frame, index) in (1_u64..).zip([3_u8, 1, 2, 0]) {
+        let mut buffer = [0; 4];
+        buffer[usize::from(index)] = 1;
+        assert!(b.hw.work.write(0x100, &buffer));
+        let mut acks = 0;
+        let mut writes = 0;
+        let end = (frame * u64::from(MASTER_HZ)).div_ceil(60);
+        b.advance(end - b.tick(), |_, event| match event {
+            Event::Unsupported { .. } => panic!("reverse scan stopped the main CPU"),
+            Event::Main(c, _) if c.kind == Kind::Acknowledge => acks += 1,
+            Event::Main(c, _) if c.kind == Kind::Write && c.address == 0x60_0000 => writes += 1,
+            _ => {}
+        });
+        assert_eq!((acks, writes), (1, 1));
+        assert_eq!(b.hw.vector(), None);
+        assert_eq!(b.hw.read(0x60_0000), index);
+        assert_eq!(&b.frame_rgb()[..3], &[previous << 3, 0, 0]);
+        previous = index;
+    }
+}
+
+#[test]
 fn zero_reload_keeps_deadline_nonzero_replaces_only_its_timer() {
     let mut b = board(Cabinet::Standard);
     for port in [8, 10] {

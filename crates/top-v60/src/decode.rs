@@ -57,7 +57,7 @@ fn binary(op: u8, sub: u8) -> Option<(Spec, Spec)> {
         0x50..=0x55 => (Read, width, Modify, width),
         0x58 | 0x5a => match sub {
             0 | 2 | 8..=12 => (Address, chars, Address, chars),
-            24 | 26 => (Address, chars, Read, chars),
+            24..=27 => (Address, chars, Read, chars),
             _ => return None,
         },
         0x59 => match sub {
@@ -490,7 +490,7 @@ impl State {
                     && t.address == (self.regs.pr[5] & !0xfff) + u32::from(f.vector) * 4
             }
             Phase::Ack => bytes == 1 && t.address == 0 && self.regs.psw & crate::IE != 0,
-            Phase::StringRead => string && f.counter < f.args[0].length,
+            Phase::StringRead => string && self.string_read_address() == Some(t.address),
             Phase::StringWrite => string && (8..=12).contains(&sub) && f.counter < f.args[1].length,
             Phase::StringCompare => string && sub <= 2 && f.counter < f.args[1].length,
             Phase::Field => {

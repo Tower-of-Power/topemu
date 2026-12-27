@@ -27,19 +27,42 @@ impl State {
         }
     }
 
+    // Keep the continuation counter as the number of completed reads.
+    // For a descending scan, recover the element index from the high
+    // endpoint. Only the byte form includes the supplied bound (note 6).
+    fn search_cursor(&self) -> (u32, bool) {
+        let f = &self.flight;
+        let length = f.args[0].length;
+        if f.format & 1 == 0 {
+            (f.counter, f.counter < length)
+        } else {
+            let first = length.wrapping_sub(u32::from(self.width() == 2));
+            let readable = (first as i32) >= 0 && f.counter <= first;
+            (first.wrapping_sub(f.counter), readable)
+        }
+    }
+
+    pub(super) fn string_read_address(&self) -> Option<u32> {
+        let [a, b] = self.flight.args;
+        let sub = self.flight.format & 31;
+        let count = self.flight.counter;
+        let index = if sub >= 24 {
+            let (index, readable) = self.search_cursor();
+            readable.then_some(index)?
+        } else if count < a.length.min(b.length) {
+            self.position()
+        } else {
+            return None;
+        };
+        Some(self.element(0, index))
+    }
+
     pub(super) fn string_next(&mut self) {
         let [a, b] = self.flight.args;
         let sub = self.flight.format & 31;
-        let index = self.flight.counter;
-        let common = a.length.min(b.length);
-        if index < common || (sub >= 24 && index < a.length) {
-            self.request(
-                Phase::StringRead,
-                self.element(0, self.position()),
-                self.width(),
-                0,
-            );
-        } else if matches!(sub, 10 | 11) && index < b.length {
+        if let Some(address) = self.string_read_address() {
+            self.request(Phase::StringRead, address, self.width(), 0);
+        } else if matches!(sub, 10 | 11) && self.flight.counter < b.length {
             self.request(
                 Phase::StringWrite,
                 self.element(1, self.position()),
@@ -49,7 +72,6 @@ impl State {
         } else if sub < 8 {
             self.compare_end(a.length, b.length, false);
         } else if sub >= 24 {
-            self.regs.psw |= Z;
             self.search_end();
         } else {
             self.move_end();
@@ -81,8 +103,10 @@ impl State {
     }
 
     fn search_end(&mut self) {
-        self.regs.r[28] = self.element(0, self.flight.counter);
-        self.regs.r[27] = self.flight.counter;
+        let (index, _) = self.search_cursor();
+        self.regs.r[28] = self.element(0, index);
+        self.regs.r[27] = index;
+        self.regs.psw = (self.regs.psw & !Z) | u32::from(index == self.flight.args[0].length);
         self.finish();
     }
 
@@ -108,8 +132,8 @@ impl State {
         match phase {
             Phase::Field => return self.field_data(data),
             Phase::StringRead if sub >= 24 => {
-                if (data == self.flight.args[1].value as u32) == (sub == 24) {
-                    self.regs.psw &= !Z;
+                let equal = data == self.flight.args[1].value as u32;
+                if equal == (sub < 26) {
                     return self.search_end();
                 }
             }

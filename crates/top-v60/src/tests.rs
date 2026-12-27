@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, vec::Vec};
 use top_state::{Pod, Put, StateError, Stateful, file};
 
 mod decimal;
+mod search;
 
 const SMALL: Variant = Variant::Upd70615;
 const LARGE: Variant = Variant::Upd70632;
@@ -433,7 +434,7 @@ fn negative_float_conversion_respects_integer_rounding_control() {
 
 #[test]
 fn unsupported_extended_forms_stop_before_operand_access() {
-    for (opcode, format) in [(0x58, 1), (0x58, 25), (0x5a, 27), (0x5c, 16)] {
+    for (opcode, format) in [(0x58, 1), (0x58, 28), (0x5a, 23), (0x5c, 16)] {
         let (mut cpu, mut bus) = program(LARGE, &[opcode, format]);
         assert_eq!(
             run(&mut cpu, &mut bus),
