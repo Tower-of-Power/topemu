@@ -1,5 +1,63 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Keys and the touch panel (crate header, quirks 3 and 4).
+//! Tiger Game.com and Pocket Pro key and touch matrix (SM8521).
+//!
+//! # Overview
+//!
+//! The program drives column selects on P1 and P2 and reads ten shared
+//! active-low returns. A contact pulls a return low while selected.
+//! The board samples the current contacts on each port read (inferred
+//! from the pin readback in \[1]). The matrix has no clock or latch.
+//!
+//! # Register / port map
+//!
+//! ```text
+//! Data   Control  Pins      Function
+//! 0014h  0020h    P00..07   returns 0..7
+//! 0015h  0021h    P10..11   returns 8..9
+//!                 P12..17   touch columns 0..5
+//! 0016h  0022h    P20..26   touch columns 6..12
+//!                 P27       main keys
+//!
+//! Low select        Return number, starting at 0
+//! none              Power D
+//! P27               Up Down Left Right Menu Pause Sound A B C
+//! P12..17, P20..26  row from the top of the selected column
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. Direction is set per pair. An input cannot select a column and an
+//!    output reads its latch (`official` \[1]). An undriven pin reads high
+//!    here (`inferred`). P10 and P11 never participate in selection.
+//! 2. The wiring follows \[2]\[3] (`single-source (MAME)`). The reference
+//!    labels idle P00 Reset in \[3] and Power in \[2]. We use Power and
+//!    keep the reset switch separate. Only P00 and P01 have idle keys.
+//!    Unused returns float high here, even where \[2] retains old bits.
+//! 3. A stylus contact covers one cell. Each row is 16 pixels high.
+//!    Columns are 16 pixels wide except the last, x = 192..199
+//!    (`single-source (MAME)` \[4]). The kit's row stride of 13 agrees
+//!    \[5]. Adjacent cells share no pixels. See crate quirk 4 for the
+//!    conflicting column count.
+//! 4. With several selects low, any selected contact can pull a return
+//!    low (`inferred`). The reference handles only single and idle
+//!    selections \[2]. We do not infer an interrupt from a contact.
+//!
+//! # Known unknowns
+//!
+//! - U-4428: port interrupt trigger.
+//! - U-4445: physical boundaries and simultaneous touches.
+//! - U-4446: idle key wiring and simultaneous selects.
+//!
+//! # References
+//!
+//! 1. Sharp, *SM8521*, pp. 29–30 (crate reference 3), and
+//!    `crates/top-sm8521/src/lib.rs:37-41,180-182`.
+//! 2. MAME at `43299ee947b34307404b8c726a19cefd1357d1ad`,
+//!    `src/mame/tiger/gamecom_m.cpp:106-215` (column and key scans).
+//! 3. Same revision, `src/mame/tiger/gamecom.cpp:57-75` (key names).
+//! 4. Same revision, `src/mame/layout/gamecom.lay:10-28` (cell bounds).
+//! 5. `GameComHDK` at `35daac567849b7569224e23ca427d843d3ba8b83`,
+//!    `TpotSSL.GameComSuite/GCHDK/ASM/project/EQUATES.INC:19-35`.
 
 use top_state::Pod;
 
@@ -35,12 +93,12 @@ impl Key {
     }
 }
 
-/// Pixels along each side of a touch zone \[11].
+/// Pixel pitch of the touch grid \[4].
 pub const ZONE_LEN: u16 = 16;
 /// Zones across the touch panel. The last one is half covered by the
-/// picture, which may be why other sources count twelve \[8]\[11].
+/// picture \[4].
 pub const TOUCH_COLUMNS: u16 = SCREEN_WIDTH.div_ceil(ZONE_LEN);
-/// Zones down the touch panel \[8]\[11].
+/// Zones down the touch panel \[4].
 pub const TOUCH_ROWS: u16 = SCREEN_HEIGHT / ZONE_LEN;
 /// The bit of [`Pointer::buttons`] that means the stylus touches the panel.
 pub const STYLUS_DOWN: u8 = 1;
@@ -82,7 +140,7 @@ pub struct Zone {
 /// The zone under the stylus, or `None` when it does not touch the panel.
 ///
 /// Zones are squares from the top left corner of the picture
-/// (`single-source (MAME)` \[11]). The reading with two zones pressed is
+/// (`single-source (MAME)` \[4]). The reading with two zones pressed is
 /// U-4445.
 #[must_use]
 pub const fn zone(pointer: Pointer) -> Option<Zone> {
@@ -115,13 +173,18 @@ impl Inputs {
         keys: 0,
         pointer: Pointer::NONE,
     };
-}
 
-impl Inputs {
     /// Whether a key is held.
     #[must_use]
     pub const fn held(self, key: Key) -> bool {
         self.keys & key.mask() != 0
+    }
+
+    /// External levels for P0 and P1. Only the ten returns can be
+    /// pulled low. The SM8521 supplies its own readback for outputs.
+    pub(crate) fn sense_pins(self, p1: u8, p2: u8) -> [u8; 2] {
+        let select = u16::from_le_bytes([p1, p2]);
+        (sense(select, self) | !SENSE_LINES).to_le_bytes()
     }
 }
 
@@ -130,7 +193,8 @@ pub const SENSE_LINES: u16 = 0x03ff;
 /// The select line of the first touch column, in the word P2:P1.
 const FIRST_COLUMN_LINE: u16 = 2;
 /// The select line of the first key group, in the word P2:P1.
-const KEY_LINE: u16 = 15;
+const KEY_LINE: u16 = FIRST_COLUMN_LINE + TOUCH_COLUMNS;
+const _: () = assert!(KEY_LINE == 15 && TOUCH_ROWS == 10);
 
 /// The keys on the sense lines while select line 15 is low, from line 0.
 const KEY_GROUP: [Key; 10] = [
@@ -149,7 +213,7 @@ const KEY_GROUP: [Key; 10] = [
 const IDLE_GROUP: [Key; 2] = [Key::Power, Key::D];
 
 /// What the ten sense lines read, active low (`single-source (MAME)`
-/// \[11]).
+/// \[2]).
 ///
 /// `select` is the output of P2 (high byte) and P1 (low byte); bits 1..0
 /// are sense lines and do not select. A low bit 2..14 selects touch
@@ -157,21 +221,22 @@ const IDLE_GROUP: [Key; 2] = [Key::Power, Key::D];
 /// groups are joined here, as wires would (`inferred`, U-4446).
 #[must_use]
 pub fn sense(select: u16, inputs: Inputs) -> u16 {
-    let selected = |line: u16| select & (1 << line) == 0;
+    // P10 and P11 are returns even when the program drives them low.
+    let active = !select & (u16::MAX << FIRST_COLUMN_LINE);
     let held = |keys: &[Key]| {
         keys.iter().enumerate().fold(0, |lines, (line, &key)| {
             lines | (u16::from(inputs.held(key)) << line)
         })
     };
-    let mut pressed = 0;
-    if select | 3 == u16::MAX {
-        pressed |= held(&IDLE_GROUP);
+    if active == 0 {
+        return SENSE_LINES & !held(&IDLE_GROUP);
     }
-    if selected(KEY_LINE) {
-        pressed |= held(&KEY_GROUP);
+    let mut pressed = 0;
+    if active & (1 << KEY_LINE) != 0 {
+        pressed = held(&KEY_GROUP);
     }
     if let Some(zone) = zone(inputs.pointer) {
-        if selected(FIRST_COLUMN_LINE + zone.column) {
+        if active & (1 << (FIRST_COLUMN_LINE + zone.column)) != 0 {
             pressed |= 1 << zone.row;
         }
     }

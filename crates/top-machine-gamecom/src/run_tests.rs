@@ -195,7 +195,7 @@ fn unknown_instruction_is_unknown_hardware() {
 
 #[test]
 fn inputs_and_reset_at_a_cut() {
-    // P2 is an output and selects the keys; the loop copies P0 to 90h.
+    // P2 is an output and selects the keys before HALT.
     let program = [set(0x22, 0xaa), set(0x16, 0x7f), WAIT].concat();
     let mut system = power_on(media(&program, &[]));
     run_to(&mut system, WARM_UP + 20_000);
@@ -211,6 +211,62 @@ fn inputs_and_reset_at_a_cut() {
     let machine = system.machine();
     assert_eq!(machine.board().memory.inputs, inputs);
     assert_eq!(machine.board().cpu.registers().pc, 0x1020);
+}
+
+/// Board input notes 1–3. Each MOV samples the pins at its own step.
+/// A change inside the first read affects the next read, even without
+/// another select write. Restore both the held inputs and the port latches.
+#[test]
+fn input_scan_resumes_between_port_reads_on_both_models() {
+    let program = [
+        set(0x21, 0xa8), // P12..P17 outputs, P10/P11 inputs.
+        set(0x22, 0xaa),
+        set(0x15, 0xfb), // Column zero.
+        set(0x16, 0xff),
+        [0x48, 0x14, 0x90], // MOV 90h, P0
+        [0x48, 0x15, 0x91], // MOV 91h, P1
+        [0x48, 0x14, 0x92],
+        set(0x15, 0xff),
+        set(0x16, 0x7f), // Main keys.
+        [0x48, 0x14, 0x93],
+        [0x48, 0x15, 0x94],
+        set(0x16, 0xff), // Idle keys.
+        [0x48, 0x14, 0x95],
+        WAIT,
+    ]
+    .concat();
+    let held = |y| Inputs {
+        keys: Key::A.mask() | Key::B.mask() | Key::D.mask(),
+        pointer: Pointer {
+            x: 0,
+            y,
+            buttons: STYLUS_DOWN,
+            offscreen: false,
+        },
+    };
+    let cut = WARM_UP + 4 * 6 * 64 + 1;
+    let end = WARM_UP + 10_000;
+    for model in [Model::Original, Model::PocketPro] {
+        let mut system = Gamecom::power_on(model, media(&program, &[]), NonZeroU64::MIN).unwrap();
+        system.gamecom_set_inputs(held(0)).unwrap();
+        run_to(&mut system, cut);
+        assert_eq!(system.machine().board().cpu.registers().pc, 0x102f);
+        system.gamecom_set_inputs(held(159)).unwrap();
+        let mut slot = system.slot();
+        system.save(&mut slot).unwrap();
+
+        let finish = |system: &mut System<Gamecom>| {
+            run_to(system, end);
+            let ram = system.machine().board().memory.ram.bytes();
+            assert_eq!(&ram[0x90..=0x95], &[0xfe, 0xf9, 0xff, 0x7f, 0xfe, 0xfd]);
+            hash(system)
+        };
+        let expected = finish(&mut system);
+        system.gamecom_set_inputs(Inputs::NONE).unwrap();
+        system.gamecom_reset().unwrap();
+        system.load(&mut slot).unwrap();
+        assert_eq!(finish(&mut system), expected);
+    }
 }
 
 /// Note 9: a six-cycle MOV spans three whole bits at main/32 with

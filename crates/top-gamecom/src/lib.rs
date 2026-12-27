@@ -11,7 +11,7 @@
 //!
 //! The board is a Sharp SM8521 microcomputer, a 256 KiB system ROM, one
 //! or two cartridge connectors, a 200 x 160 four-level reflective LCD
-//! under a resistive touch panel, eleven keys, a serial connector, a
+//! under a resistive touch panel, twelve key contacts, a serial connector, a
 //! speaker and a headphone jack \[8]\[9]. The processor core is
 //! `top-sm85` and its on-chip peripherals are `top-sm8521`. The machine
 //! assembly is `top-machine-gamecom`.
@@ -59,7 +59,8 @@
 //!    The firmware reads a header (quirk 12) and validates the cartridge
 //!    before it starts it \[7]\[10]; the check is not documented (U-4450).
 //! 3. **Keys.** Pad, A, B, C, D, Menu, Sound, Pause and power \[8]\[11],
-//!    in a matrix with the touch panel ([`input::sense`]).
+//!    in a matrix with the touch panel. See [`input`] for pin assignments,
+//!    the Power/Reset naming conflict and the rules for shared lines.
 //! 4. **Touch panel.** Squares of 16 x 16 pixels in 13 columns, the last
 //!    half as wide, and 10 rows \[11]\[12]; other sources count 12 columns
 //!    \[8]\[9] (U-4445). The host side is a pointer over the picture, in

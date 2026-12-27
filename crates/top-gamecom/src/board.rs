@@ -15,7 +15,7 @@ use top_state::{MemBlock, MemClass, MemId};
 
 use crate::{
     cartridge::Cartridge,
-    input::{Inputs, sense},
+    input::Inputs,
     map::{EXTERNAL_ROM_LEN, INTERNAL_ROM_LEN, Region, VIDEO_RAM_LEN, VIDEO_RAM_START, region},
     profile::Model,
 };
@@ -105,14 +105,11 @@ impl Memory {
         if index != PORT_DATA && index != PORT_DATA + 1 {
             return self.registers.read(address);
         }
-        let [low_select, high_select] = [1, 2].map(|port| self.registers.port_level(port));
-        let select = u16::from_be_bytes([high_select, low_select]);
-        let [high, low] = sense(select, self.inputs).to_be_bytes();
-        if index == PORT_DATA {
-            self.registers.read_port(0, low)
-        } else {
-            self.registers.read_port(1, 0xfc | high)
-        }
+        let pins = self
+            .inputs
+            .sense_pins(self.registers.port_level(1), self.registers.port_level(2));
+        let port = index - PORT_DATA;
+        self.registers.read_port(port, pins[port])
     }
 }
 

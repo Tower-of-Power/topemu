@@ -477,6 +477,104 @@ fn keys_through_the_ports() {
     assert_eq!(read(&mut board, 0x15), 0xfe);
 }
 
+/// Drive P12..P17 and P2, then read both data registers, including the
+/// six output latches that share P1 with the last two returns.
+fn scan(board: &mut Board, select: u16) -> u16 {
+    use top_sm85::{Access, Bus};
+
+    let memory = &mut board.memory;
+    let [p1, p2] = select.to_le_bytes();
+    memory.write(0x15, p1, Access::File);
+    memory.write(0x16, p2, Access::File);
+    read_inputs(board)
+}
+
+fn read_inputs(board: &mut Board) -> u16 {
+    use top_sm85::{Access, Bus};
+
+    let memory = &mut board.memory;
+    u16::from_le_bytes([
+        memory.read(0x14, Access::File),
+        memory.read(0x15, Access::File),
+    ])
+}
+
+/// Single-source (MAME), input notes 1–2. Check both groups and that
+/// holding a key cannot pull down a row during a touch scan.
+#[test]
+fn each_key_reaches_only_its_own_return_and_group() {
+    let mut board = console(&[set(0x21, 0xa8), set(0x22, 0xaa)].concat(), &[]);
+    steps(&mut board, 2);
+    for (key, main, idle) in [
+        (Key::Up, 0xfffe, 0xffff),
+        (Key::Down, 0xfffd, 0xffff),
+        (Key::Left, 0xfffb, 0xffff),
+        (Key::Right, 0xfff7, 0xffff),
+        (Key::Menu, 0xffef, 0xffff),
+        (Key::Pause, 0xffdf, 0xffff),
+        (Key::Sound, 0xffbf, 0xffff),
+        (Key::A, 0xff7f, 0xffff),
+        (Key::B, 0xfeff, 0xffff),
+        (Key::C, 0xfdff, 0xffff),
+        (Key::Power, 0xffff, 0xfffe),
+        (Key::D, 0xffff, 0xfffd),
+    ] {
+        board.memory.inputs.keys = key.mask();
+        assert_eq!(scan(&mut board, 0x7fff), main, "{key:?}");
+        assert_eq!(scan(&mut board, 0xffff), idle, "{key:?}");
+        assert_eq!(scan(&mut board, 0xbfff), 0xffff, "{key:?}");
+    }
+}
+
+/// Single-source (MAME), input note 3. Scan the opposite corners of
+/// every cell against every column, including the P1 to P2 crossing.
+#[test]
+fn touch_grid_routes_each_cell_to_one_column_and_row() {
+    let mut board = console(&[set(0x21, 0xa8), set(0x22, 0xaa)].concat(), &[]);
+    steps(&mut board, 2);
+    for column in 0..13 {
+        let left = column * 16;
+        let right = (left + 15).min(199);
+        for row in 0..10 {
+            for pointer in [stylus(left, row * 16), stylus(right, row * 16 + 15)] {
+                board.memory.inputs.pointer = pointer;
+                for probe in 0..13 {
+                    let select = !(4_u16 << probe);
+                    let latches = (select & 0xfc) << 8;
+                    let contact = if probe == column { 1_u16 << row } else { 0 };
+                    let expected = latches | (0x03ff & !contact);
+                    assert_eq!(scan(&mut board, select), expected, "{pointer:?} {probe}");
+                }
+                assert_eq!(scan(&mut board, 0x7fff), 0xffff);
+                assert_eq!(scan(&mut board, 0xffff), 0xffff);
+            }
+        }
+    }
+}
+
+/// Input notes 1 and 4. Driving two selects at once joins their
+/// contacts (inferred, U-4446). Direction changes use the existing latch.
+#[test]
+fn matrix_obeys_pair_directions_on_selects_and_returns() {
+    let mut board = console(&[], &[]);
+    board.memory.inputs = Inputs {
+        keys: Key::A.mask() | Key::Power.mask(),
+        pointer: stylus(0, 159),
+    };
+    // P12 and P27 low in the latches but both still inputs.
+    assert_eq!(scan(&mut board, 0x7ff8), 0xfffe);
+    board.memory.registers.write(0x21, 0x08); // P12/P13 outputs.
+    assert_eq!(read_inputs(&mut board), 0xf9ff);
+    board.memory.registers.write(0x22, 0xc0); // P26/P27 open drain.
+    assert_eq!(read_inputs(&mut board), 0xf97f);
+    board.memory.registers.write(0x21, 0x0a); // P10/P11 output low.
+    assert_eq!(read_inputs(&mut board), 0xf87f);
+    // P10/P11 alone cannot select anything.
+    assert_eq!(scan(&mut board, 0xfffc), 0xfcfe);
+    board.memory.registers.write(0x20, 0x02); // P00/P01 output low.
+    assert_eq!(read_inputs(&mut board), 0xfcfc);
+}
+
 /// Quirk 13: the receive line belongs to the external device. Neither a
 /// transmitter write nor a reset changes what it drives.
 #[test]
