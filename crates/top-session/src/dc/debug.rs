@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Dreamcast ARM7DI and AICA inspection (DBG-02)
 //!
-//! See [`graphics`] for the tile accelerator and polygon inspector (DBG-03).
+//! See [`graphics`] for the tile accelerator and polygon inspector (DBG-03)
+//! and [`texture`] for stored textures and palette RAM (DBG-04).
 //!
 //! ## Overview
 //!
@@ -57,14 +58,16 @@ use alloc::{
 use top_core::dc::{AICA_SLOTS, Arm60Mode, ArmInstruction, SampleFormat, filter_bypassed};
 use top_host_api::{
     AddressSpace, DC_AICA_SLOTS, DC_ARM, DC_ARM_BUS, DC_WAVE_RAM, DcAicaSlotView, DcArmView,
-    DcEnvelope, DcList, DcListWord, DcPolygonId, DcPolygonView, DcProbeExt, DcRegionView,
-    DcSampleFormat, DcSampleSource, DcTaView, DcTileMask, DebugCpu, DebugError, LastWriter,
-    ListingLine, Location, Probe, Register, Rule, RuleId, SourceId, StepUnit, Time,
+    DcEnvelope, DcList, DcListWord, DcPaletteView, DcPolygonId, DcPolygonView, DcProbeExt,
+    DcRegionView, DcSampleFormat, DcSampleSource, DcTaView, DcTextureSource, DcTextureView,
+    DcTileMask, DebugCpu, DebugError, LastWriter, ListingLine, Location, Probe, Register, Rule,
+    RuleId, SourceId, StepUnit, Time,
 };
 
 use super::DcSession;
 
 mod graphics;
+mod texture;
 
 const _: () = assert!(AICA_SLOTS == DC_AICA_SLOTS);
 const ARM_BYTES: u64 = 1 << 32;
@@ -172,6 +175,14 @@ impl DcProbeExt for DcSession {
             return Err(DebugError::Unavailable);
         }
         graphics::highlight(graphics::scene(self.system.machine()), id)
+    }
+
+    fn dc_texture(&self, source: DcTextureSource, level: u32) -> Result<DcTextureView, DebugError> {
+        texture::view(graphics::scene(self.system.machine()), source, level)
+    }
+
+    fn dc_palette(&self) -> DcPaletteView {
+        texture::palette(graphics::scene(self.system.machine()))
     }
 }
 

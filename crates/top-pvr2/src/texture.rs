@@ -36,10 +36,13 @@
 //!    polygons. (§3.4.7.2.2, confidence medium; \[2] loses up to two steps)
 //! 8. The trilinear passes act as point sampling without mip maps. (official
 //!    \[1] §3.7.9.2, confidence high)
+//! 9. Stored levels can be inspected independently of the filter. The 1×1
+//!    level of a YUV texture holds a single RGB565 word in place of a YUV
+//!    pair. (official \[1] §3.6.2.4, confidence high, U-5222)
 //!
 //! ## Not implemented
 //!
-//! - The choice of the mip-map level: the largest one is always used. Trilinear
+//! - Automatic choice of the mip-map level: drawing uses the largest. Trilinear
 //!   pass A then gives the bilinear colour and pass B gives nothing. (U-5239)
 //! - The brightness of bump maps: alpha is 255. (U-5239)
 //! - Super-sampling, big-endian code books and indices, and the bank bit of
@@ -51,10 +54,12 @@
 //! 2. `refsw-offline`, `src/refsw_pixel.cpp` and `src/TexCacheEntry.cpp`.
 //!    <https://github.com/skmp/refsw-offline>
 
-use top_pvr2_format::param::{FilterMode, TextureControl, TspWord};
+use top_pvr2_format::param::FilterMode;
+pub use top_pvr2_format::param::{TextureControl, TspWord};
+pub use top_pvr2_format::texture::PixelFormat;
 use top_pvr2_format::texture::{
-    PixelFormat, SIZE, VQ_CODEBOOK_BYTES, level_start, palette4_index, palette8_index,
-    stride_width, twiddled_index,
+    SIZE, VQ_CODEBOOK_BYTES, level_start, palette4_index, palette8_index, stride_width,
+    twiddled_index,
 };
 use top_pvr2_format::{bit, bits};
 
@@ -63,6 +68,17 @@ use crate::scene::Snapshot;
 
 /// Alpha, red, green and blue.
 pub type Colour = [u8; 4];
+
+/// Decode a palette RAM word using the current `PAL_RAM_CTRL`.
+#[must_use]
+pub fn palette_colour(control: u32, entry: u32) -> Colour {
+    match control & 3 {
+        0 => argb1555(entry, true),
+        1 => rgb565(entry, true),
+        2 => argb4444(entry, true),
+        _ => entry.to_be_bytes(),
+    }
+}
 
 /// A texture of a primitive.
 #[derive(Clone, Copy, Debug)]
@@ -119,6 +135,51 @@ impl<'a> Texture<'a> {
         self.size
     }
 
+    /// Distance between rows in texels, absent for twiddled data.
+    #[must_use]
+    pub const fn stride(&self) -> Option<u32> {
+        match self.layout {
+            Layout::Raster { stride } => Some(stride),
+            Layout::Twiddled { .. } => None,
+        }
+    }
+
+    /// Number of stored levels, including the full resolution.
+    #[must_use]
+    pub const fn levels(&self) -> u32 {
+        if self.stride().is_none() && self.control.mipmapped() {
+            self.tsp.u_size().trailing_zeros() + 1
+        } else {
+            1
+        }
+    }
+
+    /// Select a stored level for inspection. Zero always selects the largest.
+    #[must_use]
+    pub const fn level(mut self, level: u32) -> Option<Self> {
+        let count = self.levels();
+        if level >= count {
+            return None;
+        }
+        if count > 1 {
+            let log_side = count - 1 - level;
+            self.size = [1 << log_side; 2];
+            self.layout = Layout::Twiddled {
+                start: level_start(log_side),
+            };
+        }
+        Some(self)
+    }
+
+    /// The format stored at the current level (quirk 9).
+    #[must_use]
+    pub const fn format(&self) -> PixelFormat {
+        match self.control.pixel_format() {
+            PixelFormat::Yuv422 if self.size[0] == 1 => PixelFormat::Rgb565,
+            format => format,
+        }
+    }
+
     fn byte(&self, address: u32) -> u32 {
         u32::from(self.snapshot.memory[(address & (SIZE - 1)) as usize])
     }
@@ -153,9 +214,20 @@ impl<'a> Texture<'a> {
     /// The texel at a column and row inside the texture.
     #[must_use]
     pub fn texel(&self, x: u32, y: u32) -> Colour {
+        self.decode(x, y).1
+    }
+
+    /// Raw texels and their unfiltered colours in row order. The raw value
+    /// is the code book output for VQ and the bank index for paletted data.
+    pub fn texels(&self) -> impl Iterator<Item = (u32, Colour)> + '_ {
+        let [width, height] = self.size;
+        (0..height).flat_map(move |y| (0..width).map(move |x| self.decode(x, y)))
+    }
+
+    fn decode(&self, x: u32, y: u32) -> (u32, Colour) {
         let word = self.stored(x, y);
         let twiddled = matches!(self.layout, Layout::Twiddled { .. });
-        match self.control.pixel_format() {
+        let colour = match self.format() {
             PixelFormat::Argb1555 | PixelFormat::Reserved => argb1555(word, twiddled),
             PixelFormat::Rgb565 => rgb565(word, twiddled),
             PixelFormat::Argb4444 => argb4444(word, twiddled),
@@ -175,17 +247,13 @@ impl<'a> Texture<'a> {
             PixelFormat::Palette8 => {
                 self.palette(palette8_index(self.control.palette_selector8(), word))
             }
-        }
+        };
+        (word, colour)
     }
 
     fn palette(&self, index: u32) -> Colour {
         let entry = self.snapshot.palette[index as usize];
-        match self.snapshot.registers.palette_control & 3 {
-            0 => argb1555(entry, true),
-            1 => rgb565(entry, true),
-            2 => argb4444(entry, true),
-            _ => entry.to_be_bytes(),
-        }
+        palette_colour(self.snapshot.registers.palette_control, entry)
     }
 
     /// The filtered colour at a position in texels.

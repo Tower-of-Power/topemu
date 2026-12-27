@@ -10,7 +10,7 @@ use top_pvr2::shade::{Shader, blend};
 use top_pvr2::texture::{Colour, Texture};
 use top_pvr2_format::param::{IspTspWord, TextureControl, TspWord};
 use top_pvr2_format::region::RegionEntry;
-use top_pvr2_format::texture::{SIZE, view32_to_view64};
+use top_pvr2_format::texture::{PixelFormat, SIZE, view32_to_view64};
 
 const TEXTURED: u32 = 1 << 25;
 const OFFSET: u32 = 1 << 24;
@@ -182,6 +182,48 @@ fn code_books_and_levels() {
     // And after 0x18 texels without a code book.
     bench.texels(0x18, &[0x801F]);
     assert_eq!(blue(bench.texel(0, MIP_MAPPED, 0, 0)), 0xFF);
+}
+
+#[test]
+fn stored_levels_cover_the_full_chain_without_changing_the_draw_level() {
+    let mut bench = Bench::new();
+    // §3.6.2.4, first texel at each side from 1024 down to 1.
+    let starts = [349_528, 87_384, 21_848, 5464, 1368, 344, 88, 24, 8, 4, 3];
+    for (value, start) in (1_u16..).zip(starts) {
+        bench.texels(start, &[value]);
+    }
+    let scene = bench.snapshot();
+    let full = Texture::new(&scene, TspWord(7 << 3), TextureControl(MIP_MAPPED));
+    assert_eq!(full.levels(), 11);
+    for level in 0..full.levels() {
+        let image = full.level(level).unwrap();
+        assert_eq!(image.size(), [1024 >> level; 2]);
+        assert_eq!(image.texels().next().unwrap().0, level + 1);
+        assert_eq!(image.level(0).unwrap().size(), full.size());
+    }
+    assert!(full.level(11).is_none());
+    assert!(full.level(u32::MAX).is_none());
+    assert_eq!(full.texel(0, 0), [0, 0, 0, 8]);
+    assert_eq!(full.sample(Real::ZERO, Real::ZERO), [0, 0, 0, 8]);
+}
+
+#[test]
+fn smallest_yuv_level_is_a_single_rgb565_word_even_in_a_code_book() {
+    let mut bench = Bench::new();
+    bench.texels(3, &[0x07E0]);
+    bench.texels(7, &[0xF800]);
+    bench.memory[2048] = 1;
+    let scene = bench.snapshot();
+    for (flags, raw, colour) in [
+        (0, 0x07E0, [255, 0, 255, 0]),
+        (VQ, 0xF800, [255, 255, 0, 0]),
+    ] {
+        let full = Texture::new(&scene, TspWord(0), TextureControl(YUV | MIP_MAPPED | flags));
+        assert_eq!(full.level(2).unwrap().format(), PixelFormat::Yuv422);
+        let last = full.level(3).unwrap();
+        assert_eq!(last.format(), PixelFormat::Rgb565);
+        assert_eq!(last.texels().collect::<Vec<_>>(), [(raw, colour)]);
+    }
 }
 
 #[test]

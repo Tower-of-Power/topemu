@@ -143,6 +143,7 @@ pub mod graphics {
     pub use top_pvr2::number::Real;
     pub use top_pvr2::params::Primitive;
     pub use top_pvr2::scene::{ListPointer, ObjectEntry, Objects, Snapshot, TILE_PIXELS};
+    pub use top_pvr2::texture::{PixelFormat, Texture, TextureControl, TspWord, palette_colour};
 }
 
 /// Behaviour of the machine as saved states see it. A change that a state
