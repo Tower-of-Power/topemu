@@ -27,8 +27,8 @@ pub enum Profile {
 }
 
 impl Profile {
-    /// Whether the board implements this program bus. Media validation
-    /// (including the original DSP for an unprotected board) is separate.
+    /// Whether the board implements this program bus. Media validation is
+    /// separate. Every non-synthetic cabinet requires the original DSP.
     #[must_use]
     pub const fn supported(self) -> bool {
         matches!(self, Self::Synthetic | Self::Unprotected | Self::Phoenix)

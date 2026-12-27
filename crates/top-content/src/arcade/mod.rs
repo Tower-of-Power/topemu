@@ -375,9 +375,9 @@ pub fn scan(registry: &'static DriverRegistry, path: &Path) -> Option<&'static G
     matches.next().is_none().then_some(game)
 }
 
-/// Find complete children of a named parent by verified sockets. Merged
-/// collections can place a shared file under any sibling or at the root.
-/// A split child remains discoverable under its own container.
+/// Find children with all required game sockets in a named parent.
+/// Shared files can be under any sibling or at the root. Auxiliary BIOS
+/// and device archives are checked by `resolve` with the firmware folder.
 ///
 /// # Errors
 /// Returns an error if the archive cannot be inspected within the set limits.
@@ -388,22 +388,39 @@ pub fn merged_games(
     let Some(base) = named(registry, path).filter(|_| container(path) || path.is_dir()) else {
         return Ok(Vec::new());
     };
-    let layouts = registry
+    let children = registry
         .games
         .iter()
         .filter(|g| g.set.archive_parent.or(g.set.parent) == Some(base.set.set_name))
         .filter_map(|g| registry.resolve(g.set).ok().map(|layout| (g, layout)))
         .filter(|(_, l)| l.disks.is_empty())
+        .map(|(game, layout)| {
+            let required = layout
+                .loads()
+                .iter()
+                .filter(|l| l.signature.is_some() && !l.entry.flags.contains(RomFlags::OPTIONAL))
+                .filter(|l| {
+                    !registry
+                        .auxiliary
+                        .iter()
+                        .flat_map(|set| set.entries)
+                        .any(|e| std::ptr::eq(e, l.entry))
+                })
+                .copied()
+                .collect::<Vec<_>>();
+            (game, required)
+        })
+        .filter(|(_, required)| !required.is_empty())
         .collect::<Vec<_>>();
-    if layouts.is_empty() {
+    if children.is_empty() {
         return Ok(Vec::new());
     }
     let mut pool = Pool::default();
-    let mut sockets = Sockets::new(layouts.iter().flat_map(|(_, layout)| layout.loads()), false);
+    let mut sockets = Sockets::new(children.iter().flat_map(|(_, loads)| loads), false);
     pool.read(path, &mut sockets)?;
-    Ok(layouts
+    Ok(children
         .into_iter()
-        .filter(|(_, layout)| complete(&pool, layout, false))
+        .filter(|(_, loads)| complete(&pool, loads))
         .map(|(game, _)| game)
         .collect())
 }
@@ -417,11 +434,9 @@ fn lookup(root: &Path, name: &str) -> impl Iterator<Item = PathBuf> {
     .into_iter()
     .filter(|p| p.exists())
 }
-fn complete(pool: &Pool, layout: &Layout, include_optional: bool) -> bool {
-    layout
-        .loads()
+fn complete(pool: &Pool, loads: &[Load]) -> bool {
+    loads
         .iter()
-        .filter(|l| include_optional || !l.entry.flags.contains(RomFlags::OPTIONAL))
         .filter_map(|l| l.signature)
         .all(|sig| pool.members.iter().any(|m| m.sig == sig))
 }
@@ -479,7 +494,7 @@ pub fn resolve(
                 .then_some(firmware),
         );
         for other in folders.flat_map(|dir| lookup(dir, name)) {
-            if complete(&pool, &layout, true) {
+            if complete(&pool, layout.loads()) {
                 break;
             }
             if other != path {

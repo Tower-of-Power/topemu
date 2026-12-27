@@ -101,6 +101,7 @@ fn cps2_phoenix_key_is_mandatory_and_independent_of_the_parent() {
         );
         let parent = REGISTRY.set(set.parent.unwrap()).unwrap();
         let original = REGISTRY.resolve(parent).unwrap();
+        assert_eq!(layout.loads().len(), original.loads().len());
         for load in original.loads() {
             let slot = layout
                 .loads()

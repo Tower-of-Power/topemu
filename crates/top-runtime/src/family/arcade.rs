@@ -236,7 +236,8 @@ pub(super) fn selected(source: &Source) -> Option<super::SetInfo> {
     stem.eq_ignore_ascii_case(parent).then(|| info(game))
 }
 
-/// Enumerate verified, bootable cabinet children under their own locators.
+/// Enumerate supported children with verified game sockets. Launch also
+/// checks any external firmware using the configured search path.
 ///
 /// # Errors
 /// Returns any error inspecting the container.
