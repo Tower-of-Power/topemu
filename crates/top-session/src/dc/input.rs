@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host events to the controllers in the four ports.
+//! Host events to the controllers in the four ports and their memory units.
 //!
-//! The controller is a declared device and takes `Device`; `Pad` is refused
-//! (ADR-0065). The machine holds what is plugged in and every level, so both
-//! are right after a load. The console itself has no control that a program can
-//! feel but the lid, and there is no disc yet.
+//! Both devices take `Device` at their own paths (ADR-0065). The machine
+//! holds what is plugged in and every level, so both are right after a load.
+//! See [`super::vmu`] for the docked button map and references.
 
 use alloc::vec::Vec;
 
-use top_core::dc::{ControllerCondition, DcExt};
+use top_core::dc::{ControllerCondition, DcExt, VmuButtons};
 use top_host_api::{
     ControlError, DeviceControls, DeviceInput, DevicePath, EventError, PortDevice, PortSet, Time,
     controls::{AXES, Axis, ControlKind, ControlSpec, Hint, Rest, Side, admit_device},
@@ -20,6 +19,8 @@ use super::DcSession;
 pub const EMPTY: u32 = 0;
 /// The controller sold with the console.
 pub const CONTROLLER: u32 = 1;
+/// Visual Memory Unit, in the socket device list.
+pub const VMU: u32 = 1;
 
 const PORTS: u32 = 4;
 
@@ -35,6 +36,36 @@ const fn button(key: &'static str, label: &'static str, bit: u8) -> ControlSpec 
         hint: Hint::Pad(bit),
     }
 }
+
+const fn docked(key: &'static str, label: &'static str, bit: u8) -> ControlSpec {
+    ControlSpec {
+        hint: Hint::None,
+        ..button(key, label, bit)
+    }
+}
+
+/// The six buttons readable by a docked unit, without implicit pad bindings.
+pub const VMU_CONTROLS: DeviceControls = DeviceControls {
+    key: "dreamcast-vmu",
+    controls: &[
+        docked("up", "Up", 4),
+        docked("down", "Down", 5),
+        docked("left", "Left", 6),
+        docked("right", "Right", 7),
+        docked("a", "A", 0),
+        docked("b", "B", 8),
+    ],
+    motors: &[],
+};
+
+const VMU_BUTTONS: [(u8, u8); 6] = [
+    (4, VmuButtons::UP),
+    (5, VmuButtons::DOWN),
+    (6, VmuButtons::LEFT),
+    (7, VmuButtons::RIGHT),
+    (0, VmuButtons::A),
+    (8, VmuButtons::B),
+];
 
 const fn axis(
     key: &'static str,
@@ -129,8 +160,8 @@ fn sample(condition: ControllerCondition) -> DeviceInput {
     DeviceInput { actions, axes }
 }
 
-pub(super) fn devices() -> Vec<PortDevice> {
-    [(EMPTY, "Nothing"), (CONTROLLER, "Dreamcast controller")]
+pub(super) fn devices(id: u32, label: &str) -> Vec<PortDevice> {
+    [(EMPTY, "Nothing"), (id, label)]
         .map(|(id, label)| PortDevice {
             id,
             label: label.into(),
@@ -154,6 +185,16 @@ impl DcSession {
         input: &DeviceInput,
     ) -> Result<(), EventError> {
         admit_device(self, self.cut(), at, path, input)?;
+        if path.sockets[0] != 0 {
+            let pressed = VMU_BUTTONS
+                .iter()
+                .filter(|(bit, _)| input.actions & (1 << bit) != 0)
+                .fold(0, |word, (_, button)| word | button);
+            return self
+                .system
+                .dc_set_vmu_buttons(path, VmuButtons(!pressed))
+                .map_err(|_| EventError::Refused);
+        }
         self.system
             .dc_set_controller(path, Some(condition(input)))
             .map_err(|_| EventError::Refused)
@@ -177,6 +218,9 @@ impl PortSet for DcSession {
             return Ok(());
         }
         let input = match device {
+            // A launch unit owns its image for this session. Unplugging its
+            // controller would strand it without a reachable Maple address.
+            EMPTY if self.has_vmu(port) => return Err(ControlError::Refused),
             EMPTY => None,
             CONTROLLER => Some(ControllerCondition::idle()),
             _ => return Err(ControlError::Invalid),
@@ -187,11 +231,38 @@ impl PortSet for DcSession {
     }
 
     fn controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        if self.vmu(path).is_some() {
+            return Some(&VMU_CONTROLS);
+        }
         self.controller(path).map(|_| &CONTROLS)
     }
 
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
+        if let Some(unit) = self.vmu(path) {
+            let released = unit.buttons().wire_byte();
+            let actions = VMU_BUTTONS
+                .iter()
+                .filter(|(_, button)| released & button == 0)
+                .fold(0, |bits, (bit, _)| bits | 1 << bit);
+            return Some(DeviceInput {
+                actions,
+                axes: [0; AXES],
+            });
+        }
         self.controller(path).map(sample)
+    }
+
+    fn socket_devices(&self, path: DevicePath) -> &[PortDevice] {
+        if self.socket_device(path).is_some() {
+            &self.socket_devices
+        } else {
+            &[]
+        }
+    }
+
+    fn socket_device(&self, path: DevicePath) -> Option<u32> {
+        self.socket(path)?;
+        Some(if self.vmu(path).is_some() { VMU } else { EMPTY })
     }
 }
 

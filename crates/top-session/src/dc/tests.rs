@@ -14,6 +14,8 @@ use top_time::civil::CivilTime;
 
 use super::*;
 
+mod vmu;
+
 const RETAIN: RunControl = RunControl {
     video: true,
     audio: true,
