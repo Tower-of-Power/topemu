@@ -1,6 +1,6 @@
 @ SPDX-License-Identifier: MPL-2.0
 @
-@ TopEmu open 3DO boot ROM (issue #905, cuts T4 and T6 seed).
+@ TopEmu open 3DO boot ROM (issue #905, cuts T4, T5 and T6 seed).
 @
 @ Written from docs/specs/3do-open-firmware-boot.md ("the spec" below) and the
 @ hardware specifications in the repository only. No vendor source, firmware
@@ -25,6 +25,8 @@
 
         .equ    MADAM,           0x03300000
         .equ    MSYSBITS,        0x04
+        .equ    MCTL,            0x08
+        .equ    VIDEO_GATES,     (1 << 13) | (1 << 14)  @ CLUTXEN | VSCTXEN
         .equ    MADAM_ABORT,     0x20           @ MADAM register map: clear abort bits
         .equ    MSYSBITS_2M_1M,  0x29           @ board note 1
         .equ    VDL_HEAD,        0x580          @ MADAM note 15
@@ -295,10 +297,9 @@ cold:
         bl      setup_display
         bl      boot_disc
 
-@ boot_disc returns a non-zero refusal code in R0 (BOOT_*) when no bootable
-@ 3DO disc is present or validation fails. Owed: original refusal screens.
-park:
-        b       park
+@ Only a refused boot returns. Keep the kernel's display blank on success.
+refusal:
+        b       show_status
 
 @ ---------------------------------------------------------------------------
 @ enter_kernel: R0 = address of the placed kernel image, R1 = address of the
@@ -786,7 +787,8 @@ cmd_session:
 @ load_system.
 @
 @ Does not return when the system is entered. Returns a BOOT_* reason code
-@ in R0 when no disc is present or any check fails.
+@ in R0 when no disc is present or any check fails. For BOOT_MISSING_COMP,
+@ R1 distinguishes a missing OS (0) from a missing helper (1).
 @ ---------------------------------------------------------------------------
         .global boot_disc
 boot_disc:
@@ -1205,6 +1207,8 @@ bd_return:
 1:      str     r2, [r1], #4
         subs    r3, r3, #4
         bne     1b
+        cmp     r0, #BOOT_MISSING_COMP
+        andeq   r1, r7, #1              @ bd_tbl_end: bit 0 means OS present
         add     sp, sp, #BD_FRAME
         ldmfd   sp!, {r4-r11, pc}
 
@@ -1445,3 +1449,139 @@ bd_max_frames_lit:
         .word   MAX_FRAMES
 bd_fpm_lit:
         .word   4500
+
+@ ---------------------------------------------------------------------------
+@ Cold refusal screen (spec 3.4 and 8.3). Only boot_disc supplies the index.
+@ Neither the strings nor the glyphs come from the disc. Leave R0 and the
+@ resident stack intact for diagnosis. There is no running kernel to retry.
+@ ---------------------------------------------------------------------------
+show_status:
+        cmp     r0, #BOOT_MISSING_COMP
+        cmpeq   r1, #1
+        moveq   r1, #0                  @ extra line for the missing helper
+        movne   r1, r0                  @ otherwise index by BOOT_* directly
+        adr     r2, status_lines
+        ldr     r11, [r2, r1, lsl #2]
+        adr     r1, title
+        bl      draw_line
+        mov     r1, r11
+        bl      draw_line
+        adr     r1, retry
+        bl      draw_line
+
+@ The list and all three lines are complete. Preserve the other MCTL bits.
+        ldr     r1, bd_madam_lit
+        ldr     r2, [r1, #MCTL]
+        orr     r2, r2, #VIDEO_GATES
+        str     r2, [r1, #MCTL]
+park:
+        b       park
+
+status_lines:
+        .word   missing_helper
+        .word   insert_disc, wrong_disc, bad_label, bad_table
+        .word   missing_os, bad_component, load_failed
+
+@ Centre each line at assembly time. A glyph occupies five cells plus one
+@ space, except for the last glyph. Each cell covers 2x2 or 4x4 pixels.
+        .macro  caption name, y, scale, ink, text
+\name:
+        .word   FRAME + 4 * (320 * (\y / 2) + 160 - (6 * (2f - 1f) - 1) * \scale / 2)
+        .word   (\ink << 16) | \ink, 4 * \scale
+1:      .ascii  "\text"
+2:      .byte   0
+        .if     (6 * (2b - 1b) - 1) * \scale > 320
+        .error  "caption wider than the message buffer"
+        .endif
+        .balign 4
+        .endm
+
+        caption title,           52, 4, 0x1F9F, "TOPEMU"
+        caption retry,          164, 2, 0x5298, "RESET TO TRY AGAIN"
+        caption insert_disc,    114, 2, 0x7FFF, "INSERT A 3DO DISC"
+        caption wrong_disc,     114, 2, 0x7FFF, "NOT A 3DO DISC"
+        caption bad_label,      114, 2, 0x7FFF, "VOLUME LABEL ERROR"
+        caption bad_table,      114, 2, 0x7FFF, "BOOT TABLE ERROR"
+        caption missing_os,     114, 2, 0x7FFF, "MISSING DISC OS"
+        caption missing_helper, 114, 2, 0x7FFF, "MISSING HELPER CODE"
+        caption bad_component,  114, 2, 0x7FFF, "COMPONENT ERROR"
+        caption load_failed,    114, 2, 0x7FFF, "SYSTEM LOAD FAILED"
+
+@ R1 points at a caption. MADAM note 1: a word holds the even and odd
+@ pixels of one column. Write the same RGB555 value to both halves. Clear
+@ bits are already black from setup_display. Clobbers R1-R10 and R12.
+        .equ    ROW_PAIR, 320 * 4
+draw_line:
+        ldmia   r1!, {r2-r4}            @ origin, paired ink, cell width in bytes
+next_letter:
+        ldrb    r5, [r1], #1
+        cmp     r5, #0
+        moveq   pc, lr
+        cmp     r5, #' '
+        beq     advance_letter
+        cmp     r5, #'3'
+        moveq   r5, #0
+        subne   r5, r5, #64             @ A..Z map to 1..26
+        adr     r6, glyphs
+        add     r6, r6, r5, lsl #3
+        mov     r7, r2
+        mov     r8, #7
+glyph_row:
+        ldrb    r9, [r6], #1
+        mov     r10, #16                @ leftmost bit
+        mov     r12, r7
+glyph_column:
+        tst     r9, r10
+        beq     next_column
+        str     r3, [r12]
+        str     r3, [r12, #4]
+        cmp     r4, #16                 @ larger title cells span two row pairs
+        streq   r3, [r12, #8]
+        streq   r3, [r12, #12]
+        streq   r3, [r12, #ROW_PAIR]
+        streq   r3, [r12, #ROW_PAIR + 4]
+        streq   r3, [r12, #ROW_PAIR + 8]
+        streq   r3, [r12, #ROW_PAIR + 12]
+next_column:
+        add     r12, r12, r4
+        movs    r10, r10, lsr #1
+        bne     glyph_column
+        add     r7, r7, #ROW_PAIR
+        cmp     r4, #16
+        addeq   r7, r7, #ROW_PAIR
+        subs    r8, r8, #1
+        bne     glyph_row
+advance_letter:
+        add     r2, r2, r4, lsl #2
+        add     r2, r2, r4, lsl #1
+        b       next_letter
+
+@ Original 5x7 lettering. Seven row masks from top to bottom and one pad.
+glyphs:
+        .byte   30,  1,  1, 14,  1,  1, 30, 0   @ 3
+        .byte   14, 17, 17, 31, 17, 17, 17, 0   @ A
+        .byte   30, 17, 17, 30, 17, 17, 30, 0   @ B
+        .byte   15, 16, 16, 16, 16, 16, 15, 0   @ C
+        .byte   28, 18, 17, 17, 17, 18, 28, 0   @ D
+        .byte   31, 16, 16, 30, 16, 16, 31, 0   @ E
+        .byte   31, 16, 16, 30, 16, 16, 16, 0   @ F
+        .byte   15, 16, 16, 23, 17, 17, 15, 0   @ G
+        .byte   17, 17, 17, 31, 17, 17, 17, 0   @ H
+        .byte   31,  4,  4,  4,  4,  4, 31, 0   @ I
+        .byte    7,  2,  2,  2,  2, 18, 12, 0   @ J
+        .byte   17, 18, 20, 24, 20, 18, 17, 0   @ K
+        .byte   16, 16, 16, 16, 16, 16, 31, 0   @ L
+        .byte   17, 27, 21, 21, 17, 17, 17, 0   @ M
+        .byte   17, 25, 25, 21, 19, 19, 17, 0   @ N
+        .byte   14, 17, 17, 17, 17, 17, 14, 0   @ O
+        .byte   30, 17, 17, 30, 16, 16, 16, 0   @ P
+        .byte   14, 17, 17, 17, 21, 18, 13, 0   @ Q
+        .byte   30, 17, 17, 30, 20, 18, 17, 0   @ R
+        .byte   15, 16, 16, 14,  1,  1, 30, 0   @ S
+        .byte   31,  4,  4,  4,  4,  4,  4, 0   @ T
+        .byte   17, 17, 17, 17, 17, 17, 14, 0   @ U
+        .byte   17, 17, 17, 17, 17, 10,  4, 0   @ V
+        .byte   17, 17, 17, 21, 21, 27, 17, 0   @ W
+        .byte   17, 17, 10,  4, 10, 17, 17, 0   @ X
+        .byte   17, 17, 10,  4,  4,  4,  4, 0   @ Y
+        .byte   31,  1,  2,  4,  8, 16, 31, 0   @ Z
