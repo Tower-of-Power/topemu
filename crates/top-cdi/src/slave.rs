@@ -85,8 +85,11 @@
 //!    software polls for it.
 //! 6. **Empty channel.** Reads as `FF`.
 //! 7. **New answer.** It replaces unread bytes on the same channel.
-//! 8. **Attenuation.** The four values count steps of about 1 dB; 45 and
-//!    above are silent in the reference.
+//! 8. **Attenuation.** The four values count steps of 1 dB. In the reference
+//!    \[2], steps 45 and above are silent ([`ATTENUATION_SILENT`]). In the
+//!    Green Book Audio Mixing Control Unit ([`crate::audio::Attenuator`]),
+//!    bits 6–0 span `0..=127` dB and bit 7 (`0x80`) mutes a path; the Mono-I
+//!    attenuator floor and the `0xC0–0xCF` command low nibble are [U-4647].
 //! 9. **Key event.** In the second byte bit 6 is Control, bit 5 the meta
 //!    shift, bit 4 Caps Lock and bit 3 Shift; the low three bits and the
 //!    third byte hold the key code. The exact packing is [U-4660]. No key
@@ -99,6 +102,8 @@
 //!
 //! ## Known unknowns
 //!
+//! - [U-4647]: Mono-I attenuator step floor and `0xC0–0xCF` low-nibble mute
+//!   bits.
 //! - [U-4660]: channel B, the messages marked not known, key code packing,
 //!   real delays, stall timing, internal ROM versions.
 //!
@@ -110,6 +115,7 @@
 //!   `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`. Behaviour read; no code
 //!   taken.
 //!
+//! [U-4647]: ../../../docs/unknowns/U-4647-cdi-attenuator-and-mixer.md
 //! [U-4660]: ../../../docs/unknowns/U-4660-cdi-slave-messages.md
 
 use top_state::pod_struct;

@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The audio path after the CDIC (note 17 of the crate header): de-emphasis,
-//! conversion to 44.1 kHz, the attenuator, and the 48 kHz grid of the host.
+//! conversion to 44.1 kHz, the Green Book attenuator and mixer
+//! (`top_cdi::audio`), and the 48 kHz grid of the host.
 
 extern crate alloc;
 
 use alloc::vec::Vec;
 
 use top_audio::CdResampler;
-use top_cdi::slave::ATTENUATION_SILENT;
+use top_cdi::audio::{Attenuator, clamp_i16};
 use top_cdic::{AudioSector, CDDA_FRAMES, MAX_FRAMES, Sector};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::CdiTimebase;
 use top_xa_adpcm::resample::{MAX_OUTPUTS, Resampler};
-
-use crate::board::Attenuator;
 
 const SOURCE: u64 = CdiTimebase::AUDIO_SAMPLE;
 const HOST: u64 = CdiTimebase::HOST_SAMPLE;
@@ -27,45 +26,9 @@ const SAMPLES: MemId = MemId {
 const PAIR: usize = 4;
 const _: () = assert!(CDDA_FRAMES as u64 * SOURCE == CdiTimebase::DISC_SECTOR);
 
-/// Fraction bits of a gain, of a filter coefficient and of a filter's memory.
-const GAIN_SHIFT: u32 = 16;
+/// Fraction bits of a filter coefficient and of a filter's memory.
 const FILTER_SHIFT: u32 = 16;
 const MEMORY_SHIFT: u32 = 8;
-
-/// 1 - 10^(-1/20), what a decibel takes away, with 32 fraction bits.
-const DECIBEL: i64 = 467_073_664;
-
-/// Gain of every attenuation step that is heard.
-const GAINS: [i64; ATTENUATION_SILENT as usize] = {
-    let mut gains = [0; ATTENUATION_SILENT as usize];
-    let mut gain: i64 = 1 << 32;
-    let mut step = 0;
-    while step < gains.len() {
-        gains[step] = (gain + (1 << 15)) >> (32 - GAIN_SHIFT);
-        gain -= (gain * DECIBEL) >> 32;
-        step += 1;
-    }
-    gains
-};
-
-impl Attenuator {
-    /// Applies the four gains. The sums can pass 16 bits.
-    pub(crate) fn apply(self, [left, right]: [i32; 2]) -> [i64; 2] {
-        if self.muted {
-            return [0; 2];
-        }
-        let [ll, lr, rr, rl] = self.steps.map(|step| {
-            GAINS
-                .as_slice()
-                .get(usize::from(step))
-                .copied()
-                .unwrap_or(0)
-        });
-        let (left, right) = (i64::from(left), i64::from(right));
-        [left * ll + right * rl, left * lr + right * rr]
-            .map(|sum| (sum + (1 << (GAIN_SHIFT - 1))) >> GAIN_SHIFT)
-    }
-}
 
 /// The 50/15 µs de-emphasis at one sample rate, by the bilinear transform.
 pub(crate) struct Deemphasis {
@@ -128,12 +91,8 @@ impl FilterMemory {
             // one, so the result stays in the range of the samples.
             result: i32::try_from(result).unwrap_or_default(),
         };
-        clamp((result + (1 << (MEMORY_SHIFT - 1))) >> MEMORY_SHIFT)
+        clamp_i16((result + (1 << (MEMORY_SHIFT - 1))) >> MEMORY_SHIFT)
     }
-}
-
-fn clamp(value: i64) -> i16 {
-    i16::try_from(value.clamp(i16::MIN.into(), i16::MAX.into())).unwrap_or_default()
 }
 
 /// What the path remembers beside the samples of the sector that plays.
@@ -308,17 +267,17 @@ impl Sound {
             self.state.waiting = u8::try_from(outputs.len()).unwrap_or_default();
         }
         let state = &mut self.state;
-        let mut sum = disc.map(i32::from);
-        if state.waiting != 0 {
-            for (side, adpcm) in sum.iter_mut().zip(state.ready[0]) {
-                *side += adpcm;
-            }
+        let adpcm = if state.waiting != 0 {
+            let next = state.ready[0];
             // Used up results are cleared, so that equal states are equal.
             state.ready[0] = [0; 2];
             state.ready.rotate_left(1);
             state.waiting -= 1;
-        }
-        state.output.push(state.attenuator.apply(sum).map(clamp));
+            next
+        } else {
+            [0; 2]
+        };
+        state.output.push(state.attenuator.mix(adpcm, disc));
     }
 
     /// Makes the samples before `at`. A source sample comes before a sample
@@ -335,7 +294,7 @@ impl Sound {
                 self.state.source += 1;
             } else {
                 let pair = self.state.output.pull();
-                self.made.push(pair.map(|side| clamp(side.into())));
+                self.made.push(pair.map(|side| clamp_i16(side.into())));
                 self.state.next += 1;
             }
         }

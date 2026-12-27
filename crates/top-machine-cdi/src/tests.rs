@@ -97,7 +97,7 @@ impl Asm {
         self.words(&[0x33fc, value]).long(to)
     }
 
-    fn move_byte(self, value: u8, to: u32) -> Self {
+    pub(crate) fn move_byte(self, value: u8, to: u32) -> Self {
         self.words(&[0x13fc, value.into()]).long(to)
     }
 

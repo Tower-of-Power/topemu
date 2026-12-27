@@ -7,6 +7,7 @@ extern crate alloc;
 use alloc::{boxed::Box, sync::Arc};
 
 use top_bus::{AsyncIn, CycleKind, CycleReq, CycleStatus, Received, Size, Transaction};
+pub use top_cdi::audio::Attenuator;
 use top_cdi::{
     board::{self, In4Owner, InterruptInput},
     dvc,
@@ -131,26 +132,6 @@ impl Pointer {
         button_2: false,
         dx: 0,
         dy: 0,
-    };
-}
-
-/// The attenuator between the CDIC and the audio output, as the SLAVE set
-/// it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub struct Attenuator {
-    #[id(1)]
-    pub muted: bool,
-    /// Steps left to left, left to right, right to right, right to left.
-    #[id(2)]
-    pub steps: [u8; 4],
-}
-
-impl Attenuator {
-    /// Each side goes to its own output with no attenuation, and not to the
-    /// other one (`choice`, U-4679).
-    pub const RESET: Self = Self {
-        muted: false,
-        steps: [0, slave::ATTENUATION_SILENT, 0, slave::ATTENUATION_SILENT],
     };
 }
 
