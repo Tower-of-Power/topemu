@@ -396,7 +396,7 @@ impl Stateful for Machine {
         self.board.interrupts = s.io.interrupts;
         self.board.channels = s.io.channels;
         let ports = Ports([s.port_1, s.port_2]);
-        self.board.desktop.load(&s.via, &s.cuda, ports);
+        self.board.desktop.load(&s.via, &s.cuda, &ports);
         self.board.disc.load(&s.scsi, &s.drive);
         self.board.sound.load(&s.codec, &s.sound);
         self.board.flash.load(s.flash);
