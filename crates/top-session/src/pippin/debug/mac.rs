@@ -487,9 +487,9 @@ pub(super) fn zone(session: &PippinSession, address: u32, max_blocks: usize) -> 
         if blocks.len() >= limit {
             break PippinMacZoneStop::Truncated;
         }
-        if !current
+        if current
             .checked_add(header_bytes)
-            .is_some_and(|end| end <= header.bk_lim)
+            .is_none_or(|end| end > header.bk_lim)
         {
             break PippinMacZoneStop::MalformedBlock;
         }

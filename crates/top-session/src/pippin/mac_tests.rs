@@ -99,8 +99,9 @@ fn write_block_32(
     physical_size: u32,
     tag_word: u32,
 ) {
-    let word0 = (u32::from(tag_byte) << 24) | (u32::from(flags) << 16) | u32::from(size_correction);
-    store(words, address, word0);
+    let header =
+        (u32::from(tag_byte) << 24) | (u32::from(flags) << 16) | u32::from(size_correction);
+    store(words, address, header);
     store(words, address + 4, physical_size);
     store(words, address + 8, tag_word);
 }
@@ -112,8 +113,8 @@ fn write_block_24(
     physical_size: u32,
     tag_word: u32,
 ) {
-    let word0 = (u32::from(tag_byte) << 24) | (physical_size & 0x00ff_ffff);
-    store(words, address, word0);
+    let header = (u32::from(tag_byte) << 24) | (physical_size & 0x00ff_ffff);
+    store(words, address, header);
     store(words, address + 4, tag_word);
 }
 
@@ -197,29 +198,32 @@ fn assert_synthetic_traps(session: &PippinSession, view: &PippinMac) {
     assert_eq!(traps.toolbox_implemented, 2);
     assert_eq!(traps.unimplemented_trap, 0xffc0_9999);
 
-    let os_rom = ext.pippin_mac_trap(0xa000).unwrap();
-    assert_eq!(os_rom.kind, PippinMacTrapKind::Os);
-    assert_eq!((os_rom.index, os_rom.table_address), (0, 0x0400));
-    assert_eq!(os_rom.target, 0xffc0_1000);
-    assert!(!os_rom.unimplemented && os_rom.in_rom);
+    let os_in_rom = ext.pippin_mac_trap(0xa000).unwrap();
+    assert_eq!(os_in_rom.kind, PippinMacTrapKind::Os);
+    assert_eq!((os_in_rom.index, os_in_rom.table_address), (0, 0x0400));
+    assert_eq!(os_in_rom.target, 0xffc0_1000);
+    assert!(!os_in_rom.unimplemented && os_in_rom.in_rom);
 
-    let os_ram = ext.pippin_mac_trap(0xa71e).unwrap(); // OS trap ignores bits 10..8
-    assert_eq!(os_ram.kind, PippinMacTrapKind::Os);
-    assert_eq!((os_ram.index, os_ram.table_address), (0x1e, 0x0478));
-    assert_eq!(os_ram.target, 0x0001_4200);
-    assert!(!os_ram.unimplemented && !os_ram.in_rom);
+    let os_patched = ext.pippin_mac_trap(0xa71e).unwrap(); // OS trap ignores bits 10..8
+    assert_eq!(os_patched.kind, PippinMacTrapKind::Os);
+    assert_eq!((os_patched.index, os_patched.table_address), (0x1e, 0x0478));
+    assert_eq!(os_patched.target, 0x0001_4200);
+    assert!(!os_patched.unimplemented && !os_patched.in_rom);
 
     assert!(ext.pippin_mac_trap(0xa001).unwrap().unimplemented);
 
-    let tool_rom = ext.pippin_mac_trap(0xa800).unwrap();
-    assert_eq!(tool_rom.kind, PippinMacTrapKind::Toolbox);
-    assert_eq!(tool_rom.target, 0xffc1_0000);
-    assert!(!tool_rom.unimplemented && tool_rom.in_rom);
+    let tool_in_rom = ext.pippin_mac_trap(0xa800).unwrap();
+    assert_eq!(tool_in_rom.kind, PippinMacTrapKind::Toolbox);
+    assert_eq!(tool_in_rom.target, 0xffc1_0000);
+    assert!(!tool_in_rom.unimplemented && tool_in_rom.in_rom);
 
-    let tool_ram = ext.pippin_mac_trap(0xa9f4).unwrap();
-    assert_eq!(tool_ram.kind, PippinMacTrapKind::Toolbox);
-    assert_eq!((tool_ram.index, tool_ram.table_address), (0x1f4, 0x15d0));
-    assert!(!tool_ram.unimplemented && !tool_ram.in_rom);
+    let tool_patched = ext.pippin_mac_trap(0xa9f4).unwrap();
+    assert_eq!(tool_patched.kind, PippinMacTrapKind::Toolbox);
+    assert_eq!(
+        (tool_patched.index, tool_patched.table_address),
+        (0x1f4, 0x15d0)
+    );
+    assert!(!tool_patched.unimplemented && !tool_patched.in_rom);
 
     let tool_zero = ext.pippin_mac_trap(0xa801).unwrap();
     assert_eq!(tool_zero.target, 0);
