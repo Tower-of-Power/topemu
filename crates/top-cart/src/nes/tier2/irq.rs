@@ -214,7 +214,9 @@ impl Irq {
             && (!self.has(A12_HIGH) || self.low == 0)
             && (!matches!(mapper, 252 | 298 | 542 | 544)
                 || (u16::from(self.low) << 8 | u16::from(self.divider)) <= VRC4_PRESCALER_PERIOD)
-            && (mapper != 547 || !self.pending() || self.has(ENABLED))
+            && (!matches!(mapper, 158 | 298 | 542 | 544 | 547)
+                || !self.pending()
+                || self.has(ENABLED))
             && (mapper != 552 || self.flags == x1_017_flags(self.width))
     }
 
@@ -751,5 +753,32 @@ mod tests {
         irq.width |= VRC4_AFTER_ACK;
         assert!(!irq.valid(298, 0));
         assert!(irq.valid(542, 0));
+    }
+
+    #[test]
+    fn wired_boards_reject_pending_irq_with_counter_disabled() {
+        for mapper in [158, 298, 542, 544] {
+            let mut irq = Irq::cold();
+            let cycles = if mapper == 158 {
+                irq.write_rambo(0xc001, 1);
+                irq.write_rambo(0xe001, 0);
+                5
+            } else {
+                irq.vrc4_latch_nibble(14, false, false);
+                irq.vrc4_latch_nibble(15, true, false);
+                irq.vrc4_control(6, mapper);
+                if mapper == 544 { 3 } else { 2 }
+            };
+            for _ in 0..cycles {
+                irq.tick(mapper);
+            }
+            assert_eq!(irq.delay, 0);
+            assert!(irq.pending());
+            assert!(irq.valid(mapper, 0));
+            irq.enable(false);
+            assert!(!irq.valid(mapper, 0));
+            irq.acknowledge();
+            assert!(irq.valid(mapper, 0));
+        }
     }
 }

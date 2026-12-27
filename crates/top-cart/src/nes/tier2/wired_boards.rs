@@ -146,7 +146,7 @@
 //!
 //! \[13] iNES 118, rev 24058, `mapper__ines-mapper-118.html:24-36`.
 //!
-//! \[14] Tier-1 VRC4 decode, `crates/top-cart/src/nes/mod.rs:969-972`.
+//! \[14] Tier-1 VRC4 decode, `crates/top-cart/src/nes/mod.rs:970-973`.
 
 use super::{KIB, Mirroring, Registers, Tier2Board, mmc3_boards, vh_screen};
 
