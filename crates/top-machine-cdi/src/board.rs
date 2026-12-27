@@ -72,10 +72,6 @@ const BANK_IDS: [MemId; 2] = [
     },
 ];
 
-/// Control bits in the first byte of the Q channel.
-const Q_DATA: u8 = 0x40;
-const Q_EMPHASIS: u8 = 0x10;
-
 /// What nobody drives reads as (note 5).
 const UNDRIVEN: u8 = 0xff;
 /// First vector of the autovectored interrupts, less one level.
@@ -807,10 +803,7 @@ impl Board {
         match self.cdic.deliver(sector) {
             Playback::None => {}
             Playback::Adpcm(audio) => self.play(audio),
-            Playback::Cdda => {
-                let emphasis = sector.q[0] & (Q_DATA | Q_EMPHASIS) == Q_EMPHASIS;
-                self.sound.start_disc(sector.raw, emphasis);
-            }
+            Playback::Cdda => self.sound.start_disc(sector),
         }
     }
 

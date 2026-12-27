@@ -29,7 +29,7 @@ use crate::{
     drive::{Drive, contents, msf},
     machine_tests::{Player, hash, launch, load_file, run_to, save_file},
     tests::{
-        Asm, CDIC, CLOCK, HZ50, LINE, SLAVE, Seen, read, read_byte, script, settled, write,
+        Asm, CDIC, CLOCK, HZ50, LINE, SLAVE, Seen, iack, read, read_byte, script, settled, write,
         write_byte,
     },
 };
@@ -500,6 +500,144 @@ fn a_sector_handler_starts_dma_and_the_completion_handler_survives_restore() {
     let expected = hash(&mut source);
     assert_eq!(hash(&mut from_slot), expected);
     assert_eq!(hash(&mut from_file), expected);
+}
+
+#[test]
+fn cdda_publishes_q_and_stereo_together_at_75_hz_until_board_reset() {
+    // Track 2 begins at 00:02:74. P and R–W are present but Q is absent.
+    let media = changed(&disc(0, 74, 4), |sector| sector.subcode.fill(0x89))
+        .with_controls(Box::new([4, 3]))
+        .unwrap();
+    let mut board = settled(HZ50);
+    board.load_discs(set(&[&media]));
+    let setup = [
+        write(CDIC + 0x3ffc, 0x81),
+        write(CDIC + 0x3c02, 0x0002),
+        write(CDIC + 0x3c04, 0x7400),
+        write(CDIC + 0x3c00, command::PLAY_CDDA.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let first = FIRST * SECTOR;
+    let mut seen = Seen::default();
+    script(&mut board, LINE, first, &setup, &mut seen);
+    assert_eq!(board.cdic.peek(0x3ff6), 0);
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + Q), 0);
+    assert_eq!(board.sound.state.frames, 0);
+    let check = |board: &Board, bank, relative, second, frame| {
+        let q = SubQ::sealed([0x31, 2, 1, 0, 0, relative, 0, 0, second, frame]);
+        for (n, byte) in (0..).zip(q.0) {
+            assert_eq!(board.cdic.memory_word(bank + Q + 2 * n), u16::from(byte));
+        }
+        assert_eq!(board.cdic.memory_word(bank), 9);
+        assert_eq!(board.cdic.peek(0x3ff4), 0);
+        assert_eq!(board.cdic.peek(0x3ff6), 0x8000);
+        assert_eq!(board.wires.ipl.level, 4);
+        assert!(board.sound.state.emphasis);
+        assert_eq!(board.sound.state.frames, 588);
+    };
+    let second = first + SECTOR;
+    let ack = script(&mut board, first, second, &[iack(4)], &mut seen);
+    assert_eq!(ack[0].data, 0x81);
+    check(&board, DATA_BUFFER_1, 0, 2, 0x74);
+    assert_eq!(board.cdic.peek(0x3ffe), 0x4001);
+    assert_eq!(board.sound.state.played, 588);
+    // Acknowledge alone leaves the line high through the bank switch.
+    let middle = second + SECTOR / 2;
+    script(&mut board, second, middle, &[], &mut seen);
+    check(&board, DATA_BUFFER_0, 1, 3, 0);
+    check(&board, DATA_BUFFER_1, 0, 2, 0x74);
+    assert_eq!(board.cdic.peek(0x3ffe), 0x4000);
+    assert_eq!(board.wires.ipl.since, first);
+    assert_eq!(board.sound.state.played, 294);
+    let third = second + SECTOR;
+    let clear = [read(CDIC + 0x3ff6)];
+    let done = script(&mut board, middle, third, &clear, &mut seen);
+    assert_eq!(done[0].data, 0x8000);
+    assert_eq!(board.wires.ipl.level, 0);
+    let reset = third + CdiTimebase::AUDIO_SAMPLE;
+    script(&mut board, third, reset, &[], &mut seen);
+    check(&board, DATA_BUFFER_1, 2, 3, 1);
+    assert_eq!(board.wires.ipl.since, third);
+    assert_eq!(board.sound.state.played, 1);
+    board.reset(reset);
+    assert_eq!(board.sound.state.frames, 0);
+    assert!(!board.sound.state.disc);
+    assert!(!board.sound.state.emphasis);
+    assert_eq!(board.wires.ipl.level, 0);
+    script(&mut board, reset, reset + 2 * SECTOR, &[], &mut seen);
+    assert_eq!(board.cdic.next_request(), None);
+    assert_eq!(board.cdic.peek(0x3ffe), 0);
+    assert_eq!(board.cdic.peek(0x3ff6), 0);
+    assert_eq!(board.cdic.memory_word(DATA_BUFFER_1 + Q + 18), 1);
+    assert_eq!(seen.sound.last(), Some(&[0; 2]));
+}
+
+#[test]
+fn missing_q_follows_the_pause_and_later_indices_but_supplied_q_survives() {
+    use top_disc::{CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent};
+
+    let end = 226;
+    let track = CdTrackExtent {
+        start: 0,
+        stored_start: PROGRAM,
+        index_one: PROGRAM,
+        program_end: end,
+        raw_program_end: PROGRAM,
+        end,
+        indices: [(1, PROGRAM), (12, 160)]
+            .map(|(number, absolute)| CdIndex { number, absolute })
+            .into(),
+        stored_pregap: CdRawStatus::Unavailable,
+        virtual_pregap: CdRawStatus::Synthesized,
+    };
+    let session = CdSession {
+        first_track: 1,
+        last_track: 1,
+        start: 0,
+        lead_out: end,
+    };
+    let layout = CdLayout::new(Box::new([session]), Box::new([track])).unwrap();
+    let tracks = [CdTrack {
+        start: 0,
+        index_one: PROGRAM,
+        data: false,
+    }];
+    let blank = CdSector {
+        raw: [0; 2352],
+        subcode: [0; SYMBOLS],
+    };
+    let mut sectors = vec![blank; usize::try_from(end).unwrap()];
+    let mut supplied = SubQ::sealed([0x02, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+    supplied.0[11] ^= 1;
+    supplied.pack(&mut sectors[161].subcode);
+    let disc = CdMedia::with_layout(tracks.into(), Arc::new(layout))
+        .unwrap()
+        .with_sectors(sectors.into())
+        .unwrap();
+    let drive = Drive::new(set(&[&disc]));
+    let q = |frame| {
+        let request = SectorRequest {
+            kind: ReadKind::Cdda,
+            frame,
+        };
+        *drive.read(request).unwrap().unwrap().sector().q
+    };
+    for (frame, index, relative, absolute) in [
+        (0, 0, [0, 2, 0], [0, 0, 0]),
+        (149, 0, [0, 0, 1], [0, 1, 0x74]),
+        (150, 1, [0, 0, 0], [0, 2, 0]),
+        (160, 0x12, [0, 0, 0x10], [0, 2, 0x10]),
+        (224, 0x12, [0, 0, 0x74], [0, 2, 0x74]),
+        (225, 0x12, [0, 1, 0], [0, 3, 0]),
+    ] {
+        let [m, s, f] = relative;
+        let [am, sec, af] = absolute;
+        assert_eq!(
+            q(frame),
+            SubQ::sealed([1, 1, index, m, s, f, 0, am, sec, af]).0
+        );
+    }
+    assert_eq!(q(161), supplied.0);
 }
 
 #[test]

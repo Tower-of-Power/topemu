@@ -205,6 +205,21 @@
 //!     runs as samples leave the buffer, so the first map buffer starts
 //!     with clear filters. Samples already playing keep their history
 //!     until that edge. The converters run continuously.
+//! 26. **CD-DA and program Q.** One frame feeds 588 stereo pairs to
+//!     the audio processing unit (official \[4] §2.1, \[5] figure IV.2
+//!     and §5.2). The first pair falls on the first 44.1 kHz edge at
+//!     or after delivery. Q and XBUF appear together at delivery
+//!     (CDIC quirks 17–18, U-4646). STOP drains that frame. Board reset
+//!     cuts it short and keeps RAM and the converter tails (note 8).
+//!     The reference synthesizes position Q even for a disc with subcode
+//!     \[1] (single source). Here the disc's twelve bytes take priority,
+//!     including other ADR modes and bad check codes. An all-zero Q in
+//!     a track stands for missing Q (choice, U-4646). In that case the
+//!     track supplies CONTROL, track number and index. ADR is 1. Relative
+//!     time counts down to index 1 and then up. Absolute time includes
+//!     the initial pause. Both use BCD at 75 frames/s (official \[4]
+//!     §2.5 and figure II.3, \[6]). The same packet supplies emphasis
+//!     and the buffer words, independently of P and R–W.
 //!
 //! ## Known unknowns
 //!
@@ -216,6 +231,7 @@
 //! - U-4643 — physical seek delay and sector clock phase after reset.
 //! - U-4644 — arithmetic of the ADPCM decoder and its rate conversion.
 //! - U-4645 — decoder handover between sound maps and direct disc audio.
+//! - U-4646 — CD-DA and Q timing, missing or damaged Q.
 //! - U-4675 — processor clocks of a DRAM and of a ROM access.
 //! - U-4676 — what the reset line reaches, and for how long.
 //! - U-4677 — the years that system software accepts from the clock.
@@ -236,7 +252,8 @@
 //!   `src/devices/video/mcd251.cpp:288-291`, `968-973`, `1106-1121`,
 //!   `src/devices/sound/gsc38gg307.cpp:410-480`,
 //!   `src/mame/philips/cdicdic.cpp:351-558`, `:680-706`, `:819-836`, `:1180-1232`,
-//!   `:1274-1328`, `:1431-1465` (CDIC reset and both timers);
+//!   `:1274-1328`, `:1431-1465` (CDIC reset and both timers),
+//!   `cdicdic.cpp:838-862`, `:975-1013`, `:1032-1051` (CD-DA and Q);
 //!   `src/mame/philips/mcd212.cpp:1148-1189`;
 //!   `src/mame/philips/cdislavehle.cpp:38-46`, `245-306`, `498-528`. Behaviour read;
 //!   no code taken.
@@ -246,6 +263,10 @@
 //!   rev 0, 1995, §3.6, §3.7, §4.2, §5.2.
 //! - \[4] *CD-i Full Functional Specification* (Green Book), chapter II.
 //!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap2>
+//! - \[5] Green Book, chapter IV.
+//!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap4>
+//! - \[6] ECMA-130, clause 22. See `top-disc/src/subchannel.rs:12-32`
+//!   for the position fields and check code.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -280,9 +301,8 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 10 applies the CDIC coding mask and starts sound maps with
-/// fresh de-emphasis history (note 25).
-pub const BEHAVIOUR_EPOCH: u16 = 10;
+/// Epoch 11 derives missing Q and CD-DA emphasis from the disc (note 26).
+pub const BEHAVIOUR_EPOCH: u16 = 11;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";

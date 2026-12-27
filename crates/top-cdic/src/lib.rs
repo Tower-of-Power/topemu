@@ -10,8 +10,9 @@
 //! ## Overview
 //!
 //! The chip takes sectors from the drive, selects them by file and channel,
-//! places data sectors in two buffers for the processor, and decodes ADPCM
-//! audio itself from two more. No datasheet or technical summary is public.
+//! places data sectors in two buffers for the processor, decodes ADPCM
+//! from two more and sends CD-DA samples straight to the sound path.
+//! No datasheet or technical summary is public.
 //! The address map comes from a write-up made by studying the players' disc
 //! drivers \[1]; what the registers do comes from one reference model
 //! \[2]\[3], which this crate takes as its contract. Confidence of every
@@ -162,6 +163,21 @@
 //!     alone. At a shared edge the map is decoded before disc delivery
 //!     can overwrite its RAM. The direct sector then supplies the samples
 //!     (ordering inferred from \[3], [U-4645]).
+//! 17. **CD-DA.** At 75 frames/s \[1], 16-bit two's-complement stereo at
+//!     44,100 Hz \[4]\[5] (official) gives 588 left/right pairs per frame.
+//!     PLAY feeds the entire main channel to the audio path, including
+//!     the first three pairs missing from RAM. Pack writes cannot change
+//!     the sound. Each delivery cancels the map and reloads the AUDCTL
+//!     status timer with **two** periods. This counter does not pace the
+//!     samples. STOP prevents further deliveries and lets the last frame
+//!     finish (single source \[3], [U-4646]).
+//! 18. **Q delivery.** On the same edge, the payload bank receives Q in
+//!     twelve words at byte offsets 2340–2363 (quirk 7). The order is
+//!     CONTROL/ADR, nine content bytes and the two check bytes \[6].
+//!     The bank switch and XBUF interrupt cover both main channel and Q.
+//!     There is no separate Q interrupt or ABUF request for CD-DA. An
+//!     unread XBUF stays set across further switches. Rejected Mode 2
+//!     frames update neither bank nor flag (single source \[3], [U-4646]).
 //!
 //! ## Known unknowns
 //!
@@ -171,12 +187,13 @@
 //! - [U-4642]: DMA handshake and processor stall.
 //! - [U-4643]: actual seek and spin-up times and the phase after reset.
 //! - [U-4645]: decoder handover and nonstandard audio coding on hardware.
+//! - [U-4646]: phase of Q, CD-DA samples and decoder status on hardware.
 //! - [U-4696]: which subheader copy wins on damaged media.
 //!
 //! ## References
 //!
-//! - \[1] cdifan, *cdichips*, `ims66490cdic.md`.
-//!   <https://github.com/cdifan/cdichips/blob/HEAD/ims66490cdic.md>
+//! - \[1] cdifan, *cdichips*, `ims66490cdic.md:37-65`, `:73-91`.
+//!   <https://github.com/cdifan/cdichips/blob/c1cf836421146bc20b2972d8ee7f608da39030a0/ims66490cdic.md>
 //! - \[2] MAME, `src/mame/philips/cdicdic.h:55-190` at commit
 //!   `6d6de13e5f388ada44a7a1aa39e3ea1d6876563a`. Behaviour read; no code
 //!   taken.
@@ -192,14 +209,21 @@
 //!   For sound maps and direct audio, `cdicdic.h:85-104`, `:122-140`,
 //!   `cdicdic.cpp:319-349`, `:369-428`, `:496-560`, `:708-761`, `:819-836`,
 //!   `:1105-1112`, `:1204-1232`, `:1464-1465`.
+//!   For CD-DA and Q, `cdicdic.cpp:351-367`, `:496-513`, `:838-862`,
+//!   `:975-1013`, `:1032-1051`, `:1204-1219`, `:1305-1317`.
 //! - \[4] Philips, *CD-i Full Functional Specification* (Green Book),
-//!   chapter IV §3.2.4. <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap4>
+//!   chapter IV figure IV.2, §§3.2.4 and 5.2.
+//!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap4>
+//! - \[5] Green Book, chapter II §§2.1 and 2.5.
+//!   <https://icdia.co.uk/docs/GRNBK/BY_NUMBER/chap2>
+//! - \[6] ECMA-130, clause 22, Q channel format.
 //!
 //! [U-4640]: ../../../docs/unknowns/U-4640-cdi-cdic-register-bits.md
 //! [U-4641]: ../../../docs/unknowns/U-4641-cdi-cdic-interrupt.md
 //! [U-4642]: ../../../docs/unknowns/U-4642-cdi-cdic-dma-and-stall.md
 //! [U-4643]: ../../../docs/unknowns/U-4643-cdi-cdic-seek-timing.md
 //! [U-4645]: ../../../docs/unknowns/U-4645-cdi-cdic-audio-handover.md
+//! [U-4646]: ../../../docs/unknowns/U-4646-cdi-cdic-cdda-and-q.md
 //! [U-4696]: ../../../docs/unknowns/U-4696-cdi-subheader-copies.md
 
 #![no_std]
@@ -295,8 +319,12 @@ pub const fn decode(offset: u16) -> Region {
 
 /// Bytes of one raw sector.
 pub const SECTOR_BYTES: usize = 2352;
+/// Stereo pairs on the 44.1 kHz output per 75 Hz frame (quirk 17).
+pub const CDDA_FRAMES: usize = SECTOR_BYTES / 4;
 /// Sync bytes at the start of a sector, not stored (quirk 7).
 const SYNC_BYTES: usize = 12;
+/// Byte offset of the first Q word in the payload bank (quirk 18).
+const BUFFER_Q: usize = SECTOR_BYTES - SYNC_BYTES;
 /// Offsets inside a sector: mode byte and the second subheader.
 const MODE: usize = 15;
 const SUBHEADER: usize = 20;
@@ -339,8 +367,8 @@ const MAP_END: u8 = 0xff;
 
 /// Sector clock edges skipped before the first request (quirk 4).
 pub const SEEK_PERIODS: u8 = 6;
-/// Sector periods the audio of a CD-DA frame occupies the decoder.
-const CDDA_PERIODS: u8 = 2;
+/// AUDCTL stays busy longer than the samples last (quirk 17).
+const CDDA_BUSY_PERIODS: u8 = 2;
 /// Longest value of [`sector_periods`].
 const MAX_PERIODS: u8 = 16;
 
@@ -402,6 +430,29 @@ pub struct Sector<'a> {
     /// The other six subcode channels of a CD-DA frame, if the image has
     /// them.
     pub packs: Option<&'a [u8; 96]>,
+}
+
+impl Sector<'_> {
+    /// CD-DA bypasses the RAM window and the ADPCM decoder. The drive
+    /// presents the high byte of each word first (quirk 17).
+    #[must_use]
+    pub fn cdda_samples(&self) -> [[i16; 2]; CDDA_FRAMES] {
+        core::array::from_fn(|pair| {
+            let at = pair * 4;
+            [
+                i16::from_be_bytes([self.raw[at], self.raw[at + 1]]),
+                i16::from_be_bytes([self.raw[at + 2], self.raw[at + 3]]),
+            ]
+        })
+    }
+
+    /// CONTROL bit 0 requests de-emphasis only on an audio track.
+    #[must_use]
+    pub const fn cdda_emphasis(&self) -> bool {
+        const DATA_TRACK: u8 = 0x40;
+        const EMPHASIS: u8 = 0x10;
+        self.q[0] & (DATA_TRACK | EMPHASIS) == EMPHASIS
+    }
 }
 
 /// An ADPCM sector in chip memory that starts to play.
@@ -914,8 +965,6 @@ impl Cdic {
         } else {
             buffer
         };
-        state.data_buffer |= DBUF_READING;
-        state.extra_buffer |= FLAG;
         let playback = if mode2 && audio {
             state.drop_map();
             state
@@ -923,12 +972,15 @@ impl Cdic {
                 .map_or(Playback::None, Playback::Adpcm)
         } else if kind == ReadKind::Cdda {
             state.drop_map();
-            state.audio_periods = CDDA_PERIODS;
+            state.audio_periods = CDDA_BUSY_PERIODS;
             Playback::Cdda
         } else {
             Playback::None
         };
         self.store(buffer, payload, sector);
+        // The same flag announces the main channel and all twelve Q words.
+        self.state.data_buffer |= DBUF_READING;
+        self.state.extra_buffer |= FLAG;
         // Even the last sector uses the active mode for sound and packs.
         // Only a stored sector samples CMD for a reset (quirk 15).
         if self.state.reset_command() || (mode2 && subheader[2] & END_OF_FILE != 0) {
@@ -988,7 +1040,7 @@ impl Cdic {
         let (head, tail) = sector.raw[SYNC_BYTES..].split_at(SUBHEADER - SYNC_BYTES);
         let mut stored = self.memory.write(start, head);
         stored &= self.memory.write(rest, tail);
-        for (&value, at) in sector.q.iter().zip((rest + tail.len()..).step_by(2)) {
+        for (&value, at) in sector.q.iter().zip((payload + BUFFER_Q..).step_by(2)) {
             stored &= self.memory.set16(at, u16::from(value));
         }
         let packs = sector
