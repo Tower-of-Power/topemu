@@ -358,12 +358,12 @@ impl FieldTarget {
         })
     }
 
-    pub(crate) fn finish(
+    pub(crate) fn finish<'a>(
         self,
         soc: &Spg290,
         cut: Time,
-        writer: FieldWriter<'_>,
-    ) -> Option<Field<'_>> {
+        writer: FieldWriter<'a>,
+    ) -> Option<Field<'a>> {
         if cut != self.target {
             return None;
         }

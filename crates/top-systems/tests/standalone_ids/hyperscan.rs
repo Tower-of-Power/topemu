@@ -41,7 +41,7 @@ fn hyperscan_tables_identities_and_files() {
                 Setup {
                     parallel_rom: sleep_rom(),
                     internal_rom: internal_rom.clone(),
-                    discs: DiscSet::EMPTY,
+                    discs: DiscSet::default(),
                     power: PowerOn {
                         seed: 0,
                         profile: FillProfile::Zeros,

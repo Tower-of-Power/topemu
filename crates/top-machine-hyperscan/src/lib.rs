@@ -259,7 +259,7 @@ impl Machine {
             setup.power,
         );
         let mut board = HyperScan::default();
-        if !setup.discs.is_empty() {
+        if !setup.discs.discs().is_empty() {
             board
                 .move_lid(&setup.discs, LidAction::Open)
                 .expect("fresh lid opens");

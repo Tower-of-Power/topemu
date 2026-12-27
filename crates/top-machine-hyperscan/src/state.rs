@@ -89,7 +89,7 @@ impl Parameters {
                 len: 0,
             });
         }
-        if discs.is_empty() {
+        if discs.discs().is_empty() {
             media.push(Medium {
                 hash: [0; 32],
                 len: 0,
@@ -190,7 +190,7 @@ impl Machine {
     pub const fn identity(&self) -> MachineIdentity<'static> {
         MachineIdentity {
             fingerprint: self.params.fingerprint,
-            behaviour_epoch: u32::from(BEHAVIOUR_EPOCH),
+            behaviour_epoch: BEHAVIOUR_EPOCH as u32,
             tables: self.params.tables,
             continuations: &[],
             host_event_capacity: 0,

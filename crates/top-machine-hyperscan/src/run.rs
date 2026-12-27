@@ -10,7 +10,7 @@ use top_bus::{
 };
 use top_core::{
     Composition, Exec, Execution, MachineOwner, Resource, ResourceTable, Rewind, RunFault,
-    RunOutcome, System, TableKind,
+    RunOutcome, System, TableKind, run::RunMark,
 };
 use top_disc::{LidAction, LidError};
 use top_hyperscan::{Event, Sockets};
@@ -55,7 +55,7 @@ impl Machine {
         mut emit: impl FnMut(u64, Event, &top_spg290::Spg290),
     ) -> Result<(), (Time, RunFault)> {
         let target = exec.target();
-        let discs = (!self.discs.is_empty()).then_some(&self.discs);
+        let discs = (!self.discs.discs().is_empty()).then_some(&self.discs);
         let parallel = self.parallel_rom.as_ref();
         let internal = self.internal_rom.as_deref().unwrap_or(&[]);
         let mut steps = 0_u64;
@@ -145,7 +145,7 @@ impl Composition for HyperScanSystem {
     }
 
     fn device_can_stop(machine: &Machine) -> bool {
-        !machine.discs.is_empty()
+        !machine.discs.discs().is_empty()
     }
 
     fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
@@ -365,13 +365,13 @@ impl HyperScanExt for System<HyperScanSystem> {
         if from == target {
             return RunOutcome::Reached(from);
         }
-        let has_media = !self.machine().discs.is_empty();
+        let has_media = !self.machine().discs.discs().is_empty();
         if has_media {
             if let Err(error) = self.save(recovery) {
                 return RunOutcome::StateError(error);
             }
         }
-        let entry = self.access(&Key(())).mark_run(exec);
+        let entry = RunMark::take(exec);
         let result = {
             let mut access = self.access(&Key(()));
             let mut pass = access.begin_pass();

@@ -325,7 +325,7 @@ fn rgb565_rgb555_ycbcr_and_fade_decode_deterministically() {
 
 #[test]
 fn ntsc_qvga_progressive_and_stereo_pcm_field() {
-    let mut sys = power_on_zero(sleep_rom(), DiscSet::EMPTY);
+    let mut sys = power_on_zero(sleep_rom(), DiscSet::default());
     paint_rgb565(&mut sys, 0, 320, 240, 0x1234);
     assert!(sys.hyperscan_write_soc(CLOCK + 4, 3, u32::MAX).unwrap());
     assert!(sys.hyperscan_write_soc(TV, QVGA_NTSC, u32::MAX).unwrap());
@@ -376,7 +376,7 @@ fn ntsc_qvga_progressive_and_stereo_pcm_field() {
 
 #[test]
 fn ntsc_interlaced_and_pal_progressive_fields() {
-    let mut inter = power_on_zero(sleep_rom(), DiscSet::EMPTY);
+    let mut inter = power_on_zero(sleep_rom(), DiscSet::default());
     paint_rgb565(&mut inter, 0, 640, 480, 0x55aa);
     assert!(inter.hyperscan_write_soc(CLOCK + 4, 3, u32::MAX).unwrap());
     assert!(
@@ -404,7 +404,7 @@ fn ntsc_interlaced_and_pal_progressive_fields() {
     }
     assert_ne!(digests[0], digests[1]);
 
-    let mut pal = power_on_zero(sleep_rom(), DiscSet::EMPTY);
+    let mut pal = power_on_zero(sleep_rom(), DiscSet::default());
     paint_rgb565(&mut pal, 0, 640, 240, 0x0f0f);
     assert!(pal.hyperscan_write_soc(CLOCK + 4, 3, u32::MAX).unwrap());
     assert!(pal.hyperscan_write_soc(TV, HVGA_PAL, u32::MAX).unwrap());
@@ -646,7 +646,7 @@ fn round_trip_partial_raster_live_dma_and_partial_cpu_cycle() {
 #[test]
 fn queued_dma_beat_round_trips_across_savestate() {
     let rom = busy_sdram_rom();
-    let boot = || power_on_zero(Arc::clone(&rom), DiscSet::EMPTY);
+    let boot = || power_on_zero(Arc::clone(&rom), DiscSet::default());
     let mut live = boot();
     live.hyperscan_set_waits(2).unwrap();
     let cut = Time::hyperscan(12_000);
@@ -700,7 +700,7 @@ fn rejects_corrupted_and_mismatched_state_files_atomically() {
     rom_b[60] = 0x55;
     let rom_b: Arc<[u8]> = rom_b.into();
 
-    let mut sys_a = power_on_zero(Arc::clone(&rom_a), DiscSet::EMPTY);
+    let mut sys_a = power_on_zero(Arc::clone(&rom_a), DiscSet::default());
     let mut rec_a = sys_a.slot();
     let cut = Time::hyperscan(5_000);
     assert_eq!(
@@ -709,7 +709,7 @@ fn rejects_corrupted_and_mismatched_state_files_atomically() {
     );
     let saved = save_file(&sys_a);
 
-    let mut sys_b = power_on_zero(rom_b, DiscSet::EMPTY);
+    let mut sys_b = power_on_zero(rom_b, DiscSet::default());
     let before_b = sys_b.machine().scalars();
     assert!(load_file(&mut sys_b, &saved).is_err());
     assert_eq!(sys_b.cut(), Time::hyperscan(0));
@@ -742,7 +742,7 @@ fn rejects_corrupted_and_mismatched_state_files_atomically() {
         Err(StateError::InvalidScalar)
     );
 
-    let mut zero_sys = power_on_zero(rom_a, DiscSet::EMPTY);
+    let mut zero_sys = power_on_zero(rom_a, DiscSet::default());
     assert_eq!(zero_sys.machine().sdram().committed_pages(), 0);
     assert!(
         zero_sys
