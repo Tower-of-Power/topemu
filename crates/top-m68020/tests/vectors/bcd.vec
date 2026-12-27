@@ -71,8 +71,8 @@ kernel abcd 19 28 0006 47 0000
 
 case bcd_sbcd_zero_with_extend_borrows
 group bcd
-confidence official
-note M68000PM p.4-170: 0x00 - 0x00 - X=1 produces 0x99 with N, X, C set
+confidence single-source
+note M68000PM p.4-170 (result/X/C/Z) and WinUAE 07491870 (N/V): 0x00 - 0x00 - X=1 produces 0x99 with N, X, C set
 kernel sbcd 00 00 0016 99 0019
 
 case bcd_sbcd_exact_cancel_keeps_z
@@ -89,8 +89,8 @@ kernel sbcd A0 00 000E 00 0015
 
 case bcd_nbcd_zero_with_extend
 group bcd
-confidence official
-note M68000PM p.4-141: NBCD 0x00 with X=1 yields 0x99 with N, X, C set
+confidence single-source
+note M68000PM p.4-141 (result/X/C/Z) and WinUAE 07491870 (N/V): NBCD 0x00 with X=1 yields 0x99 with N, X, C set
 kernel nbcd 00 0016 99 0019
 
 case bcd_nbcd_99_with_extend_keeps_z

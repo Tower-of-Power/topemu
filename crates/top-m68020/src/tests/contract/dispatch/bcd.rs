@@ -127,6 +127,7 @@ fn sbcd_register_borrow_sticky_zero_aliasing_and_invalid_digits() {
     assert_eq!(cpu.registers.d[5], 0xface_0000);
     assert_eq!(cpu.registers.sr, 0x2700 | Z);
 
+    let mut cpu = Cpu::new(0x1000);
     cpu.registers.d[5] = 0xface_0047;
     cpu.registers.set_ccr(X | Z | V);
     assert!(program(&mut cpu, &mut Memory::new(), &[sbcd_reg(5, 5)], Port::Byte).is_empty());
@@ -358,7 +359,7 @@ fn pack_and_unpk_register_wrap_aliasing_and_ccr_invariance() {
         assert_eq!(cpu.registers.sr, 0x2700 | preserved);
     }
 
-    // EBCDIC unpack and 16-bit wraparound on UNPK (0xFF + 0xF0F1 = 0x0000) and PACK (0x1234 + 0xFFFF = 0x1233 -> 0x23).
+    // EBCDIC unpack and 16-bit wraparound on UNPK (0xFF -> 0x0F0F + 0xF0F1 = 0x0000) and PACK (0x1234 + 0xFFFF = 0x1233 -> 0x23).
     let mut cpu = Cpu::new(0x1000);
     cpu.registers.d[0] = 0x5555_0059;
     cpu.registers.d[1] = 0x6666_00ff;
