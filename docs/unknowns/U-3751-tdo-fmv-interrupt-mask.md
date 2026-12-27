@@ -25,7 +25,7 @@ can disappear. Enabling a source could also expose an earlier event.
 
 The [cartridge spec](../specs/tdo/fmv-cartridge.md) §6, claim 13
 (`official` for the standard program) lists the queued command, the eleven
-mask bits and the status handshake. The survey does not specify the initial
+mask bits and the status handshake. The spec does not specify the initial
 mask, polarity or the order of sampling and dispatch. U-3741 tracks the
 program version and U-3748 tracks command service and host memory layout.
 

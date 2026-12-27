@@ -9,6 +9,7 @@ const SET_MASK: u16 = 0x0104;
 const HEADER: u16 = 1 << 9;
 const PICTURE: u16 = 1 << 6;
 const END: u16 = 1 << 5;
+const SHOWN: u16 = 1 << 1;
 
 fn queue_mask(host: &mut Host<2>, mask: u16) {
     submit(host, &[SET_MASK, mask]);
@@ -79,18 +80,40 @@ fn mask_changes_preserve_published_and_accumulated_events_only() {
     host.publish_interrupt();
     check_status(&mut host, HEADER);
     host.signal(PICTURE | END);
-    queue_mask(&mut host, END);
-    assert_eq!(host.dispatch(Service::Idle).unwrap().words[1], END);
+    queue_mask(&mut host, END | SHOWN);
+    assert_eq!(host.dispatch(Service::Idle).unwrap().words[1], END | SHOWN);
     check_status(&mut host, HEADER);
-    host.signal(HEADER);
+    host.signal(HEADER | SHOWN);
     host.publish_interrupt();
     check_status(&mut host, HEADER);
     acknowledge(&mut host);
     host.publish_interrupt();
-    check_status(&mut host, PICTURE);
+    // Both enabled events survive. Enabling END cannot recover the earlier END.
+    check_status(&mut host, PICTURE | SHOWN);
     acknowledge(&mut host);
     host.publish_interrupt();
     check_status(&mut host, 0);
+}
+
+#[test]
+fn enabling_picture_interrupts_at_completion_first_reports_the_next_picture() {
+    let mut host = running_with_mask(0);
+    let mut video = Video::new();
+    video.push(&INTRA_STREAM[..29]);
+    video.push(&INTRA_STREAM[12..]);
+    assert_eq!(host.decode(&mut video, Reference::Later), Step::Sequence);
+    queue_mask(&mut host, PICTURE);
+    let mut decode = |host: &mut Host<2>| host.decode(&mut video, Reference::Later);
+    assert!(matches!(decode(&mut host), Step::Picture { .. }));
+    assert_eq!(
+        host.dispatch(Service::PictureDecoded).unwrap().words[1],
+        PICTURE
+    );
+    host.publish_interrupt();
+    check_status(&mut host, 0);
+    assert!(matches!(decode(&mut host), Step::Picture { .. }));
+    host.publish_interrupt();
+    check_status(&mut host, PICTURE);
 }
 
 #[test]
