@@ -178,7 +178,7 @@ use alloc::{
 use top_core::{
     DebugRegisterId, Flow, Inspect, M68kRegisters, MasterSlot, NeoBusEvent, Observer, ProbeEvent,
     Rewind, RuleMatch, StopRequest, StopSite, TableKind, Z80Registers,
-    observe::{StackBoundary, StackLevel},
+    observe::{RegisterSample, StackBoundary, StackLevel},
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, AppliedWrite, CallHistory, DebugCpu,
@@ -557,6 +557,17 @@ impl Observer for NeoObserver {
     const ENABLED: bool = true;
     const STACK_BOUNDARIES: bool = true;
     const NEO_BUS_TELEMETRY: bool = true;
+    const RULE_EVENTS: bool = true;
+
+    fn wants_pc_registers(&self, master: u8, _pc: u32) -> bool {
+        self.stage.wants_registers(master)
+    }
+
+    fn md_registers(&mut self, regs: Option<RegisterSample>) {
+        if let Some(sample) = regs {
+            self.stage.registers(sample);
+        }
+    }
 
     fn md_stack(&mut self, master: u8, event: StackBoundary, bank: u16) {
         self.stage.boundary(master, event, bank);

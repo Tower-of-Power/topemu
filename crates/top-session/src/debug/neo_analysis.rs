@@ -33,10 +33,12 @@
 //!
 //! One [`TraceEntry`] per retained instruction of the selected CPUs, newest last, in a
 //! ring of the configured capacity. The entry's `cut` is the board's tick at instruction
-//! start. Register capture is not offered: the observer is handed no register file at an
-//! instruction start, so [`TraceConfig::capture_registers`] is
-//! [`DebugError::Unsupported`]. A pass too large to stage drops the instructions it could
-//! not hold, and counts them in `dropped` with the entries the ring evicted.
+//! start. When [`TraceConfig::capture_registers`] is enabled, the observer requests the
+//! starting architectural register file (`D0`–`D7`, `A0`–`A7`, `SR` for the 68000; full
+//! Z80 register set for the Z80) right before each selected instruction starts and stores
+//! it on the entry. When register capture is off, the CPU engines skip sampling entirely.
+//! A pass too large to stage drops the instructions it could not hold, and counts them in
+//! `dropped` with the entries the ring evicted.
 //!
 //! # Code/data logger
 //!
@@ -138,12 +140,12 @@ use alloc::{
 use core::mem;
 use top_core::{
     CycleKind, NeoBusEvent, NeoResetCause,
-    observe::{InputKind, InstructionStart, StackBoundary},
+    observe::{InputKind, InstructionStart, RegisterSample, StackBoundary},
 };
 use top_host_api::{
     AddressSpace, CdlConfig, CdlFlags, CdlSpaceSummary, CdlSummary, DebugError, MAX_TRACE_BYTES,
     MdProfilerView, NeoBeamGrid, NeoFaultKind, NeoFaultsView, NeoFinding, NeoSpacingRule, SourceId,
-    Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
+    Time, TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
 };
 use top_probe::{listing, symbols::Symbols};
 
@@ -205,8 +207,10 @@ impl NeoFaultProfile {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Capture {
     pub(crate) time: fn(u64) -> Time,
-    /// Instruction records, for the trace and the logger.
-    pub(crate) insn: bool,
+    /// Selected CPUs for instruction records (trace and/or code/data logger).
+    pub(crate) insn: TraceCpuMask,
+    /// Selected CPUs requesting register snapshots at instruction start.
+    pub(crate) regs: TraceCpuMask,
     /// Every data access, for the logger.
     pub(crate) data: bool,
     /// Instruction starts and stack boundaries, for the profiler.
@@ -225,6 +229,7 @@ pub(crate) enum Fact {
         /// Zero until the instruction ends.
         len: u8,
         bytes: [u8; MAX_TRACE_BYTES],
+        registers: Option<TraceRegisters>,
     },
     Access {
         cpu: NeoCpu,
@@ -252,6 +257,7 @@ impl Fact {
 pub(crate) struct StageMark {
     facts: usize,
     open: [Option<usize>; 2],
+    pending_regs: [Option<TraceRegisters>; 2],
     lost: u64,
     prof: PassMark,
 }
@@ -263,6 +269,8 @@ pub(crate) struct Stage {
     facts: Vec<Fact>,
     /// The staged instruction of each CPU that has not ended.
     open: [Option<usize>; 2],
+    /// Register sample captured right before the next `ProbeEvent::Insn` of each CPU.
+    pending_regs: [Option<TraceRegisters>; 2],
     ring: [VecDeque<(u32, u8)>; 2],
     lost: u64,
     pub(crate) prof: Pass,
@@ -289,6 +297,7 @@ impl Stage {
         StageMark {
             facts: self.facts.len(),
             open: self.open,
+            pending_regs: self.pending_regs,
             lost: self.lost,
             prof: self.prof.mark(),
         }
@@ -297,6 +306,7 @@ impl Stage {
     pub(crate) fn rewind(&mut self, mark: &StageMark) {
         self.facts.truncate(mark.facts);
         self.open = mark.open;
+        self.pending_regs = mark.pending_regs;
         self.lost = mark.lost;
         self.prof.rewind(&mark.prof);
     }
@@ -305,10 +315,33 @@ impl Stage {
     pub(crate) fn clear(&mut self) {
         self.facts.clear();
         self.open = [None; 2];
+        self.pending_regs = [None; 2];
         self.lost = 0;
         for ring in &mut self.ring {
             ring.clear();
         }
+    }
+
+    /// Whether the active trace requests an architectural register snapshot for
+    /// `master` right before its next instruction starts.
+    pub(crate) fn wants_registers(&self, master: u8) -> bool {
+        let Some(cap) = self.cap else {
+            return false;
+        };
+        match master {
+            0 => cap.regs.contains(TraceCpuMask::M68K),
+            1 => cap.regs.contains(TraceCpuMask::Z80),
+            _ => false,
+        }
+    }
+
+    /// Buffer a register snapshot delivered right before `ProbeEvent::Insn`.
+    pub(crate) fn registers(&mut self, sample: RegisterSample) {
+        let slot = match sample {
+            RegisterSample::M68k { .. } => 0,
+            RegisterSample::Z80(_) => 1,
+        };
+        self.pending_regs[slot] = Some(super::trace::convert_registers(sample));
     }
 
     /// Seed a CPU's fetch cache with the bytes at its program counter, so the first
@@ -344,10 +377,11 @@ impl Stage {
 
     /// An instruction starts on `cpu`.
     pub(crate) fn insn(&mut self, cpu: NeoCpu, pc: u32, at: u64) {
+        let master = usize::from(cpu.master());
+        let registers = self.pending_regs[master].take();
         let Some(cap) = self.cap else {
             return;
         };
-        let master = usize::from(cpu.master());
         if cap.profile {
             self.prof.start(
                 cpu.master(),
@@ -358,7 +392,7 @@ impl Stage {
                 },
             );
         }
-        if !cap.insn {
+        if !wants_cpu(cap.insn, cpu) {
             return;
         }
         if self.facts.len() < MAX_FACTS {
@@ -369,6 +403,7 @@ impl Stage {
                 at,
                 len: 0,
                 bytes: [0; MAX_TRACE_BYTES],
+                registers: registers.filter(|_| wants_cpu(cap.regs, cpu)),
             });
         } else {
             self.open[master] = None;
@@ -432,7 +467,7 @@ impl Stage {
                     || self.open_pc(cpu).is_some_and(|pc| {
                         addr.wrapping_sub(pc) & cpu.mask() < INSTRUCTION_WINDOW
                     })));
-        if cap.insn && program {
+        if wants_cpu(cap.insn, cpu) && program {
             self.remember(cpu, addr, size, data);
         }
         let data_cycle = matches!(
@@ -519,7 +554,15 @@ impl NeoTrace {
         })
     }
 
-    fn push(&mut self, cpu: NeoCpu, pc: u32, at: Time, len: u8, bytes: [u8; MAX_TRACE_BYTES]) {
+    fn push(
+        &mut self,
+        cpu: NeoCpu,
+        pc: u32,
+        at: Time,
+        len: u8,
+        bytes: [u8; MAX_TRACE_BYTES],
+        registers: Option<TraceRegisters>,
+    ) {
         if !self.wants(cpu) {
             return;
         }
@@ -536,7 +579,7 @@ impl NeoTrace {
             bank: None,
             bytes,
             len,
-            registers: None,
+            registers: registers.filter(|_| self.config.capture_registers),
         });
         self.next = self.next.wrapping_add(1);
         self.total = self.total.saturating_add(1);
@@ -1272,9 +1315,23 @@ impl Analysis {
     }
 
     fn capture<B: NeoBoard>(&self, board: &B) -> Option<Capture> {
+        let trace_cpus = self
+            .trace
+            .as_ref()
+            .map_or(TraceCpuMask::NONE, |trace| trace.config.cpus);
+        let cdl_cpus = self
+            .cdl
+            .as_ref()
+            .map_or(TraceCpuMask::NONE, |cdl| cdl.config.cpus);
+        let regs = self
+            .trace
+            .as_ref()
+            .filter(|trace| trace.config.capture_registers)
+            .map_or(TraceCpuMask::NONE, |trace| trace.config.cpus);
         self.active().then(|| Capture {
             time: board.bus_time(),
-            insn: self.trace.is_some() || self.cdl.is_some(),
+            insn: trace_cpus | cdl_cpus,
+            regs,
             data: self.cdl.is_some(),
             profile: self.profile.is_some(),
             lspc: self
@@ -1302,9 +1359,6 @@ impl Analysis {
             self.next_epoch();
             return Ok(());
         };
-        if config.capture_registers {
-            return Err(DebugError::Unsupported);
-        }
         if !config.is_valid_for(TraceCpuMask::BOTH) {
             return Err(DebugError::InvalidTarget);
         }
@@ -1490,8 +1544,11 @@ impl Analysis {
             log.sync(cut, board.debug_epoch());
             stage.prof = log.begin();
         }
-        if stage.cap.is_some_and(|cap| cap.insn) {
+        if let Some(cap) = stage.cap {
             for cpu in [NeoCpu::M68k, NeoCpu::Z80] {
+                if !wants_cpu(cap.insn, cpu) {
+                    continue;
+                }
                 match board.location_pc(cpu) {
                     Some(pc) => stage.seed(cpu, pc, &peek(board, cpu, pc)),
                     None => stage.seed(cpu, 0, &[]),
@@ -1512,6 +1569,7 @@ impl Analysis {
     ) {
         let facts = mem::take(&mut stage.facts);
         stage.open = [None; 2];
+        stage.pending_regs = [None; 2];
         let lost = mem::take(&mut stage.lost);
         let pass = mem::take(&mut stage.prof);
         if let Some(log) = &mut self.profile {
@@ -1534,6 +1592,7 @@ impl Analysis {
                     at,
                     mut len,
                     mut bytes,
+                    registers,
                 } => {
                     if len == 0 {
                         // Still open at the cut: read it from storage.
@@ -1543,7 +1602,7 @@ impl Analysis {
                     }
                     current[usize::from(cpu.master())] = Some((pc, len, 0));
                     if let Some(trace) = &mut self.trace {
-                        trace.push(cpu, pc, time(at), len, bytes);
+                        trace.push(cpu, pc, time(at), len, bytes, registers);
                     }
                     if let Some(cdl) = &mut self.cdl {
                         cdl.instruction(board, cpu, pc, len);
@@ -1748,7 +1807,8 @@ mod tests {
         let mut stage = Stage {
             cap: Some(Capture {
                 time: Time::ngcd,
-                insn: false,
+                insn: TraceCpuMask::NONE,
+                regs: TraceCpuMask::NONE,
                 data: false,
                 profile: false,
                 lspc: Some(0x3c_0000),
@@ -1857,7 +1917,8 @@ mod tests {
         let mut stage = Stage {
             cap: Some(Capture {
                 time: Time::ngcd,
-                insn: true,
+                insn: TraceCpuMask::M68K,
+                regs: TraceCpuMask::NONE,
                 data: false,
                 profile: false,
                 lspc: None,

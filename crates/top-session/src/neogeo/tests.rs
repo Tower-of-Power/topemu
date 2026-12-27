@@ -1607,3 +1607,238 @@ fn ym2610_cartridge_vgm_capture_records_writes_and_adpcm_blocks_on_mvs_and_aes()
         assert!(s.cold_boot_invalidated, "{board:?}");
     }
 }
+
+/// Synthetic cartridge that configures LSPCMODE (`$3C0006`) with `animation_speed = 2`
+/// and runs a deterministic 68000 loop mutating `D0`, `A0` and work RAM.
+fn lspc_and_trace_cartridge() -> Cartridge {
+    let mut p = vec![0; 0x10_0000];
+    p[0x100..0x107].copy_from_slice(b"NEO-GEO");
+    words(
+        &mut p,
+        0x120,
+        &[
+            0x46fc, 0x2700, // MOVE #$2700,SR
+            0x33fc, 0x0200, 0x003c, 0x0006, // MOVE.W #$0200,$3C0006.l (speed=2, anim on)
+            0x7000, // MOVEQ #0,D0
+            0x41f9, 0x0010, 0x0000, // LEA $100000.l,A0
+            0x5280, // loop ($134): ADDQ.L #1,D0
+            0x3080, // MOVE.W D0,(A0)
+            0x13c0, 0x0030, 0x0001, // MOVE.B D0,$300001.l (kick watchdog)
+            0x60f4, // BRA.S $134
+        ],
+    );
+    Cartridge {
+        p: p.into_boxed_slice(),
+        s: vec![0; 0x2_0000].into_boxed_slice(),
+        m1: synthetic_z80().into_boxed_slice(),
+        va: vec![0; 0x100].into_boxed_slice(),
+        vb: Some(vec![0; 0x100].into_boxed_slice()),
+        c: vec![0; 0x100].into_boxed_slice(),
+        ..Cartridge::default()
+    }
+}
+
+fn boot_aes_lspc_trace() -> NeoGeoSession {
+    NeoGeoSession::boot(
+        Board::Aes,
+        synthetic_firmware_exec(Board::Aes),
+        Some(lspc_and_trace_cartridge()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn neogeo_probe_ext_exposes_passive_lspc_counters_without_side_effects() {
+    use crate::debug::neo::NEO_M68K_SPACE;
+    use top_host_api::NeoGeoProbeExt;
+
+    let mut inspected = boot_aes_lspc_trace();
+    let mut reference = boot_aes_lspc_trace();
+
+    // At power-on: animation=0, divider=0, speed=0.
+    let initial = inspected
+        .probe()
+        .unwrap()
+        .neogeo_ext()
+        .expect("NeoGeoSession implements NeoGeoProbeExt")
+        .neogeo_lspc_counters()
+        .expect("LSPC counters available before claim");
+    assert_eq!(
+        (
+            initial.animation,
+            initial.animation_divider,
+            initial.animation_speed,
+        ),
+        (0, 0, 0)
+    );
+
+    // With animation_speed=2, field 1 increments 0->1 and reloads divider=2;
+    // fields 2 and 3 decrement divider 2->1->0; field 4 increments 1->2 and reloads 2.
+    let expected = [(1, 2, 2), (1, 1, 2), (1, 0, 2), (2, 2, 2)];
+    for want in expected {
+        assert_eq!(run_one_field(&mut inspected).0, RunOutcome::FrameDone);
+        assert_eq!(run_one_field(&mut reference).0, RunOutcome::FrameDone);
+
+        let before = inspected.state_hash().unwrap();
+        let probe = inspected.probe().unwrap();
+        let ext = probe.neogeo_ext().unwrap();
+        let first = ext.neogeo_lspc_counters().unwrap();
+        let second = ext.neogeo_lspc_counters().unwrap();
+        let view = probe.lspc().unwrap();
+        assert_eq!(first, second, "repeated reads are identical");
+        assert_eq!(
+            (
+                first.animation,
+                first.animation_divider,
+                first.animation_speed
+            ),
+            want
+        );
+        assert!(!first.substitution_disabled);
+        assert_eq!(first.mode_read & 7, u16::from(first.animation));
+        assert_eq!(
+            (
+                first.animation,
+                first.animation_divider,
+                first.animation_speed
+            ),
+            (view.animation, view.animation_divider, view.animation_speed)
+        );
+        // MMIO refusal at $3C0006 stays intact.
+        let mut mmio = [0u8; 2];
+        assert_eq!(
+            probe.peek(NEO_M68K_SPACE, 0x3c_0006, &mut mmio),
+            Err(DebugError::Unavailable)
+        );
+
+        assert_eq!(inspected.state_hash().unwrap(), before);
+        assert_eq!(inspected.digests(), reference.digests());
+        assert_eq!(
+            inspected.state_hash().unwrap(),
+            reference.state_hash().unwrap()
+        );
+    }
+
+    // Integrity claim closes the session gate on NeoGeoProbeExt too.
+    let mut claimed = boot_aes_lspc_trace();
+    claimed
+        .enter_integrity_claim(IntegrityClaim::Hardcore)
+        .unwrap();
+    assert!(Probe::neogeo_ext(&claimed).is_none());
+    assert!(NeoGeoProbeExt::neogeo_lspc_counters(&claimed).is_none());
+}
+
+#[test]
+fn m68k_trace_captures_pc_clock_registers_wraps_and_matches_untraced_run() {
+    use crate::debug::neo::NEO_M68K;
+    use top_host_api::{StepUnit, TraceConfig, TraceCpuMask, TraceRegisters};
+
+    let mut traced = boot_aes_lspc_trace();
+    let mut plain = boot_aes_lspc_trace();
+
+    // Step 13 instructions with register capture enabled and check ordered PC, clock and regs.
+    traced
+        .probe()
+        .unwrap()
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 32,
+            cpus: TraceCpuMask::M68K,
+            capture_registers: true,
+        }))
+        .unwrap();
+    for _ in 0..13 {
+        traced
+            .probe()
+            .unwrap()
+            .step(StepUnit::Instruction { master: NEO_M68K })
+            .unwrap();
+        assert!(matches!(
+            run_one_field(&mut traced).0,
+            RunOutcome::Stopped(_)
+        ));
+    }
+    let log = traced.probe().unwrap().trace_log().unwrap();
+    let pcs: Vec<u32> = log.entries.iter().map(|e| e.pc).collect();
+    assert_eq!(
+        pcs,
+        [
+            0xc0_0100, 0xc0_0106, 0xc0_010e, 0x120, 0x124, 0x12c, 0x12e, 0x134, 0x136, 0x138,
+            0x13e, 0x134, 0x136,
+        ]
+    );
+    assert!(
+        log.entries
+            .windows(2)
+            .all(|pair| pair[0].seq < pair[1].seq && pair[0].cut.edge < pair[1].cut.edge)
+    );
+    let regs_at = |idx: usize| match log.entries[idx].registers {
+        Some(TraceRegisters::M68k { d, a, sr }) => (d, a, sr),
+        other => panic!("expected M68k registers at index {idx}, got {other:?}"),
+    };
+    let (d7, a7, sr7) = regs_at(7);
+    assert_eq!(
+        (d7[0], a7[0], a7[7], sr7 & 0x2700),
+        (0, 0x10_0000, 0x10_f300, 0x2700)
+    );
+    assert_eq!(regs_at(8).0[0], 1);
+    assert_eq!(regs_at(12).0[0], 2);
+
+    // Ring-buffer wrap with registers disabled and deterministic parity vs untraced twin.
+    let mut traced_full = boot_aes_lspc_trace();
+    traced_full
+        .probe()
+        .unwrap()
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 8,
+            cpus: TraceCpuMask::M68K,
+            capture_registers: false,
+        }))
+        .unwrap();
+    assert_eq!(run_one_field(&mut traced_full).0, RunOutcome::FrameDone);
+    assert_eq!(run_one_field(&mut plain).0, RunOutcome::FrameDone);
+
+    let wrapped = traced_full.probe().unwrap().trace_log().unwrap();
+    assert_eq!(wrapped.entries.len(), 8);
+    assert!(wrapped.total_recorded > 8);
+    assert_eq!(wrapped.dropped, wrapped.total_recorded - 8);
+    assert!(wrapped.entries.iter().all(|e| e.registers.is_none()));
+    assert!(
+        wrapped
+            .entries
+            .windows(2)
+            .all(|pair| pair[0].seq + 1 == pair[1].seq && pair[0].cut.edge < pair[1].cut.edge)
+    );
+
+    // Also verify parity with registers enabled over a second field, then disable trace.
+    traced_full
+        .probe()
+        .unwrap()
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 16,
+            cpus: TraceCpuMask::M68K,
+            capture_registers: true,
+        }))
+        .unwrap();
+    assert_eq!(run_one_field(&mut traced_full).0, RunOutcome::FrameDone);
+    assert_eq!(run_one_field(&mut plain).0, RunOutcome::FrameDone);
+    let regs_log = traced_full.probe().unwrap().trace_log().unwrap();
+    assert_eq!(regs_log.entries.len(), 16);
+    assert!(
+        regs_log
+            .entries
+            .iter()
+            .all(|e| matches!(e.registers, Some(TraceRegisters::M68k { .. })))
+    );
+
+    traced_full
+        .probe()
+        .unwrap()
+        .set_trace_logging(None)
+        .unwrap();
+    assert!(!traced_full.probe().unwrap().armed());
+    assert_eq!(traced_full.digests(), plain.digests());
+    assert_eq!(
+        traced_full.state_hash().unwrap(),
+        plain.state_hash().unwrap()
+    );
+}

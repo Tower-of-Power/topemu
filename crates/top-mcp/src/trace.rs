@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 use top_host_api::{
     DEFAULT_TRACE_CAPACITY, MAX_TRACE_CAPACITY, Probe, TraceConfig, TraceCpuMask, TraceEntry,
+    TraceRegisters,
 };
 use top_probe::{
     listing::{self, Cpu as Decoder},
@@ -104,6 +105,63 @@ fn decode(probe: &dyn Probe, cpu: Option<&Cpu>, entry: &TraceEntry) -> Option<St
     }
 }
 
+fn trace_registers(registers: TraceRegisters) -> Value {
+    match registers {
+        TraceRegisters::M68k { d, a, sr } => json!({
+            "d0": d[0], "d1": d[1], "d2": d[2], "d3": d[3],
+            "d4": d[4], "d5": d[5], "d6": d[6], "d7": d[7],
+            "a0": a[0], "a1": a[1], "a2": a[2], "a3": a[3],
+            "a4": a[4], "a5": a[5], "a6": a[6], "a7": a[7],
+            "sr": sr,
+        }),
+        TraceRegisters::Z80 {
+            af,
+            bc,
+            de,
+            hl,
+            ix,
+            iy,
+            sp,
+            i,
+            r,
+            iff1,
+            iff2,
+            im,
+        } => json!({
+            "af": af, "bc": bc, "de": de, "hl": hl, "ix": ix, "iy": iy,
+            "sp": sp, "i": i, "r": r, "iff1": iff1, "iff2": iff2, "im": im,
+        }),
+        TraceRegisters::Tlcs900h {
+            banks,
+            index,
+            sr,
+            f_alt,
+        } => json!({"banks": banks, "index": index, "sr": sr, "f_alt": f_alt}),
+        TraceRegisters::W65c816 {
+            a,
+            x,
+            y,
+            s,
+            d,
+            dbr,
+            p,
+        } => json!({"a": a, "x": x, "y": y, "s": s, "d": d, "dbr": dbr, "p": p}),
+        TraceRegisters::Spc700 { a, x, y, sp, psw } => {
+            json!({"a": a, "x": x, "y": y, "sp": sp, "psw": psw})
+        }
+        TraceRegisters::GbaArm { args, sp, cpsr } => json!({
+            "r0": args[0], "r1": args[1], "r2": args[2], "r3": args[3], "sp": sp, "cpsr": cpsr,
+        }),
+        TraceRegisters::V810 { gpr, psw } => json!({"gpr": gpr, "psw": psw}),
+        TraceRegisters::Huc6280 { a, x, y, s, p, mpr } => {
+            json!({"a": a, "x": x, "y": y, "s": s, "p": p, "mpr": mpr})
+        }
+        TraceRegisters::Mos6502 { a, x, y, s, p } => {
+            json!({"a": a, "x": x, "y": y, "s": s, "p": p})
+        }
+    }
+}
+
 fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
     let cpu = cpus.iter().find(|cpu| cpu.source == entry.source);
     let width = cpu.map_or(8, |cpu| cpu.digits);
@@ -126,8 +184,9 @@ fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
         "operands": operands,
         "text": text,
         "cycle": entry.cut.edge,
+        "masterClock": entry.cut.edge,
         "label": label(probe.symbol_at(entry.source, entry.pc, entry.bank).as_ref()),
-        "registers": entry.registers.map(|registers| format!("{registers:x?}")),
+        "registers": entry.registers.map(trace_registers),
     })
 }
 
