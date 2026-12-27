@@ -177,6 +177,7 @@ fn adjacent_slots_read_noise_on_opposite_sides_of_each_shift() {
 fn a_saved_divider_replays_both_modulations_and_rejects_impossible_counts() {
     file::assert_locked_layout(Scsp::CHUNK, 2, file::layout::<crate::ScspV2>());
     file::assert_locked_layout(Scsp::CHUNK, 3, file::layout::<crate::ScspV3>());
+    file::assert_locked_layout(Scsp::CHUNK, 4, file::layout::<crate::ScspV4>());
     file::assert_locked_layout(Scsp::CHUNK, Scsp::VERSION, file::layout::<ScspState>());
     let mut chip = Scsp::new(Config);
     chip.write(reg::COMMON, 15);

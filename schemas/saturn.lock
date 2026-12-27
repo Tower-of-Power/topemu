@@ -23,3 +23,5 @@
 53415350 3 66770a4d01fee413
 # SASP adds both banks of the sound stack. Slot outputs hold pending writes.
 53415350 4 228fca4839665b15
+# SASP adds the effect DSP arithmetic latches, counter and delay port.
+53415350 5 63d4c9bcd426d3f4

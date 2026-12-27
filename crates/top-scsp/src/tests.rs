@@ -87,9 +87,9 @@ fn sound_interrupt_levels_take_one_bit_of_each_register() {
 }
 
 #[test]
-fn memories_that_are_not_modelled_have_no_value() {
+fn holes_between_register_banks_have_no_value() {
     let mut chip = Scsp::new(Config);
-    for offset in [reg::TEMP, reg::MEMS, reg::MIXS, 0x430] {
+    for offset in [0x430, 0x680, 0x7C0, reg::END] {
         chip.write(offset, 0xFFFF);
         assert_eq!(chip.read(offset), None);
     }

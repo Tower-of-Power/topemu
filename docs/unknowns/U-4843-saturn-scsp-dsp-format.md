@@ -44,7 +44,16 @@ TEMP and MEMS while increasing the number of DSP writes per pass.
 
 ## Current implementation choice
 
-[The register interface](../../crates/top-scsp/src/lib.rs) stores
-COEF, MADRS and MPRO words as written. TEMP, MEMS and MIXS reads
-return no value and writes are ignored. SCSP-07 has yet to execute
-the program or expose those arrays.
+[The DSP](../../crates/top-scsp/src/dsp.rs) runs a complete pass at
+the sample edge before collecting the next MIXS sums. The CPU sees
+those sums between passes and can read and write TEMP, MEMS and EFREG.
+There is no sub-step CPU arbitration. EXTS is read-only. Exponents
+13–15 expand like 12.
+
+The delay port services a read before a simultaneous write. The write
+remains pending and uses the address latched by the following step,
+unless replaced by a newer write. IWT without a fresh read reuses the
+last completed value, initially zero. These are single-source choices
+(Mednafen 1.32.1, `src/ss/scsp.inc:40–44,176–180,1345–1392`). The
+upper half of the 19-bit word space has no fitted RAM. As with slot
+fetches, the model supplies a zero bus word there and drops writes.

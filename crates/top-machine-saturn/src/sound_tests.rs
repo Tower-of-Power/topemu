@@ -161,6 +161,36 @@ fn sound_cpu_routes_slot_31_to_slot_4_and_the_main_bus_reads_both_banks() {
 }
 
 #[test]
+fn sound_cpu_programs_an_effect_visible_in_sound_ram_and_on_the_main_bus() {
+    // Invert MEMS 0 with coefficient -1 and write the result to both
+    // EFREG 0 and the word at byte address 2000h on the following step.
+    let program = [
+        set(0xE02, 0x1234),
+        set(0x700, 0x8000),
+        set(0x780, 0x1000),
+        set(0x802, 0xA000),
+        set(0x804, 2),
+        set(0x80E, 0x100),
+        set(0x80C, 0xD000),
+    ];
+    let mut program: Vec<u16> = program.into_iter().flatten().collect();
+    program.push(STAY);
+    let mut machine = held(&rom(false, |_| {}), &program);
+    command(&mut machine, Command::Sndon);
+    samples(&mut machine, 12);
+    for address in [0x05B0_0EC0, 0x05A0_2000] {
+        assert_eq!(
+            machine.devices.hw.read(Access::read(address, Width::Word)),
+            0xEDCC
+        );
+    }
+    machine.devices.reset_chips();
+    let state = machine.devices.hw.scsp.state();
+    assert_eq!(state.dsp, top_scsp::Dsp::POWER_ON);
+    assert_eq!(state.efreg, [0; 16]);
+}
+
+#[test]
 fn a_timer_wakes_the_processor_with_its_automatic_vector() {
     let timer = set(0x0418, 0x00F0);
     // Timer A at level 3, then `stop #$2000` and back to it.
