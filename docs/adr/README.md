@@ -64,5 +64,5 @@ A family ADR fixes, for its family: the time domain (an existing
 `DomainId` when the master clock lies on a grid that already has one, a new
 one otherwise), the machine tag, the lock file, the crates and their layers,
 what the first milestone composes, and what is out of scope. The next free
-number for any other ADR is 0079. The latest decision is
-[ADR-0078 — Auxiliary-screen parts: docked screen, speaker, buttons and undocked handoff](0078-auxiliary-screen-parts.md).
+number for any other ADR is 0080. The latest decision is
+[ADR-0079 — An external MAME reference seat on a native Workbench](0079-mame-workbench-seat.md).

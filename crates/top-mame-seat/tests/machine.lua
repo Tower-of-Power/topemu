@@ -1,0 +1,120 @@
+#!/usr/bin/env lua5.4
+-- SPDX-License-Identifier: MPL-2.0
+-- A minimal synthetic machine. The host launches this script in the private
+-- plugin directory and the real boot.lua owns both ends of each callback.
+local reset, audio, frame_done
+emu = {
+    app_name = function() return "mame" end,
+    app_version = function() return "0.289" end,
+    app_build = function() return "fixture" end,
+    add_machine_reset_notifier = function(fn)
+        reset = fn
+        return {is_active = true}
+    end,
+    register_frame_done = function(fn) frame_done = fn end,
+    register_sound_update = function(fn) audio = fn end,
+    print_error = function(reason) error(reason) end
+}
+
+local function port(mask, token)
+    local field = {
+        mask = mask, type = token, player = 0, enabled = true, type_class = "controller",
+        set_value = function(self, level) self.level = level end
+    }
+    return {field = function(_, requested) if requested == mask then return field end end}
+end
+
+local function cpu()
+    local share = {
+        bytewidth = 1, size = 4,
+        read_u8 = function(_, offset) return 240 + offset end
+    }
+    local function space(mirror)
+        return {
+            shift = 0, data_width = 8, address_mask = 65535,
+            map = {
+                global_mask = 0,
+                device = {memshare = function(_, tag) if tag == "work" then return share end end},
+                entries = {
+                    {address_start = 100, address_end = 103, address_mirror = 0,
+                     address_mask = 0, share = "work", read = {handlertype = "ram"}},
+                    {address_start = 0, address_end = 3, address_mirror = mirror,
+                     address_mask = 0, read = {handlertype = "delegate"}}
+                }
+            }
+        }
+    end
+    return {
+        state = {WIDE = {value = -1}, FLOAT = {is_float = true, value = 1.0}},
+        spaces = {program = space(0), ambiguous = space(100)}
+    }
+end
+
+local period = 20000000000000000
+local function new_machine(recreated)
+    local coin, button = port(1, "COIN1"), port(128, "P2_BUTTON1")
+    local machine = {
+        system = {name = arg[1]}, samplerate = 48000, vector_devices = {},
+        sounds = {[":mono"] = {device = {tag = ":mono"}, speaker = true, inputs = 1}},
+        devices = {[":cpu"] = cpu()},
+        ioport = {
+            ports = {[":SYSTEM"] = coin, [":P2"] = button},
+            input_type_to_token = function(_, token) return token end
+        }
+    }
+    local screen = {
+        tag = ":screen", screen_type = "raster", width = 2, height = 1,
+        refresh_attoseconds = period, frame_number = function() return machine.index end,
+        pixels = function()
+            local marker = machine.soft and 1 or 0
+            machine.soft = false
+            return string.pack("<BBBBI4", coin:field(1).level, button:field(128).level,
+                               marker, 0, machine.index), 2, 1
+        end
+    }
+    machine.screens = {screen, at = function(self, index) return self[index] end}
+    function machine:set_index(index)
+        self.index = index
+        self.time = {seconds = index // 50, attoseconds = index % 50 * period}
+        if recreated then screen.frame_number = index end
+    end
+    function machine:soft_reset() self.soft = true end
+    function machine:hard_reset() self.hard = true end
+    function machine:exit() self.ended = true end
+    local attempts = 0
+    function machine:buffer_save()
+        attempts = attempts + 1
+        if attempts == 1 then return nil end
+        if attempts == 2 then return false end
+        if attempts == 3 then error("unsupported") end
+        return string.pack("<I4", self.index)
+    end
+    function machine:buffer_load(bytes)
+        self:set_index(string.unpack("<I4", bytes))
+        return true
+    end
+    machine:set_index(0)
+    return machine
+end
+
+manager = {machine = new_machine(false)}
+print("Machine starting")
+dofile("boot.lua")
+reset()
+local channel = {}
+for i = 1, 960 do channel[i] = i == 1 and -0.5 or 0 end
+while true do
+    local machine = manager.machine
+    frame_done()
+    if machine.ended then break end
+    if machine.hard then
+        print("Old machine stopping")
+        manager.machine = new_machine(true)
+        reset()
+    else
+        if machine.soft then reset() end
+        machine:set_index(machine.index + 1)
+        assert(machine.sounds[":mono"].hook)
+        audio({[":mono"] = {channel}})
+    end
+end

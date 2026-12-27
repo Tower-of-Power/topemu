@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0040 — Multi-machine bench
 
-- Status: Accepted
+- Status: Accepted. Amended by [ADR-0079](0079-mame-workbench-seat.md)
+  on 2026-12-27 for unlinked external reference seats (§§2.4, 2.9–2.12).
 - Date: 2026-12-22
 - Deciders: owner, delegated to the architecture guardian, who approved the
   design with amendments on 2026-12-22 (§6). Amended the same day: lining
