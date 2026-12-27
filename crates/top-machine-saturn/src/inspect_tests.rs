@@ -92,7 +92,7 @@ fn physical_memory_slices_and_bus_peeks_agree_without_mutating_state() {
     machine.devices.scu.write(scu_reg::PDD, 0x1357_2468);
     machine.devices.scu.write(scu_reg::PDA, 0x04);
     machine.devices.scu.dsp_mut().flags |= dsp_control::V | dsp_control::E;
-    machine.devices.hw.vdp2.write(vdp2_reg::EXTEN, 0x0100);
+    machine.devices.hw.vdp2.write(vdp2_reg::EXTEN, 0x0200);
     machine.devices.hw.vdp2.external_latch();
     let mut advance = 25;
     let _ = machine.devices.hw.vdp2.advance(&mut advance);

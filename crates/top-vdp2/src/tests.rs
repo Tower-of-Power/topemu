@@ -1248,7 +1248,7 @@ fn peek_matches_read_without_latching_counters_or_clearing_tvstat() {
         version: 3,
     });
     chip.write(reg::TVMD, 0x8000);
-    chip.write(reg::EXTEN, 0x0100);
+    chip.write(reg::EXTEN, 0x0200);
     chip.write(reg::RAMCTL, 0x1000);
     chip.write(reg::VRSIZE, 0x8000);
     let mut dots = 42;
@@ -1259,7 +1259,7 @@ fn peek_matches_read_without_latching_counters_or_clearing_tvstat() {
 
     let before = *chip.state();
     assert_eq!(chip.peek(reg::TVMD), Some(0x8000));
-    assert_eq!(chip.peek(reg::EXTEN), Some(0x0100));
+    assert_eq!(chip.peek(reg::EXTEN), Some(0x0200));
     assert_eq!(chip.peek(reg::RAMCTL), Some(0x1000));
     assert_eq!(chip.peek(reg::VRSIZE), Some(0x8003));
     assert_eq!(chip.peek(reg::HCNT), Some(before.hcnt));
@@ -1269,9 +1269,17 @@ fn peek_matches_read_without_latching_counters_or_clearing_tvstat() {
     assert_eq!(chip.peek(reg::SPCTL), None);
     assert_eq!(*chip.state(), before);
 
-    // Bus reads still clear EXLTFG on TVSTAT and latch counters on EXTEN.
+    // Bus read of TVSTAT still clears EXLTFG.
     assert_eq!(chip.read(reg::TVSTAT), Some(tvstat));
     assert_eq!(chip.peek(reg::TVSTAT).unwrap() & tvstat::EXLTFG, 0);
-    assert_eq!(chip.read(reg::EXTEN), Some(0x0100));
-    assert_ne!(chip.state().hcnt, before.hcnt);
+
+    // With EXLTEN clear, peek(EXTEN) must not latch counters while read(EXTEN) does.
+    chip.write(reg::EXTEN, 0x0000);
+    let mut extra = 19;
+    let _ = chip.advance(&mut extra);
+    let before_exten = *chip.state();
+    assert_eq!(chip.peek(reg::EXTEN), Some(0x0000));
+    assert_eq!(*chip.state(), before_exten);
+    assert_eq!(chip.read(reg::EXTEN), Some(0x0000));
+    assert_ne!(chip.state().hcnt, before_exten.hcnt);
 }
