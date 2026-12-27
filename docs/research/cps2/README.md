@@ -504,6 +504,22 @@ packaging. No game, key, device bytes or derived media belong in the repository.
 panels with `avsp` and `ddsom`, rotation with `19xx` and SIMMs with `progear`.
 The [plan](plan.md) distinguishes layout tests from play verification.
 
+### Inventory support
+
+The [socket catalogue](../../../crates/top-arcade/src/romset/cps2/inventory.rs)
+and [cabinet assignments](../../../crates/top-machine-arcade/src/drivers/cps2.rs)
+cover the 13 sets above plus `1944`, `ddtod`, `dstlk`, `gigawing`, `msh` and
+`spf2t`. These are **audit only**. All require a protected program bus.
+Automatic discovery requires the set's own program sockets to match, even in a
+named directory or archive. An explicit audit can also diagnose missing members
+of an incomplete named set. Arcade resolves the separate `qsound` device and
+refuses execution before attaching saves. Only `cps2_test` starts, with its own DSP.
+Production EEPROM timing and original firmware operation remain unverified.
+
+Phoenix conversions, the single PCB, link and rotary cabinets require separate
+profiles. The keyless `gigaman2` bootleg uses different sound hardware
+(MCU and OKI, single-source [D 4900–4916]). None of these variants is registered.
+
 ## 10. Known unknowns
 
 | Ledger | Evidence still needed |

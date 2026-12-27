@@ -274,6 +274,44 @@ fn lanes_aliases_and_independent_obj_latches() {
 }
 
 #[test]
+fn cps2_panel_contacts_and_state_identity_at_cold_boot() {
+    let mut held = Inputs::IDLE;
+    held.pads.fill(Pad {
+        directions: 1,
+        actions: 63,
+        start: true,
+        coin: true,
+    });
+    let mut previous = None;
+    for (panel, id, primary, auxiliary, system) in [
+        (Panel::Jamma, 1, 0xf1f1, 0, 0x3300),
+        (Panel::SixButton, 2, 0x7171, 0x37, 0x7300),
+        (Panel::ThreePlayer, 3, 0x7171, 0x71, 0x7700),
+        (Panel::FourPlayer, 4, 0xf1f1, 0xf1f1, 0xff00),
+        (Panel::TwoButton, 5, 0x3131, 0, 0x3300),
+        (Panel::ThreeButton, 6, 0x7171, 0, 0x3300),
+    ] {
+        let mut b = Board::new(Profile::Synthetic, panel, regions(), TIMING, &[0xff; 128]).unwrap();
+        assert_eq!(b.config().wiring(), [1, id]);
+        assert_eq!(b.tick(), 0);
+        assert_eq!(b.peek_word(0x80_4000), 0xffff);
+        if let Some(state) = &previous {
+            assert_eq!(
+                Board::validate(state, b.config()),
+                Err(StateError::Identity)
+            );
+        }
+        b.set_inputs(held);
+        assert_eq!(!b.peek_word(0x80_4000), primary);
+        assert_eq!(!b.peek_word(0x80_4010), auxiliary);
+        assert_eq!(!b.peek_word(0x80_4020) & 0xfffe, system);
+        let state = b.scalars();
+        Board::validate(&state, b.config()).unwrap();
+        previous = Some(state);
+    }
+}
+
+#[test]
 fn kick_harness_service_meter_edges_and_sound_reset() {
     let mut b = board();
     let mut inputs = Inputs::IDLE;
