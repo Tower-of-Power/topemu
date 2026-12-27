@@ -16,28 +16,10 @@
 //! level. Any other instruction leaves the run after its issue, before it changes
 //! anything, and the turn loop continues it from that phase.
 use super::{FetchLine, Phase, PlayState, TICK};
-use crate::cache;
-use crate::decode::{Instruction, class, classes, decode};
-use crate::isa::{Action, IsaHypotheses, Load};
-use crate::master::{Scalars, Sh7604};
-
-/// Out of line, so the forms that dominate a run do not pay for its registers.
-#[inline(never)]
-fn internal_form(s: &mut Scalars, op: Instruction, isa: IsaHypotheses) {
-    let action = s
-        .regs
-        .execute_decoded(op, s.word, s.slot.take(), 0, s.values, isa);
-    debug_assert!(
-        matches!(
-            action,
-            Action::Retire {
-                slot_target: None,
-                ..
-            }
-        ),
-        "an internal form retires at once"
-    );
-}
+use crate::cache::{self, RAM_LEN, RAM_MASK};
+use crate::decode::{class, classes, decode};
+use crate::isa::Load;
+use crate::master::Sh7604;
 
 impl Sh7604 {
     /// Issue up to `limit` instructions. Returns how many were issued and the
@@ -45,17 +27,17 @@ impl Sh7604 {
     #[inline(never)]
     pub(super) fn quiet_run(&mut self, line: &mut FetchLine, limit: u8) -> (u8, Phase) {
         let s = &mut self.s;
-        let bytes = self.data.bytes();
+        // Establish cache::ram's size once so both masked fetch indices are
+        // in bounds even for a word straddling the end of the data array.
+        let bytes: &[u8; RAM_LEN] = self.data.bytes().try_into().expect("SH-2 cache size");
         let mut hint = *line;
-        let mut issued = 0;
         let mut retired = 0;
         // The retirement count right after the last system register move.
         let mut deferred = 0;
         let phase = loop {
-            if issued == limit {
+            if retired == limit {
                 break Phase::Issue;
             }
-            issued += 1;
             let pc = s.regs.pc;
             let index = if let Some(index) = hint.get(pc) {
                 index
@@ -70,9 +52,8 @@ impl Sh7604 {
             } else {
                 break Phase::Fetch;
             };
-            let word = u16::from_be_bytes([bytes[index & 4095], bytes[(index + 1) & 4095]]);
+            let word = u16::from_be_bytes([bytes[index & RAM_MASK], bytes[(index + 1) & RAM_MASK]]);
             s.word = word;
-            s.operand = 0;
             let op = decode(word);
             let kind = classes(op);
             if kind & class::REGISTER != 0 {
@@ -99,7 +80,8 @@ impl Sh7604 {
                 load.writeback(&mut s.regs, word, value);
                 s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
             } else if kind & class::INTERNAL != 0 {
-                internal_form(s, op, self.config.isa);
+                s.regs.apply_internal_form(op, word);
+                s.regs.pc = s.slot.take().unwrap_or(pc.wrapping_add(2));
                 if kind & class::SYSTEM_TRANSFER != 0 {
                     deferred = retired + 1;
                 }
@@ -108,13 +90,20 @@ impl Sh7604 {
             }
             retired += 1;
         };
+        // Only a fetched word resets the operand latch. An immediate fetch
+        // miss must preserve the incoming latches, including IRQ deferral.
+        if retired != 0 || phase == Phase::Execute {
+            s.operand = 0;
+        }
         if retired != 0 {
             // No level can be accepted inside the run, so only the last
             // instruction's deferral is ever read.
             s.irq_defer = deferred == retired;
-            self.retired = self.retired.wrapping_add(retired);
+            self.retired = self.retired.wrapping_add(u64::from(retired));
         }
         *line = hint;
+        // Only the last issue can be waiting for its fetch or execution.
+        let issued = retired + u8::from(phase != Phase::Issue);
         (issued, phase)
     }
 

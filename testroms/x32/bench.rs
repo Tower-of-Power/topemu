@@ -81,8 +81,8 @@ fn code(words: &[u16], literals: &[(usize, u32)]) -> Vec<u8> {
 }
 
 pub fn firmware() -> top_session::S32xFirmware {
-    let chips = [false, true].map(|slave| {
-        let payload = code(
+    firmware_with(|slave| {
+        code(
             &[
                 0xd100,
                 0xd200,
@@ -104,7 +104,27 @@ pub fn firmware() -> top_session::S32xFirmware {
                 (0, if slave { 0x2000_4024 } else { 0x2000_4020 }),
                 (1, 0x2600_3000),
             ],
-        );
+        )
+    })
+}
+
+/// Run one aligned cache line on both CPUs. The command handler uses R0/R1.
+/// Give each CPU a private cache-through longword for the exit workload.
+pub fn quiet_firmware(body: [u16; 8]) -> top_session::S32xFirmware {
+    firmware_with(|slave| {
+        let mut words = vec![0xd200, 0xe303, 0xe405, 0xe507]; // R2 = pointer, R3..R5 = 3, 5, 7
+        words.resize(8, 0x0009);
+        words.extend(body);
+        code(
+            &words,
+            &[(0, if slave { 0x2600_3010 } else { 0x2600_3000 })],
+        )
+    })
+}
+
+fn firmware_with(program: impl Fn(bool) -> Vec<u8>) -> top_session::S32xFirmware {
+    let chips = [false, true].map(|slave| {
+        let payload = program(slave);
         let entry = if slave { 0x0600_2000 } else { 0x0600_1000 };
         let mut boot = vec![0, 0, 0, 8, 6, 3, if slave { 0xe0 } else { 0xf0 }, 0];
         let body = code(

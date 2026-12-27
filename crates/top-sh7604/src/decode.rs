@@ -445,7 +445,7 @@ const fn class_of(op: Instruction) -> u8 {
     if system_transfer(op) {
         bits |= class::SYSTEM_TRANSFER;
     }
-    if internal(op) {
+    if crate::isa::internal(op) {
         bits |= class::INTERNAL;
     }
     bits
@@ -467,32 +467,6 @@ static CLASS: [u8; 256] = {
 #[inline]
 pub(crate) const fn classes(op: Instruction) -> u8 {
     CLASS[op as usize]
-}
-
-/// Multiplies and system register moves that only touch CPU registers, so a
-/// quiet run can hold them. `LDC Rm,SR` is not one: it changes the interrupt
-/// mask that the run was admitted with.
-const fn internal(op: Instruction) -> bool {
-    matches!(
-        op,
-        Instruction::Mulu
-            | Instruction::Muls
-            | Instruction::Mul
-            | Instruction::Dmulu
-            | Instruction::Dmuls
-            | Instruction::Clrmac
-            | Instruction::StcSr
-            | Instruction::StcGbr
-            | Instruction::StcVbr
-            | Instruction::StsPr
-            | Instruction::StsMach
-            | Instruction::StsMacl
-            | Instruction::LdcGbr
-            | Instruction::LdcVbr
-            | Instruction::LdsPr
-            | Instruction::LdsMach
-            | Instruction::LdsMacl
-    )
 }
 
 pub(crate) const fn system_transfer(op: Instruction) -> bool {
@@ -572,13 +546,17 @@ mod class_tests {
                     macl: 5,
                 };
                 let action = regs.execute_decoded(op, word, slot, 0, [0; 2], isa);
+                let expected_slots = match op {
+                    Instruction::Mul | Instruction::Dmulu | Instruction::Dmuls => 2,
+                    _ => 1,
+                };
                 assert!(
                     matches!(
                         action,
                         Action::Retire {
                             slot_target: None,
-                            ..
-                        }
+                            slots,
+                        } if slots == expected_slots
                     ),
                     "{word:04x}"
                 );

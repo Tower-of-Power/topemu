@@ -159,8 +159,12 @@ impl FetchSet {
 pub const fn fill_address(addr: u32, beat: u8) -> u32 {
     (addr & !15) | ((addr.wrapping_add(4 * (beat as u32 + 1))) & 0x0c)
 }
+pub(crate) const RAM_LEN: usize = 64 * 4 * 16;
+pub(crate) const RAM_MASK: usize = RAM_LEN - 1;
+const _: () = assert!(RAM_LEN.is_power_of_two());
+
 pub(crate) fn ram(path: [u8; 4]) -> MemBlock {
-    MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, 4096)
+    MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, RAM_LEN)
 }
 #[inline]
 pub(crate) fn index(way: usize, addr: u32) -> usize {
@@ -169,7 +173,7 @@ pub(crate) fn index(way: usize, addr: u32) -> usize {
 #[inline]
 pub(crate) fn get(data: &MemBlock, index: usize, size: Size) -> u32 {
     let bytes = data.bytes();
-    let index = index & 4095;
+    let index = index & RAM_MASK;
     // An aligned access never wraps: read it as one big-endian value.
     if let Some(&[a, b, c, d]) = bytes.get(index..index + 4) {
         return match size {
@@ -180,7 +184,7 @@ pub(crate) fn get(data: &MemBlock, index: usize, size: Size) -> u32 {
     }
     let mut v = 0;
     for offset in 0..size as usize {
-        v = (v << 8) | u32::from(bytes[(index + offset) & 4095]);
+        v = (v << 8) | u32::from(bytes[(index + offset) & RAM_MASK]);
     }
     v
 }
