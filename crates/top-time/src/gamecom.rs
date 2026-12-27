@@ -129,6 +129,9 @@ mod tests {
         assert_eq!(GRID.checked_deadline(last, 0), Some(last));
         assert_eq!(GRID.checked_deadline(last, 1), None);
         assert_eq!(GRID.checked_deadline(last, u64::MAX), None);
+        let field = 264_960;
+        let aligned = Time::gamecom(last.edge / field * field);
+        assert_eq!(GRID.checked_deadline(aligned, field), None);
         assert_eq!(GRID.reference_bounds(zero, last), Some((0, last.edge)));
         assert_eq!(GRID.reference_bounds(last, zero), None);
         assert_eq!(GRID.reference_bounds(zero, zero), Some((0, 0)));

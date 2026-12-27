@@ -517,6 +517,9 @@ impl CoreSession for GamecomSession {
                 frames: pcm,
             });
         }
+        // Consume even a muted or partial batch. A retry at the horizon
+        // or the end of a movie can stop before the next Audio::begin.
+        self.audio.frames.clear();
         if ctl.phase != ExecutionPhase::Speculative {
             self.confirm_extended_ram();
         }
