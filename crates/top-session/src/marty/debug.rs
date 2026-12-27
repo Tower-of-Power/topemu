@@ -526,10 +526,15 @@ impl DebugObserver for RunObserver<'_> {
     }
 }
 
-const fn ranges_overlap(a_start: u32, a_len: u32, b_start: u32, b_len: u32) -> bool {
-    let a_end = a_start.saturating_add(a_len);
-    let b_end = b_start.saturating_add(b_len);
-    a_start < b_end && b_start < a_end
+const fn ranges_overlap(
+    first_start: u32,
+    first_len: u32,
+    second_start: u32,
+    second_len: u32,
+) -> bool {
+    let first_end = first_start.saturating_add(first_len);
+    let second_end = second_start.saturating_add(second_len);
+    first_start < second_end && second_start < first_end
 }
 
 const fn segment_pairs(r: &CpuRegisters) -> [(u16, u32); 6] {

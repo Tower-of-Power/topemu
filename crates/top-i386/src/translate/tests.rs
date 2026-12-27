@@ -766,17 +766,17 @@ fn peek_translate_is_side_effect_free_for_paging_tlb_and_unmapped_pages() {
     assert_eq!(b.r.cr2, cr2_before);
 
     // Mapped page not yet in TLB: walks tables without setting A or D bits.
-    let pde_addr = directory_entry(b.r.cr3, missing_linear);
-    let pte_addr = table_entry(b.peek(0, pde_addr, Width::Dword), missing_linear);
+    let directory_addr = directory_entry(b.r.cr3, missing_linear);
+    let table_addr = table_entry(b.peek(0, directory_addr, Width::Dword), missing_linear);
     b.poke(
         0,
-        pde_addr,
+        directory_addr,
         TABLE | crate::paging::PRESENT | USER | WRITABLE,
         Width::Dword,
     );
     b.poke(
         0,
-        pte_addr,
+        table_addr,
         0x0008_8000 | crate::paging::PRESENT | USER,
         Width::Dword,
     );
@@ -795,8 +795,8 @@ fn peek_translate_is_side_effect_free_for_paging_tlb_and_unmapped_pages() {
         }
     );
     // Accessed and dirty bits remain clear in memory.
-    assert_eq!(b.peek(0, pde_addr, Width::Dword) & ACCESSED, 0);
-    assert_eq!(b.peek(0, pte_addr, Width::Dword) & (ACCESSED | DIRTY), 0);
+    assert_eq!(b.peek(0, directory_addr, Width::Dword) & ACCESSED, 0);
+    assert_eq!(b.peek(0, table_addr, Width::Dword) & (ACCESSED | DIRTY), 0);
     assert_eq!(b.tlb, before_tlb);
 
     // Cached TLB hit takes precedence without reading memory.
