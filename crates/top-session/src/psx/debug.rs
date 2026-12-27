@@ -47,6 +47,9 @@
 //!   `Sound RAM`, and writable regions of the `Processor bus`) and the editable
 //!   processor registers (`at`..`ra`, `hi`, `lo`, `pc`, `sr`, `cause`),
 //!   validated atomically before writing.
+//! - **Homebrew.** A program load replaces the instruction stream and trace
+//!   history at the same cut. A symbol-only import leaves both intact.
+//!   See the map and alias rules in [`super::symbols`].
 //!
 //! A stop inside a field preserves the lines and audio captured so far, and
 //! the next run continues the same field.
@@ -85,7 +88,7 @@ use top_host_api::{
     TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
 };
 
-use super::PsxSession;
+use super::{PsxSession, symbols::Symbols};
 use crate::{
     Pcm,
     debug::STEP_FIELDS,
@@ -993,6 +996,7 @@ impl Rewind for PsxObserver {
 /// The debugger's side of a [`PsxSession`]. None of it is machine state.
 #[derive(Default)]
 pub(super) struct Debugger {
+    symbols: Symbols,
     inspect: Option<Box<Inspect<PsxObserver>>>,
     equality: Option<Box<Slot<Machine>>>,
     hits: VecDeque<RuleHit>,
@@ -1502,7 +1506,7 @@ impl PsxSession {
             pc,
             bytes: word.map_or_else(Vec::new, |value| value.to_le_bytes().to_vec()),
             complete: word.is_some(),
-            label: None,
+            label: self.debugger.symbols.resolve(pc),
         }
     }
 
@@ -1675,6 +1679,28 @@ fn sector_view(raw: &[u8; mode2::SECTOR_BYTES]) -> PsxSectorView<'_> {
 }
 
 impl PsxProbeExt for PsxSession {
+    fn load_psx_executable(&mut self, image: &[u8], symbols: &str) -> Result<(), DebugError> {
+        let table = Symbols::parse(symbols)?;
+        let epoch = self.system.debug_epoch();
+        self.system.psx_load_executable(image).map_err(|error| {
+            if error == top_state::StateError::InvalidScalar {
+                DebugError::InvalidTarget
+            } else {
+                DebugError::Refused
+            }
+        })?;
+        if self.system.debug_epoch() != epoch {
+            self.debugger.timeline_changed();
+        }
+        self.debugger.symbols = table;
+        Ok(())
+    }
+
+    fn load_psx_symbols(&mut self, symbols: &str) -> Result<(), DebugError> {
+        self.debugger.symbols = Symbols::parse(symbols)?;
+        Ok(())
+    }
+
     fn psx_card_directory(&self, slot: usize) -> Option<PsxCardDirectory<'_>> {
         let card = self.card(slot)?.try_into().ok()?;
         let formatted = card_files::is_formatted(card);
@@ -2136,20 +2162,54 @@ impl Probe for PsxSession {
             let Some(word) = self.machine().instruction_word(address) else {
                 break;
             };
-            let text = Disassembly {
+            let instruction = Disassembly {
                 address,
                 word: InstructionWord(word),
-            }
-            .to_string();
+            };
             lines.push(ListingLine {
                 pc: address,
                 bytes: word.to_le_bytes().to_vec(),
-                label: None,
-                text,
-                target: None,
+                label: self.debugger.symbols.resolve(address),
+                text: instruction.to_string(),
+                target: instruction
+                    .direct_target()
+                    .and_then(|pc| self.debugger.symbols.resolve(pc)),
             });
         }
         Ok(lines)
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        check_cpu(master).ok()?;
+        self.debugger.symbols.resolve(pc)
+    }
+
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        let address = u32::try_from(offset).ok()?;
+        if space == BUS || (space == RAM && address < RAM_LEN) {
+            self.debugger.symbols.resolve(address)
+        } else {
+            None
+        }
+    }
+
+    fn supports_labels(&self, master: SourceId) -> bool {
+        master == CPU
+    }
+
+    fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
+        if space != BUS {
+            return Err(DebugError::Unsupported);
+        }
+        self.debugger.symbols.lookup(text).map(u64::from)
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        let pc = self.debugger.symbols.lookup(name)?;
+        self.set_rule(Rule {
+            source: CPU,
+            selector: RuleSelector::Instruction { pc },
+        })
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
