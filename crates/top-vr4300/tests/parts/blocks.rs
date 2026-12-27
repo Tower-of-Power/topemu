@@ -163,3 +163,43 @@ fn blocks_resume_the_load_after_a_dirty_write_back() {
     assert_eq!(ram.seen[3], (Access::DataFill, 0x5450));
     assert_eq!(cpu.registers.pc, CACHED + 0x10);
 }
+
+#[test]
+fn cached_permissions_change_without_refilling_the_line() {
+    // The branch and its delay slot stay in a mapped page while the
+    // operating mode changes. Reuse the same line after a fault too.
+    let pc = 0x0dea_0000;
+    let user = 2 << status::KSU_SHIFT;
+    let reserved = Step::Exception(Exception::ReservedInstruction);
+    let unusable = Step::Exception(Exception::CoprocessorUnusable);
+    for (slot, enable, denied, unit) in [
+        (0x6423_0001, status::UX, reserved, 0),  // DADDIU
+        (0x4003_4800, status::CU0, unusable, 0), // MFC0 Count
+        (0x4403_0000, status::CU1, unusable, 1), // MFC1
+    ] {
+        let (mut cpu, mut ram) = machine(pc, &[imm(4, 0, 0, 1), slot]);
+        let mut blocks = DecodedBlocks::default();
+        cpu.cp0.write(Register::EntryHi, pc);
+        cpu.cp0.write(Register::EntryLo0, 3 << 3 | 7);
+        cpu.cp0.write(Register::EntryLo1, 1);
+        cpu.tlb.write_entry(10, &cpu.cp0);
+        for bits in [user | enable, user, user | enable] {
+            cpu.cp0.status = bits;
+            cpu.registers.pc = pc;
+            assert_eq!(checked_step(&mut cpu, &mut ram, &mut blocks), Step::Done(1));
+            let before = cpu.registers.get(3);
+            let step = checked_step(&mut cpu, &mut ram, &mut blocks);
+            if bits == user {
+                assert_eq!(step, denied);
+                assert_eq!(cpu.registers.get(3), before);
+                assert_eq!(cpu.cp0.epc, pc);
+                assert_ne!(cpu.cp0.cause & cause::BD, 0);
+                assert_eq!((cpu.cp0.cause & cause::CE) >> cause::CE_SHIFT, unit);
+            } else {
+                assert_eq!(step, Step::Done(1));
+                assert_eq!(cpu.registers.pc, pc + 8);
+            }
+        }
+        assert_eq!(ram.seen, [(Access::InstructionFill, 0)]);
+    }
+}
