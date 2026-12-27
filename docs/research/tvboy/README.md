@@ -50,8 +50,9 @@ the time of a video write (`official` [U] pp. 3-137–138, 3-160–170, Tables
 1, 8–14, [H] pp. 882–892, especially Table 12).
 
 Both reference configurations imply the NTSC colour frequency at the MCU
-input and the VDG. Start at 3,579,545 Hz, with E at one quarter of that,
-894,886.25 Hz, about 1.11746 µs per bus cycle (`single-source` [B][Y],
+input and the VDG. Dividing the rounded reference rate of 3,579,545 Hz
+by four gives E at 894,886.25 Hz, about 1.11746 µs per bus cycle
+(`single-source` [B][Y],
 divider `official` [U] pp. 3-131, 3-150–151, [H] pp. 861, 867, [V] p. 5).
 A shared physical crystal, its marking, clock buffering and relative phase
 are unverified. The proposed integer timing grid is in §4.
@@ -282,10 +283,10 @@ or display engine supplies this instruction set or pin interface.
 |---|---|
 | `top-m6801`, new chip | One 6801 execution engine with U4 and HD6801V0P profiles. Internal decode, direction, timer, SCI, mode pins and bus phases belong here. No dependency on a second `top-m6800` chip. A future 6800 or 6803 can share the engine by profile after checking its cycle tables |
 | `top-mc6847`, new chip | VDG pins, scan counters, fetch requests, character mask input, colour codes and sync edges. The caller supplies data. No console address mask or CPU |
-| `top-cart`, existing chip | Validate image shape and identify the physical board from reviewed facts or an explicit selection. Return a description without constructing another chip |
+| `top-cart`, existing chip | Validate the raw program. Keep one compiled inventory mapping (length, SHA-1) to MCU with the source pin from §5. Return board facts without file access or host dependencies |
 | `top-tvboy`, new family | Cartridge MCU, VDG, 2 KiB RAM, decode, switch matrix, IRQ shaping and mono envelope. Own all cross-chip wiring |
 | `top-machine-tvboy`, new machine | Compose on `top-core`, implement event order and cuts, deliver fields and 48 kHz frames, validate attachments and state |
-| `top-systems` and host | Re-export the assembly. Session input, runtime declaration, debugger and desktop follow [T][A] |
+| `top-systems` and host | Re-export the assembly. The host resolves hardware and firmware before construction. Session input, runtime declaration, debugger and desktop follow [T][A] |
 
 **Reuse prospects** (`single-source` [X]). TRS-80 Color Computer 1/2,
 Dragon 32/64, Acorn Atom, Laser 200, TRS-80 MC-10 and the original Matra
@@ -295,22 +296,58 @@ NEC PC-6001 needs investigation of the Mitsubishi M5C6847P variant. Do not
 promise identical silicon or extend this claim to later Alice or PC-6001
 models.
 
-**Kernel gaps.** None identified in the scheduler. Propose reusing the
-NTSC `A7800` time domain at 157,500,000 ticks/s [T], with the family owning
-all periods. This represents the nominal colour frequency 315/88 MHz
-(about 0.127 ppm above the rounded reference frequency), one VDG clock in
-44 ticks, one dot in 22, E in 176, a line in 10,032 and a field in
-2,628,384. Keep fractional sample phase for 48 kHz. A 15 µs pulse ends
-2,362.5 ticks after assertion. Use the first integer tick at or after
-expiry, 2,363, without moving the next FS. Compare reference edges by
-cycle count. This choice needs family ADR approval, as does a new native
-video `SourceId`. Neither requires new scheduler or span semantics [A].
+**Kernel gaps.** None identified in the scheduler. Propose the fixed
+`DomainId::Pcfx` rate of 26,460,000,000 ticks/s, as in ADR-0046 §2 [T][A].
+Reuse the tag, rate and checked time operations. Define TV Boy periods
+locally. In particular, `PcfxTimebase::LINE` would give 227.5 colour
+clocks. The nominal 315/88 MHz is about 0.127 ppm above the rounded
+reference rate. Compare edges by cycle count.
+
+| Interval proposed for TV Boy | Ticks |
+|---|---:|
+| Dot / colour clock / E cycle | 3,696 / 7,392 / 29,568 |
+| Line (228 clocks) / field (262 lines) | 1,685,376 / 441,568,512 |
+| IRQ pulse (15 µs) / decay step (1 ms) | 396,900 / 26,460,000 |
+| Output sample (48 kHz) | 551,250 |
+
+Advance between events. Accept exclusive cuts at any live tick, including
+between dot edges. The horizon exceeds 22 years. Domain reuse and a new
+native video `SourceId` need family ADR approval. Neither requires new
+scheduler or span semantics [A].
+
+**Recognition and launch proposal** [T][A]. For scan and Open, reserve
+`.tvboy` as an optional TopEmu filename convention with `Name::Yields`.
+It is a family hint only. Set `Claims::database` too. That flag alone
+would leave the family undeclared. Claim neither `.bin` nor `.rom`.
+When the reported length and available bytes are both 4,096 (within
+`identify::HEAD`), use the compiled inventory to supply a matching
+`FamilyCandidates::declaration` even for a generic filename. Preserve
+competing evidence under ADR-0064 §5.2 and report conflicting database
+declarations. Length or a prefix alone never identifies the family.
+Reuse that inventory in `top-cart::releases` for release status.
+
+The host needs a new `[[tvboy]]` section in `top-content::facts`, which
+currently accepts only N64 and PlayStation sections. Use the raw SHA-1
+and a single `mcu` fact. Follow ADR-0077 in order, from explicit option
+to user row, image evidence (none in this headerless format), compiled
+inventory and reviewed row. With no evidence require explicit family
+and MCU. Record the winning source for diagnostics. Pass the resolved
+configuration and attachments to the machine once. Keep names and
+aliases in the published games database.
+
+**Identity proposal.** For ADR-0066 §§2.1, 2.3–2.4 use profile
+`gakken.tvboy` and one `ContentId` medium, role `cartridge`, size 4,096,
+scheme 1 (SHA-256 of all raw bytes). The settings key is the bare 64 hex
+digits (K4). The VDG mask is firmware, outside this content identity.
 
 **Savestate proposal.** Use four-byte instance paths as in [T]. The
 family ADR will assign tags, paths and source number. Start at version
 and behaviour epoch 1. Bind hardware profile, clock and ordering revision,
-power-on policy, Exact profile and length plus SHA-256 of each immutable
-attachment. Catalogue SHA-1 is for recognition. Do not embed either ROM.
+power-on policy and Exact profile. Bind two immutable attachments in order,
+cartridge then VDG firmware, each by length and SHA-256. Bind the fitted
+MCU in state and the movie boot record. Check both attachments and the
+MCU before restore or replay. Exclude paths and evidence provenance from
+identity. Catalogue SHA-1 is for recognition. Do not embed either ROM.
 
 | Proposed path | Mutable state to restore |
 |---|---|
@@ -318,7 +355,7 @@ attachment. Catalogue SHA-1 is for recognition. Do not embed either ROM.
 | `[1,0,0,0]` cartridge MCU | Registers and instruction continuation, pending interrupts and wait, mode, DDRs and pin latches, RAM control and RAM, timer incl. pending captures and flag-clear sequences, serial clock and shifters |
 | `[2,0,0,0]` VDG | Raster position, row and fetch counters, sampled pins, pending byte and shift position, sync levels |
 | `[3,0,0,0]` board memory | Single 2 KiB VRAM block, shared by both access paths |
-| `[4,0,0,0]` sound | Level, gate, gain, decay deadline, sample phase and unfinished integral |
+| `[4,0,0,0]` sound | Level, gate, gain, decay deadline, elapsed ticks in the current sample and unfinished integral |
 | `[5,0,0,0]` controls | Physical contact levels. Preserve pending timestamped changes at the owning session boundary |
 
 Append reusable chip layouts to `schemas/shared.lock`, family layouts to
@@ -468,12 +505,21 @@ numbers below apply only to the pinned trees.
   `tvboy.h:16–25`, `tvboy.cpp:35–59`, `memory.cpp:28–75,83–120`.
 - [T] TopEmu at the revision in §4. [Layer rules](../../../CONTRIBUTING.md#registering-family-chip-library-and-os-crates)
   lines 51–84, 111–174. Under [crates/](../../../crates/),
-  `top-cart/Cargo.toml:26–28`, `top-time/src/a7800.rs:15–50`,
+  `top-cart/Cargo.toml:26–28`, `top-time/src/pcfx.rs:11–42`,
+  `top-families/src/lib.rs:91–138,158–184`,
+  `top-cart/src/identify.rs:31–34,429–440,869–949,3244–3280,3336–3370`,
+  `top-cart/src/gb/mod.rs:723`, `top-cart/src/releases.rs:19–67`,
+  `top-content/src/facts.rs:64–143`, `top-content/src/content_id.rs:22–70`,
+  `top-content/src/firmware.rs:353–423,475,526,574,615`,
+  `top-host-api/src/debug/family.rs:9–20,24–94`,
+  `top-ui/src/debugger/console.rs:301–326`,
   `top-bus/src/av.rs:233–239,468–527,557–596`,
   `top-state/src/lib.rs:15–22,38–66`, `top-machine-channelf/src/lib.rs:6–40`,
   `top-machine-channelf/src/state.rs:33–95`, `top-machine-channelf/src/run.rs:13–49`,
   `top-systems/src/lib.rs:8–19`, `top-systems/tests/standalone_ids/main.rs:1–18`,
-  `top-systems/tests/standalone_ids/coleco.rs:1–34`.
+  `top-systems/tests/standalone_ids/coleco.rs:1–34`. See also
+  [apps/top-app/src/bios.rs](../../../apps/top-app/src/bios.rs) lines 1155–1158.
 - [A] TopEmu [architecture decisions](../../adr/README.md), especially
-  ADR-0003 §6, ADR-0049 §§1–5, ADR-0063 §§1–2 and 6, ADR-0064 §7,
-  ADR-0065, ADR-0066, ADR-0076 §§1–3 and ADR-0077 decisions 1–3.
+  ADR-0003 §6, ADR-0046 §2, ADR-0049 §§1–5, ADR-0063 §§1–2 and 6,
+  ADR-0064 §§5–7, ADR-0065, ADR-0066 §§2.1–2.4 and 2.14,
+  ADR-0076 §§1–3 and ADR-0077 decisions 1–3 and 6–7.
