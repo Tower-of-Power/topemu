@@ -382,11 +382,11 @@ fn wswan_turn_is_live_but_never_changes_the_scan_state_or_action_bits() {
     let hash = session.state_hash().unwrap();
     let path = DevicePath::port(0);
     assert_eq!(session.controls(path), Some(&devices::PAD));
-    assert_eq!(session.binding_controls(path), Some(&devices::VERTICAL));
+    assert_eq!(session.binding_hints(path), Some(&devices::VERTICAL));
     push(&mut session, option(ORIENTATION_KEY, "horizontal")).unwrap();
     assert_eq!(session.orientation(), Orientation::Horizontal);
     assert!(session.panel().vertical);
-    assert_eq!(session.binding_controls(path), Some(&devices::PAD));
+    assert_eq!(session.binding_hints(path), None);
     assert_eq!(session.retained_picture().pixels, pixels);
     assert_eq!(session.state_hash().unwrap(), hash);
     assert_eq!(file(&session), before);

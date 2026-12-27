@@ -809,10 +809,10 @@ pub trait PortSet {
         None
     }
 
-    /// Default host bindings in the current orientation. Only the hints can
-    /// differ from [`Self::controls`]. Events always use the declared bits.
-    fn binding_controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
-        self.controls(path)
+    /// Alternate default bindings for the current orientation. Only the hints
+    /// may differ from [`Self::controls`]. `None` uses the declared hints.
+    fn binding_hints(&self, _path: DevicePath) -> Option<&'static DeviceControls> {
+        None
     }
 
     /// The levels the machine holds now for that device, with 0 in the

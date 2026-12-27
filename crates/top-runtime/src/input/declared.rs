@@ -574,6 +574,8 @@ impl DeclaredBindings {
 pub(crate) struct Declared {
     pub(crate) path: DevicePath,
     pub(crate) controls: Option<&'static DeviceControls>,
+    /// Alternate defaults, independent of which device is plugged in.
+    pub(crate) hints: Option<&'static DeviceControls>,
     pub(crate) keys: Option<&'static DeviceKeys>,
     pub(crate) state: Option<DeviceInput>,
 }
@@ -582,11 +584,12 @@ pub(crate) struct Declared {
 /// the units plugged into it.
 pub(crate) fn declared_devices(ports: &dyn PortSet) -> Vec<Declared> {
     fn visit(ports: &dyn PortSet, path: DevicePath, found: &mut Vec<Declared>) {
-        let (controls, keys) = (ports.binding_controls(path), ports.keys(path));
+        let (controls, keys) = (ports.controls(path), ports.keys(path));
         if controls.is_some() || keys.is_some() {
             found.push(Declared {
                 path,
                 controls,
+                hints: ports.binding_hints(path),
                 keys,
                 state: ports.device_state(path),
             });
@@ -1192,10 +1195,21 @@ struct Line {
     on: bool,
 }
 
+impl Line {
+    fn new(source: HostSource) -> Self {
+        Self {
+            source,
+            last: None,
+            on: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Device {
     path: DevicePath,
     controls: &'static DeviceControls,
+    hints: Option<&'static DeviceControls>,
     keys: Option<&'static DeviceKeys>,
     player: u8,
     first: bool,
@@ -1220,6 +1234,7 @@ impl Device {
         Self {
             path: seen.path,
             controls,
+            hints: seen.hints,
             keys: seen.keys,
             player,
             first,
@@ -1241,15 +1256,46 @@ impl Device {
     }
 
     fn defaults(&self, older: &[Binding]) -> Vec<Vec<HostSource>> {
-        let Self {
-            path,
-            controls,
-            keys,
-            player,
-            first,
-            ..
-        } = *self;
-        defaults(path, controls, keys, player, first, older)
+        defaults(
+            self.path,
+            self.hints.unwrap_or(self.controls),
+            self.keys,
+            self.player,
+            self.first,
+            older,
+        )
+    }
+
+    /// Turning the device changes defaults without unplugging it. Keep the
+    /// previous position and press threshold of each source that still drives
+    /// the same control, including every explicit binding.
+    fn change_hints(
+        &mut self,
+        hints: Option<&'static DeviceControls>,
+        bindings: &DeclaredBindings,
+        older: &[Binding],
+    ) {
+        self.hints = hints;
+        let defaults = self.defaults(older);
+        let rows = self.controls.controls.iter().zip(&mut self.lines);
+        for ((control, lines), sources) in rows.zip(defaults) {
+            if bindings
+                .row(self.path, self.controls.key, control.key)
+                .is_some()
+            {
+                continue;
+            }
+            *lines = sources
+                .into_iter()
+                .map(|source| {
+                    lines
+                        .iter()
+                        .find(|line| line.source == source)
+                        .cloned()
+                        .unwrap_or_else(|| Line::new(source))
+                })
+                .collect();
+        }
     }
 
     fn bind(&mut self, bindings: &DeclaredBindings, older: &[Binding]) {
@@ -1265,11 +1311,7 @@ impl Device {
                     .cloned()
                     .unwrap_or(defaults)
                     .into_iter()
-                    .map(|source| Line {
-                        source,
-                        last: None,
-                        on: false,
-                    })
+                    .map(Line::new)
                     .collect()
             })
             .collect();
@@ -1776,6 +1818,9 @@ impl State {
             }
         }
         for (device, (seen, ..)) in self.devices.iter_mut().zip(seen) {
+            if seen.hints != device.hints {
+                device.change_hints(seen.hints, &self.bindings, &self.older);
+            }
             let first = first_of_kind(devices, seen);
             if first != device.first {
                 let old = device.defaults(&self.older);

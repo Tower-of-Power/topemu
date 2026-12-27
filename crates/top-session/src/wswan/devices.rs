@@ -118,12 +118,9 @@ impl PortSet for WswanSession {
         }
     }
 
-    fn binding_controls(&self, path: DevicePath) -> Option<&'static DeviceControls> {
-        if path == DevicePath::port(0) && self.orientation() == Orientation::Vertical {
-            Some(&VERTICAL)
-        } else {
-            self.controls(path)
-        }
+    fn binding_hints(&self, path: DevicePath) -> Option<&'static DeviceControls> {
+        (path == DevicePath::port(0) && self.orientation() == Orientation::Vertical)
+            .then_some(&VERTICAL)
     }
 
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {

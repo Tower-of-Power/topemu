@@ -364,3 +364,53 @@ fn wswan_an_explicit_binding_stays_on_its_printed_button_across_a_turn() {
         }
     }
 }
+
+#[test]
+fn wswan_turn_preserves_trigger_hysteresis_while_remapping_held_defaults() {
+    use crate::input::{Button, InputProvider, ProfileBindings, Triggers};
+
+    struct Trigger(i16);
+
+    impl InputProvider for Trigger {
+        fn poll(&mut self, field: u64, change: &mut dyn FnMut(ControlChange)) {
+            if field == 0 {
+                change(ControlChange {
+                    control: Control::Gamepad(0, Button::Down),
+                    pressed: true,
+                });
+            }
+            self.0 = match field {
+                0 => 20_000, // Above the 50% press threshold.
+                3 => 12_000, // Below the 40% release threshold.
+                _ => 14_745, // Between them, so the previous level matters.
+            };
+        }
+
+        fn triggers(&mut self) -> Triggers {
+            let mut triggers = Triggers::default();
+            triggers[0][1] = self.0;
+            triggers
+        }
+    }
+
+    let game = start(&Config::default(), 0, 0, false, &[0xb0, 2, 0xe6, 0x15]);
+    let mut session = game.boot(None).unwrap().session;
+    let mut profiles = ProfileBindings::default();
+    let trigger = r#"{"source":{"Trigger":{"slot":0,"side":"Right"}},"dead_zone":0}"#;
+    // A keeps its hint. X1 changes its hint but has an explicit binding.
+    for row in ["input.wswan-keys.0.a", "input.wswan-keys.0.x1"] {
+        assert!(profiles.declared.read(row, trigger));
+    }
+    let mut input = Input::for_layout(Trigger(0), vec![], Layout::Declared);
+    input.set_profiles(profiles);
+    let held = (1 << 8) | (1 << 4);
+    let down = [1 << 5, 1 << 18]; // X3 upright, Y4 after a left turn.
+    for field in [0, 1] {
+        assert_eq!(sample(&mut input, &mut session, field), held | down[0]);
+    }
+    run_frame(&mut session, &Frame::default()).unwrap();
+    assert_eq!(sample(&mut input, &mut session, 2), held | down[1]);
+    for field in [3, 4] {
+        assert_eq!(sample(&mut input, &mut session, field), down[1]);
+    }
+}

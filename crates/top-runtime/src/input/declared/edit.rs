@@ -111,6 +111,7 @@ fn found(plugged: &[(DevicePath, &DeviceDecl)]) -> Vec<Declared> {
         .map(|&(path, device)| Declared {
             path,
             controls: device.controls,
+            hints: None,
             keys: device.keys,
             state: None,
         })
