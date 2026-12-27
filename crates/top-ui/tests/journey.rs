@@ -2036,7 +2036,7 @@ mod settings {
         let hacks = s.picture();
         hacks.image(
             "hacks",
-            "8feb4566efe6d0220557e4309a216204f1eae963f01b7b62c7f93401284da482",
+            "fc5a3bebdcd0a3e3c5529991ee5d288b51aec6b9f256916771f43d23998e4d7a",
         );
         assert!(hacks.shows(
             "Integrity mode is on, so settings that change how the machine is emulated are locked."
@@ -2324,7 +2324,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game list page",
-            "df7e03a5926fb1be2cccb8eccd48c8b8cc4c8b5c237d72939b3882aa4b4b82c2",
+            "9f238e803d5e6e2b6556b1d0dad6227b2b9d7cfabda482c0446b7570824bc9a8",
         );
         let page = s.click(&page, Role::CheckBox, "Online game database");
         let page = s.click(&page, Role::CheckBox, "Use database names");
@@ -2464,7 +2464,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "cartridge page",
-            "3495a570c3d4dfabc706921f84f19850718a16ff89e28b61bd19267c4c013dd2",
+            "22e3c09f09ba2aa12c2e9bf4c45b21fdf3d2c11080138642f7dbcd810de66324",
         );
         let chosen = s.select(
             &page,
@@ -2971,7 +2971,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "controls page",
-            "30074b16fe66a65a68c7b0255f109b167f8fd4e7e185825800662c21f042f968",
+            "654e2987ea13d8b2d822506c25fc64ff0f53ec9940cc9dfd170d4dc04c8f17fe",
         );
         let waiting = s.click(&page, Role::Button, "Start on port 1");
         assert_eq!(
