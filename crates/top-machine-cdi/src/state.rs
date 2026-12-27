@@ -12,7 +12,11 @@ use top_cdic::Cdic;
 use top_m48t08::M48t08;
 use top_m68000::{Scalars as CpuScalars, Scc68070Scalars};
 use top_mcd212::{Mcd212, Mcd212State};
-use top_scc68070::{Peripherals, map};
+use top_scc68070::{
+    Peripherals,
+    interrupts::{Origin, Pin},
+    map,
+};
 use top_state::{
     MemBlock, Pod, Put, StateError, Stateful,
     file::{self, FileMachine, Schema, Visitor},
@@ -70,7 +74,7 @@ pub struct BoardScalars {
 
 macro_rules! instances {
     ($visit:ident $(, $processor:expr)?) => {
-        $visit!(wires, BOARD_PATH, *b"CIBD", 2);
+        $visit!(wires, BOARD_PATH, *b"CIBD", 3);
         $($processor;)?
         $visit!(on_chip, ON_CHIP_PATH, *b"CICH", 1);
         $visit!(video, VIDEO_PATH, Mcd212::CHUNK, Mcd212::VERSION);
@@ -80,7 +84,7 @@ macro_rules! instances {
         $visit!(pointer_one, POINTER_PATHS[0], *b"CIPT", 1);
         $visit!(pointer_two, POINTER_PATHS[1], *b"CIPT", 1);
         $visit!(battery, BATTERY_PATH, M48t08::CHUNK, M48t08::VERSION);
-        $visit!(cartridge, DVC_PATH, *b"CIDV", 1);
+        $visit!(cartridge, DVC_PATH, *b"CIDV", 2);
         $visit!(audio, AUDIO_PATH, *b"CIAU", 2);
     };
 }
@@ -223,11 +227,19 @@ impl Board {
         M48t08::validate(&s.battery, &())?;
         let (x, y) = s.slave.messages.pointer();
         let idle = |pointer: &Pointer| pointer.connected || *pointer == Pointer::UNPLUGGED;
+        // Either owner is possible with both requests high. A settled
+        // owner must survive another sample of the same two lines.
+        let mut owner = s.wires.in4;
+        let active = owner.update(s.disc.interrupt(), s.cartridge.interrupt());
+        let pin = s.on_chip.acknowledge_origin(4) == Some(Origin::Pin(Pin::In4));
         if x <= POINTER_MAX_X
             && y <= POINTER_MAX_Y
             && idle(&s.pointer_one)
             && idle(&s.pointer_two)
             && s.cartridge.is_valid()
+            && owner == s.wires.in4
+            && active == pin
+            && s.wires.ipl.level == s.on_chip.interrupt_request().map_or(0, |(level, _)| level)
         {
             Ok(())
         } else {
@@ -337,7 +349,7 @@ impl Stateful for Machine {
     type Config = Parameters;
 
     const CHUNK: [u8; 4] = *b"CIBD";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
 
     fn config(&self) -> &Parameters {
         &self.params

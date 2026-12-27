@@ -27,10 +27,10 @@
 //!
 //! ## State of this module
 //!
-//! Implemented now (plan ticket G2): address decode for all four cartridge
-//! windows, ROM interleaving from even/odd images, pixel clock selection, and
-//! the decoder DRAM access gate. Not written yet: the `MCD251` video decoder
-//! register model (G3), the `GSC38GG307` audio decoder register model (G4),
+//! G2 covers the four windows, ROM interleaving, pixel clock selection and
+//! the decoder DRAM gate. F2 uses the video interrupt registers and vertical
+//! retrace input (quirk 6). Still open are the remaining `MCD251` registers
+//! (G3), the `GSC38GG307` audio decoder register model (G4),
 //! stream delivery (G5) and video output keying (G6).
 //!
 //! ## Versions
@@ -243,6 +243,15 @@
 //! 5. **Stream data.** Both decoders take an MPEG-1 system stream (`0xC0 | n`
 //!    audio, `0xE0 | n` video, `n` in `0..=15`) via DMA channel 1 (high byte
 //!    first) or word writes to `0xE040DE`.
+//! 6. **Video interrupt.** `VIER`, `VISR` and `ICR` reset to zero. At the
+//!    start of vertical blanking, even without a stream, `VISR` latches
+//!    `VSYNC` (bit 11). The request follows the enabled flags, so unmasking
+//!    a pending event raises it immediately. Only reading `VISR` clears the
+//!    flags. Writes to that register have no effect on them. Acknowledge
+//!    samples bits 10–3 of `ICR` and leaves the request alone (**reference**,
+//!    \[M1]). Here the MCD212's first retrace line supplies that edge. Byte
+//!    writes merge the driven lanes and a read of either lane takes the
+//!    whole status word (`choice`, [U-4681]). Other video causes are open.
 //!
 //! ## Known unknowns
 //!
@@ -266,8 +275,11 @@
 //!   <https://github.com/cdifan/cdichips>
 //! - \[M1] MAME, commit `6d6de13e5f38`: `src/mame/philips/cdidvc.cpp:95`
 //!   (windows), `:147` (DMA), `:200` (interrupts), `:300` (64 writes);
-//!   `src/mame/philips/cdi.cpp:112`, `:378`; `src/devices/video/mcd251.h:95`
-//!   (bits), `mcd251.cpp:48` (delays), `:1009` on (registers);
+//!   `src/mame/philips/cdi.cpp:112`, `:378-434` (shared interrupt),
+//!   `cdidvc.cpp:219-221` (blanking), `src/devices/video/mcd251.h:85-117`
+//!   (vector and bits), `mcd251.cpp:14-16`, `:802-853` (blanking),
+//!   `:48` (delays), `:233-235` (reset), `:1022-1032`, `:1078`,
+//!   `:1097-1104`, `:1249-1252` (interrupt registers), `:1009` on (other registers);
 //!   `src/devices/sound/gsc38gg307.cpp:395` on. Behaviour read; no code taken.
 //! - \[F1] `CDi_MiSTer`, commit `5f4cc9efa645`: `rtl/vmpeg/vmpeg.sv`,
 //!   `rtl/vmpeg/fma/dsp_registers.sv`, `rtl/vmpeg/fmv/mpeg_video.sv:418`.
@@ -309,6 +321,12 @@ pub const AUDIO_BASE: u16 = 0x3000;
 pub const AUDIO_LAST: u16 = 0x3025;
 pub const VIDEO_BASE: u16 = 0x4000;
 pub const VIDEO_LAST: u16 = 0x40f5;
+
+/// Byte offsets in the video register window (quirk 6).
+const VIDEO_ENABLE: u16 = 0x60;
+const VIDEO_STATUS: u16 = 0x62;
+const INTERRUPT_CONTROL: u16 = 0xdc;
+const VSYNC: u16 = 1 << 11;
 
 /// Cartridge ROM window (`0xE40000..=0xE7FFFF`); the 128 KiB image appears
 /// twice across the 256 KiB window.
@@ -425,12 +443,21 @@ pub struct State {
     /// Number of register writes in `0xE00000..=0xE3FFFF`, saturating at
     /// [`DECODER_DRAM_UNLOCK_WRITES`] (quirk 1, U-4680).
     pub register_writes: u8,
+    /// MCD251 interrupt enable mask (`VIER`).
+    pub video_enable: u16,
+    /// Latched events, including those masked by `VIER` (`VISR`).
+    pub video_status: u16,
+    /// Video interrupt control word (`ICR`).
+    pub interrupt_control: u16,
 }
 
 pod_struct!(State {
     1 => installed: bool,
     2 => pixel_clock: PixelClock,
     3 => register_writes: u8,
+    4 => video_enable: u16,
+    5 => video_status: u16,
+    6 => interrupt_control: u16,
 });
 
 impl Default for State {
@@ -445,19 +472,23 @@ impl State {
         installed: false,
         pixel_clock: PixelClock::Cdi,
         register_writes: 0,
+        video_enable: 0,
+        video_status: 0,
+        interrupt_control: 0,
     };
 
     /// A fitted cartridge right after power on or hardware reset.
     pub const RESET: Self = Self {
         installed: true,
-        pixel_clock: PixelClock::Cdi,
-        register_writes: 0,
+        ..Self::ABSENT
     };
 
     /// Resets the cartridge registers while keeping its presence unchanged.
     pub fn reset(&mut self) {
-        self.pixel_clock = PixelClock::Cdi;
-        self.register_writes = 0;
+        *self = Self {
+            installed: self.installed,
+            ..Self::ABSENT
+        };
     }
 
     /// Whether the 512 KiB video decoder DRAM window (`0xE80000..=0xEFFFFF`)
@@ -465,6 +496,42 @@ impl State {
     #[must_use]
     pub const fn decoder_dram_unlocked(&self) -> bool {
         self.installed && self.register_writes >= DECODER_DRAM_UNLOCK_WRITES
+    }
+
+    /// First line of vertical retrace, even with no stream (quirk 6).
+    pub fn vertical_blank(&mut self) {
+        if self.installed {
+            self.video_status |= VSYNC;
+        }
+    }
+
+    /// Cartridge request before arbitration with the CDIC.
+    #[must_use]
+    pub const fn interrupt(&self) -> bool {
+        self.installed && self.video_enable & self.video_status != 0
+    }
+
+    /// Vector presented during an acknowledge while the cartridge owns IN4.
+    #[must_use]
+    pub const fn vector(&self) -> u8 {
+        (self.interrupt_control >> 3).to_be_bytes()[1]
+    }
+
+    /// Reads the selected word, taking all pending flags on a status read.
+    /// An undriven register returns `None`.
+    pub fn read_register(&mut self, target: Target) -> Option<u16> {
+        let Target::VideoRegister { offset } = target else {
+            return None;
+        };
+        if !self.installed {
+            return None;
+        }
+        match offset & !1 {
+            VIDEO_ENABLE => Some(self.video_enable),
+            VIDEO_STATUS => Some(core::mem::take(&mut self.video_status)),
+            INTERRUPT_CONTROL => Some(self.interrupt_control),
+            _ => None,
+        }
     }
 
     /// Applies a register write inside `0xE00000..=0xE3FFFF`. `lanes` is
@@ -485,9 +552,16 @@ impl State {
                 }
                 self.count_register_write();
             }
-            Target::AudioRegister { .. }
-            | Target::VideoRegister { .. }
-            | Target::OtherRegister { .. } => {
+            Target::VideoRegister { offset } => {
+                let merge = |old: u16| (old & !lanes) | (value & lanes);
+                match offset & !1 {
+                    VIDEO_ENABLE => self.video_enable = merge(self.video_enable),
+                    INTERRUPT_CONTROL => self.interrupt_control = merge(self.interrupt_control),
+                    _ => {}
+                }
+                self.count_register_write();
+            }
+            Target::AudioRegister { .. } | Target::OtherRegister { .. } => {
                 self.count_register_write();
             }
             Target::SystemRam { .. } | Target::Rom { .. } | Target::DecoderDram { .. } => {}
@@ -503,8 +577,12 @@ impl State {
     /// Whether these scalars can be reached by a valid machine state.
     #[must_use]
     pub const fn is_valid(&self) -> bool {
-        self.register_writes <= DECODER_DRAM_UNLOCK_WRITES
-            && (self.installed
-                || (matches!(self.pixel_clock, PixelClock::Cdi) && self.register_writes == 0))
+        let changed = matches!(self.pixel_clock, PixelClock::VideoCd) as u8
+            + (self.video_enable != 0) as u8
+            + (self.interrupt_control != 0) as u8;
+        changed <= self.register_writes
+            && self.register_writes <= DECODER_DRAM_UNLOCK_WRITES
+            && self.video_status & !VSYNC == 0
+            && (self.installed || (self.register_writes == 0 && self.video_status == 0))
     }
 }

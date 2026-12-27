@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Digital Video Cartridge (plan ticket G2): RAM extension, mirrored 128 KiB
-//! ROM, pixel clock select, 64-write decoder DRAM gate, DMA and save states.
+//! Digital Video Cartridge (G2 and F2): memory, DMA, shared interrupts
+//! and save states. The interrupt tests follow the single-source contract
+//! in `top-cdi::dvc` quirks 4 and 6.
 
 extern crate alloc;
 
@@ -8,6 +9,7 @@ use alloc::{sync::Arc, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_bus::{CycleKind, CycleReq, CycleStatus, Size, Timing, Transaction};
+use top_cdi::board::In4Owner;
 use top_cdi::dvc::{
     self, DECODER_DRAM_BASE, DECODER_DRAM_BYTES, DECODER_DRAM_UNLOCK_WRITES, PixelClock,
     REGISTERS_BASE, ROM_BASE, ROM_BYTES, SYSTEM_RAM_BASE, SYSTEM_RAM_BYTES,
@@ -18,16 +20,23 @@ use top_time::Time;
 use super::*;
 use crate::{
     board::Target,
+    drive_tests::{FIRST, SECTOR, disc, set},
     machine_tests::{hash, launch, load_file, run_to, save_file},
     tests::{
-        Asm, CDIC, CLOCK, CSR1, HZ50, LINE, Seen, busy, read, read_byte, run, script, settled,
-        write, write_byte,
+        Asm, CDIC, CLOCK, CSR1, HZ50, LINE, Seen, busy, iack, read, read_byte, run, script,
+        settled, write, write_byte,
     },
 };
 
 const PIXEL_CLOCK_REG: u32 = REGISTERS_BASE + 0x1000;
 const AUDIO_REG: u32 = REGISTERS_BASE + 0x3000;
 const VIDEO_GCR: u32 = REGISTERS_BASE + 0x40da;
+const VIDEO_ENABLE: u32 = REGISTERS_BASE + 0x4060;
+const VIDEO_STATUS: u32 = REGISTERS_BASE + 0x4062;
+const VIDEO_CONTROL: u32 = REGISTERS_BASE + 0x40dc;
+const VSYNC: u16 = 0x0800;
+const CDIC_AUDIO: u32 = CDIC + 0x3ff4;
+const CDIC_VECTOR: u32 = CDIC + 0x3ffc;
 const ROM_MIRROR: u32 = ROM_BASE + 0x0002_0000;
 const DMA_CSR: u32 = 0x8000_4000;
 const DMA_DCR: u32 = 0x8000_4004;
@@ -230,9 +239,8 @@ fn dvc_decoder_dram_unlocks_after_64_register_writes_and_tracks_pixel_clock() {
     assert_eq!(
         board.cartridge_state(),
         dvc::State {
-            installed: true,
-            pixel_clock: PixelClock::Cdi,
             register_writes: DECODER_DRAM_UNLOCK_WRITES,
+            ..dvc::State::RESET
         }
     );
     let dram = board.cartridge_decoder_dram().unwrap();
@@ -291,6 +299,175 @@ fn dvc_dma_transfers_between_cdic_and_cartridge_ram() {
     run(&mut board, &mut idle, 2 * LINE, 3 * LINE, &mut ());
     let ram = board.cartridge_ram().unwrap();
     assert_eq!(&ram[..4], &[0x11, 0x22, 0x33, 0x44]);
+}
+
+#[test]
+fn shared_in4_keeps_the_first_vector_until_its_source_is_served() {
+    // End the CDIC write one clock before, on, or one clock after retrace.
+    // The simultaneous case is the board's CDIC-first choice (U-4605).
+    for (lead, cdic_first) in [(5, true), (4, true), (3, false)] {
+        let mut board = board_with_cartridge(Some(sample_cartridge_rom()));
+        let field = board.next_field();
+        let from = field - lead * CLOCK;
+        let setup = [
+            write(CDIC_VECTOR, 0x81),
+            write_byte(VIDEO_CONTROL | 0x1_0000, 0x02),
+            write_byte(VIDEO_CONTROL + 1, 0xd4),
+            write_byte(VIDEO_ENABLE | 0x2_0000, 0x08),
+        ];
+        script(&mut board, LINE, from, &setup, &mut Seen::default());
+        let (first, second, vectors) = if cdic_first {
+            (CDIC_AUDIO, VIDEO_STATUS, [0x81, 0x5a])
+        } else {
+            (VIDEO_STATUS, CDIC_AUDIO, [0x5a, 0x81])
+        };
+        let at = field + 24 * CLOCK;
+        let ops = [
+            write(CDIC_AUDIO, 0x8000),
+            iack(4),
+            iack(4),
+            read(first),
+            iack(4),
+        ];
+        let done = script(&mut board, from, at, &ops, &mut Seen::default());
+        assert!(done.iter().all(|op| op.status == CycleStatus::Ok));
+        assert_eq!(done[0].end, from + 4 * CLOCK);
+        assert_eq!(done[1].data, vectors[0]);
+        assert_eq!(done[2].data, vectors[0]);
+        assert_eq!(done[3].data, if cdic_first { 0x8000 } else { 0x0800 });
+        assert_eq!(done[4].data, vectors[1]);
+        assert_eq!(board.wires.ipl.level, 4);
+        assert_eq!(board.wires.ipl.since, field.min(done[0].end));
+        let ops = [read(second), iack(4)];
+        let done = script(&mut board, at, at + LINE, &ops, &mut Seen::default());
+        assert_eq!(done[0].data, if cdic_first { 0x0800 } else { 0x8000 });
+        assert_eq!(done[1].status, CycleStatus::BusError);
+        assert_eq!(board.wires.in4, In4Owner::None);
+        assert_eq!(board.wires.ipl.level, 0);
+    }
+}
+
+#[test]
+fn a_status_read_ending_at_retrace_takes_the_new_flag() {
+    let mut board = board_with_cartridge(Some(sample_cartridge_rom()));
+    let edge = board.next_field();
+    let from = edge - 4 * CLOCK;
+    let setup = [write(VIDEO_ENABLE, u32::from(VSYNC))];
+    script(&mut board, LINE, from, &setup, &mut Seen::default());
+    let ops = [
+        read_byte(VIDEO_STATUS | 0x3_0000),
+        read(VIDEO_STATUS),
+        iack(4),
+    ];
+    let done = script(&mut board, from, edge + LINE, &ops, &mut Seen::default());
+    assert_eq!((done[0].end, done[0].data), (edge, 8));
+    assert_eq!(done[1].data, 0);
+    assert_eq!(done[2].status, CycleStatus::BusError);
+    assert_eq!(board.wires.ipl.since, 0);
+
+    let next = board.next_field();
+    script(&mut board, edge + LINE, next, &[], &mut Seen::default());
+    assert_eq!(board.wires.in4, In4Owner::None);
+    script(&mut board, next, next + 1, &[], &mut Seen::default());
+    assert_eq!(board.wires.in4, In4Owner::Cartridge);
+    board.reset(next + 1);
+    assert_eq!(board.cartridge_state(), dvc::State::RESET);
+    assert_eq!(board.wires.in4, In4Owner::None);
+    assert_eq!(board.wires.ipl.level, 0);
+}
+
+#[test]
+fn a_cartridge_interrupt_wakes_the_scc68070_and_selects_its_handler() {
+    let handler = 0x0040_0100;
+    let mut program = Asm::default()
+        .move_long(handler, 4 * 0x5a)
+        .move_word(0x02d4, VIDEO_CONTROL)
+        .move_word(VSYNC, VIDEO_ENABLE)
+        .words(&[0x4e72, 0x2000]) // STOP, all levels enabled
+        .move_word(0xcafe, SYSTEM_RAM_BASE + 2)
+        .spin();
+    while program.here() < handler {
+        program = program.words(&[0x4e71]);
+    }
+    let rom = program
+        .words(&[0x33f9]) // MOVE.W VISR to cartridge RAM
+        .long(VIDEO_STATUS)
+        .long(SYSTEM_RAM_BASE)
+        .words(&[0x4e73])
+        .rom();
+    let mut player = dvc_player(1, &rom.into(), Some(sample_cartridge_rom()));
+    let at = player.machine().board().next_field();
+    run_to(&mut player, at);
+    assert_eq!(
+        &player.machine().board().cartridge_ram().unwrap()[..4],
+        &[0; 4]
+    );
+    run_to(&mut player, at + 2 * LINE);
+    let board = player.machine().board();
+    assert_eq!(&board.cartridge_ram().unwrap()[..4], &[8, 0, 0xca, 0xfe]);
+    assert_eq!(board.wires.in4, In4Owner::None);
+}
+
+#[test]
+fn a_sector_arriving_while_the_cartridge_owns_in4_survives_save_and_load() {
+    let rom: Arc<[u8]> = Asm::default()
+        .move_word(0x02d4, VIDEO_CONTROL)
+        .move_word(VSYNC, VIDEO_ENABLE)
+        .move_word(0x81, CDIC_VECTOR)
+        .move_long(0x0002_0000, CDIC + 0x3c02)
+        .move_word(0x29, CDIC + 0x3c00)
+        .move_word(0xc000, CDIC + 0x3ffe)
+        .words(&[0x4e72, 0x2700])
+        .rom()
+        .into();
+    let media = disc(0x57, 2, 0);
+    let boot = |id| {
+        let machine = Machine::new(Launch {
+            cartridge_rom: Some(sample_cartridge_rom()),
+            discs: set(&[&media]),
+            ..launch(HZ50, &rom)
+        })
+        .unwrap();
+        Cdi::power_on(machine, NonZeroU64::new(id).unwrap()).unwrap()
+    };
+    let mut player = boot(1);
+    let arrival = FIRST * SECTOR;
+    run_to(&mut player, arrival);
+    assert!(!player.machine().board().disc_interface().interrupt());
+    assert_eq!(player.machine().board().wires.in4, In4Owner::Cartridge);
+    run_to(&mut player, arrival + 1);
+    assert!(player.machine().board().disc_interface().interrupt());
+    let state = player.machine().scalars();
+    let mut bad = state.board;
+    bad.wires.in4 = In4Owner::None;
+    assert_eq!(Board::validate(&bad), Err(StateError::InvalidScalar));
+    bad = state.board;
+    bad.cartridge.video_enable = 0;
+    assert_eq!(Board::validate(&bad), Err(StateError::InvalidScalar));
+    bad = state.board;
+    bad.wires.ipl.level = 0;
+    assert_eq!(Board::validate(&bad), Err(StateError::InvalidScalar));
+
+    let mut slot = player.slot();
+    player.save(&mut slot).unwrap();
+    let file = save_file(&player);
+    let end = arrival + SECTOR + 1;
+    run_to(&mut player, end);
+    let expected = hash(&mut player);
+    for id in [2, 3] {
+        let mut loaded = boot(id);
+        if id == 2 {
+            loaded.load(&mut slot).unwrap();
+        } else {
+            assert!(load_file(&mut loaded, &file));
+        }
+        let board = loaded.machine().board();
+        assert_eq!(board.wires.in4, In4Owner::Cartridge);
+        assert!(board.cartridge_state().interrupt());
+        assert!(board.disc_interface().interrupt());
+        run_to(&mut loaded, end);
+        assert_eq!(hash(&mut loaded), expected);
+    }
 }
 
 fn dvc_program() -> Arc<[u8]> {

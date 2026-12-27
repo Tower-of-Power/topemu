@@ -42,8 +42,9 @@
 //!    CDIC `IN4`, whose acknowledge cycle takes the vector from the CDIC.
 //!    The cartridge shares `IN4`: the first of the two to ask keeps the line
 //!    and answers the acknowledge until it lets go. Reference \[7], single
-//!    source ([U-4605]). The constants are in [`board`]; nothing is raised
-//!    yet.
+//!    source ([U-4605]). The machine saves [`board::In4Owner`] because both
+//!    sources can be active at a cut. The CDIC wins simultaneous requests
+//!    from idle (`choice`, ADR-0054 §4).
 //! 4. **Pointing devices.** Two ports speak the serial protocol in
 //!    [`pointing`]; the SLAVE receives them, not the processor's UART.
 //!    Write-up \[6].

@@ -25,9 +25,6 @@ const DECODER_DRAM_ID: MemId = MemId {
     key: 2,
 };
 
-/// Unmapped or write-only register reads return `$FFFF` (note 5 of the crate
-/// header).
-const UNDRIVEN_WORD: u16 = 0xffff;
 const UNDRIVEN_BYTE: u8 = 0xff;
 
 /// A Digital Video Cartridge fitted in the Mono-I expansion slot.
@@ -116,11 +113,6 @@ impl Cartridge {
             }
             _ => {}
         }
-    }
-
-    #[must_use]
-    pub(crate) const fn read_register(_target: dvc::Target) -> u16 {
-        UNDRIVEN_WORD
     }
 
     pub(crate) fn write_register(&mut self, target: dvc::Target, value: u16, lanes: u16) {

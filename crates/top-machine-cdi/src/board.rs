@@ -8,7 +8,7 @@ use alloc::{boxed::Box, sync::Arc};
 
 use top_bus::{AsyncIn, CycleKind, CycleReq, CycleStatus, Received, Size, Transaction};
 use top_cdi::{
-    board::{self, InterruptInput},
+    board::{self, In4Owner, InterruptInput},
     dvc,
     firmware::SYSTEM_ROM_BYTES,
     slave::{self, Action, Player, Slave},
@@ -242,6 +242,9 @@ pub(crate) struct Wires {
     pub(crate) dma_yields: bool,
     #[id(10)]
     pub(crate) at: Positions,
+    /// The two requests alone do not say who asserted IN4 first.
+    #[id(11)]
+    pub(crate) in4: In4Owner,
 }
 
 impl Wires {
@@ -257,6 +260,7 @@ impl Wires {
             dma_cycle: None,
             dma_yields: false,
             at: Positions::POWER_ON,
+            in4: In4Owner::None,
         }
     }
 }
@@ -739,6 +743,7 @@ impl Board {
     /// tie revision 1. No event may lie before it. `sector` is what
     /// [`Self::read_disc`] gave, if this is the end of a sector period.
     pub(crate) fn run_devices(&mut self, at: u64, sector: Option<&Loaded>, sink: &mut impl Sink) {
+        let field = self.wires.at.field;
         if self.next_line() == at {
             self.sync_video(at, sink);
         }
@@ -760,6 +765,11 @@ impl Board {
         if (self.wires.at.poll + 1) * POLL_PERIOD == at {
             self.wires.at.poll += 1;
             self.poll_pointers(at);
+        }
+        if self.wires.at.field != field {
+            if let Some(cartridge) = &mut self.cartridge {
+                cartridge.state.vertical_blank();
+            }
         }
         if (self.wires.at.second + 1) * SECOND == at {
             self.wires.at.second += 1;
@@ -928,7 +938,9 @@ impl Board {
     pub(crate) fn settle(&mut self, at: u64) {
         self.drive(board::VIDEO_INTERRUPT, self.video.interrupt());
         self.drive(board::SLAVE_INTERRUPT, self.slave.messages.interrupt());
-        self.drive(board::CDIC_INTERRUPT, self.cdic.interrupt());
+        let cartridge = self.cartridge_state().interrupt();
+        let active = self.wires.in4.update(self.cdic.interrupt(), cartridge);
+        self.drive(board::CDIC_INTERRUPT, active);
         let level = self.requested_level();
         let ipl = &mut self.wires.ipl;
         if level != ipl.level {
@@ -948,7 +960,11 @@ impl Board {
                 self.chip.acknowledge(source);
                 ON_CHIP_VECTOR + u32::from(level)
             }
-            Some(Origin::Pin(Pin::In4)) => u32::from(self.cdic.vector()),
+            Some(Origin::Pin(Pin::In4)) => match self.wires.in4 {
+                In4Owner::Cdic => u32::from(self.cdic.vector()),
+                In4Owner::Cartridge => u32::from(self.cartridge_state().vector()),
+                In4Owner::None => return (0, CycleStatus::BusError),
+            },
             Some(Origin::Pin(_)) => AUTOVECTOR + u32::from(level),
             // The request has gone: the processor takes the spurious vector.
             None => return (0, CycleStatus::BusError),
@@ -1145,10 +1161,9 @@ impl Board {
             board::Device::Cartridge(dvc_target) if target == Target::CartridgeRegisters => {
                 let value = self
                     .cartridge
-                    .as_ref()
-                    .map_or(u16::from_be_bytes([UNDRIVEN; 2]), |_| {
-                        Cartridge::read_register(dvc_target)
-                    });
+                    .as_mut()
+                    .and_then(|dvc| dvc.state.read_register(dvc_target))
+                    .unwrap_or(u16::from_be_bytes([UNDRIVEN; 2]));
                 lane(value)
             }
             board::Device::VideoRegisters { channel, .. } if target == Target::Video => {

@@ -470,10 +470,61 @@ fn dvc_state_tracks_pixel_clock_and_decoder_dram_gate() {
 }
 
 #[test]
+fn dvc_video_latches_masked_retraces_until_a_status_read() {
+    // Single source, dvc quirk 6. The vector field spans both lanes.
+    let video = |offset| DvcTarget::VideoRegister { offset };
+    let mut state = DvcState::RESET;
+    for offset in [0x60, 0x62, 0xdc] {
+        assert_eq!(state.read_register(video(offset)), Some(0));
+    }
+    state.vertical_blank();
+    assert!(!state.interrupt());
+    assert!(state.is_valid());
+    state.write_register(video(0x61), 0x00ff, 0x00ff);
+    assert!(!state.interrupt());
+    state.write_register(video(0x60), 0x0800, 0xff00);
+    assert!(state.interrupt());
+    assert_eq!(state.read_register(video(0x60)), Some(0x08ff));
+    state.write_register(video(0xdc), 0xfa00, 0xff00);
+    state.write_register(video(0xdd), 0x00d4, 0x00ff);
+    assert_eq!(state.read_register(video(0xdc)), Some(0xfad4));
+    assert_eq!(state.vector(), 0x5a);
+    state.write_register(video(0x60), 0, 0xff00);
+    assert!(!state.interrupt());
+    state.write_register(video(0x62), 0xffff, 0xffff);
+    assert_eq!(state.read_register(video(0x62)), Some(0x0800));
+    state.write_register(video(0x60), 0xffff, 0xffff);
+    assert!(!state.interrupt());
+    state.vertical_blank();
+    state.vertical_blank();
+    assert!(state.interrupt());
+    assert_eq!(state.read_register(video(0x63)), Some(0x0800));
+    assert_eq!(state.read_register(video(0x62)), Some(0));
+    assert!(!state.interrupt());
+    state.reset();
+    assert_eq!(state, DvcState::RESET);
+
+    let mut absent = DvcState::ABSENT;
+    absent.vertical_blank();
+    absent.write_register(video(0x60), 0xffff, 0xffff);
+    assert_eq!(absent.read_register(video(0x60)), None);
+    assert_eq!(absent, DvcState::ABSENT);
+    absent.video_status = 0x0800;
+    assert!(!absent.is_valid());
+    state.video_status = 1;
+    assert!(!state.is_valid());
+}
+
+#[test]
 fn in4_owner_latch_keeps_first_requester_until_it_drops() {
     let mut owner = In4Owner::None;
     assert!(!owner.update(false, false));
     assert_eq!(owner, In4Owner::None);
+
+    // Same-tick tie from idle is a board choice (U-4605).
+    assert!(owner.update(true, true));
+    assert_eq!(owner, In4Owner::Cdic);
+    assert!(!owner.update(false, false));
 
     // Cartridge asks first, then CDIC asks: cartridge keeps IN4.
     assert!(owner.update(false, true));

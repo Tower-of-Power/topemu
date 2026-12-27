@@ -114,7 +114,7 @@ impl Asm {
     }
 
     /// Address of the next instruction.
-    fn here(&self) -> u32 {
+    pub(crate) fn here(&self) -> u32 {
         ROM + u32::try_from(START + 2 * self.0.len()).unwrap()
     }
 
@@ -202,7 +202,7 @@ pub(crate) const fn write_byte(addr: u32, data: u32) -> CycleReq {
     op(CycleKind::Write, addr, Size::Byte, data)
 }
 
-const fn iack(level: u32) -> CycleReq {
+pub(crate) const fn iack(level: u32) -> CycleReq {
     op(CycleKind::Iack, 0xff_fff1 | (level << 1), Size::Byte, 0)
 }
 
