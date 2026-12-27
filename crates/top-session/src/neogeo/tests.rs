@@ -1150,19 +1150,44 @@ fn a_clock_event_is_admitted_recorded_and_replayed() {
     }
 }
 
-#[test]
-fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
-    let pal_sys = System::neogeo_boot_with_tv(
-        Board::Aes,
-        TvStandard::Pal,
+fn synthetic_aes_pal_system() -> System<NeoGeo> {
+    System::neogeo_boot_variant(
+        top_core::neogeo::BoardVariant::AesPal,
         synthetic_firmware_exec(Board::Aes),
         Some(synthetic_cartridge()),
         &CabinetBoot::default(),
         &CardBoot::default(),
         NonZeroU64::MIN,
     )
-    .unwrap();
-    let mut pal = NeoGeoSession::from_neogeo_system(pal_sys);
+    .unwrap()
+}
+
+#[test]
+fn pal_rewind_captures_each_field_once_and_restores_adjacent_cuts() {
+    let mut pal = NeoGeoSession::from_neogeo_system(synthetic_aes_pal_system());
+    assert!(pal.configure_rewind(pal.positional_len() * 8, 8));
+    let mut hashes = Vec::new();
+    for field in 1..=3 {
+        assert_eq!(run_one_field(&mut pal).0, RunOutcome::FrameDone);
+        assert_eq!(pal.cut().edge, field * 7_667_712_000);
+        hashes.push(pal.state_hash().unwrap());
+        assert!(pal.capture_rewind().unwrap().is_some());
+        assert!(pal.capture_rewind().unwrap().is_none());
+    }
+    assert_eq!(pal.rewind_available(), 2);
+    for index in [1, 0] {
+        pal.rewind(1).unwrap();
+        assert_eq!(pal.rewind_available(), index);
+        assert_eq!(pal.state_hash().unwrap(), hashes[index]);
+        assert_eq!(pal.retained_picture().unwrap().height, 256);
+    }
+    assert_eq!(run_one_field(&mut pal).0, RunOutcome::FrameDone);
+    assert_eq!(pal.state_hash().unwrap(), hashes[1]);
+}
+
+#[test]
+fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
+    let mut pal = NeoGeoSession::from_neogeo_system(synthetic_aes_pal_system());
     assert_eq!(pal.tv_standard(), TvStandard::Pal);
     assert_eq!(pal.field_ticks(), 7_667_712_000);
     assert_eq!(pal.field_rate(), (8_055_943, 159_744));
@@ -1172,6 +1197,11 @@ fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
     assert_eq!(av.fps, ratio(8_055_943, 159_744));
     assert_eq!(av.sample_rate, ratio(48_000, 1));
     assert_eq!(pal.grid().output_pair(), 8_055_943);
+    assert!(
+        pal.integrity()
+            .options
+            .contains(&(NEOGEO_BOARD_KEY.into(), "aes-pal".into()))
+    );
 
     assert_eq!(run_one_field(&mut pal).0, RunOutcome::FrameDone);
     assert_eq!(pal.cut().edge, 7_667_712_000);
@@ -1179,6 +1209,14 @@ fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
     assert_eq!((frame.width, frame.height), (320, 256));
     assert_eq!(frame.pixels.len(), 320 * 256 * 4);
     assert_eq!(frame.field.unwrap().standard, VideoStandard::Pal);
+    let saved = pal.save_named_slot("PAL").unwrap();
+    assert_eq!(run_one_field(&mut pal).0, RunOutcome::FrameDone);
+    let expected = pal.state_hash().unwrap();
+    pal.load_named_slot(&saved).unwrap();
+    assert_eq!(pal.cut().edge, 7_667_712_000);
+    assert_eq!(pal.retained_picture().unwrap().height, 256);
+    assert_eq!(run_one_field(&mut pal).0, RunOutcome::FrameDone);
+    assert_eq!(pal.state_hash().unwrap(), expected);
 
     // NTSC AES session stays unchanged at 320x224 and 8_055_943 / 135_168 Hz.
     let ntsc_sys = System::neogeo_boot(
@@ -1189,11 +1227,99 @@ fn pal_aes_session_reports_320x256_pal_and_exact_rational_rate() {
     )
     .unwrap();
     let ntsc = NeoGeoSession::from_neogeo_system(ntsc_sys);
+    assert_eq!(
+        ntsc.replay_identity().firmware_class,
+        NeoGeoFirmwareClass::Stock
+    );
     let ntsc_av = ntsc.av_info();
     assert_eq!((ntsc_av.width, ntsc_av.height), (320, 224));
     assert_eq!(ntsc_av.fps, ratio(8_055_943, 135_168));
     assert_eq!(ntsc_av.sample_rate, ratio(48_000, 1));
     assert_eq!(ntsc.grid().output_pair(), pal.grid().output_pair());
+}
+
+#[test]
+fn unqualified_aes_pal_refuses_all_claims_and_preserves_specific_bios_reasons() {
+    use NeoGeoFirmwareClass::{DiagnosticOverride, Stock, Universe, Unqualified};
+
+    for (bios, class, reason) in [
+        (Stock, Unqualified, UNQUALIFIED_CLAIM_REFUSAL),
+        (Universe, Universe, UNIVERSE_CLAIM_REFUSAL),
+        (
+            DiagnosticOverride,
+            DiagnosticOverride,
+            DIAGNOSTIC_CLAIM_REFUSAL,
+        ),
+    ] {
+        let mut session = NeoGeoSession::from_neogeo_system_with_saves(
+            synthetic_aes_pal_system(),
+            None,
+            None,
+            None,
+            ResolvedNeoGeoSettings::new(Board::Aes, bios),
+        );
+        assert_eq!(session.resolved_settings().firmware_class, class);
+        assert_eq!(session.replay_identity().firmware_class, class);
+        assert!(
+            session
+                .integrity()
+                .options
+                .contains(&("neogeo_firmware_class".into(), class.as_str().into()))
+        );
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            assert_eq!(
+                session.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityOption(reason))
+            );
+            assert_eq!(session.active_integrity_claim(), None);
+        }
+    }
+}
+
+#[test]
+fn cartridge_debugger_uses_the_running_oscillator_and_visible_lines() {
+    use crate::debug::neo::NeoBoard;
+    use top_core::neogeo::BoardVariant;
+
+    for (variant, lines, cut, visible) in [
+        (BoardVariant::AesPal, 312, 0, 56..312),
+        (BoardVariant::Aes, 264, 248, 24..248),
+        (BoardVariant::Mv1, 264, 248, 24..248),
+    ] {
+        let board = variant.board();
+        let system = System::neogeo_boot_variant(
+            variant,
+            synthetic_firmware_exec(board),
+            Some(synthetic_cartridge()),
+            &CabinetBoot::for_variant(variant),
+            &CardBoot::default(),
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let mut session = NeoGeoSession::from_neogeo_system(system);
+        session.set_neo_events(true).unwrap();
+        let grid = session.neo_events_view().unwrap().profile.unwrap().grid;
+        assert_eq!(
+            (grid.lines(), grid.cut_line(), grid.dots()),
+            (lines, cut, 384)
+        );
+        assert_eq!(grid.field_ticks(), session.field_ticks());
+        assert_eq!(grid.beam(session.field_ticks()).line, cut);
+        assert_eq!(session.system.bus_time()(1), board_time(board, 1));
+        assert_eq!(
+            session.system.bus_profile().watchdog_period_ticks,
+            board.grid().watchdog()
+        );
+        assert_eq!(session.system.sprite_lines().unwrap().len(), visible.len());
+        assert_eq!(
+            session.system.fault_profile().picture,
+            Some((grid, visible))
+        );
+    }
 }
 
 struct CollectAudio(Vec<[i16; 2]>);

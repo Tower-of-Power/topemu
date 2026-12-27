@@ -210,36 +210,42 @@ impl NeoBoard for System<Ngcd> {
         STORAGE[6].0,
     ];
     /// A DMA that parks the 68000 and a sound-bus request that holds the Z80.
-    const BUS: NeoBusProfile = NeoBusProfile {
-        board: "Neo Geo CD",
-        watchdog_period_ticks: Ngcd::watchdog_ticks(),
-        dma_hold: true,
-        sound_bus_request: true,
-    };
+    fn bus_profile(&self) -> NeoBusProfile {
+        NeoBusProfile {
+            board: "Neo Geo CD",
+            watchdog_period_ticks: Ngcd::watchdog_ticks(),
+            dma_hold: true,
+            sound_bus_request: true,
+        }
+    }
 
     /// Program RAM, system ROM and Z80 RAM: the NGCD has no cartridge ROM, and its
     /// program and sound code live in the first and the last.
     const CDL_SPACES: &'static [AddressSpace] = &[STORAGE[0].0, STORAGE[1].0, STORAGE[6].0];
     /// The LSPC's word ports at `$3C0000`, and the 68000's clock on the NGCD grid.
-    const FAULTS: NeoFaultProfile = NeoFaultProfile {
-        cpu_cycle_ticks: Ngcd::main_cycle_ticks(),
-        lspc_ports: Some(0x3c_0000),
-        grid: Some(ngcd_beam_grid()),
-    };
+    fn fault_profile(&self) -> NeoFaultProfile {
+        NeoFaultProfile {
+            cpu_cycle_ticks: Ngcd::main_cycle_ticks(),
+            lspc_ports: Some(0x3c_0000),
+            picture: Some((ngcd_beam_grid(), 24..248)),
+        }
+    }
 
     /// The LSPC's own raster grid, and the CD's sectors and DMA.
-    const EVENTS: Option<NeoEventsProfile> = Some(NeoEventsProfile {
-        board: "Neo Geo CD",
-        grid: ngcd_beam_grid(),
-        cd: true,
-    });
+    fn events_profile(&self) -> Option<NeoEventsProfile> {
+        Some(NeoEventsProfile {
+            board: "Neo Geo CD",
+            grid: ngcd_beam_grid(),
+            cd: true,
+        })
+    }
 
     /// The windows that decode storage (`board.rs` §1). Ports, the unused
     /// `$200000` window and the register slots at `$F00000` stay out.
     const MAIN_MAP: &'static [NeoMapRegion] = &MAIN_MAP;
 
-    fn bus_time(edge: u64) -> Time {
-        Time::ngcd(edge)
+    fn bus_time(&self) -> fn(u64) -> Time {
+        Time::ngcd
     }
 
     fn cdl_target(&self, cpu: NeoCpu, address: u32) -> Option<(AddressSpace, u64)> {
@@ -490,7 +496,7 @@ impl Probe for NgcdSession {
     fn set_neo_bus(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         let cut = self.cut();
-        self.debug.set_bus_tracking::<System<Ngcd>>(enabled, cut);
+        self.debug.set_bus_tracking(&self.system, enabled, cut);
         Ok(())
     }
     fn neo_bus_view(&self) -> Result<NeoBusView, DebugError> {
@@ -508,8 +514,8 @@ impl Probe for NgcdSession {
     }
     fn set_neo_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
-        self.debug.analysis.set_faults::<System<Ngcd>>(enabled);
-        self.debug.analysis_changed::<System<Ngcd>>();
+        self.debug.analysis.set_faults(&self.system, enabled);
+        self.debug.analysis_changed(&self.system);
         Ok(())
     }
     fn neo_faults_view(&self) -> Result<NeoFaultsView, DebugError> {
@@ -531,7 +537,7 @@ impl Probe for NgcdSession {
     fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.set_trace(config)?;
-        self.debug.analysis_changed::<System<Ngcd>>();
+        self.debug.analysis_changed(&self.system);
         Ok(())
     }
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {
@@ -550,7 +556,7 @@ impl Probe for NgcdSession {
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.set_cdl(&self.system, config)?;
-        self.debug.analysis_changed::<System<Ngcd>>();
+        self.debug.analysis_changed(&self.system);
         Ok(())
     }
     fn cdl_read(
@@ -582,7 +588,7 @@ impl Probe for NgcdSession {
     fn set_md_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.set_profiler::<System<Ngcd>>(enabled);
-        self.debug.analysis_changed::<System<Ngcd>>();
+        self.debug.analysis_changed(&self.system);
         Ok(())
     }
     fn md_profiler_view(&self) -> Result<MdProfilerView, DebugError> {
@@ -592,19 +598,19 @@ impl Probe for NgcdSession {
     fn clear_md_profiler(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.clear_profiler::<System<Ngcd>>()?;
-        self.debug.analysis_changed::<System<Ngcd>>();
+        self.debug.analysis_changed(&self.system);
         Ok(())
     }
 
     fn neo_events_tracking(&self) -> Option<bool> {
         self.admit_debug().ok()?;
-        <System<Ngcd> as NeoBoard>::EVENTS?;
+        self.system.events_profile()?;
         Some(self.debug.events_tracking())
     }
     fn set_neo_events(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         let cut = self.cut();
-        self.debug.set_events_tracking::<System<Ngcd>>(enabled, cut)
+        self.debug.set_events_tracking(&self.system, enabled, cut)
     }
     fn neo_events_view(&self) -> Result<NeoEventsView, DebugError> {
         self.admit_debug()?;

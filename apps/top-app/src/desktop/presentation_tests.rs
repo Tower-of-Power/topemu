@@ -94,6 +94,27 @@ fn screenshot_action_saves_the_native_md_pixels() {
 }
 
 #[test]
+fn enabling_the_neo_geo_crop_leaves_the_running_mega_drive_picture_alone() {
+    let scratch = Scratch::new("desktop-neogeo-crop");
+    let rom = write(&scratch.0, "test.bin", &counter(b'P'));
+    let mut app = desktop(&scratch.0.join("config"));
+    app.open(&rom).unwrap();
+    app.apply(SettingsChange {
+        game: None,
+        key: top_session::NEOGEO_CROP_304_KEY.into(),
+        value: Some("on".into()),
+        apply: ApplySetting::Stored,
+    })
+    .unwrap();
+    // The presenter draws before the next layout pass can reapply the settings.
+    assert!(!app.presenter.neogeo_crop_304);
+    // A previous game's crop must also be cleared before the next game draws.
+    app.presenter.neogeo_crop_304 = true;
+    app.close().unwrap();
+    assert!(!app.presenter.neogeo_crop_304);
+}
+
+#[test]
 fn opening_a_game_restores_its_saved_shader_and_accepts_changes() {
     let scratch = Scratch::new("desktop-saved-shader");
     let cart = counter(b'S');

@@ -413,7 +413,7 @@ pub fn neogeo_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         opt(
             NEOGEO_CROP_304_KEY,
             "304 px crop",
-            "Crop 8 pixels from each side for the 304×224 arcade viewport. Presentation only (ADR-0005); core raster and timing stay unchanged.",
+            "Crop 8 pixels from each side while keeping all 224 NTSC or 256 PAL lines. Core raster and timing stay unchanged.",
             "video",
             on_off(),
             "off",
@@ -807,13 +807,21 @@ impl NeoGeoSession {
         saves: Option<NeoGeoSaves>,
         bios_change: Option<BiosChangeNotice>,
         rtc_seed: Option<RtcSeed>,
-        settings: ResolvedNeoGeoSettings,
+        mut settings: ResolvedNeoGeoSettings,
     ) -> Self {
         let board = system.neogeo_board();
+        let pal = system.neogeo_tv_standard() == TvStandard::Pal;
+        // ADR-0021 qualifies the board and BIOS together. Until the AES-PAL
+        // row is qualified (#975), record the same refusal class for replay
+        // and claim admission. Keep Universe and diagnostic reasons distinct.
+        if pal && settings.firmware_class == NeoGeoFirmwareClass::Stock {
+            settings.firmware_class = NeoGeoFirmwareClass::Unqualified;
+        }
         let (machine, behaviour_epoch, schema) = system.neogeo_state_identity();
         let (option_categories, option_defs) = settings.option_schema();
         let board_label = match board {
             Board::Mvs => "Neo Geo MVS",
+            Board::Aes if pal => "Neo Geo AES-PAL",
             Board::Aes => "Neo Geo AES",
         };
         let identity = NeoGeoReplayIdentity {
@@ -834,14 +842,7 @@ impl NeoGeoSession {
             debug: NeoDebugger::default(),
             prediction: None,
             run_ahead: None,
-            picture: Picture::new(
-                WIDTH,
-                if system.neogeo_tv_standard() == TvStandard::Pal {
-                    PAL_HEIGHT
-                } else {
-                    HEIGHT
-                },
-            ),
+            picture: Picture::new(WIDTH, if pal { PAL_HEIGHT } else { HEIGHT }),
             pcm: Pcm {
                 first: 0,
                 frames: Vec::with_capacity(crate::system::PCM),
@@ -917,6 +918,8 @@ impl NeoGeoSession {
         self.system.neogeo_controller()
     }
 
+    /// Board oscillator and device clocks. Use [`Self::field_ticks`] and
+    /// [`Self::field_rate`] for the active video standard.
     #[must_use]
     pub fn grid(&self) -> NeoGeoTimebase {
         self.system.neogeo_grid()
@@ -1828,6 +1831,7 @@ impl CoreSession for NeoGeoSession {
                 "neogeo_board".into(),
                 match self.board() {
                     Board::Mvs => "mvs",
+                    Board::Aes if self.tv_standard() == TvStandard::Pal => "aes-pal",
                     Board::Aes => "aes",
                 }
                 .into(),

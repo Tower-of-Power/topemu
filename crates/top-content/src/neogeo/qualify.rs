@@ -731,7 +731,7 @@ pub fn detect_crosshatch_surface(surface: Surface<'_>) -> CrosshatchMetrics {
     detect_crosshatch(surface.pixels())
 }
 
-/// Summary statistics of one rendered 320x224 digital frame.
+/// Summary statistics of one complete digital frame, including PAL border lines.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FrameStats {
     pub active_pixels: usize,
@@ -1031,7 +1031,7 @@ fn run_aes_empty(
     let fw = core_firmware(board, resolved)?;
     let mut sys = boot_machine(board, variant, fw, None, None)
         .map_err(|e| format!("AES empty boot failed: {e}"))?;
-    let field_ticks = board.grid().field();
+    let field_ticks = sys.neogeo_field_ticks();
     let mut slot = sys.slot();
     let mut audio = AudioCapture::default();
     let mut last_digest = None;
@@ -1113,7 +1113,7 @@ fn run_mvs_empty_crosshatch(
     let fw = core_firmware(board, resolved)?;
     let mut sys = boot_machine(board, variant, fw, None, None)
         .map_err(|e| format!("MVS empty boot failed: {e}"))?;
-    let field_ticks = board.grid().field();
+    let field_ticks = sys.neogeo_field_ticks();
     let mut slot = sys.slot();
     let mut audio = AudioCapture::default();
     let mut crosshatch_streak = 0u64;
@@ -1228,7 +1228,7 @@ fn run_mvs_service_menu(
     let fw = core_firmware(board, resolved)?;
     let mut sys = boot_machine(board, variant, fw, None, Some(SETTINGS_MODE_DIPS))
         .map_err(|e| format!("MVS service menu boot failed: {e}"))?;
-    let field_ticks = board.grid().field();
+    let field_ticks = sys.neogeo_field_ticks();
     let mut slot = sys.slot();
     let mut audio = AudioCapture::default();
 
@@ -1412,7 +1412,7 @@ fn run_cart_boot(
     let fw = core_firmware(board, resolved)?;
     let mut sys = boot_machine(board, variant, fw, Some(cartridge), None)
         .map_err(|e| format!("{} boot failed: {e}", gate.key()))?;
-    let field_ticks = board.grid().field();
+    let field_ticks = sys.neogeo_field_ticks();
     let mut slot = sys.slot();
     let mut exec = Inspect::trace(BootObserver::new(field_ticks), TableKind::Fast);
     let mut audio = AudioCapture::default();

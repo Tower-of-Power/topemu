@@ -182,7 +182,8 @@ pub trait NeoGeoExt: Sized {
     #[must_use]
     fn neogeo_state_identity(&self) -> ([u8; 16], u32, u64);
 
-    /// The `[time, grid]` the machine runs on.
+    /// The board's oscillator grid. Use [`Self::neogeo_field_ticks`] for the
+    /// field duration, which also depends on the video strap.
     #[must_use]
     fn neogeo_grid(&self) -> NeoGeoTimebase;
 
@@ -310,7 +311,7 @@ pub trait NeoGeoExt: Sized {
     /// cut, an invalid value and a full queue.
     fn submit_neogeo(&mut self, at: Time, input: Input) -> Result<(), SubmitError>;
 
-    /// Digital pixels retained at the current cut, in the 320 by 224 aperture.
+    /// Digital pixels at the current cut, 320 by 224 (NTSC) or 320 by 256 (PAL).
     #[must_use]
     fn neogeo_video(&self) -> Surface<'_>;
 
@@ -401,7 +402,7 @@ pub trait NeoGeoDebugExt: Sized {
 
     /// Eligible sprite count per displayed line, on the sprite list at the cut.
     #[must_use]
-    fn neogeo_debug_sprite_lines(&self) -> [u16; top_lspc::HEIGHT];
+    fn neogeo_debug_sprite_lines(&self) -> Vec<u16>;
 
     /// The work RAM offset behind a 68000 address, when it decodes to work RAM.
     #[must_use]

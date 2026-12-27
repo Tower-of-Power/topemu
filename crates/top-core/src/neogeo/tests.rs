@@ -3482,18 +3482,14 @@ fn variant_lockouts_sense_bits_and_identity_are_distinct() {
 
 #[test]
 fn unavailable_variants_fail_boot_with_clear_message_and_fit_mismatch_is_rejected() {
-    for (variant, expected_tag) in [
-        (BoardVariant::AesPal, "#975"),
-        (BoardVariant::Mv1T, "U-2440"),
-        (BoardVariant::Mv1Ach, "U-2440"),
-    ] {
+    for variant in [BoardVariant::Mv1T, BoardVariant::Mv1Ach] {
         let err = boot_variant_program(variant, &CardBoot::default(), &[])
             .err()
             .expect("unavailable variant must fail boot");
         assert_eq!(err, BootError::VariantUnavailable(variant));
         let msg = std::format!("{err}");
         assert!(msg.contains(variant.name()), "{msg}");
-        assert!(msg.contains(expected_tag), "{msg}");
+        assert!(msg.contains("U-2440"), "{msg}");
     }
 
     // Supplying Fit::MVS_EDGE (CabinetBoot::default) for MV-1A (Fit::JAMMA_NO_LOCKOUT) fails.
@@ -4223,8 +4219,17 @@ fn raster_counter_cartridge() -> Cartridge {
 
 #[test]
 fn pal_and_ntsc_synthetic_program_reads_raster_counter_and_counts_lines() {
-    for (tv, expected_min, expected_lines, expected_pal_bit, expected_height, expected_rate) in [
+    for (
+        variant,
+        tv,
+        expected_min,
+        expected_lines,
+        expected_pal_bit,
+        expected_height,
+        expected_rate,
+    ) in [
         (
+            BoardVariant::Aes,
             TvStandard::Ntsc,
             0x0f8_u16,
             264_u16,
@@ -4233,6 +4238,7 @@ fn pal_and_ntsc_synthetic_program_reads_raster_counter_and_counts_lines() {
             (8_055_943, 135_168),
         ),
         (
+            BoardVariant::AesPal,
             TvStandard::Pal,
             0x0c8_u16,
             312_u16,
@@ -4241,9 +4247,8 @@ fn pal_and_ntsc_synthetic_program_reads_raster_counter_and_counts_lines() {
             (8_055_943, 159_744),
         ),
     ] {
-        let mut sys = System::neogeo_boot_with_tv(
-            Board::Aes,
-            tv,
+        let mut sys = System::neogeo_boot_variant(
+            variant,
             firmware(Board::Aes),
             Some(raster_counter_cartridge()),
             &CabinetBoot::default(),
@@ -4251,12 +4256,14 @@ fn pal_and_ntsc_synthetic_program_reads_raster_counter_and_counts_lines() {
             NonZeroU64::MIN,
         )
         .unwrap();
+        assert_eq!(sys.neogeo_variant(), Some(variant));
         assert_eq!(sys.neogeo_tv_standard(), tv);
         assert_eq!(sys.neogeo_field_rate(), expected_rate);
         assert_eq!(sys.neogeo_video().height(), expected_height);
 
         // Run three fields so polling always catches V=$0100 and completes a full wrap.
         let field = sys.neogeo_field_ticks();
+        assert_eq!(field, u64::from(expected_lines) * 384 * 4 * 16_000);
         run(&mut sys, 3 * field);
         assert_eq!(work_word(&sys, 0x08), 1, "{tv:?} loop finished");
         assert_eq!(work_word(&sys, 0x00), expected_min, "{tv:?} min V");
@@ -4307,6 +4314,63 @@ fn pal_and_ntsc_synthetic_program_reads_raster_counter_and_counts_lines() {
 }
 
 #[test]
+fn aes_variants_latch_vblank_and_reload_the_timer_at_the_field_cut() {
+    // Keep interrupts masked. Wait for active display (V = $120) so that
+    // setting MODE bit 6 cannot trigger an immediate VBlank reload.
+    let program = [
+        0x46fc, 0x2700, // MOVE #$2700,SR
+        0x3039, 0x003c, 0x0006, // MOVE.W $3C0006.l,D0
+        0x0240, 0xff80, // ANDI.W #$FF80,D0
+        0x0c40, 0x9000, // CMPI.W #($120 << 7),D0
+        0x66f0, // BNE.S to the mode read
+        0x33fc, 1, 0x003c, 0x000e, // Enable TIMERSTOP
+        0x33fc, 0, 0x003c, 0x0008, // Timer high
+        0x33fc, 3072, 0x003c, 0x000a, // Eight lines of dots
+        0x33fc, 0x50, 0x003c, 0x0006, // Reload on blank, raster IRQ enabled
+        0x33fc, 7, 0x003c, 0x000c, // Acknowledge all requests
+    ];
+    let master = 16_000_u64;
+    let dot = 4 * master;
+    let line = 384 * dot;
+    for (variant, lines, blank_line, pause) in [
+        (BoardVariant::Aes, 264, 1, 0),
+        (BoardVariant::AesPal, 312, 0, 48),
+    ] {
+        let mut sys = boot_variant_program(variant, &CardBoot::default(), &program).unwrap();
+        let field = lines * line;
+        let blank = field + blank_line * line + 58 * master;
+        let reload = field + 1_146 * master;
+        // The dot counter starts on the dot containing label 1146.
+        let expiry = field + (8 + pause) * line + 286 * dot;
+        run(&mut sys, field);
+        assert!(sys.machine().memory.video.timer_stop());
+        assert_eq!(sys.machine().controls.regs.irq.flops(), 0);
+        for edge in [blank.min(reload), blank.max(reload)] {
+            run(&mut sys, edge);
+            if edge == blank {
+                assert_eq!(sys.machine().controls.regs.irq.flops(), 0);
+            } else {
+                assert_ne!(sys.machine().memory.video.timer_deadline(), expiry);
+            }
+            run(&mut sys, edge + 1);
+            if edge == blank {
+                assert_eq!(sys.machine().controls.regs.irq.flops(), irq::VBLANK);
+            } else {
+                assert_eq!(sys.machine().memory.video.timer_deadline(), expiry);
+            }
+        }
+        run(&mut sys, expiry);
+        assert_eq!(sys.machine().controls.regs.irq.level(), 1);
+        run(&mut sys, expiry + 1);
+        assert_eq!(
+            sys.machine().controls.regs.irq.flops(),
+            irq::VBLANK | irq::RASTER
+        );
+        assert_eq!(sys.machine().controls.regs.irq.level(), 2);
+    }
+}
+
+#[test]
 fn pal_timer_stop_register_survives_file_round_trip() {
     let mut p = vec![0; 0x10_0000];
     // Write $3C000E = 1 (enable PAL timer stop), then spin.
@@ -4324,20 +4388,21 @@ fn pal_timer_stop_register_survives_file_round_trip() {
         m1: z80_program().into_boxed_slice(),
         ..Cartridge::default()
     };
-    let boot = || {
-        System::neogeo_boot_with_tv(
-            Board::Aes,
-            TvStandard::Pal,
+    let boot = |variant| {
+        System::neogeo_boot_slots(
+            variant,
             firmware(Board::Aes),
-            Some(cart.clone()),
+            &[Some(cart.clone())],
             &CabinetBoot::default(),
             &CardBoot::default(),
+            &[],
             NonZeroU64::MIN,
         )
         .unwrap()
     };
-    let mut sys = boot();
+    let mut sys = boot(BoardVariant::AesPal);
     let field = sys.neogeo_field_ticks();
+    assert_eq!(field, 7_667_712_000);
     run(&mut sys, field);
     assert!(tamper(&mut sys, |m| m.memory.video.timer_stop()));
 
@@ -4346,7 +4411,7 @@ fn pal_timer_stop_register_survives_file_round_trip() {
     let mut file = vec![0; size];
     let len = sys.save_neogeo_file(&mut file, &mut scratch).unwrap();
 
-    let mut restored = boot();
+    let mut restored = boot(BoardVariant::AesPal);
     assert!(!tamper(&mut restored, |m| m.memory.video.timer_stop()));
     restored
         .load_neogeo_file(
@@ -4357,4 +4422,19 @@ fn pal_timer_stop_register_survives_file_round_trip() {
         .unwrap();
     assert!(tamper(&mut restored, |m| m.memory.video.timer_stop()));
     assert_eq!(hash(&mut restored), hash(&mut sys));
+    run(&mut sys, 2 * field);
+    run(&mut restored, 2 * field);
+    assert_eq!(hash(&mut restored), hash(&mut sys));
+
+    let mut ntsc = boot(BoardVariant::Aes);
+    let before = hash(&mut ntsc);
+    assert!(
+        ntsc.load_neogeo_file(
+            &file[..len],
+            &mut scratch,
+            &mut top_state::file::Directory::new(64),
+        )
+        .is_err()
+    );
+    assert_eq!(hash(&mut ntsc), before);
 }

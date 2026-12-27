@@ -92,8 +92,9 @@ const SPACES: [(AddressSpace, &str); 13] = [
 
 const CPUS: [DebugCpu; 2] = neo::cpus::<System<NeoGeo>>();
 
-const fn neogeo_beam_grid(board: Board) -> NeoBeamGrid {
-    let (dot_ticks, dots, lines, cut_line) = NeoGeo::beam_grid(board);
+fn neogeo_beam_grid(system: &System<NeoGeo>) -> NeoBeamGrid {
+    let (dot_ticks, dots, lines, cut_line) =
+        NeoGeo::beam_grid_for(system.neogeo_board(), system.neogeo_tv_standard());
     NeoBeamGrid::new(dot_ticks, dots, lines, cut_line)
 }
 
@@ -212,30 +213,44 @@ impl NeoBoard for System<NeoGeo> {
     const RAM_START: [u32; 2] = [0x10_0000, 0xf800];
     /// Work RAM and Z80 RAM.
     const FREEZABLE: &'static [AddressSpace] = &[STORAGE[0].0, STORAGE[1].0];
-    const BUS: NeoBusProfile = NeoBusProfile {
-        board: "Neo Geo",
-        watchdog_period_ticks: top_core::neogeo::NeoGeoTimebase::MVS.watchdog(),
-        dma_hold: false,
-        sound_bus_request: false,
-    };
-    const EVENTS: Option<NeoEventsProfile> = Some(NeoEventsProfile {
-        board: "Neo Geo",
-        grid: neogeo_beam_grid(Board::Mvs),
-        cd: false,
-    });
     const MAIN_MAP: &'static [NeoMapRegion] = &MAIN_MAP;
     /// Program ROM, BIOS ROM and Z80 RAM.
     const CDL_SPACES: &'static [AddressSpace] = &[STORAGE[3].0, STORAGE[4].0, STORAGE[1].0];
     const BANKED: bool = true;
-    const FAULTS: NeoFaultProfile = NeoFaultProfile {
-        #[allow(clippy::cast_lossless)]
-        cpu_cycle_ticks: top_core::neogeo::NeoGeoTimebase::MVS.m68000().get() as u64,
-        lspc_ports: Some(0x3c_0000),
-        grid: Some(neogeo_beam_grid(Board::Mvs)),
-    };
 
-    fn bus_time(edge: u64) -> Time {
-        Time::ng_mvs(edge)
+    fn bus_profile(&self) -> NeoBusProfile {
+        NeoBusProfile {
+            board: "Neo Geo",
+            watchdog_period_ticks: self.neogeo_grid().watchdog(),
+            dma_hold: false,
+            sound_bus_request: false,
+        }
+    }
+
+    fn events_profile(&self) -> Option<NeoEventsProfile> {
+        Some(NeoEventsProfile {
+            board: "Neo Geo",
+            grid: neogeo_beam_grid(self),
+            cd: false,
+        })
+    }
+
+    fn fault_profile(&self) -> NeoFaultProfile {
+        let grid = self.neogeo_board().lspc_grid_for(self.neogeo_tv_standard());
+        let first = u32::try_from(grid.first_visible_line()).unwrap_or_default();
+        let height = u32::try_from(grid.active_height()).unwrap_or_default();
+        NeoFaultProfile {
+            cpu_cycle_ticks: u64::from(self.neogeo_grid().m68000().get()),
+            lspc_ports: Some(0x3c_0000),
+            picture: Some((neogeo_beam_grid(self), first..first + height)),
+        }
+    }
+
+    fn bus_time(&self) -> fn(u64) -> Time {
+        match self.neogeo_board() {
+            Board::Aes => Time::ng_aes,
+            Board::Mvs => Time::ng_mvs,
+        }
     }
 
     fn cdl_target(&self, cpu: NeoCpu, address: u32) -> Option<(AddressSpace, u64)> {
@@ -271,7 +286,7 @@ impl NeoBoard for System<NeoGeo> {
     }
 
     fn sprite_lines(&self) -> Option<Vec<u16>> {
-        Some(self.neogeo_debug_sprite_lines().to_vec())
+        Some(self.neogeo_debug_sprite_lines())
     }
 
     fn storage(&self, space: AddressSpace) -> Option<&[u8]> {
@@ -495,7 +510,7 @@ impl Probe for NeoGeoSession {
     fn set_neo_bus(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         let cut = self.cut();
-        self.debug.set_bus_tracking::<System<NeoGeo>>(enabled, cut);
+        self.debug.set_bus_tracking(&self.system, enabled, cut);
         Ok(())
     }
     fn neo_bus_view(&self) -> Result<NeoBusView, DebugError> {
@@ -513,8 +528,8 @@ impl Probe for NeoGeoSession {
     }
     fn set_neo_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
-        self.debug.analysis.set_faults::<System<NeoGeo>>(enabled);
-        self.debug.analysis_changed::<System<NeoGeo>>();
+        self.debug.analysis.set_faults(&self.system, enabled);
+        self.debug.analysis_changed(&self.system);
         Ok(())
     }
     fn neo_faults_view(&self) -> Result<NeoFaultsView, DebugError> {
@@ -536,7 +551,7 @@ impl Probe for NeoGeoSession {
     fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.set_trace(config)?;
-        self.debug.analysis_changed::<System<NeoGeo>>();
+        self.debug.analysis_changed(&self.system);
         Ok(())
     }
     fn trace_log(&self) -> Result<TraceLogView, DebugError> {
@@ -555,7 +570,7 @@ impl Probe for NeoGeoSession {
     fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.set_cdl(&self.system, config)?;
-        self.debug.analysis_changed::<System<NeoGeo>>();
+        self.debug.analysis_changed(&self.system);
         Ok(())
     }
     fn cdl_read(
@@ -587,7 +602,7 @@ impl Probe for NeoGeoSession {
     fn set_md_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.set_profiler::<System<NeoGeo>>(enabled);
-        self.debug.analysis_changed::<System<NeoGeo>>();
+        self.debug.analysis_changed(&self.system);
         Ok(())
     }
     fn md_profiler_view(&self) -> Result<MdProfilerView, DebugError> {
@@ -597,20 +612,19 @@ impl Probe for NeoGeoSession {
     fn clear_md_profiler(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
         self.debug.analysis.clear_profiler::<System<NeoGeo>>()?;
-        self.debug.analysis_changed::<System<NeoGeo>>();
+        self.debug.analysis_changed(&self.system);
         Ok(())
     }
 
     fn neo_events_tracking(&self) -> Option<bool> {
         self.admit_debug().ok()?;
-        <System<NeoGeo> as NeoBoard>::EVENTS?;
+        self.system.events_profile()?;
         Some(self.debug.events_tracking())
     }
     fn set_neo_events(&mut self, enabled: bool) -> Result<(), DebugError> {
         self.admit_debug()?;
         let cut = self.cut();
-        self.debug
-            .set_events_tracking::<System<NeoGeo>>(enabled, cut)
+        self.debug.set_events_tracking(&self.system, enabled, cut)
     }
     fn neo_events_view(&self) -> Result<NeoEventsView, DebugError> {
         self.admit_debug()?;
