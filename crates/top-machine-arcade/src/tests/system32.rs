@@ -67,7 +67,9 @@ fn driving_vblank_decimal_countdown_updates_video_while_pcm_runs() {
     let game = REGISTRY.game("radm").unwrap();
     let mut program = vec![0; 0x10_0000];
     program[0xf_fff0..0xf_fff6].copy_from_slice(&[0xd6, 0xf3, 0, 1, 0, 0]);
-    program[0x200..0x204].copy_from_slice(&0x300_u32.to_le_bytes()); // vector 40
+    // The controller supplies 0x40 on acknowledge. The CPU adds 64,
+    // so vector 0x80 points to the handler through table offset 0x200.
+    program[0x200..0x204].copy_from_slice(&0x300_u32.to_le_bytes());
     let mut code = vec![
         0x2d, 0x3f, 0xf4, 0, 0xff, 0x20, 0, // interrupt stack
         0x2d, 0x21, 0xf4, 0, 0x11, 0x20, 0, // r1 points into work RAM

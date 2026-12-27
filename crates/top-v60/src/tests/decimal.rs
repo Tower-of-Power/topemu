@@ -110,6 +110,28 @@ fn decimal_conversions_use_zone_register_and_unaligned_tens_first_pair() {
 }
 
 #[test]
+fn decimal_rejected_register_pattern_keeps_completed_address_updates() {
+    // The current U-5725 fallback checks the whole register. A byte
+    // write of zero to r3 would have left bit 8 set.
+    let (mut cpu, mut bus) = program(SMALL, &[0x59, 0x61, 0x81, 0xa2, 0x83]);
+    cpu.state.regs.r[1..4].copy_from_slice(&[0x201, 0x201, 0x100]);
+    cpu.state.regs.psw |= CY | Z;
+    bus.put(0x200, &[0x10, 0x01]);
+    assert_eq!(
+        run(&mut cpu, &mut bus),
+        Step::Unsupported {
+            opcode: 0x59,
+            format: 0x61
+        }
+    );
+    assert_eq!(cpu.registers().pc, 0x100);
+    assert_eq!(cpu.registers().psw, IS | CY | Z);
+    assert_eq!(&cpu.registers().r[1..4], &[0x202, 0x200, 0x100]);
+    assert_eq!(bus.trace(Kind::Read), [(0x200, 2, 0), (0x200, 1, 0)]);
+    assert!(bus.trace(Kind::Write).is_empty());
+}
+
+#[test]
 fn decimal_reserved_forms_and_invalid_data_stop_before_writeback() {
     for (sub, src, dst, pattern) in [
         (3, 0, 0, 0),
