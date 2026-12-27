@@ -22,7 +22,35 @@ use std::{
     ptr::{self, NonNull},
     rc::Rc,
 };
-use top_gfx::{Filter, GfxError, Rect, Wrap};
+use top_gfx::{Blend, Filter, GfxError, Rect, Wrap};
+
+/// On the HDR target alpha is a binary game marker. Keep SDL's exact RGB
+/// equations but erase the marker under every mesh fragment, even additive
+/// colour (zero source alpha) and the film's multiply pass.
+pub(crate) fn mesh_blend(blend: Blend, hdr: bool) -> SDL_BlendMode {
+    use sdl3_sys::everything::{
+        SDL_BLENDFACTOR_DST_COLOR, SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+        SDL_BLENDFACTOR_ZERO, SDL_BLENDMODE_BLEND_PREMULTIPLIED, SDL_BLENDMODE_MUL,
+        SDL_BLENDOPERATION_ADD, SDL_ComposeCustomBlendMode,
+    };
+    if !hdr {
+        return match blend {
+            Blend::Premultiplied => SDL_BLENDMODE_BLEND_PREMULTIPLIED,
+            Blend::Multiply => SDL_BLENDMODE_MUL,
+        };
+    }
+    SDL_ComposeCustomBlendMode(
+        match blend {
+            Blend::Premultiplied => SDL_BLENDFACTOR_ONE,
+            Blend::Multiply => SDL_BLENDFACTOR_DST_COLOR,
+        },
+        SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA,
+        SDL_BLENDOPERATION_ADD,
+        SDL_BLENDFACTOR_ZERO,
+        SDL_BLENDFACTOR_ZERO,
+        SDL_BLENDOPERATION_ADD,
+    )
+}
 
 pub(crate) enum Device {
     Surface(Canvas<Surface<'static>>),
@@ -102,10 +130,12 @@ impl Device {
         })
     }
     pub fn clear(&self) -> Result<()> {
+        // Only an unblended opaque source copy can set the HDR game marker.
+        let alpha = if matches!(self, Self::Hdr(_)) { 0 } else { 255 };
         unsafe {
             success(
                 SDL_SetRenderClipRect(self.raw(), ptr::null())
-                    && SDL_SetRenderDrawColor(self.raw(), 0, 0, 0, 255)
+                    && SDL_SetRenderDrawColor(self.raw(), 0, 0, 0, alpha)
                     && SDL_RenderClear(self.raw()),
             )
         }
@@ -158,7 +188,7 @@ impl Device {
             }
         });
         if matches!(self, Self::Hdr(_)) {
-            // UI coverage is internal. Read-backs remain opaque SDR.
+            // The game marker is internal. Read-backs remain opaque SDR.
             for pixel in dst.chunks_exact_mut(4) {
                 pixel[3] = 255;
             }
@@ -179,21 +209,6 @@ impl Drop for Texture {
     }
 }
 impl Texture {
-    /// The offscreen target stores UI coverage in alpha. The unblended
-    /// game copy resets it without touching RGB, including in compare views.
-    pub fn mark_game(&self) -> Result<()> {
-        if matches!(self.device.as_ref(), Device::Hdr(_)) {
-            // SAFETY: this live texture retains its renderer on this thread.
-            unsafe {
-                success(sdl3_sys::render::SDL_SetTextureAlphaMod(
-                    self.handle.as_ptr(),
-                    0,
-                ))?;
-            }
-        }
-        Ok(())
-    }
-
     pub fn target(&self) -> Result<()> {
         unsafe { success(SDL_SetRenderTarget(self.device.raw(), self.handle.as_ptr())) }
     }

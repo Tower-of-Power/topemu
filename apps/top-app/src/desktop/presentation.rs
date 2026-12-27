@@ -426,6 +426,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.gl.is_some() {
             return Ok(self.draw_gl(window, size, rect, frame, vsync, ticket));
         }
+        // A library can retain a running session. A debugger preview can
+        // even use draw_source in the same rectangle as the game.
+        let games = if self.game.is_some() && !self.session.in_library() {
+            [
+                rect.filter(|_| self.presenter.preview.is_none()),
+                self.presenter.compare_rect,
+            ]
+        } else {
+            [None; 2]
+        };
+        self.presenter.backend.set_hdr_game_viewports(games);
         self.presenter.timing_enabled = self.performance.is_some() || self.recording.is_some();
         // The rate the runtime was told, so only while the lock is granted.
         self.presenter.refresh_rate = self.game.as_ref().and_then(|game| game.display_rate);

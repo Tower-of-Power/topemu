@@ -4,7 +4,7 @@
 //! sampled by one full-screen pass directly into the negotiated swapchain.
 //! See `docs/research/auto-hdr.md` and SDL 3.4.22 SDL_render.h:356-400,916.
 use super::{Device, Result, Texture};
-use crate::hdr::Mapping;
+use crate::hdr::{Mapping, Uniforms};
 use sdl3::{
     gpu::{self, PresentMode, ShaderFormat, ShaderStage, SwapchainComposition, TextureFormat},
     video::Window,
@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 use top_gfx::{
-    GfxError, PresentTiming, SurfaceEvent,
+    GfxError, PresentTiming, Rect, SurfaceEvent,
     hdr::{HdrOutputSpace, HdrSettings},
 };
 
@@ -248,13 +248,14 @@ impl HdrDevice {
     pub fn present(
         &self,
         texture: &Texture,
+        games: [Option<Rect>; 2],
         swaps: u32,
         mut timing: Option<&mut PresentTiming>,
     ) -> std::result::Result<bool, SurfaceEvent> {
         let source = timed(timing.as_mut().map(|t| &mut t.submit), || {
             self.renderer.submit(texture.handle)
         })?;
-        let uniforms = self.mapping().uniforms(self.output());
+        let uniforms = self.mapping().uniforms(self.output(), games);
         let gpu = &self.claim.gpu;
         for _ in 0..swaps {
             let mut cmd = timed(timing.as_mut().map(|t| &mut t.encode), || {
@@ -361,7 +362,7 @@ impl Pass {
         cmd: &gpu::CommandBuffer,
         source: NonNull<SDL_GPUTexture>,
         target: &gpu::Texture<'_>,
-        uniforms: &[[f32; 4]; 9],
+        uniforms: &Uniforms,
     ) -> std::result::Result<(), sdl3::Error> {
         let target = gpu::ColorTargetInfo::default()
             .with_texture(target)
