@@ -359,16 +359,16 @@ impl MartySession {
         Ok(())
     }
 
-    fn apply_event(&mut self, event: HostEvent) -> Result<(), EventError> {
-        match event.kind {
-            HostEventKind::Device { path, input } => self.device_event(event.at, path, &input),
+    fn apply_event(&mut self, event: &HostEvent) -> Result<(), EventError> {
+        match &event.kind {
+            HostEventKind::Device { path, input } => self.device_event(event.at, *path, input),
             HostEventKind::Reset(kind) => {
                 top_host_api::controls::admit_path(
                     self.cut(),
                     event.at,
                     top_host_api::DevicePath::CONSOLE,
                 )?;
-                self.power_cycle_reset(kind)
+                self.power_cycle_reset(*kind)
             }
             _ => Err(EventError::Unsupported),
         }
@@ -469,7 +469,7 @@ impl CoreSession for MartySession {
     /// Input acts at the cut; the machine takes no later timestamp.
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
         crate::verify::check_live(self.gate.active_claim())?;
-        self.apply_event(event)
+        self.apply_event(&event)
     }
 
     fn run_frame<'frame>(
@@ -575,7 +575,7 @@ impl VerifyGate for MartySession {
                 .apply_port_device(port, device)
                 .map_err(crate::verify::port_error);
         }
-        self.apply_event(event)
+        self.apply_event(&event)
     }
 
     fn leave_verify(&mut self, _hold: VerifyHold) {
