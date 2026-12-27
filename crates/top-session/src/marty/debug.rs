@@ -296,11 +296,7 @@ impl<'a> RunObserver<'a> {
                 let Some(effective_linear) = self.effective_linear(access) else {
                     return false;
                 };
-                if self.paging {
-                    linear_ranges_overlap(effective_linear, access_bytes, target, len)
-                } else {
-                    physical_ranges_overlap(effective_linear, access_bytes, target, len)
-                }
+                linear_ranges_overlap(effective_linear, access_bytes, target, len)
             }
             MartyWatchTarget::Segmented { selector, offset } => {
                 let Some(effective_linear) = self.effective_linear(access) else {
@@ -318,11 +314,7 @@ impl<'a> RunObserver<'a> {
                     })
                 } else {
                     let target_linear = (u32::from(selector) << 4).wrapping_add(offset);
-                    if self.paging {
-                        linear_ranges_overlap(effective_linear, access_bytes, target_linear, len)
-                    } else {
-                        physical_ranges_overlap(effective_linear, access_bytes, target_linear, len)
-                    }
+                    linear_ranges_overlap(effective_linear, access_bytes, target_linear, len)
                 }
             }
             MartyWatchTarget::Port(_) => false,

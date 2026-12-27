@@ -619,6 +619,30 @@ fn marty_dbg1_wrapping_watch_ranges_and_paged_linear_alias_isolation() {
     assert!(observer.rule_matches_access(&rule, make(Some(0x0040_1000))));
     assert!(!observer.rule_matches_access(&rule, make(Some(0x0050_1000))));
     assert!(!observer.rule_matches_access(&rule, make(None)));
+
+    // Unpaged linear and real-mode segmented data watches must also preserve
+    // all 32 linear bits (0x0100_0100 must NOT match 0x0000_0100).
+    observer.set_paging_for_test(false);
+    let high_linear_rule = top_host_api::MartyBreakpointView {
+        id: 2,
+        target: MartyWatchTarget::Linear(0x0100_0100),
+        kind: MartyBreakpointKind::Write,
+        len: 1,
+    };
+    assert!(!observer.rule_matches_access(&high_linear_rule, make(Some(0x0000_0100))));
+    assert!(observer.rule_matches_access(&high_linear_rule, make(Some(0x0100_0100))));
+
+    let seg_rule = top_host_api::MartyBreakpointView {
+        id: 3,
+        target: MartyWatchTarget::Segmented {
+            selector: 0x0010,
+            offset: 0x0000,
+        },
+        kind: MartyBreakpointKind::Write,
+        len: 1,
+    };
+    assert!(observer.rule_matches_access(&seg_rule, make(Some(0x0000_0100))));
+    assert!(!observer.rule_matches_access(&seg_rule, make(Some(0x0100_0100))));
 }
 
 #[test]

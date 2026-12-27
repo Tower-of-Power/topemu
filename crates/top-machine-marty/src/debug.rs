@@ -311,6 +311,20 @@ impl Machine {
         }
     }
 
+    /// Side-effect-free 16-bit bus word read matching `Memory::read` lane
+    /// rules (wave RAM sits on the low byte lane, quirk 12).
+    fn peek_bus_word(&self, address: u32) -> u16 {
+        let address = address & ADDRESS_MASK;
+        let low = self.peek_memory(address);
+        let region = top_marty::map::decode(address, self.board.memory.latches.switches).region;
+        let high = if region == Region::WaveRam {
+            0
+        } else {
+            self.peek_memory(address.wrapping_add(1))
+        };
+        u16::from_le_bytes([low, high])
+    }
+
     /// Translate a 32-bit linear address without side effects, masking any
     /// resulting physical address to the 24-bit 80386SX bus.
     #[must_use]
@@ -320,11 +334,16 @@ impl Machine {
             self.processor().tlb(),
             linear,
             |at| {
-                let mut bytes = [0u8; 4];
-                for (index, byte) in bytes.iter_mut().enumerate() {
-                    *byte = self.peek_memory(at.wrapping_add(index as u32));
+                let mut value = 0u32;
+                for cycle in top_i386::cycles(at, 4) {
+                    let part = if cycle.word {
+                        u32::from(self.peek_bus_word(cycle.address))
+                    } else {
+                        u32::from(self.peek_memory(cycle.address))
+                    };
+                    value |= part << (8 * cycle.address.wrapping_sub(at));
                 }
-                u32::from_le_bytes(bytes)
+                value
             },
         );
         translated.physical = translated.physical.map(|addr| addr & ADDRESS_MASK);
@@ -345,10 +364,11 @@ impl Machine {
         self.peek_translate(linear).physical
     }
 
-    /// Whether a closed cut at `boundary` satisfies `Bus::validate`
+    /// Whether a closed cut at `boundary` satisfies both `State::fits`
+    /// (`boundary >= reached`) and `Bus::validate`
     /// (`bus.allowed <= boundary - 1`).
     const fn can_stop_closed(&self, boundary: u64) -> bool {
-        boundary == self.reached || boundary > self.board.bus.allowed()
+        boundary == self.reached || (boundary > self.reached && boundary > self.board.bus.allowed())
     }
 
     /// Advance the board through `stop_at - 1` and publish `self.reached = stop_at`.
@@ -434,19 +454,20 @@ impl Machine {
                         Event::Missing(feature) => return Err(stopped(Fault::Missing(feature))),
                     }
                     let end_boundary = self.steps.boundary().unwrap_or(target).min(target);
-                    let end_phys_pc = (observer.wants_physical_pc()
-                        && matches!(event, Event::Instruction | Event::Interrupt(_)))
-                    .then(|| self.peek_pc_physical())
-                    .flatten();
-                    let step_hit = observer.after_step(
-                        self.steps.processor(),
-                        event,
-                        end_boundary,
-                        end_phys_pc,
-                    );
-                    if step_hit && self.can_stop_closed(end_boundary) {
-                        self.finish_stop(end_boundary, sink);
-                        return Ok((RunDebugStop::Observer, completed));
+                    if self.can_stop_closed(end_boundary) {
+                        let end_phys_pc = (observer.wants_physical_pc()
+                            && matches!(event, Event::Instruction | Event::Interrupt(_)))
+                        .then(|| self.peek_pc_physical())
+                        .flatten();
+                        if observer.after_step(
+                            self.steps.processor(),
+                            event,
+                            end_boundary,
+                            end_phys_pc,
+                        ) {
+                            self.finish_stop(end_boundary, sink);
+                            return Ok((RunDebugStop::Observer, completed));
+                        }
                     }
                 }
             }
