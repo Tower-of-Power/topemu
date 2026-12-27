@@ -4,7 +4,7 @@ component: "ARM920T"
 question: "Do the recalled ARM920T values (ID code, cache type, control bits that read as one, register reset values and write masks, cache geometry, ARM9TDMI cycle counts) match the manuals, and what does the macrocell do for the reserved permission encoding, the reserved domain value and the random cache replacement?"
 impact: medium
 impact_note: "the firmware-booting research machine and the time model; the product path does not execute CP15 accesses"
-filed_from: "[ARM920T additions](../../crates/top-arm920t/src/lib.rs)"
+filed_from: "[ARM920T additions](../../crates/top-arm/src/arm920t/mod.rs)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5310 — ARM920T values recalled, not read
