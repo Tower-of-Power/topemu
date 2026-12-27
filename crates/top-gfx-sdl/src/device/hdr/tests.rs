@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::*;
 use sdl3_sys::everything::{
-    SDL_BLENDMODE_NONE, SDL_CreateTexture, SDL_DownloadFromGPUTexture, SDL_FRect,
-    SDL_GPUTextureRegion, SDL_GPUTextureTransferInfo, SDL_PIXELFORMAT_RGBA32, SDL_RenderFillRect,
-    SDL_RenderTexture, SDL_SetRenderDrawColor, SDL_SetRenderTarget, SDL_SetTextureAlphaMod,
+    SDL_BLENDMODE_NONE, SDL_CreateTexture, SDL_DownloadFromGPUTexture, SDL_FColor, SDL_FPoint,
+    SDL_GPUTextureRegion, SDL_GPUTextureTransferInfo, SDL_PIXELFORMAT_RGBA32,
+    SDL_PIXELFORMAT_XRGB8888, SDL_RenderGeometry, SDL_RenderTexture, SDL_SetRenderTarget,
     SDL_SetTextureBlendMode, SDL_TEXTUREACCESS_STATIC, SDL_TEXTUREACCESS_TARGET, SDL_UpdateTexture,
+    SDL_Vertex,
 };
 use std::ptr;
-use top_gfx::hdr::{AutoHdrMode, decode_srgb};
+use top_gfx::{
+    Blend,
+    hdr::{AutoHdrMode, decode_srgb},
+};
 
 #[test]
 fn composition_requires_a_working_pipeline_and_prefers_extended_linear() {
@@ -22,25 +26,36 @@ fn composition_requires_a_working_pipeline_and_prefers_extended_linear() {
     assert!(choose_output(|_| None::<()>).is_none());
 }
 
-// Two rows catch flips. The last sample is an opaque white UI rectangle.
-fn chart() -> Vec<[u8; 4]> {
+// Grey ramp, saturated sprites, a hue sweep, then white under four meshes.
+fn chart() -> Vec<[u8; 3]> {
     (0..=255)
-        .map(|code| [code, code, code, 255])
-        .chain((0..=255).map(|code| [code, 255, 255 - code, 255]))
+        .map(|code| [code; 3])
+        .chain([
+            [255, 0, 0],
+            [0, 0, 255],
+            [0, 255, 255],
+            [255, 255, 0],
+            [255, 0, 255],
+            [255, 215, 15],
+            [0, 255, 0],
+            [145, 180, 204],
+        ])
+        .chain((8..252).map(|code| [code, 255, 255 - code]))
+        .chain([[255; 3]; 4])
         .collect()
 }
 
-fn paint(renderer: &Offscreen, chart: &[[u8; 4]]) -> NonNull<SDL_GPUTexture> {
+fn paint(renderer: &Offscreen, chart: &[[u8; 3]]) -> NonNull<SDL_GPUTexture> {
     assert_eq!(chart.len(), 512);
     let raw = renderer.0.as_ptr();
-    let ui = SDL_FRect {
-        x: 255.0,
-        y: 1.0,
-        w: 1.0,
-        h: 1.0,
-    };
-    // SAFETY: this offscreen renderer owns both textures until destruction.
-    // The full 256 x 2 RGBA source occupies two tightly packed 1024-byte rows.
+    // Use the desktop's XRGB source with a zero padding byte. The RGB
+    // sampling path must still mark a source copy opaque.
+    let xrgb: Vec<_> = chart
+        .iter()
+        .map(|&[r, g, b]| u32::from_be_bytes([0, r, g, b]))
+        .collect();
+    // SAFETY: this offscreen renderer owns the textures until destruction.
+    // The full 256 x 2 XRGB source occupies two tightly packed 1024-byte rows.
     unsafe {
         let target = SDL_CreateTexture(
             raw,
@@ -51,7 +66,7 @@ fn paint(renderer: &Offscreen, chart: &[[u8; 4]]) -> NonNull<SDL_GPUTexture> {
         );
         let game = SDL_CreateTexture(
             raw,
-            SDL_PIXELFORMAT_RGBA32,
+            SDL_PIXELFORMAT_XRGB8888,
             SDL_TEXTUREACCESS_STATIC,
             256,
             2,
@@ -60,16 +75,59 @@ fn paint(renderer: &Offscreen, chart: &[[u8; 4]]) -> NonNull<SDL_GPUTexture> {
         assert!(SDL_UpdateTexture(
             game,
             ptr::null(),
-            chart.as_ptr().cast(),
+            xrgb.as_ptr().cast(),
             1024
         ));
         assert!(SDL_SetRenderTarget(raw, target));
         assert!(SDL_SetTextureBlendMode(game, SDL_BLENDMODE_NONE));
-        assert!(SDL_SetTextureAlphaMod(game, 0));
         assert!(SDL_RenderTexture(raw, game, ptr::null(), ptr::null()));
-        assert!(SDL_SetRenderDrawColor(raw, 255, 255, 255, 255));
-        assert!(SDL_RenderFillRect(raw, &raw const ui));
+        paint_overlays(raw);
         renderer.submit(NonNull::new(target).unwrap()).unwrap()
+    }
+}
+
+fn paint_overlays(raw: *mut SDL_Renderer) {
+    // SAFETY: the live renderer owns the white texel. Each indexed quad
+    // covers exactly one pixel in the second row of the chart.
+    unsafe {
+        let atlas = SDL_CreateTexture(raw, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, 1, 1);
+        assert!(!atlas.is_null());
+        assert!(SDL_UpdateTexture(
+            atlas,
+            ptr::null(),
+            [255_u8; 4].as_ptr().cast(),
+            4
+        ));
+        for (x, blend, c, a) in [
+            (252.0, Blend::Premultiplied, 1.0, 1.0),
+            (253.0, Blend::Premultiplied, 0.5, 0.5),
+            (254.0, Blend::Premultiplied, 0.25, 0.0),
+            (255.0, Blend::Multiply, 1.0, 1.0),
+        ] {
+            let vertices =
+                [(x, 1.0), (x + 1.0, 1.0), (x, 2.0), (x + 1.0, 2.0)].map(|(x, y)| SDL_Vertex {
+                    position: SDL_FPoint { x, y },
+                    color: SDL_FColor {
+                        r: c,
+                        g: c,
+                        b: c,
+                        a,
+                    },
+                    tex_coord: SDL_FPoint { x: 0.5, y: 0.5 },
+                });
+            assert!(SDL_SetTextureBlendMode(
+                atlas,
+                crate::device::mesh_blend(blend, true)
+            ));
+            assert!(SDL_RenderGeometry(
+                raw,
+                atlas,
+                vertices.as_ptr(),
+                4,
+                [0, 1, 3, 0, 3, 2].as_ptr(),
+                6
+            ));
+        }
     }
 }
 
@@ -157,6 +215,24 @@ fn offscreen_vulkan_fragment_matches_both_cpu_encoders_and_protects_ui() {
                 .with_num_levels(1),
         )
         .unwrap();
+    let full = Some(Rect {
+        x: 0,
+        y: 0,
+        width: 256,
+        height: 2,
+    });
+    let left = Some(Rect {
+        x: 1,
+        y: 1,
+        width: 2,
+        height: 1,
+    });
+    let right = Some(Rect {
+        x: 5,
+        y: 1,
+        width: 2,
+        height: 1,
+    });
     for output in OUTPUTS {
         Pass::new(&gpu, output.format).unwrap();
         for mode in [
@@ -166,38 +242,68 @@ fn offscreen_vulkan_fragment_matches_both_cpu_encoders_and_protects_ui() {
         ] {
             let settings = HdrSettings {
                 mode,
-                paper_white_nits: Some(200),
+                paper_white_nits: Some(300),
                 peak_nits: None,
             };
-            let map = Mapping::resolve(settings, 1, 2.5, 5.0, false).unwrap();
-            let cmd = gpu.acquire_command_buffer().unwrap();
-            pass.draw(&gpu, &cmd, source, &target, &map.uniforms(output.space))
-                .unwrap();
-            let pixels = read_pixels(&gpu, cmd, &target);
-            assert_eq!(pixels.len(), chart.len());
-            for (i, (&[r, g, b, _], pixel)) in chart.iter().zip(pixels).enumerate() {
-                let light = if i == 511 {
-                    [1.0; 3]
-                } else {
-                    map.params.expand_pixel_linear(decode_srgb([r, g, b]))
-                };
-                let expected = match output.space {
-                    HdrOutputSpace::Hdr10Pq => map.params.encode_hdr10_pq(light),
-                    HdrOutputSpace::ExtendedLinear => map
-                        .params
-                        .encode_extended_linear(light)
-                        .map(|c| f64::from(c * map.scale)),
-                    HdrOutputSpace::Sdr => unreachable!(),
-                };
-                for (got, want) in pixel.into_iter().zip(expected) {
-                    assert!(
-                        (f64::from(got) - want).abs() < 1.0 / 1023.0,
-                        "{:?} {mode:?} pixel {i}: {got} vs {want}",
-                        output.space
-                    );
+            for edr in [true, false] {
+                let white = if edr { 1.0 } else { 2.5 };
+                let map = Mapping::resolve(settings, 1, white, 8.0, edr).unwrap();
+                // Independent expectations for all four edges, the gap
+                // between compare panes and a library retaining the source.
+                for games in [[full, None], [left, right], [None; 2]] {
+                    let cmd = gpu.acquire_command_buffer().unwrap();
+                    let uniforms = map.uniforms(output.space, games);
+                    pass.draw(&gpu, &cmd, source, &target, &uniforms).unwrap();
+                    let pixels = read_pixels(&gpu, cmd, &target);
+                    assert_eq!(pixels.len(), chart.len());
+                    for (i, (&rgb, pixel)) in chart.iter().zip(pixels).enumerate() {
+                        let game = if games[0] == full {
+                            i < 508
+                        } else {
+                            games[0] == left && matches!(i, 257 | 258 | 261 | 262)
+                        };
+                        compare_pixel(map, output.space, game, rgb, pixel, i);
+                    }
                 }
             }
         }
     }
-    println!("compared 512 Vulkan samples in each of six HDR configurations");
+    println!("compared 512 Vulkan samples in each of 36 HDR configurations");
+}
+
+fn compare_pixel(
+    map: Mapping,
+    output: HdrOutputSpace,
+    game: bool,
+    rgb: [u8; 3],
+    pixel: [f32; 4],
+    index: usize,
+) {
+    let mut light = decode_srgb(rgb);
+    if game {
+        light = map.params.expand_pixel_linear(light);
+    }
+    let expected = match output {
+        HdrOutputSpace::Hdr10Pq => map.params.encode_hdr10_pq(light),
+        HdrOutputSpace::ExtendedLinear => map
+            .params
+            .encode_extended_linear(light)
+            .map(|c| f64::from(if game { c * map.scale } else { c })),
+        HdrOutputSpace::Sdr => unreachable!(),
+    };
+    // GPU pow and dot need not round as on the CPU. Compare RGBA32F well
+    // below one output code, including signed extended-linear components.
+    for (got, want) in pixel.into_iter().zip(expected) {
+        assert!(
+            (f64::from(got) - want).abs() < 0.0001,
+            "{output:?} {map:?} pixel {index} game={game}: {got} vs {want}",
+        );
+        if !game && output == HdrOutputSpace::ExtendedLinear {
+            assert!((0.0..=1.0).contains(&got));
+            if rgb == [255; 3] {
+                assert_eq!(got.to_bits(), 1.0_f32.to_bits());
+            }
+        }
+    }
+    assert_eq!(pixel[3].to_bits(), 1.0_f32.to_bits());
 }

@@ -12,9 +12,9 @@
 //! For Auto HDR call [`SdlBackend::sync_hdr`] on the main thread between
 //! frames, before [`SdlBackend::prepare_vsync`]. The HDR device claims the
 //! same window after releasing its canvas. An offscreen renderer preserves
-//! encoded SDR blending, using target alpha for UI coverage. Opaque shell
-//! pixels stay at paper white. Translucent edges attenuate expansion of the
-//! blended colour. Only the final GPU pass writes extended linear or PQ.
+//! encoded SDR blending. Only unoccluded game fragments inside the current
+//! [game rectangles](SdlBackend::set_hdr_game_viewports) can expand. The
+//! final GPU pass writes extended linear or PQ.
 //! [`SdlBackend::hdr_status`] reports what was negotiated. Software surfaces
 //! and unsupported displays stay SDR. The separate GL presenter owns its
 //! Slang presets and must be given the window with the HDR device retired.
@@ -40,10 +40,9 @@ pub use hdr::HdrStatus;
 use device::{Device, Texture};
 use sdl3::render::WindowCanvas;
 use sdl3_sys::everything::{
-    SDL_BLENDMODE_BLEND_PREMULTIPLIED, SDL_BLENDMODE_MUL, SDL_BLENDMODE_NONE, SDL_FColor,
-    SDL_FPoint, SDL_FRect, SDL_PIXELFORMAT_RGB565, SDL_PIXELFORMAT_RGBA32,
-    SDL_PIXELFORMAT_XRGB1555, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STATIC,
-    SDL_TEXTUREACCESS_TARGET, SDL_Vertex,
+    SDL_BLENDMODE_NONE, SDL_FColor, SDL_FPoint, SDL_FRect, SDL_PIXELFORMAT_RGB565,
+    SDL_PIXELFORMAT_RGBA32, SDL_PIXELFORMAT_XRGB1555, SDL_PIXELFORMAT_XRGB8888,
+    SDL_TEXTUREACCESS_STATIC, SDL_TEXTUREACCESS_TARGET, SDL_Vertex,
 };
 use std::{collections::HashMap, rc::Rc};
 use top_gfx::{
@@ -156,6 +155,7 @@ pub struct SdlBackend {
     /// Set by `attach_window`, for good.
     windowed: bool,
     hdr_claims: hdr::Claims,
+    hdr_games: [Option<Rect>; 2],
     composed: Option<Texture>,
     /// One texture for each source of a frame, in drawing order, so the two
     /// pictures of a compare view do not evict each other.
@@ -343,6 +343,16 @@ fn full([width, height]: [u32; 2]) -> Rect {
         height,
     }
 }
+// Use the very same physical edges for the SDL copy and the HDR pass.
+#[allow(clippy::cast_precision_loss)]
+fn source_rect(dst: Rect) -> SDL_FRect {
+    SDL_FRect {
+        x: dst.x as f32,
+        y: dst.y as f32,
+        w: dst.width as f32,
+        h: dst.height as f32,
+    }
+}
 fn pitch(width: u32, bpp: u32) -> Result<i32, GfxError> {
     width
         .checked_mul(bpp)
@@ -426,6 +436,7 @@ impl GfxBackend for SdlBackend {
             atlas.uploaded = None;
         }
         self.composed = None;
+        self.hdr_games = [None; 2];
         self.sources = [None, None];
         self.device = None;
         self.size = None;
@@ -549,14 +560,7 @@ impl GfxBackend for SdlBackend {
             .texture;
         texture.filter(Filter::Nearest)?;
         texture.blend(SDL_BLENDMODE_NONE)?;
-        texture.mark_game()?;
-        #[allow(clippy::cast_precision_loss)]
-        texture.copy(Some(SDL_FRect {
-            x: dst.x as f32,
-            y: dst.y as f32,
-            w: dst.width as f32,
-            h: dst.height as f32,
-        }))
+        texture.copy(Some(source_rect(dst)))
     }
     fn draw_mesh(
         &mut self,
@@ -583,10 +587,10 @@ impl GfxBackend for SdlBackend {
             atlas.uploaded = Some(atlas.upload(device)?);
         }
         let tex = atlas.uploaded.as_ref().unwrap();
-        tex.blend(match blend {
-            Blend::Premultiplied => SDL_BLENDMODE_BLEND_PREMULTIPLIED,
-            Blend::Multiply => SDL_BLENDMODE_MUL,
-        })?;
+        tex.blend(device::mesh_blend(
+            blend,
+            matches!(device.as_ref(), Device::Hdr(_)),
+        ))?;
         let sampler = atlas.desc.sampler;
         let uv_scale = if sampler.wrap == Wrap::Mirror {
             0.5
@@ -669,6 +673,7 @@ impl GfxBackend for SdlBackend {
     ) -> Result<PresentFeedback, SurfaceEvent> {
         // Said again only by a presentation that ends synchronized.
         self.synced = None;
+        let games = std::mem::take(&mut self.hdr_games);
         if request.vsync == Vsync::On && self.vsync_request == 0 {
             self.prepare_vsync(1);
         }
@@ -693,7 +698,7 @@ impl GfxBackend for SdlBackend {
         let mut drawable_available = true;
         if let Device::Hdr(hdr) = device.as_ref() {
             let tex = self.composed.as_ref().ok_or(SurfaceEvent::Lost)?;
-            if !hdr.present(tex, swaps, timing.as_mut())? {
+            if !hdr.present(tex, games, swaps, timing.as_mut())? {
                 self.timing = timing;
                 return Ok(PresentFeedback::default());
             }

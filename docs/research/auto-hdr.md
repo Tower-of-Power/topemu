@@ -1,7 +1,7 @@
 # Auto HDR for SDR games
 
 This note specifies an opt-in display transform for the game picture. A white
-star can use the panel's spare brightness while its dark sky stays unchanged.
+star can use the panel's spare brightness while its dark sky stays dark.
 The same pixel always produces the same result at the same display settings.
 There is no history, neighbourhood filter, per-title rule or feedback into
 emulation, light probes, saves or movies.
@@ -11,7 +11,7 @@ maps. It does not publish an operator. [BT.2446-1 §2.1][itm] discusses
 amplification of SDR artefacts and temporal instability. Those are particular
 risks for flat palettes, scrolling tiles and single-frame flashes. The curve
 below is a TopEmu design. It cannot recover clipped detail or distinguish a
-white game subtitle from a white explosion. Shell text can be kept separate.
+white game subtitle from a white explosion. The shell marks its own pixels explicitly.
 
 ## Input and calibration
 
@@ -27,7 +27,7 @@ first. For each 8-bit channel let `v = code / 255`. Decode exactly once.
 These are the [sRGB transfer function][srgb] and the zero-black, unit-white
 case of [BT.1886 Annex 1][crt]. Choose the CRT interpretation only for a
 source that calls for it. Keep alpha out of the transfer function. Apply this
-to opaque game colour before compositing the shell.
+only to game colour that survives shell composition untouched.
 
 Paper white `W` is the luminance of unexpanded SDR white. The default for an
 absolute output is 203 cd/m², following [BT.2408-7 §2.1][white]. Use the
@@ -38,66 +38,116 @@ calibration assumes no headroom. Resolve the settings once per display update.
 
 ## Inverse tone mapping
 
-Let `C = (R, G, B)` be linear light in [0, 1], `Y = dot(C, (0.2126, 0.7152,
-0.0722))` and `M = max(R, G, B)`. The luminance coefficients follow
-[BT.2087-0 Annex 1][matrix]. The pivot `p = 0.45` is in linear light.
-Return C unchanged when off, when H is one or when Y ≤ p. This also handles
-black before either division.
+This is a display preference, independent of the emulated system. The
+coefficients below are design choices. The luminance weights and the
+primary conversions follow [BT.2087-0 Annex 1][matrix] and the D65 primary
+definitions in [CSS Color 4][p3]. Off and zero headroom bypass the whole
+operator, including the shadow adjustment.
 
-For brighter pixels the preset selects a fraction `a` of the available
-additional light. With 200 nit paper white and a 1,000 nit panel the white
-endpoints are as follows.
-
-| Mode | a | White in nits |
-| --- | ---: | ---: |
-| Off (default) | 0 | 200 |
-| Subtle | 0.25 | 400 |
-| Balanced | 0.5 | 600 |
-| Vivid | 1 | 1,000 |
-
-Compute the extra light and distribute it along the original RGB direction.
+For each preset, let `A` be the asymptotic increase in peak light and `B`
+the maximum fractional increase in chroma. Resolve the three gains once
+when display calibration changes. Use `expm1` for small amounts of spare light.
 
 ```text
-t     = clamp((Y - p) / (1 - p), 0, 1)
-extra = a (H - 1) t² (3 - 2t)
-Yout  = Y + extra (Y / M)
-Cout  = C + (C / M) extra
+E = min(H - 1, A (1 - exp(-(H - 1) / A)))
+a = 0.05 min(E, 1)
+b = B min(2 E, 1)
 ```
 
-The cubic has derivative `6t(1-t)`. Added light starts and ends with zero
-slope, so the neutral ramp joins the identity with slope one and increases
-strictly all the way to white. The factor Y/M smoothly reduces the luminance
-increment for saturated colours. It is one on greys. The RGB expression is
-equivalent to scaling every channel by Yout/Y. The largest channel becomes
-`M + extra ≤ H` without independent channel clipping. Pure red, blue and
-magenta fall below the pivot even at full code. Green, yellow and cyan can
-expand. A low-luminance blue laser stays blue at its original brightness.
+| Mode | A | B | White at H = 6 | White at H = 8 | Limiting white |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off (default) | 0 | 0 | 1× | 1× | 1× |
+| Subtle | 0.5 | 0.025 | 1.50× | 1.50× | 1.50× |
+| Balanced | 1.2 | 0.05 | 2.18× | 2.20× | 2.20× |
+| Vivid | 2.2 | 0.08 | 2.97× | 3.11× | 3.20× |
 
-These thresholds and strengths are tunable presentation choices. No display
-measurement establishes an ideal value for all games.
+Let `C` be linear Rec.709 in [0, 1]. Keep the sRGB decoder accurate. Apply
+a small contrast adjustment to the game in linear light so black stays
+zero and the gain below the knee is between 0.95 and 1.0. Use the same
+gain on all three channels. A pure blue emitter at full code has luminance
+0.0722 but drive 0.90722. It crosses the knee, as do saturated red and
+magenta. Neutral 80% sRGB has drive about 0.604 and receives less than
+0.004 extra light even at the Vivid limit.
+
+```text
+M = max(C)
+Y = dot(C, (0.2126, 0.7152, 0.0722))
+D = M - 0.1 (M - Y)
+g = 1 - a (1 - M)²
+t = clamp((D - 0.55) / 0.45, 0, 1)
+T = M g + E t³
+```
+
+For `D ≤ 0.55` return `C g`, including exact black. The cubic adds light
+with zero first and second derivatives at the join. The neutral ramp is
+strictly increasing. Its base has positive derivative everywhere and the
+added term is nondecreasing. In every colour `T ≤ 1 + E ≤ H`.
+
+For highlights, expand chroma at fixed peak. With unit peak RGB `U`, the
+following stretches every channel difference by the same positive factor,
+preserving the linear RGB hue direction. Neutrals get zero stretch.
+
+```text
+U = C / M
+s = 1 - min(U)
+k = min(b s t³, dot(U, (0.016, 0.072, 0)))
+Cout = T (U + k (U - 1))
+```
+
+The second bound on `k` permits signed extended sRGB without clipping in
+either target gamut. Each row of the Rec.2020 matrix below and of the
+linear Rec.709 to Display P3 matrix has coefficients at least
+`(0.016, 0.072, 0)` component by component. The P3 rows, rounded, are
+`(0.822462, 0.177538, 0)`, `(0.033194, 0.966806, 0)` and
+`(0.017083, 0.072397, 0.910520)`. Thus every converted channel `q` of
+`U` satisfies `k ≤ q ≤ 1`. Both transforms preserve neutral light, so the
+stretched channel is `q + k (q - 1)`, between zero and one. Blue already
+lies on the P3 boundary and gains light alone. Preserve signed components
+until the primary conversion or extended-linear write.
 
 ## Composition and output
 
-1. Decode and expand the game sample once, before the CRT Beam mask and
-   scanline modulation. If the preset already decodes the signal, insert
-   expansion at that point. Derive beam width from the original SDR drive
-   so increasing H does not change raster geometry.
-2. Keep the beam, phosphor weights and any light accumulation in floating
-   point linear Rec.709. A dark scanline must not move an input below the
-   expansion threshold. Keep the shell at SDR white. Preserve the existing
-   encoded premultiplied blending rules for its SDR layers (ADR-0006 §3.4).
-3. If subsequent effects exceed H, reduce the entire RGB vector by
-   `H / max(R, G, B)`. Encode only at the output boundary. Leave the existing
-   SDR path and 8-bit read-backs alone when disabled or unavailable.
+The desktop supplies up to two physical video rectangles per presentation,
+one per compare pane. Library frames supply none even with a session in
+the background. A debugger preview never supplies the main rectangle.
+The SDL backend consumes the rectangles once. Test half-open bounds using
+the same unfiltered source texel as the colour lookup, including while the
+drawable is being resized. Bars and gaps between panes remain SDR.
 
-**Extended linear.** Use linear Rec.709 with 1.0 at paper white and H at
-peak. Multiply by the swapchain's white scale once on output. On Apple
-EDR that scale is 1.0. Use the live relative headroom directly, without
-claiming a fixed brightness in nits for EDR 1.0. On Windows [scRGB][scrgb]
-one unit is 80 cd/m². If SDL reports white scale S and headroom h, the
-panel peak is `80 S h` nits. At native white use `W = 80 S` and multiply
-by S. For a user override recompute H with the same physical peak and
-multiply by `W / 80`. Never treat S as a nit count.
+The previous RGBA8 target cleared to opaque black, the game wrote zero
+alpha and normal premultiplied meshes accumulated alpha. Standard panel
+fills are opaque. A fading menu or glyph over the game left fractional
+coverage and additive colour could leave zero. Scaling the whole result
+by game white also changed opaque UI, even with no game. At the default
+macOS white that scale was already one. The code alone cannot establish
+the panel's response to switching the whole window to EDR.
+
+On the HDR renderer the clear now writes alpha zero, an unblended opaque
+RGB source writes one and every mesh uses zero for both alpha blend
+factors. The RGB factors stay exactly as in ADR-0006 §3.4 and ADR-0074.
+This is conservative. A rasterized mesh fragment disables HDR even for
+transparent texels in a glyph quad or a screen overlay. The game marker
+and a matching viewport are both required. Read-backs still return opaque
+SDR. See SDL 3.4.22 `SDL/src/render/SDL_render.c:89-107` and
+`SDL/src/render/gpu/SDL_pipeline_gpu.c:66-74` for the blend equations.
+
+**CRT Beam.** Slang presets use the separate OpenGL presenter and take
+precedence over Auto HDR. The desktop releases the HDR claim before
+starting that presenter. Beam width, scanline contrast, warmth and history
+are unchanged. A future shared floating-point beam path should expand
+decoded game light before beam and mask modulation, deriving beam width
+from the original SDR drive. Limit any resulting over-range RGB vector
+by one gain `H / max(R, G, B)`. Applying the knee after scanlines would
+change their relative strength.
+
+**Extended linear.** UI is decoded sRGB at a fixed white of 1.0. Only
+game pixels receive the calibrated white scale. On Apple EDR the nominal
+unit is 203 cd/m², so the default game scale is one and the relative
+headroom follows the display. The OS controls the actual luminance.
+On Windows [scRGB][scrgb] one unit is 80 cd/m². For SDL white scale S
+and headroom h the panel peak is `80 S h` nits. Use `W / 80` for game
+white. On either platform recompute H against the same panel peak when
+the user changes W.
 
 **HDR10.** Convert linear Rec.709 to linear Rec.2020 before applying PQ.
 The rows below come from the D65 primary matrices in [BT.2087][matrix] and
@@ -110,7 +160,8 @@ Each row sums to one to preserve neutral light.
 0.0163914  0.0880133  0.8955953
 ```
 
-Multiply each resulting channel by W. The signal written to the 10-bit
+Multiply each resulting channel by W. UI white therefore equals W and
+receives no expansion. The signal written to the 10-bit
 UNORM target is the inverse display EOTF of [BT.2100-3 Table 4][pq]
 (SMPTE ST 2084). The input here is absolute display light, so no additional
 scene-to-display transform applies.
@@ -145,7 +196,7 @@ All six symbols below exist. Locations are relative to the generated
 | `SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT` | `video.rs:3664` | `Window::properties`, `video.rs:2101`, float getter in `properties.rs:446` |
 | `SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT` | `video.rs:3661` | Same float getter |
 
-The current window path starts with `create_canvas` in
+At the audited revision the window path starts with `create_canvas` in
 `crates/top-platform-sdl/src/lib.rs:873`. The two devices in
 `crates/top-gfx-sdl/src/device.rs:25-28` own SDL renderers. In that crate's
 `src/lib.rs:354-391,493-505,670-709` the window uses an RGBA8 composition
@@ -186,10 +237,13 @@ are direct observations of the pinned sources. Actual headroom, OS tone
 mapping and brightness under sustained full-screen white need display
 measurements. The presets are hypotheses about visual preference.
 
-Use synthetic black, white, grey ramps, colour bars and near-primary
-highlights in `top_gfx::hdr`. Pass the same packed constants to the shader.
-Compare its linear output with the CPU values before quantization, allowing
-FP16 rounding, and its PQ output to within one 10-bit code. Verify that
+The CPU tests cover grey ramps, saturated sprites, gamut bounds, black,
+preset ceilings and near-SDR displays. The offscreen Vulkan test draws
+XRGB pixels and SDL mesh overlays into RGBA8. It compares 512 samples in
+36 combinations of output, preset, calibration and viewports against
+the CPU reference on an RGBA32F target. Allow absolute error below
+0.0001 for shader arithmetic, including GPU powers versus double-precision
+reference PQ. Linear UI white must equal 1.0 exactly. Verify that
 turning the feature off or moving to an SDR display restores SDR and leaves
 the reference scenes unchanged. An SDR CI runner can check the math and
 fallback but cannot qualify the brightness of an HDR panel.
@@ -197,6 +251,7 @@ fallback but cannot qualify the brightness of an HDR panel.
 [ms-auto]: https://devblogs.microsoft.com/directx/auto-hdr-preview-for-pc-available-today/
 [itm]: https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2446-1-2021-PDF-E.pdf
 [srgb]: https://www.w3.org/TR/css-color-4/#predefined-sRGB
+[p3]: https://www.w3.org/TR/css-color-4/#predefined-display-p3
 [crt]: https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.1886-0-201103-I!!PDF-E.pdf
 [white]: https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-7-2023-PDF-E.pdf
 [matrix]: https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.2087-0-201510-I!!PDF-E.pdf

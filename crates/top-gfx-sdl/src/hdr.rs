@@ -5,7 +5,7 @@ use crate::{Device, SdlBackend, device};
 use sdl3::{render::create_renderer, video::Window};
 use std::rc::Rc;
 use top_gfx::{
-    GfxBackend, GfxError, SurfaceConfig,
+    GfxBackend, GfxError, Rect, SurfaceConfig,
     hdr::{
         AutoHdrMode, DEFAULT_PAPER_WHITE_NITS, HdrCalibration, HdrOutputSpace, HdrParams,
         HdrSettings,
@@ -54,6 +54,8 @@ pub(crate) struct Mapping {
     pub scale: f32,
 }
 
+pub(crate) type Uniforms = [[f32; 4]; 12];
+
 impl Mapping {
     // SDL 3.4.22 SDL_windowsmodes.c:548-549 and SDL_waylandcolor.c:174-175
     // report SDR white in units of 80 nits. Cocoa reports 1.0 and relative
@@ -97,16 +99,27 @@ impl Mapping {
         })
     }
 
-    pub fn uniforms(self, output: HdrOutputSpace) -> [[f32; 4]; 9] {
-        let mut rows = [[0.0; 4]; 9];
-        rows[..8].copy_from_slice(&self.params.shader_uniforms());
-        rows[8][0] = self.scale;
-        rows[8][1] = f32::from(u8::from(output == HdrOutputSpace::Hdr10Pq));
+    pub fn uniforms(self, output: HdrOutputSpace, games: [Option<Rect>; 2]) -> Uniforms {
+        let mut rows = [[0.0; 4]; 12];
+        rows[..9].copy_from_slice(&self.params.shader_uniforms());
+        rows[9][0] = self.scale;
+        rows[9][1] = f32::from(u8::from(output == HdrOutputSpace::Hdr10Pq));
+        for (row, rect) in rows[10..].iter_mut().zip(games) {
+            if let Some(r) = rect.map(crate::source_rect) {
+                *row = [r.x, r.y, r.x + r.w, r.y + r.h];
+            }
+        }
         rows
     }
 }
 
 impl SdlBackend {
+    /// Allow expansion in these physical game rectangles for the next
+    /// presentation only. A preview or library frame has no game rectangles.
+    pub fn set_hdr_game_viewports(&mut self, games: [Option<Rect>; 2]) {
+        self.hdr_games = games;
+    }
+
     /// Poll the attached window between frames, before selecting vsync.
     /// Returns true if the picture needs repainting. No window is created
     /// for a software surface. Missing headroom or an unsupported pipeline
@@ -247,13 +260,13 @@ mod tests {
             ..VIVID
         };
         let map = Mapping::resolve(settings, 2, 2.0, 6.0, false).unwrap();
-        let linear = map.uniforms(HdrOutputSpace::ExtendedLinear);
-        let pq = map.uniforms(HdrOutputSpace::Hdr10Pq);
-        assert_eq!(linear[8][0].to_bits(), 3.0_f32.to_bits());
-        assert_eq!(linear[8][1].to_bits(), 0.0_f32.to_bits());
-        assert_eq!(pq[8][1].to_bits(), 1.0_f32.to_bits());
+        let linear = map.uniforms(HdrOutputSpace::ExtendedLinear, [None; 2]);
+        let pq = map.uniforms(HdrOutputSpace::Hdr10Pq, [None; 2]);
+        assert_eq!(linear[9][0].to_bits(), 3.0_f32.to_bits());
+        assert_eq!(linear[9][1].to_bits(), 0.0_f32.to_bits());
+        assert_eq!(pq[9][1].to_bits(), 1.0_f32.to_bits());
         assert_eq!(
-            (linear[0][2] * linear[8][0] * 80.0).to_bits(),
+            (linear[0][2] * linear[9][0] * 80.0).to_bits(),
             960.0_f32.to_bits()
         );
         assert_eq!((pq[0][2] * pq[0][3]).to_bits(), 960.0_f32.to_bits());

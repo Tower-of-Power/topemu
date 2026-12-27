@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Auto HDR for opaque game pixels. All light here is linear Rec.709 relative
-//! to SDR paper white until the final encoding. The presentation backend owns
-//! display discovery, swapchain selection and the platform's white scale.
+//! Auto HDR for opaque game pixels. In linear Rec.709, a gentle toe holds
+//! shadows down. A cubic above 0.55 of a 90% peak / 10% BT.2087 luminance
+//! blend lets even blue highlights through. Spare light approaches a preset
+//! ceiling exponentially. Stretching channel differences at fixed peak keeps
+//! the hue direction and fits both Display P3 and Rec.2020 (BT.2100).
+//! Extended sRGB can represent these colours with signed components.
+//! Shell pixels bypass the entire transform, including game white scaling.
 //!
 //! See `docs/research/auto-hdr.md` for the derivation, sources and beam order.
 #![forbid(unsafe_code)]
@@ -9,9 +13,13 @@
 /// Absolute reference white in cd/m² (ITU-R BT.2408-7 §2.1).
 pub const DEFAULT_PAPER_WHITE_NITS: f32 = 203.0;
 
-const PIVOT: f32 = 0.45;
+const KNEE: f32 = 0.55;
+const LUMA_WEIGHT: f32 = 0.1;
 const LUMINANCE: [f32; 3] = [0.2126, 0.7152, 0.0722];
 const SRGB: [f32; 4] = [0.04045, 12.92, 0.055, 2.4];
+// Componentwise lower bound on every row of both primary conversions.
+// For nonnegative RGB this much neutral light can safely be subtracted.
+const GAMUT_FLOOR: [f32; 3] = [0.016, 0.072, 0.0];
 
 // Linear D65 primaries, one destination channel per row (BT.2087).
 const TO_REC2020: [[f32; 3]; 3] = [
@@ -30,7 +38,7 @@ const PQ: [f32; 5] = [
     2392.0 / 128.0,
 ];
 
-/// Fraction of the display's extra light available to SDR highlights.
+/// Selects a ceiling for additional highlight light and chroma.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AutoHdrMode {
     #[default]
@@ -81,6 +89,8 @@ pub struct HdrParams {
     paper_white_nits: f32,
     headroom: f32,
     extra: f32,
+    toe: f32,
+    chroma: f32,
 }
 
 impl HdrParams {
@@ -97,11 +107,18 @@ impl HdrParams {
         } else {
             1.0
         };
-        let strength = match mode {
-            AutoHdrMode::Off => 0.0,
-            AutoHdrMode::Subtle => 0.25,
-            AutoHdrMode::Balanced => 0.5,
-            AutoHdrMode::Vivid => 1.0,
+        let (ceiling, chroma) = match mode {
+            AutoHdrMode::Off => (0.0, 0.0),
+            AutoHdrMode::Subtle => (0.5, 0.025),
+            AutoHdrMode::Balanced => (1.2, 0.05),
+            AutoHdrMode::Vivid => (2.2, 0.08),
+        };
+        // 1 - exp(-x) <= x. Resolve once, retaining small headroom changes.
+        let spare = headroom - 1.0;
+        let extra = if ceiling > 0.0 {
+            (-ceiling * (-spare / ceiling).exp_m1()).min(spare)
+        } else {
+            0.0
         };
         Self {
             paper_white_nits: if valid_white {
@@ -110,7 +127,9 @@ impl HdrParams {
                 DEFAULT_PAPER_WHITE_NITS
             },
             headroom,
-            extra: strength * (headroom - 1.0),
+            extra,
+            toe: 0.05 * extra.min(1.0),
+            chroma: chroma * (2.0 * extra).min(1.0),
         }
     }
 
@@ -120,37 +139,41 @@ impl HdrParams {
         self.headroom
     }
 
-    /// Expand linear SDR in [0, 1]. The cubic adds light with zero slope at
-    /// both ends. Weighting the increment by RGB / max(RGB) preserves hue
-    /// and limits the brightest channel to the available headroom.
+    /// Expand linear SDR in [0, 1]. Peak stays within headroom. The chroma
+    /// stretch multiplies all channel differences by the same positive gain.
     #[must_use]
     pub fn expand_pixel_linear(self, rgb: [f32; 3]) -> [f32; 3] {
         if self.extra == 0.0 {
             return rgb;
         }
         let rgb = rgb.map(|c| nonnegative(c).min(1.0));
-        let y = dot(LUMINANCE, rgb);
-        if y <= PIVOT {
-            return rgb;
+        let peak = max_channel(rgb);
+        let dark = 1.0 - peak;
+        let base = 1.0 - self.toe * dark * dark;
+        let drive = peak - LUMA_WEIGHT * (peak - dot(LUMINANCE, rgb));
+        if drive <= KNEE {
+            return rgb.map(|c| c * base);
         }
-        let t = ((y - PIVOT) / (1.0 - PIVOT)).min(1.0);
-        let extra = self.extra * (t * t * (3.0 - 2.0 * t)).min(1.0);
-        let peak = max_channel(rgb); // Positive because Y exceeds the pivot.
-        rgb.map(|c| c + (c / peak) * extra)
+        let t = ((drive - KNEE) / (1.0 - KNEE)).min(1.0);
+        let highlight = t * t * t;
+        let target = peak * base + self.extra * highlight;
+        let unit = rgb.map(|c| c / peak);
+        let saturation = 1.0 - unit[0].min(unit[1]).min(unit[2]);
+        let stretch = (self.chroma * saturation * highlight).min(dot(GAMUT_FLOOR, unit));
+        unit.map(|c| (c + (c - 1.0) * stretch) * target)
     }
 
-    /// Relative extended linear RGB. A beam or mask may have introduced
-    /// over-range light after expansion. Limit it with one gain for all
-    /// channels. Multiply by the platform white scale once at presentation.
+    /// Relative extended linear RGB. Limit beam overflow with one gain,
+    /// retaining signed wide-gamut components. Scale game white once at
+    /// presentation.
     #[must_use]
     pub fn encode_extended_linear(self, rgb: [f32; 3]) -> [f32; 3] {
-        let rgb = rgb.map(nonnegative);
+        let rgb = rgb.map(|c| if c.is_finite() { c } else { 0.0 });
         let peak = max_channel(rgb);
-        if peak > self.headroom {
-            rgb.map(|c| (c / peak) * self.headroom)
-        } else {
-            rgb
+        if peak <= self.headroom {
+            return rgb;
         }
+        rgb.map(|c| (c / peak) * self.headroom)
     }
 
     /// Normalized HDR10 RGB before quantization. Convert primaries in
@@ -161,25 +184,26 @@ impl HdrParams {
             .map(|c| pq_encode(f64::from(c) * f64::from(self.paper_white_nits)))
     }
 
-    /// Fragment constants in eight contiguous four-float rows. Rows are
-    /// (pivot, maximum extra, headroom, paper white in nits), luminance,
+    /// Fragment constants in nine contiguous four-float rows. Rows are
+    /// (knee, maximum extra, headroom, paper white in nits), luminance and weight,
     /// sRGB (breakpoint, divisor, offset, power), PQ (m1, m2, c1, c2),
-    /// PQ (c3, peak nits), then the three Rec.2020 matrix rows.
+    /// (c3, peak nits, toe, chroma), three Rec.2020 rows and the gamut floor.
     #[must_use]
-    pub const fn shader_uniforms(self) -> [[f32; 4]; 8] {
+    pub const fn shader_uniforms(self) -> [[f32; 4]; 9] {
         const fn padded([r, g, b]: [f32; 3]) -> [f32; 4] {
             [r, g, b, 0.0]
         }
         let [m1, m2, c1, c2, c3] = PQ;
         [
-            [PIVOT, self.extra, self.headroom, self.paper_white_nits],
-            padded(LUMINANCE),
+            [KNEE, self.extra, self.headroom, self.paper_white_nits],
+            [LUMINANCE[0], LUMINANCE[1], LUMINANCE[2], LUMA_WEIGHT],
             SRGB,
             [m1, m2, c1, c2],
-            [c3, PQ_MAX_NITS, 0.0, 0.0],
+            [c3, PQ_MAX_NITS, self.toe, self.chroma],
             padded(TO_REC2020[0]),
             padded(TO_REC2020[1]),
             padded(TO_REC2020[2]),
+            padded(GAMUT_FLOOR),
         ]
     }
 }
@@ -316,8 +340,8 @@ mod tests {
                         let y = output[0];
                         identical(output, [y; 3]);
                         assert!(y > previous && y <= hdr.headroom(), "{mode:?} {code}");
-                        if input[0] <= PIVOT {
-                            identical(output, input);
+                        if input[0] <= KNEE {
+                            assert!(y <= input[0] && y >= 0.95 * input[0]);
                         }
                         previous = y;
                     }
@@ -327,31 +351,42 @@ mod tests {
     }
 
     #[test]
-    fn pivot_preserves_midtones_and_joins_with_unit_slope() {
-        let hdr = params(AutoHdrMode::Vivid, 1000.0);
-        for rgb in [[0.0; 3], [0.18; 3], [PIVOT; 3], [0.8, 0.3, 0.1]] {
-            identical(hdr.expand_pixel_linear(rgb), rgb);
+    fn shadows_and_midtones_hold_their_contrast_and_skies_stay_near_sdr() {
+        let hdr = params(AutoHdrMode::Vivid, 1600.0);
+        identical(hdr.expand_pixel_linear([0.0; 3]), [0.0; 3]);
+        for code in 1..=128 {
+            let rgb = decode_srgb([code, code / 2, code / 4]);
+            let out = hdr.expand_pixel_linear(rgb);
+            assert!(out[0] < rgb[0] && out[0] >= 0.95 * rgb[0]);
+            close(out.map(|c| c / out[0]), rgb.map(|c| c / rgb[0]));
         }
         let grey = |y| hdr.expand_pixel_linear([y; 3])[0];
         let step = 0.0001;
-        let slope = (grey(PIVOT + step) - grey(PIVOT)) / step;
-        assert!((slope - 1.0).abs() < 0.01);
-        close(hdr.expand_pixel_linear([0.725; 3]), [2.725; 3]);
-        let end_slope = (grey(1.0) - grey(1.0 - step)) / step;
-        assert!((end_slope - 1.0).abs() < 0.01);
+        let left = grey(KNEE) - grey(KNEE - step);
+        let right = grey(KNEE + step) - grey(KNEE);
+        assert!(((left - right) / step).abs() < 0.01);
+        let sky = decode_srgb([145, 180, 204]);
+        assert!((hdr.expand_pixel_linear(sky)[2] - sky[2]).abs() < 0.01);
     }
 
     #[test]
-    fn presets_use_their_fraction_of_spare_light() {
-        for (mode, endpoint) in MODES.into_iter().zip([1.0, 2.0, 3.0, 5.0]) {
-            let hdr = params(mode, 1000.0);
-            identical(hdr.expand_pixel_linear([1.0; 3]), [endpoint; 3]);
+    fn white_rolls_off_at_the_preset_ceiling_on_high_headroom_displays() {
+        for (mode, ceiling) in MODES.into_iter().zip([1.0_f32, 1.5, 2.2, 3.2]) {
+            let mut last = 1.0;
+            for peak in [200.0, 201.0, 400.0, 800.0, 1200.0, 1600.0, 10_000.0] {
+                let hdr = params(mode, peak);
+                let white = hdr.expand_pixel_linear([1.0; 3])[0];
+                assert!(white >= last && white <= ceiling.min(hdr.headroom()));
+                if peak >= 1200.0 {
+                    assert!(white >= 0.92 * ceiling);
+                }
+                last = white;
+            }
         }
     }
 
     #[test]
-    fn saturated_colours_preserve_channel_ratios_and_black_channels() {
-        let hdr = params(AutoHdrMode::Vivid, 1000.0);
+    fn saturated_highlights_expand_without_rotating_hue() {
         for rgb in [
             [1.0, 0.0, 0.0],
             [0.0, 1.0, 0.0],
@@ -363,14 +398,41 @@ mod tests {
             [0.01, 0.85, 1.0],
             [0.95, 0.99, 0.2],
         ] {
-            let output = hdr.expand_pixel_linear(rgb);
-            let peak = max_channel(output);
-            assert!(peak <= hdr.headroom());
-            if dot(LUMINANCE, rgb) <= PIVOT {
-                identical(output, rgb);
-            } else {
-                assert!(peak > max_channel(rgb));
-                close(output.map(|c| c / peak), rgb.map(|c| c / max_channel(rgb)));
+            let hue = |c: [f32; 3]| {
+                let min = c[0].min(c[1]).min(c[2]);
+                c.map(|v| (v - min) / (max_channel(c) - min))
+            };
+            for &mode in &MODES[1..] {
+                let hdr = params(mode, 1600.0);
+                let output = hdr.expand_pixel_linear(rgb);
+                let peak = max_channel(output);
+                assert!(peak > 1.0 && peak <= hdr.headroom());
+                close(hue(output), hue(rgb));
+            }
+        }
+    }
+
+    #[test]
+    fn chroma_can_leave_srgb_but_fits_display_p3_and_rec2020_without_clipping() {
+        // D65 linear sRGB -> Display P3, derived from CSS Color 4 primaries.
+        let p3 = [
+            [0.822_462, 0.177_538, 0.0],
+            [0.033_194, 0.966_806, 0.0],
+            [0.017_083, 0.072_397, 0.910_52],
+        ];
+        let hdr = params(AutoHdrMode::Vivid, 1600.0);
+        let gold = hdr.expand_pixel_linear([1.0, 0.65, 0.01]);
+        assert!(gold[2] < 0.0);
+        identical(hdr.encode_extended_linear(gold), gold);
+        let codes = [0, 16, 100, 160, 200, 230, 250, 255];
+        for r in codes {
+            for g in codes {
+                for b in codes {
+                    let out = hdr.expand_pixel_linear(decode_srgb([r, g, b]));
+                    for row in p3.into_iter().chain(TO_REC2020) {
+                        assert!((0.0..=hdr.headroom()).contains(&dot(row, out)));
+                    }
+                }
             }
         }
     }
@@ -398,7 +460,8 @@ mod tests {
             }
         }
         let hdr = params(AutoHdrMode::Vivid, f32::MAX);
-        identical(hdr.expand_pixel_linear([1.0; 3]), [50.0; 3]);
+        assert_eq!(hdr.headroom().to_bits(), 50.0_f32.to_bits());
+        close(hdr.expand_pixel_linear([1.0; 3]), [3.2; 3]);
         let bad = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
         identical(hdr.expand_pixel_linear(bad), [0.0; 3]);
         assert!(hdr.encode_hdr10_pq(bad).into_iter().all(f64::is_finite));
@@ -437,7 +500,7 @@ mod tests {
     fn rec2020_preserves_d65_and_precedes_pq() {
         close(rec709_to_rec2020([1.0; 3]), [1.0; 3]);
         let hdr = params(AutoHdrMode::Vivid, 1000.0);
-        let white = hdr.encode_hdr10_pq(hdr.expand_pixel_linear([1.0; 3]));
+        let white = hdr.encode_hdr10_pq([hdr.headroom(); 3]);
         for code in white {
             assert!((pq_decode(code) - 1000.0).abs() < 0.001);
         }
@@ -451,18 +514,23 @@ mod tests {
     fn shader_rows_match_reference_units_and_matrix_order() {
         let hdr = params(AutoHdrMode::Balanced, 1000.0);
         let rows = hdr.shader_uniforms();
-        assert_eq!(size_of_val(&rows), 128);
-        let [pivot, extra, headroom, white] = rows[0];
-        identical([pivot, extra, headroom], [0.45, 2.0, 5.0]);
+        assert_eq!(size_of_val(&rows), 144);
+        let [knee, extra, headroom, white] = rows[0];
+        identical([knee, extra, headroom], [0.55, hdr.extra, 5.0]);
         assert_eq!(white.to_bits(), 200.0_f32.to_bits());
-        let [r, g, b, _] = rows[1];
+        let [r, g, b, weight] = rows[1];
         identical([r, g, b], LUMINANCE);
+        assert_eq!(weight.to_bits(), LUMA_WEIGHT.to_bits());
         assert_eq!(rows[2].map(f32::to_bits), SRGB.map(f32::to_bits));
         let [m1, m2, c1, c2] = rows[3];
-        let [c3, peak, _, _] = rows[4];
+        let [c3, peak, toe, chroma] = rows[4];
+        identical([toe, chroma, 0.0], [0.05, 0.05, 0.0]);
         assert_eq!([m1, m2, c1, c2, c3].map(f32::to_bits), PQ.map(f32::to_bits));
         assert_eq!(peak.to_bits(), 10_000.0_f32.to_bits());
-        for (row, expected) in rows[5..].iter().zip(TO_REC2020) {
+        for (row, expected) in rows[5..]
+            .iter()
+            .zip(TO_REC2020.into_iter().chain([GAMUT_FLOOR]))
+        {
             let &[r, g, b, _] = row;
             identical([r, g, b], expected);
         }
