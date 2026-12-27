@@ -8,6 +8,8 @@ use top_host_api::{
 
 use super::*;
 
+mod texture;
+
 const VRAM: u32 = 0xA500_0000;
 const PARAM: u32 = 0x10_0000;
 const LIST: u32 = 0x20_0000;

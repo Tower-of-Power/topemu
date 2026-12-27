@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Dreamcast sound and graphics inspection at the session's current cut.
-//! Graphics addresses are byte offsets on the 32-bit texture memory path
-//! before mirroring, except where explicitly given in words.
+//! Display lists use the 32-bit texture memory path, textures the 64-bit
+//! path. Addresses are byte offsets before mirroring unless given in words.
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -245,6 +245,83 @@ pub struct DcTileMask {
     pub rows: [u32; 32],
 }
 
+/// Inspect a submitted material or interpret memory without a display list.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DcTextureSource {
+    /// Area 0 or 1, as in [`DcPolygonView`]. A single material appears twice.
+    Polygon { id: DcPolygonId, area: usize },
+    /// Raw TSP and texture control words from a parameter block.
+    Words { tsp: u32, control: u32 },
+}
+
+/// Format of the selected level. Banks have 16 or 256 entries respectively.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DcTextureFormat {
+    Argb1555,
+    Rgb565,
+    Argb4444,
+    Yuv422,
+    BumpMap,
+    Palette4 {
+        bank: u32,
+    },
+    Palette8 {
+        bank: u32,
+    },
+    /// Format code 7, interpreted as ARGB1555.
+    Reserved,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DcTextureLayout {
+    Twiddled,
+    /// Twiddled indices following a 2048-byte code book.
+    VectorQuantised,
+    /// Distance between rows in texels, which can differ from the width.
+    Raster {
+        stride: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DcTexel {
+    /// Unpacked texel after code book lookup, before palette lookup, or
+    /// the complete palette RAM word when viewing the palette itself.
+    pub raw: u32,
+    /// Alpha, red, green, blue before filtering or shading. Bump maps keep
+    /// S and R in the high and low bytes of `raw` and show the model's white.
+    pub argb: [u8; 4],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcTextureView {
+    /// Base of the entire texture on the 64-bit path, including any code book.
+    pub address: u32,
+    pub format: DcTextureFormat,
+    pub layout: DcTextureLayout,
+    /// Number of stored levels, including the full resolution.
+    pub levels: u32,
+    /// Width and height of this level, at most 1024 each.
+    pub size: [u32; 2],
+    /// One entry per texel, left to right then top to bottom.
+    pub texels: Vec<DcTexel>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DcPaletteFormat {
+    Argb1555,
+    Rgb565,
+    Argb4444,
+    Argb8888,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcPaletteView {
+    pub format: DcPaletteFormat,
+    /// All 1024 entries in palette RAM order.
+    pub entries: Vec<DcTexel>,
+}
+
 /// Passive views of the Dreamcast hardware.
 pub trait DcProbeExt: Probe {
     fn dc_arm(&self) -> DcArmView;
@@ -285,6 +362,17 @@ pub trait DcProbeExt: Probe {
     /// [`DebugError::Unavailable`] for an invalid floating-point environment,
     /// an unterminated array or a search exceeding 2²¹ list words in total.
     fn dc_highlight(&self, id: DcPolygonId) -> Result<Vec<DcTileMask>, DebugError>;
+
+    /// Decode one stored level at the current cut. Level zero is the
+    /// largest. Each successive level halves both dimensions down to 1×1.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] for an absent polygon, a
+    /// modifier volume, an untextured polygon or an invalid area or level.
+    fn dc_texture(&self, source: DcTextureSource, level: u32) -> Result<DcTextureView, DebugError>;
+
+    /// Inspect raw and decoded entries under the current `PAL_RAM_CTRL`.
+    fn dc_palette(&self) -> DcPaletteView;
 }
 
 /// Inspection has no mutating commands.

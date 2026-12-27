@@ -167,7 +167,7 @@ pub(super) fn objects(
     }))
 }
 
-fn selected(scene: Snapshot<'_>, id: DcPolygonId) -> Result<Primitive, DebugError> {
+pub(super) fn selected(scene: Snapshot<'_>, id: DcPolygonId) -> Result<Primitive, DebugError> {
     let mut stream = words(scene, id.region, id.list)?;
     let (_, _, entry) = core::iter::from_fn(|| stream.next_word())
         .nth(id.word)
