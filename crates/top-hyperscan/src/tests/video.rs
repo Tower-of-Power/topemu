@@ -220,8 +220,9 @@ fn run(board: &mut HyperScan, memory: &mut Memory<'_>, clocks: u64) -> Event {
     }
 }
 
-fn pixel(x: u32, sample: Option<u16>) -> Option<VideoEvent> {
-    Some(VideoEvent::Pixel { x, y: 0, sample })
+#[track_caller]
+fn assert_pixel(event: Option<VideoEvent>, x: u32, sample: Option<u16>) {
+    assert_eq!(event, Some(VideoEvent::Pixel { x, y: 0, sample }));
 }
 
 #[test]
@@ -242,10 +243,7 @@ fn tv_wins_fresh_dma_tie_and_restores_a_held_fetch_and_half_word() {
     let store = run(&mut board, &mut memory, 2).beat.unwrap();
     assert_eq!(store.master, Master::Dma);
     assert_eq!(memory.ram[0], 0x11);
-    assert_eq!(
-        run(&mut board, &mut memory, 5).video,
-        pixel(0, Some(0x3412))
-    );
+    assert_pixel(run(&mut board, &mut memory, 5).video, 0, Some(0x3412));
 
     let mut restored = board.clone();
     let mut copy = memory.ram.to_vec();
@@ -262,11 +260,11 @@ fn tv_wins_fresh_dma_tie_and_restores_a_held_fetch_and_half_word() {
         assert_eq!(event, restored.tick(&mut restored_memory));
         match clock {
             1 => assert_eq!(event.beat.unwrap().request.address, 4),
-            4 => assert_eq!(event.video, pixel(1, Some(0x7856))),
-            8 => assert_eq!(event.video, pixel(2, Some(0xefcd))),
+            4 => assert_pixel(event.video, 1, Some(0x7856)),
+            8 => assert_pixel(event.video, 2, Some(0xefcd)),
             9 => assert_eq!(event.beat.unwrap().reply, Reply::Error),
-            12 => assert_eq!(event.video, pixel(3, Some(0xab89))),
-            16 => assert_eq!(event.video, pixel(4, None)),
+            12 => assert_pixel(event.video, 3, Some(0xab89)),
+            16 => assert_pixel(event.video, 4, None),
             _ => assert_eq!(event.video, None),
         }
     }
@@ -288,13 +286,10 @@ fn word_retiring_on_the_pixel_edge_cannot_leak_into_the_next_pair() {
     run(&mut board, &mut memory, 428);
     board.set_waits(0);
     let late = run(&mut board, &mut memory, 8);
-    assert_eq!(late.video, pixel(0, None));
+    assert_pixel(late.video, 0, None);
     assert_eq!(late.beat.unwrap().reply, Reply::Ready(0x0403_0201));
-    assert_eq!(run(&mut board, &mut memory, 4).video, pixel(1, None));
-    assert_eq!(
-        run(&mut board, &mut memory, 4).video,
-        pixel(2, Some(0x0605))
-    );
+    assert_pixel(run(&mut board, &mut memory, 4).video, 1, None);
+    assert_pixel(run(&mut board, &mut memory, 4).video, 2, Some(0x0605));
 }
 
 #[test]
