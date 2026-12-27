@@ -419,19 +419,18 @@ fn tv_beats_spu_on_tie_clock_pause_stalls_grant_and_oob_bank_faults() {
     }
     assert!(retired);
 
-    // 2. TV wins a fresh tie against SPU, and out-of-range SPU bank (>= 16 MiB) faults cleanly.
+    // 2. TV wins a fresh tie against SPU at line 0 lookahead (clock 428), and an
+    //    out-of-range SPU bank (>= 16 MiB) faults cleanly and stops the voice.
     let mut board2 = HyperScan::default();
     write(&mut board2, CLOCK + 4, 3); // 27 MHz CPU so TV and AHB align cleanly
     write(&mut board2, TV, 0x1100); // QVGA
-    let mut tv_ready = false;
-    for _ in 0..1_000 {
-        let _ = board2.advance(&mut memory, u64::MAX);
-        if board2.soc.tv_request().is_some() && board2.arbiter.held.is_none() {
-            tv_ready = true;
-            break;
-        }
+    let mut remaining = 427 * REFERENCE;
+    while remaining > 0 {
+        let (spent, _) = board2.advance(&mut memory, remaining);
+        remaining -= spent;
     }
-    assert!(tv_ready);
+    assert_eq!(board2.soc.tv_request(), None);
+    assert!(board2.arbiter.held.is_none());
     write(&mut board2, SPU + 0x107c, 2); // BankAddr=2 => byte address 0x0100_0000 (>= 16 MiB)
     write(&mut board2, SPU + 0x0004, 0x5000);
     write(&mut board2, SPU + 0x1000, 1);
