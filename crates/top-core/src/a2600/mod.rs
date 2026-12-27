@@ -1552,7 +1552,7 @@ impl Machine {
     /// the cut, before RIOT output masking and the TIA trigger latch.
     #[must_use]
     pub fn joystick(&self, port: usize) -> Option<(u8, bool)> {
-        let jack = self.ports.jacks.get(port)?;
+        let jack = self.ports.jacks.as_slice().get(port)?;
         if jack.device != Controller::Joystick {
             return None;
         }
