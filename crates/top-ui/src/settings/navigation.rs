@@ -172,7 +172,7 @@ fn tab_list<T: Copy + Eq>(
         });
         if active {
             *focus = Some(response.id);
-            if reveal || moved {
+            if clicked.is_none() && (reveal || moved) {
                 response.scroll_to_me(None);
                 if moved || take_focus {
                     response.request_focus();

@@ -6,7 +6,6 @@
 use std::{io, sync::mpsc};
 
 use top_host_api::{ExecutionProfile, ExecutionReport};
-use top_i18n::t;
 use top_runtime::{
     ProfileOffer, ProfileReply, ProfileWatch, execution::profiles, input::InputProvider,
 };
@@ -113,7 +112,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         self.apply_suggestion(action, target)?;
                         return self.sync_suggestions(focused, visible);
                     }
-                    Ok(Err(_)) => return Err(io::Error::other(t!("execution-switch-failed"))),
+                    Ok(Err(_)) => {
+                        return Err(io::Error::other(
+                            self.bridge.locale().t("execution-switch-failed"),
+                        ));
+                    }
                     _ => {}
                 }
             }

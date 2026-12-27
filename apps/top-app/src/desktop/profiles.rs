@@ -132,21 +132,24 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 restart,
             } => {
                 if self.profile_locked() || self.starting.is_some() || self.loading.is_some() {
-                    return Err(io::Error::other(t!("execution-locked")));
+                    return Err(self.profile_locked_error());
                 }
                 let mut proposed = self.config.settings.clone();
                 let limit = proposed.profile_ceiling(system, game.as_deref());
                 if !proposed.set_launch_profile(system, game.as_deref(), limit, choice) {
-                    return Err(io::Error::other(t!(
-                        "execution-unavailable",
-                        profile = profile_label(choice.unwrap_or_default())
-                    )));
+                    let message = top_i18n::with_locale(self.bridge.locale(), || {
+                        t!(
+                            "execution-unavailable",
+                            profile = profile_label(choice.unwrap_or_default())
+                        )
+                    });
+                    return Err(io::Error::other(message));
                 }
                 if !restart {
                     return self.save_profile(proposed);
                 }
                 let (Some(game), Some(choice)) = (game, choice) else {
-                    return Err(io::Error::other(t!("execution-locked")));
+                    return Err(self.profile_locked_error());
                 };
                 self.restart_profile(
                     Selection {
@@ -161,6 +164,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    fn profile_locked_error(&self) -> io::Error {
+        io::Error::other(self.bridge.locale().t("execution-locked"))
+    }
+
     fn restart_profile(&mut self, selection: Selection, proposed: &Config) -> io::Result<()> {
         let Some(running) = self.game.as_ref().filter(|g| {
             g.key == selection.game
@@ -168,18 +175,20 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 && g.patched.is_none()
                 && g.hosted.is_none()
         }) else {
-            return Err(io::Error::other(t!("execution-locked")));
+            return Err(self.profile_locked_error());
         };
         let staged = self
             .stage_with_config(&running.locator, proposed)
-            .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
+            .map_err(|refusal| {
+                io::Error::other(refusal.problem.message_in(self.bridge.locale()))
+            })?;
         if staged.key != running.key
             || staged.is_libretro()
             || super::game_switch::staged_disc(&staged).is_some() != running.cd.is_some()
             || super::game_switch::staged_mdplus(&staged).is_some() != running.mdplus.is_some()
             || self.profile_locked()
         {
-            return Err(io::Error::other(t!("execution-locked")));
+            return Err(self.profile_locked_error());
         }
         self.begin_launch();
         let launch = self.launch_id;

@@ -17,7 +17,7 @@ jaguar-need-development-boot = Este arquivo é um programa de Jaguar, não um ca
 
 # Context: Jaguar General tab (advanced), the execution profile. Room: ~24 characters.
 option-jag-execution-profile = Perfil de execução
-    .help = Equilibrado é mais rápido e indicado para jogar. Preciso segue a temporização do hardware passo a passo, é bem mais lento e é necessário para o depurador de temporização e as validações de integridade. A escolha vale ao abrir o jogo.
+    .help = Equilibrado usa menos tempo de processamento. Preciso segue a temporização do hardware passo a passo, é bem mais lento e é necessário para o depurador de temporização e as validações de integridade. A escolha vale ao abrir o jogo.
 # Context: Execution profile choice, also shown in the board's status detail.
 option-jag-execution-profile-exact = Preciso
 # Context: Execution profile choice, also shown in the board's status detail.

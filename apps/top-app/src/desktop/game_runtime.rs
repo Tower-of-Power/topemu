@@ -430,18 +430,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(Pending::EnableIntegrity),
                         Err(CommandError::Debug(DebugError::IntegrityOption(reason))),
                     ) if game.family == top_content::Family::Jaguar => {
-                        let message = match reason {
-                            top_session::jag::CD_SPEED_CLAIM_REFUSAL => t!("jaguar-claim-cd-speed"),
-                            top_session::jag::CLOCK_SCALE_CLAIM_REFUSAL => {
-                                t!("jaguar-claim-clock-scale")
-                            }
-                            top_session::jag::IDLE_LOOP_CLAIM_REFUSAL => {
-                                t!("jaguar-claim-idle-loop")
-                            }
-                            top_session::jag::PLAY_CLAIM_REFUSAL => t!("jaguar-claim-play"),
-                            _ => t!("jaguar-claim-unqualified"),
+                        let id = match reason {
+                            top_session::jag::CD_SPEED_CLAIM_REFUSAL => "jaguar-claim-cd-speed",
+                            top_session::jag::CLOCK_SCALE_CLAIM_REFUSAL => "jaguar-claim-clock-scale",
+                            top_session::jag::IDLE_LOOP_CLAIM_REFUSAL => "jaguar-claim-idle-loop",
+                            top_session::jag::PLAY_CLAIM_REFUSAL => "jaguar-claim-play",
+                            _ => "jaguar-claim-unqualified",
                         };
-                        self.report(message);
+                        self.report(self.bridge.locale().t(id));
                     }
                     (pending, Err(CommandError::PauseRateLimited { frames_remaining })) => {
                         #[allow(clippy::cast_precision_loss)]
@@ -748,7 +744,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                                 top_session::jag::STATE_REQUIRES_EXACT,
                             ),
                         ))),
-                    ) => self.report(t!("jaguar-state-requires-exact", slot = slot.get())),
+                    ) => self.report(t!(self.bridge.locale() => "jaguar-state-requires-exact", slot = slot.get())),
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(
@@ -756,7 +752,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                                 top_session::jag::STATE_REQUIRES_PLAY,
                             ),
                         ))),
-                    ) => self.report(t!("jaguar-state-requires-play", slot = slot.get())),
+                    ) => self.report(t!(self.bridge.locale() => "jaguar-state-requires-play", slot = slot.get())),
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(
@@ -764,7 +760,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                                 top_session::jag::STATE_REQUIRES_OLDER_PLAY,
                             ),
                         ))),
-                    ) => self.report(t!("jaguar-state-requires-older-play", slot = slot.get())),
+                    ) => self.report(t!(self.bridge.locale() => "jaguar-state-requires-older-play", slot = slot.get())),
                     (
                         Some(Pending::Load(slot)),
                         Err(CommandError::Load(top_session::GuardError::Load(

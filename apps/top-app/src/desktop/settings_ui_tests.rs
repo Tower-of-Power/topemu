@@ -80,9 +80,14 @@ fn profile_deferral_changes_only_the_next_launch_and_a_failed_restart_keeps_the_
         restart,
     };
     assert!(app.profile_page(MegaDrive, Some(&key)).is_none());
+    app.bridge.set_locale(top_i18n::LocaleSnapshot::source());
     let error = app.edit_profile(edit(Some(Play), true)).unwrap_err();
     assert!(error.to_string().contains("Balanced"));
     assert!(error.to_string().contains("Accurate"));
+    app.bridge.set_locale(top_i18n::LocaleSnapshot::for_tag("pt-BR"));
+    let error = app.edit_profile(edit(Some(Play), true)).unwrap_err();
+    assert!(error.to_string().contains("Equilibrado"));
+    assert!(error.to_string().contains("Preciso"));
     assert!(!app.config.settings.has_game_profile(MegaDrive, &key));
     app.edit_profile(edit(Some(Exact), false)).unwrap();
     assert_kept(&mut app, id, &before);

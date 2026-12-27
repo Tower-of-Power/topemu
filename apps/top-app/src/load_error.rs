@@ -1637,17 +1637,15 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
             top_session::ProLoadError::UnsupportedFpga(_) => "Use a standard SSF configuration.",
             top_session::ProLoadError::RendererPlayOnly
             | top_session::ProLoadError::LiveM92PlayOnly => {
-                return Problem::new(
-                    if *pro == top_session::ProLoadError::LiveM92PlayOnly {
-                        top_i18n::t!("md-m92-requires-play")
-                    } else {
-                        top_i18n::t!("md-pro-requires-play")
-                    },
-                    top_i18n::t!(
-                        "execution-unavailable",
-                        profile = top_i18n::t!("execution-play")
-                    ),
-                );
+                let id = if *pro == top_session::ProLoadError::LiveM92PlayOnly {
+                    "md-m92-requires-play"
+                } else {
+                    "md-pro-requires-play"
+                };
+                let detail = SOURCE.with(|source| {
+                    t!(source => "execution-unavailable", profile = source.t("execution-play"))
+                });
+                return LaunchMessage::new(id).problem(detail);
             }
             top_session::ProLoadError::ProgramTooLarge => {
                 "Select a cartridge image of 16 MiB or less."
@@ -1872,6 +1870,8 @@ pub(crate) mod tests {
         let problem = from_start(&error, Path::new(""));
         assert!(problem.summary.contains("Balanced profile"));
         assert!(problem.detail.contains("Accurate"));
+        let portuguese = LocaleSnapshot::for_tag("pt-BR");
+        assert!(problem.message_in(&portuguese).contains("Equilibrado"));
     }
 
     #[cfg(any(unix, windows))]

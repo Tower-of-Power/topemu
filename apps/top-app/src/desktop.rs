@@ -2257,7 +2257,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .and_then(|game| game.cd.as_ref())
             .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::X32Cd { exact: false })
         {
-            self.show_notice(top_i18n::t!("md-32xcd-debugger-profile"), 8.0);
+            self.show_notice(self.bridge.locale().t("md-32xcd-debugger-profile"), 8.0);
             return Ok(());
         }
         if self.game.as_ref().is_some_and(|game| game.linked) {

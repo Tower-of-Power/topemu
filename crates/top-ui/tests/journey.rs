@@ -2208,6 +2208,16 @@ mod settings {
         let controls = s.frame([]);
         assert_eq!(controls.tree.focus, controls.node(Role::Tab, "Controls").0);
         assert!(controls.shows("Controller 1"));
+        // A click takes precedence over a simultaneous keyboard move.
+        let click = controls.action(Role::Tab, "General", Action::Click);
+        s.frame(
+            key(Key::ArrowDown, Modifiers::NONE)
+                .into_iter()
+                .chain([click]),
+        );
+        let general = s.frame([]);
+        assert_eq!(general.tree.focus, general.node(Role::Tab, "General").0);
+        assert!(general.shows("Region"));
     }
 
     #[test]
