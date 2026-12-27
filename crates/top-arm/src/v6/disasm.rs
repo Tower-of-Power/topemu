@@ -4,8 +4,8 @@
 //!
 //! [`Arm`] and [`Thumb`] format one word with the address it was fetched from, so that a
 //! branch shows its absolute target. They know only the rows of [`super::decode`]: any other
-//! word prints as `undefined`, `ARMv4T` instructions included, so a caller asks
-//! [`lookup_arm`] or [`lookup_thumb`] first and sends the rest to the `ARMv4T` formatter.
+//! word prints as `undefined`, `ARMv4T` instructions included. Use
+//! [`crate::disasm::Instruction`] for the combined instruction set.
 //!
 //! The syntax is the unified one of ARM DDI 0406C (condition at the end of the mnemonic,
 //! `ASX` and `SAX` for the exchanging forms), with the register names and the `cs`/`cc`
@@ -16,7 +16,7 @@
 
 use core::fmt;
 
-use super::decode::{lookup_arm, lookup_thumb};
+use super::decode::{Row, lookup_arm, lookup_thumb};
 use super::simd::{Op, Prefix};
 use crate::level::Arch;
 
@@ -101,6 +101,29 @@ fn offset(f: &mut fmt::Formatter<'_>, word: u32, amount: u32) -> fmt::Result {
 }
 
 impl Arm {
+    /// MSR selects status bytes by bits 19:16, in flags, status, extension,
+    /// control order (ARM DDI 0100I, A4, MSR). Do not name an empty field set.
+    pub(crate) fn msr(f: &mut fmt::Formatter<'_>, w: u32) -> fmt::Result {
+        let immediate = bit(w, 25);
+        if field(w, 12, 4) != 15 || field(w, 16, 4) == 0 || (!immediate && field(w, 4, 8) != 0) {
+            return write!(f, ".word {w:#010x}");
+        }
+        let cond = CONDITIONS[(w >> 28) as usize];
+        let psr = if bit(w, 22) { "spsr" } else { "cpsr" };
+        write!(f, "msr{cond} {psr}_")?;
+        for (at, name) in [(19, "f"), (18, "s"), (17, "x"), (16, "c")] {
+            if bit(w, at) {
+                f.write_str(name)?;
+            }
+        }
+        if immediate {
+            let value = field(w, 0, 8).rotate_right(2 * field(w, 8, 4));
+            write!(f, ", #{value:#x}")
+        } else {
+            write!(f, ", {}", reg(w, 0))
+        }
+    }
+
     /// `CPS` and its two interrupt forms (bits 19:18 imod, bit 17 mode change).
     fn cps(f: &mut fmt::Formatter<'_>, w: u32) -> fmt::Result {
         let mode = field(w, 0, 5);
@@ -154,8 +177,25 @@ impl Arm {
         }
     }
 
-    /// `MCR2` and `MRC2`: `MRC2` into register 15 writes the flags.
-    fn coprocessor_register(f: &mut fmt::Formatter<'_>, w: u32) -> fmt::Result {
+    /// CDP, MCR and MRC, conditional or unconditional. Reads into R15 write the flags.
+    pub(crate) fn coprocessor(f: &mut fmt::Formatter<'_>, w: u32) -> fmt::Result {
+        let tail = if w >> 28 == 15 {
+            "2"
+        } else {
+            CONDITIONS[(w >> 28) as usize]
+        };
+        if !bit(w, 4) {
+            return write!(
+                f,
+                "cdp{tail} p{}, #{}, c{}, c{}, c{}, #{}",
+                field(w, 8, 4),
+                field(w, 20, 4),
+                field(w, 12, 4),
+                field(w, 16, 4),
+                field(w, 0, 4),
+                field(w, 5, 3)
+            );
+        }
         let load = bit(w, 20);
         let core = if load && field(w, 12, 4) == 15 {
             FLAGS
@@ -164,8 +204,8 @@ impl Arm {
         };
         write!(
             f,
-            "{} p{}, #{}, {core}, c{}, c{}, #{}",
-            if load { "mrc2" } else { "mcr2" },
+            "{}{tail} p{}, #{}, {core}, c{}, c{}, #{}",
+            if load { "mrc" } else { "mcr" },
             field(w, 8, 4),
             field(w, 21, 3),
             field(w, 16, 4),
@@ -303,15 +343,21 @@ impl Arm {
 }
 
 impl fmt::Display for Arm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match lookup_arm(self.opcode, self.level) {
+            Some(row) => self.fmt_row(f, row),
+            None => f.write_str("undefined"),
+        }
+    }
+}
+
+impl Arm {
     #[allow(
         clippy::too_many_lines,
         reason = "one arm per decode row, in the order of the table"
     )]
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    pub(crate) fn fmt_row(self, f: &mut fmt::Formatter<'_>, row: &Row) -> fmt::Result {
         let w = self.opcode;
-        let Some(row) = lookup_arm(w, self.level) else {
-            return f.write_str("undefined");
-        };
         let cond = CONDITIONS[(w >> 28) as usize];
         match row.name {
             "BLX imm" => {
@@ -342,17 +388,7 @@ impl fmt::Display for Arm {
                 bang(bit(w, 21))
             ),
             "CLREX" => f.write_str("clrex"),
-            "CDP2" => write!(
-                f,
-                "cdp2 p{}, #{}, c{}, c{}, c{}, #{}",
-                field(w, 8, 4),
-                field(w, 20, 4),
-                field(w, 12, 4),
-                field(w, 16, 4),
-                field(w, 0, 4),
-                field(w, 5, 3)
-            ),
-            "MCR2" | "MRC2" => Self::coprocessor_register(f, w),
+            "CDP2" | "MCR2" | "MRC2" => Self::coprocessor(f, w),
             "LDC2 offset or pre-indexed"
             | "LDC2 upward"
             | "LDC2 downward"
@@ -468,10 +504,16 @@ impl fmt::Display for Arm {
 
 impl fmt::Display for Thumb {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match lookup_thumb(self.opcode, self.level) {
+            Some(row) => self.fmt_row(f, row),
+            None => f.write_str("undefined"),
+        }
+    }
+}
+
+impl Thumb {
+    pub(crate) fn fmt_row(self, f: &mut fmt::Formatter<'_>, row: &Row) -> fmt::Result {
         let w = u32::from(self.opcode);
-        let Some(row) = lookup_thumb(self.opcode, self.level) else {
-            return f.write_str("undefined");
-        };
         let name = match row.name {
             "BLX reg" => return write!(f, "blx {}", reg(w, 3)),
             "BLX suffix" => return write!(f, "blx.lo #{}", field(w, 0, 11)),

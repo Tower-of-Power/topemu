@@ -4,8 +4,9 @@
 //! The core is a client of a bus it does not own. For every cycle of an instruction it
 //! calls [`Bus::cycle`] with the cycle kind, the address, the transfer size, the
 //! direction, whether the transfer is an instruction fetch, and the bus lock. The bus
-//! decides how long the cycle lasts (wait states, prefetch buffers, flash accelerators)
-//! and returns the data of a read. The core adds nothing on top of what the bus charges.
+//! returns the data of a read. On `ARMv4T` it charges each cycle (including wait states).
+//! On `ARMv6` the transfers carry data only. The machine charges one [`Bus::cost`] per
+//! step from its own versioned table (ADR-0072 §2.5).
 //!
 //! Instruction-granular stop points: [`crate::Cpu::step`] runs one whole instruction (or
 //! one exception entry). Resuming in the middle of an instruction is a later cut (the
@@ -13,6 +14,22 @@
 //! without changing this trait).
 
 use crate::coprocessor::CoprocessorCall;
+
+/// Instruction classes for machines that charge instructions instead of bus cycles.
+/// A transfer keeps its class even when it loads PC. A vector entry costs a taken branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CostClass {
+    NotExecuted,
+    Alu,
+    AluRegisterShift,
+    Multiply,
+    LongMultiply,
+    Load,
+    Store,
+    BlockTransfer,
+    TakenBranch,
+    Coprocessor,
+}
 
 /// Cycle type (`armv4t` header, "Cycle timing").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -66,6 +83,10 @@ pub trait Bus {
     /// `value = 0` and ignore the result.
     fn cycle(&mut self, cycle: Cycle, value: u32) -> u32;
 
+    /// An instruction or exception entry has finished. `beats` counts transferred registers
+    /// for a block transfer and is one otherwise. Never called by `ARMv4T`.
+    fn cost(&mut self, _class: CostClass, _beats: u32) {}
+
     /// A coprocessor instruction whose condition passed (ADR-0072 §3). `None`: nobody
     /// answers, and the core takes the undefined trap. Only a level with a coprocessor port
     /// asks; an ARM7TDMI never does.
@@ -84,6 +105,10 @@ pub trait Bus {
 impl<B: Bus + ?Sized> Bus for &mut B {
     fn cycle(&mut self, cycle: Cycle, value: u32) -> u32 {
         (**self).cycle(cycle, value)
+    }
+
+    fn cost(&mut self, class: CostClass, beats: u32) {
+        (**self).cost(class, beats);
     }
 
     fn coprocessor(&mut self, call: CoprocessorCall) -> Option<[u32; 2]> {

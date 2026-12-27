@@ -161,6 +161,7 @@ fn compressed_gdrom_matches_gdi_and_identifies_dreamcast() {
         );
         assert_eq!(scan.fingerprint, Some(gd.fingerprint()));
         assert_eq!(chd.toc().media_kind(), MediaKind::GdRom);
+        assert!(!chd.has_cd_audio());
         assert_eq!(chd.toc().layout(), gd.toc().layout());
         assert_eq!(chd.toc().media_digest(), gd.toc().media_digest());
         let layout = chd.toc().layout().unwrap();

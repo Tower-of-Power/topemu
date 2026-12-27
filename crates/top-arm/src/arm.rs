@@ -3,7 +3,7 @@
 //! "Instruction classes", "Cycle timing" and quirks 1, 4, 5, 7-10, 15, 16).
 
 use crate::alu::{add_with_carry, asr, lsl, lsr, multiply_cycles, ror, rrx};
-use crate::bus::{Bus, Kind, Size};
+use crate::bus::{Bus, CostClass, Kind, Size};
 use crate::coprocessor::CoprocessorCall;
 use crate::cpu::{ArmCore, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, Mode};
 use crate::level::{Arch, Level};
@@ -207,6 +207,7 @@ impl<L: Level> ArmCore<L> {
             return;
         }
         if cond == 0xF || !self.condition(cond) {
+            self.record_cost(CostClass::NotExecuted);
             self.advance(bus, Kind::S);
             return;
         }
@@ -247,7 +248,7 @@ impl<L: Level> ArmCore<L> {
     }
 
     /// CDP, MCR and MRC (`coprocessor` header). The coprocessor cycle is shown to the bus as
-    /// an internal one.
+    /// an internal one on a cycle-timed level.
     pub(crate) fn arm_coprocessor<B: Bus>(&mut self, bus: &mut B, op: u32) {
         let rd = ((op >> 12) & 0xF) as usize;
         let mut call = CoprocessorCall {
@@ -264,6 +265,7 @@ impl<L: Level> ArmCore<L> {
             self.undefined(bus);
             return;
         };
+        self.record_cost(CostClass::Coprocessor);
         self.advance(bus, Kind::S);
         if call.is_write() {
             self.internal(bus, self.state.r[15]);
@@ -340,6 +342,7 @@ impl<L: Level> ArmCore<L> {
         };
         let a = read(self, rn);
         if reg_shift {
+            self.record_cost(CostClass::AluRegisterShift);
             self.internal(bus, self.state.r[15]);
         }
         self.advance(bus, Kind::S);
@@ -448,6 +451,7 @@ impl<L: Level> ArmCore<L> {
     }
 
     fn arm_mul<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        self.record_cost(CostClass::Multiply);
         let rd = ((op >> 16) & 0xF) as usize;
         let rn = ((op >> 12) & 0xF) as usize;
         let rs = self.mul_reg((op >> 8) & 0xF);
@@ -471,6 +475,7 @@ impl<L: Level> ArmCore<L> {
     }
 
     fn arm_mul_long<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        self.record_cost(CostClass::LongMultiply);
         let rd_hi = ((op >> 16) & 0xF) as usize;
         let rd_lo = ((op >> 12) & 0xF) as usize;
         let rs = self.mul_reg((op >> 8) & 0xF);
@@ -505,6 +510,7 @@ impl<L: Level> ArmCore<L> {
     }
 
     fn arm_swp<B: Bus>(&mut self, bus: &mut B, op: u32) {
+        self.record_cost(CostClass::Store);
         let rn = ((op >> 16) & 0xF) as usize;
         let rd = ((op >> 12) & 0xF) as usize;
         let addr = self.mul_reg(rn as u32);
@@ -557,6 +563,7 @@ impl<L: Level> ArmCore<L> {
         let signed = op & 0x40 != 0;
         let half = op & 0x20 != 0;
         if load {
+            self.record_cost(CostClass::Load);
             self.advance(bus, Kind::S);
             let value = match (signed, half) {
                 (false, _) => self.load_single_half(bus, Kind::N, addr, false),
@@ -572,6 +579,7 @@ impl<L: Level> ArmCore<L> {
             }
             self.write_pc_or_reg(bus, rd, value);
         } else {
+            self.record_cost(CostClass::Store);
             self.advance(bus, Kind::N);
             self.store_single_half(bus, Kind::N, addr, store_value);
             if writeback {
@@ -602,6 +610,7 @@ impl<L: Level> ArmCore<L> {
         };
         let addr = if pre { with } else { base };
         if load {
+            self.record_cost(CostClass::Load);
             self.advance(bus, Kind::S);
             let value = if byte {
                 self.read(bus, Kind::N, addr, Size::Byte, false)
@@ -619,6 +628,7 @@ impl<L: Level> ArmCore<L> {
                 self.write_pc_or_reg(bus, rd, value);
             }
         } else {
+            self.record_cost(CostClass::Store);
             // A stored R15 is the instruction address plus 12 (note 1).
             let value = self.state.r[rd].wrapping_add(if rd == 15 { 4 } else { 0 });
             self.advance(bus, Kind::N);
@@ -667,6 +677,7 @@ impl<L: Level> ArmCore<L> {
         } else {
             list.count_ones()
         };
+        self.record_block_cost(list.count_ones());
         let base = self.state.r[rn];
         let low = base.wrapping_sub(4 * span);
         let high = base.wrapping_add(4 * span);

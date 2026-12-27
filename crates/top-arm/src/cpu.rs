@@ -11,7 +11,7 @@ use top_state::Pod;
 
 use core::marker::PhantomData;
 
-use crate::bus::{Bus, Cycle, Dir, Kind, Size};
+use crate::bus::{Bus, CostClass, Cycle, Dir, Kind, Size};
 use crate::level::{Arch, Level, V4T, V6};
 use crate::v6::psr;
 
@@ -144,7 +144,7 @@ impl State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ArmCore<L: Level> {
     pub state: State,
-    extra: L::Extra,
+    pub(crate) extra: L::Extra,
     level: PhantomData<L>,
 }
 
@@ -363,6 +363,13 @@ impl<L: Level> ArmCore<L> {
     /// The low bits of `target` stay in R15 (a branch to an unaligned target keeps them); only
     /// the bus drops them (note 18).
     pub(crate) fn refill<B: Bus>(&mut self, bus: &mut B, target: u32) {
+        // A refill inside a step catches even a branch to the sequential address.
+        // Loads into PC keep their transfer cost. Host refills have no pending cost.
+        if let Some((class, _)) = L::v6_mut(&mut self.extra).and_then(|v| v.cost.as_mut()) {
+            if matches!(class, CostClass::Alu | CostClass::AluRegisterShift) {
+                *class = CostClass::TakenBranch;
+            }
+        }
         let w = self.width();
         // Thumb state drops bit 0 of a branch target; ARM state keeps all bits (note 18).
         let target = if self.thumb() { target & !1 } else { target };
@@ -378,6 +385,9 @@ impl<L: Level> ArmCore<L> {
         reason = "bus helpers keep the method form for a later micro-op core"
     )]
     pub(crate) fn internal<B: Bus>(&self, bus: &mut B, address: u32) {
+        if L::ARCH >= Arch::V6 {
+            return;
+        }
         bus.cycle(
             Cycle {
                 kind: Kind::I,
@@ -416,12 +426,8 @@ impl<L: Level> ArmCore<L> {
         )
     }
 
-    #[allow(
-        clippy::unused_self,
-        reason = "bus helpers keep the method form for a later micro-op core"
-    )]
     pub(crate) fn write<B: Bus>(
-        &self,
+        &mut self,
         bus: &mut B,
         kind: Kind,
         address: u32,
@@ -429,6 +435,13 @@ impl<L: Level> ArmCore<L> {
         value: u32,
         lock: bool,
     ) {
+        // All bus writes touch at most one aligned word. An unaligned store
+        // with U set comes through here once per byte, possibly in two words.
+        if let Some(v6) = L::v6_mut(&mut self.extra) {
+            if v6.monitor.is_some_and(|m| m.address == address & !3) {
+                v6.monitor = None;
+            }
+        }
         bus.cycle(
             Cycle {
                 kind,
@@ -469,7 +482,7 @@ impl<L: Level> ArmCore<L> {
     /// Write a word respecting `ARMv6` data endianness (`CPSR.E`).
     #[inline]
     pub(crate) fn write_word_data<B: Bus>(
-        &self,
+        &mut self,
         bus: &mut B,
         kind: Kind,
         address: u32,
@@ -511,7 +524,7 @@ impl<L: Level> ArmCore<L> {
     /// byte-swapped when `CPSR.E` is set).
     #[inline]
     pub(crate) fn store_single_word<B: Bus>(
-        &self,
+        &mut self,
         bus: &mut B,
         kind: Kind,
         address: u32,
@@ -603,7 +616,7 @@ impl<L: Level> ArmCore<L> {
     /// Store a halfword for `STRH`, respecting `ARMv6` `U` and `CPSR.E`.
     #[inline]
     pub(crate) fn store_single_half<B: Bus>(
-        &self,
+        &mut self,
         bus: &mut B,
         kind: Kind,
         address: u32,
@@ -707,6 +720,8 @@ impl<L: Level> ArmCore<L> {
         if L::ARCH >= Arch::V6 {
             // Data is little-endian in a handler: the setting that says otherwise (EE) is 0.
             self.state.cpsr &= !(psr::J | psr::E);
+            self.clear_monitor();
+            self.record_cost(CostClass::TakenBranch);
         }
         self.refill(bus, vector);
     }
@@ -719,13 +734,15 @@ impl<L: Level> ArmCore<L> {
         self.state.cpsr = BIT_I | BIT_F | Mode::Supervisor as u32;
         if L::ARCH >= Arch::V6 {
             self.state.cpsr |= psr::A;
+            self.clear_monitor();
         }
         self.refill(bus, 0);
     }
 
-    /// Run one instruction, or take a pending interrupt. Returns after the instruction's last
-    /// bus cycle.
+    /// Run one instruction, or take a pending interrupt. On `ARMv6` report its cost once,
+    /// after all transfers and refills, including when a condition failed.
     pub fn step<B: Bus>(&mut self, bus: &mut B, lines: Lines) {
+        self.record_cost(CostClass::Alu);
         if lines.fiq && !self.flag(BIT_F) {
             let lr = self.state.r[15].wrapping_sub(if self.thumb() { 0 } else { 4 });
             self.enter(bus, Exception::Fiq, lr);
@@ -738,6 +755,30 @@ impl<L: Level> ArmCore<L> {
         } else {
             let op = self.state.pipe[0];
             self.exec_arm(bus, op);
+        }
+        if let Some((class, beats)) = L::v6_mut(&mut self.extra).and_then(|v| v.cost.take()) {
+            bus.cost(class, beats);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_cost(&mut self, class: CostClass) {
+        if let Some(v6) = L::v6_mut(&mut self.extra) {
+            v6.cost = Some((class, 1));
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_block_cost(&mut self, beats: u32) {
+        if let Some(v6) = L::v6_mut(&mut self.extra) {
+            v6.cost = Some((CostClass::BlockTransfer, beats));
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear_monitor(&mut self) {
+        if let Some(v6) = L::v6_mut(&mut self.extra) {
+            v6.monitor = None;
         }
     }
 

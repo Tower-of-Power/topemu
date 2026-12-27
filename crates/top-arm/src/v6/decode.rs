@@ -550,6 +550,16 @@ fn first(rows: &'static [Row], word: u32, level: Arch) -> Option<&'static Row> {
         .find(|r| r.level <= level && word & r.mask == r.value)
 }
 
+/// Reject PC operands and a store status register aliased to an input (A4, LDREX/STREX).
+pub(super) const fn valid_word_exclusive(word: u32) -> bool {
+    let base = (word >> 16) & 15;
+    let dest = (word >> 12) & 15;
+    let source = word & 15;
+    base != 15
+        && dest != 15
+        && (word & (1 << 20) != 0 || (source != 15 && dest != base && dest != source))
+}
+
 /// The added ARM-state instruction `word` encodes at `level`, if any. A word whose condition
 /// field is `1111` can only match a row of the unconditional space; the parallel group is
 /// matched only for its 36 allocated prefix and operation pairs.
@@ -558,6 +568,9 @@ pub fn lookup_arm(word: u32, level: Arch) -> Option<&'static Row> {
     let row = first(ARM_ROWS, word, level)?;
     let unconditional_row = row.mask >> 28 == 0xF && row.value >> 28 == 0xF;
     if (word >> 28 == 0xF) != unconditional_row {
+        return None;
+    }
+    if row.added == Added::Exclusive && row.level == Arch::V6 && !valid_word_exclusive(word) {
         return None;
     }
     if row.value == PARALLEL_VALUE

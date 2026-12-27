@@ -867,7 +867,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "audio.status",
-        "Audio capture buffer status and summary metrics (RMS dB, peak, channel mode, spectral bands).",
+        "Audio capture buffer status and summary metrics (raw and DC-blocked AC RMS dB, peak, channel mode, spectral bands).",
         &[],
         audio::status,
     ),
@@ -892,7 +892,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "audio.analyze",
-        "Detailed deterministic audio analysis (RMS, peak, DC offset, stereo correlation, clipping, 6-band spectrum, dominant frequency and loudness envelope).",
+        "Detailed deterministic audio analysis (raw and DC-blocked AC RMS, peak, silence ratio, channel mode, DC offset, stereo correlation, clipping, 6-band spectrum, dominant frequency and loudness envelopes).",
         &[
             Param::new(
                 "start_ms",
@@ -1053,7 +1053,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "compare.audio",
-        "Compare the captured audio buffers of two sessions (loudness, stereo/mono mode, 6-band spectral deltas, envelope correlation & lag) and optionally export individual or L/R split-stereo WAVs.",
+        "Compare the captured audio buffers of two sessions (raw and DC-blocked AC loudness, silence ratio, stereo/mono mode, 6-band spectral deltas, raw and DC-blocked envelope correlation & lag) and optionally export individual or L/R split-stereo WAVs.",
         &[
             Param::new("a", Kind::Text, "First session handle or alias.").required(),
             Param::new("b", Kind::Text, "Second session handle or alias.").required(),

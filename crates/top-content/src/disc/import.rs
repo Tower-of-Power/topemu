@@ -232,6 +232,14 @@ impl ResidentDisc {
         &self.toc
     }
 
+    /// An ordinary CD with at least one audio track. A GD-ROM can also
+    /// advertise audio in its low-density area.
+    #[must_use]
+    pub fn has_cd_audio(&self) -> bool {
+        self.toc.media_kind() == top_disc::MediaKind::Cd
+            && self.toc.tracks().iter().any(|track| !track.data)
+    }
+
     /// Share the immutable timeline with a Neo Geo CD board.
     ///
     /// # Errors
