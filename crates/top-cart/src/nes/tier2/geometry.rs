@@ -41,6 +41,30 @@ impl Profile {
         if board.mapper.value == 285 && !matches!(prg / KIB, 128 | 512) {
             return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
         }
+        // Preserve the full legacy range of 91.0. Only its M2 variant
+        // and the three single-game SOMARI-P wirings have fixed chip pairs.
+        match (board.mapper.value, board.submapper.value) {
+            (91, 1) | (116, 2) if prg != 128 * KIB => {
+                return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
+            }
+            (116, 1) if prg != 256 * KIB => {
+                return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
+            }
+            (91, 1) if chr != 512 * KIB => {
+                return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
+            }
+            (116, sub) => {
+                let allowed = match sub {
+                    0 => matches!((prg / KIB, chr / KIB), (128, 256 | 512) | (256, 256)),
+                    1 => chr == 256 * KIB,
+                    _ => chr == 128 * KIB,
+                };
+                if !allowed {
+                    return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
+                }
+            }
+            _ => {}
+        }
         // The large A9461 has both outer bits connected. The two
         // Rex Soft populations exchange the ROM sizes.
         match board.mapper.value {
@@ -76,7 +100,8 @@ impl Profile {
                 && !matches!(mapper, 75 | 77 | 137 | 262))
             || (mapper == 262 && mirroring != Nametables::Fixed(Mirroring::FourScreen))
             || ((super::mmc3_variants::handles(mapper)
-                || matches!(mapper, 158 | 298 | 516 | 523 | 542 | 544))
+                || (mapper, submapper) == (91, 1)
+                || matches!(mapper, 14 | 116 | 158 | 292 | 298 | 516 | 523 | 542 | 544))
                 && matches!(
                     mirroring,
                     Nametables::Fixed(Mirroring::OneScreenLow | Mirroring::OneScreenHigh)
@@ -140,7 +165,10 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         173 => (1, (16, 16, 32), (8, 32, true)),
         83 => (0x0f, (32, 16, 4096), (8, 1024, true)),
         264 => (1, (32, 16, 4096), (8, 512, true)),
-        91 => (1, (32, 8, 512), (8, 1024, true)),
+        14 => (1, (256, 256, 256), (512, 512, true)),
+        116 => (7, (128, 128, 256), (128, 128, true)),
+        292 => (1, (128, 128, 128), (512, 512, true)),
+        91 => (3, (32, 8, 512), (8, 1024, true)),
         156 => (1, (32, 16, 2048), (8, 1024, true)),
         518 => (1, (32, 16, 2048), (8, 0, false)),
         519 => (1, (32, 16, 1024), (8, 1024, true)),
@@ -262,7 +290,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
     matches!(
         (mapper, submapper),
-        (12 | 16 | 18 | 27 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 123 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156..=159 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 198 | 199 | 207 | 215 | 219 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 263 | 264 | 268 | 285 | 298 | 422 | 512 | 516 | 518 | 519 | 534 | 542 | 544 | 547 | 552 | 555, _) | (32, 0) | (210, 2)
+        (12 | 14 | 16 | 18 | 27 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=116 | 118 | 119 | 121 | 123 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156..=159 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 198 | 199 | 207 | 215 | 219 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 263 | 264 | 268 | 285 | 292 | 298 | 422 | 512 | 516 | 518 | 519 | 534 | 542 | 544 | 547 | 552 | 555, _) | (32, 0) | (91, 1) | (210, 2)
     )
 }
 
@@ -324,6 +352,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (547, _) => ram == 8 * KIB && nvram == 8 * KIB && board.battery.value,
         (552, _) => capacity == 5 * KIB,
         (27 | 96 | 244 | 285 | 481 | 521 | 533 | 553, _) => capacity == 0 && !board.battery.value,
+        (14 | 116 | 292, _) | (91, 1) => capacity == 0 && !board.battery.value,
         (123 | 158 | 219 | 262 | 263 | 298 | 516 | 542, _) => capacity == 0 && !board.battery.value,
         (198, _) => ram == 4 * KIB && nvram == 8 * KIB && board.battery.value,
         (512 | 523 | 544, _) => ram == 0 && nvram == 8 * KIB && board.battery.value,

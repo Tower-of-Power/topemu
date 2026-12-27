@@ -130,6 +130,10 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             latch: 0,
             ..Limits::M2
         },
+        91 if submapper == 1 => Limits {
+            divider: 3,
+            ..Limits::M2
+        },
         91 => Limits {
             flags: ENABLED | PENDING | A12_HIGH,
             latch: 0,
@@ -217,6 +221,9 @@ impl Irq {
             && (!matches!(mapper, 158 | 298 | 542 | 544 | 547)
                 || !self.pending()
                 || self.has(ENABLED))
+            && ((mapper, submapper) != (91, 1)
+                || !self.pending()
+                || (!self.has(ENABLED) && self.counter == 0 && self.divider == 0))
             && (mapper != 552 || self.flags == x1_017_flags(self.width))
     }
 
@@ -495,6 +502,28 @@ impl Irq {
         self.acknowledge();
         self.counter = 0;
         self.enable(true);
+    }
+
+    pub(super) fn ej_byte(&mut self, high: bool, value: u8) {
+        set_byte(&mut self.latch, high, value);
+    }
+
+    pub(super) fn start_ej(&mut self) {
+        self.flags = ENABLED;
+        self.counter = self.latch;
+        self.divider = 0;
+    }
+
+    pub(super) fn tick_ej(&mut self) {
+        if self.has(ENABLED) {
+            self.divider = (self.divider + 1) & 3;
+            if self.divider == 0 {
+                self.counter = self.counter.saturating_sub(5);
+                if self.counter == 0 {
+                    self.flags = PENDING;
+                }
+            }
+        }
     }
 
     pub(super) fn observe_mapper91(&mut self, addr: u16) {

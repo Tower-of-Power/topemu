@@ -1816,6 +1816,8 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "UNL-H2288" => (123, 0),
         "UNL-SHERO" => (262, 0),
         "UNL-KOF97" => (263, 0),
+        "UNL-SL1632" => (14, 0),
+        "UNL-DRAGONFIGHTER" => (292, 0),
         "UNL-TF1201" => (298, 0),
         "UNL-8237" => (215, 0),
         "UNL-8237A" => (215, 1),

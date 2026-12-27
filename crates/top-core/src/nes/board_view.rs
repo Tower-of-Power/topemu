@@ -290,6 +290,12 @@ const fn tier2_name(mapper: u16, submapper: u8) -> &'static str {
         (136, _) => "Sachen 3011",
         (83, _) => "Cony / Yoko",
         (264, _) => "Yoko NC-14",
+        (14, _) => "Gouder SL-1632",
+        (116, 0) => "Gouder SOMARI-P (Huang-1 W)",
+        (116, 1) => "Gouder SOMARI-P (Huang-1 P)",
+        (116, 2) => "Gouder SOMARI-P (Huang-2)",
+        (292, _) => "Flying Star BMW8544",
+        (91, 1) => "EJ-006-1",
         (91, _) => "J.Y. Company JY830623C",
         (156, _) => "Daou DIS23C01",
         (518, _) => "Subor UNL-DANCE2000",
@@ -1491,6 +1497,12 @@ fn capture_tier2(board: &Tier2Board) -> BoardParts {
     let info = board.debug_snapshot();
     let w6000 = match info.wram {
         Tier2WramStatus::OpenBus => open_window(0x6000, false),
+        Tier2WramStatus::Microwire { latch } => NesPrgWindow {
+            cpu_start: 0x6000,
+            size_bytes: 0x2000,
+            backing: NesPrgBacking::Microwire { latch },
+            fixed: true,
+        },
         Tier2WramStatus::FixedRom => rom_window(board, 0x6000, true),
         Tier2WramStatus::KaraokeMicrophone => NesPrgWindow {
             cpu_start: 0x6000,
