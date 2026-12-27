@@ -52,7 +52,7 @@ fn tvboy_scan_yields_to_marks_and_renaming_keeps_raw_identity() {
             .unwrap()
             .resolve(FamilyChoice::Auto)
     };
-    assert_eq!(identify("test.tvboy").unwrap().family, Family::Tvboy);
+    assert_eq!(identify("test.ctvboy").unwrap().family, Family::Tvboy);
     assert!(identify("test.bin").is_err());
     let profile = tool::family("tvboy").unwrap();
     let title = tool::cartridge(profile, &bytes);
@@ -65,7 +65,7 @@ fn tvboy_scan_yields_to_marks_and_renaming_keeps_raw_identity() {
     assert_eq!(id.scheme, MediumScheme::Sha256);
     assert_eq!(content_key::image(&bytes), content_key::hex("", &id.digest));
     let dir = tempfile::tempdir().unwrap();
-    let old = dir.path().join("old.tvboy");
+    let old = dir.path().join("old.ctvboy");
     let new = dir.path().join("new.bin");
     fs::write(&old, bytes).unwrap();
     fs::rename(old, &new).unwrap();
@@ -75,7 +75,7 @@ fn tvboy_scan_yields_to_marks_and_renaming_keeps_raw_identity() {
     );
     let mut other = vec![0; 4096];
     other[..4].copy_from_slice(b"NES\x1a");
-    let found = identify_family(Some(Path::new("x.tvboy")), &other, 4096, None)
+    let found = identify_family(Some(Path::new("x.ctvboy")), &other, 4096, None)
         .unwrap()
         .resolve(FamilyChoice::Auto)
         .unwrap();

@@ -2272,6 +2272,38 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn tvboy_filename_keeps_both_atari_mapper_suffixes() {
+        let identify = |extension| {
+            let name = FileName {
+                base: Some("game"),
+                extension: Some(extension),
+            };
+            identify_family(name, &[0x86; 4096], 4096, None).unwrap()
+        };
+        for extension in ["tvboy", "TVB"] {
+            assert_eq!(
+                a2600::mapper_extension(extension),
+                Some(a2600::Scheme::TvBoy)
+            );
+            let hints = identify(extension);
+            assert_eq!(
+                hints.resolve(FamilyChoice::Auto),
+                Err(FamilyError::AmbiguousAtari)
+            );
+            let chosen = hints
+                .resolve(FamilyChoice::Explicit(Family::Atari2600))
+                .unwrap();
+            assert_eq!(chosen.family, Family::Atari2600);
+            assert!(!chosen.conflicting_hints);
+        }
+        assert_eq!(a2600::mapper_extension("ctvboy"), None);
+        let gakken = identify("CTVBOY").resolve(FamilyChoice::Auto).unwrap();
+        assert_eq!(gakken.family, Family::Tvboy);
+        assert_eq!(gakken.provenance, FamilyProvenance::Extension);
+        assert!(!gakken.conflicting_hints);
+    }
+
+    #[test]
     fn tvboy_inventory_does_not_erase_a_competing_declaration() {
         let candidate = |declared| {
             let name = FileName {

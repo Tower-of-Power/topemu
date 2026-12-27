@@ -6,4 +6,4 @@ options gakken.tvboy tvboy.mcu=auto shader=off
 bios gakken.tvboy tvboy-characters
 bios-row tvboy-characters "TV Boy MC6847 character mask"
 play tvboy cheats=None advance=field
-sample tvboy a.tvboy 4096 53
+sample tvboy a.ctvboy 4096 86

@@ -104,13 +104,14 @@ references [T][A] give the starting point for these shared changes.
 Complete them before desktop launch.
 
 1. Register the `tvboy` family and `gakken.tvboy` system. Give `Claims`
-   the optional new `.tvboy` extension, `Name::Yields` and database
+   the optional new `.ctvboy` extension, `Name::Yields` and database
    participation. Feed a complete 4,096-byte CART1 match to scan and
    Open as a database declaration. Preserve conflicts under ADR-0064
    §5.2. Wire `top-cart::releases` (`has_catalogue` and `listed`) to the
    same six rows. Test generic names, a competing mark or declaration,
    short prefixes, unrelated 4 KiB images and renaming. An extension
-   cannot supply the MCU.
+   cannot supply the MCU. Preserve the existing Atari 2600 mapper
+   suffixes `.tvboy` and `.tvb`.
 2. Extend the strict `top-content::facts` reader, index and projection
    with `[[tvboy]]` for reviewed and user files. Require a 20-byte SHA-1
    in hex, source, confidence and only `mcu` (`u4` or `v0p`) as a fact.

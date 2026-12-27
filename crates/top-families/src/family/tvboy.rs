@@ -16,7 +16,8 @@ pub const FAMILY: FamilyDecl = FamilyDecl {
     key: "tvboy",
     label: "TV Boy",
     claims: Claims {
-        extensions: &["tvboy"],
+        // Atari 2600 already owns both .tvboy and .tvb as mapper suffixes.
+        extensions: &["ctvboy"],
         database: true,
         ..Claims::BASE
     },
