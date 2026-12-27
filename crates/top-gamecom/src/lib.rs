@@ -171,7 +171,7 @@
 //! 16. Same kit and directory, `GameComImage.cs:93-94,351-358,371-381,416-420`
 //!     (pixel packing and orientation).
 //! 17. SM8521 frame and copy layout, `crates/top-sm8521/src/lib.rs:119-123,141-150`
-//!     and `crates/top-sm8521/src/dma.rs:90-97,130-135`.
+//!     and `crates/top-sm8521/src/dma.rs:90-97,124-146`.
 //! 18. Console data and cell, `docs/research/gamecom/README.md:192-195`.
 //! 19. MAME at \[11], `src/mame/tiger/gamecom.cpp:26,54,266` (map and
 //!     persistence) and `src/mame/tiger/gamecom_m.cpp:483-484,507-516`
