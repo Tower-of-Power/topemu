@@ -104,11 +104,24 @@
 //!    nearest (ties away), floor, ceiling, otherwise truncation for CVT.SW.
 //!    Exceptional results and timing remain open. Unsupported instructions
 //!    stop with [`Step::Unsupported`] and retain their PC.
+//! 8. **Decimal** (single-source \[4]\[10]). Opcode 59 uses two descriptors
+//!    followed by one pattern field encoded like a string length. Subcodes
+//!    00/01/02 add, subtract or reverse-subtract two packed decimal bytes
+//!    with pattern zero. CY enters at the units digit and leaves as carry
+//!    or borrow from the tens digit. Write the low two digits to operand
+//!    two. A nonzero result or outgoing CY clears Z. Otherwise Z holds
+//!    its previous value, so a chain can accumulate a zero test. S and OV
+//!    are unchanged. CVTD.PZ (10) puts tens in the low byte and units in
+//!    the high byte, each with the specified zone in its upper nibble.
+//!    CVTD.ZP (18) packs that pair. Conversions clear Z only for nonzero
+//!    digits and preserve CY. Stop before writeback on invalid digits,
+//!    mismatched zones and unsupported patterns pending U-5725.
 //!
 //! # Known unknowns
 //!
 //! - U-5721 and U-5761 — board waits and interrupt sampling relative to clocks.
 //! - U-5724 — native bus phasing, package differences and ISA edge cases.
+//! - U-5725 — decimal patterns and data exceptions.
 //!
 //! # References
 //!
@@ -117,7 +130,7 @@
 //! 2. Same revision, `docs/research/model1/README.md:78-122` and
 //!    `docs/research/model1/plan.md:60-68`.
 //!
-//! References 3–9 are one lineage, the MAME project, Farfetch'd and R. Belmont,
+//! References 3–10 are one lineage, the MAME project, Farfetch'd and R. Belmont,
 //! [pinned V60 sources](https://github.com/mamedev/mame/tree/163c0f30944484b8689670514e2d4e06ffbf1f40/src/devices/cpu/v60).
 //!
 //! 3. `v60.cpp:12-112,137-190,219-259,271-347,542-630`, including NEC's
@@ -129,6 +142,8 @@
 //!    `op6.hxx:7-254`.
 //! 8. `op7a.hxx:31-159,162-227,296-487,568-612,660-699,1104-1167`.
 //! 9. `op2.hxx:19-262,275-359`.
+//! 10. `v60d.cpp:531-551,880-914` and
+//!     `op7a.hxx:110-135,805-965,992-1026,1202-1207`.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -142,6 +157,7 @@
 mod alu;
 mod bus;
 mod control;
+mod decimal;
 mod decode;
 mod execute;
 mod state;

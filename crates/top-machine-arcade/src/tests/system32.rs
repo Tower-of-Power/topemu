@@ -30,9 +30,13 @@ fn sockets(game: &'static GameDef) -> LoadedRegions {
     }
     program[256..256 + code.len()].copy_from_slice(&code);
     let sound = [0x04, 0x18, 0xfd];
+    assemble(game, &program, &sound)
+}
+
+fn assemble(game: &'static GameDef, program: &[u8], sound: &[u8]) -> LoadedRegions {
     let entries = [
-        ("program", RegionId::MainCpu, &program[..]),
-        ("sound", RegionId::AudioCpu, &sound[..]),
+        ("program", RegionId::MainCpu, program),
+        ("sound", RegionId::AudioCpu, sound),
     ]
     .map(|(name, region, bytes)| {
         let sig = Signature::of(bytes);
@@ -52,8 +56,71 @@ fn sockets(game: &'static GameDef) -> LoadedRegions {
         regions: game.set.regions,
         ..RomSetDef::empty("synthetic")
     }));
-    let members = [("a", &program[..]), ("b", &sound[..])];
+    let members = [("a", program), ("b", sound)];
     assemble_regions(&REGISTRY.resolve(set).unwrap(), &members[..]).unwrap()
+}
+
+#[test]
+fn driving_vblank_decimal_countdown_updates_video_while_pcm_runs() {
+    // Synthetic countdown. Each blank interrupt subtracts one from a
+    // packed byte in work RAM and publishes the result as backdrop red.
+    let game = REGISTRY.game("radm").unwrap();
+    let mut program = vec![0; 0x10_0000];
+    program[0xf_fff0..0xf_fff6].copy_from_slice(&[0xd6, 0xf3, 0, 1, 0, 0]);
+    program[0x200..0x204].copy_from_slice(&0x300_u32.to_le_bytes()); // vector 40
+    let mut code = vec![
+        0x2d, 0x3f, 0xf4, 0, 0xff, 0x20, 0, // interrupt stack
+        0x2d, 0x21, 0xf4, 0, 0x11, 0x20, 0, // r1 points into work RAM
+        0x09, 0x80, 0xf4, 0x11, 0x61, // MOV.B #11h,[r1]
+    ];
+    for (at, data) in [
+        (0x31_ff02_u32, 63), // backdrop only
+        (0xc0_001c, 6),      // enable display and release sound reset
+        (0xd0_0000, 0x40),
+        (0xd0_0007, 0),
+        (0xd0_0006, 0xfe), // unmask only blank start
+    ] {
+        code.extend([0x09, 0x80, 0xf4, data, 0xf3]);
+        code.extend(at.to_le_bytes());
+    }
+    code.extend([
+        0x13, 0x80, 0xf4, 0, 0, 4, 0, 0xf4, 0, 0, 4, 0, // PSW.IE
+        0, 0x6a, 0xff, // HALT, branch back after RETIU
+    ]);
+    program[0x100..0x100 + code.len()].copy_from_slice(&code);
+    let handler = [
+        0x59, 0x01, 0xe1, 0x61, 0, // SUBDC #1,[r1],0
+        0x09, 0x80, 0x61, 0xf3, 0, 0, 0x60, 0, // MOV.B [r1],palette
+        0x09, 0x80, 0xf4, 0xfe, 0xf3, 7, 0, 0xd0, 0, // acknowledge
+        0xea, 0xe0, // RETIU 0
+    ];
+    program[0x300..0x300 + handler.len()].copy_from_slice(&handler);
+
+    // The Z80 starts a repeating two-sample signal independently.
+    let mut sound = Vec::new();
+    for (at, value) in [
+        (0xd000_u16, 0xfe),
+        (0xd001, 0x7e),
+        (0xc007, 0xc0),
+        (0xc000, 255),
+        (0xc001, 15),
+        (0xc003, 8),
+        (0xc008, 0xfe),
+    ] {
+        sound.extend([0x3e, value, 0x32]); // LD A,n then LD (nn),A
+        sound.extend(at.to_le_bytes());
+    }
+    sound.push(0x76);
+    let regions = assemble(game, &program, &sound);
+    let mut system = Arcade::from_game(game, &regions, &[15], None, NonZeroU64::MIN).unwrap();
+    let mut tick = 0;
+    for red in [0_u32, 0x10, 0x09, 0x08] {
+        tick = game.driver.next_frame(tick).unwrap();
+        let out = run(&mut system, tick);
+        assert!(out.samples.iter().any(|(_, sample)| sample[0] > 0));
+        assert!(out.samples.iter().any(|(_, sample)| sample[0] < 0));
+        assert_eq!(out.frames[0].1[0], 0xff00_0000 | (red << 19));
+    }
 }
 
 fn panel(machine: &ArcadeMachine) -> Panel {

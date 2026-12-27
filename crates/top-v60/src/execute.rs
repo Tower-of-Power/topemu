@@ -68,6 +68,7 @@ impl State {
             0x4b if source < 4 => self.enter(24 + source as u16, ((24 + source) << 24) | 8, dest),
             0x4b => self.stop(),
             0x58 | 0x5a => self.string_next(),
+            0x59 => self.decimal(),
             0x5c | 0x5f => self.floating(op, source, dest),
             0x5d => self.field(),
             0x86 | 0x96 | 0xa6 | 0xb6 => self.extended_math(op, b.value, source),

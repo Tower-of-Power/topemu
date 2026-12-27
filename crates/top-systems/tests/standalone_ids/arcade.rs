@@ -287,14 +287,14 @@ fn system32_board_six_identities_and_cabinet_files() {
     assert_eq!(BoardId::System32 as u16, 6);
     assert_eq!(BoardId::System32.key(), "system32");
     for (name, expected) in [
-        ("radm", 0x8c4f_3e2d_11f6_9db6_a181_1b1a_d09d_1f88),
-        ("spidman", 0x6c0c_a3a1_f224_1a71_7f75_22fa_0e2c_e1ae),
-        ("spidmanu", 0xa0f3_4d85_ac3c_465f_df96_10ef_19ec_3208),
-        ("holo", 0xd78b_c488_8f76_022e_01dd_e10d_c841_d67a),
+        ("radm", 0x3faf_84c0_93dd_9e87_e728_2de7_48a5_ebd9),
+        ("spidman", 0x74d3_0429_7cf4_1418_133e_120a_cde9_a37e),
+        ("spidmanu", 0x4bcf_6471_dc71_1f0d_a611_b984_e9e1_3411),
+        ("holo", 0xefbd_7e08_5bcd_2011_643d_12df_2728_b150),
     ] {
         let game = REGISTRY.game(name).unwrap();
         assert_eq!(game.driver.board_id, BoardId::System32);
-        assert_eq!(game.driver.epoch, 1);
+        assert_eq!(game.driver.epoch, 2);
         assert_eq!(game.driver.dips.len(), 1);
         let bank = &game.driver.dips[0];
         assert_eq!(bank.pack(&[]), Some(15));
@@ -430,14 +430,14 @@ fn model1_diagnostic_identities_and_fitted_chip_paths() {
 
     assert_eq!(DRIVER.board_id as u16, 7);
     assert_eq!(BoardId::Model1.key(), "model1");
-    assert_eq!(DRIVER.epoch, 1);
+    assert_eq!(DRIVER.epoch, 2);
     assert_eq!(DRIVER.clock.numerator.get(), 80_000_000);
     assert_eq!(DRIVER.screen.refresh.denominator.get(), 1_390_720);
     assert_eq!(DRIVER.nvram[0].length, 65_536);
     assert_eq!(DRIVER.nvram[1].length, 128);
     for (game, fingerprint, link) in [
-        (&RACING, 0x6671_420c_3282_91e6_0493_c771_5ce2_b998, true),
-        (&FIGHTING, 0x6e8b_225b_3957_8bb3_857a_ccf6_daa4_9d9a, false),
+        (&RACING, 0x3199_d152_8c80_fd4c_2c0c_2ac4_df48_a503, true),
+        (&FIGHTING, 0xaa6a_99e5_7d76_5d16_9ca4_417c_323e_c9a9, false),
     ] {
         let regions = blank_regions(game.set);
         let system = Arcade::from_game(game, &regions, &[255; 3], None, INSTANCE).unwrap();

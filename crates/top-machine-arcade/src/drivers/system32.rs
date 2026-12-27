@@ -70,7 +70,7 @@ macro_rules! switch {
 
 pub const DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::System32,
-    epoch: 1,
+    epoch: 2,
     clock: ClockRatio::new(MASTER_HZ as u64, 1),
     screen: ScreenSpec {
         width: 416,
