@@ -61,7 +61,7 @@ impl fmt::Display for Instruction {
             }
             .fmt_row(f, row);
         }
-        if level >= Arch::V6 && opcode >> 28 != 15 && (opcode >> 24) & 15 == 14 {
+        if level >= Arch::V5T && opcode >> 28 != 15 && (opcode >> 24) & 15 == 14 {
             return disasm::Arm::coprocessor(f, opcode);
         }
         // A missing addition must not be reinterpreted by the GBA's coarser

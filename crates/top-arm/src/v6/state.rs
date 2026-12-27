@@ -70,7 +70,7 @@ impl Stateful for ArmCore<V6> {
         self.extra.monitor = src.monitor;
     }
 
-    fn validate(saved: &V6State, _: &Self::Config) -> Result<(), StateError> {
+    fn validate(saved: &V6State, (): &Self::Config) -> Result<(), StateError> {
         if Mode::from_bits(saved.regs.cpsr).map(Mode::slot) != Some(usize::from(saved.regs.slot))
             || saved
                 .monitor

@@ -375,6 +375,8 @@ fn combined_disassembler_falls_back_only_for_base_instructions() {
     }
     assert_eq!(arm_at(0xE192_1F9F, Arch::V4T), "undefined");
     assert_eq!(arm_at(0xE1E4_20D8, Arch::V4T), "undefined");
+    assert_eq!(arm_at(0xEE72_15D4, Arch::V4T), "undefined");
+    assert_eq!(arm_at(0xEE72_15D4, Arch::V5T), "mrc p5, #3, r1, c2, c4, #6");
     let mut cpu = ArmCore::<V6>::new();
     cpu.state.r[15] = ADDRESS + 8;
     cpu.state.pipe[0] = 0xFA00_0004;
