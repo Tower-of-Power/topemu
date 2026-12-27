@@ -334,9 +334,9 @@ pub(super) fn location(machine: &Machine) -> Location {
 }
 
 const fn check_sh4_source(source: SourceId) -> Result<(), DebugError> {
-    if source == DC_SH4 {
+    if source.0 == DC_SH4.0 {
         Ok(())
-    } else if source == DC_ARM {
+    } else if source.0 == DC_ARM.0 {
         Err(DebugError::Unsupported)
     } else {
         Err(DebugError::InvalidTarget)
