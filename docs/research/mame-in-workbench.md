@@ -181,20 +181,26 @@ crosses the process boundary.
    (`CLI:1322–1334,4158–4219`, `M/frontend/mame/mame.cpp:139–222,317–347,378–399`,
    `Manual/ref-core.rst:14–35`, `Lua:757–762,880–886,898–900`).
 2. Pass an argument vector with explicit system, media and audited paths.
-   Start the qualification run with `-noreadconfig -noautosave -nothrottle
+   Start qualification with `-noreadconfig -noautosave -skip_gameinfo -nothrottle
    -noautoframeskip -frameskip 0 -video none -sound none -samplerate 48000`.
    Use a private working directory, plugin data, configuration, state, NVRAM,
    inputs, snapshots and writable disk overlays. Disable other plugins,
-   independent physical input and UI bindings where supported. Fail preflight
-   on a blocking warning, missing media or interactive menu. Never accept
-   prompts automatically. See `CLI:1136–1147,1371–1473,1847–1871,1893–1910,2122–2140,2942–2955,2988–3000`
+   independent physical input and UI bindings where supported. The default
+   information screen needs `-skip_gameinfo` on a fresh setup. A driver
+   warning may still require interaction. Fail preflight on a blocking
+   warning, missing media or interactive menu. Never accept prompts
+   automatically. See `CLI:1136–1147,1371–1473,1847–1871,1893–1910,2122–2140,2942–2955,2988–3000,4005–4014`
    and `M/emu/emuopts.cpp:43–71,91–97,213–223`.
 3. First transport on POSIX — the parent listens on an ephemeral
    `127.0.0.1` port, the plugin connects through `emu.file` in read/write
    mode with a `socket.127.0.0.1:<port>` endpoint. Omit the create flag
    on the client. The bindings have binary reads and writes. The POSIX
-   backend permits short transfers and checks readability. Use a one-use
-   session nonce, message lengths and bounded incremental reads and writes.
+   backend checks readability with a zero timeout. A short read is possible
+   and an empty Lua string alone cannot distinguish idle from EOF. Use a
+   one-use session nonce, message lengths and bounded incremental transfers.
+   Require a bounded, low-CPU wait while parked, with a liveness deadline
+   independent of field credits. Test long pauses and parent disappearance.
+   Reject a transport that spins, hangs or advances a guest while idle.
    Keep diagnostics off this stream. A private pair of named pipes is an
    alternative after testing platform buffering and EOF behavior
    (`Lua:1019–1029,1036–1089`, `M/osd/modules/file/posixsocket.cpp:33–34,59–129,151–185,201–212`).
@@ -537,7 +543,12 @@ unimplemented and irrelevant to two unlinked seats
   grid at power-on and stop on a changed rate. Re-form with explicit new
   identity and origin if needed. No mid-run substitution of 60 Hz
   (`Manual/ref-devices.rst:421–427`, `W/seat.rs:114–119`,
-  `R/bench/compare.rs:250–257`).
+  `R/bench/compare.rs:250–257`). The headless check needs a live equivalent.
+  The ordinary turn checks progress on the original grid, so a changing
+  reported rate can go unnoticed. Compare the rate to the power-on value
+  before committing output and fault the reference on mismatch
+  (`W/bench.rs:1034–1059`, `R/bench/seat.rs:368–406`,
+  `R/bench/stage.rs:614–665`).
 * Use the existing anchor, configured phase and `Instant` arithmetic. The
   next turn goes to the least start instant, ties to the lower index.
   One unlinked turn advances one field. A due event reaches the first
@@ -614,6 +625,15 @@ or key. Respect held-seat input suppression and required release events.
 Typing follows player 1's selected destinations. Test two simultaneous
 presses, a one-sample coin edge, held start, disconnect and reassignment.
 
+**Cabinet release gap.** The current port release excludes the console
+path. Console release clears key sets only. Arcade coin, start and service
+are device actions there. When a route changes while a seat waits, no
+subsequent poll can be assumed to neutralize them. Release the departing
+player's actions at the cut, preserve other players' holds and test both
+seats before enabling arcade mirroring (`W/bench.rs:599–637`,
+`R/bench/seat.rs:275–305,347–366`,
+`crates/top-session/src/arcade/mod.rs:402–416,682–685`).
+
 Use the existing mixer and set the comparison preset to `Balance::SPLIT`.
 At center, mono TopEmu goes left and mono MAME right. At either extreme
 the selected side gets both stereo channels. The intermediate matrix
@@ -683,6 +703,16 @@ The current envelope deliberately does not test waveform equality
    (`R/libretro.rs:309–335,400–423,466–496`,
    `R/session.rs:1094–1129`, `W/bench.rs:815–891,985–999`,
    `W/bench/cut.rs:42–85`, `R/bench/history.rs:2–12`).
+
+   Two adapter details affect that decision. The hosted checkpoint path
+   uses `StateContext::File`. A same-instance-only rollback needs a separate
+   internal path. Also, `History::keep` counts a successful capture call
+   even when it returns `None`. A hosted core still initializing may have
+   saved nothing. Distinguish that case from a synchronous capture that
+   needs no background work. Enable history only after proving an actual
+   recoverable cut on every lane (`R/bench/seat.rs:409–427`,
+   `R/session.rs:580–588,1098–1127`, `R/libretro.rs:404–423,466–482`,
+   `R/bench/history.rs:243–289`).
 
 ### Desktop flow and media matching
 
@@ -769,7 +799,7 @@ for canonical benches. Keep reference playback outside canonical replay.
 | Stage | Deliverable | Exit condition |
 |---|---|---|
 | 0 · Decide | ADR, distribution review and independently written synthetic test plan | Explicit reference-only scope, no new kernel dependency or file-format commitments |
-| 1 · Prove B and baseline A | On a permitted host, run a numbered raster, input echo and known audio pulse on a pinned stock build. Compare with a trusted software LR build where supported. | 10,000 credits per profile with no missing, double or unrequested progress. Verify first picture, unchanged frames, input impulse phase, pause, reset, channel ordering and cumulative PCM counts. Publish build hashes and timing percentiles. |
+| 1 · Prove B and baseline A | On a permitted host, run a numbered raster, input echo and known audio pulse on a pinned stock build. Record the headless SDL video driver. Qualify Windows transport separately. Compare with a trusted software LR build where supported. | 10,000 credits per profile with no missing, double or unrequested progress. Verify first picture, unchanged frames, input impulse phase, pause, reset, channel ordering and cumulative PCM counts. Test B on idle, disconnect, crash, timeout and malformed messages. Publish build hashes and timing percentiles. |
 | 2 · Choose transport | Keep B if all three signals qualify. Otherwise bring up C and replay the same fixture through A and C. | Same callback evidence in A/C under identical settings. No parent stall after child crash, timeout, malformed length or stale generation. Two workers have separate storage. If neither qualifies, withhold that profile. |
 | 3 · Live bench | Cold-start a verified native/reference pair, support one routed controller, balance and paired evidence | Demonstrate Neo Geo, CPS-1 and System 32 timing cases plus a console pad. Check held releases, unequal rates, no channel leakage, first divergence, no writable overlap and explicit refusal of claims and unsupported states. |
 | 4 · Inspection and optional recovery | Add read-only mappings, diagnostic stimulus replay and independently qualified checkpoint paths | Sampling leaves a control run unchanged. Repeat a suffix after restore at the identical cut. Inject refusal and rollback failure. Keep any failing feature disabled. |
