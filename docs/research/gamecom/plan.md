@@ -194,6 +194,13 @@ The eleven measurements in §17 of the research note. The first three in value: 
 Synthetic programs exercise both models through the public facade. Boot to the
 firmware menu (MAC3) remains unverified.
 
+SES0 uses the cartridge address of the header (board quirks 2 and 12) for
+loose images and archive members. An unmarked image can be selected by
+`.tgc`, a catalogue declaration or an explicit family choice. The runtime
+checks each slot's length and SHA-256 against the supplied image before
+firmware lookup (ADR-0066 §3.3). Recognition makes no claim about the
+firmware's own validation (U-4450).
+
 | Crate | Content | Missing |
 |---|---|---|
 | `top-sm85` | The whole instruction set except `2D` and `3D`, which stop with a diagnostic. Flags, cycle counts, interrupt entry, illegal-instruction entry, disassembler. | Generated tests (CPU7). |

@@ -91,7 +91,15 @@ impl Cartridge {
     /// Refuses an empty image, one above 2 MiB and a length that is
     /// neither a power of two nor [`PARTIAL_ROM_LEN`].
     pub fn new(rom: Box<[u8]>) -> Result<Self, CartridgeError> {
-        let len = rom.len();
+        Self::check_len(rom.len())?;
+        Ok(Self { rom })
+    }
+
+    /// Check the slot wiring before copying an image into the machine.
+    ///
+    /// # Errors
+    /// The same length errors as [`Self::new`].
+    pub fn check_len(len: usize) -> Result<(), CartridgeError> {
         if len == 0 {
             return Err(CartridgeError::Empty);
         }
@@ -101,7 +109,22 @@ impl Cartridge {
         if !len.is_power_of_two() && len != PARTIAL_ROM_LEN {
             return Err(CartridgeError::NotPowerOfTwo(len));
         }
-        Ok(Self { rom })
+        Ok(())
+    }
+
+    /// Bytes through the end of the header in an image of this length.
+    /// Small and partial images start with it (crate header, quirk 12).
+    /// A file that cannot contain a complete header needs no probe.
+    #[must_use]
+    pub fn header_prefix_len(len: usize) -> usize {
+        if len < HEADER_LEN || Self::check_len(len).is_err() {
+            return 0;
+        }
+        if len == PARTIAL_ROM_LEN {
+            HEADER_LEN
+        } else {
+            HEADER_ADDRESS % len + HEADER_LEN
+        }
     }
 
     /// The ROM image.

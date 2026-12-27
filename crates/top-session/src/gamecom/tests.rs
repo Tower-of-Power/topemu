@@ -213,6 +213,64 @@ fn a_second_cartridge_makes_another_machine() {
     );
 }
 
+/// A session sees the header through the selected cartridge window. Two
+/// images with the same header can still be different state and movie media.
+#[test]
+fn gamecom_session_reads_the_mapped_header_but_identifies_the_whole_image() {
+    let boot = |model, len, offset: usize, tail| {
+        let code = [
+            set(0x23, 0x80).as_slice(), // P37 and P36 are outputs.
+            &set(0x17, 0x40),           // Slot one.
+            &set(0x27, 0x20),           // Cartridge 40000h at CPU 6000h.
+            &[0x38, 0x88, 0x60, 0x1b],  // MOV R1, @601Bh (low byte of program number).
+            &[0x39, 0x88, 0xe0, 0x00],  // MOV @E000h, R1.
+            &[0xf1, 0xd8, 0xfd],        // HALT loop.
+        ]
+        .concat();
+        let firmware = program(&code);
+        let mut image = vec![0; len];
+        image[offset + 5..offset + 14].copy_from_slice(b"TigerDMGC");
+        image[offset + 27] = 0x5a;
+        image[len - 1] = tail;
+        GamecomSession::boot(
+            model,
+            GamecomFirmware {
+                internal: firmware.internal_rom,
+                system: firmware.system_rom,
+            },
+            [Some(image.into()), None],
+            GamecomPalette::Grey,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    for model in [Model::Original, Model::PocketPro] {
+        for (len, offset) in [(0x8000, 0), (0x1c_0000, 0), (0x20_0000, 0x4_0000)] {
+            let mut first = boot(model, len, offset, 1);
+            first.begin_movie().unwrap();
+            run(&mut first, 3);
+            assert_eq!(first.extended_ram()[0], 0x5a);
+            let movie = Arc::new(first.finish_movie().unwrap());
+            let state = file(&first);
+            let mut same = boot(model, len, offset, 1);
+            same.play_movie(movie.clone()).unwrap();
+            run(&mut same, 3);
+            assert!(same.movie_finished());
+            assert_eq!(file(&same), state);
+
+            let mut other = boot(model, len, offset, 2);
+            let before = file(&other);
+            assert_eq!(other.play_movie(movie), Err(StateError::Incompatible));
+            assert!(
+                other
+                    .load_state(StateContext::File, StateSource::Bytes(&state))
+                    .is_err()
+            );
+            assert_eq!(file(&other), before);
+        }
+    }
+}
+
 /// Notes 1 to 3.
 #[test]
 fn frames_have_a_picture_and_575_samples() {
