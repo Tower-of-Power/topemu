@@ -6,10 +6,20 @@ The desktop also lists the built-in game and BASIC. Its automatic keyboard
 setting attaches the detachable keyboard for BASIC and leaves it detached
 for other starts. The on-screen keyboard uses the shared input panel.
 
-Run a raw or CART cartridge file with `top-run --a8 cartridge.car 120 --bios firmware.bin`.
+Run a raw or CART cartridge file with `top-run --a8 cartridge.car 120`.
 Use `-` in place of the cartridge to leave the slot empty. When the resolver
 reports ambiguity, supply `--cart-type ID` using one of its listed CART type IDs.
-Use `--bios-dir DIR` to resolve stock firmware by hash from a directory. The
+
+The desktop and headless tools use the bundled
+[TopEmu cartridge OS](../crates/top-a8/src/open_os.rs) when a normal cartridge
+start has no stock OS. It runs autostart cartridges with their own graphics
+and provides vertical blank, display and joystick services. Use a stock OS for
+software that needs the system font, editor, device handlers or math routines.
+Hardcore, Ranked and Verify refuse the bundled OS. States require the same
+firmware that recorded them.
+
+Use `--bios firmware.bin` to select a stock ROM or `--bios-dir DIR` to find
+one by hash. A bad explicit selection fails the launch. The
 combined XEGS image supplies OS, BASIC and built-in game. With a standalone OS,
 `--basic FILE` and `--game FILE` supply the other sockets. `--testboot FILE`
 accepts a project-authored 16 KiB test OS for local execution.

@@ -240,17 +240,20 @@ fn rom(config: &Config, folder: &Folder, slots: &[Slot]) -> Result<Option<Rom>, 
         .transpose()
 }
 
-/// The stock images of one start.
+/// The stock images of one start. Only cartridges can omit the OS file.
 #[derive(Clone)]
 struct Roms {
-    os: Rom,
+    os: Option<Rom>,
     basic: Option<Rom>,
     game: Option<Rom>,
 }
 
 impl Roms {
     fn missing_firmware(&self, start: Start) -> Option<Problem> {
-        if self.os.slot == Slot::A8XegsCombined {
+        if self.os.is_none() && !matches!(start, Start::Cartridge { .. }) {
+            return Some(Problem::a8_firmware_missing(Slot::A8XegsOs));
+        }
+        if self.combined() {
             return None;
         }
         match start {
@@ -263,6 +266,12 @@ impl Roms {
             _ => None,
         }
     }
+
+    fn combined(&self) -> bool {
+        self.os
+            .as_ref()
+            .is_some_and(|rom| rom.slot == Slot::A8XegsCombined)
+    }
 }
 
 /// The images the start needs, and the others the console has on board when
@@ -274,18 +283,15 @@ fn roms(config: &Config, bios_dir: &Path, start: Start) -> Result<Roms, Problem>
         Err(error) if error.kind() == io::ErrorKind::NotFound => Folder::default(),
         Err(error) => return Err(Problem::a8_firmware_unusable(Slot::A8XegsOs, &error)),
     };
-    let os = rom(config, &folder, &[Slot::A8XegsCombined, Slot::A8XegsOs])?
-        .ok_or_else(|| Problem::a8_firmware_missing(Slot::A8XegsOs))?;
-    let combined = os.slot == Slot::A8XegsCombined;
-    let (basic, game) = if combined {
-        (None, None)
-    } else {
-        (
-            rom(config, &folder, &[Slot::A8Basic])?,
-            rom(config, &folder, &[Slot::A8XegsGame])?,
-        )
+    let mut images = Roms {
+        os: rom(config, &folder, &[Slot::A8XegsCombined, Slot::A8XegsOs])?,
+        basic: None,
+        game: None,
     };
-    let images = Roms { os, basic, game };
+    if !images.combined() && (images.os.is_some() || matches!(start, Start::Cartridge { .. })) {
+        images.basic = rom(config, &folder, &[Slot::A8Basic])?;
+        images.game = rom(config, &folder, &[Slot::A8XegsGame])?;
+    }
     if let Some(problem) = images.missing_firmware(start) {
         return Err(problem);
     }
@@ -321,32 +327,32 @@ impl A8Start {
     }
 
     pub(super) fn diagnostic_firmware(&self) -> Vec<crate::diagnostic_log::Firmware> {
-        [
-            Some(&self.roms.os),
-            self.roms.basic.as_ref(),
-            self.roms.game.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|rom| {
-            crate::diagnostic_log::Firmware::File(
-                crate::bios::slot_label(rom.slot).0,
-                rom.path.clone(),
-            )
-        })
-        .collect()
+        use crate::diagnostic_log::Firmware;
+        use sha2::{Digest, Sha256};
+
+        let file =
+            |rom: &Rom| Firmware::File(crate::bios::slot_label(rom.slot).0, rom.path.clone());
+        let os = self.roms.os.as_ref().map_or_else(
+            || {
+                let hash = Sha256::digest(top_content::firmware::a8::OPEN_OS.as_slice());
+                Firmware::sha256("TopEmu XEGS cartridge OS", &hash.into())
+            },
+            file,
+        );
+        std::iter::once(os)
+            .chain(self.roms.basic.iter().map(file))
+            .chain(self.roms.game.iter().map(file))
+            .collect()
     }
 
     fn boot(&self, bytes: &[u8]) -> Result<A8Session, LaunchError> {
-        let image = |rom: &Option<Rom>| rom.as_ref().map(|rom| rom.bytes.clone());
-        let (basic, game) = (image(&self.roms.basic), image(&self.roms.game));
         let cartridge = matches!(self.setup.start, Start::Cartridge { .. }).then_some(bytes);
         let mut session = boot_desktop(
             self.setup,
             Images {
-                os: Some(&self.roms.os.bytes),
-                basic: basic.as_deref(),
-                built_in_game: game.as_deref(),
+                os: self.roms.os.as_ref().map(|rom| rom.bytes.as_slice()),
+                basic: self.roms.basic.as_ref().map(|rom| rom.bytes.as_slice()),
+                built_in_game: self.roms.game.as_ref().map(|rom| rom.bytes.as_slice()),
             },
             cartridge,
         )?;
@@ -739,19 +745,41 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_type_reaches_the_firmware_check() {
+    fn a_saved_type_starts_with_the_bundled_cartridge_os() {
         let dir = tempfile::tempdir().unwrap();
         let bytes = vec![0x42; 8 * 1024];
         let mut config = Config::default();
         config
             .game_boards
             .insert(crate::game_key(&bytes), "1".into());
-        let refusal = stage_cart(&config, dir.path(), bytes)
-            .err()
-            .expect("no firmware in an empty folder");
-        assert!(refusal.a8_type.is_none());
-        assert!(refusal.problem.firmware);
-        assert_eq!(refusal.problem.firmware_system, Some(System::Atari8Bit));
+        let staged = stage_cart(&config, dir.path(), bytes).unwrap();
+        let Launch::A8(start) = staged.launch else {
+            panic!("expected an XEGS cartridge");
+        };
+        assert!(matches!(
+            start.diagnostic_firmware().as_slice(),
+            [crate::diagnostic_log::Firmware::Known(_, hash)] if hash.starts_with("SHA-256 ")
+        ));
+        let session = start.boot(&staged.bytes).unwrap();
+        assert_eq!(
+            session.boot_identity().firmware_origin,
+            top_session::a8::A8FirmwareOrigin::Open
+        );
+    }
+
+    #[test]
+    fn a_bad_selected_xegs_os_cannot_fall_back_to_the_bundled_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let bad = dir.path().join("invalid.bin");
+        let start = Start::Cartridge { chosen: Some(1) };
+        for slot in [Slot::A8XegsOs, Slot::A8XegsCombined] {
+            std::fs::write(&bad, vec![0; usize::try_from(slot.size()).unwrap()]).unwrap();
+            let mut config = Config::default();
+            crate::bios::set_path(&mut config, slot.key(), bad.to_str());
+            let problem = roms(&config, dir.path(), start).err().unwrap();
+            assert!(problem.firmware);
+            assert_eq!(problem.firmware_system, Some(System::Atari8Bit));
+        }
     }
 
     #[test]
@@ -811,7 +839,7 @@ mod tests {
             bytes: Vec::new(),
         };
         let mut images = Roms {
-            os: image(Slot::A8XegsOs),
+            os: Some(image(Slot::A8XegsOs)),
             basic: None,
             game: Some(image(Slot::A8XegsGame)),
         };
@@ -829,7 +857,7 @@ mod tests {
         assert!(images.missing_firmware(Start::Basic).is_none());
         assert!(images.missing_firmware(cartridge).is_none());
 
-        images.os = image(Slot::A8XegsCombined);
+        images.os = Some(image(Slot::A8XegsCombined));
         images.basic = None;
         assert!(images.missing_firmware(Start::Basic).is_none());
         assert!(images.missing_firmware(Start::BuiltInGame).is_none());

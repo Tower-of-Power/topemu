@@ -1,10 +1,23 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0039 — Atari 8-bit computer family
 
-- Status: Accepted
+- Status: Accepted. Amended 2026-12-27 for the cartridge OS (§5).
 - Date: 2026-12-22
 - Scope: [M-A8 #1805], [#1816]
 - Inputs: [board], [PIA], [cartridge], [ANTIC], [GTIA], [POKEY], [oracles], [ADR-0036], [ADR-0005]
+
+## Amendment (2026-12-27) — Cartridge OS (#1843)
+
+The free OS anticipated by §7 is the project's own
+[XEGS cartridge OS](../../crates/top-a8/src/open_os.rs), under MPL-2.0.
+For §5, only a normal external cartridge start with no selected or detected
+stock OS uses it. Keep explicit choices, pinned hashes and their errors.
+The empty console, BASIC and built-in game still require stock firmware.
+The test OS stays an explicit test-only input.
+
+The replacement occupies the ordinary 16 KiB socket and runs on SALLY.
+The mapped SHA-256 already participates in state identity. The session
+records open provenance and refuses Hardcore, Ranked and Verify.
 
 ## Amendment (2026-12-23) — Atari XEGS, cartridge only
 

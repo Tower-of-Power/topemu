@@ -90,14 +90,19 @@ impl A8Seed {
     }
 }
 
-/// Supplied by the host content resolver, after checking the stock hashes.
+/// Supplied by the host content resolver. Only verified stock images qualify
+/// for restricted play (ADR-0039 §7).
 /// Source hashes are ordered OS, BASIC, game. One combined source can supply
 /// all three mapped roles.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum A8FirmwareOrigin {
-    Stock { sources: [Option<[u8; 32]>; 3] },
+    Stock {
+        sources: [Option<[u8; 32]>; 3],
+    },
     Test,
     Other,
+    /// The bundled cartridge OS. The mapped hashes live in `A8Identity`.
+    Open,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -355,6 +360,13 @@ impl A8Session {
             seed,
         } = boot;
         config.power.seed = seed.value();
+        // A caller of the low-level boot API cannot qualify the bundled OS
+        // for restricted play by supplying a stock provenance label.
+        let firmware_origin = if rom.os.as_deref() == Some(&top_core::a8::OPEN_OS[..]) {
+            A8FirmwareOrigin::Open
+        } else {
+            firmware_origin
+        };
         let firmware = [&rom.os, &rom.basic, &rom.game].map(|part| {
             part.as_ref()
                 .map(|bytes| Sha256::digest(bytes.as_ref()).into())
@@ -933,10 +945,12 @@ impl CoreSession for A8Session {
     fn release_state(&mut self, _: StateToken) {}
     fn integrity(&self) -> IntegrityReport {
         let identity = self.boot_identity();
-        let enhancements = if self.integrity_gate.outside_writes == 0 {
-            vec![]
-        } else {
+        let enhancements = if self.integrity_gate.outside_writes != 0
+            || identity.firmware_origin == A8FirmwareOrigin::Open
+        {
             vec![top_host_api::EnhancementClass::MachineAltering]
+        } else {
+            vec![]
         };
         IntegrityReport {
             enhancements,
