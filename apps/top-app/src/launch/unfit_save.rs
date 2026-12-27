@@ -50,6 +50,7 @@ impl Staged {
         match &mut self.launch {
             Launch::Family(launch) => launch.unfit.as_mut(),
             Launch::Coleco(start) => start.unfit.as_mut(),
+            Launch::Intv(start) => start.unfit.as_mut(),
             Launch::Vb(start) => start.unfit.as_mut(),
             _ => None,
         }

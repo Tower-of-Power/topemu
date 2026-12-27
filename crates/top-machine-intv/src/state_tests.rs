@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use alloc::{vec, vec::Vec};
+use core::num::NonZeroU64;
 
-use top_intv::cartridge::{MapDescription, RomSegment};
+use top_intv::{
+    cartridge::{Features, JlpConfig, JlpMode, MapDescription, RomSegment},
+    jlp,
+};
+
+use crate::{Intellivision, IntellivisionExt as _};
 
 use super::*;
 
@@ -300,4 +306,228 @@ fn impossible_voice_state_is_refused() {
             .get(&mut bad.as_slice())
             .unwrap();
     });
+}
+
+fn jlp_cartridge(mode: JlpMode, flash_sectors: u16) -> Cartridge {
+    let mut map = MapDescription::standard(0x100);
+    map.features = Features {
+        jlp: JlpConfig {
+            mode,
+            flash_sectors,
+        },
+        ..Features::default()
+    };
+    Cartridge::new(map, vec![0; 0x100].into_boxed_slice()).unwrap()
+}
+
+fn launch_jlp(mode: JlpMode, flash_sectors: u16, voice: bool) -> Machine {
+    let firmware = Firmware {
+        executive: vec![0; 4096].into_boxed_slice(),
+        grom: vec![0; 2048].into_boxed_slice(),
+        extension: None,
+    };
+    let profile = BoardProfile { voice, ..PROFILE };
+    Machine::power_on_with_units(
+        profile,
+        firmware,
+        crate::Units {
+            cartridge: Some(jlp_cartridge(mode, flash_sectors)),
+            speech_rom: voice.then(|| vec![0; 2048].into_boxed_slice()),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn every_instance_is_registered_in_path_order_with_jlp_and_voice() {
+    struct Witness(Vec<([u8; 4], [u8; 4])>);
+
+    impl Visitor for Witness {
+        fn instance<T: Pod>(
+            &mut self,
+            path: [u8; 4],
+            schema: &Schema<T>,
+            _: &mut T,
+        ) -> Result<(), file::Error> {
+            file::assert_locked_layout(schema.tag, schema.version, file::layout::<T>());
+            self.0.push((path, schema.tag));
+            Ok(())
+        }
+
+        fn reading(&self) -> bool {
+            false
+        }
+
+        fn migrated(&mut self) {
+            panic!("writing the registered layout should not migrate")
+        }
+    }
+
+    let jlp_only = launch_jlp(JlpMode::Enabled, 1, false);
+    let mut seen = Witness(Vec::new());
+    Machine::visit(&mut jlp_only.scalars(), &mut seen).unwrap();
+    assert_eq!(
+        seen.0,
+        [
+            ([0, 0, 0, 0], *b"IVBD"),
+            ([1, 0, 0, 0], *b"IVCP"),
+            ([2, 0, 0, 0], *b"IVST"),
+            ([3, 0, 0, 0], *b"AY38"),
+            ([4, 0, 0, 0], *b"IVSL"),
+            ([4, 1, 0, 0], *b"IVJL"),
+            ([7, 1, 0, 0], *b"IVHC"),
+            ([7, 2, 0, 0], *b"IVHC"),
+            ([8, 0, 0, 0], *b"IVAU"),
+        ]
+    );
+
+    let both = launch_jlp(JlpMode::SwitchableOn, 2, true);
+    let mut seen = Witness(Vec::new());
+    Machine::visit(&mut both.scalars(), &mut seen).unwrap();
+    assert_eq!(
+        seen.0,
+        [
+            ([0, 0, 0, 0], *b"IVBD"),
+            ([1, 0, 0, 0], *b"IVCP"),
+            ([2, 0, 0, 0], *b"IVST"),
+            ([3, 0, 0, 0], *b"AY38"),
+            ([4, 0, 0, 0], *b"IVSL"),
+            ([4, 1, 0, 0], *b"IVJL"),
+            ([6, 0, 0, 0], *b"IVVO"),
+            ([6, 1, 0, 0], *b"S256"),
+            ([7, 1, 0, 0], *b"IVHC"),
+            ([7, 2, 0, 0], *b"IVHC"),
+            ([8, 0, 0, 0], *b"IVAU"),
+        ]
+    );
+}
+
+fn jlp_roundtrip_firmware() -> Firmware {
+    fn mvii(program: &mut Vec<u16>, reg: u16, value: u16) {
+        program.extend([0x0001, 0x02b8 | (reg & 7), value & 0x00ff, value >> 8]);
+    }
+    const fn mvo(src: u16, ptr: u16) -> u16 {
+        0x0240 | ((ptr & 7) << 3) | (src & 7)
+    }
+    const fn mvi(ptr: u16, dst: u16) -> u16 {
+        0x0280 | ((ptr & 7) << 3) | (dst & 7)
+    }
+
+    let mut program = Vec::new();
+    mvii(&mut program, 4, jlp::RAM_START);
+    mvii(&mut program, 0, 0x4242);
+    program.push(mvo(0, 4));
+    mvii(&mut program, 0, 0x9988);
+    program.push(mvo(0, 4));
+    mvii(&mut program, 4, 0x9f80);
+    mvii(&mut program, 0, 12);
+    program.push(mvo(0, 4));
+    mvii(&mut program, 0, 34);
+    program.push(mvo(0, 4));
+    mvii(&mut program, 1, jlp::REG_CRC_ACCUM);
+    mvii(&mut program, 0, 0x1357);
+    program.push(mvo(0, 1));
+    mvii(&mut program, 1, jlp::REG_CRC_DATA);
+    mvii(&mut program, 0, 0x2468);
+    program.push(mvo(0, 1));
+    mvii(&mut program, 1, jlp::REG_RNG);
+    program.push(mvi(1, 0));
+    mvii(&mut program, 1, jlp::REG_FLASH_RAM_ADDR);
+    mvii(&mut program, 0, jlp::RAM_START);
+    program.push(mvo(0, 1));
+    mvii(&mut program, 1, jlp::REG_FLASH_ROW);
+    mvii(&mut program, 0, 0);
+    program.push(mvo(0, 1));
+    mvii(&mut program, 1, jlp::REG_FLASH_WRITE);
+    mvii(&mut program, 0, jlp::MAGIC_FLASH_WRITE);
+    program.push(mvo(0, 1));
+    program.push(0x0000); // HLT
+
+    let mut executive = vec![0; 4096];
+    executive[..program.len()].copy_from_slice(&program);
+    Firmware {
+        executive: executive.into_boxed_slice(),
+        grom: vec![0; 2048].into_boxed_slice(),
+        extension: None,
+    }
+}
+
+#[test]
+fn jlp_launch_identity_validation_and_file_roundtrip() {
+    let stock = launch(PROFILE, Some(cartridge(None)), 0);
+    let jlp_a = launch_jlp(JlpMode::Enabled, 1, false);
+    let jlp_b = launch_jlp(JlpMode::Enabled, 2, false);
+    let jlp_c = launch_jlp(JlpMode::SwitchableOff, 1, false);
+    assert_ne!(stock.identity().fingerprint, jlp_a.identity().fingerprint);
+    assert_ne!(jlp_a.identity().fingerprint, jlp_b.identity().fingerprint);
+    assert_ne!(jlp_a.identity().fingerprint, jlp_c.identity().fingerprint);
+    assert!(jlp_a.positional_scalar_len() > stock.positional_scalar_len());
+
+    refused(&stock, |s| {
+        s.jlp = Some(jlp::JlpScalars::cold(JlpConfig {
+            mode: JlpMode::Enabled,
+            flash_sectors: 1,
+        }));
+    });
+    refused(&jlp_a, |s| s.jlp = None);
+    refused(&jlp_a, |s| s.jlp.as_mut().unwrap().rng = 0);
+    refused(&jlp_a, |s| s.jlp.as_mut().unwrap().ram_enabled = false);
+
+    // Run a CP1610 program after power-on so JLP RAM, flash, math, CRC, and PRNG
+    // are mutated live, then verify full savestate encode/decode round-trip.
+    let firmware = jlp_roundtrip_firmware();
+    let mut system = Intellivision::power_on(
+        PROFILE,
+        firmware.clone(),
+        Some(jlp_cartridge(JlpMode::SwitchableOn, 1)),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    crate::run::tests::run_to(&mut system, 1000);
+    assert!(system.machine().cpu().halted());
+    let expected_crc = jlp::crc16_step(0x1357, 0x2468);
+    let next_rng = system.machine().board().peek(jlp::REG_RNG);
+    assert_ne!(
+        next_rng,
+        jlp::JlpScalars::cold(JlpConfig {
+            mode: JlpMode::SwitchableOn,
+            flash_sectors: 1,
+        })
+        .peek(
+            JlpConfig {
+                mode: JlpMode::SwitchableOn,
+                flash_sectors: 1,
+            },
+            jlp::REG_RNG,
+        )
+        .unwrap()
+    );
+
+    let mut scratch = system.state_scratch();
+    let (bound, chunks) = system.intv_file_requirements(&mut scratch).unwrap();
+    let mut buf = vec![0u8; bound];
+    let len = system.intv_save_file(&mut buf, &mut scratch).unwrap();
+    buf.truncate(len);
+
+    // Load into a cold JLP system and verify every JLP register and memory block restored.
+    let mut target = Intellivision::power_on(
+        PROFILE,
+        firmware,
+        Some(jlp_cartridge(JlpMode::SwitchableOn, 1)),
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut dir = top_state::file::Directory::try_new(chunks).unwrap();
+    let mut target_scratch = target.state_scratch();
+    target
+        .intv_load_file(&buf, &mut target_scratch, &mut dir)
+        .unwrap();
+
+    let restored = target.machine().board().cartridge().unwrap();
+    assert_eq!(restored.read(jlp::RAM_START), Some(0x4242));
+    assert_eq!(restored.read(jlp::RAM_START + 1), Some(0x9988));
+    assert_eq!(restored.read(0x9f8e), Some(12 * 34));
+    assert_eq!(restored.read(jlp::REG_CRC_ACCUM), Some(expected_crc));
+    assert_eq!(restored.read(jlp::REG_RNG), Some(next_rng));
+    assert_eq!(&restored.flash().unwrap()[0..4], &[0x42, 0x42, 0x99, 0x88]);
 }

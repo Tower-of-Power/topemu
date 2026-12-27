@@ -2416,7 +2416,9 @@ pub(crate) mod tests {
                     top_session::gamecom::CartridgeError::Empty,
                 ),
             ))),
-            ProblemKind::IntvCartridge(top_content::intv::ContentError::JlpBoard),
+            ProblemKind::IntvCartridge(top_content::intv::ContentError::Map(
+                top_content::intv::MapError::BadJlpFlash,
+            )),
             ProblemKind::PsxNoDisc,
             ProblemKind::DcFirmware(top_runtime::launch::dc::FirmwareError::Missing),
             ProblemKind::DcNoDisc,

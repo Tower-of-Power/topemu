@@ -7,7 +7,11 @@
 //! from the `.cfg` file next to it, or from the table of known images, or it
 //! is the common one, and the board status says so.
 
-use std::{io, num::NonZeroU64, path::Path};
+use std::{
+    io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+};
 
 use top_content::{
     Family, FamilyResolution, Source,
@@ -25,7 +29,10 @@ use top_session::{
 };
 use top_ui::settings::DataFolder;
 
-use super::{BoardStatus, Launch, Refusal, Staged};
+use super::{
+    BoardStatus, Launch, Refusal, Staged,
+    unfit_save::{self, UnfitSave},
+};
 use crate::{
     diagnostic_log::Firmware,
     folders::Folders,
@@ -85,6 +92,7 @@ pub(crate) struct IntvStart {
     profile: BoardProfile,
     firmware: rt::ResolvedFirmware,
     description: Option<Vec<u8>>,
+    pub(super) unfit: Option<UnfitSave>,
 }
 
 impl IntvStart {
@@ -106,6 +114,7 @@ impl IntvStart {
             profile,
             firmware,
             description,
+            unfit: None,
         })
     }
 
@@ -139,11 +148,22 @@ impl IntvStart {
     pub(super) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,
+        saves: Option<PathBuf>,
         options: RuntimeOptions,
         bytes: Vec<u8>,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let start = self.clone();
-        Runtime::spawn_with(clock, None, options, move |_| start.boot(&bytes))
+        let saves = saves.map(|path| unfit_save::folder(path, self.unfit.as_ref()));
+        Runtime::spawn_with(clock, None, options, move |_| {
+            rt::open(
+                start.profile,
+                start.firmware.console.clone(),
+                start.firmware.speech_rom.clone(),
+                &bytes,
+                start.description.as_deref(),
+                saves,
+            )
+        })
     }
 }
 
@@ -184,14 +204,21 @@ pub(super) fn stage(
     let content = cartridge(&bytes, description.as_deref())
         .map_err(|error| refuse(Problem::intv_cartridge(error)))?;
     let bios_dir = folders.path(DataFolder::Bios, config);
-    let start = IntvStart::new(config, &key, &bios_dir, description).map_err(refuse)?;
+    let mut start = IntvStart::new(config, &key, &bios_dir, description).map_err(refuse)?;
     // A trial boot, so that a refusal leaves the running game alone.
     start.boot(&bytes).map_err(from_start)?;
     folders
         .game(config, &key, Some(&source.title()))
         .map_err(from_start)?;
 
-    let files = super::own_save_files(folders, config, Family::Intellivision, &key);
+    let mut files = super::own_save_files(folders, config, Family::Intellivision, &key);
+    let flash_bytes = content.cartridge.flash_bytes();
+    if flash_bytes > 0 {
+        let save_dir = folders.path(DataFolder::Saves, config);
+        files.save = save_dir.join(rt::jlp_save_filename(&bytes));
+        start.unfit = UnfitSave::find(&files.save, flash_bytes)
+            .map_err(|error| refuse(load_error::from_start(&error, &files.save)))?;
+    }
     let label = start.model_label();
     let full = std::iter::once(label.to_owned())
         .chain(remarks(&content, start.profile.voice))
@@ -218,8 +245,7 @@ pub(super) fn stage(
         disc_targets: Vec::new(),
         machine_key: None,
         launch: Launch::Intv(Box::new(start)),
-        // Neither the console nor its cartridges keep anything without power.
-        save_enabled: false,
+        save_enabled: flash_bytes > 0,
         bytes,
     })
 }
@@ -249,7 +275,6 @@ pub(crate) fn cartridge_text(locale: &top_i18n::LocaleSnapshot, error: ContentEr
         ContentError::Container(_) => t!(locale => "error-intv-cart-damaged"),
         ContentError::Description(_) => t!(locale => "error-intv-cart-description"),
         ContentError::Map(_) => t!(locale => "error-intv-cart-map"),
-        ContentError::JlpBoard => t!(locale => "error-intv-cart-jlp"),
     }
 }
 

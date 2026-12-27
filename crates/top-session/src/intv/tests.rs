@@ -539,3 +539,70 @@ fn the_button_resets_the_processor_and_the_switch_everything() {
     run(&mut session);
     assert_eq!(seen(&session), [0, 0]);
 }
+
+#[test]
+fn jlp_flash_session_confirms_writes_survives_power_cycle_and_detaches_on_foreign_load() {
+    use top_core::intv::{Cartridge, JlpConfig, JlpMode, MapDescription, jlp};
+
+    // Program writes 0xCAFE to JLP RAM $8040 and commits row 0 to flash, then halts.
+    let program = [
+        0x0001, 0x02b9, 0x40, 0x80, // SDBD; MVII #$8040, R1
+        0x0001, 0x02b8, 0xfe, 0xca,   // SDBD; MVII #$CAFE, R0
+        0x0248, // MVO@ R0, R1
+        0x0001, 0x02b9, 0x25, 0x80, // SDBD; MVII #$8025, R1
+        0x0001, 0x02b8, 0x40, 0x80,   // SDBD; MVII #$8040, R0
+        0x0248, // MVO@ R0, R1
+        0x0001, 0x02b9, 0x26, 0x80, // SDBD; MVII #$8026, R1
+        0x02b8, 0x0000, // MVII #0, R0
+        0x0248, // MVO@ R0, R1
+        0x0001, 0x02b9, 0x2d, 0x80, // SDBD; MVII #$802D, R1
+        0x0001, 0x02b8, 0xde, 0xc0,   // SDBD; MVII #$C0DE, R0
+        0x0248, // MVO@ R0, R1
+        0x0000, // HLT
+    ];
+    let mut executive = vec![0; 4096];
+    executive[..program.len()].copy_from_slice(&program);
+    let mut map = MapDescription::standard(1);
+    map.features.jlp = JlpConfig {
+        mode: JlpMode::Enabled,
+        flash_sectors: 1,
+    };
+    let cart = Cartridge::new(map, vec![0].into_boxed_slice()).unwrap();
+    let mut session = IntvSession::boot(
+        IntvBoot {
+            profile: BoardProfile::default(),
+            firmware: Firmware {
+                executive: executive.into(),
+                grom: vec![0; 2048].into(),
+                extension: None,
+            },
+            units: Units {
+                cartridge: Some(cart),
+                speech_rom: None,
+            },
+        },
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+
+    let saved_cold = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(session.jlp_flash().unwrap().len(), jlp::FLASH_SECTOR_BYTES);
+    assert!(session.jlp_flash().unwrap().iter().all(|&b| b == 0xff));
+
+    // One field runs the program and confirms the flash write to SaveSet.
+    run(&mut session);
+    assert_eq!(&session.jlp_flash().unwrap()[0..2], &[0xca, 0xfe]);
+    assert!(session.saves().waiting().next().is_some());
+
+    // Power-cycling preserves non-volatile JLP flash.
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(&session.jlp_flash().unwrap()[0..2], &[0xca, 0xfe]);
+
+    // Loading a foreign state with different flash contents detaches persistence.
+    session.load_bytes(StateContext::File, &saved_cold).unwrap();
+    assert_eq!(&session.jlp_flash().unwrap()[0..2], &[0xff, 0xff]);
+    assert_eq!(
+        session.saves().detached(JLP_FLASH_SAVE),
+        Some(crate::save_set::DetachReason::Loaded)
+    );
+}

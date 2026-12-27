@@ -11,3 +11,5 @@
 49564155 1 852a53e0057eaa25
 # Intellivoice module latches (SPB640 FIFO, serial ROM position, held level).
 4956564f 1 396bbbe56253df04
+# JLP cartridge board scalars (RAM switch, math accelerators, CRC-16, PRNG, flash latches).
+49564a4c 1 9e7932cb043345d1

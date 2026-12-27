@@ -5,11 +5,14 @@
 use alloc::{boxed::Box, vec};
 
 use top_cp1610::{Bus, Event, Phase};
-use top_intv::cartridge::{Features, MapDescription, RamRange, RomSegment, Width};
+use top_intv::{
+    cartridge::{Features, JlpConfig, JlpMode, MapDescription, RamRange, RomSegment, Width},
+    jlp,
+};
 
 use crate::{
-    BoardProfile, Cartridge, Firmware, FirmwareImage, FirmwareRole, Key, LEFT, LaunchError,
-    Machine, Model, Units, VideoStandard,
+    BoardProfile, Cartridge, Firmware, FirmwareImage, FirmwareRole, Intellivision, Key, LEFT,
+    LaunchError, Machine, Model, Units, VideoStandard,
 };
 
 const PROFILE: BoardProfile = BoardProfile {
@@ -291,4 +294,188 @@ fn firmware_is_picked_by_identity() {
         refused(Model::MasterComponent, &[grom, cut]),
         missing(FirmwareRole::Executive)
     );
+}
+
+fn sdbd_mvii(program: &mut alloc::vec::Vec<u16>, reg: u16, value: u16) {
+    program.extend([0x0001, 0x02b8 | (reg & 7), value & 0x00ff, value >> 8]);
+}
+
+const fn mvo_at(src: u16, ptr: u16) -> u16 {
+    0x0240 | ((ptr & 7) << 3) | (src & 7)
+}
+
+const fn mvi_at(ptr: u16, dst: u16) -> u16 {
+    0x0280 | ((ptr & 7) << 3) | (dst & 7)
+}
+
+fn jlp_test_cartridge(mode: JlpMode, flash_sectors: u16) -> Cartridge {
+    let map = MapDescription {
+        rom: vec![RomSegment {
+            image_offset: 0,
+            start: 0x8040,
+            end: 0x8041,
+            width: Width::Sixteen,
+            page: None,
+        }],
+        ram: alloc::vec::Vec::new(),
+        features: Features {
+            jlp: JlpConfig {
+                mode,
+                flash_sectors,
+            },
+            ..Features::default()
+        },
+    };
+    Cartridge::new(map, vec![0x55aa, 0xaa55].into_boxed_slice()).unwrap()
+}
+
+#[test]
+fn cp1610_exercises_jlp_ram_accelerators_crc_prng_and_flash_poll() {
+    let mut program = alloc::vec::Vec::new();
+    // Write JLP RAM $8040 = 0x1234, $8041 = 0xABCD via auto-inc R4.
+    sdbd_mvii(&mut program, 4, jlp::RAM_START);
+    sdbd_mvii(&mut program, 0, 0x1234);
+    program.push(mvo_at(0, 4));
+    sdbd_mvii(&mut program, 0, 0xabcd);
+    program.push(mvo_at(0, 4));
+
+    // MPYSS: (-7) * 100 = -700 (lo = 0xFD44, hi = 0xFFFF).
+    sdbd_mvii(&mut program, 4, 0x9f80);
+    sdbd_mvii(&mut program, 0, u16::from_be_bytes((-7i16).to_be_bytes()));
+    program.push(mvo_at(0, 4));
+    sdbd_mvii(&mut program, 0, 100);
+    program.push(mvo_at(0, 4));
+    sdbd_mvii(&mut program, 4, 0x9f8e);
+    program.push(mvi_at(4, 2)); // R2 = lo
+    program.push(mvi_at(4, 3)); // R3 = hi
+
+    // CRC-16: seed $9FFD = 0xFFFF, feed $9FFC = 0x1234, store $9FFD to $0200.
+    sdbd_mvii(&mut program, 1, jlp::REG_CRC_ACCUM);
+    sdbd_mvii(&mut program, 0, 0xffff);
+    program.push(mvo_at(0, 1));
+    sdbd_mvii(&mut program, 1, jlp::REG_CRC_DATA);
+    sdbd_mvii(&mut program, 0, 0x1234);
+    program.push(mvo_at(0, 1));
+    sdbd_mvii(&mut program, 1, jlp::REG_CRC_ACCUM);
+    program.push(mvi_at(1, 0));
+    program.extend([0x0240, 0x0200]);
+
+    // PRNG: read $9FFE twice into $0201 and $0202.
+    sdbd_mvii(&mut program, 1, jlp::REG_RNG);
+    program.push(mvi_at(1, 0));
+    program.extend([0x0240, 0x0201]);
+    program.push(mvi_at(1, 0));
+    program.extend([0x0240, 0x0202]);
+
+    // Flash write row 0 from JLP RAM $8040, followed by IntyBASIC's `ADD@ R1, PC` poll.
+    sdbd_mvii(&mut program, 1, jlp::REG_FLASH_RAM_ADDR);
+    sdbd_mvii(&mut program, 0, jlp::RAM_START);
+    program.push(mvo_at(0, 1));
+    sdbd_mvii(&mut program, 1, jlp::REG_FLASH_ROW);
+    sdbd_mvii(&mut program, 0, 0);
+    program.push(mvo_at(0, 1));
+    sdbd_mvii(&mut program, 1, jlp::REG_FLASH_WRITE);
+    sdbd_mvii(&mut program, 0, jlp::MAGIC_FLASH_WRITE);
+    program.push(mvo_at(0, 1));
+    program.push(0x02cf); // ADD@ R1, PC (polls $802D: 0 falls through, -1 loops)
+
+    // Clobber $8040 = 0x0000, read flash row 0 back into $8040 with `ADD@ R1, PC` poll.
+    sdbd_mvii(&mut program, 1, jlp::RAM_START);
+    sdbd_mvii(&mut program, 0, 0x0000);
+    program.push(mvo_at(0, 1));
+    sdbd_mvii(&mut program, 1, jlp::REG_FLASH_READ);
+    sdbd_mvii(&mut program, 0, jlp::MAGIC_FLASH_READ);
+    program.push(mvo_at(0, 1));
+    program.push(0x02cf); // ADD@ R1, PC (polls $802E)
+    sdbd_mvii(&mut program, 1, jlp::RAM_START);
+    program.push(mvi_at(1, 5));
+    program.push(0x0000); // HLT
+
+    let cartridge = jlp_test_cartridge(JlpMode::SwitchableOn, 2);
+    assert_eq!(cartridge.flash_bytes(), 2 * jlp::FLASH_SECTOR_BYTES);
+    assert!(cartridge.flash().unwrap().iter().all(|&b| b == 0xff));
+
+    let mut machine = Machine::power_on(PROFILE, firmware(&program), Some(cartridge)).unwrap();
+    for _ in 0..2000 {
+        machine.cycle();
+        if machine.cpu().halted() {
+            break;
+        }
+    }
+    assert!(machine.cpu().halted());
+    let r = machine.cpu().registers().r;
+    assert_eq!([r[2], r[3], r[5]], [0xfd44, 0xffff, 0x1234]);
+    assert_eq!(
+        machine.board().ram().read_system(0),
+        jlp::crc16_step(0xffff, 0x1234)
+    );
+    let rng1 = machine.board().ram().read_system(1);
+    let rng2 = machine.board().ram().read_system(2);
+    assert_ne!(rng1, rng2);
+    // Debugger peek of $9FFE does not advance the PRNG.
+    let peeked = machine.board().peek(jlp::REG_RNG);
+    assert_eq!(machine.board().peek(jlp::REG_RNG), peeked);
+    assert_ne!(peeked, rng2);
+
+    let flash = machine.board().cartridge().unwrap().flash().unwrap();
+    assert_eq!(&flash[0..4], &[0x12, 0x34, 0xab, 0xcd]);
+}
+
+#[test]
+fn jlp_switchable_rom_flash_and_reset_semantics() {
+    let cartridge = jlp_test_cartridge(JlpMode::SwitchableOn, 2);
+    let mut machine = Machine::power_on(PROFILE, firmware(&[0x0000]), Some(cartridge)).unwrap();
+    let cart = machine.board_mut().cartridge_mut().unwrap();
+
+    // Write row 0 = 0x1234, then switch JLP RAM off via $8034 to expose underlying ROM.
+    cart.write(jlp::RAM_START, 0x1234);
+    cart.write(jlp::REG_FLASH_RAM_ADDR, jlp::RAM_START);
+    cart.write(jlp::REG_FLASH_ROW, 0);
+    cart.write(jlp::REG_FLASH_WRITE, jlp::MAGIC_FLASH_WRITE);
+    cart.write(jlp::REG_RAM_DISABLE, jlp::MAGIC_RAM_DISABLE);
+    assert_eq!(cart.read(0x8040), Some(0x55aa));
+    assert_eq!(cart.read(0x8041), Some(0xaa55));
+
+    // Flash programming without erase applies bitwise AND; sector erase restores 0xFFFF.
+    cart.write(jlp::REG_RAM_ENABLE, jlp::MAGIC_RAM_ENABLE);
+    cart.write(jlp::RAM_START, 0x0ff0);
+    cart.write(jlp::REG_FLASH_WRITE, jlp::MAGIC_FLASH_WRITE);
+    assert_eq!(&cart.flash().unwrap()[0..2], &[0x02, 0x30]);
+
+    cart.write(jlp::REG_FLASH_ROW, 7); // last row of sector 0 erases whole sector 0
+    cart.write(jlp::REG_FLASH_ERASE, jlp::MAGIC_FLASH_ERASE);
+    assert!(
+        cart.flash().unwrap()[..jlp::FLASH_SECTOR_BYTES]
+            .iter()
+            .all(|&b| b == 0xff)
+    );
+
+    // Re-write row 0, mutate CRC, disable RAM, then soft-reset.
+    cart.write(jlp::RAM_START, 0x7788);
+    cart.write(jlp::REG_FLASH_ROW, 0);
+    cart.write(jlp::REG_FLASH_WRITE, jlp::MAGIC_FLASH_WRITE);
+    cart.write(jlp::REG_CRC_ACCUM, 0xbeef);
+    cart.write(jlp::REG_RAM_DISABLE, jlp::MAGIC_RAM_DISABLE);
+    assert_eq!(cart.read(0x8040), Some(0x55aa));
+    machine.reset();
+    // Soft reset restores SwitchableOn RAM enable and clears CRC while preserving RAM & flash.
+    assert_eq!(machine.board().peek(jlp::REG_CRC_ACCUM), 0);
+    assert_eq!(machine.board().peek(0x8040), 0x7788);
+    assert_eq!(
+        &machine.board().cartridge().unwrap().flash().unwrap()[0..2],
+        &[0x77, 0x88]
+    );
+
+    // Power-cycle zeroes volatile JLP RAM while preserving non-volatile flash.
+    let system = Intellivision::power_on(
+        PROFILE,
+        firmware(&[0x0000]),
+        Some(machine.board().cartridge().unwrap().replugged()),
+        core::num::NonZeroU64::MIN,
+    )
+    .unwrap();
+    let cycled = Intellivision::power_cycle(&system, core::num::NonZeroU64::MIN).unwrap();
+    let cycled_cart = cycled.machine().board().cartridge().unwrap();
+    assert_eq!(cycled_cart.read(jlp::RAM_START), Some(0));
+    assert_eq!(&cycled_cart.flash().unwrap()[0..2], &[0x77, 0x88]);
 }

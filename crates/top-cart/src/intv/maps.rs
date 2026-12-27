@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 use sha1::{Digest, Sha1};
 
-use super::{Features, MapDescription, RamRange, RomSegment, Use, Width};
+use super::{Features, JlpConfig, MapDescription, RamRange, RomSegment, Use, Width};
 
 type Hash = [u8; 20];
 
@@ -124,7 +124,7 @@ impl Entry {
             features: Features {
                 voice: self.voice,
                 ecs: self.ecs,
-                jlp: false,
+                jlp: JlpConfig::NONE,
             },
         }
     }

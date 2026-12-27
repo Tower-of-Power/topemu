@@ -4,5 +4,7 @@
 //! other systems, where content identification can reach them.
 
 pub use top_cart::intv::{
-    Features, MapDescription, MapError, RamRange, RomSegment, Use, Width, cfg, rom,
+    Features, JLP_FLASH_ROW_WORDS, JLP_FLASH_ROWS_PER_SECTOR, JLP_FLASH_SECTOR_BYTES,
+    JLP_FLASH_SECTOR_WORDS, JLP_MAX_FLASH_BYTES, JLP_MAX_FLASH_SECTORS, JlpConfig, JlpMode,
+    MapDescription, MapError, RamRange, RomSegment, Use, Width, cfg, rom,
 };
