@@ -24,6 +24,208 @@ pub const DC_MAIN_RAM: AddressSpace = AddressSpace(0x4443_0003);
 pub const DC_TEXTURE_RAM: AddressSpace = AddressSpace(0x4443_0004);
 /// Slots numbered 0 through 63.
 pub const DC_AICA_SLOTS: usize = 64;
+/// SH-4 instruction TLB entry count.
+pub const DC_ITLB_ENTRIES: usize = 4;
+/// SH-4 unified TLB entry count.
+pub const DC_UTLB_ENTRIES: usize = 64;
+
+/// SH-4 register banks, control and system registers, dual FPU banks and
+/// execution state at the session's current cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcSh4View {
+    /// Live R0–R15 as instructions see them now.
+    pub r: [u32; 16],
+    /// Physical R0–R7 banks (`[R0_BANK0..R7_BANK0, R0_BANK1..R7_BANK1]`).
+    /// Instructions see bank 1 only when `SR.MD` and `SR.RB` are both set.
+    pub r_bank: [[u32; 8]; 2],
+    pub sr: u32,
+    pub gbr: u32,
+    pub vbr: u32,
+    pub ssr: u32,
+    pub spc: u32,
+    pub sgr: u32,
+    pub dbr: u32,
+    pub mach: u32,
+    pub macl: u32,
+    pub pr: u32,
+    pub pc: u32,
+    pub fpul: u32,
+    pub fpscr: u32,
+    /// Live FPU bank FR0–FR15 (raw IEEE 754 binary32 bits, selected by `FPSCR.FR`).
+    pub fr: [u32; 16],
+    /// Alternate FPU bank XF0–XF15 (raw IEEE 754 binary32 bits).
+    pub xf: [u32; 16],
+    /// Exception and interrupt cause registers (`TEA`, `TRA`, `EXPEVT`, `INTEVT`).
+    pub tea: u32,
+    pub tra: u32,
+    pub expevt: u32,
+    pub intevt: u32,
+    /// True between `SLEEP` and an accepted interrupt or reset.
+    pub asleep: bool,
+    /// True when the cut sits between bus accesses of a multi-part step.
+    /// Visible registers hold the values from before the step started.
+    pub mid_step: bool,
+}
+
+impl DcSh4View {
+    /// `SR.MD`: true in privileged mode.
+    #[must_use]
+    pub const fn privileged(&self) -> bool {
+        self.sr & (1 << 30) != 0
+    }
+
+    /// True when instructions currently see `R0_BANK1..R7_BANK1` (`SR.MD && SR.RB`).
+    #[must_use]
+    pub const fn bank1_active(&self) -> bool {
+        const MASK: u32 = (1 << 30) | (1 << 29);
+        self.sr & MASK == MASK
+    }
+
+    /// `FPSCR.FR`: true when FPU bank 1 is currently mapped as `FR0..FR15`.
+    #[must_use]
+    pub const fn fpu_bank1_active(&self) -> bool {
+        self.fpscr & (1 << 21) != 0
+    }
+
+    /// `FPSCR.PR`: true when FPU arithmetic instructions use double precision.
+    #[must_use]
+    pub const fn fpu_double(&self) -> bool {
+        self.fpscr & (1 << 19) != 0
+    }
+
+    /// `FPSCR.SZ`: true when `FMOV` transfers 64-bit pairs.
+    #[must_use]
+    pub const fn fpu_pair_transfer(&self) -> bool {
+        self.fpscr & (1 << 20) != 0
+    }
+
+    /// Physical FPU banks in `[FPR_BANK0, FPR_BANK1]` order, independent of `FPSCR.FR`.
+    #[must_use]
+    pub const fn fpr_bank(&self) -> [[u32; 16]; 2] {
+        if self.fpu_bank1_active() {
+            [self.xf, self.fr]
+        } else {
+            [self.fr, self.xf]
+        }
+    }
+
+    /// `DR0..DR7` paired from `FR0..FR15` (even register holds the high word).
+    #[must_use]
+    pub fn dr(&self) -> [u64; 8] {
+        core::array::from_fn(|n| (u64::from(self.fr[2 * n]) << 32) | u64::from(self.fr[2 * n + 1]))
+    }
+
+    /// `XD0..XD7` paired from `XF0..XF15` (even register holds the high word).
+    #[must_use]
+    pub fn xd(&self) -> [u64; 8] {
+        core::array::from_fn(|n| (u64::from(self.xf[2 * n]) << 32) | u64::from(self.xf[2 * n + 1]))
+    }
+}
+
+/// Page size encoded by `PTEL.SZ` (bits 7 and 4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DcPageSize {
+    Size1K,
+    Size4K,
+    Size64K,
+    Size1M,
+}
+
+impl DcPageSize {
+    /// Page size in bytes.
+    #[must_use]
+    pub const fn bytes(self) -> u32 {
+        match self {
+            Self::Size1K => 1024,
+            Self::Size4K => 4 * 1024,
+            Self::Size64K => 64 * 1024,
+            Self::Size1M => 1024 * 1024,
+        }
+    }
+}
+
+/// One instruction or unified TLB entry at the session's current cut.
+/// Instruction TLB entries omit the dirty, write-through and write-protection
+/// bits (`PTEL.D`, `PTEL.WT` and `PTEL.PR[0]` are always clear).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DcTlbEntry {
+    /// Raw `PTEH` tag word (`VPN` in bits 31:10, `ASID` in bits 7:0).
+    pub pteh: u32,
+    /// Raw `PTEL` data word.
+    pub ptel: u32,
+    /// Raw `PTEA` assistance word (`TC` in bit 3, `SA` in bits 2:0).
+    pub ptea: u32,
+    /// Effective virtual page base (`PTEH.VPN` aligned to `size`).
+    pub vpn: u32,
+    /// Effective physical page base (`PTEL.PPN` aligned to `size`).
+    pub ppn: u32,
+    /// Address space identifier (`PTEH[7:0]`).
+    pub asid: u8,
+    /// Page size (`PTEL.SZ`).
+    pub size: DcPageSize,
+    /// Protection key (`PTEL.PR`, 2 bits: bit 1 allows user access, bit 0 allows writes).
+    pub protection: u8,
+    /// Valid bit (`PTEL.V`).
+    pub valid: bool,
+    /// Dirty bit (`PTEL.D`; always false for ITLB entries).
+    pub dirty: bool,
+    /// Shared across address spaces (`PTEL.SH`).
+    pub shared: bool,
+}
+
+impl DcTlbEntry {
+    /// `PTEL.C`: cacheable page.
+    #[must_use]
+    pub const fn cacheable(&self) -> bool {
+        self.ptel & (1 << 3) != 0
+    }
+
+    /// `PTEL.WT`: write-through cache policy (always false for ITLB entries).
+    #[must_use]
+    pub const fn write_through(&self) -> bool {
+        self.ptel & 1 != 0
+    }
+
+    /// `PTEL.PR[1]`: user mode may access the page.
+    #[must_use]
+    pub const fn user_accessible(&self) -> bool {
+        self.protection & 0b10 != 0
+    }
+
+    /// `PTEL.PR[0]`: writes are permitted (always false for ITLB entries).
+    #[must_use]
+    pub const fn writable(&self) -> bool {
+        self.protection & 0b01 != 0
+    }
+}
+
+/// SH-4 MMU control registers and both TLB arrays at the session's current cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DcMmuView {
+    pub pteh: u32,
+    pub ptel: u32,
+    pub ptea: u32,
+    pub ttb: u32,
+    pub mmucr: u32,
+    /// `MMUCR.AT`: address translation enabled.
+    pub enabled: bool,
+    /// `MMUCR.SV`: single virtual memory mode.
+    pub single_virtual: bool,
+    /// `MMUCR.SQMD`: store queues restricted to privileged mode.
+    pub store_queues_privileged: bool,
+    /// Active address space identifier (`PTEH[7:0]`).
+    pub asid: u8,
+    /// `MMUCR.URC`: UTLB replacement counter (`0..64`).
+    pub urc: u8,
+    /// `MMUCR.URB`: UTLB replacement boundary (`0..64`).
+    pub urb: u8,
+    /// `MMUCR.LRUI`: ITLB least-recently-used bits (6 bits).
+    pub lrui: u8,
+    /// Four instruction TLB entries (`0..DC_ITLB_ENTRIES`).
+    pub itlb: [DcTlbEntry; DC_ITLB_ENTRIES],
+    /// Sixty-four unified TLB entries (`0..DC_UTLB_ENTRIES`).
+    pub utlb: [DcTlbEntry; DC_UTLB_ENTRIES],
+}
 
 /// ARM7DI register banks, instruction pipeline and input lines.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -408,6 +610,12 @@ pub struct DcGdEvent {
 /// Use [`Probe::peek`] with [`DC_SH4_BUS`] or [`DC_ARM_BUS`] for logical memory,
 /// or [`DC_MAIN_RAM`], [`DC_TEXTURE_RAM`] and [`DC_WAVE_RAM`] for physical bytes.
 pub trait DcProbeExt: Probe {
+    /// SH-4 registers, both R0–R7 banks, dual FPU banks and core status.
+    fn dc_sh4(&self) -> DcSh4View;
+
+    /// SH-4 MMU control registers, ITLB (4 entries) and UTLB (64 entries).
+    fn dc_mmu(&self) -> DcMmuView;
+
     /// Issued instructions in order since the last start or clear, or
     /// `None` while disabled. Sequence numbers start at zero per processor.
     /// An SH-4 delay slot has its own entry. ARM instructions in the same

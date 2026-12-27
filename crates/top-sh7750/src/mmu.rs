@@ -150,7 +150,8 @@ impl Entry {
     };
 
     /// Address bits inside the page.
-    const fn offset_mask(self) -> u32 {
+    #[must_use]
+    pub const fn offset_mask(self) -> u32 {
         match (self.ptel & (1 << 7) != 0, self.ptel & (1 << 4) != 0) {
             (false, false) => 0x3FF,
             (false, true) => 0xFFF,
@@ -300,6 +301,48 @@ impl Mmu {
         self.pteh & PTEH_ASID
     }
 
+    /// Raw `PTEH` control register.
+    #[must_use]
+    pub const fn pteh(&self) -> u32 {
+        self.pteh
+    }
+
+    /// Raw `PTEL` control register.
+    #[must_use]
+    pub const fn ptel(&self) -> u32 {
+        self.ptel
+    }
+
+    /// Raw `PTEA` control register.
+    #[must_use]
+    pub const fn ptea(&self) -> u32 {
+        self.ptea
+    }
+
+    /// Raw `TTB` control register.
+    #[must_use]
+    pub const fn ttb(&self) -> u32 {
+        self.ttb
+    }
+
+    /// Raw `MMUCR` control register.
+    #[must_use]
+    pub const fn mmucr(&self) -> u32 {
+        self.mmucr
+    }
+
+    /// All 64 unified TLB entries, in array index order.
+    #[must_use]
+    pub const fn unified(&self) -> &[Entry; UNIFIED] {
+        &self.unified
+    }
+
+    /// All 4 instruction TLB entries, in array index order.
+    #[must_use]
+    pub const fn instruction(&self) -> &[Entry; INSTRUCTION] {
+        &self.instruction
+    }
+
     /// Notes the address of an address error or TLB exception in PTEH.
     pub const fn fault(&mut self, address: u32) {
         self.pteh = (address & PTEH_VPN) | self.asid();
@@ -368,6 +411,29 @@ impl Mmu {
         self.mmucr &= !(clear << MMUCR_LRUI_SHIFT);
         self.mmucr |= set << MMUCR_LRUI_SHIFT;
         let entry = self.instruction[index];
+        if user && entry.ptel & PR_USER == 0 {
+            return Err(Exception::InstructionTlbProtection);
+        }
+        Ok(entry.translate(address))
+    }
+
+    /// Passive instruction address translation without filling `ITLB` or
+    /// modifying `LRUI` or `URC`.
+    ///
+    /// # Errors
+    ///
+    /// The exception that the fetch would raise.
+    pub fn peek_fetch(&self, address: u32, user: bool) -> Result<u32, Exception> {
+        let (asid, any_space) = (self.asid(), self.any_space(user));
+        let entry = match find(&self.instruction, address, asid, any_space) {
+            Found::One(index) => self.instruction[index],
+            Found::Several => return Err(Exception::InstructionTlbMultipleHit),
+            Found::None => match find(&self.unified, address, asid, any_space) {
+                Found::One(index) => self.unified[index].for_instructions(),
+                Found::None => return Err(Exception::InstructionTlbMiss),
+                Found::Several => return Err(Exception::DataTlbMultipleHit),
+            },
+        };
         if user && entry.ptel & PR_USER == 0 {
             return Err(Exception::InstructionTlbProtection);
         }

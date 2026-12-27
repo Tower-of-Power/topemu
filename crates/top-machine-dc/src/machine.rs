@@ -64,6 +64,10 @@ pub trait Caller {
 /// Draws in place.
 impl Caller for () {}
 
+const fn never_stop(_: &Machine) -> bool {
+    false
+}
+
 /// What a console starts with.
 pub struct Setup {
     pub profile: ConsoleProfile,
@@ -541,7 +545,20 @@ impl Machine {
         sink: &mut impl FrameSink,
         caller: &mut impl Caller,
     ) -> Result<(), Halt> {
-        self.run_inner(target, sink, &mut (), false, caller)
+        self.run_inner(target, sink, &mut (), false, caller, &mut never_stop)
+            .map(|_| ())
+    }
+
+    /// Runs to `target` or stops early at the first SH-4 instruction boundary
+    /// where `stop` returns `true`, returning the reached cut.
+    pub(crate) fn run_with_stop(
+        &mut self,
+        target: Time,
+        sink: &mut impl FrameSink,
+        caller: &mut impl Caller,
+        stop: &mut impl FnMut(&Self) -> bool,
+    ) -> Result<Time, Halt> {
+        self.run_inner(target, sink, &mut (), false, caller, stop)
     }
 
     /// Runs to `target` with main picture/sound for `sink` and docked
@@ -560,7 +577,8 @@ impl Machine {
         aux: &mut impl AuxSink,
         caller: &mut impl Caller,
     ) -> Result<(), Halt> {
-        self.run_inner(target, sink, aux, true, caller)
+        self.run_inner(target, sink, aux, true, caller, &mut never_stop)
+            .map(|_| ())
     }
 
     pub(crate) const fn set_retain_aux(&mut self, retain: bool) {
@@ -585,17 +603,22 @@ impl Machine {
         aux: &mut impl AuxSink,
         collect_aux: bool,
         caller: &mut impl Caller,
-    ) -> Result<(), Halt> {
+        stop: &mut impl FnMut(&Self) -> bool,
+    ) -> Result<Time, Halt> {
         if !DcTimebase.is_live(target) {
             return Err(Halt::Horizon);
         }
-        let target = Self::normalize(target.edge);
+        let mut target = Self::normalize(target.edge);
         self.console.pending.wanted = sink.wants_pixels();
         self.console.aux_audio.clear();
         let keep_aux = collect_aux || self.console.retain_aux;
         self.console.aux_collect = keep_aux && self.console.has_vmu();
         let mut result = Ok(());
         while self.next < target && result.is_ok() {
+            if !self.chip.cpu.mid_step() && stop(self) {
+                target = self.next;
+                break;
+            }
             result = self.part(target, caller.workers());
             if result.is_ok() {
                 caller.step(self.next);
@@ -628,7 +651,7 @@ impl Machine {
             self.console.aux_audio.clear();
         }
         self.console.pending.wanted = false;
-        result
+        result.map(|()| Time::dc(target))
     }
 
     /// Runs the next part of a step, after the events up to its start. A core

@@ -583,3 +583,32 @@ fn interrupt_entry_takes_time() {
     assert_eq!(bench.chip.interrupt(), Some(0x200));
     assert_eq!(bench.chip.cpu.clocks(), 7);
 }
+
+#[test]
+fn peek_instruction_address_resolves_without_filling_itlb() {
+    let mut bench = Bench::new();
+    // Map P0 page 0x0001_0000 -> physical 0x0C00_4000 (4 KiB, privileged & user read).
+    bench.set(PTEH, 0x0001_0000);
+    bench.set(PTEL, 0x0C00_4000 | (1 << 8) | (1 << 4) | (3 << 5));
+    bench.set(MMUCR, 1);
+    bench.chip.on_chip.mmu.load();
+    let before = bench.chip.on_chip.mmu;
+
+    assert_eq!(
+        bench.chip.peek_instruction_address(0x0001_0024),
+        Some(0x0C00_4024)
+    );
+    assert_eq!(bench.chip.peek_instruction_address(0x0001_0025), None);
+    assert_eq!(
+        bench.chip.peek_instruction_address(0xAC00_0000),
+        Some(0x0C00_0000)
+    );
+    // User mode cannot fetch privileged addresses.
+    bench.chip.cpu.regs.set_sr(0);
+    assert_eq!(bench.chip.peek_instruction_address(0xAC00_0000), None);
+    assert_eq!(
+        bench.chip.peek_instruction_address(0x0001_0024),
+        Some(0x0C00_4024)
+    );
+    assert_eq!(bench.chip.on_chip.mmu, before);
+}
