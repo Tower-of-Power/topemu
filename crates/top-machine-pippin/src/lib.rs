@@ -164,6 +164,8 @@
 //!     whatever is sent, as in both references. The enhancement registers and
 //!     the recovery count keep their value and do nothing (`choice`; the
 //!     references differ on the width of the count; U-5032).
+//! 35. **Bus observation.** [`observe`] records the processor and DMA accesses
+//!     of each retained part at its start, in completion order.
 //!
 //! # How a run refuses
 //!
@@ -219,6 +221,7 @@ mod desktop;
 mod disc;
 mod flash;
 mod machine;
+pub mod observe;
 mod output;
 mod reach;
 mod run;

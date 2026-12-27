@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The console on the kernel: composition, power on and host access at a cut.
 
+use alloc::vec::Vec;
 use core::{fmt, num::NonZeroU64};
 
 use top_bus::av::{Field, FieldWriter, FrameSink};
@@ -21,6 +22,7 @@ use crate::{
     applejack::{Input, Unit},
     disc::TrayError,
     machine::{BuildError, Launch, Machine, Stop},
+    observe::{BusEvent, ignore},
     output,
     reach::Refused,
     state::Scalars,
@@ -78,6 +80,7 @@ fn execute<X: Exec, const FIELD: bool>(
     machine: &mut Machine,
     exec: &mut Execution<'_, X>,
     sink: &mut impl FrameSink,
+    record: &mut impl FnMut(BusEvent),
 ) -> Result<Time, (Time, RunFault)> {
     let mut target = exec.target();
     machine.board.picture.wanted = sink.wants_pixels();
@@ -101,7 +104,7 @@ fn execute<X: Exec, const FIELD: bool>(
         if now.edge >= target {
             break;
         }
-        match machine.advance() {
+        match machine.advance_with(record) {
             Ok(()) => start = now,
             Err(Stop::Disc(fault)) => {
                 result = Err((start, RunFault::Media(fault)));
@@ -168,7 +171,7 @@ impl Composition for Pippin {
         _: u64,
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
-        execute::<_, false>(machine, exec, &mut ()).map(|_| ())
+        execute::<_, false>(machine, exec, &mut (), &mut ignore).map(|_| ())
     }
 
     fn run<X: Exec>(_: &mut Machine, _: &mut Execution<'_, X>, _: u64) {
@@ -211,6 +214,20 @@ pub trait PippinExt {
         target: Time,
         recovery: &mut Slot<Machine>,
         output: &mut impl FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind;
+
+    /// As [`Self::run_pippin_with_output`], appending the physical bus events
+    /// before the published cut in completion order (see [`crate::observe`]).
+    /// Use short intervals and drain the buffer between runs to bound memory.
+    fn run_pippin_observed<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        events: &mut Vec<BusEvent>,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
         X::Obs: Rewind;
@@ -354,7 +371,35 @@ impl PippinExt for System<Pippin> {
     where
         X::Obs: Rewind,
     {
-        run_output::<_, false>(self, exec, target, recovery, output)
+        run_output::<_, false>(self, exec, target, recovery, output, ignore)
+    }
+
+    fn run_pippin_observed<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        output: &mut impl FrameSink,
+        events: &mut Vec<BusEvent>,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let start = events.len();
+        let outcome = run_output::<_, false>(self, exec, target, recovery, output, |event| {
+            events.push(event);
+        });
+        // Fault recovery replays without this sink and can shorten the
+        // prefix again. Keep only the original events before the final cut.
+        match &outcome {
+            RunOutcome::Reached(_) => {}
+            RunOutcome::UnknownHardware { cut, .. } | RunOutcome::MediaFault { cut, .. } => {
+                let kept = events[start..].partition_point(|event| event.at.edge < cut.edge);
+                events.truncate(start + kept);
+            }
+            _ => events.truncate(start),
+        }
+        outcome
     }
 
     fn run_pippin_field(
@@ -363,7 +408,7 @@ impl PippinExt for System<Pippin> {
         recovery: &mut Slot<Machine>,
         output: &mut impl FrameSink,
     ) -> RunOutcome<core::convert::Infallible> {
-        run_output::<_, true>(self, &mut top_core::Play, limit, recovery, output)
+        run_output::<_, true>(self, &mut top_core::Play, limit, recovery, output, ignore)
     }
 
     fn pippin_field_candidate(&self) -> Option<Time> {
@@ -478,6 +523,7 @@ fn run_output<X: Exec, const FIELD: bool>(
     target: Time,
     recovery: &mut Slot<Machine>,
     output: &mut impl FrameSink,
+    mut record: impl FnMut(BusEvent),
 ) -> RunOutcome<<X::Obs as Observer>::Reason>
 where
     X::Obs: Rewind,
@@ -508,7 +554,7 @@ where
     let mut access = system.access(&owner::KEY);
     let mut pass = access.begin_pass();
     let mut run = Execution::new_reference(exec, target, &TABLE);
-    match execute::<_, FIELD>(pass.machine_mut(), &mut run, output) {
+    match execute::<_, FIELD>(pass.machine_mut(), &mut run, output, &mut record) {
         Ok(target) => {
             pass.commit(target);
             RunOutcome::Reached(target)

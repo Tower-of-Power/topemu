@@ -18,6 +18,7 @@ use crate::{
     desktop::Desktop,
     disc::{Disc, TrayError},
     flash::Storage,
+    observe::{Trace, Transfer},
     output::Picture,
     reach::{Master, Reach, Refusal, reach},
     serial::Serial,
@@ -89,40 +90,54 @@ pub struct Board {
 }
 
 /// The bus as a DMA channel sees it. `stored` hears of each store to memory.
-struct ChannelBus<'a, F> {
+struct ChannelBus<'a, F, T> {
     memory: &'a mut Memory,
     refusal: &'a mut Option<Refusal>,
     channel: u8,
     stored: F,
+    trace: &'a mut T,
 }
 
-impl<F> ChannelBus<'_, F> {
+impl<F, T> ChannelBus<'_, F, T> {
     /// No device answers a channel: whether one can is not known.
-    fn refuses(&mut self, address: u32, size: Size, write: bool) -> bool {
-        let Region::Device(unit, _) = self.memory.region(address, size) else {
-            return false;
+    fn select(&mut self, address: u32, size: Size, write: bool) -> Result<Region, BusFault> {
+        let region = self.memory.region(address, size);
+        let Region::Device(unit, _) = region else {
+            return Ok(region);
         };
         let master = Master::Channel(self.channel);
         self.refusal
             .get_or_insert(access(unit, address, size, write, master));
-        true
+        Err(BusFault)
     }
 }
 
-impl<F: FnMut(u32, u32)> Bus for ChannelBus<'_, F> {
+impl<F: FnMut(u32, u32), T: Trace> Bus for ChannelBus<'_, F, T> {
     fn read(&mut self, address: u32, size: Size, kind: Access) -> Result<u64, BusFault> {
-        if self.refuses(address, size, false) {
-            return Err(BusFault);
-        }
-        self.memory.read(address, size, kind)
+        let region = self.select(address, size, false)?;
+        let result = self.memory.read(address, size, kind);
+        self.trace.push(
+            Master::Channel(self.channel),
+            address,
+            region,
+            size,
+            Transfer::read(kind, result),
+        );
+        result
     }
 
     fn write(&mut self, address: u32, size: Size, value: u64) -> Result<(), BusFault> {
-        if self.refuses(address, size, true) {
-            return Err(BusFault);
-        }
+        let region = self.select(address, size, true)?;
         (self.stored)(address, size.bytes());
-        self.memory.write(address, size, value)
+        let result = self.memory.write(address, size, value);
+        self.trace.push(
+            Master::Channel(self.channel),
+            address,
+            region,
+            size,
+            Transfer::write(size, value, result),
+        );
+        result
     }
 }
 
@@ -468,7 +483,11 @@ impl Board {
 
     /// Lets every channel do one step, in the order of their numbers.
     /// `stored` hears of each store.
-    pub(crate) fn serve_channels(&mut self, mut stored: impl FnMut(u32, u32)) {
+    pub(crate) fn serve_channels(
+        &mut self,
+        trace: &mut impl Trace,
+        mut stored: impl FnMut(u32, u32),
+    ) {
         let (mut moved, mut sent) = (false, false);
         for (number, channel) in self.channels.iter_mut().enumerate() {
             let mut bus = ChannelBus {
@@ -476,6 +495,7 @@ impl Board {
                 refusal: &mut self.refusal,
                 channel: number as u8,
                 stored: &mut stored,
+                trace,
             };
             match channel.step(&mut bus) {
                 Progress::Ran { interrupt: true } => {
@@ -530,7 +550,7 @@ impl Board {
     }
 
     /// Writes a whole register. Returns `false` when there is none.
-    fn io_write(&mut self, offset: u32, size: Size, value: u64) -> bool {
+    fn io_write(&mut self, offset: u32, size: Size, value: u64, trace: &mut impl Trace) -> bool {
         if size != Size::Word || offset & 3 != 0 {
             return false;
         }
@@ -543,6 +563,7 @@ impl Board {
             memory: &mut self.memory,
             refusal: &mut self.refusal,
             channel: number as u8,
+            trace,
             stored: |address, bytes| {
                 // A register write stores a status and a count at most.
                 if let Some(free) = stored.iter_mut().find(|entry| entry.is_none()) {
@@ -556,13 +577,15 @@ impl Board {
         }
         requests.is_some()
     }
-}
 
-/// The bus of the processor. An access that is refused ends without an
-/// effect; the machine then drops the whole part.
-impl Bus for Board {
-    fn read(&mut self, address: u32, size: Size, kind: Access) -> Result<u64, BusFault> {
-        let Region::Device(unit, offset) = self.memory.region(address, size) else {
+    fn read_at(
+        &mut self,
+        region: Region,
+        address: u32,
+        size: Size,
+        kind: Access,
+    ) -> Result<u64, BusFault> {
+        let Region::Device(unit, offset) = region else {
             return self.memory.read(address, size, kind);
         };
         let value = match reach(unit) {
@@ -589,13 +612,20 @@ impl Bus for Board {
         }))
     }
 
-    fn write(&mut self, address: u32, size: Size, value: u64) -> Result<(), BusFault> {
-        let Region::Device(unit, offset) = self.memory.region(address, size) else {
+    fn write_at(
+        &mut self,
+        region: Region,
+        address: u32,
+        size: Size,
+        value: u64,
+        trace: &mut impl Trace,
+    ) -> Result<(), BusFault> {
+        let Region::Device(unit, offset) = region else {
             return self.memory.write(address, size, value);
         };
         let done = match reach(unit) {
             Reach::Bridge => return self.memory.write(address, size, value),
-            Reach::IoController => self.io_write(offset, size, value),
+            Reach::IoController => self.io_write(offset, size, value, trace),
             Reach::Sound => {
                 size == Size::Word && self.sound.write(offset, (value as u32).swap_bytes())
             }
@@ -617,5 +647,58 @@ impl Bus for Board {
             self.refusal = Some(access(unit, address, size, true, Master::Processor));
         }
         Ok(())
+    }
+}
+
+/// Borrow the board for a processor part. Capture the decode before a
+/// configuration write can move the I/O block.
+pub(crate) struct ProcessorBus<'a, T> {
+    pub board: &'a mut Board,
+    pub trace: &'a mut T,
+}
+
+impl<T: Trace> Bus for ProcessorBus<'_, T> {
+    fn read(&mut self, address: u32, size: Size, kind: Access) -> Result<u64, BusFault> {
+        let region = self.board.memory.region(address, size);
+        let result = self.board.read_at(region, address, size, kind);
+        self.trace.push(
+            Master::Processor,
+            address,
+            region,
+            size,
+            Transfer::read(kind, result),
+        );
+        result
+    }
+
+    fn write(&mut self, address: u32, size: Size, value: u64) -> Result<(), BusFault> {
+        let region = self.board.memory.region(address, size);
+        let result = self
+            .board
+            .write_at(region, address, size, value, self.trace);
+        self.trace.push(
+            Master::Processor,
+            address,
+            region,
+            size,
+            Transfer::write(size, value, result),
+        );
+        result
+    }
+}
+
+impl Bus for Board {
+    fn read(&mut self, address: u32, size: Size, kind: Access) -> Result<u64, BusFault> {
+        self.read_at(self.memory.region(address, size), address, size, kind)
+    }
+
+    fn write(&mut self, address: u32, size: Size, value: u64) -> Result<(), BusFault> {
+        self.write_at(
+            self.memory.region(address, size),
+            address,
+            size,
+            value,
+            &mut (),
+        )
     }
 }
