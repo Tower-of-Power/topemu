@@ -4,6 +4,11 @@
 //!
 //! `official` \[2] pp. 41 to 44, except where a comment says otherwise. The
 //! noise channel is silent: its sequence is not documented (U-4441).
+//!
+//! A sample runs to its end. At each reload the channel uses the
+//! constant then in effect, holding both sample and position for 0 or 1.
+//! A reload coincident with the end of a write sees the new constant
+//! (quirks 14 and 16, `inferred`, U-4440).
 
 use top_state::Pod;
 
@@ -26,6 +31,27 @@ const CENTRE: i32 = 0x100;
 /// The highest output level. One unit is half a step of the 8-bit D/A
 /// converter, so that an attenuated wave keeps its last bit.
 pub const MAX_LEVEL: u16 = 510;
+
+/// What a channel reads when a sample begins (quirk 14). Kept only
+/// across a single CPU step so a write cannot change an earlier reload.
+pub struct WaveData {
+    samples: [u8; 16],
+    duration: u32,
+}
+
+impl WaveData {
+    pub(crate) fn read(channel: usize, cells: &[u8; FILE_LEN]) -> Self {
+        let at = 0x46 + 2 * channel;
+        let constant = u16::from_be_bytes([cells[at], cells[at + 1]]) & 0x0fff;
+        let start = 0x60 + 0x10 * channel;
+        let mut samples = [0; 16];
+        samples.copy_from_slice(&cells[start..start + 16]);
+        Self {
+            samples,
+            duration: u32::from(constant.saturating_sub(1)),
+        }
+    }
+}
 
 /// One wave channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Pod)]
@@ -60,13 +86,11 @@ impl Wave {
     /// It lasts one period less than the time constant. The data sheet
     /// does not allow a constant of 0 or 1; the channel holds its sample
     /// here (`inferred`).
-    fn load(&mut self, channel: usize, cells: &[u8; FILE_LEN]) {
-        let byte = cells[0x60 + 0x10 * channel + usize::from(self.position / 2)];
+    fn load(&mut self, data: &WaveData) {
+        let byte = data.samples[usize::from(self.position / 2)];
         let nibble = (byte >> (4 * (self.position & 1))) & 15;
         self.sample = i8::from_ne_bytes([nibble << 4]) >> 4;
-        let at = 0x46 + 2 * channel;
-        let constant = u16::from_be_bytes([cells[at], cells[at + 1]]) & 0x0fff;
-        self.wait = u32::from(constant.saturating_sub(1));
+        self.wait = data.duration;
     }
 }
 
@@ -152,6 +176,7 @@ impl Sound {
     /// wrote is heard at its end.
     pub(crate) fn play(
         &mut self,
+        before: &[WaveData; 2],
         cells: &[u8; FILE_LEN],
         ticks: u32,
         mut sink: impl FnMut(u32, u16),
@@ -159,17 +184,13 @@ impl Sound {
         let mut now = 0;
         while now < ticks {
             let mut next = ticks - now;
-            for (channel, wave) in self.waves.iter_mut().enumerate() {
+            for (wave, data) in self.waves.iter_mut().zip(before) {
                 if !wave.running {
                     continue;
                 }
-                if wave.wait == 0 {
-                    let position = wave.position;
-                    wave.position = (position + 1) % SAMPLES;
-                    wave.load(channel, cells);
-                    if wave.wait == 0 {
-                        wave.position = position;
-                    }
+                if wave.wait == 0 && data.duration != 0 {
+                    wave.position = (wave.position + 1) % SAMPLES;
+                    wave.load(data);
                 }
                 if wave.wait != 0 {
                     next = next.min(wave.wait);
@@ -197,7 +218,7 @@ impl Sound {
                 *wave = Wave::RESET;
             } else if !wave.running {
                 wave.running = true;
-                wave.load(channel, cells);
+                wave.load(&WaveData::read(channel, cells));
             }
         }
     }

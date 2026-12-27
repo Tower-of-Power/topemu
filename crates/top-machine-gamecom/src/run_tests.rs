@@ -138,6 +138,115 @@ fn a_restored_run_is_the_same_run() {
     }
 }
 
+/// Note 10. MOVW takes nine cycles at main/32. Four reloads fall
+/// inside the write, and the fifth still starts on the old schedule.
+#[test]
+fn wave_reloads_keep_the_old_period_through_movw() {
+    let program = [
+        set(0x60, 0x21).as_slice(),
+        &set(0x61, 0x43),
+        &set(0x62, 0x65),
+        &set(0x63, 0x07),
+        &set(0x42, 1),
+        &[0x4b, 0x46, 0, 65], // MOVW SG0T, #65
+        &set(0x40, 0x81),
+        &[0x4b, 0x46, 1, 1], // MOVW SG0T, #257
+        &WAIT,
+    ]
+    .concat();
+    let images = media(&program, &[]);
+    let start = WARM_UP + (6 * 6 + 9) * 64;
+    let end = start + 1_728;
+    let expected = [
+        (start, 257),
+        (start + 128, 258),
+        (start + 256, 259),
+        (start + 384, 260),
+        (start + 512, 261),
+        (start + 640, 262),
+        (start + 1_152, 263),
+        (start + 1_664, 256),
+    ];
+    let mut whole = power_on(images.clone());
+    assert_eq!(run_to(&mut whole, end).sounds, expected);
+    let cut = start + 1;
+    let mut split = power_on(images.clone());
+    assert_eq!(run_to(&mut split, cut).sounds, expected[..5]);
+    assert_eq!(split.machine().now().edge, start + 9 * 64);
+    assert_eq!(run_to(&mut split, end).sounds, expected[5..]);
+    let final_hash = hash(&mut whole);
+    assert_eq!(hash(&mut split), final_hash);
+    check_cut(&images, cut, end, final_hash);
+}
+
+/// Put one dark pixel in the second page. On each LCD interrupt,
+/// increment the DAC, flip the page and return to the HALT loop.
+fn lcd_player(vertical: u8) -> Media {
+    let program = [
+        set(0x31, 0x07).as_slice(),
+        &set(0x32, vertical),
+        &[0xc1, 0xc0, 0x39, 0x88, 0xc0, 0x00], // MOV R1, #C0h then MOV @C000h, R1
+        &set(0x30, 0x80),
+        &set(0x40, 0x88),
+        &set(0x1d, 0xf0),
+        &set(0x10, 1),
+        &set(0x1f, 1),
+        &WAIT,
+    ]
+    .concat();
+    let handler = [0x08, 0x4e, 0x57, 0x40, 0x30, 0xf9];
+    media(&program, &[(0x100e, &[0x10, 0x80]), (0x1080, &handler)])
+}
+
+/// Note 11. The reset scan has 100 lines of 160 ticks. The first
+/// instruction lengthens the current line without restarting the beam.
+#[test]
+fn lcd_blank_wakes_halt_and_times_the_dac_and_next_page() {
+    let line = WARM_UP / 160 % 100;
+    let first = WARM_UP - WARM_UP % 160 + (200 - line) * LINE;
+    for model in [Model::Original, Model::PocketPro] {
+        let mut system = Gamecom::power_on(model, lcd_player(0x27), NonZeroU64::MIN).unwrap();
+        run_to(&mut system, WARM_UP);
+        let initial = run_to(&mut system, first);
+        assert_eq!(initial.pictures, [first]);
+        assert!(initial.sounds.is_empty());
+        for (frame, (level, pixel)) in [(2, 4), (4, 0), (6, 4)].into_iter().enumerate() {
+            let blank = first + frame as u64 * PICTURE;
+            assert_eq!(system.machine().board().memory.registers.peek(0x12) & 1, 1);
+            let handler = run_to(&mut system, blank + 1);
+            assert_eq!(handler.sounds, [(blank + 4 * 64, level)]);
+            assert!(handler.columns.is_empty());
+            assert_eq!(system.machine().board().memory.registers.peek(0x12) & 1, 0);
+            let next = run_to(&mut system, blank + PICTURE);
+            assert!(next.sounds.is_empty());
+            assert_eq!(next.pictures, [blank + PICTURE]);
+            assert_eq!(next.columns.len(), 200);
+            for (x, &(tick, column, top)) in next.columns.iter().enumerate() {
+                assert_eq!(tick, blank + (7 + x as u64) * LINE);
+                assert_eq!(column, x);
+                assert_eq!(top, if x == 0 { pixel } else { 0 });
+            }
+        }
+    }
+}
+
+/// Note 11. With zero blank lines, line zero starts a new picture
+/// without requesting an interrupt, even with IE0 and PS1 enabled.
+#[test]
+fn pictures_without_blank_leave_the_lcd_handler_asleep() {
+    let mut system = power_on(lcd_player(0x20));
+    run_to(&mut system, WARM_UP);
+    let log = run_to(&mut system, WARM_UP + 2 * 200 * LINE);
+    assert_eq!(log.pictures.len(), 2);
+    assert_eq!(log.pictures[1] - log.pictures[0], 200 * LINE);
+    assert!(log.sounds.is_empty());
+    assert_eq!(
+        system.machine().board().cpu.standby(),
+        top_sm85::Standby::Halted
+    );
+    assert_eq!(system.machine().board().memory.registers.peek(0x12) & 1, 0);
+}
+
 /// The clock timer keeps the time of the sub oscillator while the program
 /// changes the system clock.
 #[test]

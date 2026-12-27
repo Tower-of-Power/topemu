@@ -9,7 +9,21 @@
 //! ADR-0052 and sends picture, sound and serial transitions to a [`Sink`].
 //! One tick is half a main-oscillator period.
 //!
-//! # Behaviour
+//! # Register / port map
+//!
+//! The SM8521 supplies the picture and mono sound \[5]\[6].
+//!
+//! ```text
+//! 0010h, 0012h   IE0, IF0 bit 0   LCD enable and request (vector 100Eh)
+//! 0030h..0032h   LCC, LCH, LCV    display, line length and frame timing
+//! 0040h          SGC              master, direct output and channel enables
+//! 0042h, 0044h   SG0L, SG1L       wave levels
+//! 0046h..0049h   SG0T, SG1T       two 12-bit time constants, high byte first
+//! 004Eh          SGDA             direct output
+//! 0060h..007Fh                    two banks of 32 four-bit samples
+//! ```
+//!
+//! # Behaviour and quirks
 //!
 //! 1. **Order inside a step.** The processor runs one instruction, then the
 //!    peripherals advance by its length. A sound register or the D/A
@@ -48,6 +62,16 @@
 //!    the peripherals advance, at the start of that step (ADR-0052 §4,
 //!    U-4421). Each subsequent transition is timed to the timer 0 match
 //!    that shifts the bit, even within a single instruction \[3].
+//! 10. **Wave timing.** Each sample lasts the time constant less one in
+//!     main periods \[5]. A reload inside a writing instruction still uses
+//!     the previous constant. The current sample finishes its interval.
+//!     A reload due exactly at the boundary uses the new value on the next
+//!     step (`inferred` from note 1 and \[1], U-4440).
+//! 11. **LCD wake.** With blank lines, the start of blank completes the
+//!     picture and raises IF0 bit 0 together (`inferred`, U-4430). With
+//!     IE0 bit 0 set this ends HALT. A handler can change the next picture
+//!     and write the D/A register during the blank \[6]. Without blank
+//!     lines, picture completion alone does not wake the processor.
 //!
 //! # Not here yet
 //!
@@ -58,6 +82,7 @@
 //! - U-4421: instruction lengths.
 //! - U-4422: instructions without a source.
 //! - U-4430: LCD timing.
+//! - U-4440: wave frequency and phase after a time constant write.
 //! - U-4451: extent of the battery-backed memory on each model.
 //! - U-4455: cable wiring and protocols. No accessory is connected.
 //!
@@ -70,6 +95,10 @@
 //!    (`official`).
 //! 4. Board quirk 7, `crates/top-gamecom/src/lib.rs:72-81`, and console
 //!    file policy, `docs/adr/0070-save-media.md:703,829-835`.
+//! 5. Sharp SM8521 data sheet pp. 41–44, `crates/top-sm8521/src/lib.rs:54-58,64,161-174`
+//!    (`official` for registers and sample duration).
+//! 6. Sharp SM8521 data sheet pp. 23–26, 34, 37–38,
+//!    `crates/top-sm8521/src/lib.rs:48-50,71,98-105,119-123,183-188` (`official`).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -100,4 +129,6 @@ pub use top_sm8521::{lcd::ROWS, sound::MAX_LEVEL};
 /// Epoch 2 adds the SM8521 MMU0 one-byte internal-ROM prefetch overlap
 /// (data sheet p. 46, issue #4345).
 /// Epoch 3 keeps an externally driven serial input across a reset.
-pub const BEHAVIOUR_EPOCH: u16 = 3;
+/// Epoch 4 applies wave time constants at instruction end and holds the
+/// current sample for constants below two.
+pub const BEHAVIOUR_EPOCH: u16 = 4;

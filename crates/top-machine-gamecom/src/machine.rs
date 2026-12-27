@@ -201,6 +201,7 @@ impl Machine {
         sink: &mut (impl Sink + ?Sized),
     ) -> Result<(), Unsupported> {
         let start = self.now;
+        let waves = self.board.memory.registers.wave_data();
         let elapsed = self.board.step_with_serial(budget, |offset, high| {
             sink.serial_tx(start + TICKS_PER_PERIOD * u64::from(offset), high);
         })?;
@@ -218,7 +219,7 @@ impl Machine {
             (self.now, 0)
         };
         let level = &mut self.level;
-        memory.registers.play(periods, |offset, new| {
+        memory.registers.play_from(&waves, periods, |offset, new| {
             *level = new;
             sink.sound(from + TICKS_PER_PERIOD * u64::from(offset), new);
         });
