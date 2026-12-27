@@ -299,21 +299,25 @@ impl<'a> RunObserver<'a> {
                 len,
             ),
             MartyWatchTarget::Linear(target) => {
-                if !self.paging {
+                if self.paging {
+                    self.translated_bytes.iter().any(|&(rule_id, phys)| {
+                        rule_id == rule.id && ranges_overlap(access.address, access_bytes, phys, 1)
+                    })
+                } else {
                     ranges_overlap(
                         access.address,
                         access_bytes,
                         marty_physical_mask(target),
                         len,
                     )
-                } else {
-                    self.translated_bytes.iter().any(|&(rule_id, phys)| {
-                        rule_id == rule.id && ranges_overlap(access.address, access_bytes, phys, 1)
-                    })
                 }
             }
             MartyWatchTarget::Segmented { selector, offset } => {
-                if !self.paging {
+                if self.paging {
+                    self.translated_bytes.iter().any(|&(rule_id, phys)| {
+                        rule_id == rule.id && ranges_overlap(access.address, access_bytes, phys, 1)
+                    })
+                } else {
                     self.segments.iter().any(|&(sel, base)| {
                         sel == selector
                             && ranges_overlap(
@@ -322,10 +326,6 @@ impl<'a> RunObserver<'a> {
                                 marty_physical_mask(marty_linear_address(base, offset)),
                                 len,
                             )
-                    })
-                } else {
-                    self.translated_bytes.iter().any(|&(rule_id, phys)| {
-                        rule_id == rule.id && ranges_overlap(access.address, access_bytes, phys, 1)
                     })
                 }
             }
