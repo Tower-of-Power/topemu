@@ -26,6 +26,7 @@ use top_time::{PsxTimebase, PsxTimingProfile};
 
 use crate::{
     beam::Beam,
+    debug::CdEvent,
     output::{Picture, Sound},
     transfer::GpuTransfer,
 };
@@ -112,6 +113,8 @@ pub struct Board {
     pub(crate) spu: Spu,
     pub(crate) mdec: Mdec,
     pub(crate) cdc: Cdc,
+    /// Transient output, drained after each part of an observed step.
+    pub(crate) cd_events: Option<Vec<CdEvent>>,
     pub(crate) drive: Controller,
     /// The sector memory of the CD controller.
     pub(crate) sectors: SectorMemory,
@@ -248,6 +251,7 @@ impl Board {
             spu: Spu::new(),
             mdec: Mdec::new(),
             cdc: Cdc::new(),
+            cd_events: None,
             drive: Controller::new(identity(&profile), first.is_some()),
             sectors: SectorMemory::new(SECTOR_ID),
             discs,
@@ -394,8 +398,31 @@ impl Board {
                 .filter(|near| self.offered == Some(near.number))
                 .map(|near| (near.number, &*near.frame)),
         });
+        // Only the sub-CPU can consume a command during step(). A pending
+        // response blocks both acceptance and delivery until a host write.
+        let observe = self.cd_events.is_some() && !self.cdc.pending();
+        let waiting = if observe {
+            self.cdc.waiting_command()
+        } else {
+            None
+        };
         self.drive
             .step(clocks, &mut self.cdc, &mut self.sectors, disc);
+        if observe {
+            if let Some(request) = waiting
+                && self.cdc.waiting_command().is_none()
+            {
+                let event = CdEvent::Command(top_time::Time::psx(self.edge()), request);
+                if let Some(events) = &mut self.cd_events {
+                    events.push(event);
+                }
+            }
+            if let Some(event) = self.cd_response()
+                && let Some(events) = &mut self.cd_events
+            {
+                events.push(event);
+            }
+        }
     }
 
     /// Another console with the same firmware and discs, just switched on.

@@ -763,6 +763,32 @@ fn end_answer(machine: &mut Machine) {
 }
 
 #[test]
+fn cd_sector_inspection_follows_the_pipeline_without_consuming_the_response() {
+    let mut machine = turning_disc(vec![data_disc()]);
+    disc_command(&mut machine, 0x0e, &[0x80]);
+    disc_command(&mut machine, 0x02, &[0, 2, 4]);
+    disc_command(&mut machine, 0x06, &[]);
+    // The target sector has reached the host once the drive has read two more.
+    while !machine.board().cdc.pending() {
+        machine.step().unwrap();
+        assert!(machine.board().clock() < 40_000_000);
+    }
+    let board = machine.board();
+    let before = board.cdc.snapshot();
+    let latest = board.cd_sector(0).unwrap();
+    let previous = board.cd_sector(1).unwrap();
+    assert_eq!(&latest[12..20], &[0, 2, 6, 2, 0, 0, 8, 0]);
+    assert_eq!((latest[24], previous[24]), (156, 155));
+    assert!(board.cd_sector(2).is_none());
+    assert!(board.cd_sector(usize::MAX).is_none());
+    assert_eq!(board.cdc.snapshot(), before);
+    let (_, kind, bytes) = disc_answer(&mut machine);
+    assert_eq!((kind, bytes), (1, vec![0x22]));
+    machine.move_lid(LidAction::Open).unwrap();
+    assert!(machine.board().cd_sector(0).is_none());
+}
+
+#[test]
 fn a_transfer_takes_a_sector_from_the_disc() {
     let mut machine = turning_disc(vec![data_disc()]);
     disc_command(&mut machine, 0x0e, &[0x80]);

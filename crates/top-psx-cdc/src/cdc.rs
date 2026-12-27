@@ -91,6 +91,16 @@ impl Snapshot {
         command_waiting: false,
     };
 
+    /// Response type and original result bytes, independent of the read
+    /// cursor and mask. The type is zero after a full acknowledgement.
+    #[must_use]
+    pub fn response(&self) -> (u8, &[u8]) {
+        (
+            self.flags & TYPE_BITS,
+            &self.result[..usize::from(self.result_count).min(RESULT_SIZE)],
+        )
+    }
+
     /// The behaviour revision this state was taken with.
     #[must_use]
     pub const fn revision(&self) -> u16 {
@@ -148,6 +158,16 @@ impl Cdc {
     #[must_use]
     pub const fn new() -> Self {
         Self { s: Snapshot::RESET }
+    }
+
+    /// The command and parameter FIFO before the controller accepts them.
+    #[must_use]
+    pub fn waiting_command(&self) -> Option<Request> {
+        self.s.command_waiting.then_some(Request {
+            number: self.s.command,
+            bytes: self.s.parameters,
+            count: self.s.parameter_count,
+        })
     }
 
     /// The canonical state for a board snapshot.
@@ -341,15 +361,11 @@ impl Cdc {
     /// parameter queue. Returns `None` while a response is pending (note 5).
     /// The interface stays busy until [`Cdc::respond`].
     pub fn take_command(&mut self) -> Option<Request> {
-        if !self.s.command_waiting || self.s.flags & TYPE_BITS != 0 {
+        if self.pending() {
             return None;
         }
+        let request = self.waiting_command()?;
         self.s.command_waiting = false;
-        let request = Request {
-            number: self.s.command,
-            bytes: self.s.parameters,
-            count: self.s.parameter_count,
-        };
         self.s.parameter_count = 0;
         Some(request)
     }

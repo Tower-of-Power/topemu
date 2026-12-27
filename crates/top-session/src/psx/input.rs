@@ -142,8 +142,14 @@ impl PsxSession {
     }
 
     fn move_lid(&mut self, action: LidAction) -> Result<(), ControlError> {
+        let observe = self.debugger.observe_lid(self.system.machine());
         match self.system.psx_move_lid(action) {
-            Ok(Ok(())) => Ok(()),
+            Ok(Ok(())) => {
+                if observe {
+                    self.debugger.lid_response(self.system.machine());
+                }
+                Ok(())
+            }
             Ok(Err(_)) | Err(_) => Err(ControlError::Refused),
         }
     }

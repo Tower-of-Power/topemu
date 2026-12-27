@@ -278,6 +278,21 @@ impl<'a> Loaded<'a> {
 }
 
 impl DriveState {
+    /// Borrow a raw data sector still in flight, newest first. Empty slots
+    /// and audio have no data sector, even when old bytes remain in memory.
+    #[must_use]
+    pub fn buffered_data<'a>(
+        &self,
+        memory: &'a SectorMemory,
+        age: usize,
+    ) -> Option<&'a [u8; SECTOR_BYTES]> {
+        if age >= usize::from(self.pipe_count).min(PIPE_LEN) {
+            return None;
+        }
+        let slot = (usize::from(self.pipe_next) + PIPE_LEN - 1 - age) % PIPE_LEN;
+        self.pipe_data[slot].then(|| memory.peek_raw(slot))?
+    }
+
     /// Refuses values no drive reaches.
     pub(crate) fn validate(&self) -> Result<(), StateError> {
         let valid = self.head < FRAME_END

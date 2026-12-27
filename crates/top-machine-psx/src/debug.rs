@@ -34,6 +34,11 @@
 //! isolated, those to the cache control word, those that end in a bus error,
 //! and the words of a DMA transfer.
 //!
+//! CD observations have their own callback, outside the CPU probe stream.
+//! They carry the actual controller edge, even during a DMA stop. They follow
+//! the whole part retained by the machine (crate note 12), and the observer
+//! rewinds them with that part on discovery and tie passes.
+//!
 //! # Stops
 //!
 //! A cut can fall inside a step, and the state then holds the end of the step
@@ -56,7 +61,17 @@ use crate::{
     run::{execute, is_live},
 };
 
+pub use top_disc::mode2;
 pub use top_r3000::{Disassembly, Load, REGISTER_NAMES, Word as InstructionWord};
+
+/// A transfer between the host interface and the CD sub-CPU.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CdEvent {
+    /// Command and parameters taken by the controller.
+    Command(Time, top_psx_cdc::Request),
+    /// A newly delivered response, even if the CPU interrupt is masked.
+    Interrupt(Time, top_psx_cdc::Snapshot),
+}
 
 /// The only master of the board.
 pub const CPU: u8 = 0;
@@ -260,6 +275,26 @@ impl Bus for Watched<'_> {
 }
 
 impl Board {
+    /// Read-only sound registers and decoder state.
+    #[must_use]
+    pub const fn spu(&self) -> &top_psx_spu::Spu {
+        &self.spu
+    }
+
+    /// Data sector in the drive pipeline (0 newest, 1 previous).
+    #[must_use]
+    pub fn cd_sector(&self, age: usize) -> Option<&[u8; mode2::SECTOR_BYTES]> {
+        self.drive.state().1.buffered_data(&self.sectors, age)
+    }
+
+    /// Pending response at this edge, including one caused by opening the lid.
+    #[must_use]
+    pub fn cd_response(&self) -> Option<CdEvent> {
+        self.cdc
+            .pending()
+            .then(|| CdEvent::Interrupt(Time::psx(self.edge()), self.cdc.snapshot()))
+    }
+
     /// The contents of a memory.
     #[must_use]
     pub fn memory(&self, space: Space) -> &[u8] {
@@ -458,11 +493,12 @@ impl Machine {
 }
 
 /// The board's part of the kernel's stoppable driver.
-pub(crate) struct Stops<'a, S> {
+pub(crate) struct Stops<'a, O, S> {
     pub(crate) sink: &'a mut S,
+    pub(crate) cd: Option<fn(&mut O, &CdEvent)>,
 }
 
-impl<O, R, S> StopPlan<Psx, O, R> for Stops<'_, S>
+impl<O, R, S> StopPlan<Psx, O, R> for Stops<'_, O, S>
 where
     O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     S: Retain,
@@ -486,10 +522,11 @@ where
     ) -> Result<(), (Time, RunFault)> {
         if run.pass() == top_core::run::Pass::Ties {
             // Nothing of this pass stays, not even a disc that cannot be read.
-            let _ = execute(machine, run, &mut ());
+            let _ = execute(machine, run, &mut (), self.cd);
             return Ok(());
         }
-        execute(machine, run, self.sink).map_err(|(cut, fault)| (cut, RunFault::Media(fault)))
+        execute(machine, run, self.sink, self.cd)
+            .map_err(|(cut, fault)| (cut, RunFault::Media(fault)))
     }
 
     /// The events at the cut are those of the step that starts there, if one

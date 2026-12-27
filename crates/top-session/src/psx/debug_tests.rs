@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic, media-free tests for the `PlayStation` debugger session and
-//! `PsxProbeExt` register views, kernel call trace and VRAM inspection.
+//! `PsxProbeExt` register, memory and sector views and rewindable traces.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -1423,4 +1423,339 @@ fn kernel_entry_store_keeps_the_same_watchpoint_and_committed_cut() {
     assert_eq!(trace.total_recorded, 1);
     assert_eq!(trace.entries[0].name(), Some("printf"));
     assert_eq!(trace.entries[0].at.edge + 1, traced.cut().edge);
+}
+
+fn sound_session() -> PsxSession {
+    let mut code = INIT_RAM.to_vec();
+    code.push(0x3c08_1f80); // LUI t0, 0x1f80
+    let mut store = |offset: u32, value: u32| {
+        code.extend([
+            0x3c09_0000 | (value >> 16),
+            0x3529_0000 | (value & 0xffff),
+            0xad09_0000 | offset,
+        ]);
+    };
+    store(0x1014, 0x2009_31e1);
+    for voice in 0..24 {
+        store(0x1c04 + 16 * voice, 0x0400_1000 + voice);
+    }
+    store(0x1d70, 0x7fff_2000); // voice 23
+    store(0x1d74, 0x0400_0000); // fixed cursor after decoder fills
+    store(0x1d78, 0x1fc0_000f); // sustain after the first decay step
+    store(0x1d7c, 0xffff_0000);
+    store(0x1c08, 0x0000_7f00); // frozen attack on voice 0
+    store(0x1c18, 0x0000_00f0); // slow decay on voice 1
+    store(0x1d80, 0x4000_1000);
+    store(0x1d84, 0xfffe_0123);
+    store(0x1d90, 0x0080_0003);
+    store(0x1d94, 0x0001_0001);
+    store(0x1d98, 0x0080_8000);
+    store(0x1da0, 0xe000_0000);
+    store(0x1da8, 0xc081_0000);
+    store(0x1d88, 0x0080_0003);
+    code.extend([0x1000_ffff, 0]);
+    boot(encode_firmware(&code, &[]))
+}
+
+#[test]
+fn spu_snapshot_reports_live_envelopes_mixer_and_all_voice_masks() {
+    let mut session = sound_session();
+    let reset = session.psx_spu();
+    assert!(reset.muted() && !reset.enabled() && !reset.reverb_writes());
+    assert!(
+        reset
+            .voices
+            .iter()
+            .all(|voice| voice.phase == PsxAdsrPhase::Release)
+    );
+    assert!(run(&mut session).0.is_none());
+    let before = session.state_hash().unwrap();
+    let spu = session.psx_ext().unwrap().psx_spu();
+    assert!(spu.enabled() && !spu.muted() && spu.reverb_writes());
+    assert_eq!(spu.status & 0x3f, 1);
+    assert_eq!(spu.master_volume, [0x1000, 0x4000]);
+    assert_eq!(spu.current_master_volume, [0x2000, i16::MIN]);
+    assert_eq!(spu.reverb_volume, [0x123, -2]);
+    assert_eq!(spu.reverb_base, 0x70000);
+    assert!((0x70000..0x80000).contains(&spu.reverb_current));
+    for (n, voice) in spu.voices.iter().enumerate() {
+        assert_eq!(voice.start, 0x2000);
+        assert_eq!(voice.noise, matches!(n, 0 | 16));
+        assert_eq!(voice.reverb, matches!(n, 15 | 23));
+        assert_eq!(voice.pitch_modulated, matches!(n, 1 | 23));
+        if n != 23 {
+            assert_eq!(usize::from(voice.pitch), 0x1000 + n);
+        }
+    }
+    assert_eq!(spu.voices[0].phase, PsxAdsrPhase::Attack);
+    assert_eq!(spu.voices[1].phase, PsxAdsrPhase::Decay);
+    assert_eq!(spu.voices[2].phase, PsxAdsrPhase::Release);
+    let voice = spu.voices[23];
+    assert_eq!(voice.volume, [0x2000, 0x7fff]);
+    assert_eq!(voice.current_volume, [0x4000, -2]);
+    assert_eq!(voice.adsr, [0xf, 0x1fc0]);
+    assert_eq!(voice.phase, PsxAdsrPhase::Sustain);
+    assert!(voice.level > 0);
+    assert_eq!(
+        (voice.pitch, voice.current, voice.repeat),
+        (0, 0x2008, 0x7fff8)
+    );
+    assert_eq!(session.psx_spu(), spu);
+    assert_eq!(session.state_hash().unwrap(), before);
+}
+
+#[test]
+fn sound_ram_view_agrees_with_peek_and_never_wraps() {
+    let mut session = sound_session();
+    session.edit_memory(SOUND, 0, &[1, 2, 3]).unwrap();
+    session.edit_memory(SOUND, 0x7fffe, &[0x34, 0xfe]).unwrap();
+    let before = session.state_hash().unwrap();
+    let mut end = [0; 2];
+    session.peek(SOUND, 0x7fffe, &mut end).unwrap();
+    let ram = session.psx_sound_ram();
+    assert_eq!(ram.bytes.len(), 512 * 1024);
+    assert_eq!(ram.word(0), Some(0x0201));
+    assert_eq!(ram.word(1), Some(0x0302));
+    assert_eq!(ram.word(0x7fffe), Some(0xfe34));
+    assert_eq!(ram.word(0x7fffe), Some(u16::from_le_bytes(end)));
+    for at in [0x7ffff, 0x80000, usize::MAX] {
+        assert_eq!(ram.word(at), None);
+    }
+    assert_eq!(session.state_hash().unwrap(), before);
+}
+
+/// Queue `Getparam` while `Setfilter` is still running. Neither response is
+/// enabled in the interrupt mask. Acknowledge only the first one.
+fn cd_session() -> PsxSession {
+    let mut code = INIT_RAM.to_vec();
+    code.extend([
+        0x3c08_1f80,
+        0x3c09_0002,
+        0x3529_0843,
+        0xad09_1018,
+        0x3409_0003,
+        0xa109_1800,
+        0xa109_1801, // bank 3 volume
+        0xa100_1800,
+        0x3409_0012,
+        0xa109_1802,
+        0x3409_0034,
+        0xa109_1802,
+        0x3409_000d,
+        0xa109_1801, // Setfilter
+        0x3409_000f,
+        0xa109_1801, // Getparam
+        0x9109_1800,
+        0,
+        0x3129_0020,
+        0x1120_fffc,
+        0, // wait for result
+        0x3409_0001,
+        0xa109_1800,
+        0x3409_001f,
+        0xa109_1803, // ACK
+        0x1000_ffff,
+        0,
+    ]);
+    boot(encode_firmware(&code, &[]))
+}
+
+#[test]
+fn cd_trace_records_controller_acceptance_and_masked_replies_at_device_edges() {
+    let mut plain = cd_session();
+    let mut session = cd_session();
+    session.set_psx_cd_trace(Some(4)).unwrap();
+    assert_eq!(run(&mut session), run(&mut plain));
+    let trace = session.psx_cd_trace().unwrap();
+    assert_eq!((trace.total_recorded, trace.dropped), (4, 0));
+    let tick = session.machine().board().timebase().system_clock();
+    for (pair, number, params, result) in [
+        (&trace.entries[..2], 0x0d, &[0x12, 0x34][..], &[0][..]),
+        (
+            &trace.entries[2..],
+            0x0f,
+            &[][..],
+            &[0, 0x20, 0, 0x12, 0x34][..],
+        ),
+    ] {
+        let [
+            PsxCdEvent::Command {
+                at,
+                number: command,
+                parameters,
+            },
+            PsxCdEvent::Interrupt {
+                at: reply,
+                kind,
+                response,
+            },
+        ] = pair
+        else {
+            panic!("expected command followed by response");
+        };
+        assert_eq!((*command, parameters.as_slice()), (number, params));
+        assert_eq!((*kind, response.as_slice()), (3, result));
+        assert_eq!(reply.edge - at.edge, 0x5cf4 * tick);
+    }
+    assert_eq!(session.psx_cd_trace().unwrap(), trace);
+    assert_eq!(session.psx_cd_sector(0), None);
+    assert_eq!(session.psx_cd_sector(usize::MAX), None);
+    assert_eq!(plain.cut(), session.cut());
+    assert_eq!(plain.digests().unwrap(), session.digests().unwrap());
+    assert_eq!(plain.state_hash().unwrap(), session.state_hash().unwrap());
+    let expected = plain.save_bytes(StateContext::File).unwrap();
+    let actual = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(expected.len(), actual.len());
+    assert_eq!(expected.iter().zip(&actual).position(|(a, b)| a != b), None);
+}
+
+#[test]
+fn cd_trace_rewinds_evicted_entries_and_counts() {
+    let mut observer = PsxObserver::default();
+    observer.cd.reset(1);
+    let start = observer.mark();
+    let entry = |edge| PsxCdEvent::Interrupt {
+        at: Time::psx(edge),
+        kind: 1,
+        response: vec![0x22],
+    };
+    observer.cd.record(entry(1));
+    let full = observer.mark();
+    for edge in 2..100 {
+        observer.cd.record(entry(edge));
+    }
+    observer.rewind(&full);
+    let restored = observer.cd.view(0).unwrap();
+    assert_eq!(restored.entries, [entry(1)]);
+    assert_eq!((restored.total_recorded, restored.dropped), (1, 0));
+    observer.rewind(&start);
+    assert!(observer.cd.entries.is_empty());
+    assert_eq!(observer.cd.total, 0);
+}
+
+#[test]
+fn cd_trace_across_watch_stops_matches_uninterrupted_execution() {
+    let mut plain = cd_session();
+    let mut stopped = cd_session();
+    for session in [&mut plain, &mut stopped] {
+        session.set_psx_cd_trace(Some(4)).unwrap();
+    }
+    let id = stopped
+        .set_rule(watch(bus_filter(
+            0x1f80_1801..=0x1f80_1801,
+            AccessKind::Write,
+        )))
+        .unwrap();
+    for expected in [0, 1, 1] {
+        assert_eq!(stop(&mut stopped).stops[0].rule_id, id);
+        assert_eq!(stopped.psx_cd_trace().unwrap().total_recorded, expected);
+    }
+    stopped.clear_rule(id).unwrap();
+    assert!(run(&mut stopped).0.is_none());
+    assert!(run(&mut plain).0.is_none());
+    assert_eq!(stopped.psx_cd_trace(), plain.psx_cd_trace());
+    assert_eq!(stopped.state_hash().unwrap(), plain.state_hash().unwrap());
+}
+
+#[test]
+fn cd_trace_is_bounded_opt_in_and_tracks_the_retained_timeline() {
+    use top_host_api::{FamilyCommand, PsxCommand};
+
+    let mut session = cd_session();
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(session.psx_cd_trace(), None);
+    assert_eq!(session.clear_psx_cd_trace(), Err(DebugError::Unavailable));
+    let enable = FamilyCommand::Psx(PsxCommand::CdTrace(Some(1)));
+    assert!(!enable.requires_pause());
+    enable.clone().apply(&mut session).unwrap();
+    assert!(session.armed());
+    assert!(run(&mut session).0.is_none());
+    let full = session.psx_cd_trace().unwrap();
+    assert_eq!(
+        (full.entries.len(), full.dropped, full.total_recorded),
+        (1, 3, 4)
+    );
+    for invalid in [0, MAX_TRACE_CAPACITY + 1] {
+        assert_eq!(
+            session.set_psx_cd_trace(Some(invalid)),
+            Err(DebugError::InvalidTarget)
+        );
+    }
+    enable.apply(&mut session).unwrap();
+    assert_eq!(session.psx_cd_trace().unwrap(), full);
+    FamilyCommand::Psx(PsxCommand::ClearCdTrace)
+        .apply(&mut session)
+        .unwrap();
+    let clear = session.psx_cd_trace().unwrap();
+    assert!(clear.epoch > full.epoch);
+    assert_eq!((clear.total_recorded, clear.dropped), (0, 0));
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    let loaded = session.psx_cd_trace().unwrap();
+    assert!(loaded.epoch > clear.epoch);
+    assert!(
+        run_with_phase(&mut session, ExecutionPhase::Speculative)
+            .0
+            .is_none()
+    );
+    assert_eq!(session.psx_cd_trace().unwrap(), loaded);
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    assert!(run(&mut session).0.is_none());
+    assert_eq!(session.psx_cd_trace().unwrap().entries, full.entries);
+    session.reset(ResetKind::PowerOn).unwrap();
+    let power = session.psx_cd_trace().unwrap();
+    assert!(power.epoch > loaded.epoch && power.entries.is_empty());
+    session.set_psx_kernel_trace(Some(1)).unwrap();
+    session.set_psx_cd_trace(None).unwrap();
+    assert!(session.armed());
+    assert_eq!(session.psx_cd_trace(), None);
+    session.set_psx_kernel_trace(None).unwrap();
+    assert!(!session.armed());
+}
+
+#[test]
+fn cd_trace_includes_an_immediate_lid_irq_only_once() {
+    let mut session = cd_session();
+    session.set_psx_cd_trace(Some(2)).unwrap();
+    session.media().unwrap().set_ejected(true).unwrap();
+    session.media().unwrap().set_ejected(false).unwrap();
+    assert!(matches!(session.psx_cd_trace().unwrap().entries.as_slice(),
+        [PsxCdEvent::Interrupt { at, kind: 5, response }] if *at == Time::psx(0) && response.len() == 2));
+}
+
+#[test]
+fn cd_sector_view_distinguishes_mode1_xa_forms_and_damaged_copies() {
+    let mut raw = [0; mode2::SECTOR_BYTES];
+    raw[..12].copy_from_slice(&mode2::SYNC);
+    raw[12..16].copy_from_slice(&[0x01, 0x23, 0x45, 1]);
+    raw[16..24].copy_from_slice(&[3, 4, 8, 0x11, 3, 4, 8, 0x11]);
+    let first = sector_view(&raw);
+    assert_eq!(first.subheaders, None);
+    assert_eq!(first.payload, Some(&raw[16..2064]));
+    raw[15] = 2;
+    for (submode, end) in [(8, 2072), (0x64, 2348)] {
+        raw[18] = submode;
+        raw[22] = submode;
+        raw[end - 1] = 0xfe;
+        raw[end] = 0xff;
+        let view = sector_view(&raw);
+        assert_eq!(view.header, [0x01, 0x23, 0x45, 2]);
+        assert_eq!(
+            view.xa(),
+            Some(PsxXaSubheader {
+                file: 3,
+                channel: 4,
+                submode,
+                coding: 0x11
+            })
+        );
+        assert_eq!(view.payload, Some(&raw[24..end]));
+    }
+    raw[21] ^= 1;
+    let damaged = sector_view(&raw);
+    assert_eq!(damaged.xa(), None);
+    assert_eq!(damaged.subheaders.unwrap()[1].channel, 5);
+    assert_eq!(damaged.payload, Some(&raw[16..]));
+    raw[1] = 0;
+    let invalid = sector_view(&raw);
+    assert_eq!((invalid.subheaders, invalid.payload), (None, None));
 }
