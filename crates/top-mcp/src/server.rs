@@ -9,7 +9,7 @@ use std::{
 };
 
 use serde_json::{Map, Value, json};
-use top_host_api::Probe;
+use top_host_api::{DomainId, Probe};
 
 use crate::{
     Machine, MachineInfo, Opener, Picture, Result, ToolError,
@@ -18,6 +18,7 @@ use crate::{
     breakpoints::Point,
     catalog::Cpu,
     coverage::Coverage,
+    input::Layout,
     native::NativeBridge,
     tools::{self, Tool},
 };
@@ -173,6 +174,19 @@ impl Session {
         let domain = match self.machine {
             Backend::Native(_) => "native_frame".into(),
             Backend::Host(_) if self.info.system == "libretro" => "libretro_frame".into(),
+            // These machines share the legacy Md wire tag. Name the board
+            // whose ticks masterClock counts, leaving state and event tags intact.
+            Backend::Host(_) if cut.domain == DomainId::Md => {
+                match Layout::for_system(&self.info.system) {
+                    Layout::Atari2600 => "Atari2600",
+                    Layout::Atari5200 => "Atari5200",
+                    Layout::Xegs => "Atari8Bit",
+                    Layout::Coleco => "Coleco",
+                    Layout::Intv => "Intv",
+                    _ => "Md",
+                }
+                .into()
+            }
             Backend::Host(_) => format!("{:?}", cut.domain),
         };
         let mut value = json!({

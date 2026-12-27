@@ -90,7 +90,10 @@ case. The nominal rate is the positive ratio `fps_num / fps_den`, from
 1 through 1000 Hz. Audio is stereo at an integer 8000 through 384000 Hz.
 These rates and the pixel format stay fixed. Width and height may change
 on every step or restore. Each dimension is 1 through 4096, with at most
-8,847,360 pixels per picture. TopEmu treats pixels as square.
+8,847,360 pixels per picture. To specify a fixed display aspect ratio, include
+both `"aspect_num":27` and `"aspect_den":20` for a 27:20 display, for example.
+Both must be positive integers. Omit both for square pixels, where the
+display ratio follows the current width and height.
 
 ### set_input
 

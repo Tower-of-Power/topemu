@@ -4702,8 +4702,11 @@ dependencies = [
  "png",
  "serde_json",
  "sha2 0.10.9",
+ "top-content",
  "top-host-api",
  "top-probe",
+ "top-session",
+ "top-systems",
 ]
 
 [[package]]

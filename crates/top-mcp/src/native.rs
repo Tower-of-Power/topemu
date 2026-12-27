@@ -76,6 +76,7 @@ fn geometry(h: &Value) -> Result<(u32, u32)> {
 struct Hello {
     name: String,
     av: AvSummary,
+    fixed_aspect: bool,
     rgba: bool,
     rate: u32,
     buttons: Vec<String>,
@@ -94,6 +95,16 @@ impl Hello {
             _ => return Err(invalid("pixel_format")),
         };
         let (width, height) = geometry(&h)?;
+        let fixed_aspect = h.get("aspect_num").is_some() || h.get("aspect_den").is_some();
+        let (aspect_num, aspect_den) = if fixed_aspect {
+            let ratio = (number(&h, "aspect_num")?, number(&h, "aspect_den")?);
+            if ratio.0 == 0 || ratio.1 == 0 {
+                return Err(invalid("display aspect ratio"));
+            }
+            ratio
+        } else {
+            (width.into(), height.into())
+        };
         let fps_num = number(&h, "fps_num")?;
         let fps_den = number(&h, "fps_den")?;
         if fps_den == 0 || fps_num < fps_den || fps_num > fps_den.saturating_mul(1000) {
@@ -110,12 +121,13 @@ impl Hello {
             fps_den,
             sample_rate_num: rate.into(),
             sample_rate_den: 1,
-            aspect_num: width.into(),
-            aspect_den: height.into(),
+            aspect_num,
+            aspect_den,
         };
         Ok(Self {
             name: text(&h, "name")?.to_owned(),
             av,
+            fixed_aspect,
             rgba,
             rate,
             buttons: names(&h, "buttons")?,
@@ -267,7 +279,7 @@ impl NativeBridge {
     }
 
     pub fn set_pad(&mut self, port: u32, mask: u64) -> Result<()> {
-        let buttons = crate::io_tools::pressed(self.buttons(), mask);
+        let buttons = crate::input::pressed(self.buttons(), mask);
         self.rpc.call(
             &json!({"cmd":"set_input","player":port,"buttons":buttons}),
             vec![],
@@ -335,8 +347,10 @@ impl NativeBridge {
         self.frame = update.frame;
         self.av.width = update.width;
         self.av.height = update.height;
-        self.av.aspect_num = update.width.into();
-        self.av.aspect_den = update.height.into();
+        if !self.hello.fixed_aspect {
+            self.av.aspect_num = update.width.into();
+            self.av.aspect_den = update.height.into();
+        }
         self.picture = update.picture;
         if !update.samples.is_empty() {
             self.pending.push(AudioChunk {

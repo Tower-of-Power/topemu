@@ -132,7 +132,7 @@ emulated processor.
 | Time window | `trace.start`, `trace.stop`, `trace.list` |
 | Code and data log | `cdl.start`, `cdl.stop`, `cdl.clear`, `cdl.status`, `cdl.get`, `cdl.export` |
 | Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
-| Input and media | `input.set`, `input.tap`, `input.console`, `input.get`, `media.tray`, `media.insert` |
+| Input and media | `input.set`, `input.tap`, `input.key`, `input.console`, `input.get`, `media.tray`, `media.insert` |
 | Picture | `video.screenshot` (PNG, with optional `crop`, `scale`, `grid`), `video.analyze`, `video.export_frame` (PPM) |
 | Audio | `audio.status`, `audio.capture`, `audio.clear`, `audio.analyze`, `audio.export_wav` |
 | Side-by-side compare | `compare.step`, `compare.frames`, `compare.audio`, `compare.filmstrip`, `compare.find_frame`, `compare.pixel`, `compare.palette` |
@@ -141,6 +141,45 @@ emulated processor.
 
 `tools/list` gives the arguments of each. An argument a tool does not declare is
 an error, never ignored.
+
+### Controllers, keyboards and console switches
+
+`input.set` replaces everything held on a port. Use `{"buttons":[]}` to
+release it. `input.tap` uses the same names. `input.key` changes one keypad
+or keyboard contact and preserves the rest. Pass `{"key":"1"}` to hold 1
+and `{"key":"1","pressed":false}` to release it. Port numbers start at 0.
+
+| System | Controls in addition to up, down, left and right | `input.console` |
+| --- | --- | --- |
+| `a26` | `b` for fire | `reset`, `select` |
+| `a52` | `fire` (lower), `upper-fire`, digits, `*`, `#`, `start`, `pause`, `reset` | `start`, `pause`, `reset` on the first CX52 |
+| `a8` | `fire`, `start`, `select`, `option`, `reset` | `start`, `select`, `option`, `reset` |
+| `coleco` | `fire` (left), `right-fire`, digits, `*`, `#` | None |
+| `intv` | One of the 16 compass points (`n`, `nne`, `ne`, …), `top`, `bottom-left`, `bottom-right`, digits, `clear`, `enter` | None |
+| `odyssey2` | `fire` and keyboard digits on port 0. Use `input.key` for letters and other key labels. | None |
+
+Atari console presses last for `step_frames` (1 through 600, default 1).
+The release is submitted at the stopping cut, even on a breakpoint.
+The 2600 samples queued switch changes on the next tick. To observe
+SWCHB during a press, read $0282 in the guest or watch that address.
+Unsupported actions return an error. On the Intellivision, holding
+`["up","right"]` also presses the disc to the northeast.
+
+For a PAL Videopac G7000, pass `"system":"odyssey2"` and
+`"options":{"odyssey2.model":"g7000"}` to `session.load_rom`. The default
+model is `odyssey2` (NTSC). `pal` and `ntsc` are aliases for those two
+models. `session.options` reports the loaded model. At SELECT GAME,
+`input.tap` with `{"buttons":["1"],"hold_frames":4}` chooses game 1.
+
+For `"system":"a8"`, supply a loose cartridge or ZIP in `path`. The archive
+reader selects the first cartridge-sized member with a recognized extension,
+such as `.car`, `.rom` or `.bin`. Use `a8.cart_type` for ambiguous raw images.
+The [XEGS session](../adr/0039-atari-8-bit-family.md) has no SIO disk drive
+or ATR mount. Disk images cannot be attached.
+
+For machines sharing the legacy Md time tag, `run.status.clock_domain`
+identifies the board clock as `Atari2600`, `Atari5200`, `Atari8Bit`,
+`Coleco` or `Intv`. The tick count in `masterClock` uses the board's own grid.
 
 ### Addresses and memories
 
@@ -281,7 +320,7 @@ Known differences:
 - `device.*`, `console.state` and `logpoint.*` do not exist. Use `watch.create`
   for logging without a stop.
 - There is no `address_mask` or `negate` on a breakpoint.
-- `input.set` / `input.tap` cover pads (`buttons`, `md_buttons`, `neogeo_buttons`) and `input.console` covers cabinet/console switches (`coin1`–`coin4`, `service`, `test`, `reset`, `select`, `pause`, etc.). There is no light gun, mouse or keyboard input.
+- [Controller and keyboard input](#controllers-keyboards-and-console-switches) includes cabinet switches such as `coin1`–`coin4`, `service` and `test` on supported boards. There is no light gun or mouse input.
 - A screenshot is the native picture, without the aspect correction and shaders
   of the desktop app. Optional `crop`, `scale` and `grid` transforms are
   applied on the native picture.

@@ -58,7 +58,10 @@ mod video_log;
 mod video_view;
 
 pub use boot::{Odyssey2Boot, Odyssey2Rom, Odyssey2RomError};
-pub use input::{ODYSSEY2_JOYSTICK, ODYSSEY2_SWAP_JOYSTICKS_KEY, option_schema};
+pub use input::{
+    MODELS, ODYSSEY2_JOYSTICK, ODYSSEY2_MODEL_KEY, ODYSSEY2_SWAP_JOYSTICKS_KEY, model_option,
+    option_schema,
+};
 pub use keys::KEYBOARD;
 
 const MAGIC: &[u8; 8] = b"TOPODY2\x01";
@@ -137,7 +140,11 @@ impl Odyssey2Session {
             held: input::Held::default(),
             swapped: false,
             devices: input::devices(),
-            options: input::option_schema(),
+            options: {
+                let mut options = input::option_schema();
+                options.push(model_option());
+                options
+            },
             info: CoreInfo {
                 name: "TopEmu Odyssey²".into(),
                 version: env!("CARGO_PKG_VERSION").into(),

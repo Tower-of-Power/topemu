@@ -4,7 +4,7 @@
 use crate::{
     Result, Server,
     args::{Args, Kind, Param},
-    audio, breakpoints, compare, coverage, inspect, io_tools, native, run, script,
+    audio, breakpoints, compare, coverage, input, inspect, io_tools, native, run, script,
     server::Output,
     trace,
 };
@@ -161,7 +161,7 @@ const BIOS: Param = Param::new(
 const XEGS: Param = Param::new(
     "a8",
     Kind::Any,
-    "Atari XEGS options with system a8: cart_type, video, port1, port2, boot, boot_keys, seed, bios, bios_dir, basic, game, testboot, frames, input_script, state_in, state_out, ram_cheats and rom_cheats.",
+    "Atari XEGS accepts loose or ZIP cartridges, without SIO disks. Options include cart_type, video, port1, port2, boot, boot_keys, seed, bios, bios_dir, basic, game, testboot, frames, input_script, state_in, state_out, ram_cheats and rom_cheats.",
 );
 const BASE_DIR: Param = Param::new(
     "base_dir",
@@ -176,7 +176,7 @@ const SESSION_NAME: Param = Param::new(
 const OPTIONS: Param = Param::new(
     "options",
     Kind::Any,
-    "Object of core option keys to values applied before starting the game (e.g. {\"neogeo_board\": \"aes\"}).",
+    "Core options applied on load. Set odyssey2.model to odyssey2 (NTSC), g7000 (PAL), c52 or brazil. Example {\"neogeo_board\": \"aes\"}.",
 );
 
 const ROM_PARAMS: &[Param] = &[
@@ -731,7 +731,7 @@ pub(crate) const TOOLS: &[Tool] = &[
     ),
     tool(
         "input.set",
-        "Hold these pad buttons, and release the others, until the next call.",
+        "Hold these controls and release the others. Accepts joystick directions and fire, CX52 and ColecoVision digits * #, XEGS start/select/option, Intellivision disc compass points, top/bottom-left/bottom-right and digits/clear/enter, and Odyssey² digits on port 0.",
         &[
             Param::new("port", Kind::Integer, "Port, from 0."),
             Param::new(
@@ -750,7 +750,7 @@ pub(crate) const TOOLS: &[Tool] = &[
                 "The same with Neo Geo names: a, b, c, d, start, select and directions.",
             ),
         ],
-        io_tools::set_input,
+        input::set_input,
     ),
     tool(
         "input.tap",
@@ -783,7 +783,26 @@ pub(crate) const TOOLS: &[Tool] = &[
                 "Frames to run after releasing. Defaults to 0.",
             ),
         ],
-        io_tools::tap_input,
+        input::tap_input,
+    ),
+    tool(
+        "input.key",
+        "Press or release one Odyssey² keyboard key or CX52, ColecoVision or Intellivision keypad key without changing the other held controls.",
+        &[
+            Param::new("key", Kind::Text, "Key label, for example 1 or ENTER.").required(),
+            Param::new(
+                "pressed",
+                Kind::Boolean,
+                "True to press (default), false to release.",
+            )
+            .or(&["down"]),
+            Param::new(
+                "port",
+                Kind::Integer,
+                "Port, from 0. Use 0 for the keyboard.",
+            ),
+        ],
+        input::key_input,
     ),
     tool(
         "input.console",
@@ -798,16 +817,16 @@ pub(crate) const TOOLS: &[Tool] = &[
             Param::new(
                 "step_frames",
                 Kind::Integer,
-                "Frames to step after triggering the action. Defaults to 1.",
+                "Step 1 to 600 frames, default 1. Atari buttons stay down for the stepped frames.",
             ),
         ],
-        io_tools::console_input,
+        input::console_input,
     ),
     tool(
         "input.get",
         "Buttons held by input.set.",
         &[],
-        io_tools::get_input,
+        input::get_input,
     ),
     tool(
         "media.tray",

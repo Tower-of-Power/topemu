@@ -18,6 +18,7 @@ mod breakpoints;
 mod catalog;
 mod compare;
 mod coverage;
+mod input;
 mod inspect;
 mod io_tools;
 mod native;
