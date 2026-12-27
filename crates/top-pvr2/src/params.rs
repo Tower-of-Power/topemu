@@ -287,27 +287,47 @@ pub struct Primitives<'a> {
     kind: Kind,
 }
 
-impl Iterator for Primitives<'_> {
-    type Item = Primitive;
+impl Primitives<'_> {
+    /// Find a stored polygon in other tiles without fetching its vertices.
+    /// Shape is part of the key because a quad and a triangle can share a tag.
+    pub fn keys(mut self) -> impl Iterator<Item = (Tag, bool)> {
+        core::iter::from_fn(move || {
+            let (block, index, quad) = self.next_block()?;
+            Some((block.tag(index), quad))
+        })
+    }
 
-    fn next(&mut self) -> Option<Primitive> {
+    fn next_block(&mut self) -> Option<(Block, u32, bool)> {
         let block = self.block;
         match &mut self.kind {
             Kind::Strip { mask } => {
                 let index = (0..6u32).find(|n| bit(*mask, 5 - n))?;
                 *mask &= !(1 << (5 - index));
-                Some(self.snapshot.triangle(block, index))
+                Some((block, index, false))
             }
             Kind::Triangles { count } => {
                 *count = count.checked_sub(1)?;
                 self.block.address = block.vertex(3);
-                Some(self.snapshot.triangle(block, 0))
+                Some((block, 0, false))
             }
             Kind::Quads { count } => {
                 *count = count.checked_sub(1)?;
                 self.block.address = block.vertex(4);
-                Some(self.snapshot.quad(block))
+                Some((block, 0, true))
             }
         }
+    }
+}
+
+impl Iterator for Primitives<'_> {
+    type Item = Primitive;
+
+    fn next(&mut self) -> Option<Primitive> {
+        let (block, index, quad) = self.next_block()?;
+        Some(if quad {
+            self.snapshot.quad(block)
+        } else {
+            self.snapshot.triangle(block, index)
+        })
     }
 }

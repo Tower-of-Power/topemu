@@ -16,7 +16,7 @@
 //!
 //! [`DcSession::boot_with_vmus`] also fits memory units in the controllers.
 //! Their panels and speakers go to [`CoreSession::aux`] (ADR-0078 step 2).
-//! [`CoreSession::probe`] offers passive ARM7DI and AICA inspection.
+//! [`CoreSession::probe`] offers passive ARM7DI, AICA and display list inspection.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::{fmt, num::NonZeroU64};

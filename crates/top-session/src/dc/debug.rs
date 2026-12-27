@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! # Dreamcast ARM7DI and AICA inspection (DBG-02)
 //!
+//! See [`graphics`] for the tile accelerator and polygon inspector (DBG-03).
+//!
 //! ## Overview
 //!
 //! The sound processor runs before each 44,100 Hz stereo sample. These views
@@ -47,6 +49,7 @@
 //!    and `crates/top-arm/src/armv3/core.rs:326–343,478–539`.
 
 use alloc::{
+    boxed::Box,
     string::{String, ToString},
     vec::Vec,
 };
@@ -54,11 +57,14 @@ use alloc::{
 use top_core::dc::{AICA_SLOTS, Arm60Mode, ArmInstruction, SampleFormat, filter_bypassed};
 use top_host_api::{
     AddressSpace, DC_AICA_SLOTS, DC_ARM, DC_ARM_BUS, DC_WAVE_RAM, DcAicaSlotView, DcArmView,
-    DcEnvelope, DcProbeExt, DcSampleFormat, DcSampleSource, DebugCpu, DebugError, LastWriter,
+    DcEnvelope, DcList, DcListWord, DcPolygonId, DcPolygonView, DcProbeExt, DcRegionView,
+    DcSampleFormat, DcSampleSource, DcTaView, DcTileMask, DebugCpu, DebugError, LastWriter,
     ListingLine, Location, Probe, Register, Rule, RuleId, SourceId, StepUnit, Time,
 };
 
 use super::DcSession;
+
+mod graphics;
 
 const _: () = assert!(AICA_SLOTS == DC_AICA_SLOTS);
 const ARM_BYTES: u64 = 1 << 32;
@@ -138,6 +144,34 @@ impl DcProbeExt for DcSession {
             },
             filter_bypassed: filter_bypassed(regs),
         })
+    }
+
+    fn dc_ta(&self) -> DcTaView {
+        graphics::ta(self.system.machine())
+    }
+
+    fn dc_regions(&self) -> Box<dyn Iterator<Item = DcRegionView> + '_> {
+        Box::new(graphics::regions(graphics::scene(self.system.machine())))
+    }
+
+    fn dc_objects(
+        &self,
+        region: usize,
+        list: DcList,
+    ) -> Result<Box<dyn Iterator<Item = DcListWord> + '_>, DebugError> {
+        let scene = graphics::scene(self.system.machine());
+        Ok(Box::new(graphics::objects(scene, region, list)?))
+    }
+
+    fn dc_polygon(&self, id: DcPolygonId) -> Result<DcPolygonView, DebugError> {
+        graphics::polygon(graphics::scene(self.system.machine()), id)
+    }
+
+    fn dc_highlight(&self, id: DcPolygonId) -> Result<Vec<DcTileMask>, DebugError> {
+        if !self.floats.usable() || !crate::thread_float_mode_holds() {
+            return Err(DebugError::Unavailable);
+        }
+        graphics::highlight(graphics::scene(self.system.machine()), id)
     }
 }
 

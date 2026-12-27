@@ -136,6 +136,15 @@ pub use top_dc::{Broadcast, Cable, ConsoleProfile, ConsoleRegion, Language, firm
 pub use top_disc::{DiscSet, LidAction, LidError};
 pub use top_maple::{ControllerCondition, VMU_FLASH_LEN, Vmu, VmuButtons};
 
+/// Read-only access to the board's display list and the renderer's decoders.
+pub mod graphics {
+    pub use top_dc::graphics::snapshot;
+    pub use top_holly::core_regs as reg;
+    pub use top_pvr2::number::Real;
+    pub use top_pvr2::params::Primitive;
+    pub use top_pvr2::scene::{ListPointer, ObjectEntry, Objects, Snapshot, TILE_PIXELS};
+}
+
 /// Behaviour of the machine as saved states see it. A change that a state
 /// could notice is a new epoch.
 pub const BEHAVIOUR_EPOCH: u16 = 10;
