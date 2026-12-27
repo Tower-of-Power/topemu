@@ -152,6 +152,14 @@ fn exchange(rate: u8, byte: u8) -> Vec<u8> {
     ]
 }
 
+// Report the first difference without printing a whole save or LCD scan.
+#[track_caller]
+fn same_bytes(left: &[u8], right: &[u8]) {
+    assert_eq!(left.len(), right.len());
+    let mismatch = left.iter().zip(right).position(|(a, b)| a != b);
+    assert_eq!(mismatch, None, "first differing byte");
+}
+
 /// U-4378, U-4385. Both ends send on the same tick. The two schedules
 /// must agree on every byte of both files and on all retained output.
 #[test]
@@ -178,7 +186,12 @@ fn wswan_duplex_at_both_rates_matches_lockstep_after_rollback() {
             });
             (pair.save().unwrap().encode(), output)
         });
-        assert!(results[0] == results[1]);
+        let [(reference, kept), (speculative, replayed)] = results;
+        same_bytes(&reference, &speculative);
+        for ((audio, pictures), (other_audio, other_pictures)) in kept.into_iter().zip(replayed) {
+            assert_eq!(audio, other_audio);
+            same_bytes(&pictures[0], &other_pictures[0]);
+        }
     }
 }
 
@@ -245,7 +258,8 @@ fn wswan_bench_file_restores_a_busy_uart_and_keeps_the_first_byte() {
     assert_eq!(received.serial.status, 0x87);
     assert_eq!(received.serial.receive_buffer, 0x35);
     assert_eq!(received.irq.pending, 8);
-    assert!(pair.save().unwrap() == resumed.save().unwrap());
+    let expected = pair.save().unwrap().encode();
+    same_bytes(&expected, &resumed.save().unwrap().encode());
     for (kept, loaded) in host.0.iter().zip(&replay.0) {
         assert_eq!(kept.audio.0, loaded.audio.0);
     }
