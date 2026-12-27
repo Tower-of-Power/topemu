@@ -36,7 +36,7 @@ use super::{
     play,
     ports::{Controller, Pad},
     sideload::{Sideload, SideloadError, development},
-    stages::{enter, enter_risc},
+    stages::enter,
     state::{JagScalars, Parameters},
 };
 use crate::{
@@ -218,9 +218,7 @@ impl Board {
         if !D::ENABLED {
             let hooks = run.exec.hooks();
             if X::OBSERVED || hints.blitter_local {
-                let _blitter = enter(hooks, Stage::JagBlitter, || {
-                    self.blitter.deadline() == Some(at)
-                });
+                let _blitter = enter(hooks, Stage::JagBlitter, || self.blitter.local_tick_due(at));
                 self.blitter.effects(at, signals);
             }
             if X::OBSERVED || hints.effect {
@@ -498,7 +496,7 @@ impl JagMachine {
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug, hints);
         board.tom.effects(at, &mut signals);
         if video_edge && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
-            let _objects = enter(hooks, Stage::JagObjects, || true);
+            let _objects = enter(hooks, Stage::JagObjects, || board.op.engine.pixels_due());
             board.tick_pixels(at, run, debug);
         }
         if D::ENABLED || X::OBSERVED || board.op.waits_for_bus() {
@@ -550,7 +548,9 @@ impl JagMachine {
                     self.board.gpu_host_busy = false;
                     self.board.gpu.advance_idle_clocks(1);
                 } else {
-                    let gpu = enter_risc(hooks, &self.board.gpu);
+                    let gpu = enter(hooks, Stage::JagGpu, || {
+                        !D::ENABLED || !self.board.gpu.can_skip_idle_clocks()
+                    });
                     if gpu.is_some() {
                         hooks.work(Stage::JagGpu, 1);
                     }
@@ -562,7 +562,9 @@ impl JagMachine {
                     self.board.jerry.dsp.advance_idle_clocks(1);
                     false
                 } else {
-                    let dsp = enter_risc(hooks, &self.board.jerry.dsp);
+                    let dsp = enter(hooks, Stage::JagDsp, || {
+                        !D::ENABLED || !self.board.jerry.dsp.can_skip_idle_clocks()
+                    });
                     if dsp.is_some() {
                         hooks.work(Stage::JagDsp, 1);
                     }
@@ -612,7 +614,6 @@ impl JagMachine {
                     *count = count.saturating_add(1);
                 }
             }
-            let _main = enter(hooks, Stage::M68000, || self.cpu.now() <= at);
             (self.tick_cpu(at, &inputs, run, debug), false)
         };
         let granted_cpu = self.post_and_grant::<X, D, PLAY>(at, run, debug);
@@ -637,6 +638,8 @@ impl JagMachine {
         if self.cpu.now() > at {
             return CpuWait::Clock;
         }
+        let hooks = run.exec.hooks();
+        let _main = hooks.scope(Stage::M68000);
         let ready_pc = self.pending_ready_pc();
         // The ready boundary can be a console self-branch, which the skip
         // would step over without a fetch.
@@ -658,7 +661,6 @@ impl JagMachine {
             }
             return CpuWait::Clock;
         }
-        let hooks = run.exec.hooks();
         let limit = Limit {
             until: at.saturating_add(1),
             steps: u32::MAX,
@@ -792,13 +794,10 @@ impl JagMachine {
             match channel.key {
                 Dma::Refresh => self.bus.refresh(at, board.op.idle()),
                 Dma::Blitter if D::ENABLED || X::OBSERVED || board.blitter.active() => {
-                    let _blitter =
-                        enter(hooks, Stage::JagBlitter, || !board.blitter.waits_for_bus());
-                    board.blitter.post(at, &mut self.bus);
+                    board.blitter.post(at, &mut self.bus, hooks);
                 }
                 Dma::Op if D::ENABLED || X::OBSERVED || !board.op.idle() => {
-                    let _objects = enter(hooks, Stage::JagObjects, || !board.op.waits_for_bus());
-                    board.op.post(at, &mut self.bus);
+                    board.op.post(at, &mut self.bus, hooks);
                 }
                 _ => {}
             }

@@ -588,6 +588,7 @@ impl TdoMachine {
             let audws_edge = audws_due && self.bus.clio.audout_enabled();
             let fifo_activity = self.step_dspp_tick(audws_edge, debug, hooks);
             if audws_due {
+                let _audio = enter(hooks, Stage::TdoDspp, || self.bus.clio.audout_enabled());
                 let sample = if self.bus.clio.audout_enabled() {
                     self.bus.dspp.peek_pcm()
                 } else {
@@ -598,6 +599,7 @@ impl TdoMachine {
             }
             self.show_dspp(fifo_activity);
         } else if audws_due {
+            let _audio = enter(hooks, Stage::TdoDspp, || self.bus.clio.audout_enabled());
             if self.bus.clio.audout_enabled() {
                 if let Some(frame) = self.bus.dspp.audws_falling_edge() {
                     if D::ENABLED {
@@ -761,6 +763,7 @@ impl TdoMachine {
                 });
             }
         } else if let Some(beat) = self.bus.madam.commit_audio_dma(at, self.bus.bus_period) {
+            let _audio = run.policy().hooks().scope(Stage::TdoDspp);
             let data = self.bus.apply_audio_dma_beat(beat);
             if matches!(beat.direction, AudioDmaDirection::DsppToRam) {
                 report_ram_write(
@@ -860,7 +863,6 @@ impl TdoMachine {
         }
         let hooks = run.policy().hooks();
         let _cel = hooks.scope(Stage::TdoCel);
-        hooks.work(Stage::TdoCel, 1);
         let mut fetch_words = [CelFetchWord { addr: 0, data: 0 }; MAX_CEL_FETCH_WORDS];
         let log = B::OBSERVED.then_some(&mut fetch_words);
         // The draw list (ADR-0044): what the pending write is, read before
@@ -887,7 +889,7 @@ impl TdoMachine {
             )
         };
         match outcome {
-            CelCommitOutcome::None => {}
+            CelCommitOutcome::None => return,
             CelCommitOutcome::FetchedCcb(rec) => {
                 if D::FAULTS
                     && let Some(address) = missing
@@ -932,6 +934,7 @@ impl TdoMachine {
                 }
             }
         }
+        hooks.work(Stage::TdoCel, 1);
     }
 
     fn service_cel_internal<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
@@ -1057,6 +1060,7 @@ impl TdoMachine {
             return false;
         }
 
+        let _scanout = run.policy().hooks().scope(Stage::Video);
         if V::EMIT {
             const ZERO_CHUNK: [PixelCode; 64] =
                 [PixelCode::rgb888(top_bus::av::SourceId::TdoClio, None); 64];
@@ -1179,6 +1183,7 @@ impl TdoMachine {
         video: &mut V,
         debug: &mut D,
     ) {
+        let _scanout = run.policy().hooks().scope(Stage::Video);
         if self.bus.clio.dot_emitted() {
             let events = self.bus.clio.advance_dots(1);
             if X::OBSERVED && X::Obs::TDO_SYSTEM {
@@ -1505,13 +1510,13 @@ impl TdoMachine {
                 || self.bus.madam.state().pbus_effect() == Some(at)
                 || self.arm_edge_needs_raster(at);
             if sync_raster {
-                self.flush_scanline_before(at, video, &mut codes);
+                self.flush_scanline_before(at, video, &mut codes, run.policy().hooks());
             }
             self.service_scheduled_edge::<X, V, D, false>(run, at, video, debug, sync_raster);
             cursor = at.saturating_add(1);
         }
         if self.can_defer_raster() {
-            self.flush_scanline_before(horizon, video, &mut codes);
+            self.flush_scanline_before(horizon, video, &mut codes, run.policy().hooks());
         }
         self.advance_clio_timers_to(horizon, false);
         self.catch_up_dspp_before(horizon, debug, run.policy().hooks());
@@ -1579,6 +1584,7 @@ impl TdoMachine {
         cut: u64,
         video: &mut V,
         codes: &mut [PixelCode; FULL_LINE],
+        hooks: impl Hooks,
     ) {
         let first = self.bus.board.dot_epoch.saturating_add(self.bus.dot_period);
         if first >= cut {
@@ -1591,6 +1597,7 @@ impl TdoMachine {
         if count == 0 {
             return;
         }
+        let _scanout = hooks.scope(Stage::Video);
         if V::EMIT {
             let sam = self.bus.sam.bytes();
             let width = self.bus.madam.peek_vdl_state().row_pixels.max(1);

@@ -78,7 +78,7 @@ use super::{
     bus::deadline,
     device::{Device, Signals},
     machine::{CpuWait, EPOCH, EdgeHints, JagMachine},
-    stages::{enter, enter_risc, risc},
+    stages::{enter_risc, risc},
     state::Parameters,
 };
 
@@ -268,7 +268,7 @@ fn actor_budget<X: Exec>(
             continue;
         }
         if core.play_ready() {
-            let _risc = enter_risc(hooks, core);
+            let _risc = hooks.scope(risc(variant));
             core.align_play_clock(clock);
             let was = core.now();
             core::mem::swap(core, spare);
@@ -307,7 +307,7 @@ fn actor_budget<X: Exec>(
             ipl: machine.board.state.ipl,
             ..Inputs::default()
         };
-        let _main = enter(hooks, Stage::M68000, || true);
+        let _main = hooks.scope(Stage::M68000);
         let mut port = bus::Main::<_, X, true> {
             run,
             board: &mut machine.board,
@@ -512,7 +512,7 @@ pub(super) fn main_edge<X: Exec>(
         ipl: machine.board.state.ipl,
         ..Inputs::default()
     };
-    let stage = enter(hooks, Stage::M68000, || true);
+    let stage = hooks.scope(Stage::M68000);
     let mut port = bus::Main::<_, X, false> {
         run,
         board: &mut machine.board,

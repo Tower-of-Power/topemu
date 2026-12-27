@@ -2985,7 +2985,11 @@ fn play_blitter_preserves_a_declined_prefix_and_observes_one_end() {
                 at,
             );
         }
-        super::play::blit::launch(&mut board, &mut bus, at, ());
+        let cells = core::array::from_fn(|_| core::cell::Cell::default());
+        let hooks = Stages(&cells);
+        let visits = || cells[Stage::JagBlitter as usize].get().1;
+        super::play::blit::launch(&mut board, &mut bus, at, hooks);
+        assert_eq!(visits(), 1);
         let blitter = &mut board.blitter;
         let due = blitter.deadline().unwrap();
         assert!(due > at);
@@ -2996,11 +3000,17 @@ fn play_blitter_preserves_a_declined_prefix_and_observes_one_end() {
         let mut restored = Blitter::from_state(&blitter.state()).unwrap();
         assert!(restored.valid_at(&bus.state, at + 1, bus.period, true));
         assert!(!restored.valid_at(&bus.state, at + 1, bus.period, false));
-        restored.post(due - 1, &mut bus);
+        // Neither the inline command's busy period nor a refused prefix
+        // posts more work before its deadline.
+        for edge in at..due {
+            restored.post(edge, &mut bus, hooks);
+        }
+        assert_eq!(visits(), 1);
         assert!(restored.posted().is_none());
         let mut signals = Signals::default();
         restored.effects(due, &mut signals);
-        restored.post(due, &mut bus);
+        restored.post(due, &mut bus, hooks);
+        assert_eq!(visits(), 1 + u64::from(dest == 0xf0_0400));
         restored.observe_edge(true, false, &board.tom.raster, &mut ends);
         assert_eq!(restored.deadline(), None);
 
@@ -3338,7 +3348,7 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
         board.blitter.effects(at, &mut signals);
         bus.effect(at, &mut board, &mut exec);
         board.blitter.finish_bus(&mut bus, &mut signals);
-        board.blitter.post(at, &mut bus);
+        board.blitter.post(at, &mut bus, ());
         let hold = board.blitter.held_rank();
         if let Some(owner) = bus.winner(at, board.blitter.bushi(), [false; 2], hold) {
             bus.grant(at, owner, &board);

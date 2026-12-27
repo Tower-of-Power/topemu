@@ -864,6 +864,18 @@ fn inline_bitmap_fixture(second_hdb: u16) -> System<Jag> {
     sys
 }
 
+#[test]
+fn object_stages_count_posts_receipts_and_pixel_steps_without_waits() {
+    let mut sys = inline_bitmap_fixture(100);
+    let end = 96 * sys.jag_timebase().system_period().get();
+    let cells = core::array::from_fn(|_| core::cell::Cell::default());
+    run(&mut sys, &mut ProfiledPlay(Stages(&cells)), end);
+    assert_eq!(words(&sys, 0x800, 0, 4), [0x1122, 0x3344, 0x5566, 0x7788]);
+    // One post and receipt for each of header, attributes, data, writeback
+    // and stop, plus two ticks drawing two 16-bit pixels apiece.
+    assert_eq!(cells[Stage::JagObjects as usize].get(), (5, 12));
+}
+
 /// Isolate the Object Processor from CPU traffic. Retain the board's
 /// sample, effect, pixel, receipt and grant order for the timed reference.
 fn isolated_op_edges(sys: &mut System<Jag>, inline: bool, edges: core::ops::Range<u64>) -> u8 {
@@ -892,7 +904,7 @@ fn isolated_op_edges(sys: &mut System<Jag>, inline: bool, edges: core::ops::Rang
             &mut signals,
             &mut (),
         );
-        board.op.post(at, &mut m.bus);
+        board.op.post(at, &mut m.bus, ());
         if let Some(owner) = m.bus.winner(at, false, [false; 2], board.op.held_rank()) {
             m.bus.grant(at, owner, board);
         }

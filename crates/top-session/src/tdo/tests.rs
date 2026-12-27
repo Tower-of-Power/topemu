@@ -496,6 +496,7 @@ fn sampled_3do_field_splits_arm_scheduler_and_video_without_changing_digests() {
     static ARM: AtomicU64 = AtomicU64::new(0);
     static GAPS: AtomicU64 = AtomicU64::new(0);
     static DOTS: AtomicU64 = AtomicU64::new(0);
+    static SCANOUT: AtomicU64 = AtomicU64::new(0);
     static SCHEDULER: AtomicU64 = AtomicU64::new(0);
     let mut measured = boot(0, None, None, 1);
     let mut plain = boot(0, None, None, 2);
@@ -520,6 +521,9 @@ fn sampled_3do_field_splits_arm_scheduler_and_video_without_changing_digests() {
                 Stage::Scheduler => {
                     GAPS.fetch_add(segments, Relaxed);
                 }
+                Stage::Video => {
+                    SCANOUT.fetch_add(segments, Relaxed);
+                }
                 _ => {}
             },
         }),
@@ -534,6 +538,7 @@ fn sampled_3do_field_splits_arm_scheduler_and_video_without_changing_digests() {
     assert_eq!(SCHEDULER.load(Relaxed), 1);
     assert!(ARM.load(Relaxed) > 0);
     assert!(GAPS.load(Relaxed) > 1);
+    assert!(SCANOUT.load(Relaxed) > 1);
     assert_eq!(DOTS.load(Relaxed), 640 * 240);
 }
 

@@ -70,13 +70,12 @@ fn arm_is_idle(at: u64, bus_period: u64) -> bool {
 /// Whether nothing watches single CEL beats.
 /// Whatever starts to listen to `commit_cel_beat` or `arbitrate_cel` has to be
 /// listed here, or it hears nothing in Play.
-fn runs_alone<X: Exec, D: Tap>(run: &Execution<'_, X>) -> bool {
+fn runs_alone<X: Exec, D: Tap>() -> bool {
     #[cfg(test)]
     if crate::play_tests::steps_cel_beats() {
         return false;
     }
     !(X::OBSERVED || X::Obs::DRAW_LIST || D::ENABLED || D::FAULTS || D::RAM_WRITES)
-        && run.policy().hooks().is_noop()
 }
 
 const fn turn_period(timebase: TdoTimebase) -> u64 {
@@ -106,6 +105,7 @@ impl TdoMachine {
         debug: &mut D,
     ) -> u64 {
         let horizon = run.stop_at();
+        let hooks = run.policy().hooks();
         let mut codes = [PixelCode::rgb888(top_bus::av::SourceId::TdoClio, None); FULL_LINE];
         let mut cursor = from;
         while cursor < horizon {
@@ -126,7 +126,7 @@ impl TdoMachine {
                 #[cfg(test)]
                 let flush = crate::play_tests::counts_as_raster_access(flush);
                 if flush {
-                    self.flush_turn(at + 1, video, &mut codes);
+                    self.flush_turn(at + 1, video, &mut codes, hooks);
                 }
                 if !self.bus.board.reset_pending_arm {
                     self.run_access(run, at, debug);
@@ -143,11 +143,11 @@ impl TdoMachine {
             }
             self.serve_devices(run, end, end, video, debug, &mut codes);
             if field_edge == Some(end) {
-                self.flush_turn(end, video, &mut codes);
+                self.flush_turn(end, video, &mut codes, hooks);
             }
             cursor = end;
         }
-        self.settle_dots(horizon, video, &mut codes);
+        self.settle_dots(horizon, video, &mut codes, hooks);
         horizon
     }
 
@@ -157,13 +157,14 @@ impl TdoMachine {
         cut: u64,
         video: &mut V,
         codes: &mut [PixelCode; FULL_LINE],
+        hooks: impl Hooks,
     ) {
         #[cfg(test)]
         if crate::play_tests::leaves_dots_waiting() {
             return;
         }
         let load = self.bus.pbus.pending_load();
-        self.flush_turn(load.map_or(cut, |edge| edge.min(cut)), video, codes);
+        self.flush_turn(load.map_or(cut, |edge| edge.min(cut)), video, codes, hooks);
     }
 
     /// Start tick of the next field while the raster is on the last line.
@@ -295,7 +296,7 @@ impl TdoMachine {
                 || self.bus.pbus.next_edge() == Some(at)
                 || self.bus.madam.state().pbus_effect() == Some(at);
             if deferred && sync_raster {
-                self.flush_scanline_before(at, video, codes);
+                self.flush_scanline_before(at, video, codes, run.policy().hooks());
             }
             let grant = self.bus.madam.state().active_dma_effect();
             self.service_scheduled_edge::<X, V, D, true>(run, at, video, debug, sync_raster);
@@ -334,7 +335,7 @@ impl TdoMachine {
         if self.bus.madam.state().cel_phase() == CelPhase::Idle {
             return taken;
         }
-        if runs_alone::<X, D>(run) {
+        if runs_alone::<X, D>() {
             return self.run_cel_alone(run, cursor, end);
         }
         while let Some(at) = self.next_cel_tick::<true>(cursor).filter(|&at| at < end) {
@@ -370,6 +371,12 @@ impl TdoMachine {
         let step = crate::play_tests::log_cel_step;
         #[cfg(not(test))]
         let step = |_, _, _| {};
+        // The batch already returns its committed beat count. Profiling can
+        // keep the same MADAM loop as an ordinary turn.
+        let hooks = run.policy().hooks();
+        let _cel = super::enter(hooks, Stage::TdoCel, || {
+            self.next_cel_tick::<true>(from).is_some_and(|at| at < end)
+        });
         let done = self.bus.madam.run_cel_alone(
             window,
             &mut self.bus.dram,
@@ -377,6 +384,9 @@ impl TdoMachine {
             |at| arm_is_idle(at, bus_period),
             step,
         );
+        if done.beats != 0 {
+            hooks.work(Stage::TdoCel, done.beats);
+        }
         run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += done.beats);
         done.taken
     }
@@ -414,9 +424,10 @@ impl TdoMachine {
         limit: u64,
         video: &mut V,
         codes: &mut [PixelCode; FULL_LINE],
+        hooks: impl Hooks,
     ) {
         if self.defers_line() {
-            self.flush_scanline_before(limit, video, codes);
+            self.flush_scanline_before(limit, video, codes, hooks);
         }
     }
 }

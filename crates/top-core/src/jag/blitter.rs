@@ -10,6 +10,7 @@ use super::{
     device::{Device, Signals},
     machine::BLITTER,
 };
+use crate::profile::{Hooks, Stage};
 
 #[cfg(feature = "jag-play-stats")]
 use super::play::stats::BlitterStats;
@@ -49,8 +50,7 @@ impl Device for Blitter {
     }
 
     fn effects(&mut self, at: u64, signals: &mut Signals) {
-        // A transfer fence is consumed when posting the pending slot.
-        if self.next_local == Some(at) && !matches!(self.engine.action(), Action::Transfer(_)) {
+        if self.local_tick_due(at) {
             self.next_local = None;
             if self.engine.active() {
                 #[cfg(feature = "jag-play-stats")]
@@ -64,18 +64,20 @@ impl Device for Blitter {
         }
     }
 
-    fn post(&mut self, at: u64, bus: &mut Arbiter) {
-        if self.posted_at.is_some() {
+    // Keep request construction out of the per-clock loop even when the
+    // plain Play specialization erases the timing hooks.
+    #[inline(never)]
+    fn post(&mut self, at: u64, bus: &mut Arbiter, hooks: impl Hooks) {
+        if self.posted_at.is_some() || self.next_local.is_some_and(|due| at < due) {
             return;
         }
         if let Some(req) = self.request(at) {
-            if self.next_local.is_some_and(|due| at < due) {
-                return;
-            }
+            let _blitter = hooks.scope(Stage::JagBlitter);
             self.next_local = None;
             bus.post(req);
             self.posted_at = Some(at);
         } else if self.next_local.is_none() && self.engine.action() == Action::Tick {
+            let _blitter = hooks.scope(Stage::JagBlitter);
             self.next_local = Some(deadline(at, 1, bus.period));
         }
     }
@@ -83,6 +85,11 @@ impl Device for Blitter {
 
 impl Blitter {
     pub const MASTER: u8 = BLITTER;
+
+    /// A transfer fence is consumed by posting the pending slot, not a local tick.
+    pub fn local_tick_due(&self, at: u64) -> bool {
+        self.next_local == Some(at) && !matches!(self.engine.action(), Action::Transfer(_))
+    }
 
     pub fn access(&mut self, beat: Beat, write: bool) -> Option<u64> {
         let offset = beat.addr - 0xf0_2200;

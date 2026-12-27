@@ -240,6 +240,66 @@ fn digital_output_enable_gates_dac_samples() {
     assert!(sys.tdo_clio().audout_enabled());
 }
 
+#[test]
+fn sleeping_dspp_attributes_audio_dma_and_dac_without_awake_clocks() {
+    use core::cell::Cell;
+    use top_core::{
+        ProfiledPlay,
+        profile::{Hooks, Stage},
+    };
+
+    #[derive(Clone, Copy)]
+    struct Audio<'a>(&'a Cell<u64>);
+
+    impl Hooks for Audio<'_> {
+        type Guard = ();
+        fn scope(self, stage: Stage) {
+            if stage == Stage::TdoDspp {
+                self.0.set(self.0.get() + 1);
+            }
+        }
+        fn work(self, stage: Stage, count: u64) {
+            if stage == Stage::TdoDspp {
+                assert_eq!(count, 0);
+            }
+        }
+    }
+
+    let mut sys = boot_synthetic(TdoProfile::Fz1Usa, IDLE_ROM);
+    load_dspp_program(&mut sys, DSPP_CONST_DAC);
+    tamper(&mut sys, |m| {
+        let _ = m.bus.clio.write_word(0x0024, 0xC005_0F0F);
+        m.bus.dspp.set_audlock(true);
+        m.bus.dspp.set_running(true);
+        m.bus.sync_dspp_to_clio();
+    });
+    let clock = u64::from(sys.tdo_timebase().dspp());
+    let dac = u64::from(sys.tdo_timebase().cdda_pair());
+    run_to(&mut sys, 8 * clock);
+    assert!(sys.tdo_dspp().peek_pipeline().sleeping());
+    write_dram_word(&mut sys, 0x0400, 0x4321_8765);
+    tamper(&mut sys, |m| {
+        m.bus.madam.write_word(0x0400, 0x0400);
+        m.bus.madam.write_word(0x0404, 0);
+        assert!(m.bus.madam.grant_audio_dma(0, 1, dac - 1));
+    });
+
+    // The first cut includes just the DMA beat. The next includes the DAC
+    // edge that wakes the DSPP, before its next instruction.
+    let mut slot = sys.slot();
+    for edge in [dac, dac + 1] {
+        let visits = Cell::new(0);
+        let target = Time::tdo(edge);
+        assert_eq!(
+            sys.run_until(&mut ProfiledPlay(Audio(&visits)), target, &mut slot),
+            RunOutcome::Reached(target)
+        );
+        assert_eq!(visits.get(), 1, "cut {edge}");
+    }
+    assert_eq!(sys.tdo_dspp().peek_ei_head(0), Some(0x4321));
+    assert!(!sys.tdo_dspp().peek_pipeline().sleeping());
+}
+
 /// The boot word of the retail ROMs runs 44,100 DSPP frames per second.
 #[test]
 fn the_retail_boot_word_runs_the_dspp_at_44100_frames_per_second() {
