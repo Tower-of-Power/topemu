@@ -1,46 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CP15, the system control coprocessor of the ARM920T (crate header, "Register map").
+//! CP15, the system control coprocessor of the ARM920T (parent module, "Register map").
 
 use top_state::Pod;
 
-/// A decoded MRC or MCR instruction (crate header, quirk 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct CoprocAccess {
-    /// `true` for MRC (coprocessor to ARM register), `false` for MCR.
-    pub read: bool,
-    /// Coprocessor number, bits 11:8.
-    pub coprocessor: u32,
-    /// Operation 1, bits 23:21.
-    pub opcode1: u32,
-    /// Coprocessor register `CRn`, bits 19:16.
-    pub crn: u32,
-    /// ARM register Rd, bits 15:12.
-    pub rd: u32,
-    /// Operation 2, bits 7:5.
-    pub opcode2: u32,
-    /// Coprocessor register `CRm`, bits 3:0.
-    pub crm: u32,
-}
-
-impl CoprocAccess {
-    /// Decode an ARM opcode; `None` when it is not a coprocessor register transfer (bits
-    /// 27:24 equal to 1110 with bit 4 set). The condition field is not examined.
-    #[must_use]
-    pub const fn decode(opcode: u32) -> Option<Self> {
-        if (opcode >> 24) & 0xF != 0b1110 || opcode & (1 << 4) == 0 {
-            return None;
-        }
-        Some(Self {
-            read: opcode & (1 << 20) != 0,
-            coprocessor: (opcode >> 8) & 0xF,
-            opcode1: (opcode >> 21) & 0x7,
-            crn: (opcode >> 16) & 0xF,
-            rd: (opcode >> 12) & 0xF,
-            opcode2: (opcode >> 5) & 0x7,
-            crm: opcode & 0xF,
-        })
-    }
-}
+use crate::CoprocessorCall;
 
 /// The number of the system control coprocessor.
 pub const SYSTEM_CONTROL: u32 = 15;
@@ -113,9 +76,6 @@ pub enum Effect {
     CacheOperation { crm: u32, opcode2: u32, value: u32 },
     /// A write to c8, carried raw (plan ticket A-10).
     TlbOperation { crm: u32, opcode2: u32, value: u32 },
-    /// The access names a register this file does not model; the core decides what an
-    /// unmodelled register does (U-5310).
-    Unmodelled,
 }
 
 impl Registers {
@@ -136,10 +96,29 @@ impl Registers {
         }
     }
 
-    /// Read a register; `None` for a register that is write-only or not modelled.
+    /// Handle a call from [`Bus::coprocessor`](crate::Bus::coprocessor). The machine
+    /// applies the effect and returns the two words to the core. `None` refuses
+    /// the operation without changing any register.
     #[must_use]
-    pub const fn read(&self, access: CoprocAccess) -> Option<u32> {
-        match (access.crn, access.opcode2) {
+    pub fn access(&mut self, call: CoprocessorCall) -> Option<([u32; 2], Effect)> {
+        if !call.privileged
+            || call.number() != SYSTEM_CONTROL
+            || call.opcode >> 28 == 15
+            || call.opcode & 0x0F00_0010 != 0x0E00_0010
+            || call.operation1() != 0
+            || (call.crm() != 0 && !matches!(call.crn(), 7 | 8))
+        {
+            return None;
+        }
+        if call.is_read() {
+            Some(([self.read(call)?, 0], Effect::None))
+        } else {
+            Some(([0; 2], self.write(call)?))
+        }
+    }
+
+    fn read(&self, call: CoprocessorCall) -> Option<u32> {
+        match (call.crn(), call.operation2()) {
             (0, 0) => Some(RECALLED_ID_CODE),
             (0, 1) => Some(RECALLED_CACHE_TYPE),
             (1, 0) => Some(self.control | control::RECALLED_READ_AS_ONE),
@@ -157,10 +136,10 @@ impl Registers {
         }
     }
 
-    /// Write a register and report what else the write asks for. Values are stored whole:
-    /// the masks of reserved bits are not specified here (U-5310).
-    pub fn write(&mut self, access: CoprocAccess, value: u32) -> Effect {
-        match (access.crn, access.opcode2) {
+    // Store whole values until the reserved-bit masks are known (U-5310).
+    fn write(&mut self, call: CoprocessorCall) -> Option<Effect> {
+        let value = call.sent[0];
+        match (call.crn(), call.operation2()) {
             (1, 0) => self.control = value,
             (2, 0) => self.translation_base = value,
             (3, 0) => self.domain_access = value,
@@ -172,27 +151,27 @@ impl Registers {
             (10, 0) => self.tlb_lockdown[0] = value,
             (10, 1) => self.tlb_lockdown[1] = value,
             (13, 0) => self.process_id = value,
-            (7, _) => {
-                return Effect::CacheOperation {
-                    crm: access.crm,
-                    opcode2: access.opcode2,
+            (7, opcode2) => {
+                return Some(Effect::CacheOperation {
+                    crm: call.crm(),
+                    opcode2,
                     value,
-                };
+                });
             }
-            (8, _) => {
-                return Effect::TlbOperation {
-                    crm: access.crm,
-                    opcode2: access.opcode2,
+            (8, opcode2) => {
+                return Some(Effect::TlbOperation {
+                    crm: call.crm(),
+                    opcode2,
                     value,
-                };
+                });
             }
-            _ => return Effect::Unmodelled,
+            _ => return None,
         }
-        Effect::None
+        Some(Effect::None)
     }
 
     /// Apply the process identifier to a virtual address: an address in the lowest 32 MiB is
-    /// moved up by the identifier (bits 31:25 of c13) times 32 MiB (crate header, ref. 1,
+    /// moved up by the identifier (bits 31:25 of c13) times 32 MiB (parent module, ref. 1,
     /// recalled).
     #[must_use]
     pub const fn remap(&self, address: u32) -> u32 {

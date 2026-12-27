@@ -14,6 +14,7 @@
 //! without changing this trait).
 
 use crate::coprocessor::CoprocessorCall;
+use crate::trap::{Trap, TrapAnswer};
 
 /// Instruction classes for machines that charge instructions instead of bus cycles.
 /// A transfer keeps its class even when it loads PC. A vector entry costs a taken branch.
@@ -94,6 +95,13 @@ pub trait Bus {
         None
     }
 
+    /// The ARM920T is about to take a synchronous exception. A machine returning
+    /// [`TrapAnswer::Leave`] records the trap here for its run loop to handle after
+    /// [`step`](crate::ArmCore::step). IRQ and FIQ bypass this port.
+    fn trap(&mut self, _trap: &Trap) -> TrapAnswer {
+        TrapAnswer::Vector
+    }
+
     /// Perform one cycle and report whether the bus aborted the access
     /// (e.g. `CycleStatus::BusError` for Prefetch Abort or Data Abort).
     /// Default implementations forward to [`Self::cycle`] with no fault.
@@ -113,6 +121,10 @@ impl<B: Bus + ?Sized> Bus for &mut B {
 
     fn coprocessor(&mut self, call: CoprocessorCall) -> Option<[u32; 2]> {
         (**self).coprocessor(call)
+    }
+
+    fn trap(&mut self, trap: &Trap) -> TrapAnswer {
+        (**self).trap(trap)
     }
 
     fn cycle_checked(&mut self, cycle: Cycle, value: u32) -> (u32, bool) {
