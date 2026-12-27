@@ -15,6 +15,7 @@
 //! - [`simd`]: the parallel add and subtract family and the GE flags.
 //! - [`bits`]: byte reversal, extension, packing, selection, absolute differences.
 //! - [`mul`]: the 16 × 16, 32 × 16 and dual 16-bit multiplies.
+//! - [`cp15`]: the ARM1136 user register file a machine can put behind its bus.
 //!
 //! - `exec`: the added instructions on the core. `LDC2`/`STC2` stay undefined (ADR-0072 §3 C3).
 //! - `exclusive`: the local word monitor. `state` holds the standalone `ARV6` v1 chunk.
@@ -72,6 +73,7 @@
 )]
 
 pub mod bits;
+pub mod cp15;
 pub mod decode;
 pub mod disasm;
 mod exclusive;
