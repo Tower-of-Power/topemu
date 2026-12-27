@@ -11,13 +11,16 @@
 //!
 //! A 27 MHz reference supplies the video PLL. A separate slow reference
 //! feeds the watchdog and optionally the timers. The board connects
-//! [`Score7`] to [`Spg290`], borrowed memory sockets and one competing
-//! DMA request. Outputs include TV samples, canonical 48 kHz stereo audio
-//! pairs, bus transactions and CPU boundaries. See [`top_spg290::video`]
-//! for the encoder registers and [`top_spg290::audio`] for the SPU.
-//! [`HyperScan::advance`] stops at each edge, audio boundary, or earlier
-//! cut (\[2], \[4]). Capture the board and RAM at the same tick, and keep
-//! the same read-only sockets.
+//! [`Score7`] to [`Spg290`], borrowed memory sockets, one optical [`CdDrive`]
+//! backed by `top-disc` [`DiscSet`], and one competing DMA request. Outputs
+//! include TV samples, canonical 48 kHz stereo audio pairs (mixing SPU and
+//! 44.1 kHz CD-DA), bus transactions and CPU boundaries. See
+//! [`top_spg290::video`] for the encoder registers, [`top_spg290::audio`] for
+//! the SPU, and [`top_spg290::cd`] for the CD servo and CD DMA.
+//! [`HyperScan::advance`] and [`HyperScan::advance_with_disc`] stop at each
+//! edge, audio boundary, optical drive boundary, or earlier cut (\[2], \[4]).
+//! Capture the board and RAM at the same tick, and keep the same read-only
+//! sockets and [`DiscSet`].
 //!
 //! # Register / port map
 //!
@@ -28,6 +31,7 @@
 //! 00000000..00FFFFFF RW two x16 SDRAM devices, four byte enables
 //! 08010000/08030000  RW PPU layers, local RAM and TV timing
 //! 08050000           RW SPU voices, 16-deep FIFO and audio DMA
+//! 08060000           RW CD servo 8051 bridge, CDDSP and ring-buffer CD DMA
 //! 08070000/08090000  RW MIU and buffer control
 //! 080A0000           RW peripheral interrupt controller
 //! 08160000..08165FFF RW timers 0..5      08170000 RW watchdog
@@ -46,10 +50,10 @@
 //! 2. A grant holds ownership through all extra wait edges. Complete
 //!    one word on the following eligible AHB edge, merging only selected
 //!    lanes. Reject holes, undersized sockets and ROM writes before any
-//!    effect. TV wins a fresh tie (official \[2] p. 58). When picture or
-//!    audio transfers are active, rotate DMA, PPU, SPU and CPU in that
-//!    provisional order. Retain the initial DMA preference for an isolated
-//!    DMA/CPU tie \[4].
+//!    effect. TV wins a fresh tie (official \[2] p. 58). When picture,
+//!    audio or CD transfers are active, rotate DMA, PPU, SPU, CD and CPU in
+//!    that provisional order. Retain the initial DMA preference for an
+//!    isolated DMA/CPU tie \[4].
 //! 3. Admit pin changes before a tick. Advance clocks and device levels,
 //!    complete granted transfers and sample IRQ at an instruction boundary.
 //!    A CPU reset cancels CPU ownership. System reset also clears pending
@@ -63,10 +67,17 @@
 //!    See [`top_spg290::video::layers`] for the pixel and latch rules.
 //! 6. SPU voice and audio DMA reads use the same SDRAM grants via
 //!    [`top_spg290::audio::SpuRequest`]. An exact integer box resampler
-//!    integrates the stereo SPU output held at the start of each grid tick
-//!    over half-open intervals of [`AUDIO_PERIOD`] ticks (48 kHz canonical
+//!    integrates the stereo SPU + CD-DA output held at the start of each grid
+//!    tick over half-open intervals of [`AUDIO_PERIOD`] ticks (48 kHz canonical
 //!    stereo pairs, closing before any tied edge change) so arbitrary
 //!    simulation cuts and checkpoints produce identical samples.
+//! 7. CD DMA writes use the same parent-arbitrated SDRAM grants via
+//!    [`top_spg290::cd::CdRequest`] (zero chip-to-chip edges). CPU/bus reads
+//!    from `0x0806_0078` (`P_CD_IRQSTS`) use [`Spg290::read_bus`] to apply
+//!    hardware read-to-clear atomically on retirement. Mechanical lid actions
+//!    and sector reads compose `top-disc` [`DiscSet`] and [`Lid`]; host
+//!    [`MediaFault`] failures propagate directly from
+//!    [`HyperScan::advance_with_disc`] and [`HyperScan::tick_with_disc`].
 //!
 //! # Known unknowns
 //!
@@ -74,8 +85,9 @@
 //! CPU latency, Q2 fitted mirrors, SDRAM refresh, arbitration and local
 //! memory, Q3 clock straps and same-edge ordering, Q4 chip selects and
 //! aliases. Do not wrap small sockets or infer an internal boot path.
-//! Q6 covers TV fetch deadlines, pointer sampling and contention with
-//! the picture producer. Q7 covers SPU DAC clock basis, analogue output
+//! Q5 covers optical spin-up, seek duration, extra 16-byte DMA tail contents,
+//! IRQ register offsets and CD-DA analogue mixing. Q6 covers TV fetch deadlines,
+//! pointer sampling and contention with the picture producer. Q7 covers SPU DAC clock basis, analogue output
 //! filtering (the 48 kHz integer box filter here is a deterministic digital
 //! projection rather than a measured analogue stage), and SPU/CPU bus
 //! pacing. The DMA port accepts individual physical beats.
@@ -95,8 +107,19 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
+pub mod cd;
+
+pub use cd::{
+    CD_SECTOR_1X_TICKS, CDDA_SAMPLE_TICKS, CdDrive, DrivePhase, SEEK_BASE_TICKS, SEEK_MAX_TICKS,
+    SPIN_UP_TICKS,
+};
+pub use top_disc::{DiscSet, Lid, LidAction, LidError, MediaFault};
+
 use top_score7::{Boundary, Bus, Kind, Reply, Request, Score7};
 use top_spg290::audio::SpuRequest;
+use top_spg290::cd::CdRequest;
 use top_spg290::video::{PPU, PpuRequest, VideoEvent};
 use top_spg290::{Edges, Reset, Spg290, TICKS_PER_SECOND};
 
@@ -149,7 +172,7 @@ impl Memory<'_> {
                         Reply::Error
                     }
                 } else {
-                    soc.read(address).map_or(Reply::Error, Reply::Ready)
+                    soc.read_bus(address).map_or(Reply::Error, Reply::Ready)
                 }
             }
             0x0b00_0000..=0x0b00_7fff if !write => read(self.internal, (address & 0x7fff) as usize),
@@ -167,6 +190,7 @@ pub enum Master {
     Dma,
     Ppu,
     Spu,
+    Cd,
     Tv,
 }
 
@@ -231,6 +255,7 @@ struct Grant {
     waits: u8,
     picture: Option<PpuRequest>,
     audio: Option<SpuRequest>,
+    cd: Option<CdRequest>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -245,6 +270,7 @@ impl Arbiter {
     fn arbitrate(&mut self, soc: &Spg290, cpu: Option<Request>) {
         let picture = soc.ppu_request();
         let audio = soc.spu_request();
+        let cd = soc.cd_request();
         let read_or_write = |address, data: Option<u32>| Request {
             address,
             kind: if data.is_some() {
@@ -262,22 +288,33 @@ impl Arbiter {
                 self.queued.map(|req| (Master::Dma, req)),
                 picture.map(|req| (Master::Ppu, read_or_write(req.address, req.data))),
                 audio.map(|req| (Master::Spu, read_or_write(req.address, None))),
+                cd.map(|req| {
+                    (
+                        Master::Cd,
+                        Request {
+                            address: req.address,
+                            kind: Kind::Store,
+                            mask: req.mask,
+                            data: req.data,
+                        },
+                    )
+                }),
                 cpu.map(|req| (Master::Cpu, req)),
             ];
-            let first = if picture.is_some() || audio.is_some() {
+            let first = if picture.is_some() || audio.is_some() || cd.is_some() {
                 self.next
             } else {
                 0
             };
             let Some((index, grant)) =
-                (first..first + 4).find_map(|i| candidates[i % 4].map(|grant| (i, grant)))
+                (first..first + 5).find_map(|i| candidates[i % 5].map(|grant| (i, grant)))
             else {
                 return;
             };
             if grant.0 == Master::Dma {
                 self.queued = None;
             }
-            self.next = (index + 1) % 4;
+            self.next = (index + 1) % 5;
             grant
         };
         self.held = Some(Grant {
@@ -286,6 +323,7 @@ impl Arbiter {
             waits: self.extra_waits,
             picture: if master == Master::Ppu { picture } else { None },
             audio: if master == Master::Spu { audio } else { None },
+            cd: if master == Master::Cd { cd } else { None },
         });
     }
 
@@ -305,6 +343,13 @@ impl Arbiter {
             }
             soc.spu_request()?;
         }
+        if let Some(cd) = grant.cd {
+            if !soc.cd_owns(cd) {
+                self.held = None;
+                return None;
+            }
+            soc.cd_request()?;
+        }
         if grant.request.physical() < 0x0100_0000 && !soc.memory_enabled() {
             return None;
         }
@@ -317,9 +362,11 @@ impl Arbiter {
             request,
             picture,
             audio,
+            cd,
             ..
         } = self.held.take()?;
-        let reply = if matches!(master, Master::Ppu | Master::Spu) && request.address >= 0x0100_0000
+        let reply = if matches!(master, Master::Ppu | Master::Spu | Master::Cd)
+            && request.address >= 0x0100_0000
         {
             Reply::Error
         } else {
@@ -333,6 +380,8 @@ impl Arbiter {
             soc.ppu_reply(picture, word);
         } else if let Some(audio) = audio {
             soc.spu_reply(audio, word);
+        } else if let Some(cd) = cd {
+            soc.cd_reply(cd, word.is_some());
         } else if master == Master::Tv {
             soc.tv_reply(request.address, word);
         }
@@ -363,11 +412,19 @@ impl Bus for Port {
     }
 }
 
+const fn mix_stereo(spu: [i16; 2], cdda: [i16; 2]) -> [i16; 2] {
+    [
+        spu[0].saturating_add(cdda[0]),
+        spu[1].saturating_add(cdda[1]),
+    ]
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HyperScan {
     cpu: Score7,
     pub soc: Spg290,
     arbiter: Arbiter,
+    cd: CdDrive,
     now: u64,
     audio: StereoResampler,
 }
@@ -376,6 +433,29 @@ impl HyperScan {
     #[must_use]
     pub fn cpu(&self) -> &Score7 {
         &self.cpu
+    }
+
+    #[must_use]
+    pub const fn lid(&self) -> Lid {
+        self.cd.lid()
+    }
+
+    #[must_use]
+    pub const fn cd_drive(&self) -> &CdDrive {
+        &self.cd
+    }
+
+    /// Apply a user lid action (`Open`, `Insert`, `Remove`, `Close`) against
+    /// the host [`DiscSet`].
+    ///
+    /// # Errors
+    /// Propagates [`LidError`] if changing discs while closed or addressing an
+    /// absent disc index.
+    pub fn move_lid(&mut self, discs: &DiscSet, action: LidAction) -> Result<(), LidError> {
+        self.cd.move_lid(&mut self.soc, discs, action)?;
+        self.audio
+            .hold(mix_stereo(self.soc.audio_output(), self.cd.audio_output()));
+        Ok(())
     }
 
     /// Elapsed grid ticks since construction.
@@ -406,10 +486,33 @@ impl HyperScan {
     /// Discard the result only when no trace, audio sample, or DMA response is required.
     #[must_use]
     pub fn tick(&mut self, memory: &mut Memory<'_>) -> Event {
-        self.audio.hold(self.soc.audio_output());
+        self.tick_inner(memory, None).unwrap_or_default()
+    }
+
+    /// Advance one grid tick with an attached host [`DiscSet`].
+    ///
+    /// # Errors
+    /// Propagates host [`MediaFault`] when the frame source fails to supply a
+    /// sector.
+    pub fn tick_with_disc(
+        &mut self,
+        memory: &mut Memory<'_>,
+        discs: &DiscSet,
+    ) -> Result<Event, MediaFault> {
+        self.tick_inner(memory, Some(discs))
+    }
+
+    fn tick_inner(
+        &mut self,
+        memory: &mut Memory<'_>,
+        discs: Option<&DiscSet>,
+    ) -> Result<Event, MediaFault> {
+        self.cd.drain_commands(&mut self.soc, discs);
+        self.audio
+            .hold(mix_stereo(self.soc.audio_output(), self.cd.audio_output()));
         let edges = self.soc.tick();
         self.now += 1;
-        self.finish(memory, edges)
+        self.finish(memory, discs, 1, edges)
     }
 
     /// Run to the next clock edge, canonical 48 kHz audio boundary, or caller
@@ -417,18 +520,53 @@ impl HyperScan {
     /// retain the remaining budget.
     #[must_use]
     pub fn advance(&mut self, memory: &mut Memory<'_>, limit: u64) -> (u64, Event) {
-        if limit == 0 {
-            return (0, Event::default());
-        }
-        self.audio.hold(self.soc.audio_output());
-        let deadline = self.audio.deadline();
-        let budget = limit.min(deadline.saturating_sub(self.now));
-        let (elapsed, edges) = self.soc.advance(budget);
-        self.now += elapsed;
-        (elapsed, self.finish(memory, edges))
+        self.advance_inner(memory, None, limit).unwrap_or_default()
     }
 
-    fn finish(&mut self, memory: &mut Memory<'_>, edges: Edges) -> Event {
+    /// Run to the next clock edge, canonical 48 kHz audio boundary, optical
+    /// drive event, or caller cut, whichever comes first.
+    ///
+    /// # Errors
+    /// Propagates host [`MediaFault`] when the frame source fails to supply a
+    /// sector.
+    pub fn advance_with_disc(
+        &mut self,
+        memory: &mut Memory<'_>,
+        discs: &DiscSet,
+        limit: u64,
+    ) -> Result<(u64, Event), MediaFault> {
+        self.advance_inner(memory, Some(discs), limit)
+    }
+
+    fn advance_inner(
+        &mut self,
+        memory: &mut Memory<'_>,
+        discs: Option<&DiscSet>,
+        limit: u64,
+    ) -> Result<(u64, Event), MediaFault> {
+        if limit == 0 {
+            return Ok((0, Event::default()));
+        }
+        self.cd.drain_commands(&mut self.soc, discs);
+        self.audio
+            .hold(mix_stereo(self.soc.audio_output(), self.cd.audio_output()));
+        let deadline = self.audio.deadline();
+        let budget = limit
+            .min(deadline.saturating_sub(self.now))
+            .min(self.cd.next_deadline());
+        let (elapsed, edges) = self.soc.advance(budget);
+        self.now += elapsed;
+        let event = self.finish(memory, discs, elapsed, edges)?;
+        Ok((elapsed, event))
+    }
+
+    fn finish(
+        &mut self,
+        memory: &mut Memory<'_>,
+        discs: Option<&DiscSet>,
+        elapsed: u64,
+        edges: Edges,
+    ) -> Result<Event, MediaFault> {
         let deadline = self.audio.deadline();
         self.audio.advance(self.now);
         let audio = if self.now == deadline {
@@ -437,9 +575,15 @@ impl HyperScan {
             None
         };
         let mut event = self.service(memory, edges);
+        if edges.reset == Reset::System {
+            self.cd.on_system_reset(&mut self.soc);
+        } else {
+            self.cd.step(&mut self.soc, discs, elapsed)?;
+        }
         event.audio = audio;
-        self.audio.hold(self.soc.audio_output());
-        event
+        self.audio
+            .hold(mix_stereo(self.soc.audio_output(), self.cd.audio_output()));
+        Ok(event)
     }
 
     fn service(&mut self, memory: &mut Memory<'_>, edges: Edges) -> Event {

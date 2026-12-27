@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Mattel HyperScan K4386 board and memory bus"
 
 [dependencies]
+top-disc = { path = "../top-disc" }
 top-score7 = { path = "../top-score7" }
 top-spg290 = { path = "../top-spg290" }
 
@@ -17,4 +18,4 @@ workspace = true
 [package.metadata.top-arch]
 layer = "family"
 foundation = []
-deps = ["top-score7", "top-spg290"]
+deps = ["top-disc", "top-score7", "top-spg290"]

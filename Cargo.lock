@@ -4059,6 +4059,7 @@ dependencies = [
 name = "top-hyperscan"
 version = "0.1.0"
 dependencies = [
+ "top-disc",
  "top-score7",
  "top-spg290",
 ]

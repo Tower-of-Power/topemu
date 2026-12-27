@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sunplus SPG290A clocks, video, audio, timers, watchdog, GPIO and interrupt controller.
+//! Sunplus SPG290A clocks, video, audio, CD servo/DMA, timers, watchdog, GPIO and interrupt controller.
 //!
 //! # Used in
 //!
@@ -21,7 +21,8 @@
 //! ```text
 //! 08010000/08030000 PPU and TV timing, see video module
 //! 08050000          SPU voices, FIFO and audio DMA, see audio module
-//! 08070000/08090000 MIU and buffer control, see video and audio modules
+//! 08060000          CD servo 8051 bridge, CDDSP and CD DMA, see cd module
+//! 08070000/08090000 MIU and buffer control, see video, audio and cd modules
 //! 080A0000  00/04 R pending 31:0/39:32   08 RW four group ranks
 //!           10..1C RW eight 3-bit ranks per group
 //! 0816x000  x=0..5  00 RW enable 31 IRQ enable 27 flag 26 (W1C)
@@ -31,7 +32,7 @@
 //! 08200000  14..20 RW TFT data/OE/pulls   24/28 RW CSI data:OE/pulls
 //!           64/68 R TFT/CSI input          84 RW CSI edges and enables
 //! 08210000  00/04 CPU gate/reset and clock   08/0C AHB gate and divider
-//!           10 MIU gate   20/30/3C PPU/TV/SPU gates (see video and audio modules)
+//!           10 MIU gate   20/30/3C/44 PPU/TV/SPU/CD gates (see video, audio and cd modules)
 //!           6C..80 timer gates   84 watchdog gate
 //!           B4/B8 video PLL enable/select   BC audio PLL enable/select
 //!           E4 source bits 13:8 and divider 7:0   E8 watchdog cause
@@ -78,13 +79,17 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
 pub mod audio;
+pub mod cd;
 #[cfg(test)]
 mod tests;
 mod timer;
 pub mod video;
 
 use audio::{Audio, SPU};
+use cd::{CD, Cd};
 use timer::{Timer, Watchdog};
 use video::{BUFCTL, MIU, PPU, TV, Video, VideoEvent};
 
@@ -155,6 +160,7 @@ pub struct Spg290 {
     interrupts: Interrupts,
     video: Video,
     audio: Audio,
+    cd: Cd,
 }
 
 impl Default for Spg290 {
@@ -166,6 +172,7 @@ impl Default for Spg290 {
         clocks[0x20 / 4] = 3;
         clocks[0x30 / 4] = 3;
         clocks[0x3c / 4] = 3;
+        clocks[0x44 / 4] = 3;
         clocks[0x6c / 4..=0x84 / 4].fill(3);
         clocks[0xb4 / 4] = 1;
         clocks[0xb8 / 4] = 7;
@@ -185,6 +192,7 @@ impl Default for Spg290 {
             interrupts: Interrupts::default(),
             video: Video::default(),
             audio: Audio::default(),
+            cd: Cd::default(),
         }
     }
 }
@@ -212,6 +220,7 @@ impl Spg290 {
         self.interrupts.external
             | self.video.pending()
             | self.audio.pending()
+            | (u64::from(self.cd.irq_asserted()) << 3)
             | (u64::from(timers) << 7)
             | (u64::from(gpio) << 35)
     }
@@ -311,6 +320,9 @@ impl Spg290 {
             if self.clocks[0x3c / 4] == 3 {
                 self.audio.clock_27m();
             }
+            if self.clocks[0x44 / 4] == 3 {
+                self.cd.clock_27m();
+            }
             self.video_clock()
         } else {
             None
@@ -322,12 +334,14 @@ impl Spg290 {
                 let external = self.interrupts.external;
                 let inputs = (self.pins.tft_input, self.pins.input);
                 let capture = self.timers.map(|timer| timer.input());
+                let drive = self.cd.drive_status();
                 *self = Self::default();
                 self.interrupts.external = external;
                 (self.pins.tft_input, self.pins.input) = inputs;
                 for (timer, level) in self.timers.iter_mut().zip(capture) {
                     timer.capture(level, false);
                 }
+                self.cd.restore_drive_status(drive);
                 self.clocks[0xe8 / 4] = status;
             }
             return Edges {
@@ -395,7 +409,9 @@ impl Spg290 {
         let offset = address & 0xffff;
         Some(match (address & !0xffff, offset) {
             (MIU, 0x54) => self.audio.miu_base(),
+            (MIU, 0x58) => self.cd.miu_base(),
             (SPU, _) => return self.audio.read(offset),
+            (CD, _) => return self.cd.read(offset),
             (page @ (PPU | TV | MIU | BUFCTL), _) => return self.video.read(page, offset),
             (IRQ, 0) => {
                 let [lo, mid, hi, top, ..] = self.pending().to_le_bytes();
@@ -414,11 +430,25 @@ impl Spg290 {
             (GPIO, 0x64) => self.pins.tft_input,
             (GPIO, 0x68) => self.pins.input,
             (GPIO, 0x84) => self.pins.edges,
-            (CLOCK, 0..=16 | 0x20 | 0x30 | 0x3c | 0x6c..=0x84 | 0xb4..=0xbc | 0xe4 | 0xe8) => {
-                self.clocks[offset as usize / 4]
-            }
+            (
+                CLOCK,
+                0..=16 | 0x20 | 0x30 | 0x3c | 0x44 | 0x6c..=0x84 | 0xb4..=0xbc | 0xe4 | 0xe8,
+            ) => self.clocks[offset as usize / 4],
             _ => return None,
         })
+    }
+
+    /// Bus-visible aligned register read that applies hardware read-to-clear
+    /// side effects (such as `P_CD_IRQSTS`). Use [`Self::read`] for passive
+    /// inspection.
+    pub fn read_bus(&mut self, address: u32) -> Option<u32> {
+        if address & 3 != 0 {
+            return None;
+        }
+        if address & !0xffff == CD {
+            return self.cd.read_bus(address & 0xffff);
+        }
+        self.read(address)
     }
 
     /// Lane-masked write. Return false for a rejected address or read-only word.
@@ -434,7 +464,10 @@ impl Spg290 {
             (TV, _) if self.clocks[0x30 / 4] & 2 == 0 => return false,
             (SPU, _) if self.clocks[0x3c / 4] & 2 == 0 => return false,
             (SPU, _) => return self.audio.write(offset, value, driven),
+            (CD, _) if self.clocks[0x44 / 4] & 2 == 0 => return false,
+            (CD, _) => return self.cd.write(offset, value, driven, mask),
             (MIU, 0x54) => self.audio.set_miu_base(value),
+            (MIU, 0x58) => self.cd.set_miu_base(value),
             (BUFCTL, 0x2c | 0x30 | 0x34) if mask == 0 => return true,
             (page @ (PPU | TV | MIU | BUFCTL), _) => {
                 return self.video.write(page, offset, value, driven);
@@ -491,6 +524,12 @@ impl Spg290 {
             0x3c => {
                 if value & 2 == 0 {
                     self.audio.reset();
+                }
+                value & 3
+            }
+            0x44 => {
+                if value & 2 == 0 {
+                    self.cd.reset();
                 }
                 value & 3
             }
