@@ -88,7 +88,8 @@ const fn cap(code: u8, mark: &'static str) -> Cap {
     }
 }
 
-// Cursor keys use the numeric keypad. The ordinary arrows stay on disc 1.
+// Keypad 7 and 9 flank cursor up (8), as on the panel. The ordinary
+// arrows stay on disc 1 and keypad minus and plus keep their volume shortcuts.
 // PALLET is the legend printed on the console.
 pub static PANEL: DeviceKeys = DeviceKeys {
     key: "pyuta-panel",
@@ -106,8 +107,8 @@ pub static PANEL: DeviceKeys = DeviceKeys {
         key(3, "monitor", "MONITOR", 0x62),
         key(4, "digit-1", "1", 0x1e),
         key(5, "digit-2", "2", 0x1f),
-        key(6, "color-left", "COLOR SELECT left", 0x56),
-        key(7, "color-right", "COLOR SELECT right", 0x57),
+        key(6, "color-left", "COLOR SELECT left", 0x5f),
+        key(7, "color-right", "COLOR SELECT right", 0x61),
         key(8, "cursor-left", "Cursor left", 0x5c),
         key(9, "cursor-up", "Cursor up", 0x60),
         key(10, "cursor-down", "Cursor down", 0x5a),

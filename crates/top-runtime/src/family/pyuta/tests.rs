@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::path::Path;
 
-use top_content::{FamilyChoice, Profile, identify_family};
+use top_content::{FamilyChoice, FamilyError, Foreign, Profile, identify_family};
 use top_core::pyuta::{FIRMWARE_LEN, FIRMWARE_SHA1};
 
 use super::*;
@@ -38,7 +38,17 @@ fn refusal(content: &Content, config: &Config, dir: &Path) -> StartError {
 
 #[test]
 fn pyuta_registration_resolves_only_the_dedicated_extension_or_a_selection() {
-    let bytes = vec![0x31; 8192];
+    // A dedicated extension must still yield to the shared text filter.
+    let text = vec![b'1'; 8192];
+    let named = Some(Path::new("test.pyuta"));
+    assert_eq!(
+        identify_family(named, &text, text.len() as u64, None)
+            .and_then(|hints| hints.resolve(FamilyChoice::Auto)),
+        Err(FamilyError::Foreign(Foreign::NotCartridge))
+    );
+    // Same binary pattern as the family detection snapshot.
+    let mut bytes = vec![0; 8192];
+    bytes[0] = 0x55;
     let candidates = |name: &str| {
         identify_family(Some(Path::new(name)), &bytes, bytes.len() as u64, None).unwrap()
     };
