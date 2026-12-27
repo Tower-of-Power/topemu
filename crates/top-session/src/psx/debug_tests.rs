@@ -1341,8 +1341,11 @@ fn kernel_trace_and_vram_inspection_preserve_execution_and_canonical_state() {
         assert_eq!(plain.psx_cpu(), watched.psx_cpu());
         assert_eq!(plain.digests().unwrap(), watched.digests().unwrap());
         assert_eq!(plain.state_hash().unwrap(), watched.state_hash().unwrap());
-        let bytes = plain.save_bytes(StateContext::File).unwrap();
-        assert!(bytes == watched.save_bytes(StateContext::File).unwrap());
+        // Report the first differing offset without dumping both savestates.
+        let expected = plain.save_bytes(StateContext::File).unwrap();
+        let actual = watched.save_bytes(StateContext::File).unwrap();
+        assert_eq!(expected.len(), actual.len());
+        assert_eq!(expected.iter().zip(&actual).position(|(a, b)| a != b), None);
     }
 }
 
