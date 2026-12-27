@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Slug:** `pippin`. Unknown range: U-5000..U-5099.
 - **Input:** the [research note](README.md). Read its provenance paragraph first: most board facts are still `recalled`.
-- **Status:** Atmark movie recording and replay. Epic #2815 has the list of tickets.
+- **Status:** Atmark processor debugger. Epic #2815 has the list of tickets.
 
 ## Status (2026-12-27)
 
@@ -24,6 +24,7 @@ commercial disc has been run.
 | `top-content`, `top-runtime` | M-3. Choose `pippin.rom` per console or game (`golden-master`, `1.0`, `1.2`, `1.3`). The BIOS folder holds the selected image or all four 1.0 chips, loose or in ZIP files. The runtime verifies each SHA-1 before opening saves. |
 | `top-session`, `top-runtime` | M-13. Choose `pippin.expansion` per console or game at launch (`none` by default, `2mib`, `4mib`, `8mib`, `16mib`). The module adds to the Atmark's 5 MiB of main RAM. Synthetic programs probe the banks. Verification of the ROM's own sizing routine remains part of M-5 (U-5022). |
 | `top-session`, `top-runtime` | M-12. The shared TOPM recorder starts at power-on or a saved cut. Replay checks state hashes, including after ADB input, tray changes and resets. It uses the movie's original saves and clock with the selected local ROM and ordered disc set. Synthetic tests compare the field cuts, picture and sound digests and detect changed input at the first periodic anchor. |
+| `top-host-api`, `top-session`, `top-machine-pippin`, `top-ppc` | P-6. The session probe exposes the 603 registers, disassembly, instruction stepping, run-to and breakpoints on effective and physical addresses. Fetch, load and store translation views report block and segment mappings and software refill inputs. The host retains partial video and audio across stops. |
 
 What comes next:
 
@@ -35,7 +36,7 @@ What comes next:
 
 Open research: R-DOCS, R-CLK, R-DISC, R-TESTS and R-LIB. Not started: the
 television output (B-21), the commands of the drive's
-maker (S-5, no source yet: U-5056) and the debugger pages (P-6 to P-9).
+maker (S-5, no source yet: U-5056) and the remaining debugger views (P-7 to P-9).
 
 ## Summary
 

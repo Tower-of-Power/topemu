@@ -43,8 +43,12 @@
 //! - \[4] `crates/top-ppc/src/bus.rs:2-25`, `crates/top-ppc/src/exec.rs:659-763`.
 
 pub use top_pippin::map::{Region, Unit};
-use top_ppc::Access;
-pub use top_ppc::{BusFault, Size};
+pub use top_ppc::{
+    Access, BusFault, Cpu, Exception, Fault, Size, disassemble,
+    exception::isi,
+    mmu::bat_lookup,
+    reg::{PVR_603_VERSION, msr},
+};
 use top_time::Time;
 
 use crate::Master;

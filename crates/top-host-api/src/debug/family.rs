@@ -46,6 +46,7 @@ mod odyssey;
 mod odyssey2;
 mod pce;
 mod pcfx;
+mod pippin;
 mod pokey;
 mod psx;
 mod pyuta;
@@ -90,6 +91,7 @@ macro_rules! with_families {
             odyssey2, Odyssey2, odyssey2_ext, odyssey2_ext_mut, Odyssey2ProbeExt, Odyssey2Command;
             pce, Pce, pce_ext, pce_ext_mut, PceProbeExt, PceCommand;
             pcfx, Pcfx, pcfx_ext, pcfx_ext_mut, PcfxProbeExt, PcfxCommand;
+            pippin, Pippin, pippin_ext, pippin_ext_mut, PippinProbeExt, PippinCommand;
             pokey, Pokey, pokey_ext, pokey_ext_mut, PokeyProbeExt, PokeyCommand;
             psx, Psx, psx_ext, psx_ext_mut, PsxProbeExt, PsxCommand;
             pyuta, Pyuta, pyuta_ext, pyuta_ext_mut, PyutaProbeExt, PyutaCommand;

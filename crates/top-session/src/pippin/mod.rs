@@ -13,6 +13,9 @@
 //! 5. The memory module belongs to the board at launch (ADR-0058 §3).
 //!    A reset or power cycle keeps it. The bank sizes already belong to
 //!    the machine's state identity, so a load cannot resize the console.
+//! 6. Processor breakpoints pause before a new instruction. Keep the
+//!    partially captured field and its original deadline across a pause.
+//!    Only retained execution consults the debugger.
 
 use alloc::{boxed::Box, format, vec, vec::Vec};
 use core::num::NonZeroU64;
@@ -38,6 +41,7 @@ use crate::{
     system::{SAMPLE_RATE, cd_outcome, stopped},
 };
 
+mod debug;
 mod input;
 mod keys;
 mod media;
@@ -63,7 +67,7 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
 }
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: false,
     managed_states: false,
@@ -79,6 +83,8 @@ pub struct PippinSession {
     module_mib: usize,
     options: Vec<OptionDef>,
     picture: present::Picture,
+    partial: Option<(Time, av::FieldPrefix)>,
+    debugger: debug::Debugger,
     pcm: Pcm,
     digests: Option<FrameDigests>,
     devices: Vec<PortDevice>,
@@ -116,6 +122,8 @@ impl PippinSession {
             module_mib,
             options: option_schema(),
             picture: present::Picture::new(),
+            partial: None,
+            debugger: debug::Debugger::default(),
             pcm: Pcm {
                 first: 0,
                 frames: Vec::with_capacity(SAMPLE_RATE as usize / 30),
@@ -194,33 +202,67 @@ impl PippinSession {
     }
 
     /// Return whether this call produced a new picture for the host.
-    fn run_field(&mut self, show: bool) -> Result<bool, StopReason> {
-        let from = self.cut();
+    fn run_field(&mut self, show: bool, debug: bool) -> Result<bool, StopReason> {
+        let cut = self.cut();
         self.digests = None;
         let pcm = &mut self.pcm;
-        pcm.first = from.edge.div_ceil(PippinTimebase::HOST_SAMPLE);
-        pcm.frames.clear();
-        pcm.complete = true;
         let before = self.system.pippin_fields_completed();
         let (mut video, screen) = self.picture.begin();
+        let from = if let Some((from, prefix)) = self.partial.take() {
+            video.writer.resume(prefix);
+            from
+        } else {
+            pcm.first = cut.edge.div_ceil(PippinTimebase::HOST_SAMPLE);
+            pcm.frames.clear();
+            pcm.complete = true;
+            cut
+        };
         for interval in [INTERVAL, 2 * INTERVAL] {
             let limit = PippinTimebase
                 .checked_deadline(from, interval)
                 .ok_or_else(|| stopped(self.system.cut(), from))?;
-            let outcome = self.system.run_pippin_field(
-                limit,
-                &mut self.recovery,
-                &mut av::AvSink {
-                    video: &mut video,
-                    audio: pcm,
-                },
-            );
+            if limit.edge <= self.system.cut().edge {
+                continue;
+            }
+            let mut output = av::AvSink {
+                video: &mut video,
+                audio: pcm,
+            };
+            let mut hit = false;
+            let outcome = if debug && self.debugger.armed() {
+                self.system.run_pippin_debug(
+                    limit,
+                    &mut self.recovery,
+                    &mut output,
+                    &mut |machine| {
+                        hit = self.debugger.matches(machine);
+                        hit
+                    },
+                )
+            } else {
+                self.system
+                    .run_pippin_field(limit, &mut self.recovery, &mut output)
+            };
             let cut = self.system.cut();
             let target = match &outcome {
                 top_core::RunOutcome::Reached(at) => *at,
                 _ => limit,
             };
-            cd_outcome(outcome, cut, target, av::SourceId::PippinVideo as u8)?;
+            if let Err(reason) = cd_outcome(outcome, cut, target, av::SourceId::PippinVideo as u8) {
+                if debug {
+                    self.debugger.cancel_step();
+                }
+                return Err(reason);
+            }
+            if hit {
+                self.partial = Some((from, video.writer.prefix()));
+                let target = self
+                    .system
+                    .pippin_field_candidate()
+                    .filter(|end| end.edge < limit.edge)
+                    .unwrap_or(limit);
+                return Err(self.debugger.finish(self.system.machine(), target));
+            }
             if self.system.pippin_fields_completed() != before {
                 if let Some(field) = self.system.pippin_finish_field(video.writer) {
                     self.digests = field
@@ -241,6 +283,8 @@ impl PippinSession {
 
     /// Forget what belongs to the timeline that was left.
     fn after_restore(&mut self) {
+        self.partial = None;
+        self.debugger.after_restore();
         self.picture.clear();
         self.digests = None;
     }
@@ -378,10 +422,11 @@ impl CoreSession for PippinSession {
     ) -> RunOutcome {
         out.video = VideoOut::None;
         let shown = ctl.phase != ExecutionPhase::Speculative;
-        let displayed = match self.run_field(ctl.video && shown) {
-            Ok(displayed) => displayed,
-            Err(stop) => return RunOutcome::Stopped(stop),
-        };
+        let displayed =
+            match self.run_field(ctl.video && shown, ctl.phase == ExecutionPhase::Retained) {
+                Ok(displayed) => displayed,
+                Err(stop) => return RunOutcome::Stopped(stop),
+            };
         if ctl.phase == ExecutionPhase::Retained {
             self.confirm_saves();
         }
@@ -433,7 +478,7 @@ impl CoreSession for PippinSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
