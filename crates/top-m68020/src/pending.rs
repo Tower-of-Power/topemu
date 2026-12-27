@@ -64,7 +64,8 @@ pub struct Pending {
     pub cas_compare: u32,
     /// C-13: second compare value of `CAS2`.
     pub cas2_compare: u32,
-    /// C-13: update value of `CAS`, or the first update of `CAS2`.
+    /// Write data for `CAS` or the first update of `CAS2`. Also holds
+    /// the source of `MOVE` while the sequencer resolves its destination.
     pub cas_update: u32,
     /// C-13: second update value of `CAS2`.
     pub cas2_update: u32,

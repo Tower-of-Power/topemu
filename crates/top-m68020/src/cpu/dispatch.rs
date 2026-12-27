@@ -34,6 +34,7 @@
 mod atomic;
 mod control;
 mod coprocessor;
+mod data_move;
 mod modules;
 mod system;
 
@@ -72,8 +73,9 @@ pub(super) const RESUME_RESPONSE: u8 = 29;
 fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
     use Mnemonic::{
         Abcd, Bcc, Bchg, Bclr, Bfchg, Bfclr, Bfexts, Bfextu, Bfffo, Bfins, Bfset, Bftst, Bra, Bset,
-        Bsr, Btst, Callm, Cas, Cas2, Chk, Chk2Cmp2, Dbcc, Jmp, Jsr, LineF, Link, LinkLong, Nbcd,
-        Pack, Rtd, Rtm, Rtr, Rts, Sbcd, Scc, Tas, Unlk, Unpk,
+        Bsr, Btst, Callm, Cas, Cas2, Chk, Chk2Cmp2, Clr, Dbcc, Exg, Ext, Extb, Jmp, Jsr, Lea,
+        LineF, Link, LinkLong, Move, Movea, MovemToMemory, MovemToRegisters, Movep, Moveq, Nbcd,
+        Pack, Pea, Rtd, Rtm, Rtr, Rts, Sbcd, Scc, Swap, Tas, Unlk, Unpk,
     };
     match mnemonic {
         Btst | Bchg | Bclr | Bset => Some(if op & 0x0100 == 0 { 2 } else { 1 }),
@@ -84,8 +86,9 @@ fn prefix_words(op: u16, mnemonic: Mnemonic) -> Option<u8> {
         }),
         Cas2 | LinkLong => Some(3),
         Bftst | Bfextu | Bfchg | Bfexts | Bfclr | Bfffo | Bfset | Bfins | Pack | Unpk | Dbcc
-        | Rtd | Link | Cas | Chk2Cmp2 | Callm => Some(2),
-        Abcd | Sbcd | Nbcd | Jmp | Jsr | Rts | Rtr | Unlk | Scc | Chk | Tas | Rtm => Some(1),
+        | Rtd | Link | Cas | Chk2Cmp2 | Callm | MovemToMemory | MovemToRegisters | Movep => Some(2),
+        Abcd | Sbcd | Nbcd | Jmp | Jsr | Rts | Rtr | Unlk | Scc | Chk | Tas | Rtm | Move
+        | Movea | Moveq | Lea | Pea | Exg | Swap | Ext | Extb | Clr => Some(1),
         LineF => Some(coprocessor::prefix_words(op)),
         _ => system::prefix_words(op, mnemonic),
     }
@@ -152,24 +155,35 @@ impl Cpu {
             self.sequencer.words[index] = word;
             self.sequencer.word_addresses[index] = pc;
         }
-        let mode = if mnemonic == Mnemonic::LineF {
-            coprocessor::restore_mode(op)
-        } else {
-            operand(mnemonic, op).and(Mode::decode(op))
+        let mode = match mnemonic {
+            Mnemonic::LineF => coprocessor::restore_mode(op),
+            // MOVEM walks the list itself, including an empty mask.
+            Mnemonic::MovemToMemory | Mnemonic::MovemToRegisters => data_move::movem_mode(op),
+            _ => operand(mnemonic, op).and(Mode::decode(op)),
         };
         if let Some(mode) = mode {
-            let extension = self.sequencer.words[1];
+            let extension = if count == 2 {
+                self.sequencer.words[1]
+            } else {
+                0
+            };
             let size = match mnemonic {
                 Mnemonic::Cas => exec_atomic::cas_size(op),
                 Mnemonic::Chk2Cmp2 => Size::from_field(op >> 9),
                 Mnemonic::Chk => Some(exec_atomic::chk_size(op)),
-                Mnemonic::Moves => Size::from_field(op >> 6),
+                Mnemonic::Moves | Mnemonic::Clr => Size::from_field(op >> 6),
+                Mnemonic::Move | Mnemonic::Movea => Size::from_move_field(op >> 12),
+                Mnemonic::MovemToMemory | Mnemonic::MovemToRegisters => {
+                    Some(data_move::list_size(op))
+                }
                 Mnemonic::LineF
                 | Mnemonic::MoveFromSr
                 | Mnemonic::MoveFromCcr
                 | Mnemonic::MoveToSr
                 | Mnemonic::MoveToCcr => Some(Size::Word),
-                Mnemonic::Jmp | Mnemonic::Jsr | Mnemonic::Callm => Some(Size::Long),
+                Mnemonic::Jmp | Mnemonic::Jsr | Mnemonic::Callm | Mnemonic::Lea | Mnemonic::Pea => {
+                    Some(Size::Long)
+                }
                 _ => Some(Size::Byte),
             };
             let Some(size) = size else {
@@ -207,7 +221,7 @@ impl Cpu {
         next.word_count = count;
         next.mode_field = EXECUTE;
         next.address = self.sequencer.address;
-        if Mode::decode(op) == Some(Mode::Immediate) {
+        if Mode::decode(u16::from(self.sequencer.mode_field)) == Some(Mode::Immediate) {
             next.operand = self.sequencer.operand;
         }
         self.sequencer = next;
@@ -249,6 +263,19 @@ impl Cpu {
                 let op = self.sequencer.words[0];
                 let mnemonic = decode(op);
                 match mnemonic {
+                    Mnemonic::Move | Mnemonic::Movea => self.move_operand(op),
+                    Mnemonic::MovemToMemory | Mnemonic::MovemToRegisters => {
+                        self.movem(op, mnemonic);
+                    }
+                    Mnemonic::Movep => self.movep(op),
+                    Mnemonic::Moveq
+                    | Mnemonic::Lea
+                    | Mnemonic::Pea
+                    | Mnemonic::Exg
+                    | Mnemonic::Swap
+                    | Mnemonic::Ext
+                    | Mnemonic::Extb
+                    | Mnemonic::Clr => self.data_move(op, mnemonic),
                     Mnemonic::Abcd | Mnemonic::Sbcd | Mnemonic::Pack | Mnemonic::Unpk => {
                         self.decimal_pair(op, mnemonic);
                     }
@@ -301,6 +328,7 @@ impl Cpu {
     fn target(&self, op: u16) -> Effective {
         match Mode::decode(op) {
             Some(Mode::DataRegister(reg)) => Effective::DataRegister(reg),
+            Some(Mode::AddressRegister(reg)) => Effective::AddressRegister(reg),
             Some(Mode::Immediate) => Effective::Immediate(self.sequencer.operand),
             _ => Effective::Memory(self.sequencer.address),
         }
