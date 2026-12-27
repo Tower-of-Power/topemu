@@ -40,5 +40,8 @@ two predicted bit polarities from the same reset.
 
 ## Current implementation choice
 
-The slot stores the control word. SCSP-04 has yet to apply modulation.
-Use Mednafen's reset, divider and noise ordering pending capture.
+SCSP-04 follows Mednafen pending capture. Each slot finishes its current
+interval before reloading LFOF, even while LFORE holds the phase at zero.
+Pitch reads the signed low byte with bit zero cleared before the shared
+noise register shifts. Amplitude reads the new byte with bit zero cleared.
+The chip saves the phase and the remaining interval of every slot.

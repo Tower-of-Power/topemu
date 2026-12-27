@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 3 applies the R-07 SCU DMA legality, indirect count and DSP flag/port rules.
-pub const BEHAVIOUR_EPOCH: u16 = 3;
+/// Epoch 4 applies SCSP pitch and amplitude modulation to slot playback.
+pub const BEHAVIOUR_EPOCH: u16 = 4;
 
 mod devices;
 pub mod machine;

@@ -87,8 +87,26 @@
 //!    limited to 0..Fh, is added to the rate. The attack falls by a share of
 //!    the level, the other stages rise by a fixed step. Fields official \[1];
 //!    the step times are a reading of \[3], U-4840.
-//! 4. **Low-frequency oscillator.** Four waveforms for pitch and amplitude
-//!    with separate depths. The frequency table is U-4841.
+//! 4. **Low-frequency oscillator.** Each slot has one periodic phase for
+//!    pitch and amplitude, with independent waveforms and depths. Noise
+//!    ignores LFOF and LFORE. Official \[1] pp. 76–79. The following
+//!    integer rules use \[6] (single-source, U-4841), derived in \[7].
+//!    - The first sample advances phase. For LFOF = 4q + r the next step
+//!      comes after (8 − r) × 2^(7 − q) − 4 samples. Reload on expiry,
+//!      even in idle slots. LFORE forces phase zero on every sample between
+//!      pitch and amplitude reads, even when the divider has yet to expire.
+//!      The divider keeps running. Key events leave the oscillator alone.
+//!    - At phase p (0..255), saw is p rounded down to even. Square gives
+//!      0 then 254 for amplitude and +126 then −128 for pitch. Triangle
+//!      gives twice the distance to the nearer endpoint for amplitude.
+//!      For pitch, advance that triangle by 64 positions and subtract 128.
+//!      Noise uses the even part of the low byte of the shared register.
+//!      Interpret saw and noise as signed bytes for pitch.
+//!    - Read pitch before stepping phase and noise, amplitude afterwards.
+//!      Depth zero disables its path. Otherwise shift right by 7 − depth,
+//!      rounding down. Multiply pitch by `floor(mantissa / 16)`, divide
+//!      by 64 rounding down, and add the result to the mantissa before
+//!      octave scaling. Amplitude adds to the attenuation in rule 10.
 //! 5. **FM.** MDXSL and MDYSL pick two entries of the sound stack, MDL scales
 //!    their average, and the result offsets the sample address. The rounding
 //!    is U-4842.
@@ -115,9 +133,9 @@
 //!    The alternating loop changes its direction at both points. Without a
 //!    loop the slot goes silent at LEA. Official \[1]; the overshoot at a
 //!    loop point is carried over, a reading of \[3].
-//! 10. **Attenuation.** The envelope and four times TL are added, up to 3FFh.
-//!     40h is 6 dB; the steps between are linear. SDIR skips both. Reading of
-//!     \[3].
+//! 10. **Attenuation.** Add the envelope, four times TL and amplitude
+//!     modulation, up to 3FFh. 40h is 6 dB and the steps between are
+//!     linear. SDIR bypasses this sum. Reading of \[3]\[6].
 //! 11. **Sample period.** The timers run first, then all envelopes, key
 //!     requests and loop points, then the sample of each slot in turn. The
 //!     noise source is a 17-bit shift register that moves once per slot.
@@ -142,7 +160,7 @@
 //! ## Known unknowns
 //!
 //! - U-4840: envelope rate tables and key rate scaling.
-//! - U-4841: LFO frequency table and waveform phases.
+//! - U-4841: divider timing across reset and frequency writes, noise polarity.
 //! - U-4842: FM modulation scaling and rounding.
 //! - U-4843: DSP number format, step encoding details and saturation.
 //! - U-4845: mixer rounding, clipping order and the low bits of the DAC.
@@ -158,6 +176,11 @@
 //!    `src/ss/scsp.inc:328–348,479–480,509–531,1666–1699` (mixer).
 //! 5. Ymir at `e12c8689a1fb8d85d679315abc815a6add9fd310`,
 //!    `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:990–1035,1071–1100` (mixer).
+//! 6. Mednafen 1.32.1, `src/ss/scsp.inc:113–125,152,451–465,1072–1149,1615–1638`.
+//! 7. Tower of Power, `docs/research/saturn/scsp.md` (R-08, Low-frequency
+//!    oscillator). Ymir at the revision of \[5] uses a different live
+//!    divider and noise sign in `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:1144–1185,1288–1336`
+//!    and `libs/ymir-core/include/ymir/hw/scsp/scsp_slot.hpp:647–680`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -166,14 +189,18 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 
+mod lfo;
 mod mix;
 mod slot;
 mod timer;
 
+pub use lfo::Lfo;
 pub use mix::DacSample;
 pub use slot::{LEVEL_MAX, SlotState, stage};
 
-use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, ordered_blocks, pod_struct};
+use top_state::{
+    MemBlock, MemClass, MemId, StateError, Stateful, file, ordered_blocks, pod_struct,
+};
 
 /// Number of slots.
 pub const SLOTS: usize = 32;
@@ -373,8 +400,7 @@ impl SlotRegisters {
     }
 }
 
-/// Registers, DSP memories and the playback state of the slots. The LFO phase
-/// and the sound stack join with the tickets that implement them.
+/// Registers, DSP memories and the playback state of the slots.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScspState {
     pub slots: [SlotRegisters; SLOTS],
@@ -401,9 +427,39 @@ pub struct ScspState {
     pub time: u32,
     /// KYONEX was written since the last sample period.
     pub key_execute: bool,
+    /// Oscillators keep running across key events.
+    pub lfo: [Lfo; SLOTS],
 }
 
-pod_struct!(ScspState {
+// The v2 file ends at KYONEX. Keep a single list of the fields it shares
+// with v3, so a migration cannot accidentally drop a slot or a timer.
+macro_rules! scsp_versions {
+    ($($id:literal => $name:ident: $ty:ty,)+) => {
+        #[derive(Clone, Copy)]
+        struct ScspV2 {
+            $($name: $ty,)+
+        }
+
+        pod_struct!(ScspV2 {
+            $($id => $name: $ty,)+
+        });
+
+        pod_struct!(ScspState {
+            $($id => $name: $ty,)+
+            17 => lfo: [Lfo; SLOTS]; since(3),
+        });
+
+        fn migrate_v2(prior: file::Prior<'_>, out: &mut ScspState) -> Result<(), file::Error> {
+            let mut old = ScspV2 { $($name: out.$name,)+ };
+            prior.decode(&file::Schema { tag: Scsp::CHUNK, version: 2, previous: None }, &mut old)?;
+            // The old chip stored control words but never ran an oscillator.
+            *out = ScspState { $($name: old.$name,)+ lfo: [Lfo::POWER_ON; SLOTS] };
+            Ok(())
+        }
+    };
+}
+
+scsp_versions! {
     1 => slots: [SlotRegisters; SLOTS],
     2 => common: [u16; COMMON_WORDS],
     3 => coef: [u16; 64],
@@ -420,7 +476,7 @@ pod_struct!(ScspState {
     14 => noise: u32,
     15 => time: u32,
     16 => key_execute: bool,
-});
+}
 
 impl ScspState {
     /// All registers and DSP memories zero. \[1] gives no reset values for
@@ -446,6 +502,7 @@ impl ScspState {
             noise: 1,
             time: 0,
             key_execute: false,
+            lfo: [Lfo::POWER_ON; SLOTS],
         }
     }
 
@@ -544,6 +601,13 @@ pub struct Scsp {
 }
 
 impl Scsp {
+    /// File layout and migration for the Saturn composition.
+    pub const SCHEMA: file::Schema<ScspState> = file::Schema {
+        tag: Self::CHUNK,
+        version: Self::VERSION,
+        previous: Some(migrate_v2),
+    };
+
     /// A chip with cleared sound RAM. The power-on contents are undefined on
     /// hardware; integration replaces the zero fill with the project's
     /// seeded fill.
@@ -644,7 +708,7 @@ impl Stateful for Scsp {
     type Scalars = ScspState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SASP";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -660,6 +724,7 @@ impl Stateful for Scsp {
 
     fn validate(scalars: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
         let ok = scalars.playback.iter().all(SlotState::valid)
+            && scalars.lfo.iter().copied().all(Lfo::valid)
             && scalars.noise >> 17 == 0
             && scalars.reload.iter().all(|reload| reload >> 9 == 0);
         if ok {
