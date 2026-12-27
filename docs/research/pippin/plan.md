@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Slug:** `pippin`. Unknown range: U-5000..U-5099.
 - **Input:** the [research note](README.md). Read its provenance paragraph first: most board facts are still `recalled`.
-- **Status:** Runtime firmware selection. Epic #2815 has the list of tickets.
+- **Status:** ADB keyboard and mouse parts. Epic #2815 has the list of tickets.
 
 ## Status (2026-12-27)
 
@@ -15,11 +15,11 @@ commercial disc has been run.
 | Crate | What is on main |
 |---|---|
 | `top-softfloat` | F-1 to F-6 |
-| `top-ppc` | The PowerPC 603, all C tickets but the soft reset input of C-15 (#3125) |
+| `top-ppc` | The PowerPC 603, including the soft reset input of C-15 (#4604) |
 | `top-pippin` | Memory map, host bridge, interrupt controller, DMA channels, clock generator, video controller |
 | `top-via6522`, `top-cuda`, `top-adb`, `top-mesh`, `top-scsi`, `top-scsi-cdrom`, `top-awacs`, `top-am29f010`, `top-scc8530` | The chips, with no Pippin in them |
-| `top-machine-pippin` | The console: VGA picture with the vertical-blank interrupt, sound with the audio tracks of a disc, two controller ports with the AppleJack, serial controller with nothing plugged in, flash storage, CD-ROM drive with a tray and a set of discs, saved states |
-| `top-session`, `top-runtime` | Atmark session with AppleJack input, disc swaps through `MediaControl`, VGA output, audio, saved states and console-owned flash, parameter RAM and clock files (P-1, P-12) |
+| `top-machine-pippin` | The console: VGA picture with the vertical-blank interrupt, sound with the audio tracks of a disc, two controller ports for the AppleJack, ADB keyboard or mouse (B-14), serial controller with nothing plugged in, flash storage, CD-ROM drive with a tray and a set of discs, saved states |
+| `top-session`, `top-runtime` | Atmark session with AppleJack, keyboard and mouse input, disc swaps through `MediaControl`, VGA output, audio, saved states and console-owned flash, parameter RAM and clock files (P-1, P-12) |
 | `top-disc`, `top-content`, `top-app` | Read-only Apple partition map and HFS identification (S-8), system and profile key `apple.pippin`, library rows for disc images and playlists (P-1) |
 | `top-content`, `top-runtime` | M-3. Choose `pippin.rom` per console or game (`golden-master`, `1.0`, `1.2`, `1.3`). The BIOS folder holds the selected image or all four 1.0 chips, loose or in ZIP files. The runtime verifies each SHA-1 before opening saves. |
 
@@ -29,8 +29,6 @@ What comes next:
    of a ROM (M-4) needs an image from the user.
 2. Controller changes in play wait for the `Attach` event (ADR-0065 step 9).
    Rewind is off until a row is measured (ADR-0071 §2.2).
-3. The soft reset input (#3125), which needs a new field in the saved state of
-   the processor.
 
 Open research: R-DOCS, R-CLK, R-DISC, R-TESTS and R-LIB. Not started: the
 television output (B-21), the commands of the drive's
@@ -79,7 +77,7 @@ reaches its first device probe).
 | `top-scc8530` | chip | Z8530 / 85C30 serial controller | New |
 | `top-via6522` | chip | 6522 VIA (timers, shift register, ports, interrupts) | New |
 | `top-cuda` | chip | Cuda protocol model: ADB transactions, parameter RAM, clock, power | New |
-| `top-adb` | chip (library) | ADB bus, device trait, AppleJack, keyboard, mouse | New |
+| `top-adb` | chip (library) | ADB bus, device trait, keyboard and mouse. The AppleJack is in `top-machine-pippin` | New |
 | `top-awacs` | chip | AWACS-class audio codec | New |
 | `top-dbdma` | chip (library) | Descriptor-based DMA engine used by the I/O controller | New |
 | `top-pippin` | hardware | Host bridge, I/O controller, video ("Taos"), flash, memory map, bus decode, timing, models | New |

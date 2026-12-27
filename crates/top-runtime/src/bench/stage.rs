@@ -18,13 +18,18 @@ use top_host_api::{
 use top_session::GuardError;
 use top_workbench::{
     Bench, BenchError, BenchEvent, BenchFile, BenchHost, BenchStatus, HostSample, InputRouter,
-    Instant, LoadError, Refusal, RefusalReason, SeatImage, SeatIndex, SeatSink, StepError, TurnEnd,
+    Instant, LoadError, Refusal, RefusalReason, Seat, SeatImage, SeatIndex, SeatSink, StepError,
+    TurnEnd,
 };
 
 use super::{
     BenchCommand, BenchCommandError, BenchMessage, BenchNotice, BenchOptions, BenchReply,
-    BenchState, Closed, NewSeat, Rejoin, SeatState, Starter, history::History, input::Controls,
-    port::SeatPort, seat::FieldSeat,
+    BenchState, Closed, NewSeat, Rejoin, SeatState, Starter,
+    history::History,
+    input::Controls,
+    mame,
+    port::SeatPort,
+    seat::{FieldSeat, Session},
 };
 use crate::{
     AudioFamily, AudioMonitor, Balance, Clock, Command, CommandError, ConsoleOff, Discontinuity,
@@ -134,13 +139,41 @@ struct Station {
 struct Host<'a> {
     controls: &'a mut Controls,
     stations: &'a mut [Station],
+    mame: Option<&'a mame::Diagnostics>,
+}
+
+impl Host<'_> {
+    fn prepare(&mut self, bench: &mut Bench<FieldSeat>) {
+        if self.controls.router != *bench.router() {
+            self.controls.router = bench.router().clone();
+        }
+        for (index, station) in self.stations.iter_mut().enumerate() {
+            // An early seat has its controls and is inside its turn.
+            let Some(seat) = u8::try_from(index)
+                .ok()
+                .map(SeatIndex)
+                .filter(|&seat| !bench.is_early(seat))
+                .and_then(|seat| bench.seat_mut(seat))
+            else {
+                continue;
+            };
+            self.controls.observe(index, seat.view());
+            if seat.codes.is_none() {
+                seat.codes = station.port.video.spare_codes();
+            }
+        }
+    }
 }
 
 impl BenchHost for Host<'_> {
     fn sample(&mut self, _: Instant, due: &[SeatIndex]) -> HostSample {
+        let mut direct = self.controls.sample(due);
+        if let Some(reference) = self.mame {
+            direct.retain_mut(|(seat, event)| reference.route(*seat, event));
+        }
         HostSample {
             pads: Vec::new(),
-            direct: self.controls.sample(due),
+            direct,
         }
     }
 
@@ -198,6 +231,7 @@ pub(super) struct Stage<'a> {
     history: History,
     rewinding: bool,
     identity: Option<u64>,
+    mame: Option<Arc<mame::Diagnostics>>,
 }
 
 impl<'a> Stage<'a> {
@@ -247,6 +281,7 @@ impl<'a> Stage<'a> {
             history: History::new(options.rewind_seconds, options.rewind_bytes),
             rewinding: false,
             identity: None,
+            mame: None,
         };
         stage.publish();
         stage
@@ -356,7 +391,10 @@ impl<'a> Stage<'a> {
             loop {
                 match self.inbox.try_recv() {
                     Ok(BenchMessage::Seat(starter, reply)) => {
-                        let _ = reply.send(self.place(starter));
+                        let _ = reply.send(self.place(starter, false));
+                    }
+                    Ok(BenchMessage::Mame(starter, reply)) => {
+                        let _ = reply.send(self.place(starter, true));
                     }
                     Ok(BenchMessage::PowerOn {
                         phases,
@@ -409,16 +447,39 @@ impl<'a> Stage<'a> {
         false
     }
 
-    fn place(&mut self, starter: Starter) -> io::Result<Closed> {
+    fn place(&mut self, starter: Starter, reference: bool) -> io::Result<Closed> {
         if self.machines.bench.is_some() {
             return Err(io::Error::other("the bench is powered on: no seat is free"));
         }
         self.usable()?;
+        if self.mame.is_some() {
+            return Err(io::Error::other(
+                "the MAME reference occupies the last place",
+            ));
+        }
+        if reference {
+            self.admit_reference()?;
+        }
         let NewSeat {
             mut seat,
             refused,
             endpoints,
         } = starter()?;
+        if let Session::Mame(reference) = &seat.session {
+            let native = self
+                .machines
+                .waiting
+                .iter()
+                .flatten()
+                .map(|s| mame::Origin {
+                    identity: s.identity(),
+                    cut: s.cut(),
+                    rate: s.rate(),
+                })
+                .collect();
+            self.mame = Some(reference.diagnostics(native)?);
+            self.history.configure(0, 0);
+        }
         let (sender, closed) = mpsc::channel();
         for error in refused {
             endpoints.outbox.send(Event::SaveFailed(error));
@@ -444,6 +505,23 @@ impl<'a> Stage<'a> {
         Ok(closed)
     }
 
+    fn admit_reference(&mut self) -> io::Result<()> {
+        if self.record || self.early_starts || self.machines.waiting.is_empty() {
+            return Err(io::Error::other(
+                "MAME needs a native bench without recording or early starts",
+            ));
+        }
+        for seat in &mut self.machines.waiting {
+            let seat = seat
+                .as_mut()
+                .ok_or_else(|| io::Error::other("closed native seat"))?;
+            if seat.session.hosted_snapshot().is_some() || seat.session.debugger_status().0 {
+                return Err(io::Error::other("MAME needs unclaimed native peers"));
+            }
+        }
+        Ok(())
+    }
+
     fn usable(&self) -> io::Result<()> {
         if self.refused {
             return Err(io::Error::other("the power-on of this bench was refused"));
@@ -458,6 +536,11 @@ impl<'a> Stage<'a> {
         self.usable()?;
         if self.machines.waiting.iter().any(Option::is_none) {
             return Err(io::Error::other("a seat was closed before power-on"));
+        }
+        if self.mame.is_some() && rejoin != Rejoin::default() {
+            return Err(io::Error::other(
+                "a MAME bench requires a paused cold start",
+            ));
         }
         let places = self.machines.waiting.len();
         if rejoin.seats.iter().any(|s| usize::from(s.0) >= places) {
@@ -474,7 +557,7 @@ impl<'a> Stage<'a> {
                 self.refused = true;
                 io::Error::other(format!("bench power-on: {error:?}"))
             })?;
-        self.identity = Some(bench.identity().digest());
+        self.identity = self.mame.is_none().then(|| bench.identity().digest());
         self.machines.bench = Some(bench);
         self.mixer = Some(Mixer::new(self.audio.rate(), &families, self.balance));
         self.anchor(None);
@@ -583,6 +666,7 @@ impl<'a> Stage<'a> {
             },
             controls,
             stations,
+            mame,
             mixer,
             history,
             clock,
@@ -593,25 +677,13 @@ impl<'a> Stage<'a> {
             return false;
         };
         bench.set_early_starts(early);
-        if controls.router != *bench.router() {
-            controls.router = bench.router().clone();
-        }
-        for (index, station) in stations.iter_mut().enumerate() {
-            // An early seat has its controls and is inside its turn.
-            let Some(seat) = u8::try_from(index)
-                .ok()
-                .map(SeatIndex)
-                .filter(|&seat| !bench.is_early(seat))
-                .and_then(|seat| bench.seat_mut(seat))
-            else {
-                continue;
-            };
-            controls.observe(index, seat.view());
-            if seat.codes.is_none() {
-                seat.codes = station.port.video.spare_codes();
-            }
-        }
-        let report = match bench.step(&mut Host { controls, stations }) {
+        let mut host = Host {
+            controls,
+            stations,
+            mame: mame.as_deref(),
+        };
+        host.prepare(bench);
+        let report = match bench.step(&mut host) {
             Ok(report) => report,
             Err(StepError::Empty | StepError::Faulted(_) | StepError::Broken) => {
                 self.pause(false);
@@ -812,6 +884,15 @@ impl<'a> Stage<'a> {
             BenchStatus::Faulted(seat) => Err(BenchCommandError::Faulted(seat)),
             BenchStatus::Broken => Err(BenchCommandError::Bench(BenchError::Broken)),
         }
+    }
+
+    /// Report a failed reference turn to a synchronous caller as well as
+    /// the bench notice stream. Keep native command replies unchanged.
+    fn reference_result(&self) -> Result<(), BenchCommandError> {
+        if self.mame.is_some() {
+            self.runnable()?;
+        }
+        Ok(())
     }
 
     // --- Rewind ---
@@ -1144,7 +1225,22 @@ impl<'a> Stage<'a> {
         }
     }
 
+    fn step_once(&mut self) -> Result<BenchReply, BenchCommandError> {
+        if !self.paused {
+            return Err(BenchCommandError::MustBePaused);
+        }
+        self.rewinding = false;
+        self.runnable()?;
+        self.turn(true);
+        self.silence(true);
+        self.reference_result()?;
+        Ok(BenchReply::Done)
+    }
+
     fn command(&mut self, command: BenchCommand) -> Result<BenchReply, BenchCommandError> {
+        if self.mame.is_some() && !mame::permits(&command) {
+            return Err(BenchCommandError::ObservationOnly);
+        }
         if self.rejoining() && Self::acts_on_machines(&command) {
             return Err(BenchCommandError::Rejoining);
         }
@@ -1157,18 +1253,10 @@ impl<'a> Stage<'a> {
                 self.resume()?;
                 return Ok(BenchReply::Done);
             }
-            BenchCommand::Step => {
-                if !self.paused {
-                    return Err(BenchCommandError::MustBePaused);
-                }
-                self.rewinding = false;
-                self.runnable()?;
-                self.turn(true);
-                self.silence(true);
-                return Ok(BenchReply::Done);
-            }
+            BenchCommand::Step => return self.step_once(),
             BenchCommand::Advance(seat) => {
                 self.advance(seat)?;
+                self.reference_result()?;
                 return Ok(BenchReply::Done);
             }
             BenchCommand::FastForward(speed) => {
@@ -1417,7 +1505,11 @@ impl<'a> Stage<'a> {
             }
             Message::Inspect(read) => {
                 if let Some(machine) = self.machines.get(seat) {
-                    let inspected = crate::Inspected::of(&mut *machine.session, &machine.content);
+                    let mut inspected =
+                        crate::Inspected::of(&mut *machine.session, &machine.content);
+                    if self.mame.is_some() {
+                        mame::mark_observation(&mut inspected);
+                    }
                     read(
                         machine.session.core().probe().map(|probe| &*probe),
                         inspected,
@@ -1540,6 +1632,17 @@ impl<'a> Stage<'a> {
         let debug = CommandError::Debug;
         let rule = |result: Result<RuleId, _>| result.map(Reply::Rule).map_err(debug);
         self.check_rejoin(seat, &command)?;
+        if self.mame.is_some()
+            && matches!(
+                command,
+                Command::Save { .. }
+                    | Command::Load(_)
+                    | Command::SetIntegrityMode(_)
+                    | Command::Movie(_)
+            )
+        {
+            return Err(unsupported());
+        }
         match command {
             Command::Pause => return self.seat_pause(seat, false),
             Command::UserPause => return self.seat_pause(seat, true),
@@ -1551,7 +1654,11 @@ impl<'a> Stage<'a> {
             Command::Resume => self
                 .resume()
                 .map_err(|_| CommandError::Input(EventError::Refused))?,
-            Command::RunField => self.run_field(seat)?,
+            Command::RunField => {
+                self.run_field(seat)?;
+                self.reference_result()
+                    .map_err(|_| CommandError::State(StateError::Refused))?;
+            }
             Command::Input(event) => self.seat_input(seat, event)?,
             Command::ReadClocks => {
                 let machine = self.machines.get(seat).ok_or_else(unsupported)?;
@@ -1571,6 +1678,11 @@ impl<'a> Stage<'a> {
                     .update(index, |input| input.set_bindings(bindings));
             }
             Command::SetSeatBindings { seats, bindings } => {
+                // This layout timestamps every pad level. MS01 accepts only
+                // untimed levels from the ordinary two-pad layout.
+                if self.mame.as_ref().is_some_and(|m| m.seat == seat) {
+                    return Err(CommandError::Input(EventError::Unsupported));
+                }
                 self.controls
                     .update(index, |input| input.set_seat_bindings(seats, bindings));
             }
@@ -1701,6 +1813,9 @@ impl<'a> Stage<'a> {
 
     fn seat_input(&mut self, seat: SeatIndex, event: HostEvent) -> Result<(), CommandError> {
         let refused = || CommandError::Input(EventError::Refused);
+        if event.at.is_some() && self.mame.as_ref().is_some_and(|m| m.seat == seat) {
+            return Err(refused());
+        }
         if let HostEventKind::Reset(kind) = event.kind {
             // At the present cut, whatever time the event names: a reset is a
             // change of the bench.
@@ -1823,7 +1938,7 @@ impl<'a> Stage<'a> {
                 port.shown.key_pickers = self.controls.key_pickers(seat_index);
                 port.shown.played_after_start_key =
                     self.controls.played_after_start_key(seat_index);
-                port.publish(machine);
+                port.publish(machine, self.mame.is_some());
             }
         }
         let state = BenchState {
@@ -1835,6 +1950,7 @@ impl<'a> Stage<'a> {
             seats,
             fast_forward: self.fast_forward,
             identity: self.identity,
+            mame: self.mame.clone(),
             rewind,
             rewind_span: self.history.span(),
             rewinding: self.rewinding,

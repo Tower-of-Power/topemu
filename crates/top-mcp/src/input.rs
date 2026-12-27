@@ -425,7 +425,7 @@ impl Session {
     fn pad(&self, port: u32, mask: u64) -> Value {
         let names = match &self.machine {
             Backend::Native(bridge) => pressed(bridge.buttons(), mask),
-            Backend::Host(_) => self.layout().names(mask),
+            Backend::Host(_) | Backend::Mame(_) => self.layout().names(mask),
         };
         json!({"port":port,"buttons":names,"mask":mask})
     }
@@ -516,28 +516,41 @@ impl Session {
         result
     }
 
+    fn pad_pulse(&mut self, port: u32, mask: u64, frames: u64) -> Result<Outcome> {
+        let held = self.held(port);
+        self.set_pad(port, held | mask)?;
+        let result = self.run(1, None);
+        self.set_pad(port, held)?;
+        let mut out = result?;
+        if frames > 1 && out.halt.is_none() {
+            let rest = self.run(frames - 1, None)?;
+            out.frames += rest.frames;
+            out.halt = rest.halt;
+        }
+        Ok(out)
+    }
+
     fn console(&mut self, action: &str, frames: u64) -> Result<Outcome> {
-        if let Backend::Native(bridge) = &self.machine {
-            let name = if action == "coin1"
-                && !bridge
-                    .buttons()
-                    .iter()
-                    .any(|b| b.eq_ignore_ascii_case("coin1"))
-            {
-                "coin"
-            } else {
-                action
-            };
-            let pulse = pad_mask(&json!([name]), bridge.buttons())?;
-            let held = self.held(0);
-            self.set_pad(0, held | pulse)?;
-            let result = self.run(1, None);
-            self.set_pad(0, held)?;
-            let mut out = result?;
-            if frames > 1 {
-                out.frames += self.run(frames - 1, None)?.frames;
+        match &self.machine {
+            Backend::Native(bridge) => {
+                let name = if action == "coin1"
+                    && !bridge
+                        .buttons()
+                        .iter()
+                        .any(|b| b.eq_ignore_ascii_case("coin1"))
+                {
+                    "coin"
+                } else {
+                    action
+                };
+                let mask = pad_mask(&json!([name]), bridge.buttons())?;
+                return self.pad_pulse(0, mask, frames);
             }
-            return Ok(out);
+            Backend::Mame(reference) => {
+                let (port, mask) = reference.pulse(action)?;
+                return self.pad_pulse(port, mask, frames);
+            }
+            Backend::Host(_) => {}
         }
 
         let layout = self.layout();

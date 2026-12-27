@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-tpb-seat"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Out-of-process TPB1 reference seat for the native Workbench"
+
+[dependencies]
+serde_json = "1"
+top-host-api = { path = "../top-host-api" }
+top-workbench = { path = "../top-workbench" }
+
+[lints]
+workspace = true

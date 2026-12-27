@@ -41,10 +41,15 @@
 //!    gives the triggers the role of the mouse button.
 //! 5. A unit starts with the state of a reset when it is plugged in. The
 //!    reset button does not reach it; the ROM sends a `SendReset`.
+//! 6. Either port also takes a keyboard or a one-button mouse through
+//!    a passive adapter (secondary [3]). All units share one address
+//!    space. A port determines the seed, never the address. See [4] for
+//!    the device registers and U-5067 for the limits of these models.
 //!
 //! # Known unknowns
 //!
 //! - `U-5066`: address, handler IDs, length of the report, resolution.
+//! - `U-5067`: keyboard and mouse variants.
 //!
 //! # References
 //!
@@ -52,9 +57,12 @@
 //!   reproduced on the Pippin page of the Preterhuman wiki.
 //! - \[2] `DingusPPC` `82aa59be`, `devices/common/adb/adbapplejack.cpp` and
 //!   `adbmouse.cpp`, read for the values; `ClassicMac` has the same ones.
+//! - \[3] Pippin research note, `docs/research/pippin/README.md:161-162`.
+//! - \[4] `crates/top-adb/src/keyboard.rs:1-45` and
+//!   `crates/top-adb/src/mouse.rs:1-30`.
 
-use top_adb::{ADDRESS_MOUSE, Data, Device, Link, Outcome, transact};
-use top_state::Pod;
+use top_adb::{ADDRESS_MOUSE, Data, Device, Keyboard, Link, Mouse, Outcome, transact};
+use top_state::{Pod, file};
 
 /// Switches of the `AppleJack`, as bits.
 pub mod switch {
@@ -110,7 +118,12 @@ pub enum Unit {
     #[default]
     Empty,
     AppleJack,
+    Keyboard,
+    Mouse,
 }
+
+/// Resolution of the one-button mouse.
+pub const MOUSE_COUNTS_PER_INCH: u16 = Mouse::COUNTS_PER_INCH;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 struct AppleJack {
@@ -243,15 +256,27 @@ impl Device for AppleJack {
     }
 }
 
-/// A controller port with what stands in it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(crate) struct Port {
-    /// Something is plugged in.
+/// The first port layout knew only the original controller.
+#[derive(Clone, Copy, Pod)]
+struct PortV1 {
     #[id(1)]
     plugged: bool,
-    /// In an empty port, a unit nobody has touched.
     #[id(2)]
     unit: AppleJack,
+}
+
+/// A controller port with exactly one active unit when plugged in.
+/// The original controller stays at its initial state for other units.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub(crate) struct Port {
+    #[id(1)]
+    plugged: bool,
+    #[id(2)]
+    unit: AppleJack,
+    #[id(3)]
+    keyboard: Option<Keyboard>,
+    #[id(4)]
+    mouse: Option<Mouse>,
 }
 
 impl Port {
@@ -259,16 +284,113 @@ impl Port {
         Self {
             plugged: false,
             unit: AppleJack::new(SEEDS[index]),
+            keyboard: None,
+            mouse: None,
+        }
+    }
+
+    pub(crate) fn migrate(prior: file::Prior<'_>, port: &mut Self) -> Result<(), file::Error> {
+        let mut old = PortV1 {
+            plugged: false,
+            unit: port.unit,
+        };
+        prior.decode(
+            &file::Schema {
+                tag: *b"PNPT",
+                version: 1,
+                previous: None,
+            },
+            &mut old,
+        )?;
+        *port = Self {
+            plugged: old.plugged,
+            unit: old.unit,
+            keyboard: None,
+            mouse: None,
+        };
+        Ok(())
+    }
+
+    const fn kind(&self) -> Unit {
+        if !self.plugged {
+            Unit::Empty
+        } else if self.keyboard.is_some() {
+            Unit::Keyboard
+        } else if self.mouse.is_some() {
+            Unit::Mouse
+        } else {
+            Unit::AppleJack
         }
     }
 
     /// Whether the port with this index can have this state.
     pub(crate) fn is_valid(&self, index: usize) -> bool {
-        if self.plugged {
-            self.unit.is_valid()
-        } else {
-            *self == Self::empty(index)
+        let idle = self.unit == AppleJack::new(SEEDS[index]);
+        match (&self.keyboard, &self.mouse) {
+            (Some(_), Some(_)) => false,
+            (Some(keys), None) => self.plugged && idle && keys.is_valid(),
+            (None, Some(mouse)) => self.plugged && idle && mouse.is_valid(),
+            (None, None) if self.plugged => self.unit.is_valid(),
+            (None, None) => idle,
         }
+    }
+}
+
+// Only plugged ports participate. Forward the whole Device contract so
+// the bus can arbitrate even between different kinds at the same address.
+macro_rules! dispatch {
+    ($port:ident, $method:ident($($arg:ident),*)) => {
+        match $port {
+            Port { keyboard: Some(part), .. } => part.$method($($arg),*),
+            Port { mouse: Some(part), .. } => part.$method($($arg),*),
+            Port { unit, .. } => unit.$method($($arg),*),
+        }
+    };
+}
+
+impl Device for Port {
+    fn link(&self) -> &Link {
+        dispatch!(self, link())
+    }
+
+    fn link_mut(&mut self) -> &mut Link {
+        dispatch!(self, link_mut())
+    }
+
+    fn reset(&mut self) {
+        dispatch!(self, reset());
+    }
+
+    fn flush(&mut self) {
+        dispatch!(self, flush());
+    }
+
+    fn talk(&self, register: u8) -> Option<Data> {
+        dispatch!(self, talk(register))
+    }
+
+    fn sent(&mut self, register: u8) {
+        dispatch!(self, sent(register));
+    }
+
+    fn listen(&mut self, register: u8, data: &Data) {
+        dispatch!(self, listen(register, data));
+    }
+
+    fn wants_service(&self) -> bool {
+        dispatch!(self, wants_service())
+    }
+
+    fn knows_handler(&self, handler: u8) -> bool {
+        dispatch!(self, knows_handler(handler))
+    }
+
+    fn activator_pressed(&self) -> bool {
+        dispatch!(self, activator_pressed())
+    }
+
+    fn self_test(&mut self) {
+        dispatch!(self, self_test());
     }
 }
 
@@ -281,47 +403,60 @@ impl Ports {
         Self([Port::empty(0), Port::empty(1)])
     }
 
+    fn port(&self, index: usize) -> Option<&Port> {
+        self.0.as_slice().get(index)
+    }
+
     /// What stands in a port. `None` for a port that does not exist.
     #[must_use]
     pub fn unit(&self, port: usize) -> Option<Unit> {
-        self.0.as_slice().get(port).map(|port| {
-            if port.plugged {
-                Unit::AppleJack
-            } else {
-                Unit::Empty
-            }
-        })
+        self.port(port).map(Port::kind)
     }
 
-    /// The switches that are held on the unit in a port.
+    /// The switches held on an `AppleJack`.
     #[must_use]
     pub fn switches(&self, port: usize) -> Option<u32> {
-        self.0
-            .as_slice()
-            .get(port)
-            .filter(|port| port.plugged)
-            .map(|port| port.unit.held)
+        self.port(port)
+            .filter(|p| p.kind() == Unit::AppleJack)
+            .map(|p| p.unit.held)
     }
 
-    /// Takes out what stands in a port and plugs a new unit in. The unit that
-    /// is there already stays as it is. Returns `false` for a port that does
-    /// not exist.
+    /// Held ADB contacts by seven-bit code, low word first.
+    #[must_use]
+    pub fn keys(&self, port: usize) -> Option<[u64; 2]> {
+        Some(self.port(port)?.keyboard.as_ref()?.held())
+    }
+
+    /// The current mouse button level.
+    #[must_use]
+    pub fn mouse_button(&self, port: usize) -> Option<bool> {
+        Some(self.port(port)?.mouse.as_ref()?.pressed())
+    }
+
+    /// Repeating the same attachment preserves the device and its link.
     pub(crate) fn plug(&mut self, index: usize, unit: Unit) -> bool {
         let Some(present) = self.unit(index) else {
             return false;
         };
         if present != unit {
-            self.0[index] = Port {
-                plugged: unit == Unit::AppleJack,
-                ..Port::empty(index)
-            };
+            let mut port = Port::empty(index);
+            port.plugged = unit != Unit::Empty;
+            match unit {
+                Unit::Keyboard => port.keyboard = Some(Keyboard::new(SEEDS[index])),
+                Unit::Mouse => port.mouse = Some(Mouse::new(SEEDS[index])),
+                Unit::Empty | Unit::AppleJack => {}
+            }
+            self.0[index] = port;
         }
         true
     }
 
-    /// Returns `false` for a port without a unit.
     pub(crate) fn input(&mut self, index: usize, input: Input) -> bool {
-        let Some(port) = self.0.get_mut(index).filter(|port| port.plugged) else {
+        let Some(port) = self
+            .0
+            .get_mut(index)
+            .filter(|p| p.kind() == Unit::AppleJack)
+        else {
             return false;
         };
         let unit = &mut port.unit;
@@ -331,17 +466,29 @@ impl Ports {
         true
     }
 
+    pub(crate) fn set_keys(&mut self, index: usize, down: [u64; 2]) -> bool {
+        self.0
+            .get_mut(index)
+            .and_then(|p| p.keyboard.as_mut())
+            .is_some_and(|keyboard| keyboard.set_keys(down))
+    }
+
+    pub(crate) fn mouse(&mut self, index: usize, pressed: bool, right: i32, down: i32) -> bool {
+        let Some(mouse) = self.0.get_mut(index).and_then(|p| p.mouse.as_mut()) else {
+            return false;
+        };
+        mouse.input(pressed, right, down);
+        true
+    }
+
     /// Runs one transaction with the units on the bus.
     pub(crate) fn transact(&mut self, command: u8, data: Option<Data>) -> Outcome {
-        let mut units = self
-            .0
-            .iter_mut()
-            .filter(|port| port.plugged)
-            .map(|port| &mut port.unit);
-        match (units.next(), units.next()) {
-            (Some(first), Some(second)) => transact(&mut [first, second], command, data),
-            (Some(only), _) => transact(&mut [only], command, data),
-            (None, _) => transact::<AppleJack>(&mut [], command, data),
+        let [first, second] = &mut self.0;
+        match (first.plugged, second.plugged) {
+            (true, true) => transact(&mut self.0, command, data),
+            (true, false) => transact(core::slice::from_mut(first), command, data),
+            (false, true) => transact(core::slice::from_mut(second), command, data),
+            (false, false) => transact::<Port>(&mut [], command, data),
         }
     }
 }

@@ -182,3 +182,59 @@ fn a_console_without_a_rom_does_not_start() {
         Some(PowerOnError::Build(crate::BuildError::RomSize))
     );
 }
+
+#[test]
+fn old_port_files_keep_applejack_motion_and_an_empty_second_port() {
+    use crate::applejack::{Input, Unit, switch};
+    use top_state::{file::Compatibility, xxh64};
+
+    let program = busy();
+    let mut system = power_on(&program);
+    assert!(system.pippin_plug(0, Unit::AppleJack).unwrap());
+    let input = Input {
+        switches: switch::RED,
+        right: 73,
+        down: -5,
+    };
+    assert!(system.pippin_input(0, input).unwrap());
+    let expected = hash(&mut system);
+    let mut scratch = system.state_scratch();
+    let (bytes, entries) = system.pippin_file_requirements(&mut scratch).unwrap();
+    let mut image = vec![0; bytes];
+    let length = system.pippin_save_file(&mut image, &mut scratch).unwrap();
+    image.truncate(length);
+
+    // Rebuild both PNPT chunks with the v1 fields only (File §§2 and 4).
+    // Remove the optional devices, keeping the original per-port link seeds.
+    let mut at = 22;
+    let mut count = 0;
+    while at < image.len() {
+        let start = at + 23;
+        let len = u32::from_be_bytes(image[at + 19..start].try_into().unwrap()) as usize;
+        let end = start + len;
+        if &image[at..at + 4] == b"PNPT" {
+            let second = start + 7 + 1;
+            let unit = u32::from_be_bytes(image[second + 3..second + 7].try_into().unwrap());
+            let old = 15 + unit;
+            let sum = start + old as usize;
+            image[at + 9..at + 11].copy_from_slice(&1_u16.to_be_bytes());
+            image[at + 11..at + 19].copy_from_slice(&0x30bf_f673_73ae_e88e_u64.to_be_bytes());
+            image[at + 19..start].copy_from_slice(&old.to_be_bytes());
+            image.drain(sum..end);
+            let digest = xxh64(0, &image[at..sum]);
+            image[sum..sum + 8].copy_from_slice(&digest.to_be_bytes());
+            at = sum + 8;
+            count += 1;
+        } else {
+            at = end + 8;
+        }
+    }
+    assert_eq!(count, 2);
+    assert!(system.pippin_plug(0, Unit::Mouse).unwrap());
+    assert!(system.pippin_plug(1, Unit::Keyboard).unwrap());
+    let report = system
+        .pippin_load_file(&image, &mut scratch, &mut Directory::new(entries))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Migrated);
+    assert_eq!(hash(&mut system), expected);
+}

@@ -4704,6 +4704,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-content",
  "top-host-api",
+ "top-mame-seat",
  "top-probe",
  "top-session",
  "top-systems",
@@ -5199,6 +5200,7 @@ dependencies = [
  "top-host-api",
  "top-io",
  "top-libretro-host",
+ "top-mame-seat",
  "top-mmi-synth",
  "top-music",
  "top-probe",
@@ -5565,6 +5567,15 @@ version = "0.1.0"
 dependencies = [
  "top-bus",
  "top-state",
+]
+
+[[package]]
+name = "top-tpb-seat"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "top-host-api",
+ "top-workbench",
 ]
 
 [[package]]

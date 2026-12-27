@@ -239,3 +239,99 @@ fn nominal_times() {
         command - 65 + 300 + 260
     );
 }
+
+#[test]
+fn keyboard_preserves_short_taps_and_orders_simultaneous_changes() {
+    let mut keys = Keyboard::new(1);
+    let shift = 1 << 0x38;
+    assert!(keys.set_keys([shift | 1, 0]));
+    assert!(keys.set_keys([shift | 1, 0]));
+    assert!(keys.set_keys([2, 0]));
+    assert!(keys.set_keys([0, 0]));
+    assert!(keys.is_valid());
+    let mut devices = [&mut keys];
+    for expected in [0x3800, 0xB880, 0x0181] {
+        assert!(transact(&mut devices, 0x3C, None).service_request);
+        assert_eq!(word(transact(&mut devices, 0x2C, None)), Some(expected));
+    }
+    assert_eq!(word(transact(&mut devices, 0x2C, None)), None);
+    assert!(!transact(&mut devices, 0x3C, None).service_request);
+}
+
+#[test]
+fn keyboard_power_owns_both_bytes_and_never_looks_like_padding() {
+    let mut keys = Keyboard::new(1);
+    assert!(keys.set_keys([1, 1 << 63]));
+    assert!(keys.set_keys([1, 0]));
+    assert!(keys.set_keys([0, 0]));
+    for expected in [0x00FF, 0x7F7F, 0xFFFF, 0x80FF] {
+        assert_eq!(word(transact(&mut [&mut keys], 0x2C, None)), Some(expected));
+    }
+    assert!(!keys.wants_service());
+}
+
+#[test]
+fn keyboard_overflow_refuses_the_whole_change() {
+    let mut keys = Keyboard::new(2);
+    assert!(keys.set_keys([u64::MAX - 1, u64::MAX]));
+    let before = keys;
+    assert!(!keys.set_keys([1, 0]));
+    assert_eq!(keys, before);
+    assert!(keys.set_keys([u64::MAX; 2]));
+    assert!(keys.is_valid());
+    assert!(keys.set_keys([u64::MAX; 2]));
+    assert!(!keys.set_keys([u64::MAX - 1, u64::MAX]));
+    keys.flush();
+    assert!(keys.set_keys([0; 2]));
+    assert!(keys.is_valid());
+}
+
+#[test]
+fn keyboard_status_tracks_contacts_and_only_the_led_bits_take_writes() {
+    // Register 2 contact assignments are single-source (TMK).
+    let mut keys = Keyboard::new(1);
+    assert!(keys.set_keys([1 << 0x38, 0]));
+    let mut bus = [&mut keys];
+    transact(&mut bus, 0x2A, Some(Data::word(0x0005)));
+    assert_eq!(word(transact(&mut bus, 0x2E, None)), Some(0xFBFD));
+    transact(&mut bus, 0x21, None);
+    assert!(transact(&mut bus, 0x2C, None).data.is_none());
+    assert_eq!(word(transact(&mut bus, 0x2E, None)), Some(0xFBFD));
+    transact(&mut bus, 0x2B, Some(Data::word(3)));
+    assert_eq!(word(transact(&mut bus, 0x2F, None)).unwrap() & 255, 3);
+    transact(&mut bus, 0, None);
+    assert_eq!(word(transact(&mut bus, 0x2F, None)).unwrap() & 255, 2);
+    assert_eq!(word(transact(&mut bus, 0x2E, None)), Some(0xFBFF));
+    assert_eq!(word(transact(&mut bus, 0x2C, None)), Some(0x38FF));
+}
+
+#[test]
+fn keyboard_keeps_both_events_on_losing_a_collision() {
+    let mut devices = [Keyboard::new(1), Keyboard::new(2)];
+    assert!(devices[0].set_keys([1, 0]));
+    assert!(devices[1].set_keys([6, 0]));
+    assert_eq!(word(transact(&mut devices, 0x2C, None)), Some(0x00FF));
+    assert_eq!(word(transact(&mut devices, 0x2C, None)), Some(0x0102));
+    assert!(devices.iter().all(Keyboard::is_valid));
+}
+
+#[test]
+fn mouse_button_and_signed_counts_survive_a_split_report() {
+    let mut mouse = Mouse::new(1);
+    mouse.input(true, 64, -65);
+    assert!(mouse.activator_pressed());
+    let mut bus = [&mut mouse];
+    assert!(transact(&mut bus, 0x2C, None).service_request);
+    assert_eq!(word(transact(&mut bus, 0x3C, None)), Some(0x40BF));
+    assert_eq!(word(transact(&mut bus, 0x3C, None)), Some(0x7F81));
+    assert!(transact(&mut bus, 0x3C, None).data.is_none());
+    bus[0].input(false, 0, 0);
+    assert_eq!(word(transact(&mut bus, 0x3C, None)), Some(0x8080));
+    bus[0].input(true, i32::MIN, i32::MAX);
+    bus[0].input(true, -1, 1);
+    assert_eq!(word(transact(&mut bus, 0x3C, None)), Some(0x3FC0));
+    transact(&mut bus, 0x31, None);
+    assert!(transact(&mut bus, 0x3C, None).data.is_none());
+    transact(&mut bus, 0, None);
+    assert_eq!(word(transact(&mut bus, 0x3C, None)), Some(0x0080));
+}

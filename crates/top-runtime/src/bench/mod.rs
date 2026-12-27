@@ -9,9 +9,10 @@
 //! ## Use
 //!
 //! 1. [`BenchRuntime::start`] opens the thread.
-//! 2. Every machine is started by the usual `Runtime::spawn…` call with
+//! 2. Start native machines by the usual `Runtime::spawn…` call with
 //!    [`BenchRuntime::place`] in [`RuntimeOptions::bench`](crate::RuntimeOptions).
-//!    Seats are numbered in that order.
+//!    For an observation-only bench, add one verified reference last with
+//!    [`BenchRuntime::place_mame`] (ADR-0079). Seats are numbered in that order.
 //! 3. [`BenchRuntime::power_on`] puts them on one timeline, paused. Machines
 //!    that go on from states they had elsewhere take
 //!    [`BenchRuntime::power_on_rejoining`] instead.
@@ -61,6 +62,7 @@ pub mod compare;
 mod gb_phone;
 mod history;
 mod input;
+pub mod mame;
 mod port;
 // The stage moves its seats onto workers in the next cut of #2078.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -195,6 +197,8 @@ pub enum BenchReply {
 
 #[derive(Debug)]
 pub enum BenchCommandError {
+    /// This run has included a non-canonical MAME reference (ADR-0079).
+    ObservationOnly,
     /// The bench has not been powered on.
     PoweredOff,
     MustBePaused,
@@ -281,8 +285,11 @@ pub struct BenchState {
     pub seats: Vec<SeatState>,
     pub fast_forward: Option<FastForwardSpeed>,
     /// Names the machines, games and places, for [`BenchSlots`]. `None` before
-    /// power-on.
+    /// power-on and throughout an observation-only run.
     pub identity: Option<u64>,
+    /// Separate diagnostic evidence. Remains present after detaching the
+    /// reference. Such a run never publishes a bench file identity.
+    pub mame: Option<Arc<mame::Diagnostics>>,
     /// How many turns can be undone. `None` if rewind is off or a machine on
     /// the bench has none.
     pub rewind: Option<usize>,
@@ -318,6 +325,7 @@ impl Default for BenchState {
             seats: Vec::new(),
             fast_forward: None,
             identity: None,
+            mame: None,
             rewind: None,
             rewind_span: None,
             rewinding: false,
@@ -345,6 +353,7 @@ type Closed = mpsc::Receiver<io::Result<()>>;
 
 enum BenchMessage {
     Seat(Starter, mpsc::Sender<io::Result<Closed>>),
+    Mame(Starter, mpsc::Sender<io::Result<Closed>>),
     PowerOn {
         phases: Vec<u64>,
         router: InputRouter,

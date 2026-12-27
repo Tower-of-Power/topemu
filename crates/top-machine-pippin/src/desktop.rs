@@ -260,11 +260,11 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn load(&mut self, via: &Via, scalars: &CudaScalars, ports: Ports) {
+    pub(crate) fn load(&mut self, via: &Via, scalars: &CudaScalars, ports: &Ports) {
         self.via = *via;
         self.cuda = scalars.cuda;
         self.wires = scalars.wires;
-        self.ports = ports;
+        self.ports = *ports;
         self.at = scalars.at;
         self.off = scalars.off;
         self.plan();

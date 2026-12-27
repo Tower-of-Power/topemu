@@ -19,11 +19,12 @@ use crate::{
     catalog::Cpu,
     coverage::Coverage,
     input::Layout,
+    mame::Mame,
     native::NativeBridge,
     tools::{self, Tool},
 };
 
-/// Native ports have a fixed rational frame rate. Preserve the integer
+/// Native ports and MAME have a fixed rational frame rate. Preserve the integer
 /// remainder exactly, including across saves and best-frame searches.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) enum FrameRemainder {
@@ -55,11 +56,12 @@ impl From<Value> for Output {
     }
 }
 
-/// Keep TPB1 extensions local to MCP. Both variants share Machine for the
-/// ordinary frame, audio and state tools.
+/// Keep protocol-specific operations local to MCP. All backends share Machine
+/// for the ordinary frame, audio and state tools.
 pub(crate) enum Backend {
     Host(Box<dyn Machine>),
     Native(Box<NativeBridge>),
+    Mame(Box<Mame>),
 }
 
 impl Deref for Backend {
@@ -68,6 +70,7 @@ impl Deref for Backend {
         match self {
             Self::Host(m) => m.as_ref(),
             Self::Native(m) => m.as_ref(),
+            Self::Mame(m) => m.as_ref(),
         }
     }
 }
@@ -77,6 +80,7 @@ impl DerefMut for Backend {
         match self {
             Self::Host(m) => m.as_mut(),
             Self::Native(m) => m.as_mut(),
+            Self::Mame(m) => m.as_mut(),
         }
     }
 }
@@ -173,6 +177,7 @@ impl Session {
         let cut = self.machine.cut();
         let domain = match self.machine {
             Backend::Native(_) => "native_frame".into(),
+            Backend::Mame(_) => "mame_frame".into(),
             Backend::Host(_) if self.info.system == "libretro" => "libretro_frame".into(),
             // These machines share the legacy Md wire tag. Name the board
             // whose ticks masterClock counts, leaving state and event tags intact.
@@ -196,6 +201,9 @@ impl Session {
             "clock_domain": domain,
             "stopped_at": self.stopped,
         });
+        if let Backend::Mame(reference) = &self.machine {
+            reference.status(&mut value);
+        }
         if let Some(ms) = self.virtual_time_ms() {
             value["virtual_time_ms"] = ms.into();
         }
@@ -303,6 +311,29 @@ impl Server {
             })
     }
 
+    // A comparison is diagnostic even if the active session is unrelated.
+    fn references_mame(&self, tool: &str, args: &Args) -> bool {
+        let reference = |handle: &str| {
+            self.sessions
+                .get(handle)
+                .is_some_and(|s| matches!(s.machine, Backend::Mame(_)))
+        };
+        if tool.starts_with("compare.") {
+            return ["a", "b"].iter().any(|key| {
+                args.text(key)
+                    .and_then(|spec| self.resolve_session(spec).ok())
+                    .is_some_and(|h| reference(&h))
+            });
+        }
+        if tool.starts_with("session.") || tool.starts_with("script.") {
+            return false;
+        }
+        self.target
+            .as_deref()
+            .or(self.active.as_deref())
+            .is_some_and(reference)
+    }
+
     /// Check the arguments, run the tool and record a call that worked.
     pub(crate) fn call(&mut self, tool: &Tool, given: &Map<String, Value>) -> Result<Output> {
         let args = Args::check(tool.name, tool.params, given)?;
@@ -316,9 +347,13 @@ impl Server {
                 }
             }
         }
+        let reference = self.references_mame(tool.name, &args);
         let result = (tool.run)(self, &args);
         self.target = previous_target;
-        let output = result?;
+        let mut output = result?;
+        if reference && let Some(object) = output.value.as_object_mut() {
+            object.insert("canonical".into(), false.into());
+        }
         // A refused call would stop the replay.
         if !tool.name.starts_with("script.")
             && let Some(steps) = &mut self.recording

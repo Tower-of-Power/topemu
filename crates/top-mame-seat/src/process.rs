@@ -58,7 +58,7 @@ impl Peer {
         // Lua integers are signed.
         let generation = u64::from_le_bytes(bytes) >> 1;
         let directory = PrivateDir::create(generation)?;
-        fs::write(directory.0.join("boot.lua"), include_bytes!("boot.lua"))?;
+        fs::write(directory.0.join("boot.lua"), crate::BOOTSTRAP)?;
         let roms = launch.rom_path.canonicalize()?;
         if !roms.is_dir() || roms.to_string_lossy().contains([';', '$']) {
             return Err(Fault::Configuration);

@@ -1758,3 +1758,6 @@ fn input_roll_reports_real_fields_of_each_seat_without_consuming_the_log() {
     };
     assert!(!log.records().is_empty());
 }
+
+#[cfg(all(unix, target_endian = "little"))]
+mod reference;

@@ -65,7 +65,7 @@ impl SeatPort {
             effects: Staged::default(),
             mark: Mark::default(),
         };
-        port.publish(seat);
+        port.publish(seat, false);
         port
     }
 
@@ -133,7 +133,7 @@ impl SeatPort {
     }
 
     /// Show the machine at its present cut in the status of its handle.
-    pub(super) fn publish(&mut self, seat: &mut FieldSeat) {
+    pub(super) fn publish(&mut self, seat: &mut FieldSeat, observation: bool) {
         let session = &mut *seat.session;
         let av = session.core().av_info();
         self.shown.av_info = Some(av);
@@ -145,6 +145,10 @@ impl SeatPort {
         self.shown.pictures = self.video.activity();
         driver::observe_session(session, &mut self.shown);
         self.shown = driver::live_status(session, &self.shown);
+        if observation {
+            self.shown.digests = None;
+            self.shown.slot_ready = false;
+        }
         let failures = seat.save_failures();
         self.shown.save_failures = failures;
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = self.shown;

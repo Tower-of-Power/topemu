@@ -2143,6 +2143,8 @@ fn audio_analyze_and_compare_mcp_json_backward_compatibility() {
 }
 
 mod controllers;
+#[cfg(all(unix, target_endian = "little"))]
+mod mame;
 pub(crate) mod native;
 
 #[test]

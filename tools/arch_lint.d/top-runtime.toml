@@ -11,6 +11,7 @@ deps = [
     "top-gfx",
     "top-host-api",
     "top-libretro-host",
+    "top-mame-seat",
     "top-media",
     "top-probe",
     "top-session",

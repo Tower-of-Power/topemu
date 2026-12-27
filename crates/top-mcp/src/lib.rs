@@ -21,6 +21,7 @@ mod coverage;
 mod input;
 mod inspect;
 mod io_tools;
+mod mame;
 mod native;
 mod protocol;
 mod regions;

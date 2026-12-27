@@ -39,8 +39,8 @@ A client that takes a command, for example:
 ```
 
 Only connect trusted clients and run trusted scripts. The server opens and
-writes local files with the permissions of the user who starts it. A native
-session can also launch a local executable with those permissions.
+writes local files with the permissions of the user who starts it. Native
+ports and MAME references launch local executables with those permissions.
 
 ## A first session
 
@@ -115,6 +115,93 @@ them and `mem.read` or `mem.write` with `region`, `offset` and `len` or
 `bytes`. Without state support set `restore_best: false` when searching a
 native session. CPU steps, breakpoints and instruction traces need an
 emulated processor.
+
+## MAME references
+
+Use `session.open` on a little-endian POSIX host with a trusted, user-supplied
+MAME 0.289 executable and one local ROM directory. The server supplies a fixed
+Lua bootstrap and gives each child a private working and writable directory.
+The child has the user's file access. Only enable this for trusted clients
+and scripts. Embedders opt in with `Server::with_native_ports()`.
+
+These are illustrative arguments. Replace the driver, device tags, channels
+and input fields with those of the selected machine. No stock driver has
+completed [ADR-0079 qualification](../adr/0079-mame-workbench-seat.md).
+
+```json
+{
+  "system": "mame",
+  "name": "ref",
+  "path": "/opt/mame/mame",
+  "rompath": "/games/arcade",
+  "driver": "example",
+  "speakers": [{"tag": ":mono", "channel": 0}, {"tag": ":mono", "channel": 0}],
+  "bindings": [{"port": 0, "button": 2, "tag": ":SYSTEM", "mask": 1, "token": "COIN1"}],
+  "timeout_ms": 30000
+}
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `system` | Required. Use exactly `"mame"` with `session.open`. |
+| `path` | Required absolute path to the executable. The shared alias `rom` also denotes the executable here. |
+| `rompath` | Required absolute path to a single directory. Its resolved path must contain neither `;` nor `$`. |
+| `driver` | Required short name, 1–255 ASCII letters, digits or underscores. |
+| `speakers` | Required array of exactly two objects in left, right order. Each has a speaker `tag` and an integer `channel` from 0 to 255. Repeat a channel for mono. |
+| `bindings` | Optional array of up to 32 digital fields. Defaults to no input. Each object has integer `port` (0 or 1), integer `button` (0–15), input port `tag`, single-bit unsigned 32-bit integer `mask` and exact MAME `token`. Both (port, button) and (tag, mask) must be unique. |
+| `timeout_ms` | Optional deadline per exchange, 1–600000 milliseconds. Defaults to 30000. |
+| `name`, `keep_open` | Optional unique session alias and boolean. Existing sessions stay open by default. |
+
+Tags begin with `:`. Tags and tokens use 1–255 printable ASCII characters
+without spaces. The two nested object shapes accept only the keys shown.
+Process overrides (`args`, `cwd`, `env`), `core`, `bios`, `base_dir`, `options`
+and `a8` are refused. The driver must have one raster or LCD screen at a
+fixed rate up to 1000 Hz.
+
+With a console or TPB1 session named `ours` open, try these calls in order.
+
+```text
+compare.step       {"a":"ours","b":"ref","duration_ms":1000,"input_b":{"buttons":["select"],"hold_frames":1}}
+compare.frames     {"a":"ours","b":"ref"}
+compare.audio      {"a":"ours","b":"ref"}
+compare.pixel      {"a":"ours","b":"ref","x":0,"y":0}
+compare.palette    {"a":"ours","b":"ref"}
+compare.filmstrip  {"a":"ours","b":"ref","count":3,"every_ms":100}
+compare.find_frame {"a":"ours","b":"ref","search":"b","max_frames":30,"restore_best":false}
+cpu.registers      {"session":"ref","cpu":":maincpu","register":"PC"}
+mem.read           {"session":"ref","cpu":":maincpu","memory":"program","address":"0x1000","length":16}
+session.close      {"session":"ref"}
+```
+
+- `session.info` gives the build, screen, bindings and guest preroll origin.
+  Frame zero is the first parked callback. Run at least one field for a
+  picture. Use `run.step_frames`, `run.step_until` or `run.step` /
+  `run.step_device` with `"mode":"field"` and optional `count`. The latter
+  two accept no processor or frame limit. `run.status` includes the guest
+  stamp and local field count. `video.*` uses the original raster and
+  `audio.*` captures the 48 kHz stereo samples actually delivered. A field
+  can have zero or several sound blocks.
+- `input.set`, `input.get`, `input.tap` and comparison inputs use pad bits
+  0–15 in order `b y select start up down left right a x l r l2 r2 l3 r3`.
+  Unmapped presses are refused. `input.console {"action":"coin1"}` pulses
+  one unambiguous mapped token for one field and restores held levels.
+  `session.reset {"kind":"soft"}` applies on the next field. Reopen for power-on.
+- Inspection is read-only at a parked cut. Give a device tag in `cpu`
+  (alias `device`) and an exact integer `register` name. For `mem.read`,
+  `memory.read` or `cpu.read_memory`, supply `cpu`, an address space name in
+  `memory` and a 32-bit `address`. The range (1–4096 bytes, default 16) must
+  lie in an unambiguous named 8-bit RAM share. Reads observe backing bytes.
+  There is no processor probe, command console, expression evaluation or write access.
+- `state.save` and `state.load` offer experimental, same-instance memory
+  slots only. A driver may refuse them. Use `restore_best: false` to search
+  without checkpoints. If a driver refuses a checkpoint partway through
+  a search, the error reports the current frame. The server leaves the
+  driver there because a failed restore can retire the child.
+- All observations and comparisons with MAME are non-canonical
+  (`canonical: false`). They cannot support Hardcore, Ranked or Verify.
+  A crash, timeout or malformed response retires the child at its last
+  valid cut. Check `run.status.stopped_at`, close it and open a fresh session.
+  The server never retries a failed field.
 
 ## Tools
 
@@ -262,12 +349,13 @@ that a later step uses with a reference.
 
 ## Support by system
 
-Every emulated system loads, runs, takes input, gives pictures and saves states. The
+Every built-in system loads, runs, takes input, gives pictures and saves states. The
 debugger tools depend on the system:
 
 | System | Debugger tools |
 | --- | --- |
 | Native port | Optional semantic inspection, memory and states as declared in `session.info`. |
+| [MAME reference](#mame-references) | Field steps, read-only integer registers and mapped RAM. Experimental in-memory checkpoints. |
 | Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
 | Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
 | Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |

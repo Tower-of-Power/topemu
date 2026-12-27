@@ -308,8 +308,8 @@ macro_rules! instances {
         $visit!(drive, State, [4, 2, 1, 3], *b"PNCD", 3_u16);
         $visit!(via, Via, [5, 0, 0, 0], *b"PNVI", 1_u16);
         $visit!(cuda, CudaScalars, [5, 1, 0, 0], *b"PNCU", 1_u16);
-        $visit!(port_1, Port, [6, 1, 0, 0], *b"PNPT", 1_u16);
-        $visit!(port_2, Port, [6, 2, 0, 0], *b"PNPT", 1_u16);
+        $visit!(port_1, Port, [6, 1, 0, 0], *b"PNPT", 2_u16);
+        $visit!(port_2, Port, [6, 2, 0, 0], *b"PNPT", 2_u16);
         $visit!(codec, CodecScalars, [7, 0, 0, 0], *b"PNAC", 1_u16);
         $visit!(serial, SerialScalars, [8, 0, 0, 0], *b"PNSC", 1_u16);
         $visit!(flash, top_am29f010::State, [9, 0, 0, 0], *b"PNFL", 1_u16);
@@ -396,7 +396,7 @@ impl Stateful for Machine {
         self.board.interrupts = s.io.interrupts;
         self.board.channels = s.io.channels;
         let ports = Ports([s.port_1, s.port_2]);
-        self.board.desktop.load(&s.via, &s.cuda, ports);
+        self.board.desktop.load(&s.via, &s.cuda, &ports);
         self.board.disc.load(&s.scsi, &s.drive);
         self.board.sound.load(&s.codec, &s.sound);
         self.board.flash.load(s.flash);
@@ -511,6 +511,17 @@ impl Stateful for Machine {
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut Scalars, visitor: &mut V) -> Result<(), file::Error> {
         macro_rules! visit {
+            ($field:ident, Port, $path:expr, $tag:expr, $version:expr) => {
+                visitor.instance(
+                    $path,
+                    &Schema::<Port> {
+                        tag: $tag,
+                        version: $version,
+                        previous: Some(Port::migrate),
+                    },
+                    &mut s.$field,
+                )?;
+            };
             ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
                 visitor.instance(
                     $path,

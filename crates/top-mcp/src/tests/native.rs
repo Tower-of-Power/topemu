@@ -230,7 +230,7 @@ fn bridge_child() {
     }
 }
 
-fn launch(mode: &str) -> Value {
+pub(super) fn launch(mode: &str) -> Value {
     json!({"system":"native","path":env::current_exe().unwrap(),"name":"pc",
         "args":["--exact","tests::native::bridge_child","--quiet","--test-threads=1"],
         "env":{(MODE):mode},"cwd":env::temp_dir(),"timeout_ms":3000})
@@ -255,9 +255,9 @@ fn pair(mode: &str) -> Server {
     s
 }
 
-struct Scratch(PathBuf);
+pub(super) struct Scratch(pub(super) PathBuf);
 impl Scratch {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let path = env::temp_dir().join(format!("top-mcp-native-{}-{name}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)

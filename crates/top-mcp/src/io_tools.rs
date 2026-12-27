@@ -18,6 +18,7 @@ use crate::{
     catalog,
     coverage::Coverage,
     inspect::{hex, write_file},
+    mame::Mame,
     native::NativeBridge,
     server::{Backend, FrameRemainder, Output, Session},
     visual::{self, Rect},
@@ -80,6 +81,20 @@ fn open_machine(
         return Err(ToolError::new(
             "The core argument requires system libretro.",
         ));
+    }
+    if system == Some("mame") {
+        if !explicit_open || !server.native_ports {
+            return Err(ToolError::new(
+                "MAME requires session.open with trusted executable support enabled.",
+            ));
+        }
+        return Mame::open(path, args).map(Box::new).map(Backend::Mame);
+    }
+    if ["driver", "rompath", "speakers", "bindings"]
+        .iter()
+        .any(|key| args.has(key))
+    {
+        return Err(ToolError::new("MAME arguments require system mame."));
     }
     if system == Some("native") {
         if !explicit_open || !server.native_ports {
@@ -222,8 +237,10 @@ fn open(server: &mut Server, args: &Args, keep_default: bool) -> Result<Output> 
     if let Some(av) = av {
         value["av"] = av;
     }
-    if let Backend::Native(port) = &session.machine {
-        port.describe(&mut value);
+    match &session.machine {
+        Backend::Native(port) => port.describe(&mut value),
+        Backend::Mame(reference) => reference.describe(&mut value),
+        Backend::Host(_) => {}
     }
     if !keep_open && let Some(prev) = server.active.take() {
         server.sessions.remove(&prev);
@@ -250,7 +267,7 @@ pub(crate) fn list_sessions(server: &mut Server, _: &Args) -> Result<Output> {
         .sessions
         .values()
         .map(|s| {
-            json!({
+            let mut row = json!({
                 "session": s.handle,
                 "name": s.name,
                 "active": active == Some(s.handle.as_str()),
@@ -260,7 +277,11 @@ pub(crate) fn list_sessions(server: &mut Server, _: &Args) -> Result<Output> {
                 "frame": s.frame,
                 "virtual_time_ms": s.virtual_time_ms(),
                 "av": s.av_json(),
-            })
+            });
+            if matches!(s.machine, Backend::Mame(_)) {
+                row["canonical"] = false.into();
+            }
+            row
         })
         .collect();
     Ok(json!({
@@ -329,8 +350,10 @@ pub(crate) fn info(server: &mut Server, _: &Args) -> Result<Output> {
             .collect::<Vec<_>>(),
         "status": session.status(),
     });
-    if let Backend::Native(port) = &session.machine {
-        port.describe(&mut value);
+    match &session.machine {
+        Backend::Native(port) => port.describe(&mut value),
+        Backend::Mame(reference) => reference.describe(&mut value),
+        Backend::Host(_) => {}
     }
     if let Some(av) = session.av_json() {
         value["av"] = av;
@@ -494,6 +517,9 @@ pub(crate) fn save_state(server: &mut Server, args: &Args) -> Result<Output> {
             "The session already keeps {MAX_STATES} states. Reuse a slot name."
         )));
     }
+    if args.has("path") && matches!(session.machine, Backend::Mame(_)) {
+        return Err(ToolError::new("MAME checkpoints are in-memory only."));
+    }
     let state = session.machine.save_state()?;
     let picture = session.current_picture().ok();
     let mut value = json!({
@@ -549,46 +575,48 @@ pub(crate) fn load_state(server: &mut Server, args: &Args) -> Result<Output> {
     if let Backend::Native(port) = &session.machine {
         port.require("state")?;
     }
-    let (state, frame, remainder, restored_pads, restored_picture) =
-        if let Some(path) = args.text("path") {
-            if args.has("slot") {
-                return Err(ToolError::new("Give either `path` or `slot`."));
-            }
-            let state = match session.machine {
-                Backend::Native(_) => NativeBridge::read_state_file(path)?,
-                Backend::Host(_) => std::fs::read(path)
-                    .map_err(|error| ToolError(format!("Could not read {path}: {error}")))?,
-            };
-            // Only a native port reports the restored frame on the wire.
-            (
-                state,
-                args.int("frame").unwrap_or(session.frame),
-                FrameRemainder::Zero,
-                BTreeMap::new(),
-                None,
-            )
-        } else {
-            let slot = args.text("slot").unwrap_or("default");
-            let saved = session
-                .states
-                .get(slot)
-                .cloned()
-                .ok_or_else(|| ToolError(format!("No state is saved in the slot `{slot}`.")))?;
-            (
-                saved.data,
-                saved.frame,
-                saved.time_remainder_frames,
-                saved.pads,
-                saved.picture,
-            )
+    let (state, frame, remainder, restored_pads, restored_picture) = if let Some(path) =
+        args.text("path")
+    {
+        if args.has("slot") {
+            return Err(ToolError::new("Give either `path` or `slot`."));
+        }
+        let state = match session.machine {
+            Backend::Native(_) => NativeBridge::read_state_file(path)?,
+            Backend::Mame(_) => return Err(ToolError::new("MAME checkpoints are in-memory only.")),
+            Backend::Host(_) => std::fs::read(path)
+                .map_err(|error| ToolError(format!("Could not read {path}: {error}")))?,
         };
+        // Only a native port reports the restored frame on the wire.
+        (
+            state,
+            args.int("frame").unwrap_or(session.frame),
+            FrameRemainder::Zero,
+            BTreeMap::new(),
+            None,
+        )
+    } else {
+        let slot = args.text("slot").unwrap_or("default");
+        let saved = session
+            .states
+            .get(slot)
+            .cloned()
+            .ok_or_else(|| ToolError(format!("No state is saved in the slot `{slot}`.")))?;
+        (
+            saved.data,
+            saved.frame,
+            saved.time_remainder_frames,
+            saved.pads,
+            saved.picture,
+        )
+    };
     session.frame = match &mut session.machine {
         Backend::Native(bridge) => {
             let checkpoint = (!args.has("path")).then_some((frame, restored_picture.as_ref()));
             bridge.restore(state, checkpoint)?;
             bridge.frame
         }
-        Backend::Host(machine) => {
+        machine => {
             machine.load_state(state)?;
             frame
         }
