@@ -26,8 +26,8 @@ fn psx_cli_imports_a_card_by_contents_and_prints_its_unit_id() {
     let id = log.trim_end().strip_prefix("psx card=").unwrap();
     let choice = top_runtime::save_units::Choice::parse(Some(id)).unwrap();
     assert_eq!(choice.text().as_deref(), Some(id));
-    let saved = saves.join(format!("psx-card-{id}.mcr"));
-    assert_eq!(fs::read(saved).unwrap(), &file[64..]);
+    let imported_card = saves.join(format!("psx-card-{id}.mcr"));
+    assert_eq!(fs::read(imported_card).unwrap(), &file[64..]);
     assert_eq!(fs::read(source).unwrap(), file);
 }
 
