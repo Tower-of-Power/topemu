@@ -249,7 +249,21 @@ pub struct WswanEepromView {
     pub protected: bool,
 }
 
-/// Cartridge mapper banks, GPIO pins, save media, RTC and flash status.
+/// KARNAK cartridge timer and ADPCM decoder snapshot (ports `0xD6`, `0xD8`, `0xD9`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct WswanKarnakView {
+    pub enabled: bool,
+    pub period: u8,
+    pub timer_counter: u16,
+    pub accumulator: u16,
+    pub step_index: u8,
+    pub low_nibble: bool,
+    pub input_latch: u8,
+    pub sample_output: u8,
+    pub timer_irq: bool,
+}
+
+/// Cartridge mapper banks, GPIO pins, save media, RTC, KARNAK and flash status.
 #[allow(clippy::struct_excessive_bools)] // Independent cartridge hardware status flags.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct WswanCartridgeView {
@@ -268,6 +282,7 @@ pub struct WswanCartridgeView {
     pub rtc_data: u8,
     pub rtc_busy: bool,
     pub rtc_irq: bool,
+    pub karnak: Option<WswanKarnakView>,
     pub has_flash: bool,
     pub flash_protected: u16,
     pub flash_busy: bool,

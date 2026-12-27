@@ -6,3 +6,4 @@ detect game.wsc auto - | plain wswan | wswan Extension
 detect game.bin auto wswan | wswan | wswan Declaration
 detect game.bin wswan - | wswan | wswan Explicit
 detect game.pc2 auto - | wswan | refused Foreign(OtherSystem("Pocket Challenge V2"))
+detect game.pcv2 auto - | wswan | refused Foreign(OtherSystem("Pocket Challenge V2"))

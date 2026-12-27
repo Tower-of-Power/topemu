@@ -15,7 +15,8 @@
 //! with the time, the identity and the order of events of ADR-0051. One tick
 //! is a crystal period, a quarter of a processor clock.
 //!
-//! The bench can connect two serial ports. KARNAK ports read as open bus.
+//! The bench can connect two serial ports. Bandai 2001, Bandai 2003 and KARNAK
+//! cartridge mappers are modelled.
 //!
 //! ## Behaviour and quirks
 //!
@@ -122,6 +123,9 @@
 //! - U-4382: details of the flash.
 //! - U-4383: the rest of the state the boot ROM leaves.
 //! - U-4385: link receive phase and UART reconfiguration during a frame.
+//! - U-4387: KARNAK ADPCM conversion latency, `0xD7`/`0xD8` readback, timer
+//!   pulse/reload details and physical GPO/Self-Flash pins.
+//! - U-4388: Pocket Challenge V2 PCB startup state and absent EEPROM behaviour.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -155,6 +159,7 @@ pub use top_wswan::{
     MACHINE_TAG,
     cart::{Footer, Mapper, SaveType},
     eeprom::default_owner,
+    karnak::Karnak,
     keys::{Button, Held},
     model::Model,
     rtc::{CLOCK_RATE as RTC_HZ, S3511a, new_clock},
@@ -164,5 +169,6 @@ pub use top_wswan::{
 
 /// Behaviour profile of the console (ADR-0051 §3). Epoch 2 moved the clock
 /// to `top-s3511a`. Epoch 3 corrects stopped timers and sweep period writes
-/// without changing the saved fields.
-pub const BEHAVIOUR_EPOCH: u16 = 3;
+/// without changing the saved fields. Epoch 4 wires KARNAK extended banking,
+/// timer and ADPCM state (`WSMP` v2).
+pub const BEHAVIOUR_EPOCH: u16 = 4;

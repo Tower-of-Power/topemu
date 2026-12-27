@@ -125,3 +125,113 @@ pub fn read(select: u8, held: Held) -> u8 {
 pub const fn pressed(before: u8, now: u8) -> bool {
     now & !before & 0x0F != 0
 }
+
+/// Output row 1 of port `0xB5` is pin-strapped high on the Benesse Pocket
+/// Challenge V2 PCB, causing the ASWAN boot ROM to bypass its splash screen
+/// and jump to `4000:0010` after the cartridge self-test (crate header
+/// \[8]\[16], `ref: ares@99a40a48:ares/ws/cpu/keypad.cpp:41-44`, U-4388).
+/// `consensus`.
+pub const PCV2_PIN_STRAP_BIT: u8 = 0x02;
+
+/// The nine readable buttons of the Benesse Pocket Challenge V2 keypad
+/// (crate header \[16], `single-source (WSdev)` and
+/// `ref: ares@99a40a48:ares/ws/cpu/keypad.cpp:41-62`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Pcv2Button {
+    Left = 0,
+    Down = 2,
+    Up = 3,
+    View = 4,
+    Escape = 6,
+    Right = 7,
+    Clear = 8,
+    Circle = 10,
+    Pass = 11,
+}
+
+/// Held buttons on a Benesse Pocket Challenge V2 keypad.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Pcv2Held {
+    #[id(1)]
+    bits: u16,
+}
+
+impl Pcv2Held {
+    /// No button held.
+    pub const POWER_ON: Self = Self { bits: 0 };
+
+    /// Mask of the nine physical buttons (row-1 pin-strap bits are excluded).
+    const ALL: u16 = 0x0DDD;
+
+    /// Raw bitmask matching the Pocket Challenge V2 scanning convention \[16].
+    #[must_use]
+    pub const fn bits(self) -> u16 {
+        self.bits
+    }
+
+    /// Whether only documented Pocket Challenge V2 button bits are set.
+    #[must_use]
+    pub const fn valid(self) -> bool {
+        self.bits & !Self::ALL == 0
+    }
+
+    /// Whether `button` is held down.
+    #[must_use]
+    pub const fn is_down(self, button: Pcv2Button) -> bool {
+        self.bits & (1 << (button as u8)) != 0
+    }
+
+    /// Sets or clears `button`.
+    pub fn set(&mut self, button: Pcv2Button, down: bool) {
+        if down {
+            self.bits |= 1 << (button as u8);
+        } else {
+            self.bits &= !(1 << (button as u8));
+        }
+    }
+}
+
+/// Pocket Challenge V2 key matrix for input rows selected by bits 4, 5 and 6
+/// of port `0xB5` (crate header \[16], `consensus` with
+/// `ref: ares@99a40a48:ares/ws/cpu/keypad.cpp:45-61`). Output bit 1 is tied
+/// high by [`PCV2_PIN_STRAP_BIT`] rather than wired to a button.
+pub const PCV2_MATRIX: [[Option<Pcv2Button>; 4]; 3] = [
+    [
+        Some(Pcv2Button::Clear),
+        None,
+        Some(Pcv2Button::Circle),
+        Some(Pcv2Button::Pass),
+    ],
+    [
+        Some(Pcv2Button::View),
+        None,
+        Some(Pcv2Button::Escape),
+        Some(Pcv2Button::Right),
+    ],
+    [
+        Some(Pcv2Button::Left),
+        None,
+        Some(Pcv2Button::Down),
+        Some(Pcv2Button::Up),
+    ],
+];
+
+/// Read of port `0xB5` on a Pocket Challenge V2 PCB: combines the selected
+/// button groups and forces bit 1 high via [`PCV2_PIN_STRAP_BIT`] even when no
+/// group is selected \[8]\[16] (U-4388).
+#[must_use]
+pub fn read_pcv2(select: u8, held: Pcv2Held) -> u8 {
+    let mut bits = PCV2_PIN_STRAP_BIT;
+    for (group, row) in PCV2_MATRIX.iter().enumerate() {
+        if select & (0x10 << group) == 0 {
+            continue;
+        }
+        for (bit, button) in row.iter().enumerate() {
+            if button.is_some_and(|button| held.is_down(button)) {
+                bits |= 1 << bit;
+            }
+        }
+    }
+    (select & 0x70) | bits
+}
