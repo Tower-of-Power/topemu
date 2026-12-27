@@ -17,10 +17,12 @@
 //!    interval. A first-order high-pass filter at about 7.5 Hz takes away
 //!    the constant part, as the coupling of a speaker does (`inferred`). A
 //!    frame has 575 samples. After a state load the filter starts again.
-//! 4. **Input.** The host's pad drives the keys and its absolute pointer
-//!    the stylus: an event of port 0 in picture pixels, where button bit 0
-//!    is contact. The machine finds the touch zone. Input counts from the
-//!    cut at which it arrives.
+//! 4. **Input.** Port 0 takes the keys as a declared device or a legacy
+//!    pad. Its primary pointer supplies picture pixels and button bit 0
+//!    supplies contact (ADR-0065 §§3–4). Each sample replaces only its
+//!    own part of the input at the current cut. The board alone decides
+//!    which row the program senses, including at the short right edge
+//!    (U-4445, U-4446). A movie keeps the pixels even within one cell.
 //! 5. **Unknown instruction.** The run stops with the evidence (U-4422),
 //!    and stops again on every further run until a reset.
 //! 6. **Firmware.** [`GamecomFirmware`] accepts the two images by length and
@@ -363,12 +365,9 @@ impl GamecomSession {
     fn advance(&mut self) -> Result<(), StopReason> {
         let from = self.cut();
         let mut ticks = GAMECOM_FIELD_TICKS - from.edge % GAMECOM_FIELD_TICKS;
-        if let Some(playback) = &mut self.playback {
-            let due = playback.due(from);
+        if let Some(playback) = &self.playback {
             ticks = ticks.min(playback.movie.end().edge.saturating_sub(from.edge));
-            for input in due {
-                self.apply(input).map_err(|_| stopped(from, from))?;
-            }
+            self.replay_inputs().map_err(|_| stopped(from, from))?;
         }
         let target = GamecomTimebase
             .checked_deadline(from, ticks)
@@ -393,7 +392,7 @@ impl GamecomSession {
         match outcome {
             top_core::RunOutcome::Reached(_) => {
                 self.video.finish();
-                Ok(())
+                self.replay_end().map_err(|_| stopped(cut, cut))
             }
             top_core::RunOutcome::UnknownHardware { cut, evidence } => Err(StopReason {
                 device_errors: vec![DeviceFault {
@@ -406,18 +405,6 @@ impl GamecomSession {
             _ => Err(stopped(cut, target)),
         }
     }
-}
-
-fn keys(buttons: u16) -> u16 {
-    devices::KEYS
-        .iter()
-        .filter(|(bit, _)| buttons & (1 << bit) != 0)
-        .fold(0, |keys, (_, key)| keys | key.mask())
-}
-
-/// The keys of the actions of a `Device` event, which have the bits of the pad.
-fn action_keys(actions: u32) -> u16 {
-    keys(u16::try_from(actions & 0xffff).unwrap_or_default())
 }
 
 impl CoreSession for GamecomSession {
@@ -460,24 +447,23 @@ impl CoreSession for GamecomSession {
 
     fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
         let cut = self.cut();
-        match event.at {
-            Some(at) if at.domain != cut.domain || at.edge > cut.edge => {
+        let at = event.at.unwrap_or(cut);
+        let input = match event.kind {
+            HostEventKind::Device { path, input } => {
+                admit_device(&*self, cut, event.at, path, &input)?;
+                Input::Keys(devices::keys(input.actions))
+            }
+            // Older events report an unsupported timestamp differently.
+            _ if at.domain != cut.domain || at.edge > cut.edge => {
                 return Err(EventError::Unsupported);
             }
-            Some(at) if at.edge < cut.edge => return Err(EventError::Past),
-            _ => {}
-        }
-        let input = match event.kind {
+            _ if at.edge < cut.edge => return Err(EventError::Past),
             HostEventKind::Option { key, value } if key == GAMECOM_PALETTE_KEY => {
                 let palette = GamecomPalette::from_key(&value).ok_or(EventError::Unsupported)?;
                 self.video.set_palette(palette);
                 return Ok(());
             }
-            HostEventKind::Pad { port: 0, buttons } => Input::Keys(keys(buttons)),
-            HostEventKind::Device { path, input } => {
-                admit_device(&*self, cut, event.at, path, &input)?;
-                Input::Keys(action_keys(input.actions))
-            }
+            HostEventKind::Pad { port: 0, buttons } => Input::Keys(devices::keys(buttons.into())),
             HostEventKind::Gun {
                 port: 0,
                 secondary: false,
@@ -665,12 +651,8 @@ impl PortSet for GamecomSession {
 
     fn device_state(&self, path: DevicePath) -> Option<DeviceInput> {
         self.controls(path)?;
-        let held = self.inputs();
         Some(DeviceInput {
-            actions: devices::KEYS
-                .iter()
-                .filter(|(_, key)| held.held(*key))
-                .fold(0, |actions, (bit, _)| actions | 1 << bit),
+            actions: devices::actions(self.inputs()),
             ..DeviceInput::default()
         })
     }
