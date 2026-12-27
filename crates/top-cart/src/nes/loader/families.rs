@@ -51,7 +51,6 @@ pub(super) const fn unsupported_board(mapper: u16) -> Option<&'static str> {
         533 => "Sachen 3014",
         542 => "VRC4 variant with CIRAM banking",
         544 => "Waixing FS306",
-        547 => "Konami QTa adapter",
         553 => "Sachen 3013",
         555 => "Nintendo Campus Challenge 1991",
         558 => "Yancheng YC-03-09",

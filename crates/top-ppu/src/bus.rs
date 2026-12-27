@@ -169,6 +169,12 @@ pub trait PpuBus {
     /// maps it to the same nametable byte as `addr14 & !0x1000`.
     fn read_vram(&mut self, addr14: u16) -> u8;
 
+    /// Read a background tile index or one of its two pattern planes.
+    /// Attribute, dummy, sprite and CPU accesses use ordinary VRAM reads.
+    fn read_background(&mut self, addr14: u16) -> u8 {
+        self.read_vram(addr14)
+    }
+
     /// Execute an external PPU `/WR` strobe at raw 14-bit address `addr14` (`$0000–$3EFF`).
     fn write_vram(&mut self, addr14: u16, value: u8);
 

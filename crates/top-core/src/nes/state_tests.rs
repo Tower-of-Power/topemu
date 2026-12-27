@@ -411,18 +411,20 @@ fn incompatible_or_corrupt_file_leaves_state_unchanged() {
 }
 
 #[derive(Default)]
-struct Journal {
+pub(super) struct Journal {
+    pub(super) ppu_reads: Vec<(u16, u8)>,
     effects: Vec<(u32, u64, top_bus::SourceId)>,
     stop_irq: bool,
 }
 
 impl Rewind for Journal {
-    type Mark = usize;
-    fn mark(&mut self) -> usize {
-        self.effects.len()
+    type Mark = (usize, usize);
+    fn mark(&mut self) -> Self::Mark {
+        (self.effects.len(), self.ppu_reads.len())
     }
-    fn rewind(&mut self, mark: &usize) {
-        self.effects.truncate(*mark);
+    fn rewind(&mut self, &(effects, reads): &Self::Mark) {
+        self.effects.truncate(effects);
+        self.ppu_reads.truncate(reads);
     }
 }
 
@@ -449,7 +451,7 @@ impl Observer for Journal {
 }
 
 #[derive(Default)]
-struct AvJournal {
+pub(super) struct AvJournal {
     dots: Vec<av::PixelCode>,
     pcm: Vec<[i16; 2]>,
 }
@@ -486,8 +488,8 @@ fn recovery_and_journal_marks_preserve_irq_and_field_end_prefix() {
     let mut straight_exec = Inspect::trace(Journal::default(), TableKind::Exact);
     let mut split_exec = Inspect::trace(
         Journal {
-            effects: Vec::new(),
             stop_irq: true,
+            ..Journal::default()
         },
         TableKind::Exact,
     );

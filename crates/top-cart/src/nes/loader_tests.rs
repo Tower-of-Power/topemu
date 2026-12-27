@@ -1134,3 +1134,51 @@ fn datach_refuses_unknown_variants_and_parallel_memory() {
         Err(LoadError::Geometry(GeometryError::ChrRom { .. }))
     ));
 }
+
+#[test]
+fn qta_requires_the_combined_nes2_chips_and_keys_only_cartridge_ram() {
+    let mut image = ines(true);
+    image[4..12].copy_from_slice(&[40, 16, 0x32, 0x28, 2, 0, 0x77, 7]);
+    image.resize(16 + 768 * KIB, 0);
+    let resolved = cart(loader::load(&image, &EMPTY));
+    let key = resolved.battery_ram().unwrap().key();
+    assert_eq!((key.mapper, key.submapper, key.bytes), (547, 0, 8192));
+    assert_eq!(key.payload_sha256, resolved.payload_sha256);
+    assert!(resolved.internal_battery_ram().is_none());
+    let board = resolved.to_tier2().unwrap();
+    assert_eq!(board.board_identity_bytes(), [b'T', 0x23, 2, 0, 1, 0, 1]);
+    assert_eq!(board.prg_ram_len(), 16 * KIB);
+    assert_eq!(board.prg_ram_block().unwrap().len(), 8 * KIB);
+    assert_eq!(board.qta_work().unwrap().len(), 8 * KIB);
+    assert_eq!(board.qtram().unwrap().len(), 2 * KIB);
+    assert_eq!(board.chr_ram_block().unwrap().len(), 8 * KIB);
+
+    for (index, bad) in [
+        (6, 0x30),
+        (6, 0x3a),
+        (8, 0x12),
+        (10, 7),
+        (10, 0x70),
+        (10, 0x78),
+        (10, 0x87),
+        (11, 0),
+        (11, 8),
+        (11, 0x77),
+    ] {
+        let old = image[index];
+        image[index] = bad;
+        assert!(loader::load(&image, &EMPTY).is_err());
+        image[index] = old;
+    }
+    for (prg, chr) in [(32, 16), (41, 16), (40, 0), (40, 8), (40, 32)] {
+        image[4] = prg;
+        image[5] = chr;
+        image.resize(16 + (usize::from(prg) * 16 + usize::from(chr) * 8) * KIB, 0);
+        assert!(matches!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::Geometry(
+                GeometryError::PrgRom { .. } | GeometryError::ChrRom { .. }
+            ))
+        ));
+    }
+}

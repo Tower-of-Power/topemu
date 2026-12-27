@@ -127,6 +127,10 @@ const fn limits(mapper: u16, submapper: u8) -> Option<Limits> {
             counter: MAPPER_91_EDGES - 1,
             ..Limits::M2
         },
+        547 => Limits {
+            width: VRC3_ENABLE_AFTER_ACK,
+            ..Limits::M2
+        },
         73 => Limits {
             width: VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK,
             ..Limits::M2
@@ -200,6 +204,7 @@ impl Irq {
             && (!self.has(A12_HIGH) || self.low == 0)
             && (mapper != 252
                 || (u16::from(self.low) << 8 | u16::from(self.divider)) <= VRC4_PRESCALER_PERIOD)
+            && (mapper != 547 || !self.pending() || self.has(ENABLED))
             && (mapper != 552 || self.flags == x1_017_flags(self.width))
     }
 
@@ -306,20 +311,33 @@ impl Irq {
                 let shift = ((reg >> 12) & 3) * 4;
                 self.latch = (self.latch & !(15 << shift)) | (u16::from(value & 15) << shift);
             }
-            0xc000 => {
-                self.acknowledge();
-                self.width = value & (VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK);
-                self.enable(value & 2 != 0);
-                if self.has(ENABLED) {
-                    self.counter = self.latch;
-                }
-            }
-            0xd000 => {
-                self.acknowledge();
-                self.enable(self.width & VRC3_ENABLE_AFTER_ACK != 0);
-            }
+            0xc000 => self.vrc_control(value),
+            0xd000 => self.vrc_ack(),
             _ => {}
         }
+    }
+
+    pub(super) fn write_vrc5(&mut self, port: u16, value: u8) {
+        match port {
+            0xd6 | 0xd7 => set_byte(&mut self.latch, port == 0xd7, value),
+            0xd8 => self.vrc_ack(),
+            0xd9 => self.vrc_control(value & 3),
+            _ => {}
+        }
+    }
+
+    fn vrc_control(&mut self, value: u8) {
+        self.acknowledge();
+        self.width = value & (VRC3_BYTE_MODE | VRC3_ENABLE_AFTER_ACK);
+        self.enable(value & 2 != 0);
+        if self.has(ENABLED) {
+            self.counter = self.latch;
+        }
+    }
+
+    fn vrc_ack(&mut self) {
+        self.acknowledge();
+        self.enable(self.width & VRC3_ENABLE_AFTER_ACK != 0);
     }
 
     pub(super) fn write_tc0690(&mut self, reg: u16, value: u8, submapper: u8) {
@@ -576,7 +594,7 @@ impl Irq {
                 }
                 self.counter = self.counter.wrapping_sub(1);
             }
-            73 if self.has(ENABLED) => self.tick_vrc3(),
+            73 | 547 if self.has(ENABLED) => self.tick_vrc3(),
             252 if self.has(ENABLED) => self.tick_vrc4_252(),
             253 if self.has(ENABLED) => self.tick_waixing_253(),
             _ => {}

@@ -1351,6 +1351,7 @@ mod mmc3_boards;
 mod mmc3_clones;
 mod mmc3_wirings;
 mod namco;
+mod qta;
 mod sachen;
 mod small_asics;
 mod sunsoft3;
@@ -1468,6 +1469,7 @@ impl Registers {
         let simple = self.rom_timer == 0 && self.nametables == [0; 2];
         match mapper {
             157 => self.valid_datach(),
+            547 => self.valid_qta(),
             16 | 159 => simple && bank <= 15 && self.outer == 0 && self.ram_control == 0,
             153 => {
                 simple
@@ -1673,6 +1675,7 @@ pub struct Tier2Board {
     confirmed_prg: Option<Box<[u8]>>,
     eeprom: Option<Eeprom>,
     datach: Option<Box<datach::Datach>>,
+    qta: Option<Box<qta::Adapter>>,
 }
 
 impl Tier2Board {
@@ -1759,6 +1762,7 @@ impl Tier2Board {
         let chr_ram = ram_block(2, false, config.chr_ram);
         let confirmed_prg = confirmed(prg_ram.as_ref(), config.prg_battery);
         Ok(Self {
+            qta: (config.mapper == 547).then(|| Box::new(qta::Adapter::new())),
             datach: (config.mapper == 157).then(datach::Datach::new),
             config,
             state,
@@ -1798,7 +1802,7 @@ impl Tier2Board {
 
     #[must_use]
     pub const fn prg_ram_len(&self) -> usize {
-        self.config.prg_ram
+        self.config.prg_ram + if self.qta.is_some() { 8 * KIB } else { 0 }
     }
 
     #[must_use]
@@ -1828,6 +1832,7 @@ impl Tier2Board {
     #[must_use]
     pub const fn protected_prg_ram(&self) -> bool {
         self.config.mapper == 105
+            || self.config.mapper == 547
             || self.config.mapper == 552
             || self.config.mapper == 246
             || matches!(self.config.mapper, 74 | 192)
@@ -2153,6 +2158,9 @@ impl Tier2Board {
         if matches!(self.config.mapper, 83 | 264) {
             return Some(self.yoko_ram_offset(addr));
         }
+        if self.config.mapper == 547 {
+            return Some(self.state.regs.qta_ram_offset(addr));
+        }
         let control = self.state.regs.ram_control;
         let enabled = match self.config.mapper {
             18 | 32 => true,
@@ -2224,6 +2232,7 @@ impl Tier2Board {
             16 | 159 | 18 | 32 | 65 | 210 => usize::from(regs.chr[slot]),
             33 | 48 => self.tc_chr_bank(slot),
             80 | 207 => paired_chr_bank(regs.chr, slot),
+            547 => return Some((true, regs.qta_chr_base(slot))),
             552 => self.x1_017_chr_bank(slot),
             137..=139 | 141 | 150 | 243 => self.sachen_chr_bank(slot),
             162 | 163 => self.waixing_chr_bank(slot),
@@ -2321,7 +2330,7 @@ impl Tier2Board {
             264 => 2 * KIB,
             91 => 2 * KIB,
             156 => KIB,
-            518 => 4 * KIB,
+            518 | 547 => 4 * KIB,
             190 | 193 | 246 => 2 * KIB,
             83 => KIB,
             13 => 4 * KIB,
@@ -2361,10 +2370,14 @@ impl Tier2Board {
 
 impl NesBoardTrait for Tier2Board {
     fn write_cpu(&mut self, addr: u16, mut value: u8, m2_cycle: u64) -> Option<AudioStrobe> {
-        if let Some(offset) = self.ram_offset(addr, true)
-            && let Some(ram) = &mut self.prg_ram
-        {
-            let _ = ram.set(offset, value);
+        if let Some(offset) = self.ram_offset(addr, true) {
+            if offset >= 8 * KIB
+                && let Some(unit) = &mut self.qta
+            {
+                let _ = unit.work.set(offset - 8 * KIB, value);
+            } else if let Some(ram) = &mut self.prg_ram {
+                let _ = ram.set(offset, value);
+            }
         }
         if self.config.conflicts
             && let Some(offset) = self.prg_rom_offset(addr)
@@ -2374,6 +2387,7 @@ impl NesBoardTrait for Tier2Board {
         match self.config.mapper {
             16 | 153 | 157 | 159 => self.write_bandai(addr, value, m2_cycle),
             18 | 32 | 33 | 48 | 65 | 68 | 75 | 80 | 207 => self.write_licensed(addr, value),
+            547 => self.write_qta(addr, value),
             552 => self.write_x1_017(addr, value),
             137..=139 | 141 | 150 | 243 => self.write_sachen(addr, value),
             162 | 163 | 178 | 551 => self.write_waixing(addr, value),
@@ -2482,8 +2496,11 @@ impl NesBoardTrait for Tier2Board {
     }
 
     fn reset_m2_only(&mut self) {
-        // The console's M2-only reset clears the IRQ and licensing clocks.
-        // Banking latches and the EEPROM retain their state.
+        if self.config.mapper == 547 {
+            // VRC5 retains its M2 counter and bank latches on console reset.
+            return;
+        }
+        // Other boards clear IRQ and licensing clocks but retain EEPROM data.
         self.state.irq = Irq::cold();
         self.state.mmc3.reset_irq();
         if !matches!(self.config.mapper, 83 | 252 | 253 | 264) {
@@ -2539,12 +2556,18 @@ impl NesBoardTrait for Tier2Board {
     }
 
     fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
+        if self.config.mapper == 547 && matches!(addr, 0xdc00 | 0xdd00) {
+            return None;
+        }
         let selected = addr >= 0x8000
             || (matches!(self.config.mapper, 83 | 264) && self.yoko_low_window(addr));
         selected.then(|| self.prg_offset(addr)).flatten()
     }
 
     fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
+        if self.config.mapper == 547 && matches!(addr, 0xdc00 | 0xdd00) {
+            return CpuReadResult::Driven(self.state.regs.qta_translation(addr));
+        }
         if let Some(offset) = self.prg_rom_offset(self.mapper519_read_addr(addr)) {
             return CpuReadResult::Driven(self.prg[offset]);
         }
@@ -2585,9 +2608,15 @@ impl NesBoardTrait for Tier2Board {
                 mask: if self.datach.is_some() { 0x18 } else { 0x10 },
             };
         }
-        let byte = self
-            .ram_offset(addr, false)
-            .and_then(|offset| self.prg_ram.as_ref()?.bytes().get(offset));
+        let byte = self.ram_offset(addr, false).and_then(|offset| {
+            if offset >= 8 * KIB
+                && let Some(unit) = &self.qta
+            {
+                unit.work.bytes().get(offset - 8 * KIB)
+            } else {
+                self.prg_ram.as_ref()?.bytes().get(offset)
+            }
+        });
         if matches!(self.config.mapper, 36 | 132 | 136 | 147 | 172 | 173) {
             return self.peek_txc(addr);
         }
@@ -2598,6 +2627,14 @@ impl NesBoardTrait for Tier2Board {
         byte.map_or(CpuReadResult::OpenBus, |&value| {
             CpuReadResult::Driven(value)
         })
+    }
+
+    fn read_background(&mut self, addr14: u16, ciram: &[u8; 2048], m2_cycle: u64) -> u8 {
+        if self.config.mapper == 547 {
+            self.qta_background(addr14, ciram)
+        } else {
+            self.read_ppu(addr14, ciram, m2_cycle)
+        }
     }
 
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
@@ -2624,6 +2661,13 @@ impl NesBoardTrait for Tier2Board {
     }
 
     fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], _m2_cycle: u64) {
+        if addr14 >= 0x2000 && self.config.mapper == 547 && self.state.regs.ram_control != 0 {
+            let index = self.nametable_offset(addr14);
+            if let Some(shadow) = self.qtram_mut() {
+                let _ = shadow.set(index, value);
+            }
+            return;
+        }
         let offset = if addr14 >= 0x2000 {
             if addr14 >= 0x3000 && self.splits_nametables() {
                 None

@@ -295,7 +295,7 @@ fn step_bg_fetch_and_shift(state: &mut PpuState, dot: u16, bus: &mut impl PpuBus
             bus.observe_addr(addr);
         }
         1 => {
-            state.nt_latch = bus.read_vram(state.fetch_addr);
+            state.nt_latch = bus.read_background(state.fetch_addr);
         }
         2 => {
             let addr =
@@ -320,7 +320,7 @@ fn step_bg_fetch_and_shift(state: &mut PpuState, dot: u16, bus: &mut impl PpuBus
             bus.observe_addr(addr);
         }
         5 => {
-            state.bg_lo_latch = bus.read_vram(state.fetch_addr);
+            state.bg_lo_latch = bus.read_background(state.fetch_addr);
         }
         6 => {
             let addr = (state.fetch_addr.wrapping_add(8)) & 0x3fff;
@@ -328,7 +328,7 @@ fn step_bg_fetch_and_shift(state: &mut PpuState, dot: u16, bus: &mut impl PpuBus
             bus.observe_addr(addr);
         }
         7 => {
-            state.bg_hi_latch = bus.read_vram(state.fetch_addr);
+            state.bg_hi_latch = bus.read_background(state.fetch_addr);
             // Reload BG shifters with the completed 8-pixel tile.
             state.bg_pat_lo = (state.bg_pat_lo & 0xff00) | u16::from(state.bg_lo_latch);
             state.bg_pat_hi = (state.bg_pat_hi & 0xff00) | u16::from(state.bg_hi_latch);

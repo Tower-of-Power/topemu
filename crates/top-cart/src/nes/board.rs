@@ -116,6 +116,11 @@ pub trait NesBoardTrait {
     fn read_ppu(&mut self, addr14: u16, ciram: &[u8; 2048], _m2_cycle: u64) -> u8 {
         self.peek_ppu(addr14, ciram)
     }
+    /// Background tile index or pattern plane. Attribute and sprite reads
+    /// stay on the ordinary PPU bus.
+    fn read_background(&mut self, addr14: u16, ciram: &[u8; 2048], m2_cycle: u64) -> u8 {
+        self.read_ppu(addr14, ciram, m2_cycle)
+    }
     fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], m2_cycle: u64);
 
     fn tick_m2(&mut self, _m2_cycle: u64) {}
