@@ -74,7 +74,7 @@ fn an_impossible_state_is_refused() {
         Machine::validate_cut(&scalars, &machine.params, Time::ngp(cut))
     };
     assert_eq!(check(0, |_| {}), Ok(()));
-    let refused: [fn(&mut Scalars); 17] = [
+    let refused: [fn(&mut Scalars); 18] = [
         |s| s.board.model = Model::Aswan,
         |s| s.board.line_clock = timing::CLOCKS_PER_LINE,
         |s| s.board.field_start = 1,
@@ -96,6 +96,8 @@ fn an_impossible_state_is_refused() {
         |s| s.keys.select = 1,
         |s| s.clock.clock = None,
         |s| s.flash.protected = 1,
+        // Non-KARNAK board must keep KARNAK state at power-on.
+        |s| s.mapper.karnak.write_control(0x80),
     ];
     for (index, change) in refused.into_iter().enumerate() {
         assert!(check(0, change).is_err(), "change {index}");
@@ -125,4 +127,16 @@ fn a_strange_state_runs() {
             }
         }
     }
+}
+
+#[test]
+fn karnak_board_accepts_active_karnak_state_and_refuses_rtc_clock() {
+    let mut machine = machine(Model::Aswan, Mapper::Karnak);
+    machine.board.cartridge.write_port(0xD6, 0x85, 0);
+    machine.board.cartridge.write_port(0xD8, 0x72, 0);
+    let mut scalars = machine.scalars();
+    assert_eq!(Machine::validate(&scalars, &machine.params), Ok(()));
+    // KARNAK never carries an S-3511A clock.
+    scalars.clock.clock = Some(top_wswan::rtc::new_clock());
+    assert!(Machine::validate(&scalars, &machine.params).is_err());
 }

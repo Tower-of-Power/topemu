@@ -342,7 +342,9 @@ impl Board {
     }
 
     fn advance_units(&mut self, clocks: u32, linked: bool) {
-        self.cartridge.advance(clocks);
+        if self.cartridge.advance_with_pulse(clocks) {
+            self.irq.raise(Source::Cartridge);
+        }
         self.irq
             .set_level(Source::Cartridge, self.cartridge.interrupt());
         let due = self.sound_behind + clocks;
@@ -1012,7 +1014,13 @@ impl Bus for Board {
         self.code = CodeWindow::NONE;
         match map::port_owner(number) {
             PortOwner::Soc => self.soc_write(index, value, clock),
-            PortOwner::Cartridge => self.cartridge.write_port(index, value, clock),
+            PortOwner::Cartridge => {
+                self.cartridge.write_port(index, value, clock);
+                if index == port::CART_KARNAK_TIMER {
+                    self.irq
+                        .set_level(Source::Cartridge, self.cartridge.interrupt());
+                }
+            }
             PortOwner::InternalEeprom => {
                 if matches!(index, port::EEPROM_DATA..=port::EEPROM_CONTROL) {
                     let part = self.eeprom_part();

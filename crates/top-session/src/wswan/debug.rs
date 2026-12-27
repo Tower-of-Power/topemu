@@ -25,10 +25,11 @@ use top_host_api::{
     Register, RegisterFlag, Rule, RuleId, SourceId, StepUnit, Time, WSWAN_BUS, WSWAN_CART_EEPROM,
     WSWAN_CPU, WSWAN_EEPROM, WSWAN_MAP_CELLS, WSWAN_PALETTES, WSWAN_PORT_COUNT, WSWAN_PORTS,
     WSWAN_RAM, WSWAN_ROM, WSWAN_SAVE, WSWAN_SPRITES, WSWAN_TILE_PIXELS, WswanCartridgeView,
-    WswanCpuView, WswanDmaView, WswanEepromView, WswanIrqView, WswanMapCellView, WswanMapperKind,
-    WswanMapsView, WswanModel, WswanPalettesView, WswanProbeExt, WswanScreenView, WswanSerialView,
-    WswanSoundChannelView, WswanSoundView, WswanSpriteEntryView, WswanSpritesView, WswanSystemView,
-    WswanTilesView, WswanTimerView, WswanVideoMode, WswanWindowView, wswan_physical_address,
+    WswanCpuView, WswanDmaView, WswanEepromView, WswanIrqView, WswanKarnakView, WswanMapCellView,
+    WswanMapperKind, WswanMapsView, WswanModel, WswanPalettesView, WswanProbeExt, WswanScreenView,
+    WswanSerialView, WswanSoundChannelView, WswanSoundView, WswanSpriteEntryView, WswanSpritesView,
+    WswanSystemView, WswanTilesView, WswanTimerView, WswanVideoMode, WswanWindowView,
+    wswan_physical_address,
 };
 
 use super::WswanSession;
@@ -164,6 +165,17 @@ fn cartridge_view(board: &Board) -> WswanCartridgeView {
         .as_ref()
         .map(|(_, chip)| eeprom_view(chip.memory.len(), *chip.port(), false));
     let flash = cart.flash_state();
+    let karnak = cart.karnak().map(|k| WswanKarnakView {
+        enabled: k.enabled(),
+        period: k.period(),
+        timer_counter: k.timer_counter(),
+        accumulator: k.accumulator(),
+        step_index: k.step_index(),
+        low_nibble: k.low_nibble(),
+        input_latch: k.input_latch(),
+        sample_output: k.sample_output(),
+        timer_irq: k.interrupt(),
+    });
     WswanCartridgeView {
         mapper: map_mapper(cart.mapper),
         linear_bank: banks.linear,
@@ -179,7 +191,8 @@ fn cartridge_view(board: &Board) -> WswanCartridgeView {
         rtc_status: cart.rtc.peek_status(),
         rtc_data: cart.rtc.peek_data(),
         rtc_busy: cart.rtc.busy(),
-        rtc_irq: cart.interrupt(),
+        rtc_irq: cart.rtc.clock.is_some() && cart.interrupt(),
+        karnak,
         has_flash: flash.is_some(),
         flash_protected: flash.map_or(0, |f| f.protected),
         flash_busy: flash.is_some_and(|f| f.is_programming() || f.is_erasing()),

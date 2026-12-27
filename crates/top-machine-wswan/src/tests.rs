@@ -1193,3 +1193,201 @@ fn volume_icons() {
     end_frame(&mut board);
     assert_eq!(board.port_in(0x1A, 0), 0x04);
 }
+
+// --- KARNAK mapper and Pocket Challenge V2 -------------------------------
+
+/// KARNAK provides 2003-class extended banking, GPO and ROM-in-save-window,
+/// removes the S-3511A clock (`0xCA`-`0xCB`), and exposes `0xD6`/`0xD8`/`0xD9`
+/// only when fitted.
+#[test]
+fn karnak_extended_banking_absent_rtc_and_port_gating() {
+    let mut rom = vec![0u8; 0x200_0000];
+    for (bank, bytes) in rom.chunks_exact_mut(0x1_0000).enumerate() {
+        bytes[..2].copy_from_slice(&(bank as u16).to_le_bytes());
+    }
+    // Footer byte 13 = 0 (shared by Bandai 2001 and KARNAK), save = 32 KiB SRAM.
+    let len = rom.len();
+    rom[len - 5] = 0x02;
+    rom[len - 3] = 0x00;
+
+    let standard = Cartridge::from_rom(rom.clone().into_boxed_slice()).unwrap();
+    assert_eq!(standard.mapper, Mapper::Bandai2001);
+    let pcv2 = Cartridge::from_pcv2_rom(rom.into_boxed_slice()).unwrap();
+    assert_eq!(pcv2.mapper, Mapper::Karnak);
+    assert!(pcv2.rtc.clock.is_none());
+    assert_eq!(pcv2.save.len(), 0x8000);
+
+    let mut board = Board::new(Model::Aswan, pcv2, None);
+    let marks = |board: &mut Board, window: u32| {
+        u16::from_le_bytes([board.read(window, 0), board.read(window + 1, 0)])
+    };
+
+    // Wide 10-bit bank registers (0xD0-0xD5) and 0xC0/0xCF mirror work on KARNAK.
+    write_ports(
+        &mut board,
+        &[
+            (0xD2, 0x23),
+            (0xD3, 0x01),
+            (0xD4, 0x45),
+            (0xD5, 0x00),
+            (0xCF, 0x07),
+        ],
+    );
+    assert_eq!(marks(&mut board, 0x2_0000), 0x123);
+    assert_eq!(marks(&mut board, 0x3_0000), 0x045);
+    assert_eq!(
+        (board.port_in(0xD3, 0), board.port_in(0xC0, 0)),
+        (0x01, 0x07)
+    );
+
+    // GPO (0xCC/0xCD) and ROM-in-save-window (0xCE) match 2003 interface.
+    write_ports(&mut board, &[(0xCC, 0x0A), (0xCD, 0x0F)]);
+    assert_eq!(
+        (board.port_in(0xCC, 0), board.port_in(0xCD, 0)),
+        (0x0A, 0x0A)
+    );
+    write_ports(&mut board, &[(0xCE, 0x01), (0xD0, 0x12), (0xD1, 0x01)]);
+    assert_eq!(board.port_in(0xCE, 0), 0x01);
+    assert_eq!(marks(&mut board, 0x1_0000), 0x112);
+    board.port_out(0xCE, 0x00, 0);
+
+    // RTC ports (0xCA/0xCB) and undocumented 0xD7 read open bus on KARNAK.
+    write_ports(&mut board, &[(0xCA, 0x13), (0xCB, 0x55), (0xD7, 0xAA)]);
+    assert_eq!(board.port_in(0xCA, 0), 0x90);
+    assert_eq!(board.port_in(0xCB, 0), 0x90);
+    assert_eq!(board.port_in(0xD7, 0), 0x90);
+
+    // KARNAK ports (0xD6/0xD8/0xD9) answer on KARNAK and ignore writes to 0xD9.
+    assert_eq!(board.port_in(0xD6, 0), 0x00);
+    assert_eq!(board.port_in(0xD8, 0), 0x00);
+    assert_eq!(board.port_in(0xD9, 0), 0x80);
+    board.port_out(0xD9, 0x33, 0);
+    assert_eq!(board.port_in(0xD9, 0), 0x80);
+    // Side-effect-free peek matches live port_in.
+    for index in [0xCA, 0xCB, 0xCC, 0xCD, 0xCE, 0xD6, 0xD7, 0xD8, 0xD9] {
+        assert_eq!(
+            board.peek_port(index),
+            board.port_in(index, 0),
+            "port {index:#04x}"
+        );
+    }
+
+    // Bandai 2001 and Bandai 2003 keep 0xD6/0xD8/0xD9 as open bus.
+    for mapper in [Mapper::Bandai2001, Mapper::Bandai2003] {
+        let mut other = Board::new(
+            Model::Aswan,
+            Cartridge::new(
+                vec![0; ROM_BYTES].into_boxed_slice(),
+                mapper,
+                SaveType::None,
+            ),
+            None,
+        );
+        write_ports(&mut other, &[(0xD6, 0x80), (0xD8, 0x77)]);
+        for index in [0xD6, 0xD8, 0xD9] {
+            assert_eq!(
+                other.port_in(index, 0),
+                0x90,
+                "{mapper:?} port {index:#04x}"
+            );
+        }
+    }
+}
+
+/// Multi-cycle steps that cross a 1-cartridge-clock KARNAK pulse still latch
+/// the cartridge interrupt and release the level line once the pulse passes.
+#[test]
+fn karnak_multi_cycle_step_does_not_drop_short_timer_pulse() {
+    let rom = vec![0u8; ROM_BYTES].into_boxed_slice();
+    let mut board = Board::new(
+        Model::Aswan,
+        Cartridge::new(rom, Mapper::Karnak, SaveType::None),
+        None,
+    );
+    write_ports(&mut board, &[(0xB2, 0x04), (0xD6, 0x80)]);
+    // Period 0 = 2 cartridge clocks = 16 CPU clocks; pulse spans clocks 16..24.
+    board.advance(15);
+    assert_eq!(board.port_in(0xB4, 0), 0x00);
+    // Jumping from clock 15 to 25 crosses the entire [16, 24) pulse in one step.
+    board.advance(10);
+    assert_eq!(board.port_in(0xB4, 0), 0x04);
+    assert!(!board.cartridge.interrupt());
+    // Acknowledging clears pending because the pulse already ended at clock 24.
+    board.port_out(0xB6, 0x04, 0);
+    assert_eq!(board.port_in(0xB4, 0), 0x00);
+
+    // Disabling 0xD6 while the pulse is active immediately drops the level line.
+    board.advance(7); // clock 32: pulse active (32..40)
+    assert!(board.cartridge.interrupt());
+    assert_eq!(board.port_in(0xB4, 0), 0x04);
+    board.port_out(0xD6, 0x00, 0);
+    assert!(!board.cartridge.interrupt());
+    board.port_out(0xB6, 0x04, 0);
+    assert_eq!(board.port_in(0xB4, 0), 0x00);
+}
+
+/// A V30MZ program services KARNAK timer interrupts, decodes ADPCM nibbles
+/// through `0xD8`/`0xD9` into Channel 2 voice mode, and stops cleanly when
+/// clearing `0xD6` bit 7.
+#[test]
+fn karnak_timer_interrupt_and_adpcm_voice_playback_on_cpu() {
+    #[rustfmt::skip]
+    let program = [
+        0x31, 0xC0, 0x8E, 0xD8,             // XOR AX, AX; MOV DS, AX
+        0xC7, 0x06, 0x08, 0x01, 0x40, 0x00, // MOV WORD [0x0108], 0x0040 (vec 0x42)
+        0xC7, 0x06, 0x0A, 0x01, 0x00, 0x40, // MOV WORD [0x010A], 0x4000
+        0xB0, 0x40, 0xE6, 0xB0,             // IRQ base = 0x40
+        0xB0, 0x04, 0xE6, 0xB2,             // enable Source::Cartridge (bit 2)
+        0xB0, 0x22, 0xE6, 0x90,             // Ch2 enable + voice mode
+        0xB0, 0x05, 0xE6, 0x94,             // Ch2 voice full left & right
+        0xB0, 0x08, 0xE6, 0x91,             // headphones output on
+        0xB0, 0x87, 0xE6, 0xD6,             // KARNAK enable, period 7 (128 CPU clocks)
+        0xFB, 0xF4, 0xEB, 0xFD,             // STI; HLT; JMP HLT
+    ];
+    #[rustfmt::skip]
+    let handler = [
+        0x50, 0x53,                         // PUSH AX; PUSH BX
+        0x8A, 0x1E, 0x00, 0x02,             // MOV BL, [0x0200]
+        0x30, 0xFF,                         // XOR BH, BH
+        0x80, 0xFB, 0x06,                   // CMP BL, 6
+        0x73, 0x16,                         // JAE done
+        0x8A, 0x87, 0x20, 0x02,             // MOV AL, [BX + 0x0220]
+        0xE6, 0xD8,                         // OUT 0xD8, AL
+        0xE4, 0xD9,                         // IN AL, 0xD9
+        0x88, 0x87, 0x10, 0x02,             // MOV [BX + 0x0210], AL
+        0xE6, 0x89,                         // OUT 0x89, AL (Ch2 voice)
+        0xFE, 0xC3,                         // INC BL
+        0x88, 0x1E, 0x00, 0x02,             // MOV [0x0200], BL
+        0xEB, 0x04,                         // JMP ack
+        // done:
+        0xB0, 0x00, 0xE6, 0xD6,             // disable KARNAK & reset ADPCM
+        // ack:
+        0xB0, 0x04, 0xE6, 0xB6,             // acknowledge Cartridge IRQ
+        0x5B, 0x58, 0xCF,                   // POP BX; POP AX; IRET
+    ];
+    let rom = cartridge(&program, &handler);
+    let cart = Cartridge::from_pcv2_rom(rom).unwrap();
+    let mut machine = Machine::new(Model::Aswan, cart, None);
+    let input = [0x77, 0x77, 0x77, 0x77, 0x71, 0x71];
+    assert!(machine.board.ram.write(0x0220, &input));
+
+    machine.run_frame();
+
+    assert_eq!(machine.board.ram.bytes()[0x0200], 6);
+    assert_eq!(
+        &machine.board.ram.bytes()[0x0210..0x0216],
+        &[0x85, 0x8E, 0x9F, 0xBF, 0xF9, 0xFF]
+    );
+    // Disabled after 6 samples, so 0xD9 returned to reset 0x80 and no extra IRQ ran.
+    assert_eq!(machine.board.port_in(0xD6, 0), 0x00);
+    assert_eq!(machine.board.port_in(0xD9, 0), 0x80);
+    // Channel 2 voice produced audible stereo samples during the frame.
+    assert!(
+        machine
+            .board
+            .sound
+            .samples()
+            .iter()
+            .any(|&[l, r]| l != 0 && r != 0)
+    );
+}

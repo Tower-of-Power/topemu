@@ -17,6 +17,7 @@ use top_wswan::{
     dma,
     flash::Flash,
     irq::Controller,
+    karnak::Karnak,
     keys::Held,
     model::Model,
     rtc::Interface,
@@ -45,6 +46,7 @@ const CLOCK_PATH: [u8; 4] = [8, 2, 0, 0];
 
 const BOARD_CHUNK: [u8; 4] = *b"WSBD";
 const BOARD_VERSION: u16 = 2;
+const MAPPER_VERSION: u16 = 2;
 const CLOCK_VERSION: u16 = 2;
 const POSITIONAL_REVISION: u16 = 1;
 const WIRING: &[u8] = b"WonderSwan system chip with V30MZ; cartridge and boot ROM on the bus";
@@ -274,7 +276,7 @@ macro_rules! instances {
         $visit!(keys, KeyScalars, KEY_PATH, *b"WSKY", 1_u16);
         $visit!(serial, serial::Port, SERIAL_PATH, *b"WSSR", 1_u16);
         $visit!(eeprom, Latches, EEPROM_PATH, *b"WSEE", 1_u16);
-        $visit!(mapper, MapperState, MAPPER_PATH, *b"WSMP", 1_u16);
+        $visit!(mapper, MapperState, MAPPER_PATH, *b"WSMP", MAPPER_VERSION);
         $visit!(save, Latches, SAVE_PATH, *b"WSEE", 1_u16);
         $visit!(clock, Interface, CLOCK_PATH, *b"WSRT", CLOCK_VERSION);
         $visit!(flash, Flash, FLASH_PATH, *b"WSFL", 1_u16);
@@ -462,6 +464,7 @@ impl Stateful for Machine {
         } else {
             s.clock == Interface::default()
         };
+        let karnak = mapper == Mapper::Karnak as u8 || s.mapper.karnak == Karnak::POWER_ON;
         if s.board.valid(params)
             && s.cpu.valid(chip(params.model))
             && s.video.valid()
@@ -471,6 +474,7 @@ impl Stateful for Machine {
             && s.keys.select & !0x70 == 0
             && s.eeprom.port.valid()
             && s.mapper.valid()
+            && karnak
             && s.save.port.valid()
             && (has_part || s.save == Latches::default())
             && port

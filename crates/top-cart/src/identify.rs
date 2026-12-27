@@ -94,8 +94,14 @@ impl FileName<'_> {
     }
 
     fn check_supported(self) -> Result<(), Foreign> {
-        // KARNAK has no distinguishing footer bit (ADR-0051 §9).
-        if self.has_extension("pc2") {
+        // Pocket Challenge V2 uses the ASWAN SoC with a 9-button keypad,
+        // pin-strapped row-1 boot (4000:0010), no internal EEPROM, and KARNAK
+        // cartridges whose footer byte 13 matches Bandai 2001 (ADR-0051 §9,
+        // U-4388). It is not yet a declared desktop system.
+        if self
+            .extension
+            .is_some_and(crate::wswan::is_pocket_challenge_v2_extension)
+        {
             return Err(Foreign::OtherSystem("Pocket Challenge V2"));
         }
         Ok(())
@@ -2418,17 +2424,34 @@ mod tests {
                 Err(Foreign::OtherSystem("WonderSwan"))
             );
         }
-        let name = FileName {
-            base: None,
-            extension: Some("PC2"),
-        };
-        assert!(!has_rom_extension("pc2"));
-        assert!(matches!(
-            identify_family(name, &rom, rom.len() as u64, None),
-            Err(FamilyError::Foreign(Foreign::OtherSystem(
-                "Pocket Challenge V2"
-            )))
-        ));
+        for extension in ["pc2", "PC2", "pcv2", "PcV2"] {
+            assert!(crate::wswan::is_pocket_challenge_v2_extension(extension));
+            assert!(!has_rom_extension(extension));
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            assert_eq!(
+                identify(name, &rom, rom.len() as u64),
+                Err(Foreign::OtherSystem("Pocket Challenge V2"))
+            );
+            for declared in [None, Some(DeclaredSystem::Supported(Family::Wswan))] {
+                assert!(matches!(
+                    identify_family(name, &rom, rom.len() as u64, declared),
+                    Err(FamilyError::Foreign(Foreign::OtherSystem(
+                        "Pocket Challenge V2"
+                    )))
+                ));
+            }
+        }
+        assert!(!crate::wswan::is_pocket_challenge_v2_extension("ws"));
+        assert!(!crate::wswan::is_pocket_challenge_v2_extension("wsc"));
+        let footer = crate::wswan::Footer::from_rom(&rom).unwrap();
+        assert_eq!(footer.mapper(), Some(crate::wswan::Mapper::Bandai2001));
+        assert_eq!(
+            footer.mapper_for_pocket_challenge_v2(),
+            Some(crate::wswan::Mapper::Karnak)
+        );
     }
 
     #[test]

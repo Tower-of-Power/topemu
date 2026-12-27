@@ -3,8 +3,8 @@
 
 pub use top_v30mz::{Registers as CpuRegisters, Seg, disasm, regs};
 pub use top_wswan::{
-    cart, dma, eeprom, flash, irq, keys, map, model, rtc, serial, sound, system, timer, timing,
-    video,
+    cart, dma, eeprom, flash, irq, karnak, keys, map, model, rtc, serial, sound, system, timer,
+    timing, video,
 };
 
 #[cfg(test)]

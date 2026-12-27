@@ -463,3 +463,56 @@ fn wswan_power_cycle_does_not_count_the_elapsed_clock_twice() {
     let chip = machine.board.cartridge.rtc.clock.unwrap();
     assert_eq!(chip.phase(), machine.clock());
 }
+
+/// A KARNAK cartridge running extended banks, timer IRQs and ADPCM nibbles
+/// round-trips identically through slot and file savestates, and rejects
+/// cross-mapper loads onto Bandai 2001 or 2003.
+#[test]
+fn karnak_savestate_round_trip_and_cross_mapper_refusal() {
+    let [hlo, hhi] = (HANDLER as u16).to_le_bytes();
+    let program = [
+        // Set DS = 0 and install vector 0x42 (Source::Cartridge) -> F000:HANDLER.
+        vec![
+            0x31, 0xC0, 0x8E, 0xD8, // XOR AX, AX; MOV DS, AX
+            0xC7, 0x06, 0x08, 0x01, hlo, hhi, // MOV WORD [0x0108], HANDLER
+            0xC7, 0x06, 0x0A, 0x01, 0x00, 0xF0, // MOV WORD [0x010A], 0xF000
+        ],
+        // Switch wide ROM0 bank 0x102, enable Cartridge IRQ, start KARNAK timer
+        // (period 3 -> 8 cartridge clocks = 64 CPU clocks).
+        out(&[
+            (0xD2, 0x02),
+            (0xD3, 0x01),
+            (0xB0, 0x40),
+            (0xB2, 0x04),
+            (0xD6, 0x83),
+        ]),
+        vec![
+            0xFB, // STI
+            0xB0, 0x73, // MOV AL, 0x73
+            0xE6, 0xD8, // OUT 0xD8, AL
+            0xE4, 0xD9, // IN AL, 0xD9
+            0xA2, 0x10, 0x02, // MOV [0x0210], AL
+            0xEB, 0xF5, // JMP back to MOV AL, 0x73
+        ],
+    ]
+    .concat();
+    let rom = image(&program);
+    let cuts: Vec<u64> = (1..10).map(|step| step * 277).collect();
+    let slot = || Cartridge::new(rom.clone(), Mapper::Karnak, ram(0x8000));
+    check_cuts(Model::Aswan, slot, &cuts, 8 * LINE);
+
+    // Confirm the KARNAK timer ISR actually fired and cross-mapper loads fail.
+    let mut karnak = power_on(Model::Aswan, slot());
+    run_to(&mut karnak, 4 * LINE);
+    assert!(karnak.machine().board.ram.bytes()[0x0202] > 0);
+    let bytes = file(&karnak);
+    for foreign_mapper in [Mapper::Bandai2001, Mapper::Bandai2003] {
+        let mut other = power_on(
+            Model::Aswan,
+            Cartridge::new(rom.clone(), foreign_mapper, ram(0x8000)),
+        );
+        let before = hash(&mut other);
+        assert!(load(&mut other, &bytes).is_err(), "{foreign_mapper:?}");
+        assert_eq!(hash(&mut other), before);
+    }
+}

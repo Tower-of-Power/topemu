@@ -89,6 +89,17 @@ impl Program {
         footer[13] = u8::from(rtc);
         Cartridge::from_rom(rom.into()).unwrap()
     }
+
+    fn karnak_cartridge(&self, save: u8) -> Cartridge {
+        let mut rom = vec![0u8; 0x1_0000];
+        rom[..self.bytes.len()].copy_from_slice(&self.bytes);
+        let footer = &mut rom[0xFFF0..];
+        footer[..5].copy_from_slice(&[0xEA, 0x00, 0x00, 0x00, 0xF0]); // JMP F000:0000
+        footer[11] = save;
+        footer[12] = 4;
+        footer[13] = 0;
+        Cartridge::from_pcv2_rom(rom.into()).unwrap()
+    }
 }
 
 fn boot_model(model: Model, cartridge: Cartridge) -> WswanSession {
@@ -708,4 +719,37 @@ fn wswan_debugger_inspection_is_deterministic_and_non_interfering() {
     assert_eq!(restored.wswan_tiles().unwrap(), expected_tiles);
     assert_eq!(restored.wswan_maps().unwrap(), expected_maps);
     assert_eq!(restored.wswan_sprites().unwrap(), expected_sprites);
+}
+
+#[test]
+fn wswan_debugger_exposes_karnak_state_without_side_effects() {
+    let mut prog = Program::default();
+    prog.out(0xD2, 0x21)
+        .out(0xD3, 0x01)
+        .out(0xD6, 0x85)
+        .out(0xD8, 0x73)
+        .cli_hlt();
+    let cart = prog.karnak_cartridge(0x00);
+    let mut session = boot_model(Model::Aswan, cart);
+    let _ = run_one_frame(&mut session);
+
+    let before_hash = session.state_hash().unwrap();
+    let sys = session.wswan_system().unwrap();
+    assert_eq!(sys.cartridge.mapper, WswanMapperKind::Karnak);
+    assert_eq!(sys.cartridge.rom0_bank, 0x0121);
+    assert!(!sys.cartridge.has_rtc);
+    assert!(!sys.cartridge.rtc_irq);
+    let karnak = sys.cartridge.karnak.expect("KARNAK view present");
+    assert!(karnak.enabled);
+    assert_eq!(karnak.period, 0x05);
+    assert_eq!(karnak.input_latch, 0x73);
+    assert_eq!(karnak.accumulator, 0x10A);
+    assert_eq!(karnak.step_index, 3);
+    assert!(karnak.low_nibble);
+    assert_eq!(karnak.sample_output, 0x85);
+    assert_eq!(sys.port(0xD6), 0x85);
+    assert_eq!(sys.port(0xD8), 0x73);
+    assert_eq!(sys.port(0xD9), 0x85);
+    assert_eq!(sys.port(0xCA), 0x90);
+    assert_eq!(session.state_hash().unwrap(), before_hash);
 }

@@ -18,7 +18,8 @@ use crate::{
     eeprom::{self, Command, Part, decode},
     flash::{self, Flash},
     irq::{Controller, Kind, Source},
-    keys::{self, Button, Held},
+    karnak::{INITIAL_ACCUMULATOR, Karnak, MAX_TIMER_COUNTER},
+    keys::{self, Button, Held, PCV2_PIN_STRAP_BIT, Pcv2Button, Pcv2Held},
     map::{PortOwner, Region, port_owner, region, soc_port_exists},
     rtc::{Interface, new_clock},
     serial::{Baud, Control as SerialControl, Port as SerialPort, Status},
@@ -1709,4 +1710,164 @@ fn pure_inspection_getters_do_not_mutate_units() {
     assert_eq!(clock.peek_status(), 0x15);
     assert_eq!(clock.peek_data(), 0);
     assert_eq!(clock, rtc_before);
+}
+
+#[test]
+fn karnak_adpcm_nibble_order_saturation_and_reset() {
+    let mut k = Karnak::POWER_ON;
+    assert!(k.valid());
+    assert_eq!(k.control(), 0x00);
+    assert_eq!(k.input_latch(), 0x00);
+    assert_eq!(k.accumulator(), INITIAL_ACCUMULATOR);
+    assert_eq!(k.sample_output(), 0x80);
+    assert!(!k.interrupt());
+
+    // Writes to 0xD8 while disabled latch the byte without advancing ADPCM.
+    k.write_input(0x7F);
+    assert_eq!(k.input_latch(), 0x7F);
+    assert_eq!(k.accumulator(), INITIAL_ACCUMULATOR);
+    assert_eq!(k.sample_output(), 0x80);
+    assert!(!k.low_nibble());
+
+    // Enabling preserves reset ADPCM state; rewriting while enabled keeps state.
+    k.write_control(0x83);
+    assert_eq!(k.control(), 0x83);
+    assert_eq!(k.sample_output(), 0x80);
+    assert!(!k.interrupt());
+
+    // Alternating high then low nibbles crossing 0x1FF -> 0x200 saturation.
+    let positive_expected = [
+        (0x77, 0x10A, 3, 0x85),
+        (0x77, 0x11D, 6, 0x8E),
+        (0x77, 0x13E, 9, 0x9F),
+        (0x77, 0x17E, 12, 0xBF),
+        (0x71, 0x1F3, 15, 0xF9),
+        (0x71, 0x207, 14, 0xFF),
+    ];
+    for (step, (byte, acc, idx, out)) in positive_expected.into_iter().enumerate() {
+        k.write_input(byte);
+        assert_eq!(k.input_latch(), byte);
+        assert_eq!(k.accumulator(), acc, "positive step {step}");
+        assert_eq!(k.step_index(), idx, "positive step {step}");
+        assert_eq!(k.sample_output(), out, "positive step {step}");
+        assert_eq!(k.low_nibble(), step % 2 == 0, "positive step {step}");
+        assert!(k.valid());
+    }
+
+    // Rewriting 0xD6 with bit 7 still set updates period without resetting ADPCM.
+    k.write_control(0x95);
+    assert_eq!(k.control(), 0x95);
+    assert_eq!(k.accumulator(), 0x207);
+    assert_eq!(k.step_index(), 14);
+    assert_eq!(k.sample_output(), 0xFF);
+
+    // Disabling resets ADPCM state but preserves input_latch readback.
+    k.write_control(0x15);
+    assert_eq!(k.control(), 0x15);
+    assert_eq!(k.accumulator(), INITIAL_ACCUMULATOR);
+    assert_eq!(k.step_index(), 0);
+    assert!(!k.low_nibble());
+    assert_eq!(k.sample_output(), 0x80);
+    assert_eq!(k.input_latch(), 0x71);
+    assert!(k.valid());
+
+    // Negative sequence wrapping 0x000 -> 0x337 (saturated 0x00) and recovering.
+    k.write_control(0x80);
+    let negative_expected = [
+        (0xFF, 0x0F6, 3, 0x7B),
+        (0xFF, 0x0E3, 6, 0x71),
+        (0xFF, 0x0C2, 9, 0x61),
+        (0xFF, 0x082, 12, 0x41),
+        (0xFF, 0x00D, 15, 0x06),
+        (0xFF, 0x337, 15, 0x00),
+        (0x70, 0x00D, 15, 0x06),
+    ];
+    for (step, (byte, acc, idx, out)) in negative_expected.into_iter().enumerate() {
+        k.write_input(byte);
+        assert_eq!(k.accumulator(), acc, "negative step {step}");
+        assert_eq!(k.step_index(), idx, "negative step {step}");
+        assert_eq!(k.sample_output(), out, "negative step {step}");
+    }
+}
+
+#[test]
+fn karnak_timer_periods_and_multitick_equivalence() {
+    for period in [0u8, 1, 7, 127] {
+        let reload = (u64::from(period) + 1) * 2;
+        assert!(reload <= u64::from(MAX_TIMER_COUNTER));
+
+        let mut single = Karnak::POWER_ON;
+        single.write_control(0x80 | period);
+        assert!(!single.interrupt());
+        for tick in 1..=(reload * 3) {
+            let pulsed = single.advance_cart_clocks(1);
+            let expected = tick % reload == 0;
+            assert_eq!(pulsed, expected, "period {period} tick {tick}");
+            assert_eq!(single.interrupt(), expected, "period {period} tick {tick}");
+        }
+
+        // Multi-tick jump matches single-tick stepping across boundaries.
+        for jump in [1u64, 2, 3, reload - 1, reload, reload + 1, reload * 3 + 5] {
+            let mut stepped = Karnak::POWER_ON;
+            let mut bulk = Karnak::POWER_ON;
+            stepped.write_control(0x80 | period);
+            bulk.write_control(0x80 | period);
+            let mut any_pulse = false;
+            for _ in 0..jump {
+                any_pulse |= stepped.advance_cart_clocks(1);
+            }
+            let bulk_pulse = bulk.advance_cart_clocks(jump);
+            assert_eq!(bulk_pulse, any_pulse, "period {period} jump {jump}");
+            assert_eq!(bulk, stepped, "period {period} jump {jump}");
+        }
+    }
+
+    // Disabling clears timer counter and drops interrupt immediately.
+    let mut k = Karnak::POWER_ON;
+    k.write_control(0x80);
+    assert!(k.advance_cart_clocks(2));
+    assert!(k.interrupt());
+    k.write_control(0x00);
+    assert!(!k.interrupt());
+    assert_eq!(k.timer_counter(), 0);
+    assert!(!k.advance_cart_clocks(100));
+}
+
+#[test]
+fn pcv2_keypad_matrix_and_pin_strap() {
+    let mut held = Pcv2Held::POWER_ON;
+    assert!(held.valid());
+    // Pin-strapped bit 1 always reads high even when no row is selected.
+    assert_eq!(keys::read_pcv2(0x00, held), PCV2_PIN_STRAP_BIT);
+    assert_eq!(keys::read_pcv2(0x70, held), 0x70 | PCV2_PIN_STRAP_BIT);
+
+    for (button, select, bit) in [
+        (Pcv2Button::Clear, 0x10, 0x01),
+        (Pcv2Button::Circle, 0x10, 0x04),
+        (Pcv2Button::Pass, 0x10, 0x08),
+        (Pcv2Button::View, 0x20, 0x01),
+        (Pcv2Button::Escape, 0x20, 0x04),
+        (Pcv2Button::Right, 0x20, 0x08),
+        (Pcv2Button::Left, 0x40, 0x01),
+        (Pcv2Button::Down, 0x40, 0x04),
+        (Pcv2Button::Up, 0x40, 0x08),
+    ] {
+        let mut one = Pcv2Held::POWER_ON;
+        one.set(button, true);
+        assert!(one.valid());
+        assert_eq!(
+            keys::read_pcv2(select, one),
+            select | PCV2_PIN_STRAP_BIT | bit,
+            "{button:?}"
+        );
+        // Unselected groups still return only the pin-strap bit.
+        let other = 0x70 ^ select;
+        assert_eq!(
+            keys::read_pcv2(other, one),
+            other | PCV2_PIN_STRAP_BIT,
+            "{button:?}"
+        );
+        held.set(button, true);
+    }
+    assert_eq!(keys::read_pcv2(0x70, held), 0x7F);
 }
