@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Apple Pippin ports and console storage. Only the Atmark has known RAM
-//! banks (U-5022). The caller supplies the identified firmware and the
-//! imported disc set until the desktop has firmware selection (M-3).
+//! Apple Pippin firmware, ports and console storage. Only the Atmark has
+//! known RAM banks (U-5022). The caller supplies the imported disc set.
+//! The per-game ROM choice takes precedence over the console setting.
+//! There is no implicit choice or fallback to a different revision (D6).
 //!
 //! ADR-0070 raw files hold the chip bytes. The parameter memory's clock file
 //! holds the Cuda seconds since 1904 (u32), then the ADR-0069 stamp (u64),
@@ -10,6 +11,7 @@
 
 use std::{io, num::NonZeroU64};
 
+use top_content::firmware::pippin::{CATALOG, Revision};
 use top_core::pippin::{DiscSet, Kept, Launch, Model, PippinExt};
 use top_host_api::{
     CoreSession, DevicePath, FrameRef, SaveDecl, SaveId, Time,
@@ -28,11 +30,29 @@ use crate::{
     config::Config,
     save_media::{Attached, FileSize, SaveFolder, SaveStore},
     save_names::{Holder, save_files},
+    start::StartRequest,
 };
 
 pub static RUNTIME: &dyn FamilyRuntime = &Pippin;
 
 struct Pippin;
+
+/// One of the keys in the Pippin firmware catalogue.
+pub const ROM_KEY: &str = "pippin.rom";
+
+/// Resolve the player's choice before opening any console files.
+///
+/// # Errors
+/// Refuses an absent or unknown revision.
+pub fn revision(start: &StartRequest<'_>) -> io::Result<Revision> {
+    let key = start
+        .option(ROM_KEY)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Choose a Pippin ROM revision."))?;
+    CATALOG
+        .into_iter()
+        .find(|row| row.key() == key)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Pippin ROM revision."))
+}
 
 const MODEL: &str = "atmark";
 const FLASH_BYTES: u32 = 128 * 1024;
@@ -154,12 +174,23 @@ pub struct Console {
 }
 
 impl Console {
-    /// Start with an already identified ROM. The same console files serve
+    /// Start with the selected ROM. The same console files serve
     /// every disc. No folder starts a new console without a writer.
     ///
     /// # Errors
-    /// Refuses unreadable or damaged saves and invalid launch media.
+    /// Refuses missing or unknown firmware, unreadable or damaged saves
+    /// and invalid launch media.
     pub fn open(
+        start: &StartRequest<'_>,
+        discs: DiscSet,
+        choice: ClockChoice,
+        folder: Option<SaveFolder>,
+    ) -> io::Result<Self> {
+        let rom = revision(start)?.load(start.firmware)?;
+        Self::open_rom(rom, discs, choice, folder)
+    }
+
+    fn open_rom(
         rom: Box<[u8]>,
         discs: DiscSet,
         choice: ClockChoice,
@@ -330,6 +361,70 @@ mod tests {
         offset_seconds: 0,
     });
 
+    #[test]
+    fn pippin_rom_choice_is_explicit_and_a_disc_override_wins() {
+        let dir = Scratch::new();
+        let profile = top_content::Profile::from_key("apple.pippin").unwrap();
+        let content = crate::start::Content::new(profile, []);
+        let selected = |config: &Config| {
+            revision(&StartRequest {
+                config,
+                key: "disc",
+                content: &content,
+                firmware: &dir.0,
+            })
+        };
+        let mut config = Config::default();
+        assert_eq!(
+            selected(&config).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        for row in CATALOG {
+            config.options.insert(ROM_KEY.into(), row.key().into());
+            assert_eq!(selected(&config).unwrap(), row);
+        }
+        let own = config.game_options.entry("disc".into()).or_default();
+        own.insert(ROM_KEY.into(), "1.0".into());
+        assert_eq!(selected(&config).unwrap().key(), "1.0");
+        let own = config.game_options.get_mut("disc").unwrap();
+        own.insert(ROM_KEY.into(), "unknown".into());
+        assert_eq!(
+            selected(&config).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn pippin_unrecognized_rom_stops_before_opening_console_files() {
+        let dir = Scratch::new();
+        let saves = dir.0.join("saves");
+        fs::write(dir.0.join("1.2.bin"), vec![0; ROM_BYTES]).unwrap();
+        let mut config = Config::default();
+        config.options.insert(ROM_KEY.into(), "1.2".into());
+        let profile = top_content::Profile::from_key("apple.pippin").unwrap();
+        let request = StartRequest {
+            config: &config,
+            key: "disc",
+            content: &crate::start::Content::new(profile, []),
+            firmware: &dir.0,
+        };
+        let error = Console::open(
+            &request,
+            DiscSet::default(),
+            HOST,
+            Some(saves.clone().into()),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(
+            error
+                .to_string()
+                .contains(revision(&request).unwrap().sha1()[0])
+        );
+        assert!(!saves.exists());
+    }
+
     fn foreign_state(parameters: [u8; 256], seconds: u32) -> Vec<u8> {
         let kept = Kept {
             parameters,
@@ -345,7 +440,7 @@ mod tests {
     }
 
     fn start(dir: &Scratch, choice: ClockChoice) -> io::Result<Console> {
-        Console::open(
+        Console::open_rom(
             vec![0; ROM_BYTES].into(),
             DiscSet::default(),
             choice,
@@ -568,7 +663,7 @@ mod tests {
             start(&dir, HOST).err().unwrap().kind(),
             io::ErrorKind::InvalidData
         );
-        let mut detached = Console::open(
+        let mut detached = Console::open_rom(
             vec![0; ROM_BYTES].into(),
             DiscSet::default(),
             HOST,

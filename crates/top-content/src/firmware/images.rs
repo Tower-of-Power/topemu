@@ -33,8 +33,7 @@ use zip::{ZipReadOptions, read::Config, result::ZipError, unstable::read::ZipIte
 
 use crate::ArchiveFormat;
 
-/// The largest member read from an archive. The largest firmware image that
-/// any system identifies is 1 MiB.
+/// The largest member read from an archive. A complete Pippin ROM fits exactly.
 pub const MAX_MEMBER_BYTES: u64 = 4 * 1024 * 1024;
 /// The entries of one archive's directory that are considered.
 pub const MAX_MEMBERS: usize = 4096;
