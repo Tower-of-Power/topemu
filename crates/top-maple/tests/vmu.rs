@@ -1261,10 +1261,10 @@ fn state_enforces_cached_calendar_and_pwm_consistency() {
     assert_eq!(Vmu::from_state(&state), Err(StateError::InvalidScalar));
 
     wrap.advance_to(VMU_PATH, 135 * CERAMIC_TICK, &mut ());
-    let wrap135_encoded = encode_state(wrap.state());
-    let wrap135_decoded = decode_state(&wrap135_encoded).unwrap();
-    assert_eq!(Vmu::from_state(&wrap135_decoded).unwrap(), wrap);
-    let mut bad_cross_sample = wrap135_encoded;
+    let cross_sample_encoded = encode_state(wrap.state());
+    let cross_sample_decoded = decode_state(&cross_sample_encoded).unwrap();
+    assert_eq!(Vmu::from_state(&cross_sample_decoded).unwrap(), wrap);
+    let mut bad_cross_sample = cross_sample_encoded;
     bad_cross_sample[field_value_offset(14)..field_value_offset(14) + 2]
         .copy_from_slice(&0i16.to_be_bytes());
     let state =
