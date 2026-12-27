@@ -155,6 +155,40 @@ impl Timers {
         }
     }
 
+    /// One slow visit and the gap up to (but excluding) the next visit.
+    /// Called only in a constant span outside INIT, with no pending strobes.
+    /// The visit starts a borrow at T, captures AUDF at T+2 and pulses at
+    /// T+3. Leave enough room to drain the waveform pipeline through T+6.
+    pub(crate) fn advance_slow_visit(&mut self, audctl: u8, left: u8) -> Option<(u8, [bool; 4])> {
+        let slow = usize::from(audctl & 1);
+        let clocks = left.min([28, 114][slow]);
+        let fast = [audctl & 0x40 != 0, false, audctl & 0x20 != 0, false];
+        if clocks < 7
+            || audctl & 0x18 != 0
+            || self.prescale[slow] > 1
+            || self.borrow != [0; 4]
+            || (fast[0] && self.counters[0] < clocks)
+            || (fast[2] && self.counters[2] < clocks)
+        {
+            return None;
+        }
+        advance_prescaler::<28>(&mut self.prescale[0], clocks);
+        advance_prescaler::<114>(&mut self.prescale[1], clocks);
+        let mut pulses = [false; 4];
+        for (i, pulse) in pulses.iter_mut().enumerate() {
+            if fast[i] {
+                self.counters[i] -= clocks;
+            } else if self.counters[i] != 0 {
+                self.counters[i] -= 1;
+            } else {
+                self.capture_reload(i);
+                self.counters[i] = self.reload[i];
+                *pulse = true;
+            }
+        }
+        Some((clocks, pulses))
+    }
+
     pub(crate) fn clock(
         &mut self,
         audctl: u8,
@@ -232,17 +266,21 @@ impl Timers {
         (pulses, false)
     }
 
+    fn capture_reload(&mut self, channel: usize) {
+        self.reload[channel] = self.audf[channel];
+        // A high borrow can become linked after its reload deadline.
+        // Keep its low-byte snapshot available in either mode.
+        if channel & 1 != 0 {
+            self.paired_low_reload[channel / 2] = self.audf[channel - 1];
+        }
+    }
+
     fn clock_byte(&mut self, channel: usize, visit: bool, free_run: bool) -> bool {
         let pending = self.borrow[channel];
         if pending != 0 {
             self.borrow[channel] -= 1;
             if pending == 2 {
-                self.reload[channel] = self.audf[channel];
-                // A high borrow can become linked after its reload deadline.
-                // Keep its low-byte snapshot available in either mode.
-                if channel & 1 != 0 {
-                    self.paired_low_reload[channel / 2] = self.audf[channel - 1];
-                }
+                self.capture_reload(channel);
             }
             if pending == 1 && !free_run {
                 self.counters[channel] = self.reload[channel];

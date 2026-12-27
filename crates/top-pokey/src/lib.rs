@@ -26,9 +26,13 @@
 //! Only muted, IRQ-disabled timers may pulse. A linked pair is watched as a
 //! unit because a low pulse visits the high byte and a high pulse reloads
 //! both. The span stops before keyboard or POT taps in use, timer strobes
-//! and observable borrows. The original timer and waveform pipelines still
-//! run, but noise need only reach each pulse and the cut, and pot charge
-//! advances once. Call `clock_half` directly for the single-edge model.
+//! and observable borrows. Noise advances to each pulse and the cut, and
+//! pot charge advances once. Outside INIT, `advance_slow_visit` can replace
+//! `Timers::clock` through one independent slow visit when no borrow or
+//! waveform is pending, no fast byte underflows and the pipeline drains
+//! before the cut. In that case `isolated_pulses` applies the same waveform
+//! rule to the taps at the pulse, with no intermediate observer. Otherwise
+//! run both pipelines normally. Call `clock_half` for the single-edge model.
 //!
 //! # Register / port map
 //!
@@ -925,8 +929,10 @@ impl Pokey {
         let st = &self.state;
         let filtered = st.audctl & 6 != 0;
         let serial_clocked_by_timers = st.skctl & 0x78 != 0;
-        // Keep the cheaper bound when it already spans several CPU cycles.
-        if quiet >= 16 || filtered || serial_clocked_by_timers {
+        // Independent slow visits can cross a long quiet prefix in bulk.
+        // Keep the cheaper bound for linked pairs and full-length batches.
+        let linked = st.audctl & 0x18 != 0;
+        if quiet >= 128 || (linked && quiet >= 16) || filtered || serial_clocked_by_timers {
             return (quiet, quiet);
         }
         let mut watched =
@@ -979,6 +985,19 @@ impl Pokey {
         st.pots.advance_quiet(clocks, &mut self.pot_clock);
         let mut pending = 0;
         let mut left = clocks;
+        if !init && st.audio.pipeline_empty() {
+            while let Some((elapsed, pulses)) = st.timers.advance_slow_visit(st.audctl, left) {
+                if pulses != [false; 4] {
+                    // The visit is the first clock, the pulse the fourth.
+                    st.noise.advance(false, pending + 4);
+                    st.audio.isolated_pulses(pulses, &st.noise, st.audctl);
+                    pending = elapsed - 4;
+                } else {
+                    pending += elapsed;
+                }
+                left -= elapsed;
+            }
+        }
         while left != 0 {
             left -= 1;
             let taps = st.timers.prescalers(init);
@@ -1406,6 +1425,56 @@ mod tests {
             assert_eq!(batch.pot_clock, single.pot_clock);
         }
         assert!(extended > 1_000);
+    }
+
+    #[test]
+    fn independent_slow_visits_match_every_cut_through_borrow_and_waveform() {
+        for audctl in [0, 0x20, 0x40, 0xe0, 0x81, 0xc1] {
+            let mut chip = Pokey::new();
+            chip.write(15, 1); // Run both prescalers without a key scan.
+            chip.write(8, audctl);
+            for (reg, control) in [(1, 0xa0), (3, 0x40), (5, 0x80), (7, 0)] {
+                chip.write(reg, control);
+            }
+            if audctl & 0x40 != 0 {
+                chip.write(0, 200);
+            }
+            if audctl & 0x20 != 0 {
+                chip.write(4, 200);
+            }
+            chip.write(9, 0);
+            // Start 18 clocks before either selected prescaler tap. All
+            // slow bytes are zero, with new values to sample during borrow.
+            let elapsed = if audctl & 1 == 0 { 4 } else { 63 };
+            for _ in 0..2 * elapsed {
+                chip.clock_half(|_| (false, false));
+            }
+            chip.write(0, 9);
+            chip.write(4, 3);
+            chip.write(6, 1);
+            for _ in 0..2 {
+                let (bound, quiet) = chip.constant_half_clocks();
+                assert!(quiet >= 34 && bound > quiet + 14);
+                let mut model = chip.clone();
+                for count in 1..=bound {
+                    model.clock_half(|_| panic!("unexpected scan"));
+                    let mut batch = chip.clone();
+                    batch.advance_constant(count, quiet);
+                    assert_same(&batch, &model);
+                    assert_eq!(batch.pot_clock, model.pot_clock);
+                    // Reveal gated phases and the retained low reloads.
+                    let mut exposed = model.clone();
+                    for device in [&mut batch, &mut exposed] {
+                        device.write(8, audctl | 0x18);
+                        device.write(3, 0xaf);
+                        device.write(7, 0x8f);
+                        device.clock_half(|_| (false, false));
+                    }
+                    assert_same(&batch, &exposed);
+                }
+                chip.clock_half(|_| (false, false));
+            }
+        }
     }
 
     #[test]

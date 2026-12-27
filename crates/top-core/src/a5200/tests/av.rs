@@ -841,6 +841,65 @@ fn a5200_antic_runs_match_exact_on_blank_wide_and_midline_rasters() {
 }
 
 #[test]
+fn a5200_scrolled_text_and_muted_timers_match_exact_through_raster_writes() {
+    let setup = || {
+        let mut sys = text_raster(0x72, true); // LMS with both scroll bits
+        tamper(&mut sys, |m| {
+            m.bus_write(0xd405, 3);
+            m.bus_write(0xc018, 0x46);
+            m.bus_write(0xe808, 0x40); // Fast audible 1, three silent slow timers
+            m.bus_write(0xe800, 127);
+            m.bus_write(0xe80e, 0);
+            m.bus_write(0xe809, 0);
+        });
+        program_at(
+            &mut sys,
+            &[
+                0x78, 0x8d, 0x0a, 0xd4, // SEI / WSYNC
+                0xa2, 5, 0xca, 0xd0, 0xfd, // delay into the next line
+                0xa9, 5, 0x8d, 4, 0xd4, // HSCROL
+                0xa9, 0x31, 0x8d, 0x1b, 0xc0, // fifth player and priority
+                0xad, 8, 0xc0, 0x85, 0x81, // read M0PL through the odd clock
+                0xa9, 0x40, 0x8d, 0x1b, 0xc0, // enter mode 9
+                0xad, 0x0a, 0xe8, 0x85, 0x82, // sample RANDOM
+                0xa9, 0, 0x8d, 0x1b, 0xc0, // leave mode 9
+                0xa9, 2, 0x8d, 4, 0xd4, // even scroll
+                0x4c, 1, 6,
+            ],
+        );
+        sys
+    };
+    let (mut play, mut model) = (setup(), setup());
+    let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+    let (mut actual, mut expected) = (AvCapture::default(), AvCapture::default());
+    for edge in [
+        g(8, 17) + 1,
+        g(9, 44),
+        g(9, 44) + 1,
+        e(9, 44) + 1,
+        g(12, 96) - 1,
+        g(13, 0),
+        g(48, 0),
+    ] {
+        capture(&mut play, &mut Play, edge, &mut actual);
+        capture(&mut model, &mut trace, edge, &mut expected);
+        assert_same_cut(&mut play, &mut model, edge);
+        assert_eq!(actual, expected, "edge {edge}");
+    }
+    assert!(play.machine().probe.memory_dma > 0);
+    assert_ne!(play.a5200_peek(0xc008) & 1, 0);
+    assert!(actual.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+    for address in [0xc01b, 0xd404] {
+        assert!(trace.obs.events.iter().any(|event| matches!(
+            event,
+            ProbeEvent::After { addr, kind: CycleKind::Write, at, .. }
+                if *addr == address && *at >= g(9, 0)
+                    && (17 * SLOT_TICKS..105 * SLOT_TICKS).contains(&(*at % LINE_TICKS))
+        )));
+    }
+}
+
+#[test]
 fn a5200_scrolled_text_matches_exact_across_delayed_pm_dma_and_dli() {
     let setup = || text_raster(0xd2, true);
     let (mut play, mut model) = (setup(), setup());

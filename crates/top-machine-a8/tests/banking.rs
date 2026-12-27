@@ -307,6 +307,53 @@ fn with_live_audio_inputs(instance: u64, standard: VideoStandard, change: u64) -
 }
 
 #[test]
+fn xegs_scrolled_text_and_slow_timer_visits_match_exact_on_both_grids() {
+    const LINE: u64 = 114 * 90;
+    for standard in [VideoStandard::Ntsc, VideoStandard::Pal] {
+        let rig = |instance| {
+            let rom = program(&[
+                (0x3000, 0x72), // Mode 2 LMS with both scroll bits
+                (0xd404, 5),
+                (0xd405, 3),
+                (0xd409, 0xa0), // The mapped game supplies names and glyphs.
+                (0xd400, 0x23),
+                (0xd017, 0x0e),
+                (0xd018, 0x46),
+                (0xd000, 63),
+                (0xd004, 64),
+                (0xd00d, 0xff),
+                (0xd011, 3),
+                (0xd01b, 0x11),
+                (0xd01e, 0), // Clear power-on collisions.
+                (0xd20f, 3),
+                (0xd208, 0x40),
+                (0xd200, 127),
+                (0xd201, 0xaf),
+                (0xd209, 0),
+            ]);
+            let machine = boot(instance, standard, rom);
+            (machine.slot(), machine, Capture::default())
+        };
+        let (mut recovery, mut play, mut actual) = rig(1);
+        let (mut exact_recovery, mut model, mut expected) = rig(2);
+        let mut inspect = Inspect::trace(Eager, TableKind::Exact);
+        let hit = 8 * LINE + 64 * 45;
+        for tick in [hit - 1, hit, hit + 1, 9 * LINE + 1, 14 * LINE, 48 * LINE] {
+            run(&mut play, &mut recovery, tick, &mut actual);
+            let target = Time::md(tick);
+            assert_eq!(
+                model.run_a8_with_output(&mut inspect, target, &mut exact_recovery, &mut expected),
+                RunOutcome::Reached(target)
+            );
+            assert_eq!(actual, expected, "{standard:?} at {tick}");
+            assert_eq!(state_hash(&mut play), state_hash(&mut model));
+        }
+        assert_eq!(peek(&play, 0xd008) & 1, 1);
+        assert!(actual.pcm.iter().any(|(_, frame)| frame[0] != 0));
+    }
+}
+
+#[test]
 fn batched_audio_matches_odd_cuts_and_observation_with_live_inputs() {
     for standard in [VideoStandard::Ntsc, VideoStandard::Pal] {
         let change = standard.field_ticks() / 2 + 1;
