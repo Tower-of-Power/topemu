@@ -538,8 +538,19 @@ fn psx_confirmed_hook_reads_cheats_and_hardcore_refuses_both_install_paths() {
         driver.command(Command::Input(event)),
         Err(CommandError::Input(EventError::Refused))
     ));
+    driver.command(Command::Pause).unwrap();
+    assert!(matches!(
+        driver.command(Command::Workspace(top_host_api::WorkspaceCommand::Write(
+            top_host_api::AddressSpace(1),
+            0,
+            vec![0x99],
+        ))),
+        Err(CommandError::Debug(DebugError::Refused))
+    ));
     assert!(driver.session.enabled_cheats().unwrap().is_empty());
     assert_eq!(driver.session.state_hash().unwrap(), before);
+    driver.debug_status();
+    assert!(!driver.status.debug_modified);
     assert!(driver.integrity_active());
 
     state.lock().unwrap().hardcore = false;
@@ -551,6 +562,8 @@ fn psx_confirmed_hook_reads_cheats_and_hardcore_refuses_both_install_paths() {
         }))
     ));
     assert_eq!(driver.session.enabled_cheats(), Some(&patches));
+    driver.debug_status();
+    assert!(driver.status.debug_modified);
     assert!(admit_hardcore(&mut *driver.session, &[]).is_err());
     let memory = driver.session.achievement_memory().unwrap();
     assert_eq!(memory.achievement_map_id(), Some(12));

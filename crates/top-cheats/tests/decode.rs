@@ -52,6 +52,41 @@ fn psx_raw_codes_accept_only_whole_physical_ram_and_scratchpad_writes() {
         decode(system, Kind::Ram, "000000000:12"),
         Err(DecodeError::AddressTooWide)
     );
+
+    #[derive(Default)]
+    struct Writes(Vec<(u32, u8)>);
+    impl Memory for Writes {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            self.0.push((address, value));
+        }
+    }
+
+    let patches = Patches::from_patches(
+        [
+            "0:0a",
+            "00000001:1234",
+            "001ffffe:5678",
+            "1f8003fe:abcd",
+            "1f8003ff:ff",
+        ]
+        .map(|code| decode(system, Kind::Ram, code).unwrap()),
+    );
+    assert_eq!(patches.validate_for(system), Ok(()));
+    let mut writes = Writes::default();
+    apply_ram(system, &patches, &mut writes);
+    assert_eq!(
+        writes.0,
+        [
+            (0, 0x0a),
+            (1, 0x34),
+            (2, 0x12),
+            (0x001f_fffe, 0x78),
+            (0x001f_ffff, 0x56),
+            (0x1f80_03fe, 0xcd),
+            (0x1f80_03ff, 0xab),
+            (0x1f80_03ff, 0xff),
+        ]
+    );
 }
 
 #[test]

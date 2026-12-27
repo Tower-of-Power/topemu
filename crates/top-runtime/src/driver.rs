@@ -1613,7 +1613,7 @@ impl Driver<'_> {
         addr: std::net::SocketAddr,
         config: crate::gdb::GdbConfig,
     ) -> Result<std::net::SocketAddr, CommandError> {
-        if self.session.core().local_play_only() {
+        if self.integrity_active() || self.session.core().local_play_only() {
             return Err(CommandError::Debug(DebugError::Refused));
         }
         let target = self
@@ -1943,6 +1943,9 @@ impl Driver<'_> {
     }
 
     fn probe(&mut self) -> Result<&mut dyn Probe, CommandError> {
+        if self.integrity_active() {
+            return Err(CommandError::Debug(DebugError::Refused));
+        }
         crate::session::debug_probe(self.session.core()).map_err(CommandError::Debug)
     }
 

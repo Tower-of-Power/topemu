@@ -935,7 +935,8 @@ fn in_ram(system: System, address: u32, last: u32) -> bool {
                 || (0x0020_0000..=last).contains(&address) && last <= 0x002F_FFFF
         }
         System::Psx => {
-            last <= 0x001F_FFFF || (0x1F80_0000..=last).contains(&address) && last <= 0x1F80_03FF
+            address <= last && last <= 0x001F_FFFF
+                || (0x1F80_0000..=last).contains(&address) && last <= 0x1F80_03FF
         }
         System::VirtualBoy => {
             (0x0500_0000..=last).contains(&address) && last <= 0x0500_FFFF

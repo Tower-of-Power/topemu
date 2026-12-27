@@ -19,6 +19,12 @@
 //!    map. Reads span that boundary and continue into the scratchpad with
 //!    no gap at the end of main RAM (official, \[3]\[4]).
 //!
+//! # Known unknowns
+//!
+//! None for the memory map or raw RAM patch semantics; disc identification
+//! and desktop `RetroAchievements` capture are deferred outside U4
+//! (`docs/adr/0022-retroachievements.md` §4).
+//!
 //! # References
 //!
 //! 1. `crates/top-psx/src/map.rs:85-96,230-233` (physical map).
@@ -42,6 +48,18 @@ impl PsxSession {
     #[must_use]
     pub const fn cheats(&self) -> &Patches {
         &self.cheats
+    }
+
+    /// Whether an integrity gate is currently held on this session.
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.gate.forced
+    }
+
+    /// Host or debugger writes applied since the last cold boot.
+    #[must_use]
+    pub const fn outside_writes(&self) -> u64 {
+        self.gate.outside_writes
     }
 
     /// Replace the whole list or keep it unchanged on refusal.

@@ -393,6 +393,9 @@ impl PsxSession {
     /// Refuses foreign or damaged states, unsupported contexts, and with
     /// [`StateError::OtherUnit`] a state that had another card in a slot.
     pub fn load_bytes(&mut self, context: StateContext, bytes: &[u8]) -> Result<(), StateError> {
+        if self.gate.check().is_err() {
+            return Err(StateError::Refused);
+        }
         check_context(context)?;
         let bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
         if file::image_epoch(bytes).map_err(file_error)? != self.system.behaviour_epoch() {
@@ -404,17 +407,23 @@ impl PsxSession {
             .psx_file_requirements(&mut scratch)
             .map_err(file_error)?;
         let mut directory = Directory::try_new(chunks).map_err(file_error)?;
-        if let Err(error) = self
+        let report = match self
             .system
             .psx_load_file(bytes, &mut scratch, &mut directory)
         {
-            if error == file::Error::Scalar(top_state::StateError::IncompatibleOption(OTHER_CARD)) {
-                let cards = scratch.scalars().cards();
-                self.saves
-                    .same_units([0, 1].map(|slot| (card_id(slot), cards[slot])))?;
+            Ok(report) => report,
+            Err(error) => {
+                if error
+                    == file::Error::Scalar(top_state::StateError::IncompatibleOption(OTHER_CARD))
+                {
+                    let cards = scratch.scalars().cards();
+                    self.saves
+                        .same_units([0, 1].map(|slot| (card_id(slot), cards[slot])))?;
+                }
+                return Err(file_error(error));
             }
-            return Err(file_error(error));
-        }
+        };
+        self.gate.record_load_report(report);
         self.after_restore();
         self.restored_cards(match context {
             StateContext::SameInstance => Lineage::Retained,
@@ -581,6 +590,7 @@ impl CoreSession for PsxSession {
                 Ok(())
             }
             ResetKind::PowerOn => {
+                self.gate.check()?;
                 self.system = Psx::power_cycle(&self.system, self.instance)
                     .map_err(|_| EventError::Refused)?;
                 self.gate = crate::IntegrityGate::default();
@@ -606,6 +616,7 @@ impl CoreSession for PsxSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
+        self.gate.check().ok()?;
         Some(self)
     }
 

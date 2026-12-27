@@ -3068,6 +3068,13 @@ impl RuntimeSession for crate::launch::psx::Console {
         Some(&self.session)
     }
 
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (
+            self.session.integrity_mode(),
+            self.session.outside_writes() != 0,
+        )
+    }
+
     fn cut(&self) -> Time {
         self.session.cut()
     }

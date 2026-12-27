@@ -128,6 +128,12 @@ fn psx_cheats_apply_once_per_field_and_survive_a_state_load() {
 #[test]
 fn psx_cheats_and_integrity_claims_exclude_each_other_until_cold_boot() {
     let mut session = loop_session();
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    let poke = [RegisterPoke {
+        master: CPU,
+        name: "t2",
+        value: 0x1234,
+    }];
     let claims = [
         IntegrityClaim::Hardcore,
         IntegrityClaim::Ranked,
@@ -137,12 +143,60 @@ fn psx_cheats_and_integrity_claims_exclude_each_other_until_cold_boot() {
         // Exercise dispatch with the shared gate held, without qualifying a
         // synthetic firmware image for any live service.
         session.gate.enter(claim);
+        assert!(session.integrity_mode());
+        assert!(session.probe().is_none());
         assert_eq!(session.set_cheats(codes(["0:ff"])), Support::NONE);
+        assert_eq!(
+            session.reset(ResetKind::PowerOn),
+            Err(top_host_api::EventError::Refused)
+        );
+        assert_eq!(
+            session.load_bytes(StateContext::File, &saved),
+            Err(top_host_api::StateError::Refused)
+        );
+        assert_eq!(
+            session.edit_memory(RAM, 0, &[0x99]),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(session.poke_registers(&poke), Err(DebugError::Refused));
+        assert_eq!(
+            session.load_psx_executable(&[], ""),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(session.set_rule(breakpoint(CALL)), Err(DebugError::Refused));
         assert!(session.cheats().is_empty());
         assert_eq!(session.read_achievement_byte(0), Some(0));
         assert_eq!(session.gate.active_claim(), Some(claim));
         session.gate.leave();
+        assert!(!session.integrity_mode());
     }
+
+    // Debugger memory and register edits taint the session until cold boot.
+    session.edit_memory(RAM, 0, &[0x11]).unwrap();
+    assert_eq!(session.outside_writes(), 1);
+    assert_eq!(
+        session.integrity().enhancements,
+        [EnhancementClass::MachineAltering]
+    );
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.outside_writes(), 0);
+    assert!(session.integrity().enhancements.is_empty());
+
+    session.poke_registers(&poke).unwrap();
+    assert_eq!(session.outside_writes(), 1);
+    assert_eq!(
+        session.integrity().enhancements,
+        [EnhancementClass::MachineAltering]
+    );
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.outside_writes(), 0);
+
+    // Loading a state records the load report and invalidates cold boot.
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    assert!(session.gate.is_tainted(0));
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert!(!session.gate.is_tainted(0));
+
     assert!(session.set_cheats(codes(["0:ff"])).ram);
     session.reset(ResetKind::PowerOn).unwrap();
     assert_eq!(
