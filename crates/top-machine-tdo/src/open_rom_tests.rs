@@ -752,8 +752,8 @@ fn assert_disc_rejected(disc: TdoDisc, expected_code: u32, case: &str) -> System
     let mut system = power_on_with_disc(disc);
     let untouched = vec![0xA5; 0x3_0000];
     assert!(system.tdo_write_host_ram(0x1_0000, &untouched));
-    // Under reset SLTIME = 0 (35 B-ticks/ROM fetch), a 4-sector late rejection
-    // takes ~140 ms; 500 ms gives >3x headroom.
+    // Under reset SLTIME = 0, a 4-sector late rejection (optical latency plus
+    // PIO ROM fetches) takes ~150-170 ms; 500 ms leaves ample headroom.
     let budget = system.tdo_timebase().ticks_per_second() / 2;
     run_to(&mut system, budget);
     let regs = system.tdo_registers();
@@ -1129,7 +1129,7 @@ fn disc_boot_mid_read_tray_open_exits_cleanly_without_hanging() {
     let untouched = vec![0xA5; 0x3_0000];
     assert!(tray_sys.tdo_write_host_ram(0x1_0000, &untouched));
     let tps = tray_sys.tdo_timebase().ticks_per_second();
-    // Advance in 2 ms slices until the 3-sector OS read at LBA 2 (frame 153)
+    // Advance in 2 ms slices until the 3-sector OS read at LBA 3 (frame 153)
     // is active and its first sector has begun draining into scratch RAM
     // (0x200000 - 4 * 2048 = 0x1FE000).
     let step = tps / 500;
@@ -1205,8 +1205,51 @@ fn disc_boot_mid_command_tray_open_recovers_from_cliot_abort() {
     assert_eq!(regs.r[0], BOOT_NO_DISC);
     assert_eq!(regs.r[13], 0x0000_0B34);
     assert_eq!(regs.cpsr & 0xDF, 0xD3);
+    // DIPIR1 bit 15 latched on unit 0 proves the blocked WR_COM actually hit
+    // the CLIOT abort path and bd_abort_handler cleared MADAM.ABORT.
+    assert_eq!(sys.tdo_clio().peek_word(0x0410), 0x8000);
     assert_eq!(sys.tdo_madam().peek_word(0x20), 0);
     assert_eq!(sys.tdo_peek_word(0x10), 0);
+}
+
+#[test]
+fn disc_boot_tray_open_during_placement_aborts_kernel_entry() {
+    let disc = single_track_disc(
+        &make_boot_disc_blocks((24, 225), true, b"PLACEMENT_OPEN", Some(1)),
+        true,
+    );
+    let mut sys = power_on_with_disc(disc);
+    let tps = sys.tdo_timebase().ticks_per_second();
+    // Advance until load_system has copied the first destination file (helper)
+    // while kernel handoff word 0x28 is still zero (mid copy/clear).
+    let step = tps / 200;
+    let mut edge = 0u64;
+    let mut saw_mid_placement = false;
+    for _ in 0..100 {
+        edge += step;
+        run_to(&mut sys, edge);
+        if sys.tdo_peek_word(RELOCATABLE[0] + 0x100) == MARKERS[0] && sys.tdo_peek_word(0x28) == 0 {
+            saw_mid_placement = true;
+            break;
+        }
+    }
+    assert!(
+        saw_mid_placement,
+        "expected to observe mid-placement window"
+    );
+    sys.tdo_open_tray();
+    run_to(&mut sys, edge + tps / 2);
+    let regs = sys.tdo_registers();
+    let park = rom_address(PARK);
+    assert!((park..=park + 8).contains(&regs.r[15]));
+    assert_eq!(regs.r[0], BOOT_NO_DISC);
+    assert_eq!(regs.r[13], 0x0000_0B34);
+    assert_eq!(regs.cpsr & 0xDF, 0xD3);
+    assert_eq!(sys.tdo_peek_word(0x28), 0);
+    assert_eq!(sys.tdo_peek_word(OS_VERSION), 0);
+    assert_eq!(sys.tdo_peek_word(BOOT_DATA + 8), 0);
+    let label_off = usize::try_from(LABEL).unwrap();
+    assert_eq!(&sys.tdo_dram()[label_off..label_off + 132], &[0u8; 132]);
 }
 
 #[test]
@@ -1235,7 +1278,8 @@ fn disc_boot_stalled_drive_exits_via_poll_timeout() {
         st.next_sector_at = edge + 10 * tps;
         m.bus.drive.load_state(st).unwrap();
     });
-    // POLL_TIMEOUT (65,536 iterations) expires in ~1.4 s under reset SLTIME = 0.
+    // POLL_TIMEOUT (65,536 iterations) expires in ~1.21 s on empty data polling
+    // under reset SLTIME = 0.
     run_to(&mut sys, edge + 2 * tps);
     let regs = sys.tdo_registers();
     let park = rom_address(PARK);
@@ -1487,6 +1531,32 @@ fn disc_boot_rejects_out_of_bounds_and_oversized_component_records() {
     let mut wrap_off = make_boot_disc_blocks((24, 225), true, b"WRAP_OFF", Some(1));
     put(&mut wrap_off[1], 8, u32::MAX);
     assert_parser_rejected(single_track_disc(&wrap_off, true), "wrapping offset");
+
+    // Wrapping size (u32::MAX): without the individual size <= SCRATCH_LIMIT
+    // guard in check_comp_range, (u32::MAX + 2047) >> 11 would wrap to 0 blocks
+    // and bypass both range and aggregate scratch checks.
+    assert_parser_rejected(
+        sparse_disc(
+            2000,
+            &[
+                BootRec {
+                    subsys: 0x0F,
+                    kind: 0x07,
+                    offset: 2,
+                    size: u32::MAX,
+                    extra0: 0,
+                },
+                BootRec {
+                    subsys: 0x0F,
+                    kind: 0x10,
+                    offset: 800,
+                    size: 256,
+                    extra0: 0,
+                },
+            ],
+        ),
+        "wrapping size > scratch limit",
+    );
 
     // Individual component larger than SCRATCH_LIMIT (0x160000) while fitting
     // comfortably inside both volume block count and disc lead-out.

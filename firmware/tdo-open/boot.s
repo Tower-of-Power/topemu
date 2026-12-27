@@ -68,8 +68,9 @@
         .equ    MEI_SPINDLE,     0x20
         .equ    MEI_ERROR,       0x10
         .equ    MEI_READY,       0x01
-        @ Bounded empty-poll iteration budget (65,536 iterations): ~1.4 s under
-        @ reset SLTIME = 0 (35 B-ticks/ROM fetch) and ~65 ms at fast ROM timing.
+        @ Bounded empty-poll iteration budget (65,536 iterations): ~0.84 s
+        @ status poll / ~1.21 s empty data poll under reset SLTIME = 0, and
+        @ ~301-427 ms at fastest programmable ROM timing.
         .equ    POLL_TIMEOUT,    0x00010000
 
         .equ    BOOT_NO_DISC,      1            @ spec 3.4: no disc / door open / drive error
@@ -352,7 +353,8 @@ enter_kernel:
 @       be copied.
 @
 @ Does not return when the system is entered. Returns R0 = 1 when a
-@ structural check of spec 4.7 fails; nothing was copied then.
+@ structural check of spec 4.7 fails (nothing was copied then), or R0 = 2
+@ if POLL_MEDIA latched before kernel entry (spec 8.2).
 @ Owed: error codes per check.
 @ The stock loader chooses its own addresses for a relocatable kernel; this
 @ ROM does not, because the stored ones hold on every surveyed disc (spec 4.3).
@@ -595,6 +597,10 @@ names_done:
         subs    r7, r7, #1
         bne     10b
 
+        ldr     r2, clio_lit
+        ldr     r3, [r2, #XBUS_POLL]
+        tst     r3, #POLL_MEDIA
+        bne     load_media
         ldr     r0, [r8, #KERNEL + F_DEST]
         ldr     r1, [r8, #F_SRC]
         cmp     r1, #0
@@ -603,6 +609,10 @@ names_done:
 
 load_bad:
         mov     r0, #1
+        b       load_ret
+load_media:
+        mov     r0, #2
+load_ret:
         add     sp, sp, #4 * F_LEN
         ldmfd   sp!, {r4-r11, pc}
 
@@ -1150,6 +1160,8 @@ bd_enter_loader:
         ldr     r3, [sp, #BD_H10_SIZE]
         mov     r4, r8                  @ lowest scratch address
         bl      load_system
+        cmp     r0, #2
+        beq     bd_no_disc
         mov     r0, #BOOT_LOAD_FAILED
         b       bd_return
 
