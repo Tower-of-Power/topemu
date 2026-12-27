@@ -298,7 +298,10 @@ fn retained_traces_replay_after_load_without_changing_output_hash_or_state_file(
         assert_eq!(session.cut(), cut);
         assert_eq!(session.digests(), Some(digests));
         assert_eq!(session.state_hash().unwrap(), hash);
-        assert!(session.save_bytes(context).unwrap() == expected);
+        let actual = session.save_bytes(context).unwrap();
+        assert_eq!(actual.len(), expected.len());
+        let difference = actual.iter().zip(&expected).position(|(a, b)| a != b);
+        assert_eq!(difference, None, "first differing state file offset");
     }
     session.reset(ResetKind::PowerOn).unwrap();
     assert_eq!(sources.map(|cpu| log(&session, cpu)), empty);
