@@ -20,7 +20,10 @@
 //! horizontal counter to `0` and the display window's per-line `BPL1DAT`
 //! latches 32 super-high-resolution pixels (4 colour clocks) later, at the
 //! start of slot `$03`, preserving `h_0 = 8c - 24` on both short (227-clock)
-//! and long (228-clock) lines.
+//! and long (228-clock) lines. `STRLONG` (slot `$01`) does not restart that
+//! countdown because the closing refresh strobe itself already moves to `$E3`
+//! on a long line. Pending resets are kept in a shift mask so short programmed
+//! lines (`HTOTAL` 0 to 3) never overwrite an earlier pending reset.
 //!
 //! # Delay table (in super-high-resolution pixels)
 //!
@@ -366,6 +369,12 @@ impl Pipeline {
             {
                 return false;
             }
+        }
+        if !self.entries[..len]
+            .windows(2)
+            .all(|pair| pair[0].elapsed >= pair[1].elapsed)
+        {
+            return false;
         }
         self.entries[len..]
             .iter()

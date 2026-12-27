@@ -443,15 +443,15 @@ fn normal_ddfstrt_38_fetch_lands_first_pixel_at_diwstrt_81() {
 
     // Line strobe in slot $E2 resets counter to 0 at start of slot $03 (32 SHRES later).
     lisa.write(Reg::STRHOR, 0);
-    assert_eq!(lisa.line_reset, DELAY_LINE_RESET + 1);
+    assert_eq!(lisa.line_reset, 1_u64 << DELAY_LINE_RESET);
     for _ in 0..4 {
         lisa.step_slot();
     }
     assert_eq!(lisa.line_reset, 1);
 
-    // Step slots $03..=$48, delivering BPL1DAT in slot $3F.
+    // Step slots $03..=$4B, delivering BPL1DAT in slot $3F.
     let mut lit_counters = Vec::new();
-    for slot in 0x03_u16..=0x48 {
+    for slot in 0x03_u16..=0x4B {
         if slot == 0x3F {
             lisa.plane_data(0, shift::repeated(0x8001, 0));
         }
@@ -472,17 +472,47 @@ fn normal_ddfstrt_38_fetch_lands_first_pixel_at_diwstrt_81() {
 }
 
 #[test]
+fn overlapping_line_strobes_preserve_every_reset_for_short_programmed_lines() {
+    for period in 1_usize..=4 {
+        let mut lisa = Lisa::new();
+        // STRLONG must not schedule or perturb a line reset.
+        lisa.write(Reg::STRLONG, 0);
+        assert_eq!(lisa.line_reset, 0);
+
+        let mut resets = 0_usize;
+        for slot in 0..20 {
+            if slot % period == 0 {
+                lisa.write(Reg::STRHOR, 0);
+            }
+            lisa.window.planes = true;
+            lisa.window.sprites = true;
+            lisa.step_slot();
+            let expect_reset = slot >= 4 && (slot - 4) % period == 0;
+            if expect_reset {
+                assert_eq!(lisa.counter, 8, "period {period} slot {slot}");
+                assert!(!lisa.window.planes && !lisa.window.sprites);
+                resets += 1;
+            } else {
+                assert!(lisa.window.planes && lisa.window.sprites);
+            }
+        }
+        assert_eq!(resets, 16_usize.div_ceil(period), "period {period}");
+    }
+}
+
+#[test]
 fn pipeline_overflow_flushes_oldest_and_validation_rejects_corrupt_entries() {
     let mut lisa = Lisa::new();
-    // Push more than CAPACITY writes without stepping: oldest is flushed in order.
-    for value in 0..=u16::try_from(CAPACITY).unwrap() {
+    // Push more than CAPACITY nonzero writes without stepping: oldest (1) is
+    // flushed rather than silently dropped.
+    for value in 1..=u16::try_from(CAPACITY + 1).unwrap() {
         lisa.write(Reg::BPLCON1, value);
     }
     assert_eq!(usize::from(lisa.pipeline.len), CAPACITY);
-    assert_eq!(lisa.control[1], 0);
+    assert_eq!(lisa.control[1], 1);
     assert!(lisa.is_valid());
     settle(&mut lisa);
-    assert_eq!(lisa.control[1], u16::try_from(CAPACITY).unwrap());
+    assert_eq!(lisa.control[1], u16::try_from(CAPACITY + 1).unwrap());
 
     // Invalid elapsed past max_delay for WriteKind::Color (max 10).
     let mut bad = Lisa::new();
@@ -500,6 +530,23 @@ fn pipeline_overflow_flushes_oldest_and_validation_rejects_corrupt_entries() {
     bad_plane.pipeline.entries[0] = PipelineEntry::wide(WriteKind::PlaneDma, 8, 0);
     bad_plane.pipeline.len = 1;
     assert!(!bad_plane.is_valid());
+
+    // Non-monotonic FIFO ages (newer entry older than earlier entry).
+    let mut bad_order = Lisa::new();
+    bad_order.pipeline.entries[0] = PipelineEntry {
+        kind: WriteKind::Color,
+        index: 0,
+        elapsed: 2,
+        data: 0,
+    };
+    bad_order.pipeline.entries[1] = PipelineEntry {
+        kind: WriteKind::Color,
+        index: 0,
+        elapsed: 5,
+        data: 0,
+    };
+    bad_order.pipeline.len = 2;
+    assert!(!bad_order.is_valid());
 
     // Non-canonical trailing entry past len.
     let mut bad_tail = Lisa::new();

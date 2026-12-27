@@ -24,8 +24,11 @@
 //!    8 and 9 of [`super`]).
 //! 4. Line strobes (`STREQU`, `STRVBL`, `STRHOR`) schedule a horizontal counter
 //!    reset and [`Window::begin_line`] 32 super-high-resolution pixels (4
-//!    colour clocks) later, keeping Lisa's counter aligned with `2c - 6` low-
-//!    resolution pixels per [`super`].
+//!    colour clocks) later using a 33-bit shift mask (`line_reset`), keeping
+//!    Lisa's counter aligned with `2c - 6` low-resolution pixels per [`super`]
+//!    without dropping overlapping strobes on short programmed lines
+//!    (`HTOTAL` 0 to 3). `STRLONG` does not schedule a reset because Alice
+//!    already moves the closing strobe from `$E2` to `$E3` on long lines.
 //!
 //! Picture delivery to the host frame contract belongs to ticket L-15.
 //!
@@ -84,9 +87,11 @@ pub struct Lisa {
     pub ehb_kill: bool,
     /// Horizontal counter in super-high-resolution (35 ns) pixels, 11 bits.
     pub counter: u16,
-    /// Countdown in super-high-resolution pixels from a line strobe to counter
-    /// reset (`0` = none, `1` = reset before the next pixel).
-    pub line_reset: u8,
+    /// Shift-register mask of pending line-strobe resets in super-high-
+    /// resolution pixels: bit 32 is set on `STREQU`/`STRVBL`/`STRHOR` and
+    /// shifts right each pixel; bit 0 resets `counter` and calls
+    /// [`Window::begin_line`] before the pixel renders.
+    pub line_reset: u64,
     /// Held 24-bit colour for hold-and-modify modes (`0x00RR_GGBB`).
     pub held: u32,
     /// In-flight register writes awaiting their pipeline delays.
@@ -108,7 +113,7 @@ pod_struct!(Lisa {
     12 => ehb_planes: bool,
     13 => ehb_kill: bool,
     14 => counter: u16 => 0..0x0800,
-    15 => line_reset: u8 => 0..34,
+    15 => line_reset: u64 => 0..0x0000_0002_0000_0000,
     16 => held: u32 => 0..0x0100_0000,
     17 => pipeline: Pipeline,
 });
@@ -222,7 +227,9 @@ impl Lisa {
             Reg::CLXCON => self.collision.write_control(value),
             Reg::CLXCON2 => self.collision.write_control2(value),
             Reg::JOYTEST => self.joy.write_test(value),
-            Reg::STREQU | Reg::STRVBL | Reg::STRHOR => self.line_reset = DELAY_LINE_RESET + 1,
+            Reg::STREQU | Reg::STRVBL | Reg::STRHOR => {
+                self.line_reset |= 1_u64 << DELAY_LINE_RESET;
+            }
             _ => self.write_banked(reg, value),
         }
     }
@@ -259,10 +266,9 @@ impl Lisa {
     /// register writes whose pipeline delay completes on this pixel and
     /// returning the resulting 24-bit `0x00RR_GGBB` colour.
     pub fn step_pixel(&mut self) -> u32 {
-        if self.line_reset == 1 {
+        if self.line_reset & 1 != 0 {
             self.counter = 0;
             self.window.begin_line();
-            self.line_reset = 0;
         }
         if !self.pipeline.is_empty() {
             self.apply_due();
@@ -300,9 +306,7 @@ impl Lisa {
             });
 
         self.counter = (counter + 1) & 0x07FF;
-        if self.line_reset > 0 {
-            self.line_reset -= 1;
-        }
+        self.line_reset >>= 1;
         if !self.pipeline.is_empty() {
             self.pipeline.tick();
         }

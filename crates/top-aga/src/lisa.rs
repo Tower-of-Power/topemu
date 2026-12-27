@@ -72,9 +72,10 @@
 //!
 //! In super-high-resolution pixels. Zero is the pixel at which the
 //! horizontal counter, in low-resolution pixels, is `2c - 6`, where `c` is
-//! the colour clock of the slot that carries the write. The zero point is
-//! derived here from the counter reset by the line strobe in slot `$01`; it
-//! only serves to keep every delay positive.
+//! the colour clock of the slot that carries the write. The zero point
+//! follows from the closing line strobe (`STREQU`, `STRVBL` or `STRHOR`) in
+//! the last slot of a line (`$E2` or `$E3`), which resets the counter 4
+//! colour clocks later at slot `$03`, keeping every delay positive.
 //!
 //! ```text
 //! delay  register                    what changes
