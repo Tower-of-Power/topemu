@@ -417,8 +417,8 @@ impl Ports {
     /// An empty port has no link on the bus.
     #[must_use]
     pub fn link(&self, port: usize) -> Option<(&Link, bool)> {
-        let part = self.port(port).filter(|part| part.plugged)?;
-        Some((part.link(), part.wants_service()))
+        let device = self.port(port).filter(|slot| slot.plugged)?;
+        Some((device.link(), device.wants_service()))
     }
 
     /// The switches held on an `AppleJack`.
