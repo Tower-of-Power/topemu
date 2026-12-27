@@ -358,6 +358,152 @@ fn cdda_packs_replace_the_first_words() {
 }
 
 #[test]
+fn each_read_command_replaces_the_request_and_captures_time() {
+    let commands = [
+        (command::SEEK, ReadKind::Mode1, Playback::None),
+        (command::READ_MODE_2, ReadKind::Mode2, Playback::None),
+        (command::READ_CONTENTS, ReadKind::Contents, Playback::None),
+        (command::PLAY_CDDA, ReadKind::Cdda, Playback::Cdda),
+        (command::READ_MODE_1, ReadKind::Mode1, Playback::None),
+    ];
+    let mut chip = reading();
+    for (code, kind, expected) in commands {
+        // Change TIME again after the strobe. The frame byte has bit 7
+        // set, so only minutes and seconds count (quirk 4).
+        run(&mut chip, code, 0x0102_9345);
+        put(&mut chip, TIME, 0);
+        put(&mut chip, TIME + 2, 0);
+        assert_eq!(chip.peek(DBUF), DBUF_READING);
+        let request = SectorRequest { kind, frame: 4650 };
+        assert_eq!(first_request(&mut chip), Some(request));
+        let play = deliver(&mut chip, &mode_2(1, 0, DATA, 0));
+        assert_eq!(play, expected);
+        assert_eq!(chip.read(XBUF), FLAG);
+        assert_eq!(
+            chip.tick().request,
+            Some(SectorRequest { kind, frame: 4651 })
+        );
+    }
+}
+
+#[test]
+fn stop_and_dbuf_clear_have_distinct_interrupt_effects() {
+    let mut chip = reading();
+    deliver(&mut chip, &mode_2(1, 0, DATA, 0));
+    put(&mut chip, ABUF, FLAG);
+    // Merely staging STOP has no effect. A low-byte write to DBUF
+    // preserves its run control and does not issue the command.
+    put(&mut chip, CMD, command::STOP.into());
+    assert_eq!(chip.write(DBUF, 0, 0x00ff), None);
+    assert_eq!(chip.next_request().unwrap().frame, 151);
+    assert_eq!(chip.write(DBUF, FLAG | DBUF_READING, 0xff00), None);
+    assert_eq!(chip.tick().request, None);
+    assert_eq!(chip.peek(DBUF), DBUF_READING);
+    assert_eq!(chip.peek(XBUF), FLAG);
+    // A strobe with bit 14 clear cancels even the new read.
+    put(&mut chip, CMD, command::PLAY_CDDA.into());
+    put(&mut chip, DBUF, FLAG);
+    assert_eq!(chip.peek(DBUF), 0);
+    assert_eq!(first_request(&mut chip), None);
+    assert_eq!(chip.peek(XBUF), 0);
+    assert!(chip.interrupt());
+    assert_eq!(chip.read(ABUF), FLAG);
+    assert!(!chip.interrupt());
+}
+
+#[test]
+fn a_live_reset_waits_for_a_selected_sector_before_stopping() {
+    for code in [command::RESET_MODE_1, command::RESET_MODE_2] {
+        for strobe in [false, true] {
+            let mut chip = reading();
+            put(&mut chip, CMD, code.into());
+            if strobe {
+                put(&mut chip, DBUF, FLAG | DBUF_READING);
+            }
+            // Neither the Mode 2 filter nor the position is replaced.
+            deliver(&mut chip, &mode_2(2, 0, END_OF_FILE, 0));
+            assert!(!chip.interrupt());
+            assert_eq!(
+                chip.tick().request,
+                Some(SectorRequest {
+                    kind: ReadKind::Mode2,
+                    frame: 151,
+                })
+            );
+            let audio = mode_2(1, 0, FORM_2_AUDIO, 0x11);
+            assert_eq!(
+                deliver(&mut chip, &audio),
+                Playback::Adpcm(AudioSector {
+                    address: DATA_BUFFER_1 + 12,
+                    coding: 0x11,
+                })
+            );
+            assert_eq!(chip.tick().request, None);
+            assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_BUFFER);
+            assert_eq!(chip.memory_word(DATA_BUFFER_1 + 10), 0x2411);
+            assert_eq!(chip.read(XBUF), FLAG);
+        }
+    }
+}
+
+#[test]
+fn changing_cmd_can_extend_a_reset_read() {
+    for code in [command::RESET_MODE_1, command::RESET_MODE_2] {
+        let mut chip = Cdic::new();
+        run(&mut chip, code, 0x0002_0000);
+        run(&mut chip, command::UPDATE, 0);
+        assert_eq!(
+            first_request(&mut chip),
+            Some(SectorRequest {
+                kind: ReadKind::Mode1,
+                frame: 150,
+            })
+        );
+        // Both reset codes start an unfiltered read. A Mode 2 EOF in
+        // another file is ordinary data, and UPDATE has lifted the stop.
+        let raw = mode_2(9, 0, END_OF_FILE, 0);
+        for frame in [151, 152] {
+            deliver(&mut chip, &raw);
+            assert_eq!(chip.read(XBUF), FLAG);
+            assert_eq!(chip.tick().request.unwrap().frame, frame);
+            // A matching low byte alone is insufficient.
+            put(&mut chip, CMD, 0x0100 | u16::from(code));
+        }
+        assert_eq!(chip.write(CMD, 0, 0xff00), None);
+        deliver(&mut chip, &raw);
+        assert_eq!(chip.read(XBUF), FLAG);
+        assert_eq!(chip.tick().request, None);
+    }
+}
+
+#[test]
+fn cdda_packs_follow_the_payload_when_mode_two_is_staged() {
+    let mut chip = Cdic::new();
+    run(&mut chip, command::PLAY_CDDA, 0x0002_0000);
+    assert_eq!(first_request(&mut chip).unwrap().kind, ReadKind::Cdda);
+    put(&mut chip, CMD, command::READ_MODE_2.into());
+    // Sample bytes happen to satisfy the audio bank test (quirk 6).
+    let raw = mode_2(1, 0, FORM_2_AUDIO, 0x11);
+    let sector = Sector {
+        raw: &raw,
+        q: &Q,
+        packs: Some(&[0xca; 96]),
+    };
+    for (bank, bit) in [(DATA_BUFFER_1, DBUF_BUFFER), (DATA_BUFFER_0, 0)] {
+        assert_eq!(chip.deliver(sector), Playback::Cdda);
+        assert_eq!(chip.peek(DBUF), DBUF_READING | DBUF_AUDIO | bit);
+        assert_eq!(chip.memory_word(bank), 2);
+        assert_eq!(chip.memory_word(bank + 6), 0x2411);
+        let payload = bank + ADPCM_BUFFER_0;
+        assert_eq!(chip.memory_word(payload), 10);
+        assert_eq!(chip.memory_word(payload + 190), 10);
+        assert_eq!(chip.memory_word(payload + 192), 0xcccd);
+        assert_eq!(chip.memory_word(payload + 2340), u16::from(Q[0]));
+        assert_eq!(chip.tick().request.unwrap().kind, ReadKind::Cdda);
+    }
+}
+
+#[test]
 fn replacement_seek_skips_six_edges_at_any_distance() {
     for (time, frame) in [(0x0002_0100, 151), (0x6400_0000, 288_000)] {
         let mut chip = Cdic::new();

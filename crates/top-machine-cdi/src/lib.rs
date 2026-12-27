@@ -263,8 +263,9 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 7 separates live CDIC buffer selection from the active read (CDIC quirk 6).
-pub const BEHAVIOUR_EPOCH: u16 = 7;
+/// Epoch 8 samples CMD at sector completion and routes CD-DA packs to
+/// the selected payload bank (CDIC quirks 7 and 15).
+pub const BEHAVIOUR_EPOCH: u16 = 8;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";

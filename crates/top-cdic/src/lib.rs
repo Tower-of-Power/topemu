@@ -53,13 +53,13 @@
 //!
 //! | Code | Name | Effect here |
 //! |---|---|---|
-//! | `23`, `24` | reset mode 1, reset mode 2 | read one sector, only if the drive is idle |
+//! | `23`, `24` | reset mode 1, reset mode 2 | start an unfiltered read only if idle. End after storage while either code is in CMD |
 //! | `27` | read contents | lead-in frames; the contents are in the Q channel |
 //! | `28` | play CD-DA | audio frames |
 //! | `29` | read mode 1 | every sector |
 //! | `2A` | read mode 2 | sectors selected by file and channel |
-//! | `2B` | stop | drive idle |
-//! | `2C` | seek | as `29` |
+//! | `2B` | stop | cancel the active read or seek immediately |
+//! | `2C` | seek | as `29`, including subsequent sectors |
 //! | `2E` | update | keep the read running with the buffer selection in quirk 6 |
 //!
 //! ## Behaviour and quirks
@@ -72,8 +72,11 @@
 //!    with no name keep the word written to them; the reference returns 0
 //!    for those above `0x3C00`.
 //! 3. **Running a command.** A write to DBUF with bit 15 set runs the code
-//!    in CMD and the bit falls at once. A write with bit 14 clear stops the
-//!    drive and drops a pending sector interrupt.
+//!    in CMD and the bit falls at once. STOP leaves the pending sector
+//!    interrupt alone. After command processing, a DBUF write with bit 14
+//!    clear stops the drive and drops that interrupt, even if the same
+//!    write just started a read. Neither action clears ABUF. Single source
+//!    \[3].
 //! 4. **Start position.** TIME is the absolute disc time. When bit 7 of the
 //!    frame byte is set the frame counts as 0. A new read or seek captures
 //!    TIME and skips the next six 75 Hz edges. The **seventh** edge requests
@@ -104,7 +107,9 @@
 //! 7. **Buffer contents.** The 12 sync bytes are not stored. Bytes 12–2351
 //!    come first, then the 12 bytes of the Q channel, one per word in the
 //!    low half. For CD-DA with pack data, the 96 pack bytes replace the
-//!    first 96 words, one per word, six bits each.
+//!    first 96 words of the payload bank, one per word, six bits each.
+//!    This follows DBUF bits 2 and 0 even if a pending Mode 2 command
+//!    split the sector (quirk 6). Single source \[3].
 //! 8. **Buffer switch.** The buffer number in DBUF bit 0 flips before each
 //!    stored sector; bit 2 says the audio went to the ADPCM buffer. Bit 14
 //!    is set again by every stored sector.
@@ -130,6 +135,13 @@
 //! 14. **Decoder.** The arithmetic is that of `top-xa-adpcm`, with ranges
 //!     13–15 treated as 12. The two predictors are cleared when a map starts
 //!     and kept from one direct sector to the next.
+//! 15. **Completion samples CMD again.** The active read determines the
+//!     filter, sound and subcode. After a sector is stored, either reset
+//!     code in the live CMD word ends that read, even without a new DBUF
+//!     strobe. A rejected sector does not count. Replacing a reset code
+//!     with UPDATE before delivery lets its unfiltered read continue.
+//!     The last buffer and XBUF interrupt remain available. Single source
+//!     \[3], low confidence ([U-4640]).
 //!
 //! ## Known unknowns
 //!
@@ -151,8 +163,9 @@
 //!   498–571 and 717–761, selection 627–678, storage 1016–1051, registers
 //!   1053–1268, commands 1274–1360, reset 1431–1476.
 //!   In particular, `cdicdic.cpp:680-706` (sector edges), `:819-837`
-//!   (playback), `:1018-1036` (buffer split), `:1131-1168` (live CMD and masks),
-//!   `:1240-1256` (DBUF), `:1274-1328` (command effects), `:1464-1465` (timer phase).
+//!   (playback), `:1018-1051` (buffer split, packs and completion),
+//!   `:1131-1168` (live CMD and masks), `:1240-1256` (DBUF), `:1274-1328`
+//!   (command effects), `:1464-1465` (timer phase).
 //!
 //! [U-4640]: ../../../docs/unknowns/U-4640-cdi-cdic-register-bits.md
 //! [U-4641]: ../../../docs/unknowns/U-4641-cdi-cdic-interrupt.md
@@ -518,16 +531,22 @@ impl State {
         self.frame = 0;
     }
 
+    /// Sampled both at the command strobe and at sector completion (quirk 15).
+    fn reset_command(&self) -> bool {
+        matches!(
+            self.command.to_be_bytes(),
+            [0, command::RESET_MODE_1 | command::RESET_MODE_2]
+        )
+    }
+
     /// Runs the code in CMD (quirk 3).
     fn run_command(&mut self) {
-        let [_, code] = self.command.to_be_bytes();
-        if self.command > 0xff {
+        let [0, code] = self.command.to_be_bytes() else {
             return;
-        }
-        let single = matches!(code, command::RESET_MODE_1 | command::RESET_MODE_2);
+        };
         if code == command::STOP {
             self.stop_drive();
-        } else if read_kind(code).is_some() && !(single && self.reading != 0) {
+        } else if read_kind(code).is_some() && (self.reading == 0 || !self.reset_command()) {
             self.reading = code;
             self.seek_periods = SEEK_PERIODS;
             self.frame = frame_of_time(self.time);
@@ -836,9 +855,6 @@ impl Cdic {
             return Playback::None;
         }
         let audio = state.selects_audio(subheader);
-        let last = matches!(state.reading, command::RESET_MODE_1 | command::RESET_MODE_2)
-            || (mode2 && subheader[2] & END_OF_FILE != 0);
-
         state.data_buffer = (state.data_buffer ^ DBUF_BUFFER) & !DBUF_AUDIO;
         let buffer = if state.data_buffer & DBUF_BUFFER == 0 {
             DATA_BUFFER_0
@@ -855,11 +871,6 @@ impl Cdic {
         };
         state.data_buffer |= DBUF_READING;
         state.extra_buffer |= FLAG;
-        if last {
-            state.stop_drive();
-        } else {
-            state.frame += 1;
-        }
         let playback = if mode2 && audio {
             state.drop_map();
             state.audio_periods = sector_periods(subheader[3]);
@@ -879,6 +890,13 @@ impl Cdic {
             Playback::None
         };
         self.store(buffer, payload, sector);
+        // Even the last sector uses the active mode for sound and packs.
+        // Only a stored sector samples CMD for a reset (quirk 15).
+        if self.state.reset_command() || (mode2 && subheader[2] & END_OF_FILE != 0) {
+            self.state.stop_drive();
+        } else {
+            self.state.frame += 1;
+        }
         playback
     }
 
@@ -929,7 +947,8 @@ impl Cdic {
     /// subheader on, use the same positions in `payload` (quirks 6 and 7).
     fn store(&mut self, buffer: u16, payload: u16, sector: Sector<'_>) {
         let start = usize::from(buffer);
-        let rest = usize::from(payload) + SUBHEADER - SYNC_BYTES;
+        let payload = usize::from(payload);
+        let rest = payload + SUBHEADER - SYNC_BYTES;
         let (head, tail) = sector.raw[SYNC_BYTES..].split_at(SUBHEADER - SYNC_BYTES);
         let mut stored = self.memory.write(start, head);
         stored &= self.memory.write(rest, tail);
@@ -939,7 +958,7 @@ impl Cdic {
         let packs = sector
             .packs
             .filter(|_| read_kind(self.state.reading) == Some(ReadKind::Cdda));
-        for (&value, at) in packs.into_iter().flatten().zip((start..).step_by(2)) {
+        for (&value, at) in packs.into_iter().flatten().zip((payload..).step_by(2)) {
             stored &= self.memory.set16(at, u16::from(value & 0x3f));
         }
         debug_assert!(stored);
