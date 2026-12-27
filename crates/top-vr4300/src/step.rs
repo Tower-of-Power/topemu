@@ -167,6 +167,7 @@ impl From<Exception> for Stop {
 }
 
 /// Where execution continues.
+#[derive(Clone, Copy)]
 enum Flow {
     Next,
     /// A branch: the delay state is already set.

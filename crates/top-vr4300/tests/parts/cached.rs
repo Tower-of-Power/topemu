@@ -17,7 +17,9 @@ fn warm() -> (Cpu, Ram) {
 }
 
 fn hit(cpu: &mut Cpu, ram: &mut Ram, word: u32) {
-    cpu.instructions.data[0] = u64::from(word) << 32;
+    // The last word uses the low half of the last pair on the warm line.
+    cpu.registers.pc = CACHED + 28;
+    cpu.instructions.data[3] = u64::from(word);
     let mut model = *cpu;
     let clocks = cpu
         .try_cached_instruction()
@@ -62,6 +64,30 @@ fn cached_integer_units_match_with_load_and_delay_hazards() {
 }
 
 #[test]
+fn cached_cop1_branches_follow_the_live_condition_and_enable() {
+    let (start, mut ram) = warm();
+    for kind in 0..4 {
+        let word = imm(17, 8, kind, 2);
+        for condition in [0, 1 << 23] {
+            let mut cpu = start;
+            cpu.registers.fcr31 = condition;
+            cpu.instructions.data[0] = u64::from(word) << 32;
+            refused(&mut cpu);
+            cpu.cp0.status = status::CU1;
+            hit(&mut cpu, &mut ram, word);
+        }
+    }
+
+    // Enabling COP1 still leaves its memory and arithmetic units on the model.
+    for word in [0xc443_0000_u32, 0xe443_0000, 0x4600_0000] {
+        let mut cpu = start;
+        cpu.cp0.status = status::CU1;
+        cpu.instructions.data[0] = u64::from(word) << 32;
+        refused(&mut cpu);
+    }
+}
+
+#[test]
 fn every_aligned_lane_matches_including_the_store_interlock() {
     let (start, mut ram) = warm();
     for (bytes, store, signed, unsigned) in [
@@ -74,7 +100,6 @@ fn every_aligned_lane_matches_including_the_store_interlock() {
             let mut cpu = start;
             cpu.registers.set(5, 0xfedc_ba98_89ab_cdef);
             for row in [store, signed, unsigned] {
-                cpu.registers.pc = CACHED;
                 let target = if row == store { 5 } else { 6 };
                 hit(&mut cpu, &mut ram, imm(row, 2, target, offset));
             }
@@ -98,7 +123,9 @@ fn misses_waits_and_faults_leave_the_part_intact() {
     for word in [
         0x2063_0001_u32, // ADDI overflowing
         0x0063_0034,     // TEQ trapping
-        0x4501_0001,     // BC1T with CU1 disabled
+        0x4200_0018,     // ERET
+        0x0000_000c,     // SYSCALL
+        0x7000_0000,     // reserved primary opcode
         0x4083_6000,     // MTC0 Status
         0xbc40_0000,     // CACHE
         0x8c43_0002,     // unaligned LW
@@ -120,6 +147,10 @@ fn misses_waits_and_faults_leave_the_part_intact() {
         refused(&mut cpu);
     }
     let mut cpu = start;
+    cpu.registers.set(3, 0x7fff_ffff_ffff_ffff);
+    cpu.instructions.data[0] = 0x6063_0001_0000_0000; // DADDI overflowing
+    refused(&mut cpu);
+    cpu = start;
     cpu.cp0.config = 2;
     refused(&mut cpu);
     cpu = start;
