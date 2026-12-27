@@ -565,6 +565,26 @@ impl PpuBusCapture<'_> {
         }
     }
 
+    fn capture_read(&mut self, address: u16, background: bool) -> u8 {
+        let address = address & 0x3fff;
+        let start = self.window_start(address);
+        let window = self.ciram.bytes()[start..start + 2048]
+            .try_into()
+            .expect("CIRAM window fits its backing block");
+        let value = if background {
+            self.board.read_background(address, window, self.cycle)
+        } else {
+            self.board.read_ppu(address, window, self.cycle)
+        };
+        self.journal.push(NesDebugEvent::Ppu {
+            address,
+            value,
+            write: false,
+            render: self.render,
+        });
+        value
+    }
+
     fn storage(&mut self, space: NesMemory, offset: usize, value: u8, write: bool) {
         self.journal.push(NesDebugEvent::Storage {
             space,
@@ -614,19 +634,11 @@ impl PpuBus for PpuBusCapture<'_> {
     }
 
     fn read_vram(&mut self, address: u16) -> u8 {
-        let address = address & 0x3fff;
-        let start = self.window_start(address);
-        let window = self.ciram.bytes()[start..start + 2048]
-            .try_into()
-            .expect("CIRAM window fits its backing block");
-        let value = self.board.read_ppu(address, window, self.cycle);
-        self.journal.push(NesDebugEvent::Ppu {
-            address,
-            value,
-            write: false,
-            render: self.render,
-        });
-        value
+        self.capture_read(address, false)
+    }
+
+    fn read_background(&mut self, address: u16) -> u8 {
+        self.capture_read(address, true)
     }
 
     fn write_vram(&mut self, address: u16, value: u8) {

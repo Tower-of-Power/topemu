@@ -305,3 +305,62 @@ fn qta_both_state_formats_resume_shadow_latch_and_partially_elapsed_irq() {
         });
     }
 }
+
+#[test]
+fn qta_debug_hook_records_font_planes_without_changing_machine_state() {
+    use crate::nes::{
+        NesDebugEvent, NesFrameWorkspace,
+        state_tests::{AvJournal, Journal},
+    };
+    use crate::{Inspect, Play, RunOutcome, TableKind, Time};
+
+    let image = rom();
+    let mut plain = boot(&image);
+    let mut hooked = boot(&image);
+    for sys in [&mut plain, &mut hooked] {
+        tamper(sys, |m| {
+            let mut ciram = CIRAM;
+            shadow(&mut m.cart, 0x2000, 0xc3, &mut ciram);
+            m.ppu.state.mask = 0x18;
+        });
+    }
+    // Stop after the first tile. Font page 3 starts at 1 KiB block 6.
+    let cut = Time::nes(73);
+    assert_eq!(
+        plain.nes_run_until_video(&mut Play, cut, &mut ()),
+        RunOutcome::Reached(cut)
+    );
+    let mut exec = Inspect::trace(Journal::default(), TableKind::Exact);
+    exec.stopping = true;
+    let mut workspace = NesFrameWorkspace {
+        recovery: &mut hooked.slot(),
+        equality: &mut hooked.slot(),
+    };
+    let run = hooked.run_debug_frame(
+        &mut exec,
+        cut,
+        &mut workspace,
+        (None, None),
+        &mut AvJournal::default(),
+        Some(|inspect, _, event, _| {
+            if let NesDebugEvent::Ppu {
+                address,
+                value,
+                write: false,
+                render: true,
+            } = event
+            {
+                inspect.obs.ppu_reads.push((address, value));
+            }
+            false
+        }),
+    );
+    assert_eq!(run.outcome, RunOutcome::Reached(cut));
+    assert_eq!(
+        exec.obs.ppu_reads,
+        [(0x2000, 0), (0x23c0, 0), (0, 6), (8, 0xff)]
+    );
+    assert_eq!(hooked.machine().ppu.state.bg_lo_latch, 6);
+    assert_eq!(hooked.machine().ppu.state.bg_hi_latch, 0xff);
+    assert_eq!(digest(&mut hooked), digest(&mut plain));
+}
