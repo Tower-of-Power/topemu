@@ -36,6 +36,7 @@ mod debug;
 #[cfg(test)]
 mod debug_tests;
 pub mod devices;
+mod link;
 mod panel;
 mod present;
 mod saves;

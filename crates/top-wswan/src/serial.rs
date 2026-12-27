@@ -3,6 +3,8 @@
 //! (crate header \[16], `single-source (WSdev)`). 8 data bits, no parity, one
 //! byte of buffer each way. The other end of the cable is not modelled here.
 
+pub mod link;
+
 use top_state::Pod;
 
 use crate::timing::{SERIAL_DIVIDER_9600, SERIAL_DIVIDER_38400, SERIAL_DIVIDER_TEST};

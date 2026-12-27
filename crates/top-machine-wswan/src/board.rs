@@ -292,7 +292,8 @@ impl Board {
     }
 
     fn pass_part(&mut self, clocks: u32, output: &mut impl Output) {
-        self.advance(clocks);
+        output.serial(self, clocks);
+        self.advance_units(clocks);
         let before = self.line_clock;
         self.line_clock += clocks;
         if before < timing::HBLANK_CLOCK && self.line_clock >= timing::HBLANK_CLOCK {
@@ -316,12 +317,31 @@ impl Board {
     }
 
     /// Lets `clocks` processor clocks pass for the units that do not run by
-    /// lines. Nothing is on the other end of the serial cable, so the bytes
-    /// sent are lost (plan ticket LINK1).
+    /// lines, with the connector open.
     pub fn advance(&mut self, clocks: u32) {
-        if self.serial.advance(clocks).is_some() {
-            self.serial_lines();
+        self.advance_serial(clocks);
+        self.advance_units(clocks);
+    }
+
+    fn serial_test(&self) -> bool {
+        SystemTest(self.ports[usize::from(port::SYSTEM_TEST)]).serial_test()
+    }
+
+    pub(crate) fn advance_serial(&mut self, clocks: u32) -> Option<u64> {
+        let byte = self.serial.advance(clocks)?;
+        self.serial_lines();
+        self.serial.frame(byte, self.serial_test())
+    }
+
+    pub(crate) fn receive_serial(&mut self, value: u64) -> bool {
+        if !self.serial.receive_frame(value, self.serial_test()) {
+            return false;
         }
+        self.serial_lines();
+        true
+    }
+
+    fn advance_units(&mut self, clocks: u32) {
         self.cartridge.advance(clocks);
         self.irq
             .set_level(Source::Cartridge, self.cartridge.interrupt());
@@ -678,8 +698,7 @@ impl Board {
             port::IRQ_ACKNOWLEDGE => self.irq.acknowledge(value),
             port::KEYS => self.key_select = value & 0x70,
             port::SERIAL_DATA => {
-                let test = SystemTest(self.ports[usize::from(port::SYSTEM_TEST)]);
-                self.serial.write_data(value, test.serial_test());
+                self.serial.write_data(value, self.serial_test());
                 self.serial_lines();
             }
             port::SERIAL_CONTROL => {

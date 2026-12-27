@@ -68,9 +68,11 @@ mod resident;
 mod seat;
 mod slots;
 mod stage;
+mod wswan;
 
 pub use gb_phone::{GbPhoneSeat, PHONE_JACK, gb_phone_line};
 pub use slots::BenchSlots;
+pub use wswan::{WSWAN_UART, WswanLinkSeat, wswan_link_cable};
 
 use seat::FieldSeat;
 

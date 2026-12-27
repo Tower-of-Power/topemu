@@ -401,6 +401,13 @@ impl BoardScalars {
 }
 
 impl Machine {
+    /// Boot ROM and cartridge digests in file order. An absent boot ROM
+    /// contributes a zero digest.
+    #[must_use]
+    pub fn media_digests(&self) -> [[u8; 32]; 2] {
+        self.params.media.map(|(digest, _)| digest)
+    }
+
     /// Identity of this launch for the kernel's state envelope.
     #[must_use]
     pub const fn identity(&self) -> MachineIdentity<'static> {
