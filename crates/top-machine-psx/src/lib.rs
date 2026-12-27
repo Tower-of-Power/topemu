@@ -177,8 +177,12 @@ pub use state::{OTHER_CARD, Parameters, Scalars};
 pub use top_disc::{DiscSet, LidAction, LidError};
 pub use top_gte::Gte;
 pub use top_psx::{
-    Board as MainBoard, ConsoleProfile, ConsoleRegion, GpuGeneration, card::CARD_LEN, card_files,
-    firmware, irq::Source as InterruptSource, pad::button,
+    Board as MainBoard, ConsoleProfile, ConsoleRegion, GpuGeneration,
+    card::CARD_LEN,
+    card_files, firmware,
+    irq::Source as InterruptSource,
+    map::{RAM_LEN, RAM_WINDOW, SCRATCHPAD_BASE, SCRATCHPAD_LEN},
+    pad::button,
 };
 
 /// Machine tag in saved states (ADR-0053 §3).

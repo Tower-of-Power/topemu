@@ -3056,6 +3056,18 @@ impl RuntimeSession for crate::launch::psx::Console {
         &mut self.session
     }
 
+    fn enabled_cheats(&self) -> Option<&top_cheats::Patches> {
+        Some(self.session.cheats())
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        self.session.set_cheats(patches)
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(&self.session)
+    }
+
     fn cut(&self) -> Time {
         self.session.cut()
     }

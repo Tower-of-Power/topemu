@@ -36,6 +36,8 @@
 //! NgcdSession                          56           $000000..=$00F2FF   68K Work RAM $100000.. (linear)
 //!                                                   $00F300..=$00FFFF   Reserved RAM $10F300.. (linear)
 //! NgpSession                           14           $000000..=$003FFF   Work + Shared RAM (linear; ngp/achievements.rs)
+//! PsxSession (memory map only)          12           $000000..=$1FFFFF   Main RAM (linear; psx/cheats.rs)
+//!                                                   $200000..=$2003FF   Scratchpad $1F800000 (linear)
 //! MldSession                           None         (unmapped; always returns 0)
 //! GbaSession                           5            $000000..=$007FFF   IWRAM $03000000 (linear)
 //!                                                   $008000..=$047FFF   EWRAM $02000000 (linear)

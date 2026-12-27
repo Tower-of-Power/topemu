@@ -67,7 +67,7 @@ use top_core::{
     Slot, System, TableKind, Time,
     av::{self, FrameSink, Retain},
     psx::{
-        Machine, Psx, PsxExt, card_files,
+        Machine, Psx, PsxExt, RAM_LEN, RAM_WINDOW, SCRATCHPAD_BASE, SCRATCHPAD_LEN, card_files,
         debug::{
             CPU as MASTER, CdEvent, Disassembly, ENTRY_REGISTERS, EXECUTED, FLOW, InstructionWord,
             REGISTER_NAMES, Register as CoreRegister, Sinks, Space, TtyWrite, is_call, mode2,
@@ -104,12 +104,6 @@ const PASS_HEADROOM: usize = 64;
 const WORD_LANES: u8 = 0x0f;
 /// Size of the 32-bit processor address space in bytes.
 const BUS_BYTES: u64 = 1 << 32;
-/// Main RAM length (2 MiB) and its mirrored window (8 MiB).
-const RAM_LEN: u32 = 0x0020_0000;
-const RAM_WINDOW: u32 = 0x0080_0000;
-/// Scratchpad physical range (not mapped in `KSEG1`).
-const SCRATCHPAD_BASE: u32 = 0x1f80_0000;
-const SCRATCHPAD_LEN: u32 = 0x0000_0400;
 /// Mapped physical bus address ranges in the three bus segments (`KUSEG`, `KSEG0`, `KSEG1`).
 const PHYSICAL_LIMIT: u32 = 0x2000_0000;
 const KSEG0_BASE: u32 = 0x8000_0000;
@@ -119,7 +113,7 @@ const KSEG1_BASE: u32 = 0xa000_0000;
 /// pairs bit 4 with `CPUS[0]`).
 const R3000_TRACE: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
 
-const BUS: AddressSpace = AddressSpace(0);
+pub(super) const BUS: AddressSpace = AddressSpace(0);
 const RAM: AddressSpace = AddressSpace(1);
 const SCRATCHPAD: AddressSpace = AddressSpace(2);
 const FIRMWARE: AddressSpace = AddressSpace(3);

@@ -1113,6 +1113,11 @@ impl Driver<'_> {
     }
 
     fn cheats_command(&mut self, patches: top_cheats::Patches) -> Reply {
+        // A Hardcore hook can hold the gate even on a session without a
+        // native claim. Refuse before changing rewind or recording an event.
+        if self.integrity_active() {
+            return Reply::Cheats(top_cheats::Support::NONE);
+        }
         let cut = self.session.cut();
         let event = self.movie.recorder().map(|_| HostEvent {
             at: None,
@@ -1789,6 +1794,9 @@ impl Driver<'_> {
             } else {
                 Err(EventError::Refused)
             }),
+            HostEventKind::Cheats { .. } if self.integrity_active() => {
+                Some(Err(EventError::Refused))
+            }
             HostEventKind::Cheats { codes } => {
                 let Some(patches) = crate::movie::patches(codes) else {
                     return Some(Err(EventError::Unsupported));

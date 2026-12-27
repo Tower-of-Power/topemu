@@ -23,9 +23,9 @@ use top_core::{
 use top_host_api::{
     AvInfo, ControlError, CoreInfo, CoreSession, DevicePath, EventError, ExecutionPhase,
     FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
-    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch,
-    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SaveId, SessionCaps,
-    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+    MediaControl, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet,
+    Probe, Ratio, ResetKind, RunControl, RunOutcome, SaveId, SessionCaps, StateContext, StateError,
+    StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory};
 
@@ -36,6 +36,7 @@ use crate::{
     system::{SAMPLE_RATE, stopped},
 };
 
+mod cheats;
 mod debug;
 mod input;
 mod present;
@@ -106,6 +107,8 @@ pub struct PsxSession {
     /// count before it started and the captured lines so far.
     partial: Option<(u64, av::FieldPrefix)>,
     debugger: debug::Debugger,
+    cheats: top_cheats::Patches,
+    gate: crate::IntegrityGate,
     digests: Option<FrameDigests>,
     /// Discs in the set of this launch.
     discs: u32,
@@ -163,6 +166,8 @@ impl PsxSession {
             },
             partial: None,
             debugger: debug::Debugger::default(),
+            cheats: top_cheats::Patches::new(),
+            gate: crate::IntegrityGate::default(),
             digests: None,
             discs: count,
             devices: input::devices(),
@@ -280,6 +285,9 @@ impl PsxSession {
     fn run_field(&mut self, show: bool) -> Result<Option<StopReason>, StopReason> {
         let open = self.partial.take();
         if open.is_none() {
+            if self.apply_cheats().is_err() {
+                return Err(stopped(self.cut(), self.cut()));
+            }
             self.digests = None;
             self.pcm.first = self.system.psx_audio_position();
             self.pcm.frames.clear();
@@ -575,6 +583,8 @@ impl CoreSession for PsxSession {
             ResetKind::PowerOn => {
                 self.system = Psx::power_cycle(&self.system, self.instance)
                     .map_err(|_| EventError::Refused)?;
+                self.gate = crate::IntegrityGate::default();
+                self.taint_for_cheats();
                 *self.recovery = self.system.slot();
                 self.after_restore();
                 // Power-on samples the lid anew at tick zero. Loading a saved
@@ -586,7 +596,13 @@ impl CoreSession for PsxSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport::default()
+        let mut report = IntegrityReport::default();
+        if self.gate.outside_writes != 0 {
+            report
+                .enhancements
+                .push(top_host_api::EnhancementClass::MachineAltering);
+        }
+        report
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
@@ -609,16 +625,6 @@ impl OptionSet for PsxSession {
     }
 
     fn value(&self, _: &str) -> Option<&str> {
-        None
-    }
-}
-
-impl MemoryMap for PsxSession {
-    fn descriptors(&self) -> &[MemoryDescriptor] {
-        &[]
-    }
-
-    fn view(&self, _: usize) -> Option<&[u8]> {
         None
     }
 }

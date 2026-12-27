@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0022 — RetroAchievements integration (`E10.1`)
 
-- Status: **accepted** (binding architecture record for epic #159 / E10.1; approval with RetroAchievements RAdmin remains pending until E10.1 completes and the 6-month public availability window is met)
+- Status: **accepted** (binding architecture record for epic #159 / E10.1; approval with RetroAchievements RAdmin remains pending until E10.1 completes and the 6-month public availability window is met). See the 2026-12-27 scope note in §4.
 - Date: 2026-12-18
 - Decider: project owner (fast-mode E10.1 authorization)
 - Scope: [#1230](https://github.com/Tower-of-Power/topemu/issues/1230) in epic [#159](https://github.com/Tower-of-Power/topemu/issues/159) (E10.1 RetroAchievements)
@@ -102,6 +102,14 @@ Confidence: `official` (`RetroAchievements/docs@37801365:docs/general/hardcore-c
 ## 4. Console IDs, hashing, and memory maps (`rcheevos` `v12.5.0`)
 
 All IDs, hashing rules, and memory regions below are verified directly against `RetroAchievements/rcheevos` `v12.5.0` (`1433173220a7eaede6a9ed7a18e94117be1821e0`).
+
+**Scope note, 2026-12-27.** A session may expose a read-only memory map before
+the frontend can identify its games. `AchievementMemory::achievement_map_id`
+defaults to the ID of `achievement_console()`. For PlayStation (U4 of #2805)
+the map ID is 12 and `achievement_console()` stays `None` until game identification
+and desktop capture support land. The map alone grants no integrity claim.
+See `crates/top-session/src/psx/cheats.rs` for the two backing stores and the
+published addresses (`rc_consoles.h:27`, `consoleinfo.c:805–812`).
 
 | TopEmu system | RA Console ID (`rc_consoles.h`) | `rc_console_name` | Hashing method (`hash.c` / `hash_disc.c`) | RA memory map (`consoleinfo.c`) | Byte order for `AchievementMemory` | Notes / status |
 |---|---:|---|---|---|---|---|

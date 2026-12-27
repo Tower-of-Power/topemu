@@ -304,6 +304,12 @@ impl Board {
         self.ram.bytes()
     }
 
+    /// The processor's scratchpad in ascending byte order at this cut.
+    #[must_use]
+    pub fn scratchpad(&self) -> &[u8] {
+        self.scratchpad.bytes()
+    }
+
     pub(crate) fn firmware(&self) -> &[u8] {
         &self.firmware
     }
