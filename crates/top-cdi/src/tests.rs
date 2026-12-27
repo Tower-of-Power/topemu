@@ -64,6 +64,16 @@ fn board_ranges() {
             },
         ),
         (0x0050_0000, Device::Undriven),
+    ];
+    for (address, device) in cases {
+        assert_eq!(decode(address), device, "{address:X}");
+        assert_eq!(decode(address | 0xff00_0000), device, "{address:X}");
+    }
+}
+
+#[test]
+fn dvc_board_ranges() {
+    let cases = [
         (0x00cf_ffff, Device::Undriven),
         (
             0x00d0_0000,
