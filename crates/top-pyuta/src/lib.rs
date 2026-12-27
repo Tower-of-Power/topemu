@@ -109,7 +109,7 @@
 //! 5. Toshiya Takeda, ePyuTa `2f350e59869ad52293c768e08dd1e6137001486b`,
 //!    `source/src/vm/pyuta/memory.cpp:33–122,133–192,199–316` and
 //!    `source/src/vm/pyuta/pyuta.cpp:44–79,142–148` as surveyed in \[1].
-//! 6. TomyTutor MiSTer `62907aa50eaa16a780187bd58c7c49b4ae6f6b70`,
+//! 6. `TomyTutor` MiSTer `62907aa50eaa16a780187bd58c7c49b4ae6f6b70`,
 //!    `rtl/tutor.sv:80–97,123–181,221–252,263–270,640–713,861–874`
 //!    and `rtl/sn76489/sn76489_latch_ctrl.vhd:87–116,134–136` in \[1].
 //! 7. Shared pin contracts, `crates/top-tms9995/src/bus.rs:59–119,196–259`,

@@ -40,8 +40,8 @@ impl Firmware {
     }
 
     #[cfg(test)]
-    pub(crate) fn synthetic(bytes: [u8; FIRMWARE_LEN]) -> Self {
-        Self(Arc::new(bytes))
+    pub(crate) fn synthetic(bytes: &[u8; FIRMWARE_LEN]) -> Self {
+        Self(Arc::new(*bytes))
     }
 
     pub(crate) fn read(&self, offset: u16) -> u8 {

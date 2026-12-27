@@ -31,7 +31,7 @@ impl Rig {
             pair.copy_from_slice(&word.to_be_bytes());
         }
         Self {
-            board: Board::new(Firmware::synthetic(rom), cart),
+            board: Board::new(Firmware::synthetic(&rom), cart),
             cpu: Tms9995::power_on(Config::default()),
             vdp: TiVdp::new(VIDEO),
             sound: Psg::power_on(SOUND),

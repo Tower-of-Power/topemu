@@ -37,7 +37,7 @@ fn held(access: Access) -> Cycle {
 }
 
 fn empty() -> Board {
-    Board::new(Firmware::synthetic([0; FIRMWARE_LEN]), None)
+    Board::new(Firmware::synthetic(&[0; FIRMWARE_LEN]), None)
 }
 
 fn byte(board: &mut Board, access: Access) -> u8 {
@@ -199,7 +199,7 @@ fn all_cart_bytes_and_seams_survive_rom_and_computer_select_writes() {
         let cart = Cartridge::new(bytes.clone(), &[]).unwrap();
         assert_eq!(cart.geometry(), geometry);
         assert_eq!(cart.image(), bytes.as_ref());
-        let mut board = Board::new(Firmware::synthetic([0x5a; FIRMWARE_LEN]), Some(cart));
+        let mut board = Board::new(Firmware::synthetic(&[0x5a; FIRMWARE_LEN]), Some(cart));
         for address in 0..0xc000 {
             assert_eq!(board.decode(write(address, 0)), Select::Ignored);
             byte(&mut board, write(address, 0));
