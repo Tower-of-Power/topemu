@@ -362,6 +362,11 @@ fn storage(machine: &NesMachine, space: NesMemory) -> &[u8] {
 
 fn ppu_storage(machine: &NesMachine, address: u16) -> Option<(NesMemory, usize)> {
     use NesMemory as M;
+    if let NesBoard::Tier2(board) = &machine.cart
+        && let Some(offset) = board.wired_ciram_offset(address)
+    {
+        return Some((M::Ciram, offset));
+    }
     match address {
         0..=0x1fff if machine.cart.nrom().is_some() => {
             let space = if machine.cart.chr_ram_len() == 0 {

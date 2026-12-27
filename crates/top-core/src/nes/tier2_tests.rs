@@ -6,6 +6,7 @@ mod mmc3_variants;
 mod oeka;
 mod qta;
 mod simple_latches;
+mod wired_boards;
 
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU64;

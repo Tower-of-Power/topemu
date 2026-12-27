@@ -140,7 +140,7 @@ impl Tier2Board {
                 match addr & 0x0c {
                     0x00 => self.state.irq.vrc4_latch_nibble(value, false, !is_252),
                     0x04 => self.state.irq.vrc4_latch_nibble(value, true, !is_252),
-                    0x08 => self.state.irq.vrc4_control(value, is_252),
+                    0x08 => self.state.irq.vrc4_control(value, self.config.mapper),
                     _ => self.state.irq.vrc4_ack(is_252),
                 }
             }

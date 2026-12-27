@@ -195,7 +195,8 @@ impl Tier2Board {
             553 => (0, prg16),
             216 => (bank, 32 * KIB),
             227 | 242 => return Some(self.address_latch_prg_offset(addr)),
-            176 => return Some(self.prg_offset_8025(addr)),
+            176 | 523 => return Some(self.prg_offset_8025(addr)),
+            542 if addr < 0x8000 => (15, 8 * KIB),
             91 | 156 | 518 => return Some(self.small_asic_prg_offset(addr)),
             _ => (self.prg_8k_bank(usize::from((addr >> 13) & 3)), 8 * KIB),
         };
@@ -212,6 +213,7 @@ impl Tier2Board {
             165 => self.state.mmc3.prg_bank(slot, count),
             37 => self.multicart37_prg_bank(slot),
             47 => self.multicart47_prg_bank(slot),
+            516 => usize::from(regs.outer & 3) * 16 + self.state.mmc3.prg_bank(slot, 16),
             45 | 74 | 114 | 115 | 189 | 192 | 215 | 250 => self.mmc3_clone_prg_bank(slot, count),
             mapper if super::mmc3_variants::handles(mapper) => self.variant_prg_bank(slot, count),
             121 | 195 | 199 => self.mmc3_board_prg_bank(slot, count),
@@ -226,8 +228,11 @@ impl Tier2Board {
             95 if slot == 2 => count - 2,
             112 if slot == 2 => count - 2,
             252 | 253 if slot == 2 => count - 2,
+            298 | 542 if slot == 0 && regs.swaps_prg() => count - 2,
+            298 | 542 if slot == 2 && regs.swaps_prg() => usize::from(regs.prg[0]),
+            298 | 542 if slot == 2 => count - 2,
             _ if slot == 3 => count - 1,
-            64 if regs.select & 0x40 != 0 => usize::from(regs.prg[(slot + 2) % 3]),
+            64 | 158 if regs.select & 0x40 != 0 => usize::from(regs.prg[(slot + 2) % 3]),
             _ => usize::from(regs.prg[slot]),
         }
     }

@@ -1540,3 +1540,100 @@ fn mmc3_variants_resolve_unif_names_and_shero_four_screen_ram() {
         }
     }
 }
+
+// Single-source populations from the NES 2.0 database cited in wired_boards.rs.
+#[test]
+fn wired_boards_require_the_catalogued_memory_and_submapper() {
+    for (mapper, prg, chr, ram, cram, mirror) in [
+        (158u16, 8, 16, 0, 0, Mirroring::OneScreenLow),
+        (298, 8, 16, 0, 0, Mirroring::Vertical),
+        (516, 32, 64, 0, 0, Mirroring::Horizontal),
+        (523, 32, 64, 0x70, 0, Mirroring::Horizontal),
+        (542, 16, 64, 0, 0, Mirroring::Vertical),
+        (544, 16, 64, 0x70, 5, Mirroring::OneScreenLow),
+    ] {
+        let [lo, hi] = mapper.to_le_bytes();
+        let battery = u8::from(ram != 0);
+        let flags = (lo << 4) | (battery << 1);
+        let mut image = ines(true);
+        image[4..9].copy_from_slice(&[prg, chr, flags, (lo & 0xf0) | 8, hi]);
+        image[10] = ram;
+        image[11] = cram;
+        image.resize(16 + (usize::from(prg) * 16 + usize::from(chr) * 8) * KIB, 0);
+        let resolved = cart(loader::load(&image, &EMPTY));
+        let board = resolved.to_tier2().unwrap();
+        let id = [b'T', lo, hi, 0, mirror as u8, 0, battery];
+        assert_eq!(board.board_identity_bytes(), id);
+        assert_eq!(board.prg_ram_len(), usize::from(battery) * 8192);
+        assert_eq!(
+            board.chr_ram_block().map_or(0, top_state::MemBlock::len),
+            usize::from(mapper == 544) * 2048
+        );
+        if battery == 1 {
+            let key = resolved.battery_ram().unwrap().key();
+            assert_eq!(
+                (key.aperture_start, key.aperture_bytes, key.bytes),
+                (0x6000, 0x2000, 8192)
+            );
+        } else {
+            assert!(resolved.battery_ram().is_none());
+        }
+        if mapper == 158 {
+            let mut legacy = image.clone();
+            legacy[7] &= 0xf0;
+            let old = cart(loader::load(&legacy, &EMPTY)).to_tier2().unwrap();
+            assert_eq!(old.board_identity_bytes(), id);
+        }
+        let conflict = HardwareFields {
+            bus_conflicts: Some(true),
+            ..EMPTY
+        };
+        assert_eq!(
+            loader::load(&image, &conflict),
+            Err(LoadError::Geometry(GeometryError::BusConflicts))
+        );
+        image[8] |= 0x10;
+        assert_eq!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::UnsupportedSubmapper {
+                mapper,
+                submapper: 1
+            })
+        );
+        image[8] = hi;
+        for (index, bad) in [
+            (4, prg / 2),
+            (5, chr / 2),
+            (6, flags ^ 8),
+            (6, flags ^ 2),
+            (10, ram ^ 7),
+            (10, ram ^ 0x70),
+            (11, cram ^ 5),
+            (11, cram | 0x70),
+        ] {
+            let mut invalid = image.clone();
+            invalid[index] = bad;
+            invalid
+                .truncate(16 + (usize::from(invalid[4]) * 16 + usize::from(invalid[5]) * 8) * KIB);
+            assert!(
+                loader::load(&invalid, &EMPTY).is_err(),
+                "mapper {mapper} accepted byte {index} = {bad}"
+            );
+        }
+    }
+}
+
+// Single-source UNIF name from NESdev, NES 2.0 mapper 298.
+#[test]
+fn tf1201_unif_uses_vrc4b_wiring_and_no_work_ram() {
+    let mut image = unif();
+    chunk(&mut image, *b"MAPR", b"UNL-TF1201\0");
+    chunk(&mut image, *b"PRG0", &vec![0; 128 * KIB]);
+    chunk(&mut image, *b"CHR0", &vec![0; 128 * KIB]);
+    let resolved = cart(loader::load(&image, &EMPTY));
+    assert_eq!(resolved.board.mapper.value, 298);
+    assert_eq!(resolved.board.submapper.value, 0);
+    let board = resolved.to_tier2().unwrap();
+    assert_eq!(board.cold_mirroring(), Mirroring::Vertical);
+    assert!(board.prg_ram_block().is_none());
+}
