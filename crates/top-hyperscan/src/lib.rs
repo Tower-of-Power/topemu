@@ -24,7 +24,7 @@
 //!
 //! ```text
 //! 00000000..00FFFFFF RW two x16 SDRAM devices, four byte enables
-//! 08010000/08030000  RW PPU and TV timing
+//! 08010000/08030000  RW PPU layers, local RAM and TV timing
 //! 08070000/08090000  RW MIU and buffer control
 //! 080A0000           RW peripheral interrupt controller
 //! 08160000..08165FFF RW timers 0..5      08170000 RW watchdog
@@ -43,8 +43,9 @@
 //! 2. A grant holds ownership through all extra wait edges. Complete
 //!    one word on the following eligible AHB edge, merging only selected
 //!    lanes. Reject holes, undersized sockets and ROM writes before any
-//!    effect. TV wins a fresh tie (\[2] p. 58), then queued DMA, then
-//!    CPU. The latter ordering is a model assumption \[4].
+//!    effect. TV wins a fresh tie (official \[2] p. 58). During picture
+//!    transfers rotate DMA, PPU and CPU in that provisional order. Retain
+//!    the initial DMA preference for an isolated DMA/CPU tie \[4].
 //! 3. Admit pin changes before a tick. Advance clocks and device levels,
 //!    complete granted transfers and sample IRQ at an instruction boundary.
 //!    A CPU reset cancels CPU ownership. System reset also clears pending
@@ -52,6 +53,10 @@
 //! 4. Each TV beat supplies two little-endian lanes from SDRAM. A store
 //!    or read retiring on the sampling edge misses that latch. A late
 //!    read still retires on the bus. The TV clock runs through waits.
+//! 5. PPU reads and paired stores use the same SDRAM grants. A cancelled
+//!    producer cannot commit a held store. DMA can also address the two
+//!    on-chip palettes, using the CPU lane masks (provisional Q2/Q6).
+//!    See [`top_spg290::video::layers`] for the pixel and latch rules.
 //!
 //! # Known unknowns
 //!
@@ -78,7 +83,7 @@
 #![deny(clippy::float_arithmetic)]
 
 use top_score7::{Boundary, Bus, Kind, Reply, Request, Score7};
-use top_spg290::video::VideoEvent;
+use top_spg290::video::{PPU, PpuRequest, VideoEvent};
 use top_spg290::{Edges, Reset, Spg290};
 
 #[cfg(test)]
@@ -140,6 +145,7 @@ impl Memory<'_> {
 pub enum Master {
     Cpu,
     Dma,
+    Ppu,
     Tv,
 }
 
@@ -163,6 +169,7 @@ struct Grant {
     master: Master,
     request: Request,
     waits: u8,
+    picture: Option<PpuRequest>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -170,19 +177,59 @@ struct Arbiter {
     extra_waits: u8,
     held: Option<Grant>,
     queued: Option<Request>,
+    next: usize,
 }
 
 impl Arbiter {
-    fn grant(&mut self, master: Master, request: Request) {
+    fn arbitrate(&mut self, soc: &Spg290, cpu: Option<Request>) {
+        let picture = soc.ppu_request();
+        let video = |address, data: Option<u32>| Request {
+            address,
+            kind: if data.is_some() {
+                Kind::Store
+            } else {
+                Kind::Load
+            },
+            mask: u32::MAX,
+            data: data.unwrap_or_default(),
+        };
+        let (master, request) = if let Some(address) = soc.tv_request() {
+            (Master::Tv, video(address, None))
+        } else {
+            let candidates = [
+                self.queued.map(|req| (Master::Dma, req)),
+                picture.map(|req| (Master::Ppu, video(req.address, req.data))),
+                cpu.map(|req| (Master::Cpu, req)),
+            ];
+            let first = if picture.is_some() { self.next } else { 0 };
+            let Some((index, grant)) =
+                (first..first + 3).find_map(|i| candidates[i % 3].map(|grant| (i, grant)))
+            else {
+                return;
+            };
+            if grant.0 == Master::Dma {
+                self.queued = None;
+            }
+            self.next = (index + 1) % 3;
+            grant
+        };
         self.held = Some(Grant {
             master,
             request,
             waits: self.extra_waits,
+            picture: if master == Master::Ppu { picture } else { None },
         });
     }
 
     fn complete(&mut self, soc: &mut Spg290, memory: &mut Memory<'_>) -> Option<Beat> {
         let grant = self.held.as_mut()?;
+        if let Some(picture) = grant.picture {
+            if !soc.ppu_owns(picture) {
+                self.held = None;
+                return None;
+            }
+            soc.ppu_request()?;
+        }
         if grant.request.physical() < 0x0100_0000 && !soc.memory_enabled() {
             return None;
         }
@@ -191,14 +238,23 @@ impl Arbiter {
             return None;
         }
         let Grant {
-            master, request, ..
+            master,
+            request,
+            picture,
+            ..
         } = self.held.take()?;
-        let reply = memory.respond(soc, request);
-        if master == Master::Tv {
-            let word = match reply {
-                Reply::Ready(value) => Some(value),
-                Reply::Error | Reply::Wait => None,
-            };
+        let reply = if master == Master::Ppu && request.address >= 0x0100_0000 {
+            Reply::Error
+        } else {
+            memory.respond(soc, request)
+        };
+        let word = match reply {
+            Reply::Ready(value) => Some(value),
+            Reply::Error | Reply::Wait => None,
+        };
+        if let Some(picture) = picture {
+            soc.ppu_reply(picture, word);
+        } else if master == Master::Tv {
             soc.tv_reply(request.address, word);
         }
         Some(Beat {
@@ -209,21 +265,20 @@ impl Arbiter {
     }
 }
 
-struct Port<'a> {
-    arbiter: &'a mut Arbiter,
+struct Port {
+    pending: Option<Request>,
     completed: Option<Beat>,
-    available: bool,
 }
 
-impl Bus for Port<'_> {
+impl Bus for Port {
     fn transfer(&mut self, request: Request) -> Reply {
         if let Some(beat) = self.completed {
             if beat.master == Master::Cpu {
                 debug_assert_eq!(beat.request, request);
                 return beat.reply;
             }
-        } else if self.available && self.arbiter.held.is_none() {
-            self.arbiter.grant(Master::Cpu, request);
+        } else {
+            self.pending = Some(request);
         }
         Reply::Wait
     }
@@ -247,11 +302,12 @@ impl HyperScan {
         self.arbiter.extra_waits = edges;
     }
 
-    /// Offer a physical SDRAM beat, returning false under backpressure
-    /// or for a request outside the external memory aperture.
+    /// Offer a physical SDRAM or PPU palette beat. Reject other targets,
+    /// instruction fetches and a full queue.
     pub fn queue_dma(&mut self, request: Request) -> bool {
         if self.arbiter.queued.is_some()
-            || request.address >= 0x0100_0000
+            || (request.address >= 0x0100_0000
+                && !(PPU + 0x1000..PPU + 0x2000).contains(&request.address))
             || request.kind == Kind::Fetch
         {
             return false;
@@ -285,6 +341,7 @@ impl HyperScan {
             self.cpu.reset();
             if edges.reset == Reset::System {
                 self.arbiter.queued = None;
+                self.arbiter.next = 0;
                 self.arbiter.held = None;
             } else if self
                 .arbiter
@@ -294,32 +351,19 @@ impl HyperScan {
                 self.arbiter.held = None;
             }
         }
-        if edges.ahb {
-            if self.arbiter.held.is_none() {
-                if let Some(address) = self.soc.tv_request() {
-                    self.arbiter.grant(
-                        Master::Tv,
-                        Request {
-                            address,
-                            kind: Kind::Load,
-                            mask: u32::MAX,
-                            data: 0,
-                        },
-                    );
-                } else if let Some(request) = self.arbiter.queued.take() {
-                    self.arbiter.grant(Master::Dma, request);
-                }
-            } else {
-                event.beat = self.arbiter.complete(&mut self.soc, memory);
-            }
+        let available = edges.ahb && self.arbiter.held.is_none();
+        if edges.ahb && !available {
+            event.beat = self.arbiter.complete(&mut self.soc, memory);
         }
         if edges.cpu {
             let mut port = Port {
-                arbiter: &mut self.arbiter,
+                pending: None,
                 completed: event.beat,
-                available: edges.ahb,
             };
             event.boundary = self.cpu.clock(&mut port, self.soc.vector());
+            if available {
+                self.arbiter.arbitrate(&self.soc, port.pending);
+            }
         }
         event
     }
