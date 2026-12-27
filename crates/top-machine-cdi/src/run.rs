@@ -65,14 +65,17 @@ impl Board {
     fn finish_dma(&mut self, at: u64, sink: &mut impl Sink) {
         let cycle = self.wires.dma_cycle.take();
         let operand = self.chip.dma[0].operand(0);
-        let (Some(cycle), Some(operand), Some(chip)) = (cycle, operand, self.wires.dma_request)
+        // Consume this request before the memory access. It can write
+        // DMACTL again, even with the same address (note 2).
+        let (Some(cycle), Some(operand), Some(chip)) =
+            (cycle, operand, self.wires.dma_request.take())
         else {
             return;
         };
         if cycle.fault {
             self.video.flag_bus_error();
             self.chip.dma_bus_error(0, BusSide::Memory);
-            self.wires.dma_request = None;
+            self.wires.dma_yields = false;
             return;
         }
         debug_assert_eq!(operand.device, Device::Acknowledged);
@@ -90,12 +93,12 @@ impl Board {
             self.cdic
                 .set_memory_word(chip, (stored & !mask) | ((data << shift) & mask));
         }
-        self.wires.dma_yields = self.chip.dma[0].cycle_steal();
-        // The write above may have started another copy.
-        if self.wires.dma_request == Some(chip) {
-            let next = chip.wrapping_add(if word { 2 } else { 1 });
-            let finished = self.chip.dma_complete(0, false);
-            self.wires.dma_request = (!finished).then_some(next);
+        self.chip.dma_complete(0, false);
+        let channel = &self.chip.dma[0];
+        self.wires.dma_yields = channel.active() && channel.cycle_steal();
+        if channel.active() {
+            let next = (chip + if word { 2 } else { 1 }) & top_cdic::ADDRESS_MASK;
+            self.wires.dma_request.get_or_insert(next);
         }
     }
 
@@ -424,7 +427,9 @@ pub fn advance<X: Exec, S: Sink>(
             port.board.start_dma(next, port.sink);
         }
         let wires = &port.board.wires;
-        let posted = wires.transaction.phase() == RecordPhase::Posted && wires.dma_cycle.is_none();
+        let posted = wires.transaction.phase() == RecordPhase::Posted
+            && wires.dma_cycle.is_none()
+            && wires.reset.level == 0;
         let reset = wires.reset.since == next || wires.reset.released == Some(next);
         if posted || reset || port.board.processor_due(processor.now(), floor) == Some(next) {
             port.run_processor(processor);

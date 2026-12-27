@@ -20,6 +20,7 @@ use top_disc::{
     CdMedia, CdSector, CdTrack, DiscSet, DiscType, Frame, FrameSource, LeadIn, MediaFault, mode2,
     subchannel::{SYMBOLS, SubQ},
 };
+use top_mcd212::regs::Channel;
 use top_state::Stateful;
 use top_time::{CdiTimebase, Time};
 
@@ -418,6 +419,87 @@ fn a_saved_update_keeps_the_mode_two_read_and_plays_from_the_data_buffer() {
         assert_eq!(&board.sound.samples.bytes()[..4], &[1, 0, 2, 0]);
     }
     assert_eq!(hash(&mut restored), hash(&mut source));
+}
+
+#[test]
+fn a_sector_handler_starts_dma_and_the_completion_handler_survives_restore() {
+    // CDIC quirks 12 and 13 (single source), machine note 2. A stopped
+    // SCC68070 takes IN4, copies a Form 1 payload and takes DMA level 3.
+    let sector_handler = 0x0040_0100;
+    let dma_handler = 0x0040_0180;
+    let mut program = Asm::default()
+        .move_long(sector_handler, 4 * 0x81)
+        .move_long(dma_handler, 4 * 59)
+        .move_word(0x81, CDIC + 0x3ffc)
+        .move_word(0x0100, CDIC + 0x3c06)
+        .move_long(0x0002_0000, CDIC + 0x3c02)
+        .move_word(command::READ_MODE_2.into(), CDIC + 0x3c00)
+        .move_word(0xc000, CDIC + 0x3ffe)
+        .words(&[0x4e72, 0x2000]) // STOP with all levels enabled
+        .spin();
+    while program.here() < sector_handler {
+        program = program.words(&[0x4e71]);
+    }
+    program = program
+        .words(&[0x33f9]) // MOVE.W XBUF to memory, releasing IN4
+        .long(CDIC + 0x3ff6)
+        .long(0x2000)
+        .move_word(0x0090, 0x8000_4004) // burst, device to memory, word
+        .move_word(1024, 0x8000_400a)
+        .move_long(0x4000, 0x8000_400c)
+        .move_word(0x008b, 0x8000_4006) // start, interrupt at level 3
+        .move_word(DATA_BUFFER_1 + 12, CDIC + 0x3ff8)
+        .words(&[0x4e73]); // RTE
+    while program.here() < dma_handler {
+        program = program.words(&[0x4e71]);
+    }
+    let rom = program
+        .words(&[0x33f9]) // MOVE.W CSR and CER to memory before clearing
+        .long(0x8000_4000)
+        .long(0x2002)
+        .move_word(0x8000, 0x8000_4000)
+        .words(&[0x4e73])
+        .rom();
+    let media = changed(&disc(0, 1, 0), |sector| {
+        for (index, byte) in sector.raw[24..2072].iter_mut().enumerate() {
+            *byte = u8::try_from(index % 251 + 1).unwrap();
+        }
+        mode2::seal_form1(&mut sector.raw);
+    });
+    let boot = |id| player(id, rom.clone(), set(&[&media]));
+    let mut source = boot(1);
+    let arrival = FIRST * SECTOR;
+    run_to(&mut source, arrival + 1);
+    assert_eq!(source.machine().board().wires.ipl.level, 4);
+    run_to(&mut source, arrival + 1000 * CLOCK);
+    let board = source.machine().board();
+    assert!(board.wires.dma_cycle.is_some());
+    assert!((1..1024).contains(&board.chip.dma[0].transfer_count()));
+    assert_eq!(board.wires.ipl.level, 0);
+    assert_eq!(board.peek_dram(0x2000), Some(0x8000));
+    assert_eq!(board.peek_dram(0x2002), Some(0));
+    let mut slot = source.slot();
+    source.save(&mut slot).unwrap();
+    let mut from_slot = boot(2);
+    from_slot.load(&mut slot).unwrap();
+    let mut from_file = boot(3);
+    assert!(load_file(&mut from_file, &save_file(&source)));
+    for machine in [&mut source, &mut from_slot, &mut from_file] {
+        run_to(machine, arrival + 12 * LINE);
+        let board = machine.machine().board();
+        assert_eq!(board.peek_dram(0x2002), Some(0x8000));
+        assert_eq!(board.wires.ipl.level, 0);
+        assert_eq!(board.wires.dma_request, None);
+        assert_eq!(board.chip.dma[0].memory_address(), 0x4800);
+        assert_eq!(board.chip.dma[0].transfer_count(), 0);
+        assert_eq!(
+            &board.dram(Channel::One)[0x4000..0x4800],
+            &media.sectors()[150].raw[24..2072]
+        );
+    }
+    let expected = hash(&mut source);
+    assert_eq!(hash(&mut from_slot), expected);
+    assert_eq!(hash(&mut from_file), expected);
 }
 
 #[test]

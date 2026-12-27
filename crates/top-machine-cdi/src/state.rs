@@ -159,7 +159,11 @@ fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64, cartridge: &dvc::Stat
     let cycle = record.is_valid()
         && match record.phase() {
             RecordPhase::Idle => true,
-            RecordPhase::Posted => wires.dma_cycle.is_some(),
+            // Reset cancels DMA immediately. The processor abandons its
+            // posted request when it samples reset on the next clock.
+            RecordPhase::Posted => {
+                wires.dma_cycle.is_some() || (reset.level != 0 && reset.since >= cut)
+            }
             RecordPhase::Granted => {
                 granted_valid(record, wires.physical, clock, cut, cartridge)
                     && due(record.pending_effect())
@@ -180,9 +184,31 @@ fn wires_valid(grid: CdiTimebase, wires: &Wires, cut: u64, cartridge: &dvc::Stat
         && release
         && wires.ipl.level <= 7
         && wires.ipl.since <= cut
-        && wires
-            .dma_cycle
-            .is_none_or(|cycle| due(cycle.end) && wires.dma_request.is_some())
+        && wires.dma_cycle.is_none_or(|cycle| due(cycle.end))
+}
+
+/// A pending CDIC request can precede channel start. Once granted,
+/// the channel must still own the bus and point at the same kind of target.
+fn dma_valid(s: &BoardScalars) -> bool {
+    let wires = &s.wires;
+    let channel = &s.on_chip.dma[0];
+    let Some(address) = wires.dma_request else {
+        return wires.dma_cycle.is_none() && !wires.dma_yields;
+    };
+    if address > top_cdic::ADDRESS_MASK || (!channel.active() && address & 1 != 0) {
+        return false;
+    }
+    if wires.dma_yields && !(channel.active() && channel.cycle_steal()) {
+        return false;
+    }
+    let Some(cycle) = wires.dma_cycle else {
+        return true;
+    };
+    let target = Target::of_external(channel.memory_address(), &s.cartridge);
+    channel.active()
+        && !wires.locked
+        && cycle.fault == (target == Target::Nobody)
+        && (cycle.fault || cycle.end.is_some())
 }
 
 impl Board {
@@ -245,6 +271,7 @@ impl Board {
             && idle(&s.pointer_one)
             && idle(&s.pointer_two)
             && s.cartridge.is_valid()
+            && dma_valid(s)
             && owner == s.wires.in4
             && active == pin
             && s.wires.ipl.level == s.on_chip.interrupt_request().map_or(0, |(level, _)| level)

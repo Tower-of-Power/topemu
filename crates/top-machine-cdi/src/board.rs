@@ -238,7 +238,7 @@ pub(crate) struct Wires {
     pub(crate) reset: AsyncIn,
     #[id(6)]
     pub(crate) release: Option<u64>,
-    /// Chip address of the CDIC's next DMA word, while it asks for one.
+    /// Byte address in chip RAM while the CDIC requests DMA channel 1.
     #[id(7)]
     pub(crate) dma_request: Option<u16>,
     #[id(8)]
@@ -1137,10 +1137,16 @@ impl Board {
     fn on_chip_access(&mut self, address: u32, word: bool, req: &CycleReq) -> (u32, CycleStatus) {
         let bytes = if word { 2 } else { 1 };
         if req.kind.is_write() {
+            let transferring = self.chip.dma[0].active();
             let lanes = req.data.to_be_bytes();
             for (step, value) in (0..).zip(&lanes[lanes.len() - bytes..]) {
                 // What an address without a register does is U-4608.
                 self.chip.write(address + step, *value);
+            }
+            // A software abort ends the current request. A DMACTL write
+            // before channel start must survive programming an idle channel.
+            if transferring && !self.chip.dma[0].active() {
+                self.wires.dma_request = None;
             }
             return (req.data, CycleStatus::Ok);
         }

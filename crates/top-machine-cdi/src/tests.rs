@@ -730,18 +730,23 @@ fn the_slave_reports_a_pointing_device_in_either_port() {
 
 // DMA
 
+/// Programs the memory side of DMA channel 1 without starting it.
+fn channel_setup(control: u32, operation: u32, count: u32, address: u32) -> [CycleReq; 5] {
+    [
+        write_byte(0x8000_4004, control),
+        write_byte(0x8000_4005, operation),
+        write(0x8000_400a, count),
+        write(0x8000_400c, address >> 16),
+        write(0x8000_400e, address & 0xffff),
+    ]
+}
+
 /// Points DMA channel 1 at DRAM and starts it, then writes DMACTL.
 fn copy(control: u32, to_memory: bool, words: u32, chip: u32) -> Vec<CycleReq> {
-    let direction = if to_memory { 0x80 } else { 0 };
-    vec![
-        write_byte(0x8000_4004, control),
-        write_byte(0x8000_4005, direction | 0x10),
-        write(0x8000_400a, words),
-        write(0x8000_400c, 0),
-        write(0x8000_400e, 0x4000),
-        write_byte(0x8000_4007, 0x8b),
-        write(CDIC + 0x3ff8, chip),
-    ]
+    let operation = if to_memory { 0x90 } else { 0x10 };
+    let mut ops = channel_setup(control, operation, words, 0x4000).to_vec();
+    ops.extend([write_byte(0x8000_4007, 0x8b), write(CDIC + 0x3ff8, chip)]);
+    ops
 }
 
 #[test]
@@ -784,6 +789,204 @@ fn dma_also_fills_the_sound_buffers() {
     script(&mut board, LINE, 3 * LINE, &ops, &mut Seen::default());
     assert_eq!(board.disc_interface().memory_word(0x2800), 0xabcd);
     assert_eq!(board.disc_interface().memory_word(0x2802), 0x1234);
+}
+
+#[test]
+fn cdic_flags_take_priority_over_dma_completion_at_the_same_level() {
+    // IN4 wins over on-chip level 4 (SCC68070 §9). The device side
+    // walks RAM under ABUF and XBUF without servicing either (U-4642).
+    let mut board = settled(HZ50);
+    board.cdic.set_memory_word(0x3ff4, 0x1122);
+    board.cdic.set_memory_word(0x3ff6, 0x3344);
+    let mut setup = vec![
+        write(CDIC + 0x3ff4, 0x80ab),
+        write(CDIC + 0x3ff6, 0x80cd),
+        write(CDIC + 0x3ffc, 0x1281),
+    ];
+    setup.extend(channel_setup(0, 0x90, 2, 0x4000));
+    setup.extend([write_byte(0x8000_4007, 0x8c), write(CDIC + 0x3ff8, 0x3ff4)]);
+    script(&mut board, LINE, 2 * LINE, &setup, &mut Seen::default());
+    assert_eq!(
+        &board.dram(Channel::One)[0x4000..0x4004],
+        [0x11, 0x22, 0x33, 0x44]
+    );
+    assert_eq!(board.wires.ipl.level, 4);
+    let since = board.wires.ipl.since;
+    let service = [
+        read(CDIC + 0x3ffc),
+        iack(4),
+        read_byte(CDIC + 0x3ff5),
+        write_byte(CDIC + 0x3ffd, 0x82),
+        iack(4),
+        read_byte(CDIC + 0x3ff6),
+        iack(4),
+        iack(4),
+    ];
+    let done = script(
+        &mut board,
+        2 * LINE,
+        3 * LINE,
+        &service,
+        &mut Seen::default(),
+    );
+    assert_eq!(
+        done.iter().map(|cycle| cycle.data).collect::<Vec<_>>(),
+        [0, 0x81, 0xab, 0x82, 0x82, 0x80, 60, 60]
+    );
+    assert_eq!((board.wires.ipl.level, board.wires.ipl.since), (4, since));
+    assert!(!board.cdic.interrupt());
+    let clear = [write_byte(0x8000_4000, 0x80), iack(4)];
+    let done = script(&mut board, 3 * LINE, 4 * LINE, &clear, &mut Seen::default());
+    assert_eq!(done[1].status, CycleStatus::BusError);
+    assert_eq!(board.wires.ipl.level, 0);
+}
+
+#[test]
+fn abort_between_stolen_cycles_requires_a_fresh_cdic_request() {
+    let mut board = settled(HZ50);
+    board.cdic.set_memory_word(0x100, 0x1122);
+    board.cdic.set_memory_word(0x102, 0x3344);
+    board.cdic.set_memory_word(0x200, 0x5566);
+    let mut ops = copy(0x80, true, 2, 0x100);
+    ops.extend([
+        write_byte(0x8000_4007, 0x1b), // abort, keep level 3 enabled
+        read(0x8000_4000),
+        iack(3),
+        write_byte(0x8000_4000, 0x90), // clear complete and error
+        write_byte(0x8000_4007, 0x8b), // start again
+    ]);
+    let done = script(&mut board, LINE, 2 * LINE, &ops, &mut Seen::default());
+    assert_eq!(done[8].data, 0x9011);
+    assert_eq!(done[9].data, 59);
+    assert_eq!(board.wires.ipl.level, 0);
+    assert_eq!(board.wires.dma_request, None);
+    assert!(board.chip.dma[0].active());
+    assert_eq!(board.chip.dma[0].transfer_count(), 1);
+    assert_eq!(word(&board, 0x4000), 0x1122);
+    assert_eq!(word(&board, 0x4002), 0);
+
+    let fresh = [write(CDIC + 0x3ff8, 0x200)];
+    script(&mut board, 2 * LINE, 3 * LINE, &fresh, &mut Seen::default());
+    assert_eq!(word(&board, 0x4002), 0x5566);
+    assert_eq!(board.wires.ipl.level, 3);
+    assert_eq!(board.wires.dma_request, None);
+}
+
+#[test]
+fn a_dma_write_to_dmactl_replaces_the_address_but_still_counts() {
+    // U-4642. The first operand writes DMACTL, the second writes AUDCTL.
+    // Rewriting the very same chip address is still a new request.
+    for next in [0x0100, 0x0200] {
+        let mut board = settled(HZ50);
+        board.cdic.set_memory_word(0x100, next);
+        board.cdic.set_memory_word(0x102, 0x0020);
+        board.cdic.set_memory_word(0x200, 0x0040);
+        let mut ops = channel_setup(0, 0x90, 2, CDIC + 0x3ff8).to_vec();
+        ops.extend([write_byte(0x8000_4007, 0x8b), write(CDIC + 0x3ff8, 0x100)]);
+        script(&mut board, LINE, 2 * LINE, &ops, &mut Seen::default());
+        let expected = if next == 0x0100 { next } else { 0x0040 };
+        assert_eq!(board.cdic.peek(0x3ffa), expected);
+        assert_eq!(board.chip.dma[0].memory_address(), CDIC + 0x3ffc);
+        assert_eq!(board.chip.dma[0].transfer_count(), 0);
+        assert_eq!(board.wires.dma_request, None);
+        assert_eq!(board.wires.ipl.level, 3);
+    }
+}
+
+#[test]
+fn byte_dma_wraps_in_chip_ram_and_preserves_the_other_lane() {
+    // U-4642. The request comes before start, across a cut. Only
+    // channel 1 sees it, even with channel 2 already waiting.
+    for to_memory in [false, true] {
+        let mut board = settled(HZ50);
+        board.cdic.set_memory_word(0x3ffe, 0x1234);
+        board.cdic.set_memory_word(0, 0x5678);
+        let mut setup = vec![
+            write(0x4000, 0xabcd),
+            write(0x4002, 0xef01),
+            write_byte(0x8000_4047, 0x80),
+            write(CDIC + 0x3ff8, 0xffff),
+        ];
+        let operation = if to_memory { 0x80 } else { 0 };
+        setup.extend(channel_setup(0, operation, 3, 0x4000));
+        script(&mut board, LINE, 2 * LINE, &setup, &mut Seen::default());
+        assert_eq!(board.wires.dma_request, Some(0x3ffe));
+        assert_eq!(board.wires.dma_cycle, None);
+        Board::validate_cut(HZ50, &board.scalars(), Time::cdi(2 * LINE)).unwrap();
+        let mut master = Script::new(2 * LINE, &[write_byte(0x8000_4007, 0x8b)]);
+        let mut at = 2 * LINE + 4 * CLOCK + 1;
+        run(&mut board, &mut master, 2 * LINE, at, &mut ());
+        for address in [0x3ffe, 0x3fff, 0] {
+            assert_eq!(board.wires.dma_request, Some(address));
+            Board::validate_cut(HZ50, &board.scalars(), Time::cdi(at)).unwrap();
+            let after = board.wires.dma_cycle.unwrap().end.unwrap() + 1;
+            run(&mut board, &mut master, at, after, &mut ());
+            at = after;
+        }
+        if to_memory {
+            assert_eq!(word(&board, 0x4000), 0x1234);
+            assert_eq!(word(&board, 0x4002), 0x5601);
+        } else {
+            assert_eq!(board.cdic.memory_word(0x3ffe), 0xabcd);
+            assert_eq!(board.cdic.memory_word(0), 0xef78);
+        }
+        assert_eq!(board.chip.dma[0].memory_address(), 0x4003);
+        assert!(board.chip.dma[1].active());
+        assert_eq!(board.wires.dma_request, None);
+    }
+}
+
+#[test]
+fn a_dma_bus_error_releases_the_request_without_counting_the_operand() {
+    let mut board = settled(HZ50);
+    let mut ops = vec![write(CSR1, 0x0009)]; // enable the bus error timer
+    ops.extend(channel_setup(0, 0x90, 2, NOWHERE));
+    ops.extend([write_byte(0x8000_4007, 0x8b), write(CDIC + 0x3ff8, 0x100)]);
+    ops.extend([read(0x8000_4000), iack(3)]);
+    let done = script(&mut board, LINE, 3 * LINE, &ops, &mut Seen::default());
+    assert_eq!(done[8].data, 0x9009);
+    assert_eq!(done[9].data, 59);
+    assert_eq!(board.chip.dma[0].memory_address(), NOWHERE);
+    assert_eq!(board.chip.dma[0].transfer_count(), 2);
+    assert_eq!(board.wires.dma_request, None);
+    assert_eq!(board.wires.dma_cycle, None);
+}
+
+#[test]
+fn a_stalled_cdic_transfer_needs_an_active_channel_and_reset_releases_it() {
+    let mut board = settled(HZ50);
+    // Nothing answers the memory cycle and the bus error timer is off.
+    let mut setup = channel_setup(0, 0x90, 2, NOWHERE).to_vec();
+    setup.extend([write_byte(0x8000_4007, 0x8b), write(CDIC + 0x3ff8, 0x100)]);
+    setup.push(read(0x4000)); // the processor waits behind DMA
+    let mut master = Script::new(LINE, &setup);
+    let cut = Time::cdi(2 * LINE + 1);
+    run(&mut board, &mut master, LINE, cut.edge, &mut ());
+    assert_eq!(master.done.len(), setup.len() - 1);
+    let stalled = board.scalars();
+    assert_eq!(stalled.wires.dma_cycle.unwrap().end, None);
+    assert_eq!(stalled.wires.dma_request, Some(0x100));
+    Board::validate_cut(HZ50, &stalled, cut).unwrap();
+    let mut bad = stalled;
+    bad.wires.dma_request = Some(0x4000);
+    assert!(Board::validate(&bad).is_err());
+    bad = stalled;
+    bad.wires.dma_cycle.as_mut().unwrap().fault = false;
+    assert!(Board::validate(&bad).is_err());
+    bad = stalled;
+    bad.wires.locked = true;
+    assert!(Board::validate(&bad).is_err());
+
+    board.reset(cut.edge);
+    Board::validate_cut(HZ50, &board.scalars(), cut).unwrap();
+    assert_eq!(board.wires.dma_cycle, None);
+    assert_eq!(board.wires.dma_request, None);
+    assert!(!board.chip.dma[0].active());
+    let mut idle = board.scalars();
+    idle.wires.dma_request = stalled.wires.dma_request;
+    assert!(Board::validate(&idle).is_ok());
+    idle.wires.dma_cycle = stalled.wires.dma_cycle;
+    assert!(Board::validate(&idle).is_err());
 }
 
 #[test]
