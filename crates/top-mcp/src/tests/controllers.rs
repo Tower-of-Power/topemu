@@ -4,7 +4,7 @@
 
 use std::{cell::RefCell, fs, num::NonZeroU64, rc::Rc};
 
-use serde_json::{Value, json};
+use serde_json::json;
 use top_core::{a8, a2600, a5200, cartridge, coleco, intv, odyssey2};
 use top_host_api::{
     AudioSink, CoreSession, DeviceInput, DevicePath, Effect, EffectSink, ExecutionPhase,
