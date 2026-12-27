@@ -294,3 +294,5 @@ fn cpu_reset_releases_the_held_fetch_before_a_new_dma_grant() {
     assert_eq!(event.beat.unwrap().master, Master::Dma);
     assert_eq!(memory.ram[0], 42);
 }
+
+mod video;

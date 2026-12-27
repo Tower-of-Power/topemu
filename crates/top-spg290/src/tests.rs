@@ -197,3 +197,5 @@ fn zero_duty_pwm_starts_at_the_same_level_as_reload() {
         assert_eq!(soc.output(0), Some(level));
     }
 }
+
+mod video;

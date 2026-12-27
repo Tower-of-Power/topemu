@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Sunplus SPG290A clock generator, timers, watchdog, GPIO and interrupt controller.
+//! Sunplus SPG290A clocks, video, timers, watchdog, GPIO and interrupt controller.
 //!
 //! # Used in
 //!
@@ -19,6 +19,8 @@
 //! \[1] pp. 35–37, 42–44, 46–50, 54–55, 167–170, 174–175, 178–180, 186–189, 195.
 //!
 //! ```text
+//! 08010000/08030000 PPU and TV timing, see video module
+//! 08070000/08090000 MIU and buffer control, see video module
 //! 080A0000  00/04 R pending 31:0/39:32   08 RW four group ranks
 //!           10..1C RW eight 3-bit ranks per group
 //! 0816x000  x=0..5  00 RW enable 31 IRQ enable 27 flag 26 (W1C)
@@ -28,7 +30,8 @@
 //! 08200000  14..20 RW TFT data/OE/pulls   24/28 RW CSI data:OE/pulls
 //!           64/68 R TFT/CSI input          84 RW CSI edges and enables
 //! 08210000  00/04 CPU gate/reset and clock   08/0C AHB gate and divider
-//!           10 MIU gate   6C..80 timer gates   84 watchdog gate
+//!           10 MIU gate   20/30 PPU/TV gates (see video module)
+//!           6C..80 timer gates   84 watchdog gate
 //!           B4/B8 video PLL enable/select   BC audio PLL enable/select
 //!           E4 source bits 13:8 and divider 7:0   E8 watchdog cause
 //! ```
@@ -77,8 +80,10 @@
 #[cfg(test)]
 mod tests;
 mod timer;
+pub mod video;
 
 use timer::{Timer, Watchdog};
+use video::{BUFCTL, MIU, PPU, TV, Video, VideoEvent};
 
 pub const TICKS_PER_SECOND: u64 = 127_008_000_000;
 pub const IRQ: u32 = 0x080a_0000;
@@ -100,6 +105,7 @@ pub struct Edges {
     pub cpu: bool,
     pub ahb: bool,
     pub reset: Reset,
+    pub video: Option<VideoEvent>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -144,6 +150,7 @@ pub struct Spg290 {
     reset: Reset,
     pins: Pins,
     interrupts: Interrupts,
+    video: Video,
 }
 
 impl Default for Spg290 {
@@ -152,6 +159,8 @@ impl Default for Spg290 {
         clocks[0] = 7;
         clocks[2] = 1;
         clocks[4] = 7;
+        clocks[0x20 / 4] = 3;
+        clocks[0x30 / 4] = 3;
         clocks[0x6c / 4..=0x84 / 4].fill(3);
         clocks[0xb4 / 4] = 1;
         clocks[0xb8 / 4] = 7;
@@ -169,6 +178,7 @@ impl Default for Spg290 {
             reset: Reset::None,
             pins: Pins::default(),
             interrupts: Interrupts::default(),
+            video: Video::default(),
         }
     }
 }
@@ -183,7 +193,7 @@ fn edge(phase: &mut u64, rate: u64) -> bool {
 }
 
 impl Spg290 {
-    /// Combine the 40 external levels with the internal timer and GPIO requests.
+    /// Combine the 40 external levels with internal timer, video and GPIO requests.
     pub fn set_irqs(&mut self, sources: u64) {
         self.interrupts.external = sources & ((1 << 40) - 1);
     }
@@ -193,7 +203,10 @@ impl Spg290 {
         let timers = self.timers.iter().any(Timer::irq);
         let pins = self.pins.edges;
         let gpio = pins & (pins >> 16) & 0x0f0f != 0;
-        self.interrupts.external | (u64::from(timers) << 7) | (u64::from(gpio) << 35)
+        self.interrupts.external
+            | self.video.pending()
+            | (u64::from(timers) << 7)
+            | (u64::from(gpio) << 35)
     }
 
     #[must_use]
@@ -287,6 +300,7 @@ impl Spg290 {
         if slow || fast {
             self.peripherals(slow, fast);
         }
+        let video = if fast { self.video_clock() } else { None };
         if self.reset != Reset::None {
             let reset = core::mem::take(&mut self.reset);
             if reset == Reset::System {
@@ -304,6 +318,7 @@ impl Spg290 {
             }
             return Edges {
                 reset,
+                video: if reset == Reset::Cpu { video } else { None },
                 ..Edges::default()
             };
         }
@@ -324,6 +339,7 @@ impl Spg290 {
             cpu,
             ahb,
             reset: Reset::None,
+            video,
         }
     }
 
@@ -364,6 +380,7 @@ impl Spg290 {
         }
         let offset = address & 0xffff;
         Some(match (address & !0xffff, offset) {
+            (page @ (PPU | TV | MIU | BUFCTL), _) => return self.video.read(page, offset),
             (IRQ, 0) => {
                 let [lo, mid, hi, top, ..] = self.pending().to_le_bytes();
                 u32::from_le_bytes([lo, mid, hi, top])
@@ -381,7 +398,7 @@ impl Spg290 {
             (GPIO, 0x64) => self.pins.tft_input,
             (GPIO, 0x68) => self.pins.input,
             (GPIO, 0x84) => self.pins.edges,
-            (CLOCK, 0..=16 | 0x6c..=0x84 | 0xb4..=0xbc | 0xe4 | 0xe8) => {
+            (CLOCK, 0..=16 | 0x20 | 0x30 | 0x6c..=0x84 | 0xb4..=0xbc | 0xe4 | 0xe8) => {
                 self.clocks[offset as usize / 4]
             }
             _ => return None,
@@ -397,6 +414,12 @@ impl Spg290 {
         let driven = data & mask;
         let value = (old & !mask) | driven;
         match (address & !0xffff, offset) {
+            (PPU, _) if self.clocks[0x20 / 4] & 2 == 0 => return false,
+            (TV, _) if self.clocks[0x30 / 4] & 2 == 0 => return false,
+            (BUFCTL, 0x2c | 0x30 | 0x34) if mask == 0 => return true,
+            (page @ (PPU | TV | MIU | BUFCTL), _) => {
+                return self.video.write(page, offset, value, driven);
+            }
             (IRQ, 8) => self.interrupts.group = value & 255,
             (IRQ, 16..=28) => {
                 self.interrupts.ranks[(offset as usize - 16) / 4] = value & 0x00ff_ffff;
@@ -440,6 +463,12 @@ impl Spg290 {
             8 | 0xb4 => value & 1,
             12 => value & 3,
             16 | 0xbc => value & 7,
+            0x20 | 0x30 => {
+                if value & 2 == 0 {
+                    self.video.reset(offset);
+                }
+                value & 3
+            }
             0x6c..=0x84 => {
                 if value & 2 == 0 {
                     if offset == 0x84 {

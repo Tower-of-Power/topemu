@@ -12,7 +12,8 @@
 //! A 27 MHz reference supplies the video PLL. A separate slow reference
 //! feeds the watchdog and optionally the timers. The board connects
 //! [`Score7`] to [`Spg290`], borrowed memory sockets and one competing
-//! DMA request. Outputs are bus transactions, CPU boundaries and reset.
+//! DMA request. Outputs include TV samples, bus transactions and CPU
+//! boundaries. See [`top_spg290::video`] for the encoder registers.
 //! [`HyperScan::advance`] stops at each edge or earlier cut (\[2], \[4]). Capture
 //! the board and RAM at the same tick, and keep the same read-only sockets.
 //!
@@ -23,6 +24,8 @@
 //!
 //! ```text
 //! 00000000..00FFFFFF RW two x16 SDRAM devices, four byte enables
+//! 08010000/08030000  RW PPU and TV timing
+//! 08070000/08090000  RW MIU and buffer control
 //! 080A0000           RW peripheral interrupt controller
 //! 08160000..08165FFF RW timers 0..5      08170000 RW watchdog
 //! 08200000           RW GPIO             08210000 RW clock control
@@ -40,12 +43,15 @@
 //! 2. A grant holds ownership through all extra wait edges. Complete
 //!    one word on the following eligible AHB edge, merging only selected
 //!    lanes. Reject holes, undersized sockets and ROM writes before any
-//!    effect. A queued DMA beat wins a fresh tie. This ordering is a
-//!    testable model assumption \[4], not a measured MIU priority.
+//!    effect. TV wins a fresh tie (\[2] p. 58), then queued DMA, then
+//!    CPU. The latter ordering is a model assumption \[4].
 //! 3. Admit pin changes before a tick. Advance clocks and device levels,
-//!    sample IRQ at an instruction boundary and complete granted transfers.
+//!    complete granted transfers and sample IRQ at an instruction boundary.
 //!    A CPU reset cancels CPU ownership. System reset also clears pending
 //!    DMA, leaving external SDRAM intact (provisional \[4]).
+//! 4. Each TV beat supplies two little-endian lanes from SDRAM. A store
+//!    or read retiring on the sampling edge misses that latch. A late
+//!    read still retires on the bus. The TV clock runs through waits.
 //!
 //! # Known unknowns
 //!
@@ -53,24 +59,26 @@
 //! CPU latency, Q2 fitted mirrors, SDRAM refresh, arbitration and local
 //! memory, Q3 clock straps and same-edge ordering, Q4 chip selects and
 //! aliases. Do not wrap small sockets or infer an internal boot path.
-//! The DMA port accepts individual physical beats, with no servo or
-//! display engine yet. No real firmware boot has been established.
+//! Q6 covers TV fetch deadlines, pointer sampling and contention with
+//! the picture producer. The DMA port accepts individual physical beats.
+//! No real firmware boot has been established.
 //!
 //! # References
 //!
 //! 1. [Main board drawings](https://github.com/ppcasm/score-sdk/tree/c382097edc0888a44f22c3116db9c153142a31cd/documentation/hyperscan/schematics),
 //!    25 July 2006, sheets 2–3, 5–7, surveyed in \[5].
-//! 2. Sunplus, *SPG290 Register Guide* v1.0, pp. 35–37, 49–50, 53–55.
+//! 2. Sunplus, *SPG290 Register Guide* v1.0, pp. 35–37, 49–50, 53–55, 58.
 //! 3. Sunplus, *SPG290 Programming Guide* v0.5, pp. 20–22.
 //!    [Manuals](https://github.com/ppcasm/score-sdk/tree/c382097edc0888a44f22c3116db9c153142a31cd/documentation/score7).
 //! 4. `docs/research/hyperscan/plan.md:85–126,135–146`.
-//! 5. `docs/research/hyperscan/README.md:36–58,91–149,155–165,195–203`.
+//! 5. `docs/research/hyperscan/README.md:36–58,91–149,155–165,195–203,218–244,460`.
 
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
 use top_score7::{Boundary, Bus, Kind, Reply, Request, Score7};
+use top_spg290::video::VideoEvent;
 use top_spg290::{Edges, Reset, Spg290};
 
 #[cfg(test)]
@@ -132,6 +140,7 @@ impl Memory<'_> {
 pub enum Master {
     Cpu,
     Dma,
+    Tv,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -146,6 +155,7 @@ pub struct Event {
     pub beat: Option<Beat>,
     pub boundary: Option<Boundary>,
     pub reset: Reset,
+    pub video: Option<VideoEvent>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -184,6 +194,13 @@ impl Arbiter {
             master, request, ..
         } = self.held.take()?;
         let reply = memory.respond(soc, request);
+        if master == Master::Tv {
+            let word = match reply {
+                Reply::Ready(value) => Some(value),
+                Reply::Error | Reply::Wait => None,
+            };
+            soc.tv_reply(request.address, word);
+        }
         Some(Beat {
             master,
             request,
@@ -261,6 +278,7 @@ impl HyperScan {
     fn service(&mut self, memory: &mut Memory<'_>, edges: Edges) -> Event {
         let mut event = Event {
             reset: edges.reset,
+            video: edges.video,
             ..Event::default()
         };
         if edges.reset != Reset::None {
@@ -278,7 +296,17 @@ impl HyperScan {
         }
         if edges.ahb {
             if self.arbiter.held.is_none() {
-                if let Some(request) = self.arbiter.queued.take() {
+                if let Some(address) = self.soc.tv_request() {
+                    self.arbiter.grant(
+                        Master::Tv,
+                        Request {
+                            address,
+                            kind: Kind::Load,
+                            mask: u32::MAX,
+                            data: 0,
+                        },
+                    );
+                } else if let Some(request) = self.arbiter.queued.take() {
                     self.arbiter.grant(Master::Dma, request);
                 }
             } else {
