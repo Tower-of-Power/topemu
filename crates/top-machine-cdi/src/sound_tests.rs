@@ -5,7 +5,11 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
-use top_audio::CdResampler;
+use top_audio::{
+    CdResampler, RATE,
+    cdi::{CdiOutput, Deemphasis, FilterMemory, OUTPUT_PERIOD},
+};
+use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
 use top_cdi::audio::ATTENUATION_MUTE;
 use top_cdic::{
     AUDCTL_FINISHED, AUDCTL_PLAYING, AudioSector, CDDA_FRAMES, FLAG, MAX_FRAMES, Sector, command,
@@ -21,7 +25,7 @@ use crate::{
     board::Attenuator,
     drive_tests::{FIRST, PROGRAM, SECTOR, changed, disc, player, reads, set},
     machine_tests::{Player, hash, load_file, run_to, save_file},
-    sound::{Deemphasis, FilterMemory, Sound},
+    sound::Sound,
     tests::{
         Asm, CDIC, CLOCK, HZ50, HZ60, LINE, SLAVE, Seen, read, script, settled, write, write_byte,
     },
@@ -676,8 +680,13 @@ fn a_sound_state_belongs_to_its_cut() {
     let good = board.scalars();
     assert_eq!(Board::validate_cut(HZ50, &good, Time::cdi(LINE)), Ok(()));
     let changes: Vec<fn(&mut crate::sound::SoundState)> = vec![
-        |state| state.source += 1,
-        |state| state.next -= 1,
+        |state| state.output = CdiOutput::POWER_ON,
+        |state| {
+            state
+                .output
+                .advance(LINE + OUTPUT_PERIOD, || [0; 2], |_, _| {})
+        },
+        |state| state.output.advance(LINE + SOURCE, || [0; 2], |_, _| {}),
         |state| state.played = 1,
         |state| state.frames = 5_000,
         |state| state.disc = true,
@@ -687,5 +696,277 @@ fn a_sound_state_belongs_to_its_cut() {
         let mut scalars = good;
         change(&mut scalars.audio);
         assert!(Board::validate_cut(HZ50, &scalars, Time::cdi(LINE)).is_err());
+    }
+}
+
+#[test]
+fn adpcm_37800_and_18900_output_through_top_audio_is_cut_invariant() {
+    let atten = Attenuator::new(6, ATTENUATION_MUTE, 1, ATTENUATION_MUTE);
+    for (code, expected_low_rate) in [(0x11_u8, false), (0x01, false), (0x05, true)] {
+        let coding = Coding::from_byte(code).unwrap();
+        assert_eq!(coding.low_rate, expected_low_rate);
+        let sides = if coding.stereo { 2 } else { 1 };
+        let frames = 18 * 28 * coding.width.units() / sides;
+        let periods = u64::from(sector_periods(code));
+        let sector_ticks = periods * SECTOR;
+        let pairs: Vec<[i16; 2]> = (0..frames)
+            .map(|i| {
+                if i < 64 {
+                    let ramp = i16::try_from(i * 100).unwrap_or(0);
+                    [ramp, -ramp]
+                } else {
+                    [LEVEL, -LEVEL]
+                }
+            })
+            .collect();
+
+        // Whole run across two ADPCM sectors plus one trailing silent sector.
+        let end = 2 * sector_ticks + SECTOR;
+        let mut whole = Sound::new();
+        whole.state.attenuator = atten;
+        for turn in 0..2 {
+            let start = turn * sector_ticks;
+            whole.advance(start);
+            whole.start_adpcm(direct(coding), &pairs);
+        }
+        whole.advance(end);
+        let total_frames = usize::try_from((2 * periods + 1) * 640).unwrap();
+        assert_eq!(whole.made.len(), total_frames, "{code:#04x}");
+        assert_eq!(
+            whole.state.output.next_index(),
+            (2 * periods + 1) * 640,
+            "{code:#04x}"
+        );
+        assert!(whole.state.is_valid(end), "{code:#04x}");
+
+        let settled = atten.apply_clamped([i32::from(LEVEL), -i32::from(LEVEL)]);
+        let mid = usize::try_from(sector_ticks / OUTPUT_PERIOD).unwrap();
+        assert!(
+            whole.made[mid - 200..mid - 20]
+                .iter()
+                .all(|&pair| pair == settled),
+            "{code:#04x}: expected settled {settled:?}"
+        );
+        assert!(
+            whole.made[total_frames - 100..]
+                .iter()
+                .all(|&pair| pair == [0; 2]),
+            "{code:#04x}: tail did not drain to silence"
+        );
+        assert!(whole.state.output.quiescent(), "{code:#04x}");
+
+        // Arbitrary partitioned cuts including grid boundaries and prime steps.
+        let mut split = Sound::new();
+        split.state.attenuator = atten;
+        let mut at = 0_u64;
+        let mut step = 7_919_u64;
+        for turn in 0..2 {
+            let start = turn * sector_ticks;
+            while at < start {
+                at = start.min(at + step);
+                step = step * 13 % 100_000_007 + 1;
+                split.advance(at);
+                assert!(split.state.is_valid(at));
+            }
+            split.start_adpcm(direct(coding), &pairs);
+        }
+        let coincidence = 160 * OUTPUT_PERIOD;
+        for boundary in [
+            sector_ticks + 1,
+            sector_ticks + OUTPUT_PERIOD - 1,
+            sector_ticks + OUTPUT_PERIOD,
+            sector_ticks + SOURCE,
+            sector_ticks + coincidence,
+            end,
+        ] {
+            while at < boundary {
+                at = boundary.min(at + step);
+                step = step * 17 % 250_000_013 + 1;
+                split.advance(at);
+                assert!(split.state.is_valid(at));
+            }
+        }
+        assert!(split.made == whole.made, "{code:#04x}: cuts changed PCM");
+        assert_eq!(split.state, whole.state, "{code:#04x}: cuts changed state");
+    }
+}
+
+#[test]
+fn mixed_streams_mute_silence_reset_and_pcm_batch_through_top_audio() {
+    struct PcmCapture {
+        batches: usize,
+        next: u64,
+        frames: Vec<[i16; 2]>,
+    }
+
+    impl FrameSink for PcmCapture {
+        fn wants_pixels(&self) -> bool {
+            false
+        }
+
+        fn span(&mut self, _: Span, _: &[PixelCode]) {}
+
+        fn pcm(&mut self, batch: PcmBatch<'_>) {
+            assert_eq!(batch.rate, RATE);
+            assert_eq!(batch.first, self.next);
+            self.next += batch.frames.len() as u64;
+            self.frames.extend_from_slice(batch.frames);
+            self.batches += 1;
+        }
+    }
+
+    let media = changed(&disc(0, 1, 8), |sector| {
+        for chunk in sector.raw.chunks_exact_mut(4) {
+            chunk[..2].copy_from_slice(&12_000_i16.to_le_bytes());
+            chunk[2..].copy_from_slice(&(-8_000_i16).to_le_bytes());
+        }
+    });
+    let mut board = settled(HZ50);
+    board.load_discs(set(&[&media]));
+
+    let mut capture = PcmCapture {
+        batches: 0,
+        next: board.sound.state.output.next_index(),
+        frames: Vec::new(),
+    };
+    let mut sink = Output {
+        frame: &mut capture,
+        fault: |_, _| panic!("unexpected fault"),
+    };
+
+    // Start CD-DA playback at PROGRAM + 1 with unity stereo.
+    let [m, s, f] = crate::drive::msf(PROGRAM + 1);
+    let start_cdda = [
+        write(CDIC + 0x3c06, 0x0100),
+        write(CDIC + 0x3c02, u32::from(u16::from_be_bytes([m, s]))),
+        write(CDIC + 0x3c04, u32::from(u16::from_be_bytes([f, 0]))),
+        write(CDIC + 0x3c00, command::PLAY_CDDA.into()),
+        write(CDIC + 0x3ffe, 0xc000),
+    ];
+    let after_cdda = (FIRST + 2) * SECTOR;
+    script(&mut board, LINE, after_cdda, &start_cdda, &mut sink);
+    assert!(capture.batches > 0);
+    assert_eq!(capture.next, board.sound.state.output.next_index());
+    assert_eq!(capture.frames.last(), Some(&[12_000, -8_000]));
+
+    // Global mute via SLAVE 0x82 silences output to exact [0, 0].
+    let mute_at = after_cdda + SECTOR;
+    script(
+        &mut board,
+        after_cdda,
+        mute_at,
+        &[write_byte(SLAVE + 5, 0x82)],
+        &mut sink,
+    );
+    assert!(
+        capture.frames[capture.frames.len() - 100..]
+            .iter()
+            .all(|&pair| pair == [0, 0])
+    );
+
+    // Unmute via SLAVE 0x83 restores the CD-DA signal.
+    let unmute_at = mute_at + SECTOR;
+    script(
+        &mut board,
+        mute_at,
+        unmute_at,
+        &[write_byte(SLAVE + 5, 0x83)],
+        &mut sink,
+    );
+    assert_eq!(capture.frames.last(), Some(&[12_000, -8_000]));
+
+    // Per-path mute (all four bytes with bit 7 set) also silences output.
+    let path_mute_at = unmute_at + SECTOR;
+    let mute_paths = [
+        write_byte(SLAVE + 5, 0xc0),
+        write_byte(SLAVE + 5, ATTENUATION_MUTE.into()),
+        write_byte(SLAVE + 5, ATTENUATION_MUTE.into()),
+        write_byte(SLAVE + 5, ATTENUATION_MUTE.into()),
+        write_byte(SLAVE + 5, ATTENUATION_MUTE.into()),
+    ];
+    script(&mut board, unmute_at, path_mute_at, &mute_paths, &mut sink);
+    assert!(
+        capture.frames[capture.frames.len() - 100..]
+            .iter()
+            .all(|&pair| pair == [0, 0])
+    );
+
+    // Board reset keeps monotonic 48 kHz frame indices and drains cleanly.
+    board.reset(path_mute_at);
+    let after_reset = path_mute_at + SECTOR;
+    script(&mut board, path_mute_at, after_reset, &[], &mut sink);
+    assert_eq!(capture.next, board.sound.state.output.next_index());
+    assert_eq!(capture.next, after_reset.div_ceil(OUTPUT_PERIOD));
+    assert!(board.sound.state.output.quiescent());
+    assert_eq!(board.attenuator(), Attenuator::RESET);
+}
+
+#[test]
+fn adpcm_low_rate_and_cdda_savestate_round_trip_through_top_audio() {
+    // Play a level C 18.9 kHz stereo ADPCM map with non-unity SLAVE routing
+    // [LL=6 dB, LR=mute, RR=20 dB, RL=0 dB], then take over with CD-DA while
+    // saving and restoring mid-sector through both positional slot and file.
+    let media = changed(&disc(0, 1, 3), |sector| {
+        for chunk in sector.raw.chunks_exact_mut(4) {
+            chunk[..2].copy_from_slice(&10_000_i16.to_le_bytes());
+            chunk[2..].copy_from_slice(&(-2_000_i16).to_le_bytes());
+        }
+    });
+    let [m, s, f] = crate::drive::msf(PROGRAM + 1);
+    let rom = Asm::default()
+        .move_byte(0xc0, SLAVE + 5)
+        .move_byte(6, SLAVE + 5)
+        .move_byte(ATTENUATION_MUTE, SLAVE + 5)
+        .move_byte(20, SLAVE + 5)
+        .move_byte(0, SLAVE + 5)
+        .move_word(0x05, CDIC + 0x280a) // level C stereo (18.9 kHz)
+        .move_word(0x7979, CDIC + 0x281c) // non-zero left/right 4-bit nibbles at sample 0
+        .move_word(0x7979, CDIC + 0x2820) // non-zero left/right 4-bit nibbles at sample 1
+        .move_word(0x2800, CDIC + 0x3ffa) // start audio map
+        .move_word(0x0100, CDIC + 0x3c06)
+        .move_long(u32::from_be_bytes([m, s, f, 0]), CDIC + 0x3c02)
+        .move_word(command::PLAY_CDDA.into(), CDIC + 0x3c00)
+        .move_word(0xc000, CDIC + 0x3ffe)
+        .words(&[0x4e72, 0x2700])
+        .rom();
+
+    let boot = |id| player(id, rom.clone(), set(&[&media]));
+    let mut source = boot(1);
+    // Cut off both the 44.1 kHz and 48 kHz grids while the 18.9 kHz ADPCM map
+    // is actively playing and before CD-DA arrives at FIRST * SECTOR.
+    let cut = 2 * SECTOR + 137 * SOURCE + 3_333_333;
+    let mut heard = Seen::default();
+    listen(&mut source, cut, &mut heard);
+    assert_eq!(source.cdi_audio_position(), cut.div_ceil(OUTPUT_PERIOD));
+    assert!(!source.machine().board().sound.state.disc);
+    assert!(heard.sound.iter().any(|&pair| pair != [0, 0]));
+
+    let mut slot = source.slot();
+    source.save(&mut slot).unwrap();
+    let mut from_slot = boot(2);
+    from_slot.load(&mut slot).unwrap();
+    let mut from_file = boot(3);
+    assert!(load_file(&mut from_file, &save_file(&source)));
+
+    let end = (FIRST + 3) * SECTOR;
+    let split = heard.sound.len();
+    listen(&mut source, end, &mut heard);
+    let settled_start = usize::try_from(FIRST * 640).unwrap() + 80;
+    let settled_end = usize::try_from((FIRST + 3) * 640).unwrap();
+    assert!(
+        heard.sound[settled_start..settled_end]
+            .iter()
+            .all(|&pair| pair == [3_012, -200])
+    );
+
+    let expected = hash(&mut source);
+    for (name, machine) in [("slot", &mut from_slot), ("file", &mut from_file)] {
+        let mut tail = Seen::default();
+        listen(machine, end, &mut tail);
+        assert!(
+            tail.sound[split..] == heard.sound[split..],
+            "{name} restore diverged on 48 kHz output"
+        );
+        assert_eq!(hash(machine), expected, "{name} restore diverged on state");
     }
 }

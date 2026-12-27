@@ -138,19 +138,20 @@
 //!     in the drive.
 //! 17. **Sound.** A sector that starts to play is decoded at once, and a new
 //!     one replaces what is left of it. Its samples then pass the 50/15 µs
-//!     de-emphasis if it asks for it, the converter of `top-xa-adpcm` to
-//!     44.1 kHz if it is ADPCM, the Green Book attenuator and stereo mixer
-//!     (`top-cdi::audio`), and the converter of `top-audio` to the 48 kHz grid
-//!     of the host. Frame n belongs to tick n of that grid. Each of the four
-//!     routing paths (`LL`, `LR`, `RR`, `RL`) accepts `0..=127` dB in 1 dB
-//!     steps with bit 7 muting the path (`official` \[5] IV.6.3); ADPCM and
-//!     CD-DA mix in wide signed integers before the matrix and saturate once
-//!     to signed 16-bit (`choice`, U-4647). CD audio takes the same way; its
-//!     emphasis is bit 0 of the control field in its Q channel. Global mute
+//!     de-emphasis (`top_audio::cdi::Deemphasis`) if it asks for it, the
+//!     converter of `top-xa-adpcm` to 44.1 kHz if it is ADPCM, the Green Book
+//!     attenuator and stereo mixer (`top-cdi::audio`), and the canonical 48 kHz
+//!     output stage (`top_audio::cdi::CdiOutput`, backed by
+//!     `top_audio::CdResampler`). Frame n belongs to tick n of that grid. Each
+//!     of the four routing paths (`LL`, `LR`, `RR`, `RL`) accepts `0..=127` dB
+//!     in 1 dB steps with bit 7 muting the path (`official` \[5] IV.6.3); ADPCM
+//!     and CD-DA mix in wide signed integers before the matrix and saturate
+//!     once to signed 16-bit (`choice`, U-4647). CD audio takes the same way;
+//!     its emphasis is bit 0 of the control field in its Q channel. Global mute
 //!     leaves the four path values alone. When a program stops an audio map,
 //!     the sector that plays is heard to its end, as in the reference. The
 //!     filters are ideal ones and their place is a `choice` (U-4644, U-4647,
-//!     U-4679).
+//!     U-4648, U-4679).
 //! 18. **Change of disc.** The user can open the tray at any cut and put
 //!     another disc of the set in it. Nothing announces it: the SLAVE tells the
 //!     kind of disc when it is asked, and an open tray counts as no disc. A
@@ -237,6 +238,7 @@
 //! - U-4645 — decoder handover between sound maps and direct disc audio.
 //! - U-4646 — CD-DA and Q timing, missing or damaged Q.
 //! - U-4647 — attenuator step quantization, SLAVE mute nibble and mixing saturation.
+//! - U-4648 — Mono-I DAC, oversampling filter, analogue low-pass and DC blocking.
 //! - U-4675 — processor clocks of a DRAM and of a ROM access.
 //! - U-4676 — what the reset line reaches, and for how long.
 //! - U-4677 — the years that system software accepts from the clock.
@@ -306,9 +308,9 @@ pub use state::{BoardScalars, Scalars};
 /// What [`Launch`] takes its discs as.
 pub use top_disc::DiscSet;
 
-/// Epoch 12 routes ADPCM and CD-DA through the Green Book 0–127 dB attenuator
-/// and mixer (note 17).
-pub const BEHAVIOUR_EPOCH: u16 = 12;
+/// Epoch 13 routes CD-i de-emphasis and 44.1 kHz to 48 kHz output through
+/// `top_audio::cdi::CdiOutput` (`CIAU` v3, note 17).
+pub const BEHAVIOUR_EPOCH: u16 = 13;
 
 /// Machine tag of the family (ADR-0054 §3).
 pub const MACHINE_TAG: [u8; 4] = *b"CDI1";

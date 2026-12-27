@@ -4,7 +4,8 @@
 //! ## Used in
 //!
 //! Philips CD-i players (Mono-I and later boards), between the CDIC / audio
-//! decoding path and the output converter. Wired by `top-machine-cdi`.
+//! decoding path and the canonical 48 kHz output stage (`top_audio::cdi`).
+//! Wired by `top-machine-cdi`.
 //!
 //! ## Overview
 //!
@@ -84,6 +85,8 @@
 //! - [U-4647]: Mono-I hardware step quantization, 45+ dB floor vs full
 //!   0–127 dB range, rounding rule, SLAVE `0xC0..=0xCF` low-nibble mute bits,
 //!   and ADPCM/CD-DA mixing saturation point.
+//! - [U-4648]: Mono-I DAC, oversampling digital filter, analogue low-pass,
+//!   DC blocking and de-emphasis placement downstream of the attenuator.
 //! - [U-4679]: order of attenuator, de-emphasis and converter after the CDIC,
 //!   and power-on routing.
 //!
@@ -98,6 +101,7 @@
 //!   taken.
 //!
 //! [U-4647]: ../../../docs/unknowns/U-4647-cdi-attenuator-and-mixer.md
+//! [U-4648]: ../../../docs/unknowns/U-4648-cdi-dac-and-output-filter.md
 //! [U-4679]: ../../../docs/unknowns/U-4679-cdi-audio-path-after-the-cdic.md
 
 use top_state::pod_struct;

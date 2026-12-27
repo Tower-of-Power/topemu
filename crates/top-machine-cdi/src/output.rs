@@ -2,10 +2,10 @@
 //! The picture as fields and the sound in batches (notes 12 and 17 of the
 //! crate header).
 
-use top_audio::RATE;
+use top_audio::cdi::pcm_batch;
 use top_bus::av::{
-    Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PcmBatch, PixelCode,
-    SourceId, Span, VideoStandard,
+    Aperture, Field, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode, SourceId,
+    Span, VideoStandard,
 };
 use top_mcd212::{beam::Line, render::LINE_PIXELS};
 use top_time::{CdiStandard, Time};
@@ -68,11 +68,7 @@ impl<S: FrameSink, F: FnMut(u64, Report)> Sink for Output<'_, S, F> {
     }
 
     fn sound(&mut self, first: u64, frames: &[[i16; 2]]) {
-        self.frame.pcm(PcmBatch {
-            first,
-            rate: RATE,
-            frames,
-        });
+        self.frame.pcm(pcm_batch(first, frames));
     }
 }
 
