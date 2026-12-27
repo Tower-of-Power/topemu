@@ -228,8 +228,8 @@ No persistent save medium is proposed.
 These are logical high levels, in ascending bit order. R1.3 means bit 3 of
 R port 1. On a scan, combine the closed contacts on **all** asserted
 selects by OR. With all selects inactive the matrix returns zero. Preserve
-fixed inputs and MCU
-readback separately. Pin evidence is **single-source** [A0–A5,A9,A10].
+fixed inputs and MCU readback separately. Pin evidence is **single-source**
+[A0–A5,A9,A10].
 User actions are **official** where specified by the guides.
 
 | Board | Input path | Operation |
@@ -440,20 +440,23 @@ and outside the [ColecoVision family](../../adr/0045-colecovision-family.md).
    resource paths and the mask-as-content rule. Family files, localizations
    and lock stem must agree (`crates/top-families/src/lib.rs:2-16`,
    `crates/top-families/build/files.rs:24-47`). Use the
-   [ADR-0064](../../adr/0064-family-declaration.md) declarations and
+   [ADR-0064 §2.4](../../adr/0064-family-declaration.md) naming rule when
+   registering the family. This initial research directory uses the project
+   title. Move it to the agreed slug and update links in the registration
+   work. Use the family declarations and
    `FamilyRuntime` scan, whole-set and prepare paths. The current member
    selection helper recognizes merged Arcade children only
    (`crates/top-runtime/src/family.rs:64-108`). One program per entry
    avoids changing that rule. A merged-archive picker would need shared
    work. A hardware facts extension would follow
    [ADR-0077](../../adr/0077-content-facts.md).
-2. **Time.** Propose one appended family domain at 1,200,000 ticks/s
-   (`crates/top-time/src/lib.rs:59-119,605-623`,
-   `crates/top-state/src/snapshot.rs:523-534`). Extend time codecs and
-   witnesses together. At the reference rates the Hitachi oscillator
-   advances every 3 ticks, Mitsubishi every 2, both machine cycles every
-   12, audio every 25. Choose 20,000 ticks per frame step (60 Hz, 800
-   stereo samples). This is an observation interval under
+2. **Time.** Reuse `DomainId::Pcfx` at 26,460,000,000 ticks/s following
+   [ADR-0046](../../adr/0046-virtual-boy-family.md) and
+   `crates/top-time/src/pcfx.rs:9-20,58-80`. Define the clock periods in
+   this machine. The Hitachi oscillator takes 66,150 ticks, Mitsubishi
+   44,100, either machine cycle 264,600 and a PCM sample 551,250. Choose
+   441,000,000 ticks per frame step (60 Hz, 800 stereo samples). No new
+   domain or time codec is needed. This is an observation interval under
    [ADR-0063 §12](../../adr/0063-video-frame-contract-views-interlace-rasters.md),
    independent of firmware scanning. The frame edge can bisect a machine
    cycle. Carry the remaining phase. For a corrected rate retain exact
@@ -469,15 +472,17 @@ and outside the [ColecoVision family](../../adr/0045-colecovision-family.md).
    rows (`crates/top-bus/src/av.rs:210-265,655-666,704-739`). Odyssey
    still has line timing (`crates/top-machine-odyssey/src/output.rs:2-45`).
    A VFD has no horizontal position clock. Propose a canonical light matrix
-   at each cut. Use one `Light` source with 0–20,000 asserted ticks per
-   intersection, including zeroes, in plane/grid/anode order. The source
-   tag would be appended in `top_bus::av` (`av.rs:28-37,84-110,470-570`).
-   Ratify a logical field encoding with one row per grid, one code per
-   anode and a fixed serialization order. If using existing spans, define
-   their origins as field start plus the row's first sample ordinal and
-   period one solely for serialization. Expose actual change times through
-   the pin trace. Require explicit agreement on this synthetic timing,
-   source, metadata and digest before feeding it to raster consumers.
+   at each cut. Accumulate exact asserted ticks per intersection. For
+   the 24-bit `Light` payload, divide each total by 22,050 once at the cut,
+   rounding down. One unit is 1/1,200,000 s. Codes range from dark (0)
+   through 20,000. Nominal oscillator edges align exactly. Sub-unit
+   contributions from asynchronous switches still count in the total.
+   Append a source tag in `top_bus::av` (`av.rs:28-37,84-110,470-570`).
+   Use [ADR-0063 §§3,6](../../adr/0063-video-frame-contract-views-interlace-rasters.md)
+   snapshot rows in plane/grid order, one span per grid and one code per
+   anode. Every row shares the window end as origin, with relative start
+   zero and index step one. The pin trace supplies actual change times.
+   Ratify this mapping, source metadata and digest coverage in the ADR.
    A dedicated non-raster payload instead needs its own versioned digest,
    stop/rollback rules and movie comparison tests. Never reinterpret an
    existing digest. No change to old source tags or other families' output.
@@ -510,7 +515,9 @@ and outside the [ColecoVision family](../../adr/0045-colecovision-family.md).
    and panel samples under [ADR-0065](../../adr/0065-controls-pointers-and-vibration.md)
    (`crates/top-host-api/src/controls.rs:2-42`). Record later switch changes
    as events. Family-only pin and electrode inspection goes in
-   `crates/top-host-api/src/debug/family/colecomini.rs`.
+   `crates/top-host-api/src/debug/family/colecomini.rs`. Register the new
+   family module and extension row once, in sorted order
+   (`crates/top-host-api/src/debug/family.rs:2-20`).
 
 ## 8. Open questions
 

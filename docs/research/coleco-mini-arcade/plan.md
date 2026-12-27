@@ -17,7 +17,7 @@
 | D2 | Use the two proposed [reference rows](README.md#9-proposed-reference-rows) pending approval. | The pinned reference supplies board routing missing from the user guides. Related CMOS or SP documentation has a narrower scope. Treat agreement with that reference as `single-source`. |
 | D3 | One home family, one profile per physical board and mask. | A driver resolves a fixed harness and MCU. A hash can identify hardware. A title never selects a shortcut, scripted input or sound replacement. |
 | D4 | Count light at the pins and rasterize in the session. | Both MCU families can drive the same shared display model. Host resolution, artwork and colour correction stay out of the canonical comparison. |
-| D5 | One 1.2 MHz time domain, one 60 Hz frame step and 48 kHz audio as proposed in §7. | All current reference divisors are integral. The 12-tick cycle can cross a 20,000-tick cut. The frame step does not pace the firmware scan. |
+| D5 | Reuse the 26.46 GHz `Pcfx` grid, with 1.2 MHz light units, 60 Hz frame steps and 48 kHz audio as proposed in §7. | All current reference divisors are integral. A 264,600-tick cycle can cross a 441,000,000-tick cut. The frame step does not pace the firmware scan. |
 | D6 | External, identified program data and optional local geometry. | The machine remains testable without commercial data. Missing art has an explicit diagnostic view. Playability requires a usable layout. |
 | D7 | Publish Exact only under [ADR-0076](../../adr/0076-execution-profiles-and-downgrade.md). | Implement and test the timed circuit model first. No additional execution profile is justified by a measurement yet. |
 
@@ -35,8 +35,8 @@ Resolve these before relying on a new shared contract.
 
 | Gap | Resolution and owner | Acceptance |
 |---|---|---|
-| G1. New family and timing | T02 family ADR and T03 time domain. Agree on stable names, physical identity, per-board epochs, sample ties, input on power-up and active resource paths. | Existing domain bytes still decode. Wrong family, board, oscillator or fill is rejected before mutation. |
-| G2. Segment display | T02 presentation ADR and T07 output. Agree on logical light rows, cut ownership and the meaning of serialization offsets under ADR-0005 and ADR-0063. | A synthetic timing trace and its logical picture are independently checkable. Existing raster, stereo and auxiliary digests stay byte-identical. |
+| G1. New family and timing | T02 family ADR and T03 grid reuse. Agree on stable names, physical identity, per-board epochs, sample ties, input on power-up and active resource paths. | Existing domain bytes still decode. Wrong family, board, oscillator or fill is rejected before mutation. |
+| G2. Segment display | T02 presentation ADR and T07 output. Agree on the light unit, cut ownership and snapshot rows under ADR-0005 and ADR-0063 §§3, 6, 12. | A synthetic timing trace and its logical picture are independently checkable. Existing raster, stereo and auxiliary digests stay byte-identical. |
 | G3. Program as content | T02 and T09. Ratify one fixed program image under ADR-0066. No firmware search for a title selected by its mask. | Archive ordering, filename and art are immaterial. Two distinct program payloads cannot silently trade places. |
 | G4. Optics | T12 and T17. Reuse software frames and ADR-0074 film. Obtain a presenter decision before adding any outer bezel, backdrop pass or shared vector interface. | No effects on another family, machine identity, canonical light, audio or native captures from toggling a final sheet. |
 
@@ -48,18 +48,18 @@ Resolve these before relying on a new shared contract.
 |---|---|---|
 | T01 Evidence and ledger | — | Recheck the reference pin, request baseline approval and update the similarity manifest with the approved rows. Reserve a free ledger range after inspecting concurrent plans. File each distinct Q1–Q9 question with impact, choice, evidence and a resolving test. Leave the generated index alone. |
 | T02 Family and segment ADRs | T01 | Take free ADR numbers and obtain independent review and acceptance for G1–G3. Freeze clock ratios, tags, storage order, digest inputs, still-picture handling, presentation boundary and a worked two-grid example. Record the chosen alternative if the light-field proposal changes. |
-| T03 Time and codec | T02 | Add the agreed domain, conversions, state and wire decoding and golden witnesses. Test alignment on each oscillator, a cycle split by a frame boundary, limits and load with a wrong domain. |
+| T03 Clock definitions | T02 | Define the board periods on the existing grid. Verify the divisors against Q1 and test oscillator alignment, a cycle split by a frame boundary, limits and load with a wrong domain. Keep existing time codecs. |
 | T04 Hitachi execution | T01 | Specify and implement the HMCS44A/45A execution engine in `top-hmcs40`. Cover the 64-address sequence, page delay, four return levels, arithmetic flags, aliases, pattern destinations, missing pages and the extra cycle with original programs. |
 | T05 Hitachi pins and timer | T04 | Add PMOS release and readback, both pin counts, interrupt inhibition and priority, prescale, counter mode and reset. Test a held line versus a new edge, INT1 as clock, coincident overflow and pattern writes to R2/R3. |
 | T06 Mitsubishi execution and pins | T01 | Specify M58846 in `top-melps4`. Verify 9-bit fetch, page wrap, pointers, calls, skip length, IRQ deferral, D/K/S/F/G and reset using synthetic words. Exercise both timers across reload, including the 127-cycle boundary and T transitions. Label the Q3 assumptions. |
-| T07 Timed display | T02, T03 | Implement `top-segment-display` and the agreed output adapter. Exercise all matrix sizes, simultaneous selects, inactive intervals, an edge exactly at the cut, multiple pieces on one pair and a switch without an MCU write. Test accumulation with and without a video sink. |
+| T07 Timed display | T02, T03 | Implement `top-segment-display` and the agreed output adapter. Exercise all matrix sizes, simultaneous selects, inactive intervals, an edge exactly at the cut, multiple pieces on one pair and a switch without an MCU write. Test accumulation with and without a video sink and rounding only at the cut. |
 | T08 Software renderer and audio | T07 | Draw original rectangles and disjoint paths from integer duty in `top-session`. Test zero, partial and full exposure. Project one-bit pulses to stereo PCM, split an asserted pulse across samples, then save and restore partway through it. |
 
 **Exit.** Both MCU test suites and the synthetic display/audio examples
-run on CI without external media. For a useful hand calculation, drive
-one pair on ticks [3, 10) and [18, 27), cut at 20, and clear at 27. The
-first window counts 9 ticks, the next 7. A stop at 19 cannot change either.
-This miniature example uses a shorter window than D5.
+run on CI without external media. For a hand calculation in light units
+(22,050 ticks each), drive one pair on [3, 10) and [18, 27), cutting at
+20. The first window counts 9 units, the next 7. A stop at 19 cannot
+change either. This miniature example uses a shorter window than D5.
 
 ### M2 — first playable tabletop
 
@@ -68,7 +68,7 @@ This miniature example uses a shorter window than D5.
 | T09 Program importer | T02 | Implement §6 admission and mapping for a raw image and one-program bundle. Verify program/pattern boundaries, hashes and source-independent keys. Reject a truncated tail, a swapped word, a conflicting manifest and a multiple-mask container. Test with invented data and a test-only identity. |
 | T10 Model 2390 | T05, T07, T09 | Connect the A29 harness. Test D13 skill, D14/D15 stick order, simultaneous rows, D0 edges, D1/D2 plates, held controls at boot and switching off. A synthetic scan must update input and output on the same port write. |
 | T11 Machine and state | T03, T08, T10 | Add the machine, facade, scheduler, run/stop and identity witnesses. Version and lock each layout when introduced. Save mid-scan and resume through a cut. Compare state, light and audio against uninterrupted execution. Reject another mask and verify failure leaves the machine unchanged. |
-| T12 Minimum playable panel and session | T08, T11 | Bind a locally supplied, validated 2390 panel to software frames, plus an abstract fallback. Register the family and runtime via ADR-0064. Bind the console switch and both devices through ADR-0065. Test a labelled synthetic panel and two controllers in a headless session. |
+| T12 Minimum playable panel and session | T08, T11 | Bind a locally supplied, validated 2390 panel to software frames, plus an abstract fallback. Register the family and runtime via ADR-0064, aligning the dossier directory with the final slug. Bind the console switch and both devices through ADR-0065. Test a labelled synthetic panel and two controllers in a headless session. |
 | T13 A29 play check | T12 | On a machine with authorized media, record hashes, input ticks and results for cold power, both skills, regular, head-to-head, Eat & Run, demo, score change and restart. Demonstrate visible, distinguishable play positions and matching D0 activity. Verify rewind through one input edge. |
 
 **Exit.** An operator can start and play A29 from power-on using an
@@ -119,7 +119,7 @@ model.
    On each harness, drive one line at a time, then two at once. CI uses
    project-authored programs and artificial panels exclusively.
 3. **Account for every tick.** With D5, three frame steps span exactly
-   60,000 ticks, 5,000 nominal machine cycles and 2,400 sample frames.
+   1,323,000,000 ticks, 5,000 nominal machine cycles and 2,400 sample frames.
    Split immediately before, at and after reset, switch, timer, grid,
    sample and frame boundaries. Require exact integer equality for the
    agreed digital trace, complete fields, canonical PCM and final state
