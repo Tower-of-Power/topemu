@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Slug:** `pippin`. Unknown range: U-5000..U-5099.
 - **Input:** the [research note](README.md). Read its provenance paragraph first: most board facts are still `recalled`.
-- **Status:** Atmark memory expansion option. Epic #2815 has the list of tickets.
+- **Status:** Atmark movie recording and replay. Epic #2815 has the list of tickets.
 
 ## Status (2026-12-27)
 
@@ -23,13 +23,15 @@ commercial disc has been run.
 | `top-disc`, `top-content`, `top-app` | Read-only Apple partition map and HFS identification (S-8), system and profile key `apple.pippin`, library rows for disc images and playlists (P-1) |
 | `top-content`, `top-runtime` | M-3. Choose `pippin.rom` per console or game (`golden-master`, `1.0`, `1.2`, `1.3`). The BIOS folder holds the selected image or all four 1.0 chips, loose or in ZIP files. The runtime verifies each SHA-1 before opening saves. |
 | `top-session`, `top-runtime` | M-13. Choose `pippin.expansion` per console or game at launch (`none` by default, `2mib`, `4mib`, `8mib`, `16mib`). The module adds to the Atmark's 5 MiB of main RAM. Synthetic programs probe the banks. Verification of the ROM's own sizing routine remains part of M-5 (U-5022). |
+| `top-session`, `top-runtime` | M-12. The shared TOPM recorder starts at power-on or a saved cut. Replay checks state hashes, including after ADB input, tray changes and resets. It uses the movie's original saves and clock with the selected local ROM and ordered disc set. Synthetic tests compare the field cuts, picture and sound digests and detect changed input at the first periodic anchor. |
 
 What comes next:
 
 1. Desktop launch and options (P-2). The first run
    of a ROM (M-4) needs an image from the user.
 2. Controller changes in play wait for the `Attach` event (ADR-0065 step 9).
-   Rewind is off until a row is measured (ADR-0071 §2.2).
+   M-11's state files support movie checkpoints. Rewind stays off until
+   the measurements in play on x86-64 and ARM64 (ADR-0071 §5.5).
 
 Open research: R-DOCS, R-CLK, R-DISC, R-TESTS and R-LIB. Not started: the
 television output (B-21), the commands of the drive's

@@ -31,6 +31,7 @@ mod md_compositions;
 mod mixed;
 mod odyssey;
 mod pce;
+mod pippin;
 mod roll;
 mod verify;
 

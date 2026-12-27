@@ -73,6 +73,13 @@ impl PippinSession {
         &mut self.saves
     }
 
+    /// A sealed replay never starts a host clock base, even for a recording
+    /// whose original clock followed the host.
+    #[must_use]
+    pub const fn follows_clock(&self) -> bool {
+        self.clock.base.is_some()
+    }
+
     /// Enable clock persistence at launch and follow confirmed cuts (K3).
     /// A fixed start never calls this.
     pub fn follow_clock(&mut self, utc: u64) {

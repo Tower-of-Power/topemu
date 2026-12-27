@@ -149,6 +149,12 @@ impl PippinSession {
         &self.system
     }
 
+    /// The movie and state file share the power-on fill and media identities.
+    #[must_use]
+    pub fn launch_parameters(&self) -> &top_core::pippin::Parameters {
+        top_state::Stateful::config(self.system.machine())
+    }
+
     /// Digests of the last field, if it was complete.
     #[must_use]
     pub const fn digests(&self) -> Option<FrameDigests> {
