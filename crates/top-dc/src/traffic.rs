@@ -116,6 +116,7 @@ impl<T> Log<T> {
         self.dropped
     }
 
+    #[must_use]
     pub fn entries(&self) -> impl ExactSizeIterator<Item = &T> {
         self.entries.iter()
     }
