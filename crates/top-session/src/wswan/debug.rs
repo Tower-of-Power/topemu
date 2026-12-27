@@ -142,7 +142,7 @@ fn cpu_view(machine: &Machine) -> WswanCpuView {
 
 fn eeprom_view(
     size_bytes: usize,
-    port: &top_core::wswan::debug::eeprom::Port,
+    port: top_core::wswan::debug::eeprom::Port,
     internal: bool,
 ) -> WswanEepromView {
     WswanEepromView {
@@ -162,7 +162,7 @@ fn cartridge_view(board: &Board) -> WswanCartridgeView {
     let eeprom = cart
         .eeprom
         .as_ref()
-        .map(|(_, chip)| eeprom_view(chip.memory.len(), chip.port(), false));
+        .map(|(_, chip)| eeprom_view(chip.memory.len(), *chip.port(), false));
     let flash = cart.flash_state();
     WswanCartridgeView {
         mapper: map_mapper(cart.mapper),
@@ -252,7 +252,7 @@ fn system_view(machine: &Machine) -> WswanSystemView {
             send_irq: board.serial.send_line(),
             receive_irq: board.serial.receive_line(),
         },
-        internal_eeprom: eeprom_view(board.eeprom.memory.len(), board.eeprom.port(), true),
+        internal_eeprom: eeprom_view(board.eeprom.memory.len(), *board.eeprom.port(), true),
         cartridge: cartridge_view(board),
         ports,
     }

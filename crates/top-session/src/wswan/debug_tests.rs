@@ -418,8 +418,8 @@ fn wswan_map_view_decodes_screens_scroll_and_window() {
         .out(0x11, 24)
         .out(0x12, 36)
         .out(0x13, 48)
-        .store_word(0x0844, 5 | (7 << 9) | 0x2000 | 0x4000)
-        .store_word(0x1886, 10 | (12 << 9) | 0x8000)
+        .store_word(0x0844, 0x0005 | (0x0007 << 9) | 0x2000 | 0x4000)
+        .store_word(0x1886, 0x000A | (0x000C << 9) | 0x8000)
         .cli_hlt();
 
     let mut session = boot_model(Model::Sphinx, prog.cartridge(0, false));
@@ -479,7 +479,7 @@ fn wswan_sprite_view_decodes_live_and_latched_tables() {
         .out(0x04, 0x05)
         .out(0x05, 0x02)
         .out(0x06, 0x03)
-        .store_word(0x0A08, 0x0155 | (3 << 9) | 0xF000)
+        .store_word(0x0A08, 0x0155 | (0x0003 << 9) | 0xF000)
         .store_byte(0x0A0A, 40)
         .store_byte(0x0A0B, 80)
         .cli_hlt();
