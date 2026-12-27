@@ -513,7 +513,7 @@ impl CdiExt for System<Cdi> {
     }
 
     fn cdi_audio_position(&self) -> u64 {
-        self.machine().board.sound.state.next
+        self.machine().board.sound.state.output.next_index()
     }
 
     fn cdi_file_requirements(

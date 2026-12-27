@@ -85,7 +85,7 @@ macro_rules! instances {
         $visit!(pointer_two, POINTER_PATHS[1], *b"CIPT", 1);
         $visit!(battery, BATTERY_PATH, M48t08::CHUNK, M48t08::VERSION);
         $visit!(cartridge, DVC_PATH, *b"CIDV", 3);
-        $visit!(audio, AUDIO_PATH, *b"CIAU", 2);
+        $visit!(audio, AUDIO_PATH, *b"CIAU", 3);
     };
 }
 

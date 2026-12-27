@@ -798,7 +798,10 @@ impl Board {
     pub(crate) fn deliver_sound(&mut self, sink: &mut impl Sink) {
         let sound = &mut self.sound;
         if !sound.made.is_empty() {
-            sink.sound(sound.state.next - sound.made.len() as u64, &sound.made);
+            sink.sound(
+                sound.state.output.next_index() - sound.made.len() as u64,
+                &sound.made,
+            );
             sound.made.clear();
         }
     }
