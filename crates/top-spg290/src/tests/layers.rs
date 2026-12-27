@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Authored patterns. Single-source (video::layers reference 4) for
+//! Authored patterns. Single-source (`video::layers` reference 4) for
 //! halfword tile numbers, bitmap offset units and inclusive sprite limit.
 //! The transfer order, latch boundaries and blend rounding test the Q6 model.
 

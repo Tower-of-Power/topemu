@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic producer traces. Single-source number-table interpretation
-//! per top_spg290::video::layers. Bus ties and latch timing exercise Q6.
+//! per `top_spg290::video::layers`. Bus ties and latch timing exercise Q6.
 
 use super::alloc::vec;
 use super::{Beat, HyperScan, Kind, Master, Memory, Reply, emit, store};

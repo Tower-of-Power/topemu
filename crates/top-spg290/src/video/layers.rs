@@ -640,7 +640,7 @@ impl Frame {
         let offset = (self.screen.line * self.screen.width + self.output) * 2;
         physical(self.target.base)
             .checked_add(offset)
-            .filter(|address| address & 3 == 0)
+            .filter(|address| address.trailing_zeros() >= 2)
             .map_or(Transfer::Invalid, |address| Transfer::Store(address, pair))
     }
 
