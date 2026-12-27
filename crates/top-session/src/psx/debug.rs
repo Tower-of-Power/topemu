@@ -40,6 +40,9 @@
 //! - **TTY.** The machine samples console arguments at the same vectors.
 //!   The bounded call history follows the retained pass independently of
 //!   the kernel log. See [`top_core::psx::debug::tty`] for the interface.
+//! - **Cards.** The directory, icons and export blocks use the inserted
+//!   card at this cut, including writes still awaiting host confirmation.
+//!   See [`top_core::psx::card_files`] for format and integrity rules.
 //! - **Edits** reach writable storage (`Main RAM`, `Scratchpad`, `Video RAM`,
 //!   `Sound RAM`, and writable regions of the `Processor bus`) and the editable
 //!   processor registers (`at`..`ra`, `hi`, `lo`, `pc`, `sr`, `cause`),
@@ -61,7 +64,7 @@ use top_core::{
     Slot, System, TableKind, Time,
     av::{self, FrameSink, Retain},
     psx::{
-        Machine, Psx, PsxExt,
+        Machine, Psx, PsxExt, card_files,
         debug::{
             CPU as MASTER, CdEvent, Disassembly, ENTRY_REGISTERS, EXECUTED, FLOW, InstructionWord,
             REGISTER_NAMES, Register as CoreRegister, Sinks, Space, TtyWrite, is_call, mode2,
@@ -73,13 +76,13 @@ use top_core::{
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, DebugCpu,
     DebugError, DebugStop, ListingLine, Location, MAX_TRACE_BYTES, MAX_TRACE_CAPACITY,
-    PSX_MAX_TTY_CALLS, Probe, PsxAdsrPhase, PsxCdEvent, PsxCdTrace, PsxCop0View, PsxCpuView,
-    PsxDelaySlot, PsxGteView, PsxKernelCall, PsxKernelTable, PsxKernelTrace, PsxLoadDelayView,
-    PsxProbeExt, PsxSectorView, PsxSoundRam, PsxSpuView, PsxTexturePage, PsxTrace, PsxTtyTrace,
-    PsxTtyWrite, PsxVoiceView, PsxVramView, PsxXaSubheader, Register, RegisterFlag, RegisterPoke,
-    Rule, RuleAction, RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus,
-    RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
-    TraceLogView,
+    PSX_MAX_TTY_CALLS, Probe, PsxAdsrPhase, PsxCardDirectory, PsxCardFile, PsxCdEvent, PsxCdTrace,
+    PsxCop0View, PsxCpuView, PsxDelaySlot, PsxGteView, PsxKernelCall, PsxKernelTable,
+    PsxKernelTrace, PsxLoadDelayView, PsxProbeExt, PsxSectorView, PsxSoundRam, PsxSpuView,
+    PsxTexturePage, PsxTrace, PsxTtyTrace, PsxTtyWrite, PsxVoiceView, PsxVramView, PsxXaSubheader,
+    Register, RegisterFlag, RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId,
+    RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
+    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView,
 };
 
 use super::PsxSession;
@@ -1672,6 +1675,30 @@ fn sector_view(raw: &[u8; mode2::SECTOR_BYTES]) -> PsxSectorView<'_> {
 }
 
 impl PsxProbeExt for PsxSession {
+    fn psx_card_directory(&self, slot: usize) -> Option<PsxCardDirectory<'_>> {
+        let card = self.card(slot)?.try_into().ok()?;
+        let formatted = card_files::is_formatted(card);
+        let mut directory = PsxCardDirectory {
+            formatted,
+            free_blocks: 0,
+            files: Vec::new(),
+        };
+        if formatted {
+            directory.free_blocks = card_files::free_blocks(card);
+            directory.files = card_files::files(card)
+                .map(|file| PsxCardFile {
+                    first_block: file.key.block,
+                    name: file.key.name,
+                    title: file.title,
+                    blocks: file.blocks,
+                    icons: card_files::icon_frames(card, file.key.block).collect(),
+                    data: card_files::export_blocks(card, file.key).map(Iterator::collect),
+                })
+                .collect();
+        }
+        Some(directory)
+    }
+
     fn psx_spu(&self) -> PsxSpuView {
         let spu = self.machine().board().spu();
         let pair = |offset| [spu.read(offset), spu.read(offset + 2)];

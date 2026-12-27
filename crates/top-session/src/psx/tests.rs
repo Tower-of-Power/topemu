@@ -542,6 +542,65 @@ const A: UnitTag = [0xa; 32];
 const B: UnitTag = [0xb; 32];
 
 #[test]
+fn card_browser_tracks_the_inserted_card_without_writing_it() {
+    let mut session = with_card(A);
+    let probe = session.probe().unwrap().psx_ext().unwrap();
+    assert!(probe.psx_card_directory(1).is_none());
+    assert!(probe.psx_card_directory(usize::MAX).is_none());
+    let blank = probe.psx_card_directory(0).unwrap();
+    assert!(!blank.formatted);
+    assert_eq!(blank.free_blocks, 0);
+    assert!(blank.files.is_empty());
+
+    // A one-block save with a two-frame icon, plus a truncated second file.
+    let mut bytes = card(0);
+    bytes[..2].copy_from_slice(b"MC");
+    bytes[127] = b'M' ^ b'C';
+    for block in 1..=15 {
+        let frame = &mut bytes[block * 128..][..128];
+        frame[0] = 0xa0;
+        frame[8..10].fill(0xff);
+        if block <= 2 {
+            frame[0] = 0x51;
+            frame[5] = 0x20;
+            frame[10] = if block == 1 { b'A' } else { b'B' };
+            if block == 2 {
+                frame[8..10].copy_from_slice(&15_u16.to_le_bytes());
+            }
+        }
+        frame[127] = frame[..127].iter().fold(0, |sum, byte| sum ^ byte);
+    }
+    let data = &mut bytes[8192..16384];
+    data[..6].copy_from_slice(b"SC\x12\x01\x82\x60");
+    data[98..100].copy_from_slice(&0x801f_u16.to_le_bytes());
+    data[256] = 1;
+    data[8191] = 0xa5;
+    let image = session.saves().shelve(bytes.to_vec().into());
+    session.push_event(insert(1, B, image)).unwrap();
+    let before = session.save_bytes(StateContext::File).unwrap();
+    let directory = session.psx_ext().unwrap().psx_card_directory(1).unwrap();
+    assert!(directory.formatted);
+    assert_eq!(directory.free_blocks, 13);
+    assert_eq!(directory.files.len(), 2);
+    let file = &directory.files[0];
+    assert_eq!((file.first_block, file.blocks), (1, 1));
+    assert_eq!(file.name, b"A");
+    assert_eq!(file.title, b"\x82\x60");
+    assert_eq!(file.icons.len(), 2);
+    assert_eq!(file.icons[0][0], 0);
+    assert_eq!(file.icons[1][0], 0x801f);
+    let exported = file.export().unwrap();
+    assert_eq!(exported, bytes[8192..16384]);
+    assert_eq!(directory.files[1].name, b"B");
+    assert!(directory.files[1].export().is_none());
+    assert_eq!(session.save_bytes(StateContext::File).unwrap(), before);
+    assert_eq!(session.saves().waiting().count(), 0);
+    session.push_event(take(1)).unwrap();
+    assert!(session.psx_ext().unwrap().psx_card_directory(1).is_none());
+    assert_eq!(exported[8191], 0xa5);
+}
+
+#[test]
 fn a_card_goes_to_its_file_until_a_state_brings_other_bytes() {
     let mut session = with_card(A);
     let first = card_id(0);
