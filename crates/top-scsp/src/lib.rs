@@ -48,9 +48,10 @@
 //! 400  bit 9 MEM4MB, bit 8 DAC18B, bits 7..4 VER, bits 3..0 MVOL
 //! 402  bits 8..7 RBL, bits 6..0 RBP (DSP ring buffer length and position)
 //! 404  MIDI input buffer and flags      406  MIDI output buffer
-//! 408  bits 15..11 MSLC (monitored slot), bits 10..7 CA (its address), read,
-//!      bits 6..5 envelope stage, bits 4..0 envelope level (from \[3])
-//! 412  DMEAL   414  DMEAH, DRGA   416  DGATE, DDIR, DEXE, DTLG (DMA)
+//! 408  write MSLC 15..11, read CA 10..7, stage 6..5 and level 4..0
+//! 412  DMEA 15..1 (sound RAM byte address, write only)
+//! 414  DMEA 19..16 in 15..12, DRGA 11..1 (register byte address, write only)
+//! 416  DGATE 14, DDIR 13, DEXE 12, DTLG 11..1 (byte count, write only)
 //! 418  bits 10..8 TACTL, bits 7..0 TIMA   41A  timer B   41C  timer C
 //! 41E  SCIEB  420  SCIPD  422  SCIRE (sound processor interrupts)
 //! 424  SCILV0  426  SCILV1  428  SCILV2 (interrupt level bits)
@@ -210,6 +211,32 @@
 //!     with two low zeros. Width selection is official \[1] p. 88. The
 //!     arithmetic follows \[4] and \[5]. The overflow warning in \[1]
 //!     suggests clipping earlier. See U-4845.
+//! 15. **Sound RAM DMA.** A write of one to DEXE starts a block using
+//!     the newly written control and length. DDIR clear copies RAM to
+//!     registers, set copies registers to RAM. DGATE supplies zero in
+//!     either direction. Both offsets advance by two per 16-bit word.
+//!     On completion DEXE clears and bit 4 latches in both pending
+//!     registers, independently of their enables. Official \[1] pp. 97–98,
+//!     101–102. The largest documented block is EE4h bytes. The manual
+//!     prohibits accessing the DMA controls by DMA.
+//!     - The block completes at the initiating write. The working offsets
+//!       wrap at 1 MiB and 4 KiB, leaving the programmed offsets and
+//!       length intact. Zero length completes without transferring data.
+//!       Single-source \[12]. No CPU waits are added (U-4844).
+//!     - Use the register read masks and write effects of a CPU access.
+//!       Unmapped registers and unfitted RAM supply zero and drop writes.
+//!       Skip words addressing 412h through 417h in either direction,
+//!       so a block cannot rewrite or restart itself. The result outside
+//!       documented ranges and the completion time need measurement
+//!       (U-4846). Reference \[13] updates the programmed counters.
+//! 16. **Slot monitor.** MSLC selects one of 32 slots. CA counts groups
+//!     of 4096 samples from SA, independent of sample width (official
+//!     \[1] p. 89). Capture after keys and loop handling, before the next
+//!     phase advance. An inactive slot shows CA zero. Append the two
+//!     stage bits and the upper five attenuation bits after attack hold
+//!     and envelope bypass, before TL and amplitude modulation. A change
+//!     of selection leaves the old reading until the next sample.
+//!     Single-source \[12]. Reference \[13] reads live state (U-4846).
 //!
 //! ## Known unknowns
 //!
@@ -217,7 +244,9 @@
 //! - U-4841: divider timing across reset and frequency writes, noise polarity.
 //! - U-4842: FM rounding and the reverse-loop carry from slot 0 into slot 31.
 //! - U-4843: DSP bus arbitration, RAM collisions and unused exponent codes.
+//! - U-4844: waits on the sound processor bus during DMA.
 //! - U-4845: mixer rounding, clipping order and the low bits of the DAC.
+//! - U-4846: DMA completion, address limits and slot monitor timing.
 //!
 //! ## References
 //!
@@ -244,6 +273,10 @@
 //! 11. Tower of Power, `docs/research/saturn/scsp.md` (R-08, Effect DSP).
 //!     Ymir at the revision of \[5], `libs/ymir-core/include/ymir/hw/scsp/`
 //!     `scsp_dsp_instr.hpp:7–45`, `scsp_dsp.hpp:21–182`.
+//! 12. Mednafen at the revision of \[4], `src/ss/scsp.inc:49,580–590,`
+//!     `622–673,958–1003,1540–1562,1615–1634,1658–1659` (DMA and monitor).
+//! 13. Ymir at the revision of \[5], `libs/ymir-core/src/ymir/hw/scsp/scsp.cpp:849–869`
+//!     and `libs/ymir-core/include/ymir/hw/scsp/scsp.hpp:747–771,977–1064`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -252,6 +285,7 @@ extern crate alloc;
 
 use alloc::boxed::Box;
 
+mod dma;
 mod dsp;
 mod lfo;
 mod mix;
@@ -726,7 +760,7 @@ impl Scsp {
     pub const SCHEMA: file::Schema<ScspState> = file::Schema {
         tag: Self::CHUNK,
         version: Self::VERSION,
-        previous: Some(migrate_v4),
+        previous: Some(dma::migrate_v5),
     };
 
     /// A chip with cleared sound RAM. The power-on contents are undefined on
@@ -779,9 +813,15 @@ impl Scsp {
 
     /// Write the bits `lanes` of a register: `FFFFh` for a word, `FF00h` for
     /// the byte at the even address and `00FFh` for the one at the odd
-    /// address. The external input pair is read-only. Starting a DMA
-    /// remains unmodelled (SCSP-09).
+    /// address. A write to DEXE completes the block before returning.
     pub fn write_lanes(&mut self, offset: u32, value: u16, lanes: u16) {
+        self.write_register(offset, value, lanes);
+        if offset & !1 == reg::DGATE && value & lanes & dma::EXECUTE != 0 {
+            self.run_dma();
+        }
+    }
+
+    fn write_register(&mut self, offset: u32, value: u16, lanes: u16) {
         let s = &mut *self.state;
         let merge = |old: u16| old & !lanes | value & lanes;
         match target(offset) {
@@ -831,7 +871,7 @@ impl Stateful for Scsp {
     type Scalars = ScspState;
     type Config = Config;
     const CHUNK: [u8; 4] = *b"SASP";
-    const VERSION: u16 = 5;
+    const VERSION: u16 = 6;
 
     fn config(&self) -> &Self::Config {
         &self.config
@@ -847,6 +887,7 @@ impl Stateful for Scsp {
 
     fn validate(scalars: &Self::Scalars, _: &Self::Config) -> Result<(), StateError> {
         let ok = scalars.playback.iter().all(SlotState::valid)
+            && scalars.valid_dma()
             && scalars.valid_dsp()
             && scalars.lfo.iter().copied().all(Lfo::valid)
             && scalars.noise >> 17 == 0
@@ -861,6 +902,8 @@ impl Stateful for Scsp {
     ordered_blocks!(sound_ram => SOUND_RAM_ID);
 }
 
+#[cfg(test)]
+mod dma_tests;
 #[cfg(test)]
 mod dsp_tests;
 #[cfg(test)]

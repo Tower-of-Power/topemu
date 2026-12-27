@@ -25,3 +25,5 @@
 53415350 4 228fca4839665b15
 # SASP adds the effect DSP arithmetic latches, counter and delay port.
 53415350 5 63d4c9bcd426d3f4
+# SASP narrows the stored DMA fields. DEXE is a strobe in the same word array.
+53415350 6 63d4c9bcd426d3f4

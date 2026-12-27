@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 6 runs the SCSP effect program and its sound RAM delay port.
-pub const BEHAVIOUR_EPOCH: u16 = 6;
+/// Epoch 7 executes SCSP sound RAM DMA and signals transfer completion.
+pub const BEHAVIOUR_EPOCH: u16 = 7;
 
 mod devices;
 pub mod machine;

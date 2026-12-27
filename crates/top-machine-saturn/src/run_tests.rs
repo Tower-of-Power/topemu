@@ -364,6 +364,27 @@ fn a_v4_scsp_file_keeps_the_stack_and_starts_the_saved_program_at_reset() {
     migrate_scsp_file(5);
 }
 
+#[test]
+fn a_v5_scsp_file_keeps_the_dsp_and_does_not_replay_a_stale_dma_start() {
+    migrate_scsp_file(6);
+}
+
+// Version 5 stored all written bits in the same three words. Supply the
+// old low bits, reserved bit and inert DEXE, then reseal the old chunk.
+fn restore_scsp_v5_layout(bytes: &mut [u8]) {
+    let key = b"SASP\x06\0\0\0\x01";
+    let start = bytes.windows(9).position(|k| k == key).unwrap();
+    let chunk = &mut bytes[start..];
+    let end = 23 + u32::from_be_bytes(chunk[19..23].try_into().unwrap()) as usize;
+    let common = 23 + 7 + <[top_scsp::SlotRegisters; 32]>::FILE_LEN + 7;
+    let words = &mut chunk[common + 0x12..common + 0x18];
+    assert_eq!(words, [0x12, 0x34, 0x50, 0x02, 0x40, 0x06]);
+    words.copy_from_slice(&[0x12, 0x35, 0x50, 0x03, 0xD0, 0x07]);
+    chunk[9..11].copy_from_slice(&5_u16.to_be_bytes());
+    let seal = top_state::xxh64(0, &chunk[..end]);
+    chunk[end..end + 8].copy_from_slice(&seal.to_be_bytes());
+}
+
 /// A cut on the sample edge can leave that edge as the next event.
 /// Cut halfway to the following sample to observe the completed writes.
 fn after_samples(system: &mut System<Saturn>, samples: u32) {
@@ -380,6 +401,9 @@ fn migrate_scsp_file(epoch: u32) {
     chip.write(0x12, 0x7C00); // Zero depth also reproduces v2 playback.
     // Older versions stored the four words, even though no step ran.
     chip.write(0xBFE, 0x4321);
+    chip.write(0x412, 0x1234);
+    chip.write(0x414, 0x5002);
+    chip.write(0x416, 0x4006);
     chip.write(0x0C, 0x100);
     assert!(chip.write_sound_ram(50, &[0x12, 0x34, 0x56, 0x78]));
     chip.write(0x06, 0x1000);
@@ -403,7 +427,9 @@ fn migrate_scsp_file(epoch: u32) {
         expected.stack.fill(0);
     }
     assert_ne!(expected.dsp.counter, 0);
-    expected.dsp = top_scsp::Dsp::POWER_ON;
+    if epoch < 6 {
+        expected.dsp = top_scsp::Dsp::POWER_ON;
+    }
     let mut scratch = old.state_scratch();
     let (size, count) = old.saturn_file_requirements(&mut scratch).unwrap();
     let mut bytes = vec![0; size];
@@ -419,6 +445,7 @@ fn migrate_scsp_file(epoch: u32) {
         3 => restore_scsp_v2_layout(&mut bytes),
         4 => restore_scsp_v3_layout(&mut bytes),
         5 => restore_scsp_v4_layout(&mut bytes),
+        6 => restore_scsp_v5_layout(&mut bytes),
         _ => unreachable!(),
     }
 
