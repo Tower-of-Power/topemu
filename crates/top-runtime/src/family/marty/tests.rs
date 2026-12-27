@@ -232,7 +232,7 @@ fn marty_guest_dma_write_reopens_under_another_title_without_base_bytes() {
     let mut dump = vec![0x37; 1_261_568];
     dump[1024..2048].fill(0x69);
     let original = FloppyImage::open(&dump).unwrap().remove(0);
-    let path = overlay_path(dir, &original);
+    let save_file = overlay_path(dir, &original);
     let mut console = Console::open(
         sector_writer(),
         blank_serial_rom(),
@@ -257,7 +257,7 @@ fn marty_guest_dma_write_reopens_under_another_title_without_base_bytes() {
     );
     commit(console);
 
-    let bytes = fs::read(&path).unwrap();
+    let bytes = fs::read(&save_file).unwrap();
     assert!(bytes.starts_with(b"TOPW\0\x01"));
     assert!(!bytes.windows(32).any(|w| w == [0x69; 32]));
     let mut next = mount(dir.to_owned().into(), Disk::from(original.clone())).unwrap();
@@ -266,7 +266,7 @@ fn marty_guest_dma_write_reopens_under_another_title_without_base_bytes() {
     assert_eq!(disk.image(), Some(&original));
     assert_eq!(next.session.saves().offer(FLOPPY), None);
     commit(next);
-    assert_eq!(fs::read(path).unwrap(), bytes);
+    assert_eq!(fs::read(save_file).unwrap(), bytes);
 }
 
 #[test]
@@ -323,7 +323,7 @@ fn marty_preloaded_floppy_writes_survive_and_conflicting_writes_are_refused() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     let base = image(7);
-    let path = overlay_path(dir, &base);
+    let save_file = overlay_path(dir, &base);
     let mount_patch = |value| {
         let mut disk = Disk::from(base.clone());
         let mut patch = vec![0, 1, 0, 0, 3, 0x68, 1];
@@ -333,12 +333,12 @@ fn marty_preloaded_floppy_writes_survive_and_conflicting_writes_are_refused() {
         mount(dir.to_owned().into(), disk)
     };
     commit(mount_patch(1).unwrap());
-    let before = fs::read(&path).unwrap();
+    let before = fs::read(&save_file).unwrap();
     let mut same = mount_patch(1).unwrap();
     assert!(same.session.saves().waiting().next().is_none());
     commit(same);
     assert!(matches!(mount_patch(2), Err(e) if e.kind() == io::ErrorKind::InvalidInput));
-    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(fs::read(save_file).unwrap(), before);
 }
 
 #[test]
