@@ -303,7 +303,19 @@ fn remove_last_field(
     bytes.drain(start + end + 8..start + end + 8 + extra);
 }
 
+fn restore_scsp_v3_layout(bytes: &mut Vec<u8>) {
+    remove_last_field(
+        bytes,
+        b"SASP\x06\0\0\0\x01",
+        3,
+        0x6677_0a4d_01fe_e413,
+        &[0, 18, 10],
+        7 + <[u16; 64]>::FILE_LEN,
+    );
+}
+
 fn restore_scsp_v2_layout(bytes: &mut Vec<u8>) {
+    restore_scsp_v3_layout(bytes);
     remove_last_field(
         bytes,
         b"SASP\x06\0\0\0\x01",
@@ -327,17 +339,28 @@ fn restore_board_v5_layout(bytes: &mut Vec<u8>) {
 
 #[test]
 fn a_v2_scsp_file_preserves_playback_and_starts_the_missing_oscillators() {
+    migrate_scsp_file(3);
+}
+
+#[test]
+fn a_v3_scsp_file_keeps_the_oscillators_and_clears_only_the_stack() {
+    migrate_scsp_file(4);
+}
+
+fn migrate_scsp_file(epoch: u32) {
     let image = reset_button_rom(false);
     let mut machine = crate::machine_tests::machine(&image);
     machine.blocks_mut(crate::state::power_on);
     let chip = &mut machine.devices.hw.scsp;
     chip.write(0x12, 0x7C00); // Zero depth also reproduces v2 playback.
+    chip.write(0x0C, 0x100);
+    assert!(chip.write_sound_ram(50, &[0x12, 0x34, 0x56, 0x78]));
     chip.write(0x06, 0x1000);
     chip.write(0x00, 0x1820);
     let params = machine.params.detached();
     let mut identity = params.identity();
-    identity.behaviour_epoch = 3;
-    identity.fingerprint = machine.prior_file_fingerprint(3).unwrap();
+    identity.behaviour_epoch = epoch;
+    identity.fingerprint = machine.prior_file_fingerprint(epoch).unwrap();
     let mut old = Synced::new(machine, NonZeroU64::MIN, &identity).unwrap();
     old.set_cut(Time::saturn(0));
     let mut old = System::<Saturn>::from_synced(old);
@@ -345,16 +368,28 @@ fn a_v2_scsp_file_preserves_playback_and_starts_the_missing_oscillators() {
     run_to(&mut old, target);
     let mut expected = *old.machine().devices.hw.scsp.state();
     assert_ne!(expected.lfo[0], top_scsp::Lfo::POWER_ON);
-    expected.lfo.fill(top_scsp::Lfo::POWER_ON);
+    if epoch == 3 {
+        expected.lfo.fill(top_scsp::Lfo::POWER_ON);
+    }
+    assert_eq!(expected.stack[0], 0x5678);
+    assert_eq!(expected.stack[32], 0x1234);
+    expected.stack.fill(0);
     let mut scratch = old.state_scratch();
     let (size, count) = old.saturn_file_requirements(&mut scratch).unwrap();
     let mut bytes = vec![0; size];
     let length = params.with_file_identity(|id| {
-        let prior = file::Identity { release: 3, ..*id };
+        let prior = file::Identity {
+            release: epoch,
+            ..*id
+        };
         file::encode(old.state(), &prior, &mut bytes, &mut scratch).unwrap()
     });
     bytes.truncate(length);
-    restore_scsp_v2_layout(&mut bytes);
+    if epoch == 3 {
+        restore_scsp_v2_layout(&mut bytes);
+    } else {
+        restore_scsp_v3_layout(&mut bytes);
+    }
 
     let mut fresh = power_on(&image);
     run_to(&mut fresh, old.cut().edge);
@@ -363,6 +398,51 @@ fn a_v2_scsp_file_preserves_playback_and_starts_the_missing_oscillators() {
         .unwrap();
     assert_eq!(report.compatibility, Compatibility::Migrated);
     assert_eq!(fresh.machine().devices.hw.scsp.state(), &expected);
+}
+
+#[test]
+fn a_file_replays_both_sound_stack_banks_and_pending_writes() {
+    let image = reset_button_rom(false);
+    let mut machine = crate::machine_tests::machine(&image);
+    machine.blocks_mut(crate::state::power_on);
+    let chip = &mut machine.devices.hw.scsp;
+    // Slot 31 feeds back both generations at full depth. Sample indices
+    // 0, 2, 5 and 8 give successive outputs 2, 4, 6 and 8.
+    for (at, sample) in [(0, 2), (4, 4), (10, 6), (16, 8)] {
+        assert!(chip.write_sound_ram(at, &[0, sample]));
+    }
+    chip.write(0x3E6, 32);
+    chip.write(0x3EC, 0x100);
+    chip.write(0x3EE, 0xF800);
+    chip.write(0x3E0, 0x1820);
+    let params = machine.params.detached();
+    let mut synced = Synced::new(machine, NonZeroU64::MIN, &params.identity()).unwrap();
+    synced.set_cut(Time::saturn(0));
+    let mut live = System::<Saturn>::from_synced(synced);
+    let period = live.machine().timebase().sound_sample();
+    run_to(&mut live, 3 * period);
+    let state = live.machine().devices.hw.scsp.state();
+    assert_eq!((state.stack[31], state.stack[63]), (2, 4));
+    assert_eq!(state.playback[31].output, 6);
+
+    let mut scratch = live.state_scratch();
+    let (size, entries) = live.saturn_file_requirements(&mut scratch).unwrap();
+    let mut bytes = vec![0; size];
+    let len = live.saturn_save_file(&mut bytes, &mut scratch).unwrap();
+    let mut fresh = power_on(&image);
+    let report = fresh
+        .saturn_load_file(&bytes[..len], &mut scratch, &mut Directory::new(entries))
+        .unwrap();
+    assert_eq!(report.compatibility, Compatibility::Exact);
+    assert_eq!(fresh.machine().devices.hw.scsp.state(), state);
+    for system in [&mut live, &mut fresh] {
+        run_to(system, 4 * period);
+        assert_eq!(
+            system.machine().devices.hw.scsp.state().playback[31].output,
+            8
+        );
+    }
+    assert_eq!(hash(&mut live), hash(&mut fresh));
 }
 
 #[test]

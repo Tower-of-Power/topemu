@@ -1,7 +1,7 @@
 ---
 system: saturn
 component: "SCSP FM"
-question: "Does the SCSP discard an odd FM sum before scaling, and does interpolation carry precede displacement wrap?"
+question: "Which FM sum bits survive scaling, when does the carry wrap, and which slot 0 phase feeds slot 31 at a loop turn?"
 impact: medium
 impact_note: "sounds made with frequency modulation"
 filed_from: "[SCSP](../../crates/top-scsp/src/lib.rs)"
@@ -12,7 +12,8 @@ filed_from: "[SCSP](../../crates/top-scsp/src/lib.rs)"
 ## Question
 
 Which low bits survive the average, and can a fractional carry move
-a positive displacement past +1023 before it wraps?
+a positive displacement past +1023 before it wraps? When slot 0 turns
+at a reverse loop, which direction does slot 31 see for its second fetch?
 
 ## Why it matters
 
@@ -26,7 +27,10 @@ description does not identify the carry stage (official, ST-077-R2
 pp. 46, 54, 66–68). The [R-08 derivation](../research/saturn/scsp.md#fm-displacement)
 compares both models. Mednafen retains an odd sum through scaling and
 wraps after the carry. Ymir clears the odd bit first and adds the
-carry after narrowing (single-source each).
+carry after narrowing (single-source each). Mednafen 1.32.1
+(`src/ss/scsp.inc:1568–1588,1615–1617`) uses the advanced slot 0
+phase with its current direction and flags the direction at a turn
+as uncertain.
 
 ## How it could be settled
 
@@ -39,5 +43,7 @@ reverse looping.
 
 ## Current implementation choice
 
-The slot stores MDL and the selectors. SCSP-05 has yet to apply the
-displacement. Follow Mednafen for the two rounding decisions.
+Keep the full signed sum until scaling and wrap each displacement
+after adding its own carry. Slot 31 uses the phase already advanced
+by slot 0 and the direction established at this sample's loop check.
+These follow Mednafen pending a hardware measurement.

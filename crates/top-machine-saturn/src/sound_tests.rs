@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 
 use top_bus::Master;
+use top_saturn::bus::{Access, Width};
 use top_smpc::Command;
 use top_state::Stateful;
 use top_time::Time;
@@ -118,6 +119,45 @@ fn sound_cpu_lfo_writes_take_effect_on_the_scsp_sample_grid() {
         assert_eq!(state.lfo[1].phase, 2);
     }
     same(&machine, &copy);
+}
+
+#[test]
+fn sound_cpu_routes_slot_31_to_slot_4_and_the_main_bus_reads_both_banks() {
+    // Slot 31 writes +1. Five slots later, slot 4 reads it on both
+    // inputs. A one-word loop keeps the carrier's base address at zero.
+    let program = [
+        set(0x03E2, 0x2000),
+        set(0x03E6, 1),
+        set(0x03EC, 0x100),
+        set(0x03E0, 0x0820),
+        set(0x0082, 0x2100),
+        set(0x0086, 1),
+        set(0x008C, 0x100),
+        set(0x008E, 0xF000 | 59 << 6 | 59),
+        set(0x0080, 0x1820),
+    ];
+    let mut program: Vec<u16> = program.into_iter().flatten().collect();
+    program.push(STAY);
+    let mut machine = held(&rom(false, |_| {}), &program);
+    put(&mut machine, 0x2000, &[1]);
+    put(&mut machine, 0x2100, &[100, 900]);
+    command(&mut machine, Command::Sndon);
+    until(&mut machine, |m| {
+        m.devices.hw.scsp.state().playback[31].output == 1
+    });
+    assert_eq!(machine.devices.hw.scsp.state().playback[4].output, 100);
+    samples(&mut machine, 2);
+    assert_eq!(machine.devices.hw.scsp.state().playback[4].output, 900);
+    for address in [0x05B0_063E, 0x05B0_067E] {
+        assert_eq!(
+            machine.devices.hw.read(Access::read(address, Width::Word)),
+            1
+        );
+    }
+    machine.devices.reset_chips();
+    let reset = machine.devices.hw.scsp.state();
+    assert_eq!(reset.stack, [0; 64]);
+    assert_eq!(reset.playback[31].output, 0);
 }
 
 #[test]

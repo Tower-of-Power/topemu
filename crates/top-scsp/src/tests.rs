@@ -89,7 +89,7 @@ fn sound_interrupt_levels_take_one_bit_of_each_register() {
 #[test]
 fn memories_that_are_not_modelled_have_no_value() {
     let mut chip = Scsp::new(Config);
-    for offset in [reg::SOUS, reg::TEMP, reg::MEMS, reg::MIXS, 0x430] {
+    for offset in [reg::TEMP, reg::MEMS, reg::MIXS, 0x430] {
         chip.write(offset, 0xFFFF);
         assert_eq!(chip.read(offset), None);
     }

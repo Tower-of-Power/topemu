@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Playback of a slot: phase, loops, samples and the envelope. The rules are
-//! in the crate header, quirks 1 to 4 and 9 to 11.
+//! in the crate header, quirks 1 to 5 and 9 to 11.
 
 use top_state::pod_struct;
 
-use crate::{Loop, SLOTS, SOUND_RAM_BYTES, Scsp, SlotRegisters, Source, reg};
+use crate::{Loop, SLOTS, SOUND_RAM_BYTES, Scsp, ScspState, SlotRegisters, Source, reg};
 
 /// The highest attenuation: silence.
 pub const LEVEL_MAX: u16 = 0x3FF;
@@ -163,11 +163,24 @@ impl SlotState {
         }
     }
 
-    /// The interpolated sample at the current phase.
-    fn read(&self, registers: &SlotRegisters, sound_ram: &[u8]) -> i16 {
+    fn fraction(&self) -> i32 {
+        let fraction = i32::from(self.phase >> (PHASE_BITS - BLEND_BITS));
+        if self.backward {
+            fraction ^ 63
+        } else {
+            fraction
+        }
+    }
+
+    /// FM moves the two fetches independently. Only the carrier's
+    /// fraction weights their result.
+    fn read(&self, registers: &SlotRegisters, sound_ram: &[u8], fm: i32, next: i32) -> i16 {
         let mask = registers.short_wave_mask();
-        let sample = |number: u16| {
-            let number = u32::from(number & mask);
+        let sample = |base: u16, phase: i32| {
+            // Sign-extend the eleven integer bits after the carry.
+            let offset = ((phase >> BLEND_BITS) + 1024).rem_euclid(2048) - 1024;
+            let index = (i32::from(base) + offset) & i32::from(mask);
+            let number = u32::try_from(index).unwrap_or_default();
             let base = registers.start_address();
             let byte = |address: u32| {
                 // Sound RAM fills the lower half of the 20-bit space.
@@ -186,14 +199,10 @@ impl SlotState {
             };
             i32::from(signed(word ^ registers.reversed_bits()))
         };
-        // A backward loop goes from the sample above to the one below.
-        let phase = if self.backward {
-            !self.phase
-        } else {
-            self.phase
-        };
-        let blend = i32::from(phase >> (PHASE_BITS - BLEND_BITS) & 0x3F);
-        let [near, far] = [self.address, self.address.wrapping_add(1)].map(sample);
+        let phase = self.fraction() + fm;
+        let near = sample(self.address, phase);
+        let far = sample(self.address.wrapping_add(1), next + fm);
+        let blend = phase & 63;
         let sum = near * (0x40 - blend) + far * blend;
         // A mean of two 16-bit values.
         i16::try_from(sum >> BLEND_BITS).unwrap_or_default()
@@ -345,6 +354,34 @@ impl SlotRegisters {
     }
 }
 
+impl ScspState {
+    /// Signed displacement in 64ths of a sample. The hardware discards
+    /// the lowest bit, including for a negative sum (rule 5).
+    fn displacement(&self, position: usize, control: u16) -> i32 {
+        let depth = control >> 12;
+        if depth <= 4 {
+            return 0;
+        }
+        let input = |selector: u16| {
+            let index = (position + usize::from(selector & 63)) % self.stack.len();
+            i32::from(signed(self.stack[index]))
+        };
+        let sum = input(control >> 6) + input(control);
+        // Even two minimum words scaled by 2^15 fit in i32.
+        ((sum << depth) >> 11) * 2
+    }
+
+    /// Reads precede the write four slots behind. During slots 0..3
+    /// the last four outputs still belong to the previous period.
+    fn write_stack(&mut self, position: usize) {
+        let index = (position + self.stack.len() - 4) % self.stack.len();
+        let producer = index % SLOTS;
+        if self.slots[producer].words[6] & 0x200 == 0 {
+            self.stack[index] = u16::from_be_bytes(self.playback[producer].output.to_be_bytes());
+        }
+    }
+}
+
 impl Scsp {
     /// One sample period of all slots.
     pub(crate) fn run_slots(&mut self) {
@@ -363,19 +400,23 @@ impl Scsp {
         let monitored = usize::from(*monitor >> 11);
         *monitor = *monitor & 0xF800 | s.playback[monitored].monitor(&s.slots[monitored]);
         for number in 0..SLOTS {
+            let position = (s.time as usize & 1) * SLOTS + number;
             let registers = &s.slots[number];
-            let slot = &mut s.playback[number];
-            let lfo = &mut s.lfo[number];
+            let slot = &s.playback[number];
             let control = registers.words[9];
             let noise = s.noise.to_le_bytes()[0];
             let mut sample = match registers.source() {
                 Source::Noise => signed(u16::from_be_bytes([noise, 0]) ^ registers.reversed_bits()),
                 _ => signed(registers.reversed_bits()),
             };
+            if slot.playing && registers.source() == Source::SoundRam {
+                let fm = s.displacement(position, registers.words[7]);
+                let next = s.playback[(number + 1) % SLOTS].fraction();
+                sample = slot.read(registers, sound_ram, fm, next);
+            }
+            let slot = &mut s.playback[number];
+            let lfo = &mut s.lfo[number];
             if slot.playing {
-                if registers.source() == Source::SoundRam {
-                    sample = slot.read(registers, sound_ram);
-                }
                 slot.advance(registers.modulated_step(lfo.pitch(control, noise)));
             }
             lfo.advance(control);
@@ -384,6 +425,7 @@ impl Scsp {
             s.noise = s.noise >> 1 | feedback << 16;
             let modulation = lfo.amplitude(control, s.noise.to_le_bytes()[0]);
             slot.output = slot.attenuate(registers, sample, modulation);
+            s.write_stack(position);
         }
     }
 }

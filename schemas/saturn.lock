@@ -21,3 +21,5 @@
 53414244 6 22ba7b528372935b
 # SASP saves the periodic phase and remaining divider count for each slot.
 53415350 3 66770a4d01fee413
+# SASP adds both banks of the sound stack. Slot outputs hold pending writes.
+53415350 4 228fca4839665b15

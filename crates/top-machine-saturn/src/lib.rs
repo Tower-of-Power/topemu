@@ -61,8 +61,8 @@ pub use top_saturn::profile::{BOOT_ROMS, BootRom, FirmwareError, FirmwareGroup, 
 pub use top_smpc::Area;
 pub use top_smpc::rtc::{Battery, Start};
 
-/// Epoch 4 applies SCSP pitch and amplitude modulation to slot playback.
-pub const BEHAVIOUR_EPOCH: u16 = 4;
+/// Epoch 5 applies SCSP sound-stack modulation to both PCM fetches.
+pub const BEHAVIOUR_EPOCH: u16 = 5;
 
 mod devices;
 pub mod machine;
