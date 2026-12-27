@@ -128,18 +128,18 @@ fn dvc_system_ram_and_mirrored_rom_answer_in_four_clocks() {
     let cart = sample_cartridge_rom();
     let mut board = board_with_cartridge(Some(cart));
     let from = LINE + 200 * CLOCK;
-    let last_ram = SYSTEM_RAM_BASE + u32::try_from(SYSTEM_RAM_BYTES - 2).unwrap();
-    let last_rom = ROM_BASE + 0x0001_fffe;
-    let last_rom_mirror = ROM_MIRROR + 0x0001_fffe;
+    let ram_tail = SYSTEM_RAM_BASE + u32::try_from(SYSTEM_RAM_BYTES - 2).unwrap();
+    let rom_end = ROM_BASE + 0x0001_fffe;
+    let mirror_end = ROM_MIRROR + 0x0001_fffe;
     let ops = [
         write(SYSTEM_RAM_BASE, 0x1234),
         read(SYSTEM_RAM_BASE),
-        write_byte(last_ram + 1, 0xab),
-        read_byte(last_ram + 1),
+        write_byte(ram_tail + 1, 0xab),
+        read_byte(ram_tail + 1),
         read(ROM_BASE),
         read(ROM_MIRROR),
-        read(last_rom),
-        read(last_rom_mirror),
+        read(rom_end),
+        read(mirror_end),
         // Writes to ROM must be ignored.
         write(ROM_BASE, 0x0000),
         read(ROM_BASE),
