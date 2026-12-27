@@ -133,7 +133,7 @@ fn sound_cpu_routes_slot_31_to_slot_4_and_the_main_bus_reads_both_banks() {
         set(0x0082, 0x2100),
         set(0x0086, 1),
         set(0x008C, 0x100),
-        set(0x008E, 0xF000 | 59 << 6 | 59),
+        set(0x008E, 0xF000 | 0x3B << 6 | 0x3B),
         set(0x0080, 0x1820),
     ];
     let mut program: Vec<u16> = program.into_iter().flatten().collect();

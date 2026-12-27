@@ -166,7 +166,7 @@ impl SlotState {
     fn fraction(&self) -> i32 {
         let fraction = i32::from(self.phase >> (PHASE_BITS - BLEND_BITS));
         if self.backward {
-            fraction ^ 63
+            fraction ^ 0x3F
         } else {
             fraction
         }
@@ -202,7 +202,7 @@ impl SlotState {
         let phase = self.fraction() + fm;
         let near = sample(self.address, phase);
         let far = sample(self.address.wrapping_add(1), next + fm);
-        let blend = phase & 63;
+        let blend = phase & 0x3F;
         let sum = near * (0x40 - blend) + far * blend;
         // A mean of two 16-bit values.
         i16::try_from(sum >> BLEND_BITS).unwrap_or_default()
@@ -363,7 +363,7 @@ impl ScspState {
             return 0;
         }
         let input = |selector: u16| {
-            let index = (position + usize::from(selector & 63)) % self.stack.len();
+            let index = (position + usize::from(selector & 0x3F)) % self.stack.len();
             i32::from(signed(self.stack[index]))
         };
         let sum = input(control >> 6) + input(control);
