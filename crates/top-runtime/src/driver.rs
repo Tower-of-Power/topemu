@@ -1265,13 +1265,15 @@ impl Driver<'_> {
             .map_err(CommandError::Debug)
     }
 
+    fn hook_hardcore(&self) -> bool {
+        self.io
+            .achievement_hook
+            .as_ref()
+            .is_some_and(|hook| hook.is_hardcore())
+    }
+
     fn integrity_active(&mut self) -> bool {
-        self.session.debugger_status().0
-            || self
-                .io
-                .achievement_hook
-                .as_ref()
-                .is_some_and(|hook| hook.is_hardcore())
+        self.session.debugger_status().0 || self.hook_hardcore()
     }
 
     fn poll_achievements_idle(&mut self, now: Duration) -> Option<Duration> {
@@ -1613,7 +1615,7 @@ impl Driver<'_> {
         addr: std::net::SocketAddr,
         config: crate::gdb::GdbConfig,
     ) -> Result<std::net::SocketAddr, CommandError> {
-        if self.integrity_active() || self.session.core().local_play_only() {
+        if self.hook_hardcore() || self.session.core().local_play_only() {
             return Err(CommandError::Debug(DebugError::Refused));
         }
         let target = self

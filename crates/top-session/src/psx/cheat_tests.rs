@@ -43,6 +43,7 @@ fn psx_watches_use_physical_addresses_and_achievements_read_flat_ram_without_eff
     assert!(map.view(2).is_none());
     assert!(map.view(usize::MAX).is_none());
 
+    assert_eq!(session.achievement_console(), None);
     assert_eq!(session.achievement_map_id(), Some(12));
     assert_eq!(session.read_achievement_byte(0), Some(0x42));
     let mut out = [0; 4];

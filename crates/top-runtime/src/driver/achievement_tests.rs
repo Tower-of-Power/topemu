@@ -566,6 +566,7 @@ fn psx_confirmed_hook_reads_cheats_and_hardcore_refuses_both_install_paths() {
     assert!(driver.status.debug_modified);
     assert!(admit_hardcore(&mut *driver.session, &[]).is_err());
     let memory = driver.session.achievement_memory().unwrap();
+    assert_eq!(memory.achievement_console(), None);
     assert_eq!(memory.achievement_map_id(), Some(12));
     assert_eq!(memory.read_achievement_byte(0), Some(0));
     driver.command(Command::RunField).unwrap();
