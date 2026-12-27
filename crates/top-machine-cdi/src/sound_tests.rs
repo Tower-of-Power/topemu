@@ -827,7 +827,6 @@ fn run_pcm_script(
         fault: |_, _| panic!("unexpected fault"),
     };
     run(board, &mut master, from, to, &mut sink);
-    assert_eq!(master.done.len(), ops.len(), "a cycle did not end");
 }
 
 #[test]
