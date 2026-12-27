@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # PowerVR2 pixel arithmetic and ordering
 
-R-03 · [#2857](https://github.com/Tower-of-Power/topemu/issues/2857) · Dreamcast only
+R-03 · [#2857](https://github.com/Tower-of-Power/topemu/issues/2857) · Dreamcast only · See also the [complete rounding and sorting specification](pvr2-rounding-and-sorting.md)
 
 For a picture comparison, use the bytes written to texture memory by
 [TopEmu's software renderer](../../../crates/top-pvr2/src/lib.rs). In particular,
