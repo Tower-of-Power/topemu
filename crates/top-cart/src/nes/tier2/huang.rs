@@ -255,9 +255,9 @@ impl Tier2State {
                 let swap = self.mmc3.select & 0x40 != 0;
                 [swap, false, !swap, true]
             }
-            MMC1 => match self.regs.outer & 12 {
-                8 => [true, true, false, false],
-                12 => [false, false, true, true],
+            MMC1 => match self.regs.outer & 0x0c {
+                0x08 => [true, true, false, false],
+                0x0c => [false, false, true, true],
                 _ => [false; 4],
             },
             _ => [false, false, true, true],
@@ -269,10 +269,10 @@ impl Tier2State {
             MMC3 => self.mmc3.prg_bank(slot, count),
             MMC1 => {
                 let bank = usize::from(self.regs.prg[2] >> u8::from(self.submapper == 2)) & 15;
-                match self.regs.outer & 12 {
-                    8 if slot < 2 => slot,
-                    12 if slot >= 2 => count - 4 + slot,
-                    8 | 12 => bank * 2 + slot % 2,
+                match self.regs.outer & 0x0c {
+                    0x08 if slot < 2 => slot,
+                    0x0c if slot >= 2 => count - 4 + slot,
+                    0x08 | 0x0c => bank * 2 + slot % 2,
                     _ => (bank & !1) * 2 + slot,
                 }
             }
