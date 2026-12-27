@@ -1772,6 +1772,25 @@ fn cd_trace_records_a_fresh_open_lid_irq_on_each_reset_press() {
 }
 
 #[test]
+fn cd_trace_records_the_power_on_lid_response_but_never_replays_a_saved_one() {
+    let mut session = cd_session();
+    session.set_psx_cd_trace(Some(2)).unwrap();
+    session.media().unwrap().set_ejected(true).unwrap();
+    let opened = session.psx_cd_trace().unwrap();
+    session.reset(ResetKind::PowerOn).unwrap();
+    let power = session.psx_cd_trace().unwrap();
+    assert!(power.epoch > opened.epoch);
+    assert_eq!((power.total_recorded, power.dropped), (1, 0));
+    assert_eq!(power.entries, opened.entries);
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    let loaded = session.psx_cd_trace().unwrap();
+    assert!(loaded.epoch > power.epoch);
+    assert!(loaded.entries.is_empty());
+    assert_eq!((loaded.total_recorded, loaded.dropped), (0, 0));
+}
+
+#[test]
 fn cd_sector_view_distinguishes_mode1_xa_forms_and_damaged_copies() {
     let mut raw = [0; mode2::SECTOR_BYTES];
     raw[..12].copy_from_slice(&mode2::SYNC);

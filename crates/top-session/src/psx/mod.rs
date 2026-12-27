@@ -576,6 +576,9 @@ impl CoreSession for PsxSession {
                     .map_err(|_| EventError::Refused)?;
                 *self.recovery = self.system.slot();
                 self.after_restore();
+                // Power-on samples the lid anew at tick zero. Loading a saved
+                // controller with an already pending response does not.
+                self.debugger.lid_response(self.system.machine());
                 Ok(())
             }
         }
