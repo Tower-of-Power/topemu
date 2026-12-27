@@ -124,6 +124,11 @@ fn the_dma_controller_cannot_reprogram_itself_or_hide_the_following_timer() {
     chip.write(reg::DGATE, 0x3008);
     // Prohibited reads leave their destinations alone. TIMA reads zero.
     assert_eq!(&chip.sound_ram()[..8], [0, 8, 0, 0, 0x10, 8, 0, 0]);
+    // The controller addresses are skipped even during a gated transfer.
+    assert!(chip.write_sound_ram(0, &[0xAB; 8]));
+    chip.write(reg::DGATE, 0x7008);
+    assert_eq!(&chip.sound_ram()[..6], [0xAB; 6]);
+    assert_eq!(&chip.sound_ram()[6..8], [0, 0]);
     chip.run_sample();
     assert_eq!(chip.state().timers[0], 0xFF);
     assert_ne!(pending(&chip).0 & interrupt::TIMER_A, 0);
@@ -203,6 +208,29 @@ fn the_monitor_latches_before_advance_and_dma_sees_only_the_read_fields() {
     assert_eq!(&chip.sound_ram()[..2], [0, 0x94]);
     chip.run_sample();
     assert_eq!(chip.read(reg::MONITOR), Some(0x7F));
+}
+
+#[test]
+fn the_monitor_hides_a_stopped_address_and_bypassed_attenuation_independently() {
+    let mut chip = Scsp::new(Config);
+    // At 128 samples per period this one-shot reaches LSA on page one
+    // and stops one period later with a nonzero page still in the slot.
+    chip.write(4, 0x1000);
+    chip.write(6, 0x1080);
+    chip.write(0x0A, 0x8000);
+    chip.write(0x10, 0x3800);
+    chip.write(0, 0x1800);
+    for _ in 0..33 {
+        chip.run_sample();
+    }
+    assert_eq!(chip.read(reg::MONITOR), Some(0x80));
+    chip.write(0x0A, 0);
+    chip.run_sample();
+    let slot = &chip.state().playback[0];
+    assert!(!slot.playing);
+    assert_eq!(slot.address, 0x1000);
+    assert_eq!(slot.level, 640);
+    assert_eq!(chip.read(reg::MONITOR), Some(0x14));
 }
 
 #[test]

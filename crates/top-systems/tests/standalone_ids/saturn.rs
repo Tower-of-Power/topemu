@@ -96,8 +96,8 @@ fn saturn_tables_identities_and_files() {
                     0x0eab_b3d1_60de_6e76_79e0_7c73_4ed7_c6c3,
                     0x0ec2_ba19_8ff2_e93c_91ac_286d_98e1_248d,
                     0x7b76_224c_eee1_e549_27c1_0b27_0db2_5218,
-                    0, // Pin the epoch 7 fingerprint and File hash from Linux CI.
-                    0x13eb_b8ce_cb7d_e8ea,
+                    0xd8ab_2dda_1a47_3778_f865_3b9e_3f2b_d049,
+                    0xa1ea_7f70_498b_97f4,
                 ),
                 (
                     0xce78_7e84_c504_5592_84fc_4655_e2a8_ca22,
@@ -106,8 +106,8 @@ fn saturn_tables_identities_and_files() {
                     0x4cde_816f_762a_642e_a9f6_1bdb_efef_196e,
                     0x1fc1_2122_4755_2c7e_e13f_54e3_c47d_4d29,
                     0x35a8_36c0_f67a_3a9b_3d4a_e721_0ad2_e153,
-                    0,
-                    0x623e_5023_482c_fc7c,
+                    0x7753_cdfe_417b_85b3_2b14_5ef7_044f_8a99,
+                    0x8113_20b9_e547_dfa5,
                 ),
             ]
         )

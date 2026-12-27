@@ -51,7 +51,8 @@
 //! 408  write MSLC 15..11, read CA 10..7, stage 6..5 and level 4..0
 //! 412  DMEA 15..1 (sound RAM byte address, write only)
 //! 414  DMEA 19..16 in 15..12, DRGA 11..1 (register byte address, write only)
-//! 416  DGATE 14, DDIR 13, DEXE 12, DTLG 11..1 (byte count, write only)
+//! 416  read/write DGATE 14, DDIR 13, DEXE 12
+//!      write only DTLG 11..1 (byte count)
 //! 418  bits 10..8 TACTL, bits 7..0 TIMA   41A  timer B   41C  timer C
 //! 41E  SCIEB  420  SCIPD  422  SCIRE (sound processor interrupts)
 //! 424  SCILV0  426  SCILV1  428  SCILV2 (interrupt level bits)
@@ -225,9 +226,9 @@
 //!       Single-source \[12]. No CPU waits are added (U-4844).
 //!     - Use the register read masks and write effects of a CPU access.
 //!       Unmapped registers and unfitted RAM supply zero and drop writes.
-//!       Skip words addressing `412h` through `417h` in either direction,
-//!       so a block cannot rewrite or restart itself. The result outside
-//!       documented ranges and the completion time need measurement
+//!       Skip words addressing `412h` through `417h` in either direction
+//!       even during zero fill, so a block cannot restart itself. Results
+//!       outside documented ranges and the completion time need measurement
 //!       (U-4846). Reference \[13] updates the programmed counters.
 //! 16. **Slot monitor.** MSLC selects one of 32 slots. CA counts groups
 //!     of 4096 samples from SA, independent of sample width (official
