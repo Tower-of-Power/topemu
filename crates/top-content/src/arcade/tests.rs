@@ -359,3 +359,112 @@ fn cps3_marker_needs_exact_bytes_and_cannot_supply_a_retail_cartridge() {
     );
     assert!(scan(&REGISTRY, &archive).is_none());
 }
+
+#[test]
+fn arcade_large_merged_zip_selects_parent_and_clone_after_unrelated_namesakes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("parent.zip");
+    let names = (0..=MAX_ROM_CANDIDATES)
+        .map(|n| format!("sibling{n}/program"))
+        .collect::<Vec<_>>();
+    let mut files = names
+        .iter()
+        .map(|name| (name.as_str(), b"junk".as_slice()))
+        .collect::<Vec<_>>();
+    let repeated = (0..=MAX_ROM_CANDIDATES)
+        .map(|n| format!("sibling{n}/common"))
+        .collect::<Vec<_>>();
+    files.extend(
+        repeated
+            .iter()
+            .map(|name| (name.as_str(), b"both".as_slice())),
+    );
+    files.extend([
+        ("parent-renamed", b"main".as_slice()),
+        ("clone/program", b"copy"),
+        ("other/common", b"both"),
+        ("bios", b"boot"),
+        ("chip", b"part"),
+    ]);
+    zip(&path, &files);
+    let children = merged_games(registry(), &path).unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].set.set_name, "clone");
+    for (selection, expected) in [(None, b"main"), (Some("clone"), b"copy")] {
+        let set = resolve(registry(), &path, dir.path(), selection).unwrap();
+        assert_eq!(set.members.len(), 4);
+        assert!(set.members.iter().any(|(_, b)| b.as_ref() == expected));
+    }
+    files.retain(|(name, _)| *name != "clone/program");
+    zip(&path, &files);
+    assert!(merged_games(registry(), &path).unwrap().is_empty());
+    assert!(matches!(
+        resolve(registry(), &path, dir.path(), Some("clone")),
+        Err(Error::Rom(RomError::WrongHash("program")))
+    ));
+}
+
+#[test]
+fn arcade_merged_seven_zip_discovers_and_loads_a_complete_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("parent.7z");
+    let mut writer = ArchiveWriter::new(File::create(&path).unwrap()).unwrap();
+    writer.set_content_methods(vec![sevenz_rust2::EncoderMethod::COPY.into()]);
+    for index in 0..2 * MAX_ROM_CANDIDATES {
+        let name = format!("other{index}/socket");
+        let bytes = if index % 2 == 0 { b"junk" } else { b"both" };
+        writer
+            .push_archive_entry(ArchiveEntry::new_file(&name), Some(bytes.as_slice()))
+            .unwrap();
+    }
+    for (name, data) in [
+        ("program", b"main"),
+        ("clone/program", b"copy"),
+        ("common", b"both"),
+        ("bios", b"boot"),
+        ("chip", b"part"),
+    ] {
+        writer
+            .push_archive_entry(ArchiveEntry::new_file(name), Some(data.as_slice()))
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    let children = merged_games(registry(), &path).unwrap();
+    assert_eq!(children.len(), 1);
+    let name = children[0].set.set_name;
+    assert_eq!(name, "clone");
+    let set = resolve(registry(), &path, dir.path(), Some(name)).unwrap();
+    assert!(set.members.iter().any(|(_, b)| b.as_ref() == b"copy"));
+}
+
+#[test]
+fn arcade_anonymous_set_requires_all_local_program_sockets() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("unrelated.zip");
+    let game = registry().game("parent").unwrap();
+    let only = Box::leak(Box::new(DriverRegistry {
+        games: std::slice::from_ref(game),
+        auxiliary: registry().auxiliary,
+    }));
+    zip(&archive, &[("common", b"both"), ("bios", b"boot")]);
+    assert!(scan(only, &archive).is_none());
+    zip(&archive, &[("common", b"both"), ("renamed", b"main")]);
+    assert_eq!(scan(only, &archive).unwrap().set.set_name, "parent");
+}
+
+#[test]
+fn arcade_bios_and_device_archives_are_not_cartridges() {
+    for name in [
+        "NEOGEO.ZIP",
+        "neogeo.rar",
+        "aes.7z",
+        "ng_mv1.zip",
+        "qsound.zip",
+        "qsound_hle.zip",
+    ] {
+        assert!(support_archive(Path::new(name)), "{name}");
+    }
+    for name in ["samsho2.zip", "sf2m7.zip", "aes.md"] {
+        assert!(!support_archive(Path::new(name)), "{name}");
+    }
+}

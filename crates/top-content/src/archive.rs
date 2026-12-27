@@ -170,7 +170,7 @@ impl ArchiveFormat {
     pub(crate) fn visit_set(
         self,
         file: File,
-        candidate: &dyn Fn(&str, u64) -> bool,
+        candidate: &Candidate<'_>,
         mut member: impl FnMut(&str, u64, &mut dyn Read) -> io::Result<()>,
     ) -> io::Result<()> {
         let errors = self.visit(
@@ -229,7 +229,9 @@ struct Inspection {
 
 type Inspect<'a> = dyn FnMut(MemberId, u64, &mut dyn Read) -> io::Result<Inspection> + 'a;
 
-type Candidate<'a> = dyn Fn(&str, u64) -> bool + 'a;
+// The central directory can reject unrelated sockets before spending
+// any of the payload budget. A CRC is never proof of a match.
+type Candidate<'a> = dyn Fn(&str, u64, Option<u32>) -> bool + 'a;
 
 struct Visitor<'a> {
     set: Option<&'a Candidate<'a>>,
@@ -502,6 +504,22 @@ impl Source {
             .map_or(self.path.as_path(), MemberId::path)
     }
 
+    /// A whole set inside a merged archive. The first index outside the
+    /// archive entry range identifies a logical set, stable across repacks.
+    /// The name must be resolved against the parent registry before launch.
+    #[must_use]
+    pub fn merged_set(path: impl Into<PathBuf>, name: &str) -> Self {
+        Self::archive_member(path.into(), MAX_ARCHIVE_ENTRIES, name.into())
+    }
+
+    #[must_use]
+    pub fn merged_set_name(&self) -> Option<&str> {
+        self.member
+            .as_ref()
+            .filter(|m| m.index == MAX_ARCHIVE_ENTRIES)
+            .map(MemberId::name)
+    }
+
     /// A file-derived display title, shared by library, playback and exports.
     #[must_use]
     pub fn title(&self) -> String {
@@ -771,10 +789,10 @@ fn visit_zip(
         if !entry.is_file() {
             continue;
         }
-        if !visitor
-            .set
-            .map_or_else(|| rom_member(&name), |accept| accept(&name, entry.size()))
-        {
+        if !visitor.set.map_or_else(
+            || rom_member(&name),
+            |accept| accept(&name, entry.size(), Some(entry.crc32())),
+        ) {
             continue;
         }
         let size = entry.size();
@@ -979,7 +997,13 @@ fn visit_7z(
             check_cancelled(cancelled)?;
             let current = index;
             index += 1;
-            if candidates.binary_search(&(start + current)).is_ok() {
+            // The index was built before decoding. A preceding member may
+            // already have supplied this socket, even within a solid block.
+            if candidates.binary_search(&(start + current)).is_ok()
+                && visitor
+                    .set
+                    .is_none_or(|accept| set_candidate_7z(entry, accept))
+            {
                 let id = MemberId::new(start + current, entry.name());
                 done = visitor.inspect(id, entry.size(), reader);
             }
@@ -997,6 +1021,15 @@ fn visit_7z(
     Ok(())
 }
 
+fn set_candidate_7z(entry: &sevenz_rust2::ArchiveEntry, accept: &Candidate<'_>) -> bool {
+    let crc = if entry.has_crc {
+        u32::try_from(entry.crc).ok()
+    } else {
+        None
+    };
+    accept(entry.name(), entry.size(), crc)
+}
+
 fn candidate_indices(
     archive: &sevenz_rust2::Archive,
     selected: Option<&MemberId>,
@@ -1011,7 +1044,7 @@ fn candidate_indices(
             (has_data(entry)
                 && set.map_or_else(
                     || rom_member(entry.name()),
-                    |accept| accept(entry.name(), entry.size()),
+                    |accept| set_candidate_7z(entry, accept),
                 )
                 && selected.is_none_or(|wanted| wanted.index == i))
             .then_some(i)

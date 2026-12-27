@@ -135,6 +135,21 @@ pub(super) fn read(path: &Path, roots: &[PathBuf]) -> Option<(Files, Vec<PathBuf
     if snapshot.version != VERSION || snapshot.build.is_empty() {
         return None;
     }
+    // Older builds considered folders and BIOS packages playable. A
+    // completed snapshot would otherwise keep those rows until manual scan.
+    if snapshot.build != CLASSIFIER
+        && snapshot.files.iter().any(|(_, file)| {
+            file.games.iter().any(|game| {
+                (matches!(
+                    game.family,
+                    Some(Family::Arcade | Family::CpsChanger | Family::NeoGeo)
+                ) && game.details.code.is_none())
+                    || top_content::arcade::support_archive(&game.source.path)
+            })
+        })
+    {
+        return None;
+    }
     let folders = snapshot
         .folders
         .into_iter()
@@ -295,6 +310,10 @@ pub(super) struct Details {
     archive: Option<String>,
     file: Option<String>,
     code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_set: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    arcade_board: Option<String>,
     publisher: Option<String>,
     year: Option<u16>,
     #[serde(default, with = "neogeo")]

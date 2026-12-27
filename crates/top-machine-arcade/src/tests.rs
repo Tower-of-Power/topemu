@@ -671,3 +671,82 @@ fn model1_five_programs_panel_frame_and_stereo_replay_across_slices() {
     split.samples.extend(tail.samples);
     assert_eq!(whole, split);
 }
+
+// Re-sign the declared physical sockets with unique synthetic patterns.
+// Keep the original continuation, reload and overlap wiring intact.
+fn conversion_regions(name: &str) -> crate::LoadedRegions {
+    use crate::{LoadOp, RomSetDef, Signature};
+    use alloc::boxed::Box;
+    let set = REGISTRY.game(name).unwrap().set;
+    assert_eq!(set.archive_parent, Some("sf2ce"));
+    let layout = REGISTRY.resolve(set).unwrap();
+    let mut entries = set.entries.to_vec();
+    let mut chips = Vec::new();
+    let heads = entries
+        .iter_mut()
+        .filter(|e| !matches!(e.op, LoadOp::Continue | LoadOp::Reload));
+    for (i, (head, load)) in heads.zip(layout.loads()).enumerate() {
+        let n = u8::try_from(i + 1).unwrap();
+        let size = load.signature.unwrap().length;
+        let mut bytes = vec![n; size];
+        bytes[1] = n + 32;
+        bytes[size / 2..].fill(n + 64);
+        let sig = Signature::of(&bytes);
+        head.crc32 = sig.crc32;
+        head.sha1 = sig.sha1;
+        chips.push((head.name, bytes));
+    }
+    let fixture = Box::leak(Box::new(RomSetDef {
+        entries: Box::leak(entries.into_boxed_slice()),
+        ..*set
+    }));
+    let files = chips
+        .iter()
+        .map(|(name, data)| (*name, data.as_slice()))
+        .collect::<Vec<_>>();
+    assemble_regions(&REGISTRY.resolve(fixture).unwrap(), files.as_slice()).unwrap()
+}
+
+#[test]
+fn cps1_sf2m7_and_sibling_socket_lanes_mirrors_and_overlays() {
+    use crate::RegionId;
+    for name in [
+        "sf2m7", "sf2m4", "sf2m5", "sf2m6", "sf2yyc", "sf2koryu", "sf2hf", "sf2rb",
+    ] {
+        let regions = conversion_regions(name);
+        let program = regions.get(RegionId::MainCpu).unwrap();
+        match name {
+            "sf2hf" => assert_eq!(&program[..2], &[33, 1]),
+            "sf2rb" => assert_eq!(&program[..2], &[1, 33]),
+            _ => assert_eq!(&program[..4], &[1, 2, 33, 34]),
+        }
+        let tail = &program[0x10_0000..];
+        match name {
+            "sf2m7" => {
+                assert_eq!(&program[0x8_0000..0x8_0004], &[3, 4, 35, 36]);
+                assert_eq!(&tail[..2], &[37, 5]);
+            }
+            "sf2yyc" => {
+                assert_eq!(&tail[..2], &[3, 4]);
+                assert_eq!(tail[..0x4_0000], tail[0x4_0000..]);
+            }
+            "sf2koryu" | "sf2m6" => {
+                assert_eq!(&tail[..2], &[3, 4]);
+                assert!(tail[0x4_0000..].iter().all(|&b| b == 0xff));
+            }
+            _ => assert_eq!(&tail[..2], &[35, 3]),
+        }
+        if name == "sf2m6" {
+            let gfx = regions.get(RegionId::Graphics).unwrap();
+            assert_eq!(&gfx[..8], &[8, 40, 9, 41, 72, 72, 73, 73]);
+            assert_eq!(
+                &gfx[0x40_0000..0x40_0008],
+                &[78, 79, 80, 81, 14, 15, 16, 17]
+            );
+            assert_eq!(gfx[0x48_0000], 12);
+            assert_eq!(regions.get(RegionId::Other(133)).unwrap()[0], 7);
+        }
+        let game = REGISTRY.game(name).unwrap();
+        Arcade::from_game(game, &regions, &[255; 3], None, NonZeroU64::MIN).unwrap();
+    }
+}

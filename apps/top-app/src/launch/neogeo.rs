@@ -900,6 +900,9 @@ pub(crate) fn scan_file(path: &Path) -> Option<ScanInfo> {
             publisher: None,
         });
     }
+    if top_content::arcade::support_archive(path) {
+        return None;
+    }
     let cat = recipe::builtin().ok()?;
     let inv = inventory::builtin().ok();
     let store = ZipStore::open(path).ok()?;
