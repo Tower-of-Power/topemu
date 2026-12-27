@@ -9,10 +9,10 @@ spec and its tests; the reference sources cited here may be read, never copied.
 
 - System / chip: `tdo` / cartridge on the 68-pin FMV connector (Woody bridge, C-Cube CL450, audio
   decoder, cartridge ROM)
-- Status: draft. Standalone Woody register window, video input and CL450 interface. No machine connects them yet. Issue #903.
+- Status: draft. Standalone Woody register window, video/audio DMA paths, `top-mpeg1-audio` handoff and CL450 interface. No machine connects them yet. Issue #903.
 - Sources: the survey in `crates/top-machine-tdo/src/pbus.rs` (register map section 8, behaviour
   section 11), the Panasonic FZ-1 Technical Guide and the C-Cube CL450 manual. Claims 1–14 use
-  the survey for vendor evidence. Claims 15–17 come directly from the Portfolio FMV drivers.
+  the survey for vendor evidence. Claims 15–18 come directly from the Portfolio FMV drivers.
 
 ## Behaviour
 
@@ -245,6 +245,27 @@ bit 22 omits the leading halfword, bit 21 the trailing halfword, and bit 7 enabl
 The [standalone bridge](../../../crates/top-tdo/src/fmv.rs) takes the effective bits for each
 transfer. How the physical bridge latches them and accounts for padding is open (U-3752).
 
+### 10. Portfolio audio DMA and PCM handoff
+
+Coded audio writes (`RAMtoEXTERNAL`, `0x0330_04E0`) follow the same halfword alignment rule using
+`FMVCNTL` bit 24 (skip first audio halfword), bit 23 (skip last audio halfword) and bit 5 (audio
+DMA in enable), through Woody's 16-byte audio write FIFO (claim 18). Zero-length writes start no
+DMA and act as end-of-stream / reset signals.
+
+Decoded PCM reads (`EXTERNALtoRAM`, `0x0330_0560`) program 4-byte-aligned buffers with length
+minus four and enable `FMVCNTL` bit 4 (audio DMA out enable). Portfolio configures the audio
+decoder for 16-bit MSB-first stereo PCM (1,152 stereo pairs = 4,608 bytes per Layer II access
+unit), leaves bit 4 enabled between consecutive reads so Woody's 16-byte read FIFO keeps buffering
+decoded PCM, and temporarily clears bit 4 to pause an active read while waiting for coded writes
+(claim 18). DMA completions fire CLIO `INT1` bits 6 (`DEXTW`) and 7 (`DEXTR`); decoder events share
+`INT1` bit 2 (`PDINT`), cleared in Woody by enabling `GPIODIR0` (bit 14) and pulsing `GPIO0` (bit
+17) high then low, while hard audio reset uses `FMVCNTL` bit 2 (`RESETAUDIO`, claim 18).
+
+The [standalone audio DMA path](../../../crates/top-tdo/src/fmv/audio.rs) connects those Woody
+FIFOs directly to `top-mpeg1-audio::Audio` through a 2,304-sample-pair PCM ring. Chip-specific
+`AUDREG` registers (`0x18`) remain open in U-3744, and exact hardware skip-latch, `SBOF`, reset
+and `GPIO0` edge timing remain open in U-3743 and U-3754.
+
 ## Claims, citations and confidence
 
 "Survey" is `crates/top-machine-tdo/src/pbus.rs`, whose own references give the pinned files. "CL450"
@@ -271,6 +292,7 @@ CPD9310013G0 (<https://3dodev.com/documentation/manuals_and_schematics>).
 | 15 | Video payload count, presentation time and command acceptance before DMA | Portfolio OS, [CL450 reference 6](../../../crates/top-cl450/src/lib.rs) | `official (vendor source)` |
 | 16 | MADAM length minus four, independent first and last halfword skips and video input enable | Portfolio OS, [Woody references 1–2](../../../crates/top-tdo/src/fmv.rs) | `official (vendor source)` |
 | 17 | `ADDRREG` encoding for CL450/ROM/audio indirect ports, `FMVCNTL_S`/`C` driver reads and `SBOF` reset state, and `FMVSTAT` vertical sync status/clear accesses | Portfolio OS, [Woody references 2, 6, 8–9](../../../crates/top-tdo/src/fmv.rs) | `official (vendor source)` |
+| 18 | Audio DMA halfword alignment (`FMVCNTL` bits 24:23, 5:4), 16-bit MSB-first stereo PCM reads, `ADMA_OUT` pausing, `RESETAUDIO` and `GPIO0` audio interrupt clear pulse | Portfolio OS, [Woody references 2, 10–11](../../../crates/top-tdo/src/fmv.rs) | `official (vendor source)` |
 
 The CL450 manual covers program versions 2.00 to 2.FF. The version in the cartridge ROM is not
 known, so claims 10 and 12 to 14 describe the chip vendor's program and may not match it (U-3741).
@@ -298,6 +320,7 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
 - Packet arguments and extrapolation → [U-3750](../../unknowns/U-3750-tdo-fmv-packet-timing.md)
 - Interrupt mask defaults, polarity and sampling → [U-3751](../../unknowns/U-3751-tdo-fmv-interrupt-mask.md)
 - Video padding, skip latches and FIFO occupancy → [U-3752](../../unknowns/U-3752-tdo-fmv-video-alignment.md)
+- Audio DMA alignment, FIFO/ring stalls, reset and `GPIO0` clear → [U-3754](../../unknowns/U-3754-tdo-fmv-audio-dma.md)
 - Absent cartridge, identity values, `LFSRREG`, FIFO thresholds → [U-1077](../../unknowns/U-1077-tdo-fmv-cartridge-survey.md)
 
 ## Test expectations
@@ -320,6 +343,10 @@ known, so claims 10 and 12 to 14 describe the chip vendor's program and may not 
   storage fills. Compare the selected target with explicit packet timing (CL450 notes 13–14).
 - Woody video input: verify all four alignments and stalls at both FIFOs. Split a picture start
   across aligned DMA transfers and check its byte offset, decode target and pixels (claim 16).
+- Woody audio DMA and `top-mpeg1-audio` handoff: verify all four audio skip-bit combinations,
+  Layer I/II decode bit-exact against `top-mpeg1-audio`, split-frame DMA writes, stalls across the
+  write FIFO, decoder coded buffer, PCM ring and read FIFO, `ADMA_OUT` pause/resume, hard/soft
+  reset and CLIO `INT1` bits 2/6/7 with `GPIO0` handshake (claim 18).
 - Interrupt mask changes follow CL450 note 12. Check command snapshots, the picture that permits
   dispatch, accumulated events and the status word across acknowledgement.
 - Decoding: `cargo test -p top-mpeg1` covers the standard. The rounding of the real chip needs a

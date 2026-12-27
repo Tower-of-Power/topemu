@@ -5587,6 +5587,7 @@ dependencies = [
  "top-clio",
  "top-madam",
  "top-mpeg1",
+ "top-mpeg1-audio",
  "top-state",
  "top-time",
 ]

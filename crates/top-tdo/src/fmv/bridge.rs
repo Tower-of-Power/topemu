@@ -4,7 +4,7 @@
 
 use top_cl450::{Host, HostError};
 
-use super::VideoInput;
+use super::{AudioPath, VideoInput};
 
 /// Maximum cartridge ROM size addressed through `ADDRREG` and `ROMREG` (2 MiB, note 7).
 pub const MAX_ROM_BYTES: usize = 2 * 1024 * 1024;
@@ -29,6 +29,12 @@ const WOODY_ID_VALUE: u32 = 0x0300_0000;
 const NO_ROM_BIT: u32 = 1 << 23;
 const VSYNC_ENABLE_BIT: u32 = 1;
 const VSYNC_STATUS_BIT: u32 = 1;
+const FMV_RESET_BIT: u32 = 1 << 1;
+const AUDIO_RESET_BIT: u32 = 1 << 2;
+const AUDIO_DMA_OUT_BIT: u32 = 1 << 4;
+const AUDIO_DMA_IN_BIT: u32 = 1 << 5;
+const GPIO0_DIR_BIT: u32 = 1 << 14;
+const GPIO0_BIT: u32 = 1 << 17;
 
 const CL450_REGISTER_BANK: u32 = 1 << 10;
 const CL450_REGISTER_WORD_MASK: u32 = 0x7f;
@@ -47,11 +53,12 @@ pub enum BridgeError {
 ///
 /// Models identity (`FMVID`), reserved status (`UNC_SYSBITS`), cartridge ROM
 /// reads (`ADDRREG`/`ROMREG`), `FMVCNTL` set/clear, indirect CL450 host
-/// accesses (`ADDRREG`/`VIDREG`), geometry/dither/`LFSRREG` latches and
-/// Woody's vertical sync interrupt status (`FMVSTAT`).
+/// accesses (`ADDRREG`/`VIDREG`), audio DMA/reset/`GPIO0` interrupt helpers,
+/// geometry/dither/`LFSRREG` latches and Woody's vertical sync interrupt
+/// status (`FMVSTAT`).
 /// Indirect audio registers (`AUDREG`), CL450 DRAM accesses, DMA request
-/// thresholds and `FMVCNTL` hardware side effects remain unmodelled
-/// (U-3740, U-3742, U-3743, U-3744).
+/// thresholds and remaining `FMVCNTL` hardware side effects remain unmodelled
+/// (U-3740, U-3742, U-3743, U-3744, U-3754).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Woody {
     fmvid: u32,
@@ -62,6 +69,7 @@ pub struct Woody {
     vid2: u32,
     lfsr: u32,
     vsync_pending: bool,
+    audio_irq_clear_pulse: bool,
     dither1: u32,
     dither2: u32,
 }
@@ -84,6 +92,7 @@ impl Woody {
             vid2: 0,
             lfsr: 0,
             vsync_pending: false,
+            audio_irq_clear_pulse: false,
             dither1: 0,
             dither2: 0,
         })
@@ -101,6 +110,97 @@ impl Woody {
     #[must_use]
     pub fn start_video_input(&self, input: &mut VideoInput, dma_length: u32) -> Option<u32> {
         input.start(self.control, dma_length)
+    }
+
+    /// True while either `FMVCNTL` bit 2 (`RESETAUDIO`) or bit 1 (`RESETFMV`)
+    /// is asserted (note 12, U-3743).
+    #[must_use]
+    pub const fn audio_reset_asserted(&self) -> bool {
+        self.control & (AUDIO_RESET_BIT | FMV_RESET_BIT) != 0
+    }
+
+    /// Apply an asserted `RESETAUDIO` or `RESETFMV` control bit to `audio` at
+    /// a caller-scheduled reset event (note 12, U-3754). Returns `true` if
+    /// `audio` was reset.
+    #[must_use]
+    pub fn sync_audio_reset(&self, audio: &mut AudioPath) -> bool {
+        if !self.audio_reset_asserted() {
+            return false;
+        }
+        audio.reset();
+        true
+    }
+
+    /// Start a `RAMtoEXTERNAL` coded audio transfer using the current
+    /// `FMVCNTL` bits and a sign-extended MADAM length register (note 10).
+    /// Returns `None` while audio reset is asserted or if the transfer is
+    /// rejected. Leaves `FMVCNTL` unchanged (U-3754).
+    #[must_use]
+    pub fn start_audio_input(&self, audio: &mut AudioPath, dma_length: u32) -> Option<u32> {
+        if self.audio_reset_asserted() {
+            return None;
+        }
+        audio.start_input(self.control, dma_length)
+    }
+
+    /// Offer one 32-bit RAM word to `audio` when `FMVCNTL` bit 5 (`ADMA_IN`)
+    /// is enabled and audio reset is deasserted (note 10).
+    #[must_use]
+    pub fn push_audio_word(&self, audio: &mut AudioPath, word: [u8; 4]) -> bool {
+        if self.audio_reset_asserted() || self.control & AUDIO_DMA_IN_BIT == 0 {
+            return false;
+        }
+        audio.push_coded_word(word)
+    }
+
+    /// Start an `EXTERNALtoRAM` PCM output transfer using the current
+    /// `FMVCNTL` bits and a sign-extended MADAM length register (note 11).
+    /// Returns `None` while audio reset is asserted or if the transfer is
+    /// rejected.
+    #[must_use]
+    pub fn start_audio_output(&self, audio: &mut AudioPath, dma_length: u32) -> Option<u32> {
+        if self.audio_reset_asserted() {
+            return None;
+        }
+        audio.start_output(self.control, dma_length)
+    }
+
+    /// Pop one 32-bit big-endian stereo PCM word from `audio` when `FMVCNTL`
+    /// bit 4 (`ADMA_OUT`) is enabled and audio reset is deasserted (note 11).
+    /// Clearing bit 4 pauses an in-progress output transfer without triggering
+    /// output underflow.
+    #[must_use]
+    pub fn pop_audio_word(&self, audio: &mut AudioPath) -> Option<[u8; 4]> {
+        if self.audio_reset_asserted() || self.control & AUDIO_DMA_OUT_BIT == 0 {
+            return None;
+        }
+        audio.pop_pcm_word()
+    }
+
+    /// Consume a pending Portfolio `GPIO0` audio-interrupt clear pulse (bit 17
+    /// cleared while bits 17 and 14 were both set) and release `audio`'s
+    /// peripheral interrupt latch (note 12, U-3754). Returns `true` if a
+    /// pulse was consumed.
+    #[must_use]
+    pub fn acknowledge_audio_interrupt(&mut self, audio: &mut AudioPath) -> bool {
+        if !self.audio_irq_clear_pulse {
+            return false;
+        }
+        self.audio_irq_clear_pulse = false;
+        audio.acknowledge_interrupt();
+        true
+    }
+
+    /// Effective peripheral interrupt level combining Woody's enabled vertical
+    /// sync status, the CL450 interrupt pin and the audio peripheral interrupt
+    /// latch (notes 5, 9 and 12).
+    #[must_use]
+    pub const fn interrupt_asserted_with_audio<const N: usize>(
+        &self,
+        host: &Host<N>,
+        audio: &AudioPath,
+    ) -> bool {
+        self.interrupt_asserted(host) || audio.interrupt_asserted()
     }
 
     /// Latch Woody's vertical sync interrupt status in `FMVSTAT` bit 0 at a
@@ -177,7 +277,14 @@ impl Woody {
             SYSBITS_OFFSET => {}
             ADDRESS_OFFSET => self.address = value,
             CONTROL_SET_OFFSET => self.control |= value,
-            CONTROL_CLEAR_OFFSET => self.control &= !value,
+            CONTROL_CLEAR_OFFSET => {
+                if (self.control & (GPIO0_DIR_BIT | GPIO0_BIT) == (GPIO0_DIR_BIT | GPIO0_BIT))
+                    && (value & GPIO0_BIT != 0)
+                {
+                    self.audio_irq_clear_pulse = true;
+                }
+                self.control &= !value;
+            }
             VIDEO_OFFSET => {
                 let register = self.cl450_register_offset()?;
                 let [lo, hi, ..] = value.to_le_bytes();

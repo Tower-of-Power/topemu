@@ -1,25 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
-//! 3DO FMV cartridge, Woody register window, coded video input and interrupt service.
+//! 3DO FMV cartridge, Woody register window, coded video/audio DMA and interrupt service.
 //!
 //! # Overview
 //!
 //! Woody exposes the FMV cartridge's 32-bit register window (`0x0340_C000..=0x0340_C038`),
-//! routes indirect ROM and CL450 host accesses through `ADDRREG`, and streams
-//! aligned MADAM words into the CL450 coded input port. The CL450 reports
-//! picture events to Portfolio through the host port while Woody latches its
-//! own vertical sync status. No cartridge is installed on the machine bus.
+//! routes indirect ROM and CL450 host accesses through `ADDRREG`, streams
+//! aligned MADAM words into the CL450 coded input port, and bridges MADAM's
+//! `RAMtoEXTERNAL` / `EXTERNALtoRAM` audio DMA channels to
+//! [`top_mpeg1_audio::Audio`]. The CL450 reports picture events to Portfolio
+//! through the host port while Woody latches its own vertical sync status and
+//! peripheral audio interrupt line. No cartridge is installed on the machine bus.
 //!
 //! # Register map
 //!
-//! Woody window (`0x0340_C000`), DMA input \[1–3, 8–9] and Portfolio status word \[6]:
+//! Woody window (`0x0340_C000`), DMA channels \[1–3, 8–11] and Portfolio status word \[6]:
 //!
 //! ```text
 //! 0340_C000     FMVID         R    31:24=0x03, 23=no-ROM, 22:16=type, 15:12=rev, 0=audio
 //! 0340_C004     UNC_SYSBITS   R/W  reserved, reads 0
 //! 0340_C008     ADDRREG       W    indirect address (ROM byte, or (reg>>1)|(1<<10) for CL450)
 //! 0340_C00C     ROMREG        R    cartridge ROM byte in bits 7:0 (<= 2 MiB)
-//! 0340_C010/14  FMVCNTL_S/C   R/W  set/clear: 22 skip first video halfword,
-//!                                  21 skip last video halfword, 7 video DMA in enable,
+//! 0340_C010/14  FMVCNTL_S/C   R/W  set/clear: 24/23 skip first/last audio halfword,
+//!                                  22/21 skip first/last video halfword, 20 SBOF,
+//!                                  17 GPIO0, 14 GPIODIR0, 7 video DMA in enable,
+//!                                  5/4 audio DMA in/out enable, 2/1 audio/FMV reset,
 //!                                  0 Woody vertical sync interrupt enable
 //! 0340_C018     AUDREG        R/W  indirect audio decoder register (unmodelled, U-3744)
 //! 0340_C01C     VIDREG        R/W  indirect CL450 register (low 16 bits) or low DRAM
@@ -29,6 +33,8 @@
 //! 0340_C030     FMVSTAT       R/W  bit 0 Woody vertical sync interrupt, write 1 to clear
 //! 0340_C034/38  DITHER1/2     R/W  16-bit RGB dither matrices
 //! 0330_04D0     RAM to UNCLE       aligned source, byte length minus four
+//! 0330_04E0     RAM to EXTERNAL    aligned source, byte length minus four (audio in)
+//! 0330_0560     EXTERNAL to RAM    aligned destination, byte length minus four (PCM out)
 //! CL450 host word 10          R/W  video interrupt status
 //! ```
 //!
@@ -91,6 +97,29 @@
 //!    latches while masked and clears only on a write with bit 0 set, and
 //!    the standalone bridge asserts its peripheral interrupt line when
 //!    either the CL450 pin or an enabled vertical sync status is active.
+//! 10. Coded audio input (`RAMtoEXTERNAL`, `0x0330_04E0`) mirrors video
+//!     alignment using `FMVCNTL` bits 24 (skip first audio halfword), 23
+//!     (skip last audio halfword) and 5 (audio DMA in enable), through a
+//!     16-byte Woody audio write FIFO into [`top_mpeg1_audio::Audio`]
+//!     \[2, 10]. Confidence: `official (vendor source)` for the control bits,
+//!     alignment sequence and FIFO size. See [`AudioPath`] and U-3754 for the
+//!     standalone FIFO stall and handoff contracts.
+//! 11. Decoded audio output (`EXTERNALtoRAM`, `0x0330_0560`) streams 16-bit
+//!     MSB-first stereo PCM (1,152 sample pairs = 4,608 bytes per Layer II
+//!     frame) through a 16-byte Woody audio read FIFO gated by `FMVCNTL` bit
+//!     4 (audio DMA out enable) \[2, 10, 11]. Portfolio pauses an active read
+//!     by clearing bit 4 when waiting for writes and resumes it by setting
+//!     bit 4 \[10]. Confidence: `official (vendor source)` for the driver
+//!     sequence, 16-bit MSB-first setup and 16-byte FIFO size; see [`AudioPath`],
+//!     U-3744 and U-3754 for PCM packing and ring capacity.
+//! 12. Audio DMA completions signal CLIO `INT1` bit 6 (`DEXTW`) and bit 7
+//!     (`DEXTR`) \[3, 7, 10]. Audio decoder events share `INT1` bit 2
+//!     (`PDINT`), cleared in Woody by pulsing `GPIO0` (bit 17) high then low
+//!     with `GPIODIR0` (bit 14) set \[10, 11]. Hard audio reset uses
+//!     `FMVCNTL` bit 2 (`RESETAUDIO`, or subsystem bit 1 `RESETFMV`) \[2, 11].
+//!     Confidence: `official` for CLIO `INT1` assignments,
+//!     `official (vendor source)` for the `GPIO0` pulse and reset writes;
+//!     exact silicon timing and polarity remain open in U-3743 and U-3754.
 //!
 //! # Known unknowns
 //!
@@ -101,6 +130,8 @@
 //! - U-3743 — DMA request thresholds, reset defaults and control signals.
 //! - U-3744 — audio decoder registers (`AUDREG`) and PCM output.
 //! - U-3752 — skip latch lifetime and FIFO occupancy during alignment.
+//! - U-3754 — audio DMA skip latches, FIFO/ring stall boundaries, reset
+//!   polarity and `GPIO0` interrupt clear timing.
 //!
 //! # References
 //!
@@ -108,22 +139,31 @@
 //!   `bee7b0c8e4287083c73cb5497b658880c9e7af8e`, under `src/drivers/fmv/`:
 //!   `FMVVideoDriver.c:405-444,458-504,518-540` (write and completion).
 //! - \[2] Same revision, `Woody.h:43-88,111-147,177-184` (register layout,
-//!   identity, control bits, status and FIFO sizes), `Woody.c:119-127`
-//!   (video input enable).
+//!   identity, control bits, status and FIFO sizes), `Woody.c:99-127`
+//!   (audio and video DMA enables).
 //! - \[3] `crates/top-machine-tdo/src/pbus.rs:280-307` (register addresses).
 //! - \[4] `crates/top-cl450/src/lib.rs:53-57` (coded input port, note 4).
 //! - \[5] `crates/top-madam/src/lib.rs:211-223,803-819` (DMA stack and handoff).
 //! - \[6] Same revision as \[1], `CL450.h:82-86`, `CL450.c:911-934,971-975`,
 //!   `FMVVideoDriver.c:549-621,666-668` and `Woody.c:139-157`.
-//! - \[7] `crates/top-clio/src/lib.rs:257-268` (peripheral interrupt).
-//! - \[8] Same revision as \[1], `Woody.c:12-14,55-97,176-285,292-298`
+//! - \[7] `crates/top-clio/src/lib.rs:257-270` (peripheral and audio DMA interrupts).
+//! - \[8] Same revision as \[1], `Woody.c:12-19,55-97,176-285,292-298`
 //!   (ROM/audio/video indirect addressing, probe, control readback and setup),
 //!   `FMVDriver.c:262` (`FMVCNTL_C` readback), `CL450.c:986` (`FMVCNTL_S`
 //!   readback) and `src/app/oper/ramdevice.c:254-260` (boot probe and 2 MiB ROM).
 //! - \[9] Same revision as \[1], `FMVROM.c:40-57` (byte-wise ROM word reads).
+//! - \[10] Same revision as \[1], `FMVAudioDriver.c:287-288,636-659,677-680,793-910,933-1094,1182-1184`
+//!   (audio DMA setup, alignment, pausing, completion and interrupt handlers).
+//! - \[11] Same revision as \[1], `AV110.c:121-127,220-261,374-379,419-433`
+//!   (audio reset, 16-bit MSB-first PCM setup and `GPIO0` interrupt clear).
 
+mod audio;
 mod bridge;
 
+pub use audio::{
+    AUDIO_DMA_IN_INT1_BIT, AUDIO_DMA_OUT_INT1_BIT, AUDIO_READ_FIFO_BYTES, AUDIO_WRITE_FIFO_BYTES,
+    AudioDecodeStep, AudioPath, AudioStatus, PCM_RING_SAMPLES,
+};
 pub use bridge::{BridgeError, MAX_ROM_BYTES, Woody};
 
 use top_cl450::CodedInput;
