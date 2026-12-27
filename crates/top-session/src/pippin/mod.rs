@@ -10,8 +10,11 @@
 //!    machine with the current battery, flash, tray and controllers.
 //! 4. Only a retained frame can publish writes. A foreign state detaches
 //!    changed memories independently. Rewind awaits measurement (ADR-0071).
+//! 5. The memory module belongs to the board at launch (ADR-0058 §3).
+//!    A reset or power cycle keeps it. The bank sizes already belong to
+//!    the machine's state identity, so a load cannot resize the console.
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, format, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_core::{
@@ -19,11 +22,11 @@ use top_core::{
     pippin::{Launch, Machine, Model, Pippin, PippinExt, PowerOnError, applejack::Unit},
 };
 use top_host_api::{
-    AvInfo, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent,
-    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PcmBatch, PortDevice, PortSet, Probe, Ratio, ResetKind,
-    RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
-    StateToken, StopReason, Time, VideoOut,
+    AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase, FrameOutputs,
+    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
 };
 use top_state::file::{self, Directory};
 use top_time::{PippinTimebase, civil::CivilTime};
@@ -74,6 +77,7 @@ pub struct PippinSession {
     instance: NonZeroU64,
     model: Model,
     module_mib: usize,
+    options: Vec<OptionDef>,
     picture: present::Picture,
     pcm: Pcm,
     digests: Option<FrameDigests>,
@@ -110,6 +114,7 @@ impl PippinSession {
             instance,
             model,
             module_mib,
+            options: option_schema(),
             picture: present::Picture::new(),
             pcm: Pcm {
                 first: 0,
@@ -430,17 +435,60 @@ impl CoreSession for PippinSession {
     }
 }
 
+/// The size of the module alone, excluding on-board RAM and video memory.
+pub const EXPANSION_KEY: &str = "pippin.expansion";
+
+/// Stable setting keys and the corresponding `Launch::module_mib` values.
+pub const MODULES: [(&str, usize); 5] = [
+    ("none", 0),
+    ("2mib", 2),
+    ("4mib", 4),
+    ("8mib", 8),
+    ("16mib", 16),
+];
+
+/// The same choices before launch and in the running session.
+#[must_use]
+pub fn option_schema() -> Vec<OptionDef> {
+    vec![OptionDef {
+        key: EXPANSION_KEY.into(),
+        label: "Memory expansion".into(),
+        description: "Adds RAM to the Atmark's 5 MiB of main memory. Video memory stays at 1 MiB."
+            .into(),
+        category: None,
+        values: MODULES
+            .into_iter()
+            .map(|(key, mib)| OptionValue {
+                key: key.into(),
+                label: if mib == 0 {
+                    "None".into()
+                } else {
+                    format!("{mib} MiB")
+                },
+            })
+            .collect(),
+        default: MODULES[0].0.into(),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    }]
+}
+
 impl OptionSet for PippinSession {
     fn categories(&self) -> &[OptionCategory] {
         &[]
     }
 
     fn schema(&self) -> &[OptionDef] {
-        &[]
+        &self.options
     }
 
-    fn value(&self, _: &str) -> Option<&str> {
-        None
+    fn value(&self, key: &str) -> Option<&str> {
+        if key != EXPANSION_KEY {
+            return None;
+        }
+        MODULES
+            .into_iter()
+            .find_map(|(name, mib)| (mib == self.module_mib).then_some(name))
     }
 }
 

@@ -4,7 +4,7 @@
 - **Date:** 2026-12-23
 - **Slug:** `pippin`. Unknown range: U-5000..U-5099.
 - **Input:** the [research note](README.md). Read its provenance paragraph first: most board facts are still `recalled`.
-- **Status:** ADB keyboard and mouse parts. Epic #2815 has the list of tickets.
+- **Status:** Atmark memory expansion option. Epic #2815 has the list of tickets.
 
 ## Status (2026-12-27)
 
@@ -22,6 +22,7 @@ commercial disc has been run.
 | `top-session`, `top-runtime` | Atmark session with AppleJack, keyboard and mouse input, disc swaps through `MediaControl`, VGA output, audio, saved states and console-owned flash, parameter RAM and clock files (P-1, P-12) |
 | `top-disc`, `top-content`, `top-app` | Read-only Apple partition map and HFS identification (S-8), system and profile key `apple.pippin`, library rows for disc images and playlists (P-1) |
 | `top-content`, `top-runtime` | M-3. Choose `pippin.rom` per console or game (`golden-master`, `1.0`, `1.2`, `1.3`). The BIOS folder holds the selected image or all four 1.0 chips, loose or in ZIP files. The runtime verifies each SHA-1 before opening saves. |
+| `top-session`, `top-runtime` | M-13. Choose `pippin.expansion` per console or game at launch (`none` by default, `2mib`, `4mib`, `8mib`, `16mib`). The module adds to the Atmark's 5 MiB of main RAM. Synthetic programs probe the banks. Verification of the ROM's own sizing routine remains part of M-5 (U-5022). |
 
 What comes next:
 

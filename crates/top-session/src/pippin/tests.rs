@@ -5,7 +5,7 @@ use super::*;
 use crate::save_set::DetachReason;
 use top_core::{
     CdMedia, CdSector, CdTrack,
-    pippin::{BuildError, DiscSet, Kept, ROM_BYTES},
+    pippin::{BuildError, DiscSet, EXPANSION_MIB, Kept, ROM_BYTES},
 };
 use top_host_api::{ControlError, DeviceInput, DevicePath};
 
@@ -118,6 +118,99 @@ fn run(session: &mut PippinSession, ctl: RunControl) -> Sound {
         assert!(matches!(out.video, VideoOut::None));
     }
     sound
+}
+
+#[test]
+fn pippin_expansion_probes_reach_the_fitted_banks_only() {
+    // Probe the last word of each possible bank size, away from the
+    // alias pages. Read both 1 MiB banks after writing both (U-5022).
+    let mut words = Vec::new();
+    store(&mut words, 0x020f_fffc, 1);
+    store(&mut words, 0x030f_fffc, 2);
+    words.extend([
+        0x809e_0000, // lwz r4,0(r30)
+        0x3fc0_0210, // lis r30,0x0210
+        0x807e_fffc, // lwz r3,-4(r30)
+    ]);
+    store(&mut words, 0x023f_fffc, 4);
+    words.push(0x80be_0000); // lwz r5,0(r30)
+    store(&mut words, 0x027f_fffc, 8);
+    words.push(0x80de_0000); // lwz r6,0(r30)
+    store(&mut words, 0x02ff_fffc, 16);
+    words.push(0x80fe_0000); // lwz r7,0(r30)
+    let rom = raster(words);
+
+    // Unanswered data reads follow the board policy (U-5025).
+    let hole = u32::MAX;
+    let cases = [
+        (0, [hole; 5]),
+        (2, [1, 2, hole, hole, hole]),
+        (4, [1, hole, 4, hole, hole]),
+        (8, [1, hole, 4, 8, hole]),
+        (16, [1, hole, 4, 8, 16]),
+    ];
+    assert!(MODULES[1..].iter().map(|row| row.1).eq(EXPANSION_MIB));
+    for (module_mib, expected) in cases {
+        let mut launch = Launch::new(Model::Atmark, rom.clone(), CivilTime::Y2000);
+        launch.module_mib = module_mib;
+        let mut session = start(launch);
+        run(&mut session, RETAIN);
+        let machine = session.system().machine();
+        assert_eq!(machine.cpu().reg.gpr[3..8], expected, "{module_mib} MiB");
+        assert_eq!(machine.board().memory().ram().len(), (5 + module_mib) << 20);
+        assert_eq!(machine.board().memory().frame_buffer().len(), 1 << 20);
+    }
+}
+
+#[test]
+fn pippin_expansion_survives_resets_and_rejects_mismatched_states() {
+    let expanded = |module_mib| {
+        let mut words = Vec::new();
+        store(&mut words, 0x0300_0000, 0x1234_abcd);
+        let mut launch = Launch::new(Model::Atmark, raster(words), CivilTime::Y2000);
+        launch.module_mib = module_mib;
+        start(launch)
+    };
+    let second_bank = |session: &PippinSession| {
+        let bytes = session.system().machine().board().memory().ram().bytes();
+        let offset = 6 << 20;
+        u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    };
+    let mut session = expanded(2);
+    let initial = second_bank(&session);
+    run(&mut session, RETAIN);
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    let expected = session.state_hash().unwrap();
+    assert_eq!(second_bank(&session), 0x1234_abcd);
+    assert_eq!(
+        session.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: EXPANSION_KEY.into(),
+                value: "8mib".into(),
+            },
+        }),
+        Err(EventError::Unsupported)
+    );
+    assert_eq!(session.state_hash().unwrap(), expected);
+    session.reset(ResetKind::Soft).unwrap();
+    assert_eq!(second_bank(&session), 0x1234_abcd);
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(second_bank(&session), initial);
+    assert_eq!(session.options().value(EXPANSION_KEY), Some("2mib"));
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(session.state_hash().unwrap(), expected);
+    assert_eq!(second_bank(&session), 0x1234_abcd);
+
+    for module in [0, 4] {
+        let mut other = expanded(module);
+        let before = other.state_hash().unwrap();
+        assert_eq!(
+            other.load_bytes(StateContext::File, &saved),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(other.state_hash().unwrap(), before);
+    }
 }
 
 #[test]

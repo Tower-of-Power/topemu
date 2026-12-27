@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Apple Pippin firmware, ports and console storage. Only the Atmark has
 //! known RAM banks (U-5022). The caller supplies the imported disc set.
-//! The per-game ROM choice takes precedence over the console setting.
-//! There is no implicit choice or fallback to a different revision (D6).
+//! Per-game choices of ROM and memory module take precedence over the
+//! console settings. The expansion slot defaults to empty. The ROM has
+//! no implicit choice or fallback to a different revision (D6).
 //!
 //! ADR-0070 raw files hold the chip bytes. The parameter memory's clock file
 //! holds the Cuda seconds since 1904 (u32), then the ADR-0069 stamp (u64),
@@ -14,14 +15,15 @@ use std::{io, num::NonZeroU64};
 use top_content::firmware::pippin::{CATALOG, Revision};
 use top_core::pippin::{DiscSet, Kept, Launch, Model, PippinExt};
 use top_host_api::{
-    CoreSession, DevicePath, FrameRef, SaveDecl, SaveId, Time,
+    CoreSession, DevicePath, FrameRef, OptionDef, SaveDecl, SaveId, Time,
     clock::{self, CivilTime, ClockChoice, ClockDecl, ClockKind, ClockOrigin, ClockSource},
     saves::{ClockPart, FirstImage, SaveForm, SaveOwner, SaveSize},
 };
 use top_session::{
     FrameDigests, PippinSession,
     pippin::{
-        ADB_KEYBOARD, ADB_MOUSE, APPLEJACK, CONTROLS, EMPTY, FLASH, KEYBOARD, MOUSE, PARAMETER_RAM,
+        ADB_KEYBOARD, ADB_MOUSE, APPLEJACK, CONTROLS, EMPTY, EXPANSION_KEY, FLASH, KEYBOARD,
+        MODULES, MOUSE, PARAMETER_RAM, option_schema,
     },
     save_set::{DetachReason, SaveSet},
 };
@@ -54,6 +56,14 @@ pub fn revision(start: &StartRequest<'_>) -> io::Result<Revision> {
         .into_iter()
         .find(|row| row.key() == key)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Pippin ROM revision."))
+}
+
+fn module_mib(start: &StartRequest<'_>) -> io::Result<usize> {
+    let key = start.option(EXPANSION_KEY).unwrap_or(MODULES[0].0);
+    MODULES
+        .into_iter()
+        .find_map(|(name, mib)| (name == key).then_some(mib))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Unknown Pippin memory module."))
 }
 
 const MODEL: &str = "atmark";
@@ -131,6 +141,10 @@ const PORTS: &[PortDecl] = &[
 ];
 
 impl FamilyRuntime for Pippin {
+    fn options(&self) -> Vec<OptionDef> {
+        option_schema()
+    }
+
     fn ports(&self) -> &'static [PortDecl] {
         PORTS
     }
@@ -192,20 +206,22 @@ impl Console {
     /// every disc. No folder starts a new console without a writer.
     ///
     /// # Errors
-    /// Refuses missing or unknown firmware, unreadable or damaged saves
-    /// and invalid launch media.
+    /// Refuses an unknown memory module, missing or unknown firmware,
+    /// unreadable or damaged saves and invalid launch media.
     pub fn open(
         start: &StartRequest<'_>,
         discs: DiscSet,
         choice: ClockChoice,
         folder: Option<SaveFolder>,
     ) -> io::Result<Self> {
+        let module = module_mib(start)?;
         let rom = revision(start)?.load(start.firmware)?;
-        Self::open_rom(rom, discs, choice, folder)
+        Self::open_rom(rom, module, discs, choice, folder)
     }
 
     fn open_rom(
         rom: Box<[u8]>,
+        module_mib: usize,
         discs: DiscSet,
         choice: ClockChoice,
         folder: Option<SaveFolder>,
@@ -237,6 +253,7 @@ impl Console {
             kept.parameters.copy_from_slice(&bytes);
         }
         let mut launch = Launch::new(Model::Atmark, rom, start.now);
+        launch.module_mib = module_mib;
         launch.discs = discs;
         launch.flash = flash.memory.as_deref();
         launch.kept = Some(&kept);
@@ -436,6 +453,83 @@ mod tests {
     }
 
     #[test]
+    fn pippin_expansion_choices_match_the_running_console() {
+        let dir = Scratch::new();
+        let profile = top_content::Profile::from_key("apple.pippin").unwrap();
+        let content = crate::start::Content::new(profile, []);
+        let selected = |config: &Config| {
+            module_mib(&StartRequest {
+                config,
+                key: "disc",
+                content: &content,
+                firmware: &dir.0,
+            })
+            .unwrap()
+        };
+        let mut config = Config::default();
+        assert_eq!(selected(&config), 0);
+        let rows = RUNTIME.options();
+        let row = rows.iter().find(|row| row.key == EXPANSION_KEY).unwrap();
+        assert_eq!(row.default, "none");
+        assert!(row.takes_effect_on_load);
+        assert!(row.allowed_in_integrity_mode());
+        assert_eq!(row.values.len(), 5);
+        for (value, mib) in row.values.iter().zip([0, 2, 4, 8, 16]) {
+            config.options.insert(row.key.clone(), value.key.clone());
+            let module = selected(&config);
+            assert_eq!(module, mib);
+            let mut console = Console::open_rom(
+                vec![0; ROM_BYTES].into(),
+                module,
+                DiscSet::default(),
+                HOST,
+                None,
+            )
+            .unwrap();
+            let options = console.core().options();
+            assert_eq!(options.schema(), rows);
+            assert_eq!(options.value(EXPANSION_KEY), Some(value.key.as_str()));
+            assert_eq!(options.value("other"), None);
+            let memory = console.session.system().machine().board().memory();
+            assert_eq!(memory.ram().len(), (5 + mib) << 20);
+        }
+        let own = config.game_options.entry("disc".into()).or_default();
+        own.insert(EXPANSION_KEY.into(), "none".into());
+        assert_eq!(selected(&config), 0);
+        let own = config.game_options.get_mut("disc").unwrap();
+        own.insert(EXPANSION_KEY.into(), "2mib".into());
+        assert_eq!(selected(&config), 2);
+    }
+
+    #[test]
+    fn pippin_invalid_expansion_stops_before_firmware_and_saves() {
+        let dir = Scratch::new();
+        let saves = dir.0.join("saves");
+        let mut config = Config::default();
+        config.options.insert(EXPANSION_KEY.into(), "4mib".into());
+        let own = config.game_options.entry("disc".into()).or_default();
+        own.insert(EXPANSION_KEY.into(), "3mib".into());
+        let profile = top_content::Profile::from_key("apple.pippin").unwrap();
+        let request = StartRequest {
+            config: &config,
+            key: "disc",
+            content: &crate::start::Content::new(profile, []),
+            firmware: &dir.0,
+        };
+        let error = Console::open(
+            &request,
+            DiscSet::default(),
+            HOST,
+            Some(saves.clone().into()),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("memory module"));
+        assert!(!saves.exists());
+    }
+
+    #[test]
     fn pippin_unrecognized_rom_stops_before_opening_console_files() {
         let dir = Scratch::new();
         let saves = dir.0.join("saves");
@@ -483,6 +577,7 @@ mod tests {
     fn start(dir: &Scratch, choice: ClockChoice) -> io::Result<Console> {
         Console::open_rom(
             vec![0; ROM_BYTES].into(),
+            0,
             DiscSet::default(),
             choice,
             Some(dir.0.clone().into()),
@@ -706,6 +801,7 @@ mod tests {
         );
         let mut detached = Console::open_rom(
             vec![0; ROM_BYTES].into(),
+            0,
             DiscSet::default(),
             HOST,
             Some(SaveFolder {
