@@ -773,7 +773,7 @@ fn ft3_buzzer_off_grid_start_stop_reprogram_and_restore_match_exact_pcm() {
     let sum0_b = ref_pwm_cycles(30, 20, &mut c2, &mut d2, 30);
     let sum1 = ref_pwm_cycles(30, 20, &mut c2, &mut d2, 50);
     let span = i32::from(CERAMIC_CYCLES_PER_SAMPLE);
-    let expected = vec![
+    let expected = [
         i16::try_from(((sum0_a + sum0_b) * 4_096) / span).unwrap(),
         i16::try_from((sum1 * 4_096) / span).unwrap(),
     ];
@@ -783,6 +783,8 @@ fn ft3_buzzer_off_grid_start_stop_reprogram_and_restore_match_exact_pcm() {
         assert_eq!(batch.first, 0);
         emitted.extend_from_slice(batch.samples);
     }));
+    assert_eq!(emitted, expected);
+
     // 4. Port reset mid-sample also preserves the partial pre-reset contribution.
     let mut pr_vmu = running_vmu().0;
     let mut pr_flash = vec![0u8; FLASH_LEN];
@@ -811,7 +813,7 @@ fn ft3_buzzer_off_grid_start_stop_reprogram_and_restore_match_exact_pcm() {
     }));
     assert_eq!(
         pr_emitted,
-        vec![i16::try_from((pr_sum * 4_096) / span).unwrap()]
+        [i16::try_from((pr_sum * 4_096) / span).unwrap()]
     );
 }
 
