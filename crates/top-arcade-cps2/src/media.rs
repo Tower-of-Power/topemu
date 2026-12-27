@@ -22,15 +22,16 @@ pub enum Profile {
     /// Explicitly unprotected board with the verified original sound device.
     Unprotected,
     Protected,
+    /// Already-plain program with a second decode of the OBJ outputs.
     Phoenix,
 }
 
 impl Profile {
-    /// Whether the board implements this program bus. Media validation
-    /// (including the original DSP for an unprotected board) is separate.
+    /// Whether the board implements this program bus. Media validation is
+    /// separate. Every non-synthetic cabinet requires the original DSP.
     #[must_use]
     pub const fn supported(self) -> bool {
-        matches!(self, Self::Synthetic | Self::Unprotected)
+        matches!(self, Self::Synthetic | Self::Unprotected | Self::Phoenix)
     }
 }
 
@@ -81,7 +82,7 @@ impl Regions {
         if self.device.len() != DEVICE_LEN {
             return Err(RegionError::DeviceLength);
         }
-        if profile == Profile::Unprotected && Sha1::digest(&self.device)[..] != DEVICE_SHA1 {
+        if profile != Profile::Synthetic && Sha1::digest(&self.device)[..] != DEVICE_SHA1 {
             return Err(RegionError::DeviceSignature);
         }
         let hashes = [

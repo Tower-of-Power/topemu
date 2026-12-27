@@ -5,7 +5,7 @@
 //! (top-m68000/src/engine.rs:30-33). The initial E phase is provisional.
 //! No additional target or sound grant delays are established (U-5640).
 
-use crate::{Board, DOT_TICKS, Event, MAIN_TICKS, video::word};
+use crate::{Board, DOT_TICKS, Event, MAIN_TICKS, Profile, video::word};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, SampleAt, Size,
     Stop, Timing, Transaction,
@@ -124,11 +124,21 @@ fn run<C: Master>(cpu: &mut C, pins: &C::Inputs, cycle: &mut Transaction, edge: 
 }
 
 impl Board {
+    // Both lanes share the word decode. CPU-space acknowledges never enter this map.
+    fn main_word_address(&self, address: u32) -> u32 {
+        let word = address & 0xff_fffe;
+        if self.config.profile == Profile::Phoenix && (0xff_fff0..=0xff_fffa).contains(&word) {
+            0x40_0000 | (word & 15)
+        } else {
+            word
+        }
+    }
+
     /// Non-destructive 68000 data-space word inspection. CPU-space
     /// interrupt acknowledges are distinct even at the same address.
     #[must_use]
     pub fn peek_word(&self, address: u32) -> u16 {
-        let addr = address & 0xff_fffe;
+        let addr = self.main_word_address(address);
         let index = addr as usize;
         let video = &self.video;
         let inputs = self.regs.inputs;
@@ -162,7 +172,7 @@ impl Board {
             (true, false) => (data << 8, 0xff00),
             _ => (data & 0xff, 0xff),
         };
-        let addr = address & 0xff_fffe;
+        let addr = self.main_word_address(address);
         let i = addr as usize;
         let video = &mut self.video;
         match addr {

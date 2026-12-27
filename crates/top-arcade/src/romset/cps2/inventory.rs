@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! CP System II protected B-board socket inventories.
+//! CP System II B-board socket inventories.
 //!
 //! ## Overview and socket map
 //! These audit the standard two-board stack only. The A-board supplies the
@@ -19,6 +19,9 @@
 //!    its staging area are padding. Missing media never selects another
 //!    program bus. The US clone replaces the main program, Z80 chain and
 //!    security member, retaining graphics and samples. \[1,2]
+//! 4. The two digital Phoenix revisions replace every main program socket
+//!    and require their own opaque member. Shared graphics and samples
+//!    retain the parent layout regardless of archive packaging. \[2]
 //!
 //! ## Known unknowns
 //! U-5641 covers empty sockets. Use erased high bytes outside populated
@@ -105,6 +108,12 @@ const SECURITY: RomEntry = RomEntry {
     length: 20,
     ..EMPTY
 };
+const PHOENIX: RomEntry = chip(
+    SECURITY,
+    "phoenix.key",
+    0x2cf7_72b0,
+    b"eff33c65a4f3862c231f9e4d6fefa7b34398dbf2",
+);
 const Z80: RomEntry = RomEntry {
     region: AudioCpu,
     length: 0x8000,
@@ -199,6 +208,23 @@ pub static SSF2: RomSetDef = RomSetDef {
         chip(words(8, 3, 1024), "ssf.20m", 0x459d_5c6b, b"32b11ba7a12004aff810d719bff7508204c7b7c0"),
     ],
     ..RomSetDef::empty("ssf2")
+};
+
+// [2] cps2.cpp:11958-11992,12865. The US sound socket differs from the World parent.
+#[rustfmt::skip]
+pub static SSF2UD: RomSetDef = RomSetDef {
+    parent: Some("ssf2"),
+    entries: &[
+        chip(program(0), "ssfud.03a", 0xfad5_daf8, b"5bed5d5af8dffc54d3b3371274a3905f46384f79"),
+        chip(program(1), "ssfud.04a", 0x0d31_af65, b"7e903e18cb899627fedd8ad92594b75b5d8ee8fd"),
+        chip(program(2), "ssfud.05", 0x75c6_51ef, b"8c6f60d3cf10d802190438c403a719bc30ccbeaa"),
+        chip(program(3), "ssfud.06", 0x85c3_ec00, b"29ab3eccc5f9c0dd6bd19eaa83c72e1a1d44b320"),
+        chip(program(4), "ssfud.07", 0x247e_2504, b"b2f13524fe7f75e69d2d8f2dd212340d75030149"),
+        PHOENIX,
+        chip(Z80, "ssf.01", 0xeb24_7e8c, b"24296c18d9b1136d69712bf1c9d9d15463041e83"),
+        BANKS,
+    ],
+    ..RomSetDef::empty("ssf2ud")
 };
 
 // [2] cps2.cpp:8704-8738.
@@ -611,6 +637,18 @@ pub static PROGEAR: RomSetDef = RomSetDef {
         chip(simm(7), "pga-simm.03b", 0x848d_ee32, b"c591288e86ad1624d0fe66563808af9fac786e64"),
     ],
     ..RomSetDef::empty("progear")
+};
+
+// [2] cps2.cpp:11877-11904,12904. All eight graphics SIMMs and four PCM SIMMs are shared.
+#[rustfmt::skip]
+pub static PROGEARUD: RomSetDef = RomSetDef {
+    parent: Some("progear"),
+    entries: &[
+        chip(program(0), "pgau_d.03", 0xba22_b9c5, b"3bacef465ad137b7d618ad7dbe4a0f29b3422a31"),
+        chip(program(1), "pgau_d.04", 0xdf39_27ef, b"2869f3f7c1ae76e9b3ce5c66eed277ee8484aeba"),
+        PHOENIX,
+    ],
+    ..RomSetDef::empty("progearud")
 };
 
 // [2] cps2.cpp:1985-2013.

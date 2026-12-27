@@ -20,6 +20,7 @@
 //! 804040         W   DI/SK/CS D12..14, locks D4..7, Z80 run D3, meters D0/1
 //! 804100..7f         CPS-A/B          900000..92ffff RW graphics
 //! ff0000..ffffff RW  work             fffff2..ffffff CPU-space IACK only
+//! fffff0..fffffb RW  Phoenix only, second decode of 400000..40000b
 //! ```
 //!
 //! ## Behaviour and quirks
@@ -32,8 +33,12 @@
 //!    opposite lane unchanged. Cross-checked \[3]. Only the ×16 EEPROM
 //!    array is durable, with programming times supplied by the fitted part.
 //! 4. Use erased reads for unassigned addresses and zero volatile RAM at
-//!    power-on. Protected and modified profiles have no execution model
-//!    here. Require explicit selection even for synthetic media \[2].
+//!    power-on. Protected programs remain unsupported. Require explicit
+//!    selection even for synthetic media \[2].
+//! 5. On the documented digital Phoenix stack, the already-plain program
+//!    drives both instruction and data cycles. Six words near the top of
+//!    work RAM select the same OBJ latches as 400000. Neither neighbouring
+//!    RAM nor CPU-space acknowledgements are remapped. Single-source \[4].
 //!
 //! ## Known unknowns
 //! U-5640 timing and waits, U-5641 holes and reset levels, U-5642 EEPROM
@@ -50,6 +55,8 @@
 //! - \[3] README.md:161-188, same MAME revision, cps2.cpp:1134-1202,
 //!   1422-1476,1572-1654,1694-1706 and JTCORES
 //!   559abcd0394fe5dc089321dde3a4717b1f26e77c, jtcps2_main.v:240-281.
+//! - \[4] Same MAME revision, src/mame/capcom/cps2.cpp:1378-1403,1867-1872,
+//!   11050-11059,12865,12904. Cycle kinds in crates/top-m68000/src/engine.rs:329-369.
 
 #![no_std]
 #![forbid(unsafe_code)]

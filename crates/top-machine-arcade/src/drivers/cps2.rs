@@ -12,14 +12,18 @@
 //!    board supplies absolute PCM timestamps starting at tick zero.
 //! 3. Only the 128-byte array survives power loss. Pin state and busy
 //!    deadlines belong to the running board.
-//! 4. All commercial entries below require the protected program bus.
+//! 4. The original commercial entries require the protected program bus.
 //!    They advertise no save files. Never apply diagnostic EEPROM timings
 //!    or mount a different set because a security member is absent.
 //!    Only 19XX rotates the native scanout in this group (single-source).
+//! 5. The two digital Phoenix cabinets have separate program identities.
+//!    Use the generic ×16 device model with single-source busy intervals
+//!    of 1.75 ms for a write, 1 ms for an erase and 8 ms for either bulk
+//!    operation. These are comparison defaults pending U-5642.
 //!
 //! ## Known unknowns
-//! U-5642 covers production EEPROM timings. These short tick counts are
-//! properties of the diagnostic part only. U-5661 covers volume stepping.
+//! U-5642 covers production EEPROM timings. The diagnostic has its own
+//! short delays. U-5661 covers volume stepping.
 //!
 //! ## References
 //! - docs/research/cps2/README.md:61-101,161-188,206-218 and plan.md:94-195.
@@ -27,6 +31,8 @@
 //!   src/mame/capcom/cps2.cpp:1134-1202,1422-1476,1572-1654,1676-1706,
 //!   12571-12573,12594,12606,12614,12619,12668,12686,12694,12703,12716,
 //!   12731,12741,12760,12790,12801,12822,12850,12856 (revision and panel).
+//! - Same revision, src/mame/capcom/cps2.cpp:1378-1403,1835,1867-1872,
+//!   12865,12904 and src/devices/machine/eeprom.cpp:42-45,115-158.
 
 use crate::{Parameters, Sink, state::DriverConfig};
 use alloc::{boxed::Box, vec};
@@ -48,11 +54,18 @@ const EEPROM: NvramDecl = NvramDecl {
     length: 128,
     erased: 0xff,
 };
-const TIMING: EepromTiming = EepromTiming {
+const DIAGNOSTIC_TIMING: EepromTiming = EepromTiming {
     write: 101,
     erase: 77,
     write_all: 255,
     erase_all: 99,
+};
+const TICKS_PER_US: u64 = MASTER_HZ as u64 / 1_000_000;
+const CABINET_TIMING: EepromTiming = EepromTiming {
+    write: 1750 * TICKS_PER_US,
+    erase: 1000 * TICKS_PER_US,
+    write_all: 8000 * TICKS_PER_US,
+    erase_all: 8000 * TICKS_PER_US,
 };
 pub static DRIVER: DriverInfo = DriverInfo {
     board_id: BoardId::Cps2,
@@ -78,6 +91,18 @@ pub const GAME: GameDef = GameDef {
     title: "CPS-2 Cabinet Diagnostic",
     driver: &DRIVER,
     set: &sets::DIAGNOSTIC,
+};
+
+static PHOENIX: DriverInfo = DriverInfo { ..DRIVER };
+pub const SSF2UD: GameDef = GameDef {
+    title: "Super Street Fighter II: The New Challengers (USA 930911 Phoenix Edition)",
+    driver: &PHOENIX,
+    set: &sets::SSF2UD,
+};
+pub const PROGEARUD: GameDef = GameDef {
+    title: "Progear (USA 010117 Phoenix Edition)",
+    driver: &PHOENIX,
+    set: &sets::PROGEARUD,
 };
 
 static UPRIGHT: DriverInfo = DriverInfo {
@@ -135,20 +160,33 @@ pub fn wiring(game: &GameDef) -> Option<(Profile, Panel)> {
     if matches(&GAME) {
         return Some((Profile::Synthetic, Panel::SixButton));
     }
+    if matches(&SSF2UD) {
+        return Some((Profile::Phoenix, Panel::SixButton));
+    }
+    if matches(&PROGEARUD) {
+        return Some((Profile::Phoenix, Panel::ThreeButton));
+    }
     PANELS
         .iter()
         .find(|(known, _)| matches(known))
         .map(|&(_, panel)| (Profile::Protected, panel))
 }
 
-/// Inventory entries may be audited, but cannot claim a source by name or boot.
+/// Inventory entries may be audited but cannot boot.
 #[must_use]
 pub fn inventory_only(game: &GameDef) -> bool {
     game.driver.board_id == BoardId::Cps2
         && wiring(game).is_none_or(|(profile, _)| !profile.supported())
 }
 
+/// Automatic discovery of real cabinets requires their own program sockets.
+#[must_use]
+pub fn requires_program_match(game: &GameDef) -> bool {
+    game.driver.board_id == BoardId::Cps2 && !core::ptr::eq(game.set, GAME.set)
+}
+
 pub struct Cabinet {
+    pub(crate) game: &'static GameDef,
     pub(crate) params: Parameters,
     pub(crate) board: Board,
     pixels: Box<[u32]>,
@@ -161,12 +199,22 @@ impl Cabinet {
         kept: Option<&[u8]>,
     ) -> Result<Box<Self>, StateError> {
         let (profile, panel) = wiring(game).ok_or(StateError::Identity)?;
-        if !profile.supported() {
-            return Err(StateError::IncompatibleOption("CPS-2 protected program"));
-        }
-        if profile != Profile::Synthetic || !sets::is_diagnostic(regions) {
-            return Err(StateError::Identity);
-        }
+        let timing = match profile {
+            Profile::Synthetic if sets::is_diagnostic(regions) => DIAGNOSTIC_TIMING,
+            Profile::Phoenix => {
+                let layout = crate::REGISTRY
+                    .resolve(game.set)
+                    .map_err(|_| StateError::Identity)?;
+                if !regions.assembled_from(&layout) {
+                    return Err(StateError::Identity);
+                }
+                CABINET_TIMING
+            }
+            Profile::Protected => {
+                return Err(StateError::IncompatibleOption("CPS-2 protected program"));
+            }
+            _ => return Err(StateError::Identity),
+        };
         let erased = [EEPROM.erased; EEPROM.length];
         let retained = kept
             .unwrap_or(&erased)
@@ -183,12 +231,18 @@ impl Cabinet {
                 samples: get(RegionId::Samples)?,
                 device: get(sets::DEVICE)?,
             },
-            TIMING,
+            timing,
             retained,
         )
         .map_err(|_| StateError::Identity)?;
         Ok(Box::new(Self {
-            params: Parameters::new(&DRIVER, &[], regions, DriverConfig::Cps2(*board.config())),
+            game,
+            params: Parameters::new(
+                game.driver,
+                &[],
+                regions,
+                DriverConfig::Cps2(*board.config()),
+            ),
             board,
             pixels: vec![0; WIDTH * HEIGHT].into(),
         }))

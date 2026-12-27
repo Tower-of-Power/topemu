@@ -59,8 +59,61 @@ fn cps2_registered_panels_refuse_protected_execution_even_with_diagnostic_media(
             .iter()
             .filter(|g| g.driver.board_id == BoardId::Cps2)
             .count(),
-        count + 1
+        count + 3
     );
+}
+
+#[test]
+fn cps2_phoenix_requires_distinct_programs_device_and_cabinet_identity() {
+    let diagnostic = sets::diagnostic_regions(&REGISTRY).unwrap();
+    for (name, parent, panel, programs, z80) in [
+        ("ssf2ud", "ssf2", Panel::SixButton, 5, "ssf.01"),
+        ("progearud", "progear", Panel::ThreeButton, 2, "pga.01"),
+    ] {
+        let game = REGISTRY.game(name).unwrap();
+        assert_eq!(wiring(game), Some((Profile::Phoenix, panel)));
+        assert_eq!(game.driver.nvram.len(), 1);
+        assert_eq!(game.driver.nvram[0].length, 128);
+        assert_eq!(game.driver.screen.orientation, ScreenOrientation::Rot0);
+        assert!(!crate::drivers::cps2::inventory_only(game));
+        assert!(crate::drivers::cps2::requires_program_match(game));
+        let mixed = GameDef {
+            set: REGISTRY.game(parent).unwrap().set,
+            ..*game
+        };
+        assert_eq!(wiring(&mixed), None);
+        assert!(matches!(
+            Arcade::from_game(game, &diagnostic, &[], None, NonZeroU64::MIN),
+            Err(StateError::Identity)
+        ));
+        let layout = REGISTRY.resolve(game.set).unwrap();
+        assert_eq!(
+            layout.sets.iter().map(|s| s.set_name).collect::<Vec<_>>(),
+            ["qsound", parent, name]
+        );
+        let sockets = |id| layout.loads().iter().filter(move |l| l.entry.region == id);
+        assert_eq!(sockets(RegionId::MainCpu).count(), programs);
+        for (i, load) in sockets(RegionId::MainCpu).enumerate() {
+            assert_eq!(load.entry.offset, i * 0x8_0000);
+            assert_eq!(load.entry.op, LoadOp::Word16Swap);
+            assert_eq!(load.signature.unwrap().length, 0x8_0000);
+            let owners = REGISTRY
+                .by_signature(load.signature.unwrap())
+                .map(|g| g.set.set_name)
+                .collect::<Vec<_>>();
+            assert_eq!(owners, [name]);
+        }
+        let audio = sockets(RegionId::AudioCpu).next().unwrap();
+        assert_eq!(audio.entry.name, z80);
+        assert_eq!(audio.signature.unwrap().length, 0x2_0000);
+        assert_eq!(sockets(RegionId::Key).count(), 1);
+        let key = sockets(RegionId::Key).next().unwrap();
+        assert_eq!(key.entry.name, "phoenix.key");
+        assert_eq!(key.signature.unwrap().length, 20);
+        assert_eq!(sockets(sets::DEVICE).count(), 1);
+        let dsp = sockets(sets::DEVICE).next().unwrap().signature.unwrap();
+        assert_eq!((dsp.length, dsp.sha1), (DEVICE_LEN, DEVICE_SHA1));
+    }
 }
 
 // Each tuple gives the graphics bank base and its aggregate capacity in MiB.
