@@ -3,7 +3,7 @@ system: pyuta
 component: "TMS9918A interface"
 question: "When do VDP select, CPU data sampling and release occur within a normal or stretched TMS9995 cycle?"
 impact: high
-filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q10](../research/pyuta-jr/README.md#9-open-hardware-questions))"
+filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q10](../research/pyuta/README.md#9-open-hardware-questions))"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5829 — Pyūta Jr. video port strobe timing

@@ -3,7 +3,7 @@ system: pyuta
 component: "System ROM"
 question: "Which firmware identities, RAM startup values and controller-dependent prompts occur on production revisions?"
 impact: medium
-filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q7](../research/pyuta-jr/README.md#9-open-hardware-questions))"
+filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q7](../research/pyuta/README.md#9-open-hardware-questions))"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5826 — Pyūta Jr. firmware revisions and cold starts

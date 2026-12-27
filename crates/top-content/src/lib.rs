@@ -70,6 +70,7 @@ pub mod patch;
 pub mod patch_file;
 pub mod pce;
 pub mod pcfx;
+pub mod pyuta;
 mod region;
 pub mod rom_overlay;
 pub mod snes;

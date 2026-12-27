@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MPL-2.0
+### Tomy Pyūta Jr.
+
+# Context: BIOS page and launch errors. Name of the console ROM slot. Room: ~40 characters.
+settings-bios-slot-pyuta-jr = Pyūta Jr. system ROM
+# Context: BIOS page. Explain why the ROM is required even for the built-in editor. Room: one line.
+settings-bios-detail-pyuta-jr = The 16 KiB system ROM is required with or without a cartridge.

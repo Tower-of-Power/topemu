@@ -145,6 +145,13 @@ impl Tms9995 {
         self.chip.load(width.address(address), width)
     }
 
+    /// Read one internal CRU bit at its pin address without running a cycle.
+    #[must_use]
+    pub fn peek_cru(&self, bit: u16) -> Option<bool> {
+        let mut chip = self.chip;
+        Peripherals::internal_bit(bit).then(|| chip.cru(bit, None))
+    }
+
     /// FLAG0 occupies numeric bit 0, FLAG15 bit 15.
     #[must_use]
     pub fn flags(&self) -> u16 {

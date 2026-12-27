@@ -3,7 +3,7 @@ system: pyuta
 component: "Panel and paired controllers"
 question: "What are the handset polarities, button order, isolation and serial aliases on the Jr.?"
 impact: high
-filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q4](../research/pyuta-jr/README.md#9-open-hardware-questions))"
+filed_from: "[Pyūta Jr. board](../../crates/top-pyuta/src/lib.rs) ([Q4](../research/pyuta/README.md#9-open-hardware-questions))"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-5823 — Pyūta Jr. contacts and CRU sense

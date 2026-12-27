@@ -98,12 +98,12 @@
 //!
 //! # References
 //!
-//! 1. Board survey and source pins, `docs/research/pyuta-jr/README.md:22–29,44–66,154–325,438–503`.
+//! 1. Board survey and source pins, `docs/research/pyuta/README.md:22–29,44–66,154–325,438–503`.
 //! 2. Tomy, manual §3 p. 15 and TP 2001 box, Cameron Kaiser's board
 //!    and panel photographs, <https://www.floodgap.com/retrobits/tomy/pyuuta/pyuutajr.html>.
 //! 3. Texas Instruments data manuals, TMS9995 pp. 8–14, 20–26, 55,
 //!    TMS9918A §§2.1–2.4, 3.6 and SN76489AN pp. 2–5 fig. 1.
-//!    Scans linked at `docs/research/pyuta-jr/README.md:461–463`.
+//!    Scans linked at `docs/research/pyuta/README.md:461–463`.
 //! 4. MAME `43299ee947b34307404b8c726a19cefd1357d1ad`,
 //!    `src/mame/tomy/tutor.cpp:251–454,560–629,662–820` as surveyed in \[1].
 //! 5. Toshiya Takeda, ePyuTa `2f350e59869ad52293c768e08dd1e6137001486b`,
