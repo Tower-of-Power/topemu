@@ -4,13 +4,13 @@
 - **Date:** 2026-12-23
 - **Slug:** `pippin`. Unknown range: U-5000..U-5099.
 - **Input:** the [research note](README.md). Read its provenance paragraph first: most board facts are still `recalled`.
-- **Status:** Session and library integration. Epic #2815 has the list of tickets.
+- **Status:** Runtime firmware selection. Epic #2815 has the list of tickets.
 
-## Status (2026-12-26)
+## Status (2026-12-27)
 
 Synthetic programs run through the host session. The desktop lists Pippin
-discs. Firmware selection and desktop launch remain open. No console ROM
-or commercial disc has been run.
+discs. Desktop launch and its settings page remain open. No console ROM or
+commercial disc has been run.
 
 | Crate | What is on main |
 |---|---|
@@ -21,10 +21,11 @@ or commercial disc has been run.
 | `top-machine-pippin` | The console: VGA picture with the vertical-blank interrupt, sound with the audio tracks of a disc, two controller ports with the AppleJack, serial controller with nothing plugged in, flash storage, CD-ROM drive with a tray and a set of discs, saved states |
 | `top-session`, `top-runtime` | Atmark session with AppleJack input, disc swaps through `MediaControl`, VGA output, audio, saved states and console-owned flash, parameter RAM and clock files (P-1, P-12) |
 | `top-disc`, `top-content`, `top-app` | Read-only Apple partition map and HFS identification (S-8), system and profile key `apple.pippin`, library rows for disc images and playlists (P-1) |
+| `top-content`, `top-runtime` | M-3. Choose `pippin.rom` per console or game (`golden-master`, `1.0`, `1.2`, `1.3`). The BIOS folder holds the selected image or all four 1.0 chips, loose or in ZIP files. The runtime verifies each SHA-1 before opening saves. |
 
 What comes next:
 
-1. Firmware rows (M-3) and desktop launch and options (P-2). The first run
+1. Desktop launch and options (P-2). The first run
    of a ROM (M-4) needs an image from the user.
 2. Controller changes in play wait for the `Attach` event (ADR-0065 step 9).
    Rewind is off until a row is measured (ADR-0071 §2.2).
@@ -327,8 +328,8 @@ shared phases): F (7), C (27), and 11 of S and B: **45**.
    under a hundred titles and a ROM that few users hold. If the PowerPC core
    is not wanted for later consoles soon, this system should stay behind
    every other planned one.
-4. **Firmware and media.** No ROM hash was recorded and none may be in the
-   corpus. Without a ROM nothing past C-26 can be checked.
+4. **Firmware and media.** The catalogue has digests only. Checking the boot
+   milestones requires a user-supplied ROM.
 5. **Scope creep to "a Macintosh".** Every device here also exists in desktop
    models. The consoles-only rule holds: no ticket adds a machine model that
    is not a Pippin.

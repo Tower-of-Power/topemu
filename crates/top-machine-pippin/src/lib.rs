@@ -65,7 +65,7 @@
 //!    clock, the sound on its way to the host and what the battery keeps are
 //!    left alone.
 //! 10. **ROM image.** This crate checks the size. The table of known images
-//!     (ADR-0058 §6) belongs to the caller and does not exist yet.
+//!     (ADR-0058 §6) belongs to the caller (`top_content::firmware::pippin`).
 //! 11. **Power management.** The machine does not act on `MSR[POW]`: the
 //!     processor goes on, as if it never slept.
 //! 12. **Raster.** The first pixel of line 0 starts at the write that turns

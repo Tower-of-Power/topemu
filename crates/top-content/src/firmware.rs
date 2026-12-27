@@ -336,6 +336,7 @@ pub mod ngcd;
 pub mod ngp;
 pub mod odyssey2;
 pub mod pcfx;
+pub mod pippin;
 pub mod psx;
 pub mod snes;
 pub mod tdo;
