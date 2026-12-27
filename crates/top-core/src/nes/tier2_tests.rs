@@ -2,6 +2,7 @@
 mod datach;
 mod event2;
 mod karaoke;
+mod mmc3_variants;
 mod oeka;
 mod qta;
 mod simple_latches;

@@ -41,6 +41,20 @@ impl Profile {
         if board.mapper.value == 285 && !matches!(prg / KIB, 128 | 512) {
             return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
         }
+        // The large A9461 has both outer bits connected. The two
+        // Rex Soft populations exchange the ROM sizes.
+        match board.mapper.value {
+            219 if !matches!(prg / KIB, 128 | 512) => {
+                return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
+            }
+            219 if chr != prg => {
+                return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
+            }
+            263 if prg + chr != 384 * KIB => {
+                return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
+            }
+            _ => {}
+        }
         if matches!(board.mapper.value, 83 | 264) {
             let kind = super::yoko::kind(board.mapper.value, board.submapper.value);
             let (prg_max, chr_max) = super::yoko::rom_limits(kind);
@@ -59,7 +73,13 @@ impl Profile {
         let mirroring = board.mirroring.value;
         if (mirroring == Nametables::MapperControlled && !mapper_mirroring(mapper, submapper))
             || (mirroring == Nametables::Fixed(Mirroring::FourScreen)
-                && !matches!(mapper, 75 | 77 | 137))
+                && !matches!(mapper, 75 | 77 | 137 | 262))
+            || (mapper == 262 && mirroring != Nametables::Fixed(Mirroring::FourScreen))
+            || (super::mmc3_variants::handles(mapper)
+                && matches!(
+                    mirroring,
+                    Nametables::Fixed(Mirroring::OneScreenLow | Mirroring::OneScreenHigh)
+                ))
         {
             return Err(LoadError::Geometry(GeometryError::Mirroring(mirroring)));
         }
@@ -159,6 +179,12 @@ pub(in crate::nes) const fn profile(mapper: u16) -> Option<Profile> {
         250 => (1, (32, 8, 512), (1, 256, true)),
         189 => (1, (32, 32, 256), (8, 256, true)),
         121 => (1, (32, 8, 512), (8, 512, true)),
+        123 => (1, (128, 128, 256), (256, 256, true)),
+        198 => (1, (640, 640, 640), (8, 0, false)),
+        219 => (1, (128, 128, 512), (128, 512, true)),
+        262 => (1, (512, 512, 512), (512, 512, true)),
+        263 => (1, (128, 128, 256), (128, 256, true)),
+        512 => (1, (256, 256, 256), (128, 128, true)),
         195 => (1, (32, 8, 512), (1, 256, true)),
         199 => (1, (32, 8, 1024), (8, 0, false)),
         176 => (0x3f, (32, 16, 32768), (8, 32768, false)),
@@ -232,7 +258,7 @@ pub(in crate::nes) const fn always_conflicts(mapper: u16) -> bool {
 pub(in crate::nes) const fn mapper_mirroring(mapper: u16, submapper: u8) -> bool {
     matches!(
         (mapper, submapper),
-        (12 | 16 | 18 | 27 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156 | 157 | 159 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 199 | 207 | 215 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 264 | 268 | 285 | 422 | 518 | 519 | 534 | 547 | 552 | 555, _) | (32, 0) | (210, 2)
+        (12 | 16 | 18 | 27 | 28 | 33 | 37 | 41 | 45 | 47 | 48 | 64 | 65 | 67 | 68 | 74 | 75 | 78 | 80 | 83 | 89 | 95 | 97 | 105 | 112..=115 | 118 | 119 | 121 | 123 | 126 | 137..=139 | 141 | 150 | 152..=154 | 156 | 157 | 159 | 165 | 167 | 172 | 176..=178 | 187..=189 | 191..=195 | 198 | 199 | 207 | 215 | 219 | 224 | 227 | 228 | 234 | 242 | 243 | 245 | 250 | 252 | 253 | 263 | 264 | 268 | 285 | 422 | 512 | 518 | 519 | 534 | 547 | 552 | 555, _) | (32, 0) | (210, 2)
     )
 }
 
@@ -246,7 +272,8 @@ pub(in crate::nes) const fn memory_aperture(
         (547 | 555, _) => 16 * KIB,
         (552, _) => return Some((0x6000, 0x1400, 5 * KIB)),
         (246, _) => return Some((0x6800, 0x0800, 2 * KIB)),
-        (190 | 497, _) => 8 * KIB,
+        // Only the battery chip at $6000 belongs to the save aperture on 198.
+        (190 | 198 | 497 | 512, _) => 8 * KIB,
         (199, _) => return Some((0x5000, 0x3000, 32 * KIB)),
         (176, 2) => return Some((0x5000, 0x3000, 32 * KIB)),
         (16, 0 | 5) => 256,
@@ -293,6 +320,9 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (547, _) => ram == 8 * KIB && nvram == 8 * KIB && board.battery.value,
         (552, _) => capacity == 5 * KIB,
         (27 | 96 | 244 | 285 | 481 | 521 | 533 | 553, _) => capacity == 0 && !board.battery.value,
+        (123 | 219 | 262 | 263, _) => capacity == 0 && !board.battery.value,
+        (198, _) => ram == 4 * KIB && nvram == 8 * KIB && board.battery.value,
+        (512, _) => ram == 0 && nvram == 8 * KIB && board.battery.value,
         (497, _) => ram == 8 * KIB && nvram == 0 && !board.battery.value,
         (555, _) => ram == 16 * KIB && !board.battery.value,
         (210, 1) => matches!(capacity, 0 | 2048),
@@ -312,7 +342,7 @@ fn validate_prg_memory(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadE
         (252 | 253, _) => matches!(capacity, 0 | 8192),
         _ => capacity <= memory_aperture(mapper, submapper).map_or(0, |(_, _, cap)| cap),
     };
-    if !allowed || (mapper != 547 && ram.min(nvram) != 0) {
+    if !allowed || (!matches!(mapper, 198 | 547) && ram.min(nvram) != 0) {
         return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
     }
     if !trainer.is_empty()
@@ -342,7 +372,7 @@ fn validate_chr_memory(board: &BoardProfile, chr: usize) -> Result<(), LoadError
         (252 | 253, _) => ram == 2 * KIB,
         (224 | 268, 0) => ram.is_power_of_two() && (8 * KIB..=256 * KIB).contains(&ram),
         (126 | 422 | 534, 0) => ram.is_power_of_two() && (8 * KIB..=256 * KIB).contains(&ram),
-        (119 | 547 | 555, _) | (_, 0) => ram == 8 * KIB,
+        (119 | 262 | 512 | 547 | 555, _) | (_, 0) => ram == 8 * KIB,
         (_, 1..) => ram == 0,
     };
     if !valid || nvram != 0 {

@@ -318,7 +318,7 @@ impl NesBoard {
             | Self::Vrc6(_)
             | Self::Fds(_)
             | Self::Vrc7(_) => None,
-            Self::Tier2(board) => board.datach_memory().or_else(|| board.qta_work()),
+            Self::Tier2(board) => board.extra_prg_ram_block(),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
         }
@@ -339,13 +339,7 @@ impl NesBoard {
             | Self::Vrc6(_)
             | Self::Fds(_)
             | Self::Vrc7(_) => None,
-            Self::Tier2(board) => {
-                if board.qta_work().is_some() {
-                    board.qta_work_mut()
-                } else {
-                    board.datach_memory_mut()
-                }
-            }
+            Self::Tier2(board) => board.extra_prg_ram_block_mut(),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
         }
@@ -355,7 +349,7 @@ impl NesBoard {
         if let Self::Mmc5(board) = self {
             Some(board.exram_block())
         } else if let Self::Tier2(board) = self {
-            board.qtram()
+            board.qtram().or_else(|| board.nametable_ram())
         } else {
             None
         }
@@ -365,7 +359,11 @@ impl NesBoard {
         if let Self::Mmc5(board) = self {
             Some(board.exram_block_mut())
         } else if let Self::Tier2(board) = self {
-            board.qtram_mut()
+            if board.qtram().is_some() {
+                board.qtram_mut()
+            } else {
+                board.nametable_ram_mut()
+            }
         } else {
             None
         }

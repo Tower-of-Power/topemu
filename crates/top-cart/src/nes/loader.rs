@@ -1402,7 +1402,7 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
         && (input.chips.chr_len() == 0
             || matches!(
                 mapper.value,
-                74 | 77 | 119 | 165 | 191 | 192 | 194 | 195 | 252 | 253
+                74 | 77 | 119 | 165 | 191 | 192 | 194 | 195 | 252 | 253 | 262
             )) {
         match mapper.value {
             13 => 16 * KIB,
@@ -1626,6 +1626,7 @@ fn tier2_legacy_memory(
         (176, _) if legacy => split_memory(8 * KIB, battery),
         (191 | 194 | 245, _) if legacy => split_memory(8 * KIB, battery),
         (156 | 518, _) if legacy => split_memory(8 * KIB, battery),
+        (198, _) if legacy => (4 * KIB, 8 * KIB),
         (199, _) if legacy => split_memory(32 * KIB, battery),
         (224 | 268, _) if legacy => split_memory(8 * KIB, battery),
         (210, 1) if legacy => split_memory(2 * KIB, battery),
@@ -1645,7 +1646,7 @@ fn tier2_legacy_memory(
     // represent the sub-8 KiB chips.
     let mut hints = *inputs.header;
     if input.container == NesContainer::Ines1
-        && matches!(mapper, 16 | 80 | 153 | 157 | 159 | 207 | 210 | 246)
+        && matches!(mapper, 16 | 80 | 153 | 157 | 159 | 198 | 207 | 210 | 246)
     {
         hints.prg_ram_bytes = None;
         hints.prg_nvram_bytes = None;
@@ -1812,6 +1813,9 @@ fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
         "JALECO-JF-11" | "JALECO-JF-14" => (140, 0),
         "JALECO-JF-13" => (86, 0),
         "JALECO-JF-17" => (72, 0),
+        "UNL-H2288" => (123, 0),
+        "UNL-SHERO" => (262, 0),
+        "UNL-KOF97" => (263, 0),
         "UNL-8237" => (215, 0),
         "UNL-8237A" => (215, 1),
         "UNL-Sachen-8259A" => (141, 0),
@@ -1885,7 +1889,7 @@ fn unif_board(name: &str, fields: &mut HardwareFields) {
         .strip_prefix("NES-")
         .or_else(|| name.strip_prefix("HVC-"))
         .unwrap_or(name);
-    if matches!(board, "TR1ROM" | "TVROM" | "DRROM") && fields.mirroring.is_none() {
+    if matches!(board, "TR1ROM" | "TVROM" | "DRROM" | "UNL-SHERO") && fields.mirroring.is_none() {
         fields.mirroring = Some(Nametables::Fixed(Mirroring::FourScreen));
     }
     // Only MAPR variants with positively specified memory layouts imply save RAM.

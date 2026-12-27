@@ -344,7 +344,15 @@ fn storage(machine: &NesMachine, space: NesMemory) -> &[u8] {
         M::PrgRam => machine.cart.prg_ram_block().map_or(&[], MemBlock::bytes),
         M::ChrRam => machine.cart.chr_ram_block().map_or(&[], MemBlock::bytes),
         M::Ciram => &ppu.ciram.bytes()[..2048],
-        M::BoardRam => &ppu.ciram.bytes()[2048..],
+        M::BoardRam => {
+            if let NesBoard::Tier2(board) = &machine.cart
+                && let Some(vram) = board.nametable_ram()
+            {
+                vram.bytes()
+            } else {
+                &ppu.ciram.bytes()[2048..]
+            }
+        }
         M::Palette => ppu.palette.bytes(),
         M::Oam => ppu.oam.bytes(),
         M::SecondaryOam => &ppu.state.secondary_oam,
@@ -374,6 +382,11 @@ fn ppu_storage(machine: &NesMachine, address: u16) -> Option<(NesMemory, usize)>
         }
         0x2000..=0x3eff => {
             let offset = usize::from(address & 0xfff);
+            if machine.cart.mirroring() == Mirroring::FourScreen
+                && matches!(&machine.cart, NesBoard::Tier2(board) if board.nametable_ram().is_some())
+            {
+                return Some((M::BoardRam, offset));
+            }
             let page = match machine.cart.mirroring() {
                 Mirroring::Horizontal => (offset >> 11) & 1,
                 Mirroring::Vertical => (offset >> 10) & 1,
@@ -435,7 +448,15 @@ pub(super) fn edit_byte(machine: &mut NesMachine, space: NesMemory, offset: usiz
             .chr_ram_block_mut()
             .is_some_and(|ram| ram.set(offset, value)),
         M::Ciram => ppu.ciram.set(offset, value),
-        M::BoardRam => ppu.ciram.set(offset + 2048, value),
+        M::BoardRam => {
+            if let NesBoard::Tier2(board) = &mut machine.cart
+                && let Some(vram) = board.nametable_ram_mut()
+            {
+                vram.set(offset, value)
+            } else {
+                ppu.ciram.set(offset + 2048, value)
+            }
+        }
         M::Oam => ppu.oam.set(offset, value),
         M::Palette => ppu.palette.set(offset, value),
         M::SecondaryOam => {
